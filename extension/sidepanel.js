@@ -764,7 +764,7 @@ async function init() {
     } else {
       setBridgeIndicator(true);
       announcePanel();
-      verifyAgyStatus();
+      if (!skipOpenStatusCheck) verifyAgyStatus();
     }
   };
 
@@ -846,14 +846,25 @@ function connectBridge(silent = false) {
   return silent ? attempt : trackAgyCheck(attempt);
 }
 
-async function connectBridgeOnce(silent) {
+let skipOpenStatusCheck = false;
+
+async function openBridgeSocket(skipStatus) {
+  skipOpenStatusCheck = skipStatus;
+  try {
+    await bridgeClient.connect();
+  } finally {
+    skipOpenStatusCheck = false;
+  }
+}
+
+async function connectBridgeOnce(silent, { skipStatus = false } = {}) {
   if (!silent) {
     setConnectionState('connecting');
   }
 
   let tokenMismatch = false;
   try {
-    await bridgeClient.connect();
+    await openBridgeSocket(skipStatus);
     reconnectDelayMs = 5000;
     if (reconnectTimer) {
       clearTimeout(reconnectTimer);
@@ -861,7 +872,7 @@ async function connectBridgeOnce(silent) {
     }
 
     setBridgeIndicator(true);
-    await verifyAgyStatus();
+    if (!skipStatus) await verifyAgyStatus();
     return true;
   } catch {
     const fetched = await fetchBridgeToken();
@@ -870,14 +881,14 @@ async function connectBridgeOnce(silent) {
       if (drawerTokenInput) drawerTokenInput.value = fetched;
       await chrome.storage.local.set({ bridgeToken: fetched });
       try {
-        await bridgeClient.connect();
+        await openBridgeSocket(skipStatus);
         reconnectDelayMs = 5000;
         if (reconnectTimer) {
           clearTimeout(reconnectTimer);
           reconnectTimer = null;
         }
         setBridgeIndicator(true);
-        await verifyAgyStatus();
+        if (!skipStatus) await verifyAgyStatus();
         return true;
       } catch {
         tokenMismatch = true;
@@ -948,7 +959,7 @@ async function runDiagnostics(force) {
   try {
     const rows = await runConnectionDiagnostics({
       bridgeClient,
-      connect: () => connectBridgeOnce(true),
+      connect: () => connectBridgeOnce(true, { skipStatus: true }),
       fetchBridgeToken,
       checkStatus: verifyAgyStatus,
       historyStore: runHistoryStore,
