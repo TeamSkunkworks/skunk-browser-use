@@ -6,6 +6,7 @@ export const PAGE_TEXT_LIMIT = 4000;
 export const LIVE_TEXT_LIMIT = 1000;
 export const FRAME_TEXT_LIMIT = 1000;
 export const MAX_FRAME_TEXTS = 8;
+export const MAX_OVER_CAP_FRAME_PROBES = MAX_FRAME_TEXTS * 4;
 export const CONTEXT_ROW_TEXT_LIMIT = 300;
 export const PDF_VIEWER_NOTE = "This tab shows a PDF in Chrome's viewer, and its text cannot be read from the page. Do not click viewer controls (print, download, save to Drive) unless the goal asks for them.";
 export const BACKGROUND_TAB_NOTE = 'This tab is in the background, so Chrome has paused its rendering. Lazy-loaded content (infinite lists, lazy images and sections) does not load while it stays hidden, so scrolling will not add new items here.';
@@ -631,16 +632,23 @@ export function unreadFramesNote(labels) {
   return `[읽지 못한 프레임: ${labels.join(', ')}]`;
 }
 
-export function composeFrameTexts(doc, { limit = Infinity, liveLimit = Infinity, max = Infinity } = {}) {
+export function uncheckedBlankFramesNote(count) {
+  return `[about:blank 프레임 ${count}개 확인 못 함]`;
+}
+
+export function isNonEmptyFrameDoc(doc) {
+  const root = doc?.body || doc?.documentElement;
+  if (!root) return false;
+  if (String(root.innerText ?? root.textContent ?? '').trim()) return true;
+  return Boolean(root.querySelector('input, textarea, select, button, a, img, svg, canvas, video, audio, iframe, frame, object, embed, [role], [tabindex], [contenteditable]'));
+}
+
+export function composeFrameTexts(doc, { limit = Infinity, liveLimit = Infinity, max = Infinity, maxProbes = Infinity } = {}) {
   const blocks = [];
   const skipped = [];
   let blankOrder = 0;
-  function isBlankFrame(frame, inner) {
-    if (inner.URL === 'about:blank') return true;
-    const src = String(frame.getAttribute?.('src') || '').trim();
-    const initial = (src === '' || src === 'about:blank') && frame.getAttribute?.('srcdoc') == null;
-    return Boolean(inner.URL) && initial && inner.URL === frame.ownerDocument?.URL;
-  }
+  let probes = 0;
+  let uncheckedBlank = 0;
   function visit(root) {
     let nodes = [];
     try { nodes = Array.from(root.querySelectorAll('*')); } catch {}
@@ -651,21 +659,25 @@ export function composeFrameTexts(doc, { limit = Infinity, liveLimit = Infinity,
       let inner = null;
       try { inner = node.contentDocument; } catch { inner = null; }
       if (!inner) continue;
-      const blank = isBlankFrame(node, inner);
+      const blank = inner.URL === 'about:blank';
       if (blank) blankOrder += 1;
       const box = node.getBoundingClientRect();
       if (!(box.width >= 1 && box.height >= 1)) continue;
       if (blocks.length < max) {
         const text = composePageText(inner, { limit, liveLimit });
         if (text) blocks.push(frameTextBlock(inner.URL, text));
-      } else if (composePageText(inner, { limit, liveLimit })) {
-        skipped.push(blank ? `about:blank #${blankOrder}` : frameTextLabel(inner.URL));
+      } else if (probes < maxProbes) {
+        probes += 1;
+        if (isNonEmptyFrameDoc(inner)) skipped.push(blank ? `about:blank #${blankOrder}` : frameTextLabel(inner.URL));
+      } else if (blank) {
+        uncheckedBlank += 1;
       }
       visit(inner);
     }
   }
   visit(doc);
   if (skipped.length) blocks.push(unreadFramesNote(skipped));
+  if (uncheckedBlank) blocks.push(uncheckedBlankFramesNote(uncheckedBlank));
   return blocks;
 }
 
@@ -1627,6 +1639,8 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
   const frameTextLabel = ${frameTextLabel.toString()};
   const frameTextBlock = ${frameTextBlock.toString()};
   const unreadFramesNote = ${unreadFramesNote.toString()};
+  const uncheckedBlankFramesNote = ${uncheckedBlankFramesNote.toString()};
+  const isNonEmptyFrameDoc = ${isNonEmptyFrameDoc.toString()};
   const composeFrameTexts = ${composeFrameTexts.toString()};
   const controlDisabled = ${controlDisabled.toString()};
   const clearAgyRefs = ${clearAgyRefs.toString()};
@@ -1639,6 +1653,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
   const LIVE_TEXT_LIMIT = ${LIVE_TEXT_LIMIT};
   const FRAME_TEXT_LIMIT = ${FRAME_TEXT_LIMIT};
   const MAX_FRAME_TEXTS = ${MAX_FRAME_TEXTS};
+  const MAX_OVER_CAP_FRAME_PROBES = ${MAX_OVER_CAP_FRAME_PROBES};
   const CONTEXT_ROW_TEXT_LIMIT = ${CONTEXT_ROW_TEXT_LIMIT};
   const BACKGROUND_TAB_NOTE = ${JSON.stringify(BACKGROUND_TAB_NOTE)};
   const CLIPPED_ELEMENTS_NOTE = ${JSON.stringify(CLIPPED_ELEMENTS_NOTE)};
@@ -2229,7 +2244,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
 
     const visibleText = asText([
       composePageText(document, { limit: PAGE_TEXT_LIMIT, liveLimit: LIVE_TEXT_LIMIT }),
-      ...composeFrameTexts(document, { limit: FRAME_TEXT_LIMIT, liveLimit: FRAME_TEXT_LIMIT, max: MAX_FRAME_TEXTS }),
+      ...composeFrameTexts(document, { limit: FRAME_TEXT_LIMIT, liveLimit: FRAME_TEXT_LIMIT, max: MAX_FRAME_TEXTS, maxProbes: MAX_OVER_CAP_FRAME_PROBES }),
     ].filter(Boolean).join('\n'));
 
     const offscreenNotes = [

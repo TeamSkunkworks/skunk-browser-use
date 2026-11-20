@@ -4,7 +4,7 @@
 
 ## [Unreleased]
 
-- 페이지 관찰(`takeSnapshot`)이 열린(open) shadow root 안의 `about:blank`·`srcdoc` iframe 내용을 빠뜨리던 문제를 고쳤습니다. 스냅샷은 이제 shadow root 안의 iframe도 DOM 순서대로 읽습니다. 프레임 상한(8개)을 넘긴 내용 있는 프레임은 말없이 빠지던 것을, `visibleText` 끝에 `[읽지 못한 프레임: about:blank #9, about:blank #10]` 형식의 안내로 알리도록 했습니다. 내용이 없는 빈 프레임은 안내에 넣지 않습니다. (#1167)
+- 페이지 관찰(`takeSnapshot`)이 열린(open) shadow root 안의 `about:blank`·`srcdoc` iframe 내용을 빠뜨리던 문제를 고쳤습니다. 스냅샷은 이제 shadow root 안의 iframe도 DOM 순서대로 읽습니다. 프레임 상한(8개)을 넘긴 내용 있는 프레임은 말없이 빠지던 것을, `visibleText` 끝에 `[읽지 못한 프레임: about:blank #9, about:blank #10]` 형식의 안내로 알리도록 했습니다. 내용이 없는 빈 프레임은 안내에 넣지 않습니다. 상한 밖 프레임의 내용 확인은 최대 32개까지만 하고, 그 뒤에 남은 about:blank 프레임은 `[about:blank 프레임 N개 확인 못 함]`으로 개수만 알립니다. (#1167)
 
 - resultSchema의 선택 필드(`required: false`)에 `null`이 오면 타입 오류로 보지 않고 허용합니다. 검증을 통과한 `structured.value`에서는 해당 필드를 생략한 것과 같이 빼도록 했습니다. 필수 필드의 `null`은 기존처럼 타입 오류로 거절하고 한 번 다시 요청합니다. (#1164)
 

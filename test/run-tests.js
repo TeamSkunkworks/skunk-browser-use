@@ -20246,7 +20246,7 @@ async function testEmptyBlankFramesDoNotConsumeBlankCap() {
       const index = options.contextId - 100;
       const cfg = blankConfigs[index];
       if (cfg?.timeout) throw new Error('timeout');
-      if (expression.includes('isNonEmptyBlankDoc')) return Boolean(cfg?.nonEmpty);
+      if (expression.includes('isNonEmptyFrameDoc')) return Boolean(cfg?.nonEmpty);
       return { present: Boolean(cfg?.hasTarget), text: cfg?.text || '' };
     };
     return { ctl, getIsolatedWorldCalls: () => isolatedWorldCalls };
@@ -20560,7 +20560,7 @@ async function testCollectChildFramesReportsBeyondCapBlankFrames() {
       throw new Error(`unexpected ${method}`);
     };
     ctl.evaluate = async (_target, expression, options = {}) => {
-      if (options.contextId >= 1000 && expression.includes('isNonEmptyBlankDoc')) {
+      if (options.contextId >= 1000 && expression.includes('isNonEmptyFrameDoc')) {
         return Boolean(blankConfigs[options.contextId - 1000]?.nonEmpty);
       }
       throw new Error(`unexpected evaluate context=${options.contextId}`);
@@ -20665,7 +20665,7 @@ async function testCollectChildFramesTransientBlankProbeFailure() {
     throw new Error(`unexpected ${method}`);
   };
   ctl.evaluate = async (_target, expression, options = {}) => {
-    if (options.contextId === 1000 && expression.includes('isNonEmptyBlankDoc')) {
+    if (options.contextId === 1000 && expression.includes('isNonEmptyFrameDoc')) {
       throw new Error('Execution context was destroyed.');
     }
     throw new Error(`unexpected evaluate context=${options.contextId}`);

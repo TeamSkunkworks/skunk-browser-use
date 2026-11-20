@@ -10,7 +10,7 @@ import { chromium } from 'playwright';
 import { CdpController, FRAME_READ_TIMEOUT_MS, MAX_BLANK_FRAME_PROBES, scrubSnapshotOutput } from '../extension/agent/cdp-controller.js';
 import { pageIdentities } from '../bridge/agy-client.js';
 import { createSecretVault } from '../extension/secret-values.js';
-import { CONTEXT_ROW_TEXT_LIMIT, formatObservationLine, formatObservationLines, getSnapshotScript } from '../extension/agent/dom-snapshot.js';
+import { CONTEXT_ROW_TEXT_LIMIT, formatObservationLine, formatObservationLines, getSnapshotScript, MAX_FRAME_TEXTS, MAX_OVER_CAP_FRAME_PROBES } from '../extension/agent/dom-snapshot.js';
 import { pageControlFailureReason, PAGE_UNCONTROLLABLE } from '../extension/agent/agent-loop.js';
 import { bytesFromBase64, jpegPixelSize } from '../extension/agent/gif-frames.js';
 import { PAGE_FINGERPRINT_SCRIPT, pageSignature, stallSignature } from '../extension/agent/page-fingerprint.js';
@@ -655,6 +655,15 @@ for (let i = 0; i < 9; i += 1) {
   document.getElementById('blank-written-' + i).contentDocument.body.innerHTML =
     '<p>NON-EMPTY-BLANK-' + i + '</p>';
 }
+</script>
+</body></html>`,
+  '/non-empty-blank-probe-cap': `<html><body>
+<main><p>Main host</p></main>
+${Array.from({ length: MAX_FRAME_TEXTS + MAX_OVER_CAP_FRAME_PROBES + 1 }, (_, i) => `<iframe id="blank-written-${i}" style="width:200px;height:60px"></iframe>`).join('\n')}
+<script>
+document.querySelectorAll('iframe').forEach((frame, i) => {
+  frame.contentDocument.body.innerHTML = '<p>NON-EMPTY-BLANK-' + i + '</p>';
+});
 </script>
 </body></html>`,
   '/about-blank-order-mismatch': `<html><body>
@@ -7460,6 +7469,15 @@ run('스냅샷은 상한(8)을 넘긴 about:blank iframe을 visibleText에 읽�
     assert.ok(!snapshot.visibleText.includes('about:blank #10'), snapshot.visibleText);
   });
 });
+
+run('상한(8) 밖의 about:blank iframe은 확인 상한을 넘기면 확인하지 못한 개수만 visibleText에 알린다', () =>
+  withController('/non-empty-blank-probe-cap', async ({ ctl }) => {
+    const snapshot = await ctl.takeSnapshot(TAB_ID);
+    const lastProbed = MAX_FRAME_TEXTS + MAX_OVER_CAP_FRAME_PROBES;
+    assert.ok(snapshot.visibleText.includes(`about:blank #${lastProbed}]`), snapshot.visibleText);
+    assert.ok(!snapshot.visibleText.includes(`about:blank #${lastProbed + 1}`), snapshot.visibleText);
+    assert.ok(snapshot.visibleText.includes('[about:blank 프레임 1개 확인 못 함]'), snapshot.visibleText);
+  }));
 
 run('Page.crash 이후 evaluate는 응답 시간 초과를 기다리지 않고 탭 렌더러 충돌로 즉시 실패한다', () =>
   withController('/quiet', async ({ ctl, session }) => {
