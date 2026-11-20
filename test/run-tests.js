@@ -22907,6 +22907,9 @@ async function testResultSchemaParsingAndTypeChecks() {
   const optionalOmitted = validateStructuredAnswer('{"name":"item","count":0}', schema);
   assert.deepStrictEqual(optionalOmitted, { ok: true, value: { name: 'item', count: 0 } });
 
+  const optionalNulls = validateStructuredAnswer('{"name":"item","count":0,"active":null,"items":["x"],"meta":null}', schema);
+  assert.deepStrictEqual(optionalNulls, { ok: true, value: { name: 'item', count: 0, items: ['x'] } });
+
   const extraKey = validateStructuredAnswer('{"name":"item","count":1,"extra":"nope"}', schema);
   assert.strictEqual(extraKey.ok, false);
   assert.match(extraKey.reason, /스키마에 없는 필드 "extra"/);
@@ -22915,9 +22918,15 @@ async function testResultSchemaParsingAndTypeChecks() {
   assert.strictEqual(missingReq.ok, false);
   assert.match(missingReq.reason, /필수 필드 "count"/);
 
-  const wrongTypes = validateStructuredAnswer('{"name":123,"count":"1","active":1,"items":{},"meta":null}', schema);
+  const wrongTypes = validateStructuredAnswer('{"name":123,"count":"1","active":1,"items":{}}', schema);
   assert.strictEqual(wrongTypes.ok, false);
-  assert.strictEqual(wrongTypes.errors.length, 5);
+  assert.strictEqual(wrongTypes.errors.length, 4);
+  const requiredNull = validateStructuredAnswer('{"name":null,"count":null}', schema);
+  assert.strictEqual(requiredNull.ok, false);
+  assert.deepStrictEqual(requiredNull.errors, [
+    '필드 "name"의 타입은 string이어야 합니다.',
+    '필드 "count"의 타입은 number이어야 합니다.',
+  ]);
   assert.match(parseResultJson('').error, /[가-힣]/);
   assert.match(parseResultJson('[1, 2]').error, /[가-힣]/);
 

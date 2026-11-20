@@ -5501,6 +5501,22 @@ export class CdpController {
     }
   }
 
+  async focusedEnterFormAction(tabId) {
+    try {
+      return await this.withSession(tabId, async (target) => {
+        const res = await this.evaluate(target, `(() => {
+          ${labelHelpersSource()}
+          let el = document.activeElement;
+          while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
+          return el ? resolvedFormActionOf(el) || enterFormActionOf(el) : '';
+        })()`);
+        return typeof res === 'string' ? res : '';
+      });
+    } catch {
+      return null;
+    }
+  }
+
   async runPageScript(tabId, { code }) {
     return this.withSession(tabId, async (target) => {
       const source = String(code || '');
