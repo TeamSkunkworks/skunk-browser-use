@@ -7452,6 +7452,41 @@ run('업로드: accept=".txt" webkitdirectory 입력은 대량 파일 열거가 
     }
   }));
 
+run('업로드: webkitdirectory 열거가 대기 시간을 넘기면 실패 후 늦게 끝난 열거가 입력을 다시 채우지 않는다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-webkitdir-late-'));
+    const largeFolder = path.join(rootDir, 'latedir');
+    try {
+      for (let d = 0; d < 40; d += 1) {
+        const sub = path.join(largeFolder, `sub-${d}`);
+        fs.mkdirSync(sub, { recursive: true });
+        for (let i = 0; i < 100; i += 1) fs.writeFileSync(path.join(sub, `file-${i}.txt`), 'x');
+      }
+      await page.setContent('<input id="late-dir" type="file" webkitdirectory>');
+      await page.evaluate(() => {
+        window.__lateChangeCounts = [];
+        window.addEventListener('change', (event) => {
+          if (event.target.id === 'late-dir') window.__lateChangeCounts.push(event.target.files.length);
+        }, true);
+      });
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const ref = snapshot.interactiveElements.find((el) => el.id === 'late-dir').ref;
+      ctl.uploadDirectoryWaitMs = 0;
+
+      const uploaded = await ctl.upload(TAB_ID, { ref, path: largeFolder, allowedContext: `Upload ${largeFolder}` });
+      assert.deepStrictEqual(uploaded, { ok: false, reason: 'upload_not_applied' });
+
+      const deadline = Date.now() + 15000;
+      while (!(await page.evaluate(() => window.__lateChangeCounts.some((count) => count > 0))) && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      assert.ok(await page.evaluate(() => window.__lateChangeCounts.some((count) => count > 0)), 'late enumeration never delivered a change');
+      assert.equal(await page.$eval('#late-dir', (input) => input.files.length), 0);
+    } finally {
+      fs.rmSync(rootDir, { recursive: true, force: true });
+    }
+  }));
+
 run('업로드: 존재하지 않는 파일이나 디렉터리를 일반 file input에 올리면 file_not_found를 반환하고 입력을 비운다', () =>
   withController('/quiet', async ({ page, ctl }) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-upload-missing-'));
