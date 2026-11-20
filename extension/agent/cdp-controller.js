@@ -2676,6 +2676,7 @@ export function scrubSnapshotOutput(snapshot, secretEntries = []) {
         ...(typeof item.placeholder === 'string' ? { placeholder: scrub(item.placeholder) } : {}),
         ...(typeof item.title === 'string' ? { title: scrub(item.title) } : {}),
         ...(typeof item.alt === 'string' ? { alt: scrub(item.alt) } : {}),
+        ...(typeof item.iconAlt === 'string' ? { iconAlt: scrub(item.iconAlt) } : {}),
         ...(item.context !== undefined ? { context: scrubContext(item.context) } : {}),
         ...(Array.isArray(item.options) ? { options: item.options.map((opt) => (typeof opt === 'string' ? scrub(opt) : opt)) } : {}),
       };

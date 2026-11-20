@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- 버튼이나 링크 안 아이콘 이미지(`<img alt>`, `<input type="image" alt>`)의 `alt`만 바뀌어도 화면 변화가 없는 것으로 오인해 스톨 판정으로 작업을 멈추던 문제를 고쳤습니다. 이제 컨트롤마다 `iconAlt`를 기록하고 스냅샷 판정과 페이지 지문이 모두 이 값을 비교합니다. 숨겨진 이미지(`display:none`, `hidden`, `aria-hidden="true"`, 크기 0, `visibility:hidden`)는 건너뛰어 `iconAlt`에 넣지 않습니다. 컨트롤당 5개까지 세는 상한도 보이는 이미지에만 적용하며, 각 `alt`는 80자까지만 읽습니다. 민감한 컨트롤의 `iconAlt`는 `isSecret`이면 빈 문자열로 두고, 그 밖의 민감 컨트롤이면 `(filled, N chars)`로 가립니다. 반면 `text`는 `isSecret` 컨트롤도 `(filled, N chars)`로 적으므로 `iconAlt`와 규칙이 다릅니다. 모델에 보내는 관찰 문장에는 넣지 않습니다. (#1149)
+
 - 스냅샷의 `[frame ...]` label이 URL의 `?`와 `#` 뒤만 잘라 적던 탓에, userinfo(`user:pass@`)나 `blob:`·`data:` 뒤 내용이 그대로 보이던 문제를 고쳤습니다. 이제 스냅샷도 `read`와 같은 `redactNetUrl` 규칙으로 label을 가려 두 경로가 같은 기준의 label을 씁니다. `about:blank`와 `about:srcdoc`은 가리지 않고 그대로 둡니다. 그 밖의 `about:` URL은 `?`와 `#` 앞부분만 남깁니다. 그 외 스킴(`file:`, `chrome-extension:` 등)은 스킴만 남겨 `읽지 못한 프레임` 안내에서 구별되지 않을 수 있습니다. (#1186)
 
 - 키보드 Enter·Space로 실행되는 동작의 목적지 확인 범위를 넓혔습니다. 포커스된 요소를 읽을 때 Space는 제출 버튼의 폼 action만, Enter는 입력창 폼 action·제출 버튼 `formaction`·포커스된 링크 주소를 목적지로 보고, 같은 출처 iframe 안의 포커스도 읽습니다. 차단·항상 확인 규칙이 걸린 실행에서 포커스를 읽지 못하면 실행 기록에 `목적지 미확인`을 남깁니다. 확인 카드를 허용했거나 허용 규칙으로 카드를 생략한 키 입력은 실행 직전에 목적지를 다시 읽어, 처음 읽은 목적지와 다르면 실행하지 않고 건너뜁니다. (#1173)
