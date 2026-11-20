@@ -5512,12 +5512,7 @@ export class CdpController {
           while (el) {
             while (el.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
             if (!/^(?:iframe|frame)$/i.test(el.tagName)) break;
-            let doc;
-            try {
-              doc = el.contentDocument;
-            } catch {
-              return null;
-            }
+            const doc = el.contentDocument;
             if (!doc) return null;
             el = doc.activeElement;
           }

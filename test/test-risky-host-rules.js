@@ -677,6 +677,37 @@ test('a block rule on the focused form destination names the destination host in
   assert.match(res.reason, /키보드로 동작 실행\(목적지 checkout\.pay\.example\.com\)/);
 });
 
+test('a confirmed Enter key press is skipped when the focused destination changes before it runs', async () => {
+  const destinations = ['https://pay.example.com/checkout', 'https://pay.example.com/other'];
+  const logs = [];
+  const loop = loopWith({
+    cdpController: { focusedKeyDestination: async () => destinations.shift() },
+    riskyHostRules: [{ host: 'pay.example.com', mode: 'confirm' }],
+    onConfirmRisky: async () => 'allow',
+    onStepLog: (entry) => logs.push(entry),
+  });
+  assert.deepEqual(await enforce(loop, SHOP_URL, ENTER_KEY), { status: 'skip' });
+  assert.equal(logs.at(-1).status, '건너뜀');
+});
+
+test('a confirmed Enter key press runs when the focused destination is unchanged', async () => {
+  const loop = focusedDestinationLoop('https://pay.example.com/checkout', {
+    riskyHostRules: [{ host: 'pay.example.com', mode: 'confirm' }],
+    onConfirmRisky: async () => 'allow',
+  });
+  assert.deepEqual(await enforce(loop, SHOP_URL, ENTER_KEY), { status: 'allow' });
+});
+
+test('an allow rule that skips the Enter key card still skips the press when the focused destination changes', async () => {
+  const destinations = ['https://shop.example.com/checkout', 'https://shop.example.com/other'];
+  const loop = loopWith({
+    cdpController: { focusedKeyDestination: async () => destinations.shift() },
+    riskyHostRules: [{ host: 'shop.example.com', mode: 'allow' }],
+    confirmRiskyActions: true,
+  });
+  assert.deepEqual(await enforce(loop, SHOP_URL, ENTER_KEY), { status: 'skip' });
+});
+
 test('read-only actions between host-rule blocks do not reset the blocked streak', async () => {
   const loop = loopWith({ riskyHostRules: [{ host: 'shop.example.com', mode: 'block' }] });
   const blocked = () => enforce(loop, SHOP_URL, { action: 'click', ref: 2 }, PAY_BUTTON);

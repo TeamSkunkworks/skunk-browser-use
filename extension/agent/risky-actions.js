@@ -15,7 +15,7 @@ function pressedKeyName(key) {
   return String(key ?? '').split('+').pop().trim();
 }
 
-export function isEnterKeyPress(action) {
+function isEnterKeyPress(action) {
   return action?.action?.toLowerCase() === 'press_key' && ENTER_KEY_PATTERN.test(pressedKeyName(action.key));
 }
 

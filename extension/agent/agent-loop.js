@@ -42,6 +42,11 @@ const CHANGED_POINT_SKIP = Object.freeze({
   skipReason: '실행 직전에 클릭 대상을 다시 확인하지 못했거나 대상이 바뀌어 이번 동작을 실행하지 않았습니다. 이 동작을 다시 시도하지 말고 새 스냅샷에서 대상을 다시 확인하세요.',
   stepReason: '실행 직전에 클릭 대상을 다시 확인하지 못했거나 대상이 바뀌어 실행하지 않았습니다.',
 });
+const CHANGED_FOCUS_SKIP = Object.freeze({
+  skipReason: '실행 직전에 포커스된 요소의 목적지를 다시 확인하지 못했거나 목적지가 바뀌어 이번 키 입력을 실행하지 않았습니다. 이 키 입력을 다시 시도하지 말고 새 스냅샷에서 포커스된 요소를 다시 확인하세요.',
+  stepReason: '실행 직전에 포커스된 요소의 목적지를 다시 확인하지 못했거나 목적지가 바뀌어 실행하지 않았습니다.',
+});
+
 const USER_SKIP = Object.freeze({
   skipReason: '사용자가 이번 동작을 건너뛰었습니다. 이 동작을 다시 시도하지 말고 다른 방법을 찾거나 사용자에게 안내하세요.',
   stepReason: '사용자 확인에서 이번 동작을 건너뛰었습니다.',
@@ -1932,10 +1937,11 @@ export class AgentLoop {
     if (needsPointInspect && typeof this.cdpController?.inspectPoint === 'function') {
       inspectedElement = await ignoreErrorAsync(() => this.cdpController.inspectPoint(this.targetTabId, { x: action.x, y: action.y }), null);
     }
+    let focusedKey = null;
     let focusedDestination = null;
     if (this.riskyHostRules.length > 0 && isActivationKeyPress(action) && typeof this.cdpController?.focusedKeyDestination === 'function') {
-      const key = isSpaceKeyPress(action) ? 'Space' : 'Enter';
-      focusedDestination = await ignoreErrorAsync(() => this.cdpController.focusedKeyDestination(this.targetTabId, { key }), null);
+      focusedKey = isSpaceKeyPress(action) ? 'Space' : 'Enter';
+      focusedDestination = await ignoreErrorAsync(() => this.cdpController.focusedKeyDestination(this.targetTabId, { key: focusedKey }), null);
       if (focusedDestination === null && this.riskyHostRules.some((rule) => rule.mode !== 'allow')) {
         this.onStepLog({
           step: this.currentStep,
@@ -1988,6 +1994,9 @@ export class AgentLoop {
     if (!this.isScheduled && rule?.mode === 'allow' && riskyAllowCoversAction(risky, pageUrl, destinationUrls)) {
       if (await this.pointTargetChanged(action, needsPointInspect, inspectedElement)) {
         return this.skipRiskyAction(snapshot, action, CHANGED_POINT_SKIP);
+      }
+      if (await this.focusTargetChanged(focusedKey, focusedDestination)) {
+        return this.skipRiskyAction(snapshot, action, CHANGED_FOCUS_SKIP);
       }
       return { status: 'allow' };
     }
@@ -2046,11 +2055,16 @@ export class AgentLoop {
       }
       return { status: 'stop', reason: this.stopReason || stopReason };
     }
-    const pointChanged = decision === 'allow' && await this.pointTargetChanged(action, needsPointInspect, inspectedElement);
-    if (decision === 'skip' || pointChanged) {
-      return this.skipRiskyAction(snapshot, action, pointChanged ? CHANGED_POINT_SKIP : USER_SKIP);
+    if (decision === 'skip') {
+      return this.skipRiskyAction(snapshot, action, USER_SKIP);
     }
     if (decision === 'allow') {
+      if (await this.pointTargetChanged(action, needsPointInspect, inspectedElement)) {
+        return this.skipRiskyAction(snapshot, action, CHANGED_POINT_SKIP);
+      }
+      if (await this.focusTargetChanged(focusedKey, focusedDestination)) {
+        return this.skipRiskyAction(snapshot, action, CHANGED_FOCUS_SKIP);
+      }
       markRiskyAllowed(this.riskyState, risky);
       this.onStatusChange({ status: 'running', text: '작업 진행 중' });
       return { status: 'allow' };
@@ -2064,6 +2078,12 @@ export class AgentLoop {
     if (!needsPointInspect) return false;
     const current = await ignoreErrorAsync(() => this.cdpController?.inspectPoint?.(this.targetTabId, { x: action.x, y: action.y }), null);
     return !isSamePointTarget(inspectedElement, current);
+  }
+
+  async focusTargetChanged(key, before) {
+    if (key === null) return false;
+    const current = await ignoreErrorAsync(() => this.cdpController?.focusedKeyDestination?.(this.targetTabId, { key }), null);
+    return current !== before;
   }
 
   skipRiskyAction(snapshot, action, { skipReason, stepReason }) {
