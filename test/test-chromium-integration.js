@@ -7126,6 +7126,32 @@ run('업로드: accept=".txt" webkitdirectory 입력에 OS 메타 파일이 섞�
     }
   }));
 
+run('업로드: accept=".txt" webkitdirectory 입력은 대량 파일 열거가 끝나기 전에도 OS 메타 파일이 섞인 폴더를 거절한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-webkitdir-large-'));
+    const largeFolder = path.join(rootDir, 'largedir');
+    try {
+      fs.mkdirSync(largeFolder);
+      for (let i = 0; i < 300; i += 1) {
+        fs.writeFileSync(path.join(largeFolder, `note-${i}.txt`), 'ok');
+      }
+      fs.writeFileSync(path.join(largeFolder, '.DS_Store'), 'meta');
+      await page.setContent('<input id="accept-large-dir" type="file" webkitdirectory accept=".txt">');
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const ref = snapshot.interactiveElements.find((el) => el.id === 'accept-large-dir').ref;
+
+      const rejected = await ctl.upload(TAB_ID, {
+        ref,
+        path: largeFolder,
+        allowedContext: `Upload ${largeFolder}`,
+      });
+      assert.deepStrictEqual(rejected, { ok: false, reason: 'file_type_not_accepted' });
+      assert.equal(await page.$eval('#accept-large-dir', (input) => input.files.length), 0);
+    } finally {
+      fs.rmSync(rootDir, { recursive: true, force: true });
+    }
+  }));
+
 run('업로드: 존재하지 않는 파일이나 디렉터리를 일반 file input에 올리면 file_not_found를 반환하고 입력을 비운다', () =>
   withController('/quiet', async ({ page, ctl }) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-upload-missing-'));

@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- `webkitdirectory` 입력에 폴더를 올릴 때 브라우저가 폴더 안 파일을 목록에 채우는 데 시간이 걸리면, 확인 시점에 파일이 0개로 읽혀 `upload_not_applied`로 실패하던 문제를 고쳤습니다. 이제 `change` 이벤트가 올 때까지 최대 2초 기다린 뒤 파일 목록을 읽으므로, `.txt`만 허용하는 입력에 `.DS_Store`·`Thumbs.db` 같은 OS 메타 파일이 섞인 폴더를 올리면 `file_type_not_accepted`로 거절하고 입력을 비웁니다. (#1147)
+
 - 페이지 관찰(`takeSnapshot`)이 열린(open) shadow root 안의 `about:blank`·`srcdoc` iframe 내용을 빠뜨리던 문제를 고쳤습니다. 스냅샷은 이제 shadow root 안의 iframe도 DOM 순서대로 읽습니다. 프레임 상한(8개)을 넘긴 프레임은 말없이 빠지지 않도록 `visibleText` 끝에 `[읽지 못한 프레임: about:blank #9, about:blank #10]` 형식의 안내로 알립니다. 상한 밖 srcdoc·same-origin 프레임은 내용을 확인하지 않고 바로 안내에 넣습니다. `about:blank` 프레임만 빈 내용 확인을 최대 32개까지 하며, 빈 `about:blank` 프레임은 안내에 넣지 않습니다. 확인 상한을 넘긴 `about:blank` 프레임은 `[about:blank 프레임 N개 확인 못 함]`으로 개수만 알립니다. (#1167)
 
 - agy 상태 확인 응답(`status_result`)은 요청 `id`가 일치하는 상태 확인에만 연결하도록 고쳤습니다. 시간 초과된 확인의 늦은 응답이나 `id`가 없는 응답이 진행 중인 다른 상태 확인(예: 강제 확인)을 끝내던 문제를 막았고, 일치하는 요청이 없는 응답은 버립니다. (#1171)

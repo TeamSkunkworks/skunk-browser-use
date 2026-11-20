@@ -122,6 +122,8 @@ const SETTLE_STALE_REQUEST_MS = 1000;
 const SETTLE_REPEAT_LIMIT = 3;
 const SETTLE_POLL_MS = 40;
 const SETTLE_POLL_MIN_MS = 5;
+const UPLOAD_DIRECTORY_WAIT_MS = 2000;
+const UPLOAD_DIRECTORY_POLL_MS = 25;
 
 export function hiddenSettleDelayMs(idle, quietMs) {
   if (!(idle >= 0) || idle >= quietMs) return SETTLE_POLL_MS;
@@ -5375,6 +5377,12 @@ export class CdpController {
           objectId: trackerId,
           functionDeclaration: `async function() {
             const input = this.input;
+            if (input.webkitdirectory) {
+              const deadline = Date.now() + ${UPLOAD_DIRECTORY_WAIT_MS};
+              while (!this.changed && Date.now() < deadline) {
+                await new Promise((resolve) => setTimeout(resolve, ${UPLOAD_DIRECTORY_POLL_MS}));
+              }
+            }
             const attached = Array.from(input.files || []);
             let allReadable = attached.length > 0;
             for (const file of attached) {
