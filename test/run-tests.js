@@ -13,12 +13,12 @@ import http from 'http';
 import { startBridge, summarizeTurnMetrics, isAllowedHost, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, armIdleClose, sessions, wss, installBridgeShutdown, extractWsToken, isAllowedExtensionOrigin, getAllowedExtensionOrigins, setSessionFactory, resetSessionFactory, askSession, armStandbySession, closeStandbySession, standbySessions, STANDBY_IDLE_LIMIT_MS } from '../bridge/server.js';
 import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, invalidateAgyStatusCache, isAgyLoginFailure, cachedAvailableModels, extractAndValidateAction, actionSchemaFor, buildObservation, buildSessionPreamble, logFailureLines, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy, killProcessTree, stripAnsi, pageIdentities } from '../bridge/agy-client.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from '../extension/agent/ignore-error.js';
-import { buildFocusAndSelectScript, buildSettleScript, buildSettleWatchScript, buildSettleReadScript, buildSettleStopScript, buildReadValueScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildDropTargetScript, buildFindSearchScript, buildSiteToolScript, flattenFrameTree, formatConsoleRow, networkIsQuiet, hiddenSettleDelayMs, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, findUploadAcceptMismatch, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, scrubSnapshotOutput, keyDescriptor, modifierBits, splitKeyCombo, MAX_CHILD_FRAMES, MAX_BLANK_FRAME_PROBES, MAX_FRAME_CONCURRENCY, FRAME_READ_TIMEOUT_MS } from '../extension/agent/cdp-controller.js';
+import { buildFocusAndSelectScript, buildSettleScript, buildSettleWatchScript, buildSettleReadScript, buildSettleStopScript, buildReadValueScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildDropTargetScript, buildFindSearchScript, buildSiteToolScript, flattenFrameTree, formatConsoleRow, networkIsQuiet, hiddenSettleDelayMs, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, findUploadAcceptMismatch, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, scrubSnapshotOutput, keyDescriptor, modifierBits, splitKeyCombo, MAX_CHILD_FRAMES, MAX_FRAME_CONCURRENCY, FRAME_READ_TIMEOUT_MS } from '../extension/agent/cdp-controller.js';
 import { encodeGif } from '../extension/agent/gif-encoder.js';
 import { encodeGifInWorker } from '../extension/agent/gif-worker-client.js';
 import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, GIF_MAX_WIDTH, gifBitmapOptions, gifFrameSize, jpegFrameSize, jpegPixelSize, rasterizeGifFrames } from '../extension/agent/gif-frames.js';
 import { revokeGifObjectUrl, assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/gif-object-url.js';
-import { maskSensitiveText, maskSensitivePlainText, sensitiveFieldFlags, sensitiveValueFlags, labelHelpersSource, getSnapshotScript, composePageText, formatObservationLine, formatObservationLines } from '../extension/agent/dom-snapshot.js';
+import { maskSensitiveText, maskSensitivePlainText, sensitiveFieldFlags, sensitiveValueFlags, labelHelpersSource, getSnapshotScript, composePageText, formatObservationLine, formatObservationLines, MAX_FRAME_PROBES, unreadFramesNote } from '../extension/agent/dom-snapshot.js';
 import { clampInt, sliceRead, sliceTable, textDigest, formatSearchDetail, formatToolsDetail, publicPageUrl, clipText, capTextOnce, capTextWithin, textHelpersSource, serializePageValue, countPdfPages, sanitizeDownloadFilename, sanitizePdfFilename, decodeBase64Pdf, MAX_DOWNLOAD_BYTES } from '../extension/agent/page-tools.js';
 import { createSecretVault } from '../extension/secret-values.js';
 import { buildExtractTableScript, formatExtractedTable } from '../extension/agent/cdp-controller.js';
@@ -6656,8 +6656,8 @@ async function testPageReading() {
     formatExtractedTable({
       ...excludedHidden,
       frame: { frameId: 'f2', sessionId: '', url: 'about:srcdoc' },
-    }).detail.startsWith('source=frame about: '),
-    'srcdoc child-frame table reports redacted about: scheme',
+    }).detail.startsWith('source=frame about:srcdoc '),
+    'srcdoc child-frame table keeps the about:srcdoc label',
   );
   assert.ok(
     formatExtractedTable({
@@ -19068,6 +19068,12 @@ async function testCustomRoleDiscoveryFailureStillSnapshots() {
   console.log('✓ Custom role discovery failure still returns a snapshot and skips the cache.');
 }
 
+function testUnreadFrameNoteCapsLabelList() {
+  assert.strictEqual(unreadFramesNote(['about:srcdoc', 'about:blank #9']), '[읽지 못한 프레임: about:srcdoc, about:blank #9]');
+  assert.strictEqual(unreadFramesNote(['a', 'b', 'c', 'd', 'e']), '[읽지 못한 프레임: a, b, c, d, e]');
+  assert.strictEqual(unreadFramesNote(['a', 'b', 'c', 'd', 'e', 'f', 'g']), '[읽지 못한 프레임: a, b, c, d, e 외 2개]');
+}
+
 async function testUnreadChildFrameDoesNotCacheSnapshot() {
   const ctl = new CdpController();
   ctl.session = { tabId: 1, target: { tabId: 1 }, rootFrameId: 'main' };
@@ -19185,6 +19191,13 @@ async function testUnreadChildFrameDoesNotCacheSnapshot() {
   assert.ok(ctl.cachedSnapshot, 'visited===0 with crossOriginFrames must still cache');
   await ctl.captureSnapshot(1, { tabId: 1 });
   assert.equal(mainReads, mainBeforeHint + 1);
+
+  crossOriginHints = ['about:srcdoc'];
+  ctl.cachedSnapshot = null;
+  ctl.cachedFingerprint = '';
+  const srcdocHinted = await ctl.captureSnapshot(1, { tabId: 1 });
+  assert.deepStrictEqual(srcdocHinted.unreadFrames, ['about:srcdoc']);
+  assert.deepStrictEqual(srcdocHinted.crossOriginFrames, ['about:srcdoc']);
 
   crossOriginHints = [];
   ctl.cachedSnapshot = null;
@@ -20384,7 +20397,7 @@ async function testEmptyBlankFramesDoNotConsumeBlankCap() {
     detail: 'hidden (읽은 프레임 기준)\n[읽지 못한 프레임: about:blank #9]',
   });
 
-  const nullSummaryEmptyTotal = MAX_BLANK_FRAME_PROBES + 8;
+  const nullSummaryEmptyTotal = MAX_FRAME_PROBES + 8;
   const nullSummaryEmpty = createBlankController(
     Array.from({ length: nullSummaryEmptyTotal }, () => ({ nonEmpty: false })),
     { withSummary: false },
@@ -20394,17 +20407,17 @@ async function testEmptyBlankFramesDoNotConsumeBlankCap() {
   }, async () => assert.fail('empty blank frame should not be visited'));
   assert.equal(nullSummaryOutcome.visited, 0);
   assert.deepStrictEqual(nullSummaryOutcome.unread, []);
-  assert.equal(nullSummaryOutcome.uncertainBlankCount, nullSummaryEmptyTotal - MAX_BLANK_FRAME_PROBES);
-  assert.ok(nullSummaryEmpty.getIsolatedWorldCalls() <= MAX_BLANK_FRAME_PROBES, `expected at most ${MAX_BLANK_FRAME_PROBES} isolated world calls, got ${nullSummaryEmpty.getIsolatedWorldCalls()}`);
+  assert.equal(nullSummaryOutcome.uncertainBlankCount, nullSummaryEmptyTotal - MAX_FRAME_PROBES);
+  assert.ok(nullSummaryEmpty.getIsolatedWorldCalls() <= MAX_FRAME_PROBES, `expected at most ${MAX_FRAME_PROBES} isolated world calls, got ${nullSummaryEmpty.getIsolatedWorldCalls()}`);
 
   const nullSummaryReadText = await nullSummaryEmpty.ctl.readFrameTexts({ tabId: 1 });
-  assert.equal(nullSummaryReadText, `[about:blank 프레임 ${nullSummaryEmptyTotal - MAX_BLANK_FRAME_PROBES}개 확인 못 함]`);
+  assert.equal(nullSummaryReadText, `[about:blank 프레임 ${nullSummaryEmptyTotal - MAX_FRAME_PROBES}개 확인 못 함]`);
 
   const nullSummaryHidden = await nullSummaryEmpty.ctl.waitFor(1, { text: 'TARGET', state: 'hidden', timeoutMs: 300 });
   assert.deepStrictEqual(nullSummaryHidden, {
     ok: true,
-    uncertainBlankCount: nullSummaryEmptyTotal - MAX_BLANK_FRAME_PROBES,
-    detail: `hidden (읽은 프레임 기준)\n[about:blank 프레임 ${nullSummaryEmptyTotal - MAX_BLANK_FRAME_PROBES}개 확인 못 함]`,
+    uncertainBlankCount: nullSummaryEmptyTotal - MAX_FRAME_PROBES,
+    detail: `hidden (읽은 프레임 기준)\n[about:blank 프레임 ${nullSummaryEmptyTotal - MAX_FRAME_PROBES}개 확인 못 함]`,
   });
 
   const timeoutThenEight = createBlankController([
@@ -20440,10 +20453,10 @@ async function testEmptyBlankFramesDoNotConsumeBlankCap() {
   assert.equal(fallbackEmptyThenContentOutcome.results[0].value.frameId, 'blank-10');
   assert.equal(fallbackEmptyThenContentOutcome.results[0].value.read.text, 'FALLBACK-CONTENT');
   assert.equal(fallbackEmptyThenContent.getIsolatedWorldCalls(), 11);
-  assert.ok(fallbackEmptyThenContent.getIsolatedWorldCalls() <= MAX_BLANK_FRAME_PROBES);
+  assert.ok(fallbackEmptyThenContent.getIsolatedWorldCalls() <= MAX_FRAME_PROBES);
 
   const fallbackOverProbeCap = createBlankController([
-    ...Array.from({ length: MAX_BLANK_FRAME_PROBES + 5 }, () => ({ nonEmpty: false })),
+    ...Array.from({ length: MAX_FRAME_PROBES + 5 }, () => ({ nonEmpty: false })),
     { nonEmpty: true, hasTarget: true, text: 'BEYOND-PROBE-CAP' },
   ], { withSummary: false });
   const fallbackOverProbeCapOutcome = await fallbackOverProbeCap.ctl.eachChildFrame({ tabId: 1 }, {
@@ -20453,7 +20466,7 @@ async function testEmptyBlankFramesDoNotConsumeBlankCap() {
   assert.equal(fallbackOverProbeCapOutcome.visited, 0);
   assert.deepStrictEqual(fallbackOverProbeCapOutcome.unread, []);
   assert.equal(fallbackOverProbeCapOutcome.uncertainBlankCount, 6);
-  assert.equal(fallbackOverProbeCap.getIsolatedWorldCalls(), MAX_BLANK_FRAME_PROBES);
+  assert.equal(fallbackOverProbeCap.getIsolatedWorldCalls(), MAX_FRAME_PROBES);
 
   const manyEmptyThenOneContent = createBlankController([
     ...Array.from({ length: 30 }, () => ({ nonEmpty: false })),
@@ -20471,10 +20484,10 @@ async function testEmptyBlankFramesDoNotConsumeBlankCap() {
   assert.equal(manyEmptyThenOneOutcome.uncertainBlankCount, 0);
   assert.equal(manyEmptyThenOneOutcome.results[0].value.frameId, 'blank-30');
   assert.equal(manyEmptyThenOneOutcome.results[0].value.read.text, 'TRAILING-CONTENT');
-  assert.ok(manyEmptyThenOneContent.getIsolatedWorldCalls() <= MAX_BLANK_FRAME_PROBES, `expected at most ${MAX_BLANK_FRAME_PROBES} isolated world calls, got ${manyEmptyThenOneContent.getIsolatedWorldCalls()}`);
+  assert.ok(manyEmptyThenOneContent.getIsolatedWorldCalls() <= MAX_FRAME_PROBES, `expected at most ${MAX_FRAME_PROBES} isolated world calls, got ${manyEmptyThenOneContent.getIsolatedWorldCalls()}`);
   assert.equal(manyEmptyThenOneContent.getIsolatedWorldCalls(), 31);
 
-  const childSessionBlankTotal = MAX_BLANK_FRAME_PROBES + 3;
+  const childSessionBlankTotal = MAX_FRAME_PROBES + 3;
   const childSessionBlankCtl = new CdpController();
   childSessionBlankCtl.childSessions = new Map(
     Array.from({ length: childSessionBlankTotal }, (_, index) => [
@@ -20564,7 +20577,7 @@ async function testEmptyBlankFramesDoNotConsumeBlankCap() {
   findBlankCtl.scopeFor = async (target) => ({ target, contextId: undefined });
   findBlankCtl.evaluateScoped = async () => ({ ok: false, reason: 'not_found' });
   findBlankCtl.childSessions = new Map(
-    Array.from({ length: MAX_BLANK_FRAME_PROBES + 3 }, (_, index) => [
+    Array.from({ length: MAX_FRAME_PROBES + 3 }, (_, index) => [
       `find-blank-${index}`,
       { type: 'iframe', sessionId: `find-blank-${index}`, url: 'about:blank' },
     ]),
@@ -20682,7 +20695,7 @@ async function testCollectChildFramesReportsBeyondCapBlankFrames() {
 
   const overCapWithCross = createObsBlankController({
     crossCount: MAX_CHILD_FRAMES + 1,
-    blankConfigs: Array.from({ length: MAX_BLANK_FRAME_PROBES + 3 }, () => ({ nonEmpty: false })),
+    blankConfigs: Array.from({ length: MAX_FRAME_PROBES + 3 }, () => ({ nonEmpty: false })),
   });
   const overCapSnap = makeSnapshot();
   await overCapWithCross.ctl.collectChildFrames({ tabId: 1 }, overCapSnap);
@@ -20691,18 +20704,18 @@ async function testCollectChildFramesReportsBeyondCapBlankFrames() {
     overCapSnap.overflowNote,
     `읽지 못한 프레임: https://cross-${MAX_CHILD_FRAMES}.test/\n[about:blank 프레임 3개 확인 못 함]`,
   );
-  assert.strictEqual(overCapWithCross.getBlankProbeCalls(), MAX_BLANK_FRAME_PROBES);
+  assert.strictEqual(overCapWithCross.getBlankProbeCalls(), MAX_FRAME_PROBES);
   assert.ok(overCapWithCross.getReadSnapshotFrameUrls().every((url) => url !== 'about:blank'));
 
   const overCapBlankOnly = createObsBlankController({
     crossCount: 0,
-    blankConfigs: Array.from({ length: MAX_BLANK_FRAME_PROBES + 2 }, () => ({ nonEmpty: false })),
+    blankConfigs: Array.from({ length: MAX_FRAME_PROBES + 2 }, () => ({ nonEmpty: false })),
   });
   const blankOnlySnap = makeSnapshot();
   await overCapBlankOnly.ctl.collectChildFrames({ tabId: 1 }, blankOnlySnap);
   assert.strictEqual(blankOnlySnap.unreadFrames, undefined);
   assert.strictEqual(blankOnlySnap.overflowNote, '[about:blank 프레임 2개 확인 못 함]');
-  assert.strictEqual(overCapBlankOnly.getBlankProbeCalls(), MAX_BLANK_FRAME_PROBES);
+  assert.strictEqual(overCapBlankOnly.getBlankProbeCalls(), MAX_FRAME_PROBES);
   assert.deepStrictEqual(overCapBlankOnly.getReadSnapshotFrameUrls(), []);
 
   console.log('✓ collectChildFrames reports beyond-cap about:blank frames and omits confirmed-empty blanks.');
@@ -23637,6 +23650,7 @@ const TEST_SUITES = [
   ['Frames and manifest', [
     testExternalFrameFingerprintCoverage,
     testCustomRoleDiscoveryFailureStillSnapshots,
+    testUnreadFrameNoteCapsLabelList,
     testUnreadChildFrameDoesNotCacheSnapshot,
     testExternalFramePreReadCapStillCachesSnapshot,
     testExternalFramePreReadPartialUnreadableDoesNotCacheSnapshot,
