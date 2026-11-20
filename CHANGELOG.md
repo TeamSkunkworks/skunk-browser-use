@@ -6,6 +6,8 @@
 
 - 페이지 관찰(`takeSnapshot`)이 열린(open) shadow root 안의 `about:blank`·`srcdoc` iframe 내용을 빠뜨리던 문제를 고쳤습니다. 스냅샷은 이제 shadow root 안의 iframe도 DOM 순서대로 읽습니다. 프레임 상한(8개)을 넘긴 프레임은 말없이 빠지지 않도록 `visibleText` 끝에 `[읽지 못한 프레임: about:blank #9, about:blank #10]` 형식의 안내로 알립니다. 상한 밖 srcdoc·same-origin 프레임은 내용을 확인하지 않고 바로 안내에 넣습니다. `about:blank` 프레임만 빈 내용 확인을 최대 32개까지 하며, 빈 `about:blank` 프레임은 안내에 넣지 않습니다. 확인 상한을 넘긴 `about:blank` 프레임은 `[about:blank 프레임 N개 확인 못 함]`으로 개수만 알립니다. (#1167)
 
+- agy 상태 확인 응답(`status_result`)은 요청 `id`가 일치하는 상태 확인에만 연결하도록 고쳤습니다. 시간 초과된 확인의 늦은 응답이나 `id`가 없는 응답이 진행 중인 다른 상태 확인(예: 강제 확인)을 끝내던 문제를 막았고, 일치하는 요청이 없는 응답은 버립니다. (#1171)
+
 - 구조화 답변(`resultSchema`)에서 비밀 값이 `true`·`2024`처럼 JSON 리터럴과 같으면 형식 검증이 실패하던 문제를 고쳤습니다. 이제 검증은 가리기 전 원문으로 하고, 통과한 값에만 비밀 값 마스킹을 적용해 `structured.value`에 반환합니다. 숫자·불리언 답변 값이 비밀 값과 같으면(JSON 파싱 뒤 비교해 `2024.0`도 포함) `"{{secret:이름}}"` 문자열로 가리므로 `structured.value`의 number·boolean 자리에 문자열이 올 수 있으며, 의도된 과잉 가림이니 MCP 클라이언트는 타입 값을 읽을 때 이를 감안해야 합니다. (#1163)
 
 - resultSchema의 선택 필드(`required: false`)에 `null`이 오면 타입 오류로 보지 않고 허용합니다. 검증을 통과한 `structured.value`에서는 해당 필드를 생략한 것과 같이 빼도록 했습니다. 필수 필드의 `null`은 기존처럼 타입 오류로 거절하고 한 번 다시 요청합니다. (#1164)
