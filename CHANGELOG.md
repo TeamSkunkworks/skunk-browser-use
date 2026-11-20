@@ -4,7 +4,7 @@
 
 ## [Unreleased]
 
-- 스냅샷의 `[frame ...]` label이 URL의 `?`와 `#` 뒤만 잘라 적던 탓에, userinfo(`user:pass@`)나 `blob:`·`data:` 뒤 내용이 그대로 보이던 문제를 고쳤습니다. 이제 스냅샷도 `read`와 같은 `redactNetUrl` 규칙으로 label을 가려 두 경로가 같은 기준의 label을 씁니다. `about:blank`와 `about:srcdoc`은 가리지 않고 그대로 둡니다. 그 밖의 `about:` URL은 `?`와 `#` 앞부분만 남깁니다. (#1186)
+- 스냅샷의 `[frame ...]` label이 URL의 `?`와 `#` 뒤만 잘라 적던 탓에, userinfo(`user:pass@`)나 `blob:`·`data:` 뒤 내용이 그대로 보이던 문제를 고쳤습니다. 이제 스냅샷도 `read`와 같은 `redactNetUrl` 규칙으로 label을 가려 두 경로가 같은 기준의 label을 씁니다. `about:blank`와 `about:srcdoc`은 가리지 않고 그대로 둡니다. 그 밖의 `about:` URL은 `?`와 `#` 앞부분만 남깁니다. 그 외 스킴(`file:`, `chrome-extension:` 등)은 스킴만 남겨 `읽지 못한 프레임` 안내에서 구별되지 않을 수 있습니다. (#1186)
 
 - 상한 밖 srcdoc iframe이 스냅샷과 `read`에서 서로 다르게 적히던 문제를 고쳤습니다. 스냅샷은 `about:srcdoc`으로 적었지만 `read`는 URL 가리기 함수를 거치면서 `about:`만 남아 어떤 프레임인지 알 수 없었습니다. 이제 두 경로 모두 `about:srcdoc`으로 적습니다. `읽지 못한 프레임` 안내는 label을 앞 5개까지만 나열하고 나머지는 `외 M개`로 줄여, 프레임이 많은 페이지에서 안내가 길어지지 않게 했습니다. 스냅샷(DOM 순서)과 `read`(frame tree 순서)의 `about:blank #N` 번호 기준이 다른 점은 README에 적었습니다. (#1179)
 
