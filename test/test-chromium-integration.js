@@ -7,10 +7,10 @@ import os from 'os';
 import path from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { chromium } from 'playwright';
-import { CdpController, FRAME_READ_TIMEOUT_MS, MAX_BLANK_FRAME_PROBES, scrubSnapshotOutput } from '../extension/agent/cdp-controller.js';
+import { CdpController, FRAME_READ_TIMEOUT_MS, scrubSnapshotOutput } from '../extension/agent/cdp-controller.js';
 import { pageIdentities } from '../bridge/agy-client.js';
 import { createSecretVault } from '../extension/secret-values.js';
-import { CONTEXT_ROW_TEXT_LIMIT, formatObservationLine, formatObservationLines, getSnapshotScript, MAX_FRAME_TEXTS, MAX_OVER_CAP_FRAME_PROBES } from '../extension/agent/dom-snapshot.js';
+import { CONTEXT_ROW_TEXT_LIMIT, formatObservationLine, formatObservationLines, getSnapshotScript, MAX_FRAME_PROBES, MAX_FRAME_TEXTS } from '../extension/agent/dom-snapshot.js';
 import { pageControlFailureReason, PAGE_UNCONTROLLABLE } from '../extension/agent/agent-loop.js';
 import { bytesFromBase64, jpegPixelSize } from '../extension/agent/gif-frames.js';
 import { PAGE_FINGERPRINT_SCRIPT, pageSignature, stallSignature } from '../extension/agent/page-fingerprint.js';
@@ -659,7 +659,7 @@ for (let i = 0; i < 9; i += 1) {
 </body></html>`,
   '/non-empty-blank-probe-cap': `<html><body>
 <main><p>Main host</p></main>
-${Array.from({ length: MAX_FRAME_TEXTS + MAX_OVER_CAP_FRAME_PROBES + 1 }, (_, i) => `<iframe id="blank-written-${i}" style="width:200px;height:60px"></iframe>`).join('\n')}
+${Array.from({ length: MAX_FRAME_TEXTS + MAX_FRAME_PROBES + 1 }, (_, i) => `<iframe id="blank-written-${i}" style="width:200px;height:60px"></iframe>`).join('\n')}
 <script>
 document.querySelectorAll('iframe').forEach((frame, i) => {
   frame.contentDocument.body.innerHTML = '<p>NON-EMPTY-BLANK-' + i + '</p>';
@@ -668,7 +668,7 @@ document.querySelectorAll('iframe').forEach((frame, i) => {
 </body></html>`,
   '/srcdoc-frames-over-cap': `<html><body>
 <main><p>Main host</p></main>
-${Array.from({ length: MAX_FRAME_TEXTS + MAX_OVER_CAP_FRAME_PROBES + 1 }, (_, i) => `<iframe id="srcdoc-${i}" srcdoc="<p>SRC-${i}</p>" style="width:200px;height:60px"></iframe>`).join('\n')}
+${Array.from({ length: MAX_FRAME_TEXTS + MAX_FRAME_PROBES + 1 }, (_, i) => `<iframe id="srcdoc-${i}" srcdoc="<p>SRC-${i}</p>" style="width:200px;height:60px"></iframe>`).join('\n')}
 </body></html>`,
   '/about-blank-order-mismatch': `<html><body>
 <main><p>Main host</p></main>
@@ -6701,7 +6701,7 @@ run('표 추출 iframe: 같은 출처 http iframe, srcdoc iframe, 교차 출처 
     await page.setContent('<main><p>SRCDOC-PHRASE</p></main><iframe srcdoc="<table><tr><th>Item</th><th>Count</th></tr><tr><td>Widget</td><td>42</td></tr></table>" style="width:420px;height:220px"></iframe>');
     const srcdocResult = await ctl.extractTable(TAB_ID, {});
     assert.equal(srcdocResult.ok, true, JSON.stringify(srcdocResult));
-    assert.ok(srcdocResult.detail.startsWith('source=frame about: '), srcdocResult.detail);
+    assert.ok(srcdocResult.detail.startsWith('source=frame about:srcdoc '), srcdocResult.detail);
     assert.deepStrictEqual(tableRows(srcdocResult.detail), [['Item', 'Count'], ['Widget', '42']]);
     assert.ok(endsTable(srcdocResult.detail), srcdocResult.detail);
   }));
@@ -6735,7 +6735,7 @@ run('표 추출 모달 내부 iframe: 열린 modal(role=dialog aria-modal) 안�
     );
     const result = await ctl.extractTable(TAB_ID, {});
     assert.equal(result.ok, true, JSON.stringify(result));
-    assert.ok(result.detail.startsWith('source=frame about: '), result.detail);
+    assert.ok(result.detail.startsWith('source=frame about:srcdoc '), result.detail);
     assert.deepStrictEqual(tableRows(result.detail), [['ModalCol', 'Value'], ['InnerRow', '99']]);
     assert.ok(endsTable(result.detail), result.detail);
   }));
@@ -7341,7 +7341,7 @@ run('about:blank iframe이 상한을 넘겨도 상한 밖 빈 프레임은 평�
     assert.equal(read.ok, true, JSON.stringify(read));
     assert.ok(read.detail.includes('BLANK-CAP-WRITTEN'), read.detail);
     assert.ok(!read.detail.includes('읽지 못한 프레임'), read.detail);
-    assert.ok(isolatedWorldCalls <= MAX_BLANK_FRAME_PROBES, `expected blank cap to limit isolated world calls, got ${isolatedWorldCalls}`);
+    assert.ok(isolatedWorldCalls <= MAX_FRAME_PROBES, `expected blank cap to limit isolated world calls, got ${isolatedWorldCalls}`);
   }));
 
 run('srcdoc 5개와 빈 about:blank 4개 페이지에서 없는 문구로 wait hidden이 성공하고 read에 읽지 못한 프레임 안내가 붙지 않는다', () =>
@@ -7503,24 +7503,21 @@ run('스냅샷은 상한(8)을 넘긴 about:blank iframe을 visibleText에 읽�
 run('상한(8) 밖의 about:blank iframe은 확인 상한을 넘기면 확인하지 못한 개수만 visibleText에 알린다', () =>
   withController('/non-empty-blank-probe-cap', async ({ ctl }) => {
     const snapshot = await ctl.takeSnapshot(TAB_ID);
-    const lastProbed = MAX_FRAME_TEXTS + MAX_OVER_CAP_FRAME_PROBES;
-    assert.ok(snapshot.visibleText.includes(`about:blank #${lastProbed}]`), snapshot.visibleText);
-    assert.ok(!snapshot.visibleText.includes(`about:blank #${lastProbed + 1}`), snapshot.visibleText);
+    assert.ok(snapshot.visibleText.includes('[읽지 못한 프레임: about:blank #9, about:blank #10, about:blank #11, about:blank #12, about:blank #13 외 27개]'), snapshot.visibleText);
     assert.ok(snapshot.visibleText.includes('[about:blank 프레임 1개 확인 못 함]'), snapshot.visibleText);
   }));
 
-run('상한(8)과 확인 예산(32)을 넘는 srcdoc iframe도 상한 밖 프레임을 모두 읽지 못한 프레임 안내에 넣는다', () =>
+run('상한(8)과 확인 예산(32)을 넘는 srcdoc iframe은 label을 about:srcdoc으로 적고 앞 5개만 안내에 넣는다', () =>
   withController('/srcdoc-frames-over-cap', async ({ ctl }) => {
+    const notice = '[읽지 못한 프레임: about:srcdoc, about:srcdoc, about:srcdoc, about:srcdoc, about:srcdoc 외 28개]';
     const snapshot = await ctl.takeSnapshot(TAB_ID);
     assert.ok(snapshot.visibleText.includes('SRC-7'), snapshot.visibleText);
     assert.ok(!snapshot.visibleText.includes('SRC-8'), snapshot.visibleText);
-    const snapshotNotice = snapshot.visibleText.match(/\[읽지 못한 프레임: ([^\]]*)\]/)?.[1].split(', ') ?? [];
-    assert.equal(snapshotNotice.length, MAX_OVER_CAP_FRAME_PROBES + 1, snapshot.visibleText);
+    assert.ok(snapshot.visibleText.includes(notice), snapshot.visibleText);
 
     const read = await ctl.readText(TAB_ID, {});
     assert.equal(read.ok, true, JSON.stringify(read));
-    const readNotice = read.detail.match(/\[읽지 못한 프레임: ([^\]]*)\]/)?.[1].split(', ') ?? [];
-    assert.equal(readNotice.length, MAX_OVER_CAP_FRAME_PROBES + 1, read.detail);
+    assert.ok(read.detail.includes(notice), read.detail);
   }));
 
 run('Page.crash 이후 evaluate는 응답 시간 초과를 기다리지 않고 탭 렌더러 충돌로 즉시 실패한다', () =>
