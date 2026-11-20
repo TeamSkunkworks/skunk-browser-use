@@ -7098,6 +7098,90 @@ run('업로드: 드롭 대상이 일부만 가려지면 가려지지 않은 지�
     }
   }));
 
+run('업로드: 세로 스크롤 상자 안의 드롭 영역은 상자를 스크롤한 뒤 drag 이벤트를 한 번씩 보내고 drop한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-drop-scroll-box-'));
+    const first = path.join(dir, 'hello.txt');
+    try {
+      fs.writeFileSync(first, 'drop-one');
+      await page.setContent(`
+        <div id="box" style="height:200px;overflow:auto">
+          <div style="height:600px"></div>
+          <div id="zone" data-agy-ref="75" style="width:200px;height:100px">zone</div>
+        </div>
+        <script>
+          window.events = [];
+          const zone = document.getElementById('zone');
+          for (const type of ['dragenter', 'dragover', 'drop']) {
+            zone.addEventListener(type, (e) => {
+              window.events.push(type);
+              if (type === 'dragover' || type === 'drop') e.preventDefault();
+              if (type === 'drop') window.dropFiles = Array.from(e.dataTransfer.files).length;
+            });
+          }
+        </script>`);
+      const result = await ctl.upload(TAB_ID, { ref: 75, path: first });
+      assert.equal(result.ok, true, JSON.stringify(result));
+      assert.equal(result.read_by, 'target');
+      assert.deepStrictEqual(
+        await page.evaluate(() => ({
+          events: window.events,
+          dropFiles: window.dropFiles,
+          boxScrolled: document.getElementById('box').scrollTop > 0,
+        })),
+        { events: ['dragenter', 'dragover', 'drop'], dropFiles: 1, boxScrolled: true },
+      );
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }));
+
+run('업로드: 높이 0 래퍼는 보이는 자식 영역에 drop하고, 보이는 자식이 없으면 not_visible을 반환한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-drop-zero-wrap-'));
+    const first = path.join(dir, 'hello.txt');
+    try {
+      fs.writeFileSync(first, 'drop-one');
+      await page.setContent(`
+        <div id="wrap" data-agy-ref="76" style="width:200px;height:0">
+          <div id="stripe" style="position:absolute;left:20px;top:40px;width:160px;height:80px;background:#eee"></div>
+        </div>
+        <div id="empty" data-agy-ref="77" style="width:120px;height:0"></div>
+        <script>
+          window.events = [];
+          const wrap = document.getElementById('wrap');
+          for (const type of ['dragenter', 'dragover', 'drop']) {
+            wrap.addEventListener(type, (e) => {
+              window.events.push(type);
+              if (type === 'dragover' || type === 'drop') e.preventDefault();
+              if (type === 'drop') {
+                window.dropFiles = Array.from(e.dataTransfer.files).length;
+                window.dropAt = { x: e.clientX, y: e.clientY };
+              }
+            });
+          }
+        </script>`);
+      const dropped = await ctl.upload(TAB_ID, { ref: 76, path: first });
+      assert.equal(dropped.ok, true, JSON.stringify(dropped));
+      assert.equal(dropped.read_by, 'target');
+      assert.deepStrictEqual(
+        await page.evaluate(() => {
+          const r = document.getElementById('stripe').getBoundingClientRect();
+          const p = window.dropAt;
+          return {
+            events: window.events,
+            dropFiles: window.dropFiles,
+            insideStripe: p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom,
+          };
+        }),
+        { events: ['dragenter', 'dragover', 'drop'], dropFiles: 1, insideStripe: true },
+      );
+      assert.deepStrictEqual(await ctl.upload(TAB_ID, { ref: 77, path: first }), { ok: false, reason: 'not_visible' });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }));
+
 run('업로드: 드롭 시 document change 리스너로 파일이 새지 않고 getData 전용 정렬 드롭은 drop_unverified를 반환한다', () =>
   withController('/quiet', async ({ page, ctl }) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-drop-guard-'));

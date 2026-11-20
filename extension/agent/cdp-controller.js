@@ -371,37 +371,55 @@ function dropPointState(doc, target, chain, point) {
   return 'ok';
 }
 
+function dropAreas(target, view) {
+  const box = target.getBoundingClientRect();
+  if (box.width > 0 && box.height > 0) return [{ el: target, box }];
+  const areas = [];
+  for (const el of target.querySelectorAll('*')) {
+    if (areas.length >= 20) break;
+    const elBox = el.getBoundingClientRect();
+    if (elBox.width <= 0 || elBox.height <= 0) continue;
+    if (view.getComputedStyle(el).visibility === 'hidden') continue;
+    areas.push({ el, box: elBox });
+  }
+  return areas;
+}
+
 function findDropPoint(target, frameOffsetOf) {
   const doc = target.ownerDocument;
   const view = doc.defaultView;
-  const box = target.getBoundingClientRect();
-  const style = box.width > 0 && box.height > 0 ? view.getComputedStyle(target) : null;
-  if (!style || style.display === 'none' || style.visibility === 'hidden') return { reason: 'not_visible' };
-  const center = { x: box.left + box.width / 2, y: box.top + box.height / 2 };
-  if (dropPointState(doc, target, frameOffsetOf(doc).frames, center) === 'out_of_view') {
-    try { target.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); } catch {}
+  const style = view.getComputedStyle(target);
+  if (style.display === 'none' || style.visibility === 'hidden') return { reason: 'not_visible' };
+  let areas = dropAreas(target, view);
+  if (areas.length === 0) return { reason: 'not_visible' };
+  const first = areas[0].box;
+  const center = { x: first.left + first.width / 2, y: first.top + first.height / 2 };
+  if (dropPointState(doc, target, frameOffsetOf(doc).frames, center) !== 'ok') {
+    try { areas[0].el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); } catch {}
+    areas = dropAreas(target, view);
   }
-  const current = target.getBoundingClientRect();
   const chain = frameOffsetOf(doc).frames;
-  const left = Math.max(current.left, 0);
-  const top = Math.max(current.top, 0);
-  const right = Math.min(current.left + current.width, view.innerWidth);
-  const bottom = Math.min(current.top + current.height, view.innerHeight);
-  if (right <= left || bottom <= top) return { reason: 'out_of_view' };
   let sawCovered = false;
-  for (const fy of [0.5, 0.25, 0.75, 0.1, 0.9]) {
-    for (const fx of [0.5, 0.25, 0.75, 0.1, 0.9]) {
-      const point = { x: left + (right - left) * fx, y: top + (bottom - top) * fy };
-      const state = dropPointState(doc, target, chain, point);
-      if (state === 'ok') return point;
-      if (state === 'covered') sawCovered = true;
+  for (const { box } of areas) {
+    const left = Math.max(box.left, 0);
+    const top = Math.max(box.top, 0);
+    const right = Math.min(box.left + box.width, view.innerWidth);
+    const bottom = Math.min(box.top + box.height, view.innerHeight);
+    if (right <= left || bottom <= top) continue;
+    for (const fy of [0.5, 0.25, 0.75, 0.1, 0.9]) {
+      for (const fx of [0.5, 0.25, 0.75, 0.1, 0.9]) {
+        const point = { x: left + (right - left) * fx, y: top + (bottom - top) * fy };
+        const state = dropPointState(doc, target, chain, point);
+        if (state === 'ok') return point;
+        if (state === 'covered') sawCovered = true;
+      }
     }
   }
   return { reason: sawCovered ? 'covered' : 'out_of_view' };
 }
 
 function dropAimSource() {
-  return [outsideViewport, dropPointState, findDropPoint].map((fn) => fn.toString()).join('\n');
+  return [outsideViewport, dropAreas, dropPointState, findDropPoint].map((fn) => fn.toString()).join('\n');
 }
 
 function highlightSource(outlineColor = '#8b5cf6', boxShadow = '0 0 10px rgba(139, 92, 246, 0.6)', durationMs = 600) {
