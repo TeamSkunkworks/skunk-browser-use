@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- 스냅샷의 `[frame ...]` label이 URL의 `?`와 `#` 뒤만 잘라 적던 탓에, userinfo(`user:pass@`)나 `blob:`·`data:` 뒤 내용이 그대로 보이던 문제를 고쳤습니다. 이제 스냅샷도 `read`와 같은 `redactNetUrl` 규칙으로 label을 가려 두 경로가 같은 기준의 label을 씁니다. `about:blank`와 `about:srcdoc`은 가리지 않고 그대로 둡니다. (#1186)
+
 - 상한 밖 srcdoc iframe이 스냅샷과 `read`에서 서로 다르게 적히던 문제를 고쳤습니다. 스냅샷은 `about:srcdoc`으로 적었지만 `read`는 URL 가리기 함수를 거치면서 `about:`만 남아 어떤 프레임인지 알 수 없었습니다. 이제 두 경로 모두 `about:srcdoc`으로 적습니다. `읽지 못한 프레임` 안내는 label을 앞 5개까지만 나열하고 나머지는 `외 M개`로 줄여, 프레임이 많은 페이지에서 안내가 길어지지 않게 했습니다. 스냅샷(DOM 순서)과 `read`(frame tree 순서)의 `about:blank #N` 번호 기준이 다른 점은 README에 적었습니다. (#1179)
 
 - `webkitdirectory` 입력에 폴더를 올릴 때 브라우저가 폴더 안 파일을 목록에 채우는 데 시간이 걸리면, 확인 시점에 파일 목록이 0개로 읽혀 `accept` 검사가 건너뛰어졌습니다. 그래서 `.txt`만 허용하는 입력에 `.DS_Store`·`Thumbs.db` 같은 OS 메타 파일이 섞인 폴더를 올려도, 원래 있던 `file_type_not_accepted` 거절 대신 `upload_not_applied`로 실패했습니다. 이제 `change` 이벤트가 올 때까지 최대 5초 기다린 뒤 파일 목록을 읽으므로, 기존 검사가 제대로 동작해 해당 폴더를 `file_type_not_accepted`로 거절하고 입력을 비웁니다. (#1147)

@@ -18,10 +18,10 @@ import { encodeGif } from '../extension/agent/gif-encoder.js';
 import { encodeGifInWorker } from '../extension/agent/gif-worker-client.js';
 import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, GIF_MAX_WIDTH, gifBitmapOptions, gifFrameSize, jpegFrameSize, jpegPixelSize, rasterizeGifFrames } from '../extension/agent/gif-frames.js';
 import { revokeGifObjectUrl, assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/gif-object-url.js';
-import { maskSensitiveText, maskSensitivePlainText, sensitiveFieldFlags, sensitiveValueFlags, labelHelpersSource, getSnapshotScript, composePageText, formatObservationLine, formatObservationLines, MAX_FRAME_PROBES, unreadFramesNote } from '../extension/agent/dom-snapshot.js';
+import { maskSensitiveText, maskSensitivePlainText, sensitiveFieldFlags, sensitiveValueFlags, labelHelpersSource, getSnapshotScript, composePageText, formatObservationLine, formatObservationLines, MAX_FRAME_PROBES, unreadFramesNote, frameLabelHelpersSource, frameTextBlock, SRCDOC_FRAME_LABEL } from '../extension/agent/dom-snapshot.js';
 import { clampInt, sliceRead, sliceTable, textDigest, formatSearchDetail, formatToolsDetail, publicPageUrl, clipText, capTextOnce, capTextWithin, textHelpersSource, serializePageValue, countPdfPages, sanitizeDownloadFilename, sanitizePdfFilename, decodeBase64Pdf, MAX_DOWNLOAD_BYTES } from '../extension/agent/page-tools.js';
 import { createSecretVault } from '../extension/secret-values.js';
-import { buildExtractTableScript, formatExtractedTable } from '../extension/agent/cdp-controller.js';
+import { buildExtractTableScript, formatExtractedTable, redactFrameLabel } from '../extension/agent/cdp-controller.js';
 import { DuplicateShortcutError, SchedulerManager, positiveTokenBudget } from '../extension/agent/scheduler.js';
 import { AgentLoop, nextRepeatState, describeRunResult, normalizeUrl, pageSignature, stallSignature, pageControlFailureReason, PAGE_UNCONTROLLABLE, PAGE_UNREADABLE, FAILURE_REASON_CAP } from '../extension/agent/agent-loop.js';
 import { formatResultSchemaInstruction, parseResultJson, parseResultSchemaInput, validateResultSchema, validateStructuredAnswer } from '../extension/agent/result-schema.js';
@@ -199,6 +199,30 @@ function testRedactNetUrl() {
   assert.strictEqual(redactNetUrl(''), '');
 
   console.log('✓ redactNetUrl strips network URL secrets and handles malformed/falsy inputs.');
+}
+
+function testFrameLabelRedaction() {
+  console.log('\n[TEST 2b] snapshot and read frame labels use the same redaction rule...');
+  const injectedRedactFrameLabel = new Function(`${textHelpersSource()}
+const SRCDOC_FRAME_LABEL = ${JSON.stringify(SRCDOC_FRAME_LABEL)};
+${frameLabelHelpersSource()}
+return redactFrameLabel;`)();
+  const cases = [
+    ['https://user:pass@example.com/p?x=1#y', 'https://example.com/p'],
+    ['blob:https://example.com/3f2a-uuid', 'blob:https://example.com'],
+    ['data:text/html,<p>secret</p>', 'data:text/html'],
+    ['about:srcdoc', 'about:srcdoc'],
+    ['about:blank', 'about:blank'],
+    ['about:blank #3', 'about:blank #3'],
+  ];
+  for (const [url, expected] of cases) {
+    assert.strictEqual(redactFrameLabel(url), expected);
+    assert.strictEqual(injectedRedactFrameLabel(url), expected);
+    assert.strictEqual(frameTextBlock(url, 'body'), `[frame ${expected}]\nbody`);
+  }
+  assert.strictEqual(redactFrameLabel(''), 'frame');
+  assert.strictEqual(injectedRedactFrameLabel(''), 'frame');
+  console.log('✓ snapshot and read frame labels redact identically.');
 }
 
 function testPublicPageUrl() {
@@ -23673,6 +23697,7 @@ const TEST_SUITES = [
   ]],
   ['URL redaction and masking', [
     testRedactNetUrl,
+    testFrameLabelRedaction,
     testPublicPageUrl,
     testSensitiveDataMasking,
     testWebSocketNetworkLogs,

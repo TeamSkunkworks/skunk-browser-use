@@ -1,13 +1,13 @@
-import { areaLayoutHelpersSource, clearAgyRefs, CLIPPED_ELEMENTS_NOTE, COLLAPSED_ELEMENTS_NOTE, collectCustomElements, composePageTextSource, controlDisabled, CUSTOM_GRID_ROLES, CUSTOM_INTERACTIVE_ROLES, customRoleCountExpression, customRolePagePrelude, describedCustomRole, formatUnreadFrameLabels, FRAME_TEXT_LIMIT, frameTextBlock, getFrameContextScript, getSnapshotScript, INTERACTIVE_QUERY, isNonEmptyFrameDoc, labelHelpersSource, MAX_FRAME_PROBES, PDF_VIEWER_NOTE, pageModalHelpersSource, redactSensitiveBodyText, SECRET_INPUT_ATTRIBUTE, secretFieldIdentity, SRCDOC_FRAME_LABEL, stripPrivateUse, uncheckedBlankFramesNote, unreadFramesNote, viewportGapOf } from './dom-snapshot.js';
+import { areaLayoutHelpersSource, clearAgyRefs, CLIPPED_ELEMENTS_NOTE, COLLAPSED_ELEMENTS_NOTE, collectCustomElements, composePageTextSource, controlDisabled, CUSTOM_GRID_ROLES, CUSTOM_INTERACTIVE_ROLES, customRoleCountExpression, customRolePagePrelude, describedCustomRole, formatUnreadFrameLabels, FRAME_TEXT_LIMIT, frameTextBlock, getFrameContextScript, getSnapshotScript, INTERACTIVE_QUERY, isNonEmptyFrameDoc, labelHelpersSource, MAX_FRAME_PROBES, PDF_VIEWER_NOTE, pageModalHelpersSource, redactFrameLabel, redactSensitiveBodyText, SECRET_INPUT_ATTRIBUTE, secretFieldIdentity, SRCDOC_FRAME_LABEL, stripPrivateUse, uncheckedBlankFramesNote, unreadFramesNote, viewportGapOf } from './dom-snapshot.js';
 import { bytesFromBase64, jpegPixelSize } from './gif-frames.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from './ignore-error.js';
 import { createInteractionScope } from './interaction-scope.js';
 import { getPageFingerprintScript, PAGE_FINGERPRINT_SCRIPT } from './page-fingerprint.js';
-import { ACTION_RESULT_CAP, capTextOnce, clampInt, clipText, countPdfPages, decodeBase64Pdf, DOWNLOAD_MIME_TYPES, formatSearchDetail, formatToolsDetail, MAX_DOWNLOAD_BYTES, MAX_PDF_BYTES, pageTextCapInline, sanitizeDownloadFilename, sanitizePdfFilename, saveBlobToFile, sliceRead, sliceTable, textHelpersSource, utf8ByteLength } from './page-tools.js';
+import { ACTION_RESULT_CAP, capTextOnce, clampInt, clipText, countPdfPages, decodeBase64Pdf, DOWNLOAD_MIME_TYPES, formatSearchDetail, formatToolsDetail, MAX_DOWNLOAD_BYTES, MAX_PDF_BYTES, pageTextCapInline, redactNetUrl, sanitizeDownloadFilename, sanitizePdfFilename, saveBlobToFile, sliceRead, sliceTable, textHelpersSource, utf8ByteLength } from './page-tools.js';
 import { MODEL_SCREEN_JPEG_QUALITY, MODEL_SCREEN_MAX_SIDE, modelScreenFrameFits } from './screen-capture.js';
 import { createSecretVault, isSecretAllowedForUrl } from '../secret-values.js';
 
-export { PAGE_FINGERPRINT_SCRIPT };
+export { PAGE_FINGERPRINT_SCRIPT, redactFrameLabel, redactNetUrl };
 
 const PANEL_SHOT_MAX_SIDE = 1024;
 const PANEL_SHOT_MAX_LENGTH = 250000;
@@ -1127,12 +1127,6 @@ function readableFrameUrl(frameUrl) {
   return Boolean(frameUrl);
 }
 
-function redactFrameLabel(label) {
-  const text = String(label || '');
-  if (/^about:blank #\d+$/.test(text) || text === SRCDOC_FRAME_LABEL) return text;
-  return redactNetUrl(text);
-}
-
 function unreadFrameNotes(unread, uncertainBlankCount = 0) {
   const notes = [];
   if (unread?.length) notes.push(unreadFramesNote(unread.map((url) => redactFrameLabel(url))));
@@ -1330,32 +1324,6 @@ export function formatNetworkRow(row) {
   if (row.error) parts.push(row.error);
   if (row.closed) parts.push('(closed)');
   return parts.filter((part) => part !== '' && part != null).join(' ');
-}
-
-export function redactNetUrl(url) {
-  try {
-    const parsed = new URL(url);
-    switch (parsed.protocol) {
-      case 'http:':
-      case 'https:':
-      case 'ws:':
-      case 'wss:':
-        return clipText(`${parsed.origin}${parsed.pathname}`, 180);
-      case 'data:': {
-        const mediaType = /^([a-z\d!#$%&'*+.^_`|~-]+\/[a-z\d!#$%&'*+.^_`|~-]+)(?=,|;[^,]*,)/i.exec(parsed.pathname)?.[1];
-        return clipText(mediaType ? `data:${mediaType}` : 'data:', 180);
-      }
-      case 'blob:':
-        return parsed.origin === 'null' ? 'blob:' : clipText(`blob:${parsed.origin}`, 180);
-      default:
-        return clipText(parsed.protocol, 180);
-    }
-  } catch {
-    const fallback = String(url || '');
-    const scheme = /^[a-z][a-z\d+.-]*:/i.exec(fallback.replace(/^[\p{Cc}\s]+|[\t\n\r]/gu, ''))?.[0].toLowerCase();
-    if (scheme) return clipText(scheme, 180);
-    return clipText(fallback.split(/[?#]/)[0], 180);
-  }
 }
 
 export function buildReadTextScript(ref, storedSecretValues = []) {
