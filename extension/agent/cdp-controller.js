@@ -317,6 +317,111 @@ function frameOffsetSource() {
   `;
 }
 
+function deepFromPoint(doc, px, py) {
+  if (!doc || typeof doc.elementFromPoint !== 'function') return null;
+  let node = doc.elementFromPoint(px, py);
+  for (let i = 0; node && node.shadowRoot && typeof node.shadowRoot.elementFromPoint === 'function' && i < 8; i++) {
+    const inner = node.shadowRoot.elementFromPoint(px, py);
+    if (!inner || inner === node) break;
+    node = inner;
+  }
+  return node;
+}
+
+function hitOwns(top, el) {
+  if (!top || !el) return false;
+  if (top === el) return true;
+  if (typeof el.contains === 'function' && el.contains(top)) return true;
+  let node = top;
+  for (let i = 0; node && i < 24; i++) {
+    if (node === el) return true;
+    if (node.parentElement) {
+      node = node.parentElement;
+      continue;
+    }
+    const root = typeof node.getRootNode === 'function' ? node.getRootNode() : null;
+    if (root && root.host && root.host !== node) {
+      node = root.host;
+      continue;
+    }
+    break;
+  }
+  return false;
+}
+
+function hitTestSource() {
+  return [deepFromPoint, hitOwns].map((fn) => fn.toString()).join('\n');
+}
+
+function outsideViewport(view, point) {
+  return point.x < 0 || point.y < 0 || point.x >= view.innerWidth || point.y >= view.innerHeight;
+}
+
+function dropPointState(doc, target, chain, point) {
+  if (outsideViewport(doc.defaultView, point)) return 'out_of_view';
+  if (!hitOwns(deepFromPoint(doc, point.x, point.y), target)) return 'covered';
+  let x = point.x;
+  let y = point.y;
+  for (const step of chain) {
+    x = step.x + x * step.scaleX;
+    y = step.y + y * step.scaleY;
+    if (outsideViewport(step.doc.defaultView, { x, y })) return 'out_of_view';
+    if (!hitOwns(deepFromPoint(step.doc, x, y), step.frame)) return 'covered';
+  }
+  return 'ok';
+}
+
+function dropAreas(target, view) {
+  const box = target.getBoundingClientRect();
+  if (box.width > 0 && box.height > 0) return [{ el: target, box }];
+  const areas = [];
+  for (const el of target.querySelectorAll('*')) {
+    if (areas.length >= 20) break;
+    const elBox = el.getBoundingClientRect();
+    if (elBox.width <= 0 || elBox.height <= 0) continue;
+    if (view.getComputedStyle(el).visibility === 'hidden') continue;
+    areas.push({ el, box: elBox });
+  }
+  return areas;
+}
+
+function findDropPoint(target, frameOffsetOf) {
+  const doc = target.ownerDocument;
+  const view = doc.defaultView;
+  const style = view.getComputedStyle(target);
+  if (style.display === 'none' || style.visibility === 'hidden') return { reason: 'not_visible' };
+  let areas = dropAreas(target, view);
+  if (areas.length === 0) return { reason: 'not_visible' };
+  const first = areas[0].box;
+  const center = { x: first.left + first.width / 2, y: first.top + first.height / 2 };
+  if (dropPointState(doc, target, frameOffsetOf(doc).frames, center) !== 'ok') {
+    try { areas[0].el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); } catch {}
+    areas = dropAreas(target, view);
+  }
+  const chain = frameOffsetOf(doc).frames;
+  let sawCovered = false;
+  for (const { box } of areas) {
+    const left = Math.max(box.left, 0);
+    const top = Math.max(box.top, 0);
+    const right = Math.min(box.left + box.width, view.innerWidth);
+    const bottom = Math.min(box.top + box.height, view.innerHeight);
+    if (right <= left || bottom <= top) continue;
+    for (const fy of [0.5, 0.25, 0.75, 0.1, 0.9]) {
+      for (const fx of [0.5, 0.25, 0.75, 0.1, 0.9]) {
+        const point = { x: left + (right - left) * fx, y: top + (bottom - top) * fy };
+        const state = dropPointState(doc, target, chain, point);
+        if (state === 'ok') return point;
+        if (state === 'covered') sawCovered = true;
+      }
+    }
+  }
+  return { reason: sawCovered ? 'covered' : 'out_of_view' };
+}
+
+function dropAimSource() {
+  return [outsideViewport, dropAreas, dropPointState, findDropPoint].map((fn) => fn.toString()).join('\n');
+}
+
 function highlightSource(outlineColor = '#8b5cf6', boxShadow = '0 0 10px rgba(139, 92, 246, 0.6)', durationMs = 600) {
   const boxCss = boxShadow ? `el.style.boxShadow = ${JSON.stringify(boxShadow)};` : '';
   return `
@@ -410,36 +515,7 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
       return pointOutsideViews(point);
     }
     if (targetVisible && outOfView(aim)) return { ok: false, reason: 'out_of_view' };
-    function deepFromPoint(doc, px, py) {
-      if (!doc || typeof doc.elementFromPoint !== 'function') return null;
-      let node = doc.elementFromPoint(px, py);
-      for (let i = 0; node && node.shadowRoot && typeof node.shadowRoot.elementFromPoint === 'function' && i < 8; i++) {
-        const inner = node.shadowRoot.elementFromPoint(px, py);
-        if (!inner || inner === node) break;
-        node = inner;
-      }
-      return node;
-    }
-    function hitOwns(top, el) {
-      if (!top || !el) return false;
-      if (top === el) return true;
-      if (typeof el.contains === 'function' && el.contains(top)) return true;
-      let node = top;
-      for (let i = 0; node && i < 24; i++) {
-        if (node === el) return true;
-        if (node.parentElement) {
-          node = node.parentElement;
-          continue;
-        }
-        const root = typeof node.getRootNode === 'function' ? node.getRootNode() : null;
-        if (root && root.host && root.host !== node) {
-          node = root.host;
-          continue;
-        }
-        break;
-      }
-      return false;
-    }
+    ${hitTestSource()}
     function slottedHitOwns(top, el, point) {
       const root = typeof el.getRootNode === 'function' ? el.getRootNode() : null;
       if (!root || !root.host || typeof root.elementsFromPoint !== 'function') return false;
@@ -5110,10 +5186,13 @@ export class CdpController {
           if (!allReadable) return { allReadable: false };
           const doc = this.ownerDocument || document;
           const win = doc.defaultView || window;
-          try { this.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); } catch (_) {}
-          const rect = typeof this.getBoundingClientRect === 'function' ? this.getBoundingClientRect() : { left: 0, top: 0, width: 0, height: 0 };
-          const clientX = rect.left + rect.width / 2;
-          const clientY = rect.top + rect.height / 2;
+          ${frameOffsetSource()}
+          ${hitTestSource()}
+          ${dropAimSource()}
+          const aim = findDropPoint(this, frameOffsetOf);
+          if (aim.reason) return { accepted: false, dropDispatched: false, blocked: aim.reason };
+          const clientX = aim.x;
+          const clientY = aim.y;
           const dt = new win.DataTransfer();
           for (const file of attached) dt.items.add(file);
           let activeDrop = null;
@@ -5238,6 +5317,7 @@ export class CdpController {
         };
       }
       if (result.allReadable === false) return { ok: false, reason: 'file_not_found' };
+      if (result.blocked) return { ok: false, reason: result.blocked };
       if (result.count !== clean.length) return { ok: false, reason: 'upload_not_applied' };
       if (!result.accepted) {
         return { ok: false, reason: result.dropDispatched ? 'drop_unverified' : 'drop_not_dispatched' };
