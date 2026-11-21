@@ -320,7 +320,7 @@ export function sanitizeDownloadFilename(filename, extension, targetTitle = '') 
     name = name.replace(/[/\\?%*:|"<>]/g, '_').trim();
   }
   if (!name && targetTitle) {
-    const cleanTitle = String(targetTitle).replace(/[/\\?%*:|"<>]/g, '').trim().slice(0, 60);
+    const cleanTitle = clipText(String(targetTitle).replace(/[/\\?%*:|"<>]/g, '').trim(), 60);
     if (cleanTitle) {
       name = cleanTitle;
     }
