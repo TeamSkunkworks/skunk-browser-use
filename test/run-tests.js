@@ -18464,9 +18464,9 @@ function testRunHistorySearchAndFormatting() {
     steps: [{ usage: { inputTokens: 1000, outputTokens: 20, thinkingTokens: 3489, cacheReadTokens: 500 } }, { usage: null }],
     totals: { tokenReports: 1, inputTokens: 1000, outputTokens: 20, thinkingTokens: 3489, cacheReadTokens: 500 },
   });
-  assert.deepStrictEqual(breakdown.tokenTitles, ['입력: 1000 · 출력: 20 · 사고: 3489 · 캐시 읽기: 500', '']);
-  assert.strictEqual(breakdown.totalTokenTitle, breakdown.tokenTitles[0]);
-  assert.strictEqual(metricsTableRows(null).totalTokenTitle, '');
+  assert.deepStrictEqual(breakdown.tokenBreakdowns, ['입력: 1000 · 출력: 20 · 사고: 3489 · 캐시 읽기: 500', '']);
+  assert.strictEqual(breakdown.totalTokenBreakdown, breakdown.tokenBreakdowns[0]);
+  assert.strictEqual(metricsTableRows(null).totalTokenBreakdown, '');
 
   const fakeDocument = {
     createElement(tag) {
@@ -18500,12 +18500,16 @@ function testRunHistorySearchAndFormatting() {
   assert.ok(thead.children[0].children.every((cell) => cell.tagName === 'TH'));
   assert.deepStrictEqual(cellsOf(thead.children[0]), METRICS_COLUMNS);
   assert.strictEqual(tbody.children.length, 2);
-  assert.strictEqual(tbody.children[0].children[8].title, '입력: 0 · 출력: 0 · 사고: 0 · 캐시 읽기: 0');
-  assert.strictEqual(tbody.children[1].children[8].title, undefined);
-  assert.strictEqual(tfoot.children[0].children[8].title, tbody.children[0].children[8].title);
+  const tokenCell = (row) => row.children[8];
+  assert.strictEqual(tokenCell(tbody.children[0]).children[0].tagName, 'DETAILS');
+  assert.strictEqual(tokenCell(tbody.children[0]).children[0].children[0].textContent, '1.5k');
+  assert.strictEqual(tokenCell(tbody.children[0]).children[0].children[1].textContent, '입력: 0 · 출력: 0 · 사고: 0 · 캐시 읽기: 0');
+  assert.strictEqual(tokenCell(tbody.children[1]).children.length, 0);
+  assert.strictEqual(tokenCell(tbody.children[1]).textContent, '–');
+  assert.strictEqual(tokenCell(tfoot.children[0]).children[0].children[0].textContent, '1.5k');
   assert.ok(tbody.children.every((row) => row.children.every((cell) => cell.tagName === 'TD')));
-  assert.deepStrictEqual(cellsOf(tbody.children[0]), ['1', '1.2s', '–', '–', '–', '–', '–', '–', '1.5k']);
-  assert.deepStrictEqual(cellsOf(tfoot.children[0]), ['합계', '1.2s', '–', '–', '–', '–', '–', '–', '1.5k']);
+  assert.deepStrictEqual(cellsOf(tbody.children[0]).slice(0, 8), ['1', '1.2s', '–', '–', '–', '–', '–', '–']);
+  assert.deepStrictEqual(cellsOf(tfoot.children[0]).slice(0, 8), ['합계', '1.2s', '–', '–', '–', '–', '–', '–']);
   console.log('✓ Search, metrics table rows, and date formatting behave.');
 }
 

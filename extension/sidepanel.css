@@ -1129,6 +1129,26 @@ kbd {
   border-top: 1px solid var(--line);
 }
 
+.step-metrics summary {
+  cursor: pointer;
+  list-style: none;
+  text-decoration: underline dotted;
+}
+
+.step-metrics summary::-webkit-details-marker {
+  display: none;
+}
+
+.step-metrics .token-breakdown {
+  display: block;
+  min-width: 16em;
+  padding-top: 2px;
+  white-space: normal;
+  text-align: left;
+  font-weight: 400;
+  color: var(--text-3);
+}
+
 .dock {
   position: relative;
   z-index: 20;
