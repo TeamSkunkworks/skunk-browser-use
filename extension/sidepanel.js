@@ -1555,7 +1555,10 @@ async function saveTurnToHistory(turn, { goal, isScheduled, shortcutId, turnData
     });
     if (thread && !isScheduled && !forceNewThread) historyThreadId = thread.id;
     return thread;
-  } catch {
+  } catch (err) {
+    console.warn('[RunHistory] Turn save failed:', err?.message);
+    turn.saveNotice.textContent = t('turn.historySaveFailed');
+    turn.saveNotice.classList.remove('hidden');
     return null;
   }
 }

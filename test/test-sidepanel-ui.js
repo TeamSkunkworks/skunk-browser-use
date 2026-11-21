@@ -3993,6 +3993,44 @@ run('단축키 일괄 실행: recordBatch 저장 실패 시 unhandled rejection 
   });
 });
 
+run('턴 기록 저장이 실패하면 턴 카드 아래에 안내를 표시하고 답변은 유지한다', () => {
+  return openSidepanel({
+    bridge: bridgeHandler((ws, msg) => {
+      ws.send(JSON.stringify({
+        type: 'action_result',
+        id: msg.id,
+        success: true,
+        action: { action: 'done', message: `완료: ${msg.goal}` },
+        usage: { totalTokens: 10 },
+      }));
+    }),
+  }, async (page) => {
+    const pageErrors = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+    await waitForReady(page);
+
+    await submitGoal(page, GOAL);
+    await waitForText(page, '.turn-answer', `완료: ${GOAL}`);
+    await waitForThreadId(page);
+    assert.strictEqual(await page.locator('.turn-save-notice').first().isHidden(), true);
+
+    await page.evaluate(() => {
+      const origSet = chrome.storage.local.set.bind(chrome.storage.local);
+      chrome.storage.local.set = async (items) => {
+        if (Object.values(items).some((v) => v && typeof v === 'object' && Array.isArray(v.turns))) {
+          throw new Error('QuotaExceededError');
+        }
+        return origSet(items);
+      };
+    });
+    await submitGoal(page, '저장 실패 확인');
+    await waitForText(page, '.turn-answer', '완료: 저장 실패 확인');
+    await waitForText(page, '.turn-save-notice', '이 대화를 기록에 저장하지 못했습니다.');
+    assert.strictEqual(await page.locator('.turn-save-notice').last().isVisible(), true);
+    assert.deepStrictEqual(pageErrors, []);
+  });
+});
+
 run('단축키 일괄 실행: 행 시작이 거부되면 현지화된 거절 사유를 남기고 묶음을 중단한다', () => {
   return openSidepanel({
     storage: {
