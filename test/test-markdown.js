@@ -56,7 +56,7 @@ function testInlineFormatting() {
   assert.strictEqual(html('\\*리터럴\\*'), '<p>*리터럴*</p>');
   assert.strictEqual(html('`**코드 안**`'), '<p><code>**코드 안**</code></p>');
   assert.strictEqual(html('첫 줄\n둘째 줄'), '<p>첫 줄<br>둘째 줄</p>');
-  console.log('  ✓ bold/italic/code/del/escapes/line breaks render correctly');
+  console.log('  OK bold/italic/code/del/escapes/line breaks render correctly');
 }
 
 function testEntities() {
@@ -76,7 +76,7 @@ function testEntities() {
   assert.strictEqual(text('**A &amp; B** [R&amp;D](https://example.com)'), 'A & B R&D');
   assert.strictEqual(text('`&amp;`'), '&amp;');
   assert.ok(html('```\n&amp;\n```').includes('<pre><code>&amp;amp;</code></pre>'));
-  console.log('  ✓ named and numeric entities decode without reparsing markup');
+  console.log('  OK named and numeric entities decode without reparsing markup');
 }
 
 function testLinks() {
@@ -96,7 +96,7 @@ function testLinks() {
   assert.strictEqual(html('![\\&amp; &amp;lt;](https://a.com/x.png)'), `<p><a href="https://a.com/x.png" ${attrs}>&amp;amp; &amp;lt;</a></p>`);
   assert.strictEqual(html('<https://a.com/?a=1&amp;b=2>'), `<p><a href="https://a.com/?a=1&amp;amp;b=2" ${attrs}>https://a.com/?a=1&amp;amp;b=2</a></p>`);
   assert.strictEqual(html('[각주] 없음'), '<p>[각주] 없음</p>');
-  console.log('  ✓ links, bare URLs, autolinks and images render as safe anchors');
+  console.log('  OK links, bare URLs, autolinks and images render as safe anchors');
 }
 
 function testSanitization() {
@@ -132,7 +132,7 @@ function testSanitization() {
   const allowed = new Set(['p', 'br', 'blockquote', 'div', 'span', 'button', 'pre', 'code', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'ul', 'li']);
   for (const tag of collectTags(fragment)) assert.ok(allowed.has(tag), `unexpected element <${tag}>`);
   assert.ok(!/<(script|iframe|svg|img|style)\b/i.test(fragment.outerHTML));
-  console.log('  ✓ raw HTML stays text, unsafe URLs never become anchors');
+  console.log('  OK raw HTML stays text, unsafe URLs never become anchors');
 }
 
 function testBlocks() {
@@ -166,7 +166,7 @@ function testBlocks() {
       '<tbody><tr><td style="text-align: left"><code>a</code></td><td style="text-align: right">1</td></tr>' +
       '<tr><td style="text-align: left">b | c</td><td style="text-align: right"></td></tr></tbody></table></div>'
   );
-  console.log('  ✓ headings, lists, quotes, rules, code blocks and tables render correctly');
+  console.log('  OK headings, lists, quotes, rules, code blocks and tables render correctly');
 }
 
 function testTableCellBackticks() {
@@ -186,7 +186,7 @@ function testTableCellBackticks() {
   const multiTick = `| Command | Description |\n| --- | --- |\n| ${BT}${BT}foo | bar${BT}${BT} | Test |`;
   assert.deepStrictEqual(parseMarkdown(multiTick)[0].rows, [[`${BT}${BT}foo | bar${BT}${BT}`, 'Test']]);
   assert.ok(html(multiTick).includes('<code>foo | bar</code>'), 'A double-backtick code span keeps its pipe');
-  console.log('  ✓ escaped backticks and multi-backtick code spans do not split or break table rows');
+  console.log('  OK escaped backticks and multi-backtick code spans do not split or break table rows');
 }
 
 function testUnclosedDelimiters() {
@@ -202,7 +202,7 @@ function testUnclosedDelimiters() {
     html('[a](https://b.com/`) [c](https://d.com)'),
     `<p><a href="https://b.com/%60" ${attrs}>a</a> <a href="https://d.com/" ${attrs}>c</a></p>`
   );
-  console.log('  ✓ unmatched openers fall back to text without hiding later delimiters or links');
+  console.log('  OK unmatched openers fall back to text without hiding later delimiters or links');
 }
 
 function testRobustness() {
@@ -234,7 +234,7 @@ function testRobustness() {
     const elapsed = Date.now() - t0;
     assert.ok(elapsed < 1000, `40KB unclosed-delimiter input must render within 1000ms (took ${elapsed}ms)`);
   }
-  console.log('  ✓ deep nesting and unmatched delimiters do not hang or overflow');
+  console.log('  OK deep nesting and unmatched delimiters do not hang or overflow');
 }
 
 function testTableDelimiterWhitespace() {
@@ -244,7 +244,7 @@ function testTableDelimiterWhitespace() {
   const elapsed = Date.now() - started;
   assert.ok(elapsed < 1000, `40k-space delimiter candidate must render within 1000ms (took ${elapsed}ms)`);
   assert.match(html('a | b\n:--- | ---:'), /<table>/);
-  console.log('  ✓ long whitespace delimiter candidates render quickly and real tables still parse');
+  console.log('  OK long whitespace delimiter candidates render quickly and real tables still parse');
 }
 
 for (const fn of [

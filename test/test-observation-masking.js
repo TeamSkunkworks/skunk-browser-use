@@ -302,7 +302,7 @@ async function testObservationMasksSecretsOnRealChrome(client) {
   assert.notStrictEqual(extraRef, '9999', `Stale ref was not overwritten:\n${observed}`);
   assert.ok(lines.some((line) => line.startsWith(`[${extraRef}] button "Extra action"`)), `Extra button missing:\n${observed}`);
   assert.strictEqual(lines.filter((line) => line.includes('textbox "Password"')).length, 1, `Password row duplicated:\n${observed}`);
-  console.log('✓ Secret values stay out of the observation and every observed ref resolves in the DOM.');
+  console.log('OK Secret values stay out of the observation and every observed ref resolves in the DOM.');
 }
 
 async function testInternationalSecretsOnRealChrome(client) {
@@ -321,7 +321,7 @@ async function testInternationalSecretsOnRealChrome(client) {
     const row = observed.split('\n').find((line) => line.startsWith(`[${ref}] `));
     assert.ok(row?.includes(`value="(filled, ${field.value.length} chars)"`), `Masked row missing for ${JSON.stringify(field)}:\n${observed}`);
   }
-  console.log('✓ International labels and name/id hints keep text input values out of observations.');
+  console.log('OK International labels and name/id hints keep text input values out of observations.');
 }
 
 async function testSplitOtpOnRealChrome(client) {
@@ -362,7 +362,7 @@ async function testSplitOtpOnRealChrome(client) {
   const second = updated.interactiveElements.find((el) => el.id === 'siblings-1');
   assert.ok(!second.flags.isPassword, 'Removing the OTP signal must not leave cached sensitivity');
   assert.ok(formatObservationLine(second).includes('value="7"'));
-  console.log('✓ Sibling, fieldset, wrapping-label and shared-label OTP groups are masked without crossing group boundaries.');
+  console.log('OK Sibling, fieldset, wrapping-label and shared-label OTP groups are masked without crossing group boundaries.');
 }
 
 async function testPortalObservationGroupsRegionsOnRealChrome(client) {
@@ -380,7 +380,7 @@ async function testPortalObservationGroupsRegionsOnRealChrome(client) {
 
   const perLine = snapshot.interactiveElements.map((el) => formatObservationLine(el)).join('\n');
   assert.ok(elements.length <= perLine.length * 0.7, `Grouped elements (${elements.length} chars) should be at least 30% shorter than per-line regions (${perLine.length} chars)`);
-  console.log(`✓ Portal elements: ${rows.length} rows, ${headers.length} region headers, ${elements.length} chars (per-line regions: ${perLine.length} chars).`);
+  console.log(`OK Portal elements: ${rows.length} rows, ${headers.length} region headers, ${elements.length} chars (per-line regions: ${perLine.length} chars).`);
 }
 
 async function testSignupFormListsLabeledControlsOnceOnRealChrome(client) {
@@ -416,7 +416,7 @@ async function testSignupFormListsLabeledControlsOnceOnRealChrome(client) {
   for (const value of ['김철수', '010-1234-5678', '안녕하세요']) {
     assert.ok(!rows.some((row) => row.includes(` "${value}"`)), `A field is named by its current value "${value}":\n${elements}`);
   }
-  console.log(`✓ Signup form elements: ${rows.length} rows, each labeled control listed once.`);
+  console.log(`OK Signup form elements: ${rows.length} rows, each labeled control listed once.`);
 }
 
 async function testNonControlsKeepTheirTextOnRealChrome(client) {
@@ -450,7 +450,7 @@ async function testNonControlsKeepTheirTextOnRealChrome(client) {
   assert.ok(sectionRead.detail.includes('해외 결제 수수료 면제, 연회비 1만원'), `read { ref } of a section came back empty:\n${JSON.stringify(sectionRead)}`);
   const buttonRead = await controller.readText(1, { ref: await refOf('card-add') });
   assert.ok(buttonRead.detail.includes('카드 추가'), `read { ref } of a button lost its text:\n${JSON.stringify(buttonRead)}`);
-  console.log('✓ Buttons, links and sections keep their visible text in the observation and in read { ref }.');
+  console.log('OK Buttons, links and sections keep their visible text in the observation and in read { ref }.');
 }
 
 const SHADOW_CARD = `<custom-card id="card" data-agy-ref="10"></custom-card>
@@ -466,7 +466,7 @@ async function testReadRefReadsShadowTextOnRealChrome(client) {
   const [header, ...body] = read.detail.split('\n');
   assert.strictEqual(header.startsWith('source=ref 10'), true, read.detail);
   assert.strictEqual(body.join('\n'), 'Card Title Inside Shadow\nThis is paragraph inside shadow DOM.', `The shadow text was not read:\n${read.detail}`);
-  console.log('✓ read { ref } on a web component returns the text rendered in its shadow root.');
+  console.log('OK read { ref } on a web component returns the text rendered in its shadow root.');
 }
 
 const STATIC_TEXT_WITH_TABINDEX = `<dialog open>
@@ -484,7 +484,7 @@ async function testStaticTextWithTabindexIsNotListed(client) {
   assert.ok(!observed.includes('We use cookies'), `The paragraph was listed as a control:\n${observed}`);
   const acceptRef = await evaluate("document.getElementById('accept').getAttribute('data-agy-ref')");
   assert.ok(observed.split('\n').some((row) => row.startsWith(`[${acceptRef}] button "Accept"`)), `The button is missing:\n${observed}`);
-  console.log('✓ Headings and paragraphs with tabindex=0 do not take observation slots from real controls.');
+  console.log('OK Headings and paragraphs with tabindex=0 do not take observation slots from real controls.');
 }
 
 const FIGURE_IMAGE_LINK = `<figure>
@@ -499,7 +499,7 @@ async function testFigureCaptionNamesImageLinkOnRealChrome(client) {
   const observed = formatObservationLines(snapshot.interactiveElements);
   const photoRef = await evaluate("document.getElementById('photo').getAttribute('data-agy-ref')");
   assert.ok(observed.split('\n').some((row) => row === `[${photoRef}] link "Sunset over bay"`), `The image link has no caption name:\n${observed}`);
-  console.log('✓ An image link inside a figure is named by its figcaption when the image has no alt text.');
+  console.log('OK An image link inside a figure is named by its figcaption when the image has no alt text.');
 }
 
 const FIGURE_ICON_LINK = `<figure>
@@ -515,7 +515,7 @@ async function testFigureCaptionSkipsIconLinkOnRealChrome(client) {
   const observed = formatObservationLines(snapshot.interactiveElements);
   const zoomRef = await evaluate("document.getElementById('zoom').getAttribute('data-agy-ref')");
   assert.ok(observed.split('\n').some((row) => row === `[${zoomRef}] link ""`), `The icon link took the caption name:\n${observed}`);
-  console.log('✓ An icon link inside a figure keeps its empty name instead of the figure caption.');
+  console.log('OK An icon link inside a figure keeps its empty name instead of the figure caption.');
 }
 
 const FIGURE_ALT_IMAGE_LINK = `<figure>
@@ -530,7 +530,7 @@ async function testFigureAltTextBeatsCaptionOnRealChrome(client) {
   const observed = formatObservationLines(snapshot.interactiveElements);
   const photoRef = await evaluate("document.getElementById('photo').getAttribute('data-agy-ref')");
   assert.ok(observed.split('\n').some((row) => row === `[${photoRef}] link "Bay at dusk"`), `The alt name was replaced by the caption:\n${observed}`);
-  console.log('✓ Alt text on an image link wins over the figure caption.');
+  console.log('OK Alt text on an image link wins over the figure caption.');
 }
 
 const ISSUE_697_FIXTURES = `
@@ -560,7 +560,7 @@ async function testAccessibleNameHiddenDescendantsOnRealChrome(client) {
   assert.ok(observed.split('\n').some((row) => row === `[${bAriaHiddenRef}] button "Save"`), `aria-hidden text leaked into button name:\n${observed}`);
   assert.ok(observed.split('\n').some((row) => row === `[${bControlSvgRef}] button "Close dialog"`), `Control SVG button name mismatch:\n${observed}`);
   assert.ok(observed.split('\n').some((row) => row === `[${aImgInputRef}] link "Go"`), `Child image input alt not reflected in link name:\n${observed}`);
-  console.log('✓ Buttons and links exclude hidden descendants and reflect child aria-label/alt verified.');
+  console.log('OK Buttons and links exclude hidden descendants and reflect child aria-label/alt verified.');
 }
 
 async function testPrivateUseGlyphsOnRealChrome(client) {
@@ -579,7 +579,7 @@ async function testPrivateUseGlyphsOnRealChrome(client) {
   const observed = formatObservationLines(snapshot.interactiveElements);
   assert.ok(!observed.includes('1234'), observed);
   assert.ok(!/[\uE000-\uF8FF]/.test(observed), observed);
-  console.log('✓ Icon names are cleaned and normalized sensitive values stay out of row contexts.');
+  console.log('OK Icon names are cleaned and normalized sensitive values stay out of row contexts.');
 }
 
 async function testBodyTextExcludesSensitiveEditorsOnRealChrome(client) {
@@ -766,7 +766,7 @@ async function testBodyTextExcludesSensitiveEditorsOnRealChrome(client) {
   assert.strictEqual(waitBgTextBehindModal.ok, true);
   const waitModalSecret = await controller.waitFor(1, { text: 'Hunter2-Secret!', timeoutMs: 100 });
   assert.deepStrictEqual(waitModalSecret, { ok: false, reason: 'timeout' });
-  console.log('✓ Sensitive textarea and contenteditable values stay out of visibleText and read.');
+  console.log('OK Sensitive textarea and contenteditable values stay out of visibleText and read.');
 }
 
 async function testFindChromeFallsBackToPlaywright() {
@@ -781,7 +781,7 @@ async function testFindChromeFallsBackToPlaywright() {
     () => findChrome(['/nonexistent/chrome'], async () => ({ chromium: { executablePath: () => '/nonexistent/playwright-chrome' } })),
     /Chrome or Edge not found; set CHROME_PATH/,
   );
-  console.log('✓ findChrome resolves Playwright Chromium when system browser paths are missing.');
+  console.log('OK findChrome resolves Playwright Chromium when system browser paths are missing.');
 }
 
 test('zero-width and look-alike characters cannot forge an untrusted-content end marker', () => {
@@ -941,7 +941,7 @@ async function testIframePlainBodySecretRedactionOnRealChrome(client) {
   for (const visible of ['Host page content', 'Password reset', 'Password must be at least 8 characters', '비밀번호 찾기']) {
     assert.ok(pageRead.detail.includes(visible), `Ordinary text "${visible}" missing from page read:\n${pageRead.detail}`);
   }
-  console.log('✓ Plain-text secrets in srcdoc iframe are masked while ordinary prose stays intact.');
+  console.log('OK Plain-text secrets in srcdoc iframe are masked while ordinary prose stays intact.');
 }
 
 describe('observation masking on real Chrome', () => {

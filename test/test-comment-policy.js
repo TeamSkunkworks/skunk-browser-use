@@ -30,7 +30,7 @@ function testNoExplanatoryComments() {
     .flatMap((dir) => listJsFiles(path.join(ROOT, dir)))
     .flatMap(findExplanatoryComments);
   assert.deepStrictEqual(violations, [], `AGENTS.md forbids explanatory comments (TODO only):\n${violations.join('\n')}`);
-  console.log('  ✓ no comment-only lines in bridge/ or extension/ except TODO');
+  console.log('  OK no comment-only lines in bridge/ or extension/ except TODO');
 }
 
 test('production code has no explanatory comments', () => {
