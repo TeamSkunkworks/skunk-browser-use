@@ -2935,13 +2935,6 @@ export class CdpController {
     return keyed[0];
   }
 
-  async isAttachedByThisExtension(tabId) {
-    const extensionId = chrome.runtime?.id;
-    if (!extensionId) return false;
-    const targets = await ignoreErrorAsync(() => chrome.debugger.getTargets(), []);
-    return targets.some((info) => info.tabId === tabId && info.attached && info.extensionId === extensionId);
-  }
-
   async beginSession(tabId) {
     this.panelShotTimeouts = 0;
     if (typeof chrome === 'undefined' || !chrome.debugger) {
@@ -2960,9 +2953,7 @@ export class CdpController {
     } catch (err) {
       const msg = String(err?.message || err);
       if (!/already/i.test(msg)) throw err;
-      if (!(await this.isAttachedByThisExtension(tabId))) {
-        throw new Error(`다른 확장이나 도구가 이 탭을 제어하고 있어 디버거를 연결할 수 없습니다: ${msg}`);
-      }
+      throw new Error(`다른 확장이나 도구가 이 탭을 제어하고 있어 디버거를 연결할 수 없습니다: ${msg}`);
     }
     const session = { tabId, target, token };
     this.session = session;
