@@ -15614,6 +15614,9 @@ async function testBridgeHostAndStatusGuard() {
     assert.strictEqual(spawnCount(), before2 + 2, 'Invalidating the cache forces a new check');
     assert.strictEqual(isAgyLoginFailure('Please sign in first'), true);
     assert.strictEqual(isAgyLoginFailure('network error'), false);
+    assert.strictEqual(isAgyLoginFailure('Please sign in to agy'), true);
+    assert.strictEqual(isAgyLoginFailure('Design in progress'), false);
+    assert.strictEqual(isAgyLoginFailure('Failed to assign in the team'), false);
 
     const badHostWs = await new Promise((resolve) => {
       const ws = new WebSocket(`ws://127.0.0.1:${port}/`, wsAuth(bridge.token), { headers: { host: 'rebind.attacker.example:8800' } });
@@ -21235,6 +21238,8 @@ async function testSaveDownloadAction() {
   assert.strictEqual(sanitizeDownloadFilename('path/to:file?.csv', 'csv'), 'path_to_file_.csv');
   assert.strictEqual(sanitizeDownloadFilename('summary', 'md'), 'summary.md');
   assert.strictEqual(sanitizeDownloadFilename('', 'json', 'Sales Report'), 'Sales Report.json');
+  assert.strictEqual(sanitizeDownloadFilename('', 'pdf', `${'a'.repeat(59)}😀`), `${'a'.repeat(59)}.pdf`, 'a title cut at 60 never leaves a lone high surrogate');
+  assert.strictEqual(sanitizeDownloadFilename('', 'pdf', `${'a'.repeat(58)}😀`), `${'a'.repeat(58)}😀.pdf`, 'a title that fits the cap keeps its surrogate pair');
 
   const savedCalls = [];
   const cdp = new CdpController();
