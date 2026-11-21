@@ -11,6 +11,7 @@ import { normalizeSiteNotePayload } from '../extension/site-notes.js';
 import { LOCAL_ACTIONS, LOCAL_READ_ACTIONS, localActionsFor, normalizeExecScope } from '../extension/agent/exec-scope.js';
 import { pickDefaultModel } from '../extension/model-options.js';
 import { formatResultSchemaInstruction } from '../extension/agent/result-schema.js';
+import { CONFUSABLE_LATIN, SKELETON_INVISIBLE, SKELETON_MARK } from '../extension/agent/confusables.js';
 
 export const READ_ONLY_ACTIONS = Object.freeze([
   'snapshot',
@@ -1289,15 +1290,6 @@ function selectPageLogs({ history, consoleText, networkText, shownLogFailures })
 }
 const UNTRUSTED_START = '--- START UNTRUSTED PAGE CONTENT ---';
 const UNTRUSTED_END = '--- END UNTRUSTED PAGE CONTENT ---';
-const UNTRUSTED_INVISIBLE = /[\p{Cf}\uFE00-\uFE0F\u{E0100}-\u{E01EF}]/u;
-const UNTRUSTED_MARK = /\p{M}/u;
-const UNTRUSTED_CONFUSABLES = new Map([
-  ['А', 'A'], ['В', 'B'], ['Е', 'E'], ['Н', 'H'], ['К', 'K'], ['М', 'M'], ['О', 'O'], ['Р', 'P'], ['С', 'C'], ['Т', 'T'], ['Х', 'X'],
-  ['а', 'a'], ['е', 'e'], ['о', 'o'], ['р', 'p'], ['с', 'c'], ['у', 'y'], ['х', 'x'],
-  ['Ѕ', 'S'], ['ѕ', 's'], ['Ԁ', 'D'], ['ԁ', 'd'],
-  ['Ν', 'N'], ['Ο', 'O'], ['Ε', 'E'], ['Α', 'A'], ['Τ', 'T'], ['Ι', 'I'], ['Ρ', 'P'], ['Ϲ', 'C'],
-  ['ο', 'o'], ['ν', 'v'], ['ι', 'i'], ['ρ', 'p'], ['ϲ', 'c'],
-]);
 
 function markerSkeleton(source) {
   let skeleton = '';
@@ -1306,11 +1298,11 @@ function markerSkeleton(source) {
   for (const char of source) {
     const start = i;
     i += char.length;
-    if (UNTRUSTED_INVISIBLE.test(char)) continue;
+    if (SKELETON_INVISIBLE.test(char)) continue;
     const normalized = char.normalize('NFKD');
     for (const piece of normalized) {
-      if (UNTRUSTED_INVISIBLE.test(piece) || UNTRUSTED_MARK.test(piece)) continue;
-      skeleton += UNTRUSTED_CONFUSABLES.get(piece) ?? piece;
+      if (SKELETON_INVISIBLE.test(piece) || SKELETON_MARK.test(piece)) continue;
+      skeleton += CONFUSABLE_LATIN.get(piece) ?? piece;
       for (let j = 0; j < piece.length; j += 1) origin.push({ start, end: i });
     }
   }

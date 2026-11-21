@@ -290,6 +290,19 @@ test('risky click names match through full-width letters, zero-width characters 
   }
 });
 
+test('risky click names match Cyrillic or Greek lookalikes and accented Latin keywords', () => {
+  const currentUrl = 'https://app.example.com/';
+  const state = createRiskyState();
+  for (const ariaLabel of ['P\u0430y now', 'D\u0435lete', 'B\u0443y now', 'S\u0435nd', '\u0420\u0430y', '\u03A1ay', 'Pa\u0308y']) {
+    const result = classifyRiskyAction({ action: { action: 'click', ref: 2 }, targetElement: { ref: 2, tag: 'button', ariaLabel, flags: {} }, currentUrl, state, normalizeUrl });
+    assert.equal(result?.kind, 'risky_click', JSON.stringify(ariaLabel));
+  }
+  for (const ariaLabel of ['Отмена', 'Καλά']) {
+    const result = classifyRiskyAction({ action: { action: 'click', ref: 2 }, targetElement: { ref: 2, tag: 'button', ariaLabel, flags: {} }, currentUrl, state, normalizeUrl });
+    assert.equal(result, null, ariaLabel);
+  }
+});
+
 test('cross-origin link clicks, javascript, and history back/forward trigger confirmation', () => {
   const state = createRiskyState({ allowedHosts: ['allowed.example.com'] });
 
