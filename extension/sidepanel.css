@@ -1379,7 +1379,7 @@ kbd {
 }
 
 .composer:focus-within {
-  border-color: var(--line-focus);
+  border-color: var(--text-3);
 }
 
 .composer-input {
@@ -1409,7 +1409,6 @@ kbd {
 .allowed-hosts-input {
   width: 100%;
   border: 0;
-  outline: 0;
   background: transparent;
   font-size: 12px;
   line-height: 18px;

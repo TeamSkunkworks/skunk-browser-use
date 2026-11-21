@@ -21238,6 +21238,8 @@ async function testSaveDownloadAction() {
   assert.strictEqual(sanitizeDownloadFilename('path/to:file?.csv', 'csv'), 'path_to_file_.csv');
   assert.strictEqual(sanitizeDownloadFilename('summary', 'md'), 'summary.md');
   assert.strictEqual(sanitizeDownloadFilename('', 'json', 'Sales Report'), 'Sales Report.json');
+  assert.strictEqual(sanitizeDownloadFilename('', 'pdf', `${'a'.repeat(59)}😀`), `${'a'.repeat(59)}.pdf`, 'a title cut at 60 never leaves a lone high surrogate');
+  assert.strictEqual(sanitizeDownloadFilename('', 'pdf', `${'a'.repeat(58)}😀`), `${'a'.repeat(58)}😀.pdf`, 'a title that fits the cap keeps its surrogate pair');
 
   const savedCalls = [];
   const cdp = new CdpController();
