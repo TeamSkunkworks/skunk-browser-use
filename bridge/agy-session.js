@@ -714,15 +714,21 @@ export class AgySession {
 
   async exchange(parts, signal, onWritten, meta, { planOnly = false } = {}) {
     const pending = this.waitForResult(signal);
+    let abandoned = false;
+    pending.catch(() => {
+      abandoned = true;
+    });
     const sentAt = Date.now();
     let usage = null;
     try {
-      try {
-        await this.writeMessage(parts.map((part) => part.text).join('\n'), parts, meta);
-        onWritten?.();
-      } catch (err) {
-        this.rejectWaiters(err);
-      }
+      const sent = this.writeMessage(parts.map((part) => part.text).join('\n'), parts, meta)
+        .then(() => {
+          if (!abandoned) onWritten?.();
+        })
+        .catch((err) => {
+          if (!abandoned) this.rejectWaiters(err);
+        });
+      await Promise.race([sent, pending]);
       const event = await pending;
       const cumulative = normalizeUsage(event?.result?.usage);
       usage = usageSincePrevious(this.cumulativeUsage, cumulative);
