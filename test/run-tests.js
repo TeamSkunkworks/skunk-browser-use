@@ -15614,6 +15614,9 @@ async function testBridgeHostAndStatusGuard() {
     assert.strictEqual(spawnCount(), before2 + 2, 'Invalidating the cache forces a new check');
     assert.strictEqual(isAgyLoginFailure('Please sign in first'), true);
     assert.strictEqual(isAgyLoginFailure('network error'), false);
+    assert.strictEqual(isAgyLoginFailure('Please sign in to agy'), true);
+    assert.strictEqual(isAgyLoginFailure('Design in progress'), false);
+    assert.strictEqual(isAgyLoginFailure('Failed to assign in the team'), false);
 
     const badHostWs = await new Promise((resolve) => {
       const ws = new WebSocket(`ws://127.0.0.1:${port}/`, wsAuth(bridge.token), { headers: { host: 'rebind.attacker.example:8800' } });
