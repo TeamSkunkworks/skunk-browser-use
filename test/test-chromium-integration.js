@@ -2773,6 +2773,22 @@ run('type은 비밀 참조가 잘리거나 거부되면 실제 값 대신 길이
   }),
 );
 
+run('form_input도 비밀 참조가 maxlength로 잘리면 저장 원문 조각을 결과에 남기지 않는다', () =>
+  withController('/secret-maxlength', async ({ page, ctl }) => {
+    ctl.secretVault = createSecretVault([
+      { name: 'k', value: 'sec-value-1', domains: [] },
+      { name: 'longk', value: 'longsecret1', domains: [] },
+    ]);
+    for (const [name, stored] of [['k', 'sec-v'], ['longk', 'longs']]) {
+      await page.setContent(`<input name="note" maxlength="5" data-agy-ref="1">`);
+      const result = await ctl.formInput(TAB_ID, { ref: '1', text: `{{secret:${name}}}` });
+      assert.deepEqual(result, { ok: true, detail: 'truncated by maxlength 5: "(filled, 5 chars)"' });
+      assert.ok(!JSON.stringify(result).includes(stored));
+      assert.equal(await page.inputValue('[name="note"]'), stored);
+    }
+  }),
+);
+
 run('type·form_input으로 넣은 비밀 값은 잘린 채 새 입력 요소에 복원돼도 관찰에서 가린다', () =>
   withController('/secret-maxlength', async ({ page, ctl }) => {
     await page.setContent(`<input id="unnamed" maxlength="5">
