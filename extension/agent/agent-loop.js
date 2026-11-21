@@ -351,26 +351,48 @@ function urlsEqualIgnoreHash(a, b) {
 }
 
 function isSavableDownload(data) {
-  return Boolean(data?.fromStart && data.exact && !data.nextCursor);
+  return Boolean(data?.fromStart && data.exact && !data.nextCursor && !data.oversized);
+}
+
+function rowsBytes(rows) {
+  let bytes = 0;
+  for (const row of rows) {
+    for (const cell of row) bytes += utf8ByteLength(cell) + 1;
+  }
+  return bytes;
 }
 
 function parseDownloadChunk(source, download) {
   if (!download) return null;
   const nextCursor = String(download.nextCursor || '');
   const exact = Boolean(download.exact);
-  if (source === 'read') return { text: String(download.text ?? ''), exact, nextCursor };
+  if (source === 'read') {
+    const text = String(download.text ?? '');
+    return { text, size: utf8ByteLength(text), exact, nextCursor };
+  }
   const body = parseExtractedTableBody(download.body, {
     format: download.format,
     hasHeaders: download.hasHeaders !== false,
   });
-  return body ? { ...body, exact, nextCursor } : null;
+  if (!body) return null;
+  const size = rowsBytes(body.headers ? [body.headers, ...body.rows] : body.rows);
+  return { ...body, size, exact, nextCursor };
+}
+
+function dropOversizedContent(source, data) {
+  if (!data.oversized && data.size <= MAX_DOWNLOAD_BYTES) return data;
+  const emptied = source === 'read' ? { text: '' } : { headers: null, rows: [] };
+  return { ...data, ...emptied, oversized: true };
 }
 
 function appendDownloadChunk(source, prev, chunk) {
-  const body = source === 'read'
-    ? { text: prev.text + chunk.text }
-    : { rows: [...prev.rows, ...chunk.rows] };
-  return { ...prev, ...body, exact: prev.exact && chunk.exact, nextCursor: chunk.nextCursor };
+  const merged = { ...prev, exact: prev.exact && chunk.exact, nextCursor: chunk.nextCursor };
+  if (prev.oversized) return merged;
+  if (source === 'read') {
+    return dropOversizedContent(source, { ...merged, text: prev.text + chunk.text, size: prev.size + chunk.size });
+  }
+  for (const row of chunk.rows) prev.rows.push(row);
+  return dropOversizedContent(source, { ...merged, size: prev.size + rowsBytes(chunk.rows) });
 }
 
 function incompleteSourceDetail(source, data) {
@@ -2263,13 +2285,13 @@ export class AgentLoop {
       && urlsEqualIgnoreHash(prev.url, url);
     const data = continues
       ? appendDownloadChunk(source, prev, chunk)
-      : { ...chunk, fromStart: !cursor };
+      : dropOversizedContent(source, { ...chunk, fromStart: !cursor });
     this.lastDownloadSources[source] = {
       ...data,
       ref,
       tabId: tabId ?? null,
       url: url ?? null,
-      storedAt: Date.now(),
+      storedAt: continues ? prev.storedAt : Date.now(),
     };
     this.downloadSourceInvalidated[source] = false;
     if (isSavableDownload(data)) this.lastDownloadSourceKind = source;
@@ -2305,6 +2327,7 @@ export class AgentLoop {
       this.lastDownloadSources[source] = null;
       return { ok: false, reason: 'no_source_result', detail: 'page changed since extraction, extract again' };
     }
+    if (data.oversized) return { ok: false, reason: 'size_limit_exceeded' };
     if (!isSavableDownload(data)) {
       return { ok: false, reason: 'incomplete_source', detail: incompleteSourceDetail(source, data) };
     }

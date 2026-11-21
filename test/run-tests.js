@@ -21813,6 +21813,183 @@ async function testSaveDownloadAction() {
     );
     assert.strictEqual(redirectDuringReadLoop.lastDownloadSources.read, null);
 
+    const chainText = Array.from({ length: 40 }, (_, i) => `line ${i} ${'x'.repeat(30)}`).join('\n');
+    const chainRows = Array.from({ length: 7 }, (_, i) => [`r${i}`, `v${i}`]);
+    const chainRead = { text: chainText };
+    const chainTable = { rows: chainRows, start: 0, boundedFrom: null, renderedFrom: null };
+    const readCdp = new CdpController();
+    readCdp.withSession = async (tabId, run) => run({ tabId });
+    readCdp.scopeFor = async () => ({});
+    readCdp.readFrameTexts = async () => '';
+    readCdp.evaluateScoped = async () => ({ ok: true, text: chainRead.text, source: 'page' });
+    const tableCdp = new CdpController();
+    tableCdp.withSession = async (tabId, run) => run({ tabId });
+    tableCdp.scopeFor = async () => ({});
+    tableCdp.evaluateScoped = async () => {
+      const { rows, start, boundedFrom, renderedFrom } = chainTable;
+      const table = { headers: ['A', 'B'], rows: rows.slice(start) };
+      if (boundedFrom != null && start >= boundedFrom) table.bounded = true;
+      if (renderedFrom != null && start >= renderedFrom) table.coverage = { declaredRows: 99, rowIndices: [], renderedOnly: true };
+      return { ok: true, source: 'page', table, paging: { offset: start, total: rows.length, digest: textDigest(JSON.stringify(rows)) } };
+    };
+    const newChainLoop = (saved) => {
+      const chainLoop = new AgentLoop({
+        cdpController: {
+          readText: (tabId, opts) => readCdp.readText(tabId, opts),
+          extractTable: (tabId, opts) => {
+            chainTable.start = Number(/^(\d+)\./.exec(opts.cursor || '')?.[1] || 0);
+            return tableCdp.extractTable(tabId, opts);
+          },
+          saveDownload: async (tabId, params) => {
+            saved.push(params);
+            return { ok: true, detail: 'saved' };
+          },
+        },
+      });
+      chainLoop.targetTabId = 42;
+      return chainLoop;
+    };
+    const cursorOf = (result) => / cursor=(\S+)$/.exec(String(result.detail).split('\n')[0])?.[1] ?? '';
+    const followCursor = async (chainLoop, action, cursor = '') => {
+      const pages = [];
+      let next = cursor;
+      do {
+        const result = await chainLoop.dispatchAction({ ...action, ...(next ? { cursor: next } : {}) }, null);
+        pages.push(result);
+        next = cursorOf(result);
+      } while (next && pages.length < 50);
+      return pages;
+    };
+    currentTabUrl = 'https://example.com/chain';
+
+    const chainReadSaved = [];
+    const chainReadLoop = newChainLoop(chainReadSaved);
+    const chainReadPages = await followCursor(chainReadLoop, { action: 'read', maxLength: 200 });
+    assert.ok(chainReadPages.length > 2);
+    assert.strictEqual((await chainReadLoop.dispatchAction({ action: 'save_download', source: 'read', format: 'md' }, null)).ok, true);
+    const singleReadSaved = [];
+    const singleReadLoop = newChainLoop(singleReadSaved);
+    assert.strictEqual((await followCursor(singleReadLoop, { action: 'read', maxLength: 20000 })).length, 1);
+    await singleReadLoop.dispatchAction({ action: 'save_download', source: 'read', format: 'md' }, null);
+    assert.strictEqual(chainReadSaved[0].content, chainText);
+    assert.strictEqual(chainReadSaved[0].content, singleReadSaved[0].content);
+
+    const chainTableSaved = [];
+    const chainTableLoop = newChainLoop(chainTableSaved);
+    assert.strictEqual((await followCursor(chainTableLoop, { action: 'extract_table', maxRows: 3 })).length, 3);
+    assert.strictEqual((await chainTableLoop.dispatchAction({ action: 'save_download', source: 'extract_table', format: 'csv' }, null)).ok, true);
+    const singleTableSaved = [];
+    const singleTableLoop = newChainLoop(singleTableSaved);
+    assert.strictEqual((await followCursor(singleTableLoop, { action: 'extract_table' })).length, 1);
+    await singleTableLoop.dispatchAction({ action: 'save_download', source: 'extract_table', format: 'csv' }, null);
+    assert.strictEqual(chainTableSaved[0].content, singleTableSaved[0].content);
+    assert.strictEqual(chainTableSaved[0].content.split('\r\n').length, chainRows.length + 1);
+
+    const urlChainSaved = [];
+    const urlChainLoop = newChainLoop(urlChainSaved);
+    const urlChainFirst = await urlChainLoop.dispatchAction({ action: 'read', maxLength: 200 }, null);
+    currentTabUrl = 'https://example.com/chain-moved';
+    await followCursor(urlChainLoop, { action: 'read', maxLength: 200 }, cursorOf(urlChainFirst));
+    const urlChainSave = await urlChainLoop.dispatchAction({ action: 'save_download', source: 'read', format: 'md' }, null);
+    assert.strictEqual(urlChainSave.reason, 'incomplete_source');
+    assert.match(urlChainSave.detail, /do not start from the beginning/i);
+    assert.strictEqual(urlChainSaved.length, 0);
+    currentTabUrl = 'https://example.com/chain';
+
+    const tabChainSaved = [];
+    const tabChainLoop = newChainLoop(tabChainSaved);
+    const tabChainFirst = await tabChainLoop.dispatchAction({ action: 'extract_table', maxRows: 3 }, null);
+    tabChainLoop.targetTabId = 43;
+    await followCursor(tabChainLoop, { action: 'extract_table', maxRows: 3 }, cursorOf(tabChainFirst));
+    const tabChainSave = await tabChainLoop.dispatchAction({ action: 'save_download', source: 'extract_table', format: 'csv' }, null);
+    assert.strictEqual(tabChainSave.reason, 'incomplete_source');
+    assert.match(tabChainSave.detail, /do not start from the beginning/i);
+    assert.strictEqual(tabChainSaved.length, 0);
+
+    for (const flag of ['renderedFrom', 'boundedFrom']) {
+      chainTable[flag] = 6;
+      const lastPageSaved = [];
+      const lastPageLoop = newChainLoop(lastPageSaved);
+      assert.strictEqual((await followCursor(lastPageLoop, { action: 'extract_table', maxRows: 3 })).length, 3);
+      const lastPageSave = await lastPageLoop.dispatchAction({ action: 'save_download', source: 'extract_table', format: 'csv' }, null);
+      assert.strictEqual(lastPageSave.reason, 'incomplete_source');
+      assert.match(lastPageSave.detail, /clipped or rendered_only/i);
+      assert.strictEqual(lastPageSaved.length, 0);
+      chainTable[flag] = null;
+    }
+
+    const staleTableLoop = newChainLoop([]);
+    const staleTableFirst = await staleTableLoop.dispatchAction({ action: 'extract_table', maxRows: 3 }, null);
+    chainTable.rows = chainRows.map(([first]) => [first, 'changed']);
+    const staleTablePage = await staleTableLoop.dispatchAction({ action: 'extract_table', maxRows: 3, cursor: cursorOf(staleTableFirst) }, null);
+    chainTable.rows = chainRows;
+    assert.match(staleTablePage.detail, /^stale:/);
+    assert.strictEqual(staleTableLoop.lastDownloadSources.extract_table, null);
+    assert.deepEqual(
+      await staleTableLoop.dispatchAction({ action: 'save_download', source: 'extract_table', format: 'csv' }, null),
+      { ok: false, reason: 'no_source_result' },
+    );
+
+    const staleReadLoop = newChainLoop([]);
+    const staleReadFirst = await staleReadLoop.dispatchAction({ action: 'read', maxLength: 200 }, null);
+    chainRead.text = `X${chainText.slice(1)}`;
+    const staleReadPage = await staleReadLoop.dispatchAction({ action: 'read', maxLength: 200, cursor: cursorOf(staleReadFirst) }, null);
+    chainRead.text = chainText;
+    assert.match(staleReadPage.detail, /^stale:/);
+    assert.strictEqual(staleReadLoop.lastDownloadSources.read, null);
+    assert.deepEqual(
+      await staleReadLoop.dispatchAction({ action: 'save_download', source: 'read', format: 'md' }, null),
+      { ok: false, reason: 'no_source_result' },
+    );
+
+    const halfText = 'a'.repeat(Math.floor(MAX_DOWNLOAD_BYTES / 2) + 1);
+    const growingLoop = new AgentLoop({
+      cdpController: {
+        readText: async (tabId, { cursor }) => ({
+          ok: true,
+          detail: `source=page offset=0 length=${halfText.length} cursor=next`,
+          download: { exact: true, nextCursor: cursor === 'c1' ? 'c2' : (cursor === 'c2' ? 'c3' : 'c1'), text: halfText },
+        }),
+        saveDownload: async () => {
+          throw new Error('should not save an oversized chain');
+        },
+      },
+    });
+    growingLoop.targetTabId = 42;
+    await growingLoop.dispatchAction({ action: 'read' }, null);
+    assert.strictEqual(growingLoop.lastDownloadSources.read.oversized, undefined);
+    await growingLoop.dispatchAction({ action: 'read', cursor: 'c1' }, null);
+    assert.strictEqual(growingLoop.lastDownloadSources.read.oversized, true);
+    assert.strictEqual(growingLoop.lastDownloadSources.read.text, '');
+    await growingLoop.dispatchAction({ action: 'read', cursor: 'c2' }, null);
+    assert.strictEqual(growingLoop.lastDownloadSources.read.text, '');
+    assert.strictEqual(growingLoop.availableDownloadSource(), '');
+    assert.deepEqual(
+      await growingLoop.dispatchAction({ action: 'save_download', source: 'read', format: 'md' }, null),
+      { ok: false, reason: 'size_limit_exceeded' },
+    );
+
+    const realNow = Date.now;
+    let nowMs = 1000;
+    Date.now = () => nowMs;
+    try {
+      const stampLoop = new AgentLoop({
+        cdpController: {
+          readText: async (tabId, { cursor }) => (cursor
+            ? { ok: true, detail: 'source=page offset=2 length=4 end\ncd', download: { exact: true, nextCursor: '', text: 'cd' } }
+            : { ok: true, detail: 'source=page offset=0 length=4 cursor=n1\nab', download: { exact: true, nextCursor: 'n1', text: 'ab' } }),
+        },
+      });
+      stampLoop.targetTabId = 42;
+      await stampLoop.dispatchAction({ action: 'read' }, null);
+      nowMs = 5000;
+      await stampLoop.dispatchAction({ action: 'read', cursor: 'n1' }, null);
+      assert.strictEqual(stampLoop.availableDownloadSource(), 'read');
+      assert.strictEqual(stampLoop.availableDownloadSourceStoredAt(), 1000);
+    } finally {
+      Date.now = realNow;
+    }
+
     let clickResult = { ok: true };
     const domChangeLoop = new AgentLoop({
       cdpController: {
