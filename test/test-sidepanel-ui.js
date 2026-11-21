@@ -2955,6 +2955,53 @@ run('접근성: 연결 배너 보조 정보와 코드 블록 언어 라벨의 �
   }),
 );
 
+for (const uiTheme of ['dark', 'light']) run(`접근성: ${uiTheme} 테마에서 입력창 포커스 테두리와 허용 호스트 입력창 포커스 표시의 대비가 WCAG 1.4.11(3:1) 이상이다`, () =>
+  openSidepanel({ storage: { uiTheme, confirmRiskyActions: true } }, async (page) => {
+    assert.strictEqual(await isHidden(page, 'allowedHostsRow'), false);
+    await page.waitForFunction((theme) => document.documentElement.dataset.theme === theme, uiTheme, { timeout: WAIT_MS });
+    const ratios = await page.evaluate(async () => {
+      const parseRgb = (str) => str.match(/\d+/g).slice(0, 3).map(Number);
+      const toLinear = (c) => {
+        const v = c / 255;
+        return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+      };
+      const luminance = (rgbStr) => {
+        const [r, g, b] = parseRgb(rgbStr).map(toLinear);
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      };
+      const contrastRatio = (fg, bg) => {
+        const l1 = luminance(fg);
+        const l2 = luminance(bg);
+        return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+      };
+
+      const composer = document.querySelector('.composer');
+      await Promise.all(composer.getAnimations().map((animation) => animation.finished));
+      const surface = getComputedStyle(composer).backgroundColor;
+      const unfocusedBorder = getComputedStyle(composer).borderTopColor;
+      document.getElementById('promptInput').focus();
+      await Promise.all(composer.getAnimations().map((animation) => animation.finished));
+      const focusedBorder = getComputedStyle(composer).borderTopColor;
+
+      const hostInput = document.getElementById('allowedHostsInput');
+      hostInput.focus();
+      const hostOutline = getComputedStyle(hostInput);
+
+      return {
+        composerBorderVsSurface: contrastRatio(focusedBorder, surface),
+        composerBorderVsUnfocused: contrastRatio(focusedBorder, unfocusedBorder),
+        hostOutlineStyle: hostOutline.outlineStyle,
+        hostOutlineVsSurface: contrastRatio(hostOutline.outlineColor, surface),
+      };
+    });
+
+    assert.ok(ratios.composerBorderVsSurface >= 3, `composer focus border vs surface ${ratios.composerBorderVsSurface} < 3`);
+    assert.ok(ratios.composerBorderVsUnfocused >= 3, `composer focus border vs unfocused border ${ratios.composerBorderVsUnfocused} < 3`);
+    assert.notStrictEqual(ratios.hostOutlineStyle, 'none', 'allowed hosts input has no focus indicator');
+    assert.ok(ratios.hostOutlineVsSurface >= 3, `allowed hosts focus outline vs surface ${ratios.hostOutlineVsSurface} < 3`);
+  }),
+);
+
 run('위험 동작 전 확인: 설정을 켜면 허용 호스트 입력창이 열리고, 확인 카드의 허용·건너뛰기·중지가 동작한다', () =>
   openSidepanel({
     storage: { confirmRiskyActions: false },
