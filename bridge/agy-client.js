@@ -11,7 +11,7 @@ import { normalizeSiteNotePayload } from '../extension/site-notes.js';
 import { LOCAL_ACTIONS, LOCAL_READ_ACTIONS, localActionsFor, normalizeExecScope } from '../extension/agent/exec-scope.js';
 import { pickDefaultModel } from '../extension/model-options.js';
 import { formatResultSchemaInstruction } from '../extension/agent/result-schema.js';
-import { CONFUSABLE_LATIN, SKELETON_INVISIBLE, SKELETON_MARK } from '../extension/agent/confusables.js';
+import { latinSkeletons } from '../extension/agent/confusables.js';
 
 export const READ_ONLY_ACTIONS = Object.freeze([
   'snapshot',
@@ -1291,24 +1291,6 @@ function selectPageLogs({ history, consoleText, networkText, shownLogFailures })
 const UNTRUSTED_START = '--- START UNTRUSTED PAGE CONTENT ---';
 const UNTRUSTED_END = '--- END UNTRUSTED PAGE CONTENT ---';
 
-function markerSkeleton(source) {
-  let skeleton = '';
-  const origin = [];
-  let i = 0;
-  for (const char of source) {
-    const start = i;
-    i += char.length;
-    if (SKELETON_INVISIBLE.test(char)) continue;
-    const normalized = char.normalize('NFKD');
-    for (const piece of normalized) {
-      if (SKELETON_INVISIBLE.test(piece) || SKELETON_MARK.test(piece)) continue;
-      skeleton += CONFUSABLE_LATIN.get(piece) ?? piece;
-      for (let j = 0; j < piece.length; j += 1) origin.push({ start, end: i });
-    }
-  }
-  return { skeleton, origin };
-}
-
 function readSkeletonChar(text, index) {
   const unit = text.charCodeAt(index);
   if (Number.isNaN(unit)) return null;
@@ -1367,16 +1349,21 @@ function markerPhrases(skeleton) {
 
 function neutralizeUntrustedMarkers(text) {
   const source = String(text || '');
-  const { skeleton, origin } = markerSkeleton(source);
-  if (origin.length === 0) return source;
+  const found = new Map();
+  for (const { skeleton, origin } of latinSkeletons(source)) {
+    for (const match of markerPhrases(skeleton)) {
+      const start = origin[match.index]?.start;
+      const end = origin[match.end - 1]?.end;
+      if (start == null || end == null || found.has(start)) continue;
+      found.set(start, { start, end, label: match.label });
+    }
+  }
   let out = '';
   let last = 0;
-  for (const match of markerPhrases(skeleton)) {
-    const start = origin[match.index]?.start;
-    const end = origin[match.end - 1]?.end;
-    if (start == null || end == null || start < last) continue;
-    out += `${source.slice(last, start)}[${match.label} UNTRUSTED PAGE CONTENT (quoted)]`;
-    last = end;
+  for (const match of [...found.values()].sort((a, b) => a.start - b.start)) {
+    if (match.start < last) continue;
+    out += `${source.slice(last, match.start)}[${match.label} UNTRUSTED PAGE CONTENT (quoted)]`;
+    last = match.end;
   }
   return out + source.slice(last);
 }
