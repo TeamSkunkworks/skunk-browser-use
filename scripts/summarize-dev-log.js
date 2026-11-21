@@ -47,9 +47,10 @@ async function isFile(file) {
   }
 }
 
-export async function logFiles(logPath) {
+export async function logFiles(logPath, { skipRotated = false } = {}) {
   const rotated = `${logPath}.1`;
-  return (await isFile(rotated)) ? [rotated, logPath] : [logPath];
+  if (skipRotated || !(await isFile(rotated))) return [logPath];
+  return [rotated, logPath];
 }
 
 export async function* logLines(files) {
@@ -156,7 +157,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   try {
     const argv = process.argv.slice(2);
     const cumulativeUsage = argv.includes('--cumulative-usage');
-    const args = argv.filter((arg) => arg !== '--cumulative-usage');
+    const skipRotated = argv.includes('--skip-rotated');
+    const args = argv.filter((arg) => arg !== '--cumulative-usage' && arg !== '--skip-rotated');
     const sinceIndex = args.indexOf('--since');
     let since = -Infinity;
     if (sinceIndex !== -1) {
@@ -164,8 +166,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       if (!Number.isFinite(since)) throw new Error('Invalid --since timestamp');
       args.splice(sinceIndex, 2);
     }
-    if (args.length > 1 || args.some((arg) => arg.startsWith('--'))) throw new Error('Usage: npm run measure:log -- [path] [--since ISO-date] [--cumulative-usage]');
-    const files = await logFiles(args[0] || process.env.AGY_BRIDGE_DEV_LOG || 'bridge/dev.log.jsonl');
+    if (args.length > 1 || args.some((arg) => arg.startsWith('--'))) throw new Error('Usage: npm run measure:log -- [path] [--since ISO-date] [--cumulative-usage] [--skip-rotated]');
+    const files = await logFiles(args[0] || process.env.AGY_BRIDGE_DEV_LOG || 'bridge/dev.log.jsonl', { skipRotated });
     const summary = await summarize(logLines(files), { since, cumulativeUsage });
     console.log(`읽은 파일: ${files.join(', ')}`);
     console.log(formatSummary(summary));

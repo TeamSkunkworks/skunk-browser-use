@@ -214,9 +214,9 @@ test('measure reads the rotated previous log before the current file so a window
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-measure-'));
   const logPath = path.join(dir, 'dev.jsonl');
   try {
-    fs.writeFileSync(logPath, [event(3, 'stdin.observation', 20), action(3, 25), event(4, 'stdin.observation', 30), action(4, 33)].join('\n') + '\n');
+    fs.writeFileSync(logPath, [action(3, 25), event(4, 'stdin.observation', 30), action(4, 33)].join('\n') + '\n');
     assert.deepEqual(await logFiles(logPath), [logPath]);
-    fs.writeFileSync(`${logPath}.1`, [event(1, 'stdin.preamble', 0), event(1, 'stdin.observation', 1), action(1, 3), event(2, 'stdin.observation', 10), action(2, 14)].join('\n') + '\n');
+    fs.writeFileSync(`${logPath}.1`, [event(1, 'stdin.preamble', 0), event(1, 'stdin.observation', 1), action(1, 3), event(2, 'stdin.observation', 10), action(2, 14), event(3, 'stdin.observation', 20)].join('\n') + '\n');
     const files = await logFiles(logPath);
     assert.deepEqual(files, [`${logPath}.1`, logPath]);
     const result = await summarize(logLines(files));
@@ -224,6 +224,21 @@ test('measure reads the rotated previous log before the current file so a window
     assert.equal(result.groups.first.steps, 1);
     assert.equal(result.groups.reuse.steps, 3);
     assert.equal(result.groups.reuse.elapsedMs.median, 4000);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('measure skips the rotated log on request so a restarted measurement does not pick up an old generation', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-measure-'));
+  const logPath = path.join(dir, 'dev.jsonl');
+  try {
+    fs.writeFileSync(`${logPath}.1`, [event(1, 'stdin.preamble', 0), event(1, 'stdin.observation', 1), action(1, 3)].join('\n') + '\n');
+    fs.writeFileSync(logPath, [event(2, 'stdin.observation', 10), action(2, 14)].join('\n') + '\n');
+    assert.deepEqual(await logFiles(logPath, { skipRotated: true }), [logPath]);
+    const result = await summarize(logLines(await logFiles(logPath, { skipRotated: true })));
+    assert.equal(result.steps, 1);
+    assert.equal(result.groups.first.steps, 0);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
