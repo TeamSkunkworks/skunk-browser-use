@@ -171,3 +171,54 @@ test('Inspector.targetCrashed on child OOPIF session rejects only that child ses
 
   await controller.endSession();
 });
+
+test('attach rejected by another debugger is not recorded as an attached session', async (t) => {
+  const previousChrome = globalThis.chrome;
+  t.after(() => { globalThis.chrome = previousChrome; });
+  globalThis.chrome = {
+    runtime: { id: 'this-extension' },
+    debugger: {
+      attach: async () => {
+        throw new Error('Another debugger is already attached to the tab with id: 1.');
+      },
+      getTargets: async () => [{ tabId: 1, attached: true, extensionId: 'other-extension' }],
+    },
+  };
+
+  const controller = new CdpController();
+  const changes = [];
+  controller.onSessionChange = (id, attached) => changes.push([id, attached]);
+
+  await assert.rejects(controller.beginSession(1), (err) => {
+    assert.match(err.message, /Another debugger is already attached/);
+    assert.match(err.message, /다른 확장이나 도구가 이 탭을 제어하고 있어/);
+    return true;
+  });
+  assert.equal(controller.session, null);
+  assert.deepEqual(changes, []);
+});
+
+test('attach reporting already attached reuses a leftover debugger from this extension', async (t) => {
+  const previousChrome = globalThis.chrome;
+  t.after(() => { globalThis.chrome = previousChrome; });
+  globalThis.chrome = {
+    runtime: { id: 'this-extension' },
+    debugger: {
+      attach: async () => {
+        throw new Error('Another debugger is already attached to the tab with id: 1.');
+      },
+      getTargets: async () => [{ tabId: 1, attached: true, extensionId: 'this-extension' }],
+      detach: async () => {},
+    },
+  };
+
+  const controller = new CdpController();
+  const changes = [];
+  controller.onSessionChange = (id, attached) => changes.push([id, attached]);
+  await controller.beginSession(1);
+
+  assert.equal(controller.session.tabId, 1);
+  assert.deepEqual(changes, [[1, true]]);
+  await controller.endSession();
+  assert.deepEqual(changes, [[1, true], [1, false]]);
+});
