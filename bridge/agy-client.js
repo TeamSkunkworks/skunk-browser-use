@@ -190,7 +190,7 @@ export function readAgyVersion(agyPath, { timeout = 15000 } = {}) {
 const TASKKILL_TIMEOUT_MS = 5000;
 const AGY_STATUS_TIMEOUT_MS = 15000;
 const AGY_STATUS_DETAIL_LENGTH = 200;
-const LOGIN_HINT_PATTERN = /sign in|not logged in|agy login|로그인/i;
+const LOGIN_HINT_PATTERN = /please sign in|not signed in|not logged in|agy login|로그인/i;
 
 function isValidPid(pid) {
   return Number.isInteger(pid) && pid > 0;
