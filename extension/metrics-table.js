@@ -7,9 +7,10 @@ function setTokenCell(cell, text, breakdown, doc) {
     return;
   }
   if (details) {
-    details.children[0].textContent = text;
-    details.children[0].title = breakdown;
-    details.children[1].textContent = breakdown;
+    const [summary, body] = details.children;
+    if (summary.textContent !== text) summary.textContent = text;
+    if (summary.title !== breakdown) summary.title = breakdown;
+    if (body.textContent !== breakdown) body.textContent = breakdown;
     return;
   }
   const summary = doc.createElement('summary');
