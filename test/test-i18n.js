@@ -72,6 +72,21 @@ test('panel markup and scripts only reference defined message keys', () => {
   assert.deepEqual(missing, []);
 });
 
+test('panel markup does not repeat an attribute name on the same tag', () => {
+  const html = fs.readFileSync(path.join(EXTENSION_DIR, 'sidepanel.html'), 'utf8');
+  const duplicates = [];
+  for (const match of html.matchAll(/<[a-zA-Z][\w:-]*([^>]*)>/g)) {
+    const names = [...match[1].matchAll(/([^\s=\/]+)(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"']+))?/g)]
+      .map((attr) => attr[1].toLowerCase());
+    const seen = new Set();
+    for (const name of names) {
+      if (seen.has(name)) duplicates.push(name);
+      seen.add(name);
+    }
+  }
+  assert.deepEqual(duplicates, []);
+});
+
 test('panel markup keeps a Korean document language by default', () => {
   const html = fs.readFileSync(path.join(EXTENSION_DIR, 'sidepanel.html'), 'utf8');
   assert.match(html, /<html lang="ko">/);
