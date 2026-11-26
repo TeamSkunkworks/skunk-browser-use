@@ -3940,6 +3940,7 @@ async function handleIncomingMcp(msg) {
     const outcome = await handleMcpPanelRequest(msg, {
       notify: appendMcpNotice,
       getShortcuts: () => scheduler.getShortcuts(),
+      redact: (value) => secretVault.redact(value),
       getRunStatus: () => mcpRuns.getStatus(currentAgentLoop),
       cancelRun: (runId) => mcpRuns.cancel(runId),
       listHistory: async () => secretVault.redact(await runHistoryStore.list()),

@@ -7,6 +7,7 @@ export const MCP_TIMEOUT_ERROR = '패널이 제한 시간 안에 응답하지 �
 const panels = new Map();
 const pending = new Map();
 let timeouts = {
+  list_shortcuts: MCP_READ_TIMEOUT_MS,
   run_shortcut: MCP_RUN_TIMEOUT_MS,
   run_goal: MCP_RUN_TIMEOUT_MS,
   cancel_run: MCP_READ_TIMEOUT_MS,
@@ -26,6 +27,7 @@ export function selectMcpPanel(entries) {
 
 export function setMcpTimeouts(next) {
   timeouts = {
+    list_shortcuts: MCP_READ_TIMEOUT_MS,
     run_shortcut: MCP_RUN_TIMEOUT_MS,
     run_goal: MCP_RUN_TIMEOUT_MS,
     cancel_run: MCP_READ_TIMEOUT_MS,
