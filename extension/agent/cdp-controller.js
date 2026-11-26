@@ -2955,6 +2955,7 @@ export class CdpController {
     } catch (err) {
       const msg = String(err?.message || err);
       if (!/already/i.test(msg)) throw err;
+      throw new Error(`다른 확장이나 도구가 이 탭을 제어하고 있어 디버거를 연결할 수 없습니다: ${msg}`);
     }
     const session = { tabId, target, token };
     this.session = session;
