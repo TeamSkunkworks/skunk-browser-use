@@ -345,6 +345,13 @@ test('all-cyrillic buy is risky when у is read as both y and u', () => {
   }
 });
 
+test('clickNameSkeletons combines ambiguous у across words in one phrase', () => {
+  const source = 'close \u0443\u043e\u0443r \u0430\u0441\u0441\u043e\u0443nt';
+  assert.equal(clickNameSkeletons(source).includes('close your account'), true);
+  assert.equal(clickNameSkeletons(source).includes('close yoyr accoynt'), true);
+  assert.equal(clickNameSkeletons(source).includes('close uour account'), true);
+});
+
 test('cross-origin link clicks, javascript, and history back/forward trigger confirmation', () => {
   const state = createRiskyState({ allowedHosts: ['allowed.example.com'] });
 
