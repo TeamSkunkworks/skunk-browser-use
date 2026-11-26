@@ -5,13 +5,17 @@ import { searchThreads } from './run-history.js';
 import { DEFAULT_EXEC_SCOPE } from './agent/exec-scope.js';
 import { normalizeMcpAllowedHosts } from './mcp-policy.js';
 import { validateResultSchema } from './agent/result-schema.js';
+import { parseShortcutTemplate } from './shortcut-template.js';
 
-export const MCP_TOOL_NAMES = Object.freeze(['run_shortcut', 'run_goal', 'cancel_run', 'get_run_status', 'get_run_history', 'observe_current_tab']);
+export const MCP_TOOL_NAMES = Object.freeze(['list_shortcuts', 'run_shortcut', 'run_goal', 'cancel_run', 'get_run_status', 'get_run_history', 'observe_current_tab']);
 export const MCP_RUN_SCOPE = DEFAULT_EXEC_SCOPE;
 const TEXT_LIMIT = 4000;
 const ELEMENT_LIMIT = 80;
 const HISTORY_LIMIT_DEFAULT = 10;
 const HISTORY_LIMIT_MAX = 20;
+const SHORTCUT_COMMAND_MAX = 200;
+const SHORTCUT_TITLE_MAX = 200;
+const PLACEHOLDER_NAME_MAX = 80;
 const RUN_STATUSES = new Set(['idle', 'starting', 'running', 'paused', 'completed', 'stopped', 'error']);
 
 export function createMcpRunController({ onProgress = () => {}, onStop = (loop) => loop.stop() } = {}) {
@@ -120,7 +124,44 @@ export function missingShortcutMessage(command, shortcuts) {
   return t('mcp.shortcutNotFound', { command: wanted, commands: commands.join(', ') });
 }
 
+function applyRedact(value, redact) {
+  const text = typeof value === 'string' ? value : '';
+  if (typeof redact !== 'function') return text;
+  const redacted = redact(text);
+  return typeof redacted === 'string' ? redacted : text;
+}
+
+export function formatShortcutSummary(shortcut, redact) {
+  if (!shortcut || typeof shortcut !== 'object' || Array.isArray(shortcut)) return null;
+  const command = normalizeShortcutCommand(applyRedact(shortcut.command, redact));
+  if (!command || command === '/' || command.length > SHORTCUT_COMMAND_MAX) return null;
+  const rawTitle = typeof shortcut.title === 'string' ? shortcut.title.trim() : '';
+  const title = clip(applyRedact(rawTitle || command, redact), SHORTCUT_TITLE_MAX) || command;
+  const parsed = parseShortcutTemplate(typeof shortcut.prompt === 'string' ? shortcut.prompt : '');
+  if (parsed.error) return { command, title, placeholders: null };
+  const placeholders = [];
+  for (const slot of parsed.slots) {
+    const name = clip(applyRedact(slot.name, redact), PLACEHOLDER_NAME_MAX);
+    if (!name) continue;
+    placeholders.push({ name, hasDefault: slot.defaultValue !== null });
+  }
+  return { command, title, placeholders };
+}
+
+export function formatShortcutList(shortcuts, redact) {
+  const source = Array.isArray(shortcuts) ? shortcuts : [];
+  const listed = [];
+  let omitted = 0;
+  for (const item of source) {
+    const summary = formatShortcutSummary(item, redact);
+    if (summary) listed.push(summary);
+    else if (item && typeof item === 'object') omitted += 1;
+  }
+  return { count: listed.length, omitted, shortcuts: listed };
+}
+
 export function mcpNotice(tool, args = {}) {
+  if (tool === 'list_shortcuts') return t('mcp.notice.shortcuts');
   if (tool === 'run_shortcut') return t('mcp.notice.runShortcut', { command: normalizeShortcutCommand(args.command) }).trim();
   if (tool === 'run_goal') return t('mcp.notice.runGoal');
   if (tool === 'get_run_history') return t('mcp.notice.history');
@@ -283,6 +324,11 @@ export async function handleMcpPanelRequest(msg, deps) {
     } finally {
       release();
     }
+  }
+  if (tool === 'list_shortcuts') {
+    deps.notify?.(mcpNotice(tool, args));
+    const shortcuts = await deps.getShortcuts();
+    return { ok: true, result: formatShortcutList(shortcuts, deps.redact) };
   }
   const shortcuts = await deps.getShortcuts();
   const shortcut = resolveShortcut(shortcuts, args.command);

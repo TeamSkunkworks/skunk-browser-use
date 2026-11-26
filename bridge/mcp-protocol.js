@@ -5,7 +5,7 @@ export const MCP_PROTOCOL_VERSION = '2024-11-05';
 export const MCP_PROTOCOL_VERSIONS = Object.freeze(['2024-11-05', '2025-03-26', '2025-06-18']);
 export const MCP_SERVER_NAME = 'agy-browser-use';
 export const MCP_SERVER_VERSION = '1.0.0';
-export const MCP_TOOL_NAMES = Object.freeze(['run_shortcut', 'run_goal', 'cancel_run', 'get_run_status', 'get_run_history', 'observe_current_tab']);
+export const MCP_TOOL_NAMES = Object.freeze(['list_shortcuts', 'run_shortcut', 'run_goal', 'cancel_run', 'get_run_status', 'get_run_history', 'observe_current_tab']);
 export const DENIED_MCP_TOOLS = Object.freeze([
   'shell',
   'write_file',
@@ -24,6 +24,11 @@ const HISTORY_LIMIT_DEFAULT = 10;
 const HISTORY_LIMIT_MAX = 20;
 
 export const MCP_TOOLS = Object.freeze([
+  {
+    name: 'list_shortcuts',
+    description: '저장된 단축어의 명령, 제목, 자리표시자 이름과 기본값 유무만 조회합니다. 프롬프트 본문과 기본값은 반환하지 않습니다. 실행하지 않고 실행 잠금을 잡지 않습니다. 단축어가 바뀌어도 알림은 오지 않으니 다시 조회하세요.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
   {
     name: 'run_shortcut',
     description: '저장된 단축어를 열린 사이드 패널의 현재 탭에서 실행합니다. 요청은 패널에 표시되고, 이미 실행 중이면 거절됩니다. 실행 범위는 브라우저로 고정되며 셸·파일 쓰기는 하지 않습니다.',
@@ -92,11 +97,12 @@ export const MCP_TOOLS = Object.freeze([
 
 const MCP_INSTRUCTIONS = [
   'Open the agy-browser-use side panel before calling tools.',
-  'Only run_shortcut, run_goal, cancel_run, get_run_status, get_run_history, and observe_current_tab are available.',
+  'Only list_shortcuts, run_shortcut, run_goal, cancel_run, get_run_status, get_run_history, and observe_current_tab are available.',
+  'list_shortcuts and prompts/list return command, title, and placeholder names only. Prompt bodies and placeholder defaults are not exported. prompts.listChanged is false; list again after shortcut changes.',
   'Runs use browser scope, appear in the panel, and only one run may be active. Goals without allowedHosts stay in the current tab.',
   'For run_goal, the top-level ok reports whether the run completed; check structured.ok for resultSchema validation.',
   'Shell, file read, and file write tools are not exposed.',
-  '사이드 패널이 열려 있어야 합니다. 단축어 실행은 브라우저 범위로 고정되고 패널에 표시되며 한 번에 하나만 실행됩니다.',
+  '사이드 패널이 열려 있어야 합니다. 단축어 목록은 본문 없이 조회하고, 실행은 run_shortcut으로 브라우저 범위에 고정됩니다. 한 번에 하나만 실행됩니다.',
 ].join(' ');
 
 export function incomingQueryScope(scope, mcp) {
@@ -217,6 +223,119 @@ export function isRpcMessageObject(message) {
   return Boolean(message) && typeof message === 'object' && !Array.isArray(message);
 }
 
+function shortcutPromptName(command) {
+  return command.startsWith('/') ? command.slice(1) : command;
+}
+
+function readShortcutSummaries(result) {
+  if (!result || typeof result !== 'object' || Array.isArray(result) || !Array.isArray(result.shortcuts)) return null;
+  const summaries = [];
+  for (const item of result.shortcuts) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const command = typeof item.command === 'string' ? item.command.trim() : '';
+    if (!command || command.length > COMMAND_MAX) continue;
+    const rawTitle = typeof item.title === 'string' ? item.title.trim() : '';
+    const title = (rawTitle || command).slice(0, 200);
+    let placeholders = null;
+    if (Array.isArray(item.placeholders)) {
+      placeholders = [];
+      for (const slot of item.placeholders) {
+        if (!slot || typeof slot !== 'object' || Array.isArray(slot) || typeof slot.name !== 'string') continue;
+        const name = slot.name.trim().slice(0, 80);
+        if (!name) continue;
+        placeholders.push({ name, hasDefault: slot.hasDefault === true });
+      }
+    }
+    summaries.push({ command, title, placeholders });
+  }
+  return summaries;
+}
+
+function shortcutPromptText(summary) {
+  const parts = [
+    `이 단축어를 실행하려면 run_shortcut 도구의 command에 ${JSON.stringify(summary.command)}를 넣어 호출하세요.`,
+    '프롬프트 본문과 자리표시자 기본값은 내보내지 않습니다.',
+  ];
+  if (summary.placeholders == null) {
+    parts.push('자리표시자를 읽지 못했습니다.');
+  } else if (summary.placeholders.length) {
+    const described = summary.placeholders.map((slot) => `${slot.name}(${slot.hasDefault ? '기본값 있음' : '기본값 없음'})`).join(', ');
+    parts.push(`자리표시자: ${described}.`);
+    const missing = summary.placeholders.filter((slot) => !slot.hasDefault).map((slot) => slot.name);
+    if (missing.length) parts.push(`기본값이 없는 자리표시자가 있어 run_shortcut은 이 단축어를 거절합니다: ${missing.join(', ')}.`);
+  }
+  parts.push('단축어가 바뀌어도 알림은 오지 않으니 다시 조회하세요.');
+  return parts.join(' ');
+}
+
+function toShortcutPrompt(summary) {
+  const name = shortcutPromptName(summary.command);
+  if (!name) return null;
+  const prompt = {
+    name,
+    title: summary.title,
+    description: '저장된 단축어입니다. 본문은 내보내지 않습니다. 실행은 run_shortcut을 사용하세요.',
+  };
+  if (Array.isArray(summary.placeholders) && summary.placeholders.length) {
+    prompt.arguments = summary.placeholders.map((slot) => ({
+      name: slot.name,
+      description: slot.hasDefault
+        ? '기본값이 있습니다. 기본값은 내보내지 않으며 run_shortcut은 값을 받지 않습니다.'
+        : '기본값이 없습니다. run_shortcut은 값을 받지 않으므로 이 단축어는 거절됩니다.',
+      required: false,
+    }));
+  }
+  return prompt;
+}
+
+function shortcutPrompts(summaries) {
+  const seen = new Set();
+  const prompts = [];
+  for (const summary of summaries) {
+    const prompt = toShortcutPrompt(summary);
+    if (!prompt) continue;
+    const key = prompt.name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    prompts.push(prompt);
+  }
+  return prompts;
+}
+
+function findShortcutSummary(summaries, name) {
+  const wanted = name.trim().toLowerCase();
+  const command = wanted.startsWith('/') ? wanted : `/${wanted}`;
+  return summaries.find((item) => item.command.toLowerCase() === command || shortcutPromptName(item.command).toLowerCase() === wanted) || null;
+}
+
+function promptCursorError(params) {
+  if (!params || params.cursor == null || params.cursor === '') return null;
+  return '지원하지 않는 cursor입니다.';
+}
+
+function promptArgumentsError(params) {
+  if (!params || params.arguments == null) return null;
+  const args = params.arguments;
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return 'arguments는 문자열 맵이어야 합니다.';
+  for (const value of Object.values(args)) {
+    if (typeof value !== 'string') return 'arguments는 문자열 맵이어야 합니다.';
+  }
+  return null;
+}
+
+async function loadShortcutSummaries(callTool) {
+  if (typeof callTool !== 'function') return { ok: false, error: '요청을 처리하지 못했습니다.' };
+  try {
+    const outcome = await callTool('list_shortcuts', {});
+    if (!outcome?.ok) return { ok: false, error: outcome?.error || '요청이 거절되었습니다.' };
+    const summaries = readShortcutSummaries(outcome.result);
+    if (!summaries) return { ok: false, error: '단축어 목록을 읽지 못했습니다.' };
+    return { ok: true, summaries };
+  } catch (err) {
+    return { ok: false, error: err?.message || '요청을 처리하지 못했습니다.' };
+  }
+}
+
 export async function handleMcpRpc(message, { callTool, onProgress } = {}) {
   if (!isRpcMessageObject(message)) {
     return rpcError(null, -32600, 'Invalid Request');
@@ -234,7 +353,7 @@ export async function handleMcpRpc(message, { callTool, onProgress } = {}) {
       id,
       result: {
         protocolVersion: version,
-        capabilities: { tools: { listChanged: false } },
+        capabilities: { tools: { listChanged: false }, prompts: { listChanged: false } },
         serverInfo: { name: MCP_SERVER_NAME, version: MCP_SERVER_VERSION },
         instructions: MCP_INSTRUCTIONS,
       },
@@ -273,6 +392,33 @@ export async function handleMcpRpc(message, { callTool, onProgress } = {}) {
     } catch (err) {
       return toolError(id, err?.message || '요청을 처리하지 못했습니다.');
     }
+  }
+  if (message.method === 'prompts/list') {
+    const cursorError = promptCursorError(message.params);
+    if (cursorError) return rpcError(id, -32602, cursorError);
+    const loaded = await loadShortcutSummaries(callTool);
+    if (!loaded.ok) return rpcError(id, -32603, loaded.error);
+    return { jsonrpc: '2.0', id, result: { prompts: shortcutPrompts(loaded.summaries) } };
+  }
+  if (message.method === 'prompts/get') {
+    const name = message.params?.name;
+    if (typeof name !== 'string' || !name.trim() || name.trim().length > COMMAND_MAX) {
+      return rpcError(id, -32602, `prompt 이름은 1에서 ${COMMAND_MAX}자 사이여야 합니다.`);
+    }
+    const argumentError = promptArgumentsError(message.params);
+    if (argumentError) return rpcError(id, -32602, argumentError);
+    const loaded = await loadShortcutSummaries(callTool);
+    if (!loaded.ok) return rpcError(id, -32603, loaded.error);
+    const summary = findShortcutSummary(loaded.summaries, name);
+    if (!summary) return rpcError(id, -32602, '단축어 프롬프트를 찾지 못했습니다.');
+    return {
+      jsonrpc: '2.0',
+      id,
+      result: {
+        description: summary.title,
+        messages: [{ role: 'user', content: { type: 'text', text: shortcutPromptText(summary) } }],
+      },
+    };
   }
   return rpcError(id, -32601, `Method not found: ${message.method}`);
 }

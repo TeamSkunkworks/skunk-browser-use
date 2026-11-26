@@ -32,6 +32,7 @@ import {
 } from '../bridge/mcp-protocol.js';
 import {
   formatHistoryList,
+  formatShortcutList,
   formatObservation,
   handleMcpPanelRequest,
   MCP_RUN_SCOPE,
@@ -41,6 +42,7 @@ import {
 } from '../extension/mcp-panel.js';
 import { wsAuth } from './test-helpers.js';
 import { USER_IMAGE_MAX_BYTES, USER_IMAGE_MAX_COUNT } from '../extension/user-images.js';
+import { createSecretVault } from '../extension/secret-values.js';
 import { MODEL_SCREEN_MAX_BYTES } from '../extension/agent/screen-capture.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -215,7 +217,7 @@ test('restrictTokenFile removes inherited access on Windows and keeps the curren
 
 test('MCP exposes goal, cancellation, status, shortcuts, history, and observation in order', async () => {
   assert.deepEqual(PANEL_TOOL_NAMES, BRIDGE_TOOL_NAMES);
-  assert.deepEqual([...BRIDGE_TOOL_NAMES], ['run_shortcut', 'run_goal', 'cancel_run', 'get_run_status', 'get_run_history', 'observe_current_tab']);
+  assert.deepEqual([...BRIDGE_TOOL_NAMES], ['list_shortcuts', 'run_shortcut', 'run_goal', 'cancel_run', 'get_run_status', 'get_run_history', 'observe_current_tab']);
   assert.equal(MCP_RUN_SCOPE, 'browser');
   assert.equal(incomingQueryScope('full', true), 'browser');
   assert.equal(incomingQueryScope('full', false), 'full');
@@ -313,6 +315,184 @@ test('panel MCP handler stays inside the narrow tools and browser scope', async 
   assert.equal(Object.hasOwn(observation, 'screenshot'), false);
   assert.equal(JSON.stringify(observation).includes('secret'), false);
   assert.equal(JSON.stringify(observation).includes('raw-image'), false);
+});
+
+test('list_shortcuts returns names without prompt bodies and does not take the run lock', async () => {
+  const secret = 'office-floor-code-8841';
+  const vault = createSecretVault([{ name: 'floor', value: secret, domains: [] }]);
+  let notices = 0;
+  let locked = false;
+  const listed = await handleMcpPanelRequest({ tool: 'list_shortcuts', args: {} }, {
+    notify() { notices += 1; },
+    getShortcuts: async () => [
+      {
+        command: '/news',
+        title: `뉴스 ${secret}`,
+        prompt: `분기-실적-메모 ${secret} {{topic}} {{room|12층-회의실}} {{secret:api}}`,
+        schedule: { enabled: true, time: '09:00' },
+        replayPath: 'replay-secret-path',
+      },
+      { command: '/broken', title: '깨진 단축어', prompt: '{{|기본없음}}' },
+      { command: `/${'a'.repeat(200)}`, title: '너무 김', prompt: '본문' },
+      { command: secret, title: '비밀 명령', prompt: '본문' },
+      { command: '/secret-only', title: '비밀만', prompt: '{{secret:api}}' },
+    ],
+    redact: (value) => vault.redact(value),
+    tryLock() { locked = true; return () => {}; },
+    submit: async () => { throw new Error('should not run'); },
+  });
+  assert.equal(listed.ok, true);
+  assert.equal(notices, 1);
+  assert.equal(locked, false);
+  assert.equal(listed.result.omitted, 1);
+  assert.deepEqual(listed.result.shortcuts.map((item) => item.command), ['/news', '/broken', '/{{secret:floor}}', '/secret-only']);
+  const news = listed.result.shortcuts[0];
+  assert.equal(news.title.includes(secret), false);
+  assert.match(news.title, /\{\{secret:floor\}\}/);
+  assert.deepEqual(news.placeholders, [
+    { name: 'topic', hasDefault: false },
+    { name: 'room', hasDefault: true },
+  ]);
+  assert.equal(listed.result.shortcuts[1].placeholders, null);
+  assert.deepEqual(listed.result.shortcuts[3].placeholders, []);
+  const packed = JSON.stringify(listed.result);
+  for (const hidden of [secret, '분기-실적-메모', '12층-회의실', 'secret:api', '09:00', 'replay-secret-path', '기본없음', '너무 김']) {
+    assert.equal(packed.includes(hidden), false, hidden);
+  }
+  assert.equal(formatShortcutList(null).count, 0);
+});
+
+test('prompts list shortcut names without bodies and tell the client to call run_shortcut', async () => {
+  const planted = {
+    count: 1,
+    omitted: 0,
+    shortcuts: [{
+      command: '/news',
+      title: '뉴스',
+      placeholders: [
+        { name: 'topic', hasDefault: false, defaultValue: '12층-회의실' },
+        { name: 'room', hasDefault: true },
+      ],
+      prompt: '비밀 본문',
+    }],
+  };
+  const calls = [];
+  const callTool = async (name, args) => {
+    calls.push(name);
+    assert.deepEqual(args, {});
+    assert.equal(name, 'list_shortcuts');
+    return { ok: true, result: planted };
+  };
+  const init = await handleMcpRpc({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'initialize',
+    params: { protocolVersion: '2025-06-18' },
+  });
+  assert.equal(init.result.capabilities.prompts.listChanged, false);
+  assert.equal(init.result.capabilities.tools.listChanged, false);
+  assert.match(init.result.instructions, /list_shortcuts/);
+  assert.equal(validateToolArguments('list_shortcuts', null).ok, true);
+
+  let called = false;
+  const cursor = await handleMcpRpc({
+    jsonrpc: '2.0', id: 2, method: 'prompts/list', params: { cursor: 'next' },
+  }, { callTool: () => { called = true; } });
+  assert.equal(called, false);
+  assert.equal(cursor.error.code, -32602);
+
+  const listed = await handleMcpRpc({ jsonrpc: '2.0', id: 3, method: 'prompts/list' }, { callTool });
+  assert.equal(listed.result.prompts[0].name, 'news');
+  assert.equal(listed.result.prompts[0].arguments[0].required, false);
+  assert.equal(JSON.stringify(listed.result).includes('비밀 본문'), false);
+  assert.equal(JSON.stringify(listed.result).includes('12층-회의실'), false);
+
+  const got = await handleMcpRpc({
+    jsonrpc: '2.0',
+    id: 4,
+    method: 'prompts/get',
+    params: { name: 'News', arguments: { topic: '비밀입력값' } },
+  }, { callTool });
+  assert.equal(got.result.messages[0].role, 'user');
+  assert.equal(got.result.messages[0].content.type, 'text');
+  assert.match(got.result.messages[0].content.text, /run_shortcut/);
+  assert.match(got.result.messages[0].content.text, /\/news/);
+  assert.match(got.result.messages[0].content.text, /기본값이 없는 자리표시자/);
+  const packed = JSON.stringify(got);
+  assert.equal(packed.includes('비밀 본문'), false);
+  assert.equal(packed.includes('12층-회의실'), false);
+  assert.equal(packed.includes('비밀입력값'), false);
+  assert.deepEqual(calls, ['list_shortcuts', 'list_shortcuts']);
+
+  const missing = await handleMcpRpc({
+    jsonrpc: '2.0', id: 5, method: 'prompts/get', params: { name: 'missing' },
+  }, { callTool: async () => ({ ok: true, result: { shortcuts: [] } }) });
+  assert.equal(missing.error.code, -32602);
+
+  const down = await handleMcpRpc({
+    jsonrpc: '2.0', id: 6, method: 'prompts/list',
+  }, { callTool: async () => ({ ok: false, error: '사이드 패널이 열려 있지 않습니다.' }) });
+  assert.equal(down.error.code, -32603);
+  assert.match(down.error.message, /사이드 패널/);
+
+  const extra = await handleMcpRpc({
+    jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'list_shortcuts', arguments: { command: '/news' } },
+  }, { callTool: () => { throw new Error('should not call'); } });
+  assert.equal(extra.error.code, -32602);
+});
+
+test('the bridge lists shortcuts from the panel without prompt bodies', async () => {
+  resetMcpHub();
+  const bridge = await startBridge(0);
+  const sockets = [];
+  try {
+    const panel = await openPanel(bridge.port, bridge.token);
+    sockets.push(panel);
+    const summary = {
+      count: 1,
+      omitted: 0,
+      shortcuts: [{
+        command: '/news',
+        title: '뉴스',
+        placeholders: [{ name: 'topic', hasDefault: false }],
+        prompt: '비밀 본문',
+      }],
+    };
+    const listedRequest = onceMessage(panel, 'mcp_request');
+    const listedPromise = postMcp(bridge.port, {
+      jsonrpc: '2.0', id: 8, method: 'prompts/list',
+    }, { token: bridge.token });
+    const listedMsg = await listedRequest;
+    assert.equal(listedMsg.tool, 'list_shortcuts');
+    assert.deepEqual(listedMsg.args, {});
+    panel.send(JSON.stringify({ type: 'mcp_result', id: listedMsg.id, ok: true, result: summary }));
+    const listed = await listedPromise;
+    assert.equal(listed.json.result.prompts[0].name, 'news');
+    assert.equal(JSON.stringify(listed.json).includes('비밀 본문'), false);
+
+    const toolRequest = onceMessage(panel, 'mcp_request');
+    const toolPromise = postMcp(bridge.port, {
+      jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'list_shortcuts', arguments: null },
+    }, { token: bridge.token });
+    const toolMsg = await toolRequest;
+    assert.equal(toolMsg.tool, 'list_shortcuts');
+    assert.deepEqual(toolMsg.args, {});
+    panel.send(JSON.stringify({
+      type: 'mcp_result',
+      id: toolMsg.id,
+      ok: true,
+      result: { count: 0, omitted: 0, shortcuts: [] },
+    }));
+    const tool = await toolPromise;
+    assert.equal(tool.json.result.isError, false);
+    assert.deepEqual(JSON.parse(tool.json.result.content[0].text), { count: 0, omitted: 0, shortcuts: [] });
+  } finally {
+    resetMcpHub();
+    await closeAllSessions();
+    for (const ws of sockets) ws.close();
+    for (const client of wss.clients) client.close();
+    await new Promise((resolve) => bridge.server.close(resolve));
+  }
 });
 
 test('the bridge routes MCP calls to the active panel and keeps browser scope', async () => {
@@ -645,6 +825,8 @@ test('stdio MCP proxies initialize to the running bridge', async () => {
     assert.equal(response.id, 1);
     assert.equal(response.result.serverInfo.name, 'agy-browser-use');
     assert.match(response.result.instructions, /run_shortcut/);
+    assert.equal(response.result.capabilities.prompts.listChanged, false);
+    assert.equal(response.result.capabilities.tools.listChanged, false);
     assert.equal(stdout.includes(bridge.token), false);
   } finally {
     child.kill();
