@@ -1308,7 +1308,9 @@ function matchMarkerWord(skeleton, index, word) {
     const read = readSkeletonChar(skeleton, i);
     if (!read) return null;
     const { char } = read;
-    if (char.toUpperCase() !== expected) return null;
+    const folded = char.toUpperCase();
+    const nonLatinLetter = folded !== expected && /^\p{L}$/u.test(char) && !/\p{Script=Latin}/u.test(char);
+    if (folded !== expected && !nonLatinLetter) return null;
     if (char.charCodeAt(0) > 127) ascii = false;
     i = read.end;
   }
