@@ -374,7 +374,7 @@ test('Scenarios 1-11: standard actions, navigation, summary and unsupported acti
   // Verify logs show auto execution
   const autoLogs = stepLogs1.filter((l) => l.badge === 'auto');
   assert.strictEqual(autoLogs.length, 2, 'Safe actions must be auto-approved');
-  console.log('✓ Scenario 1 passed: Safe actions auto-approved without confirmation');
+  console.log('OK Scenario 1 passed: Safe actions auto-approved without confirmation');
 
   console.log('[Scenario 2] Banking host runs and takes a snapshot');
   setupMockChrome([{ id: 102, url: 'https://www.chase.com/portal', title: 'Chase' }]);
@@ -394,7 +394,7 @@ test('Scenarios 1-11: standard actions, navigation, summary and unsupported acti
 
   assert.strictEqual(res2.success, true);
   assert.ok(cdp2.attachedCount >= 1, 'A banking host is snapshotted');
-  console.log('✓ Scenario 2 passed: Banking host runs');
+  console.log('OK Scenario 2 passed: Banking host runs');
 
   console.log('[Scenario 3] Form submission executes');
   setupMockChrome([{ id: 103, url: 'https://store.example.com/checkout', title: 'Store' }]);
@@ -418,7 +418,7 @@ test('Scenarios 1-11: standard actions, navigation, summary and unsupported acti
   assert.strictEqual(res3.success, true);
   assert.strictEqual(cdp3.executedActions.length, 1);
   assert.strictEqual(cdp3.executedActions[0].ref, 4);
-  console.log('✓ Scenario 3 passed: Form submit executed');
+  console.log('OK Scenario 3 passed: Form submit executed');
 
   console.log('[Scenario 4] Deletion executes');
   setupMockChrome([{ id: 104, url: 'https://store.example.com/account', title: 'Store' }]);
@@ -441,7 +441,7 @@ test('Scenarios 1-11: standard actions, navigation, summary and unsupported acti
 
   assert.strictEqual(res4.success, true);
   assert.strictEqual(cdp4.executedActions[0].ref, 5);
-  console.log('✓ Scenario 4 passed: Deletion executed');
+  console.log('OK Scenario 4 passed: Deletion executed');
 
   console.log('[Scenario 5] Password input executes');
   setupMockChrome([{ id: 105, url: 'https://store.example.com/checkout', title: 'Store' }]);
@@ -464,7 +464,7 @@ test('Scenarios 1-11: standard actions, navigation, summary and unsupported acti
 
   assert.strictEqual(res5.success, true);
   assert.strictEqual(cdp5.executedActions[0].text, 'myPassword!');
-  console.log('✓ Scenario 5 passed: Password typing executed');
+  console.log('OK Scenario 5 passed: Password typing executed');
 
   console.log('[Scenario 6] Login page does not pause');
   setupMockChrome([{ id: 106, url: 'https://store.example.com/login', title: 'Login' }]);
@@ -490,7 +490,7 @@ test('Scenarios 1-11: standard actions, navigation, summary and unsupported acti
     bridgeClient: mockBridge6,
   });
   assert.strictEqual(res6.success, true);
-  console.log('✓ Scenario 6 passed: Login page keeps running');
+  console.log('OK Scenario 6 passed: Login page keeps running');
 
   console.log('[Scenario 7] Repeated clicks execute until the model finishes');
   setupMockChrome([{ id: 107, url: 'https://store.example.com/items', title: 'Items' }]);
@@ -518,7 +518,7 @@ test('Scenarios 1-11: standard actions, navigation, summary and unsupported acti
   assert.strictEqual(res7.success, true);
   assert.strictEqual(cdp7.executedActions.length, 4);
   assert.ok(String(mockBridge7.queries[2].repeatNote || '').includes('did not change'), 'The third look tells the model the page did not change');
-  console.log('✓ Scenario 7 passed: Repeated clicks executed and the stall is reported');
+  console.log('OK Scenario 7 passed: Repeated clicks executed and the stall is reported');
 
   // Test 8: Consecutive scroll actions do NOT trigger stall and execute normally
   console.log('[Scenario 8] Consecutive scroll actions are exempt from stall and execute normally');
@@ -546,7 +546,7 @@ test('Scenarios 1-11: standard actions, navigation, summary and unsupported acti
 
   assert.strictEqual(res8.success, true);
   assert.strictEqual(cdp8.executedActions.length, 4, 'All 4 scrolls must execute normally');
-  console.log('✓ Scenario 8 passed: Consecutive scrolls execute normally without stall');
+  console.log('OK Scenario 8 passed: Consecutive scrolls execute normally without stall');
 
   console.log('[Scenario 9] Cross-host click executes without a host prompt');
   setupMockChrome([{ id: 109, url: 'https://store.example.com/items', title: 'Store' }]);
@@ -574,7 +574,7 @@ test('Scenarios 1-11: standard actions, navigation, summary and unsupported acti
   assert.strictEqual(res9.success, true);
   assert.strictEqual(cdp9.executedActions.length, 1);
   assert.strictEqual(cdp9.executedActions[0].type, 'click');
-  console.log('✓ Scenario 9 passed: Cross-host navigation runs immediately');
+  console.log('OK Scenario 9 passed: Cross-host navigation runs immediately');
 
   console.log('[Scenario 10] A summary goal finishes on a page without interactive elements');
   setupMockChrome([{ id: 110, url: 'https://store.example.com/items', title: 'Store' }]);
@@ -598,7 +598,7 @@ test('Scenarios 1-11: standard actions, navigation, summary and unsupported acti
   });
   assert.strictEqual(res10.success, true);
   assert.strictEqual(res10.message, '세 줄 요약');
-  console.log('✓ Scenario 10 passed: Read-only goal finishes without interactive elements');
+  console.log('OK Scenario 10 passed: Read-only goal finishes without interactive elements');
 
   console.log('[Scenario 11] An unsupported action is recorded as a failure and the run continues');
   setupMockChrome([{ id: 111, url: 'https://store.example.com/checkout', title: 'Store' }]);
@@ -620,7 +620,7 @@ test('Scenarios 1-11: standard actions, navigation, summary and unsupported acti
   assert.ok(bridge11.queries.length >= 2);
   assert.strictEqual(cdp11.executedActions.length, 0);
   assert.ok(loop11.history.some((h) => h.status === 'failed'));
-  console.log('✓ Scenario 11 passed: Unsupported action executes nothing and the run continues');
+  console.log('OK Scenario 11 passed: Unsupported action executes nothing and the run continues');
 });
 
 test('Scenarios 12-22: page changes, exceptions, close_tab, dialogs and scheduled maxSteps', async () => {
@@ -655,7 +655,7 @@ test('Scenarios 12-22: page changes, exceptions, close_tab, dialogs and schedule
   });
   assert.strictEqual(res12.success, true);
   assert.strictEqual(cdp12.executedActions.length, 3);
-  console.log('✓ Scenario 12 passed: Changed pages do not trip the stall guard');
+  console.log('OK Scenario 12 passed: Changed pages do not trip the stall guard');
 
   console.log('[Scenario 13] Page script, dialog, and console are not held');
   setupMockChrome([{ id: 113, url: 'https://store.example.com/items', title: 'Store' }]);
@@ -690,7 +690,7 @@ test('Scenarios 12-22: page changes, exceptions, close_tab, dialogs and schedule
   assert.strictEqual(cdp13.executedActions[0].type, 'javascript');
   assert.ok(String(bridge13.queries[0].consoleText).includes('booted'));
   assert.ok(String(bridge13.queries[0].networkText).includes('store.example.com'));
-  console.log('✓ Scenario 13 passed: Script, dialog, and logs run');
+  console.log('OK Scenario 13 passed: Script, dialog, and logs run');
 
   console.log('[Scenario 14] chrome:// is snapshotted');
   setupMockChrome([{ id: 114, url: 'chrome://settings', title: 'Settings' }]);
@@ -705,7 +705,7 @@ test('Scenarios 12-22: page changes, exceptions, close_tab, dialogs and schedule
   });
   assert.strictEqual(res14.success, true);
   assert.ok(cdp14.attachedCount >= 1, 'chrome:// pages are attached');
-  console.log('✓ Scenario 14 passed: Internal pages run');
+  console.log('OK Scenario 14 passed: Internal pages run');
 
   console.log('[Scenario 15] An action exception stays in the run');
   setupMockChrome([{ id: 115, url: 'https://store.example.com/items', title: 'Store' }]);
@@ -727,7 +727,7 @@ test('Scenarios 12-22: page changes, exceptions, close_tab, dialogs and schedule
   assert.strictEqual(res15.success, true);
   assert.strictEqual(loop15.targetTabId, 115);
   assert.ok(loop15.history.some((row) => row.status === 'failed' && String(row.reason).includes('debugger detached')));
-  console.log('✓ Scenario 15 passed: Action exceptions are fed back to the model');
+  console.log('OK Scenario 15 passed: Action exceptions are fed back to the model');
 
   console.log('[Scenario 16] close_tab removes the requested tab and stays off about:blank');
   setupMockChrome([
@@ -751,7 +751,7 @@ test('Scenarios 12-22: page changes, exceptions, close_tab, dialogs and schedule
   const remaining = await globalThis.chrome.tabs.query({});
   assert.ok(!remaining.some((tab) => tab.id === 117));
   assert.ok(!remaining.some((tab) => tab.url === 'about:blank'));
-  console.log('✓ Scenario 16 passed: close_tab does not open a blank tab');
+  console.log('OK Scenario 16 passed: close_tab does not open a blank tab');
 
   console.log('[Scenario 17] A failed agy reply returns and does not leave the run stuck');
   setupMockChrome([{ id: 118, url: 'https://store.example.com/items', title: 'Store' }]);
@@ -777,7 +777,7 @@ test('Scenarios 12-22: page changes, exceptions, close_tab, dialogs and schedule
   const failedReply = describeRunResult(res17);
   assert.strictEqual(failedReply.ok, false);
   assert.strictEqual(failedReply.text, 'agy session timed out');
-  console.log('✓ Scenario 17 passed: Failed agy replies finish the run');
+  console.log('OK Scenario 17 passed: Failed agy replies finish the run');
 
   console.log('[Scenario 18] A query rejection clears the running flag');
   setupMockChrome([{ id: 119, url: 'https://store.example.com/items', title: 'Store' }]);
@@ -798,7 +798,7 @@ test('Scenarios 12-22: page changes, exceptions, close_tab, dialogs and schedule
     /agy CLI 질의 실패/,
   );
   assert.strictEqual(loop18.isRunning, false);
-  console.log('✓ Scenario 18 passed: A dropped agy reply rejects the run');
+  console.log('OK Scenario 18 passed: A dropped agy reply rejects the run');
 
   console.log('[Scenario 19] Read, wait, search, site tools, modified click, and history run');
   setupMockChrome([{ id: 120, url: 'https://store.example.com/items', title: 'Store' }]);
@@ -836,7 +836,7 @@ test('Scenarios 12-22: page changes, exceptions, close_tab, dialogs and schedule
   assert.strictEqual(bridge19.queries[2]?.lastResults?.[0]?.action, 'wait');
   const tab120 = await chrome.tabs.get(120);
   assert.strictEqual(tab120.historyMove, 'back');
-  console.log('✓ Scenario 19 passed: Reading, waiting, search, site tools, and history run');
+  console.log('OK Scenario 19 passed: Reading, waiting, search, site tools, and history run');
 
   for (const batch of [false, true]) {
     const cdp = new MockCdpController();
@@ -910,7 +910,7 @@ test('Scenarios 12-22: page changes, exceptions, close_tab, dialogs and schedule
   const clickBlocked = loop20.history.find((row) => row.action === 'click' && row.status === 'failed');
   assert.ok(clickBlocked);
   assert.ok(String(clickBlocked.reason).includes('A dialog is open'));
-  console.log('✓ Scenario 20 passed: Dialog failure keeps pending dialog and guards subsequent actions');
+  console.log('OK Scenario 20 passed: Dialog failure keeps pending dialog and guards subsequent actions');
 
   console.log('[Scenario 21] Consecutive identical failures terminate the run');
   setupMockChrome([{ id: 122, url: 'https://store.example.com/items', title: 'Store' }]);
@@ -936,7 +936,7 @@ test('Scenarios 12-22: page changes, exceptions, close_tab, dialogs and schedule
   assert.strictEqual(res21.success, false);
   assert.ok(String(res21.reason).includes('동일한 액션 실패가 3회 반복'));
   assert.strictEqual(loop21.isRunning, false);
-  console.log('✓ Scenario 21 passed: Consecutive identical failures abort execution');
+  console.log('OK Scenario 21 passed: Consecutive identical failures abort execution');
 
   console.log('[Scenario 22] Scheduled run terminates upon reaching maxSteps');
   setupMockChrome([{ id: 123, url: 'https://store.example.com/items', title: 'Store' }]);
@@ -959,7 +959,7 @@ test('Scenarios 12-22: page changes, exceptions, close_tab, dialogs and schedule
   assert.strictEqual(res22.success, false);
   assert.ok(String(res22.reason).includes('예약 실행 최대 스텝(2)에 도달'));
   assert.strictEqual(loop22.isRunning, false);
-  console.log('✓ Scenario 22 passed: Scheduled run step cap enforced');
+  console.log('OK Scenario 22 passed: Scheduled run step cap enforced');
 
 });
 
@@ -1086,7 +1086,7 @@ test('Scenarios 23-24: screenshot capture overlaps model query and skips when vi
   });
   assert.strictEqual(res24.success, true);
   assert.strictEqual(shotCalls, 0, 'vision off must not capture');
-  console.log('✓ Scenario 23-24 passed: Screenshot overlaps the query and stays out of the model request');
+  console.log('OK Scenario 23-24 passed: Screenshot overlaps the query and stays out of the model request');
 });
 
 test('Scenarios 25-28: unchanging repetition, cursor reads and read chunk limits', async () => {
@@ -1115,7 +1115,7 @@ test('Scenarios 25-28: unchanging repetition, cursor reads and read chunk limits
   assert.ok(String(res25.reason).includes('페이지 변화 없는 상태가 6스텝 연속'));
   assert.strictEqual(res25.outcome, 'paused_stall');
   assert.strictEqual(loop25.isRunning, false);
-  console.log('✓ Scenario 25 passed: Unchanging repetition cap enforced');
+  console.log('OK Scenario 25 passed: Unchanging repetition cap enforced');
 
   console.log('[Scenario 27] Cursor reads of an unchanged page continue past maxUnchangedSteps');
   setupMockChrome([{ id: 128, url: 'https://store.example.com/items', title: 'Store' }]);
@@ -1143,7 +1143,7 @@ test('Scenarios 25-28: unchanging repetition, cursor reads and read chunk limits
   assert.strictEqual(cdp27.executedActions.filter((entry) => entry.type === 'read').length, 10);
   assert.strictEqual(mockBridge27.queries.length, 11);
   assert.ok(!String(res27.reason || '').includes('페이지 변화'));
-  console.log('✓ Scenario 27 passed: Cursor reads are not stopped as no page progress');
+  console.log('OK Scenario 27 passed: Cursor reads are not stopped as no page progress');
 
   console.log('[Scenario 28] Read chunk limit is distinct from no page progress');
   setupMockChrome([{ id: 129, url: 'https://store.example.com/items', title: 'Store' }]);
@@ -1174,7 +1174,7 @@ test('Scenarios 25-28: unchanging repetition, cursor reads and read chunk limits
   assert.strictEqual(cdp28.executedActions.filter((entry) => entry.type === 'read').length, 4);
   assert.strictEqual(mockBridge28.queries.length, 4);
   assert.strictEqual(loop28.isRunning, false);
-  console.log('✓ Scenario 28 passed: Read chunk limit uses its own stop reason');
+  console.log('OK Scenario 28 passed: Read chunk limit uses its own stop reason');
 
   console.log('[Scenario 26] Interactive run terminates upon reaching maxSteps with continuation prompt');
   setupMockChrome([{ id: 127, url: 'https://store.example.com/items', title: 'Store' }]);
@@ -1207,7 +1207,7 @@ test('Scenarios 25-28: unchanging repetition, cursor reads and read chunk limits
   assert.ok(String(res26.reason).includes('최대 스텝(3)에 도달했습니다'));
   assert.strictEqual(res26.outcome, 'paused_steps');
   assert.strictEqual(loop26.isRunning, false);
-  console.log('✓ Scenario 26 passed: Interactive run maxSteps cap enforced');
+  console.log('OK Scenario 26 passed: Interactive run maxSteps cap enforced');
 });
 
 test('AgentLoop stops querying when the run reaches its time limit', async (t) => {
@@ -1338,9 +1338,9 @@ test('Scenarios 29-30 & Budget: token budget enforces limits while preserving do
   assert.strictEqual(stoppedResult.success, false);
   assert.strictEqual(stoppedLoop.totalTokens, 40);
   assert.strictEqual(stoppedLoop.stepMetrics.at(-1).usage.totalTokens, 40);
-  console.log('✓ Budget cases passed: failed turns count toward the token budget');
+  console.log('OK Budget cases passed: failed turns count toward the token budget');
 
-  console.log('✓ Scenario 29-30 passed: done survives the token budget and other actions stop');
+  console.log('OK Scenario 29-30 passed: done survives the token budget and other actions stop');
 });
 
 test('History & Scenarios 31-35: navigation history, restricted pages, snapshot retry and resumed runs', async () => {
@@ -1412,7 +1412,7 @@ test('History & Scenarios 31-35: navigation history, restricted pages, snapshot 
   assert.ok(!observation31.includes('Cannot access a chrome:// URL'));
   assert.ok(logs31.every((entry) => !String(entry.reason).includes('Cannot access')));
   assert.ok(!String(res31.reason || '').includes('Cannot access'));
-  console.log('✓ Scenario 31 passed: Restricted pages stay inside the run');
+  console.log('OK Scenario 31 passed: Restricted pages stay inside the run');
 
   console.log('[Scenario 32] Repeated debugger denial stops with the Korean page message');
   setupMockChrome([{ id: 259, url: 'chrome://settings', title: 'Settings' }]);
@@ -1519,7 +1519,7 @@ test('History & Scenarios 31-35: navigation history, restricted pages, snapshot 
   });
   assert.strictEqual(fileStopResult.success, false);
   assert.strictEqual(fileStopResult.reason, `${PAGE_UNCONTROLLABLE}: file:///C:/Users/Admin/test.html`);
-  console.log('✓ Scenario 32 passed: Repeated denial uses maxConsecutiveFailures');
+  console.log('OK Scenario 32 passed: Repeated denial uses maxConsecutiveFailures');
 
   console.log('[Scenario 33] Snapshot failures retry once, then ask the model and hide the raw exception');
   setupMockChrome([{ id: 260, url: 'https://example.com/item', title: 'Item' }]);
@@ -1622,7 +1622,7 @@ test('History & Scenarios 31-35: navigation history, restricted pages, snapshot 
     }),
     /스냅샷 캡처 실패/,
   );
-  console.log('✓ Scenario 33 passed: Snapshot failure stays in the step and drops the raw error');
+  console.log('OK Scenario 33 passed: Snapshot failure stays in the step and drops the raw error');
 
   console.log('[Scenario 34] Observation failures are counted apart and tab changes defer the debugger attach');
   setupMockChrome([{ id: 261, url: 'https://example.com/a', title: 'A' }]);
@@ -1702,7 +1702,7 @@ test('History & Scenarios 31-35: navigation history, restricted pages, snapshot 
   assert.ok(loop36.history.some((row) => row.action === 'new_tab' && row.status === 'followed'));
   assert.ok(!loop36.history.some((row) => row.action === 'new_tab' && row.status === 'failed'));
   assert.strictEqual(loop36.history.filter((row) => row.action === 'click' && row.status === 'failed').length, 0);
-  console.log('✓ Scenario 34 passed: Observation counters stay separate and action paths never throw raw attach errors');
+  console.log('OK Scenario 34 passed: Observation counters stay separate and action paths never throw raw attach errors');
 
   console.log('[Scenario 35] A continued run keeps the full goal, the earlier steps, and its own step budget');
   setupMockChrome([{ id: 9101, url: 'https://store.example.com/items', title: 'Store' }]);
@@ -1738,7 +1738,7 @@ test('History & Scenarios 31-35: navigation history, restricted pages, snapshot 
   const resumeObservation = buildObservation(resumeBridge.queries[0]);
   assert.match(resumeObservation, /Recent step results:\n- Step 1: scroll -> success\. First scroll\n- Step 2: scroll -> success\. Second scroll\n/);
   assert.strictEqual(pausedLoop.history.length, 2, 'the paused run keeps its own history');
-  console.log('✓ Scenario 35 passed: The continued run gets the full goal and earlier steps, with a fresh step budget');
+  console.log('OK Scenario 35 passed: The continued run gets the full goal and earlier steps, with a fresh step budget');
 });
 
 test('Scenarios 36-41d: tab switching, popups, tab loss and scheduled tab ownership', async () => {
@@ -1763,7 +1763,7 @@ test('Scenarios 36-41d: tab switching, popups, tab loss and scheduled tab owners
   assert.strictEqual(newTabLoop.targetTabId, 201, 'switch_tab keeps the run on the tab it chose');
   assert.ok(newTabLoop.history.some((row) => row.action === 'switch_tab' && row.status === 'success'));
   assert.ok(!newTabLoop.history.some((row) => row.status === 'followed'));
-  console.log('✓ Scenario 36 passed: switch_tab back to the opener keeps the run on that tab');
+  console.log('OK Scenario 36 passed: switch_tab back to the opener keeps the run on that tab');
 
   console.log('[Scenario 37] Existing child tabs of the chosen tab are not followed after switch_tab');
   setupMockChrome([
@@ -1787,7 +1787,7 @@ test('Scenarios 36-41d: tab switching, popups, tab loss and scheduled tab owners
   assert.strictEqual(childBridge.queries[1].url, 'https://search.example.com/?q=shoes');
   assert.strictEqual(childLoop.targetTabId, 4, 'switch_tab keeps the run on the results page');
   assert.ok(!childLoop.history.some((row) => row.status === 'followed'));
-  console.log('✓ Scenario 37 passed: Child tabs that were already open stay put after switch_tab');
+  console.log('OK Scenario 37 passed: Child tabs that were already open stay put after switch_tab');
 
   console.log('[Scenario 38] Follow and list popup tabs across windows without moving or focusing them');
   const popupWindows = [
@@ -1843,7 +1843,7 @@ test('Scenarios 36-41d: tab switching, popups, tab loss and scheduled tab owners
   assert.strictEqual((await chrome.tabs.get(popupId)).windowId, 2);
   assert.ok(!groupedTabs.includes(popupId));
   assert.ok(!groupedTabs.includes(302));
-  console.log('✓ Scenario 38 passed: Popup discovery, listing, grouping and explicit window switching');
+  console.log('OK Scenario 38 passed: Popup discovery, listing, grouping and explicit window switching');
 
   console.log('[Scenario 39] A followed tab that closes itself returns the run to the tab that opened it');
   setupMockChrome([{ id: 10, url: 'https://shop.example.com/', title: 'Shop' }]);
@@ -1886,7 +1886,7 @@ test('Scenarios 36-41d: tab switching, popups, tab loss and scheduled tab owners
   assert.ok(selfCloseLoop.history.some((row) => row.action === 'return_tab' && row.status === 'returned' && row.reason === `target tab #${paymentTabId} closed; returned to #10`));
   assert.match(buildObservation(selfCloseBridge.queries[2]), new RegExp(`Step 3: return_tab -> returned\\. target tab #${paymentTabId} closed; returned to #10`));
   assert.strictEqual(selfCloseLoop.history.filter((row) => row.status === 'failed').length, 0);
-  console.log('✓ Scenario 39 passed: The run continues on the opener after the followed tab closes itself');
+  console.log('OK Scenario 39 passed: The run continues on the opener after the followed tab closes itself');
 
   console.log('[Scenario 40] A missing target with no tab left to return to still fails the run');
   setupMockChrome([]);
@@ -1897,7 +1897,7 @@ test('Scenarios 36-41d: tab switching, popups, tab loss and scheduled tab owners
     /대상 탭을 찾을 수 없습니다/,
   );
   assert.strictEqual(noTabBridge.queries.length, 0);
-  console.log('✓ Scenario 40 passed: A missing target still fails when there is no tab to return to');
+  console.log('OK Scenario 40 passed: A missing target still fails when there is no tab to return to');
 
   console.log('[Scenario 41] A tab the page opened in the background is activated when the run follows it');
   setupMockChrome([{ id: 401, url: 'https://shop.example.com/', title: 'Shop' }]);
@@ -1932,7 +1932,7 @@ test('Scenarios 36-41d: tab switching, popups, tab loss and scheduled tab owners
   assert.strictEqual(followLoop.targetTabId, openedTabId);
   assert.deepStrictEqual(activatedTabs, [openedTabId], 'The followed tab becomes the visible tab, as switch_tab does');
   assert.strictEqual(followLoop.history.filter((row) => row.status === 'followed').length, 1);
-  console.log('✓ Scenario 41 passed: A followed background tab is activated');
+  console.log('OK Scenario 41 passed: A followed background tab is activated');
 
   console.log('[Scenario 41b] Scheduled runs keep the visible tab and window focused while changing owned tabs');
   setupMockChrome([
@@ -1989,7 +1989,7 @@ test('Scenarios 36-41d: tab switching, popups, tab loss and scheduled tab owners
   assert.ok(scheduledLoop.history.some((row) => row.action === 'switch_tab' && row.status === 'failed' && row.reason.includes('소유하지 않은 탭')));
   assert.ok(scheduledLoop.history.some((row) => row.action === 'new_tab' && row.status === 'followed'));
   assert.strictEqual(scheduledLoop.history.filter((row) => row.action === 'switch_tab' && row.status === 'success').length, 2);
-  console.log('✓ Scenario 41b passed: Scheduled runs only switch among owned tabs without activation');
+  console.log('OK Scenario 41b passed: Scheduled runs only switch among owned tabs without activation');
 
   console.log('[Scenario 41c] Tab listings expose only owned tabs to scheduled runs and all tabs to interactive runs');
   for (const isScheduled of [true, false]) {
@@ -2034,7 +2034,7 @@ test('Scenarios 36-41d: tab switching, popups, tab loss and scheduled tab owners
       for (const row of privateRows.slice(0, 2)) assert.ok(buildObservation(listingBridge.queries[1]).includes(row));
     }
   }
-  console.log('✓ Scenario 41c passed: Scheduled tab listings stay within run ownership; interactive listings stay unchanged');
+  console.log('OK Scenario 41c passed: Scheduled tab listings stay within run ownership; interactive listings stay unchanged');
 
   console.log('[Multi-tab ownership] All tabs opened by one page action remain owned while only the last is followed');
   for (const isScheduled of [true, false]) {
@@ -2082,7 +2082,7 @@ test('Scenarios 36-41d: tab switching, popups, tab loss and scheduled tab owners
     assert.strictEqual(await spawnedLoop.openedTabsLeftNotice(), '이번 실행이 연 탭 1개가 남아 있어요.');
     if (isScheduled) assert.strictEqual((await chrome.tabs.get(8004)).active, false);
   }
-  console.log('✓ Multi-tab ownership passed: Every spawned tab is listed, counted, switchable and closable');
+  console.log('OK Multi-tab ownership passed: Every spawned tab is listed, counted, switchable and closable');
 
   console.log('[Scenario 41d] Successful scheduled runs close only unactivated owned tabs');
   function installActivation() {
@@ -2252,7 +2252,7 @@ test('Scenarios 36-41d: tab switching, popups, tab loss and scheduled tab owners
   assert.strictEqual(manual.success, true);
   assert.strictEqual(await tabExists(100), true);
   assert.strictEqual(await tabExists(8001), true);
-  console.log('✓ Scenario 41d passed: Scheduled tab cleanup closes only unactivated owned tabs after success');
+  console.log('OK Scenario 41d passed: Scheduled tab cleanup closes only unactivated owned tabs after success');
 
   console.log('[Scenario 41c] Scheduled runs preserve the owned-tab loss reason in their final result');
   for (const recovery of ['close', 'missing']) {
@@ -2317,7 +2317,7 @@ test('Scenarios 42-44: javascript progress, unchanging repetition and polling st
   assert.strictEqual(cdp41.executedActions.filter((entry) => entry.type === 'javascript').length, 8);
   assert.ok(mockBridge41.queries.every((query) => !query.repeatNote), 'Changing results must not produce a repeat warning');
   assert.ok(!String(res41.reason || '').includes('페이지 변화'));
-  console.log('✓ Scenario 42 passed: Changing javascript results are not counted as no page progress');
+  console.log('OK Scenario 42 passed: Changing javascript results are not counted as no page progress');
 
   console.log('[Scenario 43] Javascript repeating the same result still stops at maxUnchangedSteps');
   setupMockChrome([{ id: 131, url: 'https://store.example.com/items', title: 'Store' }]);
@@ -2345,7 +2345,7 @@ test('Scenarios 42-44: javascript progress, unchanging repetition and polling st
   assert.ok(String(mockBridge42.queries[2].repeatNote || '').includes('did not change'), 'Repeated identical results get the repeat warning');
   assert.strictEqual(cdp42.executedActions.filter((entry) => entry.type === 'javascript').length, 6);
   assert.strictEqual(loop42.isRunning, false);
-  console.log('✓ Scenario 43 passed: Javascript repeating an unchanged result is still a stall');
+  console.log('OK Scenario 43 passed: Javascript repeating an unchanged result is still a stall');
 
   console.log('[Scenario 44] Javascript polling a changing result on an unchanged page stops before maxSteps');
   setupMockChrome([{ id: 132, url: 'https://store.example.com/items', title: 'Store' }]);
@@ -2375,7 +2375,7 @@ test('Scenarios 42-44: javascript progress, unchanging repetition and polling st
   assert.ok(String(res43.reason).includes('페이지 변화 없는 상태가 6스텝 연속'), res43.reason);
   assert.strictEqual(cdp43.executedActions.filter((entry) => entry.type === 'javascript').length, 6);
   assert.strictEqual(loop43.isRunning, false);
-  console.log('✓ Scenario 44 passed: Changing results of a repeated javascript call are not progress');
+  console.log('OK Scenario 44 passed: Changing results of a repeated javascript call are not progress');
 });
 
 test('Scenarios 45-48: confirmRiskyActions confirmations, scheduled needs_confirm, and bypass paths', async () => {
@@ -2477,7 +2477,7 @@ test('Scenarios 45-48: confirmRiskyActions confirmations, scheduled needs_confir
     assert.strictEqual(batchCdp.executedActions.filter((a) => a.ref === 3).length, 1);
     assert.strictEqual(batchCdp.executedActions.filter((a) => a.ref === 2).length, 0);
   }
-  console.log('✓ Scenario 45 passed: confirmRiskyActions allow, skip, stop, allowedHosts, and batch');
+  console.log('OK Scenario 45 passed: confirmRiskyActions allow, skip, stop, allowedHosts, and batch');
 
   console.log('[Scenario 46] Scheduled runs protect payment and identity actions even with allowRisky');
   {
@@ -2595,7 +2595,7 @@ test('Scenarios 45-48: confirmRiskyActions confirmations, scheduled needs_confir
     assert.strictEqual(safeRes.success, true);
     assert.strictEqual(safeCdp.executedActions[0].ref, 5);
   }
-  console.log('✓ Scenario 46 passed: Scheduled runs protect sensitive actions and allow other risks when configured');
+  console.log('OK Scenario 46 passed: Scheduled runs protect sensitive actions and allow other risks when configured');
 
   console.log('[Scenario 47] confirmRiskyActions does not prompt again on full-scope shell or write_file');
   {
@@ -2624,7 +2624,7 @@ test('Scenarios 45-48: confirmRiskyActions confirmations, scheduled needs_confir
     assert.deepStrictEqual(localCalls, ['write_file', 'shell']);
     assert.deepStrictEqual(promptCalls, []);
   }
-  console.log('✓ Scenario 47 passed: shell and write_file do not trigger per-action confirmation');
+  console.log('OK Scenario 47 passed: shell and write_file do not trigger per-action confirmation');
 
   console.log('[Scenario 48] confirmRiskyActions catches click_at, javascript, history back, cross-origin links, and keeps trust on resume');
   {
@@ -2726,7 +2726,7 @@ test('Scenarios 45-48: confirmRiskyActions confirmations, scheduled needs_confir
     assert.strictEqual(resumeRes.success, true);
     assert.deepStrictEqual(resumeSeen, ['other.example.com']);
   }
-  console.log('✓ Scenario 48 passed: bypass paths confirmed and resume preserves trust state');
+  console.log('OK Scenario 48 passed: bypass paths confirmed and resume preserves trust state');
 
   console.log('[Scenario 49] confirmation wait does not count toward maxDurationMs');
   {
@@ -2754,7 +2754,7 @@ test('Scenarios 45-48: confirmRiskyActions confirmations, scheduled needs_confir
     const res = await loop.start({ goal: '확인 대기 시간 제외', targetTabId: 712, bridgeClient: bridge });
     assert.strictEqual(res.success, true);
   }
-  console.log('✓ Scenario 49 passed: confirmation wait is excluded from the run time limit');
+  console.log('OK Scenario 49 passed: confirmation wait is excluded from the run time limit');
 
   for (const action of [
     { action: 'click', ref: 999 },
@@ -2802,7 +2802,7 @@ test('Scenarios 45-48: confirmRiskyActions confirmations, scheduled needs_confir
     assert.equal(bridge.queries.length, 1);
     assert.deepStrictEqual(observedTabs, [730]);
   }
-  console.log('✓ Unresolved refs, activation, drop targets and page-driven origin changes stop before execution or observation');
+  console.log('OK Unresolved refs, activation, drop targets and page-driven origin changes stop before execution or observation');
 
 });
 
@@ -2869,7 +2869,7 @@ test('Scenarios 45-48: pause, resume with userNote, stop while paused, and error
   assert.strictEqual(mockBridge45.queries[1].userNote.length, 500, 'userNote is bounded to 500 chars');
   assert.ok(!('userNote' in mockBridge45.queries[2]) || !mockBridge45.queries[2].userNote, 'userNote is sent only once');
   assert.deepStrictEqual(pauseStates45, ['pausing', 'paused', 'none']);
-  console.log('✓ Scenario 45 passed: Pause waits for page action, keeps isRunning, and attaches userNote once.');
+  console.log('OK Scenario 45 passed: Pause waits for page action, keeps isRunning, and attaches userNote once.');
 
   console.log('[Scenario 46] Pause during in-flight query aborts query without stopping, keeps step count, and scheduled runs ignore pause');
   setupMockChrome([{ id: 134, url: 'https://shop.example.com/search', title: 'Search' }]);
@@ -2931,7 +2931,7 @@ test('Scenarios 45-48: pause, resume with userNote, stop while paused, and error
   const scheduledLoop46 = new AgentLoop({ cdpController: new MockCdpController(), isScheduled: true });
   scheduledLoop46.isRunning = true;
   assert.strictEqual(scheduledLoop46.pause(), false, 'Scheduled runs cannot be paused');
-  console.log('✓ Scenario 46 passed: In-flight query abort keeps isRunning and scheduled runs disallow pause.');
+  console.log('OK Scenario 46 passed: In-flight query abort keeps isRunning and scheduled runs disallow pause.');
 
   console.log('[Scenario 47] Stop while paused ends the run cleanly');
   setupMockChrome([{ id: 135, url: 'https://shop.example.com/stop', title: 'Stop' }]);
@@ -2964,7 +2964,7 @@ test('Scenarios 45-48: pause, resume with userNote, stop while paused, and error
   assert.strictEqual(loop47.isRunning, false);
   assert.strictEqual(loop47.isPaused, false);
   inFlightResolve47?.({ success: false, aborted: true });
-  console.log('✓ Scenario 47 passed: Stop while paused terminates the run.');
+  console.log('OK Scenario 47 passed: Stop while paused terminates the run.');
 
   console.log('[Scenario 48] Real query failure surfaces even if pause is requested during panel shot wait');
   setupMockChrome([{ id: 136, url: 'https://shop.example.com/err', title: 'Err' }]);
@@ -2989,7 +2989,7 @@ test('Scenarios 45-48: pause, resume with userNote, stop while paused, and error
   assert.strictEqual(res48.success, false);
   assert.strictEqual(res48.reason, '모델 권한 오류');
   assert.strictEqual(loop48.isPaused, false);
-  console.log('✓ Scenario 48 passed: Real query failures surface even if pause is requested.');
+  console.log('OK Scenario 48 passed: Real query failures surface even if pause is requested.');
 });
 
 test('pause time does not count toward maxDurationMs', async () => {

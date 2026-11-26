@@ -350,6 +350,61 @@ function urlsEqualIgnoreHash(a, b) {
   }
 }
 
+function isSavableDownload(data) {
+  return Boolean(data?.fromStart && data.exact && !data.nextCursor && !data.oversized);
+}
+
+function rowsBytes(rows) {
+  let bytes = 0;
+  for (const row of rows) {
+    for (const cell of row) bytes += utf8ByteLength(cell) + 1;
+  }
+  return bytes;
+}
+
+function parseDownloadChunk(source, download) {
+  if (!download) return null;
+  const nextCursor = String(download.nextCursor || '');
+  const exact = Boolean(download.exact);
+  if (source === 'read') {
+    const text = String(download.text ?? '');
+    return { text, size: utf8ByteLength(text), exact, nextCursor };
+  }
+  const body = parseExtractedTableBody(download.body, {
+    format: download.format,
+    hasHeaders: download.hasHeaders !== false,
+  });
+  if (!body) return null;
+  const size = rowsBytes(body.headers ? [body.headers, ...body.rows] : body.rows);
+  return { ...body, size, exact, nextCursor };
+}
+
+function dropOversizedContent(source, data) {
+  if (!data.oversized && data.size <= MAX_DOWNLOAD_BYTES) return data;
+  const emptied = source === 'read' ? { text: '' } : { headers: null, rows: [] };
+  return { ...data, ...emptied, oversized: true };
+}
+
+function appendDownloadChunk(source, prev, chunk) {
+  const merged = { ...prev, exact: prev.exact && chunk.exact, nextCursor: chunk.nextCursor };
+  if (prev.oversized) return merged;
+  if (source === 'read') {
+    return dropOversizedContent(source, { ...merged, text: prev.text + chunk.text, size: prev.size + chunk.size });
+  }
+  for (const row of chunk.rows) prev.rows.push(row);
+  return dropOversizedContent(source, { ...merged, size: prev.size + rowsBytes(chunk.rows) });
+}
+
+function incompleteSourceDetail(source, data) {
+  if (!data.exact) {
+    return 'incomplete source: extract_table was clipped or rendered_only, so it cannot be saved exactly. Narrow the target with ref (and/or raise maxRows up to 1000 / maxLength up to 20000) and extract again from the start, then save.';
+  }
+  if (!data.fromStart) {
+    return `incomplete source: the stored ${source} pages do not start from the beginning. Run ${source} again without cursor, continue with cursor until the result ends, then save.`;
+  }
+  return `incomplete source: ${source} has more pages. Continue ${source} with its last cursor until the result ends (no cursor), then save.`;
+}
+
 function pageLogs(snapshot) {
   const consoleText = Array.isArray(snapshot?.consoleLogs)
     ? snapshot.consoleLogs.map(formatConsoleRow).join('\n')
@@ -2212,52 +2267,40 @@ export class AgentLoop {
   }
 
   storeDownloadSource(source, action, tabId, result, url = null) {
-    if (!result?.ok || this.secretVault?.entries?.length > 0) {
+    const chunk = result?.ok && !(this.secretVault?.entries?.length > 0)
+      ? parseDownloadChunk(source, result.download)
+      : null;
+    if (!chunk) {
       this.lastDownloadSources[source] = null;
       this.downloadSourceInvalidated[source] = false;
       return;
     }
-    let parsed = null;
-    if (result.download) {
-      if (source === 'read') {
-        parsed = {
-          text: String(result.download.text ?? ''),
-          complete: Boolean(result.download.complete),
-        };
-      } else {
-        const body = parseExtractedTableBody(result.download.body, {
-          format: result.download.format,
-          hasHeaders: result.download.hasHeaders !== false,
-        });
-        if (body) {
-          parsed = {
-            ...body,
-            complete: Boolean(result.download.complete),
-          };
-        }
-      }
-    }
-    if (!parsed) {
-      this.lastDownloadSources[source] = null;
-      this.downloadSourceInvalidated[source] = false;
-      return;
-    }
-    if (String(action?.cursor || '').trim()) {
-      parsed.complete = false;
-      parsed.fromCursor = true;
-    }
-    parsed.tabId = tabId ?? null;
-    parsed.url = url ?? null;
-    parsed.storedAt = Date.now();
-    this.lastDownloadSources[source] = parsed;
+    const ref = String(action?.ref || '');
+    const cursor = String(action?.cursor || '').trim();
+    const prev = this.lastDownloadSources[source];
+    const continues = Boolean(cursor)
+      && prev?.nextCursor === cursor
+      && prev.tabId === (tabId ?? null)
+      && prev.ref === ref
+      && urlsEqualIgnoreHash(prev.url, url);
+    const data = continues
+      ? appendDownloadChunk(source, prev, chunk)
+      : dropOversizedContent(source, { ...chunk, fromStart: !cursor });
+    this.lastDownloadSources[source] = {
+      ...data,
+      ref,
+      tabId: tabId ?? null,
+      url: url ?? null,
+      storedAt: continues ? prev.storedAt : Date.now(),
+    };
     this.downloadSourceInvalidated[source] = false;
-    if (parsed.complete) this.lastDownloadSourceKind = source;
+    if (isSavableDownload(data)) this.lastDownloadSourceKind = source;
   }
 
   availableDownloadSource() {
     const last = this.lastDownloadSourceKind;
-    if (last && this.lastDownloadSources?.[last]?.complete) return last;
-    return ['extract_table', 'read'].find((source) => this.lastDownloadSources?.[source]?.complete) ?? '';
+    if (last && isSavableDownload(this.lastDownloadSources?.[last])) return last;
+    return ['extract_table', 'read'].find((source) => isSavableDownload(this.lastDownloadSources?.[source])) ?? '';
   }
 
   availableDownloadSourceStoredAt() {
@@ -2284,15 +2327,9 @@ export class AgentLoop {
       this.lastDownloadSources[source] = null;
       return { ok: false, reason: 'no_source_result', detail: 'page changed since extraction, extract again' };
     }
-    if (!data.complete) {
-      const detail = data.fromCursor
-        ? (source === 'read'
-          ? 'incomplete source: continuation (cursor) results cannot be saved because only the last chunk is stored. Rerun read from the start without cursor, narrowing the target with ref (and/or raising maxLength up to 20000) so the whole result fits in one call, then save.'
-          : 'incomplete source: continuation (cursor) results cannot be saved because only the last page is stored. Rerun extract_table from the start without cursor, narrowing the target with ref (and/or raising maxRows up to 1000 / maxLength up to 20000) so the whole result fits in one call, then save.')
-        : (source === 'read'
-          ? 'incomplete source: read did not reach the end (has cursor), and continuation (cursor) results cannot be saved. Rerun read from the start without cursor, narrowing the target with ref (and/or raising maxLength up to 20000) so the whole result fits in one call, then save.'
-          : 'incomplete source: extract_table did not reach the end or was clipped/rendered_only, and continuation (cursor) results cannot be saved. Rerun extract_table from the start without cursor, narrowing the target with ref (and/or raising maxRows up to 1000 / maxLength up to 20000) so the whole result fits in one call, then save.');
-      return { ok: false, reason: 'incomplete_source', detail };
+    if (data.oversized) return { ok: false, reason: 'size_limit_exceeded' };
+    if (!isSavableDownload(data)) {
+      return { ok: false, reason: 'incomplete_source', detail: incompleteSourceDetail(source, data) };
     }
     const content = formatDownloadContent(source, data, format);
     if (content == null) return { ok: false, reason: 'bad_format' };

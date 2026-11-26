@@ -100,7 +100,7 @@ function testScopeDefinitions() {
   assert.strictEqual(isWiderScope('read-only', 'read-only'), false);
   assert.strictEqual(isWiderScope('browser', 'full'), false);
   assert.strictEqual(isWiderScope('full', 'full'), false);
-  console.log('✓ scope lists, normalization, and widening checks pass.');
+  console.log('OK scope lists, normalization, and widening checks pass.');
 }
 
 function testScopedActionValidation() {
@@ -179,7 +179,7 @@ function testScopedActionValidation() {
 
   assert.throws(() => extractAndValidateAction({ action: 'batch', actions: [{ action: 'click', ref: 1 }, { action: 'shell', command: 'x' }] }, 'full'), /not allowed inside batch/);
   assert.strictEqual(extractAndValidateAction({ action: 'click', ref: 4, reason: 'go' }, 'browser').ref, 4);
-  console.log('✓ scoped validation, required fields, and hoisting behave per scope.');
+  console.log('OK scoped validation, required fields, and hoisting behave per scope.');
 }
 
 function testScopedSchemaAndPreamble() {
@@ -227,7 +227,7 @@ function testScopedSchemaAndPreamble() {
   assert.ok(full.includes('- shell { command, cwd?, timeoutMs? }'));
   assert.ok(full.includes('- write_file { path, content }'));
   assert.ok(full.includes('system_info, list_dir, read_file, write_file, or shell appears once'));
-  console.log('✓ schema enums and preamble rules differ per scope; browser output is unchanged.');
+  console.log('OK schema enums and preamble rules differ per scope; browser output is unchanged.');
 }
 
 function testAgySessionCarriesScope() {
@@ -242,7 +242,7 @@ function testAgySessionCarriesScope() {
   const browserArgs = new AgySession({}).args();
   const browserSchema = JSON.parse(browserArgs[browserArgs.indexOf('--json-schema') + 1]);
   assert.ok(!browserSchema.properties.action.enum.includes('shell'));
-  console.log('✓ AgySession passes the scope into its schema.');
+  console.log('OK AgySession passes the scope into its schema.');
 }
 
 async function testBridgeAgentTurnsOffBuiltInTools() {
@@ -264,7 +264,7 @@ async function testBridgeAgentTurnsOffBuiltInTools() {
   } finally {
     await session.close();
   }
-  console.log('✓ every scope starts agy with the bridge agent, which keeps only the finish tool and no MCP servers.');
+  console.log('OK every scope starts agy with the bridge agent, which keeps only the finish tool and no MCP servers.');
 }
 
 async function testLocalActionExecutor() {
@@ -507,7 +507,7 @@ async function testLocalActionExecutor() {
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
-  console.log('✓ system_info, list_dir, read_file, write_file, and shell behave as specified.');
+  console.log('OK system_info, list_dir, read_file, write_file, and shell behave as specified.');
 }
 
 async function testListDirMarksDirectoryLinks() {
@@ -524,7 +524,7 @@ async function testListDirMarksDirectoryLinks() {
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
-  console.log('✓ Directory junctions and symlinks are listed with a trailing slash in the folder group.');
+  console.log('OK Directory junctions and symlinks are listed with a trailing slash in the folder group.');
 }
 
 async function testListDirKeepsLocaleOrderWithFoldersFirst() {
@@ -538,7 +538,7 @@ async function testListDirKeepsLocaleOrderWithFoldersFirst() {
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
-  console.log('✓ list_dir keeps folders first and the locale order of names.');
+  console.log('OK list_dir keeps folders first and the locale order of names.');
 }
 
 async function testWriteFileSkipsDriveRootParent() {
@@ -563,7 +563,7 @@ async function testWriteFileSkipsDriveRootParent() {
     fs.promises.mkdir = mkdir;
     fs.promises.writeFile = writeFile;
   }
-  console.log('✓ write_file skips mkdir for a drive-root file and still creates nested parent folders.');
+  console.log('OK write_file skips mkdir for a drive-root file and still creates nested parent folders.');
 }
 
 async function testAgentLoopRoutesLocalActions() {
@@ -585,7 +585,7 @@ async function testAgentLoopRoutesLocalActions() {
   assert.strictEqual(calls[0].action.command, 'dir');
   assert.ok(!('reason' in calls[0].action), 'the reason stays on the panel side');
   await assert.rejects(loop.executeAction({ action: 'shell', command: 'boom', reason: 'x' }, null), /boom/);
-  console.log('✓ local actions reach the bridge with the run scope and failures surface.');
+  console.log('OK local actions reach the bridge with the run scope and failures surface.');
 }
 
 function testBatchOfLocalReads() {
@@ -631,7 +631,7 @@ function testBatchOfLocalReads() {
   const browser = buildSessionPreamble({ goal: 'G', scope: 'browser' });
   assert.ok(!browser.includes('in order on this PC'));
   assert.ok(!browser.includes('Local reads that do not depend'));
-  console.log('✓ batch accepts only read-only local actions in local scopes; schema and preamble match.');
+  console.log('OK batch accepts only read-only local actions in local scopes; schema and preamble match.');
 }
 
 function testBatchedLocalResultsAreLabeled() {
@@ -648,7 +648,7 @@ function testBatchedLocalResultsAreLabeled() {
     formatLastActionResult([{ action: 'read', detail: 'one' }, { action: 'javascript', detail: 'two' }]),
     'read:\none\n\njavascript:\ntwo',
   );
-  console.log('✓ each batched local result names its action and path; single results stay bare.');
+  console.log('OK each batched local result names its action and path; single results stay bare.');
 }
 
 async function testAgentLoopRunsLocalReadBatch() {
@@ -682,7 +682,7 @@ async function testAgentLoopRunsLocalReadBatch() {
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
-  console.log('✓ a read batch runs in one step, and its results reach the next observation with their paths.');
+  console.log('OK a read batch runs in one step, and its results reach the next observation with their paths.');
 }
 
 async function testLocalReadsAreNotStalls() {
@@ -723,7 +723,7 @@ async function testLocalReadsAreNotStalls() {
   } finally {
     globalThis.chrome = previousChrome;
   }
-  console.log('✓ Local reads keep the run going and never get a "did not change the page" note.');
+  console.log('OK Local reads keep the run going and never get a "did not change the page" note.');
 }
 
 async function testLocalFailureRecovery() {
@@ -778,7 +778,7 @@ async function testLocalFailureRecovery() {
     globalThis.chrome = previousChrome;
     fs.rmSync(dir, { recursive: true, force: true });
   }
-  console.log('✓ distinct failed files recover; identical retries stop; local errors reach the panel and model.');
+  console.log('OK distinct failed files recover; identical retries stop; local errors reach the panel and model.');
 }
 
 async function testBridgeLocalActionProtocol() {
@@ -841,7 +841,7 @@ async function testBridgeLocalActionProtocol() {
     for (const client of wss.clients) client.terminate();
     fs.rmSync(dir, { recursive: true, force: true });
   }
-  console.log('✓ denied local actions are refused by the bridge and allowed ones run.');
+  console.log('OK denied local actions are refused by the bridge and allowed ones run.');
 }
 
 async function testBridgeRejectsWiderQueryScope() {
@@ -902,7 +902,7 @@ async function testBridgeRejectsWiderQueryScope() {
     for (const client of wss.clients) client.terminate();
     await closeAllSessions();
   }
-  console.log('✓ wider query_action scopes are rejected while same or narrower scopes are allowed.');
+  console.log('OK wider query_action scopes are rejected while same or narrower scopes are allowed.');
 }
 
 async function testStoppedQueuedLocalActionNeverStarts() {
@@ -940,7 +940,7 @@ async function testStoppedQueuedLocalActionNeverStarts() {
     for (const client of wss.clients) client.terminate();
     fs.rmSync(dir, { recursive: true, force: true });
   }
-  console.log('✓ a stopped local action queued behind other work is rejected without running.');
+  console.log('OK a stopped local action queued behind other work is rejected without running.');
 }
 
 async function testFailedLocalActionReportsFailure() {
@@ -980,7 +980,7 @@ async function testFailedLocalActionReportsFailure() {
     for (const client of wss.clients) client.terminate();
     fs.rmSync(dir, { recursive: true, force: true });
   }
-  console.log('✓ a failing local action reports success:false with its error over the wire.');
+  console.log('OK a failing local action reports success:false with its error over the wire.');
 }
 
 async function testStoppedShellReportsFailure() {
@@ -1022,7 +1022,7 @@ async function testStoppedShellReportsFailure() {
     for (const client of wss.clients) client.terminate();
     await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 });
   }
-  console.log('✓ a stopped running shell command reports success:false with the abort error.');
+  console.log('OK a stopped running shell command reports success:false with the abort error.');
 }
 
 async function testLocalActionKeepsSessionPastIdleTimer() {
@@ -1072,7 +1072,7 @@ async function testLocalActionKeepsSessionPastIdleTimer() {
     for (const client of wss.clients) client.terminate();
     await closeAllSessions();
   }
-  console.log('✓ the idle timer is paused while a local action runs and re-armed after it.');
+  console.log('OK the idle timer is paused while a local action runs and re-armed after it.');
 }
 
 async function testBridgeRejectsForeignOrigin() {
@@ -1093,7 +1093,7 @@ async function testBridgeRejectsForeignOrigin() {
     bridge.server.close();
     for (const client of wss.clients) client.terminate();
   }
-  console.log('✓ foreign origins get 403 while the extension origin and origin-less clients connect.');
+  console.log('OK foreign origins get 403 while the extension origin and origin-less clients connect.');
 }
 
 async function testSecretTokenFileIsProtected() {
@@ -1194,7 +1194,7 @@ async function testSecretTokenFileIsProtected() {
     fs.rmSync(temp, { recursive: true, force: true });
   }
   const skipNote = skipped.length ? ` Skipped ${skipped.join(', ')}.` : '';
-  console.log(`✓ read_file and write_file refuse the token file, including aliases, and list_dir hides it.${skipNote}`);
+  console.log(`OK read_file and write_file refuse the token file, including aliases, and list_dir hides it.${skipNote}`);
 }
 
 async function testImageViewerOnlyWithAttachmentsOutsideBrowser() {
@@ -1234,7 +1234,7 @@ async function testImageViewerOnlyWithAttachmentsOutsideBrowser() {
   const refused = new AgySession({ scope: 'browser', attachments: [image], agyPath: process.env.AGY_PATH });
   await assert.rejects(refused.start(), (err) => err.message === IMAGE_ATTACHMENT_SCOPE_MESSAGE);
   assert.strictEqual(refused.dir, '', 'The refusal happens before any session directory exists');
-  console.log('✓ view_file is written only for local-read and full sessions with images; browser sessions refuse them.');
+  console.log('OK view_file is written only for local-read and full sessions with images; browser sessions refuse them.');
 }
 
 async function testBridgeRefusesImagesInBrowserScope() {
@@ -1274,7 +1274,7 @@ async function testBridgeRefusesImagesInBrowserScope() {
     bridge.server.close();
     for (const client of wss.clients) client.terminate();
   }
-  console.log('✓ browser-scope image queries get the refusal message and keep no images.');
+  console.log('OK browser-scope image queries get the refusal message and keep no images.');
 }
 
 async function testStandbyKeepsImageViewerRule() {
@@ -1311,7 +1311,7 @@ async function testStandbyKeepsImageViewerRule() {
     forgetRunImages('plain-run');
     resetSessionFactory();
   }
-  console.log('✓ standby sessions are reused only when their view tool matches the run images.');
+  console.log('OK standby sessions are reused only when their view tool matches the run images.');
 }
 
 for (const fn of [

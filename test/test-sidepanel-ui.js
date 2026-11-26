@@ -2991,6 +2991,53 @@ run('접근성: 연결 배너 보조 정보와 코드 블록 언어 라벨의 �
   }),
 );
 
+for (const uiTheme of ['dark', 'light']) run(`접근성: ${uiTheme} 테마에서 입력창 포커스 테두리와 허용 호스트 입력창 포커스 표시의 대비가 WCAG 1.4.11(3:1) 이상이다`, () =>
+  openSidepanel({ storage: { uiTheme, confirmRiskyActions: true } }, async (page) => {
+    assert.strictEqual(await isHidden(page, 'allowedHostsRow'), false);
+    await page.waitForFunction((theme) => document.documentElement.dataset.theme === theme, uiTheme, { timeout: WAIT_MS });
+    const ratios = await page.evaluate(async () => {
+      const parseRgb = (str) => str.match(/\d+/g).slice(0, 3).map(Number);
+      const toLinear = (c) => {
+        const v = c / 255;
+        return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+      };
+      const luminance = (rgbStr) => {
+        const [r, g, b] = parseRgb(rgbStr).map(toLinear);
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      };
+      const contrastRatio = (fg, bg) => {
+        const l1 = luminance(fg);
+        const l2 = luminance(bg);
+        return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+      };
+
+      const composer = document.querySelector('.composer');
+      await Promise.all(composer.getAnimations().map((animation) => animation.finished));
+      const surface = getComputedStyle(composer).backgroundColor;
+      const unfocusedBorder = getComputedStyle(composer).borderTopColor;
+      document.getElementById('promptInput').focus();
+      await Promise.all(composer.getAnimations().map((animation) => animation.finished));
+      const focusedBorder = getComputedStyle(composer).borderTopColor;
+
+      const hostInput = document.getElementById('allowedHostsInput');
+      hostInput.focus();
+      const hostOutline = getComputedStyle(hostInput);
+
+      return {
+        composerBorderVsSurface: contrastRatio(focusedBorder, surface),
+        composerBorderVsUnfocused: contrastRatio(focusedBorder, unfocusedBorder),
+        hostOutlineStyle: hostOutline.outlineStyle,
+        hostOutlineVsSurface: contrastRatio(hostOutline.outlineColor, surface),
+      };
+    });
+
+    assert.ok(ratios.composerBorderVsSurface >= 3, `composer focus border vs surface ${ratios.composerBorderVsSurface} < 3`);
+    assert.ok(ratios.composerBorderVsUnfocused >= 3, `composer focus border vs unfocused border ${ratios.composerBorderVsUnfocused} < 3`);
+    assert.notStrictEqual(ratios.hostOutlineStyle, 'none', 'allowed hosts input has no focus indicator');
+    assert.ok(ratios.hostOutlineVsSurface >= 3, `allowed hosts focus outline vs surface ${ratios.hostOutlineVsSurface} < 3`);
+  }),
+);
+
 run('위험 동작 전 확인: 설정을 켜면 허용 호스트 입력창이 열리고, 확인 카드의 허용·건너뛰기·중지가 동작한다', () =>
   openSidepanel({
     storage: { confirmRiskyActions: false },
@@ -3979,6 +4026,44 @@ run('단축키 일괄 실행: recordBatch 저장 실패 시 unhandled rejection 
 
     await submitGoal(page, '복구 후 실행');
     await waitForText(page, '.turn-answer', '완료: 복구 후 실행');
+  });
+});
+
+run('턴 기록 저장이 실패하면 턴 카드 아래에 안내를 표시하고 답변은 유지한다', () => {
+  return openSidepanel({
+    bridge: bridgeHandler((ws, msg) => {
+      ws.send(JSON.stringify({
+        type: 'action_result',
+        id: msg.id,
+        success: true,
+        action: { action: 'done', message: `완료: ${msg.goal}` },
+        usage: { totalTokens: 10 },
+      }));
+    }),
+  }, async (page) => {
+    const pageErrors = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+    await waitForReady(page);
+
+    await submitGoal(page, GOAL);
+    await waitForText(page, '.turn-answer', `완료: ${GOAL}`);
+    await waitForThreadId(page);
+    assert.strictEqual(await page.locator('.turn-save-notice').first().isHidden(), true);
+
+    await page.evaluate(() => {
+      const origSet = chrome.storage.local.set.bind(chrome.storage.local);
+      chrome.storage.local.set = async (items) => {
+        if (Object.values(items).some((v) => v && typeof v === 'object' && Array.isArray(v.turns))) {
+          throw new Error('QuotaExceededError');
+        }
+        return origSet(items);
+      };
+    });
+    await submitGoal(page, '저장 실패 확인');
+    await waitForText(page, '.turn-answer', '완료: 저장 실패 확인');
+    await waitForText(page, '.turn-save-notice', '이 대화를 기록에 저장하지 못했습니다.');
+    assert.strictEqual(await page.locator('.turn-save-notice').last().isVisible(), true);
+    assert.deepStrictEqual(pageErrors, []);
   });
 });
 

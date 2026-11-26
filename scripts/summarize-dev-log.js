@@ -1,4 +1,5 @@
 import { createReadStream } from 'node:fs';
+import { stat } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 import { REANCHOR_TURN_LIMIT } from '../bridge/agy-session.js';
@@ -34,6 +35,27 @@ function addTurnUsage(ordered, cumulativeUsage) {
     };
     step.turn = Object.fromEntries(tokenKeys.map((key) => [key, total ? turnDelta(total[key], previous?.[key]) : null]));
     previous = total;
+  }
+}
+
+async function isFile(file) {
+  try {
+    return (await stat(file)).isFile();
+  } catch (error) {
+    if (error.code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
+export async function logFiles(logPath, { skipRotated = false } = {}) {
+  const rotated = `${logPath}.1`;
+  if (skipRotated || !(await isFile(rotated))) return [logPath];
+  return [rotated, logPath];
+}
+
+export async function* logLines(files) {
+  for (const file of files) {
+    yield* createInterface({ input: createReadStream(file, { encoding: 'utf8' }), crlfDelay: Infinity });
   }
 }
 
@@ -135,7 +157,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   try {
     const argv = process.argv.slice(2);
     const cumulativeUsage = argv.includes('--cumulative-usage');
-    const args = argv.filter((arg) => arg !== '--cumulative-usage');
+    const skipRotated = argv.includes('--skip-rotated');
+    const args = argv.filter((arg) => arg !== '--cumulative-usage' && arg !== '--skip-rotated');
     const sinceIndex = args.indexOf('--since');
     let since = -Infinity;
     if (sinceIndex !== -1) {
@@ -143,9 +166,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       if (!Number.isFinite(since)) throw new Error('Invalid --since timestamp');
       args.splice(sinceIndex, 2);
     }
-    if (args.length > 1 || args.some((arg) => arg.startsWith('--'))) throw new Error('Usage: npm run measure:log -- [path] [--since ISO-date] [--cumulative-usage]');
-    const input = createInterface({ input: createReadStream(args[0] || process.env.AGY_BRIDGE_DEV_LOG || 'bridge/dev.log.jsonl', { encoding: 'utf8' }), crlfDelay: Infinity });
-    console.log(formatSummary(await summarize(input, { since, cumulativeUsage })));
+    if (args.length > 1 || args.some((arg) => arg.startsWith('--'))) throw new Error('Usage: npm run measure:log -- [path] [--since ISO-date] [--cumulative-usage] [--skip-rotated]');
+    const files = await logFiles(args[0] || process.env.AGY_BRIDGE_DEV_LOG || 'bridge/dev.log.jsonl', { skipRotated });
+    const summary = await summarize(logLines(files), { since, cumulativeUsage });
+    console.log(`읽은 파일: ${files.join(', ')}`);
+    console.log(formatSummary(summary));
   } catch (error) {
     console.error(`로그 집계 실패: ${error.code || error.message}`);
     process.exitCode = 1;

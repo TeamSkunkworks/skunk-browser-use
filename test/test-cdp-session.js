@@ -171,3 +171,27 @@ test('Inspector.targetCrashed on child OOPIF session rejects only that child ses
 
   await controller.endSession();
 });
+
+test('attach rejected by another debugger is not recorded as an attached session', async (t) => {
+  const previousChrome = globalThis.chrome;
+  t.after(() => { globalThis.chrome = previousChrome; });
+  globalThis.chrome = {
+    debugger: {
+      attach: async () => {
+        throw new Error('Another debugger is already attached to the tab with id: 1.');
+      },
+    },
+  };
+
+  const controller = new CdpController();
+  const changes = [];
+  controller.onSessionChange = (id, attached) => changes.push([id, attached]);
+
+  await assert.rejects(controller.beginSession(1), (err) => {
+    assert.match(err.message, /Another debugger is already attached/);
+    assert.match(err.message, /다른 확장이나 도구가 이 탭을 제어하고 있어/);
+    return true;
+  });
+  assert.equal(controller.session, null);
+  assert.deepEqual(changes, []);
+});

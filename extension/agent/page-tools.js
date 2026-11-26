@@ -157,8 +157,10 @@ export function sliceRead(text, { cursor = '', maxLength = 8000 } = {}) {
   const atEnd = end >= full.length;
   const continuableTail = atEnd && start < full.length && /\s$/.test(full);
   const truncated = end < full.length || continuableTail;
+  const span = full.slice(start, end);
   return {
-    content: full.slice(start, end).replace(/\s+$/g, ''),
+    content: span.replace(/\s+$/g, ''),
+    span,
     offset: start,
     length: full.length,
     truncated,
@@ -320,7 +322,7 @@ export function sanitizeDownloadFilename(filename, extension, targetTitle = '') 
     name = name.replace(/[/\\?%*:|"<>]/g, '_').trim();
   }
   if (!name && targetTitle) {
-    const cleanTitle = String(targetTitle).replace(/[/\\?%*:|"<>]/g, '').trim().slice(0, 60);
+    const cleanTitle = clipText(String(targetTitle).replace(/[/\\?%*:|"<>]/g, '').trim(), 60);
     if (cleanTitle) {
       name = cleanTitle;
     }
@@ -380,7 +382,7 @@ export function formatDownloadContent(source, data, format) {
     return [head, sep, ...rows].map((row) => `| ${row.map(escapeMd).join(' | ')} |`).join('\n');
   }
   if (source === 'read') {
-    const text = String(data?.text ?? '');
+    const text = String(data?.text ?? '').replace(/\s+$/g, '');
     if (fmt === 'csv' || fmt === 'tsv') {
       return serializeTableRows(text.split(/\r?\n/).map((line) => [line]), fmt === 'csv' ? ',' : '\t');
     }

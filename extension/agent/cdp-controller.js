@@ -1781,7 +1781,8 @@ export function formatExtractedTable(raw, { format = 'tsv', maxRows, maxLength, 
     : '';
   const declaredText = declared != null ? ` declared_rows=${declared}` : '';
   const coverageText = renderedOnly ? ' coverage=rendered_only warning=rendered_rows_only' : '';
-  const tail = truncated ? `cursor=${end}.${paging.digest}` : (renderedOnly ? 'rendered_only' : 'end');
+  const nextCursor = truncated ? `${end}.${paging.digest}` : '';
+  const tail = nextCursor ? `cursor=${nextCursor}` : (renderedOnly ? 'rendered_only' : 'end');
   const cellClip = sliced.clipped || raw.table?.bounded ? ' clipped=cells' : '';
   const columnClip = raw.table?.columnsBounded ? ' clipped=columns' : '';
   const hasHeaders = Array.isArray(raw.table?.headers);
@@ -1794,9 +1795,10 @@ export function formatExtractedTable(raw, { format = 'tsv', maxRows, maxLength, 
     detail: `source=${source} format=${kind} ${range}${declaredText}${rowindex}${coverageText}${cellClip}${columnClip}${headersToken} ${tail}\n${sliced.content}`,
     download: {
       format: kind,
-      complete: !truncated && !renderedOnly && !clipped,
+      exact: !renderedOnly && !clipped,
       hasHeaders,
       body: sliced.content,
+      nextCursor,
     },
   };
 }
@@ -2953,6 +2955,7 @@ export class CdpController {
     } catch (err) {
       const msg = String(err?.message || err);
       if (!/already/i.test(msg)) throw err;
+      throw new Error(`다른 확장이나 도구가 이 탭을 제어하고 있어 디버거를 연결할 수 없습니다: ${msg}`);
     }
     const session = { tabId, target, token };
     this.session = session;
@@ -5729,8 +5732,9 @@ export class CdpController {
         ok: true,
         detail: `source=${raw.source} offset=${sliced.offset} length=${sliced.length} ${tail}\n${sliced.content}`,
         download: {
-          complete: !sliced.truncated,
-          text: sliced.content,
+          exact: true,
+          nextCursor: sliced.cursor,
+          text: sliced.span,
         },
       };
     });

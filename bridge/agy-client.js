@@ -11,6 +11,7 @@ import { normalizeSiteNotePayload } from '../extension/site-notes.js';
 import { LOCAL_ACTIONS, LOCAL_READ_ACTIONS, localActionsFor, normalizeExecScope } from '../extension/agent/exec-scope.js';
 import { pickDefaultModel } from '../extension/model-options.js';
 import { formatResultSchemaInstruction } from '../extension/agent/result-schema.js';
+import { latinSkeletons } from '../extension/agent/confusables.js';
 
 export const READ_ONLY_ACTIONS = Object.freeze([
   'snapshot',
@@ -190,7 +191,7 @@ export function readAgyVersion(agyPath, { timeout = 15000 } = {}) {
 const TASKKILL_TIMEOUT_MS = 5000;
 const AGY_STATUS_TIMEOUT_MS = 15000;
 const AGY_STATUS_DETAIL_LENGTH = 200;
-const LOGIN_HINT_PATTERN = /sign in|not logged in|agy login|로그인/i;
+const LOGIN_HINT_PATTERN = /please sign in|not signed in|not logged in|agy login|로그인/i;
 
 function isValidPid(pid) {
   return Number.isInteger(pid) && pid > 0;
@@ -502,7 +503,7 @@ const ACTION_PROPERTIES = {
   source: {
     type: 'string',
     enum: ['extract_table', 'read'],
-    description: 'save_download only: saves a single complete extract_table (up to 1000 rows / 20000 chars) or read (up to 20000 chars) result from one call; accumulating cursor pages is not supported',
+    description: 'save_download only: saves the last extract_table or read result of this run. A cursor-continued result is saved only when every page came from the same ref and page, the chain reached the end (no cursor), and nothing was clipped or rendered_only. Each page is limited to 1000 rows / 20000 chars (extract_table) or 20000 chars (read)',
   },
   maxRows: { type: 'integer' },
   timeoutMs: { type: 'integer' },
@@ -1174,7 +1175,7 @@ Allowed actions:
 - read_console
 - read_network
 - save_pdf { landscape?, printBackground?, filename?, maxBytes? } saves the current page as a PDF file
-- save_download { source, format, filename? } saves the last successful extract_table or read result of this run as a file. source is extract_table or read; format is csv, tsv, json, or md. Only a single complete result that fits in one call can be saved (extract_table up to 1000 rows / 20000 chars, read up to 20000 chars); accumulating cursor pages is not supported.
+- save_download { source, format, filename? } saves the last successful extract_table or read result of this run as a file. source is extract_table or read; format is csv, tsv, json, or md. Pages continued with cursor are accumulated into one result when they come from the same ref and page; it is saved only when the chain reaches the end (no cursor) and nothing was clipped or rendered_only. Each page is limited to 1000 rows / 20000 chars (extract_table) or 20000 chars (read).
 - read { ref?, cursor?, maxLength? } reads rendered text in sentence-sized chunks. Pass cursor back to continue. If the result says stale, call read again with no cursor.
 - extract_table { ref?, format?, maxRows?, cursor?, maxLength? } reads a table or grid (HTML table or role=table/grid) as rows. format is tsv (default) or json. The first page starts with the header row. Pass cursor back to continue with the next rows. coverage=rendered_only means the page rendered only some rows; it is not an output limit. clipped=columns means columns past the limit were omitted. clipped=cells means cell text was shortened. If the result says stale, call extract_table again with no cursor.
 - wait { text?, ref?, url?, state?, timeoutMs? } waits for the text or ref to be visible (or hidden when state is hidden). If url is given, the URL must also contain it. Use text or ref with state: 'hidden'. With only url, it waits for a URL match; with only timeoutMs, it waits that long. timeoutMs defaults to 5000 and is at most 15000.
@@ -1289,33 +1290,6 @@ function selectPageLogs({ history, consoleText, networkText, shownLogFailures })
 }
 const UNTRUSTED_START = '--- START UNTRUSTED PAGE CONTENT ---';
 const UNTRUSTED_END = '--- END UNTRUSTED PAGE CONTENT ---';
-const UNTRUSTED_INVISIBLE = /[\p{Cf}\uFE00-\uFE0F\u{E0100}-\u{E01EF}]/u;
-const UNTRUSTED_MARK = /\p{M}/u;
-const UNTRUSTED_CONFUSABLES = new Map([
-  ['А', 'A'], ['В', 'B'], ['Е', 'E'], ['Н', 'H'], ['К', 'K'], ['М', 'M'], ['О', 'O'], ['Р', 'P'], ['С', 'C'], ['Т', 'T'], ['Х', 'X'],
-  ['а', 'a'], ['е', 'e'], ['о', 'o'], ['р', 'p'], ['с', 'c'], ['у', 'y'], ['х', 'x'],
-  ['Ѕ', 'S'], ['ѕ', 's'], ['Ԁ', 'D'], ['ԁ', 'd'],
-  ['Ν', 'N'], ['Ο', 'O'], ['Ε', 'E'], ['Α', 'A'], ['Τ', 'T'], ['Ι', 'I'], ['Ρ', 'P'], ['Ϲ', 'C'],
-  ['ο', 'o'], ['ν', 'v'], ['ι', 'i'], ['ρ', 'p'], ['ϲ', 'c'],
-]);
-
-function markerSkeleton(source) {
-  let skeleton = '';
-  const origin = [];
-  let i = 0;
-  for (const char of source) {
-    const start = i;
-    i += char.length;
-    if (UNTRUSTED_INVISIBLE.test(char)) continue;
-    const normalized = char.normalize('NFKD');
-    for (const piece of normalized) {
-      if (UNTRUSTED_INVISIBLE.test(piece) || UNTRUSTED_MARK.test(piece)) continue;
-      skeleton += UNTRUSTED_CONFUSABLES.get(piece) ?? piece;
-      for (let j = 0; j < piece.length; j += 1) origin.push({ start, end: i });
-    }
-  }
-  return { skeleton, origin };
-}
 
 function readSkeletonChar(text, index) {
   const unit = text.charCodeAt(index);
@@ -1375,16 +1349,21 @@ function markerPhrases(skeleton) {
 
 function neutralizeUntrustedMarkers(text) {
   const source = String(text || '');
-  const { skeleton, origin } = markerSkeleton(source);
-  if (origin.length === 0) return source;
+  const found = new Map();
+  for (const { skeleton, origin } of latinSkeletons(source)) {
+    for (const match of markerPhrases(skeleton)) {
+      const start = origin[match.index]?.start;
+      const end = origin[match.end - 1]?.end;
+      if (start == null || end == null || found.has(start)) continue;
+      found.set(start, { start, end, label: match.label });
+    }
+  }
   let out = '';
   let last = 0;
-  for (const match of markerPhrases(skeleton)) {
-    const start = origin[match.index]?.start;
-    const end = origin[match.end - 1]?.end;
-    if (start == null || end == null || start < last) continue;
-    out += `${source.slice(last, start)}[${match.label} UNTRUSTED PAGE CONTENT (quoted)]`;
-    last = end;
+  for (const match of [...found.values()].sort((a, b) => a.start - b.start)) {
+    if (match.start < last) continue;
+    out += `${source.slice(last, match.start)}[${match.label} UNTRUSTED PAGE CONTENT (quoted)]`;
+    last = match.end;
   }
   return out + source.slice(last);
 }

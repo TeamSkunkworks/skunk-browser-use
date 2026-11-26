@@ -647,12 +647,12 @@ export class AgySession {
     } else if (this.newRunPending) {
       parts.unshift({ kind: 'goal', text: buildRunGoalPrompt(this.goal) });
     }
-    let written = false;
+    let abandoned = false;
     try {
       return await this.exchange(parts, signal, () => {
-        written = true;
-        this.abortedTurnWritten = false;
         this.introduced = true;
+        if (abandoned) return;
+        this.abortedTurnWritten = false;
         this.newRunPending = false;
         this.seenStep = latestHistoryStep(params?.history);
         this.lastUrl = params?.url || '';
@@ -682,7 +682,8 @@ export class AgySession {
         this.shownLogFailures = logFailureLines(params);
       }, meta || { step: params?.step, attempt: 1 }, { planOnly: params?.planOnly === true });
     } catch (err) {
-      if (written && err?.code === 'AGY_SESSION_ABORTED') {
+      abandoned = true;
+      if (err?.code === 'AGY_SESSION_ABORTED') {
         this.abortedTurnWritten = true;
       }
       throw err;
@@ -714,15 +715,20 @@ export class AgySession {
 
   async exchange(parts, signal, onWritten, meta, { planOnly = false } = {}) {
     const pending = this.waitForResult(signal);
+    let abandoned = false;
+    pending.catch(() => {
+      abandoned = true;
+    });
     const sentAt = Date.now();
     let usage = null;
     try {
-      try {
-        await this.writeMessage(parts.map((part) => part.text).join('\n'), parts, meta);
-        onWritten?.();
-      } catch (err) {
-        this.rejectWaiters(err);
-      }
+      const sent = this.writeMessage(parts.map((part) => part.text).join('\n'), parts, meta)
+        .then(() => onWritten?.())
+        .catch((err) => {
+          if (!abandoned) this.rejectWaiters(err);
+        });
+      await Promise.race([sent, pending]);
+      await sent;
       const event = await pending;
       const cumulative = normalizeUsage(event?.result?.usage);
       usage = usageSincePrevious(this.cumulativeUsage, cumulative);
