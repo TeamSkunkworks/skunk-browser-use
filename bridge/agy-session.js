@@ -42,6 +42,12 @@ const STDERR_LIMIT = 4096;
 const STDERR_MESSAGE_LIMIT = 500;
 export const RESULT_SILENCE_LIMIT_MS = 240000;
 
+function lineBreakAt(buffer, from) {
+  const lf = buffer.indexOf('\n', from > 0 ? from : 0);
+  if (lf === -1) return -1;
+  return lf > 0 && buffer[lf - 1] === '\r' ? lf - 1 : lf;
+}
+
 export class AgySessionError extends Error {
   constructor(message, code = 'AGY_SESSION_ENDED') {
     super(message);
@@ -291,7 +297,8 @@ export class AgySession {
     this.agyPath = agyPath || findAgyPath();
     this.dir = '';
     this.proc = null;
-    this.buffer = '';
+    this.parts = [];
+    this.pendingCr = false;
     this.stdoutDecoder = new StringDecoder('utf8');
     this.stderrDecoder = new StringDecoder('utf8');
     this.stderrTail = '';
@@ -379,7 +386,8 @@ export class AgySession {
       this.writeAttachments();
       this.writeAgentDefinition();
       this.dead = false;
-      this.buffer = '';
+      this.parts = [];
+      this.pendingCr = false;
       this.stdoutDecoder = new StringDecoder('utf8');
       this.stderrDecoder = new StringDecoder('utf8');
       this.stderrTail = '';
@@ -491,28 +499,56 @@ export class AgySession {
   }
 
   onData(data) {
-    this.buffer += data;
-    let idx = this.buffer.search(/\r?\n/);
-    while (idx !== -1) {
-      const line = this.buffer.slice(0, idx);
-      const width = this.buffer[idx] === '\r' ? 2 : 1;
-      this.buffer = this.buffer.slice(idx + width);
-      const event = parseStreamLine(line);
-      if (event) this.noteActivity();
-      if (event?.event === 'init' && !this.initAt) this.initAt = Date.now();
-      if (event?.event === 'result') {
-        const reasoning = this.reasoningChunks.splice(0).join('\n').trim();
-        if (this.discardedResults > 0) {
-          this.discardedResults -= 1;
-        } else if (this.waiters.length > 0) {
-          const waiter = this.waiters.shift();
-          waiter.resolve(reasoning ? { ...event, reasoning } : event);
-        }
+    if (!data) return;
+    let incoming = data;
+    if (this.pendingCr) {
+      this.pendingCr = false;
+      if (incoming[0] === '\n') {
+        this.consumeLine(this.parts.length === 0 ? '' : this.parts.join(''));
+        this.parts = [];
+        incoming = incoming.slice(1);
+        if (!incoming) return;
       } else {
-        const reasoning = reasoningFromStreamEvent(event);
-        if (reasoning) this.reasoningChunks.push(reasoning);
+        this.parts.push('\r');
       }
-      idx = this.buffer.search(/\r?\n/);
+    }
+    let start = 0;
+    let idx = lineBreakAt(incoming, start);
+    while (idx !== -1) {
+      const piece = incoming.slice(start, idx);
+      const line = this.parts.length === 0 ? piece : this.parts.join('') + piece;
+      this.parts = [];
+      this.consumeLine(line);
+      start = idx + (incoming[idx] === '\r' ? 2 : 1);
+      if (start >= incoming.length) return;
+      idx = lineBreakAt(incoming, start);
+    }
+    const tail = incoming.slice(start);
+    if (!tail) return;
+    if (tail.endsWith('\r')) {
+      const head = tail.slice(0, -1);
+      if (head) this.parts.push(head);
+      this.pendingCr = true;
+    } else {
+      this.parts.push(tail);
+    }
+  }
+
+  consumeLine(line) {
+    const event = parseStreamLine(line);
+    if (event) this.noteActivity();
+    if (event?.event === 'init' && !this.initAt) this.initAt = Date.now();
+    if (event?.event === 'result') {
+      const reasoning = this.reasoningChunks.splice(0).join('\n').trim();
+      if (this.discardedResults > 0) {
+        this.discardedResults -= 1;
+      } else if (this.waiters.length > 0) {
+        const waiter = this.waiters.shift();
+        waiter.resolve(reasoning ? { ...event, reasoning } : event);
+      }
+    } else {
+      const reasoning = reasoningFromStreamEvent(event);
+      if (reasoning) this.reasoningChunks.push(reasoning);
     }
   }
 
