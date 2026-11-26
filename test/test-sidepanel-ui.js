@@ -762,8 +762,10 @@ run('실행 지표는 마지막 전송 상태를 보관하고 열린 로그의 �
     assert.strictEqual(await page.locator('.turn-logs tbody tr').count(), 0);
     await page.evaluate(() => document.querySelector('.tool-logs').click());
     assert.strictEqual(await page.locator('.turn-logs tbody tr').count(), 1);
-    assert.deepStrictEqual(await page.locator('.turn-logs tbody tr td').allTextContents(), ['1', '1.0s', '–', '–', '–', '–', '–', '–', '10']);
-    assert.deepStrictEqual(await page.locator('.turn-logs tfoot td').allTextContents(), ['합계', '1.0s', '–', '–', '–', '–', '–', '–', '10']);
+    assert.deepStrictEqual(await page.locator('.turn-logs tbody tr td:not(:last-child)').allTextContents(), ['1', '1.0s', '–', '–', '–', '–', '–', '–']);
+    assert.strictEqual(await page.locator('.turn-logs tbody tr td:last-child summary').textContent(), '10');
+    assert.deepStrictEqual(await page.locator('.turn-logs tfoot td:not(:last-child)').allTextContents(), ['합계', '1.0s', '–', '–', '–', '–', '–', '–']);
+    assert.strictEqual(await page.locator('.turn-logs tfoot td:last-child summary').textContent(), '10');
     await page.evaluate(() => {
       window.__metricsRow = document.querySelector('.turn-logs tbody tr');
       window.__metricsLoop.emitMetrics();
@@ -771,7 +773,8 @@ run('실행 지표는 마지막 전송 상태를 보관하고 열린 로그의 �
     assert.strictEqual(await page.locator('.turn-logs tbody tr').count(), 2);
     assert.strictEqual(await page.evaluate(() => window.__metricsRow === document.querySelector('.turn-logs tbody tr')), true);
     assert.strictEqual(await page.locator('.turn-logs tbody tr').first().locator('td').nth(1).textContent(), '2.0s');
-    assert.deepStrictEqual(await page.locator('.turn-logs tfoot td').allTextContents(), ['합계', '5.0s', '–', '–', '–', '–', '–', '–', '20']);
+    assert.deepStrictEqual(await page.locator('.turn-logs tfoot td:not(:last-child)').allTextContents(), ['합계', '5.0s', '–', '–', '–', '–', '–', '–']);
+    assert.strictEqual(await page.locator('.turn-logs tfoot td:last-child summary').textContent(), '20');
     await page.evaluate(() => document.querySelector('.tool-logs').click());
     await page.evaluate(() => {
       window.__metricsLoop.stepMetrics[0].snapshotMs = 9000;
@@ -781,7 +784,7 @@ run('실행 지표는 마지막 전송 상태를 보관하고 열린 로그의 �
     await waitForText(page, '.turn-answer', '지표 확인 완료');
     await page.evaluate(() => document.querySelector('.tool-logs').click());
     assert.strictEqual(await page.locator('.turn-logs tbody tr').first().locator('td').nth(1).textContent(), '2.0s');
-    assert.strictEqual(await page.locator('.turn-logs tbody tr').first().locator('td').last().textContent(), '20');
+    assert.strictEqual(await page.locator('.turn-logs tbody tr').first().locator('td').last().locator('summary').textContent(), '20');
     assert.strictEqual(await page.locator('.turn-logs tfoot td').nth(1).textContent(), '5.0s');
   }));
 
@@ -808,19 +811,52 @@ run('200단계 지표 갱신은 새 본문 행만 생성하고 수정과 초기�
       const cumulativeCells = createdCells;
       metrics.steps[0].usage = { totalTokens: 1500, inputTokens: 1000 };
       fillMetricsRows(tbody, tfoot, metrics, doc);
-      const token = firstRow.lastElementChild.textContent;
-      const title = firstRow.lastElementChild.title;
+      const token = firstRow.lastElementChild.querySelector('summary').textContent;
+      const breakdown = firstRow.lastElementChild.querySelector('.token-breakdown').textContent;
       metrics.steps[0].usage = null;
       fillMetricsRows(tbody, tfoot, metrics, doc);
-      const clearedTitle = firstRow.lastElementChild.title;
+      const clearedToken = firstRow.lastElementChild.textContent;
+      const clearedDetails = firstRow.lastElementChild.querySelector('details');
       fillMetricsRows(tbody, tfoot, { steps: [{ step: 7 }], totals: {} }, doc);
       const reset = [...tbody.children].map((row) => row.firstElementChild.textContent);
       fillMetricsRows(tbody, tfoot, null, doc);
-      return { createdCells: cumulativeCells, retained, count, token, title, clearedTitle, reset, empty: tbody.children.length };
+      return { createdCells: cumulativeCells, retained, count, token, breakdown, clearedToken, clearedDetails, reset, empty: tbody.children.length };
     });
     assert.deepStrictEqual(result, {
-      createdCells: 3600, retained: true, count: 200, token: '1.5k',
-      title: '입력: 1000 · 출력: 0 · 사고: 0 · 캐시 읽기: 0', clearedTitle: '', reset: ['7'], empty: 0,
+      createdCells: 200 * 9 + 9, retained: true, count: 200, token: '1.5k',
+      breakdown: '입력: 1000 · 출력: 0 · 사고: 0 · 캐시 읽기: 0', clearedToken: '–', clearedDetails: null, reset: ['7'], empty: 0,
+    });
+  }));
+
+run('지표 표의 토큰 상세는 갱신되어도 펼친 상태와 최신 값을 유지한다', () =>
+  openSidepanel({}, async (page) => {
+    const result = await page.evaluate(async () => {
+      const { fillMetricsRows } = await import('./metrics-table.js');
+      const tbody = document.createElement('tbody');
+      const tfoot = document.createElement('tfoot');
+      const metrics = {
+        steps: [{ step: 1, usage: { totalTokens: 1500, inputTokens: 1000 } }],
+        totals: { tokenReports: 1, totalTokens: 1500, inputTokens: 1000 },
+      };
+      fillMetricsRows(tbody, tfoot, metrics, document);
+      tbody.querySelector('details').open = true;
+      tfoot.querySelector('details').open = true;
+      const bodyDetails = tbody.querySelector('details');
+      metrics.steps[0].usage = { totalTokens: 2500, inputTokens: 2000 };
+      metrics.totals = { tokenReports: 1, totalTokens: 2500, inputTokens: 2000 };
+      fillMetricsRows(tbody, tfoot, metrics, document);
+      return {
+        sameBodyDetails: tbody.querySelector('details') === bodyDetails,
+        bodyOpen: tbody.querySelector('details').open,
+        bodySummary: tbody.querySelector('summary').textContent,
+        bodyBreakdown: tbody.querySelector('.token-breakdown').textContent,
+        footOpen: tfoot.querySelector('details').open,
+        footSummary: tfoot.querySelector('summary').textContent,
+      };
+    });
+    assert.deepStrictEqual(result, {
+      sameBodyDetails: true, bodyOpen: true, bodySummary: '2.5k',
+      bodyBreakdown: '입력: 2000 · 출력: 0 · 사고: 0 · 캐시 읽기: 0', footOpen: true, footSummary: '2.5k',
     });
   }));
 

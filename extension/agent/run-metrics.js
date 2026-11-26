@@ -100,8 +100,8 @@ export function metricsTableRows(metrics) {
   const totals = metrics?.totals || {};
   const steps = Array.isArray(metrics?.steps) ? metrics.steps : [];
   return {
-    tokenTitles: steps.map((metric) => tokenBreakdown(metric.usage)),
-    totalTokenTitle: tokenBreakdown(totals.tokenReports ? totals : null),
+    tokenBreakdowns: steps.map((metric) => tokenBreakdown(metric.usage)),
+    totalTokenBreakdown: tokenBreakdown(totals.tokenReports ? totals : null),
     body: steps.map((metric) => [
       String(metric.step),
       formatSeconds(metric.snapshotMs),
