@@ -34,6 +34,9 @@ const NON_TEXT_CHARS = /[\u0001-\u0008\u000e-\u001f\u007f-\u009f\ufffd]/g;
 const NON_TEXT_RATIO_LIMIT = 0.1;
 const CP949_NOTE = '[decoded as CP949]';
 const BINARY_ERROR = 'file looks binary; read_file reads text only';
+const UTF8_STRICT_DECODER = new TextDecoder('utf-8', { fatal: true });
+const UTF8_DECODER = new TextDecoder('utf-8');
+const CP949_DECODER = new TextDecoder('euc-kr');
 
 function formatBytes(bytes) {
   const gib = bytes / 1024 ** 3;
@@ -385,17 +388,16 @@ function utf8SequenceLength(lead) {
   return 0;
 }
 
-function isStrictUtf8(bytes) {
+function tryDecodeStrictUtf8(bytes) {
   try {
-    new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-    return true;
+    return UTF8_STRICT_DECODER.decode(bytes);
   } catch {
-    return false;
+    return null;
   }
 }
 
 function decodeUtf8(bytes) {
-  return new TextDecoder('utf-8').decode(bytes);
+  return UTF8_DECODER.decode(bytes);
 }
 
 function incompleteUtf8TailLength(bytes) {
@@ -408,15 +410,16 @@ function incompleteUtf8TailLength(bytes) {
     for (let index = 1; index < size; index++) {
       if ((bytes[start + index] & 0xc0) !== 0x80) continuations = false;
     }
-    if (continuations && isStrictUtf8(bytes.subarray(0, start))) return size;
+    if (continuations && tryDecodeStrictUtf8(bytes.subarray(0, start)) !== null) return size;
   }
   return 0;
 }
 
 function decodeShellLine(bytes) {
-  if (isStrictUtf8(bytes)) return { text: decodeUtf8(bytes), cp949: false };
+  const utf8 = tryDecodeStrictUtf8(bytes);
+  if (utf8 !== null) return { text: utf8, cp949: false };
   if (bytes.includes(0)) return { text: decodeUtf8(bytes), cp949: false };
-  const text = new TextDecoder('euc-kr').decode(bytes);
+  const text = CP949_DECODER.decode(bytes);
   if (!text || looksBinary(text)) return { text: decodeUtf8(bytes), cp949: false };
   return { text, cp949: true };
 }
@@ -444,7 +447,8 @@ function decodeShellBytes(bytes, cut) {
       return { text: `${decodeUtf8(bytes.subarray(0, bytes.length - tail))}\uFFFD`, cp949: false };
     }
   }
-  if (isStrictUtf8(bytes)) return { text: decodeUtf8(bytes), cp949: false };
+  const utf8 = tryDecodeStrictUtf8(bytes);
+  if (utf8 !== null) return { text: utf8, cp949: false };
   return decodeShellByLine(bytes);
 }
 
