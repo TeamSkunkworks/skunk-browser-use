@@ -1,26 +1,28 @@
 import { METRICS_COLUMNS, metricsTableRows } from './agent/run-metrics.js';
 
 function setTokenCell(cell, text, breakdown, doc) {
-  const details = cell.children[0];
+  const candidate = cell.firstElementChild;
+  const details = candidate?.tagName === 'DETAILS' ? candidate : null;
   if (!breakdown) {
     if (details || cell.textContent !== text) cell.textContent = text;
     return;
   }
-  if (details) {
-    const [summary, body] = details.children;
+  const summary = details?.children[0];
+  const body = details?.children[1];
+  if (summary && body) {
     if (summary.textContent !== text) summary.textContent = text;
     if (summary.title !== breakdown) summary.title = breakdown;
     if (body.textContent !== breakdown) body.textContent = breakdown;
     return;
   }
-  const summary = doc.createElement('summary');
-  summary.textContent = text;
-  summary.title = breakdown;
-  const body = doc.createElement('span');
-  body.className = 'token-breakdown';
-  body.textContent = breakdown;
+  const newSummary = doc.createElement('summary');
+  newSummary.textContent = text;
+  newSummary.title = breakdown;
+  const newBody = doc.createElement('span');
+  newBody.className = 'token-breakdown';
+  newBody.textContent = breakdown;
   const newDetails = doc.createElement('details');
-  newDetails.append(summary, body);
+  newDetails.append(newSummary, newBody);
   cell.replaceChildren(newDetails);
 }
 

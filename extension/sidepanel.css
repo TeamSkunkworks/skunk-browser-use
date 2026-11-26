@@ -1094,6 +1094,7 @@ kbd {
 .metrics-scroll {
   overflow-x: auto;
   margin-bottom: 6px;
+  container-type: inline-size;
 }
 
 .step-metrics {
@@ -1110,11 +1111,17 @@ kbd {
 .step-metrics td {
   padding: 1px 6px;
   text-align: right;
+  vertical-align: top;
 }
 
 .step-metrics th:first-child,
 .step-metrics td:first-child {
   text-align: left;
+}
+
+.step-metrics td:last-child {
+  padding-left: 0;
+  padding-right: 0;
 }
 
 .step-metrics th {
@@ -1130,20 +1137,49 @@ kbd {
 }
 
 .step-metrics summary {
+  padding-right: 6px;
   cursor: pointer;
   list-style: none;
   text-decoration: underline dotted;
+}
+
+.step-metrics summary::before {
+  content: "";
+  display: inline-block;
+  width: 0.4em;
+  height: 0.4em;
+  margin-right: 0.35em;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: translateY(-0.05em) rotate(-45deg);
+  vertical-align: 0.05em;
+}
+
+.step-metrics details[open] > summary {
+  color: var(--text);
+}
+
+.step-metrics details[open] > summary::before {
+  transform: translateY(0.1em) rotate(45deg);
 }
 
 .step-metrics summary::-webkit-details-marker {
   display: none;
 }
 
+.step-metrics summary::marker {
+  content: none;
+}
+
 .step-metrics .token-breakdown {
   display: block;
-  min-width: 16em;
+  box-sizing: border-box;
+  width: 100cqi;
+  max-width: 100cqi;
+  margin-left: calc(100% - 100cqi);
   padding-top: 2px;
   white-space: normal;
+  overflow-wrap: anywhere;
   text-align: left;
   font-weight: 400;
   color: var(--text-3);
