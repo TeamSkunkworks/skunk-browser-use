@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { chromium } from 'playwright';
-import { buildScrollRefScript, buildSmartScrollScript, CdpController } from '../extension/agent/cdp-controller.js';
+import { CdpController } from '../extension/agent/cdp-controller.js';
+import { buildScrollRefScript, buildSmartScrollScript } from '../extension/agent/page-scripts/scroll.js';
 import { AgentLoop } from '../extension/agent/agent-loop.js';
 import { extractAndValidateAction } from '../bridge/agy-client.js';
 
