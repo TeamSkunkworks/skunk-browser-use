@@ -441,15 +441,16 @@ npm run test:chromium
 
 ### CI 및 머지 절차
 
-- PR의 이전 CI 실행만 새 커밋으로 취소합니다. `main` 푸시 CI는 다음 푸시가 와도 진행 중인 실행을 취소하지 않습니다. GitHub concurrency 그룹에는 대기 실행이 하나만 유지되므로 모든 main 커밋의 실행을 보장하지는 않습니다.
-- 비공개 저장소를 유지하고, 공개 전환이나 Pro 플랜 변경 전까지 필수 상태 검사 대신 아래 절차로 머지합니다. 실패·취소·대기 중인 검사는 머지하지 않습니다. 실행된 단계가 없이 끝난 실패(결제·지출 한도 문제로 작업이 시작되지 않은 경우)도 실패로 보고 머지하지 않습니다.
+- PR에서는 같은 워크플로의 이전 실행만 새 커밋으로 취소합니다. `CI`와 `Docs`는 동시 실행 그룹이 달라서 한쪽이 다른 쪽을 취소하지 않습니다. `main` 푸시는 다음 푸시가 와도 진행 중인 실행을 취소하지 않습니다. GitHub concurrency 그룹에는 대기 실행이 하나만 유지되므로 모든 main 커밋의 실행을 보장하지는 않습니다.
+- `.github/workflows/ci.yml`의 `paths`에 있는 파일이 바뀌면 `lint`, `test (24)`, `test-windows`가 돕니다. 그 밖 파일만 바뀌면 이 세 검사는 시작되지 않고, `docs` 검사가 마크다운의 상대 링크와 코드 펜스를 확인합니다. 둘 다 바뀌면 네 검사가 모두 돕니다.
+- 비공개 저장소를 유지하고, 공개 전환이나 Pro 플랜 변경 전까지 필수 상태 검사 대신 아래 절차로 머지합니다. 실패·취소·대기 중인 검사는 머지하지 않습니다. 실행된 단계가 없이 끝난 실패(결제·지출 한도 문제로 작업이 시작되지 않은 경우)도 실패로 보고 머지하지 않습니다. 검사가 하나도 보고되지 않으면(`gh pr checks`가 `no checks reported`) 머지하지 않습니다.
 
 ```bash
 gh pr checks <PR번호> --watch &&
 gh pr merge <PR번호> --squash --match-head-commit <검증한_HEAD_SHA>
 ```
 
-검사 전에 `gh pr view <PR번호> --json headRefOid --jq .headRefOid`로 HEAD SHA를 기록하고 해당 HEAD의 `lint`, `test (24)`, `test-windows`가 모두 통과했는지 확인합니다. 검사 중 새 커밋이 올라오면 새 HEAD로 다시 검사합니다. 머지 후에는 `gh run list --branch main --workflow CI --event push`로 실행을 확인하고, 연속된 main 실행이 통과했는지 기록합니다.
+검사 전에 `gh pr view <PR번호> --json headRefOid --jq .headRefOid`로 HEAD SHA를 기록합니다. `paths`에 있는 파일이 바뀌었으면 그 HEAD의 `lint`, `test (24)`, `test-windows`가 통과했는지 확인하고, 그 밖 파일만 바뀌었으면 `docs`가 통과했는지 확인합니다. 둘 다 바뀌었으면 네 검사를 모두 확인합니다. 검사 중 새 커밋이 올라오면 새 HEAD로 다시 검사합니다. 머지 후에는 `paths`에 있는 파일이 바뀌었으면 `gh run list --branch main --workflow CI --event push`, 그 밖 파일만 바뀌었으면 `gh run list --branch main --workflow Docs --event push`로 실행을 확인하고, 연속된 main 실행이 통과했는지 기록합니다.
 
 ## 라이선스·기여·변경 이력
 
