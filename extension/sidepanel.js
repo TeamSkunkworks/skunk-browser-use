@@ -755,19 +755,7 @@ async function init() {
     bridgeClient.setToken(token);
   }
 
-  bridgeClient.onStatusChange = (connected) => {
-    if (!connected) {
-      statusVerifier.reset();
-      setBridgeIndicator(false);
-      setAgyBadge(t('agy.badge.offline'));
-      setConnectionState('offline');
-      scheduleAutoReconnect();
-    } else {
-      setBridgeIndicator(true);
-      announcePanel();
-      if (!skipOpenStatusCheck) verifyAgyStatus();
-    }
-  };
+  bridgeClient.onStatusChange = handleBridgeStatus;
 
   setupEventListeners();
   await refreshActiveTab();
@@ -817,27 +805,37 @@ async function fetchBridgeToken() {
   return null;
 }
 
+function resetAutoReconnect() {
+  reconnectDelayMs = 5000;
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+}
+
 function scheduleAutoReconnect() {
   if (reconnectTimer) return;
   reconnectTimer = setTimeout(async () => {
     reconnectTimer = null;
-    if (!bridgeClient.isConnected) {
-      try {
-        const fetched = await fetchBridgeToken();
-        if (typeof fetched === 'string' && fetched !== bridgeClient.token) {
-          bridgeClient.setToken(fetched);
-          if (drawerTokenInput) drawerTokenInput.value = fetched;
-          await chrome.storage.local.set({ bridgeToken: fetched });
-        }
-        await connectBridge(true);
-      } catch {}
-
-      if (!bridgeClient.isConnected) {
-        reconnectDelayMs = Math.min(reconnectDelayMs * 2, 30000);
-        scheduleAutoReconnect();
-      } else {
-        reconnectDelayMs = 5000;
+    if (bridgeClient.isConnected) {
+      resetAutoReconnect();
+      return;
+    }
+    try {
+      const fetched = await fetchBridgeToken();
+      if (typeof fetched === 'string' && fetched !== bridgeClient.token) {
+        bridgeClient.setToken(fetched);
+        if (drawerTokenInput) drawerTokenInput.value = fetched;
+        await chrome.storage.local.set({ bridgeToken: fetched });
       }
+      await connectBridge(true);
+    } catch {}
+
+    if (!bridgeClient.isConnected) {
+      reconnectDelayMs = Math.min(reconnectDelayMs * 2, 30000);
+      scheduleAutoReconnect();
+    } else {
+      resetAutoReconnect();
     }
   }, reconnectDelayMs);
 }
@@ -866,11 +864,7 @@ async function connectBridgeOnce(silent, { skipStatus = false } = {}) {
   let tokenMismatch = false;
   try {
     await openBridgeSocket(skipStatus);
-    reconnectDelayMs = 5000;
-    if (reconnectTimer) {
-      clearTimeout(reconnectTimer);
-      reconnectTimer = null;
-    }
+    resetAutoReconnect();
 
     setBridgeIndicator(true);
     if (!skipStatus) await verifyAgyStatus();
@@ -883,11 +877,7 @@ async function connectBridgeOnce(silent, { skipStatus = false } = {}) {
       await chrome.storage.local.set({ bridgeToken: fetched });
       try {
         await openBridgeSocket(skipStatus);
-        reconnectDelayMs = 5000;
-        if (reconnectTimer) {
-          clearTimeout(reconnectTimer);
-          reconnectTimer = null;
-        }
+        resetAutoReconnect();
         setBridgeIndicator(true);
         if (!skipStatus) await verifyAgyStatus();
         return true;
@@ -910,6 +900,21 @@ async function connectBridgeOnce(silent, { skipStatus = false } = {}) {
       scheduleAutoReconnect();
     }
     return false;
+  }
+}
+
+function handleBridgeStatus(connected) {
+  if (!connected) {
+    statusVerifier.reset();
+    setBridgeIndicator(false);
+    setAgyBadge(t('agy.badge.offline'));
+    setConnectionState('offline');
+    scheduleAutoReconnect();
+  } else {
+    resetAutoReconnect();
+    setBridgeIndicator(true);
+    announcePanel();
+    if (!skipOpenStatusCheck) verifyAgyStatus();
   }
 }
 
