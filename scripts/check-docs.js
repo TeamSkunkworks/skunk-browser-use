@@ -17,6 +17,10 @@ function scanFences(text) {
     }
     const marker = match[2];
     const rest = match[3];
+    if (!open && marker[0] === '`' && rest.includes('`')) {
+      visible.push(line);
+      continue;
+    }
     const closes = open && marker[0] === open.char && marker.length >= open.length && /^\s*$/.test(rest);
     if (!open) open = { line: index + 1, char: marker[0], length: marker.length };
     else if (closes) open = null;

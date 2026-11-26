@@ -22,6 +22,18 @@ test('unclosed fence is reported at the opening line', () => {
   assert.deepStrictEqual(fenceProblems(text, 'README.md'), ['README.md:2: unclosed code fence']);
 });
 
+test('leading backtick span is inline code, not an opening fence', () => {
+  const text = ['```inline```', '```code``` [gone](missing.md)', '~~~not-inline~~~'].join('\n');
+  assert.deepStrictEqual(fenceProblems(text, 'README.md'), ['README.md:3: unclosed code fence']);
+  assert.deepStrictEqual(links(text, () => false), ['README.md: broken link missing.md']);
+});
+
+test('backtick span inside an open fence stays hidden', () => {
+  const text = ['```', '```inline``` [gone](missing.md)', '```'].join('\n');
+  assert.deepStrictEqual(fenceProblems(text, 'README.md'), []);
+  assert.deepStrictEqual(links(text, () => false), []);
+});
+
 test('missing relative links fail and fenced or inline links do not', () => {
   const text = [
     '[ok](CONTRIBUTING.md)',
