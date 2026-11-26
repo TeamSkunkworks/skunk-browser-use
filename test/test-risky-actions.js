@@ -12,7 +12,7 @@ import {
   parseAllowedHosts,
 } from '../extension/agent/risky-actions.js';
 import { normalizeUrl } from '../extension/agent/agent-loop.js';
-import { latinSkeletons, mixesLatinWithCyrillicOrGreek } from '../extension/agent/confusables.js';
+import { clickNameSkeletons, latinSkeletons, mixesLatinWithCyrillicOrGreek } from '../extension/agent/confusables.js';
 
 test('parseAllowedHosts splits, lowercases, punycodes, and rejects non-hostnames', () => {
   assert.deepEqual(parseAllowedHosts('Example.COM, shop.test localhost'), ['example.com', 'shop.test', 'localhost']);
@@ -325,6 +325,24 @@ test('cyrillic capital У spells checkout only on the alternate skeleton', () =>
     normalizeUrl,
   });
   assert.equal(result?.kind, 'risky_click', JSON.stringify(ariaLabel));
+});
+
+test('all-cyrillic buy is risky when у is read as both y and u', () => {
+  assert.equal(clickNameSkeletons('\u0412\u0443\u0443').includes('Buy'), true);
+  assert.equal(clickNameSkeletons('\u0392\u0443\u0443').includes('Buy'), true);
+  assert.equal(clickNameSkeletons('\u0412\u0423\u0423').includes('BUY'), true);
+  assert.equal(clickNameSkeletons('\u0412\u0443\u0443 now').includes('Buy now'), true);
+  for (const ariaLabel of ['\u0412\u0443\u0443', '\u0412\u0443\u0443 now', '\u0392\u0443\u0443', '\u0412\u0423\u0423']) {
+    assert.equal(mixesLatinWithCyrillicOrGreek(ariaLabel), false, JSON.stringify(ariaLabel));
+    const result = classifyRiskyAction({
+      action: { action: 'click', ref: 2 },
+      targetElement: { ref: 2, tag: 'button', ariaLabel, flags: {} },
+      currentUrl: 'https://app.example.com/',
+      state: createRiskyState(),
+      normalizeUrl,
+    });
+    assert.equal(result?.kind, 'risky_click', JSON.stringify(ariaLabel));
+  }
 });
 
 test('cross-origin link clicks, javascript, and history back/forward trigger confirmation', () => {

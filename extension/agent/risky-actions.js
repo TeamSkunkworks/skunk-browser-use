@@ -1,6 +1,6 @@
 import { sensitiveFieldFlags } from './dom-snapshot.js';
 import { clipText, publicPageUrl } from './page-tools.js';
-import { latinSkeletons, mixesLatinWithCyrillicOrGreek } from './confusables.js';
+import { clickNameSkeletons, mixesLatinWithCyrillicOrGreek } from './confusables.js';
 
 
 const HOST_PATTERN = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;
@@ -116,7 +116,7 @@ export function isRiskyClickName(name) {
   if (BIDI_CONTROLS.test(String(name ?? ''))) return true;
   const normalized = normalizeRiskyName(name);
   if (mixesLatinWithCyrillicOrGreek(normalized)) return true;
-  const candidates = [normalized, ...latinSkeletons(normalized).map(({ skeleton }) => skeleton)];
+  const candidates = [normalized, ...clickNameSkeletons(normalized)];
   const matchesRiskyName = (text) => RISKY_CLICK_NAME_PATTERN.test(text.replace(/([a-z])([A-Z])/g, '$1 $2'));
   return candidates.some(matchesRiskyName);
 }
