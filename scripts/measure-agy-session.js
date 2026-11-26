@@ -1,3 +1,4 @@
+import { pathToFileURL } from 'url';
 import { spawnSync } from 'child_process';
 import { StringDecoder } from 'string_decoder';
 import { AgySession, retryPendingCleanup } from '../bridge/agy-session.js';
@@ -48,18 +49,25 @@ $groups = @($tree | Group-Object Name | ForEach-Object { [pscustomobject]@{ name
 `;
 }
 
-function processTree(rootPid) {
-  if (process.platform !== 'win32') return null;
-  const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', processTreeScript(rootPid)], {
-    encoding: 'utf8',
-    timeout: 30000,
-  });
-  const tree = JSON.parse(result.stdout);
-  return {
-    count: tree.count,
-    privateMB: Math.round(tree.privateBytes / MIB),
-    byName: Object.fromEntries(tree.byName.map(({ name, count }) => [name, count])),
-  };
+export function processTree(rootPid, { run = spawnSync, platform = process.platform } = {}) {
+  if (platform !== 'win32') return null;
+  try {
+    const result = run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', processTreeScript(rootPid)], {
+      encoding: 'utf8',
+      timeout: 30000,
+    });
+    if (result?.error || result?.status !== 0 || typeof result?.stdout !== 'string') return null;
+    const tree = JSON.parse(result.stdout);
+    const groups = Array.isArray(tree?.byName) ? tree.byName : tree?.byName ? [tree.byName] : null;
+    if (!groups) return null;
+    return {
+      count: tree.count,
+      privateMB: Math.round(tree.privateBytes / MIB),
+      byName: Object.fromEntries(groups.map(({ name, count }) => [name, count])),
+    };
+  } catch {
+    return null;
+  }
 }
 
 async function measure(options) {
@@ -90,15 +98,17 @@ async function measure(options) {
     }
     await sleep(options.settleMs);
 
+    const exitedDuringSettle = session.dead || !session.proc;
     const report = {
       label: options.label,
       isolateHome: session.isolateHome,
       agyVersion: readAgyVersion(agyPath),
       initMs: session.initWaitMs,
       tools: Array.isArray(initPayload.tools) ? initPayload.tools.length : null,
-      processes: processTree(session.proc.pid),
+      processes: exitedDuringSettle ? null : processTree(session.proc.pid),
       settleMs: options.settleMs,
     };
+    if (exitedDuringSettle) report.note = 'agy가 대기 중 종료됨';
     console.log(JSON.stringify(report, null, 2));
   } finally {
     await session.close();
@@ -107,7 +117,9 @@ async function measure(options) {
   }
 }
 
-Promise.resolve().then(() => measure(parseOptions(process.argv.slice(2)))).catch((err) => {
-  console.error(err.message);
-  process.exitCode = 1;
-});
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  Promise.resolve().then(() => measure(parseOptions(process.argv.slice(2)))).catch((err) => {
+    console.error(err.message);
+    process.exitCode = 1;
+  });
+}
