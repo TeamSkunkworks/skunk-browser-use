@@ -1301,17 +1301,23 @@ function readSkeletonChar(text, index) {
   return { char: text[index], end: index + 1 };
 }
 
+const NON_LATIN_LETTER = /^(?!\p{Script=Latin})\p{L}$/u;
+
 function matchMarkerWord(skeleton, index, word) {
   let i = index;
   let ascii = true;
+  let latin = 0;
   for (const expected of word) {
     const read = readSkeletonChar(skeleton, i);
     if (!read) return null;
     const { char } = read;
-    if (char.toUpperCase() !== expected) return null;
+    const matched = char.toUpperCase() === expected;
+    if (!matched && !NON_LATIN_LETTER.test(char)) return null;
     if (char.charCodeAt(0) > 127) ascii = false;
+    if (matched) latin += 1;
     i = read.end;
   }
+  if (latin === 0) return null;
   return { end: i, ascii };
 }
 
