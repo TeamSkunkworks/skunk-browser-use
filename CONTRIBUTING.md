@@ -13,11 +13,12 @@
 - PR 제목과 본문은 한국어로 작성합니다.
 - 본문에 해결하는 이슈를 연결합니다. 예: `Closes #<이슈번호>`
 - 관련 라벨(`bug`, `enhancement`, `documentation` 등)을 지정합니다.
-- 변경 범위에 맞는 테스트를 실행합니다.
+- 변경 범위에 맞는 검사를 실행합니다.
   - `npm run lint` (기존 미사용 바인딩은 `eslint-suppressions.json`에 기록되어 있으며 새 문제는 수정하고, 기존 미사용 바인딩을 정리한 경우 `npx eslint --prune-suppressions bridge extension scripts test`로 기준선을 갱신합니다)
   - `npm test`
   - 크롬 통합 테스트가 영향을 받으면 `npm run test:chromium`
-- CI 필수 검사(`lint`, `test (24)`, `test-windows`)가 통과해야 머지합니다. 실행된 단계가 없이 끝난 실패(결제·지출 한도 문제로 작업이 시작되지 않은 경우)도 실패로 보고 머지하지 않습니다. 절차는 README의 "CI 및 머지 절차"를 따릅니다.
+  - 마크다운만 바꾼 경우 `node scripts/check-docs.js`
+- `.github/workflows/ci.yml`의 `paths`에 있는 파일이 바뀌면 `lint`, `test (24)`, `test-windows`가 통과해야 머지합니다. 그 경로 밖 파일만 바뀌면 이 세 검사는 시작되지 않고 `docs`가 필수 검사입니다. 둘 다 바뀌면 네 검사가 모두 통과해야 합니다. 실행된 단계가 없이 끝난 실패(결제·지출 한도 문제로 작업이 시작되지 않은 경우)도 실패로 보고 머지하지 않습니다. `gh pr checks`가 `no checks reported`로 끝나면 필수 검사가 빠진 것이므로 머지하지 않습니다. 절차는 README의 "CI 및 머지 절차"를 따릅니다.
 - 비공개 저장소는 브랜치 보호로 필수 검사를 강제할 수 없으므로, PR 본문에 위에서 실행한 로컬 명령과 결과를 적습니다.
 - `bridge/`와 `extension/`의 코드에는 TODO를 제외한 설명 주석을 달지 않습니다. `test/test-comment-policy.js`가 이를 검사합니다.
 
