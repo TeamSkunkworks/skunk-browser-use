@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { summarize, statistics, formatSummary } from '../scripts/summarize-dev-log.js';
+import { summarize, statistics, formatSummary, logFiles, logLines } from '../scripts/summarize-dev-log.js';
 import { REANCHOR_TURN_LIMIT } from '../bridge/agy-session.js';
 import { devLog, resetDevLog } from '../bridge/dev-log.js';
 
@@ -205,6 +205,40 @@ test('dev log forgets the oldest preamble once its cache is full, so a repeat is
     assert.equal(lastEntry().text, 'preamble-0');
     devLog({ kind: 'stdin.preamble', runId: 'run' }, 'preamble-500', undefined, env);
     assert.equal(lastEntry().omitted, true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('measure reads the rotated previous log before the current file so a window across rotation is complete', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-measure-'));
+  const logPath = path.join(dir, 'dev.jsonl');
+  try {
+    fs.writeFileSync(logPath, [action(3, 25), event(4, 'stdin.observation', 30), action(4, 33)].join('\n') + '\n');
+    assert.deepEqual(await logFiles(logPath), [logPath]);
+    fs.writeFileSync(`${logPath}.1`, [event(1, 'stdin.preamble', 0), event(1, 'stdin.observation', 1), action(1, 3), event(2, 'stdin.observation', 10), action(2, 14), event(3, 'stdin.observation', 20)].join('\n') + '\n');
+    const files = await logFiles(logPath);
+    assert.deepEqual(files, [`${logPath}.1`, logPath]);
+    const result = await summarize(logLines(files));
+    assert.equal(result.steps, 4);
+    assert.equal(result.groups.first.steps, 1);
+    assert.equal(result.groups.reuse.steps, 3);
+    assert.equal(result.groups.reuse.elapsedMs.median, 4000);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('measure skips the rotated log on request so a restarted measurement does not pick up an old generation', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-measure-'));
+  const logPath = path.join(dir, 'dev.jsonl');
+  try {
+    fs.writeFileSync(`${logPath}.1`, [event(1, 'stdin.preamble', 0), event(1, 'stdin.observation', 1), action(1, 3)].join('\n') + '\n');
+    fs.writeFileSync(logPath, [event(2, 'stdin.observation', 10), action(2, 14)].join('\n') + '\n');
+    assert.deepEqual(await logFiles(logPath, { skipRotated: true }), [logPath]);
+    const result = await summarize(logLines(await logFiles(logPath, { skipRotated: true })));
+    assert.equal(result.steps, 1);
+    assert.equal(result.groups.first.steps, 0);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
