@@ -343,3 +343,26 @@ export function notifyScheduledRunFinished({ shortcutId, title, outcome, threadI
     runtime.sendMessage({ type: 'SCHEDULED_RUN_FINISHED', shortcutId, title, outcome, threadId, tabId, notifyOnChangeOnly, comparisonStatus, watchReason })?.catch?.(() => {});
   } catch {}
 }
+
+export function notifyInteractiveRunFinished({
+  outcome,
+  threadId = null,
+  tabId = null,
+  durationMs = 0,
+  panelVisible = true,
+  waiting = false,
+} = {}) {
+  const runtime = globalThis.chrome?.runtime;
+  if (!runtime?.sendMessage) return;
+  try {
+    runtime.sendMessage({
+      type: 'INTERACTIVE_RUN_FINISHED',
+      outcome,
+      threadId,
+      tabId,
+      durationMs,
+      panelVisible,
+      waiting,
+    })?.catch?.(() => {});
+  } catch {}
+}

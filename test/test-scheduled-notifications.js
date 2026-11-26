@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createScheduledNotifications } from '../extension/scheduled-notifications.js';
+import { createScheduledNotifications, interactiveNotificationDecision, INTERACTIVE_NOTIFY_MIN_DURATION_MS } from '../extension/scheduled-notifications.js';
 
 function fakeChrome(storedSetting) {
   const store = storedSetting === undefined ? {} : { scheduledNotificationsEnabled: storedSetting };
@@ -344,4 +344,148 @@ test('notification API failures never reject', async () => {
 
   assert.equal(await notifier.notifyPending({ id: 'daily', title: '데일리 요약', occurrenceTimestamp: 1000 }), false);
   assert.equal(await notifier.notifyResult({ outcome: 'done', title: '작업', tabId: 42, threadId: 't' }), false);
+  chromeApi.store.interactiveNotificationsEnabled = true;
+  assert.equal(await notifier.notifyInteractiveResult({
+    outcome: 'done', panelVisible: false, durationMs: INTERACTIVE_NOTIFY_MIN_DURATION_MS, tabId: 42,
+  }), false);
+});
+
+function interactiveChrome() {
+  const chromeApi = fakeChrome();
+  chromeApi.store.interactiveNotificationsEnabled = true;
+  return chromeApi;
+}
+
+test('interactive notification decision stays quiet unless opted in, hidden, and long enough', () => {
+  const base = {
+    enabled: true,
+    panelVisible: false,
+    durationMs: INTERACTIVE_NOTIFY_MIN_DURATION_MS,
+    outcome: 'done',
+  };
+  assert.equal(interactiveNotificationDecision(base).outcome, 'done');
+  assert.equal(interactiveNotificationDecision({ ...base, enabled: false }), null);
+  assert.equal(interactiveNotificationDecision({ ...base, enabled: undefined }), null);
+  assert.equal(interactiveNotificationDecision({ ...base, panelVisible: true }), null);
+  assert.equal(interactiveNotificationDecision({ ...base, panelVisible: undefined }), null);
+  assert.equal(interactiveNotificationDecision({ ...base, durationMs: INTERACTIVE_NOTIFY_MIN_DURATION_MS - 1 }), null);
+  assert.equal(interactiveNotificationDecision({ ...base, durationMs: Number.NaN }), null);
+  assert.equal(interactiveNotificationDecision({ ...base, outcome: 'changed' }), null);
+  assert.equal(interactiveNotificationDecision({ ...base, outcome: 'needs_confirm', durationMs: 0 }).outcome, 'needs_confirm');
+  assert.deepEqual(interactiveNotificationDecision({
+    enabled: true, panelVisible: false, waiting: true, durationMs: 0, outcome: 'done',
+  }), {
+    outcome: 'needs_confirm', view: 'chat', waiting: true,
+  });
+});
+
+test('interactive notifications are off by default and ignore scheduled opt-out', async () => {
+  const chromeApi = fakeChrome();
+  assert.equal(await makeNotifier(chromeApi).notifyInteractiveResult({
+    outcome: 'done', panelVisible: false, durationMs: INTERACTIVE_NOTIFY_MIN_DURATION_MS, tabId: 42, threadId: 't',
+  }), false);
+
+  const scheduledOff = fakeChrome(false);
+  scheduledOff.store.interactiveNotificationsEnabled = true;
+  const notifier = makeNotifier(scheduledOff);
+  assert.equal(await notifier.notifyResult({ outcome: 'done', title: '작업', tabId: 42, threadId: 't' }), false);
+  assert.equal(await notifier.notifyInteractiveResult({
+    outcome: 'done',
+    panelVisible: false,
+    durationMs: INTERACTIVE_NOTIFY_MIN_DURATION_MS,
+    tabId: 42,
+    threadId: 't',
+    title: 'SECRET GOAL',
+    answer: 'SECRET ANSWER',
+    goal: 'SECRET GOAL',
+  }), true);
+  assert.equal(scheduledOff.created.length, 1);
+  assert.equal(scheduledOff.created[0].options.title, '대화형 실행이 완료되었습니다');
+  assert.equal(scheduledOff.created[0].options.message, '알림을 누르면 기록을 열어요');
+  assert.ok(!JSON.stringify(scheduledOff.created[0].options).includes('SECRET'));
+});
+
+test('interactive result notifications map outcomes and skip a visible panel or a short run', async () => {
+  const chromeApi = interactiveChrome();
+  const notifier = makeNotifier(chromeApi);
+  const outcomes = ['done', 'error', 'stopped', 'paused', 'needs_confirm'];
+  for (const outcome of outcomes) {
+    assert.equal(await notifier.notifyInteractiveResult({
+      outcome,
+      panelVisible: false,
+      durationMs: outcome === 'needs_confirm' ? 0 : INTERACTIVE_NOTIFY_MIN_DURATION_MS,
+      tabId: 42,
+      threadId: `t-${outcome}`,
+      title: 'page body must not appear',
+    }), true);
+  }
+  assert.equal(await notifier.notifyInteractiveResult({
+    outcome: 'done', panelVisible: true, durationMs: INTERACTIVE_NOTIFY_MIN_DURATION_MS, tabId: 42,
+  }), false);
+  assert.equal(await notifier.notifyInteractiveResult({
+    outcome: 'done', panelVisible: false, durationMs: INTERACTIVE_NOTIFY_MIN_DURATION_MS - 1, tabId: 42,
+  }), false);
+  assert.equal(await notifier.notifyInteractiveResult({
+    outcome: 'unknown', panelVisible: false, durationMs: INTERACTIVE_NOTIFY_MIN_DURATION_MS, tabId: 42,
+  }), false);
+  assert.equal(chromeApi.created.length, outcomes.length);
+  assert.equal(new Set(chromeApi.created.map(({ options }) => options.title)).size, outcomes.length);
+  for (const { options } of chromeApi.created) {
+    assert.equal(options.message, '알림을 누르면 기록을 열어요');
+    assert.ok(!JSON.stringify(options).includes('page body'));
+  }
+});
+
+test('interactive completion click reuses the history target', async () => {
+  const chromeApi = interactiveChrome();
+  const posted = [];
+  const notifier = makeNotifier(chromeApi, {
+    postToReadyPanels: (tabId, message) => {
+      posted.push({ tabId, message });
+      return true;
+    },
+  });
+  await notifier.notifyInteractiveResult({
+    outcome: 'error',
+    panelVisible: false,
+    durationMs: INTERACTIVE_NOTIFY_MIN_DURATION_MS,
+    tabId: 7,
+    threadId: 'thread-9',
+    answer: 'PRIVATE',
+  });
+  await notifier.onNotificationClicked(chromeApi.created[0].id);
+  assert.equal(chromeApi.created[0].options.title, '대화형 실행에 오류가 발생했습니다');
+  assert.ok(!JSON.stringify(chromeApi.created[0].options).includes('PRIVATE'));
+  assert.deepEqual(posted, [{
+    tabId: 7, message: { type: 'OPEN_SCHEDULED_HISTORY', threadId: 'thread-9' },
+  }]);
+});
+
+test('interactive waiting notification opens the panel without a history thread', async () => {
+  const chromeApi = interactiveChrome();
+  const posted = [];
+  const notifier = makeNotifier(chromeApi, {
+    postToReadyPanels: (tabId, message) => {
+      posted.push({ tabId, message });
+      return true;
+    },
+  });
+  assert.equal(await notifier.notifyInteractiveResult({
+    outcome: 'done',
+    waiting: true,
+    panelVisible: false,
+    durationMs: 0,
+    tabId: 42,
+    threadId: 'live-thread',
+    goal: 'do not leak',
+    title: 'do not leak',
+  }), true);
+  assert.equal(chromeApi.created[0].options.title, '대화형 실행에 확인이 필요합니다');
+  assert.equal(chromeApi.created[0].options.message, '패널에서 확인을 기다리고 있어요');
+  assert.ok(!JSON.stringify(chromeApi.created[0].options).includes('do not leak'));
+  await notifier.onNotificationClicked(chromeApi.created[0].id);
+  assert.deepEqual(posted, [{
+    tabId: 42,
+    message: { type: 'OPEN_SCHEDULED_HISTORY', threadId: null, view: 'chat' },
+  }]);
 });

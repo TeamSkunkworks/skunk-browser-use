@@ -1,4 +1,6 @@
 export const SCHEDULED_NOTIFICATIONS_SETTING = 'scheduledNotificationsEnabled';
+export const INTERACTIVE_NOTIFICATIONS_SETTING = 'interactiveNotificationsEnabled';
+export const INTERACTIVE_NOTIFY_MIN_DURATION_MS = 30_000;
 
 const STATE_KEY = 'scheduledNotificationState';
 const NOTIFICATION_PREFIX = 'agy-scheduled:';
@@ -18,6 +20,31 @@ const RESULT_TITLES = new Map([
   ['changed', '내용이 바뀌었습니다'],
   ['needs_confirm', '예약 작업에 확인이 필요합니다'],
 ]);
+const INTERACTIVE_BODY = '알림을 누르면 기록을 열어요';
+const INTERACTIVE_WAITING_BODY = '패널에서 확인을 기다리고 있어요';
+const INTERACTIVE_RESULT_TITLES = new Map([
+  ['done', '대화형 실행이 완료되었습니다'],
+  ['error', '대화형 실행에 오류가 발생했습니다'],
+  ['stopped', '대화형 실행이 중지되었습니다'],
+  ['paused', '대화형 실행이 일시 정지되었습니다'],
+  ['needs_confirm', '대화형 실행에 확인이 필요합니다'],
+]);
+
+export function interactiveNotificationDecision({
+  enabled,
+  panelVisible,
+  durationMs,
+  outcome,
+  waiting = false,
+} = {}) {
+  if (enabled !== true || panelVisible !== false) return null;
+  if (waiting === true) return { outcome: 'needs_confirm', view: 'chat', waiting: true };
+  if (!INTERACTIVE_RESULT_TITLES.has(outcome)) return null;
+  if (outcome === 'needs_confirm') return { outcome, view: null, waiting: false };
+  if (!Number.isFinite(durationMs) || durationMs < INTERACTIVE_NOTIFY_MIN_DURATION_MS) return null;
+  return { outcome, view: null, waiting: false };
+}
+
 const WATCH_ERROR_REASONS = new Map([
   ['timeout', '페이지 로딩 시간 초과'],
   ['redirect', '다른 호스트로 이동'],
@@ -103,6 +130,20 @@ export function createScheduledNotifications({
     return stored?.[SCHEDULED_NOTIFICATIONS_SETTING] !== false;
   }
 
+  async function isInteractiveEnabled() {
+    const stored = await chromeApi.storage.local.get(INTERACTIVE_NOTIFICATIONS_SETTING);
+    return stored?.[INTERACTIVE_NOTIFICATIONS_SETTING] === true;
+  }
+
+  function publishResult({ title, body, tabId, threadId, view = null }) {
+    const id = notificationIdFor(tabId);
+    return mutate(async (state) => {
+      await show(id, title, body);
+      state.clickTargets[id] = { threadId, view, createdAt: now() };
+      return true;
+    });
+  }
+
   async function activeTabId() {
     try {
       const [tab] = await chromeApi.tabs.query({ active: true, lastFocusedWindow: true });
@@ -169,17 +210,34 @@ export function createScheduledNotifications({
         : RESULT_TITLES.get(message?.outcome);
       if (!title || !(await isEnabled())) return false;
       const tabId = positiveInteger(message.tabId) ?? (await activeTabId());
-      const id = notificationIdFor(tabId);
       const threadId = threadIdOf(message.threadId);
       const reason = message.outcome === 'error' && WATCH_ERROR_REASONS.get(message.watchReason);
       const body = reason ? `${displayTitle(message.title)} · ${reason}` : displayTitle(message.title);
-      return await mutate(async (state) => {
-        await show(id, title, body);
-        state.clickTargets[id] = { threadId, view: null, createdAt: now() };
-        return true;
-      });
+      return await publishResult({ title, body, tabId, threadId });
     } catch (err) {
       console.warn('[Notifications] Result notification failed:', err?.message);
+      return false;
+    }
+  }
+
+  async function notifyInteractiveResult(message) {
+    try {
+      const decision = interactiveNotificationDecision({
+        enabled: await isInteractiveEnabled(),
+        panelVisible: message?.panelVisible,
+        durationMs: message?.durationMs,
+        outcome: message?.outcome,
+        waiting: message?.waiting === true,
+      });
+      if (!decision) return false;
+      const title = INTERACTIVE_RESULT_TITLES.get(decision.outcome);
+      if (!title) return false;
+      const tabId = positiveInteger(message?.tabId) ?? (await activeTabId());
+      const threadId = decision.waiting ? null : threadIdOf(message?.threadId);
+      const body = decision.waiting ? INTERACTIVE_WAITING_BODY : INTERACTIVE_BODY;
+      return await publishResult({ title, body, tabId, threadId, view: decision.view });
+    } catch (err) {
+      console.warn('[Notifications] Interactive notification failed:', err?.message);
       return false;
     }
   }
@@ -216,6 +274,7 @@ export function createScheduledNotifications({
   return {
     notifyPending,
     notifyResult,
+    notifyInteractiveResult,
     onNotificationClicked,
     onPanelReady,
     onTabRemoved,
