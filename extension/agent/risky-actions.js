@@ -116,7 +116,9 @@ export function isRiskyClickName(name) {
   if (BIDI_CONTROLS.test(String(name ?? ''))) return true;
   const normalized = normalizeRiskyName(name);
   if (mixesLatinWithCyrillicOrGreek(normalized)) return true;
-  return [normalized, ...latinSkeletons(normalized).map(({ skeleton }) => skeleton)].some((text) => RISKY_CLICK_NAME_PATTERN.test(text.replace(/([a-z])([A-Z])/g, '$1 $2')));
+  const candidates = [normalized, ...latinSkeletons(normalized).map(({ skeleton }) => skeleton)];
+  const matchesRiskyName = (text) => RISKY_CLICK_NAME_PATTERN.test(text.replace(/([a-z])([A-Z])/g, '$1 $2'));
+  return candidates.some(matchesRiskyName);
 }
 
 export function isSamePointTarget(before, after) {

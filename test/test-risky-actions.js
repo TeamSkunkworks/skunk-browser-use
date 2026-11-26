@@ -12,6 +12,7 @@ import {
   parseAllowedHosts,
 } from '../extension/agent/risky-actions.js';
 import { normalizeUrl } from '../extension/agent/agent-loop.js';
+import { latinSkeletons, mixesLatinWithCyrillicOrGreek } from '../extension/agent/confusables.js';
 
 test('parseAllowedHosts splits, lowercases, punycodes, and rejects non-hostnames', () => {
   assert.deepEqual(parseAllowedHosts('Example.COM, shop.test localhost'), ['example.com', 'shop.test', 'localhost']);
@@ -293,7 +294,7 @@ test('risky click names match through full-width letters, zero-width characters 
 test('risky click names match Cyrillic or Greek lookalikes and accented Latin keywords', () => {
   const currentUrl = 'https://app.example.com/';
   const state = createRiskyState();
-  for (const ariaLabel of ['P\u0430y now', 'D\u0435lete', 'B\u0443y now', 'S\u0435nd', '\u0420\u0430y', '\u03A1ay', 'Pa\u0308y', 'P\u03B1y now', 'C\u04BBeckout', 'Chec\u043Aout', 'P\u0251y now', 'Unsubscr\u0131be']) {
+  for (const ariaLabel of ['P\u0430y now', 'D\u0435lete', 'B\u0443y now', 'S\u0435nd', '\u0420\u0430y', '\u03A1ay', 'Pa\u0308y', 'P\u03B1y now', 'C\u04BBeckout', 'Chec\u043Aout', 'P\u0251y now', 'Unsubscr\u0131be', '\u0423nsubscribe']) {
     const result = classifyRiskyAction({ action: { action: 'click', ref: 2 }, targetElement: { ref: 2, tag: 'button', ariaLabel, flags: {} }, currentUrl, state, normalizeUrl });
     assert.equal(result?.kind, 'risky_click', JSON.stringify(ariaLabel));
   }
@@ -301,6 +302,29 @@ test('risky click names match Cyrillic or Greek lookalikes and accented Latin ke
     const result = classifyRiskyAction({ action: { action: 'click', ref: 2 }, targetElement: { ref: 2, tag: 'button', ariaLabel, flags: {} }, currentUrl, state, normalizeUrl });
     assert.equal(result, null, ariaLabel);
   }
+});
+
+test('ordinary Latin and Greek mixtures such as 5μm and Ωmega are risky clicks', () => {
+  const currentUrl = 'https://app.example.com/';
+  const state = createRiskyState();
+  for (const ariaLabel of ['5\u03BCm', '\u03A9mega']) {
+    const result = classifyRiskyAction({ action: { action: 'click', ref: 2 }, targetElement: { ref: 2, tag: 'button', ariaLabel, flags: {} }, currentUrl, state, normalizeUrl });
+    assert.equal(result?.kind, 'risky_click', JSON.stringify(ariaLabel));
+  }
+});
+
+test('cyrillic capital У spells checkout only on the alternate skeleton', () => {
+  const ariaLabel = '\u0421\u041D\u0415\u0421\u041A\u041E\u0423\u0422';
+  assert.equal(mixesLatinWithCyrillicOrGreek(ariaLabel), false);
+  assert.deepEqual(latinSkeletons(ariaLabel).map(({ skeleton }) => skeleton), ['CHECKOYT', 'CHECKOUT']);
+  const result = classifyRiskyAction({
+    action: { action: 'click', ref: 2 },
+    targetElement: { ref: 2, tag: 'button', ariaLabel, flags: {} },
+    currentUrl: 'https://app.example.com/',
+    state: createRiskyState(),
+    normalizeUrl,
+  });
+  assert.equal(result?.kind, 'risky_click', JSON.stringify(ariaLabel));
 });
 
 test('cross-origin link clicks, javascript, and history back/forward trigger confirmation', () => {
