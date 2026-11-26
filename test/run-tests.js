@@ -10208,6 +10208,55 @@ async function testAgyStdoutMultibyteSplitAndStderr() {
   console.log('OK Multibyte stdout split across chunks parses and stderr surfaces in failure.');
 }
 
+async function testAgySessionLongLineScanIsLinear() {
+  console.log('\n[TEST] agy stdout without a newline is scanned only on the new chunk...');
+  const chunk = 64 * 1024;
+  const unit = 'x'.repeat(chunk);
+  const feed = (bytes) => {
+    const session = new AgySession({ goal: 'scan' });
+    const started = performance.now();
+    for (let i = 0; i < bytes; i += chunk) session.onData(unit);
+    return { session, ms: performance.now() - started };
+  };
+  feed(2 * 1024 * 1024);
+  const small = Math.min(feed(2 * 1024 * 1024).ms, feed(2 * 1024 * 1024).ms);
+  const largeRun = feed(8 * 1024 * 1024);
+  assert.strictEqual(largeRun.session.parts.length, (8 * 1024 * 1024) / chunk);
+  assert.ok(
+    largeRun.ms < small * 8 + 40,
+    `long-line scan grew superlinearly: 2MB ${small.toFixed(1)}ms, 8MB ${largeRun.ms.toFixed(1)}ms`,
+  );
+
+  const split = new AgySession({ goal: 'scan' });
+  const waiting = split.waitForResult();
+  split.onData('{"event":"result","result":{"status":"SUCCESS","response":"ok"}}\r');
+  assert.strictEqual(split.pendingCr, true);
+  split.onData('\n');
+  const event = await waiting;
+  assert.strictEqual(event.result.response, 'ok');
+  assert.deepStrictEqual(split.parts, []);
+  assert.strictEqual(split.pendingCr, false);
+
+  const bareCr = new AgySession({ goal: 'scan' });
+  const bareLines = [];
+  bareCr.consumeLine = (line) => bareLines.push(line);
+  bareCr.onData('foo\r');
+  assert.strictEqual(bareCr.pendingCr, true);
+  assert.deepStrictEqual(bareCr.parts, ['foo']);
+  bareCr.onData('bar\n');
+  assert.deepStrictEqual(bareLines, ['foo\rbar']);
+  assert.deepStrictEqual(bareCr.parts, []);
+  assert.strictEqual(bareCr.pendingCr, false);
+
+  const partial = new AgySession({ goal: 'scan' });
+  const partialWait = partial.waitForResult();
+  partial.onData('{"event":"result","result":{"status":"SUCCESS","response":"');
+  partial.onData('split"}}\n');
+  const partialEvent = await partialWait;
+  assert.strictEqual(partialEvent.result.response, 'split');
+  console.log(`OK Long-line scan stayed linear (2MB ${small.toFixed(1)}ms, 8MB ${largeRun.ms.toFixed(1)}ms), a CRLF split across chunks still ends the line, and a lone CR stays in the line when the next chunk does not start with LF.`);
+}
+
 async function testAgySessionIsolatesHomeOnlyWhenEnabled() {
   console.log('\n[TEST] AGY_BRIDGE_ISOLATE_HOME points agy at a session-local home and leaves the default environment alone...');
   assert.strictEqual(isolateHomeEnabled({ AGY_BRIDGE_ISOLATE_HOME: '1' }), true);
@@ -24148,6 +24197,7 @@ const TEST_SUITES = [
   ['Bridge lifecycle, sessions and standby', [
     testInstallBridgeShutdown,
     testAgyStdoutMultibyteSplitAndStderr,
+    testAgySessionLongLineScanIsLinear,
     testAgySessionIsolatesHomeOnlyWhenEnabled,
     testBridgeShutdownClosesSessions,
     testUnrecoverableQueryErrorClosesSession,
