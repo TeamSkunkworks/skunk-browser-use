@@ -51,15 +51,18 @@ function labelOf(root, file) {
   return path.relative(root, file).split(path.sep).join('/') || file;
 }
 
-export function fenceProblems(text, file = 'markdown') {
-  const { open } = scanFences(text);
-  return open ? [`${file}:${open.line}: unclosed code fence`] : [];
+function fenceProblemsOf(scan, file) {
+  return scan.open ? [`${file}:${scan.open.line}: unclosed code fence`] : [];
 }
 
-export function linkProblems(text, file, root, exists) {
+export function fenceProblems(text, file = 'markdown') {
+  return fenceProblemsOf(scanFences(text), file);
+}
+
+function linkProblemsOf(scan, file, root, exists) {
   const label = labelOf(root, file);
   const problems = [];
-  for (const match of stripInlineCode(scanFences(text).visible).matchAll(LINK)) {
+  for (const match of stripInlineCode(scan.visible).matchAll(LINK)) {
     const dest = destination(match[1]);
     if (!dest || dest.startsWith('#') || dest.startsWith('//') || /^[a-z][a-z0-9+.-]*:/i.test(dest)) continue;
     let pathPart = dest.split('#')[0].split('?')[0];
@@ -74,6 +77,10 @@ export function linkProblems(text, file, root, exists) {
     if (!isInside(root, target) || !exists(target)) problems.push(`${label}: broken link ${dest}`);
   }
   return problems;
+}
+
+export function linkProblems(text, file, root, exists) {
+  return linkProblemsOf(scanFences(text), file, root, exists);
 }
 
 function walkMarkdown(dir, found) {
@@ -109,8 +116,9 @@ export function checkRepo(root) {
   const problems = [];
   for (const file of walkMarkdown(root, [])) {
     const text = fs.readFileSync(file, 'utf8');
+    const scan = scanFences(text);
     const label = labelOf(root, file);
-    problems.push(...fenceProblems(text, label), ...linkProblems(text, file, root, (target) => existsInRepo(root, target)));
+    problems.push(...fenceProblemsOf(scan, label), ...linkProblemsOf(scan, file, root, (target) => existsInRepo(root, target)));
   }
   return problems;
 }
