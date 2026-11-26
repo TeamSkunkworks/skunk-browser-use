@@ -19,6 +19,7 @@ const READ_CHARS_MAX = 20000;
 const READ_BYTES_LIMIT = 256 * 1024;
 const WRITE_BYTES_LIMIT = 1024 * 1024;
 const SHELL_OUTPUT_LIMIT = 8000;
+const SHELL_DECODE_BYTES = 256 * 1024;
 const SHELL_TIMEOUT_DEFAULT_MS = 30000;
 const SHELL_TIMEOUT_MIN_MS = 1000;
 const SHELL_TIMEOUT_MAX_MS = 120000;
@@ -377,6 +378,119 @@ function killShell(child) {
   } catch {}
 }
 
+function utf8SequenceLength(lead) {
+  if (lead >= 0xc2 && lead <= 0xdf) return 2;
+  if (lead >= 0xe0 && lead <= 0xef) return 3;
+  if (lead >= 0xf0 && lead <= 0xf4) return 4;
+  return 0;
+}
+
+function isStrictUtf8(bytes) {
+  try {
+    new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function decodeUtf8(bytes) {
+  return new TextDecoder('utf-8').decode(bytes);
+}
+
+function incompleteUtf8TailLength(bytes) {
+  const max = Math.min(3, bytes.length);
+  for (let size = 1; size <= max; size++) {
+    const start = bytes.length - size;
+    const expected = utf8SequenceLength(bytes[start]);
+    if (expected <= size) continue;
+    let continuations = true;
+    for (let index = 1; index < size; index++) {
+      if ((bytes[start + index] & 0xc0) !== 0x80) continuations = false;
+    }
+    if (continuations && isStrictUtf8(bytes.subarray(0, start))) return size;
+  }
+  return 0;
+}
+
+function decodeShellLine(bytes) {
+  if (isStrictUtf8(bytes)) return { text: decodeUtf8(bytes), cp949: false };
+  if (bytes.includes(0)) return { text: decodeUtf8(bytes), cp949: false };
+  const text = new TextDecoder('euc-kr').decode(bytes);
+  if (!text || looksBinary(text)) return { text: decodeUtf8(bytes), cp949: false };
+  return { text, cp949: true };
+}
+
+function decodeShellByLine(bytes) {
+  const parts = [];
+  let cp949 = false;
+  let start = 0;
+  for (let index = 0; index <= bytes.length; index++) {
+    if (index < bytes.length && bytes[index] !== 0x0a) continue;
+    const line = decodeShellLine(bytes.subarray(start, index));
+    if (line.cp949) cp949 = true;
+    parts.push(line.text);
+    if (index < bytes.length) parts.push('\n');
+    start = index + 1;
+  }
+  return { text: parts.join(''), cp949 };
+}
+
+function decodeShellBytes(bytes, cut) {
+  if (bytes.length === 0) return { text: '', cp949: false };
+  if (cut) {
+    const tail = incompleteUtf8TailLength(bytes);
+    if (tail > 0) {
+      return { text: `${decodeUtf8(bytes.subarray(0, bytes.length - tail))}\uFFFD`, cp949: false };
+    }
+  }
+  if (isStrictUtf8(bytes)) return { text: decodeUtf8(bytes), cp949: false };
+  return decodeShellByLine(bytes);
+}
+
+function createShellCapture() {
+  const chunks = [];
+  let stored = 0;
+  let overflow = 0;
+  const utf8 = new StringDecoder('utf8');
+  let utf8Text = '';
+  let utf8Length = 0;
+  return {
+    push(chunk) {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      const text = utf8.write(buf);
+      utf8Length += text.length;
+      utf8Text = appendCapped(utf8Text, text);
+      if (stored >= SHELL_DECODE_BYTES) {
+        overflow += buf.length;
+        return;
+      }
+      const room = SHELL_DECODE_BYTES - stored;
+      if (buf.length <= room) {
+        chunks.push(buf);
+        stored += buf.length;
+        return;
+      }
+      chunks.push(buf.subarray(0, room));
+      stored += room;
+      overflow += buf.length - room;
+    },
+    finish(cut) {
+      const tail = utf8.end();
+      utf8Length += tail.length;
+      utf8Text = appendCapped(utf8Text, tail);
+      const bytes = stored === 0 ? Buffer.alloc(0) : Buffer.concat(chunks, stored);
+      const decoded = decodeShellBytes(bytes, cut || overflow > 0);
+      if (!decoded.cp949) return { text: utf8Text, length: utf8Length, cp949: false };
+      return {
+        text: clipText(decoded.text, SHELL_OUTPUT_LIMIT),
+        length: decoded.text.length + overflow,
+        cp949: true,
+      };
+    },
+  };
+}
+
 function appendCapped(current, text) {
   if (current.length >= SHELL_OUTPUT_LIMIT) return current;
   return clipText(current + text, SHELL_OUTPUT_LIMIT);
@@ -387,13 +501,17 @@ function withTruncation(raw, totalLength) {
   return totalLength > raw.length ? `${text}\n[truncated: showing ${raw.length} of ${totalLength} chars]` : text;
 }
 
-function formatShellResult({ code, stdout, stderr, stdoutLength, stderrLength, timedOut, timeoutMs }) {
+function withDecodeNote(body, cp949) {
+  return cp949 ? `${body}\n${CP949_NOTE}` : body;
+}
+
+function formatShellResult({ code, stdout, stderr, stdoutLength, stderrLength, stdoutCp949, stderrCp949, timedOut, timeoutMs }) {
   const lines = [timedOut ? `timed out after ${timeoutMs} ms` : `exit code ${code}`];
   if (stdoutLength > stdout.length || stderrLength > stderr.length) {
     lines.push(`output lengths: stdout ${stdoutLength} chars, stderr ${stderrLength} chars`);
   }
-  if (stdout.trim()) lines.push(`stdout:\n${withTruncation(stdout, stdoutLength)}`);
-  if (stderr.trim()) lines.push(`stderr:\n${withTruncation(stderr, stderrLength)}`);
+  if (stdout.trim()) lines.push(`stdout:\n${withDecodeNote(withTruncation(stdout, stdoutLength), stdoutCp949)}`);
+  if (stderr.trim()) lines.push(`stderr:\n${withDecodeNote(withTruncation(stderr, stderrLength), stderrCp949)}`);
   if (!stdout.trim() && !stderr.trim()) lines.push('(no output)');
   return lines.join('\n');
 }
@@ -425,13 +543,15 @@ async function runShell(action, signal) {
         detached: process.platform !== 'win32',
         stdio: ['ignore', 'pipe', 'pipe'],
       });
-      const stdoutDecoder = new StringDecoder('utf8');
-      const stderrDecoder = new StringDecoder('utf8');
+      const stdoutCapture = createShellCapture();
+      const stderrCapture = createShellCapture();
       const kill = () => killShell(child);
       let stdout = '';
       let stderr = '';
       let stdoutLength = 0;
       let stderrLength = 0;
+      let stdoutCp949 = false;
+      let stderrCp949 = false;
       let timedOut = false;
       let settled = false;
       const finish = (settle, value) => {
@@ -445,13 +565,15 @@ async function runShell(action, signal) {
         child.stdout.destroy();
         child.stderr.destroy();
       };
-      const flushDecoders = () => {
-        const stdoutTail = stdoutDecoder.end();
-        const stderrTail = stderrDecoder.end();
-        stdoutLength += stdoutTail.length;
-        stderrLength += stderrTail.length;
-        stdout = appendCapped(stdout, stdoutTail);
-        stderr = appendCapped(stderr, stderrTail);
+      const takeCaptures = (cut) => {
+        const out = stdoutCapture.finish(cut);
+        const err = stderrCapture.finish(cut);
+        stdout = out.text;
+        stderr = err.text;
+        stdoutLength = out.length;
+        stderrLength = err.length;
+        stdoutCp949 = out.cp949;
+        stderrCp949 = err.cp949;
       };
       const abort = () => {
         kill();
@@ -466,30 +588,22 @@ async function runShell(action, signal) {
         timedOut = true;
         kill();
         closePipes();
-        flushDecoders();
-        finish(resolve, formatShellResult({ code: null, stdout, stderr, stdoutLength, stderrLength, timedOut, timeoutMs }));
+        takeCaptures(true);
+        finish(resolve, formatShellResult({ code: null, stdout, stderr, stdoutLength, stderrLength, stdoutCp949, stderrCp949, timedOut, timeoutMs }));
       }, timeoutMs);
       signal?.addEventListener('abort', abort, { once: true });
       if (signal?.aborted) abort();
-      child.stdout.on('data', (chunk) => {
-        const text = stdoutDecoder.write(chunk);
-        stdoutLength += text.length;
-        stdout = appendCapped(stdout, text);
-      });
-      child.stderr.on('data', (chunk) => {
-        const text = stderrDecoder.write(chunk);
-        stderrLength += text.length;
-        stderr = appendCapped(stderr, text);
-      });
+      child.stdout.on('data', (chunk) => stdoutCapture.push(chunk));
+      child.stderr.on('data', (chunk) => stderrCapture.push(chunk));
       child.on('error', (err) => finish(reject, err));
       child.on('close', (code) => {
         if (settled) return;
-        flushDecoders();
+        takeCaptures(false);
         if (signal?.aborted) {
           finish(reject, new Error('Operation aborted by user'));
           return;
         }
-        finish(resolve, formatShellResult({ code, stdout, stderr, stdoutLength, stderrLength, timedOut, timeoutMs }));
+        finish(resolve, formatShellResult({ code, stdout, stderr, stdoutLength, stderrLength, stdoutCp949, stderrCp949, timedOut, timeoutMs }));
       });
     });
   } finally {

@@ -50,6 +50,66 @@ test('shell timeout flushes incomplete UTF-8 output', async () => {
   assert.match(result, /stdout:\n�/);
 });
 
+function shellScriptCommand(script) {
+  const quotedExec = `'${process.execPath}'`;
+  const quotedScript = `'${script}'`;
+  return process.platform === 'win32'
+    ? `& ${quotedExec} ${quotedScript}`
+    : `${quotedExec} ${quotedScript}`;
+}
+
+test('shell restores CP949 bytes and keeps UTF-8 lines', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shell-cp949-'));
+  const script = path.join(dir, 'emit.cjs');
+  const run = async (source) => {
+    fs.writeFileSync(script, source);
+    return runLocalAction({ action: 'shell', command: shellScriptCommand(script) }, { scope: 'full' });
+  };
+  try {
+    assert.strictEqual(
+      await run("process.stdout.write(Buffer.from('c7d1b1b9beee20c5d7bdbac6ae','hex'))\n"),
+      'exit code 0\nstdout:\n한국어 테스트\n[decoded as CP949]',
+    );
+    assert.strictEqual(
+      await run("process.stdout.write(Buffer.from('한국어 테스트','utf8'))\n"),
+      'exit code 0\nstdout:\n한국어 테스트',
+    );
+    assert.strictEqual(
+      await run("process.stdout.write(Buffer.concat([Buffer.from('한국어\\n','utf8'),Buffer.from('c5d7bdbac6ae','hex')]))\n"),
+      'exit code 0\nstdout:\n한국어\n테스트\n[decoded as CP949]',
+    );
+    assert.strictEqual(
+      await run("process.stderr.write(Buffer.from('c7d1b1b9beee','hex'))\n"),
+      'exit code 0\nstderr:\n한국어\n[decoded as CP949]',
+    );
+    const binary = await run('process.stdout.write(Buffer.from([0x80,0x81,0xfe,0x90,0xff,0x82,0x83,0x84,0x85,0x86,0x01,0x02]))\n');
+    assert.equal(binary.includes('[decoded as CP949]'), false);
+    const nul = await run('process.stdout.write(Buffer.from([0xc7,0xd1,0xb1,0xb9,0xbe,0xee,0x00]))\n');
+    assert.equal(nul.includes('[decoded as CP949]'), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Windows shell type restores a CP949 file and Write-Output stays UTF-8', async () => {
+  if (process.platform !== 'win32') return;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shell-type-cp949-'));
+  try {
+    const file = path.join(dir, 'cp949.txt');
+    fs.writeFileSync(file, Buffer.from('c7d1b1b9beee20c5d7bdbac6ae', 'hex'));
+    assert.strictEqual(
+      await runLocalAction({ action: 'shell', command: `cmd /c type "${file}"` }, { scope: 'full' }),
+      'exit code 0\nstdout:\n한국어 테스트\n[decoded as CP949]',
+    );
+    assert.strictEqual(
+      await runLocalAction({ action: 'shell', command: "Write-Output '한국어 테스트'" }, { scope: 'full' }),
+      'exit code 0\nstdout:\n한국어 테스트',
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('a prompt write that races an agy exit rejects instead of crashing the bridge', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-stdin-'));
   const agyPath = path.join(dir, process.platform === 'win32' ? 'agy.cmd' : 'agy');
