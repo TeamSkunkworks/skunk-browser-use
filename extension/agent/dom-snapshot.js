@@ -831,6 +831,10 @@ function asText(str) {
   return stripPrivateUse(str);
 }
 
+function collapseObservationLineBreaks(value) {
+  return String(value ?? '').replace(/[\v\f\r\n\u0085\u2028\u2029]+/g, ' ');
+}
+
 function skippedTag(node) {
   return /^(SELECT|DATALIST|OPTION|TEXTAREA|INPUT|SCRIPT|STYLE|NOSCRIPT)$/i.test(node?.tagName || '');
 }
@@ -1392,7 +1396,7 @@ export function formatObservationLine(item) {
   const role = item?.role || item?.tag || 'element';
   const name = clipText(String(item?.ariaLabel || item?.placeholder || item?.text || item?.name || '').replace(/\s+/g, ' '), 80);
   const parts = [`${ref}${role} ${quoteObservationText(name)}`];
-  if (item?.context?.text) parts.push(`${item.context.kind} ${JSON.stringify(item.context.text)}`);
+  if (item?.context?.text) parts.push(`${item.context.kind} ${JSON.stringify(collapseObservationLineBreaks(item.context.text))}`);
   const rawValue = item?.value;
   const isSensitive = isSensitiveValue(item?.flags) || item?.type === 'password';
   const isToggle = item?.type === 'checkbox' || item?.type === 'radio';
