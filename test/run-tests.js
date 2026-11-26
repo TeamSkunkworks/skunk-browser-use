@@ -10192,13 +10192,24 @@ async function testAgySessionLongLineScanIsLinear() {
   assert.deepStrictEqual(split.parts, []);
   assert.strictEqual(split.pendingCr, false);
 
+  const bareCr = new AgySession({ goal: 'scan' });
+  const bareLines = [];
+  bareCr.consumeLine = (line) => bareLines.push(line);
+  bareCr.onData('foo\r');
+  assert.strictEqual(bareCr.pendingCr, true);
+  assert.deepStrictEqual(bareCr.parts, ['foo']);
+  bareCr.onData('bar\n');
+  assert.deepStrictEqual(bareLines, ['foo\rbar']);
+  assert.deepStrictEqual(bareCr.parts, []);
+  assert.strictEqual(bareCr.pendingCr, false);
+
   const partial = new AgySession({ goal: 'scan' });
   const partialWait = partial.waitForResult();
   partial.onData('{"event":"result","result":{"status":"SUCCESS","response":"');
   partial.onData('split"}}\n');
   const partialEvent = await partialWait;
   assert.strictEqual(partialEvent.result.response, 'split');
-  console.log(`OK Long-line scan stayed linear (2MB ${small.toFixed(1)}ms, 8MB ${largeRun.ms.toFixed(1)}ms) and a CRLF split across chunks still ends the line.`);
+  console.log(`OK Long-line scan stayed linear (2MB ${small.toFixed(1)}ms, 8MB ${largeRun.ms.toFixed(1)}ms), a CRLF split across chunks still ends the line, and a lone CR stays in the line when the next chunk does not start with LF.`);
 }
 
 async function testAgySessionIsolatesHomeOnlyWhenEnabled() {
@@ -24125,6 +24136,7 @@ const TEST_SUITES = [
     testInstallBridgeShutdown,
     testAgyStdoutMultibyteSplitAndStderr,
     testAgySessionLongLineScanIsLinear,
+    testAgySessionIsolatesHomeOnlyWhenEnabled,
     testBridgeShutdownClosesSessions,
     testUnrecoverableQueryErrorClosesSession,
     testStatusResultCarriesDefaultModel,

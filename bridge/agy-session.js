@@ -43,9 +43,10 @@ const STDERR_MESSAGE_LIMIT = 500;
 export const RESULT_SILENCE_LIMIT_MS = 240000;
 
 function lineBreakAt(buffer, from) {
-  const lf = buffer.indexOf('\n', from > 0 ? from : 0);
+  const start = from > 0 ? from : 0;
+  const lf = buffer.indexOf('\n', start);
   if (lf === -1) return -1;
-  return lf > 0 && buffer[lf - 1] === '\r' ? lf - 1 : lf;
+  return lf > start && buffer[lf - 1] === '\r' ? lf - 1 : lf;
 }
 
 export class AgySessionError extends Error {
