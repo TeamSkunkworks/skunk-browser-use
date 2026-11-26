@@ -1,0 +1,131 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { test } from 'node:test';
+import vm from 'node:vm';
+
+function loadReconnect() {
+  const source = fs.readFileSync(new URL('../extension/sidepanel.js', import.meta.url), 'utf8');
+  const startMarker = 'let reconnectTimer = null;';
+  const endMarker = 'const statusVerifier = createStatusVerifier(';
+  const startIdx = source.indexOf(startMarker);
+  const endIdx = source.indexOf(endMarker, startIdx === -1 ? 0 : startIdx);
+  assert.notEqual(startIdx, -1, `Expected "${startMarker}" in extension/sidepanel.js`);
+  assert.notEqual(endIdx, -1, `Expected "${endMarker}" after "${startMarker}" in extension/sidepanel.js`);
+  const pending = [];
+  let seq = 1;
+  const calls = { verify: 0, connect: 0 };
+  const bridgeClient = {
+    isConnected: false,
+    token: 'panel-token',
+    port: 8765,
+    host: '127.0.0.1',
+    failConnect: true,
+    notifyStatus: false,
+    setToken(token) { this.token = token; },
+    async connect() {
+      calls.connect += 1;
+      if (this.failConnect) throw new Error('down');
+      this.isConnected = true;
+      if (this.notifyStatus) context.handleBridgeStatus(true);
+    },
+  };
+  const context = vm.createContext({
+    bridgeClient,
+    drawerTokenInput: null,
+    chrome: { storage: { local: { async set() {} } } },
+    fetch: async () => { throw new Error('no token'); },
+    setTimeout(fn, ms) {
+      const id = seq++;
+      pending.push({ id, fn, ms });
+      return id;
+    },
+    clearTimeout(id) {
+      const index = pending.findIndex((timer) => timer.id === id);
+      if (index >= 0) pending.splice(index, 1);
+    },
+    statusVerifier: { reset() {} },
+    setBridgeIndicator() {},
+    setAgyBadge() {},
+    setConnectionState() {},
+    announcePanel() {},
+    verifyAgyStatus() { calls.verify += 1; },
+    t: (key) => key,
+    trackAgyCheck: (attempt) => attempt,
+    pending,
+    calls,
+  });
+  vm.runInContext(`${source.slice(startIdx, endIdx)}
+    globalThis.readReconnectDelay = () => reconnectDelayMs;
+    globalThis.readReconnectTimer = () => reconnectTimer;
+    globalThis.handleBridgeStatus = handleBridgeStatus;
+    globalThis.connectBridgeOnce = connectBridgeOnce;
+  `, context);
+  return { context, bridgeClient, pending, calls };
+}
+
+async function capBackoff({ context, bridgeClient, pending }) {
+  bridgeClient.isConnected = false;
+  bridgeClient.failConnect = true;
+  context.handleBridgeStatus(false);
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0].ms, 5000);
+  for (let i = 0; i < 3; i += 1) {
+    const timer = pending.shift();
+    await timer.fn();
+  }
+  assert.equal(context.readReconnectDelay(), 30000);
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0].ms, 30000);
+}
+
+test('status callback resets the capped delay and drops the pending timer', async () => {
+  const loaded = loadReconnect();
+  const { context, bridgeClient, pending, calls } = loaded;
+  await capBackoff(loaded);
+
+  bridgeClient.isConnected = true;
+  context.handleBridgeStatus(true);
+
+  assert.equal(context.readReconnectDelay(), 5000);
+  assert.equal(context.readReconnectTimer(), null);
+  assert.equal(pending.length, 0);
+  assert.equal(calls.verify, 1);
+
+  bridgeClient.isConnected = false;
+  bridgeClient.failConnect = true;
+  context.handleBridgeStatus(false);
+  assert.equal(pending[0].ms, 5000);
+  const timer = pending.shift();
+  await timer.fn();
+  assert.equal(context.readReconnectDelay(), 10000);
+  assert.equal(pending[0].ms, 10000);
+});
+
+test('a timer that fires after an outside connect resets instead of keeping 30s', async () => {
+  const loaded = loadReconnect();
+  const { context, bridgeClient, pending, calls } = loaded;
+  await capBackoff(loaded);
+  const connectsBefore = calls.connect;
+
+  bridgeClient.isConnected = true;
+  const timer = pending.shift();
+  await timer.fn();
+
+  assert.equal(calls.connect, connectsBefore);
+  assert.equal(context.readReconnectDelay(), 5000);
+  assert.equal(pending.length, 0);
+});
+
+test('connectBridgeOnce resets the delay when the socket is already open', async () => {
+  const loaded = loadReconnect();
+  const { context, bridgeClient, pending } = loaded;
+  await capBackoff(loaded);
+
+  bridgeClient.isConnected = true;
+  bridgeClient.failConnect = false;
+  bridgeClient.notifyStatus = false;
+  assert.equal(await context.connectBridgeOnce(true), true);
+  assert.equal(context.readReconnectDelay(), 5000);
+  assert.equal(context.readReconnectTimer(), null);
+  assert.equal(pending.length, 0);
+});
