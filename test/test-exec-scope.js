@@ -84,6 +84,8 @@ test('shell restores CP949 bytes and keeps UTF-8 lines', async () => {
     );
     const binary = await run('process.stdout.write(Buffer.from([0x80,0x81,0xfe,0x90,0xff,0x82,0x83,0x84,0x85,0x86,0x01,0x02]))\n');
     assert.equal(binary.includes('[decoded as CP949]'), false);
+    const nul = await run('process.stdout.write(Buffer.from([0xc7,0xd1,0xb1,0xb9,0xbe,0xee,0x00]))\n');
+    assert.equal(nul.includes('[decoded as CP949]'), false);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

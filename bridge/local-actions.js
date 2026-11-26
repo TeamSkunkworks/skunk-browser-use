@@ -415,6 +415,7 @@ function incompleteUtf8TailLength(bytes) {
 
 function decodeShellLine(bytes) {
   if (isStrictUtf8(bytes)) return { text: decodeUtf8(bytes), cp949: false };
+  if (bytes.includes(0)) return { text: decodeUtf8(bytes), cp949: false };
   const text = new TextDecoder('euc-kr').decode(bytes);
   if (!text || looksBinary(text)) return { text: decodeUtf8(bytes), cp949: false };
   return { text, cp949: true };
