@@ -7,7 +7,7 @@ import os from 'os';
 import path from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { chromium } from 'playwright';
-import { CdpController, FRAME_READ_TIMEOUT_MS, scrubSnapshotOutput } from '../extension/agent/cdp-controller.js';
+import { CdpController, FRAME_READ_TIMEOUT_MS, MAX_CHILD_FRAMES, scrubSnapshotOutput } from '../extension/agent/cdp-controller.js';
 import { pageIdentities } from '../bridge/agy-client.js';
 import { createSecretVault } from '../extension/secret-values.js';
 import { CONTEXT_ROW_TEXT_LIMIT, formatObservationLine, formatObservationLines, getSnapshotScript, MAX_FRAME_PROBES, MAX_FRAME_TEXTS } from '../extension/agent/dom-snapshot.js';
@@ -730,6 +730,20 @@ function crossOriginFramesetPage(port) {
   return `<html><frameset cols="200,*"><frame id="menu" src="/frameset-menu"><frame id="content" src="http://localhost:${port}/frameset-content"></frameset></html>`;
 }
 
+async function showSearchCapFrames(page, count) {
+  const origin = `http://localhost:${new URL(base).port}`;
+  const frames = Array.from({ length: count }, (_, index) => {
+    const path = index === count - 1 ? '/search-cap-target' : `/search-cap-filler-${index + 1}`;
+    return `<iframe id="f${index + 1}" src="${origin}${path}" style="width:220px;height:80px" onload="this.dataset.loaded=1"></iframe>`;
+  }).join('');
+  await page.setContent(`<!doctype html><html><body><main><p>본문</p></main>${frames}</body></html>`);
+  await page.waitForFunction((expected) => {
+    const nodes = [...document.querySelectorAll('iframe')];
+    return nodes.length === expected && nodes.every((frame) => frame.dataset.loaded === '1');
+  }, count, { timeout: 5000 });
+  return origin;
+}
+
 function startServer() {
   const server = http.createServer((req, res) => {
     const { pathname } = new URL(req.url, 'http://localhost');
@@ -831,6 +845,14 @@ function startServer() {
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
         res.end(`<!doctype html><form action="/secret-echo" method="POST"><label for="code">Code</label><input id="code" name="code" value="${escaped}"><p>Validation failed</p></form>`);
       });
+      return;
+    }
+    if (pathname === '/search-cap-target' || /^\/search-cap-filler-\d+$/.test(pathname)) {
+      const body = pathname === '/search-cap-target'
+        ? '<input type="search" aria-label="Site search">'
+        : '<p>filler</p>';
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(`<!doctype html><html><body>${body}</body></html>`);
       return;
     }
     const crossOriginPage = {
@@ -4327,6 +4349,37 @@ run('find_search: 최상위 문서에 검색 입력이 없으면 자식 프레�
     assert.equal(result.ok, true);
     assert.ok(result.detail.includes('frame sessionId='), result.detail);
     assert.ok(/field ref=[1-9]\d* hidden=false "Search"/.test(result.detail), result.detail);
+  }),
+);
+
+run('find_search: 읽기 상한 안의 교차 출처 프레임에서 검색 칸을 찾는다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await showSearchCapFrames(page, MAX_CHILD_FRAMES);
+    const result = await ctl.findSearch(TAB_ID);
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.ok(result.detail.startsWith('searchable=true'), result.detail);
+    assert.ok(result.detail.includes('"Site search"'), result.detail);
+    assert.equal(result.unreadFrames, undefined, JSON.stringify(result));
+    assert.ok(!result.detail.includes('읽지 못한 프레임'), result.detail);
+  }),
+);
+
+run('find_search: 읽기 상한 밖 프레임의 검색 칸을 없음으로 단정하지 않고 읽지 못한 프레임을 알린다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    const origin = await showSearchCapFrames(page, MAX_CHILD_FRAMES + 1);
+    const missed = `${origin}/search-cap-target`;
+    const result = await ctl.findSearch(TAB_ID);
+    const found = await ctl.find(TAB_ID, { query: 'Site search' });
+    assert.equal(result.ok, false, JSON.stringify(result));
+    assert.equal(result.reason, 'not_found');
+    assert.ok(!result.detail.includes('no search box'), result.detail);
+    assert.ok(!result.detail.includes('searchable=false'), result.detail);
+    assert.ok(result.detail.includes('읽지 못한 프레임'), result.detail);
+    assert.ok(result.detail.includes(missed), result.detail);
+    assert.ok(result.unreadFrames?.includes(missed), JSON.stringify(result));
+    assert.equal(found.ok, false, JSON.stringify(found));
+    assert.deepStrictEqual(result.unreadFrames, found.unreadFrames);
+    assert.equal(result.detail, found.detail);
   }),
 );
 

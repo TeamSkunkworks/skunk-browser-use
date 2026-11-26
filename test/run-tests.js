@@ -6144,7 +6144,106 @@ function testFormatSearchDetail() {
   assert.ok(framedDetail.includes('frame sessionId=S1 frameId=F1'), framedDetail);
   assert.ok(framedDetail.endsWith('field ref=4 hidden=false "Search"'), framedDetail);
 
+  assert.strictEqual(
+    formatSearchDetail({
+      searchable: false,
+      unreadFrames: ['http://127.0.0.1/f9'],
+      detail: '[읽지 못한 프레임: http://127.0.0.1/f9]',
+    }),
+    '[읽지 못한 프레임: http://127.0.0.1/f9]',
+  );
+  assert.strictEqual(
+    formatSearchDetail({ searchable: false, unreadFrames: ['http://127.0.0.1/f9'] }),
+    unreadFramesNote(['http://127.0.0.1/f9']),
+  );
+  assert.strictEqual(
+    formatSearchDetail({ searchable: false, unreadFrames: ['a', 'b', 'c', 'd', 'e', 'f', 'g'] }),
+    unreadFramesNote(['a', 'b', 'c', 'd', 'e', 'f', 'g']),
+  );
+  assert.strictEqual(
+    formatSearchDetail({ searchable: false, uncertainBlankCount: 2 }),
+    '[about:blank 프레임 2개 확인 못 함]',
+  );
+  const unreadWithLink = formatSearchDetail({
+    searchable: true,
+    links: [{ ref: 2, text: '검색', href: '/search' }],
+    unreadFrames: ['http://127.0.0.1/f9'],
+    detail: '[읽지 못한 프레임: http://127.0.0.1/f9]',
+  });
+  assert.ok(unreadWithLink.startsWith('searchable=true\nlink ref=2 "검색" /search\n'), unreadWithLink);
+  assert.ok(unreadWithLink.endsWith('[읽지 못한 프레임: http://127.0.0.1/f9]'), unreadWithLink);
+  assert.ok(!unreadWithLink.includes('no search box'), unreadWithLink);
+
   console.log('OK formatSearchDetail formatting and fallback edge cases verified.');
+}
+
+async function testFindSearchReportsUnreadFrames() {
+  console.log('\n[TEST] findSearch reports unread child frames instead of claiming no search box...');
+  const ctl = new CdpController();
+  const main = { ok: true, searchable: false, fields: [], toggles: [], links: [], template: '', templateFrom: '' };
+  const unread = {
+    ok: false,
+    unreadFrames: ['http://127.0.0.1/f9'],
+    detail: '[읽지 못한 프레임: http://127.0.0.1/f9]',
+  };
+  ctl.withSession = async (_tabId, fn) => fn({ tabId: 1 });
+  ctl.scopeFor = async () => ({ contextId: 1 });
+  ctl.evaluateScoped = async () => main;
+  ctl.findInChildFrames = async () => unread;
+
+  const missed = await ctl.findSearch(1);
+  assert.equal(missed.ok, false);
+  assert.equal(missed.reason, 'not_found');
+  assert.deepStrictEqual(missed.unreadFrames, ['http://127.0.0.1/f9']);
+  assert.equal(missed.detail, '[읽지 못한 프레임: http://127.0.0.1/f9]');
+  assert.ok(!missed.detail.includes('no search box'));
+
+  ctl.findInChildFrames = async () => ({
+    ok: true,
+    searchable: true,
+    fields: [{ ref: 3, hidden: false, label: 'Site search' }],
+    frame: { frameId: 'F9', sessionId: 'S9', url: 'http://127.0.0.1/f8' },
+  });
+  const found = await ctl.findSearch(1);
+  assert.equal(found.ok, true);
+  assert.ok(found.detail.includes('searchable=true'), found.detail);
+  assert.ok(found.detail.includes('"Site search"'), found.detail);
+  assert.equal(found.unreadFrames, undefined);
+
+  ctl.findInChildFrames = async () => null;
+  const none = await ctl.findSearch(1);
+  assert.deepStrictEqual(none, {
+    ok: true,
+    detail: 'searchable=false. This page has no search box, search link, or search URL.',
+  });
+
+  ctl.findInChildFrames = async () => ({
+    ok: false,
+    uncertainBlankCount: 2,
+    detail: '[about:blank 프레임 2개 확인 못 함]',
+  });
+  const blanks = await ctl.findSearch(1);
+  assert.equal(blanks.ok, false);
+  assert.equal(blanks.uncertainBlankCount, 2);
+  assert.equal(blanks.detail, '[about:blank 프레임 2개 확인 못 함]');
+  assert.ok(!blanks.detail.includes('no search box'));
+
+  ctl.evaluateScoped = async () => ({
+    ok: true,
+    searchable: true,
+    fields: [],
+    links: [{ ref: 2, text: '검색', href: '/search' }],
+  });
+  ctl.findInChildFrames = async () => unread;
+  const partial = await ctl.findSearch(1);
+  assert.equal(partial.ok, true);
+  assert.ok(partial.detail.startsWith('searchable=true'), partial.detail);
+  assert.ok(partial.detail.includes('link ref=2 "검색" /search'), partial.detail);
+  assert.ok(partial.detail.includes('[읽지 못한 프레임: http://127.0.0.1/f9]'), partial.detail);
+  assert.deepStrictEqual(partial.unreadFrames, ['http://127.0.0.1/f9']);
+  assert.ok(!partial.detail.includes('no search box'));
+
+  console.log('OK findSearch reports unread child frames instead of claiming no search box.');
 }
 
 function testTextDigest() {
@@ -24397,6 +24496,7 @@ const TEST_SUITES = [
     testFrameContextInheritsParentClip,
     testFoundMarkIsListedPastTheCap,
     testFormatSearchDetail,
+    testFindSearchReportsUnreadFrames,
     testFormatToolsDetail,
     testDescribeRunResultMapping,
     testReplyDoesNotHang,
