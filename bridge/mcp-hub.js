@@ -70,10 +70,6 @@ export function forgetMcpPanel(ws) {
   }
 }
 
-export function mcpPanels() {
-  return [...panels.values()];
-}
-
 function send(ws, message) {
   if (!ws || ws.readyState !== 1) return false;
   try {

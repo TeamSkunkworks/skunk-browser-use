@@ -4109,12 +4109,12 @@ async function testRunImagesDroppedWhenPanelDisconnects() {
     assert.strictEqual(runImagesFor('run-panel').length, 1);
     assert.strictEqual(runImagesFor('run-other').length, 1);
 
-    panel.disconnect();
+    panel.ws?.close();
     await waitUntilTrue(() => runImagesFor('run-panel').length === 0);
     assert.strictEqual(runImagesFor('run-other').length, 1, 'Another panel keeps its run images');
   } finally {
-    panel.disconnect();
-    otherPanel.disconnect();
+    panel.ws?.close();
+    otherPanel.ws?.close();
     bridge.server.close();
     await closeAllSessions();
     resetSessionFactory();
@@ -11987,7 +11987,7 @@ async function testRunEndClosesOnlyItsSession() {
   assert.deepStrictEqual(closedRuns, ['run-ended']);
   assert.strictEqual(sessions.has(serverWs), false);
 
-  client.disconnect();
+  client.ws?.close();
   bridge.server.close();
   console.log('OK end_run closes the matching agy session and leaves other runs untouched.');
 }
@@ -12144,7 +12144,7 @@ async function testConversationSessionReuse() {
   } finally {
     await closeSession(serverWs);
     resetSessionFactory();
-    client.disconnect();
+    client.ws?.close();
     bridge.server.close();
   }
 }
@@ -12220,7 +12220,7 @@ async function testConversationDoneDoesNotArmRunStandby() {
   } finally {
     await closeSession(serverWs);
     resetSessionFactory();
-    client.disconnect();
+    client.ws?.close();
     bridge.server.close();
   }
   console.log('OK Done avoids a run-bound standby and the next input prepares a reusable standby.');
@@ -12325,7 +12325,7 @@ async function testPauseAbortKeepsRunSessionAlive() {
     forgetRunImages('run-pause-keep');
     await closeSession(serverWs);
     resetSessionFactory();
-    client.disconnect();
+    client.ws?.close();
     bridge.server.close();
   }
   console.log('OK Pause abort preserves the agy session and resumes with the same runId.');
@@ -12374,7 +12374,7 @@ async function testDoneAfterTurnLimitReleasesItsStandby() {
   } finally {
     await closeSession(serverWs);
     resetSessionFactory();
-    client.disconnect();
+    client.ws?.close();
     bridge.server.close();
   }
   console.log('OK A standby armed at the turn limit is released when its run ends after a done turn.');
@@ -12515,7 +12515,7 @@ async function testWarmStandbySessionLifecycle() {
     assert.strictEqual(standbySessions.has(timeoutWs), false, 'closeStandbySession cleans up');
   } finally {
     resetSessionFactory();
-    client.disconnect();
+    client.ws?.close();
     bridge.server.close();
     await closeAllSessions();
   }
@@ -17152,7 +17152,7 @@ async function testBridgeDeliversAttachmentsToAgyWorkingDirectory() {
     assert.strictEqual(report.png, png.toString('hex'), 'The PNG bytes arrive unchanged');
     assert.deepStrictEqual(runImagesFor('images-run'), [], 'The run images are dropped when the run is done');
   } finally {
-    client.disconnect();
+    client.ws?.close();
     bridge.server.close();
     await closeAllSessions();
     if (prevAgyPath === undefined) delete process.env.AGY_PATH;
