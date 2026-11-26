@@ -831,6 +831,14 @@ function asText(str) {
   return stripPrivateUse(str);
 }
 
+function collapseObservationLineBreaks(value) {
+  return String(value ?? '').replace(/[\v\f\r\n\u0085\u2028\u2029]+/g, ' ');
+}
+
+function flatObservationField(value) {
+  return collapseObservationLineBreaks(value).replace(/\s+/g, ' ');
+}
+
 function skippedTag(node) {
   return /^(SELECT|DATALIST|OPTION|TEXTAREA|INPUT|SCRIPT|STYLE|NOSCRIPT)$/i.test(node?.tagName || '');
 }
@@ -1369,7 +1377,7 @@ export function areaLayoutHelpersSource() {
 }
 
 export function labelHelpersSource(secretValues = []) {
-  const fns = [stripPrivateUse, asText, skippedTag, svgTitle, computedStyleOf, pseudoTextOf, hiddenStyle, parentNodeOf, childNodesOf, hiddenElement, skippedElement, visibilityHidden, isEmbeddedValueControl, flatTextOf, nameContentOf, nameTextOf, nodeLabel, labelScope, accessibleName, accessibleNameOf, sensitiveFieldFlags, isDesignModeEditor, isEditableElement, isValueControl, isActionControl, ownSensitiveValueFlags, isSingleCharacterInput, isSensitiveInputGroup, secretFieldIdentity, matchesSecretFieldIdentity, matchesStoredSecret, sensitiveValueFlags, isSensitiveValue, sensitiveControlFlags, isSensitiveValueControl, sensitiveTextAncestorFlags, hasInheritedSensitiveAncestor, hasSensitivePlainTextKeyword, maskSensitiveText, maskSensitivePlainText, consumeDateTimeWithTz, isExemptDateTimeValue, hasLongDigitRun, maskSelectValue, maskSelectOptionLabel, resolvedHrefOf, resolvedFormActionOf, isSubmitControl, formSubmitActionOf, enterFormActionOf, imageMapHostOf, areaRectOf, elementRectOf];
+  const fns = [stripPrivateUse, asText, collapseObservationLineBreaks, skippedTag, svgTitle, computedStyleOf, pseudoTextOf, hiddenStyle, parentNodeOf, childNodesOf, hiddenElement, skippedElement, visibilityHidden, isEmbeddedValueControl, flatTextOf, nameContentOf, nameTextOf, nodeLabel, labelScope, accessibleName, accessibleNameOf, sensitiveFieldFlags, isDesignModeEditor, isEditableElement, isValueControl, isActionControl, ownSensitiveValueFlags, isSingleCharacterInput, isSensitiveInputGroup, secretFieldIdentity, matchesSecretFieldIdentity, matchesStoredSecret, sensitiveValueFlags, isSensitiveValue, sensitiveControlFlags, isSensitiveValueControl, sensitiveTextAncestorFlags, hasInheritedSensitiveAncestor, hasSensitivePlainTextKeyword, maskSensitiveText, maskSensitivePlainText, consumeDateTimeWithTz, isExemptDateTimeValue, hasLongDigitRun, maskSelectValue, maskSelectOptionLabel, resolvedHrefOf, resolvedFormActionOf, isSubmitControl, formSubmitActionOf, enterFormActionOf, imageMapHostOf, areaRectOf, elementRectOf];
   return [
     textHelpersSource(),
     `const SECRET_INPUT_ATTRIBUTE = ${JSON.stringify(SECRET_INPUT_ATTRIBUTE)};`,
@@ -1389,8 +1397,8 @@ export function labelHelpersSource(secretValues = []) {
 
 export function formatObservationLine(item) {
   const ref = item?.ref ? `[${item.ref}] ` : '';
-  const role = item?.role || item?.tag || 'element';
-  const name = clipText(String(item?.ariaLabel || item?.placeholder || item?.text || item?.name || '').replace(/\s+/g, ' '), 80);
+  const role = collapseObservationLineBreaks(item?.role || item?.tag || 'element');
+  const name = clipText(flatObservationField(item?.ariaLabel || item?.placeholder || item?.text || item?.name || ''), 80);
   const parts = [`${ref}${role} ${quoteObservationText(name)}`];
   if (item?.context?.text) parts.push(`${item.context.kind} ${JSON.stringify(item.context.text)}`);
   const rawValue = item?.value;
@@ -1398,24 +1406,24 @@ export function formatObservationLine(item) {
   const isToggle = item?.type === 'checkbox' || item?.type === 'radio';
   const isRange = ['slider', 'spinbutton', 'progressbar', 'meter'].includes(role);
   if (rawValue && (rawValue !== name || item?.tag === 'select' || isRange) && !(isToggle && rawValue === 'on')) {
-    const shown = isSensitive ? maskSensitiveText(String(rawValue)) : clipText(String(rawValue).replace(/\s+/g, ' '), 80);
+    const shown = isSensitive ? maskSensitiveText(String(rawValue)) : clipText(flatObservationField(rawValue), 80);
     if (shown) parts.push(`value=${quoteObservationText(shown)}`);
   }
-  if (item?.showHref && item.href) parts.push(`href=${quoteObservationText(clipText(String(item.href).replace(/\s+/g, ' '), 120))}`);
-  if (item?.min !== undefined) parts.push(`min=${quoteObservationText(clipText(String(item.min).replace(/\s+/g, ' '), 80))}`);
-  if (item?.max !== undefined) parts.push(`max=${quoteObservationText(clipText(String(item.max).replace(/\s+/g, ' '), 80))}`);
+  if (item?.showHref && item.href) parts.push(`href=${quoteObservationText(clipText(flatObservationField(item.href), 120))}`);
+  if (item?.min !== undefined) parts.push(`min=${quoteObservationText(clipText(flatObservationField(item.min), 80))}`);
+  if (item?.max !== undefined) parts.push(`max=${quoteObservationText(clipText(flatObservationField(item.max), 80))}`);
   if (item?.type === 'file') parts.push('file-input');
-  if (item?.state) parts.push(String(item.state));
-  if (item?.region) parts.push(`region=${item.region}`);
+  if (item?.state) parts.push(collapseObservationLineBreaks(item.state));
+  if (item?.region) parts.push(`region=${collapseObservationLineBreaks(item.region)}`);
   if (!item?.ref && item?.rect && Number.isFinite(item.rect.x)) {
     parts.push(`bounds=${item.rect.x},${item.rect.y},${item.rect.width},${item.rect.height}`);
   }
   if (Number.isInteger(item?.maxLength) && item.maxLength >= 0) parts.push(`maxlength=${item.maxLength}`);
-  if (item?.options?.length) parts.push(`options=${item.options.slice(0, 8).join('|')}`);
+  if (item?.options?.length) parts.push(`options=${item.options.slice(0, 8).map((option) => collapseObservationLineBreaks(option)).join('|')}`);
   if (item?.optionCount > (item?.options?.length || 0)) parts.push(`(+${item.optionCount - (item.options?.length || 0)} more)`);
   if (item?.found) parts.push('(found)');
   if (item?.hidden) parts.push('(hidden)');
-  else if (item?.inViewport === false) parts.push(`(${item.direction || 'below'})`);
+  else if (item?.inViewport === false) parts.push(`(${collapseObservationLineBreaks(item.direction || 'below')})`);
   return parts.join(' ');
 }
 
@@ -1434,7 +1442,7 @@ export function observationEntries(items) {
   for (const item of ordered) counts.set(observationKeyOf(item), (counts.get(observationKeyOf(item)) || 0) + 1);
   return ordered.map((item) => ({
     ref: item.ref,
-    region: String(item.region || ''),
+    region: collapseObservationLineBreaks(item.region || ''),
     line: formatObservationLine({ ...item, region: '', context: counts.get(observationKeyOf(item)) > 1 ? item.context : undefined, showHref: counts.get(observationKeyOf(item)) > 1 }),
   }));
 }
@@ -1890,14 +1898,14 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
           if (!shown.includes(opt)) shown.push(opt);
         }
         const optionText = (opt) => {
-          if (sensitive) return maskSensitiveText(asText(String(opt.label || opt.text || opt.value || '')));
-          const label = asText(String(opt.label || opt.text || ''));
-          return label ? maskSelectOptionLabel(label) : maskSelectValue(asText(String(opt.value || '')));
+          if (sensitive) return maskSensitiveText(collapseObservationLineBreaks(asText(String(opt.label || opt.text || opt.value || ''))));
+          const label = collapseObservationLineBreaks(asText(String(opt.label || opt.text || '')));
+          return label ? maskSelectOptionLabel(label) : maskSelectValue(collapseObservationLineBreaks(asText(String(opt.value || ''))));
         };
         options = all.filter((opt) => shown.includes(opt)).map(optionText);
         optionCount = all.length;
         selectedValue = sensitive
-          ? maskSensitiveText(selected.map((opt) => opt.label || opt.text || opt.value || '').join('|'))
+          ? maskSensitiveText(selected.map((opt) => collapseObservationLineBreaks(String(opt.label || opt.text || opt.value || ''))).join('|'))
           : selected.map(optionText).join('|');
       }
       let value = tag === 'select' ? selectedValue : (tag === 'input' || tag === 'textarea' || isValueControl(el)) ? text : '';
