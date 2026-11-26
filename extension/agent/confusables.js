@@ -50,26 +50,40 @@ export function latinSkeletons(source) {
   return [CONFUSABLE_LATIN, CONFUSABLE_LATIN_ALT].map((table) => renderSkeleton(pieces, table));
 }
 
+function addAmbiguousCombinations(skeletons, pieces, base, indices) {
+  if (indices.length === 0 || indices.length > MAX_AMBIGUOUS_PER_WORD) return;
+  const total = 2 ** indices.length;
+  for (let mask = 1; mask < total; mask += 1) {
+    const chars = base.slice();
+    for (let bit = 0; bit < indices.length; bit += 1) {
+      if (((mask >> bit) & 1) === 0) continue;
+      const index = indices[bit];
+      chars[index] = AMBIGUOUS_LATIN.get(pieces[index].piece);
+    }
+    skeletons.add(chars.join(''));
+  }
+}
+
 export function clickNameSkeletons(source) {
   const pieces = collectPieces(String(source ?? ''));
   const primary = pieces.map(({ piece }) => CONFUSABLE_LATIN.get(piece) ?? piece);
-  const alt = pieces.map(({ piece }) => CONFUSABLE_LATIN_ALT.get(piece) ?? piece);
-  const skeletons = new Set([primary.join(''), alt.join('')]);
+  const skeletons = new Set([
+    primary.join(''),
+    pieces.map(({ piece }) => CONFUSABLE_LATIN_ALT.get(piece) ?? piece).join(''),
+  ]);
+  const ambiguousAll = [];
+  for (let index = 0; index < pieces.length; index += 1) {
+    if (AMBIGUOUS_LATIN.has(pieces[index].piece)) ambiguousAll.push(index);
+  }
+  if (ambiguousAll.length <= MAX_AMBIGUOUS_PER_WORD) {
+    addAmbiguousCombinations(skeletons, pieces, primary, ambiguousAll);
+    return [...skeletons];
+  }
   let word = [];
   const addWordVariants = () => {
     const ambiguous = word.filter((index) => AMBIGUOUS_LATIN.has(pieces[index].piece));
     word = [];
-    if (ambiguous.length === 0 || ambiguous.length > MAX_AMBIGUOUS_PER_WORD) return;
-    const total = 2 ** ambiguous.length;
-    for (let mask = 1; mask < total; mask += 1) {
-      const chars = primary.slice();
-      for (let bit = 0; bit < ambiguous.length; bit += 1) {
-        if (((mask >> bit) & 1) === 0) continue;
-        const index = ambiguous[bit];
-        chars[index] = AMBIGUOUS_LATIN.get(pieces[index].piece);
-      }
-      skeletons.add(chars.join(''));
-    }
+    addAmbiguousCombinations(skeletons, pieces, primary, ambiguous);
   };
   pieces.forEach((item, index) => {
     if (LETTER.test(item.piece)) word.push(index);
