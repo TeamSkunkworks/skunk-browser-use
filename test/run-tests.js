@@ -16,7 +16,8 @@ import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from '../extension/a
 import { flattenFrameTree, formatConsoleRow, networkIsQuiet, hiddenSettleDelayMs, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, findUploadAcceptMismatch, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, scrubSnapshotOutput, keyDescriptor, modifierBits, splitKeyCombo, MAX_CHILD_FRAMES, MAX_FRAME_CONCURRENCY, FRAME_READ_TIMEOUT_MS } from '../extension/agent/cdp-controller.js';
 import { buildHoverScript, buildResolveAndClickScript } from '../extension/agent/page-scripts/click.js';
 import { buildFocusAndSelectScript, buildFormInputScript, buildReadValueScript } from '../extension/agent/page-scripts/input.js';
-import { buildExtractTableScript, buildFindScript, buildFindSearchScript, buildPageScript, buildReadTextScript, buildSiteToolScript, buildWaitProbeScript } from '../extension/agent/page-scripts/read.js';
+import { buildExtractTableScript, buildFindScript, buildFindSearchScript, buildReadTextScript } from '../extension/agent/page-scripts/read.js';
+import { buildPageScript, buildSiteToolScript, buildWaitProbeScript } from '../extension/agent/page-scripts/control.js';
 import { buildDropTargetScript, buildFileInputScript } from '../extension/agent/page-scripts/upload.js';
 import { buildScrollRefScript, buildSmartScrollScript } from '../extension/agent/page-scripts/scroll.js';
 import { buildSettleReadScript, buildSettleScript, buildSettleStopScript, buildSettleWatchScript } from '../extension/agent/page-scripts/settle.js';
