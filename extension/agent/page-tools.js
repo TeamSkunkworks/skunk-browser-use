@@ -33,6 +33,12 @@ export function clipSnippet(text, cap) {
   return `${value.slice(0, cut)}…`;
 }
 
+export function clipAppendEllipsis(text, cap) {
+  const value = String(text ?? '');
+  if (value.length <= cap) return value;
+  return `${value.slice(0, snapCut(value, 0, cap))}…`;
+}
+
 export function capText(text, cap, total, lowerBound = false) {
   const value = String(text ?? '');
   const length = total == null ? value.length : total;

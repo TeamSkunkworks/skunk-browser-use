@@ -1,7 +1,7 @@
 import { normalizeMcpAllowedHosts } from '../extension/mcp-policy.js';
 import { validateResultSchema } from '../extension/agent/result-schema.js';
+import { HISTORY_LIMIT_DEFAULT, HISTORY_LIMIT_MAX, rpcError } from '../extension/mcp-shared.js';
 
-export const MCP_PROTOCOL_VERSION = '2024-11-05';
 export const MCP_PROTOCOL_VERSIONS = Object.freeze(['2024-11-05', '2025-03-26', '2025-06-18']);
 export const MCP_SERVER_NAME = 'agy-browser-use';
 export const MCP_SERVER_VERSION = '1.0.0';
@@ -20,8 +20,6 @@ const COMMAND_MAX = 200;
 const QUERY_MAX = 200;
 const THREAD_ID_MAX = 80;
 const THREAD_ID_PATTERN = /^h_\d+_[a-z0-9]+$/;
-const HISTORY_LIMIT_DEFAULT = 10;
-const HISTORY_LIMIT_MAX = 20;
 
 export const MCP_TOOLS = Object.freeze([
   {
@@ -79,7 +77,7 @@ export const MCP_TOOLS = Object.freeze([
       properties: {
         query: { type: 'string', description: '목표 텍스트 검색어. 비우면 최근 기록입니다.' },
         threadId: { type: 'string', description: '한 대화의 id. 있으면 query보다 우선합니다.' },
-        limit: { type: 'integer', minimum: 1, maximum: HISTORY_LIMIT_MAX, description: '목록 개수. 1에서 20, 기본 10.' },
+        limit: { type: 'integer', minimum: 1, maximum: HISTORY_LIMIT_MAX, description: `목록 개수. 1에서 ${HISTORY_LIMIT_MAX}, 기본 ${HISTORY_LIMIT_DEFAULT}.` },
       },
       additionalProperties: false,
     },
@@ -111,10 +109,6 @@ export function incomingQueryScope(scope, mcp) {
 
 export function negotiateProtocolVersion(version) {
   return MCP_PROTOCOL_VERSIONS.includes(version) ? version : MCP_PROTOCOL_VERSIONS[MCP_PROTOCOL_VERSIONS.length - 1];
-}
-
-function rpcError(id, code, message) {
-  return { jsonrpc: '2.0', id: id ?? null, error: { code, message } };
 }
 
 function toolError(id, message) {
@@ -213,10 +207,6 @@ export function validateToolArguments(name, args) {
     return { ok: true, args: next };
   }
   return { ok: true, args: {} };
-}
-
-export function historyLimit(value) {
-  return Number.isInteger(value) && value >= 1 && value <= HISTORY_LIMIT_MAX ? value : HISTORY_LIMIT_DEFAULT;
 }
 
 export function isRpcMessageObject(message) {

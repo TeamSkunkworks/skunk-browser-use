@@ -3,6 +3,7 @@ import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { isRpcMessageObject } from './mcp-protocol.js';
+import { rpcError } from '../extension/mcp-shared.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const TOKEN_FILE = path.join(__dirname, 'secret.token');
@@ -36,10 +37,6 @@ function loadToken() {
 
 function writeMessage(message) {
   fs.writeSync(1, `${JSON.stringify(message)}\n`);
-}
-
-function rpcError(id, code, message) {
-  return { jsonrpc: '2.0', id: id ?? null, error: { code, message } };
 }
 
 function expectsResponse(message) {
