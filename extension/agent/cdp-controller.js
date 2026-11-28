@@ -7,7 +7,8 @@ import { MODEL_SCREEN_JPEG_QUALITY, MODEL_SCREEN_MAX_SIDE, modelScreenFrameFits 
 import { createSecretVault, isSecretAllowedForUrl } from '../secret-values.js';
 import { buildResolveAndClickScript, buildHoverScript } from './page-scripts/click.js';
 import { buildFocusAndSelectScript, buildCommitValueScript, buildFormInputScript, buildReadValueScript, buildSettledReadValueScript, buildTypedTextCheckScript, normalizeInputTextForTag } from './page-scripts/input.js';
-import { buildFindScript, buildReadTextScript, buildExtractTableScript, buildWaitProbeScript, buildFindSearchScript, buildSiteToolScript, buildPageScript, buildClearRefsScript } from './page-scripts/read.js';
+import { buildFindScript, buildReadTextScript, buildExtractTableScript, buildFindSearchScript } from './page-scripts/read.js';
+import { buildWaitProbeScript, buildSiteToolScript, buildPageScript, buildClearRefsScript } from './page-scripts/control.js';
 import { buildFileInputScript, buildDropTargetScript } from './page-scripts/upload.js';
 import { buildSmartScrollScript, buildScrollRefScript } from './page-scripts/scroll.js';
 import { buildSettleScript, buildSettleWatchScript, buildSettleReadScript, buildSettleStopScript } from './page-scripts/settle.js';

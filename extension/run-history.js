@@ -1,4 +1,4 @@
-import { publicPageUrl } from './agent/page-tools.js';
+import { clipSnippet, clipText, publicPageUrl } from './agent/page-tools.js';
 import { getLocale, t } from './i18n.js';
 
 export const LEGACY_HISTORY_KEY = 'runHistory';
@@ -29,18 +29,6 @@ const SEARCH_RESULT_CHARS = 80;
 const MAX_INDEX_DOMAINS = 8;
 
 let sharedWriteChain = Promise.resolve();
-
-function clip(text, limit) {
-  const value = String(text ?? '');
-  return value.length > limit ? `${headChars(value, limit - 1)}…` : value;
-}
-
-function headChars(text, limit) {
-  const value = String(text ?? '');
-  if (value.length <= limit) return value;
-  const end = /[\uD800-\uDBFF]/.test(value[limit - 1]) ? limit - 1 : limit;
-  return value.slice(0, end);
-}
 
 function boundedInt(value, fallback, cap) {
   const n = Math.floor(Number(value));
@@ -142,20 +130,20 @@ export function buildTurnRecord({
   const scrubList = [...values].sort((a, b) => b.length - a.length);
   const kept = processed.slice(-LIMITS.steps).map((entry) => ({
     step: entry.step,
-    action: clip(redactStepAction(entry.action), LIMITS.action),
-    reason: clip(redactUrls(maskInputs ? scrubValues(entry.reason, scrubList) : entry.reason), LIMITS.reason),
+    action: clipSnippet(redactStepAction(entry.action), LIMITS.action),
+    reason: clipSnippet(redactUrls(maskInputs ? scrubValues(entry.reason, scrubList) : entry.reason), LIMITS.reason),
     badge: entry.badge || '',
     status: entry.status || '',
   }));
   const keptMetricSteps = Array.isArray(metrics?.steps) ? metrics.steps.slice(-LIMITS.steps) : [];
   return {
-    goal: clip(goal, LIMITS.goal),
+    goal: clipSnippet(goal, LIMITS.goal),
     startedAt: Number(startedAt) || 0,
     endedAt: Number(endedAt) || 0,
     durationMs: Math.max(0, (Number(endedAt) || 0) - (Number(startedAt) || 0)),
     outcome: outcome || 'error',
     label: label || '',
-    result: clip(result, LIMITS.result),
+    result: clipSnippet(result, LIMITS.result),
     stepCount: Number.isFinite(stepCount) ? stepCount : logged.length,
     steps: kept,
     metrics: metrics ? structuredClone({ steps: keptMetricSteps, totals: metrics.totals || null }) : null,
@@ -169,7 +157,7 @@ export function buildTurnRecord({
 export function compareScheduledResults(previous, current) {
   if (previous == null) return { status: 'unavailable', lines: [] };
   const split = (text) => {
-    const value = clip(text, LIMITS.result);
+    const value = clipSnippet(text, LIMITS.result);
     return value ? value.split(/\r?\n/) : [];
   };
   const before = split(previous);
@@ -265,9 +253,9 @@ export function summarizeThread(thread) {
       totalTokens: sum(tokenRows, (row) => row.totalTokens),
       hasTokens: tokenRows.length > 0,
       lastTurnTokens: lastRow?.hasTokens ? Number(lastRow.totalTokens) || 0 : null,
-      result: headChars(rows.map((row) => `#${row.index} ${row.input}: ${row.result || row.status}`).join('\n'), SEARCH_RESULT_CHARS),
+      result: clipText(rows.map((row) => `#${row.index} ${row.input}: ${row.result || row.status}`).join('\n'), SEARCH_RESULT_CHARS),
       domains: [],
-      searchText: rows.map((row) => headChars(row.input, SEARCH_TURN_CHARS)).join('\n').toLowerCase(),
+      searchText: rows.map((row) => clipText(row.input, SEARCH_TURN_CHARS)).join('\n').toLowerCase(),
       isBatch: true,
       batchTotal: totalRows,
       batchChildIds: rows.map((row) => row?.threadId).filter(Boolean),
@@ -292,9 +280,9 @@ export function summarizeThread(thread) {
     totalTokens: sum(tokenTurns, (turn) => turn.metrics.totals.totalTokens),
     hasTokens: tokenTurns.length > 0,
     lastTurnTokens: last.metrics?.totals?.tokenReports ? Number(last.metrics.totals.totalTokens) || 0 : null,
-    result: headChars(resultTurn?.result, SEARCH_RESULT_CHARS),
+    result: clipText(resultTurn?.result, SEARCH_RESULT_CHARS),
     domains: extractThreadDomains(turns),
-    searchText: [...new Set(turns.filter((turn) => turn.goal !== goal).map((turn) => headChars(turn.goal, SEARCH_TURN_CHARS)))].join('\n').toLowerCase(),
+    searchText: [...new Set(turns.filter((turn) => turn.goal !== goal).map((turn) => clipText(turn.goal, SEARCH_TURN_CHARS)))].join('\n').toLowerCase(),
     ...(thread?.batchMeta ? {
       isBatchChild: true,
       ...(typeof thread.batchMeta.batchId === 'string' && thread.batchMeta.batchId ? { batchId: thread.batchMeta.batchId } : {}),
@@ -695,10 +683,10 @@ export class RunHistoryStore {
     if (!settings.enabled) return null;
     const clippedRows = (Array.isArray(rows) ? rows : []).map((row) => ({
       index: Number(row.index) || 0,
-      input: clip(row.input, LIMITS.goal),
+      input: clipSnippet(row.input, LIMITS.goal),
       status: row.status || 'error',
       outcome: row.outcome || 'error',
-      result: clip(row.result, LIMITS.result),
+      result: clipSnippet(row.result, LIMITS.result),
       stepCount: Number(row.stepCount) || 0,
       totalTokens: row.hasTokens ? (Number(row.totalTokens) || 0) : 0,
       hasTokens: Boolean(row.hasTokens),
@@ -722,7 +710,7 @@ export class RunHistoryStore {
       const existing = known ? await this.readThread(threadId) : null;
       const thread = {
         id: existing ? existing.id : newThreadId(now),
-        goal: clip(goal || command, LIMITS.goal),
+        goal: clipSnippet(goal || command, LIMITS.goal),
         scheduled: false,
         shortcutId: null,
         createdAt: Number(createdAt) || existing?.createdAt || now,
