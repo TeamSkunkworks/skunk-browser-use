@@ -277,6 +277,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (sender?.id === chrome.runtime.id) notifier.notifyResult(message);
     return;
   }
+  if (message.type === 'INTERACTIVE_RUN_FINISHED') {
+    if (sender?.id === chrome.runtime.id) notifier.notifyInteractiveResult(message);
+    return;
+  }
   if (message.type === 'PING') {
     sendResponse({ status: 'PONG' });
     return true;

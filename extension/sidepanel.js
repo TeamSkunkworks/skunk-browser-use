@@ -22,7 +22,7 @@ import { slashQuery } from './slash-query.js';
 import { parseShortcutTemplate, resolveShortcutPrompt } from './shortcut-template.js';
 import { formatBatchRefusalReason, prepareBatchRuns, runBatchSequentially, summarizeBatchOutcome } from './shortcut-batch.js';
 import { headerTabId } from './header-tab.js';
-import { containsSecretReference, createScheduledRunner, notifyScheduledRunFinished } from './scheduled-runner.js';
+import { containsSecretReference, createScheduledRunner, notifyInteractiveRunFinished, notifyScheduledRunFinished } from './scheduled-runner.js';
 import { watchTextExpression } from './scheduled-watch.js';
 import { icon } from './ui-icons.js';
 import { createStatusVerifier } from './status-verifier.js';
@@ -127,6 +127,8 @@ const drawerUserInstructions = document.getElementById('drawerUserInstructions')
 const drawerUserInstructionsCount = document.getElementById('drawerUserInstructionsCount');
 const drawerUserInstructionsScheduled = document.getElementById('drawerUserInstructionsScheduled');
 const drawerScheduledNotificationsToggle = document.getElementById('drawerScheduledNotificationsToggle');
+const drawerInteractiveNotificationsToggle = document.getElementById('drawerInteractiveNotificationsToggle');
+let interactiveNotificationsEnabled = false;
 const drawerHistoryToggle = document.getElementById('drawerHistoryToggle');
 const drawerHistoryMaskToggle = document.getElementById('drawerHistoryMaskToggle');
 const drawerHistoryMaxEntriesInput = document.getElementById('drawerHistoryMaxEntriesInput');
@@ -657,6 +659,7 @@ async function init() {
     'userInstructions',
     'applyUserInstructionsToScheduled',
     'scheduledNotificationsEnabled',
+    'interactiveNotificationsEnabled',
     'scheduledSaveFileNoticeShown',
     'confirmRiskyActions',
     'previewPlanBeforeRun',
@@ -703,6 +706,8 @@ async function init() {
   if (drawerUserInstructions) drawerUserInstructions.value = userInstructions;
   if (drawerUserInstructionsScheduled) drawerUserInstructionsScheduled.checked = applyUserInstructionsToScheduled;
   if (drawerScheduledNotificationsToggle) drawerScheduledNotificationsToggle.checked = stored.scheduledNotificationsEnabled !== false;
+  interactiveNotificationsEnabled = stored.interactiveNotificationsEnabled === true;
+  if (drawerInteractiveNotificationsToggle) drawerInteractiveNotificationsToggle.checked = interactiveNotificationsEnabled;
   scheduledSaveFileNoticeShown = stored.scheduledSaveFileNoticeShown === true;
   renderUserInstructionsCount();
   await secretSettings.load();
@@ -724,6 +729,10 @@ async function init() {
     if (changes.uiTheme) applyUiTheme(changes.uiTheme.newValue);
     if (changes.scheduledNotificationsEnabled && drawerScheduledNotificationsToggle) {
       drawerScheduledNotificationsToggle.checked = changes.scheduledNotificationsEnabled.newValue !== false;
+    }
+    if (changes.interactiveNotificationsEnabled) {
+      interactiveNotificationsEnabled = changes.interactiveNotificationsEnabled.newValue === true;
+      if (drawerInteractiveNotificationsToggle) drawerInteractiveNotificationsToggle.checked = interactiveNotificationsEnabled;
     }
     if (changes.scheduledSaveFileNoticeShown) {
       scheduledSaveFileNoticeShown = changes.scheduledSaveFileNoticeShown.newValue === true;
@@ -1522,6 +1531,12 @@ async function executeAgentTurn(goal, turn, options) {
         || containsSecretReference(secretVault.redact(turn.consolePre?.textContent))
         || containsSecretReference(secretVault.redact(turn.networkPre?.textContent));
       options?.onFinished?.({ outcome, thread: exportThread, hasSecret });
+    } else if (!mcp && !options.mcpRun && !options.batchMeta) {
+      notifyInteractiveRun({
+        outcome,
+        threadId: savedThread?.id ?? null,
+        durationMs: Math.max(0, endedAt - (Number(turn.startedAt) || endedAt)),
+      });
     }
     await finishRunGif(turn);
     await refreshActiveTab();
@@ -2397,6 +2412,34 @@ function renderInThreadDone(message, turn, followups, structured, notice) {
   scrollChatToBottom();
 }
 
+function notifyInteractiveRun(details) {
+  if (!interactiveNotificationsEnabled) return;
+  notifyInteractiveRunFinished({
+    ...details,
+    tabId: boundTabId,
+    panelVisible: document.visibilityState === 'visible',
+  });
+}
+
+function armInteractiveConfirmNotice(signal) {
+  if (!interactiveNotificationsEnabled || signal?.aborted) return () => {};
+  let sent = false;
+  const send = () => {
+    if (sent || document.visibilityState === 'visible') return;
+    sent = true;
+    notifyInteractiveRun({ outcome: 'needs_confirm', durationMs: 0, waiting: true });
+  };
+  const onHide = () => send();
+  const stop = () => {
+    document.removeEventListener('visibilitychange', onHide);
+    signal?.removeEventListener('abort', stop);
+  };
+  document.addEventListener('visibilitychange', onHide);
+  signal?.addEventListener('abort', stop);
+  send();
+  return stop;
+}
+
 function promptUserPlanConfirmation(turn, plan) {
   setTurnStatus(turn, t('plan.waiting'));
   const goalText = secretVault.redact(plan.goalSummary || t('plan.unknown'));
@@ -2441,10 +2484,12 @@ function promptUserPlanConfirmation(turn, plan) {
   };
 
   return new Promise((resolve) => {
+    const stopNotice = armInteractiveConfirmNotice(plan?.signal);
     let settled = false;
     const settle = (decision) => {
       if (settled) return;
       settled = true;
+      stopNotice();
       plan?.signal?.removeEventListener('abort', onAbort);
       if (decision === 'paused') {
         card.remove();
@@ -2512,10 +2557,12 @@ function promptUserRiskyConfirmation(turn, info) {
   };
 
   return new Promise((resolve) => {
+    const stopNotice = armInteractiveConfirmNotice(info?.signal);
     let settled = false;
     const settle = (decision) => {
       if (settled) return;
       settled = true;
+      stopNotice();
       info?.signal?.removeEventListener('abort', onAbort);
       card.classList.add('is-resolved');
       for (const button of buttons) button.disabled = true;
@@ -2840,11 +2887,15 @@ async function runBatchShortcut(item, rows, options = {}) {
   }
   const batchId = `b_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   const batchState = { cancelled: false };
+  let batchStartedAt = 0;
+  let batchOutcome = null;
+  let batchThread = null;
   activeBatch = batchState;
   try {
     runHistoryStore.setActiveBatchId(batchId);
     setRunningUI(true);
     const createdAt = Date.now();
+    batchStartedAt = createdAt;
     await refreshSecretVault().catch(() => {});
 
     let results;
@@ -2910,13 +2961,15 @@ async function runBatchShortcut(item, rows, options = {}) {
       input: secretVault.redact(row.input),
       result: secretVault.redact(row.result),
     }));
+    const outcome = summarizeBatchOutcome(batchRows, stopReason);
+    batchOutcome = outcome;
     try {
-      await runHistoryStore.recordBatch({
+      batchThread = await runHistoryStore.recordBatch({
         goal: t('slash.batchSummaryGoal', { command: item.command, count: rows.length }),
         command: item.command,
         totalRows: rows.length,
         rows: batchRows,
-        outcome: summarizeBatchOutcome(batchRows, stopReason),
+        outcome,
         createdAt,
         now: Date.now(),
       });
@@ -2928,6 +2981,13 @@ async function runBatchShortcut(item, rows, options = {}) {
     if (activeBatch === batchState) {
       activeBatch = null;
       setRunningUI(false);
+    }
+    if (batchOutcome && batchStartedAt) {
+      notifyInteractiveRun({
+        outcome: batchOutcome,
+        threadId: batchThread?.id ?? null,
+        durationMs: Math.max(0, Date.now() - batchStartedAt),
+      });
     }
   }
 }
@@ -3150,6 +3210,10 @@ function openScheduledHistory({ threadId = null, view } = {}) {
   if (historyView.isOpen()) historyView.close();
   if (!threadId && view === 'shortcuts') {
     openSettingsDrawer();
+    return;
+  }
+  if (view === 'chat') {
+    if (!settingsDrawer.classList.contains('hidden')) closeSettingsDrawer();
     return;
   }
   if (!settingsDrawer.classList.contains('hidden')) closeSettingsDrawer();
@@ -3755,6 +3819,10 @@ function setupSettingsDrawerListeners() {
   };
   drawerScheduledNotificationsToggle.onchange = async () => {
     await chrome.storage.local.set({ scheduledNotificationsEnabled: drawerScheduledNotificationsToggle.checked });
+  };
+  drawerInteractiveNotificationsToggle.onchange = async () => {
+    interactiveNotificationsEnabled = drawerInteractiveNotificationsToggle.checked;
+    await chrome.storage.local.set({ interactiveNotificationsEnabled });
   };
   bindHistoryLimitInput(drawerHistoryMaxEntriesInput, 'historyMaxEntries');
   bindHistoryLimitInput(drawerHistoryMaxDaysInput, 'historyMaxDays');

@@ -1780,6 +1780,16 @@ run('예약 알림으로 기록을 열 때 설정을 닫고 정확한 회차를 
     await page.waitForFunction(() => !document.getElementById('settingsDrawer').classList.contains('hidden'));
     assert.strictEqual(await isHidden(page, 'historyDrawer'), true);
     assert.strictEqual(await page.getAttribute('#settingsDrawer', 'inert'), null);
+    await page.evaluate(() => window.__agyPortObjects[0].onMessage.emit({
+      type: 'OPEN_SCHEDULED_HISTORY', view: 'chat',
+    }));
+    await page.waitForFunction(() => document.getElementById('settingsDrawer').classList.contains('hidden'));
+    await page.click('#btnOpenHistory');
+    await page.waitForFunction(() => !document.getElementById('historyDrawer').classList.contains('hidden'));
+    await page.evaluate(() => window.__agyPortObjects[0].onMessage.emit({
+      type: 'OPEN_SCHEDULED_HISTORY', view: 'chat',
+    }));
+    await page.waitForFunction(() => document.getElementById('historyDrawer').classList.contains('hidden'));
   }),
 );
 
