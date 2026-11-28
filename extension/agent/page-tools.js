@@ -33,6 +33,12 @@ export function clipSnippet(text, cap) {
   return `${value.slice(0, cut)}…`;
 }
 
+export function clipAppendEllipsis(text, cap) {
+  const value = String(text ?? '');
+  if (value.length <= cap) return value;
+  return `${value.slice(0, snapCut(value, 0, cap))}…`;
+}
+
 export function capText(text, cap, total, lowerBound = false) {
   const value = String(text ?? '');
   const length = total == null ? value.length : total;
@@ -222,8 +228,29 @@ export function sliceTable(table, { maxRows, maxLength = 8000, format = 'tsv' } 
   };
 }
 
+function unreadSearchNote(result) {
+  if (!result || typeof result !== 'object') return '';
+  const frames = Array.isArray(result.unreadFrames) ? result.unreadFrames.filter((label) => label) : [];
+  const unchecked = Number(result.uncertainBlankCount);
+  const detail = typeof result.detail === 'string' ? result.detail.trim() : '';
+  const detailIsFrameNote = detail.includes('읽지 못한 프레임') || detail.includes('about:blank 프레임');
+  if (!frames.length && !(unchecked > 0) && !detailIsFrameNote) return '';
+  if (detailIsFrameNote) return detail;
+  const notes = [];
+  if (frames.length) {
+    const shown = frames.slice(0, 5);
+    const hidden = frames.length - shown.length;
+    const labels = hidden > 0 ? `${shown.join(', ')} 외 ${hidden}개` : shown.join(', ');
+    notes.push(`[읽지 못한 프레임: ${labels}]`);
+  }
+  if (unchecked > 0) notes.push(`[about:blank 프레임 ${unchecked}개 확인 못 함]`);
+  return notes.join('\n');
+}
+
 export function formatSearchDetail(result) {
+  const note = unreadSearchNote(result);
   if (!result?.searchable) {
+    if (note) return note;
     return 'searchable=false. This page has no search box, search link, or search URL.';
   }
   const lines = ['searchable=true'];
@@ -238,6 +265,7 @@ export function formatSearchDetail(result) {
   for (const link of result.links || []) {
     lines.push(`link ref=${link.ref || '-'} "${link.text || ''}" ${link.href || ''}`);
   }
+  if (note) lines.push(note);
   return lines.join('\n');
 }
 

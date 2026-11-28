@@ -25,6 +25,24 @@ function listJsFiles(dir) {
 
 const placeholders = (text) => [...text.matchAll(/(?<!\{)\{(\w+)\}(?!\})/g)].map((match) => match[1]).sort();
 
+function duplicateAttributes(html) {
+  const duplicates = [];
+  for (const match of html.matchAll(/<([a-zA-Z][\w:-]*)([^>]*)>/g)) {
+    const tag = match[1];
+    const attrs = match[2];
+    const names = [...attrs.matchAll(/([^\s=\/]+)(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"']+))?/g)]
+      .map((attr) => attr[1].toLowerCase());
+    const id = attrs.match(/(?:^|\s)id\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"']+))/i);
+    const where = id ? `${tag}#${id[1] ?? id[2] ?? id[3]}` : tag;
+    const seen = new Set();
+    for (const name of names) {
+      if (seen.has(name)) duplicates.push(`${where} ${name}`);
+      seen.add(name);
+    }
+  }
+  return duplicates;
+}
+
 test('system preference follows the browser UI language, defaulting to Korean', () => {
   assert.equal(resolveLocale('system', 'en'), 'en');
   assert.equal(resolveLocale('system', 'en-GB'), 'en');
@@ -74,17 +92,18 @@ test('panel markup and scripts only reference defined message keys', () => {
 
 test('panel markup does not repeat an attribute name on the same tag', () => {
   const html = fs.readFileSync(path.join(EXTENSION_DIR, 'sidepanel.html'), 'utf8');
-  const duplicates = [];
-  for (const match of html.matchAll(/<[a-zA-Z][\w:-]*([^>]*)>/g)) {
-    const names = [...match[1].matchAll(/([^\s=\/]+)(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"']+))?/g)]
-      .map((attr) => attr[1].toLowerCase());
-    const seen = new Set();
-    for (const name of names) {
-      if (seen.has(name)) duplicates.push(name);
-      seen.add(name);
-    }
-  }
-  assert.deepEqual(duplicates, []);
+  assert.deepEqual(duplicateAttributes(html), []);
+});
+
+test('duplicate attribute failures name the tag or its id', () => {
+  assert.deepEqual(
+    duplicateAttributes('<button id="btnOpenHistory" aria-label="기록" aria-label="기록"></button>'),
+    ['button#btnOpenHistory aria-label'],
+  );
+  assert.deepEqual(
+    duplicateAttributes('<div class="a" class="b"></div>'),
+    ['div class'],
+  );
 });
 
 test('panel markup keeps a Korean document language by default', () => {
