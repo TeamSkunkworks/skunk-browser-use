@@ -1479,18 +1479,18 @@ function selectRecentHistory(history, seenStep, lastResultStep) {
     const stepPrefix = item.step != null ? `Step ${item.step}: ` : '';
     const note = item.userNote ? ` User said: ${clipText(item.userNote, 300)}` : '';
     const reasonText = item.reason ? oneLine(item.reason, 300) : '';
-    const reasonBudget = reasonText ? `. ${reasonText}` : '';
     const result = item.result && (lastResultStep == null || item.step !== lastResultStep) ? ` (result: ${clipSnippet(item.result, 200)})` : '';
     const statusLine = `- ${stepPrefix}${item.action || 'unknown'} -> ${item.status || 'success'}${note}\n`;
-    const budgetLine = `- ${stepPrefix}${item.action || 'unknown'} -> ${item.status || 'success'}${reasonBudget}${result}${note}\n`;
-    if (totalLength + budgetLine.length > 2000 && chosen.length > 0) break;
     const label = stepPrefix.trim();
+    const reasonLine = reasonText ? `- ${label ? `${label} ` : ''}${reasonText}\n` : '';
+    const budgetLength = statusLine.length + reasonLine.length + result.length;
+    if (totalLength + budgetLength > 2000 && chosen.length > 0) break;
     chosen.unshift({
       line: statusLine,
-      reasonLine: reasonText ? `- ${label ? `${label} ` : ''}${reasonText}\n` : '',
+      reasonLine,
       excerpt: result ? `- ${label ? `${label} ` : ''}${result.trim()}\n` : '',
     });
-    totalLength += budgetLine.length;
+    totalLength += budgetLength;
   }
   return {
     lines: chosen.map((item) => item.line),
