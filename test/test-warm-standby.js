@@ -76,7 +76,7 @@ test('late startup failure does not close a replacement or claimed session', asy
 test('panel throttles preparation while typing and retries after idle expiry', () => {
   const source = fs.readFileSync(new URL('../extension/sidepanel.js', import.meta.url), 'utf8');
   const startMarker = 'let preparedStandby =';
-  const endMarker = 'let agyState =';
+  const endMarker = 'let agentState =';
   const startIdx = source.indexOf(startMarker);
   const endIdx = source.indexOf(endMarker, startIdx === -1 ? 0 : startIdx);
   assert.notEqual(startIdx, -1, `Expected "${startMarker}" in extension/sidepanel.js`);
@@ -91,7 +91,9 @@ test('panel throttles preparation while typing and retries after idle expiry', (
     currentTab: { url: 'https://news.example.com/a' },
     performance: { now: () => now },
     bridgeClient: { isConnected: true, prepareSession: (options) => calls.push(options) },
-    selectedModel: () => 'flash', selectedEffort: () => 'low', execScope: 'browser',
+    agentState: { loggedIn: true },
+    selectedAgent: () => ({ backend: 'codex', model: 'model-id', effort: 'low', supportsImages: false }),
+    execScope: 'browser',
     modelScreenAllowed: () => false, drawerModelScreenToggle: null,
   });
   vm.runInContext(prepare, context);
@@ -100,6 +102,7 @@ test('panel throttles preparation while typing and retries after idle expiry', (
   now = 19999;
   input();
   assert.equal(calls.length, 1);
+  assert.equal(calls[0].backend, 'codex');
   assert.equal(calls[0].url, 'https://news.example.com/a');
   context.currentTab = { url: 'https://shop.example.org/item' };
   input();

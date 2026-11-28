@@ -27,7 +27,7 @@ import { watchTextExpression } from './scheduled-watch.js';
 import { icon } from './ui-icons.js';
 import { createStatusVerifier } from './status-verifier.js';
 import { renderMarkdown } from './markdown.js';
-import { baseModelIds, nearestEffort, resolveSelectedModel, supportedEfforts } from './model-options.js';
+import { EFFORT_LEVELS, baseModelIds, nearestEffort, resolveSelectedModel, supportedEfforts } from './model-options.js';
 import { DEFAULT_EXEC_SCOPE, imageAttachmentsAllowed, isWiderScope, normalizeExecScope } from './agent/exec-scope.js';
 import { applyTranslations, normalizeLocalePreference, numberLocale, onLocaleChange, resolveLocale, setLocale, t } from './i18n.js';
 import { USER_IMAGE_MAX_COUNT } from './user-images.js';
@@ -44,6 +44,7 @@ import { createSecretSettings, loadSecretEntries } from './secret-settings.js';
 import { parseAllowedHosts } from './agent/risky-actions.js';
 import { renderDiagnosticRows, runConnectionDiagnostics } from './connection-diagnostics.js';
 import { RISKY_HOST_RULES_KEY, normalizeRiskyHostRules, riskyHostBlocksRunStart } from './risky-host-rules.js';
+import { AGENT_MODEL_SETTING_KEYS, agentCliName, agentCliPathEnv, agentSettingKey, normalizeAgentBackend } from './agent-backend.js';
 let previewPlanBeforeRun = false;
 let activeBatch = null;
 
@@ -105,6 +106,8 @@ const bridgeDot = document.getElementById('bridgeDot');
 const bridgeAddrText = document.getElementById('bridgeAddrText');
 const agyDot = document.getElementById('agyDot');
 const agyDrawerBadge = document.getElementById('agyDrawerBadge');
+const drawerBackendSelect = document.getElementById('drawerBackendSelect');
+const drawerCliLabel = document.getElementById('drawerCliLabel');
 const drawerPortInput = document.getElementById('drawerPortInput');
 const drawerPortError = document.getElementById('drawerPortError');
 const btnSaveDrawerPort = document.getElementById('btnSaveDrawerPort');
@@ -237,7 +240,8 @@ function renderConfirmRiskyActionsUI() {
   }
 }
 function modelChipLabel(id) {
-  if (!id || id === 'default') return t('model.default');
+  if (!id || id === 'default') return t(effectiveAgentBackend() === 'agy' ? 'model.default' : 'model.cliDefault');
+  if (effectiveAgentBackend() !== 'agy') return id;
   const words = [];
   for (const part of String(id).split('-')) {
     const prev = words[words.length - 1];
@@ -270,12 +274,35 @@ function selectedModel() {
   return composerModelSelect?.value || 'default';
 }
 
-let availableModels = [];
-let preferredEffort = 'low';
+let agentBackendPreference = '';
+const agentModelSettings = {};
+
+function effectiveAgentBackend() {
+  return agentState.backend || agentBackendPreference || 'agy';
+}
+
+function renderAgentModels() {
+  const backend = effectiveAgentBackend();
+  const models = agentState.loggedIn && Array.isArray(agentState.availableModels) ? agentState.availableModels : [];
+  const saved = agentModelSettings[agentSettingKey(backend, 'preferredModel')];
+  const ids = backend === 'agy'
+    ? baseModelIds(models)
+    : [...new Set(models.filter((id) => typeof id === 'string' && id && id !== 'default'))];
+  renderModelOptions(ids);
+  const fallback = agentState.defaultModel;
+  const model = backend === 'agy' ? resolveSelectedModel(ids, saved, fallback)
+    : [saved, fallback].find((id) => id === 'default' || ids.includes(id)) || 'default';
+  setModelValue(model);
+  renderEffortOptions();
+}
 
 function renderEffortOptions() {
   if (!composerEffortSelect) return;
-  const efforts = supportedEfforts(availableModels, selectedModel());
+  const backend = effectiveAgentBackend();
+  const efforts = backend === 'agy'
+    ? supportedEfforts(agentState.availableModels, selectedModel())
+    : ['default', ...EFFORT_LEVELS];
+  const saved = agentModelSettings[agentSettingKey(backend, 'preferredEffort')];
   composerEffortSelect.innerHTML = '';
   for (const effort of efforts) {
     const opt = document.createElement('option');
@@ -283,21 +310,38 @@ function renderEffortOptions() {
     opt.textContent = t(`effort.${effort}`);
     composerEffortSelect.appendChild(opt);
   }
-  composerEffortSelect.value = nearestEffort(efforts, preferredEffort);
+  composerEffortSelect.value = backend === 'agy' ? nearestEffort(efforts, saved) : efforts.includes(saved) ? saved : 'default';
 }
 
 function selectedEffort() {
-  return composerEffortSelect?.value || 'low';
+  const effort = composerEffortSelect?.value;
+  return effectiveAgentBackend() === 'agy' ? effort || 'low' : effort === 'default' ? undefined : effort;
+}
+
+function selectedAgent() {
+  const backend = effectiveAgentBackend();
+  const model = selectedModel();
+  return {
+    backend,
+    model: backend === 'agy' || model !== 'default' ? model : undefined,
+    effort: selectedEffort(),
+    supportsImages: agentState.supportsImages === true,
+  };
 }
 
 let execScope = DEFAULT_EXEC_SCOPE;
 
 function renderModelScreenAvailability() {
   if (!drawerModelScreenToggle) return;
-  const allowed = imageAttachmentsAllowed(execScope);
-  drawerModelScreenToggle.disabled = !allowed;
+  const scopeAllows = imageAttachmentsAllowed(execScope);
+  const backendAllows = agentState.supportsImages === true;
+  drawerModelScreenToggle.disabled = !scopeAllows || !backendAllows;
   if (drawerModelScreenHint) {
-    drawerModelScreenHint.textContent = t(allowed ? 'settings.modelScreenHint' : 'settings.modelScreenHintDisabled');
+    const key = !scopeAllows ? 'settings.modelScreenHintDisabled'
+      : !agentState.backend ? 'settings.checking'
+      : !backendAllows ? 'settings.modelScreenHintBackend'
+      : 'settings.modelScreenHint';
+    drawerModelScreenHint.textContent = t(key, { cli: agentCliName(effectiveAgentBackend()) });
   }
 }
 
@@ -366,7 +410,7 @@ function renderUserInstructionsCount() {
 
 
 function maybePrepareSession() {
-  if (runActive || !bridgeClient?.isConnected || !secretVaultLoaded) return;
+  if (runActive || !bridgeClient.isConnected || !secretVaultLoaded || !agentState.loggedIn) return;
   const now = performance.now();
   const rawUrl = currentTab?.url || '';
   if (preparedStandby && rawUrl === lastPreparedUrl && now - lastStandbyPrepareAt < 20000) return;
@@ -374,18 +418,20 @@ function maybePrepareSession() {
   lastStandbyPrepareAt = now;
   lastPreparedUrl = rawUrl;
   const hasSecrets = secretVault.entries.length > 0;
+  const { backend, model, effort, supportsImages } = selectedAgent();
   bridgeClient.prepareSession({
-    model: selectedModel(),
-    effort: selectedEffort(),
+    backend,
+    model,
+    effort,
     scope: execScope,
     conversationId,
     url: secretVault.redact(rawUrl),
-    screenToModel: !hasSecrets && modelScreenAllowed({ enabled: drawerModelScreenToggle?.checked === true, scope: execScope, isScheduled: false }),
+    screenToModel: supportsImages && !hasSecrets && modelScreenAllowed({ enabled: drawerModelScreenToggle?.checked === true, scope: execScope, isScheduled: false }),
     userInstructions: secretVault.redact(userInstructions),
   });
 }
-let agyState = { installed: false, loggedIn: false };
-let agyCheckPending = null;
+let agentState = { installed: false, loggedIn: false, supportsImages: false };
+let agentCheckPending = null;
 let submitAwaitingCheck = false;
 let currentTurnElements = null;
 let pendingImages = [];
@@ -484,8 +530,10 @@ const historyView = createHistoryView({
 function connectionStates() {
   const retryReconnect = t('conn.retryReconnect');
   const retryCheck = t('conn.retryCheck');
+  const backend = effectiveAgentBackend();
+  const params = { cli: agentCliName(backend) };
   return {
-    ready: { dot: 'online', title: t('conn.ready.title') },
+    ready: { dot: 'online', title: t('conn.ready.title', params) },
     connecting: { dot: 'connecting', title: t('topbar.connecting') },
     offline: {
       dot: 'offline',
@@ -509,33 +557,38 @@ function connectionStates() {
     },
     notInstalled: {
       dot: 'offline',
-      title: t('conn.missing.title'),
+      title: t('conn.missing.title', params),
       banner: {
         icon: 'terminal',
-        title: t('conn.missing.bannerTitle'),
-        text: [t('conn.missing.textBefore'), { code: 'AGY_PATH' }, t('conn.missing.textAfter')],
+        title: t('conn.missing.bannerTitle', params),
+        text: [t('conn.missing.textBefore', params), { code: agentCliPathEnv(backend) }, t('conn.missing.textAfter')],
         retry: retryCheck,
       },
     },
     notLoggedIn: {
       dot: 'warning',
-      title: t('conn.login.title'),
-      banner: { icon: 'key', title: t('conn.login.bannerTitle'), text: [t('conn.login.text')], retry: retryCheck },
+      title: t('conn.login.title', params),
+      banner: { icon: 'key', title: t('conn.login.bannerTitle', params), text: [t('conn.login.text', params)], retry: retryCheck },
     },
     checkTimeout: {
       dot: 'warning',
-      title: t('conn.timeout.title'),
-      banner: { icon: 'alert', title: t('conn.timeout.bannerTitle'), text: [t('conn.timeout.text')], retry: retryCheck },
+      title: t('conn.timeout.title', params),
+      banner: { icon: 'alert', title: t('conn.timeout.bannerTitle', params), text: [t('conn.timeout.text')], retry: retryCheck },
     },
     checkFailed: {
       dot: 'warning',
-      title: t('conn.failed.title'),
-      banner: { icon: 'alert', title: t('conn.failed.bannerTitle'), text: [t('conn.failed.text')], retry: retryCheck },
+      title: t('conn.failed.title', params),
+      banner: {
+        icon: 'alert',
+        title: t('conn.failed.bannerTitle', params),
+        text: [t(agentState.reason === 'backendMismatch' ? 'conn.backendMismatch' : 'conn.failed.text', params)],
+        retry: retryCheck,
+      },
     },
     error: {
       dot: 'offline',
-      title: t('conn.error.title'),
-      banner: { icon: 'alert', title: t('conn.error.bannerTitle'), text: [t('conn.error.text')], retry: retryCheck },
+      title: t('conn.error.title', params),
+      banner: { icon: 'alert', title: t('conn.error.bannerTitle', params), text: [t('conn.error.text')], retry: retryCheck },
     },
   };
 }
@@ -649,7 +702,8 @@ async function init() {
   const stored = await chrome.storage.local.get([
     'bridgeToken',
     'bridgePort',
-    'preferredEffort',
+    'agentBackend',
+    ...AGENT_MODEL_SETTING_KEYS,
     'visionEnabled',
     'interactiveMaxSteps',
     'interactiveMaxMinutes',
@@ -679,7 +733,10 @@ async function init() {
   contextIcon.innerHTML = icon('globe', 14);
   let token = stored.bridgeToken;
 
-  preferredEffort = nearestEffort([], stored.preferredEffort);
+  agentBackendPreference = normalizeAgentBackend(stored.agentBackend);
+  drawerBackendSelect.value = agentBackendPreference;
+  drawerCliLabel.textContent = `${agentCliName(effectiveAgentBackend())} CLI`;
+  for (const key of AGENT_MODEL_SETTING_KEYS) agentModelSettings[key] = stored[key];
   renderEffortOptions();
   execScope = normalizeExecScope(stored.execScope);
   renderExecScope();
@@ -715,6 +772,10 @@ async function init() {
   await riskyHostSettings.load();
   chrome.storage?.onChanged?.addListener((changes, area) => {
     if (area !== 'local') return;
+    const modelChanges = AGENT_MODEL_SETTING_KEYS.filter((key) => changes[key] && agentModelSettings[key] !== changes[key].newValue);
+    for (const key of modelChanges) agentModelSettings[key] = changes[key].newValue;
+    if (changes.agentBackend) applyAgentBackendPreference(changes.agentBackend.newValue);
+    if (modelChanges.length) renderAgentModels();
     if (changes.userInstructions && document.activeElement !== drawerUserInstructions) {
       userInstructions = String(changes.userInstructions.newValue || '');
       if (drawerUserInstructions) drawerUserInstructions.value = userInstructions;
@@ -851,7 +912,7 @@ function scheduleAutoReconnect() {
 
 function connectBridge(silent = false) {
   const attempt = connectBridgeOnce(silent);
-  return silent ? attempt : trackAgyCheck(attempt);
+  return silent ? attempt : trackAgentCheck(attempt);
 }
 
 let skipOpenStatusCheck = false;
@@ -876,7 +937,7 @@ async function connectBridgeOnce(silent, { skipStatus = false } = {}) {
     resetAutoReconnect();
 
     setBridgeIndicator(true);
-    if (!skipStatus) await verifyAgyStatus();
+    if (!skipStatus) await verifyAgentStatus();
     return true;
   } catch {
     const fetched = await fetchBridgeToken();
@@ -888,7 +949,7 @@ async function connectBridgeOnce(silent, { skipStatus = false } = {}) {
         await openBridgeSocket(skipStatus);
         resetAutoReconnect();
         setBridgeIndicator(true);
-        if (!skipStatus) await verifyAgyStatus();
+        if (!skipStatus) await verifyAgentStatus();
         return true;
       } catch {
         tokenMismatch = true;
@@ -915,6 +976,7 @@ async function connectBridgeOnce(silent, { skipStatus = false } = {}) {
 function handleBridgeStatus(connected) {
   if (!connected) {
     statusVerifier.reset();
+    setAgentStatus();
     setBridgeIndicator(false);
     setAgyBadge(t('agy.badge.offline'));
     setConnectionState('offline');
@@ -923,42 +985,59 @@ function handleBridgeStatus(connected) {
     resetAutoReconnect();
     setBridgeIndicator(true);
     announcePanel();
-    if (!skipOpenStatusCheck) verifyAgyStatus();
+    if (!skipOpenStatusCheck) verifyAgentStatus();
   }
 }
 
 const statusVerifier = createStatusVerifier({
   bridgeClient,
-  onStateChange: (state) => setConnectionState(state),
-  onBadgeChange: (text, tone) => setAgyBadge(text, tone),
-  onModels: async (models, defaultModel) => {
-    const { preferredModel } = await chrome.storage.local.get(['preferredModel']);
-    const baseModels = baseModelIds(models);
-    availableModels = Array.isArray(models) ? models : [];
-    renderModelOptions(baseModels);
-    setModelValue(resolveSelectedModel(baseModels, preferredModel, defaultModel));
-    renderEffortOptions();
+  onStateChange: (state) => {
+    setConnectionState(state);
+    if (state === 'ready' && promptInput.value.trim()) maybePrepareSession();
   },
+  onBadgeChange: (text, tone) => setAgyBadge(text, tone),
+  onStatus: setAgentStatus,
 });
 
-function trackAgyCheck(promise) {
+function setAgentStatus(status = { installed: false, loggedIn: false, supportsImages: false }) {
+  if (agentState.backend !== status.backend) preparedStandby = false;
+  agentState = status;
+  drawerCliLabel.textContent = `${agentCliName(effectiveAgentBackend())} CLI`;
+  renderAgentModels();
+  renderModelScreenAvailability();
+}
+
+function applyAgentBackendPreference(value) {
+  const next = normalizeAgentBackend(value);
+  drawerBackendSelect.value = next;
+  if (next === agentBackendPreference) return;
+  agentBackendPreference = next;
+  statusVerifier.reset();
+  preparedStandby = false;
+  setAgentStatus();
+  diagResult.classList.add('hidden');
+  if (bridgeClient.isConnected) {
+    setAgyBadge(t('settings.checking'));
+    setConnectionState('connecting');
+    verifyAgentStatus();
+  }
+}
+
+function trackAgentCheck(promise) {
   const tracked = promise.finally(() => {
-    if (agyCheckPending === tracked) agyCheckPending = null;
+    if (agentCheckPending === tracked) agentCheckPending = null;
   });
-  agyCheckPending = tracked;
+  agentCheckPending = tracked;
   return tracked;
 }
 
-function verifyAgyStatus(options) {
-  return trackAgyCheck(statusVerifier.verify(options).then((status) => {
-    if (status) agyState = status;
-    return status;
-  }));
+function verifyAgentStatus(options) {
+  return trackAgentCheck(statusVerifier.verify({ ...options, backend: agentBackendPreference || undefined }));
 }
 
 async function retryConnection() {
   if (bridgeClient.isConnected) {
-    await verifyAgyStatus({ force: true });
+    await verifyAgentStatus({ force: true });
   } else {
     await connectBridge();
   }
@@ -972,15 +1051,18 @@ async function runDiagnostics(force) {
   btnRunDiagnostics.disabled = true;
   btnRunDiagnosticsForce.disabled = true;
   try {
+    const preference = agentBackendPreference;
     const rows = await runConnectionDiagnostics({
       bridgeClient,
       connect: () => connectBridgeOnce(true, { skipStatus: true }),
       fetchBridgeToken,
-      checkStatus: verifyAgyStatus,
+      checkStatus: verifyAgentStatus,
+      backend: effectiveAgentBackend(),
       historyStore: runHistoryStore,
       tokenBudget: positiveTokenBudget(drawerMaxTokensInput.value),
       force,
     });
+    if (preference !== agentBackendPreference) return;
     renderDiagnosticRows(diagTableBody, rows);
     diagResult.classList.remove('hidden');
   } finally {
@@ -1141,7 +1223,7 @@ async function validateSubmitPrerequisites(goal, options) {
     submitGate: options.mcpRun ? null : submitGate,
     goal,
     isConnected: Boolean(bridgeClient?.isConnected),
-    agyState,
+    agyState: { installed: agentState.installed, loggedIn: currentConnectionState === 'ready' && agentState.loggedIn },
   });
 
   if (!evaluation.ok) {
@@ -1159,7 +1241,7 @@ async function validateSubmitPrerequisites(goal, options) {
       }
     } else if (evaluation.reason === 'agy_not_ready') {
       if (!options?.silentRefusal) {
-        showSubmitRefusal(goal, t('refuse.agyNotReady'), {
+        showSubmitRefusal(goal, t('refuse.agyNotReady', { cli: agentCliName(options.agent.backend) }), {
           badge: t('refuse.badge'),
           title: t('refuse.title'),
           note: options?.note || '',
@@ -1241,6 +1323,7 @@ function setRunningUI(running, { isScheduled = false, pauseState = 'none' } = {}
     btnResume.classList.toggle('hidden', !showResume);
   }
   btnNewChat.disabled = running;
+  drawerBackendSelect.disabled = running;
   if (composerModelSelect) composerModelSelect.disabled = running;
   if (composerEffortSelect) composerEffortSelect.disabled = running;
   if (composerScopeSelect) composerScopeSelect.disabled = running;
@@ -1403,14 +1486,15 @@ async function executeAgentTurn(goal, turn, options) {
       goal: runGoal,
       targetTabId: options.targetTabId,
       bridgeClient,
-      model: selectedModel(),
-      effort: selectedEffort(),
+      backend: options.agent.backend,
+      model: options.agent.model,
+      effort: options.agent.effort,
       scope: mcp || isScheduled ? DEFAULT_EXEC_SCOPE : execScope,
       mcp,
       mcpGoal: options.mcpGoal === true,
       runId: options.mcpRun?.runId,
       vision: options.mcpGoal ? false : drawerVisionToggle ? drawerVisionToggle.checked : true,
-      screenToModel: mcp ? false : drawerModelScreenToggle?.checked === true,
+      screenToModel: !mcp && options.agent.supportsImages && drawerModelScreenToggle?.checked === true,
       threadContext: priorTurns.map((entry) => secretVault.redact(entry)),
       conversationId: mcp || isScheduled ? '' : conversationId,
       resume: resumed ? { history: resumed.history, step: resumed.step, historyRetry: resumed.historyRetry } : undefined,
@@ -1490,8 +1574,8 @@ async function executeAgentTurn(goal, turn, options) {
       stepCount: turn.stepCount,
       steps: turn.historySteps,
       metrics: turn.runMetrics,
-      model: selectedModel(),
-      effort: selectedEffort(),
+      model: options.agent.model || 'default',
+      effort: options.agent.effort,
       ...(resultSchema ? { resultSchema } : {}),
     });
     const savedThread = await saveTurnToHistory(turn, {
@@ -1634,13 +1718,12 @@ async function handleUserSubmit(promptText, options = {}) {
     setAttachmentHint(t('attach.scopeDenied'));
     return false;
   }
-  if (agyCheckPending) {
+  if (agentCheckPending) {
     if (submitAwaitingCheck) return false;
     submitAwaitingCheck = true;
-    setAttachmentHint(t('attach.checkingAgy'));
+    setAttachmentHint(t('attach.checkingAgy', { cli: agentCliName(effectiveAgentBackend()) }));
     try {
-      await agyCheckPending;
-    } catch {
+      while (agentCheckPending) await agentCheckPending;
     } finally {
       submitAwaitingCheck = false;
       setAttachmentHint('');
@@ -1658,6 +1741,11 @@ async function handleUserSubmit(promptText, options = {}) {
       setAttachmentHint(err.message);
       return false;
     }
+  }
+  options.agent = selectedAgent();
+  if (fromComposer && pendingImages.length > 0 && !options.agent.supportsImages) {
+    setAttachmentHint(t('attach.backendDenied', { cli: agentCliName(options.agent.backend) }));
+    return false;
   }
   if (fromComposer && composerRetry) selectedTargetTabId = null;
   const valid = await validateSubmitPrerequisites(goal, options);
@@ -2743,7 +2831,7 @@ async function addPendingImages(files) {
     preparingImageCount += 1;
     try {
       const prepared = await prepareUserImage(file);
-      if (chatGeneration !== generation) {
+      if (chatGeneration !== generation || !agentState.supportsImages) {
         URL.revokeObjectURL(prepared.previewUrl);
         return;
       }
@@ -2770,6 +2858,10 @@ function handlePromptPaste(e) {
   if (files.length === 0) return;
   if (currentAgentLoop?.isPaused) {
     setAttachmentHint(t('attach.pausedTextOnly'));
+    return;
+  }
+  if (!agentState.supportsImages) {
+    setAttachmentHint(t('attach.backendDenied', { cli: agentCliName(effectiveAgentBackend()) }));
     return;
   }
   addPendingImages(files);
@@ -2931,20 +3023,20 @@ async function runBatchShortcut(item, rows, options = {}) {
             return {
               ok: false,
               outcome: refusedReason === 'stopped' ? 'stopped' : 'error',
-              text: formatBatchRefusalReason(refusedReason),
+              text: formatBatchRefusalReason(refusedReason, agentCliName(effectiveAgentBackend())),
               threadId: null,
               abortBatch: true,
             };
           }
           const savedTurn = savedThread?.turns?.at(-1);
           const tokenTotals = savedTurn?.metrics?.totals;
-          const hasTokens = Boolean(tokenTotals?.tokenReports);
+          const hasTokens = Boolean(tokenTotals?.tokenReports) && Number.isFinite(tokenTotals.totalTokens);
           return {
             ok: Boolean(reply?.ok),
             outcome: reply?.ok ? 'done' : (reply?.outcome || 'error'),
             text: reply?.text || '',
             stepCount: savedTurn?.stepCount || 0,
-            totalTokens: hasTokens ? (Number(tokenTotals.totalTokens) || 0) : 0,
+            totalTokens: hasTokens ? tokenTotals.totalTokens : 0,
             hasTokens,
             threadId: savedThread?.id ?? null,
           };
@@ -3504,16 +3596,21 @@ function handlePromptKeydown(e) {
 async function handleModelChange(e) {
   setModelValue(e.target.value);
   renderEffortOptions();
-  await chrome.storage.local.set({ preferredModel: e.target.value });
+  await saveAgentModelSetting('preferredModel', e.target.value);
   preparedStandby = false;
   if (promptInput.value.trim().length > 0) maybePrepareSession();
 }
 
 async function handleEffortChange(e) {
-  preferredEffort = e.target.value;
-  await chrome.storage.local.set({ preferredEffort });
+  await saveAgentModelSetting('preferredEffort', e.target.value);
   preparedStandby = false;
   if (promptInput.value.trim().length > 0) maybePrepareSession();
+}
+
+async function saveAgentModelSetting(name, value) {
+  const key = agentSettingKey(effectiveAgentBackend(), name);
+  agentModelSettings[key] = value;
+  await chrome.storage.local.set({ [key]: value });
 }
 
 async function handleScopeChange(e) {
@@ -3556,16 +3653,15 @@ async function handleExportSettings() {
 }
 
 async function applyImportedSettings(settings) {
-  if (settings.preferredModel !== undefined) {
-    setModelValue(resolveSelectedModel(baseModelIds(availableModels), settings.preferredModel));
-  }
-  if (settings.preferredEffort !== undefined) preferredEffort = settings.preferredEffort;
+  const modelChanges = AGENT_MODEL_SETTING_KEYS.filter((key) => settings[key] !== undefined);
+  for (const key of modelChanges) agentModelSettings[key] = settings[key];
+  if (settings.agentBackend !== undefined) applyAgentBackendPreference(settings.agentBackend);
+  if (modelChanges.length) renderAgentModels();
   if (settings.execScope !== undefined) execScope = settings.execScope;
-  renderEffortOptions();
   renderExecScope();
   await loadHistorySettings();
   if (settings.siteNotes !== undefined) await siteNoteSettings.load();
-  const sessionChanged = ['preferredModel', 'preferredEffort', 'execScope'].some((key) => settings[key] !== undefined);
+  const sessionChanged = modelChanges.length > 0 || settings.execScope !== undefined;
   if (sessionChanged) {
     preparedStandby = false;
     if (promptInput.value.trim().length > 0) maybePrepareSession();
@@ -3672,6 +3768,10 @@ function setDrawerPortError(invalid) {
 function setupSettingsDrawerListeners() {
   btnOpenSettings.onclick = openSettingsDrawer;
   btnCloseSettings.onclick = closeSettingsDrawer;
+  drawerBackendSelect.onchange = async () => {
+    applyAgentBackendPreference(drawerBackendSelect.value);
+    await chrome.storage.local.set({ agentBackend: agentBackendPreference });
+  };
   settingsDrawer.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') closeSettingsDrawer();
     trapTabFocus(settingsDrawer, e);
@@ -3955,7 +4055,7 @@ async function submitMcpExecution(goal, options, run) {
     mcp: true,
     mcpRun: run,
     onRefused: (reason) => {
-      outcome = { ok: false, error: mcpRefusalText(reason) };
+      outcome = { ok: false, error: mcpRefusalText(reason, agentCliName(effectiveAgentBackend())) };
       mcpRuns.complete(run, false);
     },
     onComplete: (reply) => {

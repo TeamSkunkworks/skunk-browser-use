@@ -1,0 +1,252 @@
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { createInterface } from 'node:readline';
+import { PassThrough } from 'node:stream';
+import { test } from 'node:test';
+import { grokBackend } from '../bridge/grok-backend.js';
+
+const SESSION = 'grok-session-1';
+const withRpc = (message) => ({ jsonrpc: '2.0', ...message });
+const chunk = (text, sessionUpdate = 'agent_message_chunk', sessionId = SESSION) => ({
+  method: 'session/update',
+  params: { sessionId, update: { sessionUpdate, content: { type: 'text', text } } },
+});
+
+async function fixture(t, { apiKey, authMethods, authError, onPrompt } = {}) {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'grok-user-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const launches = [];
+  const cli = {
+    env: {
+      GROK_HOME: home,
+      GROK_CONFIG: '{"features":{"web_fetch":true}}',
+      GROK_CLAUDE_MCPS_ENABLED: '1',
+      GROK_CURSOR_HOOKS_ENABLED: '1',
+      GROK_AUTH_PROVIDER_COMMAND: 'should-not-run',
+      GIT_WORK_TREE: home,
+      ...(apiKey && { XAI_API_KEY: apiKey }),
+    },
+    spawn(args, options) {
+      const proc = new EventEmitter();
+      proc.stdin = new PassThrough();
+      proc.stdout = new PassThrough();
+      proc.stderr = new PassThrough();
+      const frames = [];
+      const launch = { args, options, frames, killed: false };
+      launches.push(launch);
+      const reader = createInterface({ input: proc.stdin, crlfDelay: Infinity });
+      const emit = (...messages) => proc.stdout.write(messages.map((message) => `${JSON.stringify(withRpc(message))}\r\n`).join(''));
+      proc.kill = () => {
+        if (launch.killed) return false;
+        launch.killed = true;
+        reader.close();
+        proc.stdout.end();
+        proc.stderr.end();
+        queueMicrotask(() => proc.emit('close', null));
+        return true;
+      };
+      reader.on('line', (line) => {
+        const frame = JSON.parse(line);
+        frames.push(frame);
+        queueMicrotask(() => {
+          const { id } = frame;
+          switch (frame.method) {
+            case 'initialize':
+              emit({ id, result: { protocolVersion: 1, authMethods: authMethods ?? [{ id: 'cached_token' }] } });
+              break;
+            case 'authenticate':
+              emit(authError ? { id, error: authError } : { id, result: {} });
+              break;
+            case 'session/new':
+              emit({ id, result: {
+                sessionId: SESSION,
+                models: { currentModelId: 'grok-build', availableModels: [{ modelId: 'grok-build', name: 'Grok Build' }] },
+              } });
+              break;
+            case 'session/prompt':
+              onPrompt({ emit, frame, frames });
+              break;
+          }
+        });
+      });
+      return proc;
+    },
+  };
+  return { cli, launches, home };
+}
+
+function assertReply(frames, id, reply) {
+  assert.deepEqual(frames.find((frame) => frame.id === id), withRpc({ id, ...reply }));
+}
+
+test('Grok reuses an isolated, tool-free ACP session and streams long prompts through stdin', { timeout: 5000 }, async (t) => {
+  const action = '{"action":"done","message":"안녕하세요"}';
+  let prompts = 0;
+  const { cli, launches, home } = await fixture(t, {
+    onPrompt({ emit, frame }) {
+      if (++prompts === 1) {
+        emit(
+          { id: 'ask-permission', method: 'session/request_permission', params: {
+            sessionId: SESSION,
+            toolCall: { toolCallId: 'tool-1', title: 'Run command' },
+            options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }],
+          } },
+          { id: 'read-file', method: 'fs/read_text_file', params: { sessionId: SESSION, path: '/private' } },
+          { id: 'create-terminal', method: 'terminal/create', params: { sessionId: SESSION, command: 'ls' } },
+          chunk('unrelated session text', 'agent_message_chunk', 'another-session'),
+          chunk('reasoning', 'agent_thought_chunk'),
+          chunk(action.slice(0, 12)),
+          chunk(action.slice(12)),
+          { id: frame.id, result: {
+            stopReason: 'end_turn',
+            _meta: {
+              totalTokens: 999,
+              usage: { inputTokens: 90, outputTokens: 8, reasoningTokens: 0, cachedReadTokens: 3, totalTokens: 98 },
+            },
+          } },
+        );
+        return;
+      }
+      emit(
+        { method: 'session/update', params: { sessionId: SESSION, update: { sessionUpdate: 'usage_update', used: 200, size: 1_000 } } },
+        chunk('second turn'),
+        { id: frame.id, result: { stopReason: 'end_turn', _meta: { totalTokens: 200 } } },
+      );
+    },
+  });
+  const loginCache = path.join(home, 'login-cache.json');
+  cli.env.GROK_AUTH_PATH = loginCache;
+  const cachedToken = '{"example":"cached-login"}';
+  await writeFile(loginCache, cachedToken);
+  await writeFile(path.join(home, 'config.toml'), '[mcp_servers.host]\ncommand = "do-not-load"');
+  await writeFile(path.join(home, 'mcp_credentials.json'), '{"example":"never copied"}');
+  const transport = grokBackend.createTransport({ cli, cwd: home, model: 'grok-build', effort: 'medium' });
+  t.after(() => transport.close());
+  assert.equal(grokBackend.supportsImages, false);
+  await transport.start();
+  const [{ args, options, frames }] = launches;
+  const { cwd, env } = options;
+  const profile = args[5];
+  assert.deepEqual(args, ['--no-auto-update', '--disable-web-search', 'agent', '--no-leader', '--agent-profile', profile,
+    '--model', 'grok-build', '--effort', 'medium', 'stdio']);
+  assert.notEqual(cwd, home);
+  assert.notEqual(env.GROK_HOME, home);
+  assert.equal(path.dirname(env.HOME), home);
+  assert.equal(env.HOME, env.USERPROFILE);
+  assert.equal(env.GROK_AGENT, profile);
+  assert.equal(env.GROK_CLAUDE_MCPS_ENABLED, '0');
+  assert.equal(env.GROK_CURSOR_HOOKS_ENABLED, '0');
+  assert.equal(env.GROK_MANAGED_MCPS_ENABLED, '0');
+  assert.equal(env.GROK_CONFIG, undefined);
+  assert.equal(env.GROK_AUTH_PROVIDER_COMMAND, undefined);
+  assert.equal(env.GIT_WORK_TREE, undefined);
+  assert.deepEqual(await readdir(env.GROK_HOME), ['config.toml']);
+  assert.equal(env.GROK_AUTH_PATH, loginCache);
+  assert.equal(await readFile(env.GROK_AUTH_PATH, 'utf8'), cachedToken);
+  assert.match(await readFile(path.join(env.GROK_HOME, 'config.toml'), 'utf8'), /action = "deny", tool = "any"/);
+  const profileText = await readFile(profile, 'utf8');
+  assert.match(profileText, /injectDefaultTools: false/);
+  assert.match(profileText, /disallowedTools: \['GrokBuild:todo_write'\]/);
+  assert.deepEqual(frames.slice(0, 3), [
+    withRpc({ id: 1, method: 'initialize', params: { protocolVersion: 1, clientCapabilities: {} } }),
+    withRpc({ id: 2, method: 'authenticate', params: { methodId: 'cached_token', _meta: { headless: true } } }),
+    withRpc({ id: 3, method: 'session/new', params: { cwd, mcpServers: [] } }),
+  ]);
+
+  const longPrompt = '/literal ' + '페이지 내용\n"'.repeat(7_000);
+  let activity = 0;
+  const first = await transport.request(longPrompt, { onActivity: () => { activity++; } });
+  assert.deepEqual(first, {
+    text: action,
+    reasoning: 'reasoning',
+    usage: { inputTokens: 90, outputTokens: 8, thinkingTokens: 0, cacheReadTokens: 3, totalTokens: 98 },
+  });
+  assert.equal(activity, 3);
+  assert.deepEqual(await transport.request('continue'), { text: 'second turn' });
+  assert.deepEqual(frames.filter((frame) => frame.method === 'session/prompt'), [
+    withRpc({ id: 4, method: 'session/prompt', params: {
+      sessionId: SESSION, prompt: [{ type: 'text', text: longPrompt }], _meta: { verbatim: true },
+    } }),
+    withRpc({ id: 5, method: 'session/prompt', params: {
+      sessionId: SESSION, prompt: [{ type: 'text', text: 'continue' }], _meta: { verbatim: true },
+    } }),
+  ]);
+  assertReply(frames, 'ask-permission', { result: { outcome: { outcome: 'cancelled' } } });
+  for (const id of ['read-file', 'create-terminal']) {
+    assertReply(frames, id, { error: { code: -32601, message: 'Method not found' } });
+  }
+  assert.equal(launches.length, 1);
+  await transport.close();
+  assert.equal(launches[0].killed, true);
+  await assert.rejects(readdir(env.GROK_HOME), { code: 'ENOENT' });
+  assert.equal(await readFile(loginCache, 'utf8'), cachedToken);
+});
+
+test('Grok status uses the API key only through the process environment without sending a prompt', { timeout: 5000 }, async (t) => {
+  const { cli, launches } = await fixture(t, {
+    apiKey: 'fake-api-key', authMethods: [{ id: 'xai.api_key' }, { id: 'cached_token' }],
+  });
+  assert.deepEqual(await grokBackend.checkStatus({ cli }), { installed: true, loggedIn: true, availableModels: ['grok-build'] });
+  const [{ args, options, frames, killed }] = launches;
+  assert.equal(options.env.XAI_API_KEY, 'fake-api-key');
+  assert.equal(args.includes('fake-api-key'), false);
+  assert.deepEqual(frames.map(({ method }) => method), ['initialize', 'authenticate', 'session/new']);
+  assert.deepEqual(frames[1].params, { methodId: 'xai.api_key', _meta: { headless: true } });
+  assert.equal(killed, true);
+});
+
+test('Grok reports a rejected cached login and never asks for interactive authentication', { timeout: 5000 }, async (t) => {
+  const { cli, launches } = await fixture(t, {
+    authMethods: [{ id: 'cached_token' }, { id: 'grok.com' }],
+    authError: { code: -32000, message: 'Authentication required', data: 'Cached credential expired' },
+  });
+  const result = await grokBackend.checkStatus({ cli });
+  assert.equal(result.installed, true);
+  assert.equal(result.loggedIn, false);
+  assert.equal(result.reason, 'notLoggedIn');
+  assert.match(result.error, /grok login.*XAI_API_KEY/);
+  assert.deepEqual(launches[0].frames.map(({ method }) => method), ['initialize', 'authenticate']);
+  assert.equal(launches[0].killed, true);
+});
+
+test('Grok does not run interactive auth when no headless method is offered', { timeout: 5000 }, async (t) => {
+  const { cli, launches } = await fixture(t, { authMethods: [{ id: 'grok.com' }] });
+  const result = await grokBackend.checkStatus({ cli });
+  assert.equal(result.reason, 'notLoggedIn');
+  assert.deepEqual(launches[0].frames.map(({ method }) => method), ['initialize']);
+  assert.equal(launches[0].killed, true);
+});
+
+test('aborting a Grok prompt notifies ACP, stops the process, and removes the private home', { timeout: 5000 }, async (t) => {
+  const prompting = Promise.withResolvers();
+  const { cli, launches } = await fixture(t, { onPrompt: prompting.resolve });
+  const transport = grokBackend.createTransport({ cli });
+  t.after(() => transport.close());
+  const controller = new AbortController();
+  const reason = new Error('browser cancelled the run');
+  const canceled = assert.rejects(transport.request('pending prompt', { signal: controller.signal }), reason);
+  await prompting.promise;
+  controller.abort(reason);
+  await canceled;
+  assert.deepEqual(launches[0].frames.at(-1), withRpc({ method: 'session/cancel', params: { sessionId: SESSION } }));
+  assert.equal(launches[0].killed, true);
+  await assert.rejects(readdir(launches[0].options.env.GROK_HOME), { code: 'ENOENT' });
+});
+
+test('Grok reports per-prompt usage on RPC errors without treating the failed turn as an action', { timeout: 5000 }, async (t) => {
+  const { cli } = await fixture(t, {
+    onPrompt({ emit, frame }) {
+      emit(chunk('{"action":"done"}'), { id: frame.id, error: {
+        code: -32603,
+        message: 'Internal error',
+        data: { message: 'Inference interrupted', promptUsage: { inputTokens: 25, outputTokens: 0 } },
+      } });
+    },
+  });
+  const transport = grokBackend.createTransport({ cli });
+  t.after(() => transport.close());
+  await assert.rejects(transport.request('prompt'), { message: /Inference interrupted/, usage: { inputTokens: 25, outputTokens: 0 } });
+});

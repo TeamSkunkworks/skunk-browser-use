@@ -2387,7 +2387,7 @@ async function testAgyLoginRequiresModelList() {
     const states = [];
     const badges = [];
     const verifier = createStatusVerifier({
-      bridgeClient: { checkAgyStatus: () => runSpec({ stdout: '', stderr: notLoggedInStderr, code: 1 }) },
+      bridgeClient: { checkStatus: () => runSpec({ stdout: '', stderr: notLoggedInStderr, code: 1 }) },
       onStateChange: (state) => states.push(state),
       onBadgeChange: (text) => badges.push(text),
     });
@@ -2405,7 +2405,7 @@ async function testAgyLoginRequiresModelList() {
       const failedStates = [];
       const failedBadges = [];
       const failedVerifier = createStatusVerifier({
-        bridgeClient: { checkAgyStatus: async () => ({ installed: true, loggedIn: false, reason, error: 'x', availableModels: [] }) },
+        bridgeClient: { checkStatus: async () => ({ installed: true, loggedIn: false, reason, error: 'x', availableModels: [] }) },
         onStateChange: (value) => failedStates.push(value),
         onBadgeChange: (text) => failedBadges.push(text),
       });
@@ -2425,7 +2425,7 @@ async function testAgyLoginRequiresModelList() {
       const unlistedStates = [];
       const unlistedBadges = [];
       const unlistedVerifier = createStatusVerifier({
-        bridgeClient: { checkAgyStatus: async () => unlisted },
+        bridgeClient: { checkStatus: async () => unlisted },
         onStateChange: (state) => unlistedStates.push(state),
         onBadgeChange: (text) => unlistedBadges.push(text),
       });
@@ -3488,7 +3488,7 @@ async function testReplyDoesNotHang() {
     await assert.rejects(timedOut, /agy 응답이 제한 시간 안에 오지 않았습니다/);
 
     const stopped = client.queryAction({ goal: '중지 확인' });
-    const status = client.checkAgyStatus();
+    const status = client.checkStatus();
     client.stop();
     await assert.rejects(stopped, /작업이 중지되었습니다/);
     answerStatus(socket, lastStatusId(socket), { installed: true, loggedIn: true });
@@ -3590,13 +3590,13 @@ async function testLateStatusResultForTimedOutCheckIsDropped() {
     const client = new BridgeClient({ token: 't', statusTimeoutMs: 40 });
     await client.connect();
     mock.timers.enable({ apis: ['setTimeout'] });
-    const timedOut = trackSettlement(client.checkAgyStatus());
+    const timedOut = trackSettlement(client.checkStatus());
     const timedOutId = lastStatusId(socket);
     mock.timers.tick(40);
     await flush();
     assert.strictEqual(timedOut.status, 'rejected');
     assert.match(timedOut.error.message, /상태 확인 응답 시간 초과/);
-    const newer = trackSettlement(client.checkAgyStatus());
+    const newer = trackSettlement(client.checkStatus());
     const newerId = lastStatusId(socket);
     assert.notStrictEqual(newerId, timedOutId);
     answerStatus(socket, timedOutId, { installed: false, loggedIn: false });
@@ -3621,7 +3621,7 @@ async function testStatusResultWithoutStatusIdResolvesNothing() {
   try {
     const client = new BridgeClient({ token: 't' });
     await client.connect();
-    const status = trackSettlement(client.checkAgyStatus());
+    const status = trackSettlement(client.checkStatus());
     const statusId = lastStatusId(socket);
     const query = trackSettlement(client.queryAction({ goal: '요약해줘' }));
     const queryId = socket.FakeWebSocket.latest.sent.at(-1).id;
@@ -5485,7 +5485,7 @@ async function testIdlessBridgeErrorRejectsQuery() {
     });
     assert.strictEqual((await second).success, true);
 
-    const status = client.checkAgyStatus();
+    const status = client.checkStatus();
     client.stop();
     const stopMsg = socket.FakeWebSocket.latest.sent.at(-1);
     assert.strictEqual(stopMsg.type, 'stop');
@@ -15470,14 +15470,14 @@ async function testDefaultModelFollowsNewerListing() {
   const received = [];
   const verifier = createStatusVerifier({
     bridgeClient: {
-      checkAgyStatus: async () => ({
+      checkStatus: async () => ({
         installed: true,
         loggedIn: true,
         availableModels: relisted,
         defaultModel: pickDefaultModel(relisted),
       }),
     },
-    onModels: (models, defaultModel) => received.push({ models, defaultModel }),
+    onStatus: ({ availableModels: models, defaultModel }) => received.push({ models, defaultModel }),
   });
   await verifier.verify();
   assert.deepStrictEqual(received, [{ models: relisted, defaultModel: 'gemini-3.9-flash-low' }]);
@@ -18139,8 +18139,8 @@ async function testBridgeClientConcurrentCheckStatusWithUniqueIdsResolvesBoth() 
   };
 
   const [res1, res2] = await Promise.all([
-    client.checkAgyStatus(),
-    client.checkAgyStatus(),
+    client.checkStatus(),
+    client.checkStatus(),
   ]);
 
   assert.strictEqual(sentIds.length, 2);
@@ -18163,8 +18163,8 @@ async function testForcedStatusCheckOutlivesDefaultTimeout() {
     const client = new BridgeClient({ token: 't' });
     await client.connect();
     mock.timers.enable({ apis: ['setTimeout'] });
-    const plain = trackSettlement(client.checkAgyStatus());
-    const forced = trackSettlement(client.checkAgyStatus({ force: true }));
+    const plain = trackSettlement(client.checkStatus());
+    const forced = trackSettlement(client.checkStatus({ force: true }));
     const forcedRequest = socket.FakeWebSocket.latest.sent.at(-1);
     mock.timers.tick(17000);
     await flush();
@@ -18267,7 +18267,7 @@ async function testStatusCheckDoesNotBlockBehindRunningQuery() {
 
   const queryPromise = client.queryAction({ runId: 'run-slow-query', step: 1, goal: 'test', url: 'https://example.com' });
 
-  const status = await client.checkAgyStatus();
+  const status = await client.checkStatus();
   assert.strictEqual(typeof status.installed, 'boolean');
 
   releaseQuery();
@@ -18284,7 +18284,7 @@ async function testStatusVerifierStaleFailureCannotOverwriteSuccess() {
   let checkCallCount = 0;
   let delayedReject;
   const mockClient = {
-    checkAgyStatus() {
+    checkStatus() {
       checkCallCount++;
       if (checkCallCount === 1) {
         return new Promise((_, reject) => {
@@ -18852,12 +18852,11 @@ function testRunHistorySearchAndFormatting() {
   assert.deepStrictEqual(cellsOf(thead.children[0]), METRICS_COLUMNS);
   assert.strictEqual(tbody.children.length, 2);
   const tokenCell = (row) => row.children[8];
-  assert.strictEqual(tokenCell(tbody.children[0]).children[0].tagName, 'DETAILS');
-  assert.strictEqual(tokenCell(tbody.children[0]).children[0].children[0].textContent, '1.5k');
-  assert.strictEqual(tokenCell(tbody.children[0]).children[0].children[1].textContent, '입력: 0 · 출력: 0 · 사고: 0 · 캐시 읽기: 0');
+  assert.strictEqual(tokenCell(tbody.children[0]).children.length, 0);
+  assert.strictEqual(tokenCell(tbody.children[0]).textContent, '1.5k');
   assert.strictEqual(tokenCell(tbody.children[1]).children.length, 0);
   assert.strictEqual(tokenCell(tbody.children[1]).textContent, '–');
-  assert.strictEqual(tokenCell(tfoot.children[0]).children[0].children[0].textContent, '1.5k');
+  assert.strictEqual(tokenCell(tfoot.children[0]).textContent, '1.5k');
   assert.ok(tbody.children.every((row) => row.children.every((cell) => cell.tagName === 'TD')));
   assert.deepStrictEqual(cellsOf(tbody.children[0]).slice(0, 8), ['1', '1.2s', '–', '–', '–', '–', '–', '–']);
   assert.deepStrictEqual(cellsOf(tfoot.children[0]).slice(0, 8), ['합계', '1.2s', '–', '–', '–', '–', '–', '–']);

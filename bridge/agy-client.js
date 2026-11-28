@@ -1214,7 +1214,7 @@ ${actionRules(scope)}
 `;
 }
 
-export function buildSessionPreamble({ goal, threadContext, sessionNote, scope, attachmentFiles = [], userInstructions = '', siteNote = null }) {
+export function buildSessionPreamble({ goal, threadContext, sessionNote, scope, attachmentFiles = [], userInstructions = '', siteNote = null, nativeImages = false }) {
   let prompt = `${preamblePrefix(normalizeExecScope(scope))}\n`;
   const instructions = normalizeUserInstructions(userInstructions);
   if (instructions) prompt += `User instructions:\n${instructions}\n`;
@@ -1223,7 +1223,9 @@ export function buildSessionPreamble({ goal, threadContext, sessionNote, scope, 
   if (sessionNote) prompt += `${sessionNote}\n`;
   prompt += `Goal: "${goal}"\n`;
   if (attachmentFiles.length > 0) {
-    prompt += `The user attached images for this goal. They are files in the working directory: ${attachmentFiles.join(', ')}. View them before choosing the first action.\n`;
+    prompt += nativeImages
+      ? 'The user attached images to this message. Examine them before choosing the first action.\n'
+      : `The user attached images for this goal. They are files in the working directory: ${attachmentFiles.join(', ')}. View them before choosing the first action.\n`;
   }
   if (threadContext && threadContext.length > 0) {
     prompt += `\nPrevious turns in this conversation:\n`;
@@ -1590,6 +1592,7 @@ export function buildObservation({
   textSinceStep,
   elementDelta,
   screenFile,
+  nativeImages,
   screenMeta,
   shownLogFailures,
   userNote,
@@ -1656,7 +1659,10 @@ ${fenceUntrusted(pageParts.join('\n'))}
   }
   if (screenFile) {
     const metaNote = formatScreenMetaNote(screenMeta);
-    prompt += `\nA screenshot of the current page is in the working directory as ${screenFile}${metaNote}. View it with view_file before choosing the next action. Use pixel coordinates from this screenshot image for click_at and other coordinate actions.\n`;
+    const source = nativeImages
+      ? `A screenshot of the current page is attached to this message${metaNote}. Examine it before choosing the next action.`
+      : `A screenshot of the current page is in the working directory as ${screenFile}${metaNote}. View it with view_file before choosing the next action.`;
+    prompt += `\n${source} Use pixel coordinates from this screenshot image for click_at and other coordinate actions.\n`;
   }
   if (toolNames.length && !planOnly) {
     prompt += `\nPrefer call_tool when one of the site tools does the step.\n`;

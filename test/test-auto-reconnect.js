@@ -44,13 +44,14 @@ function loadReconnect() {
       if (index >= 0) pending.splice(index, 1);
     },
     statusVerifier: { reset() {} },
+    setAgentStatus() {},
     setBridgeIndicator() {},
     setAgyBadge() {},
     setConnectionState() {},
     announcePanel() {},
-    verifyAgyStatus() { calls.verify += 1; },
+    verifyAgentStatus() { calls.verify += 1; },
     t: (key) => key,
-    trackAgyCheck: (attempt) => attempt,
+    trackAgentCheck: (attempt) => attempt,
     pending,
     calls,
   });

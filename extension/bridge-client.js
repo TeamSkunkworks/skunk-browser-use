@@ -1,5 +1,7 @@
 import { normalizeUserInstructions, normalizeUserNote } from './user-instructions.js';
 import { normalizeSiteNotePayload } from './site-notes.js';
+import { agentCliName } from './agent-backend.js';
+import { t } from './i18n.js';
 
 const QUERY_ACTION_FIELDS = [
   'goal',
@@ -13,6 +15,7 @@ const QUERY_ACTION_FIELDS = [
   'step',
   'history',
   'threadContext',
+  'backend',
   'model',
   'effort',
   'scope',
@@ -205,7 +208,7 @@ export class BridgeClient {
     return promise;
   }
 
-  async checkAgyStatus({ force = false } = {}) {
+  async checkStatus({ force = false, backend } = {}) {
     if (!this.isConnected) {
       await this.connect();
     }
@@ -223,7 +226,7 @@ export class BridgeClient {
       };
 
       const timeout = setTimeout(() => {
-        finish(reject, Object.assign(new Error('agy 상태 확인 응답 시간 초과'), { code: 'status_timeout' }));
+        finish(reject, Object.assign(new Error(t('conn.statusResponseTimeout')), { code: 'status_timeout' }));
       }, force ? Math.max(this.statusTimeoutMs, FORCE_STATUS_TIMEOUT_MS) : this.statusTimeoutMs);
 
       this.pendingRequests.set(id, {
@@ -233,7 +236,7 @@ export class BridgeClient {
       });
 
       try {
-        this.ws.send(JSON.stringify({ type: 'check_status', id, force }));
+        this.ws.send(JSON.stringify({ type: 'check_status', id, force, backend }));
       } catch (err) {
         finish(reject, err);
       }
@@ -275,7 +278,7 @@ export class BridgeClient {
             this.ws.send(JSON.stringify({ type: 'stop' }));
           }
         } catch {}
-        finish(reject, new Error('agy 응답이 제한 시간 안에 오지 않았습니다.'));
+        finish(reject, new Error(t('run.queryTimeout', { cli: agentCliName(params?.backend) })));
       }, this.queryTimeoutMs);
 
       if (signal) {
@@ -374,11 +377,12 @@ export class BridgeClient {
       try { this.ws.send(JSON.stringify({ type: 'end_conversation', conversationId })); } catch {}
     }
   }
-  prepareSession({ model, effort, scope, conversationId, url, screenToModel, userInstructions } = {}) {
+  prepareSession({ backend, model, effort, scope, conversationId, url, screenToModel, userInstructions } = {}) {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       try {
         this.ws.send(JSON.stringify({
           type: 'prepare_session',
+          backend,
           model,
           effort,
           scope,

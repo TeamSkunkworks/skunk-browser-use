@@ -133,6 +133,7 @@ export function devLog(titleOrContext, body = '', extraContext, env = process.en
     kind,
   };
   if (context.conversationId) entry.conversationId = String(context.conversationId);
+  if (context.backend && context.backend !== 'agy') entry.backend = context.backend;
 
   if (kind === 'stdin.preamble') {
     const hash = crypto.createHash('sha256').update(rawText, 'utf8').digest('hex').slice(0, 16);

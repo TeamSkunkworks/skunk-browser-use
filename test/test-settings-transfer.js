@@ -10,6 +10,9 @@ import {
 const exportedAt = new Date(Date.UTC(2026, 10, 10, 1, 2, 3));
 
 const storedSettings = {
+  agentBackend: 'codex',
+  preferredModelCodex: 'gpt-5.4',
+  preferredEffortCodex: 'medium',
   preferredModel: 'gemini-2.5-pro',
   preferredEffort: 'high',
   execScope: 'local-read',
@@ -42,6 +45,9 @@ const savedShortcut = {
 test('export contains only the portable settings and drops secrets, bridge state and run history', () => {
   const data = buildSettingsExport(storedSettings, [], exportedAt);
   assert.deepEqual(data.settings, {
+    agentBackend: 'codex',
+    preferredModelCodex: 'gpt-5.4',
+    preferredEffortCodex: 'medium',
     preferredModel: 'gemini-2.5-pro',
     preferredEffort: 'high',
     execScope: 'local-read',
@@ -74,6 +80,11 @@ test('exported file records the format, version and export time', () => {
   assert.equal(data.exportedAt, '2026-11-10T01:02:03.000Z');
 });
 
+test('an empty backend preference round-trips as the bridge default', () => {
+  const data = buildSettingsExport({ agentBackend: '' }, [], exportedAt);
+  assert.deepEqual(parseSettingsFile(JSON.stringify(data)).settings, { agentBackend: '' });
+});
+
 test('an exported file parses portable settings and shortcut entries without safety mode', () => {
   const data = buildSettingsExport(storedSettings, [savedShortcut], exportedAt);
   const parsed = parseSettingsFile(JSON.stringify(data));
@@ -97,6 +108,7 @@ test('settings with values outside their allowed range are dropped on parse', ()
     format: SETTINGS_FILE_FORMAT,
     version: SETTINGS_FILE_VERSION,
     settings: {
+      agentBackend: 'unsupported',
       preferredModel: 'gemini-2.5-flash',
       execScope: 'root',
       historyEnabled: 'yes',

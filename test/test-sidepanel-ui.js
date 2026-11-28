@@ -451,6 +451,113 @@ function run(name, scenario) {
   return test(name, scenario);
 }
 
+run('에이전트 백엔드: 자동 선택은 CLI 기본 모델을 쓰고 진행 중인 실행은 백엔드를 유지한다', () => {
+  const messages = [];
+  let socket;
+  let releaseFirst;
+  const firstQuery = new Promise((resolve) => { releaseFirst = resolve; });
+  const bridge = (ws) => {
+    socket = ws;
+    ws.onMessage((raw) => {
+      const msg = JSON.parse(String(raw));
+      messages.push(msg);
+      if (msg.type === 'check_status') {
+        const backend = msg.backend ?? 'grok';
+        ws.send(JSON.stringify({
+          type: 'status_result',
+          id: msg.id,
+          backend,
+          supportsImages: backend === 'codex',
+          installed: true,
+          loggedIn: true,
+          availableModels: backend === 'codex' ? ['example-high'] : [],
+        }));
+      } else if (msg.type === 'query_action') {
+        if (messages.filter(({ type }) => type === 'query_action').length === 1) {
+          releaseFirst(msg);
+        } else {
+          ws.send(JSON.stringify({ type: 'action_result', id: msg.id, success: true, action: { action: 'done', message: 'Pinned backend finished' } }));
+        }
+      }
+    });
+  };
+
+  return openSidepanel({ bridge, storage: { uiLocale: 'en', execScope: 'local-read', modelScreenEnabled: true } }, async (page) => {
+    await waitForReady(page);
+    assert.ok(messages.some((msg) => msg.type === 'check_status' && !('backend' in msg)));
+    await page.click('#btnOpenSettings');
+    assert.strictEqual(await page.locator('#drawerBackendSelect').inputValue(), '');
+    assert.strictEqual(await page.locator('#drawerCliLabel').textContent(), 'Grok CLI');
+    assert.strictEqual(await page.locator('#drawerModelScreenToggle').isDisabled(), true);
+    await waitForText(page, '#drawerModelScreenHint', 'Grok cannot receive model screenshots');
+    await page.click('#btnCloseSettings');
+
+    assert.deepStrictEqual(await page.locator('#composerModelSelect option').allTextContents(), ['CLI default model']);
+    await page.locator('#promptInput').evaluate((input) => {
+      const clipboardData = new DataTransfer();
+      clipboardData.items.add(new File(['data'], 'paste.png', { type: 'image/png' }));
+      input.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, clipboardData }));
+    });
+    await waitForText(page, '#attachmentHint', 'Grok cannot receive image attachments');
+    await submitGoal(page, GOAL);
+    const first = await firstQuery;
+    const prepared = messages.find((msg) => msg.type === 'prepare_session');
+    assert.strictEqual(prepared?.backend, 'grok');
+    assert.strictEqual(prepared.screenToModel, false);
+    assert.strictEqual(first.backend, 'grok');
+    assert.strictEqual(first.screenToModel, false);
+    for (const field of ['model', 'effort', 'screenshot', 'attachments']) assert.ok(!(field in first), field);
+    assert.strictEqual(await page.locator('#drawerBackendSelect').isDisabled(), true);
+
+    await page.evaluate(async () => {
+      await chrome.storage.local.set({ agentBackend: 'codex' });
+      chrome.storage.onChanged.emit({ agentBackend: { newValue: 'codex' } }, 'local');
+    });
+    await waitForReady(page);
+    await waitForText(page, '#drawerCliLabel', 'Codex CLI');
+    assert.ok(messages.some((msg) => msg.type === 'check_status' && msg.backend === 'codex'));
+    assert.deepStrictEqual(await page.locator('#composerModelSelect option').allTextContents(), ['example-high', 'CLI default model']);
+    socket.send(JSON.stringify({ type: 'action_result', id: first.id, success: true, action: { action: 'snapshot' } }));
+    await waitForText(page, '.turn-answer', 'Pinned backend finished');
+    assert.deepStrictEqual(messages.filter(({ type }) => type === 'query_action').map(({ backend }) => backend), ['grok', 'grok']);
+    assert.strictEqual(await page.locator('#drawerModelScreenToggle').isDisabled(), false);
+  });
+});
+
+run('에이전트 백엔드: 선택한 CLI의 설치 및 로그인 문제와 연결 진단을 표시한다', () => {
+  const bridge = (ws) => {
+    ws.onMessage((raw) => {
+      const { id, type, backend } = JSON.parse(String(raw));
+      if (type !== 'check_status') return;
+      const status = backend === 'claude'
+        ? { installed: false, loggedIn: false, reason: 'notInstalled' }
+        : backend === 'codex'
+          ? { installed: true, loggedIn: false, reason: 'notLoggedIn', cliPath: '/bin/codex', error: 'Authentication required' }
+          : { installed: true, loggedIn: true, availableModels: ['gemini-3.8-flash-low', 'gemini-3.8-flash-high'] };
+      ws.send(JSON.stringify({ type: 'status_result', id, backend, supportsImages: backend !== 'claude', ...status }));
+    });
+  };
+  return openSidepanel({ bridge, storage: { uiLocale: 'en', agentBackend: 'agy', preferredModel: 'gemini-3.8-flash', preferredEffort: 'high' } }, async (page) => {
+    await waitForReady(page);
+    await page.click('#btnOpenSettings');
+    const select = page.locator('#drawerBackendSelect');
+    await select.selectOption('claude');
+    await waitForText(page, '#connectionBannerTitle', "Can't find the Claude Code CLI");
+    await waitForText(page, '#connectionBannerText', 'CLAUDE_PATH');
+    await select.selectOption('codex');
+    await waitForText(page, '#connectionBannerTitle', 'The Codex CLI is not signed in');
+    await page.click('#btnRunDiagnosticsForce');
+    await waitForText(page, '#diagTableBody', '/bin/codex');
+    await waitForText(page, '#diagTableBody', 'Authentication required');
+    assert.strictEqual(await page.evaluate(async () => (await chrome.storage.local.get('agentBackend')).agentBackend), 'codex');
+    await select.selectOption('agy');
+    await waitForReady(page);
+    await page.click('#btnCloseSettings');
+    assert.strictEqual(await page.locator('#composerModelSelect').inputValue(), 'gemini-3.8-flash');
+    assert.strictEqual(await page.locator('#composerEffortSelect').inputValue(), 'high');
+  });
+});
+
 for (const locale of ['ko', 'en']) for (const cancelMode of ['timeout', 'tool']) run(`MCP 목표: ${locale} ${cancelMode} 실행 전 표시, 진행 중 상태 조회와 실행별 취소를 처리한다`, () => {
   let socket;
   let panel;
@@ -464,18 +571,19 @@ for (const locale of ['ko', 'en']) for (const cancelMode of ['timeout', 'tool'])
     socket.send(JSON.stringify({ type: 'mcp_request', id, tool, args }));
   });
   const goal = '이 PR 페이지의 검사 상태를 확인해 줘';
-  return openSidepanel({ storage: { uiLocale: locale }, bridge: (ws) => {
+  return openSidepanel({ storage: { uiLocale: locale, agentBackend: 'codex' }, bridge: (ws) => {
     socket = ws;
     ws.onMessage(async (raw) => {
       const msg = JSON.parse(String(raw));
       if (msg.type === 'check_status') {
         ws.send(JSON.stringify({
-          type: 'status_result', id: msg.id, installed: true, loggedIn: true,
-          availableModels: ['gemini-3.8-flash'],
+          type: 'status_result', id: msg.id, backend: 'codex', installed: true, loggedIn: true,
+          availableModels: [],
         }));
       }
       if (msg.type === 'query_action') {
         visibleBeforeQuery = await panel.locator('.user-msg').filter({ hasText: goal }).isVisible();
+        assert.strictEqual(msg.backend, 'codex');
         assert.strictEqual(msg.scope, 'browser');
         assert.strictEqual(msg.mcpGoal, true);
         assert.strictEqual(msg.screenToModel, false);
@@ -824,7 +932,7 @@ run('200단계 지표 갱신은 새 본문 행만 생성하고 수정과 초기�
     });
     assert.deepStrictEqual(result, {
       createdCells: 200 * 9 + 9, retained: true, count: 200, token: '1.5k',
-      breakdown: '입력: 1000 · 출력: 0 · 사고: 0 · 캐시 읽기: 0', clearedToken: '–', clearedDetails: null, reset: ['7'], empty: 0,
+      breakdown: '입력: 1000', clearedToken: '–', clearedDetails: null, reset: ['7'], empty: 0,
     });
   }));
 
@@ -856,7 +964,7 @@ run('지표 표의 토큰 상세는 갱신되어도 펼친 상태와 최신 값�
     });
     assert.deepStrictEqual(result, {
       sameBodyDetails: true, bodyOpen: true, bodySummary: '2.5k',
-      bodyBreakdown: '입력: 2000 · 출력: 0 · 사고: 0 · 캐시 읽기: 0', footOpen: true, footSummary: '2.5k',
+      bodyBreakdown: '입력: 2000', footOpen: true, footSummary: '2.5k',
     });
   }));
 
@@ -1556,7 +1664,7 @@ run('상태 확인 예외는 배지를 갱신하고 오래된 실패는 최신 �
       const states = [];
       const pending = [];
       const verifier = createStatusVerifier({
-        bridgeClient: { checkAgyStatus: () => new Promise((resolve, reject) => pending.push({ resolve, reject })) },
+        bridgeClient: { checkStatus: () => new Promise((resolve, reject) => pending.push({ resolve, reject })) },
         onBadgeChange: (...args) => badges.push(args),
         onStateChange: (state) => states.push(state),
       });
@@ -3284,12 +3392,14 @@ run('예약 실행에는 일시정지 버튼을 두지 않고, 일시정지 중 
         ws.send(JSON.stringify({
           type: 'status_result',
           id: msg.id,
+          backend: 'claude',
           installed: true,
           loggedIn: true,
-          availableModels: ['gemini-3.8-flash'],
+          availableModels: [],
         }));
       } else if (msg.type === 'query_action') {
         if (msg.goal === '예약 실행 확인') {
+          assert.strictEqual(msg.backend, 'claude');
           releaseScheduled = () => ws.send(JSON.stringify({
             type: 'action_result',
             id: msg.id,
@@ -3303,7 +3413,7 @@ run('예약 실행에는 일시정지 버튼을 두지 않고, 일시정지 중 
       }
     });
   };
-  await openSidepanel({ bridge }, async (page) => {
+  await openSidepanel({ bridge, storage: { agentBackend: 'claude' } }, async (page) => {
     await waitForReady(page);
     await page.evaluate(() => window.__agyPortObjects[0].onMessage.emit({
       type: 'TRIGGER_SCHEDULED_RUN',

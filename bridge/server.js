@@ -6,8 +6,9 @@ import crypto from 'crypto';
 import { spawnSync } from 'child_process';
 import { WebSocketServer, WebSocket } from 'ws';
 import { fileURLToPath } from 'url';
-import { getAgyStatus, invalidateAgyStatusCache, isAgyLoginFailure } from './agy-client.js';
-import { AgySession, AgySessionError, cleanupStaleDirs, shouldReanchor, REANCHOR_TURN_LIMIT } from './agy-session.js';
+import { isAgyLoginFailure } from './agy-client.js';
+import { AgySessionError, cleanupStaleDirs, shouldReanchor, REANCHOR_TURN_LIMIT } from './agy-session.js';
+import { agentSupportsImages, createAgentSession, getAgentStatus, invalidateAgentStatus, resolveAgentBackend } from './agent-backends.js';
 import { isDevMode, devLog } from './dev-log.js';
 import { runLocalAction } from './local-actions.js';
 import { IMAGE_ATTACHMENT_SCOPE_MESSAGE, imageAttachmentsAllowed, isWiderScope, normalizeExecScope } from '../extension/agent/exec-scope.js';
@@ -192,18 +193,19 @@ function isClientPaused(ws) {
   return Boolean(pausedRuns.get(ws)?.size);
 }
 
-function registerClientRun(ws, runId, scope) {
-  if (typeof runId !== 'string' || !runId) return;
+function registerClientRun(ws, runId, scope, backend) {
+  if (typeof runId !== 'string' || !runId) return backend;
   let runs = clientRuns.get(ws);
   if (!runs) {
     runs = new Map();
     clientRuns.set(ws, runs);
   }
-  if (!runs.has(runId)) runs.set(runId, normalizeExecScope(scope));
+  if (!runs.has(runId)) runs.set(runId, { scope: normalizeExecScope(scope), backend });
+  return runs.get(runId).backend;
 }
 
 function clientRunScope(ws, runId) {
-  return clientRuns.get(ws)?.get(runId) ?? null;
+  return clientRuns.get(ws)?.get(runId)?.scope ?? null;
 }
 
 function assertScopeNotWider(ws, runId, scope, { requireRun = false } = {}) {
@@ -384,13 +386,14 @@ const server = http.createServer((req, res) => {
       res.writeHead(403, { 'Content-Type': 'text/plain' });
       return res.end('Forbidden');
     }
-    getAgyStatus().then((status) => {
+    Promise.resolve().then(() => getAgentStatus(resolveAgentBackend(url.searchParams.get('backend')))).then((status) => {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({
         bridge: 'running',
         host: HOST,
         port: listeningPort(),
-        agy: status,
+        agent: status,
+        ...(status.backend === 'agy' ? { agy: status } : {}),
       }));
     }).catch(() => {
       res.writeHead(500, { 'Content-Type': 'text/plain' });
@@ -519,12 +522,14 @@ export async function closeAllStandbySessions() {
 }
 
 function isLiveSession(session) {
-  return !session.dead && Boolean(session.proc) && (session.proc.exitCode === null || session.proc.exitCode === undefined) && !session.proc.killed;
+  return typeof session.isLive === 'function'
+    ? session.isLive()
+    : !session.dead && Boolean(session.proc) && session.proc.exitCode == null && !session.proc.killed;
 }
 
 function canReuseSession(session, msg) {
   if (!msg?.conversationId || session.conversationId !== msg.conversationId) return false;
-  if (!isLiveSession(session)) return false;
+  if (!isLiveSession(session) || (session.backend || 'agy') !== resolveAgentBackend(msg.backend)) return false;
   return session.scope === normalizeExecScope(msg.scope)
     && (session.model || '') === (msg.model || '')
     && (session.effort || 'low') === (msg.effort || 'low')
@@ -535,8 +540,12 @@ function canReuseSession(session, msg) {
 }
 
 export function armStandbySession(ws, options) {
+  if (resolveAgentBackend(options?.backend) !== 'agy') {
+    closeStandbySession(ws).catch(() => {});
+    return null;
+  }
   const existing = standbySessions.get(ws);
-  if (existing && !existing.dead && existing.proc && (existing.proc.exitCode === null || existing.proc.exitCode === undefined) && !existing.proc.killed) {
+  if (existing && isLiveSession(existing)) {
     const scope = normalizeExecScope(options?.scope);
     const model = options?.model || '';
     const effort = options?.effort || 'low';
@@ -560,6 +569,7 @@ export function armStandbySession(ws, options) {
   closeStandbySession(ws).catch(() => {});
 
   const standby = createSession({
+    backend: 'agy',
     model: options?.model,
     effort: options?.effort,
     scope: options?.scope,
@@ -585,6 +595,7 @@ export function armStandbySession(ws, options) {
 }
 
 export function claimStandbySession(ws, msg, opts) {
+  if (resolveAgentBackend(msg?.backend) !== 'agy') return null;
   const standby = standbySessions.get(ws);
   if (!standby) return null;
   if ((standby.conversationId || '') !== (msg?.conversationId || '')) return null;
@@ -770,7 +781,7 @@ export function forgetClientRunImages(ws) {
   }
 }
 
-const defaultSessionFactory = (msg, opts) => new AgySession({
+const defaultSessionFactory = (msg, opts) => createAgentSession(resolveAgentBackend(msg.backend), {
   model: msg.model,
   effort: msg.effort,
   goal: msg.goal,
@@ -800,6 +811,7 @@ function createSession(msg, opts) {
 }
 
 async function askSessionAttempts(ws, msg, signal, totals) {
+  const backend = resolveAgentBackend(msg.backend);
   const slot = sessionSlot(ws, msg);
   let revives = 0;
   while (true) {
@@ -807,7 +819,8 @@ async function askSessionAttempts(ws, msg, signal, totals) {
     const sessionStartedAt = Date.now();
     let started = null;
     let fromStandby = false;
-    const continues = Boolean(session) && (session.runId === msg.runId || canReuseSession(session, msg));
+    const continues = Boolean(session) && (session.backend || 'agy') === backend
+      && (session.runId === msg.runId || canReuseSession(session, msg));
     if (!continues) {
       const standby = revives === 0 ? claimStandbySession(ws, msg) : null;
       if (session) {
@@ -828,7 +841,7 @@ async function askSessionAttempts(ws, msg, signal, totals) {
       }
     } else if (shouldReanchor(session, msg)) {
       const reason = session.turns >= REANCHOR_TURN_LIMIT ? 'turns' : 'url';
-      console.log(`[Bridge] Re-anchoring agy session (${reason})`);
+      console.log(`[Bridge] Re-anchoring ${backend} session (${reason})`);
       const reanchored = session.runId === msg.runId;
       const standby = claimStandbySession(ws, msg, { reanchored });
       if (session) {
@@ -873,7 +886,7 @@ async function askSessionAttempts(ws, msg, signal, totals) {
       revives += 1;
       await closeSession(ws, slot, Boolean(msg.conversationId));
       if (revives > 2) throw err;
-      console.log(`[Bridge] Reviving agy session (${revives}/2): ${err?.message || 'session error'}`);
+      console.log(`[Bridge] Reviving ${backend} session (${revives}/2): ${err?.message || 'session error'}`);
     }
   }
 }
@@ -901,7 +914,12 @@ export function summarizeTurnMetrics(step, usage, timings) {
     `model ${formatBridgeMs(t.modelMs || 0)}`,
   ];
   if (usage) {
-    parts.push(`tokens in ${usage.inputTokens} (cache ${usage.cacheReadTokens}) out ${usage.outputTokens} think ${usage.thinkingTokens} total ${usage.totalTokens}`);
+    const input = Number.isFinite(usage.inputTokens) ? ` in ${usage.inputTokens}` : '';
+    const cache = Number.isFinite(usage.cacheReadTokens) ? ` (cache ${usage.cacheReadTokens})` : '';
+    const output = Number.isFinite(usage.outputTokens) ? ` out ${usage.outputTokens}` : '';
+    const thinking = Number.isFinite(usage.thinkingTokens) ? ` think ${usage.thinkingTokens}` : '';
+    const total = Number.isFinite(usage.totalTokens) ? ` total ${usage.totalTokens}` : '';
+    parts.push(`tokens${input}${cache}${output}${thinking}${total}`);
   } else {
     parts.push('tokens n/a');
   }
@@ -990,6 +1008,10 @@ wss.on('connection', (ws) => {
     if (msg.type === 'query_action') {
       try {
         assertScopeNotWider(ws, msg.runId, msg.scope);
+        const pinned = clientRuns.get(ws)?.get(msg.runId)?.backend;
+        const backend = msg.backend == null || msg.backend === '' ? (pinned || resolveAgentBackend()) : resolveAgentBackend(msg.backend);
+        if (pinned && pinned !== backend) throw new Error('Cannot change the agent backend of an active run.');
+        msg.backend = registerClientRun(ws, msg.runId, msg.scope, backend);
       } catch (err) {
         console.log(`[Bridge] Step ${msg.step ?? '?'} rejected: ${err.message}`);
         if (ws.readyState === WebSocket.OPEN) {
@@ -1003,7 +1025,6 @@ wss.on('connection', (ws) => {
         return;
       }
       unmarkRunPaused(ws, msg.runId || '');
-      registerClientRun(ws, msg.runId, msg.scope);
     }
     if (msg.type === 'query_action' || msg.type === 'local_action') {
       queryAbortCtrl = new AbortController();
@@ -1013,20 +1034,25 @@ wss.on('connection', (ws) => {
     }
     if (msg.type === 'check_status') {
       (async () => {
+        let backend;
         try {
-          const status = await getAgyStatus({ force: msg.force === true });
+          backend = resolveAgentBackend(msg.backend);
+          const status = await getAgentStatus(backend, { force: msg.force === true });
           if (ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({
               type: 'status_result',
               id: msg.id,
+              backend: status.backend,
+              supportsImages: status.supportsImages,
               installed: status.installed,
               loggedIn: status.loggedIn,
               reason: status.reason,
               error: status.error,
               details: status.details,
               availableModels: status.availableModels || [],
-              defaultModel: pickDefaultModel(status.availableModels),
+              defaultModel: status.backend === 'agy' ? pickDefaultModel(status.availableModels) : status.defaultModel,
               agyPath: status.agyPath,
+              cliPath: status.cliPath,
             }));
           }
         } catch (err) {
@@ -1034,7 +1060,10 @@ wss.on('connection', (ws) => {
             ws.send(JSON.stringify({
               type: 'status_result',
               id: msg.id,
-              installed: false,
+              backend,
+              supportsImages: backend ? agentSupportsImages(backend) : undefined,
+              installed: true,
+              reason: 'exited',
               loggedIn: false,
               error: err.message,
               details: err.message,
@@ -1046,10 +1075,14 @@ wss.on('connection', (ws) => {
       return;
     }
     if (msg.type === 'prepare_session') {
+      let backend;
+      try { backend = resolveAgentBackend(msg.backend); } catch { return; }
+      msg.backend = backend;
       enqueueMessage(ws, async () => {
         const currentSession = sessions.get(ws);
         if (!currentSession || !canReuseSession(currentSession, msg) || shouldReanchor(currentSession, msg)) {
           armStandbySession(ws, {
+            backend,
             model: msg.model,
             effort: msg.effort,
             scope: msg.scope,
@@ -1163,13 +1196,16 @@ wss.on('connection', (ws) => {
           if (!screenshot.ok) {
             throw new Error(screenshot.error);
           }
+          if (!agentSupportsImages(msg.backend) && (attachments.images.length > 0 || msg.screenToModel || screenshot.images.length > 0)) {
+            throw new Error(`${msg.backend} does not support images in the browser bridge.`);
+          }
           if (screenshot.images.length > 0) {
             if (msg.screenToModel !== true) throw new Error('화면을 모델에 보내기가 켜진 질의에서만 화면을 보낼 수 있습니다.');
             if (!imageAttachmentsAllowed(scope)) throw new Error(IMAGE_ATTACHMENT_SCOPE_MESSAGE);
             if (!modelScreenFrameFits(screenshot.images[0].data)) throw new Error('화면 캡처가 모델 전송 크기 제한을 넘습니다.');
           }
           const scopeNote = scope === 'browser' ? '' : ` · scope ${scope}`;
-          console.log(`[Bridge] Querying agy session (${model || 'auto'}${scopeNote}) for step ${step} on ${publicPageUrl(msg.url)}`);
+          console.log(`[Bridge] Querying ${msg.backend} session (${model || 'auto'}${scopeNote}) for step ${step} on ${publicPageUrl(msg.url)}`);
           const result = await askSession(ws, { ...msg, screenshot: screenshot.images[0] ?? null }, abortCtrl.signal);
           if (restriction) validateGoalAction(result.action, restriction, msg.url);
           const finished = result?.action?.action === 'done';
@@ -1210,6 +1246,7 @@ wss.on('connection', (ws) => {
               && (!standbySessions.get(ws)?.conversationId || msg.conversationId === standbySessions.get(ws)?.conversationId)
               && activeSession && activeSession.turns >= REANCHOR_TURN_LIMIT - 1) {
               armStandbySession(ws, {
+                backend: msg.backend,
                 model: msg.model,
                 effort: msg.effort,
                 scope: msg.scope,
@@ -1248,7 +1285,9 @@ wss.on('connection', (ws) => {
           } else {
             console.log(`[Bridge] Step ${step ?? '?'} failed: ${error}`);
             console.log(summarizeTurnMetrics(step, usage, timings));
-            if (isAgyLoginFailure(error)) invalidateAgyStatusCache();
+            if (err?.code === 'AGENT_NOT_LOGGED_IN' || (msg.backend === 'agy' && isAgyLoginFailure(error))) {
+              invalidateAgentStatus(msg.backend);
+            }
             devLog(`step failed (step ${step ?? '?'})`, error, {
               kind: 'error',
               step,
@@ -1318,7 +1357,7 @@ export function startBridge(port = PORT, host = HOST) {
       console.log(`Listening on: ws://${host}:${boundPort}`);
       console.log(`Shared Token: ${maskToken(SHARED_TOKEN)} (full value in bridge/secret.token)`);
       if (isDevMode()) {
-        console.log('Dev mode: logging agy stdin, reasoning, and actions (page content included)');
+        console.log('Dev mode: logging agent CLI prompts, reasoning, and actions (page content included)');
       }
       console.log(`=================================================`);
       resolve({ server, port: boundPort, host, token: SHARED_TOKEN });

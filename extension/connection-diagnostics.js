@@ -1,6 +1,7 @@
 import { t } from './i18n.js';
 import { formatTokenCount } from './agent/run-metrics.js';
 import { outcomeLabel } from './run-history.js';
+import { agentCliName, agentCliPathEnv } from './agent-backend.js';
 
 const STATE_DOT_CLASS = Object.freeze({ ok: 'online', warn: 'warning', fail: 'offline', skip: '' });
 const BUDGET_WARN_RATIO = 0.8;
@@ -8,11 +9,12 @@ const LOGIN_FAILURE_KEYS = Object.freeze({
   notLoggedIn: ['diag.login.notLoggedIn', 'diag.login.guidance'],
   timeout: ['diag.login.timeout', 'diag.login.timeoutGuidance'],
   noModels: ['diag.login.noModels', 'diag.login.noModelsGuidance'],
+  backendMismatch: ['conn.backendMismatch', 'diag.status.guidance'],
 });
 
-const row = (key, state, value, guidance = '') => ({ key, label: t(`diag.row.${key}`), state, value, guidance });
-const skippedRow = (key) => row(key, 'skip', t('diag.skip.needBridge'));
-const statusFailedRow = (key) => row(key, 'fail', t('diag.status.failed'), t('diag.status.guidance'));
+const row = (key, state, value, guidance = '', params) => ({ key, label: t(`diag.row.${key}`, params), state, value, guidance });
+const skippedRow = (key, params) => row(key, 'skip', t('diag.skip.needBridge'), '', params);
+const statusFailedRow = (key, params) => row(key, 'fail', t('diag.status.failed'), t('diag.status.guidance'), params);
 const recency = (entry) => Number(entry.updatedAt) || Number(entry.startedAt) || 0;
 
 async function connectBridge(bridgeClient, connect) {
@@ -43,21 +45,34 @@ async function tokenRow(bridgeClient, fetchBridgeToken, connected) {
   return row('token', 'fail', t('diag.token.mismatch'), t('diag.token.guidance'));
 }
 
-function agyPathRow(status) {
-  if (!status) return statusFailedRow('agyPath');
-  const path = status.agyPath || t('diag.agyPath.unknown');
-  if (!status.installed) return row('agyPath', 'fail', path, t('diag.agyPath.guidance'));
-  return row('agyPath', 'ok', path);
+function statusGuidance(status, guidance) {
+  return [...new Set([guidance, status.error, status.details].filter((value) => typeof value === 'string' && value.trim()))].join(' ');
 }
 
-function agyLoginRow(status) {
-  if (!status) return statusFailedRow('agyLogin');
-  if (status.loggedIn) {
-    return row('agyLogin', 'ok', t('diag.login.ok', { count: status.availableModels?.length ?? 0 }));
+function cliPathRow(status, params) {
+  if (!status) return statusFailedRow('agyPath', params);
+  const path = (status.backend && status.backend !== 'agy' ? status.cliPath : status.agyPath || status.cliPath) || t('diag.agyPath.unknown');
+  if (!status.installed) {
+    const guidance = t(status.reason === 'backendMismatch' ? 'conn.backendMismatch' : 'diag.agyPath.guidance', params);
+    return row('agyPath', 'fail', path, statusGuidance(status, guidance), params);
   }
-  if (!status.installed) return row('agyLogin', 'skip', t('diag.login.skipNotInstalled'));
+  return row('agyPath', 'ok', path, '', params);
+}
+
+function cliLoginRow(status, params) {
+  if (!status) return statusFailedRow('agyLogin', params);
+  if (status.loggedIn) {
+    const count = status.availableModels?.length ?? 0;
+    const value = count || !status.backend || status.backend === 'agy'
+      ? t('diag.login.ok', { count })
+      : t('diag.login.cliDefault');
+    return row('agyLogin', 'ok', value, statusGuidance(status), params);
+  }
+  if (!status.installed && status.reason !== 'backendMismatch') {
+    return row('agyLogin', 'skip', t('diag.login.skipNotInstalled', params), '', params);
+  }
   const [valueKey, guidanceKey] = LOGIN_FAILURE_KEYS[status.reason] || ['diag.login.error', 'diag.login.errorGuidance'];
-  return row('agyLogin', 'fail', t(valueKey), t(guidanceKey));
+  return row('agyLogin', 'fail', t(valueKey, params), statusGuidance(status, t(guidanceKey, params)), params);
 }
 
 function latestEntry(entries) {
@@ -107,12 +122,15 @@ export async function runConnectionDiagnostics({
   fetchBridgeToken,
   checkStatus,
   historyStore,
+  backend,
   tokenBudget = null,
   force = false,
 }) {
   const connected = await connectBridge(bridgeClient, connect);
   let status = connected ? await checkStatus({ force }) : undefined;
   if (connected && !status) status = await checkStatus({ force: false });
+  const cliBackend = status?.backend || backend;
+  const params = { cli: agentCliName(cliBackend), pathEnv: agentCliPathEnv(cliBackend) };
   const [token, run] = await Promise.all([
     tokenRow(bridgeClient, fetchBridgeToken, connected),
     readRuns(historyStore),
@@ -120,8 +138,8 @@ export async function runConnectionDiagnostics({
   return [
     bridgeRow(connected),
     token,
-    connected ? agyPathRow(status) : skippedRow('agyPath'),
-    connected ? agyLoginRow(status) : skippedRow('agyLogin'),
+    connected ? cliPathRow(status, params) : skippedRow('agyPath', params),
+    connected ? cliLoginRow(status, params) : skippedRow('agyLogin', params),
     usageRow(run),
     budgetRow(run, tokenBudget),
   ];

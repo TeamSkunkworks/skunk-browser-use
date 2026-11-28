@@ -1,0 +1,133 @@
+import path from 'node:path';
+import { runAgentProcess } from './agent-process.js';
+
+const AUTH_FAILURE = /\b(?:not logged in|authentication (?:failed|required)|unauthorized|invalid api key|incorrect api key|missing api key|401\s+unauthorized)\b/i;
+const MISSING_THREAD = /no (?:saved )?(?:session|thread) found|(?:session|thread|rollout path) not found/i;
+const THREAD_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const AUTH_STORE = 'cli_auth_credentials_store="auto"';
+const DISABLED_FEATURES = [
+  'shell_tool', 'unified_exec', 'shell_snapshot', 'apps', 'plugins', 'hooks', 'view_image',
+  'browser_use', 'computer_use', 'multi_agent', 'multi_agent_v2', 'skill_search', 'skill_mcp_dependency_install',
+];
+const USAGE_FIELDS = [
+  ['inputTokens', 'input_tokens'],
+  ['outputTokens', 'output_tokens'],
+  ['thinkingTokens', 'reasoning_output_tokens'],
+  ['cacheReadTokens', 'cached_input_tokens'],
+];
+
+async function checkStatus({ cli }) {
+  if (!cli) return { installed: false, loggedIn: false, reason: 'notInstalled', error: 'Codex CLI is not installed.' };
+  try {
+    const { code, stdout, stderr } = await runAgentProcess(cli, ['-c', AUTH_STORE, 'login', 'status'], { timeoutMs: 10_000 });
+    if (code === 0 || (code === 1 && /not logged in/i.test(`${stdout}\n${stderr}`) && cli.env?.CODEX_API_KEY?.trim())) {
+      return { installed: true, loggedIn: true };
+    }
+    if (AUTH_FAILURE.test(`${stdout}\n${stderr}`)) {
+      return { installed: true, loggedIn: false, reason: 'notLoggedIn', error: 'Run codex login or set CODEX_API_KEY.' };
+    }
+    return { installed: true, loggedIn: false, reason: 'exited', error: 'Codex login status could not be determined.' };
+  } catch (err) {
+    const missing = err.code === 'ENOENT';
+    return {
+      installed: !missing,
+      loggedIn: false,
+      reason: missing ? 'notInstalled' : err.code === 'timeout' ? 'timeout' : 'exited',
+      error: missing ? 'Codex CLI could not be launched.' : err.message,
+    };
+  }
+}
+
+function turnUsage(snapshot, previous, resumed) {
+  if (!snapshot || (resumed && !previous)) return undefined;
+  const usage = {};
+  for (const [key, source] of USAGE_FIELDS) {
+    const current = snapshot[source];
+    const baseline = resumed ? previous[source] : 0;
+    if (!Number.isSafeInteger(current) || current < 0 || !Number.isSafeInteger(baseline) || baseline < 0) continue;
+    if (current < baseline) return undefined;
+    usage[key] = current - baseline;
+  }
+  if (usage.inputTokens !== undefined && usage.outputTokens !== undefined) {
+    usage.totalTokens = usage.inputTokens + usage.outputTokens;
+  }
+  return Object.keys(usage).length ? usage : undefined;
+}
+
+function createTransport({ cli, cwd, model, effort }) {
+  const lifetime = new AbortController();
+  const baseArgs = [
+    'exec', '--json', '--skip-git-repo-check', '--ignore-user-config', '--ignore-rules', '--sandbox', 'read-only',
+    '-c', 'approval_policy="never"', '-c', 'web_search="disabled"', '-c', AUTH_STORE,
+    '-c', 'project_root_markers=[]', '-c', 'project_doc_max_bytes=0',
+  ];
+  for (const feature of DISABLED_FEATURES) baseArgs.push('-c', `features.${feature}=false`);
+  if (process.platform === 'win32') baseArgs.push('-c', 'windows.sandbox="unelevated"');
+  if (model) baseArgs.push(`--model=${model}`);
+  if (effort) baseArgs.push('-c', `model_reasoning_effort=${JSON.stringify(effort)}`);
+  let threadId;
+  let previousUsage;
+
+  return {
+    async request(prompt, { signal, onActivity, imagePaths = [] } = {}) {
+      const requestSignal = signal ? AbortSignal.any([lifetime.signal, signal]) : lifetime.signal;
+      requestSignal.throwIfAborted();
+      const args = [...baseArgs];
+      if (threadId) args.push('resume', threadId);
+      for (const imagePath of imagePaths) {
+        const relative = path.relative(cwd, imagePath);
+        if (relative.includes(',')) throw new Error('Codex image paths cannot contain commas.');
+        args.push('--image', relative);
+      }
+      const reasoning = [];
+      let text = '';
+      let startedId;
+      let completed;
+      let failure;
+      let streamError;
+      try {
+        const { code, stderr } = await runAgentProcess(cli, args, {
+          cwd, signal: requestSignal, input: prompt,
+          onLine(line) {
+            let event;
+            try { event = JSON.parse(line); } catch { return; }
+            if (typeof event?.type !== 'string') return;
+            onActivity?.();
+            switch (event.type) {
+              case 'thread.started': startedId = event.thread_id; break;
+              case 'item.completed':
+                if (event.item?.type === 'agent_message' && typeof event.item.text === 'string') text = event.item.text;
+                if (event.item?.type === 'reasoning' && typeof event.item.text === 'string') reasoning.push(event.item.text);
+                break;
+              case 'turn.completed': completed = event; break;
+              case 'turn.failed': failure = event.error?.message ?? 'Codex turn failed.'; break;
+              case 'error': streamError = event.message; break;
+            }
+          },
+        });
+        if (code !== 0 || failure || !completed) {
+          const message = failure || streamError || stderr.trim() || 'Codex exited before completing the turn.';
+          const error = new Error(message);
+          if (AUTH_FAILURE.test(message)) error.code = 'notLoggedIn';
+          else if (MISSING_THREAD.test(message)) error.code = 'sessionEnded';
+          throw error;
+        }
+        if (typeof startedId !== 'string' || !THREAD_ID.test(startedId) || (threadId && startedId !== threadId)) {
+          throw Object.assign(new Error('Codex did not return the expected thread ID.'), { code: 'sessionEnded' });
+        }
+        const usage = turnUsage(completed.usage, previousUsage, Boolean(threadId));
+        previousUsage = completed.usage;
+        threadId = startedId;
+        return { text, usage, reasoning: reasoning.join('\n') || undefined };
+      } catch (err) {
+        if (threadId) previousUsage = undefined;
+        throw err;
+      }
+    },
+    async close() {
+      lifetime.abort(Object.assign(new Error('Codex transport is closed.'), { code: 'sessionEnded' }));
+    },
+  };
+}
+
+export const codexBackend = { supportsImages: true, checkStatus, createTransport };

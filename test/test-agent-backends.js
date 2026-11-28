@@ -1,0 +1,161 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import path from 'node:path';
+import fs from 'node:fs';
+import { test } from 'node:test';
+import { WebSocket } from 'ws';
+import { CliSession, createAgentSession, resolveAgentBackend } from '../bridge/agent-backends.js';
+import { AgySession } from '../bridge/agy-session.js';
+import { findAgentCli, runAgentProcess } from '../bridge/agent-process.js';
+import { closeAllSessions, resetSessionFactory, setSessionFactory, startBridge } from '../bridge/server.js';
+import { isolateTempDir, wsAuth } from './test-helpers.js';
+
+const page = { url: 'https://example.test/', snapshotText: 'A product page', history: [], step: 1 };
+
+function reply(ws, message) {
+  return new Promise((resolve) => {
+    const receive = (data) => {
+      const payload = JSON.parse(data);
+      if (payload.id !== message.id) return;
+      ws.off('message', receive);
+      resolve(payload);
+    };
+    ws.on('message', receive);
+    ws.send(JSON.stringify(message));
+  });
+}
+
+test('the unset default keeps agy; explicit settings override the bridge default', () => {
+  assert.equal(resolveAgentBackend(undefined, {}), 'agy');
+  assert.ok(createAgentSession(resolveAgentBackend(undefined, {}), {}) instanceof AgySession);
+  assert.equal(resolveAgentBackend('', { AGENT_BACKEND: 'grok' }), 'grok');
+  assert.equal(resolveAgentBackend('agy', { AGENT_BACKEND: 'grok' }), 'agy');
+  assert.throws(() => resolveAgentBackend('constructor'), /Agent backend/);
+});
+
+test('an explicit executable receives multiline UTF-8 prompts over stdin and returns stream lines', { timeout: 5000 }, async () => {
+  const cli = findAgentCli('claude', { ...process.env, CLAUDE_PATH: process.execPath });
+  const echo = 'process.stdin.setEncoding("utf8"); let text = ""; process.stdin.on("data", c => text += c); process.stdin.on("end", () => process.stdout.write(JSON.stringify({ text }) + "\\n"));';
+  const prompt = '첫 줄: "quote" & dash\n둘째 줄: 😀';
+  const lines = [];
+  const { code } = await runAgentProcess(cli, ['-e', echo], { input: prompt, onLine: (line) => lines.push(JSON.parse(line)) });
+  assert.equal(code, 0);
+  assert.deepEqual(lines, [{ text: prompt }]);
+});
+
+test('an alternative CLI uses common scope validation, retry and per-turn usage', async () => {
+  isolateTempDir();
+  const prompts = [];
+  const responses = [
+    { text: '{"action":"shell","command":"echo test"}', usage: { inputTokens: 5, totalTokens: 7 } },
+    { text: '{"action":"click","ref":2}', usage: { inputTokens: 8, totalTokens: 10 } },
+    { text: '{"action":"done","message":"next turn"}', usage: { outputTokens: 3, totalTokens: 3 } },
+  ];
+  const session = new CliSession({ backend: 'codex', goal: 'Select the product' }, {
+    createTransport: () => ({
+      async request(prompt) {
+        prompts.push(prompt);
+        return responses.shift();
+      },
+      async close() {},
+    }),
+  }, {});
+  try {
+    await session.start();
+    const first = await session.ask(page);
+    assert.equal(first.action.action, 'click');
+    assert.equal(first.action.ref, 2);
+    assert.equal(first.attempt, 2);
+    assert.deepEqual(first.usage, { inputTokens: 13, totalTokens: 17 });
+    assert.match(prompts[1], /shell/i);
+    session.beginRun({ runId: 'followup', goal: 'Give the result' });
+    const second = await session.ask({ ...page, step: 2 });
+    assert.equal(second.action.message, 'next turn');
+    assert.deepEqual(second.usage, { outputTokens: 3, totalTokens: 3 });
+    assert.match(prompts[2], /Give the result/);
+    assert.doesNotMatch(prompts[2], /You are a browser automation agent/);
+  } finally {
+    await session.close();
+  }
+});
+
+test('stopping an alternative CLI cancels its request and cleans the session workspace', { timeout: 5000 }, async () => {
+  const caller = new AbortController();
+  let onRequest;
+  const requested = new Promise((resolve) => { onRequest = resolve; });
+  const session = new CliSession({ backend: 'claude' }, {
+    createTransport: () => ({
+      request(_prompt, { signal }) {
+        return new Promise((resolve, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+          onRequest();
+        });
+      },
+      async close() {},
+    }),
+  }, {});
+  await session.start();
+  const dir = session.dir;
+  const result = session.ask(page, caller.signal);
+  const rejected = assert.rejects(result, { code: 'AGY_SESSION_ABORTED' });
+  try {
+    await requested;
+    caller.abort();
+    await rejected;
+    assert.equal(session.isLive(), false);
+  } finally {
+    await session.close();
+  }
+  assert.equal(fs.existsSync(dir), false);
+});
+
+test('the bridge reports the chosen CLI and will not switch backends inside an active run', { timeout: 5000 }, async () => {
+  const env = { ...process.env };
+  const scratch = isolateTempDir();
+  process.env.AGENT_BACKEND = 'claude';
+  process.env.CLAUDE_PATH = path.join(scratch, 'missing-claude');
+  process.env.CODEX_PATH = path.join(scratch, 'missing-codex');
+  const bridge = await startBridge(0);
+  const ws = new WebSocket(`ws://127.0.0.1:${bridge.port}/`, wsAuth(bridge.token));
+  const launched = [];
+  const closed = [];
+  setSessionFactory((msg) => {
+    const backend = msg.backend;
+    launched.push(backend);
+    return {
+      backend, runId: msg.runId, conversationId: msg.conversationId, model: '', effort: 'low', scope: 'browser',
+      turns: 0,
+      isLive: () => true,
+      async start() {},
+      beginRun() { this.runId = msg.runId; },
+      async ask() { return { action: { action: 'snapshot' } }; },
+      async close() { closed.push(backend); },
+    };
+  });
+  try {
+    await once(ws, 'open');
+    const status = await reply(ws, { type: 'check_status', id: 's' });
+    assert.equal(status.backend, 'claude');
+    assert.equal(status.installed, false);
+    assert.match(status.error, /CLAUDE_PATH/);
+    const explicit = await reply(ws, { type: 'check_status', id: 's2', backend: 'codex' });
+    assert.equal(explicit.backend, 'codex');
+    assert.match(explicit.error, /CODEX_PATH/);
+
+    const query = { type: 'query_action', runId: 'r', conversationId: 'c', goal: 'show the page', ...page };
+    assert.equal((await reply(ws, { ...query, id: 'q1' })).success, true);
+    assert.match((await reply(ws, { ...query, id: 'q2', backend: 'codex' })).error, /active run/);
+    assert.equal((await reply(ws, { ...query, id: 'q3', runId: 'r2', backend: 'codex' })).success, true);
+    assert.deepEqual(launched, ['claude', 'codex']);
+    assert.deepEqual(closed, ['claude']);
+  } finally {
+    ws.terminate();
+    await closeAllSessions();
+    await new Promise((resolve) => bridge.server.close(resolve));
+    resetSessionFactory();
+    for (const key of ['AGENT_BACKEND', 'CLAUDE_PATH', 'CODEX_PATH']) {
+      if (env[key] === undefined) delete process.env[key];
+      else process.env[key] = env[key];
+    }
+  }
+});

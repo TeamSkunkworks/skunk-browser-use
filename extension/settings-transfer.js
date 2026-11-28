@@ -5,6 +5,7 @@ import { MAX_DAYS_CAP, MAX_ENTRIES_CAP } from './run-history.js';
 import { normalizeReplayPath } from './agent/replay.js';
 import { normalizeResultSchema } from './agent/result-schema.js';
 import { normalizeSiteNotes } from './site-notes.js';
+import { AGENT_BACKENDS, AGENT_MODEL_SETTING_KEYS } from './agent-backend.js';
 
 export const SETTINGS_FILE_FORMAT = 'agy-browser-use-settings';
 export const SETTINGS_FILE_VERSION = 1;
@@ -18,8 +19,8 @@ const isBoolean = (value) => typeof value === 'boolean';
 const boundedInteger = (max) => (value) => Number.isInteger(value) && value >= 1 && value <= max;
 
 const SETTING_VALIDATORS = Object.freeze({
-  preferredModel: isNonEmptyString,
-  preferredEffort: isNonEmptyString,
+  agentBackend: (value) => value === '' || AGENT_BACKENDS.includes(value),
+  ...Object.fromEntries(AGENT_MODEL_SETTING_KEYS.map((key) => [key, isNonEmptyString])),
   execScope: (value) => EXEC_SCOPES.includes(value),
   uiLocale: (value) => LOCALE_PREFERENCES.includes(value),
   historyEnabled: isBoolean,
