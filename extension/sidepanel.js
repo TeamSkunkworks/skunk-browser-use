@@ -3207,12 +3207,12 @@ function closeSettingsDrawer() {
 }
 
 function openScheduledHistory({ threadId = null, view } = {}) {
+  if (historyView.isOpen()) historyView.close();
   if (!threadId && view === 'shortcuts') {
     openSettingsDrawer();
     return;
   }
   if (view === 'chat') {
-    if (historyView.isOpen()) historyView.close();
     if (!settingsDrawer.classList.contains('hidden')) closeSettingsDrawer();
     return;
   }
