@@ -198,12 +198,6 @@ export class BridgeClient {
       } else if (msg.type === 'status_result' && msg.id) {
         const handler = this.pendingRequests.get(msg.id);
         if (handler?.kind === 'status') handler.resolve(msg);
-      } else if (msg.type === 'pong') {
-        const handler = this.pendingRequests.get('ping');
-        if (handler) {
-          this.pendingRequests.delete('ping');
-          handler.resolve(msg);
-        }
       } else if ((msg.type === 'mcp_request' || msg.type === 'mcp_timeout') && msg.id) {
         this.onMcpRequest?.(msg);
       }
@@ -420,13 +414,4 @@ export class BridgeClient {
     return this.send({ type: 'mcp_result', id, ok: ok === true, result, error });
   }
 
-
-
-  disconnect() {
-    if (this.ws) {
-      try { this.ws.close(); } catch {}
-      this.ws = null;
-      this.isConnected = false;
-    }
-  }
 }

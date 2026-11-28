@@ -894,7 +894,7 @@ async function testBridgeLocalActionProtocol() {
     const rejectedViaClient = await client.runLocalAction({ action: 'write_file', path: path.join(dir, 'w.txt'), content: 'x' }, 'local-read', 'client-run');
     assert.strictEqual(rejectedViaClient.success, false);
     assert.ok(!fs.existsSync(path.join(dir, 'w.txt')));
-    client.disconnect();
+    client.ws?.close();
   } finally {
     ws.close();
     bridge.server.close();

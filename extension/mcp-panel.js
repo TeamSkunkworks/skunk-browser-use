@@ -1,7 +1,8 @@
 import { formatObservationLines } from './agent/dom-snapshot.js';
-import { publicPageUrl } from './agent/page-tools.js';
+import { clipAppendEllipsis, publicPageUrl } from './agent/page-tools.js';
 import { t } from './i18n.js';
 import { searchThreads } from './run-history.js';
+import { historyLimit } from './mcp-shared.js';
 import { DEFAULT_EXEC_SCOPE } from './agent/exec-scope.js';
 import { normalizeMcpAllowedHosts } from './mcp-policy.js';
 import { validateResultSchema } from './agent/result-schema.js';
@@ -11,8 +12,6 @@ export const MCP_TOOL_NAMES = Object.freeze(['list_shortcuts', 'run_shortcut', '
 export const MCP_RUN_SCOPE = DEFAULT_EXEC_SCOPE;
 const TEXT_LIMIT = 4000;
 const ELEMENT_LIMIT = 80;
-const HISTORY_LIMIT_DEFAULT = 10;
-const HISTORY_LIMIT_MAX = 20;
 const SHORTCUT_COMMAND_MAX = 200;
 const SHORTCUT_TITLE_MAX = 200;
 const PLACEHOLDER_NAME_MAX = 80;
@@ -95,13 +94,6 @@ export function createMcpRunController({ onProgress = () => {}, onStop = (loop) 
   };
 }
 
-function clip(text, limit) {
-  const value = String(text ?? '');
-  if (value.length <= limit) return value;
-  const end = /[\uD800-\uDBFF]/.test(value[limit - 1]) ? limit - 1 : limit;
-  return `${value.slice(0, end)}…`;
-}
-
 export function normalizeShortcutCommand(value) {
   const text = String(value ?? '').trim();
   if (!text) return '';
@@ -136,12 +128,12 @@ export function formatShortcutSummary(shortcut, redact) {
   const command = normalizeShortcutCommand(applyRedact(shortcut.command, redact));
   if (!command || command === '/' || command.length > SHORTCUT_COMMAND_MAX) return null;
   const rawTitle = typeof shortcut.title === 'string' ? shortcut.title.trim() : '';
-  const title = clip(applyRedact(rawTitle || command, redact), SHORTCUT_TITLE_MAX) || command;
+  const title = clipAppendEllipsis(applyRedact(rawTitle || command, redact), SHORTCUT_TITLE_MAX) || command;
   const parsed = parseShortcutTemplate(typeof shortcut.prompt === 'string' ? shortcut.prompt : '');
   if (parsed.error) return { command, title, placeholders: null };
   const placeholders = [];
   for (const slot of parsed.slots) {
-    const name = clip(applyRedact(slot.name, redact), PLACEHOLDER_NAME_MAX);
+    const name = clipAppendEllipsis(applyRedact(slot.name, redact), PLACEHOLDER_NAME_MAX);
     if (!name) continue;
     placeholders.push({ name, hasDefault: slot.defaultValue !== null });
   }
@@ -178,10 +170,6 @@ export function mcpRefusalText(reason) {
   if (reason === 'risky_host_blocked') return t('mcp.refusal.riskyHostBlocked');
   if (reason === 'empty_goal') return t('mcp.refusal.emptyGoal');
   return t('mcp.refusal.default');
-}
-
-function historyLimit(value) {
-  return Number.isInteger(value) && value >= 1 && value <= HISTORY_LIMIT_MAX ? value : HISTORY_LIMIT_DEFAULT;
 }
 
 export function formatHistorySummary(entry) {
@@ -237,14 +225,14 @@ export function formatObservation(snapshot) {
   const elements = lines.slice(0, ELEMENT_LIMIT).join('\n');
   return {
     url: publicPageUrl(snapshot?.url || ''),
-    title: clip(snapshot?.title || '', 300),
-    text: clip(text, TEXT_LIMIT),
+    title: clipAppendEllipsis(snapshot?.title || '', 300),
+    text: clipAppendEllipsis(text, TEXT_LIMIT),
     elements,
     elementCount: lines.length,
     truncated: lines.length > ELEMENT_LIMIT || text.length > TEXT_LIMIT,
-    overflowNote: snapshot?.overflowNote ? clip(snapshot.overflowNote, 500) : '',
+    overflowNote: snapshot?.overflowNote ? clipAppendEllipsis(snapshot.overflowNote, 500) : '',
     dialog: snapshot?.dialogMessage
-      ? { type: snapshot.dialogType || 'alert', message: clip(snapshot.dialogMessage, 500) }
+      ? { type: snapshot.dialogType || 'alert', message: clipAppendEllipsis(snapshot.dialogMessage, 500) }
       : null,
   };
 }
