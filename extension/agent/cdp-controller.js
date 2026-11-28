@@ -3968,9 +3968,33 @@ export class CdpController {
       if (!result?.fields?.length) {
         const childResult = await this.findInChildFrames(target, script, (candidate) => Boolean(candidate?.ok && candidate.fields?.length));
         if (childResult?.ok) result = childResult;
+        else if (childResult) {
+          result = {
+            ...result,
+            ...(childResult.unreadFrames ? { unreadFrames: childResult.unreadFrames } : {}),
+            ...(childResult.uncertainBlankCount > 0 ? { uncertainBlankCount: childResult.uncertainBlankCount } : {}),
+            ...(childResult.detail ? { detail: [result?.detail, childResult.detail].filter(Boolean).join('\n') } : {}),
+          };
+        }
       }
-      if (!result?.ok) return { ok: false, reason: result?.reason || 'search_failed' };
-      return { ok: true, detail: formatSearchDetail(result) };
+      if (!result?.ok) {
+        return {
+          ok: false,
+          reason: result?.reason || 'search_failed',
+          ...(result?.unreadFrames?.length ? { unreadFrames: result.unreadFrames } : {}),
+          ...(result?.uncertainBlankCount > 0 ? { uncertainBlankCount: result.uncertainBlankCount } : {}),
+          ...(result?.detail ? { detail: result.detail } : {}),
+        };
+      }
+      const detail = formatSearchDetail(result);
+      const unread = {
+        ...(result.unreadFrames?.length ? { unreadFrames: result.unreadFrames } : {}),
+        ...(result.uncertainBlankCount > 0 ? { uncertainBlankCount: result.uncertainBlankCount } : {}),
+      };
+      if ((result.unreadFrames?.length || result.uncertainBlankCount > 0) && !result.searchable) {
+        return { ok: false, reason: 'not_found', ...unread, detail };
+      }
+      return { ok: true, ...unread, detail };
     });
   }
 
