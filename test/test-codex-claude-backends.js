@@ -30,12 +30,14 @@ function fakeCli(replies, env = {}) {
       child.stderr = new PassThrough();
       child.kill = () => {
         call.killed = true;
-        if (reply.onStarted) queueMicrotask(() => child.emit('close', null));
+        if (reply.onKill) reply.onKill(() => child.emit('close', null));
+        else if (reply.onStarted) queueMicrotask(() => child.emit('close', null));
       };
       child.stdin.setEncoding('utf8').on('data', (chunk) => { call.input += chunk; });
       child.stdin.on('finish', () => {
         if (reply.error) {
           child.emit('error', reply.error);
+          child.emit('close', null);
           return;
         }
         for (const event of reply.events || []) {
@@ -204,6 +206,43 @@ test('Codex and Claude wait for a paused process to exit and resume the last con
   }
 });
 
+test('closing Codex and Claude waits for the cancelled process to close', { timeout: 5000 }, async () => {
+  for (const backend of [codexBackend, claudeBackend]) {
+    const started = Promise.withResolvers();
+    const killed = Promise.withResolvers();
+    const cli = fakeCli([{ onStarted: started.resolve, onKill: killed.resolve }]);
+    const transport = backend.createTransport({ cli, cwd });
+    const rejected = assert.rejects(transport.request('In flight'), { code: 'sessionEnded' });
+    await started.promise;
+    let closed = false;
+    const closing = transport.close().then(() => { closed = true; });
+    const finishProcess = await killed.promise;
+    await rejected;
+    assert.equal(closed, false);
+    finishProcess();
+    await closing;
+  }
+});
+
+test('Claude can resume its confirmed session after pausing during image preparation', async (t) => {
+  const dir = await mkdtemp(path.join(cwd, 'test-claude-pause-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const imagePath = path.join(dir, 'frame.png');
+  await writeFile(imagePath, Buffer.from([0]));
+  const cli = fakeCli([claudeTurn({ result: 'First' }), claudeTurn({ result: 'Continued' })]);
+  const transport = claudeBackend.createTransport({ cli, cwd: dir });
+  await transport.request('First');
+  const controller = new AbortController();
+  const paused = assert.rejects(transport.request('Pause the image read', {
+    signal: controller.signal, imagePaths: [imagePath],
+  }), (err) => err === PAUSE_ABORT_REASON);
+  controller.abort(PAUSE_ABORT_REASON);
+  await paused;
+  assert.equal((await transport.request('Continue')).text, 'Continued');
+  assert.equal(valueAfter(cli.calls[1].args, '--resume'), SESSION_ID);
+  await transport.close();
+});
+
 test('Claude sends stream-json with a native image and resumes with isolated flags and turn-scoped usage', async (t) => {
   const dir = await mkdtemp(path.join(cwd, 'test-claude-backend-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -231,11 +270,11 @@ test('Claude sends stream-json with a native image and resumes with isolated fla
   assert.equal(claudeBackend.supportsImages, true);
   assert.equal(first.text, '{"action":"snapshot"}');
   assert.equal(first.reasoning, 'Find a browser action.');
-  assert.deepEqual(first.usage, { inputTokens: 57, cacheReadTokens: 30, outputTokens: 12, totalTokens: 69 });
+  assert.deepEqual(first.usage, { inputTokens: 7, cacheReadTokens: 30, outputTokens: 12, totalTokens: 69 });
   assert.equal(activity, 4);
   const second = await transport.request('Continue');
   assert.deepEqual(second.structuredOutput, { action: 'done' });
-  assert.deepEqual(second.usage, { inputTokens: 64, cacheReadTokens: 60, outputTokens: 2, totalTokens: 66 });
+  assert.deepEqual(second.usage, { inputTokens: 4, cacheReadTokens: 60, outputTokens: 2, totalTokens: 66 });
   const [initial, resumed] = cli.calls;
   const input = JSON.parse(initial.input);
   assert.equal(input.type, 'user');
@@ -327,8 +366,20 @@ test('Codex and Claude status distinguish authentication, execution errors, and 
   assert.equal((await codexBackend.checkStatus({ cli: codex })).reason, 'exited');
   assert.deepEqual(codex.calls[0].args.slice(-2), ['login', 'status']);
   assert.ok(codex.calls.every(({ options }) => !Object.hasOwn(options.env, 'AGY_BRIDGE_TOKEN')));
-  const codexKey = fakeCli([{ code: 1, stderr: 'Not logged in\n' }], { CODEX_API_KEY: 'fake-key' });
+  const loggedOut = { code: 1, stderr: 'Not logged in\n' };
+  const codexKey = fakeCli([
+    loggedOut,
+    { code: 1, events: [{ type: 'turn.failed', error: { message: '401 Unauthorized: Incorrect API key provided' } }] },
+    loggedOut,
+    loggedOut,
+  ], { CODEX_API_KEY: 'fake-key' });
   assert.equal((await codexBackend.checkStatus({ cli: codexKey })).loggedIn, true);
+  const transport = codexBackend.createTransport({ cli: codexKey, cwd });
+  await assert.rejects(transport.request('Check credentials'), { code: 'notLoggedIn' });
+  assert.equal((await codexBackend.checkStatus({ cli: codexKey })).reason, 'notLoggedIn');
+  codexKey.env.CODEX_API_KEY = 'replacement-key';
+  assert.equal((await codexBackend.checkStatus({ cli: codexKey })).loggedIn, true);
+  await transport.close();
 
   const claude = fakeCli([
     { stdout: '{"loggedIn":true,"authMethod":"claude.ai"}\n' },

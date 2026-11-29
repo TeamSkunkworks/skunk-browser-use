@@ -61,7 +61,22 @@ export function findAgentCli(name, env = process.env) {
   return null;
 }
 
-export function runAgentProcess(cli, args, { cwd, env, signal, input, onLine, timeoutMs } = {}) {
+export function createAgentProcessScope(cli, cwd) {
+  const lifetime = new AbortController();
+  const pendingExits = new Set();
+  return {
+    signal: lifetime.signal,
+    run(args, options) {
+      return runAgentProcess(cli, args, { ...options, cwd, pendingExits });
+    },
+    async close(reason) {
+      lifetime.abort(reason);
+      await Promise.all(pendingExits);
+    },
+  };
+}
+
+export function runAgentProcess(cli, args, { cwd, env, signal, input, onLine, timeoutMs, pendingExits } = {}) {
   return new Promise((resolve, reject) => {
     signal?.throwIfAborted();
     const childEnv = Object.fromEntries(Object.entries(env ?? cli.env)
@@ -73,6 +88,18 @@ export function runAgentProcess(cli, args, { cwd, env, signal, input, onLine, ti
     let lines;
     let stdinError;
     let pausing = false;
+    let terminating = false;
+    let termination;
+    function stop() {
+      if (terminating) return;
+      terminating = true;
+      termination = killProcessTree(proc);
+    }
+    if (pendingExits) {
+      const exit = new Promise((resolveExit) => proc.once('close', () => resolveExit(termination)));
+      pendingExits.add(exit);
+      exit.then(() => pendingExits.delete(exit));
+    }
     function finish(error, code = null, closed = false) {
       if (settled) return;
       settled = true;
@@ -80,7 +107,7 @@ export function runAgentProcess(cli, args, { cwd, env, signal, input, onLine, ti
       signal?.removeEventListener('abort', abort);
       lines?.close();
       if (error) {
-        if (!closed) killProcessTree(proc);
+        if (!closed) stop();
         reject(error);
       } else {
         resolve({ code, stdout, stderr });
@@ -97,7 +124,7 @@ export function runAgentProcess(cli, args, { cwd, env, signal, input, onLine, ti
       pausing = true;
       clearTimeout(timer);
       timer = setTimeout(() => finish(new Error('CLI did not exit after the pause')), PAUSE_CANCEL_TIMEOUT_MS);
-      killProcessTree(proc);
+      stop();
     };
     signal?.addEventListener('abort', abort, { once: true });
     proc.on('error', finish);

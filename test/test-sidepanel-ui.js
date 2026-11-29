@@ -558,6 +558,49 @@ run('에이전트 백엔드: 선택한 CLI의 설치 및 로그인 문제와 연
   });
 });
 
+run('에이전트 백엔드: 상태 확인 중에도 준비한 이미지를 남겨 새 백엔드로 보낸다', () => {
+  const pendingStatus = Promise.withResolvers();
+  const messages = [];
+  const status = (ws, id, backend) => ws.send(JSON.stringify({
+    type: 'status_result', id, backend, installed: true, loggedIn: true, supportsImages: true,
+  }));
+  const bridge = (ws) => ws.onMessage((raw) => {
+    const msg = JSON.parse(String(raw));
+    if (msg.type === 'check_status') {
+      if (msg.backend === 'claude') pendingStatus.resolve(() => status(ws, msg.id, msg.backend));
+      else status(ws, msg.id, msg.backend);
+    } else if (msg.type === 'query_action') {
+      messages.push(msg);
+      ws.send(JSON.stringify({ type: 'action_result', id: msg.id, success: true, action: { action: 'done', message: 'Image received' } }));
+    }
+  });
+  return openSidepanel({ bridge, storage: { agentBackend: 'codex', execScope: 'local-read' } }, async (page) => {
+    await waitForReady(page);
+    await page.evaluate(() => {
+      const decode = window.createImageBitmap.bind(window);
+      const gate = new Promise((resolve) => { window.releaseImageDecode = resolve; });
+      window.createImageBitmap = async (...args) => {
+        await gate;
+        return decode(...args);
+      };
+    });
+    await pasteImages(page, [{ width: 32, height: 32 }]);
+    await page.click('#btnOpenSettings');
+    await page.selectOption('#drawerBackendSelect', 'claude');
+    const confirmStatus = await pendingStatus.promise;
+    await page.evaluate(() => window.releaseImageDecode());
+    await waitForCount(page, '.attachment-item', 1);
+    confirmStatus();
+    await waitForReady(page);
+    await page.click('#btnCloseSettings');
+    await submitGoal(page, GOAL);
+    await waitForText(page, '.turn-answer', 'Image received');
+    assert.strictEqual(messages[0].backend, 'claude');
+    assert.strictEqual(messages[0].attachments.length, 1);
+    assert.strictEqual(messages[0].attachments[0].mimeType, 'image/png');
+  });
+});
+
 for (const locale of ['ko', 'en']) for (const cancelMode of ['timeout', 'tool']) run(`MCP 목표: ${locale} ${cancelMode} 실행 전 표시, 진행 중 상태 조회와 실행별 취소를 처리한다`, () => {
   let socket;
   let panel;

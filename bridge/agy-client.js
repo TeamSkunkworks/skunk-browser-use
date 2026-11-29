@@ -243,8 +243,10 @@ export function killProcessTree(proc, signal) {
     }
   };
   if (process.platform === 'win32' && isValidPid(pid) && !hasExited(proc)) {
-    taskkillTree(pid, killRoot);
-    return;
+    return new Promise((resolve) => taskkillTree(pid, () => {
+      killRoot();
+      resolve();
+    }));
   }
   killRoot();
 }

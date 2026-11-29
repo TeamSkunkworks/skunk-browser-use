@@ -64,6 +64,7 @@ export class CliSession extends AgentSession {
     this.cli = cli;
     this.transport = null;
     this.turnController = null;
+    this.turnRequest = null;
   }
 
   get transportIdentity() {
@@ -107,7 +108,8 @@ export class CliSession extends AgentSession {
       }
       combined.throwIfAborted();
       this.logPrompt(parts, meta);
-      const result = await transport.request(parts.map((part) => part.text).join('\n'), { signal: combined, onActivity, imagePaths });
+      this.turnRequest = transport.request(parts.map((part) => part.text).join('\n'), { signal: combined, onActivity, imagePaths });
+      const result = await this.turnRequest;
       combined.throwIfAborted();
       onWritten?.();
       return {
@@ -131,6 +133,7 @@ export class CliSession extends AgentSession {
     } finally {
       clearTimeout(timer);
       this.turnController = null;
+      this.turnRequest = null;
     }
   }
 
@@ -141,11 +144,12 @@ export class CliSession extends AgentSession {
   async close() {
     this.turnController?.abort(new AgySessionError(`${this.backend} session ended`));
     const transport = this.transport;
-    this.transport = null;
     this.dead = true;
     try {
       await transport?.close();
     } finally {
+      await this.turnRequest?.catch(() => {});
+      this.transport = null;
       await super.close();
     }
   }

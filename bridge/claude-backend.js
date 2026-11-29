@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { runAgentProcess } from './agent-process.js';
+import { createAgentProcessScope, runAgentProcess } from './agent-process.js';
 
 const AUTH_FAILURE = /\b(?:not logged in|please (?:run )?\/?login|authentication (?:failed|required)|invalid api key|failed to authenticate|unauthorized|oauth token (?:has )?expired)\b/i;
 const MISSING_SESSION = /no (?:saved )?(?:conversation|session) found|(?:conversation|session) not found/i;
@@ -42,10 +42,10 @@ function turnUsage(raw) {
   const cacheRead = tokenCount(raw?.cache_read_input_tokens);
   const output = tokenCount(raw?.output_tokens);
   const usage = {};
-  if (input !== undefined) usage.inputTokens = input + (cacheWrite ?? 0) + (cacheRead ?? 0);
+  if (input !== undefined) usage.inputTokens = input;
   if (output !== undefined) usage.outputTokens = output;
   if (cacheRead !== undefined) usage.cacheReadTokens = cacheRead;
-  if (usage.inputTokens !== undefined && output !== undefined) usage.totalTokens = usage.inputTokens + output;
+  if (input !== undefined && output !== undefined) usage.totalTokens = input + (cacheWrite ?? 0) + (cacheRead ?? 0) + output;
   return Object.keys(usage).length ? usage : undefined;
 }
 
@@ -69,7 +69,7 @@ async function makeInput(prompt, imagePaths, signal, sessionId) {
 }
 
 function createTransport({ cli, cwd, model, effort }) {
-  const lifetime = new AbortController();
+  const processScope = createAgentProcessScope(cli, cwd);
   const baseArgs = [
     '--print', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
     '--safe-mode', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}', '--tools', '', '--disallowedTools', '*',
@@ -87,16 +87,22 @@ function createTransport({ cli, cwd, model, effort }) {
 
   return {
     async request(prompt, { signal, onActivity, imagePaths = [] } = {}) {
-      const requestSignal = signal ? AbortSignal.any([lifetime.signal, signal]) : lifetime.signal;
+      const requestSignal = signal ? AbortSignal.any([processScope.signal, signal]) : processScope.signal;
       requestSignal.throwIfAborted();
       const args = sessionId ? [...baseArgs, '--resume', sessionId] : baseArgs;
-      const input = await makeInput(prompt, imagePaths, requestSignal, sessionId);
+      let input;
+      try {
+        input = await makeInput(prompt, imagePaths, requestSignal, sessionId);
+      } catch (err) {
+        if (err.name === 'AbortError' && err.cause === requestSignal.reason) requestSignal.throwIfAborted();
+        throw err;
+      }
       let isolated = false;
       let result;
       let assistantError;
       const reasoning = [];
-      const { code, stderr } = await runAgentProcess(cli, args, {
-        cwd, signal: requestSignal, input,
+      const { code, stderr } = await processScope.run(args, {
+        signal: requestSignal, input,
         onLine(line) {
           let event;
           try { event = JSON.parse(line); } catch { return; }
@@ -161,8 +167,8 @@ function createTransport({ cli, cwd, model, effort }) {
         reasoning: reasoning.join('\n') || undefined,
       };
     },
-    async close() {
-      lifetime.abort(Object.assign(new Error('Claude Code transport is closed.'), { code: 'sessionEnded' }));
+    close() {
+      return processScope.close(Object.assign(new Error('Claude Code transport is closed.'), { code: 'sessionEnded' }));
     },
   };
 }

@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { runAgentProcess } from './agent-process.js';
+import { createAgentProcessScope, PAUSE_ABORT_REASON, runAgentProcess } from './agent-process.js';
 
 const AUTH_FAILURE = /\b(?:not logged in|authentication (?:failed|required)|unauthorized|invalid api key|incorrect api key|missing api key|401\s+unauthorized)\b/i;
 const MISSING_THREAD = /no (?:saved )?(?:session|thread) found|(?:session|thread|rollout path) not found/i;
@@ -15,12 +15,15 @@ const USAGE_FIELDS = [
   ['thinkingTokens', 'reasoning_output_tokens'],
   ['cacheReadTokens', 'cached_input_tokens'],
 ];
+const rejectedApiKeys = new Map();
 
 async function checkStatus({ cli }) {
   if (!cli) return { installed: false, loggedIn: false, reason: 'notInstalled', error: 'Codex CLI is not installed.' };
   try {
     const { code, stdout, stderr } = await runAgentProcess(cli, ['-c', AUTH_STORE, 'login', 'status'], { timeoutMs: 10_000 });
-    if (code === 0 || (code === 1 && /not logged in/i.test(`${stdout}\n${stderr}`) && cli.env?.CODEX_API_KEY?.trim())) {
+    const apiKey = cli.env?.CODEX_API_KEY?.trim();
+    if (code === 0 || (code === 1 && /not logged in/i.test(`${stdout}\n${stderr}`) &&
+        apiKey && rejectedApiKeys.get(cli.path) !== apiKey)) {
       return { installed: true, loggedIn: true };
     }
     if (AUTH_FAILURE.test(`${stdout}\n${stderr}`)) {
@@ -55,7 +58,8 @@ function turnUsage(snapshot, previous, resumed) {
 }
 
 function createTransport({ cli, cwd, model, effort }) {
-  const lifetime = new AbortController();
+  const processScope = createAgentProcessScope(cli, cwd);
+  const apiKey = cli.env?.CODEX_API_KEY?.trim();
   const baseArgs = [
     'exec', '--json', '--skip-git-repo-check', '--ignore-user-config', '--ignore-rules', '--sandbox', 'read-only',
     '-c', 'approval_policy="never"', '-c', 'web_search="disabled"', '-c', AUTH_STORE,
@@ -70,7 +74,7 @@ function createTransport({ cli, cwd, model, effort }) {
 
   return {
     async request(prompt, { signal, onActivity, imagePaths = [] } = {}) {
-      const requestSignal = signal ? AbortSignal.any([lifetime.signal, signal]) : lifetime.signal;
+      const requestSignal = signal ? AbortSignal.any([processScope.signal, signal]) : processScope.signal;
       requestSignal.throwIfAborted();
       const args = [...baseArgs];
       if (threadId) args.push('resume', threadId);
@@ -89,8 +93,8 @@ function createTransport({ cli, cwd, model, effort }) {
       let failure;
       let streamError;
       try {
-        const { code, stderr } = await runAgentProcess(cli, args, {
-          cwd, signal: requestSignal, input: prompt,
+        const { code, stderr } = await processScope.run(args, {
+          signal: requestSignal, input: prompt,
           onLine(line) {
             let event;
             try { event = JSON.parse(line); } catch { return; }
@@ -121,24 +125,27 @@ function createTransport({ cli, cwd, model, effort }) {
         if (code !== 0 || failure || !completed) {
           const message = failure || streamError || stderr.trim() || 'Codex exited before completing the turn.';
           const error = new Error(message);
-          if (AUTH_FAILURE.test(message)) error.code = 'notLoggedIn';
-          else if (MISSING_THREAD.test(message)) error.code = 'sessionEnded';
+          if (AUTH_FAILURE.test(message)) {
+            if (apiKey) rejectedApiKeys.set(cli.path, apiKey);
+            error.code = 'notLoggedIn';
+          } else if (MISSING_THREAD.test(message)) error.code = 'sessionEnded';
           throw error;
         }
         if (typeof startedId !== 'string' || !THREAD_ID.test(startedId) || (threadId && startedId !== threadId)) {
           throw Object.assign(new Error('Codex did not return the expected thread ID.'), { code: 'sessionEnded' });
         }
+        if (apiKey && rejectedApiKeys.get(cli.path) === apiKey) rejectedApiKeys.delete(cli.path);
         const usage = turnUsage(completed.usage, previousUsage, Boolean(threadId));
         previousUsage = completed.usage;
         threadId = startedId;
         return { text, usage, reasoning: reasoning.join('\n') || undefined };
       } catch (err) {
-        previousUsage = undefined;
+        if (err !== PAUSE_ABORT_REASON) previousUsage = undefined;
         throw err;
       }
     },
-    async close() {
-      lifetime.abort(Object.assign(new Error('Codex transport is closed.'), { code: 'sessionEnded' }));
+    close() {
+      return processScope.close(Object.assign(new Error('Codex transport is closed.'), { code: 'sessionEnded' }));
     },
   };
 }

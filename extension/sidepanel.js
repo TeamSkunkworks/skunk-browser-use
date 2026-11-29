@@ -2834,7 +2834,7 @@ async function addPendingImages(files) {
     preparingImageCount += 1;
     try {
       const prepared = await prepareUserImage(file);
-      if (chatGeneration !== generation || !agentState.supportsImages) {
+      if (chatGeneration !== generation) {
         URL.revokeObjectURL(prepared.previewUrl);
         return;
       }
