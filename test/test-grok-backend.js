@@ -6,6 +6,7 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
+import { PAUSE_ABORT_REASON } from '../bridge/agent-process.js';
 import { grokBackend } from '../bridge/grok-backend.js';
 
 const SESSION = 'grok-session-1';
@@ -15,7 +16,7 @@ const chunk = (text, sessionUpdate = 'agent_message_chunk', sessionId = SESSION)
   params: { sessionId, update: { sessionUpdate, content: { type: 'text', text } } },
 });
 
-async function fixture(t, { apiKey, authMethods, authError, onPrompt } = {}) {
+async function fixture(t, { apiKey, authMethods, authError, onPrompt, onCancel } = {}) {
   const home = await mkdtemp(path.join(os.tmpdir(), 'grok-user-'));
   t.after(() => rm(home, { recursive: true, force: true }));
   const launches = [];
@@ -27,6 +28,11 @@ async function fixture(t, { apiKey, authMethods, authError, onPrompt } = {}) {
       GROK_CURSOR_HOOKS_ENABLED: '1',
       GROK_AUTH_PROVIDER_COMMAND: 'should-not-run',
       GIT_WORK_TREE: home,
+      AGY_BRIDGE_TOKEN: 'fake-bridge-token',
+      CODEX_API_KEY: 'fake-codex-key',
+      ANTHROPIC_API_KEY: 'fake-claude-key',
+      GROK_FORCE_LOGIN_TEAM_ID: 'example-team',
+      HTTPS_PROXY: 'http://proxy.example.test:8080',
       ...(apiKey && { XAI_API_KEY: apiKey }),
     },
     spawn(args, options) {
@@ -68,6 +74,9 @@ async function fixture(t, { apiKey, authMethods, authError, onPrompt } = {}) {
               break;
             case 'session/prompt':
               onPrompt({ emit, frame, frames });
+              break;
+            case 'session/cancel':
+              onCancel?.({ emit, frame });
               break;
           }
         });
@@ -143,6 +152,9 @@ test('Grok reuses an isolated, tool-free ACP session and streams long prompts th
   assert.equal(env.GROK_CONFIG, undefined);
   assert.equal(env.GROK_AUTH_PROVIDER_COMMAND, undefined);
   assert.equal(env.GIT_WORK_TREE, undefined);
+  for (const name of ['AGY_BRIDGE_TOKEN', 'CODEX_API_KEY', 'ANTHROPIC_API_KEY']) assert.equal(env[name], undefined);
+  assert.equal(env.GROK_FORCE_LOGIN_TEAM_ID, 'example-team');
+  assert.equal(env.HTTPS_PROXY, 'http://proxy.example.test:8080');
   assert.deepEqual(await readdir(env.GROK_HOME), ['config.toml']);
   assert.equal(env.GROK_AUTH_PATH, loginCache);
   assert.equal(await readFile(env.GROK_AUTH_PATH, 'utf8'), cachedToken);
@@ -234,6 +246,34 @@ test('aborting a Grok prompt notifies ACP, stops the process, and removes the pr
   assert.deepEqual(launches[0].frames.at(-1), withRpc({ method: 'session/cancel', params: { sessionId: SESSION } }));
   assert.equal(launches[0].killed, true);
   await assert.rejects(readdir(launches[0].options.env.GROK_HOME), { code: 'ENOENT' });
+});
+
+test('pausing a Grok prompt waits for ACP cancellation and resumes the same session without late chunks', { timeout: 5000 }, async (t) => {
+  const prompting = Promise.withResolvers();
+  const cancelling = Promise.withResolvers();
+  const { cli, launches } = await fixture(t, {
+    onPrompt({ emit, frame }) {
+      if (frame.params.prompt[0].text === 'pending prompt') prompting.resolve(frame);
+      else emit(chunk('resumed'), { id: frame.id, result: { stopReason: 'end_turn' } });
+    },
+    onCancel: cancelling.resolve,
+  });
+  const transport = grokBackend.createTransport({ cli });
+  t.after(() => transport.close());
+  const controller = new AbortController();
+  const request = transport.request('pending prompt', { signal: controller.signal });
+  const paused = assert.rejects(request, PAUSE_ABORT_REASON);
+  const prompt = await prompting.promise;
+  controller.abort(PAUSE_ABORT_REASON);
+  const { emit, frame } = await cancelling.promise;
+  assert.deepEqual(frame, withRpc({ method: 'session/cancel', params: { sessionId: SESSION } }));
+  await assert.rejects(transport.request('Too soon'), /prompt is already running/);
+  emit(chunk('discard this'), { id: prompt.id, result: { stopReason: 'cancelled' } });
+  await paused;
+  assert.deepEqual(await transport.request('Resume'), { text: 'resumed' });
+  assert.equal(launches.length, 1);
+  assert.equal(launches[0].frames.at(-1).params.sessionId, SESSION);
+  assert.ok(!launches[0].args.includes('--effort'));
 });
 
 test('Grok reports per-prompt usage on RPC errors without treating the failed turn as an action', { timeout: 5000 }, async (t) => {

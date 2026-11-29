@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { killProcessTree } from './agy-client.js';
+import { PAUSE_ABORT_REASON, PAUSE_CANCEL_TIMEOUT_MS } from './agent-process.js';
 
 const STATUS_TIMEOUT_MS = 15_000;
 const LOGIN_HINT = 'Sign in with `grok login` or set `XAI_API_KEY` for the bridge.';
@@ -41,8 +42,12 @@ for (const vendor of ['CURSOR', 'CLAUDE']) {
     ISOLATION_ENV[`GROK_${vendor}_${feature}_ENABLED`] = '0';
   }
 }
-const POLICY_ENV = new Set(['GROK_DISABLE_API_KEY_AUTH', 'GROK_FORCE_LOGIN_TEAM_ID']);
-const PRIVATE_ENV = /^(?:HOME$|USERPROFILE$|XDG_(?:CONFIG|DATA|CACHE|STATE)_HOME$|GIT_|GROK_|CLAUDE_|CURSOR_)/i;
+const FORWARDED_ENV = new Set([
+  'PATH', 'PATHEXT', 'SYSTEMROOT', 'WINDIR', 'SYSTEMDRIVE', 'COMSPEC', 'TEMP', 'TMP', 'TMPDIR',
+  'LANG', 'LC_ALL', 'LC_CTYPE', 'SSL_CERT_FILE', 'SSL_CERT_DIR',
+  'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy',
+  'XAI_API_KEY', 'GROK_DISABLE_API_KEY_AUTH', 'GROK_FORCE_LOGIN_TEAM_ID',
+]);
 const USAGE_FIELDS = {
   inputTokens: 'inputTokens',
   outputTokens: 'outputTokens',
@@ -92,10 +97,9 @@ async function prepareGrok(root, sourceEnv) {
     if (name === 'GROK_HOME') authHome = value;
     if (name === 'GROK_AUTH_PATH') authPath = value;
     if (name === (process.platform === 'win32' ? 'USERPROFILE' : 'HOME')) userHome = value;
-    if (!PRIVATE_ENV.test(key)) env[key] = value;
-    else if (POLICY_ENV.has(name)) env[name] = value;
+    if (FORWARDED_ENV.has(name)) env[name] = value;
   }
-  const hasApiKey = Object.entries(env).some(([name, value]) => name.toUpperCase() === 'XAI_API_KEY' && value?.trim());
+  const hasApiKey = Boolean(env.XAI_API_KEY?.trim());
   if (!hasApiKey) {
     const sourceHome = authHome || path.join(userHome || os.homedir(), '.grok');
     env.GROK_AUTH_PATH = path.resolve(authPath || path.join(sourceHome, 'auth.json'));
@@ -166,14 +170,25 @@ function createTransport({ cli, cwd: sessionRoot, model, effort }) {
       signal?.throwIfAborted();
       if (failure) throw failure;
       const id = nextId++;
+      let pauseTimer;
       const finish = (error, result) => {
+        clearTimeout(pauseTimer);
         pending = null;
         signal?.removeEventListener('abort', abort);
         if (error) reject(error);
         else resolve(result);
       };
       const abort = () => {
-        if (method === 'session/prompt') send({ method: 'session/cancel', params: { sessionId } });
+        if (method === 'session/prompt') {
+          const paused = signal.reason === PAUSE_ABORT_REASON;
+          if (paused) {
+            pauseTimer = setTimeout(() => {
+              end(grokError('Grok did not finish the paused prompt', 'sessionEnded'));
+            }, PAUSE_CANCEL_TIMEOUT_MS);
+          }
+          send({ method: 'session/cancel', params: { sessionId } });
+          if (paused) return;
+        }
         end(signal.reason);
       };
       pending = { id, method, finish };
@@ -262,6 +277,10 @@ function createTransport({ cli, cwd: sessionRoot, model, effort }) {
           prompt: [{ type: 'text', text: prompt }],
           _meta: { verbatim: true },
         }, signal);
+        if (signal?.reason === PAUSE_ABORT_REASON
+          && (result?.stopReason === 'cancelled' || result?.stopReason === 'end_turn')) {
+          throw PAUSE_ABORT_REASON;
+        }
         const meta = result?._meta;
         const usage = normalizeUsage(meta?.usage ?? meta, Boolean(meta?.usage));
         if (result?.stopReason !== 'end_turn') {
@@ -275,9 +294,11 @@ function createTransport({ cli, cwd: sessionRoot, model, effort }) {
         if (usage) response.usage = usage;
         if (meta?.structuredOutput && typeof meta.structuredOutput === 'object') response.structuredOutput = meta.structuredOutput;
         return response;
+      } catch (err) {
+        if (signal?.aborted && err !== PAUSE_ABORT_REASON) await close();
+        throw err;
       } finally {
         turn = null;
-        if (signal?.aborted) await close();
       }
     },
     close,

@@ -1,6 +1,6 @@
 import { getAgyStatus, invalidateAgyStatusCache, STATUS_CACHE_TTL_MS } from './agy-client.js';
 import { AgentSession, AgySession, AgySessionError } from './agy-session.js';
-import { findAgentCli } from './agent-process.js';
+import { findAgentCli, PAUSE_ABORT_REASON } from './agent-process.js';
 import { claudeBackend } from './claude-backend.js';
 import { codexBackend } from './codex-backend.js';
 import { grokBackend } from './grok-backend.js';
@@ -117,7 +117,8 @@ export class CliSession extends AgentSession {
         usage: result.usage,
       };
     } catch (err) {
-      this.dead = true;
+      const paused = combined.reason === PAUSE_ABORT_REASON && err === PAUSE_ABORT_REASON;
+      this.dead = !paused || Boolean(transport.start && !this.initAt);
       let error;
       if (signal?.aborted) error = new AgySessionError('Operation aborted by user', 'AGY_SESSION_ABORTED');
       else if (controller.signal.aborted) error = controller.signal.reason;

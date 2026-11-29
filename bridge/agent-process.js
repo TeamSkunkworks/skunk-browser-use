@@ -9,6 +9,9 @@ const WINDOWS = process.platform === 'win32';
 const OUTPUT_LIMIT = 1024 * 1024;
 const STDERR_LIMIT = 4096;
 
+export const PAUSE_ABORT_REASON = new Error('Browser query paused');
+export const PAUSE_CANCEL_TIMEOUT_MS = 5_000;
+
 function executable(file) {
   try {
     if (!fs.statSync(file).isFile()) return false;
@@ -67,26 +70,36 @@ export function runAgentProcess(cli, args, { cwd, env, signal, input, onLine, ti
     let stderr = '';
     let lines;
     let stdinError;
-    function finish(error, code = null) {
+    let pausing = false;
+    function finish(error, code = null, closed = false) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       signal?.removeEventListener('abort', abort);
       lines?.close();
       if (error) {
-        killProcessTree(proc);
+        if (!closed) killProcessTree(proc);
         reject(error);
       } else {
         resolve({ code, stdout, stderr });
       }
     }
-    const timer = timeoutMs ? setTimeout(() => {
+    let timer = timeoutMs ? setTimeout(() => {
       finish(Object.assign(new Error('CLI response timed out'), { code: 'timeout' }));
     }, timeoutMs) : null;
-    const abort = () => finish(signal.reason instanceof Error ? signal.reason : new Error('CLI request aborted'));
+    const abort = () => {
+      if (signal.reason !== PAUSE_ABORT_REASON) {
+        finish(signal.reason instanceof Error ? signal.reason : new Error('CLI request aborted'));
+        return;
+      }
+      pausing = true;
+      clearTimeout(timer);
+      timer = setTimeout(() => finish(new Error('CLI did not exit after the pause')), PAUSE_CANCEL_TIMEOUT_MS);
+      killProcessTree(proc);
+    };
     signal?.addEventListener('abort', abort, { once: true });
     proc.on('error', finish);
-    proc.on('close', (code) => finish(code === 0 ? stdinError : null, code));
+    proc.on('close', (code) => finish(pausing ? PAUSE_ABORT_REASON : code === 0 ? stdinError : null, code, true));
     proc.stdin.on('error', (err) => { stdinError = err; });
     proc.stderr.setEncoding('utf8').on('data', (text) => {
       stderr = (stderr + text).slice(-STDERR_LIMIT);

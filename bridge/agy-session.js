@@ -68,6 +68,7 @@ const INTERACTION_ACTIONS = new Set([
   'click',
   'click_at',
   'double_click',
+  'right_click',
   'type',
   'form_input',
   'press_key',
@@ -284,7 +285,7 @@ export class AgentSession {
   constructor({ backend, model, effort, goal, threadContext, runId, conversationId, scope, attachments = [], revived = false, reanchored = false, screenToModel = false, userInstructions = '' } = {}) {
     this.backend = backend;
     this.model = model || '';
-    this.effort = effort || 'low';
+    this.effort = effort || (backend === 'agy' ? 'low' : undefined);
     this.scope = normalizeExecScope(scope);
     this.goal = goal || '';
     this.userInstructions = normalizeUserInstructions(userInstructions);

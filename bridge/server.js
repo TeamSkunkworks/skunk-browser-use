@@ -9,6 +9,7 @@ import { fileURLToPath } from 'url';
 import { isAgyLoginFailure } from './agy-client.js';
 import { AgySessionError, cleanupStaleDirs, shouldReanchor, REANCHOR_TURN_LIMIT } from './agy-session.js';
 import { agentSupportsImages, createAgentSession, getAgentStatus, invalidateAgentStatus, resolveAgentBackend } from './agent-backends.js';
+import { PAUSE_ABORT_REASON } from './agent-process.js';
 import { isDevMode, devLog } from './dev-log.js';
 import { runLocalAction } from './local-actions.js';
 import { IMAGE_ATTACHMENT_SCOPE_MESSAGE, imageAttachmentsAllowed, isWiderScope, normalizeExecScope } from '../extension/agent/exec-scope.js';
@@ -442,7 +443,6 @@ function guardMessageHandler(handler) {
   };
 }
 
-const PAUSE_ABORT_REASON = 'pause_query';
 const activeQueries = new Map();
 
 function trackQuery(ws, ctrl) {
@@ -530,9 +530,10 @@ function isLiveSession(session) {
 function canReuseSession(session, msg) {
   if (!msg?.conversationId || session.conversationId !== msg.conversationId) return false;
   if (!isLiveSession(session) || (session.backend || 'agy') !== resolveAgentBackend(msg.backend)) return false;
+  const defaultEffort = session.backend && session.backend !== 'agy' ? undefined : 'low';
   return session.scope === normalizeExecScope(msg.scope)
     && (session.model || '') === (msg.model || '')
-    && (session.effort || 'low') === (msg.effort || 'low')
+    && (session.effort || defaultEffort) === (msg.effort || defaultEffort)
     && normalizeUserInstructions(session.userInstructions) === normalizeUserInstructions(msg?.userInstructions)
     && !session.viewsImages
     && runImagesFor(msg.runId).length === 0

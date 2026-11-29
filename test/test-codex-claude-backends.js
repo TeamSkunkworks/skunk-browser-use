@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
+import { PAUSE_ABORT_REASON } from '../bridge/agent-process.js';
 import { claudeBackend } from '../bridge/claude-backend.js';
 import { codexBackend } from '../bridge/codex-backend.js';
 
@@ -27,7 +28,10 @@ function fakeCli(replies, env = {}) {
       child.stdin = new PassThrough();
       child.stdout = new PassThrough();
       child.stderr = new PassThrough();
-      child.kill = () => { call.killed = true; };
+      child.kill = () => {
+        call.killed = true;
+        if (reply.onStarted) queueMicrotask(() => child.emit('close', null));
+      };
       child.stdin.setEncoding('utf8').on('data', (chunk) => { call.input += chunk; });
       child.stdin.on('finish', () => {
         if (reply.error) {
@@ -36,6 +40,10 @@ function fakeCli(replies, env = {}) {
         }
         for (const event of reply.events || []) {
           child.stdout.write(`${typeof event === 'string' ? event : JSON.stringify(event)}\n`);
+        }
+        if (reply.onStarted) {
+          reply.onStarted();
+          return;
         }
         child.stdout.end(reply.stdout);
         child.stderr.end(reply.stderr);
@@ -141,6 +149,50 @@ test('Codex maps stream auth errors and omits usage after an unknown or reset cu
   await assert.rejects(transport.request('Second'), { code: 'notLoggedIn' });
   assert.equal((await transport.request('Third')).usage, undefined);
   assert.equal((await transport.request('Fourth')).usage, undefined);
+});
+
+test('Codex rejects unexpected stream items without returning an action or resuming that thread', async () => {
+  const newThreadId = '019b3308-6e30-7a75-b489-287a5c045ef6';
+  const clean = codexTurn('Clean thread', { input_tokens: 2, output_tokens: 1 });
+  clean.events[0].thread_id = newThreadId;
+  const cli = fakeCli([
+    codexTurn('First', { input_tokens: 50, output_tokens: 10 }),
+    codexTurn('Must not be returned', { input_tokens: 60, output_tokens: 11 }, [
+      { type: 'item.started', item: { type: 'mcp_tool_call' } },
+    ]),
+    clean,
+  ]);
+  const transport = codexBackend.createTransport({ cli, cwd });
+  await transport.request('First');
+  await assert.rejects(transport.request('Second'), /unexpected item/);
+  assert.equal(cli.calls[1].killed, true);
+  assert.deepEqual(await transport.request('Fresh request'), {
+    text: 'Clean thread', usage: { inputTokens: 2, outputTokens: 1, totalTokens: 3 }, reasoning: undefined,
+  });
+  assert.ok(!cli.calls[2].args.includes('resume'));
+});
+
+test('Codex and Claude wait for a paused process to exit and resume the last confirmed session', { timeout: 5000 }, async () => {
+  const cases = [
+    [codexBackend, codexTurn('First'), codexTurn('Continued'), 'resume', THREAD_ID, 'model_reasoning_effort='],
+    [claudeBackend, claudeTurn({ result: 'First' }), claudeTurn({ result: 'Continued' }), '--resume', SESSION_ID, '--effort'],
+  ];
+  for (const [backend, first, continued, flag, id, effortFlag] of cases) {
+    const started = Promise.withResolvers();
+    const cli = fakeCli([first, { onStarted: started.resolve }, continued]);
+    const transport = backend.createTransport({ cli, cwd });
+    assert.equal((await transport.request('First')).text, 'First');
+    const controller = new AbortController();
+    const paused = assert.rejects(transport.request('Pause me', { signal: controller.signal }), PAUSE_ABORT_REASON);
+    await started.promise;
+    controller.abort(PAUSE_ABORT_REASON);
+    await paused;
+    assert.equal(cli.calls[1].killed, true);
+    assert.equal((await transport.request('Continue')).text, 'Continued');
+    assert.equal(valueAfter(cli.calls[2].args, flag), id);
+    assert.ok(cli.calls.every(({ args }) => args.every((arg) => !arg.startsWith(effortFlag))));
+    await transport.close();
+  }
 });
 
 test('Claude sends stream-json with a native image and resumes with isolated flags and turn-scoped usage', async (t) => {

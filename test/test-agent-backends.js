@@ -27,7 +27,9 @@ function reply(ws, message) {
 
 test('the unset default keeps agy; explicit settings override the bridge default', () => {
   assert.equal(resolveAgentBackend(undefined, {}), 'agy');
-  assert.ok(createAgentSession(resolveAgentBackend(undefined, {}), {}) instanceof AgySession);
+  const defaultSession = createAgentSession(resolveAgentBackend(undefined, {}), {});
+  assert.ok(defaultSession instanceof AgySession);
+  assert.equal(defaultSession.modelSettings.effort, 'low');
   assert.equal(resolveAgentBackend('', { AGENT_BACKEND: 'grok' }), 'grok');
   assert.equal(resolveAgentBackend('agy', { AGENT_BACKEND: 'grok' }), 'agy');
   assert.throws(() => resolveAgentBackend('constructor'), /Agent backend/);
@@ -48,7 +50,8 @@ test('an alternative CLI uses common scope validation, retry and per-turn usage'
   const prompts = [];
   const responses = [
     { text: '{"action":"shell","command":"echo test"}', usage: { inputTokens: 5, totalTokens: 7 } },
-    { text: '{"action":"click","ref":2}', usage: { inputTokens: 8, totalTokens: 10 } },
+    { text: '{"action":"right_click","ref":2}', usage: { inputTokens: 8, totalTokens: 10 } },
+    { text: '{"action":"snapshot"}' },
     { text: '{"action":"done","message":"next turn"}', usage: { outputTokens: 3, totalTokens: 3 } },
   ];
   const session = new CliSession({ backend: 'codex', goal: 'Select the product' }, {
@@ -63,17 +66,23 @@ test('an alternative CLI uses common scope validation, retry and per-turn usage'
   try {
     await session.start();
     const first = await session.ask(page);
-    assert.equal(first.action.action, 'click');
+    assert.equal(first.action.action, 'right_click');
     assert.equal(first.action.ref, 2);
     assert.equal(first.attempt, 2);
     assert.deepEqual(first.usage, { inputTokens: 13, totalTokens: 17 });
     assert.match(prompts[1], /shell/i);
+    const longPage = 'A'.repeat(800) + ' text beyond the compact observation';
+    await session.ask({
+      ...page, step: 2, snapshotText: longPage, history: [{ step: 1, action: 'right_click', ok: true }],
+    });
+    assert.match(prompts[2], /A{800}/);
+    assert.doesNotMatch(prompts[2], /text beyond the compact observation/);
     session.beginRun({ runId: 'followup', goal: 'Give the result' });
-    const second = await session.ask({ ...page, step: 2 });
+    const second = await session.ask({ ...page, step: 3 });
     assert.equal(second.action.message, 'next turn');
     assert.deepEqual(second.usage, { outputTokens: 3, totalTokens: 3 });
-    assert.match(prompts[2], /Give the result/);
-    assert.doesNotMatch(prompts[2], /You are a browser automation agent/);
+    assert.match(prompts[3], /Give the result/);
+    assert.doesNotMatch(prompts[3], /You are a browser automation agent/);
   } finally {
     await session.close();
   }
@@ -109,7 +118,7 @@ test('stopping an alternative CLI cancels its request and cleans the session wor
   assert.equal(fs.existsSync(dir), false);
 });
 
-test('the bridge reports the chosen CLI and will not switch backends inside an active run', { timeout: 5000 }, async () => {
+test('the bridge pins the active CLI, resumes after a paused query, and honors changed effort on the next run', { timeout: 5000 }, async () => {
   const env = { ...process.env };
   const scratch = isolateTempDir();
   process.env.AGENT_BACKEND = 'claude';
@@ -119,19 +128,25 @@ test('the bridge reports the chosen CLI and will not switch backends inside an a
   const ws = new WebSocket(`ws://127.0.0.1:${bridge.port}/`, wsAuth(bridge.token));
   const launched = [];
   const closed = [];
-  setSessionFactory((msg) => {
-    const backend = msg.backend;
-    launched.push(backend);
-    return {
-      backend, runId: msg.runId, conversationId: msg.conversationId, model: '', effort: 'low', scope: 'browser',
-      turns: 0,
-      isLive: () => true,
-      async start() {},
-      beginRun() { this.runId = msg.runId; },
-      async ask() { return { action: { action: 'snapshot' } }; },
-      async close() { closed.push(backend); },
-    };
-  });
+  const pauseStarted = Promise.withResolvers();
+  setSessionFactory((msg) => new CliSession(msg, {
+    supportsImages: true,
+    createTransport({ effort }) {
+      launched.push([msg.backend, effort]);
+      return {
+        async request(prompt, { signal }) {
+          if (prompt.includes('Pause this observation')) {
+            await new Promise((resolve, reject) => {
+              signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+              pauseStarted.resolve();
+            });
+          }
+          return { text: '{"action":"snapshot"}' };
+        },
+        async close() { closed.push(msg.backend); },
+      };
+    },
+  }, {}));
   try {
     await once(ws, 'open');
     const status = await reply(ws, { type: 'check_status', id: 's' });
@@ -145,9 +160,16 @@ test('the bridge reports the chosen CLI and will not switch backends inside an a
     const query = { type: 'query_action', runId: 'r', conversationId: 'c', goal: 'show the page', ...page };
     assert.equal((await reply(ws, { ...query, id: 'q1' })).success, true);
     assert.match((await reply(ws, { ...query, id: 'q2', backend: 'codex' })).error, /active run/);
+    const paused = reply(ws, { ...query, id: 'pause', step: 2, snapshotText: 'Pause this observation' });
+    await pauseStarted.promise;
+    ws.send(JSON.stringify({ type: 'abort_query', queryId: 'pause', runId: query.runId }));
+    assert.equal((await paused).paused, true);
+    assert.equal((await reply(ws, { ...query, id: 'resume', step: 2 })).success, true);
+    assert.deepEqual(launched, [['claude', undefined]]);
     assert.equal((await reply(ws, { ...query, id: 'q3', runId: 'r2', backend: 'codex' })).success, true);
-    assert.deepEqual(launched, ['claude', 'codex']);
-    assert.deepEqual(closed, ['claude']);
+    assert.equal((await reply(ws, { ...query, id: 'q4', runId: 'r3', backend: 'codex', effort: 'low' })).success, true);
+    assert.deepEqual(launched, [['claude', undefined], ['codex', undefined], ['codex', 'low']]);
+    assert.deepEqual(closed, ['claude', 'codex']);
   } finally {
     ws.terminate();
     await closeAllSessions();

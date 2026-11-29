@@ -95,10 +95,20 @@ function createTransport({ cli, cwd, model, effort }) {
             onActivity?.();
             switch (event.type) {
               case 'thread.started': startedId = event.thread_id; break;
-              case 'item.completed':
-                if (event.item?.type === 'agent_message' && typeof event.item.text === 'string') text = event.item.text;
-                if (event.item?.type === 'reasoning' && typeof event.item.text === 'string') reasoning.push(event.item.text);
+              case 'item.started':
+              case 'item.updated':
+              case 'item.completed': {
+                const { type, text: itemText } = event.item ?? {};
+                if (type !== 'agent_message' && type !== 'reasoning') {
+                  threadId = undefined;
+                  throw new Error('Codex emitted an unexpected item in the isolated session.');
+                }
+                if (event.type === 'item.completed' && typeof itemText === 'string') {
+                  if (type === 'agent_message') text = itemText;
+                  else reasoning.push(itemText);
+                }
                 break;
+              }
               case 'turn.completed': completed = event; break;
               case 'turn.failed': failure = event.error?.message ?? 'Codex turn failed.'; break;
               case 'error': streamError = event.message; break;
@@ -120,7 +130,7 @@ function createTransport({ cli, cwd, model, effort }) {
         threadId = startedId;
         return { text, usage, reasoning: reasoning.join('\n') || undefined };
       } catch (err) {
-        if (threadId) previousUsage = undefined;
+        previousUsage = undefined;
         throw err;
       }
     },
