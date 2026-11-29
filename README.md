@@ -20,7 +20,9 @@ Chrome MV3 사이드 패널 확장과 로컬 에이전트 CLI를 연결해 웹 �
 | `claude` | [Claude Code](https://code.claude.com/docs/en/setup) | `claude auth login`, `claude auth status` |
 | `grok` | [Grok Build CLI](https://docs.x.ai/build/overview) | `grok login` 또는 브리지를 실행할 때 `XAI_API_KEY` 지정 |
 
-Codex는 `--ignore-user-config`를 지원하는 최신 CLI, Claude Code는 `--safe-mode`를 지원하는 2.1.169 이상, Grok은 `grok agent stdio`를 지원하는 최신 Grok Build를 사용하세요.
+Codex는 `--ignore-user-config`를 지원하는 최신 CLI를, Claude Code는 `--safe-mode`를 지원하는 2.1.169 이상을 사용하세요.
+
+현재 이 브리지에서 실행을 허용하는 Grok Build 버전은 없습니다. `grok --version`으로 설치 버전을 확인할 수 있습니다. 1.0.92를 포함해, ACP에서 프롬프트 전송 전에 유효 도구 목록이 비어 있음을 확인하고 턴의 모든 알림이 끝났다는 신호를 검증할 수 없는 버전은 연결 진단에 **지원하지 않는 CLI 버전**으로 표시합니다. 이 경우 브라우저 관찰을 CLI에 보내기 전에 실행을 중단합니다.
 
 ### 2. 브리지 서버 실행
 ```bash

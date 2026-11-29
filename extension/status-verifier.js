@@ -5,6 +5,7 @@ const CHECK_FAILURE_STATES = {
   timeout: 'checkTimeout',
   exited: 'checkFailed',
   noModels: 'checkFailed',
+  unsupported: 'checkFailed',
   backendMismatch: 'checkFailed',
 };
 

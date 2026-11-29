@@ -581,7 +581,10 @@ function connectionStates() {
       banner: {
         icon: 'alert',
         title: t('conn.failed.bannerTitle', params),
-        text: [t(agentState.reason === 'backendMismatch' ? 'conn.backendMismatch' : 'conn.failed.text', params)],
+        text: [t({
+          backendMismatch: 'conn.backendMismatch',
+          unsupported: 'conn.unsupported.text',
+        }[agentState.reason] || 'conn.failed.text', params)],
         retry: retryCheck,
       },
     },

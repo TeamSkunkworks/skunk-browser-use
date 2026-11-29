@@ -7,7 +7,7 @@ import { createInterface } from 'node:readline';
 import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 import { PAUSE_ABORT_REASON } from '../bridge/agent-process.js';
-import { grokBackend } from '../bridge/grok-backend.js';
+import { createGrokBackend, grokBackend } from '../bridge/grok-backend.js';
 
 const SESSION = 'grok-session-1';
 const withRpc = (message) => ({ jsonrpc: '2.0', ...message });
@@ -15,8 +15,15 @@ const chunk = (text, sessionUpdate = 'agent_message_chunk', sessionId = SESSION)
   method: 'session/update',
   params: { sessionId, update: { sessionUpdate, content: { type: 'text', text } } },
 });
+const complete = (requestId) => ({ method: 'test/turn_complete', params: { sessionId: SESSION, requestId } });
+const verifiedBackend = createGrokBackend({
+  supportsCli: () => true,
+  effectiveTools: (session) => session.testEffectiveTools,
+  isTurnComplete: (frame, sessionId, requestId) => frame.method === 'test/turn_complete' &&
+    frame.params?.sessionId === sessionId && frame.params?.requestId === requestId,
+});
 
-async function fixture(t, { apiKey, authMethods, authError, onPrompt, onCancel } = {}) {
+async function fixture(t, { apiKey, authMethods, authError, effectiveTools = [], onPrompt, onCancel } = {}) {
   const home = await mkdtemp(path.join(os.tmpdir(), 'grok-user-'));
   t.after(() => rm(home, { recursive: true, force: true }));
   const launches = [];
@@ -70,6 +77,7 @@ async function fixture(t, { apiKey, authMethods, authError, onPrompt, onCancel }
             case 'session/new':
               emit({ id, result: {
                 sessionId: SESSION,
+                testEffectiveTools: effectiveTools ?? undefined,
                 models: { currentModelId: 'grok-build', availableModels: [{ modelId: 'grok-build', name: 'Grok Build' }] },
               } });
               break;
@@ -87,6 +95,28 @@ async function fixture(t, { apiKey, authMethods, authError, onPrompt, onCancel }
   };
   return { cli, launches, home };
 }
+
+test('Grok rejects unverified CLI versions before starting the process', async () => {
+  const cli = { spawn() { assert.fail('Unverified CLI process started'); } };
+  const status = await grokBackend.checkStatus({ cli });
+  assert.equal(status.installed, true);
+  assert.equal(status.loggedIn, false);
+  assert.equal(status.reason, 'unsupported');
+  const transport = grokBackend.createTransport({ cli });
+  await assert.rejects(transport.request('page text'), { code: 'unsupported' });
+  await transport.close();
+});
+
+test('Grok withholds the first prompt unless ACP confirms an empty tool list', async (t) => {
+  for (const effectiveTools of [null, ['todo_write']]) {
+    const { cli, launches } = await fixture(t, { effectiveTools });
+    const transport = verifiedBackend.createTransport({ cli });
+    await assert.rejects(transport.request('page text'), { code: 'unsupported' });
+    await transport.close();
+    assert.deepEqual(launches[0].frames.map(({ method }) => method), ['initialize', 'authenticate', 'session/new']);
+    assert.equal(launches[0].killed, true);
+  }
+});
 
 function assertReply(frames, id, reply) {
   assert.deepEqual(frames.find((frame) => frame.id === id), withRpc({ id, ...reply }));
@@ -117,14 +147,17 @@ test('Grok reuses an isolated, tool-free ACP session and streams long prompts th
               usage: { inputTokens: 90, outputTokens: 8, reasoningTokens: 0, cachedReadTokens: 3, totalTokens: 98 },
             },
           } },
+          complete(frame.id),
         );
         return;
       }
       emit(
         { method: 'session/update', params: { sessionId: SESSION, update: { sessionUpdate: 'usage_update', used: 200, size: 1_000 } } },
-        chunk('second turn'),
+        chunk('second '),
         { id: frame.id, result: { stopReason: 'end_turn', _meta: { totalTokens: 200 } } },
+        complete(frame.id - 1),
       );
+      setImmediate(() => emit(chunk('turn'), complete(frame.id)));
     },
   });
   const loginCache = path.join(home, 'login-cache.json');
@@ -133,7 +166,7 @@ test('Grok reuses an isolated, tool-free ACP session and streams long prompts th
   await writeFile(loginCache, cachedToken);
   await writeFile(path.join(home, 'config.toml'), '[mcp_servers.host]\ncommand = "do-not-load"');
   await writeFile(path.join(home, 'mcp_credentials.json'), '{"example":"never copied"}');
-  const transport = grokBackend.createTransport({ cli, cwd: home, model: 'grok-build', effort: 'medium' });
+  const transport = verifiedBackend.createTransport({ cli, cwd: home, model: 'grok-build', effort: 'medium' });
   t.after(() => transport.close());
   assert.equal(grokBackend.supportsImages, false);
   await transport.start();
@@ -160,7 +193,9 @@ test('Grok reuses an isolated, tool-free ACP session and streams long prompts th
   assert.deepEqual(await readdir(env.GROK_HOME), ['config.toml']);
   assert.equal(env.GROK_AUTH_PATH, loginCache);
   assert.equal(await readFile(env.GROK_AUTH_PATH, 'utf8'), cachedToken);
-  assert.match(await readFile(path.join(env.GROK_HOME, 'config.toml'), 'utf8'), /action = "deny", tool = "any"/);
+  const config = await readFile(path.join(env.GROK_HOME, 'config.toml'), 'utf8');
+  assert.deepEqual([...config.matchAll(/action = "deny", tool = "([^"]+)"/g)].map((match) => match[1]),
+    ['bash', 'read', 'edit', 'grep', 'mcp', 'webfetch', 'websearch']);
   const profileText = await readFile(profile, 'utf8');
   assert.match(profileText, /injectDefaultTools: false/);
   assert.match(profileText, /disallowedTools: \['GrokBuild:todo_write'\]/);
@@ -203,7 +238,7 @@ test('Grok status uses the API key only through the process environment without 
   const { cli, launches } = await fixture(t, {
     apiKey: 'fake-api-key', authMethods: [{ id: 'xai.api_key' }, { id: 'cached_token' }],
   });
-  assert.deepEqual(await grokBackend.checkStatus({ cli }), { installed: true, loggedIn: true, availableModels: ['grok-build'] });
+  assert.deepEqual(await verifiedBackend.checkStatus({ cli }), { installed: true, loggedIn: true, availableModels: ['grok-build'] });
   const [{ args, options, frames, killed }] = launches;
   assert.equal(options.env.XAI_API_KEY, 'fake-api-key');
   assert.equal(args.includes('fake-api-key'), false);
@@ -217,7 +252,7 @@ test('Grok reports a rejected cached login and never asks for interactive authen
     authMethods: [{ id: 'cached_token' }, { id: 'grok.com' }],
     authError: { code: -32000, message: 'Authentication required', data: 'Cached credential expired' },
   });
-  const result = await grokBackend.checkStatus({ cli });
+  const result = await verifiedBackend.checkStatus({ cli });
   assert.equal(result.installed, true);
   assert.equal(result.loggedIn, false);
   assert.equal(result.reason, 'notLoggedIn');
@@ -228,7 +263,7 @@ test('Grok reports a rejected cached login and never asks for interactive authen
 
 test('Grok does not run interactive auth when no headless method is offered', { timeout: 5000 }, async (t) => {
   const { cli, launches } = await fixture(t, { authMethods: [{ id: 'grok.com' }] });
-  const result = await grokBackend.checkStatus({ cli });
+  const result = await verifiedBackend.checkStatus({ cli });
   assert.equal(result.reason, 'notLoggedIn');
   assert.deepEqual(launches[0].frames.map(({ method }) => method), ['initialize']);
   assert.equal(launches[0].killed, true);
@@ -236,8 +271,13 @@ test('Grok does not run interactive auth when no headless method is offered', { 
 
 test('aborting a Grok prompt notifies ACP, stops the process, and removes the private home', { timeout: 5000 }, async (t) => {
   const prompting = Promise.withResolvers();
-  const { cli, launches } = await fixture(t, { onPrompt: prompting.resolve });
-  const transport = grokBackend.createTransport({ cli });
+  const { cli, launches } = await fixture(t, {
+    onPrompt({ emit, frame }) {
+      emit(chunk('unconfirmed response'), { id: frame.id, result: { stopReason: 'end_turn' } });
+      prompting.resolve();
+    },
+  });
+  const transport = verifiedBackend.createTransport({ cli });
   t.after(() => transport.close());
   const controller = new AbortController();
   const reason = new Error('browser cancelled the run');
@@ -261,13 +301,13 @@ test('pausing a Grok prompt discards the ACP process before another prompt can r
         return;
       }
       if (frames.some(({ method }) => method === 'session/cancel')) emit(chunk('late action from paused prompt'));
-      emit(chunk('new response'), { id: frame.id, result: { stopReason: 'end_turn' } });
+      emit(chunk('new response'), { id: frame.id, result: { stopReason: 'end_turn' } }, complete(frame.id));
     },
     onCancel({ emit }) {
       emit({ id: cancelledPromptId, result: { stopReason: 'cancelled' } });
     },
   });
-  const transport = grokBackend.createTransport({ cli });
+  const transport = verifiedBackend.createTransport({ cli });
   t.after(() => transport.close());
   const controller = new AbortController();
   const paused = assert.rejects(transport.request('pending prompt', { signal: controller.signal }), { code: 'sessionEnded' });
@@ -278,7 +318,7 @@ test('pausing a Grok prompt discards the ACP process before another prompt can r
   assert.equal(launches[0].killed, true);
   await assert.rejects(transport.request('Resume'), { code: 'sessionEnded' });
 
-  const fresh = grokBackend.createTransport({ cli });
+  const fresh = verifiedBackend.createTransport({ cli });
   t.after(() => fresh.close());
   assert.deepEqual(await fresh.request('Resume'), { text: 'new response' });
   assert.ok(!launches[1].args.includes('--effort'));
@@ -289,12 +329,13 @@ test('Grok discards the action and ACP session when tool notifications arrive', 
     await t.test(sessionUpdate, async (t) => {
       const { cli, launches } = await fixture(t, {
         onPrompt({ emit, frame }) {
-          const update = { method: 'session/update', params: { sessionId: SESSION, update: { sessionUpdate, toolCallId: 'tool-1' } } };
+          const update = chunk('', sessionUpdate, 'another-session');
           const result = { id: frame.id, result: { stopReason: 'end_turn' } };
-          emit(chunk('{"action":"done"}'), ...(sessionUpdate === 'tool_call' ? [update, result] : [result, update]));
+          emit(chunk('{"action":"done"}'), result, complete(frame.id + 1));
+          setImmediate(() => emit(sessionUpdate === 'tool_call' ? update : { ...update, id: 'agent-request' }, complete(frame.id)));
         },
       });
-      const transport = grokBackend.createTransport({ cli });
+      const transport = verifiedBackend.createTransport({ cli });
       t.after(() => transport.close());
       await assert.rejects(transport.request('Prompt'), /emitted a tool event/);
       assert.equal(launches[0].killed, true);
@@ -314,7 +355,7 @@ test('Grok reports per-prompt usage on RPC errors without treating the failed tu
       } });
     },
   });
-  const transport = grokBackend.createTransport({ cli });
+  const transport = verifiedBackend.createTransport({ cli });
   t.after(() => transport.close());
   await assert.rejects(transport.request('prompt'), { message: /Inference interrupted/, usage: { inputTokens: 25, outputTokens: 0 } });
 });
