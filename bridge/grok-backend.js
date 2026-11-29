@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { killProcessTree } from './agy-client.js';
-import { PAUSE_ABORT_REASON, PAUSE_CANCEL_TIMEOUT_MS } from './agent-process.js';
+import { PAUSE_ABORT_REASON } from './agent-process.js';
 
 const STATUS_TIMEOUT_MS = 15_000;
 const LOGIN_HINT = 'Sign in with `grok login` or set `XAI_API_KEY` for the bridge.';
@@ -170,9 +170,7 @@ function createTransport({ cli, cwd: sessionRoot, model, effort }) {
       signal?.throwIfAborted();
       if (failure) throw failure;
       const id = nextId++;
-      let pauseTimer;
       const finish = (error, result) => {
-        clearTimeout(pauseTimer);
         pending = null;
         signal?.removeEventListener('abort', abort);
         if (error) reject(error);
@@ -180,16 +178,11 @@ function createTransport({ cli, cwd: sessionRoot, model, effort }) {
       };
       const abort = () => {
         if (method === 'session/prompt') {
-          const paused = signal.reason === PAUSE_ABORT_REASON;
-          if (paused) {
-            pauseTimer = setTimeout(() => {
-              end(grokError('Grok did not finish the paused prompt', 'sessionEnded'));
-            }, PAUSE_CANCEL_TIMEOUT_MS);
-          }
           send({ method: 'session/cancel', params: { sessionId } });
-          if (paused) return;
         }
-        end(signal.reason);
+        end(signal.reason === PAUSE_ABORT_REASON
+          ? grokError('Grok ACP session discarded after a pause', 'sessionEnded')
+          : signal.reason);
       };
       pending = { id, method, finish };
       signal?.addEventListener('abort', abort, { once: true });
@@ -277,10 +270,6 @@ function createTransport({ cli, cwd: sessionRoot, model, effort }) {
           prompt: [{ type: 'text', text: prompt }],
           _meta: { verbatim: true },
         }, signal);
-        if (signal?.reason === PAUSE_ABORT_REASON
-          && (result?.stopReason === 'cancelled' || result?.stopReason === 'end_turn')) {
-          throw PAUSE_ABORT_REASON;
-        }
         const meta = result?._meta;
         const usage = normalizeUsage(meta?.usage ?? meta, Boolean(meta?.usage));
         if (result?.stopReason !== 'end_turn') {
@@ -295,7 +284,7 @@ function createTransport({ cli, cwd: sessionRoot, model, effort }) {
         if (meta?.structuredOutput && typeof meta.structuredOutput === 'object') response.structuredOutput = meta.structuredOutput;
         return response;
       } catch (err) {
-        if (signal?.aborted && err !== PAUSE_ABORT_REASON) await close();
+        if (signal?.aborted) await close();
         throw err;
       } finally {
         turn = null;

@@ -248,32 +248,38 @@ test('aborting a Grok prompt notifies ACP, stops the process, and removes the pr
   await assert.rejects(readdir(launches[0].options.env.GROK_HOME), { code: 'ENOENT' });
 });
 
-test('pausing a Grok prompt waits for ACP cancellation and resumes the same session without late chunks', { timeout: 5000 }, async (t) => {
+test('pausing a Grok prompt discards the ACP process before another prompt can read late chunks', { timeout: 5000 }, async (t) => {
   const prompting = Promise.withResolvers();
-  const cancelling = Promise.withResolvers();
+  let cancelledPromptId;
   const { cli, launches } = await fixture(t, {
-    onPrompt({ emit, frame }) {
-      if (frame.params.prompt[0].text === 'pending prompt') prompting.resolve(frame);
-      else emit(chunk('resumed'), { id: frame.id, result: { stopReason: 'end_turn' } });
+    onPrompt({ emit, frame, frames }) {
+      if (frame.params.prompt[0].text === 'pending prompt') {
+        cancelledPromptId = frame.id;
+        prompting.resolve();
+        return;
+      }
+      if (frames.some(({ method }) => method === 'session/cancel')) emit(chunk('late action from paused prompt'));
+      emit(chunk('new response'), { id: frame.id, result: { stopReason: 'end_turn' } });
     },
-    onCancel: cancelling.resolve,
+    onCancel({ emit }) {
+      emit({ id: cancelledPromptId, result: { stopReason: 'cancelled' } });
+    },
   });
   const transport = grokBackend.createTransport({ cli });
   t.after(() => transport.close());
   const controller = new AbortController();
-  const request = transport.request('pending prompt', { signal: controller.signal });
-  const paused = assert.rejects(request, PAUSE_ABORT_REASON);
-  const prompt = await prompting.promise;
+  const paused = assert.rejects(transport.request('pending prompt', { signal: controller.signal }), { code: 'sessionEnded' });
+  await prompting.promise;
   controller.abort(PAUSE_ABORT_REASON);
-  const { emit, frame } = await cancelling.promise;
-  assert.deepEqual(frame, withRpc({ method: 'session/cancel', params: { sessionId: SESSION } }));
-  await assert.rejects(transport.request('Too soon'), /prompt is already running/);
-  emit(chunk('discard this'), { id: prompt.id, result: { stopReason: 'cancelled' } });
   await paused;
-  assert.deepEqual(await transport.request('Resume'), { text: 'resumed' });
-  assert.equal(launches.length, 1);
-  assert.equal(launches[0].frames.at(-1).params.sessionId, SESSION);
-  assert.ok(!launches[0].args.includes('--effort'));
+  assert.deepEqual(launches[0].frames.at(-1), withRpc({ method: 'session/cancel', params: { sessionId: SESSION } }));
+  assert.equal(launches[0].killed, true);
+  await assert.rejects(transport.request('Resume'), { code: 'sessionEnded' });
+
+  const fresh = grokBackend.createTransport({ cli });
+  t.after(() => fresh.close());
+  assert.deepEqual(await fresh.request('Resume'), { text: 'new response' });
+  assert.ok(!launches[1].args.includes('--effort'));
 });
 
 test('Grok reports per-prompt usage on RPC errors without treating the failed turn as an action', { timeout: 5000 }, async (t) => {

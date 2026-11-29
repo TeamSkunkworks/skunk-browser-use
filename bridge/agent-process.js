@@ -10,7 +10,7 @@ const OUTPUT_LIMIT = 1024 * 1024;
 const STDERR_LIMIT = 4096;
 
 export const PAUSE_ABORT_REASON = new Error('Browser query paused');
-export const PAUSE_CANCEL_TIMEOUT_MS = 5_000;
+const PAUSE_CANCEL_TIMEOUT_MS = 5_000;
 
 function executable(file) {
   try {
@@ -64,7 +64,9 @@ export function findAgentCli(name, env = process.env) {
 export function runAgentProcess(cli, args, { cwd, env, signal, input, onLine, timeoutMs } = {}) {
   return new Promise((resolve, reject) => {
     signal?.throwIfAborted();
-    const proc = cli.spawn(args, { cwd, env: env ?? cli.env });
+    const childEnv = Object.fromEntries(Object.entries(env ?? cli.env)
+      .filter(([key]) => key.toUpperCase() !== 'AGY_BRIDGE_TOKEN'));
+    const proc = cli.spawn(args, { cwd, env: childEnv });
     let settled = false;
     let stdout = '';
     let stderr = '';

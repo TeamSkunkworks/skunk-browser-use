@@ -94,7 +94,7 @@ test('Codex streams the final message and reasoning, resumes explicitly, and dif
     codexTurn('{"action":"done"}', {
       input_tokens: 250, cached_input_tokens: 85, cache_write_input_tokens: 50, output_tokens: 50, reasoning_output_tokens: 9,
     }),
-  ], { CODEX_HOME: '/stored-login', CODEX_API_KEY: 'fake-process-key' });
+  ], { CODEX_HOME: '/stored-login', CODEX_API_KEY: 'fake-process-key', AGY_BRIDGE_TOKEN: 'fake-bridge-token' });
   const transport = codexBackend.createTransport({ cli, cwd, model: 'gpt-5.4', effort: 'high' });
   let activity = 0;
   const first = await transport.request(PROMPT, {
@@ -113,8 +113,8 @@ test('Codex streams the final message and reasoning, resumes explicitly, and dif
   const [initial, resumed] = cli.calls;
   assert.equal(initial.input, PROMPT);
   assert.equal(initial.options.cwd, cwd);
-  assert.equal(initial.options.env, cli.env);
-  for (const { args } of cli.calls) {
+  for (const { args, options } of cli.calls) {
+    assert.deepEqual(options.env, { CODEX_HOME: '/stored-login', CODEX_API_KEY: 'fake-process-key' });
     assert.equal(args[0], 'exec');
     assert.equal(valueAfter(args, '--sandbox'), 'read-only');
     for (const arg of [
@@ -215,7 +215,7 @@ test('Claude sends stream-json with a native image and resumes with isolated fla
       usage: { input_tokens: 4, cache_creation_input_tokens: 0, cache_read_input_tokens: 60, output_tokens: 2 },
       modelUsage: { 'claude-sonnet': { inputTokens: 11, outputTokens: 14 } },
     }),
-  ], { CLAUDE_CONFIG_DIR: '/stored-login', ANTHROPIC_API_KEY: 'fake-process-key' });
+  ], { CLAUDE_CONFIG_DIR: '/stored-login', ANTHROPIC_API_KEY: 'fake-process-key', agy_bridge_token: 'fake-bridge-token' });
   const transport = claudeBackend.createTransport({ cli, cwd: dir, model: 'sonnet', effort: 'high' });
   let activity = 0;
   const first = await transport.request(PROMPT, { imagePaths: [imagePath], onActivity() { activity += 1; } });
@@ -238,10 +238,10 @@ test('Claude sends stream-json with a native image and resumes with isolated fla
   ]);
   assert.equal(JSON.parse(resumed.input).session_id, SESSION_ID);
   assert.equal(initial.options.cwd, dir);
-  assert.equal(initial.options.env, cli.env);
   assert.ok(!initial.args.includes('--resume'));
   assert.equal(valueAfter(resumed.args, '--resume'), SESSION_ID);
-  for (const { args } of cli.calls) {
+  for (const { args, options } of cli.calls) {
+    assert.deepEqual(options.env, { CLAUDE_CONFIG_DIR: '/stored-login', ANTHROPIC_API_KEY: 'fake-process-key' });
     assert.equal(valueAfter(args, '--input-format'), 'stream-json');
     assert.equal(valueAfter(args, '--output-format'), 'stream-json');
     assert.deepEqual(JSON.parse(valueAfter(args, '--mcp-config')), { mcpServers: {} });
@@ -287,11 +287,12 @@ test('Codex and Claude status distinguish authentication, execution errors, and 
     { code: 1, stderr: 'Not logged in\n' },
     { stderr: 'Logged in using ChatGPT\n' },
     { code: 1, stderr: 'Error checking login status: keyring unavailable\n' },
-  ]);
+  ], { AGY_BRIDGE_TOKEN: 'fake-bridge-token' });
   assert.equal((await codexBackend.checkStatus({ cli: codex })).reason, 'notLoggedIn');
   assert.equal((await codexBackend.checkStatus({ cli: codex })).loggedIn, true);
   assert.equal((await codexBackend.checkStatus({ cli: codex })).reason, 'exited');
   assert.deepEqual(codex.calls[0].args.slice(-2), ['login', 'status']);
+  assert.ok(codex.calls.every(({ options }) => !Object.hasOwn(options.env, 'AGY_BRIDGE_TOKEN')));
   const codexKey = fakeCli([{ code: 1, stderr: 'Not logged in\n' }], { CODEX_API_KEY: 'fake-key' });
   assert.equal((await codexBackend.checkStatus({ cli: codexKey })).loggedIn, true);
 
@@ -299,9 +300,10 @@ test('Codex and Claude status distinguish authentication, execution errors, and 
     { stdout: '{"loggedIn":true,"authMethod":"claude.ai"}\n' },
     { code: 1, stdout: '{"loggedIn":false,"authMethod":"none"}\n' },
     { code: 1, stdout: 'unexpected non-JSON output' },
-  ]);
+  ], { AGY_BRIDGE_TOKEN: 'fake-bridge-token' });
   assert.equal((await claudeBackend.checkStatus({ cli: claude })).loggedIn, true);
   assert.equal((await claudeBackend.checkStatus({ cli: claude })).reason, 'notLoggedIn');
   assert.equal((await claudeBackend.checkStatus({ cli: claude })).reason, 'exited');
   assert.deepEqual(claude.calls[0].args, ['auth', 'status']);
+  assert.ok(claude.calls.every(({ options }) => !Object.hasOwn(options.env, 'AGY_BRIDGE_TOKEN')));
 });

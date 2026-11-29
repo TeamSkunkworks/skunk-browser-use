@@ -118,7 +118,7 @@ test('stopping an alternative CLI cancels its request and cleans the session wor
   assert.equal(fs.existsSync(dir), false);
 });
 
-test('the bridge pins the active CLI, resumes after a paused query, and honors changed effort on the next run', { timeout: 5000 }, async () => {
+test('the bridge pins the active CLI and keeps a paused session only if it can resume safely', { timeout: 5000 }, async () => {
   const env = { ...process.env };
   const scratch = isolateTempDir();
   process.env.AGENT_BACKEND = 'claude';
@@ -128,7 +128,7 @@ test('the bridge pins the active CLI, resumes after a paused query, and honors c
   const ws = new WebSocket(`ws://127.0.0.1:${bridge.port}/`, wsAuth(bridge.token));
   const launched = [];
   const closed = [];
-  const pauseStarted = Promise.withResolvers();
+  const pauseStarted = { claude: Promise.withResolvers(), grok: Promise.withResolvers() };
   setSessionFactory((msg) => new CliSession(msg, {
     supportsImages: true,
     createTransport({ effort }) {
@@ -137,8 +137,10 @@ test('the bridge pins the active CLI, resumes after a paused query, and honors c
         async request(prompt, { signal }) {
           if (prompt.includes('Pause this observation')) {
             await new Promise((resolve, reject) => {
-              signal.addEventListener('abort', () => reject(signal.reason), { once: true });
-              pauseStarted.resolve();
+              signal.addEventListener('abort', () => {
+                reject(msg.backend === 'grok' ? new Error('Interrupted ACP session cannot resume') : signal.reason);
+              }, { once: true });
+              pauseStarted[msg.backend].resolve();
             });
           }
           return { text: '{"action":"snapshot"}' };
@@ -161,7 +163,7 @@ test('the bridge pins the active CLI, resumes after a paused query, and honors c
     assert.equal((await reply(ws, { ...query, id: 'q1' })).success, true);
     assert.match((await reply(ws, { ...query, id: 'q2', backend: 'codex' })).error, /active run/);
     const paused = reply(ws, { ...query, id: 'pause', step: 2, snapshotText: 'Pause this observation' });
-    await pauseStarted.promise;
+    await pauseStarted.claude.promise;
     ws.send(JSON.stringify({ type: 'abort_query', queryId: 'pause', runId: query.runId }));
     assert.equal((await paused).paused, true);
     assert.equal((await reply(ws, { ...query, id: 'resume', step: 2 })).success, true);
@@ -170,6 +172,16 @@ test('the bridge pins the active CLI, resumes after a paused query, and honors c
     assert.equal((await reply(ws, { ...query, id: 'q4', runId: 'r3', backend: 'codex', effort: 'low' })).success, true);
     assert.deepEqual(launched, [['claude', undefined], ['codex', undefined], ['codex', 'low']]);
     assert.deepEqual(closed, ['claude', 'codex']);
+
+    const grokQuery = { ...query, runId: 'r4', backend: 'grok' };
+    assert.equal((await reply(ws, { ...grokQuery, id: 'grok-start' })).success, true);
+    const grokPaused = reply(ws, { ...grokQuery, id: 'grok-pause', step: 2, snapshotText: 'Pause this observation' });
+    await pauseStarted.grok.promise;
+    ws.send(JSON.stringify({ type: 'abort_query', queryId: 'grok-pause', runId: grokQuery.runId }));
+    assert.equal((await grokPaused).paused, true);
+    assert.equal(closed.at(-1), 'grok');
+    assert.equal((await reply(ws, { ...grokQuery, id: 'grok-resume', step: 2 })).success, true);
+    assert.deepEqual(launched.slice(-2), [['grok', undefined], ['grok', undefined]]);
   } finally {
     ws.terminate();
     await closeAllSessions();
