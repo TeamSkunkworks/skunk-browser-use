@@ -49,6 +49,11 @@ function turnUsage(raw) {
   return Object.keys(usage).length ? usage : undefined;
 }
 
+function isToolBlock(type) {
+  return typeof type === 'string' && (type === 'tool_use' || type === 'tool_result' ||
+    type.endsWith('_tool_use') || type.endsWith('_tool_result'));
+}
+
 async function makeInput(prompt, imagePaths, signal, sessionId) {
   const content = [{ type: 'text', text: prompt }];
   for (const file of imagePaths) {
@@ -75,12 +80,18 @@ function createTransport({ cli, cwd, model, effort }) {
   if (effort) baseArgs.push(`--effort=${effort}`);
   let sessionId;
 
+  function rejectIsolation(message) {
+    sessionId = undefined;
+    throw new Error(`Claude Code ${message}`);
+  }
+
   return {
     async request(prompt, { signal, onActivity, imagePaths = [] } = {}) {
       const requestSignal = signal ? AbortSignal.any([lifetime.signal, signal]) : lifetime.signal;
       requestSignal.throwIfAborted();
       const args = sessionId ? [...baseArgs, '--resume', sessionId] : baseArgs;
       const input = await makeInput(prompt, imagePaths, requestSignal, sessionId);
+      let isolated = false;
       let result;
       let assistantError;
       const reasoning = [];
@@ -91,18 +102,42 @@ function createTransport({ cli, cwd, model, effort }) {
           try { event = JSON.parse(line); } catch { return; }
           if (typeof event?.type !== 'string') return;
           onActivity?.();
-          if (event.type === 'system' && event.subtype === 'init' &&
-            (event.tools?.length || event.mcp_servers?.length ||
-              event.plugins?.some((plugin) => plugin?.path !== 'builtin' || !plugin?.source?.endsWith('@builtin')))) {
-            throw new Error('Claude Code loaded native tools, MCP servers, or external plugins in the isolated session.');
+          if (event.type === 'system' && event.subtype === 'init') {
+            const { tools, mcp_servers: mcpServers, plugins } = event;
+            if (!Array.isArray(tools) || !Array.isArray(mcpServers)) {
+              rejectIsolation('did not report its tool and MCP server lists in the isolated session.');
+            }
+            if (tools.length || mcpServers.length || (plugins != null &&
+              (!Array.isArray(plugins) || plugins.some((plugin) => plugin?.path !== 'builtin' ||
+                typeof plugin.source !== 'string' || !plugin.source.endsWith('@builtin'))))) {
+              rejectIsolation('loaded native tools, MCP servers, or external plugins in the isolated session.');
+            }
+            isolated = true;
           }
-          if (event.type === 'assistant' && !event.parent_tool_use_id) {
-            if (event.error) assistantError = event.error;
-            for (const block of event.message?.content || []) {
-              if (block.type === 'thinking' && typeof block.thinking === 'string') reasoning.push(block.thinking);
+          if (event.parent_tool_use_id || event.type === 'tool_progress' || event.type === 'tool_use_summary' ||
+            (event.type === 'stream_event' && event.event?.type === 'content_block_start' &&
+              isToolBlock(event.event.content_block?.type))) {
+            rejectIsolation('emitted a tool event in the isolated session.');
+          }
+          if (event.type === 'assistant' || event.type === 'user') {
+            if (event.type === 'assistant' && event.error) assistantError = event.error;
+            const blocks = event.message?.content;
+            if (Array.isArray(blocks)) {
+              for (const block of blocks) {
+                if (isToolBlock(block?.type)) rejectIsolation('emitted a tool event in the isolated session.');
+                if (event.type === 'assistant' && block?.type === 'thinking' && typeof block.thinking === 'string') {
+                  reasoning.push(block.thinking);
+                }
+              }
             }
           }
-          if (event.type === 'result' && !result) result = event;
+          if (event.type === 'result') {
+            if (event.permission_denials?.length) rejectIsolation('reported denied tool use in the isolated session.');
+            if (event.subtype === 'success' && !event.is_error && !isolated) {
+              rejectIsolation('returned a result before confirming an isolated session.');
+            }
+            result ??= event;
+          }
         },
       });
       const usage = turnUsage(result?.usage);

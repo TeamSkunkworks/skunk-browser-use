@@ -76,6 +76,9 @@ function createTransport({ cli, cwd, model, effort }) {
       if (threadId) args.push('resume', threadId);
       for (const imagePath of imagePaths) {
         const relative = path.relative(cwd, imagePath);
+        if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+          throw new Error('Codex image paths must be inside the session directory.');
+        }
         if (relative.includes(',')) throw new Error('Codex image paths cannot contain commas.');
         args.push('--image', relative);
       }

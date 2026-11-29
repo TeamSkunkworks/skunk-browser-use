@@ -24,6 +24,7 @@ async function fixture(t, { apiKey, authMethods, authError, onPrompt, onCancel }
     env: {
       GROK_HOME: home,
       GROK_CONFIG: '{"features":{"web_fetch":true}}',
+      GROK_SANDBOX: 'off',
       GROK_CLAUDE_MCPS_ENABLED: '1',
       GROK_CURSOR_HOOKS_ENABLED: '1',
       GROK_AUTH_PROVIDER_COMMAND: 'should-not-run',
@@ -149,6 +150,7 @@ test('Grok reuses an isolated, tool-free ACP session and streams long prompts th
   assert.equal(env.GROK_CLAUDE_MCPS_ENABLED, '0');
   assert.equal(env.GROK_CURSOR_HOOKS_ENABLED, '0');
   assert.equal(env.GROK_MANAGED_MCPS_ENABLED, '0');
+  assert.equal(env.GROK_SANDBOX, 'strict');
   assert.equal(env.GROK_CONFIG, undefined);
   assert.equal(env.GROK_AUTH_PROVIDER_COMMAND, undefined);
   assert.equal(env.GIT_WORK_TREE, undefined);
@@ -280,6 +282,26 @@ test('pausing a Grok prompt discards the ACP process before another prompt can r
   t.after(() => fresh.close());
   assert.deepEqual(await fresh.request('Resume'), { text: 'new response' });
   assert.ok(!launches[1].args.includes('--effort'));
+});
+
+test('Grok discards the action and ACP session when tool notifications arrive', { timeout: 5000 }, async (t) => {
+  for (const sessionUpdate of ['tool_call', 'tool_call_update']) {
+    await t.test(sessionUpdate, async (t) => {
+      const { cli, launches } = await fixture(t, {
+        onPrompt({ emit, frame }) {
+          const update = { method: 'session/update', params: { sessionId: SESSION, update: { sessionUpdate, toolCallId: 'tool-1' } } };
+          const result = { id: frame.id, result: { stopReason: 'end_turn' } };
+          emit(chunk('{"action":"done"}'), ...(sessionUpdate === 'tool_call' ? [update, result] : [result, update]));
+        },
+      });
+      const transport = grokBackend.createTransport({ cli });
+      t.after(() => transport.close());
+      await assert.rejects(transport.request('Prompt'), /emitted a tool event/);
+      assert.equal(launches[0].killed, true);
+      await assert.rejects(readdir(launches[0].options.env.GROK_HOME), { code: 'ENOENT' });
+      await assert.rejects(transport.request('Continue'), /emitted a tool event/);
+    });
+  }
 });
 
 test('Grok reports per-prompt usage on RPC errors without treating the failed turn as an action', { timeout: 5000 }, async (t) => {

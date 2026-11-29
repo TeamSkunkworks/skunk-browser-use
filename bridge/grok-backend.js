@@ -28,6 +28,7 @@ disallowedTools: ['${DENIED_PROFILE_TOOL}']
 Respond with text for the browser bridge. The bridge executes browser actions.
 `;
 const ISOLATION_ENV = {
+  GROK_SANDBOX: 'strict',
   GROK_MEMORY: '0',
   GROK_SUBAGENTS: '0',
   GROK_GOAL: '0',
@@ -150,8 +151,14 @@ function createTransport({ cli, cwd: sessionRoot, model, effort }) {
         send({ id: frame.id, ...reply });
         return;
       }
-      if (!turn || frame.method !== 'session/update' || frame.params?.sessionId !== sessionId) return;
+      if (frame.method !== 'session/update' || !sessionId || frame.params?.sessionId !== sessionId) return;
       const update = frame.params.update;
+      if (update?.sessionUpdate === 'tool_call' || update?.sessionUpdate === 'tool_call_update') {
+        end(new Error('Grok emitted a tool event in the isolated session.'));
+        void close().catch(() => {});
+        return;
+      }
+      if (!turn) return;
       const content = update?.content;
       if (content?.type === 'text' && typeof content.text === 'string') {
         if (update.sessionUpdate === 'agent_message_chunk') turn.text.push(content.text);
@@ -270,6 +277,7 @@ function createTransport({ cli, cwd: sessionRoot, model, effort }) {
           prompt: [{ type: 'text', text: prompt }],
           _meta: { verbatim: true },
         }, signal);
+        if (failure) throw failure;
         const meta = result?._meta;
         const usage = normalizeUsage(meta?.usage ?? meta, Boolean(meta?.usage));
         if (result?.stopReason !== 'end_turn') {
@@ -284,7 +292,7 @@ function createTransport({ cli, cwd: sessionRoot, model, effort }) {
         if (meta?.structuredOutput && typeof meta.structuredOutput === 'object') response.structuredOutput = meta.structuredOutput;
         return response;
       } catch (err) {
-        if (signal?.aborted) await close();
+        if (signal?.aborted || closePromise) await close();
         throw err;
       } finally {
         turn = null;

@@ -134,6 +134,15 @@ test('Codex streams the final message and reasoning, resumes explicitly, and dif
   await assert.rejects(transport.request('After close'), { code: 'sessionEnded' });
 });
 
+test('Codex rejects images outside its session directory before launching the CLI', async () => {
+  const cli = fakeCli([codexTurn('Attached')]);
+  const sessionDir = path.join(cwd, 'codex-session');
+  const transport = codexBackend.createTransport({ cli, cwd: sessionDir });
+  await assert.rejects(transport.request('Outside', { imagePaths: [path.join(cwd, 'outside.png')] }), /inside the session directory/);
+  assert.equal(cli.calls.length, 0);
+  assert.equal((await transport.request('Inside', { imagePaths: [path.join(sessionDir, '..inside.png')] })).text, 'Attached');
+});
+
 test('Codex maps stream auth errors and omits usage after an unknown or reset cumulative baseline', async () => {
   const cli = fakeCli([
     codexTurn('First', { input_tokens: 50, output_tokens: 10 }),
@@ -256,23 +265,48 @@ test('Claude sends stream-json with a native image and resumes with isolated fla
   }
 });
 
-test('Claude rejects unexpected native tools and external plugins and maps auth failures reported on stdout', async () => {
-  const cli = fakeCli([
-    { events: [{ type: 'system', subtype: 'init', tools: ['Bash'], mcp_servers: [], plugins: [], session_id: SESSION_ID }] },
-    { events: [{ type: 'system', subtype: 'init', tools: [], mcp_servers: [], session_id: SESSION_ID,
-      plugins: [{ name: 'external', path: path.join(cwd, 'external'), source: 'external@marketplace' }] }] },
-    { code: 1, events: [
-      { type: 'assistant', error: 'authentication_failed', message: { content: [] }, parent_tool_use_id: null },
-      { type: 'result', subtype: 'error_during_execution', is_error: true, session_id: SESSION_ID,
-        errors: ['Credential is invalid'], usage: { input_tokens: 5, output_tokens: 2 } },
-    ] },
-  ]);
+test('Claude rejects unverified sessions and tool events without resuming the affected session', async (t) => {
+  const freshId = '781f9ead-63ab-49af-b493-a5b358e3448b';
+  const { events: [init, result] } = claudeTurn({ result: '{"action":"done"}' });
+  const cases = [
+    ['missing init', [result, init], /before confirming an isolated session/],
+    ['missing tools', [{ ...init, tools: undefined }, result], /did not report/],
+    ['malformed MCP list', [{ ...init, mcp_servers: '' }, result], /did not report/],
+    ['native tools', [{ ...init, tools: ['Bash'] }, result], /loaded native tools/],
+    ['MCP server', [{ ...init, mcp_servers: [{ name: 'unexpected', status: 'connected' }] }, result], /MCP servers/],
+    ['external plugin', [{ ...init, plugins: [{ path: path.join(cwd, 'external'), source: 'external@marketplace' }] }, result], /external plugins/],
+    ['assistant tool use', [init, { type: 'assistant', message: { content: [{ type: 'tool_use' }] } }, result], /emitted a tool event/],
+    ['user tool result', [init, { type: 'user', message: { content: [{ type: 'tool_result' }] } }, result], /emitted a tool event/],
+    ['streaming tool use', [init, { type: 'stream_event', event: {
+      type: 'content_block_start', content_block: { type: 'tool_use' },
+    } }, result], /emitted a tool event/],
+  ];
+  for (const [name, events, expectedError] of cases) {
+    await t.test(name, async () => {
+      const cli = fakeCli([
+        claudeTurn({ result: 'First' }),
+        { events },
+        { events: [{ ...init, session_id: freshId }, { ...result, session_id: freshId, result: 'Fresh session' }] },
+      ]);
+      const transport = claudeBackend.createTransport({ cli, cwd });
+      await transport.request('First');
+      await assert.rejects(transport.request('Must not return an action'), expectedError);
+      assert.equal(valueAfter(cli.calls[1].args, '--resume'), SESSION_ID);
+      assert.equal(cli.calls[1].killed, true);
+      assert.equal((await transport.request('Start over')).text, 'Fresh session');
+      assert.ok(!cli.calls[2].args.includes('--resume'));
+    });
+  }
+});
+
+test('Claude maps auth failures reported on stdout even without session metadata', async () => {
+  const cli = fakeCli([{ code: 1, events: [
+    { type: 'assistant', error: 'authentication_failed', message: { content: [] }, parent_tool_use_id: null },
+    { type: 'result', subtype: 'error_during_execution', is_error: true, session_id: SESSION_ID,
+      errors: ['Credential is invalid'], usage: { input_tokens: 5, output_tokens: 2 } },
+  ] }]);
   const transport = claudeBackend.createTransport({ cli, cwd });
-  await assert.rejects(transport.request('First'), /loaded native tools/);
-  assert.equal(cli.calls[0].killed, true);
-  await assert.rejects(transport.request('With external plugin'), /external plugins/);
-  assert.equal(cli.calls[1].killed, true);
-  await assert.rejects(transport.request('Second'), {
+  await assert.rejects(transport.request('Prompt'), {
     code: 'notLoggedIn', usage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 },
   });
 });
