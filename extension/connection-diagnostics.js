@@ -50,6 +50,13 @@ function statusGuidance(status, guidance) {
   return [...new Set([guidance, status.error, status.details].filter((value) => typeof value === 'string' && value.trim()))].join(' ');
 }
 
+export function codexModelGuidance(status) {
+  if (status.backend !== 'codex' || !status.loggedIn) return '';
+  if (status.modelCatalogReason === 'configuration') return t('model.codexCatalogConfiguration');
+  if (status.modelCatalogReason === 'unavailable') return t('model.codexCatalogUnavailable');
+  return status.defaultModel ? '' : t('model.codexDefaultUnavailable');
+}
+
 function cliPathRow(status, params) {
   if (!status) return statusFailedRow('agyPath', params);
   const path = (status.backend && status.backend !== 'agy' ? status.cliPath : status.agyPath || status.cliPath) || t('diag.agyPath.unknown');
@@ -71,8 +78,7 @@ function cliLoginRow(status, params) {
       : count || !status.backend || status.backend === 'agy'
         ? t('diag.login.ok', { count })
         : t('diag.login.cliDefault');
-    const modelGuidance = status.backend === 'codex' && !defaultModel ? t('model.codexDefaultUnavailable') : '';
-    return row('agyLogin', 'ok', value, statusGuidance(status, modelGuidance), params);
+    return row('agyLogin', 'ok', value, statusGuidance(status, codexModelGuidance(status)), params);
   }
   if (!status.installed && !['backendMismatch', 'unsupported'].includes(status.reason)) {
     return row('agyLogin', 'skip', t('diag.login.skipNotInstalled', params), '', params);

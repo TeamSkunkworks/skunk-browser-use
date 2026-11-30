@@ -18,26 +18,73 @@ const USAGE_FIELDS = [
 ];
 const rejectedApiKeys = new Map();
 
-function comparableModelCatalog(layers) {
-  return Array.isArray(layers) && layers.length > 0 && layers.every(({ name, config }) =>
-    config && typeof config === 'object' &&
-    (config.model_provider == null || config.model_provider === 'openai') &&
-    config.model_catalog_json == null && config.model_providers?.openai == null &&
-    config.chatgpt_base_url == null && config.openai_base_url == null &&
-    config.features?.api_key_model_discovery == null && config.features?.runtime_agent_instances == null &&
-    (config.model == null || ['user', 'project'].includes(name?.type)));
+const isolationArgs = [
+  '-c', 'approval_policy="never"', '-c', 'web_search="disabled"', '-c', AUTH_STORE,
+  '-c', 'project_root_markers=[]', '-c', 'project_doc_max_bytes=0',
+  ...DISABLED_FEATURES.flatMap((feature) => ['-c', `features.${feature}=false`]),
+  ...(process.platform === 'win32' ? ['-c', 'windows.sandbox="unelevated"'] : []),
+];
+
+function catalogConfigReason(layers) {
+  if (!Array.isArray(layers) || !layers.length || !layers.every((layer) =>
+    layer?.config && typeof layer.config === 'object' && !Array.isArray(layer.config))) {
+    return 'unavailable';
+  }
+  if (layers.some(({ name, config }) =>
+    (config.model_provider != null && config.model_provider !== 'openai') ||
+    config.model_catalog_json != null || config.model_providers?.openai != null ||
+    config.chatgpt_base_url != null || config.openai_base_url != null ||
+    config.features?.api_key_model_discovery != null || config.features?.runtime_agent_instances != null ||
+    config.profile != null || name?.profile != null ||
+    (config.model != null && name?.type !== 'user'))) {
+    return 'configuration';
+  }
 }
 
 const rpcLine = (message) => `${JSON.stringify(message)}\n`;
 
-async function readDefaultModel(cli) {
-  let defaultModel;
+function addCatalogPage(models, data) {
+  if (!Array.isArray(data)) return false;
+  for (const entry of data) {
+    if (entry?.hidden === true && entry.isDefault === false) continue;
+    const { model, hidden, isDefault, supportedReasoningEfforts } = entry ?? {};
+    if (hidden !== false || typeof isDefault !== 'boolean' || typeof model !== 'string' ||
+        !/^[\w./:-]+$/.test(model) || model === 'default' || models.has(model) ||
+        !Array.isArray(supportedReasoningEfforts)) return false;
+    const efforts = new Set();
+    for (const option of supportedReasoningEfforts) {
+      const effort = option?.reasoningEffort;
+      if (typeof effort !== 'string' || !effort || /[\u0000-\u001F\u007F]/u.test(effort)) return false;
+      if (effort !== 'default') efforts.add(effort);
+    }
+    models.set(model, { isDefault, efforts: [...efforts] });
+  }
+  return true;
+}
+
+async function readModelCatalog(cli, apiKey) {
+  const fallback = (modelCatalogReason) => ({ availableModels: [], modelCatalogReason });
+  if (apiKey) return fallback('configuration');
+
+  const probeCli = {
+    env: cli.env,
+    spawn(args, options) {
+      return cli.spawn(args, {
+        ...options, env: { ...options.env, CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED: '1' },
+      });
+    },
+  };
+  const models = new Map();
+  const cursors = new Set();
   let expectedId = 0;
+  let catalog;
   try {
-    const { code } = await runAgentProcess(cli, [
-      'app-server', '--listen', 'stdio://', '-c', AUTH_STORE,
-      '-c', 'analytics.enabled=false', '-c', 'features.remote_control=false',
-      '-c', 'features.plugins=false', '-c', 'project_root_markers=[]',
+    const { code } = await runAgentProcess(probeCli, [
+      'app-server', '--listen', 'stdio://', '--strict-config', ...isolationArgs,
+      '-c', 'sandbox_mode="read-only"', '-c', 'model_provider="openai"', '-c', 'analytics.enabled=false',
+      '-c', 'features.remote_control=false', '-c', 'notify=[]', '-c', 'allow_login_shell=false',
+      '-c', 'features.login_shell_package_path=false', '-c', 'features.mcp_lazy_stdio_startup=true',
+      '-c', 'features.code_mode=false', '-c', 'features.code_mode_host=false',
     ], {
       backend: 'codex', cwd: os.tmpdir(), keepStdinOpen: true, timeoutMs: 5_000,
       input: rpcLine({
@@ -45,30 +92,51 @@ async function readDefaultModel(cli) {
       }),
       onLine(line, stdin) {
         const reply = JSON.parse(line);
-        if (reply?.id !== expectedId) return;
-        const { result } = reply;
-        expectedId += 1;
-        if (reply.id === 0 && result) {
-          stdin.write(rpcLine({ method: 'initialized', params: {} }));
-          stdin.write(rpcLine({ id: 1, method: 'config/read', params: { includeLayers: true } }));
-          return;
-        }
-        if (reply.id === 1 && comparableModelCatalog(result?.layers)) {
-          stdin.write(rpcLine({ id: 2, method: 'model/list', params: {} }));
-          return;
-        }
-        if (reply.id === 2 && result?.nextCursor == null && Array.isArray(result?.data)) {
-          const defaults = result.data.filter((entry) => entry?.isDefault === true);
-          const model = defaults[0]?.model;
-          if (defaults.length === 1 && typeof model === 'string' && /^[\w./:-]+$/.test(model) && model !== 'default') {
-            defaultModel = model;
+        if (expectedId === undefined || reply?.id !== expectedId || reply.method != null) return;
+        const { result, error } = reply;
+        const sendRequest = (method, params) => {
+          expectedId += 1;
+          stdin.write(rpcLine({ id: expectedId, method, params }));
+        };
+        if (error == null && result && typeof result === 'object' && !Array.isArray(result)) {
+          if (expectedId === 0) {
+            stdin.write(rpcLine({ method: 'initialized', params: {} }));
+            sendRequest('config/read', { includeLayers: true });
+            return;
+          }
+          if (expectedId === 1) {
+            const reason = catalogConfigReason(result.layers);
+            if (!reason) {
+              sendRequest('model/list', { includeHidden: false });
+              return;
+            }
+            catalog = fallback(reason);
+          } else if (addCatalogPage(models, result.data)) {
+            const cursor = result.nextCursor;
+            if (typeof cursor === 'string' && cursor && !cursors.has(cursor)) {
+              cursors.add(cursor);
+              sendRequest('model/list', { cursor, includeHidden: false });
+              return;
+            }
+            if (cursor === null) {
+              const defaults = [...models].filter(([, model]) => model.isDefault);
+              if (defaults.length === 1) {
+                catalog = {
+                  availableModels: [...models.keys()],
+                  defaultModel: defaults[0][0],
+                  modelEfforts: Object.fromEntries([...models].map(([model, { efforts }]) => [model, efforts])),
+                };
+              }
+            }
           }
         }
+        expectedId = undefined;
         stdin.end();
       },
     });
-    if (code === 0) return defaultModel;
+    if (code === 0 && catalog) return catalog;
   } catch {}
+  return fallback('unavailable');
 }
 
 async function checkStatus({ cli }) {
@@ -83,8 +151,7 @@ async function checkStatus({ cli }) {
     }
     const status = `${stdout}\n${stderr}`;
     if (code === 0 || (code === 1 && apiKey && /not logged in/i.test(status))) {
-      const defaultModel = await readDefaultModel(cli);
-      return { installed: true, loggedIn: true, defaultModel };
+      return { installed: true, loggedIn: true, ...(await readModelCatalog(cli, apiKey)) };
     }
     if (AUTH_FAILURE.test(status)) {
       return { installed: true, loggedIn: false, reason: 'notLoggedIn', error: 'Run codex login or set CODEX_API_KEY.' };
@@ -121,12 +188,8 @@ function createTransport({ cli, cwd, model, effort }) {
   const processScope = createAgentProcessScope(cli, cwd, 'codex');
   const apiKey = cli.env?.CODEX_API_KEY?.trim();
   const baseArgs = [
-    'exec', '--json', '--skip-git-repo-check', '--ignore-user-config', '--ignore-rules', '--sandbox', 'read-only',
-    '-c', 'approval_policy="never"', '-c', 'web_search="disabled"', '-c', AUTH_STORE,
-    '-c', 'project_root_markers=[]', '-c', 'project_doc_max_bytes=0',
+    'exec', '--json', '--skip-git-repo-check', '--ignore-user-config', '--ignore-rules', '--sandbox', 'read-only', ...isolationArgs,
   ];
-  for (const feature of DISABLED_FEATURES) baseArgs.push('-c', `features.${feature}=false`);
-  if (process.platform === 'win32') baseArgs.push('-c', 'windows.sandbox="unelevated"');
   if (model) baseArgs.push(`--model=${model}`);
   if (effort) baseArgs.push('-c', `model_reasoning_effort=${JSON.stringify(effort)}`);
   let threadId;

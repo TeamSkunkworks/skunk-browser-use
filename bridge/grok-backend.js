@@ -7,7 +7,7 @@ import { PAUSE_ABORT_REASON } from './agent-process.js';
 
 const STATUS_TIMEOUT_MS = 15_000;
 const LOGIN_HINT = 'Sign in with `grok login` or set `XAI_API_KEY` for the bridge.';
-const UNSUPPORTED = 'The bridge has no verified Grok CLI version that reports both an empty effective tool list and the end of turn notifications.';
+const UNSUPPORTED = 'Grok is disabled: the bridge has not verified a CLI release that confirms an empty model tool registry before the first prompt and provides a turn-completion notification guaranteed to follow all tool events. Select another provider.';
 const DENIED_TOOL_CLASSES = ['bash', 'read', 'edit', 'grep', 'mcp', 'webfetch', 'websearch'];
 const DENY_ALL_CONFIG = `[permission]
 rules = [${DENIED_TOOL_CLASSES.map((tool) => `{ action = "deny", tool = "${tool}" }`).join(', ')}]

@@ -99,6 +99,9 @@ test('uses the selected CLI path, sign-in details, and default model when no mod
   assert.match(ready.agyLogin.guidance, /기본 모델 이름/);
   const named = byKey(await run({ checkStatus: async () => ({ ...status, defaultModel: 'gpt-default' }) }));
   assert.equal(named.agyLogin.value, t('diag.login.namedDefault', { model: 'gpt-default' }));
+  const unavailable = byKey(await run({ checkStatus: async () => ({ ...status, modelCatalogReason: 'configuration' }) }));
+  assert.equal(unavailable.agyLogin.state, 'ok');
+  assert.match(unavailable.agyLogin.guidance, /격리 실행/);
 
   const failed = byKey(await run({
     checkStatus: async () => ({ ...status, loggedIn: false, reason: 'notLoggedIn', error: 'Authentication required' }),

@@ -1052,6 +1052,8 @@ wss.on('connection', (ws) => {
               details: status.details,
               availableModels: status.availableModels || [],
               defaultModel: status.backend === 'agy' ? pickDefaultModel(status.availableModels) : status.defaultModel,
+              modelEfforts: status.modelEfforts,
+              modelCatalogReason: status.modelCatalogReason,
               agyPath: status.agyPath,
               cliPath: status.cliPath,
             }));

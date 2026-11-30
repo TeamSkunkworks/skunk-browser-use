@@ -100,7 +100,7 @@
           </button>
           <label class="model-chip" title="모델" data-i18n-title="composer.model">
             <span class="sr-only" data-i18n="composer.model">모델</span>
-            <select id="composerModelSelect" disabled>
+            <select id="composerModelSelect" aria-describedby="modelCatalogHint" disabled>
               <option value="" disabled selected data-i18n="composer.modelChecking">모델 확인 중</option>
             </select>
             <svg class="i" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
@@ -138,6 +138,7 @@
             <span class="stop-square"></span>
           </button>
         </div>
+        <p class="model-catalog-hint hidden" id="modelCatalogHint" role="status"></p>
       </div>
 
       <p class="dock-note">
@@ -211,14 +212,14 @@
             </div>
             <div class="row row-stack">
               <label class="row-label" for="drawerBackendSelect" data-i18n="settings.backend">에이전트 백엔드</label>
-              <select id="drawerBackendSelect" class="field">
+              <select id="drawerBackendSelect" class="field" aria-describedby="grokBackendHint">
                 <option value="" data-i18n="settings.backendAuto">자동 (브리지 기본값)</option>
                 <option value="agy">agy</option>
                 <option value="codex">Codex</option>
                 <option value="claude">Claude Code</option>
-                <option value="grok" disabled data-i18n="settings.backendGrokUnavailable">Grok (미지원)</option>
+                <option value="grok" data-i18n="settings.backendGrokCheck">Grok (지원 여부 확인)</option>
               </select>
-              <span class="row-hint" data-i18n="settings.backendGrokHint">도구 격리와 턴 종료를 확인한 Grok 버전이 아직 없습니다.</span>
+              <span class="row-hint hidden" id="grokBackendHint" data-i18n="settings.backendGrokHint">Grok이 사용 가능한 도구가 없다고 보고하고, 턴의 모든 알림이 끝났음을 알려야 실행할 수 있습니다.</span>
             </div>
             <div class="row">
               <span class="row-label" id="drawerCliLabel">agy CLI</span>

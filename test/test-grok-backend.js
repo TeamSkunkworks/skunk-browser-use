@@ -102,11 +102,14 @@ test('Grok rejects unverified CLI versions before starting the process', async (
   assert.equal(status.installed, true);
   assert.equal(status.loggedIn, false);
   assert.equal(status.reason, 'unsupported');
+  assert.match(status.error, /empty model tool registry before the first prompt/);
+  assert.match(status.error, /turn-completion notification guaranteed to follow all tool events/);
+  assert.match(status.error, /Select another provider/);
   const missing = await grokBackend.checkStatus({ cli: null });
   assert.equal(missing.installed, false);
   assert.equal(missing.reason, 'unsupported');
   const transport = grokBackend.createTransport({ cli });
-  await assert.rejects(transport.request('page text'), { code: 'unsupported' });
+  await assert.rejects(transport.request('page text'), { code: 'unsupported', message: status.error });
   await transport.close();
 });
 

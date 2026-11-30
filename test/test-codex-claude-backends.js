@@ -438,48 +438,125 @@ test('Claude maps auth failures reported on stdout even without session metadata
   });
 });
 
+function codexModel(model, efforts, options = {}) {
+  return {
+    id: `picker-${model}`, model, hidden: false, isDefault: false,
+    supportedReasoningEfforts: efforts.map((reasoningEffort) => ({ reasoningEffort, description: 'Reasoning option' })),
+    ...options,
+  };
+}
+
 function codexCatalogProbe({
   layers = [{ name: { type: 'user' }, config: { model: 'not-used-by-isolated-exec' } }],
-  result = { data: [{ model: 'other' }, { id: 'picker-id', model: 'gpt-default', isDefault: true }], nextCursor: null },
+  pages = [{ data: [codexModel('gpt-default', ['high'], { isDefault: true })], nextCursor: null }],
   error,
+  code,
 } = {}) {
+  let page = 0;
   return {
+    code,
     onInput(chunk, stdout) {
       const { id, method } = JSON.parse(chunk);
       if (method === 'initialize') stdout.write(`${JSON.stringify({ id, result: {} })}\n`);
       else if (method === 'config/read') stdout.write(`${JSON.stringify({ id, result: { layers } })}\n`);
-      else if (method === 'model/list') stdout.write(`${JSON.stringify({ id, result: error ? undefined : result, error })}\n`);
+      else if (method === 'model/list') stdout.write(`${JSON.stringify({ id, result: error ? undefined : pages[page++], error })}\n`);
     },
   };
 }
 
-test('Codex displays one reported default without pinning it in exec', async () => {
+test('Codex discovers visible model slugs, their efforts, and the single catalog default across pages', async () => {
   const cli = fakeCli([
-    { stderr: 'Logged in using ChatGPT' }, codexCatalogProbe(),
-    codexTurn('Done', { input_tokens: 5, output_tokens: 2 }),
-  ]);
+    { stderr: 'Logged in using ChatGPT' },
+    codexCatalogProbe({ pages: [
+      {
+        data: [codexModel('other', ['minimal', 'medium']), codexModel('hidden-model', ['high'], { hidden: true })],
+        nextCursor: 'next-page',
+      },
+      {
+        data: [
+          codexModel('gpt-default', ['none', 'high', 'xhigh', 'max', 'ultra', 'persistent', 'model-specific', 'high', 'default'], { isDefault: true }),
+          codexModel('no-effort', []),
+        ],
+        nextCursor: null,
+      },
+    ] }),
+    codexTurn('Default', { input_tokens: 5, output_tokens: 2 }),
+    codexTurn('Explicit', { input_tokens: 5, output_tokens: 2 }),
+  ], { CODEX_HOME: '/stored-login', AGY_BRIDGE_TOKEN: 'private', CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED: '0' });
   const status = await codexBackend.checkStatus({ cli });
-  assert.equal(status.defaultModel, 'gpt-default');
-  const messages = cli.calls[1].input.trim().split('\n').map(JSON.parse);
-  assert.deepEqual(messages.map(({ method }) => method), ['initialize', 'initialized', 'config/read', 'model/list']);
+  assert.deepEqual(status, {
+    installed: true,
+    loggedIn: true,
+    availableModels: ['other', 'gpt-default', 'no-effort'],
+    defaultModel: 'gpt-default',
+    modelEfforts: {
+      other: ['minimal', 'medium'],
+      'gpt-default': ['none', 'high', 'xhigh', 'max', 'ultra', 'persistent', 'model-specific'],
+      'no-effort': [],
+    },
+  });
+  const probe = cli.calls[1];
+  const messages = probe.input.trim().split('\n').map(JSON.parse);
+  assert.deepEqual(messages.map(({ method }) => method), ['initialize', 'initialized', 'config/read', 'model/list', 'model/list']);
+  assert.deepEqual(messages.slice(2).map(({ id, params }) => [id, params]), [
+    [1, { includeLayers: true }], [2, { includeHidden: false }], [3, { cursor: 'next-page', includeHidden: false }],
+  ]);
+  assert.deepEqual(probe.options.env, { CODEX_HOME: '/stored-login', CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED: '1' });
+  assert.equal(probe.options.cwd, cwd);
+  assert.deepEqual(probe.args.slice(0, 4), ['app-server', '--listen', 'stdio://', '--strict-config']);
   const transport = codexBackend.createTransport({ cli, cwd });
   await transport.request('First turn');
-  assert.ok(cli.calls[2].args.every((arg) => !arg.startsWith('--model')));
   await transport.close();
+  const defaultArgs = cli.calls[2].args;
+  assert.ok(defaultArgs.every((arg) => !arg.startsWith('--model') && !arg.startsWith('model_reasoning_effort=')));
+  const execOverrides = defaultArgs.slice(7);
+  assert.deepEqual(probe.args.slice(4, 4 + execOverrides.length), execOverrides);
+  const probeOverrides = probe.args.slice(4).filter((arg) => arg !== '-c');
+  for (const arg of [
+    'sandbox_mode="read-only"', 'features.remote_control=false', 'analytics.enabled=false', 'notify=[]',
+    'allow_login_shell=false', 'features.login_shell_package_path=false', 'features.mcp_lazy_stdio_startup=true',
+    'features.code_mode=false', 'features.code_mode_host=false', 'model_provider="openai"',
+  ]) assert.ok(probeOverrides.includes(arg), `${arg} was not provided`);
+  const explicit = codexBackend.createTransport({
+    cli, cwd, model: status.defaultModel, effort: status.modelEfforts[status.defaultModel][2],
+  });
+  await explicit.request('Selected turn');
+  await explicit.close();
+  assert.deepEqual(cli.calls[3].args, [...defaultArgs, '--model=gpt-default', '-c', 'model_reasoning_effort="xhigh"']);
 });
 
-test('Codex stays ready without guessing a model when metadata is ambiguous, unavailable or from a custom catalog', async () => {
-  for (const probe of [
-    codexCatalogProbe({ result: { data: [{ model: 'not-marked-default' }] } }),
-    codexCatalogProbe({ result: { data: [{ model: 'one', isDefault: true }, { model: 'two', isDefault: true }] } }),
-    codexCatalogProbe({ error: { code: -32601, message: 'Method not found' } }),
-    codexCatalogProbe({ layers: [{ name: { type: 'user' }, config: { model_catalog_json: 'custom.json' } }] }),
+test('Codex leaves execution on CLI defaults when the catalog is unavailable, ambiguous, or not comparable', async () => {
+  const one = codexModel('one', ['none'], { isDefault: true });
+  const two = codexModel('two', ['low'], { isDefault: true });
+  for (const [reason, probe] of [
+    ['unavailable', codexCatalogProbe({ layers: null })],
+    ['unavailable', codexCatalogProbe({ pages: [{ data: [codexModel('no-default', ['high'])], nextCursor: null }] })],
+    ['unavailable', codexCatalogProbe({ pages: [{ data: [one, two], nextCursor: null }] })],
+    ['unavailable', codexCatalogProbe({ pages: [{ data: [one, one], nextCursor: null }] })],
+    ['unavailable', codexCatalogProbe({ pages: [{ data: [{ ...one, supportedReasoningEfforts: [{ effort: 'high' }] }], nextCursor: null }] })],
+    ['unavailable', codexCatalogProbe({ pages: [{ data: [one], nextCursor: 'loop' }, { data: [two], nextCursor: 'loop' }] })],
+    ['unavailable', codexCatalogProbe({ error: { code: -32601, message: 'Method not found' } })],
+    ['unavailable', codexCatalogProbe({ code: 1 })],
+    ['configuration', codexCatalogProbe({ layers: [{ name: { type: 'user' }, config: { model_provider: 'custom' } }] })],
+    ['configuration', codexCatalogProbe({ layers: [{ name: { type: 'user' }, config: { model_catalog_json: 'custom.json' } }] })],
+    ['configuration', codexCatalogProbe({ layers: [{ name: { type: 'user', profile: 'work' }, config: {} }] })],
+    ['configuration', codexCatalogProbe({ layers: [{ name: { type: 'project' }, config: { model: 'project-model' } }] })],
   ]) {
     const cli = fakeCli([{ stderr: 'Logged in using ChatGPT' }, probe]);
-    const status = await codexBackend.checkStatus({ cli });
-    assert.equal(status.loggedIn, true);
-    assert.equal(status.defaultModel, undefined);
+    assert.deepEqual(await codexBackend.checkStatus({ cli }), {
+      installed: true, loggedIn: true, availableModels: [], modelCatalogReason: reason,
+    });
+    if (reason === 'configuration') assert.ok(!cli.calls[1].input.includes('model/list'));
   }
+  const cli = fakeCli([
+    { stderr: 'Logged in using ChatGPT' }, codexCatalogProbe({ error: { code: -32601 } }),
+    codexTurn('Default', { input_tokens: 5, output_tokens: 2 }),
+  ]);
+  assert.equal((await codexBackend.checkStatus({ cli })).modelCatalogReason, 'unavailable');
+  const transport = codexBackend.createTransport({ cli, cwd });
+  await transport.request('First turn');
+  await transport.close();
+  assert.ok(cli.calls[2].args.every((arg) => !arg.startsWith('--model') && !arg.startsWith('model_reasoning_effort=')));
 });
 
 test('Codex and Claude status distinguish authentication, execution errors, and missing binaries', async () => {
@@ -502,16 +579,17 @@ test('Codex and Claude status distinguish authentication, execution errors, and 
   const loggedOut = { code: 1, stderr: 'Not logged in\n' };
   const codexKey = fakeCli([
     loggedOut,
-    codexCatalogProbe(),
     { code: 1, events: [{ type: 'turn.failed', error: { message: '401 Unauthorized: Incorrect API key provided' } }] },
     loggedOut,
     { stderr: 'Logged in using ChatGPT\n' },
     loggedOut,
-    codexCatalogProbe(),
     { stderr: 'Logged in using ChatGPT\n' },
     codexCatalogProbe(),
   ], { CODEX_API_KEY: 'fake-key' });
-  assert.equal((await codexBackend.checkStatus({ cli: codexKey })).loggedIn, true);
+  assert.deepEqual(await codexBackend.checkStatus({ cli: codexKey }), {
+    installed: true, loggedIn: true, availableModels: [], modelCatalogReason: 'configuration',
+  });
+  assert.equal(codexKey.calls.length, 1);
   const transport = codexBackend.createTransport({ cli: codexKey, cwd });
   await assert.rejects(transport.request('Check credentials'), { code: 'notLoggedIn' });
   assert.equal((await codexBackend.checkStatus({ cli: codexKey })).reason, 'notLoggedIn');

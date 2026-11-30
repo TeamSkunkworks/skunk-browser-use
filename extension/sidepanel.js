@@ -42,7 +42,7 @@ import { createSiteNoteSettings } from './site-note-settings.js';
 import { createRiskyHostSettings } from './risky-host-settings.js';
 import { createSecretSettings, loadSecretEntries } from './secret-settings.js';
 import { parseAllowedHosts } from './agent/risky-actions.js';
-import { renderDiagnosticRows, runConnectionDiagnostics } from './connection-diagnostics.js';
+import { codexModelGuidance, renderDiagnosticRows, runConnectionDiagnostics } from './connection-diagnostics.js';
 import { RISKY_HOST_RULES_KEY, normalizeRiskyHostRules, riskyHostBlocksRunStart } from './risky-host-rules.js';
 import { AGENT_MODEL_SETTING_KEYS, agentCliName, agentCliPathEnv, agentSettingKey, normalizeAgentBackend } from './agent-backend.js';
 let previewPlanBeforeRun = false;
@@ -91,6 +91,7 @@ const contextIcon = document.getElementById('contextIcon');
 const contextHost = document.getElementById('contextHost');
 const composerModelSelect = document.getElementById('composerModelSelect');
 const composerEffortSelect = document.getElementById('composerEffortSelect');
+const modelCatalogHint = document.getElementById('modelCatalogHint');
 const composerScopeSelect = document.getElementById('composerScopeSelect');
 const composerScopeChip = document.getElementById('composerScopeChip');
 const btnPause = document.getElementById('btnPause');
@@ -107,6 +108,8 @@ const bridgeAddrText = document.getElementById('bridgeAddrText');
 const agyDot = document.getElementById('agyDot');
 const agyDrawerBadge = document.getElementById('agyDrawerBadge');
 const drawerBackendSelect = document.getElementById('drawerBackendSelect');
+const grokBackendOption = drawerBackendSelect.querySelector('option[value="grok"]');
+const grokBackendHint = document.getElementById('grokBackendHint');
 const drawerCliLabel = document.getElementById('drawerCliLabel');
 const drawerPortInput = document.getElementById('drawerPortInput');
 const drawerPortError = document.getElementById('drawerPortError');
@@ -280,9 +283,10 @@ function renderDefaultModelOption() {
   const option = composerModelSelect?.querySelector('option[value="default"]');
   if (!option) return;
   option.textContent = modelChipLabel('default');
-  composerModelSelect.title = effectiveAgentBackend() === 'codex' && agentState.loggedIn && !agentState.defaultModel
-    ? t('model.codexDefaultUnavailable')
-    : '';
+  const guidance = codexModelGuidance(agentState);
+  composerModelSelect.title = guidance;
+  modelCatalogHint.textContent = guidance;
+  modelCatalogHint.classList.toggle('hidden', !guidance);
 }
 
 function setModelValue(value) {
@@ -300,8 +304,15 @@ function effectiveAgentBackend() {
   return agentState.backend || agentBackendPreference || 'agy';
 }
 
+function renderGrokAvailability() {
+  const isGrok = effectiveAgentBackend() === 'grok';
+  const ready = isGrok && agentState.loggedIn;
+  grokBackendOption.textContent = ready ? 'Grok' : t('settings.backendGrokCheck');
+  grokBackendHint.classList.toggle('hidden', !isGrok || agentState.reason !== 'unsupported');
+}
+
 function renderAgentSettingAvailability(running = runningUiState.running) {
-  const disabled = running || !(agentState.backend || agentBackendPreference);
+  const disabled = running || !(agentState.backend || agentBackendPreference) || agentState.reason === 'unsupported';
   if (composerModelSelect) composerModelSelect.disabled = disabled;
   if (composerEffortSelect) composerEffortSelect.disabled = disabled;
 }
@@ -320,18 +331,30 @@ function renderAgentModels() {
   renderEffortOptions();
 }
 
+function agentEffortOptions(backend) {
+  if (backend === 'agy') return supportedEfforts(agentState.availableModels, selectedModel());
+  if (backend === 'codex') {
+    const selected = selectedModel();
+    const model = selected === 'default' ? agentState.defaultModel : selected;
+    const catalog = agentState.modelEfforts;
+    const reported = model && catalog && Object.hasOwn(catalog, model) ? catalog[model] : undefined;
+    return Array.isArray(reported) ? ['default', ...reported] : ['default'];
+  }
+  return backend === 'grok' && !agentState.loggedIn ? ['default'] : ['default', ...EFFORT_LEVELS];
+}
+
 function renderEffortOptions() {
   if (!composerEffortSelect) return;
   const backend = effectiveAgentBackend();
-  const efforts = backend === 'agy'
-    ? supportedEfforts(agentState.availableModels, selectedModel())
-    : ['default', ...EFFORT_LEVELS];
+  const efforts = agentEffortOptions(backend);
   const saved = agentModelSettings[agentSettingKey(backend, 'preferredEffort')];
   composerEffortSelect.innerHTML = '';
   for (const effort of efforts) {
     const opt = document.createElement('option');
     opt.value = effort;
-    opt.textContent = t(`effort.${effort}`);
+    const key = `effort.${effort}`;
+    const label = t(key);
+    opt.textContent = label === key ? effort : label;
     composerEffortSelect.appendChild(opt);
   }
   composerEffortSelect.value = backend === 'agy' ? nearestEffort(efforts, saved) : efforts.includes(saved) ? saved : 'default';
@@ -711,6 +734,7 @@ function renderLocale() {
   renderPromptPlaceholder();
   renderDefaultModelOption();
   renderEffortOptions();
+  renderGrokAvailability();
   renderModelScreenAvailability();
   setConnectionState(currentConnectionState);
   if (agyBadgeKey) setAgyBadge(t(agyBadgeKey), agyBadgeTone);
@@ -764,6 +788,7 @@ async function init() {
 
   agentBackendPreference = normalizeAgentBackend(stored.agentBackend);
   drawerBackendSelect.value = agentBackendPreference;
+  renderGrokAvailability();
   drawerCliLabel.textContent = `${agentCliName(effectiveAgentBackend())} CLI`;
   for (const key of AGENT_MODEL_SETTING_KEYS) agentModelSettings[key] = stored[key];
   renderEffortOptions();
@@ -1033,6 +1058,7 @@ function setAgentStatus(status = { installed: false, loggedIn: false }) {
   if (agentState.backend !== status.backend) preparedStandby = false;
   agentState = status;
   drawerCliLabel.textContent = `${agentCliName(effectiveAgentBackend())} CLI`;
+  renderGrokAvailability();
   renderAgentModels();
   renderAgentSettingAvailability();
   renderModelScreenAvailability();

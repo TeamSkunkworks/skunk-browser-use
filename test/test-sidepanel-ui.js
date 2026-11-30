@@ -471,6 +471,8 @@ run('에이전트 백엔드: 자동 선택은 CLI 기본 모델을 쓰고 진행
           installed: true,
           loggedIn: true,
           defaultModel: backend === 'codex' ? 'example-default' : undefined,
+          availableModels: backend === 'codex' ? ['example-default'] : [],
+          modelEfforts: backend === 'codex' ? { 'example-default': ['low', 'high'] } : undefined,
         }));
       } else if (msg.type === 'query_action') {
         if (messages.filter(({ type }) => type === 'query_action').length === 1) {
@@ -491,7 +493,7 @@ run('에이전트 백엔드: 자동 선택은 CLI 기본 모델을 쓰고 진행
     await page.click('#btnCloseSettings');
 
     const model = page.locator('#composerModelSelect');
-    assert.deepStrictEqual(await model.locator('option').allTextContents(), ['example-default (CLI default)']);
+    assert.deepStrictEqual(await model.locator('option').allTextContents(), ['example-default', 'example-default (CLI default)']);
     assert.strictEqual(await model.inputValue(), 'default');
 
     await submitGoal(page, GOAL);
@@ -516,37 +518,84 @@ run('에이전트 백엔드: 자동 선택은 CLI 기본 모델을 쓰고 진행
   });
 });
 
-run('에이전트 백엔드: 자동 선택이 끝난 뒤에만 모델과 추론 강도를 바꿀 수 있다', () => {
-  const pendingStatus = Promise.withResolvers();
-  const bridge = (ws) => ws.onMessage((raw) => {
-    const { id, type } = JSON.parse(String(raw));
-    if (type !== 'check_status') return;
-    pendingStatus.resolve(() => ws.send(JSON.stringify({
-      type: 'status_result', id, backend: 'codex', installed: true, loggedIn: true,
-      availableModels: ['example-high'],
-    })));
+run('에이전트 백엔드: Codex가 보고한 모델과 추론 강도만 선택하고 실행에 전달한다', () => {
+  const initialStatus = Promise.withResolvers();
+  const allowStatus = Promise.withResolvers();
+  let sent;
+  const bridge = (ws) => ws.onMessage(async (raw) => {
+    const msg = JSON.parse(String(raw));
+    if (msg.type === 'check_status') {
+      initialStatus.resolve();
+      await allowStatus.promise;
+      ws.send(JSON.stringify({
+        type: 'status_result', id: msg.id, backend: 'codex', installed: true, loggedIn: true,
+        availableModels: ['example-default', 'example-high'],
+        defaultModel: 'example-default',
+        modelEfforts: { 'example-default': ['minimal'], 'example-high': ['low', 'xhigh'] },
+      }));
+    } else if (msg.type === 'query_action') {
+      sent = msg;
+      ws.send(JSON.stringify({ type: 'action_result', id: msg.id, success: true, action: { action: 'done', message: 'Done' } }));
+    }
   });
   return openSidepanel({ bridge, storage: { uiLocale: 'en', preferredEffort: 'low' } }, async (page) => {
-    const releaseStatus = await pendingStatus.promise;
+    await initialStatus.promise;
     const model = page.locator('#composerModelSelect');
     const effort = page.locator('#composerEffortSelect');
     assert.strictEqual(await model.isDisabled(), true);
     assert.strictEqual(await effort.isDisabled(), true);
 
-    releaseStatus();
+    allowStatus.resolve();
     await waitForReady(page);
     assert.strictEqual(await model.inputValue(), 'default');
-    await waitForText(page, '#composerModelSelect option[value=default]', 'CLI default (name unavailable)');
-    assert.match(await model.getAttribute('title'), /couldn't verify the Codex default model name/);
+    assert.deepStrictEqual(await effort.locator('option').allTextContents(), ['CLI default', 'Minimal']);
     await model.selectOption('example-high');
-    await effort.selectOption('high');
+    assert.deepStrictEqual(await effort.locator('option').allTextContents(), ['CLI default', 'Low', 'Extra high']);
+    await effort.selectOption('xhigh');
+    await model.selectOption('example-default');
+    assert.strictEqual(await effort.inputValue(), 'default');
+    await model.selectOption('example-high');
+    assert.strictEqual(await effort.inputValue(), 'xhigh');
     assert.deepStrictEqual(await page.evaluate(() => chrome.storage.local.get([
       'preferredModelCodex', 'preferredEffortCodex', 'preferredEffort',
-    ])), { preferredModelCodex: 'example-high', preferredEffortCodex: 'high', preferredEffort: 'low' });
+    ])), { preferredModelCodex: 'example-high', preferredEffortCodex: 'xhigh', preferredEffort: 'low' });
+    await submitGoal(page, GOAL);
+    await waitForText(page, '.turn-answer', 'Done');
+    assert.strictEqual(sent?.model, 'example-high');
+    assert.strictEqual(sent?.effort, 'xhigh');
   });
 });
 
-run('에이전트 백엔드: Grok은 선택할 수 없고 기존 설정과 자동 선택에는 미지원 사유를 안내한다', () => {
+run('에이전트 백엔드: Codex 모델 목록을 읽지 못하면 이유를 표시하고 CLI 기본값으로 실행한다', () => {
+  let sent;
+  const bridge = (ws) => ws.onMessage((raw) => {
+    const { id, type, ...fields } = JSON.parse(String(raw));
+    if (type === 'check_status') {
+      ws.send(JSON.stringify({
+        type: 'status_result', id, backend: 'codex', installed: true, loggedIn: true,
+        availableModels: [], modelCatalogReason: 'unavailable',
+      }));
+    } else if (type === 'query_action') {
+      sent = fields;
+      ws.send(JSON.stringify({ type: 'action_result', id, success: true, action: { action: 'done', message: 'Done' } }));
+    }
+  });
+  return openSidepanel({ bridge, storage: {
+    uiLocale: 'en', agentBackend: 'codex', preferredModelCodex: 'old-model', preferredEffortCodex: 'high',
+  } }, async (page) => {
+    await waitForReady(page);
+    await waitForText(page, '#modelCatalogHint', "couldn't read the model list and reasoning efforts");
+    assert.strictEqual(await page.locator('#modelCatalogHint').isVisible(), true);
+    assert.deepStrictEqual(await page.locator('#composerModelSelect option').allTextContents(), ['CLI default (name unavailable)']);
+    assert.deepStrictEqual(await page.locator('#composerEffortSelect option').allTextContents(), ['CLI default']);
+    await submitGoal(page, GOAL);
+    await waitForText(page, '.turn-answer', 'Done');
+    assert.ok(sent);
+    for (const field of ['model', 'effort']) assert.ok(!(field in sent), field);
+  });
+});
+
+run('에이전트 백엔드: Grok 지원 여부를 확인할 수 있고 미지원이면 실행을 막는다', () => {
   const bridge = (ws) => ws.onMessage((raw) => {
     const { id, type, backend = 'grok' } = JSON.parse(String(raw));
     if (type !== 'check_status') return;
@@ -560,16 +609,26 @@ run('에이전트 백엔드: Grok은 선택할 수 없고 기존 설정과 자�
     await waitForText(page, banner, 'Grok is not supported yet');
     await waitForText(page, '#connectionBannerText', 'tool isolation and turn completion');
     assert.strictEqual(await page.locator('#btnSend').isDisabled(), true);
+    assert.strictEqual(await page.locator('#composerModelSelect').isDisabled(), true);
+    assert.strictEqual(await page.locator('#composerEffortSelect').isDisabled(), true);
+    assert.deepStrictEqual(await page.locator('#composerEffortSelect option').allTextContents(), ['CLI default']);
     await page.click('#btnOpenSettings');
     const select = page.locator('#drawerBackendSelect');
     const option = select.locator('option[value=grok]');
-    assert.strictEqual(await option.isDisabled(), true);
-    assert.strictEqual(await option.textContent(), 'Grok (unsupported)');
+    assert.strictEqual(await option.isDisabled(), false);
+    assert.strictEqual(await option.textContent(), 'Grok (check support)');
+    await waitForText(page, '#grokBackendHint', 'no tools are available');
+    assert.strictEqual(await page.locator('#grokBackendHint').isVisible(), true);
     await waitForText(page, '#agyDrawerBadge', 'Unsupported CLI version');
     await select.selectOption('claude');
     await waitForReady(page);
+    assert.strictEqual(await page.locator('#grokBackendHint').isVisible(), false);
+    await select.selectOption('grok');
+    await waitForText(page, '#agyDrawerBadge', 'Unsupported CLI version');
+    assert.strictEqual(await page.locator('#btnSend').isDisabled(), true);
     await select.selectOption('');
     await waitForText(page, banner, 'Grok is not supported yet');
+    await waitForText(page, '#connectionBannerText', 'signal the end of all turn notifications');
     assert.strictEqual(await page.locator('#btnSend').isDisabled(), true);
   });
 });

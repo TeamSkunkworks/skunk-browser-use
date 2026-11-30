@@ -176,7 +176,7 @@ test('the bridge pins the active CLI and keeps a paused session only if it can r
     assert.equal(unavailable.installed, true);
     assert.equal(unavailable.loggedIn, false);
     assert.equal(unavailable.reason, 'unsupported');
-    assert.match(unavailable.error, /empty effective tool list/);
+    assert.match(unavailable.error, /empty model tool registry.*turn-completion notification/);
 
     const query = { type: 'query_action', runId: 'r', conversationId: 'c', goal: 'show the page', ...page };
     assert.equal((await reply(ws, { ...query, id: 'q1' })).success, true);

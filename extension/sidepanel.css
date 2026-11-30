@@ -1520,7 +1520,8 @@ kbd {
   box-shadow: 0 0 0 4px #18181b;
 }
 
-.attachment-hint {
+.attachment-hint,
+.model-catalog-hint {
   margin: 0;
   font-size: 12px;
   line-height: 16px;
