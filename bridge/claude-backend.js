@@ -1,0 +1,179 @@
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { createAgentProcessScope, runAgentProcess } from './agent-process.js';
+
+const AUTH_FAILURE = /\b(?:not logged in|please (?:run )?\/?login|authentication (?:failed|required)|invalid api key|failed to authenticate|unauthorized|oauth token (?:has )?expired)\b/i;
+const MISSING_SESSION = /no (?:saved )?(?:conversation|session) found|(?:conversation|session) not found/i;
+const SESSION_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const IMAGE_TYPES = new Map([
+  ['.gif', 'image/gif'], ['.jpeg', 'image/jpeg'], ['.jpg', 'image/jpeg'],
+  ['.png', 'image/png'], ['.webp', 'image/webp'],
+]);
+
+async function checkStatus({ cli }) {
+  if (!cli) {
+    return { installed: false, loggedIn: false, reason: 'notInstalled', error: 'Install Claude Code CLI or set CLAUDE_PATH.' };
+  }
+  try {
+    const { code, stdout, stderr } = await runAgentProcess(cli, ['auth', 'status'], { backend: 'claude', timeoutMs: 10_000 });
+    let status;
+    try { status = JSON.parse(stdout); } catch {}
+    if (code === 0 && status?.loggedIn === true) return { installed: true, loggedIn: true };
+    if (status?.loggedIn === false || AUTH_FAILURE.test(stderr)) {
+      return { installed: true, loggedIn: false, reason: 'notLoggedIn', error: 'Run claude auth login or configure credentials for Claude Code.' };
+    }
+    return { installed: true, loggedIn: false, reason: 'exited', error: 'Claude Code authentication status could not be determined.' };
+  } catch (err) {
+    const missing = err.code === 'ENOENT';
+    return {
+      installed: !missing,
+      loggedIn: false,
+      reason: missing ? 'notInstalled' : err.code === 'timeout' ? 'timeout' : 'exited',
+      error: missing ? 'Claude Code CLI could not be launched.' : err.message,
+    };
+  }
+}
+
+function tokenCount(value) {
+  return Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
+function turnUsage(raw) {
+  const input = tokenCount(raw?.input_tokens);
+  const cacheWrite = tokenCount(raw?.cache_creation_input_tokens);
+  const cacheRead = tokenCount(raw?.cache_read_input_tokens);
+  const output = tokenCount(raw?.output_tokens);
+  const usage = {};
+  if (input !== undefined) usage.inputTokens = input;
+  if (output !== undefined) usage.outputTokens = output;
+  if (cacheRead !== undefined) usage.cacheReadTokens = cacheRead;
+  if (input !== undefined && output !== undefined) usage.totalTokens = input + (cacheWrite ?? 0) + (cacheRead ?? 0) + output;
+  return Object.keys(usage).length ? usage : undefined;
+}
+
+function isToolBlock(type) {
+  return typeof type === 'string' && (type === 'tool_use' || type === 'tool_result' ||
+    type.endsWith('_tool_use') || type.endsWith('_tool_result'));
+}
+
+async function makeInput(prompt, imagePaths, signal, sessionId) {
+  const content = [{ type: 'text', text: prompt }];
+  for (const file of imagePaths) {
+    const media_type = IMAGE_TYPES.get(path.extname(file).toLowerCase());
+    if (!media_type) throw new Error('Claude Code can only attach PNG, JPEG, GIF, or WebP images.');
+    const data = await readFile(file, { encoding: 'base64', signal });
+    content.push({ type: 'image', source: { type: 'base64', media_type, data } });
+  }
+  return JSON.stringify({
+    type: 'user', message: { role: 'user', content }, parent_tool_use_id: null,
+    session_id: sessionId || '',
+  }) + '\n';
+}
+
+function createTransport({ cli, cwd, model, effort }) {
+  const processScope = createAgentProcessScope(cli, cwd, 'claude');
+  const baseArgs = [
+    '--print', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
+    '--safe-mode', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}', '--tools', '', '--disallowedTools', '*',
+    '--disable-slash-commands', '--no-chrome', '--setting-sources=', '--settings', '{"disableAllHooks":true}',
+    '--permission-mode', 'dontAsk',
+  ];
+  if (model) baseArgs.push(`--model=${model}`);
+  if (effort) baseArgs.push(`--effort=${effort}`);
+  let sessionId;
+
+  function rejectIsolation(message) {
+    sessionId = undefined;
+    throw new Error(`Claude Code ${message}`);
+  }
+
+  return {
+    async request(prompt, { signal, onActivity, onReady, imagePaths = [] } = {}) {
+      const requestSignal = signal ? AbortSignal.any([processScope.signal, signal]) : processScope.signal;
+      requestSignal.throwIfAborted();
+      const args = sessionId ? [...baseArgs, '--resume', sessionId] : baseArgs;
+      let input;
+      try {
+        input = await makeInput(prompt, imagePaths, requestSignal, sessionId);
+      } catch (err) {
+        if (err.name === 'AbortError' && err.cause === requestSignal.reason) requestSignal.throwIfAborted();
+        throw err;
+      }
+      let isolated = false;
+      let result;
+      let assistantError;
+      const reasoning = [];
+      const { code, stderr } = await processScope.run(args, {
+        signal: requestSignal, input,
+        onLine(line) {
+          let event;
+          try { event = JSON.parse(line); } catch { return; }
+          if (typeof event?.type !== 'string') return;
+          onActivity?.();
+          if (event.type === 'system' && event.subtype === 'init') {
+            const { tools, mcp_servers: mcpServers, plugins } = event;
+            if (!Array.isArray(tools) || !Array.isArray(mcpServers)) {
+              rejectIsolation('did not report its tool and MCP server lists in the isolated session.');
+            }
+            if (tools.length || mcpServers.length || (plugins != null &&
+              (!Array.isArray(plugins) || plugins.some((plugin) => plugin?.path !== 'builtin' ||
+                typeof plugin.source !== 'string' || !plugin.source.endsWith('@builtin'))))) {
+              rejectIsolation('loaded native tools, MCP servers, or external plugins in the isolated session.');
+            }
+            isolated = true;
+            onReady?.();
+          }
+          if (event.parent_tool_use_id || event.type === 'tool_progress' || event.type === 'tool_use_summary' ||
+            (event.type === 'stream_event' && event.event?.type === 'content_block_start' &&
+              isToolBlock(event.event.content_block?.type))) {
+            rejectIsolation('emitted a tool event in the isolated session.');
+          }
+          if (event.type === 'assistant' || event.type === 'user') {
+            if (event.type === 'assistant' && event.error) assistantError = event.error;
+            const blocks = event.message?.content;
+            if (Array.isArray(blocks)) {
+              for (const block of blocks) {
+                if (isToolBlock(block?.type)) rejectIsolation('emitted a tool event in the isolated session.');
+                if (event.type === 'assistant' && block?.type === 'thinking' && typeof block.thinking === 'string') {
+                  reasoning.push(block.thinking);
+                }
+              }
+            }
+          }
+          if (event.type === 'result') {
+            if (event.permission_denials?.length) rejectIsolation('reported denied tool use in the isolated session.');
+            if (event.subtype === 'success' && !event.is_error && !isolated) {
+              rejectIsolation('returned a result before confirming an isolated session.');
+            }
+            result ??= event;
+          }
+        },
+      });
+      const usage = turnUsage(result?.usage);
+      if (code !== 0 || result?.is_error || result?.subtype !== 'success') {
+        const message = result?.errors?.join('\n') || result?.result || stderr.trim() || 'Claude Code exited before completing the turn.';
+        const error = new Error(message);
+        if (usage) error.usage = usage;
+        if (assistantError === 'authentication_failed' || assistantError === 'cloud_credential_error' || AUTH_FAILURE.test(message)) {
+          error.code = 'notLoggedIn';
+        } else if (MISSING_SESSION.test(message)) error.code = 'sessionEnded';
+        throw error;
+      }
+      if (typeof result.session_id !== 'string' || !SESSION_ID.test(result.session_id) || (sessionId && result.session_id !== sessionId)) {
+        throw Object.assign(new Error('Claude Code did not return the expected session ID.'), { code: 'sessionEnded', usage });
+      }
+      sessionId = result.session_id;
+      return {
+        text: typeof result.result === 'string' ? result.result : '',
+        structuredOutput: result.structured_output && typeof result.structured_output === 'object' ? result.structured_output : undefined,
+        usage,
+        reasoning: reasoning.join('\n') || undefined,
+      };
+    },
+    close() {
+      return processScope.close(Object.assign(new Error('Claude Code transport is closed.'), { code: 'sessionEnded' }));
+    },
+  };
+}
+
+export const claudeBackend = { supportsImages: true, checkStatus, createTransport };

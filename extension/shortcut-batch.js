@@ -10,10 +10,10 @@ const BATCH_REFUSAL_KEYS = Object.freeze({
   busy: 'refuse.busy',
 });
 
-export function formatBatchRefusalReason(reason) {
+export function formatBatchRefusalReason(reason, cli = 'agy') {
   if (!reason || reason === 'stopped') return '';
   const key = BATCH_REFUSAL_KEYS[reason];
-  return key ? t(key) : String(reason);
+  return key ? t(key, { cli }) : String(reason);
 }
 
 export function parseBatchRows(rawText) {

@@ -163,7 +163,7 @@ test('runBatchSequentially stops remaining rows when cancelled', async () => {
 test('formatBatchRefusalReason maps refusal keys to localized refuse.* messages', () => {
   setLocale('ko');
   assert.equal(formatBatchRefusalReason('bridge_offline'), t('refuse.bridgeOffline'));
-  assert.equal(formatBatchRefusalReason('agy_not_ready'), t('refuse.agyNotReady'));
+  assert.equal(formatBatchRefusalReason('agy_not_ready'), t('refuse.agyNotReady', { cli: 'agy' }));
   assert.equal(formatBatchRefusalReason('no_tab'), t('refuse.noTab'));
   assert.equal(formatBatchRefusalReason('busy'), t('refuse.busy'));
   assert.equal(formatBatchRefusalReason('stopped'), '');

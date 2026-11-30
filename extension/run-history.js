@@ -263,7 +263,8 @@ export function summarizeThread(thread) {
   }
   const last = turns[turns.length - 1] || {};
   const resultTurn = [...turns].reverse().find((turn) => typeof turn?.result === 'string' && turn.result.trim()) || last;
-  const tokenTurns = turns.filter((turn) => turn.metrics?.totals?.tokenReports);
+  const hasTotalTokens = (turn) => turn.metrics?.totals?.tokenReports && Number.isFinite(turn.metrics.totals.totalTokens);
+  const tokenTurns = turns.filter(hasTotalTokens);
   const goal = thread?.goal || turns[0]?.goal || '';
   return {
     id: thread?.id || '',
@@ -279,7 +280,7 @@ export function summarizeThread(thread) {
     durationMs: sum(turns, (turn) => turn.durationMs),
     totalTokens: sum(tokenTurns, (turn) => turn.metrics.totals.totalTokens),
     hasTokens: tokenTurns.length > 0,
-    lastTurnTokens: last.metrics?.totals?.tokenReports ? Number(last.metrics.totals.totalTokens) || 0 : null,
+    lastTurnTokens: hasTotalTokens(last) ? last.metrics.totals.totalTokens : null,
     result: clipText(resultTurn?.result, SEARCH_RESULT_CHARS),
     domains: extractThreadDomains(turns),
     searchText: [...new Set(turns.filter((turn) => turn.goal !== goal).map((turn) => clipText(turn.goal, SEARCH_TURN_CHARS)))].join('\n').toLowerCase(),

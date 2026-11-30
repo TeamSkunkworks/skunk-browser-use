@@ -82,6 +82,44 @@ test('shows the agy path and the model count for a ready agy', async () => {
   assert.match(rows.agyLogin.value, /2/);
 });
 
+test('uses the selected CLI path, sign-in details, and default model when no models are listed', async () => {
+  const status = {
+    backend: 'codex',
+    installed: true,
+    loggedIn: true,
+    cliPath: '/opt/codex',
+    availableModels: [],
+    details: 'Signed in with ChatGPT',
+  };
+  const ready = byKey(await run({ checkStatus: async () => status }));
+  assert.equal(ready.agyPath.label, t('diag.row.agyPath', { cli: 'Codex' }));
+  assert.equal(ready.agyPath.value, '/opt/codex');
+  assert.equal(ready.agyLogin.value, t('diag.login.cliDefault'));
+  assert.match(ready.agyLogin.guidance, /Signed in with ChatGPT/);
+  assert.match(ready.agyLogin.guidance, /기본 모델 이름/);
+  const named = byKey(await run({ checkStatus: async () => ({ ...status, defaultModel: 'gpt-default' }) }));
+  assert.equal(named.agyLogin.value, t('diag.login.namedDefault', { model: 'gpt-default' }));
+  const unavailable = byKey(await run({ checkStatus: async () => ({ ...status, modelCatalogReason: 'configuration' }) }));
+  assert.equal(unavailable.agyLogin.state, 'ok');
+  assert.match(unavailable.agyLogin.guidance, /격리 실행/);
+
+  const failed = byKey(await run({
+    checkStatus: async () => ({ ...status, loggedIn: false, reason: 'notLoggedIn', error: 'Authentication required' }),
+  }));
+  assert.equal(failed.agyLogin.state, 'fail');
+  assert.match(failed.agyLogin.guidance, /Codex/);
+  assert.match(failed.agyLogin.guidance, /Authentication required/);
+});
+
+test('reports Grok as unsupported without asking the user to install it', async () => {
+  const rows = byKey(await run({
+    checkStatus: async () => ({ backend: 'grok', installed: false, loggedIn: false, reason: 'unsupported' }),
+  }));
+  assert.equal(rows.agyPath.state, 'skip');
+  assert.equal(rows.agyLogin.value, t('diag.login.unsupported'));
+  assert.match(rows.agyLogin.guidance, /도구 격리와 턴 종료/);
+});
+
 test('marks the bridge failed and skips the agy checks when the connection cannot be opened', async () => {
   let statusCalls = 0;
   const rows = byKey(await run({

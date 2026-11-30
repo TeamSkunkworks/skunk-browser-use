@@ -7,6 +7,8 @@ import { LOCAL_ACTIONS, normalizeExecScope } from './exec-scope.js';
 import { modelScreenAllowed, modelScreenFrameFits, shouldSendModelFrame } from './screen-capture.js';
 import { captureReplayStep, normalizeReplayPath, replayGuard, replayPathContainsInput, resolveReplayAction, sameReplayGuard } from './replay.js';
 import { createSecretVault } from '../secret-values.js';
+import { agentCliName } from '../agent-backend.js';
+import { t } from '../i18n.js';
 import {
   classifyRiskyAction,
   createRiskyState,
@@ -1048,6 +1050,7 @@ export class AgentLoop {
     goal,
     targetTabId,
     bridgeClient,
+    backend,
     model,
     effort,
     threadContext,
@@ -1142,8 +1145,9 @@ export class AgentLoop {
       await this.noteActiveOwnedTabs();
     }
     this.bridgeClient = bridgeClient;
+    this.backend = backend;
     this.model = model;
-    this.effort = effort || 'low';
+    this.effort = effort || (!backend || backend === 'agy' ? 'low' : undefined);
     this.mcpGoal = mcpGoal === true;
     this.mcpAllowedHosts = this.mcpGoal ? normalizeMcpAllowedHosts(allowedHosts) : [];
     this.mcp = mcp === true || this.mcpGoal;
@@ -1452,7 +1456,7 @@ export class AgentLoop {
           continue;
         }
 
-        this.onStatusChange({ status: 'thinking', text: 'agy CLI 생각 중...' });
+        this.onStatusChange({ status: 'thinking', text: t('run.thinking', { cli: agentCliName(this.backend) }) });
 
         const currentLastResults = this.lastResults;
         this.lastResults = [];
@@ -1493,7 +1497,7 @@ export class AgentLoop {
             this.stop(e.message);
             break;
           }
-          throw new Error('agy CLI 질의 실패: ' + e.message);
+          throw new Error(t('run.queryFailed', { cli: agentCliName(this.backend), error: e.message }));
         }
         const bridgeResponse = this.secretVault.redact(rawBridgeResponse);
         this.stepMetric.queryMs = replayAction ? 0 : Date.now() - queryStartedAt;
@@ -1549,7 +1553,7 @@ export class AgentLoop {
                   this.stop(e.message);
                   break;
                 }
-                throw new Error('agy CLI 질의 실패: ' + e.message);
+                throw new Error(t('run.queryFailed', { cli: agentCliName(this.backend), error: e.message }));
               }
               if (this.isStopped || retried.stopped) break;
               if (retried.paused) {
@@ -2532,6 +2536,7 @@ export class AgentLoop {
       step: this.currentStep,
       history: this.history,
       threadContext: this.threadContext,
+      backend: this.backend,
       model: this.model,
       effort: this.effort,
       scope: this.scope,

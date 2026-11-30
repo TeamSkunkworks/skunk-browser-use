@@ -5,6 +5,12 @@ function finiteOr(value, fallback = 0) {
   return Number.isFinite(value) ? value : fallback;
 }
 
+function addUsage(total, usage) {
+  for (const key of USAGE_KEYS) {
+    if (Number.isFinite(usage[key])) total[key] = (total[key] ?? 0) + usage[key];
+  }
+}
+
 export function createStepMetric(step) {
   return {
     step,
@@ -27,8 +33,9 @@ export function applyBridgeMetrics(metric, response) {
   metric.modelMs = finiteOr(timings.modelMs);
   const usage = response?.usage;
   if (usage && typeof usage === 'object') {
-    metric.usage = {};
-    for (const key of USAGE_KEYS) metric.usage[key] = finiteOr(usage[key]);
+    const supported = {};
+    addUsage(supported, usage);
+    metric.usage = Object.keys(supported).length ? supported : null;
   }
 }
 
@@ -40,23 +47,18 @@ export function accumulateBridgeMetrics(metric, response) {
   metric.sessionMs += extra.sessionMs;
   metric.modelMs += extra.modelMs;
   if (!extra.usage) return;
-  if (!metric.usage) {
-    metric.usage = extra.usage;
-    return;
-  }
-  for (const key of USAGE_KEYS) metric.usage[key] += extra.usage[key];
+  addUsage(metric.usage ||= {}, extra.usage);
 }
 
 export function summarizeRunMetrics(steps, durationMs = 0) {
   const list = Array.isArray(steps) ? steps : [];
   const totals = { steps: list.length, durationMs: finiteOr(durationMs), tokenReports: 0 };
-  for (const key of USAGE_KEYS) totals[key] = 0;
   for (const key of TIMING_KEYS) totals[key] = 0;
   for (const metric of list) {
     for (const key of TIMING_KEYS) totals[key] += finiteOr(metric[key]);
     if (!metric.usage) continue;
     totals.tokenReports += 1;
-    for (const key of USAGE_KEYS) totals[key] += finiteOr(metric.usage[key]);
+    addUsage(totals, metric.usage);
   }
   return totals;
 }
@@ -78,7 +80,7 @@ export function formatSeconds(ms) {
 }
 
 export function describeTokenSuffix(metrics) {
-  if (!metrics || !metrics.tokenReports || !metrics.totalTokens) return '';
+  if (!metrics?.tokenReports || !Number.isFinite(metrics.totalTokens)) return '';
   return `${formatTokenCount(metrics.totalTokens)} 토큰`;
 }
 
@@ -93,7 +95,12 @@ export const METRICS_COLUMNS = ['단계', '스냅샷', '캡처 대기', '질의'
 
 function tokenBreakdown(usage) {
   if (!usage) return '';
-  return `입력: ${finiteOr(usage.inputTokens)} · 출력: ${finiteOr(usage.outputTokens)} · 사고: ${finiteOr(usage.thinkingTokens)} · 캐시 읽기: ${finiteOr(usage.cacheReadTokens)}`;
+  const fields = [];
+  if (Number.isFinite(usage.inputTokens)) fields.push(`입력: ${usage.inputTokens}`);
+  if (Number.isFinite(usage.outputTokens)) fields.push(`출력: ${usage.outputTokens}`);
+  if (Number.isFinite(usage.thinkingTokens)) fields.push(`사고: ${usage.thinkingTokens}`);
+  if (Number.isFinite(usage.cacheReadTokens)) fields.push(`캐시 읽기: ${usage.cacheReadTokens}`);
+  return fields.join(' · ');
 }
 
 export function metricsTableRows(metrics) {
@@ -111,7 +118,7 @@ export function metricsTableRows(metrics) {
       formatSeconds(metric.modelMs),
       formatSeconds(metric.actionMs),
       formatSeconds(metric.settleMs),
-      metric.usage ? formatTokenCount(metric.usage.totalTokens) : '–',
+      Number.isFinite(metric.usage?.totalTokens) ? formatTokenCount(metric.usage.totalTokens) : '–',
     ]),
     foot: [
       '합계',
@@ -122,7 +129,7 @@ export function metricsTableRows(metrics) {
       formatSeconds(totals.modelMs),
       formatSeconds(totals.actionMs),
       formatSeconds(totals.settleMs),
-      totals.tokenReports ? formatTokenCount(totals.totalTokens) : '–',
+      totals.tokenReports && Number.isFinite(totals.totalTokens) ? formatTokenCount(totals.totalTokens) : '–',
     ],
   };
 }

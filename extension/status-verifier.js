@@ -1,47 +1,56 @@
 import { t } from './i18n.js';
+import { normalizeAgentBackend } from './agent-backend.js';
 
 const CHECK_FAILURE_STATES = {
   timeout: 'checkTimeout',
   exited: 'checkFailed',
   noModels: 'checkFailed',
+  backendMismatch: 'checkFailed',
 };
 
 export function createStatusVerifier({
   bridgeClient,
   onStateChange,
   onBadgeChange,
-  onModels,
+  onStatus,
 } = {}) {
   let verifySeq = 0;
   let lastAppliedSeq = 0;
 
-  async function verify(options) {
+  async function verify(options = {}) {
     const seq = ++verifySeq;
     try {
-      let status = await bridgeClient.checkAgyStatus(options);
+      const reply = await bridgeClient.checkStatus(options);
       if (seq < lastAppliedSeq) return;
       lastAppliedSeq = seq;
 
-      const hasModels = Array.isArray(status?.availableModels) && status.availableModels.length > 0;
-      if (status?.loggedIn && !hasModels) {
-        status = { ...status, loggedIn: false };
-      }
+      const backend = normalizeAgentBackend(reply?.backend) || 'agy';
+      const hasAgyModels = Array.isArray(reply?.availableModels) && reply.availableModels.length > 0;
+      const status = options.backend && options.backend !== backend
+        ? { backend: options.backend, installed: false, loggedIn: false, supportsImages: false, reason: 'backendMismatch' }
+        : {
+            ...reply,
+            backend,
+            loggedIn: reply?.loggedIn === true && (backend !== 'agy' || hasAgyModels),
+            supportsImages: reply?.supportsImages === true || (backend === 'agy' && reply?.supportsImages === undefined),
+          };
+      onStatus?.(status);
 
-      if (!status?.installed) {
-        onBadgeChange?.(t('agy.badge.notInstalled'), 'offline');
-        onStateChange?.('notInstalled');
-      } else if (!status?.loggedIn && CHECK_FAILURE_STATES[status.reason]) {
+      if (status.reason === 'unsupported') {
+        onBadgeChange?.(t('diag.login.unsupported'), 'warning');
+        onStateChange?.('unsupported');
+      } else if (!status.loggedIn && CHECK_FAILURE_STATES[status.reason]) {
         onBadgeChange?.(t('agy.badge.checkFailed'), 'warning');
         onStateChange?.(CHECK_FAILURE_STATES[status.reason]);
-      } else if (!status?.loggedIn) {
+      } else if (!status.installed) {
+        onBadgeChange?.(t('agy.badge.notInstalled'), 'offline');
+        onStateChange?.('notInstalled');
+      } else if (!status.loggedIn) {
         onBadgeChange?.(t('agy.badge.notLoggedIn'), 'warning');
         onStateChange?.('notLoggedIn');
       } else {
         onBadgeChange?.(t('agy.badge.loggedIn'), 'online');
         onStateChange?.('ready');
-        if (status?.availableModels?.length && onModels) {
-          await onModels(status.availableModels, status.defaultModel);
-        }
       }
       return status;
     } catch (err) {

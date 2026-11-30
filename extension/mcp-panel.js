@@ -161,11 +161,11 @@ export function mcpNotice(tool, args = {}) {
   return t('mcp.notice.request');
 }
 
-export function mcpRefusalText(reason) {
+export function mcpRefusalText(reason, cli = 'agy') {
   if (reason === 'busy') return t('mcp.refusal.busy');
   if (reason === 'stopped') return t('mcp.refusal.stopped');
   if (reason === 'bridge_offline') return t('mcp.refusal.bridgeOffline');
-  if (reason === 'agy_not_ready') return t('mcp.refusal.agyNotReady');
+  if (reason === 'agy_not_ready') return t('mcp.refusal.agyNotReady', { cli });
   if (reason === 'no_tab') return t('mcp.refusal.noTab');
   if (reason === 'risky_host_blocked') return t('mcp.refusal.riskyHostBlocked');
   if (reason === 'empty_goal') return t('mcp.refusal.emptyGoal');

@@ -1,0 +1,615 @@
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { PassThrough } from 'node:stream';
+import { test } from 'node:test';
+import { PAUSE_ABORT_REASON } from '../bridge/agent-process.js';
+import { claudeBackend } from '../bridge/claude-backend.js';
+import { codexBackend } from '../bridge/codex-backend.js';
+
+const THREAD_ID = '019b3308-6e30-7a75-b489-287a5c045ef5';
+const SESSION_ID = '781f9ead-63ab-49af-b493-a5b358e3448a';
+const PROMPT = '--no-sandbox\n"browser page" & next action';
+const cwd = os.tmpdir();
+
+function fakeCli(replies, env = {}) {
+  const calls = [];
+  return {
+    env,
+    calls,
+    spawn(args, options) {
+      const reply = replies[calls.length];
+      assert.ok(reply, 'Unexpected CLI invocation');
+      const call = { args, options, input: '', killed: false };
+      calls.push(call);
+      const child = new EventEmitter();
+      child.stdin = new PassThrough();
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      child.kill = () => {
+        call.killed = true;
+        if (reply.onKill) reply.onKill(() => child.emit('close', null));
+        else if (reply.onStarted) queueMicrotask(() => child.emit('close', null));
+      };
+      child.stdin.setEncoding('utf8').on('data', (chunk) => {
+        call.input += chunk;
+        reply.onInput?.(chunk, child.stdout);
+      });
+      child.stdin.on('finish', () => {
+        if (reply.error) {
+          child.emit('error', reply.error);
+          child.emit('close', null);
+          return;
+        }
+        for (const event of reply.events || []) {
+          child.stdout.write(`${typeof event === 'string' ? event : JSON.stringify(event)}\n`);
+        }
+        if (reply.onStarted) {
+          reply.onStarted();
+          return;
+        }
+        child.stdout.end(reply.stdout);
+        child.stderr.end(reply.stderr);
+        child.emit('close', reply.code ?? 0);
+      });
+      return child;
+    },
+  };
+}
+
+function codexTurn(text, usage, extra = []) {
+  return {
+    events: [
+      { type: 'thread.started', thread_id: THREAD_ID },
+      { type: 'turn.started' },
+      ...extra,
+      { type: 'item.completed', item: { id: 'item_7', type: 'agent_message', text } },
+      { type: 'turn.completed', usage },
+    ],
+  };
+}
+
+function claudeTurn(result, other = []) {
+  return {
+    events: [
+      { type: 'system', subtype: 'init', tools: [], mcp_servers: [], session_id: SESSION_ID,
+        plugins: [{ name: 'cc-plugin-privacy', path: 'builtin', source: 'cc-plugin-privacy@builtin' }] },
+      ...other,
+      { type: 'result', subtype: 'success', is_error: false, session_id: SESSION_ID, ...result },
+    ],
+  };
+}
+
+function valueAfter(args, flag) {
+  assert.ok(args.includes(flag), `${flag} was not provided`);
+  return args[args.indexOf(flag) + 1];
+}
+
+test('Codex streams the final message and reasoning, resumes explicitly, and differences cumulative usage', async () => {
+  const cli = fakeCli([
+    codexTurn('{"action":"snapshot"}', {
+      input_tokens: 100, cached_input_tokens: 24, cache_write_input_tokens: 30, output_tokens: 30, reasoning_output_tokens: 4,
+    }, [
+      'not JSON',
+      { type: 'item.completed', item: { id: 'item_0', type: 'reasoning', text: 'Check the page.' } },
+      { type: 'item.completed', item: { id: 'item_1', type: 'agent_message', text: 'I will inspect the page.' } },
+    ]),
+    codexTurn('{"action":"done"}', {
+      input_tokens: 250, cached_input_tokens: 85, cache_write_input_tokens: 50, output_tokens: 50, reasoning_output_tokens: 9,
+    }),
+  ], {
+    CODEX_HOME: '/stored-login', CODEX_API_KEY: 'fake-process-key', AGY_BRIDGE_TOKEN: 'fake-bridge-token',
+    ANTHROPIC_API_KEY: 'other-provider-key', UNRELATED_SECRET: 'private',
+  });
+  const transport = codexBackend.createTransport({ cli, cwd, model: 'gpt-5.4', effort: 'high' });
+  let activity = 0;
+  const first = await transport.request(PROMPT, {
+    imagePaths: [path.join(cwd, 'screen.png')],
+    onActivity() { activity += 1; },
+  });
+  assert.equal(codexBackend.supportsImages, true);
+  assert.equal(first.text, '{"action":"snapshot"}');
+  assert.equal(first.reasoning, 'Check the page.');
+  assert.deepEqual(first.usage, { inputTokens: 100, outputTokens: 30, thinkingTokens: 4, cacheReadTokens: 24, totalTokens: 130 });
+  assert.equal(activity, 6);
+  const second = await transport.request('Continue', { imagePaths: [path.join(cwd, 'next.png')] });
+  assert.equal(second.text, '{"action":"done"}');
+  assert.deepEqual(second.usage, { inputTokens: 150, outputTokens: 20, thinkingTokens: 5, cacheReadTokens: 61, totalTokens: 170 });
+
+  const [initial, resumed] = cli.calls;
+  assert.equal(initial.input, PROMPT);
+  assert.equal(initial.options.cwd, cwd);
+  for (const { args, options } of cli.calls) {
+    assert.deepEqual(options.env, { CODEX_HOME: '/stored-login', CODEX_API_KEY: 'fake-process-key' });
+    assert.equal(args[0], 'exec');
+    assert.equal(valueAfter(args, '--sandbox'), 'read-only');
+    for (const arg of [
+      '--json', '--skip-git-repo-check', '--ignore-user-config', '--ignore-rules', '--model=gpt-5.4',
+      'approval_policy="never"', 'web_search="disabled"', 'features.shell_tool=false', 'features.unified_exec=false',
+      'features.apps=false', 'features.plugins=false', 'features.hooks=false', 'features.browser_use=false',
+      'features.computer_use=false', 'model_reasoning_effort="high"',
+    ]) assert.ok(args.includes(arg), `${arg} was not provided`);
+    assert.ok(!args.includes(PROMPT));
+    assert.ok(!args.includes('--dangerously-bypass-approvals-and-sandbox'));
+  }
+  assert.ok(!initial.args.includes('resume'));
+  assert.equal(valueAfter(initial.args, '--image'), 'screen.png');
+  assert.equal(valueAfter(resumed.args, 'resume'), THREAD_ID);
+  assert.equal(valueAfter(resumed.args, '--image'), 'next.png');
+  await transport.close();
+  await assert.rejects(transport.request('After close'), { code: 'sessionEnded' });
+});
+
+test('Codex rejects images outside its session directory before launching the CLI', async () => {
+  const cli = fakeCli([codexTurn('Attached')]);
+  const sessionDir = path.join(cwd, 'codex-session');
+  const transport = codexBackend.createTransport({ cli, cwd: sessionDir });
+  await assert.rejects(transport.request('Outside', { imagePaths: [path.join(cwd, 'outside.png')] }), /inside the session directory/);
+  assert.equal(cli.calls.length, 0);
+  assert.equal((await transport.request('Inside', { imagePaths: [path.join(sessionDir, '..inside.png')] })).text, 'Attached');
+});
+
+test('Codex maps stream auth errors and counts the full snapshot when there is no cumulative baseline', async () => {
+  const cli = fakeCli([
+    codexTurn('First', { input_tokens: 50, output_tokens: 10 }),
+    { code: 1, events: [
+      { type: 'error', message: 'Retrying request' },
+      { type: 'turn.failed', error: { message: '401 Unauthorized: Incorrect API key provided' } },
+    ] },
+    codexTurn('Third', { input_tokens: 150, output_tokens: 30 }),
+    codexTurn('Fourth', { input_tokens: 80, output_tokens: 40 }),
+  ]);
+  const transport = codexBackend.createTransport({ cli, cwd });
+  assert.deepEqual((await transport.request('First')).usage, { inputTokens: 50, outputTokens: 10, totalTokens: 60 });
+  await assert.rejects(transport.request('Second'), { code: 'notLoggedIn' });
+  assert.deepEqual((await transport.request('Third')).usage, { inputTokens: 150, outputTokens: 30, totalTokens: 180 });
+  assert.equal((await transport.request('Fourth')).usage, undefined);
+});
+
+test('Codex rejects unexpected stream items without returning an action or resuming that thread', async () => {
+  const newThreadId = '019b3308-6e30-7a75-b489-287a5c045ef6';
+  const clean = codexTurn('Clean thread', { input_tokens: 2, output_tokens: 1 });
+  clean.events[0].thread_id = newThreadId;
+  const cli = fakeCli([
+    codexTurn('First', { input_tokens: 50, output_tokens: 10 }),
+    codexTurn('Must not be returned', { input_tokens: 60, output_tokens: 11 }, [
+      { type: 'item.started', item: { type: 'mcp_tool_call' } },
+    ]),
+    clean,
+  ]);
+  const transport = codexBackend.createTransport({ cli, cwd });
+  await transport.request('First');
+  await assert.rejects(transport.request('Second'), /unexpected item/);
+  assert.equal(cli.calls[1].killed, true);
+  assert.deepEqual(await transport.request('Fresh request'), {
+    text: 'Clean thread', usage: { inputTokens: 2, outputTokens: 1, totalTokens: 3 }, reasoning: undefined,
+  });
+  assert.ok(!cli.calls[2].args.includes('resume'));
+});
+
+test('Codex and Claude wait for a paused process to exit and resume the last confirmed session', { timeout: 5000 }, async () => {
+  const cases = [
+    [codexBackend, codexTurn('First', { input_tokens: 50, output_tokens: 10 }),
+      codexTurn('Continued', { input_tokens: 100, output_tokens: 18 }), 'resume', THREAD_ID, 'model_reasoning_effort='],
+    [claudeBackend, claudeTurn({ result: 'First' }), claudeTurn({ result: 'Continued' }), '--resume', SESSION_ID, '--effort'],
+  ];
+  for (const [backend, first, continued, flag, id, effortFlag] of cases) {
+    const started = Promise.withResolvers();
+    const cli = fakeCli([first, { onStarted: started.resolve }, continued]);
+    const transport = backend.createTransport({ cli, cwd });
+    assert.equal((await transport.request('First')).text, 'First');
+    const controller = new AbortController();
+    const paused = assert.rejects(transport.request('Pause me', { signal: controller.signal }), PAUSE_ABORT_REASON);
+    await started.promise;
+    controller.abort(PAUSE_ABORT_REASON);
+    await paused;
+    assert.equal(cli.calls[1].killed, true);
+    assert.equal((await transport.request('Continue')).text, 'Continued');
+    assert.equal(valueAfter(cli.calls[2].args, flag), id);
+    assert.ok(cli.calls.every(({ args }) => args.every((arg) => !arg.startsWith(effortFlag))));
+    await transport.close();
+  }
+});
+
+test('Codex discards the resumed action if the paused thread has no usable usage snapshot', async () => {
+  const started = Promise.withResolvers();
+  const cli = fakeCli([
+    { events: [{ type: 'thread.started', thread_id: THREAD_ID }], onStarted: started.resolve },
+    codexTurn('{"action":"click","ref":2}', { input_tokens: 100 }),
+  ]);
+  const transport = codexBackend.createTransport({ cli, cwd });
+  const controller = new AbortController();
+  const paused = assert.rejects(transport.request('First', { signal: controller.signal }), (err) => err === PAUSE_ABORT_REASON);
+  await started.promise;
+  controller.abort(PAUSE_ABORT_REASON);
+  await paused;
+  await assert.rejects(transport.request('Resume'), /did not report usable token usage/);
+  assert.equal(valueAfter(cli.calls[1].args, 'resume'), THREAD_ID);
+  await transport.close();
+});
+
+test('closing Codex and Claude waits for the cancelled process to close', { timeout: 5000 }, async () => {
+  for (const backend of [codexBackend, claudeBackend]) {
+    const started = Promise.withResolvers();
+    const killed = Promise.withResolvers();
+    const cli = fakeCli([{ onStarted: started.resolve, onKill: killed.resolve }]);
+    const transport = backend.createTransport({ cli, cwd });
+    const rejected = assert.rejects(transport.request('In flight'), { code: 'sessionEnded' });
+    await started.promise;
+    let closed = false;
+    const closing = transport.close().then(() => { closed = true; });
+    const finishProcess = await killed.promise;
+    await rejected;
+    assert.equal(closed, false);
+    finishProcess();
+    await closing;
+  }
+});
+
+test('closing a stuck CLI stops waiting at the exit deadline', { timeout: 5_000 }, async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const started = Promise.withResolvers();
+  const killed = Promise.withResolvers();
+  const cli = fakeCli([{ onStarted: started.resolve, onKill: killed.resolve }]);
+  const transport = codexBackend.createTransport({ cli, cwd });
+  const rejected = assert.rejects(transport.request('In flight'), { code: 'sessionEnded' });
+  await started.promise;
+  const closing = transport.close();
+  const finishProcess = await killed.promise;
+  try {
+    t.mock.timers.tick(5_000);
+    await closing;
+    await rejected;
+  } finally {
+    finishProcess();
+  }
+});
+
+test('Codex and Claude resume the same session after a delayed process exit', { timeout: 5_000 }, async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const cases = [
+    [codexBackend, codexTurn('First', { input_tokens: 50, output_tokens: 10 }),
+      codexTurn('Continued', { input_tokens: 100, output_tokens: 18 }), 'resume', THREAD_ID],
+    [claudeBackend, claudeTurn({ result: 'First' }), claudeTurn({ result: 'Continued' }), '--resume', SESSION_ID],
+  ];
+  for (const [backend, first, continued, flag, id] of cases) {
+    const started = Promise.withResolvers();
+    const killed = Promise.withResolvers();
+    const cli = fakeCli([first, { onStarted: started.resolve, onKill: killed.resolve }, continued]);
+    const transport = backend.createTransport({ cli, cwd });
+    await transport.request('First');
+    const controller = new AbortController();
+    const paused = assert.rejects(
+      transport.request('In flight', { signal: controller.signal }), (err) => err === PAUSE_ABORT_REASON,
+    );
+    await started.promise;
+    controller.abort(PAUSE_ABORT_REASON);
+    const finishProcess = await killed.promise;
+    t.mock.timers.tick(5_000);
+    await paused;
+
+    const blocked = assert.rejects(transport.request('Resume too soon'), { code: 'previousProcessPending' });
+    await Promise.resolve();
+    t.mock.timers.tick(5_000);
+    await blocked;
+
+    const resuming = transport.request('Continue');
+    await Promise.resolve();
+    assert.equal(cli.calls.length, 2);
+    finishProcess();
+    const result = await resuming;
+    assert.equal(result.text, 'Continued');
+    assert.equal(valueAfter(cli.calls[2].args, flag), id);
+    if (backend === codexBackend) {
+      assert.deepEqual(result.usage, { inputTokens: 50, outputTokens: 8, totalTokens: 58 });
+    }
+    await transport.close();
+  }
+});
+
+test('Claude can resume its confirmed session after pausing during image preparation', async (t) => {
+  const dir = await mkdtemp(path.join(cwd, 'test-claude-pause-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const imagePath = path.join(dir, 'frame.png');
+  await writeFile(imagePath, Buffer.from([0]));
+  const cli = fakeCli([claudeTurn({ result: 'First' }), claudeTurn({ result: 'Continued' })]);
+  const transport = claudeBackend.createTransport({ cli, cwd: dir });
+  await transport.request('First');
+  const controller = new AbortController();
+  const paused = assert.rejects(transport.request('Pause the image read', {
+    signal: controller.signal, imagePaths: [imagePath],
+  }), (err) => err === PAUSE_ABORT_REASON);
+  controller.abort(PAUSE_ABORT_REASON);
+  await paused;
+  assert.equal((await transport.request('Continue')).text, 'Continued');
+  assert.equal(valueAfter(cli.calls[1].args, '--resume'), SESSION_ID);
+  await transport.close();
+});
+
+test('Claude sends stream-json with a native image and resumes with isolated flags and turn-scoped usage', async (t) => {
+  const dir = await mkdtemp(path.join(cwd, 'test-claude-backend-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const imagePath = path.join(dir, 'frame.png');
+  const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a16cAAAAASUVORK5CYII=', 'base64');
+  await writeFile(imagePath, image);
+  const cli = fakeCli([
+    claudeTurn({ result: '{"action":"snapshot"}', usage: {
+      input_tokens: 7, cache_creation_input_tokens: 20, cache_read_input_tokens: 30, output_tokens: 12,
+    } }, [
+      { type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: '{' } } },
+      { type: 'assistant', parent_tool_use_id: null, message: { id: 'msg_1', content: [
+        { type: 'thinking', thinking: 'Find a browser action.', signature: 'opaque' },
+      ], usage: { input_tokens: 7, output_tokens: 1 } } },
+    ]),
+    claudeTurn({
+      result: '', structured_output: { action: 'done' },
+      usage: { input_tokens: 4, cache_creation_input_tokens: 0, cache_read_input_tokens: 60, output_tokens: 2 },
+      modelUsage: { 'claude-sonnet': { inputTokens: 11, outputTokens: 14 } },
+    }),
+  ], {
+    CLAUDE_CONFIG_DIR: '/stored-login', ANTHROPIC_API_KEY: 'fake-process-key', agy_bridge_token: 'fake-bridge-token',
+    CODEX_API_KEY: 'other-provider-key', UNRELATED_SECRET: 'private',
+  });
+  const transport = claudeBackend.createTransport({ cli, cwd: dir, model: 'sonnet', effort: 'high' });
+  let activity = 0;
+  const first = await transport.request(PROMPT, { imagePaths: [imagePath], onActivity() { activity += 1; } });
+  assert.equal(claudeBackend.supportsImages, true);
+  assert.equal(first.text, '{"action":"snapshot"}');
+  assert.equal(first.reasoning, 'Find a browser action.');
+  assert.deepEqual(first.usage, { inputTokens: 7, cacheReadTokens: 30, outputTokens: 12, totalTokens: 69 });
+  assert.equal(activity, 4);
+  const second = await transport.request('Continue');
+  assert.deepEqual(second.structuredOutput, { action: 'done' });
+  assert.deepEqual(second.usage, { inputTokens: 4, cacheReadTokens: 60, outputTokens: 2, totalTokens: 66 });
+  const [initial, resumed] = cli.calls;
+  const input = JSON.parse(initial.input);
+  assert.equal(input.type, 'user');
+  assert.equal(input.message.role, 'user');
+  assert.equal(input.parent_tool_use_id, null);
+  assert.deepEqual(input.message.content, [
+    { type: 'text', text: PROMPT },
+    { type: 'image', source: { type: 'base64', media_type: 'image/png', data: image.toString('base64') } },
+  ]);
+  assert.equal(JSON.parse(resumed.input).session_id, SESSION_ID);
+  assert.equal(initial.options.cwd, dir);
+  assert.ok(!initial.args.includes('--resume'));
+  assert.equal(valueAfter(resumed.args, '--resume'), SESSION_ID);
+  for (const { args, options } of cli.calls) {
+    assert.deepEqual(options.env, { CLAUDE_CONFIG_DIR: '/stored-login', ANTHROPIC_API_KEY: 'fake-process-key' });
+    assert.equal(valueAfter(args, '--input-format'), 'stream-json');
+    assert.equal(valueAfter(args, '--output-format'), 'stream-json');
+    assert.deepEqual(JSON.parse(valueAfter(args, '--mcp-config')), { mcpServers: {} });
+    assert.equal(valueAfter(args, '--tools'), '');
+    assert.equal(valueAfter(args, '--disallowedTools'), '*');
+    for (const arg of ['--safe-mode', '--strict-mcp-config', '--no-chrome', '--disable-slash-commands', '--model=sonnet', '--effort=high']) {
+      assert.ok(args.includes(arg), `${arg} was not provided`);
+    }
+    assert.ok(!args.includes('--dangerously-skip-permissions'));
+    assert.ok(!args.includes(PROMPT));
+    assert.ok(!args.includes(imagePath));
+  }
+});
+
+test('Claude rejects unverified sessions and tool events without resuming the affected session', async (t) => {
+  const freshId = '781f9ead-63ab-49af-b493-a5b358e3448b';
+  const { events: [init, result] } = claudeTurn({ result: '{"action":"done"}' });
+  const cases = [
+    ['missing init', [result, init], /before confirming an isolated session/],
+    ['missing tools', [{ ...init, tools: undefined }, result], /did not report/],
+    ['malformed MCP list', [{ ...init, mcp_servers: '' }, result], /did not report/],
+    ['native tools', [{ ...init, tools: ['Bash'] }, result], /loaded native tools/],
+    ['MCP server', [{ ...init, mcp_servers: [{ name: 'unexpected', status: 'connected' }] }, result], /MCP servers/],
+    ['external plugin', [{ ...init, plugins: [{ path: path.join(cwd, 'external'), source: 'external@marketplace' }] }, result], /external plugins/],
+    ['assistant tool use', [init, { type: 'assistant', message: { content: [{ type: 'tool_use' }] } }, result], /emitted a tool event/],
+    ['user tool result', [init, { type: 'user', message: { content: [{ type: 'tool_result' }] } }, result], /emitted a tool event/],
+    ['streaming tool use', [init, { type: 'stream_event', event: {
+      type: 'content_block_start', content_block: { type: 'tool_use' },
+    } }, result], /emitted a tool event/],
+  ];
+  for (const [name, events, expectedError] of cases) {
+    await t.test(name, async () => {
+      const cli = fakeCli([
+        claudeTurn({ result: 'First' }),
+        { events },
+        { events: [{ ...init, session_id: freshId }, { ...result, session_id: freshId, result: 'Fresh session' }] },
+      ]);
+      const transport = claudeBackend.createTransport({ cli, cwd });
+      await transport.request('First');
+      await assert.rejects(transport.request('Must not return an action'), expectedError);
+      assert.equal(valueAfter(cli.calls[1].args, '--resume'), SESSION_ID);
+      assert.equal(cli.calls[1].killed, true);
+      assert.equal((await transport.request('Start over')).text, 'Fresh session');
+      assert.ok(!cli.calls[2].args.includes('--resume'));
+    });
+  }
+});
+
+test('Claude maps auth failures reported on stdout even without session metadata', async () => {
+  const cli = fakeCli([{ code: 1, events: [
+    { type: 'assistant', error: 'authentication_failed', message: { content: [] }, parent_tool_use_id: null },
+    { type: 'result', subtype: 'error_during_execution', is_error: true, session_id: SESSION_ID,
+      errors: ['Credential is invalid'], usage: { input_tokens: 5, output_tokens: 2 } },
+  ] }]);
+  const transport = claudeBackend.createTransport({ cli, cwd });
+  await assert.rejects(transport.request('Prompt'), {
+    code: 'notLoggedIn', usage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 },
+  });
+});
+
+function codexModel(model, efforts, options = {}) {
+  return {
+    id: `picker-${model}`, model, hidden: false, isDefault: false,
+    supportedReasoningEfforts: efforts.map((reasoningEffort) => ({ reasoningEffort, description: 'Reasoning option' })),
+    ...options,
+  };
+}
+
+function codexCatalogProbe({
+  layers = [{ name: { type: 'user' }, config: { model: 'not-used-by-isolated-exec' } }],
+  pages = [{ data: [codexModel('gpt-default', ['high'], { isDefault: true })], nextCursor: null }],
+  error,
+  code,
+} = {}) {
+  let page = 0;
+  return {
+    code,
+    onInput(chunk, stdout) {
+      const { id, method } = JSON.parse(chunk);
+      if (method === 'initialize') stdout.write(`${JSON.stringify({ id, result: {} })}\n`);
+      else if (method === 'config/read') stdout.write(`${JSON.stringify({ id, result: { layers } })}\n`);
+      else if (method === 'model/list') stdout.write(`${JSON.stringify({ id, result: error ? undefined : pages[page++], error })}\n`);
+    },
+  };
+}
+
+test('Codex discovers visible model slugs, their efforts, and the single catalog default across pages', async () => {
+  const cli = fakeCli([
+    { stderr: 'Logged in using ChatGPT' },
+    codexCatalogProbe({ pages: [
+      {
+        data: [codexModel('other', ['minimal', 'medium']), codexModel('hidden-model', ['high'], { hidden: true })],
+        nextCursor: 'next-page',
+      },
+      {
+        data: [
+          codexModel('gpt-default', ['none', 'high', 'xhigh', 'max', 'ultra', 'persistent', 'model-specific', 'high', 'default'], { isDefault: true }),
+          codexModel('no-effort', []),
+        ],
+        nextCursor: null,
+      },
+    ] }),
+    codexTurn('Default', { input_tokens: 5, output_tokens: 2 }),
+    codexTurn('Explicit', { input_tokens: 5, output_tokens: 2 }),
+  ], { CODEX_HOME: '/stored-login', AGY_BRIDGE_TOKEN: 'private', CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED: '0' });
+  const status = await codexBackend.checkStatus({ cli });
+  assert.deepEqual(status, {
+    installed: true,
+    loggedIn: true,
+    availableModels: ['other', 'gpt-default', 'no-effort'],
+    defaultModel: 'gpt-default',
+    modelEfforts: {
+      other: ['minimal', 'medium'],
+      'gpt-default': ['none', 'high', 'xhigh', 'max', 'ultra', 'persistent', 'model-specific'],
+      'no-effort': [],
+    },
+  });
+  const probe = cli.calls[1];
+  const messages = probe.input.trim().split('\n').map(JSON.parse);
+  assert.deepEqual(messages.map(({ method }) => method), ['initialize', 'initialized', 'config/read', 'model/list', 'model/list']);
+  assert.deepEqual(messages.slice(2).map(({ id, params }) => [id, params]), [
+    [1, { includeLayers: true }], [2, { includeHidden: false }], [3, { cursor: 'next-page', includeHidden: false }],
+  ]);
+  assert.deepEqual(probe.options.env, { CODEX_HOME: '/stored-login', CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED: '1' });
+  assert.equal(probe.options.cwd, cwd);
+  assert.deepEqual(probe.args.slice(0, 4), ['app-server', '--listen', 'stdio://', '--strict-config']);
+  const transport = codexBackend.createTransport({ cli, cwd });
+  await transport.request('First turn');
+  await transport.close();
+  const defaultArgs = cli.calls[2].args;
+  assert.ok(defaultArgs.every((arg) => !arg.startsWith('--model') && !arg.startsWith('model_reasoning_effort=')));
+  const execOverrides = defaultArgs.slice(7);
+  assert.deepEqual(probe.args.slice(4, 4 + execOverrides.length), execOverrides);
+  const probeOverrides = probe.args.slice(4).filter((arg) => arg !== '-c');
+  for (const arg of [
+    'sandbox_mode="read-only"', 'features.remote_control=false', 'analytics.enabled=false', 'notify=[]',
+    'allow_login_shell=false', 'features.login_shell_package_path=false', 'features.mcp_lazy_stdio_startup=true',
+    'features.code_mode=false', 'features.code_mode_host=false', 'model_provider="openai"',
+  ]) assert.ok(probeOverrides.includes(arg), `${arg} was not provided`);
+  const explicit = codexBackend.createTransport({
+    cli, cwd, model: status.defaultModel, effort: status.modelEfforts[status.defaultModel][2],
+  });
+  await explicit.request('Selected turn');
+  await explicit.close();
+  assert.deepEqual(cli.calls[3].args, [...defaultArgs, '--model=gpt-default', '-c', 'model_reasoning_effort="xhigh"']);
+});
+
+test('Codex leaves execution on CLI defaults when the catalog is unavailable, ambiguous, or not comparable', async () => {
+  const one = codexModel('one', ['none'], { isDefault: true });
+  const two = codexModel('two', ['low'], { isDefault: true });
+  for (const [reason, probe] of [
+    ['unavailable', codexCatalogProbe({ layers: null })],
+    ['unavailable', codexCatalogProbe({ pages: [{ data: [codexModel('no-default', ['high'])], nextCursor: null }] })],
+    ['unavailable', codexCatalogProbe({ pages: [{ data: [one, two], nextCursor: null }] })],
+    ['unavailable', codexCatalogProbe({ pages: [{ data: [one, one], nextCursor: null }] })],
+    ['unavailable', codexCatalogProbe({ pages: [{ data: [{ ...one, supportedReasoningEfforts: [{ effort: 'high' }] }], nextCursor: null }] })],
+    ['unavailable', codexCatalogProbe({ pages: [{ data: [one], nextCursor: 'loop' }, { data: [two], nextCursor: 'loop' }] })],
+    ['unavailable', codexCatalogProbe({ error: { code: -32601, message: 'Method not found' } })],
+    ['unavailable', codexCatalogProbe({ code: 1 })],
+    ['configuration', codexCatalogProbe({ layers: [{ name: { type: 'user' }, config: { model_provider: 'custom' } }] })],
+    ['configuration', codexCatalogProbe({ layers: [{ name: { type: 'user' }, config: { model_catalog_json: 'custom.json' } }] })],
+    ['configuration', codexCatalogProbe({ layers: [{ name: { type: 'user', profile: 'work' }, config: {} }] })],
+    ['configuration', codexCatalogProbe({ layers: [{ name: { type: 'project' }, config: { model: 'project-model' } }] })],
+  ]) {
+    const cli = fakeCli([{ stderr: 'Logged in using ChatGPT' }, probe]);
+    assert.deepEqual(await codexBackend.checkStatus({ cli }), {
+      installed: true, loggedIn: true, availableModels: [], modelCatalogReason: reason,
+    });
+    if (reason === 'configuration') assert.ok(!cli.calls[1].input.includes('model/list'));
+  }
+  const cli = fakeCli([
+    { stderr: 'Logged in using ChatGPT' }, codexCatalogProbe({ error: { code: -32601 } }),
+    codexTurn('Default', { input_tokens: 5, output_tokens: 2 }),
+  ]);
+  assert.equal((await codexBackend.checkStatus({ cli })).modelCatalogReason, 'unavailable');
+  const transport = codexBackend.createTransport({ cli, cwd });
+  await transport.request('First turn');
+  await transport.close();
+  assert.ok(cli.calls[2].args.every((arg) => !arg.startsWith('--model') && !arg.startsWith('model_reasoning_effort=')));
+});
+
+test('Codex and Claude status distinguish authentication, execution errors, and missing binaries', async () => {
+  assert.equal((await codexBackend.checkStatus({ cli: null })).reason, 'notInstalled');
+  assert.equal((await claudeBackend.checkStatus({ cli: null })).reason, 'notInstalled');
+  const missing = fakeCli([{ error: Object.assign(new Error('spawn failed'), { code: 'ENOENT' }) }]);
+  assert.equal((await claudeBackend.checkStatus({ cli: missing })).installed, false);
+
+  const codex = fakeCli([
+    { code: 1, stderr: 'Not logged in\n' },
+    { stderr: 'Logged in using ChatGPT\n' },
+    codexCatalogProbe(),
+    { code: 1, stderr: 'Error checking login status: keyring unavailable\n' },
+  ], { AGY_BRIDGE_TOKEN: 'fake-bridge-token' });
+  assert.equal((await codexBackend.checkStatus({ cli: codex })).reason, 'notLoggedIn');
+  assert.equal((await codexBackend.checkStatus({ cli: codex })).loggedIn, true);
+  assert.equal((await codexBackend.checkStatus({ cli: codex })).reason, 'exited');
+  assert.deepEqual(codex.calls[0].args.slice(-2), ['login', 'status']);
+  assert.ok(codex.calls.every(({ options }) => !Object.hasOwn(options.env, 'AGY_BRIDGE_TOKEN')));
+  const loggedOut = { code: 1, stderr: 'Not logged in\n' };
+  const codexKey = fakeCli([
+    loggedOut,
+    { code: 1, events: [{ type: 'turn.failed', error: { message: '401 Unauthorized: Incorrect API key provided' } }] },
+    loggedOut,
+    { stderr: 'Logged in using ChatGPT\n' },
+    loggedOut,
+    { stderr: 'Logged in using ChatGPT\n' },
+    codexCatalogProbe(),
+  ], { CODEX_API_KEY: 'fake-key' });
+  assert.deepEqual(await codexBackend.checkStatus({ cli: codexKey }), {
+    installed: true, loggedIn: true, availableModels: [], modelCatalogReason: 'configuration',
+  });
+  assert.equal(codexKey.calls.length, 1);
+  const transport = codexBackend.createTransport({ cli: codexKey, cwd });
+  await assert.rejects(transport.request('Check credentials'), { code: 'notLoggedIn' });
+  assert.equal((await codexBackend.checkStatus({ cli: codexKey })).reason, 'notLoggedIn');
+  const rejectedWithLogin = await codexBackend.checkStatus({ cli: codexKey });
+  assert.equal(rejectedWithLogin.loggedIn, false);
+  assert.equal(rejectedWithLogin.reason, 'notLoggedIn');
+  codexKey.env.CODEX_API_KEY = 'replacement-key';
+  assert.equal((await codexBackend.checkStatus({ cli: codexKey })).loggedIn, true);
+  delete codexKey.env.CODEX_API_KEY;
+  assert.equal((await codexBackend.checkStatus({ cli: codexKey })).loggedIn, true);
+  await transport.close();
+
+  const claude = fakeCli([
+    { stdout: '{"loggedIn":true,"authMethod":"claude.ai"}\n' },
+    { code: 1, stdout: '{"loggedIn":false,"authMethod":"none"}\n' },
+    { code: 1, stdout: 'unexpected non-JSON output' },
+  ], { AGY_BRIDGE_TOKEN: 'fake-bridge-token' });
+  assert.equal((await claudeBackend.checkStatus({ cli: claude })).loggedIn, true);
+  assert.equal((await claudeBackend.checkStatus({ cli: claude })).reason, 'notLoggedIn');
+  assert.equal((await claudeBackend.checkStatus({ cli: claude })).reason, 'exited');
+  assert.deepEqual(claude.calls[0].args, ['auth', 'status']);
+  assert.ok(claude.calls.every(({ options }) => !Object.hasOwn(options.env, 'AGY_BRIDGE_TOKEN')));
+});

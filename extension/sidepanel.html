@@ -100,14 +100,14 @@
           </button>
           <label class="model-chip" title="모델" data-i18n-title="composer.model">
             <span class="sr-only" data-i18n="composer.model">모델</span>
-            <select id="composerModelSelect">
+            <select id="composerModelSelect" aria-describedby="modelCatalogHint" disabled>
               <option value="" disabled selected data-i18n="composer.modelChecking">모델 확인 중</option>
             </select>
             <svg class="i" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
           </label>
           <label class="model-chip effort-chip" title="추론 강도" data-i18n-title="composer.effort">
             <span class="sr-only" data-i18n="composer.effort">추론 강도</span>
-            <select id="composerEffortSelect">
+            <select id="composerEffortSelect" disabled>
               <option value="low" selected data-i18n="effort.low">낮음</option>
               <option value="medium" data-i18n="effort.medium">중간</option>
               <option value="high" data-i18n="effort.high">높음</option>
@@ -138,6 +138,7 @@
             <span class="stop-square"></span>
           </button>
         </div>
+        <p class="model-catalog-hint hidden" id="modelCatalogHint" role="status"></p>
       </div>
 
       <p class="dock-note">
@@ -209,8 +210,19 @@
                 <span class="row-value-text" id="bridgeAddrText">ws://127.0.0.1:8765</span>
               </span>
             </div>
+            <div class="row row-stack">
+              <label class="row-label" for="drawerBackendSelect" data-i18n="settings.backend">에이전트 백엔드</label>
+              <select id="drawerBackendSelect" class="field" aria-describedby="grokBackendHint">
+                <option value="" data-i18n="settings.backendAuto">자동 (브리지 기본값)</option>
+                <option value="agy">agy</option>
+                <option value="codex">Codex</option>
+                <option value="claude">Claude Code</option>
+                <option value="grok" data-i18n="settings.backendGrokCheck">Grok (지원 여부 확인)</option>
+              </select>
+              <span class="row-hint hidden" id="grokBackendHint" data-i18n="settings.backendGrokHint">Grok이 사용 가능한 도구가 없다고 보고하고, 턴의 모든 알림이 끝났음을 알려야 실행할 수 있습니다.</span>
+            </div>
             <div class="row">
-              <span class="row-label">agy CLI</span>
+              <span class="row-label" id="drawerCliLabel">agy CLI</span>
               <span class="row-value">
                 <span class="status-dot" id="agyDot"></span>
                 <span id="agyDrawerBadge" data-i18n="settings.checking">확인 중</span>
@@ -246,8 +258,8 @@
           <div class="card">
             <div class="row row-stack">
               <div class="row-text">
-                <span class="row-label" data-i18n="diag.title">브리지·agy·토큰 점검</span>
-                <span class="row-hint" data-i18n="diag.hint">연결 진단은 캐시된 agy 상태를 씁니다. 강제 확인은 캐시를 버리고 agy를 다시 실행합니다.</span>
+                <span class="row-label" data-i18n="diag.title">브리지·CLI·토큰 점검</span>
+                <span class="row-hint" data-i18n="diag.hint">연결 진단은 선택한 CLI의 마지막 상태를 씁니다. 강제 확인을 누르면 CLI를 다시 확인합니다.</span>
               </div>
               <div class="row-controls">
                 <button type="button" id="btnRunDiagnostics" class="btn btn-secondary" data-i18n="diag.run">연결 진단</button>
@@ -296,7 +308,7 @@
             <div class="row">
               <div class="row-text">
                 <label class="row-label" for="drawerPreviewPlanToggle" data-i18n="plan.setting">실행 전 계획 보기</label>
-                <span class="row-hint" data-i18n="plan.hint">agy가 목표 해석, 예상 방문 사이트, 예상 단계 수를 먼저 제시하고 승인 후 실행합니다. 저장된 경로는 바로 재생하며, agy가 이어서 실행해야 할 때만 계획을 확인합니다.</span>
+                <span class="row-hint" data-i18n="plan.hint">에이전트가 목표 해석, 예상 방문 사이트, 예상 단계 수를 먼저 제시하고 승인 후 실행합니다. 저장된 경로는 바로 재생하며, 에이전트가 이어서 실행해야 할 때만 계획을 확인합니다.</span>
               </div>
               <input type="checkbox" id="drawerPreviewPlanToggle" class="switch" role="switch">
             </div>

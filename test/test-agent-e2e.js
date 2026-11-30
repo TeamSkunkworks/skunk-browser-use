@@ -1,5 +1,9 @@
 import { test } from 'node:test';
 import assert from 'assert';
+import { spawn } from 'node:child_process';
+import os from 'node:os';
+import { PAUSE_ABORT_REASON } from '../bridge/agent-process.js';
+import { codexBackend } from '../bridge/codex-backend.js';
 import { buildObservation } from '../bridge/agy-client.js';
 import { AgentLoop, describeRunResult, isScheduledRiskAllowed, PAGE_UNCONTROLLABLE, PAGE_UNREADABLE } from '../extension/agent/agent-loop.js';
 
@@ -1342,6 +1346,69 @@ test('Scenarios 29-30 & Budget: token budget enforces limits while preserving do
 
   console.log('OK Scenario 29-30 passed: done survives the token budget and other actions stop');
 });
+
+for (const completedBeforePause of [0, 1]) {
+  test(`a resumed Codex turn that exhausts the token budget cannot click (${completedBeforePause} completed before pause)`, { timeout: 10_000 }, async () => {
+    const url = 'https://store.example.com/items';
+    setupMockChrome([{ id: 128, url, title: 'Store' }]);
+    const cdp = new MockCdpController();
+    const thread = { type: 'thread.started', thread_id: '019b3308-6e30-7a75-b489-287a5c045ef5' };
+    const pauseLaunch = completedBeforePause + 1;
+    let launches = 0;
+    const cli = {
+      env: process.env,
+      spawn(args, options) {
+        launches += 1;
+        if (launches > 1) assert.strictEqual(args[args.indexOf('resume') + 1], thread.thread_id);
+        assert.ok(launches <= pauseLaunch + 1, 'Budget exhaustion must not send another query');
+        const tokens = launches < pauseLaunch ? 50 : 100;
+        const events = launches === pauseLaunch ? [thread] : [
+          thread,
+          { type: 'item.completed', item: { type: 'agent_message', text: '{"action":"click","ref":2}' } },
+          { type: 'turn.completed', usage: { input_tokens: tokens, output_tokens: 10 } },
+        ];
+        const script = `process.stdin.resume(); for (const event of ${JSON.stringify(events)}) console.log(JSON.stringify(event));` +
+          (launches === pauseLaunch ? 'setInterval(() => {}, 1000);' : '');
+        return spawn(process.execPath, ['-e', script], options);
+      },
+    };
+    const transport = codexBackend.createTransport({ cli, cwd: os.tmpdir() });
+    const loop = new AgentLoop({
+      cdpController: cdp, maxTokens: 100, onStepLog() {},
+      onPauseStateChange(state) {
+        if (state === 'paused') queueMicrotask(() => loop.resume());
+      },
+    });
+    let pausedTurn;
+    const bridgeClient = {
+      async queryAction(_request, { signal }) {
+        if (launches === completedBeforePause) {
+          const controller = new AbortController();
+          signal.addEventListener('abort', () => controller.abort(PAUSE_ABORT_REASON), { once: true });
+          pausedTurn = transport.request('In flight', { signal: controller.signal, onActivity: () => loop.pause() })
+            .catch((err) => {
+              assert.strictEqual(err, PAUSE_ABORT_REASON);
+              return { success: false, paused: true };
+            });
+          return pausedTurn;
+        }
+        await pausedTurn;
+        const { text, usage } = await transport.request('Next action');
+        return { success: true, action: JSON.parse(text), usage };
+      },
+      stop() {},
+    };
+    try {
+      const result = await loop.start({ goal: 'Open the item', targetTabId: 128, bridgeClient, maxTokens: 100 });
+      assert.strictEqual(result.outcome, 'paused_budget');
+      assert.strictEqual(loop.totalTokens, 110);
+      assert.strictEqual(cdp.executedActions.filter(({ type }) => type === 'click').length, completedBeforePause);
+      assert.strictEqual(launches, pauseLaunch + 1);
+    } finally {
+      await transport.close();
+    }
+  });
+}
 
 test('History & Scenarios 31-35: navigation history, restricted pages, snapshot retry and resumed runs', async () => {
   console.log('[History] Missing navigation history returns a regular action failure');

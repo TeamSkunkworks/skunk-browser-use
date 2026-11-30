@@ -1,0 +1,291 @@
+import os from 'node:os';
+import path from 'node:path';
+import { createAgentProcessScope, PAUSE_ABORT_REASON, runAgentProcess } from './agent-process.js';
+
+const AUTH_FAILURE = /\b(?:not logged in|authentication (?:failed|required)|unauthorized|invalid api key|incorrect api key|missing api key|401\s+unauthorized)\b/i;
+const MISSING_THREAD = /no (?:saved )?(?:session|thread) found|(?:session|thread|rollout path) not found/i;
+const THREAD_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const AUTH_STORE = 'cli_auth_credentials_store="auto"';
+const DISABLED_FEATURES = [
+  'shell_tool', 'unified_exec', 'shell_snapshot', 'apps', 'plugins', 'hooks', 'view_image',
+  'browser_use', 'computer_use', 'multi_agent', 'multi_agent_v2', 'skill_search', 'skill_mcp_dependency_install',
+];
+const USAGE_FIELDS = [
+  ['inputTokens', 'input_tokens'],
+  ['outputTokens', 'output_tokens'],
+  ['thinkingTokens', 'reasoning_output_tokens'],
+  ['cacheReadTokens', 'cached_input_tokens'],
+];
+const rejectedApiKeys = new Map();
+
+const isolationArgs = [
+  '-c', 'approval_policy="never"', '-c', 'web_search="disabled"', '-c', AUTH_STORE,
+  '-c', 'project_root_markers=[]', '-c', 'project_doc_max_bytes=0',
+  ...DISABLED_FEATURES.flatMap((feature) => ['-c', `features.${feature}=false`]),
+  ...(process.platform === 'win32' ? ['-c', 'windows.sandbox="unelevated"'] : []),
+];
+
+function catalogConfigReason(layers) {
+  if (!Array.isArray(layers) || !layers.length || !layers.every((layer) =>
+    layer?.config && typeof layer.config === 'object' && !Array.isArray(layer.config))) {
+    return 'unavailable';
+  }
+  if (layers.some(({ name, config }) =>
+    (config.model_provider != null && config.model_provider !== 'openai') ||
+    config.model_catalog_json != null || config.model_providers?.openai != null ||
+    config.chatgpt_base_url != null || config.openai_base_url != null ||
+    config.features?.api_key_model_discovery != null || config.features?.runtime_agent_instances != null ||
+    config.profile != null || name?.profile != null ||
+    (config.model != null && name?.type !== 'user'))) {
+    return 'configuration';
+  }
+}
+
+const rpcLine = (message) => `${JSON.stringify(message)}\n`;
+
+function addCatalogPage(models, data) {
+  if (!Array.isArray(data)) return false;
+  for (const entry of data) {
+    if (entry?.hidden === true && entry.isDefault === false) continue;
+    const { model, hidden, isDefault, supportedReasoningEfforts } = entry ?? {};
+    if (hidden !== false || typeof isDefault !== 'boolean' || typeof model !== 'string' ||
+        !/^[\w./:-]+$/.test(model) || model === 'default' || models.has(model) ||
+        !Array.isArray(supportedReasoningEfforts)) return false;
+    const efforts = new Set();
+    for (const option of supportedReasoningEfforts) {
+      const effort = option?.reasoningEffort;
+      if (typeof effort !== 'string' || !effort || /[\u0000-\u001F\u007F]/u.test(effort)) return false;
+      if (effort !== 'default') efforts.add(effort);
+    }
+    models.set(model, { isDefault, efforts: [...efforts] });
+  }
+  return true;
+}
+
+async function readModelCatalog(cli, apiKey) {
+  const fallback = (modelCatalogReason) => ({ availableModels: [], modelCatalogReason });
+  if (apiKey) return fallback('configuration');
+
+  const probeCli = {
+    env: cli.env,
+    spawn(args, options) {
+      return cli.spawn(args, {
+        ...options, env: { ...options.env, CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED: '1' },
+      });
+    },
+  };
+  const models = new Map();
+  const cursors = new Set();
+  let expectedId = 0;
+  let catalog;
+  try {
+    const { code } = await runAgentProcess(probeCli, [
+      'app-server', '--listen', 'stdio://', '--strict-config', ...isolationArgs,
+      '-c', 'sandbox_mode="read-only"', '-c', 'model_provider="openai"', '-c', 'analytics.enabled=false',
+      '-c', 'features.remote_control=false', '-c', 'notify=[]', '-c', 'allow_login_shell=false',
+      '-c', 'features.login_shell_package_path=false', '-c', 'features.mcp_lazy_stdio_startup=true',
+      '-c', 'features.code_mode=false', '-c', 'features.code_mode_host=false',
+    ], {
+      backend: 'codex', cwd: os.tmpdir(), keepStdinOpen: true, timeoutMs: 5_000,
+      input: rpcLine({
+        id: 0, method: 'initialize', params: { clientInfo: { name: 'agy_browser_use', version: '1.0.0' } },
+      }),
+      onLine(line, stdin) {
+        const reply = JSON.parse(line);
+        if (expectedId === undefined || reply?.id !== expectedId || reply.method != null) return;
+        const { result, error } = reply;
+        const sendRequest = (method, params) => {
+          expectedId += 1;
+          stdin.write(rpcLine({ id: expectedId, method, params }));
+        };
+        if (error == null && result && typeof result === 'object' && !Array.isArray(result)) {
+          if (expectedId === 0) {
+            stdin.write(rpcLine({ method: 'initialized', params: {} }));
+            sendRequest('config/read', { includeLayers: true });
+            return;
+          }
+          if (expectedId === 1) {
+            const reason = catalogConfigReason(result.layers);
+            if (!reason) {
+              sendRequest('model/list', { includeHidden: false });
+              return;
+            }
+            catalog = fallback(reason);
+          } else if (addCatalogPage(models, result.data)) {
+            const cursor = result.nextCursor;
+            if (typeof cursor === 'string' && cursor && !cursors.has(cursor)) {
+              cursors.add(cursor);
+              sendRequest('model/list', { cursor, includeHidden: false });
+              return;
+            }
+            if (cursor === null) {
+              const defaults = [...models].filter(([, model]) => model.isDefault);
+              if (defaults.length === 1) {
+                catalog = {
+                  availableModels: [...models.keys()],
+                  defaultModel: defaults[0][0],
+                  modelEfforts: Object.fromEntries([...models].map(([model, { efforts }]) => [model, efforts])),
+                };
+              }
+            }
+          }
+        }
+        expectedId = undefined;
+        stdin.end();
+      },
+    });
+    if (code === 0 && catalog) return catalog;
+  } catch {}
+  return fallback('unavailable');
+}
+
+async function checkStatus({ cli }) {
+  if (!cli) {
+    return { installed: false, loggedIn: false, reason: 'notInstalled', error: 'Install Codex CLI or set CODEX_PATH.' };
+  }
+  try {
+    const { code, stdout, stderr } = await runAgentProcess(cli, ['-c', AUTH_STORE, 'login', 'status'], { backend: 'codex', timeoutMs: 10_000 });
+    const apiKey = cli.env?.CODEX_API_KEY?.trim();
+    if (apiKey && rejectedApiKeys.get(cli.path) === apiKey) {
+      return { installed: true, loggedIn: false, reason: 'notLoggedIn', error: 'Codex rejected CODEX_API_KEY. Replace or unset it.' };
+    }
+    const status = `${stdout}\n${stderr}`;
+    if (code === 0 || (code === 1 && apiKey && /not logged in/i.test(status))) {
+      return { installed: true, loggedIn: true, ...(await readModelCatalog(cli, apiKey)) };
+    }
+    if (AUTH_FAILURE.test(status)) {
+      return { installed: true, loggedIn: false, reason: 'notLoggedIn', error: 'Run codex login or set CODEX_API_KEY.' };
+    }
+    return { installed: true, loggedIn: false, reason: 'exited', error: 'Codex login status could not be determined.' };
+  } catch (err) {
+    const missing = err.code === 'ENOENT';
+    return {
+      installed: !missing,
+      loggedIn: false,
+      reason: missing ? 'notInstalled' : err.code === 'timeout' ? 'timeout' : 'exited',
+      error: missing ? 'Codex CLI could not be launched.' : err.message,
+    };
+  }
+}
+
+function turnUsage(snapshot, previous) {
+  if (!snapshot) return undefined;
+  const usage = {};
+  for (const [key, source] of USAGE_FIELDS) {
+    const current = snapshot[source];
+    const baseline = previous?.[source] ?? 0;
+    if (!Number.isSafeInteger(current) || current < 0 || !Number.isSafeInteger(baseline) || baseline < 0) continue;
+    if (current < baseline) return undefined;
+    usage[key] = current - baseline;
+  }
+  if (usage.inputTokens !== undefined && usage.outputTokens !== undefined) {
+    usage.totalTokens = usage.inputTokens + usage.outputTokens;
+  }
+  return Object.keys(usage).length ? usage : undefined;
+}
+
+function createTransport({ cli, cwd, model, effort }) {
+  const processScope = createAgentProcessScope(cli, cwd, 'codex');
+  const apiKey = cli.env?.CODEX_API_KEY?.trim();
+  const baseArgs = [
+    'exec', '--json', '--skip-git-repo-check', '--ignore-user-config', '--ignore-rules', '--sandbox', 'read-only', ...isolationArgs,
+  ];
+  if (model) baseArgs.push(`--model=${model}`);
+  if (effort) baseArgs.push('-c', `model_reasoning_effort=${JSON.stringify(effort)}`);
+  let threadId;
+  let previousUsage;
+  let pausedThread = false;
+
+  return {
+    async request(prompt, { signal, onActivity, onReady, imagePaths = [] } = {}) {
+      const requestSignal = signal ? AbortSignal.any([processScope.signal, signal]) : processScope.signal;
+      requestSignal.throwIfAborted();
+      const args = [...baseArgs];
+      if (threadId) args.push('resume', threadId);
+      for (const imagePath of imagePaths) {
+        const relative = path.relative(cwd, imagePath);
+        if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+          throw new Error('Codex image paths must be inside the session directory.');
+        }
+        if (relative.includes(',')) throw new Error('Codex image paths cannot contain commas.');
+        args.push('--image', relative);
+      }
+      const reasoning = [];
+      let text = '';
+      let startedId;
+      let completed;
+      let failure;
+      let streamError;
+      try {
+        const { code, stderr } = await processScope.run(args, {
+          signal: requestSignal, input: prompt,
+          onLine(line) {
+            let event;
+            try { event = JSON.parse(line); } catch { return; }
+            if (typeof event?.type !== 'string') return;
+            onActivity?.();
+            switch (event.type) {
+              case 'thread.started':
+                startedId = event.thread_id;
+                if (typeof startedId === 'string' && THREAD_ID.test(startedId) && (!threadId || threadId === startedId)) onReady?.();
+                break;
+              case 'item.started':
+              case 'item.updated':
+              case 'item.completed': {
+                const { type, text: itemText } = event.item ?? {};
+                if (type !== 'agent_message' && type !== 'reasoning') {
+                  threadId = undefined;
+                  throw new Error('Codex emitted an unexpected item in the isolated session.');
+                }
+                if (event.type === 'item.completed' && typeof itemText === 'string') {
+                  if (type === 'agent_message') text = itemText;
+                  else reasoning.push(itemText);
+                }
+                break;
+              }
+              case 'turn.completed': completed = event; break;
+              case 'turn.failed': failure = event.error?.message ?? 'Codex turn failed.'; break;
+              case 'error': streamError = event.message; break;
+            }
+          },
+        });
+        if (code !== 0 || failure || !completed) {
+          const message = failure || streamError || stderr.trim() || 'Codex exited before completing the turn.';
+          const error = new Error(message);
+          if (AUTH_FAILURE.test(message)) {
+            if (apiKey) rejectedApiKeys.set(cli.path, apiKey);
+            error.code = 'notLoggedIn';
+          } else if (MISSING_THREAD.test(message) && !pausedThread) error.code = 'sessionEnded';
+          throw error;
+        }
+        if (typeof startedId !== 'string' || !THREAD_ID.test(startedId) || (threadId && startedId !== threadId)) {
+          const error = new Error('Codex did not return the expected thread ID.');
+          if (!pausedThread) error.code = 'sessionEnded';
+          throw error;
+        }
+        if (apiKey && rejectedApiKeys.get(cli.path) === apiKey) rejectedApiKeys.delete(cli.path);
+        const usage = turnUsage(completed.usage, previousUsage);
+        if (pausedThread && usage?.totalTokens === undefined) {
+          throw new Error('Codex did not report usable token usage after resuming a paused turn.');
+        }
+        pausedThread = false;
+        previousUsage = completed.usage;
+        threadId = startedId;
+        return { text, usage, reasoning: reasoning.join('\n') || undefined };
+      } catch (err) {
+        if (err === PAUSE_ABORT_REASON) {
+          if (!threadId && typeof startedId === 'string' && THREAD_ID.test(startedId)) threadId = startedId;
+          pausedThread = Boolean(threadId);
+        } else if (err.code !== 'previousProcessPending') {
+          previousUsage = undefined;
+        }
+        throw err;
+      }
+    },
+    close() {
+      return processScope.close(Object.assign(new Error('Codex transport is closed.'), { code: 'sessionEnded' }));
+    },
+  };
+}
+
+export const codexBackend = { supportsImages: true, checkStatus, createTransport };
