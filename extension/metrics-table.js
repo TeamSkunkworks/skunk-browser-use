@@ -1,4 +1,5 @@
-import { METRICS_COLUMNS, metricsTableRows } from './agent/run-metrics.js';
+import { METRICS_COLUMN_KEYS, metricsTableRows } from './agent/run-metrics.js';
+import { t } from './i18n.js';
 
 function setTokenCell(cell, text, breakdown, doc) {
   const candidate = cell.firstElementChild;
@@ -55,11 +56,23 @@ export function fillMetricsRows(tbody, tfoot, metrics, doc = document) {
   else tfoot.appendChild(createRow(rows.foot, 'td', rows.totalTokenBreakdown, doc));
 }
 
+export function buildMetricsHeader(doc = document) {
+  const thead = doc.createElement('thead');
+  const row = doc.createElement('tr');
+  for (const key of METRICS_COLUMN_KEYS) {
+    const cell = doc.createElement('th');
+    cell.setAttribute('data-i18n', key);
+    cell.textContent = t(key);
+    row.appendChild(cell);
+  }
+  thead.appendChild(row);
+  return thead;
+}
+
 export function buildMetricsTable(metrics, doc = document) {
   const table = doc.createElement('table');
   table.className = 'step-metrics';
-  const thead = doc.createElement('thead');
-  thead.appendChild(createRow(METRICS_COLUMNS, 'th', '', doc));
+  const thead = buildMetricsHeader(doc);
   const tbody = doc.createElement('tbody');
   const tfoot = doc.createElement('tfoot');
   table.append(thead, tbody, tfoot);

@@ -34,7 +34,7 @@ import { AgentLoop, nextRepeatState, describeRunResult, normalizeUrl, pageSignat
 import { formatResultSchemaInstruction, parseResultJson, parseResultSchemaInput, validateResultSchema, validateStructuredAnswer } from '../extension/agent/result-schema.js';
 import { MODEL_SCREEN_MAX_BYTES, MODEL_SCREEN_MAX_FRAMES_PER_RUN } from '../extension/agent/screen-capture.js';
 import { getPageFingerprintScript, pageChangeKey, controlKey, hashText } from '../extension/agent/page-fingerprint.js';
-import { createStepMetric, applyBridgeMetrics, summarizeRunMetrics, formatTokenCount, formatSeconds, describeTokenSuffix, formatDuration, metricsTableRows, METRICS_COLUMNS } from '../extension/agent/run-metrics.js';
+import { createStepMetric, applyBridgeMetrics, summarizeRunMetrics, formatTokenCount, formatSeconds, describeTokenSuffix, formatDuration, metricsTableRows } from '../extension/agent/run-metrics.js';
 import { buildMetricsTable } from '../extension/metrics-table.js';
 import { HISTORY_INDEX_KEY, HISTORY_INDEX_VERSION, HISTORY_INDEX_VERSION_KEY, LEGACY_HISTORY_KEY, RunHistoryStore, buildTurnRecord, formatDateTime, maskInputAction, normalizeHistorySettings, pruneThreads, scrubValues, searchThreads, summarizeThread } from '../extension/run-history.js';
 import { BridgeClient, buildQueryActionPayload } from '../extension/bridge-client.js';
@@ -934,6 +934,24 @@ async function testSensitiveDataMasking() {
       assert.equal(external.externalFrameUrls.length, 1);
     }
     assert.equal(fingerprintOfDoc(withFrame(makeDoc()), true).needsExternalFrames, false);
+    const withShadowFrame = (frame) => {
+      const shadowRoot = { querySelectorAll: (selector) => (selector === 'iframe, frame' ? [frame] : []) };
+      return { ...makeDoc(), querySelectorAll: (selector) => (selector === '*' ? [{ shadowRoot }] : []) };
+    };
+    const shadowFrame = (bodyText) => withShadowFrame(makeFrame(makeDoc({ bodyText })));
+    const shadowBefore = fingerprintOfDoc(shadowFrame('alpha'), true);
+    assert.ok(shadowBefore.fingerprint);
+    assert.equal(shadowBefore.needsExternalFrames, false);
+    assert.notEqual(fingerprintOfDoc(shadowFrame('bravo'), true).fingerprint, shadowBefore.fingerprint);
+
+    const crossUrl = 'https://widget.example/';
+    const crossShadowDoc = withShadowFrame({ ...makeFrame(null), src: crossUrl });
+    assert.equal(fingerprintOfDoc(crossShadowDoc), '');
+    const crossShadow = fingerprintOfDoc(crossShadowDoc, true);
+    assert.ok(crossShadow.fingerprint);
+    assert.equal(crossShadow.needsExternalFrames, true);
+    assert.deepEqual(crossShadow.externalFrameUrls, [crossUrl]);
+
     assert.equal(fingerprintOfDoc(deepest, true).fingerprint, '');
     assert.equal(fingerprintOfDoc(crowded, true).fingerprint, '');
     const externalCrowded = makeDoc({ frames: Array.from({ length: 17 }, () => makeFrame(null, { shown: false })) });
@@ -11231,6 +11249,57 @@ async function testPopupTabDialogDetectionAndCleanup() {
   }
   console.log('OK Popup tab dialog interrupts parent commands, targets popup on acknowledge, and clears on close.');
 }
+async function testOopifDialogUsesOpeningSessionAndKeepsNextDialog() {
+  const previous = globalThis.chrome;
+  const target = { tabId: 4, sessionId: 'child-frame' };
+  const handled = [];
+  let emit;
+  globalThis.chrome = {
+    runtime: { lastError: null },
+    debugger: {
+      attach: async () => {},
+      detach: async () => {},
+      sendCommand(destination, method, params, cb) {
+        if (method === 'Page.handleJavaScriptDialog') {
+          handled.push({ destination, params });
+          if (handled.length === 1) {
+            emit(target, 'Page.javascriptDialogClosed', {});
+            emit(target, 'Page.javascriptDialogOpening', { type: 'alert', message: 'Next' });
+          }
+        }
+        cb({});
+      },
+      onEvent: {
+        addListener(fn) { emit = fn; },
+        removeListener() { emit = null; },
+      },
+    },
+  };
+  try {
+    const cdp = new CdpController();
+    await cdp.beginSession(target.tabId);
+    emit(target, 'Page.javascriptDialogOpening', { type: 'alert', message: 'First' });
+    emit({ tabId: target.tabId }, 'Page.javascriptDialogClosed', {});
+    emit({ tabId: target.tabId, sessionId: 'sibling-frame' }, 'Page.javascriptDialogClosed', {});
+    assert.strictEqual(cdp.pendingDialog?.message, 'First');
+    assert.strictEqual(cdp.pendingDialog.sessionId, target.sessionId);
+
+    assert.strictEqual((await cdp.acknowledgeDialog(target.tabId, true)).ok, true);
+    assert.strictEqual(cdp.pendingDialog?.message, 'Next');
+    await assert.rejects(cdp.sendCommand({ tabId: target.tabId }, 'Runtime.evaluate'), /dialog opened/);
+
+    assert.strictEqual((await cdp.acknowledgeDialog(target.tabId, true)).ok, true);
+    assert.deepStrictEqual(handled, [
+      { destination: target, params: { accept: true } },
+      { destination: target, params: { accept: true } },
+    ]);
+    assert.strictEqual(cdp.pendingDialog, null);
+    await cdp.endSession();
+  } finally {
+    globalThis.chrome = previous;
+  }
+}
+
 async function testConcurrentMainAndPopupDialogsKeepRemainingPending() {
   console.log('\n[TEST] Concurrent main and popup dialogs keep the unhandled dialog pending...');
   const previous = globalThis.chrome;
@@ -18830,6 +18899,7 @@ function testRunHistorySearchAndFormatting() {
   const fakeDocument = {
     createElement(tag) {
       const node = { tagName: tag.toUpperCase(), className: '', textContent: '', children: [] };
+      node.setAttribute = (name, value) => { node[name] = value; };
       node.appendChild = (child) => {
         node.children.push(child);
         return child;
@@ -18857,7 +18927,7 @@ function testRunHistorySearchAndFormatting() {
     assert.ok(section.children.every((row) => row.tagName === 'TR'), `${section.tagName} holds only rows`);
   }
   assert.ok(thead.children[0].children.every((cell) => cell.tagName === 'TH'));
-  assert.deepStrictEqual(cellsOf(thead.children[0]), METRICS_COLUMNS);
+  assert.deepStrictEqual(cellsOf(thead.children[0]), ['단계', '스냅샷', '캡처 대기', '질의', '기동', '모델', '실행', '대기', '토큰']);
   assert.strictEqual(tbody.children.length, 2);
   const tokenCell = (row) => row.children[8];
   assert.strictEqual(tokenCell(tbody.children[0]).children.length, 0);
@@ -24466,6 +24536,7 @@ const TEST_SUITES = [
   ['Dialogs, debugger detach and session silence', [
     testDialogClosedClearsPending,
     testAcknowledgeDialogKeepsPendingStateOnFailure,
+    testOopifDialogUsesOpeningSessionAndKeepsNextDialog,
     testDialogOpeningRacesInputAndAvoidsEvaluateOnSnapshot,
     testPopupTabDialogDetectionAndCleanup,
     testConcurrentMainAndPopupDialogsKeepRemainingPending,
