@@ -13,8 +13,8 @@ export const messages = {
     [`outcome.${LIMIT_OUTCOME.STALL}`]: '페이지 변화 없음',
     'outcome.needs_confirm': '확인 필요',
 
-    'copyFeedback.failed': '실패',
-    'copyFeedback.done': '완료',
+    'copyFeedback.failed': '복사 실패',
+    'copyFeedback.done': '복사 완료',
     'markdown.copyCode': '코드 복사',
 
     'metrics.step': '단계',
@@ -153,8 +153,8 @@ export const messages = {
     [`outcome.${LIMIT_OUTCOME.STALL}`]: 'Page stopped changing',
     'outcome.needs_confirm': 'Needs confirmation',
 
-    'copyFeedback.failed': 'failed',
-    'copyFeedback.done': 'done',
+    'copyFeedback.failed': 'Copy failed',
+    'copyFeedback.done': 'Copied',
     'markdown.copyCode': 'Copy code',
 
     'metrics.step': 'Step',
