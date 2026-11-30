@@ -336,11 +336,11 @@ export function createScheduledRunner({
   };
 }
 
-export function notifyScheduledRunFinished({ shortcutId, title, outcome, threadId = null, tabId = null, notifyOnChangeOnly = false, comparisonStatus = 'unavailable', watchReason }) {
+export function notifyScheduledRunFinished({ shortcutId, title, outcome, threadId = null, tabId = null, notifyOnChangeOnly = false, comparisonStatus = 'unavailable', watchReason, historyNotice }) {
   const runtime = globalThis.chrome?.runtime;
   if (!runtime?.sendMessage) return;
   try {
-    runtime.sendMessage({ type: 'SCHEDULED_RUN_FINISHED', shortcutId, title, outcome, threadId, tabId, notifyOnChangeOnly, comparisonStatus, watchReason })?.catch?.(() => {});
+    runtime.sendMessage({ type: 'SCHEDULED_RUN_FINISHED', shortcutId, title, outcome, threadId, tabId, notifyOnChangeOnly, comparisonStatus, watchReason, historyNotice })?.catch?.(() => {});
   } catch {}
 }
 
