@@ -4,7 +4,7 @@ import { copyWithFeedback } from '../extension/copy-feedback.js';
 import { setLocale } from '../extension/i18n.js';
 import { icon } from '../extension/ui-icons.js';
 
-test('복사 피드백은 버튼별로 재클릭 시 타이머를 갱신하고 실패와 역순 완료를 처리한다', async () => {
+test('복사 결과를 공용 상태 영역에 알리고 버튼 이름과 타이머를 유지한다', async () => {
   const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
   let writeText = async () => {};
   Object.defineProperty(navigator, 'clipboard', {
@@ -13,22 +13,42 @@ test('복사 피드백은 버튼별로 재클릭 시 타이머를 갱신하고 �
   });
   mock.timers.enable({ apis: ['setTimeout'] });
   try {
-    const makeButton = (size, label) => {
+    const announcements = [];
+    const status = {
+      textContent: '',
+      replaceChildren(text) {
+        this.textContent = text;
+        announcements.push(text);
+      },
+    };
+    const ownerDocument = { getElementById: (id) => id === 'copyStatus' ? status : null };
+    const makeButton = (size, label, trailingHTML = '') => {
+      let currentIcon = makeIcon(icon('copy', size));
       const attributes = new Map([['aria-label', label]]);
+      function makeIcon(markup) {
+        return {
+          get outerHTML() { return markup; },
+          set outerHTML(html) { currentIcon = makeIcon(html); },
+          replaceWith(replacement) { currentIcon = replacement; },
+        };
+      }
       return {
-        innerHTML: icon('copy', size),
+        ownerDocument,
         title: label,
         getAttribute: (name) => attributes.get(name) ?? null,
         setAttribute: (name, value) => attributes.set(name, value),
-        getLabel: () => attributes.get('aria-label'),
+        get firstElementChild() { return currentIcon; },
+        get innerHTML() { return currentIcon.outerHTML + trailingHTML; },
       };
     };
     const first = makeButton(14, '코드 복사');
     const second = makeButton(16, '답변 복사');
     await copyWithFeedback(first, 'first', 14);
+    assert.equal(status.textContent, '복사 완료');
     await copyWithFeedback(second, 'second', 16);
     mock.timers.tick(800);
     await copyWithFeedback(first, 'again', 14);
+    assert.deepEqual(announcements, ['복사 완료', '복사 완료', '복사 완료']);
     mock.timers.tick(400);
     assert.equal(first.innerHTML, icon('check', 14));
     assert.equal(second.innerHTML, icon('copy', 16));
@@ -38,12 +58,14 @@ test('복사 피드백은 버튼별로 재클릭 시 타이머를 갱신하고 �
     writeText = async () => { throw new Error('denied'); };
     await copyWithFeedback(first, 'failure', 14);
     assert.equal(first.innerHTML, icon('alert', 14));
-    assert.equal(first.getLabel(), '코드 복사 실패');
-    assert.equal(first.title, '코드 복사 실패');
+    assert.equal(status.textContent, '복사 실패');
+    assert.equal(first.getAttribute('aria-label'), '코드 복사');
+    assert.equal(first.title, '코드 복사');
     mock.timers.tick(1200);
     assert.equal(first.innerHTML, icon('copy', 14));
-    assert.equal(first.getLabel(), '코드 복사');
+    assert.equal(first.getAttribute('aria-label'), '코드 복사');
     assert.equal(first.title, '코드 복사');
+    assert.equal(status.textContent, '복사 실패');
 
     const pending = [];
     writeText = () => new Promise((resolve, reject) => pending.push({ resolve, reject }));
@@ -55,6 +77,7 @@ test('복사 피드백은 버튼별로 재클릭 시 타이머를 갱신하고 �
     pending[0].reject(new Error('stale failure'));
     await oldCopy;
     assert.equal(first.innerHTML, icon('check', 14));
+    assert.equal(status.textContent, '복사 완료');
     mock.timers.tick(400);
     assert.equal(first.innerHTML, icon('copy', 14));
 
@@ -84,38 +107,36 @@ test('복사 피드백은 버튼별로 재클릭 시 타이머를 갱신하고 �
     racePending[1].resolve();
     await lastCopy;
     assert.equal(first.innerHTML, icon('check', 14));
-    assert.equal(first.getLabel(), '코드 복사 완료');
-    assert.equal(first.title, '코드 복사 완료');
+    assert.equal(status.textContent, '복사 완료');
     mock.timers.tick(800);
     assert.equal(first.innerHTML, icon('check', 14));
-    assert.equal(first.getLabel(), '코드 복사 완료');
-    assert.equal(first.title, '코드 복사 완료');
+    assert.equal(first.getAttribute('aria-label'), '코드 복사');
+    assert.equal(first.title, '코드 복사');
     mock.timers.tick(400);
     assert.equal(first.innerHTML, icon('copy', 14));
-    assert.equal(first.getLabel(), '코드 복사');
+    assert.equal(first.getAttribute('aria-label'), '코드 복사');
     assert.equal(first.title, '코드 복사');
 
     writeText = async () => {};
-    const tableButtonHTML = `${icon('copy', 16)}<span>표 복사(TSV)</span>`;
-    second.innerHTML = tableButtonHTML;
-    await copyWithFeedback(second, 'table', 16);
-    await copyWithFeedback(second, 'latest table', 16);
+    const table = makeButton(16, '표 복사(TSV)', '<span>표 복사(TSV)</span>');
+    await copyWithFeedback(table, 'table', 16);
+    await copyWithFeedback(table, 'latest table', 16);
+    assert.equal(table.innerHTML, `${icon('check', 16)}<span>표 복사(TSV)</span>`);
     mock.timers.tick(1200);
-    assert.equal(second.innerHTML, tableButtonHTML);
+    assert.equal(table.innerHTML, `${icon('copy', 16)}<span>표 복사(TSV)</span>`);
 
     const localized = makeButton(14, '코드 복사');
-    localized.setAttribute('data-i18n-aria-label', 'markdown.copyCode');
-    localized.setAttribute('data-i18n-title', 'markdown.copyCode');
     let completeCopy;
     writeText = () => new Promise((resolve) => { completeCopy = resolve; });
     const copying = copyWithFeedback(localized, 'code', 14);
     setLocale('en');
+    localized.setAttribute('aria-label', 'Copy code');
+    localized.title = 'Copy code';
     completeCopy();
     await copying;
-    assert.equal(localized.getLabel(), 'Copy code done');
-    assert.equal(localized.title, 'Copy code done');
+    assert.equal(status.textContent, 'Copied');
     mock.timers.tick(1200);
-    assert.equal(localized.getLabel(), 'Copy code');
+    assert.equal(localized.getAttribute('aria-label'), 'Copy code');
     assert.equal(localized.title, 'Copy code');
   } finally {
     setLocale('ko');

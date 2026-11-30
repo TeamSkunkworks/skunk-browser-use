@@ -1253,10 +1253,14 @@ run('답변 표 내보내기: 모든 표를 TSV 클립보드와 CSV 파일로 �
     });
     const original = await copy.innerHTML();
     await copy.click();
-    await page.waitForFunction(() => document.querySelector('.tool-copy-table').getAttribute('aria-label') === '표 복사(TSV) 완료');
+    const status = page.getByRole('status').and(page.locator('#copyStatus[aria-live="polite"]'));
+    await waitForText(page, '#copyStatus', '복사 완료');
+    assert.strictEqual(await status.textContent(), '복사 완료');
+    assert.strictEqual(await copy.textContent(), '표 복사(TSV)');
+    assert.strictEqual(await copy.evaluate((button) => button === document.activeElement), true);
     assert.strictEqual((await page.evaluate(() => navigator.clipboard.readText())).replace(/\r\n?/g, '\n'),
       '상품\t가격\t메모\t빈칸\n사과\t1,000\t"""특가""\n다음\t줄"\t\n\n이름\t링크\n배\t상세');
-    await page.waitForFunction(() => document.querySelector('.tool-copy-table').textContent === '표 복사(TSV)');
+    await page.waitForFunction((html) => document.querySelector('.tool-copy-table').innerHTML === html, original);
     assert.strictEqual(await copy.innerHTML(), original);
     const downloaded = page.waitForEvent('download');
     await save.click();
@@ -1287,7 +1291,7 @@ run('답변 표 내보내기: 수식과 선행 제어 문자를 TSV와 CSV에서
       }
     });
     await page.getByRole('button', { name: '표 복사(TSV)', exact: true }).click();
-    await page.waitForFunction(() => document.querySelector('.tool-copy-table').getAttribute('aria-label').endsWith('완료'));
+    await waitForText(page, '#copyStatus', '복사 완료');
     assert.strictEqual((await page.evaluate(() => navigator.clipboard.readText())).replace(/\r\n?/g, '\n'),
       "'=1+1\n'+SUM(1,2)\n-1\n'@SUM(A1)\n\"'\t=1\"\n\"'\n=1\"\n\"'\n=1\"\n'  =1\n일반 텍스트\n1-2\n'=1\n");
     const downloaded = page.waitForEvent('download');
@@ -1324,7 +1328,7 @@ run('답변 표 내보내기: 표 없는 답변과 갱신으로 사라진 표는
     assert.strictEqual(await save.isVisible(), true);
     await update('| 항목 | 값 |\n| --- | --- |\n| 최신 | 2 |');
     await copy.click();
-    await page.waitForFunction(() => document.querySelector('.tool-copy-table').getAttribute('aria-label').endsWith('완료'));
+    await waitForText(page, '#copyStatus', '복사 완료');
     assert.strictEqual((await page.evaluate(() => navigator.clipboard.readText())).replace(/\r\n?/g, '\n'), '항목\t값\n최신\t2');
     await update('표가 사라진 최신 답변');
     assert.strictEqual(await copy.isVisible(), false);
@@ -1795,6 +1799,8 @@ run('기록 상세 코드 블록은 아이콘과 복사 피드백을 제공한�
         const originalIcon = await button.innerHTML();
         await button.click();
         await page.waitForFunction((count) => window.__copiedCode.length === count && window.__copyFeedbackTimers.length === 1, index + 1);
+        assert.strictEqual(await page.locator('#historyDrawer #copyStatus').textContent(), '복사 완료');
+        assert.strictEqual(await button.getAttribute('aria-label'), '코드 복사');
         assert.strictEqual(await page.evaluate((i) => window.__copiedCode[i], index), expected);
         assert.notStrictEqual(await button.innerHTML(), originalIcon);
         await page.evaluate(() => window.__copyFeedbackTimers.shift()());
@@ -1807,6 +1813,9 @@ run('기록 상세 코드 블록은 아이콘과 복사 피드백을 제공한�
         delete window.__copyFeedbackTimers;
       });
     }
+    await page.click('#btnCloseHistory');
+    await page.click('#btnCloseHistory');
+    assert.strictEqual(await page.locator('#chatViewport #copyStatus').textContent(), '');
   }));
 
 run('상태 확인 예외는 배지를 갱신하고 오래된 실패는 최신 성공을 덮지 않는다', () =>
