@@ -718,6 +718,13 @@ function crossOriginHostPage(port) {
 </body></html>`;
 }
 
+function shadowFrameHostPage(port) {
+  return `<html><body><div><template shadowrootmode="open">
+<iframe id="same-frame" srcdoc="<p id='msg'>Widget alpha</p>"></iframe>
+<iframe id="cross-frame" src="http://localhost:${port}/frame"></iframe>
+</template></div></body></html>`;
+}
+
 function waitScopesPage(port) {
   return `<html><body>
 <product-card><template shadowrootmode="open"><p>Order complete</p><p>Total:&nbsp;12,000&nbsp;원</p></template></product-card>
@@ -857,6 +864,7 @@ function startServer() {
     }
     const crossOriginPage = {
       '/iframe-cross-host': crossOriginHostPage,
+      '/iframe-shadow-host': shadowFrameHostPage,
       '/frameset-cross-host': crossOriginFramesetPage,
       '/wait-scopes': waitScopesPage,
       '/table-cross-host': crossOriginTableHostPage,
@@ -4645,6 +4653,30 @@ run('스냅샷 캐시: 교차 출처 iframe도 캐시하고 내부 변경과 탐
     assert.ok(ctl.frameRefSlots.size > 0);
     ctl.resetSessionState();
     assert.equal(ctl.frameRefSlots.size, 0, '세션 재설정은 프레임 슬롯을 비워야 한다');
+  }),
+);
+
+run('스냅샷 캐시: open shadow root 안의 같은 출처·교차 출처 iframe 본문 변경을 반영한다', () =>
+  withController('/iframe-shadow-host', async ({ page, ctl }) => {
+    const snapshots = countPageSnapshots(ctl);
+    let snapshot = await ctl.takeSnapshot(TAB_ID);
+    for (const [id, before, after] of [
+      ['same-frame', 'Widget alpha', 'Widget bravo'],
+      ['cross-frame', '카드 정보를 입력해 주세요', '결제에 실패했습니다'],
+    ]) {
+      assert.ok(snapshot.visibleText.includes(before), snapshot.visibleText);
+      const count = snapshots.count;
+      await ctl.takeSnapshot(TAB_ID);
+      assert.equal(snapshots.count, count, 'iframe이 그대로면 캐시를 재사용해야 한다');
+
+      await page.frameLocator(`#${id}`).locator('#msg').evaluate((el, text) => { el.textContent = text; }, after);
+      snapshot = await ctl.takeSnapshot(TAB_ID);
+      assert.equal(snapshots.count, count + 1, `${id} 본문이 바뀌면 다시 관찰해야 한다`);
+      assert.ok(snapshot.visibleText.includes(after), snapshot.visibleText);
+      assert.ok(!snapshot.visibleText.includes(before), snapshot.visibleText);
+    }
+    await ctl.takeSnapshot(TAB_ID);
+    assert.equal(snapshots.count, 3, '변경이 멈추면 다시 캐시를 재사용해야 한다');
   }),
 );
 
