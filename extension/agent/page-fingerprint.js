@@ -280,31 +280,33 @@ export function getPageFingerprintScript({ externalFrames = false } = {}) {
       visibleText: (doc.body ? String(doc.body.innerText || '') : '') + shadowTexts.join(' '),
     }) + '|' + clipKeys.join(';');
     const frameKeys = [];
-    for (const frame of doc.querySelectorAll('iframe, frame')) {
-      const tag = String(frame.tagName || '').toUpperCase();
-      if (tag !== 'IFRAME' && tag !== 'FRAME') continue;
-      const r = frame.getBoundingClientRect();
-      const shown = r.width >= 1 && r.height >= 1;
-      const frameClip = clippingKey(frame, true);
-      let inner = null;
-      if (framesLeft > 0 && depth < PAGE_FRAME_DEPTH_LIMIT) {
-        try {
-          inner = frame.contentDocument;
-        } catch (e) {
-          inner = null;
+    for (const root of roots) {
+      for (const frame of root.querySelectorAll('iframe, frame')) {
+        const tag = String(frame.tagName || '').toUpperCase();
+        if (tag !== 'IFRAME' && tag !== 'FRAME') continue;
+        const r = frame.getBoundingClientRect();
+        const shown = r.width >= 1 && r.height >= 1;
+        const frameClip = clippingKey(frame, true);
+        let inner = null;
+        if (framesLeft > 0 && depth < PAGE_FRAME_DEPTH_LIMIT) {
+          try {
+            inner = frame.contentDocument;
+          } catch (e) {
+            inner = null;
+          }
         }
+        if (!inner) {
+          if (externalFrames && framesLeft > 0 && depth < PAGE_FRAME_DEPTH_LIMIT) {
+            framesLeft -= 1;
+            needsExternalFrames = true;
+            externalFrameUrls.push(frame.src || '');
+            frameKeys.push(JSON.stringify(['external', frame.src || '', Math.round(r.top), Math.round(r.left), Math.round(r.width), Math.round(r.height), frameClip]));
+          } else if (shown || externalFrames) unreadableFrame = true;
+          continue;
+        }
+        framesLeft -= 1;
+        frameKeys.push(\`[\${shown ? 1 : 0},\${Math.round(r.top)},\${Math.round(r.left)},\${frameClip}]\${documentKey(inner, String(inner.URL || ''), depth + 1)}\`);
       }
-      if (!inner) {
-        if (externalFrames && framesLeft > 0 && depth < PAGE_FRAME_DEPTH_LIMIT) {
-          framesLeft -= 1;
-          needsExternalFrames = true;
-          externalFrameUrls.push(frame.src || '');
-          frameKeys.push(JSON.stringify(['external', frame.src || '', Math.round(r.top), Math.round(r.left), Math.round(r.width), Math.round(r.height), frameClip]));
-        } else if (shown || externalFrames) unreadableFrame = true;
-        continue;
-      }
-      framesLeft -= 1;
-      frameKeys.push(\`[\${shown ? 1 : 0},\${Math.round(r.top)},\${Math.round(r.left)},\${frameClip}]\${documentKey(inner, String(inner.URL || ''), depth + 1)}\`);
     }
     const baseKey = \`\${key}|u\${undefinedCustomElements}\`;
     return frameKeys.length ? \`\${baseKey}{\${frameKeys.join('}{')}}\` : baseKey;

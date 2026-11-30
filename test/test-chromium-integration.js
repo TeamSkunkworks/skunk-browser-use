@@ -718,6 +718,13 @@ function crossOriginHostPage(port) {
 </body></html>`;
 }
 
+function shadowFrameHostPage(port) {
+  return `<html><body><div><template shadowrootmode="open">
+<iframe id="same-frame" srcdoc="<p id='msg'>Widget alpha</p>"></iframe>
+<iframe id="cross-frame" src="http://localhost:${port}/frame"></iframe>
+</template></div></body></html>`;
+}
+
 function waitScopesPage(port) {
   return `<html><body>
 <product-card><template shadowrootmode="open"><p>Order complete</p><p>Total:&nbsp;12,000&nbsp;원</p></template></product-card>
@@ -857,6 +864,7 @@ function startServer() {
     }
     const crossOriginPage = {
       '/iframe-cross-host': crossOriginHostPage,
+      '/iframe-shadow-host': shadowFrameHostPage,
       '/frameset-cross-host': crossOriginFramesetPage,
       '/wait-scopes': waitScopesPage,
       '/table-cross-host': crossOriginTableHostPage,
@@ -1505,6 +1513,31 @@ run('키 입력 목적지: 같은 출처 iframe 안의 포커스는 안쪽 폼�
       document.getElementById('field').focus();
     });
     assert.equal(await ctl.focusedKeyDestination(TAB_ID, { key: 'Enter' }), null);
+  }));
+
+run('키 입력 목적지: 닫힌 shadow root 안에 포커스가 있으면 목적지를 알 수 없다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent('<div id="open"></div><button id="plain" type="button">Plain</button><div id="plain-div" tabindex="0">Plain div</div>');
+    await page.evaluate(() => {
+      const open = document.getElementById('open').attachShadow({ mode: 'open' });
+      open.innerHTML = '<div id="closed" tabindex="0"></div><a id="link" href="https://external.example/next">Next</a>';
+      const host = open.getElementById('closed');
+      const closed = host.attachShadow({ mode: 'closed' });
+      closed.innerHTML = '<form action="https://external.example/submit"><input id="field"><button id="submit">Submit</button></form>';
+      window.focusKeyDestinationFixture = (id) => (closed.getElementById(id) ?? host).focus();
+    });
+    await page.evaluate(() => window.focusKeyDestinationFixture('field'));
+    assert.equal(await ctl.focusedKeyDestination(TAB_ID, { key: 'Enter' }), null);
+    await page.evaluate(() => window.focusKeyDestinationFixture('submit'));
+    assert.equal(await ctl.focusedKeyDestination(TAB_ID, { key: 'Space' }), null);
+    await page.evaluate(() => window.focusKeyDestinationFixture('host'));
+    assert.equal(await ctl.focusedKeyDestination(TAB_ID, { key: 'Enter' }), '');
+    await page.locator('#link').focus();
+    assert.equal(await ctl.focusedKeyDestination(TAB_ID, { key: 'Enter' }), 'https://external.example/next');
+    await page.locator('#plain').focus();
+    assert.equal(await ctl.focusedKeyDestination(TAB_ID, { key: 'Space' }), '');
+    await page.locator('#plain-div').focus();
+    assert.equal(await ctl.focusedKeyDestination(TAB_ID, { key: 'Enter' }), '');
   }));
 
 run('shadow root 안에서만 바뀐 화면은 스냅샷 캐시를 무효화한다', () =>
@@ -4690,6 +4723,30 @@ run('스냅샷 캐시: 교차 출처 iframe도 캐시하고 내부 변경과 탐
     assert.ok(ctl.frameRefSlots.size > 0);
     ctl.resetSessionState();
     assert.equal(ctl.frameRefSlots.size, 0, '세션 재설정은 프레임 슬롯을 비워야 한다');
+  }),
+);
+
+run('스냅샷 캐시: open shadow root 안의 같은 출처·교차 출처 iframe 본문 변경을 반영한다', () =>
+  withController('/iframe-shadow-host', async ({ page, ctl }) => {
+    const snapshots = countPageSnapshots(ctl);
+    let snapshot = await ctl.takeSnapshot(TAB_ID);
+    for (const [id, before, after] of [
+      ['same-frame', 'Widget alpha', 'Widget bravo'],
+      ['cross-frame', '카드 정보를 입력해 주세요', '결제에 실패했습니다'],
+    ]) {
+      assert.ok(snapshot.visibleText.includes(before), snapshot.visibleText);
+      const count = snapshots.count;
+      await ctl.takeSnapshot(TAB_ID);
+      assert.equal(snapshots.count, count, 'iframe이 그대로면 캐시를 재사용해야 한다');
+
+      await page.frameLocator(`#${id}`).locator('#msg').evaluate((el, text) => { el.textContent = text; }, after);
+      snapshot = await ctl.takeSnapshot(TAB_ID);
+      assert.equal(snapshots.count, count + 1, `${id} 본문이 바뀌면 다시 관찰해야 한다`);
+      assert.ok(snapshot.visibleText.includes(after), snapshot.visibleText);
+      assert.ok(!snapshot.visibleText.includes(before), snapshot.visibleText);
+    }
+    await ctl.takeSnapshot(TAB_ID);
+    assert.equal(snapshots.count, 3, '변경이 멈추면 다시 캐시를 재사용해야 한다');
   }),
 );
 

@@ -293,6 +293,70 @@ test('AgentLoop stops without executing browser actions when plan is rejected', 
   }
 });
 
+test('AgentLoop reports a failed plan query without asking for approval', async (t) => {
+  t.after(installChromeStub());
+  const error = 'agy 세션이 응답하지 않습니다.';
+  const queries = [];
+  const stepLogs = [];
+  const onConfirmPlan = t.mock.fn(async () => 'stop');
+  const loop = new AgentLoop({
+    cdpController: createStubCdp(),
+    previewPlanBeforeRun: true,
+    onConfirmPlan,
+    onStepLog: (entry) => stepLogs.push(entry),
+  });
+  const bridgeClient = {
+    async queryAction({ planOnly }) {
+      queries.push(planOnly);
+      return { success: false, error };
+    },
+  };
+
+  const result = await loop.start({ goal: 'Test goal', targetTabId: 1, bridgeClient });
+
+  assert.equal(result.success, false);
+  assert.equal(result.outcome, 'error');
+  assert.equal(result.reason, error);
+  assert.equal(onConfirmPlan.mock.callCount(), 0);
+  assert.deepEqual(queries, [true]);
+  assert.equal(stepLogs.find((entry) => entry.action === 'error')?.reason, error);
+});
+
+test('AgentLoop waits for resume and requests a fresh plan when the bridge pauses planning', async (t) => {
+  t.after(installChromeStub());
+  const events = [];
+  let planQueries = 0;
+  const loop = new AgentLoop({
+    cdpController: createStubCdp(),
+    previewPlanBeforeRun: true,
+    onPauseStateChange(state) {
+      if (state !== 'paused') return;
+      events.push('paused');
+      queueMicrotask(() => loop.resume());
+    },
+    async onConfirmPlan({ goalSummary }) {
+      events.push(`confirm: ${goalSummary}`);
+      return 'approve';
+    },
+  });
+  const bridgeClient = {
+    async queryAction({ planOnly }) {
+      if (!planOnly) {
+        events.push('action query');
+        return { success: true, action: { action: 'done', message: 'Finished' } };
+      }
+      events.push('plan query');
+      if (++planQueries === 1) return { success: false, paused: true, error: 'CLI is still exiting' };
+      return { success: true, action: PLAN_JSON };
+    },
+  };
+
+  const result = await loop.start({ goal: 'Test goal', targetTabId: 1, bridgeClient });
+
+  assert.equal(result.success, true);
+  assert.deepEqual(events, ['plan query', 'paused', 'plan query', `confirm: ${PLAN_JSON.goalSummary}`, 'action query']);
+});
+
 test('stopping during plan generation returns normally', async () => {
   const restoreChrome = installChromeStub();
   let queryStarted;
