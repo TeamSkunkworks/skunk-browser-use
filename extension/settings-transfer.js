@@ -23,6 +23,7 @@ const SETTING_VALIDATORS = Object.freeze({
   ...Object.fromEntries(AGENT_MODEL_SETTING_KEYS.map((key) => [key, isNonEmptyString])),
   execScope: (value) => EXEC_SCOPES.includes(value),
   uiLocale: (value) => LOCALE_PREFERENCES.includes(value),
+  sendKey: (value) => value === 'enter' || value === 'mod-enter',
   historyEnabled: isBoolean,
   historyMaskInputs: isBoolean,
   historyMaxEntries: boundedInteger(MAX_ENTRIES_CAP),

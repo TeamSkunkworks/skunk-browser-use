@@ -11249,6 +11249,57 @@ async function testPopupTabDialogDetectionAndCleanup() {
   }
   console.log('OK Popup tab dialog interrupts parent commands, targets popup on acknowledge, and clears on close.');
 }
+async function testOopifDialogUsesOpeningSessionAndKeepsNextDialog() {
+  const previous = globalThis.chrome;
+  const target = { tabId: 4, sessionId: 'child-frame' };
+  const handled = [];
+  let emit;
+  globalThis.chrome = {
+    runtime: { lastError: null },
+    debugger: {
+      attach: async () => {},
+      detach: async () => {},
+      sendCommand(destination, method, params, cb) {
+        if (method === 'Page.handleJavaScriptDialog') {
+          handled.push({ destination, params });
+          if (handled.length === 1) {
+            emit(target, 'Page.javascriptDialogClosed', {});
+            emit(target, 'Page.javascriptDialogOpening', { type: 'alert', message: 'Next' });
+          }
+        }
+        cb({});
+      },
+      onEvent: {
+        addListener(fn) { emit = fn; },
+        removeListener() { emit = null; },
+      },
+    },
+  };
+  try {
+    const cdp = new CdpController();
+    await cdp.beginSession(target.tabId);
+    emit(target, 'Page.javascriptDialogOpening', { type: 'alert', message: 'First' });
+    emit({ tabId: target.tabId }, 'Page.javascriptDialogClosed', {});
+    emit({ tabId: target.tabId, sessionId: 'sibling-frame' }, 'Page.javascriptDialogClosed', {});
+    assert.strictEqual(cdp.pendingDialog?.message, 'First');
+    assert.strictEqual(cdp.pendingDialog.sessionId, target.sessionId);
+
+    assert.strictEqual((await cdp.acknowledgeDialog(target.tabId, true)).ok, true);
+    assert.strictEqual(cdp.pendingDialog?.message, 'Next');
+    await assert.rejects(cdp.sendCommand({ tabId: target.tabId }, 'Runtime.evaluate'), /dialog opened/);
+
+    assert.strictEqual((await cdp.acknowledgeDialog(target.tabId, true)).ok, true);
+    assert.deepStrictEqual(handled, [
+      { destination: target, params: { accept: true } },
+      { destination: target, params: { accept: true } },
+    ]);
+    assert.strictEqual(cdp.pendingDialog, null);
+    await cdp.endSession();
+  } finally {
+    globalThis.chrome = previous;
+  }
+}
+
 async function testConcurrentMainAndPopupDialogsKeepRemainingPending() {
   console.log('\n[TEST] Concurrent main and popup dialogs keep the unhandled dialog pending...');
   const previous = globalThis.chrome;
@@ -24485,6 +24536,7 @@ const TEST_SUITES = [
   ['Dialogs, debugger detach and session silence', [
     testDialogClosedClearsPending,
     testAcknowledgeDialogKeepsPendingStateOnFailure,
+    testOopifDialogUsesOpeningSessionAndKeepsNextDialog,
     testDialogOpeningRacesInputAndAvoidsEvaluateOnSnapshot,
     testPopupTabDialogDetectionAndCleanup,
     testConcurrentMainAndPopupDialogsKeepRemainingPending,

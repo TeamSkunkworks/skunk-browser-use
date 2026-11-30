@@ -1273,6 +1273,10 @@ export class AgentLoop {
         const observedOrigin = originKeyOf(tab.url);
         if (this.lastObservedOrigin !== null && observedOrigin !== this.lastObservedOrigin) {
           const decision = await this.enforceRiskyAction({ url: '' }, { action: 'observe_origin', url: tab.url });
+          if (decision.status === 'paused') {
+            this.restoreStepState(stepBackup);
+            continue;
+          }
           if (decision.status !== 'allow') {
             const reason = decision.reason || '미확인 출처에서 실행을 계속하지 않고 중지했습니다.';
             this.stop(reason);
@@ -1645,10 +1649,17 @@ export class AgentLoop {
               : { success: false, reason: batchResult.reason };
           }
           if (this.isStopped) break;
+          if (batchResult?.paused) {
+            this.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
+          }
           continue;
         }
 
         const riskyDecision = await this.enforceRiskyAction(snapshot, action, targetElement);
+        if (riskyDecision.status === 'paused') {
+          this.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
+          continue;
+        }
         if (riskyDecision.status === 'needs_confirm') {
           return { success: false, outcome: 'needs_confirm', reason: riskyDecision.reason };
         }
@@ -1738,6 +1749,11 @@ export class AgentLoop {
       }
       const subSnapshot = batchCurrentUrl === (snapshot?.url || '') ? snapshot : { ...snapshot, url: batchCurrentUrl };
       const riskyDecision = await this.enforceRiskyAction(subSnapshot, sub, targetElement);
+      if (riskyDecision.status === 'paused') {
+        if (i === 0) return { paused: true };
+        this.recordBatchInterruption(snapshot, `Paused after ${i}/${total} actions. Remaining actions were not run.`);
+        return { ok: false };
+      }
       if (riskyDecision.status === 'needs_confirm') {
         return { aborted: true, outcome: 'needs_confirm', reason: riskyDecision.reason };
       }
@@ -2098,27 +2114,35 @@ export class AgentLoop {
       this.stop(reason);
       return { status: 'needs_confirm', reason };
     }
+    if (this.pauseRequested) return { status: 'paused' };
+    const confirmController = new AbortController();
+    const { signal } = confirmController;
+    this.turnAbortController = confirmController;
     const waitStartedAt = Date.now();
-    const signal = this.abortController?.signal;
-    const decision = await new Promise((resolve) => {
-      let settled = false;
-      const finish = (value) => {
-        if (settled) return;
-        settled = true;
-        signal?.removeEventListener('abort', onAbort);
-        resolve(value);
-      };
-      const onAbort = () => finish('stop');
-      if (signal?.aborted || this.isStopped) {
-        onAbort();
-        return;
-      }
-      signal?.addEventListener('abort', onAbort, { once: true });
-      Promise.resolve(this.onConfirmRisky({ ...shownRisk, step: this.currentStep, signal }))
-        .then(finish, () => finish('stop'));
-    });
-    const waitMs = Math.max(0, Date.now() - waitStartedAt);
-    if (this.runStartedAt) this.runStartedAt += waitMs;
+    let decision;
+    try {
+      decision = await new Promise((resolve) => {
+        let settled = false;
+        const finish = (value) => {
+          if (settled) return;
+          settled = true;
+          signal.removeEventListener('abort', onAbort);
+          resolve(value);
+        };
+        const onAbort = () => finish(signal.reason === 'paused' ? 'paused' : 'stop');
+        if (this.isStopped) {
+          finish('stop');
+          return;
+        }
+        signal.addEventListener('abort', onAbort, { once: true });
+        Promise.resolve(this.onConfirmRisky({ ...shownRisk, step: this.currentStep, signal }))
+          .then(finish, () => finish('stop'));
+      });
+    } finally {
+      this.turnAbortController = null;
+      if (this.runStartedAt) this.runStartedAt += Math.max(0, Date.now() - waitStartedAt);
+    }
+    if (!this.isStopped && (decision === 'paused' || this.pauseRequested)) return { status: 'paused' };
     if (this.isStopped || decision === 'stop') {
       const stopReason = '사용자가 실행을 중지했습니다.';
       if (!this.isStopped) {
@@ -2139,12 +2163,13 @@ export class AgentLoop {
       return this.skipRiskyAction(snapshot, action, USER_SKIP);
     }
     if (decision === 'allow') {
-      if (await this.pointTargetChanged(action, needsPointInspect, inspectedElement)) {
-        return this.skipRiskyAction(snapshot, action, CHANGED_POINT_SKIP);
-      }
-      if (await this.focusTargetChanged(focusedKey, focusedDestination)) {
-        return this.skipRiskyAction(snapshot, action, CHANGED_FOCUS_SKIP);
-      }
+      const pointChanged = await this.pointTargetChanged(action, needsPointInspect, inspectedElement);
+      const focusChanged = !pointChanged && !this.pauseRequested && !this.isStopped
+        && await this.focusTargetChanged(focusedKey, focusedDestination);
+      if (this.isStopped) return { status: 'stop', reason: this.stopReason || '사용자가 실행을 중지했습니다.' };
+      if (this.pauseRequested) return { status: 'paused' };
+      if (pointChanged) return this.skipRiskyAction(snapshot, action, CHANGED_POINT_SKIP);
+      if (focusChanged) return this.skipRiskyAction(snapshot, action, CHANGED_FOCUS_SKIP);
       markRiskyAllowed(this.riskyState, risky);
       this.onStatusChange({ status: 'running', text: '작업 진행 중' });
       return { status: 'allow' };

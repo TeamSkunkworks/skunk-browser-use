@@ -2450,6 +2450,43 @@ run('설정 서랍: 열면 배경이 inert가 되고 Tab·Shift+Tab이 서랍 �
   }),
 );
 
+run('전송 키: 설정을 바꾸면 Enter는 줄을 바꾸고 조합 키로만 보내지만 슬래시 메뉴에서는 Enter로 고른다', () => {
+  const received = [];
+  return openSidepanel({ storage: { savedShortcuts: SLASH_SHORTCUTS }, bridge: recordAnswer(received, '입력 요청 답변') }, async (page) => {
+    await waitForReady(page);
+    const input = page.locator('#promptInput');
+    const keyLabel = process.platform === 'darwin' ? 'Cmd+Enter' : 'Ctrl+Enter';
+    assert.strictEqual(await page.getAttribute('#btnSend', 'title'), '보내기 (Enter)');
+    await input.fill('첫 줄');
+    await input.press('Shift+Enter');
+    assert.strictEqual(await input.inputValue(), '첫 줄\n');
+
+    await page.click('#btnOpenSettings');
+    assert.strictEqual(await page.isChecked('input[name="sendKey"][value="enter"]'), true);
+    await page.locator('#drawerSendKey label').filter({ hasText: keyLabel }).click();
+    assert.deepStrictEqual(await page.evaluate(() => chrome.storage.local.get('sendKey')), { sendKey: 'mod-enter' });
+    await page.keyboard.press('Escape');
+    assert.strictEqual(await page.getAttribute('#btnSend', 'title'), `보내기 (${keyLabel})`);
+
+    await input.fill('/da');
+    await waitForText(page, '#slashPopupList .slash-cmd', '/daily');
+    await input.press('Enter');
+    assert.strictEqual(await input.inputValue(), SLASH_SHORTCUTS[0].prompt);
+    await input.press('Enter');
+    assert.strictEqual(await input.inputValue(), `${SLASH_SHORTCUTS[0].prompt}\n`);
+    await page.keyboard.type('두 번째 줄');
+    const composingEnterAllowed = await input.evaluate((el, isMac) => el.dispatchEvent(new KeyboardEvent('keydown', {
+      key: 'Enter', ctrlKey: !isMac, metaKey: isMac, isComposing: true, bubbles: true, cancelable: true,
+    })), process.platform === 'darwin');
+    assert.strictEqual(composingEnterAllowed, true);
+    assert.strictEqual(await page.locator('.user-msg').count(), 0);
+
+    await input.press('ControlOrMeta+Enter');
+    await waitForText(page, '.turn-answer', '입력 요청 답변');
+    assert.deepStrictEqual(received.map((msg) => msg.goal), [`${SLASH_SHORTCUTS[0].prompt}\n두 번째 줄`]);
+  });
+});
+
 run('설정 서랍 포트: 범위 밖·소수·빈 값은 오류를 보여 주고 저장과 연결을 바꾸지 않으며, 경계값과 유효한 포트는 저장 후 그 주소로 연결한다', async () => {
   const initialPort = await getFreePort();
   const validPort = await getFreePort();
@@ -2765,7 +2802,7 @@ run('단축키: 매월 일자가 비었거나 범위를 벗어나면 저장하�
 );
 
 run('설정 백업: 내보낸 설정과 단축키를 다시 가져오면 복원되고 이름이 겹친 단축키는 덮어쓰지 않는다', () =>
-  openSidepanel({ storage: { preferredEffort: 'low', confirmRiskyActions: true } }, async (page) => {
+  openSidepanel({ storage: { preferredEffort: 'low', confirmRiskyActions: true, sendKey: 'mod-enter' } }, async (page) => {
     await page.click('#btnOpenSettings');
     await page.evaluate(async () => {
       await chrome.storage.local.set({ previewPlanBeforeRun: true });
@@ -2784,6 +2821,7 @@ run('설정 백업: 내보낸 설정과 단축키를 다시 가져오면 복원�
     const exported = JSON.parse(fs.readFileSync(await download.path(), 'utf8'));
     assert.strictEqual(exported.format, 'agy-browser-use-settings');
     assert.strictEqual(exported.settings.preferredEffort, 'low');
+    assert.strictEqual(exported.settings.sendKey, 'mod-enter');
     assert.strictEqual(exported.shortcuts.length, 1);
     assert.strictEqual(exported.shortcuts[0].prompt, '주간 보고서 작성');
 
@@ -2793,7 +2831,7 @@ run('설정 백업: 내보낸 설정과 단축키를 다시 가져오면 복원�
       buffer: Buffer.from(JSON.stringify({
         format: 'agy-browser-use-settings',
         version: 1,
-        settings: { preferredEffort: 'high', confirmRiskyActions: false, previewPlanBeforeRun: false },
+        settings: { preferredEffort: 'high', confirmRiskyActions: false, previewPlanBeforeRun: false, sendKey: 'enter' },
         shortcuts: [{ command: exported.shortcuts[0].command, prompt: '가져온 보고서', allowRisky: true }],
       })),
     });
@@ -2809,6 +2847,8 @@ run('설정 백업: 내보낸 설정과 단축키를 다시 가져오면 복원�
     assert.strictEqual(await page.isChecked('#drawerConfirmRiskyActionsToggle'), true);
     assert.strictEqual(await page.evaluate(async () => (await chrome.storage.local.get('previewPlanBeforeRun')).previewPlanBeforeRun), true);
     assert.strictEqual(await page.isChecked('#drawerPreviewPlanToggle'), true);
+    assert.strictEqual(await page.isChecked('input[name="sendKey"][value="enter"]'), true);
+    assert.strictEqual(await page.getAttribute('#btnSend', 'title'), '보내기 (Enter)');
     await page.evaluate(async () => {
       await chrome.storage.local.remove('previewPlanBeforeRun');
       chrome.storage.onChanged.emit({ previewPlanBeforeRun: { oldValue: true } }, 'local');
@@ -3488,6 +3528,7 @@ run('일시정지 후 추가 안내를 넣어 같은 실행으로 이어 가고,
   };
   await openSidepanel({
     storage: {
+      sendKey: 'mod-enter',
       secretValues: [{ name: 'apiKey', value: 'sk-ui-secret', domains: [] }],
     },
     bridge,
@@ -3496,7 +3537,8 @@ run('일시정지 후 추가 안내를 넣어 같은 실행으로 이어 가고,
     assert.strictEqual(await isHidden(page, 'btnPause'), true);
     assert.strictEqual(await isHidden(page, 'btnResume'), true);
 
-    await submitGoal(page, '필터 버튼 찾기');
+    await page.fill('#promptInput', '필터 버튼 찾기');
+    await page.press('#promptInput', 'ControlOrMeta+Enter');
     await page.waitForFunction(() => !document.getElementById('btnPause').classList.contains('hidden'), null, { timeout: WAIT_MS });
     assert.strictEqual(await isHidden(page, 'btnStop'), false);
     assert.strictEqual(await isHidden(page, 'btnSend'), true);
@@ -3505,6 +3547,8 @@ run('일시정지 후 추가 안내를 넣어 같은 실행으로 이어 가고,
 
     await page.click('#btnPause');
     await page.waitForFunction(() => !document.getElementById('btnResume').classList.contains('hidden'), null, { timeout: WAIT_MS });
+    const keyLabel = process.platform === 'darwin' ? 'Cmd+Enter' : 'Ctrl+Enter';
+    assert.strictEqual(await page.getAttribute('#btnResume', 'title'), `계속 (${keyLabel})`);
     assert.strictEqual(await isHidden(page, 'btnPause'), true);
     assert.strictEqual(await isHidden(page, 'btnStop'), false);
     assert.strictEqual(await isHidden(page, 'btnSend'), true);
@@ -3525,6 +3569,9 @@ run('일시정지 후 추가 안내를 넣어 같은 실행으로 이어 가고,
     const longNote = `옆의 필터 sk-ui-secret 를 써 ${'가'.repeat(520)}`;
     await page.fill('#promptInput', longNote);
     await page.press('#promptInput', 'Enter');
+    assert.strictEqual(await page.inputValue('#promptInput'), `${longNote}\n`);
+    assert.strictEqual(await isHidden(page, 'btnResume'), false);
+    await page.press('#promptInput', 'ControlOrMeta+Enter');
 
     await waitForText(page, '.turn-answer', '안내 반영:');
     assert.strictEqual(await page.inputValue('#promptInput'), '');
