@@ -1026,6 +1026,29 @@ test('extension-side fallback scrubbing respects per-value domain scope', async 
   assert.equal(snapshot.visibleText.includes(SECRET), true);
 });
 
+test('observation scrubbing masks stored values that look like length markers', async () => {
+  const secret = '(filled, 5 chars)';
+  const selfMaskingSecret = '(filled, 18 chars)';
+  const existingMask = '(filled, 9 chars)';
+  const { controller } = createObservationHarness({
+    failIsolatedWorld: true,
+    echoedText: `${secret} ${selfMaskingSecret} ${existingMask}`,
+  });
+  controller.rememberStoredSecrets(
+    controller.storedSecretsByTab.get(1), 'm2', [secret, selfMaskingSecret, '(filled'], null, ['login.example.com'],
+  );
+  const expected = '(filled, 17 chars) (filled, 018 chars) (filled, 9 chars)';
+
+  const snapshot = await controller.takeSnapshot(1);
+  assert.equal(snapshot.visibleText, expected);
+
+  const read = await controller.readText(1);
+  assert.equal(read.download.text, expected);
+
+  const table = await controller.extractTable(1, { format: 'json' });
+  assert.deepEqual(JSON.parse(table.download.body), { headers: [expected], rows: [[expected]] });
+});
+
 for (const mode of ['isolated', 'fallback', 'child', 'cross-domain child']) {
   test(`scrubs echoed truncated secrets from observations in ${mode} scope`, async () => {
     const fragment = 'sec-v';

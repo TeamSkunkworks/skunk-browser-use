@@ -737,19 +737,35 @@ function isUploadApplied(result, clean, webkitdirectory) {
 
 function storedSecretScrubber(secretEntries, boundShortValues = true) {
   if (!Array.isArray(secretEntries) || !secretEntries.length) return (text) => text;
-  const values = [...new Set(
+  const values = new Set(
     secretEntries
       .map((entry) => (typeof entry === 'string' ? entry : entry?.value))
       .filter((val) => typeof val === 'string' && val.length > 0),
-  )].sort((a, b) => b.length - a.length);
-  if (!values.length) return (text) => text;
-  const alternatives = values.map((value) => {
+  );
+  if (!values.size) return (text) => text;
+  const maskPrefix = /^\(filled, \d+ chars\)/;
+  const tokenSecrets = [];
+  const alternatives = [];
+  for (const value of [...values].sort((a, b) => b.length - a.length)) {
     const literal = value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    return boundShortValues && value.length < 8 ? `(?<![\\p{L}\\p{M}\\p{N}_])${literal}(?![\\p{L}\\p{M}\\p{N}_])` : literal;
-  });
-  const pattern = new RegExp(`${boundShortValues ? '\\(filled, \\d+ chars\\)|' : ''}(${alternatives.join('|')})`, 'gu');
+    if (boundShortValues && maskPrefix.test(value)) {
+      tokenSecrets.push(literal);
+    } else {
+      alternatives.push(boundShortValues && value.length < 8 ? `(?<![\\p{L}\\p{M}\\p{N}_])${literal}(?![\\p{L}\\p{M}\\p{N}_])` : literal);
+    }
+  }
+  const pattern = new RegExp([
+    ...tokenSecrets,
+    ...(boundShortValues ? [`(${maskPrefix.source.slice(1)})`] : []),
+    ...alternatives,
+  ].join('|'), 'gu');
   return (text) => typeof text === 'string'
-    ? text.replace(pattern, (match, secret) => secret ? `(filled, ${secret.length} chars)` : match)
+    ? text.replace(pattern, (match, existingMask) => {
+      if (boundShortValues && existingMask) return match;
+      let length = String(match.length);
+      while (boundShortValues && values.has(`(filled, ${length} chars)`)) length = `0${length}`;
+      return `(filled, ${length} chars)`;
+    })
     : text;
 }
 
