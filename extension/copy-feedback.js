@@ -4,6 +4,11 @@ import { t } from './i18n.js';
 const feedbackStates = new WeakMap();
 const feedbackTimers = new WeakMap();
 
+function localizedAttribute(button, attribute, fallback) {
+  const key = button.getAttribute(`data-i18n-${attribute}`);
+  return key ? t(key) : fallback;
+}
+
 export async function copyWithFeedback(button, text, size) {
   const previousState = feedbackStates.get(button);
   const state = {
@@ -22,12 +27,15 @@ export async function copyWithFeedback(button, text, size) {
   clearTimeout(feedbackTimers.get(button));
   button.innerHTML = icon(feedbackIcon, size);
   const status = feedbackIcon === 'alert' ? t('copyFeedback.failed') : t('copyFeedback.done');
-  if (state.originalLabel !== null) button.setAttribute('aria-label', `${state.originalLabel} ${status}`);
-  button.title = state.originalTitle ? `${state.originalTitle} ${status}` : '';
+  const label = localizedAttribute(button, 'aria-label', state.originalLabel);
+  const title = localizedAttribute(button, 'title', state.originalTitle);
+  if (label !== null) button.setAttribute('aria-label', `${label} ${status}`);
+  button.title = title ? `${title} ${status}` : '';
   const timer = setTimeout(() => {
     button.innerHTML = state.originalHTML;
-    if (state.originalLabel !== null) button.setAttribute('aria-label', state.originalLabel);
-    button.title = state.originalTitle;
+    const label = localizedAttribute(button, 'aria-label', state.originalLabel);
+    if (label !== null) button.setAttribute('aria-label', label);
+    button.title = localizedAttribute(button, 'title', state.originalTitle);
     feedbackTimers.delete(button);
     if (feedbackStates.get(button) === state) feedbackStates.delete(button);
   }, 1200);

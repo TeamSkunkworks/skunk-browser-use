@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { mock, test } from 'node:test';
 import { copyWithFeedback } from '../extension/copy-feedback.js';
+import { setLocale } from '../extension/i18n.js';
 import { icon } from '../extension/ui-icons.js';
 
 test('복사 피드백은 버튼별로 재클릭 시 타이머를 갱신하고 실패와 역순 완료를 처리한다', async () => {
@@ -101,7 +102,23 @@ test('복사 피드백은 버튼별로 재클릭 시 타이머를 갱신하고 �
     await copyWithFeedback(second, 'latest table', 16);
     mock.timers.tick(1200);
     assert.equal(second.innerHTML, tableButtonHTML);
+
+    const localized = makeButton(14, '코드 복사');
+    localized.setAttribute('data-i18n-aria-label', 'markdown.copyCode');
+    localized.setAttribute('data-i18n-title', 'markdown.copyCode');
+    let completeCopy;
+    writeText = () => new Promise((resolve) => { completeCopy = resolve; });
+    const copying = copyWithFeedback(localized, 'code', 14);
+    setLocale('en');
+    completeCopy();
+    await copying;
+    assert.equal(localized.getLabel(), 'Copy code done');
+    assert.equal(localized.title, 'Copy code done');
+    mock.timers.tick(1200);
+    assert.equal(localized.getLabel(), 'Copy code');
+    assert.equal(localized.title, 'Copy code');
   } finally {
+    setLocale('ko');
     mock.timers.reset();
     if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard);
     else delete navigator.clipboard;

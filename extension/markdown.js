@@ -1,4 +1,5 @@
 import { NAMED_ENTITIES } from './markdown-entities.js';
+import { t } from './i18n.js';
 
 const MAX_BLOCK_DEPTH = 8;
 const MAX_INLINE_DEPTH = 8;
@@ -563,7 +564,12 @@ function appendCodeBlock(doc, parent, block) {
   const label = createEl(doc, 'span', { class: 'md-codeblock-lang' });
   label.appendChild(doc.createTextNode(lang || 'code'));
   head.appendChild(label);
-  head.appendChild(createEl(doc, 'button', { type: 'button', class: 'md-copy', 'aria-label': '코드 복사', title: '코드 복사' }));
+  const copyKey = 'markdown.copyCode';
+  const copyLabel = t(copyKey);
+  head.appendChild(createEl(doc, 'button', {
+    type: 'button', class: 'md-copy', 'aria-label': copyLabel, title: copyLabel,
+    'data-i18n-aria-label': copyKey, 'data-i18n-title': copyKey,
+  }));
   const pre = createEl(doc, 'pre');
   const code = createEl(doc, 'code', lang ? { class: `language-${lang}` } : null);
   code.appendChild(doc.createTextNode(block.text));

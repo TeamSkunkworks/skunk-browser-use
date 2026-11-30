@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'assert';
 import { renderMarkdown, parseMarkdown, safeHref } from '../extension/markdown.js';
+import { setLocale } from '../extension/i18n.js';
 
 const VOID_TAGS = new Set(['br', 'hr']);
 
@@ -153,9 +154,15 @@ function testBlocks() {
   assert.strictEqual(
     html('```js\nconst a = 1 < 2;\n\n**not bold**\n```'),
     '<div class="md-codeblock"><div class="md-codeblock-head"><span class="md-codeblock-lang">js</span>' +
-      '<button type="button" class="md-copy" aria-label="코드 복사" title="코드 복사"></button></div>' +
+      '<button type="button" class="md-copy" aria-label="코드 복사" title="코드 복사" data-i18n-aria-label="markdown.copyCode" data-i18n-title="markdown.copyCode"></button></div>' +
       '<pre><code class="language-js">const a = 1 &lt; 2;\n\n**not bold**</code></pre></div>'
   );
+  setLocale('en');
+  try {
+    assert.match(html('```\ncode\n```'), /class="md-copy" aria-label="Copy code" title="Copy code"/);
+  } finally {
+    setLocale('ko');
+  }
   assert.ok(html('```"><x\ncode\n```').includes('<span class="md-codeblock-lang">code</span><button'));
   assert.ok(html('```\n미종료 코드').includes('<pre><code>미종료 코드</code></pre>'));
   assert.ok(html('- 설치\n  ```bash\n  npm i\n  ```').startsWith('<ul><li>설치<div class="md-codeblock">'));
