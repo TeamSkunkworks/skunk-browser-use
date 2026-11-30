@@ -96,7 +96,10 @@ test('Codex streams the final message and reasoning, resumes explicitly, and dif
     codexTurn('{"action":"done"}', {
       input_tokens: 250, cached_input_tokens: 85, cache_write_input_tokens: 50, output_tokens: 50, reasoning_output_tokens: 9,
     }),
-  ], { CODEX_HOME: '/stored-login', CODEX_API_KEY: 'fake-process-key', AGY_BRIDGE_TOKEN: 'fake-bridge-token' });
+  ], {
+    CODEX_HOME: '/stored-login', CODEX_API_KEY: 'fake-process-key', AGY_BRIDGE_TOKEN: 'fake-bridge-token',
+    ANTHROPIC_API_KEY: 'other-provider-key', UNRELATED_SECRET: 'private',
+  });
   const transport = codexBackend.createTransport({ cli, cwd, model: 'gpt-5.4', effort: 'high' });
   let activity = 0;
   const first = await transport.request(PROMPT, {
@@ -242,28 +245,64 @@ test('closing Codex and Claude waits for the cancelled process to close', { time
   }
 });
 
-test('a stuck CLI preserves the pause reason without starting an overlapping turn or hanging close', { timeout: 5_000 }, async (t) => {
+test('closing a stuck CLI stops waiting at the exit deadline', { timeout: 5_000 }, async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const started = Promise.withResolvers();
   const killed = Promise.withResolvers();
-  const cli = fakeCli([{
-    events: [{ type: 'thread.started', thread_id: THREAD_ID }], onStarted: started.resolve, onKill: killed.resolve,
-  }]);
+  const cli = fakeCli([{ onStarted: started.resolve, onKill: killed.resolve }]);
   const transport = codexBackend.createTransport({ cli, cwd });
-  const controller = new AbortController();
-  const paused = assert.rejects(transport.request('In flight', { signal: controller.signal }), (err) => err === PAUSE_ABORT_REASON);
+  const rejected = assert.rejects(transport.request('In flight'), { code: 'sessionEnded' });
   await started.promise;
-  controller.abort(PAUSE_ABORT_REASON);
+  const closing = transport.close();
   const finishProcess = await killed.promise;
   try {
     t.mock.timers.tick(5_000);
-    await paused;
-    await assert.rejects(transport.request('Resume too soon'), /Previous CLI process has not exited/);
-    const closing = transport.close();
-    t.mock.timers.tick(5_000);
     await closing;
+    await rejected;
   } finally {
     finishProcess();
+  }
+});
+
+test('Codex and Claude resume the same session after a delayed process exit', { timeout: 5_000 }, async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const cases = [
+    [codexBackend, codexTurn('First', { input_tokens: 50, output_tokens: 10 }),
+      codexTurn('Continued', { input_tokens: 100, output_tokens: 18 }), 'resume', THREAD_ID],
+    [claudeBackend, claudeTurn({ result: 'First' }), claudeTurn({ result: 'Continued' }), '--resume', SESSION_ID],
+  ];
+  for (const [backend, first, continued, flag, id] of cases) {
+    const started = Promise.withResolvers();
+    const killed = Promise.withResolvers();
+    const cli = fakeCli([first, { onStarted: started.resolve, onKill: killed.resolve }, continued]);
+    const transport = backend.createTransport({ cli, cwd });
+    await transport.request('First');
+    const controller = new AbortController();
+    const paused = assert.rejects(
+      transport.request('In flight', { signal: controller.signal }), (err) => err === PAUSE_ABORT_REASON,
+    );
+    await started.promise;
+    controller.abort(PAUSE_ABORT_REASON);
+    const finishProcess = await killed.promise;
+    t.mock.timers.tick(5_000);
+    await paused;
+
+    const blocked = assert.rejects(transport.request('Resume too soon'), { code: 'previousProcessPending' });
+    await Promise.resolve();
+    t.mock.timers.tick(5_000);
+    await blocked;
+
+    const resuming = transport.request('Continue');
+    await Promise.resolve();
+    assert.equal(cli.calls.length, 2);
+    finishProcess();
+    const result = await resuming;
+    assert.equal(result.text, 'Continued');
+    assert.equal(valueAfter(cli.calls[2].args, flag), id);
+    if (backend === codexBackend) {
+      assert.deepEqual(result.usage, { inputTokens: 50, outputTokens: 8, totalTokens: 58 });
+    }
+    await transport.close();
   }
 });
 
@@ -306,7 +345,10 @@ test('Claude sends stream-json with a native image and resumes with isolated fla
       usage: { input_tokens: 4, cache_creation_input_tokens: 0, cache_read_input_tokens: 60, output_tokens: 2 },
       modelUsage: { 'claude-sonnet': { inputTokens: 11, outputTokens: 14 } },
     }),
-  ], { CLAUDE_CONFIG_DIR: '/stored-login', ANTHROPIC_API_KEY: 'fake-process-key', agy_bridge_token: 'fake-bridge-token' });
+  ], {
+    CLAUDE_CONFIG_DIR: '/stored-login', ANTHROPIC_API_KEY: 'fake-process-key', agy_bridge_token: 'fake-bridge-token',
+    CODEX_API_KEY: 'other-provider-key', UNRELATED_SECRET: 'private',
+  });
   const transport = claudeBackend.createTransport({ cli, cwd: dir, model: 'sonnet', effort: 'high' });
   let activity = 0;
   const first = await transport.request(PROMPT, { imagePaths: [imagePath], onActivity() { activity += 1; } });

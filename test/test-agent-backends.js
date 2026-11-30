@@ -137,12 +137,17 @@ test('the bridge pins the active CLI and keeps a paused session only if it can r
   const launched = [];
   const closed = [];
   const pauseStarted = { claude: Promise.withResolvers(), grok: Promise.withResolvers() };
+  let previousProcessPending = true;
   setSessionFactory((msg) => new CliSession(msg, {
     supportsImages: true,
     createTransport({ effort }) {
       launched.push([msg.backend, effort]);
       return {
         async request(prompt, { signal }) {
+          if (prompt.includes('Wait for the previous process') && previousProcessPending) {
+            previousProcessPending = false;
+            throw Object.assign(new Error('Previous CLI process has not exited.'), { code: 'previousProcessPending' });
+          }
           if (prompt.includes('Pause this observation')) {
             await new Promise((resolve, reject) => {
               signal.addEventListener('abort', () => {
@@ -174,6 +179,11 @@ test('the bridge pins the active CLI and keeps a paused session only if it can r
     await pauseStarted.claude.promise;
     ws.send(JSON.stringify({ type: 'abort_query', queryId: 'pause', runId: query.runId }));
     assert.equal((await paused).paused, true);
+    const delayed = await reply(ws, { ...query, id: 'resume-too-soon', step: 2, snapshotText: 'Wait for the previous process' });
+    assert.equal(delayed.success, false);
+    assert.equal(delayed.paused, true);
+    assert.match(delayed.error, /아직 종료되지 않았습니다/);
+    assert.deepEqual(closed, []);
     assert.equal((await reply(ws, { ...query, id: 'resume', step: 2 })).success, true);
     assert.deepEqual(launched, [['claude', undefined]]);
     assert.equal((await reply(ws, { ...query, id: 'q3', runId: 'r2', backend: 'codex' })).success, true);

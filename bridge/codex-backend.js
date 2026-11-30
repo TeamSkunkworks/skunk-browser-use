@@ -20,7 +20,7 @@ const rejectedApiKeys = new Map();
 async function checkStatus({ cli }) {
   if (!cli) return { installed: false, loggedIn: false, reason: 'notInstalled', error: 'Codex CLI is not installed.' };
   try {
-    const { code, stdout, stderr } = await runAgentProcess(cli, ['-c', AUTH_STORE, 'login', 'status'], { timeoutMs: 10_000 });
+    const { code, stdout, stderr } = await runAgentProcess(cli, ['-c', AUTH_STORE, 'login', 'status'], { backend: 'codex', timeoutMs: 10_000 });
     const apiKey = cli.env?.CODEX_API_KEY?.trim();
     if (apiKey && rejectedApiKeys.get(cli.path) === apiKey) {
       return { installed: true, loggedIn: false, reason: 'notLoggedIn', error: 'Codex rejected CODEX_API_KEY. Replace or unset it.' };
@@ -61,7 +61,7 @@ function turnUsage(snapshot, previous) {
 }
 
 function createTransport({ cli, cwd, model, effort }) {
-  const processScope = createAgentProcessScope(cli, cwd);
+  const processScope = createAgentProcessScope(cli, cwd, 'codex');
   const apiKey = cli.env?.CODEX_API_KEY?.trim();
   const baseArgs = [
     'exec', '--json', '--skip-git-repo-check', '--ignore-user-config', '--ignore-rules', '--sandbox', 'read-only',
@@ -156,7 +156,7 @@ function createTransport({ cli, cwd, model, effort }) {
         if (err === PAUSE_ABORT_REASON) {
           if (!threadId && typeof startedId === 'string' && THREAD_ID.test(startedId)) threadId = startedId;
           pausedThread = Boolean(threadId);
-        } else {
+        } else if (err.code !== 'previousProcessPending') {
           previousUsage = undefined;
         }
         throw err;

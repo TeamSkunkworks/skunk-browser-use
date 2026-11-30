@@ -124,13 +124,15 @@ export class CliSession extends AgentSession {
       };
     } catch (err) {
       const paused = combined.reason === PAUSE_ABORT_REASON && err === PAUSE_ABORT_REASON;
-      this.dead = !paused || Boolean(transport.start && !this.initAt);
+      const waitingForExit = !combined.aborted && err.code === 'previousProcessPending';
+      this.dead = (!paused && !waitingForExit) || Boolean(transport.start && !this.initAt);
       let error;
       if (signal?.aborted) error = new AgySessionError('Operation aborted by user', 'AGY_SESSION_ABORTED');
       else if (controller.signal.aborted) error = controller.signal.reason;
       else if (err.code === 'sessionEnded') error = new AgySessionError(err.message);
       else if (err.code === 'notLoggedIn') error = new AgySessionError(err.message, 'AGENT_NOT_LOGGED_IN');
       else if (err.code === 'timeout') error = new AgySessionError(err.message, 'AGY_SESSION_TIMEOUT');
+      else if (waitingForExit) error = new AgySessionError(err.message, 'AGENT_PREVIOUS_PROCESS_PENDING');
       else error = new AgySessionError(err.message, 'AGENT_REQUEST_FAILED');
       error.usage = err.usage;
       throw error;

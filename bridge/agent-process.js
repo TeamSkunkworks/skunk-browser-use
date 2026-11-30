@@ -12,6 +12,43 @@ const STDERR_LIMIT = 4096;
 export const PAUSE_ABORT_REASON = new Error('Browser query paused');
 const EXIT_TIMEOUT_MS = 5_000;
 
+const PROCESS_ENV = new Set([
+  'PATH', 'PATHEXT', 'HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME',
+  'HOMEDRIVE', 'HOMEPATH', 'SYSTEMROOT', 'WINDIR', 'SYSTEMDRIVE', 'COMSPEC', 'TEMP', 'TMP', 'TMPDIR',
+  'LANG', 'LC_ALL', 'LC_CTYPE', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS',
+  'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy',
+]);
+const BACKEND_ENV = {
+  codex: new Set(['CODEX_HOME', 'CODEX_API_KEY', 'OPENAI_API_KEY']),
+  claude: new Set(['CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL']),
+};
+
+function childEnvironment(source, backend) {
+  return Object.fromEntries(Object.entries(source).filter(([key]) => {
+    const name = WINDOWS ? key.toUpperCase() : key;
+    return PROCESS_ENV.has(name) || BACKEND_ENV[backend]?.has(name);
+  }));
+}
+
+async function waitForProcessExits(pendingExits, signal) {
+  let timer;
+  let abort;
+  try {
+    return await Promise.race([
+      Promise.all(pendingExits).then(() => true),
+      new Promise((resolve, reject) => {
+        signal?.throwIfAborted();
+        abort = () => reject(signal.reason);
+        signal?.addEventListener('abort', abort, { once: true });
+        timer = setTimeout(() => resolve(false), EXIT_TIMEOUT_MS);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+    if (abort) signal?.removeEventListener('abort', abort);
+  }
+}
+
 function executable(file) {
   try {
     if (!fs.statSync(file).isFile()) return false;
@@ -61,37 +98,32 @@ export function findAgentCli(name, env = process.env) {
   return null;
 }
 
-export function createAgentProcessScope(cli, cwd) {
+export function createAgentProcessScope(cli, cwd, backend) {
   const lifetime = new AbortController();
   const pendingExits = new Set();
   return {
     signal: lifetime.signal,
-    run(args, options) {
-      if (pendingExits.size) return Promise.reject(new Error('Previous CLI process has not exited.'));
-      return runAgentProcess(cli, args, { ...options, cwd, pendingExits });
+    async run(args, options) {
+      if (pendingExits.size) {
+        const exited = await waitForProcessExits(pendingExits, options.signal);
+        if (!exited || pendingExits.size) {
+          throw Object.assign(new Error('Previous CLI process has not exited.'), { code: 'previousProcessPending' });
+        }
+      }
+      return runAgentProcess(cli, args, { ...options, cwd, backend, pendingExits });
     },
     async close(reason) {
       lifetime.abort(reason);
       if (!pendingExits.size) return;
-      let timer;
-      try {
-        await Promise.race([
-          Promise.all(pendingExits),
-          new Promise((resolve) => { timer = setTimeout(resolve, EXIT_TIMEOUT_MS); }),
-        ]);
-      } finally {
-        clearTimeout(timer);
-      }
+      await waitForProcessExits(pendingExits);
     },
   };
 }
 
-export function runAgentProcess(cli, args, { cwd, env, signal, input, onLine, timeoutMs, pendingExits } = {}) {
+export function runAgentProcess(cli, args, { cwd, backend, signal, input, onLine, timeoutMs, pendingExits } = {}) {
   return new Promise((resolve, reject) => {
     signal?.throwIfAborted();
-    const childEnv = Object.fromEntries(Object.entries(env ?? cli.env)
-      .filter(([key]) => key.toUpperCase() !== 'AGY_BRIDGE_TOKEN'));
-    const proc = cli.spawn(args, { cwd, env: childEnv });
+    const proc = cli.spawn(args, { cwd, env: childEnvironment(cli.env, backend) });
     let settled = false;
     let stdout = '';
     let stderr = '';

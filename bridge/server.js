@@ -877,7 +877,7 @@ async function askSessionAttempts(ws, msg, signal, totals) {
       totals.modelMs = err.modelMs || 0;
       const recoverable = err instanceof AgySessionError && err.code === 'AGY_SESSION_ENDED';
       const paused = Boolean(signal?.aborted && signal.reason === PAUSE_ABORT_REASON);
-      if (paused && session && !session.dead) {
+      if ((paused || err?.code === 'AGENT_PREVIOUS_PROCESS_PENDING') && session && !session.dead) {
         throw err;
       }
       if (signal?.aborted || !recoverable) {
@@ -1263,13 +1263,15 @@ wss.on('connection', (ws) => {
         } catch (err) {
           untrackQuery(ws, abortCtrl);
           const aborted = Boolean(abortCtrl?.signal?.aborted);
-          const paused = aborted && abortCtrl?.signal?.reason === PAUSE_ABORT_REASON;
+          const waitingForExit = !aborted && err?.code === 'AGENT_PREVIOUS_PROCESS_PENDING';
+          const paused = waitingForExit || (aborted && abortCtrl?.signal?.reason === PAUSE_ABORT_REASON);
           if (!paused) {
             forgetRunImages(msg.runId);
           }
-          const error = paused
-            ? '질의가 일시정지되었습니다.'
-            : (aborted ? '작업이 중지되었습니다.' : (err?.message || '행동 결정 실패'));
+          const error = waitingForExit
+            ? '이전 CLI 프로세스가 아직 종료되지 않았습니다. 잠시 후 다시 이어서 실행하세요.'
+            : (paused ? '질의가 일시정지되었습니다.'
+              : (aborted ? '작업이 중지되었습니다.' : (err?.message || '행동 결정 실패')));
           const usage = err?.usage || null;
           const timings = { queueMs, sessionMs: err?.timings?.sessionMs || 0, modelMs: err?.timings?.modelMs || 0 };
           if (aborted) {

@@ -13,7 +13,7 @@ const IMAGE_TYPES = new Map([
 async function checkStatus({ cli }) {
   if (!cli) return { installed: false, loggedIn: false, reason: 'notInstalled', error: 'Claude Code CLI is not installed.' };
   try {
-    const { code, stdout, stderr } = await runAgentProcess(cli, ['auth', 'status'], { timeoutMs: 10_000 });
+    const { code, stdout, stderr } = await runAgentProcess(cli, ['auth', 'status'], { backend: 'claude', timeoutMs: 10_000 });
     let status;
     try { status = JSON.parse(stdout); } catch {}
     if (code === 0 && status?.loggedIn === true) return { installed: true, loggedIn: true };
@@ -69,7 +69,7 @@ async function makeInput(prompt, imagePaths, signal, sessionId) {
 }
 
 function createTransport({ cli, cwd, model, effort }) {
-  const processScope = createAgentProcessScope(cli, cwd);
+  const processScope = createAgentProcessScope(cli, cwd, 'claude');
   const baseArgs = [
     '--print', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
     '--safe-mode', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}', '--tools', '', '--disallowedTools', '*',
