@@ -2220,6 +2220,51 @@ run('대화상자(confirm·alert·prompt)가 떠도 click과 스냅샷이 즉시
   }),
 );
 
+run('교차 사이트 iframe의 alert를 dialog 액션으로 닫으면 부모 페이지 클릭을 이어갈 수 있다', () =>
+  withExtensionController('/quiet', async ({ page, extensionPage }) => {
+    page.on('dialog', () => {});
+    const crossUrl = new URL('/dialog', base);
+    crossUrl.hostname = 'localhost';
+    await page.setContent(`<button id="after" onclick="this.textContent='클릭 완료'">계속</button>
+      <iframe src="${crossUrl.href}" title="교차 사이트 대화상자"></iframe>`);
+    await page.bringToFront();
+
+    const alertBox = await page.frameLocator('iframe').locator('#btn-alert').boundingBox();
+    const afterBox = await page.locator('#after').boundingBox();
+    assert.ok(alertBox && afterBox);
+    const center = ({ x, y, width, height }) => ({ x: x + width / 2, y: y + height / 2 });
+    await waitUntil(() => extensionPage.evaluate(() => {
+      const { ctl } = globalThis.__extWorkerTest;
+      return Array.from(ctl.childSessions.values()).some((child) => child.type === 'iframe');
+    }), '교차 사이트 iframe의 CDP 세션이 연결되지 않음');
+
+    const opened = await extensionPage.evaluate((point) => {
+      const { ctl, tabId } = globalThis.__extWorkerTest;
+      return ctl.click(tabId, point);
+    }, center(alertBox));
+    assert.equal(opened.ok, true, JSON.stringify(opened));
+    await waitUntil(() => extensionPage.evaluate(() => globalThis.__extWorkerTest.ctl.hasBlockingDialog()),
+      '교차 사이트 iframe의 alert가 열리지 않음');
+
+    const { dialog, blocked, ack, clicked } = await extensionPage.evaluate(async (point) => {
+      const { AgentLoop } = await import('./agent/agent-loop.js');
+      const { ctl, tabId } = globalThis.__extWorkerTest;
+      const loop = new AgentLoop({ cdpController: ctl });
+      loop.targetTabId = tabId;
+      const dialog = (await ctl.takeSnapshot(tabId, { vision: false })).blockingDialog;
+      const blocked = await ctl.click(tabId, point);
+      const ack = await loop.executeAction({ action: 'dialog', accept: true }, null);
+      const clicked = await ctl.click(tabId, point);
+      return { dialog, blocked, ack, clicked };
+    }, center(afterBox));
+    assert.deepStrictEqual(dialog, { type: 'alert', message: '경고 안내' });
+    assert.equal(blocked.reason, 'dialog_open');
+    assert.deepStrictEqual(ack, { ok: true, detail: 'accepted' });
+    assert.equal(clicked.ok, true, JSON.stringify(clicked));
+    assert.equal(await page.locator('#after').textContent(), '클릭 완료');
+  }, { args: ['--site-per-process', '--disable-features=SuppressDifferentOriginSubframeJSDialogs'] }),
+);
+
 run('ref 기반 click·type이 blur 대화상자를 만나도 명령 시간 초과까지 멈추지 않는다', () =>
   withController('/dialog-blur', async ({ page, ctl }) => {
     await ctl.takeSnapshot(TAB_ID, { vision: false });
