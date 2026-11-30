@@ -3638,7 +3638,7 @@ export class CdpController {
           const objectId = focused?.result?.objectId;
           if (!objectId) return focused?.result?.value === '' ? '' : null;
 
-          const { node } = await this.sendCommand(target, 'DOM.describeNode', { objectId, depth: 0 });
+          const { node } = await this.sendCommand(target, 'DOM.describeNode', { objectId, depth: 0, pierce: true });
           if (!node) return null;
           const closedRoot = node.shadowRoots?.find((root) => root.shadowRootType === 'closed');
           if (closedRoot) {

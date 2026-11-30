@@ -11,7 +11,11 @@ test('key destination is unknown when a closed shadow root holds focus or cannot
       case 'Runtime.evaluate':
         return { result: { objectId: 'host' } };
       case 'DOM.describeNode':
-        return { node: { shadowRoots: [{ shadowRootType: 'closed', backendNodeId: 42 }] } };
+        return {
+          node: params.pierce === true
+            ? { shadowRoots: [{ shadowRootType: 'closed', backendNodeId: 42 }] }
+            : {},
+        };
       case 'DOM.resolveNode':
         return { object: { objectId: 'shadow' } };
       case 'Runtime.callFunctionOn':
