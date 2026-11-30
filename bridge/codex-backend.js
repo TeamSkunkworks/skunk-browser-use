@@ -22,11 +22,14 @@ async function checkStatus({ cli }) {
   try {
     const { code, stdout, stderr } = await runAgentProcess(cli, ['-c', AUTH_STORE, 'login', 'status'], { timeoutMs: 10_000 });
     const apiKey = cli.env?.CODEX_API_KEY?.trim();
-    if (code === 0 || (code === 1 && /not logged in/i.test(`${stdout}\n${stderr}`) &&
-        apiKey && rejectedApiKeys.get(cli.path) !== apiKey)) {
+    if (apiKey && rejectedApiKeys.get(cli.path) === apiKey) {
+      return { installed: true, loggedIn: false, reason: 'notLoggedIn', error: 'Codex rejected CODEX_API_KEY. Replace or unset it.' };
+    }
+    const status = `${stdout}\n${stderr}`;
+    if (code === 0 || (code === 1 && apiKey && /not logged in/i.test(status))) {
       return { installed: true, loggedIn: true };
     }
-    if (AUTH_FAILURE.test(`${stdout}\n${stderr}`)) {
+    if (AUTH_FAILURE.test(status)) {
       return { installed: true, loggedIn: false, reason: 'notLoggedIn', error: 'Run codex login or set CODEX_API_KEY.' };
     }
     return { installed: true, loggedIn: false, reason: 'exited', error: 'Codex login status could not be determined.' };
@@ -41,12 +44,12 @@ async function checkStatus({ cli }) {
   }
 }
 
-function turnUsage(snapshot, previous, resumed) {
-  if (!snapshot || (resumed && !previous)) return undefined;
+function turnUsage(snapshot, previous) {
+  if (!snapshot) return undefined;
   const usage = {};
   for (const [key, source] of USAGE_FIELDS) {
     const current = snapshot[source];
-    const baseline = resumed ? previous[source] : 0;
+    const baseline = previous?.[source] ?? 0;
     if (!Number.isSafeInteger(current) || current < 0 || !Number.isSafeInteger(baseline) || baseline < 0) continue;
     if (current < baseline) return undefined;
     usage[key] = current - baseline;
@@ -71,6 +74,7 @@ function createTransport({ cli, cwd, model, effort }) {
   if (effort) baseArgs.push('-c', `model_reasoning_effort=${JSON.stringify(effort)}`);
   let threadId;
   let previousUsage;
+  let pausedThread = false;
 
   return {
     async request(prompt, { signal, onActivity, imagePaths = [] } = {}) {
@@ -128,19 +132,30 @@ function createTransport({ cli, cwd, model, effort }) {
           if (AUTH_FAILURE.test(message)) {
             if (apiKey) rejectedApiKeys.set(cli.path, apiKey);
             error.code = 'notLoggedIn';
-          } else if (MISSING_THREAD.test(message)) error.code = 'sessionEnded';
+          } else if (MISSING_THREAD.test(message) && !pausedThread) error.code = 'sessionEnded';
           throw error;
         }
         if (typeof startedId !== 'string' || !THREAD_ID.test(startedId) || (threadId && startedId !== threadId)) {
-          throw Object.assign(new Error('Codex did not return the expected thread ID.'), { code: 'sessionEnded' });
+          const error = new Error('Codex did not return the expected thread ID.');
+          if (!pausedThread) error.code = 'sessionEnded';
+          throw error;
         }
         if (apiKey && rejectedApiKeys.get(cli.path) === apiKey) rejectedApiKeys.delete(cli.path);
-        const usage = turnUsage(completed.usage, previousUsage, Boolean(threadId));
+        const usage = turnUsage(completed.usage, previousUsage);
+        if (pausedThread && usage?.totalTokens === undefined) {
+          throw new Error('Codex did not report usable token usage after resuming a paused turn.');
+        }
+        pausedThread = false;
         previousUsage = completed.usage;
         threadId = startedId;
         return { text, usage, reasoning: reasoning.join('\n') || undefined };
       } catch (err) {
-        if (err !== PAUSE_ABORT_REASON) previousUsage = undefined;
+        if (err === PAUSE_ABORT_REASON) {
+          if (!threadId && typeof startedId === 'string' && THREAD_ID.test(startedId)) threadId = startedId;
+          pausedThread = Boolean(threadId);
+        } else {
+          previousUsage = undefined;
+        }
         throw err;
       }
     },

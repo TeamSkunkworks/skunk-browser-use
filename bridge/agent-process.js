@@ -10,7 +10,7 @@ const OUTPUT_LIMIT = 1024 * 1024;
 const STDERR_LIMIT = 4096;
 
 export const PAUSE_ABORT_REASON = new Error('Browser query paused');
-const PAUSE_CANCEL_TIMEOUT_MS = 5_000;
+const EXIT_TIMEOUT_MS = 5_000;
 
 function executable(file) {
   try {
@@ -67,11 +67,21 @@ export function createAgentProcessScope(cli, cwd) {
   return {
     signal: lifetime.signal,
     run(args, options) {
+      if (pendingExits.size) return Promise.reject(new Error('Previous CLI process has not exited.'));
       return runAgentProcess(cli, args, { ...options, cwd, pendingExits });
     },
     async close(reason) {
       lifetime.abort(reason);
-      await Promise.all(pendingExits);
+      if (!pendingExits.size) return;
+      let timer;
+      try {
+        await Promise.race([
+          Promise.all(pendingExits),
+          new Promise((resolve) => { timer = setTimeout(resolve, EXIT_TIMEOUT_MS); }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
     },
   };
 }
@@ -95,8 +105,8 @@ export function runAgentProcess(cli, args, { cwd, env, signal, input, onLine, ti
       terminating = true;
       termination = killProcessTree(proc);
     }
-    if (pendingExits) {
-      const exit = new Promise((resolveExit) => proc.once('close', () => resolveExit(termination)));
+    const exit = pendingExits && new Promise((resolveExit) => proc.once('close', () => resolveExit(termination)));
+    if (exit) {
       pendingExits.add(exit);
       exit.then(() => pendingExits.delete(exit));
     }
@@ -123,12 +133,18 @@ export function runAgentProcess(cli, args, { cwd, env, signal, input, onLine, ti
       }
       pausing = true;
       clearTimeout(timer);
-      timer = setTimeout(() => finish(new Error('CLI did not exit after the pause')), PAUSE_CANCEL_TIMEOUT_MS);
+      timer = setTimeout(() => finish(PAUSE_ABORT_REASON), EXIT_TIMEOUT_MS);
       stop();
     };
     signal?.addEventListener('abort', abort, { once: true });
     proc.on('error', finish);
-    proc.on('close', (code) => finish(pausing ? PAUSE_ABORT_REASON : code === 0 ? stdinError : null, code, true));
+    proc.once('close', (code) => {
+      if (pausing) {
+        (exit ?? Promise.resolve(termination)).then(() => finish(PAUSE_ABORT_REASON, code, true));
+      } else {
+        finish(code === 0 ? stdinError : null, code, true);
+      }
+    });
     proc.stdin.on('error', (err) => { stdinError = err; });
     proc.stderr.setEncoding('utf8').on('data', (text) => {
       stderr = (stderr + text).slice(-STDERR_LIMIT);

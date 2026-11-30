@@ -145,7 +145,7 @@ test('Codex rejects images outside its session directory before launching the CL
   assert.equal((await transport.request('Inside', { imagePaths: [path.join(sessionDir, '..inside.png')] })).text, 'Attached');
 });
 
-test('Codex maps stream auth errors and omits usage after an unknown or reset cumulative baseline', async () => {
+test('Codex maps stream auth errors and counts the full snapshot when there is no cumulative baseline', async () => {
   const cli = fakeCli([
     codexTurn('First', { input_tokens: 50, output_tokens: 10 }),
     { code: 1, events: [
@@ -158,7 +158,7 @@ test('Codex maps stream auth errors and omits usage after an unknown or reset cu
   const transport = codexBackend.createTransport({ cli, cwd });
   assert.deepEqual((await transport.request('First')).usage, { inputTokens: 50, outputTokens: 10, totalTokens: 60 });
   await assert.rejects(transport.request('Second'), { code: 'notLoggedIn' });
-  assert.equal((await transport.request('Third')).usage, undefined);
+  assert.deepEqual((await transport.request('Third')).usage, { inputTokens: 150, outputTokens: 30, totalTokens: 180 });
   assert.equal((await transport.request('Fourth')).usage, undefined);
 });
 
@@ -185,7 +185,8 @@ test('Codex rejects unexpected stream items without returning an action or resum
 
 test('Codex and Claude wait for a paused process to exit and resume the last confirmed session', { timeout: 5000 }, async () => {
   const cases = [
-    [codexBackend, codexTurn('First'), codexTurn('Continued'), 'resume', THREAD_ID, 'model_reasoning_effort='],
+    [codexBackend, codexTurn('First', { input_tokens: 50, output_tokens: 10 }),
+      codexTurn('Continued', { input_tokens: 100, output_tokens: 18 }), 'resume', THREAD_ID, 'model_reasoning_effort='],
     [claudeBackend, claudeTurn({ result: 'First' }), claudeTurn({ result: 'Continued' }), '--resume', SESSION_ID, '--effort'],
   ];
   for (const [backend, first, continued, flag, id, effortFlag] of cases) {
@@ -206,6 +207,23 @@ test('Codex and Claude wait for a paused process to exit and resume the last con
   }
 });
 
+test('Codex discards the resumed action if the paused thread has no usable usage snapshot', async () => {
+  const started = Promise.withResolvers();
+  const cli = fakeCli([
+    { events: [{ type: 'thread.started', thread_id: THREAD_ID }], onStarted: started.resolve },
+    codexTurn('{"action":"click","ref":2}', { input_tokens: 100 }),
+  ]);
+  const transport = codexBackend.createTransport({ cli, cwd });
+  const controller = new AbortController();
+  const paused = assert.rejects(transport.request('First', { signal: controller.signal }), (err) => err === PAUSE_ABORT_REASON);
+  await started.promise;
+  controller.abort(PAUSE_ABORT_REASON);
+  await paused;
+  await assert.rejects(transport.request('Resume'), /did not report usable token usage/);
+  assert.equal(valueAfter(cli.calls[1].args, 'resume'), THREAD_ID);
+  await transport.close();
+});
+
 test('closing Codex and Claude waits for the cancelled process to close', { timeout: 5000 }, async () => {
   for (const backend of [codexBackend, claudeBackend]) {
     const started = Promise.withResolvers();
@@ -221,6 +239,31 @@ test('closing Codex and Claude waits for the cancelled process to close', { time
     assert.equal(closed, false);
     finishProcess();
     await closing;
+  }
+});
+
+test('a stuck CLI preserves the pause reason without starting an overlapping turn or hanging close', { timeout: 5_000 }, async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const started = Promise.withResolvers();
+  const killed = Promise.withResolvers();
+  const cli = fakeCli([{
+    events: [{ type: 'thread.started', thread_id: THREAD_ID }], onStarted: started.resolve, onKill: killed.resolve,
+  }]);
+  const transport = codexBackend.createTransport({ cli, cwd });
+  const controller = new AbortController();
+  const paused = assert.rejects(transport.request('In flight', { signal: controller.signal }), (err) => err === PAUSE_ABORT_REASON);
+  await started.promise;
+  controller.abort(PAUSE_ABORT_REASON);
+  const finishProcess = await killed.promise;
+  try {
+    t.mock.timers.tick(5_000);
+    await paused;
+    await assert.rejects(transport.request('Resume too soon'), /Previous CLI process has not exited/);
+    const closing = transport.close();
+    t.mock.timers.tick(5_000);
+    await closing;
+  } finally {
+    finishProcess();
   }
 });
 
@@ -371,13 +414,20 @@ test('Codex and Claude status distinguish authentication, execution errors, and 
     loggedOut,
     { code: 1, events: [{ type: 'turn.failed', error: { message: '401 Unauthorized: Incorrect API key provided' } }] },
     loggedOut,
+    { stderr: 'Logged in using ChatGPT\n' },
     loggedOut,
+    { stderr: 'Logged in using ChatGPT\n' },
   ], { CODEX_API_KEY: 'fake-key' });
   assert.equal((await codexBackend.checkStatus({ cli: codexKey })).loggedIn, true);
   const transport = codexBackend.createTransport({ cli: codexKey, cwd });
   await assert.rejects(transport.request('Check credentials'), { code: 'notLoggedIn' });
   assert.equal((await codexBackend.checkStatus({ cli: codexKey })).reason, 'notLoggedIn');
+  const rejectedWithLogin = await codexBackend.checkStatus({ cli: codexKey });
+  assert.equal(rejectedWithLogin.loggedIn, false);
+  assert.equal(rejectedWithLogin.reason, 'notLoggedIn');
   codexKey.env.CODEX_API_KEY = 'replacement-key';
+  assert.equal((await codexBackend.checkStatus({ cli: codexKey })).loggedIn, true);
+  delete codexKey.env.CODEX_API_KEY;
   assert.equal((await codexBackend.checkStatus({ cli: codexKey })).loggedIn, true);
   await transport.close();
 
