@@ -3618,23 +3618,59 @@ export class CdpController {
   async focusedKeyDestination(tabId, { key }) {
     try {
       return await this.withSession(tabId, async (target) => {
-        const res = await this.evaluate(target, `(() => {
-          ${labelHelpersSource()}
-          let el = document.activeElement;
-          while (el) {
-            while (el.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
-            if (!/^(?:iframe|frame)$/i.test(el.tagName)) break;
-            const doc = el.contentDocument;
-            if (!doc) return null;
-            el = doc.activeElement;
+        const objectGroup = `agy-key-destination-${crypto.randomUUID()}`;
+        try {
+          const focused = await this.sendCommand(target, 'Runtime.evaluate', {
+            objectGroup,
+            expression: `(() => {
+              let el = document.activeElement;
+              while (el) {
+                while (el.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
+                if (!/^(?:iframe|frame)$/i.test(el.tagName)) return el;
+                const doc = el.contentDocument;
+                if (!doc) return null;
+                el = doc.activeElement;
+              }
+              return '';
+            })()`,
+          });
+          if (focused?.exceptionDetails) return null;
+          const objectId = focused?.result?.objectId;
+          if (!objectId) return focused?.result?.value === '' ? '' : null;
+
+          const { node } = await this.sendCommand(target, 'DOM.describeNode', { objectId, depth: 0, pierce: true });
+          if (!node) return null;
+          const closedRoot = node.shadowRoots?.find((root) => root.shadowRootType === 'closed');
+          if (closedRoot) {
+            const { object } = await this.sendCommand(target, 'DOM.resolveNode', {
+              backendNodeId: closedRoot.backendNodeId,
+              objectGroup,
+            });
+            if (!object?.objectId) return null;
+            const innerFocus = await this.sendCommand(target, 'Runtime.callFunctionOn', {
+              objectId: object.objectId,
+              functionDeclaration: 'function () { return this.activeElement !== null; }',
+              returnByValue: true,
+            });
+            if (innerFocus?.exceptionDetails || innerFocus?.result?.value !== false) return null;
           }
-          if (!el) return '';
-          const formAction = resolvedFormActionOf(el);
-          if (${key === 'Space'}) return formAction;
-          if (el.matches('a[href], area[href]')) return resolvedHrefOf(el);
-          return formAction || enterFormActionOf(el);
-        })()`);
-        return typeof res === 'string' ? res : null;
+
+          const destination = await this.sendCommand(target, 'Runtime.callFunctionOn', {
+            objectId,
+            functionDeclaration: `function () {
+              ${labelHelpersSource()}
+              const formAction = resolvedFormActionOf(this);
+              if (${key === 'Space'}) return formAction;
+              if (this.matches('a[href], area[href]')) return resolvedHrefOf(this);
+              return formAction || enterFormActionOf(this);
+            }`,
+            returnByValue: true,
+          });
+          const value = destination?.result?.value;
+          return !destination?.exceptionDetails && typeof value === 'string' ? value : null;
+        } finally {
+          await ignoreErrorAsync(() => this.sendCommand(target, 'Runtime.releaseObjectGroup', { objectGroup }));
+        }
       });
     } catch {
       return null;
