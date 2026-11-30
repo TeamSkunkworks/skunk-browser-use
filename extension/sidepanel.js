@@ -430,7 +430,7 @@ function maybePrepareSession() {
     userInstructions: secretVault.redact(userInstructions),
   });
 }
-let agentState = { installed: false, loggedIn: false, supportsImages: false };
+let agentState = { installed: false, loggedIn: false };
 let agentCheckPending = null;
 let submitAwaitingCheck = false;
 let currentTurnElements = null;
@@ -1002,7 +1002,7 @@ const statusVerifier = createStatusVerifier({
   onStatus: setAgentStatus,
 });
 
-function setAgentStatus(status = { installed: false, loggedIn: false, supportsImages: false }) {
+function setAgentStatus(status = { installed: false, loggedIn: false }) {
   if (agentState.backend !== status.backend) preparedStandby = false;
   agentState = status;
   drawerCliLabel.textContent = `${agentCliName(effectiveAgentBackend())} CLI`;
@@ -2863,7 +2863,7 @@ function handlePromptPaste(e) {
     setAttachmentHint(t('attach.pausedTextOnly'));
     return;
   }
-  if (!agentState.supportsImages) {
+  if (agentState.supportsImages === false) {
     setAttachmentHint(t('attach.backendDenied', { cli: agentCliName(effectiveAgentBackend()) }));
     return;
   }

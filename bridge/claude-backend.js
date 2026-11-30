@@ -86,7 +86,7 @@ function createTransport({ cli, cwd, model, effort }) {
   }
 
   return {
-    async request(prompt, { signal, onActivity, imagePaths = [] } = {}) {
+    async request(prompt, { signal, onActivity, onReady, imagePaths = [] } = {}) {
       const requestSignal = signal ? AbortSignal.any([processScope.signal, signal]) : processScope.signal;
       requestSignal.throwIfAborted();
       const args = sessionId ? [...baseArgs, '--resume', sessionId] : baseArgs;
@@ -119,6 +119,7 @@ function createTransport({ cli, cwd, model, effort }) {
               rejectIsolation('loaded native tools, MCP servers, or external plugins in the isolated session.');
             }
             isolated = true;
+            onReady?.();
           }
           if (event.parent_tool_use_id || event.type === 'tool_progress' || event.type === 'tool_use_summary' ||
             (event.type === 'stream_event' && event.event?.type === 'content_block_start' &&

@@ -108,7 +108,11 @@ export class CliSession extends AgentSession {
       }
       combined.throwIfAborted();
       this.logPrompt(parts, meta);
-      this.turnRequest = transport.request(parts.map((part) => part.text).join('\n'), { signal: combined, onActivity, imagePaths });
+      if (!this.initAt) this.spawnedAt = Date.now();
+      const onReady = () => { this.initAt ||= Date.now(); };
+      this.turnRequest = transport.request(parts.map((part) => part.text).join('\n'), {
+        signal: combined, onActivity, onReady, imagePaths,
+      });
       const result = await this.turnRequest;
       combined.throwIfAborted();
       onWritten?.();

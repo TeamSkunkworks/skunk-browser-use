@@ -45,8 +45,10 @@ test('an explicit executable receives multiline UTF-8 prompts over stdin and ret
   assert.deepEqual(lines, [{ text: prompt }]);
 });
 
-test('an alternative CLI uses common scope validation, retry and per-turn usage', async () => {
+test('an alternative CLI uses common scope validation, retry and per-turn usage', async (t) => {
   isolateTempDir();
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
   const prompts = [];
   const responses = [
     { text: '{"action":"shell","command":"echo test"}', usage: { inputTokens: 5, totalTokens: 7 } },
@@ -56,7 +58,12 @@ test('an alternative CLI uses common scope validation, retry and per-turn usage'
   ];
   const session = new CliSession({ backend: 'codex', goal: 'Select the product' }, {
     createTransport: () => ({
-      async request(prompt) {
+      async request(prompt, { onReady }) {
+        if (prompts.length === 0) {
+          now += 20;
+          onReady();
+        }
+        now += 30;
         prompts.push(prompt);
         return responses.shift();
       },
@@ -65,11 +72,12 @@ test('an alternative CLI uses common scope validation, retry and per-turn usage'
   }, {});
   try {
     await session.start();
-    const first = await session.ask(page);
+    const first = await session.ask(page, undefined, { sessionMs: () => session.initWaitMs });
     assert.equal(first.action.action, 'right_click');
     assert.equal(first.action.ref, 2);
     assert.equal(first.attempt, 2);
     assert.deepEqual(first.usage, { inputTokens: 13, totalTokens: 17 });
+    assert.deepEqual(first.timings, { sessionMs: 20, modelMs: 60 });
     assert.match(prompts[1], /shell/i);
     const longPage = 'A'.repeat(800) + ' text beyond the compact observation';
     await session.ask({

@@ -77,7 +77,7 @@ function createTransport({ cli, cwd, model, effort }) {
   let pausedThread = false;
 
   return {
-    async request(prompt, { signal, onActivity, imagePaths = [] } = {}) {
+    async request(prompt, { signal, onActivity, onReady, imagePaths = [] } = {}) {
       const requestSignal = signal ? AbortSignal.any([processScope.signal, signal]) : processScope.signal;
       requestSignal.throwIfAborted();
       const args = [...baseArgs];
@@ -105,7 +105,10 @@ function createTransport({ cli, cwd, model, effort }) {
             if (typeof event?.type !== 'string') return;
             onActivity?.();
             switch (event.type) {
-              case 'thread.started': startedId = event.thread_id; break;
+              case 'thread.started':
+                startedId = event.thread_id;
+                if (typeof startedId === 'string' && THREAD_ID.test(startedId) && (!threadId || threadId === startedId)) onReady?.();
+                break;
               case 'item.started':
               case 'item.updated':
               case 'item.completed': {
