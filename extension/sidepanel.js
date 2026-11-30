@@ -8,8 +8,8 @@ import { AgentLoop, describeRunResult } from './agent/agent-loop.js';
 import { parseResultSchemaInput } from './agent/result-schema.js';
 import { LIMIT_OUTCOME } from './agent/limit-outcomes.js';
 import { MASKED_REPLAY_VALUE, buildReplayScript, replayInputSlots } from './agent/replay.js';
-import { METRICS_COLUMNS, describeTokenSuffix, formatDuration } from './agent/run-metrics.js';
-import { fillMetricsRows } from './metrics-table.js';
+import { describeTokenSuffix, formatDuration } from './agent/run-metrics.js';
+import { buildMetricsHeader, fillMetricsRows } from './metrics-table.js';
 import { GOAL_CHAR_LIMIT, HISTORY_INDEX_KEY, HISTORY_SETTING_KEYS, MASKED_INPUT, RunHistoryStore, buildTurnRecord, normalizeHistorySettings } from './run-history.js';
 import { createHistoryView } from './history-view.js';
 import { renderHistorySummary } from './history-summary.js';
@@ -56,6 +56,7 @@ const btnOpenSettings = document.getElementById('btnOpenSettings');
 const chatViewport = document.getElementById('chatViewport');
 const welcomeHero = document.getElementById('welcomeHero');
 const messageStream = document.getElementById('messageStream');
+const turnsByLogs = new WeakMap();
 if (messageStream && typeof MutationObserver === 'function') {
   new MutationObserver((records) => {
     for (const record of records) {
@@ -732,6 +733,12 @@ themeQuery?.addEventListener?.('change', () => applyUiTheme(uiThemePreference));
 
 function renderLocale() {
   applyTranslations();
+  for (const logs of messageStream.querySelectorAll('.turn-logs')) {
+    const turn = turnsByLogs.get(logs);
+    if (turn?.runMetrics && turn.metricsFoot.children.length) {
+      fillMetricsRows(turn.metricsBody, turn.metricsFoot, turn.runMetrics);
+    }
+  }
   renderConfirmRiskyActionsUI();
   renderPromptPlaceholder();
   renderDefaultModelOption();
@@ -2020,9 +2027,6 @@ function createAssistantTurn() {
       <div class="log-label">Steps</div>
       <div class="metrics-scroll">
         <table class="step-metrics">
-          <thead>
-            <tr>${METRICS_COLUMNS.map((column) => `<th>${column}</th>`).join('')}</tr>
-          </thead>
           <tbody></tbody>
           <tfoot></tfoot>
         </table>
@@ -2035,6 +2039,7 @@ function createAssistantTurn() {
   `;
 
   applyTranslations(turnCard);
+  turnCard.querySelector('.step-metrics').prepend(buildMetricsHeader());
   messageStream.appendChild(turnCard);
   scrollChatToBottom();
 
@@ -2078,6 +2083,7 @@ function createAssistantTurn() {
     finished: false,
     timer: null,
   };
+  turnsByLogs.set(turn.logs, turn);
   turn.timer = setInterval(() => updateTurnMeta(turn), 1000);
   wireTurnControls(turn);
   return turn;

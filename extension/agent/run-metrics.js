@@ -1,3 +1,5 @@
+import { t } from '../i18n.js';
+
 const USAGE_KEYS = ['inputTokens', 'outputTokens', 'thinkingTokens', 'cacheReadTokens', 'totalTokens'];
 const TIMING_KEYS = ['snapshotMs', 'captureWaitMs', 'queryMs', 'queueMs', 'sessionMs', 'modelMs', 'actionMs', 'settleMs'];
 
@@ -91,15 +93,18 @@ export function formatDuration(ms) {
   return seconds ? `${Math.floor(total / 60)}분 ${seconds}초` : `${Math.floor(total / 60)}분`;
 }
 
-export const METRICS_COLUMNS = ['단계', '스냅샷', '캡처 대기', '질의', '기동', '모델', '실행', '대기', '토큰'];
+export const METRICS_COLUMN_KEYS = [
+  'metrics.step', 'metrics.snapshot', 'metrics.captureWait', 'metrics.query', 'metrics.startup',
+  'metrics.model', 'metrics.action', 'metrics.wait', 'metrics.tokens',
+];
 
 function tokenBreakdown(usage) {
   if (!usage) return '';
   const fields = [];
-  if (Number.isFinite(usage.inputTokens)) fields.push(`입력: ${usage.inputTokens}`);
-  if (Number.isFinite(usage.outputTokens)) fields.push(`출력: ${usage.outputTokens}`);
-  if (Number.isFinite(usage.thinkingTokens)) fields.push(`사고: ${usage.thinkingTokens}`);
-  if (Number.isFinite(usage.cacheReadTokens)) fields.push(`캐시 읽기: ${usage.cacheReadTokens}`);
+  if (Number.isFinite(usage.inputTokens)) fields.push(t('metrics.inputTokens', { count: usage.inputTokens }));
+  if (Number.isFinite(usage.outputTokens)) fields.push(t('metrics.outputTokens', { count: usage.outputTokens }));
+  if (Number.isFinite(usage.thinkingTokens)) fields.push(t('metrics.thinkingTokens', { count: usage.thinkingTokens }));
+  if (Number.isFinite(usage.cacheReadTokens)) fields.push(t('metrics.cacheReadTokens', { count: usage.cacheReadTokens }));
   return fields.join(' · ');
 }
 
@@ -121,7 +126,7 @@ export function metricsTableRows(metrics) {
       Number.isFinite(metric.usage?.totalTokens) ? formatTokenCount(metric.usage.totalTokens) : '–',
     ]),
     foot: [
-      '합계',
+      t('metrics.total'),
       formatSeconds(totals.snapshotMs),
       formatSeconds(totals.captureWaitMs),
       formatSeconds(totals.queryMs),
