@@ -8580,6 +8580,14 @@ function testFormatObservationLine() {
   assert.strictEqual(formatObservationLine({ ref: 9, role: 'button', type: 'file', text: 'Attach', hidden: true, inViewport: false, direction: 'above' }), '[9] button "Attach" file-input (hidden)');
   assert.strictEqual(formatObservationLine({ ref: 8, role: 'button', type: 'button', text: 'Go' }), '[8] button "Go"');
 
+  for (const separator of ['\n', '\r\n', '\r', '\v', '\f', '\u0085', '\u2028', '\u2029']) {
+    const button = { role: 'button', text: 'Open' };
+    const item = { ...button, ref: 1, context: { kind: 'in', text: `Orders${separator}"Pending"` } };
+    const line = String.raw`[1] button "Open" in "Orders \"Pending\""`;
+    assert.strictEqual(formatObservationLine(item), line);
+    assert.strictEqual(formatObservationLines([item, { ...button, ref: 2 }]), `${line}\n[2] button "Open"`);
+  }
+
   const fullItem = {
     ref: 42,
     role: 'combobox',
