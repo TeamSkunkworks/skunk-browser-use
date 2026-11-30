@@ -5,12 +5,8 @@ const feedbackStates = new WeakMap();
 const feedbackTimers = new WeakMap();
 
 export async function copyWithFeedback(button, text, size) {
-  const previousState = feedbackStates.get(button);
-  const state = {
-    originalLabel: previousState ? previousState.originalLabel : button.getAttribute('aria-label'),
-    originalTitle: previousState ? previousState.originalTitle : (button.title || ''),
-    originalHTML: previousState ? previousState.originalHTML : button.innerHTML,
-  };
+  const originalIcon = feedbackStates.get(button)?.originalIcon ?? button.firstElementChild;
+  const state = { originalIcon };
   feedbackStates.set(button, state);
   let feedbackIcon = 'check';
   try {
@@ -20,14 +16,11 @@ export async function copyWithFeedback(button, text, size) {
   }
   if (feedbackStates.get(button) !== state) return;
   clearTimeout(feedbackTimers.get(button));
-  button.innerHTML = icon(feedbackIcon, size);
-  const status = feedbackIcon === 'alert' ? t('copyFeedback.failed') : t('copyFeedback.done');
-  if (state.originalLabel !== null) button.setAttribute('aria-label', `${state.originalLabel} ${status}`);
-  button.title = state.originalTitle ? `${state.originalTitle} ${status}` : '';
+  button.firstElementChild.outerHTML = icon(feedbackIcon, size);
+  const status = button.ownerDocument.getElementById('copyStatus');
+  status?.replaceChildren(t(feedbackIcon === 'alert' ? 'copyFeedback.failed' : 'copyFeedback.done'));
   const timer = setTimeout(() => {
-    button.innerHTML = state.originalHTML;
-    if (state.originalLabel !== null) button.setAttribute('aria-label', state.originalLabel);
-    button.title = state.originalTitle;
+    button.firstElementChild.replaceWith(originalIcon);
     feedbackTimers.delete(button);
     if (feedbackStates.get(button) === state) feedbackStates.delete(button);
   }, 1200);

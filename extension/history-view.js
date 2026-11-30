@@ -50,6 +50,8 @@ export function createHistoryView({
     drawer, title, btnBack, btnClear, search, listView, list, openNotice, detailView, detailScroll, opener,
     outcomeFilter, periodFilter, dateRange, dateFrom, dateTo, dateError,
   } = elements;
+  const copyStatus = doc.getElementById('copyStatus');
+  const copyStatusHome = copyStatus?.parentElement;
   let openThreadId = null;
   let renderSeq = 0;
   let detailSeq = 0;
@@ -377,6 +379,10 @@ export function createHistoryView({
 
   async function open({ threadId = null, notice = '' } = {}) {
     drawer.classList.remove('hidden');
+    if (copyStatus) {
+      copyStatus.textContent = '';
+      drawer.append(copyStatus);
+    }
     refreshExportActions();
     syncBackgroundInert(drawer);
     if (threadId) {
@@ -389,6 +395,10 @@ export function createHistoryView({
 
   function close() {
     drawer.classList.add('hidden');
+    if (copyStatus) {
+      copyStatus.textContent = '';
+      copyStatusHome.append(copyStatus);
+    }
     openThreadId = null;
     renderSeq += 1;
     detailSeq += 1;

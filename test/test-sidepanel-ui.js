@@ -191,14 +191,14 @@ function bridgeHandler(onQuery, onOther) {
   };
 }
 
-function answerWith(message) {
+function answerWith(message, usage = { totalTokens: 42 }) {
   return bridgeHandler((ws, msg) => {
     ws.send(JSON.stringify({
       type: 'action_result',
       id: msg.id,
       success: true,
       action: { action: 'done', message },
-      usage: { totalTokens: 42 },
+      usage,
     }));
   });
 }
@@ -1253,10 +1253,14 @@ run('답변 표 내보내기: 모든 표를 TSV 클립보드와 CSV 파일로 �
     });
     const original = await copy.innerHTML();
     await copy.click();
-    await page.waitForFunction(() => document.querySelector('.tool-copy-table').getAttribute('aria-label') === '표 복사(TSV) 완료');
+    const status = page.getByRole('status').and(page.locator('#copyStatus[aria-live="polite"]'));
+    await waitForText(page, '#copyStatus', '복사 완료');
+    assert.strictEqual(await status.textContent(), '복사 완료');
+    assert.strictEqual(await copy.textContent(), '표 복사(TSV)');
+    assert.strictEqual(await copy.evaluate((button) => button === document.activeElement), true);
     assert.strictEqual((await page.evaluate(() => navigator.clipboard.readText())).replace(/\r\n?/g, '\n'),
       '상품\t가격\t메모\t빈칸\n사과\t1,000\t"""특가""\n다음\t줄"\t\n\n이름\t링크\n배\t상세');
-    await page.waitForFunction(() => document.querySelector('.tool-copy-table').textContent === '표 복사(TSV)');
+    await page.waitForFunction((html) => document.querySelector('.tool-copy-table').innerHTML === html, original);
     assert.strictEqual(await copy.innerHTML(), original);
     const downloaded = page.waitForEvent('download');
     await save.click();
@@ -1287,7 +1291,7 @@ run('답변 표 내보내기: 수식과 선행 제어 문자를 TSV와 CSV에서
       }
     });
     await page.getByRole('button', { name: '표 복사(TSV)', exact: true }).click();
-    await page.waitForFunction(() => document.querySelector('.tool-copy-table').getAttribute('aria-label').endsWith('완료'));
+    await waitForText(page, '#copyStatus', '복사 완료');
     assert.strictEqual((await page.evaluate(() => navigator.clipboard.readText())).replace(/\r\n?/g, '\n'),
       "'=1+1\n'+SUM(1,2)\n-1\n'@SUM(A1)\n\"'\t=1\"\n\"'\n=1\"\n\"'\n=1\"\n'  =1\n일반 텍스트\n1-2\n'=1\n");
     const downloaded = page.waitForEvent('download');
@@ -1324,7 +1328,7 @@ run('답변 표 내보내기: 표 없는 답변과 갱신으로 사라진 표는
     assert.strictEqual(await save.isVisible(), true);
     await update('| 항목 | 값 |\n| --- | --- |\n| 최신 | 2 |');
     await copy.click();
-    await page.waitForFunction(() => document.querySelector('.tool-copy-table').getAttribute('aria-label').endsWith('완료'));
+    await waitForText(page, '#copyStatus', '복사 완료');
     assert.strictEqual((await page.evaluate(() => navigator.clipboard.readText())).replace(/\r\n?/g, '\n'), '항목\t값\n최신\t2');
     await update('표가 사라진 최신 답변');
     assert.strictEqual(await copy.isVisible(), false);
@@ -1795,6 +1799,8 @@ run('기록 상세 코드 블록은 아이콘과 복사 피드백을 제공한�
         const originalIcon = await button.innerHTML();
         await button.click();
         await page.waitForFunction((count) => window.__copiedCode.length === count && window.__copyFeedbackTimers.length === 1, index + 1);
+        assert.strictEqual(await page.locator('#historyDrawer #copyStatus').textContent(), '복사 완료');
+        assert.strictEqual(await button.getAttribute('aria-label'), '코드 복사');
         assert.strictEqual(await page.evaluate((i) => window.__copiedCode[i], index), expected);
         assert.notStrictEqual(await button.innerHTML(), originalIcon);
         await page.evaluate(() => window.__copyFeedbackTimers.shift()());
@@ -1807,6 +1813,9 @@ run('기록 상세 코드 블록은 아이콘과 복사 피드백을 제공한�
         delete window.__copyFeedbackTimers;
       });
     }
+    await page.click('#btnCloseHistory');
+    await page.click('#btnCloseHistory');
+    assert.strictEqual(await page.locator('#chatViewport #copyStatus').textContent(), '');
   }));
 
 run('상태 확인 예외는 배지를 갱신하고 오래된 실패는 최신 성공을 덮지 않는다', () =>
@@ -2441,6 +2450,43 @@ run('설정 서랍: 열면 배경이 inert가 되고 Tab·Shift+Tab이 서랍 �
   }),
 );
 
+run('전송 키: 설정을 바꾸면 Enter는 줄을 바꾸고 조합 키로만 보내지만 슬래시 메뉴에서는 Enter로 고른다', () => {
+  const received = [];
+  return openSidepanel({ storage: { savedShortcuts: SLASH_SHORTCUTS }, bridge: recordAnswer(received, '입력 요청 답변') }, async (page) => {
+    await waitForReady(page);
+    const input = page.locator('#promptInput');
+    const keyLabel = process.platform === 'darwin' ? 'Cmd+Enter' : 'Ctrl+Enter';
+    assert.strictEqual(await page.getAttribute('#btnSend', 'title'), '보내기 (Enter)');
+    await input.fill('첫 줄');
+    await input.press('Shift+Enter');
+    assert.strictEqual(await input.inputValue(), '첫 줄\n');
+
+    await page.click('#btnOpenSettings');
+    assert.strictEqual(await page.isChecked('input[name="sendKey"][value="enter"]'), true);
+    await page.locator('#drawerSendKey label').filter({ hasText: keyLabel }).click();
+    assert.deepStrictEqual(await page.evaluate(() => chrome.storage.local.get('sendKey')), { sendKey: 'mod-enter' });
+    await page.keyboard.press('Escape');
+    assert.strictEqual(await page.getAttribute('#btnSend', 'title'), `보내기 (${keyLabel})`);
+
+    await input.fill('/da');
+    await waitForText(page, '#slashPopupList .slash-cmd', '/daily');
+    await input.press('Enter');
+    assert.strictEqual(await input.inputValue(), SLASH_SHORTCUTS[0].prompt);
+    await input.press('Enter');
+    assert.strictEqual(await input.inputValue(), `${SLASH_SHORTCUTS[0].prompt}\n`);
+    await page.keyboard.type('두 번째 줄');
+    const composingEnterAllowed = await input.evaluate((el, isMac) => el.dispatchEvent(new KeyboardEvent('keydown', {
+      key: 'Enter', ctrlKey: !isMac, metaKey: isMac, isComposing: true, bubbles: true, cancelable: true,
+    })), process.platform === 'darwin');
+    assert.strictEqual(composingEnterAllowed, true);
+    assert.strictEqual(await page.locator('.user-msg').count(), 0);
+
+    await input.press('ControlOrMeta+Enter');
+    await waitForText(page, '.turn-answer', '입력 요청 답변');
+    assert.deepStrictEqual(received.map((msg) => msg.goal), [`${SLASH_SHORTCUTS[0].prompt}\n두 번째 줄`]);
+  });
+});
+
 run('설정 서랍 포트: 범위 밖·소수·빈 값은 오류를 보여 주고 저장과 연결을 바꾸지 않으며, 경계값과 유효한 포트는 저장 후 그 주소로 연결한다', async () => {
   const initialPort = await getFreePort();
   const validPort = await getFreePort();
@@ -2756,7 +2802,7 @@ run('단축키: 매월 일자가 비었거나 범위를 벗어나면 저장하�
 );
 
 run('설정 백업: 내보낸 설정과 단축키를 다시 가져오면 복원되고 이름이 겹친 단축키는 덮어쓰지 않는다', () =>
-  openSidepanel({ storage: { preferredEffort: 'low', confirmRiskyActions: true } }, async (page) => {
+  openSidepanel({ storage: { preferredEffort: 'low', confirmRiskyActions: true, sendKey: 'mod-enter' } }, async (page) => {
     await page.click('#btnOpenSettings');
     await page.evaluate(async () => {
       await chrome.storage.local.set({ previewPlanBeforeRun: true });
@@ -2775,6 +2821,7 @@ run('설정 백업: 내보낸 설정과 단축키를 다시 가져오면 복원�
     const exported = JSON.parse(fs.readFileSync(await download.path(), 'utf8'));
     assert.strictEqual(exported.format, 'agy-browser-use-settings');
     assert.strictEqual(exported.settings.preferredEffort, 'low');
+    assert.strictEqual(exported.settings.sendKey, 'mod-enter');
     assert.strictEqual(exported.shortcuts.length, 1);
     assert.strictEqual(exported.shortcuts[0].prompt, '주간 보고서 작성');
 
@@ -2784,7 +2831,7 @@ run('설정 백업: 내보낸 설정과 단축키를 다시 가져오면 복원�
       buffer: Buffer.from(JSON.stringify({
         format: 'agy-browser-use-settings',
         version: 1,
-        settings: { preferredEffort: 'high', confirmRiskyActions: false, previewPlanBeforeRun: false },
+        settings: { preferredEffort: 'high', confirmRiskyActions: false, previewPlanBeforeRun: false, sendKey: 'enter' },
         shortcuts: [{ command: exported.shortcuts[0].command, prompt: '가져온 보고서', allowRisky: true }],
       })),
     });
@@ -2800,6 +2847,8 @@ run('설정 백업: 내보낸 설정과 단축키를 다시 가져오면 복원�
     assert.strictEqual(await page.isChecked('#drawerConfirmRiskyActionsToggle'), true);
     assert.strictEqual(await page.evaluate(async () => (await chrome.storage.local.get('previewPlanBeforeRun')).previewPlanBeforeRun), true);
     assert.strictEqual(await page.isChecked('#drawerPreviewPlanToggle'), true);
+    assert.strictEqual(await page.isChecked('input[name="sendKey"][value="enter"]'), true);
+    assert.strictEqual(await page.getAttribute('#btnSend', 'title'), '보내기 (Enter)');
     await page.evaluate(async () => {
       await chrome.storage.local.remove('previewPlanBeforeRun');
       chrome.storage.onChanged.emit({ previewPlanBeforeRun: { oldValue: true } }, 'local');
@@ -3479,6 +3528,7 @@ run('일시정지 후 추가 안내를 넣어 같은 실행으로 이어 가고,
   };
   await openSidepanel({
     storage: {
+      sendKey: 'mod-enter',
       secretValues: [{ name: 'apiKey', value: 'sk-ui-secret', domains: [] }],
     },
     bridge,
@@ -3487,7 +3537,8 @@ run('일시정지 후 추가 안내를 넣어 같은 실행으로 이어 가고,
     assert.strictEqual(await isHidden(page, 'btnPause'), true);
     assert.strictEqual(await isHidden(page, 'btnResume'), true);
 
-    await submitGoal(page, '필터 버튼 찾기');
+    await page.fill('#promptInput', '필터 버튼 찾기');
+    await page.press('#promptInput', 'ControlOrMeta+Enter');
     await page.waitForFunction(() => !document.getElementById('btnPause').classList.contains('hidden'), null, { timeout: WAIT_MS });
     assert.strictEqual(await isHidden(page, 'btnStop'), false);
     assert.strictEqual(await isHidden(page, 'btnSend'), true);
@@ -3496,6 +3547,8 @@ run('일시정지 후 추가 안내를 넣어 같은 실행으로 이어 가고,
 
     await page.click('#btnPause');
     await page.waitForFunction(() => !document.getElementById('btnResume').classList.contains('hidden'), null, { timeout: WAIT_MS });
+    const keyLabel = process.platform === 'darwin' ? 'Cmd+Enter' : 'Ctrl+Enter';
+    assert.strictEqual(await page.getAttribute('#btnResume', 'title'), `계속 (${keyLabel})`);
     assert.strictEqual(await isHidden(page, 'btnPause'), true);
     assert.strictEqual(await isHidden(page, 'btnStop'), false);
     assert.strictEqual(await isHidden(page, 'btnSend'), true);
@@ -3516,6 +3569,9 @@ run('일시정지 후 추가 안내를 넣어 같은 실행으로 이어 가고,
     const longNote = `옆의 필터 sk-ui-secret 를 써 ${'가'.repeat(520)}`;
     await page.fill('#promptInput', longNote);
     await page.press('#promptInput', 'Enter');
+    assert.strictEqual(await page.inputValue('#promptInput'), `${longNote}\n`);
+    assert.strictEqual(await isHidden(page, 'btnResume'), false);
+    await page.press('#promptInput', 'ControlOrMeta+Enter');
 
     await waitForText(page, '.turn-answer', '안내 반영:');
     assert.strictEqual(await page.inputValue('#promptInput'), '');
@@ -3596,7 +3652,10 @@ run('예약 실행에는 일시정지 버튼을 두지 않고, 일시정지 중 
 });
 
 run('언어: 저장된 uiLocale이 en이면 패널을 영어로 그린다', () =>
-  openSidepanel({ bridge: answerWith('ok'), storage: { uiLocale: 'en' } }, async (page) => {
+  openSidepanel({
+    bridge: answerWith('```js\nconsole.log(42);\n```', { inputTokens: 40, outputTokens: 2, totalTokens: 42 }),
+    storage: { uiLocale: 'en' },
+  }, async (page) => {
     await waitForReady(page);
     assert.strictEqual(await page.textContent('.welcome-title'), 'What can I do for you?');
     assert.strictEqual(await page.getAttribute('html', 'lang'), 'en');
@@ -3605,8 +3664,42 @@ run('언어: 저장된 uiLocale이 en이면 패널을 영어로 그린다', () =
     assert.strictEqual(await page.inputValue('#drawerLocaleSelect'), 'en');
     assert.strictEqual(await page.textContent('#dockNoteText'), 'Runs immediately without confirmation');
     assert.match(await page.getAttribute('#allowedHostsInput', 'placeholder'), /Allowed hosts/);
+    await submitGoal(page, GOAL);
+    await waitForText(page, '.turn-answer code', 'console.log(42);');
+    await page.click('.tool-logs');
+    const liveCopy = page.locator('.agent-turn .md-copy');
+    const liveTable = page.locator('.turn-logs .step-metrics');
+    const historyCopy = page.locator('#historyDetailView .md-copy');
+    const historyTable = page.locator('#historyDetailView .step-metrics');
+    const englishHeadings = ['Step', 'Snapshot', 'Capture wait', 'Query', 'Startup', 'Model', 'Action', 'Wait', 'Tokens'];
+    const assertEnglish = async (copy, table) => {
+      assert.strictEqual(await copy.getAttribute('aria-label'), 'Copy code');
+      assert.strictEqual(await copy.getAttribute('title'), 'Copy code');
+      assert.deepStrictEqual(await table.locator('th').allTextContents(), englishHeadings);
+      assert.strictEqual(await table.locator('tfoot td').first().textContent(), 'Total');
+      assert.strictEqual(await table.locator('tbody summary').getAttribute('title'), 'Input: 40 · Output: 2');
+      assert.strictEqual(await table.locator('tfoot .token-breakdown').textContent(), 'Input: 40 · Output: 2');
+    };
+    await assertEnglish(liveCopy, liveTable);
+    await liveTable.locator('tbody summary').click();
+    await waitForThreadId(page);
     await page.click('#btnOpenHistory');
     assert.deepStrictEqual(await page.locator('.history-detail-actions button').allTextContents(), ['Save Markdown (search results)', 'Save JSON (search results)']);
+    await waitForText(page, '#historyList', GOAL);
+    await page.click('#historyList .history-open');
+    await assertEnglish(historyCopy, historyTable);
+
+    await page.evaluate(() => chrome.storage.onChanged.emit({ uiLocale: { newValue: 'ko' } }, 'local'));
+    await waitForText(page, '#historyDetailView .step-metrics th', '단계');
+    for (const [copy, table] of [[liveCopy, liveTable], [historyCopy, historyTable]]) {
+      assert.strictEqual(await copy.getAttribute('aria-label'), '코드 복사');
+      assert.strictEqual(await copy.getAttribute('title'), '코드 복사');
+      assert.strictEqual(await table.locator('th').first().textContent(), '단계');
+      assert.strictEqual(await table.locator('tfoot td').first().textContent(), '합계');
+      assert.strictEqual(await table.locator('tbody summary').getAttribute('title'), '입력: 40 · 출력: 2');
+      assert.strictEqual(await table.locator('tfoot .token-breakdown').textContent(), '입력: 40 · 출력: 2');
+    }
+    assert.strictEqual(await liveTable.locator('tbody details').evaluate((details) => details.open), true);
   }),
 );
 
