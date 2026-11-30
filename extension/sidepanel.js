@@ -36,6 +36,7 @@ import { modelScreenAllowed } from './agent/screen-capture.js';
 import { createMcpRunController, formatRunResult, handleMcpPanelRequest, mcpNotice, mcpRefusalText } from './mcp-panel.js';
 import { USER_INSTRUCTIONS_LIMIT, instructionsForRun } from './user-instructions.js';
 import { EXPORTED_SETTING_KEYS, buildSettingsExport, parseSettingsFile } from './settings-transfer.js';
+import { clipSnippet } from './agent/page-tools.js';
 import { SITE_NOTES_KEY, countDroppedSiteNotes, countReplacedSiteNotes, mergeSiteNotes, normalizeSiteNotes, withSiteNotesLock } from './site-notes.js';
 import { createSecretVault } from './secret-values.js';
 import { createSiteNoteSettings } from './site-note-settings.js';
@@ -225,6 +226,11 @@ const btnImportSettings = document.getElementById('btnImportSettings');
 const settingsImportInput = document.getElementById('settingsImportInput');
 const settingsTransferError = document.getElementById('settingsTransferError');
 const settingsTransferStatus = document.getElementById('settingsTransferStatus');
+const settingsImportReview = document.getElementById('settingsImportReview');
+const importShortcutChoices = document.getElementById('importShortcutChoices');
+const importSiteNoteChoices = document.getElementById('importSiteNoteChoices');
+const importSiteNotesSummary = document.getElementById('importSiteNotesSummary');
+const importEnableSchedules = document.getElementById('importEnableSchedules');
 
 let confirmRiskyActions = false;
 let scheduledSaveFileNoticeShown = false;
@@ -3773,25 +3779,88 @@ async function readStoredSiteNotes() {
   return normalizeSiteNotes(stored[SITE_NOTES_KEY]);
 }
 
+function renderImportChoices(group, items, describe) {
+  const rows = document.createDocumentFragment();
+  const choices = items.map((item) => {
+    const row = document.createElement('label');
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.checked = true;
+    const details = document.createElement('span');
+    for (const text of describe(item)) {
+      const line = document.createElement('bdi');
+      line.textContent = clipSnippet(text, 200);
+      details.append(line);
+    }
+    row.className = 'import-review-choice';
+    row.append(checkbox, details);
+    rows.append(row);
+    return checkbox;
+  });
+  group.hidden = choices.length === 0;
+  group.querySelector('.import-review-choices').replaceChildren(rows);
+  return choices;
+}
+
+async function reviewSettingsImport(shortcuts, siteNotes) {
+  const existing = siteNotes.length ? await readStoredSiteNotes() : [];
+  const shortcutInputs = renderImportChoices(importShortcutChoices, shortcuts, (item) => [
+    withSlash(item.command), item.prompt, describeSchedule(item.schedule),
+  ]);
+  const noteInputs = renderImportChoices(importSiteNoteChoices, siteNotes, (item) => [item.host, item.note]);
+  const selectedSiteNotes = () => siteNotes.filter((_, index) => noteInputs[index].checked);
+  const updateSchedules = () => {
+    importEnableSchedules.disabled = !shortcuts.some((item, index) =>
+      shortcutInputs[index].checked && item.schedule?.enabled === true);
+    if (importEnableSchedules.disabled) importEnableSchedules.checked = false;
+    importEnableSchedules.parentElement.hidden = importEnableSchedules.disabled;
+  };
+  const updateSiteNotesSummary = () => {
+    const selected = selectedSiteNotes();
+    importSiteNotesSummary.hidden = selected.length === 0;
+    if (!selected.length) return;
+    const replaced = countReplacedSiteNotes(existing, selected);
+    const dropped = countDroppedSiteNotes(existing, mergeSiteNotes(existing, selected));
+    const key = dropped > 0 ? 'backup.siteNotesMergeDrop' : 'backup.siteNotesMerge';
+    importSiteNotesSummary.textContent = t(key, { count: selected.length, existing: existing.length, replaced, dropped });
+  };
+  importEnableSchedules.checked = false;
+  updateSchedules();
+  updateSiteNotesSummary();
+  importShortcutChoices.onchange = updateSchedules;
+  importSiteNoteChoices.onchange = updateSiteNotesSummary;
+  settingsImportReview.returnValue = '';
+  settingsImportReview.showModal();
+  await new Promise((resolve) => settingsImportReview.addEventListener('close', resolve, { once: true }));
+  importShortcutChoices.onchange = null;
+  importSiteNoteChoices.onchange = null;
+  if (settingsImportReview.returnValue !== 'import') return null;
+  const selectedShortcuts = shortcuts.filter((_, index) => shortcutInputs[index].checked).map((item) => {
+    if (!item.schedule) return item;
+    return { ...item, schedule: { ...item.schedule, enabled: importEnableSchedules.checked && item.schedule.enabled === true } };
+  });
+  return { shortcuts: selectedShortcuts, siteNotes: selectedSiteNotes() };
+}
+
 async function handleImportSettingsFile() {
   const file = settingsImportInput.files?.[0];
   if (!file) return;
+  btnImportSettings.disabled = true;
   try {
-    const { settings, shortcuts } = parseSettingsFile(await file.text());
+    const { settings, shortcuts: fileShortcuts } = parseSettingsFile(await file.text());
+    let shortcuts = fileShortcuts;
+    const fileSiteNotes = settings.siteNotes ?? [];
+    delete settings.siteNotes;
+    if (fileShortcuts.length || fileSiteNotes.length) {
+      const reviewed = await reviewSettingsImport(fileShortcuts, fileSiteNotes);
+      if (!reviewed) return;
+      shortcuts = reviewed.shortcuts;
+      if (reviewed.siteNotes.length) settings.siteNotes = reviewed.siteNotes;
+    }
     if (settings.execScope && isWiderScope(settings.execScope, execScope) && !globalThis.confirm(t(`scope.confirm.${settings.execScope}`))) {
       delete settings.execScope;
     }
-    if (settings.siteNotes !== undefined) {
-      const importedCount = settings.siteNotes.length;
-      const existing = await readStoredSiteNotes();
-      const replaced = countReplacedSiteNotes(existing, settings.siteNotes);
-      const dropped = countDroppedSiteNotes(existing, mergeSiteNotes(existing, settings.siteNotes));
-      const key = dropped > 0 ? 'backup.siteNotesConfirmDrop' : 'backup.siteNotesConfirm';
-      if (importedCount === 0 || !globalThis.confirm(t(key, { count: importedCount, existing: existing.length, replaced, dropped }))) {
-        delete settings.siteNotes;
-      }
-    }
-    const list = await scheduler.importShortcuts(shortcuts);
+    const list = shortcuts.length ? await scheduler.importShortcuts(shortcuts) : [];
     const { siteNotes, ...otherSettings } = settings;
     await chrome.storage.local.set(otherSettings);
     if (siteNotes !== undefined) {
@@ -3813,6 +3882,7 @@ async function handleImportSettingsFile() {
     showSettingsTransferMessage(t('backup.importFailed', { message: err.message }), true);
   } finally {
     settingsImportInput.value = '';
+    btnImportSettings.disabled = false;
   }
 }
 
