@@ -759,12 +759,20 @@ function storedSecretScrubber(secretEntries, boundShortValues = true) {
     ...(boundShortValues ? [`(${maskPrefix.source.slice(1)})`] : []),
     ...alternatives,
   ].join('|'), 'gu');
+  const hasStoredValue = (text) => {
+    for (const value of values) {
+      if (text.includes(value)) return true;
+    }
+    return false;
+  };
+  const hiddenMask = boundShortValues && hasStoredValue('•••') ? '' : '•••';
   return (text) => typeof text === 'string'
     ? text.replace(pattern, (match, existingMask) => {
-      if (boundShortValues && existingMask) return match;
+      if (boundShortValues && existingMask) return hasStoredValue(match) ? hiddenMask : match;
       let length = String(match.length);
       while (boundShortValues && values.has(`(filled, ${length} chars)`)) length = `0${length}`;
-      return `(filled, ${length} chars)`;
+      const mask = `(filled, ${length} chars)`;
+      return boundShortValues && hasStoredValue(mask) ? hiddenMask : mask;
     })
     : text;
 }
