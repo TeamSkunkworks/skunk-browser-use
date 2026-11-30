@@ -1004,6 +1004,7 @@ export class CdpController {
           const rawUrl = params?.url || (isPopupTab ? this.popupTabUrls?.get(source.tabId) : '') || '';
           const redactedUrl = rawUrl ? redactNetUrl(rawUrl) : '';
           const dialog = params ? { ...params } : { type: 'alert', message: '' };
+          if (source.sessionId) dialog.sessionId = source.sessionId;
           if (isPopupTab) {
             dialog.tabId = source.tabId;
             if (redactedUrl) dialog.url = redactedUrl;
@@ -4454,7 +4455,9 @@ export class CdpController {
     if (dialog?.type === 'prompt' || promptText) params.promptText = String(promptText || '');
     try {
       await this.sendCommand(target, 'Page.handleJavaScriptDialog', params);
-      this.clearPendingDialog({ tabId: target.tabId, sessionId: target.sessionId || '' });
+      if (this.pendingDialogs.get(this.dialogTargetKey(target)) === entry) {
+        this.clearPendingDialog({ tabId: target.tabId, sessionId: target.sessionId || '' });
+      }
       return { ok: true, detail: accept === false ? 'dismissed' : 'accepted' };
     } catch (err) {
       return { ok: false, reason: err?.message || 'dialog_failed' };
