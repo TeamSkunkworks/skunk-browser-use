@@ -11,7 +11,9 @@ const IMAGE_TYPES = new Map([
 ]);
 
 async function checkStatus({ cli }) {
-  if (!cli) return { installed: false, loggedIn: false, reason: 'notInstalled', error: 'Claude Code CLI is not installed.' };
+  if (!cli) {
+    return { installed: false, loggedIn: false, reason: 'notInstalled', error: 'Install Claude Code CLI or set CLAUDE_PATH.' };
+  }
   try {
     const { code, stdout, stderr } = await runAgentProcess(cli, ['auth', 'status'], { backend: 'claude', timeoutMs: 10_000 });
     let status;

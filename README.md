@@ -1,6 +1,6 @@
 # agy-browser-use
 
-Chrome MV3 사이드 패널 확장과 로컬 에이전트 CLI를 연결해 웹 브라우저 조작을 자동화합니다. 기본 백엔드는 `agy`이며 `codex`나 `claude`로 바꿀 수 있습니다. `grok`은 설정에서 선택할 수 있지만 아직 실행을 지원하지 않습니다.
+Chrome MV3 사이드 패널 확장과 로컬 에이전트 CLI를 연결해 웹 브라우저 조작을 자동화합니다. 기본 백엔드는 `agy`이며 `codex`나 `claude`로 바꿀 수 있습니다. `grok`은 아직 실행을 지원하지 않습니다.
 
 모델 답변의 마크다운 본문·링크 목적지·이미지 대체 텍스트는 `&amp;`, `&lt;`, `&nbsp;` 같은 HTML 명명 엔티티와 숫자 엔티티를 텍스트로 디코딩합니다. 일반 URL도 엔티티를 디코딩하며, 끝의 엔티티 참조는 링크에서 제외하고 본문으로 표시합니다. `<https://…>` 형식 autolink와 코드 스팬·코드 블록 안의 엔티티는 원문 그대로 유지합니다. 디코딩된 HTML 태그는 실행하지 않으며, 링크 목적지는 디코딩 후 허용 프로토콜을 검사합니다.
 
@@ -18,11 +18,11 @@ Chrome MV3 사이드 패널 확장과 로컬 에이전트 CLI를 연결해 웹 �
 | `agy` (기본) | agy CLI | `agy`에서 로그인한 뒤 `agy models` |
 | `codex` | [Codex CLI](https://github.com/openai/codex) | `codex login`, `codex login status` |
 | `claude` | [Claude Code](https://code.claude.com/docs/en/setup) | `claude auth login`, `claude auth status` |
-| `grok` | [Grok Build CLI](https://docs.x.ai/build/overview) | `grok login` 또는 브리지를 실행할 때 `XAI_API_KEY` 지정 |
+| `grok` (미지원) | [Grok Build CLI](https://docs.x.ai/build/overview) | 실행 및 로그인 확인 미지원 |
 
 Codex는 `--ignore-user-config`를 지원하는 최신 CLI를, Claude Code는 `--safe-mode`를 지원하는 2.1.169 이상을 사용하세요.
 
-현재 이 브리지에서 실행을 허용하는 Grok Build 버전은 없습니다. `grok --version`으로 설치 버전을 확인할 수 있습니다. 1.0.92를 포함해, ACP에서 프롬프트 전송 전에 유효 도구 목록이 비어 있음을 확인하고 턴의 모든 알림이 끝났다는 신호를 검증할 수 없는 버전은 연결 진단에 **지원하지 않는 CLI 버전**으로 표시합니다. 이 경우 브라우저 관찰을 CLI에 보내기 전에 실행을 중단합니다.
+현재 이 브리지에서 실행을 허용하는 Grok Build 버전은 없습니다. 설치 여부와 관계없이 ACP에서 유효 도구 목록과 턴의 모든 알림이 끝났다는 신호를 확인한 버전이 없어, 설정에서 Grok을 선택할 수 없습니다. 이전 설정이나 `AGENT_BACKEND=grok`으로 요청하면 패널과 연결 진단에서 미지원 사유를 알려 주며, CLI를 실행하거나 브라우저 관찰을 보내지 않습니다.
 
 ### 2. 브리지 서버 실행
 ```bash
@@ -161,7 +161,7 @@ CLI에 보낸 메시지와 추론을 콘솔에서 보려면 `npm start` 대신 `
 
 | 변수 | 기본값 | 설명 |
 | --- | --- | --- |
-| `AGENT_BACKEND` | `agy` | 설정 서랍에서 **브리지 기본값**을 골랐을 때 사용할 CLI (`agy`, `codex`, `claude`, `grok`). |
+| `AGENT_BACKEND` | `agy` | 설정 서랍에서 **브리지 기본값**을 골랐을 때 사용할 CLI (`agy`, `codex`, `claude`). `grok`을 지정하면 미지원으로 표시합니다. |
 | `AGY_PATH` | 자동 탐색 | `agy` 실행 파일 경로. 지정한 경로가 없으면 기본 설치 위치와 `PATH`에서 찾습니다. |
 | `CODEX_PATH`, `CLAUDE_PATH`, `GROK_PATH` | 자동 탐색 | 해당 CLI 실행 파일 경로. 비워 두면 `PATH`와 확인 가능한 기본 설치 위치에서 찾습니다. Windows에서 Claude Code와 Grok Build는 각각 `claude.exe`, `grok.exe`가 필요합니다(`.cmd`·`.bat`·`.ps1` 미지원). Codex는 `codex.exe`와 표준 npm 설치를 모두 인식합니다. |
 | `AGY_BRIDGE_HOST` | `127.0.0.1` | 브리지가 바인딩하는 호스트 |
@@ -176,6 +176,8 @@ CLI에 보낸 메시지와 추론을 콘솔에서 보려면 `npm start` 대신 `
 확장 프로그램 설정 서랍의 `포트`는 확장이 연결할 브리지 포트를 바꿉니다. 1024~65535 사이의 정수만 저장하며, 그 밖의 값(빈 값, 소수 포함)은 오류를 보여 주고 저장하지 않아 기존 포트와 연결을 그대로 둡니다.
 
 설정 서랍의 **에이전트 백엔드**에서 **브리지 기본값** 또는 CLI 이름을 고릅니다. CLI 이름을 고르면 `AGENT_BACKEND`보다 우선하고, 이미 진행 중인 실행은 시작할 때 고른 CLI를 계속 씁니다. 모델 목록을 제공하지 않는 CLI는 해당 CLI의 기본 모델로 실행합니다. `agy` 외의 백엔드에서 노력도를 **CLI 기본값**으로 두면 브리지가 노력도 옵션을 넘기지 않습니다. Grok은 브라우저 브리지에서 이미지 첨부와 화면 전송을 지원하지 않습니다.
+
+Codex는 CLI가 보고한 기본 모델 이름을 모델 선택기에 표시합니다. 브리지가 이름을 확인하지 못해도 기본값은 사용할 수 있습니다. 두 경우 모두 모델을 지정하지 않고 Codex가 고르도록 맡깁니다.
 
 새 백엔드는 임시 작업 폴더에서 실행하고 사용자 MCP 설정과 CLI 자체 도구를 격리합니다. 브라우저 조작은 기존처럼 확장이 검증한 액션만 실행합니다. 조직에서 관리하는 CLI 정책은 그대로 적용됩니다. CLI는 모델에 보낸 목표와 페이지 관찰을 자체 세션 기록에 남길 수 있으며, 확장에서 기록을 삭제해도 CLI가 저장한 기록까지 지우지는 않습니다.
 

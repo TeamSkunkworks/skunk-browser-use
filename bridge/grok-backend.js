@@ -320,6 +320,7 @@ export function createGrokBackend(protocol) {
     supportsImages: false,
     createTransport: (options) => createTransport(options, protocol),
     async checkStatus({ cli }) {
+      if (!protocol) return { installed: Boolean(cli), loggedIn: false, reason: 'unsupported', error: UNSUPPORTED };
       const transport = createTransport({ cli }, protocol);
       try {
         const availableModels = await transport.start({ signal: AbortSignal.timeout(STATUS_TIMEOUT_MS) });

@@ -132,6 +132,7 @@ test('the bridge pins the active CLI and keeps a paused session only if it can r
   process.env.AGENT_BACKEND = 'claude';
   process.env.CLAUDE_PATH = path.join(scratch, 'missing-claude');
   process.env.CODEX_PATH = path.join(scratch, 'missing-codex');
+  process.env.GROK_PATH = process.execPath;
   const bridge = await startBridge(0);
   const ws = new WebSocket(`ws://127.0.0.1:${bridge.port}/`, wsAuth(bridge.token));
   const launched = [];
@@ -171,6 +172,11 @@ test('the bridge pins the active CLI and keeps a paused session only if it can r
     const explicit = await reply(ws, { type: 'check_status', id: 's2', backend: 'codex' });
     assert.equal(explicit.backend, 'codex');
     assert.match(explicit.error, /CODEX_PATH/);
+    const unavailable = await reply(ws, { type: 'check_status', id: 'grok-status', backend: 'grok' });
+    assert.equal(unavailable.installed, true);
+    assert.equal(unavailable.loggedIn, false);
+    assert.equal(unavailable.reason, 'unsupported');
+    assert.match(unavailable.error, /empty effective tool list/);
 
     const query = { type: 'query_action', runId: 'r', conversationId: 'c', goal: 'show the page', ...page };
     assert.equal((await reply(ws, { ...query, id: 'q1' })).success, true);

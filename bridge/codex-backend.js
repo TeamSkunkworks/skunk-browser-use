@@ -1,3 +1,4 @@
+import os from 'node:os';
 import path from 'node:path';
 import { createAgentProcessScope, PAUSE_ABORT_REASON, runAgentProcess } from './agent-process.js';
 
@@ -17,8 +18,63 @@ const USAGE_FIELDS = [
 ];
 const rejectedApiKeys = new Map();
 
+function comparableModelCatalog(layers) {
+  return Array.isArray(layers) && layers.length > 0 && layers.every(({ name, config }) =>
+    config && typeof config === 'object' &&
+    (config.model_provider == null || config.model_provider === 'openai') &&
+    config.model_catalog_json == null && config.model_providers?.openai == null &&
+    config.chatgpt_base_url == null && config.openai_base_url == null &&
+    config.features?.api_key_model_discovery == null && config.features?.runtime_agent_instances == null &&
+    (config.model == null || ['user', 'project'].includes(name?.type)));
+}
+
+const rpcLine = (message) => `${JSON.stringify(message)}\n`;
+
+async function readDefaultModel(cli) {
+  let defaultModel;
+  let expectedId = 0;
+  try {
+    const { code } = await runAgentProcess(cli, [
+      'app-server', '--listen', 'stdio://', '-c', AUTH_STORE,
+      '-c', 'analytics.enabled=false', '-c', 'features.remote_control=false',
+      '-c', 'features.plugins=false', '-c', 'project_root_markers=[]',
+    ], {
+      backend: 'codex', cwd: os.tmpdir(), keepStdinOpen: true, timeoutMs: 5_000,
+      input: rpcLine({
+        id: 0, method: 'initialize', params: { clientInfo: { name: 'agy_browser_use', version: '1.0.0' } },
+      }),
+      onLine(line, stdin) {
+        const reply = JSON.parse(line);
+        if (reply?.id !== expectedId) return;
+        const { result } = reply;
+        expectedId += 1;
+        if (reply.id === 0 && result) {
+          stdin.write(rpcLine({ method: 'initialized', params: {} }));
+          stdin.write(rpcLine({ id: 1, method: 'config/read', params: { includeLayers: true } }));
+          return;
+        }
+        if (reply.id === 1 && comparableModelCatalog(result?.layers)) {
+          stdin.write(rpcLine({ id: 2, method: 'model/list', params: {} }));
+          return;
+        }
+        if (reply.id === 2 && result?.nextCursor == null && Array.isArray(result?.data)) {
+          const defaults = result.data.filter((entry) => entry?.isDefault === true);
+          const model = defaults[0]?.model;
+          if (defaults.length === 1 && typeof model === 'string' && /^[\w./:-]+$/.test(model) && model !== 'default') {
+            defaultModel = model;
+          }
+        }
+        stdin.end();
+      },
+    });
+    if (code === 0) return defaultModel;
+  } catch {}
+}
+
 async function checkStatus({ cli }) {
-  if (!cli) return { installed: false, loggedIn: false, reason: 'notInstalled', error: 'Codex CLI is not installed.' };
+  if (!cli) {
+    return { installed: false, loggedIn: false, reason: 'notInstalled', error: 'Install Codex CLI or set CODEX_PATH.' };
+  }
   try {
     const { code, stdout, stderr } = await runAgentProcess(cli, ['-c', AUTH_STORE, 'login', 'status'], { backend: 'codex', timeoutMs: 10_000 });
     const apiKey = cli.env?.CODEX_API_KEY?.trim();
@@ -27,7 +83,8 @@ async function checkStatus({ cli }) {
     }
     const status = `${stdout}\n${stderr}`;
     if (code === 0 || (code === 1 && apiKey && /not logged in/i.test(status))) {
-      return { installed: true, loggedIn: true };
+      const defaultModel = await readDefaultModel(cli);
+      return { installed: true, loggedIn: true, defaultModel };
     }
     if (AUTH_FAILURE.test(status)) {
       return { installed: true, loggedIn: false, reason: 'notLoggedIn', error: 'Run codex login or set CODEX_API_KEY.' };

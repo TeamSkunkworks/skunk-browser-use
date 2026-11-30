@@ -32,7 +32,6 @@ export async function getAgentStatus(backend, { force = false } = {}) {
   const entry = { pending: true };
   entry.promise = (async () => {
     const base = { backend, supportsImages: adapter.supportsImages, availableModels: [], cliPath: cli?.path };
-    if (!cli) return { ...base, installed: false, loggedIn: false, reason: 'missing', error: missingCli(backend) };
     try {
       return { ...base, ...(await adapter.checkStatus({ cli })) };
     } catch (err) {

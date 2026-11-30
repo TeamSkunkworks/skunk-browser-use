@@ -5,7 +5,6 @@ const CHECK_FAILURE_STATES = {
   timeout: 'checkTimeout',
   exited: 'checkFailed',
   noModels: 'checkFailed',
-  unsupported: 'checkFailed',
   backendMismatch: 'checkFailed',
 };
 
@@ -37,7 +36,10 @@ export function createStatusVerifier({
           };
       onStatus?.(status);
 
-      if (!status.loggedIn && CHECK_FAILURE_STATES[status.reason]) {
+      if (status.reason === 'unsupported') {
+        onBadgeChange?.(t('diag.login.unsupported'), 'warning');
+        onStateChange?.('unsupported');
+      } else if (!status.loggedIn && CHECK_FAILURE_STATES[status.reason]) {
         onBadgeChange?.(t('agy.badge.checkFailed'), 'warning');
         onStateChange?.(CHECK_FAILURE_STATES[status.reason]);
       } else if (!status.installed) {

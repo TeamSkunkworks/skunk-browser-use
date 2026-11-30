@@ -462,15 +462,15 @@ run('에이전트 백엔드: 자동 선택은 CLI 기본 모델을 쓰고 진행
       const msg = JSON.parse(String(raw));
       messages.push(msg);
       if (msg.type === 'check_status') {
-        const backend = msg.backend ?? 'grok';
+        const backend = msg.backend ?? 'codex';
         ws.send(JSON.stringify({
           type: 'status_result',
           id: msg.id,
           backend,
-          supportsImages: backend === 'codex',
+          supportsImages: true,
           installed: true,
           loggedIn: true,
-          availableModels: backend === 'codex' ? ['example-high'] : [],
+          defaultModel: backend === 'codex' ? 'example-default' : undefined,
         }));
       } else if (msg.type === 'query_action') {
         if (messages.filter(({ type }) => type === 'query_action').length === 1) {
@@ -482,45 +482,37 @@ run('에이전트 백엔드: 자동 선택은 CLI 기본 모델을 쓰고 진행
     });
   };
 
-  return openSidepanel({ bridge, storage: { uiLocale: 'en', execScope: 'local-read', modelScreenEnabled: true } }, async (page) => {
+  return openSidepanel({ bridge, storage: { uiLocale: 'en' } }, async (page) => {
     await waitForReady(page);
     assert.ok(messages.some((msg) => msg.type === 'check_status' && !('backend' in msg)));
     await page.click('#btnOpenSettings');
     assert.strictEqual(await page.locator('#drawerBackendSelect').inputValue(), '');
-    assert.strictEqual(await page.locator('#drawerCliLabel').textContent(), 'Grok CLI');
-    assert.strictEqual(await page.locator('#drawerModelScreenToggle').isDisabled(), true);
-    await waitForText(page, '#drawerModelScreenHint', 'Grok cannot receive model screenshots');
+    assert.strictEqual(await page.locator('#drawerCliLabel').textContent(), 'Codex CLI');
     await page.click('#btnCloseSettings');
 
-    assert.deepStrictEqual(await page.locator('#composerModelSelect option').allTextContents(), ['CLI default model']);
-    await page.locator('#promptInput').evaluate((input) => {
-      const clipboardData = new DataTransfer();
-      clipboardData.items.add(new File(['data'], 'paste.png', { type: 'image/png' }));
-      input.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, clipboardData }));
-    });
-    await waitForText(page, '#attachmentHint', 'Grok cannot receive image attachments');
+    const model = page.locator('#composerModelSelect');
+    assert.deepStrictEqual(await model.locator('option').allTextContents(), ['example-default (CLI default)']);
+    assert.strictEqual(await model.inputValue(), 'default');
+
     await submitGoal(page, GOAL);
     const first = await firstQuery;
     const prepared = messages.find((msg) => msg.type === 'prepare_session');
-    assert.strictEqual(prepared?.backend, 'grok');
-    assert.strictEqual(prepared.screenToModel, false);
-    assert.strictEqual(first.backend, 'grok');
-    assert.strictEqual(first.screenToModel, false);
+    assert.strictEqual(prepared?.backend, 'codex');
+    assert.strictEqual(first.backend, 'codex');
     for (const field of ['model', 'effort', 'screenshot', 'attachments']) assert.ok(!(field in first), field);
     assert.strictEqual(await page.locator('#drawerBackendSelect').isDisabled(), true);
 
     await page.evaluate(async () => {
-      await chrome.storage.local.set({ agentBackend: 'codex' });
-      chrome.storage.onChanged.emit({ agentBackend: { newValue: 'codex' } }, 'local');
+      await chrome.storage.local.set({ agentBackend: 'claude' });
+      chrome.storage.onChanged.emit({ agentBackend: { newValue: 'claude' } }, 'local');
     });
     await waitForReady(page);
-    await waitForText(page, '#drawerCliLabel', 'Codex CLI');
-    assert.ok(messages.some((msg) => msg.type === 'check_status' && msg.backend === 'codex'));
-    assert.deepStrictEqual(await page.locator('#composerModelSelect option').allTextContents(), ['example-high', 'CLI default model']);
+    await waitForText(page, '#drawerCliLabel', 'Claude Code CLI');
+    assert.ok(messages.some((msg) => msg.type === 'check_status' && msg.backend === 'claude'));
+    assert.deepStrictEqual(await model.locator('option').allTextContents(), ['CLI default model']);
     socket.send(JSON.stringify({ type: 'action_result', id: first.id, success: true, action: { action: 'snapshot' } }));
     await waitForText(page, '.turn-answer', 'Pinned backend finished');
-    assert.deepStrictEqual(messages.filter(({ type }) => type === 'query_action').map(({ backend }) => backend), ['grok', 'grok']);
-    assert.strictEqual(await page.locator('#drawerModelScreenToggle').isDisabled(), false);
+    assert.deepStrictEqual(messages.filter(({ type }) => type === 'query_action').map(({ backend }) => backend), ['codex', 'codex']);
   });
 });
 
@@ -534,7 +526,7 @@ run('에이전트 백엔드: 자동 선택이 끝난 뒤에만 모델과 추론 
       availableModels: ['example-high'],
     })));
   });
-  return openSidepanel({ bridge, storage: { preferredEffort: 'low' } }, async (page) => {
+  return openSidepanel({ bridge, storage: { uiLocale: 'en', preferredEffort: 'low' } }, async (page) => {
     const releaseStatus = await pendingStatus.promise;
     const model = page.locator('#composerModelSelect');
     const effort = page.locator('#composerEffortSelect');
@@ -543,11 +535,42 @@ run('에이전트 백엔드: 자동 선택이 끝난 뒤에만 모델과 추론 
 
     releaseStatus();
     await waitForReady(page);
+    assert.strictEqual(await model.inputValue(), 'default');
+    await waitForText(page, '#composerModelSelect option[value=default]', 'CLI default (name unavailable)');
+    assert.match(await model.getAttribute('title'), /couldn't verify the Codex default model name/);
     await model.selectOption('example-high');
     await effort.selectOption('high');
     assert.deepStrictEqual(await page.evaluate(() => chrome.storage.local.get([
       'preferredModelCodex', 'preferredEffortCodex', 'preferredEffort',
     ])), { preferredModelCodex: 'example-high', preferredEffortCodex: 'high', preferredEffort: 'low' });
+  });
+});
+
+run('에이전트 백엔드: Grok은 선택할 수 없고 기존 설정과 자동 선택에는 미지원 사유를 안내한다', () => {
+  const bridge = (ws) => ws.onMessage((raw) => {
+    const { id, type, backend = 'grok' } = JSON.parse(String(raw));
+    if (type !== 'check_status') return;
+    const status = backend === 'grok'
+      ? { installed: false, loggedIn: false, reason: 'unsupported' }
+      : { installed: true, loggedIn: true, supportsImages: true };
+    ws.send(JSON.stringify({ type: 'status_result', id, backend, ...status }));
+  });
+  return openSidepanel({ bridge, storage: { uiLocale: 'en', agentBackend: 'grok' } }, async (page) => {
+    const banner = '#connectionBannerTitle';
+    await waitForText(page, banner, 'Grok is not supported yet');
+    await waitForText(page, '#connectionBannerText', 'tool isolation and turn completion');
+    assert.strictEqual(await page.locator('#btnSend').isDisabled(), true);
+    await page.click('#btnOpenSettings');
+    const select = page.locator('#drawerBackendSelect');
+    const option = select.locator('option[value=grok]');
+    assert.strictEqual(await option.isDisabled(), true);
+    assert.strictEqual(await option.textContent(), 'Grok (unsupported)');
+    await waitForText(page, '#agyDrawerBadge', 'Unsupported CLI version');
+    await select.selectOption('claude');
+    await waitForReady(page);
+    await select.selectOption('');
+    await waitForText(page, banner, 'Grok is not supported yet');
+    assert.strictEqual(await page.locator('#btnSend').isDisabled(), true);
   });
 });
 

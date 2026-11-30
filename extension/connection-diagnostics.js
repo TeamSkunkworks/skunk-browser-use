@@ -53,6 +53,7 @@ function statusGuidance(status, guidance) {
 function cliPathRow(status, params) {
   if (!status) return statusFailedRow('agyPath', params);
   const path = (status.backend && status.backend !== 'agy' ? status.cliPath : status.agyPath || status.cliPath) || t('diag.agyPath.unknown');
+  if (!status.installed && status.reason === 'unsupported') return row('agyPath', 'skip', path, '', params);
   if (!status.installed) {
     const guidance = t(status.reason === 'backendMismatch' ? 'conn.backendMismatch' : 'diag.agyPath.guidance', params);
     return row('agyPath', 'fail', path, statusGuidance(status, guidance), params);
@@ -64,12 +65,16 @@ function cliLoginRow(status, params) {
   if (!status) return statusFailedRow('agyLogin', params);
   if (status.loggedIn) {
     const count = status.availableModels?.length ?? 0;
-    const value = count || !status.backend || status.backend === 'agy'
-      ? t('diag.login.ok', { count })
-      : t('diag.login.cliDefault');
-    return row('agyLogin', 'ok', value, statusGuidance(status), params);
+    const defaultModel = status.backend === 'codex' && status.defaultModel;
+    const value = defaultModel
+      ? t('diag.login.namedDefault', { model: defaultModel })
+      : count || !status.backend || status.backend === 'agy'
+        ? t('diag.login.ok', { count })
+        : t('diag.login.cliDefault');
+    const modelGuidance = status.backend === 'codex' && !defaultModel ? t('model.codexDefaultUnavailable') : '';
+    return row('agyLogin', 'ok', value, statusGuidance(status, modelGuidance), params);
   }
-  if (!status.installed && status.reason !== 'backendMismatch') {
+  if (!status.installed && !['backendMismatch', 'unsupported'].includes(status.reason)) {
     return row('agyLogin', 'skip', t('diag.login.skipNotInstalled', params), '', params);
   }
   const [valueKey, guidanceKey] = LOGIN_FAILURE_KEYS[status.reason] || ['diag.login.error', 'diag.login.errorGuidance'];

@@ -33,7 +33,10 @@ function fakeCli(replies, env = {}) {
         if (reply.onKill) reply.onKill(() => child.emit('close', null));
         else if (reply.onStarted) queueMicrotask(() => child.emit('close', null));
       };
-      child.stdin.setEncoding('utf8').on('data', (chunk) => { call.input += chunk; });
+      child.stdin.setEncoding('utf8').on('data', (chunk) => {
+        call.input += chunk;
+        reply.onInput?.(chunk, child.stdout);
+      });
       child.stdin.on('finish', () => {
         if (reply.error) {
           child.emit('error', reply.error);
@@ -435,6 +438,50 @@ test('Claude maps auth failures reported on stdout even without session metadata
   });
 });
 
+function codexCatalogProbe({
+  layers = [{ name: { type: 'user' }, config: { model: 'not-used-by-isolated-exec' } }],
+  result = { data: [{ model: 'other' }, { id: 'picker-id', model: 'gpt-default', isDefault: true }], nextCursor: null },
+  error,
+} = {}) {
+  return {
+    onInput(chunk, stdout) {
+      const { id, method } = JSON.parse(chunk);
+      if (method === 'initialize') stdout.write(`${JSON.stringify({ id, result: {} })}\n`);
+      else if (method === 'config/read') stdout.write(`${JSON.stringify({ id, result: { layers } })}\n`);
+      else if (method === 'model/list') stdout.write(`${JSON.stringify({ id, result: error ? undefined : result, error })}\n`);
+    },
+  };
+}
+
+test('Codex displays one reported default without pinning it in exec', async () => {
+  const cli = fakeCli([
+    { stderr: 'Logged in using ChatGPT' }, codexCatalogProbe(),
+    codexTurn('Done', { input_tokens: 5, output_tokens: 2 }),
+  ]);
+  const status = await codexBackend.checkStatus({ cli });
+  assert.equal(status.defaultModel, 'gpt-default');
+  const messages = cli.calls[1].input.trim().split('\n').map(JSON.parse);
+  assert.deepEqual(messages.map(({ method }) => method), ['initialize', 'initialized', 'config/read', 'model/list']);
+  const transport = codexBackend.createTransport({ cli, cwd });
+  await transport.request('First turn');
+  assert.ok(cli.calls[2].args.every((arg) => !arg.startsWith('--model')));
+  await transport.close();
+});
+
+test('Codex stays ready without guessing a model when metadata is ambiguous, unavailable or from a custom catalog', async () => {
+  for (const probe of [
+    codexCatalogProbe({ result: { data: [{ model: 'not-marked-default' }] } }),
+    codexCatalogProbe({ result: { data: [{ model: 'one', isDefault: true }, { model: 'two', isDefault: true }] } }),
+    codexCatalogProbe({ error: { code: -32601, message: 'Method not found' } }),
+    codexCatalogProbe({ layers: [{ name: { type: 'user' }, config: { model_catalog_json: 'custom.json' } }] }),
+  ]) {
+    const cli = fakeCli([{ stderr: 'Logged in using ChatGPT' }, probe]);
+    const status = await codexBackend.checkStatus({ cli });
+    assert.equal(status.loggedIn, true);
+    assert.equal(status.defaultModel, undefined);
+  }
+});
+
 test('Codex and Claude status distinguish authentication, execution errors, and missing binaries', async () => {
   assert.equal((await codexBackend.checkStatus({ cli: null })).reason, 'notInstalled');
   assert.equal((await claudeBackend.checkStatus({ cli: null })).reason, 'notInstalled');
@@ -444,6 +491,7 @@ test('Codex and Claude status distinguish authentication, execution errors, and 
   const codex = fakeCli([
     { code: 1, stderr: 'Not logged in\n' },
     { stderr: 'Logged in using ChatGPT\n' },
+    codexCatalogProbe(),
     { code: 1, stderr: 'Error checking login status: keyring unavailable\n' },
   ], { AGY_BRIDGE_TOKEN: 'fake-bridge-token' });
   assert.equal((await codexBackend.checkStatus({ cli: codex })).reason, 'notLoggedIn');
@@ -454,11 +502,14 @@ test('Codex and Claude status distinguish authentication, execution errors, and 
   const loggedOut = { code: 1, stderr: 'Not logged in\n' };
   const codexKey = fakeCli([
     loggedOut,
+    codexCatalogProbe(),
     { code: 1, events: [{ type: 'turn.failed', error: { message: '401 Unauthorized: Incorrect API key provided' } }] },
     loggedOut,
     { stderr: 'Logged in using ChatGPT\n' },
     loggedOut,
+    codexCatalogProbe(),
     { stderr: 'Logged in using ChatGPT\n' },
+    codexCatalogProbe(),
   ], { CODEX_API_KEY: 'fake-key' });
   assert.equal((await codexBackend.checkStatus({ cli: codexKey })).loggedIn, true);
   const transport = codexBackend.createTransport({ cli: codexKey, cwd });

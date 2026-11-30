@@ -120,7 +120,7 @@ export function createAgentProcessScope(cli, cwd, backend) {
   };
 }
 
-export function runAgentProcess(cli, args, { cwd, backend, signal, input, onLine, timeoutMs, pendingExits } = {}) {
+export function runAgentProcess(cli, args, { cwd, backend, signal, input, onLine, keepStdinOpen, timeoutMs, pendingExits } = {}) {
   return new Promise((resolve, reject) => {
     signal?.throwIfAborted();
     const proc = cli.spawn(args, { cwd, env: childEnvironment(cli.env, backend) });
@@ -185,7 +185,7 @@ export function runAgentProcess(cli, args, { cwd, backend, signal, input, onLine
       lines = createInterface({ input: proc.stdout, crlfDelay: Infinity });
       lines.on('line', (line) => {
         if (settled) return;
-        try { onLine(line); } catch (err) { finish(err); }
+        try { onLine(line, proc.stdin); } catch (err) { finish(err); }
       });
     } else {
       proc.stdout.setEncoding('utf8').on('data', (text) => {
@@ -193,6 +193,7 @@ export function runAgentProcess(cli, args, { cwd, backend, signal, input, onLine
         if (stdout.length > OUTPUT_LIMIT) finish(new Error('CLI output exceeded the status limit'));
       });
     }
-    proc.stdin.end(input);
+    if (keepStdinOpen) proc.stdin.write(input);
+    else proc.stdin.end(input);
   });
 }

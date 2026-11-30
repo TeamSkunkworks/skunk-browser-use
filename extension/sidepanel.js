@@ -240,7 +240,16 @@ function renderConfirmRiskyActionsUI() {
   }
 }
 function modelChipLabel(id) {
-  if (!id || id === 'default') return t(effectiveAgentBackend() === 'agy' ? 'model.default' : 'model.cliDefault');
+  if (!id || id === 'default') {
+    const backend = effectiveAgentBackend();
+    if (backend === 'agy') return t('model.default');
+    if (backend === 'codex' && agentState.loggedIn) {
+      return agentState.defaultModel
+        ? t('model.cliDefaultNamed', { model: agentState.defaultModel })
+        : t('model.cliDefaultUnnamed');
+    }
+    return t('model.cliDefault');
+  }
   if (effectiveAgentBackend() !== 'agy') return id;
   const words = [];
   for (const part of String(id).split('-')) {
@@ -261,9 +270,19 @@ function renderModelOptions(baseModels) {
   for (const id of ids) {
     const opt = document.createElement('option');
     opt.value = id;
-    opt.textContent = modelChipLabel(id);
+    if (id !== 'default') opt.textContent = modelChipLabel(id);
     composerModelSelect.appendChild(opt);
   }
+  renderDefaultModelOption();
+}
+
+function renderDefaultModelOption() {
+  const option = composerModelSelect?.querySelector('option[value="default"]');
+  if (!option) return;
+  option.textContent = modelChipLabel('default');
+  composerModelSelect.title = effectiveAgentBackend() === 'codex' && agentState.loggedIn && !agentState.defaultModel
+    ? t('model.codexDefaultUnavailable')
+    : '';
 }
 
 function setModelValue(value) {
@@ -295,9 +314,8 @@ function renderAgentModels() {
     ? baseModelIds(models)
     : [...new Set(models.filter((id) => typeof id === 'string' && id && id !== 'default'))];
   renderModelOptions(ids);
-  const fallback = agentState.defaultModel;
-  const model = backend === 'agy' ? resolveSelectedModel(ids, saved, fallback)
-    : [saved, fallback].find((id) => id === 'default' || ids.includes(id)) || 'default';
+  const model = backend === 'agy' ? resolveSelectedModel(ids, saved, agentState.defaultModel)
+    : ids.includes(saved) ? saved : 'default';
   setModelValue(model);
   renderEffortOptions();
 }
@@ -581,16 +599,18 @@ function connectionStates() {
       title: t('conn.timeout.title', params),
       banner: { icon: 'alert', title: t('conn.timeout.bannerTitle', params), text: [t('conn.timeout.text')], retry: retryCheck },
     },
+    unsupported: {
+      dot: 'warning',
+      title: t('diag.login.unsupported'),
+      banner: { icon: 'alert', title: t('conn.unsupported.title', params), text: [t('conn.unsupported.text', params)], retry: retryCheck },
+    },
     checkFailed: {
       dot: 'warning',
       title: t('conn.failed.title', params),
       banner: {
         icon: 'alert',
         title: t('conn.failed.bannerTitle', params),
-        text: [t({
-          backendMismatch: 'conn.backendMismatch',
-          unsupported: 'conn.unsupported.text',
-        }[agentState.reason] || 'conn.failed.text', params)],
+        text: [t(agentState.reason === 'backendMismatch' ? 'conn.backendMismatch' : 'conn.failed.text', params)],
         retry: retryCheck,
       },
     },
@@ -650,6 +670,7 @@ const AGY_BADGE_KEYS = [
   'conn.token.title',
   'agy.badge.notInstalled',
   'agy.badge.checkFailed',
+  'diag.login.unsupported',
   'agy.badge.notLoggedIn',
   'agy.badge.loggedIn',
 ];
@@ -688,8 +709,7 @@ function renderLocale() {
   applyTranslations();
   renderConfirmRiskyActionsUI();
   renderPromptPlaceholder();
-  const defaultModelOption = composerModelSelect?.querySelector('option[value="default"]');
-  if (defaultModelOption) defaultModelOption.textContent = modelChipLabel('default');
+  renderDefaultModelOption();
   renderEffortOptions();
   renderModelScreenAvailability();
   setConnectionState(currentConnectionState);
