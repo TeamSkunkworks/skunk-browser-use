@@ -2994,7 +2994,7 @@ run('비밀 참조로 채운 입력칸을 일반 텍스트로 교체하면 관�
   }),
 );
 
-run('한 글자 비밀 입력값은 다른 입력칸을 가리거나 라벨 숫자를 지우지 않는다', () =>
+run('저장된 한 글자 비밀 값은 단독으로 나타날 때 가리고 입력 길이 표기는 남긴다', () =>
   withController('/secret-short-value', async ({ page, ctl }) => {
     await page.setContent(`<fieldset><legend>Step 1: Item 10</legend>
 <label for="slot1">Code</label><input id="slot1" maxlength="1">
@@ -3011,9 +3011,10 @@ run('한 글자 비밀 입력값은 다른 입력칸을 가리거나 라벨 숫�
     const { interactiveElements } = await ctl.takeSnapshot(TAB_ID);
     const rows = formatObservationLines(interactiveElements);
     assert.match(rows, /textbox "Code" value="\(filled, 1 chars\)"/);
-    assert.match(rows, /textbox "Quantity" group "Step 1: Item 10" value="1"/);
+    assert.match(rows, /textbox "Quantity" group "Step •••: Item 10" value="•••"/);
+    assert.match(rows, /textbox "Quantity" group "Step 2: Item 20" value="2"/);
     assert.match((await ctl.readText(TAB_ID, { ref: refs.slot1 })).detail, /\n\(filled, 1 chars\)$/);
-    assert.match((await ctl.readText(TAB_ID, { ref: refs.qty })).detail, /\n1$/);
+    assert.match((await ctl.readText(TAB_ID, { ref: refs.qty })).detail, /\n•••$/);
   }),
 );
 

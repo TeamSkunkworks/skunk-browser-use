@@ -1026,6 +1026,53 @@ test('extension-side fallback scrubbing respects per-value domain scope', async 
   assert.equal(snapshot.visibleText.includes(SECRET), true);
 });
 
+test('isolated snapshots and ref reads scrub a one-character secret in a replacement input', async () => {
+  const { controller } = createObservationHarness();
+  controller.rememberStoredSecrets(
+    controller.storedSecretsByTab.get(1), 'm2', ['123', '1'], null, ['login.example.com'],
+  );
+  const marker = '(filled, 1 chars)';
+  const input = (type) => ({
+    nodeType: 1,
+    tagName: 'INPUT',
+    type,
+    value: '1',
+    getAttribute: (name) => ({ type, maxlength: '1' })[name] ?? null,
+  });
+  const inputs = {
+    '[data-agy-ref="1"]': input('text'),
+    '[data-agy-ref="2"]': input('password'),
+  };
+  const evaluate = controller.evaluate;
+  controller.evaluate = (target, expression, options) => {
+    if (options.contextId && expression.includes('interactiveElements')) {
+      return {
+        url: LOGIN,
+        interactiveElements: [
+          { ref: 1, tag: 'input', type: 'text', text: '1', value: '1', context: { kind: 'group', text: 'Step 1: Item 10' } },
+          { ref: 2, tag: 'input', type: 'password', text: marker, value: marker, flags: { isPassword: true } },
+        ],
+      };
+    }
+    if (options.contextId && expression.includes("source: 'ref ")) {
+      return new Function('document', `return ${expression}`)({ querySelector: (selector) => inputs[selector] });
+    }
+    return evaluate(target, expression, options);
+  };
+
+  const { interactiveElements: [replacement, password] } = await controller.takeSnapshot(1);
+  assert.equal(replacement.value, '•••');
+  assert.equal(replacement.text, '•••');
+  assert.equal(replacement.context.text, 'Step •••: Item 10');
+  assert.equal(password.value, marker);
+
+  const replacementRead = await controller.readText(1, { ref: '1' });
+  assert.match(replacementRead.detail, /\n•••$/);
+  assert.equal(replacementRead.download.text, '•••');
+  const passwordRead = await controller.readText(1, { ref: '2' });
+  assert.equal(passwordRead.download.text, marker);
+});
+
 test('observation scrubbing masks stored values that look like length markers', async () => {
   const secret = '(filled, 5 chars)';
   const selfMaskingSecret = '(filled, 18 chars)';

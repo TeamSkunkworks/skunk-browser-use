@@ -246,7 +246,7 @@ export function buildReadTextScript(ref, storedSecretValues = []) {
         return { ok: true, text: text ? ('(filled, ' + text.length + ' chars)') : '', source: 'ref ${cleanRef}', generatedMask: true };
       }
       const masked = fieldValue ? text : maskSensitivePlainText(text);
-      return { ok: true, text: masked, source: 'ref ${cleanRef}', fieldValue };
+      return { ok: true, text: masked, source: 'ref ${cleanRef}' };
     })()`;
   }
   return `(() => {

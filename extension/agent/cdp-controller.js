@@ -766,10 +766,9 @@ function storedSecretScrubber(secretEntries, boundShortValues = true) {
     return false;
   };
   const hiddenMask = boundShortValues && hasStoredValue('•••') ? '' : '•••';
-  return (text, { preserveSingleCharacter = false, generatedMask = false } = {}) => typeof text === 'string'
+  return (text, { generatedMask = false } = {}) => typeof text === 'string'
     ? text.replace(pattern, (match, existingMask) => {
       if (boundShortValues && existingMask) return hasStoredValue(match, generatedMask && match === text ? 2 : 1) ? hiddenMask : match;
-      if (preserveSingleCharacter && match.length === 1) return match;
       let length = String(match.length);
       while (boundShortValues && values.has(`(filled, ${length} chars)`)) length = `0${length}`;
       const mask = `(filled, ${length} chars)`;
@@ -786,10 +785,9 @@ export function scrubSnapshotOutput(snapshot, secretEntries = [], isolated = fal
   if (!snapshot || typeof snapshot !== 'object' || !Array.isArray(secretEntries) || !secretEntries.length) return snapshot;
   const scrub = storedSecretScrubber(secretEntries);
   const scrubContext = (context) => {
-    const options = { preserveSingleCharacter: isolated };
-    if (typeof context === 'string') return scrub(context, options);
+    if (typeof context === 'string') return scrub(context);
     if (context && typeof context === 'object' && typeof context.text === 'string') {
-      return { ...context, text: scrub(context.text, options) };
+      return { ...context, text: scrub(context.text) };
     }
     return context;
   };
@@ -799,7 +797,6 @@ export function scrubSnapshotOutput(snapshot, secretEntries = [], isolated = fal
       const fieldValue = isolated && (item.tag === 'input' || item.tag === 'textarea');
       const { isSecret, isPassword, isPayment, isIdentity } = item.flags || {};
       const scrubField = (text) => scrub(text, {
-        preserveSingleCharacter: fieldValue && text.length === 1,
         generatedMask: fieldValue && Boolean(isSecret || isPassword || isPayment || isIdentity),
       });
       return {
@@ -3801,7 +3798,6 @@ export class CdpController {
       if (!raw?.ok) return { ok: false, reason: raw?.reason || 'not_found' };
       const rawText = String(raw.text ?? '');
       let text = storedSecretScrubber(storedSecretValues)(rawText, {
-        preserveSingleCharacter: isolated && raw.fieldValue === true && rawText.length === 1,
         generatedMask: isolated && raw.generatedMask === true,
       });
       if (ref && (frameId || sessionId)) {
