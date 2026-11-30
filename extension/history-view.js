@@ -47,7 +47,7 @@ export function createHistoryView({
   doc = document,
 }) {
   const {
-    drawer, title, btnBack, btnClear, search, listView, list, detailView, detailScroll, opener,
+    drawer, title, btnBack, btnClear, search, listView, list, openNotice, detailView, detailScroll, opener,
     outcomeFilter, periodFilter, dateRange, dateFrom, dateTo, dateError,
   } = elements;
   let openThreadId = null;
@@ -333,18 +333,20 @@ export function createHistoryView({
     return wrapper;
   }
 
-  async function showList() {
+  async function showList(notice = '') {
     detailSeq += 1;
     openThreadId = null;
     title.textContent = t('history.title');
     detailView.classList.add('hidden');
     detailView.replaceChildren();
+    openNotice.textContent = notice;
+    openNotice.classList.toggle('hidden', !notice);
     listView.classList.remove('hidden');
     btnClear.classList.remove('hidden');
     await renderList();
   }
 
-  async function showDetail(id, triggerEl = null) {
+  async function showDetail(id, triggerEl = null, missingNotice = '') {
     const seq = ++detailSeq;
     const thread = await store.get(id);
     if (seq !== detailSeq || !isOpen()) return;
@@ -355,7 +357,7 @@ export function createHistoryView({
         triggerEl.replaceWith(hint);
         return;
       }
-      await showList();
+      await showList(missingNotice);
       return;
     }
     openThreadId = id;
@@ -373,15 +375,15 @@ export function createHistoryView({
     listExports = nextExports;
   }
 
-  async function open({ threadId = null } = {}) {
+  async function open({ threadId = null, notice = '' } = {}) {
     drawer.classList.remove('hidden');
     refreshExportActions();
     syncBackgroundInert(drawer);
     if (threadId) {
-      await showDetail(threadId);
+      await showDetail(threadId, null, notice);
       return;
     }
-    await showList();
+    await showList(notice);
     search.focus();
   }
 

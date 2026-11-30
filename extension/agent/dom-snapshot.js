@@ -1400,7 +1400,7 @@ export function formatObservationLine(item) {
   const role = collapseObservationLineBreaks(item?.role || item?.tag || 'element');
   const name = clipText(flatObservationField(item?.ariaLabel || item?.placeholder || item?.text || item?.name || ''), 80);
   const parts = [`${ref}${role} ${quoteObservationText(name)}`];
-  if (item?.context?.text) parts.push(`${item.context.kind} ${JSON.stringify(item.context.text)}`);
+  if (item?.context?.text) parts.push(`${item.context.kind} ${JSON.stringify(collapseObservationLineBreaks(item.context.text))}`);
   const rawValue = item?.value;
   const isSensitive = isSensitiveValue(item?.flags) || item?.type === 'password';
   const isToggle = item?.type === 'checkbox' || item?.type === 'radio';

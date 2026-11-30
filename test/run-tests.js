@@ -934,6 +934,24 @@ async function testSensitiveDataMasking() {
       assert.equal(external.externalFrameUrls.length, 1);
     }
     assert.equal(fingerprintOfDoc(withFrame(makeDoc()), true).needsExternalFrames, false);
+    const withShadowFrame = (frame) => {
+      const shadowRoot = { querySelectorAll: (selector) => (selector === 'iframe, frame' ? [frame] : []) };
+      return { ...makeDoc(), querySelectorAll: (selector) => (selector === '*' ? [{ shadowRoot }] : []) };
+    };
+    const shadowFrame = (bodyText) => withShadowFrame(makeFrame(makeDoc({ bodyText })));
+    const shadowBefore = fingerprintOfDoc(shadowFrame('alpha'), true);
+    assert.ok(shadowBefore.fingerprint);
+    assert.equal(shadowBefore.needsExternalFrames, false);
+    assert.notEqual(fingerprintOfDoc(shadowFrame('bravo'), true).fingerprint, shadowBefore.fingerprint);
+
+    const crossUrl = 'https://widget.example/';
+    const crossShadowDoc = withShadowFrame({ ...makeFrame(null), src: crossUrl });
+    assert.equal(fingerprintOfDoc(crossShadowDoc), '');
+    const crossShadow = fingerprintOfDoc(crossShadowDoc, true);
+    assert.ok(crossShadow.fingerprint);
+    assert.equal(crossShadow.needsExternalFrames, true);
+    assert.deepEqual(crossShadow.externalFrameUrls, [crossUrl]);
+
     assert.equal(fingerprintOfDoc(deepest, true).fingerprint, '');
     assert.equal(fingerprintOfDoc(crowded, true).fingerprint, '');
     const externalCrowded = makeDoc({ frames: Array.from({ length: 17 }, () => makeFrame(null, { shown: false })) });
@@ -8579,6 +8597,14 @@ function testFormatObservationLine() {
   assert.strictEqual(formatObservationLine({ ref: 7, role: 'button', type: 'file', text: 'Choose file' }), '[7] button "Choose file" file-input');
   assert.strictEqual(formatObservationLine({ ref: 9, role: 'button', type: 'file', text: 'Attach', hidden: true, inViewport: false, direction: 'above' }), '[9] button "Attach" file-input (hidden)');
   assert.strictEqual(formatObservationLine({ ref: 8, role: 'button', type: 'button', text: 'Go' }), '[8] button "Go"');
+
+  for (const separator of ['\n', '\r\n', '\r', '\v', '\f', '\u0085', '\u2028', '\u2029']) {
+    const button = { role: 'button', text: 'Open' };
+    const item = { ...button, ref: 1, context: { kind: 'in', text: `Orders${separator}"Pending"` } };
+    const line = String.raw`[1] button "Open" in "Orders \"Pending\""`;
+    assert.strictEqual(formatObservationLine(item), line);
+    assert.strictEqual(formatObservationLines([item, { ...button, ref: 2 }]), `${line}\n[2] button "Open"`);
+  }
 
   const fullItem = {
     ref: 42,

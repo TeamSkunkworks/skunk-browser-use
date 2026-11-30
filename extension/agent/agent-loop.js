@@ -1440,12 +1440,16 @@ export class AgentLoop {
           }
         }
         if (this.needsPlanApproval) {
-          const approved = await this.requestPlanApproval(snapshot, logs, repeat.repeatNote);
+          const planFailure = await this.requestPlanApproval(snapshot, logs, repeat.repeatNote);
           if (this.isStopped) break;
-          if (!approved && !this.pauseRequested) {
+          if (planFailure && !planFailure.paused) {
+            return this.failStepQuery(snapshot, planFailure.error || '행동 결정 실패');
+          }
+          if (!this.planApproved && !this.pauseRequested && !planFailure?.paused) {
             throw new Error('실행 전 계획 승인이 필요합니다.');
           }
           this.restoreStepState(stepBackup);
+          if (planFailure?.paused) await this.enterPause();
           continue;
         }
         const modelFrame = await this.captureModelFrame();
@@ -2570,7 +2574,7 @@ export class AgentLoop {
   }
 
   async requestPlanApproval(snapshot, logs, repeatNote) {
-    if (!this.onConfirmPlan) return false;
+    if (!this.onConfirmPlan) return;
     this.onStatusChange({ status: 'thinking', text: '실행 계획 작성 중...' });
 
     const queryAbortController = new AbortController();
@@ -2588,7 +2592,7 @@ export class AgentLoop {
         { signal: queryAbortController.signal },
       ));
     } catch (err) {
-      if (this.isStopped || queryAbortController.signal.reason === 'paused') return false;
+      if (this.isStopped || queryAbortController.signal.reason === 'paused') return;
       throw err;
     } finally {
       if (this.turnAbortController === queryAbortController) {
@@ -2596,10 +2600,11 @@ export class AgentLoop {
       }
     }
 
-    if (this.isStopped) return false;
-    if (this.pauseRequested) return false;
+    if (this.isStopped) return;
     const tokens = Number(bridgeResponse?.usage?.totalTokens || bridgeResponse?.usage?.total_tokens || bridgeResponse?.tokens || 0);
     if (tokens > 0) this.totalTokens += tokens;
+    if (bridgeResponse?.success === false) return bridgeResponse;
+    if (this.pauseRequested) return;
 
     const action = bridgeResponse?.action || {};
     const expectedHosts = Array.isArray(action.expectedHosts)
@@ -2634,18 +2639,17 @@ export class AgentLoop {
       if (this.runStartedAt) this.runStartedAt += Math.max(0, Date.now() - waitStartedAt);
     }
 
-    if (decision === 'paused' || this.pauseRequested) return false;
+    if (decision === 'paused' || this.pauseRequested) return;
 
     if (decision === 'approve' && !this.isStopped) {
       this.planApproved = true;
       this.onStatusChange({ status: 'running', text: '작업 진행 중' });
-      return true;
+      return;
     }
 
     const reason = '계획 승인이 취소되어 실행을 중지했습니다.';
     this.stop(reason);
     this.onStatusChange({ status: 'stopped', text: reason });
-    return false;
   }
 
   async executeAction(action, targetElement) {
