@@ -102,6 +102,7 @@ const btnStop = document.getElementById('btnStop');
 
 const settingsDrawer = document.getElementById('settingsDrawer');
 const drawerLocaleSelect = document.getElementById('drawerLocaleSelect');
+const drawerSendKey = document.getElementById('drawerSendKey');
 const drawerThemeSelect = document.getElementById('drawerThemeSelect');
 const btnCloseSettings = document.getElementById('btnCloseSettings');
 const bridgeDot = document.getElementById('bridgeDot');
@@ -720,6 +721,22 @@ function setUiLocalePreference(value) {
   setLocale(localeFor(preference));
 }
 
+const isMac = /^Mac/i.test(navigator.userAgentData?.platform || navigator.platform);
+const modifiedEnterLabel = isMac ? 'Cmd+Enter' : 'Ctrl+Enter';
+let sendKey = 'enter';
+
+function renderSendKeyHints() {
+  const shortcut = sendKey === 'mod-enter' ? modifiedEnterLabel : 'Enter';
+  btnSend.title = t('composer.sendTitle', { shortcut });
+  btnResume.title = t('composer.resumeTitle', { shortcut });
+}
+
+function applySendKey(value) {
+  sendKey = value === 'mod-enter' ? value : 'enter';
+  setRadioValue('sendKey', sendKey);
+  renderSendKeyHints();
+}
+
 const themeQuery = globalThis.matchMedia?.('(prefers-color-scheme: light)') ?? null;
 let uiThemePreference = 'dark';
 
@@ -741,6 +758,7 @@ function renderLocale() {
   }
   renderConfirmRiskyActionsUI();
   renderPromptPlaceholder();
+  renderSendKeyHints();
   renderDefaultModelOption();
   renderEffortOptions();
   renderGrokAvailability();
@@ -780,6 +798,7 @@ async function init() {
     'confirmRiskyActions',
     'previewPlanBeforeRun',
     'uiLocale',
+    'sendKey',
     'uiTheme',
   ]);
   applyUiTheme(stored.uiTheme);
@@ -787,6 +806,8 @@ async function init() {
   if (drawerLocaleSelect) drawerLocaleSelect.value = initialLocalePreference;
   setLocale(localeFor(initialLocalePreference));
   applyTranslations();
+  drawerSendKey.querySelector('input[value="mod-enter"] + span').textContent = modifiedEnterLabel;
+  applySendKey(stored.sendKey);
   onLocaleChange(renderLocale);
   const port = Number(stored.bridgePort) || 8765;
   bridgeClient.setPort(port);
@@ -851,6 +872,7 @@ async function init() {
       if (drawerUserInstructionsScheduled) drawerUserInstructionsScheduled.checked = applyUserInstructionsToScheduled;
     }
     if (changes.uiLocale) setUiLocalePreference(changes.uiLocale.newValue);
+    if (changes.sendKey) applySendKey(changes.sendKey.newValue);
     if (changes.uiTheme) applyUiTheme(changes.uiTheme.newValue);
     if (changes.scheduledNotificationsEnabled && drawerScheduledNotificationsToggle) {
       drawerScheduledNotificationsToggle.checked = changes.scheduledNotificationsEnabled.newValue !== false;
@@ -3627,6 +3649,11 @@ function toggleSchedFields() {
 }
 
 function handlePromptKeydown(e) {
+  const isSubmitEnter = e.key === 'Enter' && !e.shiftKey && !e.isComposing;
+  const usesModEnter = sendKey === 'mod-enter';
+  const isModEnter = usesModEnter && isSubmitEnter && !e.altKey
+    && (isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey);
+
   if (!slashPopup.classList.contains('hidden') && slashCurrentItems.length > 0) {
     if (e.key === 'ArrowDown') {
       e.preventDefault();
@@ -3640,7 +3667,7 @@ function handlePromptKeydown(e) {
       updateSlashSelection();
       return;
     }
-    if (e.key === 'Enter' || e.key === 'Tab') {
+    if ((e.key === 'Enter' && !isModEnter) || e.key === 'Tab') {
       const inSlashQuery = slashQuery(promptInput.value, promptInput.selectionStart) !== null;
       if (inSlashQuery && slashSelectedIndex >= 0 && slashSelectedIndex < slashCurrentItems.length) {
         e.preventDefault();
@@ -3655,7 +3682,7 @@ function handlePromptKeydown(e) {
     }
   }
 
-  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+  if (isSubmitEnter && (!usesModEnter || isModEnter)) {
     e.preventDefault();
     if (currentAgentLoop?.isPaused) {
       resumeCurrentExecution();
@@ -3730,6 +3757,7 @@ async function applyImportedSettings(settings) {
   if (settings.agentBackend !== undefined) applyAgentBackendPreference(settings.agentBackend);
   if (modelChanges.length) renderAgentModels();
   if (settings.execScope !== undefined) execScope = settings.execScope;
+  if (settings.sendKey !== undefined) applySendKey(settings.sendKey);
   renderExecScope();
   await loadHistorySettings();
   if (settings.siteNotes !== undefined) await siteNoteSettings.load();
@@ -3984,6 +4012,10 @@ function setupSettingsDrawerListeners() {
     const uiLocale = normalizeLocalePreference(drawerLocaleSelect.value);
     setUiLocalePreference(uiLocale);
     await chrome.storage.local.set({ uiLocale });
+  };
+  drawerSendKey.onchange = async () => {
+    applySendKey(radioValue('sendKey'));
+    await chrome.storage.local.set({ sendKey });
   };
   drawerThemeSelect.onchange = async () => {
     applyUiTheme(drawerThemeSelect.value);
