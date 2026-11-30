@@ -1873,6 +1873,85 @@ select option {
   color: var(--text-3);
 }
 
+.import-review {
+  margin: auto;
+  width: min(480px, calc(100% - 24px));
+  max-height: calc(100% - 24px);
+  padding: 16px;
+  border: 1px solid var(--line-strong);
+  border-radius: 16px;
+  background: var(--surface);
+  color: var(--text);
+}
+
+.import-review[open],
+.import-review form {
+  display: flex;
+  flex-direction: column;
+}
+
+.import-review::backdrop {
+  background: rgb(0 0 0 / 55%);
+}
+
+.import-review form {
+  min-height: 0;
+  gap: 8px;
+}
+
+.import-review-body,
+.import-review-choices {
+  display: grid;
+  gap: 8px;
+}
+
+.import-review-body {
+  overflow-y: auto;
+}
+
+.import-review fieldset {
+  min-width: 0;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.import-review legend {
+  padding: 0 4px;
+}
+
+.import-review-choice:not([hidden]) {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 4px;
+}
+
+.import-review-choice input {
+  flex: none;
+  margin-top: 3px;
+}
+
+.import-review-choice span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.import-review-choice bdi {
+  display: block;
+  white-space: pre-wrap;
+}
+
+.import-review-choice bdi:first-child {
+  font-weight: 600;
+}
+
+.import-review-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
 .card {
   overflow: hidden;
   border: 1px solid var(--line);

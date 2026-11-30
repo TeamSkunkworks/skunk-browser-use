@@ -705,6 +705,32 @@
     </div>
   </div>
 
+  <dialog id="settingsImportReview" class="import-review" aria-labelledby="settingsImportTitle" aria-describedby="settingsImportHint">
+    <form method="dialog">
+      <h2 id="settingsImportTitle" class="settings-title" data-i18n="backup.reviewTitle">가져올 항목 확인</h2>
+      <p id="settingsImportHint" class="section-hint" data-i18n="backup.reviewHint">가져올 항목만 선택하세요. 출처를 모르는 파일은 가져오지 마세요.</p>
+      <div class="import-review-body">
+        <fieldset id="importShortcutChoices">
+          <legend data-i18n="backup.reviewShortcuts">단축키</legend>
+          <div class="import-review-choices"></div>
+        </fieldset>
+        <fieldset id="importSiteNoteChoices">
+          <legend data-i18n="backup.reviewSiteNotes">사이트 메모</legend>
+          <div class="import-review-choices"></div>
+          <p id="importSiteNotesSummary" class="section-hint" role="status" hidden></p>
+        </fieldset>
+        <label class="import-review-choice" hidden>
+          <input type="checkbox" id="importEnableSchedules">
+          <span data-i18n="backup.enableSchedules">예약도 켜기 (선택한 단축키 중 파일에서 켜져 있던 예약만 자동 실행)</span>
+        </label>
+      </div>
+      <div class="import-review-actions">
+        <button type="submit" class="btn" value="cancel" autofocus data-i18n="backup.reviewCancel">취소</button>
+        <button type="submit" class="btn btn-primary" value="import" data-i18n="backup.reviewApply">가져오기</button>
+      </div>
+    </form>
+  </dialog>
+
   <script type="module" src="sidepanel.js"></script>
 </body>
 </html>
