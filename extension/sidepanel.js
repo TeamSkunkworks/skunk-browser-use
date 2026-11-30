@@ -2711,16 +2711,20 @@ function promptUserRiskyConfirmation(turn, info) {
       settled = true;
       stopNotice();
       info?.signal?.removeEventListener('abort', onAbort);
+      if (decision === 'paused') {
+        card.remove();
+        resolve(decision);
+        return;
+      }
       card.classList.add('is-resolved');
       for (const button of buttons) button.disabled = true;
       if (statusEl) {
         statusEl.textContent = decisionLabels[decision] || t('risk.resolved');
         statusEl.classList.remove('hidden');
       }
-      if (decision !== 'stop') setTurnStatus(turn, t('risk.running'));
       resolve(decision);
     };
-    const onAbort = () => settle('stop');
+    const onAbort = () => settle(info.signal.reason === 'paused' ? 'paused' : 'stop');
     if (info?.signal?.aborted) {
       onAbort();
       return;

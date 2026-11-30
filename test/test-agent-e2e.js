@@ -2877,6 +2877,59 @@ test('Scenarios 45-48: confirmRiskyActions confirmations, scheduled needs_confir
 
 });
 
+for (const [name, firstAction, priorRefs, allowBeforePause] of [
+  ['single action', { action: 'click', ref: 5 }, [], false],
+  ['partially completed batch', {
+    action: 'batch',
+    actions: [{ action: 'click', ref: 2 }, { action: 'click', ref: 5 }, { action: 'click', ref: 4 }],
+  }, [2], true],
+]) {
+  test(`pausing a risky confirmation prevents execution and asks again: ${name}`, { timeout: 3000 }, async () => {
+    const url = 'https://store.example.com/items';
+    setupMockChrome([{ id: 520, url, title: 'Example Store' }]);
+    const cdp = new MockCdpController();
+    const bridge = new MockBridgeClient([firstAction, { action: 'click', ref: 5 }, { action: 'done', message: '완료' }]);
+    const statuses = [];
+    let confirm;
+    const firstPrompt = new Promise((resolve) => { confirm = resolve; });
+    let enterPaused;
+    const paused = new Promise((resolve) => { enterPaused = resolve; });
+    let prompts = 0;
+    const loop = new AgentLoop({
+      cdpController: cdp,
+      confirmRiskyActions: true,
+      onConfirmRisky: (info) => {
+        prompts += 1;
+        if (prompts > 1) return 'allow';
+        return new Promise((allow) => confirm({ signal: info.signal, allow }));
+      },
+      onStatusChange: ({ status }) => statuses.push(status),
+      onPauseStateChange: (state) => {
+        if (state === 'paused') enterPaused();
+      },
+    });
+    const run = loop.start({ goal: '삭제 확인', targetTabId: 520, bridgeClient: bridge });
+    const { signal, allow } = await firstPrompt;
+    if (allowBeforePause) {
+      allow('allow');
+      await Promise.resolve();
+    }
+    assert.strictEqual(loop.pause(), true);
+    assert.strictEqual(signal.aborted, true);
+    assert.strictEqual(signal.reason, 'paused');
+    await paused;
+    assert.strictEqual(loop.isPaused, true);
+    allow('allow');
+    assert.deepStrictEqual(statuses.slice(statuses.indexOf('pausing')), ['pausing', 'paused']);
+    assert.deepStrictEqual(cdp.executedActions.map(({ ref }) => ref), priorRefs);
+    assert.strictEqual(bridge.queries.length, 1);
+    assert.strictEqual(loop.resume(), true);
+    assert.strictEqual((await run).success, true);
+    assert.strictEqual(prompts, 2);
+    assert.deepStrictEqual(cdp.executedActions.map(({ ref }) => ref), [...priorRefs, 5]);
+  });
+}
+
 test('Scenarios 45-48: pause, resume with userNote, stop while paused, and error preservation', async () => {
   console.log('[Scenario 45] Pause during page action finishes action, pauses before next query, and injects redacted bounded User note once');
   setupMockChrome([{ id: 133, url: 'https://shop.example.com/list', title: 'List' }]);
