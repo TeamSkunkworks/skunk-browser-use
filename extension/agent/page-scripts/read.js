@@ -234,18 +234,19 @@ export function buildReadTextScript(ref, storedSecretValues = []) {
           return label || maskedVal;
         }).filter(Boolean).join(', ');
       }
+      const fieldValue = tag === 'INPUT' || tag === 'TEXTAREA';
       const text = String(tag === 'SELECT'
         ? selectText(el, sensitive)
-        : (tag === 'INPUT' || tag === 'TEXTAREA')
+        : fieldValue
           ? (el.value == null ? '' : el.value)
           : (needsTraversal
             ? shadowAwareText(el).split('\\n').map((line) => line.replace(/\\s+/g, ' ').trim()).filter(Boolean).join('\\n')
             : (el.innerText || el.textContent || '')));
       if (sensitive) {
-        return { ok: true, text: text ? ('(filled, ' + text.length + ' chars)') : '', source: 'ref ${cleanRef}' };
+        return { ok: true, text: text ? ('(filled, ' + text.length + ' chars)') : '', source: 'ref ${cleanRef}', generatedMask: true };
       }
-      const masked = (tag === 'INPUT' || tag === 'TEXTAREA') ? text : maskSensitivePlainText(text);
-      return { ok: true, text: masked, source: 'ref ${cleanRef}' };
+      const masked = fieldValue ? text : maskSensitivePlainText(text);
+      return { ok: true, text: masked, source: 'ref ${cleanRef}', fieldValue };
     })()`;
   }
   return `(() => {

@@ -1053,6 +1053,7 @@ for (const [fragment, existingMask, maskedSecret] of [
   ['(filled', '(filled, 9 chars)', '•••'],
   ['ill', '(filled, 9 chars)', '•••'],
   ['123', '(filled, 123 chars)', `(filled, ${OTHER.length} chars)`],
+  ['1', '(filled, 1 chars)', '•••'],
 ]) {
   test(`observation scrubbing hides a length marker containing ${JSON.stringify(fragment)}`, async () => {
     const { controller } = createObservationHarness({

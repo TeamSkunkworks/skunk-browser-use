@@ -759,16 +759,17 @@ function storedSecretScrubber(secretEntries, boundShortValues = true) {
     ...(boundShortValues ? [`(${maskPrefix.source.slice(1)})`] : []),
     ...alternatives,
   ].join('|'), 'gu');
-  const hasStoredValue = (text) => {
+  const hasStoredValue = (text, minLength = 1) => {
     for (const value of values) {
-      if (text.includes(value)) return true;
+      if (value.length >= minLength && text.includes(value)) return true;
     }
     return false;
   };
   const hiddenMask = boundShortValues && hasStoredValue('•••') ? '' : '•••';
-  return (text) => typeof text === 'string'
+  return (text, { preserveSingleCharacter = false, generatedMask = false } = {}) => typeof text === 'string'
     ? text.replace(pattern, (match, existingMask) => {
-      if (boundShortValues && existingMask) return hasStoredValue(match) ? hiddenMask : match;
+      if (boundShortValues && existingMask) return hasStoredValue(match, generatedMask && match === text ? 2 : 1) ? hiddenMask : match;
+      if (preserveSingleCharacter && match.length === 1) return match;
       let length = String(match.length);
       while (boundShortValues && values.has(`(filled, ${length} chars)`)) length = `0${length}`;
       const mask = `(filled, ${length} chars)`;
@@ -781,23 +782,30 @@ export function scrubSecretText(text, secretEntries = []) {
   return storedSecretScrubber(secretEntries, false)(text);
 }
 
-export function scrubSnapshotOutput(snapshot, secretEntries = []) {
+export function scrubSnapshotOutput(snapshot, secretEntries = [], isolated = false) {
   if (!snapshot || typeof snapshot !== 'object' || !Array.isArray(secretEntries) || !secretEntries.length) return snapshot;
   const scrub = storedSecretScrubber(secretEntries);
   const scrubContext = (context) => {
-    if (typeof context === 'string') return scrub(context);
+    const options = { preserveSingleCharacter: isolated };
+    if (typeof context === 'string') return scrub(context, options);
     if (context && typeof context === 'object' && typeof context.text === 'string') {
-      return { ...context, text: scrub(context.text) };
+      return { ...context, text: scrub(context.text, options) };
     }
     return context;
   };
   const interactiveElements = Array.isArray(snapshot.interactiveElements)
     ? snapshot.interactiveElements.map((item) => {
       if (!item || typeof item !== 'object') return item;
+      const fieldValue = isolated && (item.tag === 'input' || item.tag === 'textarea');
+      const { isSecret, isPassword, isPayment, isIdentity } = item.flags || {};
+      const scrubField = (text) => scrub(text, {
+        preserveSingleCharacter: fieldValue && text.length === 1,
+        generatedMask: fieldValue && Boolean(isSecret || isPassword || isPayment || isIdentity),
+      });
       return {
         ...item,
-        ...(typeof item.text === 'string' ? { text: scrub(item.text) } : {}),
-        ...(typeof item.value === 'string' ? { value: scrub(item.value) } : {}),
+        ...(typeof item.text === 'string' ? { text: scrubField(item.text) } : {}),
+        ...(typeof item.value === 'string' ? { value: scrubField(item.value) } : {}),
         ...(typeof item.ariaLabel === 'string' ? { ariaLabel: scrub(item.ariaLabel) } : {}),
         ...(typeof item.placeholder === 'string' ? { placeholder: scrub(item.placeholder) } : {}),
         ...(typeof item.title === 'string' ? { title: scrub(item.title) } : {}),
@@ -2586,7 +2594,7 @@ export class CdpController {
       const frameUrl = options?.frameUrl || scope.url || value.url || await this.frameUrlForScope(scope);
       storedSecretValues = this.storedSecretValuesForTab(tabId, frameUrl);
     }
-    return scrubSnapshotOutput(value, storedSecretValues);
+    return scrubSnapshotOutput(value, storedSecretValues, Boolean(scope.contextId));
   }
 
   async readSnapshotFrame(target, job) {
@@ -3781,15 +3789,21 @@ export class CdpController {
         return { ok: false, reason: 'not_found' };
       }
       let storedSecretValues = [];
+      let isolated = false;
       const buildExpression = async (scope) => {
         if (!hasSecrets) return baseExpression;
+        isolated = Boolean(scope.contextId);
         const frameUrl = await this.frameUrlForScope(scope);
         storedSecretValues = this.storedSecretValuesForTab(tabId, frameUrl);
         return scope.contextId && storedSecretValues.length ? buildReadTextScript(ref, storedSecretValues) : baseExpression;
       };
       const raw = await this.evaluateScoped(target, scopeOptions, buildExpression, scoped);
       if (!raw?.ok) return { ok: false, reason: raw?.reason || 'not_found' };
-      let text = storedSecretScrubber(storedSecretValues)(String(raw.text ?? ''));
+      const rawText = String(raw.text ?? '');
+      let text = storedSecretScrubber(storedSecretValues)(rawText, {
+        preserveSingleCharacter: isolated && raw.fieldValue === true && rawText.length === 1,
+        generatedMask: isolated && raw.generatedMask === true,
+      });
       if (ref && (frameId || sessionId)) {
         text = redactSensitiveBodyText(text);
       }
@@ -3910,7 +3924,7 @@ export class CdpController {
         if (storedSecretValues.length) {
           const scrub = storedSecretScrubber(storedSecretValues);
           const { headers, rows } = raw.table;
-          raw = { ...raw, table: { ...raw.table, headers: headers?.map(scrub) ?? null, rows: rows.map((row) => row.map(scrub)) } };
+          raw = { ...raw, table: { ...raw.table, headers: headers?.map((cell) => scrub(cell)) ?? null, rows: rows.map((row) => row.map((cell) => scrub(cell))) } };
         }
       }
       return formatExtractedTable(raw, { format: kind, maxRows: pageRows, maxLength: pageLength, cursor });

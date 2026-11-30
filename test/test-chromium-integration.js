@@ -2677,7 +2677,7 @@ document.getElementById('pw').addEventListener('input', (e) => {
   }),
 );
 
-run('식별자가 없는 입력칸에 3자 비밀 값을 입력한 뒤 페이지가 다시 렌더링해도 평문을 가리고 부분 일치는 유지한다 (#1094)', () =>
+run('식별자가 없는 입력칸을 다시 렌더링해도 3자 비밀 값과 다른 입력칸에 포함된 원문을 가린다 (#1094)', () =>
   withController('/secret-identityless-short-rerender', async ({ page, ctl }) => {
     await page.setContent(`<div id="secret-host"><input class="target"></div>
 <input class="unrelated" value="x-tok-y">
@@ -2708,13 +2708,13 @@ document.getElementById('rerender').addEventListener('click', () => {
     const snapshot = await ctl.takeSnapshot(TAB_ID);
     const rows = formatObservationLines(snapshot.interactiveElements);
     assert.match(rows, /value="\(filled, 3 chars\)"/);
-    assert.match(rows, /textbox "x-tok-y"/);
-    assert.doesNotMatch(`${rows}\n${snapshot.visibleText}`, /value="tok"/);
+    assert.match(rows, /textbox "x-\(filled, 3 chars\)-y"/);
+    assert.doesNotMatch(`${rows}\n${snapshot.visibleText}`, /tok/);
 
     const rerenderedRef = await page.getAttribute('input.target-rerendered', 'data-agy-ref');
     const unrelatedRef = await page.getAttribute('input.unrelated', 'data-agy-ref');
     assert.match((await ctl.readText(TAB_ID, { ref: rerenderedRef })).detail, /\n\(filled, 3 chars\)$/);
-    assert.match((await ctl.readText(TAB_ID, { ref: unrelatedRef })).detail, /\nx-tok-y$/);
+    assert.match((await ctl.readText(TAB_ID, { ref: unrelatedRef })).detail, /\nx-\(filled, 3 chars\)-y$/);
   }),
 );
 
