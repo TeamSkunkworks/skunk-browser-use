@@ -3639,6 +3639,11 @@ function toggleSchedFields() {
 }
 
 function handlePromptKeydown(e) {
+  const isSubmitEnter = e.key === 'Enter' && !e.shiftKey && !e.isComposing;
+  const usesModEnter = sendKey === 'mod-enter';
+  const isModEnter = usesModEnter && isSubmitEnter && !e.altKey
+    && (isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey);
+
   if (!slashPopup.classList.contains('hidden') && slashCurrentItems.length > 0) {
     if (e.key === 'ArrowDown') {
       e.preventDefault();
@@ -3652,7 +3657,7 @@ function handlePromptKeydown(e) {
       updateSlashSelection();
       return;
     }
-    if (e.key === 'Enter' || e.key === 'Tab') {
+    if ((e.key === 'Enter' && !isModEnter) || e.key === 'Tab') {
       const inSlashQuery = slashQuery(promptInput.value, promptInput.selectionStart) !== null;
       if (inSlashQuery && slashSelectedIndex >= 0 && slashSelectedIndex < slashCurrentItems.length) {
         e.preventDefault();
@@ -3667,11 +3672,7 @@ function handlePromptKeydown(e) {
     }
   }
 
-  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
-    if (sendKey === 'mod-enter') {
-      const usesSendModifier = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
-      if (!usesSendModifier || e.altKey) return;
-    }
+  if (isSubmitEnter && (!usesModEnter || isModEnter)) {
     e.preventDefault();
     if (currentAgentLoop?.isPaused) {
       resumeCurrentExecution();
