@@ -934,6 +934,24 @@ async function testSensitiveDataMasking() {
       assert.equal(external.externalFrameUrls.length, 1);
     }
     assert.equal(fingerprintOfDoc(withFrame(makeDoc()), true).needsExternalFrames, false);
+    const withShadowFrame = (frame) => {
+      const shadowRoot = { querySelectorAll: (selector) => (selector === 'iframe, frame' ? [frame] : []) };
+      return { ...makeDoc(), querySelectorAll: (selector) => (selector === '*' ? [{ shadowRoot }] : []) };
+    };
+    const shadowFrame = (bodyText) => withShadowFrame(makeFrame(makeDoc({ bodyText })));
+    const shadowBefore = fingerprintOfDoc(shadowFrame('alpha'), true);
+    assert.ok(shadowBefore.fingerprint);
+    assert.equal(shadowBefore.needsExternalFrames, false);
+    assert.notEqual(fingerprintOfDoc(shadowFrame('bravo'), true).fingerprint, shadowBefore.fingerprint);
+
+    const crossUrl = 'https://widget.example/';
+    const crossShadowDoc = withShadowFrame({ ...makeFrame(null), src: crossUrl });
+    assert.equal(fingerprintOfDoc(crossShadowDoc), '');
+    const crossShadow = fingerprintOfDoc(crossShadowDoc, true);
+    assert.ok(crossShadow.fingerprint);
+    assert.equal(crossShadow.needsExternalFrames, true);
+    assert.deepEqual(crossShadow.externalFrameUrls, [crossUrl]);
+
     assert.equal(fingerprintOfDoc(deepest, true).fingerprint, '');
     assert.equal(fingerprintOfDoc(crowded, true).fingerprint, '');
     const externalCrowded = makeDoc({ frames: Array.from({ length: 17 }, () => makeFrame(null, { shown: false })) });
