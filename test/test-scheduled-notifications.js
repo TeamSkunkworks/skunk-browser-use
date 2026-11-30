@@ -22,6 +22,9 @@ function fakeChrome(storedSetting) {
         async set(items) {
           Object.assign(store, structuredClone(items));
         },
+        async remove(key) {
+          delete store[key];
+        },
       },
     },
     tabs: {
@@ -184,7 +187,7 @@ test('changed result notifications reuse the saved history click target', async 
   });
   await notifier.onNotificationClicked(chromeApi.created[0].id);
   assert.deepEqual(posted, [{
-    tabId: 42, message: { type: 'OPEN_SCHEDULED_HISTORY', threadId: 'changed-thread' },
+    tabId: 42, message: { type: 'OPEN_SCHEDULED_HISTORY', threadId: 'changed-thread', historyNotice: 'missing' },
   }]);
 });
 
@@ -200,6 +203,51 @@ test('result notification does not expose answer or page body', async () => {
   });
 
   assert.ok(!JSON.stringify(chromeApi.created[0].options).includes('PRIVATE'));
+});
+
+test('history save failure stays visible and opens the failure notice even if local storage is full', async () => {
+  const chromeApi = fakeChrome();
+  chromeApi.storage.session = fakeChrome().storage.local;
+  const setLocal = chromeApi.storage.local.set;
+  chromeApi.storage.local.set = async () => { throw new Error('QuotaExceededError'); };
+  await makeNotifier(chromeApi).notifyResult({
+    outcome: 'done', title: '작업', tabId: 42, threadId: null, historyNotice: 'save_failed',
+    notifyOnChangeOnly: true, comparisonStatus: 'unavailable',
+  });
+  const [{ id, options }] = chromeApi.created;
+  assert.equal(options.title, '예약 작업이 완료되었습니다');
+  assert.equal(options.message, '작업 · 실행 결과를 기록에 저장하지 못했습니다');
+
+  assert.equal(await makeNotifier(chromeApi).onNotificationClicked(id), true);
+  chromeApi.storage.local.set = setLocal;
+  const posted = [];
+  const notifier = makeNotifier(chromeApi, {
+    postToReadyPanels: (tabId, message) => {
+      posted.push({ tabId, message });
+      return true;
+    },
+  });
+  await notifier.onPanelReady(42);
+  assert.deepEqual(posted, [{
+    tabId: 42, message: { type: 'OPEN_SCHEDULED_HISTORY', threadId: null, historyNotice: 'save_failed' },
+  }]);
+  await notifier.onPanelReady(42);
+  assert.equal(posted.length, 1);
+});
+
+test('a run without history does not claim that saving failed', async () => {
+  const chromeApi = fakeChrome();
+  const posted = [];
+  const notifier = makeNotifier(chromeApi, {
+    postToReadyPanels: (_tabId, message) => {
+      posted.push(message);
+      return true;
+    },
+  });
+  await notifier.notifyResult({ outcome: 'done', title: '작업', tabId: 42, historyNotice: 'not_saved' });
+  assert.equal(chromeApi.created[0].options.message, '작업');
+  await notifier.onNotificationClicked(chromeApi.created[0].id);
+  assert.deepEqual(posted, [{ type: 'OPEN_SCHEDULED_HISTORY', threadId: null, historyNotice: 'not_saved' }]);
 });
 
 test('click opens the owning tab synchronously and delivers history once the panel is ready', async () => {
@@ -227,7 +275,9 @@ test('click opens the owning tab synchronously and delivers history once the pan
 
   panelReady = true;
   await notifier.onPanelReady(42);
-  assert.deepEqual(posted, [{ tabId: 42, message: { type: 'OPEN_SCHEDULED_HISTORY', threadId: 'thread-1' } }]);
+  assert.deepEqual(posted, [{
+    tabId: 42, message: { type: 'OPEN_SCHEDULED_HISTORY', threadId: 'thread-1', historyNotice: 'missing' },
+  }]);
 
   await notifier.onPanelReady(42);
   assert.equal(posted.length, 1);
@@ -296,7 +346,9 @@ test('result notification without a tab id opens the active tab synchronously an
   assert.deepEqual(opened, [42]);
   assert.equal(await pending, true);
   assert.deepEqual(queries, [{ active: true, lastFocusedWindow: true }]);
-  assert.deepEqual(posted, [{ tabId: 42, message: { type: 'OPEN_SCHEDULED_HISTORY', threadId: null } }]);
+  assert.deepEqual(posted, [{
+    tabId: 42, message: { type: 'OPEN_SCHEDULED_HISTORY', threadId: null, historyNotice: 'missing' },
+  }]);
 });
 
 test('click without any active tab opens nothing', async () => {

@@ -104,9 +104,12 @@ export function createScheduledNotifications({
   }
 
   async function readState() {
-    const stored = await chromeApi.storage.local.get(STATE_KEY);
-    const saved = stored?.[STATE_KEY];
+    const local = chromeApi.storage.local;
+    const session = chromeApi.storage.session;
+    const temporary = (await session?.get(STATE_KEY).catch(() => null))?.[STATE_KEY];
+    const saved = temporary ?? (await local.get(STATE_KEY))?.[STATE_KEY];
     return {
+      fromSession: Boolean(temporary),
       clickTargets: recordOf(saved?.clickTargets),
       navigations: recordOf(saved?.navigations),
       pending: recordOf(saved?.pending),
@@ -115,12 +118,20 @@ export function createScheduledNotifications({
 
   function mutate(change) {
     return serialize(async () => {
-      const state = await readState();
+      const { fromSession, ...state } = await readState();
       const result = await change(state);
       state.clickTargets = keepNewest(state.clickTargets, CLICK_TARGET_LIMIT);
       state.navigations = keepNewest(state.navigations, NAVIGATION_LIMIT);
       state.pending = keepNewest(state.pending, PENDING_LIMIT);
-      await chromeApi.storage.local.set({ [STATE_KEY]: state });
+      const session = chromeApi.storage.session;
+      try {
+        await chromeApi.storage.local.set({ [STATE_KEY]: state });
+      } catch (err) {
+        if (!session) throw err;
+        await session.set({ [STATE_KEY]: state });
+        return result;
+      }
+      if (fromSession) await session.remove(STATE_KEY);
       return result;
     });
   }
@@ -135,11 +146,11 @@ export function createScheduledNotifications({
     return stored?.[INTERACTIVE_NOTIFICATIONS_SETTING] === true;
   }
 
-  function publishResult({ title, body, tabId, threadId, view = null }) {
+  function publishResult({ title, body, tabId, threadId, view = null, historyNotice }) {
     const id = notificationIdFor(tabId);
     return mutate(async (state) => {
       await show(id, title, body);
-      state.clickTargets[id] = { threadId, view, createdAt: now() };
+      state.clickTargets[id] = { threadId, view, historyNotice, createdAt: now() };
       return true;
     });
   }
@@ -174,6 +185,7 @@ export function createScheduledNotifications({
       if (!navigation) return false;
       const message = { type: 'OPEN_SCHEDULED_HISTORY', threadId: navigation.threadId };
       if (navigation.view) message.view = navigation.view;
+      if (navigation.historyNotice) message.historyNotice = navigation.historyNotice;
       const delivered = postToReadyPanels(tabId, message);
       if (delivered) delete state.navigations[tabId];
       return delivered;
@@ -212,8 +224,12 @@ export function createScheduledNotifications({
       const tabId = positiveInteger(message.tabId) ?? (await activeTabId());
       const threadId = threadIdOf(message.threadId);
       const reason = message.outcome === 'error' && WATCH_ERROR_REASONS.get(message.watchReason);
-      const body = reason ? `${displayTitle(message.title)} · ${reason}` : displayTitle(message.title);
-      return await publishResult({ title, body, tabId, threadId });
+      const historyNotice = !threadId && message.historyNotice === 'save_failed' ? 'save_failed'
+        : !threadId && message.historyNotice === 'not_saved' ? 'not_saved' : 'missing';
+      const detail = historyNotice === 'save_failed' ? '실행 결과를 기록에 저장하지 못했습니다' : reason;
+      const shortcutTitle = displayTitle(message.title);
+      const body = detail ? `${shortcutTitle} · ${detail}` : shortcutTitle;
+      return await publishResult({ title, body, tabId, threadId, historyNotice });
     } catch (err) {
       console.warn('[Notifications] Result notification failed:', err?.message);
       return false;
@@ -254,7 +270,7 @@ export function createScheduledNotifications({
     await clearNotification(notificationId);
     if (!(await opened) || target == null) return false;
     await mutate((state) => {
-      state.navigations[parsed.tabId] = { threadId: target.threadId, view: target.view, createdAt: now() };
+      state.navigations[parsed.tabId] = { threadId: target.threadId, view: target.view, historyNotice: target.historyNotice, createdAt: now() };
     });
     await deliverNavigation(parsed.tabId);
     return true;

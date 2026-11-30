@@ -147,6 +147,7 @@ const btnCloseHistory = document.getElementById('btnCloseHistory');
 const historyTitle = document.getElementById('historyTitle');
 const btnClearHistory = document.getElementById('btnClearHistory');
 const historySearch = document.getElementById('historySearch');
+const historyOpenNotice = document.getElementById('historyOpenNotice');
 const historyListView = document.getElementById('historyListView');
 const historyList = document.getElementById('historyList');
 const historyDetailView = document.getElementById('historyDetailView');
@@ -547,6 +548,7 @@ const historyView = createHistoryView({
     dateTo: historyDateTo,
     dateError: historyDateError,
     listView: historyListView,
+    openNotice: historyOpenNotice,
     list: historyList,
     detailView: historyDetailView,
     detailScroll: historyDetailView.parentElement,
@@ -1634,7 +1636,7 @@ async function executeAgentTurn(goal, turn, options) {
       effort: options.agent.effort,
       ...(resultSchema ? { resultSchema } : {}),
     });
-    const savedThread = await saveTurnToHistory(turn, {
+    const { thread: savedThread, historySaveFailed } = await saveTurnToHistory(turn, {
       goal,
       isScheduled,
       shortcutId: options.shortcutId,
@@ -1649,6 +1651,7 @@ async function executeAgentTurn(goal, turn, options) {
         title: options.shortcutTitle,
         outcome,
         threadId: savedThread?.id ?? null,
+        historyNotice: historySaveFailed ? 'save_failed' : savedThread ? undefined : 'not_saved',
         comparisonStatus: savedThread?.comparison?.status ?? 'unavailable',
         notifyOnChangeOnly: options.notifyOnChangeOnly === true,
         tabId: boundTabId,
@@ -1714,12 +1717,12 @@ async function saveTurnToHistory(turn, { goal, isScheduled, shortcutId, turnData
       }),
     });
     if (thread && !isScheduled && !forceNewThread) historyThreadId = thread.id;
-    return thread;
+    return { thread, historySaveFailed: false };
   } catch (err) {
     console.warn('[RunHistory] Turn save failed:', err?.message);
     turn.saveNotice.textContent = t('turn.historySaveFailed');
     turn.saveNotice.classList.remove('hidden');
-    return null;
+    return { thread: null, historySaveFailed: true };
   }
 }
 
@@ -3354,7 +3357,7 @@ function closeSettingsDrawer() {
   btnOpenSettings.focus();
 }
 
-function openScheduledHistory({ threadId = null, view } = {}) {
+function openScheduledHistory({ threadId = null, view, historyNotice } = {}) {
   if (historyView.isOpen()) historyView.close();
   if (!threadId && view === 'shortcuts') {
     openSettingsDrawer();
@@ -3365,7 +3368,10 @@ function openScheduledHistory({ threadId = null, view } = {}) {
     return;
   }
   if (!settingsDrawer.classList.contains('hidden')) closeSettingsDrawer();
-  historyView.open({ threadId });
+  const notice = historyNotice === 'save_failed' ? t('turn.historySaveFailed')
+    : historyNotice === 'not_saved' ? t('history.runNotSaved')
+      : historyNotice === 'missing' ? t('history.runMissing') : '';
+  historyView.open({ threadId, notice });
 }
 
 async function renderShortcutsList() {

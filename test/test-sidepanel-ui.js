@@ -2030,11 +2030,12 @@ run('예약 알림으로 기록을 열 때 설정을 닫고 정확한 회차를 
       const { RunHistoryStore } = await import('./run-history.js');
       await new RunHistoryStore().remove(window.__scheduledFinish.threadId);
       window.__agyPortObjects[0].onMessage.emit({
-        type: 'OPEN_SCHEDULED_HISTORY', threadId: window.__scheduledFinish.threadId,
+        type: 'OPEN_SCHEDULED_HISTORY', threadId: window.__scheduledFinish.threadId, historyNotice: 'missing',
       });
     });
     await page.waitForFunction(() => !document.getElementById('historyListView').classList.contains('hidden'));
     await waitForText(page, '#historyList', '저장된 기록이 없습니다.');
+    await waitForText(page, '#historyOpenNotice', '이 알림과 연결된 실행 기록이 없습니다.');
     await page.evaluate(() => window.__agyPortObjects[0].onMessage.emit({
       type: 'OPEN_SCHEDULED_HISTORY', threadId: null, view: 'shortcuts',
     }));
@@ -2047,6 +2048,7 @@ run('예약 알림으로 기록을 열 때 설정을 닫고 정확한 회차를 
     await page.waitForFunction(() => document.getElementById('settingsDrawer').classList.contains('hidden'));
     await page.click('#btnOpenHistory');
     await page.waitForFunction(() => !document.getElementById('historyDrawer').classList.contains('hidden'));
+    assert.strictEqual(await isHidden(page, 'historyOpenNotice'), true);
     await page.evaluate(() => window.__agyPortObjects[0].onMessage.emit({
       type: 'OPEN_SCHEDULED_HISTORY', view: 'chat',
     }));
@@ -3769,6 +3771,7 @@ run('예약 실행: 회차 완료 시 파일로 저장 옵션, 첫 사용 안내
     '비밀 자리표시자 완료',
     '비밀번호는 SecretPass123! 입니다',
     '기록 꺼짐 저장 완료',
+    '기록 저장 실패 후 파일 저장 완료',
   ];
   let index = 0;
   return openSidepanel({
@@ -3890,6 +3893,38 @@ run('예약 실행: 회차 완료 시 파일로 저장 옵션, 첫 사용 안내
     assert.match(noHistText, /기록 꺼짐 테스트/);
     assert.match(noHistText, /기록 꺼짐 저장 완료/);
     assert.strictEqual(downloads.length, 2);
+    assert.equal(await page.evaluate(() => window.__finishedRuns.at(-1).historyNotice), 'not_saved');
+    assert.equal(await page.locator('.turn-save-notice').last().isHidden(), true);
+
+    await page.evaluate(async () => {
+      await chrome.storage.local.set({ historyEnabled: true });
+      const originalSet = chrome.storage.local.set.bind(chrome.storage.local);
+      chrome.storage.local.set = async (items) => {
+        if (Object.values(items).some((value) => value && Array.isArray(value.turns))) {
+          throw new Error('history write failed');
+        }
+        return originalSet(items);
+      };
+    });
+    const [fallbackDownload] = await Promise.all([
+      page.waitForEvent('download'),
+      page.evaluate(() => window.__agyPortObjects[0].onMessage.emit({
+        type: 'TRIGGER_SCHEDULED_RUN',
+        shortcut: { id: 'failed-history', command: '/fallback', title: '기록 실패', prompt: '기록 실패 테스트', saveOnComplete: true },
+      })),
+    ]);
+    const fallbackText = fs.readFileSync(await fallbackDownload.path(), 'utf8');
+    assert.match(fallbackText, /기록 저장 실패 후 파일 저장 완료/);
+    assert.match(fallbackDownload.suggestedFilename(), /^agy-예약-fallback-\d+\.md$/);
+    await waitForText(page, '.turn-save-notice', '이 대화를 기록에 저장하지 못했습니다.');
+    assert.equal(await page.locator('.turn-save-notice').last().isVisible(), true);
+    assert.deepEqual(await page.evaluate(() => {
+      const { outcome, threadId, historyNotice } = window.__finishedRuns.at(-1);
+      window.__agyPortObjects[0].onMessage.emit({ type: 'OPEN_SCHEDULED_HISTORY', threadId, historyNotice });
+      return { outcome, threadId, historyNotice };
+    }), { outcome: 'done', threadId: null, historyNotice: 'save_failed' });
+    await waitForText(page, '#historyOpenNotice', '이 대화를 기록에 저장하지 못했습니다.');
+    assert.equal(await page.locator('#historyOpenNotice').isVisible(), true);
   });
 });
 
