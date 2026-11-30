@@ -735,21 +735,55 @@ function isUploadApplied(result, clean, webkitdirectory) {
   return roots.every((root) => expectedNames.has(root)) && [...expectedNames].every((name) => attachedRoots.has(name));
 }
 
-export function scrubSecretText(text, secretEntries = []) {
-  if (typeof text !== 'string' || !text || !Array.isArray(secretEntries) || !secretEntries.length) return text;
-  const values = [...new Set(
+function storedSecretScrubber(secretEntries, boundShortValues = true) {
+  if (!Array.isArray(secretEntries) || !secretEntries.length) return (text) => text;
+  const values = new Set(
     secretEntries
       .map((entry) => (typeof entry === 'string' ? entry : entry?.value))
       .filter((val) => typeof val === 'string' && val.length > 0),
-  )].sort((a, b) => b.length - a.length);
-  if (!values.length) return text;
-  const pattern = new RegExp(values.map((val) => val.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'g');
-  return text.replace(pattern, (match) => `(filled, ${match.length} chars)`);
+  );
+  if (!values.size) return (text) => text;
+  const maskPrefix = /^\(filled, \d+ chars\)/;
+  const tokenSecrets = [];
+  const alternatives = [];
+  for (const value of [...values].sort((a, b) => b.length - a.length)) {
+    const literal = value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (boundShortValues && maskPrefix.test(value)) {
+      tokenSecrets.push(literal);
+    } else {
+      alternatives.push(boundShortValues && value.length < 8 ? `(?<![\\p{L}\\p{M}\\p{N}_])${literal}(?![\\p{L}\\p{M}\\p{N}_])` : literal);
+    }
+  }
+  const pattern = new RegExp([
+    ...tokenSecrets,
+    ...(boundShortValues ? [`(${maskPrefix.source.slice(1)})`] : []),
+    ...alternatives,
+  ].join('|'), 'gu');
+  const hasStoredValue = (text, minLength = 1) => {
+    for (const value of values) {
+      if (value.length >= minLength && text.includes(value)) return true;
+    }
+    return false;
+  };
+  const hiddenMask = boundShortValues && hasStoredValue('•••') ? '' : '•••';
+  return (text, { generatedMask = false } = {}) => typeof text === 'string'
+    ? text.replace(pattern, (match, existingMask) => {
+      if (boundShortValues && existingMask) return hasStoredValue(match, generatedMask && match === text ? 2 : 1) ? hiddenMask : match;
+      let length = String(match.length);
+      while (boundShortValues && values.has(`(filled, ${length} chars)`)) length = `0${length}`;
+      const mask = `(filled, ${length} chars)`;
+      return boundShortValues && hasStoredValue(mask) ? hiddenMask : mask;
+    })
+    : text;
 }
 
-export function scrubSnapshotOutput(snapshot, secretEntries = []) {
+export function scrubSecretText(text, secretEntries = []) {
+  return storedSecretScrubber(secretEntries, false)(text);
+}
+
+export function scrubSnapshotOutput(snapshot, secretEntries = [], isolated = false) {
   if (!snapshot || typeof snapshot !== 'object' || !Array.isArray(secretEntries) || !secretEntries.length) return snapshot;
-  const scrub = (val) => scrubSecretText(val, secretEntries);
+  const scrub = storedSecretScrubber(secretEntries);
   const scrubContext = (context) => {
     if (typeof context === 'string') return scrub(context);
     if (context && typeof context === 'object' && typeof context.text === 'string') {
@@ -760,10 +794,15 @@ export function scrubSnapshotOutput(snapshot, secretEntries = []) {
   const interactiveElements = Array.isArray(snapshot.interactiveElements)
     ? snapshot.interactiveElements.map((item) => {
       if (!item || typeof item !== 'object') return item;
+      const fieldValue = isolated && (item.tag === 'input' || item.tag === 'textarea');
+      const { isSecret, isPassword, isPayment, isIdentity } = item.flags || {};
+      const scrubField = (text) => scrub(text, {
+        generatedMask: fieldValue && Boolean(isSecret || isPassword || isPayment || isIdentity),
+      });
       return {
         ...item,
-        ...(typeof item.text === 'string' ? { text: scrub(item.text) } : {}),
-        ...(typeof item.value === 'string' ? { value: scrub(item.value) } : {}),
+        ...(typeof item.text === 'string' ? { text: scrubField(item.text) } : {}),
+        ...(typeof item.value === 'string' ? { value: scrubField(item.value) } : {}),
         ...(typeof item.ariaLabel === 'string' ? { ariaLabel: scrub(item.ariaLabel) } : {}),
         ...(typeof item.placeholder === 'string' ? { placeholder: scrub(item.placeholder) } : {}),
         ...(typeof item.title === 'string' ? { title: scrub(item.title) } : {}),
@@ -2537,12 +2576,11 @@ export class CdpController {
   async readDomSnapshot(scope, options, known = null) {
     const tabId = scope.target.tabId;
     const hasSecrets = Boolean(this.storedSecretsByTab.get(tabId)?.size);
+    let storedSecretValues = [];
     if (scope.contextId && hasSecrets) {
       const frameUrl = options?.frameUrl || scope.url || await this.frameUrlForScope(scope);
-      const storedSecretValues = this.storedSecretValuesForTab(tabId, frameUrl);
-      if (storedSecretValues.length) {
-        options = { ...options, storedSecretValues };
-      }
+      storedSecretValues = this.storedSecretValuesForTab(tabId, frameUrl);
+      if (storedSecretValues.length) options = { ...options, storedSecretValues };
     }
     const found = known || await this.discoverCustomRoles(scope);
     const value = !found.matches?.length
@@ -2551,10 +2589,9 @@ export class CdpController {
     if (value && found.signature == null) value.customRoleIncomplete = true;
     if (!scope.contextId && hasSecrets && value) {
       const frameUrl = options?.frameUrl || scope.url || value.url || await this.frameUrlForScope(scope);
-      const scrubSecretValues = this.storedSecretValuesForTab(tabId, frameUrl);
-      if (scrubSecretValues.length) return scrubSnapshotOutput(value, scrubSecretValues);
+      storedSecretValues = this.storedSecretValuesForTab(tabId, frameUrl);
     }
-    return value;
+    return scrubSnapshotOutput(value, storedSecretValues, Boolean(scope.contextId));
   }
 
   async readSnapshotFrame(target, job) {
@@ -3718,15 +3755,10 @@ export class CdpController {
     const hasSecrets = Boolean(this.storedSecretsByTab.get(target.tabId)?.size);
     const blocks = [];
     const { unread, uncertainBlankCount = 0, results = [] } = await this.eachChildFrame(target, { filter: readableFrameUrl, timeoutMs: FRAME_READ_TIMEOUT_MS }, async (scope, meta) => {
-      const useSecrets = hasSecrets && Boolean(scope.contextId);
-      const frameUrl = useSecrets ? (meta.url || await this.frameUrlForScope(scope)) : '';
-      const storedSecretValues = useSecrets ? this.storedSecretValuesForTab(target.tabId, frameUrl) : [];
-      const read = await this.evaluate(scope.target, buildReadTextScript(undefined, storedSecretValues), { contextId: scope.contextId });
-      let body = String(read?.text || '').trim();
-      if (hasSecrets && !scope.contextId && body) {
-        const scrubUrl = meta.url || await this.frameUrlForScope(scope);
-        body = scrubSecretText(body, this.storedSecretValuesForTab(target.tabId, scrubUrl));
-      }
+      const frameUrl = hasSecrets ? (meta.url || await this.frameUrlForScope(scope)) : '';
+      const storedSecretValues = hasSecrets ? this.storedSecretValuesForTab(target.tabId, frameUrl) : [];
+      const read = await this.evaluate(scope.target, buildReadTextScript(undefined, scope.contextId ? storedSecretValues : []), { contextId: scope.contextId });
+      const body = storedSecretScrubber(storedSecretValues)(String(read?.text || '').trim());
       return body ? frameTextBlock(meta.url, body) : '';
     });
     for (const item of results) {
@@ -3753,18 +3785,21 @@ export class CdpController {
         if (err?.isDialogOpened) throw err;
         return { ok: false, reason: 'not_found' };
       }
+      let storedSecretValues = [];
+      let isolated = false;
       const buildExpression = async (scope) => {
-        if (!hasSecrets || !scope.contextId) return baseExpression;
+        if (!hasSecrets) return baseExpression;
+        isolated = Boolean(scope.contextId);
         const frameUrl = await this.frameUrlForScope(scope);
-        return buildReadTextScript(ref, this.storedSecretValuesForTab(tabId, frameUrl));
+        storedSecretValues = this.storedSecretValuesForTab(tabId, frameUrl);
+        return scope.contextId && storedSecretValues.length ? buildReadTextScript(ref, storedSecretValues) : baseExpression;
       };
       const raw = await this.evaluateScoped(target, scopeOptions, buildExpression, scoped);
       if (!raw?.ok) return { ok: false, reason: raw?.reason || 'not_found' };
-      let text = String(raw.text ?? '');
-      if (hasSecrets && !scoped.contextId && text) {
-        const frameUrl = await this.frameUrlForScope(scoped);
-        text = scrubSecretText(text, this.storedSecretValuesForTab(tabId, frameUrl));
-      }
+      const rawText = String(raw.text ?? '');
+      let text = storedSecretScrubber(storedSecretValues)(rawText, {
+        generatedMask: isolated && raw.generatedMask === true,
+      });
       if (ref && (frameId || sessionId)) {
         text = redactSensitiveBodyText(text);
       }
@@ -3861,7 +3896,13 @@ export class CdpController {
         if (err?.isDialogOpened) throw err;
         return { ok: false, reason: 'not_found' };
       }
-      let raw = await this.evaluateScoped(target, scopeOptions, expression, scoped);
+      const hasSecrets = Boolean(this.storedSecretsByTab.get(tabId)?.size);
+      let tableUrl = '';
+      const tableScript = hasSecrets ? async (scope) => {
+        tableUrl = await this.frameUrlForScope(scope);
+        return expression;
+      } : expression;
+      let raw = await this.evaluateScoped(target, scopeOptions, tableScript, scoped);
       if (!ref && !raw?.ok && raw?.reason === 'no_table') {
         if (!raw?.hasActiveModal) {
           const childRaw = await this.findInChildFrames(target, expression);
@@ -3872,6 +3913,14 @@ export class CdpController {
             return (await this.isFrameInActiveModal(target, meta.frameId, meta.frameParents)) ? expression : null;
           });
           if (childRaw?.ok) raw = childRaw;
+        }
+      }
+      if (hasSecrets && raw?.ok) {
+        const storedSecretValues = this.storedSecretValuesForTab(tabId, raw.frame ? raw.frame.url : tableUrl);
+        if (storedSecretValues.length) {
+          const scrub = storedSecretScrubber(storedSecretValues);
+          const { headers, rows } = raw.table;
+          raw = { ...raw, table: { ...raw.table, headers: headers?.map((cell) => scrub(cell)) ?? null, rows: rows.map((row) => row.map((cell) => scrub(cell))) } };
         }
       }
       return formatExtractedTable(raw, { format: kind, maxRows: pageRows, maxLength: pageLength, cursor });

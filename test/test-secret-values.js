@@ -852,7 +852,7 @@ test('storedSecretsByTab clears when a tab is closed via chrome.tabs.onRemoved',
   }
 });
 
-function createObservationHarness({ failIsolatedWorld = false, childSession = false, loseContextThenFallback = false, frameUrl = LOGIN } = {}) {
+function createObservationHarness({ failIsolatedWorld = false, childSession = false, loseContextThenFallback = false, frameUrl = LOGIN, topUrl = frameUrl, echoedText = '' } = {}) {
   const controller = new CdpController();
   const stored = new Map();
   controller.storedSecretsByTab.set(1, stored);
@@ -869,7 +869,7 @@ function createObservationHarness({ failIsolatedWorld = false, childSession = fa
       if (target.sessionId) {
         return { frameTree: { frame: { id: 'child-frame', parentId: 'main-frame', url: frameUrl }, childFrames: [] } };
       }
-      return { frameTree: { frame: { id: 'main-frame', url: frameUrl }, childFrames: [] } };
+      return { frameTree: { frame: { id: 'main-frame', url: topUrl }, childFrames: [] } };
     }
     if (method === 'Page.createIsolatedWorld') {
       worldAttempts += 1;
@@ -885,12 +885,14 @@ function createObservationHarness({ failIsolatedWorld = false, childSession = fa
   const masked = `(filled, ${SECRET.length} chars)`;
   controller.evaluate = async (target, expression, options = {}) => {
     evaluations.push({ target, expression, contextId: options.contextId });
-    if (expression === 'location.href') return frameUrl;
+    const url = target.sessionId ? frameUrl : topUrl;
+    const echo = echoedText && (!childSession || target.sessionId) ? echoedText : '';
+    if (expression === 'location.href') return url;
     if (expression.includes('buildSiteToolScript') || expression.includes('no_site_tools')) {
       return { ok: false, reason: 'no_site_tools' };
     }
     if (expression.includes('roleCandidateCount')) {
-      return { url: frameUrl, fingerprint: 'fp-1', needsExternalFrames: false, roleCandidateCount: 0 };
+      return { url, fingerprint: 'fp-1', needsExternalFrames: false, roleCandidateCount: 0 };
     }
     if (loseContextThenFallback && evalCount++ === 0 && options.contextId === 7 && (expression.includes('composePageText') || expression.includes('findMatch') || expression.includes('needle') || expression.includes('interactiveElements') || expression.length > 500)) {
       const err = new Error('Cannot find context with specified id');
@@ -900,9 +902,9 @@ function createObservationHarness({ failIsolatedWorld = false, childSession = fa
     if (expression.includes('interactiveElements')) {
       const shown = hasSecretInScript ? masked : SECRET;
       return {
-        url: frameUrl,
+        url,
         title: `Login ${shown}`,
-        visibleText: `hi ${shown}`,
+        visibleText: echo || `hi ${shown}`,
         interactiveElements: [{ ref: 1, tag: 'input', type: 'text', text: shown, value: shown, ariaLabel: `Code ${shown}` }],
       };
     }
@@ -910,7 +912,11 @@ function createObservationHarness({ failIsolatedWorld = false, childSession = fa
       if (childSession && !target.sessionId) return { ok: false, reason: 'not_found' };
       return { ok: true, text: `Field ${hasSecretInScript ? masked : SECRET}`, listed: true };
     }
-    return { ok: true, source: 'body', text: `Login text ${hasSecretInScript ? masked : SECRET}` };
+    if (expression.includes('const TABLE_SELECTOR')) {
+      if (!echo) return { ok: false, reason: 'no_table' };
+      return { ok: true, source: 'page', table: { headers: [echo], rows: [[echo]] }, paging: { offset: 0, total: 1, digest: 'aaaaaaaa' } };
+    }
+    return { ok: true, source: 'body', text: echo || `Login text ${hasSecretInScript ? masked : SECRET}` };
   };
   return { controller, evaluations };
 }
@@ -1019,3 +1025,134 @@ test('extension-side fallback scrubbing respects per-value domain scope', async 
   const snapshot = await controller.takeSnapshot(1);
   assert.equal(snapshot.visibleText.includes(SECRET), true);
 });
+
+test('isolated snapshots and ref reads scrub a one-character secret in a replacement input', async () => {
+  const { controller } = createObservationHarness();
+  controller.rememberStoredSecrets(
+    controller.storedSecretsByTab.get(1), 'm2', ['123', '1'], null, ['login.example.com'],
+  );
+  const marker = '(filled, 1 chars)';
+  const input = (type) => ({
+    nodeType: 1,
+    tagName: 'INPUT',
+    type,
+    value: '1',
+    getAttribute: (name) => ({ type, maxlength: '1' })[name] ?? null,
+  });
+  const inputs = {
+    '[data-agy-ref="1"]': input('text'),
+    '[data-agy-ref="2"]': input('password'),
+  };
+  const evaluate = controller.evaluate;
+  controller.evaluate = (target, expression, options) => {
+    if (options.contextId && expression.includes('interactiveElements')) {
+      return {
+        url: LOGIN,
+        interactiveElements: [
+          { ref: 1, tag: 'input', type: 'text', text: '1', value: '1', context: { kind: 'group', text: 'Step 1: Item 10' } },
+          { ref: 2, tag: 'input', type: 'password', text: marker, value: marker, flags: { isPassword: true } },
+        ],
+      };
+    }
+    if (options.contextId && expression.includes("source: 'ref ")) {
+      return new Function('document', `return ${expression}`)({ querySelector: (selector) => inputs[selector] });
+    }
+    return evaluate(target, expression, options);
+  };
+
+  const { interactiveElements: [replacement, password] } = await controller.takeSnapshot(1);
+  assert.equal(replacement.value, '•••');
+  assert.equal(replacement.text, '•••');
+  assert.equal(replacement.context.text, 'Step •••: Item 10');
+  assert.equal(password.value, marker);
+
+  const replacementRead = await controller.readText(1, { ref: '1' });
+  assert.match(replacementRead.detail, /\n•••$/);
+  assert.equal(replacementRead.download.text, '•••');
+  const passwordRead = await controller.readText(1, { ref: '2' });
+  assert.equal(passwordRead.download.text, marker);
+});
+
+test('observation scrubbing masks stored values that look like length markers', async () => {
+  const secret = '(filled, 5 chars)';
+  const selfMaskingSecret = '(filled, 18 chars)';
+  const existingMask = '(filled, 9 chars)';
+  const { controller } = createObservationHarness({
+    failIsolatedWorld: true,
+    echoedText: `${secret} ${selfMaskingSecret} ${existingMask}`,
+  });
+  controller.rememberStoredSecrets(
+    controller.storedSecretsByTab.get(1), 'm2', [secret, selfMaskingSecret], null, ['login.example.com'],
+  );
+  const expected = '(filled, 17 chars) (filled, 018 chars) (filled, 9 chars)';
+
+  const snapshot = await controller.takeSnapshot(1);
+  assert.equal(snapshot.visibleText, expected);
+
+  const read = await controller.readText(1);
+  assert.equal(read.download.text, expected);
+
+  const table = await controller.extractTable(1, { format: 'json' });
+  assert.deepEqual(JSON.parse(table.download.body), { headers: [expected], rows: [[expected]] });
+});
+
+for (const [fragment, existingMask, maskedSecret] of [
+  ['(filled', '(filled, 9 chars)', '•••'],
+  ['ill', '(filled, 9 chars)', '•••'],
+  ['123', '(filled, 123 chars)', `(filled, ${OTHER.length} chars)`],
+  ['1', '(filled, 1 chars)', '•••'],
+]) {
+  test(`observation scrubbing hides a length marker containing ${JSON.stringify(fragment)}`, async () => {
+    const { controller } = createObservationHarness({
+      failIsolatedWorld: true,
+      echoedText: `Existing: ${existingMask}; literal: ${OTHER}`,
+    });
+    controller.rememberStoredSecrets(
+      controller.storedSecretsByTab.get(1), 'm2', [fragment, OTHER], null, ['login.example.com'],
+    );
+    const expected = `Existing: •••; literal: ${maskedSecret}`;
+
+    const snapshot = await controller.takeSnapshot(1);
+    assert.equal(snapshot.visibleText, expected);
+
+    const read = await controller.readText(1);
+    assert.equal(read.download.text, expected);
+
+    const table = await controller.extractTable(1, { format: 'json' });
+    assert.deepEqual(JSON.parse(table.download.body), { headers: [expected], rows: [[expected]] });
+  });
+}
+
+for (const mode of ['isolated', 'fallback', 'child', 'cross-domain child']) {
+  test(`scrubs echoed truncated secrets from observations in ${mode} scope`, async () => {
+    const fragment = 'sec-v';
+    const innocent = `한${fragment}2`;
+    const echoedText = `typed (${fragment}); ${innocent}`;
+    const expected = mode === 'cross-domain child' ? echoedText : `typed ((filled, 5 chars)); ${innocent}`;
+    const { controller, evaluations } = createObservationHarness({
+      failIsolatedWorld: mode === 'fallback',
+      childSession: mode.endsWith('child'),
+      frameUrl: mode === 'cross-domain child' ? 'https://other.example.com/page' : 'https://login.example.com:8443/session',
+      topUrl: LOGIN,
+      echoedText,
+    });
+    controller.rememberStoredSecrets(controller.storedSecretsByTab.get(1), 'm2', ['sec-value-1', fragment], null, ['login.example.com']);
+
+    const snapshot = await controller.takeSnapshot(1);
+    assert.ok(snapshot.visibleText.includes(expected));
+    if (mode !== 'cross-domain child') assert.ok(!snapshot.visibleText.includes(echoedText));
+
+    const read = await controller.readText(1);
+    assert.ok(read.download.text.includes(expected));
+    if (mode !== 'cross-domain child') assert.ok(!read.detail.includes(echoedText));
+    if (!mode.endsWith('child')) {
+      const refRead = await controller.readText(1, { ref: '1' });
+      assert.equal(refRead.download.text, expected);
+    }
+
+    const table = await controller.extractTable(1, { format: 'json' });
+    assert.deepEqual(JSON.parse(table.download.body), { headers: [expected], rows: [[expected]] });
+    if (mode !== 'cross-domain child') assert.ok(!table.detail.includes(echoedText));
+    assert.ok(evaluations.every(({ contextId, expression }) => contextId || !expression.includes(fragment)));
+  });
+}

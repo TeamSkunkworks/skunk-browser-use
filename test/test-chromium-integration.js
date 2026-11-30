@@ -2520,6 +2520,48 @@ run('secret 치환은 비밀번호의 개행을 브라우저 setter 규칙에 �
   }),
 );
 
+for (const fallback of [false, true]) {
+  run(`maxlength로 잘린 비밀 값이 본문에 나타나도 관찰에서 가린다 (${fallback ? '폴백' : '격리 월드'})`, () =>
+    withController('/secret-newline', async ({ page, ctl }) => {
+      await page.setContent(`<input id="code" maxlength="5">
+<table><thead><tr><th>Review</th></tr></thead><tbody><tr><td id="review"></td></tr></tbody></table>
+<button id="note"></button>
+<script>
+document.getElementById('code').addEventListener('input', ({ target }) => {
+  document.getElementById('review').textContent = target.value;
+  document.getElementById('note').textContent = 'typed ' + target.value;
+});
+</script>`);
+      ctl.secretVault = createSecretVault([{ name: 'k', value: 'sec-value-1', domains: [] }]);
+      await ctl.takeSnapshot(TAB_ID);
+      const refs = await readRefs(page);
+      assert.equal((await ctl.type(TAB_ID, { ref: refs.code, text: '{{secret:k}}' })).ok, true);
+      assert.equal(await page.textContent('#review'), 'sec-v');
+      if (fallback) {
+        const send = ctl.sendCommand.bind(ctl);
+        ctl.sendCommand = async (target, method, ...args) => {
+          if (method === 'Page.createIsolatedWorld') throw new Error('isolated world unavailable');
+          return send(target, method, ...args);
+        };
+      }
+
+      const snapshot = await ctl.takeSnapshot(TAB_ID);
+      assert.doesNotMatch(JSON.stringify(snapshot), /sec-v/);
+      assert.match(snapshot.visibleText, /\(filled, 5 chars\)/);
+      const note = (await readRefs(page)).note;
+      assert.ok(note);
+      for (const ref of [undefined, note]) {
+        const read = await ctl.readText(TAB_ID, { ref });
+        assert.doesNotMatch(read.detail, /sec-v/);
+        assert.match(read.download.text, ref ? /typed \(filled, 5 chars\)/ : /\(filled, 5 chars\)/);
+      }
+      const table = await ctl.extractTable(TAB_ID, { format: 'json' });
+      assert.doesNotMatch(table.detail, /sec-v/);
+      assert.deepEqual(JSON.parse(table.download.body), { headers: ['Review'], rows: [['(filled, 5 chars)']] });
+    }),
+  );
+}
+
 run('beforeinput을 취소하고 자체 모델에 붙이는 편집기에서도 비밀 참조 입력은 일반 입력과 같은 성공과 저장값을 반환한다 (#986)', () =>
   withController('/secret-model-editor', async ({ page, ctl }) => {
     await page.setContent(`<div id="plain-ce" contenteditable="true" aria-label="일반 편집기"></div>
@@ -2635,7 +2677,7 @@ document.getElementById('pw').addEventListener('input', (e) => {
   }),
 );
 
-run('식별자가 없는 입력칸에 3자 비밀 값을 입력한 뒤 페이지가 다시 렌더링해도 평문을 가리고 부분 일치는 유지한다 (#1094)', () =>
+run('식별자가 없는 입력칸을 다시 렌더링해도 3자 비밀 값과 다른 입력칸에 포함된 원문을 가린다 (#1094)', () =>
   withController('/secret-identityless-short-rerender', async ({ page, ctl }) => {
     await page.setContent(`<div id="secret-host"><input class="target"></div>
 <input class="unrelated" value="x-tok-y">
@@ -2666,13 +2708,13 @@ document.getElementById('rerender').addEventListener('click', () => {
     const snapshot = await ctl.takeSnapshot(TAB_ID);
     const rows = formatObservationLines(snapshot.interactiveElements);
     assert.match(rows, /value="\(filled, 3 chars\)"/);
-    assert.match(rows, /textbox "x-tok-y"/);
-    assert.doesNotMatch(`${rows}\n${snapshot.visibleText}`, /value="tok"/);
+    assert.match(rows, /textbox "x-\(filled, 3 chars\)-y"/);
+    assert.doesNotMatch(`${rows}\n${snapshot.visibleText}`, /tok/);
 
     const rerenderedRef = await page.getAttribute('input.target-rerendered', 'data-agy-ref');
     const unrelatedRef = await page.getAttribute('input.unrelated', 'data-agy-ref');
     assert.match((await ctl.readText(TAB_ID, { ref: rerenderedRef })).detail, /\n\(filled, 3 chars\)$/);
-    assert.match((await ctl.readText(TAB_ID, { ref: unrelatedRef })).detail, /\nx-tok-y$/);
+    assert.match((await ctl.readText(TAB_ID, { ref: unrelatedRef })).detail, /\nx-\(filled, 3 chars\)-y$/);
   }),
 );
 
@@ -2952,7 +2994,7 @@ run('비밀 참조로 채운 입력칸을 일반 텍스트로 교체하면 관�
   }),
 );
 
-run('한 글자 비밀 입력값은 다른 입력칸을 가리거나 라벨 숫자를 지우지 않는다', () =>
+run('저장된 한 글자 비밀 값은 단독으로 나타날 때 가리고 입력 길이 표기는 남긴다', () =>
   withController('/secret-short-value', async ({ page, ctl }) => {
     await page.setContent(`<fieldset><legend>Step 1: Item 10</legend>
 <label for="slot1">Code</label><input id="slot1" maxlength="1">
@@ -2969,9 +3011,10 @@ run('한 글자 비밀 입력값은 다른 입력칸을 가리거나 라벨 숫�
     const { interactiveElements } = await ctl.takeSnapshot(TAB_ID);
     const rows = formatObservationLines(interactiveElements);
     assert.match(rows, /textbox "Code" value="\(filled, 1 chars\)"/);
-    assert.match(rows, /textbox "Quantity" group "Step 1: Item 10" value="1"/);
+    assert.match(rows, /textbox "Quantity" group "Step •••: Item 10" value="•••"/);
+    assert.match(rows, /textbox "Quantity" group "Step 2: Item 20" value="2"/);
     assert.match((await ctl.readText(TAB_ID, { ref: refs.slot1 })).detail, /\n\(filled, 1 chars\)$/);
-    assert.match((await ctl.readText(TAB_ID, { ref: refs.qty })).detail, /\n1$/);
+    assert.match((await ctl.readText(TAB_ID, { ref: refs.qty })).detail, /\n•••$/);
   }),
 );
 
