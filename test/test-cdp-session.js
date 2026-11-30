@@ -2,6 +2,38 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { CdpController } from '../extension/agent/cdp-controller.js';
 
+test('key destination is unknown when a closed shadow root holds focus or cannot be read', async () => {
+  const controller = new CdpController();
+  controller.withSession = (tabId, work) => work({ tabId });
+  let hasInnerFocus;
+  controller.sendCommand = async (_target, method, params) => {
+    switch (method) {
+      case 'Runtime.evaluate':
+        return { result: { objectId: 'host' } };
+      case 'DOM.describeNode':
+        return { node: { shadowRoots: [{ shadowRootType: 'closed', backendNodeId: 42 }] } };
+      case 'DOM.resolveNode':
+        return { object: { objectId: 'shadow' } };
+      case 'Runtime.callFunctionOn':
+        if (params.objectId === 'host') return { result: { value: '' } };
+        return hasInnerFocus === undefined
+          ? { exceptionDetails: { text: 'Execution context was destroyed' } }
+          : { result: { value: hasInnerFocus } };
+      default:
+        return {};
+    }
+  };
+
+  for (const key of ['Enter', 'Space']) {
+    hasInnerFocus = true;
+    assert.equal(await controller.focusedKeyDestination(1, { key }), null);
+    hasInnerFocus = false;
+    assert.equal(await controller.focusedKeyDestination(1, { key }), '');
+    hasInnerFocus = undefined;
+    assert.equal(await controller.focusedKeyDestination(1, { key }), null);
+  }
+});
+
 test('external debugger detach notifies the panel once after clearing the session', async (t) => {
   const previousChrome = globalThis.chrome;
   t.after(() => { globalThis.chrome = previousChrome; });

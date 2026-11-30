@@ -1507,6 +1507,31 @@ run('키 입력 목적지: 같은 출처 iframe 안의 포커스는 안쪽 폼�
     assert.equal(await ctl.focusedKeyDestination(TAB_ID, { key: 'Enter' }), null);
   }));
 
+run('키 입력 목적지: 닫힌 shadow root 안에 포커스가 있으면 목적지를 알 수 없다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent('<div id="open"></div><button id="plain" type="button">Plain</button><div id="plain-div" tabindex="0">Plain div</div>');
+    await page.evaluate(() => {
+      const open = document.getElementById('open').attachShadow({ mode: 'open' });
+      open.innerHTML = '<div id="closed" tabindex="0"></div><a id="link" href="https://external.example/next">Next</a>';
+      const host = open.getElementById('closed');
+      const closed = host.attachShadow({ mode: 'closed' });
+      closed.innerHTML = '<form action="https://external.example/submit"><input id="field"><button id="submit">Submit</button></form>';
+      window.focusKeyDestinationFixture = (id) => (closed.getElementById(id) ?? host).focus();
+    });
+    await page.evaluate(() => window.focusKeyDestinationFixture('field'));
+    assert.equal(await ctl.focusedKeyDestination(TAB_ID, { key: 'Enter' }), null);
+    await page.evaluate(() => window.focusKeyDestinationFixture('submit'));
+    assert.equal(await ctl.focusedKeyDestination(TAB_ID, { key: 'Space' }), null);
+    await page.evaluate(() => window.focusKeyDestinationFixture('host'));
+    assert.equal(await ctl.focusedKeyDestination(TAB_ID, { key: 'Enter' }), '');
+    await page.locator('#link').focus();
+    assert.equal(await ctl.focusedKeyDestination(TAB_ID, { key: 'Enter' }), 'https://external.example/next');
+    await page.locator('#plain').focus();
+    assert.equal(await ctl.focusedKeyDestination(TAB_ID, { key: 'Space' }), '');
+    await page.locator('#plain-div').focus();
+    assert.equal(await ctl.focusedKeyDestination(TAB_ID, { key: 'Enter' }), '');
+  }));
+
 run('shadow root 안에서만 바뀐 화면은 스냅샷 캐시를 무효화한다', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await page.setContent('<div id="host"></div>');
