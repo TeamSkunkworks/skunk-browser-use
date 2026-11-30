@@ -852,7 +852,7 @@ test('storedSecretsByTab clears when a tab is closed via chrome.tabs.onRemoved',
   }
 });
 
-function createObservationHarness({ failIsolatedWorld = false, childSession = false, loseContextThenFallback = false, frameUrl = LOGIN } = {}) {
+function createObservationHarness({ failIsolatedWorld = false, childSession = false, loseContextThenFallback = false, frameUrl = LOGIN, topUrl = frameUrl, echoedText = '' } = {}) {
   const controller = new CdpController();
   const stored = new Map();
   controller.storedSecretsByTab.set(1, stored);
@@ -869,7 +869,7 @@ function createObservationHarness({ failIsolatedWorld = false, childSession = fa
       if (target.sessionId) {
         return { frameTree: { frame: { id: 'child-frame', parentId: 'main-frame', url: frameUrl }, childFrames: [] } };
       }
-      return { frameTree: { frame: { id: 'main-frame', url: frameUrl }, childFrames: [] } };
+      return { frameTree: { frame: { id: 'main-frame', url: topUrl }, childFrames: [] } };
     }
     if (method === 'Page.createIsolatedWorld') {
       worldAttempts += 1;
@@ -885,12 +885,14 @@ function createObservationHarness({ failIsolatedWorld = false, childSession = fa
   const masked = `(filled, ${SECRET.length} chars)`;
   controller.evaluate = async (target, expression, options = {}) => {
     evaluations.push({ target, expression, contextId: options.contextId });
-    if (expression === 'location.href') return frameUrl;
+    const url = target.sessionId ? frameUrl : topUrl;
+    const echo = echoedText && (!childSession || target.sessionId) ? echoedText : '';
+    if (expression === 'location.href') return url;
     if (expression.includes('buildSiteToolScript') || expression.includes('no_site_tools')) {
       return { ok: false, reason: 'no_site_tools' };
     }
     if (expression.includes('roleCandidateCount')) {
-      return { url: frameUrl, fingerprint: 'fp-1', needsExternalFrames: false, roleCandidateCount: 0 };
+      return { url, fingerprint: 'fp-1', needsExternalFrames: false, roleCandidateCount: 0 };
     }
     if (loseContextThenFallback && evalCount++ === 0 && options.contextId === 7 && (expression.includes('composePageText') || expression.includes('findMatch') || expression.includes('needle') || expression.includes('interactiveElements') || expression.length > 500)) {
       const err = new Error('Cannot find context with specified id');
@@ -900,9 +902,9 @@ function createObservationHarness({ failIsolatedWorld = false, childSession = fa
     if (expression.includes('interactiveElements')) {
       const shown = hasSecretInScript ? masked : SECRET;
       return {
-        url: frameUrl,
+        url,
         title: `Login ${shown}`,
-        visibleText: `hi ${shown}`,
+        visibleText: echo || `hi ${shown}`,
         interactiveElements: [{ ref: 1, tag: 'input', type: 'text', text: shown, value: shown, ariaLabel: `Code ${shown}` }],
       };
     }
@@ -910,7 +912,11 @@ function createObservationHarness({ failIsolatedWorld = false, childSession = fa
       if (childSession && !target.sessionId) return { ok: false, reason: 'not_found' };
       return { ok: true, text: `Field ${hasSecretInScript ? masked : SECRET}`, listed: true };
     }
-    return { ok: true, source: 'body', text: `Login text ${hasSecretInScript ? masked : SECRET}` };
+    if (expression.includes('const TABLE_SELECTOR')) {
+      if (!echo) return { ok: false, reason: 'no_table' };
+      return { ok: true, source: 'page', table: { headers: [echo], rows: [[echo]] }, paging: { offset: 0, total: 1, digest: 'aaaaaaaa' } };
+    }
+    return { ok: true, source: 'body', text: echo || `Login text ${hasSecretInScript ? masked : SECRET}` };
   };
   return { controller, evaluations };
 }
@@ -1019,3 +1025,37 @@ test('extension-side fallback scrubbing respects per-value domain scope', async 
   const snapshot = await controller.takeSnapshot(1);
   assert.equal(snapshot.visibleText.includes(SECRET), true);
 });
+
+for (const mode of ['isolated', 'fallback', 'child', 'cross-domain child']) {
+  test(`scrubs echoed truncated secrets from observations in ${mode} scope`, async () => {
+    const fragment = 'sec-v';
+    const innocent = `한${fragment}2`;
+    const echoedText = `typed (${fragment}); ${innocent}`;
+    const expected = mode === 'cross-domain child' ? echoedText : `typed ((filled, 5 chars)); ${innocent}`;
+    const { controller, evaluations } = createObservationHarness({
+      failIsolatedWorld: mode === 'fallback',
+      childSession: mode.endsWith('child'),
+      frameUrl: mode === 'cross-domain child' ? 'https://other.example.com/page' : 'https://login.example.com:8443/session',
+      topUrl: LOGIN,
+      echoedText,
+    });
+    controller.rememberStoredSecrets(controller.storedSecretsByTab.get(1), 'm2', ['sec-value-1', fragment], null, ['login.example.com']);
+
+    const snapshot = await controller.takeSnapshot(1);
+    assert.ok(snapshot.visibleText.includes(expected));
+    if (mode !== 'cross-domain child') assert.ok(!snapshot.visibleText.includes(echoedText));
+
+    const read = await controller.readText(1);
+    assert.ok(read.download.text.includes(expected));
+    if (mode !== 'cross-domain child') assert.ok(!read.detail.includes(echoedText));
+    if (!mode.endsWith('child')) {
+      const refRead = await controller.readText(1, { ref: '1' });
+      assert.equal(refRead.download.text, expected);
+    }
+
+    const table = await controller.extractTable(1, { format: 'json' });
+    assert.deepEqual(JSON.parse(table.download.body), { headers: [expected], rows: [[expected]] });
+    if (mode !== 'cross-domain child') assert.ok(!table.detail.includes(echoedText));
+    assert.ok(evaluations.every(({ contextId, expression }) => contextId || !expression.includes(fragment)));
+  });
+}

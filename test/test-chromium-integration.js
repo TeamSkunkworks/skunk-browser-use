@@ -2442,6 +2442,48 @@ run('secret 치환은 비밀번호의 개행을 브라우저 setter 규칙에 �
   }),
 );
 
+for (const fallback of [false, true]) {
+  run(`maxlength로 잘린 비밀 값이 본문에 나타나도 관찰에서 가린다 (${fallback ? '폴백' : '격리 월드'})`, () =>
+    withController('/secret-newline', async ({ page, ctl }) => {
+      await page.setContent(`<input id="code" maxlength="5">
+<table><thead><tr><th>Review</th></tr></thead><tbody><tr><td id="review"></td></tr></tbody></table>
+<button id="note"></button>
+<script>
+document.getElementById('code').addEventListener('input', ({ target }) => {
+  document.getElementById('review').textContent = target.value;
+  document.getElementById('note').textContent = 'typed ' + target.value;
+});
+</script>`);
+      ctl.secretVault = createSecretVault([{ name: 'k', value: 'sec-value-1', domains: [] }]);
+      await ctl.takeSnapshot(TAB_ID);
+      const refs = await readRefs(page);
+      assert.equal((await ctl.type(TAB_ID, { ref: refs.code, text: '{{secret:k}}' })).ok, true);
+      assert.equal(await page.textContent('#review'), 'sec-v');
+      if (fallback) {
+        const send = ctl.sendCommand.bind(ctl);
+        ctl.sendCommand = async (target, method, ...args) => {
+          if (method === 'Page.createIsolatedWorld') throw new Error('isolated world unavailable');
+          return send(target, method, ...args);
+        };
+      }
+
+      const snapshot = await ctl.takeSnapshot(TAB_ID);
+      assert.doesNotMatch(JSON.stringify(snapshot), /sec-v/);
+      assert.match(snapshot.visibleText, /\(filled, 5 chars\)/);
+      const note = (await readRefs(page)).note;
+      assert.ok(note);
+      for (const ref of [undefined, note]) {
+        const read = await ctl.readText(TAB_ID, { ref });
+        assert.doesNotMatch(read.detail, /sec-v/);
+        assert.match(read.download.text, ref ? /typed \(filled, 5 chars\)/ : /\(filled, 5 chars\)/);
+      }
+      const table = await ctl.extractTable(TAB_ID, { format: 'json' });
+      assert.doesNotMatch(table.detail, /sec-v/);
+      assert.deepEqual(JSON.parse(table.download.body), { headers: ['Review'], rows: [['(filled, 5 chars)']] });
+    }),
+  );
+}
+
 run('beforeinput을 취소하고 자체 모델에 붙이는 편집기에서도 비밀 참조 입력은 일반 입력과 같은 성공과 저장값을 반환한다 (#986)', () =>
   withController('/secret-model-editor', async ({ page, ctl }) => {
     await page.setContent(`<div id="plain-ce" contenteditable="true" aria-label="일반 편집기"></div>
