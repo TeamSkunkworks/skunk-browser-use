@@ -524,6 +524,33 @@ run('에이전트 백엔드: 자동 선택은 CLI 기본 모델을 쓰고 진행
   });
 });
 
+run('에이전트 백엔드: 자동 선택이 끝난 뒤에만 모델과 추론 강도를 바꿀 수 있다', () => {
+  const pendingStatus = Promise.withResolvers();
+  const bridge = (ws) => ws.onMessage((raw) => {
+    const { id, type } = JSON.parse(String(raw));
+    if (type !== 'check_status') return;
+    pendingStatus.resolve(() => ws.send(JSON.stringify({
+      type: 'status_result', id, backend: 'codex', installed: true, loggedIn: true,
+      availableModels: ['example-high'],
+    })));
+  });
+  return openSidepanel({ bridge, storage: { preferredEffort: 'low' } }, async (page) => {
+    const releaseStatus = await pendingStatus.promise;
+    const model = page.locator('#composerModelSelect');
+    const effort = page.locator('#composerEffortSelect');
+    assert.strictEqual(await model.isDisabled(), true);
+    assert.strictEqual(await effort.isDisabled(), true);
+
+    releaseStatus();
+    await waitForReady(page);
+    await model.selectOption('example-high');
+    await effort.selectOption('high');
+    assert.deepStrictEqual(await page.evaluate(() => chrome.storage.local.get([
+      'preferredModelCodex', 'preferredEffortCodex', 'preferredEffort',
+    ])), { preferredModelCodex: 'example-high', preferredEffortCodex: 'high', preferredEffort: 'low' });
+  });
+});
+
 run('에이전트 백엔드: 선택한 CLI의 설치 및 로그인 문제와 연결 진단을 표시한다', () => {
   const bridge = (ws) => {
     ws.onMessage((raw) => {

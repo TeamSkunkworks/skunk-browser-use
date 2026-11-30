@@ -281,6 +281,12 @@ function effectiveAgentBackend() {
   return agentState.backend || agentBackendPreference || 'agy';
 }
 
+function renderAgentSettingAvailability(running = runningUiState.running) {
+  const disabled = running || !(agentState.backend || agentBackendPreference);
+  if (composerModelSelect) composerModelSelect.disabled = disabled;
+  if (composerEffortSelect) composerEffortSelect.disabled = disabled;
+}
+
 function renderAgentModels() {
   const backend = effectiveAgentBackend();
   const models = agentState.loggedIn && Array.isArray(agentState.availableModels) ? agentState.availableModels : [];
@@ -741,6 +747,7 @@ async function init() {
   drawerCliLabel.textContent = `${agentCliName(effectiveAgentBackend())} CLI`;
   for (const key of AGENT_MODEL_SETTING_KEYS) agentModelSettings[key] = stored[key];
   renderEffortOptions();
+  renderAgentSettingAvailability();
   execScope = normalizeExecScope(stored.execScope);
   renderExecScope();
   if (drawerVisionToggle) {
@@ -1007,6 +1014,7 @@ function setAgentStatus(status = { installed: false, loggedIn: false }) {
   agentState = status;
   drawerCliLabel.textContent = `${agentCliName(effectiveAgentBackend())} CLI`;
   renderAgentModels();
+  renderAgentSettingAvailability();
   renderModelScreenAvailability();
 }
 
@@ -1327,8 +1335,7 @@ function setRunningUI(running, { isScheduled = false, pauseState = 'none' } = {}
   }
   btnNewChat.disabled = running;
   drawerBackendSelect.disabled = running;
-  if (composerModelSelect) composerModelSelect.disabled = running;
-  if (composerEffortSelect) composerEffortSelect.disabled = running;
+  renderAgentSettingAvailability(running);
   if (composerScopeSelect) composerScopeSelect.disabled = running;
   tabContextPill.classList.toggle('is-live', running);
   tabContextPill.disabled = running;
