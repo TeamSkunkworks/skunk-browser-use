@@ -191,14 +191,14 @@ function bridgeHandler(onQuery, onOther) {
   };
 }
 
-function answerWith(message) {
+function answerWith(message, usage = { totalTokens: 42 }) {
   return bridgeHandler((ws, msg) => {
     ws.send(JSON.stringify({
       type: 'action_result',
       id: msg.id,
       success: true,
       action: { action: 'done', message },
-      usage: { totalTokens: 42 },
+      usage,
     }));
   });
 }
@@ -3596,7 +3596,10 @@ run('예약 실행에는 일시정지 버튼을 두지 않고, 일시정지 중 
 });
 
 run('언어: 저장된 uiLocale이 en이면 패널을 영어로 그린다', () =>
-  openSidepanel({ bridge: answerWith('ok'), storage: { uiLocale: 'en' } }, async (page) => {
+  openSidepanel({
+    bridge: answerWith('```js\nconsole.log(42);\n```', { inputTokens: 40, outputTokens: 2, totalTokens: 42 }),
+    storage: { uiLocale: 'en' },
+  }, async (page) => {
     await waitForReady(page);
     assert.strictEqual(await page.textContent('.welcome-title'), 'What can I do for you?');
     assert.strictEqual(await page.getAttribute('html', 'lang'), 'en');
@@ -3605,8 +3608,42 @@ run('언어: 저장된 uiLocale이 en이면 패널을 영어로 그린다', () =
     assert.strictEqual(await page.inputValue('#drawerLocaleSelect'), 'en');
     assert.strictEqual(await page.textContent('#dockNoteText'), 'Runs immediately without confirmation');
     assert.match(await page.getAttribute('#allowedHostsInput', 'placeholder'), /Allowed hosts/);
+    await submitGoal(page, GOAL);
+    await waitForText(page, '.turn-answer code', 'console.log(42);');
+    await page.click('.tool-logs');
+    const liveCopy = page.locator('.agent-turn .md-copy');
+    const liveTable = page.locator('.turn-logs .step-metrics');
+    const historyCopy = page.locator('#historyDetailView .md-copy');
+    const historyTable = page.locator('#historyDetailView .step-metrics');
+    const englishHeadings = ['Step', 'Snapshot', 'Capture wait', 'Query', 'Startup', 'Model', 'Action', 'Wait', 'Tokens'];
+    const assertEnglish = async (copy, table) => {
+      assert.strictEqual(await copy.getAttribute('aria-label'), 'Copy code');
+      assert.strictEqual(await copy.getAttribute('title'), 'Copy code');
+      assert.deepStrictEqual(await table.locator('th').allTextContents(), englishHeadings);
+      assert.strictEqual(await table.locator('tfoot td').first().textContent(), 'Total');
+      assert.strictEqual(await table.locator('tbody summary').getAttribute('title'), 'Input: 40 · Output: 2');
+      assert.strictEqual(await table.locator('tfoot .token-breakdown').textContent(), 'Input: 40 · Output: 2');
+    };
+    await assertEnglish(liveCopy, liveTable);
+    await liveTable.locator('tbody summary').click();
+    await waitForThreadId(page);
     await page.click('#btnOpenHistory');
     assert.deepStrictEqual(await page.locator('.history-detail-actions button').allTextContents(), ['Save Markdown (search results)', 'Save JSON (search results)']);
+    await waitForText(page, '#historyList', GOAL);
+    await page.click('#historyList .history-open');
+    await assertEnglish(historyCopy, historyTable);
+
+    await page.evaluate(() => chrome.storage.onChanged.emit({ uiLocale: { newValue: 'ko' } }, 'local'));
+    await waitForText(page, '#historyDetailView .step-metrics th', '단계');
+    for (const [copy, table] of [[liveCopy, liveTable], [historyCopy, historyTable]]) {
+      assert.strictEqual(await copy.getAttribute('aria-label'), '코드 복사');
+      assert.strictEqual(await copy.getAttribute('title'), '코드 복사');
+      assert.strictEqual(await table.locator('th').first().textContent(), '단계');
+      assert.strictEqual(await table.locator('tfoot td').first().textContent(), '합계');
+      assert.strictEqual(await table.locator('tbody summary').getAttribute('title'), '입력: 40 · 출력: 2');
+      assert.strictEqual(await table.locator('tfoot .token-breakdown').textContent(), '입력: 40 · 출력: 2');
+    }
+    assert.strictEqual(await liveTable.locator('tbody details').evaluate((details) => details.open), true);
   }),
 );
 
