@@ -1306,22 +1306,40 @@ function readSkeletonChar(text, index) {
 }
 
 const NON_LATIN_LETTER = /^(?!\p{Script=Latin})\p{L}$/u;
+const FENCE_MARKER_LOOKALIKES = new Map([
+  ['Ꭺ', 'A'], ['ꓮ', 'A'],
+  ['ꮯ', 'C'], ['Ꮯ', 'C'], ['ꓚ', 'C'],
+  ['Ꮷ', 'D'], ['ꓒ', 'D'], ['Ꭰ', 'D'], ['ꓓ', 'D'],
+  ['Ꭼ', 'E'], ['ꓰ', 'E'],
+  ['Ꮐ', 'G'], ['Ᏻ', 'G'], ['ꓖ', 'G'],
+  ['ꓠ', 'N'],
+  ['ꓳ', 'O'],
+  ['Ꮲ', 'P'], ['ꓑ', 'P'],
+  ['ꮁ', 'R'], ['Ꭱ', 'R'], ['Ꮢ', 'R'], ['ꓣ', 'R'],
+  ['ꮪ', 'S'], ['Ꮥ', 'S'], ['Ꮪ', 'S'], ['ꓢ', 'S'],
+  ['Ꭲ', 'T'], ['ꓔ', 'T'],
+  ['ꓴ', 'U'],
+]);
 
 function matchMarkerWord(skeleton, index, word) {
   let i = index;
   let ascii = true;
-  let latin = 0;
+  let hasLatinMatch = false;
+  let hasUnverifiedLetter = false;
   for (const expected of word) {
     const read = readSkeletonChar(skeleton, i);
     if (!read) return null;
     const { char } = read;
-    const matched = char.toUpperCase() === expected;
-    if (!matched && !NON_LATIN_LETTER.test(char)) return null;
+    if (char.toUpperCase() === expected) {
+      hasLatinMatch = true;
+    } else {
+      if (!NON_LATIN_LETTER.test(char)) return null;
+      if (FENCE_MARKER_LOOKALIKES.get(char) !== expected) hasUnverifiedLetter = true;
+    }
     if (char.charCodeAt(0) > 127) ascii = false;
-    if (matched) latin += 1;
     i = read.end;
   }
-  if (latin === 0) return null;
+  if (!hasLatinMatch && hasUnverifiedLetter) return null;
   return { end: i, ascii };
 }
 
