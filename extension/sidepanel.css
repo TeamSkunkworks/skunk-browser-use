@@ -1884,14 +1884,29 @@ select option {
   color: var(--text);
 }
 
+.import-review[open],
+.import-review form {
+  display: flex;
+  flex-direction: column;
+}
+
 .import-review::backdrop {
   background: rgb(0 0 0 / 55%);
 }
 
-.import-review form,
+.import-review form {
+  min-height: 0;
+  gap: 8px;
+}
+
+.import-review-body,
 .import-review-choices {
   display: grid;
   gap: 8px;
+}
+
+.import-review-body {
+  overflow-y: auto;
 }
 
 .import-review fieldset {

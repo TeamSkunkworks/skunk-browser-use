@@ -2939,6 +2939,41 @@ run('설정 백업: 사이트 메모 상한으로 빠지는 기존 메모 수를
   }),
 );
 
+run('설정 백업: 짧은 패널에서 긴 목록을 스크롤해도 취소와 가져오기 버튼을 누를 수 있다', () =>
+  openSidepanel({}, async (page) => {
+    await page.setViewportSize({ width: 340, height: 320 });
+    await page.click('#btnOpenSettings');
+    const siteNotes = Array.from({ length: 30 }, (_, i) => ({
+      host: `note-${i}.example.com`, note: `메모 ${i}`, updatedAt: i + 1,
+    }));
+    await page.setInputFiles('#settingsImportInput', {
+      name: 'settings.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify({
+        format: 'agy-browser-use-settings',
+        version: 1,
+        settings: { siteNotes },
+        shortcuts: [],
+      })),
+    });
+    const review = page.locator('#settingsImportReview');
+    await review.waitFor();
+    const reachableButtons = () => review.getByRole('button').evaluateAll((buttons) => buttons
+      .filter((button) => {
+        const { x, y, width, height } = button.getBoundingClientRect();
+        return button.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+      })
+      .map((button) => button.textContent));
+    assert.deepStrictEqual(await reachableButtons(), ['취소', '가져오기']);
+    await review.getByRole('checkbox', { name: /note-29\.example\.com/ }).uncheck();
+    assert.deepStrictEqual(await reachableButtons(), ['취소', '가져오기']);
+    await review.getByRole('button', { name: '가져오기', exact: true }).click();
+    await waitForText(page, '#settingsTransferStatus', '설정 1개와 단축키 0개를 가져왔습니다.');
+    const stored = await page.evaluate(async () => (await chrome.storage.local.get('siteNotes')).siteNotes);
+    assert.deepStrictEqual(stored, siteNotes.slice(0, -1));
+  }),
+);
+
 run('설정 백업: 예약도 켜기를 선택하면 선택한 단축키의 켜져 있던 예약만 복원한다', () =>
   openSidepanel({}, async (page) => {
     await page.click('#btnOpenSettings');
