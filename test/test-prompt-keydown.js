@@ -33,13 +33,18 @@ function setup({ sendKey = 'enter', isMac = false } = {}) {
   const promptInput = makeElement('promptInput');
   const slashPopup = makeElement('slashPopup');
   const slashPopupList = makeElement('slashPopupList');
-  const slashPopupStatus = makeElement('slashPopupStatus');
+  const announcements = [];
+  const slashPopupStatus = {
+    ...makeElement('slashPopupStatus'),
+    set textContent(text) { announcements.push(text); },
+    get textContent() { return announcements.at(-1); },
+  };
   const submitted = [];
   const selected = [];
   const pending = new Map();
   const names = [
     'handlePromptInput', 'renderSlashPopup', 'selectSlashItem', 'updateSlashSelection',
-    'hideSlashPopup', 'setSlashListStatus', 'restoreSlashPopupChrome', 'handlePromptKeydown',
+    'hideSlashPopup', 'resetSlashPopup', 'setSlashListStatus', 'restoreSlashPopupChrome', 'handlePromptKeydown',
   ];
   const functions = names.map((name) => source.match(new RegExp(`^(?:async )?function ${name}\\([^\\n]*\\) \\{[\\s\\S]*?^\\}`, 'm'))[0]);
   const { handlePromptInput, handlePromptKeydown } = runInNewContext(`
@@ -65,7 +70,7 @@ function setup({ sendKey = 'enter', isMac = false } = {}) {
     handleUserSubmit: () => submitted.push(promptInput.value),
   });
   return {
-    promptInput, slashPopup, slashPopupList, slashPopupStatus, submitted, selected,
+    promptInput, slashPopup, slashPopupList, slashPopupStatus, announcements, submitted, selected,
     input(value) {
       promptInput.value = value;
       promptInput.selectionStart = value.length;
@@ -170,4 +175,27 @@ test('the input points to the visible list and follows its active option until d
   ui.resolve('/missing');
   await empty;
   assert.equal(ui.slashPopupStatus.textContent, 'slash.listClosed');
+});
+
+test('refining a slash search announces neither close nor reopen until the list actually closes', async () => {
+  const ui = setup();
+  ui.slashPopupStatus.setAttribute('data-i18n', 'slash.listClosed');
+  const initial = ui.input('/a');
+  ui.resolve('/a', 'First');
+  await initial;
+
+  const refined = ui.input('/ab');
+  assert.equal(ui.slashPopup.classList.contains('hidden'), true);
+  assert.deepEqual(ui.announcements, ['slash.listOpened']);
+  ui.resolve('/ab', 'Refined');
+  await refined;
+  assert.equal(ui.slashPopup.classList.contains('hidden'), false);
+  assert.deepEqual(ui.announcements, ['slash.listOpened']);
+
+  const empty = ui.input('/abc');
+  assert.deepEqual(ui.announcements, ['slash.listOpened']);
+  ui.resolve('/abc');
+  await empty;
+  assert.equal(ui.slashPopup.classList.contains('hidden'), true);
+  assert.deepEqual(ui.announcements, ['slash.listOpened', 'slash.listClosed']);
 });

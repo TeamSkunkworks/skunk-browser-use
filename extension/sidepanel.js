@@ -3000,11 +3000,15 @@ async function handlePromptInput() {
     hideSlashPopup();
     return;
   }
-  hideSlashPopup();
   const text = promptInput.value;
   if (text.trim().length > 0) maybePrepareSession();
   const query = slashQuery(text, promptInput.selectionStart);
-  if (!query) return;
+  if (!query) {
+    hideSlashPopup();
+    return;
+  }
+
+  resetSlashPopup();
 
   slashCurrentQuery = query;
   const requestSeq = slashSearchSeq;
@@ -3098,11 +3102,15 @@ function updateSlashSelection() {
 }
 
 function hideSlashPopup() {
+  resetSlashPopup();
+  setSlashListStatus('slash.listClosed');
+}
+
+function resetSlashPopup() {
   slashSearchSeq += 1;
   slashCurrentQuery = null;
   promptInput.removeAttribute('aria-activedescendant');
   promptInput.removeAttribute('aria-controls');
-  setSlashListStatus('slash.listClosed');
   slashSelectedIndex = -1;
   slashCurrentItems = [];
   restoreSlashPopupChrome();
