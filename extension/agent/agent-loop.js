@@ -2644,6 +2644,7 @@ export class AgentLoop {
 
     const queryAbortController = new AbortController();
     this.turnAbortController = queryAbortController;
+    const activeStepMetric = this.stepMetric;
     let bridgeResponse;
     try {
       bridgeResponse = this.secretVault.redact(await this.bridgeClient.queryAction(
@@ -2654,7 +2655,10 @@ export class AgentLoop {
           userNote: normalizeUserNote(this.secretVault.redact(this.pendingUserNote)),
           planOnly: true,
         }),
-        { signal: queryAbortController.signal },
+        {
+          signal: queryAbortController.signal,
+          onAbortedResult: (msg) => this.recordAbortedQueryMetrics(activeStepMetric, msg),
+        },
       ));
     } catch (err) {
       if (this.isStopped || queryAbortController.signal.reason === 'paused') return;

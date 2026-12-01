@@ -211,6 +211,60 @@ test('aborted structured retry usage accumulates onto the prior response once', 
   assert.equal(finalMetrics.tokenReports, 1);
 });
 
+test('aborted plan preview usage is recorded after restoring its step', async () => {
+  const loop = new AgentLoop({ onConfirmPlan() {}, onMetrics() {} });
+  const step = createStepMetric(1);
+  loop.currentStep = 1;
+  loop.stepMetric = step;
+  loop.stepMetrics = [step];
+  loop.isRunning = true;
+  loop.pendingAttachments = [];
+  loop.lastResults = [];
+  loop.pendingUserNote = '';
+
+  let onAbortedResult;
+  loop.bridgeClient = {
+    queryAction(_params, { signal, onAbortedResult: callback }) {
+      onAbortedResult = callback;
+      return new Promise((resolve, reject) => {
+        signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { aborted: true })), { once: true });
+      });
+    },
+  };
+  loop.buildActionQuery = () => ({});
+
+  const request = loop.requestPlanApproval({}, {}, '');
+  assert.equal(loop.pause(), true);
+  await request;
+  loop.restoreStepState({
+    currentStep: 0,
+    stepMetricsLen: 0,
+    lastSignature: '',
+    lastExactSignature: '',
+    stallActionKeys: [],
+    consecutiveUnchangedSignatures: 0,
+    consecutiveReadChunks: 0,
+    repeatState: {},
+    observeFailures: 0,
+    observeFailureReason: '',
+    lastElements: [],
+    modelFrames: 0,
+  });
+
+  const lateResult = {
+    id: 'req_plan',
+    usage: { inputTokens: 60, outputTokens: 15, totalTokens: 75 },
+  };
+  onAbortedResult(lateResult);
+  onAbortedResult(lateResult);
+
+  assert.deepEqual(loop.stepMetrics, [step]);
+  assert.deepEqual(step.usage, { inputTokens: 60, outputTokens: 15, totalTokens: 75 });
+  assert.equal(loop.totalTokens, 75);
+  assert.equal(loop.runMetrics().tokenReports, 1);
+  assert.equal(loop.runMetrics().totalTokens, 75);
+});
+
 test('late aborted query metrics sync into final reply metrics and saved run history', async () => {
   const { RunHistoryStore } = await import('../extension/run-history.js');
   const data = {};
