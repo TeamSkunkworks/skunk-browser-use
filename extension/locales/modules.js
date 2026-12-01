@@ -83,6 +83,7 @@ export const messages = {
     'secret.allSitesWarning': '허용 도메인이 비어 있으면 페이지 지시에 속은 에이전트가 다른 사이트에도 이 값을 입력할 수 있어요. 도메인을 적거나, 모든 사이트를 허용하려면 저장을 한 번 더 눌러 주세요.',
     'secret.invalidName': '이름은 중괄호와 줄바꿈 없이 1~64자로 적어 주세요.',
     'secret.valueTooShort': '값은 공백을 제외하고 {min}자 이상 적어 주세요.',
+    'secret.referenceInValue': '비밀 값에 {{secret:이름}} 형식의 참조가 들어 있으면 원문과 구분할 수 없어 저장할 수 없어요.',
     'secret.duplicateName': '같은 이름의 비밀 값이 이미 있어요.',
     'secret.editedDeleted': '수정할 비밀 값이 삭제되었어요. 취소 후 목록을 확인해 주세요.',
     'secret.valueRequired': '값을 입력해 주세요.',
@@ -97,6 +98,7 @@ export const messages = {
     'secret.deleteLabel': '{name} 삭제',
 
     'history.clearConfirm': '저장된 기록을 모두 삭제할까요? 되돌릴 수 없습니다.',
+    'history.deleteFailed': '기록을 삭제하지 못했습니다. 다시 시도해 주세요.',
     'history.exportConfirm': '목표와 답변에는 페이지에서 읽은 개인정보가 포함될 수 있습니다. 저장된 입력값·URL 가림은 유지되지만 파일 공유와 보관에 주의해 주세요. 기록을 내보낼까요?',
     'history.dateRangeInvalid': '시작일은 종료일보다 늦을 수 없습니다.',
     'history.saveJson': 'JSON 저장',
@@ -223,6 +225,7 @@ export const messages = {
     'secret.allSitesWarning': 'If allowed domains are empty, an agent misled by page instructions could type this value on other sites too. Enter domains, or press Save once more to allow all sites.',
     'secret.invalidName': 'Name must be 1\u201364 characters with no braces or line breaks.',
     'secret.valueTooShort': 'Value must be at least {min} characters, excluding whitespace.',
+    'secret.referenceInValue': 'A value containing a {{secret:name}} reference cannot be saved because it is indistinguishable from a reference.',
     'secret.duplicateName': 'A secret with that name already exists.',
     'secret.editedDeleted': 'The secret you were editing was deleted. Cancel and check the list.',
     'secret.valueRequired': 'Enter a value.',
@@ -237,6 +240,7 @@ export const messages = {
     'secret.deleteLabel': 'Delete {name}',
 
     'history.clearConfirm': 'Delete all saved history? This can\u2019t be undone.',
+    'history.deleteFailed': 'Could not delete history. Try again.',
     'history.exportConfirm': 'Goals and answers may contain personal information read from pages. Masking of saved inputs and URLs is kept, but be careful when sharing or storing the file. Export history?',
     'history.dateRangeInvalid': 'Start date can\u2019t be later than end date.',
     'history.saveJson': 'Save JSON',

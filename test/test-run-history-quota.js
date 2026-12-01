@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { RunHistoryStore, HISTORY_INDEX_KEY, summarizeThread, threadStorageKey } from '../extension/run-history.js';
+import { RunHistoryStore, HISTORY_INDEX_KEY, HISTORY_INDEX_VERSION_KEY, HISTORY_INDEX_VERSION, LEGACY_HISTORY_KEY, summarizeThread, threadStorageKey } from '../extension/run-history.js';
 
 function thread(id, updatedAt) {
   return { id, goal: id, createdAt: updatedAt, updatedAt, turns: [{ goal: id, result: 'x'.repeat(3000), steps: [], outcome: 'done' }] };
@@ -103,6 +103,7 @@ test('failed existing thread update preserves its original body and summary', as
       Object.assign(backing, structuredClone(items));
     },
     remove: async (keys) => { for (const key of Array.isArray(keys) ? keys : [keys]) delete backing[key]; },
+    getKeys: async () => Object.keys(backing),
   } } };
   try {
     const store = new RunHistoryStore();
@@ -112,6 +113,74 @@ test('failed existing thread update preserves its original body and summary', as
     assert.equal(backing[threadStorageKey('victim')], undefined);
     await store.clear();
     assert.deepEqual(backing, {});
+  } finally {
+    globalThis.chrome = previous;
+  }
+});
+
+for (const failedOperation of ['remove', 'set']) {
+  test(`single deletion remains retryable after ${failedOperation} fails`, async () => {
+    const target = thread('target', 2000);
+    const key = threadStorageKey(target.id);
+    const summary = summarizeThread(target);
+    const backing = { [HISTORY_INDEX_KEY]: [summary], [HISTORY_INDEX_VERSION_KEY]: HISTORY_INDEX_VERSION, [key]: target };
+    const previous = globalThis.chrome;
+    const fail = (operation) => {
+      if (operation !== failedOperation || !shouldFail) return;
+      shouldFail = false;
+      throw new Error('Storage unavailable');
+    };
+    let shouldFail = true;
+    globalThis.chrome = { storage: { local: {
+      get: async (keys) => Object.fromEntries(keys.filter((key) => key in backing).map((key) => [key, backing[key]])),
+      set: async (items) => { fail('set'); Object.assign(backing, items); },
+      remove: async (keys) => { fail('remove'); for (const key of keys) delete backing[key]; },
+    } } };
+    try {
+      const store = new RunHistoryStore();
+      await assert.rejects(store.remove(target.id), /Storage unavailable/);
+      assert.deepEqual(await store.list(), [summary]);
+      if (failedOperation === 'remove') assert.deepEqual(await store.get(target.id), target);
+      await new RunHistoryStore().remove(target.id);
+      assert.deepEqual(await store.list(), []);
+      assert.equal(key in backing, false);
+    } finally {
+      globalThis.chrome = previous;
+    }
+  });
+}
+
+test('clear retries after interruption and removes unlisted bodies without changing settings', async () => {
+  const visible = thread('visible', 2000);
+  const hidden = thread('hidden', 1000);
+  const settings = { historyEnabled: false, historyMaxDays: 7, runHistoryBackup: 'keep', theme: 'dark' };
+  const backing = {
+    ...settings,
+    [HISTORY_INDEX_KEY]: [summarizeThread(visible)],
+    [HISTORY_INDEX_VERSION_KEY]: HISTORY_INDEX_VERSION,
+    [LEGACY_HISTORY_KEY]: [hidden],
+    [threadStorageKey(visible.id)]: visible,
+    [threadStorageKey(hidden.id)]: hidden,
+  };
+  let interrupted = true;
+  const previous = globalThis.chrome;
+  globalThis.chrome = { storage: { local: {
+    get: async (keys) => keys === null ? { ...backing } : Object.fromEntries(keys.filter((key) => key in backing).map((key) => [key, backing[key]])),
+    remove: async (keys) => {
+      for (const key of keys) {
+        if (interrupted && key === threadStorageKey(hidden.id)) {
+          interrupted = false;
+          throw new Error('Extension context invalidated');
+        }
+        delete backing[key];
+      }
+    },
+  } } };
+  try {
+    await assert.rejects(new RunHistoryStore().clear(), /Extension context invalidated/);
+    assert.deepEqual(backing[threadStorageKey(hidden.id)], hidden);
+    await new RunHistoryStore().clear();
+    assert.deepEqual(backing, settings);
   } finally {
     globalThis.chrome = previous;
   }

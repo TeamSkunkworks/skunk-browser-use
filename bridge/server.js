@@ -18,7 +18,7 @@ import { normalizeUserImages } from '../extension/user-images.js';
 import { normalizeUserInstructions } from '../extension/user-instructions.js';
 import { modelScreenFrameFits } from '../extension/agent/screen-capture.js';
 import { pickDefaultModel } from '../extension/model-options.js';
-import { handleMcpRpc, incomingQueryScope } from './mcp-protocol.js';
+import { handleMcpRpc, incomingQueryScope, MCP_PROTOCOL_VERSIONS } from './mcp-protocol.js';
 import { MCP_GOAL_ERRORS, mcpGoalActionError, normalizeMcpAllowedHosts } from '../extension/mcp-policy.js';
 import { completeMcpResult, dispatchMcpTool, forgetMcpPanel, forwardMcpProgress, noteMcpPanel } from './mcp-hub.js';
 
@@ -291,6 +291,11 @@ async function handleMcpHttp(req, res) {
   }
   if (!tokensMatch(extractHttpToken(req))) {
     mcpJson(res, 401, { jsonrpc: '2.0', id: null, error: { code: -32001, message: 'Unauthorized' } });
+    return;
+  }
+  const protocolVersion = req.headers['mcp-protocol-version'] ?? '2025-03-26';
+  if (!MCP_PROTOCOL_VERSIONS.includes(protocolVersion)) {
+    mcpJson(res, 400, { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Unsupported MCP protocol version' } });
     return;
   }
   let raw;

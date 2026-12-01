@@ -77,25 +77,34 @@ export class BridgeClient {
     this.wsEndpoint = '';
     this.finishConnect = null;
     this.pendingRequests = new Map();
+    this.abortedQueries = new Map();
     this.onStatusChange = null;
     this.onMcpRequest = null;
     this.panelState = null;
     this.isConnected = false;
+    this.endpointRevision = 0;
   }
 
   setToken(token) {
+    if (this.token === token) return;
     this.token = token;
+    this.resetSocket(true);
   }
 
   setPort(port) {
-    this.port = Number(port) || 8765;
+    const next = Number(port) || 8765;
+    if (this.port === next) return;
+    this.port = next;
+    this.resetSocket(true);
   }
 
   endpointKey() {
     return JSON.stringify([this.host, this.port, this.token]);
   }
 
-  resetSocket() {
+  resetSocket(endpointChanged = false) {
+    if (endpointChanged) this.endpointRevision += 1;
+    this.isConnected = false;
     this.finishConnect?.(false, new Error('브리지 연결이 재설정되었습니다.'));
     this.finishConnect = null;
     if (this.ws) {
@@ -107,15 +116,17 @@ export class BridgeClient {
       this.ws = null;
       const pending = [...this.pendingRequests.values()];
       this.pendingRequests.clear();
+      this.abortedQueries.clear();
       for (const handler of pending) {
         handler.reject(new Error('브리지 연결이 재설정되었습니다.'));
       }
     }
+    if (endpointChanged) this.onStatusChange?.(false, true);
   }
 
   connect() {
-    if (this.ws && this.wsEndpoint !== this.endpointKey()) this.resetSocket();
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+    if (this.ws && this.wsEndpoint !== this.endpointKey()) this.resetSocket(true);
+    if (this.isConnected && this.ws?.readyState === WebSocket.OPEN) {
       return Promise.resolve(true);
     }
     if (this.connectPromise) return this.connectPromise;
@@ -151,29 +162,35 @@ export class BridgeClient {
       return promise;
     }
 
-    this.ws.onopen = () => {
+    const socket = this.ws;
+    socket.onopen = () => {
+      if (this.ws !== socket) return;
       this.isConnected = true;
       this.sendPanelState();
       if (this.onStatusChange) this.onStatusChange(true);
       finish(true, true);
     };
 
-    this.ws.onerror = () => {
+    socket.onerror = () => {
+      if (this.ws !== socket) return;
       finish(false, new Error('브리지 서버 연결 실패 (127.0.0.1:' + this.port + ' 실행 여부와 토큰을 확인하세요)'));
     };
 
-    this.ws.onclose = () => {
+    socket.onclose = () => {
+      if (this.ws !== socket) return;
       this.isConnected = false;
       if (this.onStatusChange) this.onStatusChange(false);
       finish(false, new Error('브리지 서버 연결 실패 (127.0.0.1:' + this.port + ' 실행 여부와 토큰을 확인하세요)'));
       const pending = [...this.pendingRequests.values()];
       this.pendingRequests.clear();
+      this.abortedQueries.clear();
       for (const handler of pending) {
         handler.reject(new Error('브리지 연결이 끊어졌습니다.'));
       }
     };
 
-    this.ws.onmessage = (event) => {
+    socket.onmessage = (event) => {
+      if (this.ws !== socket) return;
       let msg;
       try {
         msg = JSON.parse(event.data);
@@ -183,11 +200,20 @@ export class BridgeClient {
 
       if (msg.type === 'action_result' && msg.id) {
         const handler = this.pendingRequests.get(msg.id);
-        if (handler) handler.resolve(msg);
+        if (handler) {
+          handler.resolve(msg);
+        } else {
+          const onAbortedResult = this.abortedQueries.get(msg.id);
+          if (onAbortedResult) {
+            this.abortedQueries.delete(msg.id);
+            onAbortedResult(msg);
+          }
+        }
       } else if (msg.type === 'local_result' && msg.id) {
         const handler = this.pendingRequests.get(msg.id);
         if (handler) handler.resolve(msg);
       } else if (msg.type === 'error' || msg.type === 'stopped') {
+        if (msg.id) this.abortedQueries.delete(msg.id);
         const handler = msg.id ? this.pendingRequests.get(msg.id) : null;
         const error = Object.assign(
           new Error(msg.error || (msg.type === 'stopped' ? '작업이 중지되었습니다.' : '브리지 오류')),
@@ -209,8 +235,12 @@ export class BridgeClient {
   }
 
   async checkStatus({ force = false, backend } = {}) {
+    const revision = this.endpointRevision;
     if (!this.isConnected) {
       await this.connect();
+    }
+    if (revision !== this.endpointRevision || !this.isConnected) {
+      throw new Error('브리지 연결이 재설정되었습니다.');
     }
 
     const id = 'status_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
@@ -243,7 +273,7 @@ export class BridgeClient {
     });
   }
 
-  async queryAction(params, { signal } = {}) {
+  async queryAction(params, { signal, onAbortedResult } = {}) {
     const abortedError = () => Object.assign(new Error('질의가 취소되었습니다.'), {
       name: 'AbortError',
       aborted: true,
@@ -284,6 +314,9 @@ export class BridgeClient {
       if (signal) {
         onAbort = () => {
           if (settled) return;
+          if (typeof onAbortedResult === 'function') {
+            this.abortedQueries.set(id, onAbortedResult);
+          }
           if (signal.reason !== 'stopped' && this.ws && this.ws.readyState === WebSocket.OPEN) {
             try {
               this.ws.send(JSON.stringify({ type: 'abort_query', queryId: id, runId: params?.runId }));

@@ -3295,6 +3295,8 @@ async function testDebuggerSession() {
   for (const [methodName, point] of [
     ['click', { x: 800, y: 6 }],
     ['doubleClick', { x: -1, y: 6 }],
+    ['doubleClick', { x: -0.1, y: 6 }],
+    ['click', { x: 799.9, y: 6 }],
     ['rightClick', { x: 5, y: 600 }],
   ]) {
     atCalls.length = 0;
@@ -3867,6 +3869,45 @@ function testModelScreenshotCoordinateConversion() {
     assert.ok(scaledDrag.detail.includes('to image (640, 320) -> css (1000, 500)'));
     assert.ok(dispatched.some((e) => e.type === 'mousePressed' && e.x === 100 && e.y === 50));
     assert.ok(dispatched.some((e) => e.type === 'mouseReleased' && e.x === 1000 && e.y === 500));
+
+    const root = { tabId: 8 };
+    const child = { tabId: 8, sessionId: 'child' };
+    const dragController = new CdpController();
+    dragController.withSession = async (_tabId, run) => run(root);
+    dragController.resolveRefPoint = async () => ({ ok: true, x: 15, y: 25, inputTarget: child });
+    dragController.evaluate = async (target, expression) => expression === 'document.visibilityState'
+      ? 'visible'
+      : (target === root ? { width: 800, height: 600 } : { width: 200, height: 100 });
+    let quad = [100, 50, 300, 50, 300, 150, 100, 150];
+    const input = [];
+    dragController.sendCommand = async (target, method, params) => {
+      if (method === 'Page.getFrameTree' && target === child) return { frameTree: { frame: { id: 'frame-child' } } };
+      if (method === 'DOM.getFrameOwner' && target === root && params.frameId === 'frame-child') return { backendNodeId: 1 };
+      if (method === 'DOM.getBoxModel' && target === root && params.backendNodeId === 1) return { model: { content: quad } };
+      if (method.startsWith('Input.')) input.push({ target, ...params });
+      return {};
+    };
+    for (const [params, expected] of [
+      [{ ref: 1, toX: 160, toY: 90 }, [[15, 25], [60, 40]]],
+      [{ x: 160, y: 90, toRef: 1 }, [[60, 40], [15, 25]]],
+    ]) {
+      input.length = 0;
+      assert.equal((await dragController.drag(8, params)).ok, true);
+      assert.deepEqual(input.filter(({ type }) => type === 'mousePressed' || type === 'mouseReleased')
+        .map(({ target, x, y }) => [target, x, y]), expected.map(([x, y]) => [child, x, y]));
+    }
+    input.length = 0;
+    for (const params of [
+      { ref: 1, toX: 299.9, toY: 90 },
+      { ref: 1, toX: 90, toY: 90 },
+      { x: -0.1, y: 10, toX: 20, toY: 20 },
+      { x: 20, y: 20, toX: 800, toY: 20 },
+    ]) {
+      assert.deepEqual(await dragController.drag(8, params), { ok: false, reason: 'out_of_view' });
+    }
+    quad = [100, 50, 300, 55, 300, 155, 100, 150];
+    assert.deepEqual(await dragController.drag(8, { ref: 1, toX: 160, toY: 90 }), { ok: false, reason: 'cross_frame_drag' });
+    assert.deepEqual(input, []);
 
     inspectExpr = '';
     await ctl.inspectPoint(8, { x: 922, y: 38 });
@@ -11134,6 +11175,66 @@ async function testDialogOpeningRacesInputAndAvoidsEvaluateOnSnapshot() {
     globalThis.chrome = previous;
   }
   console.log('OK Dialog opening races input and snapshot avoids evaluate.');
+}
+async function testUploadFailsFastOnOpenDialogWhileReadMainDocumentStillWorks() {
+  console.log('\n[TEST] Open dialog fails upload immediately but readMainDocument can still read the frame tree...');
+  const previous = globalThis.chrome;
+  let listener = null;
+  const commandLog = [];
+  const frameTreePending = [];
+  let holdFrameTree = false;
+  globalThis.chrome = {
+    runtime: { lastError: null },
+    debugger: {
+      attach: async () => {},
+      detach: async () => {},
+      sendCommand: (target, method, params, cb) => {
+        commandLog.push({ method, params });
+        if (method === 'Page.getFrameTree') {
+          if (holdFrameTree) {
+            frameTreePending.push(cb);
+            return;
+          }
+          cb({ frameTree: { frame: { id: 'root', loaderId: 'ldr', url: 'http://example.com/approved' } } });
+          return;
+        }
+        cb({});
+      },
+      onEvent: {
+        addListener(fn) { listener = fn; },
+        removeListener() { listener = null; },
+      },
+    },
+    tabs: {
+      get: async (id) => ({ id, url: 'http://example.com/approved', title: 'Approved' }),
+    },
+  };
+  try {
+    const cdp = new CdpController();
+    cdp.commandTimeoutMs = 1000;
+    await cdp.beginSession(4);
+    listener({ tabId: 4 }, 'Page.javascriptDialogOpening', { type: 'alert', message: 'Leave?' });
+    holdFrameTree = true;
+
+    const started = Date.now();
+    const blocked = await cdp.upload(4, { ref: '1', path: '/tmp/none' });
+    assert.ok(Date.now() - started < 200, 'upload must not wait for getFrameTree while a dialog is open');
+    assert.strictEqual(blocked.reason, 'dialog_open');
+    assert.strictEqual(frameTreePending.length, 0, 'upload/scopeFor must not send getFrameTree while a dialog is open');
+
+    const docPromise = cdp.readMainDocument(4);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.strictEqual(frameTreePending.length, 1, 'readMainDocument may send getFrameTree during a dialog');
+    frameTreePending.pop()({ frameTree: { frame: { id: 'root', loaderId: 'ldr', url: 'http://example.com/approved' } } });
+    const doc = await docPromise;
+    assert.ok(doc?.id);
+    assert.strictEqual(doc.url, 'http://example.com/approved');
+
+    await cdp.endSession();
+  } finally {
+    globalThis.chrome = previous;
+  }
+  console.log('OK Open dialog fails upload immediately but readMainDocument can still read the frame tree.');
 }
 async function testPopupTabDialogDetectionAndCleanup() {
   console.log('\n[TEST] Popup tab dialog interrupts parent commands, targets popup on acknowledge, and clears on close...');
@@ -24573,6 +24674,7 @@ const TEST_SUITES = [
     testAcknowledgeDialogKeepsPendingStateOnFailure,
     testOopifDialogUsesOpeningSessionAndKeepsNextDialog,
     testDialogOpeningRacesInputAndAvoidsEvaluateOnSnapshot,
+    testUploadFailsFastOnOpenDialogWhileReadMainDocumentStillWorks,
     testPopupTabDialogDetectionAndCleanup,
     testConcurrentMainAndPopupDialogsKeepRemainingPending,
     testSameTabReentryDoesNotDropPopupAttach,

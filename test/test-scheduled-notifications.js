@@ -68,6 +68,31 @@ test('pending notification fires once per occurrence and survives restarts', asy
   assert.equal(chromeApi.created.length, 2);
 });
 
+test('101 pending schedules notify once across repeated checks and a worker restart', async () => {
+  const chromeApi = fakeChrome();
+  const items = Array.from({ length: 101 }, (_, i) => ({
+    id: `shortcut-${i}`, title: `예약 ${i}`, occurrenceTimestamp: 1000,
+  }));
+  const check = async (notifier, pending) => {
+    await notifier.prunePending(new Map(pending.map((item) => [item.id, item.occurrenceTimestamp])));
+    for (const item of pending) await notifier.notifyPending(item);
+  };
+  const notifier = makeNotifier(chromeApi);
+  await check(notifier, items);
+  await check(notifier, items);
+  const restarted = makeNotifier(chromeApi);
+  await check(restarted, items);
+  assert.deepEqual(chromeApi.created.map(({ options }) => options.message), items.map(({ title }) => title));
+
+  const [removed, previous, ...unchanged] = items;
+  const next = { ...previous, occurrenceTimestamp: 2000 };
+  await check(restarted, [next, ...unchanged]);
+  const pending = chromeApi.store.scheduledNotificationState.pending;
+  assert.equal(Object.hasOwn(pending, removed.id), false);
+  assert.equal(pending[next.id].occurrenceTimestamp, next.occurrenceTimestamp);
+  assert.deepEqual(chromeApi.created.slice(items.length).map(({ options }) => options.message), [next.title]);
+});
+
 test('pending notification without an occurrence is ignored', async () => {
   const chromeApi = fakeChrome();
   const notifier = makeNotifier(chromeApi);
