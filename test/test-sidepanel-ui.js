@@ -1522,6 +1522,53 @@ run('기록 내보내기는 검색·상세 범위와 저장된 가림을 유지�
     assert.strictEqual(await page.getByRole('button', { name: '검색 결과 JSON 저장', exact: true }).isDisabled(), true);
   }));
 
+run('열린 기록 서랍은 보관 기간이 지난 기록을 내려받지 않고 상세와 저장소에서도 지운다', () =>
+  openSidepanel({ storage: { historyMaxDays: 1 } }, async (page) => {
+    await page.clock.install();
+    const ids = await page.evaluate(async () => {
+      const { RunHistoryStore } = await import('./run-history.js');
+      const store = new RunHistoryStore();
+      const now = Date.now();
+      const save = async (goal, updatedAt) => (await store.recordTurn({
+        now: updatedAt,
+        turn: { goal, startedAt: updatedAt, outcome: 'done', result: `${goal} 답변` },
+      })).id;
+      return {
+        expired: await save('내보내기 전에 만료', now - 86_390_000),
+        detail: await save('상세를 연 뒤 만료', now - 86_340_000),
+        fresh: await save('보관할 기록', now),
+      };
+    });
+    await page.click('#btnOpenHistory');
+    await waitForText(page, '#historyList', '내보내기 전에 만료');
+    await page.clock.setSystemTime(await page.evaluate(() => Date.now() + 15_000));
+    page.once('dialog', (dialog) => dialog.accept());
+    const downloaded = page.waitForEvent('download');
+    await page.getByRole('button', { name: '검색 결과 JSON 저장', exact: true }).click();
+    const text = fs.readFileSync(await (await downloaded).path(), 'utf8');
+    assert.doesNotMatch(text, /내보내기 전에 만료/);
+    assert.match(text, /보관할 기록 답변/);
+
+    await page.getByRole('button', { name: /상세를 연 뒤 만료/ }).click();
+    await waitForText(page, '#historyDetailView', '상세를 연 뒤 만료 답변');
+    await page.clock.fastForward(60_000);
+    await page.locator('#historyDetailView .history-turn').waitFor({ state: 'detached' });
+    await waitForCount(page, '#historyList .history-open', 1);
+    await waitForText(page, '#historyList', '보관할 기록');
+
+    const stored = await page.evaluate(async ({ expired, detail, fresh }) => {
+      const { HISTORY_INDEX_KEY, threadStorageKey } = await import('./run-history.js');
+      const data = await chrome.storage.local.get([HISTORY_INDEX_KEY, ...[expired, detail, fresh].map(threadStorageKey)]);
+      return {
+        index: data[HISTORY_INDEX_KEY].map(({ id }) => id),
+        expired: threadStorageKey(expired) in data,
+        detail: threadStorageKey(detail) in data,
+        fresh: threadStorageKey(fresh) in data,
+      };
+    }, ids);
+    assert.deepStrictEqual(stored, { index: [ids.fresh], expired: false, detail: false, fresh: true });
+  }));
+
 run('기록 목록은 결과·도메인 검색과 결과·기간 필터를 적용하고 내보내기도 같은 필터를 따른다', () =>
   openSidepanel({ storage: { historyMaxDays: 90 } }, async (page) => {
     const tenDaysDate = await page.evaluate(async () => {
