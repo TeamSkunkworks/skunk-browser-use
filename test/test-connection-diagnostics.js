@@ -213,25 +213,40 @@ test('passes force through to the status check', async () => {
   assert.deepEqual(calls, [{ force: true }, { force: false }]);
 });
 
-test('reports a forced status response timeout without sending a second request', async ({ mock }) => {
-  mock.timers.enable({ apis: ['setTimeout'] });
-  const requests = [];
-  const bridgeClient = new BridgeClient();
-  bridgeClient.isConnected = true;
-  bridgeClient.ws = { send: (message) => requests.push(JSON.parse(message)) };
-  const { verify: checkStatus } = createStatusVerifier({ bridgeClient });
-  const result = run({ bridgeClient, checkStatus, force: true });
+for (const newerCheck of [false, true]) {
+  test(`reports a forced status response timeout without retrying (${newerCheck ? 'with' : 'without'} a newer success)`, async ({ mock }) => {
+    mock.timers.enable({ apis: ['setTimeout'] });
+    const requests = [];
+    const states = [];
+    const bridgeClient = new BridgeClient();
+    bridgeClient.isConnected = true;
+    bridgeClient.ws = { send: (message) => requests.push(JSON.parse(message)) };
+    const { verify: checkStatus } = createStatusVerifier({
+      bridgeClient,
+      onStateChange: (state) => states.push(state),
+    });
+    const result = run({ bridgeClient, checkStatus, force: true });
 
-  await new Promise((resolve) => setImmediate(resolve));
-  mock.timers.tick(35000);
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(requests.map(({ type, force }) => ({ type, force })), [{ type: 'check_status', force: true }]);
-  const rows = byKey(await result);
-  for (const key of ['agyPath', 'agyLogin']) {
-    assert.equal(rows[key].state, 'fail');
-    assert.equal(rows[key].value, t('conn.statusResponseTimeout'));
-  }
-});
+    await new Promise((resolve) => setImmediate(resolve));
+    if (newerCheck) {
+      const newer = checkStatus({ force: false });
+      bridgeClient.pendingRequests.get(requests[1].id).resolve(readyStatus());
+      await newer;
+    }
+    mock.timers.tick(35000);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(requests.map(({ type, force }) => ({ type, force })), [
+      { type: 'check_status', force: true },
+      ...(newerCheck ? [{ type: 'check_status', force: false }] : []),
+    ]);
+    const rows = byKey(await result);
+    assert.deepEqual(states, [newerCheck ? 'ready' : 'error']);
+    for (const key of ['agyPath', 'agyLogin']) {
+      assert.equal(rows[key].state, 'fail');
+      assert.equal(rows[key].value, t('conn.statusResponseTimeout'));
+    }
+  });
+}
 
 test('fails the login row with a distinct value for each login failure reason', async () => {
   const reasons = ['notLoggedIn', 'timeout', 'noModels'];
