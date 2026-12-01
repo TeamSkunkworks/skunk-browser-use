@@ -282,6 +282,15 @@ test('interval schedule is suppressed outside the window and resumes at the next
   assert.deepEqual(await dueIds(s, at(12, 9, 0)), ['sc_every']);
 }));
 
+test('an interval occurrence still awaiting dispatch stays pending outside its window', () => withScheduler(async (s) => {
+  await s.saveShortcut(shortcutFor('sc_every', interval()), at(10, 8, 0));
+  const [item] = await s.checkDueSchedules(at(11, 18, 0));
+  const pending = new Map();
+
+  assert.deepEqual(await s.checkDueSchedules(at(11, 18, 1), pending), []);
+  assert.equal(pending.get(item.id), item.occurrenceTimestamp);
+}));
+
 test('interval settings edit keeps the already-passed occurrence from firing retroactively', () => withScheduler(async (s) => {
   await s.saveShortcut(shortcutFor('sc_every', interval()), at(10, 13, 30));
   await s.saveShortcut(shortcutFor('sc_every', interval({ intervalHours: 2 }), { prompt: 'edited' }), at(10, 13, 45));
@@ -354,6 +363,22 @@ test('watch checks are due at creation, then once per interval after the last ch
   await s.markExecuted('w', at(10, 9, 0));
   assert.deepEqual(await dueIds(s, at(10, 9, 29)), []);
   assert.deepEqual(await dueIds(s, at(10, 9, 30)), ['w']);
+}));
+
+test('a watch resumes on its normal interval after the clock moves back', () => withScheduler(async (s) => {
+  await s.saveShortcut(shortcutFor('w', watchSchedule()), at(10, 9));
+  const jumped = at(12, 9);
+  assert.deepEqual(await dueIds(s, jumped), ['w']);
+  await s.markExecuted('w', jumped);
+
+  assert.deepEqual(await dueIds(s, at(10, 10)), []);
+  const restarted = new SchedulerManager();
+  assert.deepEqual(await dueIds(restarted, at(10, 10, 15)), []);
+  assert.deepEqual(await dueIds(restarted, at(10, 10, 29)), []);
+  assert.deepEqual(await dueIds(restarted, at(10, 10, 30)), ['w']);
+  await restarted.markExecuted('w', at(10, 10, 30));
+  assert.deepEqual(await dueIds(restarted, at(10, 10, 31)), []);
+  assert.deepEqual(await dueIds(restarted, at(10, 11)), ['w']);
 }));
 
 test('a watch check missed for hours runs once and does not queue the missed slots', () => withScheduler(async (s) => {

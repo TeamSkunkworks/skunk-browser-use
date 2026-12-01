@@ -43,6 +43,10 @@ function harness(t, { getStorage = async () => ({}) } = {}) {
   };
   t.after(() => { globalThis.chrome = previous; });
   const cdp = {
+    async readMainDocument(id) {
+      const { url } = await getTab(id);
+      return { id: `${id}:${url}`, url };
+    },
     async takeSnapshot(id) {
       calls.snapshots.push(id);
       return { url: (await getTab(id)).url, title: 'Target', visibleText: 'Page text', interactiveElements: [{ ref: 1, tag: 'button', text: 'Continue' }] };
@@ -200,6 +204,14 @@ test('MCP allowed hosts do not bypass risky-action confirmation', async (t) => {
   assert.equal(result.success, false);
   assert.deepEqual(prompts, ['risky_click']);
   assert.deepEqual(h.calls.clicks, []);
+});
+
+test('protected observation stops before querying the model when the document ID is missing', async (t) => {
+  const h = harness(t);
+  h.cdp.readMainDocument = async (id) => ({ url: h.tabs.get(id).url });
+
+  await assert.rejects(h.run({ confirmRiskyActions: true }), /관찰할 문서를 확인하지 못했습니다/);
+  assert.deepEqual(h.queries, []);
 });
 
 test('stop during initial vault refresh cannot reset the reserved run into executing', async (t) => {

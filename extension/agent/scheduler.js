@@ -480,22 +480,37 @@ export class SchedulerManager {
     });
   }
 
-  async checkDueSchedules(now = new Date()) {
-    const list = await this.getShortcuts(now);
+  async checkDueSchedules(now = new Date(), pendingOccurrences) {
+    return this.withShortcutLock(() => this.checkDueSchedulesBody(now, pendingOccurrences));
+  }
+
+  async checkDueSchedulesBody(now, pendingOccurrences) {
+    const list = await this.readShortcutsBody(now);
+    const nowMs = toMillis(now);
+    let recoveredWatch = false;
     const due = [];
     for (const item of list) {
       const sched = item.schedule;
       if (!sched || !sched.enabled) continue;
+      let canDispatch = true;
       if (sched.type === 'interval') {
         const current = now.getHours() * 60 + now.getMinutes();
-        if (!validInterval(sched) || current < clockMinutes(sched.startTime) || current > clockMinutes(sched.endTime)) continue;
+        if (!validInterval(sched)) continue;
+        canDispatch = current >= clockMinutes(sched.startTime) && current <= clockMinutes(sched.endTime);
+        if (!canDispatch && !pendingOccurrences) continue;
       }
 
       if (sched.type === 'watch') {
         if (sched.lastRunTimestamp == null) continue;
-        const base = Math.min(toMillis(sched.lastRunTimestamp), toMillis(now));
-        const occurrence = base + sched.intervalMinutes * MINUTE_MS;
-        if (occurrence <= toMillis(now)) due.push({ ...item, occurrenceTimestamp: occurrence });
+        if (hasFutureRunRecord(sched, nowMs)) {
+          sched.lastRunTimestamp = nowMs;
+          recoveredWatch = true;
+        }
+        const occurrence = toMillis(sched.lastRunTimestamp) + sched.intervalMinutes * MINUTE_MS;
+        if (occurrence <= nowMs) {
+          pendingOccurrences?.set(item.id, occurrence);
+          due.push({ ...item, occurrenceTimestamp: occurrence });
+        }
         continue;
       }
 
@@ -507,9 +522,11 @@ export class SchedulerManager {
         }
       }
 
-      due.push({ ...item, occurrenceTimestamp: occurrence.getTime() });
+      pendingOccurrences?.set(item.id, occurrence.getTime());
+      if (canDispatch) due.push({ ...item, occurrenceTimestamp: occurrence.getTime() });
     }
 
+    if (recoveredWatch) await persistShortcuts(list);
     return due;
   }
 

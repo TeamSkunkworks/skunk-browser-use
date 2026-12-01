@@ -11176,6 +11176,66 @@ async function testDialogOpeningRacesInputAndAvoidsEvaluateOnSnapshot() {
   }
   console.log('OK Dialog opening races input and snapshot avoids evaluate.');
 }
+async function testUploadFailsFastOnOpenDialogWhileReadMainDocumentStillWorks() {
+  console.log('\n[TEST] Open dialog fails upload immediately but readMainDocument can still read the frame tree...');
+  const previous = globalThis.chrome;
+  let listener = null;
+  const commandLog = [];
+  const frameTreePending = [];
+  let holdFrameTree = false;
+  globalThis.chrome = {
+    runtime: { lastError: null },
+    debugger: {
+      attach: async () => {},
+      detach: async () => {},
+      sendCommand: (target, method, params, cb) => {
+        commandLog.push({ method, params });
+        if (method === 'Page.getFrameTree') {
+          if (holdFrameTree) {
+            frameTreePending.push(cb);
+            return;
+          }
+          cb({ frameTree: { frame: { id: 'root', loaderId: 'ldr', url: 'http://example.com/approved' } } });
+          return;
+        }
+        cb({});
+      },
+      onEvent: {
+        addListener(fn) { listener = fn; },
+        removeListener() { listener = null; },
+      },
+    },
+    tabs: {
+      get: async (id) => ({ id, url: 'http://example.com/approved', title: 'Approved' }),
+    },
+  };
+  try {
+    const cdp = new CdpController();
+    cdp.commandTimeoutMs = 1000;
+    await cdp.beginSession(4);
+    listener({ tabId: 4 }, 'Page.javascriptDialogOpening', { type: 'alert', message: 'Leave?' });
+    holdFrameTree = true;
+
+    const started = Date.now();
+    const blocked = await cdp.upload(4, { ref: '1', path: '/tmp/none' });
+    assert.ok(Date.now() - started < 200, 'upload must not wait for getFrameTree while a dialog is open');
+    assert.strictEqual(blocked.reason, 'dialog_open');
+    assert.strictEqual(frameTreePending.length, 0, 'upload/scopeFor must not send getFrameTree while a dialog is open');
+
+    const docPromise = cdp.readMainDocument(4);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.strictEqual(frameTreePending.length, 1, 'readMainDocument may send getFrameTree during a dialog');
+    frameTreePending.pop()({ frameTree: { frame: { id: 'root', loaderId: 'ldr', url: 'http://example.com/approved' } } });
+    const doc = await docPromise;
+    assert.ok(doc?.id);
+    assert.strictEqual(doc.url, 'http://example.com/approved');
+
+    await cdp.endSession();
+  } finally {
+    globalThis.chrome = previous;
+  }
+  console.log('OK Open dialog fails upload immediately but readMainDocument can still read the frame tree.');
+}
 async function testPopupTabDialogDetectionAndCleanup() {
   console.log('\n[TEST] Popup tab dialog interrupts parent commands, targets popup on acknowledge, and clears on close...');
   const previous = globalThis.chrome;
@@ -19250,7 +19310,9 @@ async function testHiddenSettlePollsPageActivity() {
       pageIdleSince = Date.now();
       return true;
     }
-    if (expression === buildSettleReadScript()) return mutating ? 0 : Date.now() - pageIdleSince;
+    if (expression === buildSettleReadScript(60) || expression === buildSettleReadScript()) {
+      return mutating ? 0 : Date.now() - pageIdleSince;
+    }
     if (expression === buildSettleStopScript()) return true;
     throw new Error(`unexpected expression: ${expression.slice(0, 60)}`);
   };
@@ -19308,13 +19370,13 @@ async function withSettlePauses(run) {
   return pauses;
 }
 
-function hiddenSettleController(readIdle) {
+function hiddenSettleController(quietMs, readIdle) {
   const cdp = new CdpController();
   cdp.withSession = (tabId, fn) => fn({ tabId });
   cdp.evaluate = async (_target, expression) => {
     if (expression === 'document.visibilityState') return 'hidden';
     if (expression === buildSettleWatchScript()) return true;
-    if (expression === buildSettleReadScript()) return readIdle();
+    if (expression === buildSettleReadScript(quietMs) || expression === buildSettleReadScript()) return readIdle();
     if (expression === buildSettleStopScript()) return true;
     throw new Error(`unexpected expression: ${expression.slice(0, 60)}`);
   };
@@ -19324,7 +19386,7 @@ function hiddenSettleController(readIdle) {
 async function testHiddenSettlePauseFollowsRemainingQuiet() {
   console.log('\n[TEST] hidden settle pauses for the remaining quiet time, then keeps a 40ms poll while the network is busy...');
   let reads = 0;
-  const approaching = hiddenSettleController(() => {
+  const approaching = hiddenSettleController(200, () => {
     reads += 1;
     return reads === 1 ? 170 : 400;
   });
@@ -19333,7 +19395,7 @@ async function testHiddenSettlePauseFollowsRemainingQuiet() {
   assert.ok(approachingPauses.length > 1, `expected later polls, got ${approachingPauses}`);
   assert.ok(approachingPauses.slice(1).every((ms) => ms === 40), `polls after quiet stay at 40ms: ${approachingPauses}`);
 
-  const busy = hiddenSettleController(() => 500);
+  const busy = hiddenSettleController(80, () => 500);
   busy.noteRequestStart('busy', 'XHR');
   const busyPauses = [];
   const originalSetTimeout = globalThis.setTimeout;
@@ -19401,7 +19463,7 @@ async function testIgnoreErrorHelpersAndInjectedScriptScope() {
   let scrollListenersAdded = 0;
   let scrollListenersRemoved = 0;
   const fakeDocument = {
-    documentElement: {},
+    documentElement: { querySelectorAll: () => [] },
     body: {},
     addEventListener(type, listener, capture) {
       if (type === 'scroll' && capture === true) scrollListenersAdded += 1;
@@ -24612,6 +24674,7 @@ const TEST_SUITES = [
     testAcknowledgeDialogKeepsPendingStateOnFailure,
     testOopifDialogUsesOpeningSessionAndKeepsNextDialog,
     testDialogOpeningRacesInputAndAvoidsEvaluateOnSnapshot,
+    testUploadFailsFastOnOpenDialogWhileReadMainDocumentStillWorks,
     testPopupTabDialogDetectionAndCleanup,
     testConcurrentMainAndPopupDialogsKeepRemainingPending,
     testSameTabReentryDoesNotDropPopupAttach,
