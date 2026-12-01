@@ -319,3 +319,74 @@ test('late aborted query metrics sync into final reply metrics and saved run his
     globalThis.chrome = prevChrome;
   }
 });
+
+test('pause and resume reuses step metrics when the same step is queried again', async () => {
+  const previousChrome = globalThis.chrome;
+  const tab = { id: 1, windowId: 1, url: 'https://example.com', title: 'Example', active: true };
+  globalThis.chrome = {
+    tabs: {
+      get: async () => tab,
+      query: async () => [tab],
+      update: async () => tab,
+    },
+  };
+  let loop;
+  let firstQueryStarted;
+  const firstStarted = new Promise((resolve) => { firstQueryStarted = resolve; });
+  let reportAbortedUsage;
+  let queryCount = 0;
+  const metricsEvents = [];
+  const bridgeClient = {
+    queryAction(_params, { signal, onAbortedResult }) {
+      queryCount++;
+      if (queryCount > 1) {
+        return Promise.resolve({
+          success: true,
+          action: { action: 'done', message: 'Finished' },
+          usage: { outputTokens: 50, totalTokens: 50 },
+        });
+      }
+      reportAbortedUsage = onAbortedResult;
+      firstQueryStarted();
+      return new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => {
+          reject(Object.assign(new Error('paused'), { aborted: true, reason: 'paused' }));
+        }, { once: true });
+      });
+    },
+  };
+  loop = new AgentLoop({
+    cdpController: {
+      async takeSnapshot() {
+        return { url: tab.url, title: tab.title, visibleText: 'Hello', interactiveElements: [] };
+      },
+    },
+    onMetrics: (metrics) => metricsEvents.push(metrics),
+    onPauseStateChange(state) {
+      if (state !== 'paused') return;
+      reportAbortedUsage({
+        id: 'paused-query',
+        usage: { inputTokens: 100, totalTokens: 100 },
+      });
+      queueMicrotask(() => loop.resume());
+    },
+  });
+
+  try {
+    const resultPromise = loop.start({ goal: 'Test goal', targetTabId: 1, bridgeClient, vision: false });
+    await firstStarted;
+    assert.equal(loop.pause(), true);
+    const result = await resultPromise;
+
+    assert.equal(queryCount, 2);
+    assert.equal(result.metrics.steps, 1);
+    assert.equal(result.metrics.tokenReports, 1);
+    assert.equal(result.metrics.totalTokens, 150);
+    const recordedSteps = metricsEvents.at(-1).steps;
+    assert.equal(recordedSteps.length, 1);
+    assert.equal(recordedSteps[0].step, 1);
+    assert.equal(recordedSteps[0].usage.totalTokens, 150);
+  } finally {
+    globalThis.chrome = previousChrome;
+  }
+});

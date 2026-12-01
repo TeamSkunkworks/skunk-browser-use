@@ -643,6 +643,8 @@ export class AgentLoop {
     this.stepMetrics = [];
     this.recordedAbortedQueryIds = new Set();
     this.stepMetric = null;
+    this.restoredStepMetric = null;
+    this.stepMetricResumed = false;
     this.runStartedAt = 0;
     this.safeStatus = 'idle';
   }
@@ -1011,12 +1013,18 @@ export class AgentLoop {
 
   restoreStepState(backup, { lastResults, attachments, userNote } = {}) {
     this.currentStep = backup.currentStep;
-    const preservedMetrics = this.stepMetrics.slice(backup.stepMetricsLen).filter((metric) => metric?.usage);
+    const restoredStepMetric = this.stepMetric;
+    const preservedMetrics = this.stepMetrics.slice(backup.stepMetricsLen).filter((metric) => metric?.usage && metric !== restoredStepMetric);
     this.stepMetrics.length = backup.stepMetricsLen;
-    if (preservedMetrics.length) {
+    if (restoredStepMetric?.step === backup.currentStep + 1) {
+      if (restoredStepMetric.usage && !this.stepMetrics.includes(restoredStepMetric)) this.stepMetrics.push(restoredStepMetric);
+      this.restoredStepMetric = restoredStepMetric;
+    } else {
       this.stepMetrics.push(...preservedMetrics);
+      this.restoredStepMetric = null;
     }
     this.stepMetric = null;
+    this.stepMetricResumed = false;
     this.lastSignature = backup.lastSignature;
     this.lastExactSignature = backup.lastExactSignature;
     this.stallActionKeys = backup.stallActionKeys;
@@ -1198,6 +1206,8 @@ export class AgentLoop {
     this.modelFrames = 0;
     this.stepMetrics = [];
     this.stepMetric = null;
+    this.restoredStepMetric = null;
+    this.stepMetricResumed = false;
     this.knownTabIds = new Set();
     this.repeatState = null;
     this.observeFailures = { key: '', count: 0 };
@@ -1282,8 +1292,11 @@ export class AgentLoop {
           modelFrames: this.modelFrames,
         };
         this.currentStep++;
-        this.stepMetric = createStepMetric(this.currentStep);
-        this.stepMetrics.push(this.stepMetric);
+        const restoredStepMetric = this.restoredStepMetric?.step === this.currentStep ? this.restoredStepMetric : null;
+        this.restoredStepMetric = null;
+        this.stepMetric = restoredStepMetric || createStepMetric(this.currentStep);
+        this.stepMetricResumed = Boolean(restoredStepMetric);
+        if (!this.stepMetrics.includes(this.stepMetric)) this.stepMetrics.push(this.stepMetric);
         if (typeof chrome === 'undefined' || !chrome.tabs) {
           throw new Error('chrome.tabs API not available');
         }
@@ -1544,8 +1557,10 @@ export class AgentLoop {
           throw new Error(t('run.queryFailed', { cli: agentCliName(this.backend), error: e.message }));
         }
         const bridgeResponse = this.secretVault.redact(rawBridgeResponse);
-        this.stepMetric.queryMs = replayAction ? 0 : Date.now() - queryStartedAt;
-        applyBridgeMetrics(this.stepMetric, bridgeResponse);
+        this.stepMetric.queryMs += replayAction ? 0 : Date.now() - queryStartedAt;
+        if (this.stepMetricResumed) accumulateBridgeMetrics(this.stepMetric, bridgeResponse);
+        else applyBridgeMetrics(this.stepMetric, bridgeResponse);
+        this.stepMetricResumed = true;
         this.emitMetrics();
         await this.waitPanelShot(shotPromise);
 
