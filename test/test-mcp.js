@@ -923,7 +923,7 @@ test('only expired execution requests send a timeout to their owning panel', asy
   }
 });
 
-test('HTTP /mcp returns 413 JSON-RPC error when body exceeds 16KB limit', async () => {
+test('HTTP /mcp returns 413 JSON-RPC error when body exceeds 64KiB limit', async () => {
   resetMcpHub();
   const bridge = await startBridge(0, '127.0.0.1');
   try {
@@ -931,15 +931,77 @@ test('HTTP /mcp returns 413 JSON-RPC error when body exceeds 16KB limit', async 
       jsonrpc: '2.0',
       id: 1,
       method: 'ping',
-      params: { pad: 'x'.repeat(20000) },
+      params: { pad: 'x'.repeat(70000) },
     }, { token: bridge.token });
     assert.equal(oversized.status, 413);
     assert.equal(oversized.headers.connection, 'close');
     assert.deepEqual(oversized.json, {
       jsonrpc: '2.0',
       id: null,
-      error: { code: -32700, message: 'Parse error' },
+      error: { code: -32700, message: '요청 본문이 65536바이트 상한을 초과했습니다.' },
     });
+  } finally {
+    resetMcpHub();
+    for (const client of wss.clients) client.close();
+    await new Promise((resolve) => bridge.server.close(resolve));
+  }
+});
+
+test('HTTP and stdio /mcp accept max allowed 50-field multi-byte resultSchema with 500-char goal', async () => {
+  resetMcpHub();
+  const bridge = await startBridge(0, '127.0.0.1');
+  const fields = {};
+  for (let i = 0; i < 50; i += 1) {
+    const prefix = `필드${String(i).padStart(2, '0')}_`;
+    fields[prefix + '가'.repeat(100 - prefix.length)] = { type: 'string', required: false };
+  }
+  const request = {
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'tools/call',
+    params: {
+      name: 'run_goal',
+      arguments: {
+        goal: '목표'.repeat(250),
+        allowedHosts: ['example.com', 'sub.example.org'],
+        resultSchema: { fields },
+      },
+    },
+  };
+  assert.ok(Buffer.byteLength(JSON.stringify(request), 'utf8') > 16384);
+  try {
+    const panel = await openPanel(bridge.port, bridge.token);
+    panel.on('message', (raw) => {
+      const msg = JSON.parse(String(raw));
+      if (msg.type === 'mcp_request') {
+        panel.send(JSON.stringify({
+          type: 'mcp_result',
+          id: msg.id,
+          ok: true,
+          result: { content: [{ type: 'text', text: 'ok' }] },
+        }));
+      }
+    });
+
+    const httpRes = await postMcp(bridge.port, request, { token: bridge.token });
+    assert.equal(httpRes.status, 200);
+    assert.equal(httpRes.json.result.isError, false);
+    assert.match(httpRes.json.result.content[0].text, /ok/);
+
+    const prevHost = process.env.AGY_BRIDGE_HOST;
+    const prevPort = process.env.AGY_BRIDGE_PORT;
+    process.env.AGY_BRIDGE_HOST = '127.0.0.1';
+    process.env.AGY_BRIDGE_PORT = String(bridge.port);
+    try {
+      const stdioRes = await postRpc(bridge.token, { ...request, id: 2 });
+      assert.equal(stdioRes.result.isError, false);
+      assert.match(stdioRes.result.content[0].text, /ok/);
+    } finally {
+      if (prevHost === undefined) delete process.env.AGY_BRIDGE_HOST;
+      else process.env.AGY_BRIDGE_HOST = prevHost;
+      if (prevPort === undefined) delete process.env.AGY_BRIDGE_PORT;
+      else process.env.AGY_BRIDGE_PORT = prevPort;
+    }
   } finally {
     resetMcpHub();
     for (const client of wss.clients) client.close();

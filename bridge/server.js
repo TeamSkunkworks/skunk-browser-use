@@ -231,7 +231,7 @@ function listeningPort() {
   const addr = server.address();
   return addr && typeof addr === 'object' ? addr.port : PORT;
 }
-const MCP_BODY_LIMIT = 16384;
+const MCP_BODY_LIMIT = 65536;
 
 function mcpJson(res, status, body, headers = {}) {
   res.removeHeader('Access-Control-Allow-Origin');
@@ -298,10 +298,13 @@ async function handleMcpHttp(req, res) {
     raw = await readHttpBody(req, MCP_BODY_LIMIT);
   } catch (err) {
     const status = err.status || 400;
+    const message = status === 413
+      ? `요청 본문이 ${MCP_BODY_LIMIT}바이트 상한을 초과했습니다.`
+      : 'Parse error';
     mcpJson(
       res,
       status,
-      { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } },
+      { jsonrpc: '2.0', id: null, error: { code: -32700, message } },
       status === 413 ? { Connection: 'close' } : {},
     );
     return;
