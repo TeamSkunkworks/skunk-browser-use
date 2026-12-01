@@ -7,7 +7,6 @@ const NOTIFICATION_PREFIX = 'agy-scheduled:';
 const NOTIFICATION_ID_PATTERN = /^agy-scheduled:(\d+):/;
 const CLICK_TARGET_LIMIT = 50;
 const NAVIGATION_LIMIT = 20;
-const PENDING_LIMIT = 100;
 const TITLE_LIMIT = 120;
 const THREAD_ID_LIMIT = 200;
 const DEFAULT_TITLE = '예약 작업';
@@ -122,9 +121,9 @@ export function createScheduledNotifications({
     return serialize(async () => {
       const { fromSession, ...state } = await readState();
       const result = await change(state);
+      if (result === false) return false;
       state.clickTargets = keepNewest(state.clickTargets, CLICK_TARGET_LIMIT);
       state.navigations = keepNewest(state.navigations, NAVIGATION_LIMIT);
-      state.pending = keepNewest(state.pending, PENDING_LIMIT);
       const session = chromeApi.storage.session;
       try {
         await chromeApi.storage.local.set({ [STATE_KEY]: state });
@@ -194,6 +193,18 @@ export function createScheduledNotifications({
     });
   }
 
+  function prunePending(occurrences) {
+    return mutate((state) => {
+      let changed = false;
+      for (const [id, entry] of Object.entries(state.pending)) {
+        if (occurrences.get(id) === entry.occurrenceTimestamp) continue;
+        delete state.pending[id];
+        changed = true;
+      }
+      return changed;
+    });
+  }
+
   async function notifyPending(item) {
     try {
       const occurrence = positiveInteger(item?.occurrenceTimestamp);
@@ -206,7 +217,7 @@ export function createScheduledNotifications({
         await show(id, PENDING_TITLE, message);
         const createdAt = now();
         state.clickTargets[id] = { threadId: null, view: 'shortcuts', createdAt };
-        state.pending[item.id] = { occurrenceTimestamp: occurrence, createdAt };
+        state.pending[item.id] = { occurrenceTimestamp: occurrence };
         return true;
       });
     } catch (err) {
@@ -290,6 +301,7 @@ export function createScheduledNotifications({
   }
 
   return {
+    prunePending,
     notifyPending,
     notifyResult,
     notifyInteractiveResult,
