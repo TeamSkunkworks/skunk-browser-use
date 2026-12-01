@@ -24,13 +24,14 @@ function firstNumber(text) {
   return match ? Number(match[0]) : null;
 }
 
-export function watchConditionMet(condition, kept) {
-  if (!condition) return true;
+export function evaluateWatchCondition(condition, kept) {
+  if (!condition) return 'met';
   const text = String(kept ?? '');
-  if (condition.kind === 'absent') return text.trim() === '';
+  if (condition.kind === 'absent') return text.trim() === '' ? 'met' : 'unmet';
   const number = firstNumber(text);
-  if (number === null) return true;
-  return condition.kind === 'lte' ? number <= condition.value : number >= condition.value;
+  if (number === null) return 'undetermined';
+  const met = condition.kind === 'lte' ? number <= condition.value : number >= condition.value;
+  return met ? 'met' : 'unmet';
 }
 
 async function waitForComplete(tabs, tabId, timeoutMs, pollMs) {

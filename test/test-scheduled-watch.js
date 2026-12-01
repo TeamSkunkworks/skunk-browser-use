@@ -190,6 +190,35 @@ test('run mode records the digest and submits the goal on change', async () => {
   });
 });
 
+test('a missing price notifies without running, and recovery to a qualifying price runs the goal', async () => {
+  const saved = [];
+  const submitted = [];
+  let text = 'other item: 5';
+  const schedule = { mode: 'run', condition: { kind: 'lte', value: 10 } };
+  await withRuntime(async (sent) => {
+    const runner = watchRunner({
+      saved,
+      readWatchedText: async () => text,
+      submit: (goal, opts) => {
+        submitted.push(goal);
+        opts.onStarted();
+      },
+    });
+    await runAccepted(runner, watchShortcut(schedule, { lastDigest: digestOf() }));
+    await flush();
+    assert.deepEqual(submitted, []);
+    assert.deepEqual(saved, [{ id: 'watch-1', digest: digestOf(text) }]);
+    assert.deepEqual(sent.map(({ outcome, watchReason }) => [outcome, watchReason]), [['error', 'number_lte']]);
+
+    text = 'header\nprice: 10';
+    await runAccepted(runner, watchShortcut(schedule, { lastDigest: saved[0].digest }));
+    await flush();
+    assert.deepEqual(submitted, ['가격을 정리해 줘\n\n감시 대상 페이지 주소: https://example.com/news']);
+    assert.deepEqual(saved[1], { id: 'watch-1', digest: digestOf(text) });
+    assert.equal(sent.length, 1);
+  });
+});
+
 test('a refused watch run keeps the old digest so the next interval checks again', async () => {
   const saved = [];
   await withRuntime(async (sent) => {

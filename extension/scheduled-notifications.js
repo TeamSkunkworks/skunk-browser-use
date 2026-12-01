@@ -50,6 +50,8 @@ const WATCH_ERROR_REASONS = new Map([
   ['redirect', '다른 호스트로 이동'],
   ['unreadable', '페이지 본문 읽기 실패'],
   ['selector', '감시 영역 선택자와 맞는 요소 없음'],
+  ['number_lte', '감시 대상에서 숫자를 읽지 못해 기준 이하인지 확인할 수 없습니다'],
+  ['number_gte', '감시 대상에서 숫자를 읽지 못해 기준 이상인지 확인할 수 없습니다'],
   ['refused', '목표 실행을 시작하지 못해 다음 확인 때 재시도'],
 ]);
 
