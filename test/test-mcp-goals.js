@@ -236,6 +236,37 @@ test('MCP action guidance and schemas distinguish current-tab runs from allowlis
   assert.ok(actionSchemaFor('browser').properties.actions.items.properties.action.enum.includes('upload'));
 });
 
+test('MCP destination schema accepts HTTP(S) URLs only at exact allowlisted hosts', () => {
+  const hosts = normalizeMcpAllowedHosts(['Example.com', '192.0.2.1', '[2001:db8::1]']);
+  const { pattern } = actionSchemaFor('browser', hosts).properties.url;
+  assert.equal(typeof pattern, 'string');
+  const urlPattern = new RegExp(pattern);
+  for (const url of [
+    'https://example.com',
+    'HTTP://EXAMPLE.COM:8080/path',
+    'https://example.com?next=https://other.test',
+    'https://192.0.2.1#section',
+    'https://[2001:DB8::1]:8443/',
+  ]) {
+    assert.match(url, urlPattern);
+  }
+  for (const url of [
+    'https://other.test/',
+    'https://example.com.other.test/',
+    'https://sub.example.com/',
+    'https://exampleXcom/',
+    'https://example.com@other.test/',
+    'https://user@example.com/',
+    'https://example.com:443@other.test/',
+    'https://[2001:db8::2]/',
+    'ftp://example.com/',
+    '//example.com/',
+  ]) {
+    assert.doesNotMatch(url, urlPattern);
+  }
+  assert.equal(actionSchemaFor('browser').properties.url.pattern, undefined);
+});
+
 test('MCP allowed hosts do not bypass risky-action confirmation', async (t) => {
   const h = harness(t);
   h.cdp.takeSnapshot = async (id) => {

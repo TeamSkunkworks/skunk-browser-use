@@ -567,12 +567,22 @@ function batchItemPropertiesFor(scope) {
   return { ...properties, ...LOCAL_PROPERTIES };
 }
 
+function mcpUrlPattern(allowedHosts) {
+  const hosts = allowedHosts.map((host) => host
+    .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    .replace(/[a-z]/g, (letter) => `[${letter}${letter.toUpperCase()}]`));
+  return `^[hH][tT][tT][pP][sS]?://(?:${hosts.join('|')})(?::[0-9]+)?(?:[/?#]|$)`;
+}
+
 function restrictMcpProperties(properties, allowedHosts) {
   const allowed = { ...properties };
   for (const name of ['code', 'path', 'files', 'source', 'tool', 'args', 'landscape', 'printBackground', 'filename', 'maxBytes', 'go']) {
     delete allowed[name];
   }
   allowed.action = { ...allowed.action, enum: allowed.action.enum.filter((type) => !mcpGoalActionTypeError(type, allowedHosts)) };
+  if (allowed.action.enum.includes('navigate') || allowed.action.enum.includes('new_tab')) {
+    allowed.url = { ...allowed.url, pattern: mcpUrlPattern(allowedHosts) };
+  }
   allowed.format = { type: 'string', enum: ['tsv', 'json'], description: 'Output format for extract_table' };
   if (!mcpGoalActionTypeError('history', allowedHosts)) allowed.go = { type: 'string', enum: ['reload'] };
   return allowed;
