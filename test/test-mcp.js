@@ -47,7 +47,7 @@ import { MODEL_SCREEN_MAX_BYTES } from '../extension/agent/screen-capture.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-function postMcp(port, body, { token = '', origin = '', method = 'POST', accept = '', onEvent, rawBody } = {}) {
+function postMcp(port, body, { token = '', origin = '', method = 'POST', accept = '', onEvent, rawBody, protocolVersion } = {}) {
   const payload = rawBody ?? (body == null ? '' : JSON.stringify(body));
   return new Promise((resolve, reject) => {
     const req = http.request({
@@ -61,6 +61,7 @@ function postMcp(port, body, { token = '', origin = '', method = 'POST', accept 
         ...(token ? { authorization: `Bearer ${token}` } : {}),
         ...(origin ? { origin } : {}),
         ...(accept ? { accept } : {}),
+        ...(protocolVersion === undefined ? {} : { 'MCP-Protocol-Version': protocolVersion }),
       },
     }, (res) => {
       const chunks = [];
@@ -852,6 +853,71 @@ test('stdio writes no error for a notification when the bridge is down', async (
   child.kill();
   assert.match(stdout, /"id":9/);
   assert.equal(stdout.includes('"id":null'), false);
+});
+
+test('stdio forwards the negotiated protocol version on every follow-up HTTP request', { timeout: 5000 }, async (t) => {
+  const requests = [];
+  const bridge = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const message = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    const response = await handleMcpRpc(message, {});
+    requests.push([message.method, req.headers['mcp-protocol-version']]);
+    res.writeHead(response ? 200 : 202, { 'content-type': 'application/json' });
+    res.end(response ? JSON.stringify(response) : undefined);
+  });
+  await new Promise((resolve) => bridge.listen(0, '127.0.0.1', resolve));
+  const previousEnv = { AGY_BRIDGE_HOST: process.env.AGY_BRIDGE_HOST, AGY_BRIDGE_PORT: process.env.AGY_BRIDGE_PORT };
+  process.env.AGY_BRIDGE_HOST = '127.0.0.1';
+  process.env.AGY_BRIDGE_PORT = String(bridge.address().port);
+  t.after(async () => {
+    for (const [key, value] of Object.entries(previousEnv)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await new Promise((resolve) => bridge.close(resolve));
+  });
+  for (const [requested, negotiated] of [['2025-11-25', '2025-06-18'], ['2024-11-05', '2024-11-05']]) {
+    const { promise, resolve } = Promise.withResolvers();
+    const writes = [];
+    await runMcpStdio({
+      token: 'secret',
+      input: (async function* () {
+        yield `${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: requested } })}\n`;
+        assert.equal((await promise).result.protocolVersion, negotiated);
+        yield '{"jsonrpc":"2.0","method":"notifications/initialized"}\n{"jsonrpc":"2.0","id":2,"method":"ping"}\n';
+      })(),
+      write: (response) => {
+        writes.push(response);
+        if (response.id === 1) resolve(response);
+      },
+    });
+    assert.deepEqual(writes.find((response) => response.id === 2)?.result, {});
+    assert.deepEqual(requests.splice(0).sort(), [
+      ['initialize', undefined],
+      ['notifications/initialized', negotiated],
+      ['ping', negotiated],
+    ]);
+  }
+});
+
+test('HTTP MCP accepts negotiated and omitted versions but rejects unsupported headers', async (t) => {
+  const bridge = await startBridge(0);
+  t.after(() => new Promise((resolve) => bridge.server.close(resolve)));
+  const token = bridge.token;
+  const send = (method, id, options, params) => postMcp(bridge.port, { jsonrpc: '2.0', method, id, params }, { token, ...options });
+  const init = await send('initialize', 1, {}, { protocolVersion: '2025-03-26' });
+  assert.equal(init.status, 200);
+  const protocolVersion = init.json.result.protocolVersion;
+  assert.equal(protocolVersion, '2025-03-26');
+  assert.equal((await send('notifications/initialized', undefined, { protocolVersion })).status, 202);
+  assert.equal((await send('ping', 2, { protocolVersion })).status, 200);
+  assert.equal((await send('ping', 3, {})).status, 200);
+  for (const unsupported of ['2025-11-25', '']) {
+    const response = await send('ping', 4, { protocolVersion: unsupported });
+    assert.equal(response.status, 400);
+    assert.equal(response.json.error.code, -32600);
+  }
 });
 
 test('stdio MCP proxies initialize to the running bridge', async () => {
