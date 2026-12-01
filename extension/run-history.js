@@ -77,8 +77,13 @@ function redactStepAction(action) {
 }
 
 function extractThreadDomains(turns) {
-  const domains = [];
-  const seen = new Set();
+  const domains = new Set();
+  for (const turn of turns) {
+    for (const host of turn?.observedHosts || []) {
+      domains.add(host);
+      if (domains.size >= MAX_INDEX_DOMAINS) return [...domains];
+    }
+  }
   for (const turn of turns) {
     for (const step of Array.isArray(turn?.steps) ? turn.steps : []) {
       const match = NAVIGATE_ACTION_PATTERN.exec(String(step?.action ?? ''));
@@ -91,17 +96,13 @@ function extractThreadDomains(turns) {
         if (!href) continue;
         const url = new URL(href);
         if ((url.protocol === 'http:' || url.protocol === 'https:') && url.hostname) {
-          const host = url.hostname.toLowerCase();
-          if (!seen.has(host)) {
-            seen.add(host);
-            domains.push(host);
-            if (domains.length >= MAX_INDEX_DOMAINS) return domains;
-          }
+          domains.add(url.hostname.toLowerCase());
+          if (domains.size >= MAX_INDEX_DOMAINS) return [...domains];
         }
       } catch {}
     }
   }
-  return domains;
+  return [...domains];
 }
 
 export function buildTurnRecord({
@@ -113,6 +114,7 @@ export function buildTurnRecord({
   result,
   stepCount,
   steps,
+  observedHosts,
   metrics,
   model,
   effort,
@@ -136,6 +138,13 @@ export function buildTurnRecord({
     status: entry.status || '',
   }));
   const keptMetricSteps = Array.isArray(metrics?.steps) ? metrics.steps.slice(-LIMITS.steps) : [];
+  const hosts = new Set();
+  for (const host of Array.isArray(observedHosts) ? observedHosts : []) {
+    try {
+      if (host && new URL(`https://${host}`).hostname === host) hosts.add(host);
+    } catch {}
+    if (hosts.size >= MAX_INDEX_DOMAINS) break;
+  }
   return {
     goal: clipSnippet(goal, LIMITS.goal),
     startedAt: Number(startedAt) || 0,
@@ -146,6 +155,7 @@ export function buildTurnRecord({
     result: clipSnippet(result, LIMITS.result),
     stepCount: Number.isFinite(stepCount) ? stepCount : logged.length,
     steps: kept,
+    ...(hosts.size ? { observedHosts: [...hosts] } : {}),
     metrics: metrics ? structuredClone({ steps: keptMetricSteps, totals: metrics.totals || null }) : null,
     model: model || '',
     effort: effort || '',

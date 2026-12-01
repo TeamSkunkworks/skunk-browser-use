@@ -30,7 +30,7 @@ function failureWithCode(code) {
   return (error) => error instanceof Error && error.message === code && !error.message.includes(SECRET);
 }
 
-function createPage(tab, { visibleText = 'Login form' } = {}) {
+function createPage(tab, { visibleText = 'Login form', fields = FIELDS } = {}) {
   const page = { typed: [], formInputs: [] };
   page.cdp = {
     beginSession: async () => {},
@@ -39,7 +39,7 @@ function createPage(tab, { visibleText = 'Login form' } = {}) {
       url: tab.url,
       title: tab.title,
       visibleText,
-      interactiveElements: FIELDS.map((field) => ({ ...field })),
+      interactiveElements: fields.map((field) => ({ ...field })),
     }),
     type: async (_tabId, params) => {
       page.typed.push(params);
@@ -71,12 +71,21 @@ function scriptedBridge(actions) {
   return bridge;
 }
 
-async function runAgent({ url, entries, actions, goal = 'Sign in', visibleText, maxSteps = 12, cdpOverride }) {
+async function runAgent({ url, entries, actions, goal = 'Sign in', visibleText, maxSteps = 12, cdpOverride, fields }) {
   const tab = { id: 1, windowId: 1, url, title: 'Login' };
   const previousChrome = globalThis.chrome;
-  globalThis.chrome = { tabs: { get: async () => tab, query: async () => [tab] }, storage: { local: { get: async () => ({ secretValues: entries }) } } };
+  const navigations = [];
+  globalThis.chrome = {
+    tabs: {
+      get: async () => tab,
+      query: async () => [tab],
+      update: async (_id, { url: dest }) => { if (dest) navigations.push(dest); return tab; },
+      create: async ({ url: dest }) => { navigations.push(dest); return { ...tab, id: 2, url: dest }; },
+    },
+    storage: { local: { get: async () => ({ secretValues: entries }) } },
+  };
   try {
-    const page = createPage(tab, { visibleText });
+    const page = createPage(tab, { visibleText, fields });
     const bridge = scriptedBridge(actions);
     const observed = [];
     const record = (entry) => observed.push(JSON.stringify(entry));
@@ -95,10 +104,46 @@ async function runAgent({ url, entries, actions, goal = 'Sign in', visibleText, 
       maxSteps,
     });
     const exposed = [JSON.stringify(result), JSON.stringify(loop.history), ...observed, ...bridge.serialized].join('\n');
-    return { result, page, bridge, exposed };
+    return { result, page, bridge, exposed, navigations };
   } finally {
     globalThis.chrome = previousChrome;
   }
+}
+
+test('a click on an element with a registered secret in its identity is not saved for replay', async () => {
+  const actions = [{ action: 'click', ref: 1 }, { action: 'done', message: 'Finished' }];
+  for (const identity of [{ ariaLabel: SECRET }, { context: { kind: 'region', text: SECRET } }]) {
+    const { result } = await runAgent({
+      url: LOGIN,
+      entries: PW_ON_LOGIN,
+      actions,
+      fields: [{ ref: 1, tag: 'button', text: 'Continue', ...identity }],
+    });
+    assert.equal(result.success, true);
+    assert.equal(result.replayPath, null);
+  }
+});
+
+for (const action of ['navigate', 'new_tab']) {
+  test(`${action} blocks URLs containing a registered secret before calling Chrome`, async () => {
+    const spacedSecret = 'Vault-Pass 7Qz!';
+    for (const [secret, query] of [
+      [SECRET, `key=${SECRET}`],
+      [SECRET, `key=${SECRET.replace('!', '%21')}`],
+      [spacedSecret, 'key=Vault-Pass+7Qz%21'],
+      [spacedSecret, 'Vault-Pass+7Qz!=1'],
+    ]) {
+      const { result, navigations, exposed } = await runAgent({
+        url: LOGIN,
+        entries: [{ ...PW_ON_LOGIN[0], value: secret }],
+        actions: [{ action, url: `https://login.example.com/next?${query}` }, { action: 'done', message: 'Finished' }],
+      });
+      assert.equal(result.success, true);
+      assert.deepEqual(navigations, []);
+      assert.match(exposed, /secret_in_navigation_url/);
+      assertNoLeak(exposed, [secret]);
+    }
+  });
 }
 
 function controllerOn(url, entries) {
@@ -321,6 +366,40 @@ test('a literal secret displayed on the page is redacted from the snapshot sent 
   });
   assert.equal(result.success, true);
   assertNoLeak(exposed, [SECRET]);
+});
+
+test('secret collisions preserve action names and target refs in single and batch execution', async () => {
+  const tab = { url: LOGIN, title: 'Login' };
+  const { cdp } = createPage(tab);
+  cdp.takeSnapshot = async () => ({
+    ...tab,
+    visibleText: 'The page echoes click and 731',
+    interactiveElements: [{ ...FIELDS[0], ref: '731', frameId: 'frame-a', sessionId: 'session-a' }],
+  });
+  const clicked = [];
+  cdp.click = async (_tabId, { ref, frameId, sessionId }) => {
+    clicked.push({ ref, frameId, sessionId });
+    return { ok: true, detail: 'The result echoes click and 731' };
+  };
+  const click = { action: 'click', ref: '731', reason: 'The model echoes click and 731' };
+  const { result, exposed, bridge } = await runAgent({
+    url: LOGIN,
+    entries: [
+      { name: 'verb', value: 'click' },
+      { name: 'number', value: '731' },
+      { name: 'frame', value: 'frame-a' },
+      { name: 'completion', value: 'done' },
+    ],
+    actions: [click, { action: 'batch', actions: [click] }, { action: 'done', message: 'Finished click 731' }],
+    cdpOverride: cdp,
+  });
+  const target = { ref: '731', frameId: 'frame-a', sessionId: 'session-a' };
+  assert.deepEqual(clicked, [target, target]);
+  assert.equal(result.success, true);
+  assert.equal(result.message, 'Finished {{secret:verb}} {{secret:number}}');
+  assert.match(bridge.serialized.join('\n'), /The page echoes \{\{secret:verb\}\} and \{\{secret:number\}\}/);
+  assert.match(exposed, /The result echoes \{\{secret:verb\}\} and \{\{secret:number\}\}/);
+  assert.match(exposed, /The model echoes \{\{secret:verb\}\} and \{\{secret:number\}\}/);
 });
 
 test('an error from a page action that echoes a literal is redacted before it reaches logs or history', async () => {
