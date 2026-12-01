@@ -1148,7 +1148,6 @@ wss.on('connection', (ws) => {
         const abortCtrl = queryAbortCtrl;
         const slot = sessionSlot(ws, msg);
         const scope = normalizeExecScope(msg.scope);
-        const name = String(msg.action?.action || '');
         clearIdleClose(ws, slot);
         try {
           if (abortCtrl?.signal?.aborted) {
@@ -1157,12 +1156,12 @@ wss.on('connection', (ws) => {
           if (restriction) throw new Error('Local actions are forbidden for MCP goals');
           assertScopeNotWider(ws, msg.runId, scope, { requireRun: true });
           const detail = await runLocalAction(msg.action, { scope, signal: abortCtrl.signal });
-          console.log(`[Bridge] Local action ${name} (scope ${scope})`);
+          console.log(`[Bridge] Local action completed (scope ${scope})`);
           if (ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({ type: 'local_result', id: msg.id, success: true, detail }));
           }
         } catch (err) {
-          console.log(`[Bridge] Local action ${name} rejected: ${err.message}`);
+          console.log('[Bridge] Local action rejected');
           if (ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({ type: 'local_result', id: msg.id, success: false, error: err.message }));
           }
