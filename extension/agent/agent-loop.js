@@ -871,6 +871,18 @@ export class AgentLoop {
     return this.cdpController.takeSnapshot(this.targetTabId);
   }
 
+  async observationDocument() {
+    return ignoreErrorAsync(async () => {
+      await this.ensureDebugger(this.targetTabId);
+      return this.cdpController.readMainDocument(this.targetTabId);
+    }, null);
+  }
+
+  async observationDocumentMatches(document) {
+    const current = await this.observationDocument();
+    return current?.id === document.id && originKeyOf(current.url) === originKeyOf(document.url);
+  }
+
   async deferDebugger(tabId) {
     try {
       await this.ensureDebugger(tabId);
@@ -887,11 +899,11 @@ export class AgentLoop {
     }
   }
 
-  async captureModelFrame() {
+  async captureModelFrame({ skipCapture = false } = {}) {
     if (typeof this.cdpController?.clearModelShot === 'function') {
       this.cdpController.clearModelShot(this.targetTabId);
     }
-    if (this.mcpGoal || !shouldSendModelFrame({ enabled: this.screenToModel, framesSent: this.modelFrames })) return undefined;
+    if (skipCapture || this.mcpGoal || !shouldSendModelFrame({ enabled: this.screenToModel, framesSent: this.modelFrames })) return undefined;
     const data = await ignoreErrorAsync(() => this.cdpController.captureModelShot(this.targetTabId), '');
     if (!modelScreenFrameFits(data)) return undefined;
     this.modelFrames += 1;
@@ -1234,6 +1246,7 @@ export class AgentLoop {
 
     this.onStatusChange({ status: 'running', text: '작업 진행 중' });
 
+    let discardedObservations = 0;
     try {
       while (this.isRunning && !this.isStopped) {
         if (this.pauseRequested) {
@@ -1313,9 +1326,19 @@ export class AgentLoop {
         if (tabScopeError) throw new Error(tabScopeError);
 
         if (this.isStopped) break;
-        const observedOrigin = originKeyOf(tab.url);
-        if (this.lastObservedOrigin !== null && observedOrigin !== this.lastObservedOrigin) {
-          const decision = await this.enforceRiskyAction({ url: '' }, { action: 'observe_origin', url: tab.url });
+        const protectObservation = this.confirmRiskyActions || this.riskyHostRules.some((rule) => rule.mode !== 'allow');
+        const tabUrl = tab.url;
+        const candidate = protectObservation ? await this.observationDocument() : null;
+        const document = candidate?.id ? candidate : null;
+        if (this.isStopped) break;
+        if (protectObservation && !document) throw new Error('관찰할 문서를 확인하지 못했습니다.');
+        const observationUrl = document?.url || tabUrl;
+        const documentScopeError = this.goalTabError({ id: this.targetTabId, url: observationUrl });
+        if (documentScopeError) throw new Error(documentScopeError);
+        this.lastObservedOrigin ??= originKeyOf(tabUrl);
+        const observedOrigin = originKeyOf(observationUrl);
+        if (observedOrigin !== this.lastObservedOrigin) {
+          const decision = await this.enforceRiskyAction({ url: '' }, { action: 'observe_origin', url: observationUrl });
           if (decision.status === 'paused') {
             this.restoreStepState(stepBackup);
             continue;
@@ -1335,7 +1358,7 @@ export class AgentLoop {
           try {
             snapshot = await this.observePage();
           } catch (first) {
-            if (this.isStopped || pageControlFailureReason(tab?.url || '', first) !== PAGE_UNREADABLE) throw first;
+            if (this.isStopped || pageControlFailureReason(observationUrl, first) !== PAGE_UNREADABLE) throw first;
             console.debug('snapshot failed, retrying once:', first?.message || first);
             snapshot = await this.observePage();
           }
@@ -1346,12 +1369,12 @@ export class AgentLoop {
           if (missing) throw new Error('스냅샷 캡처 실패: ' + e.message);
           console.debug('snapshot failed:', e?.message || e);
           snapshot = {
-            url: tab?.url || '',
-            title: tab?.title || '',
+            url: observationUrl || '',
+            title: protectObservation ? '' : tab?.title || '',
             visibleText: '',
             interactiveElements: [],
           };
-          const reason = pageControlFailureReason(tab?.url || '', e);
+          const reason = pageControlFailureReason(observationUrl, e);
           const outcome = this.noteObserveFailure(snapshot, reason);
           if (outcome) {
             this.stop();
@@ -1362,6 +1385,22 @@ export class AgentLoop {
           this.stepMetric.snapshotMs = Date.now() - snapshotStartedAt;
         }
 
+        const snapshotMatches = !document || originKeyOf(snapshot.url) === observedOrigin;
+        let modelFrame;
+        if (protectObservation && snapshotMatches && !this.needsPlanApproval && !this.isStopped && !this.pauseRequested) {
+          modelFrame = await this.captureModelFrame({ skipCapture: !document || Boolean(this.observeFailureReason) });
+        }
+        const documentMatches = !document || (snapshotMatches && await this.observationDocumentMatches(document));
+        if (this.isStopped) break;
+        if (!documentMatches) {
+          this.cdpController.clearModelShot?.(this.targetTabId);
+          if (++discardedObservations >= 3) throw new Error('관찰 중 문서가 계속 바뀌어 작업을 중지했습니다.');
+          this.restoreStepState(stepBackup);
+          continue;
+        }
+        discardedObservations = 0;
+
+        snapshot = this.secretVault.redact(snapshot);
         const observedScopeError = this.goalTabError({ id: this.targetTabId, url: snapshot.url });
         if (observedScopeError) throw new Error(observedScopeError);
         if (this.isStopped) break;
@@ -1370,7 +1409,7 @@ export class AgentLoop {
           if (host) this.observedHosts.add(host);
         }
         if (!this.initialOriginRecorded) {
-          recordInitialOrigin(this.riskyState, tab?.url || snapshot.url);
+          recordInitialOrigin(this.riskyState, observationUrl || snapshot.url);
           this.initialOriginRecorded = true;
         }
 
@@ -1502,7 +1541,7 @@ export class AgentLoop {
           if (planFailure?.paused) await this.enterPause();
           continue;
         }
-        const modelFrame = await this.captureModelFrame();
+        if (!protectObservation) modelFrame = await this.captureModelFrame();
         if (this.isStopped) break;
         if (this.pauseRequested) {
           this.restoreStepState(stepBackup);
