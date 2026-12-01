@@ -826,6 +826,7 @@ export class CdpController {
   constructor() {
     this.secretVault = createSecretVault([]);
     this.session = null;
+    this.mainDocumentRevision = 0;
     this.commandTimeoutMs = 60000;
     this.uploadDirectoryWaitMs = UPLOAD_DIRECTORY_WAIT_MS;
     this.panelShotTimeoutMs = 4000;
@@ -851,6 +852,7 @@ export class CdpController {
     this.networkRowLoaders = new WeakMap();
     this.documentRequestSessions = new Map();
     this.mainDocumentLoaderId = null;
+    this.mainDocumentRevision++;
     this.downloads = [];
     this.childSessions = new Map();
     this.pendingRequests = new Map();
@@ -1075,6 +1077,7 @@ export class CdpController {
           return;
         }
         if (method === 'Page.frameNavigated' && !source.sessionId && params?.frame && !params.frame.parentId) {
+          this.mainDocumentRevision++;
           this.sessionCrashed = false;
           for (const key of this.frameRefSlots?.keys() || []) {
             if (key.startsWith(`${tabId}:`)) this.frameRefSlots.delete(key);
@@ -1689,7 +1692,7 @@ export class CdpController {
     return new Error(method ? `탭 렌더러 충돌: ${method}` : '탭 렌더러 충돌');
   }
 
-  sendCommand(target, method, params = {}, timeoutMs = this.commandTimeoutMs, { deadline, signal } = {}) {
+  sendCommand(target, method, params = {}, timeoutMs = this.commandTimeoutMs, { deadline, signal, allowDuringDialog } = {}) {
     return new Promise((resolve, reject) => {
       const remaining = deadline === undefined ? Infinity : deadline - Date.now();
       const timeoutError = () => {
@@ -1708,7 +1711,7 @@ export class CdpController {
         reject(this.targetCrashedError(method));
         return;
       }
-      const watchDialog = !DIALOG_EXEMPT_METHODS.has(method) && sameSessionTab;
+      const watchDialog = !DIALOG_EXEMPT_METHODS.has(method) && !allowDuringDialog && sameSessionTab;
       if (watchDialog && this.pendingDialog) {
         reject(this.dialogOpenedError(this.pendingDialog, true));
         return;
@@ -2734,6 +2737,16 @@ export class CdpController {
       networkLogs: this.networkLogs.slice(-20),
       downloadText: this.downloadDetail(),
     };
+  }
+
+  async readMainDocument(tabId) {
+    return this.withSession(tabId, async (target) => {
+      const revision = this.mainDocumentRevision;
+      const result = await this.sendCommand(target, 'Page.getFrameTree', {}, 2000, { allowDuringDialog: true });
+      const frame = result?.frameTree?.frame;
+      if (!frame?.id || !frame.loaderId || !frame.url || revision !== this.mainDocumentRevision) return null;
+      return { id: JSON.stringify([frame.id, frame.loaderId, revision]), url: frame.url };
+    });
   }
 
   async takeSnapshot(tabId) {
@@ -4572,9 +4585,14 @@ export class CdpController {
         if (this.hasBlockingDialog()) return 'dialog';
         const now = Date.now();
         const inflight = this.blockingRequestCount({ since, now });
-        const idle = armed ? await this.evaluate(target, buildSettleReadScript()).catch(() => -1) : -1;
+        const networkQuiet = networkIsQuiet({ inflight, lastEventAt: this.lastNetAt, now, quietMs });
+        const idle = armed
+          ? await this.evaluate(target, buildSettleReadScript(networkQuiet ? quietMs : undefined)).catch(() => -1)
+          : -1;
         const domQuiet = !(idle >= 0) || idle >= quietMs;
-        if (domQuiet && networkIsQuiet({ inflight, lastEventAt: this.lastNetAt, now, quietMs })) return 'quiet';
+        if (domQuiet && networkQuiet && networkIsQuiet({ inflight, lastEventAt: this.lastNetAt, now, quietMs })) {
+          return 'quiet';
+        }
         await pause(hiddenSettleDelayMs(idle, quietMs));
       }
       return 'timeout';

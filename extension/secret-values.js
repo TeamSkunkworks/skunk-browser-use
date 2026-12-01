@@ -5,6 +5,10 @@ export function isUsableSecretValue(value) {
   return typeof value === 'string' && value.trim().length >= SECRET_VALUE_MIN_LENGTH;
 }
 
+export function containsSecretValueReference(value) {
+  return value.search(SECRET_REFERENCE) !== -1;
+}
+
 export function isValidSecretDomain(domain) {
   if (typeof domain !== 'string' || !/^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/.test(domain)) return false;
   try {
@@ -54,19 +58,36 @@ export function createSecretVault(input) {
     }
   }
   const forms = [...references.keys()].sort((left, right) => right.length - left.length);
-  const values = forms.length ? new RegExp(forms.map(escape).join('|'), 'g') : null;
+  const ordinary = forms.filter((form) => !containsSecretValueReference(form));
+  const collisions = forms.filter(containsSecretValueReference);
+  const values = ordinary.length ? new RegExp(ordinary.map(escape).join('|'), 'g') : null;
+  const protectedParts = new RegExp(`(${[...collisions.map(escape), '\\{\\{secret:[^{}]+\\}\\}'].join('|')})`, 'g');
+  const maskedReference = (reference) => references.has(reference) ? '…' : reference;
+  function maskText(text, replacement) {
+    if (!forms.length) return text;
+    return text.split(protectedParts).map((part, index) => {
+      if (index % 2) {
+        const reference = references.get(part);
+        return reference ? replacement(reference, part) : part;
+      }
+      return values ? part.replace(values, (match) => replacement(references.get(match), match)) : part;
+    }).join('');
+  }
   function redact(value) {
-    if (!values) return value;
-    if (typeof value === 'string') {
-      return value.split(/(\{\{secret:[^{}]+\}\})/g).map((part) => /^\{\{secret:[^{}]+\}\}$/.test(part) ? part : part.replace(values, (match) => references.get(match))).join('');
-    }
+    if (!forms.length) return value;
+    if (typeof value === 'string') return maskText(value, maskedReference);
     if (Array.isArray(value)) return value.map(redact);
     if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, redact(item)]));
     return value;
   }
   function resolve(text, url) {
     if (typeof text !== 'string') return text;
-    const redacted = redact(text);
+    const redacted = maskText(text, (reference, match) => {
+      if (reference !== match && match.startsWith('{{secret:') && match.endsWith('}}') && byName.has(match.slice(9, -2))) {
+        throw new Error('secret_not_found');
+      }
+      return reference;
+    });
     if (redacted.replace(SECRET_REFERENCE, '').includes('{{secret:')) throw new Error('secret_not_found');
     return redacted.replace(SECRET_REFERENCE, (_, name) => {
       const entry = byName.get(name);
