@@ -3408,7 +3408,9 @@ async function testDebuggerSession() {
     } else if (method === 'Page.createIsolatedWorld') {
       cb({ executionContextId: 1 });
     } else if (method === 'Runtime.evaluate') {
-      const value = params.expression === 'document.visibilityState' ? hiddenPage.state : { ok: true, x: 12, y: 34 };
+      const value = params.expression === 'document.visibilityState' ? hiddenPage.state : {
+        ok: true, x: 12, y: 34, synthetic: hiddenPage.state === 'hidden',
+      };
       cb({ result: { value } });
     } else cb({});
   };
@@ -10069,20 +10071,26 @@ async function testInstantScrollBeforeClick() {
   const hoverDoc = {
     querySelector(sel) { return String(sel).includes('2') ? hoverTarget : null; },
     querySelectorAll() { return []; },
+    elementFromPoint() { return hoverTarget; },
   };
   hoverTarget.ownerDocument = hoverDoc;
-  const previousMouseEvent = globalThis.MouseEvent;
-  globalThis.MouseEvent = function MouseEvent() {};
-  let hovered;
-  try {
-    hovered = new Function('document', `return ${buildHoverScript(2)}`)(hoverDoc);
-  } finally {
-    if (previousMouseEvent) globalThis.MouseEvent = previousMouseEvent;
-    else delete globalThis.MouseEvent;
-  }
+  const events = [];
+  hoverTarget.dispatchEvent = (event) => events.push([event.type, event.bubbles]);
+  const runHover = new Function('document', 'MouseEvent', `return ${buildHoverScript(2)}`);
+  const MouseEvent = function (type, { bubbles = false }) {
+    Object.assign(this, { type, bubbles });
+  };
+  const hovered = runHover(hoverDoc, MouseEvent);
   assert.strictEqual(hovered.ok, true);
   assert.strictEqual(hovered.x, 10);
   assert.strictEqual(hovered.y, 15);
+  assert.deepStrictEqual(events, []);
+  hoverDoc.elementFromPoint = () => ({});
+  assert.deepStrictEqual(runHover(hoverDoc, MouseEvent), { ok: false, reason: 'covered' });
+  assert.deepStrictEqual(events, []);
+  hoverDoc.visibilityState = 'hidden';
+  assert.strictEqual(runHover(hoverDoc, MouseEvent).ok, true);
+  assert.deepStrictEqual(events, [['mouseover', true], ['mouseenter', false]]);
 
   const foundEl = {
     innerText: 'Price list',
@@ -22822,6 +22830,7 @@ async function testHoverFrameOffsetApplied() {
     const topDoc = {
       defaultView: topWin,
       querySelector: (sel) => (String(sel).includes('1') ? topTarget : null),
+      elementFromPoint: () => topTarget,
     };
     topTarget.ownerDocument = topDoc;
     const topHit = new Function('document', `return ${buildHoverScript(1)}`)(topDoc);
@@ -22834,6 +22843,7 @@ async function testHoverFrameOffsetApplied() {
       clientTop: 10,
       getBoundingClientRect: () => ({ x: 160, y: 80, width: 300, height: 180 }),
       ownerDocument: {
+        elementFromPoint: () => frameElement,
         defaultView: {
           getComputedStyle: () => ({ paddingLeft: '8px', paddingTop: '8px' }),
         },
@@ -22848,6 +22858,7 @@ async function testHoverFrameOffsetApplied() {
     const childDoc = {
       defaultView: { frameElement },
       querySelector: (sel) => (String(sel).includes('8') ? childTarget : null),
+      elementFromPoint: () => childTarget,
     };
     childTarget.ownerDocument = childDoc;
     const sameOriginHit = new Function('document', `return ${buildHoverScript(8)}`)(childDoc);
@@ -22871,7 +22882,6 @@ async function testHoverFrameOffsetApplied() {
       frameOffsetCalls += 1;
       return { x: 178, y: 98 };
     };
-    ctl.isPageHidden = async () => false;
     ctl.sendCommand = async (_target, method, params) => {
       calls.push({ method, params });
       return {};
@@ -22925,6 +22935,7 @@ async function testScaledFrameOffsetApplied() {
       clientTop: 10,
       getBoundingClientRect: () => ({ x: 100, y: 50, width: 600, height: 360 }),
       ownerDocument: {
+        elementFromPoint: () => scaledFrame,
         defaultView: {
           getComputedStyle: () => ({ paddingLeft: '8px', paddingTop: '8px' }),
         },
@@ -22963,7 +22974,7 @@ async function testScaledFrameOffsetApplied() {
 
     const clickHit = new Function('document', 'window', `return ${buildResolveAndClickScript(8)}`)(childDoc, childWin);
     assert.deepStrictEqual(clickHit, { ok: true, x: 296, y: 182, frameOffsetApplied: true });
-    assert.deepStrictEqual(elementFromPointCalls, [{ px: 80, py: 48 }]);
+    assert.deepStrictEqual(elementFromPointCalls, [{ px: 80, py: 48 }, { px: 80, py: 48 }]);
 
     const nestedCalls = [];
     const nestedTarget = {
