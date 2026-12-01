@@ -177,11 +177,15 @@ test('AgentLoop shares page context with planning and excludes approval wait fro
             expectedHosts: ['example.com'],
             estimatedSteps: 2,
           },
+          usage: { inputTokens: 10, outputTokens: 4, totalTokens: 14 },
+          timings: { queueMs: 2, sessionMs: 3, modelMs: 5 },
         };
       }
       return {
         success: true,
         action: { action: 'done', message: 'Finished' },
+        usage: { inputTokens: 20, outputTokens: 6, totalTokens: 26 },
+        timings: { queueMs: 7, sessionMs: 11, modelMs: 13 },
       };
     },
   };
@@ -205,6 +209,13 @@ test('AgentLoop shares page context with planning and excludes approval wait fro
   try {
     const result = await loop.start({ goal: 'Test goal', targetTabId: 1, bridgeClient, maxDurationMs: 200, attachments });
     assert.equal(result.success, true);
+    assert.equal(result.metrics.steps, 1);
+    assert.equal(result.metrics.inputTokens, 30);
+    assert.equal(result.metrics.outputTokens, 10);
+    assert.equal(result.metrics.totalTokens, 40);
+    assert.equal(result.metrics.queueMs, 9);
+    assert.equal(result.metrics.sessionMs, 14);
+    assert.equal(result.metrics.modelMs, 18);
     assert.equal(queries.length, 2);
     assert.equal(queries[0].planOnly, true);
     assert.equal(queries[1].planOnly, undefined);
@@ -293,7 +304,7 @@ test('AgentLoop stops without executing browser actions when plan is rejected', 
   }
 });
 
-test('AgentLoop reports a failed plan query without asking for approval', async (t) => {
+test('AgentLoop reports a failed plan query and its metrics without asking for approval', async (t) => {
   t.after(installChromeStub());
   const error = 'agy 세션이 응답하지 않습니다.';
   const queries = [];
@@ -308,7 +319,12 @@ test('AgentLoop reports a failed plan query without asking for approval', async 
   const bridgeClient = {
     async queryAction({ planOnly }) {
       queries.push(planOnly);
-      return { success: false, error };
+      return {
+        success: false,
+        error,
+        usage: { inputTokens: 10, outputTokens: 4, totalTokens: 14 },
+        timings: { queueMs: 2, sessionMs: 3, modelMs: 5 },
+      };
     },
   };
 
@@ -317,6 +333,13 @@ test('AgentLoop reports a failed plan query without asking for approval', async 
   assert.equal(result.success, false);
   assert.equal(result.outcome, 'error');
   assert.equal(result.reason, error);
+  assert.equal(result.metrics.tokenReports, 1);
+  assert.equal(result.metrics.inputTokens, 10);
+  assert.equal(result.metrics.outputTokens, 4);
+  assert.equal(result.metrics.totalTokens, 14);
+  assert.equal(result.metrics.queueMs, 2);
+  assert.equal(result.metrics.sessionMs, 3);
+  assert.equal(result.metrics.modelMs, 5);
   assert.equal(onConfirmPlan.mock.callCount(), 0);
   assert.deepEqual(queries, [true]);
   assert.equal(stepLogs.find((entry) => entry.action === 'error')?.reason, error);

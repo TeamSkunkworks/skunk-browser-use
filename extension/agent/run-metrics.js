@@ -43,13 +43,18 @@ export function applyBridgeMetrics(metric, response) {
 
 export function accumulateBridgeMetrics(metric, response) {
   if (!metric) return;
-  const extra = createStepMetric(metric.step);
-  applyBridgeMetrics(extra, response);
-  metric.queueMs += extra.queueMs;
-  metric.sessionMs += extra.sessionMs;
-  metric.modelMs += extra.modelMs;
-  if (!extra.usage) return;
-  addUsage(metric.usage ||= {}, extra.usage);
+  const timings = response?.timings;
+  metric.queueMs += finiteOr(timings?.queueMs);
+  metric.sessionMs += finiteOr(timings?.sessionMs);
+  metric.modelMs += finiteOr(timings?.modelMs);
+  const usage = response?.usage;
+  if (!usage || typeof usage !== 'object') return;
+  for (const key of USAGE_KEYS) {
+    const value = usage[key];
+    if (!Number.isFinite(value)) continue;
+    const total = metric.usage ||= {};
+    total[key] = (total[key] ?? 0) + value;
+  }
 }
 
 export function summarizeRunMetrics(steps, durationMs = 0) {

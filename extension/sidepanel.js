@@ -1682,6 +1682,12 @@ async function executeAgentTurn(goal, turn, options) {
       forceNewThread: options.forceNewThread === true,
       batchMeta: options.batchMeta || null,
     });
+    if (savedThread) {
+      turn.historyRecord = { threadId: savedThread.id, startedAt: turnData.startedAt };
+      if (turn.runMetrics && turn.runMetrics !== turnData.metrics) {
+        runHistoryStore.updateTurnMetrics(savedThread.id, turnData.startedAt, turn.runMetrics).catch(() => {});
+      }
+    }
     options?.onSaved?.(savedThread);
     if (isScheduled) {
       notifyScheduledRunFinished({
@@ -2306,6 +2312,9 @@ function renderRunMetrics(turn, metrics) {
   };
   if (!turn.logs.classList.contains('hidden')) fillMetricsRows(turn.metricsBody, turn.metricsFoot, metrics);
   updateTurnMeta(turn);
+  if (turn.historyRecord) {
+    runHistoryStore.updateTurnMetrics(turn.historyRecord.threadId, turn.historyRecord.startedAt, turn.runMetrics).catch(() => {});
+  }
 }
 
 function finishTurn(turn) {
