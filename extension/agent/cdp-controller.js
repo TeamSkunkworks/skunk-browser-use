@@ -494,7 +494,13 @@ function formatConsoleArgs(args) {
   return args.map(formatConsoleArg).join(' ');
 }
 
-function formatConsoleStack(stackTrace, budget = CONSOLE_LINE_LIMIT) {
+function formatConsoleText(text, redact) {
+  const masked = redact(text);
+  const singleLine = masked.replace(/[\r\n]+/g, ' ');
+  return singleLine === masked ? masked : redact(singleLine);
+}
+
+function formatConsoleStack(stackTrace, budget, redact) {
   const frames = stackTrace?.callFrames;
   if (!Array.isArray(frames) || frames.length === 0) return '';
   const shown = [];
@@ -502,8 +508,8 @@ function formatConsoleStack(stackTrace, budget = CONSOLE_LINE_LIMIT) {
   const maxFrames = Math.min(frames.length, CONSOLE_STACK_LIMIT);
   for (let i = 0; i < maxFrames; i += 1) {
     const frame = frames[i];
-    const fn = clipText(String(frame?.functionName || '(anonymous)').replace(/[\r\n]+/g, ' '), CONSOLE_STACK_FN_LIMIT);
-    const url = frame?.url ? clipText(redactNetUrl(frame.url), CONSOLE_STACK_URL_LIMIT) : '<anonymous>';
+    const fn = clipText(formatConsoleText(String(frame?.functionName || '(anonymous)'), redact), CONSOLE_STACK_FN_LIMIT);
+    const url = frame?.url ? clipText(redactNetUrl(frame.url, redact), CONSOLE_STACK_URL_LIMIT) : '<anonymous>';
     const line = Number.isFinite(frame?.lineNumber) ? frame.lineNumber + 1 : 0;
     const col = Number.isFinite(frame?.columnNumber) ? frame.columnNumber + 1 : 0;
     const entry = `at ${fn} (${url}:${line}:${col})`;
@@ -574,7 +580,11 @@ export function formatExtractedTable(raw, { format = 'tsv', maxRows, maxLength, 
     ? ` rowindex=${pageIndices.reduce((min, index) => Math.min(min, index), Infinity)}-${pageIndices.reduce((max, index) => Math.max(max, index), 0)}`
     : '';
   const declaredText = declared != null ? ` declared_rows=${declared}` : '';
-  const coverageText = renderedOnly ? ' coverage=rendered_only warning=rendered_rows_only' : '';
+  const declaredColumnsText = coverage?.declaredColumns != null ? ` declared_columns=${coverage.declaredColumns}` : '';
+  const warning = coverage?.missingColumns
+    ? (coverage.missingRows ? 'rendered_rows_and_columns_only' : 'rendered_columns_only')
+    : 'rendered_rows_only';
+  const coverageText = renderedOnly ? ` coverage=rendered_only warning=${warning}` : '';
   const nextCursor = truncated ? `${end}.${paging.digest}` : '';
   const tail = nextCursor ? `cursor=${nextCursor}` : (renderedOnly ? 'rendered_only' : 'end');
   const cellClip = sliced.clipped || raw.table?.bounded ? ' clipped=cells' : '';
@@ -586,7 +596,7 @@ export function formatExtractedTable(raw, { format = 'tsv', maxRows, maxLength, 
   const source = raw.frame ? (frameUrl ? `frame ${frameUrl}` : 'frame') : raw.source;
   return {
     ok: true,
-    detail: `source=${source} format=${kind} ${range}${declaredText}${rowindex}${coverageText}${cellClip}${columnClip}${headersToken} ${tail}\n${sliced.content}`,
+    detail: `source=${source} format=${kind} ${range}${declaredText}${rowindex}${declaredColumnsText}${coverageText}${cellClip}${columnClip}${headersToken} ${tail}\n${sliced.content}`,
     download: {
       format: kind,
       exact: !renderedOnly && !clipped,
@@ -877,8 +887,9 @@ export class CdpController {
   }
 
   pushConsole(level, text) {
-    const line = clipText(String(text || '').replace(/[\r\n]+/g, ' '), CONSOLE_LINE_LIMIT);
-    this.consoleLogs.push({ level: String(level || 'log').replace(/[\r\n]+/g, ' '), text: line });
+    const redact = this.secretVault.redact;
+    const line = clipText(formatConsoleText(String(text || ''), redact), CONSOLE_LINE_LIMIT);
+    this.consoleLogs.push({ level: formatConsoleText(String(level || 'log'), redact), text: line });
     if (this.consoleLogs.length > 80) this.consoleLogs.shift();
   }
 
@@ -1127,13 +1138,13 @@ export class CdpController {
           if (!source.sessionId && this.retiredExecutionContexts.has(contextId)) return;
           if (method === 'Runtime.consoleAPICalled') {
             const type = params?.type || 'log';
-            const rawText = formatConsoleArgs(params?.args).replace(/[\r\n]+/g, ' ');
+            const rawText = formatConsoleArgs(params?.args);
             const includeStack = type === 'trace' || type === 'assert';
             if (includeStack && params?.stackTrace?.callFrames?.length) {
               const maxTextLen = CONSOLE_LINE_LIMIT - CONSOLE_MIN_STACK_BUDGET - 1;
-              const text = rawText.length > maxTextLen ? clipText(rawText, maxTextLen) : rawText;
+              const text = clipText(formatConsoleText(rawText, this.secretVault.redact), maxTextLen);
               const stackBudget = text ? CONSOLE_LINE_LIMIT - text.length - 1 : CONSOLE_LINE_LIMIT;
-              const stack = formatConsoleStack(params.stackTrace, stackBudget);
+              const stack = formatConsoleStack(params.stackTrace, stackBudget, this.secretVault.redact);
               this.pushConsole(type, [text, stack].filter(Boolean).join(' '));
             } else {
               this.pushConsole(type, rawText);
@@ -4046,9 +4057,10 @@ export class CdpController {
       const pending = new AbortController();
       const commandOptions = { deadline, signal: pending.signal };
       const checkChildText = !ref && Boolean(waitText);
+      const urlExpression = waitUrl && ref && (frameId || sessionId) ? buildWaitProbeScript({ url }) : null;
       let expression;
       try {
-        expression = buildWaitProbeScript({ ref, text, url, state });
+        expression = buildWaitProbeScript({ ref, text, url: urlExpression ? undefined : url, state });
       } catch {
         return { ok: false, reason: 'bad_ref' };
       }
@@ -4068,13 +4080,18 @@ export class CdpController {
           return null;
         });
         if (!scoped) return { ok: false, reason: 'not_found' };
+        const urlScope = urlExpression ? await this.scopeFor(target, commandOptions) : null;
         while (true) {
           if (signal?.aborted) return { ok: false, reason: 'aborted' };
           if (Date.now() >= deadline) return { ok: false, reason: 'timeout' };
-          const probe = await Promise.race([
+          const urlMatched = !urlScope || (await Promise.race([
+            this.evaluateScoped(target, commandOptions, urlExpression, urlScope, commandOptions),
+            aborted,
+          ]))?.matched;
+          const probe = urlMatched ? await Promise.race([
             this.evaluateScoped(target, scopeOptions, expression, scoped, commandOptions),
             aborted,
-          ]);
+          ]) : null;
           if (signal?.aborted) return { ok: false, reason: 'aborted' };
           if (Date.now() >= deadline) return { ok: false, reason: 'timeout' };
           if (checkChildText && (!waitUrl || probe?.urlMatched)) {

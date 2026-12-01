@@ -72,8 +72,9 @@ export function buildWaitProbeScript({ ref, text, url, state } = {}) {
       if (!want.ref) return true;
       return shown(findRef());
     }
-    const present = textOk() && refOk();
-    const matched = want.state === 'hidden' ? !present : present;
+    const visible = want.state === 'visible';
+    const matched = (!want.text || textOk() === visible) && (!want.ref || refOk() === visible);
+    const present = visible ? matched : !matched;
     const detail = matched
       ? (want.url && !want.text && !want.ref ? 'url contains ' + want.url : want.state)
       : 'waiting';
