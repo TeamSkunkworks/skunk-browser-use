@@ -1886,6 +1886,11 @@ async function handleUserSubmit(promptText, options = {}) {
   if (fromComposer && composerRetry) selectedTargetTabId = null;
   const valid = await validateSubmitPrerequisites(goal, options);
   if (!valid) return false;
+  if (options.beforeBatchRowStart && !await options.beforeBatchRowStart()) {
+    submitGate.leave();
+    options.onRefused?.('stopped');
+    return false;
+  }
   const retry = fromComposer ? composerRetry : null;
   if (retry) {
     options.resumeFrom = {
@@ -3145,16 +3150,45 @@ async function runBatchShortcut(item, rows, options = {}) {
   }
   const batchId = `b_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   const batchState = { cancelled: false };
+  const targetTabId = boundTabId || currentTab?.id;
+  const onBatchTabRemoved = (tabId) => {
+    if (tabId !== targetTabId && tabId !== selectedTargetTabId) return;
+    batchState.cancelled = true;
+    if (runActive) stopAgentExecution(currentAgentLoop);
+  };
   let batchStartedAt = 0;
   let batchOutcome = null;
   let batchThread = null;
   activeBatch = batchState;
-  try {
-    runHistoryStore.setActiveBatchId(batchId);
+  const executeBatch = async () => {
     setRunningUI(true);
     const createdAt = Date.now();
     batchStartedAt = createdAt;
     await refreshSecretVault().catch(() => {});
+    const batchRows = rows.map((row) => ({
+      index: row.index,
+      input: secretVault.redact(row.input),
+      status: 'cancelled',
+      outcome: 'stopped',
+    }));
+    const saveBatch = async (inProgress, outcome) => {
+      try {
+        batchThread = await runHistoryStore.recordBatch({
+          batchId,
+          threadId: batchThread?.id ?? null,
+          goal: t('slash.batchSummaryGoal', { command: item.command, count: rows.length }),
+          command: item.command,
+          totalRows: rows.length,
+          rows: batchRows,
+          outcome,
+          inProgress,
+          createdAt,
+        });
+      } catch (err) {
+        if (err?.message) setAttachmentHint(err.message);
+      }
+    };
+    await saveBatch(true, 'stopped');
 
     let results;
     let stopReason = null;
@@ -3163,7 +3197,10 @@ async function runBatchShortcut(item, rows, options = {}) {
       ({ results, stopReason } = await runBatchSequentially({
         rows,
         isCancelled: () => batchState.cancelled,
-        runRow: async (row) => {
+        onRowFinish: (row, i) => {
+          batchRows[i] = { ...row, input: secretVault.redact(row.input), result: secretVault.redact(row.result) };
+        },
+        runRow: async (row, i) => {
           let reply = null;
           let savedThread = null;
           let refusedReason = null;
@@ -3174,8 +3211,17 @@ async function runBatchShortcut(item, rows, options = {}) {
             forceNewThread: true,
             isolateConversation: true,
             clearViewOnStart: !rowStarted,
+            beforeBatchRowStart: async () => {
+              if (batchState.cancelled) return false;
+              if (batchThread) {
+                batchRows[i].status = 'running';
+                await saveBatch(true, 'stopped');
+              }
+              return !batchState.cancelled;
+            },
             batchMeta: {
               batchId,
+              parentThreadId: batchThread?.id ?? null,
               rowIndex: row.index,
               totalRows: rows.length,
               input: secretVault.redact(row.input),
@@ -3214,28 +3260,14 @@ async function runBatchShortcut(item, rows, options = {}) {
         pendingBatchViewReset = true;
       }
     }
-    const batchRows = results.map((row) => ({
-      ...row,
-      input: secretVault.redact(row.input),
-      result: secretVault.redact(row.result),
-    }));
-    const outcome = summarizeBatchOutcome(batchRows, stopReason);
-    batchOutcome = outcome;
-    try {
-      batchThread = await runHistoryStore.recordBatch({
-        goal: t('slash.batchSummaryGoal', { command: item.command, count: rows.length }),
-        command: item.command,
-        totalRows: rows.length,
-        rows: batchRows,
-        outcome,
-        createdAt,
-        now: Date.now(),
-      });
-    } catch (err) {
-      if (err?.message) setAttachmentHint(err.message);
-    }
+    batchOutcome = summarizeBatchOutcome(results, stopReason);
+    if (batchThread) await saveBatch(false, batchOutcome);
+  };
+  chrome.tabs.onRemoved.addListener(onBatchTabRemoved);
+  try {
+    await runHistoryStore.withActiveBatch(batchId, executeBatch);
   } finally {
-    runHistoryStore.setActiveBatchId(null);
+    chrome.tabs.onRemoved.removeListener(onBatchTabRemoved);
     if (activeBatch === batchState) {
       activeBatch = null;
       setRunningUI(false);

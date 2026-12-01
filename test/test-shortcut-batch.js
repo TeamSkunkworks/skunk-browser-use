@@ -925,3 +925,51 @@ test('RunHistoryStore.prune protects activeBatchId children when maxEntries is l
     globalThis.chrome = prevChrome;
   }
 });
+
+test('a reopened panel can read completed batch rows after the executing panel disappears', async () => {
+  const prevChrome = globalThis.chrome;
+  globalThis.chrome = createMockChromeStorage({ historyMaxEntries: 1 });
+  try {
+    const writer = new RunHistoryStore();
+    const reader = new RunHistoryStore();
+    const batchId = 'b_interrupted';
+    const rows = ['first', 'second', 'third'].map((input, i) => ({
+      input, index: i + 1, status: 'cancelled', outcome: 'stopped',
+    }));
+    const checkpoint = (now, threadId = null) => writer.recordBatch({
+      threadId, batchId, inProgress: true, goal: 'batch', rows, outcome: 'stopped', now,
+    });
+    let child;
+    await writer.withActiveBatch(batchId, async () => {
+      await checkpoint(1);
+      assert.deepEqual((await reader.get(batchId)).batch.rows.map(({ status }) => status),
+        ['cancelled', 'cancelled', 'cancelled']);
+      rows[0].status = 'running';
+      await checkpoint(2, batchId);
+      child = await writer.recordTurn({
+        batchMeta: { batchId, parentThreadId: batchId, rowIndex: 1 },
+        turn: { goal: 'first', startedAt: 2, endedAt: 3, outcome: 'done', result: 'saved answer', steps: [] },
+        now: 3,
+      });
+      const first = (await reader.get(batchId)).batch.rows[0];
+      assert.equal(first.status, 'done');
+      assert.equal(first.threadId, child.id);
+      rows[0] = first;
+      rows[1].status = 'running';
+      await checkpoint(4, batchId);
+      await reader.recordTurn({
+        turn: { goal: 'other panel', startedAt: 5, endedAt: 6, outcome: 'done', steps: [] }, now: 6,
+      });
+      await reader.prune(7);
+      assert.equal((await reader.get(batchId)).batch.rows[1].status, 'running');
+      assert.equal((await reader.get(child.id)).turns[0].result, 'saved answer');
+    });
+    const reopened = new RunHistoryStore();
+    assert.ok((await reopened.list()).some(({ id }) => id === batchId));
+    const { batch } = await reopened.get(batchId);
+    assert.deepEqual(batch.rows.map(({ status }) => status), ['done', 'interrupted', 'cancelled']);
+    assert.equal((await reopened.get(batch.rows[0].threadId)).turns[0].result, 'saved answer');
+  } finally {
+    globalThis.chrome = prevChrome;
+  }
+});
