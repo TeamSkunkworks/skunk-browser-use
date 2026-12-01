@@ -19575,6 +19575,9 @@ async function testIgnoreErrorHelpersAndInjectedScriptScope() {
       ['hello  world', 'hello world', false],
       ['hello\nworld', 'hello world', false],
       ['hello\r\n\r\nworld ', 'hello\n\nworld\u00a0', true],
+      ['hello\n\nworld', 'hello\n\n\nworld', true],
+      ['hello\n\nworld', 'hello\nworld', false],
+      ['hello\n\nworld', 'hello \n\n\nworld', false],
     ]) {
       const editor = { isContentEditable: true, innerText, textContent: innerText };
       const check = new Function('document', `return ${buildTypedTextCheckScript(2, text, '', true, true)}`);

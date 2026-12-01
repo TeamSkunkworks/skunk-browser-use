@@ -321,7 +321,12 @@ export function buildTypedTextCheckScript(ref, text, previousValue, typed = true
       if (el.isContentEditable) {
         const normalize = (value) => value.replace(/\\r\\n?/g, '\\n').replace(/\\u00a0/g, ' ');
         const inner = el.innerText || '';
-        const applied = normalize(inner) === normalize(text);
+        const actualParts = normalize(inner).split(/(\\n+)/);
+        const expectedParts = normalize(text).split(/(\\n+)/);
+        const applied = actualParts.length === expectedParts.length && expectedParts.every((part, index) =>
+          part === actualParts[index] ||
+          (index % 2 === 1 && expectedParts[index - 1] !== '' && expectedParts[index + 1] !== '' && actualParts[index].length > part.length),
+        );
         return { applied, editable: true, value: el.textContent || '', shown: shownValue(el, inner), truncated: false };
       }
       const value = String(('value' in el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') ? el.value : el.textContent) || '');
