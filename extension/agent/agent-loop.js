@@ -1596,7 +1596,8 @@ export class AgentLoop {
           this.onStatusChange({ status: 'done', text: '목표 달성 완료' });
           this.stop();
           let savedPath = !this.replayRecordingInvalid && !this.resultSchema ? normalizeReplayPath({ version: 1, steps: this.replaySteps }) : null;
-          if (savedPath && replayPathContainsInput(savedPath, this.replayInputValues)) savedPath = null;
+          if (savedPath && (replayPathContainsInput(savedPath, this.replayInputValues)
+            || (this.secretVault.entries.length && JSON.stringify(savedPath) !== JSON.stringify(this.secretVault.redact(savedPath))))) savedPath = null;
           return {
             success: true,
             message: finalAnswer,
@@ -2993,10 +2994,25 @@ export class AgentLoop {
         return { ok: true, detail: `switched to tab ${nextId}` };
       }
 
+      case 'navigate':
       case 'new_tab': {
         const dest = normalizeUrl(action.url);
         if (!dest) {
           return { ok: false, reason: invalidUrlReason(action.url) };
+        }
+        if (this.secretVault.entries.length) {
+          const decoded = dest.replace(/(?:%[0-9a-f]{2})+/gi, (part) => new URLSearchParams(`v=${part}`).get('v'));
+          if (this.secretVault.entries.some(({ value }) => action.url.includes(value) || dest.includes(value) || decoded.includes(value))) {
+            return { ok: false, reason: 'secret_in_navigation_url' };
+          }
+        }
+        if (actionType === 'navigate') {
+          if (typeof chrome === 'undefined' || !chrome.tabs?.update) {
+            return { ok: false, reason: 'tabs_unavailable' };
+          }
+          await chrome.tabs.update(tabId, { url: dest });
+          this.clearDownloadSources();
+          return { ok: true };
         }
         if (typeof chrome === 'undefined' || !chrome.tabs?.create) {
           return { ok: false, reason: 'tabs_unavailable' };
@@ -3046,19 +3062,6 @@ export class AgentLoop {
 
       case 'hover':
         return this.cdpController.hover(tabId, { ref: action.ref, ...frame });
-
-      case 'navigate': {
-        const dest = normalizeUrl(action.url);
-        if (!dest) {
-          return { ok: false, reason: invalidUrlReason(action.url) };
-        }
-        if (typeof chrome === 'undefined' || !chrome.tabs?.update) {
-          return { ok: false, reason: 'tabs_unavailable' };
-        }
-        await chrome.tabs.update(tabId, { url: dest });
-        this.clearDownloadSources();
-        return { ok: true };
-      }
 
       case 'system_info':
       case 'list_dir':
