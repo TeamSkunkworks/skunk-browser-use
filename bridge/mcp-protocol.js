@@ -213,6 +213,10 @@ export function isRpcMessageObject(message) {
   return Boolean(message) && typeof message === 'object' && !Array.isArray(message);
 }
 
+export function isRpcRequest(message) {
+  return isRpcMessageObject(message) && message.jsonrpc === '2.0' && typeof message.method === 'string';
+}
+
 function shortcutPromptName(command) {
   return command.startsWith('/') ? command.slice(1) : command;
 }
@@ -327,15 +331,11 @@ async function loadShortcutSummaries(callTool) {
 }
 
 export async function handleMcpRpc(message, { callTool, onProgress } = {}) {
-  if (!isRpcMessageObject(message)) {
+  if (!isRpcRequest(message)) {
     return rpcError(null, -32600, 'Invalid Request');
   }
   const id = Object.prototype.hasOwnProperty.call(message, 'id') ? message.id : undefined;
-  const notification = id === undefined;
-  if (message.jsonrpc !== '2.0' || typeof message.method !== 'string') {
-    return notification ? null : rpcError(id, -32600, 'Invalid Request');
-  }
-  if (notification) return null;
+  if (id === undefined) return null;
   if (message.method === 'initialize') {
     const version = negotiateProtocolVersion(message.params?.protocolVersion);
     return {
