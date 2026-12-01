@@ -378,11 +378,6 @@ async function testLocalActionExecutor() {
     assert.ok(singleDefault.includes('x'.repeat(8000)));
     assert.ok(singleFull.includes('x'.repeat(20000)));
     assert.ok(singleFull.includes('[truncated: 25199 bytes total, next cursor 20000]'));
-    const batch = Array.from({ length: 10 }, () => ({ action: 'read_file', target: longFile, detail: fullRead }));
-    const batchResult = formatLastActionResult(batch);
-    assert.ok(batchResult.length <= 20000);
-    assert.strictEqual(batchResult.split('[truncated: 25199 bytes total, next cursor 20000]').length - 1, 10);
-    assert.strictEqual(batchResult.split('read_file ').length - 1, 10);
     const nextPart = await runLocalAction({ action: 'read_file', path: longFile, cursor: 20000, maxLength: 20000 }, { scope: 'local-read' });
     assert.strictEqual(nextPart, 'x'.repeat(5199));
     const nextPartStringCursor = await runLocalAction({ action: 'read_file', path: longFile, cursor: '20000', maxLength: 20000 }, { scope: 'local-read' });
@@ -744,6 +739,53 @@ async function testAgentLoopRunsLocalReadBatch() {
   }
   console.log('OK a read batch runs in one step, and its results reach the next observation with their paths.');
 }
+
+test('batch file cursors cover every byte shown in UTF-8 and CP949 chunks', async () => {
+  const dir = tempDir();
+  try {
+    const files = Array.from({ length: 10 }, (_, index) => {
+      const encoding = index % 2 === 0 ? 'utf-8' : 'euc-kr';
+      const unit = encoding === 'utf-8' ? Buffer.from(`한😀${index}`) : Buffer.from(`c7d13${index}`, 'hex');
+      const bytes = Buffer.concat([...Array(2100 + index).fill(unit), Buffer.from(' \n')]);
+      const file = path.join(dir, `${index}.txt`);
+      fs.writeFileSync(file, bytes);
+      return { file, bytes, decoder: new TextDecoder(encoding, { fatal: true }), cursor: 0, text: '' };
+    });
+    for (let page = 0; files.some(({ cursor }) => cursor !== null); page++) {
+      assert.ok(page < 20, 'file cursors must reach EOF');
+      const pending = files.filter(({ cursor }) => cursor !== null);
+      const action = extractAndValidateAction({
+        action: 'batch',
+        actions: pending.map(({ file, cursor }) => ({ action: 'read_file', path: file, cursor, maxLength: 20000 })),
+      }, 'local-read');
+      const results = await Promise.all((action.actions ?? [action]).map(async (item) => ({
+        action: item.action,
+        target: item.path,
+        detail: await runLocalAction(item, { scope: 'local-read' }),
+      })));
+      const observed = formatLastActionResult(results);
+      if (pending.length > 1) assert.ok(observed.length <= 20000);
+      const chunks = pending.length === 1 ? [observed] : observed.split(/\n\n(?=read_file )/);
+      assert.strictEqual(chunks.length, pending.length);
+      for (const [index, file] of pending.entries()) {
+        const label = `read_file ${file.file}:\n`;
+        if (pending.length > 1) assert.ok(chunks[index].startsWith(label));
+        const detail = chunks[index].slice(pending.length > 1 ? label.length : 0).replace(/\n\[decoded as CP949\]$/, '');
+        const marker = detail.match(/\n\[truncated: (\d+) bytes total, next cursor (\d+)\]$/);
+        const end = marker ? Number(marker[2]) : file.bytes.length;
+        if (marker) assert.strictEqual(Number(marker[1]), file.bytes.length);
+        assert.ok(end > file.cursor && end <= file.bytes.length);
+        const body = marker ? detail.slice(0, marker.index) : detail;
+        assert.strictEqual(body, file.decoder.decode(file.bytes.subarray(file.cursor, end)));
+        file.text += body;
+        file.cursor = marker ? end : null;
+      }
+    }
+    for (const { bytes, decoder, text } of files) assert.strictEqual(text, decoder.decode(bytes));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 async function testLocalReadsAreNotStalls() {
   console.log('\n[TEST] Six local reads in a row finish the run instead of counting as an unchanged page...');

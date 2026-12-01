@@ -5,7 +5,7 @@ import path from 'path';
 import os from 'os';
 import { escapeObservationText, formatObservationLines } from '../extension/agent/dom-snapshot.js';
 import { elementDeltaText } from './element-delta.js';
-import { ACTION_RESULT_CAP, capText, capTextOnce, clipSnippet, clipText } from '../extension/agent/page-tools.js';
+import { ACTION_RESULT_CAP, capText, capTextOnce, capTextWithin, clampInt, clipSnippet, clipText } from '../extension/agent/page-tools.js';
 import { normalizeUserInstructions, normalizeUserNote } from '../extension/user-instructions.js';
 import { normalizeSiteNotePayload } from '../extension/site-notes.js';
 import { LOCAL_ACTIONS, LOCAL_READ_ACTIONS, localActionsFor, normalizeExecScope } from '../extension/agent/exec-scope.js';
@@ -1003,6 +1003,13 @@ function normalizeBatch(batch, scope) {
   const fallbackReason = items.length === 1 ? batch.reason : '';
   const actions = items.map((item, index) => normalizeBatchItem(item, index, fallbackReason, scope));
   if (actions.length === 1) return actions[0];
+  if (actions.some((item) => item.action === 'read_file')) {
+    const labelBudget = actions.reduce((total, item) => total + item.action.length + RESULT_TARGET_LENGTH + 5, 0);
+    const readLimit = batchDetailLimit(actions.length, labelBudget) - READ_FILE_METADATA_BUDGET;
+    for (const item of actions) {
+      if (item.action === 'read_file') item.maxLength = clampInt(item.maxLength, 1, readLimit, readLimit);
+    }
+  }
   batch.actions = actions;
   if (!batch.reason) {
     batch.reason = `Perform ${actions.map((item) => item.action).join(', ')}`;
@@ -1089,11 +1096,16 @@ export function planFromResultEvent(event) {
 const BROWSER_RESULT_ACTIONS = ['read', 'extract_table', 'javascript', 'call_tool', 'read_console', 'read_network', 'list_tabs', 'find_search', 'list_tools', 'save_pdf', 'save_download'];
 const LOCAL_RESULT_ACTIONS = new Set(['system_info', 'list_dir', 'read_file', 'write_file', 'shell']);
 const LOCAL_BATCH_RESULT_CAP = 20000;
+const READ_FILE_METADATA_BUDGET = 80;
+
+function batchDetailLimit(count, labelsLength) {
+  return Math.floor((LOCAL_BATCH_RESULT_CAP - labelsLength) / count);
+}
 
 const LOCAL_ACTION_LINES = {
   system_info: '- system_info reports this PC: OS, CPU, memory, uptime, and free space on each drive. It changes nothing.',
   list_dir: '- list_dir { path } lists the entries of a folder. path must be an absolute path.',
-  read_file: '- read_file { path, maxLength?, cursor? } reads a text file. path must be an absolute path. maxLength defaults to 8000 characters and is at most 20000. Pass cursor to continue reading. bridge/secret.token is refused, including another path to that file.',
+  read_file: '- read_file { path, maxLength?, cursor? } reads a text file. path must be an absolute path. maxLength defaults to 8000 characters and is at most 20000. In a batch, each read has a smaller limit so its full chunk and cursor fit. Pass cursor to continue reading. bridge/secret.token is refused, including another path to that file.',
   write_file: '- write_file { path, content } writes a UTF-8 text file and replaces it if it exists. path must be an absolute path. Missing parent folders are created. bridge/secret.token is refused, including another path to that file.',
   shell: '- shell { command, cwd?, timeoutMs? } runs one command on this PC and returns its exit code and output. Windows runs it in PowerShell and other systems in sh. cwd must be an absolute path. timeoutMs defaults to 30000 and is at most 120000.',
 };
@@ -1528,7 +1540,7 @@ export function formatLastActionResult(lastResults) {
     if (!item || typeof item !== 'object') continue;
     const action = String(item.action || '').toLowerCase().trim();
     const detail = String(item.detail || '');
-    if (!detail.trim()) continue;
+    if (action === 'read_file' ? !detail : !detail.trim()) continue;
     const target = oneLine(item.target, RESULT_TARGET_LENGTH);
     entries.push({
       action,
@@ -1541,13 +1553,11 @@ export function formatLastActionResult(lastResults) {
   const localBatch = entries.some((entry) => LOCAL_READ_ACTIONS.includes(entry.action));
   if (!localBatch) return entries.map((entry) => `${entry.label}:\n${entry.detail}`).join('\n\n');
   const labelsLength = entries.reduce((total, entry) => total + entry.label.length + 4, 0);
-  const detailCap = Math.max(1, Math.floor((LOCAL_BATCH_RESULT_CAP - labelsLength - entries.length * 80) / entries.length));
+  const detailCap = batchDetailLimit(entries.length, labelsLength);
   return entries.map((entry) => {
-    const metadata = entry.detail.match(/\n(\[truncated: \d+ bytes total(?:, next cursor \d+)?\])(?:\n(\[decoded as CP949\]))?$/);
-    if (!metadata || entry.detail.length <= detailCap) return `${entry.label}:\n${capTextOnce(entry.detail, detailCap)}`;
-    const tail = metadata[0];
-    const body = entry.detail.slice(0, -tail.length);
-    return `${entry.label}:\n${capTextOnce(body, detailCap - tail.length)}${tail}`;
+    if (entry.action !== 'read_file') return `${entry.label}:\n${capTextWithin(entry.detail, detailCap)}`;
+    if (entry.detail.length <= detailCap) return `${entry.label}:\n${entry.detail}`;
+    return `${entry.label}:\nFile chunk exceeds the batch result limit. Retry this read on its own with the same input cursor.`;
   }).join('\n\n');
 }
 
