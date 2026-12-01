@@ -986,6 +986,20 @@ export class AgentLoop {
     }
   }
 
+  assertSafeResultSchema() {
+    if (!this.resultSchema || !this.secretVault.entries.length) return;
+    for (const name of Object.keys(this.resultSchema.fields)) {
+      const serializedName = JSON.stringify(name).slice(1, -1);
+      if (this.secretVault.entries.some(({ value }) => {
+        const serializedValue = JSON.stringify(value).slice(1, -1);
+        return name.includes(value) || serializedName.includes(value)
+          || name.includes(serializedValue) || serializedName.includes(serializedValue);
+      })) {
+        throw new RangeError('결과 스키마 필드 이름에 등록한 비밀 값이 들어 있습니다. 필드 이름을 바꿔 주세요.');
+      }
+    }
+  }
+
   async start(options) {
     this.runId = options.runId || `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     this.runStartedAt = Date.now();
@@ -1150,6 +1164,7 @@ export class AgentLoop {
     }
     if (this.isStopped) return { success: false, outcome: this.stopOutcome, reason: this.stopReason || '작업이 중지되었습니다.' };
     this.resultSchema = normalizeResultSchema(resultSchema);
+    this.assertSafeResultSchema();
     goal = this.secretVault.redact(goal);
     threadContext = this.secretVault.redact(threadContext);
     userInstructions = this.secretVault.redact(userInstructions);
@@ -1260,6 +1275,7 @@ export class AgentLoop {
         }
         await this.refreshSecretVault();
         if (this.isStopped) break;
+        this.assertSafeResultSchema();
         if (this.maxSteps && this.currentStep - this.stepOffset >= this.maxSteps) {
           const reason = this.isScheduled
             ? `예약 실행 최대 스텝(${this.maxSteps})에 도달하여 작업을 중단했습니다.`
