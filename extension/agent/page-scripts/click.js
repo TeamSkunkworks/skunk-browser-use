@@ -269,6 +269,7 @@ export function buildHoverScript(ref) {
     ${findRefSource(cleanRef)}
     ${highlightSource('#8b5cf6', '', 600)}
     ${frameOffsetSource()}
+    ${hitTestSource()}
     const el = findRef();
     if (!el) return { ok: false, reason: 'not_found' };
     const host = imageMapHostOf(el);
@@ -276,16 +277,32 @@ export function buildHoverScript(ref) {
     highlight(target);
     ignoreError(() => { target.scrollIntoView({ block: "center", inline: "center", behavior: "instant" }); });
     const rect = (host && areaRectOf(el, host)) || el.getBoundingClientRect();
-    const x = rect.x + rect.width / 2;
-    const y = rect.y + rect.height / 2;
-    el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, clientX: x, clientY: y }));
-    el.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true, clientX: x, clientY: y }));
     const frame = frameOffsetOf(el.ownerDocument);
-    return {
-      ok: true,
-      x: Math.round(x * frame.scaleX + frame.x),
-      y: Math.round(y * frame.scaleY + frame.y),
-      frameOffsetApplied: frame.depth > 0,
-    };
+    const x = Math.round((rect.x + rect.width / 2) * frame.scaleX + frame.x);
+    const y = Math.round((rect.y + rect.height / 2) * frame.scaleY + frame.y);
+    const localX = (x - frame.x) / frame.scaleX;
+    const localY = (y - frame.y) / frame.scaleY;
+    if (document.visibilityState === 'hidden') {
+      el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, clientX: localX, clientY: localY }));
+      el.dispatchEvent(new MouseEvent('mouseenter', { clientX: localX, clientY: localY }));
+      return { ok: true, x, y, frameOffsetApplied: frame.depth > 0, synthetic: true };
+    }
+    if (rect.width <= 0 || rect.height <= 0) return { ok: false, reason: 'not_visible' };
+    const outerDoc = frame.frames.at(-1)?.doc || el.ownerDocument;
+    const outerView = outerDoc.defaultView;
+    if (!outerView || outerView !== outerView.top) return { ok: false, reason: 'covered' };
+    if (!hitOwns(deepFromPoint(el.ownerDocument, localX, localY), target)) {
+      return { ok: false, reason: 'covered' };
+    }
+    let px = localX;
+    let py = localY;
+    for (const step of frame.frames) {
+      px = step.x + px * step.scaleX;
+      py = step.y + py * step.scaleY;
+      if (!hitOwns(deepFromPoint(step.doc, px, py), step.frame)) {
+        return { ok: false, reason: 'covered' };
+      }
+    }
+    return { ok: true, x, y, frameOffsetApplied: frame.depth > 0 };
   })()`;
 }
