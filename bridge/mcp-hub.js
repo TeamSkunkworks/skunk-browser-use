@@ -6,6 +6,7 @@ export const MCP_TIMEOUT_ERROR = '패널이 제한 시간 안에 응답하지 �
 
 const panels = new Map();
 const pending = new Map();
+let activeRun = null;
 let timeouts = {
   list_shortcuts: MCP_READ_TIMEOUT_MS,
   run_shortcut: MCP_RUN_TIMEOUT_MS,
@@ -41,6 +42,7 @@ export function setMcpTimeouts(next) {
 export function resetMcpHub() {
   for (const req of pending.values()) clearTimeout(req.timer);
   pending.clear();
+  activeRun = null;
   panels.clear();
   setMcpTimeouts();
   nextId = 0;
@@ -64,10 +66,15 @@ export function forgetMcpPanel(ws) {
   panels.delete(ws);
   for (const [id, req] of pending) {
     if (req.panel !== ws) continue;
-    clearTimeout(req.timer);
-    pending.delete(id);
+    removePending(id, req);
     req.resolve({ ok: false, error: MCP_PANEL_CLOSED_ERROR });
   }
+}
+
+function removePending(id, req) {
+  clearTimeout(req.timer);
+  pending.delete(id);
+  if (activeRun === req) activeRun = null;
 }
 
 function send(ws, message) {
@@ -81,25 +88,32 @@ function send(ws, message) {
 }
 
 export function dispatchMcpTool(name, args, { onProgress } = {}) {
-  const panel = selectMcpPanel([...panels.values()]);
-  if (!panel) return Promise.resolve({ ok: false, error: MCP_NO_PANEL_ERROR });
+  const execution = name === 'run_goal' || name === 'run_shortcut';
+  const control = name === 'get_run_status' || name === 'cancel_run';
+  if (execution && activeRun) {
+    return Promise.resolve({ ok: false, error: '이미 MCP 실행이 진행 중입니다.' });
+  }
+  const owner = control ? activeRun : null;
+  const ws = owner ? owner.panel : selectMcpPanel([...panels.values()])?.ws;
+  if (!ws) return Promise.resolve({ ok: false, error: MCP_NO_PANEL_ERROR });
+  if (name === 'cancel_run' && args?.runId !== undefined
+    && (!owner || (owner.runId && owner.runId !== args.runId))) {
+    return Promise.resolve({ ok: true, result: { status: 'not_running' } });
+  }
   nextId += 1;
   const id = `mcp_${Date.now().toString(36)}_${nextId}`;
   const timeoutMs = timeouts[name] || MCP_READ_TIMEOUT_MS;
   return new Promise((resolve) => {
-    const timer = setTimeout(() => {
-      pending.delete(id);
-      if (name === 'run_goal' || name === 'run_shortcut') {
-        send(panel.ws, { type: 'mcp_timeout', id });
-      }
+    const req = { resolve, panel: ws, name, onProgress, runId: null };
+    req.timer = setTimeout(() => {
+      removePending(id, req);
+      if (execution) send(ws, { type: 'mcp_timeout', id });
       resolve({ ok: false, error: MCP_TIMEOUT_ERROR });
     }, timeoutMs);
-    pending.set(id, { resolve, timer, panel: panel.ws, name, onProgress });
-    if (!send(panel.ws, { type: 'mcp_request', id, tool: name, args })) {
-      clearTimeout(timer);
-      pending.delete(id);
-      panels.delete(panel.ws);
-      resolve({ ok: false, error: MCP_NO_PANEL_ERROR });
+    pending.set(id, req);
+    if (execution) activeRun = req;
+    if (!send(ws, { type: 'mcp_request', id, tool: name, args })) {
+      forgetMcpPanel(ws);
     }
   });
 }
@@ -108,8 +122,7 @@ export function completeMcpResult(msg, ws) {
   if (!msg || typeof msg.id !== 'string' || !ws) return false;
   const req = pending.get(msg.id);
   if (!req || req.panel !== ws) return false;
-  clearTimeout(req.timer);
-  pending.delete(msg.id);
+  removePending(msg.id, req);
   if (msg.ok === true) {
     const result = req.name === 'get_run_status' ? safeRunStatus(msg.result) : (msg.result ?? null);
     req.resolve(req.name === 'get_run_status' && !result
@@ -142,6 +155,10 @@ export function forwardMcpProgress(msg, ws) {
   if (!req || req.panel !== ws) return false;
   const status = safeRunStatus(msg.status);
   if (!status) return false;
+  if (req === activeRun && status.runId) {
+    if (req.runId && req.runId !== status.runId) return false;
+    req.runId = status.runId;
+  }
   if (typeof req.onProgress === 'function') {
     try { req.onProgress(status); } catch {}
   }

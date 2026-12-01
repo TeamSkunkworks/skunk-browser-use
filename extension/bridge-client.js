@@ -80,6 +80,7 @@ export class BridgeClient {
     this.abortedQueries = new Map();
     this.onStatusChange = null;
     this.onMcpRequest = null;
+    this.onMcpDisconnect = null;
     this.panelState = null;
     this.isConnected = false;
     this.endpointRevision = 0;
@@ -114,6 +115,7 @@ export class BridgeClient {
       this.ws.onmessage = null;
       try { this.ws.close(); } catch {}
       this.ws = null;
+      this.onMcpDisconnect?.();
       const pending = [...this.pendingRequests.values()];
       this.pendingRequests.clear();
       this.abortedQueries.clear();
@@ -179,6 +181,7 @@ export class BridgeClient {
     socket.onclose = () => {
       if (this.ws !== socket) return;
       this.isConnected = false;
+      this.onMcpDisconnect?.();
       if (this.onStatusChange) this.onStatusChange(false);
       finish(false, new Error('브리지 서버 연결 실패 (127.0.0.1:' + this.port + ' 실행 여부와 토큰을 확인하세요)'));
       const pending = [...this.pendingRequests.values()];
@@ -228,7 +231,7 @@ export class BridgeClient {
         const handler = this.pendingRequests.get(msg.id);
         if (handler?.kind === 'status') handler.resolve(msg);
       } else if ((msg.type === 'mcp_request' || msg.type === 'mcp_timeout') && msg.id) {
-        this.onMcpRequest?.(msg);
+        this.onMcpRequest?.(msg, socket);
       }
     };
     return promise;
@@ -427,10 +430,10 @@ export class BridgeClient {
       } catch {}
     }
   }
-  send(message) {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
+  send(message, socket = this.ws) {
+    if (!socket || socket !== this.ws || socket.readyState !== WebSocket.OPEN) return false;
     try {
-      this.ws.send(JSON.stringify(message));
+      socket.send(JSON.stringify(message));
       return true;
     } catch {
       return false;
@@ -447,8 +450,8 @@ export class BridgeClient {
     if (!this.panelState) return false;
     return this.send({ type: 'panel_state', ...this.panelState });
   }
-  replyMcp({ id, ok, result, error }) {
-    return this.send({ type: 'mcp_result', id, ok: ok === true, result, error });
+  replyMcp({ id, ok, result, error }, socket) {
+    return this.send({ type: 'mcp_result', id, ok: ok === true, result, error }, socket);
   }
 
 }

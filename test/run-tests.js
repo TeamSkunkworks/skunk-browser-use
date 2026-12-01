@@ -6801,6 +6801,38 @@ async function testPageReading() {
   assert.match(farDetail.detail, /clipped=columns/);
   assert.doesNotMatch(farDetail.detail, /clipped=cells/);
 
+  const columnWindow = (rowIndexed, colcount = 6) => ({
+    tagName: 'TABLE',
+    parentElement: tableBody,
+    getAttribute: (attr) => (attr === 'aria-colcount' ? String(colcount) : null),
+    rows: ['TH', 'TD'].map((tag, i) => {
+      const row = tableRow([
+        rowIndexed ? tableCell(i ? '사과' : '품목', tag) : farCell(i ? '사과' : '품목', tag, 3),
+        farCell(i ? '10' : '가격', tag, 4),
+      ]);
+      return {
+        ...row,
+        getAttribute: (attr) => (rowIndexed && attr === 'aria-colindex' ? '3' : null),
+      };
+    }),
+  });
+  const rowWindow = extractBuilt(columnWindow(true));
+  const cellWindow = extractBuilt(columnWindow(false));
+  assert.deepStrictEqual(rowWindow.table.headers, ['', '', '품목', '가격']);
+  assert.deepStrictEqual(rowWindow.table.rows, [['', '', '사과', '10']]);
+  for (const format of ['tsv', 'json']) {
+    const rowResult = formatExtractedTable(rowWindow, { format });
+    assert.deepStrictEqual(rowResult, formatExtractedTable(cellWindow, { format }));
+    assert.match(rowResult.detail, /declared_columns=6 coverage=rendered_only warning=rendered_columns_only rendered_only\n/);
+    assert.strictEqual(rowResult.download.exact, false);
+  }
+  const trailingWindow = columnWindow(true, 3);
+  trailingWindow.rows = [tableRow([tableCell('품목', 'TH')]), tableRow([tableCell('사과')])];
+  assert.match(formatExtractedTable(extractBuilt(trailingWindow)).detail, /coverage=rendered_only/);
+  const mixedWindow = columnWindow(true, 4);
+  mixedWindow.rows[1].cells[1] = farCell('10', 'TD', 5);
+  assert.deepStrictEqual(extractBuilt(mixedWindow).table.rows, [['', '', '사과', '', '10']]);
+
   const budgetRows = [tableRow([tableCell('n', 'TH'), tableCell('text', 'TH')])];
   for (let i = 0; i < 40; i += 1) budgetRows.push(tableRow([tableCell(String(i)), tableCell('x'.repeat(300))]));
   const budgetTable = { tagName: 'TABLE', getAttribute: () => null, parentElement: tableBody, rows: budgetRows };
