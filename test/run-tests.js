@@ -24199,8 +24199,7 @@ async function testResultSchemaSecretLiteralAnswers() {
       async waitForSettle() {},
     };
     const masked = { done: '{{secret:FLAG}}', year: '{{secret:YEAR}}' };
-    const runWith = async (answers) => {
-      const queries = [];
+    const runWith = async (answers, resultSchema = schema, queries = []) => {
       const stepLogs = [];
       const loop = new AgentLoop({
         cdpController: fakeCdp,
@@ -24210,7 +24209,7 @@ async function testResultSchemaSecretLiteralAnswers() {
       const result = await loop.start({
         goal: 'Extract the flag and year',
         targetTabId: 1,
-        resultSchema: schema,
+        resultSchema,
         bridgeClient: {
           async queryAction(payload) {
             queries.push(payload);
@@ -24221,8 +24220,18 @@ async function testResultSchemaSecretLiteralAnswers() {
       return { queries, stepLogs, result };
     };
 
+    for (const name of ['prefix-leakkey-suffix', '{{secret:leakkey}}']) {
+      const queries = [];
+      await assert.rejects(
+        () => runWith([], { fields: { ...schema.fields, [name]: { type: 'string' } } }, queries),
+        { name: 'RangeError', message: '결과 스키마 필드 이름에 등록한 비밀 값이 들어 있습니다. 필드 이름을 바꿔 주세요.' },
+      );
+      assert.strictEqual(queries.length, 0);
+    }
+
     const direct = await runWith(['{"done": true, "year": 2024}']);
     assert.strictEqual(direct.queries.length, 1);
+    assert.deepStrictEqual(direct.queries[0].resultSchema, schema);
     assert.strictEqual(direct.result.success, true);
     assert.deepStrictEqual(direct.result.structured, { ok: true, value: masked });
     assert.deepStrictEqual(JSON.parse(direct.result.message), masked);
