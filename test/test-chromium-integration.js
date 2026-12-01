@@ -1341,6 +1341,8 @@ run('WebMCP registered tools support observation, discovery and execution', () =
     });
     const snapshot = await ctl.takeSnapshot(TAB_ID);
     assert.ok(snapshot.siteTools.includes('add_to_cart'));
+    const restricted = await ctl.takeSnapshot(TAB_ID, { discoverSiteTools: false });
+    assert.deepStrictEqual(restricted.siteTools, []);
 
     const listed = await ctl.listSiteTools(TAB_ID);
     assert.strictEqual(listed.ok, true);
@@ -7969,6 +7971,78 @@ run('이미지맵(<img usemap> + <area href>) 링크를 수집해 관찰과 클�
     const clicked = await ctl.click(TAB_ID, { ref: area.ref });
     assert.equal(clicked.ok, true, JSON.stringify(clicked));
     assert.equal(await page.evaluate(() => window.__clickedArea), 'area1');
+  }));
+
+for (const [trigger, fullyCovered] of [['focus', false], ['pointerenter', false], ['pointerenter', true]]) {
+  run(`ref 클릭: ${trigger} 뒤 ${fullyCovered ? '완전히 가려지면 누르지 않는다' : '중심이 가려지면 다른 지점을 누른다'}`, () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setContent(`
+        <button id="target" style="position:fixed;left:20px;top:20px;width:200px;height:100px">Target</button>
+        <button id="menu" hidden style="position:fixed;${fullyCovered ? 'inset:0' : 'left:95px;top:45px;width:50px;height:50px'}">Menu</button>
+        <script>
+          const target = document.getElementById('target');
+          const menu = document.getElementById('menu');
+          target.addEventListener('${trigger}', () => { menu.hidden = false; }, { once: true });
+          window.pressed = [];
+          document.addEventListener('mousedown', (event) => window.pressed.push(event.target.id));
+        </script>
+      `);
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const ref = snapshot.interactiveElements.find((el) => el.id === 'target').ref;
+      const result = await ctl.click(TAB_ID, { ref });
+      assert.equal(result.ok, !fullyCovered, JSON.stringify(result));
+      if (fullyCovered) assert.equal(result.reason, 'covered');
+      assert.deepEqual(await page.evaluate(() => window.pressed), fullyCovered ? [] : ['target']);
+    }));
+}
+
+run('ref 클릭: 연결된 라벨의 중심에 별도 링크가 있어도 체크박스를 누른다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`
+      <input id="target" type="checkbox" style="position:absolute;left:10px;top:10px;opacity:0;pointer-events:none">
+      <label for="target" style="display:grid;place-items:center;width:240px;height:100px">
+        <a href="/home"><span>Separate link</span></a>
+      </label>
+      <script>
+        window.clicked = [];
+        document.addEventListener('click', (event) => {
+          if (event.target.closest('a')) {
+            event.preventDefault();
+            window.clicked.push('link');
+          } else if (event.target.id === 'target') {
+            window.clicked.push('target');
+          }
+        });
+      </script>
+    `);
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const ref = snapshot.interactiveElements.find((el) => el.id === 'target').ref;
+    const result = await ctl.click(TAB_ID, { ref });
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.deepEqual(await page.evaluate(() => window.clicked), ['target']);
+  }));
+
+run('ref 클릭: 오목한 이미지맵 영역의 중심 대신 실제 영역을 누른다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`
+      <img width="100" height="100" usemap="#m" alt="map" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7">
+      <map name="m">
+        <area id="target" shape="poly" coords="0,0,100,0,100,30,30,30,30,100,0,100" href="/home" alt="Target">
+        <area id="other" shape="default" href="/secret" alt="Other">
+      </map>
+      <script>
+        window.clicked = [];
+        document.addEventListener('click', (event) => {
+          event.preventDefault();
+          window.clicked.push(event.target.id);
+        });
+      </script>
+    `);
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const ref = snapshot.interactiveElements.find((el) => el.id === 'target').ref;
+    const result = await ctl.click(TAB_ID, { ref });
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.deepEqual(await page.evaluate(() => window.clicked), ['target']);
   }));
 
 run('contentDocument로 내용을 쓴 about:blank iframe은 wait visible·find·read에 포함되고 wait hidden은 시간 초과한다', () =>

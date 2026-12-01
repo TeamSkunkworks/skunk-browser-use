@@ -4,7 +4,7 @@ import { getLocale, t } from './i18n.js';
 export const LEGACY_HISTORY_KEY = 'runHistory';
 export const HISTORY_INDEX_KEY = 'runHistoryIndex';
 export const HISTORY_INDEX_VERSION_KEY = 'runHistoryIndexVersion';
-export const HISTORY_INDEX_VERSION = 7;
+export const HISTORY_INDEX_VERSION = 8;
 export const threadStorageKey = (id) => `runHistory:${id}`;
 export const HISTORY_SETTING_KEYS = ['historyEnabled', 'historyMaskInputs', 'historyMaxEntries', 'historyMaxDays'];
 export const DEFAULT_HISTORY_SETTINGS = Object.freeze({ enabled: true, maskInputs: true, maxEntries: 100, maxDays: 30 });
@@ -248,7 +248,7 @@ export function summarizeThread(thread) {
     const startedAt = Number(thread.createdAt) || 0;
     const updatedAt = Number(thread.updatedAt) || startedAt;
     const tokenRows = rows.filter((row) => row?.hasTokens);
-    const lastRow = rows[rows.length - 1];
+    const lastRow = rows.findLast((row) => row.status !== 'cancelled');
     return {
       id: thread.id || '',
       goal,

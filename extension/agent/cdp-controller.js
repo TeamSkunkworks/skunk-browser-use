@@ -2687,6 +2687,7 @@ export class CdpController {
       notes.push(`읽지 못한 프레임: ${formatUnreadFrameLabels(unread)}`);
     }
     if (uncertainBlankCount > 0) {
+      snapshot.observationIncomplete = true;
       notes.push(...unreadFrameNotes([], uncertainBlankCount));
     }
     if (notes.length) {
@@ -2760,10 +2761,10 @@ export class CdpController {
     });
   }
 
-  async takeSnapshot(tabId) {
+  async takeSnapshot(tabId, { discoverSiteTools = true } = {}) {
     return this.withSession(tabId, async (target) => {
       try {
-        return await this.captureSnapshot(tabId, target);
+        return await this.captureSnapshot(tabId, target, discoverSiteTools);
       } catch (err) {
         if (err?.isDialogOpened) return this.dialogSnapshot(tabId, target);
         throw err;
@@ -2771,20 +2772,23 @@ export class CdpController {
     });
   }
 
-  async captureSnapshot(tabId, target) {
+  async captureSnapshot(tabId, target, discoverSiteTools = true) {
     if (this.dialogBlocksTarget(target)) {
       return this.dialogSnapshot(tabId, target);
     }
 
     const started = Date.now();
-    const siteTools = await this.evaluate(target, buildSiteToolScript('list'), { timeoutMs: 2000 }).catch((error) => {
-      console.debug('Site tool discovery failed:', error?.message || error);
-      return null;
-    });
-    if (siteTools?.reason && siteTools.reason !== 'no_site_tools') {
-      console.debug('Site tool discovery failed:', siteTools.reason);
+    let siteToolNames = [];
+    if (discoverSiteTools) {
+      const siteTools = await this.evaluate(target, buildSiteToolScript('list'), { timeoutMs: 2000 }).catch((error) => {
+        console.debug('Site tool discovery failed:', error?.message || error);
+        return null;
+      });
+      if (siteTools?.reason && siteTools.reason !== 'no_site_tools') {
+        console.debug('Site tool discovery failed:', siteTools.reason);
+      }
+      if (siteTools?.ok) siteToolNames = siteTools.tools.map((tool) => tool.name).slice(0, 12);
     }
-    const siteToolNames = siteTools?.ok ? siteTools.tools.map((tool) => tool.name).slice(0, 12) : [];
     const scoped = await this.scopeFor(target);
     let fingerprint = '';
     let pageUrl = '';
@@ -2867,6 +2871,7 @@ export class CdpController {
     snapshot.siteTools = siteToolNames;
 
     if (snapshot.pdfViewer) {
+      snapshot.observationIncomplete = true;
       snapshot.overflowNote = [snapshot.overflowNote, PDF_VIEWER_NOTE].filter(Boolean).join('\n');
     } else {
       await this.collectChildFrames(target, snapshot, frameRoles).catch((err) => {
@@ -2876,6 +2881,9 @@ export class CdpController {
     }
     if (Array.isArray(snapshot.crossOriginFrames)) {
       snapshot.crossOriginFrames = snapshot.crossOriginFrames.map((hint) => redactFrameLabel(hint));
+    }
+    if (snapshot.customRoleIncomplete || snapshot.frameReadIncomplete || snapshot.unreadFrames?.length) {
+      snapshot.observationIncomplete = true;
     }
     if (snapshot.customRoleIncomplete || snapshot.frameReadIncomplete) {
       fingerprint = '';
@@ -2944,7 +2952,7 @@ export class CdpController {
     }
   }
 
-  async resolveRefPoint(target, { ref, frameId, sessionId, scroll = true, rejectDisabled = false }) {
+  async resolveRefPoint(target, { ref, frameId, sessionId, scroll = true, rejectDisabled = false, settled = false }) {
     if (!ref) return { ok: false, reason: 'missing_ref' };
     const scopedResult = await this.scopeStrict(target, { sessionId, frameId });
     if (!scopedResult.ok) return scopedResult;
@@ -2953,8 +2961,8 @@ export class CdpController {
     try {
       hit = await this.evaluate(
         scoped.target,
-        buildResolveAndClickScript(ref, { scroll, rejectDisabled }),
-        { userGesture: true, contextId: scoped.contextId },
+        buildResolveAndClickScript(ref, { scroll, rejectDisabled, settled }),
+        { userGesture: !settled, contextId: scoped.contextId },
       );
     } catch (err) {
       if (err?.isDialogOpened) throw err;
@@ -2973,21 +2981,38 @@ export class CdpController {
     return { ok: true, x: hit.x + offset.x, y: hit.y + offset.y, inputTarget: target };
   }
 
-  async dispatchClick(target, x, y, { button = 'left', clickCount = 1, modifiers } = {}) {
+  async dispatchClick(target, x, y, { button = 'left', clickCount = 1, modifiers, resolvePoint } = {}) {
     if (!isClickCoordinate(x) || !isClickCoordinate(y)) {
       return { ok: false, reason: 'bad_point' };
     }
-    const px = Math.round(Number(x));
-    const py = Math.round(Number(y));
+    let px = Math.round(Number(x));
+    let py = Math.round(Number(y));
     const name = button === 'right' ? 'right' : button === 'middle' ? 'middle' : 'left';
     const buttons = name === 'right' ? 2 : name === 'middle' ? 4 : 1;
     const bits = modifierBits(modifiers);
-    if (!(await this.isPageHidden(target))) {
-      await this.sendCommand(target, 'Input.dispatchMouseEvent', hoverMoveBeforeClick(px, py, bits));
+    const hidden = await this.isPageHidden(target);
+    for (let attempt = 0; ; attempt++) {
+      if (!hidden) {
+        await this.sendCommand(target, 'Input.dispatchMouseEvent', hoverMoveBeforeClick(px, py, bits));
+      }
+      if (!resolvePoint) break;
+      const fresh = await resolvePoint();
+      if (!fresh.ok) return fresh;
+      const nextX = Math.round(fresh.x);
+      const nextY = Math.round(fresh.y);
+      if (nextX === px && nextY === py) break;
+      if (attempt === 1) return { ok: false, reason: 'covered' };
+      px = nextX;
+      py = nextY;
     }
     if (name === 'left' && Number(clickCount) === 2) {
       await this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mousePressed', x: px, y: py, button: 'left', clickCount: 1, buttons: 1, modifiers: bits });
       await this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x: px, y: py, button: 'left', clickCount: 1, buttons: 0, modifiers: bits });
+      if (resolvePoint) {
+        const fresh = await resolvePoint();
+        if (!fresh.ok) return fresh;
+        if (Math.round(fresh.x) !== px || Math.round(fresh.y) !== py) return { ok: false, reason: 'covered' };
+      }
       await this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mousePressed', x: px, y: py, button: 'left', clickCount: 2, buttons: 1, modifiers: bits });
       await this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x: px, y: py, button: 'left', clickCount: 2, buttons: 0, modifiers: bits });
       return { ok: true, x: px, y: py, button: 'left', clickCount: 2, modifiers: bits };
@@ -3118,9 +3143,13 @@ export class CdpController {
       if (!ref && x != null && y != null) {
         return this.dispatchClickInView(tabId, target, x, y, { button, clickCount, modifiers });
       }
-      const point = await this.resolveRefPoint(target, { ref, frameId, sessionId, rejectDisabled: true });
+      const params = { ref, frameId, sessionId, rejectDisabled: true };
+      const point = await this.resolveRefPoint(target, params);
       if (!point.ok) return point;
-      return this.dispatchClick(point.inputTarget || target, point.x, point.y, { button, clickCount, modifiers });
+      return this.dispatchClick(point.inputTarget || target, point.x, point.y, {
+        button, clickCount, modifiers,
+        resolvePoint: () => this.resolveRefPoint(target, { ...params, settled: true }),
+      });
     });
   }
 
