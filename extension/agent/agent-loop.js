@@ -3183,8 +3183,18 @@ export class AgentLoop {
     if (this.mcpGoal) return { ok: false, reason: 'mcp_action_not_allowed' };
     const { action: name, path, content, command, cwd, maxLength, timeoutMs, cursor } = action;
     const payload = this.secretVault.redact({ path, content, command, cwd, maxLength, timeoutMs, cursor });
+    const structuredRead = name === 'read_file' && this.secretVault.entries.length > 0;
+    if (structuredRead) payload.structuredRead = true;
     const reply = await this.bridgeClient.runLocalAction({ action: name, ...payload }, this.scope, this.runId);
     if (!reply.success) throw new Error(reply.error || 'local_action_failed');
+    if (structuredRead) {
+      const read = reply.detail;
+      if (typeof read?.body !== 'string' || typeof read.suffix !== 'string'
+        || typeof read.continued !== 'boolean' || typeof read.truncated !== 'boolean') {
+        throw new Error('파일 읽기에서 비밀 값을 보호하려면 브리지를 업데이트하세요.');
+      }
+      return { ok: true, detail: this.secretVault.redactChunk(read.body, read.continued, read.truncated) + read.suffix };
+    }
     return { ok: true, detail: reply.detail };
   }
 }
