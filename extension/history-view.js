@@ -133,6 +133,16 @@ export function createHistoryView({
     return !drawer.classList.contains('hidden');
   }
 
+  async function deleteHistory(operation) {
+    try {
+      await operation();
+      return true;
+    } catch {
+      globalThis.alert(t('history.deleteFailed'));
+      return false;
+    }
+  }
+
   function buildListItem(summary) {
     const item = element(doc, 'li', 'history-item');
 
@@ -158,7 +168,7 @@ export function createHistoryView({
     item.append(
       open,
       iconButton(doc, 'trash', t('history.deleteEntry', { goal: summary.goal }), async () => {
-        await store.remove(summary.id);
+        if (!(await deleteHistory(() => store.remove(summary.id)))) return;
         await renderList();
       }),
     );
@@ -317,7 +327,7 @@ export function createHistoryView({
       const remove = element(doc, 'button', 'btn btn-secondary btn-sm', t('history.delete'));
       remove.type = 'button';
       remove.onclick = async () => {
-        await store.remove(summary.id);
+        if (!(await deleteHistory(() => store.remove(summary.id)))) return;
         await showList();
       };
       actions.append(remove);
@@ -413,7 +423,7 @@ export function createHistoryView({
 
   async function clearAll() {
     if (!confirmClear(t('history.clearConfirm'))) return false;
-    await store.clear();
+    if (!(await deleteHistory(() => store.clear()))) return false;
     if (isOpen()) await showList();
     return true;
   }

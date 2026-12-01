@@ -756,18 +756,18 @@ export class RunHistoryStore {
         }
       }
       const next = index.filter((entry) => !removeIds.has(entry.id));
-      if (next.length !== index.length) await this.storage.set({ [HISTORY_INDEX_KEY]: next });
       await this.storage.remove([...removeIds].map((entryId) => threadStorageKey(entryId)));
+      if (next.length !== index.length) await this.storage.set({ [HISTORY_INDEX_KEY]: next });
       return next;
     });
   }
 
   async clear() {
     if (!this.storage) return;
-    await this.ensureMigrated();
     await this.withLock(async () => {
-      const index = await this.readIndex();
-      await this.storage.remove([HISTORY_INDEX_KEY, HISTORY_INDEX_VERSION_KEY, ...index.map((entry) => threadStorageKey(entry.id))]);
+      const keys = this.storage.getKeys ? await this.storage.getKeys() : Object.keys(await this.storage.get(null));
+      const bodies = keys.filter((key) => key.startsWith(threadStorageKey('')));
+      await this.storage.remove([LEGACY_HISTORY_KEY, HISTORY_INDEX_KEY, HISTORY_INDEX_VERSION_KEY, ...bodies]);
     });
   }
 
