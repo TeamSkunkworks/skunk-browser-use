@@ -1196,11 +1196,11 @@ test('goal restrictions survive omitted metadata and validate all result actions
   const seen = [];
   let calls = 0;
   setSessionFactory((msg) => ({
-    runId: msg.runId, scope: msg.scope,
+    runId: msg.runId, scope: msg.scope, mcpAllowedHosts: msg.mcpAllowedHosts,
     async start() {},
     async ask(query) {
       calls += 1;
-      seen.push({ scope: query.scope, screenToModel: query.screenToModel });
+      seen.push({ scope: query.scope, screenToModel: query.screenToModel, allowedHosts: query.mcpAllowedHosts, siteTools: query.siteTools });
       return { action, attempt: 1 };
     },
     async close() {},
@@ -1212,7 +1212,7 @@ test('goal restrictions survive omitted metadata and validate all result actions
     ws.send(JSON.stringify({
       type: 'query_action', id: `goal-${++nextId}`, runId: 'restricted',
       step: nextId, scope: 'full', screenToModel: true,
-      goal: 'read', url: 'https://example.com/start', interactiveElements: [], ...extra,
+      goal: 'read', url: 'https://example.com/start', interactiveElements: [], siteTools: ['add_to_cart'], ...extra,
     }));
     return result;
   };
@@ -1233,6 +1233,7 @@ test('goal restrictions survive omitted metadata and validate all result actions
     }
     action = { action: 'batch', actions: [{ action: 'click', ref: 1 }, { action: 'navigate', url: 'https://example.com' }] };
     assert.equal((await query({ mcpGoal: false, allowedHosts: ['example.com'] })).success, false);
+    assert.ok(seen.every((item) => item.allowedHosts?.length === 0 && item.siteTools === undefined));
     action = { action: 'done' };
     const callsBefore = calls;
     assert.equal((await query({ screenshot: 'private screenshot' })).success, false);
@@ -1243,13 +1244,14 @@ test('goal restrictions survive omitted metadata and validate all result actions
     assert.equal(seen.every((item) => item.scope === 'browser' && item.screenToModel === false), true);
     action = { action: 'navigate', url: 'https://EXAMPLE.com/next' };
     assert.equal((await query({ runId: 'allowed', mcpGoal: true, allowedHosts: ['EXAMPLE.com'] })).success, true);
+    assert.deepEqual(seen.at(-1).allowedHosts, ['example.com']);
     for (const url of ['https://evil.test', 'https://sub.example.com', 'https://example.com.evil.test', 'file:///tmp/x', 'javascript:alert(1)', '/relative', 'https://user:password@example.com']) {
       action = { action: 'navigate', url };
       assert.equal((await query({ runId: 'allowed' })).success, false, url);
     }
     action = { action: 'batch', actions: [{ action: 'click', ref: 1 }, { action: 'batch', actions: [{ action: 'new_tab', url: 'https://evil.test' }] }] };
     assert.equal((await query({ runId: 'allowed' })).success, false);
-    for (const name of ['shell', 'read_file', 'write_file', 'list_dir', 'system_info', 'screenshot', 'save_pdf', 'upload', 'javascript', 'call_tool']) {
+    for (const name of ['shell', 'read_file', 'write_file', 'list_dir', 'system_info', 'screenshot', 'save_pdf', 'upload', 'javascript', 'list_tools', 'call_tool']) {
       action = { action: 'batch', actions: [{ action: name }] };
       assert.equal((await query({ runId: 'allowed' })).success, false, name);
     }
