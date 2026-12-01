@@ -24187,6 +24187,7 @@ async function testResultSchemaSecretLiteralAnswers() {
         { name: 'FLAG', value: 'true', domains: ['example.com'] },
         { name: 'YEAR', value: '2024', domains: ['example.com'] },
         { name: 'KEYNAME', value: 'leakkey', domains: ['example.com'] },
+        { name: 'MULTILINE', value: 'abc\nxyz', domains: ['example.com'] },
       ],
     });
     const schema = { fields: { done: { type: 'boolean', required: true }, year: { type: 'number', required: true } } };
@@ -24220,7 +24221,7 @@ async function testResultSchemaSecretLiteralAnswers() {
       return { queries, stepLogs, result };
     };
 
-    for (const name of ['prefix-leakkey-suffix', '{{secret:leakkey}}']) {
+    for (const name of ['prefix-leakkey-suffix', '{{secret:leakkey}}', 'abc\\nxyz']) {
       const queries = [];
       await assert.rejects(
         () => runWith([], { fields: { ...schema.fields, [name]: { type: 'string' } } }, queries),
