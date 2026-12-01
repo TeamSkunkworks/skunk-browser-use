@@ -317,6 +317,7 @@ npm run dev
 - stdio는 실행 결과를 기다리는 동안에도 상태 조회·취소·다른 요청을 처리합니다. 실행 요청의 `params._meta.progressToken`을 지정하면 같은 요청 연결을 통해 `notifications/progress`를 전달합니다. 별도 진행 대기 호출은 필요하지 않습니다. HTTP 클라이언트는 `Accept: text/event-stream`으로 같은 진행 스트림을 받을 수 있고, 생략하면 기존 JSON 결과를 받습니다.
 - stdio는 브리지 연결을 최대 5초 기다립니다. HTTP 요청을 시작한 시점부터 목표·단축어 실행은 최대 16분 5초, 그 외 요청은 최대 35초 안에 응답이 끝나야 합니다. 제한을 넘기면 원래 요청 ID로 시간 초과 오류를 반환하고 연결을 닫습니다. 표준 입력이 닫힌 뒤에도 진행 중인 요청에는 같은 제한을 적용합니다.
 - stdio와 HTTP `/mcp` 모두 잘못된 JSON에는 JSON-RPC 파싱 오류(`code: -32700`, `id: null`)로 응답합니다.
+- stdio와 HTTP `/mcp`는 JSON을 읽었더라도 `jsonrpc`가 `"2.0"`이 아니거나 `method`가 문자열이 아니면 요청 ID 유무와 관계없이 `-32600` 오류(`id: null`)로 응답합니다. 형식이 올바른 알림에는 JSON-RPC 응답을 보내지 않습니다.
 - 인자가 없는 조회·취소 도구는 기존 클라이언트의 `arguments: null`을 빈 인자로 처리합니다. 실행 기록의 `query`·`threadId`·`limit`도 `null`이면 생략한 것으로 봅니다. 목표·단축어 실행에는 각각 `goal`·`command`가 필요합니다.
 
 ### 목표 결과 JSON 스키마 (`resultSchema`)

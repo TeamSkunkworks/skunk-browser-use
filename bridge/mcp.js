@@ -3,7 +3,7 @@ import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { MCP_READ_TIMEOUT_MS, MCP_RUN_TIMEOUT_MS } from './mcp-hub.js';
-import { isRpcMessageObject } from './mcp-protocol.js';
+import { isRpcMessageObject, isRpcRequest } from './mcp-protocol.js';
 import { rpcError } from '../extension/mcp-shared.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -50,10 +50,6 @@ function withRequestId(response, message) {
   return isRpcMessageObject(response) && response.id === null && expectsResponse(message)
     ? { ...response, id: message.id }
     : response;
-}
-
-function invalidRequest() {
-  return { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } };
 }
 
 function isSpace(byte) {
@@ -217,8 +213,8 @@ export async function runMcpStdio({
       write(rpcError(null, -32700, 'Parse error'));
       return;
     }
-    if (!isRpcMessageObject(message)) {
-      write(invalidRequest());
+    if (!isRpcRequest(message)) {
+      write(rpcError(null, -32600, 'Invalid Request'));
       return;
     }
     if (message.method === 'notifications/cancelled' && message.params?.requestId !== undefined) {
