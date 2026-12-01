@@ -161,7 +161,8 @@
         <div id="historyListView" class="history-list-view">
           <p class="history-note hidden" id="historyOpenNotice" role="status"></p>
           <label class="sr-only" for="historySearch" data-i18n="history.search">기록 검색</label>
-          <input type="search" id="historySearch" class="field" placeholder="목표·결과·도메인으로 검색" data-i18n-placeholder="history.searchPlaceholder" autocomplete="off" spellcheck="false">
+          <input type="search" id="historySearch" class="field" placeholder="목표·결과·도메인으로 검색" data-i18n-placeholder="history.searchPlaceholder" aria-describedby="historySearchScope" autocomplete="off" spellcheck="false">
+          <p class="history-note" id="historySearchScope" data-i18n="history.searchScope">첫 목표 전체, 후속 목표 앞 60자, 마지막 결과 앞 80자, 도메인을 검색합니다.</p>
           <div class="history-filters" id="historyFilters">
             <div class="history-filter-group" id="historyOutcomeFilter" role="group" aria-label="결과 필터" data-i18n-aria-label="history.outcomeFilter">
               <button type="button" class="filter-chip" data-outcome="all" aria-pressed="true" data-i18n="common.all">전체</button>
