@@ -77,6 +77,7 @@ export class BridgeClient {
     this.wsEndpoint = '';
     this.finishConnect = null;
     this.pendingRequests = new Map();
+    this.abortedQueries = new Map();
     this.onStatusChange = null;
     this.onMcpRequest = null;
     this.panelState = null;
@@ -115,6 +116,7 @@ export class BridgeClient {
       this.ws = null;
       const pending = [...this.pendingRequests.values()];
       this.pendingRequests.clear();
+      this.abortedQueries.clear();
       for (const handler of pending) {
         handler.reject(new Error('브리지 연결이 재설정되었습니다.'));
       }
@@ -181,6 +183,7 @@ export class BridgeClient {
       finish(false, new Error('브리지 서버 연결 실패 (127.0.0.1:' + this.port + ' 실행 여부와 토큰을 확인하세요)'));
       const pending = [...this.pendingRequests.values()];
       this.pendingRequests.clear();
+      this.abortedQueries.clear();
       for (const handler of pending) {
         handler.reject(new Error('브리지 연결이 끊어졌습니다.'));
       }
@@ -197,11 +200,20 @@ export class BridgeClient {
 
       if (msg.type === 'action_result' && msg.id) {
         const handler = this.pendingRequests.get(msg.id);
-        if (handler) handler.resolve(msg);
+        if (handler) {
+          handler.resolve(msg);
+        } else {
+          const onAbortedResult = this.abortedQueries.get(msg.id);
+          if (onAbortedResult) {
+            this.abortedQueries.delete(msg.id);
+            onAbortedResult(msg);
+          }
+        }
       } else if (msg.type === 'local_result' && msg.id) {
         const handler = this.pendingRequests.get(msg.id);
         if (handler) handler.resolve(msg);
       } else if (msg.type === 'error' || msg.type === 'stopped') {
+        if (msg.id) this.abortedQueries.delete(msg.id);
         const handler = msg.id ? this.pendingRequests.get(msg.id) : null;
         const error = Object.assign(
           new Error(msg.error || (msg.type === 'stopped' ? '작업이 중지되었습니다.' : '브리지 오류')),
@@ -261,7 +273,7 @@ export class BridgeClient {
     });
   }
 
-  async queryAction(params, { signal } = {}) {
+  async queryAction(params, { signal, onAbortedResult } = {}) {
     const abortedError = () => Object.assign(new Error('질의가 취소되었습니다.'), {
       name: 'AbortError',
       aborted: true,
@@ -302,6 +314,9 @@ export class BridgeClient {
       if (signal) {
         onAbort = () => {
           if (settled) return;
+          if (typeof onAbortedResult === 'function') {
+            this.abortedQueries.set(id, onAbortedResult);
+          }
           if (signal.reason !== 'stopped' && this.ws && this.ws.readyState === WebSocket.OPEN) {
             try {
               this.ws.send(JSON.stringify({ type: 'abort_query', queryId: id, runId: params?.runId }));

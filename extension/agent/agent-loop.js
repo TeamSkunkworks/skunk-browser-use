@@ -2,7 +2,7 @@ import { formatConsoleRow, formatNetworkRow, isUploadPathAllowed } from './cdp-c
 import { ignoreErrorAsync } from './ignore-error.js';
 import { hashText, pageSignature, stallSignature } from './page-fingerprint.js';
 import { clipSnippet, clipText, formatDownloadContent, MAX_DOWNLOAD_BYTES, parseExtractedTableBody, publicPageUrl, utf8ByteLength } from './page-tools.js';
-import { accumulateBridgeMetrics, applyBridgeMetrics, createStepMetric, summarizeRunMetrics } from './run-metrics.js';
+import { accumulateBridgeMetrics, createStepMetric, summarizeRunMetrics } from './run-metrics.js';
 import { LOCAL_ACTIONS, normalizeExecScope } from './exec-scope.js';
 import { modelScreenAllowed, modelScreenFrameFits, shouldSendModelFrame } from './screen-capture.js';
 import { captureReplayStep, normalizeReplayPath, replayGuard, replayPathContainsInput, resolveReplayAction, sameReplayGuard } from './replay.js';
@@ -642,7 +642,9 @@ export class AgentLoop {
     this.panelShotTimeouts = 0;
     this.panelShotPending = false;
     this.stepMetrics = [];
+    this.recordedAbortedQueryIds = new Set();
     this.stepMetric = null;
+    this.restoredStepMetric = null;
     this.runStartedAt = 0;
     this.safeStatus = 'idle';
   }
@@ -983,9 +985,11 @@ export class AgentLoop {
     this.turnAbortController = null;
     this.abortController = new AbortController();
     this.safeStatus = 'starting';
+    this.finalMetricsRef = null;
     try {
       const result = await this.runLoop(options);
       const reply = this.secretVault.redact({ ...result, metrics: this.runMetrics() });
+      this.finalMetricsRef = reply.metrics;
       if (!result.success) reply.outcome = result.outcome || 'error';
       return reply;
     } catch (error) {
@@ -1010,7 +1014,16 @@ export class AgentLoop {
 
   restoreStepState(backup, { lastResults, attachments, userNote } = {}) {
     this.currentStep = backup.currentStep;
+    const restoredStepMetric = this.stepMetric;
+    const preservedMetrics = this.stepMetrics.slice(backup.stepMetricsLen).filter((metric) => metric?.usage && metric !== restoredStepMetric);
     this.stepMetrics.length = backup.stepMetricsLen;
+    if (restoredStepMetric?.step === backup.currentStep + 1) {
+      if (restoredStepMetric.usage && !this.stepMetrics.includes(restoredStepMetric)) this.stepMetrics.push(restoredStepMetric);
+      this.restoredStepMetric = restoredStepMetric;
+    } else {
+      this.stepMetrics.push(...preservedMetrics);
+      this.restoredStepMetric = null;
+    }
     this.stepMetric = null;
     this.lastSignature = backup.lastSignature;
     this.lastExactSignature = backup.lastExactSignature;
@@ -1026,14 +1039,39 @@ export class AgentLoop {
     if (attachments?.length) this.pendingAttachments = attachments;
     if (userNote) this.pendingUserNote = userNote;
     this.emitMetrics();
+    if (this.finalMetricsRef) {
+      Object.assign(this.finalMetricsRef, this.runMetrics());
+    }
   }
 
   runMetrics() {
-    return summarizeRunMetrics(this.stepMetrics, this.runStartedAt ? Date.now() - this.runStartedAt : 0);
+    const durationMs = this.finalMetricsRef?.durationMs ?? (this.runStartedAt ? Date.now() - this.runStartedAt : 0);
+    return summarizeRunMetrics(this.stepMetrics, durationMs);
   }
 
   emitMetrics() {
     this.onMetrics({ steps: this.stepMetrics, totals: this.runMetrics() });
+  }
+
+  recordAbortedQueryMetrics(stepMetric, msg) {
+    if (!stepMetric || !msg?.usage) return;
+    const queryId = typeof msg.id === 'string' && msg.id ? msg.id : '';
+    if (queryId && this.recordedAbortedQueryIds.has(queryId)) return;
+    if (!queryId && stepMetric.usage) return;
+    accumulateBridgeMetrics(stepMetric, msg);
+    if (!stepMetric.usage) return;
+    if (queryId) this.recordedAbortedQueryIds.add(queryId);
+    if (!this.stepMetrics.includes(stepMetric)) {
+      this.stepMetrics.push(stepMetric);
+    }
+    const tokens = Number(msg.usage.totalTokens || msg.usage.total_tokens || msg.tokens || 0);
+    if (tokens > 0) {
+      this.totalTokens += tokens;
+    }
+    this.emitMetrics();
+    if (this.finalMetricsRef) {
+      Object.assign(this.finalMetricsRef, this.runMetrics());
+    }
   }
 
   async timeAction(field, run) {
@@ -1168,6 +1206,7 @@ export class AgentLoop {
     this.modelFrames = 0;
     this.stepMetrics = [];
     this.stepMetric = null;
+    this.restoredStepMetric = null;
     this.knownTabIds = new Set();
     this.repeatState = null;
     this.observeFailures = { key: '', count: 0 };
@@ -1252,8 +1291,10 @@ export class AgentLoop {
           modelFrames: this.modelFrames,
         };
         this.currentStep++;
-        this.stepMetric = createStepMetric(this.currentStep);
-        this.stepMetrics.push(this.stepMetric);
+        const restoredStepMetric = this.restoredStepMetric?.step === this.currentStep ? this.restoredStepMetric : null;
+        this.restoredStepMetric = null;
+        this.stepMetric = restoredStepMetric || createStepMetric(this.currentStep);
+        if (!this.stepMetrics.includes(this.stepMetric)) this.stepMetrics.push(this.stepMetric);
         if (typeof chrome === 'undefined' || !chrome.tabs) {
           throw new Error('chrome.tabs API not available');
         }
@@ -1485,9 +1526,13 @@ export class AgentLoop {
         this.turnAbortController = queryAbortController;
 
         const queryStartedAt = Date.now();
+        const activeStepMetric = this.stepMetric;
         const queryPromise = replayAction ? Promise.resolve({ success: true, action: replayAction }) : this.bridgeClient.queryAction(
           this.buildActionQuery(snapshot, logs, repeat.repeatNote, stepQueryOptions),
-          { signal: queryAbortController.signal },
+          {
+            signal: queryAbortController.signal,
+            onAbortedResult: (msg) => this.recordAbortedQueryMetrics(activeStepMetric, msg),
+          },
         );
         const shotPromise = this.startPanelShot(snapshot);
         let rawBridgeResponse;
@@ -1513,8 +1558,8 @@ export class AgentLoop {
           throw new Error(t('run.queryFailed', { cli: agentCliName(this.backend), error: e.message }));
         }
         const bridgeResponse = this.secretVault.redact(rawBridgeResponse);
-        this.stepMetric.queryMs = replayAction ? 0 : Date.now() - queryStartedAt;
-        applyBridgeMetrics(this.stepMetric, bridgeResponse);
+        this.stepMetric.queryMs += replayAction ? 0 : Date.now() - queryStartedAt;
+        if (!replayAction) accumulateBridgeMetrics(this.stepMetric, bridgeResponse);
         this.emitMetrics();
         await this.waitPanelShot(shotPromise);
 
@@ -2518,12 +2563,16 @@ export class AgentLoop {
     const queryAbortController = new AbortController();
     this.turnAbortController = queryAbortController;
     const queryStartedAt = Date.now();
+    const activeStepMetric = this.stepMetric;
     const queryPromise = this.bridgeClient.queryAction(
       this.buildActionQuery(snapshot, logs, repeatNote, {
         ...stepQueryOptions,
         resultSchemaError: initialValidation.reason,
       }),
-      { signal: queryAbortController.signal },
+      {
+        signal: queryAbortController.signal,
+        onAbortedResult: (msg) => this.recordAbortedQueryMetrics(activeStepMetric, msg),
+      },
     );
     let rawRetryResponse;
     try {
@@ -2610,6 +2659,7 @@ export class AgentLoop {
 
     const queryAbortController = new AbortController();
     this.turnAbortController = queryAbortController;
+    const activeStepMetric = this.stepMetric;
     let bridgeResponse;
     try {
       bridgeResponse = this.secretVault.redact(await this.bridgeClient.queryAction(
@@ -2620,7 +2670,10 @@ export class AgentLoop {
           userNote: normalizeUserNote(this.secretVault.redact(this.pendingUserNote)),
           planOnly: true,
         }),
-        { signal: queryAbortController.signal },
+        {
+          signal: queryAbortController.signal,
+          onAbortedResult: (msg) => this.recordAbortedQueryMetrics(activeStepMetric, msg),
+        },
       ));
     } catch (err) {
       if (this.isStopped || queryAbortController.signal.reason === 'paused') return;
@@ -2632,6 +2685,7 @@ export class AgentLoop {
     }
 
     if (this.isStopped) return;
+    accumulateBridgeMetrics(activeStepMetric, bridgeResponse);
     const tokens = Number(bridgeResponse?.usage?.totalTokens || bridgeResponse?.usage?.total_tokens || bridgeResponse?.tokens || 0);
     if (tokens > 0) this.totalTokens += tokens;
     if (bridgeResponse?.success === false) return bridgeResponse;

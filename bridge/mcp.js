@@ -3,7 +3,7 @@ import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { MCP_READ_TIMEOUT_MS, MCP_RUN_TIMEOUT_MS } from './mcp-hub.js';
-import { isRpcMessageObject } from './mcp-protocol.js';
+import { isRpcMessageObject, isRpcRequest } from './mcp-protocol.js';
 import { rpcError } from '../extension/mcp-shared.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -50,10 +50,6 @@ function withRequestId(response, message) {
   return isRpcMessageObject(response) && response.id === null && expectsResponse(message)
     ? { ...response, id: message.id }
     : response;
-}
-
-function invalidRequest() {
-  return { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } };
 }
 
 function isSpace(byte) {
@@ -111,6 +107,7 @@ export function takeStdioMessages(buffer) {
 }
 
 export function postRpc(token, message, onNotification = () => {}, {
+  protocolVersion,
   timeoutMs = CONNECT_TIMEOUT_MS + (message.method === 'tools/call'
     && (message.params?.name === 'run_goal' || message.params?.name === 'run_shortcut')
     ? MCP_RUN_TIMEOUT_MS : MCP_READ_TIMEOUT_MS),
@@ -139,6 +136,7 @@ export function postRpc(token, message, onNotification = () => {}, {
         'content-length': Buffer.byteLength(body),
         accept: 'application/json, text/event-stream',
         authorization: `Bearer ${token}`,
+        ...(protocolVersion === undefined ? {} : { 'mcp-protocol-version': protocolVersion }),
       },
     }, (res) => {
       if (String(res.headers['content-type'] || '').split(';')[0].trim() === 'text/event-stream') {
@@ -202,10 +200,11 @@ export function postRpc(token, message, onNotification = () => {}, {
 export async function runMcpStdio({
   input = process.stdin,
   token = loadToken(),
-  post = (message, onNotification) => postRpc(token, message, onNotification),
+  post = (message, onNotification, options) => postRpc(token, message, onNotification, options),
   write = writeMessage,
 } = {}) {
   let buffer = Buffer.alloc(0);
+  let protocolVersion;
   let chain = Promise.resolve();
   const inflight = new Set();
   const activeRequests = new Map();
@@ -217,8 +216,8 @@ export async function runMcpStdio({
       write(rpcError(null, -32700, 'Parse error'));
       return;
     }
-    if (!isRpcMessageObject(message)) {
-      write(invalidRequest());
+    if (!isRpcRequest(message)) {
+      write(rpcError(null, -32600, 'Invalid Request'));
       return;
     }
     if (message.method === 'notifications/cancelled' && message.params?.requestId !== undefined) {
@@ -233,7 +232,11 @@ export async function runMcpStdio({
         if (expectsResponse(message) && token !== undefined && !active.cancelled
           && notification?.jsonrpc === '2.0' && notification.method === 'notifications/progress'
           && notification.params?.progressToken === token) write(notification);
-      });
+      }, { protocolVersion: message.method === 'initialize' ? undefined : protocolVersion });
+      if (message.method === 'initialize' && expectsResponse(message)
+        && typeof response?.result?.protocolVersion === 'string') {
+        protocolVersion = response.result.protocolVersion;
+      }
       if (active?.cancelled) return;
       if (response && expectsResponse(message)) write(response);
     }).catch((err) => {
