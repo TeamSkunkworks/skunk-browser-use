@@ -2,6 +2,22 @@ export const EXEC_SCOPES = Object.freeze(['read-only', 'browser', 'local-read', 
 
 export const DEFAULT_EXEC_SCOPE = 'browser';
 
+export const READ_ONLY_ACTIONS = Object.freeze([
+  'snapshot',
+  'read',
+  'extract_table',
+  'find',
+  'find_search',
+  'list_tabs',
+  'list_tools',
+  'read_console',
+  'read_network',
+  'wait',
+  'scroll',
+  'hover',
+  'done',
+]);
+
 export const LOCAL_READ_ACTIONS = Object.freeze(['system_info', 'list_dir', 'read_file']);
 const LOCAL_WRITE_ACTIONS = Object.freeze(['write_file', 'shell']);
 
