@@ -422,9 +422,9 @@ function setRadioValue(name, value) {
 const cdpController = new CdpController();
 const scheduler = new SchedulerManager();
 const bridgeClient = new BridgeClient();
-bridgeClient.onMcpRequest = (msg) => {
-  handleIncomingMcp(msg).catch((err) => {
-    bridgeClient.replyMcp({ id: msg?.id, ok: false, error: secretVault.redact(err?.message || t('panel.requestFailed')) });
+bridgeClient.onMcpRequest = (msg, socket) => {
+  handleIncomingMcp(msg, socket).catch((err) => {
+    bridgeClient.replyMcp({ id: msg?.id, ok: false, error: secretVault.redact(err?.message || t('panel.requestFailed')) }, socket);
   });
 };
 
@@ -438,9 +438,10 @@ let composerRetry = null;
 let formReplay = null;
 const submitGate = createSubmitGate();
 const mcpRuns = createMcpRunController({
-  onProgress: (id, status) => bridgeClient.send({ type: 'mcp_progress', id, status }),
+  onProgress: (id, status, socket) => bridgeClient.send({ type: 'mcp_progress', id, status }, socket),
   onStop: (loop) => stopAgentExecution(loop),
 });
+bridgeClient.onMcpDisconnect = () => mcpRuns.cancel();
 const scheduledRunner = createScheduledRunner({
   submit: (prompt, opts) => handleUserSubmit(prompt, { ...opts, silentRefusal: true }),
   saveWatchDigest: (shortcutId, digest, watch) => scheduler.saveWatchDigest(shortcutId, digest, watch),
@@ -4319,7 +4320,7 @@ function submitMcpShortcut(shortcut, run) {
   }, run);
 }
 
-async function handleIncomingMcp(msg) {
+async function handleIncomingMcp(msg, socket) {
   if (msg?.id === undefined || msg.id === null) return;
   if (msg.type === 'mcp_timeout') {
     mcpRuns.cancelRequest(msg.id);
@@ -4332,13 +4333,13 @@ async function handleIncomingMcp(msg) {
   if (execution) {
     release = tryMcpLock();
     if (!release) {
-      bridgeClient.replyMcp({ id: msg.id, ok: false, error: mcpRefusalText('busy') });
+      bridgeClient.replyMcp({ id: msg.id, ok: false, error: mcpRefusalText('busy') }, socket);
       return;
     }
-    run = mcpRuns.reserve(msg.id);
+    run = mcpRuns.reserve(msg.id, socket);
     if (!run) {
       release();
-      bridgeClient.replyMcp({ id: msg.id, ok: false, error: mcpRefusalText('busy') });
+      bridgeClient.replyMcp({ id: msg.id, ok: false, error: mcpRefusalText('busy') }, socket);
       return;
     }
   }
@@ -4372,10 +4373,10 @@ async function handleIncomingMcp(msg) {
       }, run),
     });
     if (run?.running) mcpRuns.complete(run, false);
-    bridgeClient.replyMcp({ id: msg.id, ...(control ? outcome : secretVault.redact(outcome)) });
+    bridgeClient.replyMcp({ id: msg.id, ...(control ? outcome : secretVault.redact(outcome)) }, socket);
   } catch (error) {
     if (run) mcpRuns.complete(run, false);
-    bridgeClient.replyMcp({ id: msg.id, ok: false, error: secretVault.redact(error?.message || t('run.failed')) });
+    bridgeClient.replyMcp({ id: msg.id, ok: false, error: secretVault.redact(error?.message || t('run.failed')) }, socket);
   } finally {
     if (run) mcpRuns.release(run);
     release?.();
