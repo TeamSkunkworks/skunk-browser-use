@@ -40,8 +40,13 @@ function installChromeMock() {
   };
   const alarms = {
     created: [],
+    current: new Map(),
+    async get(name) {
+      return alarms.current.get(name);
+    },
     create(name, info) {
       alarms.created.push({ name, info });
+      alarms.current.set(name, { name, ...info, scheduledTime: Date.now() + info.periodInMinutes * 60_000 });
     },
     onAlarm: createEvent(),
   };
@@ -92,6 +97,7 @@ function createPort(name) {
 async function testBackgroundServiceWorker() {
   const chromeMock = installChromeMock();
   await import(BACKGROUND_URL);
+  await new Promise(setImmediate);
   const { sidePanel, alarms } = chromeMock;
 
   assert.deepStrictEqual(sidePanel.options, [{ enabled: false }], '기본 상태는 사이드패널 비활성');
@@ -289,3 +295,30 @@ async function testBackgroundServiceWorker() {
 test('background service worker per-tab sidepanel', async () => {
   await testBackgroundServiceWorker();
 });
+
+for (const hasExistingAlarm of [true, false]) {
+  test(`worker restart ${hasExistingAlarm ? 'preserves the scheduled alarm' : 'recreates a missing alarm once'}`, async () => {
+    const { alarms, runtime } = installChromeMock();
+    const existing = { name: ALARM_NAME, periodInMinutes: 1, scheduledTime: Date.now() + 1000 };
+    if (hasExistingAlarm) alarms.current.set(ALARM_NAME, existing);
+    const get = alarms.get;
+    const lookup = Promise.withResolvers();
+    alarms.get = async (name) => {
+      const snapshot = await get(name);
+      await lookup.promise;
+      return snapshot;
+    };
+
+    await import(`${BACKGROUND_URL}?restart=${hasExistingAlarm}`);
+    await Promise.all([runtime.onStartup.dispatch(), runtime.onInstalled.dispatch()]);
+    lookup.resolve();
+    await new Promise(setImmediate);
+
+    if (hasExistingAlarm) {
+      assert.deepStrictEqual(alarms.created, []);
+      assert.strictEqual(alarms.current.get(ALARM_NAME).scheduledTime, existing.scheduledTime);
+    } else {
+      assert.deepStrictEqual(alarms.created, [{ name: ALARM_NAME, info: { periodInMinutes: 1 } }]);
+    }
+  });
+}

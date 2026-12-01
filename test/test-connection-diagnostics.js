@@ -5,6 +5,7 @@ import { BridgeClient } from '../extension/bridge-client.js';
 import { createStatusVerifier } from '../extension/status-verifier.js';
 import { t } from '../extension/i18n.js';
 import { formatTokenCount } from '../extension/agent/run-metrics.js';
+import { summarizeThread } from '../extension/run-history.js';
 
 const LOCAL_TOKEN = 'local-token-value';
 const ROW_KEYS = ['bridge', 'token', 'agyPath', 'agyLogin', 'usage', 'budget'];
@@ -421,6 +422,28 @@ test('skips the budget when the latest manual run has no last-turn tokens', asyn
     historyStore: historyStore({ entries: [runEntry({ totalTokens: 9000, lastTurnTokens: null, outcome: 'error' })] }),
   }));
   assert.equal(rows.budget.state, 'skip');
+});
+
+test('compares stopped batch usage against the last executed row, even when it reports no tokens', async () => {
+  const reported = { index: 1, input: 'a', status: 'done', totalTokens: 9000, hasTokens: true };
+  const stopped = { index: 2, input: 'b', status: 'stopped', totalTokens: 0, hasTokens: false };
+  const cancelled = [3, 4].map((index) => ({ index, input: 'c', status: 'cancelled', totalTokens: 0, hasTokens: false }));
+  const tokenBudget = 10000;
+  const budget = formatTokenCount(tokenBudget);
+  const diagnose = async (batchRows) => byKey(await run({
+    tokenBudget,
+    historyStore: historyStore({ entries: [summarizeThread({ batch: { rows: batchRows } })] }),
+  })).budget;
+
+  const used = await diagnose([reported, ...cancelled]);
+  assert.equal(used.state, 'warn');
+  assert.equal(used.value, t('diag.budget.used', { used: formatTokenCount(9000), budget }));
+
+  for (const batchRows of [[reported, stopped, ...cancelled], cancelled]) {
+    const unreported = await diagnose(batchRows);
+    assert.equal(unreported.state, 'skip');
+    assert.equal(unreported.value, t('diag.budget.noUsage', { budget }));
+  }
 });
 
 test('skips the budget comparison when every run is scheduled', async () => {
