@@ -4445,18 +4445,17 @@ export class CdpController {
         }
         throw err;
       }
-      if (hit?.ok && typeof hit.x === 'number') {
+      if (!hit?.ok) return { ok: false, reason: hit?.reason || 'not_found' };
+      const { synthetic, ...result } = hit;
+      if (!synthetic && typeof hit.x === 'number') {
         const offset = !scoped.local && frameId && !hit.frameOffsetApplied ? await this.frameOffset(target, frameId) : { x: 0, y: 0 };
-        const inputTarget = scoped.local ? scoped.target : target;
-        if (!(await this.isPageHidden(inputTarget))) {
-          await this.sendCommand(inputTarget, 'Input.dispatchMouseEvent', {
-            type: 'mouseMoved',
-            x: hit.x + offset.x,
-            y: hit.y + offset.y,
-          });
-        }
+        await this.sendCommand(scoped.local ? scoped.target : target, 'Input.dispatchMouseEvent', {
+          type: 'mouseMoved',
+          x: hit.x + offset.x,
+          y: hit.y + offset.y,
+        });
       }
-      return hit?.ok ? hit : { ok: false, reason: hit?.reason || 'not_found' };
+      return result;
     });
   }
 

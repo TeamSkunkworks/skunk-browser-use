@@ -600,6 +600,7 @@ export class AgentLoop {
     this.panelShotWaitMs = panelShotWaitMs;
 
     this.isRunning = false;
+    this.observedHosts = new Set();
     this.isStopped = false;
     this.pauseRequested = false;
     this.isPaused = false;
@@ -976,6 +977,7 @@ export class AgentLoop {
     this.pauseRequested = false;
     this.isPaused = false;
     this.pendingUserNote = '';
+    this.observedHosts.clear();
     this.siteNotes = [];
     this.pauseWaiter = null;
     this.turnAbortController = null;
@@ -1322,6 +1324,10 @@ export class AgentLoop {
         const observedScopeError = this.goalTabError({ id: this.targetTabId, url: snapshot.url });
         if (observedScopeError) throw new Error(observedScopeError);
         if (this.isStopped) break;
+        if (!this.observeFailureReason) {
+          const host = riskyHostnameOf(snapshot.url);
+          if (host) this.observedHosts.add(host);
+        }
         if (!this.initialOriginRecorded) {
           recordInitialOrigin(this.riskyState, tab?.url || snapshot.url);
           this.initialOriginRecorded = true;

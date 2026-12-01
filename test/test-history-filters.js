@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { AgentLoop } from '../extension/agent/agent-loop.js';
 import { formatHistoryExport } from '../extension/history-export.js';
 import { setLocale } from '../extension/i18n.js';
 import {
@@ -188,6 +189,39 @@ test('searchThreads filters by outcome, scheduled flag, preset period, and local
     searchThreads(entries, 'shop.example.org', { outcome: 'scheduled', period: '7d', now }).map((e) => e.id),
     ['week_err_sched'],
   );
+});
+
+test('a run that reads the current tab is searchable by hostname without saving the page URL or text', async () => {
+  await withStorage(async (store) => {
+    const tab = { id: 102, url: 'https://Read.Example.com/private-path?privateQuery=yes' };
+    globalThis.chrome.tabs = { get: async () => tab, query: async () => [tab] };
+    const loop = new AgentLoop({
+      cdpController: {
+        async takeSnapshot() {
+          return { url: tab.url, visibleText: 'private page text', interactiveElements: [] };
+        },
+        hasBlockingDialog() { return false; },
+      },
+    });
+    const result = await loop.start({
+      goal: 'summarize',
+      targetTabId: tab.id,
+      bridgeClient: {
+        async queryAction() { return { success: true, action: { action: 'done', message: 'summary' } }; },
+      },
+    });
+    assert.equal(result.success, true);
+    const thread = await store.recordTurn({ turn: {
+      goal: 'summarize',
+      result: 'summary',
+      outcome: 'done',
+      observedHosts: [...loop.observedHosts],
+    } });
+    const [summary] = await store.list();
+    assert.deepEqual(summary.domains, ['read.example.com']);
+    assert.deepEqual(searchThreads([summary], 'read.example.com'), [summary]);
+    assert.doesNotMatch(JSON.stringify(thread), /private-path|privateQuery|private page text/);
+  });
 });
 
 test('version 3 indexes are rebuilt once to populate result and domains, and searches read only the index', async () => {

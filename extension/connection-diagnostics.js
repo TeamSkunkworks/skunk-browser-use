@@ -15,7 +15,7 @@ const LOGIN_FAILURE_KEYS = Object.freeze({
 
 const row = (key, state, value, guidance = '', params) => ({ key, label: t(`diag.row.${key}`, params), state, value, guidance });
 const skippedRow = (key, params) => row(key, 'skip', t('diag.skip.needBridge'), '', params);
-const statusFailedRow = (key, params) => row(key, 'fail', t('diag.status.failed'), t('diag.status.guidance'), params);
+const statusFailedRow = (key, params, valueKey = 'diag.status.failed') => row(key, 'fail', t(valueKey), t('diag.status.guidance'), params);
 const recency = (entry) => Number(entry.updatedAt) || Number(entry.startedAt) || 0;
 
 async function connectBridge(bridgeClient, connect) {
@@ -59,6 +59,7 @@ export function codexModelGuidance(status) {
 
 function cliPathRow(status, params) {
   if (!status) return statusFailedRow('agyPath', params);
+  if (status.reason === 'status_timeout') return statusFailedRow('agyPath', params, 'conn.statusResponseTimeout');
   const path = (status.backend && status.backend !== 'agy' ? status.cliPath : status.agyPath || status.cliPath) || t('diag.agyPath.unknown');
   if (!status.installed && status.reason === 'unsupported') return row('agyPath', 'skip', path, '', params);
   if (!status.installed) {
@@ -70,6 +71,7 @@ function cliPathRow(status, params) {
 
 function cliLoginRow(status, params) {
   if (!status) return statusFailedRow('agyLogin', params);
+  if (status.reason === 'status_timeout') return statusFailedRow('agyLogin', params, 'conn.statusResponseTimeout');
   if (status.loggedIn) {
     const count = status.availableModels?.length ?? 0;
     const defaultModel = status.backend === 'codex' && status.defaultModel;
