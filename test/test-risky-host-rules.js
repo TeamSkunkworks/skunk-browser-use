@@ -309,7 +309,8 @@ test('coordinate approval shows and rechecks the link hit inside nested shadow r
     tagName: 'A', nodeType: 1, baseURI: SHOP_URL, textContent: '계속',
     getAttribute: (name) => ({ href, role: 'link', 'aria-label': '계속' })[name] ?? null,
   };
-  const span = { closest: () => anchor };
+  anchor.matches = (selector) => selector.includes('a[href]');
+  const span = { parentElement: anchor };
   const nested = { shadowRoot: { elementFromPoint: () => span } };
   const host = { tagName: 'DIV', shadowRoot: { elementFromPoint: () => nested } };
   const document = { elementFromPoint: () => host };
@@ -330,6 +331,50 @@ test('coordinate approval shows and rechecks the link hit inside nested shadow r
   assert.deepEqual(await enforce(loop, SHOP_URL, { action: 'click_at', ...point }), { status: 'skip' });
   assert.deepEqual(cards, ['pay.example.com']);
 });
+
+for (const kind of ['link', 'submit']) {
+  test(`coordinate approval shows and rechecks the outer ${kind} destination across shadow hosts`, async () => {
+    const controller = new CdpController();
+    controller.modelPointToCss = () => ({ cssX: 10, cssY: 20 });
+    controller.withSession = (_tab, run) => run({});
+    let destination = 'https://pay.example.com/first';
+    const isLink = kind === 'link';
+    const activation = {
+      tagName: isLink ? 'A' : 'BUTTON',
+      type: isLink ? '' : 'submit',
+      nodeType: 1,
+      baseURI: SHOP_URL,
+      textContent: 'Continue',
+      matches: (selector) => selector.includes(isLink ? 'a[href]' : 'button'),
+      getAttribute: (name) => isLink && name === 'href' ? destination : null,
+      hasAttribute: () => false,
+      form: isLink ? null : { getAttribute: (name) => name === 'action' ? destination : null },
+    };
+    const hit = { matches: (selector) => selector.includes('[role="button"]'), getRootNode: () => nested.shadowRoot };
+    const nested = {
+      shadowRoot: { get host() { return nested; }, elementFromPoint: () => hit },
+      getRootNode: () => host.shadowRoot,
+    };
+    const host = {
+      parentElement: { parentElement: activation },
+      shadowRoot: { get host() { return host; }, elementFromPoint: () => nested },
+    };
+    const document = { elementFromPoint: () => host };
+    controller.evaluate = async (_target, expression) => runInNewContext(expression, { document, URL });
+    const cards = [];
+    const loop = loopWith({
+      cdpController: controller,
+      confirmRiskyActions: true,
+      onConfirmRisky: async (info) => {
+        cards.push(info.targetHost);
+        destination = 'https://pay.example.com/second';
+        return 'allow';
+      },
+    });
+    assert.deepEqual(await enforce(loop, SHOP_URL, { action: 'click_at', x: 10, y: 20 }), { status: 'skip' });
+    assert.deepEqual(cards, ['pay.example.com']);
+  });
+}
 
 test('a block rule on both the page and the form destination names the destination host in the block reason', async () => {
   const loop = loopWith({ riskyHostRules: [{ host: 'shop.example.com', mode: 'block' }, { host: 'pay.example.com', mode: 'block' }] });

@@ -3739,7 +3739,16 @@ export class CdpController {
             if (!inner || inner === hit) return null;
             hit = inner;
           }
-          const el = hit.closest?.(${JSON.stringify(INTERACTIVE_QUERY)}) || hit;
+          let interactive = null;
+          let activation = null;
+          for (let node = hit; node; node = parentNodeOf(node)) {
+            if (node.matches?.('a[href], area[href], button') || isSubmitControl(node)) {
+              activation = node;
+              break;
+            }
+            if (!interactive && node.matches?.(${JSON.stringify(INTERACTIVE_QUERY)})) interactive = node;
+          }
+          const el = activation || interactive || hit;
           const tag = String(el.tagName || '').toLowerCase();
           if (tag === 'iframe' || tag === 'frame') return null;
           const ariaLabel = asText(el.getAttribute?.('aria-label') || '');
