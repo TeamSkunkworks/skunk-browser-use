@@ -177,11 +177,15 @@ test('AgentLoop shares page context with planning and excludes approval wait fro
             expectedHosts: ['example.com'],
             estimatedSteps: 2,
           },
+          usage: { inputTokens: 10, outputTokens: 4, totalTokens: 14 },
+          timings: { queueMs: 2, sessionMs: 3, modelMs: 5 },
         };
       }
       return {
         success: true,
         action: { action: 'done', message: 'Finished' },
+        usage: { inputTokens: 20, outputTokens: 6, totalTokens: 26 },
+        timings: { queueMs: 7, sessionMs: 11, modelMs: 13 },
       };
     },
   };
@@ -205,6 +209,13 @@ test('AgentLoop shares page context with planning and excludes approval wait fro
   try {
     const result = await loop.start({ goal: 'Test goal', targetTabId: 1, bridgeClient, maxDurationMs: 200, attachments });
     assert.equal(result.success, true);
+    assert.equal(result.metrics.steps, 1);
+    assert.equal(result.metrics.inputTokens, 30);
+    assert.equal(result.metrics.outputTokens, 10);
+    assert.equal(result.metrics.totalTokens, 40);
+    assert.equal(result.metrics.queueMs, 9);
+    assert.equal(result.metrics.sessionMs, 14);
+    assert.equal(result.metrics.modelMs, 18);
     assert.equal(queries.length, 2);
     assert.equal(queries[0].planOnly, true);
     assert.equal(queries[1].planOnly, undefined);

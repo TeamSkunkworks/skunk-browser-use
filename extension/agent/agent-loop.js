@@ -2,7 +2,7 @@ import { formatConsoleRow, formatNetworkRow, isUploadPathAllowed } from './cdp-c
 import { ignoreErrorAsync } from './ignore-error.js';
 import { hashText, pageSignature, stallSignature } from './page-fingerprint.js';
 import { clipSnippet, clipText, formatDownloadContent, MAX_DOWNLOAD_BYTES, parseExtractedTableBody, publicPageUrl, utf8ByteLength } from './page-tools.js';
-import { accumulateBridgeMetrics, applyBridgeMetrics, createStepMetric, summarizeRunMetrics } from './run-metrics.js';
+import { accumulateBridgeMetrics, createStepMetric, summarizeRunMetrics } from './run-metrics.js';
 import { LOCAL_ACTIONS, normalizeExecScope } from './exec-scope.js';
 import { modelScreenAllowed, modelScreenFrameFits, shouldSendModelFrame } from './screen-capture.js';
 import { captureReplayStep, normalizeReplayPath, replayGuard, replayPathContainsInput, resolveReplayAction, sameReplayGuard } from './replay.js';
@@ -644,7 +644,6 @@ export class AgentLoop {
     this.recordedAbortedQueryIds = new Set();
     this.stepMetric = null;
     this.restoredStepMetric = null;
-    this.stepMetricResumed = false;
     this.runStartedAt = 0;
     this.safeStatus = 'idle';
   }
@@ -1024,7 +1023,6 @@ export class AgentLoop {
       this.restoredStepMetric = null;
     }
     this.stepMetric = null;
-    this.stepMetricResumed = false;
     this.lastSignature = backup.lastSignature;
     this.lastExactSignature = backup.lastExactSignature;
     this.stallActionKeys = backup.stallActionKeys;
@@ -1045,7 +1043,8 @@ export class AgentLoop {
   }
 
   runMetrics() {
-    return summarizeRunMetrics(this.stepMetrics, this.runStartedAt ? Date.now() - this.runStartedAt : 0);
+    const durationMs = this.finalMetricsRef?.durationMs ?? (this.runStartedAt ? Date.now() - this.runStartedAt : 0);
+    return summarizeRunMetrics(this.stepMetrics, durationMs);
   }
 
   emitMetrics() {
@@ -1057,8 +1056,7 @@ export class AgentLoop {
     const queryId = typeof msg.id === 'string' && msg.id ? msg.id : '';
     if (queryId && this.recordedAbortedQueryIds.has(queryId)) return;
     if (!queryId && stepMetric.usage) return;
-    if (stepMetric.usage) accumulateBridgeMetrics(stepMetric, msg);
-    else applyBridgeMetrics(stepMetric, msg);
+    accumulateBridgeMetrics(stepMetric, msg);
     if (!stepMetric.usage) return;
     if (queryId) this.recordedAbortedQueryIds.add(queryId);
     if (!this.stepMetrics.includes(stepMetric)) {
@@ -1207,7 +1205,6 @@ export class AgentLoop {
     this.stepMetrics = [];
     this.stepMetric = null;
     this.restoredStepMetric = null;
-    this.stepMetricResumed = false;
     this.knownTabIds = new Set();
     this.repeatState = null;
     this.observeFailures = { key: '', count: 0 };
@@ -1295,7 +1292,6 @@ export class AgentLoop {
         const restoredStepMetric = this.restoredStepMetric?.step === this.currentStep ? this.restoredStepMetric : null;
         this.restoredStepMetric = null;
         this.stepMetric = restoredStepMetric || createStepMetric(this.currentStep);
-        this.stepMetricResumed = Boolean(restoredStepMetric);
         if (!this.stepMetrics.includes(this.stepMetric)) this.stepMetrics.push(this.stepMetric);
         if (typeof chrome === 'undefined' || !chrome.tabs) {
           throw new Error('chrome.tabs API not available');
@@ -1558,9 +1554,7 @@ export class AgentLoop {
         }
         const bridgeResponse = this.secretVault.redact(rawBridgeResponse);
         this.stepMetric.queryMs += replayAction ? 0 : Date.now() - queryStartedAt;
-        if (this.stepMetricResumed) accumulateBridgeMetrics(this.stepMetric, bridgeResponse);
-        else applyBridgeMetrics(this.stepMetric, bridgeResponse);
-        this.stepMetricResumed = true;
+        if (!replayAction) accumulateBridgeMetrics(this.stepMetric, bridgeResponse);
         this.emitMetrics();
         await this.waitPanelShot(shotPromise);
 
@@ -2685,6 +2679,7 @@ export class AgentLoop {
     }
 
     if (this.isStopped) return;
+    if (bridgeResponse?.success !== false) accumulateBridgeMetrics(activeStepMetric, bridgeResponse);
     const tokens = Number(bridgeResponse?.usage?.totalTokens || bridgeResponse?.usage?.total_tokens || bridgeResponse?.tokens || 0);
     if (tokens > 0) this.totalTokens += tokens;
     if (bridgeResponse?.success === false) return bridgeResponse;

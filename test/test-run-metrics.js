@@ -211,6 +211,26 @@ test('aborted structured retry usage accumulates onto the prior response once', 
   assert.equal(finalMetrics.tokenReports, 1);
 });
 
+test('late retry preserves timings from a response without usage', () => {
+  const loop = new AgentLoop();
+  const step = createStepMetric(1);
+  applyBridgeMetrics(step, { timings: { queueMs: 4, sessionMs: 5, modelMs: 6 } });
+  loop.stepMetrics = [step];
+  const retry = {
+    id: 'req_retry',
+    timings: { queueMs: 1, sessionMs: 2, modelMs: 3 },
+    usage: { totalTokens: 53 },
+  };
+  loop.recordAbortedQueryMetrics(step, retry);
+  loop.recordAbortedQueryMetrics(step, retry);
+
+  const totals = loop.runMetrics();
+  assert.equal(totals.queueMs, 5);
+  assert.equal(totals.sessionMs, 7);
+  assert.equal(totals.modelMs, 9);
+  assert.equal(totals.totalTokens, 53);
+});
+
 test('aborted plan preview usage is recorded after restoring its step', async () => {
   const loop = new AgentLoop({ onConfirmPlan() {}, onMetrics() {} });
   const step = createStepMetric(1);
@@ -265,7 +285,7 @@ test('aborted plan preview usage is recorded after restoring its step', async ()
   assert.equal(loop.runMetrics().totalTokens, 75);
 });
 
-test('late aborted query metrics sync into final reply metrics and saved run history', async () => {
+test('late aborted query metrics sync into final reply metrics and saved run history', async (t) => {
   const { RunHistoryStore } = await import('../extension/run-history.js');
   const data = {};
   let delayNextSettingsRead = false;
@@ -293,6 +313,8 @@ test('late aborted query metrics sync into final reply metrics and saved run his
   const store = new RunHistoryStore();
   try {
   const startedAt = 1700000000000;
+  let now = startedAt + 500;
+  t.mock.method(Date, 'now', () => now);
   const thread = await store.recordTurn({
     turn: {
       goal: 'stop test',
@@ -303,15 +325,25 @@ test('late aborted query metrics sync into final reply metrics and saved run his
     },
   });
 
-  const loop = new AgentLoop({ cdpController: {} });
-  const finalMetrics = { totalTokens: 0, tokenReports: 0 };
-  loop.finalMetricsRef = finalMetrics;
+  let emittedTotals;
+  const loop = new AgentLoop({ cdpController: {}, onMetrics: ({ totals }) => { emittedTotals = totals; } });
+  loop.runLoop = async () => {
+    loop.runStartedAt = startedAt;
+    return { success: false, outcome: 'stopped' };
+  };
+  const { metrics: finalMetrics } = await loop.start({});
+  assert.equal(finalMetrics.durationMs, 500);
+  now += 1000;
   const abortedStep = createStepMetric(1);
   loop.recordAbortedQueryMetrics(abortedStep, {
+    timings: { queueMs: 4, sessionMs: 5, modelMs: 6 },
     usage: { inputTokens: 80, outputTokens: 20, totalTokens: 100 },
   });
   assert.equal(finalMetrics.totalTokens, 100);
   assert.equal(finalMetrics.tokenReports, 1);
+  assert.equal(finalMetrics.durationMs, 500);
+  assert.equal(finalMetrics.modelMs, 6);
+  assert.equal(emittedTotals.durationMs, 500);
 
   delayNextSettingsRead = true;
   await Promise.all([
@@ -327,6 +359,8 @@ test('late aborted query metrics sync into final reply metrics and saved run his
   const saved = await store.get(thread.id);
   assert.equal(saved.turns[0].metrics.totals.totalTokens, 100);
   assert.equal(saved.turns[0].metrics.totals.tokenReports, 1);
+  assert.equal(saved.turns[0].metrics.totals.durationMs, 500);
+  assert.equal(saved.turns[0].metrics.totals.modelMs, 6);
   } finally {
     globalThis.chrome = prevChrome;
   }
