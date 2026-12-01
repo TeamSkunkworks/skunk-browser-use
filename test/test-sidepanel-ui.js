@@ -788,8 +788,11 @@ for (const locale of ['ko', 'en']) for (const cancelMode of ['timeout', 'tool'])
   });
 });
 
-run('MCP 목표: 안전 모드는 허용 호스트에서도 위험 동작을 사용자에게 확인한다', () => {
+for (const disconnect of [false, true]) run(`MCP 목표: 확인 대기 중 ${disconnect ? '연결이 끊기면 재연결해도 이전 실행을 이어가지 않는다' : '사용자가 중지하면 위험 동작을 하지 않는다'}`, () => {
   let socket;
+  let queries = 0;
+  let finishFresh;
+  const freshResult = new Promise((resolve) => { finishFresh = resolve; });
   let finish;
   const result = new Promise((resolve) => { finish = resolve; });
   return openSidepanel({ storage: { confirmRiskyActions: true }, bridge: (ws) => {
@@ -799,10 +802,15 @@ run('MCP 목표: 안전 모드는 허용 호스트에서도 위험 동작을 사
       if (msg.type === 'check_status') {
         ws.send(JSON.stringify({ type: 'status_result', id: msg.id, installed: true, loggedIn: true, availableModels: ['gemini-3.8-flash'] }));
       } else if (msg.type === 'query_action') {
-        const button = msg.interactiveElements.find((element) => element.text === '결제');
-        ws.send(JSON.stringify({ type: 'action_result', id: msg.id, success: true, action: { action: 'click', ref: button.ref } }));
+        queries += 1;
+        const action = msg.goal === '연결 복구 확인'
+          ? { action: 'done', message: '복구 완료' }
+          : { action: 'click', ref: msg.interactiveElements.find((element) => element.text === '결제').ref };
+        ws.send(JSON.stringify({ type: 'action_result', id: msg.id, success: true, action }));
       } else if (msg.type === 'mcp_result' && msg.id === 'safe-goal') {
         finish(msg);
+      } else if (msg.type === 'mcp_result' && msg.id === 'fresh-goal') {
+        finishFresh(msg);
       }
     });
   } }, async (page) => {
@@ -812,9 +820,18 @@ run('MCP 목표: 안전 모드는 허용 호스트에서도 위험 동작을 사
     await page.waitForSelector('.confirm-card', { timeout: WAIT_MS });
     await waitForText(page, '.confirm-card-action', '결제');
     if (process.env.UI_TEST_SCREENSHOT) await page.screenshot({ path: process.env.UI_TEST_SCREENSHOT });
-    await page.click('.confirm-card [data-decision="stop"]');
-    const reply = await result;
-    assert.strictEqual(reply.result.ok, false);
+    if (disconnect) {
+      socket.close();
+      await page.waitForSelector('.confirm-card', { state: 'hidden', timeout: WAIT_MS });
+      await page.waitForFunction(() => document.getElementById('btnStop').classList.contains('hidden'), null, { timeout: WAIT_MS });
+      await waitForReady(page);
+      socket.send(JSON.stringify({ type: 'mcp_request', id: 'fresh-goal', tool: 'run_goal', args: { goal: '연결 복구 확인' } }));
+      assert.strictEqual((await freshResult).result.ok, true);
+      assert.strictEqual(queries, 2);
+    } else {
+      await page.click('.confirm-card [data-decision="stop"]');
+      assert.strictEqual((await result).result.ok, false);
+    }
     const target = await page.evaluate(() => window.__agyCdpSend('Runtime.evaluate', { expression: 'document.body.dataset.clicked || ""', returnByValue: true }));
     assert.strictEqual(target.result.value, '');
   });
@@ -4339,6 +4356,51 @@ run('이미지 첨부: 읽기 전용 범위에서도 보내지 않고 실행 범
     assert.strictEqual(await page.locator('.user-msg').count(), 0);
     assert.strictEqual(await page.locator('.attachment-item').count(), 1);
     assert.strictEqual(received.some((msg) => msg.type === 'query_action'), false);
+  });
+});
+
+run('단축키 일괄 실행: 모드와 반복 변수를 바꿔도 변수별 입력을 따로 보존한다', () => {
+  return openSidepanel({
+    storage: {
+      savedShortcuts: [{ id: 's1', command: '/compare', title: '비교', prompt: '{{left}}와 {{right}} 비교' }],
+    },
+  }, async (page) => {
+    await waitForReady(page);
+    await page.fill('#promptInput', '/comp');
+    await page.waitForSelector('#slashPopup:not(.hidden)');
+    await page.press('#promptInput', 'Enter');
+    const left = page.locator('.slash-fill [data-slot="left"]');
+    const right = page.locator('.slash-fill [data-slot="right"]');
+    const batch = page.locator('.slash-fill-batch-check');
+    const slot = page.locator('.slash-fill-slot-select');
+    const leftRows = '첫 행\n\n둘째 행\n';
+    const rightRows = '다른 첫 행\n다른 둘째 행';
+
+    await left.fill('왼쪽');
+    await right.fill('오른쪽');
+    await batch.check();
+    assert.strictEqual(await left.inputValue(), '왼쪽');
+    await left.fill(leftRows);
+    await slot.selectOption('right');
+    assert.strictEqual(await left.inputValue(), '왼쪽');
+    assert.strictEqual(await right.inputValue(), '오른쪽');
+    await right.fill(rightRows);
+    await slot.selectOption('left');
+    assert.strictEqual(await left.inputValue(), leftRows);
+    assert.strictEqual(await right.inputValue(), '오른쪽');
+
+    await batch.uncheck();
+    assert.strictEqual(await left.inputValue(), '왼쪽');
+    await left.fill('수정한 왼쪽');
+    await batch.check();
+    assert.strictEqual(await left.inputValue(), leftRows);
+    await slot.selectOption('right');
+    assert.strictEqual(await left.inputValue(), '수정한 왼쪽');
+    assert.strictEqual(await right.inputValue(), rightRows);
+
+    await batch.uncheck();
+    await page.click('.slash-fill button[type="submit"]');
+    assert.strictEqual(await page.inputValue('#promptInput'), '수정한 왼쪽와 오른쪽 비교');
   });
 });
 

@@ -216,9 +216,20 @@ if (chrome.notifications?.onClicked) {
   });
 }
 
+let scheduleAlarmSetup;
+
 function ensureScheduleAlarm() {
-  if (!chrome.alarms?.create) return;
-  chrome.alarms.create(ALARM_NAME, { periodInMinutes: 1 });
+  if (!chrome.alarms?.get || !chrome.alarms?.create || scheduleAlarmSetup) return;
+  scheduleAlarmSetup = chrome.alarms.get(ALARM_NAME)
+    .then(async (alarm) => {
+      if (!alarm) await chrome.alarms.create(ALARM_NAME, { periodInMinutes: 1 });
+    })
+    .catch((err) => {
+      console.warn('[Background] Schedule alarm setup failed:', err?.message);
+    })
+    .finally(() => {
+      scheduleAlarmSetup = undefined;
+    });
 }
 
 ensureScheduleAlarm();

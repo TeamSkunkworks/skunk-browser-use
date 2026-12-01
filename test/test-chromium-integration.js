@@ -1341,6 +1341,8 @@ run('WebMCP registered tools support observation, discovery and execution', () =
     });
     const snapshot = await ctl.takeSnapshot(TAB_ID);
     assert.ok(snapshot.siteTools.includes('add_to_cart'));
+    const restricted = await ctl.takeSnapshot(TAB_ID, { discoverSiteTools: false });
+    assert.deepStrictEqual(restricted.siteTools, []);
 
     const listed = await ctl.listSiteTools(TAB_ID);
     assert.strictEqual(listed.ok, true);

@@ -2687,6 +2687,7 @@ export class CdpController {
       notes.push(`읽지 못한 프레임: ${formatUnreadFrameLabels(unread)}`);
     }
     if (uncertainBlankCount > 0) {
+      snapshot.observationIncomplete = true;
       notes.push(...unreadFrameNotes([], uncertainBlankCount));
     }
     if (notes.length) {
@@ -2760,10 +2761,10 @@ export class CdpController {
     });
   }
 
-  async takeSnapshot(tabId) {
+  async takeSnapshot(tabId, { discoverSiteTools = true } = {}) {
     return this.withSession(tabId, async (target) => {
       try {
-        return await this.captureSnapshot(tabId, target);
+        return await this.captureSnapshot(tabId, target, discoverSiteTools);
       } catch (err) {
         if (err?.isDialogOpened) return this.dialogSnapshot(tabId, target);
         throw err;
@@ -2771,20 +2772,23 @@ export class CdpController {
     });
   }
 
-  async captureSnapshot(tabId, target) {
+  async captureSnapshot(tabId, target, discoverSiteTools = true) {
     if (this.dialogBlocksTarget(target)) {
       return this.dialogSnapshot(tabId, target);
     }
 
     const started = Date.now();
-    const siteTools = await this.evaluate(target, buildSiteToolScript('list'), { timeoutMs: 2000 }).catch((error) => {
-      console.debug('Site tool discovery failed:', error?.message || error);
-      return null;
-    });
-    if (siteTools?.reason && siteTools.reason !== 'no_site_tools') {
-      console.debug('Site tool discovery failed:', siteTools.reason);
+    let siteToolNames = [];
+    if (discoverSiteTools) {
+      const siteTools = await this.evaluate(target, buildSiteToolScript('list'), { timeoutMs: 2000 }).catch((error) => {
+        console.debug('Site tool discovery failed:', error?.message || error);
+        return null;
+      });
+      if (siteTools?.reason && siteTools.reason !== 'no_site_tools') {
+        console.debug('Site tool discovery failed:', siteTools.reason);
+      }
+      if (siteTools?.ok) siteToolNames = siteTools.tools.map((tool) => tool.name).slice(0, 12);
     }
-    const siteToolNames = siteTools?.ok ? siteTools.tools.map((tool) => tool.name).slice(0, 12) : [];
     const scoped = await this.scopeFor(target);
     let fingerprint = '';
     let pageUrl = '';
@@ -2867,6 +2871,7 @@ export class CdpController {
     snapshot.siteTools = siteToolNames;
 
     if (snapshot.pdfViewer) {
+      snapshot.observationIncomplete = true;
       snapshot.overflowNote = [snapshot.overflowNote, PDF_VIEWER_NOTE].filter(Boolean).join('\n');
     } else {
       await this.collectChildFrames(target, snapshot, frameRoles).catch((err) => {
@@ -2876,6 +2881,9 @@ export class CdpController {
     }
     if (Array.isArray(snapshot.crossOriginFrames)) {
       snapshot.crossOriginFrames = snapshot.crossOriginFrames.map((hint) => redactFrameLabel(hint));
+    }
+    if (snapshot.customRoleIncomplete || snapshot.frameReadIncomplete || snapshot.unreadFrames?.length) {
+      snapshot.observationIncomplete = true;
     }
     if (snapshot.customRoleIncomplete || snapshot.frameReadIncomplete) {
       fingerprint = '';
@@ -4052,9 +4060,10 @@ export class CdpController {
       const pending = new AbortController();
       const commandOptions = { deadline, signal: pending.signal };
       const checkChildText = !ref && Boolean(waitText);
+      const urlExpression = waitUrl && ref && (frameId || sessionId) ? buildWaitProbeScript({ url }) : null;
       let expression;
       try {
-        expression = buildWaitProbeScript({ ref, text, url, state });
+        expression = buildWaitProbeScript({ ref, text, url: urlExpression ? undefined : url, state });
       } catch {
         return { ok: false, reason: 'bad_ref' };
       }
@@ -4074,13 +4083,18 @@ export class CdpController {
           return null;
         });
         if (!scoped) return { ok: false, reason: 'not_found' };
+        const urlScope = urlExpression ? await this.scopeFor(target, commandOptions) : null;
         while (true) {
           if (signal?.aborted) return { ok: false, reason: 'aborted' };
           if (Date.now() >= deadline) return { ok: false, reason: 'timeout' };
-          const probe = await Promise.race([
+          const urlMatched = !urlScope || (await Promise.race([
+            this.evaluateScoped(target, commandOptions, urlExpression, urlScope, commandOptions),
+            aborted,
+          ]))?.matched;
+          const probe = urlMatched ? await Promise.race([
             this.evaluateScoped(target, scopeOptions, expression, scoped, commandOptions),
             aborted,
-          ]);
+          ]) : null;
           if (signal?.aborted) return { ok: false, reason: 'aborted' };
           if (Date.now() >= deadline) return { ok: false, reason: 'timeout' };
           if (checkChildText && (!waitUrl || probe?.urlMatched)) {
