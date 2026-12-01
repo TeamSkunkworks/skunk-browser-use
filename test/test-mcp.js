@@ -47,8 +47,8 @@ import { MODEL_SCREEN_MAX_BYTES } from '../extension/agent/screen-capture.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-function postMcp(port, body, { token = '', origin = '', method = 'POST', accept = '', onEvent } = {}) {
-  const payload = body == null ? '' : JSON.stringify(body);
+function postMcp(port, body, { token = '', origin = '', method = 'POST', accept = '', onEvent, rawBody } = {}) {
+  const payload = rawBody ?? (body == null ? '' : JSON.stringify(body));
   return new Promise((resolve, reject) => {
     const req = http.request({
       hostname: '127.0.0.1',
@@ -589,6 +589,16 @@ test('the bridge routes MCP calls to the active panel and keeps browser scope', 
 
     const listed = await postMcp(bridge.port, { jsonrpc: '2.0', id: 5, method: 'tools/list' }, { token: bridge.token });
     assert.deepEqual(listed.json.result.tools.map((tool) => tool.name), [...BRIDGE_TOOL_NAMES]);
+    const invalidRequest = { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } };
+    for (const body of [{ jsonrpc: '1.0', method: 'ping' }, { jsonrpc: '2.0', method: 1 }, { jsonrpc: '2.0' }, { id: 5 }]) {
+      const invalid = await postMcp(bridge.port, body, { token: bridge.token });
+      assert.deepEqual(invalid.json, invalidRequest, JSON.stringify(body));
+    }
+    const malformed = await postMcp(bridge.port, null, { token: bridge.token, rawBody: '{bad json' });
+    assert.equal(malformed.status, 400);
+    assert.deepEqual(malformed.json, {
+      jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' },
+    });
     const notified = await postMcp(bridge.port, { jsonrpc: '2.0', method: 'notifications/initialized' }, { token: bridge.token });
     assert.equal(notified.status, 202);
     assert.equal(notified.text, '');
@@ -754,8 +764,11 @@ test('stdio returns the JSON-RPC parse error code for malformed JSON', async () 
   }]);
 });
 
-test('stdio returns invalid request error for non-request JSON values', async () => {
-  for (const input of ['42\n', 'null\n', '"hello"\n', 'true\n', '[{"jsonrpc":"2.0","id":1,"method":"ping"}]\n']) {
+test('stdio returns invalid request errors for malformed envelopes and non-object JSON', async () => {
+  for (const input of [
+    '{"jsonrpc":"1.0","method":"ping"}\n', '{"jsonrpc":"2.0","method":1}\n', '{"jsonrpc":"2.0"}\n', '{"id":5}\n',
+    '42\n', 'null\n', '"hello"\n', 'true\n', '[{"jsonrpc":"2.0","id":1,"method":"ping"}]\n',
+  ]) {
     const label = JSON.stringify(input);
     const writes = [];
     let posted = false;
