@@ -1,10 +1,10 @@
 import { ignoreErrorSource } from '../ignore-error.js';
 
 const SETTLE_REPEAT_LIMIT = 3;
-function settleActivitySource() {
+function settleObserverSource() {
   return `const changes = new WeakMap();
     const inViewport = (node) => {
-      const el = node && node.nodeType === 1 ? node : node && node.parentElement;
+      const el = node.nodeType === 1 ? node : node.parentElement || node.parentNode?.host;
       if (!el || typeof el.getBoundingClientRect !== 'function') return false;
       const rect = el.getBoundingClientRect();
       const height = window.innerHeight || document.documentElement.clientHeight;
@@ -23,6 +23,34 @@ function settleActivitySource() {
         if (seen <= ${SETTLE_REPEAT_LIMIT} && (childList || inViewport(node))) active = true;
       });
       return active;
+    };
+    const observe = (root, onActivity) => {
+      const observedRoots = new WeakSet();
+      const options = { subtree: true, childList: true, attributes: true, characterData: true };
+      const observeShadow = (host) => {
+        if (host.shadowRoot) observeRoot(host.shadowRoot);
+      };
+      const scan = (node) => {
+        if (node.nodeType === 1) observeShadow(node);
+        for (const el of node.querySelectorAll('*')) observeShadow(el);
+      };
+      const obs = new MutationObserver((records) => {
+        for (const record of records) {
+          if (record.type !== 'childList') continue;
+          for (const node of record.addedNodes) {
+            if (node.nodeType === 1) scan(node);
+          }
+        }
+        if (isActive(records)) onActivity();
+      });
+      function observeRoot(node) {
+        if (observedRoots.has(node)) return;
+        observedRoots.add(node);
+        obs.observe(node, options);
+        scan(node);
+      }
+      if (root) observeRoot(root);
+      return obs;
     };`;
 }
 
@@ -34,14 +62,12 @@ export function buildSettleScript(quietMs, timeoutMs) {
     let timer;
     let deadline;
     const root = document.documentElement || document.body;
-    ${settleActivitySource()}
+    ${settleObserverSource()}
     const armQuiet = () => {
       clearTimeout(timer);
       timer = setTimeout(() => finish('quiet'), ${quiet});
     };
-    const obs = new MutationObserver((records) => {
-      if (isActive(records)) armQuiet();
-    });
+    const obs = observe(root, armQuiet);
     const onScroll = () => armQuiet();
     function finish(state) {
       clearTimeout(timer);
@@ -50,7 +76,6 @@ export function buildSettleScript(quietMs, timeoutMs) {
       ignoreError(() => document.removeEventListener('scroll', onScroll, true));
       resolve(state);
     }
-    if (root) obs.observe(root, { subtree: true, childList: true, attributes: true });
     document.addEventListener('scroll', onScroll, true);
     timer = setTimeout(() => finish('quiet'), ${quiet});
     deadline = setTimeout(() => finish('timeout'), ${timeout});
@@ -72,14 +97,11 @@ export function buildSettleWatchScript() {
   return `(() => {
     ${settleWatchStopSource()};
     const root = document.documentElement || document.body;
-    ${settleActivitySource()}
+    ${settleObserverSource()}
     const watch = { at: performance.now(), obs: null, onScroll: null };
-    watch.obs = new MutationObserver((records) => {
-      if (isActive(records)) watch.at = performance.now();
-    });
+    watch.obs = observe(root, () => { watch.at = performance.now(); });
     watch.onScroll = () => { watch.at = performance.now(); };
     window.__agySettleWatch = watch;
-    if (root) watch.obs.observe(root, { subtree: true, childList: true, attributes: true });
     document.addEventListener('scroll', watch.onScroll, true);
     return true;
   })()`;

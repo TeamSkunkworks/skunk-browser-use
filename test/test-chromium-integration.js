@@ -2176,6 +2176,39 @@ run(`waitForSettle: 정적 페이지는 ${SETTLE_BUDGET_MS}ms 안에 안정화�
   }),
 );
 
+for (const visibility of ['visible', 'hidden']) {
+  for (const fixture of ['text', 'shadow']) {
+    run(`${visibility}: ${fixture} 갱신이 끝난 뒤 다음 관찰을 시작한다`, () =>
+      withController('/quiet', async ({ page, ctl }) => {
+        await setDocumentVisibility(page, visibility);
+        await page.evaluate((kind) => {
+          const host = document.body.appendChild(document.createElement('div'));
+          const root = kind === 'shadow'
+            ? host.attachShadow({ mode: 'open' }).appendChild(document.createElement('div')).attachShadow({ mode: 'open' })
+            : host;
+          const button = root.appendChild(document.createElement('button'));
+          const text = button.appendChild(document.createTextNode('settle-fixture-0'));
+          let step = 0;
+          const ticker = setInterval(() => {
+            step += 1;
+            if (kind === 'shadow') button.replaceChildren(`settle-fixture-${step}`);
+            else text.data = `settle-fixture-${step}`;
+            if (step === 3) {
+              clearInterval(ticker);
+              window.__fixtureFinishedAt = performance.now();
+            }
+          }, 150);
+        }, fixture);
+        assert.equal(await ctl.waitForSettle(TAB_ID, { quietMs: 300 }), 'quiet');
+        const idle = await page.evaluate(() => performance.now() - window.__fixtureFinishedAt);
+        assert.ok(idle >= 290, `마지막 갱신 뒤 ${idle}ms 만에 관찰을 시작함`);
+        const snapshot = await ctl.takeSnapshot(TAB_ID);
+        assert.ok(snapshot.interactiveElements.some((el) => el.text === 'settle-fixture-3'));
+      }),
+    );
+  }
+}
+
 run('백그라운드 탭: waitForSettle이 DOM 변화 뒤 조용해지면 반환하고 감시자를 남기지 않는다', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await setDocumentVisibility(page, 'hidden');
