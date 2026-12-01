@@ -65,6 +65,68 @@ function byKey(rows) {
   return Object.fromEntries(rows.map((row) => [row.key, row]));
 }
 
+test('port and token changes discard old status and diagnostics wait for the new handshake', async (context) => {
+  const sockets = [];
+  const originalWebSocket = globalThis.WebSocket;
+  context.after(() => { globalThis.WebSocket = originalWebSocket; });
+  globalThis.WebSocket = class {
+    static OPEN = 1;
+    readyState = 0;
+    constructor() { sockets.push(this); }
+    send(data) { this.lastRequest = JSON.parse(data); }
+    close() { this.readyState = 3; }
+    open() {
+      this.readyState = 1;
+      this.onopen();
+    }
+  };
+  const client = new BridgeClient({ token: LOCAL_TOKEN });
+  const states = [];
+  const verifier = createStatusVerifier({ bridgeClient: client, onStateChange: (state) => states.push(state) });
+  client.onStatusChange = (connected) => { if (!connected) verifier.reset(); };
+  const initial = client.connect();
+  sockets[0].open();
+  await initial;
+  const oldResult = verifier.verify();
+  const staleMessage = sockets[0].onmessage;
+  const staleClose = sockets[0].onclose;
+
+  client.setPort(8766);
+  assert.equal(client.isConnected, false);
+  assert.equal(await oldResult, undefined);
+  assert.deepEqual(states, []);
+  const portConnection = client.connect();
+  sockets[1].open();
+  await portConnection;
+  client.setToken('new-token');
+  assert.equal(client.isConnected, false);
+
+  let notifyStatusRequested;
+  const statusRequested = new Promise((resolve) => { notifyStatusRequested = resolve; });
+  const diagnostics = run({
+    bridgeClient: client,
+    checkStatus: (options) => {
+      const result = verifier.verify(options);
+      notifyStatusRequested();
+      return result;
+    },
+  });
+  const current = sockets[2];
+  assert.ok(current, 'diagnostics starts a socket handshake instead of reusing readiness');
+  assert.equal(current.lastRequest, undefined);
+  current.open();
+  await statusRequested;
+  const { id } = current.lastRequest;
+  const response = (status) => ({ data: JSON.stringify({ ...status, id, type: 'status_result' }) });
+  staleClose();
+  staleMessage(response({ installed: false }));
+  current.onmessage(response(readyStatus()));
+  const rows = byKey(await diagnostics);
+  assert.deepEqual(states, ['ready']);
+  assert.equal(rows.bridge.state, 'ok');
+  assert.equal(rows.token.state, 'ok');
+});
+
 test('reports all six checks in order when the bridge is connected and agy is ready', async () => {
   const rows = await run();
   assert.deepEqual(rows.map((row) => row.key), ROW_KEYS);
