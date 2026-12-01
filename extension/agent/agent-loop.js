@@ -862,7 +862,9 @@ export class AgentLoop {
 
   async ensureDebugger(tabId) {
     if (typeof this.cdpController.beginSession === 'function') {
-      this.debuggerToken = await this.cdpController.beginSession(tabId);
+      this.debuggerToken = await this.cdpController.beginSession(tabId, this.mcpGoal
+        ? { dialogScopeError: (source) => this.goalTabError(source) }
+        : undefined);
     }
   }
 
@@ -1491,7 +1493,7 @@ export class AgentLoop {
           seenActionKeys: repeat.seenActionKeys,
           unchangedStreak: repeat.unchangedStreak,
         };
-        if (snapshot.blockingDialog) {
+        if (snapshot.blockingDialog && !snapshot.blockingDialog.reason) {
           snapshot.dialogMessage = snapshot.dialogMessage || snapshot.blockingDialog.message || '';
           snapshot.dialogType = snapshot.dialogType || snapshot.blockingDialog.type || 'alert';
         }
@@ -1724,7 +1726,9 @@ export class AgentLoop {
           const failResult = this.recordFailure(
             snapshot,
             action,
-            'A dialog is open. Reply with a dialog action before any other action.',
+            snapshot.blockingDialog.reason
+              ? 'A dialog is open outside the MCP target scope. Ask the user to handle it.'
+              : 'A dialog is open. Reply with a dialog action before any other action.',
           );
           if (failResult?.aborted) {
             this.stop();
@@ -2658,7 +2662,9 @@ export class AgentLoop {
       url: snapshot.url,
       title: snapshot.title,
       snapshotText: snapshot.visibleText,
-      overflowNote: snapshot.overflowNote,
+      overflowNote: snapshot.blockingDialog?.reason
+        ? [snapshot.overflowNote, `A dialog is open outside the MCP target scope (${snapshot.blockingDialog.reason}). Ask the user to handle it.`].filter(Boolean).join('\n')
+        : snapshot.overflowNote,
       dialogMessage: snapshot.dialogMessage,
       interactiveElements: snapshot.interactiveElements,
       step: this.currentStep,
