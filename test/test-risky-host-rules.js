@@ -1,6 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { runInNewContext } from 'node:vm';
 import { AgentLoop } from '../extension/agent/agent-loop.js';
+import { CdpController } from '../extension/agent/cdp-controller.js';
+import { labelHelpersSource } from '../extension/agent/dom-snapshot.js';
 import { createRiskyState } from '../extension/agent/risky-actions.js';
 import {
   RISKY_HOST_RULES_MAX,
@@ -245,6 +248,87 @@ test('a confirm rule on both the page and the form destination names the destina
   assert.deepEqual(await enforce(loop, SHOP_URL, ENTER_SUBMIT, ENTER_FIELD), { status: 'skip' });
   assert.equal(infos[0].kind, 'press_enter');
   assert.equal(infos[0].targetHost, 'pay.example.com');
+});
+
+test('implicit submission uses the first submit control owned by the form in tree order', () => {
+  const attributes = (values) => ({
+    hasAttribute: (name) => Object.hasOwn(values, name),
+    getAttribute: (name) => values[name] ?? null,
+  });
+  const destination = 'https://pay.example.com/image-checkout';
+  const base = { baseURI: SHOP_URL, ownerDocument: { URL: SHOP_URL } };
+  const form = { ...base, ...attributes({ action: '/form' }), getRootNode: () => root };
+  const control = (tagName, type, owner, action) => ({
+    ...base, ...attributes({ formaction: action }), tagName, type, form: owner, matches: () => false,
+  });
+  const unrelated = control('INPUT', 'image', {}, '/unrelated');
+  const image = control('INPUT', 'image', form, destination);
+  const button = control('BUTTON', 'submit', form, '/button');
+  const root = { querySelectorAll: () => [unrelated, image, button] };
+  form.elements = [button];
+  const field = control('INPUT', 'text', form, null);
+  const readDestination = () => runInNewContext(`${labelHelpersSource()}\nenterFormActionOf(field)`, { field, URL });
+  assert.equal(readDestination(), destination);
+  image.matches = (selector) => selector === ':disabled';
+  assert.equal(readDestination(), '');
+});
+
+test('type with Enter compares the live destination against the destination shown on the card', async () => {
+  const controller = new CdpController();
+  controller.withSession = (_tab, run) => run({ tabId: 1 });
+  controller.scopeStrict = async (target) => ({ ok: true, scoped: { target } });
+  controller.evaluate = async () => ({ ok: true });
+  let liveDestination = 'https://pay.example.com/other';
+  controller.focusedKeyDestination = async () => liveDestination;
+  const events = [];
+  controller.sendCommand = async (_target, method, params) => events.push([method, params.key]);
+  const cards = [];
+  const loop = loopWith({
+    cdpController: controller,
+    confirmRiskyActions: true,
+    onConfirmRisky: async (info) => { cards.push(info.targetHost); return 'allow'; },
+  });
+  const action = { ...ENTER_SUBMIT, text: '', append: true };
+  const decision = await enforce(loop, SHOP_URL, action, ENTER_FIELD);
+  assert.deepEqual(cards, ['pay.example.com']);
+  assert.equal(decision.status, 'allow');
+  const execute = () => loop.executeAction(action, ENTER_FIELD, decision.enterDestination);
+  assert.deepEqual(await execute(), { ok: false, reason: 'submit_destination_changed' });
+  assert.deepEqual(events, []);
+  liveDestination = ENTER_FIELD.enterFormAction;
+  assert.equal((await execute()).ok, true);
+  assert.ok(events.some(([method, key]) => method === 'Input.dispatchKeyEvent' && key === 'Enter'));
+});
+
+test('coordinate approval shows and rechecks the link hit inside nested shadow roots', async () => {
+  const controller = new CdpController();
+  controller.modelPointToCss = () => ({ cssX: 10, cssY: 20 });
+  controller.withSession = (_tab, run) => run({});
+  let href = 'https://pay.example.com/first';
+  const anchor = {
+    tagName: 'A', nodeType: 1, baseURI: SHOP_URL, textContent: '계속',
+    getAttribute: (name) => ({ href, role: 'link', 'aria-label': '계속' })[name] ?? null,
+  };
+  const span = { closest: () => anchor };
+  const nested = { shadowRoot: { elementFromPoint: () => span } };
+  const host = { tagName: 'DIV', shadowRoot: { elementFromPoint: () => nested } };
+  const document = { elementFromPoint: () => host };
+  controller.evaluate = async (_target, expression) => runInNewContext(expression, { document, URL });
+  const point = { x: 10, y: 20 };
+  const hit = await controller.inspectPoint(1, point);
+  assert.deepEqual([hit.tag, hit.role, hit.ariaLabel, hit.resolvedHref], ['a', 'link', '계속', href]);
+  const cards = [];
+  const loop = loopWith({
+    cdpController: controller,
+    confirmRiskyActions: true,
+    onConfirmRisky: async (info) => {
+      cards.push(info.targetHost);
+      href = 'https://pay.example.com/second';
+      return 'allow';
+    },
+  });
+  assert.deepEqual(await enforce(loop, SHOP_URL, { action: 'click_at', ...point }), { status: 'skip' });
+  assert.deepEqual(cards, ['pay.example.com']);
 });
 
 test('a block rule on both the page and the form destination names the destination host in the block reason', async () => {
@@ -640,7 +724,7 @@ test('an unreadable focused element asks before an Enter key press under a confi
       return 'allow';
     },
   });
-  assert.deepEqual(await enforce(loop, SHOP_URL, ENTER_KEY), { status: 'allow' });
+  assert.deepEqual(await enforce(loop, SHOP_URL, ENTER_KEY), { status: 'skip' });
   assert.deepEqual(prompts, ['unverified_destination']);
 });
 
@@ -696,12 +780,12 @@ test('a scheduled run stops at an unreadable Enter key press even when allowRisk
   assert.equal(loop.isStopped, true);
 });
 
-test('an approved Enter key press with an unreadable focused element runs when the destination is still unreadable', async () => {
+test('an approved Enter key press is skipped when its destination is still unreadable', async () => {
   const loop = focusedDestinationLoop(null, {
     riskyHostRules: [{ host: 'pay.example.com', mode: 'block' }],
     onConfirmRisky: async () => 'allow',
   });
-  assert.deepEqual(await enforce(loop, SHOP_URL, ENTER_KEY), { status: 'allow' });
+  assert.deepEqual(await enforce(loop, SHOP_URL, ENTER_KEY), { status: 'skip' });
 });
 
 test('an Enter key press into a same-origin form is not checked against the destination rules', async () => {

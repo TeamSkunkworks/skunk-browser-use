@@ -3732,30 +3732,32 @@ export class CdpController {
       return await this.withSession(tabId, async (target) => {
         const res = await this.evaluate(target, `(() => {
           ${labelHelpersSource()}
-          const hostHit = document.elementFromPoint(${nx}, ${ny});
-          if (!hostHit) return null;
-          let hit = hostHit;
+          let hit = document.elementFromPoint(${nx}, ${ny});
+          if (!hit) return null;
           while (hit.shadowRoot) {
             const inner = hit.shadowRoot.elementFromPoint(${nx}, ${ny});
-            if (!inner || inner === hit) break;
+            if (!inner || inner === hit) return null;
             hit = inner;
           }
-          const el = hostHit.closest?.(${JSON.stringify(INTERACTIVE_QUERY)}) || hostHit;
-          const named = hit.closest?.(${JSON.stringify(INTERACTIVE_QUERY)}) || hit;
+          const el = hit.closest?.(${JSON.stringify(INTERACTIVE_QUERY)}) || hit;
           const tag = String(el.tagName || '').toLowerCase();
           if (tag === 'iframe' || tag === 'frame') return null;
-          const ariaLabel = asText(named.getAttribute?.('aria-label') || '');
-          const computed = accessibleName(named, ariaLabel);
+          const ariaLabel = asText(el.getAttribute?.('aria-label') || '');
+          const computed = accessibleName(el, ariaLabel);
+          const href = el.getAttribute?.('href') || '';
+          const resolvedHref = resolvedHrefOf(el);
+          const resolvedFormAction = resolvedFormActionOf(el);
+          if ((href && !resolvedHref) || resolvedFormAction === null) return null;
           return {
             tag,
             role: (el.getAttribute?.('role') || '').toLowerCase(),
             ariaLabel: computed || ariaLabel,
-            text: asText(named.innerText || named.textContent || named.value || ''),
-            name: named.getAttribute?.('name') || '',
-            placeholder: asText(named.getAttribute?.('placeholder') || ''),
-            href: el.getAttribute?.('href') || '',
-            resolvedHref: resolvedHrefOf(el),
-            resolvedFormAction: resolvedFormActionOf(named),
+            text: asText(el.innerText || el.textContent || el.value || ''),
+            name: el.getAttribute?.('name') || '',
+            placeholder: asText(el.getAttribute?.('placeholder') || ''),
+            href,
+            resolvedHref,
+            resolvedFormAction,
           };
         })()`);
         return res && typeof res === 'object' ? res : null;
@@ -3811,8 +3813,10 @@ export class CdpController {
               ${labelHelpersSource()}
               const formAction = resolvedFormActionOf(this);
               if (${key === 'Space'}) return formAction;
-              if (this.matches('a[href], area[href]')) return resolvedHrefOf(this);
-              return formAction || enterFormActionOf(this);
+              if (this.matches('a[href], area[href]')) {
+                return this.getAttribute('href') === '' ? this.href : resolvedHrefOf(this) || null;
+              }
+              return formAction === '' ? enterFormActionOf(this) : formAction;
             }`,
             returnByValue: true,
           });
@@ -4307,14 +4311,14 @@ export class CdpController {
     });
   }
 
-  async type(tabId, { ref, text, append = false, press_enter, frameId, sessionId }) {
+  async type(tabId, { ref, text, append = false, press_enter, frameId, sessionId, enterDestination }) {
     return this.withSession(tabId, async (target) => {
       if (!ref) return { ok: false, reason: 'missing_ref' };
       const scopedResult = await this.scopeStrict(target, { sessionId, frameId });
       if (!scopedResult.ok) return scopedResult;
       const scoped = scopedResult.scoped;
       ({ text } = await this.resolveSecretInput(scoped, { text }));
-      return this.typeInScope(scoped, { ref, text, append, pressEnter: press_enter });
+      return this.typeInScope(scoped, { ref, text, append, pressEnter: press_enter, enterDestination });
     });
   }
 
@@ -4423,7 +4427,7 @@ export class CdpController {
     }
   }
 
-  async typeInScope(scoped, { ref, text, append = false, pressEnter = false }) {
+  async typeInScope(scoped, { ref, text, append = false, pressEnter = false, enterDestination }) {
     const preTypeToken = text ? crypto.randomUUID() : '';
     let focused;
     try {
@@ -4500,6 +4504,10 @@ export class CdpController {
     }
 
     if (pressEnter) {
+      if (enterDestination !== undefined
+        && await this.focusedKeyDestination(tabId, { key: 'Enter' }) !== enterDestination) {
+        return { ok: false, reason: 'submit_destination_changed' };
+      }
       await dispatchKeyPress((params) => this.sendCommand(scoped.target, 'Input.dispatchKeyEvent', params), 'Enter');
     }
     return { ok: true, ...(detail ? { detail } : {}) };
