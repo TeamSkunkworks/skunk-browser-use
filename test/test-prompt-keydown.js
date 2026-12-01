@@ -13,6 +13,7 @@ function makeElement(id) {
     id,
     attributes,
     setAttribute: (name, value) => attributes.set(name, value),
+    getAttribute: (name) => attributes.get(name) ?? null,
     removeAttribute: (name) => attributes.delete(name),
     classList: {
       add: (name) => classes.add(name),
@@ -38,7 +39,7 @@ function setup({ sendKey = 'enter', isMac = false } = {}) {
   const pending = new Map();
   const names = [
     'handlePromptInput', 'renderSlashPopup', 'selectSlashItem', 'updateSlashSelection',
-    'hideSlashPopup', 'restoreSlashPopupChrome', 'handlePromptKeydown',
+    'hideSlashPopup', 'setSlashListStatus', 'restoreSlashPopupChrome', 'handlePromptKeydown',
   ];
   const functions = names.map((name) => source.match(new RegExp(`^(?:async )?function ${name}\\([^\\n]*\\) \\{[\\s\\S]*?^\\}`, 'm'))[0]);
   const { handlePromptInput, handlePromptKeydown } = runInNewContext(`
@@ -57,7 +58,7 @@ function setup({ sendKey = 'enter', isMac = false } = {}) {
     maybePrepareSession() {},
     document: { createElement: () => makeElement() },
     escapeHtml: String,
-    t: (key) => key === 'slash.savedShortcuts' ? '저장된 단축키' : key,
+    t: (key) => key,
     scheduler: { searchShortcuts: (query) => new Promise((resolve) => pending.set(query, resolve)) },
     parseShortcutTemplate: () => ({ slots: [] }),
     insertSlashPrompt: (text) => selected.push(text),
@@ -154,7 +155,7 @@ test('the input points to the visible list and follows its active option until d
   await search;
   const [first, second] = ui.slashPopupList.querySelectorAll();
   assert.equal(ui.promptInput.attributes.get('aria-controls'), ui.slashPopupList.id);
-  assert.equal(ui.slashPopupStatus.textContent, '저장된 단축키');
+  assert.equal(ui.slashPopupStatus.textContent, 'slash.listOpened');
   assert.equal(ui.promptInput.attributes.get('aria-activedescendant'), first.id);
   assert.equal(ui.key('ArrowDown'), true);
   assert.equal(ui.promptInput.attributes.get('aria-activedescendant'), second.id);
@@ -163,5 +164,10 @@ test('the input points to the visible list and follows its active option until d
   assert.equal(ui.key('Escape'), true);
   assert.equal(ui.promptInput.attributes.has('aria-activedescendant'), false);
   assert.equal(ui.promptInput.attributes.has('aria-controls'), false);
-  assert.equal(ui.slashPopupStatus.textContent, '');
+  assert.equal(ui.slashPopupStatus.textContent, 'slash.listClosed');
+
+  const empty = ui.input('/missing');
+  ui.resolve('/missing');
+  await empty;
+  assert.equal(ui.slashPopupStatus.textContent, 'slash.listClosed');
 });

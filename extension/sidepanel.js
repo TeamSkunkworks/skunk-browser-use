@@ -3048,9 +3048,14 @@ function renderSlashPopup(items) {
 
   slashPopup.classList.remove('hidden');
   promptInput.setAttribute('aria-controls', slashPopupList.id);
-  promptInput.setAttribute('aria-describedby', slashPopupLabel.id);
   promptInput.setAttribute('aria-activedescendant', slashPopupList.firstElementChild.id);
-  slashPopupStatus.textContent = slashPopupLabel.textContent;
+  setSlashListStatus('slash.listOpened');
+}
+
+function setSlashListStatus(key) {
+  if (slashPopupStatus.getAttribute('data-i18n') === key) return;
+  slashPopupStatus.setAttribute('data-i18n', key);
+  slashPopupStatus.textContent = t(key);
 }
 
 function selectSlashItem(item) {
@@ -3096,9 +3101,8 @@ function hideSlashPopup() {
   slashSearchSeq += 1;
   slashCurrentQuery = null;
   promptInput.removeAttribute('aria-activedescendant');
-  promptInput.removeAttribute('aria-describedby');
   promptInput.removeAttribute('aria-controls');
-  slashPopupStatus.textContent = '';
+  setSlashListStatus('slash.listClosed');
   slashSelectedIndex = -1;
   slashCurrentItems = [];
   restoreSlashPopupChrome();
