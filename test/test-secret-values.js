@@ -298,6 +298,21 @@ test('redact preserves existing references and leaves unknown ones alone', () =>
   assert.equal(vault.redact('{{secret:missing}}'), '{{secret:missing}}');
 });
 
+test('legacy values containing references are masked without changing non-colliding references', () => {
+  const vault = createSecretVault([
+    { name: 'regular', value: SECRET },
+    { name: 'legacy', value: '{{secret:regular}}', domains: ['login.example.com'] },
+    { name: 'wrapped', value: 'prefix {{secret:missing}} suffix' },
+    { name: 'self', value: '{{secret:self}}' },
+  ]);
+  const input = `${SECRET} {{secret:regular}} prefix {{secret:missing}} suffix {{secret:self}}`;
+  const masked = '… {{secret:legacy}} {{secret:wrapped}} …';
+  assert.equal(vault.redact(input), masked);
+  assert.equal(vault.redact(masked), masked);
+  assert.equal(vault.resolve('{{secret:legacy}}', LOGIN), '{{secret:regular}}');
+  assert.throws(() => vault.resolve('{{secret:regular}}', LOGIN), failureWithCode('secret_not_found'));
+});
+
 test('redact replaces the longest overlapping value first regardless of entry order', () => {
   const entries = [
     { name: 'short', value: 'tok', domains: [] },
@@ -366,6 +381,19 @@ test('a literal secret displayed on the page is redacted from the snapshot sent 
   });
   assert.equal(result.success, true);
   assertNoLeak(exposed, [SECRET]);
+});
+
+test('reference-shaped legacy values do not reach bridge queries, answers or run logs', async () => {
+  const value = '{{secret:unregistered}}';
+  const { result, exposed, bridge } = await runAgent({
+    url: LOGIN,
+    entries: [...PW_ON_LOGIN, { name: 'legacy', value }],
+    visibleText: `Page: ${value} {{secret:pw}}`,
+    actions: [{ action: 'done', message: `Answer: ${value} {{secret:pw}}` }],
+  });
+  assert.equal(result.message, 'Answer: {{secret:legacy}} {{secret:pw}}');
+  assert.match(bridge.serialized.join('\n'), /Page: \{\{secret:legacy\}\} \{\{secret:pw\}\}/);
+  assertNoLeak(exposed, [value]);
 });
 
 test('secret collisions preserve action names and target refs in single and batch execution', async () => {
@@ -700,6 +728,24 @@ function secretSettingsHarness(initial) {
   };
   return { stored, elements, settings, restore };
 }
+
+test('settings refuse to save a value containing a reference and keep the form filled', async () => {
+  const harness = secretSettingsHarness({});
+  try {
+    const { elements, stored } = harness;
+    elements.nameInput.value = 'pw';
+    elements.domainsInput.value = 'login.example.com';
+    for (const value of ['{{secret:pw}}', 'prefix {{secret:other}} suffix']) {
+      elements.valueInput.value = value;
+      await elements.saveButton.onclick();
+      assert.equal(stored.secretValues, undefined);
+      assert.match(elements.error.textContent, /원문과 구분할 수 없어/);
+      assert.equal(elements.valueInput.value, value);
+    }
+  } finally {
+    harness.restore();
+  }
+});
 
 test('a save with an invalid domain is refused and the typed form stays filled', async () => {
   const harness = secretSettingsHarness({});

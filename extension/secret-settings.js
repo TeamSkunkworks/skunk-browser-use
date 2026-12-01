@@ -1,5 +1,5 @@
 import { t } from './i18n.js';
-import { SECRET_VALUE_MIN_LENGTH, isUsableSecretValue, isValidSecretDomain, normalizeSecretValues } from './secret-values.js';
+import { SECRET_VALUE_MIN_LENGTH, containsSecretValueReference, isUsableSecretValue, isValidSecretDomain, normalizeSecretValues } from './secret-values.js';
 
 export const SECRET_VALUES_KEY = 'secretValues';
 
@@ -129,6 +129,10 @@ export function createSecretSettings({ elements, onChange }) {
           return null;
         }
         const record = { name, value: typedValue || current.value, domains };
+        if (containsSecretValueReference(record.value)) {
+          setError(t('secret.referenceInValue'));
+          return null;
+        }
         return current
           ? latest.map((entry) => (entry === current ? record : entry))
           : [...latest, record];
