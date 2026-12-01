@@ -580,7 +580,11 @@ export function formatExtractedTable(raw, { format = 'tsv', maxRows, maxLength, 
     ? ` rowindex=${pageIndices.reduce((min, index) => Math.min(min, index), Infinity)}-${pageIndices.reduce((max, index) => Math.max(max, index), 0)}`
     : '';
   const declaredText = declared != null ? ` declared_rows=${declared}` : '';
-  const coverageText = renderedOnly ? ' coverage=rendered_only warning=rendered_rows_only' : '';
+  const declaredColumnsText = coverage?.declaredColumns != null ? ` declared_columns=${coverage.declaredColumns}` : '';
+  const warning = coverage?.missingColumns
+    ? (coverage.missingRows ? 'rendered_rows_and_columns_only' : 'rendered_columns_only')
+    : 'rendered_rows_only';
+  const coverageText = renderedOnly ? ` coverage=rendered_only warning=${warning}` : '';
   const nextCursor = truncated ? `${end}.${paging.digest}` : '';
   const tail = nextCursor ? `cursor=${nextCursor}` : (renderedOnly ? 'rendered_only' : 'end');
   const cellClip = sliced.clipped || raw.table?.bounded ? ' clipped=cells' : '';
@@ -592,7 +596,7 @@ export function formatExtractedTable(raw, { format = 'tsv', maxRows, maxLength, 
   const source = raw.frame ? (frameUrl ? `frame ${frameUrl}` : 'frame') : raw.source;
   return {
     ok: true,
-    detail: `source=${source} format=${kind} ${range}${declaredText}${rowindex}${coverageText}${cellClip}${columnClip}${headersToken} ${tail}\n${sliced.content}`,
+    detail: `source=${source} format=${kind} ${range}${declaredText}${rowindex}${declaredColumnsText}${coverageText}${cellClip}${columnClip}${headersToken} ${tail}\n${sliced.content}`,
     download: {
       format: kind,
       exact: !renderedOnly && !clipped,
