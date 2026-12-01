@@ -4052,9 +4052,10 @@ export class CdpController {
       const pending = new AbortController();
       const commandOptions = { deadline, signal: pending.signal };
       const checkChildText = !ref && Boolean(waitText);
+      const urlExpression = waitUrl && ref && (frameId || sessionId) ? buildWaitProbeScript({ url }) : null;
       let expression;
       try {
-        expression = buildWaitProbeScript({ ref, text, url, state });
+        expression = buildWaitProbeScript({ ref, text, url: urlExpression ? undefined : url, state });
       } catch {
         return { ok: false, reason: 'bad_ref' };
       }
@@ -4074,13 +4075,18 @@ export class CdpController {
           return null;
         });
         if (!scoped) return { ok: false, reason: 'not_found' };
+        const urlScope = urlExpression ? await this.scopeFor(target, commandOptions) : null;
         while (true) {
           if (signal?.aborted) return { ok: false, reason: 'aborted' };
           if (Date.now() >= deadline) return { ok: false, reason: 'timeout' };
-          const probe = await Promise.race([
+          const urlMatched = !urlScope || (await Promise.race([
+            this.evaluateScoped(target, commandOptions, urlExpression, urlScope, commandOptions),
+            aborted,
+          ]))?.matched;
+          const probe = urlMatched ? await Promise.race([
             this.evaluateScoped(target, scopeOptions, expression, scoped, commandOptions),
             aborted,
-          ]);
+          ]) : null;
           if (signal?.aborted) return { ok: false, reason: 'aborted' };
           if (Date.now() >= deadline) return { ok: false, reason: 'timeout' };
           if (checkChildText && (!waitUrl || probe?.urlMatched)) {
