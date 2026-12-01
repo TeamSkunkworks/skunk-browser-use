@@ -13553,10 +13553,11 @@ async function testUnchangedPageSendsOneLineObservation() {
   await session.ask({ ...page, step: 3, history: historyBefore(3) });
   await session.ask({ ...page, step: 4, history: historyBefore(4) });
   await session.ask({ ...page, step: 5, history: historyBefore(5) });
-  await session.ask({ ...page, url: 'https://example.com/other', step: 6, history: historyBefore(6) });
-  await session.ask({ ...page, url: 'https://example.com/other', interactiveElements: [{ ref: 2, role: 'link', text: 'ELEMENT_TWO' }], step: 7, history: historyBefore(7) });
-  await session.ask({ ...page, url: 'https://example.com/other', interactiveElements: [{ ref: 2, role: 'link', text: 'ELEMENT_TWO' }], snapshotText: 'CHANGED_BODY', step: 8, history: historyBefore(8) });
-  const last = await session.ask({ ...page, url: 'https://example.com/other', interactiveElements: [{ ref: 2, role: 'link', text: 'ELEMENT_TWO' }], snapshotText: 'CHANGED_BODY', step: 9, history: historyBefore(9) });
+  const changedQuery = { ...page, url: `${page.url}?view=PRIVATE_VIEW#PRIVATE_FRAGMENT` };
+  await session.ask({ ...changedQuery, step: 6, history: historyBefore(6) });
+  await session.ask({ ...changedQuery, interactiveElements: [{ ref: 2, role: 'link', text: 'ELEMENT_TWO' }], step: 7, history: historyBefore(7) });
+  await session.ask({ ...changedQuery, interactiveElements: [{ ref: 2, role: 'link', text: 'ELEMENT_TWO' }], snapshotText: 'CHANGED_BODY', step: 8, history: historyBefore(8) });
+  const last = await session.ask({ ...changedQuery, interactiveElements: [{ ref: 2, role: 'link', text: 'ELEMENT_TWO' }], snapshotText: 'CHANGED_BODY', step: 9, history: historyBefore(9) });
   assert.strictEqual(last.action.action, 'done');
   assert.strictEqual(written.length, 9);
 
@@ -13571,7 +13572,9 @@ async function testUnchangedPageSendsOneLineObservation() {
   assert.ok(written[3].includes('Elements (changes since step 1):\n(no changes)') && written[3].includes('UNCHANGED_BODY'), 'Two unchanged observations refresh the visible text and retain the unchanged element refs');
   assert.ok(!written[3].includes('Page unchanged since'), 'The full page does not carry the unchanged note');
   assert.ok(written[4].includes(unchangedNote(4)), 'The count restarts after the full page');
-  assert.ok(written[5].includes('URL: https://example.com/other') && written[5].includes('Elements:'), 'A URL change sends the full page');
+  assert.match(written[5], /^URL: https:\/\/example\.com\/docs$/m);
+  assert.ok(written[5].includes('UNCHANGED_BODY') && !written[5].includes('Page unchanged since'), 'A query-only URL change refreshes the visible text');
+  assert.doesNotMatch(written.slice(5).join('\n'), /PRIVATE_VIEW|PRIVATE_FRAGMENT/);
   assert.ok(written[6].includes('ELEMENT_TWO') && written[6].includes('Elements:'), 'A changed element list sends the full page');
   assert.ok(written[7].includes('CHANGED_BODY') && written[7].includes('Elements (changes since step 7):\n(no changes)'), 'Changed visible text is sent while unchanged elements remain a delta');
   assert.ok(written[8].includes(unchangedNote(8)) && !written[8].includes('CHANGED_BODY'), 'The same page after a full send is collapsed again');
@@ -14498,7 +14501,7 @@ async function testBridgeDevLogJsonlFile() {
       },
     ];
 
-    const { session } = streamingAgySession(script, { runId });
+    const { session, written } = streamingAgySession(script, { runId });
     session.conversationId = 'conv-jsonl-1';
     session.goal = firstPreambleGoal;
     session.model = 'requested-model';
@@ -14508,7 +14511,7 @@ async function testBridgeDevLogJsonlFile() {
     await withDevLog('1', tempLogPath, async () => {
       await session.ask({
         step: 1,
-        url: 'https://example.com/',
+        url: 'https://private-user:private-password@example.com/reset?token=private-reset#private-fragment',
         goal: firstPreambleGoal,
         snapshotText: 'BODY_WITH_UNICODE \ud55c\uae00 \u001b[31mred\u0007',
       }, undefined, { sessionMs: () => 123 });
@@ -14523,6 +14526,9 @@ async function testBridgeDevLogJsonlFile() {
 
     assert.ok(fs.existsSync(tempLogPath), 'Dev log file is created');
     const content = fs.readFileSync(tempLogPath, 'utf8');
+    assert.doesNotMatch(content, /private-user|private-password|private-reset|private-fragment/);
+    assert.doesNotMatch(written.join('\n'), /private-user|private-password|private-reset|private-fragment/);
+    assert.match(written[0], /^URL: https:\/\/example\.com\/reset$/m);
     const rawLines = content.trim().split('\n');
     assert.ok(rawLines.length >= 6, `Expected multiple events, got ${rawLines.length}`);
 
@@ -14547,6 +14553,7 @@ async function testBridgeDevLogJsonlFile() {
 
     const obs1 = events.find((e) => e.step === 1 && e.kind === 'stdin.observation');
     assert.ok(obs1, 'Step 1 has stdin.observation');
+    assert.match(obs1.text, /^URL: https:\/\/example\.com\/reset$/m);
     assert.ok(obs1.text.includes('\ud55c\uae00'), 'Observation preserves UTF-8 text');
     assert.ok(obs1.text.includes('\\x1b[31mred\\x07'), 'Observation escapes control characters');
 

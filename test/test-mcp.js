@@ -1258,9 +1258,11 @@ test('goal restrictions survive omitted metadata and validate all result actions
     action = { action: 'history', go: 'back', url: 'https://example.com' };
     assert.equal((await query({ runId: 'allowed' })).success, false);
     action = { action: 'history', go: 'reload' };
-    assert.equal((await query({ runId: 'allowed' })).success, true);
+    assert.equal((await query({ runId: 'allowed', url: 'https://example.com/start?view=next#result' })).success, true);
     action = { action: 'history', go: 'RELOAD' };
-    assert.equal((await query({ runId: 'allowed' })).success, true);
+    const credentialedReload = await query({ runId: 'allowed', url: 'https://user:password@example.com/start?view=next#result' });
+    assert.equal(credentialedReload.success, false);
+    assert.match(credentialedReload.error, /outside allowedHosts/);
     action = { action: 'new_tab', url: 'http://example.com:8080/path' };
     assert.equal((await query({ runId: 'allowed' })).success, true);
   } finally {
