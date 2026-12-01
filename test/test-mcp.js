@@ -137,6 +137,52 @@ test('stdio MCP answers a bridge auth failure under the request id', async () =>
   }
 });
 
+test('stdio returns timeout errors and drains stdin when the HTTP bridge stalls', { timeout: 3000 }, async (t) => {
+  const closed = new Map();
+  const bridge = http.createServer(async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    const message = JSON.parse(body);
+    closed.set(message.id ?? message.method, new Promise((resolve) => res.once('close', resolve)));
+    if (message.id === 8) res.write('{"jsonrpc":"2.0",');
+  });
+  await new Promise((resolve) => bridge.listen(0, '127.0.0.1', resolve));
+  const previousEnv = { AGY_BRIDGE_HOST: process.env.AGY_BRIDGE_HOST, AGY_BRIDGE_PORT: process.env.AGY_BRIDGE_PORT };
+  process.env.AGY_BRIDGE_HOST = '127.0.0.1';
+  process.env.AGY_BRIDGE_PORT = String(bridge.address().port);
+  t.after(async () => {
+    for (const [key, value] of Object.entries(previousEnv)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    bridge.closeAllConnections();
+    await new Promise((resolve) => bridge.close(resolve));
+  });
+  const writes = [];
+  await runMcpStdio({
+    input: (async function* () {
+      yield Buffer.from([
+        { jsonrpc: '2.0', id: 'run-7', method: 'tools/call', params: { name: 'run_goal' } },
+        { jsonrpc: '2.0', id: 8, method: 'tools/call', params: { name: 'get_run_status' } },
+        { jsonrpc: '2.0', method: 'notifications/initialized' },
+      ].map((message) => `${JSON.stringify(message)}\n`).join(''));
+    })(),
+    token: 'secret',
+    post: (message, onNotification) => postRpc('secret', message, onNotification, { timeoutMs: 500 }),
+    write: (message) => writes.push(message),
+  });
+  assert.equal(writes.length, 2);
+  for (const id of ['run-7', 8]) {
+    assert.deepEqual(writes.find((message) => message.id === id), {
+      jsonrpc: '2.0',
+      id,
+      error: { code: -32000, message: '브리지 응답 시간이 초과되었습니다.' },
+    });
+  }
+  assert.equal(closed.size, 3);
+  await Promise.all(closed.values());
+});
+
 test('stdio MCP sends no response or progress for a request the client cancelled', async () => {
   const writes = [];
   let release;
@@ -1157,6 +1203,7 @@ test('HTTP goal progress streams on the pending call while status and cancellati
 
 test('stdio parses fragmented SSE and forwards only requested progress before completion', async () => {
   const received = [];
+  let finishRun;
   const proxy = http.createServer((req, res) => {
     assert.match(req.headers.accept, /text\/event-stream/);
     const chunks = [];
@@ -1164,11 +1211,19 @@ test('stdio parses fragmented SSE and forwards only requested progress before co
     req.on('end', () => {
       const message = JSON.parse(Buffer.concat(chunks).toString('utf8'));
       received.push(message);
+      if (message.params.name === 'get_run_status') {
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { running: true } }));
+        return;
+      }
       res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
-      const progress = JSON.stringify({ jsonrpc: '2.0', method: 'notifications/progress', params: { progressToken: message.params?._meta?.progressToken ?? 'unsolicited', progress: 1, message: 'running' } });
+      const progressEvent = (progressToken) => JSON.stringify({
+        jsonrpc: '2.0', method: 'notifications/progress', params: { progressToken, progress: 1, message: 'running' },
+      });
+      const progress = progressEvent(message.params._meta.progressToken);
+      res.write(`data: ${progressEvent('unsolicited')}\n\n`);
       res.write(`: heartbeat\r\n\r\nevent: message\r\ndata: ${progress.slice(0, 25)}`);
       res.write(`${progress.slice(25)}\r\n\r\n`);
-      setImmediate(() => res.end(`event: message\ndata: ${JSON.stringify({ jsonrpc: '2.0', id: message.id, result: {} })}\n\n`));
+      finishRun = () => res.end(`event: message\ndata: ${JSON.stringify({ jsonrpc: '2.0', id: message.id, result: {} })}\n\n`);
     });
   });
   await new Promise((resolve) => proxy.listen(0, '127.0.0.1', resolve));
@@ -1179,20 +1234,28 @@ test('stdio parses fragmented SSE and forwards only requested progress before co
   try {
     const writes = [];
     const messages = [
-      { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { _meta: { progressToken: 'token' } } },
-      { jsonrpc: '2.0', id: 2, method: 'tools/call', params: {} },
+      { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'run_goal', _meta: { progressToken: 'token' } } },
+      { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'get_run_status' } },
     ];
     await runMcpStdio({
       token: 'secret',
       input: (async function* () { for (const message of messages) yield Buffer.from(`${JSON.stringify(message)}\n`); })(),
-      post: (message, onNotification) => postRpc('secret', message, onNotification),
-      write: (message) => writes.push(message),
+      post: (message, onNotification) => postRpc('secret', message, onNotification, { timeoutMs: 1500 }),
+      write: (message) => {
+        writes.push(message);
+        if (writes.some((entry) => entry.id === 2) && writes.some((entry) => entry.method === 'notifications/progress')) {
+          finishRun?.();
+          finishRun = undefined;
+        }
+      },
     });
     assert.equal(received.length, 2);
-    assert.equal(writes.filter((message) => message.method === 'notifications/progress').length, 1);
-    assert.equal(writes[0].method, 'notifications/progress');
-    assert.equal(writes[0].params.progressToken, 'token');
-    assert.deepEqual(writes.filter((message) => Object.hasOwn(message, 'id')).map((message) => message.id).sort(), [1, 2]);
+    assert.deepEqual(writes.filter((message) => message.method === 'notifications/progress').map((message) => message.params.progressToken), ['token']);
+    assert.deepEqual(writes.filter((message) => Object.hasOwn(message, 'id')), [
+      { jsonrpc: '2.0', id: 2, result: { running: true } },
+      { jsonrpc: '2.0', id: 1, result: {} },
+    ]);
+    assert.ok(writes.findIndex((message) => message.method === 'notifications/progress') < writes.findIndex((message) => message.id === 1));
   } finally {
     if (oldPort === undefined) delete process.env.AGY_BRIDGE_PORT; else process.env.AGY_BRIDGE_PORT = oldPort;
     if (oldHost === undefined) delete process.env.AGY_BRIDGE_HOST; else process.env.AGY_BRIDGE_HOST = oldHost;
