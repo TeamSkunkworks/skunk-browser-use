@@ -756,26 +756,6 @@ export class RunHistoryStore {
     });
   }
 
-  async updateTurnMetrics(threadId, startedAt, metrics, now = Date.now()) {
-    if (!this.storage || !threadId || !metrics) return null;
-    const settings = await this.getSettings();
-    if (!settings.enabled) return null;
-    await this.ensureMigrated();
-    return this.withLock(async () => {
-      const index = await this.readIndex();
-      const summary = index.find((entry) => entry.id === threadId);
-      if (!summary) return null;
-      const thread = await this.readThread(threadId);
-      if (!thread?.turns?.length) return null;
-      const target = thread.turns.find((item) => item.startedAt === startedAt);
-      if (!target) return null;
-      target.metrics = cloneTurnMetrics(metrics);
-      thread.updatedAt = now;
-      await this.writeThread(thread, index.filter((entry) => entry.id !== thread.id), settings, now, summary);
-      return thread;
-    });
-  }
-
   async remove(id) {
     if (!this.storage) return [];
     await this.ensureMigrated();

@@ -2542,12 +2542,16 @@ export class AgentLoop {
     const queryAbortController = new AbortController();
     this.turnAbortController = queryAbortController;
     const queryStartedAt = Date.now();
+    const activeStepMetric = this.stepMetric;
     const queryPromise = this.bridgeClient.queryAction(
       this.buildActionQuery(snapshot, logs, repeatNote, {
         ...stepQueryOptions,
         resultSchemaError: initialValidation.reason,
       }),
-      { signal: queryAbortController.signal },
+      {
+        signal: queryAbortController.signal,
+        onAbortedResult: (msg) => this.recordAbortedQueryMetrics(activeStepMetric, msg),
+      },
     );
     let rawRetryResponse;
     try {

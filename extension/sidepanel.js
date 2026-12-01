@@ -1681,6 +1681,9 @@ async function executeAgentTurn(goal, turn, options) {
     });
     if (savedThread) {
       turn.historyRecord = { threadId: savedThread.id, startedAt: turnData.startedAt };
+      if (turn.runMetrics && turn.runMetrics !== turnData.metrics) {
+        runHistoryStore.updateTurnMetrics(savedThread.id, turnData.startedAt, turn.runMetrics).catch(() => {});
+      }
     }
     options?.onSaved?.(savedThread);
     if (isScheduled) {
