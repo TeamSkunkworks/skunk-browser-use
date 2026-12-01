@@ -3,7 +3,7 @@ import { ignoreErrorAsync } from './ignore-error.js';
 import { hashText, pageSignature, stallSignature } from './page-fingerprint.js';
 import { clipSnippet, clipText, formatDownloadContent, MAX_DOWNLOAD_BYTES, parseExtractedTableBody, publicPageUrl, utf8ByteLength } from './page-tools.js';
 import { accumulateBridgeMetrics, createStepMetric, summarizeRunMetrics } from './run-metrics.js';
-import { LOCAL_ACTIONS, normalizeExecScope } from './exec-scope.js';
+import { LOCAL_ACTIONS, READ_ONLY_ACTIONS as READ_ONLY_SCOPE_ACTIONS, normalizeExecScope } from './exec-scope.js';
 import { modelScreenAllowed, modelScreenFrameFits, shouldSendModelFrame } from './screen-capture.js';
 import { captureReplayStep, normalizeReplayPath, replayGuard, replayPathContainsInput, resolveReplayAction, sameReplayGuard } from './replay.js';
 import { createSecretVault } from '../secret-values.js';
@@ -30,6 +30,8 @@ import { LIMIT_OUTCOME } from './limit-outcomes.js';
 import { normalizeResultSchema, parseResultJson, validateResultAgainstSchema, validateStructuredAnswer } from './result-schema.js';
 
 export { pageSignature, stallSignature };
+
+const READ_ONLY_SCOPE_ERROR = '읽기 전용 범위에서는 이 동작을 실행할 수 없습니다.';
 
 const SCHEDULED_ALLOWED_RISK_KINDS = new Set([
   'new_origin', 'history_navigation', 'javascript', 'site_tool', 'drag',
@@ -1253,6 +1255,13 @@ export class AgentLoop {
 
     let discardedObservations = 0;
     try {
+      if (this.activeReplay?.steps.some(({ action }) => this.actionScopeError(action))) {
+        this.activeReplay = null;
+        this.replayRecordingInvalid = true;
+        const reason = '읽기 전용 범위에서 허용하지 않는 동작이 있어 저장된 경로를 재생하지 않고 일반 에이전트로 전환했습니다.';
+        this.history.push({ step: this.currentStep, action: 'replay', status: 'interrupted', reason });
+        this.onStatusChange({ status: 'running', text: reason });
+      }
       while (this.isRunning && !this.isStopped) {
         if (this.pauseRequested) {
           await this.enterPause();
@@ -1631,6 +1640,16 @@ export class AgentLoop {
         const actionType = action.action?.toLowerCase();
         const modelReason = [bridgeResponse.action.reason, bridgeResponse.reasoning].filter(Boolean).join('\n');
 
+        const scopeError = this.actionScopeError(action);
+        if (scopeError) {
+          const failure = this.recordFailure(snapshot, action, scopeError);
+          if (failure?.aborted) {
+            this.stop();
+            return { success: false, reason: failure.reason };
+          }
+          continue;
+        }
+
         if (actionType === 'done') {
           let answer = extractDoneAnswer(bridgeResponse.action, this.resultSchema)
             || bridgeResponse.action.reason
@@ -1830,7 +1849,7 @@ export class AgentLoop {
 
   async runBatch(snapshot, action, modelReason) {
     const subActions = Array.isArray(action?.actions) ? action.actions : [];
-    const scopeError = this.goalActionError(action);
+    const scopeError = this.actionScopeError(action) || this.goalActionError(action);
     if (scopeError) {
       const failure = this.recordFailure(snapshot, action, scopeError);
       return failure?.aborted ? failure : { ok: false };
@@ -2809,6 +2828,12 @@ export class AgentLoop {
     return mcpGoalHostAllowed(tab?.pendingUrl || tab?.url, this.mcpAllowedHosts) ? '' : 'mcp_host_not_allowed';
   }
 
+  actionScopeError(action) {
+    return this.scope === 'read-only' && !READ_ONLY_SCOPE_ACTIONS.includes(action?.action?.toLowerCase())
+      ? READ_ONLY_SCOPE_ERROR
+      : '';
+  }
+
   goalActionError(action) {
     if (!this.mcpGoal) return '';
     const reason = mcpGoalActionError(action, { allowedHosts: this.mcpAllowedHosts });
@@ -2846,6 +2871,8 @@ export class AgentLoop {
   }
 
   async dispatchAction(action, targetElement) {
+    const actionScopeError = this.actionScopeError(action);
+    if (actionScopeError) return { ok: false, reason: actionScopeError };
     if (this.mcpGoal) {
       const scopeError = await this.guardGoalAction(action, targetElement);
       if (scopeError) return { ok: false, reason: scopeError };
