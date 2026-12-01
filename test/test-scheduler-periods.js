@@ -242,6 +242,30 @@ test('interval schedules handle DST gaps, saves during gaps and repeated local t
       }
       assert.deepEqual(fires, ['2026-11-01T05:30:00.000Z', '2026-11-01T07:30:00.000Z']);
     });
+    await withScheduler(async (s) => {
+      const local = (hour, minute) => new Date(2026, 2, 8, hour, minute);
+      await s.saveShortcut(shortcutFor('sc_gap_catchup', interval({
+        intervalHours: 1, startTime: '00:30', endTime: '06:00',
+      })), local(0, 40));
+      const dueAt310 = await s.checkDueSchedules(local(3, 10));
+      assert.equal(dueAt310.length, 1);
+      assert.equal(dueAt310[0].occurrenceTimestamp, local(1, 30).getTime());
+      await s.markExecuted('sc_gap_catchup', local(3, 10));
+      assert.deepEqual(await dueIds(s, local(3, 15)), []);
+      const dueAt330 = await s.checkDueSchedules(local(3, 30));
+      assert.equal(dueAt330.length, 1);
+      assert.equal(dueAt330[0].occurrenceTimestamp, local(3, 30).getTime());
+      await s.markExecuted('sc_gap_catchup', local(3, 30));
+      assert.deepEqual(await dueIds(s, local(3, 35)), []);
+    });
+    await withScheduler(async (s) => {
+      await s.saveShortcut(shortcutFor('sc_fall_catchup', interval({
+        intervalHours: 1, startTime: '00:30', endTime: '06:00',
+      })), new Date('2026-10-31T12:00:00-04:00'));
+      const due = await s.checkDueSchedules(new Date('2026-11-01T06:15:00.000Z'));
+      assert.equal(due.length, 1);
+      assert.equal(due[0].occurrenceTimestamp, new Date('2026-11-01T05:30:00.000Z').getTime());
+    });
   } finally {
     if (previousTZ === undefined) delete process.env.TZ;
     else process.env.TZ = previousTZ;

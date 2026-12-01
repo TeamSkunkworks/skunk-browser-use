@@ -198,13 +198,28 @@ function getMostRecentOccurrence(sched, now) {
     if (!validInterval(sched)) return null;
     const start = clockMinutes(sched.startTime);
     const end = clockMinutes(sched.endTime);
-    const current = now.getHours() * 60 + now.getMinutes();
-    const previousDay = current < start;
-    const latest = previousDay ? end : Math.min(current, end);
-    const minutes = start + Math.floor((latest - start) / (sched.intervalHours * 60)) * sched.intervalHours * 60;
-    const occurrence = new Date(now.getFullYear(), now.getMonth(), now.getDate() - Number(previousDay),
-      Math.floor(minutes / 60), minutes % 60, 0, 0);
-    return occurrence.getTime() <= now.getTime() ? occurrence : null;
+    const step = sched.intervalHours * 60;
+    const lastMinutes = start + Math.floor((end - start) / step) * step;
+    const nowMs = now.getTime();
+    for (const dayOffset of [0, 1]) {
+      for (let minutes = lastMinutes; minutes >= start; minutes -= step) {
+        const hour = Math.floor(minutes / 60);
+        const minute = minutes % 60;
+        const occurrence = new Date(now.getFullYear(), now.getMonth(), now.getDate() - dayOffset,
+          hour, minute, 0, 0);
+        if (occurrence.getTime() <= nowMs) return occurrence;
+        const earlier = new Date(occurrence.getTime() - 3600000);
+        if (earlier.getTime() <= nowMs
+          && earlier.getFullYear() === occurrence.getFullYear()
+          && earlier.getMonth() === occurrence.getMonth()
+          && earlier.getDate() === occurrence.getDate()
+          && earlier.getHours() === occurrence.getHours()
+          && earlier.getMinutes() === occurrence.getMinutes()) {
+          return earlier;
+        }
+      }
+    }
+    return null;
   }
 
   if (sched.type === 'daily') {
