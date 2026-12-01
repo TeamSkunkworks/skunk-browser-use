@@ -110,7 +110,7 @@ export function modifierBits(modifiers) {
   return modifierNames(modifiers).reduce((mod, name) => mod | (MODIFIER_BITS.get(name) || 0), 0);
 }
 
-const DIALOG_EXEMPT_METHODS = new Set(['Page.handleJavaScriptDialog', 'Target.getTargetInfo']);
+const DIALOG_EXEMPT_METHODS = new Set(['Page.handleJavaScriptDialog', 'Target.getTargetInfo', 'Page.getFrameTree']);
 
 const LONG_LIVED_REQUEST_TYPES = new Set(['EventSource', 'WebSocket', 'Ping']);
 const OOPIF_NETWORK_RESOURCE_TYPES = new Set(['Document', 'XHR', 'Fetch', 'EventSource', 'WebSocket']);
@@ -826,6 +826,7 @@ export class CdpController {
   constructor() {
     this.secretVault = createSecretVault([]);
     this.session = null;
+    this.mainDocumentRevision = 0;
     this.commandTimeoutMs = 60000;
     this.uploadDirectoryWaitMs = UPLOAD_DIRECTORY_WAIT_MS;
     this.panelShotTimeoutMs = 4000;
@@ -851,6 +852,7 @@ export class CdpController {
     this.networkRowLoaders = new WeakMap();
     this.documentRequestSessions = new Map();
     this.mainDocumentLoaderId = null;
+    this.mainDocumentRevision++;
     this.downloads = [];
     this.childSessions = new Map();
     this.pendingRequests = new Map();
@@ -1075,6 +1077,7 @@ export class CdpController {
           return;
         }
         if (method === 'Page.frameNavigated' && !source.sessionId && params?.frame && !params.frame.parentId) {
+          this.mainDocumentRevision++;
           this.sessionCrashed = false;
           for (const key of this.frameRefSlots?.keys() || []) {
             if (key.startsWith(`${tabId}:`)) this.frameRefSlots.delete(key);
@@ -2732,6 +2735,16 @@ export class CdpController {
       networkLogs: this.networkLogs.slice(-20),
       downloadText: this.downloadDetail(),
     };
+  }
+
+  async readMainDocument(tabId) {
+    return this.withSession(tabId, async (target) => {
+      const revision = this.mainDocumentRevision;
+      const result = await this.sendCommand(target, 'Page.getFrameTree', {}, 2000);
+      const frame = result?.frameTree?.frame;
+      if (!frame?.id || !frame.loaderId || !frame.url || revision !== this.mainDocumentRevision) return null;
+      return { id: JSON.stringify([frame.id, frame.loaderId, revision]), url: frame.url };
+    });
   }
 
   async takeSnapshot(tabId) {

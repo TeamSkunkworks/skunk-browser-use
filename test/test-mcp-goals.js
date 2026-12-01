@@ -43,6 +43,10 @@ function harness(t, { getStorage = async () => ({}) } = {}) {
   };
   t.after(() => { globalThis.chrome = previous; });
   const cdp = {
+    async readMainDocument(id) {
+      const { url } = await getTab(id);
+      return { id: `${id}:${url}`, url };
+    },
     async takeSnapshot(id) {
       calls.snapshots.push(id);
       return { url: (await getTab(id)).url, title: 'Target', visibleText: 'Page text', interactiveElements: [{ ref: 1, tag: 'button', text: 'Continue' }] };
