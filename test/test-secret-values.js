@@ -126,16 +126,21 @@ test('a click on an element with a registered secret in its identity is not save
 
 for (const action of ['navigate', 'new_tab']) {
   test(`${action} blocks URLs containing a registered secret before calling Chrome`, async () => {
-    for (const value of [SECRET, SECRET.replace('!', '%21')]) {
+    const spacedSecret = 'Vault-Pass 7Qz!';
+    for (const [secret, queryValue] of [
+      [SECRET, SECRET],
+      [SECRET, SECRET.replace('!', '%21')],
+      [spacedSecret, 'Vault-Pass+7Qz%21'],
+    ]) {
       const { result, navigations, exposed } = await runAgent({
         url: LOGIN,
-        entries: PW_ON_LOGIN,
-        actions: [{ action, url: `https://login.example.com/next?key=${value}` }, { action: 'done', message: 'Finished' }],
+        entries: [{ ...PW_ON_LOGIN[0], value: secret }],
+        actions: [{ action, url: `https://login.example.com/next?key=${queryValue}` }, { action: 'done', message: 'Finished' }],
       });
       assert.equal(result.success, true);
       assert.deepEqual(navigations, []);
       assert.match(exposed, /secret_in_navigation_url/);
-      assertNoLeak(exposed, [SECRET]);
+      assertNoLeak(exposed, [secret]);
     }
   });
 }

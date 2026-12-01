@@ -3005,6 +3005,11 @@ export class AgentLoop {
           if (this.secretVault.entries.some(({ value }) => action.url.includes(value) || dest.includes(value) || decoded.includes(value))) {
             return { ok: false, reason: 'secret_in_navigation_url' };
           }
+          for (const queryValue of new URL(dest).searchParams.values()) {
+            if (this.secretVault.entries.some(({ value }) => queryValue.includes(value))) {
+              return { ok: false, reason: 'secret_in_navigation_url' };
+            }
+          }
         }
         if (actionType === 'navigate') {
           if (typeof chrome === 'undefined' || !chrome.tabs?.update) {
