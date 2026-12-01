@@ -747,6 +747,29 @@ test('settings refuse to save a value containing a reference and keep the form f
   }
 });
 
+test('editing an existing reference-containing value allows metadata changes but rejects a reference-containing replacement', async () => {
+  const entry = { name: 'legacy', value: 'prefix {{secret:other}} suffix', domains: ['example.com'] };
+  const harness = secretSettingsHarness({ secretValues: [entry] });
+  try {
+    const { elements, settings, stored } = harness;
+    await settings.load();
+    elements.list.children[0].children[1].onclick();
+    elements.nameInput.value = 'renamed';
+    elements.domainsInput.value = 'login.example.com';
+    elements.valueInput.value = '{{secret:replacement}}';
+    await elements.saveButton.onclick();
+    assert.deepEqual(stored.secretValues, [entry]);
+    assert.match(elements.error.textContent, /원문과 구분할 수 없어/);
+
+    elements.valueInput.value = '';
+    await elements.saveButton.onclick();
+    assert.deepEqual(stored.secretValues, [{ name: 'renamed', value: entry.value, domains: ['login.example.com'] }]);
+    assert.equal(elements.error.textContent, '');
+  } finally {
+    harness.restore();
+  }
+});
+
 test('a save with an invalid domain is refused and the typed form stays filled', async () => {
   const harness = secretSettingsHarness({});
   try {

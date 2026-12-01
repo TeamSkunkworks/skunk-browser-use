@@ -129,7 +129,7 @@ export function createSecretSettings({ elements, onChange }) {
           return null;
         }
         const record = { name, value: typedValue || current.value, domains };
-        if (containsSecretValueReference(record.value)) {
+        if (containsSecretValueReference(typedValue)) {
           setError(t('secret.referenceInValue'));
           return null;
         }
