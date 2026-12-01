@@ -883,9 +883,11 @@ async function testLocalFailureRecovery() {
   console.log('OK distinct failed files recover; identical retries stop; local errors reach the panel and model.');
 }
 
-async function testBridgeLocalActionProtocol() {
+async function testBridgeLocalActionProtocol(t) {
   console.log('\n[TEST] the bridge enforces the scope for local_action messages...');
   ensureMockAgy();
+  const logs = [];
+  t.mock.method(console, 'log', (...args) => logs.push(args.join(' ')));
   const dir = tempDir();
   fs.writeFileSync(path.join(dir, 'note.txt'), 'x');
   const bridge = await startBridge(0);
@@ -915,7 +917,7 @@ async function testBridgeLocalActionProtocol() {
     assert.strictEqual(widened.success, false);
     assert.match(widened.error, /wider than/);
 
-    const denied = await reply({ id: 'l1', scope: 'browser', action: { action: 'system_info' } });
+    const denied = await reply({ id: 'l1', scope: 'browser', action: { action: 'list_dir', path: dir } });
     assert.strictEqual(denied.success, false);
     assert.match(denied.error, /not allowed in the "browser" scope/);
 
@@ -925,6 +927,7 @@ async function testBridgeLocalActionProtocol() {
     const listed = await reply({ id: 'l3', scope: 'local-read', action: { action: 'list_dir', path: dir } });
     assert.strictEqual(listed.success, true);
     assert.match(listed.detail, /note\.txt/);
+    assert.doesNotMatch(logs.join('\n'), /list_dir/);
 
     const client = new BridgeClient({ port: bridge.port, token: bridge.token, queryTimeoutMs: 20000 });
     await client.connect();
@@ -1444,7 +1447,7 @@ for (const fn of [
   testBridgeRejectsForeignOrigin,
   testSecretTokenFileIsProtected,
 ]) {
-  test(fn.name, () => fn());
+  test(fn.name, (t) => fn(t));
 }
 
 test('agy status check decodes a multibyte login hint split across stderr chunks', async () => {
