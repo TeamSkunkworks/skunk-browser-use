@@ -3295,6 +3295,8 @@ async function testDebuggerSession() {
   for (const [methodName, point] of [
     ['click', { x: 800, y: 6 }],
     ['doubleClick', { x: -1, y: 6 }],
+    ['doubleClick', { x: -0.1, y: 6 }],
+    ['click', { x: 799.9, y: 6 }],
     ['rightClick', { x: 5, y: 600 }],
   ]) {
     atCalls.length = 0;
@@ -3408,7 +3410,9 @@ async function testDebuggerSession() {
     } else if (method === 'Page.createIsolatedWorld') {
       cb({ executionContextId: 1 });
     } else if (method === 'Runtime.evaluate') {
-      const value = params.expression === 'document.visibilityState' ? hiddenPage.state : { ok: true, x: 12, y: 34 };
+      const value = params.expression === 'document.visibilityState' ? hiddenPage.state : {
+        ok: true, x: 12, y: 34, synthetic: hiddenPage.state === 'hidden',
+      };
       cb({ result: { value } });
     } else cb({});
   };
@@ -3865,6 +3869,45 @@ function testModelScreenshotCoordinateConversion() {
     assert.ok(scaledDrag.detail.includes('to image (640, 320) -> css (1000, 500)'));
     assert.ok(dispatched.some((e) => e.type === 'mousePressed' && e.x === 100 && e.y === 50));
     assert.ok(dispatched.some((e) => e.type === 'mouseReleased' && e.x === 1000 && e.y === 500));
+
+    const root = { tabId: 8 };
+    const child = { tabId: 8, sessionId: 'child' };
+    const dragController = new CdpController();
+    dragController.withSession = async (_tabId, run) => run(root);
+    dragController.resolveRefPoint = async () => ({ ok: true, x: 15, y: 25, inputTarget: child });
+    dragController.evaluate = async (target, expression) => expression === 'document.visibilityState'
+      ? 'visible'
+      : (target === root ? { width: 800, height: 600 } : { width: 200, height: 100 });
+    let quad = [100, 50, 300, 50, 300, 150, 100, 150];
+    const input = [];
+    dragController.sendCommand = async (target, method, params) => {
+      if (method === 'Page.getFrameTree' && target === child) return { frameTree: { frame: { id: 'frame-child' } } };
+      if (method === 'DOM.getFrameOwner' && target === root && params.frameId === 'frame-child') return { backendNodeId: 1 };
+      if (method === 'DOM.getBoxModel' && target === root && params.backendNodeId === 1) return { model: { content: quad } };
+      if (method.startsWith('Input.')) input.push({ target, ...params });
+      return {};
+    };
+    for (const [params, expected] of [
+      [{ ref: 1, toX: 160, toY: 90 }, [[15, 25], [60, 40]]],
+      [{ x: 160, y: 90, toRef: 1 }, [[60, 40], [15, 25]]],
+    ]) {
+      input.length = 0;
+      assert.equal((await dragController.drag(8, params)).ok, true);
+      assert.deepEqual(input.filter(({ type }) => type === 'mousePressed' || type === 'mouseReleased')
+        .map(({ target, x, y }) => [target, x, y]), expected.map(([x, y]) => [child, x, y]));
+    }
+    input.length = 0;
+    for (const params of [
+      { ref: 1, toX: 299.9, toY: 90 },
+      { ref: 1, toX: 90, toY: 90 },
+      { x: -0.1, y: 10, toX: 20, toY: 20 },
+      { x: 20, y: 20, toX: 800, toY: 20 },
+    ]) {
+      assert.deepEqual(await dragController.drag(8, params), { ok: false, reason: 'out_of_view' });
+    }
+    quad = [100, 50, 300, 55, 300, 155, 100, 150];
+    assert.deepEqual(await dragController.drag(8, { ref: 1, toX: 160, toY: 90 }), { ok: false, reason: 'cross_frame_drag' });
+    assert.deepEqual(input, []);
 
     inspectExpr = '';
     await ctl.inspectPoint(8, { x: 922, y: 38 });
@@ -10069,20 +10112,28 @@ async function testInstantScrollBeforeClick() {
   const hoverDoc = {
     querySelector(sel) { return String(sel).includes('2') ? hoverTarget : null; },
     querySelectorAll() { return []; },
+    elementFromPoint() { return hoverTarget; },
   };
+  hoverDoc.defaultView = {};
+  hoverDoc.defaultView.top = hoverDoc.defaultView;
   hoverTarget.ownerDocument = hoverDoc;
-  const previousMouseEvent = globalThis.MouseEvent;
-  globalThis.MouseEvent = function MouseEvent() {};
-  let hovered;
-  try {
-    hovered = new Function('document', `return ${buildHoverScript(2)}`)(hoverDoc);
-  } finally {
-    if (previousMouseEvent) globalThis.MouseEvent = previousMouseEvent;
-    else delete globalThis.MouseEvent;
-  }
+  const events = [];
+  hoverTarget.dispatchEvent = (event) => events.push([event.type, event.bubbles]);
+  const runHover = new Function('document', 'MouseEvent', `return ${buildHoverScript(2)}`);
+  const MouseEvent = function (type, { bubbles = false }) {
+    Object.assign(this, { type, bubbles });
+  };
+  const hovered = runHover(hoverDoc, MouseEvent);
   assert.strictEqual(hovered.ok, true);
   assert.strictEqual(hovered.x, 10);
   assert.strictEqual(hovered.y, 15);
+  assert.deepStrictEqual(events, []);
+  hoverDoc.elementFromPoint = () => ({});
+  assert.deepStrictEqual(runHover(hoverDoc, MouseEvent), { ok: false, reason: 'covered' });
+  assert.deepStrictEqual(events, []);
+  hoverDoc.visibilityState = 'hidden';
+  assert.strictEqual(runHover(hoverDoc, MouseEvent).ok, true);
+  assert.deepStrictEqual(events, [['mouseover', true], ['mouseenter', false]]);
 
   const foundEl = {
     innerText: 'Price list',
@@ -22615,7 +22666,10 @@ async function testSaveDownloadAction() {
 }
 
 function testScrollRefCrossesShadowBoundaries() {
+  let ownerDocument;
   const runScrollRef = (ref, dy, rootDocument, windowObj) => {
+    ownerDocument = rootDocument;
+    rootDocument.defaultView = windowObj;
     const script = buildScrollRefScript(ref, 0, dy);
     return new Function('window', 'document', `return (${script});`)(windowObj, rootDocument);
   };
@@ -22635,6 +22689,7 @@ function testScrollRefCrossesShadowBoundaries() {
     shadowRoot = null,
   } = {}) => ({
     tagName,
+    get ownerDocument() { return ownerDocument; },
     style: { overflowY, overflowX: 'visible', position },
     scrollHeight,
     clientHeight,
@@ -22662,6 +22717,26 @@ function testScrollRefCrossesShadowBoundaries() {
       this.scrollY += top;
     },
   });
+
+  {
+    const childView = makeWin();
+    const childDoc = {
+      documentElement: makeBox(),
+      defaultView: childView,
+      querySelector: () => button,
+      querySelectorAll: () => [],
+    };
+    const button = { ...makeBox({ parentElement: childDoc.documentElement }), ownerDocument: childDoc };
+    const parentDoc = {
+      documentElement: makeBox(),
+      querySelector: () => null,
+      querySelectorAll: (selector) => selector === 'iframe, frame' ? [{ contentDocument: childDoc }] : [],
+    };
+    const parentView = makeWin();
+    assert.deepStrictEqual(runScrollRef(1, 300, parentDoc, parentView), { ok: true, target: 'window', moved: true });
+    assert.strictEqual(childView.scrollY, 300);
+    assert.strictEqual(parentView.scrollY, 0);
+  }
 
   {
     const shadowScroller = makeBox({ overflowY: 'auto', scrollHeight: 1000, clientHeight: 200 });
@@ -22811,6 +22886,7 @@ async function testHoverFrameOffsetApplied() {
     this.type = type;
     this.init = init;
   };
+  let crossOriginHit;
   try {
     const topTarget = {
       scrollIntoView() {},
@@ -22819,9 +22895,11 @@ async function testHoverFrameOffsetApplied() {
       style: {},
     };
     const topWin = {};
+    topWin.top = topWin;
     const topDoc = {
       defaultView: topWin,
       querySelector: (sel) => (String(sel).includes('1') ? topTarget : null),
+      elementFromPoint: () => topTarget,
     };
     topTarget.ownerDocument = topDoc;
     const topHit = new Function('document', `return ${buildHoverScript(1)}`)(topDoc);
@@ -22834,11 +22912,13 @@ async function testHoverFrameOffsetApplied() {
       clientTop: 10,
       getBoundingClientRect: () => ({ x: 160, y: 80, width: 300, height: 180 }),
       ownerDocument: {
+        elementFromPoint: () => frameElement,
         defaultView: {
           getComputedStyle: () => ({ paddingLeft: '8px', paddingTop: '8px' }),
         },
       },
     };
+    frameElement.ownerDocument.defaultView.top = frameElement.ownerDocument.defaultView;
     const childTarget = {
       scrollIntoView() {},
       getBoundingClientRect: () => ({ x: 40, y: 30, width: 80, height: 36 }),
@@ -22848,18 +22928,23 @@ async function testHoverFrameOffsetApplied() {
     const childDoc = {
       defaultView: { frameElement },
       querySelector: (sel) => (String(sel).includes('8') ? childTarget : null),
+      elementFromPoint: () => childTarget,
     };
     childTarget.ownerDocument = childDoc;
     const sameOriginHit = new Function('document', `return ${buildHoverScript(8)}`)(childDoc);
     assert.deepStrictEqual(sameOriginHit, { ok: true, x: 258, y: 146, frameOffsetApplied: true });
+
+    childDoc.defaultView = { frameElement: null, top: topWin };
+    crossOriginHit = new Function('document', `return ${buildHoverScript(8)}`)(childDoc);
+    assert.deepStrictEqual(crossOriginHit, { ok: false, reason: 'covered' });
   } finally {
     if (previousMouseEvent) globalThis.MouseEvent = previousMouseEvent;
     else delete globalThis.MouseEvent;
   }
 
   for (const scenario of [
-    { name: 'same-origin', hit: { ok: true, x: 258, y: 146, frameOffsetApplied: true }, expectFrameOffset: false, expectedMove: { x: 258, y: 146 } },
-    { name: 'cross-origin', hit: { ok: true, x: 80, y: 48, frameOffsetApplied: false }, expectFrameOffset: true, expectedMove: { x: 258, y: 146 } },
+    { name: 'same-origin', hit: { ok: true, x: 258, y: 146, frameOffsetApplied: true }, expectedMove: { x: 258, y: 146 } },
+    { name: 'cross-origin', hit: crossOriginHit },
   ]) {
     const ctl = new CdpController();
     const calls = [];
@@ -22871,16 +22956,15 @@ async function testHoverFrameOffsetApplied() {
       frameOffsetCalls += 1;
       return { x: 178, y: 98 };
     };
-    ctl.isPageHidden = async () => false;
     ctl.sendCommand = async (_target, method, params) => {
       calls.push({ method, params });
       return {};
     };
     const res = await ctl.hover(1, { ref: 8, frameId: 'frame-1' });
-    assert.strictEqual(res.ok, true, scenario.name);
-    assert.strictEqual(frameOffsetCalls, scenario.expectFrameOffset ? 1 : 0, scenario.name);
+    assert.deepStrictEqual(res, scenario.hit, scenario.name);
+    assert.strictEqual(frameOffsetCalls, 0, scenario.name);
     const move = calls.find((c) => c.method === 'Input.dispatchMouseEvent' && c.params?.type === 'mouseMoved');
-    assert.deepStrictEqual(move?.params, { type: 'mouseMoved', ...scenario.expectedMove }, scenario.name);
+    assert.deepStrictEqual(move?.params, scenario.expectedMove && { type: 'mouseMoved', ...scenario.expectedMove }, scenario.name);
   }
 }
 
@@ -22925,11 +23009,13 @@ async function testScaledFrameOffsetApplied() {
       clientTop: 10,
       getBoundingClientRect: () => ({ x: 100, y: 50, width: 600, height: 360 }),
       ownerDocument: {
+        elementFromPoint: () => scaledFrame,
         defaultView: {
           getComputedStyle: () => ({ paddingLeft: '8px', paddingTop: '8px' }),
         },
       },
     };
+    scaledFrame.ownerDocument.defaultView.top = scaledFrame.ownerDocument.defaultView;
 
     const elementFromPointCalls = [];
     const childTarget = {
@@ -22963,7 +23049,7 @@ async function testScaledFrameOffsetApplied() {
 
     const clickHit = new Function('document', 'window', `return ${buildResolveAndClickScript(8)}`)(childDoc, childWin);
     assert.deepStrictEqual(clickHit, { ok: true, x: 296, y: 182, frameOffsetApplied: true });
-    assert.deepStrictEqual(elementFromPointCalls, [{ px: 80, py: 48 }]);
+    assert.deepStrictEqual(elementFromPointCalls, [{ px: 80, py: 48 }, { px: 80, py: 48 }]);
 
     const nestedCalls = [];
     const nestedTarget = {

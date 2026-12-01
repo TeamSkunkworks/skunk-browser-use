@@ -242,6 +242,30 @@ test('interval schedules handle DST gaps, saves during gaps and repeated local t
       }
       assert.deepEqual(fires, ['2026-11-01T05:30:00.000Z', '2026-11-01T07:30:00.000Z']);
     });
+    await withScheduler(async (s) => {
+      const local = (hour, minute) => new Date(2026, 2, 8, hour, minute);
+      await s.saveShortcut(shortcutFor('sc_gap_catchup', interval({
+        intervalHours: 1, startTime: '00:30', endTime: '06:00',
+      })), local(0, 40));
+      const dueAt310 = await s.checkDueSchedules(local(3, 10));
+      assert.equal(dueAt310.length, 1);
+      assert.equal(dueAt310[0].occurrenceTimestamp, local(1, 30).getTime());
+      await s.markExecuted('sc_gap_catchup', local(3, 10));
+      assert.deepEqual(await dueIds(s, local(3, 15)), []);
+      const dueAt330 = await s.checkDueSchedules(local(3, 30));
+      assert.equal(dueAt330.length, 1);
+      assert.equal(dueAt330[0].occurrenceTimestamp, local(3, 30).getTime());
+      await s.markExecuted('sc_gap_catchup', local(3, 30));
+      assert.deepEqual(await dueIds(s, local(3, 35)), []);
+    });
+    await withScheduler(async (s) => {
+      await s.saveShortcut(shortcutFor('sc_fall_catchup', interval({
+        intervalHours: 1, startTime: '00:30', endTime: '06:00',
+      })), new Date('2026-10-31T12:00:00-04:00'));
+      const due = await s.checkDueSchedules(new Date('2026-11-01T06:15:00.000Z'));
+      assert.equal(due.length, 1);
+      assert.equal(due[0].occurrenceTimestamp, new Date('2026-11-01T05:30:00.000Z').getTime());
+    });
   } finally {
     if (previousTZ === undefined) delete process.env.TZ;
     else process.env.TZ = previousTZ;
@@ -256,6 +280,15 @@ test('interval schedule is suppressed outside the window and resumes at the next
   assert.deepEqual(await dueIds(s, at(11, 20, 0)), []);
   assert.deepEqual(await dueIds(s, at(12, 8, 0)), []);
   assert.deepEqual(await dueIds(s, at(12, 9, 0)), ['sc_every']);
+}));
+
+test('an interval occurrence still awaiting dispatch stays pending outside its window', () => withScheduler(async (s) => {
+  await s.saveShortcut(shortcutFor('sc_every', interval()), at(10, 8, 0));
+  const [item] = await s.checkDueSchedules(at(11, 18, 0));
+  const pending = new Map();
+
+  assert.deepEqual(await s.checkDueSchedules(at(11, 18, 1), pending), []);
+  assert.equal(pending.get(item.id), item.occurrenceTimestamp);
 }));
 
 test('interval settings edit keeps the already-passed occurrence from firing retroactively', () => withScheduler(async (s) => {

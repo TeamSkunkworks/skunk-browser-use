@@ -1000,6 +1000,77 @@ run('숨겨진 실행 지표는 로그를 열 때 생성하고 다시 열어도 
     assert.strictEqual(await page.evaluate(() => window.__metricsRow === document.querySelector('.turn-logs tbody tr')), true);
   }));
 
+for (const reducedMotion of ['reduce', 'no-preference']) {
+  run(`모션 설정(${reducedMotion})에 따라 로그 스크롤과 실행 녹화 자동 재생을 제어한다`, () =>
+    openSidepanel({ bridge: answerWith('녹화 완료'), storage: { locale: 'ko' } }, async (page) => {
+      await page.emulateMedia({ reducedMotion });
+      await waitForReady(page);
+      await page.evaluate(async () => {
+        const { AgentLoop } = await import('./agent/agent-loop.js');
+        AgentLoop.prototype.start = async function () {
+          const canvas = document.createElement('canvas');
+          canvas.width = canvas.height = 16;
+          const context = canvas.getContext('2d');
+          for (const color of ['red', 'blue']) {
+            context.fillStyle = color;
+            context.fillRect(0, 0, 16, 16);
+            this.onObservation({ screenshot: canvas.toDataURL('image/jpeg').split(',')[1] });
+          }
+          return new Promise((resolve) => {
+            window.__finishRecording = () => resolve({ success: true, message: '녹화 완료' });
+          });
+        };
+      });
+      await submitGoal(page, GOAL);
+      await page.waitForFunction(() => Boolean(window.__finishRecording), null, { timeout: WAIT_MS });
+      assert.strictEqual(await page.locator('.agent-turn.is-running .turn-recording').isHidden(), true);
+      const image = page.locator('.run-gif');
+      assert.strictEqual(await image.getAttribute('src'), null);
+      await page.evaluate(() => window.__finishRecording());
+      await waitForText(page, '.recording-meta', 'GIF · 2 FRAMES');
+      await page.waitForFunction(() => document.querySelector('.run-gif').naturalWidth > 0, null, { timeout: WAIT_MS });
+      const initialSource = await image.getAttribute('src');
+      const reduce = reducedMotion === 'reduce';
+      assert.match(initialSource, reduce ? /^data:image\/jpeg;base64,/ : /^blob:/);
+
+      const scrolls = await page.evaluate(() => {
+        const calls = [];
+        for (const selector of ['.turn-logs', '.turn-recording']) {
+          const panel = document.querySelector(selector);
+          const scrollIntoView = panel.scrollIntoView.bind(panel);
+          panel.scrollIntoView = (options) => {
+            calls.push(options.behavior);
+            scrollIntoView(options);
+          };
+        }
+        document.querySelector('.tool-logs').click();
+        const recording = document.querySelector('.tool-recording');
+        recording.click();
+        recording.click();
+        return calls;
+      });
+      const behavior = reduce ? 'instant' : 'smooth';
+      assert.deepStrictEqual(scrolls, [behavior, behavior]);
+      assert.strictEqual(await image.getAttribute('src'), initialSource);
+
+      const play = page.locator('.recording-play');
+      assert.strictEqual(await play.isVisible(), reduce);
+      if (reduce) {
+        const downloadEvent = page.waitForEvent('download', { timeout: WAIT_MS });
+        await page.locator('.recording-download').click();
+        const download = await downloadEvent;
+        assert.match(download.suggestedFilename(), /^agy-run-\d+\.gif$/);
+        assert.match(fs.readFileSync(await download.path()).toString('ascii', 0, 6), /^GIF8[79]a$/);
+        assert.strictEqual(await image.getAttribute('src'), initialSource);
+
+        await play.click();
+        assert.match(await image.getAttribute('src'), /^blob:/);
+        await play.click();
+        assert.strictEqual(await image.getAttribute('src'), initialSource);
+      }
+    }));
+}
+
 run('실행 지표는 마지막 전송 상태를 보관하고 열린 로그의 행과 합계를 갱신한다', () =>
   openSidepanel({ bridge: answerWith('지표 확인 완료') }, async (page) => {
     await waitForReady(page);
@@ -3388,6 +3459,62 @@ run('접근성: 연결 배너 보조 정보와 코드 블록 언어 라벨의 �
 
     assert.ok(ratios.bannerRatio >= 4.5, `banner meta contrast ${ratios.bannerRatio} < 4.5`);
     assert.ok(ratios.codeRatio >= 4.5, `codeblock lang contrast ${ratios.codeRatio} < 4.5`);
+  }),
+);
+
+for (const uiTheme of ['dark', 'light']) run(`접근성: ${uiTheme} 테마에서 상한 도달·확인 필요 배지의 명도 대비가 WCAG AA(4.5:1) 이상이다`, () =>
+  openSidepanel({ storage: { uiTheme } }, async (page) => {
+    await page.waitForFunction((theme) => document.documentElement.dataset.theme === theme, uiTheme, { timeout: WAIT_MS });
+    const ratios = await page.evaluate(() => {
+      const parseRgba = (str) => {
+        const m = str.match(/[\d.]+/g).map(Number);
+        return [m[0], m[1], m[2], m[3] ?? 1];
+      };
+      const composite = (fg, bg) => {
+        const a = fg[3];
+        return [
+          fg[0] * a + bg[0] * (1 - a),
+          fg[1] * a + bg[1] * (1 - a),
+          fg[2] * a + bg[2] * (1 - a),
+          1,
+        ];
+      };
+      const toLinear = (c) => {
+        const v = c / 255;
+        return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+      };
+      const luminance = ([r, g, b]) => {
+        const [lr, lg, lb] = [r, g, b].map(toLinear);
+        return 0.2126 * lr + 0.7152 * lg + 0.0722 * lb;
+      };
+      const contrastRatio = (fg, bg) => {
+        const l1 = luminance(fg);
+        const l2 = luminance(bg);
+        return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+      };
+
+      const cardBg = parseRgba(getComputedStyle(document.body).backgroundColor);
+      const checkTone = (tone) => {
+        const el = document.createElement('span');
+        el.className = 'history-outcome';
+        el.dataset.tone = tone;
+        el.textContent = tone;
+        document.body.appendChild(el);
+        const style = getComputedStyle(el);
+        const bg = composite(parseRgba(style.backgroundColor), cardBg);
+        const fg = composite(parseRgba(style.color), bg);
+        el.remove();
+        return contrastRatio(fg, bg);
+      };
+
+      return {
+        pausedRatio: checkTone('paused'),
+        needsConfirmRatio: checkTone('needs_confirm'),
+      };
+    });
+
+    assert.ok(ratios.pausedRatio >= 4.5, `${uiTheme} paused badge contrast ${ratios.pausedRatio} < 4.5`);
+    assert.ok(ratios.needsConfirmRatio >= 4.5, `${uiTheme} needs_confirm badge contrast ${ratios.needsConfirmRatio} < 4.5`);
   }),
 );
 

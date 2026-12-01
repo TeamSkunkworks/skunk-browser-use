@@ -231,7 +231,7 @@ function listeningPort() {
   const addr = server.address();
   return addr && typeof addr === 'object' ? addr.port : PORT;
 }
-const MCP_BODY_LIMIT = 16384;
+const MCP_BODY_LIMIT = 65536;
 
 function mcpJson(res, status, body, headers = {}) {
   res.removeHeader('Access-Control-Allow-Origin');
@@ -298,10 +298,13 @@ async function handleMcpHttp(req, res) {
     raw = await readHttpBody(req, MCP_BODY_LIMIT);
   } catch (err) {
     const status = err.status || 400;
+    const message = status === 413
+      ? `요청 본문이 ${MCP_BODY_LIMIT}바이트 상한을 초과했습니다.`
+      : 'Parse error';
     mcpJson(
       res,
       status,
-      { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } },
+      { jsonrpc: '2.0', id: null, error: { code: -32700, message } },
       status === 413 ? { Connection: 'close' } : {},
     );
     return;
@@ -1145,7 +1148,6 @@ wss.on('connection', (ws) => {
         const abortCtrl = queryAbortCtrl;
         const slot = sessionSlot(ws, msg);
         const scope = normalizeExecScope(msg.scope);
-        const name = String(msg.action?.action || '');
         clearIdleClose(ws, slot);
         try {
           if (abortCtrl?.signal?.aborted) {
@@ -1154,12 +1156,12 @@ wss.on('connection', (ws) => {
           if (restriction) throw new Error('Local actions are forbidden for MCP goals');
           assertScopeNotWider(ws, msg.runId, scope, { requireRun: true });
           const detail = await runLocalAction(msg.action, { scope, signal: abortCtrl.signal });
-          console.log(`[Bridge] Local action ${name} (scope ${scope})`);
+          console.log(`[Bridge] Local action completed (scope ${scope})`);
           if (ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({ type: 'local_result', id: msg.id, success: true, detail }));
           }
         } catch (err) {
-          console.log(`[Bridge] Local action ${name} rejected: ${err.message}`);
+          console.log('[Bridge] Local action rejected');
           if (ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({ type: 'local_result', id: msg.id, success: false, error: err.message }));
           }

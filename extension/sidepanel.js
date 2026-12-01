@@ -16,7 +16,7 @@ import { renderHistorySummary } from './history-summary.js';
 import { syncBackgroundInert, trapTabFocus } from './drawer-focus.js';
 import { encodeGifInWorker } from './agent/gif-worker-client.js';
 import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, rasterizeGifFrames } from './agent/gif-frames.js';
-import { assignGifObjectUrl, revokeGifUrlsUnder } from './gif-object-url.js';
+import { assignGifObjectUrl, revokeGifObjectUrl, revokeGifUrlsUnder } from './gif-object-url.js';
 import { createSubmitGate, evaluateSubmitPrerequisites } from './submit-gate.js';
 import { slashQuery } from './slash-query.js';
 import { parseShortcutTemplate, resolveShortcutPrompt } from './shortcut-template.js';
@@ -48,6 +48,8 @@ import { RISKY_HOST_RULES_KEY, normalizeRiskyHostRules, riskyHostBlocksRunStart 
 import { AGENT_MODEL_SETTING_KEYS, agentCliName, agentCliPathEnv, agentSettingKey, normalizeAgentBackend } from './agent-backend.js';
 let previewPlanBeforeRun = false;
 let activeBatch = null;
+
+const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 
 const globalStatusDot = document.getElementById('globalStatusDot');
 const btnNewChat = document.getElementById('btnNewChat');
@@ -1666,6 +1668,7 @@ async function executeAgentTurn(goal, turn, options) {
       result: outcome === 'done' ? turn.answerText : turn.errorText,
       stepCount: turn.stepCount,
       steps: turn.historySteps,
+      observedHosts: loop ? [...loop.observedHosts] : [],
       metrics: turn.runMetrics,
       model: options.agent.model || 'default',
       effort: options.agent.effort,
@@ -2055,6 +2058,7 @@ function createAssistantTurn() {
         <span class="recording-title" data-i18n="turn.recording"></span>
         <span class="recording-meta"></span>
       </div>
+      <button type="button" class="tool-btn recording-play hidden"><span data-i18n="turn.recordingPlay"></span></button>
       <button type="button" class="icon-btn recording-download" data-i18n-aria-label="turn.recordingSave" data-i18n-title="turn.recordingSave">${icon('download', 16)}</button>
     </div>
     <div class="turn-logs hidden">
@@ -2106,6 +2110,7 @@ function createAssistantTurn() {
     gifImg: turnCard.querySelector('.run-gif'),
     gifFrames: [],
     gifBlob: null,
+    gifPreview: '',
     answerText: '',
     extractLoop: null,
     replayPath: null,
@@ -2167,6 +2172,20 @@ function wireTurnControls(turn) {
 
   turn.card.querySelector('.recording-thumb').onclick = () => {
     turn.recording.classList.toggle('is-expanded');
+  };
+  const playBtn = turn.recording.querySelector('.recording-play');
+  const playLabel = playBtn.firstElementChild;
+  playBtn.onclick = () => {
+    if (!turn.gifBlob || !turn.gifPreview) return;
+    const playing = turn.gifImg.src !== turn.gifPreview;
+    if (playing) {
+      revokeGifObjectUrl(turn.gifImg);
+      turn.gifImg.src = turn.gifPreview;
+    } else {
+      assignGifObjectUrl(turn.gifImg, turn.gifBlob);
+    }
+    playLabel.dataset.i18n = playing ? 'turn.recordingPlay' : 'turn.recordingStop';
+    applyTranslations(playBtn);
   };
   turn.card.querySelector('.recording-download').onclick = () => {
     if (turn.gifBlob) downloadBlob(turn.gifBlob, `agy-run-${Date.now()}.gif`);
@@ -2249,7 +2268,7 @@ function renderAnswer(container, message) {
 function togglePanel(button, panel) {
   const open = panel.classList.toggle('hidden') === false;
   button.setAttribute('aria-pressed', String(open));
-  if (open) panel.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  if (open) panel.scrollIntoView({ block: 'nearest', behavior: reducedMotion.matches ? 'instant' : 'smooth' });
 }
 
 function setTraceOpen(turn, open) {
@@ -2373,11 +2392,19 @@ async function finishRunGif(turn) {
   }
   turn.gifFrames = [];
   try {
+    const firstFrame = frames[0];
     const encoded = await rasterizeGifFrames(frames);
     if (!encoded.length) return;
     const bytes = await encodeGifInWorker(encoded, { delayCs: GIF_FRAME_DELAY_CS });
     const blob = new Blob([bytes], { type: 'image/gif' });
-    assignGifObjectUrl(turn.gifImg, blob);
+    if (reducedMotion.matches) {
+      turn.gifPreview = `data:image/jpeg;base64,${firstFrame}`;
+      turn.gifImg.src = turn.gifPreview;
+      turn.gifImg.hidden = false;
+      turn.recording.querySelector('.recording-play').classList.remove('hidden');
+    } else {
+      assignGifObjectUrl(turn.gifImg, blob);
+    }
     turn.gifBlob = blob;
     turn.recordingMeta.textContent = `GIF · ${encoded.length} FRAMES`;
     turn.recording.classList.remove('hidden');

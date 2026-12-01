@@ -54,11 +54,12 @@ export function createStatusVerifier({
       }
       return status;
     } catch (err) {
-      if (seq >= lastAppliedSeq) {
-        if (err?.code !== 'status_timeout') lastAppliedSeq = seq;
-        onBadgeChange?.(t('agy.badge.checkFailed'), 'warning');
-        onStateChange?.('error');
-      }
+      const timedOut = err?.code === 'status_timeout';
+      if (seq < lastAppliedSeq) return timedOut ? { reason: 'status_timeout' } : undefined;
+      if (!timedOut) lastAppliedSeq = seq;
+      onBadgeChange?.(t('agy.badge.checkFailed'), 'warning');
+      onStateChange?.('error');
+      if (timedOut) return { reason: 'status_timeout' };
     }
   }
 

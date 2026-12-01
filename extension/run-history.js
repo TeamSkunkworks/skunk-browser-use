@@ -78,8 +78,13 @@ function redactStepAction(action) {
 }
 
 function extractThreadDomains(turns) {
-  const domains = [];
-  const seen = new Set();
+  const domains = new Set();
+  for (const turn of turns) {
+    for (const host of turn?.observedHosts || []) {
+      domains.add(host);
+      if (domains.size >= MAX_INDEX_DOMAINS) return [...domains];
+    }
+  }
   for (const turn of turns) {
     for (const step of Array.isArray(turn?.steps) ? turn.steps : []) {
       const match = NAVIGATE_ACTION_PATTERN.exec(String(step?.action ?? ''));
@@ -92,17 +97,13 @@ function extractThreadDomains(turns) {
         if (!href) continue;
         const url = new URL(href);
         if ((url.protocol === 'http:' || url.protocol === 'https:') && url.hostname) {
-          const host = url.hostname.toLowerCase();
-          if (!seen.has(host)) {
-            seen.add(host);
-            domains.push(host);
-            if (domains.length >= MAX_INDEX_DOMAINS) return domains;
-          }
+          domains.add(url.hostname.toLowerCase());
+          if (domains.size >= MAX_INDEX_DOMAINS) return [...domains];
         }
       } catch {}
     }
   }
-  return domains;
+  return [...domains];
 }
 
 export function buildTurnRecord({
@@ -114,6 +115,7 @@ export function buildTurnRecord({
   result,
   stepCount,
   steps,
+  observedHosts,
   metrics,
   model,
   effort,
@@ -137,6 +139,13 @@ export function buildTurnRecord({
     status: entry.status || '',
   }));
   const keptMetricSteps = Array.isArray(metrics?.steps) ? metrics.steps.slice(-LIMITS.steps) : [];
+  const hosts = new Set();
+  for (const host of Array.isArray(observedHosts) ? observedHosts : []) {
+    try {
+      if (host && new URL(`https://${host}`).hostname === host) hosts.add(host);
+    } catch {}
+    if (hosts.size >= MAX_INDEX_DOMAINS) break;
+  }
   return {
     goal: clipSnippet(goal, LIMITS.goal),
     startedAt: Number(startedAt) || 0,
@@ -147,6 +156,7 @@ export function buildTurnRecord({
     result: clipSnippet(result, LIMITS.result),
     stepCount: Number.isFinite(stepCount) ? stepCount : logged.length,
     steps: kept,
+    ...(hosts.size ? { observedHosts: [...hosts] } : {}),
     metrics: metrics ? structuredClone({ steps: keptMetricSteps, totals: metrics.totals || null }) : null,
     model: model || '',
     effort: effort || '',
@@ -777,18 +787,18 @@ export class RunHistoryStore {
         }
       }
       const next = index.filter((entry) => !removeIds.has(entry.id));
-      if (next.length !== index.length) await this.storage.set({ [HISTORY_INDEX_KEY]: next });
       await this.storage.remove([...removeIds].map((entryId) => threadStorageKey(entryId)));
+      if (next.length !== index.length) await this.storage.set({ [HISTORY_INDEX_KEY]: next });
       return next;
     });
   }
 
   async clear() {
     if (!this.storage) return;
-    await this.ensureMigrated();
     await this.withLock(async () => {
-      const index = await this.readIndex();
-      await this.storage.remove([HISTORY_INDEX_KEY, HISTORY_INDEX_VERSION_KEY, ...index.map((entry) => threadStorageKey(entry.id))]);
+      const keys = this.storage.getKeys ? await this.storage.getKeys() : Object.keys(await this.storage.get(null));
+      const bodies = keys.filter((key) => key.startsWith(threadStorageKey('')));
+      await this.storage.remove([LEGACY_HISTORY_KEY, HISTORY_INDEX_KEY, HISTORY_INDEX_VERSION_KEY, ...bodies]);
     });
   }
 

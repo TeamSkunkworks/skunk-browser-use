@@ -68,9 +68,9 @@
   --text-off: #8f8f99;
 
   --ok: #15803d;
-  --warn: #b45309;
-  --warn-line: rgba(180, 83, 9, 0.35);
-  --warn-tint: rgba(180, 83, 9, 0.1);
+  --warn: #92400e;
+  --warn-line: rgba(146, 64, 14, 0.35);
+  --warn-tint: rgba(146, 64, 14, 0.1);
   --danger: #c81e1e;
   --danger-line: rgba(200, 30, 30, 0.35);
   --danger-tint: rgba(200, 30, 30, 0.07);
