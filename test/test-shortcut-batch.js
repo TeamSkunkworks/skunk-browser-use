@@ -960,12 +960,24 @@ test('a reopened panel can read completed batch rows after the executing panel d
       await reader.recordTurn({
         turn: { goal: 'other panel', startedAt: 5, endedAt: 6, outcome: 'done', steps: [] }, now: 6,
       });
-      await reader.prune(7);
+      const list = await reader.list();
+      const retained = await reader.prune(7);
+      for (const entries of [list, retained]) {
+        assert.equal(searchThreads(entries, 'batch')[0]?.outcome, 'running');
+        assert.deepEqual(searchThreads(entries, 'batch', { outcome: 'stopped' }), []);
+        assert.deepEqual(searchThreads(entries, 'batch', { outcome: 'error' }), []);
+        const [stats] = summarizeHistoryPeriod(searchThreads(entries, ''), 7, 7);
+        assert.equal(stats.count, 1);
+        assert.equal(stats.outcomes.stopped, 0);
+        assert.equal(stats.outcomes.done, 1);
+      }
       assert.equal((await reader.get(batchId)).batch.rows[1].status, 'running');
       assert.equal((await reader.get(child.id)).turns[0].result, 'saved answer');
     });
     const reopened = new RunHistoryStore();
-    assert.ok((await reopened.list()).some(({ id }) => id === batchId));
+    const stopped = searchThreads(await reopened.list(), 'batch', { outcome: 'stopped' });
+    assert.deepEqual(stopped.map(({ id }) => id), [batchId]);
+    assert.equal(summarizeHistoryPeriod(stopped, 7, 7)[0].outcomes.stopped, 1);
     const { batch } = await reopened.get(batchId);
     assert.deepEqual(batch.rows.map(({ status }) => status), ['done', 'interrupted', 'cancelled']);
     assert.equal((await reopened.get(batch.rows[0].threadId)).turns[0].result, 'saved answer');

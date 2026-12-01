@@ -323,6 +323,12 @@ function isBatchUnit(entry) {
   return Boolean(entry?.isBatch || entry?.batch);
 }
 
+function projectActiveBatches(index, activeBatchIds) {
+  return index.map((entry) => entry?.batchInProgress && activeBatchIds.has(entry.id)
+    ? { ...entry, outcome: 'running' }
+    : entry);
+}
+
 export function pruneThreads(threads, { maxEntries, maxDays }, now = Date.now(), {
   protectedBatchId = null, activeBatchIds = new Set(),
 } = {}) {
@@ -420,6 +426,7 @@ function matchesFilter(entry, active) {
   if (active.outcome === 'scheduled') {
     if (!entry.scheduled) return false;
   } else if (active.outcome) {
+    if (entry.outcome === 'running') return false;
     const entryOutcome = entry.outcome in OUTCOME_LABELS ? entry.outcome : 'error';
     if (entryOutcome !== active.outcome) return false;
   }
@@ -537,7 +544,9 @@ export class RunHistoryStore {
     if (!this.storage) return [];
     await this.ensureMigrated();
     const index = await this.readIndex();
-    return structuredClone(index.filter((entry) => !entry?.isBatchChild && !entry?.batchMeta));
+    const visible = index.filter((entry) => !entry?.isBatchChild && !entry?.batchMeta);
+    const activeBatchIds = visible.some((entry) => entry?.batchInProgress) ? await this.activeBatchIds() : new Set();
+    return structuredClone(projectActiveBatches(visible, activeBatchIds));
   }
 
   async get(id) {
@@ -921,7 +930,7 @@ export class RunHistoryStore {
         await this.storage.set({ [HISTORY_INDEX_KEY]: kept });
         await this.removeThreads(expired);
       }
-      return kept;
+      return projectActiveBatches(kept, activeBatchIds);
     });
   }
 }
