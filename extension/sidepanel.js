@@ -81,6 +81,7 @@ const slashPopupLabel = document.getElementById('slashPopupLabel');
 const slashPopupHints = document.getElementById('slashPopupHints');
 const slashPopupStatus = document.getElementById('slashPopupStatus');
 let slashFillOpen = false;
+const promptCombobox = document.getElementById('promptCombobox');
 const promptInput = document.getElementById('promptInput');
 const attachmentStrip = document.getElementById('attachmentStrip');
 const attachmentHint = document.getElementById('attachmentHint');
@@ -3051,6 +3052,8 @@ function renderSlashPopup(items) {
   });
 
   slashPopup.classList.remove('hidden');
+  promptCombobox.setAttribute('aria-controls', slashPopupList.id);
+  promptCombobox.setAttribute('aria-expanded', 'true');
   promptInput.setAttribute('aria-controls', slashPopupList.id);
   promptInput.setAttribute('aria-activedescendant', slashPopupList.firstElementChild.id);
   setSlashListStatus('slash.listOpened');
@@ -3111,6 +3114,8 @@ function resetSlashPopup() {
   slashCurrentQuery = null;
   promptInput.removeAttribute('aria-activedescendant');
   promptInput.removeAttribute('aria-controls');
+  promptCombobox.setAttribute('aria-expanded', 'false');
+  promptCombobox.removeAttribute('aria-controls');
   slashSelectedIndex = -1;
   slashCurrentItems = [];
   restoreSlashPopupChrome();
