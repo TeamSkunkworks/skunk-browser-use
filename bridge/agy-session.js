@@ -566,8 +566,12 @@ export class AgentSession {
       return { action, usage, reasoning, startupMs: timing.startupMs, modelMs: Date.now() - Math.max(sentAt, this.initAt, timing.readyAt) };
     } catch (err) {
       err.usage = usage || err.usage || null;
-      err.startupMs = timing.startupMs;
-      err.modelMs = Date.now() - (this.backend === 'agy' ? sentAt : Math.max(sentAt, this.initAt, timing.readyAt));
+      const endedAt = Date.now();
+      const failedStartupAt = timing.failedStartupAt;
+      err.startupMs = failedStartupAt === undefined ? timing.startupMs : Math.max(0, endedAt - failedStartupAt);
+      err.modelMs = failedStartupAt !== undefined
+        ? 0
+        : endedAt - (this.backend === 'agy' ? sentAt : Math.max(sentAt, this.initAt, timing.readyAt));
       throw err;
     }
   }

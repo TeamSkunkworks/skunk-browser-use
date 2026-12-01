@@ -93,6 +93,7 @@ export class CliSession extends AgentSession {
     const combined = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
     const transport = this.transport;
     let timer;
+    let requestedAt;
     const onActivity = () => {
       clearTimeout(timer);
       timer = setTimeout(() => controller.abort(new AgySessionError(`${this.backend} session timed out`, 'AGY_SESSION_TIMEOUT')), this.silenceLimitMs);
@@ -108,9 +109,9 @@ export class CliSession extends AgentSession {
       combined.throwIfAborted();
       this.logPrompt(parts, meta);
       const prompt = parts.map((part) => part.text).join('\n');
-      const requestedAt = Date.now();
+      if (!transport.start) requestedAt = Date.now();
       const onReady = () => {
-        if (transport.start || timing.readyAt) return;
+        if (requestedAt === undefined || timing.readyAt) return;
         timing.readyAt = Date.now();
         timing.startupMs = Math.max(0, timing.readyAt - requestedAt);
       };
@@ -129,6 +130,9 @@ export class CliSession extends AgentSession {
     } catch (err) {
       const paused = combined.reason === PAUSE_ABORT_REASON && err === PAUSE_ABORT_REASON;
       const waitingForExit = !combined.aborted && err.code === 'previousProcessPending';
+      if (requestedAt !== undefined && !timing.readyAt && !waitingForExit) {
+        timing.failedStartupAt = requestedAt;
+      }
       this.dead = (!paused && !waitingForExit) || Boolean(transport.start && !this.initAt);
       let error;
       if (signal?.aborted) error = new AgySessionError('Operation aborted by user', 'AGY_SESSION_ABORTED');

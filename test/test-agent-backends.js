@@ -96,6 +96,35 @@ test('an alternative CLI uses common scope validation, retry and per-turn usage'
   }
 });
 
+for (const [backend, failure, expected] of [
+  ['codex', 'exited', { code: 'AGENT_REQUEST_FAILED', startupMs: 40, modelMs: 0 }],
+  ['claude', 'timeout', { code: 'AGY_SESSION_TIMEOUT', startupMs: 40, modelMs: 0 }],
+  ['codex', 'afterReady', { code: 'AGENT_REQUEST_FAILED', startupMs: 15, modelMs: 25 }],
+]) {
+  test(`${backend} separates startup from model time on ${failure}`, async (t) => {
+    isolateTempDir();
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    const session = new CliSession({ backend, goal: 'Select the product' }, {
+      createTransport: () => ({
+        async request(_prompt, { onReady }) {
+          now += 15;
+          if (failure === 'afterReady') onReady();
+          now += 25;
+          throw Object.assign(new Error('CLI failed'), { code: failure });
+        },
+        async close() {},
+      }),
+    }, {});
+    try {
+      await session.start();
+      await assert.rejects(session.ask(page), expected);
+    } finally {
+      await session.close();
+    }
+  });
+}
+
 test('stopping an alternative CLI cancels its request and cleans the session workspace', { timeout: 5000 }, async () => {
   const caller = new AbortController();
   let onRequest;
