@@ -19310,7 +19310,9 @@ async function testHiddenSettlePollsPageActivity() {
       pageIdleSince = Date.now();
       return true;
     }
-    if (expression === buildSettleReadScript()) return mutating ? 0 : Date.now() - pageIdleSince;
+    if (expression === buildSettleReadScript(60) || expression === buildSettleReadScript()) {
+      return mutating ? 0 : Date.now() - pageIdleSince;
+    }
     if (expression === buildSettleStopScript()) return true;
     throw new Error(`unexpected expression: ${expression.slice(0, 60)}`);
   };
@@ -19368,13 +19370,13 @@ async function withSettlePauses(run) {
   return pauses;
 }
 
-function hiddenSettleController(readIdle) {
+function hiddenSettleController(quietMs, readIdle) {
   const cdp = new CdpController();
   cdp.withSession = (tabId, fn) => fn({ tabId });
   cdp.evaluate = async (_target, expression) => {
     if (expression === 'document.visibilityState') return 'hidden';
     if (expression === buildSettleWatchScript()) return true;
-    if (expression === buildSettleReadScript()) return readIdle();
+    if (expression === buildSettleReadScript(quietMs) || expression === buildSettleReadScript()) return readIdle();
     if (expression === buildSettleStopScript()) return true;
     throw new Error(`unexpected expression: ${expression.slice(0, 60)}`);
   };
@@ -19384,7 +19386,7 @@ function hiddenSettleController(readIdle) {
 async function testHiddenSettlePauseFollowsRemainingQuiet() {
   console.log('\n[TEST] hidden settle pauses for the remaining quiet time, then keeps a 40ms poll while the network is busy...');
   let reads = 0;
-  const approaching = hiddenSettleController(() => {
+  const approaching = hiddenSettleController(200, () => {
     reads += 1;
     return reads === 1 ? 170 : 400;
   });
@@ -19393,7 +19395,7 @@ async function testHiddenSettlePauseFollowsRemainingQuiet() {
   assert.ok(approachingPauses.length > 1, `expected later polls, got ${approachingPauses}`);
   assert.ok(approachingPauses.slice(1).every((ms) => ms === 40), `polls after quiet stay at 40ms: ${approachingPauses}`);
 
-  const busy = hiddenSettleController(() => 500);
+  const busy = hiddenSettleController(80, () => 500);
   busy.noteRequestStart('busy', 'XHR');
   const busyPauses = [];
   const originalSetTimeout = globalThis.setTimeout;
@@ -19461,7 +19463,7 @@ async function testIgnoreErrorHelpersAndInjectedScriptScope() {
   let scrollListenersAdded = 0;
   let scrollListenersRemoved = 0;
   const fakeDocument = {
-    documentElement: {},
+    documentElement: { querySelectorAll: () => [] },
     body: {},
     addEventListener(type, listener, capture) {
       if (type === 'scroll' && capture === true) scrollListenersAdded += 1;
