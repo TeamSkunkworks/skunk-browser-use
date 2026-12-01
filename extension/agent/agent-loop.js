@@ -1321,7 +1321,6 @@ export class AgentLoop {
           this.stepMetric.snapshotMs = Date.now() - snapshotStartedAt;
         }
 
-        snapshot = this.secretVault.redact(snapshot);
         const observedScopeError = this.goalTabError({ id: this.targetTabId, url: snapshot.url });
         if (observedScopeError) throw new Error(observedScopeError);
         if (this.isStopped) break;
@@ -1534,16 +1533,16 @@ export class AgentLoop {
           return this.failStepQuery(snapshot, bridgeResponse.error || '행동 결정 실패');
         }
 
-        const action = bridgeResponse.action;
+        const action = rawBridgeResponse.action;
         const actionType = action.action?.toLowerCase();
-        const modelReason = [action.reason, bridgeResponse.reasoning].filter(Boolean).join('\n');
+        const modelReason = [bridgeResponse.action.reason, bridgeResponse.reasoning].filter(Boolean).join('\n');
 
         if (actionType === 'done') {
-          let answer = extractDoneAnswer(action, this.resultSchema)
-            || action.reason
+          let answer = extractDoneAnswer(bridgeResponse.action, this.resultSchema)
+            || bridgeResponse.action.reason
             || '목표를 성공적으로 완수했습니다.';
-          let followups = action.followups;
-          let thought = modelReason || action.reason || '';
+          let followups = bridgeResponse.action.followups;
+          let thought = modelReason;
           let structured;
           if (this.resultSchema) {
             const checked = this.validateDoneAnswer(rawBridgeResponse.action, answer);
@@ -1603,7 +1602,8 @@ export class AgentLoop {
           this.onStatusChange({ status: 'done', text: '목표 달성 완료' });
           this.stop();
           let savedPath = !this.replayRecordingInvalid && !this.resultSchema ? normalizeReplayPath({ version: 1, steps: this.replaySteps }) : null;
-          if (savedPath && replayPathContainsInput(savedPath, this.replayInputValues)) savedPath = null;
+          if (savedPath && (replayPathContainsInput(savedPath, this.replayInputValues)
+            || (this.secretVault.entries.length && JSON.stringify(savedPath) !== JSON.stringify(this.secretVault.redact(savedPath))))) savedPath = null;
           return {
             success: true,
             message: finalAnswer,
@@ -1877,16 +1877,16 @@ export class AgentLoop {
   recordHistory(snapshot, action, status, reason, result, options) {
     const actionType = action?.action?.toLowerCase() || '';
     this.rememberAction(action, options);
-    this.history.push({
+    this.history.push(this.secretVault.redact({
       step: this.currentStep,
       action: actionType,
       ref: action?.ref,
-      text: redactUrlsInText(action?.text),
+      text: redactUrlsInText(this.secretVault.redact(action?.text)),
       url: publicPageUrl(snapshot?.url),
-      reason: redactUrlsInText(reason),
+      reason: redactUrlsInText(this.secretVault.redact(reason)),
       status,
-      result: result ? clipSnippet(redactUrlsInText(String(result)), 200) : undefined,
-    });
+      result: result ? clipSnippet(redactUrlsInText(this.secretVault.redact(String(result))), 200) : undefined,
+    }));
   }
 
   recordSuccess(snapshot, action, modelReason, outcome) {
@@ -1951,11 +1951,11 @@ export class AgentLoop {
     const historyReason = abortReason || (GUIDED_FAILURES.has(reason) ? retryReason : `실행 실패: ${reason}`);
     const stepReason = abortReason || retryReason;
     if ([historyReason, stepReason, abortReason].some((text) => String(text ?? '').length > FAILURE_REASON_CAP)) {
-      console.debug('Action failure reason truncated:', reason);
+      console.debug('Action failure reason truncated:', this.secretVault.redact(reason));
     }
-    const shownHistory = capFailureText(historyReason);
-    const shownStep = capFailureText(stepReason);
-    const shownAbort = aborted ? capFailureText(abortReason) : '';
+    const shownHistory = capFailureText(this.secretVault.redact(historyReason));
+    const shownStep = capFailureText(this.secretVault.redact(stepReason));
+    const shownAbort = aborted ? capFailureText(this.secretVault.redact(abortReason)) : '';
 
     this.recordHistory(snapshot, action, 'failed', shownHistory);
     this.onStepLog({
@@ -2141,7 +2141,7 @@ export class AgentLoop {
           return;
         }
         signal.addEventListener('abort', onAbort, { once: true });
-        Promise.resolve(this.onConfirmRisky({ ...shownRisk, step: this.currentStep, signal }))
+        Promise.resolve(this.onConfirmRisky({ ...this.secretVault.redact(shownRisk), step: this.currentStep, signal }))
           .then(finish, () => finish('stop'));
       });
     } finally {
@@ -2548,7 +2548,7 @@ export class AgentLoop {
       return this.withRetryFailure(fallback, retryResponse?.error);
     }
     const retryAction = retryResponse.action;
-    if (retryAction?.action?.toLowerCase() !== 'done') return fallback;
+    if (rawRetryResponse.action?.action?.toLowerCase() !== 'done') return fallback;
     const retryChecked = this.validateDoneAnswer(rawRetryResponse.action, initialAnswer);
     return {
       answer: retryChecked.validation.ok ? JSON.stringify(retryChecked.validation.value, null, 2) : retryChecked.answer,
@@ -2688,7 +2688,7 @@ export class AgentLoop {
       throw new Error('실행 전 계획 승인이 필요합니다.');
     }
     try {
-      return this.secretVault.redact(await this.dispatchAction(this.secretVault.redact(action), targetElement));
+      return this.secretVault.redact(await this.dispatchAction(action, targetElement));
     } catch (error) {
       error.message = this.secretVault.redact(error.message);
       throw error;
@@ -2838,7 +2838,7 @@ export class AgentLoop {
       case 'wait':
         return this.cdpController.waitFor(tabId, {
           ref: action.ref,
-          text: action.text || '',
+          text: this.secretVault.redact(action.text || ''),
           url: action.url || '',
           state: action.state || 'visible',
           timeoutMs: action.timeoutMs,
@@ -2853,7 +2853,7 @@ export class AgentLoop {
         return this.cdpController.listSiteTools(tabId);
 
       case 'call_tool':
-        return this.cdpController.callSiteTool(tabId, { tool: action.tool || action.text || '', args: action.args });
+        return this.cdpController.callSiteTool(tabId, { tool: action.tool || action.text || '', args: this.secretVault.redact(action.args) });
 
       case 'save_pdf':
         if (this.secretVault.entries.length) return { ok: false, reason: 'secret_values_registered' };
@@ -2906,17 +2906,19 @@ export class AgentLoop {
       case 'form_input':
         return this.cdpController.formInput(tabId, {
           ref: action.ref,
-          text: action.text,
-          option: action.option,
+          text: this.secretVault.redact(action.text),
+          option: this.secretVault.redact(action.option),
           checked: action.checked,
           ...frame,
         });
 
       case 'upload': {
         const goalAndContext = [this.goal, ...(this.threadContext || []).map((t) => t.goal || '')].join('\n');
+        const path = this.secretVault.redact(action.path || action.text || '');
+        const files = this.secretVault.redact(action.files);
         const filesToCheck = [];
-        if (Array.isArray(action.files)) filesToCheck.push(...action.files);
-        if (action.path || action.text) filesToCheck.push(action.path || action.text);
+        if (Array.isArray(files)) filesToCheck.push(...files);
+        if (path) filesToCheck.push(path);
         for (const file of filesToCheck) {
           if (!isUploadPathAllowed(file, { allowedContext: goalAndContext })) {
             return { ok: false, reason: 'path_not_allowed' };
@@ -2924,8 +2926,8 @@ export class AgentLoop {
         }
         return this.cdpController.upload(tabId, {
           ref: action.ref,
-          path: action.path || action.text || '',
-          files: action.files,
+          path,
+          files,
           allowedContext: goalAndContext,
           ...frame,
         });
@@ -2933,7 +2935,7 @@ export class AgentLoop {
 
       case 'dialog': {
         if (typeof action.accept !== 'boolean') return { ok: false, reason: 'bad_args' };
-        const result = await this.cdpController.acknowledgeDialog(tabId, action.accept, action.text || '');
+        const result = await this.cdpController.acknowledgeDialog(tabId, action.accept, this.secretVault.redact(action.text || ''));
         if (result && result.ok === false) {
           return result;
         }
@@ -2941,13 +2943,13 @@ export class AgentLoop {
       }
 
       case 'find':
-        return this.cdpController.find(tabId, { query: action.query || action.text || '' });
+        return this.cdpController.find(tabId, { query: this.secretVault.redact(action.query || action.text || '') });
 
       case 'type':
         if (typeof action.text !== 'string') return { ok: false, reason: 'bad_args' };
         return this.cdpController.type(tabId, {
           ref: action.ref,
-          text: action.text,
+          text: this.secretVault.redact(action.text),
           press_enter: Boolean(action.press_enter),
           append: action.append === true,
           ...frame,
@@ -2998,10 +3000,30 @@ export class AgentLoop {
         return { ok: true, detail: `switched to tab ${nextId}` };
       }
 
+      case 'navigate':
       case 'new_tab': {
         const dest = normalizeUrl(action.url);
         if (!dest) {
           return { ok: false, reason: invalidUrlReason(action.url) };
+        }
+        if (this.secretVault.entries.length) {
+          const decoded = dest.replace(/(?:%[0-9a-f]{2})+/gi, (part) => new URLSearchParams(`v=${part}`).get('v'));
+          if (this.secretVault.entries.some(({ value }) => action.url.includes(value) || dest.includes(value) || decoded.includes(value))) {
+            return { ok: false, reason: 'secret_in_navigation_url' };
+          }
+          for (const [queryKey, queryValue] of new URL(dest).searchParams) {
+            if (this.secretVault.entries.some(({ value }) => queryKey.includes(value) || queryValue.includes(value))) {
+              return { ok: false, reason: 'secret_in_navigation_url' };
+            }
+          }
+        }
+        if (actionType === 'navigate') {
+          if (typeof chrome === 'undefined' || !chrome.tabs?.update) {
+            return { ok: false, reason: 'tabs_unavailable' };
+          }
+          await chrome.tabs.update(tabId, { url: dest });
+          this.clearDownloadSources();
+          return { ok: true };
         }
         if (typeof chrome === 'undefined' || !chrome.tabs?.create) {
           return { ok: false, reason: 'tabs_unavailable' };
@@ -3052,19 +3074,6 @@ export class AgentLoop {
       case 'hover':
         return this.cdpController.hover(tabId, { ref: action.ref, ...frame });
 
-      case 'navigate': {
-        const dest = normalizeUrl(action.url);
-        if (!dest) {
-          return { ok: false, reason: invalidUrlReason(action.url) };
-        }
-        if (typeof chrome === 'undefined' || !chrome.tabs?.update) {
-          return { ok: false, reason: 'tabs_unavailable' };
-        }
-        await chrome.tabs.update(tabId, { url: dest });
-        this.clearDownloadSources();
-        return { ok: true };
-      }
-
       case 'system_info':
       case 'list_dir':
       case 'read_file':
@@ -3080,7 +3089,8 @@ export class AgentLoop {
   async runLocalAction(action) {
     if (this.mcpGoal) return { ok: false, reason: 'mcp_action_not_allowed' };
     const { action: name, path, content, command, cwd, maxLength, timeoutMs, cursor } = action;
-    const reply = await this.bridgeClient.runLocalAction({ action: name, path, content, command, cwd, maxLength, timeoutMs, cursor }, this.scope, this.runId);
+    const payload = this.secretVault.redact({ path, content, command, cwd, maxLength, timeoutMs, cursor });
+    const reply = await this.bridgeClient.runLocalAction({ action: name, ...payload }, this.scope, this.runId);
     if (!reply.success) throw new Error(reply.error || 'local_action_failed');
     return { ok: true, detail: reply.detail };
   }
