@@ -509,6 +509,29 @@ export class RunHistoryStore {
     return index.some((entry) => entry.id === id) && data[key] ? structuredClone(data[key]) : null;
   }
 
+  async readExportThreads(index, selected) {
+    if (!this.storage || !selected.length) return [];
+    const retainedIds = new Set(index.map(({ id }) => id));
+    const keys = new Set();
+    for (const entry of selected) {
+      keys.add(threadStorageKey(entry.id));
+      for (const id of getBatchChildIds(entry)) {
+        if (retainedIds.has(id)) keys.add(threadStorageKey(id));
+      }
+    }
+    const bodies = await this.storage.get([...keys]);
+    const threads = [];
+    for (const { id } of selected) {
+      const thread = bodies[threadStorageKey(id)];
+      if (!thread) continue;
+      for (const row of thread.batch?.rows || []) {
+        if (row.threadId) row.thread = bodies[threadStorageKey(row.threadId)] ?? null;
+      }
+      threads.push(thread);
+    }
+    return threads;
+  }
+
   async ensureMigrated() {
     const probe = await this.storage.get([LEGACY_HISTORY_KEY, HISTORY_INDEX_VERSION_KEY]);
     if (Array.isArray(probe[LEGACY_HISTORY_KEY])) await this.migrateLegacy();

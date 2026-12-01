@@ -145,15 +145,8 @@ export function createHistoryView({
   }
 
   async function listExportThreads() {
-    const summaries = searchThreads(await retainedIndex(), search.value, currentFilters());
-    const threads = [];
-    for (const summary of summaries) {
-      const thread = await store.get(summary.id);
-      if (thread) threads.push(thread);
-    }
-    if (!threads.length) return threads;
-    const retainedIds = new Set((await retainedIndex()).map(({ id }) => id));
-    return threads.filter(({ id }) => retainedIds.has(id));
+    const index = await retainedIndex();
+    return store.readExportThreads(index, searchThreads(index, search.value, currentFilters()));
   }
 
   let listExports = exportActions(listExportThreads, true);
@@ -364,8 +357,8 @@ export function createHistoryView({
     }
     head.appendChild(actions);
     head.appendChild(exportActions(async () => {
-      const current = await retainedThread(thread.id);
-      return current ? [current] : [];
+      const index = await retainedIndex();
+      return store.readExportThreads(index, index.filter(({ id }) => id === thread.id));
     }));
     wrapper.appendChild(head);
 
