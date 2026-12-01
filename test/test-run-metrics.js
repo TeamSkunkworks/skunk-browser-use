@@ -173,6 +173,44 @@ test('restoreStepState preserves reported usage and recordAbortedQueryMetrics av
   assert.ok(emitted.length >= 2);
 });
 
+test('aborted structured retry usage accumulates onto the prior response once', () => {
+  const loop = new AgentLoop({ onMetrics() {} });
+  const step = createStepMetric(1);
+  applyBridgeMetrics(step, {
+    timings: { queueMs: 4, sessionMs: 5, modelMs: 6 },
+    usage: { inputTokens: 100, outputTokens: 20, totalTokens: 120 },
+  });
+  loop.stepMetrics = [step];
+  loop.totalTokens = 120;
+  const finalMetrics = { totalTokens: 0, tokenReports: 0 };
+  loop.finalMetricsRef = finalMetrics;
+
+  const retry = {
+    id: 'req_retry',
+    timings: { queueMs: 1, sessionMs: 2, modelMs: 3 },
+    usage: { inputTokens: 40, outputTokens: 10, thinkingTokens: 3, totalTokens: 53 },
+  };
+  loop.recordAbortedQueryMetrics(step, retry);
+  loop.recordAbortedQueryMetrics(step, { ...retry });
+
+  assert.equal(loop.stepMetrics.length, 1);
+  assert.equal(loop.stepMetrics[0], step);
+  assert.deepEqual(step.usage, {
+    inputTokens: 140,
+    outputTokens: 30,
+    thinkingTokens: 3,
+    totalTokens: 173,
+  });
+  assert.equal(step.queueMs, 5);
+  assert.equal(step.sessionMs, 7);
+  assert.equal(step.modelMs, 9);
+  assert.equal(loop.totalTokens, 173);
+  assert.equal(loop.runMetrics().totalTokens, 173);
+  assert.equal(loop.runMetrics().tokenReports, 1);
+  assert.equal(finalMetrics.totalTokens, 173);
+  assert.equal(finalMetrics.tokenReports, 1);
+});
+
 test('late aborted query metrics sync into final reply metrics and saved run history', async () => {
   const { RunHistoryStore } = await import('../extension/run-history.js');
   const data = {};

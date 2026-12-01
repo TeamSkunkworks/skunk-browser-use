@@ -641,6 +641,7 @@ export class AgentLoop {
     this.panelShotTimeouts = 0;
     this.panelShotPending = false;
     this.stepMetrics = [];
+    this.recordedAbortedQueryIds = new Set();
     this.stepMetric = null;
     this.runStartedAt = 0;
     this.safeStatus = 'idle';
@@ -1044,9 +1045,14 @@ export class AgentLoop {
   }
 
   recordAbortedQueryMetrics(stepMetric, msg) {
-    if (!stepMetric || !msg?.usage || stepMetric.usage) return;
-    applyBridgeMetrics(stepMetric, msg);
+    if (!stepMetric || !msg?.usage) return;
+    const queryId = typeof msg.id === 'string' && msg.id ? msg.id : '';
+    if (queryId && this.recordedAbortedQueryIds.has(queryId)) return;
+    if (!queryId && stepMetric.usage) return;
+    if (stepMetric.usage) accumulateBridgeMetrics(stepMetric, msg);
+    else applyBridgeMetrics(stepMetric, msg);
     if (!stepMetric.usage) return;
+    if (queryId) this.recordedAbortedQueryIds.add(queryId);
     if (!this.stepMetrics.includes(stepMetric)) {
       this.stepMetrics.push(stepMetric);
     }
