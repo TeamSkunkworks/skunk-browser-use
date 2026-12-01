@@ -106,6 +106,44 @@ test('ref scroll preserves requested distances and reports movement at boundarie
   }
 });
 
+test('ref scroll moves the iframe viewport without moving the parent viewport', async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.setContent('<!doctype html><body style="height:3000px"><iframe srcdoc="<!doctype html><body style=height:2000px><button data-agy-ref=1>Target</button>"></iframe>');
+    await page.frameLocator('iframe').getByRole('button').waitFor();
+    assert.deepEqual(await page.evaluate(buildScrollRefScript(1, 0, 300)), { ok: true, target: 'window', moved: true });
+    assert.deepEqual(await page.evaluate(() => [scrollY, document.querySelector('iframe').contentWindow.scrollY]), [0, 300]);
+  } finally {
+    await browser.close();
+  }
+});
+
+test('smart and ref scroll use visual left and right in an RTL scroller', async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage({ viewport: { width: 800, height: 600 } });
+    for (const [build, target] of [
+      [(dx) => buildSmartScrollScript(dx, 0), 'container'],
+      [(dx) => buildScrollRefScript(1, dx, 0), 'ref'],
+    ]) {
+      await page.setContent('<!doctype html><style>body{margin:0}#box{width:800px;height:600px;overflow:auto}#content{width:1200px;height:100%}</style><div id="box" dir="rtl" data-agy-ref="1"><div id="content"></div></div>');
+      for (const [dx, position, moved] of [[100, 0, false], [-200, -200, true], [100, -100, true], [-300, -400, true], [-100, -400, false], [100, -300, true]]) {
+        assert.deepEqual(await page.evaluate(build(dx)), { ok: true, target: moved ? target : 'window', moved });
+        assert.equal(await page.locator('#box').evaluate((box) => box.scrollLeft), position);
+      }
+    }
+
+    await page.setContent('<!doctype html><html dir="rtl"><style>body{margin:0;width:1200px}#box{width:800px;height:200px;overflow:auto}#content{width:1200px;height:100%}</style><div id="box"><div id="content"></div></div>');
+    const run = (dx) => page.evaluate(buildSmartScrollScript(dx, 0));
+    assert.deepEqual(await run(-200), { ok: true, target: 'window', moved: true });
+    assert.deepEqual(await run(100), { ok: true, target: 'window', moved: true });
+    assert.deepEqual(await page.evaluate(() => [scrollX, document.getElementById('box').scrollLeft]), [-100, 0]);
+  } finally {
+    await browser.close();
+  }
+});
+
 test('scroll actions preserve zero, default omitted or null amounts, and reject invalid amounts', async () => {
   const browser = await chromium.launch({ headless: true });
   try {

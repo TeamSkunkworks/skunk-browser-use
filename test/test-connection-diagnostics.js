@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { runConnectionDiagnostics } from '../extension/connection-diagnostics.js';
+import { BridgeClient } from '../extension/bridge-client.js';
+import { createStatusVerifier } from '../extension/status-verifier.js';
 import { t } from '../extension/i18n.js';
 import { formatTokenCount } from '../extension/agent/run-metrics.js';
 
@@ -137,16 +139,21 @@ test('marks the bridge failed and skips the agy checks when the connection canno
   assert.equal(rows.agyLogin.state, 'skip');
 });
 
-test('reconnects once and runs the agy check when the connection succeeds on retry', async () => {
-  let statusCalls = 0;
-  const rows = byKey(await run({
+test('checks CLI status once after opening a new connection', async ({ mock }) => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  const calls = [];
+  const result = run({
     bridgeClient: bridge({ connected: false }),
-    checkStatus: async () => {
-      statusCalls += 1;
-      return readyStatus();
+    force: true,
+    checkStatus: (options) => {
+      calls.push(options);
+      return new Promise((resolve) => setTimeout(() => resolve(readyStatus()), 20));
     },
-  }));
-  assert.equal(statusCalls, 1);
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  mock.timers.tick(20);
+  const rows = byKey(await result);
+  assert.deepEqual(calls, [{ force: true }]);
   assert.equal(rows.bridge.state, 'ok');
   assert.equal(rows.agyLogin.state, 'ok');
 });
@@ -205,6 +212,41 @@ test('passes force through to the status check', async () => {
   await run({ checkStatus });
   assert.deepEqual(calls, [{ force: true }, { force: false }]);
 });
+
+for (const newerCheck of [false, true]) {
+  test(`reports a forced status response timeout without retrying (${newerCheck ? 'with' : 'without'} a newer success)`, async ({ mock }) => {
+    mock.timers.enable({ apis: ['setTimeout'] });
+    const requests = [];
+    const states = [];
+    const bridgeClient = new BridgeClient();
+    bridgeClient.isConnected = true;
+    bridgeClient.ws = { send: (message) => requests.push(JSON.parse(message)) };
+    const { verify: checkStatus } = createStatusVerifier({
+      bridgeClient,
+      onStateChange: (state) => states.push(state),
+    });
+    const result = run({ bridgeClient, checkStatus, force: true });
+
+    await new Promise((resolve) => setImmediate(resolve));
+    if (newerCheck) {
+      const newer = checkStatus({ force: false });
+      bridgeClient.pendingRequests.get(requests[1].id).resolve(readyStatus());
+      await newer;
+    }
+    mock.timers.tick(35000);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(requests.map(({ type, force }) => ({ type, force })), [
+      { type: 'check_status', force: true },
+      ...(newerCheck ? [{ type: 'check_status', force: false }] : []),
+    ]);
+    const rows = byKey(await result);
+    assert.deepEqual(states, [newerCheck ? 'ready' : 'error']);
+    for (const key of ['agyPath', 'agyLogin']) {
+      assert.equal(rows[key].state, 'fail');
+      assert.equal(rows[key].value, t('conn.statusResponseTimeout'));
+    }
+  });
+}
 
 test('fails the login row with a distinct value for each login failure reason', async () => {
   const reasons = ['notLoggedIn', 'timeout', 'noModels'];
