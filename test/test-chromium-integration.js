@@ -1341,6 +1341,8 @@ run('WebMCP registered tools support observation, discovery and execution', () =
     });
     const snapshot = await ctl.takeSnapshot(TAB_ID);
     assert.ok(snapshot.siteTools.includes('add_to_cart'));
+    const restricted = await ctl.takeSnapshot(TAB_ID, { discoverSiteTools: false });
+    assert.deepStrictEqual(restricted.siteTools, []);
 
     const listed = await ctl.listSiteTools(TAB_ID);
     assert.strictEqual(listed.ok, true);
@@ -6836,7 +6838,28 @@ run('표 추출: aria-colindex로 건너뛴 열은 빈 칸으로 열 위치를 �
     const result = await ctl.extractTable(TAB_ID, {});
     assert.equal(result.ok, true, JSON.stringify(result));
     assert.deepStrictEqual(tableRows(result.detail), [['이름', '', '점수'], ['철수', '', '90']]);
-    assert.ok(endsTable(result.detail), result.detail);
+    assert.match(result.detail, /coverage=rendered_only warning=rendered_columns_only rendered_only\n/);
+  }));
+
+run('표 추출: 가상 그리드의 행과 셀에 표시한 시작 열은 같은 결과를 반환한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    const extract = async (rowIndexed) => {
+      const rowIndex = rowIndexed ? ' aria-colindex="3"' : '';
+      const firstIndex = rowIndexed ? '' : ' aria-colindex="3"';
+      await page.setContent(`<div role="grid" aria-colcount="5">
+<div role="row"${rowIndex}><div role="columnheader"${firstIndex}>품목</div><div role="columnheader" aria-colindex="4">가격</div></div>
+<div role="row"${rowIndex}><div role="gridcell"${firstIndex}>사과</div><div role="gridcell" aria-colindex="4">10</div></div>
+</div>`);
+      return ctl.extractTable(TAB_ID, {});
+    };
+    const rowResult = await extract(true);
+    const cellResult = await extract(false);
+    assert.equal(rowResult.ok, true, JSON.stringify(rowResult));
+    assert.equal(rowResult.detail, cellResult.detail);
+    assert.deepStrictEqual(rowResult.download, cellResult.download);
+    assert.deepStrictEqual(tableRows(rowResult.detail), [['', '', '품목', '가격'], ['', '', '사과', '10']]);
+    assert.match(rowResult.detail, /coverage=rendered_only/);
+    assert.equal(rowResult.download.exact, false);
   }));
 
 run('표 추출: 과대한 aria-colindex·colspan·rowspan은 1000열과 렌더된 행 안으로 제한된다', () =>

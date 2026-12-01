@@ -4,7 +4,7 @@ import { AgentLoop } from '../extension/agent/agent-loop.js';
 import { buildReplayScript, normalizeReplayPath, replayInputSlots } from '../extension/agent/replay.js';
 import { SchedulerManager } from '../extension/agent/scheduler.js';
 
-function harness({ ref = 1, duplicate = false, changed = false, fail = false, input = false, echoLabel = false } = {}) {
+function harness({ ref = 1, duplicate = false, changed = false, fail = false, input = false, echoLabel = false, blank = false, finalObservation } = {}) {
   let completed = false;
   let value = '';
   let ended = 0;
@@ -16,7 +16,17 @@ function harness({ ref = 1, duplicate = false, changed = false, fail = false, in
   const cdp = {
     beginSession: async () => {},
     endSession: async () => { ended++; },
-    takeSnapshot: async () => ({ url: tab.url, title: tab.title, visibleText: completed ? (changed ? 'Unexpected result' : 'Complete') : 'Ready', interactiveElements: completed && !input ? [] : [element(), ...(duplicate ? [{ ...element(), ref: ref + 1 }] : [])] }),
+    takeSnapshot: async () => {
+      if (completed && finalObservation === 'failed') throw new Error('Snapshot unavailable');
+      if (completed && finalObservation === 'unknown') return { url: tab.url };
+      return {
+        url: tab.url,
+        title: tab.title,
+        visibleText: completed ? (blank ? '' : changed ? 'Unexpected result' : 'Complete') : 'Ready',
+        interactiveElements: completed && !input ? [] : [element(), ...(duplicate ? [{ ...element(), ref: ref + 1 }] : [])],
+        ...(completed && finalObservation === 'partial' ? { observationIncomplete: true } : {}),
+      };
+    },
     click: async (_tab, params) => { actions.push(params); completed = true; return fail ? { ok: false, reason: 'disabled' } : { ok: true }; },
     type: async (_tab, params) => { actions.push(params); value = input === 'text' ? params.text : `(filled, ${params.text.length} chars)`; completed = true; return { ok: true }; },
     runPageScript: async () => ({ ok: true, detail: 'Script complete' }),
@@ -29,8 +39,8 @@ function harness({ ref = 1, duplicate = false, changed = false, fail = false, in
   return { actions, queries, bridge, run, get ended() { return ended; } };
 }
 
-async function record(input = false, text = 'never-store-secret') {
-  const h = harness({ input });
+async function record(input = false, text = 'never-store-secret', options = {}) {
+  const h = harness({ input, ...options });
   let step = 0;
   h.bridge.queryAction = async () => ({ success: true, action: step++ === 0 ? (input ? { action: 'type', ref: 1, text } : { action: 'click', ref: 1 }) : { action: 'done', message: 'Original answer' } });
   const result = await h.run();
@@ -48,6 +58,27 @@ test('replay remaps refs and completes with no model request or stale answer', a
   assert.equal(h.queries.length, 0);
   assert.notEqual(result.message, 'Original answer');
   assert.ok(h.ended > 0);
+});
+
+test('only an observed blank page verifies the final replay result', async () => {
+  const replayPath = await record(false, undefined, { blank: true });
+  const complete = harness({ blank: true });
+  assert.equal((await complete.run({ replayPath })).success, true);
+  assert.equal(complete.actions.length, 1);
+  assert.deepEqual(complete.queries, []);
+
+  for (const finalObservation of ['failed', 'partial', 'unknown']) {
+    const h = harness({ blank: true, finalObservation });
+    h.bridge.queryAction = async (query) => {
+      h.queries.push(query);
+      return { success: false, error: 'Model unavailable' };
+    };
+    const result = await h.run({ replayPath });
+    assert.equal(result.success, false, finalObservation);
+    assert.equal(h.actions.length, 1, finalObservation);
+    assert.equal(h.queries.length, 1, finalObservation);
+    assert.ok(h.queries[0].history.some((entry) => entry.action === 'replay' && entry.status === 'interrupted'), finalObservation);
+  }
 });
 
 test('saved replay completes without a plan when preview is enabled', async () => {

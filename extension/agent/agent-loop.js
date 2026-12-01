@@ -269,7 +269,12 @@ export function pageControlFailureReason(url, error) {
   return PAGE_UNREADABLE;
 }
 
-function observeControlNote(reason) {
+function observeControlNote(reason, mcpAllowedHosts) {
+  if (mcpAllowedHosts && (reason === PAGE_UNCONTROLLABLE || reason === PAGE_UNREADABLE)) {
+    return mcpAllowedHosts.length
+      ? 'The page could not be observed. Use list_tabs to find another tab owned by this run, navigate or open a tab on an allowed host, or finish with done.'
+      : 'The page could not be observed. Report the problem with done.';
+  }
   if (reason === PAGE_UNCONTROLLABLE) return UNCONTROLLABLE_NOTE;
   if (reason === PAGE_UNREADABLE) return UNREADABLE_NOTE;
   return '';
@@ -868,7 +873,7 @@ export class AgentLoop {
 
   async observePage() {
     await this.ensureDebugger(this.targetTabId);
-    return this.cdpController.takeSnapshot(this.targetTabId);
+    return this.cdpController.takeSnapshot(this.targetTabId, { discoverSiteTools: !this.mcpGoal });
   }
 
   async observationDocument() {
@@ -1501,7 +1506,9 @@ export class AgentLoop {
           consoleText: logs.consoleText,
           networkText: logs.networkText,
         });
-        const guard = this.activeReplay || !this.replayRecordingInvalid ? await replayGuard(snapshot) : null;
+        const observationVerified = !this.observeFailureReason && !snapshot.observationIncomplete
+          && typeof snapshot.visibleText === 'string' && Array.isArray(snapshot.interactiveElements);
+        const guard = observationVerified && (this.activeReplay || !this.replayRecordingInvalid) ? await replayGuard(snapshot) : null;
         if (this.replayPending) {
           this.replayPending.after = guard;
           this.replayPending = null;
@@ -1524,8 +1531,11 @@ export class AgentLoop {
           if (!replayAction) {
             this.activeReplay = null;
             this.replayRecordingInvalid = true;
-            this.history.push({ step: this.currentStep, action: 'replay', status: 'interrupted', reason: '재생 대상 또는 실행 결과가 일치하지 않아 현재 상태에서 일반 에이전트로 전환했습니다.' });
-            this.onStatusChange({ status: 'running', text: '재생 불일치 · 일반 에이전트로 전환' });
+            const reason = observationVerified
+              ? '재생 대상 또는 실행 결과가 일치하지 않아 현재 상태에서 일반 에이전트로 전환했습니다.'
+              : '페이지를 충분히 관찰하지 못해 재생을 검증할 수 없어 일반 에이전트로 전환했습니다.';
+            this.history.push({ step: this.currentStep, action: 'replay', status: 'interrupted', reason });
+            this.onStatusChange({ status: 'running', text: observationVerified ? '재생 불일치 · 일반 에이전트로 전환' : '재생 검증 불가 · 일반 에이전트로 전환' });
           }
         }
         if (this.needsPlanApproval) {
@@ -2669,9 +2679,9 @@ export class AgentLoop {
       networkText: logs.networkText,
       downloadText: snapshot.downloadText || '',
       repeatNote: repeatNote || '',
-      controlNote: observeControlNote(this.observeFailureReason),
+      controlNote: observeControlNote(this.observeFailureReason, this.mcpGoal ? this.mcpAllowedHosts : undefined),
       dialogType: snapshot.dialogType || '',
-      siteTools: snapshot.siteTools || [],
+      siteTools: this.mcpGoal ? undefined : snapshot.siteTools || [],
       lastResults,
       screenToModel: this.screenToModel,
       screenshot,
@@ -3183,8 +3193,18 @@ export class AgentLoop {
     if (this.mcpGoal) return { ok: false, reason: 'mcp_action_not_allowed' };
     const { action: name, path, content, command, cwd, maxLength, timeoutMs, cursor } = action;
     const payload = this.secretVault.redact({ path, content, command, cwd, maxLength, timeoutMs, cursor });
+    const structuredRead = name === 'read_file' && this.secretVault.entries.length > 0;
+    if (structuredRead) payload.structuredRead = true;
     const reply = await this.bridgeClient.runLocalAction({ action: name, ...payload }, this.scope, this.runId);
     if (!reply.success) throw new Error(reply.error || 'local_action_failed');
+    if (structuredRead) {
+      const read = reply.detail;
+      if (typeof read?.body !== 'string' || typeof read.suffix !== 'string'
+        || typeof read.continued !== 'boolean' || typeof read.truncated !== 'boolean') {
+        throw new Error('파일 읽기에서 비밀 값을 보호하려면 브리지를 업데이트하세요.');
+      }
+      return { ok: true, detail: this.secretVault.redactChunk(read.body, read.continued, read.truncated) + read.suffix };
+    }
     return { ok: true, detail: reply.detail };
   }
 }

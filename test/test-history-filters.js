@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { AgentLoop } from '../extension/agent/agent-loop.js';
 import { formatHistoryExport } from '../extension/history-export.js';
 import { setLocale } from '../extension/i18n.js';
+import { createSecretVault } from '../extension/secret-values.js';
 import {
   HISTORY_INDEX_KEY,
   HISTORY_INDEX_VERSION,
@@ -19,10 +20,12 @@ function withStorage(fn, seed = {}) {
   const previous = globalThis.chrome;
   const data = structuredClone(seed);
   const reads = [];
+  const requests = [];
   globalThis.chrome = {
     storage: {
       local: {
         async get(keys) {
+          requests.push([keys].flat());
           reads.push(...[keys].flat());
           return Object.fromEntries(
             [keys].flat().filter((key) => key in data).map((key) => [key, structuredClone(data[key])]),
@@ -37,7 +40,7 @@ function withStorage(fn, seed = {}) {
       },
     },
   };
-  return fn(new RunHistoryStore(), data, reads).finally(() => {
+  return fn(new RunHistoryStore(), data, reads, requests).finally(() => {
     globalThis.chrome = previous;
   });
 }
@@ -306,4 +309,69 @@ test('needs_confirm turns export the 확인 필요 result line', () => {
     }],
   }], 'markdown');
   assert.match(markdown, /^- 결과: 확인 필요$/m);
+});
+
+test('batch export loads retained row details in one body read and marks missing rows in both formats', async () => {
+  const now = Date.now();
+  const turn = {
+    goal: '행 목표',
+    startedAt: now - 100,
+    endedAt: now,
+    durationMs: 100,
+    outcome: 'done',
+    masked: true,
+    stepCount: 1,
+    steps: [{ step: 1, action: 'type •••', reason: 'marker-sensitive', badge: 'OK', status: '완료' }],
+    metrics: { totals: { totalTokens: 17 }, steps: [{ step: 1, durationMs: 80, usage: { totalTokens: 17 } }] },
+  };
+  const thread = (id, goal, updatedAt = now) => ({
+    id, goal, createdAt: now - 100, updatedAt, turns: [{ ...turn, goal, endedAt: updatedAt }],
+  });
+  const child = { ...thread('child', '행 목표'), batchMeta: { batchId: 'batch', rowIndex: 1 } };
+  const missing = { ...thread('missing', '누락 행'), batchMeta: { batchId: 'batch', rowIndex: 2 } };
+  const parent = {
+    ...thread('parent', '점검 일괄'),
+    turns: [],
+    batch: { outcome: 'done', totalRows: 3, rows: [
+      { index: 1, input: '첫 행', status: 'done', threadId: child.id },
+      { index: 2, input: '둘째 행', status: 'done', threadId: missing.id },
+      { index: 3, input: '셋째 행', status: 'cancelled', threadId: null },
+    ] },
+  };
+  const normal = thread('normal', '점검 단일', now - 1);
+  const excluded = { ...thread('excluded', '점검 실패'), turns: [{ ...turn, outcome: 'error' }] };
+  const vault = createSecretVault([{ name: 'marker', value: 'marker-sensitive', domains: ['example.com'] }]);
+  await withStorage(async (store, data, reads, requests) => {
+    for (const mode of ['list', 'detail']) {
+      reads.length = 0;
+      requests.length = 0;
+      const index = await store.prune(now);
+      const selection = mode === 'list'
+        ? searchThreads(index, '점검', { outcome: 'done', period: '7d', now })
+        : index.filter(({ id }) => id === parent.id);
+      const threads = vault.redact(await store.readExportThreads(index, selection));
+      const json = formatHistoryExport(threads, 'json');
+      const markdown = formatHistoryExport(threads, 'markdown');
+      const exported = JSON.parse(json).threads;
+      assert.deepEqual(exported.map(({ id }) => id), mode === 'list' ? [parent.id, normal.id] : [parent.id]);
+      const [saved, deleted, cancelled] = exported[0].batch.rows;
+      assert.equal(saved.thread.turns[0].steps[0].action, 'type •••');
+      assert.equal(saved.thread.turns[0].steps[0].reason, '{{secret:marker}}');
+      assert.deepEqual(saved.thread.turns[0].metrics, turn.metrics);
+      assert.equal(deleted.thread, null);
+      assert.equal(Object.hasOwn(cancelled, 'thread'), false);
+      assert.match(markdown, /#### 행 #1[\s\S]*type •••[\s\S]*totalTokens[\s\S]*\| 17 \|/);
+      assert.match(markdown, /#### 행 #2[\s\S]*저장된 행 기록을 찾을 수 없습니다\.[\s\S]*#### 행 #3/);
+      assert.doesNotMatch(json + markdown, /marker-sensitive/);
+      assert.equal(reads.filter((key) => key === HISTORY_INDEX_KEY).length, 1);
+      assert.deepEqual(requests.filter((keys) => keys.some((key) => key.startsWith(threadStorageKey('')))), [
+        [parent, child, missing, ...(mode === 'list' ? [normal] : [])].map(({ id }) => threadStorageKey(id)),
+      ]);
+      assert.equal(Object.hasOwn(data[threadStorageKey(parent.id)].batch.rows[0], 'thread'), false);
+    }
+  }, {
+    [HISTORY_INDEX_VERSION_KEY]: HISTORY_INDEX_VERSION,
+    [HISTORY_INDEX_KEY]: [parent, child, missing, excluded, normal].map(summarizeThread),
+    ...Object.fromEntries([parent, child, excluded, normal].map((entry) => [threadStorageKey(entry.id), entry])),
+  });
 });
