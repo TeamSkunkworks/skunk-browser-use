@@ -7,6 +7,7 @@ import { createInterface } from 'node:readline';
 import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 import { PAUSE_ABORT_REASON } from '../bridge/agent-process.js';
+import { spawnCliProcess, stopCliGroup } from '../bridge/cli-process-group.js';
 import { createGrokBackend, grokBackend } from '../bridge/grok-backend.js';
 
 const SESSION = 'grok-session-1';
@@ -273,6 +274,44 @@ test('Grok does not run interactive auth when no headless method is offered', { 
   assert.equal(result.reason, 'notLoggedIn');
   assert.deepEqual(launches[0].frames.map(({ method }) => method), ['initialize']);
   assert.equal(launches[0].killed, true);
+});
+
+test('closing Grok waits for its POSIX process group to exit', { skip: process.platform === 'win32', timeout: 5000 }, async (t) => {
+  let child;
+  const cli = {
+    env: {},
+    spawn(_args, options) {
+      child = spawnCliProcess(process.execPath, ['-e', `
+        const { spawn } = require('node:child_process');
+        const { createInterface } = require('node:readline');
+        const worker = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 10000)'], { stdio: 'ignore' });
+        process.on('SIGTERM', () => {
+          if (worker.exitCode !== null || worker.signalCode !== null) process.exit(0);
+          worker.once('exit', () => process.exit(0));
+        });
+        const replies = {
+          initialize: { protocolVersion: 1, authMethods: [{ id: 'cached_token' }] },
+          authenticate: {},
+          'session/new': { sessionId: String(worker.pid), testEffectiveTools: [], models: {
+            availableModels: [{ modelId: String(worker.pid) }],
+          } },
+        };
+        const input = createInterface({ input: process.stdin });
+        input.on('line', (line) => {
+          const { id, method } = JSON.parse(line);
+          console.log(JSON.stringify({ jsonrpc: '2.0', id, result: replies[method] }));
+        });
+      `], { ...options, stdio: ['pipe', 'pipe', 'pipe'] });
+      return child;
+    },
+  };
+  t.after(async () => { await stopCliGroup(child); });
+  const transport = verifiedBackend.createTransport({ cli });
+  t.after(() => transport.close());
+  const [workerPid] = await transport.start();
+  assert.equal(process.kill(Number(workerPid), 0), true);
+  await transport.close();
+  assert.throws(() => process.kill(Number(workerPid), 0), { code: 'ESRCH' });
 });
 
 test('aborting a Grok prompt notifies ACP, stops the process, and removes the private home', { timeout: 5000 }, async (t) => {

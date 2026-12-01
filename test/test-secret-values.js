@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
+import { runLocalAction } from '../bridge/local-actions.js';
 import { AgentLoop } from '../extension/agent/agent-loop.js';
 import { CdpController } from '../extension/agent/cdp-controller.js';
 import { createSecretVault, normalizeSecretValues } from '../extension/secret-values.js';
@@ -10,6 +14,66 @@ const SECRET = 'Vault-Pass-7Qz!';
 const OTHER = 'Second-Token-93Lm';
 const LOGIN = 'https://login.example.com/session';
 const PW_ON_LOGIN = [{ name: 'pw', value: SECRET, domains: ['login.example.com'] }];
+
+test('console masks secrets before clipping messages, trace text and stack fields', async (t) => {
+  const chrome = globalThis.chrome;
+  t.after(() => { globalThis.chrome = chrome; });
+  let log;
+  globalThis.chrome = {
+    runtime: { lastError: null },
+    debugger: {
+      attach: async () => {},
+      detach: async () => {},
+      sendCommand: (_target, _method, _params, callback) => callback({}),
+      onEvent: { addListener: (listener) => { log = listener; }, removeListener() {} },
+    },
+  };
+  const controller = new CdpController();
+  controller.secretVault = createSecretVault(PW_ON_LOGIN);
+  const emit = (type, value, callFrames) => log({ tabId: 1 }, 'Runtime.consoleAPICalled', {
+    type, args: [{ type: 'string', value }], stackTrace: { callFrames },
+  });
+  try {
+    await controller.beginSession(1);
+    const prefix = 'x'.repeat(494);
+    emit('log', prefix + SECRET);
+    const tracePrefix = 'y'.repeat(273);
+    const fn = 'f'.repeat(34);
+    const url = 'https://example.com/'.padEnd(54, 'u');
+    emit('trace', tracePrefix + SECRET, [{ functionName: fn + SECRET, url: url + SECRET }]);
+    assert.equal(controller.consoleLogs[0].text, prefix + '{{secr');
+    assert.equal(controller.consoleLogs[1].text,
+      `${tracePrefix}{{secr at ${fn}{{secr (${url}{{secr:0:0)`);
+  } finally {
+    await controller.endSession();
+  }
+});
+
+test('file reads mask both sides of a split secret without moving byte cursors', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'secret-read-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, 'sample.txt');
+  const text = `한:${SECRET}:ok`;
+  await writeFile(path, text);
+  const loop = new AgentLoop();
+  loop.scope = 'local-read';
+  loop.secretVault = createSecretVault(PW_ON_LOGIN);
+  loop.bridgeClient = {
+    async runLocalAction(action, scope) {
+      assertNoLeak(JSON.stringify(action), [SECRET]);
+      return { success: true, detail: await runLocalAction(action, { scope }) };
+    },
+  };
+  const read = async (maxLength, cursor) => (
+    await loop.runLocalAction({ action: 'read_file', path, maxLength, cursor })
+  ).detail;
+  const total = Buffer.byteLength(text);
+  const first = await read(8);
+  assert.equal(first, `한:…\n[truncated: ${total} bytes total, next cursor 10]`);
+  const middle = await read(4, first.match(/next cursor (\d+)/)[1]);
+  assert.equal(middle, `…\n[truncated: ${total} bytes total, next cursor 14]`);
+  assert.equal(await read(20, middle.match(/next cursor (\d+)/)[1]), '…:ok');
+});
 
 const FIELDS = [
   { ref: 1, tag: 'input', role: 'textbox', type: 'text', ariaLabel: 'Email', text: '', value: '', context: { kind: 'region', text: 'Login' }, flags: {} },

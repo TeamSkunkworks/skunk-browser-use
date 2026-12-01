@@ -343,6 +343,9 @@ export function buildExtractTableScript(ref, options = {}) {
     const visible = rowNodes.filter((row) => !isPresentational(row) && !isHiddenNode(row));
     const declared = Number(el.getAttribute('aria-rowcount'));
     const declaredRows = Number.isInteger(declared) && declared >= 1 ? declared : null;
+    const columnCount = Number(el.getAttribute('aria-colcount'));
+    const declaredColumns = Number.isInteger(columnCount) && (columnCount >= 1 || columnCount === -1) ? columnCount : null;
+    let missingColumns = declaredColumns === -1;
     const indices = visible.map(rowIndexOf);
     let renderedOnly = declaredRows != null && declaredRows > rowNodes.length;
     visible.forEach((row, r) => {
@@ -375,7 +378,8 @@ export function buildExtractTableScript(ref, options = {}) {
       const asHeader = headerOpen && isHeader;
       const bodyIndex = bodyCount;
       const showSpan = (rowSpan) => asHeader || (bodyIndex < windowEnd && bodyIndex + rowSpan > START);
-      let col = 0;
+      const startColumn = Number(row.getAttribute('aria-colindex'));
+      let col = Number.isInteger(startColumn) && startColumn >= 1 ? startColumn - 1 : 0;
       for (const cell of cells) {
         const colIndex = Number(cell.getAttribute('aria-colindex'));
         if (Number.isInteger(colIndex) && colIndex > 0) {
@@ -413,11 +417,12 @@ export function buildExtractTableScript(ref, options = {}) {
       }
       if (cover.length > width) width = cover.length;
       const snap = [];
-      let any = false;
+      let occupiedColumns = 0;
       for (let c = 0; c < cover.length; c += 1) {
         if (!occupied(c)) continue;
+        if (c > occupiedColumns) missingColumns = true;
+        occupiedColumns += 1;
         snap[c] = cover[c].entry;
-        any = true;
       }
       for (let c = 0; c < cover.length; c += 1) {
         if (!cover[c]) continue;
@@ -425,7 +430,7 @@ export function buildExtractTableScript(ref, options = {}) {
         if (cover[c].remaining <= 0) cover[c] = null;
       }
       mix(indices[r] == null ? '' : indices[r]);
-      if (!any) return;
+      if (occupiedColumns === 0) return;
       if (asHeader) {
         headerSnaps.push(snap);
         headerAria.push(indices[r]);
@@ -446,6 +451,9 @@ export function buildExtractTableScript(ref, options = {}) {
       }
     }
     mix(declaredRows == null ? '' : declaredRows);
+    if (declaredColumns > width && !columnsBounded) missingColumns = true;
+    mix(declaredColumns == null ? '' : declaredColumns);
+    mix(missingColumns ? 1 : 0);
     mix(renderedOnly ? 1 : 0);
     mix(bodyCount);
     mix(width);
@@ -503,8 +511,11 @@ export function buildExtractTableScript(ref, options = {}) {
     const table = { headers, rows: body };
     if (bounded) table.bounded = true;
     if (columnsBounded) table.columnsBounded = true;
-    if (declaredRows != null || indices.some((index) => index != null)) {
-      table.coverage = { declaredRows, rowIndices: bodySnaps.map((snap) => snap.aria), renderedOnly };
+    if (declaredRows != null || indices.some((index) => index != null) || declaredColumns != null || missingColumns) {
+      table.coverage = { declaredRows, rowIndices: bodySnaps.map((snap) => snap.aria), renderedOnly: renderedOnly || missingColumns };
+      if (declaredColumns != null) table.coverage.declaredColumns = declaredColumns;
+      if (missingColumns) table.coverage.missingColumns = true;
+      if (missingColumns && renderedOnly) table.coverage.missingRows = true;
     }
     return { ok: true, source, table, paging: { offset: START, total: bodyCount, digest } };
   })()`;
