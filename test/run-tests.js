@@ -10398,7 +10398,7 @@ function testExtractAndValidateActionEdgeCases() {
 }
 
 async function testAgyStdoutMultibyteSplitAndStderr() {
-  console.log('\n[TEST] agy stdout multibyte chunk split and stderr surfacing...');
+  console.log('\n[TEST] agy stdout and stderr multibyte chunks...');
   const { EventEmitter } = await import('events');
   const { PassThrough } = await import('stream');
   const proc = new EventEmitter();
@@ -10414,10 +10414,6 @@ async function testAgyStdoutMultibyteSplitAndStderr() {
   session.stderrTail = '';
   proc.stdout.on('data', (d) => session.onData(session.decodeChunk(session.stdoutDecoder, d)));
   proc.stderr.on('data', (d) => session.onStderr(d));
-  proc.on('exit', () => {
-    session.dead = true;
-    session.rejectWaiters(new AgySessionError(session.endedMessage()));
-  });
 
   const result = { event: 'result', result: { status: 'SUCCESS', response: '한글 응답입니다' } };
   const bytes = Buffer.from(JSON.stringify(result) + '\n', 'utf8');
@@ -10430,19 +10426,16 @@ async function testAgyStdoutMultibyteSplitAndStderr() {
   assert.strictEqual(event.result.response, '한글 응답입니다');
   assert.ok(!event.result.response.includes('�'));
 
-  const failing = session.waitForResult();
   const errBytes = Buffer.from('인증 실패: token expired', 'utf8');
   proc.stderr.write(errBytes.subarray(0, 4));
   proc.stderr.write(errBytes.subarray(4));
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  proc.emit('exit', 1);
-  await assert.rejects(failing, (err) => /session ended/.test(err.message) && err.message.includes('인증 실패: token expired'));
+  assert.strictEqual(session.stderrSummary(), '인증 실패: token expired');
 
   session.stderrTail = '';
   session.onStderr('x'.repeat(10000));
   assert.ok(session.stderrTail.length <= 4096);
   assert.ok(session.stderrSummary().length <= 500);
-  console.log('OK Multibyte stdout split across chunks parses and stderr surfaces in failure.');
+  console.log('OK Multibyte stdout and stderr survive chunk boundaries.');
 }
 
 async function testAgySessionLongLineScanIsLinear() {
@@ -10894,8 +10887,8 @@ async function testSessionCloseWaitsForExitAndCleansTempDir() {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-browser-test-'));
   assert.ok(fs.existsSync(tempDir));
   let exitWaited = false;
-  const exitCallbacks = [];
-  const mockProc = {
+  const { EventEmitter } = await import('node:events');
+  const mockProc = Object.assign(new EventEmitter(), {
     exitCode: null,
     signalCode: null,
     killed: false,
@@ -10905,15 +10898,10 @@ async function testSessionCloseWaitsForExitAndCleansTempDir() {
       setTimeout(() => {
         exitWaited = true;
         this.exitCode = 0;
-        for (const cb of exitCallbacks) cb();
+        this.emit('exit', 0, null);
       }, 50);
     },
-    once(event, cb) {
-      if (event === 'exit' || event === 'close') {
-        exitCallbacks.push(cb);
-      }
-    },
-  };
+  });
   const session = new AgySession({ goal: 'cleanup' });
   session.dir = tempDir;
   session.proc = mockProc;

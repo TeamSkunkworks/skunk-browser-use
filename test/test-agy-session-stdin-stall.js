@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import { syncBuiltinESMExports } from 'node:module';
+import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 import { AgySession } from '../bridge/agy-session.js';
+import { askSession, closeSession, resetSessionFactory, setSessionFactory } from '../bridge/server.js';
 
 const LARGE_PARTS = [{ kind: 'message', text: 'x'.repeat(256 * 1024) }];
 const META = { step: 1, attempt: 1 };
@@ -141,3 +146,123 @@ test('exchange settles only after its write callback runs, even when the result 
   await exchange;
   assert.deepEqual(events, ['written', 'settled']);
 });
+
+function drainingProcess(t) {
+  const proc = Object.assign(new EventEmitter(), {
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+    stdin: new EventEmitter(),
+    exitCode: null,
+    signalCode: null,
+    kill() {},
+  });
+  const writes = [];
+  let notifyWrite;
+  const written = new Promise((resolve) => { notifyWrite = resolve; });
+  proc.stdin.write = (line, callback) => {
+    writes.push(line);
+    notifyWrite(callback);
+  };
+  proc.stdin.end = () => {};
+  const spawn = t.mock.method(childProcess, 'spawn', () => proc);
+  syncBuiltinESMExports();
+  t.after(() => {
+    spawn.mock.restore();
+    syncBuiltinESMExports();
+  });
+  return {
+    proc,
+    writes,
+    written,
+    exit() {
+      proc.exitCode = 1;
+      proc.emit('exit', 1, null);
+    },
+    close() {
+      proc.stdout.end();
+      proc.stderr.end();
+      proc.emit('close', 1, null);
+    },
+  };
+}
+
+test('bridge uses the result after agy exits without resending the prompt', { timeout: 5000 }, async (t) => {
+  const child = drainingProcess(t);
+  const ws = {};
+  const session = new AgySession({ goal: '요약', agyPath: 'agy' });
+  setSessionFactory(() => session);
+  t.after(async () => {
+    resetSessionFactory();
+    await closeSession(ws);
+  });
+  const result = askSession(ws, { goal: '요약', step: 1, url: 'https://example.com/' });
+  let settled = false;
+  const markSettled = () => { settled = true; };
+  result.then(markSettled, markSettled);
+  const completeWrite = await child.written;
+  child.exit();
+  completeWrite(new Error('write EOF'));
+  child.proc.stdin.emit('error', new Error('write EOF'));
+  child.proc.stdout.write(resultLine('마지막 응답'));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(settled, false, 'the turn waits for stdio to close');
+  child.close();
+  assert.equal((await result).action.message, '마지막 응답');
+  assert.equal(child.writes.length, 1);
+});
+
+test('agy accepts a final result without a trailing newline', { timeout: 5000 }, async (t) => {
+  const child = drainingProcess(t);
+  const session = new AgySession({ agyPath: 'agy' });
+  await session.start();
+  t.after(() => session.close());
+  const exchange = session.exchange(LARGE_PARTS, undefined, undefined, META);
+  (await child.written)();
+  child.exit();
+  child.proc.stdout.write(resultLine('마지막 줄').trimEnd());
+  child.close();
+  assert.equal((await exchange).action.message, '마지막 줄');
+});
+
+test('agy includes stderr delivered between exit and close in the failure', { timeout: 5000 }, async (t) => {
+  const child = drainingProcess(t);
+  const session = new AgySession({ agyPath: 'agy' });
+  await session.start();
+  t.after(() => session.close());
+  const exchange = session.exchange(LARGE_PARTS, undefined, undefined, META);
+  const failure = assert.rejects(exchange, {
+    code: 'AGY_SESSION_ENDED',
+    message: 'agy session ended: 인증 실패: token expired',
+  });
+  (await child.written)();
+  const stderr = Buffer.from('인증 실패: token expired');
+  child.proc.stderr.write(stderr.subarray(0, 1));
+  child.exit();
+  child.proc.stderr.write(stderr.subarray(1));
+  child.close();
+  await failure;
+});
+
+for (const abort of [true, false]) {
+  test(`${abort ? 'abort' : 'timeout'} stops waiting for agy output after exit`, { timeout: 5000 }, async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const child = drainingProcess(t);
+    const session = new AgySession({ agyPath: 'agy' });
+    session.silenceLimitMs = 100;
+    await session.start();
+    t.after(() => session.close());
+    const controller = new AbortController();
+    const exchange = session.exchange(LARGE_PARTS, controller.signal, undefined, META);
+    const failure = assert.rejects(exchange, { code: abort ? 'AGY_SESSION_ABORTED' : 'AGY_SESSION_TIMEOUT' });
+    (await child.written)();
+    child.exit();
+    t.mock.timers.tick(50);
+    child.proc.stdout.write(resultLine('늦은 응답'));
+    if (abort) controller.abort();
+    else t.mock.timers.tick(50);
+    await failure;
+    await session.close();
+    assert.ok(child.proc.stdout.destroyed);
+    assert.ok(child.proc.stderr.destroyed);
+  });
+}

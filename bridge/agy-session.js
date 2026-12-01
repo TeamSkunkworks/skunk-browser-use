@@ -681,19 +681,23 @@ export class AgySession extends AgentSession {
       try { killProcessTree(proc); } catch (err) { console.error('Failed to kill proc:', err); }
       if (typeof proc.once === 'function') {
         await new Promise((resolve) => {
-          if (proc.exitCode !== null || (proc.killed && proc.signalCode !== null)) {
+          if (proc.exitCode !== null || proc.signalCode != null) {
             resolve();
             return;
           }
-          const timer = setTimeout(resolve, 3000);
+          const timer = setTimeout(() => onDone(), 3000);
           const onDone = () => {
             clearTimeout(timer);
+            proc.off('exit', onDone);
+            proc.off('close', onDone);
             resolve();
           };
           proc.once('exit', onDone);
           proc.once('close', onDone);
         });
       }
+      proc.stdout?.destroy();
+      proc.stderr?.destroy();
     }
     await super.close();
   }
@@ -734,7 +738,7 @@ export class AgySession extends AgentSession {
       });
       const proc = this.proc;
       proc.stdin.on('error', (err) => {
-        if (this.proc !== proc) return;
+        if (this.proc !== proc || this.dead) return;
         this.dead = true;
         this.rejectWaiters(this.withStderr(new AgySessionError(err.message)));
       });
@@ -749,10 +753,24 @@ export class AgySession extends AgentSession {
         this.dead = true;
         this.rejectWaiters(this.withStderr(new AgySessionError(err.message)));
       });
-      proc.on('exit', () => {
+      proc.once('exit', () => {
+        if (this.proc === proc) this.dead = true;
+      });
+      proc.once('close', () => {
         if (this.proc !== proc) return;
         this.dead = true;
+        this.onStderr(this.stderrDecoder.end());
+        this.onData(this.stdoutDecoder.end());
+        if (this.parts.length > 0) {
+          this.consumeLine(this.parts.join(''));
+          this.parts = [];
+        }
+        this.pendingCr = false;
         this.proc = null;
+        while (this.waiters[0]?.drainedResult) {
+          const waiter = this.waiters[0];
+          waiter.resolve(waiter.drainedResult);
+        }
         this.rejectWaiters(new AgySessionError(this.endedMessage()));
       });
       this.spawnedAt = Date.now();
@@ -859,9 +877,14 @@ export class AgySession extends AgentSession {
       const reasoning = this.reasoningChunks.splice(0).join('\n').trim();
       if (this.discardedResults > 0) {
         this.discardedResults -= 1;
-      } else if (this.waiters.length > 0) {
-        const waiter = this.waiters.shift();
-        waiter.resolve(reasoning ? { ...event, reasoning } : event);
+      } else {
+        const waiter = this.dead
+          ? this.waiters.find((pending) => !pending.drainedResult)
+          : this.waiters[0];
+        if (!waiter) return;
+        const result = reasoning ? { ...event, reasoning } : event;
+        if (this.dead) waiter.drainedResult = result;
+        else waiter.resolve(result);
       }
     } else {
       const reasoning = reasoningFromStreamEvent(event);
@@ -870,6 +893,7 @@ export class AgySession extends AgentSession {
   }
 
   noteActivity() {
+    if (this.dead) return;
     for (const waiter of this.waiters) waiter.restartTimer();
   }
 
@@ -927,6 +951,8 @@ export class AgySession extends AgentSession {
   }
 
   async sendTurn(parts, signal, onWritten, meta) {
+    if (this.dead) throw new AgySessionError(this.endedMessage());
+    const proc = this.proc;
     const pending = this.waitForResult(signal);
     let abandoned = false;
     pending.catch(() => {
@@ -935,10 +961,10 @@ export class AgySession extends AgentSession {
     const sent = this.writeMessage(parts.map((part) => part.text).join('\n'), parts, meta)
       .then(() => onWritten?.())
       .catch((err) => {
-        if (!abandoned) this.rejectWaiters(err);
+        if (!abandoned && this.proc === proc && !this.dead) this.rejectWaiters(err);
       });
     await Promise.race([sent, pending]);
-    await sent;
+    if (this.proc === proc) await sent;
     return pending;
   }
 
