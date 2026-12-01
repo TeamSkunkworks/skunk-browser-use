@@ -3147,6 +3147,41 @@ run('설정 백업: 예약도 켜기를 선택하면 선택한 단축키의 켜�
   }),
 );
 
+run('설정 백업: 끈 채 가져온 예약은 같은 단축키에서 개별로 켜고 끌 수 있다', () =>
+  openSidepanel({}, async (page) => {
+    await page.click('#btnOpenSettings');
+    await page.setInputFiles('#settingsImportInput', {
+      name: 'settings.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify({
+        format: 'agy-browser-use-settings',
+        version: 1,
+        settings: {},
+        shortcuts: [
+          { command: '/daily', prompt: '{{주제|뉴스}} 요약', schedule: { enabled: true, type: 'daily', time: '09:00' } },
+          { command: '/other', prompt: '별도 목표', schedule: { enabled: true, type: 'daily', time: '10:00' } },
+        ],
+      })),
+    });
+    await page.locator('#settingsImportReview').getByRole('button', { name: '가져오기', exact: true }).click();
+    const read = () => page.evaluate(async () => (await chrome.storage.local.get('savedShortcuts')).savedShortcuts);
+    const daily = page.getByRole('switch', { name: '/daily 예약' });
+    await daily.waitFor();
+    const before = await read();
+    assert.deepEqual(before.map(({ schedule }) => schedule.enabled), [false, false]);
+    await waitForText(page, '#savedShortcutsList', '09:00');
+    await daily.click();
+    await page.waitForFunction(async () => (await chrome.storage.local.get('savedShortcuts')).savedShortcuts[0].schedule.enabled);
+    const after = await read();
+    assert.deepEqual(after.map(({ id, prompt, schedule }) => [id, prompt, schedule.time, schedule.enabled]), [
+      [before[0].id, '{{주제|뉴스}} 요약', '09:00', true],
+      [before[1].id, '별도 목표', '10:00', false],
+    ]);
+    await daily.click();
+    await page.waitForFunction(async () => !(await chrome.storage.local.get('savedShortcuts')).savedShortcuts[0].schedule.enabled);
+  }),
+);
+
 run('단축키: 반복을 켜야 끝나면 전용 탭 닫기가 보이고, 켠 예약만 저장한다', () =>
   openSidepanel({}, async (page) => {
     await page.click('#btnOpenSettings');
