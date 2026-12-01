@@ -168,6 +168,36 @@ test('Codex maps stream auth errors and counts the full snapshot when there is n
   assert.equal((await transport.request('Fourth')).usage, undefined);
 });
 
+test('Codex displays completed warning items and resumes the successful thread', async (t) => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  const message = 'model rerouted: gpt-5.4 -> gpt-5.3 (Capacity)';
+  const cli = fakeCli([
+    codexTurn('{"action":"snapshot"}', undefined, [
+      { type: 'item.completed', item: { id: 'item_0', type: 'error', message } },
+    ]),
+    codexTurn('{"action":"done"}'),
+  ]);
+  const transport = codexBackend.createTransport({ cli, cwd });
+  const first = await transport.request('First');
+  assert.equal(first.text, '{"action":"snapshot"}');
+  assert.equal(first.reasoning, undefined);
+  assert.deepEqual(warn.mock.calls.map(({ arguments: args }) => args), [['[Bridge][Codex] Warning:', message]]);
+  assert.equal(cli.calls[0].killed, false);
+  assert.equal((await transport.request('Continue')).text, '{"action":"done"}');
+  assert.equal(valueAfter(cli.calls[1].args, 'resume'), THREAD_ID);
+});
+
+test('Codex rejects unknown completed items and errors without a warning message', async () => {
+  for (const item of [{ type: 'unknown_tool', message: 'Not a warning' }, { type: 'error' }]) {
+    const cli = fakeCli([
+      codexTurn('Must not be returned', undefined, [{ type: 'item.completed', item }]),
+    ]);
+    const transport = codexBackend.createTransport({ cli, cwd });
+    await assert.rejects(transport.request('First'), /unexpected item/);
+    assert.equal(cli.calls[0].killed, true);
+  }
+});
+
 test('Codex rejects unexpected stream items without returning an action or resuming that thread', async () => {
   const newThreadId = '019b3308-6e30-7a75-b489-287a5c045ef6';
   const clean = codexTurn('Clean thread', { input_tokens: 2, output_tokens: 1 });

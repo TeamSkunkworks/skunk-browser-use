@@ -232,7 +232,11 @@ function createTransport({ cli, cwd, model, effort }) {
               case 'item.started':
               case 'item.updated':
               case 'item.completed': {
-                const { type, text: itemText } = event.item ?? {};
+                const { type, text: itemText, message } = event.item ?? {};
+                if (event.type === 'item.completed' && type === 'error' && typeof message === 'string') {
+                  console.warn('[Bridge][Codex] Warning:', message);
+                  break;
+                }
                 if (type !== 'agent_message' && type !== 'reasoning') {
                   threadId = undefined;
                   throw new Error('Codex emitted an unexpected item in the isolated session.');
