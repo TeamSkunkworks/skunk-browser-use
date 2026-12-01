@@ -24240,6 +24240,7 @@ async function testResultSchemaSecretLiteralAnswers() {
         { name: 'FLAG', value: 'true', domains: ['example.com'] },
         { name: 'YEAR', value: '2024', domains: ['example.com'] },
         { name: 'KEYNAME', value: 'leakkey', domains: ['example.com'] },
+        { name: 'MULTILINE', value: 'abc\nxyz', domains: ['example.com'] },
       ],
     });
     const schema = { fields: { done: { type: 'boolean', required: true }, year: { type: 'number', required: true } } };
@@ -24252,8 +24253,7 @@ async function testResultSchemaSecretLiteralAnswers() {
       async waitForSettle() {},
     };
     const masked = { done: '{{secret:FLAG}}', year: '{{secret:YEAR}}' };
-    const runWith = async (answers) => {
-      const queries = [];
+    const runWith = async (answers, resultSchema = schema, queries = []) => {
       const stepLogs = [];
       const loop = new AgentLoop({
         cdpController: fakeCdp,
@@ -24263,7 +24263,7 @@ async function testResultSchemaSecretLiteralAnswers() {
       const result = await loop.start({
         goal: 'Extract the flag and year',
         targetTabId: 1,
-        resultSchema: schema,
+        resultSchema,
         bridgeClient: {
           async queryAction(payload) {
             queries.push(payload);
@@ -24274,8 +24274,18 @@ async function testResultSchemaSecretLiteralAnswers() {
       return { queries, stepLogs, result };
     };
 
+    for (const name of ['prefix-leakkey-suffix', '{{secret:leakkey}}', 'abc\\nxyz']) {
+      const queries = [];
+      await assert.rejects(
+        () => runWith([], { fields: { ...schema.fields, [name]: { type: 'string' } } }, queries),
+        { name: 'RangeError', message: '결과 스키마 필드 이름에 등록한 비밀 값이 들어 있습니다. 필드 이름을 바꿔 주세요.' },
+      );
+      assert.strictEqual(queries.length, 0);
+    }
+
     const direct = await runWith(['{"done": true, "year": 2024}']);
     assert.strictEqual(direct.queries.length, 1);
+    assert.deepStrictEqual(direct.queries[0].resultSchema, schema);
     assert.strictEqual(direct.result.success, true);
     assert.deepStrictEqual(direct.result.structured, { ok: true, value: masked });
     assert.deepStrictEqual(JSON.parse(direct.result.message), masked);
@@ -24539,15 +24549,18 @@ async function testAgentLoopResultSchemaRetryAbortAndError() {
   }
 }
 
-async function testResultSchemaRunSkipsSavedReplay() {
+async function testSavedReplayHonorsExecutionScopeAndResultSchema() {
   const previousChrome = globalThis.chrome;
-  const tab = { id: 1, windowId: 1, url: 'https://example.com/task', title: 'Task' };
+  const initialUrl = 'https://example.com/task';
+  const completedUrl = 'https://example.com/complete';
+  const tab = { id: 1, windowId: 1, url: initialUrl, title: 'Task' };
   globalThis.chrome = {
     storage: previousChrome.storage,
     tabs: { get: async () => tab, query: async () => [tab] },
   };
   try {
     const makeCdp = () => {
+      tab.url = initialUrl;
       const actions = [];
       let completed = false;
       const cdp = {
@@ -24562,11 +24575,12 @@ async function testResultSchemaRunSkipsSavedReplay() {
         click: async (_tab, params) => {
           actions.push(params);
           completed = true;
+          tab.url = completedUrl;
           return { ok: true };
         },
         runPageScript: async () => ({ ok: true, detail: 'Script complete' }),
       };
-      return { actions, cdp };
+      return { actions, cdp, isCompleted: () => completed };
     };
     const recording = makeCdp();
     let recordSteps = 0;
@@ -24584,6 +24598,47 @@ async function testResultSchemaRunSkipsSavedReplay() {
     });
     assert.strictEqual(recorded.success, true);
     assert.ok(recorded.replayPath);
+
+    for (const scope of ['read-only', 'browser']) {
+      const shortcut = makeCdp();
+      const statuses = [];
+      const logs = [];
+      let queries = 0;
+      const modelActions = [
+        { action: 'click', ref: 1 },
+        { action: 'batch', actions: [{ action: 'click', ref: 1 }] },
+        { action: 'done', message: 'Read-only answer' },
+      ];
+      const result = await new AgentLoop({
+        cdpController: shortcut.cdp,
+        onStatusChange: ({ text }) => statuses.push(text),
+        onStepLog: (entry) => logs.push(entry),
+      }).start({
+        goal: 'Confirm task',
+        targetTabId: 1,
+        vision: false,
+        scope,
+        replayPath: recorded.replayPath,
+        bridgeClient: {
+          queryAction: async () => ({ success: true, action: modelActions[queries++] }),
+          stop() {},
+        },
+      });
+      assert.strictEqual(result.success, true);
+      if (scope === 'read-only') {
+        assert.strictEqual(queries, 3);
+        assert.deepStrictEqual(shortcut.actions, []);
+        assert.strictEqual(shortcut.isCompleted(), false);
+        assert.strictEqual(tab.url, initialUrl);
+        assert.ok(statuses.some((text) => text.includes('읽기 전용') && text.includes('재생하지 않고')));
+        assert.deepStrictEqual(logs.filter(({ reason }) => reason?.includes('읽기 전용 범위')).map(({ action }) => action), ['click', 'batch']);
+      } else {
+        assert.strictEqual(queries, 0);
+        assert.strictEqual(shortcut.actions.length, 1);
+        assert.strictEqual(shortcut.isCompleted(), true);
+        assert.strictEqual(tab.url, completedUrl);
+      }
+    }
 
     const replay = makeCdp();
     const queries = [];
@@ -24914,7 +24969,7 @@ const TEST_SUITES = [
     testResultSchemaSecretLiteralAnswers,
     testResultSchemaSecretFailureReasons,
     testAgentLoopResultSchemaRetryAbortAndError,
-    testResultSchemaRunSkipsSavedReplay,
+    testSavedReplayHonorsExecutionScopeAndResultSchema,
   ]],
 ];
 
