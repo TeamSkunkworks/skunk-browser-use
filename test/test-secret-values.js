@@ -323,6 +323,40 @@ test('a literal secret displayed on the page is redacted from the snapshot sent 
   assertNoLeak(exposed, [SECRET]);
 });
 
+test('secret collisions preserve action names and target refs in single and batch execution', async () => {
+  const tab = { url: LOGIN, title: 'Login' };
+  const { cdp } = createPage(tab);
+  cdp.takeSnapshot = async () => ({
+    ...tab,
+    visibleText: 'The page echoes click and 731',
+    interactiveElements: [{ ...FIELDS[0], ref: '731', frameId: 'frame-a', sessionId: 'session-a' }],
+  });
+  const clicked = [];
+  cdp.click = async (_tabId, { ref, frameId, sessionId }) => {
+    clicked.push({ ref, frameId, sessionId });
+    return { ok: true, detail: 'The result echoes click and 731' };
+  };
+  const click = { action: 'click', ref: '731', reason: 'The model echoes click and 731' };
+  const { result, exposed, bridge } = await runAgent({
+    url: LOGIN,
+    entries: [
+      { name: 'verb', value: 'click' },
+      { name: 'number', value: '731' },
+      { name: 'frame', value: 'frame-a' },
+      { name: 'completion', value: 'done' },
+    ],
+    actions: [click, { action: 'batch', actions: [click] }, { action: 'done', message: 'Finished click 731' }],
+    cdpOverride: cdp,
+  });
+  const target = { ref: '731', frameId: 'frame-a', sessionId: 'session-a' };
+  assert.deepEqual(clicked, [target, target]);
+  assert.equal(result.success, true);
+  assert.equal(result.message, 'Finished {{secret:verb}} {{secret:number}}');
+  assert.match(bridge.serialized.join('\n'), /The page echoes \{\{secret:verb\}\} and \{\{secret:number\}\}/);
+  assert.match(exposed, /The result echoes \{\{secret:verb\}\} and \{\{secret:number\}\}/);
+  assert.match(exposed, /The model echoes \{\{secret:verb\}\} and \{\{secret:number\}\}/);
+});
+
 test('an error from a page action that echoes a literal is redacted before it reaches logs or history', async () => {
   const tab = { id: 1, windowId: 1, url: LOGIN, title: 'Login' };
   const page = createPage(tab);
