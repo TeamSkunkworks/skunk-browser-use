@@ -3339,15 +3339,16 @@ function openSlashFill(item, range) {
     if (isTextarea === multiLine) return;
     const next = document.createElement(multiLine ? 'textarea' : 'input');
     if (multiLine) {
+      entry.singleValue = entry.el.value;
       next.rows = 4;
       next.className = 'field slash-fill-textarea';
       next.placeholder = t('slash.batchPlaceholder');
-      next.value = entry.el.value;
+      next.value = entry.batchValue ?? entry.singleValue;
     } else {
+      entry.batchValue = entry.el.value;
       next.type = 'text';
       next.className = 'field';
-      const firstLine = entry.el.value.split(/\r?\n/).map((line) => line.trim()).find(Boolean) ?? '';
-      next.value = firstLine || (entry.slot.defaultValue ?? '');
+      next.value = entry.singleValue;
       if (entry.slot.defaultValue === null) next.placeholder = t('slash.valuePlaceholder');
     }
     next.dataset.slot = slotName;

@@ -4342,6 +4342,51 @@ run('이미지 첨부: 읽기 전용 범위에서도 보내지 않고 실행 범
   });
 });
 
+run('단축키 일괄 실행: 모드와 반복 변수를 바꿔도 변수별 입력을 따로 보존한다', () => {
+  return openSidepanel({
+    storage: {
+      savedShortcuts: [{ id: 's1', command: '/compare', title: '비교', prompt: '{{left}}와 {{right}} 비교' }],
+    },
+  }, async (page) => {
+    await waitForReady(page);
+    await page.fill('#promptInput', '/comp');
+    await page.waitForSelector('#slashPopup:not(.hidden)');
+    await page.press('#promptInput', 'Enter');
+    const left = page.locator('.slash-fill [data-slot="left"]');
+    const right = page.locator('.slash-fill [data-slot="right"]');
+    const batch = page.locator('.slash-fill-batch-check');
+    const slot = page.locator('.slash-fill-slot-select');
+    const leftRows = '첫 행\n\n둘째 행\n';
+    const rightRows = '다른 첫 행\n다른 둘째 행';
+
+    await left.fill('왼쪽');
+    await right.fill('오른쪽');
+    await batch.check();
+    assert.strictEqual(await left.inputValue(), '왼쪽');
+    await left.fill(leftRows);
+    await slot.selectOption('right');
+    assert.strictEqual(await left.inputValue(), '왼쪽');
+    assert.strictEqual(await right.inputValue(), '오른쪽');
+    await right.fill(rightRows);
+    await slot.selectOption('left');
+    assert.strictEqual(await left.inputValue(), leftRows);
+    assert.strictEqual(await right.inputValue(), '오른쪽');
+
+    await batch.uncheck();
+    assert.strictEqual(await left.inputValue(), '왼쪽');
+    await left.fill('수정한 왼쪽');
+    await batch.check();
+    assert.strictEqual(await left.inputValue(), leftRows);
+    await slot.selectOption('right');
+    assert.strictEqual(await left.inputValue(), '수정한 왼쪽');
+    assert.strictEqual(await right.inputValue(), rightRows);
+
+    await batch.uncheck();
+    await page.click('.slash-fill button[type="submit"]');
+    assert.strictEqual(await page.inputValue('#promptInput'), '수정한 왼쪽와 오른쪽 비교');
+  });
+});
+
 run('단축키 일괄 실행: 여러 줄 입력 모드에서 50행 제한과 confirmRiskyActions 경고를 표시하고, 행 실패 시 계속 진행하며 부모·자식 기록을 저장한다', () => {
   const received = [];
   return openSidepanel({
