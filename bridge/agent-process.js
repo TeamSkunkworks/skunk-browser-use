@@ -1,9 +1,9 @@
-import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { killProcessTree } from './agy-client.js';
+import { cleanupError, spawnCliProcess, stopCliGroup } from './cli-process-group.js';
 
 const WINDOWS = process.platform === 'win32';
 const OUTPUT_LIMIT = 1024 * 1024;
@@ -74,7 +74,7 @@ function cliAt(name, file, env) {
     path: file,
     env,
     spawn(args, options = {}) {
-      return spawn(command, prefix.length ? [...prefix, ...args] : args, {
+      return spawnCliProcess(command, prefix.length ? [...prefix, ...args] : args, {
         stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env, ...options, shell: false,
       });
     },
@@ -115,7 +115,7 @@ export function createAgentProcessScope(cli, cwd, backend) {
     async close(reason) {
       lifetime.abort(reason);
       if (!pendingExits.size) return;
-      await waitForProcessExits(pendingExits);
+      if (!await waitForProcessExits(pendingExits)) throw cleanupError();
     },
   };
 }
@@ -132,15 +132,26 @@ export function runAgentProcess(cli, args, { cwd, backend, signal, input, onLine
     let pausing = false;
     let terminating = false;
     let termination;
+    let groupExit;
+    let rejectExit;
     function stop() {
       if (terminating) return;
       terminating = true;
-      termination = killProcessTree(proc);
+      groupExit = stopCliGroup(proc);
+      termination = groupExit ? groupExit.finally(() => {
+        proc.stdin.destroy();
+        proc.stdout.destroy();
+        proc.stderr.destroy();
+      }) : killProcessTree(proc);
+      termination?.catch((error) => rejectExit?.(error));
     }
-    const exit = pendingExits && new Promise((resolveExit) => proc.once('close', () => resolveExit(termination)));
+    const exit = pendingExits && new Promise((resolveExit, reject) => {
+      rejectExit = reject;
+      proc.once('close', () => resolveExit(termination));
+    });
     if (exit) {
       pendingExits.add(exit);
-      exit.then(() => pendingExits.delete(exit));
+      exit.then(() => pendingExits.delete(exit), () => {});
     }
     function finish(error, code = null, closed = false) {
       if (settled) return;
@@ -150,7 +161,8 @@ export function runAgentProcess(cli, args, { cwd, backend, signal, input, onLine
       lines?.close();
       if (error) {
         if (!closed) stop();
-        reject(error);
+        if (groupExit) termination.then(() => reject(error), reject);
+        else reject(error);
       } else {
         resolve({ code, stdout, stderr });
       }
@@ -172,7 +184,10 @@ export function runAgentProcess(cli, args, { cwd, backend, signal, input, onLine
     proc.on('error', finish);
     proc.once('close', (code) => {
       if (pausing) {
-        (exit ?? Promise.resolve(termination)).then(() => finish(PAUSE_ABORT_REASON, code, true));
+        Promise.resolve(termination).then(
+          () => finish(PAUSE_ABORT_REASON, code, true),
+          (error) => finish(error, code, true),
+        );
       } else {
         finish(code === 0 ? stdinError : null, code, true);
       }

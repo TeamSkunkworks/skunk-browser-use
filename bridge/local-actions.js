@@ -257,10 +257,11 @@ async function readFile(action) {
   if (await isSecretFile(file)) throw new Error(SECRET_FILE_ERROR);
   const limit = clampInt(action.maxLength, 1, READ_CHARS_MAX, READ_CHARS_DEFAULT);
   const cursor = parseCursor(action.cursor);
+  const empty = action.structuredRead ? { body: '(empty file)', suffix: '', continued: false, truncated: false } : '(empty file)';
   const stats = await fs.promises.stat(file);
   if (!stats.isFile()) throw new Error('path is not a file');
   if (cursor > stats.size) throw new Error('cursor exceeds file size');
-  if (cursor === stats.size || stats.size === 0) return '(empty file)';
+  if (cursor === stats.size || stats.size === 0) return empty;
   const handle = await fs.promises.open(file, 'r');
   let text;
   let encoding;
@@ -283,7 +284,7 @@ async function readFile(action) {
       startOffset = bomLength;
     }
     if (startOffset >= stats.size) {
-      return '(empty file)';
+      return empty;
     }
     if (startOffset === 0 && bomLength === 0) {
       rawChunk = headBytes;
@@ -310,14 +311,17 @@ async function readFile(action) {
     const firstCodePointLength = (text.codePointAt(0) > 0xFFFF) ? 2 : 1;
     body = text.slice(0, firstCodePointLength);
   }
-  if (!body) return '(empty file)';
+  if (!body) return empty;
   const bytesConsumed = bytesConsumedFor(rawChunk, body, text, encoding, isEof);
   const nextCursor = startOffset + bytesConsumed;
   const isTruncated = nextCursor < stats.size;
-  const lines = [body];
+  const lines = [];
   if (isTruncated) lines.push(`[truncated: ${stats.size} bytes total, next cursor ${nextCursor}]`);
   if (note) lines.push(note);
-  return lines.join('\n');
+  const suffix = lines.length ? `\n${lines.join('\n')}` : '';
+  return action.structuredRead
+    ? { body, suffix, continued: startOffset > bomLength, truncated: isTruncated }
+    : body + suffix;
 }
 
 async function writeFile(action) {
