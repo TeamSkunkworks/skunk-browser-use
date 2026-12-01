@@ -19360,7 +19360,7 @@ async function testIgnoreErrorHelpersAndInjectedScriptScope() {
   let scrollListenersAdded = 0;
   let scrollListenersRemoved = 0;
   const fakeDocument = {
-    documentElement: {},
+    documentElement: { querySelectorAll: () => [] },
     body: {},
     addEventListener(type, listener, capture) {
       if (type === 'scroll' && capture === true) scrollListenersAdded += 1;

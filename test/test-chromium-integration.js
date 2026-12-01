@@ -2177,21 +2177,31 @@ run(`waitForSettle: 정적 페이지는 ${SETTLE_BUDGET_MS}ms 안에 안정화�
 );
 
 for (const visibility of ['visible', 'hidden']) {
-  for (const fixture of ['text', 'shadow']) {
+  for (const fixture of ['text', 'shadow', 'late-shadow']) {
     run(`${visibility}: ${fixture} 갱신이 끝난 뒤 다음 관찰을 시작한다`, () =>
       withController('/quiet', async ({ page, ctl }) => {
         await setDocumentVisibility(page, visibility);
         await page.evaluate((kind) => {
           const host = document.body.appendChild(document.createElement('div'));
-          const root = kind === 'shadow'
-            ? host.attachShadow({ mode: 'open' }).appendChild(document.createElement('div')).attachShadow({ mode: 'open' })
-            : host;
-          const button = root.appendChild(document.createElement('button'));
-          const text = button.appendChild(document.createTextNode('settle-fixture-0'));
+          const root = kind === 'text'
+            ? host
+            : host.attachShadow({ mode: 'open' }).appendChild(document.createElement('div'));
+          let button;
+          let text;
+          const mount = () => {
+            const target = kind === 'text' ? root : root.attachShadow({ mode: 'open' });
+            button = target.appendChild(document.createElement('button'));
+            text = button.appendChild(document.createTextNode('settle-fixture-0'));
+          };
+          if (kind !== 'late-shadow') mount();
           let step = 0;
           const ticker = setInterval(() => {
+            if (!button) {
+              mount();
+              return;
+            }
             step += 1;
-            if (kind === 'shadow') button.replaceChildren(`settle-fixture-${step}`);
+            if (kind !== 'text') button.replaceChildren(`settle-fixture-${step}`);
             else text.data = `settle-fixture-${step}`;
             if (step === 3) {
               clearInterval(ticker);

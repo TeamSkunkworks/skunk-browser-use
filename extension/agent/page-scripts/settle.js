@@ -27,12 +27,21 @@ function settleObserverSource() {
     const observe = (root, onActivity) => {
       const observedRoots = new WeakSet();
       const options = { subtree: true, childList: true, attributes: true, characterData: true };
-      const observeShadow = (host) => {
-        if (host.shadowRoot) observeRoot(host.shadowRoot);
-      };
-      const scan = (node) => {
-        if (node.nodeType === 1) observeShadow(node);
-        for (const el of node.querySelectorAll('*')) observeShadow(el);
+      const scan = (node, revisit = false) => {
+        let discovered = false;
+        const visitHost = (host) => {
+          const shadow = host.shadowRoot;
+          if (!shadow) return;
+          if (!observedRoots.has(shadow)) {
+            observeRoot(shadow);
+            discovered = true;
+          } else if (revisit && scan(shadow, true)) {
+            discovered = true;
+          }
+        };
+        if (node.nodeType === 1) visitHost(node);
+        for (const el of node.querySelectorAll('*')) visitHost(el);
+        return discovered;
       };
       const obs = new MutationObserver((records) => {
         for (const record of records) {
@@ -50,7 +59,10 @@ function settleObserverSource() {
         scan(node);
       }
       if (root) observeRoot(root);
-      return obs;
+      return {
+        disconnect: () => obs.disconnect(),
+        refresh: () => Boolean(root && scan(root, true)),
+      };
     };`;
 }
 
@@ -65,7 +77,10 @@ export function buildSettleScript(quietMs, timeoutMs) {
     ${settleObserverSource()}
     const armQuiet = () => {
       clearTimeout(timer);
-      timer = setTimeout(() => finish('quiet'), ${quiet});
+      timer = setTimeout(() => {
+        if (obs.refresh()) armQuiet();
+        else finish('quiet');
+      }, ${quiet});
     };
     const obs = observe(root, armQuiet);
     const onScroll = () => armQuiet();
@@ -77,7 +92,7 @@ export function buildSettleScript(quietMs, timeoutMs) {
       resolve(state);
     }
     document.addEventListener('scroll', onScroll, true);
-    timer = setTimeout(() => finish('quiet'), ${quiet});
+    armQuiet();
     deadline = setTimeout(() => finish('timeout'), ${timeout});
   })`;
 }
@@ -110,7 +125,9 @@ export function buildSettleWatchScript() {
 export function buildSettleReadScript() {
   return `(() => {
     const watch = window.__agySettleWatch;
-    return watch ? performance.now() - watch.at : -1;
+    if (!watch) return -1;
+    if (watch.obs.refresh()) watch.at = performance.now();
+    return performance.now() - watch.at;
   })()`;
 }
 
