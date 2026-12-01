@@ -1,10 +1,18 @@
 import { findRefSource, sanitizeRef } from './shared.js';
+
+const horizontalScrollSource = `
+    const canMoveHorizontally = (left, extent, direction) => direction === 'rtl'
+      ? (dx < 0 ? left > 1 - extent : dx > 0 && left < 0)
+      : (dx > 0 ? left < extent - 1 : dx < 0 && left > 0);
+`;
+
 export function buildSmartScrollScript(deltaX, deltaY) {
   const x = Number.isFinite(Number(deltaX)) ? Math.trunc(Number(deltaX)) : 0;
   const y = Number.isFinite(Number(deltaY)) ? Math.trunc(Number(deltaY)) : 0;
   return `(() => {
     const dx = ${x};
     const dy = ${y};
+    ${horizontalScrollSource}
     const px = window.innerWidth / 2;
     const py = window.innerHeight / 2;
     let start = document.elementFromPoint(px, py);
@@ -20,7 +28,7 @@ export function buildSmartScrollScript(deltaX, deltaY) {
         (dy > 0 ? el.scrollTop + el.clientHeight < el.scrollHeight - 1 : dy < 0 && el.scrollTop > 0);
       const canX = (style.overflowX === 'auto' || style.overflowX === 'scroll' || style.overflowX === 'overlay') &&
         el.scrollWidth > el.clientWidth + 4 &&
-        (dx > 0 ? el.scrollLeft + el.clientWidth < el.scrollWidth - 1 : dx < 0 && el.scrollLeft > 0);
+        canMoveHorizontally(el.scrollLeft, el.scrollWidth - el.clientWidth, style.direction);
       return canY || canX;
     };
     const scroll = (target, kind) => {
@@ -37,7 +45,7 @@ export function buildSmartScrollScript(deltaX, deltaY) {
     }
     const page = document.scrollingElement || document.documentElement;
     const pageCanScroll = (dy > 0 ? window.scrollY + page.clientHeight < page.scrollHeight - 1 : dy < 0 && window.scrollY > 0) ||
-      (dx > 0 ? window.scrollX + page.clientWidth < page.scrollWidth - 1 : dx < 0 && window.scrollX > 0);
+      (dx !== 0 && canMoveHorizontally(window.scrollX, page.scrollWidth - page.clientWidth, window.getComputedStyle(document.documentElement).direction));
     if (!pageCanScroll) {
       let best = null;
       let bestArea = 0;
@@ -70,12 +78,16 @@ export function buildScrollRefScript(ref, deltaX, deltaY) {
     if (!el) return { ok: false, reason: 'not_found' };
     const dx = ${x};
     const dy = ${y};
+    ${horizontalScrollSource}
+    const doc = el.ownerDocument;
+    const view = doc.defaultView;
+    const page = doc.scrollingElement;
     const scroll = (target, kind) => {
-      const beforeX = kind === 'window' ? window.scrollX : target.scrollLeft;
-      const beforeY = kind === 'window' ? window.scrollY : target.scrollTop;
+      const beforeX = kind === 'window' ? view.scrollX : target.scrollLeft;
+      const beforeY = kind === 'window' ? view.scrollY : target.scrollTop;
       target.scrollBy({ top: dy, left: dx, behavior: 'instant' });
-      const afterX = kind === 'window' ? window.scrollX : target.scrollLeft;
-      const afterY = kind === 'window' ? window.scrollY : target.scrollTop;
+      const afterX = kind === 'window' ? view.scrollX : target.scrollLeft;
+      const afterY = kind === 'window' ? view.scrollY : target.scrollTop;
       return { ok: true, target: kind, moved: beforeX !== afterX || beforeY !== afterY };
     };
     const isScrollableAxis = (node, style, axis) => {
@@ -90,7 +102,7 @@ export function buildScrollRefScript(ref, deltaX, deltaY) {
       if (axis === 'y') {
         return delta > 0 ? node.scrollTop + node.clientHeight < node.scrollHeight - 1 : node.scrollTop > 0;
       }
-      return delta > 0 ? node.scrollLeft + node.clientWidth < node.scrollWidth - 1 : node.scrollLeft > 0;
+      return canMoveHorizontally(node.scrollLeft, node.scrollWidth - node.clientWidth, style.direction);
     };
     const isModalBoundary = (node) => {
       if (!node) return false;
@@ -104,8 +116,8 @@ export function buildScrollRefScript(ref, deltaX, deltaY) {
     };
     let blockedScroller = null;
     let node = el;
-    while (node && node !== document.documentElement) {
-      const style = window.getComputedStyle(node);
+    while (node && node !== doc.documentElement && node !== page) {
+      const style = view.getComputedStyle(node);
       if (canMoveAxis(node, style, 'y', dy) || canMoveAxis(node, style, 'x', dx)) {
         return scroll(node, 'ref');
       }
@@ -116,6 +128,6 @@ export function buildScrollRefScript(ref, deltaX, deltaY) {
       }
       node = node.assignedSlot || node.parentElement || node.getRootNode()?.host;
     }
-    return scroll(window, 'window');
+    return scroll(view, 'window');
   })()`;
 }
