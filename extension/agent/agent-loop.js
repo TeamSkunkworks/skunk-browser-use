@@ -981,9 +981,11 @@ export class AgentLoop {
     this.turnAbortController = null;
     this.abortController = new AbortController();
     this.safeStatus = 'starting';
+    this.finalMetricsRef = null;
     try {
       const result = await this.runLoop(options);
       const reply = this.secretVault.redact({ ...result, metrics: this.runMetrics() });
+      this.finalMetricsRef = reply.metrics;
       if (!result.success) reply.outcome = result.outcome || 'error';
       return reply;
     } catch (error) {
@@ -1028,6 +1030,9 @@ export class AgentLoop {
     if (attachments?.length) this.pendingAttachments = attachments;
     if (userNote) this.pendingUserNote = userNote;
     this.emitMetrics();
+    if (this.finalMetricsRef) {
+      Object.assign(this.finalMetricsRef, this.runMetrics());
+    }
   }
 
   runMetrics() {
@@ -1050,6 +1055,9 @@ export class AgentLoop {
       this.totalTokens += tokens;
     }
     this.emitMetrics();
+    if (this.finalMetricsRef) {
+      Object.assign(this.finalMetricsRef, this.runMetrics());
+    }
   }
 
   async timeAction(field, run) {

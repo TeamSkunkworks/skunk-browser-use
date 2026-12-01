@@ -172,3 +172,58 @@ test('restoreStepState preserves reported usage and recordAbortedQueryMetrics av
   assert.equal(loop.totalTokens, 180);
   assert.ok(emitted.length >= 2);
 });
+
+test('late aborted query metrics sync into final reply metrics and saved run history', async () => {
+  const { RunHistoryStore } = await import('../extension/run-history.js');
+  const data = {};
+  const storage = {
+    get: async (keys) => {
+      if (Array.isArray(keys)) {
+        return Object.fromEntries(keys.map((k) => [k, data[k]]));
+      }
+      if (keys && typeof keys === 'object') {
+        return Object.fromEntries(Object.entries(keys).map(([k, v]) => [k, data[k] ?? v]));
+      }
+      return { [keys]: data[keys] };
+    },
+    set: async (entries) => Object.assign(data, entries),
+    remove: async (keys) => {
+      for (const k of Array.isArray(keys) ? keys : [keys]) delete data[k];
+    },
+  };
+  const prevChrome = globalThis.chrome;
+  globalThis.chrome = { storage: { local: storage } };
+  const store = new RunHistoryStore();
+  try {
+  const startedAt = 1700000000000;
+  const thread = await store.recordTurn({
+    turn: {
+      goal: 'stop test',
+      startedAt,
+      endedAt: startedAt + 500,
+      outcome: 'stopped',
+      metrics: { steps: [], totals: { totalTokens: 0, tokenReports: 0 } },
+    },
+  });
+
+  const loop = new AgentLoop({ cdpController: {} });
+  const finalMetrics = { totalTokens: 0, tokenReports: 0 };
+  loop.finalMetricsRef = finalMetrics;
+  const abortedStep = createStepMetric(1);
+  loop.recordAbortedQueryMetrics(abortedStep, {
+    usage: { inputTokens: 80, outputTokens: 20, totalTokens: 100 },
+  });
+  assert.equal(finalMetrics.totalTokens, 100);
+  assert.equal(finalMetrics.tokenReports, 1);
+
+  await store.updateTurnMetrics(thread.id, startedAt, {
+    steps: loop.stepMetrics,
+    totals: finalMetrics,
+  });
+  const saved = await store.get(thread.id);
+  assert.equal(saved.turns[0].metrics.totals.totalTokens, 100);
+  assert.equal(saved.turns[0].metrics.totals.tokenReports, 1);
+  } finally {
+    globalThis.chrome = prevChrome;
+  }
+});
