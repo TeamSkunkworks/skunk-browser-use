@@ -283,7 +283,7 @@ export function publicPageUrl(url) {
   return bare.replace(/^([a-z][a-z\d+.-]*:\/\/)[^/]*@/i, '$1');
 }
 
-export function redactNetUrl(url) {
+export function redactNetUrl(url, redact = (text) => text) {
   try {
     const parsed = new URL(url);
     switch (parsed.protocol) {
@@ -291,21 +291,21 @@ export function redactNetUrl(url) {
       case 'https:':
       case 'ws:':
       case 'wss:':
-        return clipText(`${parsed.origin}${parsed.pathname}`, 180);
+        return clipText(redact(`${parsed.origin}${parsed.pathname}`), 180);
       case 'data:': {
         const mediaType = /^([a-z\d!#$%&'*+.^_`|~-]+\/[a-z\d!#$%&'*+.^_`|~-]+)(?=,|;[^,]*,)/i.exec(parsed.pathname)?.[1];
-        return clipText(mediaType ? `data:${mediaType}` : 'data:', 180);
+        return clipText(redact(mediaType ? `data:${mediaType}` : 'data:'), 180);
       }
       case 'blob:':
-        return parsed.origin === 'null' ? 'blob:' : clipText(`blob:${parsed.origin}`, 180);
+        return parsed.origin === 'null' ? 'blob:' : clipText(redact(`blob:${parsed.origin}`), 180);
       default:
-        return clipText(parsed.protocol, 180);
+        return clipText(redact(parsed.protocol), 180);
     }
   } catch {
     const fallback = String(url || '');
     const scheme = /^[a-z][a-z\d+.-]*:/i.exec(fallback.replace(/^[\p{Cc}\s]+|[\t\n\r]/gu, ''))?.[0].toLowerCase();
-    if (scheme) return clipText(scheme, 180);
-    return clipText(fallback.split(/[?#]/)[0], 180);
+    if (scheme) return clipText(redact(scheme), 180);
+    return clipText(redact(fallback.split(/[?#]/)[0]), 180);
   }
 }
 

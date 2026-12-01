@@ -24,6 +24,7 @@ import {
   resolveModelAndEffort,
   spawnAgy,
 } from './agy-client.js';
+import { stopCliGroup } from './cli-process-group.js';
 import { devLog } from './dev-log.js';
 import {
   diffElementLines,
@@ -643,6 +644,9 @@ export class AgentSession {
 }
 
 export class AgySession extends AgentSession {
+  #exitedProc;
+  #closing;
+
   constructor(options = {}) {
     super({ ...options, backend: 'agy' });
     const { agyPath, isolateHome = isolateHomeEnabled() } = options;
@@ -673,35 +677,46 @@ export class AgySession extends AgentSession {
   }
 
   async close() {
+    const closing = this.#closing ??= this.#closeProcess();
+    await closing;
+    if (this.#closing === closing) this.#closing = null;
+  }
+
+  async #closeProcess() {
     const proc = this.proc;
     this.proc = null;
     this.dead = true;
     this.discardedResults = 0;
     this.rejectWaiters(new AgySessionError('agy session ended'));
-    if (proc) {
-      try { proc.stdin?.end(); } catch (err) { console.error('Failed to end proc stdin:', err); }
-      try { killProcessTree(proc); } catch (err) { console.error('Failed to kill proc:', err); }
-      if (typeof proc.once === 'function') {
-        await new Promise((resolve) => {
-          if (proc.exitCode !== null || proc.signalCode != null) {
-            resolve();
-            return;
-          }
-          const timer = setTimeout(() => onDone(), 3000);
-          const onDone = () => {
-            clearTimeout(timer);
-            proc.off('exit', onDone);
-            proc.off('close', onDone);
-            resolve();
-          };
-          proc.once('exit', onDone);
-          proc.once('close', onDone);
-        });
+    try {
+      if (proc) {
+        try { proc.stdin?.end(); } catch (err) { console.error('Failed to end proc stdin:', err); }
       }
-      proc.stdout?.destroy();
-      proc.stderr?.destroy();
+      const groupExit = stopCliGroup(proc ?? this.#exitedProc);
+      if (groupExit) {
+        await groupExit;
+      } else if (proc) {
+        killProcessTree(proc);
+        if (typeof proc.once === 'function' && proc.exitCode === null && proc.signalCode == null) {
+          await new Promise((resolve) => {
+            const timer = setTimeout(() => onDone(), 3000);
+            const onDone = () => {
+              clearTimeout(timer);
+              proc.off('exit', onDone);
+              proc.off('close', onDone);
+              resolve();
+            };
+            proc.once('exit', onDone);
+            proc.once('close', onDone);
+          });
+        }
+      }
+    } finally {
+      proc?.stdout?.destroy();
+      proc?.stderr?.destroy();
+      this.#exitedProc = null;
+      await super.close();
     }
-    await super.close();
   }
 
   args() {
@@ -721,6 +736,7 @@ export class AgySession extends AgentSession {
 
   async start() {
     try {
+      this.#closing = null;
       this.prepareDirectory();
       this.writeAgentDefinition();
       this.dead = false;
@@ -768,6 +784,7 @@ export class AgySession extends AgentSession {
           this.parts = [];
         }
         this.pendingCr = false;
+        this.#exitedProc = proc;
         this.proc = null;
         while (this.waiters[0]?.drainedResult) {
           const waiter = this.waiters[0];
