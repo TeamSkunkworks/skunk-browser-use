@@ -1,7 +1,7 @@
 import { positiveTokenBudget } from './agent/scheduler.js';
 import { formatHistoryExport } from './history-export.js';
 import { resolveShortcutPrompt } from './shortcut-template.js';
-import { readWatchedSnapshot, watchConditionMet } from './scheduled-watch.js';
+import { evaluateWatchCondition, readWatchedSnapshot } from './scheduled-watch.js';
 
 const SECRET_PLACEHOLDER = /\{\{\s*secret:[^{}]*\}\}/;
 
@@ -283,7 +283,13 @@ export function createScheduledRunner({
       }
       if (digest === shortcut.lastDigest) return;
       if (!(await saveWatchDigest(shortcutId, digest, watch))) return;
-      if (!watchConditionMet(watch.condition, kept)) return;
+      const conditionStatus = evaluateWatchCondition(watch.condition, kept);
+      if (conditionStatus === 'unmet') return;
+      if (conditionStatus === 'undetermined') {
+        const watchReason = watch.condition.kind === 'lte' ? 'number_lte' : 'number_gte';
+        notifyScheduledRunFinished({ shortcutId, title, outcome: 'error', watchReason });
+        return;
+      }
       if (shortcut.schedule.mode !== 'run') {
         notifyScheduledRunFinished({ shortcutId, title, outcome: 'changed' });
         return;
