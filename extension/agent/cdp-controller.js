@@ -2687,6 +2687,7 @@ export class CdpController {
       notes.push(`읽지 못한 프레임: ${formatUnreadFrameLabels(unread)}`);
     }
     if (uncertainBlankCount > 0) {
+      snapshot.observationIncomplete = true;
       notes.push(...unreadFrameNotes([], uncertainBlankCount));
     }
     if (notes.length) {
@@ -2867,6 +2868,7 @@ export class CdpController {
     snapshot.siteTools = siteToolNames;
 
     if (snapshot.pdfViewer) {
+      snapshot.observationIncomplete = true;
       snapshot.overflowNote = [snapshot.overflowNote, PDF_VIEWER_NOTE].filter(Boolean).join('\n');
     } else {
       await this.collectChildFrames(target, snapshot, frameRoles).catch((err) => {
@@ -2876,6 +2878,9 @@ export class CdpController {
     }
     if (Array.isArray(snapshot.crossOriginFrames)) {
       snapshot.crossOriginFrames = snapshot.crossOriginFrames.map((hint) => redactFrameLabel(hint));
+    }
+    if (snapshot.customRoleIncomplete || snapshot.frameReadIncomplete || snapshot.unreadFrames?.length) {
+      snapshot.observationIncomplete = true;
     }
     if (snapshot.customRoleIncomplete || snapshot.frameReadIncomplete) {
       fingerprint = '';
