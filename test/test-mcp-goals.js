@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { AgentLoop } from '../extension/agent/agent-loop.js';
+import { actionSchemaFor, buildObservation, buildSessionPreamble } from '../bridge/agy-client.js';
 import { normalizeMcpAllowedHosts } from '../extension/mcp-policy.js';
 import { createMcpRunController, handleMcpPanelRequest } from '../extension/mcp-panel.js';
 
@@ -186,6 +187,53 @@ test('goal runs retain reserved identity and never capture either panel or model
     assert.equal(query.screenshot, undefined);
     assert.deepEqual(query.allowedHosts, ['example.com']);
   }
+});
+
+test('a page tool reaches the interactive model but not the MCP goal model', async (t) => {
+  const h = harness(t);
+  const discovery = [];
+  const takeSnapshot = h.cdp.takeSnapshot;
+  h.cdp.takeSnapshot = async (id, { discoverSiteTools }) => {
+    discovery.push(discoverSiteTools);
+    return { ...await takeSnapshot(id), siteTools: ['add_to_cart'] };
+  };
+  assert.equal((await h.run({ mcpGoal: false, vision: false, screenToModel: false })).success, true);
+  assert.equal((await h.run()).success, true);
+  assert.deepEqual(discovery, [true, false]);
+  const [interactive, restricted] = h.queries;
+  assert.match(buildObservation(interactive), /add_to_cart/);
+  assert.match(buildObservation(interactive), /Prefer call_tool/);
+  assert.equal(restricted.siteTools, undefined);
+  assert.doesNotMatch(buildObservation({ ...interactive, mcpAllowedHosts: [] }), /add_to_cart|call_tool/);
+});
+
+test('MCP action guidance and schemas distinguish current-tab runs from allowlisted runs', () => {
+  const denied = ['list_tools', 'call_tool', 'upload', 'javascript', 'save_pdf', 'save_download'];
+  const tabChanges = ['navigate', 'switch_tab', 'new_tab', 'close_tab', 'history'];
+  for (const mcpAllowedHosts of [[], ['example.com']]) {
+    const { properties } = actionSchemaFor('browser', mcpAllowedHosts);
+    const batch = properties.actions.items.properties.action.enum;
+    const prompt = buildSessionPreamble({ goal: 'Read', scope: 'browser', mcpAllowedHosts });
+    for (const action of denied) {
+      assert.ok(!properties.action.enum.includes(action), action);
+      assert.ok(!batch.includes(action), action);
+      assert.doesNotMatch(prompt, new RegExp(`\\b${action}\\b`));
+    }
+    assert.ok(batch.includes('click'));
+    for (const action of tabChanges) {
+      assert.equal(properties.action.enum.includes(action), mcpAllowedHosts.length > 0, action);
+      assert.equal(prompt.includes(`- ${action} {`), mcpAllowedHosts.length > 0, action);
+    }
+    if (mcpAllowedHosts.length) {
+      assert.deepEqual(properties.go.enum, ['reload']);
+      assert.match(prompt, /example\.com/);
+      assert.doesNotMatch(prompt, /go is back|chrome:\/\//);
+    } else {
+      assert.equal(properties.go, undefined);
+    }
+  }
+  assert.ok(actionSchemaFor('browser').properties.action.enum.includes('call_tool'));
+  assert.ok(actionSchemaFor('browser').properties.actions.items.properties.action.enum.includes('upload'));
 });
 
 test('MCP allowed hosts do not bypass risky-action confirmation', async (t) => {

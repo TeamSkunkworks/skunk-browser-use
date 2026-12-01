@@ -282,11 +282,12 @@ process.once('exit', () => {
 });
 
 export class AgentSession {
-  constructor({ backend, model, effort, goal, threadContext, runId, conversationId, scope, attachments = [], revived = false, reanchored = false, screenToModel = false, userInstructions = '' } = {}) {
+  constructor({ backend, model, effort, goal, threadContext, runId, conversationId, scope, mcpAllowedHosts, attachments = [], revived = false, reanchored = false, screenToModel = false, userInstructions = '' } = {}) {
     this.backend = backend;
     this.model = model || '';
     this.effort = effort || (backend === 'agy' ? 'low' : undefined);
     this.scope = normalizeExecScope(scope);
+    this.mcpAllowedHosts = mcpAllowedHosts;
     this.goal = goal || '';
     this.userInstructions = normalizeUserInstructions(userInstructions);
     this.threadContext = threadContext || [];
@@ -439,7 +440,7 @@ export class AgentSession {
     const attachmentFiles = this.introduced ? [] : userImageFileNames(this.attachments);
     const parts = [{
       kind: 'observation',
-      text: buildObservation({ ...params, compactText, seenStep, pageUnchanged, unchangedSinceStep: this.pageStep, textUnchanged, textSinceStep: this.textStep, elementDelta, screenFile, nativeImages, shownLogFailures, previousTurnDiscarded, siteNote: observationSiteNote, droppedSiteNoteHost }),
+      text: buildObservation({ ...params, mcpAllowedHosts: this.mcpAllowedHosts, compactText, seenStep, pageUnchanged, unchangedSinceStep: this.pageStep, textUnchanged, textSinceStep: this.textStep, elementDelta, screenFile, nativeImages, shownLogFailures, previousTurnDiscarded, siteNote: observationSiteNote, droppedSiteNoteHost }),
     }];
     if (!this.introduced) {
       let sessionNote;
@@ -455,6 +456,7 @@ export class AgentSession {
           threadContext: this.threadContext,
           sessionNote,
           scope: this.scope,
+          mcpAllowedHosts: this.mcpAllowedHosts,
           attachmentFiles,
           nativeImages,
           userInstructions: this.userInstructions,
@@ -708,7 +710,7 @@ export class AgySession extends AgentSession {
     const args = [
       '--input-format', 'stream-json',
       '--output-format', 'stream-json',
-      '--json-schema', JSON.stringify(actionSchemaFor(this.scope)), // Fixed at spawn: shared sessions advertise plan on all turns; normal turns reject it and may retry.
+      '--json-schema', JSON.stringify(actionSchemaFor(this.scope, this.mcpAllowedHosts)), // Fixed at spawn: shared sessions advertise plan on all turns; normal turns reject it and may retry.
       '--disable-slash-commands',
       '--effort', effort,
       '--agent', BRIDGE_AGENT_NAME,

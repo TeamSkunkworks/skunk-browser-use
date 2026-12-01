@@ -269,7 +269,12 @@ export function pageControlFailureReason(url, error) {
   return PAGE_UNREADABLE;
 }
 
-function observeControlNote(reason) {
+function observeControlNote(reason, mcpAllowedHosts) {
+  if (mcpAllowedHosts && (reason === PAGE_UNCONTROLLABLE || reason === PAGE_UNREADABLE)) {
+    return mcpAllowedHosts.length
+      ? 'The page could not be observed. Use list_tabs to find another tab owned by this run, navigate or open a tab on an allowed host, or finish with done.'
+      : 'The page could not be observed. Report the problem with done.';
+  }
   if (reason === PAGE_UNCONTROLLABLE) return UNCONTROLLABLE_NOTE;
   if (reason === PAGE_UNREADABLE) return UNREADABLE_NOTE;
   return '';
@@ -868,7 +873,7 @@ export class AgentLoop {
 
   async observePage() {
     await this.ensureDebugger(this.targetTabId);
-    return this.cdpController.takeSnapshot(this.targetTabId);
+    return this.cdpController.takeSnapshot(this.targetTabId, { discoverSiteTools: !this.mcpGoal });
   }
 
   async observationDocument() {
@@ -2669,9 +2674,9 @@ export class AgentLoop {
       networkText: logs.networkText,
       downloadText: snapshot.downloadText || '',
       repeatNote: repeatNote || '',
-      controlNote: observeControlNote(this.observeFailureReason),
+      controlNote: observeControlNote(this.observeFailureReason, this.mcpGoal ? this.mcpAllowedHosts : undefined),
       dialogType: snapshot.dialogType || '',
-      siteTools: snapshot.siteTools || [],
+      siteTools: this.mcpGoal ? undefined : snapshot.siteTools || [],
       lastResults,
       screenToModel: this.screenToModel,
       screenshot,
