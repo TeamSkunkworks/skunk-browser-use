@@ -1008,7 +1008,11 @@ export class AgentLoop {
 
   restoreStepState(backup, { lastResults, attachments, userNote } = {}) {
     this.currentStep = backup.currentStep;
+    const preservedMetrics = this.stepMetrics.slice(backup.stepMetricsLen).filter((metric) => metric?.usage);
     this.stepMetrics.length = backup.stepMetricsLen;
+    if (preservedMetrics.length) {
+      this.stepMetrics.push(...preservedMetrics);
+    }
     this.stepMetric = null;
     this.lastSignature = backup.lastSignature;
     this.lastExactSignature = backup.lastExactSignature;
@@ -1032,6 +1036,20 @@ export class AgentLoop {
 
   emitMetrics() {
     this.onMetrics({ steps: this.stepMetrics, totals: this.runMetrics() });
+  }
+
+  recordAbortedQueryMetrics(stepMetric, msg) {
+    if (!stepMetric || !msg?.usage || stepMetric.usage) return;
+    applyBridgeMetrics(stepMetric, msg);
+    if (!stepMetric.usage) return;
+    if (!this.stepMetrics.includes(stepMetric)) {
+      this.stepMetrics.push(stepMetric);
+    }
+    const tokens = Number(msg.usage.totalTokens || msg.usage.total_tokens || msg.tokens || 0);
+    if (tokens > 0) {
+      this.totalTokens += tokens;
+    }
+    this.emitMetrics();
   }
 
   async timeAction(field, run) {
@@ -1480,9 +1498,13 @@ export class AgentLoop {
         this.turnAbortController = queryAbortController;
 
         const queryStartedAt = Date.now();
+        const activeStepMetric = this.stepMetric;
         const queryPromise = replayAction ? Promise.resolve({ success: true, action: replayAction }) : this.bridgeClient.queryAction(
           this.buildActionQuery(snapshot, logs, repeat.repeatNote, stepQueryOptions),
-          { signal: queryAbortController.signal },
+          {
+            signal: queryAbortController.signal,
+            onAbortedResult: (msg) => this.recordAbortedQueryMetrics(activeStepMetric, msg),
+          },
         );
         const shotPromise = this.startPanelShot(snapshot);
         let rawBridgeResponse;
