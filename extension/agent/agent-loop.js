@@ -2679,7 +2679,7 @@ export class AgentLoop {
     }
 
     if (this.isStopped) return;
-    if (bridgeResponse?.success !== false) accumulateBridgeMetrics(activeStepMetric, bridgeResponse);
+    accumulateBridgeMetrics(activeStepMetric, bridgeResponse);
     const tokens = Number(bridgeResponse?.usage?.totalTokens || bridgeResponse?.usage?.total_tokens || bridgeResponse?.tokens || 0);
     if (tokens > 0) this.totalTokens += tokens;
     if (bridgeResponse?.success === false) return bridgeResponse;

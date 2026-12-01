@@ -304,7 +304,7 @@ test('AgentLoop stops without executing browser actions when plan is rejected', 
   }
 });
 
-test('AgentLoop reports a failed plan query without asking for approval', async (t) => {
+test('AgentLoop reports a failed plan query and its metrics without asking for approval', async (t) => {
   t.after(installChromeStub());
   const error = 'agy 세션이 응답하지 않습니다.';
   const queries = [];
@@ -319,7 +319,12 @@ test('AgentLoop reports a failed plan query without asking for approval', async 
   const bridgeClient = {
     async queryAction({ planOnly }) {
       queries.push(planOnly);
-      return { success: false, error };
+      return {
+        success: false,
+        error,
+        usage: { inputTokens: 10, outputTokens: 4, totalTokens: 14 },
+        timings: { queueMs: 2, sessionMs: 3, modelMs: 5 },
+      };
     },
   };
 
@@ -328,6 +333,13 @@ test('AgentLoop reports a failed plan query without asking for approval', async 
   assert.equal(result.success, false);
   assert.equal(result.outcome, 'error');
   assert.equal(result.reason, error);
+  assert.equal(result.metrics.tokenReports, 1);
+  assert.equal(result.metrics.inputTokens, 10);
+  assert.equal(result.metrics.outputTokens, 4);
+  assert.equal(result.metrics.totalTokens, 14);
+  assert.equal(result.metrics.queueMs, 2);
+  assert.equal(result.metrics.sessionMs, 3);
+  assert.equal(result.metrics.modelMs, 5);
   assert.equal(onConfirmPlan.mock.callCount(), 0);
   assert.deepEqual(queries, [true]);
   assert.equal(stepLogs.find((entry) => entry.action === 'error')?.reason, error);
