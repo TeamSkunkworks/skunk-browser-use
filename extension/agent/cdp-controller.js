@@ -2761,10 +2761,10 @@ export class CdpController {
     });
   }
 
-  async takeSnapshot(tabId) {
+  async takeSnapshot(tabId, { discoverSiteTools = true } = {}) {
     return this.withSession(tabId, async (target) => {
       try {
-        return await this.captureSnapshot(tabId, target);
+        return await this.captureSnapshot(tabId, target, discoverSiteTools);
       } catch (err) {
         if (err?.isDialogOpened) return this.dialogSnapshot(tabId, target);
         throw err;
@@ -2772,20 +2772,23 @@ export class CdpController {
     });
   }
 
-  async captureSnapshot(tabId, target) {
+  async captureSnapshot(tabId, target, discoverSiteTools = true) {
     if (this.dialogBlocksTarget(target)) {
       return this.dialogSnapshot(tabId, target);
     }
 
     const started = Date.now();
-    const siteTools = await this.evaluate(target, buildSiteToolScript('list'), { timeoutMs: 2000 }).catch((error) => {
-      console.debug('Site tool discovery failed:', error?.message || error);
-      return null;
-    });
-    if (siteTools?.reason && siteTools.reason !== 'no_site_tools') {
-      console.debug('Site tool discovery failed:', siteTools.reason);
+    let siteToolNames = [];
+    if (discoverSiteTools) {
+      const siteTools = await this.evaluate(target, buildSiteToolScript('list'), { timeoutMs: 2000 }).catch((error) => {
+        console.debug('Site tool discovery failed:', error?.message || error);
+        return null;
+      });
+      if (siteTools?.reason && siteTools.reason !== 'no_site_tools') {
+        console.debug('Site tool discovery failed:', siteTools.reason);
+      }
+      if (siteTools?.ok) siteToolNames = siteTools.tools.map((tool) => tool.name).slice(0, 12);
     }
-    const siteToolNames = siteTools?.ok ? siteTools.tools.map((tool) => tool.name).slice(0, 12) : [];
     const scoped = await this.scopeFor(target);
     let fingerprint = '';
     let pageUrl = '';

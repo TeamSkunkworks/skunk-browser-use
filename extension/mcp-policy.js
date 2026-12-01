@@ -1,7 +1,7 @@
 import { LOCAL_ACTIONS } from './agent/exec-scope.js';
 
 const TAB_ACTIONS = new Set(['navigate', 'new_tab', 'switch_tab', 'close_tab', 'history']);
-const DENIED_ACTIONS = new Set([...LOCAL_ACTIONS, 'local_action', 'upload', 'save_pdf', 'save_download', 'screenshot', 'capture_screenshot', 'javascript', 'call_tool']);
+const DENIED_ACTIONS = new Set([...LOCAL_ACTIONS, 'local_action', 'upload', 'save_pdf', 'save_download', 'screenshot', 'capture_screenshot', 'javascript', 'list_tools', 'call_tool']);
 
 export const MCP_GOAL_ERRORS = Object.freeze({
   mcp_invalid_action: 'MCP goal action is invalid',
@@ -43,6 +43,11 @@ export function mcpGoalHostAllowed(value, allowedHosts) {
   }
 }
 
+export function mcpGoalActionTypeError(type, allowedHosts) {
+  if (DENIED_ACTIONS.has(type)) return 'mcp_action_not_allowed';
+  return !allowedHosts.length && TAB_ACTIONS.has(type) ? 'mcp_current_tab_only' : '';
+}
+
 export function mcpGoalActionError(action, { allowedHosts, currentUrl }) {
   if (!action || typeof action !== 'object') return 'mcp_invalid_action';
   if (Array.isArray(action)) {
@@ -54,8 +59,8 @@ export function mcpGoalActionError(action, { allowedHosts, currentUrl }) {
   }
   if (typeof action.action !== 'string') return 'mcp_invalid_action';
   const type = action.action.toLowerCase();
-  if (DENIED_ACTIONS.has(type)) return 'mcp_action_not_allowed';
-  if (!allowedHosts.length && TAB_ACTIONS.has(type)) return 'mcp_current_tab_only';
+  const typeError = mcpGoalActionTypeError(type, allowedHosts);
+  if (typeError) return typeError;
   if (type === 'batch') {
     if (!Array.isArray(action.actions)) return 'mcp_invalid_action';
     for (const sub of action.actions) {
