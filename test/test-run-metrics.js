@@ -268,8 +268,13 @@ test('aborted plan preview usage is recorded after restoring its step', async ()
 test('late aborted query metrics sync into final reply metrics and saved run history', async () => {
   const { RunHistoryStore } = await import('../extension/run-history.js');
   const data = {};
+  let delayNextSettingsRead = false;
   const storage = {
     get: async (keys) => {
+      if (delayNextSettingsRead && keys.includes('historyEnabled')) {
+        delayNextSettingsRead = false;
+        await new Promise((resolve) => setImmediate(resolve));
+      }
       if (Array.isArray(keys)) {
         return Object.fromEntries(keys.map((k) => [k, data[k]]));
       }
@@ -308,10 +313,17 @@ test('late aborted query metrics sync into final reply metrics and saved run his
   assert.equal(finalMetrics.totalTokens, 100);
   assert.equal(finalMetrics.tokenReports, 1);
 
-  await store.updateTurnMetrics(thread.id, startedAt, {
-    steps: loop.stepMetrics,
-    totals: finalMetrics,
-  });
+  delayNextSettingsRead = true;
+  await Promise.all([
+    store.updateTurnMetrics(thread.id, startedAt, {
+      steps: [],
+      totals: { totalTokens: 0, tokenReports: 0 },
+    }),
+    store.updateTurnMetrics(thread.id, startedAt, {
+      steps: loop.stepMetrics,
+      totals: finalMetrics,
+    }),
+  ]);
   const saved = await store.get(thread.id);
   assert.equal(saved.turns[0].metrics.totals.totalTokens, 100);
   assert.equal(saved.turns[0].metrics.totals.tokenReports, 1);

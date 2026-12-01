@@ -29,6 +29,7 @@ const SEARCH_RESULT_CHARS = 80;
 const MAX_INDEX_DOMAINS = 8;
 
 let sharedWriteChain = Promise.resolve();
+let sharedMetricsUpdateChain = Promise.resolve();
 
 function boundedInt(value, fallback, cap) {
   const n = Math.floor(Number(value));
@@ -686,22 +687,26 @@ export class RunHistoryStore {
 
   async updateTurnMetrics(threadId, startedAt, metrics, now = Date.now()) {
     if (!this.storage || !threadId || !metrics) return null;
-    const settings = await this.getSettings();
-    if (!settings.enabled) return null;
-    await this.ensureMigrated();
-    return this.withLock(async () => {
-      const index = await this.readIndex();
-      const summary = index.find((entry) => entry.id === threadId);
-      if (!summary) return null;
-      const thread = await this.readThread(threadId);
-      if (!thread?.turns?.length) return null;
-      const target = thread.turns.find((item) => item.startedAt === startedAt);
-      if (!target) return null;
-      target.metrics = cloneTurnMetrics(metrics);
-      thread.updatedAt = now;
-      await this.writeThread(thread, index.filter((entry) => entry.id !== thread.id), settings, now, summary);
-      return thread;
+    const update = sharedMetricsUpdateChain.then(async () => {
+      const settings = await this.getSettings();
+      if (!settings.enabled) return null;
+      await this.ensureMigrated();
+      return this.withLock(async () => {
+        const index = await this.readIndex();
+        const summary = index.find((entry) => entry.id === threadId);
+        if (!summary) return null;
+        const thread = await this.readThread(threadId);
+        if (!thread?.turns?.length) return null;
+        const target = thread.turns.find((item) => item.startedAt === startedAt);
+        if (!target) return null;
+        target.metrics = cloneTurnMetrics(metrics);
+        thread.updatedAt = now;
+        await this.writeThread(thread, index.filter((entry) => entry.id !== thread.id), settings, now, summary);
+        return thread;
+      });
     });
+    sharedMetricsUpdateChain = update.then(() => {}, () => {});
+    return update;
   }
 
   async recordBatch({ threadId = null, goal, command = '', totalRows = 0, rows = [], outcome = 'error', createdAt, now = Date.now() }) {
