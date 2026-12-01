@@ -4513,9 +4513,14 @@ export class CdpController {
         if (this.hasBlockingDialog()) return 'dialog';
         const now = Date.now();
         const inflight = this.blockingRequestCount({ since, now });
-        const idle = armed ? await this.evaluate(target, buildSettleReadScript()).catch(() => -1) : -1;
+        const networkQuiet = networkIsQuiet({ inflight, lastEventAt: this.lastNetAt, now, quietMs });
+        const idle = armed
+          ? await this.evaluate(target, buildSettleReadScript(networkQuiet ? quietMs : undefined)).catch(() => -1)
+          : -1;
         const domQuiet = !(idle >= 0) || idle >= quietMs;
-        if (domQuiet && networkIsQuiet({ inflight, lastEventAt: this.lastNetAt, now, quietMs })) return 'quiet';
+        if (domQuiet && networkQuiet && networkIsQuiet({ inflight, lastEventAt: this.lastNetAt, now, quietMs })) {
+          return 'quiet';
+        }
         await pause(hiddenSettleDelayMs(idle, quietMs));
       }
       return 'timeout';

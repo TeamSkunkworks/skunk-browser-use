@@ -122,12 +122,16 @@ export function buildSettleWatchScript() {
   })()`;
 }
 
-export function buildSettleReadScript() {
+export function buildSettleReadScript(quietMs = Infinity) {
   return `(() => {
     const watch = window.__agySettleWatch;
     if (!watch) return -1;
-    if (watch.obs.refresh()) watch.at = performance.now();
-    return performance.now() - watch.at;
+    const idle = performance.now() - watch.at;
+    if (idle >= ${Number(quietMs)} && watch.obs.refresh()) {
+      watch.at = performance.now();
+      return 0;
+    }
+    return idle;
   })()`;
 }
 
