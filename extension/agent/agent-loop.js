@@ -2,7 +2,7 @@ import { formatConsoleRow, formatNetworkRow, isUploadPathAllowed } from './cdp-c
 import { ignoreErrorAsync } from './ignore-error.js';
 import { hashText, pageSignature, stallSignature } from './page-fingerprint.js';
 import { clipSnippet, clipText, formatDownloadContent, MAX_DOWNLOAD_BYTES, parseExtractedTableBody, publicPageUrl, utf8ByteLength } from './page-tools.js';
-import { accumulateBridgeMetrics, applyBridgeMetrics, createStepMetric, summarizeRunMetrics } from './run-metrics.js';
+import { accumulateBridgeMetrics, createStepMetric, summarizeRunMetrics } from './run-metrics.js';
 import { LOCAL_ACTIONS, normalizeExecScope } from './exec-scope.js';
 import { modelScreenAllowed, modelScreenFrameFits, shouldSendModelFrame } from './screen-capture.js';
 import { captureReplayStep, normalizeReplayPath, replayGuard, replayPathContainsInput, resolveReplayAction, sameReplayGuard } from './replay.js';
@@ -642,7 +642,9 @@ export class AgentLoop {
     this.panelShotTimeouts = 0;
     this.panelShotPending = false;
     this.stepMetrics = [];
+    this.recordedAbortedQueryIds = new Set();
     this.stepMetric = null;
+    this.restoredStepMetric = null;
     this.runStartedAt = 0;
     this.safeStatus = 'idle';
   }
@@ -869,6 +871,18 @@ export class AgentLoop {
     return this.cdpController.takeSnapshot(this.targetTabId);
   }
 
+  async observationDocument() {
+    return ignoreErrorAsync(async () => {
+      await this.ensureDebugger(this.targetTabId);
+      return this.cdpController.readMainDocument(this.targetTabId);
+    }, null);
+  }
+
+  async observationDocumentMatches(document) {
+    const current = await this.observationDocument();
+    return current?.id === document.id && originKeyOf(current.url) === originKeyOf(document.url);
+  }
+
   async deferDebugger(tabId) {
     try {
       await this.ensureDebugger(tabId);
@@ -885,11 +899,11 @@ export class AgentLoop {
     }
   }
 
-  async captureModelFrame() {
+  async captureModelFrame({ skipCapture = false } = {}) {
     if (typeof this.cdpController?.clearModelShot === 'function') {
       this.cdpController.clearModelShot(this.targetTabId);
     }
-    if (this.mcpGoal || !shouldSendModelFrame({ enabled: this.screenToModel, framesSent: this.modelFrames })) return undefined;
+    if (skipCapture || this.mcpGoal || !shouldSendModelFrame({ enabled: this.screenToModel, framesSent: this.modelFrames })) return undefined;
     const data = await ignoreErrorAsync(() => this.cdpController.captureModelShot(this.targetTabId), '');
     if (!modelScreenFrameFits(data)) return undefined;
     this.modelFrames += 1;
@@ -983,9 +997,11 @@ export class AgentLoop {
     this.turnAbortController = null;
     this.abortController = new AbortController();
     this.safeStatus = 'starting';
+    this.finalMetricsRef = null;
     try {
       const result = await this.runLoop(options);
       const reply = this.secretVault.redact({ ...result, metrics: this.runMetrics() });
+      this.finalMetricsRef = reply.metrics;
       if (!result.success) reply.outcome = result.outcome || 'error';
       return reply;
     } catch (error) {
@@ -1010,7 +1026,16 @@ export class AgentLoop {
 
   restoreStepState(backup, { lastResults, attachments, userNote } = {}) {
     this.currentStep = backup.currentStep;
+    const restoredStepMetric = this.stepMetric;
+    const preservedMetrics = this.stepMetrics.slice(backup.stepMetricsLen).filter((metric) => metric?.usage && metric !== restoredStepMetric);
     this.stepMetrics.length = backup.stepMetricsLen;
+    if (restoredStepMetric?.step === backup.currentStep + 1) {
+      if (restoredStepMetric.usage && !this.stepMetrics.includes(restoredStepMetric)) this.stepMetrics.push(restoredStepMetric);
+      this.restoredStepMetric = restoredStepMetric;
+    } else {
+      this.stepMetrics.push(...preservedMetrics);
+      this.restoredStepMetric = null;
+    }
     this.stepMetric = null;
     this.lastSignature = backup.lastSignature;
     this.lastExactSignature = backup.lastExactSignature;
@@ -1026,14 +1051,39 @@ export class AgentLoop {
     if (attachments?.length) this.pendingAttachments = attachments;
     if (userNote) this.pendingUserNote = userNote;
     this.emitMetrics();
+    if (this.finalMetricsRef) {
+      Object.assign(this.finalMetricsRef, this.runMetrics());
+    }
   }
 
   runMetrics() {
-    return summarizeRunMetrics(this.stepMetrics, this.runStartedAt ? Date.now() - this.runStartedAt : 0);
+    const durationMs = this.finalMetricsRef?.durationMs ?? (this.runStartedAt ? Date.now() - this.runStartedAt : 0);
+    return summarizeRunMetrics(this.stepMetrics, durationMs);
   }
 
   emitMetrics() {
     this.onMetrics({ steps: this.stepMetrics, totals: this.runMetrics() });
+  }
+
+  recordAbortedQueryMetrics(stepMetric, msg) {
+    if (!stepMetric || !msg?.usage) return;
+    const queryId = typeof msg.id === 'string' && msg.id ? msg.id : '';
+    if (queryId && this.recordedAbortedQueryIds.has(queryId)) return;
+    if (!queryId && stepMetric.usage) return;
+    accumulateBridgeMetrics(stepMetric, msg);
+    if (!stepMetric.usage) return;
+    if (queryId) this.recordedAbortedQueryIds.add(queryId);
+    if (!this.stepMetrics.includes(stepMetric)) {
+      this.stepMetrics.push(stepMetric);
+    }
+    const tokens = Number(msg.usage.totalTokens || msg.usage.total_tokens || msg.tokens || 0);
+    if (tokens > 0) {
+      this.totalTokens += tokens;
+    }
+    this.emitMetrics();
+    if (this.finalMetricsRef) {
+      Object.assign(this.finalMetricsRef, this.runMetrics());
+    }
   }
 
   async timeAction(field, run) {
@@ -1168,6 +1218,7 @@ export class AgentLoop {
     this.modelFrames = 0;
     this.stepMetrics = [];
     this.stepMetric = null;
+    this.restoredStepMetric = null;
     this.knownTabIds = new Set();
     this.repeatState = null;
     this.observeFailures = { key: '', count: 0 };
@@ -1195,6 +1246,7 @@ export class AgentLoop {
 
     this.onStatusChange({ status: 'running', text: '작업 진행 중' });
 
+    let discardedObservations = 0;
     try {
       while (this.isRunning && !this.isStopped) {
         if (this.pauseRequested) {
@@ -1252,8 +1304,10 @@ export class AgentLoop {
           modelFrames: this.modelFrames,
         };
         this.currentStep++;
-        this.stepMetric = createStepMetric(this.currentStep);
-        this.stepMetrics.push(this.stepMetric);
+        const restoredStepMetric = this.restoredStepMetric?.step === this.currentStep ? this.restoredStepMetric : null;
+        this.restoredStepMetric = null;
+        this.stepMetric = restoredStepMetric || createStepMetric(this.currentStep);
+        if (!this.stepMetrics.includes(this.stepMetric)) this.stepMetrics.push(this.stepMetric);
         if (typeof chrome === 'undefined' || !chrome.tabs) {
           throw new Error('chrome.tabs API not available');
         }
@@ -1272,9 +1326,19 @@ export class AgentLoop {
         if (tabScopeError) throw new Error(tabScopeError);
 
         if (this.isStopped) break;
-        const observedOrigin = originKeyOf(tab.url);
-        if (this.lastObservedOrigin !== null && observedOrigin !== this.lastObservedOrigin) {
-          const decision = await this.enforceRiskyAction({ url: '' }, { action: 'observe_origin', url: tab.url });
+        const protectObservation = this.confirmRiskyActions || this.riskyHostRules.some((rule) => rule.mode !== 'allow');
+        const tabUrl = tab.url;
+        const candidate = protectObservation ? await this.observationDocument() : null;
+        const document = candidate?.id ? candidate : null;
+        if (this.isStopped) break;
+        if (protectObservation && !document) throw new Error('관찰할 문서를 확인하지 못했습니다.');
+        const observationUrl = document?.url || tabUrl;
+        const documentScopeError = this.goalTabError({ id: this.targetTabId, url: observationUrl });
+        if (documentScopeError) throw new Error(documentScopeError);
+        this.lastObservedOrigin ??= originKeyOf(tabUrl);
+        const observedOrigin = originKeyOf(observationUrl);
+        if (observedOrigin !== this.lastObservedOrigin) {
+          const decision = await this.enforceRiskyAction({ url: '' }, { action: 'observe_origin', url: observationUrl });
           if (decision.status === 'paused') {
             this.restoreStepState(stepBackup);
             continue;
@@ -1294,7 +1358,7 @@ export class AgentLoop {
           try {
             snapshot = await this.observePage();
           } catch (first) {
-            if (this.isStopped || pageControlFailureReason(tab?.url || '', first) !== PAGE_UNREADABLE) throw first;
+            if (this.isStopped || pageControlFailureReason(observationUrl, first) !== PAGE_UNREADABLE) throw first;
             console.debug('snapshot failed, retrying once:', first?.message || first);
             snapshot = await this.observePage();
           }
@@ -1305,12 +1369,12 @@ export class AgentLoop {
           if (missing) throw new Error('스냅샷 캡처 실패: ' + e.message);
           console.debug('snapshot failed:', e?.message || e);
           snapshot = {
-            url: tab?.url || '',
-            title: tab?.title || '',
+            url: observationUrl || '',
+            title: protectObservation ? '' : tab?.title || '',
             visibleText: '',
             interactiveElements: [],
           };
-          const reason = pageControlFailureReason(tab?.url || '', e);
+          const reason = pageControlFailureReason(observationUrl, e);
           const outcome = this.noteObserveFailure(snapshot, reason);
           if (outcome) {
             this.stop();
@@ -1321,6 +1385,22 @@ export class AgentLoop {
           this.stepMetric.snapshotMs = Date.now() - snapshotStartedAt;
         }
 
+        const snapshotMatches = !document || originKeyOf(snapshot.url) === observedOrigin;
+        let modelFrame;
+        if (protectObservation && snapshotMatches && !this.needsPlanApproval && !this.isStopped && !this.pauseRequested) {
+          modelFrame = await this.captureModelFrame({ skipCapture: !document || Boolean(this.observeFailureReason) });
+        }
+        const documentMatches = !document || (snapshotMatches && await this.observationDocumentMatches(document));
+        if (this.isStopped) break;
+        if (!documentMatches) {
+          this.cdpController.clearModelShot?.(this.targetTabId);
+          if (++discardedObservations >= 3) throw new Error('관찰 중 문서가 계속 바뀌어 작업을 중지했습니다.');
+          this.restoreStepState(stepBackup);
+          continue;
+        }
+        discardedObservations = 0;
+
+        snapshot = this.secretVault.redact(snapshot);
         const observedScopeError = this.goalTabError({ id: this.targetTabId, url: snapshot.url });
         if (observedScopeError) throw new Error(observedScopeError);
         if (this.isStopped) break;
@@ -1329,7 +1409,7 @@ export class AgentLoop {
           if (host) this.observedHosts.add(host);
         }
         if (!this.initialOriginRecorded) {
-          recordInitialOrigin(this.riskyState, tab?.url || snapshot.url);
+          recordInitialOrigin(this.riskyState, observationUrl || snapshot.url);
           this.initialOriginRecorded = true;
         }
 
@@ -1461,7 +1541,7 @@ export class AgentLoop {
           if (planFailure?.paused) await this.enterPause();
           continue;
         }
-        const modelFrame = await this.captureModelFrame();
+        if (!protectObservation) modelFrame = await this.captureModelFrame();
         if (this.isStopped) break;
         if (this.pauseRequested) {
           this.restoreStepState(stepBackup);
@@ -1485,9 +1565,13 @@ export class AgentLoop {
         this.turnAbortController = queryAbortController;
 
         const queryStartedAt = Date.now();
+        const activeStepMetric = this.stepMetric;
         const queryPromise = replayAction ? Promise.resolve({ success: true, action: replayAction }) : this.bridgeClient.queryAction(
           this.buildActionQuery(snapshot, logs, repeat.repeatNote, stepQueryOptions),
-          { signal: queryAbortController.signal },
+          {
+            signal: queryAbortController.signal,
+            onAbortedResult: (msg) => this.recordAbortedQueryMetrics(activeStepMetric, msg),
+          },
         );
         const shotPromise = this.startPanelShot(snapshot);
         let rawBridgeResponse;
@@ -1513,8 +1597,8 @@ export class AgentLoop {
           throw new Error(t('run.queryFailed', { cli: agentCliName(this.backend), error: e.message }));
         }
         const bridgeResponse = this.secretVault.redact(rawBridgeResponse);
-        this.stepMetric.queryMs = replayAction ? 0 : Date.now() - queryStartedAt;
-        applyBridgeMetrics(this.stepMetric, bridgeResponse);
+        this.stepMetric.queryMs += replayAction ? 0 : Date.now() - queryStartedAt;
+        if (!replayAction) accumulateBridgeMetrics(this.stepMetric, bridgeResponse);
         this.emitMetrics();
         await this.waitPanelShot(shotPromise);
 
@@ -2518,12 +2602,16 @@ export class AgentLoop {
     const queryAbortController = new AbortController();
     this.turnAbortController = queryAbortController;
     const queryStartedAt = Date.now();
+    const activeStepMetric = this.stepMetric;
     const queryPromise = this.bridgeClient.queryAction(
       this.buildActionQuery(snapshot, logs, repeatNote, {
         ...stepQueryOptions,
         resultSchemaError: initialValidation.reason,
       }),
-      { signal: queryAbortController.signal },
+      {
+        signal: queryAbortController.signal,
+        onAbortedResult: (msg) => this.recordAbortedQueryMetrics(activeStepMetric, msg),
+      },
     );
     let rawRetryResponse;
     try {
@@ -2610,6 +2698,7 @@ export class AgentLoop {
 
     const queryAbortController = new AbortController();
     this.turnAbortController = queryAbortController;
+    const activeStepMetric = this.stepMetric;
     let bridgeResponse;
     try {
       bridgeResponse = this.secretVault.redact(await this.bridgeClient.queryAction(
@@ -2620,7 +2709,10 @@ export class AgentLoop {
           userNote: normalizeUserNote(this.secretVault.redact(this.pendingUserNote)),
           planOnly: true,
         }),
-        { signal: queryAbortController.signal },
+        {
+          signal: queryAbortController.signal,
+          onAbortedResult: (msg) => this.recordAbortedQueryMetrics(activeStepMetric, msg),
+        },
       ));
     } catch (err) {
       if (this.isStopped || queryAbortController.signal.reason === 'paused') return;
@@ -2632,6 +2724,7 @@ export class AgentLoop {
     }
 
     if (this.isStopped) return;
+    accumulateBridgeMetrics(activeStepMetric, bridgeResponse);
     const tokens = Number(bridgeResponse?.usage?.totalTokens || bridgeResponse?.usage?.total_tokens || bridgeResponse?.tokens || 0);
     if (tokens > 0) this.totalTokens += tokens;
     if (bridgeResponse?.success === false) return bridgeResponse;

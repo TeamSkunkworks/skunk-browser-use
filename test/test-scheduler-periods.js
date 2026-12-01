@@ -282,6 +282,15 @@ test('interval schedule is suppressed outside the window and resumes at the next
   assert.deepEqual(await dueIds(s, at(12, 9, 0)), ['sc_every']);
 }));
 
+test('an interval occurrence still awaiting dispatch stays pending outside its window', () => withScheduler(async (s) => {
+  await s.saveShortcut(shortcutFor('sc_every', interval()), at(10, 8, 0));
+  const [item] = await s.checkDueSchedules(at(11, 18, 0));
+  const pending = new Map();
+
+  assert.deepEqual(await s.checkDueSchedules(at(11, 18, 1), pending), []);
+  assert.equal(pending.get(item.id), item.occurrenceTimestamp);
+}));
+
 test('interval settings edit keeps the already-passed occurrence from firing retroactively', () => withScheduler(async (s) => {
   await s.saveShortcut(shortcutFor('sc_every', interval()), at(10, 13, 30));
   await s.saveShortcut(shortcutFor('sc_every', interval({ intervalHours: 2 }), { prompt: 'edited' }), at(10, 13, 45));
