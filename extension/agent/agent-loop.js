@@ -1290,6 +1290,7 @@ export class AgentLoop {
         const candidate = protectObservation ? await this.observationDocument() : null;
         const document = candidate?.id ? candidate : null;
         if (this.isStopped) break;
+        if (protectObservation && !document) throw new Error('관찰할 문서를 확인하지 못했습니다.');
         const observationUrl = document?.url || tabUrl;
         const documentScopeError = this.goalTabError({ id: this.targetTabId, url: observationUrl });
         if (documentScopeError) throw new Error(documentScopeError);
@@ -1313,7 +1314,6 @@ export class AgentLoop {
         const snapshotStartedAt = Date.now();
         let snapshot;
         try {
-          if (protectObservation && !document) throw new Error('관찰할 문서를 확인하지 못했습니다.');
           try {
             snapshot = await this.observePage();
           } catch (first) {
