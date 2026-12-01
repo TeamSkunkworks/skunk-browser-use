@@ -878,9 +878,9 @@ async function askSessionAttempts(ws, msg, signal, totals) {
     try {
       const carried = { usage: totals.usage, modelMs: totals.modelMs };
       const result = await session.ask(msg, signal, { sessionMs: () => totals.sessionMs + startupWaitMs(), carried });
-      return { ...result, timings: { ...result.timings, sessionMs: totals.sessionMs + startupWaitMs() } };
+      return { ...result, timings: { sessionMs: totals.sessionMs + startupWaitMs(), ...result.timings } };
     } catch (err) {
-      totals.sessionMs += startupWaitMs();
+      totals.sessionMs += startupWaitMs() + (err.startupMs || 0);
       totals.usage = err.usage || null;
       totals.modelMs = err.modelMs || 0;
       const recoverable = err instanceof AgySessionError && err.code === 'AGY_SESSION_ENDED';

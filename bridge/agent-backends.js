@@ -87,7 +87,7 @@ export class CliSession extends AgentSession {
     }
   }
 
-  async sendTurn(parts, signal, onWritten, meta, imagePaths) {
+  async sendTurn(parts, signal, onWritten, meta, imagePaths, timing) {
     const controller = new AbortController();
     this.turnController = controller;
     const combined = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
@@ -107,9 +107,14 @@ export class CliSession extends AgentSession {
       }
       combined.throwIfAborted();
       this.logPrompt(parts, meta);
-      if (!this.initAt) this.spawnedAt = Date.now();
-      const onReady = () => { this.initAt ||= Date.now(); };
-      this.turnRequest = transport.request(parts.map((part) => part.text).join('\n'), {
+      const prompt = parts.map((part) => part.text).join('\n');
+      const requestedAt = Date.now();
+      const onReady = () => {
+        if (transport.start || timing.readyAt) return;
+        timing.readyAt = Date.now();
+        timing.startupMs = Math.max(0, timing.readyAt - requestedAt);
+      };
+      this.turnRequest = transport.request(prompt, {
         signal: combined, onActivity, onReady, imagePaths,
       });
       const result = await this.turnRequest;

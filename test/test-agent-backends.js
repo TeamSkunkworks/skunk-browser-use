@@ -59,10 +59,8 @@ test('an alternative CLI uses common scope validation, retry and per-turn usage'
   const session = new CliSession({ backend: 'codex', goal: 'Select the product' }, {
     createTransport: () => ({
       async request(prompt, { onReady }) {
-        if (prompts.length === 0) {
-          now += 20;
-          onReady();
-        }
+        now += [20, 45, 15, 35][prompts.length];
+        onReady();
         now += 30;
         prompts.push(prompt);
         return responses.shift();
@@ -72,23 +70,25 @@ test('an alternative CLI uses common scope validation, retry and per-turn usage'
   }, {});
   try {
     await session.start();
-    const first = await session.ask(page, undefined, { sessionMs: () => session.initWaitMs });
+    const first = await session.ask(page);
     assert.equal(first.action.action, 'right_click');
     assert.equal(first.action.ref, 2);
     assert.equal(first.attempt, 2);
     assert.deepEqual(first.usage, { inputTokens: 13, totalTokens: 17 });
-    assert.deepEqual(first.timings, { sessionMs: 20, modelMs: 60 });
+    assert.deepEqual(first.timings, { sessionMs: 65, modelMs: 60 });
     assert.match(prompts[1], /shell/i);
     const longPage = 'A'.repeat(800) + ' text beyond the compact observation';
-    await session.ask({
+    const reused = await session.ask({
       ...page, step: 2, snapshotText: longPage, history: [{ step: 1, action: 'right_click', ok: true }],
     });
+    assert.deepEqual(reused.timings, { sessionMs: 15, modelMs: 30 });
     assert.match(prompts[2], /A{800}/);
     assert.doesNotMatch(prompts[2], /text beyond the compact observation/);
     session.beginRun({ runId: 'followup', goal: 'Give the result' });
     const second = await session.ask({ ...page, step: 3 });
     assert.equal(second.action.message, 'next turn');
     assert.deepEqual(second.usage, { outputTokens: 3, totalTokens: 3 });
+    assert.deepEqual(second.timings, { sessionMs: 35, modelMs: 30 });
     assert.match(prompts[3], /Give the result/);
     assert.doesNotMatch(prompts[3], /You are a browser automation agent/);
   } finally {
@@ -126,7 +126,9 @@ test('stopping an alternative CLI cancels its request and cleans the session wor
   assert.equal(fs.existsSync(dir), false);
 });
 
-test('the bridge pins the active CLI and keeps a paused session only if it can resume safely', { timeout: 5000 }, async () => {
+test('the bridge pins the active CLI and keeps a paused session only if it can resume safely', { timeout: 5000 }, async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
   const env = { ...process.env };
   const scratch = isolateTempDir();
   process.env.AGENT_BACKEND = 'claude';
@@ -144,7 +146,7 @@ test('the bridge pins the active CLI and keeps a paused session only if it can r
     createTransport({ effort }) {
       launched.push([msg.backend, effort]);
       return {
-        async request(prompt, { signal }) {
+        async request(prompt, { signal, onReady }) {
           if (prompt.includes('Wait for the previous process') && previousProcessPending) {
             previousProcessPending = false;
             throw Object.assign(new Error('Previous CLI process has not exited.'), { code: 'previousProcessPending' });
@@ -156,6 +158,11 @@ test('the bridge pins the active CLI and keeps a paused session only if it can r
               }, { once: true });
               pauseStarted[msg.backend].resolve();
             });
+          }
+          if (msg.backend !== 'grok') {
+            now += 25;
+            onReady();
+            now += 40;
           }
           return { text: '{"action":"snapshot"}' };
         },
@@ -190,7 +197,10 @@ test('the bridge pins the active CLI and keeps a paused session only if it can r
     assert.equal(delayed.paused, true);
     assert.match(delayed.error, /아직 종료되지 않았습니다/);
     assert.deepEqual(closed, []);
-    assert.equal((await reply(ws, { ...query, id: 'resume', step: 2 })).success, true);
+    const resumed = await reply(ws, { ...query, id: 'resume', step: 2 });
+    assert.equal(resumed.success, true);
+    assert.equal(resumed.timings.sessionMs, 25);
+    assert.equal(resumed.timings.modelMs, 40);
     assert.deepEqual(launched, [['claude', undefined]]);
     assert.equal((await reply(ws, { ...query, id: 'q3', runId: 'r2', backend: 'codex' })).success, true);
     assert.equal((await reply(ws, { ...query, id: 'q4', runId: 'r3', backend: 'codex', effort: 'low' })).success, true);

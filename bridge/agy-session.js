@@ -537,8 +537,9 @@ export class AgentSession {
   async exchange(parts, signal, onWritten, meta, { planOnly = false, imagePaths = [] } = {}) {
     const sentAt = Date.now();
     let usage = null;
+    const timing = { readyAt: 0, startupMs: 0 };
     try {
-      const event = await this.sendTurn(parts, signal, onWritten, meta, imagePaths);
+      const event = await this.sendTurn(parts, signal, onWritten, meta, imagePaths, timing);
       usage = this.readTurnUsage(event);
       const reasoning = event?.reasoning || '';
       logReasoning(reasoning, usage, meta, this.runId, this.backend);
@@ -562,10 +563,11 @@ export class AgentSession {
         throw new Error(error);
       }
       this.turns += 1;
-      return { action, usage, reasoning, modelMs: Date.now() - Math.max(sentAt, this.initAt) };
+      return { action, usage, reasoning, startupMs: timing.startupMs, modelMs: Date.now() - Math.max(sentAt, this.initAt, timing.readyAt) };
     } catch (err) {
       err.usage = usage || err.usage || null;
-      err.modelMs = Date.now() - (this.backend === 'agy' ? sentAt : Math.max(sentAt, this.initAt));
+      err.startupMs = timing.startupMs;
+      err.modelMs = Date.now() - (this.backend === 'agy' ? sentAt : Math.max(sentAt, this.initAt, timing.readyAt));
       throw err;
     }
   }
@@ -573,7 +575,8 @@ export class AgentSession {
   async ask(params, signal, { sessionMs = () => 0, carried = null } = {}) {
     let usage = carried?.usage || null;
     let modelMs = carried?.modelMs || 0;
-    const spent = (err) => Object.assign(err, { usage, modelMs });
+    let startupMs = 0;
+    const spent = (err) => Object.assign(err, { usage, modelMs, startupMs });
     if (signal?.aborted) throw spent(new AgySessionError('Operation aborted by user', 'AGY_SESSION_ABORTED'));
     let lastError = null;
     this.observedProc = null;
@@ -587,7 +590,7 @@ export class AgentSession {
         else if (this.observedProc && this.observedProc === this.transportIdentity) turn = await this.retry(lastError.message, signal, meta, { planOnly });
         else turn = await this.turn({ ...params, previousError: lastError.message }, signal, meta);
         const totalUsage = addUsage(usage, turn.usage);
-        const timings = { sessionMs: sessionMs(), modelMs: modelMs + turn.modelMs };
+        const timings = { sessionMs: sessionMs() + startupMs + turn.startupMs, modelMs: modelMs + turn.modelMs };
         const settings = this.modelSettings;
         devLog(`${this.backend} action (step ${params?.step ?? '?'}, attempt ${attempt + 1})`, JSON.stringify(turn.action), {
           kind: 'action',
@@ -613,6 +616,7 @@ export class AgentSession {
       } catch (err) {
         usage = addUsage(usage, err.usage);
         modelMs += err.modelMs || 0;
+        startupMs += err.startupMs || 0;
         if (signal?.aborted || err instanceof AgySessionError) throw spent(err);
         lastError = err;
       }
@@ -624,7 +628,7 @@ export class AgentSession {
       attempt: 3,
       runId: this.runId,
       usage,
-      timings: { sessionMs: sessionMs(), modelMs },
+      timings: { sessionMs: sessionMs() + startupMs, modelMs },
       toConsole: false,
     });
     throw spent(new Error(finalError));
