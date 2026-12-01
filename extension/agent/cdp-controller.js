@@ -110,7 +110,7 @@ export function modifierBits(modifiers) {
   return modifierNames(modifiers).reduce((mod, name) => mod | (MODIFIER_BITS.get(name) || 0), 0);
 }
 
-const DIALOG_EXEMPT_METHODS = new Set(['Page.handleJavaScriptDialog', 'Target.getTargetInfo', 'Page.getFrameTree']);
+const DIALOG_EXEMPT_METHODS = new Set(['Page.handleJavaScriptDialog', 'Target.getTargetInfo']);
 
 const LONG_LIVED_REQUEST_TYPES = new Set(['EventSource', 'WebSocket', 'Ping']);
 const OOPIF_NETWORK_RESOURCE_TYPES = new Set(['Document', 'XHR', 'Fetch', 'EventSource', 'WebSocket']);
@@ -1692,7 +1692,7 @@ export class CdpController {
     return new Error(method ? `탭 렌더러 충돌: ${method}` : '탭 렌더러 충돌');
   }
 
-  sendCommand(target, method, params = {}, timeoutMs = this.commandTimeoutMs, { deadline, signal } = {}) {
+  sendCommand(target, method, params = {}, timeoutMs = this.commandTimeoutMs, { deadline, signal, allowDuringDialog } = {}) {
     return new Promise((resolve, reject) => {
       const remaining = deadline === undefined ? Infinity : deadline - Date.now();
       const timeoutError = () => {
@@ -1711,7 +1711,7 @@ export class CdpController {
         reject(this.targetCrashedError(method));
         return;
       }
-      const watchDialog = !DIALOG_EXEMPT_METHODS.has(method) && sameSessionTab;
+      const watchDialog = !DIALOG_EXEMPT_METHODS.has(method) && !allowDuringDialog && sameSessionTab;
       if (watchDialog && this.pendingDialog) {
         reject(this.dialogOpenedError(this.pendingDialog, true));
         return;
@@ -2742,7 +2742,7 @@ export class CdpController {
   async readMainDocument(tabId) {
     return this.withSession(tabId, async (target) => {
       const revision = this.mainDocumentRevision;
-      const result = await this.sendCommand(target, 'Page.getFrameTree', {}, 2000);
+      const result = await this.sendCommand(target, 'Page.getFrameTree', {}, 2000, { allowDuringDialog: true });
       const frame = result?.frameTree?.frame;
       if (!frame?.id || !frame.loaderId || !frame.url || revision !== this.mainDocumentRevision) return null;
       return { id: JSON.stringify([frame.id, frame.loaderId, revision]), url: frame.url };
