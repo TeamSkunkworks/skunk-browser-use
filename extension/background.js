@@ -254,8 +254,11 @@ async function checkSchedules() {
   if (scheduleCheckRunning) return;
   scheduleCheckRunning = true;
   try {
-    const dueList = await scheduler.checkDueSchedules(new Date());
-    if (dueList.length === 0) return;
+    const pendingOccurrences = new Map();
+    const dueList = await scheduler.checkDueSchedules(new Date(), pendingOccurrences);
+    await notifier.prunePending(pendingOccurrences).catch((err) => {
+      console.warn('[Notifications] Pending notification cleanup failed:', err?.message);
+    });
     for (const item of dueList) {
       const hadPanels = dispatcher.hasPanels();
       const shortcut = { ...item };
