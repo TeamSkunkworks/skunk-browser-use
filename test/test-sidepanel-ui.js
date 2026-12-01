@@ -788,8 +788,11 @@ for (const locale of ['ko', 'en']) for (const cancelMode of ['timeout', 'tool'])
   });
 });
 
-run('MCP 목표: 안전 모드는 허용 호스트에서도 위험 동작을 사용자에게 확인한다', () => {
+for (const disconnect of [false, true]) run(`MCP 목표: 확인 대기 중 ${disconnect ? '연결이 끊기면 재연결해도 이전 실행을 이어가지 않는다' : '사용자가 중지하면 위험 동작을 하지 않는다'}`, () => {
   let socket;
+  let queries = 0;
+  let finishFresh;
+  const freshResult = new Promise((resolve) => { finishFresh = resolve; });
   let finish;
   const result = new Promise((resolve) => { finish = resolve; });
   return openSidepanel({ storage: { confirmRiskyActions: true }, bridge: (ws) => {
@@ -799,10 +802,15 @@ run('MCP 목표: 안전 모드는 허용 호스트에서도 위험 동작을 사
       if (msg.type === 'check_status') {
         ws.send(JSON.stringify({ type: 'status_result', id: msg.id, installed: true, loggedIn: true, availableModels: ['gemini-3.8-flash'] }));
       } else if (msg.type === 'query_action') {
-        const button = msg.interactiveElements.find((element) => element.text === '결제');
-        ws.send(JSON.stringify({ type: 'action_result', id: msg.id, success: true, action: { action: 'click', ref: button.ref } }));
+        queries += 1;
+        const action = msg.goal === '연결 복구 확인'
+          ? { action: 'done', message: '복구 완료' }
+          : { action: 'click', ref: msg.interactiveElements.find((element) => element.text === '결제').ref };
+        ws.send(JSON.stringify({ type: 'action_result', id: msg.id, success: true, action }));
       } else if (msg.type === 'mcp_result' && msg.id === 'safe-goal') {
         finish(msg);
+      } else if (msg.type === 'mcp_result' && msg.id === 'fresh-goal') {
+        finishFresh(msg);
       }
     });
   } }, async (page) => {
@@ -812,9 +820,18 @@ run('MCP 목표: 안전 모드는 허용 호스트에서도 위험 동작을 사
     await page.waitForSelector('.confirm-card', { timeout: WAIT_MS });
     await waitForText(page, '.confirm-card-action', '결제');
     if (process.env.UI_TEST_SCREENSHOT) await page.screenshot({ path: process.env.UI_TEST_SCREENSHOT });
-    await page.click('.confirm-card [data-decision="stop"]');
-    const reply = await result;
-    assert.strictEqual(reply.result.ok, false);
+    if (disconnect) {
+      socket.close();
+      await page.waitForSelector('.confirm-card', { state: 'hidden', timeout: WAIT_MS });
+      await page.waitForFunction(() => document.getElementById('btnStop').classList.contains('hidden'), null, { timeout: WAIT_MS });
+      await waitForReady(page);
+      socket.send(JSON.stringify({ type: 'mcp_request', id: 'fresh-goal', tool: 'run_goal', args: { goal: '연결 복구 확인' } }));
+      assert.strictEqual((await freshResult).result.ok, true);
+      assert.strictEqual(queries, 2);
+    } else {
+      await page.click('.confirm-card [data-decision="stop"]');
+      assert.strictEqual((await result).result.ok, false);
+    }
     const target = await page.evaluate(() => window.__agyCdpSend('Runtime.evaluate', { expression: 'document.body.dataset.clicked || ""', returnByValue: true }));
     assert.strictEqual(target.result.value, '');
   });
