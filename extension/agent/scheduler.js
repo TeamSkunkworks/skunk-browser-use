@@ -481,7 +481,13 @@ export class SchedulerManager {
   }
 
   async checkDueSchedules(now = new Date(), pendingOccurrences) {
-    const list = await this.getShortcuts(now);
+    return this.withShortcutLock(() => this.checkDueSchedulesBody(now, pendingOccurrences));
+  }
+
+  async checkDueSchedulesBody(now, pendingOccurrences) {
+    const list = await this.readShortcutsBody(now);
+    const nowMs = toMillis(now);
+    let recoveredWatch = false;
     const due = [];
     for (const item of list) {
       const sched = item.schedule;
@@ -496,9 +502,12 @@ export class SchedulerManager {
 
       if (sched.type === 'watch') {
         if (sched.lastRunTimestamp == null) continue;
-        const base = Math.min(toMillis(sched.lastRunTimestamp), toMillis(now));
-        const occurrence = base + sched.intervalMinutes * MINUTE_MS;
-        if (occurrence <= toMillis(now)) {
+        if (hasFutureRunRecord(sched, nowMs)) {
+          sched.lastRunTimestamp = nowMs;
+          recoveredWatch = true;
+        }
+        const occurrence = toMillis(sched.lastRunTimestamp) + sched.intervalMinutes * MINUTE_MS;
+        if (occurrence <= nowMs) {
           pendingOccurrences?.set(item.id, occurrence);
           due.push({ ...item, occurrenceTimestamp: occurrence });
         }
@@ -517,6 +526,7 @@ export class SchedulerManager {
       if (canDispatch) due.push({ ...item, occurrenceTimestamp: occurrence.getTime() });
     }
 
+    if (recoveredWatch) await persistShortcuts(list);
     return due;
   }
 

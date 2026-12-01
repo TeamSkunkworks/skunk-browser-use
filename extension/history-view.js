@@ -9,6 +9,8 @@ import { syncBackgroundInert, trapTabFocus } from './drawer-focus.js';
 import { formatHistoryExport } from './history-export.js';
 
 const SEARCH_DEBOUNCE_MS = 150;
+const DAY_MS = 86_400_000;
+const MAX_TIMEOUT_MS = 2_147_483_647;
 
 function element(doc, tag, className, text) {
   const node = doc.createElement(tag);
@@ -56,6 +58,9 @@ export function createHistoryView({
   let renderSeq = 0;
   let detailSeq = 0;
   let searchTimer = null;
+  let expiryTimer = null;
+  let expirySeq = 0;
+  let pendingDetailSeq = null;
   let selectedOutcome = 'all';
   let selectedPeriod = 'all';
 
@@ -116,14 +121,39 @@ export function createHistoryView({
     return actions;
   }
 
+  async function retainedIndex() {
+    const seq = ++expirySeq;
+    const { maxDays } = await store.getSettings();
+    const index = await store.prune();
+    if (seq === expirySeq && isOpen()) {
+      clearTimeout(expiryTimer);
+      let nextExpiry = Infinity;
+      for (const { updatedAt } of index) {
+        nextExpiry = Math.min(nextExpiry, Number(updatedAt) + maxDays * DAY_MS + 1);
+      }
+      if (Number.isFinite(nextExpiry)) {
+        expiryTimer = setTimeout(refreshRetainedHistory,
+          Math.min(MAX_TIMEOUT_MS, Math.max(1, nextExpiry - Date.now())));
+      }
+    }
+    return index;
+  }
+
+  async function retainedThread(id) {
+    const index = await retainedIndex();
+    return index.some((entry) => entry.id === id) ? store.get(id) : null;
+  }
+
   async function listExportThreads() {
-    const summaries = searchThreads(await store.list(), search.value, currentFilters());
+    const summaries = searchThreads(await retainedIndex(), search.value, currentFilters());
     const threads = [];
     for (const summary of summaries) {
       const thread = await store.get(summary.id);
       if (thread) threads.push(thread);
     }
-    return threads;
+    if (!threads.length) return threads;
+    const retainedIds = new Set((await retainedIndex()).map(({ id }) => id));
+    return threads.filter(({ id }) => retainedIds.has(id));
   }
 
   let listExports = exportActions(listExportThreads, true);
@@ -178,7 +208,7 @@ export function createHistoryView({
   async function renderList() {
     const seq = ++renderSeq;
     const invalidDates = syncDateRangeError();
-    const all = await store.list();
+    const all = searchThreads(await retainedIndex(), '');
     if (seq !== renderSeq) return;
     const threads = searchThreads(all, search.value, currentFilters());
     list.replaceChildren();
@@ -334,7 +364,7 @@ export function createHistoryView({
     }
     head.appendChild(actions);
     head.appendChild(exportActions(async () => {
-      const current = await store.get(thread.id);
+      const current = await retainedThread(thread.id);
       return current ? [current] : [];
     }));
     wrapper.appendChild(head);
@@ -360,7 +390,10 @@ export function createHistoryView({
 
   async function showDetail(id, triggerEl = null, missingNotice = '') {
     const seq = ++detailSeq;
-    const thread = await store.get(id);
+    pendingDetailSeq = seq;
+    const thread = await retainedThread(id).finally(() => {
+      if (pendingDetailSeq === seq) pendingDetailSeq = null;
+    });
     if (seq !== detailSeq || !isOpen()) return;
     if (!thread) {
       if (triggerEl) {
@@ -405,6 +438,8 @@ export function createHistoryView({
 
   function close() {
     drawer.classList.add('hidden');
+    expirySeq += 1;
+    clearTimeout(expiryTimer);
     if (copyStatus) {
       copyStatus.textContent = '';
       copyStatusHome.append(copyStatus);
@@ -467,15 +502,16 @@ export function createHistoryView({
     trapTabFocus(drawer, event);
   });
 
-  globalThis.chrome?.storage?.onChanged?.addListener((changes, area) => {
-    if (area !== 'local' || !changes[HISTORY_INDEX_KEY] || !isOpen()) return;
+  function refreshRetainedHistory() {
+    if (!isOpen()) return;
     if (!openThreadId) {
       renderList();
       return;
     }
+    if (pendingDetailSeq === detailSeq) return;
     const id = openThreadId;
     const seq = ++detailSeq;
-    store.get(id).then((thread) => {
+    retainedThread(id).then((thread) => {
       if (seq !== detailSeq || !isOpen() || openThreadId !== id) return;
       if (!thread) {
         showList();
@@ -485,6 +521,10 @@ export function createHistoryView({
       detailView.replaceChildren(buildDetail(thread));
       detailScroll.scrollTop = scrollTop;
     });
+  }
+
+  globalThis.chrome?.storage?.onChanged?.addListener((changes, area) => {
+    if (area === 'local' && (changes[HISTORY_INDEX_KEY] || changes.historyMaxDays)) refreshRetainedHistory();
   });
 
   function syncRetryState() {

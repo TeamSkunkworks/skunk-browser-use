@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
-import { PAUSE_ABORT_REASON } from '../bridge/agent-process.js';
+import { findAgentCli, PAUSE_ABORT_REASON, runAgentProcess } from '../bridge/agent-process.js';
 import { claudeBackend } from '../bridge/claude-backend.js';
 import { codexBackend } from '../bridge/codex-backend.js';
 
@@ -278,7 +278,7 @@ test('closing Codex and Claude waits for the cancelled process to close', { time
   }
 });
 
-test('closing a stuck CLI stops waiting at the exit deadline', { timeout: 5_000 }, async (t) => {
+test('closing a stuck CLI reports an unconfirmed exit at the deadline', { timeout: 5_000 }, async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const started = Promise.withResolvers();
   const killed = Promise.withResolvers();
@@ -286,7 +286,7 @@ test('closing a stuck CLI stops waiting at the exit deadline', { timeout: 5_000 
   const transport = codexBackend.createTransport({ cli, cwd });
   const rejected = assert.rejects(transport.request('In flight'), { code: 'sessionEnded' });
   await started.promise;
-  const closing = transport.close();
+  const closing = assert.rejects(transport.close(), { code: 'cliCleanupFailed' });
   const finishProcess = await killed.promise;
   try {
     t.mock.timers.tick(5_000);
@@ -296,6 +296,56 @@ test('closing a stuck CLI stops waiting at the exit deadline', { timeout: 5_000 
     finishProcess();
   }
 });
+
+for (const stop of ['abort', 'timeout']) {
+  test(`CLI ${stop} cleans up its process group or reports an unconfirmed exit`, {
+    skip: process.platform !== 'linux',
+    timeout: 7000,
+  }, async (t) => {
+    const cli = findAgentCli('codex', { CODEX_PATH: process.execPath });
+    const controller = new AbortController();
+    const ready = Promise.withResolvers();
+    const script = `
+      const { spawn } = require('node:child_process');
+      process.on('SIGTERM', () => {});
+      const child = spawn(process.execPath, ['-e', \`
+        process.on('SIGTERM', () => {});
+        console.log('ready');
+        setInterval(() => {}, 1000);
+      \`], { stdio: ['ignore', 'pipe', 'inherit'] });
+      child.stdout.once('data', () => console.log(process.pid + ' ' + child.pid));
+    `;
+    const run = runAgentProcess(cli, ['-e', script], {
+      signal: controller.signal,
+      timeoutMs: stop === 'timeout' ? 1500 : undefined,
+      onLine: (line) => ready.resolve(line.split(' ').map(Number)),
+    });
+    const error = run.then(() => assert.fail('The cancelled CLI returned a result'), (err) => err);
+    const [pid, childPid] = await Promise.race([ready.promise, error.then((err) => { throw err; })]);
+    t.after(() => {
+      for (const target of [childPid, pid]) {
+        try { process.kill(target, 'SIGKILL'); } catch (err) {
+          if (err.code !== 'ESRCH') throw err;
+        }
+      }
+    });
+    const aborted = Object.assign(new Error('Stopped by user'), { code: 'stopped' });
+    if (stop === 'abort') controller.abort(aborted);
+    const abortCode = stop === 'abort' ? 'stopped' : 'timeout';
+    const result = await error;
+    const state = await readFile(`/proc/${childPid}/stat`, 'utf8').catch((err) => {
+      if (err.code !== 'ENOENT') throw err;
+      return '';
+    });
+    assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+    assert.ok(!state || state.slice(state.lastIndexOf(')') + 2).startsWith('Z '), 'CLI child is still running');
+    if (result.code === abortCode) {
+      assert.throws(() => process.kill(-pid, 0), { code: 'ESRCH' });
+    } else {
+      assert.equal(result.code, 'cliCleanupFailed');
+    }
+  });
+}
 
 test('Codex and Claude resume the same session after a delayed process exit', { timeout: 5_000 }, async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
