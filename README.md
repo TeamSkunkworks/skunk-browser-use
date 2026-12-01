@@ -302,6 +302,8 @@ npm run dev
 
 같은 도구를 로컬 HTTP로 부르려면 `POST http://127.0.0.1:8765/mcp`에 `Authorization: Bearer <토큰>` 또는 `x-bridge-token`을 붙입니다. `Origin`이 있는 요청은 토큰이 맞아도 거절하므로, 브라우저 페이지에서는 호출할 수 없습니다.
 
+초기화 뒤에는 `initialize` 응답의 `result.protocolVersion`을 `MCP-Protocol-Version` 헤더에 넣습니다. stdio 프록시는 협상한 값을 자동으로 전달합니다. HTTP 브리지는 헤더가 없으면 `2025-03-26`으로 간주하고, 지원하지 않는 값을 명시하면 HTTP 400을 반환합니다.
+
 | 도구 | 하는 일 |
 | --- | --- |
 | `list_shortcuts` | 저장된 단축어의 명령·제목·자리표시자 이름·기본값 유무를 조회합니다. 본문과 기본값은 반환하지 않고, 실행하지 않으며 실행 잠금을 잡지 않습니다. |
