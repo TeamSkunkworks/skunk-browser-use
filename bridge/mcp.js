@@ -2,11 +2,13 @@ import fs from 'fs';
 import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { MCP_READ_TIMEOUT_MS, MCP_RUN_TIMEOUT_MS } from './mcp-hub.js';
 import { isRpcMessageObject } from './mcp-protocol.js';
 import { rpcError } from '../extension/mcp-shared.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const TOKEN_FILE = path.join(__dirname, 'secret.token');
+const CONNECT_TIMEOUT_MS = 5000;
 
 function fail(message) {
   process.stderr.write(`${message}\n`);
@@ -108,12 +110,25 @@ export function takeStdioMessages(buffer) {
   return { messages, rest };
 }
 
-export function postRpc(token, message, onNotification = () => {}) {
+export function postRpc(token, message, onNotification = () => {}, {
+  timeoutMs = CONNECT_TIMEOUT_MS + (message.method === 'tools/call'
+    && (message.params?.name === 'run_goal' || message.params?.name === 'run_shortcut')
+    ? MCP_RUN_TIMEOUT_MS : MCP_READ_TIMEOUT_MS),
+} = {}) {
   const body = JSON.stringify(message);
   const host = bridgeHost();
   const port = bridgePort();
   const respond = expectsResponse(message);
   return new Promise((resolve) => {
+    const finish = (response) => {
+      clearTimeout(connectTimer);
+      clearTimeout(requestTimer);
+      resolve(response);
+    };
+    const expire = (reason) => {
+      finish(respond ? rpcError(message.id, -32000, reason) : null);
+      req.destroy();
+    };
     const req = http.request({
       hostname: host,
       port,
@@ -155,7 +170,7 @@ export function postRpc(token, message, onNotification = () => {}) {
         });
         res.on('end', () => {
           if (buffer.trim()) consume(buffer);
-          resolve(response || (respond ? rpcError(message.id, -32000, malformed
+          finish(response || (respond ? rpcError(message.id, -32000, malformed
             ? '브리지 응답을 해석하지 못했습니다.' : '브리지 응답이 완료되지 않았습니다.') : null));
         });
       } else {
@@ -163,16 +178,22 @@ export function postRpc(token, message, onNotification = () => {}) {
         res.on('data', (chunk) => chunks.push(chunk));
         res.on('end', () => {
           const text = Buffer.concat(chunks).toString('utf8');
-          if (!text) { resolve(null); return; }
-          try { resolve(withRequestId(JSON.parse(text), message)); } catch {
-            resolve(respond ? rpcError(message.id, -32000, '브리지 응답을 해석하지 못했습니다.') : null);
+          if (!text) { finish(null); return; }
+          try { finish(withRequestId(JSON.parse(text), message)); } catch {
+            finish(respond ? rpcError(message.id, -32000, '브리지 응답을 해석하지 못했습니다.') : null);
           }
         });
       }
-      res.on('error', () => resolve(respond ? rpcError(message.id, -32000, '브리지 연결이 끊어졌습니다.') : null));
+      res.on('error', () => finish(respond ? rpcError(message.id, -32000, '브리지 연결이 끊어졌습니다.') : null));
+    });
+    const connectTimer = setTimeout(() => expire('브리지 연결 시간이 초과되었습니다.'), CONNECT_TIMEOUT_MS);
+    const requestTimer = setTimeout(() => expire('브리지 응답 시간이 초과되었습니다.'), timeoutMs);
+    req.once('socket', (socket) => {
+      if (socket.connecting) socket.once('connect', () => clearTimeout(connectTimer));
+      else clearTimeout(connectTimer);
     });
     req.on('error', () => {
-      resolve(respond ? rpcError(message.id, -32000, '브리지에 연결할 수 없습니다. npm start로 브리지를 실행하세요.') : null);
+      finish(respond ? rpcError(message.id, -32000, '브리지에 연결할 수 없습니다. npm start로 브리지를 실행하세요.') : null);
     });
     req.end(body);
   });
