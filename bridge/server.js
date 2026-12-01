@@ -798,6 +798,7 @@ const defaultSessionFactory = (msg, opts) => createAgentSession(resolveAgentBack
   runId: msg.runId,
   conversationId: msg.conversationId,
   scope: msg.scope,
+  mcpAllowedHosts: msg.mcpAllowedHosts,
   screenToModel: Boolean(msg.screenToModel),
   userInstructions: msg.userInstructions,
   attachments: runImagesFor(msg.runId),
@@ -829,9 +830,10 @@ async function askSessionAttempts(ws, msg, signal, totals) {
     let started = null;
     let fromStandby = false;
     const continues = Boolean(session) && (session.backend || 'agy') === backend
-      && (session.runId === msg.runId || canReuseSession(session, msg));
+      && session.mcpAllowedHosts === msg.mcpAllowedHosts
+      && (session.runId === msg.runId || (!msg.mcpAllowedHosts && canReuseSession(session, msg)));
     if (!continues) {
-      const standby = revives === 0 ? claimStandbySession(ws, msg) : null;
+      const standby = revives === 0 && !msg.mcpAllowedHosts ? claimStandbySession(ws, msg) : null;
       if (session) {
         await session.close().catch((err) => console.warn('[Bridge] Failed to close session:', err.message));
         slot.delete(ws);
@@ -852,7 +854,7 @@ async function askSessionAttempts(ws, msg, signal, totals) {
       const reason = session.turns >= REANCHOR_TURN_LIMIT ? 'turns' : 'url';
       console.log(`[Bridge] Re-anchoring ${backend} session (${reason})`);
       const reanchored = session.runId === msg.runId;
-      const standby = claimStandbySession(ws, msg, { reanchored });
+      const standby = msg.mcpAllowedHosts ? null : claimStandbySession(ws, msg, { reanchored });
       if (session) {
         await session.close().catch((err) => console.warn('[Bridge] Failed to close session:', err.message));
         slot.delete(ws);
@@ -1216,7 +1218,12 @@ wss.on('connection', (ws) => {
           }
           const scopeNote = scope === 'browser' ? '' : ` · scope ${scope}`;
           console.log(`[Bridge] Querying ${msg.backend} session (${model || 'auto'}${scopeNote}) for step ${step} on ${publicPageUrl(msg.url)}`);
-          const result = await askSession(ws, { ...msg, screenshot: screenshot.images[0] ?? null }, abortCtrl.signal);
+          const result = await askSession(ws, {
+            ...msg,
+            siteTools: restriction ? undefined : msg.siteTools,
+            screenshot: screenshot.images[0] ?? null,
+            mcpAllowedHosts: restriction?.allowedHosts,
+          }, abortCtrl.signal);
           if (restriction) validateGoalAction(result.action, restriction, msg.url);
           const finished = result?.action?.action === 'done';
           if (finished) {
@@ -1253,6 +1260,7 @@ wss.on('connection', (ws) => {
             armRunImagesIdle(msg.runId);
             const activeSession = slot.get(ws);
             if (!finished
+              && !restriction
               && (!standbySessions.get(ws)?.conversationId || msg.conversationId === standbySessions.get(ws)?.conversationId)
               && activeSession && activeSession.turns >= REANCHOR_TURN_LIMIT - 1) {
               armStandbySession(ws, {
