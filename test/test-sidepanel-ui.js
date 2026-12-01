@@ -3391,6 +3391,62 @@ run('접근성: 연결 배너 보조 정보와 코드 블록 언어 라벨의 �
   }),
 );
 
+for (const uiTheme of ['dark', 'light']) run(`접근성: ${uiTheme} 테마에서 상한 도달·확인 필요 배지의 명도 대비가 WCAG AA(4.5:1) 이상이다`, () =>
+  openSidepanel({ storage: { uiTheme } }, async (page) => {
+    await page.waitForFunction((theme) => document.documentElement.dataset.theme === theme, uiTheme, { timeout: WAIT_MS });
+    const ratios = await page.evaluate(() => {
+      const parseRgba = (str) => {
+        const m = str.match(/[\d.]+/g).map(Number);
+        return [m[0], m[1], m[2], m[3] ?? 1];
+      };
+      const composite = (fg, bg) => {
+        const a = fg[3];
+        return [
+          fg[0] * a + bg[0] * (1 - a),
+          fg[1] * a + bg[1] * (1 - a),
+          fg[2] * a + bg[2] * (1 - a),
+          1,
+        ];
+      };
+      const toLinear = (c) => {
+        const v = c / 255;
+        return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+      };
+      const luminance = ([r, g, b]) => {
+        const [lr, lg, lb] = [r, g, b].map(toLinear);
+        return 0.2126 * lr + 0.7152 * lg + 0.0722 * lb;
+      };
+      const contrastRatio = (fg, bg) => {
+        const l1 = luminance(fg);
+        const l2 = luminance(bg);
+        return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+      };
+
+      const cardBg = parseRgba(getComputedStyle(document.body).backgroundColor);
+      const checkTone = (tone) => {
+        const el = document.createElement('span');
+        el.className = 'history-outcome';
+        el.dataset.tone = tone;
+        el.textContent = tone;
+        document.body.appendChild(el);
+        const style = getComputedStyle(el);
+        const bg = composite(parseRgba(style.backgroundColor), cardBg);
+        const fg = composite(parseRgba(style.color), bg);
+        el.remove();
+        return contrastRatio(fg, bg);
+      };
+
+      return {
+        pausedRatio: checkTone('paused'),
+        needsConfirmRatio: checkTone('needs_confirm'),
+      };
+    });
+
+    assert.ok(ratios.pausedRatio >= 4.5, `${uiTheme} paused badge contrast ${ratios.pausedRatio} < 4.5`);
+    assert.ok(ratios.needsConfirmRatio >= 4.5, `${uiTheme} needs_confirm badge contrast ${ratios.needsConfirmRatio} < 4.5`);
+  }),
+);
+
 for (const uiTheme of ['dark', 'light']) run(`접근성: ${uiTheme} 테마에서 입력창 포커스 테두리와 허용 호스트 입력창 포커스 표시의 대비가 WCAG 1.4.11(3:1) 이상이다`, () =>
   openSidepanel({ storage: { uiTheme, confirmRiskyActions: true } }, async (page) => {
     assert.strictEqual(await isHidden(page, 'allowedHostsRow'), false);
