@@ -15,6 +15,7 @@ export function buildFocusAndSelectScript(ref, append = false, preTypeToken = ''
     el.focus();
     if (el.getRootNode().activeElement !== el) return { ok: false, reason: 'not_focusable' };
     const previousValue = 'value' in el ? String(el.value || '') : (el.textContent || '');
+    const previousEditorText = ${append === true} && el.isContentEditable ? el.innerText : undefined;
     if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
       if (${append === true}) ignoreError(() => el.setSelectionRange(previousValue.length, previousValue.length));
       else if (typeof el.select === 'function') el.select();
@@ -47,7 +48,7 @@ export function buildFocusAndSelectScript(ref, append = false, preTypeToken = ''
       recordExisting(document);
       store.set(preTypeToken, existing);
     }
-    return { ok: true, previousValue, tagName: el.tagName, inputType: el.tagName === 'INPUT' ? String(el.type || '').toLowerCase() : '', secretMarker: el.getAttribute(${JSON.stringify(SECRET_INPUT_ATTRIBUTE)}), secretIdentity: secretFieldIdentity(el), directValue: el.tagName === 'INPUT' && ['date', 'datetime-local', 'month', 'week', 'time', 'color', 'range'].includes(el.type), richText: el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA' && !!el.isContentEditable };
+    return { ok: true, previousValue, previousEditorText, tagName: el.tagName, inputType: el.tagName === 'INPUT' ? String(el.type || '').toLowerCase() : '', secretMarker: el.getAttribute(${JSON.stringify(SECRET_INPUT_ATTRIBUTE)}), secretIdentity: secretFieldIdentity(el), directValue: el.tagName === 'INPUT' && ['date', 'datetime-local', 'month', 'week', 'time', 'color', 'range'].includes(el.type), richText: el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA' && !!el.isContentEditable };
   })()`;
 }
 
@@ -115,7 +116,7 @@ function setTextValueSource(secretMarker) {
         el.setAttribute(SECRET_INPUT_ATTRIBUTE, secretMarker);
         writtenValue = readValue();
       }
-      el.dispatchEvent(new InputEvent('input', { bubbles: true, data: text, inputType: 'insertText' }));
+      el.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true, data: text, inputType: 'insertText' }));
       el.dispatchEvent(new Event('change', { bubbles: true }));
       return true;
     }
@@ -217,7 +218,7 @@ export function buildFormInputScript(ref, text, option, checked) {
       } else {
         selected.values().next().value.selected = true;
       }
-      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
       el.dispatchEvent(new Event('change', { bubbles: true }));
       const selectedItems = Array.from(selected);
       return nextFrame().then(nextFrame).then(() => {
@@ -318,9 +319,9 @@ export function buildTypedTextCheckScript(ref, text, previousValue, typed = true
     function evaluateTarget(el) {
       if (!el) return { applied: false, editable: false, value: '', shown: '', truncated: false };
       if (el.isContentEditable) {
-        const squash = (value) => String(value || '').replace(/\\s+/g, '');
+        const normalize = (value) => value.replace(/\\r\\n?/g, '\\n').replace(/\\u00a0/g, ' ');
         const inner = el.innerText || '';
-        const applied = squash(inner) === squash(text);
+        const applied = normalize(inner) === normalize(text);
         return { applied, editable: true, value: el.textContent || '', shown: shownValue(el, inner), truncated: false };
       }
       const value = String(('value' in el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') ? el.value : el.textContent) || '');
