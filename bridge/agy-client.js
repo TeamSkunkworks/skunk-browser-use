@@ -12,6 +12,7 @@ import { LOCAL_ACTIONS, LOCAL_READ_ACTIONS, localActionsFor, normalizeExecScope 
 import { pickDefaultModel } from '../extension/model-options.js';
 import { formatResultSchemaInstruction } from '../extension/agent/result-schema.js';
 import { latinSkeletons } from '../extension/agent/confusables.js';
+import { spawnCliProcess, stopCliGroup } from './cli-process-group.js';
 
 export const READ_ONLY_ACTIONS = Object.freeze([
   'snapshot',
@@ -168,7 +169,7 @@ export function spawnAgy(agyPath, args, options = {}) {
   const childEnv = spec.envPatch
     ? { ...(env || process.env), ...spec.envPatch }
     : env;
-  return spawn(spec.command, spec.args, {
+  return spawnCliProcess(spec.command, spec.args, {
     ...rest,
     ...(childEnv ? { env: childEnv } : {}),
     shell: false,
@@ -385,6 +386,7 @@ export async function checkAgyStatus({ timeoutMs = AGY_STATUS_TIMEOUT_MS } = {})
     let child;
     let timer;
     let settled = false;
+    let stopping = false;
 
     const settle = (status) => {
       if (settled) return;
@@ -403,20 +405,27 @@ export async function checkAgyStatus({ timeoutMs = AGY_STATUS_TIMEOUT_MS } = {})
       }));
     }
 
-    timer = setTimeout(() => {
-      try { child.stdin?.end(); } catch (err) { console.error('Failed to end child stdin:', err); }
-      try { killProcessTree(child); } catch (err) { console.error('Failed to kill child process:', err); }
-      settle(failedAgyStatus({
-        installed: true,
-        reason: 'timeout',
-        error: 'agy 상태 확인 시간 초과 (응답이 없어 로그인 여부를 알 수 없습니다)',
-      }));
+    timer = setTimeout(async () => {
+      stopping = true;
+      let error = 'agy 상태 확인 시간 초과 (응답이 없어 로그인 여부를 알 수 없습니다)';
+      try {
+        child.stdin?.end();
+        await (stopCliGroup(child) ?? killProcessTree(child));
+      } catch {
+        error += ' — CLI 프로세스 종료를 확인하지 못했습니다.';
+      } finally {
+        child.stdout.destroy();
+        child.stderr.destroy();
+      }
+      settle(failedAgyStatus({ installed: true, reason: 'timeout', error }));
     }, timeoutMs);
 
+    child.stdin?.on('error', () => {});
     child.stdout.on('data', (d) => { output += stdoutDecoder.write(d); });
     child.stderr.on('data', (d) => { errorOutput += stderrDecoder.write(d); });
 
     child.on('error', (err) => {
+      if (stopping) return;
       settle(failedAgyStatus({
         installed: false,
         reason: 'notInstalled',
@@ -425,7 +434,7 @@ export async function checkAgyStatus({ timeoutMs = AGY_STATUS_TIMEOUT_MS } = {})
     });
 
     child.on('close', (code) => {
-      if (settled) return;
+      if (settled || stopping) return;
       output += stdoutDecoder.end();
       errorOutput += stderrDecoder.end();
       const models = code === 0 ? parseAvailableModels(output) : [];
