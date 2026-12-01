@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { getEventListeners } from 'node:events';
+import { runInNewContext } from 'node:vm';
 import { CdpController } from '../extension/agent/cdp-controller.js';
 
 const tree = { frameTree: { frame: { id: 'main', url: 'https://example.com' }, childFrames: [{ frame: { id: 'child', url: 'https://example.com/child' } }] } };
@@ -135,6 +136,51 @@ test('wait preserves successful, hidden, url, dialog, invalid and plain-duration
   ctl.pendingDialog = null;
   assert.deepEqual(await ctl.waitFor(1, {}), { ok: false, reason: 'bad_wait' });
   assert.deepEqual(await ctl.waitFor(1, { timeoutMs: 200 }), { ok: true, detail: 'waited 200ms' });
+});
+
+test('wait hidden requires both text and ref to be hidden', async (t) => {
+  let textVisible = true;
+  let refVisible = false;
+  const style = { display: 'block', visibility: 'visible' };
+  const { ctl } = harness(t, (call) => {
+    if (call.method !== 'Runtime.evaluate') return reply(call);
+    const value = runInNewContext(call.params.expression, {
+      document: {
+        body: { nodeType: 1, tagName: 'BODY', childNodes: textVisible ? [{ nodeType: 3, textContent: 'Ready' }] : [] },
+        querySelector: () => refVisible ? { getBoundingClientRect: () => ({ width: 20, height: 20 }) } : null,
+        querySelectorAll: () => [],
+      },
+      getComputedStyle: () => style,
+      window: { getComputedStyle: () => style },
+    });
+    call.callback({ result: { value } });
+  });
+  const conditions = { text: 'Ready', ref: 1, state: 'hidden', timeoutMs: 200 };
+  assert.deepEqual(await ctl.waitFor(1, conditions), { ok: false, reason: 'timeout' });
+  textVisible = false;
+  refVisible = true;
+  assert.deepEqual(await ctl.waitFor(1, conditions), { ok: false, reason: 'timeout' });
+  refVisible = false;
+  assert.deepEqual(await ctl.waitFor(1, conditions), { ok: true, detail: 'hidden' });
+});
+
+test('wait matches the top-level URL and a child-frame ref', async (t) => {
+  const { ctl } = harness(t, (call) => {
+    if (call.method !== 'Runtime.evaluate') return reply(call);
+    const child = call.params.contextId === 2;
+    const value = runInNewContext(call.params.expression, {
+      document: {
+        querySelector: () => child ? { getBoundingClientRect: () => ({ width: 20, height: 20 }) } : null,
+        querySelectorAll: () => [],
+      },
+      location: { href: child ? 'https://example.com/child' : 'https://example.com/done' },
+      window: { getComputedStyle: () => ({ display: 'block', visibility: 'visible' }) },
+    });
+    call.callback({ result: { value } });
+  });
+  const conditions = { ref: 1, frameId: 'child', timeoutMs: 200 };
+  assert.deepEqual(await ctl.waitFor(1, { ...conditions, url: '/done' }), { ok: true, detail: 'visible' });
+  assert.deepEqual(await ctl.waitFor(1, { ...conditions, url: '/child' }), { ok: false, reason: 'timeout' });
 });
 
 test('deadline clears all concurrent child probes before returning', { timeout: 2000 }, async (t) => {

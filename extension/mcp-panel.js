@@ -26,12 +26,13 @@ export function createMcpRunController({ onProgress = () => {}, onStop = (loop) 
     statusText: RUN_STATUSES.has(run?.statusText) ? run.statusText : 'idle',
     startedAt: Number(run?.startedAt) || null,
   });
-  const publish = (run) => onProgress(run.requestId, snapshot(run));
+  const publish = (run) => onProgress(run.requestId, snapshot(run), run.socket);
   return {
-    reserve(requestId) {
+    reserve(requestId, socket) {
       if (active) return null;
       active = {
         requestId,
+        socket,
         runId: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
         step: 0,
         startedAt: Date.now(),
