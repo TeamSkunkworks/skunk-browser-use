@@ -1668,6 +1668,7 @@ async function executeAgentTurn(goal, turn, options) {
       result: outcome === 'done' ? turn.answerText : turn.errorText,
       stepCount: turn.stepCount,
       steps: turn.historySteps,
+      observedHosts: loop ? [...loop.observedHosts] : [],
       metrics: turn.runMetrics,
       model: options.agent.model || 'default',
       effort: options.agent.effort,
