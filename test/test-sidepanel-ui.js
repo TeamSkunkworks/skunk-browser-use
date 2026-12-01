@@ -1000,6 +1000,77 @@ run('숨겨진 실행 지표는 로그를 열 때 생성하고 다시 열어도 
     assert.strictEqual(await page.evaluate(() => window.__metricsRow === document.querySelector('.turn-logs tbody tr')), true);
   }));
 
+for (const reducedMotion of ['reduce', 'no-preference']) {
+  run(`모션 설정(${reducedMotion})에 따라 로그 스크롤과 실행 녹화 자동 재생을 제어한다`, () =>
+    openSidepanel({ bridge: answerWith('녹화 완료'), storage: { locale: 'ko' } }, async (page) => {
+      await page.emulateMedia({ reducedMotion });
+      await waitForReady(page);
+      await page.evaluate(async () => {
+        const { AgentLoop } = await import('./agent/agent-loop.js');
+        AgentLoop.prototype.start = async function () {
+          const canvas = document.createElement('canvas');
+          canvas.width = canvas.height = 16;
+          const context = canvas.getContext('2d');
+          for (const color of ['red', 'blue']) {
+            context.fillStyle = color;
+            context.fillRect(0, 0, 16, 16);
+            this.onObservation({ screenshot: canvas.toDataURL('image/jpeg').split(',')[1] });
+          }
+          return new Promise((resolve) => {
+            window.__finishRecording = () => resolve({ success: true, message: '녹화 완료' });
+          });
+        };
+      });
+      await submitGoal(page, GOAL);
+      await page.waitForFunction(() => Boolean(window.__finishRecording), null, { timeout: WAIT_MS });
+      assert.strictEqual(await page.locator('.agent-turn.is-running .turn-recording').isHidden(), true);
+      const image = page.locator('.run-gif');
+      assert.strictEqual(await image.getAttribute('src'), null);
+      await page.evaluate(() => window.__finishRecording());
+      await waitForText(page, '.recording-meta', 'GIF · 2 FRAMES');
+      await page.waitForFunction(() => document.querySelector('.run-gif').naturalWidth > 0, null, { timeout: WAIT_MS });
+      const initialSource = await image.getAttribute('src');
+      const reduce = reducedMotion === 'reduce';
+      assert.match(initialSource, reduce ? /^data:image\/jpeg;base64,/ : /^blob:/);
+
+      const scrolls = await page.evaluate(() => {
+        const calls = [];
+        for (const selector of ['.turn-logs', '.turn-recording']) {
+          const panel = document.querySelector(selector);
+          const scrollIntoView = panel.scrollIntoView.bind(panel);
+          panel.scrollIntoView = (options) => {
+            calls.push(options.behavior);
+            scrollIntoView(options);
+          };
+        }
+        document.querySelector('.tool-logs').click();
+        const recording = document.querySelector('.tool-recording');
+        recording.click();
+        recording.click();
+        return calls;
+      });
+      const behavior = reduce ? 'instant' : 'smooth';
+      assert.deepStrictEqual(scrolls, [behavior, behavior]);
+      assert.strictEqual(await image.getAttribute('src'), initialSource);
+
+      const play = page.locator('.recording-play');
+      assert.strictEqual(await play.isVisible(), reduce);
+      if (reduce) {
+        const downloadEvent = page.waitForEvent('download', { timeout: WAIT_MS });
+        await page.locator('.recording-download').click();
+        const download = await downloadEvent;
+        assert.match(download.suggestedFilename(), /^agy-run-\d+\.gif$/);
+        assert.match(fs.readFileSync(await download.path()).toString('ascii', 0, 6), /^GIF8[79]a$/);
+        assert.strictEqual(await image.getAttribute('src'), initialSource);
+
+        await play.click();
+        assert.match(await image.getAttribute('src'), /^blob:/);
+        await play.click();
+        assert.strictEqual(await image.getAttribute('src'), initialSource);
+      }
+    }));
+}
+
 run('실행 지표는 마지막 전송 상태를 보관하고 열린 로그의 행과 합계를 갱신한다', () =>
   openSidepanel({ bridge: answerWith('지표 확인 완료') }, async (page) => {
     await waitForReady(page);
