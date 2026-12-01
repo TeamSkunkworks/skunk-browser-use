@@ -2868,8 +2868,10 @@ export class CdpController {
     if (Array.isArray(snapshot.crossOriginFrames)) {
       snapshot.crossOriginFrames = snapshot.crossOriginFrames.map((hint) => redactFrameLabel(hint));
     }
-    if (snapshot.observationIncomplete || snapshot.customRoleIncomplete || snapshot.frameReadIncomplete || snapshot.unreadFrames?.length) {
+    if (snapshot.customRoleIncomplete || snapshot.frameReadIncomplete || snapshot.unreadFrames?.length) {
       snapshot.observationIncomplete = true;
+    }
+    if (snapshot.customRoleIncomplete || snapshot.frameReadIncomplete) {
       fingerprint = '';
       delete snapshot.customRoleIncomplete;
       delete snapshot.frameReadIncomplete;
