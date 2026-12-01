@@ -2050,6 +2050,20 @@ run('hover: 처음 진입할 때 mouseover와 mouseenter가 한 번씩만 발생
   }),
 );
 
+run('hover: 상위 페이지의 오버레이가 교차 출처 iframe을 덮으면 실패한다', () =>
+  withController('/iframe-cross-host', async ({ page, ctl }) => {
+    const { interactiveElements } = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const pay = interactiveElements.find((el) => el.text === '결제');
+    assert.ok(pay?.frameId, '교차 출처 iframe의 결제 버튼이 관찰에 없음');
+    await page.evaluate(() => {
+      const overlay = document.createElement('div');
+      overlay.style.cssText = 'position:fixed;inset:0;z-index:1000';
+      document.body.append(overlay);
+    });
+    assert.deepEqual(await ctl.hover(TAB_ID, pay), { ok: false, reason: 'covered' });
+  }),
+);
+
 run('find: 링크 텍스트를 찾으면 다음 관찰에 (found)로 올라온다', () =>
   withController('/find', async ({ ctl }) => {
     await ctl.takeSnapshot(TAB_ID, { vision: false });

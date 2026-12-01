@@ -288,6 +288,9 @@ export function buildHoverScript(ref) {
       return { ok: true, x, y, frameOffsetApplied: frame.depth > 0, synthetic: true };
     }
     if (rect.width <= 0 || rect.height <= 0) return { ok: false, reason: 'not_visible' };
+    const outerDoc = frame.frames.at(-1)?.doc || el.ownerDocument;
+    const outerView = outerDoc.defaultView;
+    if (!outerView || outerView !== outerView.top) return { ok: false, reason: 'covered' };
     if (!hitOwns(deepFromPoint(el.ownerDocument, localX, localY), target)) {
       return { ok: false, reason: 'covered' };
     }

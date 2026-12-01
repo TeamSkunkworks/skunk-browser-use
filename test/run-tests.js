@@ -10073,6 +10073,8 @@ async function testInstantScrollBeforeClick() {
     querySelectorAll() { return []; },
     elementFromPoint() { return hoverTarget; },
   };
+  hoverDoc.defaultView = {};
+  hoverDoc.defaultView.top = hoverDoc.defaultView;
   hoverTarget.ownerDocument = hoverDoc;
   const events = [];
   hoverTarget.dispatchEvent = (event) => events.push([event.type, event.bubbles]);
@@ -22819,6 +22821,7 @@ async function testHoverFrameOffsetApplied() {
     this.type = type;
     this.init = init;
   };
+  let crossOriginHit;
   try {
     const topTarget = {
       scrollIntoView() {},
@@ -22827,6 +22830,7 @@ async function testHoverFrameOffsetApplied() {
       style: {},
     };
     const topWin = {};
+    topWin.top = topWin;
     const topDoc = {
       defaultView: topWin,
       querySelector: (sel) => (String(sel).includes('1') ? topTarget : null),
@@ -22849,6 +22853,7 @@ async function testHoverFrameOffsetApplied() {
         },
       },
     };
+    frameElement.ownerDocument.defaultView.top = frameElement.ownerDocument.defaultView;
     const childTarget = {
       scrollIntoView() {},
       getBoundingClientRect: () => ({ x: 40, y: 30, width: 80, height: 36 }),
@@ -22863,14 +22868,18 @@ async function testHoverFrameOffsetApplied() {
     childTarget.ownerDocument = childDoc;
     const sameOriginHit = new Function('document', `return ${buildHoverScript(8)}`)(childDoc);
     assert.deepStrictEqual(sameOriginHit, { ok: true, x: 258, y: 146, frameOffsetApplied: true });
+
+    childDoc.defaultView = { frameElement: null, top: topWin };
+    crossOriginHit = new Function('document', `return ${buildHoverScript(8)}`)(childDoc);
+    assert.deepStrictEqual(crossOriginHit, { ok: false, reason: 'covered' });
   } finally {
     if (previousMouseEvent) globalThis.MouseEvent = previousMouseEvent;
     else delete globalThis.MouseEvent;
   }
 
   for (const scenario of [
-    { name: 'same-origin', hit: { ok: true, x: 258, y: 146, frameOffsetApplied: true }, expectFrameOffset: false, expectedMove: { x: 258, y: 146 } },
-    { name: 'cross-origin', hit: { ok: true, x: 80, y: 48, frameOffsetApplied: false }, expectFrameOffset: true, expectedMove: { x: 258, y: 146 } },
+    { name: 'same-origin', hit: { ok: true, x: 258, y: 146, frameOffsetApplied: true }, expectedMove: { x: 258, y: 146 } },
+    { name: 'cross-origin', hit: crossOriginHit },
   ]) {
     const ctl = new CdpController();
     const calls = [];
@@ -22887,10 +22896,10 @@ async function testHoverFrameOffsetApplied() {
       return {};
     };
     const res = await ctl.hover(1, { ref: 8, frameId: 'frame-1' });
-    assert.strictEqual(res.ok, true, scenario.name);
-    assert.strictEqual(frameOffsetCalls, scenario.expectFrameOffset ? 1 : 0, scenario.name);
+    assert.deepStrictEqual(res, scenario.hit, scenario.name);
+    assert.strictEqual(frameOffsetCalls, 0, scenario.name);
     const move = calls.find((c) => c.method === 'Input.dispatchMouseEvent' && c.params?.type === 'mouseMoved');
-    assert.deepStrictEqual(move?.params, { type: 'mouseMoved', ...scenario.expectedMove }, scenario.name);
+    assert.deepStrictEqual(move?.params, scenario.expectedMove && { type: 'mouseMoved', ...scenario.expectedMove }, scenario.name);
   }
 }
 
@@ -22941,6 +22950,7 @@ async function testScaledFrameOffsetApplied() {
         },
       },
     };
+    scaledFrame.ownerDocument.defaultView.top = scaledFrame.ownerDocument.defaultView;
 
     const elementFromPointCalls = [];
     const childTarget = {
