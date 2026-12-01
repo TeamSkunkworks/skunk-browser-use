@@ -1869,6 +1869,8 @@ export class CdpController {
       requestedY: ny,
       cssX: Math.round(nx / scale),
       cssY: Math.round(ny / scale),
+      rawX: nx / scale,
+      rawY: ny / scale,
       scale,
     };
   }
@@ -3031,23 +3033,47 @@ export class CdpController {
     }
   }
 
-  async dispatchClickInView(tabId, target, x, y, options = {}) {
-    const point = this.modelPointToCss(tabId, x, y);
-    if (!point) return { ok: false, reason: 'bad_point' };
-    const px = point.cssX;
-    const py = point.cssY;
+  async #inputViewport(target) {
     let viewport = null;
     try {
       viewport = await this.evaluate(target, '({ width: innerWidth, height: innerHeight })');
     } catch (err) {
       if (err?.isDialogOpened) throw err;
     }
-    if (!Number.isFinite(viewport?.width) || viewport.width <= 0 || !Number.isFinite(viewport?.height) || viewport.height <= 0) {
-      return { ok: false, reason: 'viewport_unavailable' };
+    return Number.isFinite(viewport?.width) && viewport.width > 0
+      && Number.isFinite(viewport?.height) && viewport.height > 0 ? viewport : null;
+  }
+
+  #pointInViewport(x, y, { width, height }) {
+    return x >= 0 && y >= 0 && Math.round(x) < width && Math.round(y) < height;
+  }
+
+  async #childInputOffset(target, child, viewport) {
+    try {
+      const tree = await this.sendCommand(child, 'Page.getFrameTree');
+      const frameId = tree?.frameTree?.frame?.id;
+      if (!frameId) return null;
+      const owner = await this.sendCommand(target, 'DOM.getFrameOwner', { frameId });
+      if (!owner?.backendNodeId) return null;
+      const box = await this.sendCommand(target, 'DOM.getBoxModel', { backendNodeId: owner.backendNodeId });
+      const quad = box?.model?.content;
+      if (quad?.length !== 8 || !quad.every(Number.isFinite)) return null;
+      const [x, y, right, top, farRight, bottom, left, farBottom] = quad;
+      return right - x === viewport.width && bottom - y === viewport.height
+        && top === y && farRight === right && left === x && farBottom === bottom ? { x, y } : null;
+    } catch (err) {
+      if (err?.isDialogOpened) throw err;
+      return null;
     }
-    if (px < 0 || py < 0 || px >= viewport.width || py >= viewport.height) {
-      return { ok: false, reason: 'out_of_view' };
-    }
+  }
+
+  async dispatchClickInView(tabId, target, x, y, options = {}) {
+    const point = this.modelPointToCss(tabId, x, y);
+    if (!point) return { ok: false, reason: 'bad_point' };
+    const viewport = await this.#inputViewport(target);
+    if (!viewport) return { ok: false, reason: 'viewport_unavailable' };
+    if (!this.#pointInViewport(point.rawX, point.rawY, viewport)) return { ok: false, reason: 'out_of_view' };
+    const { cssX: px, cssY: py } = point;
     const result = await this.dispatchClick(target, px, py, options);
     if (!result?.ok) return result;
     const detail = point.scale !== 1
@@ -3097,8 +3123,8 @@ export class CdpController {
       } else {
         startPoint = this.modelPointToCss(tabId, params.x, params.y);
         if (!startPoint) return { ok: false, reason: 'bad_point' };
-        x1 = startPoint.cssX;
-        y1 = startPoint.cssY;
+        x1 = startPoint.rawX;
+        y1 = startPoint.rawY;
       }
       let x2;
       let y2;
@@ -3110,9 +3136,10 @@ export class CdpController {
           sessionId: params.toSessionId,
         });
         if (!end.ok) return end;
-        if ((end.inputTarget?.sessionId || '') !== (inputTarget?.sessionId || '')) {
+        if (params.ref && (end.inputTarget?.sessionId || '') !== (inputTarget.sessionId || '')) {
           return { ok: false, reason: 'cross_frame_drag' };
         }
+        if (startPoint) inputTarget = end.inputTarget || target;
         x2 = end.x;
         y2 = end.y;
         if (params.ref) {
@@ -3120,17 +3147,49 @@ export class CdpController {
           if (!settled.ok) {
             return settled.reason === 'out_of_view' ? { ok: false, reason: 'source_scrolled_out_of_view' } : settled;
           }
+          if ((settled.inputTarget?.sessionId || '') !== (inputTarget.sessionId || '')) {
+            return { ok: false, reason: 'cross_frame_drag' };
+          }
           x1 = settled.x;
           y1 = settled.y;
         }
       } else {
         endPoint = this.modelPointToCss(tabId, params.toX, params.toY);
         if (!endPoint) return { ok: false, reason: 'bad_point' };
-        x2 = endPoint.cssX;
-        y2 = endPoint.cssY;
+        x2 = endPoint.rawX;
+        y2 = endPoint.rawY;
       }
       if (![x1, y1, x2, y2].every((value) => Number.isFinite(value))) {
         return { ok: false, reason: 'bad_point' };
+      }
+      const viewport = await this.#inputViewport(target);
+      if (!viewport) return { ok: false, reason: 'viewport_unavailable' };
+      if ((startPoint && !this.#pointInViewport(x1, y1, viewport))
+        || (endPoint && !this.#pointInViewport(x2, y2, viewport))) {
+        return { ok: false, reason: 'out_of_view' };
+      }
+      let inputViewport = viewport;
+      if (inputTarget.sessionId) {
+        inputViewport = await this.#inputViewport(inputTarget);
+        if (!inputViewport) return { ok: false, reason: 'viewport_unavailable' };
+        if (startPoint || endPoint) {
+          const offset = await this.#childInputOffset(target, inputTarget, inputViewport);
+          if (!offset) return { ok: false, reason: 'cross_frame_drag' };
+          if (startPoint) {
+            x1 -= offset.x;
+            y1 -= offset.y;
+          } else {
+            x2 -= offset.x;
+            y2 -= offset.y;
+          }
+          if (!this.#pointInViewport(x1 + offset.x, y1 + offset.y, viewport)
+            || !this.#pointInViewport(x2 + offset.x, y2 + offset.y, viewport)) {
+            return { ok: false, reason: 'out_of_view' };
+          }
+        }
+      }
+      if (!this.#pointInViewport(x1, y1, inputViewport) || !this.#pointInViewport(x2, y2, inputViewport)) {
+        return { ok: false, reason: 'out_of_view' };
       }
       const result = await this.dispatchDrag(inputTarget, x1, y1, x2, y2);
       if (!result?.ok) return result;
