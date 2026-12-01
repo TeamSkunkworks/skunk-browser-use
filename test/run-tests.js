@@ -22615,7 +22615,10 @@ async function testSaveDownloadAction() {
 }
 
 function testScrollRefCrossesShadowBoundaries() {
+  let ownerDocument;
   const runScrollRef = (ref, dy, rootDocument, windowObj) => {
+    ownerDocument = rootDocument;
+    rootDocument.defaultView = windowObj;
     const script = buildScrollRefScript(ref, 0, dy);
     return new Function('window', 'document', `return (${script});`)(windowObj, rootDocument);
   };
@@ -22635,6 +22638,7 @@ function testScrollRefCrossesShadowBoundaries() {
     shadowRoot = null,
   } = {}) => ({
     tagName,
+    get ownerDocument() { return ownerDocument; },
     style: { overflowY, overflowX: 'visible', position },
     scrollHeight,
     clientHeight,
@@ -22662,6 +22666,26 @@ function testScrollRefCrossesShadowBoundaries() {
       this.scrollY += top;
     },
   });
+
+  {
+    const childView = makeWin();
+    const childDoc = {
+      documentElement: makeBox(),
+      defaultView: childView,
+      querySelector: () => button,
+      querySelectorAll: () => [],
+    };
+    const button = { ...makeBox({ parentElement: childDoc.documentElement }), ownerDocument: childDoc };
+    const parentDoc = {
+      documentElement: makeBox(),
+      querySelector: () => null,
+      querySelectorAll: (selector) => selector === 'iframe, frame' ? [{ contentDocument: childDoc }] : [],
+    };
+    const parentView = makeWin();
+    assert.deepStrictEqual(runScrollRef(1, 300, parentDoc, parentView), { ok: true, target: 'window', moved: true });
+    assert.strictEqual(childView.scrollY, 300);
+    assert.strictEqual(parentView.scrollY, 0);
+  }
 
   {
     const shadowScroller = makeBox({ overflowY: 'auto', scrollHeight: 1000, clientHeight: 200 });
