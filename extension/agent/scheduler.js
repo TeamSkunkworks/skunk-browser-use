@@ -305,8 +305,7 @@ function upsertShortcut(list, shortcut, now) {
   if (watchReset && sched.type === 'watch' && sched.enabled === true) {
     sched.lastRunTimestamp = toMillis(now) - sched.intervalMinutes * MINUTE_MS;
   }
-  if (sched?.enabled && sched.type !== 'once' && sched.type !== 'watch' &&
-      (!previousSchedule?.enabled || sched.lastRunTimestamp == null)) {
+  if (sched?.enabled && sched.type !== 'once' && sched.lastRunTimestamp == null) {
     const mostRecent = getMostRecentOccurrence(sched, now);
     if (mostRecent) {
       sched.lastRunTimestamp = mostRecent.getTime();
@@ -461,7 +460,16 @@ export class SchedulerManager {
       const item = list.find((shortcut) => shortcut.id === id);
       if (!item?.schedule || Boolean(item.schedule.enabled) === enabled) return;
       const schedule = { ...item.schedule, enabled };
-      if (enabled && schedule.type === 'once') validateSchedule(schedule, null, when);
+      if (enabled) {
+        if (schedule.type === 'once') {
+          validateSchedule(schedule, null, when);
+        } else if (schedule.type !== 'watch') {
+          const mostRecent = getMostRecentOccurrence(schedule, when);
+          if (mostRecent && (schedule.lastRunTimestamp ?? -Infinity) < mostRecent.getTime()) {
+            schedule.lastRunTimestamp = mostRecent.getTime();
+          }
+        }
+      }
       upsertShortcut(list, { id, command: item.command, schedule }, when);
       await persistShortcuts(list);
     });
