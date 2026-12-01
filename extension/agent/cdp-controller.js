@@ -2944,7 +2944,7 @@ export class CdpController {
     }
   }
 
-  async resolveRefPoint(target, { ref, frameId, sessionId, scroll = true, rejectDisabled = false }) {
+  async resolveRefPoint(target, { ref, frameId, sessionId, scroll = true, rejectDisabled = false, settled = false }) {
     if (!ref) return { ok: false, reason: 'missing_ref' };
     const scopedResult = await this.scopeStrict(target, { sessionId, frameId });
     if (!scopedResult.ok) return scopedResult;
@@ -2953,8 +2953,8 @@ export class CdpController {
     try {
       hit = await this.evaluate(
         scoped.target,
-        buildResolveAndClickScript(ref, { scroll, rejectDisabled }),
-        { userGesture: true, contextId: scoped.contextId },
+        buildResolveAndClickScript(ref, { scroll, rejectDisabled, settled }),
+        { userGesture: !settled, contextId: scoped.contextId },
       );
     } catch (err) {
       if (err?.isDialogOpened) throw err;
@@ -2973,21 +2973,38 @@ export class CdpController {
     return { ok: true, x: hit.x + offset.x, y: hit.y + offset.y, inputTarget: target };
   }
 
-  async dispatchClick(target, x, y, { button = 'left', clickCount = 1, modifiers } = {}) {
+  async dispatchClick(target, x, y, { button = 'left', clickCount = 1, modifiers, resolvePoint } = {}) {
     if (!isClickCoordinate(x) || !isClickCoordinate(y)) {
       return { ok: false, reason: 'bad_point' };
     }
-    const px = Math.round(Number(x));
-    const py = Math.round(Number(y));
+    let px = Math.round(Number(x));
+    let py = Math.round(Number(y));
     const name = button === 'right' ? 'right' : button === 'middle' ? 'middle' : 'left';
     const buttons = name === 'right' ? 2 : name === 'middle' ? 4 : 1;
     const bits = modifierBits(modifiers);
-    if (!(await this.isPageHidden(target))) {
-      await this.sendCommand(target, 'Input.dispatchMouseEvent', hoverMoveBeforeClick(px, py, bits));
+    const hidden = await this.isPageHidden(target);
+    for (let attempt = 0; ; attempt++) {
+      if (!hidden) {
+        await this.sendCommand(target, 'Input.dispatchMouseEvent', hoverMoveBeforeClick(px, py, bits));
+      }
+      if (!resolvePoint) break;
+      const fresh = await resolvePoint();
+      if (!fresh.ok) return fresh;
+      const nextX = Math.round(fresh.x);
+      const nextY = Math.round(fresh.y);
+      if (nextX === px && nextY === py) break;
+      if (attempt === 1) return { ok: false, reason: 'covered' };
+      px = nextX;
+      py = nextY;
     }
     if (name === 'left' && Number(clickCount) === 2) {
       await this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mousePressed', x: px, y: py, button: 'left', clickCount: 1, buttons: 1, modifiers: bits });
       await this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x: px, y: py, button: 'left', clickCount: 1, buttons: 0, modifiers: bits });
+      if (resolvePoint) {
+        const fresh = await resolvePoint();
+        if (!fresh.ok) return fresh;
+        if (Math.round(fresh.x) !== px || Math.round(fresh.y) !== py) return { ok: false, reason: 'covered' };
+      }
       await this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mousePressed', x: px, y: py, button: 'left', clickCount: 2, buttons: 1, modifiers: bits });
       await this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x: px, y: py, button: 'left', clickCount: 2, buttons: 0, modifiers: bits });
       return { ok: true, x: px, y: py, button: 'left', clickCount: 2, modifiers: bits };
@@ -3118,9 +3135,13 @@ export class CdpController {
       if (!ref && x != null && y != null) {
         return this.dispatchClickInView(tabId, target, x, y, { button, clickCount, modifiers });
       }
-      const point = await this.resolveRefPoint(target, { ref, frameId, sessionId, rejectDisabled: true });
+      const params = { ref, frameId, sessionId, rejectDisabled: true };
+      const point = await this.resolveRefPoint(target, params);
       if (!point.ok) return point;
-      return this.dispatchClick(point.inputTarget || target, point.x, point.y, { button, clickCount, modifiers });
+      return this.dispatchClick(point.inputTarget || target, point.x, point.y, {
+        button, clickCount, modifiers,
+        resolvePoint: () => this.resolveRefPoint(target, { ...params, settled: true }),
+      });
     });
   }
 
