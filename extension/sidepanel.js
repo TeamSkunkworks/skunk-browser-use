@@ -1232,7 +1232,7 @@ function closeTabPicker() {
   tabContextPill.setAttribute('aria-expanded', 'false');
 }
 
-async function openTabPicker() {
+async function openTabPicker({ onSelect, targetTabId, returnFocus = tabContextPill } = {}) {
   if (runActive || currentAgentLoop?.isRunning) return;
   if (!tabPicker.classList.contains('hidden')) {
     closeTabPicker();
@@ -1241,6 +1241,7 @@ async function openTabPicker() {
   tabPicker.classList.remove('hidden');
   tabContextPill.setAttribute('aria-expanded', 'true');
   tabPickerList.replaceChildren();
+  btnResetTargetTab.classList.toggle('hidden', Boolean(onSelect));
   tabPickerStatus.textContent = t('tabPicker.loading');
   try {
     const tabs = await chrome.tabs.query({ currentWindow: true });
@@ -1250,7 +1251,7 @@ async function openTabPicker() {
       button.type = 'button';
       button.className = 'tab-picker-option';
       button.dataset.tabId = tab.id;
-      button.setAttribute('aria-pressed', String(tab.id === (selectedTargetTabId || currentTab?.id)));
+      button.setAttribute('aria-pressed', String(tab.id === (onSelect ? targetTabId : selectedTargetTabId || currentTab?.id)));
       const favicon = document.createElement('span');
       favicon.className = 'tab-chip-icon';
       showTabIcon(tab, favicon);
@@ -1265,15 +1266,20 @@ async function openTabPicker() {
       copy.append(title, domain);
       button.append(favicon, copy);
       button.addEventListener('click', () => {
-        selectedTargetTabId = tab.id;
         closeTabPicker();
-        refreshActiveTab();
-        tabContextPill.focus();
+        if (onSelect) {
+          onSelect(tab);
+        } else {
+          selectedTargetTabId = tab.id;
+          refreshActiveTab();
+        }
+        returnFocus.focus();
       });
       tabPickerList.appendChild(button);
     }
     tabPickerStatus.textContent = t(tabs.length ? 'tabPicker.hint' : 'tabPicker.empty');
-    btnResetTargetTab.focus();
+    if (onSelect) tabPickerList.firstElementChild?.focus();
+    else btnResetTargetTab.focus();
   } catch {
     tabPickerStatus.textContent = t('tabPicker.failed');
   }
@@ -1391,6 +1397,15 @@ async function validateSubmitPrerequisites(goal, options) {
       options.onRefused?.('scheduled_tab_failed');
       return false;
     }
+  } else if (options.resumeFrom) {
+    const { targetTabId } = options.resumeFrom;
+    const tab = await chrome.tabs.get(targetTabId).catch(() => null);
+    if (!tab || !await cdpController.withDebugger(tab.id, () => chrome.tabs.get(tab.id)).catch(() => null)) {
+      submitGate.leave();
+      options.onResumeTabUnavailable();
+      return false;
+    }
+    options.targetTabId = tab.id;
   } else {
     if (options.mcpRun?.cancelled) {
       options.onRefused?.('stopped');
@@ -1660,6 +1675,7 @@ async function executeAgentTurn(goal, turn, options) {
       history: loop.history,
       step: loop.currentStep,
       entry,
+      targetTabId: loop.targetTabId,
       allowedHosts: [...(loop.allowedHosts || [])],
       confirmedOrigins: [...(loop.riskyState?.confirmedOrigins || [])],
       resultSchema,
@@ -1667,7 +1683,9 @@ async function executeAgentTurn(goal, turn, options) {
     if (reply.ok) {
       renderInThreadDone(reply.text, turn, undefined, reply.structured, reply.notice);
     } else {
-      renderInThreadError(reply.text, turn, { outcome: reply.outcome, canContinue: !isScheduled });
+      const canContinue = !isScheduled && LIMIT_OUTCOMES.has(reply.outcome);
+      const resumeTab = canContinue ? await chrome.tabs.get(loop.targetTabId).catch(() => null) : null;
+      renderInThreadError(reply.text, turn, { outcome: reply.outcome, canContinue, resumeTab });
     }
     options?.onComplete?.(reply);
   } catch (err) {
@@ -2868,7 +2886,11 @@ function renderInThreadError(errorMessage, turn, options = {}) {
     <div class="turn-error-body">
       <span class="turn-error-title">${escapeHtml(title)}</span>
       <span class="turn-error-text">${escapeHtml(errorMessage)}</span>
-      ${promptContinue ? `<div class="turn-error-actions" style="margin-top: 8px;"><button type="button" class="btn btn-secondary btn-continue-turn" style="padding: 4px 10px; font-size: 12px;">${t('turn.continue')}</button></div>` : ''}
+      ${promptContinue ? `<span class="continue-target" aria-live="polite"></span>
+        <div class="turn-error-actions" style="margin-top: 8px;">
+          <button type="button" class="btn btn-secondary btn-continue-turn" style="padding: 4px 10px; font-size: 12px;">${t('turn.continue')}</button>
+          <button type="button" class="btn btn-secondary btn-reselect-continue-tab hidden" style="padding: 4px 10px; font-size: 12px;">${t('turn.reselectTab')}</button>
+        </div>` : ''}
     </div>
   `;
 
@@ -2877,16 +2899,42 @@ function renderInThreadError(errorMessage, turn, options = {}) {
 
   if (promptContinue) {
     const continueBtn = row.querySelector('.btn-continue-turn');
-    if (continueBtn) {
-      continueBtn.onclick = () => {
-        handleUserSubmit(t('turn.continuePrompt'), {
-          resumeFrom: turn.resumeFrom,
-          allowedHosts: turn.resumeFrom?.allowedHosts,
-          confirmedOrigins: turn.resumeFrom?.confirmedOrigins,
-          resultSchema: turn.resumeFrom?.resultSchema,
-        });
-      };
-    }
+    const reselectBtn = row.querySelector('.btn-reselect-continue-tab');
+    const targetLabel = row.querySelector('.continue-target');
+    const showTarget = (tab) => {
+      const domain = tab ? tabDomain(tab) : '';
+      const label = tab?.title ? `${tab.title} · ${domain}` : domain;
+      targetLabel.textContent = tab
+        ? t('turn.continueTarget', { tab: secretVault.redact(label) })
+        : t('turn.continueTabUnavailable');
+      continueBtn.classList.toggle('hidden', !tab);
+      reselectBtn.classList.toggle('hidden', Boolean(tab));
+    };
+    showTarget(options.resumeTab);
+    reselectBtn.onclick = (event) => {
+      event.stopPropagation();
+      closeTabPicker();
+      openTabPicker({
+        targetTabId: turn.resumeFrom.targetTabId,
+        returnFocus: continueBtn,
+        onSelect: (tab) => {
+          turn.resumeFrom.targetTabId = tab.id;
+          showTarget(tab);
+        },
+      });
+    };
+    continueBtn.onclick = () => {
+      handleUserSubmit(t('turn.continuePrompt'), {
+        resumeFrom: turn.resumeFrom,
+        allowedHosts: turn.resumeFrom.allowedHosts,
+        confirmedOrigins: turn.resumeFrom.confirmedOrigins,
+        resultSchema: turn.resumeFrom.resultSchema,
+        onResumeTabUnavailable: () => {
+          showTarget(null);
+          reselectBtn.focus();
+        },
+      });
+    };
   }
 }
 
@@ -4458,7 +4506,7 @@ function setupEventListeners() {
   setupPromptListeners();
   setupSettingsDrawerListeners();
   setupTabListeners();
-  tabContextPill.addEventListener('click', openTabPicker);
+  tabContextPill.addEventListener('click', () => openTabPicker());
   btnResetTargetTab.addEventListener('click', () => {
     selectedTargetTabId = null;
     closeTabPicker();
