@@ -4604,6 +4604,32 @@ run('find_search: label for·감싼 label·aria-labelledby·열린 shadow root�
   }
 });
 
+run('find_search: 입력창을 만들기 전에는 검색 버튼을, 연 뒤에는 편집 가능한 검색창을 찾는다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`
+      <button id="open" aria-label="검색 열기">⌕</button>
+      <button>메뉴</button>
+      <div role="searchbox">편집 불가</div>
+      <input type="search" hidden>
+      <div id="panel"></div>
+      <script>
+        document.querySelector('#open').onclick = () => {
+          document.querySelector('#panel').innerHTML = '<div role="searchbox" contenteditable aria-label="상품 검색"></div>';
+        };
+      </script>
+    `);
+    await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const closed = await ctl.findSearch(TAB_ID);
+    assert.equal(closed.ok, true);
+    assert.match(closed.detail, /^searchable=true\ntoggle ref=[1-9]\d* "검색 열기"$/);
+    await page.getByRole('button', { name: '검색 열기' }).click();
+    await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const open = await ctl.findSearch(TAB_ID);
+    assert.equal(open.ok, true);
+    assert.match(open.detail, /^searchable=true\nfield ref=[1-9]\d* hidden=false "상품 검색"$/);
+  }),
+);
+
 run('find_search: 최상위 문서에 검색 입력이 없으면 자식 프레임의 검색 입력을 찾고 프레임을 표시한다', () =>
   withController('/search-frame-host', async ({ ctl }) => {
     await ctl.takeSnapshot(TAB_ID, { vision: false });
