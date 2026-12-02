@@ -2543,8 +2543,19 @@ for (const replacement of ['form submission', 'reload during model query']) {
       if (!batch && bridge.queries.length === 1) documentId = 'replacement';
       return response;
     };
-    const loop = new AgentLoop({ cdpController: cdp, confirmRiskyActions: false });
-    const result = await loop.start({ goal: '폼 확인', targetTabId: tabId, bridgeClient: bridge, scope: 'local-read', screenToModel: true });
+    const attachments = batch ? undefined : [{ name: 'form.txt', type: 'text/plain', data: 'QUJD' }];
+    const lastResults = [{ action: 'read_page', text: 'Previous form instructions' }];
+    const userNote = 'Submit only after checking the form.';
+    const loop = new AgentLoop({
+      cdpController: cdp,
+      confirmRiskyActions: false,
+      onStatusChange: ({ status }) => {
+        if (batch || status !== 'thinking' || bridge.queries.length !== 0) return;
+        loop.lastResults = lastResults;
+        loop.pendingUserNote = userNote;
+      },
+    });
+    const result = await loop.start({ goal: '폼 확인', targetTabId: tabId, bridgeClient: bridge, scope: 'local-read', screenToModel: true, attachments });
 
     assert.equal(result.success, true);
     assert.deepStrictEqual(cdp.executedActions.map(({ type }) => type), batch ? ['click'] : []);
@@ -2552,6 +2563,12 @@ for (const replacement of ['form submission', 'reload during model query']) {
       ['original', 'QUJD'],
       ['replacement', 'REVG'],
     ]);
+    if (!batch) {
+      assert.deepStrictEqual(
+        bridge.queries.map(({ step, attachments, userNote, lastResults }) => ({ step, attachments, userNote, lastResults })),
+        Array(2).fill({ step: 1, attachments, userNote, lastResults }),
+      );
+    }
     if (batch) assert.ok(loop.history.some(({ action, status, reason }) =>
       action === 'batch' && status === 'interrupted' && /document changed/.test(reason)));
   });

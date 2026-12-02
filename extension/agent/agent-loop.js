@@ -1759,6 +1759,7 @@ export class AgentLoop {
         }
         if (document && !await this.observationDocumentMatches(document)) {
           this.cdpController.clearModelShot?.(this.targetTabId);
+          this.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
           continue;
         }
         if (this.isStopped) break;
