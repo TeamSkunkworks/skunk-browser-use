@@ -1,4 +1,5 @@
 import { labelHelpersSource, SECRET_INPUT_ATTRIBUTE, secretFieldIdentity } from '../dom-snapshot.js';
+import { createInteractionScope } from '../interaction-scope.js';
 import { findRefSource, highlightSource, sanitizeRef } from './shared.js';
 export function buildFocusAndSelectScript(ref, append = false, preTypeToken = '') {
   const cleanRef = sanitizeRef(ref);
@@ -163,6 +164,9 @@ export function buildFormInputScript(ref, text, option, checked) {
     ${findRefSource(cleanRef)}
     const el = findRef();
     if (!el) return { ok: false, reason: 'not_found' };
+    const createInteractionScope = ${createInteractionScope.toString()};
+    const blocked = createInteractionScope()(el);
+    if (blocked) return { ok: false, reason: 'interaction_blocked', detail: blocked };
     const text = ${textJson};
     const option = ${optionJson};
     const checked = ${checkedJson};
@@ -176,6 +180,10 @@ export function buildFormInputScript(ref, text, option, checked) {
       });
     });
     const type = (el.getAttribute('type') || '').toLowerCase();
+    if (type === 'checkbox' || type === 'radio' || el.tagName === 'SELECT') {
+      const blocked = createInteractionScope()(el);
+      if (blocked) return { ok: false, reason: 'interaction_blocked', detail: blocked };
+    }
     if (type === 'checkbox' || type === 'radio') {
       if (typeof checked !== 'boolean') return { ok: false, reason: 'needs_checked' };
       if (el.checked === checked) return { ok: true, checked: !!el.checked };
