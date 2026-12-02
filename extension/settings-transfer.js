@@ -4,7 +4,7 @@ import { LOCALE_PREFERENCES } from './i18n.js';
 import { MAX_DAYS_CAP, MAX_ENTRIES_CAP } from './run-history.js';
 import { normalizeReplayPath } from './agent/replay.js';
 import { normalizeResultSchema } from './agent/result-schema.js';
-import { normalizeSiteNotes } from './site-notes.js';
+import { SITE_NOTES_KEY, mergeSiteNotes, normalizeSiteNotes, withSiteNotesLock } from './site-notes.js';
 import { AGENT_BACKENDS, AGENT_MODEL_SETTING_KEYS } from './agent-backend.js';
 
 export const SETTINGS_FILE_FORMAT = 'agy-browser-use-settings';
@@ -127,4 +127,19 @@ export function parseSettingsFile(text) {
       .filter(([key]) => key !== 'confirmRiskyActions' && key !== 'previewPlanBeforeRun')),
     shortcuts: data.shortcuts.map(parseShortcutEntry),
   };
+}
+
+export async function saveSettingsImport(scheduler, settings, shortcuts) {
+  const { siteNotes, ...updates } = settings;
+  const save = async () => {
+    if (shortcuts.length) return (await scheduler.importShortcuts(shortcuts, undefined, updates)).slice(-shortcuts.length);
+    if (Object.keys(updates).length) await chrome.storage.local.set(updates);
+    return [];
+  };
+  if (siteNotes === undefined) return save();
+  return withSiteNotesLock(async () => {
+    const stored = await chrome.storage.local.get(SITE_NOTES_KEY);
+    updates[SITE_NOTES_KEY] = mergeSiteNotes(stored[SITE_NOTES_KEY], siteNotes);
+    return save();
+  });
 }

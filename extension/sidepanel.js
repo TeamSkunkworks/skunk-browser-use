@@ -36,9 +36,9 @@ import { prepareUserImage } from './user-image-input.js';
 import { modelScreenAllowed } from './agent/screen-capture.js';
 import { createMcpRunController, formatRunResult, handleMcpPanelRequest, mcpNotice, mcpRefusalText } from './mcp-panel.js';
 import { USER_INSTRUCTIONS_LIMIT, instructionsForRun } from './user-instructions.js';
-import { EXPORTED_SETTING_KEYS, buildSettingsExport, parseSettingsFile } from './settings-transfer.js';
+import { EXPORTED_SETTING_KEYS, buildSettingsExport, parseSettingsFile, saveSettingsImport } from './settings-transfer.js';
 import { clipSnippet } from './agent/page-tools.js';
-import { SITE_NOTES_KEY, countDroppedSiteNotes, countReplacedSiteNotes, mergeSiteNotes, normalizeSiteNotes, withSiteNotesLock } from './site-notes.js';
+import { SITE_NOTES_KEY, countDroppedSiteNotes, countReplacedSiteNotes, mergeSiteNotes, normalizeSiteNotes } from './site-notes.js';
 import { createSecretVault } from './secret-values.js';
 import { createSiteNoteSettings } from './site-note-settings.js';
 import { createRiskyHostSettings } from './risky-host-settings.js';
@@ -4194,23 +4194,18 @@ async function handleImportSettingsFile() {
     if (settings.execScope && isWiderScope(settings.execScope, execScope) && !globalThis.confirm(t(`scope.confirm.${settings.execScope}`))) {
       delete settings.execScope;
     }
-    const list = shortcuts.length ? await scheduler.importShortcuts(shortcuts) : [];
-    const { siteNotes, ...otherSettings } = settings;
-    await chrome.storage.local.set(otherSettings);
-    if (siteNotes !== undefined) {
-      await withSiteNotesLock(async () => {
-        const merged = mergeSiteNotes(await readStoredSiteNotes(), siteNotes);
-        await chrome.storage.local.set({ [SITE_NOTES_KEY]: merged });
-      });
-    }
-    await applyImportedSettings(settings);
-    await renderShortcutsList();
-    const added = list.slice(list.length - shortcuts.length);
+    const added = await saveSettingsImport(scheduler, settings, shortcuts);
     const renamed = added.filter((item, index) => item.command !== withSlash(shortcuts[index].command)).length;
     const armed = added.filter((item) => item.schedule?.enabled).length;
     const parts = [t('backup.imported', { settings: Object.keys(settings).length, shortcuts: shortcuts.length })];
     if (renamed) parts.push(t('backup.renamed', { count: renamed }));
     if (armed) parts.push(t('backup.armed', { count: armed }));
+    try {
+      await applyImportedSettings(settings);
+      await renderShortcutsList();
+    } catch (err) {
+      parts.push(t('backup.importRefreshFailed', { message: err.message }));
+    }
     showSettingsTransferMessage(parts.join(' '));
   } catch (err) {
     showSettingsTransferMessage(t('backup.importFailed', { message: err.message }), true);
