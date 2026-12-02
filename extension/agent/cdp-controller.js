@@ -2241,7 +2241,8 @@ export class CdpController {
     };
 
     const unknownChildUrl = (cand) => cand.type === 'childSession' && (!cand.frameUrl || cand.frameUrl === 'about:blank');
-    const matchesCandidate = (cand) => filter(cand.frameUrl, cand.target?.sessionId) || (probeBlanks && isBlankCandidate(cand));
+    const matchesCandidate = (cand) => filter(cand.frameUrl, cand.child?.sessionId ?? cand.target?.sessionId)
+      || (probeBlanks && isBlankCandidate(cand));
 
     const readCandidate = async (cand, { probeOnly = false } = {}) => {
       const read = async () => {

@@ -96,6 +96,43 @@ test('OOPIF subtrees keep parent and frame order when CDP responds in reverse', 
   assert.deepEqual([...bases.keys()].sort((a, b) => bases.get(a) - bases.get(b)), expected);
 });
 
+test('same-origin nested OOPIF without a frame hint contributes its document and descendants', async () => {
+  const ctl = new CdpController();
+  const topUrl = 'https://top.example/';
+  const frame = (id) => ({ id, url: `${topUrl}${id}` });
+  const outer = { id: 'outer', url: 'https://outer.example/' };
+  const nested = frame('nested');
+  ctl.childSessions = new Map([
+    ['outer-session', { ...outer, type: 'iframe', sessionId: 'outer-session' }],
+    ['nested-session', { ...nested, type: 'iframe', sessionId: 'nested-session', parentSessionId: 'outer-session' }],
+  ]);
+  const trees = new Map([
+    [undefined, { frame: frame('top') }],
+    ['outer-session', { frame: outer }],
+    ['nested-session', { frame: nested, childFrames: [{ frame: frame('descendant') }] }],
+  ]);
+  ctl.sendCommand = async ({ sessionId }, method) => method === 'Page.getFrameTree'
+    ? { frameTree: trees.get(sessionId) }
+    : { executionContextId: 1 };
+  ctl.readSnapshotFrame = async (_target, job) => {
+    const id = job.meta.frameId || job.meta.ownerFrameId;
+    job.inner = {
+      visibleText: `content:${id}`,
+      interactiveElements: [{ ref: job.refBases[0] + 1, text: `button:${id}` }],
+    };
+  };
+  const snapshot = { url: topUrl, crossOriginFrames: [], interactiveElements: [] };
+  await ctl.collectChildFrames({ tabId: 1 }, snapshot);
+  assert.deepEqual([...snapshot.visibleText.matchAll(/^content:(.+)$/gm)].map((match) => match[1]), [
+    'outer', 'nested', 'descendant',
+  ]);
+  assert.deepEqual(snapshot.interactiveElements.map(({ text, sessionId, frameId }) => [text, sessionId, frameId]), [
+    ['button:outer', 'outer-session', undefined],
+    ['button:nested', 'nested-session', undefined],
+    ['button:descendant', 'nested-session', 'descendant'],
+  ]);
+});
+
 for (const outcome of ['failure', 'timeout', 'ref retry']) {
   test(`same-origin child content is collected once after OOPIF parent ${outcome}`, async () => {
     const ctl = new CdpController();
