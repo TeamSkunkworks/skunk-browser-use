@@ -521,7 +521,7 @@ export function buildFindSearchScript() {
           el.readOnly || el.getAttribute('aria-readonly') === 'true') return false;
       if (tag !== 'INPUT' && tag !== 'TEXTAREA') return role === 'searchbox' && el.isContentEditable;
       const type = (el.type || el.getAttribute('type') || 'text').toLowerCase();
-      if (tag === 'INPUT' && !['text', 'search', 'url', 'tel', 'email'].includes(type)) return false;
+      if (tag === 'INPUT' && !['text', 'search', 'url', 'tel', 'email', 'number'].includes(type)) return false;
       const blob = (type + ' ' + role + ' ' + labelOf(el) + ' ' + (el.id || '')).toLowerCase();
       if (type === 'search' || role === 'searchbox') return true;
       return /search|query|keyword|검색|찾기/.test(blob);

@@ -6274,6 +6274,23 @@ async function testFindSearchReportsUnreadFrames() {
   assert.ok(found.detail.includes('"Site search"'), found.detail);
   assert.equal(found.unreadFrames, undefined);
 
+  ctl.eachChildFrame = async (_target, _options, visit) => {
+    await visit({ target: { tabId: 1 }, contextId: 9 }, {
+      frameId: 'F9', sessionId: 'S9', url: 'http://127.0.0.1/f9',
+    });
+    return {};
+  };
+  ctl.evaluate = async () => ({
+    ...main,
+    searchable: true,
+    toggles: [{ ref: 4, text: '검색 열기' }],
+  });
+  delete ctl.findInChildFrames;
+  assert.deepStrictEqual(await ctl.findSearch(1), {
+    ok: true,
+    detail: 'searchable=true\nframe sessionId=S9 frameId=F9 url=http://127.0.0.1/f9\ntoggle ref=4 "검색 열기"',
+  });
+
   ctl.findInChildFrames = async () => null;
   const none = await ctl.findSearch(1);
   assert.deepStrictEqual(none, {
@@ -7076,6 +7093,11 @@ async function testPageReading() {
   assert.equal(searchDetail(), 'searchable=true\ntoggle ref=4 "검색 열기"\ntoggle ref=9 "검색"\ntoggle ref=10 "상품 찾기"');
   nodes.push(editor);
   assert.equal(searchDetail(), 'searchable=true\nfield ref=8 hidden=false "상품 검색"');
+  nodes.push(
+    searchNode('INPUT', { type: 'number', 'aria-label': '상품 번호 검색', 'data-agy-ref': '12' }),
+    searchNode('INPUT', { type: 'number', 'aria-label': '수량', 'data-agy-ref': '13' }),
+  );
+  assert.equal(searchDetail(), 'searchable=true\nfield ref=8 hidden=false "상품 검색"\nfield ref=12 hidden=false "상품 번호 검색"');
 
   const toolsDoc = {
     modelContext: {

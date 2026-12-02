@@ -4197,7 +4197,8 @@ export class CdpController {
       const scoped = await this.scopeFor(target);
       let result = await this.evaluateScoped(target, {}, script, scoped);
       if (!result?.fields?.length) {
-        const childResult = await this.findInChildFrames(target, script, (candidate) => Boolean(candidate?.ok && candidate.fields?.length));
+        const childResult = await this.findInChildFrames(target, script, (candidate) =>
+          Boolean(candidate?.ok && (candidate.fields?.length || candidate.toggles?.length)));
         if (childResult?.ok) result = childResult;
         else if (childResult) {
           result = {
