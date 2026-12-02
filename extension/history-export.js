@@ -5,6 +5,35 @@ const label = (key, params) => t(`history.markdown.${key}`, params);
 const yesNo = (value) => label(value ? 'yes' : 'no');
 const exportOutcome = (outcome, fallback = outcome) => Object.hasOwn(OUTCOME_LABELS, outcome) ? outcomeLabel(outcome) : fallback;
 
+const STEP_BADGE_KEYS = {
+  ok: 'diag.state.ok',
+  done: 'step.done',
+  blocked: 'history.markdown.stepBlocked',
+  auto: 'history.markdown.stepAutomatic',
+};
+
+const STEP_STATUS_KEYS = {
+  '완료': 'step.done',
+  '안내 추가': 'action.user_note',
+  '토큰 초과': 'step.status.tokens',
+  '스텝 초과': 'step.status.steps',
+  '시간 초과': 'step.status.time',
+  '읽기 한도': 'step.status.read',
+  '진전 없음': 'step.status.stall',
+  '실패': 'step.status.failed',
+  '실패로 종료': 'step.status.aborted',
+  '재시도': 'step.retry',
+  '확인 필요': 'step.status.confirm',
+  '중지됨': 'step.status.stopped',
+  '건너뜀': 'diag.state.skip',
+  '차단됨': 'history.markdown.stepBlocked',
+  '배치 조기 중단': 'history.markdown.stepBatchStopped',
+  '자동 실행 성공': 'history.markdown.stepAutoSucceeded',
+  '목적지 미확인': 'history.markdown.stepDestinationUnverified',
+};
+
+const translateStepValue = (keys, value) => Object.hasOwn(keys, value) ? t(keys[value]) : value;
+
 function block(value) {
   const text = String(value ?? '');
   const runs = text.match(/`+/g) || [];
@@ -52,7 +81,8 @@ function turnMarkdown(turn, index, nested = false) {
   const steps = turn.steps || [];
   if (turn.stepCount > steps.length) lines.push(label('truncatedSteps', { saved: steps.length, total: turn.stepCount }));
   for (const step of steps) {
-    lines.push(`${stepHeading} ${label('step', { count: step.step })}`, `${label('action')}:`, block(step.action), `${label('reason')}:`, block(step.reason), `${label('result')}:`, block([step.badge, step.status].filter(Boolean).join(' · ')));
+    const result = [translateStepValue(STEP_BADGE_KEYS, step.badge), translateStepValue(STEP_STATUS_KEYS, step.status)];
+    lines.push(`${stepHeading} ${label('step', { count: step.step })}`, `${label('action')}:`, block(step.action), `${label('reason')}:`, block(step.reason), `${label('result')}:`, block(result.filter(Boolean).join(' · ')));
   }
   if (turn.metrics) {
     lines.push(`${section} ${label('metrics')}`);

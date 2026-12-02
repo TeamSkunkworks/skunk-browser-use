@@ -304,12 +304,16 @@ test('Markdown export follows the locale while keeping saved text and JSON uncha
       endedAt: Date.UTC(2026, 10, 12, 14, 1, 0),
       durationMs: 60000,
       outcome: 'needs_confirm',
-      stepCount: 1,
+      stepCount: 4,
       masked: false,
       result: '확인이 필요합니다.',
       effort: 'high',
       metrics: { steps: [{ step: 1, usage: { totalTokens: 17 } }] },
-      steps: [],
+      steps: [
+        { step: 2, action: 'click', reason: '결제 진행', badge: 'blocked', status: '확인 필요' },
+        { step: 3, action: 'read', reason: '완료', badge: 'done', status: '완료' },
+        { step: 4, action: 'read', reason: '원문', badge: 'constructor', status: '사용자 지정 상태' },
+      ],
     }],
   }];
   const koJson = formatHistoryExport(threads, 'json');
@@ -317,11 +321,17 @@ test('Markdown export follows the locale while keeping saved text and JSON uncha
   assert.match(korean, /^- 결과: 확인 필요$/m);
   assert.match(korean, /^#### 추론 강도\n\n```\nhigh\n```$/m);
   assert.match(korean, /^\| 스텝 \| 전체 토큰 \| 토큰 보고 여부 \|$/m);
+  assert.match(korean, /^차단됨 · 확인 필요$/m);
+  assert.match(korean, /^완료 · 완료$/m);
   setLocale('en');
   const markdown = formatHistoryExport(threads, 'markdown');
   assert.match(markdown, /^# Conversation and run history$/m);
   assert.match(markdown, /^- Result: Needs confirmation$/m);
-  assert.match(markdown, /Only the most recently saved steps are included \(0 of 1\)\./);
+  assert.match(markdown, /Only the most recently saved steps are included \(3 of 4\)\./);
+  assert.match(markdown, /^Blocked · Needs confirmation$/m);
+  assert.match(markdown, /^Done · Done$/m);
+  assert.match(markdown, /^constructor · 사용자 지정 상태$/m);
+  assert.match(markdown, /Reason:\n\n```\n완료\n```/);
   assert.match(markdown, /### Goal\n\n```\n결제 확인\n```/);
   assert.match(markdown, /#### Answer or error\n\n```\n확인이 필요합니다\.\n```/);
   assert.match(markdown, /^#### Effort\n\n```\nhigh\n```$/m);
