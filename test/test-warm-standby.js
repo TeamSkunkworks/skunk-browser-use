@@ -132,6 +132,8 @@ test('scheduled and MCP runs keep manual conversation and history separate', asy
   const source = fs.readFileSync(new URL('../extension/sidepanel.js', import.meta.url), 'utf8');
   const start = source.indexOf('async function executeAgentTurn(');
   const end = source.indexOf('\n}', source.indexOf('async function saveTurnToHistory(', start)) + 2;
+  const submitHelpersStart = source.indexOf('function releaseSubmit(', end);
+  const submitHelpersEnd = source.indexOf('async function handleUserSubmit(', submitHelpersStart);
   const queries = [];
   const history = [];
   const closedConversations = [];
@@ -140,6 +142,8 @@ test('scheduled and MCP runs keep manual conversation and history separate', asy
     conversationId: 'manual-session',
     threadTurns: [],
     historyThreadId: null,
+    chatGeneration: 0,
+    activeSubmit: null,
     bridgeClient: { endConversation: (id) => closedConversations.push(id) },
     chrome: { storage: { local: { get: async () => ({}) } } },
     cdpController: {},
@@ -189,11 +193,12 @@ test('scheduled and MCP runs keep manual conversation and history separate', asy
     finishRunGif: noop,
     refreshActiveTab: noop,
   });
-  vm.runInContext(source.slice(start, end), context);
+  vm.runInContext(source.slice(start, end) + source.slice(submitHelpersStart, submitHelpersEnd), context);
   const run = (goal, options) => context.executeAgentTurn(
     goal,
     { card: { classList: { remove: noop } } },
     { agent: {}, ...options },
+    { conversationId: 'manual-session' },
   );
   await run('수동 첫 질문');
   await run('예약 목표', { isScheduled: true });
