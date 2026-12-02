@@ -16580,6 +16580,9 @@ async function testLongCallToolFailureStaysBounded() {
       url: tab.url, title: tab.title, visibleText: 'page', interactiveElements: [],
     });
     cdp.sendCommand = async (_target, method) => {
+      if (method === 'Page.getFrameTree') {
+        return { frameTree: { frame: { id: 'main', loaderId: 'tools', url: tab.url } } };
+      }
       assert.strictEqual(method, 'Runtime.evaluate');
       calls += 1;
       return { exceptionDetails };
