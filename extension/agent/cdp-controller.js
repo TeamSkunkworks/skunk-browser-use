@@ -2353,7 +2353,7 @@ export class CdpController {
       }
     }
 
-    return { visited: results.length, unread, capSkipped, uncertainBlankCount, hasReadFailure, results, frameParents };
+    return { visited: results.length, unread, capSkipped, uncertainBlankCount, hasReadFailure, results, frameParents, frameTreeUnavailable: !tree?.frameTree?.frame?.id };
   }
 
   async childMainFrame(target, commandOptions = {}) {
@@ -3894,7 +3894,7 @@ export class CdpController {
   async readFrameTexts(target) {
     const hasSecrets = Boolean(this.storedSecretsByTab.get(target.tabId)?.size);
     const blocks = [];
-    const { unread, uncertainBlankCount = 0, results = [] } = await this.eachChildFrame(target, { filter: readableFrameUrl, timeoutMs: FRAME_READ_TIMEOUT_MS }, async (scope, meta) => {
+    const { unread, uncertainBlankCount = 0, results = [], frameTreeUnavailable } = await this.eachChildFrame(target, { filter: readableFrameUrl, timeoutMs: FRAME_READ_TIMEOUT_MS }, async (scope, meta) => {
       const frameUrl = hasSecrets ? (meta.url || await this.frameUrlForScope(scope)) : '';
       const storedSecretValues = hasSecrets ? this.storedSecretValuesForTab(target.tabId, frameUrl) : [];
       const read = await this.evaluate(scope.target, buildReadTextScript(undefined, scope.contextId ? storedSecretValues : []), { contextId: scope.contextId });
@@ -3904,8 +3904,9 @@ export class CdpController {
     for (const item of results) {
       if (item.value) blocks.push(item.value);
     }
-    blocks.push(...unreadFrameNotes(unread, uncertainBlankCount));
-    return blocks.join('\n');
+    const notes = unreadFrameNotes(unread, uncertainBlankCount);
+    if (frameTreeUnavailable) notes.push('[프레임 목록을 확인하지 못했습니다.]');
+    return { text: blocks.join('\n'), notes };
   }
 
   async readText(tabId, { ref, cursor, maxLength, frameId, sessionId } = {}) {
@@ -3943,9 +3944,13 @@ export class CdpController {
       if (ref && (frameId || sessionId)) {
         text = redactSensitiveBodyText(text);
       }
+      let notes = [];
       if (!ref) {
-        text = [text, await this.readFrameTexts(target)].filter(Boolean).join('\n');
+        const frames = await this.readFrameTexts(target);
+        text = [text, frames.text].filter(Boolean).join('\n');
+        notes = frames.notes;
       }
+      const partial = notes.length > 0;
       const sliced = sliceRead(text, { cursor, maxLength });
       if (sliced.invalid) return { ok: false, reason: 'invalid_cursor' };
       if (sliced.stale) {
@@ -3954,9 +3959,10 @@ export class CdpController {
       const tail = sliced.truncated ? `cursor=${sliced.cursor}` : 'end';
       return {
         ok: true,
-        detail: `source=${raw.source} offset=${sliced.offset} length=${sliced.length} ${tail}\n${sliced.content}`,
+        ...(partial ? { partial: true } : {}),
+        detail: `source=${raw.source} offset=${sliced.offset} length=${sliced.length}${partial ? ' coverage=partial' : ''} ${tail}\n${sliced.content}${partial ? `\n${notes.join('\n')}` : ''}`,
         download: {
-          exact: true,
+          exact: !partial,
           nextCursor: sliced.cursor,
           text: sliced.span,
         },
