@@ -1700,7 +1700,8 @@ run('열린 팝오버는 덮인 배경 컨트롤을 차단하고 닫히면 복�
     await page.setViewportSize({ width: 800, height: 600 });
     await page.setContent(`
         <button id="bg-action" style="position:fixed;left:20px;top:20px">Background action</button>
-        <button id="visible-action" style="position:fixed;left:20px;top:200px">Visible action</button>
+        <div id="visible-action" role="button" tabindex="0" aria-label="Visible action"
+          style="position:fixed;left:20px;top:200px;width:120px;height:30px"></div>
         <div style="position:fixed;left:300px;top:20px;height:60px;overflow:auto">
           <button id="clip-top" style="display:block;height:60px">Clip top</button>
           <button id="clipped-action" style="display:block;height:60px">Clipped action</button>
@@ -1709,7 +1710,18 @@ run('열린 팝오버는 덮인 배경 컨트롤을 차단하고 닫히면 복�
         <div id="pop" popover="manual" style="position:fixed;inset:auto;left:10px;top:10px;width:200px;height:100px;margin:0;background:white">
           <button id="menu-item">Menu item</button>
         </div>`);
-    await page.evaluate(() => document.getElementById('pop').showPopover());
+    await page.evaluate(() => {
+      document.getElementById('visible-action').attachShadow({ mode: 'open' });
+      document.getElementById('pop').showPopover();
+    });
+    const centerHits = await page.evaluate(() => {
+      const host = document.getElementById('visible-action');
+      const { left, top, width, height } = host.getBoundingClientRect();
+      const x = left + width / 2;
+      const y = top + height / 2;
+      return [document.elementFromPoint(x, y)?.id, host.shadowRoot.elementFromPoint(x, y)?.id];
+    });
+    assert.deepEqual(centerHits, ['visible-action', 'visible-action']);
     const opened = await page.evaluate(PAGE_FINGERPRINT_SCRIPT);
     const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
     assert.deepEqual(
