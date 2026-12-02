@@ -1217,7 +1217,10 @@ async function testSensitiveDataMasking() {
       const stage = method === 'DOM.setFileInputFiles' ? 'set'
         : method === 'Runtime.callFunctionOn' ? (params.objectId === 'tracker-1' ? 'count' : 'info') : '';
       if (stage && inputState.dialogAt === stage) {
-        throw controller.dialogOpenedError({ type: 'alert', message: 'upload dialog' }, inputState.alreadyOpen);
+        throw controller.dialogOpenedError({
+          target: { tabId: 1 },
+          dialog: { type: 'alert', message: 'upload dialog' },
+        }, inputState.alreadyOpen);
       }
       if (method === 'Runtime.evaluate') return { result: { objectId: 'obj-1' } };
       if (method === 'DOM.requestNode') return { nodeId: 7 };
