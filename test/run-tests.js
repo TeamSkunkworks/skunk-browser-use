@@ -6805,6 +6805,24 @@ async function testPageReading() {
   assert.deepStrictEqual(carrySecond.table.rows, [['Bo', '8']], 'a rowspan that starts before the window still fills that row');
   assert.strictEqual(carrySecond.paging.digest, carryFirst.paging.digest);
 
+  for (const span of ['rowSpan', 'colSpan']) {
+    const mergedCell = spanCell('B');
+    const structureTable = {
+      ...carryTable,
+      rows: [
+        tableRow([spanCell('A'), mergedCell]),
+        tableRow([spanCell('C')]),
+        tableRow([spanCell('D'), spanCell('E'), spanCell('F')]),
+      ],
+    };
+    const first = formatExtractedTable(extractBuilt(structureTable), { maxRows: 1 });
+    const cursor = first.download.nextCursor;
+    assert.match(cursor, /^1\./);
+    mergedCell[span] = 2;
+    const changed = extractBuilt(structureTable, { start: 1, maxRows: 1 });
+    assert.match(formatExtractedTable(changed, { cursor, maxRows: 1 }).detail, /^stale:/, `${span} alone invalidates the cursor`);
+  }
+
   const groupOf = (tag) => ({ tagName: tag });
   const headGroup = groupOf('THEAD');
   const bodyGroup = groupOf('TBODY');
@@ -22523,6 +22541,45 @@ async function testSaveDownloadAction() {
     const multiReadSave = await multiPageLoop.dispatchAction({ action: 'save_download', source: 'read', format: 'md' }, null);
     assert.strictEqual(multiReadSave.ok, true);
     assert.strictEqual(multiSaved[1].content, 'hello world');
+
+    const savedSingleColumn = [];
+    let tableRows = [[''], ['value'], ['']];
+    const singleColumnLoop = new AgentLoop({
+      cdpController: {
+        extractTable: async (tabId, options) => {
+          const start = options.cursor ? Number(options.cursor.split('.')[0]) : 0;
+          return formatExtractedTable({
+            ok: true,
+            source: 'page',
+            paging: { total: tableRows.length, digest: '12345678' },
+            table: { headers: null, rows: tableRows.slice(start) },
+          }, options);
+        },
+        saveDownload: async (tabId, params) => {
+          savedSingleColumn.push(params.content);
+          return cdp.saveDownload(tabId, params);
+        },
+      },
+    });
+    singleColumnLoop.targetTabId = 42;
+    await singleColumnLoop.dispatchAction({ action: 'extract_table', maxRows: 1 }, null);
+    for (const cursor of ['1.12345678', '2.12345678']) {
+      await singleColumnLoop.dispatchAction({ action: 'extract_table', maxRows: 1, cursor }, null);
+    }
+    for (const format of ['json', 'csv', 'tsv']) {
+      const saved = await singleColumnLoop.dispatchAction({ action: 'save_download', source: 'extract_table', format }, null);
+      assert.strictEqual(saved.ok, true);
+    }
+    assert.deepStrictEqual(JSON.parse(savedSingleColumn[0]), { headers: null, rows: tableRows });
+    assert.deepStrictEqual(savedSingleColumn.slice(1), ['""\r\nvalue\r\n""', '""\r\nvalue\r\n""']);
+
+    for (const rows of [[['']], []]) {
+      tableRows = rows;
+      await singleColumnLoop.dispatchAction({ action: 'extract_table' }, null);
+      const saved = await singleColumnLoop.dispatchAction({ action: 'save_download', source: 'extract_table', format: 'json' }, null);
+      assert.strictEqual(saved.ok, true);
+      assert.deepStrictEqual(JSON.parse(savedSingleColumn.at(-1)), { headers: null, rows });
+    }
 
     const refMismatchLoop = new AgentLoop({
       cdpController: {

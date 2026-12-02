@@ -388,6 +388,8 @@ export function buildExtractTableScript(ref, options = {}) {
         const shown = showSpan(rawRowSpan) ? cellText(cell, true) : null;
         const entry = { id: r + ':' + col, text: shown ? shown.text : keyed.text, clipped: Boolean(shown && shown.clipped) };
         mix(entry.id);
+        mix(rowSpan);
+        mix(colSpan);
         mix(keyed.text);
         for (let dc = 0; dc < colSpan; dc += 1) cover[col + dc] = { remaining: rowSpan, entry };
         if (col + colSpan > width) width = col + colSpan;
