@@ -65,3 +65,33 @@ test('an unavailable ancestor clip remains unknown through a successful child ow
   assert.equal(context.clippingUnknown, true);
   assert.deepEqual(context.clip, { left: 15, right: 115, top: 26, bottom: 106, collapsed: false });
 });
+
+test('OOPIF subtrees keep parent and frame order when CDP responds in reverse', async () => {
+  const ctl = new CdpController();
+  const frame = (id) => ({ id, url: `https://frames.example/${id}` });
+  const sessions = ['first', 'second'];
+  ctl.childSessions = new Map(sessions.map((id) => [id, { ...frame(id), sessionId: id, type: 'iframe' }]));
+  ctl.sendCommand = async (_target, method) => method === 'Page.getFrameTree'
+    ? { frameTree: { frame: frame('top') } }
+    : { executionContextId: 1 };
+  const secondTreeReady = Promise.withResolvers();
+  ctl.childFrameTree = async ({ sessionId }) => {
+    if (sessionId === 'first') await secondTreeReady.promise;
+    else setImmediate(secondTreeReady.resolve);
+    return {
+      frame: frame(sessionId),
+      childFrames: ['b', 'a'].map((suffix) => ({ frame: frame(`${sessionId}-${suffix}`) })),
+    };
+  };
+  const bases = new Map();
+  ctl.readSnapshotFrame = async (_target, job) => {
+    const id = job.meta.frameId || job.meta.sessionId;
+    bases.set(id, job.refBases[0]);
+    job.inner = { visibleText: `content:${id}` };
+  };
+  const snapshot = { url: 'https://parent.example/', interactiveElements: [] };
+  await ctl.collectChildFrames({ tabId: 1 }, snapshot);
+  const expected = ['first', 'second', 'first-b', 'first-a', 'second-b', 'second-a'];
+  assert.deepEqual([...snapshot.visibleText.matchAll(/^content:(.+)$/gm)].map((match) => match[1]), expected);
+  assert.deepEqual([...bases.keys()].sort((a, b) => bases.get(a) - bases.get(b)), expected);
+});

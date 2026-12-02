@@ -2213,13 +2213,8 @@ export class CdpController {
         if (mainFrame?.url) cand.frameUrl = cand.child.url = mainFrame.url;
         ensureBlankOrder(cand);
         if (mainFrame?.id) {
+          cand.localTree = localTree;
           sessionRoots.set(cand.child.sessionId, mainFrame);
-          rememberParents(localTree, frameParents.get(mainFrame.id));
-          for (const frame of flattenFrameTree(localTree).slice(1)) {
-            const nested = { type: 'frame', target: scope.target, frame, frameUrl: frame.url || '' };
-            ensureBlankOrder(nested);
-            rawCandidates.push(nested);
-          }
         } else {
           treeFailures.add(labelOf(cand));
         }
@@ -2322,15 +2317,32 @@ export class CdpController {
         if (outcome.value === true) stopped = true;
       }
     };
-    await Promise.all(Array.from({ length: Math.min(concurrency, rawCandidates.length) }, worker));
-    for (const cand of rawCandidates) {
-      if (cand.type !== 'childSession') continue;
-      const frame = sessionRoots.get(cand.child.sessionId);
+    const runWorkers = () => Promise.all(Array.from({
+      length: Math.min(concurrency, rawCandidates.length - nextIndex),
+    }, worker));
+    await runWorkers();
+    const initialCount = rawCandidates.length;
+    for (let index = 0; index < initialCount; index += 1) {
+      const cand = rawCandidates[index];
+      if (!cand.localTree) continue;
+      const frame = cand.localTree.frame;
+      rememberParents(cand.localTree, frameParents.get(frame.id));
+      const nestedTarget = childScope(cand.child.sessionId).target;
+      for (const nestedFrame of flattenFrameTree(cand.localTree).slice(1)) {
+        const nested = { type: 'frame', target: nestedTarget, frame: nestedFrame, frameUrl: nestedFrame.url || '' };
+        ensureBlankOrder(nested);
+        rawCandidates.push(nested);
+      }
+    }
+    for (let index = 0; index < initialCount; index += 1) {
+      const cand = rawCandidates[index];
+      const frame = cand.localTree?.frame;
       if (frame && !frameParents.get(frame.id)) {
         const parentId = sessionRoots.get(cand.child.parentSessionId)?.id || rootId;
         if (parentId && parentId !== frame.id) frameParents.set(frame.id, parentId);
       }
     }
+    if (!stopped && nextIndex < rawCandidates.length) await runWorkers();
 
     const unread = [...treeFailures];
     const capSkipped = [];
