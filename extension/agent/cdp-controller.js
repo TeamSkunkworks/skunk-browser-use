@@ -4197,8 +4197,12 @@ export class CdpController {
       const scoped = await this.scopeFor(target);
       let result = await this.evaluateScoped(target, {}, script, scoped);
       if (!result?.fields?.length) {
-        const childResult = await this.findInChildFrames(target, script, (candidate) =>
-          Boolean(candidate?.ok && (candidate.fields?.length || candidate.toggles?.length)));
+        const childResult = await this.findInChildFrames(
+          target,
+          script,
+          (candidate) => Boolean(candidate?.ok && candidate.fields?.length),
+          (candidate) => Boolean(candidate?.ok && candidate.toggles?.length),
+        );
         if (childResult?.ok) result = childResult;
         else if (childResult) {
           result = {
@@ -4255,17 +4259,21 @@ export class CdpController {
     });
   }
 
-  async findInChildFrames(target, scriptOrBuilder, accept = (result) => Boolean(result?.ok)) {
+  async findInChildFrames(target, scriptOrBuilder, accept = (result) => Boolean(result?.ok), acceptFallback) {
     let found = null;
+    let fallback = null;
     const { unread = [], uncertainBlankCount = 0 } = await this.eachChildFrame(target, { filter: readableFrameUrl, concurrency: 1 }, async (scope, meta) => {
       const script = typeof scriptOrBuilder === 'function' ? await scriptOrBuilder(scope, meta) : scriptOrBuilder;
       if (!script) return false;
       const result = await this.evaluate(scope.target, script, { contextId: scope.contextId });
-      if (!accept(result)) return false;
-      found = { ...result, frame: { frameId: meta.frameId, sessionId: meta.sessionId, url: meta.url } };
-      return true;
+      const accepted = accept(result);
+      if (!accepted && (fallback || !acceptFallback?.(result))) return false;
+      const match = { ...result, frame: { frameId: meta.frameId, sessionId: meta.sessionId, url: meta.url } };
+      if (accepted) found = match;
+      else fallback = match;
+      return accepted;
     });
-    if (found) return found;
+    if (found || fallback) return found || fallback;
     if (!unread.length && !uncertainBlankCount) return null;
     const unreadFrames = unread.map((frameUrl) => redactFrameLabel(frameUrl));
     const notes = unreadFrameNotes(unread, uncertainBlankCount);
