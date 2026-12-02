@@ -797,6 +797,39 @@ function renderLocale() {
   refreshActiveTab();
 }
 
+const bridgeSettings = { bridgePort: 8765, bridgeToken: '' };
+let bridgeSettingsDeferred = false;
+
+function isCurrentBridgeSettings(stored) {
+  return (Number(stored.bridgePort) || 8765) === bridgeClient.port
+    && (stored.bridgeToken || '') === bridgeClient.token;
+}
+
+function applyBridgeSettings(settings) {
+  if (Object.hasOwn(settings, 'bridgePort')) {
+    bridgeSettings.bridgePort = Number(settings.bridgePort) || 8765;
+    if (drawerPortInput) drawerPortInput.value = bridgeSettings.bridgePort;
+    setDrawerPortError(false);
+  }
+  if (Object.hasOwn(settings, 'bridgeToken')) {
+    bridgeSettings.bridgeToken = settings.bridgeToken || '';
+    drawerTokenInput.value = bridgeSettings.bridgeToken;
+  }
+  if (currentAgentLoop) {
+    bridgeSettingsDeferred = true;
+    return;
+  }
+  bridgeSettingsDeferred = false;
+  const revision = bridgeClient.endpointRevision;
+  bridgeClient.setPort(bridgeSettings.bridgePort);
+  bridgeClient.setToken(bridgeSettings.bridgeToken);
+  bridgeAddrText.textContent = `ws://${bridgeClient.host}:${bridgeClient.port}`;
+  if (revision !== bridgeClient.endpointRevision) {
+    preparedStandby = false;
+    if (bridgeClient.onStatusChange) void connectBridge();
+  }
+}
+
 async function init() {
   const stored = await chrome.storage.local.get([
     'bridgeToken',
@@ -828,10 +861,7 @@ async function init() {
   drawerSendKey.querySelector('input[value="mod-enter"] + span').textContent = modifiedEnterLabel;
   applySendKey(stored.sendKey);
   onLocaleChange(renderLocale);
-  const port = Number(stored.bridgePort) || 8765;
-  bridgeClient.setPort(port);
-  if (drawerPortInput) drawerPortInput.value = port;
-  bridgeAddrText.textContent = `ws://${bridgeClient.host}:${bridgeClient.port}`;
+  applyBridgeSettings({ bridgePort: stored.bridgePort, bridgeToken: stored.bridgeToken });
   contextIcon.innerHTML = icon('globe', 14);
 
   agentBackendPreference = normalizeAgentBackend(stored.agentBackend);
@@ -870,11 +900,25 @@ async function init() {
   if (drawerInteractiveNotificationsToggle) drawerInteractiveNotificationsToggle.checked = interactiveNotificationsEnabled;
   scheduledSaveFileNoticeShown = stored.scheduledSaveFileNoticeShown === true;
   renderUserInstructionsCount();
-  await secretSettings.load();
-  await siteNoteSettings.load();
-  await riskyHostSettings.load();
   chrome.storage?.onChanged?.addListener((changes, area) => {
     if (area !== 'local') return;
+    if (changes.bridgePort || changes.bridgeToken) {
+      const settings = {};
+      if (changes.bridgePort) settings.bridgePort = changes.bridgePort.newValue;
+      if (changes.bridgeToken) settings.bridgeToken = changes.bridgeToken.newValue;
+      applyBridgeSettings(settings);
+    }
+    if (changes.execScope) {
+      execScope = normalizeExecScope(changes.execScope.newValue);
+      renderExecScope();
+      preparedStandby = false;
+    }
+    if (changes.visionEnabled && drawerVisionToggle) drawerVisionToggle.checked = changes.visionEnabled.newValue !== false;
+    if (changes.modelScreenEnabled) {
+      if (drawerModelScreenToggle) drawerModelScreenToggle.checked = changes.modelScreenEnabled.newValue === true;
+      preparedStandby = false;
+    }
+    if (changes.historyMaskInputs) drawerHistoryMaskToggle.checked = changes.historyMaskInputs.newValue !== false;
     const modelChanges = AGENT_MODEL_SETTING_KEYS.filter((key) => changes[key] && agentModelSettings[key] !== changes[key].newValue);
     for (const key of modelChanges) agentModelSettings[key] = changes[key].newValue;
     if (changes.agentBackend) applyAgentBackendPreference(changes.agentBackend.newValue);
@@ -913,13 +957,11 @@ async function init() {
       renderConfirmRiskyActionsUI();
     }
   });
+  await secretSettings.load();
+  await siteNoteSettings.load();
+  await riskyHostSettings.load();
   await loadHistorySettings();
   toggleSchedFields();
-
-  if (stored.bridgeToken) {
-    drawerTokenInput.value = stored.bridgeToken;
-    bridgeClient.setToken(stored.bridgeToken);
-  }
 
   bridgeClient.onStatusChange = handleBridgeStatus;
   bridgeClient.onAgentAuthFailure = (backend) => statusVerifier.markLoginRequired(backend, agentState);
@@ -996,6 +1038,7 @@ function scheduleAutoReconnect() {
       if (revision !== bridgeClient.endpointRevision) return;
       if (typeof fetched === 'string' && fetched !== bridgeClient.token) {
         bridgeClient.setToken(fetched);
+        bridgeSettings.bridgeToken = fetched;
         if (drawerTokenInput) drawerTokenInput.value = fetched;
         const updatedRevision = bridgeClient.endpointRevision;
         await chrome.storage.local.set({ bridgeToken: fetched });
@@ -1056,6 +1099,7 @@ async function connectBridgeOnce(silent, { skipStatus = false } = {}) {
   if (revision !== bridgeClient.endpointRevision) return false;
   if (typeof fetched === 'string' && fetched !== bridgeClient.token) {
     bridgeClient.setToken(fetched);
+    bridgeSettings.bridgeToken = fetched;
     revision = bridgeClient.endpointRevision;
     if (drawerTokenInput.value === previousInput) drawerTokenInput.value = fetched;
     await chrome.storage.local.set({ bridgeToken: fetched });
@@ -1585,11 +1629,23 @@ async function executeAgentTurn(goal, turn, options, request) {
     } else {
       maxTokens = positiveTokenBudget(maxTokens);
     }
-    const { confirmRiskyActions: storedConfirmRisky, previewPlanBeforeRun: storedPreviewPlan, riskyHostRules: storedRiskyHostRules } = await chrome.storage.local.get(['confirmRiskyActions', 'previewPlanBeforeRun', RISKY_HOST_RULES_KEY]);
+    const storedRun = await chrome.storage.local.get([
+      'confirmRiskyActions', 'previewPlanBeforeRun', RISKY_HOST_RULES_KEY,
+      'execScope', 'visionEnabled', 'modelScreenEnabled',
+      'bridgePort', 'bridgeToken',
+    ]);
     ensureSubmitNotStopped(request, options);
-    const runConfirmRisky = storedConfirmRisky === true;
-    const runRiskyHostRules = normalizeRiskyHostRules(storedRiskyHostRules);
-    const runPreviewPlan = !isScheduled && storedPreviewPlan === true;
+    if (!isCurrentBridgeSettings(storedRun)) {
+      applyBridgeSettings({ bridgePort: storedRun.bridgePort, bridgeToken: storedRun.bridgeToken });
+      throw new Error(t('refuse.bridgeOffline'));
+    }
+    const runScope = mcp || isScheduled ? DEFAULT_EXEC_SCOPE : normalizeExecScope(storedRun.execScope);
+    if (options.attachments?.length && !imageAttachmentsAllowed(runScope)) {
+      throw new Error(t('attach.scopeDenied'));
+    }
+    const runConfirmRisky = storedRun.confirmRiskyActions === true;
+    const runRiskyHostRules = normalizeRiskyHostRules(storedRun[RISKY_HOST_RULES_KEY]);
+    const runPreviewPlan = !isScheduled && storedRun.previewPlanBeforeRun === true;
     loop = new AgentLoop({
       cdpController,
       isScheduled,
@@ -1628,12 +1684,12 @@ async function executeAgentTurn(goal, turn, options, request) {
       backend: options.agent.backend,
       model: options.agent.model,
       effort: options.agent.effort,
-      scope: mcp || isScheduled ? DEFAULT_EXEC_SCOPE : execScope,
+      scope: runScope,
       mcp,
       mcpGoal: options.mcpGoal === true,
       runId: options.mcpRun?.runId,
-      vision: options.mcpGoal ? false : drawerVisionToggle ? drawerVisionToggle.checked : true,
-      screenToModel: !mcp && options.agent.supportsImages && drawerModelScreenToggle?.checked === true,
+      vision: !options.mcpGoal && storedRun.visionEnabled !== false,
+      screenToModel: !mcp && options.agent.supportsImages && storedRun.modelScreenEnabled === true,
       threadContext: priorTurns.map((entry) => secretVault.redact(entry)),
       conversationId: separateRun ? '' : request.conversationId,
       resume: resumed ? { history: resumed.history, step: resumed.step, historyRetry: resumed.historyRetry } : undefined,
@@ -1697,6 +1753,7 @@ async function executeAgentTurn(goal, turn, options, request) {
     }
     runActive = false;
     if (!separateRun) preparedStandby = false;
+    if (bridgeSettingsDeferred) applyBridgeSettings({});
     if (activeBatch) setRunningUI(true);
     else setRunningUI(false);
     releaseSubmit(request);
@@ -1748,10 +1805,12 @@ async function executeAgentTurn(goal, turn, options, request) {
         notifyOnChangeOnly: options.notifyOnChangeOnly === true,
         tabId: boundTabId,
       });
-      const maskInputs = drawerHistoryMaskToggle ? drawerHistoryMaskToggle.checked : true;
       const fallbackRecord = savedThread || options.saveOnComplete !== true
         ? null
-        : buildTurnRecord({ ...turnData, maskInputs });
+        : buildTurnRecord({
+          ...turnData,
+          maskInputs: (await chrome.storage.local.get('historyMaskInputs').catch(() => ({}))).historyMaskInputs !== false,
+        });
       const exportThread = savedThread || (fallbackRecord ? {
         id: null,
         goal: fallbackRecord.goal,
@@ -1909,6 +1968,11 @@ async function prepareAgentSubmit(rawGoal, draft, selectedTabId, options, reques
     setAttachmentHint(t('attach.needGoal'));
     return false;
   }
+  const storedBridge = await chrome.storage.local.get(['bridgePort', 'bridgeToken']);
+  if (refuseIfStopped()) return false;
+  if (!isCurrentBridgeSettings(storedBridge)) {
+    applyBridgeSettings({ bridgePort: storedBridge.bridgePort, bridgeToken: storedBridge.bridgeToken });
+  }
   if (agentCheckPending) {
     setAttachmentHint(t('attach.checkingAgy', { cli: agentCliName(effectiveAgentBackend()) }));
     try {
@@ -1944,10 +2008,11 @@ async function prepareAgentSubmit(rawGoal, draft, selectedTabId, options, reques
     setAttachmentHint(t('attach.secretBlocked'));
     return false;
   }
-  if (images.length > 0 && !imageAttachmentsAllowed(execScope)) {
+  if (images.length > 0 && !imageAttachmentsAllowed(normalizeExecScope((await chrome.storage.local.get('execScope')).execScope))) {
     setAttachmentHint(t('attach.scopeDenied'));
     return false;
   }
+  if (refuseIfStopped()) return false;
 
   const retry = draft?.retry;
   if (retry) {
@@ -4225,20 +4290,13 @@ function setupSettingsDrawerListeners() {
         return;
       }
       setDrawerPortError(false);
-      const save = chrome.storage.local.set({ bridgePort: p });
-      bridgeClient.setPort(p);
-      bridgeAddrText.textContent = `ws://${bridgeClient.host}:${bridgeClient.port}`;
-      await Promise.all([save, connectBridge()]);
+      await chrome.storage.local.set({ bridgePort: p });
     };
   }
 
   btnSaveDrawerToken.onclick = async () => {
     const token = drawerTokenInput.value.trim();
-    if (token) {
-      const save = chrome.storage.local.set({ bridgeToken: token });
-      bridgeClient.setToken(token);
-      await Promise.all([save, connectBridge()]);
-    }
+    if (token) await chrome.storage.local.set({ bridgeToken: token });
   };
   btnRunDiagnostics.onclick = () => runDiagnostics(false);
   btnRunDiagnosticsForce.onclick = () => runDiagnostics(true);
