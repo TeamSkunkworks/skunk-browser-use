@@ -1575,7 +1575,7 @@ export class AgentLoop {
         const modelFrame = replayAction ? undefined : await this.captureModelFrame({
           skipCapture: protectObservation && Boolean(this.observeFailureReason),
         });
-        if (modelFrame && document && !(await this.observationDocumentMatches(document))) {
+        if (document && !(await this.observationDocumentMatches(document))) {
           this.cdpController.clearModelShot?.(this.targetTabId);
           discardedObservations = previousDiscardedObservations + 1;
           if (discardedObservations >= 3) throw new Error('관찰 중 문서가 계속 바뀌어 작업을 중지했습니다.');

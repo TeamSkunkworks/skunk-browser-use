@@ -43,7 +43,7 @@ function harness({ ref = 1, duplicate = false, changed = false, fail = false, in
     stop() {},
   };
   const run = (options = {}) => new AgentLoop({ cdpController: cdp }).start({ goal: 'Complete task', targetTabId: 1, bridgeClient: bridge, vision: false, ...options });
-  return { actions, queries, bridge, run, get ended() { return ended; }, get modelShots() { return modelShots; }, get panelShots() { return panelShots; } };
+  return { actions, queries, bridge, cdp, run, get ended() { return ended; }, get modelShots() { return modelShots; }, get panelShots() { return panelShots; } };
 }
 
 async function record(input = false, text = 'never-store-secret', options = {}) {
@@ -55,6 +55,23 @@ async function record(input = false, text = 'never-store-secret', options = {}) 
   assert.ok(result.replayPath);
   return result.replayPath;
 }
+
+test('a document change during failed model capture discards the old snapshot', async () => {
+  const h = harness();
+  const url = 'https://example.com/task';
+  let documentId = 'original';
+  h.cdp.readMainDocument = async () => ({ id: documentId, url });
+  h.cdp.takeSnapshot = async () => ({ url, visibleText: documentId, interactiveElements: [] });
+  h.cdp.captureModelShot = async () => {
+    documentId = 'replacement';
+    throw new Error('Capture failed');
+  };
+
+  const result = await h.run({ confirmRiskyActions: true, scope: 'local-read', screenToModel: true });
+
+  assert.equal(result.success, true);
+  assert.deepEqual(h.queries.map((query) => query.snapshotText), ['replacement']);
+});
 
 test('replay remaps refs and completes with no model request or stale answer', async () => {
   const replayPath = await record();
