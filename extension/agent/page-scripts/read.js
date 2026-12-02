@@ -29,6 +29,7 @@ export function buildFindScript(query, storedSecretValues = []) {
         if (!holder || SKIPPED_TEXT_PARENTS.has(holder.tagName)) continue;
         if (isSensitiveValueControl(holder) || hasInheritedSensitiveAncestor(holder)) continue;
         if (String(node.data || '').length < needle.length) continue;
+        if (insideClosedDetails(node)) continue;
         const text = maskSensitivePlainText(String(node.data || '').replace(/\\s+/g, ' '));
         const at = text.toLowerCase().indexOf(needle);
         if (at >= 0) { const from = Math.max(0, at - 20); const low = text.charCodeAt(from); const start = from > 0 && low >= 0xDC00 && low <= 0xDFFF ? from - 1 : from; texts.push({ holder, slot: node.assignedSlot || null, text: text.slice(start) }); }
@@ -129,7 +130,7 @@ export function buildFindScript(query, storedSecretValues = []) {
     const matched = new Set(matches);
     const labels = new Map();
     for (const { holder, slot, text } of texts) {
-      if (insideClosedDetails(holder) || !textHolderVisible(holder)) continue;
+      if (!textHolderVisible(holder)) continue;
       const slotted = slot ? closestControlOrSelf(slot) : null;
       const target = slotted && slotted !== slot ? slotted : closestControlOrSelf(holder);
       if (matched.has(target)) continue;

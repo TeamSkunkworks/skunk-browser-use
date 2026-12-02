@@ -9024,11 +9024,21 @@ function testFindTagsMatchForNextObservation() {
 
   const summary = findElement('summary', {}, { innerText: '상세 보기' });
   const bodyControl = findElement('button', { 'data-agy-ref': '7' }, { innerText: '배송 일정 변경' });
-  const details = findElement('details', {}, { children: [summary, bodyControl] });
+  const bodyLabel = findElement('span', { id: 'details-label' }, { children: [] });
+  bodyLabel.childNodes = [{ nodeType: 3, textContent: '배송 안내' }];
+  bodyLabel.cloneNode = () => {};
+  const labelled = findElement('button', { 'aria-labelledby': 'details-label' });
+  const details = findElement('details', {}, { children: [summary, bodyControl, bodyLabel], ownText: '숨긴 본문' });
   assert.deepStrictEqual(runFindScript('배송 일정 변경', [details]), { ok: false, reason: 'not_found' });
+  assert.deepStrictEqual(runFindScript('숨긴 본문', [details]), { ok: false, reason: 'not_found' });
+  assert.strictEqual(details.scrolled, false);
+  assert.deepStrictEqual(runFindScript('배송 안내', [details, labelled]), { ok: false, reason: 'not_found' });
   assert.strictEqual(runFindScript('상세 보기', [details]).listed, true);
   details.open = true;
   assert.strictEqual(runFindScript('배송 일정 변경', [details]).listed, true);
+  assert.strictEqual(runFindScript('숨긴 본문', [details]).text, '숨긴 본문');
+  assert.strictEqual(runFindScript('배송 안내', [details, labelled]).listed, true);
+  assert.strictEqual(labelled.scrolled, true);
 
   const text = findElement('span', {}, { innerText: '가격 7원', ownText: '가격 7원' });
   const row = findElement('div', {}, { children: [text] });
@@ -9564,12 +9574,14 @@ function testShadowAndFileControls() {
   const rectAt = (y) => ({ x: 10, y, width: 120, height: 24, top: y, left: 10, bottom: y + 24, right: 130 });
   const labelText = (textContent) => ({ nodeType: 3, textContent });
   const summary = { nodeType: 1, tagName: 'SUMMARY', childNodes: [labelText('Shadow Name')] };
-  const details = { nodeType: 1, tagName: 'DETAILS', open: false, children: [summary] };
-  details.childNodes = [summary, labelText(' Extra details')];
+  const bodyLabel = { nodeType: 1, tagName: 'SPAN', childNodes: [labelText(' Extra details')], cloneNode() {} };
+  const details = { nodeType: 1, tagName: 'DETAILS', open: false, children: [summary, bodyLabel] };
+  details.childNodes = details.children;
+  bodyLabel.parentElement = details;
   const shadowLabel = { nodeType: 1, tagName: 'SPAN', childNodes: [details], cloneNode() {} };
   const shadowRoot = {
     activeElement: null,
-    getElementById: (id) => (id === 'shadow-label' ? shadowLabel : null),
+    getElementById: (id) => ({ 'shadow-label': shadowLabel, 'details-label': bodyLabel })[id] || null,
   };
   const shadowAttrs = { type: 'text', 'aria-labelledby': 'shadow-label' };
   const shadowField = {
@@ -9628,6 +9640,10 @@ function testShadowAndFileControls() {
   details.open = true;
   const openSnap = new Function('window', 'document', `return ${getSnapshotScript()}`)(win, doc);
   assert.strictEqual(openSnap.interactiveElements.find((el) => el.id === 'shadow-field').ariaLabel, 'Shadow Name Extra details');
+  shadowAttrs['aria-labelledby'] = 'details-label shadow-label';
+  details.open = false;
+  const closedSnap = new Function('window', 'document', `return ${getSnapshotScript()}`)(win, doc);
+  assert.strictEqual(closedSnap.interactiveElements.find((el) => el.id === 'shadow-field').ariaLabel, 'Shadow Name');
   console.log('OK File inputs, shadow-root labels, and shadow focus verified.');
 }
 

@@ -991,7 +991,7 @@ function nameTextOf(node, parentShown = true, useAlt = true, useText = true, use
 }
 
 function nodeLabel(node, embeddedValues = false, skip = null) {
-  if (!node) return '';
+  if (!node || insideClosedDetails(node)) return '';
   if (node.nodeType === 1 && ((!isEmbeddedValueControl(node) && isSensitiveValueControl(node)) || sensitiveTextAncestorFlags(node))) return '';
   if (typeof node.cloneNode === 'function') {
     return clipText(asText(String(flatTextOf(node, node.tagName === 'LABEL', true, 'all', embeddedValues, true, skip)).replace(/\s+/g, ' ').trim()), 80);
