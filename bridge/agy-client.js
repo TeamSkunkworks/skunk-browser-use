@@ -8,28 +8,12 @@ import { elementDeltaText } from './element-delta.js';
 import { ACTION_RESULT_CAP, capText, capTextOnce, capTextWithin, clampInt, clipSnippet, clipText } from '../extension/agent/page-tools.js';
 import { normalizeUserInstructions, normalizeUserNote } from '../extension/user-instructions.js';
 import { normalizeSiteNotePayload } from '../extension/site-notes.js';
-import { LOCAL_ACTIONS, LOCAL_READ_ACTIONS, localActionsFor, normalizeExecScope } from '../extension/agent/exec-scope.js';
+import { LOCAL_ACTIONS, LOCAL_READ_ACTIONS, READ_ONLY_ACTIONS, localActionsFor, normalizeExecScope } from '../extension/agent/exec-scope.js';
 import { pickDefaultModel } from '../extension/model-options.js';
 import { formatResultSchemaInstruction } from '../extension/agent/result-schema.js';
 import { latinSkeletons } from '../extension/agent/confusables.js';
 import { mcpGoalActionTypeError } from '../extension/mcp-policy.js';
 import { spawnCliProcess, stopCliGroup } from './cli-process-group.js';
-
-export const READ_ONLY_ACTIONS = Object.freeze([
-  'snapshot',
-  'read',
-  'extract_table',
-  'find',
-  'find_search',
-  'list_tabs',
-  'list_tools',
-  'read_console',
-  'read_network',
-  'wait',
-  'scroll',
-  'hover',
-  'done',
-]);
 
 const ALLOWED_ACTIONS = new Set([
   'snapshot',
