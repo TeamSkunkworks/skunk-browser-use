@@ -30,6 +30,7 @@ function iconButton(doc, name, label, onClick) {
 }
 
 function outcomePill(doc, outcome, label) {
+  if (outcome === 'running') return element(doc, 'span', 'history-outcome', t('history.batchRow.running'));
   const pill = element(doc, 'span', 'history-outcome', label || outcomeLabel(outcome));
   pill.dataset.tone = outcome in OUTCOME_LABELS ? outcome : 'error';
   return pill;
@@ -306,7 +307,8 @@ export function createHistoryView({
       const header = element(doc, 'div', 'history-batch-row-head');
       header.appendChild(element(doc, 'span', 'history-batch-index', `#${row.index}`));
       header.appendChild(element(doc, 'span', 'history-batch-input', row.input));
-      const label = row.status === 'cancelled' ? t('history.batchCancelled') : '';
+      const label = ['cancelled', 'running', 'interrupted'].includes(row.status)
+        ? t(`history.batchRow.${row.status}`) : '';
       const tone = row.outcome || (row.status === 'cancelled' ? 'stopped' : row.status);
       header.appendChild(outcomePill(doc, tone, label));
       item.appendChild(header);

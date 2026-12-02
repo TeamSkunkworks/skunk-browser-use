@@ -61,7 +61,8 @@ function batchMarkdown(batch) {
   if (!rows.length) return [];
   const lines = [`### 일괄 실행 행 (${batch.totalRows || rows.length}행)`];
   for (const row of rows) {
-    const statusLabel = row.status === 'cancelled' ? '실행 안 함' : (OUTCOME_LABELS[row.outcome || row.status] || row.status);
+    const statusLabel = ({ cancelled: '실행 안 함', running: '진행 중', interrupted: '중단됨' })[row.status]
+      || OUTCOME_LABELS[row.outcome || row.status] || row.status;
     lines.push(`#### 행 #${row.index}`, block(row.input), `- 결과: ${statusLabel}`);
     if (row.result) lines.push(block(row.result));
     if (row.thread === null) lines.push('저장된 행 기록을 찾을 수 없습니다.');

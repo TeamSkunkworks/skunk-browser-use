@@ -62,13 +62,6 @@ export function saveScheduledRunResult({
 
 export function createScheduledDispatcher({
   connectedPanels = new Set(),
-  sendMessage = (msg, cb) => {
-    if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
-      chrome.runtime.sendMessage(msg, cb);
-    } else {
-      cb?.({ accepted: false });
-    }
-  },
   timeoutMs = 30000,
   onAccepted = () => {},
 } = {}) {
@@ -146,26 +139,14 @@ export function createScheduledDispatcher({
     });
   }
 
-  function dispatchViaSendMessage(item) {
-    return dispatchRequest(item, (finish) => {
-      sendMessage({ type: 'TRIGGER_SCHEDULED_RUN', shortcut: item }, (resp) => {
-        const err = typeof chrome !== 'undefined' ? chrome.runtime?.lastError : null;
-        finish(!err && Boolean(resp?.accepted));
-      });
-    });
-  }
-
   async function dispatch(item) {
     if (pendingIds.has(item.id)) return false;
-    if (connectedPanels.size > 0) {
-      for (const port of Array.from(connectedPanels)) {
-        const accepted = await dispatchToPort(port, item);
-        if (accepted) return true;
-        if (accepted === null) return false;
-      }
-      return false;
+    for (const port of Array.from(connectedPanels)) {
+      const accepted = await dispatchToPort(port, item);
+      if (accepted) return true;
+      if (accepted === null) return false;
     }
-    return (await dispatchViaSendMessage(item)) === true;
+    return false;
   }
 
   return {
