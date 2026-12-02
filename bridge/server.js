@@ -1281,6 +1281,7 @@ wss.on('connection', (ws) => {
           untrackQuery(ws, abortCtrl);
           const aborted = Boolean(abortCtrl?.signal?.aborted);
           const waitingForExit = !aborted && err?.code === 'AGENT_PREVIOUS_PROCESS_PENDING';
+          const authFailed = !aborted && err?.code === 'AGENT_NOT_LOGGED_IN';
           const paused = waitingForExit || (aborted && abortCtrl?.signal?.reason === PAUSE_ABORT_REASON);
           if (!paused) {
             forgetRunImages(msg.runId);
@@ -1305,7 +1306,7 @@ wss.on('connection', (ws) => {
           } else {
             console.log(`[Bridge] Step ${step ?? '?'} failed: ${error}`);
             console.log(summarizeTurnMetrics(step, usage, timings));
-            if (err?.code === 'AGENT_NOT_LOGGED_IN' || (msg.backend === 'agy' && isAgyLoginFailure(error))) {
+            if (authFailed || (msg.backend === 'agy' && isAgyLoginFailure(error))) {
               invalidateAgentStatus(msg.backend);
             }
             devLog(`step failed (step ${step ?? '?'})`, error, {
@@ -1323,6 +1324,7 @@ wss.on('connection', (ws) => {
               id,
               success: false,
               error,
+              authFailedBackend: authFailed ? msg.backend : undefined,
               aborted,
               paused,
               usage,

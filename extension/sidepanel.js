@@ -641,6 +641,11 @@ function connectionStates() {
       title: t('diag.login.unsupported'),
       banner: { icon: 'alert', title: t('conn.unsupported.title', params), text: [t('conn.unsupported.text', params)], retry: retryCheck },
     },
+    incompatible: {
+      dot: 'warning',
+      title: t('diag.login.unsupported'),
+      banner: { icon: 'alert', title: t('diag.login.unsupported'), text: [t('conn.incompatible.text', params)], retry: retryCheck },
+    },
     checkFailed: {
       dot: 'warning',
       title: t('conn.failed.title', params),
@@ -922,6 +927,7 @@ async function init() {
   }
 
   bridgeClient.onStatusChange = handleBridgeStatus;
+  bridgeClient.onAgentAuthFailure = (backend) => statusVerifier.markLoginRequired(backend, agentState);
 
   setupEventListeners();
   await refreshActiveTab();
@@ -1117,7 +1123,7 @@ const statusVerifier = createStatusVerifier({
 });
 
 function setAgentStatus(status = { installed: false, loggedIn: false }) {
-  if (agentState.backend !== status.backend) preparedStandby = false;
+  if (agentState.backend !== status.backend || !status.loggedIn) preparedStandby = false;
   agentState = status;
   drawerCliLabel.textContent = `${agentCliName(effectiveAgentBackend())} CLI`;
   renderGrokAvailability();

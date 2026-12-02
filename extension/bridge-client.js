@@ -67,7 +67,7 @@ export function buildQueryActionPayload(params) {
 const FORCE_STATUS_TIMEOUT_MS = 35000;
 
 export class BridgeClient {
-  constructor({ host = '127.0.0.1', port = 8765, token = '', queryTimeoutMs = 390000, statusTimeoutMs = 17000 } = {}) {
+  constructor({ host = '127.0.0.1', port = 8765, token = '', queryTimeoutMs = 390000, statusTimeoutMs = 22000 } = {}) {
     this.host = host;
     this.port = port;
     this.token = token;
@@ -202,6 +202,7 @@ export class BridgeClient {
       }
 
       if (msg.type === 'action_result' && msg.id) {
+        if (msg.success === false && msg.authFailedBackend) this.onAgentAuthFailure?.(msg.authFailedBackend);
         const handler = this.pendingRequests.get(msg.id);
         if (handler) {
           handler.resolve(msg);
