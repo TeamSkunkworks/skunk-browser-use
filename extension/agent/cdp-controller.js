@@ -141,8 +141,6 @@ const SETTLE_POLL_MS = 40;
 const SETTLE_POLL_MIN_MS = 5;
 const UPLOAD_DIRECTORY_WAIT_MS = 30000;
 const UPLOAD_DIRECTORY_POLL_MS = 25;
-const UPLOAD_DIRECTORY_GUARD_MS = 30000;
-const UPLOAD_DIRECTORY_GUARD_KEY = 'agy.uploadDirectoryGuard';
 
 export function hiddenSettleDelayMs(idle, quietMs) {
   if (!(idle >= 0) || idle >= quietMs) return SETTLE_POLL_MS;
@@ -653,11 +651,15 @@ const UPLOAD_MIME_BY_EXTENSION = {
   mov: ['video/quicktime'],
 };
 
-export function findUploadAcceptMismatch(files, accept) {
-  const tokens = String(accept || '')
+function uploadAcceptTokens(accept) {
+  return String(accept || '')
     .split(',')
     .map((token) => token.trim().toLowerCase())
     .filter((token) => /^\.[^\s/]+$/.test(token) || /^[^\s/*]+\/(\*|[^\s/*]+)$/.test(token) || token === '*/*');
+}
+
+export function findUploadAcceptMismatch(files, accept) {
+  const tokens = uploadAcceptTokens(accept);
   if (!tokens.length || tokens.includes('*/*')) return '';
   for (const rawFile of files) {
     const file = normalizeUploadPath(rawFile);
@@ -744,6 +746,24 @@ function isUploadApplied(result, clean, webkitdirectory) {
   const roots = Array.isArray(result.relativeRoots) ? result.relativeRoots : [];
   const attachedRoots = new Set(roots);
   return roots.every((root) => expectedNames.has(root)) && [...expectedNames].every((name) => attachedRoots.has(name));
+}
+
+async function uploadFilesReadable(files) {
+  if (!files.length) return false;
+  for (const file of files) {
+    let reader;
+    try {
+      reader = file.stream().getReader();
+      await reader.read();
+    } catch {
+      return false;
+    } finally {
+      if (reader) {
+        try { await reader.cancel(); } catch {}
+      }
+    }
+  }
+  return true;
 }
 
 function storedSecretScrubber(secretEntries, boundShortValues = true) {
@@ -3383,36 +3403,6 @@ export class CdpController {
     });
   }
 
-  async guardLateDirectoryEnumeration(target, objectId, clean) {
-    const names = clean.map(uploadPathBasename).filter(Boolean);
-    await this.sendCommand(target, 'Runtime.callFunctionOn', {
-      objectId,
-      functionDeclaration: `function(names) {
-        const key = Symbol.for('${UPLOAD_DIRECTORY_GUARD_KEY}');
-        const input = this;
-        const expected = new Set(names);
-        const disarm = () => {
-          input.removeEventListener('change', listener, true);
-          clearTimeout(timer);
-          if (input[key] === disarm) delete input[key];
-        };
-        const listener = (event) => {
-          if (event.target !== input || !input.files || input.files.length === 0) return;
-          const roots = Array.from(input.files, (file) => String(file.webkitRelativePath || '').split('/')[0] || file.name || '');
-          disarm();
-          if (roots.every((root) => expected.has(root))) input.value = '';
-        };
-        const timer = setTimeout(disarm, ${UPLOAD_DIRECTORY_GUARD_MS});
-        input.addEventListener('change', listener, true);
-        input[key] = disarm;
-      }`,
-      arguments: [{ value: names }],
-    }).catch((err) => {
-      if (err?.isDialogOpened) throw err;
-      logIgnored(err);
-    });
-  }
-
   async uploadToDropTarget(scoped, targetObjectId, clean) {
     let tempInputObjectId = '';
     let mainTargetObjectId = '';
@@ -3666,11 +3656,20 @@ export class CdpController {
       return { ok: false, reason: 'bad_ref' };
     }
     return this.withSession(tabId, async (target) => {
+      if (sessionId && !frameId) {
+        const tree = await this.sendCommand({ tabId: target.tabId, sessionId }, 'Page.getFrameTree', {}).catch((err) => {
+          if (err?.isDialogOpened) throw err;
+          return null;
+        });
+        frameId = tree?.frameTree?.frame?.id;
+        if (!frameId) return { ok: false, reason: 'isolated_world_failed' };
+      }
       const scopedResult = await this.scopeStrict(target, { sessionId, frameId });
       if (!scopedResult.ok) return scopedResult;
       const scoped = scopedResult.scoped;
       let objectId = '';
       let targetObjectId = '';
+      let stageId = '';
       let trackerId = '';
       try {
         await this.sendCommand(scoped.target, 'DOM.getDocument', { depth: 0, pierce: true }).catch(logIgnored);
@@ -3709,14 +3708,28 @@ export class CdpController {
         if (info.disabled) return { ok: false, reason: 'disabled' };
         if (!info.multiple && clean.length > 1) return { ok: false, reason: 'multiple_not_allowed' };
         if (!info.webkitdirectory && findUploadAcceptMismatch(clean, info.accept)) return { ok: false, reason: 'file_type_not_accepted' };
+        if (info.webkitdirectory) {
+          const stage = await this.sendCommand(scoped.target, 'Runtime.callFunctionOn', {
+            objectId,
+            functionDeclaration: `function() {
+              const input = this.ownerDocument.createElement('input');
+              input.type = 'file';
+              input.webkitdirectory = true;
+              input.multiple = this.multiple;
+              return input;
+            }`,
+          });
+          stageId = stage?.result?.objectId || '';
+          if (!stageId) return { ok: false, reason: 'upload_not_applied' };
+        }
         const tracking = await this.sendCommand(scoped.target, 'Runtime.callFunctionOn', {
-          objectId,
+          objectId: stageId || objectId,
           functionDeclaration: `function() {
-            const previousGuard = this[Symbol.for('${UPLOAD_DIRECTORY_GUARD_KEY}')];
-            if (typeof previousGuard === 'function') previousGuard();
             const tracker = { input: this, changed: false };
             tracker.listener = (event) => { if (event.target === this) tracker.changed = true; };
             this.addEventListener('change', tracker.listener, true);
+            tracker.cancel = () => { tracker.canceled = true; };
+            if (this.webkitdirectory) this.addEventListener('cancel', tracker.cancel, true);
             return tracker;
           }`,
           returnByValue: false,
@@ -3724,48 +3737,49 @@ export class CdpController {
         trackerId = tracking?.result?.objectId || '';
         if (!trackerId) return { ok: false, reason: 'upload_not_applied' };
         try {
-          await this.sendCommand(scoped.target, 'DOM.setFileInputFiles', { nodeId: node.nodeId, files: clean });
+          await this.sendCommand(scoped.target, 'DOM.setFileInputFiles', {
+            ...(stageId ? { objectId: stageId } : { nodeId: node.nodeId }),
+            files: clean,
+          });
         } catch (err) {
           if (err?.isDialogOpened) throw err;
           return { ok: false, reason: 'not_file_input' };
         }
         const applied = await this.sendCommand(scoped.target, 'Runtime.callFunctionOn', {
           objectId: trackerId,
-          functionDeclaration: `async function() {
+          arguments: [{ value: Boolean(stageId) }, { value: uploadAcceptTokens(info.accept) }],
+          functionDeclaration: `async function(staged, tokens) {
+            ${uploadFilesReadable.toString()}
             const input = this.input;
-            if (input.webkitdirectory) {
+            if (staged) {
               const deadline = Date.now() + ${this.uploadDirectoryWaitMs};
-              while (!this.changed && Date.now() < deadline) {
+              while (!this.changed && !this.canceled && Date.now() < deadline) {
                 await new Promise((resolve) => setTimeout(resolve, ${UPLOAD_DIRECTORY_POLL_MS}));
               }
             }
-            const changed = this.changed;
-            const attached = Array.from(input.files || []);
-            let allReadable = attached.length > 0;
-            for (const file of attached) {
-              if (typeof file?.stream !== 'function') {
-                allReadable = false;
-                break;
-              }
-              let reader = null;
-              try {
-                reader = file.stream().getReader();
-                await reader.read();
-              } catch (_) {
-                allReadable = false;
-                break;
-              } finally {
-                if (reader) {
-                  try { await reader.cancel(); } catch (_) {}
+            if (staged && !this.changed) return { changed: false };
+            const files = input.files;
+            if (staged) {
+              this.files = files;
+              const relativeRoots = new Set();
+              const unrestricted = !tokens.length || tokens.includes('*/*');
+              for (const file of files) {
+                relativeRoots.add(file.webkitRelativePath.split('/')[0] || file.name);
+                if (!unrestricted) {
+                  const name = file.name.toLowerCase();
+                  const type = file.type.toLowerCase();
+                  if (!tokens.some((token) => token.startsWith('.') ? name.endsWith(token)
+                    : token.endsWith('/*') ? type.startsWith(token.slice(0, -1)) : type === token)) {
+                    return { typeRejected: true };
+                  }
                 }
               }
+              return { count: files.length, relativeRoots: [...relativeRoots], changed: true };
             }
             return {
-              count: attached.length,
-              allReadable,
-              fileNames: attached.map((file) => String(file.name || '')),
-              relativeRoots: attached.map((file) => String(file.webkitRelativePath || '').split('/')[0] || file.name || ''),
-              changed,
+              count: files.length,
+              allReadable: await uploadFilesReadable(files),
+              changed: this.changed,
               target: { id: input.id || '', name: input.name || '', ref: input.getAttribute('data-agy-ref') || '' },
             };
           }`,
@@ -3776,14 +3790,37 @@ export class CdpController {
           return null;
         });
         const result = applied?.result?.value;
-        if (info.webkitdirectory && result?.fileNames?.length && findUploadAcceptMismatch(result.fileNames, info.accept)) {
-          await this.clearFileInput(scoped.target, { nodeId: node.nodeId, objectId });
-          return { ok: false, reason: 'file_type_not_accepted' };
-        }
+        if (result?.typeRejected) return { ok: false, reason: 'file_type_not_accepted' };
         if (!isUploadApplied(result, clean, info.webkitdirectory)) {
-          if (info.webkitdirectory && !result?.changed) await this.guardLateDirectoryEnumeration(scoped.target, objectId, clean);
-          await this.clearFileInput(scoped.target, { nodeId: node.nodeId, objectId });
+          if (!stageId) await this.clearFileInput(scoped.target, { nodeId: node.nodeId, objectId });
           return { ok: false, reason: 'upload_not_applied' };
+        }
+        if (stageId) {
+          const committed = await this.sendCommand(scoped.target, 'Runtime.callFunctionOn', {
+            objectId,
+            arguments: [{ objectId: trackerId }, { value: info.accept }, { value: clean.length }],
+            functionDeclaration: `async function(tracker, accept, requestedCount) {
+              ${controlDisabled.toString()}
+              ${uploadFilesReadable.toString()}
+              const files = tracker.files;
+              if (!await uploadFilesReadable(files)) return { reason: 'file_not_found' };
+              if (!this.isConnected || this.type !== 'file' || !this.webkitdirectory
+                || (!this.multiple && requestedCount > 1)
+                || (this.getAttribute('accept') || '') !== accept) return { reason: 'upload_not_applied' };
+              if (controlDisabled(this)) return { reason: 'disabled' };
+              const target = { id: this.id || '', name: this.name || '', ref: this.getAttribute('data-agy-ref') || '' };
+              this.files = files;
+              this.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+              this.dispatchEvent(new Event('change', { bubbles: true }));
+              return { target };
+            }`,
+            returnByValue: true,
+            awaitPromise: true,
+          });
+          const outcome = committed?.result?.value;
+          if (!outcome?.target) return { ok: false, reason: outcome?.reason || 'upload_not_applied' };
+          result.target = outcome.target;
+          result.allReadable = true;
         }
         if (result.allReadable !== true) {
           await this.clearFileInput(scoped.target, { nodeId: node.nodeId, objectId });
@@ -3804,10 +3841,14 @@ export class CdpController {
         if (trackerId) {
           await this.sendCommand(scoped.target, 'Runtime.callFunctionOn', {
             objectId: trackerId,
-            functionDeclaration: 'function() { this.input.removeEventListener("change", this.listener, true); }',
+            functionDeclaration: `function() {
+              this.input.removeEventListener('change', this.listener, true);
+              this.input.removeEventListener('cancel', this.cancel, true);
+            }`,
           }).catch(logIgnored);
           await this.sendCommand(scoped.target, 'Runtime.releaseObject', { objectId: trackerId }).catch(logIgnored);
         }
+        if (stageId) await this.sendCommand(scoped.target, 'Runtime.releaseObject', { objectId: stageId }).catch(logIgnored);
         if (objectId) await this.sendCommand(scoped.target, 'Runtime.releaseObject', { objectId }).catch(logIgnored);
         if (targetObjectId) await this.sendCommand(scoped.target, 'Runtime.releaseObject', { objectId: targetObjectId }).catch(logIgnored);
       }
