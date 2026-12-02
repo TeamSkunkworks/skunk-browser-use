@@ -65,3 +65,109 @@ test('an unavailable ancestor clip remains unknown through a successful child ow
   assert.equal(context.clippingUnknown, true);
   assert.deepEqual(context.clip, { left: 15, right: 115, top: 26, bottom: 106, collapsed: false });
 });
+
+test('OOPIF subtrees keep parent and frame order when CDP responds in reverse', async () => {
+  const ctl = new CdpController();
+  const frame = (id) => ({ id, url: `https://frames.example/${id}` });
+  const sessions = ['first', 'second'];
+  ctl.childSessions = new Map(sessions.map((id) => [id, { ...frame(id), sessionId: id, type: 'iframe' }]));
+  ctl.sendCommand = async (_target, method) => method === 'Page.getFrameTree'
+    ? { frameTree: { frame: frame('top') } }
+    : { executionContextId: 1 };
+  const secondTreeReady = Promise.withResolvers();
+  ctl.childFrameTree = async ({ sessionId }) => {
+    if (sessionId === 'first') await secondTreeReady.promise;
+    else setImmediate(secondTreeReady.resolve);
+    return {
+      frame: frame(sessionId),
+      childFrames: ['b', 'a'].map((suffix) => ({ frame: frame(`${sessionId}-${suffix}`) })),
+    };
+  };
+  const bases = new Map();
+  ctl.readSnapshotFrame = async (_target, job) => {
+    const id = job.meta.frameId || job.meta.sessionId;
+    bases.set(id, job.refBases[0]);
+    job.inner = { visibleText: `content:${id}` };
+  };
+  const snapshot = { url: 'https://parent.example/', interactiveElements: [] };
+  await ctl.collectChildFrames({ tabId: 1 }, snapshot);
+  const expected = ['first', 'second', 'first-b', 'first-a', 'second-b', 'second-a'];
+  assert.deepEqual([...snapshot.visibleText.matchAll(/^content:(.+)$/gm)].map((match) => match[1]), expected);
+  assert.deepEqual([...bases.keys()].sort((a, b) => bases.get(a) - bases.get(b)), expected);
+});
+
+test('same-origin nested OOPIF without a frame hint contributes its document and descendants', async () => {
+  const ctl = new CdpController();
+  const topUrl = 'https://top.example/';
+  const frame = (id) => ({ id, url: `${topUrl}${id}` });
+  const outer = { id: 'outer', url: 'https://outer.example/' };
+  const nested = frame('nested');
+  ctl.childSessions = new Map([
+    ['outer-session', { ...outer, type: 'iframe', sessionId: 'outer-session' }],
+    ['nested-session', { ...nested, type: 'iframe', sessionId: 'nested-session', parentSessionId: 'outer-session' }],
+  ]);
+  const trees = new Map([
+    [undefined, { frame: frame('top') }],
+    ['outer-session', { frame: outer }],
+    ['nested-session', { frame: nested, childFrames: [{ frame: frame('descendant') }] }],
+  ]);
+  ctl.sendCommand = async ({ sessionId }, method) => method === 'Page.getFrameTree'
+    ? { frameTree: trees.get(sessionId) }
+    : { executionContextId: 1 };
+  ctl.readSnapshotFrame = async (_target, job) => {
+    const id = job.meta.frameId || job.meta.ownerFrameId;
+    job.inner = {
+      visibleText: `content:${id}`,
+      interactiveElements: [{ ref: job.refBases[0] + 1, text: `button:${id}` }],
+    };
+  };
+  const snapshot = { url: topUrl, crossOriginFrames: [], interactiveElements: [] };
+  await ctl.collectChildFrames({ tabId: 1 }, snapshot);
+  assert.deepEqual([...snapshot.visibleText.matchAll(/^content:(.+)$/gm)].map((match) => match[1]), [
+    'outer', 'nested', 'descendant',
+  ]);
+  assert.deepEqual(snapshot.interactiveElements.map(({ text, sessionId, frameId }) => [text, sessionId, frameId]), [
+    ['button:outer', 'outer-session', undefined],
+    ['button:nested', 'nested-session', undefined],
+    ['button:descendant', 'nested-session', 'descendant'],
+  ]);
+});
+
+for (const outcome of ['failure', 'timeout', 'ref retry']) {
+  test(`same-origin child content is collected once after OOPIF parent ${outcome}`, async () => {
+    const ctl = new CdpController();
+    const target = { tabId: 1 };
+    const sessionId = 'oopif';
+    const outerUrl = 'https://frame.example/';
+    const childUrl = `${outerUrl}child`;
+    const marker = 'Same-origin child text';
+    ctl.eachChildFrame = async (_target, _options, visit) => ({
+      visited: 2,
+      unread: [],
+      frameParents: new Map([['outer', 'top'], ['child', 'outer']]),
+      results: [
+        { value: await visit({ target: { ...target, sessionId } }, { ownerFrameId: 'outer', sessionId, url: outerUrl }) },
+        { value: await visit({ target: { ...target, sessionId }, contextId: 2 }, { frameId: 'child', sessionId, url: childUrl }) },
+      ],
+    });
+    ctl.frameContext = async () => ({ x: 0, y: 0 });
+    ctl.evaluate = async (_target, expression, { contextId }) => expression === 'Boolean(window.frameElement)' && contextId === 2;
+    ctl.readDomSnapshot = async (scope, { refBase, refBases }) => {
+      if (!scope.contextId) {
+        if (outcome === 'failure') throw new Error('parent read failed');
+        if (outcome === 'timeout') return new Promise(() => {});
+        if (refBases.length === 1) return { refBlocksRequired: 2 };
+      }
+      return { visibleText: marker, interactiveElements: [{ ref: refBase + 1, text: 'Child button' }] };
+    };
+    const snapshot = { url: 'https://top.example/', interactiveElements: [] };
+    await ctl.collectChildFrames(target, snapshot);
+    assert.equal(snapshot.visibleText.split(marker).length - 1, 1);
+    const parentRead = outcome === 'ref retry';
+    assert.deepEqual(snapshot.interactiveElements.map(({ text, frameId }) => ({ text, frameId })), [
+      { text: 'Child button', frameId: parentRead ? undefined : 'child' },
+    ]);
+    assert.equal(snapshot.frameReadIncomplete, parentRead ? undefined : true);
+    assert.deepEqual(snapshot.unreadFrames, parentRead ? undefined : [outerUrl]);
+  });
+}

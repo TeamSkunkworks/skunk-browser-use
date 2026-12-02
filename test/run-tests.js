@@ -6805,6 +6805,24 @@ async function testPageReading() {
   assert.deepStrictEqual(carrySecond.table.rows, [['Bo', '8']], 'a rowspan that starts before the window still fills that row');
   assert.strictEqual(carrySecond.paging.digest, carryFirst.paging.digest);
 
+  for (const span of ['rowSpan', 'colSpan']) {
+    const mergedCell = spanCell('B');
+    const structureTable = {
+      ...carryTable,
+      rows: [
+        tableRow([spanCell('A'), mergedCell]),
+        tableRow([spanCell('C')]),
+        tableRow([spanCell('D'), spanCell('E'), spanCell('F')]),
+      ],
+    };
+    const first = formatExtractedTable(extractBuilt(structureTable), { maxRows: 1 });
+    const cursor = first.download.nextCursor;
+    assert.match(cursor, /^1\./);
+    mergedCell[span] = 2;
+    const changed = extractBuilt(structureTable, { start: 1, maxRows: 1 });
+    assert.match(formatExtractedTable(changed, { cursor, maxRows: 1 }).detail, /^stale:/, `${span} alone invalidates the cursor`);
+  }
+
   const groupOf = (tag) => ({ tagName: tag });
   const headGroup = groupOf('THEAD');
   const bodyGroup = groupOf('TBODY');
@@ -20696,6 +20714,99 @@ async function testChildFrameResolutionBudgetAndOrder() {
   console.log('OK Child frame resolution honors the time budget and concurrency cap, and keeps tree order verified.');
 }
 
+async function testNestedFrameInChildSession() {
+  const previousDebugger = chrome.debugger;
+  const listeners = new Set();
+  const detached = [];
+  const rootUrl = 'https://top.example/';
+  const outerUrl = 'https://frame.example/';
+  const innerUrl = `${outerUrl}inner`;
+  const marker = 'text from nested frame';
+  const outer = { frame: { id: 'outer', parentId: 'root', url: outerUrl } };
+  const inner = { frame: { id: 'inner', parentId: 'outer', url: innerUrl } };
+  chrome.debugger = {
+    attach: async () => {},
+    detach: async ({ tabId }) => { detached.push(tabId); },
+    onEvent: {
+      addListener: (listener) => listeners.add(listener),
+      removeListener: (listener) => listeners.delete(listener),
+    },
+  };
+  const ctl = new CdpController();
+  const visited = [];
+  const prepared = [];
+  let mode = 'read';
+  ctl.sendCommand = async (target, method, params) => {
+    if (method === 'Target.setAutoAttach') {
+      prepared.push([target.tabId, target.sessionId]);
+      if (target.tabId === 3) throw new Error('auto attach denied');
+      if (!target.sessionId) {
+        for (const listener of listeners) {
+          listener(target, 'Target.attachedToTarget', {
+            sessionId: 'oopif',
+            targetInfo: { type: 'iframe', url: outerUrl },
+          });
+        }
+      }
+    }
+    if (method === 'Page.getFrameTree') {
+      return {
+        frameTree: target.sessionId
+          ? { ...outer, childFrames: [inner] }
+          : { frame: { id: 'root', url: rootUrl }, childFrames: [outer] },
+      };
+    }
+    if (method === 'Page.createIsolatedWorld') {
+      if (params.frameId === 'root' && !target.sessionId) return { executionContextId: 1 };
+      if (params.frameId === 'inner' && target.sessionId === 'oopif') return { executionContextId: 2 };
+      throw new Error('frame does not belong to this session');
+    }
+    return {};
+  };
+  ctl.evaluate = async (target, expression, { contextId } = {}) => {
+    const nested = target.sessionId === 'oopif' && contextId === 2;
+    if (expression === 'Boolean(window.frameElement)') return nested;
+    if (nested) visited.push(mode);
+    if (mode === 'find') return nested ? { ok: true, text: marker } : { ok: false, reason: 'not_found' };
+    if (mode === 'wait') return { present: nested };
+    return { ok: true, text: nested ? marker : '', source: 'page' };
+  };
+  ctl.frameContext = async () => ({ x: 0, y: 0 });
+  ctl.readDomSnapshot = async (scope) => {
+    assert.notEqual(scope.contextId, 2, 'parent snapshot already collects the same-origin controls');
+    return scope.target.sessionId
+      ? { url: outerUrl, visibleText: marker, interactiveElements: [{ ref: 1001, text: 'nested control' }] }
+      : { url: rootUrl, crossOriginFrames: [outerUrl], interactiveElements: [] };
+  };
+  try {
+    await ctl.beginSession(1);
+    const read = await ctl.readText(1);
+    assert.equal(read.download.text.split(marker).length - 1, 1);
+    mode = 'find';
+    assert.match((await ctl.find(1, { query: marker })).detail, /found "text from nested frame"/);
+    mode = 'wait';
+    assert.deepEqual(await ctl.waitFor(1, { text: marker, timeoutMs: 500 }), { ok: true, detail: 'visible' });
+    mode = 'snapshot';
+    const snapshot = await ctl.takeSnapshot(2, { discoverSiteTools: false });
+    assert.equal(snapshot.visibleText.split(marker).length - 1, 1);
+    assert.deepEqual(snapshot.interactiveElements.map((element) => element.text), ['nested control']);
+    assert.equal(snapshot.observationIncomplete, undefined);
+    assert.deepEqual(visited, ['read', 'find', 'wait']);
+    assert.ok(prepared.some(([tabId, sessionId]) => tabId === 2 && sessionId === 'oopif'));
+    assert.deepEqual(detached, [2]);
+    assert.equal(ctl.session.tabId, 1);
+    assert.equal(listeners.size, 1);
+    const incomplete = await ctl.takeSnapshot(3, { discoverSiteTools: false });
+    assert.equal(incomplete.observationIncomplete, true);
+    assert.match(incomplete.overflowNote, /하위 프레임 연결 미확인/);
+    assert.deepEqual(detached, [2, 3]);
+    assert.equal(listeners.size, 1);
+  } finally {
+    await ctl.endSession();
+    chrome.debugger = previousDebugger;
+  }
+}
+
 async function testQueryDistinctCrossOriginFrames() {
   console.log('\n[TEST] Query-distinct cross-origin frames stay distinct and capped frames stay unread (#713)...');
 
@@ -20890,7 +21001,7 @@ async function testQueryDistinctCrossOriginFrames() {
     treeFrames: [{ id: 'frame-a', url: sameUrl() }],
   });
   let excludedLookups = 0;
-  excluded.childMainFrame = async () => {
+  excluded.childFrameTree = async () => {
     excludedLookups += 1;
     throw new Error('excluded session queried');
   };
@@ -20909,8 +21020,8 @@ async function testQueryDistinctCrossOriginFrames() {
   let activeLookups = 0;
   let peakLookups = 0;
   let lookupCount = 0;
-  const lookupFrame = limited.childMainFrame.bind(limited);
-  limited.childMainFrame = async (target) => {
+  const lookupFrame = limited.childFrameTree.bind(limited);
+  limited.childFrameTree = async (target) => {
     lookupCount += 1;
     activeLookups += 1;
     peakLookups = Math.max(peakLookups, activeLookups);
@@ -21267,7 +21378,7 @@ async function testEmptyBlankFramesDoNotConsumeBlankCap() {
   assert.ok(nullSummaryEmpty.getIsolatedWorldCalls() <= MAX_FRAME_PROBES, `expected at most ${MAX_FRAME_PROBES} isolated world calls, got ${nullSummaryEmpty.getIsolatedWorldCalls()}`);
 
   const nullSummaryReadText = await nullSummaryEmpty.ctl.readFrameTexts({ tabId: 1 });
-  assert.equal(nullSummaryReadText, `[about:blank 프레임 ${nullSummaryEmptyTotal - MAX_FRAME_PROBES}개 확인 못 함]`);
+  assert.deepStrictEqual(nullSummaryReadText.notes, [`[about:blank 프레임 ${nullSummaryEmptyTotal - MAX_FRAME_PROBES}개 확인 못 함]`]);
 
   const nullSummaryHidden = await nullSummaryEmpty.ctl.waitFor(1, { text: 'TARGET', state: 'hidden', timeoutMs: 300 });
   assert.deepStrictEqual(nullSummaryHidden, {
@@ -21368,7 +21479,7 @@ async function testEmptyBlankFramesDoNotConsumeBlankCap() {
   assert.equal(childSessionBlankOutcome.uncertainBlankCount, 3);
 
   const cappedReadText = await cappedNonEmpty.ctl.readFrameTexts({ tabId: 1 });
-  assert.ok(cappedReadText.includes('[읽지 못한 프레임: about:blank #9, about:blank #10]'), cappedReadText);
+  assert.deepStrictEqual(cappedReadText.notes, ['[읽지 못한 프레임: about:blank #9, about:blank #10]']);
 
   const lateBlankCtl = new CdpController();
   lateBlankCtl.childSessions = new Map([
@@ -22524,6 +22635,45 @@ async function testSaveDownloadAction() {
     assert.strictEqual(multiReadSave.ok, true);
     assert.strictEqual(multiSaved[1].content, 'hello world');
 
+    const savedSingleColumn = [];
+    let tableRows = [[''], ['value'], ['']];
+    const singleColumnLoop = new AgentLoop({
+      cdpController: {
+        extractTable: async (tabId, options) => {
+          const start = options.cursor ? Number(options.cursor.split('.')[0]) : 0;
+          return formatExtractedTable({
+            ok: true,
+            source: 'page',
+            paging: { total: tableRows.length, digest: '12345678' },
+            table: { headers: null, rows: tableRows.slice(start) },
+          }, options);
+        },
+        saveDownload: async (tabId, params) => {
+          savedSingleColumn.push(params.content);
+          return cdp.saveDownload(tabId, params);
+        },
+      },
+    });
+    singleColumnLoop.targetTabId = 42;
+    await singleColumnLoop.dispatchAction({ action: 'extract_table', maxRows: 1 }, null);
+    for (const cursor of ['1.12345678', '2.12345678']) {
+      await singleColumnLoop.dispatchAction({ action: 'extract_table', maxRows: 1, cursor }, null);
+    }
+    for (const format of ['json', 'csv', 'tsv']) {
+      const saved = await singleColumnLoop.dispatchAction({ action: 'save_download', source: 'extract_table', format }, null);
+      assert.strictEqual(saved.ok, true);
+    }
+    assert.deepStrictEqual(JSON.parse(savedSingleColumn[0]), { headers: null, rows: tableRows });
+    assert.deepStrictEqual(savedSingleColumn.slice(1), ['""\r\nvalue\r\n""', '""\r\nvalue\r\n""']);
+
+    for (const rows of [[['']], []]) {
+      tableRows = rows;
+      await singleColumnLoop.dispatchAction({ action: 'extract_table' }, null);
+      const saved = await singleColumnLoop.dispatchAction({ action: 'save_download', source: 'extract_table', format: 'json' }, null);
+      assert.strictEqual(saved.ok, true);
+      assert.deepStrictEqual(JSON.parse(savedSingleColumn.at(-1)), { headers: null, rows });
+    }
+
     const refMismatchLoop = new AgentLoop({
       cdpController: {
         extractTable: async (tabId, { cursor }) => (cursor
@@ -22648,7 +22798,23 @@ async function testSaveDownloadAction() {
     const readCdp = new CdpController();
     readCdp.withSession = async (tabId, run) => run({ tabId });
     readCdp.scopeFor = async () => ({});
-    readCdp.readFrameTexts = async () => '';
+    let frameTimesOut = false;
+    let frameTreeFails = false;
+    readCdp.sendCommand = async (_target, method) => {
+      if (method === 'Page.getFrameTree') {
+        if (frameTreeFails) throw new Error('frame tree unavailable');
+        return { frameTree: {
+          frame: { id: 'main', url: 'https://example.com/chain' },
+          childFrames: [{ frame: { id: 'child', url: 'https://example.com/frame' } }],
+        } };
+      }
+      if (method === 'Page.createIsolatedWorld') return { executionContextId: 42 };
+      assert.fail(`unexpected CDP command: ${method}`);
+    };
+    readCdp.evaluate = async () => {
+      if (frameTimesOut) throw new Error('frame read timeout');
+      return { ok: true, text: 'child frame body' };
+    };
     readCdp.evaluateScoped = async () => ({ ok: true, text: chainRead.text, source: 'page' });
     const tableCdp = new CdpController();
     tableCdp.withSession = async (tabId, run) => run({ tabId });
@@ -22699,8 +22865,35 @@ async function testSaveDownloadAction() {
     const singleReadLoop = newChainLoop(singleReadSaved);
     assert.strictEqual((await followCursor(singleReadLoop, { action: 'read', maxLength: 20000 })).length, 1);
     await singleReadLoop.dispatchAction({ action: 'save_download', source: 'read', format: 'md' }, null);
-    assert.strictEqual(chainReadSaved[0].content, chainText);
+    assert.strictEqual(chainReadSaved[0].content, `${chainText}\n[frame https://example.com/frame]\nchild frame body`);
     assert.strictEqual(chainReadSaved[0].content, singleReadSaved[0].content);
+
+    frameTimesOut = true;
+    const partialReadSaved = [];
+    const partialReadLoop = newChainLoop(partialReadSaved);
+    const partialReadPages = await followCursor(partialReadLoop, { action: 'read', maxLength: 200 });
+    assert.ok(partialReadPages.length > 1);
+    const lastPartialPage = partialReadPages.at(-1);
+    assert.strictEqual(lastPartialPage.partial, true);
+    assert.match(lastPartialPage.detail, /coverage=partial end\n/);
+    assert.match(lastPartialPage.detail, /\[읽지 못한 프레임: https:\/\/example\.com\/frame\]/);
+    assert.doesNotMatch(lastPartialPage.download.text, /읽지 못한 프레임/);
+    const partialReadSave = await partialReadLoop.dispatchAction({ action: 'save_download', source: 'read', format: 'md' }, null);
+    assert.strictEqual(partialReadSave.reason, 'incomplete_source');
+    assert.match(partialReadSave.detail, /read could not cover all frames/);
+    assert.deepStrictEqual(partialReadSaved, []);
+    frameTimesOut = false;
+
+    frameTreeFails = true;
+    const missingTreeRead = await chainReadLoop.dispatchAction({ action: 'read', maxLength: 20000 }, null);
+    assert.strictEqual(missingTreeRead.ok, true);
+    assert.strictEqual(missingTreeRead.partial, true);
+    assert.strictEqual(missingTreeRead.download.exact, false);
+    assert.strictEqual(missingTreeRead.download.text, chainText);
+    const missingTreeSave = await chainReadLoop.dispatchAction({ action: 'save_download', source: 'read', format: 'md' }, null);
+    assert.strictEqual(missingTreeSave.reason, 'incomplete_source');
+    assert.strictEqual(chainReadSaved.length, 1);
+    frameTreeFails = false;
 
     const chainTableSaved = [];
     const chainTableLoop = newChainLoop(chainTableSaved);
@@ -24943,6 +25136,7 @@ const TEST_SUITES = [
     testParallelChildFrameReadingAndDeterministicOrder,
     testChildFrameResolutionBudgetAndOrder,
     testQueryDistinctCrossOriginFrames,
+    testNestedFrameInChildSession,
     testWaitHiddenReportsUnreadChildFrames,
     testWaitHiddenTimesOutStalledChildFrame,
     testEmptyBlankFramesDoNotConsumeBlankCap,

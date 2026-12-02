@@ -382,6 +382,7 @@ function parseDownloadChunk(source, download) {
   const body = parseExtractedTableBody(download.body, {
     format: download.format,
     hasHeaders: download.hasHeaders !== false,
+    rowCount: download.rowCount,
   });
   if (!body) return null;
   const size = rowsBytes(body.headers ? [body.headers, ...body.rows] : body.rows);
@@ -406,6 +407,9 @@ function appendDownloadChunk(source, prev, chunk) {
 
 function incompleteSourceDetail(source, data) {
   if (!data.exact) {
+    if (source === 'read') {
+      return 'incomplete source: read could not cover all frames. Retry read from the start or use ref to read a specific element, then save.';
+    }
     return 'incomplete source: extract_table was clipped or rendered_only, so it cannot be saved exactly. Narrow the target with ref (and/or raise maxRows up to 1000 / maxLength up to 20000) and extract again from the start, then save.';
   }
   if (!data.fromStart) {
