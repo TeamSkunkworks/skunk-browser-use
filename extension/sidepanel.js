@@ -603,7 +603,10 @@ function connectionStates() {
       banner: {
         icon: 'plug',
         title: t('conn.offline.bannerTitle'),
-        text: [t('conn.offline.textBefore'), { code: 'npm start' }, t('conn.offline.textAfter')],
+        text: [
+          t('conn.offline.textBefore'), { code: 'npm start' }, t('conn.offline.textAfter'),
+          ' ', t('diag.bridge.extensionId', { extensionId: chrome.runtime.id }),
+        ],
         retry: retryReconnect,
       },
     },
@@ -830,7 +833,6 @@ async function init() {
   if (drawerPortInput) drawerPortInput.value = port;
   bridgeAddrText.textContent = `ws://${bridgeClient.host}:${bridgeClient.port}`;
   contextIcon.innerHTML = icon('globe', 14);
-  let token = stored.bridgeToken;
 
   agentBackendPreference = normalizeAgentBackend(stored.agentBackend);
   drawerBackendSelect.value = agentBackendPreference;
@@ -914,26 +916,18 @@ async function init() {
   await loadHistorySettings();
   toggleSchedFields();
 
-  if (!token) {
-    const fetched = await fetchBridgeToken();
-    if (typeof fetched === 'string') {
-      token = fetched;
-      await chrome.storage.local.set({ bridgeToken: token });
-    }
-  }
-
-  if (token) {
-    drawerTokenInput.value = token;
-    bridgeClient.setToken(token);
+  if (stored.bridgeToken) {
+    drawerTokenInput.value = stored.bridgeToken;
+    bridgeClient.setToken(stored.bridgeToken);
   }
 
   bridgeClient.onStatusChange = handleBridgeStatus;
   bridgeClient.onAgentAuthFailure = (backend) => statusVerifier.markLoginRequired(backend, agentState);
 
   setupEventListeners();
-  await refreshActiveTab();
-  await connectBridge();
   setupBackgroundCommunication();
+  refreshActiveTab();
+  await connectBridge();
 }
 
 async function loadHistorySettings() {
@@ -966,13 +960,15 @@ let reconnectDelayMs = 5000;
 async function fetchBridgeToken() {
   try {
     const port = bridgeClient.port || 8765;
-    const resp = await fetch(`http://127.0.0.1:${port}/token`);
+    const resp = await fetch(`http://127.0.0.1:${port}/token`, {
+      signal: AbortSignal.timeout(5000),
+    });
     if (resp.ok) {
       const data = await resp.json();
       return data.token || null;
     }
     if (resp.status === 401 || resp.status === 403) {
-      return { mismatch: true };
+      return { denied: true };
     }
   } catch {}
   return null;
@@ -1040,53 +1036,57 @@ async function connectBridgeOnce(silent, { skipStatus = false } = {}) {
     setConnectionState('connecting');
   }
 
-  let tokenMismatch = false;
-  try {
-    await openBridgeSocket(skipStatus);
-    if (revision !== bridgeClient.endpointRevision || !bridgeClient.isConnected) return false;
-    resetAutoReconnect();
+  if (bridgeClient.token) {
+    try {
+      await openBridgeSocket(skipStatus);
+      if (revision !== bridgeClient.endpointRevision || !bridgeClient.isConnected) return false;
+      resetAutoReconnect();
 
-    setBridgeIndicator(true);
-    if (!skipStatus) await verifyAgentStatus();
-    return revision === bridgeClient.endpointRevision && bridgeClient.isConnected;
-  } catch {
-    if (revision !== bridgeClient.endpointRevision) return false;
-    const fetched = await fetchBridgeToken();
-    if (revision !== bridgeClient.endpointRevision) return false;
-    if (typeof fetched === 'string' && fetched !== bridgeClient.token) {
-      bridgeClient.setToken(fetched);
-      revision = bridgeClient.endpointRevision;
-      if (drawerTokenInput) drawerTokenInput.value = fetched;
-      await chrome.storage.local.set({ bridgeToken: fetched });
+      setBridgeIndicator(true);
+      if (!skipStatus) await verifyAgentStatus();
+      return revision === bridgeClient.endpointRevision && bridgeClient.isConnected;
+    } catch {
       if (revision !== bridgeClient.endpointRevision) return false;
-      try {
-        await openBridgeSocket(skipStatus);
-        if (revision !== bridgeClient.endpointRevision || !bridgeClient.isConnected) return false;
-        resetAutoReconnect();
-        setBridgeIndicator(true);
-        if (!skipStatus) await verifyAgentStatus();
-        return revision === bridgeClient.endpointRevision && bridgeClient.isConnected;
-      } catch {
-        if (revision !== bridgeClient.endpointRevision) return false;
-        tokenMismatch = true;
-      }
-    } else if (fetched?.mismatch || (typeof fetched === 'string' && fetched === bridgeClient.token)) {
+    }
+  }
+
+  let tokenMismatch = false;
+  const previousInput = drawerTokenInput.value;
+  const fetched = await fetchBridgeToken();
+  if (revision !== bridgeClient.endpointRevision) return false;
+  if (typeof fetched === 'string' && fetched !== bridgeClient.token) {
+    bridgeClient.setToken(fetched);
+    revision = bridgeClient.endpointRevision;
+    if (drawerTokenInput.value === previousInput) drawerTokenInput.value = fetched;
+    await chrome.storage.local.set({ bridgeToken: fetched });
+    if (revision !== bridgeClient.endpointRevision) return false;
+    try {
+      await openBridgeSocket(skipStatus);
+      if (revision !== bridgeClient.endpointRevision || !bridgeClient.isConnected) return false;
+      resetAutoReconnect();
+      setBridgeIndicator(true);
+      if (!skipStatus) await verifyAgentStatus();
+      return revision === bridgeClient.endpointRevision && bridgeClient.isConnected;
+    } catch {
+      if (revision !== bridgeClient.endpointRevision) return false;
       tokenMismatch = true;
     }
-
-    if (!silent) {
-      setBridgeIndicator(false);
-      if (tokenMismatch) {
-        setAgyBadge(t('conn.token.title'), 'offline');
-        setConnectionState('token');
-      } else {
-        setAgyBadge(t('agy.badge.offline'));
-        setConnectionState('offline');
-      }
-      scheduleAutoReconnect();
-    }
-    return false;
+  } else if (typeof fetched === 'string' && fetched === bridgeClient.token) {
+    tokenMismatch = true;
   }
+
+  if (!silent) {
+    setBridgeIndicator(false);
+    if (tokenMismatch) {
+      setAgyBadge(t('conn.token.title'), 'offline');
+      setConnectionState('token');
+    } else {
+      setAgyBadge(t('agy.badge.offline'));
+      setConnectionState('offline');
+    }
+    scheduleAutoReconnect();
+  }
+  return false;
 }
 
 function handleBridgeStatus(connected, endpointChanged = false) {
@@ -1192,6 +1192,7 @@ async function runDiagnostics(force) {
         return false;
       },
       fetchBridgeToken,
+      extensionId: chrome.runtime.id,
       checkStatus: (options) => socket === bridgeClient.ws && bridgeClient.isConnected ? verifyAgentStatus(options) : undefined,
       backend: effectiveAgentBackend(),
       historyStore: runHistoryStore,

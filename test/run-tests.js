@@ -3623,10 +3623,10 @@ async function testStatusTimeoutKeepsLateResult() {
     const forced = verifier.verify({ force: true });
     const forcedId = lastStatusId(socket);
     await verifier.verify();
-    assert.deepStrictEqual(states, ['error']);
+    assert.deepStrictEqual(states, ['checkTimeout']);
     answerStatus(socket, forcedId, { installed: true, loggedIn: true, availableModels: ['m1'] });
     await forced;
-    assert.deepStrictEqual(states, ['error', 'ready']);
+    assert.deepStrictEqual(states, ['checkTimeout', 'ready']);
   } finally {
     socket.restore();
   }
@@ -6678,6 +6678,33 @@ async function testPageReading() {
   );
   assert.strictEqual(htmlExtract.ok, true);
   assert.deepStrictEqual(htmlExtract.table, { headers: ['Name', 'Score'], rows: [['Ann Lee', '10'], ['Bo', '7']] });
+
+  const shadowHost = { tagName: 'DIV', parentElement: tableBody };
+  const modal = {
+    tagName: 'DIALOG',
+    nodeType: 1,
+    matches: (selector) => modalOpen && selector === 'dialog:modal',
+    getRootNode: () => shadowHost.shadowRoot,
+  };
+  const modalTable = {
+    tagName: 'TABLE',
+    getAttribute: () => null,
+    parentElement: modal,
+    rows: [tableRow([tableCell('Dialog value')])],
+  };
+  let modalOpen = false;
+  let modalHasTable = true;
+  shadowHost.shadowRoot = {
+    host: shadowHost,
+    querySelectorAll: (selector) => (selector === '*' && modalHasTable ? [modal, modalTable] : [modal]),
+  };
+  const extractShadow = new Function('document', `return ${buildExtractTableScript()}`);
+  const shadowDocument = tableDocument([htmlTable, shadowHost]);
+  assert.deepStrictEqual(extractShadow(shadowDocument).table, htmlExtract.table);
+  modalOpen = true;
+  assert.deepStrictEqual(extractShadow(shadowDocument).table, { headers: null, rows: [['Dialog value']] });
+  modalHasTable = false;
+  assert.deepStrictEqual(extractShadow(shadowDocument), { ok: false, reason: 'no_table', hasActiveModal: true });
 
   const ariaGrid = { tagName: 'DIV', getAttribute: (attr) => (attr === 'role' ? 'grid' : null) };
   const ariaCell = (text, role) => ({ tagName: 'DIV', innerText: text, getAttribute: (attr) => (attr === 'role' ? role : null) });
