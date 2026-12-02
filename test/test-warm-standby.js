@@ -128,6 +128,98 @@ test('panel throttles preparation while typing and retries after idle expiry', (
   assert.equal(calls.length, 5);
 });
 
+test('scheduled and MCP runs keep manual conversation and history separate', async () => {
+  const source = fs.readFileSync(new URL('../extension/sidepanel.js', import.meta.url), 'utf8');
+  const start = source.indexOf('async function executeAgentTurn(');
+  const end = source.indexOf('\n}', source.indexOf('async function saveTurnToHistory(', start)) + 2;
+  const submitHelpersStart = source.indexOf('function releaseSubmit(', end);
+  const submitHelpersEnd = source.indexOf('async function handleUserSubmit(', submitHelpersStart);
+  const queries = [];
+  const history = [];
+  const closedConversations = [];
+  const noop = () => {};
+  const context = vm.createContext({
+    conversationId: 'manual-session',
+    threadTurns: [],
+    historyThreadId: null,
+    chatGeneration: 0,
+    activeSubmit: null,
+    bridgeClient: { endConversation: (id) => closedConversations.push(id) },
+    chrome: { storage: { local: { get: async () => ({}) } } },
+    cdpController: {},
+    DEFAULT_EXEC_SCOPE: 'default',
+    execScope: 'manual',
+    RISKY_HOST_RULES_KEY: 'riskyHostRules',
+    normalizeRiskyHostRules: () => [],
+    positiveTokenBudget: noop,
+    drawerVisionToggle: null,
+    drawerHistoryMaskToggle: null,
+    userInstructions: '',
+    applyUserInstructionsToScheduled: false,
+    instructionsForRun: noop,
+    secretVault: createSecretVault(),
+    AgentLoop: class {
+      observedHosts = new Set();
+
+      async start(query) {
+        queries.push(query);
+        return { ok: true, text: `${query.goal} 답변` };
+      }
+    },
+    describeRunResult: (result) => result,
+    activeBatch: null,
+    currentAgentLoop: null,
+    runActive: false,
+    preparedStandby: false,
+    submitGate: { leave: noop },
+    renderInThreadDone: (text, turn) => Object.assign(turn, { outcome: 'done', answerText: text }),
+    renderInThreadError: (message) => assert.fail(message),
+    hideExtractSaveTools: noop,
+    setRunningUI: noop,
+    showExtractSaveTool: noop,
+    finishTurn: noop,
+    refreshSecretVault: async () => {},
+    runHistoryStore: {
+      async recordTurn(record) {
+        const id = record.threadId ?? `thread-${history.length}`;
+        history.push({ ...record, id });
+        return { id };
+      },
+    },
+    notifyScheduledRunFinished: noop,
+    notifyInteractiveRun: noop,
+    containsSecretReference: () => false,
+    boundTabId: 1,
+    finishRunGif: noop,
+    refreshActiveTab: noop,
+  });
+  vm.runInContext(source.slice(start, end) + source.slice(submitHelpersStart, submitHelpersEnd), context);
+  const run = (goal, options) => context.executeAgentTurn(
+    goal,
+    { card: { classList: { remove: noop } } },
+    { agent: {}, ...options },
+    { conversationId: 'manual-session' },
+  );
+  await run('수동 첫 질문');
+  await run('예약 목표', { isScheduled: true });
+  await run('MCP 목표', { mcp: true, mcpGoal: true });
+  await run('MCP 단축어', { mcp: true });
+  await run('수동 후속 질문');
+
+  assert.deepEqual(queries.map((query) => query.conversationId), ['manual-session', '', '', '', 'manual-session']);
+  assert.deepEqual(closedConversations, []);
+  assert.deepEqual(structuredClone(queries.map((query) => query.threadContext)), [
+    [], [], [], [], [{ goal: '수동 첫 질문', result: '수동 첫 질문 답변' }],
+  ]);
+  assert.deepEqual(history.map(({ id, turn }) => [id, turn.result]), [
+    ['thread-0', '수동 첫 질문 답변'],
+    ['thread-1', '예약 목표 답변'],
+    ['thread-2', 'MCP 목표 답변'],
+    ['thread-3', 'MCP 단축어 답변'],
+    ['thread-0', '수동 후속 질문 답변'],
+  ]);
+});
+
 test('idle and standby timers do not retain the event loop', async (t) => {
   const timers = [];
   const schedule = globalThis.setTimeout;

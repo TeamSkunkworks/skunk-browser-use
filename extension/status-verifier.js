@@ -36,9 +36,9 @@ export function createStatusVerifier({
           };
       onStatus?.(status);
 
-      if (status.reason === 'unsupported') {
+      if (status.reason === 'unsupported' || status.reason === 'incompatible') {
         onBadgeChange?.(t('diag.login.unsupported'), 'warning');
-        onStateChange?.('unsupported');
+        onStateChange?.(status.reason);
       } else if (!status.loggedIn && CHECK_FAILURE_STATES[status.reason]) {
         onBadgeChange?.(t('agy.badge.checkFailed'), 'warning');
         onStateChange?.(CHECK_FAILURE_STATES[status.reason]);
@@ -67,8 +67,17 @@ export function createStatusVerifier({
     lastAppliedSeq = ++verifySeq;
   }
 
+  function markLoginRequired(backend, status) {
+    if (backend !== status.backend) return;
+    reset();
+    onStatus?.({ ...status, loggedIn: false, reason: 'notLoggedIn' });
+    onBadgeChange?.(t('agy.badge.notLoggedIn'), 'warning');
+    onStateChange?.('notLoggedIn');
+  }
+
   return {
     verify,
     reset,
+    markLoginRequired,
   };
 }

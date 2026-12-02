@@ -202,6 +202,7 @@ export class BridgeClient {
       }
 
       if (msg.type === 'action_result' && msg.id) {
+        if (msg.success === false && msg.authFailedBackend) this.onAgentAuthFailure?.(msg.authFailedBackend);
         const handler = this.pendingRequests.get(msg.id);
         if (handler) {
           handler.resolve(msg);
@@ -276,7 +277,7 @@ export class BridgeClient {
     });
   }
 
-  async queryAction(params, { signal, onAbortedResult } = {}) {
+  async queryAction(params, { signal, onAbortedResult, onSent } = {}) {
     const abortedError = () => Object.assign(new Error('질의가 취소되었습니다.'), {
       name: 'AbortError',
       aborted: true,
@@ -342,6 +343,7 @@ export class BridgeClient {
           id,
           ...buildQueryActionPayload(params),
         }));
+        onSent?.();
       } catch (err) {
         finish(reject, err);
       }
