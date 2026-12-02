@@ -7049,6 +7049,27 @@ async function testPageReading() {
   assert.ok(found.template.includes('{query}'), 'The search template keeps a raw {query} token');
   assert.strictEqual(found.fields[0].ref, 3);
 
+  const searchNode = (tagName, attrs, props = {}) => ({
+    tagName,
+    getAttribute: (attr) => attrs[attr] ?? null,
+    getBoundingClientRect: search.getBoundingClientRect,
+    ...props,
+  });
+  const opener = searchNode('BUTTON', { 'aria-label': '검색 열기', 'data-agy-ref': '4' }, { innerText: '⌕' });
+  const unrelated = searchNode('BUTTON', { 'data-agy-ref': '5' }, { innerText: '메뉴' });
+  const readOnly = searchNode('INPUT', { type: 'search', 'data-agy-ref': '6' }, { readOnly: true });
+  const staticBox = searchNode('DIV', { role: 'searchbox', 'data-agy-ref': '7' });
+  const editor = searchNode('DIV', { role: 'searchbox', 'aria-label': '상품 검색', 'data-agy-ref': '8' }, {
+    isContentEditable: true,
+    closest: () => form,
+  });
+  const nodes = [opener, unrelated, readOnly, staticBox];
+  const findSearch = new Function('document', 'window', `return ${buildFindSearchScript()}`);
+  const searchDetail = () => formatSearchDetail(findSearch({ querySelectorAll: () => nodes }, searchWindow));
+  assert.equal(searchDetail(), 'searchable=true\ntoggle ref=4 "검색 열기"');
+  nodes.push(editor);
+  assert.equal(searchDetail(), 'searchable=true\nfield ref=8 hidden=false "상품 검색"');
+
   const toolsDoc = {
     modelContext: {
       tools: [{
