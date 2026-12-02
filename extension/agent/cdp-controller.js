@@ -2352,7 +2352,7 @@ export class CdpController {
       }
     }
 
-    return { visited: results.length, unread, capSkipped, uncertainBlankCount, hasReadFailure, results, frameParents };
+    return { visited: results.length, unread, capSkipped, uncertainBlankCount, hasReadFailure, results, frameParents, frameTreeUnavailable: !tree?.frameTree?.frame?.id };
   }
 
   async childMainFrame(target, commandOptions = {}) {
@@ -3893,7 +3893,7 @@ export class CdpController {
   async readFrameTexts(target) {
     const hasSecrets = Boolean(this.storedSecretsByTab.get(target.tabId)?.size);
     const blocks = [];
-    const { unread, uncertainBlankCount = 0, results = [] } = await this.eachChildFrame(target, { filter: readableFrameUrl, timeoutMs: FRAME_READ_TIMEOUT_MS }, async (scope, meta) => {
+    const { unread, uncertainBlankCount = 0, results = [], frameTreeUnavailable } = await this.eachChildFrame(target, { filter: readableFrameUrl, timeoutMs: FRAME_READ_TIMEOUT_MS }, async (scope, meta) => {
       const frameUrl = hasSecrets ? (meta.url || await this.frameUrlForScope(scope)) : '';
       const storedSecretValues = hasSecrets ? this.storedSecretValuesForTab(target.tabId, frameUrl) : [];
       const read = await this.evaluate(scope.target, buildReadTextScript(undefined, scope.contextId ? storedSecretValues : []), { contextId: scope.contextId });
@@ -3903,7 +3903,9 @@ export class CdpController {
     for (const item of results) {
       if (item.value) blocks.push(item.value);
     }
-    return { text: blocks.join('\n'), notes: unreadFrameNotes(unread, uncertainBlankCount) };
+    const notes = unreadFrameNotes(unread, uncertainBlankCount);
+    if (frameTreeUnavailable) notes.push('[프레임 목록을 확인하지 못했습니다.]');
+    return { text: blocks.join('\n'), notes };
   }
 
   async readText(tabId, { ref, cursor, maxLength, frameId, sessionId } = {}) {

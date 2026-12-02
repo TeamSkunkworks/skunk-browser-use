@@ -22622,8 +22622,10 @@ async function testSaveDownloadAction() {
     readCdp.withSession = async (tabId, run) => run({ tabId });
     readCdp.scopeFor = async () => ({});
     let frameTimesOut = false;
+    let frameTreeFails = false;
     readCdp.sendCommand = async (_target, method) => {
       if (method === 'Page.getFrameTree') {
+        if (frameTreeFails) throw new Error('frame tree unavailable');
         return { frameTree: {
           frame: { id: 'main', url: 'https://example.com/chain' },
           childFrames: [{ frame: { id: 'child', url: 'https://example.com/frame' } }],
@@ -22704,6 +22706,17 @@ async function testSaveDownloadAction() {
     assert.match(partialReadSave.detail, /read could not cover all frames/);
     assert.deepStrictEqual(partialReadSaved, []);
     frameTimesOut = false;
+
+    frameTreeFails = true;
+    const missingTreeRead = await chainReadLoop.dispatchAction({ action: 'read', maxLength: 20000 }, null);
+    assert.strictEqual(missingTreeRead.ok, true);
+    assert.strictEqual(missingTreeRead.partial, true);
+    assert.strictEqual(missingTreeRead.download.exact, false);
+    assert.strictEqual(missingTreeRead.download.text, chainText);
+    const missingTreeSave = await chainReadLoop.dispatchAction({ action: 'save_download', source: 'read', format: 'md' }, null);
+    assert.strictEqual(missingTreeSave.reason, 'incomplete_source');
+    assert.strictEqual(chainReadSaved.length, 1);
+    frameTreeFails = false;
 
     const chainTableSaved = [];
     const chainTableLoop = newChainLoop(chainTableSaved);
