@@ -1,5 +1,6 @@
 import { clipSnippet, clipText, publicPageUrl } from './agent/page-tools.js';
 import { getLocale, t } from './i18n.js';
+import { summarizeBatchOutcome } from './shortcut-batch.js';
 
 export const LEGACY_HISTORY_KEY = 'runHistory';
 export const HISTORY_INDEX_KEY = 'runHistoryIndex';
@@ -788,6 +789,11 @@ export class RunHistoryStore {
           hasTokens,
           threadId: thread.id,
         });
+        if (row.status === 'stopped' || (parent.batch.rows.length === parent.batch.totalRows
+          && parent.batch.rows.every((item) => item.status === 'done' || item.status === 'error'))) {
+          parent.batch.outcome = summarizeBatchOutcome(parent.batch.rows);
+          delete parent.batch.inProgress;
+        }
         parent.updatedAt = now;
         await this.writeThread(parent, index.filter((entry) => entry.id !== parent.id), settings, now, parentSummary, thread);
         return thread;

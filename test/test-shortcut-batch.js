@@ -985,3 +985,42 @@ test('a reopened panel can read completed batch rows after the executing panel d
     globalThis.chrome = prevChrome;
   }
 });
+
+for (const outcome of ['done', 'error', 'stopped']) {
+  test(`completed batch rows retain the ${outcome} summary when the final save fails`, async () => {
+    const prevChrome = globalThis.chrome;
+    globalThis.chrome = createMockChromeStorage();
+    try {
+      const writer = new RunHistoryStore();
+      const storage = globalThis.chrome.storage.local;
+      const batchId = 'b_final_save_failed';
+      const rows = [{ index: 1, input: 'first', status: 'running', outcome: 'stopped' }];
+      if (outcome === 'stopped') {
+        rows.push({ index: 2, input: 'second', status: 'cancelled', outcome: 'stopped' });
+      }
+      const batch = { batchId, goal: 'batch', rows };
+      await writer.withActiveBatch(batchId, async () => {
+        await writer.recordBatch({ ...batch, inProgress: true, outcome: 'stopped', now: 1 });
+        await writer.recordTurn({
+          batchMeta: { batchId, parentThreadId: batchId, rowIndex: 1 },
+          turn: { goal: 'first', startedAt: 1, endedAt: 2, outcome, result: 'saved result', steps: [] },
+          now: 2,
+        });
+        storage.set = async () => { throw new Error('final save failed'); };
+        await assert.rejects(writer.recordBatch({
+          ...batch, threadId: batchId, rows: (await writer.get(batchId)).batch.rows, outcome, now: 3,
+        }), /final save failed/);
+      });
+      const reader = new RunHistoryStore();
+      const saved = (await reader.get(batchId)).batch;
+      assert.equal(saved.inProgress, undefined);
+      assert.equal(saved.outcome, outcome);
+      assert.equal(saved.rows[0].result, 'saved result');
+      const entries = searchThreads(await reader.list(), 'batch', { outcome });
+      assert.deepEqual(entries.map(({ id }) => id), [batchId]);
+      assert.equal(summarizeHistoryPeriod(entries, 7, 3)[0].outcomes[outcome], 1);
+    } finally {
+      globalThis.chrome = prevChrome;
+    }
+  });
+}
