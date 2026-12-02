@@ -8,6 +8,7 @@ import { formatTokenCount } from '../extension/agent/run-metrics.js';
 import { summarizeThread } from '../extension/run-history.js';
 
 const LOCAL_TOKEN = 'local-token-value';
+const EXTENSION_ID = 'abcdefghijklmnopabcdefghijklmnop';
 const ROW_KEYS = ['bridge', 'token', 'agyPath', 'agyLogin', 'usage', 'budget'];
 
 function bridge({ connected = true, connectError = null, token = LOCAL_TOKEN } = {}) {
@@ -55,6 +56,7 @@ function run(overrides = {}) {
     bridgeClient,
     connect: () => connectClient(bridgeClient),
     fetchBridgeToken: async () => LOCAL_TOKEN,
+    extensionId: EXTENSION_ID,
     checkStatus: async () => readyStatus(),
     historyStore: historyStore(),
     tokenBudget: null,
@@ -294,13 +296,25 @@ test('marks the token as a mismatch when the served token differs from the clien
   assert.ok(rows.token.guidance);
 });
 
-test('treats a missing served token as unknown instead of a mismatch', async () => {
-  const rows = byKey(await run({
-    bridgeClient: bridge({ connected: false, connectError: new Error('refused') }),
-    fetchBridgeToken: async () => null,
-  }));
-  assert.equal(rows.token.state, 'skip');
-});
+for (const [name, fetchBridgeToken, state] of [
+  ['unreadable response', async () => { throw new TypeError('Failed to fetch'); }, 'skip'],
+  ['missing response', async () => null, 'skip'],
+  ['denied request', async () => ({ denied: true }), 'fail'],
+]) {
+  test(`shows both connection checks for a ${name} without claiming a token mismatch`, async () => {
+    const rows = byKey(await run({
+      bridgeClient: bridge({ connected: false, connectError: new Error('connection failed') }),
+      fetchBridgeToken,
+    }));
+    assert.equal(rows.bridge.state, 'fail');
+    assert.match(rows.bridge.guidance, /브리지가 실행 중인지.*포트/);
+    assert.match(rows.bridge.guidance, /chrome:\/\/extensions/);
+    assert.ok(rows.bridge.guidance.includes(EXTENSION_ID));
+    assert.match(rows.bridge.guidance, /AGY_EXTENSION_ID/);
+    assert.equal(rows.token.state, state);
+    assert.notEqual(rows.token.value, t('diag.token.mismatch'));
+  });
+}
 
 test('never exposes either token value in any row', async () => {
   const rows = await run({
