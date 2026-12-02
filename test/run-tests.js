@@ -962,6 +962,33 @@ async function testSensitiveDataMasking() {
     generationDoc.defaultView.performance.timeOrigin = 2;
     assert.notEqual(fingerprintOfDoc(generationDoc, true).fingerprint, generationBefore);
 
+    const cacheWindow = { innerHeight: 800 };
+    const readCacheKey = new Function('document', 'location', 'window', 'NodeFilter', `return ${getPageFingerprintScript({ externalFrames: true })}`);
+    const sliderAttrs = { role: 'slider', 'aria-valuenow': '7', 'aria-valuemin': '1', 'aria-valuemax': '10' };
+    const slider = { ...makeControl('Rating'), getAttribute: (name) => sliderAttrs[name] ?? null };
+    const controls = [makeControl('Save'), slider];
+    const inner = makeDoc({ controls });
+    const frame = makeFrame(inner);
+    const doc = makeDoc({ frames: [frame] });
+    const keyOf = () => readCacheKey(doc, { href: doc.URL }, cacheWindow, { SHOW_TEXT: 4 }).fingerprint;
+    const changesKey = (change) => {
+      const before = keyOf();
+      assert.ok(before);
+      assert.equal(keyOf(), before);
+      change();
+      assert.notEqual(keyOf(), before);
+    };
+    changesKey(() => { controls[0] = makeControl('Save'); });
+    changesKey(() => { frame.contentDocument = makeDoc({ controls: [...controls] }); });
+    frame.contentDocument.activeElement = controls[0];
+    changesKey(() => { frame.contentDocument.activeElement = slider; });
+    changesKey(() => { sliderAttrs['aria-valuetext'] = '7 of 10'; });
+    changesKey(() => { sliderAttrs['aria-valuenow'] = '8'; });
+    changesKey(() => { sliderAttrs['aria-valuemin'] = '2'; });
+    changesKey(() => { sliderAttrs['aria-valuemax'] = '12'; });
+    const crowdedControls = makeDoc({ controls: Array.from({ length: 3001 }, () => controls[0]) });
+    assert.equal(fingerprintOfDoc(crowdedControls, true).fingerprint, '');
+
     const withFrameset = (inner, options) => makeDoc({ frames: [{ ...makeFrame(inner, options), tagName: 'FRAME' }] });
     const framesetBase = fingerprintOfDoc(withFrameset(makeDoc({ controls: [makeControl('card')] })));
     assert.ok(framesetBase, 'a readable same-origin frameset frame must produce a fingerprint');

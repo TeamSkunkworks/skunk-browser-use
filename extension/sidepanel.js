@@ -421,7 +421,7 @@ function setRadioValue(name, value) {
 
 const cdpController = new CdpController();
 const scheduler = new SchedulerManager();
-const bridgeClient = new BridgeClient();
+const bridgeClient = new BridgeClient({ statusTimeoutMs: 22000 });
 bridgeClient.onMcpRequest = (msg, socket) => {
   handleIncomingMcp(msg, socket).catch((err) => {
     bridgeClient.replyMcp({ id: msg?.id, ok: false, error: secretVault.redact(err?.message || t('panel.requestFailed')) }, socket);
@@ -640,6 +640,11 @@ function connectionStates() {
       dot: 'warning',
       title: t('diag.login.unsupported'),
       banner: { icon: 'alert', title: t('conn.unsupported.title', params), text: [t('conn.unsupported.text', params)], retry: retryCheck },
+    },
+    incompatible: {
+      dot: 'warning',
+      title: t('diag.login.unsupported'),
+      banner: { icon: 'alert', title: t('diag.login.unsupported'), text: [t('conn.incompatible.text', params)], retry: retryCheck },
     },
     checkFailed: {
       dot: 'warning',
@@ -922,6 +927,7 @@ async function init() {
   }
 
   bridgeClient.onStatusChange = handleBridgeStatus;
+  bridgeClient.onAgentAuthFailure = (backend) => statusVerifier.markLoginRequired(backend, agentState);
 
   setupEventListeners();
   await refreshActiveTab();
@@ -1117,7 +1123,7 @@ const statusVerifier = createStatusVerifier({
 });
 
 function setAgentStatus(status = { installed: false, loggedIn: false }) {
-  if (agentState.backend !== status.backend) preparedStandby = false;
+  if (agentState.backend !== status.backend || !status.loggedIn) preparedStandby = false;
   agentState = status;
   drawerCliLabel.textContent = `${agentCliName(effectiveAgentBackend())} CLI`;
   renderGrokAvailability();

@@ -12,7 +12,17 @@ async function checkStatus({ cli }) {
     const { code, stdout, stderr } = await runAgentProcess(cli, ['auth', 'status'], { backend: 'claude', timeoutMs: 10_000 });
     let status;
     try { status = JSON.parse(stdout); } catch {}
-    if (code === 0 && status?.loggedIn === true) return { installed: true, loggedIn: true };
+    if (code === 0 && status?.loggedIn === true) {
+      const version = await runAgentProcess(cli, ['--version'], { backend: 'claude', timeoutMs: 5_000 });
+      const match = /^(\d+)\.(\d+)\.(\d+)(?=\s|$)/.exec(version.stdout.trim());
+      if (version.code === 0 && match) {
+        const [, major, minor, patch] = match.map(Number);
+        if (major > 2 || (major === 2 && (minor > 1 || (minor === 1 && patch >= 169)))) {
+          return { installed: true, loggedIn: true };
+        }
+      }
+      return { installed: true, loggedIn: false, reason: 'incompatible', error: 'Update Claude Code to 2.1.169 or later for --safe-mode.' };
+    }
     if (status?.loggedIn === false || AUTH_FAILURE.test(stderr)) {
       return { installed: true, loggedIn: false, reason: 'notLoggedIn', error: 'Run claude auth login or configure credentials for Claude Code.' };
     }
