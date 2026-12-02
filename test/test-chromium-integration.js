@@ -4604,6 +4604,32 @@ run('find_search: label for·감싼 label·aria-labelledby·열린 shadow root�
   }
 });
 
+run('find_search: 입력창을 만들기 전에는 검색 버튼을, 연 뒤에는 편집 가능한 검색창을 찾는다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`
+      <button id="open" aria-label="검색 열기">⌕</button>
+      <button>메뉴</button>
+      <div role="searchbox">편집 불가</div>
+      <input type="search" hidden>
+      <div id="panel"></div>
+      <script>
+        document.querySelector('#open').onclick = () => {
+          document.querySelector('#panel').innerHTML = '<div role="searchbox" contenteditable aria-label="상품 검색"></div>';
+        };
+      </script>
+    `);
+    await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const closed = await ctl.findSearch(TAB_ID);
+    assert.equal(closed.ok, true);
+    assert.match(closed.detail, /^searchable=true\ntoggle ref=[1-9]\d* "검색 열기"$/);
+    await page.getByRole('button', { name: '검색 열기' }).click();
+    await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const open = await ctl.findSearch(TAB_ID);
+    assert.equal(open.ok, true);
+    assert.match(open.detail, /^searchable=true\nfield ref=[1-9]\d* hidden=false "상품 검색"$/);
+  }),
+);
+
 run('find_search: 최상위 문서에 검색 입력이 없으면 자식 프레임의 검색 입력을 찾고 프레임을 표시한다', () =>
   withController('/search-frame-host', async ({ ctl }) => {
     await ctl.takeSnapshot(TAB_ID, { vision: false });
@@ -6935,6 +6961,39 @@ run('표 추출 모달 native: inert 조상 안에서 열린 dialog의 표를 �
     assert.equal(result.ok, true, JSON.stringify(result));
     assert.deepStrictEqual(tableRows(result.detail), [['모달 머리'], ['모달 표 값']]);
     assert.ok(endsTable(result.detail), result.detail);
+  }));
+
+run('표 추출 모달 shadow: 열린 모달 안에서만 표를 찾고 닫으면 배경 표와 프레임을 다시 탐색한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent('<table id="background"><tr><td>배경 표</td></tr></table><div id="host"></div>'
+      + '<iframe srcdoc="<table><tr><td>프레임 표</td></tr></table>"></iframe>');
+    await page.frameLocator('iframe').locator('td').waitFor();
+    await page.evaluate(() => {
+      const outer = document.getElementById('host').attachShadow({ mode: 'open' });
+      outer.innerHTML = '<div></div>';
+      const inner = outer.firstElementChild.attachShadow({ mode: 'open' });
+      inner.innerHTML = '<dialog><button>닫기</button><table><tr><td>모달 표</td></tr></table></dialog>';
+    });
+
+    const background = await ctl.extractTable(TAB_ID, {});
+    assert.equal(background.ok, true, JSON.stringify(background));
+    assert.deepStrictEqual(tableRows(background.detail), [['배경 표']]);
+
+    const dialog = page.locator('#host dialog');
+    await dialog.evaluate((node) => node.showModal());
+    const modal = await ctl.extractTable(TAB_ID, {});
+    assert.equal(modal.ok, true, JSON.stringify(modal));
+    assert.deepStrictEqual(tableRows(modal.detail), [['모달 표']]);
+
+    await dialog.evaluate((node) => node.querySelector('table').remove());
+    assert.deepStrictEqual(await ctl.extractTable(TAB_ID, {}), { ok: false, reason: 'no_table' });
+
+    await dialog.evaluate((node) => node.close());
+    await page.locator('#background').evaluate((node) => node.remove());
+    const frame = await ctl.extractTable(TAB_ID, {});
+    assert.equal(frame.ok, true, JSON.stringify(frame));
+    assert.match(frame.detail, /^source=frame about:srcdoc /);
+    assert.deepStrictEqual(tableRows(frame.detail), [['프레임 표']]);
   }));
 
 run('표 추출: aria-colindex로 건너뛴 열은 빈 칸으로 열 위치를 보존한다', () =>

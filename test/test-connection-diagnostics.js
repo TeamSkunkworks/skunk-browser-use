@@ -8,6 +8,7 @@ import { formatTokenCount } from '../extension/agent/run-metrics.js';
 import { summarizeThread } from '../extension/run-history.js';
 
 const LOCAL_TOKEN = 'local-token-value';
+const EXTENSION_ID = 'abcdefghijklmnopabcdefghijklmnop';
 const ROW_KEYS = ['bridge', 'token', 'agyPath', 'agyLogin', 'usage', 'budget'];
 
 function bridge({ connected = true, connectError = null, token = LOCAL_TOKEN } = {}) {
@@ -55,6 +56,7 @@ function run(overrides = {}) {
     bridgeClient,
     connect: () => connectClient(bridgeClient),
     fetchBridgeToken: async () => LOCAL_TOKEN,
+    extensionId: EXTENSION_ID,
     checkStatus: async () => readyStatus(),
     historyStore: historyStore(),
     tokenBudget: null,
@@ -126,6 +128,53 @@ test('port and token changes discard old status and diagnostics wait for the new
   assert.deepEqual(states, ['ready']);
   assert.equal(rows.bridge.state, 'ok');
   assert.equal(rows.token.state, 'ok');
+});
+
+test('only an authentication failure for the selected CLI clears readiness and supersedes pending checks', async (context) => {
+  let socket;
+  const originalWebSocket = globalThis.WebSocket;
+  context.after(() => { globalThis.WebSocket = originalWebSocket; });
+  globalThis.WebSocket = class {
+    static OPEN = 1;
+    readyState = 1;
+    constructor() { socket = this; }
+    send(data) { this.request = JSON.parse(data); }
+  };
+  const client = new BridgeClient({ token: LOCAL_TOKEN });
+  const states = [];
+  let status;
+  const verifier = createStatusVerifier({
+    bridgeClient: client,
+    onStatus: (next) => { status = next; },
+    onStateChange: (state) => states.push(state),
+  });
+  client.onAgentAuthFailure = (backend) => verifier.markLoginRequired(backend, status);
+  const connected = client.connect();
+  socket.onopen();
+  await connected;
+  const receive = (msg) => socket.onmessage({ data: JSON.stringify(msg) });
+  const ready = () => receive({ type: 'status_result', id: socket.request.id, ...readyStatus({ backend: 'claude' }) });
+  const initial = verifier.verify({ backend: 'claude' });
+  ready();
+  await initial;
+  const failure = { type: 'action_result', id: 'query', success: false };
+  receive(failure);
+  receive({ ...failure, authFailedBackend: 'codex' });
+  assert.deepEqual(states, ['ready']);
+
+  const pending = verifier.verify({ backend: 'claude' });
+  receive({ ...failure, authFailedBackend: 'claude' });
+  ready();
+  await pending;
+  assert.equal(client.isConnected, true);
+  assert.equal(status.loggedIn, false);
+  assert.deepEqual(states, ['ready', 'notLoggedIn']);
+
+  const retry = verifier.verify({ backend: 'claude', force: true });
+  ready();
+  await retry;
+  assert.equal(status.loggedIn, true);
+  assert.equal(states.at(-1), 'ready');
 });
 
 test('reports all six checks in order when the bridge is connected and agy is ready', async () => {
@@ -247,13 +296,25 @@ test('marks the token as a mismatch when the served token differs from the clien
   assert.ok(rows.token.guidance);
 });
 
-test('treats a missing served token as unknown instead of a mismatch', async () => {
-  const rows = byKey(await run({
-    bridgeClient: bridge({ connected: false, connectError: new Error('refused') }),
-    fetchBridgeToken: async () => null,
-  }));
-  assert.equal(rows.token.state, 'skip');
-});
+for (const [name, fetchBridgeToken, state] of [
+  ['unreadable response', async () => { throw new TypeError('Failed to fetch'); }, 'skip'],
+  ['missing response', async () => null, 'skip'],
+  ['denied request', async () => ({ denied: true }), 'fail'],
+]) {
+  test(`shows both connection checks for a ${name} without claiming a token mismatch`, async () => {
+    const rows = byKey(await run({
+      bridgeClient: bridge({ connected: false, connectError: new Error('connection failed') }),
+      fetchBridgeToken,
+    }));
+    assert.equal(rows.bridge.state, 'fail');
+    assert.match(rows.bridge.guidance, /브리지가 실행 중인지.*포트/);
+    assert.match(rows.bridge.guidance, /chrome:\/\/extensions/);
+    assert.ok(rows.bridge.guidance.includes(EXTENSION_ID));
+    assert.match(rows.bridge.guidance, /AGY_EXTENSION_ID/);
+    assert.equal(rows.token.state, state);
+    assert.notEqual(rows.token.value, t('diag.token.mismatch'));
+  });
+}
 
 test('never exposes either token value in any row', async () => {
   const rows = await run({

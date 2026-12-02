@@ -301,10 +301,16 @@ function selectActiveModalNodes(doc, modals, styleOf = styleFor(doc)) {
 }
 
 function activeModalsIn(doc, styleOf = styleFor(doc)) {
-  let modals = [];
-  try {
-    modals = Array.from(doc.querySelectorAll('dialog, [aria-modal="true"]')).filter((node) => reachableNode(doc, node, styleOf) && modalDialogNode(node));
-  } catch {}
+  const modals = [];
+  function collect(root) {
+    for (const node of root.querySelectorAll('dialog, [aria-modal="true"]')) {
+      if (modalDialogNode(node) && reachableNode(doc, node, styleOf)) modals.push(node);
+    }
+    for (const node of root.querySelectorAll('*')) {
+      if (node.shadowRoot) collect(node.shadowRoot);
+    }
+  }
+  try { collect(doc); } catch {}
   return selectActiveModalNodes(doc, modals, styleOf);
 }
 

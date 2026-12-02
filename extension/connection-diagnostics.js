@@ -10,6 +10,7 @@ const LOGIN_FAILURE_KEYS = Object.freeze({
   timeout: ['diag.login.timeout', 'diag.login.timeoutGuidance'],
   noModels: ['diag.login.noModels', 'diag.login.noModelsGuidance'],
   unsupported: ['diag.login.unsupported', 'conn.unsupported.text'],
+  incompatible: ['diag.login.unsupported', 'conn.incompatible.text'],
   backendMismatch: ['conn.backendMismatch', 'diag.status.guidance'],
 });
 
@@ -27,10 +28,10 @@ async function connectBridge(bridgeClient, connect) {
   }
 }
 
-function bridgeRow(connected) {
+function bridgeRow(connected, extensionId) {
   return connected
     ? row('bridge', 'ok', t('diag.bridge.connected'))
-    : row('bridge', 'fail', t('diag.bridge.disconnected'), t('diag.bridge.guidance'));
+    : row('bridge', 'fail', t('diag.bridge.disconnected'), `${t('diag.bridge.guidance')} ${t('diag.bridge.extensionId', { extensionId })}`);
 }
 
 async function tokenRow(bridgeClient, fetchBridgeToken, connected) {
@@ -42,6 +43,7 @@ async function tokenRow(bridgeClient, fetchBridgeToken, connected) {
     served = null;
   }
   if (served === null) return row('token', 'skip', t('diag.token.unknown'));
+  if (served?.denied) return row('token', 'fail', t('diag.token.denied'));
   if (typeof served === 'string' && served === bridgeClient.token) return row('token', 'ok', t('diag.token.match'));
   return row('token', 'fail', t('diag.token.mismatch'), t('diag.token.guidance'));
 }
@@ -134,6 +136,7 @@ export async function runConnectionDiagnostics({
   bridgeClient,
   connect,
   fetchBridgeToken,
+  extensionId,
   checkStatus,
   historyStore,
   backend,
@@ -150,7 +153,7 @@ export async function runConnectionDiagnostics({
     readRuns(historyStore),
   ]);
   return [
-    bridgeRow(connected),
+    bridgeRow(connected, extensionId),
     token,
     connected ? cliPathRow(status, params) : skippedRow('agyPath', params),
     connected ? cliLoginRow(status, params) : skippedRow('agyLogin', params),

@@ -368,7 +368,7 @@ export function sanitizePdfFilename(filename, targetTitle = '') {
   return sanitizeDownloadFilename(filename, 'pdf', targetTitle);
 }
 
-export function parseExtractedTableBody(body, { format = 'tsv', hasHeaders = true } = {}) {
+export function parseExtractedTableBody(body, { format = 'tsv', hasHeaders = true, rowCount } = {}) {
   const text = String(body ?? '');
   if (format === 'json') {
     try {
@@ -383,7 +383,7 @@ export function parseExtractedTableBody(body, { format = 'tsv', hasHeaders = tru
     }
   }
   if (format !== 'tsv') return null;
-  if (!text) return { headers: null, rows: [] };
+  if (!text && !hasHeaders && rowCount !== 1) return { headers: null, rows: [] };
   const lines = text.split('\n').map((line) => line.split('\t'));
   return {
     headers: hasHeaders ? (lines[0] || null) : null,
@@ -398,7 +398,7 @@ export function formatDownloadContent(source, data, format) {
     const rows = Array.isArray(data?.rows) ? data.rows : [];
     const headers = Array.isArray(data?.headers) ? data.headers : null;
     if (fmt === 'csv' || fmt === 'tsv') {
-      return serializeTableRows([...(headers ? [headers] : []), ...rows], fmt === 'csv' ? ',' : '\t');
+      return serializeTableRows([...(headers ? [headers] : []), ...rows], fmt === 'csv' ? ',' : '\t', { quoteEmptyRows: true });
     }
     if (fmt === 'json') {
       return JSON.stringify({ headers, rows }, null, 2);

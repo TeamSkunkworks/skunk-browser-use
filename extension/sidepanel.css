@@ -2299,6 +2299,12 @@ textarea.field {
   color: var(--text-3);
 }
 
+.shortcut-watch-detail {
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  line-height: 16px;
+}
+
 .shortcut .icon-btn {
   color: var(--text-3);
 }

@@ -260,7 +260,7 @@ let server;
 let base;
 let browser;
 
-async function openSidepanel({ storage = {}, bridge = null, bridgePort = null, contextGoal = null }, scenario) {
+async function openSidepanel({ storage = {}, bridge = null, bridgePort = null, contextGoal = null, stallToken = false, controlClock = false }, scenario) {
   const port = bridgePort ?? (await getFreePort());
   const context = await browser.newContext();
   const target = await context.newPage();
@@ -268,6 +268,7 @@ async function openSidepanel({ storage = {}, bridge = null, bridgePort = null, c
   const cdp = await context.newCDPSession(target);
 
   const sidepanel = await context.newPage();
+  if (controlClock) await sidepanel.clock.install();
   await sidepanel.exposeFunction('__agyCdpSend', (method, params) => cdp.send(method, params));
   await sidepanel.addInitScript(installChromeStub, {
     tab: { id: TAB_ID, index: 0, windowId: 1, active: true, url: `${base}/target`, title: '대상 페이지', favIconUrl: '' },
@@ -281,12 +282,15 @@ async function openSidepanel({ storage = {}, bridge = null, bridgePort = null, c
   });
   if (bridge) {
     await sidepanel.routeWebSocket(`ws://127.0.0.1:${port}/`, bridge);
-    await sidepanel.route(`http://127.0.0.1:${port}/token`, (route) => route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      headers: { 'access-control-allow-origin': '*' },
-      body: JSON.stringify({ token: BRIDGE_TOKEN }),
-    }));
+    await sidepanel.route(`http://127.0.0.1:${port}/token`, (route) => {
+      if (stallToken) return;
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        headers: { 'access-control-allow-origin': '*' },
+        body: JSON.stringify({ token: BRIDGE_TOKEN }),
+      });
+    });
   }
   const errors = [];
   sidepanel.on('pageerror', (err) => errors.push(err.message));
@@ -864,6 +868,44 @@ run('실행 계획: 승인 대기 중 일시정지하면 카드를 닫고 재개
     assert.deepStrictEqual(queries.map((query) => query.planOnly), [true, true, undefined]);
   });
 });
+
+for (const pending of ['token', 'check_status']) {
+  run(`첫 실행: ${pending} 응답을 기다리는 동안 설정과 초안을 쓰고 시간 초과 뒤에도 초안을 유지한다`, () => {
+    const messages = [];
+    const statusRequested = Promise.withResolvers();
+    const bridge = (ws) => ws.onMessage((raw) => {
+      const msg = JSON.parse(String(raw));
+      messages.push(msg);
+      if (msg.type === 'check_status') statusRequested.resolve();
+    });
+    const stallToken = pending === 'token';
+    return openSidepanel({
+      bridge,
+      stallToken,
+      controlClock: !stallToken,
+      storage: { uiLocale: 'ko', ...(stallToken ? { bridgeToken: '' } : {}) },
+      contextGoal: GOAL,
+    }, async (page) => {
+      if (!stallToken) await statusRequested.promise;
+      await page.waitForFunction((goal) => document.getElementById('promptInput').value === goal, GOAL, { timeout: WAIT_MS });
+      await page.click('#btnOpenSettings');
+      assert.strictEqual(await isHidden(page, 'settingsDrawer'), false);
+      assert.strictEqual(await page.locator('#btnSend').isDisabled(), true);
+      await page.click('#btnCloseSettings');
+      await page.locator('#btnOpenSettings').focus();
+      await page.evaluate(() => window.__agyPortObjects[0].onMessage.emit({ type: 'FOCUS_PROMPT' }));
+      assert.strictEqual(await page.evaluate(() => document.activeElement.id), 'promptInput');
+      if (!stallToken) {
+        await page.clock.fastForward(17001);
+      }
+      await waitForText(page, '#connectionBannerTitle', stallToken ? '브리지에 연결할 수 없어요' : '상태 확인이 시간 안에 끝나지 않았어요');
+      await waitForText(page, '#connectionBannerText', stallToken ? 'npm start' : '다시 확인하세요');
+      assert.strictEqual(await page.inputValue('#promptInput'), GOAL);
+      assert.strictEqual(await page.locator('#btnSend').isDisabled(), true);
+      assert.ok(!messages.some((msg) => msg.type === 'query_action'));
+    });
+  });
+}
 
 run('우클릭 목표: 새 패널은 준비된 뒤 선택 인용 초안을 표시하고 직접 보낼 때만 실행한다', () => {
   const received = [];

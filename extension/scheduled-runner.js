@@ -182,7 +182,7 @@ export function createScheduledRunner({
     });
   }
 
-  async function executeTask(shortcut, shortcutId, callback) {
+  async function executeTask(shortcut, shortcutId, callback, tabId) {
     runningIds.add(shortcutId);
     let responded = false;
     const reply = (res) => {
@@ -207,7 +207,7 @@ export function createScheduledRunner({
       }
       if (shortcut.schedule?.type === 'watch') {
         reply({ accepted: true });
-        await checkWatch(shortcut, shortcutId, resolved.text);
+        await checkWatch(shortcut, shortcutId, resolved.text, tabId);
         return;
       }
       await submitScheduledRun(shortcut, shortcutId, resolved.text, {
@@ -261,8 +261,10 @@ export function createScheduledRunner({
     return result;
   }
 
-  async function checkWatch(shortcut, shortcutId, promptText) {
-    const title = shortcut.title || shortcut.command;
+  async function checkWatch(shortcut, shortcutId, promptText, tabId) {
+    const notifyWatch = (outcome, watchReason) => notifyScheduledRunFinished({
+      shortcutId, title: shortcut.title || shortcut.command, outcome, watchReason, tabId, watchCheck: true,
+    });
     const watch = shortcut.schedule;
     try {
       const { digest, kept } = await readWatchedSnapshot({ url: watch.url, phrase: watch.phrase, selector: watch.selector, tabs, readText: readWatchedText });
@@ -276,11 +278,11 @@ export function createScheduledRunner({
       if (conditionStatus === 'unmet') return;
       if (conditionStatus === 'undetermined') {
         const watchReason = watch.condition.kind === 'lte' ? 'number_lte' : 'number_gte';
-        notifyScheduledRunFinished({ shortcutId, title, outcome: 'error', watchReason });
+        notifyWatch('error', watchReason);
         return;
       }
       if (shortcut.schedule.mode !== 'run') {
-        notifyScheduledRunFinished({ shortcutId, title, outcome: 'changed' });
+        notifyWatch('changed');
         return;
       }
       let started = false;
@@ -293,14 +295,14 @@ export function createScheduledRunner({
       } finally {
         if (!started) await saveWatchDigest(shortcutId, shortcut.lastDigest, watch);
       }
-      if (!started) notifyScheduledRunFinished({ shortcutId, title, outcome: 'error', watchReason: 'refused' });
+      if (!started) notifyWatch('error', 'refused');
     } catch (error) {
       console.warn('[ScheduledWatch] Check failed:', error?.message || error);
-      notifyScheduledRunFinished({ shortcutId, title, outcome: 'error', watchReason: error?.watchReason });
+      notifyWatch('error', error?.watchReason);
     }
   }
 
-  function run(shortcut, callback) {
+  function run(shortcut, callback, tabId) {
     if (!shortcut?.prompt) {
       callback?.({ accepted: false, reason: 'invalid_shortcut' });
       return;
@@ -317,12 +319,12 @@ export function createScheduledRunner({
           callback?.({ accepted: false, reason: 'locked_by_another_panel' });
           return;
         }
-        await executeTask(shortcut, shortcutId, callback);
+        await executeTask(shortcut, shortcutId, callback, tabId);
       });
       return;
     }
 
-    executeTask(shortcut, shortcutId, callback);
+    executeTask(shortcut, shortcutId, callback, tabId);
   }
 
   return {
@@ -331,11 +333,11 @@ export function createScheduledRunner({
   };
 }
 
-export function notifyScheduledRunFinished({ shortcutId, title, outcome, threadId = null, tabId = null, notifyOnChangeOnly = false, comparisonStatus = 'unavailable', watchReason, historyNotice }) {
+export function notifyScheduledRunFinished({ shortcutId, title, outcome, threadId = null, tabId = null, notifyOnChangeOnly = false, comparisonStatus = 'unavailable', watchReason, historyNotice, watchCheck }) {
   const runtime = globalThis.chrome?.runtime;
   if (!runtime?.sendMessage) return;
   try {
-    runtime.sendMessage({ type: 'SCHEDULED_RUN_FINISHED', shortcutId, title, outcome, threadId, tabId, notifyOnChangeOnly, comparisonStatus, watchReason, historyNotice })?.catch?.(() => {});
+    runtime.sendMessage({ type: 'SCHEDULED_RUN_FINISHED', shortcutId, title, outcome, threadId, tabId, notifyOnChangeOnly, comparisonStatus, watchReason, historyNotice, watchCheck })?.catch?.(() => {});
   } catch {}
 }
 
