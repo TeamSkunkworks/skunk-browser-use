@@ -963,7 +963,7 @@ function flatTextOf(node, excludeNestedButtons = false, parentShown = true, mode
   if (skippedTag(node)) return '';
   if (excludeNestedButtons && String(node.tagName || '').toUpperCase() === 'BUTTON') return '';
   const shown = !visibilityHidden(node);
-  const children = mode === 'all' ? childNodesOf(node) : visibleChildNodesOf(node);
+  const children = visibleChildNodesOf(node);
   return Array.from(children, (child) => ((embeddedValues && isEmbeddedValueControl(child)) || !skippedElement(child, mode) ? flatTextOf(child, excludeNestedButtons, shown, mode, embeddedValues, false, skip) : '')).join('');
 }
 

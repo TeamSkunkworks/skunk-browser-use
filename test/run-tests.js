@@ -9562,7 +9562,11 @@ async function testNestedRefCleanup() {
 function testShadowAndFileControls() {
   console.log('\n[TEST] File inputs are buttons; shadow labels and focus resolve inside the shadow root...');
   const rectAt = (y) => ({ x: 10, y, width: 120, height: 24, top: y, left: 10, bottom: y + 24, right: 130 });
-  const shadowLabel = { nodeType: 1, tagName: 'SPAN', innerText: 'Shadow Name', textContent: 'Shadow Name' };
+  const labelText = (textContent) => ({ nodeType: 3, textContent });
+  const summary = { nodeType: 1, tagName: 'SUMMARY', childNodes: [labelText('Shadow Name')] };
+  const details = { nodeType: 1, tagName: 'DETAILS', open: false, children: [summary] };
+  details.childNodes = [summary, labelText(' Extra details')];
+  const shadowLabel = { nodeType: 1, tagName: 'SPAN', childNodes: [details], cloneNode() {} };
   const shadowRoot = {
     activeElement: null,
     getElementById: (id) => (id === 'shadow-label' ? shadowLabel : null),
@@ -9618,9 +9622,12 @@ function testShadowAndFileControls() {
   const byId = Object.fromEntries(snap.interactiveElements.map((el) => [el.id, el]));
   assert.strictEqual(byId.upload.role, 'button', 'a file input is announced as a button');
   assert.ok(formatObservationLine(byId.upload).includes('file-input'), 'the observation line marks file inputs');
-  assert.strictEqual(byId['shadow-field'].ariaLabel, 'Shadow Name', 'aria-labelledby resolves inside the shadow root');
+  assert.strictEqual(byId['shadow-field'].ariaLabel, 'Shadow Name', 'a referenced label keeps the summary but excludes the closed details body');
   assert.ok(byId['shadow-field'].state.includes('focused'), 'focus inside a shadow root is reported');
   assert.ok(!byId.upload.state.includes('focused'));
+  details.open = true;
+  const openSnap = new Function('window', 'document', `return ${getSnapshotScript()}`)(win, doc);
+  assert.strictEqual(openSnap.interactiveElements.find((el) => el.id === 'shadow-field').ariaLabel, 'Shadow Name Extra details');
   console.log('OK File inputs, shadow-root labels, and shadow focus verified.');
 }
 
