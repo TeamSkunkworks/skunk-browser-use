@@ -20,7 +20,7 @@ import { buildExtractTableScript, buildFindScript, buildFindSearchScript, buildR
 import { buildPageScript, buildSiteToolScript, buildWaitProbeScript } from '../extension/agent/page-scripts/control.js';
 import { buildDropTargetScript, buildFileInputScript } from '../extension/agent/page-scripts/upload.js';
 import { buildScrollRefScript, buildSmartScrollScript } from '../extension/agent/page-scripts/scroll.js';
-import { buildSettleReadScript, buildSettleScript, buildSettleStopScript, buildSettleWatchScript } from '../extension/agent/page-scripts/settle.js';
+import { buildSettleScript } from '../extension/agent/page-scripts/settle.js';
 import { encodeGif } from '../extension/agent/gif-encoder.js';
 import { encodeGifInWorker } from '../extension/agent/gif-worker-client.js';
 import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, GIF_MAX_WIDTH, gifBitmapOptions, gifFrameSize, jpegFrameSize, jpegPixelSize, rasterizeGifFrames } from '../extension/agent/gif-frames.js';
@@ -3623,10 +3623,10 @@ async function testStatusTimeoutKeepsLateResult() {
     const forced = verifier.verify({ force: true });
     const forcedId = lastStatusId(socket);
     await verifier.verify();
-    assert.deepStrictEqual(states, ['error']);
+    assert.deepStrictEqual(states, ['checkTimeout']);
     answerStatus(socket, forcedId, { installed: true, loggedIn: true, availableModels: ['m1'] });
     await forced;
-    assert.deepStrictEqual(states, ['error', 'ready']);
+    assert.deepStrictEqual(states, ['checkTimeout', 'ready']);
   } finally {
     socket.restore();
   }
@@ -19579,14 +19579,14 @@ async function testHiddenSettlePollsPageActivity() {
   cdp.evaluate = async (target, expression) => {
     calls.push(expression);
     if (expression === 'document.visibilityState') return 'hidden';
-    if (expression === buildSettleWatchScript()) {
+    if (expression.includes('const root = document.documentElement')) {
       pageIdleSince = Date.now();
       return true;
     }
-    if (expression === buildSettleReadScript(60) || expression === buildSettleReadScript()) {
+    if (expression.includes('const idle = performance.now() - watch.at')) {
       return mutating ? 0 : Date.now() - pageIdleSince;
     }
-    if (expression === buildSettleStopScript()) return true;
+    if (expression.includes('watch.obs.disconnect()')) return true;
     throw new Error(`unexpected expression: ${expression.slice(0, 60)}`);
   };
 
@@ -19594,7 +19594,7 @@ async function testHiddenSettlePollsPageActivity() {
   assert.strictEqual(await cdp.waitForSettle(1, { quietMs: 60 }), 'quiet');
   const elapsed = Date.now() - started;
   assert.ok(elapsed >= 60 && elapsed < 400, `hidden settle follows page idle time without a page timer (got ${elapsed}ms)`);
-  assert.strictEqual(calls.at(-1), buildSettleStopScript(), 'the page watcher is removed after settle');
+  assert.match(calls.at(-1), /watch\.obs\.disconnect\(\)/, 'the page watcher is removed after settle');
   assert.ok(!calls.includes(buildSettleScript(60, 3000)), 'hidden settle does not wait on the in-page timer script');
 
   mutating = true;
@@ -19606,8 +19606,8 @@ async function testHiddenSettlePollsPageActivity() {
 
   cdp.evaluate = async (target, expression) => {
     if (expression === 'document.visibilityState') return 'hidden';
-    if (expression === buildSettleWatchScript()) throw new Error('context destroyed');
-    if (expression === buildSettleStopScript()) return false;
+    if (expression.includes('const root = document.documentElement')) throw new Error('context destroyed');
+    if (expression.includes('watch.obs.disconnect()')) return false;
     throw new Error('unexpected read after failed install');
   };
   started = Date.now();
@@ -19643,14 +19643,14 @@ async function withSettlePauses(run) {
   return pauses;
 }
 
-function hiddenSettleController(quietMs, readIdle) {
+function hiddenSettleController(readIdle) {
   const cdp = new CdpController();
   cdp.withSession = (tabId, fn) => fn({ tabId });
   cdp.evaluate = async (_target, expression) => {
     if (expression === 'document.visibilityState') return 'hidden';
-    if (expression === buildSettleWatchScript()) return true;
-    if (expression === buildSettleReadScript(quietMs) || expression === buildSettleReadScript()) return readIdle();
-    if (expression === buildSettleStopScript()) return true;
+    if (expression.includes('const root = document.documentElement')) return true;
+    if (expression.includes('const idle = performance.now() - watch.at')) return readIdle();
+    if (expression.includes('watch.obs.disconnect()')) return true;
     throw new Error(`unexpected expression: ${expression.slice(0, 60)}`);
   };
   return cdp;
@@ -19659,7 +19659,7 @@ function hiddenSettleController(quietMs, readIdle) {
 async function testHiddenSettlePauseFollowsRemainingQuiet() {
   console.log('\n[TEST] hidden settle pauses for the remaining quiet time, then keeps a 40ms poll while the network is busy...');
   let reads = 0;
-  const approaching = hiddenSettleController(200, () => {
+  const approaching = hiddenSettleController(() => {
     reads += 1;
     return reads === 1 ? 170 : 400;
   });
@@ -19668,7 +19668,7 @@ async function testHiddenSettlePauseFollowsRemainingQuiet() {
   assert.ok(approachingPauses.length > 1, `expected later polls, got ${approachingPauses}`);
   assert.ok(approachingPauses.slice(1).every((ms) => ms === 40), `polls after quiet stay at 40ms: ${approachingPauses}`);
 
-  const busy = hiddenSettleController(80, () => 500);
+  const busy = hiddenSettleController(() => 500);
   busy.noteRequestStart('busy', 'XHR');
   const busyPauses = [];
   const originalSetTimeout = globalThis.setTimeout;
