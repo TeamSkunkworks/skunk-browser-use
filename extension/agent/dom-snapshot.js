@@ -1925,8 +1925,9 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         const defaultMax = role === 'spinbutton' ? undefined : '100';
         const nativeMin = nativeRange ? el.min || '0' : nativeMeter ? String(el.min) : '0';
         const nativeMax = nativeRange ? el.max || '100' : String(el.max);
-        min = nativeBounded ? nativeMin : (el.getAttribute('aria-valuemin') ?? defaultMin);
-        max = nativeBounded ? nativeMax : (el.getAttribute('aria-valuemax') ?? defaultMax);
+        const nativeNumber = tag === 'input' && type === 'number';
+        min = nativeBounded ? nativeMin : ((nativeNumber && el.min) || (el.getAttribute('aria-valuemin') ?? defaultMin));
+        max = nativeBounded ? nativeMax : ((nativeNumber && el.max) || (el.getAttribute('aria-valuemax') ?? defaultMax));
         const nativeValue = (tag === 'input' || nativeMeter || (nativeProgress && el.hasAttribute('value'))) ? String(el.value) : '';
         value = asText(el.getAttribute('aria-valuetext') || nativeValue || el.getAttribute('aria-valuenow') || '');
         if (sensitive && value) value = '(filled, ' + value.length + ' chars)';
