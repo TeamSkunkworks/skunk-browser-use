@@ -770,6 +770,9 @@ themeQuery?.addEventListener?.('change', () => applyUiTheme(uiThemePreference));
 
 function renderLocale() {
   applyTranslations();
+  if (diagnostics && !diagResult.classList.contains('hidden')) {
+    renderDiagnosticRows(diagTableBody, diagnostics.rows());
+  }
   for (const logs of messageStream.querySelectorAll('.turn-logs')) {
     const turn = turnsByLogs.get(logs);
     if (turn?.runMetrics && turn.metricsFoot.children.length) {
@@ -1215,6 +1218,7 @@ async function retryConnection() {
 }
 
 let diagnosticsRunning = false;
+let diagnostics = null;
 
 async function runDiagnostics(force) {
   if (diagnosticsRunning) return;
@@ -1225,7 +1229,7 @@ async function runDiagnostics(force) {
     const preference = agentBackendPreference;
     let revision = bridgeClient.endpointRevision;
     let socket = bridgeClient.ws;
-    const rows = await runConnectionDiagnostics({
+    const result = await runConnectionDiagnostics({
       bridgeClient,
       connect: async () => {
         const connected = await connectBridgeOnce(true, { skipStatus: true });
@@ -1245,8 +1249,9 @@ async function runDiagnostics(force) {
       force,
     });
     if (preference !== agentBackendPreference || revision !== bridgeClient.endpointRevision) return;
-    if (rows[0].state === 'ok' && (socket !== bridgeClient.ws || !bridgeClient.isConnected)) return;
-    renderDiagnosticRows(diagTableBody, rows);
+    if (result.connected && (socket !== bridgeClient.ws || !bridgeClient.isConnected)) return;
+    diagnostics = result;
+    renderDiagnosticRows(diagTableBody, diagnostics.rows());
     diagResult.classList.remove('hidden');
   } finally {
     diagnosticsRunning = false;

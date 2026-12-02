@@ -290,8 +290,9 @@ test('needs_confirm outcome is labeled 확인 필요 and filtered separately fro
   assert.deepEqual(searchThreads(entries, '', { outcome: 'needs_confirm' }).map((e) => e.id), ['confirm_1']);
 });
 
-test('needs_confirm turns export the 확인 필요 result line', () => {
-  const markdown = formatHistoryExport([{
+test('Markdown export follows the locale while keeping saved text and JSON unchanged', (context) => {
+  context.after(() => setLocale('ko'));
+  const threads = [{
     goal: '결제 확인',
     createdAt: Date.UTC(2026, 10, 12, 14, 0, 0),
     updatedAt: Date.UTC(2026, 10, 12, 14, 1, 0),
@@ -307,8 +308,17 @@ test('needs_confirm turns export the 확인 필요 result line', () => {
       result: '확인이 필요합니다.',
       steps: [],
     }],
-  }], 'markdown');
-  assert.match(markdown, /^- 결과: 확인 필요$/m);
+  }];
+  const koJson = formatHistoryExport(threads, 'json');
+  assert.match(formatHistoryExport(threads, 'markdown'), /^- 결과: 확인 필요$/m);
+  setLocale('en');
+  const markdown = formatHistoryExport(threads, 'markdown');
+  assert.match(markdown, /^# Conversation and run history$/m);
+  assert.match(markdown, /^- Result: Needs confirmation$/m);
+  assert.match(markdown, /Only the most recently saved steps are included \(0 of 1\)\./);
+  assert.match(markdown, /### Goal\n\n```\n결제 확인\n```/);
+  assert.match(markdown, /#### Answer or error\n\n```\n확인이 필요합니다\.\n```/);
+  assert.equal(formatHistoryExport(threads, 'json'), koJson);
 });
 
 test('batch export loads retained row details in one body read and marks missing rows in both formats', async () => {
@@ -363,6 +373,14 @@ test('batch export loads retained row details in one body read and marks missing
       assert.match(markdown, /#### 행 #1[\s\S]*type •••[\s\S]*totalTokens[\s\S]*\| 17 \|/);
       assert.match(markdown, /#### 행 #2[\s\S]*저장된 행 기록을 찾을 수 없습니다\.[\s\S]*#### 행 #3/);
       assert.doesNotMatch(json + markdown, /marker-sensitive/);
+      setLocale('en');
+      try {
+        const english = formatHistoryExport(threads, 'markdown');
+        assert.match(english, /#### Row #1[\s\S]*##### Turn 1[\s\S]*Token and timing metrics/);
+        assert.match(english, /#### Row #2[\s\S]*The saved history for this row could not be found\.[\s\S]*#### Row #3[\s\S]*- Result: Not run/);
+      } finally {
+        setLocale('ko');
+      }
       assert.equal(reads.filter((key) => key === HISTORY_INDEX_KEY).length, 1);
       assert.deepEqual(requests.filter((keys) => keys.some((key) => key.startsWith(threadStorageKey('')))), [
         [parent, child, missing, ...(mode === 'list' ? [normal] : [])].map(({ id }) => threadStorageKey(id)),

@@ -2801,15 +2801,19 @@ run('다른 패널에서 저장한 연결·범위·화면·기록 설정을 열�
   });
 });
 
-run('연결 진단 강제 확인: 연결이 끊긴 상태에서 연결하면 agy 상태 확인을 강제로 한 번만 보낸다', async () => {
+run('연결 진단 강제 확인: 재연결 후 받은 결과를 CLI 재확인 없이 새 언어로 표시한다', async () => {
   const port = await getFreePort();
   const checks = [];
-  await openSidepanel({ bridgePort: port }, async (page) => {
+  await openSidepanel({ bridgePort: port, storage: { uiLocale: 'ko' } }, async (page) => {
     await page.waitForFunction(() => document.getElementById('bridgeDot').classList.contains('offline'), null, { timeout: WAIT_MS });
     await page.routeWebSocket(`ws://127.0.0.1:${port}/`, recordStatusChecks(checks));
     await page.click('#btnOpenSettings');
     await page.click('#btnRunDiagnosticsForce');
     await page.waitForFunction(() => !document.getElementById('diagResult').classList.contains('hidden'), null, { timeout: WAIT_MS });
+    assert.deepEqual(await page.locator('#diagTableBody tr').first().locator('th, td').allTextContents(), ['브리지 연결', '정상', '연결됨']);
+    await page.selectOption('#drawerLocaleSelect', 'en');
+    await waitForText(page, '#diagTableBody tr:first-child th', 'Bridge connection');
+    assert.deepEqual(await page.locator('#diagTableBody tr').first().locator('th, td').allTextContents(), ['Bridge connection', 'OK', 'Connected']);
     assert.deepStrictEqual(checks.map((msg) => msg.force), [true], '강제 연결 진단은 agy 상태 확인을 강제로 한 번만 보내야 합니다');
   });
 });
