@@ -14,7 +14,7 @@ import { GOAL_CHAR_LIMIT, HISTORY_INDEX_KEY, HISTORY_SETTING_KEYS, MASKED_INPUT,
 import { bindHistoryLimitInput } from './history-limit-settings.js';
 import { createHistoryView } from './history-view.js';
 import { renderHistorySummary } from './history-summary.js';
-import { syncBackgroundInert, trapTabFocus } from './drawer-focus.js';
+import { focusFirstAvailable, syncBackgroundInert, trapTabFocus } from './drawer-focus.js';
 import { encodeGifInWorker } from './agent/gif-worker-client.js';
 import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, rasterizeGifFrames } from './agent/gif-frames.js';
 import { assignGifObjectUrl, revokeGifObjectUrl, revokeGifUrlsUnder } from './gif-object-url.js';
@@ -2330,8 +2330,8 @@ function wireTurnControls(turn) {
   const saveExtractBtn = turn.tools.querySelector('.tool-save-extract');
   saveExtractBtn.onclick = () => saveExtractedResult(turn, saveExtractBtn);
 
-  turn.tools.querySelector('.tool-save').onclick = async () => {
-    openSettingsDrawer();
+  turn.tools.querySelector('.tool-save').onclick = async (event) => {
+    openSettingsDrawer({ trigger: event.currentTarget });
     formReplay = turn.replayPath ? { prompt: (turn.goal || '').trim(), replayPath: turn.replayPath } : null;
     if (schedPrompt) schedPrompt.value = turn.goal || currentAgentLoop?.goal || '';
     if (schedTitle) schedTitle.value = t('turn.savedTitlePrefix') + (turn.goal || '').slice(0, 20);
@@ -3667,7 +3667,10 @@ function restoreSlashPopupChrome() {
   slashPopupHints.classList.remove('hidden');
 }
 
-function openSettingsDrawer(watchResult) {
+let settingsOpener = null;
+
+function openSettingsDrawer({ trigger = btnOpenSettings, watchResult } = {}) {
+  if (settingsDrawer.classList.contains('hidden')) settingsOpener = trigger;
   settingsDrawer.classList.remove('hidden');
   syncBackgroundInert(settingsDrawer);
   renderShortcutsList(undefined, watchResult);
@@ -3678,7 +3681,8 @@ function openSettingsDrawer(watchResult) {
 function closeSettingsDrawer() {
   settingsDrawer.classList.add('hidden');
   syncBackgroundInert(settingsDrawer);
-  btnOpenSettings.focus();
+  focusFirstAvailable(settingsOpener, btnOpenSettings);
+  settingsOpener = null;
 }
 
 function openScheduledHistory({ threadId = null, view, historyNotice } = {}) {
@@ -4241,9 +4245,9 @@ function setupPromptListeners() {
   btnSend.onclick = () => handleUserSubmit();
   btnStop.onclick = stopCurrentExecution;
   btnNewChat.onclick = startNewChat;
-  btnOpenHistory.onclick = () => historyView.open();
+  btnOpenHistory.onclick = (event) => historyView.open({ trigger: event.currentTarget });
   btnBannerRetry.onclick = retryConnection;
-  btnBannerSettings.onclick = () => openSettingsDrawer();
+  btnBannerSettings.onclick = (event) => openSettingsDrawer({ trigger: event.currentTarget });
 
   if (composerModelSelect) composerModelSelect.onchange = handleModelChange;
   if (composerEffortSelect) composerEffortSelect.onchange = handleEffortChange;
@@ -4270,7 +4274,7 @@ function setDrawerPortError(invalid) {
 }
 
 function setupSettingsDrawerListeners() {
-  btnOpenSettings.onclick = () => openSettingsDrawer();
+  btnOpenSettings.onclick = (event) => openSettingsDrawer({ trigger: event.currentTarget });
   btnCloseSettings.onclick = closeSettingsDrawer;
   drawerBackendSelect.onchange = async () => {
     applyAgentBackendPreference(drawerBackendSelect.value);
@@ -4488,7 +4492,7 @@ function setupBackgroundCommunication() {
         if (message?.type === 'OPEN_SCHEDULED_HISTORY') openScheduledHistory(message);
         if (message?.type === 'OPEN_SCHEDULED_WATCH') {
           if (historyView.isOpen()) historyView.close();
-          openSettingsDrawer(message.watchResult);
+          openSettingsDrawer({ watchResult: message.watchResult });
         }
       });
       bgPort.onDisconnect.addListener(() => {
