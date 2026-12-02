@@ -276,7 +276,7 @@ export class BridgeClient {
     });
   }
 
-  async queryAction(params, { signal, onAbortedResult } = {}) {
+  async queryAction(params, { signal, onAbortedResult, onSent } = {}) {
     const abortedError = () => Object.assign(new Error('질의가 취소되었습니다.'), {
       name: 'AbortError',
       aborted: true,
@@ -342,6 +342,7 @@ export class BridgeClient {
           id,
           ...buildQueryActionPayload(params),
         }));
+        onSent?.();
       } catch (err) {
         finish(reject, err);
       }
