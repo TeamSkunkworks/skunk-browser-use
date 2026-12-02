@@ -75,7 +75,12 @@ test('watch digest keeps only lines with the phrase and matches case-sensitively
   assert.notEqual(watchDigest('header 1'), watchDigest('header 2'));
 });
 
-test('watch read digests the loaded page and closes its tab', async () => {
+test('watch read digests the loaded page and closes its tab without URL.canParse', async (t) => {
+  const canParse = Object.getOwnPropertyDescriptor(URL, 'canParse');
+  if (canParse) {
+    delete URL.canParse;
+    t.after(() => Object.defineProperty(URL, 'canParse', canParse));
+  }
   const tabs = fakeTabs('https://example.com/news');
   const digest = await readWatchedDigest({
     url: 'https://example.com/news',
@@ -103,6 +108,15 @@ test('watch read rejects a non-text result instead of digesting it', async () =>
     readWatchedDigest({ url: 'https://example.com/news', tabs, readText: async () => ({ ok: false }) }),
     /본문을 읽지/,
   );
+});
+
+test('watch read rejects a malformed snapshot URL and closes its tab', async () => {
+  const tabs = fakeTabs('https://example.com/news');
+  await assert.rejects(
+    readWatchedDigest({ url: 'https://example.com/news', tabs, readText: async () => watchPage('price: 10', 'not a URL') }),
+    { watchReason: 'unreadable' },
+  );
+  assert.deepEqual(tabs.removed, [7]);
 });
 
 test('watch read rejects a page redirected to another host and still closes its tab', async () => {

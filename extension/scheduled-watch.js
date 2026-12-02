@@ -54,10 +54,14 @@ export async function readWatchedSnapshot({ url, phrase, selector, tabs, readTex
     const loaded = await waitForComplete(tabs, tab.id, timeoutMs, pollMs);
     checkHost(new URL(loaded.url).hostname);
     const snapshot = await readText(tab.id, selector);
-    if (typeof snapshot?.url !== 'string' || !URL.canParse(snapshot.url)) {
+    let snapshotUrl;
+    try {
+      if (typeof snapshot?.url !== 'string') throw new TypeError();
+      snapshotUrl = new URL(snapshot.url);
+    } catch {
       throw Object.assign(new Error('감시할 페이지 본문을 읽지 못했습니다.'), { watchReason: 'unreadable' });
     }
-    checkHost(new URL(snapshot.url).hostname);
+    checkHost(snapshotUrl.hostname);
     const { text } = snapshot;
     if (selector && text === null) throw Object.assign(new Error('감시 영역 선택자와 맞는 요소가 없습니다.'), { watchReason: 'selector' });
     if (typeof text !== 'string') throw Object.assign(new Error('감시할 페이지 본문을 읽지 못했습니다.'), { watchReason: 'unreadable' });
