@@ -1289,6 +1289,8 @@ wss.on('connection', (ws) => {
             ? '이전 CLI 프로세스가 아직 종료되지 않았습니다. 잠시 후 다시 이어서 실행하세요.'
             : (paused ? '질의가 일시정지되었습니다.'
               : (aborted ? '작업이 중지되었습니다.' : (err?.message || '행동 결정 실패')));
+          const authFailed = !aborted && (err?.code === 'AGENT_NOT_LOGGED_IN'
+            || (msg.backend === 'agy' && isAgyLoginFailure(error)));
           const usage = err?.usage || null;
           const timings = { queueMs, sessionMs: err?.timings?.sessionMs || 0, modelMs: err?.timings?.modelMs || 0 };
           if (aborted) {
@@ -1305,7 +1307,7 @@ wss.on('connection', (ws) => {
           } else {
             console.log(`[Bridge] Step ${step ?? '?'} failed: ${error}`);
             console.log(summarizeTurnMetrics(step, usage, timings));
-            if (err?.code === 'AGENT_NOT_LOGGED_IN' || (msg.backend === 'agy' && isAgyLoginFailure(error))) {
+            if (authFailed) {
               invalidateAgentStatus(msg.backend);
             }
             devLog(`step failed (step ${step ?? '?'})`, error, {
@@ -1323,6 +1325,7 @@ wss.on('connection', (ws) => {
               id,
               success: false,
               error,
+              authFailedBackend: authFailed ? msg.backend : undefined,
               aborted,
               paused,
               usage,

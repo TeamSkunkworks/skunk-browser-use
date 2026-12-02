@@ -10,6 +10,7 @@ const LOGIN_FAILURE_KEYS = Object.freeze({
   timeout: ['diag.login.timeout', 'diag.login.timeoutGuidance'],
   noModels: ['diag.login.noModels', 'diag.login.noModelsGuidance'],
   unsupported: ['diag.login.unsupported', 'conn.unsupported.text'],
+  incompatible: ['diag.login.unsupported', 'conn.incompatible.text'],
   backendMismatch: ['conn.backendMismatch', 'diag.status.guidance'],
 });
 

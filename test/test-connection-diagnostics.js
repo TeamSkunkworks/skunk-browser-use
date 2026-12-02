@@ -128,6 +128,53 @@ test('port and token changes discard old status and diagnostics wait for the new
   assert.equal(rows.token.state, 'ok');
 });
 
+test('only an authentication failure for the selected CLI clears readiness and supersedes pending checks', async (context) => {
+  let socket;
+  const originalWebSocket = globalThis.WebSocket;
+  context.after(() => { globalThis.WebSocket = originalWebSocket; });
+  globalThis.WebSocket = class {
+    static OPEN = 1;
+    readyState = 1;
+    constructor() { socket = this; }
+    send(data) { this.request = JSON.parse(data); }
+  };
+  const client = new BridgeClient({ token: LOCAL_TOKEN });
+  const states = [];
+  let status;
+  const verifier = createStatusVerifier({
+    bridgeClient: client,
+    onStatus: (next) => { status = next; },
+    onStateChange: (state) => states.push(state),
+  });
+  client.onAgentAuthFailure = (backend) => verifier.markLoginRequired(backend, status);
+  const connected = client.connect();
+  socket.onopen();
+  await connected;
+  const receive = (msg) => socket.onmessage({ data: JSON.stringify(msg) });
+  const ready = () => receive({ type: 'status_result', id: socket.request.id, ...readyStatus({ backend: 'claude' }) });
+  const initial = verifier.verify({ backend: 'claude' });
+  ready();
+  await initial;
+  const failure = { type: 'action_result', id: 'query', success: false };
+  receive(failure);
+  receive({ ...failure, authFailedBackend: 'codex' });
+  assert.deepEqual(states, ['ready']);
+
+  const pending = verifier.verify({ backend: 'claude' });
+  receive({ ...failure, authFailedBackend: 'claude' });
+  ready();
+  await pending;
+  assert.equal(client.isConnected, true);
+  assert.equal(status.loggedIn, false);
+  assert.deepEqual(states, ['ready', 'notLoggedIn']);
+
+  const retry = verifier.verify({ backend: 'claude', force: true });
+  ready();
+  await retry;
+  assert.equal(status.loggedIn, true);
+  assert.equal(states.at(-1), 'ready');
+});
+
 test('reports all six checks in order when the bridge is connected and agy is ready', async () => {
   const rows = await run();
   assert.deepEqual(rows.map((row) => row.key), ROW_KEYS);
