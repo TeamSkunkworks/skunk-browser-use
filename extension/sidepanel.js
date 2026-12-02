@@ -421,7 +421,7 @@ function setRadioValue(name, value) {
 
 const cdpController = new CdpController();
 const scheduler = new SchedulerManager();
-const bridgeClient = new BridgeClient();
+const bridgeClient = new BridgeClient({ statusTimeoutMs: 22000 });
 bridgeClient.onMcpRequest = (msg, socket) => {
   handleIncomingMcp(msg, socket).catch((err) => {
     bridgeClient.replyMcp({ id: msg?.id, ok: false, error: secretVault.redact(err?.message || t('panel.requestFailed')) }, socket);
