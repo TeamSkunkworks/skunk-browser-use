@@ -1801,14 +1801,16 @@ run('열린 기록 상세에 저장된 새 턴을 반영하고 삭제 시 목록
 
     assert.strictEqual(await page.locator('#historyDetailView .history-turn').count(), 2);
     await page.evaluate(async () => {
-      const data = await chrome.storage.local.get(null);
-      const key = Object.keys(data).find((key) => key.startsWith('runHistory:'));
-      await chrome.storage.local.remove(key);
-      chrome.storage.onChanged.emit({ runHistoryIndex: { newValue: [] } }, 'local');
+      const { HISTORY_INDEX_KEY, threadStorageKey } = await import('./run-history.js');
+      const { [HISTORY_INDEX_KEY]: index } = await chrome.storage.local.get(HISTORY_INDEX_KEY);
+      await chrome.storage.local.remove(threadStorageKey(index[0].id));
+      await chrome.storage.local.set({ [HISTORY_INDEX_KEY]: [] });
+      chrome.storage.onChanged.emit({ [HISTORY_INDEX_KEY]: { oldValue: index, newValue: [] } }, 'local');
     });
     await page.waitForFunction(() => document.querySelector('#historyDetailView').classList.contains('hidden'));
     assert.strictEqual(await isHidden(page, 'historyListView'), false);
-    assert.strictEqual(await page.locator('#historySearch:focus').count(), 1);
+    await page.locator('#historySearch:focus').waitFor();
+    assert.strictEqual(await row.count(), 0);
   }));
 
 run('기록에서 대화를 지운 뒤 다음 턴을 저장하면 새 스레드로 저장된다', () =>
