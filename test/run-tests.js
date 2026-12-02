@@ -6301,6 +6301,59 @@ async function testFindSearchReportsUnreadFrames() {
   assert.ok(found.detail.includes('"Site search"'), found.detail);
   assert.equal(found.unreadFrames, undefined);
 
+  ctl.eachChildFrame = async (_target, _options, visit) => {
+    for (const id of [8, 9, 10]) {
+      if (await visit({ target: { tabId: 1 }, contextId: id }, {
+        frameId: `F${id}`, sessionId: `S${id}`, url: `http://127.0.0.1/f${id}`,
+      })) break;
+    }
+    return {};
+  };
+  const link = {
+    ...main,
+    searchable: true,
+    links: [{ ref: 2, text: '검색', href: '/search' }],
+  };
+  const template = {
+    ...main,
+    searchable: true,
+    template: '/search?q={query}',
+  };
+  const toggle = {
+    ...main,
+    searchable: true,
+    toggles: [{ ref: 4, text: '검색 열기' }],
+  };
+  const open = {
+    ...main,
+    searchable: true,
+    fields: [{ ref: 5, hidden: false, label: 'Open search' }],
+  };
+  ctl.evaluate = async (_target, _script, { contextId }) => ({ 8: link, 9: toggle, 10: open })[contextId];
+  delete ctl.findInChildFrames;
+  const preferred = await ctl.findSearch(1);
+  assert.equal(preferred.ok, true);
+  assert.match(preferred.detail, /frame sessionId=S10 frameId=F10/);
+  assert.match(preferred.detail, /field ref=5 hidden=false "Open search"/);
+  assert.doesNotMatch(preferred.detail, /toggle ref=/);
+
+  ctl.evaluate = async (_target, _script, { contextId }) => ({ 8: template, 9: toggle, 10: main })[contextId];
+  assert.deepStrictEqual(await ctl.findSearch(1), {
+    ok: true,
+    detail: 'searchable=true\nframe sessionId=S9 frameId=F9 url=http://127.0.0.1/f9\ntoggle ref=4 "검색 열기"',
+  });
+
+  for (const [candidate, searchDetail] of [
+    [link, 'link ref=2 "검색" /search'],
+    [template, 'template (url): /search?q={query}'],
+  ]) {
+    ctl.evaluate = async (_target, _script, { contextId }) => contextId === 9 ? candidate : main;
+    assert.deepStrictEqual(await ctl.findSearch(1), {
+      ok: true,
+      detail: `searchable=true\nframe sessionId=S9 frameId=F9 url=http://127.0.0.1/f9\n${searchDetail}`,
+    });
+  }
+
   ctl.findInChildFrames = async () => null;
   const none = await ctl.findSearch(1);
   assert.deepStrictEqual(none, {
@@ -7075,6 +7128,55 @@ async function testPageReading() {
   assert.strictEqual(found.templateFrom, 'form');
   assert.ok(found.template.includes('{query}'), 'The search template keeps a raw {query} token');
   assert.strictEqual(found.fields[0].ref, 3);
+
+  const searchNode = (tagName, attrs, props = {}) => ({
+    tagName,
+    getAttribute: (attr) => attrs[attr] ?? null,
+    getBoundingClientRect: search.getBoundingClientRect,
+    ...props,
+  });
+  const opener = searchNode('BUTTON', { 'aria-label': '검색 열기', 'data-agy-ref': '4' }, { innerText: '⌕' });
+  const unrelated = searchNode('BUTTON', { 'data-agy-ref': '5' }, { innerText: '메뉴' });
+  const readOnly = searchNode('INPUT', { type: 'search', 'data-agy-ref': '6' }, { readOnly: true });
+  const staticBox = searchNode('DIV', { role: 'searchbox', 'data-agy-ref': '7' });
+  const editor = searchNode('DIV', { role: 'searchbox', 'aria-label': '상품 검색', 'data-agy-ref': '8' }, {
+    isContentEditable: true,
+    closest: () => form,
+  });
+  const inputOpener = searchNode('INPUT', { type: 'button', 'data-agy-ref': '9' }, { value: '검색' });
+  const submitOpener = searchNode('INPUT', {
+    type: 'submit', 'aria-label': '상품 찾기', 'data-agy-ref': '10',
+  }, { value: '열기' });
+  const expandedInput = searchNode('INPUT', {
+    type: 'button', 'aria-expanded': 'true', 'data-agy-ref': '11',
+  }, { value: '검색' });
+  const nodes = [opener, unrelated, readOnly, staticBox, inputOpener, submitOpener, expandedInput];
+  const findSearch = new Function('document', 'window', `return ${buildFindSearchScript()}`);
+  const searchDetail = () => formatSearchDetail(findSearch({ querySelectorAll: () => nodes }, searchWindow));
+  assert.equal(searchDetail(), 'searchable=true\ntoggle ref=4 "검색 열기"\ntoggle ref=9 "검색"\ntoggle ref=10 "상품 찾기"');
+  nodes.push(editor);
+  assert.equal(searchDetail(), 'searchable=true\nfield ref=8 hidden=false "상품 검색"');
+  nodes.push(
+    searchNode('INPUT', { type: 'number', 'aria-label': '상품 번호 검색', 'data-agy-ref': '12' }),
+    searchNode('INPUT', { type: 'number', 'aria-label': '수량', 'data-agy-ref': '13' }),
+  );
+  assert.equal(searchDetail(), 'searchable=true\nfield ref=8 hidden=false "상품 검색"\nfield ref=12 hidden=false "상품 번호 검색"');
+
+  const panel = { opacity: '0' };
+  const panelSearch = { ...search, opacity: '1', parentElement: panel };
+  const panelWindow = {
+    ...searchWindow,
+    getComputedStyle: (el) => ({ ...searchWindow.getComputedStyle(), opacity: el.opacity ?? '1' }),
+  };
+  const panelDoc = { querySelectorAll: () => [opener, panelSearch] };
+  const panelDetail = () => formatSearchDetail(findSearch(panelDoc, panelWindow));
+  assert.equal(panelDetail(), 'searchable=true\ntoggle ref=4 "검색 열기"');
+  panel.opacity = '1';
+  const openedPanel = findSearch(panelDoc, panelWindow);
+  assert.deepEqual(openedPanel.fields.map(({ ref }) => ref), [3]);
+  assert.deepEqual(openedPanel.toggles, []);
+  panelSearch.opacity = '0';
+  assert.equal(panelDetail(), 'searchable=true\ntoggle ref=4 "검색 열기"');
 
   const toolsDoc = {
     modelContext: {

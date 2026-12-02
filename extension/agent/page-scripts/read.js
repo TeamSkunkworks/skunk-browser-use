@@ -508,18 +508,27 @@ export function buildFindSearchScript() {
     }
     ${elementShownSource(2)}
     ${refOfSource()}
-    function labelOf(el) {
+    function searchCandidateShown(el) {
+      if (!shown(el)) return false;
+      for (let node = el; node; node = node.assignedSlot || node.parentElement || node.getRootNode?.()?.host) {
+        if (computedStyleOf(node)?.opacity === '0') return false;
+      }
+      return true;
+    }
+    function labelOf(el, fallback = '') {
       const aria = el.getAttribute && el.getAttribute('aria-label');
       const placeholder = el.getAttribute && el.getAttribute('placeholder');
       const name = el.getAttribute && el.getAttribute('name');
-      return clipText(clean(accessibleName(el, aria, true) || placeholder || name || el.id || ''), 80);
+      return clipText(clean(accessibleName(el, aria, true) || fallback || placeholder || name || el.id || ''), 80);
     }
     function isField(el) {
       const tag = String(el.tagName || '').toUpperCase();
-      if (tag !== 'INPUT' && tag !== 'TEXTAREA') return false;
-      const type = ((el.getAttribute && el.getAttribute('type')) || '').toLowerCase();
-      if (['hidden', 'password', 'checkbox', 'radio', 'file', 'submit', 'button'].includes(type)) return false;
       const role = ((el.getAttribute && el.getAttribute('role')) || '').toLowerCase();
+      if (el.matches?.(':disabled') || el.getAttribute('aria-disabled') === 'true' ||
+          el.readOnly || el.getAttribute('aria-readonly') === 'true') return false;
+      if (tag !== 'INPUT' && tag !== 'TEXTAREA') return role === 'searchbox' && el.isContentEditable;
+      const type = (el.type || el.getAttribute('type') || 'text').toLowerCase();
+      if (tag === 'INPUT' && !['text', 'search', 'url', 'tel', 'email', 'number'].includes(type)) return false;
       const blob = (type + ' ' + role + ' ' + labelOf(el) + ' ' + (el.id || '')).toLowerCase();
       if (type === 'search' || role === 'searchbox') return true;
       return /search|query|keyword|검색|찾기/.test(blob);
@@ -546,10 +555,10 @@ export function buildFindSearchScript() {
     const nodes = collectNodes(document, []);
     for (const el of nodes) {
       const tag = String(el.tagName || '').toUpperCase();
-      if (isField(el) && fields.length < 5) {
+      if (fields.length < 5 && searchCandidateShown(el) && isField(el)) {
         const name = (el.getAttribute && el.getAttribute('name')) || 'q';
-        fields.push({ ref: refOf(el), label: labelOf(el), hidden: !shown(el), name });
-        if (!template && el.closest) {
+        fields.push({ ref: refOf(el), label: labelOf(el), hidden: false, name });
+        if (!template && (tag === 'INPUT' || tag === 'TEXTAREA') && el.closest) {
           const form = el.closest('form');
           const method = form && form.getAttribute ? String(form.getAttribute('method') || 'get').toLowerCase() : '';
           if (form && method !== 'post') {
@@ -573,8 +582,13 @@ export function buildFindSearchScript() {
         continue;
       }
       const role = el.getAttribute && el.getAttribute('role');
-      if ((tag === 'BUTTON' || role === 'button') && /search|검색|찾기/i.test(text) && toggles.length < 5) {
-        toggles.push({ ref: refOf(el), text });
+      const type = tag === 'INPUT' ? (el.type || el.getAttribute('type') || '').toLowerCase() : '';
+      const inputButton = type === 'button' || type === 'submit';
+      if (toggles.length < 5 && (tag === 'BUTTON' || role === 'button' || inputButton) && searchCandidateShown(el) &&
+          !el.matches?.(':disabled') && el.getAttribute('aria-disabled') !== 'true' &&
+          el.getAttribute('aria-expanded') !== 'true') {
+        const label = labelOf(el, inputButton ? clean(el.value ?? el.getAttribute('value')) : '');
+        if (/search|검색|찾기/i.test(label || text)) toggles.push({ ref: refOf(el), text: label || text });
       }
     }
     if (!template) {
@@ -593,11 +607,11 @@ export function buildFindSearchScript() {
     }
     return {
       ok: true,
-      searchable: fields.length > 0 || links.length > 0 || Boolean(template),
+      searchable: fields.length > 0 || toggles.length > 0 || links.length > 0 || Boolean(template),
       template,
       templateFrom,
       fields,
-      toggles,
+      toggles: fields.length ? [] : toggles,
       links,
     };
   })()`;
