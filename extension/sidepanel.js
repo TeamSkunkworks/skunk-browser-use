@@ -603,7 +603,10 @@ function connectionStates() {
       banner: {
         icon: 'plug',
         title: t('conn.offline.bannerTitle'),
-        text: [t('conn.offline.textBefore'), { code: 'npm start' }, t('conn.offline.textAfter')],
+        text: [
+          t('conn.offline.textBefore'), { code: 'npm start' }, t('conn.offline.textAfter'),
+          ' ', t('diag.bridge.extensionId', { extensionId: chrome.runtime.id }),
+        ],
         retry: retryReconnect,
       },
     },
@@ -965,7 +968,7 @@ async function fetchBridgeToken() {
       return data.token || null;
     }
     if (resp.status === 401 || resp.status === 403) {
-      return { mismatch: true };
+      return { denied: true };
     }
   } catch {}
   return null;
@@ -1068,7 +1071,7 @@ async function connectBridgeOnce(silent, { skipStatus = false } = {}) {
       if (revision !== bridgeClient.endpointRevision) return false;
       tokenMismatch = true;
     }
-  } else if (fetched?.mismatch || (typeof fetched === 'string' && fetched === bridgeClient.token)) {
+  } else if (typeof fetched === 'string' && fetched === bridgeClient.token) {
     tokenMismatch = true;
   }
 
@@ -1189,6 +1192,7 @@ async function runDiagnostics(force) {
         return false;
       },
       fetchBridgeToken,
+      extensionId: chrome.runtime.id,
       checkStatus: (options) => socket === bridgeClient.ws && bridgeClient.isConnected ? verifyAgentStatus(options) : undefined,
       backend: effectiveAgentBackend(),
       historyStore: runHistoryStore,
