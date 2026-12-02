@@ -4280,14 +4280,6 @@ function setupBackgroundCommunication() {
     if (session) chrome.debugger.detach(session.target).catch(() => {});
   });
 
-  chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-    if (message.type === 'TRIGGER_SCHEDULED_RUN' && message.shortcut) {
-      scheduledRunner.run(message.shortcut, sendResponse);
-      return true;
-    }
-  });
-
-  chrome.runtime.sendMessage({ type: 'CHECK_SCHEDULES_NOW' }).catch(() => {});
   setInterval(() => {
     chrome.runtime.sendMessage({ type: 'CHECK_SCHEDULES_NOW' }).catch(() => {});
   }, 30000);
