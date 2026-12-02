@@ -95,3 +95,42 @@ test('OOPIF subtrees keep parent and frame order when CDP responds in reverse', 
   assert.deepEqual([...snapshot.visibleText.matchAll(/^content:(.+)$/gm)].map((match) => match[1]), expected);
   assert.deepEqual([...bases.keys()].sort((a, b) => bases.get(a) - bases.get(b)), expected);
 });
+
+for (const outcome of ['failure', 'timeout', 'ref retry']) {
+  test(`same-origin child content is collected once after OOPIF parent ${outcome}`, async () => {
+    const ctl = new CdpController();
+    const target = { tabId: 1 };
+    const sessionId = 'oopif';
+    const outerUrl = 'https://frame.example/';
+    const childUrl = `${outerUrl}child`;
+    const marker = 'Same-origin child text';
+    ctl.eachChildFrame = async (_target, _options, visit) => ({
+      visited: 2,
+      unread: [],
+      frameParents: new Map([['outer', 'top'], ['child', 'outer']]),
+      results: [
+        { value: await visit({ target: { ...target, sessionId } }, { ownerFrameId: 'outer', sessionId, url: outerUrl }) },
+        { value: await visit({ target: { ...target, sessionId }, contextId: 2 }, { frameId: 'child', sessionId, url: childUrl }) },
+      ],
+    });
+    ctl.frameContext = async () => ({ x: 0, y: 0 });
+    ctl.evaluate = async (_target, expression, { contextId }) => expression === 'Boolean(window.frameElement)' && contextId === 2;
+    ctl.readDomSnapshot = async (scope, { refBase, refBases }) => {
+      if (!scope.contextId) {
+        if (outcome === 'failure') throw new Error('parent read failed');
+        if (outcome === 'timeout') return new Promise(() => {});
+        if (refBases.length === 1) return { refBlocksRequired: 2 };
+      }
+      return { visibleText: marker, interactiveElements: [{ ref: refBase + 1, text: 'Child button' }] };
+    };
+    const snapshot = { url: 'https://top.example/', interactiveElements: [] };
+    await ctl.collectChildFrames(target, snapshot);
+    assert.equal(snapshot.visibleText.split(marker).length - 1, 1);
+    const parentRead = outcome === 'ref retry';
+    assert.deepEqual(snapshot.interactiveElements.map(({ text, frameId }) => ({ text, frameId })), [
+      { text: 'Child button', frameId: parentRead ? undefined : 'child' },
+    ]);
+    assert.equal(snapshot.frameReadIncomplete, parentRead ? undefined : true);
+    assert.deepEqual(snapshot.unreadFrames, parentRead ? undefined : [outerUrl]);
+  });
+}

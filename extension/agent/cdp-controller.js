@@ -2675,14 +2675,11 @@ export class CdpController {
 
   async readSnapshotFrame(target, job) {
     const read = async () => {
-      if (job.meta.frameId && job.meta.sessionId) {
+      if (job.parent && !job.parent.failed) {
         const includedByParent = await this.evaluate(job.scope.target, 'Boolean(window.frameElement)', {
           contextId: job.scope.contextId,
         });
-        if (includedByParent) {
-          job.inner = null;
-          return;
-        }
+        if (includedByParent) return null;
       }
       if (!job.offset) {
         const ownerFrameId = job.meta.frameId || job.meta.ownerFrameId;
@@ -2690,16 +2687,17 @@ export class CdpController {
         job.offset = context;
         if (context.clip) job.frameContext = { ...context, viewport: job.viewport };
       }
-      job.inner = await this.readDomSnapshot(job.scope, {
+      return await this.readDomSnapshot(job.scope, {
         stableRefs: true,
         refBase: job.refBases[0],
         refBases: job.refBases,
         frameContext: job.frameContext,
         frameUrl: job.meta?.url || '',
-      }, job.knownRoles) || {};
+      }, job.knownRoles) || undefined;
     };
     try {
-      await withTimeBudget(read(), FRAME_READ_TIMEOUT_MS);
+      job.inner = await withTimeBudget(read(), FRAME_READ_TIMEOUT_MS);
+      if (job.inner === undefined) job.failed = true;
     } catch {
       job.failed = true;
     }
@@ -2724,14 +2722,25 @@ export class CdpController {
 
     const contexts = new Map();
     const jobs = results.map((item) => ({ ...item.value, frameParents, contexts, viewport: snapshot.viewport }));
+    const jobsByFrameId = new Map(jobs.map((job) => [job.meta.frameId || job.meta.ownerFrameId, job]));
+    for (const job of jobs) {
+      job.refBases.push(this.frameRefBase(target.tabId, job.meta, 0));
+      if (!job.meta.frameId || !job.meta.sessionId) continue;
+      const parent = jobsByFrameId.get(frameParents.get(job.meta.frameId));
+      if (parent && parent !== job && parent.meta.sessionId === job.meta.sessionId) job.parent = parent;
+    }
     let pending = jobs;
     while (pending.length) {
-      for (const job of pending) {
+      const ready = pending.filter((job) => !job.parent || job.parent.complete);
+      for (const job of ready) {
         const needed = job.inner?.refBlocksRequired || 1;
         while (job.refBases.length < needed) job.refBases.push(this.frameRefBase(target.tabId, job.meta, job.refBases.length));
       }
-      await runLimited(pending, MAX_FRAME_CONCURRENCY, (job) => this.readSnapshotFrame(target, job));
-      pending = jobs.filter((job) => !job.failed && job.inner?.refBlocksRequired);
+      await runLimited(ready, MAX_FRAME_CONCURRENCY, async (job) => {
+        await this.readSnapshotFrame(target, job);
+        job.complete = job.failed || !job.inner?.refBlocksRequired;
+      });
+      pending = pending.filter((job) => !job.complete);
     }
 
     for (const job of jobs) {
