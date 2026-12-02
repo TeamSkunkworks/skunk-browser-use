@@ -11,6 +11,7 @@ import { MASKED_REPLAY_VALUE, buildReplayScript, replayInputSlots } from './agen
 import { describeTokenSuffix, formatDuration } from './agent/run-metrics.js';
 import { buildMetricsHeader, fillMetricsRows } from './metrics-table.js';
 import { GOAL_CHAR_LIMIT, HISTORY_INDEX_KEY, HISTORY_SETTING_KEYS, MASKED_INPUT, RunHistoryStore, buildTurnRecord, normalizeHistorySettings } from './run-history.js';
+import { bindHistoryLimitInput } from './history-limit-settings.js';
 import { createHistoryView } from './history-view.js';
 import { renderHistorySummary } from './history-summary.js';
 import { syncBackgroundInert, trapTabFocus } from './drawer-focus.js';
@@ -4424,8 +4425,12 @@ function setupSettingsDrawerListeners() {
     interactiveNotificationsEnabled = drawerInteractiveNotificationsToggle.checked;
     await chrome.storage.local.set({ interactiveNotificationsEnabled });
   };
-  bindHistoryLimitInput(drawerHistoryMaxEntriesInput, 'historyMaxEntries');
-  bindHistoryLimitInput(drawerHistoryMaxDaysInput, 'historyMaxDays');
+  const applyHistoryLimit = async () => {
+    await runHistoryStore.prune().catch(() => {});
+    await refreshHistorySummary();
+  };
+  bindHistoryLimitInput(drawerHistoryMaxEntriesInput, 'historyMaxEntries', applyHistoryLimit);
+  bindHistoryLimitInput(drawerHistoryMaxDaysInput, 'historyMaxDays', applyHistoryLimit);
   btnClearHistorySettings.onclick = async () => {
     if (!(await historyView.clearAll())) return;
     await refreshHistorySummary();
@@ -4442,20 +4447,6 @@ function setupSettingsDrawerListeners() {
   btnExportSettings.onclick = handleExportSettings;
   btnImportSettings.onclick = () => settingsImportInput.click();
   settingsImportInput.onchange = handleImportSettingsFile;
-}
-
-function bindHistoryLimitInput(input, storageKey) {
-  input.addEventListener('change', async () => {
-    const val = parseInt(input.value, 10);
-    if (val > 0) {
-      await chrome.storage.local.set({ [storageKey]: val });
-    } else {
-      await chrome.storage.local.remove(storageKey);
-      input.value = '';
-    }
-    await runHistoryStore.prune().catch(() => {});
-    await refreshHistorySummary();
-  });
 }
 
 function setupBackgroundCommunication() {
