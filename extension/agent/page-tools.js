@@ -433,28 +433,6 @@ export function utf8ByteLength(text) {
   return value.length;
 }
 
-export function decodeBase64Pdf(base64) {
-  if (typeof Buffer !== 'undefined') {
-    const buf = Buffer.from(base64, 'base64');
-    return {
-      byteLength: buf.length,
-      binaryString: buf.toString('latin1'),
-      createBlob: () => (typeof Blob !== 'undefined' ? new Blob([buf], { type: 'application/pdf' }) : buf),
-    };
-  }
-  const binaryString = atob(base64);
-  const len = binaryString.length;
-  const bytes = new Uint8Array(len);
-  for (let i = 0; i < len; i += 1) {
-    bytes[i] = binaryString.charCodeAt(i);
-  }
-  return {
-    byteLength: len,
-    binaryString,
-    createBlob: () => (typeof Blob !== 'undefined' ? new Blob([bytes], { type: 'application/pdf' }) : bytes),
-  };
-}
-
 export function saveBlobToFile(blob, filename) {
   if (typeof document === 'undefined' || typeof document.createElement !== 'function'
     || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') return false;
