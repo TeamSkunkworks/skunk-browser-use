@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { runConnectionDiagnostics } from '../extension/connection-diagnostics.js';
 import { BridgeClient } from '../extension/bridge-client.js';
 import { createStatusVerifier } from '../extension/status-verifier.js';
-import { t } from '../extension/i18n.js';
+import { setLocale, t } from '../extension/i18n.js';
 import { formatTokenCount } from '../extension/agent/run-metrics.js';
 import { summarizeThread } from '../extension/run-history.js';
 
@@ -50,7 +50,7 @@ function runEntry(extra = {}) {
   return { hasTokens: true, scheduled: false, outcome: 'done', updatedAt: 1, totalTokens: 0, ...extra };
 }
 
-function run(overrides = {}) {
+function collectDiagnostics(overrides = {}) {
   const bridgeClient = overrides.bridgeClient ?? bridge();
   return runConnectionDiagnostics({
     bridgeClient,
@@ -62,6 +62,10 @@ function run(overrides = {}) {
     tokenBudget: null,
     ...overrides,
   });
+}
+
+async function run(overrides) {
+  return (await collectDiagnostics(overrides)).rows();
 }
 
 function byKey(rows) {
@@ -194,6 +198,29 @@ test('shows the agy path and the model count for a ready agy', async () => {
   const rows = byKey(await run());
   assert.equal(rows.agyPath.value, '/opt/agy');
   assert.match(rows.agyLogin.value, /2/);
+});
+
+test('formats the same diagnostics in the selected language without checking CLI status again', async (context) => {
+  context.after(() => setLocale('ko'));
+  const checkStatus = context.mock.fn(async () => readyStatus({
+    backend: 'codex',
+    cliPath: '/opt/codex',
+    defaultModel: 'gpt-default',
+    modelCatalogReason: 'configuration',
+    details: 'CLI 원문',
+  }));
+  const diagnostics = await collectDiagnostics({ checkStatus });
+  const ko = byKey(diagnostics.rows());
+  setLocale('en');
+  const en = byKey(diagnostics.rows());
+  assert.equal(ko.bridge.label, '브리지 연결');
+  assert.equal(en.bridge.label, 'Bridge connection');
+  assert.notEqual(en.token.value, ko.token.value);
+  assert.equal(en.agyPath.value, '/opt/codex');
+  assert.match(en.agyLogin.value, /gpt-default/);
+  assert.notEqual(en.agyLogin.guidance, ko.agyLogin.guidance);
+  assert.match(en.agyLogin.guidance, /CLI 원문$/);
+  assert.equal(checkStatus.mock.callCount(), 1);
 });
 
 test('uses the selected CLI path, sign-in details, and default model when no models are listed', async () => {
