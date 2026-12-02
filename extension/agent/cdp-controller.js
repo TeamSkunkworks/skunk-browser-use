@@ -4886,7 +4886,7 @@ export class CdpController {
         if (landscape !== undefined) printParams.landscape = Boolean(landscape);
         if (printBackground !== undefined) printParams.printBackground = Boolean(printBackground);
 
-        const { stream } = await this.sendCommand(target, 'Page.printToPDF', printParams) ?? {};
+        const { stream } = await this.sendCommand(target, 'Page.printToPDF', printParams, undefined, { signal }) ?? {};
         if (typeof stream !== 'string' || !stream) return { ok: false, reason: 'pdf_failed' };
 
         const byteLimit = clampInt(maxBytes, 1, MAX_PDF_BYTES, MAX_PDF_BYTES);
