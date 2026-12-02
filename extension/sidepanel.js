@@ -421,7 +421,7 @@ function setRadioValue(name, value) {
 
 const cdpController = new CdpController();
 const scheduler = new SchedulerManager();
-const bridgeClient = new BridgeClient();
+const bridgeClient = new BridgeClient({ statusTimeoutMs: 22000 });
 bridgeClient.onMcpRequest = (msg, socket) => {
   handleIncomingMcp(msg, socket).catch((err) => {
     bridgeClient.replyMcp({ id: msg?.id, ok: false, error: secretVault.redact(err?.message || t('panel.requestFailed')) }, socket);
@@ -641,6 +641,11 @@ function connectionStates() {
       dot: 'warning',
       title: t('diag.login.unsupported'),
       banner: { icon: 'alert', title: t('conn.unsupported.title', params), text: [t('conn.unsupported.text', params)], retry: retryCheck },
+    },
+    incompatible: {
+      dot: 'warning',
+      title: t('diag.login.unsupported'),
+      banner: { icon: 'alert', title: t('diag.login.unsupported'), text: [t('conn.incompatible.text', params)], retry: retryCheck },
     },
     checkFailed: {
       dot: 'warning',
@@ -923,6 +928,7 @@ async function init() {
   }
 
   bridgeClient.onStatusChange = handleBridgeStatus;
+  bridgeClient.onAgentAuthFailure = (backend) => statusVerifier.markLoginRequired(backend, agentState);
 
   setupEventListeners();
   await refreshActiveTab();
@@ -1118,7 +1124,7 @@ const statusVerifier = createStatusVerifier({
 });
 
 function setAgentStatus(status = { installed: false, loggedIn: false }) {
-  if (agentState.backend !== status.backend) preparedStandby = false;
+  if (agentState.backend !== status.backend || !status.loggedIn) preparedStandby = false;
   agentState = status;
   drawerCliLabel.textContent = `${agentCliName(effectiveAgentBackend())} CLI`;
   renderGrokAvailability();
@@ -1535,20 +1541,21 @@ function prepareSubmitUI(goal, options) {
 async function executeAgentTurn(goal, turn, options, request) {
   const resumed = options?.resumeFrom || null;
   const runGoal = resumed && !resumed.historyRetry ? resumed.goal : goal;
-  if (resumed?.historyRetry || options?.isolateConversation) {
+  const isScheduled = Boolean(options?.isScheduled);
+  const mcp = options?.mcp === true;
+  const separateRun = mcp || isScheduled;
+  if (!separateRun && (resumed?.historyRetry || options?.isolateConversation)) {
     bridgeClient.endConversation(conversationId);
     preparedStandby = false;
     request.conversationId = conversationId = newConversationId();
     threadTurns = [];
   }
-  const priorTurns = resumed?.historyRetry || options?.isolateConversation
+  const priorTurns = separateRun || resumed?.historyRetry || options?.isolateConversation
     ? []
     : threadTurns.filter((entry) => entry !== resumed?.entry).slice(-4);
   const replayPath = resumed ? null : options?.replayPath || null;
   const resultSchema = options?.resultSchema ?? resumed?.resultSchema ?? null;
 
-  const isScheduled = Boolean(options?.isScheduled);
-  const mcp = options?.mcp === true;
   let maxSteps = options?.maxSteps;
   let maxDurationMs = options?.maxDurationMs;
   let maxTokens = options?.maxTokens;
@@ -1627,7 +1634,7 @@ async function executeAgentTurn(goal, turn, options, request) {
       vision: options.mcpGoal ? false : drawerVisionToggle ? drawerVisionToggle.checked : true,
       screenToModel: !mcp && options.agent.supportsImages && drawerModelScreenToggle?.checked === true,
       threadContext: priorTurns.map((entry) => secretVault.redact(entry)),
-      conversationId: mcp || isScheduled ? '' : request.conversationId,
+      conversationId: separateRun ? '' : request.conversationId,
       resume: resumed ? { history: resumed.history, step: resumed.step, historyRetry: resumed.historyRetry } : undefined,
       isScheduled,
       maxSteps,
@@ -1651,7 +1658,7 @@ async function executeAgentTurn(goal, turn, options, request) {
     const reply = redactReply(describeRunResult(result));
     turn.replayPath = reply.ok && !resumed ? result.replayPath || null : null;
     if (reply.metrics) turn.metrics = reply.metrics;
-    const entry = options?.isolateConversation ? null : { goal: runGoal, result: reply.text };
+    const entry = separateRun || options?.isolateConversation ? null : { goal: runGoal, result: reply.text };
     if (entry) {
       threadTurns = threadTurns.filter((item) => item !== resumed?.entry);
       threadTurns.push(entry);
@@ -1672,7 +1679,7 @@ async function executeAgentTurn(goal, turn, options, request) {
     } else {
       const canContinue = !isScheduled && LIMIT_OUTCOMES.has(reply.outcome);
       const resumeTab = canContinue ? await chrome.tabs.get(loop.targetTabId).catch(() => null) : null;
-      renderInThreadError(reply.text, turn, { outcome: reply.outcome, canContinue, resumeTab });
+      renderInThreadError(reply.text, turn, { outcome: reply.outcome, canContinue, resumeTab, mcp, mcpGoal: options.mcpGoal });
     }
     options?.onComplete?.(reply);
   } catch (err) {
@@ -1682,13 +1689,13 @@ async function executeAgentTurn(goal, turn, options, request) {
   } finally {
     const historyContext = { threadId: historyThreadId, generation: chatGeneration };
     if (currentAgentLoop === loop) currentAgentLoop = null;
-    if (options?.isolateConversation) {
+    if (!separateRun && options?.isolateConversation) {
       bridgeClient.endConversation(conversationId);
       conversationId = newConversationId();
       threadTurns = [];
     }
     runActive = false;
-    preparedStandby = false;
+    if (!separateRun) preparedStandby = false;
     if (activeBatch) setRunningUI(true);
     else setRunningUI(false);
     releaseSubmit(request);
@@ -1718,7 +1725,7 @@ async function executeAgentTurn(goal, turn, options, request) {
       isScheduled,
       shortcutId: options.shortcutId,
       turnData,
-      forceNewThread: options.forceNewThread === true,
+      forceNewThread: mcp || options.forceNewThread === true,
       batchMeta: options.batchMeta || null,
       historyContext,
     });
@@ -2975,6 +2982,8 @@ function renderInThreadError(errorMessage, turn, options = {}) {
     continueBtn.onclick = () => {
       handleUserSubmit(t('turn.continuePrompt'), {
         resumeFrom: turn.resumeFrom,
+        mcp: options.mcp,
+        mcpGoal: options.mcpGoal,
         allowedHosts: turn.resumeFrom.allowedHosts,
         confirmedOrigins: turn.resumeFrom.confirmedOrigins,
         resultSchema: turn.resumeFrom.resultSchema,

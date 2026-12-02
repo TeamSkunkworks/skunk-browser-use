@@ -345,13 +345,15 @@ test('AgentLoop reports a failed plan query and its metrics without asking for a
   assert.equal(stepLogs.find((entry) => entry.action === 'error')?.reason, error);
 });
 
-test('AgentLoop waits for resume and requests a fresh plan when the bridge pauses planning', async (t) => {
+test('AgentLoop resets document discards when a valid observation reaches planning before pause', async (t) => {
   t.after(installChromeStub());
   const events = [];
   let planQueries = 0;
+  const documentMatches = [false, false, true, false, true];
   const loop = new AgentLoop({
     cdpController: createStubCdp(),
     previewPlanBeforeRun: true,
+    confirmRiskyActions: true,
     onPauseStateChange(state) {
       if (state !== 'paused') return;
       events.push('paused');
@@ -362,6 +364,8 @@ test('AgentLoop waits for resume and requests a fresh plan when the bridge pause
       return 'approve';
     },
   });
+  loop.observationDocument = async () => ({ id: 'document', url: 'https://example.com' });
+  loop.observationDocumentMatches = async () => documentMatches.shift() ?? true;
   const bridgeClient = {
     async queryAction({ planOnly }) {
       if (!planOnly) {
@@ -377,6 +381,7 @@ test('AgentLoop waits for resume and requests a fresh plan when the bridge pause
   const result = await loop.start({ goal: 'Test goal', targetTabId: 1, bridgeClient });
 
   assert.equal(result.success, true);
+  assert.deepEqual(documentMatches, []);
   assert.deepEqual(events, ['plan query', 'paused', 'plan query', `confirm: ${PLAN_JSON.goalSummary}`, 'action query']);
 });
 
