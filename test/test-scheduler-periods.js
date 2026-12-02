@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { runInNewContext } from 'node:vm';
 import { DuplicateShortcutError, SchedulerManager } from '../extension/agent/scheduler.js';
 import { evaluateWatchCondition, readWatchedSnapshot, watchTextExpression } from '../extension/scheduled-watch.js';
 
@@ -435,23 +436,28 @@ test('watch conditions distinguish a match, a non-match, and a missing number', 
 });
 
 test('a watched selector reads only that element and fails when nothing matches', async () => {
-  assert.equal(watchTextExpression(''), "document.body ? document.body.innerText : ''");
-  assert.match(watchTextExpression('.price'), /querySelector\(".price"\)/);
   const tabs = {
     create: async () => ({ id: 1 }),
     get: async () => ({ id: 1, status: 'complete', url: 'https://example.com/a' }),
     remove: async () => {},
   };
   const options = { url: 'https://example.com/a', tabs, timeoutMs: 1000, pollMs: 1 };
+  const readText = async (_tabId, selector) => runInNewContext(watchTextExpression(selector), {
+    location: { href: 'https://example.com/a' },
+    document: {
+      body: { innerText: 'total 100,000 won' },
+      querySelector: (query) => query === '.price' ? { innerText: 'price 9,000 won\nclock 12:00' } : null,
+    },
+  });
   await assert.rejects(
-    readWatchedSnapshot({ ...options, selector: '.missing', readText: async () => null }),
+    readWatchedSnapshot({ ...options, selector: '.missing', readText }),
     (error) => error.watchReason === 'selector',
   );
   const snapshot = await readWatchedSnapshot({
     ...options,
     selector: '.price',
     phrase: 'won',
-    readText: async (tabId, selector) => (selector === '.price' ? 'price 9,000 won\nclock 12:00' : null),
+    readText,
   });
   assert.equal(snapshot.kept, 'price 9,000 won');
 });

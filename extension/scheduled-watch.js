@@ -3,11 +3,11 @@ import { hashText } from './agent/page-fingerprint.js';
 const LOAD_TIMEOUT_MS = 30000;
 const LOAD_POLL_MS = 500;
 
-export const WATCH_TEXT_EXPRESSION = "document.body ? document.body.innerText : ''";
-
 export function watchTextExpression(selector) {
-  if (!selector) return WATCH_TEXT_EXPRESSION;
-  return `(() => { const el = document.querySelector(${JSON.stringify(selector)}); return el ? el.innerText : null; })()`;
+  const text = selector
+    ? `(() => { const el = document.querySelector(${JSON.stringify(selector)}); return el ? el.innerText : null; })()`
+    : "(document.body ? document.body.innerText : '')";
+  return `({ url: location.href, text: ${text} })`;
 }
 
 export function keptWatchText(text, phrase) {
@@ -47,10 +47,18 @@ async function waitForComplete(tabs, tabId, timeoutMs, pollMs) {
 export async function readWatchedSnapshot({ url, phrase, selector, tabs, readText, timeoutMs = LOAD_TIMEOUT_MS, pollMs = LOAD_POLL_MS }) {
   const tab = await tabs.create({ url, active: false });
   try {
+    const expectedHost = new URL(url).hostname;
+    const checkHost = (host) => {
+      if (host !== expectedHost) throw Object.assign(new Error(`감시 페이지가 다른 호스트(${host})로 이동했습니다.`), { watchReason: 'redirect' });
+    };
     const loaded = await waitForComplete(tabs, tab.id, timeoutMs, pollMs);
-    const loadedHost = new URL(loaded.url).hostname;
-    if (loadedHost !== new URL(url).hostname) throw Object.assign(new Error(`감시 페이지가 다른 호스트(${loadedHost})로 이동했습니다.`), { watchReason: 'redirect' });
-    const text = await readText(tab.id, selector);
+    checkHost(new URL(loaded.url).hostname);
+    const snapshot = await readText(tab.id, selector);
+    if (typeof snapshot?.url !== 'string' || !URL.canParse(snapshot.url)) {
+      throw Object.assign(new Error('감시할 페이지 본문을 읽지 못했습니다.'), { watchReason: 'unreadable' });
+    }
+    checkHost(new URL(snapshot.url).hostname);
+    const { text } = snapshot;
     if (selector && text === null) throw Object.assign(new Error('감시 영역 선택자와 맞는 요소가 없습니다.'), { watchReason: 'selector' });
     if (typeof text !== 'string') throw Object.assign(new Error('감시할 페이지 본문을 읽지 못했습니다.'), { watchReason: 'unreadable' });
     return { digest: watchDigest(text, phrase), kept: keptWatchText(text, phrase) };
