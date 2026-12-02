@@ -20564,6 +20564,99 @@ async function testChildFrameResolutionBudgetAndOrder() {
   console.log('OK Child frame resolution honors the time budget and concurrency cap, and keeps tree order verified.');
 }
 
+async function testNestedFrameInChildSession() {
+  const previousDebugger = chrome.debugger;
+  const listeners = new Set();
+  const detached = [];
+  const rootUrl = 'https://top.example/';
+  const outerUrl = 'https://frame.example/';
+  const innerUrl = `${outerUrl}inner`;
+  const marker = 'text from nested frame';
+  const outer = { frame: { id: 'outer', parentId: 'root', url: outerUrl } };
+  const inner = { frame: { id: 'inner', parentId: 'outer', url: innerUrl } };
+  chrome.debugger = {
+    attach: async () => {},
+    detach: async ({ tabId }) => { detached.push(tabId); },
+    onEvent: {
+      addListener: (listener) => listeners.add(listener),
+      removeListener: (listener) => listeners.delete(listener),
+    },
+  };
+  const ctl = new CdpController();
+  const visited = [];
+  const prepared = [];
+  let mode = 'read';
+  ctl.sendCommand = async (target, method, params) => {
+    if (method === 'Target.setAutoAttach') {
+      prepared.push([target.tabId, target.sessionId]);
+      if (target.tabId === 3) throw new Error('auto attach denied');
+      if (!target.sessionId) {
+        for (const listener of listeners) {
+          listener(target, 'Target.attachedToTarget', {
+            sessionId: 'oopif',
+            targetInfo: { type: 'iframe', url: outerUrl },
+          });
+        }
+      }
+    }
+    if (method === 'Page.getFrameTree') {
+      return {
+        frameTree: target.sessionId
+          ? { ...outer, childFrames: [inner] }
+          : { frame: { id: 'root', url: rootUrl }, childFrames: [outer] },
+      };
+    }
+    if (method === 'Page.createIsolatedWorld') {
+      if (params.frameId === 'root' && !target.sessionId) return { executionContextId: 1 };
+      if (params.frameId === 'inner' && target.sessionId === 'oopif') return { executionContextId: 2 };
+      throw new Error('frame does not belong to this session');
+    }
+    return {};
+  };
+  ctl.evaluate = async (target, expression, { contextId } = {}) => {
+    const nested = target.sessionId === 'oopif' && contextId === 2;
+    if (expression === 'Boolean(window.frameElement)') return nested;
+    if (nested) visited.push(mode);
+    if (mode === 'find') return nested ? { ok: true, text: marker } : { ok: false, reason: 'not_found' };
+    if (mode === 'wait') return { present: nested };
+    return { ok: true, text: nested ? marker : '', source: 'page' };
+  };
+  ctl.frameContext = async () => ({ x: 0, y: 0 });
+  ctl.readDomSnapshot = async (scope) => {
+    assert.notEqual(scope.contextId, 2, 'parent snapshot already collects the same-origin controls');
+    return scope.target.sessionId
+      ? { url: outerUrl, interactiveElements: [{ ref: 1001, text: 'nested control' }] }
+      : { url: rootUrl, crossOriginFrames: [outerUrl], interactiveElements: [] };
+  };
+  try {
+    await ctl.beginSession(1);
+    const read = await ctl.readText(1);
+    assert.equal(read.download.text.split(marker).length - 1, 1);
+    mode = 'find';
+    assert.match((await ctl.find(1, { query: marker })).detail, /found "text from nested frame"/);
+    mode = 'wait';
+    assert.deepEqual(await ctl.waitFor(1, { text: marker, timeoutMs: 500 }), { ok: true, detail: 'visible' });
+    mode = 'snapshot';
+    const snapshot = await ctl.takeSnapshot(2, { discoverSiteTools: false });
+    assert.equal(snapshot.visibleText.split(marker).length - 1, 1);
+    assert.deepEqual(snapshot.interactiveElements.map((element) => element.text), ['nested control']);
+    assert.equal(snapshot.observationIncomplete, undefined);
+    assert.deepEqual(visited, ['read', 'find', 'wait', 'snapshot']);
+    assert.ok(prepared.some(([tabId, sessionId]) => tabId === 2 && sessionId === 'oopif'));
+    assert.deepEqual(detached, [2]);
+    assert.equal(ctl.session.tabId, 1);
+    assert.equal(listeners.size, 1);
+    const incomplete = await ctl.takeSnapshot(3, { discoverSiteTools: false });
+    assert.equal(incomplete.observationIncomplete, true);
+    assert.match(incomplete.overflowNote, /하위 프레임 연결 미확인/);
+    assert.deepEqual(detached, [2, 3]);
+    assert.equal(listeners.size, 1);
+  } finally {
+    await ctl.endSession();
+    chrome.debugger = previousDebugger;
+  }
+}
+
 async function testQueryDistinctCrossOriginFrames() {
   console.log('\n[TEST] Query-distinct cross-origin frames stay distinct and capped frames stay unread (#713)...');
 
@@ -20758,7 +20851,7 @@ async function testQueryDistinctCrossOriginFrames() {
     treeFrames: [{ id: 'frame-a', url: sameUrl() }],
   });
   let excludedLookups = 0;
-  excluded.childMainFrame = async () => {
+  excluded.childFrameTree = async () => {
     excludedLookups += 1;
     throw new Error('excluded session queried');
   };
@@ -20777,8 +20870,8 @@ async function testQueryDistinctCrossOriginFrames() {
   let activeLookups = 0;
   let peakLookups = 0;
   let lookupCount = 0;
-  const lookupFrame = limited.childMainFrame.bind(limited);
-  limited.childMainFrame = async (target) => {
+  const lookupFrame = limited.childFrameTree.bind(limited);
+  limited.childFrameTree = async (target) => {
     lookupCount += 1;
     activeLookups += 1;
     peakLookups = Math.max(peakLookups, activeLookups);
@@ -24811,6 +24904,7 @@ const TEST_SUITES = [
     testParallelChildFrameReadingAndDeterministicOrder,
     testChildFrameResolutionBudgetAndOrder,
     testQueryDistinctCrossOriginFrames,
+    testNestedFrameInChildSession,
     testWaitHiddenReportsUnreadChildFrames,
     testWaitHiddenTimesOutStalledChildFrame,
     testEmptyBlankFramesDoNotConsumeBlankCap,
