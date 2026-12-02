@@ -10,6 +10,7 @@ import {
   HISTORY_INDEX_VERSION_KEY,
   OUTCOME_LABELS,
   RunHistoryStore,
+  buildTurnRecord,
   outcomeLabel,
   searchThreads,
   summarizeThread,
@@ -290,8 +291,10 @@ test('needs_confirm outcome is labeled 확인 필요 and filtered separately fro
   assert.deepEqual(searchThreads(entries, '', { outcome: 'needs_confirm' }).map((e) => e.id), ['confirm_1']);
 });
 
-test('needs_confirm turns export the 확인 필요 result line', () => {
-  const markdown = formatHistoryExport([{
+test('Markdown export follows the locale while keeping saved text and JSON unchanged', (context) => {
+  setLocale('ko');
+  context.after(() => setLocale('ko'));
+  const threads = [{
     goal: '결제 확인',
     createdAt: Date.UTC(2026, 10, 12, 14, 0, 0),
     updatedAt: Date.UTC(2026, 10, 12, 14, 1, 0),
@@ -302,13 +305,68 @@ test('needs_confirm turns export the 확인 필요 result line', () => {
       endedAt: Date.UTC(2026, 10, 12, 14, 1, 0),
       durationMs: 60000,
       outcome: 'needs_confirm',
-      stepCount: 1,
+      stepCount: 4,
       masked: false,
       result: '확인이 필요합니다.',
-      steps: [],
+      effort: 'high',
+      metrics: { steps: [{ step: 1, usage: { totalTokens: 17 } }] },
+      steps: [
+        { step: 2, action: 'click', reason: '결제 진행', badge: 'blocked', status: '확인 필요' },
+        { step: 3, action: 'read', reason: '완료', badge: 'done', status: '완료' },
+        { step: 4, action: 'read', reason: '원문', badge: 'constructor', status: '사용자 지정 상태' },
+      ],
     }],
-  }], 'markdown');
-  assert.match(markdown, /^- 결과: 확인 필요$/m);
+  }];
+  const koJson = formatHistoryExport(threads, 'json');
+  const korean = formatHistoryExport(threads, 'markdown');
+  assert.match(korean, /^- 결과: 확인 필요$/m);
+  assert.match(korean, /^#### 추론 강도\n\n```\nhigh\n```$/m);
+  assert.match(korean, /^\| 스텝 \| 전체 토큰 \| 토큰 보고 여부 \|$/m);
+  assert.match(korean, /^차단됨 · 확인 필요$/m);
+  assert.match(korean, /^완료 · 완료$/m);
+  setLocale('en');
+  const markdown = formatHistoryExport(threads, 'markdown');
+  assert.match(markdown, /^# Conversation and run history$/m);
+  assert.match(markdown, /^- Result: Needs confirmation$/m);
+  assert.match(markdown, /Only the most recently saved steps are included \(3 of 4\)\./);
+  assert.match(markdown, /^Blocked · Needs confirmation$/m);
+  assert.match(markdown, /^Done · Done$/m);
+  assert.match(markdown, /^constructor · 사용자 지정 상태$/m);
+  assert.match(markdown, /Reason:\n\n```\n완료\n```/);
+  assert.match(markdown, /### Goal\n\n```\n결제 확인\n```/);
+  assert.match(markdown, /#### Answer or error\n\n```\n확인이 필요합니다\.\n```/);
+  assert.match(markdown, /^#### Effort\n\n```\nhigh\n```$/m);
+  assert.match(markdown, /^\| Step \| Total tokens \| Tokens reported \|$/m);
+  assert.equal(formatHistoryExport(threads, 'json'), koJson);
+});
+
+test('Markdown export localizes saved step status codes and token reporting', (context) => {
+  context.after(() => setLocale('ko'));
+  const turn = buildTurnRecord({
+    goal: 'Check history',
+    stepCount: 5,
+    steps: [
+      { step: 1, action: 'click', reason: 'Open details', status: 'success' },
+      { step: 2, action: 'click', reason: 'Missing target', status: 'failed' },
+      { step: 3, action: 'replay', reason: 'Page changed', status: 'interrupted' },
+      { step: 4, action: 'click', reason: 'Skip target', status: 'skipped' },
+      { step: 5, action: 'read', reason: 'Custom result', status: 'custom_status' },
+    ],
+    metrics: { steps: [{ step: 1, usage: { totalTokens: 17 } }, { step: 2 }] },
+  });
+  const threads = [{ goal: turn.goal, turns: [turn] }];
+
+  setLocale('ko');
+  const korean = formatHistoryExport(threads, 'markdown');
+  assert.deepEqual([...korean.matchAll(/^결과:\n\n```\n(.+)\n```$/gm)].map((match) => match[1]),
+    ['완료', '실패', '중지됨', '건너뜀', 'custom_status']);
+  assert.match(korean, /^\| 1 \| 17 \| 예 \|\n\| 2 \| — \| 아니요 \|$/m);
+
+  setLocale('en');
+  const english = formatHistoryExport(threads, 'markdown');
+  assert.deepEqual([...english.matchAll(/^Result:\n\n```\n(.+)\n```$/gm)].map((match) => match[1]),
+    ['Done', 'Failed', 'Stopped', 'Skipped', 'custom_status']);
+  assert.match(english, /^\| 1 \| 17 \| Yes \|\n\| 2 \| — \| No \|$/m);
 });
 
 test('batch export loads retained row details in one body read and marks missing rows in both formats', async () => {
@@ -360,9 +418,17 @@ test('batch export loads retained row details in one body read and marks missing
       assert.deepEqual(saved.thread.turns[0].metrics, turn.metrics);
       assert.equal(deleted.thread, null);
       assert.equal(Object.hasOwn(cancelled, 'thread'), false);
-      assert.match(markdown, /#### 행 #1[\s\S]*type •••[\s\S]*totalTokens[\s\S]*\| 17 \|/);
+      assert.match(markdown, /#### 행 #1[\s\S]*type •••[\s\S]*전체 토큰[\s\S]*\| 17 \|/);
       assert.match(markdown, /#### 행 #2[\s\S]*저장된 행 기록을 찾을 수 없습니다\.[\s\S]*#### 행 #3/);
       assert.doesNotMatch(json + markdown, /marker-sensitive/);
+      setLocale('en');
+      try {
+        const english = formatHistoryExport(threads, 'markdown');
+        assert.match(english, /#### Row #1[\s\S]*##### Turn 1[\s\S]*Token and timing metrics/);
+        assert.match(english, /#### Row #2[\s\S]*The saved history for this row could not be found\.[\s\S]*#### Row #3[\s\S]*- Result: Not run/);
+      } finally {
+        setLocale('ko');
+      }
       assert.equal(reads.filter((key) => key === HISTORY_INDEX_KEY).length, 1);
       assert.deepEqual(requests.filter((keys) => keys.some((key) => key.startsWith(threadStorageKey('')))), [
         [parent, child, missing, ...(mode === 'list' ? [normal] : [])].map(({ id }) => threadStorageKey(id)),
