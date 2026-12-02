@@ -1547,20 +1547,21 @@ function prepareSubmitUI(goal, options) {
 async function executeAgentTurn(goal, turn, options) {
   const resumed = options?.resumeFrom || null;
   const runGoal = resumed && !resumed.historyRetry ? resumed.goal : goal;
-  if (resumed?.historyRetry || options?.isolateConversation) {
+  const isScheduled = Boolean(options?.isScheduled);
+  const mcp = options?.mcp === true;
+  const separateRun = mcp || isScheduled;
+  if (!separateRun && (resumed?.historyRetry || options?.isolateConversation)) {
     bridgeClient.endConversation(conversationId);
     preparedStandby = false;
     conversationId = newConversationId();
     threadTurns = [];
   }
-  const priorTurns = resumed?.historyRetry || options?.isolateConversation
+  const priorTurns = separateRun || resumed?.historyRetry || options?.isolateConversation
     ? []
     : threadTurns.filter((entry) => entry !== resumed?.entry).slice(-4);
   const replayPath = resumed ? null : options?.replayPath || null;
   const resultSchema = options?.resultSchema ?? resumed?.resultSchema ?? null;
 
-  const isScheduled = Boolean(options?.isScheduled);
-  const mcp = options?.mcp === true;
   let maxSteps = options?.maxSteps;
   let maxDurationMs = options?.maxDurationMs;
   let maxTokens = options?.maxTokens;
@@ -1640,7 +1641,7 @@ async function executeAgentTurn(goal, turn, options) {
       vision: options.mcpGoal ? false : drawerVisionToggle ? drawerVisionToggle.checked : true,
       screenToModel: !mcp && options.agent.supportsImages && drawerModelScreenToggle?.checked === true,
       threadContext: priorTurns.map((entry) => secretVault.redact(entry)),
-      conversationId: mcp || isScheduled ? '' : conversationId,
+      conversationId: separateRun ? '' : conversationId,
       resume: resumed ? { history: resumed.history, step: resumed.step, historyRetry: resumed.historyRetry } : undefined,
       isScheduled,
       maxSteps,
@@ -1664,7 +1665,7 @@ async function executeAgentTurn(goal, turn, options) {
     const reply = redactReply(describeRunResult(result));
     turn.replayPath = reply.ok && !resumed ? result.replayPath || null : null;
     if (reply.metrics) turn.metrics = reply.metrics;
-    const entry = options?.isolateConversation ? null : { goal: runGoal, result: reply.text };
+    const entry = separateRun || options?.isolateConversation ? null : { goal: runGoal, result: reply.text };
     if (entry) {
       threadTurns = threadTurns.filter((item) => item !== resumed?.entry);
       threadTurns.push(entry);
@@ -1685,7 +1686,7 @@ async function executeAgentTurn(goal, turn, options) {
     } else {
       const canContinue = !isScheduled && LIMIT_OUTCOMES.has(reply.outcome);
       const resumeTab = canContinue ? await chrome.tabs.get(loop.targetTabId).catch(() => null) : null;
-      renderInThreadError(reply.text, turn, { outcome: reply.outcome, canContinue, resumeTab });
+      renderInThreadError(reply.text, turn, { outcome: reply.outcome, canContinue, resumeTab, mcp, mcpGoal: options.mcpGoal });
     }
     options?.onComplete?.(reply);
   } catch (err) {
@@ -1695,13 +1696,13 @@ async function executeAgentTurn(goal, turn, options) {
   } finally {
     if (options.useSelectedTab) selectedTargetTabId = null;
     if (currentAgentLoop === loop) currentAgentLoop = null;
-    if (options?.isolateConversation) {
+    if (!separateRun && options?.isolateConversation) {
       bridgeClient.endConversation(conversationId);
       conversationId = newConversationId();
       threadTurns = [];
     }
     runActive = false;
-    preparedStandby = false;
+    if (!separateRun) preparedStandby = false;
     if (activeBatch) setRunningUI(true);
     else setRunningUI(false);
     if (!options.mcpRun) submitGate.leave();
@@ -1731,7 +1732,7 @@ async function executeAgentTurn(goal, turn, options) {
       isScheduled,
       shortcutId: options.shortcutId,
       turnData,
-      forceNewThread: options.forceNewThread === true,
+      forceNewThread: mcp || options.forceNewThread === true,
       batchMeta: options.batchMeta || null,
     });
     if (savedThread) {
@@ -2926,6 +2927,8 @@ function renderInThreadError(errorMessage, turn, options = {}) {
     continueBtn.onclick = () => {
       handleUserSubmit(t('turn.continuePrompt'), {
         resumeFrom: turn.resumeFrom,
+        mcp: options.mcp,
+        mcpGoal: options.mcpGoal,
         allowedHosts: turn.resumeFrom.allowedHosts,
         confirmedOrigins: turn.resumeFrom.confirmedOrigins,
         resultSchema: turn.resumeFrom.resultSchema,
