@@ -8619,7 +8619,7 @@ function runFindScript(query, children) {
       return { nextNode: () => nodes[index++] || null };
     },
   };
-  return new Function('document', 'getComputedStyle', `return ${buildFindScript(query)}`)(document, () => ({ display: 'block', visibility: 'visible' }));
+  return new Function('document', 'getComputedStyle', `return ${buildFindScript(query)}`)(document, (el) => ({ display: el.tagName === 'BR' ? 'inline' : 'block', visibility: 'visible' }));
 }
 
 function testFormatObservationLine() {
@@ -9003,6 +9003,15 @@ function testFindTagsMatchForNextObservation() {
   assert.strictEqual(hidden.getAttribute('data-agy-ref'), null, 'find does not assign a ref');
   assert.strictEqual(hidden.scrolled, true);
   assert.strictEqual(listed.getAttribute('data-agy-found'), null, 'only the matched control is tagged');
+
+  const shipping = findElement('button', { 'aria-label': '주문 추적' });
+  shipping.childNodes = [
+    { nodeType: 3, textContent: '배송' },
+    findElement('br', {}, { children: [] }),
+    { nodeType: 3, textContent: '조회' },
+  ];
+  assert.deepStrictEqual(runFindScript('배송 조회', [shipping]), { ok: true, listed: true, blocked: false, text: '배송 조회' });
+  assert.strictEqual(shipping.getAttribute('data-agy-found'), '1');
 
   const concealed = findElement('button', { 'data-agy-ref': '6' }, { innerText: '배송 정보' });
   concealed.checkVisibility = ({ checkOpacity, checkVisibilityCSS } = {}) => !checkOpacity && !checkVisibilityCSS;
