@@ -3147,6 +3147,41 @@ run('설정 백업: 예약도 켜기를 선택하면 선택한 단축키의 켜�
   }),
 );
 
+run('설정 백업: 끈 채 가져온 예약은 같은 단축키에서 개별로 켜고 끌 수 있다', () =>
+  openSidepanel({}, async (page) => {
+    await page.click('#btnOpenSettings');
+    await page.setInputFiles('#settingsImportInput', {
+      name: 'settings.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify({
+        format: 'agy-browser-use-settings',
+        version: 1,
+        settings: {},
+        shortcuts: [
+          { command: '/daily', prompt: '{{주제|뉴스}} 요약', schedule: { enabled: true, type: 'daily', time: '09:00' } },
+          { command: '/other', prompt: '별도 목표', schedule: { enabled: true, type: 'daily', time: '10:00' } },
+        ],
+      })),
+    });
+    await page.locator('#settingsImportReview').getByRole('button', { name: '가져오기', exact: true }).click();
+    const read = () => page.evaluate(async () => (await chrome.storage.local.get('savedShortcuts')).savedShortcuts);
+    const daily = page.getByRole('switch', { name: '/daily 예약' });
+    await daily.waitFor();
+    const before = await read();
+    assert.deepEqual(before.map(({ schedule }) => schedule.enabled), [false, false]);
+    await waitForText(page, '#savedShortcutsList', '09:00');
+    await daily.click();
+    await page.waitForFunction(async () => (await chrome.storage.local.get('savedShortcuts')).savedShortcuts[0].schedule.enabled);
+    const after = await read();
+    assert.deepEqual(after.map(({ id, prompt, schedule }) => [id, prompt, schedule.time, schedule.enabled]), [
+      [before[0].id, '{{주제|뉴스}} 요약', '09:00', true],
+      [before[1].id, '별도 목표', '10:00', false],
+    ]);
+    await daily.click();
+    await page.waitForFunction(async () => !(await chrome.storage.local.get('savedShortcuts')).savedShortcuts[0].schedule.enabled);
+  }),
+);
+
 run('단축키: 반복을 켜야 끝나면 전용 탭 닫기가 보이고, 켠 예약만 저장한다', () =>
   openSidepanel({}, async (page) => {
     await page.click('#btnOpenSettings');
@@ -4666,7 +4701,7 @@ run('단축키 일괄 실행: 1행 배치도 허용 호스트를 적용하고, �
       const origSet = chrome.storage.local.set.bind(chrome.storage.local);
       window.__releaseBatchSave = null;
       chrome.storage.local.set = async (items) => {
-        if (Object.values(items).some((v) => v && typeof v === 'object' && v.batch)) {
+        if (Object.values(items).some((v) => v?.batch && !v.batch.inProgress)) {
           await new Promise((resolve) => { window.__releaseBatchSave = resolve; });
         }
         return origSet(items);
@@ -4699,12 +4734,17 @@ run('단축키 일괄 실행: 1행 배치도 허용 호스트를 적용하고, �
   });
 });
 
-run('단축키 일괄 실행: recordBatch 저장 실패 시 unhandled rejection 없이 오류를 알리고 상태를 정리한다', () => {
+for (const [stage, blockedRow, expectedGoals] of [
+  ['첫 체크포인트', -1, []],
+  ['두 번째 행 체크포인트', 1, ['alpha 확인']],
+]) run(`단축키 일괄 실행: ${stage} 저장에 실패하면 남은 행을 보내지 않는다`, () => {
+  const goals = [];
   return openSidepanel({
     storage: {
       savedShortcuts: [{ id: 's1', command: '/check', title: '점검', prompt: '{{item}} 확인' }],
     },
     bridge: bridgeHandler((ws, msg) => {
+      goals.push(msg.goal);
       ws.send(JSON.stringify({
         type: 'action_result',
         id: msg.id,
@@ -4717,15 +4757,16 @@ run('단축키 일괄 실행: recordBatch 저장 실패 시 unhandled rejection 
     const pageErrors = [];
     page.on('pageerror', (err) => pageErrors.push(err.message));
     await waitForReady(page);
-    await page.evaluate(() => {
+    await page.evaluate((blockedRow) => {
       const origSet = chrome.storage.local.set.bind(chrome.storage.local);
       chrome.storage.local.set = async (items) => {
-        if (Object.values(items).some((v) => v && typeof v === 'object' && v.batch)) {
+        if (Object.values(items).some((v) => v?.batch?.inProgress &&
+          v.batch.rows.findIndex((row) => row.status === 'running') === blockedRow)) {
           throw new Error('QuotaExceededError');
         }
         return origSet(items);
       };
-    });
+    }, blockedRow);
 
     await page.fill('#promptInput', '/ch');
     await page.waitForFunction(() => !document.getElementById('slashPopup').classList.contains('hidden'), null, { timeout: WAIT_MS });
@@ -4735,8 +4776,13 @@ run('단축키 일괄 실행: recordBatch 저장 실패 시 unhandled rejection 
     await page.fill('.slash-fill-textarea', 'alpha\nbeta');
     await page.click('.slash-fill button[type="submit"]');
 
-    await waitForText(page, '.turn-answer', '완료: beta 확인');
     await waitForText(page, '#attachmentHint', 'QuotaExceededError');
+    await page.waitForFunction(() => document.getElementById('btnStop').classList.contains('hidden'), null, { timeout: WAIT_MS });
+    assert.deepStrictEqual(goals, expectedGoals);
+    const savedRows = await page.evaluate(async () => Object.values(await chrome.storage.local.get(null))
+      .find((v) => v?.batch)?.batch.rows.map((row) => [row.status, row.result]) ?? []);
+    if (blockedRow === -1) assert.deepStrictEqual(savedRows, []);
+    else assert.deepStrictEqual(savedRows, [['done', '완료: alpha 확인'], ['stopped', '']]);
     assert.deepStrictEqual(pageErrors, []);
 
     await submitGoal(page, '복구 후 실행');

@@ -9,6 +9,7 @@ export function summarizeHistoryPeriod(entries, days, now = Date.now()) {
     totalTokens: 0, tokenSamples: [],
   }));
   for (const entry of entries) {
+    if (entry.outcome === 'running') continue;
     if (!(entry.startedAt >= now - days * DAY_MS && entry.startedAt <= now)) continue;
     for (const group of [groups[0], groups[entry.scheduled ? 2 : 1]]) {
       group.count++;

@@ -5,7 +5,7 @@ import path from 'path';
 import os from 'os';
 import { escapeObservationText, formatObservationLines } from '../extension/agent/dom-snapshot.js';
 import { elementDeltaText } from './element-delta.js';
-import { ACTION_RESULT_CAP, capText, capTextOnce, capTextWithin, clampInt, clipSnippet, clipText } from '../extension/agent/page-tools.js';
+import { ACTION_RESULT_CAP, capText, capTextOnce, capTextWithin, clampInt, clipSnippet, clipText, publicPageUrl } from '../extension/agent/page-tools.js';
 import { normalizeUserInstructions, normalizeUserNote } from '../extension/user-instructions.js';
 import { normalizeSiteNotePayload } from '../extension/site-notes.js';
 import { LOCAL_ACTIONS, LOCAL_READ_ACTIONS, READ_ONLY_ACTIONS, localActionsFor, normalizeExecScope } from '../extension/agent/exec-scope.js';
@@ -1656,7 +1656,7 @@ export function buildObservation({
     ? siteTools.map((tool) => oneLine(tool, OBSERVATION_SITE_TOOL_LENGTH)).filter(Boolean)
     : [];
   const pageParts = [
-    `URL: ${oneLine(url, OBSERVATION_URL_LENGTH)}`,
+    `URL: ${oneLine(publicPageUrl(url), OBSERVATION_URL_LENGTH)}`,
     `Title: ${oneLine(title, OBSERVATION_TITLE_LENGTH)}`,
   ];
   if (!pageUnchanged) {

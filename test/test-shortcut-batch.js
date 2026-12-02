@@ -925,3 +925,102 @@ test('RunHistoryStore.prune protects activeBatchId children when maxEntries is l
     globalThis.chrome = prevChrome;
   }
 });
+
+test('a reopened panel can read completed batch rows after the executing panel disappears', async () => {
+  const prevChrome = globalThis.chrome;
+  globalThis.chrome = createMockChromeStorage({ historyMaxEntries: 1 });
+  try {
+    const writer = new RunHistoryStore();
+    const reader = new RunHistoryStore();
+    const batchId = 'b_interrupted';
+    const rows = ['first', 'second', 'third'].map((input, i) => ({
+      input, index: i + 1, status: 'cancelled', outcome: 'stopped',
+    }));
+    const checkpoint = (now, threadId = null) => writer.recordBatch({
+      threadId, batchId, inProgress: true, goal: 'batch', rows, outcome: 'stopped', now,
+    });
+    let child;
+    await writer.withActiveBatch(batchId, async () => {
+      await checkpoint(1);
+      assert.deepEqual((await reader.get(batchId)).batch.rows.map(({ status }) => status),
+        ['cancelled', 'cancelled', 'cancelled']);
+      rows[0].status = 'running';
+      await checkpoint(2, batchId);
+      child = await writer.recordTurn({
+        batchMeta: { batchId, parentThreadId: batchId, rowIndex: 1 },
+        turn: { goal: 'first', startedAt: 2, endedAt: 3, outcome: 'done', result: 'saved answer', steps: [] },
+        now: 3,
+      });
+      const first = (await reader.get(batchId)).batch.rows[0];
+      assert.equal(first.status, 'done');
+      assert.equal(first.threadId, child.id);
+      rows[0] = first;
+      rows[1].status = 'running';
+      await checkpoint(4, batchId);
+      await reader.recordTurn({
+        turn: { goal: 'other panel', startedAt: 5, endedAt: 6, outcome: 'done', steps: [] }, now: 6,
+      });
+      const list = await reader.list();
+      const retained = await reader.prune(7);
+      for (const entries of [list, retained]) {
+        assert.equal(searchThreads(entries, 'batch')[0]?.outcome, 'running');
+        assert.deepEqual(searchThreads(entries, 'batch', { outcome: 'stopped' }), []);
+        assert.deepEqual(searchThreads(entries, 'batch', { outcome: 'error' }), []);
+        const [stats] = summarizeHistoryPeriod(searchThreads(entries, ''), 7, 7);
+        assert.equal(stats.count, 1);
+        assert.equal(stats.outcomes.stopped, 0);
+        assert.equal(stats.outcomes.done, 1);
+      }
+      assert.equal((await reader.get(batchId)).batch.rows[1].status, 'running');
+      assert.equal((await reader.get(child.id)).turns[0].result, 'saved answer');
+    });
+    const reopened = new RunHistoryStore();
+    const stopped = searchThreads(await reopened.list(), 'batch', { outcome: 'stopped' });
+    assert.deepEqual(stopped.map(({ id }) => id), [batchId]);
+    assert.equal(summarizeHistoryPeriod(stopped, 7, 7)[0].outcomes.stopped, 1);
+    const { batch } = await reopened.get(batchId);
+    assert.deepEqual(batch.rows.map(({ status }) => status), ['done', 'interrupted', 'cancelled']);
+    assert.equal((await reopened.get(batch.rows[0].threadId)).turns[0].result, 'saved answer');
+  } finally {
+    globalThis.chrome = prevChrome;
+  }
+});
+
+for (const outcome of ['done', 'error', 'stopped']) {
+  test(`completed batch rows retain the ${outcome} summary when the final save fails`, async () => {
+    const prevChrome = globalThis.chrome;
+    globalThis.chrome = createMockChromeStorage();
+    try {
+      const writer = new RunHistoryStore();
+      const storage = globalThis.chrome.storage.local;
+      const batchId = 'b_final_save_failed';
+      const rows = [{ index: 1, input: 'first', status: 'running', outcome: 'stopped' }];
+      if (outcome === 'stopped') {
+        rows.push({ index: 2, input: 'second', status: 'cancelled', outcome: 'stopped' });
+      }
+      const batch = { batchId, goal: 'batch', rows };
+      await writer.withActiveBatch(batchId, async () => {
+        await writer.recordBatch({ ...batch, inProgress: true, outcome: 'stopped', now: 1 });
+        await writer.recordTurn({
+          batchMeta: { batchId, parentThreadId: batchId, rowIndex: 1 },
+          turn: { goal: 'first', startedAt: 1, endedAt: 2, outcome, result: 'saved result', steps: [] },
+          now: 2,
+        });
+        storage.set = async () => { throw new Error('final save failed'); };
+        await assert.rejects(writer.recordBatch({
+          ...batch, threadId: batchId, rows: (await writer.get(batchId)).batch.rows, outcome, now: 3,
+        }), /final save failed/);
+      });
+      const reader = new RunHistoryStore();
+      const saved = (await reader.get(batchId)).batch;
+      assert.equal(saved.inProgress, undefined);
+      assert.equal(saved.outcome, outcome);
+      assert.equal(saved.rows[0].result, 'saved result');
+      const entries = searchThreads(await reader.list(), 'batch', { outcome });
+      assert.deepEqual(entries.map(({ id }) => id), [batchId]);
+      assert.equal(summarizeHistoryPeriod(entries, 7, 3)[0].outcomes[outcome], 1);
+    } finally {
+      globalThis.chrome = prevChrome;
+    }
+  });
+}
