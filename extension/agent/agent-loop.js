@@ -69,13 +69,13 @@ function hostRuleConfirmRisk(actionType, url) {
   };
 }
 
-function unverifiedDestinationRisk(actionType, focusedKey) {
+function unverifiedDestinationRisk(actionType, detail) {
   return {
     kind: 'unverified_destination',
     action: actionType,
-    actionLabel: '목적지를 확인하지 못한 키 입력',
+    actionLabel: '목적지를 확인하지 못한 동작',
     targetHost: '목적지 미확인',
-    detail: focusedKey,
+    detail,
   };
 }
 
@@ -1810,7 +1810,7 @@ export class AgentLoop {
         }
 
         try {
-          const outcome = await this.timeAction('actionMs', () => this.executeAction(action, targetElement));
+          const outcome = await this.timeAction('actionMs', () => this.executeAction(action, targetElement, riskyDecision.enterDestination));
           if (outcome && outcome.ok === false) {
             if (this.isStopped) break;
             const failResult = this.recordFailure(snapshot, action, outcome.reason, failureDetail(outcome));
@@ -1911,7 +1911,7 @@ export class AgentLoop {
       let failed = false;
       let failReason = '';
       try {
-        outcome = await this.timeAction('actionMs', () => this.executeAction(sub, targetElement));
+        outcome = await this.timeAction('actionMs', () => this.executeAction(sub, targetElement, riskyDecision.enterDestination));
         if (outcome && outcome.ok === false) {
           failed = true;
           failReason = outcome.reason;
@@ -2169,12 +2169,13 @@ export class AgentLoop {
     }
     let focusedKey = null;
     let focusedDestination = null;
-    let destinationUnverified = false;
-    if (this.riskyHostRules.length > 0 && isActivationKeyPress(action) && typeof this.cdpController?.focusedKeyDestination === 'function') {
+    const submitsAfterTyping = actionType === 'type' && Boolean(action.press_enter);
+    const enterDestination = submitsAfterTyping ? targetElement?.enterFormAction ?? null : undefined;
+    const allowed = typeof enterDestination === 'string' ? { status: 'allow', enterDestination } : { status: 'allow' };
+    if (isActivationKeyPress(action)) {
       focusedKey = isSpaceKeyPress(action) ? 'Space' : 'Enter';
-      focusedDestination = await ignoreErrorAsync(() => this.cdpController.focusedKeyDestination(this.targetTabId, { key: focusedKey }), null);
-      destinationUnverified = focusedDestination === null && this.riskyHostRules.some((rule) => rule.mode !== 'allow');
-      if (destinationUnverified) {
+      focusedDestination = await ignoreErrorAsync(() => this.cdpController?.focusedKeyDestination?.(this.targetTabId, { key: focusedKey }), null) ?? null;
+      if (focusedDestination === null) {
         this.onStepLog({
           step: this.currentStep,
           url: snapshot?.url || '',
@@ -2218,14 +2219,20 @@ export class AgentLoop {
       : null;
     const knownRisk = classified ?? (confirmDestination ? hostRuleConfirmRisk(actionType, confirmDestination) : null);
     const knownRule = knownRisk ? riskyHostRuleForAction(this.riskyHostRules, knownRisk, pageUrl, destinationRestriction) : null;
-    const unverifiedDestination = destinationUnverified && knownRule?.mode !== 'block';
-    const risky = unverifiedDestination ? unverifiedDestinationRisk(actionType, focusedKey) : knownRisk;
+    const unverifiedDestination = knownRule?.mode !== 'block' && (
+      (focusedKey !== null && focusedDestination === null)
+      || enterDestination === null
+      || (needsPointInspect && actionType !== 'drag' && !inspectedElement)
+    );
+    const risky = unverifiedDestination ? unverifiedDestinationRisk(actionType, focusedKey || '') : knownRisk;
     if (!risky) return { status: 'allow' };
     const rule = unverifiedDestination ? UNVERIFIED_DESTINATION_RULE : knownRule;
     const destinationDecides = Boolean(destinationRestriction) && rule === destinationRestriction;
-    const shownRisk = destinationDecides ? { ...risky, targetHost: destinationHost } : risky;
+    const submitDestination = enterDestination || focusedDestination;
+    const shownRisk = destinationDecides ? { ...risky, targetHost: destinationHost }
+      : (!unverifiedDestination && submitDestination ? { ...risky, targetHost: hostDisplayOf(submitDestination) } : risky);
     if (rule?.mode === 'block') return this.blockRiskyAction(snapshot, pageUrl, action, risky, rule, destinationDecides ? destinationHost : '');
-    if (rule?.mode !== 'confirm' && !this.confirmRiskyActions) return { status: 'allow' };
+    if (rule?.mode !== 'confirm' && !this.confirmRiskyActions) return allowed;
     if (!this.isScheduled && rule?.mode === 'allow' && riskyAllowCoversAction(risky, pageUrl, destinationUrls)) {
       if (await this.pointTargetChanged(action, needsPointInspect, inspectedElement)) {
         return this.skipRiskyAction(snapshot, action, CHANGED_POINT_SKIP);
@@ -2233,10 +2240,10 @@ export class AgentLoop {
       if (await this.focusTargetChanged(focusedKey, focusedDestination)) {
         return this.skipRiskyAction(snapshot, action, CHANGED_FOCUS_SKIP);
       }
-      return { status: 'allow' };
+      return allowed;
     }
     if (rule?.mode !== 'confirm' && this.isScheduled && this.allowRisky && isScheduledRiskAllowed(risky.kind)) {
-      return { status: 'allow' };
+      return allowed;
     }
     const formattedAction = this.formatStepActionLabel(action);
     if (this.isScheduled || !this.onConfirmRisky) {
@@ -2308,10 +2315,10 @@ export class AgentLoop {
       if (this.isStopped) return { status: 'stop', reason: this.stopReason || '사용자가 실행을 중지했습니다.' };
       if (this.pauseRequested) return { status: 'paused' };
       if (pointChanged) return this.skipRiskyAction(snapshot, action, CHANGED_POINT_SKIP);
-      if (focusChanged) return this.skipRiskyAction(snapshot, action, CHANGED_FOCUS_SKIP);
+      if (focusChanged || enterDestination === null) return this.skipRiskyAction(snapshot, action, CHANGED_FOCUS_SKIP);
       markRiskyAllowed(this.riskyState, risky);
       this.onStatusChange({ status: 'running', text: '작업 진행 중' });
-      return { status: 'allow' };
+      return allowed;
     }
     const stopReason = '사용자가 실행을 중지했습니다.';
     this.stop(stopReason);
@@ -2327,7 +2334,7 @@ export class AgentLoop {
   async focusTargetChanged(key, before) {
     if (key === null) return false;
     const current = await ignoreErrorAsync(() => this.cdpController?.focusedKeyDestination?.(this.targetTabId, { key }), null);
-    return current !== before;
+    return before === null || current !== before;
   }
 
   skipRiskyAction(snapshot, action, { skipReason, stepReason }) {
@@ -2827,12 +2834,12 @@ export class AgentLoop {
     this.onStatusChange({ status: 'stopped', text: reason });
   }
 
-  async executeAction(action, targetElement) {
+  async executeAction(action, targetElement, enterDestination) {
     if (this.needsPlanApproval) {
       throw new Error('실행 전 계획 승인이 필요합니다.');
     }
     try {
-      return this.secretVault.redact(await this.dispatchAction(action, targetElement));
+      return this.secretVault.redact(await this.dispatchAction(action, targetElement, enterDestination));
     } catch (error) {
       error.message = this.secretVault.redact(error.message);
       throw error;
@@ -2892,7 +2899,7 @@ export class AgentLoop {
     return '';
   }
 
-  async dispatchAction(action, targetElement) {
+  async dispatchAction(action, targetElement, enterDestination) {
     const actionScopeError = this.actionScopeError(action);
     if (actionScopeError) return { ok: false, reason: actionScopeError };
     if (this.mcpGoal) {
@@ -2909,7 +2916,7 @@ export class AgentLoop {
     };
 
     try {
-      return await this.dispatchActionSwitch(action, targetElement, actionType, tabId, frame);
+      return await this.dispatchActionSwitch(action, targetElement, actionType, tabId, frame, enterDestination);
     } finally {
       if (DOWNLOAD_INVALIDATING_ACTIONS.has(actionType)) {
         this.clearDownloadSources({ pageMayHaveChanged: true });
@@ -2917,7 +2924,7 @@ export class AgentLoop {
     }
   }
 
-  async dispatchActionSwitch(action, targetElement, actionType, tabId, frame) {
+  async dispatchActionSwitch(action, targetElement, actionType, tabId, frame, enterDestination) {
     switch (actionType) {
       case 'snapshot':
         return { ok: true };
@@ -3103,6 +3110,7 @@ export class AgentLoop {
           ref: action.ref,
           text: this.secretVault.redact(action.text),
           press_enter: Boolean(action.press_enter),
+          ...(enterDestination !== undefined ? { enterDestination } : {}),
           append: action.append === true,
           ...frame,
         });

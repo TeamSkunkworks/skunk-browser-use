@@ -1266,7 +1266,7 @@ function formSubmitActionOf(submitter, form, base) {
   try {
     return new URL(action || base.ownerDocument.URL, base.baseURI).href;
   } catch {
-    return '';
+    return null;
   }
 }
 
@@ -1277,8 +1277,13 @@ function resolvedFormActionOf(el) {
 
 function enterFormActionOf(el) {
   if (String(el?.tagName || '').toLowerCase() !== 'input' || !el.form) return '';
-  const submitter = Array.from(el.form.elements).find(isSubmitControl) ?? el.form;
-  return formSubmitActionOf(submitter, el.form, el);
+  const form = el.form;
+  const root = form.getRootNode();
+  for (const candidate of root.querySelectorAll('button, input[type="submit" i], input[type="image" i]')) {
+    if (candidate.form !== form || !isSubmitControl(candidate)) continue;
+    return candidate.matches(':disabled') ? '' : formSubmitActionOf(candidate, form, candidate);
+  }
+  return formSubmitActionOf(form, form, form);
 }
 
 
