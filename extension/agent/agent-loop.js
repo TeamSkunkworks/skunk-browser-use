@@ -3,7 +3,7 @@ import { ignoreErrorAsync } from './ignore-error.js';
 import { hashText, pageSignature, stallSignature } from './page-fingerprint.js';
 import { clipSnippet, clipText, formatDownloadContent, MAX_DOWNLOAD_BYTES, parseExtractedTableBody, publicPageUrl, utf8ByteLength } from './page-tools.js';
 import { accumulateBridgeMetrics, createStepMetric, summarizeRunMetrics } from './run-metrics.js';
-import { LOCAL_ACTIONS, normalizeExecScope } from './exec-scope.js';
+import { LOCAL_ACTIONS, READ_ONLY_ACTIONS as READ_ONLY_SCOPE_ACTIONS, normalizeExecScope } from './exec-scope.js';
 import { modelScreenAllowed, modelScreenFrameFits, shouldSendModelFrame } from './screen-capture.js';
 import { captureReplayStep, normalizeReplayPath, replayGuard, replayPathContainsInput, resolveReplayAction, sameReplayGuard } from './replay.js';
 import { createSecretVault } from '../secret-values.js';
@@ -30,6 +30,8 @@ import { LIMIT_OUTCOME } from './limit-outcomes.js';
 import { normalizeResultSchema, parseResultJson, validateResultAgainstSchema, validateStructuredAnswer } from './result-schema.js';
 
 export { pageSignature, stallSignature };
+
+const READ_ONLY_SCOPE_ERROR = '읽기 전용 범위에서는 이 동작을 실행할 수 없습니다.';
 
 const SCHEDULED_ALLOWED_RISK_KINDS = new Set([
   'new_origin', 'history_navigation', 'javascript', 'site_tool', 'drag',
@@ -986,6 +988,20 @@ export class AgentLoop {
     }
   }
 
+  assertSafeResultSchema() {
+    if (!this.resultSchema || !this.secretVault.entries.length) return;
+    for (const name of Object.keys(this.resultSchema.fields)) {
+      const serializedName = JSON.stringify(name).slice(1, -1);
+      if (this.secretVault.entries.some(({ value }) => {
+        const serializedValue = JSON.stringify(value).slice(1, -1);
+        return name.includes(value) || serializedName.includes(value)
+          || name.includes(serializedValue) || serializedName.includes(serializedValue);
+      })) {
+        throw new RangeError('결과 스키마 필드 이름에 등록한 비밀 값이 들어 있습니다. 필드 이름을 바꿔 주세요.');
+      }
+    }
+  }
+
   async start(options) {
     this.runId = options.runId || `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     this.runStartedAt = Date.now();
@@ -1150,6 +1166,7 @@ export class AgentLoop {
     }
     if (this.isStopped) return { success: false, outcome: this.stopOutcome, reason: this.stopReason || '작업이 중지되었습니다.' };
     this.resultSchema = normalizeResultSchema(resultSchema);
+    this.assertSafeResultSchema();
     goal = this.secretVault.redact(goal);
     threadContext = this.secretVault.redact(threadContext);
     userInstructions = this.secretVault.redact(userInstructions);
@@ -1253,6 +1270,13 @@ export class AgentLoop {
 
     let discardedObservations = 0;
     try {
+      if (this.activeReplay?.steps.some(({ action }) => this.actionScopeError(action))) {
+        this.activeReplay = null;
+        this.replayRecordingInvalid = true;
+        const reason = '읽기 전용 범위에서 허용하지 않는 동작이 있어 저장된 경로를 재생하지 않고 일반 에이전트로 전환했습니다.';
+        this.history.push({ step: this.currentStep, action: 'replay', status: 'interrupted', reason });
+        this.onStatusChange({ status: 'running', text: reason });
+      }
       while (this.isRunning && !this.isStopped) {
         if (this.pauseRequested) {
           await this.enterPause();
@@ -1260,6 +1284,7 @@ export class AgentLoop {
         }
         await this.refreshSecretVault();
         if (this.isStopped) break;
+        this.assertSafeResultSchema();
         if (this.maxSteps && this.currentStep - this.stepOffset >= this.maxSteps) {
           const reason = this.isScheduled
             ? `예약 실행 최대 스텝(${this.maxSteps})에 도달하여 작업을 중단했습니다.`
@@ -1631,6 +1656,16 @@ export class AgentLoop {
         const actionType = action.action?.toLowerCase();
         const modelReason = [bridgeResponse.action.reason, bridgeResponse.reasoning].filter(Boolean).join('\n');
 
+        const scopeError = this.actionScopeError(action);
+        if (scopeError) {
+          const failure = this.recordFailure(snapshot, action, scopeError);
+          if (failure?.aborted) {
+            this.stop();
+            return { success: false, reason: failure.reason };
+          }
+          continue;
+        }
+
         if (actionType === 'done') {
           let answer = extractDoneAnswer(bridgeResponse.action, this.resultSchema)
             || bridgeResponse.action.reason
@@ -1830,7 +1865,7 @@ export class AgentLoop {
 
   async runBatch(snapshot, action, modelReason) {
     const subActions = Array.isArray(action?.actions) ? action.actions : [];
-    const scopeError = this.goalActionError(action);
+    const scopeError = this.actionScopeError(action) || this.goalActionError(action);
     if (scopeError) {
       const failure = this.recordFailure(snapshot, action, scopeError);
       return failure?.aborted ? failure : { ok: false };
@@ -2809,6 +2844,12 @@ export class AgentLoop {
     return mcpGoalHostAllowed(tab?.pendingUrl || tab?.url, this.mcpAllowedHosts) ? '' : 'mcp_host_not_allowed';
   }
 
+  actionScopeError(action) {
+    return this.scope === 'read-only' && !READ_ONLY_SCOPE_ACTIONS.includes(action?.action?.toLowerCase())
+      ? READ_ONLY_SCOPE_ERROR
+      : '';
+  }
+
   goalActionError(action) {
     if (!this.mcpGoal) return '';
     const reason = mcpGoalActionError(action, { allowedHosts: this.mcpAllowedHosts });
@@ -2846,6 +2887,8 @@ export class AgentLoop {
   }
 
   async dispatchAction(action, targetElement) {
+    const actionScopeError = this.actionScopeError(action);
+    if (actionScopeError) return { ok: false, reason: actionScopeError };
     if (this.mcpGoal) {
       const scopeError = await this.guardGoalAction(action, targetElement);
       if (scopeError) return { ok: false, reason: scopeError };
