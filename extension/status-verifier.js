@@ -58,7 +58,7 @@ export function createStatusVerifier({
       if (seq < lastAppliedSeq) return timedOut ? { reason: 'status_timeout' } : undefined;
       if (!timedOut) lastAppliedSeq = seq;
       onBadgeChange?.(t('agy.badge.checkFailed'), 'warning');
-      onStateChange?.('error');
+      onStateChange?.(timedOut ? 'checkTimeout' : 'error');
       if (timedOut) return { reason: 'status_timeout' };
     }
   }

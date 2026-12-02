@@ -3623,10 +3623,10 @@ async function testStatusTimeoutKeepsLateResult() {
     const forced = verifier.verify({ force: true });
     const forcedId = lastStatusId(socket);
     await verifier.verify();
-    assert.deepStrictEqual(states, ['error']);
+    assert.deepStrictEqual(states, ['checkTimeout']);
     answerStatus(socket, forcedId, { installed: true, loggedIn: true, availableModels: ['m1'] });
     await forced;
-    assert.deepStrictEqual(states, ['error', 'ready']);
+    assert.deepStrictEqual(states, ['checkTimeout', 'ready']);
   } finally {
     socket.restore();
   }
