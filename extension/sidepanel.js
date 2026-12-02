@@ -2496,40 +2496,49 @@ function renderRunMetrics(turn, metrics) {
     steps: metrics.steps.map((step) => ({ ...step, usage: step.usage ? { ...step.usage } : null })),
   };
   if (!turn.logs.classList.contains('hidden')) fillMetricsRows(turn.metricsBody, turn.metricsFoot, metrics);
-  updateTurnMeta(turn);
+  if (turn.finished) renderFinishedTurnStatus(turn);
+  else updateTurnMeta(turn);
   if (turn.historyRecord) {
     runHistoryStore.updateTurnMetrics(turn.historyRecord.threadId, turn.historyRecord.startedAt, turn.runMetrics).catch(() => {});
   }
 }
 
+function renderFinishedTurnStatus(turn) {
+  const steps = turn.stepCount;
+  const outcome = turn.outcome || 'error';
+  const elapsed = turn.finishedElapsed;
+  const tokenNote = describeTokenSuffix(turn.metrics);
+  const suffix = tokenNote ? ` · ${tokenNote}` : '';
+  const stepsLabel = t(steps === 1 ? 'turn.steps.one' : 'turn.steps.other', { steps });
+  let summaryText;
+  if (outcome === 'done') {
+    summaryText = steps ? t('turn.summaryDone', { steps: stepsLabel, elapsed, suffix }) : t('turn.summaryDoneNoSteps', { elapsed });
+  } else {
+    let label;
+    if (outcome === 'stopped') label = t('turn.stoppedLabel');
+    else if (outcome === 'paused' || outcome === 'needs_confirm') label = turn.failureLabel || t(`outcome.${outcome}`);
+    else label = turn.failureLabel || t('turn.abortedLabel');
+    summaryText = steps ? t('turn.summaryLabeled', { steps: stepsLabel, label, suffix }) : label;
+  }
+  if (turn.statusBadge.textContent !== summaryText) writeTurnStatus(turn, summaryText);
+}
+
 function finishTurn(turn) {
   if (!turn || turn.finished) return;
   turn.finished = true;
+  turn.finishedElapsed = formatDuration(Date.now() - turn.startedAt);
   clearInterval(turn.timer);
   turn.card.classList.remove('is-running');
 
   const steps = turn.stepCount;
-  const elapsed = formatDuration(Date.now() - turn.startedAt);
   const outcome = turn.outcome || 'error';
-  const tokenNote = describeTokenSuffix(turn.metrics);
-  const tokenSuffix = tokenNote ? ` · ${tokenNote}` : '';
-  let summaryIcon = 'check';
-  const stepsLabel = t(steps === 1 ? 'turn.steps.one' : 'turn.steps.other', { steps });
-  const labeledSummary = (label) => (steps ? t('turn.summaryLabeled', { steps: stepsLabel, label, suffix: tokenSuffix }) : label);
-  let summaryText = steps ? t('turn.summaryDone', { steps: stepsLabel, elapsed, suffix: tokenSuffix }) : t('turn.summaryDoneNoSteps', { elapsed });
-  if (outcome === 'stopped') {
-    summaryIcon = 'stop';
-    summaryText = labeledSummary(t('turn.stoppedLabel'));
-  } else if (outcome === 'paused' || outcome === 'needs_confirm') {
-    summaryIcon = 'info';
-    summaryText = labeledSummary(turn.failureLabel || t(outcome === 'needs_confirm' ? 'outcome.needs_confirm' : 'outcome.paused'));
-  } else if (outcome !== 'done') {
-    summaryIcon = 'alert';
-    summaryText = labeledSummary(turn.failureLabel || t('turn.abortedLabel'));
-  }
+  let summaryIcon = 'alert';
+  if (outcome === 'done') summaryIcon = 'check';
+  else if (outcome === 'stopped') summaryIcon = 'stop';
+  else if (outcome === 'paused' || outcome === 'needs_confirm') summaryIcon = 'info';
   turn.summaryIcon.innerHTML = icon(summaryIcon, 14);
   turn.summaryIcon.dataset.tone = outcome;
-  writeTurnStatus(turn, summaryText);
+  renderFinishedTurnStatus(turn);
 
   const hasTrace = steps > 0 || !turn.thoughtDetails.classList.contains('hidden');
   if (hasTrace) {

@@ -1141,6 +1141,7 @@ run('실행 지표는 마지막 전송 상태를 보관하고 열린 로그의 �
       const { AgentLoop } = await import('./agent/agent-loop.js');
       const { createStepMetric } = await import('./agent/run-metrics.js');
       AgentLoop.prototype.start = async function () {
+        this.onStepLog({ step: 1, action: 'snapshot', reason: '지표 확인' });
         this.stepMetrics = [{ ...createStepMetric(1), snapshotMs: 1000, usage: { totalTokens: 10 } }];
         this.emitMetrics();
         window.__metricsLoop = this;
@@ -1181,6 +1182,13 @@ run('실행 지표는 마지막 전송 상태를 보관하고 열린 로그의 �
     assert.strictEqual(await page.locator('.turn-logs tbody tr').first().locator('td').nth(1).textContent(), '2.0s');
     assert.strictEqual(await page.locator('.turn-logs tbody tr').first().locator('td').last().locator('summary').textContent(), '20');
     assert.strictEqual(await page.locator('.turn-logs tfoot td').nth(1).textContent(), '5.0s');
+    const status = page.locator('.turn-status-text');
+    const settled = await status.textContent();
+    assert.match(settled, /^1단계 완료 · .+ · 20 토큰$/);
+    await page.evaluate(() => window.__metricsLoop.emitMetrics());
+    assert.strictEqual(await status.textContent(), settled.replace('20 토큰', '90 토큰'));
+    assert.strictEqual(await page.locator('.turn-live-status').textContent(), await status.textContent());
+    assert.strictEqual(await page.locator('.turn-logs tfoot td:last-child summary').textContent(), '90');
   }));
 
 run('200단계 지표 갱신은 새 본문 행만 생성하고 수정과 초기화를 반영한다', () =>
