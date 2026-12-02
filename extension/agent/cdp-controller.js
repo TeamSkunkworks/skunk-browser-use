@@ -2668,11 +2668,7 @@ export class CdpController {
           contextId: job.scope.contextId,
         });
         if (includedByParent) {
-          const values = this.storedSecretValuesForTab(target.tabId, job.meta.url);
-          const body = await this.evaluate(job.scope.target, buildReadTextScript(undefined, values), {
-            contextId: job.scope.contextId,
-          });
-          job.inner = { visibleText: storedSecretScrubber(values)(body?.text || '') };
+          job.inner = null;
           return;
         }
       }
@@ -2732,6 +2728,7 @@ export class CdpController {
         unread.push(redactFrameLabel(job.meta.label || job.meta.url || job.meta.frameId || job.meta.sessionId || 'frame'));
         continue;
       }
+      if (!job.inner) continue;
       if (job.offset?.clippingUnknown) {
         const label = redactFrameLabel(job.meta.label || job.meta.url || job.meta.frameId || job.meta.sessionId || 'frame');
         if (!unread.includes(label)) unread.push(label);

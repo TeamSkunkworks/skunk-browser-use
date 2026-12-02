@@ -20625,7 +20625,7 @@ async function testNestedFrameInChildSession() {
   ctl.readDomSnapshot = async (scope) => {
     assert.notEqual(scope.contextId, 2, 'parent snapshot already collects the same-origin controls');
     return scope.target.sessionId
-      ? { url: outerUrl, interactiveElements: [{ ref: 1001, text: 'nested control' }] }
+      ? { url: outerUrl, visibleText: marker, interactiveElements: [{ ref: 1001, text: 'nested control' }] }
       : { url: rootUrl, crossOriginFrames: [outerUrl], interactiveElements: [] };
   };
   try {
@@ -20641,7 +20641,7 @@ async function testNestedFrameInChildSession() {
     assert.equal(snapshot.visibleText.split(marker).length - 1, 1);
     assert.deepEqual(snapshot.interactiveElements.map((element) => element.text), ['nested control']);
     assert.equal(snapshot.observationIncomplete, undefined);
-    assert.deepEqual(visited, ['read', 'find', 'wait', 'snapshot']);
+    assert.deepEqual(visited, ['read', 'find', 'wait']);
     assert.ok(prepared.some(([tabId, sessionId]) => tabId === 2 && sessionId === 'oopif'));
     assert.deepEqual(detached, [2]);
     assert.equal(ctl.session.tabId, 1);
