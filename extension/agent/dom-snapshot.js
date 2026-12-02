@@ -206,6 +206,35 @@ function childNodesOf(node) {
   return node?.childNodes || node?.children || [];
 }
 
+function closedDetailsSummary(node) {
+  return Array.prototype.find.call(node.children || [], (child) => child.tagName === 'SUMMARY');
+}
+
+function visibleChildNodesOf(node) {
+  if (node.tagName !== 'DETAILS' || node.open) return childNodesOf(node);
+  const summary = closedDetailsSummary(node);
+  return summary ? [summary] : [];
+}
+
+function insideClosedDetails(node) {
+  for (let child = node, parent; (parent = parentNodeOf(child)); child = parent) {
+    if (parent.tagName === 'DETAILS' && !parent.open && closedDetailsSummary(parent) !== child) return true;
+  }
+  return false;
+}
+
+function hasLayoutBox(el, rect) {
+  if (!(rect.width > 0 && rect.height > 0)) return false;
+  const formControl = /^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName);
+  if (typeof el.checkVisibility === 'function') {
+    if (!el.checkVisibility({ checkOpacity: !formControl, checkVisibilityCSS: true })) return false;
+    const parent = parentNodeOf(el);
+    return !formControl || !parent?.checkVisibility || parent.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+  }
+  const style = computedStyleOf(el);
+  return !style || (!hiddenStyle(style) && !['hidden', 'collapse'].includes(style.visibility) && (formControl || style.opacity !== '0'));
+}
+
 function renderedNode(el) {
   if (!el || el.nodeType !== 1) return false;
   if (typeof el.checkVisibility === 'function' && !el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false;
@@ -215,6 +244,7 @@ function renderedNode(el) {
 }
 
 function reachableNode(doc, node, styleOf = styleFor(doc)) {
+  if (insideClosedDetails(node)) return false;
   const hiddenAt = (el) => hiddenStyle(styleOf(el));
   let inert = true;
   let el = node;
@@ -279,7 +309,7 @@ function activeModalsIn(doc, styleOf = styleFor(doc)) {
 }
 
 const modalOnlyHelpers = [inertNode, nativeModalNode, styleFor, insideNode, renderedNode, reachableNode, modalDialogNode, backdropModalNode, selectActiveModalNodes, activeModalsIn];
-const pageModalHelpers = [hiddenStyle, parentNodeOf, childNodesOf, ...modalOnlyHelpers];
+const pageModalHelpers = [hiddenStyle, parentNodeOf, childNodesOf, closedDetailsSummary, insideClosedDetails, ...modalOnlyHelpers];
 
 export function pageModalHelpersSource() {
   return pageModalHelpers.map((fn) => fn.toString()).join('\n');
@@ -309,7 +339,7 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } 
     return !['inline', 'contents', 'inline-block'].includes(styleOf(node).display);
   }
 
-  const childrenOf = childNodesOf;
+  const childrenOf = visibleChildNodesOf;
   const isInert = inertNode;
   const isInsideNode = insideNode;
   const isNativeModal = nativeModalNode;
@@ -933,14 +963,15 @@ function flatTextOf(node, excludeNestedButtons = false, parentShown = true, mode
   if (skippedTag(node)) return '';
   if (excludeNestedButtons && String(node.tagName || '').toUpperCase() === 'BUTTON') return '';
   const shown = !visibilityHidden(node);
-  return Array.from(childNodesOf(node), (child) => ((embeddedValues && isEmbeddedValueControl(child)) || !skippedElement(child, mode) ? flatTextOf(child, excludeNestedButtons, shown, mode, embeddedValues, false, skip) : '')).join('');
+  const children = visibleChildNodesOf(node);
+  return Array.from(children, (child) => ((embeddedValues && isEmbeddedValueControl(child)) || !skippedElement(child, mode) ? flatTextOf(child, excludeNestedButtons, shown, mode, embeddedValues, false, skip) : '')).join('');
 }
 
 function nameContentOf(node, shown, useAlt, useText, useTitle) {
   const showPseudo = shown && useText;
   return [
     showPseudo ? pseudoTextOf(node, '::before') : '',
-    ...Array.from(childNodesOf(node), (child) => nameTextOf(child, shown, useAlt, useText, useTitle)),
+    ...Array.from(visibleChildNodesOf(node), (child) => nameTextOf(child, shown, useAlt, useText, useTitle)),
     showPseudo ? pseudoTextOf(node, '::after') : '',
   ].join('');
 }
@@ -960,7 +991,7 @@ function nameTextOf(node, parentShown = true, useAlt = true, useText = true, use
 }
 
 function nodeLabel(node, embeddedValues = false, skip = null) {
-  if (!node) return '';
+  if (!node || insideClosedDetails(node)) return '';
   if (node.nodeType === 1 && ((!isEmbeddedValueControl(node) && isSensitiveValueControl(node)) || sensitiveTextAncestorFlags(node))) return '';
   if (typeof node.cloneNode === 'function') {
     return clipText(asText(String(flatTextOf(node, node.tagName === 'LABEL', true, 'all', embeddedValues, true, skip)).replace(/\s+/g, ' ').trim()), 80);
@@ -1396,6 +1427,7 @@ export function labelHelpersSource(secretValues = []) {
     `const TIMEZONE_PART_RE = ${TIMEZONE_PART_RE};`,
     `const RANGE_SEP_RE = ${RANGE_SEP_RE};`,
     `const storedSecretValues = ${secretValues.length ? JSON.stringify(secretValues) : 'null'};`,
+    [closedDetailsSummary, visibleChildNodesOf, insideClosedDetails, hasLayoutBox].map((fn) => fn.toString()).join('\n'),
     fns.map((fn) => fn.toString()).join('\n'),
   ].join('\n');
 }
@@ -1728,30 +1760,6 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
   const CLIPPED_ELEMENTS_NOTE = ${JSON.stringify(CLIPPED_ELEMENTS_NOTE)};
   const COLLAPSED_ELEMENTS_NOTE = ${JSON.stringify(COLLAPSED_ELEMENTS_NOTE)};
   return (${function inPageSnapshot() {
-    function isFormControl(el) {
-      return el.tagName === 'INPUT' || el.tagName === 'SELECT' || el.tagName === 'TEXTAREA';
-    }
-
-    function ancestryVisible(el) {
-      const holder = el.parentElement || (el.getRootNode ? el.getRootNode().host : null);
-      return !holder || holder.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
-    }
-
-    function isLaidOut(el, rect) {
-      if (!el || el.nodeType !== 1) return false;
-      const control = isFormControl(el);
-      if (typeof el.checkVisibility === 'function') {
-        if (!el.checkVisibility({ checkOpacity: !control, checkVisibilityCSS: true })) return false;
-        if (control && !ancestryVisible(el)) return false;
-        return rect.width > 0 && rect.height > 0;
-      }
-      const style = window.getComputedStyle(el);
-      if (style.display === 'none' || style.visibility === 'hidden' || (style.opacity === '0' && !control)) {
-        return false;
-      }
-      return rect.width > 0 && rect.height > 0;
-    }
-
     function viewportSize() {
       return FRAME_CONTEXT?.viewport || { width: window.innerWidth || 1280, height: window.innerHeight || 800 };
     }
@@ -2059,7 +2067,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       let omittedBlocked = 0;
 
       function consider(el, offsetX, offsetY, outerClip, scaleX = 1, scaleY = 1) {
-        if (!el || el.nodeType !== 1 || seen.has(el)) return;
+        if (!el || el.nodeType !== 1 || seen.has(el) || insideClosedDetails(el)) return;
         seen.add(el);
         const areaHost = el.tagName === 'AREA' ? imageMapHostOf(el) : null;
         const layoutEl = areaHost || el;
@@ -2085,7 +2093,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         }
         const fileInput = el.tagName === 'INPUT' && el.type === 'file';
         const areaHidden = Boolean(areaHost && typeof el.hasAttribute === 'function' && el.hasAttribute('hidden'));
-        const laidOut = !areaHidden && isLaidOut(layoutEl, rect);
+        const laidOut = !areaHidden && hasLayoutBox(layoutEl, rect);
         if (!fileInput && !laidOut) return;
         if (blockedBy(layoutEl) || (areaHost && blockedBy(el) === 'inert')) {
           omittedBlocked += 1;
@@ -2161,7 +2169,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         }
         for (const frame of frames) {
           const tag = String(frame?.tagName || '').toUpperCase();
-          if (tag !== 'IFRAME' && tag !== 'FRAME') continue;
+          if ((tag !== 'IFRAME' && tag !== 'FRAME') || insideClosedDetails(frame)) continue;
           try {
             if (frame.contentDocument) {
               const box = clipBoxOf(frame, true, true, true);
