@@ -179,17 +179,20 @@ test('an unchanged digest stays silent and keeps the stored baseline', async () 
   });
 });
 
-test('notify mode records the new digest and sends a changed notice carrying only the title', async () => {
+test('notify mode saves the digest and sends the change to the accepting tab', async () => {
   const saved = [];
   await withRuntime(async (sent) => {
     const runner = watchRunner({ saved, digestText: 'header\nprice: 20' });
-    await runAccepted(runner, watchShortcut({}, { lastDigest: digestOf() }));
+    await new Promise((resolve) => runner.run(watchShortcut({}, { lastDigest: digestOf() }), resolve, 19));
     await flush();
     assert.deepEqual(saved, [{ id: 'watch-1', digest: digestOf('header\nprice: 20') }]);
     assert.equal(sent.length, 1);
     assert.equal(sent[0].outcome, 'changed');
     assert.equal(sent[0].title, '가격 감시');
     assert.equal(sent[0].shortcutId, 'watch-1');
+    assert.equal(sent[0].tabId, 19);
+    assert.equal(sent[0].watchCheck, true);
+    assert.equal(sent[0].threadId, null);
   });
 });
 
@@ -231,11 +234,11 @@ test('a missing price notifies without running, and recovery to a qualifying pri
         opts.onStarted();
       },
     });
-    await runAccepted(runner, watchShortcut(schedule, { lastDigest: digestOf() }));
+    await new Promise((resolve) => runner.run(watchShortcut(schedule, { lastDigest: digestOf() }), resolve, 19));
     await flush();
     assert.deepEqual(submitted, []);
     assert.deepEqual(saved, [{ id: 'watch-1', digest: digestOf(text) }]);
-    assert.deepEqual(sent.map(({ outcome, watchReason }) => [outcome, watchReason]), [['error', 'number_lte']]);
+    assert.deepEqual(sent.map(({ outcome, watchReason, tabId, watchCheck }) => [outcome, watchReason, tabId, watchCheck]), [['error', 'number_lte', 19, true]]);
 
     text = 'header\nprice: 10';
     await runAccepted(runner, watchShortcut(schedule, { lastDigest: saved[0].digest }));

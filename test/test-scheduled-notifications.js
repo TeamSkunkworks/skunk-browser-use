@@ -414,6 +414,56 @@ test('closing a tab removes its pending navigation', async () => {
   assert.deepEqual(chromeApi.store.scheduledNotificationState.navigations, {});
 });
 
+test('watch notifications take each result to its accepting window without history navigation', async () => {
+  const chromeApi = fakeChrome();
+  const windows = new Map([[7, 1], [42, 2]]);
+  const focused = [];
+  const opened = [];
+  const posted = [];
+  chromeApi.tabs.get = async (id) => ({ id, windowId: windows.get(id) });
+  chromeApi.tabs.update = async (id, { active }) => {
+    assert.equal(active, true);
+    return chromeApi.tabs.get(id);
+  };
+  chromeApi.windows = { update: async (id, { focused: value }) => { if (value) focused.push(id); } };
+  const overrides = {
+    openSidePanel: async (id) => { opened.push(id); return true; },
+    postToReadyPanels: (tabId, message) => { posted.push({ tabId, message }); return true; },
+  };
+  const notifier = makeNotifier(chromeApi, overrides);
+  assert.equal(await notifier.notifyResult({ watchCheck: true, shortcutId: 'first', title: '가격', outcome: 'changed', tabId: 7 }), true);
+  assert.equal(await notifier.notifyResult({ watchCheck: true, shortcutId: 'second', title: '재고', outcome: 'error', watchReason: 'timeout', tabId: 42 }), true);
+  const restarted = makeNotifier(chromeApi, overrides);
+  for (const { id } of chromeApi.created) assert.equal(await restarted.onNotificationClicked(id), true);
+  assert.deepEqual(opened, [7, 42]);
+  assert.deepEqual(focused, [1, 2]);
+  assert.deepEqual(posted, [
+    { tabId: 7, message: { type: 'OPEN_SCHEDULED_WATCH', watchResult: { shortcutId: 'first', shortcutTitle: '가격', text: '내용이 바뀌었습니다' } } },
+    { tabId: 42, message: { type: 'OPEN_SCHEDULED_WATCH', watchResult: { shortcutId: 'second', shortcutTitle: '재고', text: '페이지 감시 확인에 실패했습니다 · 페이지 로딩 시간 초과' } } },
+  ]);
+});
+
+test('closing the accepting tab clears only its watch notifications and suppresses late results', async () => {
+  const chromeApi = fakeChrome();
+  const tabs = new Set([7, 42]);
+  chromeApi.tabs.get = async (id) => {
+    if (!tabs.has(id)) throw new Error('tab closed');
+    return { id };
+  };
+  const notifier = makeNotifier(chromeApi);
+  const watch = { watchCheck: true, shortcutId: 'watch', outcome: 'changed', tabId: 7 };
+  await notifier.notifyResult(watch);
+  await notifier.notifyResult({ ...watch, tabId: 42 });
+  await notifier.notifyResult({ outcome: 'done', tabId: 7, threadId: 'saved' });
+  const [closed, other, history] = chromeApi.created.map(({ id }) => id);
+  tabs.delete(7);
+  await notifier.onTabRemoved(7);
+  assert.deepEqual(chromeApi.cleared, [closed]);
+  assert.equal(await notifier.notifyResult(watch), false);
+  assert.equal(await notifier.onNotificationClicked(closed), false);
+  assert.deepEqual(Object.keys(chromeApi.store.scheduledNotificationState.clickTargets), [other, history]);
+});
+
 test('notification API failures never reject', async () => {
   const chromeApi = fakeChrome();
   chromeApi.notifications.create = async () => {
