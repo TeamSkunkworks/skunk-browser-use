@@ -11,10 +11,13 @@ export function buildFocusAndSelectScript(ref, append = false, preTypeToken = ''
     const el = findRef();
     if (!el) return { ok: false, reason: 'not_found' };
     if (el.readOnly || el.matches(':disabled')) return { ok: false, reason: 'not_editable' };
+    const createInteractionScope = ${createInteractionScope.toString()};
+    let blocked = createInteractionScope()(el);
+    if (blocked) return { ok: false, reason: 'interaction_blocked', detail: blocked };
     highlight(el);
     ignoreError(() => { el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" }); });
     el.focus();
-    const blocked = (${createInteractionScope.toString()})()(el);
+    blocked = createInteractionScope()(el);
     if (blocked) return { ok: false, reason: 'interaction_blocked', detail: blocked };
     if (el.getRootNode().activeElement !== el) return { ok: false, reason: 'not_focusable' };
     const previousValue = 'value' in el ? String(el.value || '') : (el.textContent || '');

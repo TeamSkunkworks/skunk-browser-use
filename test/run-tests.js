@@ -19925,6 +19925,45 @@ async function testIgnoreErrorHelpersAndInjectedScriptScope() {
     assert.strictEqual(focusCount, opensOnFocus);
     assert.deepStrictEqual(commands, []);
   }
+  for (const scope of ['modal', 'inert', 'opens_on_focus']) {
+    const effects = [];
+    let modalOpen = scope === 'modal';
+    const dialog = { matches: (selector) => selector === 'dialog:modal' };
+    const input = {
+      tagName: 'INPUT',
+      type: 'text',
+      style: {},
+      matches: () => false,
+      parentElement: scope === 'inert' ? { hasAttribute: (name) => name === 'inert' } : null,
+      scrollIntoView: () => effects.push('scroll'),
+      focus() {
+        effects.push('focus');
+        modalOpen = scope === 'opens_on_focus';
+        doc.activeElement = this;
+      },
+      getRootNode: () => doc,
+      select: () => effects.push('select'),
+    };
+    const doc = {
+      querySelector: () => input,
+      querySelectorAll: () => modalOpen ? [input, dialog] : [input],
+    };
+    input.ownerDocument = doc;
+    const controller = new CdpController();
+    const target = { tabId: 1 };
+    controller.withSession = async (_tabId, run) => run(target);
+    controller.scopeStrict = async () => ({ ok: true, scoped: { target } });
+    controller.evaluate = async (_target, script) => new Function('document', 'setTimeout', `return ${script}`)(doc, () => undefined);
+    controller.sendCommand = async (_target, method) => effects.push(method);
+
+    const result = await controller.type(1, { ref: 2, text: 'replacement' });
+    assert.deepStrictEqual(result, {
+      ok: false,
+      reason: 'interaction_blocked',
+      detail: scope === 'inert' ? 'inert' : 'modal',
+    });
+    assert.deepStrictEqual(effects, scope === 'opens_on_focus' ? ['scroll', 'focus'] : []);
+  }
   {
     for (const [text, innerText, expected] of [
       [' ', '', false],
