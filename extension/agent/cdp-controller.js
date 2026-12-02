@@ -2,7 +2,7 @@ import { CLIPPED_ELEMENTS_NOTE, COLLAPSED_ELEMENTS_NOTE, collectCustomElements, 
 import { bytesFromBase64, jpegPixelSize } from './gif-frames.js';
 import { ignoreError, ignoreErrorAsync } from './ignore-error.js';
 import { getPageFingerprintScript, PAGE_FINGERPRINT_SCRIPT } from './page-fingerprint.js';
-import { ACTION_RESULT_CAP, capTextOnce, clampInt, clipText, countPdfPages, decodeBase64Pdf, DOWNLOAD_MIME_TYPES, formatSearchDetail, formatToolsDetail, MAX_DOWNLOAD_BYTES, MAX_PDF_BYTES, redactNetUrl, sanitizeDownloadFilename, sanitizePdfFilename, saveBlobToFile, sliceRead, sliceTable, utf8ByteLength } from './page-tools.js';
+import { ACTION_RESULT_CAP, capTextOnce, clampInt, clipText, countPdfPages, DOWNLOAD_MIME_TYPES, formatSearchDetail, formatToolsDetail, MAX_DOWNLOAD_BYTES, MAX_PDF_BYTES, redactNetUrl, sanitizeDownloadFilename, sanitizePdfFilename, saveBlobToFile, sliceRead, sliceTable, utf8ByteLength } from './page-tools.js';
 import { MODEL_SCREEN_JPEG_QUALITY, MODEL_SCREEN_MAX_SIDE, modelScreenFrameFits } from './screen-capture.js';
 import { createSecretVault, isSecretAllowedForUrl } from '../secret-values.js';
 import { buildResolveAndClickScript, buildHoverScript } from './page-scripts/click.js';
@@ -1835,6 +1835,13 @@ export class CdpController {
         chrome.debugger.sendCommand(target, method, params, (result) => {
           if (chrome.runtime.lastError) {
             finish(reject, new Error(chrome.runtime.lastError.message));
+            return;
+          }
+          if (settled && method === 'Page.printToPDF' && params.transferMode === 'ReturnAsStream'
+              && typeof result?.stream === 'string' && result.stream) {
+            void ignoreErrorAsync(() => this.sendCommand(
+              target, 'IO.close', { handle: result.stream }, undefined, { allowDuringDialog: true },
+            ));
             return;
           }
           finish(resolve, result);
@@ -4871,27 +4878,44 @@ export class CdpController {
     }
   }
 
-  async savePdf(tabId, { landscape, printBackground, filename, maxBytes } = {}) {
+  async savePdf(tabId, { landscape, printBackground, filename, maxBytes, signal } = {}) {
     return this.withSession(tabId, async (target) => {
       try {
-        const printParams = {};
+        signal?.throwIfAborted();
+        const printParams = { transferMode: 'ReturnAsStream' };
         if (landscape !== undefined) printParams.landscape = Boolean(landscape);
         if (printBackground !== undefined) printParams.printBackground = Boolean(printBackground);
 
-        const result = await this.sendCommand(target, 'Page.printToPDF', printParams);
-        const data = result?.data;
-        if (!data || typeof data !== 'string') {
-          return { ok: false, reason: 'pdf_failed' };
-        }
+        const { stream } = await this.sendCommand(target, 'Page.printToPDF', printParams, undefined, { signal }) ?? {};
+        if (typeof stream !== 'string' || !stream) return { ok: false, reason: 'pdf_failed' };
 
-        const padding = data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0;
         const byteLimit = clampInt(maxBytes, 1, MAX_PDF_BYTES, MAX_PDF_BYTES);
-        if (Math.floor(data.length * 3 / 4) - padding > byteLimit) {
-          return { ok: false, reason: 'size_limit_exceeded' };
+        const chunks = [];
+        let byteLength = 0;
+        try {
+          while (true) {
+            const size = Math.min(64 * 1024, byteLimit - byteLength + 1);
+            const { data, base64Encoded, eof } = await this.sendCommand(
+              target, 'IO.read', { handle: stream, size }, undefined, { signal },
+            );
+            if (typeof data !== 'string' || (!data && !eof)) return { ok: false, reason: 'pdf_failed' };
+            const padding = base64Encoded ? (data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0) : 0;
+            const sizeInBytes = base64Encoded ? Math.floor(data.length * 3 / 4) - padding : data.length;
+            if (sizeInBytes > byteLimit - byteLength) return { ok: false, reason: 'size_limit_exceeded' };
+            if (data) {
+              const chunk = base64Encoded ? atob(data) : data;
+              chunks.push(chunk);
+              byteLength += chunk.length;
+            }
+            if (eof) break;
+          }
+        } finally {
+          void ignoreErrorAsync(() => this.sendCommand(
+            target, 'IO.close', { handle: stream }, undefined, { allowDuringDialog: true },
+          ));
         }
-        const decoded = decodeBase64Pdf(data);
-
-        const pages = countPdfPages(decoded.binaryString);
+        signal?.throwIfAborted();
+        if (!byteLength) return { ok: false, reason: 'pdf_failed' };
 
         let targetUrl = '';
         let targetTitle = '';
@@ -4908,8 +4932,15 @@ export class CdpController {
           targetTitle = info?.targetInfo?.title || targetTitle;
         }
 
+        signal?.throwIfAborted();
+        const pages = countPdfPages(chunks.join(''));
+        const bytes = new Uint8Array(byteLength);
+        let offset = 0;
+        for (const chunk of chunks) {
+          for (let i = 0; i < chunk.length; i += 1) bytes[offset++] = chunk.charCodeAt(i);
+        }
         const safeName = sanitizePdfFilename(filename, targetTitle);
-        const blob = decoded.createBlob();
+        const blob = new Blob([bytes], { type: 'application/pdf' });
         if (!saveBlobToFile(blob, safeName)) return { ok: false, reason: 'download_failed' };
 
         const redactedUrl = redactNetUrl(targetUrl);
@@ -4920,7 +4951,7 @@ export class CdpController {
           url: redactedUrl,
           state: 'unconfirmed',
           received: 0,
-          total: decoded.byteLength,
+          total: byteLength,
         };
         this.downloads.push(downloadEntry);
         if (this.downloads.length > 20) this.downloads.shift();
