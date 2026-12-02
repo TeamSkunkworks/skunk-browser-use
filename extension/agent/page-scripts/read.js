@@ -508,11 +508,11 @@ export function buildFindSearchScript() {
     }
     ${elementShownSource(2)}
     ${refOfSource()}
-    function labelOf(el) {
+    function labelOf(el, fallback = '') {
       const aria = el.getAttribute && el.getAttribute('aria-label');
       const placeholder = el.getAttribute && el.getAttribute('placeholder');
       const name = el.getAttribute && el.getAttribute('name');
-      return clipText(clean(accessibleName(el, aria, true) || placeholder || name || el.id || ''), 80);
+      return clipText(clean(accessibleName(el, aria, true) || fallback || placeholder || name || el.id || ''), 80);
     }
     function isField(el) {
       const tag = String(el.tagName || '').toUpperCase();
@@ -575,10 +575,12 @@ export function buildFindSearchScript() {
         continue;
       }
       const role = el.getAttribute && el.getAttribute('role');
-      if (toggles.length < 5 && (tag === 'BUTTON' || role === 'button') && shown(el) &&
+      const type = tag === 'INPUT' ? (el.type || el.getAttribute('type') || '').toLowerCase() : '';
+      const inputButton = type === 'button' || type === 'submit';
+      if (toggles.length < 5 && (tag === 'BUTTON' || role === 'button' || inputButton) && shown(el) &&
           !el.matches?.(':disabled') && el.getAttribute('aria-disabled') !== 'true' &&
           el.getAttribute('aria-expanded') !== 'true') {
-        const label = labelOf(el);
+        const label = labelOf(el, inputButton ? clean(el.value ?? el.getAttribute('value')) : '');
         if (/search|검색|찾기/i.test(label || text)) toggles.push({ ref: refOf(el), text: label || text });
       }
     }

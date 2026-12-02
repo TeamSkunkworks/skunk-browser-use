@@ -7063,10 +7063,17 @@ async function testPageReading() {
     isContentEditable: true,
     closest: () => form,
   });
-  const nodes = [opener, unrelated, readOnly, staticBox];
+  const inputOpener = searchNode('INPUT', { type: 'button', 'data-agy-ref': '9' }, { value: '검색' });
+  const submitOpener = searchNode('INPUT', {
+    type: 'submit', 'aria-label': '상품 찾기', 'data-agy-ref': '10',
+  }, { value: '열기' });
+  const expandedInput = searchNode('INPUT', {
+    type: 'button', 'aria-expanded': 'true', 'data-agy-ref': '11',
+  }, { value: '검색' });
+  const nodes = [opener, unrelated, readOnly, staticBox, inputOpener, submitOpener, expandedInput];
   const findSearch = new Function('document', 'window', `return ${buildFindSearchScript()}`);
   const searchDetail = () => formatSearchDetail(findSearch({ querySelectorAll: () => nodes }, searchWindow));
-  assert.equal(searchDetail(), 'searchable=true\ntoggle ref=4 "검색 열기"');
+  assert.equal(searchDetail(), 'searchable=true\ntoggle ref=4 "검색 열기"\ntoggle ref=9 "검색"\ntoggle ref=10 "상품 찾기"');
   nodes.push(editor);
   assert.equal(searchDetail(), 'searchable=true\nfield ref=8 hidden=false "상품 검색"');
 
