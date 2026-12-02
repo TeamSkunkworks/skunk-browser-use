@@ -147,11 +147,14 @@ export function createScheduledNotifications({
     return stored?.[INTERACTIVE_NOTIFICATIONS_SETTING] === true;
   }
 
-  function publishResult({ title, body, tabId, threadId, view = null, historyNotice }) {
+  function publishResult({ title, body, tabId, threadId, view = null, historyNotice, watchResult }) {
     const id = notificationIdFor(tabId);
     return mutate(async (state) => {
+      if (watchResult && !(await chromeApi.tabs.get(tabId).catch(() => null))) return false;
       await show(id, title, body);
-      state.clickTargets[id] = { threadId, view, historyNotice, createdAt: now() };
+      state.clickTargets[id] = watchResult
+        ? { watchResult, createdAt: now() }
+        : { threadId, view, historyNotice, createdAt: now() };
       return true;
     });
   }
@@ -184,7 +187,9 @@ export function createScheduledNotifications({
     return mutate((state) => {
       const navigation = state.navigations[tabId];
       if (!navigation) return false;
-      const message = { type: 'OPEN_SCHEDULED_HISTORY', threadId: navigation.threadId };
+      const message = navigation.watchResult
+        ? { type: 'OPEN_SCHEDULED_WATCH', watchResult: navigation.watchResult }
+        : { type: 'OPEN_SCHEDULED_HISTORY', threadId: navigation.threadId };
       if (navigation.view) message.view = navigation.view;
       if (navigation.historyNotice) message.historyNotice = navigation.historyNotice;
       const delivered = postToReadyPanels(tabId, message);
@@ -230,17 +235,26 @@ export function createScheduledNotifications({
     try {
       const changeOnly = message?.outcome === 'done' && message.notifyOnChangeOnly === true;
       if (changeOnly && message.comparisonStatus === 'unchanged') return false;
-      const title = changeOnly && message.comparisonStatus === 'changed'
+      const title = message?.watchCheck === true && message.outcome === 'error'
+        ? '페이지 감시 확인에 실패했습니다'
+        : changeOnly && message.comparisonStatus === 'changed'
         ? '예약 결과가 바뀌었습니다'
         : RESULT_TITLES.get(message?.outcome);
       if (!title || !(await isEnabled())) return false;
+      const reason = message.outcome === 'error' && WATCH_ERROR_REASONS.get(message.watchReason);
+      const shortcutTitle = displayTitle(message.title);
+      if (message.watchCheck === true) {
+        const tabId = positiveInteger(message.tabId);
+        if (tabId == null || typeof message.shortcutId !== 'string' || !message.shortcutId) return false;
+        const watchResult = { shortcutId: message.shortcutId, text: reason ? `${title} · ${reason}` : title, shortcutTitle };
+        const body = reason ? `${shortcutTitle} · ${reason}` : shortcutTitle;
+        return await publishResult({ title, body, tabId, watchResult });
+      }
       const tabId = positiveInteger(message.tabId) ?? (await activeTabId());
       const threadId = threadIdOf(message.threadId);
-      const reason = message.outcome === 'error' && WATCH_ERROR_REASONS.get(message.watchReason);
       const historyNotice = !threadId && message.historyNotice === 'save_failed' ? 'save_failed'
         : !threadId && message.historyNotice === 'not_saved' ? 'not_saved' : 'missing';
       const detail = historyNotice === 'save_failed' ? '실행 결과를 기록에 저장하지 못했습니다' : reason;
-      const shortcutTitle = displayTitle(message.title);
       const body = detail ? `${shortcutTitle} · ${detail}` : shortcutTitle;
       return await publishResult({ title, body, tabId, threadId, historyNotice });
     } catch (err) {
@@ -282,9 +296,19 @@ export function createScheduledNotifications({
     });
     await clearNotification(notificationId);
     if (!(await opened) || target == null) return false;
-    await mutate((state) => {
-      state.navigations[parsed.tabId] = { threadId: target.threadId, view: target.view, historyNotice: target.historyNotice, createdAt: now() };
+    const queued = await mutate(async (state) => {
+      if (target.watchResult) {
+        try {
+          const { windowId } = await chromeApi.tabs.update(parsed.tabId, { active: true });
+          await chromeApi.windows.update(windowId, { focused: true });
+        } catch {
+          return false;
+        }
+      }
+      state.navigations[parsed.tabId] = { ...target, createdAt: now() };
+      return true;
     });
+    if (!queued) return false;
     await deliverNavigation(parsed.tabId);
     return true;
   }
@@ -295,8 +319,13 @@ export function createScheduledNotifications({
   }
 
   function onTabRemoved(tabId) {
-    return mutate((state) => {
+    return mutate(async (state) => {
       delete state.navigations[tabId];
+      for (const [id, target] of Object.entries(state.clickTargets)) {
+        if (!target.watchResult || parseNotificationId(id)?.tabId !== tabId) continue;
+        delete state.clickTargets[id];
+        await clearNotification(id);
+      }
     });
   }
 
