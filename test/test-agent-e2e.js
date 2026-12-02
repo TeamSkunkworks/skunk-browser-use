@@ -2511,6 +2511,82 @@ for (const race of ['snapshot', 'screenshot', 'same-url screenshot']) {
   });
 }
 
+for (const replacement of ['form submission', 'reload during model query', 'reload before done response', 'reload during action policy check', 'reload during batch action policy check']) {
+  test(`same-URL ${replacement} discards pending input and observes the replacement`, async () => {
+    const tabId = 499;
+    const url = 'https://example.com/form';
+    setupMockChrome([{ id: tabId, url, title: 'Form' }]);
+    const cdp = new MockCdpController();
+    const submitted = replacement === 'form submission';
+    const batch = submitted || replacement === 'reload during batch action policy check';
+    let documentId = 'original';
+    cdp.readMainDocument = async () => ({ id: documentId, url });
+    cdp.takeSnapshot = async () => ({
+      url,
+      visibleText: documentId,
+      interactiveElements: [{ ref: 1, tag: 'button', text: 'Submit' }],
+    });
+    cdp.captureModelShot = async () => documentId === 'original' ? 'QUJD' : 'REVG';
+    cdp.getModelShotInfo = () => null;
+    const click = cdp.click.bind(cdp);
+    cdp.click = async (...args) => {
+      await click(...args);
+      documentId = 'replacement';
+    };
+    const bridge = new MockBridgeClient([
+      batch ? { action: 'batch', actions: [{ action: 'click', ref: 1 }, { action: 'press_key', key: 'Enter' }] }
+        : replacement === 'reload before done response' ? { action: 'done', message: '이전 문서에서 완료' }
+          : { action: 'click_at', x: 20, y: 20 },
+      { action: 'done', message: '완료' },
+    ]);
+    const queryAction = bridge.queryAction.bind(bridge);
+    bridge.queryAction = async (query) => {
+      const response = await queryAction(query);
+      if (bridge.queries.length === 1 && (replacement === 'reload during model query' || replacement === 'reload before done response')) {
+        documentId = 'replacement';
+      }
+      return response;
+    };
+    const attachments = submitted ? undefined : [{ name: 'form.txt', type: 'text/plain', data: 'QUJD' }];
+    const lastResults = [{ action: 'read_page', text: 'Previous form instructions' }];
+    const userNote = 'Submit only after checking the form.';
+    const loop = new AgentLoop({
+      cdpController: cdp,
+      confirmRiskyActions: false,
+      onStatusChange: ({ status }) => {
+        if (submitted || status !== 'thinking' || bridge.queries.length !== 0) return;
+        loop.lastResults = lastResults;
+        loop.pendingUserNote = userNote;
+      },
+    });
+    if (replacement === 'reload during action policy check' || replacement === 'reload during batch action policy check') {
+      const enforceRiskyAction = loop.enforceRiskyAction.bind(loop);
+      loop.enforceRiskyAction = async (...args) => {
+        const decision = await enforceRiskyAction(...args);
+        documentId = 'replacement';
+        return decision;
+      };
+    }
+    const result = await loop.start({ goal: '폼 확인', targetTabId: tabId, bridgeClient: bridge, scope: 'local-read', screenToModel: true, attachments });
+
+    assert.equal(result.success, true);
+    assert.equal(result.message, '완료');
+    assert.deepStrictEqual(cdp.executedActions.map(({ type }) => type), submitted ? ['click'] : []);
+    assert.deepStrictEqual(bridge.queries.map(({ snapshotText, screenshot }) => [snapshotText, screenshot?.data]), [
+      ['original', 'QUJD'],
+      ['replacement', 'REVG'],
+    ]);
+    if (!submitted) {
+      assert.deepStrictEqual(
+        bridge.queries.map(({ step, attachments, userNote, lastResults }) => ({ step, attachments, userNote, lastResults })),
+        Array(2).fill({ step: 1, attachments, userNote, lastResults }),
+      );
+    }
+    if (submitted) assert.ok(loop.history.some(({ action, status, reason }) =>
+      action === 'batch' && status === 'interrupted' && /document changed/.test(reason)));
+  });
+}
+
 test('Scenarios 45-48: confirmRiskyActions confirmations, scheduled needs_confirm, and bypass paths', async () => {
   console.log('[Scenario 45] confirmRiskyActions pauses before risky actions and handles allow, skip, stop, and allowedHosts');
   {

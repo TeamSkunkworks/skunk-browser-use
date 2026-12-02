@@ -180,6 +180,11 @@ test('the bridge pins the active CLI and keeps a paused session only if it can r
             previousProcessPending = false;
             throw Object.assign(new Error('Previous CLI process has not exited.'), { code: 'previousProcessPending' });
           }
+          if (prompt.includes('Expired credential')) {
+            throw Object.assign(new Error('CLI credentials expired'), { code: 'notLoggedIn' });
+          }
+          if (prompt.includes('Expired Agy login')) throw new Error('Please sign in first');
+          if (prompt.includes('Model unavailable')) throw new Error('Model unavailable');
           if (prompt.includes('Pause this observation')) {
             await new Promise((resolve, reject) => {
               signal.addEventListener('abort', () => {
@@ -245,6 +250,17 @@ test('the bridge pins the active CLI and keeps a paused session only if it can r
     assert.equal(closed.at(-1), 'grok');
     assert.equal((await reply(ws, { ...grokQuery, id: 'grok-resume', step: 2 })).success, true);
     assert.deepEqual(launched.slice(-2), [['grok', undefined], ['grok', undefined]]);
+
+    const expired = await reply(ws, { ...query, id: 'expired', runId: 'r5', snapshotText: 'Expired credential' });
+    assert.equal(expired.success, false);
+    assert.equal(expired.authFailedBackend, 'claude');
+    const modelFailure = await reply(ws, { ...query, id: 'model-failed', runId: 'r6', backend: 'codex', snapshotText: 'Model unavailable' });
+    assert.equal(modelFailure.success, false);
+    assert.match(modelFailure.error, /Model unavailable/);
+    assert.equal(modelFailure.authFailedBackend, undefined);
+    const agyExpired = await reply(ws, { ...query, id: 'agy-expired', runId: 'r7', backend: 'agy', snapshotText: 'Expired Agy login' });
+    assert.equal(agyExpired.success, false);
+    assert.equal(agyExpired.authFailedBackend, 'agy');
   } finally {
     ws.terminate();
     await closeAllSessions();
