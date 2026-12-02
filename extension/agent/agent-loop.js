@@ -1655,6 +1655,12 @@ export class AgentLoop {
           return this.failStepQuery(snapshot, bridgeResponse.error || '행동 결정 실패');
         }
 
+        if (document && !await this.observationDocumentMatches(document)) {
+          this.cdpController.clearModelShot?.(this.targetTabId);
+          this.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
+          continue;
+        }
+        if (this.isStopped) break;
         const action = rawBridgeResponse.action;
         const actionType = action.action?.toLowerCase();
         const modelReason = [bridgeResponse.action.reason, bridgeResponse.reasoning].filter(Boolean).join('\n');
@@ -1757,12 +1763,6 @@ export class AgentLoop {
           this.onStatusChange({ status: 'running', text: `Step ${this.currentStep} 페이지를 벗어나는 중` });
           continue;
         }
-        if (document && !await this.observationDocumentMatches(document)) {
-          this.cdpController.clearModelShot?.(this.targetTabId);
-          this.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
-          continue;
-        }
-        if (this.isStopped) break;
 
         let targetElement = null;
         if (action.ref && snapshot.interactiveElements) {
@@ -1795,7 +1795,7 @@ export class AgentLoop {
               : { success: false, reason: batchResult.reason };
           }
           if (this.isStopped) break;
-          if (batchResult?.paused) {
+          if (batchResult?.paused || batchResult?.stale) {
             this.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
           }
           continue;
@@ -1817,6 +1817,7 @@ export class AgentLoop {
         }
         if (document && !await this.observationDocumentMatches(document)) {
           this.cdpController.clearModelShot?.(this.targetTabId);
+          this.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
           continue;
         }
         if (this.isStopped) break;
@@ -1920,6 +1921,7 @@ export class AgentLoop {
       }
       if (document && !await this.observationDocumentMatches(document)) {
         this.cdpController.clearModelShot?.(initialTabId);
+        if (i === 0) return { stale: true };
         this.recordBatchInterruption(snapshot, `Stopped after ${i}/${total} actions: document changed. Remaining actions were not run.`);
         return { ok: false, interrupted: true };
       }
