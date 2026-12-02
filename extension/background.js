@@ -69,7 +69,7 @@ if (chrome.runtime?.onConnect) {
           notifier.onPanelReady(tabId).catch((err) => {
             console.warn('[Notifications] Navigation delivery failed:', err?.message);
           });
-          return;
+          return checkSchedules();
         }
         if (!Number.isInteger(message?.tabId) || message.tabId <= 0) return;
         if (message.type === 'PANEL_DEBUGGER_ATTACHED') {
@@ -273,7 +273,9 @@ async function checkSchedules() {
     for (const item of dueList) {
       const hadPanels = dispatcher.hasPanels();
       const accepted = await dispatcher.dispatch(item);
-      if (!accepted && !hadPanels && await scheduler.validateScheduledOccurrence(item)) {
+      if (!accepted && !hadPanels && await scheduler.validateScheduledOccurrence(item)
+        && !(await chrome.runtime.getContexts({ contextTypes: ['SIDE_PANEL'] })).length
+        && !dispatcher.hasPanels()) {
         await notifier.notifyPending(item);
       }
     }
