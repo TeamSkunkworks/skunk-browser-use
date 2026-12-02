@@ -26,7 +26,7 @@ import { encodeGifInWorker } from '../extension/agent/gif-worker-client.js';
 import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, GIF_MAX_WIDTH, gifBitmapOptions, gifFrameSize, jpegFrameSize, jpegPixelSize, rasterizeGifFrames } from '../extension/agent/gif-frames.js';
 import { revokeGifObjectUrl, assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/gif-object-url.js';
 import { maskSensitiveText, maskSensitivePlainText, sensitiveFieldFlags, sensitiveValueFlags, labelHelpersSource, getSnapshotScript, composePageText, formatObservationLine, formatObservationLines, MAX_FRAME_PROBES, unreadFramesNote, frameLabelHelpersSource, frameTextBlock, SRCDOC_FRAME_LABEL } from '../extension/agent/dom-snapshot.js';
-import { clampInt, sliceRead, sliceTable, textDigest, formatSearchDetail, formatToolsDetail, publicPageUrl, clipText, capTextOnce, capTextWithin, textHelpersSource, serializePageValue, countPdfPages, sanitizeDownloadFilename, sanitizePdfFilename, decodeBase64Pdf, MAX_DOWNLOAD_BYTES } from '../extension/agent/page-tools.js';
+import { clampInt, sliceRead, sliceTable, textDigest, formatSearchDetail, formatToolsDetail, publicPageUrl, clipText, capTextOnce, capTextWithin, textHelpersSource, serializePageValue, countPdfPages, sanitizeDownloadFilename, sanitizePdfFilename, MAX_DOWNLOAD_BYTES } from '../extension/agent/page-tools.js';
 import { createSecretVault } from '../extension/secret-values.js';
 import { formatExtractedTable, redactFrameLabel } from '../extension/agent/cdp-controller.js';
 import { DuplicateShortcutError, SchedulerManager, positiveTokenBudget } from '../extension/agent/scheduler.js';
@@ -22008,13 +22008,10 @@ async function testSavePdfAction() {
   assert.strictEqual(countPdfPages('<< /Type /Page >> << /Type /Page >>'), 2);
   assert.strictEqual(countPdfPages('some text without pages'), 1);
 
-  const samplePdf = '%PDF-1.4\n1 0 obj\n<< /Type /Pages /Count 2 >>\nendobj';
-  const sampleB64 = Buffer.from(samplePdf).toString('base64');
-  let printData = sampleB64;
-  const decoded = decodeBase64Pdf(sampleB64);
-  assert.strictEqual(decoded.byteLength, samplePdf.length);
-  assert.strictEqual(decoded.binaryString, samplePdf);
-  assert.ok(decoded.createBlob());
+  const samplePdf = Buffer.from('%PDF-1.4\n1 0 obj\n<< /Type /Pages /Count 2 >>\nendobj\x00\xff', 'latin1');
+  let printData = samplePdf;
+  let offset = 0;
+  let onRead;
 
   const cdp = new CdpController();
   const previousChrome = globalThis.chrome;
@@ -22027,7 +22024,13 @@ async function testSavePdfAction() {
   globalThis.chrome.debugger.sendCommand = (target, method, params, cb) => {
     cdpCalls.push({ method, params });
     if (method === 'Page.printToPDF') {
-      cb({ data: printData });
+      offset = 0;
+      cb({ stream: 'pdf-stream' });
+    } else if (method === 'IO.read') {
+      if (onRead) return onRead(cb);
+      const chunk = printData.subarray(offset, offset + Math.min(params.size, printData === samplePdf ? 24 : Infinity));
+      offset += chunk.length;
+      cb({ data: chunk.toString('base64'), base64Encoded: true, eof: chunk.length === 0 });
     } else if (method === 'Target.getTargetInfo') {
       cb({ targetInfo: { url: 'https://example.com/receipt', title: 'Receipt' } });
     } else {
@@ -22036,6 +22039,12 @@ async function testSavePdfAction() {
   };
 
   const downloadClicks = [];
+  const blobs = [];
+  const createObjectURL = URL.createObjectURL;
+  URL.createObjectURL = (blob) => {
+    blobs.push(blob);
+    return createObjectURL(blob);
+  };
   globalThis.document = {
     body: { appendChild() {} },
     createElement() {
@@ -22049,41 +22058,41 @@ async function testSavePdfAction() {
     assert.strictEqual(saved.ok, true);
     assert.strictEqual(saved.detail, 'unconfirmed my-receipt.pdf (2 pages) https://example.com/receipt');
     assert.deepStrictEqual(downloadClicks, ['my-receipt.pdf']);
-    assert.ok(cdpCalls.some((c) => c.method === 'Page.printToPDF' && c.params.landscape === true && c.params.printBackground === true));
+    assert.ok(cdpCalls.some((c) => c.method === 'Page.printToPDF' && c.params.transferMode === 'ReturnAsStream'
+      && c.params.landscape === true && c.params.printBackground === true));
+    assert.deepStrictEqual(Buffer.from(await blobs[0].arrayBuffer()), samplePdf);
+    assert.deepStrictEqual(cdpCalls.find((c) => c.method === 'IO.close')?.params, { handle: 'pdf-stream' });
     assert.ok(cdp.downloads.some((d) => d.state === 'unconfirmed' && d.filename === 'my-receipt.pdf (2 pages)'));
     assert.ok(cdp.downloadDetail().includes('unconfirmed my-receipt.pdf (2 pages) https://example.com/receipt'));
 
-    const originalBufferFrom = Buffer.from;
-    let decodeCalls = 0;
-    Buffer.from = function (value, encoding, ...args) {
-      if (value === printData && encoding === 'base64') decodeCalls += 1;
-      return originalBufferFrom.call(this, value, encoding, ...args);
+    const maxBytes = 64 * 1024 + 5;
+    printData = Buffer.alloc(maxBytes * 2);
+    cdpCalls.length = 0;
+    const oversized = await cdp.savePdf(42, { maxBytes });
+    assert.deepStrictEqual(oversized, { ok: false, reason: 'size_limit_exceeded' });
+    assert.deepStrictEqual(cdpCalls.map((c) => c.method), ['Page.printToPDF', 'IO.read', 'IO.read', 'IO.close']);
+    assert.deepStrictEqual(cdpCalls.filter((c) => c.method === 'IO.read').map((c) => c.params), [
+      { handle: 'pdf-stream', size: 64 * 1024 },
+      { handle: 'pdf-stream', size: 6 },
+    ]);
+
+    onRead = (cb) => {
+      globalThis.chrome.runtime.lastError = { message: 'Reading failed' };
+      cb(undefined);
+      delete globalThis.chrome.runtime.lastError;
     };
-    try {
-      const oversized = await cdp.savePdf(42, { maxBytes: samplePdf.length - 1 });
-      assert.strictEqual(oversized.ok, false);
-      assert.strictEqual(oversized.reason, 'size_limit_exceeded');
-      assert.strictEqual(decodeCalls, 0);
+    assert.deepStrictEqual(await cdp.savePdf(42), { ok: false, reason: 'Reading failed' });
+    assert.strictEqual(cdpCalls.at(-1).method, 'IO.close');
 
-      for (const [suffix, padding] of [['\r\n', '='], ['\n', '==']]) {
-        const pdf = Buffer.from(samplePdf + suffix);
-        printData = pdf.toString('base64');
-        assert.strictEqual(printData.match(/=+$/)?.[0], padding);
+    const abort = new AbortController();
+    onRead = () => abort.abort();
+    assert.deepStrictEqual(await cdp.savePdf(42, { signal: abort.signal }), { ok: false, reason: 'CDP command aborted' });
+    assert.strictEqual(cdpCalls.at(-1).method, 'IO.close');
+    assert.deepStrictEqual(downloadClicks, ['my-receipt.pdf']);
+    assert.strictEqual(blobs.length, 1);
+    onRead = undefined;
+    printData = samplePdf;
 
-        const atLimit = await cdp.savePdf(42, { maxBytes: pdf.length });
-        assert.strictEqual(atLimit.ok, true, `padding ${padding}: exact byte limit`);
-
-        decodeCalls = 0;
-        const overLimit = await cdp.savePdf(42, { maxBytes: pdf.length - 1 });
-        assert.deepStrictEqual(overLimit, { ok: false, reason: 'size_limit_exceeded' }, `padding ${padding}: one byte over limit`);
-        assert.strictEqual(decodeCalls, 0, `padding ${padding}: oversized PDF was decoded`);
-      }
-    } finally {
-      Buffer.from = originalBufferFrom;
-      printData = sampleB64;
-    }
-
-    const createObjectURL = URL.createObjectURL;
     URL.createObjectURL = () => '';
     const downloadCount = cdp.downloads.length;
     let unsaved;
@@ -22117,6 +22126,7 @@ async function testSavePdfAction() {
     assert.strictEqual(failed.ok, false);
     assert.match(failed.reason, /Printing failed/);
   } finally {
+    URL.createObjectURL = createObjectURL;
     delete globalThis.document;
     await cdp.endSession();
     globalThis.chrome = previousChrome;
@@ -22130,11 +22140,13 @@ async function testSavePdfAction() {
     },
   };
   const loop = new AgentLoop({ cdpController: mockLoopCdp });
+  loop.abortController = new AbortController();
   loop.targetTabId = 42;
   const loopRes = await loop.executeAction({ action: 'save_pdf', landscape: false }, null);
   assert.strictEqual(loopRes.ok, true);
   assert.strictEqual(loopCalls.length, 1);
   assert.strictEqual(loopCalls[0].params.landscape, false);
+  assert.strictEqual(loopCalls[0].params.signal, loop.abortController.signal);
 
   let savePdfRepeat = nextRepeatState(null, 'same');
   savePdfRepeat = nextRepeatState({ ...savePdfRepeat, lastActionType: 'save_pdf' }, 'same');

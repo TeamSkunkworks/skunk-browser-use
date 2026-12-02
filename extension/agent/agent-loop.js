@@ -3054,6 +3054,7 @@ export class AgentLoop {
           printBackground: action.printBackground,
           filename: action.filename,
           maxBytes: action.maxBytes,
+          signal: this.abortController?.signal,
         });
 
       case 'save_download':
