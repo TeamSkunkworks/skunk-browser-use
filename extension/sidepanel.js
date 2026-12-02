@@ -3592,10 +3592,10 @@ function restoreSlashPopupChrome() {
   slashPopupHints.classList.remove('hidden');
 }
 
-function openSettingsDrawer() {
+function openSettingsDrawer(watchResult) {
   settingsDrawer.classList.remove('hidden');
   syncBackgroundInert(settingsDrawer);
-  renderShortcutsList();
+  renderShortcutsList(undefined, watchResult);
   refreshHistorySummary();
   btnCloseSettings.focus();
 }
@@ -3623,12 +3623,20 @@ function openScheduledHistory({ threadId = null, view, historyNotice } = {}) {
   historyView.open({ threadId, notice });
 }
 
-async function renderShortcutsList(focusScheduleId) {
+async function renderShortcutsList(focusScheduleId, watchResult) {
   const list = await scheduler.getShortcuts();
   savedShortcutsList.innerHTML = '';
+  const watchItem = watchResult && list.find((item) => item.id === watchResult.shortcutId && item.schedule?.type === 'watch');
+  if (watchResult && !watchItem) {
+    const notice = document.createElement('li');
+    notice.setAttribute('role', 'status');
+    notice.textContent = `${watchResult.shortcutTitle} · ${watchResult.text}`;
+    savedShortcutsList.append(notice);
+    notice.scrollIntoView({ block: 'nearest' });
+  }
 
   if (list.length === 0) {
-    savedShortcutsList.innerHTML = `<li class="shortcut-empty">${t('slash.empty')}</li>`;
+    if (!watchResult) savedShortcutsList.innerHTML = `<li class="shortcut-empty">${t('slash.empty')}</li>`;
     return;
   }
 
@@ -3659,6 +3667,29 @@ async function renderShortcutsList(focusScheduleId) {
 
     savedShortcutsList.appendChild(row);
     const toggle = row.querySelector('input');
+    if (item === watchItem) {
+      const { url, phrase, selector, condition } = item.schedule;
+      const main = row.querySelector('.shortcut-main');
+      const details = [
+        ['sched.watchUrl', url],
+        ['sched.watchPhrase', phrase],
+        ['sched.watchSelector', selector],
+        ['sched.watchCondition', condition?.kind === 'absent' ? t('sched.watchConditionAbsent')
+          : condition ? `${t(condition.kind === 'lte' ? 'sched.watchConditionLte' : 'sched.watchConditionGte')} (${condition.value})` : null],
+      ];
+      for (const [label, value] of details) {
+        if (!value) continue;
+        const detail = document.createElement('div');
+        detail.className = 'shortcut-watch-detail';
+        detail.textContent = `${t(label)}: ${value}`;
+        main.append(detail);
+      }
+      const notice = document.createElement('div');
+      notice.setAttribute('role', 'status');
+      notice.textContent = watchResult.text;
+      main.append(notice);
+      row.scrollIntoView({ block: 'nearest' });
+    }
     if (toggle) {
       if (item.id === focusScheduleId) toggle.focus();
       toggle.onchange = async () => {
@@ -4142,7 +4173,7 @@ function setupPromptListeners() {
   btnNewChat.onclick = startNewChat;
   btnOpenHistory.onclick = () => historyView.open();
   btnBannerRetry.onclick = retryConnection;
-  btnBannerSettings.onclick = openSettingsDrawer;
+  btnBannerSettings.onclick = () => openSettingsDrawer();
 
   if (composerModelSelect) composerModelSelect.onchange = handleModelChange;
   if (composerEffortSelect) composerEffortSelect.onchange = handleEffortChange;
@@ -4169,7 +4200,7 @@ function setDrawerPortError(invalid) {
 }
 
 function setupSettingsDrawerListeners() {
-  btnOpenSettings.onclick = openSettingsDrawer;
+  btnOpenSettings.onclick = () => openSettingsDrawer();
   btnCloseSettings.onclick = closeSettingsDrawer;
   drawerBackendSelect.onchange = async () => {
     applyAgentBackendPreference(drawerBackendSelect.value);
@@ -4399,9 +4430,13 @@ function setupBackgroundCommunication() {
                 ...resp,
               });
             } catch {}
-          });
+          }, boundTabId || currentTab?.id);
         }
         if (message?.type === 'OPEN_SCHEDULED_HISTORY') openScheduledHistory(message);
+        if (message?.type === 'OPEN_SCHEDULED_WATCH') {
+          if (historyView.isOpen()) historyView.close();
+          openSettingsDrawer(message.watchResult);
+        }
       });
       bgPort.onDisconnect.addListener(() => {
         bgPort = null;
