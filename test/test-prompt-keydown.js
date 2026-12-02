@@ -170,6 +170,24 @@ test('delayed submit keeps the original goal, attachment, tab and conversation w
   assert.equal(fixture.selectedTargetTabId, 3);
 });
 
+test('normal side panel submits to the active tab at send time even when the header is stale', async () => {
+  const { fixture, queries } = submitFixture();
+  const cli = Promise.withResolvers();
+  let activeTabId = 2;
+  fixture.selectedTargetTabId = null;
+  fixture.agentCheckPending = cli.promise;
+  fixture.chrome.tabs.query = async () => [{ id: activeTabId }];
+
+  const pending = fixture.handleUserSubmit();
+  activeTabId = 3;
+  fixture.currentTab = { id: activeTabId };
+  fixture.agentCheckPending = null;
+  cli.resolve();
+
+  assert.equal(await pending, true);
+  assert.equal(queries[0].targetTabId, 2);
+});
+
 test('stop after the run card appears prevents the first model query while settings are loading', async () => {
   const { fixture, queries, messages, errors } = submitFixture();
   const settings = Promise.withResolvers();

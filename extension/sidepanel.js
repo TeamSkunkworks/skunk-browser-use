@@ -1869,7 +1869,7 @@ async function handleUserSubmit(promptText, options = {}) {
   } : null;
   const selectedTabId = !options.mcp && !options.isScheduled && !options.resumeFrom && !draft?.retry
     ? selectedTargetTabId : null;
-  const targetTabId = options.resumeFrom?.targetTabId ?? selectedTabId ?? (boundTabId || currentTab?.id);
+  const targetTabId = options.resumeFrom?.targetTabId ?? selectedTabId ?? (boundTabId || null);
   const request = {
     conversationId,
     targetTabId,
