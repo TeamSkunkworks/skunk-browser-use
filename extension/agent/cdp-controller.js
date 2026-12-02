@@ -4202,6 +4202,7 @@ export class CdpController {
           script,
           (candidate) => Boolean(candidate?.ok && candidate.fields?.length),
           (candidate) => Boolean(candidate?.ok && candidate.toggles?.length),
+          (candidate) => Boolean(!result?.searchable && candidate?.ok && (candidate.links?.length || candidate.template)),
         );
         if (childResult?.ok) result = childResult;
         else if (childResult) {
@@ -4259,18 +4260,23 @@ export class CdpController {
     });
   }
 
-  async findInChildFrames(target, scriptOrBuilder, accept = (result) => Boolean(result?.ok), acceptFallback) {
+  async findInChildFrames(target, scriptOrBuilder, accept = (result) => Boolean(result?.ok), ...fallbackChecks) {
     let found = null;
     let fallback = null;
+    let fallbackRank = fallbackChecks.length;
     const { unread = [], uncertainBlankCount = 0 } = await this.eachChildFrame(target, { filter: readableFrameUrl, concurrency: 1 }, async (scope, meta) => {
       const script = typeof scriptOrBuilder === 'function' ? await scriptOrBuilder(scope, meta) : scriptOrBuilder;
       if (!script) return false;
       const result = await this.evaluate(scope.target, script, { contextId: scope.contextId });
       const accepted = accept(result);
-      if (!accepted && (fallback || !acceptFallback?.(result))) return false;
+      const rank = accepted ? -1 : fallbackChecks.findIndex((check, index) => index < fallbackRank && check(result));
+      if (!accepted && rank === -1) return false;
       const match = { ...result, frame: { frameId: meta.frameId, sessionId: meta.sessionId, url: meta.url } };
       if (accepted) found = match;
-      else fallback = match;
+      else {
+        fallback = match;
+        fallbackRank = rank;
+      }
       return accepted;
     });
     if (found || fallback) return found || fallback;

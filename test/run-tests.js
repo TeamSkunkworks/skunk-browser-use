@@ -6275,12 +6275,22 @@ async function testFindSearchReportsUnreadFrames() {
   assert.equal(found.unreadFrames, undefined);
 
   ctl.eachChildFrame = async (_target, _options, visit) => {
-    for (const id of [9, 10]) {
+    for (const id of [8, 9, 10]) {
       if (await visit({ target: { tabId: 1 }, contextId: id }, {
         frameId: `F${id}`, sessionId: `S${id}`, url: `http://127.0.0.1/f${id}`,
       })) break;
     }
     return {};
+  };
+  const link = {
+    ...main,
+    searchable: true,
+    links: [{ ref: 2, text: '검색', href: '/search' }],
+  };
+  const template = {
+    ...main,
+    searchable: true,
+    template: '/search?q={query}',
   };
   const toggle = {
     ...main,
@@ -6292,7 +6302,7 @@ async function testFindSearchReportsUnreadFrames() {
     searchable: true,
     fields: [{ ref: 5, hidden: false, label: 'Open search' }],
   };
-  ctl.evaluate = async (_target, _script, { contextId }) => contextId === 9 ? toggle : open;
+  ctl.evaluate = async (_target, _script, { contextId }) => ({ 8: link, 9: toggle, 10: open })[contextId];
   delete ctl.findInChildFrames;
   const preferred = await ctl.findSearch(1);
   assert.equal(preferred.ok, true);
@@ -6300,11 +6310,22 @@ async function testFindSearchReportsUnreadFrames() {
   assert.match(preferred.detail, /field ref=5 hidden=false "Open search"/);
   assert.doesNotMatch(preferred.detail, /toggle ref=/);
 
-  ctl.evaluate = async () => toggle;
+  ctl.evaluate = async (_target, _script, { contextId }) => ({ 8: template, 9: toggle, 10: main })[contextId];
   assert.deepStrictEqual(await ctl.findSearch(1), {
     ok: true,
     detail: 'searchable=true\nframe sessionId=S9 frameId=F9 url=http://127.0.0.1/f9\ntoggle ref=4 "검색 열기"',
   });
+
+  for (const [candidate, searchDetail] of [
+    [link, 'link ref=2 "검색" /search'],
+    [template, 'template (url): /search?q={query}'],
+  ]) {
+    ctl.evaluate = async (_target, _script, { contextId }) => contextId === 9 ? candidate : main;
+    assert.deepStrictEqual(await ctl.findSearch(1), {
+      ok: true,
+      detail: `searchable=true\nframe sessionId=S9 frameId=F9 url=http://127.0.0.1/f9\n${searchDetail}`,
+    });
+  }
 
   ctl.findInChildFrames = async () => null;
   const none = await ctl.findSearch(1);
