@@ -17311,6 +17311,37 @@ async function testAgentLoopBatchExecution() {
     assert.strictEqual(loop1.history.filter((h) => h.status === 'interrupted').length, 0);
     assert.strictEqual(stepLogs1.filter((l) => l.status === '배치 조기 중단').length, 0, 'a batch that finishes is not reported as interrupted');
 
+    let modalOpen = false;
+    const observedModalStates = [];
+    const modalLoop = new AgentLoop({
+      cdpController: {
+        ...cdp1,
+        async takeSnapshot() {
+          observedModalStates.push(modalOpen);
+          return cdp1.takeSnapshot();
+        },
+        async click() { modalOpen = true; return { ok: true }; },
+        async formInput() {
+          return modalOpen ? { ok: false, reason: 'interaction_blocked', detail: 'modal' } : { ok: true };
+        },
+        async scroll() { assert.fail('batch must not scroll after a blocked input'); },
+      },
+      onStepLog() {},
+      onStatusChange() {},
+    });
+    const modalResult = await modalLoop.start({
+      goal: 'test modal interruption',
+      targetTabId: 101,
+      bridgeClient: batchBridge([
+        { action: 'click', ref: 1 },
+        { action: 'form_input', ref: 2, checked: true },
+        { action: 'scroll', y: 100 },
+      ]),
+    });
+    assert.strictEqual(modalResult.success, true);
+    assert.deepStrictEqual(observedModalStates, [false, true]);
+    assert.ok(modalLoop.history.some((entry) => entry.action === 'batch' && entry.status === 'interrupted'));
+
     currentTab = { id: 101, url: 'https://example.com/step1' };
     const executedActions2 = [];
     const cdp2 = {
@@ -19770,9 +19801,14 @@ async function testIgnoreErrorHelpersAndInjectedScriptScope() {
   );
   const outcome = await Promise.race([settled, new Promise((resolve) => setTimeout(() => resolve('hung'), 1000))]);
   {
-    const runSelectScript = (revertOnChange) => {
+    const runFormScript = async ({ revertOnChange = false, checkbox = false, scope = '' } = {}) => {
       let selectedIndex = 0;
       const events = [];
+      const effects = [];
+      let checked = false;
+      let modalOpen = scope === 'outside' || scope === 'inside';
+      const dialog = { matches: (selector) => selector === 'dialog:modal' && modalOpen };
+      const inert = { hasAttribute: (name) => name === 'inert' };
       const makeOpt = (idx, value, label) => ({
         value,
         label,
@@ -19785,16 +19821,22 @@ async function testIgnoreErrorHelpersAndInjectedScriptScope() {
       });
       const options = [makeOpt(0, 'a', 'A'), makeOpt(1, 'b', 'B')];
       const selectEl = {
-        tagName: 'SELECT',
+        tagName: checkbox ? 'INPUT' : 'SELECT',
+        parentElement: scope === 'inside' ? dialog : scope === 'inert' ? inert : null,
+        get checked() { return checked; },
+        click() { checked = !checked; effects.push('click'); },
         multiple: false,
         options,
         isConnected: true,
         get selectedOptions() { return options.filter((o) => o.selected); },
         get value() { return (options.find((o) => o.selected) || options[0]).value; },
-        getAttribute: () => null,
+        getAttribute: (name) => checkbox && name === 'type' ? 'checkbox' : null,
         matches: () => false,
-        scrollIntoView: () => {},
-        focus: () => {},
+        scrollIntoView: () => effects.push('scroll'),
+        focus() {
+          effects.push('focus');
+          if (scope === 'opens_on_focus') modalOpen = true;
+        },
         dispatchEvent(ev) {
           events.push([ev.type, ev.bubbles, ev.composed]);
           if (ev.type === 'change' && revertOnChange) {
@@ -19805,10 +19847,10 @@ async function testIgnoreErrorHelpersAndInjectedScriptScope() {
       };
       const fakeDoc = {
         querySelector: () => selectEl,
-        querySelectorAll: () => [],
+        querySelectorAll: (selector) => selector === '*' ? [dialog, selectEl] : [],
       };
-      const script = buildFormInputScript(2, '', 'B', null);
-      return new Function(
+      const script = buildFormInputScript(2, '', checkbox ? null : 'B', checkbox ? true : null);
+      const res = await new Function(
         'document',
         'requestAnimationFrame',
         'Event',
@@ -19817,15 +19859,110 @@ async function testIgnoreErrorHelpersAndInjectedScriptScope() {
         fakeDoc,
         (cb) => setTimeout(cb, 0),
         Event,
-      ).then((res) => ({ res, value: selectEl.value, events }));
+      );
+      return { res, value: checkbox ? checked : selectEl.value, events, effects };
     };
-    const reverted = await runSelectScript(true);
+    const reverted = await runFormScript({ revertOnChange: true });
     assert.deepStrictEqual(reverted.res, { ok: false, reason: 'not_applied' });
     assert.strictEqual(reverted.value, 'a');
-    const applied = await runSelectScript(false);
+    const applied = await runFormScript();
     assert.deepStrictEqual(applied.res, { ok: true, value: 'b' });
     assert.strictEqual(applied.value, 'b');
     assert.deepStrictEqual(applied.events, [['input', true, true], ['change', true, false]]);
+    for (const checkbox of [false, true]) {
+      for (const [scope, detail] of [['outside', 'modal'], ['inert', 'inert'], ['opens_on_focus', 'modal']]) {
+        const blocked = await runFormScript({ checkbox, scope });
+        assert.deepStrictEqual(blocked, {
+          res: { ok: false, reason: 'interaction_blocked', detail },
+          value: checkbox ? false : 'a',
+          events: [],
+          effects: scope === 'opens_on_focus' ? ['scroll', 'focus'] : [],
+        });
+      }
+      const inside = await runFormScript({ checkbox, scope: 'inside' });
+      assert.deepStrictEqual(inside.res, checkbox ? { ok: true, checked: true } : { ok: true, value: 'b' });
+    }
+  }
+  for (const opensOnFocus of [1, 2]) {
+    let focusCount = 0;
+    const rect = { left: 0, top: 0, right: 100, bottom: 100, width: 100, height: 100 };
+    const dialog = {
+      tagName: 'DIALOG',
+      matches: (selector) => selector === '[aria-modal="true"]',
+      getBoundingClientRect: () => rect,
+      checkVisibility: () => true,
+    };
+    const input = {
+      tagName: 'INPUT',
+      type: 'text',
+      value: 'original',
+      style: {},
+      matches: () => false,
+      getAttribute: () => null,
+      getBoundingClientRect: () => rect,
+      getRootNode: () => doc,
+      focus() {
+        focusCount += 1;
+        doc.activeElement = this;
+      },
+    };
+    const doc = {
+      querySelector: () => input,
+      querySelectorAll: (selector) => selector === '*' && focusCount >= opensOnFocus ? [input, dialog] : [input],
+      elementFromPoint: () => dialog,
+    };
+    input.ownerDocument = doc;
+    const controller = new CdpController();
+    const target = { tabId: 1 };
+    controller.withSession = async (_tabId, run) => run(target);
+    controller.scopeStrict = async () => ({ ok: true, scoped: { target } });
+    controller.evaluate = async (_target, script) => new Function('document', 'setTimeout', `return ${script}`)(doc, () => undefined);
+    const commands = [];
+    controller.sendCommand = async (_target, method) => { commands.push(method); };
+
+    const result = await controller.formInput(1, { ref: 2, text: 'replacement' });
+    assert.deepStrictEqual(result, { ok: false, reason: 'interaction_blocked', detail: 'modal' });
+    assert.strictEqual(focusCount, opensOnFocus);
+    assert.deepStrictEqual(commands, []);
+  }
+  for (const scope of ['modal', 'inert', 'opens_on_focus']) {
+    const effects = [];
+    let modalOpen = scope === 'modal';
+    const dialog = { matches: (selector) => selector === 'dialog:modal' };
+    const input = {
+      tagName: 'INPUT',
+      type: 'text',
+      style: {},
+      matches: () => false,
+      parentElement: scope === 'inert' ? { hasAttribute: (name) => name === 'inert' } : null,
+      scrollIntoView: () => effects.push('scroll'),
+      focus() {
+        effects.push('focus');
+        modalOpen = scope === 'opens_on_focus';
+        doc.activeElement = this;
+      },
+      getRootNode: () => doc,
+      select: () => effects.push('select'),
+    };
+    const doc = {
+      querySelector: () => input,
+      querySelectorAll: () => modalOpen ? [input, dialog] : [input],
+    };
+    input.ownerDocument = doc;
+    const controller = new CdpController();
+    const target = { tabId: 1 };
+    controller.withSession = async (_tabId, run) => run(target);
+    controller.scopeStrict = async () => ({ ok: true, scoped: { target } });
+    controller.evaluate = async (_target, script) => new Function('document', 'setTimeout', `return ${script}`)(doc, () => undefined);
+    controller.sendCommand = async (_target, method) => effects.push(method);
+
+    const result = await controller.type(1, { ref: 2, text: 'replacement' });
+    assert.deepStrictEqual(result, {
+      ok: false,
+      reason: 'interaction_blocked',
+      detail: scope === 'inert' ? 'inert' : 'modal',
+    });
+    assert.deepStrictEqual(effects, scope === 'opens_on_focus' ? ['scroll', 'focus'] : []);
   }
   {
     for (const [text, innerText, expected] of [

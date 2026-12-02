@@ -1,4 +1,5 @@
 import { labelHelpersSource, SECRET_INPUT_ATTRIBUTE, secretFieldIdentity } from '../dom-snapshot.js';
+import { createInteractionScope } from '../interaction-scope.js';
 import { findRefSource, highlightSource, sanitizeRef } from './shared.js';
 export function buildFocusAndSelectScript(ref, append = false, preTypeToken = '') {
   const cleanRef = sanitizeRef(ref);
@@ -10,9 +11,14 @@ export function buildFocusAndSelectScript(ref, append = false, preTypeToken = ''
     const el = findRef();
     if (!el) return { ok: false, reason: 'not_found' };
     if (el.readOnly || el.matches(':disabled')) return { ok: false, reason: 'not_editable' };
+    const createInteractionScope = ${createInteractionScope.toString()};
+    let blocked = createInteractionScope()(el);
+    if (blocked) return { ok: false, reason: 'interaction_blocked', detail: blocked };
     highlight(el);
     ignoreError(() => { el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" }); });
     el.focus();
+    blocked = createInteractionScope()(el);
+    if (blocked) return { ok: false, reason: 'interaction_blocked', detail: blocked };
     if (el.getRootNode().activeElement !== el) return { ok: false, reason: 'not_focusable' };
     const previousValue = 'value' in el ? String(el.value || '') : (el.textContent || '');
     const previousEditorText = ${append === true} && el.isContentEditable ? el.innerText : undefined;
@@ -163,11 +169,16 @@ export function buildFormInputScript(ref, text, option, checked) {
     ${findRefSource(cleanRef)}
     const el = findRef();
     if (!el) return { ok: false, reason: 'not_found' };
+    const createInteractionScope = ${createInteractionScope.toString()};
+    let blocked = createInteractionScope()(el);
+    if (blocked) return { ok: false, reason: 'interaction_blocked', detail: blocked };
     const text = ${textJson};
     const option = ${optionJson};
     const checked = ${checkedJson};
     ignoreError(() => { el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); });
     ignoreError(() => el.focus());
+    blocked = createInteractionScope()(el);
+    if (blocked) return { ok: false, reason: 'interaction_blocked', detail: blocked };
     const nextFrame = () => new Promise((resolve) => {
       const timer = setTimeout(resolve, 100);
       requestAnimationFrame(() => {
