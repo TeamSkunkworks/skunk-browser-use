@@ -6963,6 +6963,39 @@ run('표 추출 모달 native: inert 조상 안에서 열린 dialog의 표를 �
     assert.ok(endsTable(result.detail), result.detail);
   }));
 
+run('표 추출 모달 shadow: 열린 모달 안에서만 표를 찾고 닫으면 배경 표와 프레임을 다시 탐색한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent('<table id="background"><tr><td>배경 표</td></tr></table><div id="host"></div>'
+      + '<iframe srcdoc="<table><tr><td>프레임 표</td></tr></table>"></iframe>');
+    await page.frameLocator('iframe').locator('td').waitFor();
+    await page.evaluate(() => {
+      const outer = document.getElementById('host').attachShadow({ mode: 'open' });
+      outer.innerHTML = '<div></div>';
+      const inner = outer.firstElementChild.attachShadow({ mode: 'open' });
+      inner.innerHTML = '<dialog><button>닫기</button><table><tr><td>모달 표</td></tr></table></dialog>';
+    });
+
+    const background = await ctl.extractTable(TAB_ID, {});
+    assert.equal(background.ok, true, JSON.stringify(background));
+    assert.deepStrictEqual(tableRows(background.detail), [['배경 표']]);
+
+    const dialog = page.locator('#host dialog');
+    await dialog.evaluate((node) => node.showModal());
+    const modal = await ctl.extractTable(TAB_ID, {});
+    assert.equal(modal.ok, true, JSON.stringify(modal));
+    assert.deepStrictEqual(tableRows(modal.detail), [['모달 표']]);
+
+    await dialog.evaluate((node) => node.querySelector('table').remove());
+    assert.deepStrictEqual(await ctl.extractTable(TAB_ID, {}), { ok: false, reason: 'no_table' });
+
+    await dialog.evaluate((node) => node.close());
+    await page.locator('#background').evaluate((node) => node.remove());
+    const frame = await ctl.extractTable(TAB_ID, {});
+    assert.equal(frame.ok, true, JSON.stringify(frame));
+    assert.match(frame.detail, /^source=frame about:srcdoc /);
+    assert.deepStrictEqual(tableRows(frame.detail), [['프레임 표']]);
+  }));
+
 run('표 추출: aria-colindex로 건너뛴 열은 빈 칸으로 열 위치를 보존한다', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await page.setContent(`<div role="table">
