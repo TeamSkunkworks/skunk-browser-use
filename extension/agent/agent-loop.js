@@ -382,6 +382,7 @@ function parseDownloadChunk(source, download) {
   const body = parseExtractedTableBody(download.body, {
     format: download.format,
     hasHeaders: download.hasHeaders !== false,
+    rowCount: download.rowCount,
   });
   if (!body) return null;
   const size = rowsBytes(body.headers ? [body.headers, ...body.rows] : body.rows);
