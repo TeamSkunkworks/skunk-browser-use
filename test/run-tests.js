@@ -21240,7 +21240,7 @@ async function testEmptyBlankFramesDoNotConsumeBlankCap() {
   assert.ok(nullSummaryEmpty.getIsolatedWorldCalls() <= MAX_FRAME_PROBES, `expected at most ${MAX_FRAME_PROBES} isolated world calls, got ${nullSummaryEmpty.getIsolatedWorldCalls()}`);
 
   const nullSummaryReadText = await nullSummaryEmpty.ctl.readFrameTexts({ tabId: 1 });
-  assert.equal(nullSummaryReadText, `[about:blank 프레임 ${nullSummaryEmptyTotal - MAX_FRAME_PROBES}개 확인 못 함]`);
+  assert.deepStrictEqual(nullSummaryReadText.notes, [`[about:blank 프레임 ${nullSummaryEmptyTotal - MAX_FRAME_PROBES}개 확인 못 함]`]);
 
   const nullSummaryHidden = await nullSummaryEmpty.ctl.waitFor(1, { text: 'TARGET', state: 'hidden', timeoutMs: 300 });
   assert.deepStrictEqual(nullSummaryHidden, {
@@ -21341,7 +21341,7 @@ async function testEmptyBlankFramesDoNotConsumeBlankCap() {
   assert.equal(childSessionBlankOutcome.uncertainBlankCount, 3);
 
   const cappedReadText = await cappedNonEmpty.ctl.readFrameTexts({ tabId: 1 });
-  assert.ok(cappedReadText.includes('[읽지 못한 프레임: about:blank #9, about:blank #10]'), cappedReadText);
+  assert.deepStrictEqual(cappedReadText.notes, ['[읽지 못한 프레임: about:blank #9, about:blank #10]']);
 
   const lateBlankCtl = new CdpController();
   lateBlankCtl.childSessions = new Map([
@@ -22621,7 +22621,21 @@ async function testSaveDownloadAction() {
     const readCdp = new CdpController();
     readCdp.withSession = async (tabId, run) => run({ tabId });
     readCdp.scopeFor = async () => ({});
-    readCdp.readFrameTexts = async () => '';
+    let frameTimesOut = false;
+    readCdp.sendCommand = async (_target, method) => {
+      if (method === 'Page.getFrameTree') {
+        return { frameTree: {
+          frame: { id: 'main', url: 'https://example.com/chain' },
+          childFrames: [{ frame: { id: 'child', url: 'https://example.com/frame' } }],
+        } };
+      }
+      if (method === 'Page.createIsolatedWorld') return { executionContextId: 42 };
+      assert.fail(`unexpected CDP command: ${method}`);
+    };
+    readCdp.evaluate = async () => {
+      if (frameTimesOut) throw new Error('frame read timeout');
+      return { ok: true, text: 'child frame body' };
+    };
     readCdp.evaluateScoped = async () => ({ ok: true, text: chainRead.text, source: 'page' });
     const tableCdp = new CdpController();
     tableCdp.withSession = async (tabId, run) => run({ tabId });
@@ -22672,8 +22686,24 @@ async function testSaveDownloadAction() {
     const singleReadLoop = newChainLoop(singleReadSaved);
     assert.strictEqual((await followCursor(singleReadLoop, { action: 'read', maxLength: 20000 })).length, 1);
     await singleReadLoop.dispatchAction({ action: 'save_download', source: 'read', format: 'md' }, null);
-    assert.strictEqual(chainReadSaved[0].content, chainText);
+    assert.strictEqual(chainReadSaved[0].content, `${chainText}\n[frame https://example.com/frame]\nchild frame body`);
     assert.strictEqual(chainReadSaved[0].content, singleReadSaved[0].content);
+
+    frameTimesOut = true;
+    const partialReadSaved = [];
+    const partialReadLoop = newChainLoop(partialReadSaved);
+    const partialReadPages = await followCursor(partialReadLoop, { action: 'read', maxLength: 200 });
+    assert.ok(partialReadPages.length > 1);
+    const lastPartialPage = partialReadPages.at(-1);
+    assert.strictEqual(lastPartialPage.partial, true);
+    assert.match(lastPartialPage.detail, /coverage=partial end\n/);
+    assert.match(lastPartialPage.detail, /\[읽지 못한 프레임: https:\/\/example\.com\/frame\]/);
+    assert.doesNotMatch(lastPartialPage.download.text, /읽지 못한 프레임/);
+    const partialReadSave = await partialReadLoop.dispatchAction({ action: 'save_download', source: 'read', format: 'md' }, null);
+    assert.strictEqual(partialReadSave.reason, 'incomplete_source');
+    assert.match(partialReadSave.detail, /read could not cover all frames/);
+    assert.deepStrictEqual(partialReadSaved, []);
+    frameTimesOut = false;
 
     const chainTableSaved = [];
     const chainTableLoop = newChainLoop(chainTableSaved);

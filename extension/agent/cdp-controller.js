@@ -3903,8 +3903,7 @@ export class CdpController {
     for (const item of results) {
       if (item.value) blocks.push(item.value);
     }
-    blocks.push(...unreadFrameNotes(unread, uncertainBlankCount));
-    return blocks.join('\n');
+    return { text: blocks.join('\n'), notes: unreadFrameNotes(unread, uncertainBlankCount) };
   }
 
   async readText(tabId, { ref, cursor, maxLength, frameId, sessionId } = {}) {
@@ -3942,9 +3941,13 @@ export class CdpController {
       if (ref && (frameId || sessionId)) {
         text = redactSensitiveBodyText(text);
       }
+      let notes = [];
       if (!ref) {
-        text = [text, await this.readFrameTexts(target)].filter(Boolean).join('\n');
+        const frames = await this.readFrameTexts(target);
+        text = [text, frames.text].filter(Boolean).join('\n');
+        notes = frames.notes;
       }
+      const partial = notes.length > 0;
       const sliced = sliceRead(text, { cursor, maxLength });
       if (sliced.invalid) return { ok: false, reason: 'invalid_cursor' };
       if (sliced.stale) {
@@ -3953,9 +3956,10 @@ export class CdpController {
       const tail = sliced.truncated ? `cursor=${sliced.cursor}` : 'end';
       return {
         ok: true,
-        detail: `source=${raw.source} offset=${sliced.offset} length=${sliced.length} ${tail}\n${sliced.content}`,
+        ...(partial ? { partial: true } : {}),
+        detail: `source=${raw.source} offset=${sliced.offset} length=${sliced.length}${partial ? ' coverage=partial' : ''} ${tail}\n${sliced.content}${partial ? `\n${notes.join('\n')}` : ''}`,
         download: {
-          exact: true,
+          exact: !partial,
           nextCursor: sliced.cursor,
           text: sliced.span,
         },
