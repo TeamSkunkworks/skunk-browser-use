@@ -4910,7 +4910,7 @@ export class CdpController {
             if (eof) break;
           }
         } finally {
-          await ignoreErrorAsync(() => this.sendCommand(
+          void ignoreErrorAsync(() => this.sendCommand(
             target, 'IO.close', { handle: stream }, undefined, { allowDuringDialog: true },
           ));
         }

@@ -300,3 +300,30 @@ test('savePdf returns before the print response on abort and closes the late str
     { target, method: 'IO.close', params: { handle: 'late-pdf-stream' } },
   ]);
 });
+
+test('savePdf returns on read abort without waiting for the stream close response', async (t) => {
+  const previousChrome = globalThis.chrome;
+  t.after(() => { globalThis.chrome = previousChrome; });
+  const controller = new CdpController();
+  const target = { tabId: 42, sessionId: 'pdf-session' };
+  controller.withSession = (_tabId, work) => work(target);
+  controller.commandTimeoutMs = 100;
+  const abort = new AbortController();
+  const closeRequests = [];
+  globalThis.chrome = {
+    runtime: {},
+    debugger: {
+      sendCommand: (commandTarget, method, params, cb) => {
+        if (method === 'Page.printToPDF') cb({ stream: 'pdf-stream' });
+        if (method === 'IO.read') abort.abort();
+        if (method === 'IO.close') closeRequests.push({ target: commandTarget, params });
+      },
+    },
+  };
+
+  assert.deepEqual(await Promise.race([
+    controller.savePdf(target.tabId, { signal: abort.signal }),
+    new Promise((resolve) => setImmediate(resolve, 'still waiting for stream close')),
+  ]), { ok: false, reason: 'CDP command aborted' });
+  assert.deepEqual(closeRequests, [{ target, params: { handle: 'pdf-stream' } }]);
+});
