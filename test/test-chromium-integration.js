@@ -7851,6 +7851,12 @@ run('업로드: webkitdirectory 입력에 폴더를 올리면 첨부된 파일 �
       fs.writeFileSync(path.join(folder, 'first.txt'), 'one');
       fs.writeFileSync(path.join(folder, 'second.txt'), 'two');
       await page.setContent('<input id="dir" type="file" webkitdirectory accept=".txt"><input id="empty" type="file" webkitdirectory>');
+      await page.$eval('#dir', (input) => {
+        window.folderEvents = [];
+        for (const type of ['input', 'change']) {
+          input.addEventListener(type, () => window.folderEvents.push([type, input.files.length]));
+        }
+      });
       const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
       const refOf = (id) => snapshot.interactiveElements.find((el) => el.id === id).ref;
 
@@ -7870,6 +7876,7 @@ run('업로드: webkitdirectory 입력에 폴더를 올리면 첨부된 파일 �
       assert.deepStrictEqual(uploaded.target, { id: 'dir', name: '', ref: String(refOf('dir')) });
       const attached = await page.$eval('#dir', (input) => Array.from(input.files, (f) => f.webkitRelativePath).sort());
       assert.deepStrictEqual(attached, ['docdir/first.txt', 'docdir/second.txt']);
+      assert.deepStrictEqual(await page.evaluate(() => window.folderEvents), [['input', 2], ['change', 2]]);
 
       const empty = await ctl.upload(TAB_ID, {
         ref: refOf('empty'),
@@ -7896,6 +7903,16 @@ run('업로드: webkitdirectory 입력도 허용되지 않은 파일 형식과 �
       fs.writeFileSync(path.join(mixedFolder, 'payload.bin'), 'bad');
       fs.writeFileSync(path.join(filledFolder, 'only.txt'), 'ok');
       await page.setContent('<input id="accept-dir" type="file" webkitdirectory accept=".txt"><input id="multi-dir" type="file" webkitdirectory multiple>');
+      await page.evaluate(() => {
+        window.directoryEvents = [];
+        for (const type of ['input', 'change']) {
+          document.addEventListener(type, (event) => {
+            if (event.target.matches('input[webkitdirectory]')) {
+              window.directoryEvents.push([type, event.target.id, event.target.files.length]);
+            }
+          }, true);
+        }
+      });
       const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
       const refOf = (id) => snapshot.interactiveElements.find((el) => el.id === id).ref;
 
@@ -7914,12 +7931,13 @@ run('업로드: webkitdirectory 입력도 허용되지 않은 파일 형식과 �
       });
       assert.deepStrictEqual(rejectedPartial, { ok: false, reason: 'upload_not_applied' });
       assert.equal(await page.$eval('#multi-dir', (input) => input.files.length), 0);
+      assert.deepStrictEqual(await page.evaluate(() => window.directoryEvents), []);
     } finally {
       fs.rmSync(rootDir, { recursive: true, force: true });
     }
   }));
 
-run('업로드: accept=".txt" webkitdirectory 입력에 OS 메타 파일이 섞인 폴더를 올리면 거절하고 입력을 비운다', () =>
+run('업로드: accept=".txt" webkitdirectory 입력에 OS 메타 파일이 섞인 폴더를 올리면 입력을 건드리지 않고 거절한다', () =>
   withController('/quiet', async ({ page, ctl }) => {
     const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-webkitdir-meta-'));
     const metaFolder = path.join(rootDir, 'metadir');
@@ -7945,7 +7963,7 @@ run('업로드: accept=".txt" webkitdirectory 입력에 OS 메타 파일이 섞�
     }
   }));
 
-run('업로드: accept=".txt" webkitdirectory 입력은 대량 파일 열거가 끝나기 전에도 OS 메타 파일이 섞인 폴더를 거절한다', () =>
+run('업로드: accept=".txt" webkitdirectory 입력은 대량 파일 열거 후 OS 메타 파일이 섞인 폴더를 거절한다', () =>
   withController('/quiet', async ({ page, ctl }) => {
     const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-webkitdir-large-'));
     const largeFolder = path.join(rootDir, 'largedir');
@@ -7984,9 +8002,11 @@ run('업로드: webkitdirectory 열거가 대기 시간을 넘기면 실패 후 
       await page.setContent('<input id="late-dir" type="file" webkitdirectory>');
       await page.evaluate(() => {
         window.__lateChangeCounts = [];
-        window.addEventListener('change', (event) => {
-          if (event.target.id === 'late-dir') window.__lateChangeCounts.push(event.target.files.length);
-        }, true);
+        for (const type of ['input', 'change']) {
+          window.addEventListener(type, (event) => {
+            if (event.target.id === 'late-dir') window.__lateChangeCounts.push(event.target.files.length);
+          }, true);
+        }
       });
       const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
       const ref = snapshot.interactiveElements.find((el) => el.id === 'late-dir').ref;
@@ -7995,11 +8015,7 @@ run('업로드: webkitdirectory 열거가 대기 시간을 넘기면 실패 후 
       const uploaded = await ctl.upload(TAB_ID, { ref, path: largeFolder, allowedContext: `Upload ${largeFolder}` });
       assert.deepStrictEqual(uploaded, { ok: false, reason: 'upload_not_applied' });
 
-      const deadline = Date.now() + 15000;
-      while (!(await page.evaluate(() => window.__lateChangeCounts.some((count) => count > 0))) && Date.now() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 50));
-      }
-      assert.ok(await page.evaluate(() => window.__lateChangeCounts.some((count) => count > 0)), 'late enumeration never delivered a change');
+      assert.deepStrictEqual(await page.evaluate(() => window.__lateChangeCounts), []);
       assert.equal(await page.$eval('#late-dir', (input) => input.files.length), 0);
     } finally {
       fs.rmSync(rootDir, { recursive: true, force: true });
