@@ -1737,12 +1737,27 @@ run('열린 기록 상세에 저장된 새 턴을 반영하고 삭제 시 목록
     await waitForReady(page);
     await submitGoal(page, GOAL);
     await waitForText(page, '.turn-answer', '첫 번째 답변');
+    await waitForThreadId(page);
+    await page.evaluate(async () => {
+      const { threadStorageKey, HISTORY_INDEX_KEY } = await import('./run-history.js');
+      const data = await chrome.storage.local.get(null);
+      const key = threadStorageKey(data[HISTORY_INDEX_KEY][0].id);
+      const thread = data[key];
+      thread.turns[0].steps = [{ step: 1, action: 'snapshot' }];
+      thread.turns[0].stepCount = 1;
+      await chrome.storage.local.set({ [key]: thread });
+    });
     await page.click('#btnOpenHistory');
     await waitForText(page, '#historyList', GOAL);
-    await page.click('#historyList .history-open');
+    const row = page.locator('#historyList .history-open');
+    await row.press('Enter');
     await page.locator('#historyDetailView .history-turn').waitFor();
     assert.strictEqual(await page.locator('#historyDetailView .history-turn').count(), 1);
     assert.strictEqual(await page.locator('#historySearch').isVisible(), false);
+    assert.strictEqual(await page.locator('.history-detail-goal:focus').count(), 1);
+    const timeline = page.locator('.history-fold').filter({ has: page.locator('.step-list') });
+    await timeline.locator('summary').press('Enter');
+    await timeline.locator('.history-retry-step').focus();
     const scrollTop = await page.evaluate(() => {
       const scroll = document.querySelector('#historyDetailView').parentElement;
       scroll.scrollTop = 120;
@@ -1777,6 +1792,12 @@ run('열린 기록 상세에 저장된 새 턴을 반영하고 삭제 시 목록
     });
     await waitForText(page, '#historyDetailView', '두 번째 답변');
     assert.strictEqual(await page.evaluate(() => document.querySelector('#historyDetailView').parentElement.scrollTop), scrollTop);
+    assert.strictEqual(await timeline.first().getAttribute('open'), '');
+    assert.strictEqual(await timeline.first().locator('.history-retry-step:focus').count(), 1);
+    await page.locator('#btnCloseHistory').press('Enter');
+    await row.and(page.locator(':focus')).waitFor();
+    await row.press('Enter');
+    await page.locator('.history-detail-goal:focus').waitFor();
 
     assert.strictEqual(await page.locator('#historyDetailView .history-turn').count(), 2);
     await page.evaluate(async () => {
@@ -1787,6 +1808,7 @@ run('열린 기록 상세에 저장된 새 턴을 반영하고 삭제 시 목록
     });
     await page.waitForFunction(() => document.querySelector('#historyDetailView').classList.contains('hidden'));
     assert.strictEqual(await isHidden(page, 'historyListView'), false);
+    assert.strictEqual(await page.locator('#historySearch:focus').count(), 1);
   }));
 
 run('기록에서 대화를 지운 뒤 다음 턴을 저장하면 새 스레드로 저장된다', () =>
@@ -2214,6 +2236,13 @@ run('예약 알림으로 기록을 열 때 설정을 닫고 정확한 회차를 
       type: 'OPEN_SCHEDULED_HISTORY', threadId: window.__scheduledFinish.threadId,
     }));
     await waitForText(page, '#historyDetailView', '예약 결과 본문');
+    assert.strictEqual(await page.locator('.history-detail-goal:focus').count(), 1);
+    await page.keyboard.press('Escape');
+    assert.strictEqual(await page.locator('#btnOpenHistory:focus').count(), 1);
+    await page.evaluate(() => window.__agyPortObjects[0].onMessage.emit({
+      type: 'OPEN_SCHEDULED_HISTORY', threadId: window.__scheduledFinish.threadId,
+    }));
+    await page.locator('.history-detail-goal:focus').waitFor();
     assert.strictEqual(await isHidden(page, 'settingsDrawer'), true);
     assert.strictEqual(await page.getAttribute('#historyDrawer', 'inert'), null);
     await page.evaluate(async () => {
@@ -2667,6 +2696,14 @@ run('설정 서랍: 열면 배경이 inert가 되고 Tab·Shift+Tab이 서랍 �
     assert.strictEqual(await isHidden(page, 'settingsDrawer'), true);
     assert.deepStrictEqual(await backgroundInert(page), { header: false, main: false, footer: false });
     assert.strictEqual(await page.evaluate(() => document.activeElement.id), 'btnOpenSettings');
+
+    await page.locator('#btnBannerSettings').waitFor();
+    await page.locator('#btnBannerSettings').press('Enter');
+    await page.keyboard.press('Escape');
+    assert.strictEqual(await page.locator('#btnBannerSettings:focus').count(), 1);
+    await page.locator('#btnBannerSettings').press('Enter');
+    await page.locator('#btnCloseSettings').press('Enter');
+    assert.strictEqual(await page.locator('#btnBannerSettings:focus').count(), 1);
   }),
 );
 
@@ -5222,10 +5259,14 @@ run('단축키 일괄 실행: 자식 회차 상세에서는 삭제 버튼을 숨
     await waitForCount(page, '.history-batch-row', 2);
     assert.strictEqual(await page.locator('.history-detail-actions button', { hasText: '삭제' }).count(), 1);
 
-    await page.click('.history-batch-row:first-child .history-batch-open');
+    const batchRow = page.locator('.history-batch-row:first-child .history-batch-open');
+    await batchRow.press('Enter');
     await waitForText(page, '.history-detail-goal', 'alpha 확인');
     assert.strictEqual(await page.locator('.history-detail-actions button', { hasText: '삭제' }).count(), 0);
     assert.strictEqual(await page.locator('.history-detail-actions button', { hasText: '입력창에 불러오기' }).count(), 1);
+    assert.strictEqual(await page.locator('.history-detail-goal:focus').count(), 1);
+    await page.locator('#btnCloseHistory').press('Enter');
+    await batchRow.and(page.locator(':focus')).waitFor();
   });
 });
 

@@ -5,7 +5,7 @@ import { renderMarkdown } from './markdown.js';
 import { buildMetricsTable } from './metrics-table.js';
 import { describeTokenSuffix, formatDuration } from './agent/run-metrics.js';
 import { HISTORY_INDEX_KEY, OUTCOME_LABELS, formatDateTime, outcomeLabel, searchThreads, summarizeThread } from './run-history.js';
-import { syncBackgroundInert, trapTabFocus } from './drawer-focus.js';
+import { focusFirstAvailable, syncBackgroundInert, trapTabFocus } from './drawer-focus.js';
 import { formatHistoryExport } from './history-export.js';
 
 const SEARCH_DEBOUNCE_MS = 150;
@@ -56,6 +56,9 @@ export function createHistoryView({
   const copyStatus = doc.getElementById('copyStatus');
   const copyStatusHome = copyStatus?.parentElement;
   let openThreadId = null;
+  let drawerOpener = null;
+  let listThreadId = null;
+  let batchReturn = null;
   let renderSeq = 0;
   let detailSeq = 0;
   let searchTimer = null;
@@ -172,7 +175,8 @@ export function createHistoryView({
 
     const open = element(doc, 'button', 'history-open');
     open.type = 'button';
-    open.onclick = () => showDetail(summary.id);
+    open.dataset.threadId = summary.id;
+    open.onclick = () => showDetail(summary.id, { listEntry: true });
 
     const head = element(doc, 'span', 'history-head');
     head.appendChild(element(doc, 'span', 'history-goal', summary.goal));
@@ -205,6 +209,8 @@ export function createHistoryView({
     const all = searchThreads(await retainedIndex(), '');
     if (seq !== renderSeq) return;
     const threads = searchThreads(all, search.value, currentFilters());
+    const active = doc.activeElement;
+    const focusedRow = list.contains(active) ? active.dataset.threadId : null;
     list.replaceChildren();
     listExports.querySelectorAll('button').forEach((button) => { button.disabled = !threads.length; });
     if (!threads.length) {
@@ -212,19 +218,29 @@ export function createHistoryView({
         ? t('history.emptyDateInvalid')
         : all.length ? t('history.emptySearch') : t('history.emptyAll');
       list.appendChild(element(doc, 'li', 'shortcut-empty', emptyText));
+      if (focusedRow !== null) search.focus();
       return;
     }
     for (const thread of threads) list.appendChild(buildListItem(thread));
+    if (focusedRow !== null) focusListEntry(focusedRow);
   }
 
-  function buildFold(label, content) {
+  function focusListEntry(id) {
+    const entry = [...list.querySelectorAll('.history-open')].find((button) => button.dataset.threadId === id);
+    focusFirstAvailable(entry, search);
+  }
+
+  function buildFold(label, content, key) {
     const fold = element(doc, 'details', 'history-fold');
-    fold.appendChild(element(doc, 'summary', '', label));
+    fold.dataset.foldKey = key;
+    const summary = element(doc, 'summary', '', label);
+    summary.dataset.focusKey = key;
+    fold.appendChild(summary);
     fold.appendChild(content);
     return fold;
   }
 
-  function buildTurn(turn) {
+  function buildTurn(turn, key) {
     const section = element(doc, 'section', 'history-turn');
     section.appendChild(element(doc, 'div', 'user-msg', turn.goal));
 
@@ -240,6 +256,9 @@ export function createHistoryView({
         const answer = element(doc, 'div', 'turn-answer');
         answer.replaceChildren(renderMarkdown(turn.result, doc));
         bindCodeCopyButtons(answer);
+        answer.querySelectorAll('a[href], button').forEach((control, index) => {
+          control.dataset.focusKey = `${key}:answer:${index}`;
+        });
         section.appendChild(answer);
       } else {
         section.appendChild(element(doc, 'p', 'history-turn-error', turn.result));
@@ -256,6 +275,7 @@ export function createHistoryView({
           seenSteps.add(entry.step);
           const retry = element(doc, 'button', 'btn btn-secondary btn-sm history-retry-step', t('history.retryStep'));
           retry.type = 'button';
+          retry.dataset.focusKey = `${key}:step:${entry.step}`;
           retry.disabled = !retryAllowed;
           retry.onclick = () => {
             if (!canRetryStep()) return;
@@ -267,13 +287,21 @@ export function createHistoryView({
         steps.appendChild(item);
       }
       const truncated = turn.stepCount > turn.steps.length ? t('history.lastStepsOnly', { count: turn.steps.length }) : '';
-      section.appendChild(buildFold(t('history.stepTimeline', { count: turn.stepCount }) + truncated, steps));
+      section.appendChild(buildFold(t('history.stepTimeline', { count: turn.stepCount }) + truncated, steps, `${key}:steps`));
     }
 
     if (turn.metrics?.steps?.length) {
       const scroll = element(doc, 'div', 'metrics-scroll');
-      scroll.appendChild(buildMetricsTable(turn.metrics, doc));
-      section.appendChild(buildFold(t('history.stepMetrics'), scroll));
+      const table = buildMetricsTable(turn.metrics, doc);
+      table.querySelectorAll('tr').forEach((row) => {
+        const fold = row.querySelector('details');
+        if (!fold) return;
+        const tokenKey = `${key}:tokens:${row.parentElement.tagName}:${row.cells[0].textContent}`;
+        fold.dataset.foldKey = tokenKey;
+        fold.firstElementChild.dataset.focusKey = tokenKey;
+      });
+      scroll.appendChild(table);
+      section.appendChild(buildFold(t('history.stepMetrics'), scroll, `${key}:metrics`));
     }
 
     if (turn.masked) {
@@ -318,7 +346,8 @@ export function createHistoryView({
       if (row.threadId) {
         const openRow = element(doc, 'button', 'btn btn-secondary btn-sm history-batch-open', t('history.batchOpenRow'));
         openRow.type = 'button';
-        openRow.onclick = () => showDetail(row.threadId, openRow);
+        openRow.dataset.focusKey = `batch:${row.index}:${row.threadId}`;
+        openRow.onclick = () => showDetail(row.threadId, { batchTrigger: openRow });
         item.appendChild(openRow);
       }
       listEl.appendChild(item);
@@ -332,7 +361,10 @@ export function createHistoryView({
     const wrapper = element(doc, 'div', 'history-detail');
 
     const head = element(doc, 'div', 'history-detail-head');
-    head.appendChild(element(doc, 'h3', 'history-detail-goal', summary.goal));
+    const heading = element(doc, 'h3', 'history-detail-goal', summary.goal);
+    heading.tabIndex = -1;
+    heading.dataset.focusKey = 'heading';
+    head.appendChild(heading);
     const meta = element(doc, 'span', 'history-meta', formatDateTime(summary.startedAt));
     if (summary.scheduled) meta.prepend(element(doc, 'span', 'history-tag', t('history.scheduledTag')));
     if (summary.isBatch) meta.prepend(element(doc, 'span', 'history-tag', t('history.batchTag', { count: summary.batchTotal })));
@@ -342,6 +374,7 @@ export function createHistoryView({
     if (!summary.isBatch) {
       const reuse = element(doc, 'button', 'btn btn-secondary btn-sm', t('history.reuse'));
       reuse.type = 'button';
+      reuse.dataset.focusKey = 'reuse';
       reuse.onclick = () => {
         close();
         onReuseGoal?.(summary.goal);
@@ -351,28 +384,65 @@ export function createHistoryView({
     if (!thread?.batchMeta && !summary.isBatchChild) {
       const remove = element(doc, 'button', 'btn btn-secondary btn-sm', t('history.delete'));
       remove.type = 'button';
+      remove.dataset.focusKey = 'delete';
       remove.onclick = async () => {
         if (!(await deleteHistory(() => store.remove(summary.id)))) return;
-        await showList();
+        if (isOpen() && openThreadId === summary.id) await showList();
       };
       actions.append(remove);
     }
     head.appendChild(actions);
-    head.appendChild(exportActions(async () => {
+    const exports = exportActions(async () => {
       const index = await retainedIndex();
       return store.readExportThreads(index, index.filter(({ id }) => id === thread.id));
-    }));
+    });
+    exports.querySelectorAll('button').forEach((button, index) => {
+      button.dataset.focusKey = `export:${index}`;
+    });
+    head.appendChild(exports);
     wrapper.appendChild(head);
 
     if (thread.batch) wrapper.appendChild(buildBatchRows(thread.batch));
-    for (const turn of thread.turns || []) wrapper.appendChild(buildTurn(turn));
+    const turnCounts = new Map();
+    for (const turn of thread.turns || []) {
+      const stamp = `${turn.startedAt}:${turn.endedAt}`;
+      const occurrence = turnCounts.get(stamp) || 0;
+      turnCounts.set(stamp, occurrence + 1);
+      wrapper.appendChild(buildTurn(turn, `turn:${stamp}:${occurrence}`));
+    }
     if (summary.scheduled && summary.outcome === 'done') wrapper.appendChild(buildComparison(thread.comparison));
     return wrapper;
   }
 
+  function renderDetail(thread, { preserve = false, focusKey = 'heading' } = {}) {
+    const content = buildDetail(thread);
+    const scrollTop = preserve ? detailScroll.scrollTop : 0;
+    if (preserve) {
+      const expanded = new Set([...detailView.querySelectorAll('details[open][data-fold-key]')]
+        .map((fold) => fold.dataset.foldKey));
+      for (const fold of content.querySelectorAll('[data-fold-key]')) {
+        fold.open = expanded.has(fold.dataset.foldKey);
+      }
+      const active = doc.activeElement;
+      focusKey = detailView.contains(active) ? active.dataset.focusKey || 'heading' : null;
+    }
+    detailView.replaceChildren(content);
+    detailView.classList.remove('hidden');
+    detailScroll.scrollTop = scrollTop;
+    if (focusKey) {
+      const target = [...content.querySelectorAll('[data-focus-key]')]
+        .find((control) => control.dataset.focusKey === focusKey);
+      focusFirstAvailable(target, content.querySelector('.history-detail-goal'));
+      if (!preserve && focusKey !== 'heading') target?.scrollIntoView({ block: 'nearest' });
+    }
+  }
+
   async function showList(notice = '') {
-    detailSeq += 1;
+    const seq = ++detailSeq;
     openThreadId = null;
+    const entry = listThreadId;
+    listThreadId = null;
+    batchReturn = null;
     title.textContent = t('history.title');
     detailView.classList.add('hidden');
     detailView.replaceChildren();
@@ -380,10 +450,12 @@ export function createHistoryView({
     openNotice.classList.toggle('hidden', !notice);
     listView.classList.remove('hidden');
     btnClear.classList.remove('hidden');
+    search.focus();
     await renderList();
+    if (seq === detailSeq && isOpen() && doc.activeElement === search && entry) focusListEntry(entry);
   }
 
-  async function showDetail(id, triggerEl = null, missingNotice = '') {
+  async function showDetail(id, { listEntry = false, batchTrigger, missingNotice = '', focusKey } = {}) {
     const seq = ++detailSeq;
     pendingDetailSeq = seq;
     const thread = await retainedThread(id).finally(() => {
@@ -391,22 +463,24 @@ export function createHistoryView({
     });
     if (seq !== detailSeq || !isOpen()) return;
     if (!thread) {
-      if (triggerEl) {
+      if (batchTrigger?.isConnected) {
         const hint = element(doc, 'span', 'history-batch-missing', t('history.batchRowMissing'));
         hint.setAttribute('role', 'status');
-        triggerEl.replaceWith(hint);
+        const restoreFocus = doc.activeElement === batchTrigger;
+        batchTrigger.replaceWith(hint);
+        if (restoreFocus) focusFirstAvailable(detailView.querySelector('.history-detail-goal'), btnBack);
         return;
       }
       await showList(missingNotice);
       return;
     }
+    if (listEntry) listThreadId = id;
+    if (batchTrigger) batchReturn = { id: openThreadId, focusKey: batchTrigger.dataset.focusKey };
     openThreadId = id;
     title.textContent = t('history.detailTitle');
     listView.classList.add('hidden');
     btnClear.classList.add('hidden');
-    detailView.replaceChildren(buildDetail(thread));
-    detailView.classList.remove('hidden');
-    detailScroll.scrollTop = 0;
+    renderDetail(thread, { focusKey });
   }
 
   function refreshExportActions() {
@@ -415,7 +489,8 @@ export function createHistoryView({
     listExports = nextExports;
   }
 
-  async function open({ threadId = null, notice = '' } = {}) {
+  async function open({ threadId = null, notice = '', trigger = opener } = {}) {
+    drawerOpener = trigger;
     drawer.classList.remove('hidden');
     if (copyStatus) {
       copyStatus.textContent = '';
@@ -424,11 +499,17 @@ export function createHistoryView({
     refreshExportActions();
     syncBackgroundInert(drawer);
     if (threadId) {
-      await showDetail(threadId, null, notice);
+      listThreadId = null;
+      batchReturn = null;
+      openThreadId = null;
+      listView.classList.add('hidden');
+      detailView.classList.add('hidden');
+      btnClear.classList.add('hidden');
+      btnBack.focus();
+      await showDetail(threadId, { missingNotice: notice });
       return;
     }
     await showList(notice);
-    search.focus();
   }
 
   function close() {
@@ -443,12 +524,20 @@ export function createHistoryView({
     renderSeq += 1;
     detailSeq += 1;
     syncBackgroundInert(drawer);
-    opener?.focus();
+    focusFirstAvailable(drawerOpener, opener);
+    drawerOpener = null;
   }
 
   async function back() {
-    if (openThreadId) await showList();
-    else close();
+    if (batchReturn) {
+      const { id, focusKey } = batchReturn;
+      batchReturn = null;
+      await showDetail(id, { focusKey });
+    } else if (openThreadId && listThreadId) {
+      await showList();
+    } else {
+      close();
+    }
   }
 
   async function clearAll() {
@@ -493,17 +582,20 @@ export function createHistoryView({
   btnBack.onclick = back;
   btnClear.onclick = clearAll;
   drawer.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape') back();
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      close();
+    }
     trapTabFocus(drawer, event);
   });
 
   function refreshRetainedHistory() {
     if (!isOpen()) return;
+    if (pendingDetailSeq === detailSeq) return;
     if (!openThreadId) {
       renderList();
       return;
     }
-    if (pendingDetailSeq === detailSeq) return;
     const id = openThreadId;
     const seq = ++detailSeq;
     retainedThread(id).then((thread) => {
@@ -512,9 +604,7 @@ export function createHistoryView({
         showList();
         return;
       }
-      const scrollTop = detailScroll.scrollTop;
-      detailView.replaceChildren(buildDetail(thread));
-      detailScroll.scrollTop = scrollTop;
+      renderDetail(thread, { preserve: true });
     });
   }
 
@@ -534,7 +624,7 @@ export function createHistoryView({
     if (!isOpen()) return;
     syncDateRangeError();
     if (openThreadId) {
-      showDetail(openThreadId);
+      refreshRetainedHistory();
     } else {
       title.textContent = t('history.title');
       renderList();

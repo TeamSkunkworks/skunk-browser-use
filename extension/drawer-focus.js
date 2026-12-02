@@ -22,10 +22,23 @@ export function syncBackgroundInert(drawer) {
   }
 }
 
+export function focusFirstAvailable(...candidates) {
+  for (const element of candidates) {
+    if (!element?.isConnected || !element.getClientRects().length) continue;
+    element.focus({ preventScroll: true });
+    if (element.ownerDocument.activeElement === element) return;
+  }
+}
+
 export function trapTabFocus(drawer, event) {
   if (event.key !== 'Tab') return;
   const items = focusableIn(drawer);
-  const index = items.indexOf(drawer.ownerDocument.activeElement);
+  const active = drawer.ownerDocument.activeElement;
+  const index = items.indexOf(active);
+  if (index === -1 && active?.matches('[tabindex="-1"]') && drawer.contains(active)) {
+    const direction = event.shiftKey ? Node.DOCUMENT_POSITION_PRECEDING : Node.DOCUMENT_POSITION_FOLLOWING;
+    if (items.some((item) => active.compareDocumentPosition(item) & direction)) return;
+  }
   const wrapBackward = event.shiftKey && index <= 0;
   const wrapForward = !event.shiftKey && (index === -1 || index === items.length - 1);
   if (!wrapBackward && !wrapForward) return;
