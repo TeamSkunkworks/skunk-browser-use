@@ -123,6 +123,7 @@ export function buildFindScript(query, storedSecretValues = []) {
     const matches = [];
     for (const el of acc) {
       const layoutEl = imageMapHostOf(el) || el;
+      if (layoutEl !== el && el.hasAttribute?.('hidden')) continue;
       if (!insideClosedDetails(el) && textHolderVisible(layoutEl) && blobOf(el).includes(needle)) matches.push(el);
     }
     const matched = new Set(matches);

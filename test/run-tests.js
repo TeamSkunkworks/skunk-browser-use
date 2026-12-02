@@ -9736,12 +9736,14 @@ function testControlsInsideNonInteractiveShadowHosts() {
 
 function testImageMapAreaObservation() {
   console.log('\n[TEST] <area href> linked to <img usemap> is listed as a link...');
+  let scrollCount = 0;
   const img = {
     nodeType: 1,
     tagName: 'IMG',
     getAttribute: (name) => (name === 'usemap' ? '#m' : null),
     getBoundingClientRect: () => ({ x: 10, y: 20, width: 80, height: 40, top: 20, left: 10, bottom: 60, right: 90 }),
     checkVisibility: () => true,
+    scrollIntoView: () => { scrollCount++; },
   };
   let doc;
   const map = {
@@ -9808,6 +9810,7 @@ function testImageMapAreaObservation() {
       const query = String(sel);
       if (query === 'img[usemap]') return [img];
       if (query.includes('area[href]')) return [area, hiddenArea, shownButton];
+      if (query.startsWith('a,area,')) return [area, hiddenArea];
       return [];
     },
     querySelector: () => null,
@@ -9831,6 +9834,9 @@ function testImageMapAreaObservation() {
   assert.ok(shown, 'a control with the hidden attribute stays listed when CSS lays it out');
   assert.strictEqual(shown.role, 'button');
   assert.strictEqual(shown.text, 'Still shown');
+  const hiddenMatch = new Function('window', 'document', `return ${buildFindScript('Hidden area')}`)(win, doc);
+  assert.deepStrictEqual(hiddenMatch, { ok: false, reason: 'not_found' });
+  assert.strictEqual(scrollCount, 0, 'search must not scroll to the hidden area’s image');
   console.log('OK Image map <area href> elements are collected with host coordinates and alt label.');
 }
 
