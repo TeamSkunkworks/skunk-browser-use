@@ -13,6 +13,10 @@ const STEP_BADGE_KEYS = {
 };
 
 const STEP_STATUS_KEYS = {
+  success: 'step.done',
+  failed: 'step.status.failed',
+  interrupted: 'step.status.stopped',
+  skipped: 'diag.state.skip',
   '완료': 'step.done',
   '안내 추가': 'action.user_note',
   '토큰 초과': 'step.status.tokens',
@@ -88,7 +92,7 @@ function turnMarkdown(turn, index, nested = false) {
     lines.push(`${section} ${label('metrics')}`);
     if (turn.metrics.totals) lines.push(`${label('totals')}:`, metricTable([turn.metrics.totals]));
     if (turn.metrics.steps?.length) {
-      const rows = turn.metrics.steps.map(({ usage, ...timings }) => ({ ...timings, ...(usage || {}), tokenReported: Boolean(usage) }));
+      const rows = turn.metrics.steps.map(({ usage, ...timings }) => ({ ...timings, ...(usage || {}), tokenReported: yesNo(Boolean(usage)) }));
       lines.push(`${label('perStep')}:`, metricTable(rows));
     }
   }

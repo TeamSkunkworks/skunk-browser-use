@@ -10,6 +10,7 @@ import {
   HISTORY_INDEX_VERSION_KEY,
   OUTCOME_LABELS,
   RunHistoryStore,
+  buildTurnRecord,
   outcomeLabel,
   searchThreads,
   summarizeThread,
@@ -337,6 +338,35 @@ test('Markdown export follows the locale while keeping saved text and JSON uncha
   assert.match(markdown, /^#### Effort\n\n```\nhigh\n```$/m);
   assert.match(markdown, /^\| Step \| Total tokens \| Tokens reported \|$/m);
   assert.equal(formatHistoryExport(threads, 'json'), koJson);
+});
+
+test('Markdown export localizes saved step status codes and token reporting', (context) => {
+  context.after(() => setLocale('ko'));
+  const turn = buildTurnRecord({
+    goal: 'Check history',
+    stepCount: 5,
+    steps: [
+      { step: 1, action: 'click', reason: 'Open details', status: 'success' },
+      { step: 2, action: 'click', reason: 'Missing target', status: 'failed' },
+      { step: 3, action: 'replay', reason: 'Page changed', status: 'interrupted' },
+      { step: 4, action: 'click', reason: 'Skip target', status: 'skipped' },
+      { step: 5, action: 'read', reason: 'Custom result', status: 'custom_status' },
+    ],
+    metrics: { steps: [{ step: 1, usage: { totalTokens: 17 } }, { step: 2 }] },
+  });
+  const threads = [{ goal: turn.goal, turns: [turn] }];
+
+  setLocale('ko');
+  const korean = formatHistoryExport(threads, 'markdown');
+  assert.deepEqual([...korean.matchAll(/^결과:\n\n```\n(.+)\n```$/gm)].map((match) => match[1]),
+    ['완료', '실패', '중지됨', '건너뜀', 'custom_status']);
+  assert.match(korean, /^\| 1 \| 17 \| 예 \|\n\| 2 \| — \| 아니요 \|$/m);
+
+  setLocale('en');
+  const english = formatHistoryExport(threads, 'markdown');
+  assert.deepEqual([...english.matchAll(/^Result:\n\n```\n(.+)\n```$/gm)].map((match) => match[1]),
+    ['Done', 'Failed', 'Stopped', 'Skipped', 'custom_status']);
+  assert.match(english, /^\| 1 \| 17 \| Yes \|\n\| 2 \| — \| No \|$/m);
 });
 
 test('batch export loads retained row details in one body read and marks missing rows in both formats', async () => {
