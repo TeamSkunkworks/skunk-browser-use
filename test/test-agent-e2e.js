@@ -2511,7 +2511,7 @@ for (const race of ['snapshot', 'screenshot', 'same-url screenshot']) {
   });
 }
 
-for (const replacement of ['form submission', 'reload during model query']) {
+for (const replacement of ['form submission', 'reload during model query', 'reload during action policy check']) {
   test(`same-URL ${replacement} discards pending input and observes the replacement`, async () => {
     const tabId = 499;
     const url = 'https://example.com/form';
@@ -2540,7 +2540,7 @@ for (const replacement of ['form submission', 'reload during model query']) {
     const queryAction = bridge.queryAction.bind(bridge);
     bridge.queryAction = async (query) => {
       const response = await queryAction(query);
-      if (!batch && bridge.queries.length === 1) documentId = 'replacement';
+      if (replacement === 'reload during model query' && bridge.queries.length === 1) documentId = 'replacement';
       return response;
     };
     const attachments = batch ? undefined : [{ name: 'form.txt', type: 'text/plain', data: 'QUJD' }];
@@ -2555,6 +2555,14 @@ for (const replacement of ['form submission', 'reload during model query']) {
         loop.pendingUserNote = userNote;
       },
     });
+    if (replacement === 'reload during action policy check') {
+      const enforceRiskyAction = loop.enforceRiskyAction.bind(loop);
+      loop.enforceRiskyAction = async (...args) => {
+        const decision = await enforceRiskyAction(...args);
+        if (args[1].action === 'click_at') documentId = 'replacement';
+        return decision;
+      };
+    }
     const result = await loop.start({ goal: '폼 확인', targetTabId: tabId, bridgeClient: bridge, scope: 'local-read', screenToModel: true, attachments });
 
     assert.equal(result.success, true);
@@ -2563,7 +2571,7 @@ for (const replacement of ['form submission', 'reload during model query']) {
       ['original', 'QUJD'],
       ['replacement', 'REVG'],
     ]);
-    if (!batch) {
+    if (replacement === 'reload during model query') {
       assert.deepStrictEqual(
         bridge.queries.map(({ step, attachments, userNote, lastResults }) => ({ step, attachments, userNote, lastResults })),
         Array(2).fill({ step: 1, attachments, userNote, lastResults }),

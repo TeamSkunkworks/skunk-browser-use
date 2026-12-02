@@ -1815,7 +1815,7 @@ export class AgentLoop {
         if (riskyDecision.status === 'skip' || riskyDecision.status === 'blocked') {
           continue;
         }
-        if (protectObservation && document && !await this.observationDocumentMatches(document)) {
+        if (document && !await this.observationDocumentMatches(document)) {
           this.cdpController.clearModelShot?.(this.targetTabId);
           continue;
         }
