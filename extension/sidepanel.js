@@ -421,7 +421,7 @@ function setRadioValue(name, value) {
 
 const cdpController = new CdpController();
 const scheduler = new SchedulerManager();
-const bridgeClient = new BridgeClient();
+const bridgeClient = new BridgeClient({ statusTimeoutMs: 22000 });
 bridgeClient.onMcpRequest = (msg, socket) => {
   handleIncomingMcp(msg, socket).catch((err) => {
     bridgeClient.replyMcp({ id: msg?.id, ok: false, error: secretVault.redact(err?.message || t('panel.requestFailed')) }, socket);
@@ -492,7 +492,8 @@ function maybePrepareSession() {
 }
 let agentState = { installed: false, loggedIn: false };
 let agentCheckPending = null;
-let submitAwaitingCheck = false;
+let activeSubmit = null;
+let promptRevision = 0;
 let currentTurnElements = null;
 let pendingImages = [];
 let preparingImageCount = 0;
@@ -640,6 +641,11 @@ function connectionStates() {
       dot: 'warning',
       title: t('diag.login.unsupported'),
       banner: { icon: 'alert', title: t('conn.unsupported.title', params), text: [t('conn.unsupported.text', params)], retry: retryCheck },
+    },
+    incompatible: {
+      dot: 'warning',
+      title: t('diag.login.unsupported'),
+      banner: { icon: 'alert', title: t('diag.login.unsupported'), text: [t('conn.incompatible.text', params)], retry: retryCheck },
     },
     checkFailed: {
       dot: 'warning',
@@ -922,6 +928,7 @@ async function init() {
   }
 
   bridgeClient.onStatusChange = handleBridgeStatus;
+  bridgeClient.onAgentAuthFailure = (backend) => statusVerifier.markLoginRequired(backend, agentState);
 
   setupEventListeners();
   await refreshActiveTab();
@@ -1117,7 +1124,7 @@ const statusVerifier = createStatusVerifier({
 });
 
 function setAgentStatus(status = { installed: false, loggedIn: false }) {
-  if (agentState.backend !== status.backend) preparedStandby = false;
+  if (agentState.backend !== status.backend || !status.loggedIn) preparedStandby = false;
   agentState = status;
   drawerCliLabel.textContent = `${agentCliName(effectiveAgentBackend())} CLI`;
   renderGrokAvailability();
@@ -1351,7 +1358,7 @@ async function refreshActiveTab() {
   }
 }
 
-async function validateSubmitPrerequisites(goal, options) {
+async function validateSubmitPrerequisites(goal, options, request) {
   const batchBusy = Boolean(activeBatch && !options?.batchMeta);
   const evaluation = evaluateSubmitPrerequisites({
     runActive: runActive || batchBusy,
@@ -1387,49 +1394,35 @@ async function validateSubmitPrerequisites(goal, options) {
     options?.onRefused?.(evaluation.reason);
     return false;
   }
+  request.ownsGate = !options.mcpRun;
   if (options.isScheduled) {
     try {
       const tab = await chrome.tabs.create({ url: 'about:blank', active: false });
       if (!tab?.id) throw new Error('no_tab');
       options.targetTabId = tab.id;
     } catch {
-      submitGate.leave();
+      if (request.cancelled) return false;
       options.onRefused?.('scheduled_tab_failed');
       return false;
     }
   } else if (options.resumeFrom) {
-    const { targetTabId } = options.resumeFrom;
-    const tab = await chrome.tabs.get(targetTabId).catch(() => null);
-    if (!tab || !await cdpController.withDebugger(tab.id, () => chrome.tabs.get(tab.id)).catch(() => null)) {
-      submitGate.leave();
+    const tab = await chrome.tabs.get(request.targetTabId).catch(() => null);
+    if (request.cancelled) return false;
+    const available = tab && await cdpController.withDebugger(tab.id, () => chrome.tabs.get(tab.id)).catch(() => null);
+    if (request.cancelled) return false;
+    if (!available) {
       options.onResumeTabUnavailable();
       return false;
     }
     options.targetTabId = tab.id;
   } else {
-    if (options.mcpRun?.cancelled) {
-      options.onRefused?.('stopped');
-      return false;
-    }
-    await refreshActiveTab();
-    options.useSelectedTab = !options.mcp && Boolean(selectedTargetTabId);
-    if (options.useSelectedTab) {
-      try {
-        const tab = await chrome.tabs.get(selectedTargetTabId);
-        options.targetTabId = tab.id;
-      } catch {
-        options.targetTabId = null;
-      }
-    } else {
-      options.targetTabId = currentTab?.id;
-    }
+    const targetTabId = request.targetTabId ?? (await request.activeTab)?.id;
+    if (request.cancelled) return false;
+    const tab = targetTabId ? await chrome.tabs.get(targetTabId).catch(() => null) : null;
+    options.targetTabId = tab?.id;
   }
-  if (options.mcpRun?.cancelled) {
-    options.onRefused?.('stopped');
-    return false;
-  }
+  if (request.cancelled || options.mcpRun?.cancelled) return false;
   if (!options.targetTabId) {
-    if (!options.mcpRun) submitGate.leave();
     if (!options?.silentRefusal) {
       showSubmitRefusal(goal, t('refuse.noTab'), {
         badge: t('refuse.badge'),
@@ -1444,6 +1437,7 @@ async function validateSubmitPrerequisites(goal, options) {
   if (options.mcpGoal) {
     const tab = await chrome.tabs.get(options.targetTabId).catch(() => null);
     const stored = await chrome.storage.local.get(RISKY_HOST_RULES_KEY);
+    if (request.cancelled || options.mcpRun?.cancelled) return false;
     const rules = normalizeRiskyHostRules(stored[RISKY_HOST_RULES_KEY]);
     const blocked = riskyHostBlocksRunStart(rules, tab?.url);
     if (blocked) {
@@ -1522,7 +1516,7 @@ function prepareSubmitUI(goal, options) {
     pendingBatchViewReset = false;
     clearMessageArea();
   }
-  if (options.fromComposer) {
+  if (options.consumeDraft) {
     promptInput.value = '';
     resizePromptInput();
     hideSlashPopup();
@@ -1544,23 +1538,24 @@ function prepareSubmitUI(goal, options) {
   return turn;
 }
 
-async function executeAgentTurn(goal, turn, options) {
+async function executeAgentTurn(goal, turn, options, request) {
   const resumed = options?.resumeFrom || null;
   const runGoal = resumed && !resumed.historyRetry ? resumed.goal : goal;
-  if (resumed?.historyRetry || options?.isolateConversation) {
+  const isScheduled = Boolean(options?.isScheduled);
+  const mcp = options?.mcp === true;
+  const separateRun = mcp || isScheduled;
+  if (!separateRun && (resumed?.historyRetry || options?.isolateConversation)) {
     bridgeClient.endConversation(conversationId);
     preparedStandby = false;
-    conversationId = newConversationId();
+    request.conversationId = conversationId = newConversationId();
     threadTurns = [];
   }
-  const priorTurns = resumed?.historyRetry || options?.isolateConversation
+  const priorTurns = separateRun || resumed?.historyRetry || options?.isolateConversation
     ? []
     : threadTurns.filter((entry) => entry !== resumed?.entry).slice(-4);
   const replayPath = resumed ? null : options?.replayPath || null;
   const resultSchema = options?.resultSchema ?? resumed?.resultSchema ?? null;
 
-  const isScheduled = Boolean(options?.isScheduled);
-  const mcp = options?.mcp === true;
   let maxSteps = options?.maxSteps;
   let maxDurationMs = options?.maxDurationMs;
   let maxTokens = options?.maxTokens;
@@ -1575,6 +1570,7 @@ async function executeAgentTurn(goal, turn, options) {
       if (maxTokens === undefined) storedKeys.push('interactiveMaxTokens');
       if (storedKeys.length > 0) {
         const storedLimit = await chrome.storage.local.get(storedKeys);
+        ensureSubmitNotStopped(request, options);
         if (maxSteps === undefined && storedLimit.interactiveMaxSteps) {
           maxSteps = Number(storedLimit.interactiveMaxSteps);
         }
@@ -1589,12 +1585,10 @@ async function executeAgentTurn(goal, turn, options) {
       maxTokens = positiveTokenBudget(maxTokens);
     }
     const { confirmRiskyActions: storedConfirmRisky, previewPlanBeforeRun: storedPreviewPlan, riskyHostRules: storedRiskyHostRules } = await chrome.storage.local.get(['confirmRiskyActions', 'previewPlanBeforeRun', RISKY_HOST_RULES_KEY]);
+    ensureSubmitNotStopped(request, options);
     const runConfirmRisky = storedConfirmRisky === true;
     const runRiskyHostRules = normalizeRiskyHostRules(storedRiskyHostRules);
     const runPreviewPlan = !isScheduled && storedPreviewPlan === true;
-
-
-    if (options.mcpRun?.cancelled || (options.batchMeta && activeBatch?.cancelled)) throw Object.assign(new Error(t('mcp.refusal.stopped')), { outcome: 'stopped' });
     loop = new AgentLoop({
       cdpController,
       isScheduled,
@@ -1640,7 +1634,7 @@ async function executeAgentTurn(goal, turn, options) {
       vision: options.mcpGoal ? false : drawerVisionToggle ? drawerVisionToggle.checked : true,
       screenToModel: !mcp && options.agent.supportsImages && drawerModelScreenToggle?.checked === true,
       threadContext: priorTurns.map((entry) => secretVault.redact(entry)),
-      conversationId: mcp || isScheduled ? '' : conversationId,
+      conversationId: separateRun ? '' : request.conversationId,
       resume: resumed ? { history: resumed.history, step: resumed.step, historyRetry: resumed.historyRetry } : undefined,
       isScheduled,
       maxSteps,
@@ -1664,7 +1658,7 @@ async function executeAgentTurn(goal, turn, options) {
     const reply = redactReply(describeRunResult(result));
     turn.replayPath = reply.ok && !resumed ? result.replayPath || null : null;
     if (reply.metrics) turn.metrics = reply.metrics;
-    const entry = options?.isolateConversation ? null : { goal: runGoal, result: reply.text };
+    const entry = separateRun || options?.isolateConversation ? null : { goal: runGoal, result: reply.text };
     if (entry) {
       threadTurns = threadTurns.filter((item) => item !== resumed?.entry);
       threadTurns.push(entry);
@@ -1685,7 +1679,7 @@ async function executeAgentTurn(goal, turn, options) {
     } else {
       const canContinue = !isScheduled && LIMIT_OUTCOMES.has(reply.outcome);
       const resumeTab = canContinue ? await chrome.tabs.get(loop.targetTabId).catch(() => null) : null;
-      renderInThreadError(reply.text, turn, { outcome: reply.outcome, canContinue, resumeTab });
+      renderInThreadError(reply.text, turn, { outcome: reply.outcome, canContinue, resumeTab, mcp, mcpGoal: options.mcpGoal });
     }
     options?.onComplete?.(reply);
   } catch (err) {
@@ -1693,18 +1687,18 @@ async function executeAgentTurn(goal, turn, options) {
     renderInThreadError(err.message, turn, { outcome });
     options?.onComplete?.({ ok: false, outcome, text: secretVault.redact(err.message), metrics: null });
   } finally {
-    if (options.useSelectedTab) selectedTargetTabId = null;
+    const historyContext = { threadId: historyThreadId, generation: chatGeneration };
     if (currentAgentLoop === loop) currentAgentLoop = null;
-    if (options?.isolateConversation) {
+    if (!separateRun && options?.isolateConversation) {
       bridgeClient.endConversation(conversationId);
       conversationId = newConversationId();
       threadTurns = [];
     }
     runActive = false;
-    preparedStandby = false;
+    if (!separateRun) preparedStandby = false;
     if (activeBatch) setRunningUI(true);
     else setRunningUI(false);
-    if (!options.mcpRun) submitGate.leave();
+    releaseSubmit(request);
     turn.card.classList.remove('is-paused');
     showExtractSaveTool(turn, loop);
     finishTurn(turn);
@@ -1731,8 +1725,9 @@ async function executeAgentTurn(goal, turn, options) {
       isScheduled,
       shortcutId: options.shortcutId,
       turnData,
-      forceNewThread: options.forceNewThread === true,
+      forceNewThread: mcp || options.forceNewThread === true,
       batchMeta: options.batchMeta || null,
+      historyContext,
     });
     if (savedThread) {
       turn.historyRecord = { threadId: savedThread.id, startedAt: turnData.startedAt };
@@ -1791,10 +1786,10 @@ function redactReply(reply) {
   };
 }
 
-async function saveTurnToHistory(turn, { goal, isScheduled, shortcutId, turnData, forceNewThread = false, batchMeta = null }) {
+async function saveTurnToHistory(turn, { goal, isScheduled, shortcutId, turnData, forceNewThread = false, batchMeta = null, historyContext }) {
   try {
     const thread = await runHistoryStore.recordTurn({
-      threadId: isScheduled || forceNewThread ? null : historyThreadId,
+      threadId: isScheduled || forceNewThread ? null : historyContext.threadId,
       scheduled: isScheduled,
       shortcutId: isScheduled ? shortcutId : null,
       batchMeta: !isScheduled && batchMeta ? batchMeta : null,
@@ -1812,7 +1807,7 @@ async function saveTurnToHistory(turn, { goal, isScheduled, shortcutId, turnData
         effort: selectedEffort(),
       }),
     });
-    if (thread && !isScheduled && !forceNewThread) historyThreadId = thread.id;
+    if (thread && !isScheduled && !forceNewThread && historyContext.generation === chatGeneration) historyThreadId = thread.id;
     return { thread, historySaveFailed: false };
   } catch (err) {
     console.warn('[RunHistory] Turn save failed:', err?.message);
@@ -1820,11 +1815,6 @@ async function saveTurnToHistory(turn, { goal, isScheduled, shortcutId, turnData
     turn.saveNotice.classList.remove('hidden');
     return { thread: null, historySaveFailed: true };
   }
-}
-
-function composerReplayPathFor(goal) {
-  if (!composerShortcut || goal !== composerShortcut.prompt || composerShortcut.resultSchema) return null;
-  return composerShortcut.replayPath;
 }
 
 function isUsableReplayValue(value) {
@@ -1842,75 +1832,123 @@ function collectReplayInputs(replayPath) {
   return inputs;
 }
 
+function releaseSubmit(request) {
+  if (activeSubmit !== request) return;
+  if (request.ownsGate) submitGate.leave();
+  activeSubmit = null;
+}
+
+function submitStopped(request, options) {
+  return request.cancelled || options.mcpRun?.cancelled || (options.batchMeta && activeBatch?.cancelled);
+}
+
+function ensureSubmitNotStopped(request, options) {
+  if (submitStopped(request, options)) {
+    throw Object.assign(new Error(t('mcp.refusal.stopped')), { outcome: 'stopped' });
+  }
+}
+
 async function handleUserSubmit(promptText, options = {}) {
+  const fromComposer = promptText === undefined;
+  const rawGoal = (promptText ?? promptInput.value).trim();
   if (options.mcpRun?.cancelled) {
     options.onRefused?.('stopped');
     return false;
   }
-  const fromComposer = promptText === undefined;
-  const rawGoal = (promptText || promptInput.value || '').trim();
-  if (activeBatch && !options.batchMeta) {
-    if (fromComposer) setAttachmentHint(t('refuse.busy'));
-    else if (rawGoal && !options?.silentRefusal) showBusySubmitRefusal(secretVault.redact(rawGoal), options?.note);
+  if (activeSubmit || (activeBatch && !options.batchMeta)) {
+    if (fromComposer && activeBatch) setAttachmentHint(t('refuse.busy'));
+    else if (rawGoal && (activeBatch || runActive) && !options.silentRefusal) showBusySubmitRefusal(secretVault.redact(rawGoal), options.note);
     options.onRefused?.('busy');
     return false;
   }
-  if (!secretVaultLoaded || options.mcp) await refreshSecretVault();
-  const goal = secretVault.redact(rawGoal);
   if (fromComposer && preparingImageCount > 0) {
     setAttachmentHint(t('attach.preparing'));
     return false;
   }
-  if (fromComposer && !goal && pendingImages.length > 0) {
+
+  const draft = fromComposer ? {
+    prompt: promptInput.value,
+    revision: promptRevision,
+    images: pendingImages,
+    retry: composerRetry,
+    shortcut: composerShortcut,
+    hosts: allowedHostsInput?.value,
+  } : null;
+  const selectedTabId = !options.mcp && !options.isScheduled && !options.resumeFrom && !draft?.retry
+    ? selectedTargetTabId : null;
+  const targetTabId = options.resumeFrom?.targetTabId ?? selectedTabId ?? (boundTabId || null);
+  const request = {
+    conversationId,
+    targetTabId,
+    activeTab: !targetTabId && !options.isScheduled && !options.resumeFrom
+      ? chrome.tabs.query({ active: true, currentWindow: true }).then(([tab]) => tab, () => null)
+      : null,
+    cancelled: false,
+    ownsGate: false,
+  };
+  activeSubmit = request;
+  try {
+    return await prepareAgentSubmit(rawGoal, draft, selectedTabId, { ...options }, request);
+  } finally {
+    releaseSubmit(request);
+  }
+}
+
+async function prepareAgentSubmit(rawGoal, draft, selectedTabId, options, request) {
+  const refuseIfStopped = () => {
+    if (!submitStopped(request, options)) return false;
+    options.onRefused?.('stopped');
+    return true;
+  };
+  if (!secretVaultLoaded || options.mcp) await refreshSecretVault();
+  if (refuseIfStopped()) return false;
+  const goal = secretVault.redact(rawGoal);
+  const images = draft?.images || [];
+  if (images.length > 0 && !goal) {
     setAttachmentHint(t('attach.needGoal'));
     return false;
   }
-  if (fromComposer && pendingImages.length > 0 && secretVault.entries.length > 0) {
-    setAttachmentHint(t('attach.secretBlocked'));
-    return false;
-  }
-  if (fromComposer && pendingImages.length > 0 && !imageAttachmentsAllowed(execScope)) {
-    setAttachmentHint(t('attach.scopeDenied'));
-    return false;
-  }
   if (agentCheckPending) {
-    if (submitAwaitingCheck) return false;
-    submitAwaitingCheck = true;
     setAttachmentHint(t('attach.checkingAgy', { cli: agentCliName(effectiveAgentBackend()) }));
     try {
-      while (agentCheckPending) await agentCheckPending;
+      while (agentCheckPending && !submitStopped(request, options)) await agentCheckPending;
     } finally {
-      submitAwaitingCheck = false;
-      setAttachmentHint('');
+      if (activeSubmit === request) setAttachmentHint('');
     }
   }
-  if (options.mcpRun?.cancelled) {
-    options.onRefused?.('stopped');
-    return false;
-  }
+  if (refuseIfStopped()) return false;
+
   let allowedHosts = options.allowedHosts;
-  if (fromComposer && confirmRiskyActions && allowedHostsInput) {
+  if (draft && confirmRiskyActions && allowedHostsInput) {
     try {
-      allowedHosts = parseAllowedHosts(allowedHostsInput.value);
+      allowedHosts = parseAllowedHosts(draft.hosts);
     } catch (err) {
       setAttachmentHint(err.message);
       return false;
     }
   }
   options.agent = selectedAgent();
-  if (fromComposer && pendingImages.length > 0 && !options.agent.supportsImages) {
+  if (images.length > 0 && !options.agent.supportsImages) {
     setAttachmentHint(t('attach.backendDenied', { cli: agentCliName(options.agent.backend) }));
     return false;
   }
-  if (fromComposer && composerRetry) selectedTargetTabId = null;
-  const valid = await validateSubmitPrerequisites(goal, options);
-  if (!valid) return false;
+  const valid = await validateSubmitPrerequisites(goal, options, request);
+  if (refuseIfStopped() || !valid) return false;
   if (options.beforeBatchRowStart && !await options.beforeBatchRowStart()) {
-    submitGate.leave();
     options.onRefused?.('stopped');
     return false;
   }
-  const retry = fromComposer ? composerRetry : null;
+  if (refuseIfStopped()) return false;
+  if (images.length > 0 && secretVault.entries.length > 0) {
+    setAttachmentHint(t('attach.secretBlocked'));
+    return false;
+  }
+  if (images.length > 0 && !imageAttachmentsAllowed(execScope)) {
+    setAttachmentHint(t('attach.scopeDenied'));
+    return false;
+  }
+
+  const retry = draft?.retry;
   if (retry) {
     options.resumeFrom = {
       step: retry.step,
@@ -1919,24 +1957,28 @@ async function handleUserSubmit(promptText, options = {}) {
       ...(retry.resultSchema ? { resultSchema: retry.resultSchema } : {}),
     };
   }
-  const replayPath = fromComposer ? (retry ? null : composerReplayPathFor(goal)) : options.replayPath || null;
-  const resultSchema = fromComposer
-    ? (retry ? retry.resultSchema || null : (!composerShortcut || goal !== composerShortcut.prompt ? null : composerShortcut.resultSchema || null))
-    : options.resultSchema || null;
-  const replayInputs = replayPath && fromComposer ? collectReplayInputs(replayPath) : options.replayInputs || {};
-  if (replayInputs === null) {
-    if (!options.mcpRun) submitGate.leave();
-    return false;
-  }
-  if (fromComposer) composerShortcut = null;
-  if (!options.isScheduled && !options.mcp) clearComposerRetry();
+  const shortcut = draft?.shortcut?.prompt === goal ? draft.shortcut : null;
+  const replayPath = draft ? (retry || shortcut?.resultSchema ? null : shortcut?.replayPath) : options.replayPath || null;
+  const resultSchema = draft ? (retry || shortcut)?.resultSchema || null : options.resultSchema || null;
+  const replayInputs = replayPath && draft ? collectReplayInputs(replayPath) : options.replayInputs || {};
+  if (replayInputs === null) return false;
 
-  const attachments = fromComposer ? pendingImages.map(({ mimeType, data }) => ({ mimeType, data })) : [];
-  if (fromComposer) clearPendingImages();
-  if (fromComposer && allowedHostsInput) allowedHostsInput.value = '';
+  const consumeDraft = draft && draft.prompt === promptInput.value && draft.revision === promptRevision
+    && draft.images === pendingImages && draft.retry === composerRetry && draft.shortcut === composerShortcut
+    && draft.hosts === allowedHostsInput?.value && preparingImageCount === 0;
+  if (consumeDraft) {
+    composerShortcut = null;
+    clearComposerRetry();
+    clearPendingImages();
+    if (allowedHostsInput) allowedHostsInput.value = '';
+  } else if (!draft && !options.isScheduled && !options.mcp) {
+    clearComposerRetry();
+  }
+  if ((selectedTabId && selectedTargetTabId === selectedTabId) || (retry && consumeDraft)) selectedTargetTabId = null;
+  const attachments = images.map(({ mimeType, data }) => ({ mimeType, data }));
   runActive = true;
-  const turn = prepareSubmitUI(goal, { ...options, attachments, fromComposer });
-  await executeAgentTurn(goal, turn, { ...options, allowedHosts, attachments, replayPath, replayInputs, resultSchema });
+  const turn = prepareSubmitUI(goal, { ...options, attachments, consumeDraft });
+  await executeAgentTurn(goal, turn, { ...options, allowedHosts, attachments, replayPath, replayInputs, resultSchema }, request);
   return true;
 }
 
@@ -1965,11 +2007,25 @@ function stopAgentExecution(loop) {
 
 function stopCurrentExecution() {
   if (activeBatch) activeBatch.cancelled = true;
-  if (mcpRuns.cancel().status === 'not_running') stopAgentExecution(currentAgentLoop);
+  if (mcpRuns.cancel().status !== 'not_running') return;
+  if (activeSubmit && !currentAgentLoop) {
+    activeSubmit.cancelled = true;
+    if (runActive) setTurnStatus(currentTurnElements, t('turn.stopping'));
+    else {
+      releaseSubmit(activeSubmit);
+      setAttachmentHint('');
+    }
+    return;
+  }
+  stopAgentExecution(currentAgentLoop);
 }
 
 function startNewChat() {
   if (runActive || currentAgentLoop?.isRunning || activeBatch) return;
+  if (activeSubmit) {
+    activeSubmit.cancelled = true;
+    releaseSubmit(activeSubmit);
+  }
   chatGeneration += 1;
   preparingImageCount = 0;
   bridgeClient.endConversation(conversationId);
@@ -2580,7 +2636,7 @@ function fillContextGoal(message) {
   if (message.tabId !== boundTabId || typeof message.goal !== 'string') return;
   const goal = message.goal.slice(0, GOAL_CHAR_LIMIT).trim();
   if (!goal) return;
-  if (activeBatch || runActive || currentAgentLoop?.isRunning || submitAwaitingCheck || !submitGate.tryEnter()) {
+  if (activeBatch || runActive || currentAgentLoop?.isRunning || activeSubmit || !submitGate.tryEnter()) {
     showBusySubmitRefusal(secretVault.redact(goal));
     return;
   }
@@ -2926,6 +2982,8 @@ function renderInThreadError(errorMessage, turn, options = {}) {
     continueBtn.onclick = () => {
       handleUserSubmit(t('turn.continuePrompt'), {
         resumeFrom: turn.resumeFrom,
+        mcp: options.mcp,
+        mcpGoal: options.mcpGoal,
         allowedHosts: turn.resumeFrom.allowedHosts,
         confirmedOrigins: turn.resumeFrom.confirmedOrigins,
         resultSchema: turn.resumeFrom.resultSchema,
@@ -3088,6 +3146,7 @@ function handlePromptPaste(e) {
 }
 
 async function handlePromptInput() {
+  promptRevision += 1;
   composerShortcut = null;
   resizePromptInput();
   if (runActive || currentAgentLoop?.isRunning) {
@@ -3483,7 +3542,7 @@ function openSlashFill(item, range) {
       return;
     }
 
-    if (activeBatch || runActive || currentAgentLoop?.isRunning || submitAwaitingCheck) {
+    if (activeBatch || runActive || currentAgentLoop?.isRunning || activeSubmit) {
       error.textContent = t('refuse.busy');
       return;
     }
@@ -3536,10 +3595,10 @@ function restoreSlashPopupChrome() {
   slashPopupHints.classList.remove('hidden');
 }
 
-function openSettingsDrawer() {
+function openSettingsDrawer(watchResult) {
   settingsDrawer.classList.remove('hidden');
   syncBackgroundInert(settingsDrawer);
-  renderShortcutsList();
+  renderShortcutsList(undefined, watchResult);
   refreshHistorySummary();
   btnCloseSettings.focus();
 }
@@ -3567,12 +3626,20 @@ function openScheduledHistory({ threadId = null, view, historyNotice } = {}) {
   historyView.open({ threadId, notice });
 }
 
-async function renderShortcutsList(focusScheduleId) {
+async function renderShortcutsList(focusScheduleId, watchResult) {
   const list = await scheduler.getShortcuts();
   savedShortcutsList.innerHTML = '';
+  const watchItem = watchResult && list.find((item) => item.id === watchResult.shortcutId && item.schedule?.type === 'watch');
+  if (watchResult && !watchItem) {
+    const notice = document.createElement('li');
+    notice.setAttribute('role', 'status');
+    notice.textContent = `${watchResult.shortcutTitle} · ${watchResult.text}`;
+    savedShortcutsList.append(notice);
+    notice.scrollIntoView({ block: 'nearest' });
+  }
 
   if (list.length === 0) {
-    savedShortcutsList.innerHTML = `<li class="shortcut-empty">${t('slash.empty')}</li>`;
+    if (!watchResult) savedShortcutsList.innerHTML = `<li class="shortcut-empty">${t('slash.empty')}</li>`;
     return;
   }
 
@@ -3603,6 +3670,29 @@ async function renderShortcutsList(focusScheduleId) {
 
     savedShortcutsList.appendChild(row);
     const toggle = row.querySelector('input');
+    if (item === watchItem) {
+      const { url, phrase, selector, condition } = item.schedule;
+      const main = row.querySelector('.shortcut-main');
+      const details = [
+        ['sched.watchUrl', url],
+        ['sched.watchPhrase', phrase],
+        ['sched.watchSelector', selector],
+        ['sched.watchCondition', condition?.kind === 'absent' ? t('sched.watchConditionAbsent')
+          : condition ? `${t(condition.kind === 'lte' ? 'sched.watchConditionLte' : 'sched.watchConditionGte')} (${condition.value})` : null],
+      ];
+      for (const [label, value] of details) {
+        if (!value) continue;
+        const detail = document.createElement('div');
+        detail.className = 'shortcut-watch-detail';
+        detail.textContent = `${t(label)}: ${value}`;
+        main.append(detail);
+      }
+      const notice = document.createElement('div');
+      notice.setAttribute('role', 'status');
+      notice.textContent = watchResult.text;
+      main.append(notice);
+      row.scrollIntoView({ block: 'nearest' });
+    }
     if (toggle) {
       if (item.id === focusScheduleId) toggle.focus();
       toggle.onchange = async () => {
@@ -4086,7 +4176,7 @@ function setupPromptListeners() {
   btnNewChat.onclick = startNewChat;
   btnOpenHistory.onclick = () => historyView.open();
   btnBannerRetry.onclick = retryConnection;
-  btnBannerSettings.onclick = openSettingsDrawer;
+  btnBannerSettings.onclick = () => openSettingsDrawer();
 
   if (composerModelSelect) composerModelSelect.onchange = handleModelChange;
   if (composerEffortSelect) composerEffortSelect.onchange = handleEffortChange;
@@ -4113,7 +4203,7 @@ function setDrawerPortError(invalid) {
 }
 
 function setupSettingsDrawerListeners() {
-  btnOpenSettings.onclick = openSettingsDrawer;
+  btnOpenSettings.onclick = () => openSettingsDrawer();
   btnCloseSettings.onclick = closeSettingsDrawer;
   drawerBackendSelect.onchange = async () => {
     applyAgentBackendPreference(drawerBackendSelect.value);
@@ -4343,9 +4433,13 @@ function setupBackgroundCommunication() {
                 ...resp,
               });
             } catch {}
-          });
+          }, boundTabId || currentTab?.id);
         }
         if (message?.type === 'OPEN_SCHEDULED_HISTORY') openScheduledHistory(message);
+        if (message?.type === 'OPEN_SCHEDULED_WATCH') {
+          if (historyView.isOpen()) historyView.close();
+          openSettingsDrawer(message.watchResult);
+        }
       });
       bgPort.onDisconnect.addListener(() => {
         bgPort = null;
@@ -4386,7 +4480,7 @@ function appendMcpNotice(text) {
 }
 
 function tryMcpLock() {
-  if (runActive || currentAgentLoop?.isRunning) return null;
+  if (activeSubmit || runActive || currentAgentLoop?.isRunning) return null;
   if (!submitGate.tryEnter()) return null;
   return () => submitGate.leave();
 }

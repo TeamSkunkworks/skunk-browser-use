@@ -3490,6 +3490,7 @@ run('범위형 위젯의 현재 값과 경계 및 미정 진행 상태를 관찰
         <input type="range" aria-label="Volume" value="40">
         <input type="range" aria-label="Balance" min="-10" max="10" value="0">
         <div role="spinbutton" aria-label="Quantity" aria-valuenow="0">Quantity</div>
+        <input type="number" aria-label="Stock" value="3" min="0" max="5" aria-valuemin="1" aria-valuemax="9">
         <div role="progressbar" aria-label="Upload" aria-valuenow="40">Upload status</div>
         <div role="meter" aria-label="Battery" aria-valuetext="Half full" aria-valuenow="50" aria-valuemin="0" aria-valuemax="100">Battery</div>
         <meter aria-label="Disk" min="0" max="100" value="72">72%</meter>
@@ -3509,6 +3510,7 @@ run('범위형 위젯의 현재 값과 경계 및 미정 진행 상태를 관찰
       'slider "Volume" value="40" min="0" max="100"',
       'slider "Balance" value="0" min="-10" max="10"',
       'spinbutton "Quantity" value="0"',
+      'spinbutton "Stock" value="3" min="0" max="5"',
       'progressbar "Upload" value="40" min="0" max="100"',
       'meter "Battery" value="Half full" min="0" max="100"',
       'meter "Disk" value="72" min="0" max="100"',
@@ -3525,9 +3527,27 @@ run('범위형 위젯의 현재 값과 경계 및 미정 진행 상태를 관찰
     assert.equal(quantity.min, undefined);
     assert.equal(quantity.max, undefined);
     assert.ok(!rows.includes('1234'), rows);
+    const snapshots = countPageSnapshots(ctl);
+    await ctl.takeSnapshot(TAB_ID);
+    assert.equal(snapshots.count, 0);
     await page.locator('[aria-label="Rating"]').evaluate((el) => el.removeAttribute('aria-valuetext'));
     const updated = await ctl.takeSnapshot(TAB_ID, { vision: false });
     assert.ok(formatObservationLines(updated.interactiveElements).includes('slider "Rating" value="7" min="1" max="10"'));
+    assert.equal(snapshots.count, 1);
+    const rating = page.locator('[aria-label="Rating"]');
+    for (const [attribute, value, expected] of [
+      ['aria-valuenow', '8', 'value="8" min="1" max="10"'],
+      ['aria-valuemin', '2', 'value="8" min="2" max="10"'],
+      ['aria-valuemax', '12', 'value="8" min="2" max="12"'],
+    ]) {
+      const count = snapshots.count;
+      await ctl.takeSnapshot(TAB_ID);
+      assert.equal(snapshots.count, count);
+      await rating.evaluate((el, [name, next]) => el.setAttribute(name, next), [attribute, value]);
+      const next = await ctl.takeSnapshot(TAB_ID);
+      assert.equal(snapshots.count, count + 1);
+      assert.ok(formatObservationLines(next.interactiveElements).includes(`slider "Rating" ${expected}`));
+    }
   }),
 );
 
@@ -4848,6 +4868,52 @@ run('스냅샷 캐시: 같은 출처 iframe 안의 변경은 이전 관찰을 �
 
     await ctl.takeSnapshot(TAB_ID);
     assert.equal(snapshots.count, 4, '변경이 멈추면 다시 캐시를 재사용해야 한다');
+  }),
+);
+
+run('스냅샷 캐시: 같은 모습의 버튼 교체와 포커스 이동을 반영한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent('<button id="save">Save</button><input id="first" aria-label="First"><input id="second" aria-label="Second">');
+    await page.locator('#first').focus();
+    const snapshots = countPageSnapshots(ctl);
+    const first = await ctl.takeSnapshot(TAB_ID);
+    await ctl.takeSnapshot(TAB_ID);
+    assert.equal(snapshots.count, 1);
+
+    await page.locator('#save').evaluate((el) => { el.outerHTML = '<button id="save">Save</button>'; });
+    const replaced = await ctl.takeSnapshot(TAB_ID);
+    assert.equal(snapshots.count, 2);
+    const button = replaced.interactiveElements.find((el) => el.text === 'Save');
+    assert.notEqual(button.ref, first.interactiveElements.find((el) => el.text === 'Save').ref);
+    assert.equal(await page.locator('#save').getAttribute('data-agy-ref'), String(button.ref));
+    assert.match(replaced.interactiveElements.find((el) => el.ariaLabel === 'First').state, /\bfocused\b/);
+
+    await ctl.takeSnapshot(TAB_ID);
+    assert.equal(snapshots.count, 2);
+    await page.locator('#second').focus();
+    const focused = await ctl.takeSnapshot(TAB_ID);
+    assert.equal(snapshots.count, 3);
+    assert.doesNotMatch(focused.interactiveElements.find((el) => el.ariaLabel === 'First').state || '', /\bfocused\b/);
+    assert.match(focused.interactiveElements.find((el) => el.ariaLabel === 'Second').state, /\bfocused\b/);
+  }),
+);
+
+run('스냅샷 캐시: 같은 출처 iframe을 같은 URL로 다시 열면 현재 ref를 반환한다', () =>
+  withController('/iframe-host', async ({ page, ctl }) => {
+    const frame = page.frames().find((candidate) => candidate !== page.mainFrame());
+    const snapshots = countPageSnapshots(ctl);
+    await ctl.takeSnapshot(TAB_ID);
+    await ctl.takeSnapshot(TAB_ID);
+    assert.equal(snapshots.count, 1);
+
+    await frame.goto(frame.url());
+    assert.equal(await frame.locator('#pay').getAttribute('data-agy-ref'), null);
+    const snapshot = await ctl.takeSnapshot(TAB_ID);
+    assert.equal(snapshots.count, 2);
+    const button = snapshot.interactiveElements.find((el) => el.text === '결제');
+    assert.equal(await frame.locator('#pay').getAttribute('data-agy-ref'), String(button.ref));
+    await ctl.takeSnapshot(TAB_ID);
+    assert.equal(snapshots.count, 2);
   }),
 );
 

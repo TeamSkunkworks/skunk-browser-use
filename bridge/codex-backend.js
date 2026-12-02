@@ -151,6 +151,12 @@ async function checkStatus({ cli }) {
     }
     const status = `${stdout}\n${stderr}`;
     if (code === 0 || (code === 1 && apiKey && /not logged in/i.test(status))) {
+      const help = await runAgentProcess(cli, ['exec', '--help'], { backend: 'codex', timeoutMs: 5_000 });
+      if (help.code !== 0 || !['ignore-user-config', 'ignore-rules'].every((flag) => (
+        new RegExp(`^\\s+--${flag}(?=\\s|$)`, 'm').test(help.stdout)
+      ))) {
+        return { installed: true, loggedIn: false, reason: 'incompatible', error: 'Update Codex CLI to a version with --ignore-user-config and --ignore-rules.' };
+      }
       return { installed: true, loggedIn: true, ...(await readModelCatalog(cli, apiKey)) };
     }
     if (AUTH_FAILURE.test(status)) {
