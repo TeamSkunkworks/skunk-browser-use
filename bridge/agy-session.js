@@ -285,6 +285,7 @@ process.once('exit', () => {
 export class AgentSession {
   constructor({ backend, model, effort, goal, threadContext, runId, conversationId, scope, mcpAllowedHosts, attachments = [], revived = false, reanchored = false, screenToModel = false, userInstructions = '' } = {}) {
     this.backend = backend;
+    this.inlineImages = backend === 'claude';
     this.model = model || '';
     this.effort = effort || (backend === 'agy' ? 'low' : undefined);
     this.scope = normalizeExecScope(scope);
@@ -318,7 +319,6 @@ export class AgentSession {
     this.screenToModel = Boolean(screenToModel);
     this.screenFrames = 0;
     this.lastScreenshot = null;
-    this.lastScreenFile = '';
     this.turns = 0;
     this.lastUrl = '';
     this.activeSiteNoteHost = '';
@@ -367,7 +367,7 @@ export class AgentSession {
     } catch (err) {
       console.warn(`Failed to write PID file in ${this.dir}:`, err);
     }
-    this.writeAttachments();
+    if (!this.inlineImages) this.writeAttachments();
   }
 
   writeAttachments() {
@@ -395,15 +395,17 @@ export class AgentSession {
     let screenFile = '';
     if (params?.screenshot) {
       if (!this.screenToModel || !this.viewsImages) throw new AgySessionError('Screen capture requires a session that can view images', 'AGY_SCREEN_UNSUPPORTED');
-      if (params.screenshot !== this.lastScreenshot) {
+      const newFrame = params.screenshot !== this.lastScreenshot;
+      if (newFrame) {
         if (this.screenFrames >= MODEL_SCREEN_MAX_FRAMES_PER_RUN) throw new AgySessionError('Screen capture limit reached for this run', 'AGY_SCREEN_LIMIT');
         if (!modelScreenFrameFits(params.screenshot.data)) throw new AgySessionError('Screen capture exceeds the model frame size limit', 'AGY_SCREEN_TOO_LARGE');
         this.screenFrames += 1;
         this.lastScreenshot = params.screenshot;
-        this.lastScreenFile = `screen-${this.screenFrames}.jpg`;
-        fs.writeFileSync(path.join(this.dir, this.lastScreenFile), Buffer.from(params.screenshot.data, 'base64'));
       }
-      screenFile = this.lastScreenFile;
+      screenFile = `screen-${this.screenFrames}.jpg`;
+      if (newFrame && !this.inlineImages) {
+        fs.writeFileSync(path.join(this.dir, screenFile), Buffer.from(params.screenshot.data, 'base64'));
+      }
     }
     const lastHistoryAction = Array.isArray(params?.history) && params.history.length > 0
       ? params.history[params.history.length - 1]?.action
@@ -502,7 +504,11 @@ export class AgentSession {
         this.shownLogFailures = logFailureLines(params);
       }, meta || { step: params?.step, attempt: 1 }, {
         planOnly: params?.planOnly === true,
-        imagePaths: nativeImages ? [...attachmentFiles, ...(screenFile ? [screenFile] : [])].map((file) => path.join(this.dir, file)) : [],
+        imageInput: this.inlineImages
+          ? { images: [...(this.introduced ? [] : this.attachments), ...(screenFile ? [params.screenshot] : [])] }
+          : nativeImages
+            ? { imagePaths: [...attachmentFiles, ...(screenFile ? [screenFile] : [])].map((file) => path.join(this.dir, file)) }
+            : undefined,
       });
     } catch (err) {
       abandoned = true;
@@ -536,12 +542,12 @@ export class AgentSession {
     );
   }
 
-  async exchange(parts, signal, onWritten, meta, { planOnly = false, imagePaths = [] } = {}) {
+  async exchange(parts, signal, onWritten, meta, { planOnly = false, imageInput } = {}) {
     const sentAt = Date.now();
     let usage = null;
     const timing = { readyAt: 0, startupMs: 0 };
     try {
-      const event = await this.sendTurn(parts, signal, onWritten, meta, imagePaths, timing);
+      const event = await this.sendTurn(parts, signal, onWritten, meta, imageInput, timing);
       usage = this.readTurnUsage(event);
       const reasoning = event?.reasoning || '';
       logReasoning(reasoning, usage, meta, this.runId, this.backend);

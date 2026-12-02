@@ -2541,6 +2541,30 @@ run('type·form_input은 브라우저가 정규화한 값을 저장값과 비교
   }),
 );
 
+run('섀도 DOM에서 날짜와 옵션을 바꾸면 호스트는 input만 한 번 받는다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`<div id="host"></div><script>
+const host = document.getElementById('host');
+const root = host.attachShadow({ mode: 'open' });
+root.innerHTML = '<input id="date" type="date" value="2026-01-01"><select id="choice"><option>A</option><option>B</option></select>';
+window.inputEvents = [];
+for (const [node, scope] of [[root, 'root'], [host, 'host']]) {
+  for (const type of ['input', 'change']) {
+    node.addEventListener(type, (e) => window.inputEvents.push([scope, e.type, e.target.id]));
+  }
+}
+</script>`);
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const ref = (id) => snapshot.interactiveElements.find((entry) => entry.id === id)?.ref;
+    assert.equal((await ctl.type(TAB_ID, { ref: ref('date'), text: '2026-11-06' })).ok, true);
+    assert.equal((await ctl.formInput(TAB_ID, { ref: ref('choice'), option: 'B' })).ok, true);
+    assert.deepEqual(await page.evaluate(() => window.inputEvents), [
+      ['root', 'input', 'date'], ['host', 'input', 'host'], ['root', 'change', 'date'],
+      ['root', 'input', 'choice'], ['host', 'input', 'host'], ['root', 'change', 'choice'],
+    ]);
+  }),
+);
+
 run('type 비우기는 취소된 beforeinput과 차단된 Backspace를 성공으로 보고하지 않는다', () =>
   withController('/clear-blocked', async ({ page, ctl }) => {
     await page.setContent(`<div id="editor" contenteditable="true">keep</div>
@@ -2585,6 +2609,24 @@ document.getElementById('editor').addEventListener('beforeinput', (e) => e.preve
     for (const method of ['type', 'formInput']) {
       assert.deepEqual(await ctl[method](TAB_ID, { ref: refs.editor, text: '원본' }), { ok: false, reason: 'value_rejected', value: '원본 글' }, method);
       assert.equal(await page.textContent('#editor'), '원본 글');
+    }
+  }),
+);
+
+run('편집기가 공백을 취소하거나 지우면 입력이 거부됐다고 알린다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`<div id="editor" contenteditable="true" style="min-height: 1em"></div><script>
+const editor = document.getElementById('editor');
+editor.addEventListener('beforeinput', (e) => {
+  e.preventDefault();
+  editor.textContent = e.data.replaceAll(' ', '');
+});
+</script>`);
+    await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const { editor } = await readRefs(page);
+    for (const method of ['type', 'formInput']) {
+      assert.deepEqual(await ctl[method](TAB_ID, { ref: editor, text: ' ' }), { ok: false, reason: 'value_rejected', value: '' });
+      assert.deepEqual(await ctl[method](TAB_ID, { ref: editor, text: '두 단어' }), { ok: false, reason: 'value_rejected', value: '두단어' });
     }
   }),
 );

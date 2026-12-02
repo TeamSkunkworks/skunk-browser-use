@@ -15,7 +15,7 @@ import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, invalidateAgyStatusC
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from '../extension/agent/ignore-error.js';
 import { flattenFrameTree, formatConsoleRow, networkIsQuiet, hiddenSettleDelayMs, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, findUploadAcceptMismatch, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, scrubSnapshotOutput, keyDescriptor, modifierBits, splitKeyCombo, MAX_CHILD_FRAMES, MAX_FRAME_CONCURRENCY, FRAME_READ_TIMEOUT_MS } from '../extension/agent/cdp-controller.js';
 import { buildHoverScript, buildResolveAndClickScript } from '../extension/agent/page-scripts/click.js';
-import { buildFocusAndSelectScript, buildFormInputScript, buildReadValueScript } from '../extension/agent/page-scripts/input.js';
+import { buildFocusAndSelectScript, buildFormInputScript, buildReadValueScript, buildTypedTextCheckScript } from '../extension/agent/page-scripts/input.js';
 import { buildExtractTableScript, buildFindScript, buildFindSearchScript, buildReadTextScript } from '../extension/agent/page-scripts/read.js';
 import { buildPageScript, buildSiteToolScript, buildWaitProbeScript } from '../extension/agent/page-scripts/control.js';
 import { buildDropTargetScript, buildFileInputScript } from '../extension/agent/page-scripts/upload.js';
@@ -1217,7 +1217,10 @@ async function testSensitiveDataMasking() {
       const stage = method === 'DOM.setFileInputFiles' ? 'set'
         : method === 'Runtime.callFunctionOn' ? (params.objectId === 'tracker-1' ? 'count' : 'info') : '';
       if (stage && inputState.dialogAt === stage) {
-        throw controller.dialogOpenedError({ type: 'alert', message: 'upload dialog' }, inputState.alreadyOpen);
+        throw controller.dialogOpenedError({
+          target: { tabId: 1 },
+          dialog: { type: 'alert', message: 'upload dialog' },
+        }, inputState.alreadyOpen);
       }
       if (method === 'Runtime.evaluate') return { result: { objectId: 'obj-1' } };
       if (method === 'DOM.requestNode') return { nodeId: 7 };
@@ -13553,10 +13556,11 @@ async function testUnchangedPageSendsOneLineObservation() {
   await session.ask({ ...page, step: 3, history: historyBefore(3) });
   await session.ask({ ...page, step: 4, history: historyBefore(4) });
   await session.ask({ ...page, step: 5, history: historyBefore(5) });
-  await session.ask({ ...page, url: 'https://example.com/other', step: 6, history: historyBefore(6) });
-  await session.ask({ ...page, url: 'https://example.com/other', interactiveElements: [{ ref: 2, role: 'link', text: 'ELEMENT_TWO' }], step: 7, history: historyBefore(7) });
-  await session.ask({ ...page, url: 'https://example.com/other', interactiveElements: [{ ref: 2, role: 'link', text: 'ELEMENT_TWO' }], snapshotText: 'CHANGED_BODY', step: 8, history: historyBefore(8) });
-  const last = await session.ask({ ...page, url: 'https://example.com/other', interactiveElements: [{ ref: 2, role: 'link', text: 'ELEMENT_TWO' }], snapshotText: 'CHANGED_BODY', step: 9, history: historyBefore(9) });
+  const changedQuery = { ...page, url: `${page.url}?view=PRIVATE_VIEW#PRIVATE_FRAGMENT` };
+  await session.ask({ ...changedQuery, step: 6, history: historyBefore(6) });
+  await session.ask({ ...changedQuery, interactiveElements: [{ ref: 2, role: 'link', text: 'ELEMENT_TWO' }], step: 7, history: historyBefore(7) });
+  await session.ask({ ...changedQuery, interactiveElements: [{ ref: 2, role: 'link', text: 'ELEMENT_TWO' }], snapshotText: 'CHANGED_BODY', step: 8, history: historyBefore(8) });
+  const last = await session.ask({ ...changedQuery, interactiveElements: [{ ref: 2, role: 'link', text: 'ELEMENT_TWO' }], snapshotText: 'CHANGED_BODY', step: 9, history: historyBefore(9) });
   assert.strictEqual(last.action.action, 'done');
   assert.strictEqual(written.length, 9);
 
@@ -13571,7 +13575,9 @@ async function testUnchangedPageSendsOneLineObservation() {
   assert.ok(written[3].includes('Elements (changes since step 1):\n(no changes)') && written[3].includes('UNCHANGED_BODY'), 'Two unchanged observations refresh the visible text and retain the unchanged element refs');
   assert.ok(!written[3].includes('Page unchanged since'), 'The full page does not carry the unchanged note');
   assert.ok(written[4].includes(unchangedNote(4)), 'The count restarts after the full page');
-  assert.ok(written[5].includes('URL: https://example.com/other') && written[5].includes('Elements:'), 'A URL change sends the full page');
+  assert.match(written[5], /^URL: https:\/\/example\.com\/docs$/m);
+  assert.ok(written[5].includes('UNCHANGED_BODY') && !written[5].includes('Page unchanged since'), 'A query-only URL change refreshes the visible text');
+  assert.doesNotMatch(written.slice(5).join('\n'), /PRIVATE_VIEW|PRIVATE_FRAGMENT/);
   assert.ok(written[6].includes('ELEMENT_TWO') && written[6].includes('Elements:'), 'A changed element list sends the full page');
   assert.ok(written[7].includes('CHANGED_BODY') && written[7].includes('Elements (changes since step 7):\n(no changes)'), 'Changed visible text is sent while unchanged elements remain a delta');
   assert.ok(written[8].includes(unchangedNote(8)) && !written[8].includes('CHANGED_BODY'), 'The same page after a full send is collapsed again');
@@ -14498,7 +14504,7 @@ async function testBridgeDevLogJsonlFile() {
       },
     ];
 
-    const { session } = streamingAgySession(script, { runId });
+    const { session, written } = streamingAgySession(script, { runId });
     session.conversationId = 'conv-jsonl-1';
     session.goal = firstPreambleGoal;
     session.model = 'requested-model';
@@ -14508,7 +14514,7 @@ async function testBridgeDevLogJsonlFile() {
     await withDevLog('1', tempLogPath, async () => {
       await session.ask({
         step: 1,
-        url: 'https://example.com/',
+        url: 'https://private-user:private-password@example.com/reset?token=private-reset#private-fragment',
         goal: firstPreambleGoal,
         snapshotText: 'BODY_WITH_UNICODE \ud55c\uae00 \u001b[31mred\u0007',
       }, undefined, { sessionMs: () => 123 });
@@ -14523,6 +14529,9 @@ async function testBridgeDevLogJsonlFile() {
 
     assert.ok(fs.existsSync(tempLogPath), 'Dev log file is created');
     const content = fs.readFileSync(tempLogPath, 'utf8');
+    assert.doesNotMatch(content, /private-user|private-password|private-reset|private-fragment/);
+    assert.doesNotMatch(written.join('\n'), /private-user|private-password|private-reset|private-fragment/);
+    assert.match(written[0], /^URL: https:\/\/example\.com\/reset$/m);
     const rawLines = content.trim().split('\n');
     assert.ok(rawLines.length >= 6, `Expected multiple events, got ${rawLines.length}`);
 
@@ -14547,6 +14556,7 @@ async function testBridgeDevLogJsonlFile() {
 
     const obs1 = events.find((e) => e.step === 1 && e.kind === 'stdin.observation');
     assert.ok(obs1, 'Step 1 has stdin.observation');
+    assert.match(obs1.text, /^URL: https:\/\/example\.com\/reset$/m);
     assert.ok(obs1.text.includes('\ud55c\uae00'), 'Observation preserves UTF-8 text');
     assert.ok(obs1.text.includes('\\x1b[31mred\\x07'), 'Observation escapes control characters');
 
@@ -19513,6 +19523,7 @@ async function testIgnoreErrorHelpersAndInjectedScriptScope() {
   {
     const runSelectScript = (revertOnChange) => {
       let selectedIndex = 0;
+      const events = [];
       const makeOpt = (idx, value, label) => ({
         value,
         label,
@@ -19536,6 +19547,7 @@ async function testIgnoreErrorHelpersAndInjectedScriptScope() {
         scrollIntoView: () => {},
         focus: () => {},
         dispatchEvent(ev) {
+          events.push([ev.type, ev.bubbles, ev.composed]);
           if (ev.type === 'change' && revertOnChange) {
             options[0].selected = true;
           }
@@ -19555,8 +19567,8 @@ async function testIgnoreErrorHelpersAndInjectedScriptScope() {
       )(
         fakeDoc,
         (cb) => setTimeout(cb, 0),
-        class FakeEvent { constructor(type, init) { this.type = type; this.bubbles = Boolean(init?.bubbles); } },
-      ).then((res) => ({ res, value: selectEl.value }));
+        Event,
+      ).then((res) => ({ res, value: selectEl.value, events }));
     };
     const reverted = await runSelectScript(true);
     assert.deepStrictEqual(reverted.res, { ok: false, reason: 'not_applied' });
@@ -19564,6 +19576,25 @@ async function testIgnoreErrorHelpersAndInjectedScriptScope() {
     const applied = await runSelectScript(false);
     assert.deepStrictEqual(applied.res, { ok: true, value: 'b' });
     assert.strictEqual(applied.value, 'b');
+    assert.deepStrictEqual(applied.events, [['input', true, true], ['change', true, false]]);
+  }
+  {
+    for (const [text, innerText, expected] of [
+      [' ', '', false],
+      ['hello world', 'helloworld', false],
+      ['hello  world', 'hello world', false],
+      ['hello\nworld', 'hello world', false],
+      ['hello\r\n\r\nworld ', 'hello\n\nworld\u00a0', true],
+      ['hello\n\nworld', 'hello\n\n\nworld', true],
+      ['hello\n\nworld', 'hello\nworld', false],
+      ['hello\n\nworld', 'hello \n\n\nworld', false],
+    ]) {
+      const editor = { isContentEditable: true, innerText, textContent: innerText };
+      const check = new Function('document', `return ${buildTypedTextCheckScript(2, text, '', true, true)}`);
+      const result = check({ querySelector: () => editor });
+      assert.strictEqual(result.applied, expected, JSON.stringify({ text, innerText }));
+      if (!expected) assert.strictEqual(result.reason, 'value_rejected');
+    }
   }
   assert.strictEqual(outcome, 'quiet');
   assert.strictEqual(disconnected, 1);
