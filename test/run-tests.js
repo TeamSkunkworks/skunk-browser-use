@@ -6483,6 +6483,23 @@ function testComposePageTextStyleLookups() {
   styleReads.clear();
   const iconDoc = documentOf(element('BODY', { children: [element('P', { children: [textNode('\uE866 저장됨 \uF8FF 본문')] })] }));
   assert.strictEqual(composePageText(iconDoc), '저장됨 본문', 'private-use icon glyphs are removed from body text');
+
+  const details = element('DETAILS', { children: [
+    element('SUMMARY', { children: [textNode('배송 정보')] }),
+    element('MAIN', { children: [textNode('배송 예정일')] }),
+    element('SUMMARY', { children: [textNode('두 번째 요약')] }),
+  ] });
+  details.children = details.childNodes;
+  const detailsDoc = documentOf(element('BODY', { children: [details] }));
+  const readDetails = new Function('document', `return ${buildReadTextScript()}`);
+  const waitDetails = new Function('document', 'getComputedStyle', `return ${buildWaitProbeScript({ text: '배송 예정일' })}`);
+  assert.strictEqual(composePageText(detailsDoc), '배송 정보');
+  assert.strictEqual(readDetails(detailsDoc).text, '배송 정보');
+  assert.strictEqual(waitDetails(detailsDoc, defaultView.getComputedStyle).matched, false);
+  details.open = true;
+  assert.match(composePageText(detailsDoc), /배송 예정일/);
+  assert.match(readDetails(detailsDoc).text, /배송 예정일/);
+  assert.strictEqual(waitDetails(detailsDoc, defaultView.getComputedStyle).matched, true);
   const controlElement = (tagName, attrs, children = []) => {
     const node = {
       ...element(tagName, { children }),
@@ -8632,7 +8649,7 @@ function runFindScript(query, children) {
       return { nextNode: () => nodes[index++] || null };
     },
   };
-  return new Function('document', 'getComputedStyle', `return ${buildFindScript(query)}`)(document, () => ({ display: 'block', visibility: 'visible' }));
+  return new Function('document', 'getComputedStyle', `return ${buildFindScript(query)}`)(document, (el) => ({ display: el.tagName === 'BR' ? 'inline' : 'block', visibility: 'visible' }));
 }
 
 function testFormatObservationLine() {
@@ -9016,6 +9033,42 @@ function testFindTagsMatchForNextObservation() {
   assert.strictEqual(hidden.getAttribute('data-agy-ref'), null, 'find does not assign a ref');
   assert.strictEqual(hidden.scrolled, true);
   assert.strictEqual(listed.getAttribute('data-agy-found'), null, 'only the matched control is tagged');
+
+  const shipping = findElement('button', { 'aria-label': '주문 추적' });
+  shipping.childNodes = [
+    { nodeType: 3, textContent: '배송' },
+    findElement('br', {}, { children: [] }),
+    { nodeType: 3, textContent: '조회' },
+  ];
+  assert.deepStrictEqual(runFindScript('배송 조회', [shipping]), { ok: true, listed: true, blocked: false, text: '배송 조회' });
+  assert.strictEqual(shipping.getAttribute('data-agy-found'), '1');
+
+  const concealed = findElement('button', { 'data-agy-ref': '6' }, { innerText: '배송 정보' });
+  concealed.checkVisibility = ({ checkOpacity, checkVisibilityCSS } = {}) => !checkOpacity && !checkVisibilityCSS;
+  const visible = findElement('button', {}, { innerText: '배송 정보' });
+  assert.deepStrictEqual(runFindScript('배송 정보', [concealed]), { ok: false, reason: 'not_found' });
+  assert.strictEqual(runFindScript('배송 정보', [concealed, visible]).listed, true);
+  assert.strictEqual(visible.getAttribute('data-agy-found'), '1');
+  assert.strictEqual(concealed.getAttribute('data-agy-found'), null);
+  assert.strictEqual(concealed.scrolled, false);
+
+  const summary = findElement('summary', {}, { innerText: '상세 보기' });
+  const bodyControl = findElement('button', { 'data-agy-ref': '7' }, { innerText: '배송 일정 변경' });
+  const bodyLabel = findElement('span', { id: 'details-label' }, { children: [] });
+  bodyLabel.childNodes = [{ nodeType: 3, textContent: '배송 안내' }];
+  bodyLabel.cloneNode = () => {};
+  const labelled = findElement('button', { 'aria-labelledby': 'details-label' });
+  const details = findElement('details', {}, { children: [summary, bodyControl, bodyLabel], ownText: '숨긴 본문' });
+  assert.deepStrictEqual(runFindScript('배송 일정 변경', [details]), { ok: false, reason: 'not_found' });
+  assert.deepStrictEqual(runFindScript('숨긴 본문', [details]), { ok: false, reason: 'not_found' });
+  assert.strictEqual(details.scrolled, false);
+  assert.deepStrictEqual(runFindScript('배송 안내', [details, labelled]), { ok: false, reason: 'not_found' });
+  assert.strictEqual(runFindScript('상세 보기', [details]).listed, true);
+  details.open = true;
+  assert.strictEqual(runFindScript('배송 일정 변경', [details]).listed, true);
+  assert.strictEqual(runFindScript('숨긴 본문', [details]).text, '숨긴 본문');
+  assert.strictEqual(runFindScript('배송 안내', [details, labelled]).listed, true);
+  assert.strictEqual(labelled.scrolled, true);
 
   const text = findElement('span', {}, { innerText: '가격 7원', ownText: '가격 7원' });
   const row = findElement('div', {}, { children: [text] });
@@ -9549,10 +9602,16 @@ async function testNestedRefCleanup() {
 function testShadowAndFileControls() {
   console.log('\n[TEST] File inputs are buttons; shadow labels and focus resolve inside the shadow root...');
   const rectAt = (y) => ({ x: 10, y, width: 120, height: 24, top: y, left: 10, bottom: y + 24, right: 130 });
-  const shadowLabel = { nodeType: 1, tagName: 'SPAN', innerText: 'Shadow Name', textContent: 'Shadow Name' };
+  const labelText = (textContent) => ({ nodeType: 3, textContent });
+  const summary = { nodeType: 1, tagName: 'SUMMARY', childNodes: [labelText('Shadow Name')] };
+  const bodyLabel = { nodeType: 1, tagName: 'SPAN', childNodes: [labelText(' Extra details')], cloneNode() {} };
+  const details = { nodeType: 1, tagName: 'DETAILS', open: false, children: [summary, bodyLabel] };
+  details.childNodes = details.children;
+  bodyLabel.parentElement = details;
+  const shadowLabel = { nodeType: 1, tagName: 'SPAN', childNodes: [details], cloneNode() {} };
   const shadowRoot = {
     activeElement: null,
-    getElementById: (id) => (id === 'shadow-label' ? shadowLabel : null),
+    getElementById: (id) => ({ 'shadow-label': shadowLabel, 'details-label': bodyLabel })[id] || null,
   };
   const shadowAttrs = { type: 'text', 'aria-labelledby': 'shadow-label' };
   const shadowField = {
@@ -9605,9 +9664,16 @@ function testShadowAndFileControls() {
   const byId = Object.fromEntries(snap.interactiveElements.map((el) => [el.id, el]));
   assert.strictEqual(byId.upload.role, 'button', 'a file input is announced as a button');
   assert.ok(formatObservationLine(byId.upload).includes('file-input'), 'the observation line marks file inputs');
-  assert.strictEqual(byId['shadow-field'].ariaLabel, 'Shadow Name', 'aria-labelledby resolves inside the shadow root');
+  assert.strictEqual(byId['shadow-field'].ariaLabel, 'Shadow Name', 'a referenced label keeps the summary but excludes the closed details body');
   assert.ok(byId['shadow-field'].state.includes('focused'), 'focus inside a shadow root is reported');
   assert.ok(!byId.upload.state.includes('focused'));
+  details.open = true;
+  const openSnap = new Function('window', 'document', `return ${getSnapshotScript()}`)(win, doc);
+  assert.strictEqual(openSnap.interactiveElements.find((el) => el.id === 'shadow-field').ariaLabel, 'Shadow Name Extra details');
+  shadowAttrs['aria-labelledby'] = 'details-label shadow-label';
+  details.open = false;
+  const closedSnap = new Function('window', 'document', `return ${getSnapshotScript()}`)(win, doc);
+  assert.strictEqual(closedSnap.interactiveElements.find((el) => el.id === 'shadow-field').ariaLabel, 'Shadow Name');
   console.log('OK File inputs, shadow-root labels, and shadow focus verified.');
 }
 
@@ -9723,12 +9789,14 @@ function testControlsInsideNonInteractiveShadowHosts() {
 
 function testImageMapAreaObservation() {
   console.log('\n[TEST] <area href> linked to <img usemap> is listed as a link...');
+  let scrollCount = 0;
   const img = {
     nodeType: 1,
     tagName: 'IMG',
     getAttribute: (name) => (name === 'usemap' ? '#m' : null),
     getBoundingClientRect: () => ({ x: 10, y: 20, width: 80, height: 40, top: 20, left: 10, bottom: 60, right: 90 }),
     checkVisibility: () => true,
+    scrollIntoView: () => { scrollCount++; },
   };
   let doc;
   const map = {
@@ -9795,6 +9863,7 @@ function testImageMapAreaObservation() {
       const query = String(sel);
       if (query === 'img[usemap]') return [img];
       if (query.includes('area[href]')) return [area, hiddenArea, shownButton];
+      if (query.startsWith('a,area,')) return [area, hiddenArea];
       return [];
     },
     querySelector: () => null,
@@ -9818,6 +9887,9 @@ function testImageMapAreaObservation() {
   assert.ok(shown, 'a control with the hidden attribute stays listed when CSS lays it out');
   assert.strictEqual(shown.role, 'button');
   assert.strictEqual(shown.text, 'Still shown');
+  const hiddenMatch = new Function('window', 'document', `return ${buildFindScript('Hidden area')}`)(win, doc);
+  assert.deepStrictEqual(hiddenMatch, { ok: false, reason: 'not_found' });
+  assert.strictEqual(scrollCount, 0, 'search must not scroll to the hidden area’s image');
   console.log('OK Image map <area href> elements are collected with host coordinates and alt label.');
 }
 

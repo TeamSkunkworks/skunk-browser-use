@@ -2336,6 +2336,45 @@ run('상한 도달: 스텝 상한에 걸리면 상한 카드와 이어서 계속
   }),
 );
 
+run('상한 도달: 이어서 계속할 때 기본 탭이 아닌 실행 탭을 쓰고, 닫혔으면 직접 다시 고른다', () =>
+  openSidepanel({ bridge: snapshotForever(), storage: { interactiveMaxSteps: 1 } }, async (page) => {
+    await waitForReady(page);
+    await page.evaluate(() => {
+      window.__agyCreatedTabs = [
+        { ...window.__agyTab, id: 2, active: false, title: '다른 작업 탭', url: 'https://other.example.test/work' },
+        { ...window.__agyTab, id: 3, active: false, title: '대체 작업 탭', url: 'https://next.example.test/work' },
+      ];
+    });
+    await page.click('#tabContextPill');
+    await page.click('#tabPickerList button[data-tab-id="2"]');
+    await submitGoal(page, GOAL);
+    await waitForText(page, '.continue-target', '다른 작업 탭 · other.example.test');
+    await waitForText(page, '#contextHost', '127.0.0.1');
+    await page.evaluate(() => { window.__agyCdpTabs = []; });
+    await page.click('.btn-continue-turn');
+    await waitForCount(page, '.btn-continue-turn', 2);
+    assert.deepStrictEqual(await page.evaluate(() => [...new Set(window.__agyCdpTabs)]), [2]);
+
+    await page.evaluate(() => {
+      window.__agyCreatedTabs.shift();
+      window.__agyCdpTabs = [];
+    });
+    const card = page.locator('.turn-error').last();
+    await card.locator('.btn-continue-turn').click();
+    await card.locator('.btn-reselect-continue-tab').waitFor({ state: 'visible', timeout: WAIT_MS });
+    assert.match(await card.locator('.continue-target').textContent(), /탭을 다시 선택하세요/);
+    assert.strictEqual(await page.locator('.user-msg').count(), 2);
+    assert.deepStrictEqual(await page.evaluate(() => window.__agyCdpTabs), []);
+
+    await card.locator('.btn-reselect-continue-tab').click();
+    await page.click('#tabPickerList button[data-tab-id="3"]');
+    assert.match(await card.locator('.continue-target').textContent(), /대체 작업 탭 · next\.example\.test/);
+    await card.locator('.btn-continue-turn').click();
+    await waitForCount(page, '.btn-continue-turn', 3);
+    assert.deepStrictEqual(await page.evaluate(() => [...new Set(window.__agyCdpTabs)]), [3]);
+  }),
+);
+
 run('이어서 하기: 원문 전체와 직전 진행 내역을 새 실행에 넘기고, 이미 보낸 이전 턴은 다시 싣지 않는다', () => {
   const received = [];
   const longGoal = `${'쿠팡에서 무선 이어폰을 찾아 조건별로 정리한다. '.repeat(8)}마지막에 추천 하나와 이유를 알려 줘`;
