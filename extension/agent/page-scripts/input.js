@@ -14,6 +14,8 @@ export function buildFocusAndSelectScript(ref, append = false, preTypeToken = ''
     highlight(el);
     ignoreError(() => { el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" }); });
     el.focus();
+    const blocked = (${createInteractionScope.toString()})()(el);
+    if (blocked) return { ok: false, reason: 'interaction_blocked', detail: blocked };
     if (el.getRootNode().activeElement !== el) return { ok: false, reason: 'not_focusable' };
     const previousValue = 'value' in el ? String(el.value || '') : (el.textContent || '');
     const previousEditorText = ${append === true} && el.isContentEditable ? el.innerText : undefined;
@@ -165,13 +167,15 @@ export function buildFormInputScript(ref, text, option, checked) {
     const el = findRef();
     if (!el) return { ok: false, reason: 'not_found' };
     const createInteractionScope = ${createInteractionScope.toString()};
-    const blocked = createInteractionScope()(el);
+    let blocked = createInteractionScope()(el);
     if (blocked) return { ok: false, reason: 'interaction_blocked', detail: blocked };
     const text = ${textJson};
     const option = ${optionJson};
     const checked = ${checkedJson};
     ignoreError(() => { el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); });
     ignoreError(() => el.focus());
+    blocked = createInteractionScope()(el);
+    if (blocked) return { ok: false, reason: 'interaction_blocked', detail: blocked };
     const nextFrame = () => new Promise((resolve) => {
       const timer = setTimeout(resolve, 100);
       requestAnimationFrame(() => {
@@ -180,10 +184,6 @@ export function buildFormInputScript(ref, text, option, checked) {
       });
     });
     const type = (el.getAttribute('type') || '').toLowerCase();
-    if (type === 'checkbox' || type === 'radio' || el.tagName === 'SELECT') {
-      const blocked = createInteractionScope()(el);
-      if (blocked) return { ok: false, reason: 'interaction_blocked', detail: blocked };
-    }
     if (type === 'checkbox' || type === 'radio') {
       if (typeof checked !== 'boolean') return { ok: false, reason: 'needs_checked' };
       if (el.checked === checked) return { ok: true, checked: !!el.checked };

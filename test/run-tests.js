@@ -19883,6 +19883,48 @@ async function testIgnoreErrorHelpersAndInjectedScriptScope() {
       assert.deepStrictEqual(inside.res, checkbox ? { ok: true, checked: true } : { ok: true, value: 'b' });
     }
   }
+  for (const opensOnFocus of [1, 2]) {
+    let focusCount = 0;
+    const rect = { left: 0, top: 0, right: 100, bottom: 100, width: 100, height: 100 };
+    const dialog = {
+      tagName: 'DIALOG',
+      matches: (selector) => selector === '[aria-modal="true"]',
+      getBoundingClientRect: () => rect,
+      checkVisibility: () => true,
+    };
+    const input = {
+      tagName: 'INPUT',
+      type: 'text',
+      value: 'original',
+      style: {},
+      matches: () => false,
+      getAttribute: () => null,
+      getBoundingClientRect: () => rect,
+      getRootNode: () => doc,
+      focus() {
+        focusCount += 1;
+        doc.activeElement = this;
+      },
+    };
+    const doc = {
+      querySelector: () => input,
+      querySelectorAll: (selector) => selector === '*' && focusCount >= opensOnFocus ? [input, dialog] : [input],
+      elementFromPoint: () => dialog,
+    };
+    input.ownerDocument = doc;
+    const controller = new CdpController();
+    const target = { tabId: 1 };
+    controller.withSession = async (_tabId, run) => run(target);
+    controller.scopeStrict = async () => ({ ok: true, scoped: { target } });
+    controller.evaluate = async (_target, script) => new Function('document', 'setTimeout', `return ${script}`)(doc, () => undefined);
+    const commands = [];
+    controller.sendCommand = async (_target, method) => { commands.push(method); };
+
+    const result = await controller.formInput(1, { ref: 2, text: 'replacement' });
+    assert.deepStrictEqual(result, { ok: false, reason: 'interaction_blocked', detail: 'modal' });
+    assert.strictEqual(focusCount, opensOnFocus);
+    assert.deepStrictEqual(commands, []);
+  }
   {
     for (const [text, innerText, expected] of [
       [' ', '', false],
