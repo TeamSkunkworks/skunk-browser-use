@@ -1,14 +1,8 @@
-import { readFile } from 'node:fs/promises';
-import path from 'node:path';
 import { createAgentProcessScope, runAgentProcess } from './agent-process.js';
 
 const AUTH_FAILURE = /\b(?:not logged in|please (?:run )?\/?login|authentication (?:failed|required)|invalid api key|failed to authenticate|unauthorized|oauth token (?:has )?expired)\b/i;
 const MISSING_SESSION = /no (?:saved )?(?:conversation|session) found|(?:conversation|session) not found/i;
 const SESSION_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-const IMAGE_TYPES = new Map([
-  ['.gif', 'image/gif'], ['.jpeg', 'image/jpeg'], ['.jpg', 'image/jpeg'],
-  ['.png', 'image/png'], ['.webp', 'image/webp'],
-]);
 
 async function checkStatus({ cli }) {
   if (!cli) {
@@ -56,12 +50,9 @@ function isToolBlock(type) {
     type.endsWith('_tool_use') || type.endsWith('_tool_result'));
 }
 
-async function makeInput(prompt, imagePaths, signal, sessionId) {
+function makeInput(prompt, images, sessionId) {
   const content = [{ type: 'text', text: prompt }];
-  for (const file of imagePaths) {
-    const media_type = IMAGE_TYPES.get(path.extname(file).toLowerCase());
-    if (!media_type) throw new Error('Claude Code can only attach PNG, JPEG, GIF, or WebP images.');
-    const data = await readFile(file, { encoding: 'base64', signal });
+  for (const { mimeType: media_type, data } of images) {
     content.push({ type: 'image', source: { type: 'base64', media_type, data } });
   }
   return JSON.stringify({
@@ -88,17 +79,11 @@ function createTransport({ cli, cwd, model, effort }) {
   }
 
   return {
-    async request(prompt, { signal, onActivity, onReady, imagePaths = [] } = {}) {
+    async request(prompt, { signal, onActivity, onReady, images = [] } = {}) {
       const requestSignal = signal ? AbortSignal.any([processScope.signal, signal]) : processScope.signal;
       requestSignal.throwIfAborted();
       const args = sessionId ? [...baseArgs, '--resume', sessionId] : baseArgs;
-      let input;
-      try {
-        input = await makeInput(prompt, imagePaths, requestSignal, sessionId);
-      } catch (err) {
-        if (err.name === 'AbortError' && err.cause === requestSignal.reason) requestSignal.throwIfAborted();
-        throw err;
-      }
+      const input = makeInput(prompt, images, sessionId);
       let isolated = false;
       let result;
       let assistantError;

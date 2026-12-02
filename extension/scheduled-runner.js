@@ -179,6 +179,7 @@ export function createScheduledDispatcher({
 
 export function createScheduledRunner({
   submit,
+  validateOccurrence,
   locks = globalThis.navigator?.locks,
   saveWatchDigest,
   readWatchedText,
@@ -211,6 +212,13 @@ export function createScheduledRunner({
     };
 
     try {
+      if (validateOccurrence) {
+        shortcut = await validateOccurrence(shortcut);
+        if (!shortcut) {
+          reply({ accepted: false, reason: 'stale_occurrence' });
+          return;
+        }
+      }
       const resolved = resolveShortcutPrompt(shortcut.prompt);
       if (!resolved.ok) {
         reportInvalidTemplate(shortcut, shortcutId);
