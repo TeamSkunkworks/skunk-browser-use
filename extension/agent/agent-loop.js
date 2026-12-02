@@ -1423,6 +1423,8 @@ export class AgentLoop {
           this.restoreStepState(stepBackup);
           continue;
         }
+        const previousDiscardedObservations = discardedObservations;
+        discardedObservations = 0;
 
         snapshot = this.secretVault.redact(snapshot);
         const observedScopeError = this.goalTabError({ id: this.targetTabId, url: snapshot.url });
@@ -1575,11 +1577,11 @@ export class AgentLoop {
         });
         if (modelFrame && document && !(await this.observationDocumentMatches(document))) {
           this.cdpController.clearModelShot?.(this.targetTabId);
-          if (++discardedObservations >= 3) throw new Error('관찰 중 문서가 계속 바뀌어 작업을 중지했습니다.');
+          discardedObservations = previousDiscardedObservations + 1;
+          if (discardedObservations >= 3) throw new Error('관찰 중 문서가 계속 바뀌어 작업을 중지했습니다.');
           this.restoreStepState(stepBackup);
           continue;
         }
-        discardedObservations = 0;
         if (this.isStopped) break;
         if (this.pauseRequested) {
           this.restoreStepState(stepBackup);
