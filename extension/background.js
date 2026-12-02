@@ -272,10 +272,8 @@ async function checkSchedules() {
     });
     for (const item of dueList) {
       const hadPanels = dispatcher.hasPanels();
-      const shortcut = { ...item };
-      delete shortcut.occurrenceTimestamp;
-      const accepted = await dispatcher.dispatch(shortcut);
-      if (!accepted && !hadPanels) {
+      const accepted = await dispatcher.dispatch(item);
+      if (!accepted && !hadPanels && await scheduler.validateScheduledOccurrence(item)) {
         await notifier.notifyPending(item);
       }
     }

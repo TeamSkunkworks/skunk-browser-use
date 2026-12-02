@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { AgentLoop } from '../extension/agent/agent-loop.js';
+import { CdpController } from '../extension/agent/cdp-controller.js';
 import { actionSchemaFor, buildObservation, buildSessionPreamble } from '../bridge/agy-client.js';
 import { normalizeMcpAllowedHosts } from '../extension/mcp-policy.js';
 import { createMcpRunController, handleMcpPanelRequest } from '../extension/mcp-panel.js';
@@ -72,6 +73,84 @@ function harness(t, { getStorage = async () => ({}) } = {}) {
     run: (options = {}) => loop.start({ goal: 'Read the page', targetTabId: 1, bridgeClient: bridge, mcpGoal: true, scope: 'full', vision: true, screenToModel: true, runId: 'reserved-goal', ...options }),
   };
 }
+
+function dialogFixture(t, allowedHosts = []) {
+  const { loop } = harness(t);
+  const cdp = new CdpController();
+  const answers = [];
+  let emit;
+  globalThis.chrome.runtime = { lastError: null };
+  globalThis.chrome.debugger = {
+    attach: async () => {},
+    detach: async () => {},
+    onEvent: {
+      addListener(listener) { emit = listener; },
+      removeListener() {},
+    },
+    sendCommand(target, method, params, callback) {
+      if (method === 'Page.handleJavaScriptDialog') answers.push({ target, params });
+      callback({});
+    },
+  };
+  Object.assign(loop, { cdpController: cdp, mcpGoal: true, mcpAllowedHosts: allowedHosts, initialTabId: 1, targetTabId: 1 });
+  return {
+    loop, cdp, answers,
+    open(target, url, message) {
+      emit(target, 'Page.javascriptDialogOpening', { type: 'prompt', url, message });
+    },
+    async query() {
+      const snapshot = await loop.observePage();
+      return loop.buildActionQuery(snapshot, {}, '', {});
+    },
+  };
+}
+
+test('current-tab MCP goals can observe and answer a dialog on the starting tab', async (t) => {
+  const fixture = dialogFixture(t);
+  await fixture.loop.ensureDebugger(1);
+  fixture.open({ tabId: 1 }, 'https://example.com/start', 'Starting tab prompt');
+
+  const query = await fixture.query();
+  assert.equal(query.dialogMessage, 'Starting tab prompt');
+  assert.equal(query.dialogType, 'prompt');
+  assert.equal((await fixture.loop.dispatchAction({ action: 'dialog', accept: true, text: 'answer' })).ok, true);
+  assert.deepEqual(fixture.answers, [{ target: { tabId: 1 }, params: { accept: true, promptText: 'answer' } }]);
+});
+
+test('current-tab MCP goals hide and cannot answer a popup dialog even on the same host', async (t) => {
+  const fixture = dialogFixture(t);
+  await fixture.loop.ensureDebugger(1);
+  const popupUrl = 'https://example.com/popup-private';
+  fixture.open({ tabId: 1 }, 'https://example.com/start', 'Starting tab prompt');
+  assert.equal((await fixture.query()).dialogMessage, 'Starting tab prompt');
+  fixture.cdp.popupTabs.add(2);
+  fixture.open({ tabId: 2 }, popupUrl, 'Private popup prompt');
+
+  const denied = { ok: false, reason: 'mcp_tab_not_allowed' };
+  assert.deepEqual(await fixture.loop.dispatchAction({ action: 'dialog', accept: false }), denied);
+  const query = await fixture.query();
+  assert.match(query.snapshotText, /outside the MCP target scope/);
+  assert.equal(query.dialogMessage, '');
+  assert.doesNotMatch(JSON.stringify(query), /Private popup prompt|popup-private/);
+  assert.deepEqual(await fixture.cdp.withSession(1, (target) => fixture.cdp.sendCommand(target, 'Runtime.evaluate')), denied);
+  assert.deepEqual(fixture.answers, []);
+});
+
+test('MCP host limits use the dialog source, not the allowed top-level tab URL', async (t) => {
+  const fixture = dialogFixture(t, ['example.com']);
+  await fixture.loop.ensureDebugger(1);
+
+  for (const url of ['https://other.example/frame-private', undefined]) {
+    fixture.open({ tabId: 1, sessionId: 'child-frame' }, url, 'Private frame prompt');
+    const query = await fixture.query();
+    assert.match(query.snapshotText, /mcp_host_not_allowed/);
+    assert.doesNotMatch(JSON.stringify(query), /Private frame prompt|frame-private/);
+    assert.deepEqual(await fixture.loop.dispatchAction({ action: 'dialog', accept: false }), {
+      ok: false, reason: 'mcp_host_not_allowed',
+    });
+  }
+  assert.deepEqual(fixture.answers, []);
+});
 
 test('goal arguments reject unsafe limits and hosts before submitting', async () => {
   let submissions = 0;

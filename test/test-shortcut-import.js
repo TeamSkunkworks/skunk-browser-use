@@ -83,6 +83,36 @@ test('imported recurring schedule does not fire for an occurrence that already p
   assert.deepEqual(await dueIds(s, at(11, 9, 0)), [saved.id]);
 }));
 
+test('enabling an imported schedule preserves both shortcuts and skips old occurrences on every enable', () => withScheduler(async (s) => {
+  const [morning, other] = await s.importShortcuts([
+    incoming('/morning', { prompt: 'Summarize {{topic|news}}', schedule: { enabled: false, type: 'daily', time: '09:00' } }),
+    incoming('/other', { schedule: { enabled: false, type: 'daily', time: '10:00' } }),
+  ], at(10, 8));
+  await s.setScheduleEnabled(morning.id, true, at(10, 14));
+  assert.deepEqual(await dueIds(s, at(10, 14)), []);
+  assert.deepEqual(await dueIds(s, at(11, 9)), [morning.id]);
+  await s.markExecuted(morning.id, at(11, 9));
+  await s.setScheduleEnabled(morning.id, false, at(11, 10));
+  assert.deepEqual(await dueIds(s, at(12, 9)), []);
+  await s.setScheduleEnabled(morning.id, true, at(12, 14));
+  assert.deepEqual(await dueIds(s, at(12, 14)), []);
+  assert.deepEqual(await dueIds(s, at(13, 10)), [morning.id]);
+  assert.deepEqual(await s.getShortcuts(at(13, 10)), [{
+    ...morning,
+    updatedAt: at(12, 14).getTime(),
+    schedule: { ...morning.schedule, enabled: true, lastRunTimestamp: at(12, 9).getTime() },
+  }, other]);
+}));
+
+test('an imported one-time schedule cannot be enabled after its scheduled time', () => withScheduler(async (s) => {
+  const [item] = await s.importShortcuts([
+    incoming('/once', { schedule: { enabled: false, type: 'once', date: '2026-11-10', time: '09:00' } }),
+  ], at(10, 8));
+  await assert.rejects(s.setScheduleEnabled(item.id, true, at(10, 9)), RangeError);
+  assert.deepEqual(await s.getShortcuts(at(10, 9)), [item]);
+  assert.deepEqual(await dueIds(s, at(10, 10)), []);
+}));
+
 test('imported schedule discards the exporter run record and recomputes its baseline', () => withScheduler(async (s) => {
   await s.importShortcuts([incoming('/morning', {
     schedule: {

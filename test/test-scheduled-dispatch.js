@@ -98,6 +98,68 @@ for (const transport of ['port', 'sendMessage']) {
   });
 }
 
+for (const change of ['edit', 'delete', 'disable', 'expire', 'next occurrence', 'none']) {
+  test(`a queued occurrence is rechecked after the first reply: ${change}`, async (t) => {
+    let store = {};
+    const previous = globalThis.chrome;
+    globalThis.chrome = { storage: { local: {
+      get: async () => structuredClone(store),
+      set: async (items) => { store = { ...store, ...structuredClone(items) }; },
+    } } };
+    t.after(() => { globalThis.chrome = previous; });
+
+    const scheduler = new SchedulerManager();
+    const savedAt = new Date(2026, 10, 6, 8);
+    let now = new Date(2026, 10, 6, 9);
+    for (const id of ['first', 'second']) {
+      await scheduler.saveShortcut({
+        id, command: `/${id}`, prompt: id,
+        schedule: { enabled: true, type: 'interval', startTime: '09:00', endTime: '10:00', intervalHours: 1 },
+      }, savedAt);
+    }
+    const due = await scheduler.checkDueSchedules(now);
+    const submitted = [];
+    let releaseFirst;
+    let firstEntered;
+    const firstStarted = new Promise((resolve) => { firstEntered = resolve; });
+    const runner = createScheduledRunner({
+      locks: null,
+      validateOccurrence: (item) => scheduler.validateScheduledOccurrence(item, now),
+      submit: async (prompt, options) => {
+        submitted.push(prompt);
+        if (prompt === 'first') {
+          await new Promise((resolve) => {
+            releaseFirst = resolve;
+            firstEntered();
+          });
+        }
+        options.onStarted();
+      },
+    });
+    const dispatcher = createScheduledDispatcher({
+      timeoutMs: 0,
+      sendMessage: (message, reply) => runner.run(message.shortcut, reply),
+    });
+    const results = [];
+    const dispatch = (async () => {
+      for (const item of due) results.push(await dispatcher.dispatch(item));
+    })();
+    await firstStarted;
+    const second = (await scheduler.getShortcuts(now)).find((item) => item.id === 'second');
+    if (change === 'edit') await scheduler.saveShortcut({ ...second, prompt: 'edited' }, now);
+    if (change === 'delete') await scheduler.deleteShortcut(second.id);
+    if (change === 'disable') {
+      await scheduler.saveShortcut({ ...second, schedule: { ...second.schedule, enabled: false } }, now);
+    }
+    if (change === 'expire') now = new Date(2026, 10, 6, 10, 1);
+    if (change === 'next occurrence') now = new Date(2026, 10, 6, 10);
+    releaseFirst();
+    await dispatch;
+    assert.deepEqual(results, [true, change === 'none']);
+    assert.deepEqual(submitted, change === 'none' ? ['first', 'second'] : ['first']);
+  });
+}
+
 test('a late refusal releases the pending reservation and permits a retry', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   let reply;
