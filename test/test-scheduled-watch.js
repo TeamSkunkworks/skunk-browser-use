@@ -137,6 +137,16 @@ test('watch read rejects a page redirected to another host and still closes its 
   assert.deepEqual(tabs.removed, [7]);
 });
 
+test('watch read rejects a port change after load and closes its tab', async () => {
+  const url = 'https://example.com:8443/news';
+  const tabs = fakeTabs(url);
+  await assert.rejects(
+    readWatchedDigest({ url, tabs, readText: async () => watchPage('price: 20', 'https://example.com:9443/news') }),
+    { watchReason: 'redirect' },
+  );
+  assert.deepEqual(tabs.removed, [7]);
+});
+
 test('watch read fails when the page never finishes loading and closes its tab', async () => {
   const tabs = fakeTabs('https://example.com/news', 'loading');
   await assert.rejects(

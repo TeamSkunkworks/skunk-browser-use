@@ -47,12 +47,12 @@ async function waitForComplete(tabs, tabId, timeoutMs, pollMs) {
 export async function readWatchedSnapshot({ url, phrase, selector, tabs, readText, timeoutMs = LOAD_TIMEOUT_MS, pollMs = LOAD_POLL_MS }) {
   const tab = await tabs.create({ url, active: false });
   try {
-    const expectedHost = new URL(url).hostname;
+    const expectedHost = new URL(url).host;
     const checkHost = (host) => {
       if (host !== expectedHost) throw Object.assign(new Error(`감시 페이지가 다른 호스트(${host})로 이동했습니다.`), { watchReason: 'redirect' });
     };
     const loaded = await waitForComplete(tabs, tab.id, timeoutMs, pollMs);
-    checkHost(new URL(loaded.url).hostname);
+    checkHost(new URL(loaded.url).host);
     const snapshot = await readText(tab.id, selector);
     let snapshotUrl;
     try {
@@ -61,7 +61,7 @@ export async function readWatchedSnapshot({ url, phrase, selector, tabs, readTex
     } catch {
       throw Object.assign(new Error('감시할 페이지 본문을 읽지 못했습니다.'), { watchReason: 'unreadable' });
     }
-    checkHost(snapshotUrl.hostname);
+    checkHost(snapshotUrl.host);
     const { text } = snapshot;
     if (selector && text === null) throw Object.assign(new Error('감시 영역 선택자와 맞는 요소가 없습니다.'), { watchReason: 'selector' });
     if (typeof text !== 'string') throw Object.assign(new Error('감시할 페이지 본문을 읽지 못했습니다.'), { watchReason: 'unreadable' });
