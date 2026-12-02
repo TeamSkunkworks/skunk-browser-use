@@ -1837,6 +1837,13 @@ export class CdpController {
             finish(reject, new Error(chrome.runtime.lastError.message));
             return;
           }
+          if (settled && method === 'Page.printToPDF' && params.transferMode === 'ReturnAsStream'
+              && typeof result?.stream === 'string' && result.stream) {
+            void ignoreErrorAsync(() => this.sendCommand(
+              target, 'IO.close', { handle: result.stream }, undefined, { allowDuringDialog: true },
+            ));
+            return;
+          }
           finish(resolve, result);
         });
       } catch (err) {

@@ -231,3 +231,34 @@ test('attach rejected by another debugger is not recorded as an attached session
   assert.equal(controller.session, null);
   assert.deepEqual(changes, []);
 });
+
+test('savePdf closes a stream returned after the print command times out', async (t) => {
+  const previousChrome = globalThis.chrome;
+  t.after(() => { globalThis.chrome = previousChrome; });
+  const controller = new CdpController();
+  const target = { tabId: 42, sessionId: 'pdf-session' };
+  controller.withSession = (_tabId, work) => work(target);
+  controller.commandTimeoutMs = 1;
+  const calls = [];
+  let replyToPrint;
+  globalThis.chrome = {
+    runtime: {},
+    debugger: {
+      sendCommand: (commandTarget, method, params, cb) => {
+        calls.push({ target: commandTarget, method, params });
+        if (method === 'Page.printToPDF') replyToPrint = cb;
+        else cb({});
+      },
+    },
+  };
+
+  assert.deepEqual(await controller.savePdf(target.tabId), {
+    ok: false,
+    reason: 'CDP 응답 시간 초과: Page.printToPDF',
+  });
+  replyToPrint({ stream: 'late-pdf-stream' });
+  assert.deepEqual(calls, [
+    { target, method: 'Page.printToPDF', params: { transferMode: 'ReturnAsStream' } },
+    { target, method: 'IO.close', params: { handle: 'late-pdf-stream' } },
+  ]);
+});
