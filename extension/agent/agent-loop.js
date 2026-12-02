@@ -1360,7 +1360,7 @@ export class AgentLoop {
         if (this.isStopped) break;
         const protectObservation = this.confirmRiskyActions || this.riskyHostRules.some((rule) => rule.mode !== 'allow');
         const tabUrl = tab.url;
-        const candidate = protectObservation ? await this.observationDocument() : null;
+        const candidate = await this.observationDocument();
         const document = candidate?.id ? candidate : null;
         if (this.isStopped) break;
         if (protectObservation && !document) throw new Error('관찰할 문서를 확인하지 못했습니다.');
@@ -1417,12 +1417,14 @@ export class AgentLoop {
           this.stepMetric.snapshotMs = Date.now() - snapshotStartedAt;
         }
 
-        const snapshotMatches = !document || originKeyOf(snapshot.url) === observedOrigin;
+        const snapshotMatches = !protectObservation || originKeyOf(snapshot.url) === observedOrigin;
         let modelFrame;
-        if (protectObservation && snapshotMatches && !this.needsPlanApproval && !this.isStopped && !this.pauseRequested) {
-          modelFrame = await this.captureModelFrame({ skipCapture: !document || Boolean(this.observeFailureReason) });
+        if (snapshotMatches && !this.needsPlanApproval && !this.isStopped && !this.pauseRequested) {
+          modelFrame = await this.captureModelFrame({ skipCapture: Boolean(this.observeFailureReason) });
         }
-        const documentMatches = !document || (snapshotMatches && await this.observationDocumentMatches(document));
+        const documentMatches = document
+          ? snapshotMatches && await this.observationDocumentMatches(document)
+          : Boolean(this.observeFailureReason) || typeof this.cdpController.readMainDocument !== 'function';
         if (this.isStopped) break;
         if (!documentMatches) {
           this.cdpController.clearModelShot?.(this.targetTabId);
@@ -1578,7 +1580,6 @@ export class AgentLoop {
           if (planFailure?.paused) await this.enterPause();
           continue;
         }
-        if (!protectObservation) modelFrame = await this.captureModelFrame();
         if (this.isStopped) break;
         if (this.pauseRequested) {
           this.restoreStepState(stepBackup);
@@ -1756,6 +1757,11 @@ export class AgentLoop {
           this.onStatusChange({ status: 'running', text: `Step ${this.currentStep} 페이지를 벗어나는 중` });
           continue;
         }
+        if (document && !await this.observationDocumentMatches(document)) {
+          this.cdpController.clearModelShot?.(this.targetTabId);
+          continue;
+        }
+        if (this.isStopped) break;
 
         let targetElement = null;
         if (action.ref && snapshot.interactiveElements) {
@@ -1780,7 +1786,7 @@ export class AgentLoop {
 
         if (actionType === 'batch') {
           this.replayRecordingInvalid = true;
-          const batchResult = await this.runBatch(snapshot, action, modelReason);
+          const batchResult = await this.runBatch(snapshot, action, modelReason, document);
           if (batchResult?.aborted) {
             this.stop();
             return batchResult.outcome
@@ -1808,6 +1814,11 @@ export class AgentLoop {
         if (riskyDecision.status === 'skip' || riskyDecision.status === 'blocked') {
           continue;
         }
+        if (protectObservation && document && !await this.observationDocumentMatches(document)) {
+          this.cdpController.clearModelShot?.(this.targetTabId);
+          continue;
+        }
+        if (this.isStopped) break;
 
         try {
           const outcome = await this.timeAction('actionMs', () => this.executeAction(action, targetElement));
@@ -1867,7 +1878,7 @@ export class AgentLoop {
     }
   }
 
-  async runBatch(snapshot, action, modelReason) {
+  async runBatch(snapshot, action, modelReason, document) {
     const subActions = Array.isArray(action?.actions) ? action.actions : [];
     const scopeError = this.actionScopeError(action) || this.goalActionError(action);
     if (scopeError) {
@@ -1906,6 +1917,12 @@ export class AgentLoop {
         }
         return { ok: false };
       }
+      if (document && !await this.observationDocumentMatches(document)) {
+        this.cdpController.clearModelShot?.(initialTabId);
+        this.recordBatchInterruption(snapshot, `Stopped after ${i}/${total} actions: document changed. Remaining actions were not run.`);
+        return { ok: false, interrupted: true };
+      }
+      if (this.isStopped) return { ok: false };
 
       let outcome;
       let failed = false;
@@ -1957,10 +1974,13 @@ export class AgentLoop {
           if (currentUrl) batchCurrentUrl = currentUrl;
           if (currentUrl && !urlsEqualIgnoreHash(snapshot?.url, currentUrl)) {
             interruption = 'page navigated';
+          } else if (document && !await this.observationDocumentMatches(document)) {
+            interruption = 'document changed';
           }
         }
 
         if (interruption) {
+          this.cdpController.clearModelShot?.(initialTabId);
           this.recordBatchInterruption(snapshot, `Stopped after ${i + 1}/${total} actions: ${interruption}. Remaining actions were not run.`);
           return { ok: false, interrupted: true };
         }

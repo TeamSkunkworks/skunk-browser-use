@@ -2511,6 +2511,52 @@ for (const race of ['snapshot', 'screenshot', 'same-url screenshot']) {
   });
 }
 
+for (const replacement of ['form submission', 'reload during model query']) {
+  test(`same-URL ${replacement} discards pending input and observes the replacement`, async () => {
+    const tabId = 499;
+    const url = 'https://example.com/form';
+    setupMockChrome([{ id: tabId, url, title: 'Form' }]);
+    const cdp = new MockCdpController();
+    const batch = replacement === 'form submission';
+    let documentId = 'original';
+    cdp.readMainDocument = async () => ({ id: documentId, url });
+    cdp.takeSnapshot = async () => ({
+      url,
+      visibleText: documentId,
+      interactiveElements: [{ ref: 1, tag: 'button', text: 'Submit' }],
+    });
+    cdp.captureModelShot = async () => documentId === 'original' ? 'QUJD' : 'REVG';
+    cdp.getModelShotInfo = () => null;
+    const click = cdp.click.bind(cdp);
+    cdp.click = async (...args) => {
+      await click(...args);
+      documentId = 'replacement';
+    };
+    const bridge = new MockBridgeClient([
+      batch ? { action: 'batch', actions: [{ action: 'click', ref: 1 }, { action: 'press_key', key: 'Enter' }] }
+        : { action: 'click_at', x: 20, y: 20 },
+      { action: 'done', message: '완료' },
+    ]);
+    const queryAction = bridge.queryAction.bind(bridge);
+    bridge.queryAction = async (query) => {
+      const response = await queryAction(query);
+      if (!batch && bridge.queries.length === 1) documentId = 'replacement';
+      return response;
+    };
+    const loop = new AgentLoop({ cdpController: cdp, confirmRiskyActions: false });
+    const result = await loop.start({ goal: '폼 확인', targetTabId: tabId, bridgeClient: bridge, scope: 'local-read', screenToModel: true });
+
+    assert.equal(result.success, true);
+    assert.deepStrictEqual(cdp.executedActions.map(({ type }) => type), batch ? ['click'] : []);
+    assert.deepStrictEqual(bridge.queries.map(({ snapshotText, screenshot }) => [snapshotText, screenshot?.data]), [
+      ['original', 'QUJD'],
+      ['replacement', 'REVG'],
+    ]);
+    if (batch) assert.ok(loop.history.some(({ action, status, reason }) =>
+      action === 'batch' && status === 'interrupted' && /document changed/.test(reason)));
+  });
+}
+
 test('Scenarios 45-48: confirmRiskyActions confirmations, scheduled needs_confirm, and bypass paths', async () => {
   console.log('[Scenario 45] confirmRiskyActions pauses before risky actions and handles allow, skip, stop, and allowedHosts');
   {
