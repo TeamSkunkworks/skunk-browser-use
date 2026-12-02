@@ -197,13 +197,28 @@ export function getPageFingerprintScript({ externalFrames = false } = {}) {
     return JSON.stringify([clip.left, clip.right, clip.top, clip.bottom, clip.collapsed]);
   }
   const blockedBy = (${createInteractionScope.toString()})();
-  const CONTROL_SELECTOR = 'button,a,input,textarea,select,summary,th[aria-sort],[role],[tabindex],[onclick],[contenteditable],[data-agy-ref]';
+  const CONTROL_SELECTOR = 'button,a,input,textarea,select,summary,th[aria-sort],[role],[tabindex],[onclick],[contenteditable],[data-agy-ref]'
+    + (externalFrames ? ',meter,progress' : '');
   ${customRolePagePrelude()}
   let framesLeft = PAGE_FRAME_LIMIT;
   let unreadableFrame = false;
+  let controlsTruncated = false;
   let needsExternalFrames = false;
   const externalFrameUrls = [];
   let roleCandidateCount = 0;
+  const identityKey = Symbol.for('agy.snapshotFingerprintIdentity');
+  const identities = externalFrames
+    ? (window[identityKey] ??= { ids: new WeakMap(), lastId: 0 })
+    : null;
+  function identity(node) {
+    if (!node) return 0;
+    let id = identities.ids.get(node);
+    if (id === undefined) {
+      id = ++identities.lastId;
+      identities.ids.set(node, id);
+    }
+    return id;
+  }
   function documentKey(doc, href, depth) {
     const scroller = doc.scrollingElement;
     let sample = '';
@@ -219,6 +234,12 @@ export function getPageFingerprintScript({ externalFrames = false } = {}) {
     }
     const controls = [];
     const clipKeys = [];
+    let cacheKey = '';
+    if (identities) {
+      let active = doc.activeElement;
+      while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+      cacheKey = JSON.stringify([identity(doc), doc.defaultView?.performance?.timeOrigin, identity(active)]);
+    }
     const roots = [doc];
     const shadowTexts = [];
     let undefinedCustomElements = 0;
@@ -237,13 +258,21 @@ export function getPageFingerprintScript({ externalFrames = false } = {}) {
     for (const root of roots) {
       registerCollapsedPanels(root);
       for (const el of root.querySelectorAll(CONTROL_SELECTOR)) {
-        if (nodes.length >= PAGE_CHANGE_CONTROL_LIMIT) break;
+        if (nodes.length >= PAGE_CHANGE_CONTROL_LIMIT) {
+          controlsTruncated = true;
+          break;
+        }
         nodes.push(el);
       }
     }
     for (const el of nodes) {
       const r = el.getBoundingClientRect();
-      clipKeys.push(JSON.stringify([clippingKey(el), el.getAttribute('type'), el.getAttribute('formaction'), el.form?.getAttribute('action'), el.baseURI, el.form?.baseURI]));
+      const clipKey = [clippingKey(el), el.getAttribute('type'), el.getAttribute('formaction'), el.form?.getAttribute('action'), el.baseURI, el.form?.baseURI];
+      if (identities) {
+        clipKey.push(identity(el), el.getAttribute('aria-valuetext'), el.getAttribute('aria-valuenow'),
+          el.getAttribute('aria-valuemin'), el.getAttribute('aria-valuemax'), el.min, el.max);
+      }
+      clipKeys.push(JSON.stringify(clipKey));
       const shown = r.width >= 1 && r.height >= 1 && !blockedBy(el);
       controls.push({
         tag: String(el.tagName || '').toLowerCase(),
@@ -308,12 +337,11 @@ export function getPageFingerprintScript({ externalFrames = false } = {}) {
         frameKeys.push(\`[\${shown ? 1 : 0},\${Math.round(r.top)},\${Math.round(r.left)},\${frameClip}]\${documentKey(inner, String(inner.URL || ''), depth + 1)}\`);
       }
     }
-    const baseKey = \`\${key}|u\${undefinedCustomElements}\`;
+    const baseKey = \`\${key}|u\${undefinedCustomElements}|\${cacheKey}\`;
     return frameKeys.length ? \`\${baseKey}{\${frameKeys.join('}{')}}\` : baseKey;
   }
   const key = documentKey(document, String(location.href || ''), 0);
-  const generation = externalFrames ? String(document.defaultView?.performance?.timeOrigin || '') : '';
-  const fingerprint = unreadableFrame ? '' : \`\${document.visibilityState}|\${generation}|\${key}\`;
+  const fingerprint = unreadableFrame || (externalFrames && controlsTruncated) ? '' : \`\${document.visibilityState}|\${key}\`;
   return externalFrames ? { fingerprint, needsExternalFrames, roleCandidateCount, url: String(location.href || ''), externalFrameUrls } : fingerprint;
 })()`;
 }
