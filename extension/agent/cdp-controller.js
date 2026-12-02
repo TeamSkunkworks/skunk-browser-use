@@ -4655,27 +4655,51 @@ export class CdpController {
   }
 
   async settleHiddenPage(target, { since, quietMs, started, limit }) {
-    const armed = await this.evaluate(target, buildSettleWatchScript()).then(() => true, () => false);
-    const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    const deadline = started + limit;
+    const token = crypto.randomUUID();
+    const watchOptions = { deadline };
+    let armed = false;
+    let cleanup = false;
+    let outcome = 'timeout';
     try {
-      while (Date.now() - started < limit) {
-        if (this.hasBlockingDialog()) return 'dialog';
+      try {
+        armed = await this.evaluate(target, buildSettleWatchScript(token, deadline), watchOptions) === true;
+        cleanup = armed;
+      } catch (err) {
+        cleanup = Boolean(err?.isCommandTimeout);
+      }
+      while (Date.now() < deadline) {
+        if (this.hasBlockingDialog()) {
+          outcome = 'dialog';
+          break;
+        }
         const now = Date.now();
         const inflight = this.blockingRequestCount({ since, now });
         const networkQuiet = networkIsQuiet({ inflight, lastEventAt: this.lastNetAt, now, quietMs });
         const idle = armed
-          ? await this.evaluate(target, buildSettleReadScript(networkQuiet ? quietMs : undefined)).catch(() => -1)
+          ? await this.evaluate(target, buildSettleReadScript(networkQuiet ? quietMs : undefined, token), watchOptions).catch(() => -1)
           : -1;
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) break;
+        if (this.hasBlockingDialog()) {
+          outcome = 'dialog';
+          break;
+        }
         const domQuiet = !(idle >= 0) || idle >= quietMs;
         if (domQuiet && networkQuiet && networkIsQuiet({ inflight, lastEventAt: this.lastNetAt, now, quietMs })) {
-          return 'quiet';
+          outcome = 'quiet';
+          break;
         }
-        await pause(hiddenSettleDelayMs(idle, quietMs));
+        await new Promise((resolve) => setTimeout(resolve, Math.min(remaining, hiddenSettleDelayMs(idle, quietMs))));
       }
-      return 'timeout';
     } finally {
-      if (armed) await this.evaluate(target, buildSettleStopScript()).catch(logIgnored);
+      if (cleanup) {
+        const remaining = deadline - Date.now();
+        const stopped = this.evaluate(target, buildSettleStopScript(token), { timeoutMs: Math.max(1, remaining) }).catch(logIgnored);
+        if (remaining > 0) await stopped;
+      }
     }
+    return outcome === 'quiet' && Date.now() >= deadline ? 'timeout' : outcome;
   }
   hasBlockingDialog() {
     return Boolean(this.pendingDialog);

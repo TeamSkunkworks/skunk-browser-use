@@ -276,3 +276,56 @@ for (const phase of ['attach', 'detach']) {
     });
   }
 }
+
+for (const phase of ['install response', 'install execution', 'read', 'stop']) {
+  test(`hidden settle releases the next step when ${phase} stalls`, { timeout: 2000 }, async (t) => {
+    const window = {};
+    const document = {
+      documentElement: { nodeType: 1, querySelectorAll: () => [] },
+      visibilityState: 'hidden',
+      addEventListener() {},
+      removeEventListener() {},
+    };
+    const page = { window, document, performance, MutationObserver: class {
+      observe() {}
+      disconnect() {}
+    } };
+    const execute = ({ params }) => runInNewContext(params.expression, page);
+    let release;
+    let nextInstalled;
+    const { ctl } = harness(t, (call) => {
+      const { expression } = call.params;
+      const stage = expression.includes('const root = document.documentElement') ? 'install'
+        : expression.includes('const idle = performance.now() - watch.at') ? 'read'
+          : expression.includes('watch.obs.disconnect()') ? 'stop' : 'visibility';
+      const replyValue = (value) => call.callback({ result: { value } });
+      if (!release && (phase === stage || phase.startsWith(`${stage} `))) {
+        if (phase === 'install response') {
+          const value = execute(call);
+          release = () => replyValue(value);
+        } else {
+          release = () => replyValue(execute(call));
+        }
+      } else {
+        replyValue(execute(call));
+        if (stage === 'install') nextInstalled?.resolve(window.__agySettleWatch);
+      }
+    });
+    ctl.commandTimeoutMs = 1000;
+    const started = performance.now();
+    assert.equal(await ctl.waitForSettle(1, { timeoutMs: 100, quietMs: 20 }), 'timeout');
+    assert.ok(performance.now() - started < 500);
+    assert.equal(typeof release, 'function');
+    if (phase !== 'stop') assert.equal(window.__agySettleWatch, undefined);
+
+    nextInstalled = Promise.withResolvers();
+    const next = ctl.waitForSettle(1, { timeoutMs: 500, quietMs: 20 });
+    const nextWatch = window.__agySettleWatch;
+    const activeWatch = await nextInstalled.promise;
+    release();
+    assert.equal(window.__agySettleWatch, activeWatch);
+    assert.notEqual(activeWatch, nextWatch);
+    assert.equal(await next, 'quiet');
+    assert.equal(window.__agySettleWatch, undefined);
+  });
+}
