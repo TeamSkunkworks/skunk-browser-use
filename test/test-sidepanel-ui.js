@@ -99,6 +99,10 @@ function installChromeStub({ tab, storage, contextGoal }) {
         get: async (keys) => pick(keys),
         set: async (items) => {
           Object.assign(store, clone(items));
+          const changes = Object.fromEntries(['bridgePort', 'bridgeToken']
+            .filter((key) => Object.hasOwn(items, key))
+            .map((key) => [key, { newValue: items[key] }]));
+          if (Object.keys(changes).length) chrome.storage.onChanged.emit(changes, 'local');
         },
         remove: async (keys) => {
           for (const key of [].concat(keys)) delete store[key];
@@ -2753,6 +2757,50 @@ run('설정 서랍 포트: 범위 밖·소수·빈 값은 오류를 보여 주�
   });
 });
 
+run('다른 패널에서 저장한 연결·범위·화면·기록 설정을 열린 패널과 다음 실행에 반영한다', async () => {
+  const port = await getFreePort();
+  const received = [];
+  const storage = { execScope: 'full', modelScreenEnabled: true, historyMaskInputs: false };
+  let onOldQuery;
+  const oldQuery = new Promise((resolve) => { onOldQuery = resolve; });
+  const oldBridge = bridgeHandler((ws, msg) => onOldQuery(() => ws.send(JSON.stringify({
+    type: 'action_result', id: msg.id, success: true, action: { action: 'done', message: '이전 연결 완료' },
+  }))));
+  const settings = { bridgePort: port, bridgeToken: 'updated-token', execScope: 'local-read', modelScreenEnabled: false, historyMaskInputs: true };
+  await openSidepanel({ storage, bridge: answerWith('이전 연결') }, async (sender) => {
+    await waitForReady(sender);
+    await sender.routeWebSocket(`ws://127.0.0.1:${port}/`, answerWith('새 연결'));
+    await openSidepanel({ storage, bridge: oldBridge }, async (receiver) => {
+      await waitForReady(receiver);
+      await receiver.routeWebSocket(`ws://127.0.0.1:${port}/`, recordAnswer(received, '새 연결'));
+      await submitGoal(receiver, GOAL);
+      const finishOldQuery = await oldQuery;
+      const saved = await sender.evaluate(async (items) => {
+        await chrome.storage.local.set(items);
+        return chrome.storage.local.get(Object.keys(items));
+      }, settings);
+      await receiver.evaluate(async (items) => {
+        await chrome.storage.local.set(items);
+        chrome.storage.onChanged.emit(Object.fromEntries(Object.entries(items)
+          .filter(([key]) => !['bridgePort', 'bridgeToken'].includes(key))
+          .map(([key, newValue]) => [key, { newValue }])), 'local');
+      }, saved);
+      assert.equal(await receiver.inputValue('#drawerPortInput'), String(port));
+      assert.equal(await receiver.inputValue('#drawerTokenInput'), settings.bridgeToken);
+      assert.equal(await receiver.inputValue('#composerScopeSelect'), 'local-read');
+      assert.equal(await receiver.isChecked('#drawerModelScreenToggle'), false);
+      assert.equal(await receiver.isChecked('#drawerHistoryMaskToggle'), true);
+      finishOldQuery();
+      await waitForText(receiver, '.turn-answer', '이전 연결 완료');
+      await waitForReady(receiver);
+      await submitGoal(receiver, GOAL);
+      await waitForText(receiver, '.turn-answer', '새 연결');
+      assert.equal(received[0].scope, 'local-read');
+      assert.ok(!received[0].screenshot);
+    });
+  });
+});
+
 run('연결 진단 강제 확인: 연결이 끊긴 상태에서 연결하면 agy 상태 확인을 강제로 한 번만 보낸다', async () => {
   const port = await getFreePort();
   const checks = [];
@@ -4356,7 +4404,7 @@ run('예약 실행: 회차 완료 시 파일로 저장 옵션, 첫 사용 안내
     assert.strictEqual(downloads.length, 1);
 
     await page.evaluate(async () => {
-      await chrome.storage.local.set({ secretValues: [], historyEnabled: false });
+      await chrome.storage.local.set({ secretValues: [], historyEnabled: false, historyMaskInputs: false });
     });
     const [historyOffDownload] = await Promise.all([
       page.waitForEvent('download'),
@@ -4370,6 +4418,7 @@ run('예약 실행: 회차 완료 시 파일로 저장 옵션, 첫 사용 안내
     const noHistText = fs.readFileSync(await historyOffDownload.path(), 'utf8');
     assert.match(noHistText, /기록 꺼짐 테스트/);
     assert.match(noHistText, /기록 꺼짐 저장 완료/);
+    assert.match(noHistText, /입력값 가림: 아니요/);
     assert.strictEqual(downloads.length, 2);
     assert.equal(await page.evaluate(() => window.__finishedRuns.at(-1).historyNotice), 'not_saved');
     assert.equal(await page.locator('.turn-save-notice').last().isHidden(), true);
