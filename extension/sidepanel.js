@@ -3173,7 +3173,7 @@ async function runBatchShortcut(item, rows, options = {}) {
     }));
     const saveBatch = async (inProgress, outcome) => {
       try {
-        batchThread = await runHistoryStore.recordBatch({
+        const saved = await runHistoryStore.recordBatch({
           batchId,
           threadId: batchThread?.id ?? null,
           goal: t('slash.batchSummaryGoal', { command: item.command, count: rows.length }),
@@ -3184,11 +3184,15 @@ async function runBatchShortcut(item, rows, options = {}) {
           inProgress,
           createdAt,
         });
+        if (!saved && batchThread) return false;
+        batchThread = saved;
+        return true;
       } catch (err) {
         if (err?.message) setAttachmentHint(err.message);
+        return false;
       }
     };
-    await saveBatch(true, 'stopped');
+    if (!await saveBatch(true, 'stopped')) return;
 
     let results;
     let stopReason = null;
@@ -3215,7 +3219,7 @@ async function runBatchShortcut(item, rows, options = {}) {
               if (batchState.cancelled) return false;
               if (batchThread) {
                 batchRows[i].status = 'running';
-                await saveBatch(true, 'stopped');
+                if (!await saveBatch(true, 'stopped')) return false;
               }
               return !batchState.cancelled;
             },

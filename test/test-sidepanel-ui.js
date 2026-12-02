@@ -4666,7 +4666,7 @@ run('단축키 일괄 실행: 1행 배치도 허용 호스트를 적용하고, �
       const origSet = chrome.storage.local.set.bind(chrome.storage.local);
       window.__releaseBatchSave = null;
       chrome.storage.local.set = async (items) => {
-        if (Object.values(items).some((v) => v && typeof v === 'object' && v.batch)) {
+        if (Object.values(items).some((v) => v?.batch && !v.batch.inProgress)) {
           await new Promise((resolve) => { window.__releaseBatchSave = resolve; });
         }
         return origSet(items);
@@ -4699,12 +4699,17 @@ run('단축키 일괄 실행: 1행 배치도 허용 호스트를 적용하고, �
   });
 });
 
-run('단축키 일괄 실행: recordBatch 저장 실패 시 unhandled rejection 없이 오류를 알리고 상태를 정리한다', () => {
+for (const [stage, blockedRow, expectedGoals] of [
+  ['첫 체크포인트', -1, []],
+  ['두 번째 행 체크포인트', 1, ['alpha 확인']],
+]) run(`단축키 일괄 실행: ${stage} 저장에 실패하면 남은 행을 보내지 않는다`, () => {
+  const goals = [];
   return openSidepanel({
     storage: {
       savedShortcuts: [{ id: 's1', command: '/check', title: '점검', prompt: '{{item}} 확인' }],
     },
     bridge: bridgeHandler((ws, msg) => {
+      goals.push(msg.goal);
       ws.send(JSON.stringify({
         type: 'action_result',
         id: msg.id,
@@ -4717,15 +4722,16 @@ run('단축키 일괄 실행: recordBatch 저장 실패 시 unhandled rejection 
     const pageErrors = [];
     page.on('pageerror', (err) => pageErrors.push(err.message));
     await waitForReady(page);
-    await page.evaluate(() => {
+    await page.evaluate((blockedRow) => {
       const origSet = chrome.storage.local.set.bind(chrome.storage.local);
       chrome.storage.local.set = async (items) => {
-        if (Object.values(items).some((v) => v && typeof v === 'object' && v.batch)) {
+        if (Object.values(items).some((v) => v?.batch?.inProgress &&
+          v.batch.rows.findIndex((row) => row.status === 'running') === blockedRow)) {
           throw new Error('QuotaExceededError');
         }
         return origSet(items);
       };
-    });
+    }, blockedRow);
 
     await page.fill('#promptInput', '/ch');
     await page.waitForFunction(() => !document.getElementById('slashPopup').classList.contains('hidden'), null, { timeout: WAIT_MS });
@@ -4735,8 +4741,13 @@ run('단축키 일괄 실행: recordBatch 저장 실패 시 unhandled rejection 
     await page.fill('.slash-fill-textarea', 'alpha\nbeta');
     await page.click('.slash-fill button[type="submit"]');
 
-    await waitForText(page, '.turn-answer', '완료: beta 확인');
     await waitForText(page, '#attachmentHint', 'QuotaExceededError');
+    await page.waitForFunction(() => document.getElementById('btnStop').classList.contains('hidden'), null, { timeout: WAIT_MS });
+    assert.deepStrictEqual(goals, expectedGoals);
+    const savedRows = await page.evaluate(async () => Object.values(await chrome.storage.local.get(null))
+      .find((v) => v?.batch)?.batch.rows.map((row) => [row.status, row.result]) ?? []);
+    if (blockedRow === -1) assert.deepStrictEqual(savedRows, []);
+    else assert.deepStrictEqual(savedRows, [['done', '완료: alpha 확인'], ['stopped', '']]);
     assert.deepStrictEqual(pageErrors, []);
 
     await submitGoal(page, '복구 후 실행');
