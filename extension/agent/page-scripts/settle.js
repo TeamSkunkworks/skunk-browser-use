@@ -97,10 +97,10 @@ export function buildSettleScript(quietMs, timeoutMs) {
   })`;
 }
 
-function settleWatchStopSource() {
+function settleWatchStopSource(token) {
   return `(() => {
     const watch = window.__agySettleWatch;
-    if (!watch) return false;
+    if (!watch${token === undefined ? '' : ` || watch.token !== ${JSON.stringify(token)}`}) return false;
     watch.obs.disconnect();
     document.removeEventListener('scroll', watch.onScroll, true);
     delete window.__agySettleWatch;
@@ -108,12 +108,13 @@ function settleWatchStopSource() {
   })()`;
 }
 
-export function buildSettleWatchScript() {
+export function buildSettleWatchScript(token, deadline = Infinity) {
   return `(() => {
+    if (Date.now() >= ${Number(deadline)}) return false;
     ${settleWatchStopSource()};
     const root = document.documentElement || document.body;
     ${settleObserverSource()}
-    const watch = { at: performance.now(), obs: null, onScroll: null };
+    const watch = { at: performance.now(), obs: null, onScroll: null, token: ${JSON.stringify(token)} };
     watch.obs = observe(root, () => { watch.at = performance.now(); });
     watch.onScroll = () => { watch.at = performance.now(); };
     window.__agySettleWatch = watch;
@@ -122,10 +123,10 @@ export function buildSettleWatchScript() {
   })()`;
 }
 
-export function buildSettleReadScript(quietMs = Infinity) {
+export function buildSettleReadScript(quietMs = Infinity, token) {
   return `(() => {
     const watch = window.__agySettleWatch;
-    if (!watch) return -1;
+    if (!watch${token === undefined ? '' : ` || watch.token !== ${JSON.stringify(token)}`}) return -1;
     const idle = performance.now() - watch.at;
     if (idle >= ${Number(quietMs)} && watch.obs.refresh()) {
       watch.at = performance.now();
@@ -135,6 +136,6 @@ export function buildSettleReadScript(quietMs = Infinity) {
   })()`;
 }
 
-export function buildSettleStopScript() {
-  return settleWatchStopSource();
+export function buildSettleStopScript(token) {
+  return settleWatchStopSource(token);
 }
