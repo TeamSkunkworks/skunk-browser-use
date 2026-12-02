@@ -15,7 +15,7 @@ import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, invalidateAgyStatusC
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from '../extension/agent/ignore-error.js';
 import { flattenFrameTree, formatConsoleRow, networkIsQuiet, hiddenSettleDelayMs, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, findUploadAcceptMismatch, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, scrubSnapshotOutput, keyDescriptor, modifierBits, splitKeyCombo, MAX_CHILD_FRAMES, MAX_FRAME_CONCURRENCY, FRAME_READ_TIMEOUT_MS } from '../extension/agent/cdp-controller.js';
 import { buildHoverScript, buildResolveAndClickScript } from '../extension/agent/page-scripts/click.js';
-import { buildFocusAndSelectScript, buildFormInputScript, buildReadValueScript } from '../extension/agent/page-scripts/input.js';
+import { buildFocusAndSelectScript, buildFormInputScript, buildReadValueScript, buildTypedTextCheckScript } from '../extension/agent/page-scripts/input.js';
 import { buildExtractTableScript, buildFindScript, buildFindSearchScript, buildReadTextScript } from '../extension/agent/page-scripts/read.js';
 import { buildPageScript, buildSiteToolScript, buildWaitProbeScript } from '../extension/agent/page-scripts/control.js';
 import { buildDropTargetScript, buildFileInputScript } from '../extension/agent/page-scripts/upload.js';
@@ -19513,6 +19513,7 @@ async function testIgnoreErrorHelpersAndInjectedScriptScope() {
   {
     const runSelectScript = (revertOnChange) => {
       let selectedIndex = 0;
+      const events = [];
       const makeOpt = (idx, value, label) => ({
         value,
         label,
@@ -19536,6 +19537,7 @@ async function testIgnoreErrorHelpersAndInjectedScriptScope() {
         scrollIntoView: () => {},
         focus: () => {},
         dispatchEvent(ev) {
+          events.push([ev.type, ev.bubbles, ev.composed]);
           if (ev.type === 'change' && revertOnChange) {
             options[0].selected = true;
           }
@@ -19555,8 +19557,8 @@ async function testIgnoreErrorHelpersAndInjectedScriptScope() {
       )(
         fakeDoc,
         (cb) => setTimeout(cb, 0),
-        class FakeEvent { constructor(type, init) { this.type = type; this.bubbles = Boolean(init?.bubbles); } },
-      ).then((res) => ({ res, value: selectEl.value }));
+        Event,
+      ).then((res) => ({ res, value: selectEl.value, events }));
     };
     const reverted = await runSelectScript(true);
     assert.deepStrictEqual(reverted.res, { ok: false, reason: 'not_applied' });
@@ -19564,6 +19566,25 @@ async function testIgnoreErrorHelpersAndInjectedScriptScope() {
     const applied = await runSelectScript(false);
     assert.deepStrictEqual(applied.res, { ok: true, value: 'b' });
     assert.strictEqual(applied.value, 'b');
+    assert.deepStrictEqual(applied.events, [['input', true, true], ['change', true, false]]);
+  }
+  {
+    for (const [text, innerText, expected] of [
+      [' ', '', false],
+      ['hello world', 'helloworld', false],
+      ['hello  world', 'hello world', false],
+      ['hello\nworld', 'hello world', false],
+      ['hello\r\n\r\nworld ', 'hello\n\nworld\u00a0', true],
+      ['hello\n\nworld', 'hello\n\n\nworld', true],
+      ['hello\n\nworld', 'hello\nworld', false],
+      ['hello\n\nworld', 'hello \n\n\nworld', false],
+    ]) {
+      const editor = { isContentEditable: true, innerText, textContent: innerText };
+      const check = new Function('document', `return ${buildTypedTextCheckScript(2, text, '', true, true)}`);
+      const result = check({ querySelector: () => editor });
+      assert.strictEqual(result.applied, expected, JSON.stringify({ text, innerText }));
+      if (!expected) assert.strictEqual(result.reason, 'value_rejected');
+    }
   }
   assert.strictEqual(outcome, 'quiet');
   assert.strictEqual(disconnected, 1);

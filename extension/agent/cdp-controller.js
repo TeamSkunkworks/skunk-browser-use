@@ -4437,7 +4437,7 @@ export class CdpController {
     }
     if (focused && focused.ok === false) return focused;
 
-    const expectedText = append === true ? (focused?.previousValue || '') + (text || '') : text;
+    const expectedText = append === true ? (focused?.previousEditorText ?? focused?.previousValue ?? '') + (text || '') : text;
     const replacePlain = !scoped.secretInput && append !== true;
     const secretMarker = scoped.secretInput ? focused?.secretMarker || crypto.randomUUID() : '';
     const tabId = scoped.target.tabId;
