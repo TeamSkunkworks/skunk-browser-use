@@ -20,7 +20,11 @@ function metricTable(rows) {
   const keys = [...new Set(rows.flatMap((row) => Object.keys(row)))];
   const cell = (value) => String(value ?? '—').replaceAll('|', '\\|').replaceAll('\n', '<br>');
   return [
-    `| ${keys.join(' | ')} |`,
+    `| ${keys.map((key) => {
+      const messageKey = `history.markdown.metric.${key}`;
+      const heading = t(messageKey);
+      return heading === messageKey ? key : heading;
+    }).join(' | ')} |`,
     `| ${keys.map(() => '---').join(' | ')} |`,
     ...rows.map((row) => `| ${keys.map((key) => cell(row[key])).join(' | ')} |`),
   ].join('\n');
@@ -43,7 +47,7 @@ function turnMarkdown(turn, index, nested = false) {
   ];
   if (turn.label) lines.push(`${section} ${label('resultDescription')}`, block(turn.label));
   if (turn.model) lines.push(`${section} ${label('model')}`, block(turn.model));
-  if (turn.effort) lines.push(`${section} Effort`, block(turn.effort));
+  if (turn.effort) lines.push(`${section} ${label('effort')}`, block(turn.effort));
   lines.push(`${section} ${label('steps')}`);
   const steps = turn.steps || [];
   if (turn.stepCount > steps.length) lines.push(label('truncatedSteps', { saved: steps.length, total: turn.stepCount }));

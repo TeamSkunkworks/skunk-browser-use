@@ -291,6 +291,7 @@ test('needs_confirm outcome is labeled 확인 필요 and filtered separately fro
 });
 
 test('Markdown export follows the locale while keeping saved text and JSON unchanged', (context) => {
+  setLocale('ko');
   context.after(() => setLocale('ko'));
   const threads = [{
     goal: '결제 확인',
@@ -306,11 +307,16 @@ test('Markdown export follows the locale while keeping saved text and JSON uncha
       stepCount: 1,
       masked: false,
       result: '확인이 필요합니다.',
+      effort: 'high',
+      metrics: { steps: [{ step: 1, usage: { totalTokens: 17 } }] },
       steps: [],
     }],
   }];
   const koJson = formatHistoryExport(threads, 'json');
-  assert.match(formatHistoryExport(threads, 'markdown'), /^- 결과: 확인 필요$/m);
+  const korean = formatHistoryExport(threads, 'markdown');
+  assert.match(korean, /^- 결과: 확인 필요$/m);
+  assert.match(korean, /^#### 추론 강도\n\n```\nhigh\n```$/m);
+  assert.match(korean, /^\| 스텝 \| 전체 토큰 \| 토큰 보고 여부 \|$/m);
   setLocale('en');
   const markdown = formatHistoryExport(threads, 'markdown');
   assert.match(markdown, /^# Conversation and run history$/m);
@@ -318,6 +324,8 @@ test('Markdown export follows the locale while keeping saved text and JSON uncha
   assert.match(markdown, /Only the most recently saved steps are included \(0 of 1\)\./);
   assert.match(markdown, /### Goal\n\n```\n결제 확인\n```/);
   assert.match(markdown, /#### Answer or error\n\n```\n확인이 필요합니다\.\n```/);
+  assert.match(markdown, /^#### Effort\n\n```\nhigh\n```$/m);
+  assert.match(markdown, /^\| Step \| Total tokens \| Tokens reported \|$/m);
   assert.equal(formatHistoryExport(threads, 'json'), koJson);
 });
 
@@ -370,7 +378,7 @@ test('batch export loads retained row details in one body read and marks missing
       assert.deepEqual(saved.thread.turns[0].metrics, turn.metrics);
       assert.equal(deleted.thread, null);
       assert.equal(Object.hasOwn(cancelled, 'thread'), false);
-      assert.match(markdown, /#### 행 #1[\s\S]*type •••[\s\S]*totalTokens[\s\S]*\| 17 \|/);
+      assert.match(markdown, /#### 행 #1[\s\S]*type •••[\s\S]*전체 토큰[\s\S]*\| 17 \|/);
       assert.match(markdown, /#### 행 #2[\s\S]*저장된 행 기록을 찾을 수 없습니다\.[\s\S]*#### 행 #3/);
       assert.doesNotMatch(json + markdown, /marker-sensitive/);
       setLocale('en');
