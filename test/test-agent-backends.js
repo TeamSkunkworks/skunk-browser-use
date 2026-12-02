@@ -183,6 +183,7 @@ test('the bridge pins the active CLI and keeps a paused session only if it can r
           if (prompt.includes('Expired credential')) {
             throw Object.assign(new Error('CLI credentials expired'), { code: 'notLoggedIn' });
           }
+          if (prompt.includes('Expired Agy login')) throw new Error('Please sign in first');
           if (prompt.includes('Model unavailable')) throw new Error('Model unavailable');
           if (prompt.includes('Pause this observation')) {
             await new Promise((resolve, reject) => {
@@ -257,6 +258,9 @@ test('the bridge pins the active CLI and keeps a paused session only if it can r
     assert.equal(modelFailure.success, false);
     assert.match(modelFailure.error, /Model unavailable/);
     assert.equal(modelFailure.authFailedBackend, undefined);
+    const agyExpired = await reply(ws, { ...query, id: 'agy-expired', runId: 'r7', backend: 'agy', snapshotText: 'Expired Agy login' });
+    assert.equal(agyExpired.success, false);
+    assert.equal(agyExpired.authFailedBackend, 'agy');
   } finally {
     ws.terminate();
     await closeAllSessions();
