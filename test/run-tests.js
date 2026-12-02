@@ -7099,6 +7099,22 @@ async function testPageReading() {
   );
   assert.equal(searchDetail(), 'searchable=true\nfield ref=8 hidden=false "상품 검색"\nfield ref=12 hidden=false "상품 번호 검색"');
 
+  const panel = { opacity: '0' };
+  const panelSearch = { ...search, opacity: '1', parentElement: panel };
+  const panelWindow = {
+    ...searchWindow,
+    getComputedStyle: (el) => ({ ...searchWindow.getComputedStyle(), opacity: el.opacity ?? '1' }),
+  };
+  const panelDoc = { querySelectorAll: () => [opener, panelSearch] };
+  const panelDetail = () => formatSearchDetail(findSearch(panelDoc, panelWindow));
+  assert.equal(panelDetail(), 'searchable=true\ntoggle ref=4 "검색 열기"');
+  panel.opacity = '1';
+  const openedPanel = findSearch(panelDoc, panelWindow);
+  assert.deepEqual(openedPanel.fields.map(({ ref }) => ref), [3]);
+  assert.deepEqual(openedPanel.toggles, []);
+  panelSearch.opacity = '0';
+  assert.equal(panelDetail(), 'searchable=true\ntoggle ref=4 "검색 열기"');
+
   const toolsDoc = {
     modelContext: {
       tools: [{

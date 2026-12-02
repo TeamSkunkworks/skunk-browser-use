@@ -508,6 +508,13 @@ export function buildFindSearchScript() {
     }
     ${elementShownSource(2)}
     ${refOfSource()}
+    function searchCandidateShown(el) {
+      if (!shown(el)) return false;
+      for (let node = el; node; node = node.assignedSlot || node.parentElement || node.getRootNode?.()?.host) {
+        if (computedStyleOf(node)?.opacity === '0') return false;
+      }
+      return true;
+    }
     function labelOf(el, fallback = '') {
       const aria = el.getAttribute && el.getAttribute('aria-label');
       const placeholder = el.getAttribute && el.getAttribute('placeholder');
@@ -548,7 +555,7 @@ export function buildFindSearchScript() {
     const nodes = collectNodes(document, []);
     for (const el of nodes) {
       const tag = String(el.tagName || '').toUpperCase();
-      if (fields.length < 5 && shown(el) && isField(el)) {
+      if (fields.length < 5 && searchCandidateShown(el) && isField(el)) {
         const name = (el.getAttribute && el.getAttribute('name')) || 'q';
         fields.push({ ref: refOf(el), label: labelOf(el), hidden: false, name });
         if (!template && (tag === 'INPUT' || tag === 'TEXTAREA') && el.closest) {
@@ -577,7 +584,7 @@ export function buildFindSearchScript() {
       const role = el.getAttribute && el.getAttribute('role');
       const type = tag === 'INPUT' ? (el.type || el.getAttribute('type') || '').toLowerCase() : '';
       const inputButton = type === 'button' || type === 'submit';
-      if (toggles.length < 5 && (tag === 'BUTTON' || role === 'button' || inputButton) && shown(el) &&
+      if (toggles.length < 5 && (tag === 'BUTTON' || role === 'button' || inputButton) && searchCandidateShown(el) &&
           !el.matches?.(':disabled') && el.getAttribute('aria-disabled') !== 'true' &&
           el.getAttribute('aria-expanded') !== 'true') {
         const label = labelOf(el, inputButton ? clean(el.value ?? el.getAttribute('value')) : '');
