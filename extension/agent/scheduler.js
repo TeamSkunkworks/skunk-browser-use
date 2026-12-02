@@ -418,7 +418,7 @@ export class SchedulerManager {
     return this.withShortcutLock(() => this.readShortcutsBody(now));
   }
 
-  async readShortcutsBody(now = new Date()) {
+  async readShortcutsBody(now = new Date(), persistMigration = true) {
     if (typeof chrome === 'undefined' || !chrome.storage?.local) {
       return [];
     }
@@ -437,7 +437,7 @@ export class SchedulerManager {
         }
       }
     }
-    if (migrated) await chrome.storage.local.set({ savedShortcuts: shortcuts });
+    if (migrated && persistMigration) await chrome.storage.local.set({ savedShortcuts: shortcuts });
     return shortcuts;
   }
 
@@ -459,18 +459,18 @@ export class SchedulerManager {
     return list;
   }
 
-  async importShortcuts(shortcuts, now = new Date()) {
-    return this.withShortcutLock(() => this.importShortcutsBody(shortcuts, now));
-  }
-
-  async importShortcutsBody(shortcuts, now = new Date()) {
-    const list = await this.readShortcutsBody(now);
-    for (const shortcut of shortcuts) {
-      const command = uniqueCommand(shortcut.command, list);
-      upsertShortcut(list, { ...shortcut, command, id: undefined, schedule: importedSchedule(shortcut.schedule, now) }, now);
-    }
-    await persistShortcuts(list);
-    return list;
+  async importShortcuts(shortcuts, now = new Date(), settings = {}) {
+    return this.withShortcutLock(async () => {
+      const list = await this.readShortcutsBody(now, false);
+      for (const shortcut of shortcuts) {
+        const command = uniqueCommand(shortcut.command, list);
+        upsertShortcut(list, { ...shortcut, command, id: undefined, schedule: importedSchedule(shortcut.schedule, now) }, now);
+      }
+      if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+        await chrome.storage.local.set({ ...settings, savedShortcuts: list });
+      }
+      return list;
+    });
   }
 
   async setScheduleEnabled(id, enabled, now) {

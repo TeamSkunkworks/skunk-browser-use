@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { SchedulerManager } from '../extension/agent/scheduler.js';
+import { saveSettingsImport } from '../extension/settings-transfer.js';
 import { parseShortcutTemplate, resolveShortcutPrompt, shortcutPromptError } from '../extension/shortcut-template.js';
 
 class MemoryLocalStorage {
@@ -43,6 +44,33 @@ test('imported shortcut keeps its payload fields and gets a fresh id', () => wit
   assert.equal(saved.maxTokens, 5000);
   assert.equal(saved.closeTabsOnSuccess, true);
   assert.ok(saved.id);
+}));
+
+test('failed backup settings write leaves no imported shortcut or enabled schedule to duplicate on retry', () => withScheduler(async (s) => {
+  const storage = chrome.storage.local;
+  const settings = {
+    sendKey: 'mod-enter',
+    siteNotes: [{ host: 'example.com', note: 'new note', updatedAt: 2 }],
+  };
+  const shortcuts = [incoming('/morning', { schedule: { enabled: true, type: 'daily', time: '09:00' } })];
+  await storage.set({ sendKey: 'enter', siteNotes: [{ host: 'example.com', note: 'old note', updatedAt: 1 }] });
+  await s.saveShortcut(incoming('/morning', { prompt: 'keep me' }));
+  const before = structuredClone(storage.store);
+  const set = storage.set.bind(storage);
+  storage.set = async (items) => {
+    if ('sendKey' in items) throw new Error('storage write rejected');
+    await set(items);
+  };
+  await assert.rejects(saveSettingsImport(s, settings, shortcuts), /storage write rejected/);
+  assert.deepEqual(storage.store, before);
+
+  storage.set = set;
+  const [added] = await saveSettingsImport(s, settings, shortcuts);
+  assert.equal(added.command, '/morning-2');
+  assert.deepEqual(storage.store.savedShortcuts, [...before.savedShortcuts, added]);
+  assert.equal(added.schedule.enabled, true);
+  assert.equal(storage.store.sendKey, settings.sendKey);
+  assert.equal(storage.store.siteNotes[0].note, 'new note');
 }));
 
 test('importing a command that already exists renames the incoming shortcut without overwriting it', () => withScheduler(async (s) => {
