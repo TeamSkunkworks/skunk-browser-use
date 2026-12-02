@@ -444,6 +444,7 @@ const mcpRuns = createMcpRunController({
 bridgeClient.onMcpDisconnect = () => mcpRuns.cancel();
 const scheduledRunner = createScheduledRunner({
   submit: (prompt, opts) => handleUserSubmit(prompt, { ...opts, silentRefusal: true }),
+  validateOccurrence: (shortcut) => scheduler.validateScheduledOccurrence(shortcut),
   saveWatchDigest: (shortcutId, digest, watch) => scheduler.saveWatchDigest(shortcutId, digest, watch),
   readWatchedText: (tabId, selector) => cdpController.withSession(tabId, (target) => cdpController.evaluate(target, watchTextExpression(selector))),
   downloadBlob,
@@ -2915,7 +2916,7 @@ function describeSchedule(schedule) {
     const state = schedule.enabled ? '' : t(schedule.lastRunTimestamp != null ? 'sched.desc.onceAccepted' : 'sched.desc.onceOff');
     return t('sched.desc.once', { date: schedule.date, time: schedule.time, state });
   }
-  if (!schedule?.enabled) return t('sched.desc.none');
+  if (!schedule) return t('sched.desc.none');
   if (schedule.type === 'daily') return t('sched.desc.daily', { time: schedule.time });
   if (schedule.type === 'weekly') return t('sched.desc.weekly', { day: t(`day.${WEEKDAY_KEYS[schedule.dayOfWeek ?? 1]}`), time: schedule.time });
   if (schedule.type === 'monthly') return t('sched.desc.monthly', { day: schedule.dayOfMonth || 1, time: schedule.time });
@@ -3518,7 +3519,7 @@ function openScheduledHistory({ threadId = null, view, historyNotice } = {}) {
   historyView.open({ threadId, notice });
 }
 
-async function renderShortcutsList() {
+async function renderShortcutsList(focusScheduleId) {
   const list = await scheduler.getShortcuts();
   savedShortcutsList.innerHTML = '';
 
@@ -3532,6 +3533,7 @@ async function renderShortcutsList() {
     row.className = 'shortcut';
     row.title = item.prompt || '';
     const scheduled = Boolean(item.schedule?.enabled);
+    const toggleLabel = t('slash.scheduleAria', { command: item.command });
 
     row.innerHTML = `
       <div class="shortcut-main">
@@ -3540,7 +3542,9 @@ async function renderShortcutsList() {
           <span class="shortcut-title">${escapeHtml(item.title)}</span>
         </div>
         <span class="shortcut-sched">${scheduled ? icon('clock', 12) : ''}${escapeHtml(describeShortcutMeta(item))}</span>
+        ${item.schedule ? '<p class="form-error hidden" role="alert"></p>' : ''}
       </div>
+      ${item.schedule ? `<input type="checkbox" class="switch" role="switch" aria-label="${escapeHtml(toggleLabel)}" title="${escapeHtml(toggleLabel)}"${scheduled ? ' checked' : ''}>` : ''}
       <button type="button" class="icon-btn btn-del" aria-label="${escapeHtml(t('slash.deleteAria', { command: item.command }))}" title="${t('common.delete')}">${icon('trash', 16)}</button>
     `;
 
@@ -3550,6 +3554,25 @@ async function renderShortcutsList() {
     };
 
     savedShortcutsList.appendChild(row);
+    const toggle = row.querySelector('input');
+    if (toggle) {
+      if (item.id === focusScheduleId) toggle.focus();
+      toggle.onchange = async () => {
+        const enabled = toggle.checked;
+        toggle.disabled = true;
+        try {
+          await scheduler.setScheduleEnabled(item.id, enabled);
+          await renderShortcutsList(item.id);
+        } catch (error) {
+          toggle.checked = scheduled;
+          toggle.disabled = false;
+          toggle.focus();
+          const message = row.querySelector('.form-error');
+          message.textContent = error instanceof RangeError ? error.message : t('slash.scheduleFailed');
+          message.classList.remove('hidden');
+        }
+      };
+    }
   }
 }
 
@@ -4293,14 +4316,6 @@ function setupBackgroundCommunication() {
     if (session) chrome.debugger.detach(session.target).catch(() => {});
   });
 
-  chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-    if (message.type === 'TRIGGER_SCHEDULED_RUN' && message.shortcut) {
-      scheduledRunner.run(message.shortcut, sendResponse);
-      return true;
-    }
-  });
-
-  chrome.runtime.sendMessage({ type: 'CHECK_SCHEDULES_NOW' }).catch(() => {});
   setInterval(() => {
     chrome.runtime.sendMessage({ type: 'CHECK_SCHEDULES_NOW' }).catch(() => {});
   }, 30000);

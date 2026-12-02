@@ -1001,7 +1001,7 @@ export class CdpController {
     return keyed[0];
   }
 
-  async beginSession(tabId) {
+  async beginSession(tabId, { dialogScopeError } = {}) {
     this.panelShotTimeouts = 0;
     if (typeof chrome === 'undefined' || !chrome.debugger) {
       throw new Error('chrome.debugger API not available');
@@ -1009,6 +1009,7 @@ export class CdpController {
     const token = (this.sessionEpoch = (this.sessionEpoch || 0) + 1);
     if (this.session?.tabId === tabId) {
       this.session.token = token;
+      this.session.dialogScopeError = dialogScopeError;
       return token;
     }
 
@@ -1021,7 +1022,7 @@ export class CdpController {
       if (!/already/i.test(msg)) throw err;
       throw new Error(`다른 확장이나 도구가 이 탭을 제어하고 있어 디버거를 연결할 수 없습니다: ${msg}`);
     }
-    const session = { tabId, target, token };
+    const session = { tabId, target, token, dialogScopeError };
     this.session = session;
     this.onSessionChange?.(tabId, true);
     this.resetSessionState();
@@ -1068,10 +1069,11 @@ export class CdpController {
           const key = this.dialogTargetKey(dialogTarget);
           this._manualPendingDialog = null;
           this.pendingDialogs.delete(key);
-          this.pendingDialogs.set(key, { target: dialogTarget, dialog });
+          const entry = { target: dialogTarget, dialog, url: params?.url };
+          this.pendingDialogs.set(key, entry);
           this.pendingDialogTarget = dialogTarget;
           for (const waiter of this._dialogWaiters) {
-            ignoreError(() => { waiter(dialog); });
+            ignoreError(() => { waiter(entry); });
           }
           return;
         }
@@ -1439,7 +1441,7 @@ export class CdpController {
       const target = { tabId: this.session.tabId };
       const key = this.dialogTargetKey(target);
       this.pendingDialogs.delete(key);
-      this.pendingDialogs.set(key, { target, dialog: value });
+      this.pendingDialogs.set(key, { target, dialog: value, url: value.url });
       this.pendingDialogTarget = target;
       return;
     }
@@ -1690,9 +1692,16 @@ export class CdpController {
     return ` [tab ${originTabId}${originUrl ? `: ${originUrl}` : ''}]`;
   }
 
-  dialogOpenedError(dialog, alreadyOpen) {
+  pendingDialogScopeError(entry) {
+    return this.session?.dialogScopeError?.({ id: entry?.target.tabId, url: entry?.url }) || '';
+  }
+
+  dialogOpenedError(entry, alreadyOpen) {
+    const scopeError = this.pendingDialogScopeError(entry);
+    const dialog = scopeError ? null : entry?.dialog || this.pendingDialog;
     const origin = this.dialogOriginLabel(dialog);
-    const err = new Error(`dialog opened${origin}: ${dialog?.type || 'alert'} "${dialog?.message || ''}"`);
+    const err = new Error(scopeError || `dialog opened${origin}: ${dialog?.type || 'alert'} "${dialog?.message || ''}"`);
+    err.dialogScopeError = scopeError;
     err.isDialogOpened = true;
     err.alreadyOpen = alreadyOpen;
     err.dialog = dialog;
@@ -1724,7 +1733,7 @@ export class CdpController {
       }
       const watchDialog = !DIALOG_EXEMPT_METHODS.has(method) && !allowDuringDialog && sameSessionTab;
       if (watchDialog && this.pendingDialog) {
-        reject(this.dialogOpenedError(this.pendingDialog, true));
+        reject(this.dialogOpenedError(this.currentPendingDialogEntry(), true));
         return;
       }
       let settled = false;
@@ -1751,7 +1760,7 @@ export class CdpController {
         this._crashWaiters.add(crashWaiter);
       }
       if (watchDialog) {
-        onDialog = (dialog) => finish(reject, this.dialogOpenedError(dialog, false));
+        onDialog = (entry) => finish(reject, this.dialogOpenedError(entry, false));
         this._dialogWaiters.add(onDialog);
       }
       try {
@@ -1770,6 +1779,7 @@ export class CdpController {
 
   dialogOutcome(err) {
     if (!err?.isDialogOpened) return null;
+    if (err.dialogScopeError) return { ok: false, reason: err.dialogScopeError };
     const origin = this.dialogOriginLabel(err.dialog);
     const detail = `dialog opened${origin}: ${err.dialog?.type || 'alert'} "${err.dialog?.message || ''}"`;
     const extra = origin
@@ -2697,6 +2707,8 @@ export class CdpController {
 
   blockingDialogFields(target) {
     if (!this.dialogBlocksTarget(target)) return { blockingDialog: null, dialogMessage: '', dialogType: '' };
+    const reason = this.pendingDialogScopeError(this.currentPendingDialogEntry());
+    if (reason) return { blockingDialog: { reason }, dialogMessage: '', dialogType: '' };
     const dialogType = this.pendingDialog.type || 'alert';
     const dialogMessage = this.pendingDialog.message || '';
     const originTabId = this.pendingDialog.tabId;
@@ -2737,7 +2749,9 @@ export class CdpController {
     return {
       url,
       title,
-      visibleText: `[JavaScript dialog open${this.dialogOriginLabel(this.pendingDialog)} (${dialogFields.dialogType}): ${dialogFields.dialogMessage}]`,
+      visibleText: dialogFields.blockingDialog?.reason
+        ? `[JavaScript dialog outside the MCP target scope: ${dialogFields.blockingDialog.reason}]`
+        : `[JavaScript dialog open${this.dialogOriginLabel(this.pendingDialog)} (${dialogFields.dialogType}): ${dialogFields.dialogMessage}]`,
       interactiveElements: [],
       overflowNote: '',
       siteTools: [],
@@ -2952,7 +2966,7 @@ export class CdpController {
     }
   }
 
-  async resolveRefPoint(target, { ref, frameId, sessionId, scroll = true, rejectDisabled = false }) {
+  async resolveRefPoint(target, { ref, frameId, sessionId, scroll = true, rejectDisabled = false, settled = false }) {
     if (!ref) return { ok: false, reason: 'missing_ref' };
     const scopedResult = await this.scopeStrict(target, { sessionId, frameId });
     if (!scopedResult.ok) return scopedResult;
@@ -2961,8 +2975,8 @@ export class CdpController {
     try {
       hit = await this.evaluate(
         scoped.target,
-        buildResolveAndClickScript(ref, { scroll, rejectDisabled }),
-        { userGesture: true, contextId: scoped.contextId },
+        buildResolveAndClickScript(ref, { scroll, rejectDisabled, settled }),
+        { userGesture: !settled, contextId: scoped.contextId },
       );
     } catch (err) {
       if (err?.isDialogOpened) throw err;
@@ -2981,21 +2995,38 @@ export class CdpController {
     return { ok: true, x: hit.x + offset.x, y: hit.y + offset.y, inputTarget: target };
   }
 
-  async dispatchClick(target, x, y, { button = 'left', clickCount = 1, modifiers } = {}) {
+  async dispatchClick(target, x, y, { button = 'left', clickCount = 1, modifiers, resolvePoint } = {}) {
     if (!isClickCoordinate(x) || !isClickCoordinate(y)) {
       return { ok: false, reason: 'bad_point' };
     }
-    const px = Math.round(Number(x));
-    const py = Math.round(Number(y));
+    let px = Math.round(Number(x));
+    let py = Math.round(Number(y));
     const name = button === 'right' ? 'right' : button === 'middle' ? 'middle' : 'left';
     const buttons = name === 'right' ? 2 : name === 'middle' ? 4 : 1;
     const bits = modifierBits(modifiers);
-    if (!(await this.isPageHidden(target))) {
-      await this.sendCommand(target, 'Input.dispatchMouseEvent', hoverMoveBeforeClick(px, py, bits));
+    const hidden = await this.isPageHidden(target);
+    for (let attempt = 0; ; attempt++) {
+      if (!hidden) {
+        await this.sendCommand(target, 'Input.dispatchMouseEvent', hoverMoveBeforeClick(px, py, bits));
+      }
+      if (!resolvePoint) break;
+      const fresh = await resolvePoint();
+      if (!fresh.ok) return fresh;
+      const nextX = Math.round(fresh.x);
+      const nextY = Math.round(fresh.y);
+      if (nextX === px && nextY === py) break;
+      if (attempt === 1) return { ok: false, reason: 'covered' };
+      px = nextX;
+      py = nextY;
     }
     if (name === 'left' && Number(clickCount) === 2) {
       await this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mousePressed', x: px, y: py, button: 'left', clickCount: 1, buttons: 1, modifiers: bits });
       await this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x: px, y: py, button: 'left', clickCount: 1, buttons: 0, modifiers: bits });
+      if (resolvePoint) {
+        const fresh = await resolvePoint();
+        if (!fresh.ok) return fresh;
+        if (Math.round(fresh.x) !== px || Math.round(fresh.y) !== py) return { ok: false, reason: 'covered' };
+      }
       await this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mousePressed', x: px, y: py, button: 'left', clickCount: 2, buttons: 1, modifiers: bits });
       await this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x: px, y: py, button: 'left', clickCount: 2, buttons: 0, modifiers: bits });
       return { ok: true, x: px, y: py, button: 'left', clickCount: 2, modifiers: bits };
@@ -3126,9 +3157,13 @@ export class CdpController {
       if (!ref && x != null && y != null) {
         return this.dispatchClickInView(tabId, target, x, y, { button, clickCount, modifiers });
       }
-      const point = await this.resolveRefPoint(target, { ref, frameId, sessionId, rejectDisabled: true });
+      const params = { ref, frameId, sessionId, rejectDisabled: true };
+      const point = await this.resolveRefPoint(target, params);
       if (!point.ok) return point;
-      return this.dispatchClick(point.inputTarget || target, point.x, point.y, { button, clickCount, modifiers });
+      return this.dispatchClick(point.inputTarget || target, point.x, point.y, {
+        button, clickCount, modifiers,
+        resolvePoint: () => this.resolveRefPoint(target, { ...params, settled: true }),
+      });
     });
   }
 
@@ -4416,7 +4451,7 @@ export class CdpController {
     }
     if (focused && focused.ok === false) return focused;
 
-    const expectedText = append === true ? (focused?.previousValue || '') + (text || '') : text;
+    const expectedText = append === true ? (focused?.previousEditorText ?? focused?.previousValue ?? '') + (text || '') : text;
     const replacePlain = !scoped.secretInput && append !== true;
     const secretMarker = scoped.secretInput ? focused?.secretMarker || crypto.randomUUID() : '';
     const tabId = scoped.target.tabId;
@@ -4635,6 +4670,8 @@ export class CdpController {
       return { ok: false, reason: !this.session ? 'no_session' : 'tab_mismatch' };
     }
     const entry = this.currentPendingDialogEntry();
+    const scopeError = this.pendingDialogScopeError(entry);
+    if (scopeError) return { ok: false, reason: scopeError };
     const dialog = entry?.dialog || this.pendingDialog;
     const target = entry?.target || this.pendingDialogTarget || this.session.target;
     const params = { accept: accept !== false };

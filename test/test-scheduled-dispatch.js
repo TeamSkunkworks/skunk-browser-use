@@ -30,71 +30,123 @@ function panel(handle) {
   return port;
 }
 
-for (const transport of ['port', 'sendMessage']) {
-  test(`${transport}: acceptance after timeout records the occurrence without a second execution`, async (t) => {
-    t.mock.timers.enable({ apis: ['setTimeout'] });
-    const previous = globalThis.chrome;
+test('acceptance after timeout records the occurrence without a second execution', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const previous = globalThis.chrome;
+  let store = {};
+  globalThis.chrome = { storage: { local: {
+    get: async () => structuredClone(store),
+    set: async (items) => { store = { ...store, ...structuredClone(items) }; },
+  } } };
+  t.after(() => { globalThis.chrome = previous; });
+
+  const scheduler = new SchedulerManager();
+  const now = new Date(2026, 10, 6, 9, 0);
+  await scheduler.saveShortcut({
+    id: 'news', command: '/news', prompt: 'news',
+    schedule: { enabled: true, type: 'daily', time: '09:00' },
+  }, new Date(2026, 10, 6, 8, 0));
+  let submitCalls = 0;
+  let start;
+  let finish;
+  const runner = createScheduledRunner({
+    locks: null,
+    submit: async (_prompt, options) => {
+      submitCalls += 1;
+      await new Promise((resolve) => { start = resolve; });
+      options.onStarted();
+      await new Promise((resolve) => { finish = resolve; });
+    },
+  });
+  const dispatcher = createScheduledDispatcher({
+    timeoutMs: 10000,
+    onAccepted: (item) => scheduler.markExecuted(item.id, now),
+  });
+  let fallbackCalls = 0;
+  dispatcher.addPanel(panel((message, reply) => runner.run(message.shortcut, reply)));
+  dispatcher.addPanel(panel((_message, reply) => {
+    fallbackCalls += 1;
+    reply({ accepted: true });
+  }));
+  const tick = async () => {
+    for (const item of await scheduler.checkDueSchedules(now)) await dispatcher.dispatch(item);
+  };
+  const first = tick();
+  await flush();
+  t.mock.timers.tick(10000);
+  await first;
+  await tick();
+  assert.equal(submitCalls, 1);
+  assert.equal(fallbackCalls, 0);
+  start();
+  await flush();
+  finish();
+  await flush();
+  assert.equal(runner.runningIds.size, 0);
+  assert.deepEqual(await scheduler.checkDueSchedules(now), []);
+  await tick();
+  assert.equal(submitCalls, 1);
+  assert.equal(fallbackCalls, 0);
+  assert.deepEqual((await scheduler.checkDueSchedules(new Date(2026, 10, 7, 9, 0))).map((item) => item.id), ['news']);
+});
+
+for (const change of ['edit', 'delete', 'disable', 'expire', 'next occurrence', 'none']) {
+  test(`a queued occurrence is rechecked after the first reply: ${change}`, async (t) => {
     let store = {};
+    const previous = globalThis.chrome;
     globalThis.chrome = { storage: { local: {
       get: async () => structuredClone(store),
       set: async (items) => { store = { ...store, ...structuredClone(items) }; },
     } } };
-    try {
-      const scheduler = new SchedulerManager();
-      const now = new Date(2026, 10, 6, 9, 0);
+    t.after(() => { globalThis.chrome = previous; });
+
+    const scheduler = new SchedulerManager();
+    const savedAt = new Date(2026, 10, 6, 8);
+    let now = new Date(2026, 10, 6, 9);
+    for (const id of ['first', 'second']) {
       await scheduler.saveShortcut({
-        id: 'news', command: '/news', prompt: 'news',
-        schedule: { enabled: true, type: 'daily', time: '09:00' },
-      }, new Date(2026, 10, 6, 8, 0));
-      let submitCalls = 0;
-      let start;
-      let finish;
-      const runner = createScheduledRunner({
-        locks: null,
-        submit: async (_prompt, options) => {
-          submitCalls += 1;
-          await new Promise((resolve) => { start = resolve; });
-          options.onStarted();
-          await new Promise((resolve) => { finish = resolve; });
-        },
-      });
-      const dispatcher = createScheduledDispatcher({
-        timeoutMs: 10000,
-        onAccepted: (item) => scheduler.markExecuted(item.id, now),
-        sendMessage: (message, reply) => runner.run(message.shortcut, reply),
-      });
-      let fallbackCalls = 0;
-      if (transport === 'port') {
-        dispatcher.addPanel(panel((message, reply) => runner.run(message.shortcut, reply)));
-        dispatcher.addPanel(panel((_message, reply) => {
-          fallbackCalls += 1;
-          reply({ accepted: true });
-        }));
-      }
-      const tick = async () => {
-        for (const item of await scheduler.checkDueSchedules(now)) await dispatcher.dispatch(item);
-      };
-      const first = tick();
-      await flush();
-      t.mock.timers.tick(10000);
-      await first;
-      await tick();
-      assert.equal(submitCalls, 1);
-      assert.equal(fallbackCalls, 0);
-      t.mock.timers.tick(1000);
-      start();
-      await flush();
-      finish();
-      await flush();
-      assert.equal(runner.runningIds.size, 0);
-      assert.deepEqual(await scheduler.checkDueSchedules(now), []);
-      await tick();
-      assert.equal(submitCalls, 1);
-      assert.equal(fallbackCalls, 0);
-      assert.deepEqual((await scheduler.checkDueSchedules(new Date(2026, 10, 7, 9, 0))).map((item) => item.id), ['news']);
-    } finally {
-      globalThis.chrome = previous;
+        id, command: `/${id}`, prompt: id,
+        schedule: { enabled: true, type: 'interval', startTime: '09:00', endTime: '10:00', intervalHours: 1 },
+      }, savedAt);
     }
+    const due = await scheduler.checkDueSchedules(now);
+    const submitted = [];
+    let releaseFirst;
+    let firstEntered;
+    const firstStarted = new Promise((resolve) => { firstEntered = resolve; });
+    const runner = createScheduledRunner({
+      locks: null,
+      validateOccurrence: (item) => scheduler.validateScheduledOccurrence(item, now),
+      submit: async (prompt, options) => {
+        submitted.push(prompt);
+        if (prompt === 'first') {
+          await new Promise((resolve) => {
+            releaseFirst = resolve;
+            firstEntered();
+          });
+        }
+        options.onStarted();
+      },
+    });
+    const dispatcher = createScheduledDispatcher({ timeoutMs: 0 });
+    dispatcher.addPanel(panel((message, reply) => runner.run(message.shortcut, reply)));
+    const results = [];
+    const dispatch = (async () => {
+      for (const item of due) results.push(await dispatcher.dispatch(item));
+    })();
+    await firstStarted;
+    const second = (await scheduler.getShortcuts(now)).find((item) => item.id === 'second');
+    if (change === 'edit') await scheduler.saveShortcut({ ...second, prompt: 'edited' }, now);
+    if (change === 'delete') await scheduler.deleteShortcut(second.id);
+    if (change === 'disable') {
+      await scheduler.saveShortcut({ ...second, schedule: { ...second.schedule, enabled: false } }, now);
+    }
+    if (change === 'expire') now = new Date(2026, 10, 6, 10, 1);
+    if (change === 'next occurrence') now = new Date(2026, 10, 6, 10);
+    releaseFirst();
+    await dispatch;
+    assert.deepEqual(results, [true, change === 'none']);
+    assert.deepEqual(submitted, change === 'none' ? ['first', 'second'] : ['first']);
   });
 }
 

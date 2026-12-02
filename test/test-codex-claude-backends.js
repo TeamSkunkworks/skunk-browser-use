@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -8,6 +8,8 @@ import { test } from 'node:test';
 import { findAgentCli, PAUSE_ABORT_REASON, runAgentProcess } from '../bridge/agent-process.js';
 import { claudeBackend } from '../bridge/claude-backend.js';
 import { codexBackend } from '../bridge/codex-backend.js';
+import { CliSession } from '../bridge/agent-backends.js';
+import { MODEL_SCREEN_MAX_BYTES, MODEL_SCREEN_MAX_FRAMES_PER_RUN } from '../extension/agent/screen-capture.js';
 
 const THREAD_ID = '019b3308-6e30-7a75-b489-287a5c045ef5';
 const SESSION_ID = '781f9ead-63ab-49af-b493-a5b358e3448a';
@@ -389,31 +391,32 @@ test('Codex and Claude resume the same session after a delayed process exit', { 
   }
 });
 
-test('Claude can resume its confirmed session after pausing during image preparation', async (t) => {
+test('Claude can resume its confirmed session after pausing an image request', { timeout: 5_000 }, async (t) => {
   const dir = await mkdtemp(path.join(cwd, 'test-claude-pause-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  const imagePath = path.join(dir, 'frame.png');
-  await writeFile(imagePath, Buffer.from([0]));
-  const cli = fakeCli([claudeTurn({ result: 'First' }), claudeTurn({ result: 'Continued' })]);
+  let markStarted;
+  const started = new Promise((resolve) => { markStarted = resolve; });
+  const cli = fakeCli([
+    claudeTurn({ result: 'First' }), { onStarted: markStarted }, claudeTurn({ result: 'Continued' }),
+  ]);
   const transport = claudeBackend.createTransport({ cli, cwd: dir });
   await transport.request('First');
   const controller = new AbortController();
-  const paused = assert.rejects(transport.request('Pause the image read', {
-    signal: controller.signal, imagePaths: [imagePath],
+  const paused = assert.rejects(transport.request('Pause the image request', {
+    signal: controller.signal, images: [{ mimeType: 'image/png', data: 'AA==' }],
   }), (err) => err === PAUSE_ABORT_REASON);
+  await started;
   controller.abort(PAUSE_ABORT_REASON);
   await paused;
   assert.equal((await transport.request('Continue')).text, 'Continued');
-  assert.equal(valueAfter(cli.calls[1].args, '--resume'), SESSION_ID);
+  assert.equal(valueAfter(cli.calls[2].args, '--resume'), SESSION_ID);
   await transport.close();
 });
 
 test('Claude sends stream-json with a native image and resumes with isolated flags and turn-scoped usage', async (t) => {
   const dir = await mkdtemp(path.join(cwd, 'test-claude-backend-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  const imagePath = path.join(dir, 'frame.png');
-  const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a16cAAAAASUVORK5CYII=', 'base64');
-  await writeFile(imagePath, image);
+  const image = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a16cAAAAASUVORK5CYII=';
   const cli = fakeCli([
     claudeTurn({ result: '{"action":"snapshot"}', usage: {
       input_tokens: 7, cache_creation_input_tokens: 20, cache_read_input_tokens: 30, output_tokens: 12,
@@ -434,7 +437,7 @@ test('Claude sends stream-json with a native image and resumes with isolated fla
   });
   const transport = claudeBackend.createTransport({ cli, cwd: dir, model: 'sonnet', effort: 'high' });
   let activity = 0;
-  const first = await transport.request(PROMPT, { imagePaths: [imagePath], onActivity() { activity += 1; } });
+  const first = await transport.request(PROMPT, { images: [{ mimeType: 'image/png', data: image }], onActivity() { activity += 1; } });
   assert.equal(claudeBackend.supportsImages, true);
   assert.equal(first.text, '{"action":"snapshot"}');
   assert.equal(first.reasoning, 'Find a browser action.');
@@ -450,7 +453,7 @@ test('Claude sends stream-json with a native image and resumes with isolated fla
   assert.equal(input.parent_tool_use_id, null);
   assert.deepEqual(input.message.content, [
     { type: 'text', text: PROMPT },
-    { type: 'image', source: { type: 'base64', media_type: 'image/png', data: image.toString('base64') } },
+    { type: 'image', source: { type: 'base64', media_type: 'image/png', data: image } },
   ]);
   assert.equal(JSON.parse(resumed.input).session_id, SESSION_ID);
   assert.equal(initial.options.cwd, dir);
@@ -468,8 +471,56 @@ test('Claude sends stream-json with a native image and resumes with isolated fla
     }
     assert.ok(!args.includes('--dangerously-skip-permissions'));
     assert.ok(!args.includes(PROMPT));
-    assert.ok(!args.includes(imagePath));
   }
+});
+
+test('Claude sessions attach images and model frames without writing image files', async (t) => {
+  const attachment = { mimeType: 'image/png', data: 'AA==' };
+  const screenshot = { mimeType: 'image/jpeg', data: 'AQ==' };
+  const page = { url: 'https://example.test/', history: [], step: 1 };
+  const response = claudeTurn({ result: '{"action":"snapshot"}' });
+  const cli = fakeCli(Array(MODEL_SCREEN_MAX_FRAMES_PER_RUN + 1).fill(response));
+  const session = new CliSession({
+    backend: 'claude', scope: 'local-read', goal: 'Inspect the images', attachments: [attachment], screenToModel: true,
+  }, claudeBackend, cli);
+  t.after(() => session.close());
+  await session.start();
+  const canceled = AbortSignal.abort();
+  await assert.rejects(session.ask({ ...page, screenshot }, canceled), { code: 'AGY_SESSION_ABORTED' });
+  await assert.rejects(session.ask({
+    ...page, screenshot: { ...screenshot, data: 'AAAA'.repeat(Math.floor(MODEL_SCREEN_MAX_BYTES / 3) + 1) },
+  }), { code: 'AGY_SCREEN_TOO_LARGE' });
+  await session.ask({ ...page, screenshot });
+  await session.ask({ ...page, screenshot });
+  for (let frame = 1; frame < MODEL_SCREEN_MAX_FRAMES_PER_RUN; frame += 1) {
+    await session.ask({ ...page, screenshot: { ...screenshot } });
+  }
+  await assert.rejects(session.ask({ ...page, screenshot }), { code: 'AGY_SCREEN_LIMIT' });
+  const [first, second] = cli.calls.slice(0, 2).map(({ input }) => JSON.parse(input).message.content);
+  const imageBlock = ({ mimeType, data }) => ({ type: 'image', source: { type: 'base64', media_type: mimeType, data } });
+  assert.match(first[0].text, /The user attached images to this message/);
+  assert.match(first[0].text, /A screenshot of the current page is attached to this message/);
+  assert.deepEqual(first.slice(1), [imageBlock(attachment), imageBlock(screenshot)]);
+  assert.deepEqual(second.slice(1), [imageBlock(screenshot)]);
+  assert.deepEqual(await readdir(session.dir), ['.owner-pid']);
+});
+
+test('Codex sessions still supply attachment and model frame files', async (t) => {
+  const attachment = { mimeType: 'image/png', data: 'AA==' };
+  const screenshot = { mimeType: 'image/jpeg', data: 'AQ==' };
+  const cli = fakeCli([codexTurn('{"action":"snapshot"}')]);
+  const session = new CliSession({
+    backend: 'codex', scope: 'local-read', attachments: [attachment], screenToModel: true,
+  }, codexBackend, cli);
+  t.after(() => session.close());
+  await session.start();
+  await session.ask({ url: 'https://example.test/', history: [], step: 1, screenshot });
+  const [{ args, options }] = cli.calls;
+  const files = args.flatMap((arg, index) => arg === '--image' ? [args[index + 1]] : []);
+  assert.deepEqual(files, ['user-image-1.png', 'screen-1.jpg']);
+  assert.deepEqual(await Promise.all(files.map((file) => readFile(path.join(options.cwd, file), 'base64'))), [
+    attachment.data, screenshot.data,
+  ]);
 });
 
 test('Claude rejects unverified sessions and tool events without resuming the affected session', async (t) => {
