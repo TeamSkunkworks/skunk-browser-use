@@ -23960,6 +23960,30 @@ async function testResultSchemaParsingAndTypeChecks() {
   const optionalOmitted = validateStructuredAnswer('{"name":"item","count":0}', schema);
   assert.deepStrictEqual(optionalOmitted, { ok: true, value: { name: 'item', count: 0 } });
 
+  for (const [literal, expected] of [
+    ['9007199254740991', 9007199254740991],
+    ['-9007199254740991', -9007199254740991],
+    ['1299.95', 1299.95],
+    ['-0.125', -0.125],
+  ]) {
+    assert.deepStrictEqual(validateStructuredAnswer(`{"name":"item","count":${literal}}`, schema), {
+      ok: true,
+      value: { name: 'item', count: expected },
+    });
+  }
+  for (const literal of ['9007199254740992', '9007199254740993', '-9007199254740993', '9.007199254740993e15']) {
+    const result = validateStructuredAnswer(`{"name":"item","count":${literal}}`, schema);
+    assert.strictEqual(result.ok, false);
+    assert.match(result.reason, /안전한 정수 범위.*string/);
+  }
+  const nestedUnsafe = validateStructuredAnswer('{"name":"item","count":1,"meta":{"ids":[9007199254740993]}}', schema);
+  assert.strictEqual(nestedUnsafe.ok, false);
+  assert.match(nestedUnsafe.reason, /안전한 정수 범위.*string/);
+  assert.deepStrictEqual(validateStructuredAnswer('{"name":"9007199254740993","count":1}', schema), {
+    ok: true,
+    value: { name: '9007199254740993', count: 1 },
+  });
+
   const optionalNulls = validateStructuredAnswer('{"name":"item","count":0,"active":null,"items":["x"],"meta":null}', schema);
   assert.deepStrictEqual(optionalNulls, { ok: true, value: { name: 'item', count: 0, items: ['x'] } });
 

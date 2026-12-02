@@ -130,7 +130,12 @@ export function parseResultJson(text) {
   }
   let parsed;
   try {
-    parsed = JSON.parse(jsonText);
+    parsed = JSON.parse(jsonText, (_key, value) => {
+      if (typeof value === 'number' && Math.abs(value) > Number.MAX_SAFE_INTEGER) {
+        throw new RangeError('안전한 정수 범위(±9007199254740991)를 넘는 숫자가 있습니다. 주문 번호처럼 정확히 보존해야 하는 값은 string 타입으로 지정하고 JSON 문자열로 반환하세요.');
+      }
+      return value;
+    });
   } catch (error) {
     return { ok: false, error: `JSON 형식이 올바르지 않습니다: ${error.message}` };
   }
