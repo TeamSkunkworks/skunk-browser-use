@@ -473,6 +473,28 @@ export class SchedulerManager {
     return list;
   }
 
+  async setScheduleEnabled(id, enabled, now) {
+    return this.withShortcutLock(async () => {
+      const when = now ?? new Date();
+      const list = await this.readShortcutsBody(when);
+      const item = list.find((shortcut) => shortcut.id === id);
+      if (!item?.schedule || Boolean(item.schedule.enabled) === enabled) return;
+      const schedule = { ...item.schedule, enabled };
+      if (enabled) {
+        if (schedule.type === 'once') {
+          validateSchedule(schedule, null, when);
+        } else if (schedule.type !== 'watch') {
+          const mostRecent = getMostRecentOccurrence(schedule, when);
+          if (mostRecent && (schedule.lastRunTimestamp ?? -Infinity) < mostRecent.getTime()) {
+            schedule.lastRunTimestamp = mostRecent.getTime();
+          }
+        }
+      }
+      upsertShortcut(list, { id, command: item.command, schedule }, when);
+      await persistShortcuts(list);
+    });
+  }
+
   async deleteShortcut(id) {
     return this.withShortcutLock(() => this.deleteShortcutBody(id));
   }

@@ -3,20 +3,24 @@ import assert from 'assert';
 import path from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { buildContextMenuGoal, SELECTION_MENU_ID, SUMMARY_MENU_ID } from '../extension/context-menu-goal.js';
+import { SchedulerManager } from '../extension/agent/scheduler.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BACKGROUND_URL = pathToFileURL(path.join(__dirname, '..', 'extension', 'background.js')).href;
 const ALARM_NAME = 'agy-schedule-check';
 
 function createEvent() {
-  const listeners = [];
+  const listeners = new Set();
   return {
     addListener(fn) {
-      listeners.push(fn);
+      listeners.add(fn);
+    },
+    removeListener(fn) {
+      listeners.delete(fn);
     },
     async dispatch(...args) {
       const results = [];
-      for (const fn of listeners) results.push(await fn(...args));
+      for (const fn of [...listeners]) results.push(await fn(...args));
       return results;
     },
   };
@@ -54,7 +58,10 @@ function installChromeMock() {
     storage: {
       local: {
         data: {},
-        async get(key) { return { [key]: this.data[key] }; },
+        async get(key) {
+          const keys = Array.isArray(key) ? key : [key];
+          return Object.fromEntries(keys.map((name) => [name, this.data[name]]));
+        },
         async set(value) { Object.assign(this.data, value); },
       },
       session: {
@@ -294,6 +301,67 @@ async function testBackgroundServiceWorker() {
 
 test('background service worker per-tab sidepanel', async () => {
   await testBackgroundServiceWorker();
+});
+
+test('reconnecting side panels receive a due occurrence one at a time without a pending notification', async (t) => {
+  const previous = globalThis.chrome;
+  const chromeMock = installChromeMock();
+  t.after(() => { globalThis.chrome = previous; });
+  const now = new Date(2026, 10, 6, 9);
+  t.mock.timers.enable({ apis: ['Date'], now });
+  let contexts = [{ contextType: 'SIDE_PANEL' }, { contextType: 'SIDE_PANEL' }];
+  const notifications = [];
+  const replies = [];
+  let runs = 0;
+  chromeMock.runtime.getContexts = async ({ contextTypes }) =>
+    contexts.filter(({ contextType }) => contextTypes.includes(contextType));
+  chromeMock.runtime.getURL = (filename) => filename;
+  chromeMock.runtime.sendMessage = (_message, callback) => {
+    callback({ accepted: false, reason: 'locked_by_another_panel' });
+    runs += 1;
+  };
+  chromeMock.notifications = { create: async (_id, notification) => notifications.push(notification) };
+  await import(`${BACKGROUND_URL}?schedule-reconnect`);
+
+  const scheduler = new SchedulerManager();
+  const save = (id) => scheduler.saveShortcut({
+    id, command: `/${id}`, prompt: id,
+    schedule: { enabled: true, type: 'daily', time: '09:00' },
+  }, new Date(2026, 10, 6, 8));
+  await save('reconnect');
+  const check = () => new Promise((resolve) => {
+    chromeMock.runtime.onMessage.dispatch({ type: 'CHECK_SCHEDULES_NOW' }, {}, resolve);
+  });
+  await check();
+  assert.deepStrictEqual({ runs, notifications }, { runs: 0, notifications: [] });
+
+  const reconnect = async (tabId, accepted) => {
+    const port = createPort(`agy-sidepanel-${tabId}`);
+    port.postMessage = ({ shortcut }) => {
+      if (accepted) runs += 1;
+      replies.push(accepted);
+      void port.onMessage.dispatch({
+        type: 'SCHEDULED_RUN_RESPONSE', shortcutId: shortcut.id, accepted,
+        ...(accepted ? {} : { reason: 'locked_by_another_panel' }),
+      });
+    };
+    await chromeMock.runtime.onConnect.dispatch(port);
+    return port;
+  };
+  const refusingPanel = await reconnect(101, false);
+  const acceptingPanel = await reconnect(202, true);
+  await refusingPanel.onMessage.dispatch({ type: 'SCHEDULED_HISTORY_READY' });
+  await check();
+  assert.deepStrictEqual({ replies, runs, notifications }, { replies: [false, true], runs: 1, notifications: [] });
+  assert.deepStrictEqual(await scheduler.checkDueSchedules(now), []);
+
+  await refusingPanel.onDisconnect.dispatch();
+  await acceptingPanel.onDisconnect.dispatch();
+  contexts = [];
+  await save('closed');
+  await check();
+  assert.strictEqual(notifications.length, 1);
+  assert.strictEqual(runs, 1);
 });
 
 for (const hasExistingAlarm of [true, false]) {

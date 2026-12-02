@@ -1232,7 +1232,7 @@ function closeTabPicker() {
   tabContextPill.setAttribute('aria-expanded', 'false');
 }
 
-async function openTabPicker() {
+async function openTabPicker({ onSelect, targetTabId, returnFocus = tabContextPill } = {}) {
   if (runActive || currentAgentLoop?.isRunning) return;
   if (!tabPicker.classList.contains('hidden')) {
     closeTabPicker();
@@ -1241,6 +1241,7 @@ async function openTabPicker() {
   tabPicker.classList.remove('hidden');
   tabContextPill.setAttribute('aria-expanded', 'true');
   tabPickerList.replaceChildren();
+  btnResetTargetTab.classList.toggle('hidden', Boolean(onSelect));
   tabPickerStatus.textContent = t('tabPicker.loading');
   try {
     const tabs = await chrome.tabs.query({ currentWindow: true });
@@ -1250,7 +1251,7 @@ async function openTabPicker() {
       button.type = 'button';
       button.className = 'tab-picker-option';
       button.dataset.tabId = tab.id;
-      button.setAttribute('aria-pressed', String(tab.id === (selectedTargetTabId || currentTab?.id)));
+      button.setAttribute('aria-pressed', String(tab.id === (onSelect ? targetTabId : selectedTargetTabId || currentTab?.id)));
       const favicon = document.createElement('span');
       favicon.className = 'tab-chip-icon';
       showTabIcon(tab, favicon);
@@ -1265,15 +1266,20 @@ async function openTabPicker() {
       copy.append(title, domain);
       button.append(favicon, copy);
       button.addEventListener('click', () => {
-        selectedTargetTabId = tab.id;
         closeTabPicker();
-        refreshActiveTab();
-        tabContextPill.focus();
+        if (onSelect) {
+          onSelect(tab);
+        } else {
+          selectedTargetTabId = tab.id;
+          refreshActiveTab();
+        }
+        returnFocus.focus();
       });
       tabPickerList.appendChild(button);
     }
     tabPickerStatus.textContent = t(tabs.length ? 'tabPicker.hint' : 'tabPicker.empty');
-    btnResetTargetTab.focus();
+    if (onSelect) tabPickerList.firstElementChild?.focus();
+    else btnResetTargetTab.focus();
   } catch {
     tabPickerStatus.textContent = t('tabPicker.failed');
   }
@@ -1391,6 +1397,15 @@ async function validateSubmitPrerequisites(goal, options) {
       options.onRefused?.('scheduled_tab_failed');
       return false;
     }
+  } else if (options.resumeFrom) {
+    const { targetTabId } = options.resumeFrom;
+    const tab = await chrome.tabs.get(targetTabId).catch(() => null);
+    if (!tab || !await cdpController.withDebugger(tab.id, () => chrome.tabs.get(tab.id)).catch(() => null)) {
+      submitGate.leave();
+      options.onResumeTabUnavailable();
+      return false;
+    }
+    options.targetTabId = tab.id;
   } else {
     if (options.mcpRun?.cancelled) {
       options.onRefused?.('stopped');
@@ -1660,6 +1675,7 @@ async function executeAgentTurn(goal, turn, options) {
       history: loop.history,
       step: loop.currentStep,
       entry,
+      targetTabId: loop.targetTabId,
       allowedHosts: [...(loop.allowedHosts || [])],
       confirmedOrigins: [...(loop.riskyState?.confirmedOrigins || [])],
       resultSchema,
@@ -1667,7 +1683,9 @@ async function executeAgentTurn(goal, turn, options) {
     if (reply.ok) {
       renderInThreadDone(reply.text, turn, undefined, reply.structured, reply.notice);
     } else {
-      renderInThreadError(reply.text, turn, { outcome: reply.outcome, canContinue: !isScheduled });
+      const canContinue = !isScheduled && LIMIT_OUTCOMES.has(reply.outcome);
+      const resumeTab = canContinue ? await chrome.tabs.get(loop.targetTabId).catch(() => null) : null;
+      renderInThreadError(reply.text, turn, { outcome: reply.outcome, canContinue, resumeTab });
     }
     options?.onComplete?.(reply);
   } catch (err) {
@@ -1887,6 +1905,11 @@ async function handleUserSubmit(promptText, options = {}) {
   if (fromComposer && composerRetry) selectedTargetTabId = null;
   const valid = await validateSubmitPrerequisites(goal, options);
   if (!valid) return false;
+  if (options.beforeBatchRowStart && !await options.beforeBatchRowStart()) {
+    submitGate.leave();
+    options.onRefused?.('stopped');
+    return false;
+  }
   const retry = fromComposer ? composerRetry : null;
   if (retry) {
     options.resumeFrom = {
@@ -2863,7 +2886,11 @@ function renderInThreadError(errorMessage, turn, options = {}) {
     <div class="turn-error-body">
       <span class="turn-error-title">${escapeHtml(title)}</span>
       <span class="turn-error-text">${escapeHtml(errorMessage)}</span>
-      ${promptContinue ? `<div class="turn-error-actions" style="margin-top: 8px;"><button type="button" class="btn btn-secondary btn-continue-turn" style="padding: 4px 10px; font-size: 12px;">${t('turn.continue')}</button></div>` : ''}
+      ${promptContinue ? `<span class="continue-target" aria-live="polite"></span>
+        <div class="turn-error-actions" style="margin-top: 8px;">
+          <button type="button" class="btn btn-secondary btn-continue-turn" style="padding: 4px 10px; font-size: 12px;">${t('turn.continue')}</button>
+          <button type="button" class="btn btn-secondary btn-reselect-continue-tab hidden" style="padding: 4px 10px; font-size: 12px;">${t('turn.reselectTab')}</button>
+        </div>` : ''}
     </div>
   `;
 
@@ -2872,16 +2899,42 @@ function renderInThreadError(errorMessage, turn, options = {}) {
 
   if (promptContinue) {
     const continueBtn = row.querySelector('.btn-continue-turn');
-    if (continueBtn) {
-      continueBtn.onclick = () => {
-        handleUserSubmit(t('turn.continuePrompt'), {
-          resumeFrom: turn.resumeFrom,
-          allowedHosts: turn.resumeFrom?.allowedHosts,
-          confirmedOrigins: turn.resumeFrom?.confirmedOrigins,
-          resultSchema: turn.resumeFrom?.resultSchema,
-        });
-      };
-    }
+    const reselectBtn = row.querySelector('.btn-reselect-continue-tab');
+    const targetLabel = row.querySelector('.continue-target');
+    const showTarget = (tab) => {
+      const domain = tab ? tabDomain(tab) : '';
+      const label = tab?.title ? `${tab.title} · ${domain}` : domain;
+      targetLabel.textContent = tab
+        ? t('turn.continueTarget', { tab: secretVault.redact(label) })
+        : t('turn.continueTabUnavailable');
+      continueBtn.classList.toggle('hidden', !tab);
+      reselectBtn.classList.toggle('hidden', Boolean(tab));
+    };
+    showTarget(options.resumeTab);
+    reselectBtn.onclick = (event) => {
+      event.stopPropagation();
+      closeTabPicker();
+      openTabPicker({
+        targetTabId: turn.resumeFrom.targetTabId,
+        returnFocus: continueBtn,
+        onSelect: (tab) => {
+          turn.resumeFrom.targetTabId = tab.id;
+          showTarget(tab);
+        },
+      });
+    };
+    continueBtn.onclick = () => {
+      handleUserSubmit(t('turn.continuePrompt'), {
+        resumeFrom: turn.resumeFrom,
+        allowedHosts: turn.resumeFrom.allowedHosts,
+        confirmedOrigins: turn.resumeFrom.confirmedOrigins,
+        resultSchema: turn.resumeFrom.resultSchema,
+        onResumeTabUnavailable: () => {
+          showTarget(null);
+          reselectBtn.focus();
+        },
+      });
+    };
   }
 }
 
@@ -2911,7 +2964,7 @@ function describeSchedule(schedule) {
     const state = schedule.enabled ? '' : t(schedule.lastRunTimestamp != null ? 'sched.desc.onceAccepted' : 'sched.desc.onceOff');
     return t('sched.desc.once', { date: schedule.date, time: schedule.time, state });
   }
-  if (!schedule?.enabled) return t('sched.desc.none');
+  if (!schedule) return t('sched.desc.none');
   if (schedule.type === 'daily') return t('sched.desc.daily', { time: schedule.time });
   if (schedule.type === 'weekly') return t('sched.desc.weekly', { day: t(`day.${WEEKDAY_KEYS[schedule.dayOfWeek ?? 1]}`), time: schedule.time });
   if (schedule.type === 'monthly') return t('sched.desc.monthly', { day: schedule.dayOfMonth || 1, time: schedule.time });
@@ -3146,16 +3199,49 @@ async function runBatchShortcut(item, rows, options = {}) {
   }
   const batchId = `b_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   const batchState = { cancelled: false };
+  const targetTabId = boundTabId || currentTab?.id;
+  const onBatchTabRemoved = (tabId) => {
+    if (tabId !== targetTabId && tabId !== selectedTargetTabId) return;
+    batchState.cancelled = true;
+    if (runActive) stopAgentExecution(currentAgentLoop);
+  };
   let batchStartedAt = 0;
   let batchOutcome = null;
   let batchThread = null;
   activeBatch = batchState;
-  try {
-    runHistoryStore.setActiveBatchId(batchId);
+  const executeBatch = async () => {
     setRunningUI(true);
     const createdAt = Date.now();
     batchStartedAt = createdAt;
     await refreshSecretVault().catch(() => {});
+    const batchRows = rows.map((row) => ({
+      index: row.index,
+      input: secretVault.redact(row.input),
+      status: 'cancelled',
+      outcome: 'stopped',
+    }));
+    const saveBatch = async (inProgress, outcome) => {
+      try {
+        const saved = await runHistoryStore.recordBatch({
+          batchId,
+          threadId: batchThread?.id ?? null,
+          goal: t('slash.batchSummaryGoal', { command: item.command, count: rows.length }),
+          command: item.command,
+          totalRows: rows.length,
+          rows: batchRows,
+          outcome,
+          inProgress,
+          createdAt,
+        });
+        if (!saved && batchThread) return false;
+        batchThread = saved;
+        return true;
+      } catch (err) {
+        if (err?.message) setAttachmentHint(err.message);
+        return false;
+      }
+    };
+    if (!await saveBatch(true, 'stopped')) return;
 
     let results;
     let stopReason = null;
@@ -3164,7 +3250,10 @@ async function runBatchShortcut(item, rows, options = {}) {
       ({ results, stopReason } = await runBatchSequentially({
         rows,
         isCancelled: () => batchState.cancelled,
-        runRow: async (row) => {
+        onRowFinish: (row, i) => {
+          batchRows[i] = { ...row, input: secretVault.redact(row.input), result: secretVault.redact(row.result) };
+        },
+        runRow: async (row, i) => {
           let reply = null;
           let savedThread = null;
           let refusedReason = null;
@@ -3175,8 +3264,17 @@ async function runBatchShortcut(item, rows, options = {}) {
             forceNewThread: true,
             isolateConversation: true,
             clearViewOnStart: !rowStarted,
+            beforeBatchRowStart: async () => {
+              if (batchState.cancelled) return false;
+              if (batchThread) {
+                batchRows[i].status = 'running';
+                if (!await saveBatch(true, 'stopped')) return false;
+              }
+              return !batchState.cancelled;
+            },
             batchMeta: {
               batchId,
+              parentThreadId: batchThread?.id ?? null,
               rowIndex: row.index,
               totalRows: rows.length,
               input: secretVault.redact(row.input),
@@ -3215,28 +3313,14 @@ async function runBatchShortcut(item, rows, options = {}) {
         pendingBatchViewReset = true;
       }
     }
-    const batchRows = results.map((row) => ({
-      ...row,
-      input: secretVault.redact(row.input),
-      result: secretVault.redact(row.result),
-    }));
-    const outcome = summarizeBatchOutcome(batchRows, stopReason);
-    batchOutcome = outcome;
-    try {
-      batchThread = await runHistoryStore.recordBatch({
-        goal: t('slash.batchSummaryGoal', { command: item.command, count: rows.length }),
-        command: item.command,
-        totalRows: rows.length,
-        rows: batchRows,
-        outcome,
-        createdAt,
-        now: Date.now(),
-      });
-    } catch (err) {
-      if (err?.message) setAttachmentHint(err.message);
-    }
+    batchOutcome = summarizeBatchOutcome(results, stopReason);
+    if (batchThread) await saveBatch(false, batchOutcome);
+  };
+  chrome.tabs.onRemoved.addListener(onBatchTabRemoved);
+  try {
+    await runHistoryStore.withActiveBatch(batchId, executeBatch);
   } finally {
-    runHistoryStore.setActiveBatchId(null);
+    chrome.tabs.onRemoved.removeListener(onBatchTabRemoved);
     if (activeBatch === batchState) {
       activeBatch = null;
       setRunningUI(false);
@@ -3483,7 +3567,7 @@ function openScheduledHistory({ threadId = null, view, historyNotice } = {}) {
   historyView.open({ threadId, notice });
 }
 
-async function renderShortcutsList() {
+async function renderShortcutsList(focusScheduleId) {
   const list = await scheduler.getShortcuts();
   savedShortcutsList.innerHTML = '';
 
@@ -3497,6 +3581,7 @@ async function renderShortcutsList() {
     row.className = 'shortcut';
     row.title = item.prompt || '';
     const scheduled = Boolean(item.schedule?.enabled);
+    const toggleLabel = t('slash.scheduleAria', { command: item.command });
 
     row.innerHTML = `
       <div class="shortcut-main">
@@ -3505,7 +3590,9 @@ async function renderShortcutsList() {
           <span class="shortcut-title">${escapeHtml(item.title)}</span>
         </div>
         <span class="shortcut-sched">${scheduled ? icon('clock', 12) : ''}${escapeHtml(describeShortcutMeta(item))}</span>
+        ${item.schedule ? '<p class="form-error hidden" role="alert"></p>' : ''}
       </div>
+      ${item.schedule ? `<input type="checkbox" class="switch" role="switch" aria-label="${escapeHtml(toggleLabel)}" title="${escapeHtml(toggleLabel)}"${scheduled ? ' checked' : ''}>` : ''}
       <button type="button" class="icon-btn btn-del" aria-label="${escapeHtml(t('slash.deleteAria', { command: item.command }))}" title="${t('common.delete')}">${icon('trash', 16)}</button>
     `;
 
@@ -3515,6 +3602,25 @@ async function renderShortcutsList() {
     };
 
     savedShortcutsList.appendChild(row);
+    const toggle = row.querySelector('input');
+    if (toggle) {
+      if (item.id === focusScheduleId) toggle.focus();
+      toggle.onchange = async () => {
+        const enabled = toggle.checked;
+        toggle.disabled = true;
+        try {
+          await scheduler.setScheduleEnabled(item.id, enabled);
+          await renderShortcutsList(item.id);
+        } catch (error) {
+          toggle.checked = scheduled;
+          toggle.disabled = false;
+          toggle.focus();
+          const message = row.querySelector('.form-error');
+          message.textContent = error instanceof RangeError ? error.message : t('slash.scheduleFailed');
+          message.classList.remove('hidden');
+        }
+      };
+    }
   }
 }
 
@@ -4258,14 +4364,6 @@ function setupBackgroundCommunication() {
     if (session) chrome.debugger.detach(session.target).catch(() => {});
   });
 
-  chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-    if (message.type === 'TRIGGER_SCHEDULED_RUN' && message.shortcut) {
-      scheduledRunner.run(message.shortcut, sendResponse);
-      return true;
-    }
-  });
-
-  chrome.runtime.sendMessage({ type: 'CHECK_SCHEDULES_NOW' }).catch(() => {});
   setInterval(() => {
     chrome.runtime.sendMessage({ type: 'CHECK_SCHEDULES_NOW' }).catch(() => {});
   }, 30000);
@@ -4408,7 +4506,7 @@ function setupEventListeners() {
   setupPromptListeners();
   setupSettingsDrawerListeners();
   setupTabListeners();
-  tabContextPill.addEventListener('click', openTabPicker);
+  tabContextPill.addEventListener('click', () => openTabPicker());
   btnResetTargetTab.addEventListener('click', () => {
     selectedTargetTabId = null;
     closeTabPicker();

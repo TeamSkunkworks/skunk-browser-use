@@ -770,11 +770,16 @@ test('invalid numeric hosts are rejected at input and dropped by the normalizer'
 
 function secretSettingsHarness(initial) {
   const stored = structuredClone(initial);
+  let onWrite;
   const previousChrome = globalThis.chrome;
   const previousDocument = globalThis.document;
-  globalThis.chrome = { storage: { local: {
+  const listeners = [];
+  globalThis.chrome = { storage: { onChanged: { addListener: (listener) => listeners.push(listener) }, local: {
     get: async () => structuredClone(stored),
-    set: async (values) => Object.assign(stored, structuredClone(values)),
+    set: async (values) => {
+      Object.assign(stored, structuredClone(values));
+      return onWrite?.();
+    },
   } } };
   const field = () => ({
     value: '', children: [], classList: { add() {}, remove() {}, toggle() {} },
@@ -784,13 +789,63 @@ function secretSettingsHarness(initial) {
     setAttribute() {}, focus() {}, addEventListener() {},
   });
   globalThis.document = { createElement: field };
-  const elements = Object.fromEntries(['list', 'nameInput', 'valueInput', 'domainsInput', 'error', 'saveButton', 'cancelButton'].map((key) => [key, field()]));
-  const settings = createSecretSettings({ elements, onChange() {} });
+  const panel = () => {
+    const elements = Object.fromEntries(['list', 'nameInput', 'valueInput', 'domainsInput', 'error', 'saveButton', 'cancelButton'].map((key) => [key, field()]));
+    return { elements, settings: createSecretSettings({ elements, onChange() {} }) };
+  };
   const restore = () => {
     globalThis.chrome = previousChrome;
     globalThis.document = previousDocument;
   };
-  return { stored, elements, settings, restore };
+  return {
+    ...panel(), stored, restore, panel,
+    pauseWrites: (callback) => { onWrite = callback; },
+    notify: () => {
+      for (const listener of listeners) listener({ secretValues: { newValue: structuredClone(stored.secretValues) } }, 'local');
+    },
+  };
+}
+
+for (const notifyBeforeSave of [true, false]) {
+  test(`a stale secret edit keeps narrower domains ${notifyBeforeSave ? 'after a storage notification' : 'while saves overlap'}`, async () => {
+    const harness = secretSettingsHarness({ secretValues: [{ name: 'alpha', value: SECRET, domains: ['login.example.com', 'example.com'] }] });
+    const started = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    try {
+      const { elements, settings, stored } = harness;
+      const other = harness.panel();
+      await Promise.all([settings.load(), other.settings.load()]);
+      elements.list.children[0].children[1].onclick();
+      other.elements.list.children[0].children[1].onclick();
+      elements.nameInput.value = 'renamed';
+      elements.valueInput.value = OTHER;
+      other.elements.domainsInput.value = 'login.example.com';
+      if (notifyBeforeSave) {
+        await other.elements.saveButton.onclick();
+        harness.notify();
+      } else {
+        harness.pauseWrites(() => {
+          started.resolve();
+          return release.promise;
+        });
+        const narrowing = other.elements.saveButton.onclick();
+        await started.promise;
+        const stale = elements.saveButton.onclick();
+        release.resolve();
+        await Promise.all([narrowing, stale]);
+      }
+      assert.deepEqual(stored.secretValues, [{ name: 'alpha', value: SECRET, domains: ['login.example.com'] }]);
+      assert.equal(elements.domainsInput.value, 'login.example.com');
+      assert.match(elements.error.textContent, /최신 도메인/);
+      assert.equal(elements.nameInput.value, 'renamed');
+      assert.equal(elements.valueInput.value, OTHER);
+      await elements.saveButton.onclick();
+      assert.deepEqual(stored.secretValues, [{ name: 'renamed', value: OTHER, domains: ['login.example.com'] }]);
+    } finally {
+      release.resolve();
+      harness.restore();
+    }
+  });
 }
 
 test('settings refuse to save a value containing a reference and keep the form filled', async () => {
