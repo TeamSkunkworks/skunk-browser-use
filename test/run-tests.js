@@ -20,7 +20,7 @@ import { buildExtractTableScript, buildFindScript, buildFindSearchScript, buildR
 import { buildPageScript, buildSiteToolScript, buildWaitProbeScript } from '../extension/agent/page-scripts/control.js';
 import { buildDropTargetScript, buildFileInputScript } from '../extension/agent/page-scripts/upload.js';
 import { buildScrollRefScript, buildSmartScrollScript } from '../extension/agent/page-scripts/scroll.js';
-import { buildSettleReadScript, buildSettleScript, buildSettleStopScript, buildSettleWatchScript } from '../extension/agent/page-scripts/settle.js';
+import { buildSettleScript } from '../extension/agent/page-scripts/settle.js';
 import { encodeGif } from '../extension/agent/gif-encoder.js';
 import { encodeGifInWorker } from '../extension/agent/gif-worker-client.js';
 import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, GIF_MAX_WIDTH, gifBitmapOptions, gifFrameSize, jpegFrameSize, jpegPixelSize, rasterizeGifFrames } from '../extension/agent/gif-frames.js';
@@ -6301,6 +6301,59 @@ async function testFindSearchReportsUnreadFrames() {
   assert.ok(found.detail.includes('"Site search"'), found.detail);
   assert.equal(found.unreadFrames, undefined);
 
+  ctl.eachChildFrame = async (_target, _options, visit) => {
+    for (const id of [8, 9, 10]) {
+      if (await visit({ target: { tabId: 1 }, contextId: id }, {
+        frameId: `F${id}`, sessionId: `S${id}`, url: `http://127.0.0.1/f${id}`,
+      })) break;
+    }
+    return {};
+  };
+  const link = {
+    ...main,
+    searchable: true,
+    links: [{ ref: 2, text: '검색', href: '/search' }],
+  };
+  const template = {
+    ...main,
+    searchable: true,
+    template: '/search?q={query}',
+  };
+  const toggle = {
+    ...main,
+    searchable: true,
+    toggles: [{ ref: 4, text: '검색 열기' }],
+  };
+  const open = {
+    ...main,
+    searchable: true,
+    fields: [{ ref: 5, hidden: false, label: 'Open search' }],
+  };
+  ctl.evaluate = async (_target, _script, { contextId }) => ({ 8: link, 9: toggle, 10: open })[contextId];
+  delete ctl.findInChildFrames;
+  const preferred = await ctl.findSearch(1);
+  assert.equal(preferred.ok, true);
+  assert.match(preferred.detail, /frame sessionId=S10 frameId=F10/);
+  assert.match(preferred.detail, /field ref=5 hidden=false "Open search"/);
+  assert.doesNotMatch(preferred.detail, /toggle ref=/);
+
+  ctl.evaluate = async (_target, _script, { contextId }) => ({ 8: template, 9: toggle, 10: main })[contextId];
+  assert.deepStrictEqual(await ctl.findSearch(1), {
+    ok: true,
+    detail: 'searchable=true\nframe sessionId=S9 frameId=F9 url=http://127.0.0.1/f9\ntoggle ref=4 "검색 열기"',
+  });
+
+  for (const [candidate, searchDetail] of [
+    [link, 'link ref=2 "검색" /search'],
+    [template, 'template (url): /search?q={query}'],
+  ]) {
+    ctl.evaluate = async (_target, _script, { contextId }) => contextId === 9 ? candidate : main;
+    assert.deepStrictEqual(await ctl.findSearch(1), {
+      ok: true,
+      detail: `searchable=true\nframe sessionId=S9 frameId=F9 url=http://127.0.0.1/f9\n${searchDetail}`,
+    });
+  }
+
   ctl.findInChildFrames = async () => null;
   const none = await ctl.findSearch(1);
   assert.deepStrictEqual(none, {
@@ -7075,6 +7128,55 @@ async function testPageReading() {
   assert.strictEqual(found.templateFrom, 'form');
   assert.ok(found.template.includes('{query}'), 'The search template keeps a raw {query} token');
   assert.strictEqual(found.fields[0].ref, 3);
+
+  const searchNode = (tagName, attrs, props = {}) => ({
+    tagName,
+    getAttribute: (attr) => attrs[attr] ?? null,
+    getBoundingClientRect: search.getBoundingClientRect,
+    ...props,
+  });
+  const opener = searchNode('BUTTON', { 'aria-label': '검색 열기', 'data-agy-ref': '4' }, { innerText: '⌕' });
+  const unrelated = searchNode('BUTTON', { 'data-agy-ref': '5' }, { innerText: '메뉴' });
+  const readOnly = searchNode('INPUT', { type: 'search', 'data-agy-ref': '6' }, { readOnly: true });
+  const staticBox = searchNode('DIV', { role: 'searchbox', 'data-agy-ref': '7' });
+  const editor = searchNode('DIV', { role: 'searchbox', 'aria-label': '상품 검색', 'data-agy-ref': '8' }, {
+    isContentEditable: true,
+    closest: () => form,
+  });
+  const inputOpener = searchNode('INPUT', { type: 'button', 'data-agy-ref': '9' }, { value: '검색' });
+  const submitOpener = searchNode('INPUT', {
+    type: 'submit', 'aria-label': '상품 찾기', 'data-agy-ref': '10',
+  }, { value: '열기' });
+  const expandedInput = searchNode('INPUT', {
+    type: 'button', 'aria-expanded': 'true', 'data-agy-ref': '11',
+  }, { value: '검색' });
+  const nodes = [opener, unrelated, readOnly, staticBox, inputOpener, submitOpener, expandedInput];
+  const findSearch = new Function('document', 'window', `return ${buildFindSearchScript()}`);
+  const searchDetail = () => formatSearchDetail(findSearch({ querySelectorAll: () => nodes }, searchWindow));
+  assert.equal(searchDetail(), 'searchable=true\ntoggle ref=4 "검색 열기"\ntoggle ref=9 "검색"\ntoggle ref=10 "상품 찾기"');
+  nodes.push(editor);
+  assert.equal(searchDetail(), 'searchable=true\nfield ref=8 hidden=false "상품 검색"');
+  nodes.push(
+    searchNode('INPUT', { type: 'number', 'aria-label': '상품 번호 검색', 'data-agy-ref': '12' }),
+    searchNode('INPUT', { type: 'number', 'aria-label': '수량', 'data-agy-ref': '13' }),
+  );
+  assert.equal(searchDetail(), 'searchable=true\nfield ref=8 hidden=false "상품 검색"\nfield ref=12 hidden=false "상품 번호 검색"');
+
+  const panel = { opacity: '0' };
+  const panelSearch = { ...search, opacity: '1', parentElement: panel };
+  const panelWindow = {
+    ...searchWindow,
+    getComputedStyle: (el) => ({ ...searchWindow.getComputedStyle(), opacity: el.opacity ?? '1' }),
+  };
+  const panelDoc = { querySelectorAll: () => [opener, panelSearch] };
+  const panelDetail = () => formatSearchDetail(findSearch(panelDoc, panelWindow));
+  assert.equal(panelDetail(), 'searchable=true\ntoggle ref=4 "검색 열기"');
+  panel.opacity = '1';
+  const openedPanel = findSearch(panelDoc, panelWindow);
+  assert.deepEqual(openedPanel.fields.map(({ ref }) => ref), [3]);
+  assert.deepEqual(openedPanel.toggles, []);
+  panelSearch.opacity = '0';
+  assert.equal(panelDetail(), 'searchable=true\ntoggle ref=4 "검색 열기"');
 
   const toolsDoc = {
     modelContext: {
@@ -19450,14 +19552,14 @@ async function testHiddenSettlePollsPageActivity() {
   cdp.evaluate = async (target, expression) => {
     calls.push(expression);
     if (expression === 'document.visibilityState') return 'hidden';
-    if (expression === buildSettleWatchScript()) {
+    if (expression.includes('const root = document.documentElement')) {
       pageIdleSince = Date.now();
       return true;
     }
-    if (expression === buildSettleReadScript(60) || expression === buildSettleReadScript()) {
+    if (expression.includes('const idle = performance.now() - watch.at')) {
       return mutating ? 0 : Date.now() - pageIdleSince;
     }
-    if (expression === buildSettleStopScript()) return true;
+    if (expression.includes('watch.obs.disconnect()')) return true;
     throw new Error(`unexpected expression: ${expression.slice(0, 60)}`);
   };
 
@@ -19465,7 +19567,7 @@ async function testHiddenSettlePollsPageActivity() {
   assert.strictEqual(await cdp.waitForSettle(1, { quietMs: 60 }), 'quiet');
   const elapsed = Date.now() - started;
   assert.ok(elapsed >= 60 && elapsed < 400, `hidden settle follows page idle time without a page timer (got ${elapsed}ms)`);
-  assert.strictEqual(calls.at(-1), buildSettleStopScript(), 'the page watcher is removed after settle');
+  assert.match(calls.at(-1), /watch\.obs\.disconnect\(\)/, 'the page watcher is removed after settle');
   assert.ok(!calls.includes(buildSettleScript(60, 3000)), 'hidden settle does not wait on the in-page timer script');
 
   mutating = true;
@@ -19477,8 +19579,8 @@ async function testHiddenSettlePollsPageActivity() {
 
   cdp.evaluate = async (target, expression) => {
     if (expression === 'document.visibilityState') return 'hidden';
-    if (expression === buildSettleWatchScript()) throw new Error('context destroyed');
-    if (expression === buildSettleStopScript()) return false;
+    if (expression.includes('const root = document.documentElement')) throw new Error('context destroyed');
+    if (expression.includes('watch.obs.disconnect()')) return false;
     throw new Error('unexpected read after failed install');
   };
   started = Date.now();
@@ -19514,14 +19616,14 @@ async function withSettlePauses(run) {
   return pauses;
 }
 
-function hiddenSettleController(quietMs, readIdle) {
+function hiddenSettleController(readIdle) {
   const cdp = new CdpController();
   cdp.withSession = (tabId, fn) => fn({ tabId });
   cdp.evaluate = async (_target, expression) => {
     if (expression === 'document.visibilityState') return 'hidden';
-    if (expression === buildSettleWatchScript()) return true;
-    if (expression === buildSettleReadScript(quietMs) || expression === buildSettleReadScript()) return readIdle();
-    if (expression === buildSettleStopScript()) return true;
+    if (expression.includes('const root = document.documentElement')) return true;
+    if (expression.includes('const idle = performance.now() - watch.at')) return readIdle();
+    if (expression.includes('watch.obs.disconnect()')) return true;
     throw new Error(`unexpected expression: ${expression.slice(0, 60)}`);
   };
   return cdp;
@@ -19530,7 +19632,7 @@ function hiddenSettleController(quietMs, readIdle) {
 async function testHiddenSettlePauseFollowsRemainingQuiet() {
   console.log('\n[TEST] hidden settle pauses for the remaining quiet time, then keeps a 40ms poll while the network is busy...');
   let reads = 0;
-  const approaching = hiddenSettleController(200, () => {
+  const approaching = hiddenSettleController(() => {
     reads += 1;
     return reads === 1 ? 170 : 400;
   });
@@ -19539,7 +19641,7 @@ async function testHiddenSettlePauseFollowsRemainingQuiet() {
   assert.ok(approachingPauses.length > 1, `expected later polls, got ${approachingPauses}`);
   assert.ok(approachingPauses.slice(1).every((ms) => ms === 40), `polls after quiet stay at 40ms: ${approachingPauses}`);
 
-  const busy = hiddenSettleController(80, () => 500);
+  const busy = hiddenSettleController(() => 500);
   busy.noteRequestStart('busy', 'XHR');
   const busyPauses = [];
   const originalSetTimeout = globalThis.setTimeout;

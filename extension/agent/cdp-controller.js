@@ -4197,7 +4197,13 @@ export class CdpController {
       const scoped = await this.scopeFor(target);
       let result = await this.evaluateScoped(target, {}, script, scoped);
       if (!result?.fields?.length) {
-        const childResult = await this.findInChildFrames(target, script, (candidate) => Boolean(candidate?.ok && candidate.fields?.length));
+        const childResult = await this.findInChildFrames(
+          target,
+          script,
+          (candidate) => Boolean(candidate?.ok && candidate.fields?.length),
+          (candidate) => Boolean(candidate?.ok && candidate.toggles?.length),
+          (candidate) => Boolean(!result?.searchable && candidate?.ok && (candidate.links?.length || candidate.template)),
+        );
         if (childResult?.ok) result = childResult;
         else if (childResult) {
           result = {
@@ -4254,17 +4260,26 @@ export class CdpController {
     });
   }
 
-  async findInChildFrames(target, scriptOrBuilder, accept = (result) => Boolean(result?.ok)) {
+  async findInChildFrames(target, scriptOrBuilder, accept = (result) => Boolean(result?.ok), ...fallbackChecks) {
     let found = null;
+    let fallback = null;
+    let fallbackRank = fallbackChecks.length;
     const { unread = [], uncertainBlankCount = 0 } = await this.eachChildFrame(target, { filter: readableFrameUrl, concurrency: 1 }, async (scope, meta) => {
       const script = typeof scriptOrBuilder === 'function' ? await scriptOrBuilder(scope, meta) : scriptOrBuilder;
       if (!script) return false;
       const result = await this.evaluate(scope.target, script, { contextId: scope.contextId });
-      if (!accept(result)) return false;
-      found = { ...result, frame: { frameId: meta.frameId, sessionId: meta.sessionId, url: meta.url } };
-      return true;
+      const accepted = accept(result);
+      const rank = accepted ? -1 : fallbackChecks.findIndex((check, index) => index < fallbackRank && check(result));
+      if (!accepted && rank === -1) return false;
+      const match = { ...result, frame: { frameId: meta.frameId, sessionId: meta.sessionId, url: meta.url } };
+      if (accepted) found = match;
+      else {
+        fallback = match;
+        fallbackRank = rank;
+      }
+      return accepted;
     });
-    if (found) return found;
+    if (found || fallback) return found || fallback;
     if (!unread.length && !uncertainBlankCount) return null;
     const unreadFrames = unread.map((frameUrl) => redactFrameLabel(frameUrl));
     const notes = unreadFrameNotes(unread, uncertainBlankCount);
@@ -4655,27 +4670,51 @@ export class CdpController {
   }
 
   async settleHiddenPage(target, { since, quietMs, started, limit }) {
-    const armed = await this.evaluate(target, buildSettleWatchScript()).then(() => true, () => false);
-    const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    const deadline = started + limit;
+    const token = crypto.randomUUID();
+    const watchOptions = { deadline };
+    let armed = false;
+    let cleanup = false;
+    let outcome = 'timeout';
     try {
-      while (Date.now() - started < limit) {
-        if (this.hasBlockingDialog()) return 'dialog';
+      try {
+        armed = await this.evaluate(target, buildSettleWatchScript(token, deadline), watchOptions) === true;
+        cleanup = armed;
+      } catch (err) {
+        cleanup = Boolean(err?.isCommandTimeout);
+      }
+      while (Date.now() < deadline) {
+        if (this.hasBlockingDialog()) {
+          outcome = 'dialog';
+          break;
+        }
         const now = Date.now();
         const inflight = this.blockingRequestCount({ since, now });
         const networkQuiet = networkIsQuiet({ inflight, lastEventAt: this.lastNetAt, now, quietMs });
         const idle = armed
-          ? await this.evaluate(target, buildSettleReadScript(networkQuiet ? quietMs : undefined)).catch(() => -1)
+          ? await this.evaluate(target, buildSettleReadScript(networkQuiet ? quietMs : undefined, token), watchOptions).catch(() => -1)
           : -1;
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) break;
+        if (this.hasBlockingDialog()) {
+          outcome = 'dialog';
+          break;
+        }
         const domQuiet = !(idle >= 0) || idle >= quietMs;
         if (domQuiet && networkQuiet && networkIsQuiet({ inflight, lastEventAt: this.lastNetAt, now, quietMs })) {
-          return 'quiet';
+          outcome = 'quiet';
+          break;
         }
-        await pause(hiddenSettleDelayMs(idle, quietMs));
+        await new Promise((resolve) => setTimeout(resolve, Math.min(remaining, hiddenSettleDelayMs(idle, quietMs))));
       }
-      return 'timeout';
     } finally {
-      if (armed) await this.evaluate(target, buildSettleStopScript()).catch(logIgnored);
+      if (cleanup) {
+        const remaining = deadline - Date.now();
+        const stopped = this.evaluate(target, buildSettleStopScript(token), { timeoutMs: Math.max(1, remaining) }).catch(logIgnored);
+        if (remaining > 0) await stopped;
+      }
     }
+    return outcome === 'quiet' && Date.now() >= deadline ? 'timeout' : outcome;
   }
   hasBlockingDialog() {
     return Boolean(this.pendingDialog);
