@@ -12,6 +12,8 @@ export function buildFindScript(query, storedSecretValues = []) {
     if (!needle) return { ok: false, reason: 'empty' };
     const SKIPPED_TEXT_PARENTS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'CANVAS', 'VIDEO', 'AUDIO', 'IFRAME']);
     function textHolderVisible(el) {
+      const style = computedStyleOf(el);
+      if (style && (hiddenStyle(style) || style.opacity === '0' || visibilityHidden(el))) return false;
       if (typeof el.checkVisibility !== 'function') return true;
       try { return el.checkVisibility({ visibilityProperty: true, checkVisibilityCSS: true, checkOpacity: true }); } catch (e) { return true; }
     }
@@ -35,7 +37,7 @@ export function buildFindScript(query, storedSecretValues = []) {
     function walk(root, acc, texts) {
       if (!root || typeof root.querySelectorAll !== 'function') return;
       let nodes = [];
-      nodes = ignoreError(() => Array.from(root.querySelectorAll('a,area,button,input,textarea,select,h1,h2,h3,h4,p,li,label,[role],[data-agy-ref]')), []);
+      nodes = ignoreError(() => Array.from(root.querySelectorAll('a,area,button,input,textarea,select,summary,h1,h2,h3,h4,p,li,label,[role],[data-agy-ref]')), []);
       for (const el of nodes) acc.push(el);
       collectTextHolders(root, texts);
       let hosts = [];
@@ -50,8 +52,9 @@ export function buildFindScript(query, storedSecretValues = []) {
     }
     function listable(el) {
       if (!ignoreError(() => el.matches(${JSON.stringify(INTERACTIVE_QUERY)}), false)) return false;
-      const box = elementRectOf(el);
-      return box.width > 0 && box.height > 0;
+      const layoutEl = imageMapHostOf(el) || el;
+      if (insideClosedDetails(layoutEl) || (layoutEl !== el && el.hasAttribute?.('hidden'))) return false;
+      return hasLayoutBox(layoutEl, elementRectOf(el));
     }
     function computedNameOf(el, embeddedValues = true) {
       if (!listable(el)) return '';
@@ -63,29 +66,16 @@ export function buildFindScript(query, storedSecretValues = []) {
       const flags = sensitiveValueFlags(el, computedNameOf(el, false));
       return isSensitiveValue(flags) || attrOf(el, 'type').toLowerCase() === 'password';
     }
-    const sensitiveDescendantCache = new WeakMap();
-    function hasSensitiveDescendant(root) {
-      if (!root || typeof root !== 'object') return false;
-      if (sensitiveDescendantCache.has(root)) return sensitiveDescendantCache.get(root);
-      let found = false;
-      const stack = Array.from(childNodesOf(root) || []);
-      while (stack.length) {
-        const node = stack.pop();
-        if (!node || node.nodeType !== 1) continue;
-        if (isSensitiveValueControl(node)) {
-          found = true;
-          break;
-        }
-        for (const child of childNodesOf(node) || []) stack.push(child);
-      }
-      sensitiveDescendantCache.set(root, found);
-      return found;
-    }
-    function safeContainerText(node) {
+    function safeContainerText(node, parentShown = true) {
       if (!node) return '';
-      if (node.nodeType === 3) return node.textContent || '';
+      if (node.nodeType === 3) return parentShown ? node.textContent || '' : '';
       if (node.nodeType !== 1 || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/i.test(node.tagName || '') || isSensitiveValueControl(node)) return '';
-      return Array.from(childNodesOf(node) || [], safeContainerText).join(' ');
+      const style = computedStyleOf(node);
+      if (style && (hiddenStyle(style) || style.opacity === '0')) return '';
+      const shown = !visibilityHidden(node);
+      if (shown && !node.childNodes && !node.shadowRoot) return node.textContent || node.innerText || '';
+      const content = Array.from(visibleChildNodesOf(node) || [], (child) => safeContainerText(child, shown)).join('');
+      return style && ['inline', 'contents', 'inline-block'].includes(style.display) ? content : ' ' + content + ' ';
     }
     function fieldsOf(el, { maskSensitive = false, includeValue = true } = {}) {
       if (!el) return [];
@@ -102,16 +92,10 @@ export function buildFindScript(query, storedSecretValues = []) {
         const rawText = clean(el.innerText || el.textContent || '');
         return [...base, maskSensitive ? maskSensitiveText(val || rawText) : (val || rawText)];
       }
-      if (hasSensitiveDescendant(el)) {
-        const safeText = maskSensitivePlainText(clean(safeContainerText(el)));
-        return [...base, safeText, val];
-      }
-      return [
-        ...base,
-        maskSensitivePlainText(el.innerText || ''),
-        maskSensitivePlainText(el.textContent || ''),
-        val,
-      ];
+      const text = el.tagName === 'SELECT' || (!el.childNodes && !el.shadowRoot)
+        ? (el.textContent || el.innerText || '')
+        : safeContainerText(el);
+      return [...base, maskSensitivePlainText(clean(text)), val];
     }
     function blobOf(el) {
       return fieldsOf(el, { includeValue: false }).join(' ').replace(/\\s+/g, ' ').toLowerCase();
@@ -125,7 +109,7 @@ export function buildFindScript(query, storedSecretValues = []) {
     }
     function closestControlOrSelf(el) {
       for (let node = el; node; node = parentOrHost(node)) {
-        if (refOf(node)) return node;
+        if (refOf(node) && !insideClosedDetails(node) && textHolderVisible(imageMapHostOf(node) || node)) return node;
       }
       for (let node = el; node; node = parentOrHost(node)) {
         if (listable(node)) return node;
@@ -137,14 +121,16 @@ export function buildFindScript(query, storedSecretValues = []) {
     walk(document, acc, texts);
     const matches = [];
     for (const el of acc) {
-      if (blobOf(el).includes(needle)) matches.push(el);
+      const layoutEl = imageMapHostOf(el) || el;
+      if (!insideClosedDetails(el) && textHolderVisible(layoutEl) && blobOf(el).includes(needle)) matches.push(el);
     }
     const matched = new Set(matches);
     const labels = new Map();
     for (const { holder, slot, text } of texts) {
+      if (insideClosedDetails(holder) || !textHolderVisible(holder)) continue;
       const slotted = slot ? closestControlOrSelf(slot) : null;
       const target = slotted && slotted !== slot ? slotted : closestControlOrSelf(holder);
-      if (matched.has(target) || !textHolderVisible(holder)) continue;
+      if (matched.has(target)) continue;
       matched.add(target);
       matches.push(target);
       labels.set(target, text);
@@ -187,33 +173,22 @@ export function buildReadTextScript(ref, storedSecretValues = []) {
       ${labelHelpersSource(storedSecretValues)}
       ${findRefSource(cleanRef)}
       const el = findRef();
-      if (!el) return { ok: false, reason: 'not_found' };
+      if (!el || insideClosedDetails(el)) return { ok: false, reason: 'not_found' };
       const tag = String(el.tagName || '').toUpperCase();
       const flags = sensitiveValueFlags(el, accessibleName(el, el.getAttribute('aria-label') || ''));
       const sensitive = isSensitiveValue(flags) || hasInheritedSensitiveAncestor(el);
-      const needsTraversal = Boolean(el.shadowRoot) || Array.from(el.querySelectorAll?.('*') || [])
-        .some((node) => node.shadowRoot || isSensitiveValueControl(node));
+      const needsTraversal = tag === 'DETAILS' || Boolean(el.shadowRoot) || Array.from(el.querySelectorAll?.('*') || [])
+        .some((node) => node.tagName === 'DETAILS' || node.shadowRoot || isSensitiveValueControl(node));
       function shadowAwareText(node, parentShown = true) {
         if (node.nodeType === 3) return parentShown ? (node.textContent || '') : '';
         if (node.nodeType !== 1 || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/i.test(node.tagName || '')) return '';
         if (node !== el && (/^(SELECT|DATALIST|OPTION|INPUT)$/i.test(node.tagName || '') || isSensitiveValueControl(node))) return '';
         const style = getComputedStyle(node);
-        if (style.display === 'none' || style.contentVisibility === 'hidden') return '';
+        if (hiddenStyle(style) || style.opacity === '0') return '';
         const shown = style.visibility === 'visible';
         if (node.tagName === 'BR') return shown ? '\\n' : '';
         const block = shown && !['inline', 'contents', 'inline-block'].includes(style.display);
-        let children = node.childNodes;
-        if (node.shadowRoot) {
-          children = node.shadowRoot.childNodes;
-        } else if (node.tagName === 'SLOT' && typeof node.assignedNodes === 'function') {
-          const assigned = node.assignedNodes({ flatten: true });
-          if (assigned.length) children = assigned;
-        }
-        if (node.tagName === 'DETAILS' && !node.open) {
-          const summary = Array.from(node.children).find((child) => child.tagName === 'SUMMARY');
-          children = summary ? [summary] : [];
-        }
-        return (block ? '\\n' : '') + Array.from(children, (child) => shadowAwareText(child, shown)).join('') + (block ? '\\n' : '');
+        return (block ? '\\n' : '') + Array.from(visibleChildNodesOf(node), (child) => shadowAwareText(child, shown)).join('') + (block ? '\\n' : '');
       }
       function selectText(selectEl, keepRaw = false) {
         if (!selectEl.selectedOptions) {

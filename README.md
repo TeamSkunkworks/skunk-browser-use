@@ -389,6 +389,7 @@ npm run dev
 - 민감한 편집기 또는 그 자손을 `aria-labelledby`가 참조해도 편집기 본문은 다른 요소의 이름에 포함하지 않습니다. 일반 입력칸을 참조한 이름은 기존처럼 값을 포함하며, 민감 입력칸 값은 마스킹합니다.
 - 컨테이너를 읽는 `read { ref }`는 입력칸이 섞여 있어도 `visibility:hidden`·`collapse` 텍스트를 제외하며, 숨김 부모 안에서 `visibility:visible`로 다시 표시한 자식 텍스트와 `<br>` 줄바꿈은 유지합니다. 민감한 `role="progressbar"` 같은 범위형 위젯도 같은 제외 기준을 적용합니다.
 - 비민감 입력칸만 있는 컨테이너는 브라우저의 `innerText`를 그대로 사용해 표 셀의 탭 구분을 유지합니다. 민감 값이나 shadow DOM 때문에 직접 순회할 때도 닫힌 `<details>`는 첫 `<summary>`만 읽고 `content-visibility:hidden` 요소는 제외합니다.
+- 닫힌 `<details>`는 관찰, `read`, `wait { text }`에서 표시되는 첫 `<summary>`만 읽습니다. 본문은 펼친 뒤에 읽거나 기다릴 수 있습니다. `find`는 보이는 항목을 찾고, 다음 관찰에 ref를 붙일 수 있는 항목에만 `(found)`를 표시합니다.
 - `maxlength="1"`로 나뉜 OTP는 한 칸만 민감 입력으로 판정되어도 같은 그룹의 나머지 칸을 함께 가립니다. 그룹은 연속된 한 자리 형제 입력칸, 같은 fieldset·`role="group"`·감싸는 `<label>`, 또는 공통 `aria-labelledby`를 기준으로 판별합니다.
 - `type="text"`로 표시 중인 비밀번호도 `Passwort`·`Kennwort`·`密码`·`密碼`·`Mot de passe`·`Contraseña` 표기로 판별합니다. 결제·신원 입력칸은 `cc_number`·`ccnum`·`cc-number`·`IBAN`·`Social security number`(`social_security_number` 포함)도 판별하며, 단독 `card`·`카드` 문구만으로는 가리지 않습니다.
 - 대화·실행 기록은 이 브라우저 프로필의 확장 프로그램 저장소에 남습니다. 저장 항목과 마스킹 범위는 위 **대화·실행 기록**을 참고하세요.

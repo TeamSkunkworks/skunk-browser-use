@@ -6453,6 +6453,23 @@ function testComposePageTextStyleLookups() {
   styleReads.clear();
   const iconDoc = documentOf(element('BODY', { children: [element('P', { children: [textNode('\uE866 저장됨 \uF8FF 본문')] })] }));
   assert.strictEqual(composePageText(iconDoc), '저장됨 본문', 'private-use icon glyphs are removed from body text');
+
+  const details = element('DETAILS', { children: [
+    element('SUMMARY', { children: [textNode('배송 정보')] }),
+    element('MAIN', { children: [textNode('배송 예정일')] }),
+    element('SUMMARY', { children: [textNode('두 번째 요약')] }),
+  ] });
+  details.children = details.childNodes;
+  const detailsDoc = documentOf(element('BODY', { children: [details] }));
+  const readDetails = new Function('document', `return ${buildReadTextScript()}`);
+  const waitDetails = new Function('document', 'getComputedStyle', `return ${buildWaitProbeScript({ text: '배송 예정일' })}`);
+  assert.strictEqual(composePageText(detailsDoc), '배송 정보');
+  assert.strictEqual(readDetails(detailsDoc).text, '배송 정보');
+  assert.strictEqual(waitDetails(detailsDoc, defaultView.getComputedStyle).matched, false);
+  details.open = true;
+  assert.match(composePageText(detailsDoc), /배송 예정일/);
+  assert.match(readDetails(detailsDoc).text, /배송 예정일/);
+  assert.strictEqual(waitDetails(detailsDoc, defaultView.getComputedStyle).matched, true);
   const controlElement = (tagName, attrs, children = []) => {
     const node = {
       ...element(tagName, { children }),
@@ -8986,6 +9003,23 @@ function testFindTagsMatchForNextObservation() {
   assert.strictEqual(hidden.getAttribute('data-agy-ref'), null, 'find does not assign a ref');
   assert.strictEqual(hidden.scrolled, true);
   assert.strictEqual(listed.getAttribute('data-agy-found'), null, 'only the matched control is tagged');
+
+  const concealed = findElement('button', { 'data-agy-ref': '6' }, { innerText: '배송 정보' });
+  concealed.checkVisibility = ({ checkOpacity, checkVisibilityCSS } = {}) => !checkOpacity && !checkVisibilityCSS;
+  const visible = findElement('button', {}, { innerText: '배송 정보' });
+  assert.deepStrictEqual(runFindScript('배송 정보', [concealed]), { ok: false, reason: 'not_found' });
+  assert.strictEqual(runFindScript('배송 정보', [concealed, visible]).listed, true);
+  assert.strictEqual(visible.getAttribute('data-agy-found'), '1');
+  assert.strictEqual(concealed.getAttribute('data-agy-found'), null);
+  assert.strictEqual(concealed.scrolled, false);
+
+  const summary = findElement('summary', {}, { innerText: '상세 보기' });
+  const bodyControl = findElement('button', { 'data-agy-ref': '7' }, { innerText: '배송 일정 변경' });
+  const details = findElement('details', {}, { children: [summary, bodyControl] });
+  assert.deepStrictEqual(runFindScript('배송 일정 변경', [details]), { ok: false, reason: 'not_found' });
+  assert.strictEqual(runFindScript('상세 보기', [details]).listed, true);
+  details.open = true;
+  assert.strictEqual(runFindScript('배송 일정 변경', [details]).listed, true);
 
   const text = findElement('span', {}, { innerText: '가격 7원', ownText: '가격 7원' });
   const row = findElement('div', {}, { children: [text] });
