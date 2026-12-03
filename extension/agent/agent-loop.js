@@ -7,6 +7,7 @@ import { LOCAL_ACTIONS, READ_ONLY_ACTIONS as READ_ONLY_SCOPE_ACTIONS, normalizeE
 import { modelScreenAllowed, modelScreenFrameFits, shouldSendModelFrame } from './screen-capture.js';
 import { captureReplayStep, normalizeReplayPath, replayGuard, replayPathContainsInput, resolveReplayAction, sameReplayGuard } from './replay.js';
 import { createSecretVault } from '../secret-values.js';
+import { READ_RESULT_ARCHIVE_LIMITS } from './read-result-limits.js';
 import { agentCliName } from '../agent-backend.js';
 import { t } from '../i18n.js';
 import {
@@ -44,6 +45,7 @@ class RunStoppedError extends Error {
 }
 
 const READ_ONLY_SCOPE_ERROR = '읽기 전용 범위에서는 이 동작을 실행할 수 없습니다.';
+const READ_RESULT_ACTIONS = new Set(['read', 'extract_table', 'get_read_result']);
 
 const SCHEDULED_ALLOWED_RISK_KINDS = new Set([
   'new_origin', 'history_navigation', 'javascript', 'site_tool', 'drag',
@@ -187,6 +189,7 @@ const STALL_EXEMPT = new Set([
   'wait',
   'find_search',
   'list_tools',
+  'get_read_result',
   'read_file',
   'list_dir',
   'system_info',
@@ -205,6 +208,7 @@ const READ_ONLY_ACTIONS = new Set([
   'read_file',
   'list_dir',
   'system_info',
+  'get_read_result',
 ]);
 
 const BLOCK_STREAK_KEEPING_ACTIONS = new Set([...READ_ONLY_ACTIONS, 'scroll', 'wait']);
@@ -726,6 +730,11 @@ export class AgentLoop {
     this.stallActionKeys = [];
     this.lastResults = [];
     this.lastResultByAction = {};
+    this.retainedReadResults = [];
+    this.retainedReadResultChars = 0;
+    this.unretainedReadResultCount = 0;
+    this.retainedReadResultsCleared = false;
+    this.nextReadResultId = 1;
     this.clearDownloadSources();
     this.totalTokens = 0;
     this.panelShotTimeouts = 0;
@@ -953,6 +962,7 @@ export class AgentLoop {
     }
     this.isStopped = true;
     this.isRunning = false;
+    this.clearRetainedReadResults();
     this.pauseRequested = false;
     this.isPaused = false;
     if (this.safeStatus !== 'completed' && this.safeStatus !== 'error') this.safeStatus = 'stopped';
@@ -1194,7 +1204,11 @@ export class AgentLoop {
 
   async refreshSecretVault() {
     const storedSecrets = await this.withRunTimeLimit(() => globalThis.chrome?.storage?.local?.get('secretValues'));
-    this.secretVault = createSecretVault(storedSecrets?.secretValues);
+    const nextSecretVault = createSecretVault(storedSecrets?.secretValues);
+    if (JSON.stringify(this.secretVault.entries) !== JSON.stringify(nextSecretVault.entries)) {
+      this.clearRetainedReadResults(true);
+    }
+    this.secretVault = nextSecretVault;
     this.cdpController.secretVault = this.secretVault;
     if (this.secretVault.entries.length) {
       this.vision = false;
@@ -1268,6 +1282,7 @@ export class AgentLoop {
       if (this.cdpController.runAssertActive === assertActive) this.cdpController.runAssertActive = undefined;
       this.isRunning = false;
       this.runAttachments = [];
+      this.clearRetainedReadResults();
       this.pendingAttachments = [];
       this.attachmentConnectionGeneration = null;
     }
@@ -1314,6 +1329,29 @@ export class AgentLoop {
     if (this.finalMetricsRef) {
       Object.assign(this.finalMetricsRef, this.runMetrics());
     }
+  }
+  clearRetainedReadResults(notice = false) {
+    this.retainedReadResults = [];
+    this.retainedReadResultChars = 0;
+    this.unretainedReadResultCount = 0;
+    this.retainedReadResultsCleared = notice;
+    this.lastResults = this.lastResults.filter((entry) => !READ_RESULT_ACTIONS.has(entry?.action));
+    this.history = this.history.filter((entry) => !READ_RESULT_ACTIONS.has(entry?.action));
+    for (const action of READ_RESULT_ACTIONS) delete this.lastResultByAction[action];
+  }
+
+  readResultArchiveSummary() {
+    if (!this.retainedReadResults.length && !this.unretainedReadResultCount && !this.retainedReadResultsCleared) return undefined;
+    return {
+      results: this.retainedReadResults.map(({ id, action, source, detail }) => ({
+        id,
+        action,
+        source,
+        length: detail.length,
+      })),
+      omittedCount: this.unretainedReadResultCount,
+      cleared: this.retainedReadResultsCleared,
+    };
   }
 
   runMetrics() {
@@ -1537,6 +1575,8 @@ export class AgentLoop {
     this.stallActionKeys = [];
     this.lastResults = [];
     this.lastResultByAction = {};
+    this.clearRetainedReadResults();
+    this.nextReadResultId = 1;
     this.clearDownloadSources();
     this.totalTokens = 0;
     this.lastElements = [];
@@ -2408,6 +2448,7 @@ export class AgentLoop {
         target: LOCAL_ACTIONS.includes(actionType) ? action.path : undefined,
         detail: outcome.detail,
       });
+      this.retainReadResult(snapshot, action, outcome.detail);
     }
     this.recordHistory(snapshot, action, 'success', action?.reason || '', outcome?.detail, { yielded });
     this.onStepLog({
@@ -2419,6 +2460,28 @@ export class AgentLoop {
       status: '자동 실행 성공',
       screenshot: snapshot.screenshot,
     });
+  }
+
+  retainReadResult(snapshot, action, detail) {
+    const actionType = action?.action?.toLowerCase() || '';
+    if (this.isStopped || !['read', 'extract_table'].includes(actionType) || typeof detail !== 'string' || !detail) return;
+    const safeDetail = this.secretVault.redact(detail);
+    const length = safeDetail.length;
+    if (this.retainedReadResults.length >= READ_RESULT_ARCHIVE_LIMITS.maxResults
+      || length > READ_RESULT_ARCHIVE_LIMITS.maxResultChars
+      || this.retainedReadResultChars + length > READ_RESULT_ARCHIVE_LIMITS.maxTotalChars) {
+      this.unretainedReadResultCount += 1;
+      return;
+    }
+    const id = `r${this.nextReadResultId}`;
+    this.nextReadResultId += 1;
+    this.retainedReadResults.push({
+      id,
+      action: actionType,
+      source: publicPageUrl(snapshot?.url || ''),
+      detail: safeDetail,
+    });
+    this.retainedReadResultChars += length;
   }
 
   recordFailure(snapshot, action, reason, detail) {
@@ -3129,6 +3192,7 @@ export class AgentLoop {
   }
 
   buildActionQuery(snapshot, logs, repeatNote, { attachments, lastResults, screenshot, userNote, planOnly, resultSchemaError }) {
+    const readResultArchive = this.readResultArchiveSummary();
     return this.secretVault.redact({
       goal: this.goal,
       attachments,
@@ -3158,6 +3222,7 @@ export class AgentLoop {
       dialogType: snapshot.dialogType || '',
       siteTools: this.mcpGoal ? undefined : snapshot.siteTools || [],
       lastResults,
+      ...(readResultArchive ? { readResultArchive } : {}),
       screenToModel: this.screenToModel,
       screenshot,
       screenMeta: screenshot ? this.cdpController.getModelShotInfo(this.targetTabId) || undefined : undefined,
@@ -3380,6 +3445,13 @@ export class AgentLoop {
     switch (actionType) {
       case 'snapshot':
         return { ok: true };
+
+      case 'get_read_result': {
+        await this.refreshSecretVault();
+        const retained = this.retainedReadResults.find(({ id }) => id === action.id);
+        if (!retained) return { ok: false, reason: 'read_result_not_available' };
+        return { ok: true, detail: this.secretVault.redact(retained.detail) };
+      }
 
       case 'click':
         return this.cdpController.click(tabId, { ref: action.ref, x: action.x, y: action.y, modifiers: action.modifiers, ...frame });

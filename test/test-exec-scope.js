@@ -170,6 +170,7 @@ function testScopedActionValidation() {
     { action: 'snapshot' },
     { action: 'read' },
     { action: 'extract_table' },
+    { action: 'get_read_result', id: 'r1' },
     { action: 'find', query: 'price' },
     { action: 'find_search' },
     { action: 'list_tabs' },
@@ -240,6 +241,9 @@ function testScopedActionValidation() {
 
   assert.throws(() => extractAndValidateAction({ action: 'batch', actions: [{ action: 'click', ref: 1 }, { action: 'shell', command: 'x' }] }, 'full'), /not allowed inside batch/);
   assert.strictEqual(extractAndValidateAction({ action: 'click', ref: 4, reason: 'go' }, 'browser').ref, 4);
+  const retained = extractAndValidateAction({ action: 'get_read_result', id: 'r1', reason: 'retrieve' }, 'browser');
+  assert.equal(retained.id, 'r1');
+  assert.throws(() => extractAndValidateAction({ action: 'get_read_result', reason: 'missing id' }, 'browser'), /needs an "id" string/);
   console.log('OK scoped validation, required fields, and hoisting behave per scope.');
 }
 
@@ -249,6 +253,7 @@ function testScopedSchemaAndPreamble() {
   assert.strictEqual(batchActionsFor('read-only').size, 0);
   assert.strictEqual(readOnlyBrowserSchema.properties.actions, undefined);
   assert.ok(readOnlyBrowserSchema.properties.action.enum.includes('snapshot'));
+  assert.ok(readOnlyBrowserSchema.properties.action.enum.includes('get_read_result'));
   assert.ok(!readOnlyBrowserSchema.properties.action.enum.includes('click'));
   assert.ok(!readOnlyBrowserSchema.properties.action.enum.includes('navigate'));
   assert.ok(!readOnlyBrowserSchema.properties.action.enum.includes('batch'));
@@ -260,7 +265,15 @@ function testScopedSchemaAndPreamble() {
   assert.ok(!readOnlyBrowser.includes('- javascript {'));
   assert.ok(!readOnlyBrowser.includes('- batch {'));
   assert.ok(readOnlyBrowser.includes('- extract_table {'));
+  assert.ok(readOnlyBrowser.includes('- get_read_result { id }'));
 
+  const browser = buildSessionPreamble({ goal: 'G' });
+  assert.ok(browser.includes('Do not call tools, do not read files, and do not use a browser.'));
+  assert.ok(!browser.includes('shell {'));
+  assert.ok(!browser.includes('Local action results'));
+  assert.ok(browser.includes('- get_read_result { id }'));
+  assert.strictEqual(buildSessionPreamble({ goal: 'G', scope: 'browser' }), browser);
+  assert.ok(ACTION_SCHEMA.properties.action.enum.includes('get_read_result'));
   assert.deepStrictEqual(actionSchemaFor('browser'), ACTION_SCHEMA);
   const fullSchema = actionSchemaFor('full');
   assert.ok(fullSchema.properties.action.enum.includes('shell'));
@@ -268,11 +281,6 @@ function testScopedSchemaAndPreamble() {
   assert.ok(!ACTION_SCHEMA.properties.action.enum.includes('shell'));
   assert.ok(!ACTION_SCHEMA.properties.command);
 
-  const browser = buildSessionPreamble({ goal: 'G' });
-  assert.ok(browser.includes('Do not call tools, do not read files, and do not use a browser.'));
-  assert.ok(!browser.includes('shell {'));
-  assert.ok(!browser.includes('Local action results'));
-  assert.strictEqual(buildSessionPreamble({ goal: 'G', scope: 'browser' }), browser);
 
   const readOnly = buildSessionPreamble({ goal: 'G', scope: 'local-read' });
   assert.ok(readOnly.includes('- list_dir { path }'));
@@ -512,7 +520,7 @@ async function testLocalActionExecutor() {
     const longOutput = await runLocalAction({ action: 'shell', command: nodeCommand("process.stdout.write('x'.repeat(9000))") }, { scope: 'full' });
     assert.ok(longOutput.includes('[truncated: showing 8000 of 9000 chars]'));
     assert.ok(formatLastActionResult([{ action: 'shell', detail: longOutput }]).includes('x'.repeat(8000)));
-    assert.ok(formatLastActionResult([{ action: 'shell', detail: longOutput }]).includes('output lengths: stdout 9000 chars, stderr 0 chars'));
+    assert.strictEqual(formatLastActionResult([{ action: 'get_read_result', detail: 'x'.repeat(16000) }]), 'x'.repeat(16000));
     const failed = await runLocalAction({ action: 'shell', command: nodeCommand('process.exit(3)') }, { scope: 'full' });
     assert.strictEqual(failed, 'exit code 3\n(no output)');
     if (process.platform === 'win32') {
