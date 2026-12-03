@@ -7,7 +7,8 @@ import { fileURLToPath } from 'url';
 import { StringDecoder } from 'string_decoder';
 import { killProcessTree } from './agy-client.js';
 import { clampInt, clipText } from '../extension/agent/page-tools.js';
-import { localActionsFor } from '../extension/agent/exec-scope.js';
+import { localActionsFor, normalizeExecScope } from '../extension/agent/exec-scope.js';
+import { assertLocalLookupPath, linkPointsToRemoteShare, remoteDriveLetterSet } from './remote-share.js';
 
 const SECRET_TOKEN_FILE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'secret.token');
 const SECRET_TOKEN_DIR = path.dirname(SECRET_TOKEN_FILE);
@@ -51,12 +52,17 @@ function formatUptime(seconds) {
   return `${days}d ${hours}h ${minutes}m`;
 }
 
-async function driveLines() {
+async function driveLines(lookup) {
   const roots = process.platform === 'win32'
     ? Array.from({ length: DRIVE_LETTER_COUNT }, (_, index) => `${String.fromCharCode(DRIVE_LETTER_START + index)}:\\`)
     : ['/'];
+  const remoteLetters = lookup ? await remoteDriveLetterSet(lookup.driveTypeOf) : null;
   const lines = [];
   for (const root of roots) {
+    if (remoteLetters?.has(root[0]?.toUpperCase())) {
+      lines.push(`  ${root} remote share, not queried`);
+      continue;
+    }
     try {
       const stats = await fs.promises.statfs(root);
       lines.push(`  ${root} ${formatBytes(stats.bavail * stats.bsize)} free of ${formatBytes(stats.blocks * stats.bsize)}`);
@@ -65,7 +71,7 @@ async function driveLines() {
   return lines.length > 0 ? lines : ['  (none)'];
 }
 
-async function systemInfo() {
+async function systemInfo(lookup) {
   const cpus = os.cpus();
   return [
     `OS: ${os.type()} ${os.release()} (${os.arch()})`,
@@ -73,7 +79,7 @@ async function systemInfo() {
     `Memory: ${formatBytes(os.freemem())} free of ${formatBytes(os.totalmem())}`,
     `Uptime: ${formatUptime(os.uptime())}`,
     'Drives:',
-    ...(await driveLines()),
+    ...(await driveLines(lookup)),
   ].join('\n');
 }
 
@@ -118,24 +124,33 @@ function isSecretTokenName(name) {
   return process.platform === 'win32' ? name.toLowerCase() === secretName.toLowerCase() : name === secretName;
 }
 
-async function isDirectoryEntry(dir, entry) {
+async function isDirectoryEntry(dir, entry, lookup) {
   if (entry.isDirectory()) return true;
   if (!entry.isSymbolicLink()) return false;
+  const full = path.join(dir, entry.name);
+  if (lookup) {
+    try {
+      if (await linkPointsToRemoteShare(full, lookup.driveTypeOf)) return false;
+    } catch {
+      return false;
+    }
+  }
   try {
-    return (await fs.promises.stat(path.join(dir, entry.name))).isDirectory();
+    return (await fs.promises.stat(full)).isDirectory();
   } catch {
     return false;
   }
 }
 
-async function listDir(action) {
+async function listDir(action, lookup) {
   const dir = requireAbsolute(action.path);
+  if (lookup) await assertLocalLookupPath(dir, lookup);
   const hidesSecret = await sameFile(dir, SECRET_TOKEN_DIR);
   const entries = (await fs.promises.readdir(dir, { withFileTypes: true }))
     .filter((entry) => !hidesSecret || !isSecretTokenName(entry.name));
   const listed = await Promise.all(entries.map(async (entry) => ({
     name: entry.name,
-    isDirectory: await isDirectoryEntry(dir, entry),
+    isDirectory: await isDirectoryEntry(dir, entry, lookup),
   })));
   listed.sort((a, b) => Number(b.isDirectory) - Number(a.isDirectory) || nameCollator.compare(a.name, b.name));
   const shown = listed
@@ -252,8 +267,9 @@ function decodeChunk(chunk, encoding, stream) {
   return new TextDecoder(encoding).decode(chunk, { stream });
 }
 
-async function readFile(action) {
+async function readFile(action, lookup) {
   const file = requireAbsolute(action.path);
+  if (lookup) await assertLocalLookupPath(file, lookup);
   if (await isSecretFile(file)) throw new Error(SECRET_FILE_ERROR);
   const limit = clampInt(action.maxLength, 1, READ_CHARS_MAX, READ_CHARS_DEFAULT);
   const cursor = parseCursor(action.cursor);
@@ -620,17 +636,18 @@ async function runShell(action, signal) {
 }
 
 const HANDLERS = {
-  system_info: () => systemInfo(),
-  list_dir: (action) => listDir(action),
-  read_file: (action) => readFile(action),
+  system_info: (_action, _signal, lookup) => systemInfo(lookup),
+  list_dir: (action, _signal, lookup) => listDir(action, lookup),
+  read_file: (action, _signal, lookup) => readFile(action, lookup),
   write_file: (action) => writeFile(action),
   shell: (action, signal) => runShell(action, signal),
 };
 
-export async function runLocalAction(action, { scope, signal } = {}) {
+export async function runLocalAction(action, { scope, signal, driveTypeOf } = {}) {
   const name = String(action?.action || '').toLowerCase().trim();
   if (!localActionsFor(scope).includes(name)) {
     throw new Error(`Action "${name}" is not allowed in the "${scope}" scope`);
   }
-  return await HANDLERS[name](action, signal);
+  const lookup = normalizeExecScope(scope) === 'local-read' ? { driveTypeOf } : null;
+  return await HANDLERS[name](action, signal, lookup);
 }

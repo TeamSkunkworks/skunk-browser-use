@@ -1,0 +1,282 @@
+import { execFile } from 'child_process';
+import fs from 'fs';
+import path from 'path';
+import { promisify } from 'util';
+
+const execFileAsync = promisify(execFile);
+const DRIVE_REMOTE = 4;
+const DRIVE_NO_ROOT = 1;
+const CONFIRM_TTL_MS = 60_000;
+const DRIVE_TYPE_TIMEOUT_MS = 8000;
+const LINK_DEPTH_LIMIT = 32;
+
+export const REMOTE_SHARE_ERROR = 'path is a remote share; local lookup does not access network files';
+
+const DRIVE_TYPE_COMMAND = [
+  "$code = '[DllImport(\"kernel32.dll\", CharSet=CharSet.Unicode)] public static extern uint GetDriveType(string lpRootPathName);'",
+  'Add-Type -Namespace AgLocalLookup -Name Native -MemberDefinition $code',
+  '65..90 | ForEach-Object {',
+  '  $letter = [char]$_',
+  '  $type = [AgLocalLookup.Native]::GetDriveType("$letter" + ":\\")',
+  '  if ($type -ne 1) { Write-Output ("{0}:{1}" -f $letter, $type) }',
+  '}',
+].join('\n');
+
+let confirmedDrives = new Map();
+let confirmedAt = 0;
+let driveQuery = null;
+
+function shareCandidates(target) {
+  const raw = String(target ?? '');
+  let normalized = raw;
+  try {
+    normalized = path.win32.normalize(raw);
+  } catch {
+    normalized = raw;
+  }
+  return normalized === raw ? [raw] : [raw, normalized];
+}
+
+function uncServer(raw) {
+  let value = String(raw ?? '').replaceAll('/', '\\');
+  const ntUnc = value.match(/^\\{1,2}\?\?\\unc\\(.*)$/i);
+  if (ntUnc) value = `\\\\${ntUnc[1]}`;
+  else if (/^\\{1,2}\?\?\\/i.test(value)) return null;
+  const device = value.match(/^\\\\[?.]\\(.*)$/i);
+  if (device) {
+    const uncBody = device[1].match(/^unc\\(.*)$/i);
+    if (!uncBody) return null;
+    value = `\\\\${uncBody[1]}`;
+  }
+  value = value.replace(/^\\{2,}/, '\\\\');
+  if (!value.startsWith('\\\\') || /^\\\\[?.]\\/i.test(value)) return null;
+  const server = value.slice(2).split('\\')[0];
+  if (!server || server === '?' || server === '.') return null;
+  return server;
+}
+
+function isLoopbackHost(server) {
+  const host = String(server);
+  const lower = host.toLowerCase();
+  if (lower === 'localhost' || lower === '::1' || lower === '[::1]') return true;
+  if (!/^(?:0|[1-9]\d{0,2})(?:\.(?:0|[1-9]\d{0,2})){3}$/.test(host)) return false;
+  const parts = host.split('.').map(Number);
+  return parts.every((part) => part <= 255) && parts[0] === 127;
+}
+
+export function isDirectRemoteShare(target) {
+  return shareCandidates(target).some((candidate) => {
+    const server = uncServer(candidate);
+    return server != null && !isLoopbackHost(server);
+  });
+}
+
+export function driveLetter(target) {
+  if (uncServer(target)) return null;
+  let value = String(target ?? '').replaceAll('/', '\\');
+  value = value.replace(/^\\\\[?.]\\/i, '').replace(/^\\{1,2}\?\?\\/i, '');
+  const match = /^([A-Za-z]):/.exec(value);
+  return match ? match[1].toUpperCase() : null;
+}
+
+function parseDriveTypes(text) {
+  const types = new Map();
+  for (const line of String(text).split(/\r?\n/)) {
+    const match = /^([A-Za-z]):(\d+)$/.exec(line.trim());
+    if (match) types.set(match[1].toUpperCase(), Number(match[2]));
+  }
+  return types;
+}
+
+async function queryDriveTypes() {
+  const { stdout } = await execFileAsync('powershell.exe', [
+    '-NoProfile',
+    '-NonInteractive',
+    '-ExecutionPolicy',
+    'Bypass',
+    '-Command',
+    DRIVE_TYPE_COMMAND,
+  ], {
+    windowsHide: true,
+    timeout: DRIVE_TYPE_TIMEOUT_MS,
+    maxBuffer: 64 * 1024,
+  });
+  return parseDriveTypes(stdout);
+}
+
+function rememberDriveTypes(types) {
+  const next = new Map(confirmedDrives);
+  for (const [letter, type] of types) {
+    if (type !== DRIVE_NO_ROOT) next.set(letter, type);
+  }
+  confirmedDrives = next;
+  confirmedAt = Date.now();
+}
+
+async function loadDriveTypes() {
+  if (!driveQuery) {
+    driveQuery = queryDriveTypes().finally(() => {
+      driveQuery = null;
+    });
+  }
+  const types = await driveQuery;
+  rememberDriveTypes(types);
+  return types;
+}
+
+export async function readDriveType(letter) {
+  const key = String(letter || '').toUpperCase();
+  if (!/^[A-Z]$/.test(key)) return null;
+  const cached = confirmedDrives.get(key);
+  if (cached != null && cached !== DRIVE_NO_ROOT && Date.now() - confirmedAt < CONFIRM_TTL_MS) return cached;
+  try {
+    const types = await loadDriveTypes();
+    return types.get(key) ?? DRIVE_NO_ROOT;
+  } catch {
+    return null;
+  }
+}
+
+async function isRemoteLetter(letter, driveTypeOf) {
+  try {
+    const type = await driveTypeOf(letter);
+    return type === DRIVE_REMOTE;
+  } catch {
+    return false;
+  }
+}
+
+export async function remoteShareError(target, driveTypeOf = readDriveType) {
+  if (isDirectRemoteShare(target)) return REMOTE_SHARE_ERROR;
+  const letter = driveLetter(target);
+  if (!letter) return null;
+  if (await isRemoteLetter(letter, driveTypeOf)) return REMOTE_SHARE_ERROR;
+  return null;
+}
+
+export async function remoteDriveLetterSet(driveTypeOf) {
+  if (process.platform !== 'win32') return new Set();
+  if (driveTypeOf) {
+    const letters = new Set();
+    for (let code = 65; code <= 90; code += 1) {
+      const letter = String.fromCharCode(code);
+      if (await isRemoteLetter(letter, driveTypeOf)) letters.add(letter);
+    }
+    return letters;
+  }
+  try {
+    const types = await loadDriveTypes();
+    const letters = new Set();
+    for (const [letter, type] of types) {
+      if (type === DRIVE_REMOTE) letters.add(letter);
+    }
+    return letters;
+  } catch {
+    return new Set();
+  }
+}
+
+function splitRoot(value) {
+  const extendedDrive = value.match(/^(\\\\[?.]\\[A-Za-z]:\\)/i);
+  if (extendedDrive) {
+    return {
+      root: extendedDrive[1],
+      parts: value.slice(extendedDrive[1].length).split('\\').filter(Boolean),
+    };
+  }
+  const ntDrive = value.match(/^(\\{1,2}\?\?\\[A-Za-z]:\\)/i);
+  if (ntDrive) {
+    return {
+      root: ntDrive[1],
+      parts: value.slice(ntDrive[1].length).split('\\').filter(Boolean),
+    };
+  }
+  const extendedUnc = value.match(/^(\\\\[?.]\\unc\\[^\\]+\\[^\\]+\\?)/i);
+  if (extendedUnc) {
+    const root = extendedUnc[1].endsWith('\\') ? extendedUnc[1] : `${extendedUnc[1]}\\`;
+    return { root, parts: value.slice(extendedUnc[1].length).split('\\').filter(Boolean) };
+  }
+  const ntUnc = value.match(/^(\\{1,2}\?\?\\unc\\[^\\]+\\[^\\]+\\?)/i);
+  if (ntUnc) {
+    const root = ntUnc[1].endsWith('\\') ? ntUnc[1] : `${ntUnc[1]}\\`;
+    return { root, parts: value.slice(ntUnc[1].length).split('\\').filter(Boolean) };
+  }
+  if (value.startsWith('\\\\')) {
+    const match = value.match(/^(\\\\[^\\]+\\[^\\]+\\?)/);
+    if (!match) return { root: value, parts: [] };
+    const root = match[1].endsWith('\\') ? match[1] : `${match[1]}\\`;
+    return { root, parts: value.slice(match[1].length).split('\\').filter(Boolean) };
+  }
+  const drive = value.match(/^([A-Za-z]:\\)/);
+  if (!drive) return { root: '', parts: [] };
+  return { root: drive[1], parts: value.slice(drive[1].length).split('\\').filter(Boolean) };
+}
+
+async function targetIsRemote(link, parent, driveTypeOf, depth, seen) {
+  if (depth > LINK_DEPTH_LIMIT) return true;
+  if (isDirectRemoteShare(link)) return true;
+  const resolved = path.win32.isAbsolute(link) ? link : path.win32.resolve(parent, link);
+  if (isDirectRemoteShare(resolved)) return true;
+  const key = resolved.toLowerCase();
+  if (seen.has(key)) return true;
+  seen.add(key);
+  const letter = driveLetter(resolved);
+  if (letter && await isRemoteLetter(letter, driveTypeOf)) return true;
+  let stats;
+  try {
+    stats = await fs.promises.lstat(resolved);
+  } catch (err) {
+    if (err.code === 'ENOENT' || err.code === 'ENOTDIR' || err.code === 'ENOTFOUND' || err.code === 'EINVAL') return false;
+    throw err;
+  }
+  if (!stats.isSymbolicLink()) return false;
+  const next = await fs.promises.readlink(resolved);
+  return targetIsRemote(next, path.win32.dirname(resolved), driveTypeOf, depth + 1, seen);
+}
+
+async function pathHasRemoteLink(target, driveTypeOf) {
+  const value = String(target).replaceAll('/', '\\');
+  const { root, parts } = splitRoot(value);
+  if (!root) return false;
+  const seen = new Set();
+  let current = root;
+  for (const part of parts) {
+    if (part === '.') continue;
+    if (part === '..') {
+      if (current.length > root.length) current = path.win32.dirname(current);
+      continue;
+    }
+    const next = current.endsWith('\\') ? `${current}${part}` : `${current}\\${part}`;
+    let stats;
+    try {
+      stats = await fs.promises.lstat(next);
+    } catch (err) {
+      if (err.code === 'ENOENT' || err.code === 'ENOTDIR' || err.code === 'ENOTFOUND' || err.code === 'EINVAL') return false;
+      throw err;
+    }
+    if (stats.isSymbolicLink()) {
+      const link = await fs.promises.readlink(next);
+      if (await targetIsRemote(link, path.win32.dirname(next), driveTypeOf, 0, seen)) return true;
+    }
+    current = next;
+  }
+  return false;
+}
+
+export async function assertLocalLookupPath(target, lookup = {}) {
+  if (process.platform !== 'win32') return;
+  const driveTypeOf = lookup.driveTypeOf || readDriveType;
+  const reason = await remoteShareError(target, driveTypeOf);
+  if (reason) throw new Error(reason);
+  if (await pathHasRemoteLink(target, driveTypeOf)) throw new Error(REMOTE_SHARE_ERROR);
+}
+
+export async function linkPointsToRemoteShare(fullPath, driveTypeOf = readDriveType) {
+  let link;
+  try {
+    link = await fs.promises.readlink(fullPath);
+  } catch {
+    return false;
+  }
+  return targetIsRemote(link, path.win32.dirname(fullPath), driveTypeOf, 0, new Set());
+}
