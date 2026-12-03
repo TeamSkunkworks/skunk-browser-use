@@ -10,7 +10,7 @@ import { isAgyLoginFailure } from './agy-client.js';
 import { AgySessionError, cleanupStaleDirs, shouldReanchor, REANCHOR_TURN_LIMIT } from './agy-session.js';
 import { agentSupportsImages, createAgentSession, getAgentStatus, invalidateAgentStatus, resolveAgentBackend } from './agent-backends.js';
 import { PAUSE_ABORT_REASON } from './agent-process.js';
-import { isDevMode, devLog } from './dev-log.js';
+import { isDevMode, isDevRawMode, devLog, supportErrorType } from './dev-log.js';
 import { runLocalAction } from './local-actions.js';
 import { IMAGE_ATTACHMENT_SCOPE_MESSAGE, imageAttachmentsAllowed, isWiderScope, normalizeExecScope } from '../extension/agent/exec-scope.js';
 import { publicPageUrl } from '../extension/agent/page-tools.js';
@@ -1312,6 +1312,7 @@ wss.on('connection', (ws) => {
               usage,
               timings,
               toConsole: false,
+              errorType: paused ? 'paused' : 'aborted',
             });
           } else {
             console.log(`[Bridge] Step ${step ?? '?'} failed: ${error}`);
@@ -1327,6 +1328,7 @@ wss.on('connection', (ws) => {
               usage,
               timings,
               toConsole: false,
+              errorType: supportErrorType(err),
             });
           }
           if (ws.readyState === WebSocket.OPEN) {
@@ -1391,7 +1393,9 @@ export function startBridge(port = PORT, host = HOST) {
       console.log(`Listening on: ws://${host}:${boundPort}`);
       console.log(`Shared Token: ${maskToken(SHARED_TOKEN)} (full value in bridge/secret.token)`);
       if (isDevMode()) {
-        console.log('Dev mode: logging agent CLI prompts, reasoning, and actions (page content included)');
+        console.log(isDevRawMode()
+          ? 'Dev mode: recording prompts, reasoning, and actions (page content included; owner-only raw log)'
+          : 'Dev mode: support log only (latency, tokens, error type, version; page content omitted)');
       }
       console.log(`=================================================`);
       resolve({ server, port: boundPort, host, token: SHARED_TOKEN });

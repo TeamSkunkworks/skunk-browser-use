@@ -162,11 +162,11 @@ test('carries turns only within the same conversation when runs interleave', asy
 test('dev log moves the file to one previous generation once it passes its byte limit', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-rotate-'));
   const logPath = path.join(dir, 'dev.jsonl');
-  const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_LOG: logPath, AGY_BRIDGE_DEV_LOG_MAX_BYTES: '700' };
+  const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_RAW: '1', AGY_BRIDGE_DEV_RAW_LOG: logPath, AGY_BRIDGE_DEV_LOG_MAX_BYTES: '700' };
   resetDevLog();
   try {
     for (let step = 1; step <= 6; step += 1) {
-      devLog({ kind: 'action', step, runId: 'run' }, 'x'.repeat(200), undefined, env);
+      devLog({ kind: 'action', step, runId: 'run', toConsole: false }, 'x'.repeat(200), undefined, env);
     }
     assert.ok(fs.existsSync(`${logPath}.1`));
     assert.ok(fs.statSync(logPath).size <= 700);
@@ -180,7 +180,7 @@ test('dev log moves the file to one previous generation once it passes its byte 
 test('dev log keeps the entry when rotation fails', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-rotate-fail-'));
   const logPath = path.join(dir, 'dev.jsonl');
-  const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_LOG: logPath, AGY_BRIDGE_DEV_LOG_MAX_BYTES: '1' };
+  const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_RAW: '1', AGY_BRIDGE_DEV_RAW_LOG: logPath, AGY_BRIDGE_DEV_LOG_MAX_BYTES: '1' };
   resetDevLog();
   try {
     fs.writeFileSync(logPath, 'existing\n');
@@ -195,17 +195,17 @@ test('dev log keeps the entry when rotation fails', () => {
 test('dev log forgets the oldest preamble once its cache is full, so a repeat is logged again', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-preamble-'));
   const logPath = path.join(dir, 'dev.jsonl');
-  const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_LOG: logPath };
+  const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_RAW: '1', AGY_BRIDGE_DEV_RAW_LOG: logPath };
   const lastEntry = () => JSON.parse(fs.readFileSync(logPath, 'utf8').trim().split(String.fromCharCode(10)).at(-1));
   resetDevLog();
   try {
-    devLog({ kind: 'stdin.preamble', runId: 'run' }, 'preamble-0', undefined, env);
+    devLog({ kind: 'stdin.preamble', runId: 'run', toConsole: false }, 'preamble-0', undefined, env);
     for (let index = 1; index <= 500; index += 1) {
-      devLog({ kind: 'stdin.preamble', runId: 'run' }, `preamble-${index}`, undefined, env);
+      devLog({ kind: 'stdin.preamble', runId: 'run', toConsole: false }, `preamble-${index}`, undefined, env);
     }
-    devLog({ kind: 'stdin.preamble', runId: 'run' }, 'preamble-0', undefined, env);
+    devLog({ kind: 'stdin.preamble', runId: 'run', toConsole: false }, 'preamble-0', undefined, env);
     assert.equal(lastEntry().text, 'preamble-0');
-    devLog({ kind: 'stdin.preamble', runId: 'run' }, 'preamble-500', undefined, env);
+    devLog({ kind: 'stdin.preamble', runId: 'run', toConsole: false }, 'preamble-500', undefined, env);
     assert.equal(lastEntry().omitted, true);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

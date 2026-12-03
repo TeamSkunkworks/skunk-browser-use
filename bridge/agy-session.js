@@ -25,7 +25,7 @@ import {
   spawnAgy,
 } from './agy-client.js';
 import { stopCliGroup } from './cli-process-group.js';
-import { devLog } from './dev-log.js';
+import { devLog, supportErrorType } from './dev-log.js';
 import {
   diffElementLines,
   ELEMENT_DELTA_CHAIN_LIMIT,
@@ -694,6 +694,7 @@ export class AgentSession {
       usage,
       timings: { sessionMs: sessionMs() + startupMs, modelMs },
       toConsole: false,
+      errorType: supportErrorType(lastError),
     });
     throw spent(new Error(finalError));
   }
