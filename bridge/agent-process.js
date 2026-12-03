@@ -19,7 +19,7 @@ const PROCESS_ENV = new Set([
   'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy',
 ]);
 const BACKEND_ENV = {
-  codex: new Set(['CODEX_HOME', 'CODEX_API_KEY', 'OPENAI_API_KEY']),
+  codex: new Set(['CODEX_HOME', 'CODEX_API_KEY', 'OPENAI_API_KEY', 'DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR']),
   claude: new Set(['CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL']),
 };
 
