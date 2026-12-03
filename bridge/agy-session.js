@@ -553,10 +553,14 @@ export class AgentSession {
   async exchange(parts, signal, onWritten, meta, { planOnly = false, imageInput } = {}) {
     const sentAt = Date.now();
     let usage = null;
+    let written = false;
     let completed = false;
     const timing = { readyAt: 0, startupMs: 0 };
     try {
-      const event = await this.sendTurn(parts, signal, onWritten, meta, imageInput, timing);
+      const event = await this.sendTurn(parts, signal, () => {
+        written = true;
+        onWritten?.();
+      }, meta, imageInput, timing);
       completed = true;
       usage = this.readTurnUsage(event);
       const reasoning = event?.reasoning || '';
@@ -583,7 +587,7 @@ export class AgentSession {
       this.turns += 1;
       return { action, usage, reasoning, startupMs: timing.startupMs, modelMs: Date.now() - Math.max(sentAt, this.initAt, timing.readyAt) };
     } catch (err) {
-      err.usage = usage || err.usage || (completed ? { incomplete: true } : null);
+      err.usage = usage || err.usage || (written || completed ? { incomplete: true } : null);
       const endedAt = Date.now();
       const failedStartupAt = timing.failedStartupAt;
       err.startupMs = failedStartupAt === undefined ? timing.startupMs : Math.max(0, endedAt - failedStartupAt);
