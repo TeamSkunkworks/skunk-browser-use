@@ -24807,6 +24807,39 @@ async function testAgentLoopResultSchemaRetryAndSecrets() {
     assert.ok(okResult.message.includes('{{secret:API_KEY}}'));
     assert.ok(!okResult.message.includes('super-secret-123'));
 
+    const budgetStepLogs = [];
+    const budgetQueries = [];
+    const loopRetryBudget = new AgentLoop({
+      cdpController: fakeCdp,
+      onStepLog: (entry) => budgetStepLogs.push(entry),
+      onStatusChange: () => {},
+    });
+    const budgetResult = await loopRetryBudget.start({
+      goal: 'Extract title and count',
+      targetTabId: 1,
+      resultSchema: schema,
+      maxTokens: 100,
+      bridgeClient: {
+        async queryAction(payload) {
+          budgetQueries.push(payload);
+          if (budgetQueries.length === 1) {
+            return {
+              success: true,
+              action: { action: 'done', message: { title: 'only title' } },
+              usage: { totalTokens: 60 },
+            };
+          }
+          return { success: false, error: 'JSON 파싱 실패', budgetExhausted: true, usage: { incomplete: true } };
+        },
+      },
+    });
+    assert.deepStrictEqual(budgetQueries.map((query) => query.remainingTokenBudget), [100, 40]);
+    assert.ok(budgetQueries[1].resultSchemaError);
+    assert.strictEqual(budgetResult.success, false);
+    assert.strictEqual(budgetResult.outcome, 'paused_budget');
+    assert.strictEqual(budgetStepLogs.at(-1).action, 'budget');
+    assert.ok(!budgetStepLogs.some((entry) => entry.action === 'done'));
+
     const loopObjectRetry = new AgentLoop({
       cdpController: fakeCdp,
       onStepLog: () => {},

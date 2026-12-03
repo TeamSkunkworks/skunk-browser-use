@@ -1922,6 +1922,7 @@ export class AgentLoop {
                 if (retryUnavailable) return this.failStepQuery(snapshot, retryUnavailable);
                 continue;
               }
+              if (retried.budgetExhausted) return this.failStepQuery(snapshot, retried.error, true);
               answer = this.secretVault.redact(retried.answer);
               structured = this.secretVault.redact(retried.structured);
               if (retried.followups !== undefined) followups = retried.followups;
@@ -2978,6 +2979,9 @@ export class AgentLoop {
     }
     this.recordQueryTokens(retryResponse, snapshot);
     if (this.isStopped) return { stopped: true };
+    if (retryResponse?.budgetExhausted === true || (!retryResponse?.success && !retryResponse?.paused && this.tokenBudgetReason())) {
+      return { budgetExhausted: true, error: retryResponse?.error || '응답 형식 재요청 실패' };
+    }
     if (!retryResponse?.success) {
       if (retryResponse?.paused) return { paused: true };
       return this.withRetryFailure(fallback, retryResponse?.error);
