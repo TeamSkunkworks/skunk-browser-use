@@ -4346,7 +4346,7 @@ export class CdpController {
   async textInChildFrames(target, text, commandOptions = {}) {
     const expression = buildWaitProbeScript({ text, state: 'visible' });
     const frameDeadline = Math.min(commandOptions.deadline ?? Infinity, Date.now() + FRAME_READ_TIMEOUT_MS);
-    const { unread = [], uncertainBlankCount = 0, results = [] } = await this.eachChildFrame(target, {
+    const { unread = [], uncertainBlankCount = 0, results = [], frameTreeUnavailable } = await this.eachChildFrame(target, {
       filter: readableFrameUrl,
       timeoutMs: FRAME_READ_TIMEOUT_MS,
       ...commandOptions,
@@ -4359,6 +4359,7 @@ export class CdpController {
       present: results.some((item) => Boolean(item.value)),
       unread,
       uncertainBlankCount,
+      frameTreeUnavailable: Boolean(frameTreeUnavailable),
     };
   }
 
@@ -4434,7 +4435,7 @@ export class CdpController {
             if (Date.now() >= deadline) return { ok: false, reason: 'timeout' };
             const present = Boolean(probe?.present || childResult.present);
             const matched = state === 'hidden' ? !present : present;
-            if (matched) {
+            if (matched && !(state === 'hidden' && childResult.frameTreeUnavailable)) {
               if (state === 'hidden' && (childResult.unread.length || childResult.uncertainBlankCount > 0)) {
                 const unreadFrames = childResult.unread.map((frameUrl) => redactFrameLabel(frameUrl));
                 const notes = unreadFrameNotes(childResult.unread, childResult.uncertainBlankCount);
