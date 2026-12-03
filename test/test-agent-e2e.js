@@ -239,6 +239,36 @@ test('run images are restored after each missing-cache response', async () => {
   assert.ok(bridge.queries.every(({ attachmentsExpected }) => attachmentsExpected === true));
 });
 
+test('structured done retries resend explicit run attachments on the same connection', async () => {
+  setupMockChrome([{ id: 7902, url: 'https://example.com/', title: 'Example' }]);
+  const attachments = [{ mimeType: 'image/png', data: 'AAAA' }];
+  const bridge = {
+    connectionGeneration: 1,
+    queries: [],
+    async connect() {},
+    async queryAction(params, options = {}) {
+      this.queries.push(params);
+      options.onSent?.();
+      const message = this.queries.length === 1 ? '{"unexpected":true}' : '{"ok":true}';
+      return { success: true, action: { action: 'done', message } };
+    },
+    endRun() {},
+  };
+  const loop = new AgentLoop({ cdpController: new MockCdpController() });
+  const result = await loop.start({
+    goal: '첨부 이미지 확인',
+    targetTabId: 7902,
+    bridgeClient: bridge,
+    attachments,
+    resultSchema: { fields: { ok: { type: 'boolean', required: true } } },
+  });
+
+  assert.strictEqual(result.success, true);
+  assert.strictEqual(bridge.queries.length, 2);
+  assert.deepStrictEqual(bridge.queries.map(({ attachments: sent }) => sent), [attachments, attachments]);
+  assert.ok(bridge.queries.every(({ attachmentsExpected }) => attachmentsExpected === true));
+});
+
 test('history sent after navigation redacts page and opened-tab URLs', async () => {
   const callback = 'https://oauth.example/callback?code=SECRETCODE&state=xyz#token';
   setupMockChrome([{ id: 1, url: callback, title: 'Login' }]);

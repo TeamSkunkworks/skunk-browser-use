@@ -1296,7 +1296,7 @@ export class AgentLoop {
       connectionGeneration = bridgeClient.connectionGeneration;
       attachmentsToSend = forceAttachments || connectionGeneration !== this.attachmentConnectionGeneration
         ? this.runAttachments
-        : undefined;
+        : params.attachments;
       queryParams = { ...params, attachmentsExpected: true };
       if (attachmentsToSend?.length) queryParams.attachments = attachmentsToSend;
       else delete queryParams.attachments;
