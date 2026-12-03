@@ -91,6 +91,7 @@ const USAGE_KEYS = [...USAGE_FIELDS.map(([name]) => name), 'totalTokens'];
 
 export function normalizeUsage(raw) {
   if (!raw || typeof raw !== 'object') return null;
+  if (!Number.isFinite(raw.total_tokens) && !USAGE_FIELDS.some(([, source]) => Number.isFinite(raw[source]))) return null;
   const usage = {};
   for (const [key, source] of USAGE_FIELDS) {
     usage[key] = Number.isFinite(raw[source]) ? raw[source] : 0;
@@ -595,7 +596,7 @@ export class AgentSession {
     }
   }
 
-  async ask(params, signal, { sessionMs = () => 0, carried = null } = {}) {
+  async ask(params, signal, { sessionMs = () => 0, carried = null, revives = 0 } = {}) {
     let usage = carried?.usage || null;
     let modelMs = carried?.modelMs || 0;
     let startupMs = 0;
@@ -605,6 +606,19 @@ export class AgentSession {
     this.observedProc = null;
     for (let attempt = 0; attempt < 3; attempt++) {
       if (signal?.aborted) throw spent(new AgySessionError('Operation aborted by user', 'AGY_SESSION_ABORTED'));
+      const logAttempt = (usage, success) => {
+        if (!params?.requestId) return;
+        devLog('query attempt', '', {
+          kind: 'query.attempt',
+          requestId: params.requestId,
+          runId: this.runId,
+          step: params.step,
+          attempt: attempt + 1,
+          data: { revives, success },
+          usage: usage ?? null,
+          toConsole: false,
+        });
+      };
       try {
         let turn;
         const meta = { step: params?.step, attempt: attempt + 1 };
@@ -612,6 +626,7 @@ export class AgentSession {
         if (!lastError) turn = await this.turn(params, signal, meta);
         else if (this.observedProc && this.observedProc === this.transportIdentity) turn = await this.retry(lastError.message, signal, meta, { planOnly });
         else turn = await this.turn({ ...params, previousError: lastError.message }, signal, meta);
+        logAttempt(turn.usage, true);
         const totalUsage = addUsage(usage, turn.usage);
         const timings = { sessionMs: sessionMs() + startupMs + turn.startupMs, modelMs: modelMs + turn.modelMs };
         const settings = this.modelSettings;
@@ -619,6 +634,7 @@ export class AgentSession {
           kind: 'action',
           step: params?.step,
           attempt: attempt + 1,
+          requestId: params?.requestId,
           runId: this.runId,
           conversationId: this.conversationId,
           data: turn.action,
@@ -637,6 +653,7 @@ export class AgentSession {
           timings,
         };
       } catch (err) {
+        logAttempt(err.usage, false);
         usage = addUsage(usage, err.usage);
         modelMs += err.modelMs || 0;
         startupMs += err.startupMs || 0;
@@ -649,6 +666,7 @@ export class AgentSession {
       kind: 'error',
       step: params?.step,
       attempt: 3,
+      requestId: params?.requestId,
       runId: this.runId,
       usage,
       timings: { sessionMs: sessionMs() + startupMs, modelMs },

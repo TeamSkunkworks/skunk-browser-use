@@ -1,3 +1,5 @@
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -242,4 +244,53 @@ test('measure skips the rotated log on request so a restarted measurement does n
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('run usage sums each reported attempt across plans, retries, corrections and done', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-usage-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'dev.jsonl');
+  const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_LOG: file };
+  const write = (requestId, kind, data, extra = {}) => devLog('fixture', 'PRIVATE_CONTENT', {
+    requestId, kind, data, step: 1, runId: 'run', toConsole: false, ...extra,
+  }, env);
+  const attempt = (requestId, number, revives, tokens, success = true) => write(
+    requestId, 'query.attempt', { revives, success },
+    { attempt: number, usage: tokens === null ? null : { totalTokens: tokens, inputTokens: tokens } },
+  );
+  write('plan', 'query.start', { phase: 'plan' });
+  attempt('plan', 1, 0, 10);
+  write('plan', 'query.result', { success: true });
+  write('action', 'query.start', { phase: 'action' });
+  attempt('action', 1, 0, 20, false);
+  attempt('action', 2, 0, null, false);
+  fs.renameSync(file, `${file}.1`);
+  attempt('action', 2, 0, null, false);
+  attempt('action', 1, 1, 30, false);
+  write('action', 'error', undefined, { usage: { totalTokens: 50 } });
+  write('action', 'error', undefined, { usage: { totalTokens: 50 } });
+  write('action', 'query.result', { success: false });
+  write('correction', 'query.start', { phase: 'correction' });
+  attempt('correction', 1, 0, 40);
+  write('correction', 'query.result', { success: true });
+  write('done', 'query.start', { phase: 'action' });
+  attempt('done', 1, 0, 50);
+  write('done', 'query.result', { success: true, done: true });
+  write('pending', 'query.start', { phase: 'action' }, { runId: 'other' });
+
+  const script = fileURLToPath(new URL('../scripts/summarize-dev-log.js', import.meta.url));
+  const output = execFileSync(process.execPath, [script, file, '--run-usage'], { encoding: 'utf8' });
+  assert.match(output, /50\.0% \(1\/2\)/);
+  assert.match(output, /^"run" \| 예 \| 75\.0% \(3\/4\) \| 6 \| 1 \| 1 \| 150 \| 150 \| N\/A \| N\/A \| N\/A$/m);
+  assert.match(output, /^"other" \| 아니요 \| 0\.0% \(0\/1\) \| 0 \| 0 \| 1 \| N\/A/m);
+  assert.doesNotMatch(output, /PRIVATE_CONTENT/);
+});
+
+test('query accounting events do not change the first-attempt latency table', async () => {
+  const legacy = [event(1, 'stdin.observation', 0), action(1, 2)];
+  const accounting = event(1, 'query.attempt', 1, { requestId: 'second-query', attempt: 2 });
+  const before = await summarize(legacy);
+  const after = await summarize([legacy[0], accounting, legacy[1]]);
+  assert.equal(after.steps, 1);
+  assert.equal(formatSummary(after), formatSummary(before));
 });

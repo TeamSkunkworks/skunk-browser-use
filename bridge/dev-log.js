@@ -132,6 +132,7 @@ export function devLog(titleOrContext, body = '', extraContext, env = process.en
     attempt: Number.isInteger(Number(context.attempt)) ? Number(context.attempt) : null,
     kind,
   };
+  if (context.requestId) entry.requestId = context.requestId;
   if (context.conversationId) entry.conversationId = String(context.conversationId);
   if (context.backend && context.backend !== 'agy') entry.backend = context.backend;
 
@@ -152,7 +153,7 @@ export function devLog(titleOrContext, body = '', extraContext, env = process.en
   if (context.data !== undefined) {
     entry.data = context.data;
   }
-  if (kind === 'action' || kind === 'error') {
+  if (kind === 'action' || kind === 'error' || kind === 'query.attempt') {
     for (const key of ['model', 'effort', 'scope', 'usage', 'timings']) {
       if (context[key] !== undefined) entry[key] = context[key];
     }
