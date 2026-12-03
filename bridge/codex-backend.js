@@ -12,8 +12,9 @@ const DISABLED_FEATURES = [
   'browser_use', 'computer_use', 'multi_agent', 'multi_agent_v2', 'skill_search', 'skill_mcp_dependency_install',
 ];
 const rejectedApiKeys = new Map();
-function advanceTomlStringState(line, quote = '') {
-  let activeQuote = quote;
+function advanceTomlState(line, state) {
+  let activeQuote = state.multilineString;
+  let arrayDepth = state.arrayDepth;
   for (let index = 0; index < line.length; index += 1) {
     if (activeQuote) {
       if (activeQuote === '"""' && line[index] === '\\') {
@@ -30,17 +31,22 @@ function advanceTomlStringState(line, quote = '') {
       index += 2;
       continue;
     }
-    if (line[index] !== '"' && line[index] !== "'") continue;
-    const delimiter = line[index];
-    for (index += 1; index < line.length; index += 1) {
-      if (delimiter === '"' && line[index] === '\\') {
-        index += 1;
-      } else if (line[index] === delimiter) {
-        break;
+    if (line[index] === '"' || line[index] === "'") {
+      const delimiter = line[index];
+      for (index += 1; index < line.length; index += 1) {
+        if (delimiter === '"' && line[index] === '\\') {
+          index += 1;
+        } else if (line[index] === delimiter) {
+          break;
+        }
       }
+      continue;
     }
+    if (line[index] === '[') arrayDepth += 1;
+    else if (line[index] === ']' && arrayDepth > 0) arrayDepth -= 1;
   }
-  return activeQuote;
+  state.multilineString = activeQuote;
+  state.arrayDepth = arrayDepth;
 }
 
 
@@ -57,10 +63,10 @@ function resolveAuthStore(cli) {
     if (error.code === 'ENOENT') return 'file';
     throw error;
   }
-  let multilineString = '';
+  const tomlState = { multilineString: '', arrayDepth: 0 };
   for (const line of config.replace(/^\uFEFF/u, '').split(/\r?\n/u)) {
-    if (multilineString) {
-      multilineString = advanceTomlStringState(line, multilineString);
+    if (tomlState.multilineString || tomlState.arrayDepth > 0) {
+      advanceTomlState(line, tomlState);
       continue;
     }
     if (/^\s*\[{1,2}/u.test(line)) break;
@@ -73,7 +79,7 @@ function resolveAuthStore(cli) {
       }
       return store;
     }
-    multilineString = advanceTomlStringState(line);
+    advanceTomlState(line, tomlState);
   }
   return 'file';
 }
