@@ -276,18 +276,25 @@ export function createScheduledRunner({
         return;
       }
       if (digest === shortcut.lastDigest) return;
-      if (!(await saveWatchDigest(shortcutId, digest, watch))) return;
       const conditionStatus = evaluateWatchCondition(watch.condition, kept);
-      if (conditionStatus === 'unmet') return;
+      if (conditionStatus === 'unmet') {
+        await saveWatchDigest(shortcutId, digest, watch);
+        return;
+      }
       if (conditionStatus === 'undetermined') {
         const watchReason = watch.condition.kind === 'lte' ? 'number_lte' : 'number_gte';
-        await notifyWatch('error', watchReason);
+        if ((await notifyWatch('error', watchReason)) !== false) {
+          await saveWatchDigest(shortcutId, digest, watch);
+        }
         return;
       }
       if (shortcut.schedule.mode !== 'run') {
-        await notifyWatch('changed');
+        if ((await notifyWatch('changed')) !== false) {
+          await saveWatchDigest(shortcutId, digest, watch);
+        }
         return;
       }
+      if (!(await saveWatchDigest(shortcutId, digest, watch))) return;
       let started = false;
       try {
         await submitScheduledRun(shortcut, shortcutId, `${promptText}\n\n감시 대상 페이지 주소: ${watch.url}`, {
