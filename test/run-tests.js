@@ -25250,6 +25250,28 @@ async function testAgentLoopResultSchemaRetryAbortAndError() {
     assert.strictEqual(failedRespFallback.structured.ok, false);
     assert.strictEqual(failedRespFallback.structured.reason, '재요청 실패: query failed');
 
+    for (const retryResponse of [null, undefined]) {
+      let missingResponseCalls = 0;
+      const loopMissingResponse = new AgentLoop({ cdpController: fakeCdp, onStepLog: () => {}, onStatusChange: () => {} });
+      const missingResponseFallback = await loopMissingResponse.start({
+        goal: 'Extract title',
+        targetTabId: 1,
+        resultSchema: schema,
+        bridgeClient: {
+          async queryAction() {
+            missingResponseCalls += 1;
+            if (missingResponseCalls === 1) return { success: true, action: { action: 'done', message: 'bad' } };
+            return retryResponse;
+          },
+        },
+      });
+      assert.strictEqual(missingResponseCalls, 2);
+      assert.strictEqual(missingResponseFallback.success, true);
+      assert.strictEqual(missingResponseFallback.message, 'bad');
+      assert.strictEqual(missingResponseFallback.structured.ok, false);
+      assert.strictEqual(missingResponseFallback.structured.reason, '재요청 실패: 알 수 없는 오류');
+    }
+
     let budgetCalls = 0;
     const loopBudgetExhausted = new AgentLoop({ cdpController: fakeCdp, onStepLog: () => {}, onStatusChange: () => {} });
     const budgetFallback = await loopBudgetExhausted.start({

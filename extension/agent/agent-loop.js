@@ -2983,7 +2983,7 @@ export class AgentLoop {
       return { budgetExhausted: true, error: retryResponse?.error || '응답 형식 재요청 실패' };
     }
     if (!retryResponse?.success) {
-      if (retryResponse.paused) return { paused: true, error: retryResponse.error };
+      if (retryResponse?.paused) return { paused: true, error: retryResponse.error };
       return this.withRetryFailure(fallback, retryResponse?.error);
     }
     const retryAction = retryResponse.action;
