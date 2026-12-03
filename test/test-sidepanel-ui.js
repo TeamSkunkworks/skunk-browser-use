@@ -3354,6 +3354,39 @@ run('설정 백업: 예약도 켜기를 선택하면 선택한 단축키의 켜�
     ]);
   }),
 );
+run('설정 백업: 미리보기 중 만료된 한 번 예약은 가져오기 직전에 자동 실행 집계에서 빠진다', () =>
+  openSidepanel({ controlClock: true }, async (page) => {
+    await page.clock.setSystemTime(new Date('2030-01-01T10:00:00'));
+    await page.click('#btnOpenSettings');
+    await page.setInputFiles('#settingsImportInput', {
+      name: 'once-schedule.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify({
+        format: 'agy-browser-use-settings',
+        version: 1,
+        settings: {},
+        shortcuts: [{
+          command: '/once',
+          prompt: '한 번 실행',
+          schedule: { enabled: true, type: 'once', date: '2030-01-01', time: '10:01' },
+        }],
+      })),
+    });
+    const review = page.locator('#settingsImportReview');
+    await review.waitFor();
+    await page.locator('#importEnableSchedules').check();
+    await waitForText(page, '#importScheduleImpact', '선택한 예약 1개가 자동 실행됩니다');
+
+    await page.clock.setSystemTime(new Date('2030-01-01T10:02:00'));
+    await review.getByRole('button', { name: '가져오기', exact: true }).click();
+    await page.waitForFunction(() => !document.getElementById('btnImportSettings').disabled, null, { timeout: WAIT_MS });
+
+    assert.strictEqual(await page.locator('#importEnableSchedules').isDisabled(), true);
+    assert.strictEqual(await page.locator('#importScheduleImpact').isHidden(), true);
+    const shortcuts = await page.evaluate(async () => (await chrome.storage.local.get('savedShortcuts')).savedShortcuts);
+    assert.deepStrictEqual(shortcuts.map(({ command, schedule }) => [command, schedule.enabled]), [['/once', false]]);
+  }),
+);
 
 run('설정 백업: 끈 채 가져온 예약은 같은 단축키에서 개별로 켜고 끌 수 있다', () =>
   openSidepanel({}, async (page) => {

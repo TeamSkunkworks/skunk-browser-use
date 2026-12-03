@@ -4551,12 +4551,14 @@ async function reviewSettingsImport(settings, shortcuts, siteNotes, options = {}
   updateSiteNotesSummary();
   importEnableSchedules.onchange = updateSchedules;
   importShortcutChoices.onchange = updateSchedules;
+  settingsImportReview.onsubmit = updateSchedules;
   importSiteNoteChoices.onchange = updateSiteNotesSummary;
   settingsImportReview.returnValue = '';
   settingsImportReview.showModal();
   await new Promise((resolve) => settingsImportReview.addEventListener('close', resolve, { once: true }));
   importEnableSchedules.onchange = null;
   importShortcutChoices.onchange = null;
+  settingsImportReview.onsubmit = null;
   importSiteNoteChoices.onchange = null;
   if (settingsImportReview.returnValue !== 'import') return null;
   const selectedShortcutIndexes = shortcutInputs.flatMap((input, index) => input.checked ? [index] : []);
