@@ -11,15 +11,10 @@ const DISABLED_FEATURES = [
   'shell_tool', 'unified_exec', 'shell_snapshot', 'apps', 'plugins', 'hooks', 'view_image',
   'browser_use', 'computer_use', 'multi_agent', 'multi_agent_v2', 'skill_search', 'skill_mcp_dependency_install',
 ];
-const USAGE_FIELDS = [
-  ['inputTokens', 'input_tokens'],
-  ['outputTokens', 'output_tokens'],
-  ['thinkingTokens', 'reasoning_output_tokens'],
-  ['cacheReadTokens', 'cached_input_tokens'],
-];
 const rejectedApiKeys = new Map();
-function advanceTomlStringState(line, quote = '') {
-  let activeQuote = quote;
+function advanceTomlState(line, state) {
+  let activeQuote = state.multilineString;
+  let arrayDepth = state.arrayDepth;
   for (let index = 0; index < line.length; index += 1) {
     if (activeQuote) {
       if (activeQuote === '"""' && line[index] === '\\') {
@@ -36,17 +31,22 @@ function advanceTomlStringState(line, quote = '') {
       index += 2;
       continue;
     }
-    if (line[index] !== '"' && line[index] !== "'") continue;
-    const delimiter = line[index];
-    for (index += 1; index < line.length; index += 1) {
-      if (delimiter === '"' && line[index] === '\\') {
-        index += 1;
-      } else if (line[index] === delimiter) {
-        break;
+    if (line[index] === '"' || line[index] === "'") {
+      const delimiter = line[index];
+      for (index += 1; index < line.length; index += 1) {
+        if (delimiter === '"' && line[index] === '\\') {
+          index += 1;
+        } else if (line[index] === delimiter) {
+          break;
+        }
       }
+      continue;
     }
+    if (line[index] === '[') arrayDepth += 1;
+    else if (line[index] === ']' && arrayDepth > 0) arrayDepth -= 1;
   }
-  return activeQuote;
+  state.multilineString = activeQuote;
+  state.arrayDepth = arrayDepth;
 }
 
 
@@ -63,10 +63,10 @@ function resolveAuthStore(cli) {
     if (error.code === 'ENOENT') return 'file';
     throw error;
   }
-  let multilineString = '';
+  const tomlState = { multilineString: '', arrayDepth: 0 };
   for (const line of config.replace(/^\uFEFF/u, '').split(/\r?\n/u)) {
-    if (multilineString) {
-      multilineString = advanceTomlStringState(line, multilineString);
+    if (tomlState.multilineString || tomlState.arrayDepth > 0) {
+      advanceTomlState(line, tomlState);
       continue;
     }
     if (/^\s*\[{1,2}/u.test(line)) break;
@@ -79,7 +79,7 @@ function resolveAuthStore(cli) {
       }
       return store;
     }
-    multilineString = advanceTomlStringState(line);
+    advanceTomlState(line, tomlState);
   }
   return 'file';
 }
@@ -249,16 +249,36 @@ async function checkStatus({ cli }) {
 function turnUsage(snapshot, previous) {
   if (!snapshot) return undefined;
   const usage = {};
-  for (const [key, source] of USAGE_FIELDS) {
+  const delta = (source) => {
     const current = snapshot[source];
-    const baseline = previous?.[source] ?? 0;
-    if (!Number.isSafeInteger(current) || current < 0 || !Number.isSafeInteger(baseline) || baseline < 0) continue;
-    if (current < baseline) return undefined;
-    usage[key] = current - baseline;
+    if (!Number.isSafeInteger(current) || current < 0) return undefined;
+    if (!previous) return current;
+    const baseline = previous[source];
+    if (!Number.isSafeInteger(baseline) || baseline < 0) return undefined;
+    if (current < baseline) return null;
+    return current - baseline;
+  };
+  const input = delta('input_tokens');
+  if (input === null) return undefined;
+  for (const [key, source] of [
+    ['outputTokens', 'output_tokens'],
+    ['thinkingTokens', 'reasoning_output_tokens'],
+    ['cacheReadTokens', 'cached_input_tokens'],
+    ['cacheWriteTokens', 'cache_write_input_tokens'],
+  ]) {
+    const value = delta(source);
+    if (value === null) return undefined;
+    if (value !== undefined) usage[key] = value;
   }
-  if (usage.inputTokens !== undefined && usage.outputTokens !== undefined) {
-    usage.totalTokens = usage.inputTokens + usage.outputTokens;
+  if (input !== undefined) {
+    usage.inputTokens = input;
+    usage.totalInputTokens = input;
   }
+  if (input !== undefined && Number.isSafeInteger(usage.cacheReadTokens) && Number.isSafeInteger(usage.cacheWriteTokens)) {
+    const uncachedInput = input - usage.cacheReadTokens - usage.cacheWriteTokens;
+    if (uncachedInput >= 0) usage.uncachedInputTokens = uncachedInput;
+  }
+  if (input !== undefined && usage.outputTokens !== undefined) usage.totalTokens = input + usage.outputTokens;
   return Object.keys(usage).length ? usage : undefined;
 }
 
