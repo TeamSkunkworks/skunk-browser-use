@@ -1272,6 +1272,36 @@ test('AgentLoop aborts an outstanding model query at the time limit', { timeout:
   assert.deepStrictEqual(cdp.executedActions, []);
 });
 
+test('AgentLoop leaves a tab open when its lookup completes after the run time limit', { timeout: 2000 }, async (t) => {
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  setupMockChrome([
+    { id: 127, url: 'https://store.example.com/items', title: 'Store' },
+    { id: 128, url: 'https://store.example.com/other', title: 'Other' },
+  ]);
+  const started = Promise.withResolvers();
+  const lookup = Promise.withResolvers();
+  const get = chrome.tabs.get;
+  t.mock.method(chrome.tabs, 'get', async (id) => {
+    if (id === 128) {
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+      started.resolve();
+      await lookup.promise;
+    }
+    return get(id);
+  });
+  const loop = new AgentLoop({ cdpController: new MockCdpController(), maxDurationMs: 1000 });
+  const bridgeClient = new MockBridgeClient([{ action: 'close_tab', tabId: 128 }]);
+  const run = loop.start({ goal: '다른 탭 닫기', targetTabId: 127, bridgeClient });
+
+  await started.promise;
+  t.mock.timers.tick(1000);
+  assert.strictEqual((await run).outcome, 'paused_time');
+  lookup.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepStrictEqual((await chrome.tabs.query({})).map(({ id }) => id), [127, 128]);
+});
+
 test('AgentLoop does not query the model after observation exhausts the time limit', async (t) => {
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);

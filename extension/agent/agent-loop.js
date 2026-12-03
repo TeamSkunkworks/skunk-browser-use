@@ -715,20 +715,21 @@ export class AgentLoop {
   }
 
   async createTabNearTab(tabId, url) {
+    const signal = this.abortController?.signal;
     const target = await ignoreErrorAsync(() => chrome.tabs.get(tabId), null);
     if (target && !(await this.isPopupWindow(target.windowId))) {
-      if (this.mcpGoal && this.isStopped) return null;
+      if (this.isStopped || signal?.aborted) return null;
       this.assertRunTimeRemaining();
       return chrome.tabs.create({ url, active: !this.isScheduled, openerTabId: tabId, windowId: target.windowId });
     }
     const opener = target ? await ignoreErrorAsync(() => chrome.tabs.get(target.openerTabId), null) : null;
     if (opener && !(await this.isPopupWindow(opener.windowId))) {
-      if (this.mcpGoal && this.isStopped) return null;
+      if (this.isStopped || signal?.aborted) return null;
       this.assertRunTimeRemaining();
       return chrome.tabs.create({ url, active: !this.isScheduled, openerTabId: opener.id, windowId: opener.windowId });
     }
     const lastFocused = await ignoreErrorAsync(() => chrome.windows.getLastFocused({ windowTypes: ['normal'] }), null);
-    if (this.mcpGoal && this.isStopped) return null;
+    if (this.isStopped || signal?.aborted) return null;
     this.assertRunTimeRemaining();
     return chrome.tabs.create({ url, active: !this.isScheduled, windowId: lastFocused?.id });
   }
@@ -3326,8 +3327,9 @@ export class AgentLoop {
         if (this.isScheduled && !this.ownsScheduledTab(id)) {
           return { ok: false, reason: '예약 실행이 소유하지 않은 탭을 닫을 수 없습니다.' };
         }
+        const signal = this.abortController?.signal;
         const closing = await ignoreErrorAsync(() => chrome.tabs.get(id), null);
-        if (this.mcpGoal && this.isStopped) return { ok: false, reason: 'stopped' };
+        if (this.isStopped || signal?.aborted) return { ok: false, reason: 'stopped' };
         this.assertRunTimeRemaining();
         await chrome.tabs.remove(id);
         if (id === this.targetTabId) {
