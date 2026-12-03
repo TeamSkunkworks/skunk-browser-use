@@ -2943,6 +2943,30 @@ test('risky action review details redact registered values and sensitive URL par
   assert.doesNotMatch(JSON.stringify(reviewDetails), /registered-secret|target-secret|private-query|private-fragment/);
 });
 
+test('risky JavaScript confirmation summaries redact sensitive URL parts', async () => {
+  const url = 'https://shop.example.com/checkout';
+  setupMockChrome([{ id: 482, url, title: 'Checkout' }]);
+  const action = {
+    action: 'javascript',
+    code: 'fetch("https://service.example/callback?token=private-query#private-fragment")',
+  };
+  let confirmationInfo;
+  const loop = new AgentLoop({
+    cdpController: new MockCdpController(),
+    confirmRiskyActions: true,
+    onConfirmRisky: async (info) => {
+      confirmationInfo = info;
+      return 'stop';
+    },
+  });
+  loop.targetTabId = 482;
+  await loop.enforceRiskyAction({ url }, action, null);
+
+  assert.equal(confirmationInfo.detail, 'fetch("https://service.example/callback")');
+  assert.equal(confirmationInfo.reviewDetails.script, 'fetch("https://service.example/callback")');
+  assert.doesNotMatch(confirmationInfo.detail, /private-query|private-fragment/);
+});
+
 test('risky tool confirmation is discarded when its arguments change before dispatch', async () => {
   const url = 'https://shop.example.com/checkout';
   setupMockChrome([{ id: 481, url, title: 'Checkout' }]);

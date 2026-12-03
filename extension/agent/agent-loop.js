@@ -2624,10 +2624,7 @@ export class AgentLoop {
           return;
         }
         signal.addEventListener('abort', onAbort, { once: true });
-        const confirmationRisk = this.secretVault.redact(shownRisk);
-        if (confirmationRisk.reviewDetails) {
-          confirmationRisk.reviewDetails = redactRiskReviewValue(this.secretVault, shownRisk.reviewDetails);
-        }
+        const confirmationRisk = redactRiskReviewValue(this.secretVault, shownRisk);
         Promise.resolve(this.onConfirmRisky({ ...confirmationRisk, step: this.currentStep, signal }))
           .then(finish, () => finish('stop'));
       });
