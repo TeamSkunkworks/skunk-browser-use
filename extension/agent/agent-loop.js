@@ -3687,7 +3687,11 @@ export class AgentLoop {
         });
 
       case 'find_search':
-        return this.cdpController.findSearch(tabId);
+        return this.cdpController.findSearch(tabId, {
+          ...(this.mcpGoal && this.mcpAllowedHosts.length
+            ? { sourceAllowed: (url) => mcpGoalSourceAllowed(url, this.mcpAllowedHosts) }
+            : {}),
+        });
 
       case 'list_tools':
         return this.cdpController.listSiteTools(tabId);

@@ -4561,15 +4561,21 @@ export class CdpController {
     });
   }
 
-  async findSearch(tabId) {
+  async findSearch(tabId, { sourceAllowed } = {}) {
     return this.withSession(tabId, async (target) => {
       const script = buildFindSearchScript();
       const scoped = await this.scopeFor(target);
+      if (sourceAllowed && !sourceAllowed(await this.frameUrlForScope(scoped))) {
+        return { ok: false, reason: 'mcp_host_not_allowed' };
+      }
       let result = await this.evaluateScoped(target, {}, script, scoped);
       if (!result?.fields?.length) {
         const childResult = await this.findInChildFrames(
           target,
-          script,
+          async (scope) => {
+            if (sourceAllowed && !sourceAllowed(await this.frameUrlForScope(scope))) return null;
+            return script;
+          },
           (candidate) => Boolean(candidate?.ok && candidate.fields?.length),
           (candidate) => Boolean(candidate?.ok && candidate.toggles?.length),
           (candidate) => Boolean(!result?.searchable && candidate?.ok && (candidate.links?.length || candidate.template)),

@@ -536,6 +536,57 @@ test('MCP host limits reject disallowed or incomplete frame sources before model
     assert.deepEqual(h.queries, []);
   }
 });
+test('allowlisted MCP find_search rechecks the live child-frame URL after navigation', async (t) => {
+  const h = harness(t);
+  const cdp = new CdpController();
+  const evaluatedContexts = [];
+  cdp.withSession = async (_tabId, fn) => fn({ tabId: 1 });
+  cdp.scopeFor = async (target) => ({ target, contextId: 1 });
+  cdp.frameUrlForScope = async (scope) => scope.contextId === 1
+    ? 'https://example.com/start'
+    : 'https://outside.test/private';
+  cdp.evaluateScoped = async (_target, _scopeOptions, _script, scope) => {
+    evaluatedContexts.push(scope.contextId);
+    return { ok: true, searchable: false, fields: [], toggles: [], links: [], template: '', templateFrom: '' };
+  };
+  cdp.evaluate = async (_target, _script, { contextId }) => {
+    evaluatedContexts.push(contextId);
+    return {
+      ok: true,
+      searchable: true,
+      fields: [{ ref: 4, hidden: false, label: 'Private search' }],
+      toggles: [],
+      links: [],
+      template: '',
+      templateFrom: '',
+    };
+  };
+  cdp.eachChildFrame = async (_target, { filter }, visit) => {
+    const meta = {
+      frameId: 'child-frame',
+      sessionId: 'child-session',
+      url: 'https://example.com/frame',
+    };
+    if (filter(meta.url)) {
+      await visit({ target: { tabId: 1, sessionId: meta.sessionId }, contextId: 2 }, meta);
+    }
+    return { unread: [] };
+  };
+  Object.assign(h.loop, {
+    cdpController: cdp,
+    mcpGoal: true,
+    mcpAllowedHosts: ['example.com'],
+    initialTabId: 1,
+    targetTabId: 1,
+  });
+
+  const result = await h.loop.dispatchAction({ action: 'find_search' }, null);
+
+  assert.equal(result.ok, true);
+  assert.deepEqual(evaluatedContexts, [1]);
+  assert.doesNotMatch(result.detail, /Private search|outside\.test/);
+});
+
 
 test('MCP actions use browser-resolved destinations from <base> and current frame origin', async (t) => {
   const scenarios = [
