@@ -1964,6 +1964,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         maxLength: (tag === 'input' || tag === 'textarea') && el.maxLength >= 0 ? el.maxLength : undefined,
         ariaLabel,
         href,
+        sourceOrigin: String(el.ownerDocument?.defaultView?.location?.origin || ''),
         resolvedHref: resolvedHrefOf(el),
         resolvedFormAction: resolvedFormActionOf(el),
         enterFormAction: enterFormActionOf(el),
@@ -2075,6 +2076,17 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       const seen = new Set();
       const candidates = [];
       const crossOriginFrames = [];
+      const documentSources = new Map();
+      const rememberDocument = (doc) => {
+        if (!doc || doc.nodeType !== 9) return;
+        let url = '';
+        let origin = '';
+        try {
+          url = String(doc.URL || '');
+          origin = String(doc.defaultView?.location?.origin || '');
+        } catch {}
+        if (url || origin) documentSources.set(`${url}\u0000${origin}`, { url, origin });
+      };
       let omittedBlocked = 0;
 
       function consider(el, offsetX, offsetY, outerClip, scaleX = 1, scaleY = 1) {
@@ -2143,6 +2155,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
 
       function walkRoot(root, offsetX, offsetY, outerClip = unboundedClip, scaleX = 1, scaleY = 1) {
         if (!root || typeof root.querySelectorAll !== 'function') return;
+        if (root.nodeType === 9) rememberDocument(root);
         registerCollapsedTree(root);
         if (root.nodeType === 9 && root.designMode?.toLowerCase() === 'on') {
           consider(root.body || root.documentElement, offsetX || 0, offsetY || 0, outerClip, scaleX, scaleY);
@@ -2231,6 +2244,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       return {
         collected: visibleShown.concat(offscreenShown, hiddenAll),
         crossOriginFrames,
+        documentSources: [...documentSources.values()],
         omittedBlocked,
         omittedVisible: visibleAll.length - visibleShown.length,
         offscreenCounts,
@@ -2287,7 +2301,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       return assigned;
     }
 
-    const { collected, crossOriginFrames, omittedVisible, omittedBlocked, offscreenCounts, thSortStates } = collectInteractiveElements();
+    const { collected, crossOriginFrames, documentSources, omittedVisible, omittedBlocked, offscreenCounts, thSortStates } = collectInteractiveElements();
     const refs = assignRefs(collected);
     if (!refs) return { refBlocksRequired: REF_BASES.length + 1 };
     const interactiveList = [];
@@ -2308,6 +2322,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         iconAlt: item.iconAlt,
         ariaLabel: item.ariaLabel,
         href: item.href,
+        sourceOrigin: item.sourceOrigin,
         resolvedHref: item.resolvedHref,
         resolvedFormAction: item.resolvedFormAction,
         enterFormAction: item.enterFormAction,
@@ -2366,6 +2381,8 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       title: document.title || '',
       visibleText,
       interactiveElements: interactiveList,
+      documentSources,
+      documentSourcesComplete: crossOriginFrames.length === 0,
       ...(thSortStates ? { thSortStates } : {}),
       viewport: viewportSize(),
       overflowNote: notes.join('\n'),

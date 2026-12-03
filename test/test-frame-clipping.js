@@ -171,3 +171,41 @@ for (const outcome of ['failure', 'timeout', 'ref retry']) {
     assert.deepEqual(snapshot.unreadFrames, parentRead ? undefined : [outerUrl]);
   });
 }
+test('frame element source metadata is retained when child elements are absorbed', () => {
+  const ctl = new CdpController();
+  const snapshot = { interactiveElements: [] };
+  ctl.absorbFrameElements(snapshot, {
+    interactiveElements: [{ ref: 1, tag: 'button', text: 'Child' }],
+  }, null, {
+    frameId: 'frame-1',
+    sessionId: 'frame-session',
+    url: 'https://frame.example/content',
+    origin: 'https://frame.example',
+  });
+  assert.deepEqual(snapshot.interactiveElements, [{
+    ref: 1,
+    tag: 'button',
+    text: 'Child',
+    frameId: 'frame-1',
+    sessionId: 'frame-session',
+    sourceOrigin: 'https://frame.example',
+  }]);
+});
+
+test('MCP read frame filter excludes disallowed child content', async () => {
+  const ctl = new CdpController();
+  ctl.eachChildFrame = async (_target, { filter }, visit) => {
+    const results = [];
+    for (const url of ['https://allowed.test/page', 'https://outside.test/private']) {
+      if (!filter(url)) continue;
+      results.push({ value: await visit({ target: {}, contextId: 1 }, { url }) });
+    }
+    return { results, unread: [], uncertainBlankCount: 0 };
+  };
+  ctl.evaluate = async () => ({ text: 'Allowed frame text' });
+  ctl.frameUrlForScope = async () => 'https://allowed.test/page';
+  const result = await ctl.readFrameTexts({ tabId: 1 }, (url) => url === 'https://allowed.test/page');
+  assert.match(result.text, /Allowed frame text/);
+  assert.doesNotMatch(result.text, /outside\.test|Private/);
+  assert.match(result.notes.join('\n'), /프레임은 읽지 않았습니다/);
+});

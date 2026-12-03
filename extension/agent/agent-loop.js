@@ -26,9 +26,11 @@ import {
 import { matchRiskyHostRule, normalizeRiskyHostRules, riskyAllowCoversAction, riskyDestinationRestriction, riskyHostnameOf, riskyHostRuleForAction } from '../risky-host-rules.js';
 import { normalizeUserNote } from '../user-instructions.js';
 import { SITE_NOTES_KEY, normalizeSiteNotes, siteNoteForUrl } from '../site-notes.js';
-import { mcpGoalActionError, mcpGoalHostAllowed, normalizeMcpAllowedHosts } from '../mcp-policy.js';
+import { mcpGoalActionError, mcpGoalHostAllowed, mcpGoalSourceAllowed, normalizeMcpAllowedHosts } from '../mcp-policy.js';
 import { LIMIT_OUTCOME } from './limit-outcomes.js';
 import { normalizeResultSchema, parseResultJson, validateResultAgainstSchema, validateStructuredAnswer } from './result-schema.js';
+const MCP_POINT_ACTIONS = new Set(['click', 'click_at', 'double_click', 'right_click', 'drag', 'hover']);
+const MCP_CLICK_ACTIONS = new Set(['click', 'click_at', 'double_click', 'right_click']);
 
 export { pageSignature, stallSignature };
 
@@ -506,6 +508,27 @@ function pageLogs(snapshot) {
     ? snapshot.networkLogs.map(formatNetworkRow).join('\n')
     : String(snapshot?.networkText || '');
   return { consoleText, networkText };
+}
+
+function documentUrlOf(source, fallback = '') {
+  return String(source?.sourceOrigin || source?.origin || source?.sourceUrl || source?.url || fallback || '');
+}
+
+function mcpActionDestinationError(action, element, allowedHosts) {
+  const type = action?.action?.toLowerCase();
+  if (MCP_CLICK_ACTIONS.has(type)) {
+    const href = String(element?.href || '');
+    const resolvedHref = element?.resolvedHref;
+    if ((href && (typeof resolvedHref !== 'string' || !resolvedHref))
+      || (resolvedHref && !mcpGoalHostAllowed(resolvedHref, allowedHosts))) return 'mcp_host_not_allowed';
+    const formAction = element?.resolvedFormAction;
+    if (formAction === null || (formAction && !mcpGoalHostAllowed(formAction, allowedHosts))) return 'mcp_host_not_allowed';
+  }
+  if (type === 'type' && action?.press_enter) {
+    const destination = element?.enterFormAction;
+    if (typeof destination !== 'string' || (destination && !mcpGoalHostAllowed(destination, allowedHosts))) return 'mcp_host_not_allowed';
+  }
+  return '';
 }
 
 function extractDoneAnswer(action, resultSchema) {
@@ -1750,6 +1773,11 @@ export class AgentLoop {
         snapshot = this.secretVault.redact(snapshot);
         const observedScopeError = this.goalTabError({ id: this.targetTabId, url: snapshot.url });
         if (observedScopeError) throw new Error(observedScopeError);
+        if (this.mcpGoal && this.mcpAllowedHosts.length) {
+          const sourceError = this.mcpSnapshotSourceError(snapshot);
+          if (sourceError) throw new Error(sourceError);
+          this.filterMcpSnapshotLogs(snapshot);
+        }
         if (this.isStopped) break;
         if (!this.observeFailureReason) {
           const host = riskyHostnameOf(snapshot.url);
@@ -2590,7 +2618,6 @@ export class AgentLoop {
     if (!this.confirmRiskyActions && !this.riskyHostRules.some((rule) => rule.mode !== 'allow')) {
       return { status: 'allow' };
     }
-    const pageUrl = actionType === 'observe_origin' ? action.url : snapshot?.url || '';
     let closingTab = null;
     if (actionType === 'close_tab' && typeof chrome !== 'undefined' && chrome.tabs?.get) {
       const closingId = Number(action.tabId) || this.targetTabId;
@@ -2606,10 +2633,27 @@ export class AgentLoop {
     if (needsPointInspect && typeof this.cdpController?.inspectPoint === 'function') {
       inspectedElement = await this.withRunTimeLimit(() => ignoreErrorAsync(() => this.cdpController.inspectPoint(this.targetTabId, { x: action.x, y: action.y }), null));
     }
+    let actionElement = targetElement;
+    if (this.mcpGoal && this.mcpAllowedHosts.length && action?.ref !== undefined && action?.ref !== null
+      && action.ref !== '' && typeof this.cdpController?.inspectRefDestination === 'function') {
+      const currentTarget = await this.withRunTimeLimit(() => ignoreErrorAsync(
+        () => this.cdpController.inspectRefDestination(this.targetTabId, {
+          ref: action.ref, frameId: targetElement?.frameId, sessionId: targetElement?.sessionId,
+        }),
+        null,
+      ));
+      actionElement = currentTarget?.sourceOrigin || currentTarget?.origin
+        ? { ...targetElement, ...currentTarget, frameId: targetElement?.frameId, sessionId: targetElement?.sessionId }
+        : null;
+    }
+    let focusedDocument = null;
+    if (actionType === 'press_key') {
+      focusedDocument = await this.withRunTimeLimit(() => ignoreErrorAsync(() => this.cdpController?.focusedDocumentSource?.(this.targetTabId), null)) ?? null;
+    }
     let focusedKey = null;
     let focusedDestination = null;
     const submitsAfterTyping = actionType === 'type' && Boolean(action.press_enter);
-    const enterDestination = submitsAfterTyping ? targetElement?.enterFormAction ?? null : undefined;
+    const enterDestination = submitsAfterTyping ? actionElement?.enterFormAction ?? null : undefined;
     const allowed = typeof enterDestination === 'string' ? { status: 'allow', enterDestination } : { status: 'allow' };
     if (isActivationKeyPress(action)) {
       focusedKey = isSpaceKeyPress(action) ? 'Space' : 'Enter';
@@ -2625,12 +2669,13 @@ export class AgentLoop {
         });
       }
     }
+    const pageUrl = actionType === 'observe_origin' ? action.url : documentUrlOf(inspectedElement || actionElement || focusedDocument, snapshot?.url || '');
     this.assertRunTimeRemaining();
     const classified = classifyRiskyAction({
       action,
-      targetElement,
+      targetElement: actionElement,
       inspectedElement,
-      currentUrl: snapshot?.url || '',
+      currentUrl: pageUrl,
       state: this.riskyState,
       preExistingTabIds: this.preExistingTabIds,
       openedTabIds: this.openedTabIds,
@@ -2641,9 +2686,9 @@ export class AgentLoop {
       normalizeUrl,
     });
     const destinationUrls = crossOriginDestinationUrls(action, {
-      targetElement,
+      targetElement: actionElement,
       inspectedElement,
-      currentUrl: snapshot?.url || '',
+      currentUrl: pageUrl,
       normalizeUrl,
       focusedDestination,
     });
@@ -3364,6 +3409,23 @@ export class AgentLoop {
     return mcpGoalHostAllowed(tab?.pendingUrl || tab?.url, this.mcpAllowedHosts) ? '' : 'mcp_host_not_allowed';
   }
 
+  mcpSnapshotSourceError(snapshot) {
+    if (!Array.isArray(snapshot?.documentSources) || !snapshot.documentSources.length || snapshot.documentSourcesComplete !== true) return 'mcp_host_not_allowed';
+    if (snapshot.documentSources.some((source) => !mcpGoalSourceAllowed(source, this.mcpAllowedHosts))) return 'mcp_host_not_allowed';
+    const elements = Array.isArray(snapshot.interactiveElements) ? snapshot.interactiveElements : [];
+    if (elements.some((element) => !mcpGoalSourceAllowed(element, this.mcpAllowedHosts))) return 'mcp_host_not_allowed';
+    return '';
+  }
+
+  filterMcpSnapshotLogs(snapshot) {
+    snapshot.consoleLogs = (Array.isArray(snapshot.consoleLogs) ? snapshot.consoleLogs : [])
+      .filter((row) => mcpGoalSourceAllowed(row?.sourceOrigin, this.mcpAllowedHosts));
+    snapshot.networkLogs = (Array.isArray(snapshot.networkLogs) ? snapshot.networkLogs : [])
+      .filter((row) => mcpGoalSourceAllowed(row?.sourceOrigin, this.mcpAllowedHosts));
+    snapshot.consoleText = '';
+    snapshot.networkText = '';
+    snapshot.downloadText = '';
+  }
   actionScopeError(action) {
     return this.scope === 'read-only' && !READ_ONLY_SCOPE_ACTIONS.includes(action?.action?.toLowerCase())
       ? READ_ONLY_SCOPE_ERROR
@@ -3384,6 +3446,23 @@ export class AgentLoop {
     if ((type === 'switch_tab' || type === 'close_tab') && !this.ownsGoalTab(Number(action.tabId) || this.targetTabId)) return 'mcp_tab_not_allowed';
     return '';
   }
+  async goalDocumentError(source, fallbackUrl) {
+    this.assertRunTimeRemaining();
+    if (!this.mcpAllowedHosts.length) return '';
+    let current = source;
+    if (source?.frameId || source?.sessionId) {
+      if (typeof this.cdpController?.frameDocumentSource !== 'function') return 'mcp_host_not_allowed';
+      current = await this.withRunTimeLimit(() => ignoreErrorAsync(
+        () => this.cdpController.frameDocumentSource(this.targetTabId, { frameId: source.frameId, sessionId: source.sessionId }),
+        null,
+      ));
+      if (!current) return 'mcp_host_not_allowed';
+      const expectedOrigin = source.sourceOrigin || source.origin;
+      if (expectedOrigin && expectedOrigin !== current.origin) return 'mcp_host_not_allowed';
+    }
+    if (!current || !(current.sourceUrl || current.sourceOrigin || current.url || current.origin)) current = { url: fallbackUrl };
+    return mcpGoalSourceAllowed(current, this.mcpAllowedHosts) ? '' : 'mcp_host_not_allowed';
+  }
 
   async guardGoalAction(action, targetElement) {
     const reason = this.goalActionError(action);
@@ -3399,12 +3478,66 @@ export class AgentLoop {
       const next = await chrome.tabs.get(Number(action.tabId) || this.targetTabId);
       return this.goalTabError(next);
     }
-    if (this.mcpAllowedHosts.length && ['click', 'double_click'].includes(type) && targetElement?.href) {
-      try {
-        return this.goalTabError({ id: tab.id, url: new URL(targetElement.href, tab.url).href });
-      } catch {
-        return 'mcp_host_not_allowed';
+    if (!this.mcpAllowedHosts.length) return '';
+    const fallbackUrl = tab.pendingUrl || tab.url;
+    const hasRef = action?.ref !== undefined && action?.ref !== null && action.ref !== '';
+    let target = null;
+    if (hasRef) {
+      if (!targetElement) return 'mcp_host_not_allowed';
+      if (typeof this.cdpController?.inspectRefDestination !== 'function') return 'mcp_host_not_allowed';
+      const currentTarget = await this.withRunTimeLimit(() => ignoreErrorAsync(
+        () => this.cdpController.inspectRefDestination(this.targetTabId, {
+          ref: action.ref, frameId: targetElement.frameId, sessionId: targetElement.sessionId,
+        }),
+        null,
+      ));
+      if (!currentTarget) return 'mcp_host_not_allowed';
+      if (!mcpGoalSourceAllowed(currentTarget.sourceOrigin, this.mcpAllowedHosts)) return 'mcp_host_not_allowed';
+      const expectedOrigin = targetElement.sourceOrigin || targetElement.origin;
+      if (expectedOrigin && expectedOrigin !== currentTarget.sourceOrigin) return 'mcp_host_not_allowed';
+      target = { ...targetElement, ...currentTarget, frameId: targetElement.frameId, sessionId: targetElement.sessionId };
+    } else if (MCP_POINT_ACTIONS.has(type)) {
+      if (action?.x == null || action?.y == null) return 'mcp_host_not_allowed';
+      target = await this.withRunTimeLimit(() => ignoreErrorAsync(
+        () => this.cdpController?.inspectPoint?.(this.targetTabId, { x: action.x, y: action.y }),
+        null,
+      ));
+      if (!target) return 'mcp_host_not_allowed';
+    } else if (type === 'press_key') {
+      target = await this.withRunTimeLimit(() => ignoreErrorAsync(
+        () => this.cdpController?.focusedDocumentSource?.(this.targetTabId),
+        null,
+      ));
+      if (!target) return 'mcp_host_not_allowed';
+      if (isActivationKeyPress(action)) {
+        const destination = await this.withRunTimeLimit(() => ignoreErrorAsync(
+          () => this.cdpController?.focusedKeyDestination?.(this.targetTabId, { key: isSpaceKeyPress(action) ? 'Space' : 'Enter' }),
+          null,
+        ));
+        if (destination === null || (destination && !mcpGoalHostAllowed(destination, this.mcpAllowedHosts))) return 'mcp_host_not_allowed';
       }
+    } else if (type === 'dialog') {
+      const dialogUrl = this.cdpController?.pendingDialog?.url;
+      if (!dialogUrl) return 'mcp_host_not_allowed';
+      target = { url: dialogUrl, sessionId: this.cdpController?.pendingDialog?.sessionId };
+    } else {
+      target = { url: fallbackUrl };
+    }
+    const sourceError = await this.goalDocumentError(target, fallbackUrl);
+    if (sourceError) return sourceError;
+    const destinationError = mcpActionDestinationError(action, target, this.mcpAllowedHosts);
+    if (destinationError) return destinationError;
+    if (type === 'drag') {
+      let destination = null;
+      if (action?.toRef !== undefined && action?.toRef !== null && action.toRef !== '') {
+        destination = this.elementByRef(action.toRef);
+      } else if (action?.toX != null && action?.toY != null) {
+        destination = await this.withRunTimeLimit(() => ignoreErrorAsync(
+          () => this.cdpController?.inspectPoint?.(this.targetTabId, { x: action.toX, y: action.toY }),
+          null,
+        ));
+      }
+      if (!destination || await this.goalDocumentError(destination, fallbackUrl)) return 'mcp_host_not_allowed';
     }
     return '';
   }
@@ -3483,11 +3616,23 @@ export class AgentLoop {
       case 'javascript':
         if (this.secretVault.entries.length) return { ok: false, reason: 'secret_values_registered' };
         return this.cdpController.runPageScript(tabId, { code: riskyApproval?.actionType === 'javascript' ? riskyApproval.code : action.code || action.script || action.text || '' });
-      case 'read_console':
+      case 'read_console': {
+        if (this.mcpGoal && this.mcpAllowedHosts.length) {
+          const rows = (this.cdpController.consoleLogs || [])
+            .filter((row) => mcpGoalSourceAllowed(row?.sourceOrigin, this.mcpAllowedHosts));
+          return { ok: true, detail: rows.slice(-40).map(formatConsoleRow).join('\n') || '(empty)' };
+        }
         return { ok: true, detail: this.cdpController.consoleDetail?.() || '(empty)' };
+      }
 
-      case 'read_network':
+      case 'read_network': {
+        if (this.mcpGoal && this.mcpAllowedHosts.length) {
+          const rows = (this.cdpController.networkLogs || [])
+            .filter((row) => mcpGoalSourceAllowed(row?.sourceOrigin, this.mcpAllowedHosts));
+          return { ok: true, detail: rows.slice(-40).map(formatNetworkRow).join('\n') || '(empty)' };
+        }
         return { ok: true, detail: this.cdpController.networkDetail?.() || '(empty)' };
+      }
 
       case 'read': {
         const sourceTabId = tabId;
@@ -3498,6 +3643,9 @@ export class AgentLoop {
           cursor: action.cursor || '',
           maxLength: action.maxLength,
           ...frame,
+          ...(this.mcpGoal && this.mcpAllowedHosts.length
+            ? { sourceAllowed: (url) => mcpGoalSourceAllowed(url, this.mcpAllowedHosts) }
+            : {}),
         });
         this.assertRunTimeRemaining(signal);
         this.storeDownloadSource('read', action, sourceTabId, result, sourceUrl);
@@ -3515,6 +3663,9 @@ export class AgentLoop {
           maxLength: action.maxLength,
           format: action.format,
           ...frame,
+          ...(this.mcpGoal && this.mcpAllowedHosts.length
+            ? { sourceAllowed: (url) => mcpGoalSourceAllowed(url, this.mcpAllowedHosts) }
+            : {}),
         });
         this.assertRunTimeRemaining(signal);
         this.storeDownloadSource('extract_table', action, sourceTabId, result, sourceUrl);
@@ -3530,6 +3681,9 @@ export class AgentLoop {
           timeoutMs: action.timeoutMs,
           signal: this.abortController?.signal,
           ...frame,
+          ...(this.mcpGoal && this.mcpAllowedHosts.length
+            ? { sourceAllowed: (url) => mcpGoalSourceAllowed(url, this.mcpAllowedHosts) }
+            : {}),
         });
 
       case 'find_search':
@@ -3633,7 +3787,12 @@ export class AgentLoop {
       }
 
       case 'find':
-        return this.cdpController.find(tabId, { query: this.secretVault.redact(action.query || action.text || '') });
+        return this.cdpController.find(tabId, {
+          query: this.secretVault.redact(action.query || action.text || ''),
+          ...(this.mcpGoal && this.mcpAllowedHosts.length
+            ? { sourceAllowed: (url) => mcpGoalSourceAllowed(url, this.mcpAllowedHosts) }
+            : {}),
+        });
 
       case 'type':
         if (typeof action.text !== 'string') return { ok: false, reason: 'bad_args' };

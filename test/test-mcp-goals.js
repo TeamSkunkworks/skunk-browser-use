@@ -18,6 +18,9 @@ function harness(t, { getStorage = async () => ({}) } = {}) {
     [1, { id: 1, windowId: 1, active: true, url: 'https://example.com/start', title: 'Target' }],
     [2, { id: 2, windowId: 1, active: false, url: 'https://example.com/private', title: 'Unrelated private tab' }],
   ]);
+  const frameSources = new Map();
+  const currentTargets = new Map();
+  const pointTargets = new Map();
   const calls = { snapshots: [], clicks: [], updates: [], removed: [], modelShots: 0, panelShots: 0, local: 0 };
   const getTab = async (id) => {
     if (!tabs.has(id)) throw new Error(`No tab with id: ${id}`);
@@ -50,8 +53,28 @@ function harness(t, { getStorage = async () => ({}) } = {}) {
       return { id: `${id}:${url}`, url };
     },
     async takeSnapshot(id) {
+      const { url } = await getTab(id);
       calls.snapshots.push(id);
-      return { url: (await getTab(id)).url, title: 'Target', visibleText: 'Page text', interactiveElements: [{ ref: 1, tag: 'button', text: 'Continue' }] };
+      return {
+        url, title: 'Target', visibleText: 'Page text',
+        documentSources: [{ url, origin: new URL(url).origin }],
+        documentSourcesComplete: true,
+        interactiveElements: [{
+          ref: 1, tag: 'button', text: 'Continue', sourceOrigin: 'https://example.com',
+        }],
+      };
+    },
+    async frameDocumentSource(_id, { frameId, sessionId }) {
+      return frameSources.get(sessionId || frameId) || null;
+    },
+    async inspectRefDestination(id, { ref, frameId, sessionId }) {
+      return currentTargets.get(String(ref)) || {
+        ref,
+        sourceOrigin: frameSources.get(sessionId || frameId)?.origin || new URL(tabs.get(id).url).origin,
+      };
+    },
+    async inspectPoint(_id, { x, y }) {
+      return pointTargets.get(`${x},${y}`) || null;
     },
     async click(id) { calls.clicks.push(id); return { ok: true }; },
     async captureModelShot() { calls.modelShots++; return 'image'; },
@@ -69,7 +92,7 @@ function harness(t, { getStorage = async () => ({}) } = {}) {
   };
   const loop = new AgentLoop({ cdpController: cdp, maxSteps: 5 });
   return {
-    tabs, calls, cdp, bridge, queries, queue, loop,
+    tabs, calls, cdp, bridge, queries, queue, loop, frameSources, pointTargets, currentTargets,
     run: (options = {}) => loop.start({ goal: 'Read the page', targetTabId: 1, bridgeClient: bridge, mcpGoal: true, scope: 'full', vision: true, screenToModel: true, runId: 'reserved-goal', ...options }),
   };
 }
@@ -350,7 +373,15 @@ test('MCP allowed hosts do not bypass risky-action confirmation', async (t) => {
   const h = harness(t);
   h.cdp.takeSnapshot = async (id) => {
     h.calls.snapshots.push(id);
-    return { url: h.tabs.get(id).url, title: 'Target', visibleText: '', interactiveElements: [{ ref: 1, tag: 'button', text: '결제' }] };
+    const url = h.tabs.get(id).url;
+    return {
+      url, title: 'Target', visibleText: '',
+      documentSources: [{ url, origin: new URL(url).origin }],
+      documentSourcesComplete: true,
+      interactiveElements: [{
+        ref: 1, tag: 'button', text: '결제', sourceOrigin: 'https://example.com',
+      }],
+    };
   };
   const prompts = [];
   h.queue.push({ action: 'click', ref: 1 });
@@ -483,4 +514,168 @@ test('completed MCP loop cannot be stopped again while its completion cleanup is
   assert.equal(runs.getStatus().running, false);
   assert.deepEqual(runs.cancel(run.runId), { status: 'not_running' });
   assert.equal(stops, 0);
+});
+test('MCP host limits reject disallowed or incomplete frame sources before model observation', async (t) => {
+  for (const documentSourcesComplete of [true, false]) {
+    const h = harness(t);
+    const url = h.tabs.get(1).url;
+    h.cdp.takeSnapshot = async () => ({
+      url,
+      title: 'Target',
+      visibleText: 'Private iframe text',
+      documentSources: [
+        { url, origin: 'https://example.com' },
+        ...(documentSourcesComplete ? [{ url: 'https://outside.test/private', origin: 'https://outside.test' }] : []),
+      ],
+      documentSourcesComplete,
+      interactiveElements: [{
+        ref: 1, tag: 'button', text: 'Continue',
+      }],
+    });
+    await assert.rejects(h.run({ allowedHosts: ['example.com'] }), /mcp_host_not_allowed/);
+    assert.deepEqual(h.queries, []);
+  }
+});
+
+test('MCP actions use browser-resolved destinations from <base> and current frame origin', async (t) => {
+  const scenarios = [
+    {
+      action: { action: 'click', ref: 1 },
+      element: {
+        ref: 1, tag: 'a', href: '/checkout', resolvedHref: new URL('/checkout', 'https://outside.test/base/').href,
+        sourceOrigin: 'https://example.com',
+      },
+    },
+    {
+      action: { action: 'click', ref: 1 },
+      element: {
+        ref: 1, tag: 'a', href: '/checkout', resolvedHref: 'https://example.com/checkout',
+        sourceOrigin: 'https://example.com',
+      },
+      currentTarget: {
+        ref: 1, tag: 'a', href: '/checkout', resolvedHref: 'https://outside.test/checkout',
+        sourceOrigin: 'https://example.com',
+      },
+    },
+    {
+      action: { action: 'click', ref: 1 },
+      element: {
+        ref: 1, tag: 'button', resolvedFormAction: 'https://outside.test/submit',
+        sourceOrigin: 'https://example.com',
+      },
+    },
+    {
+      action: { action: 'type', ref: 1, text: 'example', press_enter: true },
+      element: {
+        ref: 1, tag: 'input', enterFormAction: 'https://outside.test/submit',
+        sourceOrigin: 'https://example.com',
+      },
+    },
+    {
+      action: { action: 'click', ref: 1 },
+      element: {
+        ref: 1, tag: 'button', frameId: 'frame-1', sessionId: 'frame-session',
+        sourceOrigin: 'https://frame.example',
+      },
+      frameSource: { url: 'https://outside.test/private', origin: 'https://outside.test' },
+      allowedHosts: ['example.com', 'frame.example'],
+    },
+  ];
+  for (const scenario of scenarios) {
+    const h = harness(t);
+    const url = h.tabs.get(1).url;
+    h.cdp.takeSnapshot = async () => ({
+      url,
+      title: 'Target',
+      visibleText: '',
+      documentSources: [
+        { url, origin: 'https://example.com' },
+        ...(scenario.element.frameId ? [{ url: scenario.element.sourceOrigin, origin: scenario.element.sourceOrigin }] : []),
+      ],
+      documentSourcesComplete: true,
+      interactiveElements: [scenario.element],
+    });
+    h.currentTargets.set('1', scenario.currentTarget || scenario.element);
+    if (scenario.frameSource) h.frameSources.set('frame-session', scenario.frameSource);
+    h.queue.push(scenario.action);
+    await h.run({ allowedHosts: scenario.allowedHosts || ['example.com'] });
+    assert.deepEqual(h.calls.clicks, []);
+    assert.ok(h.loop.history.some((row) => row.status === 'failed' && /mcp_host_not_allowed/.test(row.reason || '')));
+  }
+});
+
+test('MCP coordinate clicks validate the document-resolved destination', async (t) => {
+  const h = harness(t);
+  const url = h.tabs.get(1).url;
+  h.cdp.takeSnapshot = async () => ({
+    url, title: 'Target', visibleText: '',
+    documentSources: [{ url, origin: 'https://example.com' }],
+    documentSourcesComplete: true,
+  });
+  h.pointTargets.set('50,60', {
+    tag: 'a', href: '/billing', resolvedHref: 'https://outside.test/billing',
+    sourceOrigin: 'https://example.com',
+  });
+  h.cdp.clickAt = async (id) => { h.calls.clicks.push(id); return { ok: true }; };
+  h.queue.push({ action: 'click_at', x: 50, y: 60 });
+  await h.run({ allowedHosts: ['example.com'] });
+  assert.deepEqual(h.calls.clicks, []);
+  assert.ok(h.loop.history.some((row) => row.status === 'failed' && /mcp_host_not_allowed/.test(row.reason || '')));
+});
+
+test('MCP model and explicit logs exclude entries without an allowed source', async (t) => {
+  const h = harness(t);
+  const url = h.tabs.get(1).url;
+  const consoleLogs = [
+    { level: 'log', text: 'ALLOWED_CONSOLE', sourceOrigin: 'https://example.com' },
+    { level: 'log', text: 'PRIVATE_CONSOLE', sourceOrigin: 'https://outside.test' },
+  ];
+  const networkLogs = [
+    { method: 'GET', url: 'https://example.com/api', status: 200, sourceOrigin: 'https://example.com' },
+    { method: 'GET', url: 'https://outside.test/private', status: 200, sourceOrigin: 'https://outside.test' },
+  ];
+  h.cdp.consoleLogs = consoleLogs;
+  h.cdp.networkLogs = networkLogs;
+  h.cdp.takeSnapshot = async () => ({
+    url, title: 'Target', visibleText: '',
+    documentSources: [{ url, origin: 'https://example.com' }],
+    documentSourcesComplete: true,
+    consoleLogs, networkLogs,
+  });
+  h.queue.push({ action: 'read_console' }, { action: 'read_network' });
+  await h.run({ allowedHosts: ['example.com'] });
+  assert.match(h.queries[0].consoleText, /ALLOWED_CONSOLE/);
+  assert.doesNotMatch(h.queries[0].consoleText, /PRIVATE_CONSOLE/);
+  assert.match(h.queries[0].networkText, /https:\/\/example\.com\/api/);
+  assert.doesNotMatch(h.queries[0].networkText, /outside\.test/);
+  assert.match(JSON.stringify(h.queries[1]), /ALLOWED_CONSOLE/);
+  assert.doesNotMatch(JSON.stringify(h.queries[1]), /PRIVATE_CONSOLE|outside\.test/);
+});
+
+test('risky iframe action confirmation names the action document host', async (t) => {
+  const h = harness(t);
+  const url = h.tabs.get(1).url;
+  const frameUrl = 'https://pay.example.com/checkout';
+  h.cdp.takeSnapshot = async () => ({
+    url, title: 'Target', visibleText: '',
+    documentSources: [
+      { url, origin: 'https://example.com' },
+      { url: frameUrl, origin: 'https://pay.example.com' },
+    ],
+    documentSourcesComplete: true,
+    interactiveElements: [{
+      ref: 1, tag: 'button', text: '결제', flags: { isPayment: true },
+      frameId: 'frame-1', sessionId: 'frame-session', sourceOrigin: 'https://pay.example.com',
+    }],
+  });
+  h.currentTargets.set('1', { ref: 1, sourceOrigin: 'https://pay.example.com' });
+  const prompts = [];
+  h.queue.push({ action: 'click', ref: 1 });
+  await h.run({
+    allowedHosts: ['example.com', 'pay.example.com'],
+    confirmRiskyActions: true,
+    onConfirmRisky: async (risk) => { prompts.push(risk.targetHost); return 'skip'; },
+  });
+  assert.deepEqual(prompts, ['pay.example.com']);
+  assert.deepEqual(h.calls.clicks, []);
 });
