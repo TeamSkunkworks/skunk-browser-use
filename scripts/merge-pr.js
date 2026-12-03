@@ -346,8 +346,8 @@ export function workflowContract(ciYaml, docsYaml) {
   const docsName = workflowName(docsYaml);
   return {
     ciPaths: ciPaths[0],
-    ciChecks: jobCheckNames(ciYaml).map((name) => ({ name, workflow: ciName })),
-    docsChecks: jobCheckNames(docsYaml).map((name) => ({ name, workflow: docsName })),
+    ciChecks: jobCheckNames(ciYaml).map((name) => ({ name, workflow: ciName, workflowPath: CI_WORKFLOW })),
+    docsChecks: jobCheckNames(docsYaml).map((name) => ({ name, workflow: docsName, workflowPath: DOCS_WORKFLOW })),
   };
 }
 
@@ -454,6 +454,20 @@ function blockersFor(check, jobs) {
   return blockers;
 }
 
+function workflowFilePath(run) {
+  const value = run && typeof run.path === 'string' ? run.path : '';
+  return isClassifiable(value) ? value : '';
+}
+
+function trustedWorkflowPath(check) {
+  if (check && typeof check.workflowPath === 'string' && isClassifiable(check.workflowPath)) {
+    return check.workflowPath;
+  }
+  if (check && check.workflow === 'CI') return CI_WORKFLOW;
+  if (check && check.workflow === 'Docs') return DOCS_WORKFLOW;
+  return '';
+}
+
 export function evaluateMergeGate({ headSha, currentHeadSha, required, jobs, checkRunCount }) {
   const blockers = [];
   if (currentHeadSha && currentHeadSha !== headSha) {
@@ -471,12 +485,14 @@ export function evaluateMergeGate({ headSha, currentHeadSha, required, jobs, che
   }
   const byWorkflow = new Map();
   for (const job of matching) {
-    if (!byWorkflow.has(job.workflow)) byWorkflow.set(job.workflow, []);
-    byWorkflow.get(job.workflow).push(job);
+    if (typeof job.workflowPath !== 'string' || !isClassifiable(job.workflowPath)) continue;
+    if (!byWorkflow.has(job.workflowPath)) byWorkflow.set(job.workflowPath, []);
+    byWorkflow.get(job.workflowPath).push(job);
   }
   for (const check of required) {
-    const runJobs = latestExecutionJobs(byWorkflow.get(check.workflow) || []);
-    const named = runJobs.filter((job) => job.name === check.name);
+    const workflowPath = trustedWorkflowPath(check);
+    const runJobs = latestExecutionJobs(byWorkflow.get(workflowPath) || []);
+    const named = runJobs.filter((job) => job.name === check.name && job.workflowPath === workflowPath);
     blockers.push(...blockersFor(check, named));
   }
   return { ok: blockers.length === 0, blockers };
@@ -498,6 +514,7 @@ export function normalizeJob(job, run = null) {
     id: job.id,
     name: job.name,
     workflow: job.workflow_name,
+    workflowPath: workflowFilePath(run),
     headSha: job.head_sha,
     status: String(job.status || '').toLowerCase(),
     conclusion: job.conclusion == null ? null : String(job.conclusion).toLowerCase(),
@@ -582,6 +599,7 @@ export function createGhClient(repo, gh = defaultGh) {
         if (!Number.isSafeInteger(run.run_attempt) || run.run_attempt < 1) {
           throw new Error('워크플로 실행 횟수를 읽지 못했습니다.');
         }
+        if (!workflowFilePath(run)) throw new Error('워크플로 파일 경로를 읽지 못했습니다.');
         const runJobs = listPaged((page) => {
           const body = ghJson(gh, ['api', `repos/${repo}/actions/runs/${run.id}/jobs?filter=latest&per_page=${PAGE_SIZE}&page=${page}`]);
           if (!body || !Array.isArray(body.jobs)) throw new Error('작업 목록을 읽지 못했습니다.');
