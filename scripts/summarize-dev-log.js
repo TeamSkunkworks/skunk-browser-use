@@ -6,8 +6,8 @@ import { REANCHOR_TURN_LIMIT } from '../bridge/agy-session.js';
 
 const navigation = new Set(['switch_tab', 'new_tab', 'close_tab', 'history', 'navigate']);
 const numeric = (value) => typeof value === 'number' && Number.isFinite(value) && value >= 0;
-const tokenKeys = ['tokens', 'inputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'totalInputTokens', 'outputTokens', 'totalTokens'];
-const usageMetricKeys = ['inputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'totalInputTokens', 'outputTokens', 'tokens', 'totalTokens'];
+const tokenKeys = ['tokens', 'inputTokens', 'uncachedInputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'totalInputTokens', 'outputTokens', 'totalTokens'];
+const usageMetricKeys = ['uncachedInputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'totalInputTokens', 'outputTokens', 'tokens', 'totalTokens'];
 
 export function statistics(values) {
   const sorted = values.filter(numeric).sort((a, b) => a - b);
@@ -184,7 +184,7 @@ export function formatSummary(summary) {
 }
 
 const queryKinds = new Set(['query.start', 'query.attempt', 'query.result']);
-const usageFields = ['totalInputTokens', 'inputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'outputTokens', 'thinkingTokens', 'totalTokens'];
+const usageFields = ['totalInputTokens', 'uncachedInputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'outputTokens', 'thinkingTokens', 'totalTokens'];
 
 async function summarizeRunUsage(lines, { since = -Infinity } = {}) {
   const queries = new Map();
