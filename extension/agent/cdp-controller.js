@@ -337,13 +337,12 @@ function blankFrameNonEmptyExpression() {
   return `((${isNonEmptyFrameDoc.toString()})(document))`;
 }
 
-function withTimeBudget(task, ms) {
-  if (!ms) return task;
-  let timer = null;
+function settleBeforeDeadline(task, deadline) {
+  let timer;
   return Promise.race([
-    task,
-    new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error('frame_timeout')), ms);
+    Promise.resolve(task).then((value) => ({ completed: true, value })),
+    new Promise((resolve) => {
+      timer = setTimeout(() => resolve({ completed: false }), Math.max(0, deadline - Date.now()));
     }),
   ]).finally(() => clearTimeout(timer));
 }
@@ -2107,36 +2106,35 @@ export class CdpController {
     }
   }
 
-  async localFrameContext(target, frameId) {
+  async localFrameContext(target, frameId, commandOptions = {}) {
     const targets = [target, ...Array.from(this.frameSessionsFor(target)?.values() || [])
       .filter((child) => child.type === 'iframe' && child.sessionId !== target.sessionId)
       .map((child) => childTarget(target, child.sessionId))];
     for (const ownerTarget of targets) {
       let owner;
       try {
-        owner = await this.sendCommand(ownerTarget, 'DOM.getFrameOwner', { frameId });
+        owner = await this.sendCommand(ownerTarget, 'DOM.getFrameOwner', { frameId }, undefined, commandOptions);
       } catch {
         continue;
       }
       if (!owner?.backendNodeId) continue;
       let objectId;
       try {
-        const resolved = await this.sendCommand(ownerTarget, 'DOM.resolveNode', { backendNodeId: owner.backendNodeId });
+        const resolved = await this.sendCommand(ownerTarget, 'DOM.resolveNode', { backendNodeId: owner.backendNodeId }, undefined, commandOptions);
         objectId = resolved?.object?.objectId;
         if (objectId) {
-          const result = await this.sendCommand(ownerTarget, 'Runtime.callFunctionOn', {
+          await this.sendCommand(ownerTarget, 'Runtime.callFunctionOn', {
             objectId,
             functionDeclaration: getFrameContextScript(),
             returnByValue: true,
-          });
-          if (!result?.exceptionDetails && result?.result?.value?.clip) return result.result.value;
+          }, undefined, commandOptions);
         }
       } catch {
       } finally {
-        if (objectId) await ignoreErrorAsync(() => this.sendCommand(ownerTarget, 'Runtime.releaseObject', { objectId }));
+        if (objectId) await ignoreErrorAsync(() => this.sendCommand(ownerTarget, 'Runtime.releaseObject', { objectId }, undefined, commandOptions));
       }
       try {
-        const box = await this.sendCommand(ownerTarget, 'DOM.getBoxModel', { backendNodeId: owner.backendNodeId });
+        const box = await this.sendCommand(ownerTarget, 'DOM.getBoxModel', { backendNodeId: owner.backendNodeId }, undefined, commandOptions);
         const quad = box?.model?.content || box?.model?.border;
         if (quad?.length === 8 && quad.every(Number.isFinite)) {
           return {
@@ -2159,13 +2157,13 @@ export class CdpController {
     return { x: 0, y: 0, clippingUnknown: true };
   }
 
-  frameContext(target, frameId, frameParents, contexts) {
+  frameContext(target, frameId, frameParents, contexts, commandOptions = {}) {
     if (!frameId || frameParents.get(frameId) === '') return Promise.resolve({ x: 0, y: 0 });
     if (contexts.has(frameId)) return contexts.get(frameId);
     const pending = (async () => {
-      const local = await this.localFrameContext(target, frameId);
+      const local = await this.localFrameContext(target, frameId, commandOptions);
       const parentId = frameParents.get(frameId);
-      const parent = parentId ? await this.frameContext(target, parentId, frameParents, contexts) : { x: 0, y: 0 };
+      const parent = parentId ? await this.frameContext(target, parentId, frameParents, contexts, commandOptions) : { x: 0, y: 0 };
       const parentScaleX = parent.scaleX ?? 1;
       const parentScaleY = parent.scaleY ?? 1;
       const scaleX = parentScaleX * (local.scaleX ?? 1);
@@ -2253,15 +2251,26 @@ export class CdpController {
       timeoutMs = 0,
       deadline,
       signal,
+      commandOptions: sharedCommandOptions,
     } = options;
-    const commandOptions = { deadline, signal };
+    const commandOptions = sharedCommandOptions || { deadline, signal };
+    commandOptions.deadline ??= deadline ?? Date.now() + (timeoutMs || FRAME_READ_TIMEOUT_MS);
+    const operationDeadline = commandOptions.deadline;
     const concurrency = clampInt(requestedConcurrency, 1, MAX_CHILD_FRAMES, MAX_FRAME_CONCURRENCY);
 
     let tree = null;
     try {
-      tree = await this.sendCommand(target, 'Page.getFrameTree', {}, this.commandTimeoutMs, commandOptions);
+      const treeResult = await settleBeforeDeadline(
+        this.sendCommand(target, 'Page.getFrameTree', {}, this.commandTimeoutMs, commandOptions),
+        operationDeadline,
+      );
+      if (treeResult.completed) tree = treeResult.value;
+      else commandOptions.deadline = Math.min(commandOptions.deadline, Date.now());
     } catch (err) {
-      if (err?.isDeadlineExceeded || err?.isAborted) throw err;
+      if (commandOptions.signal?.aborted) throw err;
+      if (err?.isDeadlineExceeded || err?.isCommandTimeout) {
+        commandOptions.deadline = Math.min(commandOptions.deadline, Date.now());
+      }
       tree = null;
     }
     const frameParents = new Map();
@@ -2303,7 +2312,7 @@ export class CdpController {
       return cand.frameUrl || cand.frame?.id || cand.child?.sessionId || 'frame';
     };
 
-    const childScope = (sessionId) => ({ target: childTarget(target, sessionId), contextId: undefined });
+    const childScope = (sessionId) => ({ target: childTarget(target, sessionId), contextId: undefined, commandOptions });
 
     const resolveScope = async (cand) => {
       if (cand.type === 'childSession') {
@@ -2332,11 +2341,11 @@ export class CdpController {
         const contextId = world?.executionContextId;
         if (!contextId) throw new Error('no frame context');
         return {
-          scope: { target: cand.target, contextId },
+          scope: { target: cand.target, contextId, commandOptions },
           meta: { frameId: cand.frame.id, sessionId: cand.target.sessionId || '', url: cand.frameUrl, label: labelOf(cand) },
         };
       } catch (err) {
-        if (err?.isDeadlineExceeded || err?.isAborted) throw err;
+        if (err?.isDeadlineExceeded || err?.isCommandTimeout || err?.isAborted) throw err;
         throw new Error('frame not readable');
       }
     };
@@ -2363,13 +2372,17 @@ export class CdpController {
           if (skipBlankVisit) return { skipped: true };
           if (probeOnly) return { ok: false, unread: labelOf(cand), transient: false, capSkipped: true };
         }
-        const value = await visit(scope, meta);
+        const value = await visit(scope, meta, commandOptions);
         return { ok: true, value, scope, meta, isBlank };
       };
       try {
-        return await withTimeBudget(read(), timeoutMs);
+        return await read();
       } catch (err) {
-        if (err?.isDeadlineExceeded || err?.isAborted) throw err;
+        if (commandOptions.signal?.aborted) throw err;
+        if (err?.isCommandTimeout || err?.isDeadlineExceeded) {
+          commandOptions.deadline = Math.min(commandOptions.deadline, Date.now());
+          stopped = true;
+        }
         if (probeBlanks && skipBlankVisit && isBlankCandidate(cand)) {
           return { ok: false, uncertainBlank: true };
         }
@@ -2388,6 +2401,10 @@ export class CdpController {
     let stopped = false;
 
     const pickNext = () => {
+      if (stopped || commandOptions.signal?.aborted || Date.now() >= commandOptions.deadline) {
+        stopped = true;
+        return null;
+      }
       while (nextIndex < rawCandidates.length) {
         const index = nextIndex;
         nextIndex += 1;
@@ -2419,9 +2436,15 @@ export class CdpController {
         if (outcome.value === true) stopped = true;
       }
     };
-    const runWorkers = () => Promise.all(Array.from({
-      length: Math.min(concurrency, rawCandidates.length - nextIndex),
-    }, worker));
+    const runWorkers = async () => {
+      const result = await settleBeforeDeadline(Promise.all(Array.from({
+        length: Math.min(concurrency, rawCandidates.length - nextIndex),
+      }, worker)), operationDeadline);
+      if (!result.completed) {
+        commandOptions.deadline = Math.min(commandOptions.deadline, Date.now());
+        stopped = true;
+      }
+    };
     await runWorkers();
     const initialCount = rawCandidates.length;
     for (let index = 0; index < initialCount; index += 1) {
@@ -2449,7 +2472,7 @@ export class CdpController {
     const unread = [...treeFailures];
     const capSkipped = [];
     const results = [];
-    let hasReadFailure = treeFailures.size > 0;
+    let hasReadFailure = treeFailures.size > 0 || commandOptions.deadline <= Date.now();
     let realCount = 0;
     let blankCount = 0;
     let uncertainBlankCount = 0;
@@ -2496,7 +2519,6 @@ export class CdpController {
         const cand = rawCandidates[index];
         if (!unknownChildUrl(cand) && !matchesCandidate(cand)) continue;
         if (cand.type === 'frame' && sessionFrames.has(cand.frame.id)) continue;
-        if (cand.type === 'frame' && readingFrames.has(cand.frame.id)) continue;
         if (isBlankCandidate(cand) && matchesCandidate(cand)) {
           uncertainBlankCount += 1;
           continue;
@@ -2515,7 +2537,7 @@ export class CdpController {
       const tree = await this.sendCommand(target, 'Page.getFrameTree', {}, timeoutMs || this.commandTimeoutMs, commandOptions);
       return tree?.frameTree || null;
     } catch (err) {
-      if (err?.isDeadlineExceeded || err?.isAborted) throw err;
+      if (err?.isDeadlineExceeded || err?.isCommandTimeout || err?.isAborted) throw err;
       return null;
     }
   }
@@ -2529,7 +2551,7 @@ export class CdpController {
   async discoverCustomRoles(scope) {
     let count;
     try {
-      count = await this.evaluate(scope.target, customRoleCountExpression(), { contextId: scope.contextId });
+      count = await this.frameEvaluate(scope, customRoleCountExpression(), { contextId: scope.contextId });
     } catch (err) {
       if (err?.isDialogOpened || isContextLostError(err)) throw err;
       return { signature: null, matches: [] };
@@ -2549,7 +2571,7 @@ export class CdpController {
     const objectGroup = `agy-custom-element-roles-${crypto.randomUUID()}`;
     let incomplete = false;
     try {
-      const evaluated = await this.sendCommand(scope.target, 'Runtime.evaluate', {
+      const evaluated = await this.frameCommand(scope, 'Runtime.evaluate', {
         expression: `(() => { ${customRolePagePrelude()} return (${collectCustomElements.toString()})(); })()`,
         returnByValue: false,
         objectGroup,
@@ -2558,7 +2580,7 @@ export class CdpController {
       if (evaluated?.exceptionDetails) throw evaluationError(evaluated.exceptionDetails, 'Custom element discovery failed');
       const objectId = evaluated?.result?.objectId;
       if (!objectId) return { signature: '', matches: [] };
-      const properties = await this.sendCommand(scope.target, 'Runtime.getProperties', { objectId, ownProperties: true });
+      const properties = await this.frameCommand(scope, 'Runtime.getProperties', { objectId, ownProperties: true });
       const elements = (properties?.result || []).filter((property) => /^\d+$/.test(property.name) && property.value?.objectId);
       if (!elements.length) return { signature: '', matches: [] };
       const raw = [];
@@ -2566,7 +2588,7 @@ export class CdpController {
       await runLimited(elements, MAX_FRAME_CONCURRENCY, async (property) => {
         const index = Number(property.name);
         try {
-          const tree = await this.sendCommand(scope.target, 'Accessibility.getPartialAXTree', {
+          const tree = await this.frameCommand(scope, 'Accessibility.getPartialAXTree', {
             objectId: property.value.objectId,
             fetchRelatives: false,
           });
@@ -2580,7 +2602,7 @@ export class CdpController {
           backendIds[index] = 0;
         }
       });
-      const filtered = await this.sendCommand(scope.target, 'Runtime.callFunctionOn', {
+      const filtered = await this.frameCommand(scope, 'Runtime.callFunctionOn', {
         objectId,
         functionDeclaration: `function(rawRoles) {
           ${customRolePagePrelude()}
@@ -2601,17 +2623,17 @@ export class CdpController {
       }
       return { signature: incomplete ? null : customRoleSignature(matches), matches };
     } finally {
-      await this.sendCommand(scope.target, 'Runtime.releaseObjectGroup', { objectGroup }).catch(logIgnored);
+      await this.frameCommand(scope, 'Runtime.releaseObjectGroup', { objectGroup }).catch(logIgnored);
     }
   }
 
   async customRoleDocumentIds(scope) {
     const objectGroup = `agy-custom-element-docs-${crypto.randomUUID()}`;
     try {
-      const root = await this.sendCommand(scope.target, 'DOM.getDocument', { depth: 0 });
+      const root = await this.frameCommand(scope, 'DOM.getDocument', { depth: 0 });
       const ids = [];
       if (root?.root?.nodeId) ids.push(root.root.nodeId);
-      const evaluated = await this.sendCommand(scope.target, 'Runtime.evaluate', {
+      const evaluated = await this.frameCommand(scope, 'Runtime.evaluate', {
         expression: `(() => {
           const docs = [];
           const roots = [document];
@@ -2639,15 +2661,15 @@ export class CdpController {
       if (evaluated?.exceptionDetails) throw evaluationError(evaluated.exceptionDetails, 'Frame document discovery failed');
       const objectId = evaluated?.result?.objectId;
       if (!objectId) return ids;
-      const properties = await this.sendCommand(scope.target, 'Runtime.getProperties', { objectId, ownProperties: true });
+      const properties = await this.frameCommand(scope, 'Runtime.getProperties', { objectId, ownProperties: true });
       const docs = (properties?.result || []).filter((property) => /^\d+$/.test(property.name) && property.value?.objectId);
       for (const property of docs) {
-        const requested = await this.sendCommand(scope.target, 'DOM.requestNode', { objectId: property.value.objectId });
+        const requested = await this.frameCommand(scope, 'DOM.requestNode', { objectId: property.value.objectId });
         if (requested?.nodeId) ids.push(requested.nodeId);
       }
       return ids;
     } finally {
-      await this.sendCommand(scope.target, 'Runtime.releaseObjectGroup', { objectGroup }).catch(logIgnored);
+      await this.frameCommand(scope, 'Runtime.releaseObjectGroup', { objectGroup }).catch(logIgnored);
     }
   }
 
@@ -2662,7 +2684,7 @@ export class CdpController {
     let incomplete = false;
     await runLimited(jobs, MAX_FRAME_CONCURRENCY, async (job) => {
       try {
-        const tree = await this.sendCommand(scope.target, 'Accessibility.queryAXTree', {
+        const tree = await this.frameCommand(scope, 'Accessibility.queryAXTree', {
           nodeId: job.nodeId,
           role: job.role,
         });
@@ -2678,7 +2700,7 @@ export class CdpController {
     const matches = [];
     await runLimited([...found.entries()], MAX_FRAME_CONCURRENCY, async ([backendDOMNodeId, axRole]) => {
       try {
-        const described = await this.sendCommand(scope.target, 'DOM.describeNode', { backendNodeId: backendDOMNodeId });
+        const described = await this.frameCommand(scope, 'DOM.describeNode', { backendNodeId: backendDOMNodeId });
         const role = describedCustomRole(described?.node, axRole);
         if (role) matches.push({ backendDOMNodeId, role });
       } catch (err) {
@@ -2692,7 +2714,7 @@ export class CdpController {
   async snapshotWithMatches(scope, options, matches) {
     const active = matches.filter((item) => item.role && item.backendDOMNodeId);
     if (!active.length) {
-      return await this.evaluate(scope.target, getSnapshotScript(options), { contextId: scope.contextId });
+      return await this.frameEvaluate(scope, getSnapshotScript(options), { contextId: scope.contextId });
     }
     const objectGroup = `agy-custom-element-roles-${crypto.randomUUID()}`;
     try {
@@ -2701,7 +2723,7 @@ export class CdpController {
       let incomplete = false;
       for (const item of active) {
         try {
-          const resolved = await this.sendCommand(scope.target, 'DOM.resolveNode', {
+          const resolved = await this.frameCommand(scope, 'DOM.resolveNode', {
             backendNodeId: item.backendDOMNodeId,
             objectGroup,
             ...(scope.contextId ? { executionContextId: scope.contextId } : {}),
@@ -2718,18 +2740,18 @@ export class CdpController {
         }
       }
       if (!nodes.length) {
-        const value = await this.evaluate(scope.target, getSnapshotScript(options), { contextId: scope.contextId });
+        const value = await this.frameEvaluate(scope, getSnapshotScript(options), { contextId: scope.contextId });
         if (value && incomplete) value.customRoleIncomplete = true;
         return value;
       }
-      const holder = await this.sendCommand(scope.target, 'Runtime.evaluate', {
+      const holder = await this.frameCommand(scope, 'Runtime.evaluate', {
         expression: '[]',
         returnByValue: false,
         objectGroup,
         ...(scope.contextId ? { contextId: scope.contextId } : {}),
       });
       if (holder?.exceptionDetails) throw evaluationError(holder.exceptionDetails, 'Custom element snapshot failed');
-      const result = await this.sendCommand(scope.target, 'Runtime.callFunctionOn', {
+      const result = await this.frameCommand(scope, 'Runtime.callFunctionOn', {
         objectId: holder.result.objectId,
         functionDeclaration: [
           'function(roleNames, ...nodes) {',
@@ -2746,12 +2768,20 @@ export class CdpController {
       if (value && incomplete) value.customRoleIncomplete = true;
       return value;
     } finally {
-      await this.sendCommand(scope.target, 'Runtime.releaseObjectGroup', { objectGroup }).catch(logIgnored);
+      await this.frameCommand(scope, 'Runtime.releaseObjectGroup', { objectGroup }).catch(logIgnored);
     }
   }
 
+  frameCommand(scope, method, params = {}) {
+    return this.sendCommand(scope.target, method, params, undefined, scope.commandOptions || {});
+  }
+
+  frameEvaluate(scope, expression, options = {}) {
+    return this.evaluate(scope.target, expression, { ...options, ...(scope.commandOptions || {}) });
+  }
+
   async frameUrlForScope(scope) {
-    return await ignoreErrorAsync(() => this.evaluate(scope.target, 'location.href', { contextId: scope.contextId }), '') || '';
+    return await ignoreErrorAsync(() => this.frameEvaluate(scope, 'location.href', { contextId: scope.contextId }), '') || '';
   }
 
   async readDomSnapshot(scope, options, known = null) {
@@ -2765,7 +2795,7 @@ export class CdpController {
     }
     const found = known || await this.discoverCustomRoles(scope);
     const value = !found.matches?.length
-      ? await this.evaluate(scope.target, getSnapshotScript(options), { contextId: scope.contextId })
+      ? await this.frameEvaluate(scope, getSnapshotScript(options), { contextId: scope.contextId })
       : await this.snapshotWithMatches(scope, options, found.matches);
     if (value && found.signature == null) value.customRoleIncomplete = true;
     if (!scope.contextId && hasSecrets && value) {
@@ -2776,16 +2806,21 @@ export class CdpController {
   }
 
   async readSnapshotFrame(target, job) {
+    const commandOptions = job.scope.commandOptions || {};
+    if (commandOptions.signal?.aborted || (commandOptions.deadline !== undefined && Date.now() >= commandOptions.deadline)) {
+      job.failed = true;
+      return;
+    }
     const read = async () => {
       if (job.parent && !job.parent.failed) {
-        const includedByParent = await this.evaluate(job.scope.target, 'Boolean(window.frameElement)', {
+        const includedByParent = await this.frameEvaluate(job.scope, 'Boolean(window.frameElement)', {
           contextId: job.scope.contextId,
         });
         if (includedByParent) return null;
       }
       if (!job.offset) {
         const ownerFrameId = job.meta.frameId || job.meta.ownerFrameId;
-        const context = await this.frameContext(target, ownerFrameId, job.frameParents, job.contexts);
+        const context = await this.frameContext(target, ownerFrameId, job.frameParents, job.contexts, commandOptions);
         job.offset = context;
         if (context.clip) job.frameContext = { ...context, viewport: job.viewport };
       }
@@ -2798,20 +2833,25 @@ export class CdpController {
       }, job.knownRoles) || undefined;
     };
     try {
-      job.inner = await withTimeBudget(read(), FRAME_READ_TIMEOUT_MS);
+      job.inner = await read();
       if (job.inner === undefined) job.failed = true;
-    } catch {
+    } catch (err) {
+      if ((err?.isCommandTimeout || err?.isDeadlineExceeded) && Number.isFinite(commandOptions.deadline)) {
+        commandOptions.deadline = Math.min(commandOptions.deadline, Date.now());
+      }
       job.failed = true;
     }
   }
 
   async collectChildFrames(target, snapshot, frameRoles) {
-    const { visited, unread: rawUnread, uncertainBlankCount = 0, hasReadFailure, results, frameParents = new Map() } = await this.eachChildFrame(target, {
+    const commandOptions = { deadline: Date.now() + FRAME_READ_TIMEOUT_MS };
+    const { visited, unread: rawUnread, uncertainBlankCount = 0, hasReadFailure, results, frameParents = new Map(), frameTreeUnavailable } = await this.eachChildFrame(target, {
       filter: (frameUrl, sessionId) => (sessionId && Boolean(frameUrl) && frameUrl !== 'about:blank')
         || shouldReadChildFrame(frameUrl, snapshot.url, snapshot.crossOriginFrames),
       probeBlanks: true,
       skipBlankVisit: true,
       timeoutMs: FRAME_READ_TIMEOUT_MS,
+      commandOptions,
     }, async (scope, meta) => ({
       scope,
       meta,
@@ -2833,15 +2873,39 @@ export class CdpController {
     }
     let pending = jobs;
     while (pending.length) {
+      if (commandOptions.signal?.aborted || Date.now() >= commandOptions.deadline) {
+        for (const job of jobs) {
+          if (job.complete) continue;
+          job.failed = true;
+          job.complete = true;
+        }
+        break;
+      }
       const ready = pending.filter((job) => !job.parent || job.parent.complete);
+      if (!ready.length) {
+        for (const job of pending) {
+          job.failed = true;
+          job.complete = true;
+        }
+        break;
+      }
       for (const job of ready) {
         const needed = job.inner?.refBlocksRequired || 1;
         while (job.refBases.length < needed) job.refBases.push(this.frameRefBase(target.tabId, job.meta, job.refBases.length));
       }
-      await runLimited(ready, MAX_FRAME_CONCURRENCY, async (job) => {
+      const result = await settleBeforeDeadline(runLimited(ready, MAX_FRAME_CONCURRENCY, async (job) => {
         await this.readSnapshotFrame(target, job);
         job.complete = job.failed || !job.inner?.refBlocksRequired;
-      });
+      }), commandOptions.deadline);
+      if (!result.completed) {
+        commandOptions.deadline = Math.min(commandOptions.deadline, Date.now());
+        for (const job of jobs) {
+          if (job.complete) continue;
+          job.failed = true;
+          job.complete = true;
+        }
+        break;
+      }
       pending = pending.filter((job) => !job.complete);
     }
 
@@ -2860,7 +2924,7 @@ export class CdpController {
       this.appendFrameText(snapshot, job.meta.url, job.inner.visibleText);
     }
 
-    if (hasReadFailure || attachIncomplete || jobs.some((job) => job.failed)) snapshot.frameReadIncomplete = true;
+    if (hasReadFailure || frameTreeUnavailable || attachIncomplete || jobs.some((job) => job.failed)) snapshot.frameReadIncomplete = true;
 
     if (visited === 0) {
       for (const hint of snapshot.crossOriginFrames || []) {
@@ -2873,6 +2937,7 @@ export class CdpController {
       snapshot.unreadFrames = unread;
       notes.push(`읽지 못한 프레임: ${formatUnreadFrameLabels(unread)}`);
     }
+    if (frameTreeUnavailable) notes.push('[프레임 목록을 확인하지 못했습니다.]');
     if (uncertainBlankCount > 0) {
       snapshot.observationIncomplete = true;
       notes.push(...unreadFrameNotes([], uncertainBlankCount));
@@ -3006,7 +3071,7 @@ export class CdpController {
           filter: (frameUrl, sessionId) => (sessionId && readableFrameUrl(frameUrl))
             || shouldReadChildFrame(frameUrl, page.url, externalFrameUrls),
         }, async (scope, meta) => {
-          const inner = await this.evaluate(scope.target, script, { contextId: scope.contextId });
+          const inner = await this.frameEvaluate(scope, script, { contextId: scope.contextId });
           if (!inner?.fingerprint) complete = false;
           let childSignature = '';
           if (inner?.roleCandidateCount) {
@@ -4099,7 +4164,7 @@ export class CdpController {
     const { unread, uncertainBlankCount = 0, results = [], frameTreeUnavailable } = await this.eachChildFrame(target, { filter: readableFrameUrl, timeoutMs: FRAME_READ_TIMEOUT_MS }, async (scope, meta) => {
       const frameUrl = hasSecrets ? (meta.url || await this.frameUrlForScope(scope)) : '';
       const storedSecretValues = hasSecrets ? this.storedSecretValuesForTab(target.tabId, frameUrl) : [];
-      const read = await this.evaluate(scope.target, buildReadTextScript(undefined, scope.contextId ? storedSecretValues : []), { contextId: scope.contextId });
+      const read = await this.frameEvaluate(scope, buildReadTextScript(undefined, scope.contextId ? storedSecretValues : []), { contextId: scope.contextId });
       const body = storedSecretScrubber(storedSecretValues)(String(read?.text || '').trim());
       return body ? frameTextBlock(meta.url, body) : '';
     });
@@ -4278,8 +4343,14 @@ export class CdpController {
 
   async textInChildFrames(target, text, commandOptions = {}) {
     const expression = buildWaitProbeScript({ text, state: 'visible' });
-    const { unread = [], uncertainBlankCount = 0, results = [] } = await this.eachChildFrame(target, { filter: readableFrameUrl, timeoutMs: FRAME_READ_TIMEOUT_MS, ...commandOptions }, async (scope) => {
-      const probe = await this.evaluate(scope.target, expression, { contextId: scope.contextId, ...commandOptions });
+    const frameDeadline = Math.min(commandOptions.deadline ?? Infinity, Date.now() + FRAME_READ_TIMEOUT_MS);
+    const { unread = [], uncertainBlankCount = 0, results = [] } = await this.eachChildFrame(target, {
+      filter: readableFrameUrl,
+      timeoutMs: FRAME_READ_TIMEOUT_MS,
+      ...commandOptions,
+      deadline: frameDeadline,
+    }, async (scope) => {
+      const probe = await this.frameEvaluate(scope, expression, { contextId: scope.contextId });
       return Boolean(probe?.present);
     });
     return {
@@ -4474,10 +4545,10 @@ export class CdpController {
     let found = null;
     let fallback = null;
     let fallbackRank = fallbackChecks.length;
-    const { unread = [], uncertainBlankCount = 0 } = await this.eachChildFrame(target, { filter: readableFrameUrl, concurrency: 1 }, async (scope, meta) => {
+    const { unread = [], uncertainBlankCount = 0, frameTreeUnavailable } = await this.eachChildFrame(target, { filter: readableFrameUrl, concurrency: 1, timeoutMs: FRAME_READ_TIMEOUT_MS }, async (scope, meta) => {
       const script = typeof scriptOrBuilder === 'function' ? await scriptOrBuilder(scope, meta) : scriptOrBuilder;
       if (!script) return false;
-      const result = await this.evaluate(scope.target, script, { contextId: scope.contextId });
+      const result = await this.frameEvaluate(scope, script, { contextId: scope.contextId });
       const accepted = accept(result);
       const rank = accepted ? -1 : fallbackChecks.findIndex((check, index) => index < fallbackRank && check(result));
       if (!accepted && rank === -1) return false;
@@ -4490,9 +4561,10 @@ export class CdpController {
       return accepted;
     });
     if (found || fallback) return found || fallback;
-    if (!unread.length && !uncertainBlankCount) return null;
+    if (!unread.length && !uncertainBlankCount && !frameTreeUnavailable) return null;
     const unreadFrames = unread.map((frameUrl) => redactFrameLabel(frameUrl));
     const notes = unreadFrameNotes(unread, uncertainBlankCount);
+    if (frameTreeUnavailable) notes.push('[프레임 목록을 확인하지 못했습니다.]');
     return {
       ok: false,
       ...(unreadFrames.length ? { unreadFrames } : {}),

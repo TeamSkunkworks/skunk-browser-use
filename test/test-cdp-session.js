@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { CdpController } from '../extension/agent/cdp-controller.js';
+import { CdpController, MAX_FRAME_CONCURRENCY } from '../extension/agent/cdp-controller.js';
 
 test('key destination is unknown when a closed shadow root holds focus or cannot be read', async () => {
   const controller = new CdpController();
@@ -326,4 +326,152 @@ test('savePdf returns on read abort without waiting for the stream close respons
     new Promise((resolve) => setImmediate(resolve, 'still waiting for stream close')),
   ]), { ok: false, reason: 'CDP command aborted' });
   assert.deepEqual(closeRequests, [{ target, params: { handle: 'pdf-stream' } }]);
+});
+test('child-frame timeouts stop scheduling at the shared deadline and concurrency cap', async (t) => {
+  const previousChrome = globalThis.chrome;
+  t.after(() => { globalThis.chrome = previousChrome; });
+  const frameCount = MAX_FRAME_CONCURRENCY * 2;
+  const calls = [];
+  const pendingWorlds = [];
+  globalThis.chrome = {
+    runtime: {},
+    debugger: {
+      sendCommand: (_target, method, params, callback) => {
+        calls.push({ method, params });
+        if (method === 'Page.getFrameTree') {
+          callback({
+            frameTree: {
+              frame: { id: 'root', url: 'https://example.com/' },
+              childFrames: Array.from({ length: frameCount }, (_, index) => ({
+                frame: { id: `frame-${index}`, url: `https://frame-${index}.example/` },
+              })),
+            },
+          });
+        } else if (method === 'Page.createIsolatedWorld') {
+          pendingWorlds.push({ params, callback });
+        } else {
+          callback({});
+        }
+      },
+    },
+  };
+
+  const controller = new CdpController();
+  controller.commandTimeoutMs = 5000;
+  const started = Date.now();
+  const outcome = await controller.eachChildFrame({ tabId: 1 }, {
+    filter: () => true,
+    timeoutMs: 80,
+  }, async (scope, _meta, commandOptions) => controller.evaluate(scope.target, '1', {
+    contextId: scope.contextId,
+    ...commandOptions,
+  }));
+
+  assert.ok(Date.now() - started < 500, 'frame operation exceeded its shared deadline');
+  assert.equal(calls.filter(({ method }) => method === 'Page.createIsolatedWorld').length, MAX_FRAME_CONCURRENCY);
+  assert.equal(outcome.unread.length, frameCount);
+
+  for (const { params, callback } of pendingWorlds) {
+    callback({ executionContextId: params.frameId });
+  }
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls.some(({ method }) => method === 'Runtime.evaluate'), false);
+  calls.length = 0;
+  pendingWorlds.length = 0;
+  controller.commandTimeoutMs = 80;
+  const bodyStarted = Date.now();
+  const body = await controller.readFrameTexts({ tabId: 1 });
+  assert.ok(Date.now() - bodyStarted < 500, 'frame body read exceeded its shared deadline');
+  assert.equal(body.text, '');
+  assert.match(body.notes[0], /^\[읽지 못한 프레임:/);
+  assert.equal(calls.filter(({ method }) => method === 'Page.createIsolatedWorld').length, MAX_FRAME_CONCURRENCY);
+  for (const { params, callback } of pendingWorlds) {
+    callback({ executionContextId: params.frameId });
+  }
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls.some(({ method }) => method === 'Runtime.evaluate'), false);
+
+});
+
+test('child-frame search does not send a command after late frame preparation', async (t) => {
+  const previousChrome = globalThis.chrome;
+  t.after(() => { globalThis.chrome = previousChrome; });
+  const calls = [];
+  let startPreparation;
+  let finishPreparation;
+  const preparationStarted = new Promise((resolve) => { startPreparation = resolve; });
+  const preparation = new Promise((resolve) => { finishPreparation = resolve; });
+  globalThis.chrome = {
+    runtime: {},
+    debugger: {
+      sendCommand: (_target, method, _params, callback) => {
+        calls.push(method);
+        if (method === 'Page.getFrameTree') {
+          callback({
+            frameTree: {
+              frame: { id: 'root', url: 'https://example.com/' },
+              childFrames: [{ frame: { id: 'child', url: 'https://child.example/' } }],
+            },
+          });
+        } else if (method === 'Page.createIsolatedWorld') {
+          callback({ executionContextId: 1 });
+        } else {
+          callback({ result: { value: { ok: true } } });
+        }
+      },
+    },
+  };
+
+  const controller = new CdpController();
+  const search = controller.findInChildFrames({ tabId: 2 }, async () => {
+    startPreparation();
+    await preparation;
+    return 'late-search';
+  });
+  await preparationStarted;
+  const result = await search;
+  assert.equal(result.ok, false);
+  assert.deepEqual(result.unreadFrames, ['https://child.example/']);
+
+  finishPreparation();
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls.includes('Runtime.evaluate'), false);
+});
+test('find and observation report an unavailable child-frame tree', async (t) => {
+  const previousChrome = globalThis.chrome;
+  t.after(() => { globalThis.chrome = previousChrome; });
+  const calls = [];
+  globalThis.chrome = {
+    runtime: {},
+    debugger: {
+      sendCommand: (_target, method, _params, callback) => {
+        calls.push(method);
+        callback({});
+      },
+    },
+  };
+
+  const target = { tabId: 3 };
+  const controller = new CdpController();
+  controller.withSession = async (_tabId, run) => run(target);
+  controller.scopeFor = async () => ({ target, contextId: 1 });
+  controller.evaluateScoped = async () => ({ ok: false });
+  const result = await controller.find(3, { query: 'missing' });
+  assert.deepStrictEqual(result, {
+    ok: false,
+    reason: 'not_found',
+    detail: '[프레임 목록을 확인하지 못했습니다.]',
+  });
+
+  const snapshot = {
+    url: 'https://example.com/',
+    crossOriginFrames: [],
+    viewport: {},
+    interactiveElements: [],
+  };
+  await controller.collectChildFrames(target, snapshot);
+  assert.equal(snapshot.frameReadIncomplete, true);
+  assert.match(snapshot.overflowNote, /\[프레임 목록을 확인하지 못했습니다\.\]/);
+  assert.deepStrictEqual(calls, ['Page.getFrameTree', 'Page.getFrameTree']);
 });
