@@ -1620,10 +1620,11 @@ run('기록 내보내기는 검색·상세 범위와 저장된 가림을 유지�
     await waitForText(page, '#historyList', '검색 결과가 없습니다.');
     assert.strictEqual(await page.getByRole('button', { name: '검색 결과 JSON 저장', exact: true }).isDisabled(), true);
   }));
-run('기록 상세는 저장된 재생 경로로 단축어와 스크립트를 다시 만든다', () =>
+run('기록 상세는 저장된 재생 경로와 결과 스키마로 단축어와 스크립트를 다시 만든다', () =>
   openSidepanel({}, async (page) => {
     const recorded = await page.evaluate(async () => {
       const { RunHistoryStore } = await import('./run-history.js');
+      const resultSchema = { fields: { title: { type: 'string', required: true } } };
       const replayPath = {
         version: 1,
         steps: [{
@@ -1636,9 +1637,9 @@ run('기록 상세는 저장된 재생 경로로 단축어와 스크립트를 �
       const now = Date.now();
       const thread = await new RunHistoryStore().recordTurn({ now, turn: {
         goal: '이전 실행 목표', startedAt: now - 1000, endedAt: now, outcome: 'done',
-        result: '완료', steps: [], replayPath,
+        result: '완료', steps: [], replayPath, resultSchema,
       } });
-      return { id: thread.id, replayPath: thread.turns[0].replayPath };
+      return { id: thread.id, replayPath: thread.turns[0].replayPath, resultSchema: thread.turns[0].resultSchema };
     });
     await page.click('#btnOpenHistory');
     await page.locator(`#historyList .history-open[data-thread-id="${recorded.id}"]`).click();
@@ -1652,6 +1653,7 @@ run('기록 상세는 저장된 재생 경로로 단축어와 스크립트를 �
     await page.locator('.history-save-shortcut').click();
     await page.waitForFunction(() => !document.getElementById('settingsDrawer').classList.contains('hidden'));
     assert.strictEqual(await page.inputValue('#schedPrompt'), '이전 실행 목표');
+    assert.strictEqual(await page.inputValue('#schedResultSchema'), JSON.stringify(recorded.resultSchema, null, 2));
     await page.waitForFunction(() => document.getElementById('schedCmd').value.length > 0);
     await page.fill('#schedCmd', 'from-history');
     await page.click('#btnCreateShortcut');
@@ -1659,7 +1661,7 @@ run('기록 상세는 저장된 재생 경로로 단축어와 스크립트를 �
       const { SchedulerManager } = await import('./agent/scheduler.js');
       return (await new SchedulerManager().getShortcuts()).find((item) => item.command === '/from-history');
     });
-    assert.deepStrictEqual(shortcut.replayPath, recorded.replayPath);
+    assert.deepStrictEqual(shortcut.resultSchema, recorded.resultSchema);
   }));
 
 run('열린 기록 서랍은 보관 기간이 지난 기록을 내려받지 않고 상세와 저장소에서도 지운다', () =>

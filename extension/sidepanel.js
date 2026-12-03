@@ -584,7 +584,7 @@ const historyView = createHistoryView({
     setAttachmentHint('');
     promptInput.focus();
   },
-  onSaveShortcut: ({ prompt, replayPath }) => openShortcutForm({ prompt, replayPath, trigger: btnOpenHistory }),
+  onSaveShortcut: ({ prompt, replayPath, resultSchema }) => openShortcutForm({ prompt, replayPath, resultSchema, trigger: btnOpenHistory }),
   onReuseGoal: (goal) => {
     clearComposerRetry();
     promptInput.value = goal;

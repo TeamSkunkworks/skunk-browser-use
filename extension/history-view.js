@@ -257,16 +257,16 @@ export function createHistoryView({
     if (replayPath && replayScript) {
       const actions = element(doc, 'div', 'history-detail-actions');
       if (onSaveShortcut) {
-        const shortcut = element(doc, 'button', 'btn btn-secondary btn-sm', t('history.saveShortcut'));
+        const shortcut = element(doc, 'button', 'btn btn-secondary btn-sm history-save-shortcut', t('history.saveShortcut'));
         shortcut.type = 'button';
         shortcut.dataset.focusKey = `${key}:save-shortcut`;
         shortcut.onclick = () => {
           close();
-          onSaveShortcut({ prompt: turn.goal, replayPath });
+          onSaveShortcut({ prompt: turn.goal, replayPath, resultSchema: turn.resultSchema });
         };
         actions.appendChild(shortcut);
       }
-      const script = element(doc, 'button', 'btn btn-secondary btn-sm', t('history.saveScript'));
+      const script = element(doc, 'button', 'btn btn-secondary btn-sm history-save-script', t('history.saveScript'));
       script.type = 'button';
       script.dataset.focusKey = `${key}:save-script`;
       script.onclick = () => downloadBlob(
