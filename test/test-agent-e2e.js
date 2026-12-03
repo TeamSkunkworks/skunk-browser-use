@@ -205,6 +205,40 @@ class MockBridgeClient {
   stop() {}
 }
 
+test('run images are restored once for a reconnected bridge run', async () => {
+  setupMockChrome([{ id: 7901, url: 'https://example.com/', title: 'Example' }]);
+  const attachments = [{ mimeType: 'image/png', data: 'AAAA' }];
+  const bridge = {
+    connectionGeneration: 0,
+    connectCalls: 0,
+    queries: [],
+    async connect() {
+      this.connectCalls += 1;
+      this.connectionGeneration = this.connectCalls >= 4 ? 2 : 1;
+    },
+    async queryAction(params, options = {}) {
+      this.queries.push(params);
+      options.onSent?.();
+      if (this.queries.length === 1) return { success: true, action: { action: 'scroll', direction: 'down', amount: 10 } };
+      if (this.queries.length === 2) return { success: false, attachmentsMissing: true, error: 'cache missing' };
+      if (this.queries.length === 3) return { success: true, action: { action: 'scroll', direction: 'down', amount: 10 } };
+      return { success: true, action: { action: 'done', message: '완료' } };
+    },
+    endRun() {},
+  };
+  const loop = new AgentLoop({ cdpController: new MockCdpController() });
+  const result = await loop.start({
+    goal: '첨부 이미지 확인',
+    targetTabId: 7901,
+    bridgeClient: bridge,
+    attachments,
+  });
+  assert.strictEqual(result.success, true);
+  assert.strictEqual(bridge.queries.length, 4);
+  assert.deepStrictEqual(bridge.queries.map(({ attachments: sent }) => Boolean(sent?.length)), [true, false, true, true]);
+  assert.ok(bridge.queries.every(({ attachmentsExpected }) => attachmentsExpected === true));
+});
+
 test('history sent after navigation redacts page and opened-tab URLs', async () => {
   const callback = 'https://oauth.example/callback?code=SECRETCODE&state=xyz#token';
   setupMockChrome([{ id: 1, url: callback, title: 'Login' }]);
