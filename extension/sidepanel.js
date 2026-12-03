@@ -451,8 +451,8 @@ const scheduledRunner = createScheduledRunner({
   saveWatchDigest: (shortcutId, digest, watch) => scheduler.saveWatchDigest(shortcutId, digest, watch),
   beginWatchRun: (shortcutId, digest, watch, occurrenceTimestamp, previousDigest) =>
     scheduler.beginWatchRun(shortcutId, digest, watch, occurrenceTimestamp, previousDigest),
-  markWatchRunStarted: (shortcutId, watch, occurrenceTimestamp) =>
-    scheduler.markWatchRunStarted(shortcutId, watch, occurrenceTimestamp),
+  markWatchRunExecutionStarted: (shortcutId, watch, occurrenceTimestamp) =>
+    scheduler.markWatchRunExecutionStarted(shortcutId, watch, occurrenceTimestamp),
   finishWatchRun: (shortcutId, watch, occurrenceTimestamp, didStart) =>
     scheduler.finishWatchRun(shortcutId, watch, occurrenceTimestamp, didStart),
   createWatchTab: async (url, ownerTabId) => {
@@ -1701,7 +1701,7 @@ async function executeAgentTurn(goal, turn, options, request) {
     }
     hideExtractSaveTools();
     currentAgentLoop = loop;
-    const result = await loop.start({
+    const runPromise = loop.start({
       goal: runGoal,
       targetTabId: options.targetTabId,
       bridgeClient,
@@ -1736,6 +1736,14 @@ async function executeAgentTurn(goal, turn, options, request) {
       confirmedOrigins: options?.confirmedOrigins || resumed?.confirmedOrigins || [],
       resultSchema,
     });
+    try {
+      await options?.onExecutionStarted?.();
+    } catch (error) {
+      loop.stop();
+      await runPromise.catch(() => {});
+      throw error;
+    }
+    const result = await runPromise;
     const reply = redactReply(describeRunResult(result));
     turn.replayPath = reply.ok && !resumed ? result.replayPath || null : null;
     if (reply.metrics) turn.metrics = reply.metrics;

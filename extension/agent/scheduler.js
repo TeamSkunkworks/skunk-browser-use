@@ -561,7 +561,7 @@ export class SchedulerManager {
       const occurrence = dueOccurrence(sched, now);
       if (occurrence === null) continue;
       if (sched.type === 'watch' && item.watchRun) {
-        if (!item.watchRun.started && !watchStateChanged(sched, item.watchRun.watch)) {
+        if (!item.watchRun.executionStarted && !watchStateChanged(sched, item.watchRun.watch)) {
           if (item.watchRun.previousDigest == null) delete item.lastDigest;
           else item.lastDigest = item.watchRun.previousDigest;
         }
@@ -621,22 +621,23 @@ export class SchedulerManager {
       occurrenceTimestamp,
       previousDigest: previousDigest ?? null,
       digest,
-      started: false,
+      executionStarted: false,
       watch: { ...watch },
     };
     await persistShortcuts(list);
     return true;
   }
 
-  async markWatchRunStarted(shortcutId, watch, occurrenceTimestamp) {
+  async markWatchRunExecutionStarted(shortcutId, watch, occurrenceTimestamp) {
     return this.withShortcutLock(async () => {
       const list = await this.readShortcutsBody();
       const item = list.find((s) => s.id === shortcutId);
       const run = item?.watchRun;
       if (!item || !run || run.occurrenceTimestamp !== occurrenceTimestamp ||
         watchStateChanged(item.schedule ?? {}, watch) || watchStateChanged(item.schedule ?? {}, run.watch)) return false;
-      if (!run.started) {
-        run.started = true;
+      if (!run.executionStarted) {
+        run.executionStarted = true;
+        delete run.started;
         await persistShortcuts(list);
       }
       return true;
@@ -650,7 +651,7 @@ export class SchedulerManager {
       const run = item?.watchRun;
       if (!item || !run || run.occurrenceTimestamp !== occurrenceTimestamp ||
         watchStateChanged(item.schedule ?? {}, watch) || watchStateChanged(item.schedule ?? {}, run.watch)) return false;
-      if (run.started && didStart !== false) return true;
+      if (run.executionStarted && didStart !== false) return true;
       if (run.previousDigest == null) delete item.lastDigest;
       else item.lastDigest = run.previousDigest;
       delete item.watchRun;

@@ -164,7 +164,7 @@ export function createScheduledRunner({
   locks = globalThis.navigator?.locks,
   saveWatchDigest,
   beginWatchRun,
-  markWatchRunStarted,
+  markWatchRunExecutionStarted,
   finishWatchRun,
   createWatchTab,
   unregisterWatchTab,
@@ -231,7 +231,7 @@ export function createScheduledRunner({
     }
   }
 
-  async function submitScheduledRun(shortcut, shortcutId, text, { onStarted, onRefused }) {
+  async function submitScheduledRun(shortcut, shortcutId, text, { onStarted, onExecutionStarted, onRefused }) {
     const maxTokens = positiveTokenBudget(shortcut.maxTokens);
     const closeTabsOnSuccess = shortcut.closeTabsOnSuccess === true;
     let finishedRun = null;
@@ -247,6 +247,7 @@ export function createScheduledRunner({
       shortcutId,
       shortcutTitle: shortcut.title || shortcut.command,
       onStarted,
+      onExecutionStarted,
       onRefused,
       onFinished: (info) => {
         finishedRun = info;
@@ -307,8 +308,8 @@ export function createScheduledRunner({
       let started = false;
       try {
         const result = await submitScheduledRun(shortcut, shortcutId, `${promptText}\n\n감시 대상 페이지 주소: ${watch.url}`, {
-          onStarted: async () => {
-            if (!(await markWatchRunStarted?.(shortcutId, watch, occurrenceTimestamp))) {
+          onExecutionStarted: async () => {
+            if (!(await markWatchRunExecutionStarted?.(shortcutId, watch, occurrenceTimestamp))) {
               throw new Error('watch_run_not_recorded');
             }
             started = true;

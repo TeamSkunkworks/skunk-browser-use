@@ -68,20 +68,20 @@ function watchRunner({ saved = [], submit = () => {}, digestText = 'header\npric
     saveWatchDigest,
     beginWatchRun: async (id, digest, watch, occurrenceTimestamp, previousDigest) => {
       if (!(await saveWatchDigest(id, digest, watch))) return false;
-      pendingRuns.set(id, { occurrenceTimestamp, previousDigest, started: false });
+      pendingRuns.set(id, { occurrenceTimestamp, previousDigest, executionStarted: false });
       return true;
     },
-    markWatchRunStarted: async (id, _watch, occurrenceTimestamp) => {
+    markWatchRunExecutionStarted: async (id, _watch, occurrenceTimestamp) => {
       const run = pendingRuns.get(id);
       if (!run || run.occurrenceTimestamp !== occurrenceTimestamp) return false;
-      run.started = true;
+      run.executionStarted = true;
       return true;
     },
     finishWatchRun: async (id, watch, occurrenceTimestamp, didStart) => {
       const run = pendingRuns.get(id);
       if (!run || run.occurrenceTimestamp !== occurrenceTimestamp) return false;
       pendingRuns.delete(id);
-      return run.started && didStart !== false ? true : saveWatchDigest(id, run.previousDigest, watch);
+      return run.executionStarted && didStart !== false ? true : saveWatchDigest(id, run.previousDigest, watch);
     },
   });
 }
@@ -282,7 +282,7 @@ test('run mode records the digest and submits the goal on change', async () => {
       digestText: 'header\nprice: 20',
       submit: async (text, opts) => {
         submits.push({ text, opts });
-        await opts.onStarted();
+        await opts.onExecutionStarted();
       },
     });
     await runAccepted(runner, watchShortcut({ mode: 'run' }, { lastDigest: digestOf(), allowRisky: true }));
@@ -308,7 +308,7 @@ test('a missing price notifies without running, and recovery to a qualifying pri
       readWatchedText: async () => watchPage(text),
       submit: async (goal, opts) => {
         submitted.push(goal);
-        await opts.onStarted();
+        await opts.onExecutionStarted();
       },
     });
     await new Promise((resolve) => runner.run(watchShortcut(schedule, { lastDigest: digestOf() }), resolve, 19));
@@ -373,7 +373,7 @@ test('a run that throws after starting keeps the new digest', async () => {
       saved,
       digestText: 'header\nprice: 20',
       submit: async (_text, opts) => {
-        await opts.onStarted();
+        await opts.onExecutionStarted();
         throw new Error('stream failed');
       },
     });
@@ -392,7 +392,7 @@ test('a watch run cancelled after its start marker restores the previous digest'
       saved,
       digestText: 'header\nprice: 20',
       submit: async (_text, opts) => {
-        await opts.onStarted();
+        await opts.onExecutionStarted();
         return false;
       },
     });
