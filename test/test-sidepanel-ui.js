@@ -316,6 +316,30 @@ async function waitForText(page, selector, text) {
   );
 }
 
+async function assertAccessibleConfirmationCard(page, safeDecision) {
+  const dialog = page.getByRole('alertdialog');
+  const title = (await dialog.locator('.confirm-card-title').innerText()).trim();
+  const description = (await dialog.locator('.confirm-card-meta').innerText()).trim();
+  assert.strictEqual(await dialog.getAttribute('aria-labelledby'), await dialog.locator('.confirm-card-title').getAttribute('id'));
+  assert.strictEqual(await dialog.getAttribute('aria-describedby'), await dialog.locator('.confirm-card-meta').getAttribute('id'));
+  assert.strictEqual(await page.getByRole('alertdialog', { name: title, description }).count(), 1);
+  assert.strictEqual(await page.evaluate(() => document.activeElement.dataset.decision), safeDecision);
+}
+
+async function assertConfirmationFocusReturn(page, action) {
+  await page.evaluate(() => {
+    window.__confirmationFocusReturned = false;
+    document.addEventListener('focusin', function onFocus(event) {
+      if (event.target.id !== 'promptInput') return;
+      window.__confirmationFocusReturned = true;
+      document.removeEventListener('focusin', onFocus);
+    });
+  });
+  await action();
+  await page.waitForFunction(() => window.__confirmationFocusReturned, null, { timeout: WAIT_MS });
+}
+
+
 async function waitForCount(page, selector, count) {
   await page.waitForFunction(
     ([sel, n]) => document.querySelectorAll(sel).length === n,
@@ -858,17 +882,21 @@ run('실행 계획: 승인 대기 중 일시정지하면 카드를 닫고 재개
     await waitForReady(page);
     await submitGoal(page, '현재 페이지를 알려줘');
     await waitForText(page, '.confirm-card-meta', '현재 페이지 확인');
+    await assertAccessibleConfirmationCard(page, 'stop');
     await page.click('#btnPause');
     await page.waitForSelector('#btnResume', { timeout: WAIT_MS });
     assert.strictEqual(await page.locator('.confirm-card').count(), 0);
+    assert.strictEqual(await page.evaluate(() => document.activeElement.id), 'promptInput');
     assert.deepStrictEqual(queries.map((query) => query.planOnly), [true]);
 
     await page.fill('#promptInput', '제목만 확인');
     await page.click('#btnResume');
     await waitForText(page, '.confirm-card-meta', '제목만 확인');
+    await assertAccessibleConfirmationCard(page, 'stop');
     assert.deepStrictEqual(queries.map((query) => query.planOnly), [true, true]);
-    await page.click('.confirm-card [data-decision="approve"]');
+    await assertConfirmationFocusReturn(page, () => page.click('.confirm-card [data-decision="approve"]'));
     await page.waitForSelector('#btnSend', { timeout: WAIT_MS });
+    assert.strictEqual(await page.evaluate(() => document.activeElement.id), 'promptInput');
     assert.deepStrictEqual(queries.map((query) => query.planOnly), [true, true, undefined]);
   });
 });
@@ -3911,21 +3939,24 @@ run('위험 동작 전 확인: 설정을 켜면 허용 호스트 입력창이 �
     await page.waitForSelector('.confirm-card', { timeout: WAIT_MS });
     await waitForText(page, '.confirm-card-action', '파일 업로드');
     await waitForText(page, '.confirm-card-host', '127.0.0.1');
-    await page.click('.confirm-card [data-decision="skip"]');
+    await assertAccessibleConfirmationCard(page, 'skip');
+    await assertConfirmationFocusReturn(page, () => page.keyboard.press('Enter'));
     await waitForText(page, '.confirm-card-status', '이번 동작 건너뜀');
 
     await waitForCount(page, '.confirm-card', 2);
     const secondCard = page.locator('.confirm-card').nth(1);
     await secondCard.locator('.confirm-card-host').waitFor({ state: 'visible', timeout: WAIT_MS });
     assert.ok((await secondCard.locator('.confirm-card-host').textContent()).includes('blocked.example.com'));
-    await secondCard.locator('[data-decision="allow"]').click();
+    await assertAccessibleConfirmationCard(page, 'skip');
+    await assertConfirmationFocusReturn(page, () => secondCard.locator('[data-decision="allow"]').click());
     await waitForText(page, '.confirm-card-status', '허용됨');
 
     await waitForCount(page, '.confirm-card', 3);
     const thirdCard = page.locator('.confirm-card').nth(2);
     await thirdCard.locator('.confirm-card-action').waitFor({ state: 'visible', timeout: WAIT_MS });
     assert.ok((await thirdCard.locator('.confirm-card-action').textContent()).includes('기존 탭 닫기'));
-    await thirdCard.locator('[data-decision="stop"]').click();
+    await assertAccessibleConfirmationCard(page, 'skip');
+    await assertConfirmationFocusReturn(page, () => thirdCard.locator('[data-decision="stop"]').click());
     await waitForText(page, '.turn-error-title', '중지');
     assert.deepStrictEqual(await page.evaluate(() => window.__agyRemovedTabs), []);
   }),
@@ -3973,11 +4004,84 @@ run('위험 동작 전 확인: 미확인 출처 도착 카드에는 건너뛰기
     await waitForText(page, '.confirm-card-host', 'away.example.com');
     assert.strictEqual(await page.locator('.confirm-card [data-decision="skip"]').count(), 0);
     assert.strictEqual(await page.locator('.confirm-card [data-decision="allow"]').count(), 1);
-    await page.click('.confirm-card [data-decision="stop"]');
+    await assertAccessibleConfirmationCard(page, 'stop');
+    await assertConfirmationFocusReturn(page, () => page.click('.confirm-card [data-decision="stop"]'));
+    assert.strictEqual(await page.getByRole('alertdialog').count(), 0);
     await waitForText(page, '.confirm-card-status', '실행 중지됨');
     assert.strictEqual(queries, 1);
   });
 });
+
+for (const reviewCase of [
+  {
+    name: '페이지 스크립트',
+    action: { action: 'javascript', code: 'window.__riskyReviewRan = true;' },
+    expected: 'window.__riskyReviewRan = true;',
+  },
+  {
+    name: '사이트 도구',
+    action: {
+      action: 'call_tool',
+      tool: 'submit_order',
+      args: {
+        orderId: 'order-1318',
+        callbackUrl: 'https://service.example/callback?token=private-query#private-fragment',
+      },
+    },
+    expected: 'order-1318',
+    redacted: ['private-query', 'private-fragment'],
+  },
+]) {
+  run(`위험 동작 확인 상세: ${reviewCase.name}을 열고 복사해도 실행하지 않는다`, () => {
+    let queries = 0;
+    const bridge = bridgeHandler((ws, msg) => {
+      queries += 1;
+      ws.send(JSON.stringify({
+        type: 'action_result',
+        id: msg.id,
+        success: true,
+        action: queries === 1 ? reviewCase.action : { action: 'done', message: '완료' },
+        usage: { totalTokens: 1 },
+      }));
+    });
+    return openSidepanel({ storage: { confirmRiskyActions: true }, bridge }, async (page) => {
+      await page.evaluate(() => {
+        Object.defineProperty(navigator, 'clipboard', {
+          configurable: true,
+          value: { writeText: async (text) => { window.__copiedRiskReview = text; } },
+        });
+      });
+      await submitGoal(page, '위험 동작 내용 확인');
+      await page.waitForSelector('.confirm-card', { timeout: WAIT_MS });
+      const details = page.locator('.confirm-card-review');
+      assert.strictEqual(await details.locator('summary').textContent(), '실행 내용 보기');
+      assert.strictEqual(await details.locator('.confirm-card-review-data').isVisible(), false);
+
+      const target = page.context().pages()[0];
+      await details.locator('summary').click();
+      await details.locator('.confirm-card-review-data').waitFor({ state: 'visible', timeout: WAIT_MS });
+      const content = await details.locator('.confirm-card-review-data').textContent();
+      assert.ok(content.includes(reviewCase.expected));
+      assert.strictEqual(await details.locator('.confirm-card-review-target').textContent(), new URL(base).origin);
+      for (const secret of reviewCase.redacted || []) assert.ok(!content.includes(secret));
+
+      await details.locator('[data-copy-risk-review]').click();
+      await waitForText(page, '.confirm-card-status', '가린 실행 내용을 복사했습니다.');
+      assert.ok((await page.evaluate(() => window.__copiedRiskReview)).includes(reviewCase.expected));
+      for (const secret of reviewCase.redacted || []) {
+        assert.ok(!(await page.evaluate(() => window.__copiedRiskReview)).includes(secret));
+      }
+      assert.strictEqual(await page.locator('.confirm-card').evaluate((card) => card.classList.contains('is-resolved')), false);
+      assert.strictEqual(queries, 1);
+      assert.strictEqual(await target.evaluate(() => window.__riskyReviewRan === true), false);
+
+      await page.click('.confirm-card [data-decision="stop"]');
+      await waitForText(page, '.confirm-card-status', '실행 중지됨');
+      assert.strictEqual(queries, 1);
+    });
+  });
+}
+
 
 run('일시정지 후 추가 안내를 넣어 같은 실행으로 이어 가고, 500자 제한과 비밀 값 가림을 지킨다', async () => {
   const messages = [];
