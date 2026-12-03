@@ -1023,7 +1023,7 @@ export class CdpController {
     return keyed[0];
   }
 
-  async beginSession(tabId, { dialogScopeError } = {}) {
+  async beginSession(tabId, { dialogScopeError, assertActive } = {}) {
     this.panelShotTimeouts = 0;
     if (typeof chrome === 'undefined' || !chrome.debugger) {
       throw new Error('chrome.debugger API not available');
@@ -1036,6 +1036,7 @@ export class CdpController {
     }
 
     await this.endSession();
+    assertActive?.();
     const target = { tabId };
     try {
       await this.invokeDebugger(() => chrome.debugger.attach(target, '1.3'), 'attach');
@@ -1043,6 +1044,12 @@ export class CdpController {
       const msg = String(err?.message || err);
       if (!/already/i.test(msg)) throw err;
       throw new Error(`다른 확장이나 도구가 이 탭을 제어하고 있어 디버거를 연결할 수 없습니다: ${msg}`);
+    }
+    try {
+      assertActive?.();
+    } catch (error) {
+      await ignoreErrorAsync(() => this.invokeDebugger(() => chrome.debugger.detach(target), 'detach'));
+      throw error;
     }
     const session = { tabId, target, token, dialogScopeError };
     this.session = session;
@@ -1426,8 +1433,11 @@ export class CdpController {
     }
 
     await this.sendCommand(target, 'Page.enable').catch(logIgnored);
+    assertActive?.();
     await this.sendCommand(target, 'Runtime.enable').catch(logIgnored);
+    assertActive?.();
     await this.sendCommand(target, 'Network.enable').catch(logIgnored);
+    assertActive?.();
     await this.sendCommand(target, 'Target.setAutoAttach', {
       autoAttach: true,
       waitForDebuggerOnStart: false,
