@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { runLocalAction } from '../bridge/local-actions.js';
 import { AgentLoop } from '../extension/agent/agent-loop.js';
 import { CdpController, scrubSecretText, scrubSnapshotOutput } from '../extension/agent/cdp-controller.js';
+import { buildFindScript } from '../extension/agent/page-scripts/read.js';
 import { createSecretVault, normalizeSecretValues } from '../extension/secret-values.js';
 import { buildTurnRecord } from '../extension/run-history.js';
 import { createSecretSettings, parseSecretDomains } from '../extension/secret-settings.js';
@@ -1119,7 +1120,7 @@ test('storedSecretsByTab clears when a tab is closed via chrome.tabs.onRemoved',
   }
 });
 
-function createObservationHarness({ failIsolatedWorld = false, childSession = false, loseContextThenFallback = false, frameUrl = LOGIN, topUrl = frameUrl, echoedText = '', findText = '' } = {}) {
+function createObservationHarness({ failIsolatedWorld = false, childSession = false, loseContextThenFallback = false, frameUrl = LOGIN, topUrl = frameUrl, echoedText = '', findText = '', findFieldValue = false } = {}) {
   const controller = new CdpController();
   const stored = new Map();
   controller.storedSecretsByTab.set(1, stored);
@@ -1177,7 +1178,7 @@ function createObservationHarness({ failIsolatedWorld = false, childSession = fa
     }
     if (expression.includes('__agy_find') || expression.includes('listed')) {
       if (childSession && !target.sessionId) return { ok: false, reason: 'not_found' };
-      if (findText) return { ok: true, text: findText, listed: true };
+      if (findText) return { ok: true, text: findText, listed: true, ...(findFieldValue ? { fieldValue: true } : {}) };
       return { ok: true, text: `Field ${hasSecretInScript ? masked : SECRET}`, listed: true };
     }
     if (expression.includes('const TABLE_SELECTOR')) {
@@ -1471,6 +1472,109 @@ test('fallback find masks a short digit secret beside letters but not inside a l
   const found = await controller.find(1, { query: 'PIN' });
   assert.equal(found.ok, true);
   assert.equal(found.detail, 'found "PIN(filled, 3 chars) vs 1234 and 코드(filled, 3 chars)를" - listed in the next observation, tagged (found)');
+});
+
+function findValueElement(tag, { value = '', placeholder = '', text = '' } = {}) {
+  const element = {
+    nodeType: 1,
+    tagName: tag.toUpperCase(),
+    value,
+    textContent: text,
+    innerText: text,
+    childNodes: [],
+    children: [],
+    parentElement: null,
+    attrs: placeholder ? { placeholder } : {},
+    getAttribute(name) {
+      return Object.prototype.hasOwnProperty.call(this.attrs, name) ? this.attrs[name] : null;
+    },
+    hasAttribute(name) {
+      return Object.prototype.hasOwnProperty.call(this.attrs, name);
+    },
+    setAttribute(name, next) {
+      this.attrs[name] = String(next);
+    },
+    getRootNode() {
+      return { host: null };
+    },
+    scrollIntoView() {},
+    matches(selector) {
+      if (selector === 'dialog:modal' || selector === ':popover-open') return false;
+      return ['INPUT', 'TEXTAREA', 'BUTTON', 'A', 'SELECT'].includes(this.tagName);
+    },
+    checkVisibility() {
+      return true;
+    },
+    getBoundingClientRect() {
+      return { x: 0, y: 0, width: 16, height: 16, top: 0, left: 0, bottom: 16, right: 16 };
+    },
+  };
+  return element;
+}
+
+function runFindValueScript(query, element) {
+  const document = {
+    querySelectorAll(selector) {
+      const text = String(selector);
+      if (text === '*' || text === 'iframe, frame') return [];
+      return [element];
+    },
+  };
+  element.ownerDocument = document;
+  return new Function('document', `return ${buildFindScript(query)}`)(document);
+}
+
+test('fallback find masks a short digit secret inside an input value', async () => {
+  const input = findValueElement('input', { value: '1234' });
+  const scriptResult = runFindValueScript('123', input);
+  assert.equal(scriptResult.ok, true);
+  assert.equal(scriptResult.text, '1234');
+  assert.equal(scriptResult.fieldValue, true);
+  const labeled = runFindValueScript('code', findValueElement('input', { value: '1234', placeholder: 'code' }));
+  assert.equal(labeled.text, 'code');
+  assert.equal(labeled.fieldValue, undefined);
+
+  const { controller } = createObservationHarness({ failIsolatedWorld: true });
+  controller.rememberStoredSecrets(
+    controller.storedSecretsByTab.get(1), 'pin', ['123'], null, ['login.example.com'],
+  );
+  const evaluate = controller.evaluate;
+  controller.evaluate = (target, expression, options) => {
+    if (String(expression).includes('listed')) return scriptResult;
+    return evaluate(target, expression, options);
+  };
+  const found = await controller.find(1, { query: '123' });
+  assert.equal(found.ok, true);
+  assert.equal(found.detail, 'found "(filled, 3 chars)4" - listed in the next observation, tagged (found)');
+});
+
+test('child-frame fallback find masks a short digit secret inside an input value', async () => {
+  const { controller } = createObservationHarness({
+    childSession: true,
+    findText: '1234',
+    findFieldValue: true,
+  });
+  controller.rememberStoredSecrets(
+    controller.storedSecretsByTab.get(1), 'pin', ['123'], null, ['login.example.com'],
+  );
+  const found = await controller.find(1, { query: '123' });
+  assert.equal(found.ok, true);
+  assert.equal(found.detail, 'found "(filled, 3 chars)4" - listed in the next observation, tagged (found)');
+});
+
+test('fallback find does not field-scrub an input value outside the secret domain', async () => {
+  const { controller } = createObservationHarness({
+    failIsolatedWorld: true,
+    frameUrl: 'https://other.example.com/page',
+    findText: '1234',
+    findFieldValue: true,
+  });
+  controller.rememberStoredSecrets(
+    controller.storedSecretsByTab.get(1), 'pin', ['123'], null, ['login.example.com'],
+  );
+  const found = await controller.find(1, { query: '123' });
+  assert.equal(found.ok, true);
+  assert.equal(found.detail, 'found "1234" - listed in the next observation, tagged (found)');
 });
 
 test('fallback ref read of an input masks a short secret inside the value', async () => {

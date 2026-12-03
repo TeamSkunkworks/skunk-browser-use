@@ -160,12 +160,33 @@ export function buildFindScript(query, storedSecretValues = []) {
     const blocked = interactive && (host ? (blockedBy(host) !== '' || blockedBy(el) === 'inert') : blockedBy(el) !== '');
     const listed = interactive && !blocked;
     if (listed) el.setAttribute('data-agy-found', '1');
-    const candidates = [
-      labels.get(el),
-      ...fieldsOf(el, { maskSensitive: true }),
-    ].map(clean).filter(Boolean);
-    const label = candidates.find((item) => item.toLowerCase().includes(needle)) || candidates[0] || '';
-    return { ok: true, listed, blocked, text: clipText(label, 80) };
+    function isEditableValue(node) {
+      const tag = String(node && node.tagName || '').toUpperCase();
+      return tag === 'INPUT' || tag === 'TEXTAREA';
+    }
+    function resultFields(node) {
+      const editable = isEditableValue(node);
+      const fields = fieldsOf(node, { maskSensitive: true });
+      const items = [];
+      const push = (text, fieldValue) => {
+        const cleaned = clean(text);
+        if (cleaned) items.push({ text: cleaned, fieldValue: Boolean(fieldValue) });
+      };
+      push(labels.get(node), false);
+      const sensitive = isSensitive(node);
+      for (let index = 0; index < fields.length; index += 1) {
+        const fromValue = editable && index === fields.length - 1;
+        const fromOwnText = editable && !sensitive && index === fields.length - 2;
+        push(fields[index], fromValue || fromOwnText);
+      }
+      return items;
+    }
+    const candidates = resultFields(el);
+    const chosen = candidates.find((item) => item.text.toLowerCase().includes(needle)) || candidates[0];
+    const label = chosen ? chosen.text : '';
+    const result = { ok: true, listed, blocked, text: clipText(label, 80) };
+    if (chosen && chosen.fieldValue) result.fieldValue = true;
+    return result;
   })()`;
 }
 

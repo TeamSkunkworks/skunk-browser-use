@@ -824,8 +824,8 @@ function storedSecretScrubber(secretEntries, boundShortValues = true, digitRunSh
   return (text, options = {}) => (options.fieldValue ? scrubField : scrubBounded)(text, options);
 }
 
-export function scrubSecretText(text, secretEntries = []) {
-  return storedSecretScrubber(secretEntries, true, true)(text);
+export function scrubSecretText(text, secretEntries = [], options = {}) {
+  return storedSecretScrubber(secretEntries, true, true)(text, options);
 }
 
 export function scrubSnapshotOutput(snapshot, secretEntries = [], isolated = false) {
@@ -4545,11 +4545,11 @@ export class CdpController {
       }
       let text = result.text || '';
       if (hasSecrets && text) {
-        if (matchedChildFrame && !matchedChildFrame.scope?.contextId) {
-          text = scrubSecretText(text, this.storedSecretValuesForTab(tabId, matchedChildFrame.url));
-        } else if (!matchedChildFrame && !scoped.contextId) {
-          const url = await this.frameUrlForScope(scoped);
-          text = scrubSecretText(text, this.storedSecretValuesForTab(tabId, url));
+        const fieldValue = result.fieldValue === true;
+        const fallback = matchedChildFrame ? !matchedChildFrame.scope?.contextId : !scoped.contextId;
+        if (fallback || fieldValue) {
+          const url = matchedChildFrame ? matchedChildFrame.url : await this.frameUrlForScope(scoped);
+          text = scrubSecretText(text, this.storedSecretValuesForTab(tabId, url), { fieldValue });
         }
       }
       if (result.blocked) return { ok: true, detail: `found "${text}" - blocked by inert content or an open modal dialog, so it is not listed in the next observation` };
