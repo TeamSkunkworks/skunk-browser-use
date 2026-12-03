@@ -4,6 +4,7 @@ import path from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { buildContextMenuGoal, SELECTION_MENU_ID, SUMMARY_MENU_ID } from '../extension/context-menu-goal.js';
 import { SchedulerManager } from '../extension/agent/scheduler.js';
+import { watchDigest } from '../extension/scheduled-watch.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BACKGROUND_URL = pathToFileURL(path.join(__dirname, '..', 'extension', 'background.js')).href;
@@ -54,7 +55,45 @@ function installChromeMock() {
     },
     onAlarm: createEvent(),
   };
-  globalThis.chrome = {
+  const tabs = {
+    records: new Map(),
+    created: [],
+    removed: [],
+    onRemoved: createEvent(),
+    async create({ url, active }) {
+      const tab = { id: 900 + this.created.length, url, status: 'complete', active: active === true, windowId: 1 };
+      this.records.set(tab.id, tab);
+      this.created.push({ ...tab });
+      return { ...tab };
+    },
+    async get(id) {
+      const tab = this.records.get(id);
+      if (!tab) throw new Error('tab not found');
+      return { ...tab };
+    },
+    async update(id, changes) {
+      const tab = this.records.get(id);
+      if (!tab) throw new Error('tab not found');
+      Object.assign(tab, changes);
+      return { ...tab };
+    },
+    async remove(id) {
+      if (!this.records.has(id)) throw new Error('tab not found');
+      this.records.delete(id);
+      this.removed.push(id);
+      await this.onRemoved.dispatch(id);
+    },
+    async query(filter = {}) {
+      let result = [...this.records.values()];
+      if (filter.url) {
+        const prefix = filter.url.replace(/\*$/, '');
+        result = result.filter((tab) => tab.url?.startsWith(prefix));
+      }
+      if (filter.active) result = result.filter((tab) => tab.active);
+      return result.map((tab) => ({ ...tab }));
+    },
+  };
+  const chromeMock = globalThis.chrome = {
     storage: {
       local: {
         data: {},
@@ -66,16 +105,49 @@ function installChromeMock() {
       },
       session: {
         data: {},
-        async get(key) { return { [key]: this.data[key] }; },
+        async get(key) {
+          const keys = Array.isArray(key) ? key : [key];
+          return Object.fromEntries(keys.map((name) => [name, this.data[name]]));
+        },
         async set(value) { Object.assign(this.data, value); },
+        async remove(keys) {
+          for (const key of [keys].flat()) delete this.data[key];
+        },
       },
     },
     debugger: {
+      attached: [],
       detached: [],
-      async detach(target) { this.detached.push(target.tabId); },
+      commands: [],
+      readResult: { url: 'https://example.com/news', text: 'price: 20' },
+      attach(target, version, callback) {
+        this.attached.push({ tabId: target.tabId, version });
+        callback();
+      },
+      sendCommand(target, method, params, callback) {
+        this.commands.push({ tabId: target.tabId, method, params });
+        callback({ result: { value: this.readResult } });
+      },
+      async detach(target, callback) {
+        this.detached.push(target.tabId);
+        callback?.();
+      },
     },
     sidePanel,
     alarms,
+    notifications: {
+      created: [],
+      cleared: [],
+      onClicked: createEvent(),
+      async create(id, options) {
+        this.created.push({ id, options });
+        return id;
+      },
+      async clear(id) {
+        this.cleared.push(id);
+        return true;
+      },
+    },
     action: { onClicked: createEvent() },
     commands: { onCommand: createEvent() },
     contextMenus: {
@@ -84,17 +156,23 @@ function installChromeMock() {
       create(item) { this.items.set(item.id, item); },
       onClicked: createEvent(),
     },
-    tabs: {
-      onRemoved: createEvent(),
-    },
+    tabs,
     runtime: {
+      id: 'agy-test-extension',
+      lastError: null,
+      getURL: (filename) => `chrome-extension://agy-test-extension/${filename}`,
+      getContexts: async () => [],
       onConnect: createEvent(),
       onMessage: createEvent(),
       onInstalled: createEvent(),
       onStartup: createEvent(),
     },
   };
-  return globalThis.chrome;
+  chromeMock.runtime.sendMessage = (message) => {
+    void chromeMock.runtime.onMessage.dispatch(message, { id: chromeMock.runtime.id }, () => {});
+    return Promise.resolve();
+  };
+  return chromeMock;
 }
 
 function createPort(name) {
@@ -301,6 +379,72 @@ async function testBackgroundServiceWorker() {
 
 test('background service worker per-tab sidepanel', async () => {
   await testBackgroundServiceWorker();
+});
+test('notify-only page watches check without a panel and never start a goal', async (t) => {
+  const previous = globalThis.chrome;
+  const chromeMock = installChromeMock();
+  t.after(() => { globalThis.chrome = previous; });
+  const now = new Date();
+  chromeMock.tabs.records.set(42, {
+    id: 42, url: 'https://active.example/', status: 'complete', active: true, windowId: 1,
+  });
+  chromeMock.debugger.readResult = { url: 'https://example.com/news', text: 'price: 20' };
+  await import(`${BACKGROUND_URL}?notify-watch`);
+  const scheduler = new SchedulerManager();
+  const saved = await scheduler.saveShortcut({
+    id: 'notify-watch',
+    command: '/notify-watch',
+    title: '가격 감시',
+    prompt: '이 프롬프트는 실행하지 않음',
+    schedule: {
+      enabled: true,
+      type: 'watch',
+      url: 'https://example.com/news',
+      phrase: 'price',
+      intervalMinutes: 15,
+      mode: 'notify',
+    },
+  }, now);
+  saved[0].lastDigest = watchDigest('price: 10', 'price');
+  await chromeMock.storage.local.set({ savedShortcuts: saved });
+  assert.equal(saved[0].schedule.lastRunTimestamp, now.getTime() - 15 * 60_000);
+  assert.equal((await scheduler.checkDueSchedules(now)).length, 1);
+
+  await new Promise((resolve) => {
+    chromeMock.runtime.onMessage.dispatch({ type: 'CHECK_SCHEDULES_NOW' }, {}, resolve);
+  });
+  for (let i = 0; i < 10; i += 1) await new Promise(setImmediate);
+
+  assert.equal(chromeMock.debugger.commands.filter(({ method }) => method === 'Runtime.evaluate').length, 1);
+  assert.deepEqual(chromeMock.debugger.attached.map(({ tabId }) => tabId), [900]);
+  assert.deepEqual(chromeMock.debugger.detached, [900]);
+  assert.deepEqual(chromeMock.tabs.removed, [900]);
+  assert.equal(chromeMock.notifications.created.some(({ options }) => options.message === '가격 감시'), true);
+  assert.equal(chromeMock.sidePanel.opens.length, 0);
+  assert.deepEqual(chromeMock.storage.session.data.scheduledWatchTemporaryTabIds, []);
+  assert.equal(chromeMock.storage.session.data.scheduledWatchCheckState, undefined);
+});
+
+test('worker recovery removes interrupted watch tabs and clears check state', async (t) => {
+  const previous = globalThis.chrome;
+  const chromeMock = installChromeMock();
+  t.after(() => { globalThis.chrome = previous; });
+  const markerUrl = `${chromeMock.runtime.getURL('scheduled-watch-tab.html')}?token=orphan`;
+  chromeMock.tabs.records.set(701, { id: 701, url: 'https://example.com/news', status: 'complete' });
+  chromeMock.tabs.records.set(702, { id: 702, url: markerUrl, status: 'complete' });
+  chromeMock.storage.session.data.scheduledWatchTemporaryTabIds = [701];
+  chromeMock.storage.session.data.scheduledWatchCheckState = { watch: { occurrenceTimestamp: 1000 } };
+  await import(`${BACKGROUND_URL}?watch-recovery`);
+
+  await new Promise((resolve) => {
+    chromeMock.runtime.onMessage.dispatch({ type: 'CHECK_SCHEDULES_NOW' }, {}, resolve);
+  });
+
+  assert.deepEqual(chromeMock.tabs.removed.sort(), [701, 702]);
+  assert.equal(chromeMock.tabs.records.has(701), false);
+  assert.equal(chromeMock.tabs.records.has(702), false);
+  assert.equal(chromeMock.storage.session.data.scheduledWatchTemporaryTabIds, undefined);
+  assert.equal(chromeMock.storage.session.data.scheduledWatchCheckState, undefined);
 });
 
 test('reconnecting side panels receive a due occurrence one at a time without a pending notification', async (t) => {

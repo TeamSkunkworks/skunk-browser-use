@@ -197,7 +197,7 @@ export function createScheduledRunner({
         shortcut = await validateOccurrence(shortcut);
         if (!shortcut) {
           reply({ accepted: false, reason: 'stale_occurrence' });
-          return;
+          return false;
         }
       }
       const resolved = resolveShortcutPrompt(shortcut.prompt);
@@ -208,7 +208,7 @@ export function createScheduledRunner({
       if (shortcut.schedule?.type === 'watch') {
         reply({ accepted: true });
         await checkWatch(shortcut, shortcutId, resolved.text, tabId);
-        return;
+        return true;
       }
       await submitScheduledRun(shortcut, shortcutId, resolved.text, {
         onStarted: () => reply({ accepted: true }),
@@ -218,9 +218,11 @@ export function createScheduledRunner({
         },
       });
       reply({ accepted: false, reason: 'not_started' });
+      return false;
     } catch (err) {
       runningIds.delete(shortcutId);
       reply({ accepted: false, reason: err?.message || 'error' });
+      return false;
     } finally {
       runningIds.delete(shortcutId);
     }
@@ -326,9 +328,22 @@ export function createScheduledRunner({
 
     executeTask(shortcut, shortcutId, callback, tabId);
   }
+  async function checkNotifyWatch(shortcut, tabId = null) {
+    if (!shortcut?.prompt || shortcut.schedule?.type !== 'watch' || shortcut.schedule.mode !== 'notify') return false;
+    const shortcutId = shortcut.id || shortcut.command || shortcut.prompt;
+    if (runningIds.has(shortcutId)) return false;
+    if (typeof locks?.request === 'function') {
+      return locks.request(`agy-schedule-run-${shortcutId}`, { ifAvailable: true }, async (lock) => {
+        if (!lock) return false;
+        return executeTask(shortcut, shortcutId, () => {}, tabId);
+      });
+    }
+    return executeTask(shortcut, shortcutId, () => {}, tabId);
+  }
 
   return {
     run,
+    checkNotifyWatch,
     runningIds,
   };
 }

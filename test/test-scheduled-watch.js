@@ -195,6 +195,24 @@ test('notify mode saves the digest and sends the change to the accepting tab', a
     assert.equal(sent[0].threadId, null);
   });
 });
+test('the notify-only watch check never submits a goal and rejects run-mode watches', async () => {
+  const saved = [];
+  const submitted = [];
+  await withRuntime(async (sent) => {
+    const runner = watchRunner({
+      saved,
+      digestText: 'header\nprice: 20',
+      submit: (...args) => submitted.push(args),
+    });
+    assert.equal(await runner.checkNotifyWatch(watchShortcut({}, { lastDigest: digestOf() })), true);
+    assert.equal(await runner.checkNotifyWatch(watchShortcut({ mode: 'run' }, { lastDigest: digestOf() })), false);
+    await flush();
+    assert.deepEqual(submitted, []);
+    assert.deepEqual(saved, [{ id: 'watch-1', digest: digestOf('header\nprice: 20') }]);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].outcome, 'changed');
+  });
+});
 
 test('run mode records the digest and submits the goal on change', async () => {
   const saved = [];
