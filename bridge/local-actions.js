@@ -130,11 +130,13 @@ async function isDirectoryEntry(dir, entry, lookup) {
   if (!entry.isSymbolicLink()) return false;
   const full = path.join(dir, entry.name);
   if (lookup) {
+    let remote;
     try {
-      if (await linkPointsToRemoteShare(full, lookup.driveTypeOf)) return false;
+      remote = await linkPointsToRemoteShare(full, lookup.driveTypeOf);
     } catch {
       return false;
     }
+    if (remote !== false) return false;
   }
   try {
     return (await fs.promises.stat(full)).isDirectory();

@@ -1441,7 +1441,15 @@ const REMOTE_SHARE_SAMPLES = [
   '\\\\127.0.0.01\\share\\secret.txt',
   '\\\\127.00.0.1\\share\\secret.txt',
   '\\\\COMPUTER\\C$\\bridge\\secret.token',
-];
+  '\\\\?\\GLOBALROOT\\Device\\Mup\\server\\share\\file',
+  '\\\\.\\GLOBALROOT\\Device\\Mup\\server\\share\\file',
+  '\\??\\GLOBALROOT\\Device\\Mup\\server\\share\\file',
+  '\\\\??\\GLOBALROOT\\Device\\Mup\\server\\share\\file',
+  '\\\\?\\GLOBALROOT\\Device\\LanmanRedirector\\server\\share\\file',
+  '\\\\?\\GLOBALROOT\\Device\\LanmanRedirector\\;Z:0000000000000000\\server\\share\\file',
+  '\\\\?\\globalroot\\device\\mup\\server\\share\\file',
+  '//?/GLOBALROOT/Device/Mup/server/share/file',
+]
 
 const LOOPBACK_SHARE_SAMPLES = [
   '\\\\localhost\\C$\\bridge\\secret.token',
@@ -1466,7 +1474,17 @@ function isMockSharePath(value) {
     || text.includes('\\\\127.0.0.01\\')
     || text.includes('\\\\127.00.0.1\\')
     || text.includes('\\\\other\\')
+    || text.includes('\\globalroot\\')
+    || text.endsWith('\\globalroot')
+    || text.includes('lanmanredirector')
     || /^z:\\/i.test(text);
+}
+
+function winPathKey(value) {
+  return path.win32.normalize(String(value ?? ''))
+    .replace(/^\\\\[?.]\\/, '')
+    .replace(/[\\/]+$/, '')
+    .toLowerCase();
 }
 
 function watchShareAccess() {
@@ -1704,6 +1722,223 @@ async function testSystemInfoSkipsDrivesWhenTypeUnknown() {
   console.log('OK unconfirmed drive types skip capacity lookup.');
 }
 
+async function testRootedLinkUsesParentDrive() {
+  console.log('\n[TEST] rooted link target is checked on the parent drive before follow...');
+  const cwdRoot = path.win32.parse(process.cwd()).root;
+  const cwdLetter = /^[A-Za-z]:/.test(cwdRoot) ? cwdRoot[0].toUpperCase() : 'C';
+  const parentLetter = cwdLetter === 'D' ? 'C' : 'D';
+  const parent = `${parentLetter}:\\work`;
+  const linkPath = `${parent}\\rooted.link`;
+  const okPath = `${parent}\\ok.link`;
+  const marker = 'remote-junction-1313';
+  const junction = `${parentLetter}:\\${marker}`;
+  const rooted = `\\${marker}\\secret.txt`;
+  const driveTypeOf = async (letter) => (String(letter).toUpperCase() === 'Z' ? 4 : 3);
+  const symlinkStats = { isSymbolicLink: () => true, isDirectory: () => false, isFile: () => false };
+  const dirStats = { isSymbolicLink: () => false, isDirectory: () => true, isFile: () => false };
+  const fileStats = { isSymbolicLink: () => false, isDirectory: () => false, isFile: () => true };
+  const inspected = [];
+  const followed = [];
+  const saved = {
+    lstat: fs.promises.lstat,
+    readlink: fs.promises.readlink,
+    stat: fs.promises.stat,
+    open: fs.promises.open,
+    readFile: fs.promises.readFile,
+    realpath: fs.promises.realpath,
+  };
+  let via = '';
+  const isJunctionChild = (target) => {
+    const key = winPathKey(target);
+    return key === 'z:' || key.startsWith('z:\\') || key.includes(`\\${marker}\\`);
+  };
+  fs.promises.lstat = async (target, ...args) => {
+    const key = winPathKey(target);
+    if (isJunctionChild(target)) {
+      followed.push(`lstat ${target}`);
+      throw new Error(`followed remote junction via lstat: ${target}`);
+    }
+    if (key.endsWith(`\\${marker}`) || key.endsWith(`:${marker}`)) {
+      inspected.push(String(target));
+      return symlinkStats;
+    }
+    if (key === winPathKey(linkPath) || key === winPathKey(okPath) || (via && key === winPathKey(via))) return symlinkStats;
+    if (key === winPathKey(parent)) return dirStats;
+    if (key === winPathKey(`${parent}\\local.txt`)) return fileStats;
+    return saved.lstat(target, ...args);
+  };
+  fs.promises.readlink = async (target, ...args) => {
+    const key = winPathKey(target);
+    if (key.endsWith(`\\${marker}`) || key.endsWith(`:${marker}`)) return 'Z:\\';
+    if (key === winPathKey(linkPath) || (via && key === winPathKey(via))) return rooted;
+    if (key === winPathKey(okPath)) return '\\work\\local.txt';
+    return saved.readlink(target, ...args);
+  };
+  for (const name of ['stat', 'open', 'readFile', 'realpath']) {
+    fs.promises[name] = async (target, ...args) => {
+      if (isJunctionChild(target) || winPathKey(target).endsWith(`\\${marker}`) || winPathKey(target).endsWith(`:${marker}`)) {
+        followed.push(`${name} ${target}`);
+        throw new Error(`followed remote junction via ${name}: ${target}`);
+      }
+      return saved[name](target, ...args);
+    };
+  }
+  let dir = '';
+  try {
+    assert.equal(await linkPointsToRemoteShare(linkPath, driveTypeOf), true);
+    assert.equal(await linkPointsToRemoteShare(okPath, driveTypeOf), false);
+    assert.ok(
+      inspected.some((item) => winPathKey(item) === winPathKey(junction)),
+      `parent drive junction was not inspected: ${inspected.join(', ')}`,
+    );
+    assert.equal(followed.length, 0, followed.join('\n'));
+    if (process.platform === 'win32') {
+      dir = fs.mkdtempSync(path.join(os.tmpdir(), 'remote-rooted-'));
+      via = path.join(dir, 'rooted.link');
+      const tempLetter = path.win32.parse(dir).root[0].toUpperCase();
+      inspected.length = 0;
+      followed.length = 0;
+      await assert.rejects(
+        runLocalAction({ action: 'read_file', path: via }, { scope: 'local-read', driveTypeOf }),
+        /remote share/,
+      );
+      assert.ok(
+        inspected.some((item) => winPathKey(item) === winPathKey(`${tempLetter}:\\${marker}`)),
+        `read_file did not inspect the rooted junction: ${inspected.join(', ')}`,
+      );
+      assert.equal(followed.length, 0, followed.join('\n'));
+    }
+  } finally {
+    for (const [name, fn] of Object.entries(saved)) fs.promises[name] = fn;
+    if (dir) fs.rmSync(dir, { recursive: true, force: true });
+  }
+  console.log('OK rooted link targets are qualified on the parent drive and remote junctions are not followed.');
+}
+
+async function testGlobalRootRedirectorRefusedBeforeProbe() {
+  console.log('\n[TEST] GLOBALROOT MUP and LanmanRedirector paths are refused before file checks...');
+  const linkPath = 'C:\\work\\mup.link';
+  const mupTarget = '\\\\?\\GLOBALROOT\\Device\\Mup\\server\\share\\secret.txt';
+  const lanmanTarget = '\\\\?\\GLOBALROOT\\Device\\LanmanRedirector\\server\\share';
+  const probed = [];
+  const saved = {
+    lstat: fs.promises.lstat,
+    readlink: fs.promises.readlink,
+    stat: fs.promises.stat,
+    open: fs.promises.open,
+    readFile: fs.promises.readFile,
+    realpath: fs.promises.realpath,
+    readdir: fs.promises.readdir,
+  };
+  const symlinkStats = { isSymbolicLink: () => true, isDirectory: () => false, isFile: () => false };
+  let via = '';
+  const blockRedirector = (name, target) => {
+    const text = String(target ?? '').replaceAll('/', '\\').toLowerCase();
+    if (!text.includes('globalroot') && !text.includes('lanmanredirector')) return;
+    probed.push(`${name} ${target}`);
+    throw new Error(`probed globalroot redirector via ${name}: ${target}`);
+  };
+  fs.promises.lstat = async (target, ...args) => {
+    blockRedirector('lstat', target);
+    if (winPathKey(target) === winPathKey(linkPath) || (via && winPathKey(target) === winPathKey(via))) return symlinkStats;
+    return saved.lstat(target, ...args);
+  };
+  fs.promises.readlink = async (target, ...args) => {
+    blockRedirector('readlink', target);
+    if (winPathKey(target) === winPathKey(linkPath) || (via && winPathKey(target) === winPathKey(via))) return mupTarget;
+    return saved.readlink(target, ...args);
+  };
+  for (const name of ['stat', 'open', 'readFile', 'realpath', 'readdir']) {
+    fs.promises[name] = async (target, ...args) => {
+      blockRedirector(name, target);
+      return saved[name](target, ...args);
+    };
+  }
+  let dir = '';
+  const driveTypeOf = async () => 3;
+  try {
+    assert.equal(await linkPointsToRemoteShare(linkPath, driveTypeOf), true);
+    if (process.platform === 'win32') {
+      dir = fs.mkdtempSync(path.join(os.tmpdir(), 'remote-mup-'));
+      via = path.join(dir, 'mup.link');
+      await assert.rejects(
+        runLocalAction({ action: 'read_file', path: via }, { scope: 'local-read', driveTypeOf }),
+        /remote share/,
+      );
+      await assert.rejects(
+        runLocalAction({ action: 'read_file', path: mupTarget }, { scope: 'local-read', driveTypeOf }),
+        /remote share/,
+      );
+      await assert.rejects(
+        runLocalAction({ action: 'list_dir', path: lanmanTarget }, { scope: 'local-read', driveTypeOf }),
+        /remote share/,
+      );
+    }
+    assert.equal(probed.length, 0, probed.join('\n'));
+  } finally {
+    for (const [name, fn] of Object.entries(saved)) fs.promises[name] = fn;
+    if (dir) fs.rmSync(dir, { recursive: true, force: true });
+  }
+  console.log('OK GLOBALROOT MUP and LanmanRedirector paths are refused before any file check.');
+}
+
+async function testListDirSkipsStatWhenLinkTargetUnknown() {
+  console.log('\n[TEST] list_dir does not stat a link whose target cannot be read...');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'remote-unread-link-'));
+  const link = path.join(dir, 'broken.link');
+  const stats = [];
+  const saved = {
+    readdir: fs.promises.readdir,
+    readlink: fs.promises.readlink,
+    stat: fs.promises.stat,
+  };
+  const same = (left, right) => {
+    const leftPath = path.resolve(String(left));
+    const rightPath = path.resolve(String(right));
+    return process.platform === 'win32' ? leftPath.toLowerCase() === rightPath.toLowerCase() : leftPath === rightPath;
+  };
+  fs.promises.readdir = async (target, ...args) => {
+    if (!same(target, dir)) return saved.readdir(target, ...args);
+    return [
+      { name: 'folder', isDirectory: () => true, isSymbolicLink: () => false, isFile: () => false },
+      { name: 'broken.link', isDirectory: () => false, isSymbolicLink: () => true, isFile: () => false },
+      { name: 'note.txt', isDirectory: () => false, isSymbolicLink: () => false, isFile: () => true },
+    ];
+  };
+  fs.promises.readlink = async (target, ...args) => {
+    if (same(target, link)) {
+      const err = new Error('readlink failed');
+      err.code = 'EIO';
+      throw err;
+    }
+    return saved.readlink(target, ...args);
+  };
+  fs.promises.stat = async (target, ...args) => {
+    if (same(target, link)) {
+      stats.push(String(target));
+      throw new Error(`stat followed unconfirmed link: ${target}`);
+    }
+    return saved.stat(target, ...args);
+  };
+  const driveTypeOf = async () => 3;
+  try {
+    await assert.rejects(linkPointsToRemoteShare(link, driveTypeOf), /readlink failed/);
+    const listing = await runLocalAction(
+      { action: 'list_dir', path: dir },
+      { scope: 'local-read', driveTypeOf },
+    );
+    assert.match(listing, /folder\//);
+    assert.match(listing, /broken\.link(?!\/)/);
+    assert.doesNotMatch(listing, /broken\.link\//);
+    assert.equal(stats.length, 0, stats.join('\n'));
+  } finally {
+    fs.promises.readdir = saved.readdir;
+    fs.promises.readlink = saved.readlink;
+    fs.promises.stat = saved.stat;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  console.log('OK list_dir skips stat when a link target cannot be confirmed.');
+}
 
 for (const fn of [
   testScopeDefinitions,
@@ -1734,6 +1969,9 @@ for (const fn of [
   testSecretTokenFileIsProtected,
   testLocalLookupRefusesRemoteShares,
   testLocalLinkThroughRemoteJunction,
+  testRootedLinkUsesParentDrive,
+  testGlobalRootRedirectorRefusedBeforeProbe,
+  testListDirSkipsStatWhenLinkTargetUnknown,
   testSystemInfoSkipsDrivesWhenTypeUnknown,
 ]) {
   test(fn.name, (t) => fn(t));

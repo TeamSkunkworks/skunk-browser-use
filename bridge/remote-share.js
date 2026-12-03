@@ -64,8 +64,14 @@ function isLoopbackHost(server) {
   return parts.every((part) => part <= 255) && parts[0] === 127;
 }
 
+function isGlobalRootRedirector(raw) {
+  const value = String(raw ?? '').replaceAll('/', '\\');
+  return /^(?:\\\\[?.]\\|\\{1,2}\?\?\\)globalroot\\device\\(?:mup|lanmanredirector)(?:\\|$)/i.test(value);
+}
+
 export function isDirectRemoteShare(target) {
   return shareCandidates(target).some((candidate) => {
+    if (isGlobalRootRedirector(candidate)) return true;
     const server = uncServer(candidate);
     return server != null && !isLoopbackHost(server);
   });
@@ -215,11 +221,42 @@ function splitRoot(value) {
   return { root: drive[1], parts: value.slice(drive[1].length).split('\\').filter(Boolean) };
 }
 
+function normalizedWin32(value) {
+  return String(value ?? '').replaceAll('/', '\\');
+}
+
+function isRootedWithoutDrive(value) {
+  const normalized = normalizedWin32(value);
+  if (/^(?:\\\\[?.]\\|\\{1,2}\?\?\\)/i.test(normalized)) return false;
+  return /^\\(?![\\])/.test(normalized);
+}
+
+function hasFixedRoot(value) {
+  const normalized = normalizedWin32(value);
+  if (uncServer(normalized) || isGlobalRootRedirector(normalized)) return true;
+  if (/^(?:\\\\[?.]\\|\\{1,2}\?\?\\)/i.test(normalized)) return true;
+  return driveLetter(normalized) != null && path.win32.isAbsolute(normalized);
+}
+
+function rootedOnParentDrive(link, parent) {
+  const letter = driveLetter(parent);
+  if (!letter) return null;
+  const extended = normalizedWin32(parent).match(/^(?:\\\\[?.]\\|\\{1,2}\?\?\\)/i);
+  const prefix = extended ? extended[0] : '';
+  return path.win32.normalize(`${prefix}${letter}:${normalizedWin32(link)}`);
+}
+
+function resolveLinkTarget(link, parent) {
+  if (hasFixedRoot(link)) return normalizedWin32(link);
+  if (isRootedWithoutDrive(link)) return rootedOnParentDrive(link, parent);
+  return path.win32.resolve(parent, link);
+}
+
 async function targetIsRemote(link, parent, driveTypeOf, depth, seen) {
   if (depth > LINK_DEPTH_LIMIT) return true;
   if (isDirectRemoteShare(link)) return true;
-  const resolved = path.win32.isAbsolute(link) ? link : path.win32.resolve(parent, link);
-  if (isDirectRemoteShare(resolved)) return true;
+  const resolved = resolveLinkTarget(link, parent);
+  if (resolved == null || isDirectRemoteShare(resolved) || isRootedWithoutDrive(resolved)) return true;
   const key = resolved.toLowerCase();
   if (seen.has(key)) return true;
   seen.add(key);
@@ -229,7 +266,8 @@ async function targetIsRemote(link, parent, driveTypeOf, depth, seen) {
 }
 
 async function pathHasRemoteLink(target, driveTypeOf, depth = 0, seen = new Set()) {
-  const value = String(target).replaceAll('/', '\\');
+  const value = normalizedWin32(target);
+  if (isDirectRemoteShare(value)) return true;
   const { root, parts } = splitRoot(value);
   if (!root) return false;
   let current = root;
@@ -241,6 +279,7 @@ async function pathHasRemoteLink(target, driveTypeOf, depth = 0, seen = new Set(
       continue;
     }
     const next = current.endsWith('\\') ? `${current}${part}` : `${current}\\${part}`;
+    if (isDirectRemoteShare(next)) return true;
     let stats;
     try {
       stats = await fs.promises.lstat(next);
@@ -254,7 +293,8 @@ async function pathHasRemoteLink(target, driveTypeOf, depth = 0, seen = new Set(
       if (await targetIsRemote(link, parent, driveTypeOf, depth + 1, seen)) return true;
       const rest = parts.slice(index + 1);
       if (rest.length === 0) return false;
-      const resolved = path.win32.isAbsolute(link) ? link : path.win32.resolve(parent, link);
+      const resolved = resolveLinkTarget(link, parent);
+      if (resolved == null) return true;
       return targetIsRemote(path.win32.join(resolved, ...rest), parent, driveTypeOf, depth + 1, seen);
     }
     current = next;
@@ -271,11 +311,6 @@ export async function assertLocalLookupPath(target, lookup = {}) {
 }
 
 export async function linkPointsToRemoteShare(fullPath, driveTypeOf = readDriveType) {
-  let link;
-  try {
-    link = await fs.promises.readlink(fullPath);
-  } catch {
-    return false;
-  }
+  const link = await fs.promises.readlink(fullPath);
   return targetIsRemote(link, path.win32.dirname(fullPath), driveTypeOf, 0, new Set());
 }
