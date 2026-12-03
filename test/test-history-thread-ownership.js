@@ -1,0 +1,284 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { test } from 'node:test';
+import vm from 'node:vm';
+import {
+  HISTORY_INDEX_VERSION,
+  HISTORY_INDEX_VERSION_KEY,
+  RunHistoryStore,
+} from '../extension/run-history.js';
+
+const source = fs.readFileSync(new URL('../extension/sidepanel.js', import.meta.url), 'utf8');
+const turnStart = source.indexOf('async function executeAgentTurn(');
+const saveStart = source.indexOf('async function saveTurnToHistory(', turnStart);
+const saveEnd = source.indexOf('\n}', saveStart) + 2;
+const helpersStart = source.indexOf('function releaseSubmit(', saveEnd);
+const helpersEnd = source.indexOf('async function handleUserSubmit(', helpersStart);
+const newChatStart = source.indexOf('function startNewChat(');
+const newChatEnd = source.indexOf('\n}', newChatStart) + 2;
+const panelSource = source.slice(turnStart, saveEnd)
+  + source.slice(helpersStart, helpersEnd)
+  + source.slice(newChatStart, newChatEnd);
+
+function deferred() {
+  let resolve;
+  const promise = new Promise((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
+function memoryChrome(data) {
+  return {
+    storage: {
+      local: {
+        async get(keys) {
+          return Object.fromEntries([keys].flat().filter((key) => key in data).map((key) => [key, structuredClone(data[key])]));
+        },
+        async set(items) {
+          Object.assign(data, structuredClone(items));
+        },
+        async remove(keys) {
+          for (const key of [keys].flat()) delete data[key];
+        },
+      },
+    },
+    tabs: { get: async (id) => ({ id }) },
+  };
+}
+
+function turnRecord(goal, now) {
+  return { goal, result: `${goal} 답변`, outcome: 'done', startedAt: now, endedAt: now, steps: [] };
+}
+
+async function withPanel(hooks, callback) {
+  const previousChrome = globalThis.chrome;
+  const data = { [HISTORY_INDEX_VERSION_KEY]: HISTORY_INDEX_VERSION };
+  globalThis.chrome = memoryChrome(data);
+  const store = new RunHistoryStore();
+  const recordTurn = store.recordTurn.bind(store);
+  let recordIndex = 0;
+  store.recordTurn = async (record) => {
+    const index = recordIndex;
+    recordIndex += 1;
+    if (hooks.onRecord) await hooks.onRecord(record, index);
+    return recordTurn(record);
+  };
+  const errors = [];
+  const noop = () => {};
+  const context = vm.createContext({
+    conversationId: 'chat-1',
+    threadTurns: [],
+    historyThreadId: null,
+    chatGeneration: 0,
+    activeSubmit: null,
+    activeBatch: null,
+    currentAgentLoop: null,
+    runActive: false,
+    preparedStandby: false,
+    preparingImageCount: 0,
+    composerShortcut: null,
+    pendingBatchViewReset: false,
+    promptInput: { value: '', focus() {} },
+    boundTabId: 1,
+    runHistoryStore: store,
+    welcomeHero: null,
+    bridgeSettingsDeferred: false,
+    userInstructions: '',
+    applyUserInstructionsToScheduled: false,
+    bridgeClient: { endConversation() {} },
+    chrome: { storage: { local: { get: async () => ({}) } }, tabs: { get: async (id) => ({ id }) } },
+    cdpController: {},
+    DEFAULT_EXEC_SCOPE: 'default',
+    RISKY_HOST_RULES_KEY: 'riskyHostRules',
+    normalizeRiskyHostRules: () => [],
+    normalizeExecScope: (scope) => scope ?? 'default',
+    positiveTokenBudget: noop,
+    imageAttachmentsAllowed: () => true,
+    isCurrentBridgeSettings: () => true,
+    applyBridgeSettings: noop,
+    instructionsForRun: () => '',
+    secretVault: { redact: (value) => value, entries: [] },
+    AgentLoop: class {
+      observedHosts = new Set();
+
+      async start(query) {
+        if (hooks.onLoop) await hooks.onLoop(query.goal);
+        return { ok: true, text: `${query.goal} 답변` };
+      }
+    },
+    describeRunResult: (result) => result,
+    submitGate: { leave: noop },
+    renderInThreadDone: (text, turn) => Object.assign(turn, { outcome: 'done', answerText: text }),
+    renderInThreadError: (message, turn, info) => {
+      errors.push(message);
+      if (turn) turn.outcome = info?.outcome || 'error';
+    },
+    hideExtractSaveTools: noop,
+    setRunningUI: noop,
+    showExtractSaveTool: noop,
+    finishTurn: noop,
+    refreshSecretVault: async () => {
+      if (hooks.onVault) await hooks.onVault();
+    },
+    notifyScheduledRunFinished: noop,
+    notifyInteractiveRun: noop,
+    containsSecretReference: () => false,
+    buildTurnRecord: (turn) => turn,
+    finishRunGif: async () => {},
+    refreshActiveTab: async () => {},
+    clearMessageArea: noop,
+    clearComposerRetry: noop,
+    clearPendingImages: noop,
+    resizePromptInput: noop,
+    hideSlashPopup: noop,
+    newConversationId: () => 'chat-2',
+    t: (key) => key,
+    console,
+  });
+  vm.runInContext(panelSource, context);
+  const run = (goal, options = {}) => context.executeAgentTurn(
+    goal,
+    { card: { classList: { remove() {} } }, saveNotice: { textContent: '', classList: { remove() {} } }, startedAt: Date.now() },
+    { agent: { supportsImages: false }, ...options },
+    { conversationId: context.conversationId },
+  );
+  try {
+    await callback({ context, store, run, errors });
+    assert.deepEqual(errors, []);
+  } finally {
+    globalThis.chrome = previousChrome;
+  }
+}
+
+function goals(thread) {
+  return thread.turns.map((turn) => turn.goal);
+}
+
+async function untilEntered(runPromise, entered) {
+  const status = await Promise.race([
+    entered.promise.then(() => 'entered'),
+    runPromise.then(() => 'finished', (err) => err),
+  ]);
+  assert.equal(status, 'entered');
+}
+
+test('delayed save keeps the previous chat separate from a new chat and its next turn', async () => {
+  const vaultEntered = deferred();
+  const releaseVault = deferred();
+  let vaults = 0;
+  await withPanel({
+    onVault: async () => {
+      vaults += 1;
+      if (vaults === 1) {
+        vaultEntered.resolve();
+        await releaseVault.promise;
+      }
+    },
+  }, async ({ context, store, run, errors }) => {
+    const now = Date.now();
+    const existing = await store.recordTurn({ now, turn: turnRecord('기존 질문', now) });
+    context.historyThreadId = existing.id;
+    context.chatGeneration = 3;
+
+    const first = run('이전 질문');
+    await untilEntered(first, vaultEntered);
+    context.startNewChat();
+    assert.equal(context.chatGeneration, 4);
+    assert.equal(context.historyThreadId, null);
+
+    await run('새 질문');
+    const newId = context.historyThreadId;
+    assert.ok(newId);
+    assert.notEqual(newId, existing.id);
+
+    releaseVault.resolve();
+    await first;
+    assert.equal(context.historyThreadId, newId);
+    await run('새 대화 후속');
+    assert.deepEqual(errors, []);
+
+    assert.deepEqual(goals(await store.get(existing.id)), ['기존 질문', '이전 질문']);
+    assert.deepEqual(goals(await store.get(newId)), ['새 질문', '새 대화 후속']);
+    assert.equal(context.historyThreadId, newId);
+    assert.equal((await store.list()).length, 2);
+  });
+});
+
+test('a run saves to the history thread it owned at start even if that id changes before save', async () => {
+  const loopEntered = deferred();
+  const releaseLoop = deferred();
+  await withPanel({
+    onLoop: async (goal) => {
+      if (goal !== '실행 중 질문') return;
+      loopEntered.resolve();
+      await releaseLoop.promise;
+    },
+  }, async ({ context, store, run, errors }) => {
+    const now = Date.now();
+    const existing = await store.recordTurn({ now, turn: turnRecord('기존 질문', now) });
+    context.historyThreadId = existing.id;
+    context.chatGeneration = 2;
+
+    const pending = run('실행 중 질문');
+    await untilEntered(pending, loopEntered);
+    assert.deepEqual(errors, []);
+    context.historyThreadId = 'thread-foreign';
+    context.chatGeneration = 8;
+    releaseLoop.resolve();
+    await pending;
+
+    assert.equal(context.historyThreadId, 'thread-foreign');
+    assert.deepEqual(goals(await store.get(existing.id)), ['기존 질문', '실행 중 질문']);
+    assert.equal((await store.list()).length, 1);
+  });
+});
+
+test('a follow-up in the same chat joins the thread a delayed save creates', async () => {
+  const recordEntered = deferred();
+  const releaseRecord = deferred();
+  const loopEntered = deferred();
+  const releaseLoop = deferred();
+  await withPanel({
+    onRecord: async (_record, index) => {
+      if (index !== 0) return;
+      recordEntered.resolve();
+      await releaseRecord.promise;
+    },
+    onLoop: async (goal) => {
+      if (goal !== '후속 질문') return;
+      loopEntered.resolve();
+      await releaseLoop.promise;
+    },
+  }, async ({ context, store, run }) => {
+    const first = run('첫 질문');
+    await untilEntered(first, recordEntered);
+    const second = run('후속 질문');
+    await untilEntered(second, loopEntered);
+    releaseRecord.resolve();
+    await first;
+    const threadId = context.historyThreadId;
+    assert.ok(threadId);
+    releaseLoop.resolve();
+    await second;
+
+    assert.equal(context.historyThreadId, threadId);
+    assert.deepEqual(goals(await store.get(threadId)), ['첫 질문', '후속 질문']);
+    assert.equal((await store.list()).length, 1);
+  });
+});
+
+test('scheduled save does not append to or replace the manual history thread', async () => {
+  await withPanel({}, async ({ context, store, run }) => {
+    const now = Date.now();
+    const existing = await store.recordTurn({ now, turn: turnRecord('수동 질문', now) });
+    context.historyThreadId = existing.id;
+    await run('예약 점검', { isScheduled: true, shortcutId: 'daily' });
+
+    assert.equal(context.historyThreadId, existing.id);
+    assert.deepEqual(goals(await store.get(existing.id)), ['수동 질문']);
+    const threads = await store.list();
+    assert.equal(threads.length, 2);
+    const scheduled = await store.get(threads.find((entry) => entry.id !== existing.id).id);
+    assert.equal(scheduled.scheduled, true);
+    assert.deepEqual(goals(scheduled), ['예약 점검']);
+  });
+});

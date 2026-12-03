@@ -1592,6 +1592,7 @@ function prepareSubmitUI(goal, options) {
 }
 
 async function executeAgentTurn(goal, turn, options, request) {
+  const historyContext = { threadId: historyThreadId, generation: chatGeneration };
   const resumed = options?.resumeFrom || null;
   const runGoal = resumed && !resumed.historyRetry ? resumed.goal : goal;
   const isScheduled = Boolean(options?.isScheduled);
@@ -1752,7 +1753,6 @@ async function executeAgentTurn(goal, turn, options, request) {
     renderInThreadError(err.message, turn, { outcome });
     options?.onComplete?.({ ok: false, outcome, text: secretVault.redact(err.message), metrics: null });
   } finally {
-    const historyContext = { threadId: historyThreadId, generation: chatGeneration };
     if (currentAgentLoop === loop) currentAgentLoop = null;
     if (!separateRun && options?.isolateConversation) {
       bridgeClient.endConversation(conversationId);
@@ -1856,8 +1856,12 @@ function redactReply(reply) {
 
 async function saveTurnToHistory(turn, { goal, isScheduled, shortcutId, turnData, forceNewThread = false, batchMeta = null, historyContext }) {
   try {
+    const separateThread = isScheduled || forceNewThread;
+    const threadId = separateThread
+      ? null
+      : (historyContext.threadId ?? (historyContext.generation === chatGeneration ? historyThreadId : null));
     const thread = await runHistoryStore.recordTurn({
-      threadId: isScheduled || forceNewThread ? null : historyContext.threadId,
+      threadId,
       scheduled: isScheduled,
       shortcutId: isScheduled ? shortcutId : null,
       batchMeta: !isScheduled && batchMeta ? batchMeta : null,
@@ -1875,7 +1879,7 @@ async function saveTurnToHistory(turn, { goal, isScheduled, shortcutId, turnData
         effort: selectedEffort(),
       }),
     });
-    if (thread && !isScheduled && !forceNewThread && historyContext.generation === chatGeneration) historyThreadId = thread.id;
+    if (thread && !separateThread && historyContext.generation === chatGeneration) historyThreadId = thread.id;
     return { thread, historySaveFailed: false };
   } catch (err) {
     console.warn('[RunHistory] Turn save failed:', err?.message);
