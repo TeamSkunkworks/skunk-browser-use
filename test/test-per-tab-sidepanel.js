@@ -364,6 +364,47 @@ test('reconnecting side panels receive a due occurrence one at a time without a 
   assert.strictEqual(runs, 1);
 });
 
+test('default side panel disconnect cleans inactive scheduled-watch owners', async (t) => {
+  const previous = globalThis.chrome;
+  const chromeMock = installChromeMock();
+  t.after(() => { globalThis.chrome = previous; });
+  let contexts = [
+    { contextType: 'SIDE_PANEL', tabId: 101 },
+    { contextType: 'SIDE_PANEL', tabId: 202 },
+  ];
+  chromeMock.runtime.getContexts = async ({ contextTypes }) =>
+    contexts.filter(({ contextType }) => contextTypes.includes(contextType));
+  const openTabs = new Set([1001, 2002]);
+  const removed = [];
+  chromeMock.tabs.get = async (tabId) => {
+    if (!openTabs.has(tabId)) throw new Error('missing');
+    return { id: tabId };
+  };
+  chromeMock.tabs.remove = async (tabId) => {
+    removed.push(tabId);
+    openTabs.delete(tabId);
+  };
+  await chromeMock.storage.session.set({
+    scheduledWatchTabs: [
+      { tabId: 1001, ownerTabId: 101 },
+      { tabId: 2002, ownerTabId: 202 },
+    ],
+  });
+  await import(`${BACKGROUND_URL}?default-sidepanel-cleanup`);
+  await new Promise(setImmediate);
+
+  const panel = createPort('agy-sidepanel');
+  await chromeMock.runtime.onConnect.dispatch(panel);
+  contexts = [{ contextType: 'SIDE_PANEL', tabId: 202 }];
+  await panel.onDisconnect.dispatch();
+
+  assert.deepStrictEqual(removed, [1001]);
+  assert.deepStrictEqual(chromeMock.storage.session.data.scheduledWatchTabs, [
+    { tabId: 2002, ownerTabId: 202 },
+  ]);
+});
+
+
 for (const hasExistingAlarm of [true, false]) {
   test(`worker restart ${hasExistingAlarm ? 'preserves the scheduled alarm' : 'recreates a missing alarm once'}`, async () => {
     const { alarms, runtime } = installChromeMock();

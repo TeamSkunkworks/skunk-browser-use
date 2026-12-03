@@ -115,7 +115,7 @@ if (chrome.runtime?.onConnect) {
             await updateDebuggerTabs(ownedTab, false);
           }
           if (chrome.storage?.session) await cleanupDebuggerTabs();
-          if (tabId != null) await scheduledWatchTabs?.cleanup(tabId).catch(() => {});
+          await scheduledWatchTabs?.cleanup(tabId).catch(() => {});
         });
       });
       if (tabId) {
