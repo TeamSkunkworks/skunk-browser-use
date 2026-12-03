@@ -4012,6 +4012,77 @@ run('위험 동작 전 확인: 미확인 출처 도착 카드에는 건너뛰기
   });
 });
 
+for (const reviewCase of [
+  {
+    name: '페이지 스크립트',
+    action: { action: 'javascript', code: 'window.__riskyReviewRan = true;' },
+    expected: 'window.__riskyReviewRan = true;',
+  },
+  {
+    name: '사이트 도구',
+    action: {
+      action: 'call_tool',
+      tool: 'submit_order',
+      args: {
+        orderId: 'order-1318',
+        callbackUrl: 'https://service.example/callback?token=private-query#private-fragment',
+      },
+    },
+    expected: 'order-1318',
+    redacted: ['private-query', 'private-fragment'],
+  },
+]) {
+  run(`위험 동작 확인 상세: ${reviewCase.name}을 열고 복사해도 실행하지 않는다`, () => {
+    let queries = 0;
+    const bridge = bridgeHandler((ws, msg) => {
+      queries += 1;
+      ws.send(JSON.stringify({
+        type: 'action_result',
+        id: msg.id,
+        success: true,
+        action: queries === 1 ? reviewCase.action : { action: 'done', message: '완료' },
+        usage: { totalTokens: 1 },
+      }));
+    });
+    return openSidepanel({ storage: { confirmRiskyActions: true }, bridge }, async (page) => {
+      await page.evaluate(() => {
+        Object.defineProperty(navigator, 'clipboard', {
+          configurable: true,
+          value: { writeText: async (text) => { window.__copiedRiskReview = text; } },
+        });
+      });
+      await submitGoal(page, '위험 동작 내용 확인');
+      await page.waitForSelector('.confirm-card', { timeout: WAIT_MS });
+      const details = page.locator('.confirm-card-review');
+      assert.strictEqual(await details.locator('summary').textContent(), '실행 내용 보기');
+      assert.strictEqual(await details.locator('.confirm-card-review-data').isVisible(), false);
+
+      const target = page.context().pages()[0];
+      await details.locator('summary').click();
+      await details.locator('.confirm-card-review-data').waitFor({ state: 'visible', timeout: WAIT_MS });
+      const content = await details.locator('.confirm-card-review-data').textContent();
+      assert.ok(content.includes(reviewCase.expected));
+      assert.strictEqual(await details.locator('.confirm-card-review-target').textContent(), new URL(base).origin);
+      for (const secret of reviewCase.redacted || []) assert.ok(!content.includes(secret));
+
+      await details.locator('[data-copy-risk-review]').click();
+      await waitForText(page, '.confirm-card-status', '가린 실행 내용을 복사했습니다.');
+      assert.ok((await page.evaluate(() => window.__copiedRiskReview)).includes(reviewCase.expected));
+      for (const secret of reviewCase.redacted || []) {
+        assert.ok(!(await page.evaluate(() => window.__copiedRiskReview)).includes(secret));
+      }
+      assert.strictEqual(await page.locator('.confirm-card').evaluate((card) => card.classList.contains('is-resolved')), false);
+      assert.strictEqual(queries, 1);
+      assert.strictEqual(await target.evaluate(() => window.__riskyReviewRan === true), false);
+
+      await page.click('.confirm-card [data-decision="stop"]');
+      await waitForText(page, '.confirm-card-status', '실행 중지됨');
+      assert.strictEqual(queries, 1);
+    });
+  });
+}
+
+
 run('일시정지 후 추가 안내를 넣어 같은 실행으로 이어 가고, 500자 제한과 비밀 값 가림을 지킨다', async () => {
   const messages = [];
   let stepQueryCount = 0;

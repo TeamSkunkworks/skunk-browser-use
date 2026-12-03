@@ -63,6 +63,12 @@ const CHANGED_FOCUS_SKIP = Object.freeze({
   stepReason: '실행 직전에 포커스된 요소의 목적지를 다시 확인하지 못했거나 목적지가 바뀌어 실행하지 않았습니다.',
 });
 
+const CHANGED_REVIEW_SKIP = Object.freeze({
+  skipReason: '승인 뒤 실행 대상이나 내용이 바뀌어 실행하지 않았습니다.',
+  stepReason: '승인 뒤 실행 대상이나 내용이 바뀌어 실행을 취소했습니다. 현재 화면을 다시 확인한 뒤 필요하면 다시 승인해 주세요.',
+});
+
+
 const USER_SKIP = Object.freeze({
   skipReason: '사용자가 이번 동작을 건너뛰었습니다. 이 동작을 다시 시도하지 말고 다른 방법을 찾거나 사용자에게 안내하세요.',
   stepReason: '사용자 확인에서 이번 동작을 건너뛰었습니다.',
@@ -109,6 +115,63 @@ function redactStructuredValue(vault, value) {
   const text = JSON.stringify(value);
   const masked = vault.redact(text);
   return masked === text ? value : masked;
+}
+
+function redactRiskReviewValue(vault, value) {
+  if (Array.isArray(value)) return value.map((item) => redactRiskReviewValue(vault, item));
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [
+      redactUrlsInText(vault.redact(key)),
+      redactRiskReviewValue(vault, item),
+    ]));
+  }
+  return typeof value === 'string' ? redactUrlsInText(vault.redact(value)) : value;
+}
+
+async function riskyActionApprovalSignature(action, tabId, targetUrl) {
+  const actionType = action?.action?.toLowerCase() || '';
+  const url = String(targetUrl ?? '');
+  try {
+    let input;
+    if (actionType === 'javascript') {
+      input = [actionType, tabId, url, String(action.code || action.script || action.text || '')];
+    } else if (actionType === 'call_tool') {
+      input = [
+        actionType,
+        tabId,
+        url,
+        String(action.tool || action.text || ''),
+        Object.hasOwn(action, 'args'),
+        action.args,
+      ];
+    } else {
+      return null;
+    }
+    const bytes = new TextEncoder().encode(JSON.stringify(input));
+    const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes);
+    return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+  } catch {
+    return null;
+  }
+}
+
+async function createRiskyActionApproval(action, tabId, targetUrl, vault) {
+  const actionType = action?.action?.toLowerCase() || '';
+  const signature = await riskyActionApprovalSignature(action, tabId, targetUrl);
+  if (!signature) return null;
+  if (actionType === 'javascript') {
+    return { actionType, tabId, signature, code: String(action.code || action.script || action.text || '') };
+  }
+  if (actionType === 'call_tool') {
+    return {
+      actionType,
+      tabId,
+      signature,
+      tool: String(action.tool || action.text || ''),
+      args: vault.redact(action.args),
+    };
+  }
+  return null;
 }
 
 const STALL_EXEMPT = new Set([
@@ -2035,7 +2098,12 @@ export class AgentLoop {
         this.assertRunTimeRemaining();
 
         try {
-          const outcome = await this.timeAction('actionMs', () => this.executeAction(action, targetElement, riskyDecision.enterDestination));
+          const outcome = await this.timeAction('actionMs', () => this.executeAction(action, targetElement, riskyDecision.enterDestination, riskyDecision.riskyApproval));
+          if (outcome?.approvalStale) {
+            this.skipRiskyAction(snapshot, action, CHANGED_REVIEW_SKIP);
+            continue;
+          }
+
           if (outcome && outcome.ok === false) {
             if (this.isStopped) break;
             const failResult = this.recordFailure(snapshot, action, outcome.reason, failureDetail(outcome));
@@ -2169,7 +2237,13 @@ export class AgentLoop {
       let failed = false;
       let failReason = '';
       try {
-        outcome = await this.timeAction('actionMs', () => this.executeAction(sub, targetElement, riskyDecision.enterDestination));
+        outcome = await this.timeAction('actionMs', () => this.executeAction(sub, targetElement, riskyDecision.enterDestination, riskyDecision.riskyApproval));
+        if (outcome?.approvalStale) {
+          this.skipRiskyAction(snapshot, sub, CHANGED_REVIEW_SKIP);
+          if (i < total - 1) this.recordBatchInterruption(snapshot, `Stopped after ${i + 1}/${total} actions: approved action changed. Remaining actions were not run.`);
+          return { ok: false };
+        }
+
         if (outcome && outcome.ok === false) {
           failed = true;
           failReason = outcome.reason;
@@ -2495,6 +2569,7 @@ export class AgentLoop {
     const shownRisk = destinationDecides ? { ...risky, targetHost: destinationHost }
       : (!unverifiedDestination && submitDestination ? { ...risky, targetHost: hostDisplayOf(submitDestination) } : risky);
     if (rule?.mode === 'block') return this.blockRiskyAction(snapshot, pageUrl, action, risky, rule, destinationDecides ? destinationHost : '');
+
     if (rule?.mode !== 'confirm' && !this.confirmRiskyActions) return allowed;
     if (!this.isScheduled && rule?.mode === 'allow' && riskyAllowCoversAction(risky, pageUrl, destinationUrls)) {
       if (await this.pointTargetChanged(action, needsPointInspect, inspectedElement)) {
@@ -2524,6 +2599,10 @@ export class AgentLoop {
       return { status: 'needs_confirm', reason };
     }
     if (this.pauseRequested) return { status: 'paused' };
+    const riskyApproval = risky.reviewDetails
+      ? await createRiskyActionApproval(action, this.targetTabId, pageUrl, this.secretVault)
+      : null;
+
     this.assertRunTimeRemaining();
     const confirmController = new AbortController();
     const { signal } = confirmController;
@@ -2545,7 +2624,8 @@ export class AgentLoop {
           return;
         }
         signal.addEventListener('abort', onAbort, { once: true });
-        Promise.resolve(this.onConfirmRisky({ ...this.secretVault.redact(shownRisk), step: this.currentStep, signal }))
+        const confirmationRisk = redactRiskReviewValue(this.secretVault, shownRisk);
+        Promise.resolve(this.onConfirmRisky({ ...confirmationRisk, step: this.currentStep, signal }))
           .then(finish, () => finish('stop'));
       });
     } finally {
@@ -2578,15 +2658,26 @@ export class AgentLoop {
         && await this.focusTargetChanged(focusedKey, focusedDestination);
       if (this.isStopped) return { status: 'stop', reason: this.stopReason || '사용자가 실행을 중지했습니다.' };
       if (this.pauseRequested) return { status: 'paused' };
+      if (risky.reviewDetails && (!riskyApproval || !await this.riskyActionApprovalIsCurrent(riskyApproval, action))) {
+        return this.skipRiskyAction(snapshot, action, CHANGED_REVIEW_SKIP);
+      }
+
       if (pointChanged) return this.skipRiskyAction(snapshot, action, CHANGED_POINT_SKIP);
       if (focusChanged || enterDestination === null) return this.skipRiskyAction(snapshot, action, CHANGED_FOCUS_SKIP);
       markRiskyAllowed(this.riskyState, risky);
       this.onStatusChange({ status: 'running', text: '작업 진행 중' });
-      return allowed;
+      return riskyApproval ? { ...allowed, riskyApproval } : allowed;
     }
     const stopReason = '사용자가 실행을 중지했습니다.';
     this.stop(stopReason);
     return { status: 'stop', reason: stopReason };
+  }
+
+  async riskyActionApprovalIsCurrent(approval, action, tabId = this.targetTabId) {
+    if (!approval || approval.tabId !== tabId || typeof approval.signature !== 'string' || !approval.signature) return false;
+    const currentUrl = await this.currentTabUrl(tabId);
+    const signature = await riskyActionApprovalSignature(action, tabId, currentUrl);
+    return signature === approval.signature;
   }
 
   async pointTargetChanged(action, needsPointInspect, inspectedElement) {
@@ -3140,13 +3231,13 @@ export class AgentLoop {
     this.onStatusChange({ status: 'stopped', text: reason });
   }
 
-  async executeAction(action, targetElement, enterDestination) {
+  async executeAction(action, targetElement, enterDestination, riskyApproval = null) {
     if (this.needsPlanApproval) {
       throw new Error('실행 전 계획 승인이 필요합니다.');
     }
     try {
       const result = await this.withRunTimeLimit(
-        () => this.dispatchAction(action, targetElement, enterDestination),
+        () => this.dispatchAction(action, targetElement, enterDestination, riskyApproval),
         { keepCompletedResult: true },
       );
       return this.secretVault.redact(result);
@@ -3213,7 +3304,7 @@ export class AgentLoop {
     return '';
   }
 
-  async dispatchAction(action, targetElement, enterDestination) {
+  async dispatchAction(action, targetElement, enterDestination, riskyApproval = null) {
     const signal = this.abortController?.signal;
     const actionScopeError = this.actionScopeError(action);
     if (actionScopeError) return { ok: false, reason: actionScopeError };
@@ -3231,8 +3322,12 @@ export class AgentLoop {
       sessionId: targetElement?.sessionId,
     };
 
+    if (riskyApproval && !await this.riskyActionApprovalIsCurrent(riskyApproval, action, tabId)) {
+      return { ok: false, approvalStale: true };
+    }
+
     try {
-      return await this.dispatchActionSwitch(action, targetElement, actionType, tabId, frame, enterDestination);
+      return await this.dispatchActionSwitch(action, targetElement, actionType, tabId, frame, enterDestination, riskyApproval);
     } finally {
       if (DOWNLOAD_INVALIDATING_ACTIONS.has(actionType)) {
         this.clearDownloadSources({ pageMayHaveChanged: true });
@@ -3240,7 +3335,7 @@ export class AgentLoop {
     }
   }
 
-  async dispatchActionSwitch(action, targetElement, actionType, tabId, frame, enterDestination) {
+  async dispatchActionSwitch(action, targetElement, actionType, tabId, frame, enterDestination, riskyApproval = null) {
     const signal = this.abortController?.signal;
     switch (actionType) {
       case 'snapshot':
@@ -3275,8 +3370,7 @@ export class AgentLoop {
 
       case 'javascript':
         if (this.secretVault.entries.length) return { ok: false, reason: 'secret_values_registered' };
-        return this.cdpController.runPageScript(tabId, { code: action.code || action.script || action.text || '' });
-
+        return this.cdpController.runPageScript(tabId, { code: riskyApproval?.actionType === 'javascript' ? riskyApproval.code : action.code || action.script || action.text || '' });
       case 'read_console':
         return { ok: true, detail: this.cdpController.consoleDetail?.() || '(empty)' };
 
@@ -3333,7 +3427,10 @@ export class AgentLoop {
         return this.cdpController.listSiteTools(tabId);
 
       case 'call_tool':
-        return this.cdpController.callSiteTool(tabId, { tool: action.tool || action.text || '', args: this.secretVault.redact(action.args) });
+        return this.cdpController.callSiteTool(tabId, {
+          tool: riskyApproval?.actionType === 'call_tool' ? riskyApproval.tool : action.tool || action.text || '',
+          args: riskyApproval?.actionType === 'call_tool' ? riskyApproval.args : this.secretVault.redact(action.args),
+        });
 
       case 'save_pdf':
         if (this.secretVault.entries.length) return { ok: false, reason: 'secret_values_registered' };
