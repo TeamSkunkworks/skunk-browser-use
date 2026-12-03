@@ -56,13 +56,14 @@ const watchShortcut = (schedulePatch = {}, patch = {}) => ({
 
 const watchPage = (text, url = 'https://example.com/news') => ({ url, text });
 
-function watchRunner({ saved = [], submit = () => {}, digestText = 'header\nprice: 10', tabs = fakeTabs('https://example.com/news'), readWatchedText = async () => watchPage(digestText), saveWatchDigest = async (id, digest) => { saved.push({ id, digest }); return true; } } = {}) {
+function watchRunner({ saved = [], submit = () => {}, digestText = 'header\nprice: 10', tabs = fakeTabs('https://example.com/news'), readWatchedText = async () => watchPage(digestText), saveWatchDigest = async (id, digest) => { saved.push({ id, digest }); return true; }, onFinished = () => {} } = {}) {
   return createScheduledRunner({
     locks: null,
     submit,
     tabs,
     readWatchedText,
     saveWatchDigest,
+    onFinished,
   });
 }
 
@@ -248,6 +249,26 @@ test('a missing price notifies without running, and recovery to a qualifying pri
     assert.equal(sent.length, 1);
   });
 });
+
+for (const outcome of ['error', 'stopped']) {
+  test(`run mode preserves a ${outcome} task outcome`, async () => {
+    const finished = [];
+    await withRuntime(async () => {
+      const runner = watchRunner({
+        digestText: 'header\nprice: 20',
+        onFinished: (_shortcut, finishedOutcome) => finished.push(finishedOutcome),
+        submit: (_text, opts) => {
+          opts.onStarted();
+          opts.onFinished({ outcome });
+          return { outcome: 'done' };
+        },
+      });
+      await runAccepted(runner, watchShortcut({ mode: 'run' }, { lastDigest: digestOf() }));
+      await flush();
+      assert.deepEqual(finished, [outcome]);
+    });
+  });
+}
 
 test('a refused watch run keeps the old digest so the next interval checks again', async () => {
   const saved = [];

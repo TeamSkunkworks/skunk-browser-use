@@ -321,7 +321,7 @@ export function createScheduledRunner({
         prepareExport,
       });
     }
-    return result;
+    return completed ?? result;
   }
 
   async function checkWatch(shortcut, shortcutId, promptText, tabId, { onStarted, onFinished }) {
@@ -352,8 +352,9 @@ export function createScheduledRunner({
         return;
       }
       let started = false;
+      let completed;
       try {
-        await submitScheduledRun(shortcut, shortcutId, `${promptText}\n\n감시 대상 페이지 주소: ${watch.url}`, {
+        completed = await submitScheduledRun(shortcut, shortcutId, `${promptText}\n\n감시 대상 페이지 주소: ${watch.url}`, {
           onStarted: async () => {
             started = true;
             await onStarted();
@@ -362,6 +363,7 @@ export function createScheduledRunner({
       } finally {
         if (!started) await saveWatchDigest(shortcutId, shortcut.lastDigest, watch);
       }
+      if (started && completed?.outcome) outcome = completed.outcome;
       if (!started) {
         outcome = 'error';
         notifyWatch('error', 'refused');
