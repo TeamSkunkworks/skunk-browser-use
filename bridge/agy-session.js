@@ -302,6 +302,7 @@ export class AgentSession {
     this.abortedTurnWritten = false;
     this.dead = false;
     this.introduced = false;
+    this.resultSchemaKey = '';
     this.seenStep = 0;
     this.pageKey = '';
     this.textKey = '';
@@ -414,6 +415,11 @@ export class AgentSession {
     const sameUrl = Boolean(this.lastUrl && stripHash(params?.url) === stripHash(this.lastUrl));
     const previousTurnDiscarded = Boolean(this.abortedTurnWritten);
     const bypassReuse = Boolean(params?.previousError || previousTurnDiscarded);
+    const planOnly = params?.planOnly === true;
+    const resultSchemaKey = !planOnly && params?.resultSchema ? JSON.stringify(params.resultSchema) : '';
+    const reuseResultSchema = Boolean(resultSchemaKey && resultSchemaKey === this.resultSchemaKey
+      && !this.newRunPending && !previousTurnDiscarded && !params.resultSchemaError);
+    const dropResultSchema = !planOnly && !resultSchemaKey && Boolean(this.resultSchemaKey || previousTurnDiscarded);
     const compactText = Boolean(this.introduced && sameUrl && isInteraction && !previousTurnDiscarded);
     const seenStep = this.introduced ? this.seenStep : null;
     const keys = pageIdentities({ ...params, compactText });
@@ -443,7 +449,7 @@ export class AgentSession {
     const attachmentFiles = this.introduced ? [] : userImageFileNames(this.attachments);
     const parts = [{
       kind: 'observation',
-      text: buildObservation({ ...params, mcpAllowedHosts: this.mcpAllowedHosts, compactText, seenStep, pageUnchanged, unchangedSinceStep: this.pageStep, textUnchanged, textSinceStep: this.textStep, elementDelta, screenFile, nativeImages, shownLogFailures, previousTurnDiscarded, siteNote: observationSiteNote, droppedSiteNoteHost }),
+      text: buildObservation({ ...params, mcpAllowedHosts: this.mcpAllowedHosts, compactText, seenStep, pageUnchanged, unchangedSinceStep: this.pageStep, textUnchanged, textSinceStep: this.textStep, elementDelta, screenFile, nativeImages, shownLogFailures, previousTurnDiscarded, siteNote: observationSiteNote, droppedSiteNoteHost, reuseResultSchema, dropResultSchema }),
     }];
     if (!this.introduced) {
       let sessionNote;
@@ -475,7 +481,10 @@ export class AgentSession {
         this.introduced = true;
         if (abandoned) return;
         this.abortedTurnWritten = false;
-        this.newRunPending = false;
+        if (!planOnly) {
+          this.newRunPending = false;
+          this.resultSchemaKey = resultSchemaKey;
+        }
         this.seenStep = latestHistoryStep(params?.history);
         this.lastUrl = params?.url || '';
         this.activeSiteNoteHost = currentSiteNote?.host || '';
@@ -503,7 +512,7 @@ export class AgentSession {
         }
         this.shownLogFailures = logFailureLines(params);
       }, meta || { step: params?.step, attempt: 1 }, {
-        planOnly: params?.planOnly === true,
+        planOnly,
         imageInput: this.inlineImages
           ? { images: [...(this.introduced ? [] : this.attachments), ...(screenFile ? [params.screenshot] : [])] }
           : nativeImages

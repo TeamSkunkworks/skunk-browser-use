@@ -1647,6 +1647,8 @@ export function buildObservation({
   planOnly,
   resultSchema,
   resultSchemaError,
+  reuseResultSchema,
+  dropResultSchema,
 }) {
   const logs = selectPageLogs({ history, consoleText, networkText, shownLogFailures });
   const formattedLastResult = formatLastActionResult(lastResults);
@@ -1740,9 +1742,13 @@ ${fenceUntrusted(pageParts.join('\n'))}
   if (planOnly) {
     prompt += `\nPLAN ONLY MODE (DO NOT EXECUTE ANY BROWSER ACTION): Do not return a browser action yet. Reply with a JSON object containing only your execution plan: ${PLAN_RESPONSE_SHAPE}.\n`;
   } else {
-    if (resultSchema) {
+    if (reuseResultSchema) {
+      prompt += '\nWhen you finish with done, use the same JSON result schema already given for this goal.\n';
+    } else if (resultSchema) {
       const schemaInstruction = formatResultSchemaInstruction(resultSchema, resultSchemaError, { fence: fenceUntrusted });
-      if (schemaInstruction) prompt += `\n${schemaInstruction}\n`;
+      if (schemaInstruction) prompt += `\nThis result schema replaces any earlier result schema.\n${schemaInstruction}\n`;
+    } else if (dropResultSchema) {
+      prompt += '\nNo result schema applies now. Ignore any earlier result schema when answering with done.\n';
     }
     prompt += `\nReply with the next action.\n`;
   }
