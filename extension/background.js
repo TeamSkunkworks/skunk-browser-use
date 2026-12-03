@@ -27,6 +27,7 @@ const scheduledWatchRunner = createScheduledRunner({
   saveWatchDigest: (shortcutId, digest, watch) => scheduler.saveWatchDigest(shortcutId, digest, watch),
   readWatchedText: (tabId, selector) => readScheduledWatchText(tabId, selector),
   tabs: scheduledWatchTabs,
+  notifyWatchResult: (message) => notifier.notifyResult(message),
 });
 
 const activePanelTabs = new Set();

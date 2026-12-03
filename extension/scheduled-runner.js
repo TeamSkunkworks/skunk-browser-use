@@ -167,6 +167,7 @@ export function createScheduledRunner({
   tabs = globalThis.chrome?.tabs,
   downloadBlob,
   prepareExport = (value) => value,
+  notifyWatchResult = notifyScheduledRunFinished,
 } = {}) {
   const runningIds = new Set();
   const reportedInvalid = new Set();
@@ -264,7 +265,7 @@ export function createScheduledRunner({
   }
 
   async function checkWatch(shortcut, shortcutId, promptText, tabId) {
-    const notifyWatch = (outcome, watchReason) => notifyScheduledRunFinished({
+    const notifyWatch = (outcome, watchReason) => notifyWatchResult({
       shortcutId, title: shortcut.title || shortcut.command, outcome, watchReason, tabId, watchCheck: true,
     });
     const watch = shortcut.schedule;
@@ -280,11 +281,11 @@ export function createScheduledRunner({
       if (conditionStatus === 'unmet') return;
       if (conditionStatus === 'undetermined') {
         const watchReason = watch.condition.kind === 'lte' ? 'number_lte' : 'number_gte';
-        notifyWatch('error', watchReason);
+        await notifyWatch('error', watchReason);
         return;
       }
       if (shortcut.schedule.mode !== 'run') {
-        notifyWatch('changed');
+        await notifyWatch('changed');
         return;
       }
       let started = false;
@@ -297,10 +298,10 @@ export function createScheduledRunner({
       } finally {
         if (!started) await saveWatchDigest(shortcutId, shortcut.lastDigest, watch);
       }
-      if (!started) notifyWatch('error', 'refused');
+      if (!started) await notifyWatch('error', 'refused');
     } catch (error) {
       console.warn('[ScheduledWatch] Check failed:', error?.message || error);
-      notifyWatch('error', error?.watchReason);
+      await notifyWatch('error', error?.watchReason);
     }
   }
 

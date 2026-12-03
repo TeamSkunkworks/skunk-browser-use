@@ -168,10 +168,7 @@ function installChromeMock() {
       onStartup: createEvent(),
     },
   };
-  chromeMock.runtime.sendMessage = (message) => {
-    void chromeMock.runtime.onMessage.dispatch(message, { id: chromeMock.runtime.id }, () => {});
-    return Promise.resolve();
-  };
+  chromeMock.runtime.sendMessage = () => Promise.resolve();
   return chromeMock;
 }
 
@@ -419,7 +416,7 @@ test('notify-only page watches check without a panel and never start a goal', as
   assert.deepEqual(chromeMock.debugger.attached.map(({ tabId }) => tabId), [900]);
   assert.deepEqual(chromeMock.debugger.detached, [900]);
   assert.deepEqual(chromeMock.tabs.removed, [900]);
-  assert.equal(chromeMock.notifications.created.some(({ options }) => options.message === '가격 감시'), true);
+  assert.deepEqual(chromeMock.notifications.created.map(({ options }) => [options.title, options.message]), [['내용이 바뀌었습니다', '가격 감시']]);
   assert.equal(chromeMock.sidePanel.opens.length, 0);
   assert.deepEqual(chromeMock.storage.session.data.scheduledWatchTemporaryTabIds, []);
   assert.equal(chromeMock.storage.session.data.scheduledWatchCheckState, undefined);
