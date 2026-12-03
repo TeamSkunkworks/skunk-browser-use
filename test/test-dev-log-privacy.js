@@ -12,6 +12,7 @@ import {
   resetDevLog,
   setDevLogPermissionRestrictorForTests,
   setDevLogOwnerSidForTests,
+  setDevLogOwnerUidForTests,
   supportErrorType,
 } from '../bridge/dev-log.js';
 
@@ -556,6 +557,38 @@ test('raw logging skips an existing file with a foreign owner SID', { skip: proc
       AGY_BRIDGE_DEV_RAW_LOG: rawPath,
     });
     assert.equal(fileText(rawPath), 'previous\n');
+    assert.equal(fileText(logPath).includes(SECRET), false);
+    assert.match(warnings.join('\n'), /Failed to restrict dev log permissions/);
+  } finally {
+    console.warn = original;
+    resetDevLog();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('raw logging skips an existing file with a foreign owner UID', { skip: process.platform === 'win32' || typeof process.getuid !== 'function' }, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-foreign-owner-'));
+  const logPath = path.join(dir, 'dev.jsonl');
+  const rawPath = path.join(dir, 'dev.raw.jsonl');
+  fs.writeFileSync(rawPath, 'previous\n');
+  const originalMode = fs.statSync(rawPath).mode & 0o777;
+  const warnings = [];
+  const original = console.warn;
+  resetDevLog();
+  setDevLogOwnerUidForTests((file) => {
+    assert.equal(file, rawPath);
+    return process.getuid() + 1;
+  });
+  console.warn = (...args) => warnings.push(args.join(' '));
+  try {
+    devLog({ kind: 'stdin.goal', step: 1, runId: 'run', toConsole: false }, SECRET, undefined, {
+      AGY_BRIDGE_DEV: '1',
+      AGY_BRIDGE_DEV_LOG: logPath,
+      AGY_BRIDGE_DEV_RAW: '1',
+      AGY_BRIDGE_DEV_RAW_LOG: rawPath,
+    });
+    assert.equal(fileText(rawPath), 'previous\n');
+    assert.equal(fs.statSync(rawPath).mode & 0o777, originalMode);
     assert.equal(fileText(logPath).includes(SECRET), false);
     assert.match(warnings.join('\n'), /Failed to restrict dev log permissions/);
   } finally {

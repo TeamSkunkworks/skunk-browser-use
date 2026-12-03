@@ -71,6 +71,7 @@ const seenPreambles = new Set();
 const restrictedPaths = new Map();
 let restrictOverride = null;
 let ownerSidOverride = null;
+let ownerUidOverride = null;
 let writeWarningLogged = false;
 let permissionWarningLogged = false;
 let rawPathWarned = false;
@@ -155,6 +156,7 @@ export function resetDevLog() {
   rawPathWarned = false;
   restrictOverride = null;
   ownerSidOverride = null;
+  ownerUidOverride = null;
 }
 
 export function setDevLogPermissionRestrictorForTests(restrict) {
@@ -163,6 +165,10 @@ export function setDevLogPermissionRestrictorForTests(restrict) {
 
 export function setDevLogOwnerSidForTests(resolve) {
   ownerSidOverride = typeof resolve === 'function' ? resolve : null;
+}
+
+export function setDevLogOwnerUidForTests(resolve) {
+  ownerUidOverride = typeof resolve === 'function' ? resolve : null;
 }
 
 export function printableText(text) {
@@ -594,9 +600,17 @@ function restrictWindows(file) {
   assertOwnerAcl(readDaclSddl(file), userSid);
 }
 
+function fileOwnerUid(file) {
+  return ownerUidOverride ? ownerUidOverride(file) : fs.statSync(file).uid;
+}
+
 function restrictToOwner(resolvedPath) {
   if (restrictOverride) restrictOverride(resolvedPath);
   if (process.platform !== 'win32') {
+    const currentUid = typeof process.getuid === 'function' ? process.getuid() : undefined;
+    if (currentUid !== undefined && fileOwnerUid(resolvedPath) !== currentUid) {
+      throw new Error('dev log is not owned by the current user');
+    }
     if ((fs.statSync(resolvedPath).mode & 0o077) !== 0) fs.chmodSync(resolvedPath, 0o600);
     if ((fs.statSync(resolvedPath).mode & 0o077) !== 0) {
       throw new Error('dev log permissions remained broader than 0600');
