@@ -62,6 +62,10 @@ test('unsafe URLs embedded in replay target text invalidate the path', () => {
     ['label', `Continue to //app.example/reset/${token}`],
     ['name', `//app.example/inbox?token=${token}`],
     ['label', `Continue to //app.example/inbox?token=${token}`],
+    ['name', `/reset/${token}`],
+    ['label', `Continue to /reset/${token}`],
+    ['name', `Continue to reset/${token}`],
+    ['label', `Continue to reset/${token}`],
   ]) {
     const replayPath = path();
     replayPath.steps[0].target[field] = url;
@@ -74,6 +78,12 @@ test('unsafe URLs embedded in replay target text invalidate the path', () => {
   for (const field of ['name', 'label']) {
     const replayPath = path();
     replayPath.steps[0].target[field] = 'Continue to //app.example/inbox';
+    assert.deepEqual(normalizeReplayPath(replayPath), replayPath);
+  }
+
+  for (const field of ['name', 'label']) {
+    const replayPath = path();
+    replayPath.steps[0].target[field] = 'Continue to /settings/profile';
     assert.deepEqual(normalizeReplayPath(replayPath), replayPath);
   }
 

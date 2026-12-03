@@ -30,9 +30,20 @@ function safeUrl(value) {
   } catch { return null; }
 }
 
-function containsUnsafeUrlText(value) {
+function safeRelativeUrl(value, base) {
+  try {
+    const baseUrl = new URL(base);
+    const url = new URL(value, baseUrl);
+    return url.origin === baseUrl.origin && !isSensitivePath(url) && !url.search && !url.hash;
+  } catch { return false; }
+}
+
+function containsUnsafeUrlText(value, base) {
   for (const [match] of value.matchAll(/(?:\b[a-z][a-z\d+.-]*:\/\/|\/\/)[^\s"'`<>]*/gi)) {
     if (!safeUrl(match)) return true;
+  }
+  for (const [, match] of value.matchAll(/(?:^|[\s"'`(<=>])((?:\/(?!\/)|\.{1,2}\/|[a-z\d._~-]+\/)[^\s"'`<>]*)/gi)) {
+    if (!safeRelativeUrl(match, base)) return true;
   }
   return false;
 }
@@ -95,7 +106,7 @@ export function normalizeReplayPath(path) {
       if (typeof step.target[key] !== 'string' || step.target[key].length > 1000 || MASKED_REPLAY_VALUE.test(step.target[key])) return null;
       target[key] = step.target[key];
     }
-    if (Object.values(target).some(containsUnsafeUrlText)) return null;
+    if (Object.values(target).some((value) => containsUnsafeUrlText(value, before.url))) return null;
     if (!target.role || !target.name) return null;
     if (target.href && safeUrl(target.href) !== target.href) return null;
     const inputSlot = step.action.inputSlot;
