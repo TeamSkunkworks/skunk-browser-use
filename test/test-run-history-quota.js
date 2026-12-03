@@ -248,3 +248,29 @@ for (const [storageKey, max] of [['historyMaxEntries', 1000], ['historyMaxDays',
     }
   });
 }
+
+test('previewPrune reports retention deletions without changing stored history', async () => {
+  const now = 40 * 86400000;
+  const recent = thread('recent', now - 86400000);
+  const expired = thread('expired', now - 31 * 86400000);
+  const backing = {
+    [HISTORY_INDEX_KEY]: [summarizeThread(recent), summarizeThread(expired)],
+    [HISTORY_INDEX_VERSION_KEY]: HISTORY_INDEX_VERSION,
+    [threadStorageKey(recent.id)]: recent,
+    [threadStorageKey(expired.id)]: expired,
+  };
+  const original = structuredClone(backing);
+  const previous = globalThis.chrome;
+  globalThis.chrome = { storage: { local: {
+    get: async (keys) => Object.fromEntries([keys].flat().filter((key) => key in backing)
+      .map((key) => [key, structuredClone(backing[key])])),
+    set: async (items) => Object.assign(backing, structuredClone(items)),
+    remove: async (keys) => { for (const key of [].concat(keys)) delete backing[key]; },
+  } } };
+  try {
+    assert.equal(await new RunHistoryStore().previewPrune({ maxEntries: 10, maxDays: 30 }, now), 1);
+    assert.deepEqual(backing, original);
+  } finally {
+    globalThis.chrome = previous;
+  }
+});

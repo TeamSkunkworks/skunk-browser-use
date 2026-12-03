@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { SchedulerManager } from '../extension/agent/scheduler.js';
-import { saveSettingsImport } from '../extension/settings-transfer.js';
+import { saveSettingsImport, SettingsImportReviewStaleError } from '../extension/settings-transfer.js';
 import { parseShortcutTemplate, resolveShortcutPrompt, shortcutPromptError } from '../extension/shortcut-template.js';
 
 class MemoryLocalStorage {
@@ -207,3 +207,25 @@ test('secret placeholders are not template variables and reach the run unchanged
   assert.deepEqual(resolveShortcutPrompt(template), { ok: true, text: 'login with {{secret:비밀번호}} as guest' });
   assert.deepEqual(resolveShortcutPrompt('{{secret:pw}}'), { ok: true, text: '{{secret:pw}}' });
 });
+
+test('settings import refuses to apply when site notes changed after review', () => withScheduler(async (s) => {
+  const storage = chrome.storage.local;
+  const reviewed = [{ host: 'shop.example.com', note: 'reviewed note', updatedAt: 1 }];
+  await storage.set({ sendKey: 'enter', siteNotes: reviewed });
+  await storage.set({ siteNotes: [{ host: 'shop.example.com', note: 'edited elsewhere', updatedAt: 2 }] });
+  const before = structuredClone(storage.store);
+  await assert.rejects(
+    saveSettingsImport(
+      s,
+      { sendKey: 'mod-enter', siteNotes: [{ host: 'shop.example.com', note: 'imported note', updatedAt: 3 }] },
+      [incoming('/daily')],
+      { expectedSiteNotes: reviewed },
+    ),
+    (error) => {
+      assert.ok(error instanceof SettingsImportReviewStaleError);
+      assert.deepEqual(error.siteNotes, storage.store.siteNotes);
+      return true;
+    },
+  );
+  assert.deepEqual(storage.store, before);
+}));

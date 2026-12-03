@@ -914,6 +914,21 @@ export class RunHistoryStore {
     });
   }
 
+  async previewPrune(settings, now = Date.now(), { protectedBatchId = null } = {}) {
+    if (!this.storage) return 0;
+    await this.ensureMigrated();
+    return this.withLock(async () => {
+      const index = await this.readIndex();
+      const batchId = protectedBatchId || this.activeBatchId || null;
+      const activeBatchIds = await this.activeBatchIds();
+      const kept = pruneThreads(index, settings, now, { protectedBatchId: batchId, activeBatchIds });
+      const expired = index.filter((entry) => !kept.includes(entry));
+      const prunedChildIds = await this.collectBatchChildIds(expired);
+      const prunedChildren = kept.filter((entry) => prunedChildIds.has(entry.id));
+      return expired.length + prunedChildren.length;
+    });
+  }
+
   async prune(now = Date.now(), { protectedBatchId = null } = {}) {
     if (!this.storage) return [];
     await this.ensureMigrated();
