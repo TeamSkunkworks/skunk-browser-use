@@ -4364,7 +4364,7 @@ run('언어: 실행 중 언어를 바꿔도 실행은 이어지고 설정이 저
   }),
 );
 
-run('스크립트 저장: 재생 경로가 있는 성공 턴에만 버튼을 만들고 입력값 없이 Playwright 스크립트를 내려받는다', () => {
+run('액션 스캐폴드 저장: 재생 경로가 있는 성공 턴에만 버튼을 만들고 입력값 없이 검증 없는 Playwright 파일을 내려받는다', () => {
   let step = 0;
   return openSidepanel({
     bridge: bridgeHandler((ws, msg) => {
@@ -4422,18 +4422,21 @@ run('스크립트 저장: 재생 경로가 있는 성공 턴에만 버튼을 만
     const scriptBtn = page.locator('.tool-save-script');
     assert.strictEqual(await scriptBtn.count(), 1);
     assert.strictEqual(await scriptBtn.isVisible(), true);
-    assert.strictEqual(await scriptBtn.textContent(), '스크립트 저장');
+    assert.strictEqual(await scriptBtn.textContent(), '액션 스캐폴드 저장');
 
     const downloaded = page.waitForEvent('download');
     await scriptBtn.click();
     const download = await downloaded;
-    assert.match(download.suggestedFilename(), /^agy-replay-\d+\.spec\.js$/);
+    assert.match(download.suggestedFilename(), /^agy-replay-scaffold-\d+\.js$/);
     const script = fs.readFileSync(await download.path(), 'utf8');
     const lines = script.split('\n');
     assert.match(lines[0], /^\/\/ .*쿼리·해시.*batch.*javascript.*지문/);
     assert.match(lines[1], /^\/\/ .*통과를 보장하지 않/);
     assert.ok(script.includes(`await page.goto(${JSON.stringify(`${base}/target`)});`));
-    assert.ok(script.includes('export async function replay(page, { input_1 } = {}) {'));
+    assert.ok(script.includes('export async function replayActions(page, inputs = {}) {'));
+    assert.ok(script.indexOf('const input_1 = inputs?.["input_1"];') < script.indexOf(`await page.goto(${JSON.stringify(`${base}/target`)});`));
+    assert.equal(script.includes("import { test } from '@playwright/test';"), false);
+    assert.equal(script.includes("test('replay'"), false);
     assert.ok(script.includes('await page.getByRole("textbox", { name: "검색어" }).fill(input_1);'));
     assert.ok(script.includes('await page.getByRole("button", { name: "확인" }).click();'));
     assert.equal(script.includes('secret-term'), false);
@@ -4441,7 +4444,7 @@ run('스크립트 저장: 재생 경로가 있는 성공 턴에만 버튼을 만
     await page.click('#btnOpenSettings');
     await page.selectOption('#drawerLocaleSelect', 'en');
     await waitForText(page, '#settingsTitle', 'Settings');
-    assert.strictEqual(await scriptBtn.textContent(), 'Save script');
+    assert.strictEqual(await scriptBtn.textContent(), 'Save action scaffold');
   });
 });
 
