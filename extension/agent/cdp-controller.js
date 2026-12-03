@@ -2123,11 +2123,13 @@ export class CdpController {
         const resolved = await this.sendCommand(ownerTarget, 'DOM.resolveNode', { backendNodeId: owner.backendNodeId }, undefined, commandOptions);
         objectId = resolved?.object?.objectId;
         if (objectId) {
-          await this.sendCommand(ownerTarget, 'Runtime.callFunctionOn', {
+          const result = await this.sendCommand(ownerTarget, 'Runtime.callFunctionOn', {
             objectId,
             functionDeclaration: getFrameContextScript(),
             returnByValue: true,
           }, undefined, commandOptions);
+          const frameContext = result?.result?.value;
+          if (frameContext?.clip) return frameContext;
         }
       } catch {
       } finally {
