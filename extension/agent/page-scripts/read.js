@@ -185,7 +185,8 @@ export function buildFindScript(query, storedSecretValues = []) {
     const chosen = candidates.find((item) => item.text.toLowerCase().includes(needle)) || candidates[0];
     const label = chosen ? chosen.text : '';
     const result = { ok: true, listed, blocked, text: clipText(label, 80) };
-    if (chosen && chosen.fieldValue) result.fieldValue = true;
+    const valueMatched = candidates.some((item) => item.fieldValue && item.text.toLowerCase().includes(needle));
+    if ((chosen && chosen.fieldValue) || valueMatched) result.fieldValue = true;
     return result;
   })()`;
 }

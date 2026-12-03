@@ -1474,7 +1474,7 @@ test('fallback find masks a short digit secret beside letters but not inside a l
   assert.equal(found.detail, 'found "PIN(filled, 3 chars) vs 1234 and 코드(filled, 3 chars)를" - listed in the next observation, tagged (found)');
 });
 
-function findValueElement(tag, { value = '', placeholder = '', text = '' } = {}) {
+function findValueElement(tag, { value = '', placeholder = '', ariaLabel = '', text = '' } = {}) {
   const element = {
     nodeType: 1,
     tagName: tag.toUpperCase(),
@@ -1484,7 +1484,10 @@ function findValueElement(tag, { value = '', placeholder = '', text = '' } = {})
     childNodes: [],
     children: [],
     parentElement: null,
-    attrs: placeholder ? { placeholder } : {},
+    attrs: {
+      ...(placeholder ? { placeholder } : {}),
+      ...(ariaLabel ? { 'aria-label': ariaLabel } : {}),
+    },
     getAttribute(name) {
       return Object.prototype.hasOwnProperty.call(this.attrs, name) ? this.attrs[name] : null;
     },
@@ -1546,6 +1549,49 @@ test('fallback find masks a short digit secret inside an input value', async () 
   const found = await controller.find(1, { query: '123' });
   assert.equal(found.ok, true);
   assert.equal(found.detail, 'found "(filled, 3 chars)4" - listed in the next observation, tagged (found)');
+});
+
+test('find field-scrubs a short digit secret when a label repeats the matching input value', async () => {
+  const overlapping = runFindValueScript('123', findValueElement('input', { value: '1234', placeholder: '1234' }));
+  assert.equal(overlapping.text, '1234');
+  assert.equal(overlapping.fieldValue, true);
+  const ariaLabel = runFindValueScript('123', findValueElement('input', { value: '1234', ariaLabel: '1234' }));
+  assert.equal(ariaLabel.text, '1234');
+  assert.equal(ariaLabel.fieldValue, true);
+  const embedded = runFindValueScript('123', findValueElement('input', { value: '123', placeholder: 'order 12345' }));
+  assert.equal(embedded.text, 'order 12345');
+  assert.equal(embedded.fieldValue, true);
+  const labelOnly = runFindValueScript('123', findValueElement('input', { placeholder: '1234' }));
+  assert.equal(labelOnly.text, '1234');
+  assert.equal(labelOnly.fieldValue, undefined);
+  const otherValue = runFindValueScript('123', findValueElement('input', { value: '9999', placeholder: '1234' }));
+  assert.equal(otherValue.text, '1234');
+  assert.equal(otherValue.fieldValue, undefined);
+
+  const findWith = async (result, failIsolatedWorld) => {
+    const { controller } = createObservationHarness({ failIsolatedWorld });
+    controller.rememberStoredSecrets(
+      controller.storedSecretsByTab.get(1), 'pin', ['123'], null, ['login.example.com'],
+    );
+    const evaluate = controller.evaluate;
+    controller.evaluate = (target, expression, options) => {
+      if (String(expression).includes('listed')) return result;
+      return evaluate(target, expression, options);
+    };
+    return controller.find(1, { query: '123' });
+  };
+  const masked = 'found "(filled, 3 chars)4" - listed in the next observation, tagged (found)';
+  assert.equal((await findWith(overlapping, true)).detail, masked);
+  assert.equal((await findWith(overlapping, false)).detail, masked);
+  assert.equal((await findWith(ariaLabel, false)).detail, masked);
+  assert.equal(
+    (await findWith(embedded, true)).detail,
+    'found "order (filled, 3 chars)45" - listed in the next observation, tagged (found)',
+  );
+  assert.equal(
+    (await findWith(labelOnly, true)).detail,
+    'found "1234" - listed in the next observation, tagged (found)',
+  );
 });
 
 test('child-frame fallback find masks a short digit secret inside an input value', async () => {
