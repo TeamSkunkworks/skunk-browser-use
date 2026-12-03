@@ -1474,7 +1474,7 @@ test('fallback find masks a short digit secret beside letters but not inside a l
   assert.equal(found.detail, 'found "PIN(filled, 3 chars) vs 1234 and 코드(filled, 3 chars)를" - listed in the next observation, tagged (found)');
 });
 
-function findValueElement(tag, { value = '', placeholder = '', ariaLabel = '', text = '' } = {}) {
+function findValueElement(tag, { value = '', placeholder = '', ariaLabel = '', text = '', contenteditable } = {}) {
   const element = {
     nodeType: 1,
     tagName: tag.toUpperCase(),
@@ -1487,7 +1487,9 @@ function findValueElement(tag, { value = '', placeholder = '', ariaLabel = '', t
     attrs: {
       ...(placeholder ? { placeholder } : {}),
       ...(ariaLabel ? { 'aria-label': ariaLabel } : {}),
+      ...(contenteditable != null ? { contenteditable } : {}),
     },
+    isContentEditable: contenteditable === '' || contenteditable === 'true' || contenteditable === 'plaintext-only',
     getAttribute(name) {
       return Object.prototype.hasOwnProperty.call(this.attrs, name) ? this.attrs[name] : null;
     },
@@ -1503,7 +1505,9 @@ function findValueElement(tag, { value = '', placeholder = '', ariaLabel = '', t
     scrollIntoView() {},
     matches(selector) {
       if (selector === 'dialog:modal' || selector === ':popover-open') return false;
-      return ['INPUT', 'TEXTAREA', 'BUTTON', 'A', 'SELECT'].includes(this.tagName);
+      if (['INPUT', 'TEXTAREA', 'BUTTON', 'A', 'SELECT'].includes(this.tagName)) return true;
+      const editable = this.getAttribute('contenteditable');
+      return editable === '' || editable === 'true' || editable === 'plaintext-only';
     },
     checkVisibility() {
       return true;
@@ -1512,6 +1516,9 @@ function findValueElement(tag, { value = '', placeholder = '', ariaLabel = '', t
       return { x: 0, y: 0, width: 16, height: 16, top: 0, left: 0, bottom: 16, right: 16 };
     },
   };
+  if (text) {
+    element.childNodes = [{ nodeType: 3, textContent: text, data: text, parentElement: element }];
+  }
   return element;
 }
 
@@ -1627,6 +1634,47 @@ test('find field-scrubs a short secret that crosses the result length limit', as
   unscoped.evaluateScoped = async () => longResult;
   const clipped = await unscoped.find(1, { query: 'b' });
   assert.equal(clipped.detail, `found "${'b'.repeat(80)}" - listed in the next observation, tagged (found)`);
+});
+
+test('find field-scrubs a short digit secret inside a contenteditable value', async () => {
+  const editor = findValueElement('div', { text: '1234', contenteditable: 'true' });
+  const scriptResult = runFindValueScript('123', editor);
+  assert.equal(scriptResult.ok, true);
+  assert.equal(scriptResult.text, '1234');
+  assert.equal(scriptResult.fieldValue, true);
+  const plaintext = runFindValueScript('123', findValueElement('div', { text: '1234', contenteditable: 'plaintext-only' }));
+  assert.equal(plaintext.text, '1234');
+  assert.equal(plaintext.fieldValue, true);
+  const emptyAttr = runFindValueScript('123', findValueElement('div', { text: '1234', contenteditable: '' }));
+  assert.equal(emptyAttr.fieldValue, true);
+  const nested = findValueElement('p', { text: '1234' });
+  nested.isContentEditable = true;
+  const inherited = runFindValueScript('123', nested);
+  assert.equal(inherited.text, '1234');
+  assert.equal(inherited.fieldValue, true);
+  const body = runFindValueScript('123', findValueElement('div', { text: '1234' }));
+  assert.equal(body.text, '1234');
+  assert.equal(body.fieldValue, undefined);
+
+  const findWith = async (result, failIsolatedWorld) => {
+    const { controller } = createObservationHarness({ failIsolatedWorld });
+    controller.rememberStoredSecrets(
+      controller.storedSecretsByTab.get(1), 'pin', ['123'], null, ['login.example.com'],
+    );
+    const evaluate = controller.evaluate;
+    controller.evaluate = (target, expression, options) => {
+      if (String(expression).includes('listed')) return result;
+      return evaluate(target, expression, options);
+    };
+    return controller.find(1, { query: '123' });
+  };
+  const masked = 'found "(filled, 3 chars)4" - listed in the next observation, tagged (found)';
+  assert.equal((await findWith(scriptResult, true)).detail, masked);
+  assert.equal((await findWith(scriptResult, false)).detail, masked);
+  assert.equal(
+    (await findWith(inherited, false)).detail,
+    'found "(filled, 3 chars)4" - scrolled into view',
+  );
 });
 
 test('child-frame fallback find masks a short digit secret inside an input value', async () => {

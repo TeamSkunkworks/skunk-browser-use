@@ -161,8 +161,11 @@ export function buildFindScript(query, storedSecretValues = []) {
     const listed = interactive && !blocked;
     if (listed) el.setAttribute('data-agy-found', '1');
     function isEditableValue(node) {
-      const tag = String(node && node.tagName || '').toUpperCase();
-      return tag === 'INPUT' || tag === 'TEXTAREA';
+      if (!node || node.nodeType !== 1) return false;
+      const tag = String(node.tagName || '').toUpperCase();
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return true;
+      if (node.isContentEditable) return true;
+      return isEditableElement(node);
     }
     function resultFields(node) {
       const editable = isEditableValue(node);
