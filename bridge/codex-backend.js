@@ -264,10 +264,13 @@ function turnUsage(snapshot, previous) {
     if (value === null) return undefined;
     if (value !== undefined) usage[key] = value;
   }
-  if (input !== undefined) usage.totalInputTokens = input;
+  if (input !== undefined) {
+    usage.inputTokens = input;
+    usage.totalInputTokens = input;
+  }
   if (input !== undefined && Number.isSafeInteger(usage.cacheReadTokens) && Number.isSafeInteger(usage.cacheWriteTokens)) {
     const uncachedInput = input - usage.cacheReadTokens - usage.cacheWriteTokens;
-    if (uncachedInput >= 0) usage.inputTokens = uncachedInput;
+    if (uncachedInput >= 0) usage.uncachedInputTokens = uncachedInput;
   }
   if (input !== undefined && usage.outputTokens !== undefined) usage.totalTokens = input + usage.outputTokens;
   return Object.keys(usage).length ? usage : undefined;

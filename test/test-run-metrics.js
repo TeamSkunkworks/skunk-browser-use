@@ -9,11 +9,11 @@ import { AgentLoop } from '../extension/agent/agent-loop.js';
 test('partial usage survives retries, totals and history without manufacturing token counts', () => {
   const first = createStepMetric(1);
   const second = createStepMetric(2);
-  applyBridgeMetrics(first, { usage: { inputTokens: 25, cacheReadTokens: 5, cacheWriteTokens: 2, totalInputTokens: 32, outputTokens: 0, totalTokens: 32 } });
-  accumulateBridgeMetrics(first, { usage: { inputTokens: 7, cacheReadTokens: 2, cacheWriteTokens: 3, totalInputTokens: 12, totalTokens: 7 } });
+  applyBridgeMetrics(first, { usage: { inputTokens: 32, uncachedInputTokens: 25, cacheReadTokens: 5, cacheWriteTokens: 2, totalInputTokens: 32, outputTokens: 0, totalTokens: 32 } });
+  accumulateBridgeMetrics(first, { usage: { inputTokens: 12, uncachedInputTokens: 7, cacheReadTokens: 2, cacheWriteTokens: 3, totalInputTokens: 12, totalTokens: 7 } });
   applyBridgeMetrics(second, { usage: { thinkingTokens: null } });
 
-  assert.deepEqual(first.usage, { inputTokens: 32, cacheReadTokens: 7, cacheWriteTokens: 5, totalInputTokens: 44, outputTokens: 0, totalTokens: 39 });
+  assert.deepEqual(first.usage, { inputTokens: 44, uncachedInputTokens: 32, cacheReadTokens: 7, cacheWriteTokens: 5, totalInputTokens: 44, outputTokens: 0, totalTokens: 39 });
   assert.equal(second.usage, null);
   const steps = [first, second];
   const totals = summarizeRunMetrics(steps);
@@ -29,6 +29,7 @@ test('partial usage survives retries, totals and history without manufacturing t
 
   const record = buildTurnRecord({ metrics });
   assert.ok(!('thinkingTokens' in record.metrics.steps[0].usage));
+  assert.equal(record.metrics.steps[0].usage.uncachedInputTokens, 32);
   assert.ok(!('thinkingTokens' in record.metrics.totals));
   assert.equal(second.usage, null);
 });
@@ -48,19 +49,21 @@ test('a real zero is shown and counted, but a missing total remains unavailable'
   assert.equal(summarizeThread({ turns: [{ metrics }] }).lastTurnTokens, 0);
 });
 
-test('step and total token details follow the current display language', () => {
+test('step and total token details distinguish legacy input from confirmed uncached input', () => {
 
   const usage = { inputTokens: 42, outputTokens: 0, thinkingTokens: 7, cacheReadTokens: 2, cacheWriteTokens: 3, totalInputTokens: 47, totalTokens: 51 };
+  const uncachedUsage = { ...usage, inputTokens: 47, uncachedInputTokens: 42 };
   const metrics = {
-    steps: [{ step: 1, usage }, { step: 2, usage: null }],
-    totals: { tokenReports: 1, ...usage },
+    steps: [{ step: 1, usage }, { step: 2, usage: uncachedUsage }, { step: 3, usage: null }],
+    totals: { tokenReports: 1, ...uncachedUsage },
   };
   setLocale('en');
   try {
     const rows = metricsTableRows(metrics);
-    const expected = 'Uncached input: 42 · Cache read: 2 · Cache write: 3 · Total input: 47 · Output: 0 · Thinking: 7';
-    assert.deepEqual(rows.tokenBreakdowns, [expected, '']);
-    assert.equal(rows.totalTokenBreakdown, expected);
+    const legacy = 'Input: 42 · Cache read: 2 · Cache write: 3 · Total input: 47 · Output: 0 · Thinking: 7';
+    const confirmed = 'Uncached input: 42 · Cache read: 2 · Cache write: 3 · Total input: 47 · Output: 0 · Thinking: 7';
+    assert.deepEqual(rows.tokenBreakdowns, [legacy, confirmed, '']);
+    assert.equal(rows.totalTokenBreakdown, confirmed);
     assert.equal(rows.foot[0], 'Total');
   } finally {
     setLocale('ko');

@@ -48,7 +48,10 @@ function turnUsage(raw) {
   const cacheRead = tokenCount(raw?.cache_read_input_tokens);
   const output = tokenCount(raw?.output_tokens);
   const usage = {};
-  if (input !== undefined) usage.inputTokens = input;
+  if (input !== undefined) {
+    usage.inputTokens = input;
+    usage.uncachedInputTokens = input;
+  }
   if (output !== undefined) usage.outputTokens = output;
   if (cacheRead !== undefined) usage.cacheReadTokens = cacheRead;
   if (cacheWrite !== undefined) usage.cacheWriteTokens = cacheWrite;
