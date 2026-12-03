@@ -1738,8 +1738,11 @@ export class AgentLoop {
           }
         }
         if (this.needsPlanApproval) {
+          const budgetReason = this.tokenBudgetReason();
+          if (budgetReason) return this.stopForTokenBudget(snapshot, budgetReason);
           const planFailure = await this.requestPlanApproval(snapshot, logs, repeat.repeatNote);
           if (this.isStopped) break;
+          if (planFailure?.budgetReason) return this.stopForTokenBudget(snapshot, planFailure.budgetReason);
           if (planFailure && !planFailure.paused) {
             return this.failStepQuery(snapshot, planFailure.error || '행동 결정 실패');
           }
@@ -1771,6 +1774,8 @@ export class AgentLoop {
           continue;
         }
         this.assertRunTimeRemaining();
+        const spentBudgetReason = this.tokenBudgetReason();
+        if (spentBudgetReason) return this.stopForTokenBudget(snapshot, spentBudgetReason);
 
         this.onStatusChange({ status: 'thinking', text: t('run.thinking', { cli: agentCliName(this.backend) }) });
 
@@ -3069,10 +3074,17 @@ export class AgentLoop {
       }
     }
 
+    const tokens = this.queryTokenTotal(bridgeResponse);
+    accumulateBridgeMetrics(activeStepMetric, bridgeResponse);
+    if (tokens !== null && bridgeResponse.usage?.totalTokens == null) {
+      accumulateBridgeMetrics(activeStepMetric, { usage: { totalTokens: tokens } });
+    }
+    this.emitMetrics();
     this.assertRunTimeRemaining();
     if (this.isStopped) return;
-    accumulateBridgeMetrics(activeStepMetric, bridgeResponse);
     const unavailable = this.recordQueryTokens(bridgeResponse, snapshot);
+    const budgetReason = this.tokenBudgetReason();
+    if (budgetReason) return { budgetReason };
     if (bridgeResponse?.success === false) return bridgeResponse;
     if (this.pauseRequested) return;
     if (unavailable && !await this.confirmUnmeteredContinuation(unavailable)) return { error: unavailable };
