@@ -5,6 +5,13 @@ import { CdpController } from '../extension/agent/cdp-controller.js';
 test('key destination is unknown when a closed shadow root holds focus or cannot be read', async () => {
   const controller = new CdpController();
   controller.withSession = (tabId, work) => work({ tabId });
+  controller.focusedElementScope = async (target) => ({
+    target,
+    contextId: 1,
+    objectId: 'host',
+    objectGroup: 'focus',
+    node: { shadowRoots: [{ shadowRootType: 'closed', backendNodeId: 42 }] },
+  });
   let hasInnerFocus;
   controller.sendCommand = async (_target, method, params) => {
     switch (method) {
@@ -36,6 +43,115 @@ test('key destination is unknown when a closed shadow root holds focus or cannot
     hasInnerFocus = undefined;
     assert.equal(await controller.focusedKeyDestination(1, { key }), null);
   }
+});
+
+test('OOPIF console logs use session-scoped execution-context origins and omit unknown origins', async (t) => {
+  const previousChrome = globalThis.chrome;
+  const eventListeners = new Set();
+  globalThis.chrome = {
+    runtime: {},
+    debugger: {
+      attach: async () => {},
+      detach: async () => {},
+      sendCommand: (_target, _method, _params, callback) => callback({}),
+      onEvent: {
+        addListener: (listener) => eventListeners.add(listener),
+        removeListener: (listener) => eventListeners.delete(listener),
+      },
+      onDetach: { addListener() {}, removeListener() {} },
+    },
+  };
+  const controller = new CdpController();
+  t.after(async () => {
+    await controller.endSession();
+    globalThis.chrome = previousChrome;
+  });
+  await controller.beginSession(1);
+  const emit = (source, method, params) => {
+    for (const listener of eventListeners) listener(source, method, params);
+  };
+  emit({ tabId: 1 }, 'Runtime.executionContextCreated', {
+    context: { id: 8, origin: 'https://example.com', auxData: { frameId: 'main-frame' } },
+  });
+  emit({ tabId: 1 }, 'Target.attachedToTarget', {
+    sessionId: 'child-session',
+    targetInfo: { targetId: 'child-frame', type: 'iframe', url: 'https://example.com/start' },
+  });
+  emit({ tabId: 1, sessionId: 'child-session' }, 'Runtime.executionContextCreated', {
+    context: { id: 7, origin: 'https://example.com', auxData: { frameId: 'child-frame' } },
+  });
+  emit({ tabId: 1, sessionId: 'child-session' }, 'Page.frameNavigated', {
+    frame: { id: 'child-frame', url: 'https://outside.test/private' },
+  });
+  emit({ tabId: 1, sessionId: 'child-session' }, 'Runtime.executionContextDestroyed', { executionContextId: 7 });
+  emit({ tabId: 1, sessionId: 'child-session' }, 'Runtime.executionContextCreated', {
+    context: { id: 8, origin: 'https://outside.test', auxData: { frameId: 'child-frame' } },
+  });
+  emit({ tabId: 1 }, 'Runtime.consoleAPICalled', {
+    executionContextId: 8, type: 'log', args: [{ type: 'string', value: 'main log' }],
+  });
+  emit({ tabId: 1, sessionId: 'child-session' }, 'Runtime.consoleAPICalled', {
+    executionContextId: 8, type: 'log', args: [{ type: 'string', value: 'frame log' }],
+  });
+  emit({ tabId: 1, sessionId: 'child-session' }, 'Runtime.consoleAPICalled', {
+    executionContextId: 9, type: 'log', args: [{ type: 'string', value: 'unknown origin log' }],
+  });
+
+  assert.deepEqual(controller.consoleLogs.map(({ text, sourceOrigin }) => ({ text, sourceOrigin })), [
+    { text: 'main log', sourceOrigin: 'https://example.com' },
+    { text: 'frame log', sourceOrigin: 'https://outside.test' },
+  ]);
+});
+
+test('focused document and Enter destination resolve through the focused cross-origin OOPIF', async () => {
+  const controller = new CdpController();
+  const target = { tabId: 1 };
+  const childSession = { sessionId: 'oopif-session', type: 'iframe', frameId: 'child-frame' };
+  const calls = [];
+  controller.withSession = async (_tabId, work) => work(target);
+  controller.frameSessionsFor = () => new Map([[childSession.sessionId, childSession]]);
+  controller.scopeFor = async (scopedTarget) => ({
+    target: scopedTarget,
+    contextId: scopedTarget.sessionId ? 2 : 1,
+  });
+  controller.evaluate = async (scopedTarget) => scopedTarget.sessionId
+    ? { url: 'https://pay.example/checkout', origin: 'https://pay.example' }
+    : { url: 'https://example.com/start', origin: 'https://example.com' };
+  controller.sendCommand = async (scopedTarget, method, params = {}) => {
+    calls.push({ scopedTarget, method, params });
+    if (method === 'Page.getFrameTree') {
+      return scopedTarget.sessionId
+        ? { frameTree: { frame: { id: 'child-frame', url: 'https://pay.example/checkout' } } }
+        : {
+          frameTree: {
+            frame: { id: 'main-frame', url: 'https://example.com/start' },
+            childFrames: [{ frame: { id: 'child-frame', parentId: 'main-frame', url: 'https://pay.example/checkout' } }],
+          },
+        };
+    }
+    if (method === 'Runtime.evaluate') {
+      return { result: { objectId: scopedTarget.sessionId ? 'focused-button' : 'focused-iframe' } };
+    }
+    if (method === 'DOM.describeNode') {
+      return {
+        node: scopedTarget.sessionId
+          ? { nodeName: 'BUTTON', backendNodeId: 22 }
+          : { nodeName: 'IFRAME', backendNodeId: 11 },
+      };
+    }
+    if (method === 'DOM.getFrameOwner') return { backendNodeId: 11 };
+    if (method === 'Runtime.callFunctionOn') return { result: { value: 'https://pay.example/submit' } };
+    return {};
+  };
+
+  assert.deepEqual(await controller.focusedDocumentSource(1), {
+    url: 'https://pay.example/checkout',
+    origin: 'https://pay.example',
+    frameId: 'child-frame',
+    sessionId: 'oopif-session',
+  });
+  assert.equal(await controller.focusedKeyDestination(1, { key: 'Enter' }), 'https://pay.example/submit');
+  assert.ok(calls.some(({ scopedTarget }) => scopedTarget.sessionId === 'oopif-session'));
 });
 
 test('external debugger detach notifies the panel once after clearing the session', async (t) => {

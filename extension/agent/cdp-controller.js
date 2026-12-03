@@ -134,6 +134,13 @@ function networkRequestKey(sessionId, requestId) {
   if (!requestId) return '';
   return sessionId ? `${sessionId}:${requestId}` : requestId;
 }
+function executionContextPrefix(sessionId) {
+  return `${sessionId || ''}\0`;
+}
+
+function executionContextKey(sessionId, contextId) {
+  return `${executionContextPrefix(sessionId)}${contextId}`;
+}
 const SETTLE_TIMEOUT_MS = 3000;
 const SETTLE_REPEAT_TIMEOUT_MS = 1000;
 const SETTLE_STALE_REQUEST_MS = 1000;
@@ -944,6 +951,17 @@ export class CdpController {
       this.retiredExecutionContexts.delete(this.retiredExecutionContexts.values().next().value);
     }
   }
+  clearExecutionContextsForSession(sessionId) {
+    const prefix = executionContextPrefix(sessionId);
+    for (const key of this.frameExecutionContexts) {
+      if (!key.startsWith(prefix)) continue;
+      this.frameExecutionContexts.delete(key);
+      this.retireExecutionContext(key);
+    }
+    for (const key of this.executionContextOrigins.keys()) {
+      if (key.startsWith(prefix)) this.executionContextOrigins.delete(key);
+    }
+  }
 
   pushConsole(level, text, sourceOrigin = '') {
     const redact = this.secretVault.redact;
@@ -1191,36 +1209,35 @@ export class CdpController {
           this.lastNetAt = Date.now();
           return;
         }
-        if (!source.sessionId) {
-          if (method === 'Runtime.executionContextCreated') {
-            const context = params?.context;
-            if (context?.id != null) {
-              this.retiredExecutionContexts.delete(context.id);
-              this.executionContextOrigins.set(context.id, webOriginOf(context.origin));
-              if (context.auxData?.frameId) this.frameExecutionContexts.add(context.id);
-            }
-            return;
+        if (method === 'Runtime.executionContextCreated') {
+          const context = params?.context;
+          if (context?.id != null) {
+            const key = executionContextKey(source.sessionId, context.id);
+            this.retiredExecutionContexts.delete(key);
+            this.executionContextOrigins.set(key, webOriginOf(context.origin));
+            if (context.auxData?.frameId) this.frameExecutionContexts.add(key);
           }
-          if (method === 'Runtime.executionContextDestroyed') {
-            const id = params?.executionContextId;
-            this.executionContextOrigins.delete(id);
-            if (this.frameExecutionContexts.delete(id)) this.retireExecutionContext(id);
-            return;
-          }
-          if (method === 'Runtime.executionContextsCleared') {
-            for (const id of this.frameExecutionContexts) this.retireExecutionContext(id);
-            this.frameExecutionContexts.clear();
-            this.executionContextOrigins.clear();
-            return;
-          }
+          return;
+        }
+        if (method === 'Runtime.executionContextDestroyed') {
+          const key = executionContextKey(source.sessionId, params?.executionContextId);
+          this.executionContextOrigins.delete(key);
+          if (this.frameExecutionContexts.delete(key)) this.retireExecutionContext(key);
+          return;
+        }
+        if (method === 'Runtime.executionContextsCleared') {
+          this.clearExecutionContextsForSession(source.sessionId);
+          return;
         }
         if (method === 'Runtime.consoleAPICalled' || method === 'Runtime.exceptionThrown') {
           const childSession = source.sessionId ? this.childSessions.get(source.sessionId) : null;
           if (source.sessionId && childSession?.type !== 'service_worker' && childSession?.documentLoaderId !== this.mainDocumentLoaderId) return;
           const contextId = method === 'Runtime.consoleAPICalled'
             ? params?.executionContextId : params?.exceptionDetails?.executionContextId;
-          if (!source.sessionId && this.retiredExecutionContexts.has(contextId)) return;
-          const sourceOrigin = this.executionContextOrigins.get(contextId) || webOriginOf(childSession?.url);
+          const contextKey = executionContextKey(source.sessionId, contextId);
+          if (this.retiredExecutionContexts.has(contextKey)) return;
+          const sourceOrigin = this.executionContextOrigins.get(contextKey);
+          if (!sourceOrigin) return;
           if (method === 'Runtime.consoleAPICalled') {
             const type = params?.type || 'log';
             const rawText = formatConsoleArgs(params?.args);
@@ -1424,10 +1441,12 @@ export class CdpController {
           const known = this.childSessions.get(sessionId);
           if (known?.autoAttach) {
             if (info.url) known.url = info.url;
+            if (info.targetId) known.frameId = info.targetId;
             return;
           }
           this.childSessions.set(sessionId, {
             sessionId,
+            frameId: isFrame ? info.targetId || '' : '',
             url: info.url || '',
             type: info.type,
             parentSessionId: source.sessionId,
@@ -1453,6 +1472,7 @@ export class CdpController {
           const detachedId = params?.sessionId;
           if (detachedId) {
             this.childSessions.delete(detachedId);
+            this.clearExecutionContextsForSession(detachedId);
             this.clearSessionRequests(detachedId);
             this.clearPendingDialog({ tabId, sessionId: detachedId });
           }
@@ -1771,6 +1791,7 @@ export class CdpController {
       if (method !== 'Target.attachedToTarget' || !sessionId || params.targetInfo?.type !== 'iframe' || state.children.has(sessionId)) return;
       state.children.set(sessionId, {
         sessionId,
+        frameId: params.targetInfo.targetId || '',
         type: 'iframe',
         url: params.targetInfo.url || '',
         parentSessionId: source.sessionId,
@@ -4093,61 +4114,111 @@ export class CdpController {
     }
   }
 
+  async focusedElementScope(target) {
+    const frameSessions = this.frameSessionsFor(target);
+    let scopedTarget = target;
+    let frameId = '';
+    for (let depth = 0; depth < MAX_CHILD_FRAMES; depth++) {
+      const tree = await this.sendCommand(scopedTarget, 'Page.getFrameTree');
+      const frameTree = tree?.frameTree;
+      const currentFrameId = frameId || frameTree?.frame?.id;
+      if (!currentFrameId) return null;
+      const scoped = await this.scopeFor(scopedTarget, { frameId: currentFrameId });
+      const objectGroup = `agy-focused-element-${crypto.randomUUID()}`;
+      let keepObjectGroup = false;
+      try {
+        const focused = await this.sendCommand(scoped.target, 'Runtime.evaluate', {
+          objectGroup,
+          expression: `(() => {
+            let el = document.activeElement;
+            while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
+            return el || null;
+          })()`,
+          returnByValue: false,
+          ...(scoped.contextId ? { contextId: scoped.contextId } : {}),
+        });
+        const objectId = focused?.result?.objectId;
+        if (focused?.exceptionDetails || !objectId) return null;
+        const { node } = await this.sendCommand(scoped.target, 'DOM.describeNode', { objectId, depth: 0, pierce: true });
+        if (!node) return null;
+        if (!/^(?:iframe|frame)$/i.test(node.nodeName || '')) {
+          const source = await this.evaluate(
+            scoped.target,
+            '({ url: String(location.href), origin: String(location.origin) })',
+            { contextId: scoped.contextId },
+          );
+          if (!source || typeof source.url !== 'string' || typeof source.origin !== 'string') return null;
+          keepObjectGroup = true;
+          return {
+            target: scoped.target,
+            contextId: scoped.contextId,
+            frameId: currentFrameId,
+            objectId,
+            objectGroup,
+            node,
+            source,
+          };
+        }
+        if (!node.backendNodeId) return null;
+        let focusedFrameId = '';
+        for (const child of flattenFrameTree(frameTree).filter((frame) => frame.parentId === currentFrameId)) {
+          const owner = await this.sendCommand(scoped.target, 'DOM.getFrameOwner', { frameId: child.id }).catch(() => null);
+          if (owner?.backendNodeId !== node.backendNodeId) continue;
+          if (focusedFrameId) return null;
+          focusedFrameId = child.id;
+        }
+        if (!focusedFrameId) return null;
+        const childSession = [...(frameSessions?.values() || [])].find(
+          (entry) => isFrameTargetType(entry.type) && entry.frameId === focusedFrameId,
+        );
+        scopedTarget = childSession ? childTarget(target, childSession.sessionId) : scopedTarget;
+        frameId = focusedFrameId;
+      } finally {
+        if (!keepObjectGroup) {
+          await ignoreErrorAsync(() => this.sendCommand(scoped.target, 'Runtime.releaseObjectGroup', { objectGroup }));
+        }
+      }
+    }
+    return null;
+  }
+
   async focusedDocumentSource(tabId) {
     try {
       return await this.withSession(tabId, async (target) => {
-        const source = await this.evaluate(target, `(() => {
-          let el = document.activeElement;
-          while (el) {
-            while (el.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
-            if (!/^(?:iframe|frame)$/i.test(el.tagName)) break;
-            let doc;
-            try { doc = el.contentDocument; } catch { return null; }
-            if (!doc) return null;
-            el = doc.activeElement;
-          }
-          const doc = el?.ownerDocument || document;
-          return { url: String(doc.location.href), origin: String(doc.location.origin) };
-        })()`);
-        return source && typeof source.url === 'string' && typeof source.origin === 'string' ? source : null;
-      });
+        const focused = await this.focusedElementScope(target);
+        if (!focused) return null;
+        try {
+          return {
+            ...focused.source,
+            frameId: focused.frameId,
+            ...(focused.target.sessionId ? { sessionId: focused.target.sessionId } : {}),
+          };
+        } finally {
+          await ignoreErrorAsync(() => this.sendCommand(focused.target, 'Runtime.releaseObjectGroup', {
+            objectGroup: focused.objectGroup,
+          }));
+        }
+      }, { observeFrames: true });
     } catch {
       return null;
     }
   }
+
   async focusedKeyDestination(tabId, { key }) {
     try {
       return await this.withSession(tabId, async (target) => {
-        const objectGroup = `agy-key-destination-${crypto.randomUUID()}`;
+        const focused = await this.focusedElementScope(target);
+        if (!focused) return null;
         try {
-          const focused = await this.sendCommand(target, 'Runtime.evaluate', {
-            objectGroup,
-            expression: `(() => {
-              let el = document.activeElement;
-              while (el) {
-                while (el.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
-                if (!/^(?:iframe|frame)$/i.test(el.tagName)) return el;
-                const doc = el.contentDocument;
-                if (!doc) return null;
-                el = doc.activeElement;
-              }
-              return '';
-            })()`,
-          });
-          if (focused?.exceptionDetails) return null;
-          const objectId = focused?.result?.objectId;
-          if (!objectId) return focused?.result?.value === '' ? '' : null;
-
-          const { node } = await this.sendCommand(target, 'DOM.describeNode', { objectId, depth: 0, pierce: true });
-          if (!node) return null;
-          const closedRoot = node.shadowRoots?.find((root) => root.shadowRootType === 'closed');
+          const closedRoot = focused.node.shadowRoots?.find((root) => root.shadowRootType === 'closed');
           if (closedRoot) {
-            const { object } = await this.sendCommand(target, 'DOM.resolveNode', {
+            const { object } = await this.sendCommand(focused.target, 'DOM.resolveNode', {
               backendNodeId: closedRoot.backendNodeId,
-              objectGroup,
+              objectGroup: focused.objectGroup,
+              ...(focused.contextId ? { executionContextId: focused.contextId } : {}),
             });
             if (!object?.objectId) return null;
-            const innerFocus = await this.sendCommand(target, 'Runtime.callFunctionOn', {
+            const innerFocus = await this.sendCommand(focused.target, 'Runtime.callFunctionOn', {
               objectId: object.objectId,
               functionDeclaration: 'function () { return this.activeElement !== null; }',
               returnByValue: true,
@@ -4155,8 +4226,8 @@ export class CdpController {
             if (innerFocus?.exceptionDetails || innerFocus?.result?.value !== false) return null;
           }
 
-          const destination = await this.sendCommand(target, 'Runtime.callFunctionOn', {
-            objectId,
+          const destination = await this.sendCommand(focused.target, 'Runtime.callFunctionOn', {
+            objectId: focused.objectId,
             functionDeclaration: `function () {
               ${labelHelpersSource()}
               const formAction = resolvedFormActionOf(this);
@@ -4171,9 +4242,11 @@ export class CdpController {
           const value = destination?.result?.value;
           return !destination?.exceptionDetails && typeof value === 'string' ? value : null;
         } finally {
-          await ignoreErrorAsync(() => this.sendCommand(target, 'Runtime.releaseObjectGroup', { objectGroup }));
+          await ignoreErrorAsync(() => this.sendCommand(focused.target, 'Runtime.releaseObjectGroup', {
+            objectGroup: focused.objectGroup,
+          }));
         }
-      });
+      }, { observeFrames: true });
     } catch {
       return null;
     }

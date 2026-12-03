@@ -588,6 +588,27 @@ test('allowlisted MCP find_search rechecks the live child-frame URL after naviga
 });
 
 
+test('allowlisted MCP goals permit Enter in a focused cross-origin frame', async (t) => {
+  const h = harness(t);
+  const source = {
+    url: 'https://pay.example/checkout',
+    origin: 'https://pay.example',
+    frameId: 'payment-frame',
+    sessionId: 'payment-session',
+  };
+  h.frameSources.set(source.sessionId, source);
+  h.cdp.focusedDocumentSource = async () => source;
+  h.cdp.focusedKeyDestination = async () => '';
+  Object.assign(h.loop, {
+    mcpGoal: true,
+    mcpAllowedHosts: ['example.com', 'pay.example'],
+    initialTabId: 1,
+    targetTabId: 1,
+  });
+
+  assert.equal(await h.loop.guardGoalAction({ action: 'press_key', key: 'Enter' }, null), '');
+});
+
 test('MCP actions use browser-resolved destinations from <base> and current frame origin', async (t) => {
   const scenarios = [
     {
