@@ -4470,8 +4470,12 @@ async function reviewSettingsImport(settings, shortcuts, siteNotes, options = {}
   const historyDeletions = await previewHistoryDeletions(settings);
   const scheduleStates = [];
   renderImportedSettings(settings);
-  importReviewStatus.hidden = !options.siteNotesChanged;
-  importReviewStatus.textContent = options.siteNotesChanged ? t('backup.siteNotesChanged') : '';
+  const reviewNotices = [
+    options.siteNotesChanged ? t('backup.siteNotesChanged') : '',
+    options.historyImpactChanged ? t('backup.historyImpactChanged') : '',
+  ].filter(Boolean);
+  importReviewStatus.hidden = reviewNotices.length === 0;
+  importReviewStatus.textContent = reviewNotices.join('\n');
   importHistoryImpact.textContent = historyDeletions
     ? t('backup.historyDeleteImpact', { count: historyDeletions.toLocaleString(numberLocale()) })
     : t('backup.historyNoDeleteImpact');
@@ -4568,6 +4572,7 @@ async function reviewSettingsImport(settings, shortcuts, siteNotes, options = {}
     return { ...item, schedule: { ...item.schedule, enabled: importEnableSchedules.checked && item.schedule.enabled === true } };
   });
   return {
+    historyDeletions,
     shortcuts: selectedShortcuts,
     siteNotes: selectedSiteNotes(),
     existingSiteNotes: existing,
@@ -4598,6 +4603,17 @@ async function handleImportSettingsFile() {
       if (settings.execScope && isWiderScope(settings.execScope, execScope) && !globalThis.confirm(t(`scope.confirm.${settings.execScope}`))) {
         delete settings.execScope;
       }
+      const currentHistoryDeletions = await previewHistoryDeletions(settings);
+      if (currentHistoryDeletions !== reviewed.historyDeletions) {
+        reviewOptions = {
+          selectedShortcutIndexes: reviewed.selectedShortcutIndexes,
+          selectedSiteNoteIndexes: reviewed.selectedSiteNoteIndexes,
+          enableSchedules: reviewed.enableSchedules,
+          siteNotesChanged: reviewOptions?.siteNotesChanged === true,
+          historyImpactChanged: true,
+        };
+        continue;
+      }
       try {
         added = await saveSettingsImport(
           scheduler,
@@ -4614,6 +4630,7 @@ async function handleImportSettingsFile() {
           selectedSiteNoteIndexes: reviewed.selectedSiteNoteIndexes,
           enableSchedules: reviewed.enableSchedules,
           siteNotesChanged: true,
+          historyImpactChanged: reviewOptions?.historyImpactChanged === true,
         };
       }
     }
