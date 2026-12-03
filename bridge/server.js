@@ -879,7 +879,7 @@ async function askSessionAttempts(ws, msg, signal, totals) {
       : (started?.initWaitMs || 0);
     try {
       const carried = { usage: totals.usage, modelMs: totals.modelMs };
-      const result = await session.ask(msg, signal, { sessionMs: () => totals.sessionMs + startupWaitMs(), carried });
+      const result = await session.ask(msg, signal, { sessionMs: () => totals.sessionMs + startupWaitMs(), carried, revives });
       return { ...result, timings: { sessionMs: totals.sessionMs + startupWaitMs(), ...result.timings } };
     } catch (err) {
       totals.sessionMs += startupWaitMs() + (err.startupMs || 0);
@@ -1184,6 +1184,10 @@ wss.on('connection', (ws) => {
         const abortCtrl = queryAbortCtrl;
         const slot = sessionSlot(ws, msg);
         clearIdleClose(ws, slot);
+        const requestId = crypto.randomUUID();
+        const queryLog = { requestId, step, runId: msg.runId, toConsole: false };
+        const phase = msg.planOnly === true ? 'plan' : (msg.resultSchemaError ? 'correction' : 'action');
+        devLog('query started', '', { ...queryLog, kind: 'query.start', data: { phase } });
 
         let queueMs = 0;
         try {
@@ -1220,6 +1224,7 @@ wss.on('connection', (ws) => {
           console.log(`[Bridge] Querying ${msg.backend} session (${model || 'auto'}${scopeNote}) for step ${step} on ${publicPageUrl(msg.url)}`);
           const result = await askSession(ws, {
             ...msg,
+            requestId,
             siteTools: restriction ? undefined : msg.siteTools,
             screenshot: screenshot.images[0] ?? null,
             mcpAllowedHosts: restriction?.allowedHosts,
@@ -1252,6 +1257,7 @@ wss.on('connection', (ws) => {
               timings,
             }));
           }
+          devLog('query succeeded', '', { ...queryLog, kind: 'query.result', data: { success: true, done: finished } });
           const keepsConversation = Boolean(msg.conversationId) && slot.get(ws)?.conversationId === msg.conversationId;
           if (finished && !keepsConversation) {
             await closeSession(ws, slot, Boolean(msg.conversationId));
@@ -1292,6 +1298,7 @@ wss.on('connection', (ws) => {
           const authFailed = !aborted && (err?.code === 'AGENT_NOT_LOGGED_IN'
             || (msg.backend === 'agy' && isAgyLoginFailure(error)));
           const usage = err?.usage || null;
+          devLog('query failed', '', { ...queryLog, kind: 'query.result', data: { success: false } });
           const timings = { queueMs, sessionMs: err?.timings?.sessionMs || 0, modelMs: err?.timings?.modelMs || 0 };
           if (aborted) {
             console.log(`[Bridge] Step ${step ?? '?'} ${paused ? 'paused' : 'aborted'}`);
@@ -1299,6 +1306,7 @@ wss.on('connection', (ws) => {
               kind: 'error',
               step,
               runId: msg?.runId,
+              requestId,
               aborted: true,
               usage,
               timings,
@@ -1314,6 +1322,7 @@ wss.on('connection', (ws) => {
               kind: 'error',
               step,
               runId: msg?.runId,
+              requestId,
               usage,
               timings,
               toConsole: false,

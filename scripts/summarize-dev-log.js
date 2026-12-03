@@ -68,6 +68,7 @@ export async function summarize(lines, { since = -Infinity, cumulativeUsage = fa
     let event;
     try { event = JSON.parse(line); } catch { malformed++; continue; }
     if (!event || typeof event.runId !== 'string' || !Number.isInteger(event.step) || event.step < 1) continue;
+    if (queryKinds.has(event.kind)) continue;
     const time = Date.parse(event.ts);
     if (!Number.isFinite(time)) continue;
     if (!runs.has(event.runId)) runs.set(event.runId, new Map());
@@ -153,12 +154,84 @@ export function formatSummary(summary) {
   return lines.join('\n');
 }
 
+const queryKinds = new Set(['query.start', 'query.attempt', 'query.result']);
+const usageFields = ['totalTokens', 'inputTokens', 'outputTokens', 'thinkingTokens', 'cacheReadTokens'];
+
+async function summarizeRunUsage(lines, { since = -Infinity } = {}) {
+  const queries = new Map();
+  for await (const line of lines) {
+    let event;
+    try { event = JSON.parse(line); } catch { continue; }
+    if (!queryKinds.has(event?.kind) || !event.runId || !event.requestId) continue;
+    const ts = Date.parse(event.ts);
+    if (!Number.isFinite(ts)) continue;
+    if (!queries.has(event.requestId)) {
+      queries.set(event.requestId, { runId: event.runId, ts, started: false, attempts: new Map(), result: null });
+    }
+    const query = queries.get(event.requestId);
+    query.ts = Math.min(query.ts, ts);
+    if (event.kind === 'query.start') query.started = true;
+    else if (event.kind === 'query.result') query.result ??= event.data;
+    else {
+      const key = `${event.data?.revives}:${event.attempt}`;
+      if (!query.attempts.has(key)) query.attempts.set(key, event.usage);
+    }
+  }
+
+  const runs = new Map();
+  for (const query of queries.values()) {
+    if (query.ts < since) continue;
+    if (!runs.has(query.runId)) {
+      runs.set(query.runId, { queries: 0, succeeded: 0, done: false, attempts: 0, unreportedAttempts: 0, incompleteQueries: 0, usage: {} });
+    }
+    const run = runs.get(query.runId);
+    run.queries++;
+    if (query.result?.success === true) {
+      run.succeeded++;
+      run.done ||= query.result.done === true;
+    }
+    run.attempts += query.attempts.size;
+    let incomplete = !query.started || !query.result || !query.attempts.size;
+    for (const usage of query.attempts.values()) {
+      let reported = false;
+      for (const key of usageFields) {
+        if (!numeric(usage?.[key])) continue;
+        reported = true;
+        run.usage[key] = (run.usage[key] ?? 0) + usage[key];
+      }
+      if (!reported) {
+        run.unreportedAttempts++;
+        incomplete = true;
+      }
+    }
+    if (incomplete) run.incompleteQueries++;
+  }
+  return runs;
+}
+
+function formatRunUsage(runs) {
+  const rate = (n, total) => total ? `${(100 * n / total).toFixed(1)}% (${n}/${total})` : 'N/A';
+  const rows = [
+    `실행 완료율 (브리지에서 done 수락): ${rate([...runs.values()].filter((run) => run.done).length, runs.size)}`,
+    'runId | 완료 | 질의 성공률 | 시도 | 사용량 미보고 시도 | 집계 불완전 질의 | 총 토큰 | 입력 | 출력 | 사고 | 캐시 읽기',
+  ];
+  for (const [runId, run] of runs) {
+    rows.push([
+      JSON.stringify(runId), run.done ? '예' : '아니요', rate(run.succeeded, run.queries), run.attempts,
+      run.unreportedAttempts, run.incompleteQueries, ...usageFields.map((key) => run.usage[key] ?? 'N/A'),
+    ].join(' | '));
+  }
+  if (!runs.size) rows.push('집계할 질의 기록이 없습니다. 이 모드는 query.* 이벤트가 있는 로그를 사용합니다.');
+  return rows.join('\n');
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const argv = process.argv.slice(2);
     const cumulativeUsage = argv.includes('--cumulative-usage');
     const skipRotated = argv.includes('--skip-rotated');
-    const args = argv.filter((arg) => arg !== '--cumulative-usage' && arg !== '--skip-rotated');
+    const runUsage = argv.includes('--run-usage');
+    const args = argv.filter((arg) => !['--cumulative-usage', '--skip-rotated', '--run-usage'].includes(arg));
     const sinceIndex = args.indexOf('--since');
     let since = -Infinity;
     if (sinceIndex !== -1) {
@@ -166,11 +239,15 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       if (!Number.isFinite(since)) throw new Error('Invalid --since timestamp');
       args.splice(sinceIndex, 2);
     }
-    if (args.length > 1 || args.some((arg) => arg.startsWith('--'))) throw new Error('Usage: npm run measure:log -- [path] [--since ISO-date] [--cumulative-usage] [--skip-rotated]');
+    if (args.length > 1 || args.some((arg) => arg.startsWith('--'))) throw new Error('Usage: npm run measure:log -- [path] [--since ISO-date] [--cumulative-usage | --run-usage] [--skip-rotated]');
+    if (runUsage && cumulativeUsage) throw new Error('--run-usage cannot be combined with --cumulative-usage');
     const files = await logFiles(args[0] || process.env.AGY_BRIDGE_DEV_LOG || 'bridge/dev.log.jsonl', { skipRotated });
-    const summary = await summarize(logLines(files), { since, cumulativeUsage });
+    const lines = logLines(files);
+    const output = runUsage
+      ? formatRunUsage(await summarizeRunUsage(lines, { since }))
+      : formatSummary(await summarize(lines, { since, cumulativeUsage }));
     console.log(`읽은 파일: ${files.join(', ')}`);
-    console.log(formatSummary(summary));
+    console.log(output);
   } catch (error) {
     console.error(`로그 집계 실패: ${error.code || error.message}`);
     process.exitCode = 1;

@@ -2311,6 +2311,30 @@ run('대화상자(confirm·alert·prompt)가 떠도 click과 스냅샷이 즉시
   }),
 );
 
+run('사이트 격리 iframe의 본문을 관찰하고 관찰한 버튼을 클릭한다 (#1293)', () =>
+  withExtensionController('/iframe-cross-host', async ({ page, extensionPage }) => {
+    const button = page.frameLocator('iframe').locator('#pay');
+    await button.evaluate((el) => el.addEventListener('click', () => { el.textContent = '결제 완료'; }));
+    await page.bringToFront();
+    await waitUntil(() => extensionPage.evaluate(() => {
+      const { ctl } = globalThis.__extWorkerTest;
+      return Array.from(ctl.childSessions.values()).some((child) => child.type === 'iframe');
+    }), '교차 사이트 iframe의 CDP 세션이 연결되지 않음');
+
+    const result = await extensionPage.evaluate(async () => {
+      const { ctl, tabId } = globalThis.__extWorkerTest;
+      const snapshot = await ctl.takeSnapshot(tabId, { vision: false });
+      const pay = snapshot.interactiveElements.find((el) => el.text === '결제');
+      const clicked = pay?.sessionId ? await ctl.click(tabId, { ref: pay.ref, frameId: pay.frameId, sessionId: pay.sessionId }) : null;
+      return { text: snapshot.visibleText, sessionId: pay?.sessionId, clicked };
+    });
+    assert.ok(result.text.includes('카드 정보를 입력해 주세요'), result.text);
+    assert.ok(result.sessionId, '교차 사이트 iframe의 버튼에 자식 세션이 없음');
+    assert.equal(result.clicked?.ok, true, JSON.stringify(result.clicked));
+    assert.equal(await button.textContent(), '결제 완료');
+  }, { args: ['--site-per-process'], executablePath: process.env.CHROMIUM_125_EXECUTABLE }),
+);
+
 run('교차 사이트 iframe의 alert를 dialog 액션으로 닫으면 부모 페이지 클릭을 이어갈 수 있다', () =>
   withExtensionController('/quiet', async ({ page, extensionPage }) => {
     page.on('dialog', () => {});
@@ -6333,7 +6357,7 @@ async function withExtensionController(initialPath, scenario, options = {}) {
   try {
     userDataDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'agy-worker-log-'));
     context = await chromium.launchPersistentContext(userDataDir, {
-      channel: 'chromium',
+      ...(options.executablePath ? { executablePath: options.executablePath } : { channel: 'chromium' }),
       headless: true,
       args: [
         '--headless=new',
