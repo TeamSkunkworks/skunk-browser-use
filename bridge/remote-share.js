@@ -271,8 +271,17 @@ async function targetIsRemote(link, parent, driveTypeOf, depth, seen) {
 }
 
 async function pathHasRemoteLink(target, driveTypeOf, depth = 0, seen = new Set()) {
-  const value = normalizedWin32(target);
-  if (isDirectRemoteShare(value)) return true;
+  const original = normalizedWin32(target);
+  const value = path.win32.normalize(original);
+  if (isDirectRemoteShare(original) || isDirectRemoteShare(value)) return true;
+  if (isRootedWithoutDrive(original) || isRootedWithoutDrive(value)) return true;
+  if (original === value) return pathComponentsHaveRemoteLink(value, driveTypeOf, depth, seen);
+  const normalizedSeen = new Set(seen);
+  if (await pathComponentsHaveRemoteLink(original, driveTypeOf, depth, seen)) return true;
+  return pathComponentsHaveRemoteLink(value, driveTypeOf, depth, normalizedSeen);
+}
+
+async function pathComponentsHaveRemoteLink(value, driveTypeOf, depth, seen) {
   const { root, parts } = splitRoot(value);
   if (!root) return false;
   let current = root;

@@ -1758,6 +1758,11 @@ async function testRootedLinkUsesParentDrive() {
   };
   fs.promises.lstat = async (target, ...args) => {
     const key = winPathKey(target);
+    if (key === winPathKey(`${parentLetter}:\\missing`)) {
+      const error = new Error('missing test component');
+      error.code = 'ENOENT';
+      throw error;
+    }
     if (isJunctionChild(target)) {
       followed.push(`lstat ${target}`);
       throw new Error(`followed remote junction via lstat: ${target}`);
@@ -1800,6 +1805,30 @@ async function testRootedLinkUsesParentDrive() {
       dir = fs.mkdtempSync(path.join(os.tmpdir(), 'remote-rooted-'));
       via = path.join(dir, 'rooted.link');
       const tempLetter = path.win32.parse(dir).root[0].toUpperCase();
+      inspected.length = 0;
+      followed.length = 0;
+      for (const action of ['read_file', 'list_dir']) {
+        await assert.rejects(
+          runLocalAction({ action, path: rooted }, { scope: 'local-read', driveTypeOf }),
+          /remote share/,
+          `${action} ${rooted}`,
+        );
+      }
+      assert.equal(inspected.length, 0, inspected.join('\n'));
+      assert.equal(followed.length, 0, followed.join('\n'));
+      const traversal = `${parentLetter}:\\missing\\..\\${marker}\\secret.txt`;
+      for (const action of ['read_file', 'list_dir']) {
+        await assert.rejects(
+          runLocalAction({ action, path: traversal }, { scope: 'local-read', driveTypeOf }),
+          /remote share/,
+          `${action} ${traversal}`,
+        );
+      }
+      assert.ok(
+        inspected.some((item) => winPathKey(item) === winPathKey(junction)),
+        `normalized path did not inspect the junction: ${inspected.join(', ')}`,
+      );
+      assert.equal(followed.length, 0, followed.join('\n'));
       inspected.length = 0;
       followed.length = 0;
       await assert.rejects(
