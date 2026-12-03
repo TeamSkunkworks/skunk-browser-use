@@ -16845,6 +16845,97 @@ async function testLoopFailureCapAndScheduledCaps() {
   console.log('OK Consecutive failure abortion and scheduled limits verified.');
 }
 
+async function testRunTimeoutBlocksLateBrowserRequests() {
+  const previousChrome = globalThis.chrome;
+  const tab = { id: 1, windowId: 1, url: 'https://example.com/' };
+  const spawned = { id: 2, windowId: 1, openerTabId: tab.id, url: 'https://example.com/new' };
+  try {
+    for (const phase of ['read', 'extract_table', 'close_tab', 'new_tab', 'document', 'snapshot', 'startup_tabs', 'follow_tabs', 'stop_follow_tabs']) {
+      const pending = Promise.withResolvers();
+      const requests = [];
+      let blocked = false;
+      let actionReady = false;
+      let attaches = 0;
+      const block = () => {
+        blocked = true;
+        return pending.promise;
+      };
+      const record = (name) => () => {
+        requests.push(name);
+        return Promise.resolve({ ok: true });
+      };
+      globalThis.chrome = {
+        tabs: {
+          get: () => actionReady && !phase.endsWith('_tabs') ? block() : Promise.resolve(tab),
+          query: () => {
+            if (phase === 'startup_tabs' || (actionReady && phase.endsWith('follow_tabs'))) {
+              if (phase === 'stop_follow_tabs') queueMicrotask(() => loop.stop());
+              return block();
+            }
+            return Promise.resolve([tab]);
+          },
+          update: record('activate tab'),
+          remove: record('remove tab'),
+          create: record('create tab'),
+        },
+        windows: { get: record('get window') },
+      };
+      const loop = new AgentLoop({
+        maxDurationMs: 120,
+        cdpController: {
+          beginSession: async () => {
+            attaches += 1;
+            if (phase === 'document' || (phase === 'snapshot' && attaches === 2)) {
+              await block();
+              return 1;
+            }
+            return 1;
+          },
+          endSession: async () => {},
+          readMainDocument: phase === 'document' ? record('read document') : undefined,
+          takeSnapshot: phase === 'document' || phase === 'snapshot'
+            ? record('take snapshot')
+            : async () => ({ url: tab.url, title: 'Example', visibleText: 'Example', interactiveElements: [] }),
+          readText: record('read text'),
+          extractTable: record('extract table'),
+        },
+      });
+      let watchdog;
+      try {
+        const result = await Promise.race([
+          loop.start({
+            goal: 'Test the execution deadline',
+            targetTabId: tab.id,
+            vision: false,
+            bridgeClient: {
+              async queryAction() {
+                actionReady = true;
+                return { success: true, action: { action: phase.endsWith('_tabs') ? 'snapshot' : phase, url: tab.url } };
+              },
+            },
+          }),
+          new Promise((_, reject) => {
+            watchdog = setTimeout(() => reject(new Error(`${phase} did not stop while its request was pending`)), 1000);
+          }),
+        ]);
+        assert.equal(blocked, true, phase);
+        assert.equal(result.outcome, phase === 'stop_follow_tabs' ? 'stopped' : 'paused_time', phase);
+        assert.equal(loop.isStopped, true, phase);
+      } finally {
+        clearTimeout(watchdog);
+        pending.resolve(phase.endsWith('_tabs') ? [tab, spawned] : tab);
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      assert.deepEqual(requests, [], phase);
+      assert.equal(loop.targetTabId, tab.id, phase);
+      assert.equal(loop.openedTabIds.has(spawned.id), false, phase);
+      assert.equal(loop.knownTabIds.has(spawned.id), false, phase);
+    }
+  } finally {
+    globalThis.chrome = previousChrome;
+  }
+}
+
 async function testLongCallToolFailureStaysBounded() {
   console.log('\n[TEST] A long call_tool exception stays within the failure reason cap...');
   const previousChrome = globalThis.chrome;
@@ -25561,6 +25652,7 @@ const TEST_SUITES = [
     testModelAndEffortAreIndependent,
     testDefaultModelFollowsNewerListing,
     testLoopFailureCapAndScheduledCaps,
+    testRunTimeoutBlocksLateBrowserRequests,
     testLongCallToolFailureStaysBounded,
     testUnchangingRepetitionAndInteractiveCaps,
     testDoneAnswerWithoutResultSchemaUsesReason,

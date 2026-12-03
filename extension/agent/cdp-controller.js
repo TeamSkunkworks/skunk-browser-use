@@ -853,6 +853,17 @@ export function scrubSnapshotOutput(snapshot, secretEntries = [], isolated = fal
   };
 }
 
+const targetGuards = new WeakMap();
+
+function guardedTarget(target, assertActive) {
+  if (assertActive) targetGuards.set(target, assertActive);
+  return target;
+}
+
+function childTarget(target, sessionId) {
+  return guardedTarget({ tabId: target.tabId, sessionId }, targetGuards.get(target));
+}
+
 export class CdpController {
   constructor() {
     this.secretVault = createSecretVault([]);
@@ -1023,7 +1034,7 @@ export class CdpController {
     return keyed[0];
   }
 
-  async beginSession(tabId, { dialogScopeError } = {}) {
+  async beginSession(tabId, { dialogScopeError, assertActive } = {}) {
     this.panelShotTimeouts = 0;
     if (typeof chrome === 'undefined' || !chrome.debugger) {
       throw new Error('chrome.debugger API not available');
@@ -1032,17 +1043,32 @@ export class CdpController {
     if (this.session?.tabId === tabId) {
       this.session.token = token;
       this.session.dialogScopeError = dialogScopeError;
+      this.session.target = guardedTarget({ tabId }, assertActive);
       return token;
     }
 
     await this.endSession();
-    const target = { tabId };
+    if (this.sessionDetach) await this.sessionDetach;
+    assertActive?.();
+    const target = guardedTarget({ tabId }, assertActive);
+    let abandoned = false;
     try {
-      await this.invokeDebugger(() => chrome.debugger.attach(target, '1.3'), 'attach');
+      await this.invokeDebugger(async () => {
+        assertActive?.();
+        await chrome.debugger.attach(target, '1.3');
+        if (abandoned) await ignoreErrorAsync(() => chrome.debugger.detach(target));
+      }, 'attach');
     } catch (err) {
+      abandoned = true;
       const msg = String(err?.message || err);
       if (!/already/i.test(msg)) throw err;
       throw new Error(`다른 확장이나 도구가 이 탭을 제어하고 있어 디버거를 연결할 수 없습니다: ${msg}`);
+    }
+    try {
+      assertActive?.();
+    } catch (error) {
+      await ignoreErrorAsync(() => this.invokeDebugger(() => chrome.debugger.detach(target), 'detach'));
+      throw error;
     }
     const session = { tabId, target, token, dialogScopeError };
     this.session = session;
@@ -1371,7 +1397,7 @@ export class CdpController {
               : this.mainDocumentLoaderId,
             autoAttach: true,
           });
-          const child = { tabId, sessionId };
+          const child = childTarget(session.target, sessionId);
           this.sendCommand(child, 'Runtime.enable').catch(logIgnored);
           this.sendCommand(child, 'Network.enable').catch(logIgnored);
           if (!isWorker) {
@@ -1409,6 +1435,12 @@ export class CdpController {
     if (typeof chrome !== 'undefined' && chrome.tabs?.onCreated?.addListener) {
       this._boundTabCreated = (tab) => {
         if (!tab || !Number.isInteger(tab.id)) return;
+        if (this.session !== session) return;
+        try {
+          targetGuards.get(session.target)?.();
+        } catch {
+          return;
+        }
         if (tab.openerTabId === tabId || this.popupTabs?.has(tab.openerTabId)) {
           const initialUrl = tab.url || tab.pendingUrl || '';
           if (initialUrl) this.popupTabUrls?.set(tab.id, initialUrl);
@@ -1426,8 +1458,11 @@ export class CdpController {
     }
 
     await this.sendCommand(target, 'Page.enable').catch(logIgnored);
+    assertActive?.();
     await this.sendCommand(target, 'Runtime.enable').catch(logIgnored);
+    assertActive?.();
     await this.sendCommand(target, 'Network.enable').catch(logIgnored);
+    assertActive?.();
     await this.sendCommand(target, 'Target.setAutoAttach', {
       autoAttach: true,
       waitForDebuggerOnStart: false,
@@ -1506,13 +1541,15 @@ export class CdpController {
   async attachPopupTab(popupTabId, ownerTabId, session) {
     if (!Number.isInteger(popupTabId) || popupTabId === ownerTabId) return;
     if (!this.session || this.session !== session || this.session.tabId !== ownerTabId) return;
+    const assertActive = targetGuards.get(session.target);
     if (this.popupTabs.has(popupTabId)) return;
     this.popupTabs.add(popupTabId);
-    const target = { tabId: popupTabId };
+    const target = guardedTarget({ tabId: popupTabId }, assertActive);
     let abandoned = false;
     let attachedByUs = false;
     try {
       await this.invokeDebugger(async () => {
+        assertActive?.();
         await chrome.debugger.attach(target, '1.3');
         if (abandoned) {
           await ignoreErrorAsync(() => chrome.debugger.detach(target));
@@ -1532,6 +1569,13 @@ export class CdpController {
     if (!this.session || this.session !== session || this.session.tabId !== ownerTabId || !this.popupTabs.has(popupTabId)) {
       this.popupTabs.delete(popupTabId);
       this.popupTabUrls?.delete(popupTabId);
+      if (attachedByUs) await ignoreErrorAsync(() => chrome.debugger.detach(target));
+      return;
+    }
+    try {
+      assertActive?.();
+    } catch {
+      this.forgetPopupTab(popupTabId);
       if (attachedByUs) await ignoreErrorAsync(() => chrome.debugger.detach(target));
       return;
     }
@@ -1624,16 +1668,23 @@ export class CdpController {
   async endSession(token) {
     if (token != null && this.session && this.session.token !== token) return;
     const session = this.session;
-    if (session) await ignoreErrorAsync(() => this.clearRefs(session.target));
-    if (this.session !== session) return;
+    const sessionToken = session?.token;
+    if (session) await ignoreErrorAsync(() => this.clearRefs({ tabId: session.tabId }));
+    if (this.session !== session || session?.token !== sessionToken) return;
     const popupTabIds = [...(this.popupTabs || [])];
     this.forgetDebuggerListeners();
     if (!session) return;
     this.clearAttachedSession();
-    await Promise.all([
+    const detaching = Promise.all([
       ignoreErrorAsync(() => this.invokeDebugger(() => chrome.debugger.detach(session.target), 'detach')),
-      ...popupTabIds.map((popupTabId) => ignoreErrorAsync(() => chrome.debugger.detach({ tabId: popupTabId }))),
+      ...popupTabIds.map((popupTabId) => ignoreErrorAsync(() => this.invokeDebugger(() => chrome.debugger.detach({ tabId: popupTabId }), 'detach'))),
     ]);
+    this.sessionDetach = detaching;
+    try {
+      await detaching;
+    } finally {
+      if (this.sessionDetach === detaching) this.sessionDetach = null;
+    }
     this.onSessionChange?.(session.tabId, false);
   }
 
@@ -1641,10 +1692,12 @@ export class CdpController {
     if (typeof chrome === 'undefined' || !chrome.debugger) {
       throw new Error('chrome.debugger API not available');
     }
-    const target = { tabId };
+    const assertActive = this.runAssertActive;
+    const target = guardedTarget({ tabId }, assertActive);
     let abandoned = false;
     try {
       await this.invokeDebugger(async () => {
+        assertActive?.();
         await chrome.debugger.attach(target, '1.3');
         if (abandoned) await ignoreErrorAsync(() => chrome.debugger.detach(target));
       }, 'attach', options);
@@ -1653,6 +1706,7 @@ export class CdpController {
       throw err;
     }
     try {
+      assertActive?.();
       return await (options.observeFrames ? this.observeTemporaryFrames(target, () => fn(target)) : fn(target));
     } finally {
       const detaching = Promise.resolve().then(() => chrome.debugger.detach(target));
@@ -1682,7 +1736,7 @@ export class CdpController {
         url: params.targetInfo.url || '',
         parentSessionId: source.sessionId,
       });
-      const setup = enable({ tabId: target.tabId, sessionId });
+      const setup = enable(childTarget(target, sessionId));
       pending.add(setup);
       void setup.then(() => pending.delete(setup));
     };
@@ -1695,6 +1749,7 @@ export class CdpController {
       } else {
         state.incomplete = true;
       }
+      targetGuards.get(target)?.();
       return await capture();
     } finally {
       events?.removeListener?.(onEvent);
@@ -1744,6 +1799,7 @@ export class CdpController {
       }
     };
     if (this.session?.tabId === tabId) {
+      targetGuards.get(this.session.target)?.();
       return guarded(this.session.target);
     }
     return this.withDebugger(tabId, guarded, options);
@@ -1782,6 +1838,7 @@ export class CdpController {
 
   sendCommand(target, method, params = {}, timeoutMs = this.commandTimeoutMs, { deadline, signal, allowDuringDialog } = {}) {
     return new Promise((resolve, reject) => {
+      if (method !== 'IO.close') targetGuards.get(target)?.();
       const remaining = deadline === undefined ? Infinity : deadline - Date.now();
       const timeoutError = () => {
         const error = new Error(`CDP 응답 시간 초과: ${method}`);
@@ -2037,7 +2094,7 @@ export class CdpController {
   async localFrameContext(target, frameId) {
     const targets = [target, ...Array.from(this.frameSessionsFor(target)?.values() || [])
       .filter((child) => child.type === 'iframe' && child.sessionId !== target.sessionId)
-      .map((child) => ({ tabId: target.tabId, sessionId: child.sessionId }))];
+      .map((child) => childTarget(target, child.sessionId))];
     for (const ownerTarget of targets) {
       let owner;
       try {
@@ -2230,7 +2287,7 @@ export class CdpController {
       return cand.frameUrl || cand.frame?.id || cand.child?.sessionId || 'frame';
     };
 
-    const childScope = (sessionId) => ({ target: { tabId: target.tabId, sessionId }, contextId: undefined });
+    const childScope = (sessionId) => ({ target: childTarget(target, sessionId), contextId: undefined });
 
     const resolveScope = async (cand) => {
       if (cand.type === 'childSession') {
@@ -2825,6 +2882,7 @@ export class CdpController {
   }
 
   async dialogSnapshot(tabId, target) {
+    if (target) targetGuards.get(target)?.();
     let url = '';
     let title = '';
     if (typeof chrome !== 'undefined' && chrome.tabs?.get) {
@@ -3030,7 +3088,7 @@ export class CdpController {
   }
 
   async scopeFor(target, { sessionId, frameId, allowMainWorld = true, deadline, signal } = {}) {
-    const scopedTarget = sessionId ? { tabId: target.tabId, sessionId } : target;
+    const scopedTarget = sessionId ? childTarget(target, sessionId) : target;
     if (sessionId && !frameId) return { target: scopedTarget, contextId: undefined, local: true };
     try {
       const targetFrameId = frameId || (await this.sendCommand(target, 'Page.getFrameTree', {}, this.commandTimeoutMs, { deadline, signal }))?.frameTree?.frame?.id;
@@ -3664,7 +3722,7 @@ export class CdpController {
     }
     return this.withSession(tabId, async (target) => {
       if (sessionId && !frameId) {
-        const tree = await this.sendCommand({ tabId: target.tabId, sessionId }, 'Page.getFrameTree', {}).catch((err) => {
+        const tree = await this.sendCommand(childTarget(target, sessionId), 'Page.getFrameTree', {}).catch((err) => {
           if (err?.isDialogOpened) throw err;
           return null;
         });
@@ -4777,6 +4835,7 @@ export class CdpController {
         new Promise((resolve) => { probeTimer = setTimeout(resolve, limit - (Date.now() - started), false); }),
       ]);
       clearTimeout(probeTimer);
+      targetGuards.get(target)?.();
       const outcome = hidden
         ? await this.settleHiddenPage(target, { since, quietMs, started, limit })
         : await this.settleVisiblePage(target, { since, quietMs, started, limit });
@@ -4793,6 +4852,7 @@ export class CdpController {
     );
     const pause = () => new Promise((resolve) => setTimeout(resolve, SETTLE_POLL_MS));
     while (Date.now() - started < limit) {
+      targetGuards.get(target)?.();
       if (this.hasBlockingDialog()) return 'dialog';
       const now = Date.now();
       const inflight = this.blockingRequestCount({ since, now });
@@ -4819,6 +4879,7 @@ export class CdpController {
         cleanup = Boolean(err?.isCommandTimeout);
       }
       while (Date.now() < deadline) {
+        targetGuards.get(target)?.();
         if (this.hasBlockingDialog()) {
           outcome = 'dialog';
           break;
@@ -4860,6 +4921,7 @@ export class CdpController {
     if (!this.session || this.session.tabId !== tabId) {
       return { ok: false, reason: !this.session ? 'no_session' : 'tab_mismatch' };
     }
+    targetGuards.get(this.session.target)?.();
     const entry = this.currentPendingDialogEntry();
     const scopeError = this.pendingDialogScopeError(entry);
     if (scopeError) return { ok: false, reason: scopeError };
@@ -4915,6 +4977,7 @@ export class CdpController {
           ));
         }
         signal?.throwIfAborted();
+        targetGuards.get(target)?.();
         if (!byteLength) return { ok: false, reason: 'pdf_failed' };
 
         let targetUrl = '';
@@ -4933,6 +4996,7 @@ export class CdpController {
         }
 
         signal?.throwIfAborted();
+        targetGuards.get(target)?.();
         const pages = countPdfPages(chunks.join(''));
         const bytes = new Uint8Array(byteLength);
         let offset = 0;
@@ -4965,7 +5029,8 @@ export class CdpController {
     });
   }
 
-  async saveDownload(tabId, { content, format, filename, maxBytes } = {}) {
+  async saveDownload(tabId, { content, format, filename, maxBytes, signal } = {}) {
+    const assertActive = this.runAssertActive;
     const fmt = String(format || '').trim().toLowerCase();
     const mimeType = DOWNLOAD_MIME_TYPES[fmt];
     if (!mimeType) return { ok: false, reason: 'bad_format' };
@@ -4985,6 +5050,8 @@ export class CdpController {
         targetTitle = tab.title || '';
       }
     }
+    signal?.throwIfAborted();
+    assertActive?.();
     const safeName = sanitizeDownloadFilename(filename, fmt, targetTitle);
     const blob = typeof Blob !== 'undefined'
       ? new Blob([payload], { type: mimeType })
