@@ -231,10 +231,13 @@ export function createScheduledRunner({
   }
 
   async function submitScheduledRun(shortcut, shortcutId, text, { onStarted, onRefused }) {
-    const replayPath = shortcut.replayPath && !shortcut.resultSchema ? shortcut.replayPath : null;
-    const replayInputs = replayPath
-      ? shortcutReplayInputs(shortcut.prompt, {}, replayInputSlots(replayPath))
+    const candidateReplayPath = shortcut.replayPath && !shortcut.resultSchema ? shortcut.replayPath : null;
+    const replayInputs = candidateReplayPath
+      ? shortcutReplayInputs(shortcut.prompt, {}, replayInputSlots(candidateReplayPath))
       : {};
+    const replayPath = candidateReplayPath && (text === shortcut.prompt || Object.keys(replayInputs).length > 0)
+      ? candidateReplayPath
+      : null;
     const maxTokens = positiveTokenBudget(shortcut.maxTokens);
     const closeTabsOnSuccess = shortcut.closeTabsOnSuccess === true;
     let finishedRun = null;
