@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { DuplicateShortcutError, SchedulerManager } from '../extension/agent/scheduler.js';
+import { DuplicateShortcutError, isExpiredOnceSchedule, SchedulerManager } from '../extension/agent/scheduler.js';
 import { evaluateWatchCondition, readWatchedSnapshot, watchTextExpression } from '../extension/scheduled-watch.js';
 
 class MemoryLocalStorage {
@@ -420,6 +420,21 @@ test('a duplicate check ignores letter case, matching how MCP resolves shortcut 
     s.saveShortcut({ id: 'sc_lower', command: '/SC_UPPER', prompt: 'x', schedule: { enabled: false, type: 'daily', time: '09:00' } }, at(13, 10)),
     DuplicateShortcutError,
   );
+}));
+
+test('설정 가져오기 미리보기에서 지난 한 번 예약은 자동 실행 대상으로 세지 않는다', () => withScheduler(async (s) => {
+  const now = at(10, 9, 30);
+  const expired = once('2026-11-10', '09:30');
+  const future = once('2026-11-10', '09:31');
+
+  assert.equal(isExpiredOnceSchedule(expired, now), true);
+  assert.equal(isExpiredOnceSchedule(future, now), false);
+
+  const imported = await s.importShortcuts([
+    shortcutFor('expired', expired),
+    shortcutFor('future', future),
+  ], now);
+  assert.deepEqual(imported.slice(-2).map((item) => item.schedule.enabled), [false, true]);
 }));
 
 test('watch conditions distinguish a match, a non-match, and a missing number', () => {

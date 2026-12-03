@@ -3,7 +3,7 @@ import { bindCodeCopyButtons, copyWithFeedback } from './copy-feedback.js';
 import { serializeAnswerTables } from './answer-tables.js';
 import { BridgeClient } from './bridge-client.js';
 import { CdpController } from './agent/cdp-controller.js';
-import { DuplicateShortcutError, SchedulerManager, positiveTokenBudget } from './agent/scheduler.js';
+import { DuplicateShortcutError, isExpiredOnceSchedule, SchedulerManager, positiveTokenBudget } from './agent/scheduler.js';
 import { AgentLoop, describeRunResult } from './agent/agent-loop.js';
 import { parseResultSchemaInput } from './agent/result-schema.js';
 import { LIMIT_OUTCOME } from './agent/limit-outcomes.js';
@@ -4499,8 +4499,10 @@ async function reviewSettingsImport(settings, shortcuts, siteNotes, options = {}
   );
   const selectedSiteNotes = () => siteNotes.filter((_, index) => noteInputs[index].checked);
   const updateSchedules = () => {
+    const now = new Date();
     const eligible = shortcuts.filter((item, index) =>
-      shortcutInputs[index].checked && item.schedule?.enabled === true).length;
+      shortcutInputs[index].checked && item.schedule?.enabled === true &&
+      !isExpiredOnceSchedule(item.schedule, now)).length;
     importEnableSchedules.disabled = eligible === 0;
     if (importEnableSchedules.disabled) importEnableSchedules.checked = false;
     importEnableSchedules.parentElement.hidden = importEnableSchedules.disabled;
@@ -4513,9 +4515,11 @@ async function reviewSettingsImport(settings, shortcuts, siteNotes, options = {}
     for (const { index, item, element } of scheduleStates) {
       element.hidden = !shortcutInputs[index].checked;
       element.textContent = item.schedule.enabled
-        ? importEnableSchedules.checked && shortcutInputs[index].checked
-          ? t('backup.scheduleWillEnable')
-          : t('backup.scheduleDefaultOff')
+        ? isExpiredOnceSchedule(item.schedule, now)
+          ? t('backup.scheduleExpired')
+          : importEnableSchedules.checked && shortcutInputs[index].checked
+            ? t('backup.scheduleWillEnable')
+            : t('backup.scheduleDefaultOff')
         : t('backup.scheduleFileOff');
     }
   };

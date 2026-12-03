@@ -597,6 +597,7 @@ export const messages = {
     "backup.scheduleDetails": "예약 설정 보기",
     "backup.scheduleWillEnable": "이 예약은 가져온 뒤 자동 실행됩니다.",
     "backup.scheduleDefaultOff": "이 예약은 기본적으로 꺼진 채 저장됩니다.",
+    "backup.scheduleExpired": "예약 시각이 지나 가져와도 자동 실행되지 않습니다.",
     "backup.scheduleFileOff": "파일에서 꺼져 있어 자동 실행하지 않습니다.",
     "backup.schedulesEnabledImpact": "선택한 예약 {count}개가 자동 실행됩니다.",
     "backup.schedulesDisabledImpact": "예약 {count}개는 꺼진 채 저장됩니다. 필요하면 설정에서 직접 켜세요.",
