@@ -106,6 +106,18 @@ export const METRICS_COLUMN_KEYS = [
 function tokenBreakdown(usage) {
   if (!usage) return '';
   const fields = [];
+  const hasExtendedUsage = Number.isFinite(usage.uncachedInputTokens)
+    || Number.isFinite(usage.cacheWriteTokens)
+    || Number.isFinite(usage.totalInputTokens);
+
+  if (!hasExtendedUsage) {
+    if (Number.isFinite(usage.inputTokens)) fields.push(t('metrics.inputTokens', { count: usage.inputTokens }));
+    if (Number.isFinite(usage.outputTokens)) fields.push(t('metrics.outputTokens', { count: usage.outputTokens }));
+    if (Number.isFinite(usage.thinkingTokens)) fields.push(t('metrics.thinkingTokens', { count: usage.thinkingTokens }));
+    if (Number.isFinite(usage.cacheReadTokens)) fields.push(t('metrics.cacheReadTokens', { count: usage.cacheReadTokens }));
+    return fields.join(' · ');
+  }
+
   if (Number.isFinite(usage.uncachedInputTokens)) fields.push(t('metrics.uncachedInputTokens', { count: usage.uncachedInputTokens }));
   else if (Number.isFinite(usage.inputTokens)) fields.push(t('metrics.inputTokens', { count: usage.inputTokens }));
   if (Number.isFinite(usage.cacheReadTokens)) fields.push(t('metrics.cacheReadTokens', { count: usage.cacheReadTokens }));
