@@ -1293,7 +1293,7 @@ wss.on('connection', (ws) => {
             forgetRunImages(msg.runId);
           }
           const error = waitingForExit
-            ? '이전 CLI 프로세스가 아직 종료되지 않았습니다. 잠시 후 다시 이어서 실행하세요.'
+            ? '이전 CLI 프로세스가 아직 종료되지 않아 현재 단계를 보류했습니다. 해당 프로세스가 종료된 뒤 \'계속\'을 누르면 같은 단계부터 다시 시도합니다.'
             : (paused ? '질의가 일시정지되었습니다.'
               : (aborted ? '작업이 중지되었습니다.' : (err?.message || '행동 결정 실패')));
           const authFailed = !aborted && (err?.code === 'AGENT_NOT_LOGGED_IN'
