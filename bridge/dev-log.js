@@ -70,6 +70,7 @@ const MANIFEST_JSON = new URL('../extension/manifest.json', import.meta.url);
 const seenPreambles = new Set();
 const restrictedPaths = new Map();
 let restrictOverride = null;
+let ownerSidOverride = null;
 let writeWarningLogged = false;
 let permissionWarningLogged = false;
 let rawPathWarned = false;
@@ -153,10 +154,15 @@ export function resetDevLog() {
   permissionWarningLogged = false;
   rawPathWarned = false;
   restrictOverride = null;
+  ownerSidOverride = null;
 }
 
 export function setDevLogPermissionRestrictorForTests(restrict) {
   restrictOverride = typeof restrict === 'function' ? restrict : null;
+}
+
+export function setDevLogOwnerSidForTests(resolve) {
+  ownerSidOverride = typeof resolve === 'function' ? resolve : null;
 }
 
 export function printableText(text) {
@@ -467,6 +473,20 @@ function currentUserSid() {
   return sid;
 }
 
+function fileOwnerSid(file) {
+  if (ownerSidOverride) return ownerSidOverride(file);
+  const owner = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', "$ErrorActionPreference = 'Stop'; try { ([System.IO.File]::GetAccessControl($env:AGY_BRIDGE_DEV_LOG_OWNER_PATH)).GetOwner([System.Security.Principal.SecurityIdentifier]).Value } catch { [Console]::Error.WriteLine($_); exit 1 }"], {
+    encoding: 'utf8',
+    windowsHide: true,
+    env: { ...process.env, AGY_BRIDGE_DEV_LOG_OWNER_PATH: file },
+  });
+  const sid = String(owner.stdout || '').trim();
+  if (owner.status !== 0 || !/^S-1-[0-9-]+$/i.test(sid)) {
+    throw new Error((owner.stderr || owner.stdout || owner.error?.message || 'Unable to determine dev log owner').trim());
+  }
+  return sid;
+}
+
 function listAcePrincipals(file) {
   const listed = spawnSync('icacls', [file], { encoding: 'utf8', windowsHide: true });
   if (listed.status !== 0) throw new Error((listed.stderr || listed.stdout || 'icacls failed').trim());
@@ -557,6 +577,9 @@ function removeAce(file, target) {
 function restrictWindows(file) {
   const username = os.userInfo().username;
   const userSid = currentUserSid();
+  if (fileOwnerSid(file).toUpperCase() !== userSid.toUpperCase()) {
+    throw new Error('dev log is not owned by the current user');
+  }
   const granted = spawnSync('icacls', [file, '/inheritance:r', '/grant:r', `${username}:F`, '/grant:r', '*S-1-5-18:F', '/Q'], { encoding: 'utf8', windowsHide: true });
   if (granted.status !== 0) throw new Error((granted.stderr || granted.stdout || 'icacls failed').trim());
   for (const principal of listAcePrincipals(file)) {
