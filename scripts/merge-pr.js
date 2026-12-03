@@ -1,4 +1,6 @@
 import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
@@ -9,6 +11,9 @@ const SHA = /^[0-9a-f]{40}$/;
 const BILLING_NOTE = '결제 실패 또는 지출 한도로 작업이 시작되지 않았습니다.';
 const PAGE_SIZE = 100;
 const MAX_PAGES = 30;
+const MERGE_SCRIPT = 'scripts/merge-pr.js';
+const PACKAGE_JSON = 'package.json';
+const MAIN_REF = 'main';
 
 function usageError(message) {
   const error = new Error(message);
@@ -50,6 +55,7 @@ export function parsePrNumber(value) {
 export function parseArgs(argv) {
   let dryRun = false;
   let repo = null;
+  let bootstrap = null;
   const positionals = [];
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -63,12 +69,38 @@ export function parseArgs(argv) {
       if (!repo || repo.startsWith('--')) throw usageError('저장소 이름이 올바르지 않습니다.');
       continue;
     }
+    if (arg === '--bootstrap') {
+      const token = argv[i + 1];
+      i += 1;
+      if (!token || token.startsWith('--')) throw usageError('bootstrap 확인 값이 필요합니다.');
+      bootstrap = parseBootstrapToken(token);
+      continue;
+    }
     if (arg.startsWith('--')) throw usageError(`알 수 없는 옵션입니다: ${arg}`);
     positionals.push(arg);
   }
   if (positionals.length !== 1) throw usageError('PR 번호가 필요합니다.');
   if (repo) assertRepo(repo);
-  return { number: parsePrNumber(positionals[0]), dryRun, repo };
+  return { number: parsePrNumber(positionals[0]), dryRun, repo, bootstrap };
+}
+
+export function parseBootstrapToken(value) {
+  const match = /^([0-9a-f]{40}):([0-9a-f]{40})$/.exec(String(value || '').toLowerCase());
+  if (!match) throw usageError('bootstrap 확인 값은 baseSHA:headSHA 형식이어야 합니다.');
+  return { baseSha: match[1], headSha: match[2] };
+}
+
+export function mergeEntryPoint(packageJson) {
+  let parsed;
+  try {
+    parsed = JSON.parse(packageJson);
+  } catch {
+    throw new Error('package.json을 읽지 못했습니다.');
+  }
+  const entry = parsed && parsed.scripts ? parsed.scripts.merge : undefined;
+  if (entry == null) return '';
+  if (typeof entry !== 'string') throw new Error('package.json의 merge 진입점을 읽지 못했습니다.');
+  return entry;
 }
 
 export function mergeCommand(repo, number, sha) {
@@ -690,49 +722,216 @@ function pass(io, number, headSha, checks, merged, dryRun) {
   return { ok: true, blockers: [], merged, dryRun, number, headSha, checks, exitCode: 0 };
 }
 
-function runMergeInner(argv, deps, io) {
-  const options = parseArgs(argv);
-  const client = deps.client || createGhClient(options.repo || detectRepo(deps.gh || defaultGh), deps.gh || defaultGh);
-  const pull = client.pull(options.number);
-  const headSha = assertSha(pull.headSha);
-  const blockers = stateBlockers(pull);
-  let checks = [];
-  let baseSha;
+function normalizeSource(text) {
+  return String(text).replace(/\r\n/g, '\n');
+}
+
+function runningScriptSource() {
+  return fs.readFileSync(fileURLToPath(import.meta.url), 'utf8');
+}
+
+function isMissingFile(error) {
+  const message = error && error.message ? error.message : '';
+  return /HTTP 404|Not Found/i.test(message);
+}
+
+function readOptionalFile(client, filePath, ref) {
   try {
-    baseSha = assertSha(pull.baseSha, 'base SHA');
-    const baseCi = client.file(CI_WORKFLOW, baseSha);
-    const baseDocs = client.file(DOCS_WORKFLOW, baseSha);
-    const headCi = client.file(CI_WORKFLOW, headSha);
-    const headDocs = client.file(DOCS_WORKFLOW, headSha);
-    if (baseCi !== headCi || baseDocs !== headDocs) {
-      blockers.push({
-        code: 'workflow-changed',
-        message: 'ci.yml 또는 docs.yml이 base와 다릅니다. 바뀐 워크플로로 필수 검사를 정할 수 없으므로 머지하지 않습니다.',
-      });
-    } else {
-      const contract = workflowContract(baseCi, baseDocs);
-      const required = requiredChecks(client.files(options.number), contract);
-      if (!required.ok) blockers.push({ code: required.code, message: required.message });
-      else {
-        checks = required.checks;
-        const jobs = client.jobs(headSha).map((job) => ({
-          ...job,
-          billingNote: job.steps === 0 ? notesFor(client, job) : '',
-        }));
-        blockers.push(...evaluateMergeGate({
-          headSha,
-          currentHeadSha: headSha,
-          required: checks,
-          jobs,
-          checkRunCount: client.checkRunCount(headSha),
-        }).blockers);
-      }
-    }
+    return client.file(filePath, ref);
   } catch (error) {
-    blockers.push({ code: 'fetch-failed', message: `검사를 확인하지 못했습니다. ${error.message}` });
+    if (isMissingFile(error)) return null;
+    throw error;
   }
-  if (blockers.length > 0) return fail(io, options.number, headSha, blockers);
-  if (options.dryRun) return pass(io, options.number, headSha, checks, false, true);
+}
+
+function sameScript(left, right) {
+  if (left == null || right == null) return left == null && right == null;
+  return normalizeSource(left) === normalizeSource(right);
+}
+
+function reviewHint(number, baseSha, headSha) {
+  return `차이를 검토한 뒤에만 npm run merge -- ${number} --bootstrap ${baseSha}:${headSha} 를 실행하세요.`;
+}
+
+function workflowChanged(check, gate) {
+  if (check.workflowPath === CI_WORKFLOW) return gate.base.ci !== gate.head.ci;
+  if (check.workflowPath === DOCS_WORKFLOW) return gate.base.docs !== gate.head.docs;
+  return false;
+}
+
+function gateIntegrityDiff(gate, number, baseSha, headSha) {
+  const diffs = [];
+  const workflowNames = [];
+  if (gate.base.ci !== gate.head.ci) workflowNames.push('ci.yml');
+  if (gate.base.docs !== gate.head.docs) workflowNames.push('docs.yml');
+  if (workflowNames.length > 0) {
+    const listed = workflowNames.length === 2 ? `${workflowNames[0]} 또는 ${workflowNames[1]}` : workflowNames[0];
+    diffs.push({
+      code: 'workflow-changed',
+      message: `${listed}이 base와 다릅니다. 바뀐 워크플로로 필수 검사를 정할 수 없으므로 머지하지 않습니다. ${reviewHint(number, baseSha, headSha)}`,
+    });
+  }
+  if (!sameScript(gate.base.script, gate.head.script)) {
+    diffs.push({
+      code: 'checker-changed',
+      message: gate.base.script == null
+        ? `base 커밋에 scripts/merge-pr.js가 없습니다. 작업 트리의 검사기로 바로 머지하지 않습니다. ${reviewHint(number, baseSha, headSha)}`
+        : `HEAD의 scripts/merge-pr.js가 base와 다릅니다. 작업 트리의 검사기는 실행하지 않습니다. ${reviewHint(number, baseSha, headSha)}`,
+    });
+  }
+  if (gate.base.entry !== gate.head.entry) {
+    diffs.push({
+      code: 'entry-changed',
+      message: `package.json의 merge 진입점이 base와 다릅니다. 바뀐 진입점으로 머지하지 않습니다. ${reviewHint(number, baseSha, headSha)}`,
+    });
+  }
+  return diffs;
+}
+
+function loadGateFiles(client, baseSha, headSha) {
+  return {
+    base: {
+      ci: client.file(CI_WORKFLOW, baseSha),
+      docs: client.file(DOCS_WORKFLOW, baseSha),
+      script: readOptionalFile(client, MERGE_SCRIPT, baseSha),
+      entry: mergeEntryPoint(client.file(PACKAGE_JSON, baseSha)),
+    },
+    head: {
+      ci: client.file(CI_WORKFLOW, headSha),
+      docs: client.file(DOCS_WORKFLOW, headSha),
+      script: readOptionalFile(client, MERGE_SCRIPT, headSha),
+      entry: mergeEntryPoint(client.file(PACKAGE_JSON, headSha)),
+    },
+  };
+}
+
+export function spawnTrustedChecker(source, argv, options = {}) {
+  if (typeof source !== 'string' || source.length === 0) {
+    return {
+      ok: false,
+      delegated: true,
+      merged: false,
+      dryRun: false,
+      blockers: [{ code: 'fetch-failed', message: 'main 검사기 내용이 비어 있습니다.' }],
+      checks: [],
+      exitCode: 1,
+      number: null,
+      headSha: null,
+    };
+  }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'merge-pr-'));
+  const file = path.join(dir, 'merge-pr.mjs');
+  fs.writeFileSync(file, source);
+  const spawn = options.spawn || spawnSync;
+  try {
+    const result = spawn(process.execPath, [file, ...argv], {
+      encoding: 'utf8',
+      env: process.env,
+      stdio: options.stdio || 'inherit',
+      windowsHide: true,
+    });
+    if (result.error) {
+      return {
+        ok: false,
+        delegated: true,
+        merged: false,
+        dryRun: false,
+        blockers: [{ code: 'fetch-failed', message: `main 검사기를 실행하지 못했습니다. ${result.error.message}` }],
+        checks: [],
+        exitCode: 1,
+        number: null,
+        headSha: null,
+      };
+    }
+    const exitCode = result.status === 0 ? 0 : (result.status || 1);
+    return {
+      ok: exitCode === 0,
+      delegated: true,
+      merged: false,
+      dryRun: false,
+      blockers: [],
+      checks: [],
+      exitCode,
+      number: null,
+      headSha: null,
+      stdout: result.stdout || '',
+      stderr: result.stderr || '',
+    };
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function ensureTrustedChecker(client, argv, deps) {
+  let mainSource;
+  try {
+    mainSource = client.file(MERGE_SCRIPT, MAIN_REF);
+  } catch (error) {
+    if (isMissingFile(error)) return null;
+    throw error;
+  }
+  if (typeof mainSource !== 'string' || mainSource.length === 0) {
+    throw new Error('main의 검사기를 읽지 못했습니다.');
+  }
+  if (sameScript(mainSource, runningScriptSource())) return null;
+  const spawn = deps.spawnTrusted || ((source, args) => spawnTrustedChecker(source, args));
+  return spawn(mainSource, argv);
+}
+
+function loadGateDecision(client, options, headSha, baseSha) {
+  const gate = loadGateFiles(client, baseSha, headSha);
+  const diffs = gateIntegrityDiff(gate, options.number, baseSha, headSha);
+  const bootstrap = options.bootstrap;
+  const tokenMatches = Boolean(bootstrap) && bootstrap.baseSha === baseSha && bootstrap.headSha === headSha;
+  if (bootstrap && !tokenMatches) {
+    return {
+      blockers: [{
+        code: 'bootstrap-mismatch',
+        message: `bootstrap 확인 값이 이 PR의 base ${baseSha}와 HEAD ${headSha}가 아닙니다.`,
+      }],
+      checks: [],
+      waived: [],
+    };
+  }
+  if (tokenMatches && diffs.length === 0) {
+    return {
+      blockers: [{
+        code: 'bootstrap-unneeded',
+        message: '검사기와 워크플로가 base와 같습니다. --bootstrap 없이 다시 실행하세요.',
+      }],
+      checks: [],
+      waived: [],
+    };
+  }
+  if (!tokenMatches && diffs.length > 0) return { blockers: diffs, checks: [], waived: [] };
+  const contract = workflowContract(gate.base.ci, gate.base.docs);
+  const required = requiredChecks(client.files(options.number), contract);
+  if (!required.ok) return { blockers: [{ code: required.code, message: required.message }], checks: [], waived: [] };
+  const waive = tokenMatches && diffs.length > 0;
+  const waived = waive ? required.checks.filter((check) => workflowChanged(check, gate)) : [];
+  const checks = waive ? required.checks.filter((check) => !workflowChanged(check, gate)) : required.checks;
+  if (checks.length === 0 && waived.length === 0) {
+    return { blockers: [{ code: 'no-required', message: '필요한 검사가 없어 머지하지 않습니다.' }], checks: [], waived: [] };
+  }
+  if (checks.length === 0) return { blockers: [], checks, waived };
+  const jobs = client.jobs(headSha).map((job) => ({
+    ...job,
+    billingNote: job.steps === 0 ? notesFor(client, job) : '',
+  }));
+  return {
+    blockers: evaluateMergeGate({
+      headSha,
+      currentHeadSha: headSha,
+      required: checks,
+      jobs,
+      checkRunCount: client.checkRunCount(headSha),
+    }).blockers,
+    checks,
+    waived,
+  };
+}
+
+function mergeAfterRecheck(client, options, io, headSha, baseSha, checks) {
   let again;
   try {
     again = client.pull(options.number);
@@ -768,6 +967,51 @@ function runMergeInner(argv, deps, io) {
   return pass(io, options.number, headSha, checks, true, false);
 }
 
+function runMergeInner(argv, deps, io) {
+  const options = parseArgs(argv);
+  const client = deps.client || createGhClient(options.repo || detectRepo(deps.gh || defaultGh), deps.gh || defaultGh);
+  const pull = client.pull(options.number);
+  const headSha = assertSha(pull.headSha);
+  let baseSha;
+  try {
+    baseSha = assertSha(pull.baseSha, 'base SHA');
+  } catch (error) {
+    return fail(io, options.number, headSha, [{
+      code: 'fetch-failed',
+      message: `검사를 확인하지 못했습니다. ${error.message}`,
+    }]);
+  }
+  try {
+    const delegated = ensureTrustedChecker(client, argv, deps);
+    if (delegated) return delegated;
+  } catch (error) {
+    return fail(io, options.number, headSha, [{
+      code: 'fetch-failed',
+      message: `main 검사기를 확인하지 못했습니다. ${error.message}`,
+    }]);
+  }
+  const blockers = stateBlockers(pull);
+  let checks = [];
+  let waived = [];
+  if (blockers.length === 0) {
+    try {
+      const loaded = loadGateDecision(client, options, headSha, baseSha);
+      blockers.push(...loaded.blockers);
+      checks = loaded.checks;
+      waived = loaded.waived;
+    } catch (error) {
+      blockers.push({ code: 'fetch-failed', message: `검사를 확인하지 못했습니다. ${error.message}` });
+    }
+  }
+  if (blockers.length > 0) return fail(io, options.number, headSha, blockers);
+  if (waived.length > 0) {
+    io.log(`바뀐 워크플로의 검사는 결과로 보지 않습니다: ${waived.map((check) => check.name).join(', ')}.`);
+    if (checks.length === 0) io.log('바뀐 워크플로 밖에는 확인할 GitHub 검사가 없습니다.');
+  }
+  if (options.dryRun) return pass(io, options.number, headSha, checks, false, true);
+  return mergeAfterRecheck(client, options, io, headSha, baseSha, checks);
+}
+
 export function runMerge(argv, deps = {}) {
   const io = deps.io || { log: console.log, error: console.error };
   try {
@@ -775,7 +1019,7 @@ export function runMerge(argv, deps = {}) {
   } catch (error) {
     const message = error && error.message ? error.message : '머지 확인에 실패했습니다.';
     io.error(message);
-    if (error && error.usage) io.error('사용법: npm run merge -- <PR번호> [--dry-run] [--repo owner/name]');
+    if (error && error.usage) io.error('사용법: npm run merge -- <PR번호> [--dry-run] [--repo owner/name] [--bootstrap baseSHA:headSHA]');
     return { ok: false, blockers: [{ code: error && error.usage ? 'usage' : 'error', message }], merged: false, exitCode: 1 };
   }
 }

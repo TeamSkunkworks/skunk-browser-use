@@ -590,9 +590,26 @@ npm run merge -- <PR번호>
 - 필요한 검사의 마지막 실행이 대기 중이거나 취소되었습니다. 워크플로 파일마다 만들어진 시각이 가장 늦은 실행만 보고, 시각이 같으면 재시도 횟수가 큰 실행을 봅니다. 이전 실행이 대기 중이거나 나중에 끝나도 그 결과로 머지를 결정하지 않습니다. 끝날 때까지 기다리지 않고 멈춥니다. 검사가 끝난 뒤에 명령을 다시 실행하세요.
 - 확인한 뒤에 HEAD가 바뀌었습니다.
 - 확인한 뒤에 base 커밋이 바뀌었습니다.
-- `ci.yml`이나 `docs.yml`이 base 커밋과 다릅니다.
+- `ci.yml`이나 `docs.yml`이 base 커밋과 다릅니다. 차이를 검토한 뒤 `--bootstrap`으로 다시 실행하지 않으면 머지하지 않습니다.
+- HEAD의 `scripts/merge-pr.js`가 base 커밋과 다릅니다. 작업 트리의 검사기로 바로 머지하지 않습니다.
+- `package.json`의 merge 진입점이 base 커밋과 다릅니다. 바뀐 진입점으로 머지하지 않습니다.
 
 필요한 검사는 PR의 base 커밋에 있는 워크플로에서 읽습니다. `paths`에 걸린 파일이 바뀌면 `lint`, `test (24)`, `test-windows`이고, 그 밖 파일만 바뀌면 `docs`입니다. 둘 다 바뀌면 네 검사입니다. PR HEAD의 워크플로로 필수 검사를 줄이거나 바꾸지 않습니다. 표시 이름이 `CI`나 `Docs`인 다른 파일의 성공은 그 검사로 보지 않습니다. 실행이 `.github/workflows/ci.yml` 또는 `.github/workflows/docs.yml`에서 나왔는지 파일 경로로 확인합니다.
+
+`ci.yml`, `docs.yml`, `scripts/merge-pr.js`, `package.json`의 merge 진입점이 base 커밋과 다르면 일반 명령은 머지하지 않습니다. 그 차이를 직접 본 뒤에만 아래 명령을 씁니다. 바뀌지 않은 워크플로의 검사는 그대로 통과해야 합니다. 바뀐 워크플로가 성공으로 끝나도 그 결과는 검사로 보지 않습니다. 넘긴 SHA가 현재 base, HEAD와 다르면 머지하지 않습니다. base에 검사기가 아직 없는 첫 설치도 이 명령으로 머지합니다.
+
+```bash
+npm run merge -- <PR번호> --bootstrap <baseSHA>:<headSHA>
+```
+
+실행 중인 `scripts/merge-pr.js`가 main과 다르면 작업 트리 복사본으로 머지하지 않고 main의 검사기를 받아 실행합니다. 작업 트리의 파일을 통째로 바꿔 그 검사가 빠지면 `npm run merge`가 검사를 건너뛸 수 있습니다. 그 파일을 신뢰할 수 없으면 저장소 루트에서 main의 검사기만 받아 실행합니다.
+
+```bash
+gh api -H "Accept: application/vnd.github.raw" "repos/{owner}/{repo}/contents/scripts/merge-pr.js?ref=main" > "$TMPDIR/merge-pr.mjs"
+node "$TMPDIR/merge-pr.mjs" <PR번호>
+```
+
+Windows에서는 `$TMPDIR` 대신 `%TEMP%`에 저장합니다.
 
 한계: GitHub 웹의 Merge 버튼이나 `gh pr merge`를 직접 호출하면 이 확인을 건너뛸 수 있습니다. 현재 플랜에서는 그 우회를 저장소 설정으로 막을 수 없습니다. 그 경로로 머지하지 마세요.
 

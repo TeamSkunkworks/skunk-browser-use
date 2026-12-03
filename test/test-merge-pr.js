@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -10,10 +11,12 @@ import {
   matchGlob,
   matchesFilter,
   mergeCommand,
+  mergeEntryPoint,
   normalizeJob,
   parseArgs,
   requiredChecks,
   runMerge,
+  spawnTrustedChecker,
   workflowContract,
 } from '../scripts/merge-pr.js';
 
@@ -1034,4 +1037,241 @@ test('docs and package entry point name the merge command and the bypass limit',
   assert.equal(pkg.scripts.merge, 'node scripts/merge-pr.js');
   assert.match(pkg.scripts.test, /test\/test-merge-pr\.js/);
   assert.match(docs, /test\/test-merge-pr\.js/);
+  assert.match(readme, /--bootstrap <baseSHA>:<headSHA>/);
+  assert.match(readme, /merge 진입점/);
+  assert.match(readme, /ref=main/);
+  assert.match(readme, /작업 트리 복사본으로 머지하지 않고/);
+  assert.match(contributing, /--bootstrap <baseSHA>:<headSHA>/);
+  assert.match(contributing, /merge 진입점/);
+  assert.match(readRepo('CHANGELOG.md'), /--bootstrap <baseSHA>:<headSHA>/);
+  assert.match(readRepo('CHANGELOG.md'), /merge 진입점/);
+});
+
+function packageWithoutMerge() {
+  const parsed = JSON.parse(readRepo('package.json'));
+  delete parsed.scripts.merge;
+  return JSON.stringify(parsed);
+}
+
+function docsWithoutMergeTest() {
+  const current = readRepo('.github/workflows/docs.yml');
+  const base = current.replace(' test/test-merge-pr.js', '');
+  assert.notEqual(base, current);
+  return base;
+}
+
+function installFiles() {
+  return [
+    { filename: 'scripts/merge-pr.js' },
+    { filename: 'package.json' },
+    { filename: 'README.md' },
+    { filename: '.github/workflows/docs.yml' },
+    { filename: 'test/test-merge-pr.js' },
+  ];
+}
+
+function installFile(filePath, ref) {
+  if (filePath === 'scripts/merge-pr.js' && (ref === 'main' || ref === BASE)) {
+    throw new Error('Not Found (HTTP 404)');
+  }
+  if (filePath === 'package.json' && ref === BASE) return packageWithoutMerge();
+  if (filePath === '.github/workflows/docs.yml' && ref === BASE) return docsWithoutMergeTest();
+  return readRepo(filePath);
+}
+
+function passingCiJobs() {
+  return contract().ciChecks.map((check, index) => job({
+    ...check,
+    id: index + 1,
+    conclusion: 'success',
+    steps: 4,
+    runId: 1,
+  }));
+}
+
+test('spawnTrustedChecker runs the supplied source outside the repository', () => {
+  let spawnedPath = '';
+  const result = spawnTrustedChecker('process.stdout.write("from-base\\n");', ['12'], {
+    stdio: 'pipe',
+    spawn(command, args, options) {
+      spawnedPath = args[0];
+      return spawnSync(command, args, options);
+    },
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.delegated, true);
+  assert.match(result.stdout, /from-base/);
+  assert.equal(spawnedPath.endsWith(`${path.sep}merge-pr.mjs`), true);
+  assert.equal(spawnedPath.includes(`${path.sep}scripts${path.sep}merge-pr.js`), false);
+  const relative = path.relative(ROOT, spawnedPath);
+  assert.equal(relative.startsWith('..') || path.isAbsolute(relative), true);
+});
+
+test('runMerge executes the main checker instead of a different working tree copy', () => {
+  const mainSource = 'process.stdout.write("main-checker\\n");\n';
+  let spawned = null;
+  const { calls, client } = gateClient({
+    file: (filePath, ref) => (filePath === 'scripts/merge-pr.js' && ref === 'main' ? mainSource : readRepo(filePath)),
+  });
+  const result = runMerge(['12'], {
+    client,
+    io: capture().io,
+    spawnTrusted(source, argv) {
+      spawned = { source, argv };
+      return { ok: false, delegated: true, merged: false, exitCode: 7, blockers: [], checks: [] };
+    },
+  });
+  assert.equal(spawned.source, mainSource);
+  assert.deepStrictEqual(spawned.argv, ['12']);
+  assert.equal(result.delegated, true);
+  assert.equal(result.merged, false);
+  assert.deepStrictEqual(calls, []);
+});
+
+test('a gutted head checker and a replaced merge entry do not merge', () => {
+  let spawned = false;
+  const { calls, client } = gateClient({
+    file: (filePath, ref) => {
+      if (filePath === 'scripts/merge-pr.js' && ref === SHA) return 'gh pr merge\n';
+      if (filePath === 'package.json' && ref === SHA) {
+        const parsed = JSON.parse(readRepo('package.json'));
+        parsed.scripts.merge = 'gh pr merge';
+        return JSON.stringify(parsed);
+      }
+      return readRepo(filePath);
+    },
+  });
+  const result = runMerge(['12'], {
+    client,
+    io: capture().io,
+    spawnTrusted() {
+      spawned = true;
+      return { ok: true, delegated: true, merged: true, exitCode: 0, blockers: [], checks: [] };
+    },
+  });
+  assert.equal(spawned, false);
+  assert.equal(result.ok, false);
+  assert.equal(result.merged, false);
+  assert.ok(result.blockers.some((blocker) => blocker.code === 'checker-changed'));
+  assert.ok(result.blockers.some((blocker) => blocker.code === 'entry-changed'));
+  assert.deepStrictEqual(calls, []);
+  assert.equal(mergeEntryPoint(readRepo('package.json')), 'node scripts/merge-pr.js');
+  assert.equal(mergeEntryPoint(packageWithoutMerge()), '');
+});
+
+test('bootstrap is rejected when the token or the diff does not need it', () => {
+  assert.deepStrictEqual(parseArgs(['12', '--bootstrap', `${BASE}:${SHA}`]).bootstrap, { baseSha: BASE, headSha: SHA });
+  assert.throws(() => parseArgs(['12', '--bootstrap']), /bootstrap/);
+  assert.throws(() => parseArgs(['12', '--bootstrap', 'nope']), /bootstrap/);
+
+  const unneeded = gateClient();
+  const idle = runMerge(['12', '--bootstrap', `${BASE}:${SHA}`], { client: unneeded.client, io: capture().io });
+  assert.equal(idle.ok, false);
+  assert.equal(idle.blockers[0].code, 'bootstrap-unneeded');
+  assert.deepStrictEqual(unneeded.calls, []);
+
+  const mismatch = gateClient();
+  const wrong = runMerge(['12', '--bootstrap', `${OTHER}:${SHA}`], { client: mismatch.client, io: capture().io });
+  assert.equal(wrong.ok, false);
+  assert.equal(wrong.blockers[0].code, 'bootstrap-mismatch');
+  assert.deepStrictEqual(mismatch.calls, []);
+});
+
+test('a workflow install can merge only through reviewed bootstrap and still requires unchanged checks', () => {
+  const blocked = gateClient({
+    files: installFiles,
+    file: installFile,
+    jobs: () => passingCiJobs().concat([job({
+      name: 'docs',
+      conclusion: 'success',
+      steps: 1,
+      runId: 9,
+      runCreatedAt: '2026-12-03T00:10:00Z',
+    })]),
+    checkRunCount: () => contract().ciChecks.length + 1,
+  });
+  const refused = runMerge(['1501'], { client: blocked.client, io: capture().io });
+  assert.equal(refused.ok, false);
+  assert.equal(refused.merged, false);
+  assert.equal(refused.blockers[0].code, 'workflow-changed');
+  assert.ok(refused.blockers.some((blocker) => blocker.code === 'checker-changed'));
+  assert.ok(refused.blockers.some((blocker) => blocker.code === 'entry-changed'));
+  assert.match(refused.blockers[0].message, new RegExp(`--bootstrap ${BASE}:${SHA}`));
+  assert.deepStrictEqual(blocked.calls, []);
+
+  const { lines, io } = capture();
+  const { calls, client } = gateClient({
+    files: installFiles,
+    file: installFile,
+    jobs: () => passingCiJobs().concat([job({
+      name: 'docs',
+      conclusion: 'failure',
+      steps: 1,
+      runId: 9,
+      runCreatedAt: '2026-12-03T00:10:00Z',
+    })]),
+    checkRunCount: () => contract().ciChecks.length + 1,
+  });
+  const merged = runMerge(['1501', '--bootstrap', `${BASE}:${SHA}`], { client, io });
+  assert.equal(merged.ok, true);
+  assert.equal(merged.merged, true);
+  assert.deepStrictEqual(calls, [{ number: 1501, sha: SHA }]);
+  assert.match(lines.log.join('\n'), /docs/);
+  assert.match(lines.log.join('\n'), /결과로 보지 않습니다/);
+  assert.equal(merged.checks.some((check) => check.name === 'docs'), false);
+  assert.equal(merged.checks.length, contract().ciChecks.length);
+
+  const zero = gateClient({
+    files: installFiles,
+    file: installFile,
+    jobs: () => contract().ciChecks.map((check, index) => job({
+      ...check,
+      id: index + 1,
+      conclusion: 'failure',
+      steps: 0,
+    })).concat([job({
+      name: 'docs',
+      conclusion: 'success',
+      steps: 1,
+      runId: 9,
+      runCreatedAt: '2026-12-03T00:10:00Z',
+    })]),
+    checkRunCount: () => contract().ciChecks.length + 1,
+  });
+  const held = runMerge(['1501', '--bootstrap', `${BASE}:${SHA}`], { client: zero.client, io: capture().io });
+  assert.equal(held.ok, false);
+  assert.equal(held.merged, false);
+  assert.ok(held.blockers.every((blocker) => blocker.code === 'zero-step'));
+  assert.deepStrictEqual(zero.calls, []);
+});
+
+test('bootstrap does not merge when only the base commit changes', () => {
+  const nextBase = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+  let seen = 0;
+  const { calls, client } = gateClient({
+    file: (filePath, ref) => {
+      const text = readRepo(filePath);
+      if (filePath === '.github/workflows/docs.yml' && ref === SHA) {
+        return text.replace('node scripts/check-docs.js', 'node -e "process.exit(0)"');
+      }
+      return text;
+    },
+    pull: () => {
+      seen += 1;
+      return {
+        headSha: SHA,
+        baseSha: seen === 1 ? BASE : nextBase,
+        baseRef: 'main',
+        draft: false,
+        merged: false,
+        state: 'open',
+        mergeable: true,
+      };
+    },
+  });
+  const result = runMerge(['12', '--bootstrap', `${BASE}:${SHA}`], { client, io: capture().io });
+  assert.equal(result.ok, false);
+  assert.equal(result.merged, false);
+  assert.equal(result.blockers[0].code, 'base-changed');
+  assert.deepStrictEqual(calls, []);
 });
