@@ -2568,8 +2568,14 @@ export class CdpController {
   appendFrameText(snapshot, url, text) {
     const body = capTextOnce(String(text || ''), FRAME_TEXT_LIMIT).trim();
     if (!body) return;
-    snapshot.visibleText = [snapshot.visibleText, frameTextBlock(url, body)].filter(Boolean).join('\n');
+    const block = frameTextBlock(url, body);
+    if (!Array.isArray(snapshot.visibleTextParts)) {
+      snapshot.visibleTextParts = [{ url: snapshot.url, text: snapshot.visibleText }];
+    }
+    snapshot.visibleTextParts.push({ url, text: block });
+    snapshot.visibleText = [snapshot.visibleText, block].filter(Boolean).join('\n');
   }
+
 
   async discoverCustomRoles(scope) {
     let count;

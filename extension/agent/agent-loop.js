@@ -1774,8 +1774,7 @@ export class AgentLoop {
         const observedScopeError = this.goalTabError({ id: this.targetTabId, url: snapshot.url });
         if (observedScopeError) throw new Error(observedScopeError);
         if (this.mcpGoal && this.mcpAllowedHosts.length) {
-          const sourceError = this.mcpSnapshotSourceError(snapshot);
-          if (sourceError) throw new Error(sourceError);
+          this.filterMcpSnapshotSources(snapshot);
           this.filterMcpSnapshotLogs(snapshot);
         }
         if (this.isStopped) break;
@@ -3409,12 +3408,20 @@ export class AgentLoop {
     return mcpGoalHostAllowed(tab?.pendingUrl || tab?.url, this.mcpAllowedHosts) ? '' : 'mcp_host_not_allowed';
   }
 
-  mcpSnapshotSourceError(snapshot) {
-    if (!Array.isArray(snapshot?.documentSources) || !snapshot.documentSources.length || snapshot.documentSourcesComplete !== true) return 'mcp_host_not_allowed';
-    if (snapshot.documentSources.some((source) => !mcpGoalSourceAllowed(source, this.mcpAllowedHosts))) return 'mcp_host_not_allowed';
-    const elements = Array.isArray(snapshot.interactiveElements) ? snapshot.interactiveElements : [];
-    if (elements.some((element) => !mcpGoalSourceAllowed(element, this.mcpAllowedHosts))) return 'mcp_host_not_allowed';
-    return '';
+  filterMcpSnapshotSources(snapshot) {
+    const textParts = Array.isArray(snapshot?.visibleTextParts)
+      ? snapshot.visibleTextParts
+      : [{ url: snapshot?.url, text: snapshot?.visibleText }];
+    snapshot.visibleText = textParts
+      .filter((part) => mcpGoalSourceAllowed(part?.url, this.mcpAllowedHosts))
+      .map((part) => typeof part?.text === 'string' ? part.text : '')
+      .filter(Boolean)
+      .join('\n');
+    delete snapshot.visibleTextParts;
+    snapshot.documentSources = (Array.isArray(snapshot.documentSources) ? snapshot.documentSources : [])
+      .filter((source) => mcpGoalSourceAllowed(source, this.mcpAllowedHosts));
+    snapshot.interactiveElements = (Array.isArray(snapshot.interactiveElements) ? snapshot.interactiveElements : [])
+      .filter((element) => mcpGoalSourceAllowed(element, this.mcpAllowedHosts));
   }
 
   filterMcpSnapshotLogs(snapshot) {

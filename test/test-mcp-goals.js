@@ -515,26 +515,41 @@ test('completed MCP loop cannot be stopped again while its completion cleanup is
   assert.deepEqual(runs.cancel(run.runId), { status: 'not_running' });
   assert.equal(stops, 0);
 });
-test('MCP host limits reject disallowed or incomplete frame sources before model observation', async (t) => {
-  for (const documentSourcesComplete of [true, false]) {
-    const h = harness(t);
-    const url = h.tabs.get(1).url;
-    h.cdp.takeSnapshot = async () => ({
-      url,
-      title: 'Target',
-      visibleText: 'Private iframe text',
-      documentSources: [
-        { url, origin: 'https://example.com' },
-        ...(documentSourcesComplete ? [{ url: 'https://outside.test/private', origin: 'https://outside.test' }] : []),
-      ],
-      documentSourcesComplete,
-      interactiveElements: [{
-        ref: 1, tag: 'button', text: 'Continue',
-      }],
-    });
-    await assert.rejects(h.run({ allowedHosts: ['example.com'] }), /mcp_host_not_allowed/);
-    assert.deepEqual(h.queries, []);
-  }
+test('MCP goals exclude disallowed and unknown frame sources while observing allowed documents', async (t) => {
+  const h = harness(t);
+  const url = h.tabs.get(1).url;
+  const allowedFrameUrl = 'https://pay.example/checkout';
+  const privateFrameUrl = 'https://outside.test/private';
+  const snapshot = {
+    url,
+    title: 'Target',
+    visibleText: 'Allowed page text',
+    documentSources: [
+      { url, origin: 'https://example.com' },
+      { url: allowedFrameUrl, origin: 'https://pay.example' },
+      { url: privateFrameUrl, origin: 'https://outside.test' },
+    ],
+    documentSourcesComplete: false,
+    interactiveElements: [
+      { ref: 1, tag: 'button', text: 'Allowed button', sourceOrigin: 'https://example.com' },
+      { ref: 2, tag: 'button', text: 'Allowed frame button', sourceOrigin: 'https://pay.example' },
+      { ref: 3, tag: 'button', text: 'Private button', sourceOrigin: 'https://outside.test' },
+      { ref: 4, tag: 'button', text: 'Unknown button' },
+    ],
+  };
+  const cdp = new CdpController();
+  cdp.appendFrameText(snapshot, allowedFrameUrl, 'Allowed iframe text');
+  cdp.appendFrameText(snapshot, privateFrameUrl, 'Private iframe text');
+  cdp.appendFrameText(snapshot, '', 'Unknown iframe text');
+  h.cdp.takeSnapshot = async () => snapshot;
+
+  await h.run({ allowedHosts: ['example.com', 'pay.example'] });
+
+  const query = h.queries[0];
+  assert.match(query.snapshotText, /Allowed page text/);
+  assert.match(query.snapshotText, /Allowed iframe text/);
+  assert.doesNotMatch(JSON.stringify(query), /Private iframe text|Unknown iframe text|Private button|Unknown button|outside[.]test/);
+  assert.deepEqual(query.interactiveElements.map((element) => element.ref), [1, 2]);
 });
 test('allowlisted MCP find_search rechecks the live child-frame URL after navigation', async (t) => {
   const h = harness(t);
