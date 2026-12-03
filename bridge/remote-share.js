@@ -154,25 +154,28 @@ export async function remoteShareError(target, driveTypeOf = readDriveType) {
   return null;
 }
 
-export async function remoteDriveLetterSet(driveTypeOf) {
+export async function remoteDriveLetterSet(driveTypeOf, loadTypes = loadDriveTypes) {
   if (process.platform !== 'win32') return new Set();
-  if (driveTypeOf) {
-    const letters = new Set();
-    for (let code = 65; code <= 90; code += 1) {
-      const letter = String.fromCharCode(code);
-      if (await isRemoteLetter(letter, driveTypeOf)) letters.add(letter);
-    }
-    return letters;
-  }
   try {
-    const types = await loadDriveTypes();
+    if (driveTypeOf) {
+      const letters = new Set();
+      for (let code = 65; code <= 90; code += 1) {
+        const letter = String.fromCharCode(code);
+        const type = await driveTypeOf(letter);
+        if (type == null) return null;
+        if (type === DRIVE_REMOTE) letters.add(letter);
+      }
+      return letters;
+    }
+    const types = await loadTypes();
+    if (types == null) return null;
     const letters = new Set();
     for (const [letter, type] of types) {
       if (type === DRIVE_REMOTE) letters.add(letter);
     }
     return letters;
   } catch {
-    return new Set();
+    return null;
   }
 }
 
@@ -222,25 +225,16 @@ async function targetIsRemote(link, parent, driveTypeOf, depth, seen) {
   seen.add(key);
   const letter = driveLetter(resolved);
   if (letter && await isRemoteLetter(letter, driveTypeOf)) return true;
-  let stats;
-  try {
-    stats = await fs.promises.lstat(resolved);
-  } catch (err) {
-    if (err.code === 'ENOENT' || err.code === 'ENOTDIR' || err.code === 'ENOTFOUND' || err.code === 'EINVAL') return false;
-    throw err;
-  }
-  if (!stats.isSymbolicLink()) return false;
-  const next = await fs.promises.readlink(resolved);
-  return targetIsRemote(next, path.win32.dirname(resolved), driveTypeOf, depth + 1, seen);
+  return pathHasRemoteLink(resolved, driveTypeOf, depth, seen);
 }
 
-async function pathHasRemoteLink(target, driveTypeOf) {
+async function pathHasRemoteLink(target, driveTypeOf, depth = 0, seen = new Set()) {
   const value = String(target).replaceAll('/', '\\');
   const { root, parts } = splitRoot(value);
   if (!root) return false;
-  const seen = new Set();
   let current = root;
-  for (const part of parts) {
+  for (let index = 0; index < parts.length; index += 1) {
+    const part = parts[index];
     if (part === '.') continue;
     if (part === '..') {
       if (current.length > root.length) current = path.win32.dirname(current);
@@ -256,7 +250,12 @@ async function pathHasRemoteLink(target, driveTypeOf) {
     }
     if (stats.isSymbolicLink()) {
       const link = await fs.promises.readlink(next);
-      if (await targetIsRemote(link, path.win32.dirname(next), driveTypeOf, 0, seen)) return true;
+      const parent = path.win32.dirname(next);
+      if (await targetIsRemote(link, parent, driveTypeOf, depth + 1, seen)) return true;
+      const rest = parts.slice(index + 1);
+      if (rest.length === 0) return false;
+      const resolved = path.win32.isAbsolute(link) ? link : path.win32.resolve(parent, link);
+      return targetIsRemote(path.win32.join(resolved, ...rest), parent, driveTypeOf, depth + 1, seen);
     }
     current = next;
   }

@@ -9,7 +9,7 @@ import WebSocket from 'ws';
 import { checkAgyStatus, resetAgyStatusCache, ACTION_SCHEMA, BRIDGE_AGENT_NAME, actionSchemaFor, batchActionsFor, buildObservation, buildSessionPreamble, bridgeAgentDefinition, extractAndValidateAction, formatLastActionResult } from '../bridge/agy-client.js';
 import { AgySession } from '../bridge/agy-session.js';
 import { runLocalAction } from '../bridge/local-actions.js';
-import { REMOTE_SHARE_ERROR, isDirectRemoteShare, remoteShareError } from '../bridge/remote-share.js';
+import { REMOTE_SHARE_ERROR, isDirectRemoteShare, linkPointsToRemoteShare, remoteDriveLetterSet, remoteShareError } from '../bridge/remote-share.js';
 import { armIdleClose, closeAllSessions, getAllowedExtensionOrigins, armStandbySession, claimStandbySession, forgetRunImages, rememberRunImages, resetSessionFactory, runImagesFor, sessions, setSessionFactory, startBridge, wss } from '../bridge/server.js';
 import { AgentLoop } from '../extension/agent/agent-loop.js';
 import { BridgeClient } from '../extension/bridge-client.js';
@@ -1553,6 +1553,7 @@ async function testLocalLookupRefusesRemoteShares() {
       fs.symlinkSync('\\\\server\\share\\secret.txt', path.join(dir, 'remote.link'), 'file');
       fs.symlinkSync(path.join(dir, 'remote.link'), path.join(dir, 'local.link'), 'file');
       fs.symlinkSync('Z:\\secret.txt', path.join(dir, 'z.link'), 'file');
+      fs.symlinkSync(path.join(dir, 'local.txt'), path.join(dir, 'ok.link'), 'file');
       linked = true;
     } catch (err) {
       console.log(`  symlink setup skipped: ${err.code || err.message}`);
@@ -1561,6 +1562,10 @@ async function testLocalLookupRefusesRemoteShares() {
       await assert.rejects(
         runLocalAction({ action: 'read_file', path: path.join(dir, 'local.link') }, { scope: 'local-read', driveTypeOf }),
         /remote share/,
+      );
+      assert.equal(
+        await runLocalAction({ action: 'read_file', path: path.join(dir, 'ok.link') }, { scope: 'local-read', driveTypeOf }),
+        'local ok',
       );
       await assert.rejects(
         runLocalAction({ action: 'read_file', path: path.join(dir, 'z.link') }, { scope: 'local-read', driveTypeOf }),
@@ -1581,6 +1586,122 @@ async function testLocalLookupRefusesRemoteShares() {
     fs.rmSync(dir, { recursive: true, force: true });
   }
   console.log('OK local lookup refuses remote shares before any file check and still reads local files.');
+}
+
+async function testLocalLinkThroughRemoteJunction() {
+  console.log('\n[TEST] local link through an intermediate remote junction is refused before follow...');
+  if (process.platform !== 'win32') {
+    console.log('OK non-Windows does not walk junction components.');
+    return;
+  }
+  const watch = watchShareAccess();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'remote-junction-'));
+  const junction = path.join(dir, 'remote.junction');
+  const via = path.join(dir, 'via-junction.link');
+  const localTarget = path.join(dir, 'local-target');
+  const followed = [];
+  const inspected = [];
+  const saved = {
+    lstat: fs.promises.lstat,
+    readlink: fs.promises.readlink,
+    stat: fs.promises.stat,
+    open: fs.promises.open,
+    readFile: fs.promises.readFile,
+    realpath: fs.promises.realpath,
+  };
+  const driveTypeOf = async (letter) => (String(letter).toUpperCase() === 'Z' ? 4 : 3);
+  const kind = (root, target) => {
+    const left = path.win32.normalize(root).replace(/[\\/]+$/, '').toLowerCase();
+    const right = path.win32.normalize(String(target ?? '')).replace(/[\\/]+$/, '').toLowerCase();
+    if (right === left) return 'self';
+    if (right.startsWith(`${left}\\`)) return 'child';
+    return 'other';
+  };
+  const symlinkStats = { isSymbolicLink: () => true, isDirectory: () => false, isFile: () => false };
+  fs.promises.lstat = async (target, ...args) => {
+    if (kind(junction, target) === 'child') {
+      followed.push(`lstat ${target}`);
+      throw new Error(`followed remote junction via lstat: ${target}`);
+    }
+    if (kind(junction, target) === 'self') inspected.push(String(target));
+    if (kind(junction, target) === 'self' && !fs.existsSync(junction)) return symlinkStats;
+    if (kind(via, target) === 'self' && !fs.existsSync(via)) return symlinkStats;
+    return saved.lstat(target, ...args);
+  };
+  fs.promises.readlink = async (target, ...args) => {
+    if (kind(junction, target) === 'self') return 'Z:\\';
+    if (kind(via, target) === 'self' && !fs.existsSync(via)) return path.join(junction, 'secret.txt');
+    return saved.readlink(target, ...args);
+  };
+  for (const name of ['stat', 'open', 'readFile', 'realpath']) {
+    fs.promises[name] = async (target, ...args) => {
+      if (kind(junction, target) === 'child') {
+        followed.push(`${name} ${target}`);
+        throw new Error(`followed remote junction via ${name}: ${target}`);
+      }
+      return saved[name](target, ...args);
+    };
+  }
+  try {
+    fs.mkdirSync(localTarget);
+    try {
+      fs.symlinkSync(localTarget, junction, 'junction');
+      fs.symlinkSync(path.join(junction, 'secret.txt'), via, 'file');
+    } catch (err) {
+      console.log(`  real junction setup skipped: ${err.code || err.message}`);
+    }
+    assert.equal(await linkPointsToRemoteShare(via, driveTypeOf), true);
+    await assert.rejects(
+      runLocalAction({ action: 'read_file', path: via }, { scope: 'local-read', driveTypeOf }),
+      /remote share/,
+    );
+    assert.ok(inspected.length > 0, 'junction component was not inspected');
+    assert.equal(followed.length, 0, followed.join('\n'));
+    assert.equal(watch.touched.length, 0, watch.touched.join('\n'));
+  } finally {
+    for (const [name, fn] of Object.entries(saved)) fs.promises[name] = fn;
+    watch.restore();
+    try { fs.rmdirSync(junction); } catch {}
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  console.log('OK local link through a remote junction is refused before follow.');
+}
+
+async function testSystemInfoSkipsDrivesWhenTypeUnknown() {
+  console.log('\n[TEST] system_info skips drive capacity when drive types cannot be confirmed...');
+  if (process.platform !== 'win32') {
+    console.log('OK non-Windows does not query drive letters.');
+    return;
+  }
+  const calls = [];
+  const original = fs.promises.statfs;
+  fs.promises.statfs = async (target, ...args) => {
+    calls.push(String(target));
+    return original(target, ...args);
+  };
+  const timeout = new Error('powershell.exe timed out');
+  timeout.code = 'ETIMEDOUT';
+  try {
+    assert.equal(await remoteDriveLetterSet(undefined, async () => { throw timeout; }), null);
+    assert.equal(await remoteDriveLetterSet(async () => null), null);
+    const failed = await runLocalAction(
+      { action: 'system_info' },
+      { scope: 'local-read', driveTypeOf: async () => { throw timeout; } },
+    );
+    assert.match(failed, /^OS: /m);
+    assert.match(failed, /not queried; drive type unknown/);
+    assert.doesNotMatch(failed, /remote share, not queried/);
+    assert.equal(calls.length, 0, calls.join('\n'));
+    const unknown = await runLocalAction(
+      { action: 'system_info' },
+      { scope: 'local-read', driveTypeOf: async () => null },
+    );
+    assert.match(unknown, /not queried; drive type unknown/);
+    assert.equal(calls.length, 0, calls.join('\n'));
+  } finally {
+    fs.promises.statfs = original;
+  }
+  console.log('OK unconfirmed drive types skip capacity lookup.');
 }
 
 
@@ -1612,6 +1733,8 @@ for (const fn of [
   testBridgeRejectsForeignOrigin,
   testSecretTokenFileIsProtected,
   testLocalLookupRefusesRemoteShares,
+  testLocalLinkThroughRemoteJunction,
+  testSystemInfoSkipsDrivesWhenTypeUnknown,
 ]) {
   test(fn.name, (t) => fn(t));
 }

@@ -57,6 +57,7 @@ async function driveLines(lookup) {
     ? Array.from({ length: DRIVE_LETTER_COUNT }, (_, index) => `${String.fromCharCode(DRIVE_LETTER_START + index)}:\\`)
     : ['/'];
   const remoteLetters = lookup ? await remoteDriveLetterSet(lookup.driveTypeOf) : null;
+  if (lookup && remoteLetters == null) return ['  not queried; drive type unknown'];
   const lines = [];
   for (const root of roots) {
     if (remoteLetters?.has(root[0]?.toUpperCase())) {
