@@ -685,6 +685,8 @@ export class AgentLoop {
     this.riskyState = createRiskyState({ allowedHosts: this.allowedHosts });
     this.initialOriginRecorded = false;
     this.panelShotWaitMs = panelShotWaitMs;
+    this.runAttachments = [];
+    this.attachmentConnectionGeneration = null;
 
     this.isRunning = false;
     this.observedHosts = new Set();
@@ -1265,6 +1267,9 @@ export class AgentLoop {
       controller.abort();
       if (this.cdpController.runAssertActive === assertActive) this.cdpController.runAssertActive = undefined;
       this.isRunning = false;
+      this.runAttachments = [];
+      this.pendingAttachments = [];
+      this.attachmentConnectionGeneration = null;
     }
   }
 
@@ -1339,6 +1344,39 @@ export class AgentLoop {
       },
     };
     return query;
+  }
+
+  async queryBridgeAction(params, options = {}, { forceAttachments = false } = {}) {
+    const bridgeClient = this.bridgeClient;
+    const tracksConnection = this.runAttachments.length > 0
+      && typeof bridgeClient?.connect === 'function'
+      && Number.isInteger(bridgeClient.connectionGeneration);
+    let queryParams = params;
+    let attachmentsToSend = params.attachments;
+    let connectionGeneration = null;
+    if (tracksConnection) {
+      await bridgeClient.connect();
+      connectionGeneration = bridgeClient.connectionGeneration;
+      attachmentsToSend = forceAttachments || connectionGeneration !== this.attachmentConnectionGeneration
+        ? this.runAttachments
+        : params.attachments;
+      queryParams = { ...params, attachmentsExpected: true };
+      if (attachmentsToSend?.length) queryParams.attachments = attachmentsToSend;
+      else delete queryParams.attachments;
+    }
+    const response = await bridgeClient.queryAction(queryParams, {
+      ...options,
+      onSent: () => {
+        if (tracksConnection && attachmentsToSend?.length) {
+          this.attachmentConnectionGeneration = connectionGeneration;
+        }
+        options.onSent?.();
+      },
+    });
+    if (!response?.attachmentsMissing || forceAttachments || !this.runAttachments.length) {
+      return response;
+    }
+    return this.queryBridgeAction(params, options, { forceAttachments: true });
   }
 
   async pauseAfterQuery(snapshot, query, reason) {
@@ -1452,7 +1490,9 @@ export class AgentLoop {
     this.goal = resume?.historyRetry
       ? historyRetryGoal(goal, resume.step)
       : resume ? continuationGoal(goal) : goal;
-    this.pendingAttachments = mcpGoal ? [] : Array.isArray(attachments) ? attachments : [];
+    this.runAttachments = mcpGoal ? [] : Array.isArray(attachments) ? attachments : [];
+    this.pendingAttachments = this.runAttachments;
+    this.attachmentConnectionGeneration = null;
     this.targetTabId = targetTabId;
     this.initialTabId = targetTabId;
     this.scheduledTabId = this.isScheduled ? targetTabId : null;
@@ -1857,7 +1897,7 @@ export class AgentLoop {
 
         const queryStartedAt = Date.now();
         const query = this.trackQueryAbort(queryAbortController.signal, modelFrame ? () => { this.modelFrames += 1; } : undefined);
-        const queryPromise = replayAction ? Promise.resolve({ success: true, action: replayAction }) : this.bridgeClient.queryAction(
+        const queryPromise = replayAction ? Promise.resolve({ success: true, action: replayAction }) : this.queryBridgeAction(
           this.buildActionQuery(snapshot, logs, repeat.repeatNote, stepQueryOptions),
           query.options,
         );
@@ -3041,7 +3081,7 @@ export class AgentLoop {
     this.turnAbortController = queryAbortController;
     const queryStartedAt = Date.now();
     const query = this.trackQueryAbort(queryAbortController.signal);
-    const queryPromise = this.bridgeClient.queryAction(
+    const queryPromise = this.queryBridgeAction(
       this.buildActionQuery(snapshot, logs, repeatNote, {
         ...stepQueryOptions,
         screenshot: undefined,
@@ -3148,7 +3188,7 @@ export class AgentLoop {
     const query = this.trackQueryAbort(queryAbortController.signal);
     let bridgeResponse;
     try {
-      const queryPromise = this.bridgeClient.queryAction(
+      const queryPromise = this.queryBridgeAction(
         this.buildActionQuery(snapshot, logs, repeatNote, {
           attachments: this.pendingAttachments.length > 0 ? this.pendingAttachments : undefined,
           lastResults: this.lastResults,
