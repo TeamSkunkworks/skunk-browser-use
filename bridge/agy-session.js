@@ -633,6 +633,8 @@ export class AgentSession {
           runId: this.runId,
           step: params.step,
           attempt: attempt + 1,
+          backend: this.backend,
+          model: this.modelSettings.model || null,
           data: { revives, success },
           usage: usage ?? null,
           toConsole: false,
