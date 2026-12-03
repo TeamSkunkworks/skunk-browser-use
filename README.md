@@ -23,6 +23,7 @@ Chrome MV3 사이드 패널 확장과 로컬 에이전트 CLI를 연결해 웹 �
 Codex는 `--ignore-user-config`를 지원하는 최신 CLI를, Claude Code는 `--safe-mode`를 지원하는 2.1.169 이상을 사용하세요.
 
 패널은 페이지 관찰을 보내기 전에 로그인과 CLI 호환성을 확인합니다. 지원하지 않는 버전이면 CLI를 업데이트하고 다시 확인하세요. 실행 중 인증이 만료되면 브리지 연결은 유지되지만 해당 CLI는 로그인 필요 상태로 바뀝니다. 다시 로그인한 뒤 패널에서 상태를 확인하세요.
+Codex 브리지는 `CODEX_HOME`의 `config.toml`(미설정 시 `~/.codex/config.toml`)에 설정한 `cli_auth_credentials_store`를 로그인 진단과 격리 실행에 함께 적용합니다. 설정이 없으면 `file`을 사용합니다. Linux에서 키링을 선택하면 `DBUS_SESSION_BUS_ADDRESS`와 `XDG_RUNTIME_DIR`도 Codex 프로세스에만 전달합니다.
 
 Codex가 설정, 지원 종료, 모델 변경 경고를 보내면 브리지 콘솔에 표시합니다. Codex가 턴을 정상적으로 마치면 실행을 이어가고, 격리된 세션에서 금지된 도구 이벤트가 나오면 중단합니다.
 

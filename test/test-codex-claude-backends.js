@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -142,6 +142,51 @@ test('Codex streams the final message and reasoning, resumes explicitly, and dif
   assert.equal(valueAfter(resumed.args, '--image'), 'next.png');
   await transport.close();
   await assert.rejects(transport.request('After close'), { code: 'sessionEnded' });
+});
+
+test('Codex status and isolated execution use the selected auth store and keyring environment', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'codex-auth-store-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  for (const [store, account, config, busAddress, runtimeDir] of [
+    ['file', 'file-account', 'cli_auth_credentials_store = "file"\n', 'unix:path=/run/user/1000/bus', '/run/user/1000'],
+    ['keyring', 'keyring-account', 'cli_auth_credentials_store = "keyring"\n', 'unix:path=/run/user/1001/bus', '/run/user/1001'],
+    ['file', 'default-account', 'model = "gpt-default"\n', 'unix:path=/run/user/1002/bus', '/run/user/1002'],
+  ]) {
+    const codexHome = path.join(root, account);
+    await mkdir(codexHome);
+    await writeFile(path.join(codexHome, 'config.toml'), config);
+    const cli = fakeCli([
+      { stderr: `Logged in using ${account}` },
+      codexExecHelp,
+      codexCatalogProbe(),
+      codexTurn(account, { input_tokens: 1, output_tokens: 1 }),
+    ], {
+      CODEX_HOME: codexHome,
+      DBUS_SESSION_BUS_ADDRESS: busAddress,
+      XDG_RUNTIME_DIR: runtimeDir,
+      AGY_BRIDGE_TOKEN: 'private-bridge-token',
+      ANTHROPIC_API_KEY: 'other-backend-key',
+      UNRELATED_SECRET: 'private',
+    });
+    assert.equal((await codexBackend.checkStatus({ cli })).loggedIn, true);
+    const transport = codexBackend.createTransport({ cli, cwd });
+    assert.equal((await transport.request('Use the configured login')).text, account);
+    await transport.close();
+    const authStore = `cli_auth_credentials_store="${store}"`;
+    const expectedEnv = {
+      CODEX_HOME: codexHome,
+      DBUS_SESSION_BUS_ADDRESS: busAddress,
+      XDG_RUNTIME_DIR: runtimeDir,
+    };
+    assert.deepEqual(cli.calls[0].args, ['-c', authStore, 'login', 'status']);
+    assert.ok(cli.calls[2].args.includes(authStore));
+    assert.ok(cli.calls[3].args.includes(authStore));
+    assert.deepEqual(cli.calls[0].options.env, expectedEnv);
+    assert.deepEqual(cli.calls[2].options.env, {
+      ...expectedEnv, CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED: '1',
+    });
+    assert.deepEqual(cli.calls[3].options.env, expectedEnv);
+  }
 });
 
 test('Codex rejects images outside its session directory before launching the CLI', async () => {
@@ -768,10 +813,16 @@ test('Codex and Claude status distinguish authentication, execution errors, and 
     { stdout: '2.1.169 (Claude Code)' },
     { code: 1, stdout: '{"loggedIn":false,"authMethod":"none"}\n' },
     { code: 1, stdout: 'unexpected non-JSON output' },
-  ], { AGY_BRIDGE_TOKEN: 'fake-bridge-token' });
+  ], {
+    AGY_BRIDGE_TOKEN: 'fake-bridge-token',
+    DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1000/bus',
+    XDG_RUNTIME_DIR: '/run/user/1000',
+  });
   assert.equal((await claudeBackend.checkStatus({ cli: claude })).loggedIn, true);
   assert.equal((await claudeBackend.checkStatus({ cli: claude })).reason, 'notLoggedIn');
   assert.equal((await claudeBackend.checkStatus({ cli: claude })).reason, 'exited');
   assert.deepEqual(claude.calls[0].args, ['auth', 'status']);
   assert.ok(claude.calls.every(({ options }) => !Object.hasOwn(options.env, 'AGY_BRIDGE_TOKEN')));
+  assert.ok(claude.calls.every(({ options }) =>
+    !Object.hasOwn(options.env, 'DBUS_SESSION_BUS_ADDRESS') && !Object.hasOwn(options.env, 'XDG_RUNTIME_DIR')));
 });
