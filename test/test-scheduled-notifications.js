@@ -444,11 +444,15 @@ test('watch notifications take each result to its accepting window without histo
 });
 test('a background watch notification without a tab opens the active tab when clicked', async () => {
   const chromeApi = fakeChrome();
-  let activeTab = null;
+  let activeTab = 7;
+  const queries = [];
   const opened = [];
   const posted = [];
   const focused = [];
-  chromeApi.tabs.query = async () => activeTab == null ? [] : [{ id: activeTab }];
+  chromeApi.tabs.query = async (queryInfo) => {
+    queries.push(queryInfo);
+    return activeTab == null ? [] : [{ id: activeTab }];
+  };
   chromeApi.tabs.get = async (id) => ({ id, windowId: 9 });
   chromeApi.tabs.update = async (id, { active }) => {
     assert.equal(active, true);
@@ -463,9 +467,11 @@ test('a background watch notification without a tab opens the active tab when cl
   assert.equal(await notifier.notifyResult({
     watchCheck: true, shortcutId: 'watch', title: '가격', outcome: 'changed', tabId: null,
   }), true);
+  assert.deepEqual(queries, []);
   assert.match(chromeApi.created[0].id, /^agy-scheduled:0:/);
   activeTab = 88;
   assert.equal(await notifier.onNotificationClicked(chromeApi.created[0].id), true);
+  assert.deepEqual(queries, [{ active: true, lastFocusedWindow: true }]);
   assert.deepEqual(opened, [88]);
   assert.deepEqual(focused, [9]);
   assert.deepEqual(posted, [{

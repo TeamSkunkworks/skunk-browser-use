@@ -244,7 +244,7 @@ export function createScheduledNotifications({
       const reason = message.outcome === 'error' && WATCH_ERROR_REASONS.get(message.watchReason);
       const shortcutTitle = displayTitle(message.title);
       if (message.watchCheck === true) {
-        const tabId = positiveInteger(message.tabId) ?? (await activeTabId());
+        const tabId = message.tabId == null ? null : positiveInteger(message.tabId) ?? (await activeTabId());
         if (typeof message.shortcutId !== 'string' || !message.shortcutId) return false;
         const watchResult = { shortcutId: message.shortcutId, text: reason ? `${title} · ${reason}` : title, shortcutTitle };
         const body = reason ? `${shortcutTitle} · ${reason}` : shortcutTitle;
