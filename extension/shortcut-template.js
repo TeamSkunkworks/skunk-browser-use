@@ -71,6 +71,11 @@ export function shortcutReplayInputs(template, values = {}, replaySlots = []) {
   return replayInputs;
 }
 
+export function resolveShortcutReplayPath(template, text, replayPath, replayInputs = {}) {
+  if (!replayPath || (text !== template && Object.keys(replayInputs).length === 0)) return null;
+  return replayPath;
+}
+
 export function shortcutPromptError(template, { scheduled = false } = {}) {
   const { slots, error } = parseShortcutTemplate(template);
   if (error) return error;

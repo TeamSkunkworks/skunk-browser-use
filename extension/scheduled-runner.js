@@ -1,7 +1,7 @@
 import { positiveTokenBudget } from './agent/scheduler.js';
 import { formatHistoryExport } from './history-export.js';
 import { replayInputSlots } from './agent/replay.js';
-import { resolveShortcutPrompt, shortcutReplayInputs } from './shortcut-template.js';
+import { resolveShortcutPrompt, resolveShortcutReplayPath, shortcutReplayInputs } from './shortcut-template.js';
 import { evaluateWatchCondition, readWatchedSnapshot } from './scheduled-watch.js';
 
 const SECRET_PLACEHOLDER = /\{\{\s*secret:[^{}]*\}\}/;
@@ -235,9 +235,7 @@ export function createScheduledRunner({
     const replayInputs = candidateReplayPath
       ? shortcutReplayInputs(shortcut.prompt, {}, replayInputSlots(candidateReplayPath))
       : {};
-    const replayPath = candidateReplayPath && (text === shortcut.prompt || Object.keys(replayInputs).length > 0)
-      ? candidateReplayPath
-      : null;
+    const replayPath = resolveShortcutReplayPath(shortcut.prompt, text, candidateReplayPath, replayInputs);
     const maxTokens = positiveTokenBudget(shortcut.maxTokens);
     const closeTabsOnSuccess = shortcut.closeTabsOnSuccess === true;
     let finishedRun = null;

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { SchedulerManager } from '../extension/agent/scheduler.js';
 import { saveSettingsImport } from '../extension/settings-transfer.js';
-import { parseShortcutTemplate, resolveShortcutPrompt, shortcutPromptError, shortcutReplayInputs } from '../extension/shortcut-template.js';
+import { parseShortcutTemplate, resolveShortcutPrompt, resolveShortcutReplayPath, shortcutPromptError, shortcutReplayInputs } from '../extension/shortcut-template.js';
 
 class MemoryLocalStorage {
   constructor() {
@@ -215,4 +215,22 @@ test('shortcut replay inputs bind only exact non-secret template slots', () => {
     { input_1: 'custom query' },
   );
   assert.deepEqual(shortcutReplayInputs(template, {}, ['input_1']), { input_1: 'default query' });
+});
+
+test('shortcut replay is skipped when template values do not map to replay inputs', () => {
+  const replayPath = { steps: [] };
+  for (const [template, replaySlots] of [['{{query}}', []], ['{{input_1}}', ['input_2']]]) {
+    const replayInputs = shortcutReplayInputs(template, { query: 'new goal', input_1: 'new goal' }, replaySlots);
+    assert.deepEqual(replayInputs, {});
+    assert.equal(resolveShortcutReplayPath(template, 'new goal', replayPath, replayInputs), null);
+  }
+});
+
+test('shortcut replay remains enabled when the prompt is unchanged or a template value is mapped', () => {
+  const replayPath = { steps: [] };
+  assert.equal(resolveShortcutReplayPath('static goal', 'static goal', replayPath), replayPath);
+
+  const replayInputs = shortcutReplayInputs('{{input_1}}', { input_1: 'new goal' }, ['input_1']);
+  assert.deepEqual(replayInputs, { input_1: 'new goal' });
+  assert.equal(resolveShortcutReplayPath('{{input_1}}', 'new goal', replayPath, replayInputs), replayPath);
 });

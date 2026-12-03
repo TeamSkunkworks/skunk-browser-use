@@ -20,7 +20,7 @@ import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, rasterizeGifFrames } from './agent/
 import { assignGifObjectUrl, revokeGifObjectUrl, revokeGifUrlsUnder } from './gif-object-url.js';
 import { createSubmitGate, evaluateSubmitPrerequisites } from './submit-gate.js';
 import { slashQuery } from './slash-query.js';
-import { parseShortcutTemplate, resolveShortcutPrompt, shortcutReplayInputs } from './shortcut-template.js';
+import { parseShortcutTemplate, resolveShortcutPrompt, resolveShortcutReplayPath, shortcutReplayInputs } from './shortcut-template.js';
 import { formatBatchRefusalReason, prepareBatchRuns, runBatchSequentially, summarizeBatchOutcome } from './shortcut-batch.js';
 import { headerTabId } from './header-tab.js';
 import { containsSecretReference, createScheduledRunner, notifyInteractiveRunFinished, notifyScheduledRunFinished } from './scheduled-runner.js';
@@ -3779,9 +3779,10 @@ function openSlashFill(item, range) {
         error.textContent = resolved.error;
         return;
       }
+      const replayInputs = shortcutReplayInputs(item.prompt, values, replayInputSlots(item.replayPath));
       insertSlashPrompt(resolved.text, range, {
-        replayPath: item.replayPath,
-        replayInputs: shortcutReplayInputs(item.prompt, values, replayInputSlots(item.replayPath)),
+        replayPath: resolveShortcutReplayPath(item.prompt, resolved.text, item.replayPath, replayInputs),
+        replayInputs,
         resultSchema: item.resultSchema,
       });
       return;
