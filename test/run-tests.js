@@ -9268,6 +9268,10 @@ function testFindTagsMatchForNextObservation() {
   assert.deepStrictEqual(pwHit, { ok: false, reason: 'not_found' });
   assert.strictEqual(pwInput.getAttribute('data-agy-found'), null);
   assert.strictEqual(pwInput.scrolled, false);
+  const pinInput = findElement('input', {}, { value: '1234' });
+  assert.deepStrictEqual(runFindScript('123', [pinInput]), { ok: true, listed: true, blocked: false, text: '1234', fieldValue: true });
+  const labeledPin = findElement('input', { placeholder: '인증번호' }, { value: '1234' });
+  assert.deepStrictEqual(runFindScript('인증', [labeledPin]), { ok: true, listed: true, blocked: false, text: '인증번호' });
   console.log('OK find tags a control for the next observation and assigns no ref.');
 }
 
