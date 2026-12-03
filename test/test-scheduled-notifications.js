@@ -141,6 +141,16 @@ test('scheduled notifications are enabled by default and respect opt-out', async
   assert.equal(disabled.created.length, 0);
 });
 
+test('an interrupted scheduled run is reported even when result notifications are disabled', async () => {
+  const chromeApi = fakeChrome(false);
+  const notifier = makeNotifier(chromeApi);
+
+  assert.equal(await notifier.notifyInterrupted({ id: 'daily', title: '데일리 요약' }), true);
+  assert.equal(chromeApi.created.length, 1);
+  assert.equal(chromeApi.created[0].options.title, '예약 실행 결과를 확인해 주세요');
+  assert.match(chromeApi.created[0].options.message, /자동으로 다시 실행하지 않았습니다/);
+});
+
 test('result notifications map each outcome and reject unknown outcomes', async () => {
   const chromeApi = fakeChrome();
   const notifier = makeNotifier(chromeApi);

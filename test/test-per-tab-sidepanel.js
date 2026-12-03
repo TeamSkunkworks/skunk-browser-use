@@ -341,7 +341,7 @@ test('reconnecting side panels receive a due occurrence one at a time without a 
       if (accepted) runs += 1;
       replies.push(accepted);
       void port.onMessage.dispatch({
-        type: 'SCHEDULED_RUN_RESPONSE', shortcutId: shortcut.id, accepted,
+        type: 'SCHEDULED_RUN_RESPONSE', shortcutId: shortcut.id, occurrenceTimestamp: shortcut.occurrenceTimestamp, accepted,
         ...(accepted ? {} : { reason: 'locked_by_another_panel' }),
       });
     };
@@ -360,7 +360,7 @@ test('reconnecting side panels receive a due occurrence one at a time without a 
   contexts = [];
   await save('closed');
   await check();
-  assert.strictEqual(notifications.length, 1);
+  assert.strictEqual(notifications.length, 2);
   assert.strictEqual(runs, 1);
 });
 

@@ -1168,7 +1168,7 @@ export class AgentLoop {
     this.abortController = new AbortController();
     this.safeStatus = 'starting';
     this.finalMetricsRef = null;
-    const { isScheduled, maxSteps, maxDurationMs } = options;
+    const { isScheduled, maxSteps, maxDurationMs, onStarted } = options;
     const controller = this.abortController;
     const assertActive = () => this.assertRunTimeRemaining(controller.signal);
     this.cdpController.runAssertActive = assertActive;
@@ -1186,6 +1186,7 @@ export class AgentLoop {
     if (maxSteps !== undefined) this.maxSteps = maxSteps != null ? maxSteps : (this.isScheduled ? 30 : 50);
     if (maxDurationMs !== undefined) this.maxDurationMs = maxDurationMs != null ? maxDurationMs : (this.isScheduled ? 300000 : 900000);
     try {
+      await onStarted?.();
       const result = await this.runLoop(options).catch((error) => {
         if (error instanceof RunTimeLimitError) return this.stopForRunTimeLimit();
         if (this.isStopped) return { success: false, outcome: this.stopOutcome, reason: this.stopReason || '작업이 중지되었습니다.' };

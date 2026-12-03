@@ -6,11 +6,46 @@ import { buildContextMenuGoal, SELECTION_MENU_ID, SUMMARY_MENU_ID } from './cont
 const scheduler = new SchedulerManager();
 const ALARM_NAME = 'agy-schedule-check';
 const dispatcher = createScheduledDispatcher({
-  onAccepted: (item) => scheduler.markExecuted(item.id, new Date()),
+  onDispatching: (item) => scheduler.beginScheduledOccurrence(item),
+  onAccepted: async (item, port) => {
+    const panel = panelPorts.get(port);
+    panel?.scheduledRuns.set(scheduledOccurrenceKey(item), item);
+    await scheduler.markScheduledOccurrenceAccepted(item, new Date());
+  },
+  onRefused: (item) => scheduler.markScheduledOccurrenceRefused(item),
+  onUncertain: async (item) => {
+    const record = await scheduler.interruptScheduledOccurrence(item);
+    if (record) await notifier.notifyInterrupted(record);
+  },
 });
 const notifier = createScheduledNotifications({
   openSidePanel: (tabId) => openSidePanel(tabId, { focusPrompt: false }),
   postToReadyPanels,
+});
+
+function scheduledOccurrenceKey(item) {
+  return `${item.id}\u0000${item.occurrenceTimestamp}`;
+}
+
+let scheduleRecovery = null;
+
+function recoverScheduledRunRecords() {
+  if (!scheduleRecovery) {
+    scheduleRecovery = scheduler.recoverScheduledRuns()
+      .then(async (records) => {
+        for (const record of records) await notifier.notifyInterrupted(record);
+        return records;
+      })
+      .catch((err) => {
+        scheduleRecovery = null;
+        throw err;
+      });
+  }
+  return scheduleRecovery;
+}
+
+recoverScheduledRunRecords().catch((err) => {
+  console.warn('[Background] Scheduled run recovery failed:', err?.message);
 });
 
 const activePanelTabs = new Set();
@@ -59,9 +94,30 @@ if (chrome.runtime?.onConnect) {
       const match = port.name.match(/^agy-sidepanel-(\d+)$/);
       const tabId = match ? Number(match[1]) : null;
       const ownedTabs = new Set();
-      panelPorts.set(port, { tabId, ownedTabs, ready: false });
+      const scheduledRuns = new Map();
+      panelPorts.set(port, { tabId, ownedTabs, scheduledRuns, ready: false });
       if (tabId && pendingPromptFocus.delete(tabId)) port.postMessage({ type: 'FOCUS_PROMPT' });
       port.onMessage?.addListener((message) => {
+        const panel = panelPorts.get(port);
+        if (message?.type === 'SCHEDULED_RUN_ACTIVE'
+          && panel
+          && typeof message.shortcutId === 'string'
+          && Number.isSafeInteger(message.occurrenceTimestamp)) {
+          const item = {
+            id: message.shortcutId,
+            occurrenceTimestamp: message.occurrenceTimestamp,
+            title: message.title,
+          };
+          panel.scheduledRuns.set(scheduledOccurrenceKey(item), item);
+          return;
+        }
+        if (message?.type === 'SCHEDULED_RUN_SETTLED' && panel) {
+          panel.scheduledRuns.delete(scheduledOccurrenceKey({
+            id: message.shortcutId,
+            occurrenceTimestamp: message.occurrenceTimestamp,
+          }));
+          return;
+        }
         if (message?.type === 'SCHEDULED_HISTORY_READY') {
           const panel = panelPorts.get(port);
           if (panel) panel.ready = true;
@@ -82,11 +138,24 @@ if (chrome.runtime?.onConnect) {
         }
       });
       port.onDisconnect.addListener(() => {
+        const panel = panelPorts.get(port);
         panelPorts.delete(port);
         if (![...panelPorts.values()].some((panel) => panel.tabId === tabId)) {
           activePanelTabs.delete(tabId);
         }
-        return queueDebuggerWork(async () => {
+        const interruptScheduledRuns = async () => {
+          for (const item of panel?.scheduledRuns.values() || []) {
+            try {
+              const record = await scheduler.interruptScheduledOccurrence(item);
+              if (record) await notifier.notifyInterrupted(record);
+            } catch (err) {
+              console.warn('[Background] Scheduled run interruption failed:', err?.message);
+            }
+          }
+        };
+        return Promise.all([
+          interruptScheduledRuns(),
+          queueDebuggerWork(async () => {
           for (const ownedTab of ownedTabs) {
             if (activePanelTabs.has(ownedTab)
               || [...panelPorts.values()].some((panel) => panel.ownedTabs.has(ownedTab))) continue;
@@ -94,7 +163,7 @@ if (chrome.runtime?.onConnect) {
             await updateDebuggerTabs(ownedTab, false);
           }
           if (chrome.storage?.session) await cleanupDebuggerTabs();
-        });
+          })]);
       });
       if (tabId) {
         activePanelTabs.add(tabId);
@@ -265,6 +334,7 @@ async function checkSchedules() {
   if (scheduleCheckRunning) return;
   scheduleCheckRunning = true;
   try {
+    await recoverScheduledRunRecords();
     const pendingOccurrences = new Map();
     const dueList = await scheduler.checkDueSchedules(new Date(), pendingOccurrences);
     await notifier.prunePending(pendingOccurrences).catch((err) => {

@@ -261,6 +261,19 @@ export function createScheduledNotifications({
       console.warn('[Notifications] Result notification failed:', err?.message);
       return false;
     }
+
+  }
+  async function notifyInterrupted(record) {
+    try {
+      if (typeof record?.id !== 'string' || !record.id) return false;
+      const title = '예약 실행 결과를 확인해 주세요';
+      const body = `${displayTitle(record.title)} · 실행 여부가 불분명해 자동으로 다시 실행하지 않았습니다`;
+      const tabId = await activeTabId();
+      return await publishResult({ title, body, tabId, threadId: null, view: 'shortcuts' });
+    } catch (err) {
+      console.warn('[Notifications] Interrupted run notification failed:', err?.message);
+      return false;
+    }
   }
 
   async function notifyInteractiveResult(message) {
@@ -333,6 +346,7 @@ export function createScheduledNotifications({
     prunePending,
     notifyPending,
     notifyResult,
+    notifyInterrupted,
     notifyInteractiveResult,
     onNotificationClicked,
     onPanelReady,
