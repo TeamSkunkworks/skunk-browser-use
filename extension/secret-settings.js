@@ -1,5 +1,5 @@
 import { t } from './i18n.js';
-import { SECRET_VALUE_MIN_LENGTH, isUsableSecretValue, isValidSecretDomain, normalizeSecretValues } from './secret-values.js';
+import { SECRET_VALUE_MIN_LENGTH, containsSecretValueReference, isUsableSecretValue, isValidSecretDomain, normalizeSecretValues } from './secret-values.js';
 
 export const SECRET_VALUES_KEY = 'secretValues';
 
@@ -29,16 +29,29 @@ export async function loadSecretEntries() {
   return normalizeSecretValues(stored[SECRET_VALUES_KEY] ?? []);
 }
 
+function sameDomains(a, b) {
+  return a.length === b.length && a.every((domain) => b.includes(domain));
+}
+
 export function createSecretSettings({ elements, onChange }) {
   const { list, nameInput, valueInput, domainsInput, error, saveButton, cancelButton } = elements;
   let entries = [];
   let unreadableEntries = [];
   let editingName = null;
+  let editingDomains = null;
   let allSitesAcknowledged = false;
 
   function setError(message) {
     error.textContent = message;
     error.classList.toggle('hidden', !message);
+  }
+
+  function syncEditingDomains(entry) {
+    if (!entry || sameDomains(editingDomains, entry.domains)) return;
+    editingDomains = entry.domains;
+    domainsInput.value = editingDomains.join(', ');
+    allSitesAcknowledged = false;
+    setError(t('secret.domainsChanged'));
   }
 
   function applyEntries(next) {
@@ -49,6 +62,7 @@ export function createSecretSettings({ elements, onChange }) {
 
   function resetForm() {
     editingName = null;
+    editingDomains = null;
     allSitesAcknowledged = false;
     nameInput.value = '';
     valueInput.value = '';
@@ -61,6 +75,8 @@ export function createSecretSettings({ elements, onChange }) {
 
   function startEdit(entry) {
     editingName = entry.name;
+    editingDomains = entry.domains;
+    allSitesAcknowledged = false;
     nameInput.value = entry.name;
     valueInput.value = '';
     valueInput.placeholder = t('secret.keepPlaceholder');
@@ -108,6 +124,7 @@ export function createSecretSettings({ elements, onChange }) {
       return;
     }
     const savedEditingName = editingName;
+    const savedEditingDomains = editingDomains;
     const typedValue = valueInput.value;
     if (typedValue && !isUsableSecretValue(typedValue)) {
       setError(t('secret.valueTooShort', { min: SECRET_VALUE_MIN_LENGTH }));
@@ -124,11 +141,19 @@ export function createSecretSettings({ elements, onChange }) {
           setError(t('secret.editedDeleted'));
           return null;
         }
+        if (current && !sameDomains(savedEditingDomains, current.domains)) {
+          if (editingName === savedEditingName) syncEditingDomains(current);
+          return null;
+        }
         if (!current && !typedValue) {
           setError(t('secret.valueRequired'));
           return null;
         }
         const record = { name, value: typedValue || current.value, domains };
+        if (containsSecretValueReference(typedValue)) {
+          setError(t('secret.referenceInValue'));
+          return null;
+        }
         return current
           ? latest.map((entry) => (entry === current ? record : entry))
           : [...latest, record];
@@ -226,9 +251,9 @@ export function createSecretSettings({ elements, onChange }) {
   async function load() {
     const stored = await chrome.storage.local.get(SECRET_VALUES_KEY);
     unreadableEntries = (Array.isArray(stored[SECRET_VALUES_KEY]) ? stored[SECRET_VALUES_KEY] : []).filter((entry) => normalizeSecretValues([entry]).length === 0);
-    entries = normalizeSecretValues(stored[SECRET_VALUES_KEY] ?? []);
-    onChange(entries);
-    renderList();
+    const next = normalizeSecretValues(stored[SECRET_VALUES_KEY] ?? []);
+    syncEditingDomains(next.find((entry) => entry.name === editingName));
+    applyEntries(next);
   }
 
   domainsInput.addEventListener('input', () => {
@@ -240,9 +265,9 @@ export function createSecretSettings({ elements, onChange }) {
     if (area !== 'local' || !(SECRET_VALUES_KEY in changes)) return;
     const raw = changes[SECRET_VALUES_KEY].newValue;
     unreadableEntries = (Array.isArray(raw) ? raw : []).filter((entry) => normalizeSecretValues([entry]).length === 0);
-    entries = normalizeSecretValues(raw ?? []);
-    onChange(entries);
-    renderList();
+    const next = normalizeSecretValues(raw ?? []);
+    syncEditingDomains(next.find((entry) => entry.name === editingName));
+    applyEntries(next);
   });
   resetForm();
 

@@ -99,6 +99,10 @@ function installChromeStub({ tab, storage, contextGoal }) {
         get: async (keys) => pick(keys),
         set: async (items) => {
           Object.assign(store, clone(items));
+          const changes = Object.fromEntries(['bridgePort', 'bridgeToken']
+            .filter((key) => Object.hasOwn(items, key))
+            .map((key) => [key, { newValue: items[key] }]));
+          if (Object.keys(changes).length) chrome.storage.onChanged.emit(changes, 'local');
         },
         remove: async (keys) => {
           for (const key of [].concat(keys)) delete store[key];
@@ -260,7 +264,7 @@ let server;
 let base;
 let browser;
 
-async function openSidepanel({ storage = {}, bridge = null, bridgePort = null, contextGoal = null }, scenario) {
+async function openSidepanel({ storage = {}, bridge = null, bridgePort = null, contextGoal = null, stallToken = false, controlClock = false }, scenario) {
   const port = bridgePort ?? (await getFreePort());
   const context = await browser.newContext();
   const target = await context.newPage();
@@ -268,6 +272,7 @@ async function openSidepanel({ storage = {}, bridge = null, bridgePort = null, c
   const cdp = await context.newCDPSession(target);
 
   const sidepanel = await context.newPage();
+  if (controlClock) await sidepanel.clock.install();
   await sidepanel.exposeFunction('__agyCdpSend', (method, params) => cdp.send(method, params));
   await sidepanel.addInitScript(installChromeStub, {
     tab: { id: TAB_ID, index: 0, windowId: 1, active: true, url: `${base}/target`, title: '대상 페이지', favIconUrl: '' },
@@ -281,12 +286,15 @@ async function openSidepanel({ storage = {}, bridge = null, bridgePort = null, c
   });
   if (bridge) {
     await sidepanel.routeWebSocket(`ws://127.0.0.1:${port}/`, bridge);
-    await sidepanel.route(`http://127.0.0.1:${port}/token`, (route) => route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      headers: { 'access-control-allow-origin': '*' },
-      body: JSON.stringify({ token: BRIDGE_TOKEN }),
-    }));
+    await sidepanel.route(`http://127.0.0.1:${port}/token`, (route) => {
+      if (stallToken) return;
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        headers: { 'access-control-allow-origin': '*' },
+        body: JSON.stringify({ token: BRIDGE_TOKEN }),
+      });
+    });
   }
   const errors = [];
   sidepanel.on('pageerror', (err) => errors.push(err.message));
@@ -788,8 +796,11 @@ for (const locale of ['ko', 'en']) for (const cancelMode of ['timeout', 'tool'])
   });
 });
 
-run('MCP 목표: 안전 모드는 허용 호스트에서도 위험 동작을 사용자에게 확인한다', () => {
+for (const disconnect of [false, true]) run(`MCP 목표: 확인 대기 중 ${disconnect ? '연결이 끊기면 재연결해도 이전 실행을 이어가지 않는다' : '사용자가 중지하면 위험 동작을 하지 않는다'}`, () => {
   let socket;
+  let queries = 0;
+  let finishFresh;
+  const freshResult = new Promise((resolve) => { finishFresh = resolve; });
   let finish;
   const result = new Promise((resolve) => { finish = resolve; });
   return openSidepanel({ storage: { confirmRiskyActions: true }, bridge: (ws) => {
@@ -799,10 +810,15 @@ run('MCP 목표: 안전 모드는 허용 호스트에서도 위험 동작을 사
       if (msg.type === 'check_status') {
         ws.send(JSON.stringify({ type: 'status_result', id: msg.id, installed: true, loggedIn: true, availableModels: ['gemini-3.8-flash'] }));
       } else if (msg.type === 'query_action') {
-        const button = msg.interactiveElements.find((element) => element.text === '결제');
-        ws.send(JSON.stringify({ type: 'action_result', id: msg.id, success: true, action: { action: 'click', ref: button.ref } }));
+        queries += 1;
+        const action = msg.goal === '연결 복구 확인'
+          ? { action: 'done', message: '복구 완료' }
+          : { action: 'click', ref: msg.interactiveElements.find((element) => element.text === '결제').ref };
+        ws.send(JSON.stringify({ type: 'action_result', id: msg.id, success: true, action }));
       } else if (msg.type === 'mcp_result' && msg.id === 'safe-goal') {
         finish(msg);
+      } else if (msg.type === 'mcp_result' && msg.id === 'fresh-goal') {
+        finishFresh(msg);
       }
     });
   } }, async (page) => {
@@ -812,9 +828,18 @@ run('MCP 목표: 안전 모드는 허용 호스트에서도 위험 동작을 사
     await page.waitForSelector('.confirm-card', { timeout: WAIT_MS });
     await waitForText(page, '.confirm-card-action', '결제');
     if (process.env.UI_TEST_SCREENSHOT) await page.screenshot({ path: process.env.UI_TEST_SCREENSHOT });
-    await page.click('.confirm-card [data-decision="stop"]');
-    const reply = await result;
-    assert.strictEqual(reply.result.ok, false);
+    if (disconnect) {
+      socket.close();
+      await page.waitForSelector('.confirm-card', { state: 'hidden', timeout: WAIT_MS });
+      await page.waitForFunction(() => document.getElementById('btnStop').classList.contains('hidden'), null, { timeout: WAIT_MS });
+      await waitForReady(page);
+      socket.send(JSON.stringify({ type: 'mcp_request', id: 'fresh-goal', tool: 'run_goal', args: { goal: '연결 복구 확인' } }));
+      assert.strictEqual((await freshResult).result.ok, true);
+      assert.strictEqual(queries, 2);
+    } else {
+      await page.click('.confirm-card [data-decision="stop"]');
+      assert.strictEqual((await result).result.ok, false);
+    }
     const target = await page.evaluate(() => window.__agyCdpSend('Runtime.evaluate', { expression: 'document.body.dataset.clicked || ""', returnByValue: true }));
     assert.strictEqual(target.result.value, '');
   });
@@ -847,6 +872,44 @@ run('실행 계획: 승인 대기 중 일시정지하면 카드를 닫고 재개
     assert.deepStrictEqual(queries.map((query) => query.planOnly), [true, true, undefined]);
   });
 });
+
+for (const pending of ['token', 'check_status']) {
+  run(`첫 실행: ${pending} 응답을 기다리는 동안 설정과 초안을 쓰고 시간 초과 뒤에도 초안을 유지한다`, () => {
+    const messages = [];
+    const statusRequested = Promise.withResolvers();
+    const bridge = (ws) => ws.onMessage((raw) => {
+      const msg = JSON.parse(String(raw));
+      messages.push(msg);
+      if (msg.type === 'check_status') statusRequested.resolve();
+    });
+    const stallToken = pending === 'token';
+    return openSidepanel({
+      bridge,
+      stallToken,
+      controlClock: !stallToken,
+      storage: { uiLocale: 'ko', ...(stallToken ? { bridgeToken: '' } : {}) },
+      contextGoal: GOAL,
+    }, async (page) => {
+      if (!stallToken) await statusRequested.promise;
+      await page.waitForFunction((goal) => document.getElementById('promptInput').value === goal, GOAL, { timeout: WAIT_MS });
+      await page.click('#btnOpenSettings');
+      assert.strictEqual(await isHidden(page, 'settingsDrawer'), false);
+      assert.strictEqual(await page.locator('#btnSend').isDisabled(), true);
+      await page.click('#btnCloseSettings');
+      await page.locator('#btnOpenSettings').focus();
+      await page.evaluate(() => window.__agyPortObjects[0].onMessage.emit({ type: 'FOCUS_PROMPT' }));
+      assert.strictEqual(await page.evaluate(() => document.activeElement.id), 'promptInput');
+      if (!stallToken) {
+        await page.clock.fastForward(17001);
+      }
+      await waitForText(page, '#connectionBannerTitle', stallToken ? '브리지에 연결할 수 없어요' : '상태 확인이 시간 안에 끝나지 않았어요');
+      await waitForText(page, '#connectionBannerText', stallToken ? 'npm start' : '다시 확인하세요');
+      assert.strictEqual(await page.inputValue('#promptInput'), GOAL);
+      assert.strictEqual(await page.locator('#btnSend').isDisabled(), true);
+      assert.ok(!messages.some((msg) => msg.type === 'query_action'));
+    });
+  });
+}
 
 run('우클릭 목표: 새 패널은 준비된 뒤 선택 인용 초안을 표시하고 직접 보낼 때만 실행한다', () => {
   const received = [];
@@ -1078,6 +1141,7 @@ run('실행 지표는 마지막 전송 상태를 보관하고 열린 로그의 �
       const { AgentLoop } = await import('./agent/agent-loop.js');
       const { createStepMetric } = await import('./agent/run-metrics.js');
       AgentLoop.prototype.start = async function () {
+        this.onStepLog({ step: 1, action: 'snapshot', reason: '지표 확인' });
         this.stepMetrics = [{ ...createStepMetric(1), snapshotMs: 1000, usage: { totalTokens: 10 } }];
         this.emitMetrics();
         window.__metricsLoop = this;
@@ -1118,6 +1182,13 @@ run('실행 지표는 마지막 전송 상태를 보관하고 열린 로그의 �
     assert.strictEqual(await page.locator('.turn-logs tbody tr').first().locator('td').nth(1).textContent(), '2.0s');
     assert.strictEqual(await page.locator('.turn-logs tbody tr').first().locator('td').last().locator('summary').textContent(), '20');
     assert.strictEqual(await page.locator('.turn-logs tfoot td').nth(1).textContent(), '5.0s');
+    const status = page.locator('.turn-status-text');
+    const settled = await status.textContent();
+    assert.match(settled, /^1단계 완료 · .+ · 20 토큰$/);
+    await page.evaluate(() => window.__metricsLoop.emitMetrics());
+    assert.strictEqual(await status.textContent(), settled.replace('20 토큰', '90 토큰'));
+    assert.strictEqual(await page.locator('.turn-live-status').textContent(), await status.textContent());
+    assert.strictEqual(await page.locator('.turn-logs tfoot td:last-child summary').textContent(), '90');
   }));
 
 run('200단계 지표 갱신은 새 본문 행만 생성하고 수정과 초기화를 반영한다', () =>
@@ -1522,6 +1593,53 @@ run('기록 내보내기는 검색·상세 범위와 저장된 가림을 유지�
     assert.strictEqual(await page.getByRole('button', { name: '검색 결과 JSON 저장', exact: true }).isDisabled(), true);
   }));
 
+run('열린 기록 서랍은 보관 기간이 지난 기록을 내려받지 않고 상세와 저장소에서도 지운다', () =>
+  openSidepanel({ storage: { historyMaxDays: 1 } }, async (page) => {
+    await page.clock.install();
+    const ids = await page.evaluate(async () => {
+      const { RunHistoryStore } = await import('./run-history.js');
+      const store = new RunHistoryStore();
+      const now = Date.now();
+      const save = async (goal, updatedAt) => (await store.recordTurn({
+        now: updatedAt,
+        turn: { goal, startedAt: updatedAt, outcome: 'done', result: `${goal} 답변` },
+      })).id;
+      return {
+        expired: await save('내보내기 전에 만료', now - 86_390_000),
+        detail: await save('상세를 연 뒤 만료', now - 86_340_000),
+        fresh: await save('보관할 기록', now),
+      };
+    });
+    await page.click('#btnOpenHistory');
+    await waitForText(page, '#historyList', '내보내기 전에 만료');
+    await page.clock.setSystemTime(await page.evaluate(() => Date.now() + 15_000));
+    page.once('dialog', (dialog) => dialog.accept());
+    const downloaded = page.waitForEvent('download');
+    await page.getByRole('button', { name: '검색 결과 JSON 저장', exact: true }).click();
+    const text = fs.readFileSync(await (await downloaded).path(), 'utf8');
+    assert.doesNotMatch(text, /내보내기 전에 만료/);
+    assert.match(text, /보관할 기록 답변/);
+
+    await page.getByRole('button', { name: /상세를 연 뒤 만료/ }).click();
+    await waitForText(page, '#historyDetailView', '상세를 연 뒤 만료 답변');
+    await page.clock.fastForward(60_000);
+    await page.locator('#historyDetailView .history-turn').waitFor({ state: 'detached' });
+    await waitForCount(page, '#historyList .history-open', 1);
+    await waitForText(page, '#historyList', '보관할 기록');
+
+    const stored = await page.evaluate(async ({ expired, detail, fresh }) => {
+      const { HISTORY_INDEX_KEY, threadStorageKey } = await import('./run-history.js');
+      const data = await chrome.storage.local.get([HISTORY_INDEX_KEY, ...[expired, detail, fresh].map(threadStorageKey)]);
+      return {
+        index: data[HISTORY_INDEX_KEY].map(({ id }) => id),
+        expired: threadStorageKey(expired) in data,
+        detail: threadStorageKey(detail) in data,
+        fresh: threadStorageKey(fresh) in data,
+      };
+    }, ids);
+    assert.deepStrictEqual(stored, { index: [ids.fresh], expired: false, detail: false, fresh: true });
+  }));
+
 run('기록 목록은 결과·도메인 검색과 결과·기간 필터를 적용하고 내보내기도 같은 필터를 따른다', () =>
   openSidepanel({ storage: { historyMaxDays: 90 } }, async (page) => {
     const tenDaysDate = await page.evaluate(async () => {
@@ -1627,12 +1745,27 @@ run('열린 기록 상세에 저장된 새 턴을 반영하고 삭제 시 목록
     await waitForReady(page);
     await submitGoal(page, GOAL);
     await waitForText(page, '.turn-answer', '첫 번째 답변');
+    await waitForThreadId(page);
+    await page.evaluate(async () => {
+      const { threadStorageKey, HISTORY_INDEX_KEY } = await import('./run-history.js');
+      const data = await chrome.storage.local.get(null);
+      const key = threadStorageKey(data[HISTORY_INDEX_KEY][0].id);
+      const thread = data[key];
+      thread.turns[0].steps = [{ step: 1, action: 'snapshot' }];
+      thread.turns[0].stepCount = 1;
+      await chrome.storage.local.set({ [key]: thread });
+    });
     await page.click('#btnOpenHistory');
     await waitForText(page, '#historyList', GOAL);
-    await page.click('#historyList .history-open');
+    const row = page.locator('#historyList .history-open');
+    await row.press('Enter');
     await page.locator('#historyDetailView .history-turn').waitFor();
     assert.strictEqual(await page.locator('#historyDetailView .history-turn').count(), 1);
     assert.strictEqual(await page.locator('#historySearch').isVisible(), false);
+    assert.strictEqual(await page.locator('.history-detail-goal:focus').count(), 1);
+    const timeline = page.locator('.history-fold').filter({ has: page.locator('.step-list') });
+    await timeline.locator('summary').press('Enter');
+    await timeline.locator('.history-retry-step').focus();
     const scrollTop = await page.evaluate(() => {
       const scroll = document.querySelector('#historyDetailView').parentElement;
       scroll.scrollTop = 120;
@@ -1667,16 +1800,25 @@ run('열린 기록 상세에 저장된 새 턴을 반영하고 삭제 시 목록
     });
     await waitForText(page, '#historyDetailView', '두 번째 답변');
     assert.strictEqual(await page.evaluate(() => document.querySelector('#historyDetailView').parentElement.scrollTop), scrollTop);
+    assert.strictEqual(await timeline.first().getAttribute('open'), '');
+    assert.strictEqual(await timeline.first().locator('.history-retry-step:focus').count(), 1);
+    await page.locator('#btnCloseHistory').press('Enter');
+    await row.and(page.locator(':focus')).waitFor();
+    await row.press('Enter');
+    await page.locator('.history-detail-goal:focus').waitFor();
 
     assert.strictEqual(await page.locator('#historyDetailView .history-turn').count(), 2);
     await page.evaluate(async () => {
-      const data = await chrome.storage.local.get(null);
-      const key = Object.keys(data).find((key) => key.startsWith('runHistory:'));
-      await chrome.storage.local.remove(key);
-      chrome.storage.onChanged.emit({ runHistoryIndex: { newValue: [] } }, 'local');
+      const { HISTORY_INDEX_KEY, threadStorageKey } = await import('./run-history.js');
+      const { [HISTORY_INDEX_KEY]: index } = await chrome.storage.local.get(HISTORY_INDEX_KEY);
+      await chrome.storage.local.remove(threadStorageKey(index[0].id));
+      await chrome.storage.local.set({ [HISTORY_INDEX_KEY]: [] });
+      chrome.storage.onChanged.emit({ [HISTORY_INDEX_KEY]: { oldValue: index, newValue: [] } }, 'local');
     });
     await page.waitForFunction(() => document.querySelector('#historyDetailView').classList.contains('hidden'));
     assert.strictEqual(await isHidden(page, 'historyListView'), false);
+    await page.locator('#historySearch:focus').waitFor();
+    assert.strictEqual(await row.count(), 0);
   }));
 
 run('기록에서 대화를 지운 뒤 다음 턴을 저장하면 새 스레드로 저장된다', () =>
@@ -2104,6 +2246,13 @@ run('예약 알림으로 기록을 열 때 설정을 닫고 정확한 회차를 
       type: 'OPEN_SCHEDULED_HISTORY', threadId: window.__scheduledFinish.threadId,
     }));
     await waitForText(page, '#historyDetailView', '예약 결과 본문');
+    assert.strictEqual(await page.locator('.history-detail-goal:focus').count(), 1);
+    await page.keyboard.press('Escape');
+    assert.strictEqual(await page.locator('#btnOpenHistory:focus').count(), 1);
+    await page.evaluate(() => window.__agyPortObjects[0].onMessage.emit({
+      type: 'OPEN_SCHEDULED_HISTORY', threadId: window.__scheduledFinish.threadId,
+    }));
+    await page.locator('.history-detail-goal:focus').waitFor();
     assert.strictEqual(await isHidden(page, 'settingsDrawer'), true);
     assert.strictEqual(await page.getAttribute('#historyDrawer', 'inert'), null);
     await page.evaluate(async () => {
@@ -2269,6 +2418,45 @@ run('상한 도달: 스텝 상한에 걸리면 상한 카드와 이어서 계속
     assert.strictEqual(await page.locator('.user-msg').nth(1).textContent(), '이어서 계속 진행해줘');
     await waitForCount(page, '.btn-continue-turn', 2);
     assert.strictEqual(await page.inputValue('#promptInput'), '작성 중인 초안');
+  }),
+);
+
+run('상한 도달: 이어서 계속할 때 기본 탭이 아닌 실행 탭을 쓰고, 닫혔으면 직접 다시 고른다', () =>
+  openSidepanel({ bridge: snapshotForever(), storage: { interactiveMaxSteps: 1 } }, async (page) => {
+    await waitForReady(page);
+    await page.evaluate(() => {
+      window.__agyCreatedTabs = [
+        { ...window.__agyTab, id: 2, active: false, title: '다른 작업 탭', url: 'https://other.example.test/work' },
+        { ...window.__agyTab, id: 3, active: false, title: '대체 작업 탭', url: 'https://next.example.test/work' },
+      ];
+    });
+    await page.click('#tabContextPill');
+    await page.click('#tabPickerList button[data-tab-id="2"]');
+    await submitGoal(page, GOAL);
+    await waitForText(page, '.continue-target', '다른 작업 탭 · other.example.test');
+    await waitForText(page, '#contextHost', '127.0.0.1');
+    await page.evaluate(() => { window.__agyCdpTabs = []; });
+    await page.click('.btn-continue-turn');
+    await waitForCount(page, '.btn-continue-turn', 2);
+    assert.deepStrictEqual(await page.evaluate(() => [...new Set(window.__agyCdpTabs)]), [2]);
+
+    await page.evaluate(() => {
+      window.__agyCreatedTabs.shift();
+      window.__agyCdpTabs = [];
+    });
+    const card = page.locator('.turn-error').last();
+    await card.locator('.btn-continue-turn').click();
+    await card.locator('.btn-reselect-continue-tab').waitFor({ state: 'visible', timeout: WAIT_MS });
+    assert.match(await card.locator('.continue-target').textContent(), /탭을 다시 선택하세요/);
+    assert.strictEqual(await page.locator('.user-msg').count(), 2);
+    assert.deepStrictEqual(await page.evaluate(() => window.__agyCdpTabs), []);
+
+    await card.locator('.btn-reselect-continue-tab').click();
+    await page.click('#tabPickerList button[data-tab-id="3"]');
+    assert.match(await card.locator('.continue-target').textContent(), /대체 작업 탭 · next\.example\.test/);
+    await card.locator('.btn-continue-turn').click();
+    await waitForCount(page, '.btn-continue-turn', 3);
+    assert.deepStrictEqual(await page.evaluate(() => [...new Set(window.__agyCdpTabs)]), [3]);
   }),
 );
 
@@ -2518,6 +2706,14 @@ run('설정 서랍: 열면 배경이 inert가 되고 Tab·Shift+Tab이 서랍 �
     assert.strictEqual(await isHidden(page, 'settingsDrawer'), true);
     assert.deepStrictEqual(await backgroundInert(page), { header: false, main: false, footer: false });
     assert.strictEqual(await page.evaluate(() => document.activeElement.id), 'btnOpenSettings');
+
+    await page.locator('#btnBannerSettings').waitFor();
+    await page.locator('#btnBannerSettings').press('Enter');
+    await page.keyboard.press('Escape');
+    assert.strictEqual(await page.locator('#btnBannerSettings:focus').count(), 1);
+    await page.locator('#btnBannerSettings').press('Enter');
+    await page.locator('#btnCloseSettings').press('Enter');
+    assert.strictEqual(await page.locator('#btnBannerSettings:focus').count(), 1);
   }),
 );
 
@@ -2608,15 +2804,63 @@ run('설정 서랍 포트: 범위 밖·소수·빈 값은 오류를 보여 주�
   });
 });
 
-run('연결 진단 강제 확인: 연결이 끊긴 상태에서 연결하면 agy 상태 확인을 강제로 한 번만 보낸다', async () => {
+run('다른 패널에서 저장한 연결·범위·화면·기록 설정을 열린 패널과 다음 실행에 반영한다', async () => {
+  const port = await getFreePort();
+  const received = [];
+  const storage = { execScope: 'full', modelScreenEnabled: true, historyMaskInputs: false };
+  let onOldQuery;
+  const oldQuery = new Promise((resolve) => { onOldQuery = resolve; });
+  const oldBridge = bridgeHandler((ws, msg) => onOldQuery(() => ws.send(JSON.stringify({
+    type: 'action_result', id: msg.id, success: true, action: { action: 'done', message: '이전 연결 완료' },
+  }))));
+  const settings = { bridgePort: port, bridgeToken: 'updated-token', execScope: 'local-read', modelScreenEnabled: false, historyMaskInputs: true };
+  await openSidepanel({ storage, bridge: answerWith('이전 연결') }, async (sender) => {
+    await waitForReady(sender);
+    await sender.routeWebSocket(`ws://127.0.0.1:${port}/`, answerWith('새 연결'));
+    await openSidepanel({ storage, bridge: oldBridge }, async (receiver) => {
+      await waitForReady(receiver);
+      await receiver.routeWebSocket(`ws://127.0.0.1:${port}/`, recordAnswer(received, '새 연결'));
+      await submitGoal(receiver, GOAL);
+      const finishOldQuery = await oldQuery;
+      const saved = await sender.evaluate(async (items) => {
+        await chrome.storage.local.set(items);
+        return chrome.storage.local.get(Object.keys(items));
+      }, settings);
+      await receiver.evaluate(async (items) => {
+        await chrome.storage.local.set(items);
+        chrome.storage.onChanged.emit(Object.fromEntries(Object.entries(items)
+          .filter(([key]) => !['bridgePort', 'bridgeToken'].includes(key))
+          .map(([key, newValue]) => [key, { newValue }])), 'local');
+      }, saved);
+      assert.equal(await receiver.inputValue('#drawerPortInput'), String(port));
+      assert.equal(await receiver.inputValue('#drawerTokenInput'), settings.bridgeToken);
+      assert.equal(await receiver.inputValue('#composerScopeSelect'), 'local-read');
+      assert.equal(await receiver.isChecked('#drawerModelScreenToggle'), false);
+      assert.equal(await receiver.isChecked('#drawerHistoryMaskToggle'), true);
+      finishOldQuery();
+      await waitForText(receiver, '.turn-answer', '이전 연결 완료');
+      await waitForReady(receiver);
+      await submitGoal(receiver, GOAL);
+      await waitForText(receiver, '.turn-answer', '새 연결');
+      assert.equal(received[0].scope, 'local-read');
+      assert.ok(!received[0].screenshot);
+    });
+  });
+});
+
+run('연결 진단 강제 확인: 재연결 후 받은 결과를 CLI 재확인 없이 새 언어로 표시한다', async () => {
   const port = await getFreePort();
   const checks = [];
-  await openSidepanel({ bridgePort: port }, async (page) => {
+  await openSidepanel({ bridgePort: port, storage: { uiLocale: 'ko' } }, async (page) => {
     await page.waitForFunction(() => document.getElementById('bridgeDot').classList.contains('offline'), null, { timeout: WAIT_MS });
     await page.routeWebSocket(`ws://127.0.0.1:${port}/`, recordStatusChecks(checks));
     await page.click('#btnOpenSettings');
     await page.click('#btnRunDiagnosticsForce');
     await page.waitForFunction(() => !document.getElementById('diagResult').classList.contains('hidden'), null, { timeout: WAIT_MS });
+    assert.deepEqual(await page.locator('#diagTableBody tr').first().locator('th, td').allTextContents(), ['브리지 연결', '정상', '연결됨']);
+    await page.selectOption('#drawerLocaleSelect', 'en');
+    await waitForText(page, '#diagTableBody tr:first-child th', 'Bridge connection');
+    assert.deepEqual(await page.locator('#diagTableBody tr').first().locator('th, td').allTextContents(), ['Bridge connection', 'OK', 'Connected']);
     assert.deepStrictEqual(checks.map((msg) => msg.force), [true], '강제 연결 진단은 agy 상태 확인을 강제로 한 번만 보내야 합니다');
   });
 });
@@ -3080,6 +3324,41 @@ run('설정 백업: 예약도 켜기를 선택하면 선택한 단축키의 켜�
     assert.deepStrictEqual(shortcuts.map(({ command, schedule }) => [command, schedule.enabled]), [
       ['/daily', true], ['/off', false],
     ]);
+  }),
+);
+
+run('설정 백업: 끈 채 가져온 예약은 같은 단축키에서 개별로 켜고 끌 수 있다', () =>
+  openSidepanel({}, async (page) => {
+    await page.click('#btnOpenSettings');
+    await page.setInputFiles('#settingsImportInput', {
+      name: 'settings.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify({
+        format: 'agy-browser-use-settings',
+        version: 1,
+        settings: {},
+        shortcuts: [
+          { command: '/daily', prompt: '{{주제|뉴스}} 요약', schedule: { enabled: true, type: 'daily', time: '09:00' } },
+          { command: '/other', prompt: '별도 목표', schedule: { enabled: true, type: 'daily', time: '10:00' } },
+        ],
+      })),
+    });
+    await page.locator('#settingsImportReview').getByRole('button', { name: '가져오기', exact: true }).click();
+    const read = () => page.evaluate(async () => (await chrome.storage.local.get('savedShortcuts')).savedShortcuts);
+    const daily = page.getByRole('switch', { name: '/daily 예약' });
+    await daily.waitFor();
+    const before = await read();
+    assert.deepEqual(before.map(({ schedule }) => schedule.enabled), [false, false]);
+    await waitForText(page, '#savedShortcutsList', '09:00');
+    await daily.click();
+    await page.waitForFunction(async () => (await chrome.storage.local.get('savedShortcuts')).savedShortcuts[0].schedule.enabled);
+    const after = await read();
+    assert.deepEqual(after.map(({ id, prompt, schedule }) => [id, prompt, schedule.time, schedule.enabled]), [
+      [before[0].id, '{{주제|뉴스}} 요약', '09:00', true],
+      [before[1].id, '별도 목표', '10:00', false],
+    ]);
+    await daily.click();
+    await page.waitForFunction(async () => !(await chrome.storage.local.get('savedShortcuts')).savedShortcuts[0].schedule.enabled);
   }),
 );
 
@@ -4176,7 +4455,7 @@ run('예약 실행: 회차 완료 시 파일로 저장 옵션, 첫 사용 안내
     assert.strictEqual(downloads.length, 1);
 
     await page.evaluate(async () => {
-      await chrome.storage.local.set({ secretValues: [], historyEnabled: false });
+      await chrome.storage.local.set({ secretValues: [], historyEnabled: false, historyMaskInputs: false });
     });
     const [historyOffDownload] = await Promise.all([
       page.waitForEvent('download'),
@@ -4190,6 +4469,7 @@ run('예약 실행: 회차 완료 시 파일로 저장 옵션, 첫 사용 안내
     const noHistText = fs.readFileSync(await historyOffDownload.path(), 'utf8');
     assert.match(noHistText, /기록 꺼짐 테스트/);
     assert.match(noHistText, /기록 꺼짐 저장 완료/);
+    assert.match(noHistText, /입력값 가림: 아니요/);
     assert.strictEqual(downloads.length, 2);
     assert.equal(await page.evaluate(() => window.__finishedRuns.at(-1).historyNotice), 'not_saved');
     assert.equal(await page.locator('.turn-save-notice').last().isHidden(), true);
@@ -4292,6 +4572,51 @@ run('이미지 첨부: 읽기 전용 범위에서도 보내지 않고 실행 범
     assert.strictEqual(await page.locator('.user-msg').count(), 0);
     assert.strictEqual(await page.locator('.attachment-item').count(), 1);
     assert.strictEqual(received.some((msg) => msg.type === 'query_action'), false);
+  });
+});
+
+run('단축키 일괄 실행: 모드와 반복 변수를 바꿔도 변수별 입력을 따로 보존한다', () => {
+  return openSidepanel({
+    storage: {
+      savedShortcuts: [{ id: 's1', command: '/compare', title: '비교', prompt: '{{left}}와 {{right}} 비교' }],
+    },
+  }, async (page) => {
+    await waitForReady(page);
+    await page.fill('#promptInput', '/comp');
+    await page.waitForSelector('#slashPopup:not(.hidden)');
+    await page.press('#promptInput', 'Enter');
+    const left = page.locator('.slash-fill [data-slot="left"]');
+    const right = page.locator('.slash-fill [data-slot="right"]');
+    const batch = page.locator('.slash-fill-batch-check');
+    const slot = page.locator('.slash-fill-slot-select');
+    const leftRows = '첫 행\n\n둘째 행\n';
+    const rightRows = '다른 첫 행\n다른 둘째 행';
+
+    await left.fill('왼쪽');
+    await right.fill('오른쪽');
+    await batch.check();
+    assert.strictEqual(await left.inputValue(), '왼쪽');
+    await left.fill(leftRows);
+    await slot.selectOption('right');
+    assert.strictEqual(await left.inputValue(), '왼쪽');
+    assert.strictEqual(await right.inputValue(), '오른쪽');
+    await right.fill(rightRows);
+    await slot.selectOption('left');
+    assert.strictEqual(await left.inputValue(), leftRows);
+    assert.strictEqual(await right.inputValue(), '오른쪽');
+
+    await batch.uncheck();
+    assert.strictEqual(await left.inputValue(), '왼쪽');
+    await left.fill('수정한 왼쪽');
+    await batch.check();
+    assert.strictEqual(await left.inputValue(), leftRows);
+    await slot.selectOption('right');
+    assert.strictEqual(await left.inputValue(), '수정한 왼쪽');
+    assert.strictEqual(await right.inputValue(), rightRows);
+
+    await batch.uncheck();
+    await page.click('.slash-fill button[type="submit"]');
+    assert.strictEqual(await page.inputValue('#promptInput'), '수정한 왼쪽와 오른쪽 비교');
   });
 });
 
@@ -4557,7 +4882,7 @@ run('단축키 일괄 실행: 1행 배치도 허용 호스트를 적용하고, �
       const origSet = chrome.storage.local.set.bind(chrome.storage.local);
       window.__releaseBatchSave = null;
       chrome.storage.local.set = async (items) => {
-        if (Object.values(items).some((v) => v && typeof v === 'object' && v.batch)) {
+        if (Object.values(items).some((v) => v?.batch && !v.batch.inProgress)) {
           await new Promise((resolve) => { window.__releaseBatchSave = resolve; });
         }
         return origSet(items);
@@ -4590,12 +4915,17 @@ run('단축키 일괄 실행: 1행 배치도 허용 호스트를 적용하고, �
   });
 });
 
-run('단축키 일괄 실행: recordBatch 저장 실패 시 unhandled rejection 없이 오류를 알리고 상태를 정리한다', () => {
+for (const [stage, blockedRow, expectedGoals] of [
+  ['첫 체크포인트', -1, []],
+  ['두 번째 행 체크포인트', 1, ['alpha 확인']],
+]) run(`단축키 일괄 실행: ${stage} 저장에 실패하면 남은 행을 보내지 않는다`, () => {
+  const goals = [];
   return openSidepanel({
     storage: {
       savedShortcuts: [{ id: 's1', command: '/check', title: '점검', prompt: '{{item}} 확인' }],
     },
     bridge: bridgeHandler((ws, msg) => {
+      goals.push(msg.goal);
       ws.send(JSON.stringify({
         type: 'action_result',
         id: msg.id,
@@ -4608,15 +4938,16 @@ run('단축키 일괄 실행: recordBatch 저장 실패 시 unhandled rejection 
     const pageErrors = [];
     page.on('pageerror', (err) => pageErrors.push(err.message));
     await waitForReady(page);
-    await page.evaluate(() => {
+    await page.evaluate((blockedRow) => {
       const origSet = chrome.storage.local.set.bind(chrome.storage.local);
       chrome.storage.local.set = async (items) => {
-        if (Object.values(items).some((v) => v && typeof v === 'object' && v.batch)) {
+        if (Object.values(items).some((v) => v?.batch?.inProgress &&
+          v.batch.rows.findIndex((row) => row.status === 'running') === blockedRow)) {
           throw new Error('QuotaExceededError');
         }
         return origSet(items);
       };
-    });
+    }, blockedRow);
 
     await page.fill('#promptInput', '/ch');
     await page.waitForFunction(() => !document.getElementById('slashPopup').classList.contains('hidden'), null, { timeout: WAIT_MS });
@@ -4626,8 +4957,13 @@ run('단축키 일괄 실행: recordBatch 저장 실패 시 unhandled rejection 
     await page.fill('.slash-fill-textarea', 'alpha\nbeta');
     await page.click('.slash-fill button[type="submit"]');
 
-    await waitForText(page, '.turn-answer', '완료: beta 확인');
     await waitForText(page, '#attachmentHint', 'QuotaExceededError');
+    await page.waitForFunction(() => document.getElementById('btnStop').classList.contains('hidden'), null, { timeout: WAIT_MS });
+    assert.deepStrictEqual(goals, expectedGoals);
+    const savedRows = await page.evaluate(async () => Object.values(await chrome.storage.local.get(null))
+      .find((v) => v?.batch)?.batch.rows.map((row) => [row.status, row.result]) ?? []);
+    if (blockedRow === -1) assert.deepStrictEqual(savedRows, []);
+    else assert.deepStrictEqual(savedRows, [['done', '완료: alpha 확인'], ['stopped', '']]);
     assert.deepStrictEqual(pageErrors, []);
 
     await submitGoal(page, '복구 후 실행');
@@ -4933,10 +5269,14 @@ run('단축키 일괄 실행: 자식 회차 상세에서는 삭제 버튼을 숨
     await waitForCount(page, '.history-batch-row', 2);
     assert.strictEqual(await page.locator('.history-detail-actions button', { hasText: '삭제' }).count(), 1);
 
-    await page.click('.history-batch-row:first-child .history-batch-open');
+    const batchRow = page.locator('.history-batch-row:first-child .history-batch-open');
+    await batchRow.press('Enter');
     await waitForText(page, '.history-detail-goal', 'alpha 확인');
     assert.strictEqual(await page.locator('.history-detail-actions button', { hasText: '삭제' }).count(), 0);
     assert.strictEqual(await page.locator('.history-detail-actions button', { hasText: '입력창에 불러오기' }).count(), 1);
+    assert.strictEqual(await page.locator('.history-detail-goal:focus').count(), 1);
+    await page.locator('#btnCloseHistory').press('Enter');
+    await batchRow.and(page.locator(':focus')).waitFor();
   });
 });
 

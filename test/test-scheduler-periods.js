@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { runInNewContext } from 'node:vm';
 import { DuplicateShortcutError, SchedulerManager } from '../extension/agent/scheduler.js';
 import { evaluateWatchCondition, readWatchedSnapshot, watchTextExpression } from '../extension/scheduled-watch.js';
 
@@ -365,6 +366,22 @@ test('watch checks are due at creation, then once per interval after the last ch
   assert.deepEqual(await dueIds(s, at(10, 9, 30)), ['w']);
 }));
 
+test('a watch resumes on its normal interval after the clock moves back', () => withScheduler(async (s) => {
+  await s.saveShortcut(shortcutFor('w', watchSchedule()), at(10, 9));
+  const jumped = at(12, 9);
+  assert.deepEqual(await dueIds(s, jumped), ['w']);
+  await s.markExecuted('w', jumped);
+
+  assert.deepEqual(await dueIds(s, at(10, 10)), []);
+  const restarted = new SchedulerManager();
+  assert.deepEqual(await dueIds(restarted, at(10, 10, 15)), []);
+  assert.deepEqual(await dueIds(restarted, at(10, 10, 29)), []);
+  assert.deepEqual(await dueIds(restarted, at(10, 10, 30)), ['w']);
+  await restarted.markExecuted('w', at(10, 10, 30));
+  assert.deepEqual(await dueIds(restarted, at(10, 10, 31)), []);
+  assert.deepEqual(await dueIds(restarted, at(10, 11)), ['w']);
+}));
+
 test('a watch check missed for hours runs once and does not queue the missed slots', () => withScheduler(async (s) => {
   await s.saveShortcut(shortcutFor('w', watchSchedule()), at(10, 9, 0));
   await s.markExecuted('w', at(10, 9, 0));
@@ -419,23 +436,28 @@ test('watch conditions distinguish a match, a non-match, and a missing number', 
 });
 
 test('a watched selector reads only that element and fails when nothing matches', async () => {
-  assert.equal(watchTextExpression(''), "document.body ? document.body.innerText : ''");
-  assert.match(watchTextExpression('.price'), /querySelector\(".price"\)/);
   const tabs = {
     create: async () => ({ id: 1 }),
     get: async () => ({ id: 1, status: 'complete', url: 'https://example.com/a' }),
     remove: async () => {},
   };
   const options = { url: 'https://example.com/a', tabs, timeoutMs: 1000, pollMs: 1 };
+  const readText = async (_tabId, selector) => runInNewContext(watchTextExpression(selector), {
+    location: { href: 'https://example.com/a' },
+    document: {
+      body: { innerText: 'total 100,000 won' },
+      querySelector: (query) => query === '.price' ? { innerText: 'price 9,000 won\nclock 12:00' } : null,
+    },
+  });
   await assert.rejects(
-    readWatchedSnapshot({ ...options, selector: '.missing', readText: async () => null }),
+    readWatchedSnapshot({ ...options, selector: '.missing', readText }),
     (error) => error.watchReason === 'selector',
   );
   const snapshot = await readWatchedSnapshot({
     ...options,
     selector: '.price',
     phrase: 'won',
-    readText: async (tabId, selector) => (selector === '.price' ? 'price 9,000 won\nclock 12:00' : null),
+    readText,
   });
   assert.equal(snapshot.kept, 'price 9,000 won');
 });

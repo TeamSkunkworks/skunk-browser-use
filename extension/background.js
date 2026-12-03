@@ -69,7 +69,7 @@ if (chrome.runtime?.onConnect) {
           notifier.onPanelReady(tabId).catch((err) => {
             console.warn('[Notifications] Navigation delivery failed:', err?.message);
           });
-          return;
+          return checkSchedules();
         }
         if (!Number.isInteger(message?.tabId) || message.tabId <= 0) return;
         if (message.type === 'PANEL_DEBUGGER_ATTACHED') {
@@ -216,9 +216,20 @@ if (chrome.notifications?.onClicked) {
   });
 }
 
+let scheduleAlarmSetup;
+
 function ensureScheduleAlarm() {
-  if (!chrome.alarms?.create) return;
-  chrome.alarms.create(ALARM_NAME, { periodInMinutes: 1 });
+  if (!chrome.alarms?.get || !chrome.alarms?.create || scheduleAlarmSetup) return;
+  scheduleAlarmSetup = chrome.alarms.get(ALARM_NAME)
+    .then(async (alarm) => {
+      if (!alarm) await chrome.alarms.create(ALARM_NAME, { periodInMinutes: 1 });
+    })
+    .catch((err) => {
+      console.warn('[Background] Schedule alarm setup failed:', err?.message);
+    })
+    .finally(() => {
+      scheduleAlarmSetup = undefined;
+    });
 }
 
 ensureScheduleAlarm();
@@ -261,10 +272,10 @@ async function checkSchedules() {
     });
     for (const item of dueList) {
       const hadPanels = dispatcher.hasPanels();
-      const shortcut = { ...item };
-      delete shortcut.occurrenceTimestamp;
-      const accepted = await dispatcher.dispatch(shortcut);
-      if (!accepted && !hadPanels) {
+      const accepted = await dispatcher.dispatch(item);
+      if (!accepted && !hadPanels && await scheduler.validateScheduledOccurrence(item)
+        && !(await chrome.runtime.getContexts({ contextTypes: ['SIDE_PANEL'] })).length
+        && !dispatcher.hasPanels()) {
         await notifier.notifyPending(item);
       }
     }

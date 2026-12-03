@@ -1,7 +1,7 @@
 const NUMERIC_CELL = /^\s*[+-]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)%?\s*$/;
 const needsFormulaGuard = (value) => /^(?:\s*[=@]|[\t\r\n])/.test(value) || (/^\s*[+-]/.test(value) && !NUMERIC_CELL.test(value));
 
-export function serializeTableRows(rows, delimiter) {
+export function serializeTableRows(rows, delimiter, { quoteEmptyRows = false } = {}) {
   const escapeCell = (raw) => {
     const value = String(raw ?? '');
     const text = (needsFormulaGuard(value) ? "'" : '') + value.replace(/\r\n?/g, '\n');
@@ -10,7 +10,7 @@ export function serializeTableRows(rows, delimiter) {
       : text;
   };
   return (rows || [])
-    .map((row) => row.map(escapeCell).join(delimiter))
+    .map((row) => (quoteEmptyRows && row.length === 1 && row[0] === '' ? '""' : row.map(escapeCell).join(delimiter)))
     .join('\r\n');
 }
 

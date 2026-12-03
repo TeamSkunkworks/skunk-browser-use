@@ -2,8 +2,8 @@ import { formatConsoleRow, formatNetworkRow, isUploadPathAllowed } from './cdp-c
 import { ignoreErrorAsync } from './ignore-error.js';
 import { hashText, pageSignature, stallSignature } from './page-fingerprint.js';
 import { clipSnippet, clipText, formatDownloadContent, MAX_DOWNLOAD_BYTES, parseExtractedTableBody, publicPageUrl, utf8ByteLength } from './page-tools.js';
-import { accumulateBridgeMetrics, applyBridgeMetrics, createStepMetric, summarizeRunMetrics } from './run-metrics.js';
-import { LOCAL_ACTIONS, normalizeExecScope } from './exec-scope.js';
+import { accumulateBridgeMetrics, createStepMetric, summarizeRunMetrics } from './run-metrics.js';
+import { LOCAL_ACTIONS, READ_ONLY_ACTIONS as READ_ONLY_SCOPE_ACTIONS, normalizeExecScope } from './exec-scope.js';
 import { modelScreenAllowed, modelScreenFrameFits, shouldSendModelFrame } from './screen-capture.js';
 import { captureReplayStep, normalizeReplayPath, replayGuard, replayPathContainsInput, resolveReplayAction, sameReplayGuard } from './replay.js';
 import { createSecretVault } from '../secret-values.js';
@@ -30,6 +30,8 @@ import { LIMIT_OUTCOME } from './limit-outcomes.js';
 import { normalizeResultSchema, parseResultJson, validateResultAgainstSchema, validateStructuredAnswer } from './result-schema.js';
 
 export { pageSignature, stallSignature };
+
+const READ_ONLY_SCOPE_ERROR = '읽기 전용 범위에서는 이 동작을 실행할 수 없습니다.';
 
 const SCHEDULED_ALLOWED_RISK_KINDS = new Set([
   'new_origin', 'history_navigation', 'javascript', 'site_tool', 'drag',
@@ -67,13 +69,13 @@ function hostRuleConfirmRisk(actionType, url) {
   };
 }
 
-function unverifiedDestinationRisk(actionType, focusedKey) {
+function unverifiedDestinationRisk(actionType, detail) {
   return {
     kind: 'unverified_destination',
     action: actionType,
-    actionLabel: '목적지를 확인하지 못한 키 입력',
+    actionLabel: '목적지를 확인하지 못한 동작',
     targetHost: '목적지 미확인',
-    detail: focusedKey,
+    detail,
   };
 }
 
@@ -210,6 +212,7 @@ const RETRY_REASON_MESSAGES = Object.freeze({
   needs_multiple: '단일 선택 상자에는 하나의 옵션만 지정할 수 있습니다 (needs_multiple). option 값을 하나로 줄여 다시 선택하세요.',
   not_editable: '대상이 편집 가능한 입력 요소가 아닙니다 (not_editable). 활성화된 입력칸이나 적절한 ref를 선택하세요.',
   not_applied: '입력이나 선택이 요소에 반영되지 않았습니다 (not_applied). 요소 상태와 값을 다시 확인해 시도하세요.',
+  interaction_blocked: '모달이나 inert 영역 때문에 입력할 수 없습니다. 현재 화면을 다시 관찰하고 조작할 수 있는 대상을 선택하세요.',
   not_cleared: '입력칸의 기존 값이 비워지지 않았습니다 (not_cleared). 입력 방식이나 다른 ref를 확인하세요.',
   secret_values_registered: '등록된 비밀 값이 있어 JavaScript·콘솔·네트워크 읽기를 실행하지 않았습니다 (secret_values_registered). 브라우저 조작 액션이나 일반 읽기를 사용하세요.',
   unknown_key: '지원하지 않는 키 이름입니다 (unknown_key). 유효한 키 이름으로 다시 시도하세요.',
@@ -269,7 +272,12 @@ export function pageControlFailureReason(url, error) {
   return PAGE_UNREADABLE;
 }
 
-function observeControlNote(reason) {
+function observeControlNote(reason, mcpAllowedHosts) {
+  if (mcpAllowedHosts && (reason === PAGE_UNCONTROLLABLE || reason === PAGE_UNREADABLE)) {
+    return mcpAllowedHosts.length
+      ? 'The page could not be observed. Use list_tabs to find another tab owned by this run, navigate or open a tab on an allowed host, or finish with done.'
+      : 'The page could not be observed. Report the problem with done.';
+  }
   if (reason === PAGE_UNCONTROLLABLE) return UNCONTROLLABLE_NOTE;
   if (reason === PAGE_UNREADABLE) return UNREADABLE_NOTE;
   return '';
@@ -375,6 +383,7 @@ function parseDownloadChunk(source, download) {
   const body = parseExtractedTableBody(download.body, {
     format: download.format,
     hasHeaders: download.hasHeaders !== false,
+    rowCount: download.rowCount,
   });
   if (!body) return null;
   const size = rowsBytes(body.headers ? [body.headers, ...body.rows] : body.rows);
@@ -399,6 +408,9 @@ function appendDownloadChunk(source, prev, chunk) {
 
 function incompleteSourceDetail(source, data) {
   if (!data.exact) {
+    if (source === 'read') {
+      return 'incomplete source: read could not cover all frames. Retry read from the start or use ref to read a specific element, then save.';
+    }
     return 'incomplete source: extract_table was clipped or rendered_only, so it cannot be saved exactly. Narrow the target with ref (and/or raise maxRows up to 1000 / maxLength up to 20000) and extract again from the start, then save.';
   }
   if (!data.fromStart) {
@@ -642,7 +654,9 @@ export class AgentLoop {
     this.panelShotTimeouts = 0;
     this.panelShotPending = false;
     this.stepMetrics = [];
+    this.recordedAbortedQueryIds = new Set();
     this.stepMetric = null;
+    this.restoredStepMetric = null;
     this.runStartedAt = 0;
     this.safeStatus = 'idle';
   }
@@ -860,13 +874,27 @@ export class AgentLoop {
 
   async ensureDebugger(tabId) {
     if (typeof this.cdpController.beginSession === 'function') {
-      this.debuggerToken = await this.cdpController.beginSession(tabId);
+      this.debuggerToken = await this.cdpController.beginSession(tabId, this.mcpGoal
+        ? { dialogScopeError: (source) => this.goalTabError(source) }
+        : undefined);
     }
   }
 
   async observePage() {
     await this.ensureDebugger(this.targetTabId);
-    return this.cdpController.takeSnapshot(this.targetTabId);
+    return this.cdpController.takeSnapshot(this.targetTabId, { discoverSiteTools: !this.mcpGoal });
+  }
+
+  async observationDocument() {
+    return ignoreErrorAsync(async () => {
+      await this.ensureDebugger(this.targetTabId);
+      return this.cdpController.readMainDocument(this.targetTabId);
+    }, null);
+  }
+
+  async observationDocumentMatches(document) {
+    const current = await this.observationDocument();
+    return current?.id === document.id && originKeyOf(current.url) === originKeyOf(document.url);
   }
 
   async deferDebugger(tabId) {
@@ -885,14 +913,13 @@ export class AgentLoop {
     }
   }
 
-  async captureModelFrame() {
+  async captureModelFrame({ skipCapture = false } = {}) {
     if (typeof this.cdpController?.clearModelShot === 'function') {
       this.cdpController.clearModelShot(this.targetTabId);
     }
-    if (this.mcpGoal || !shouldSendModelFrame({ enabled: this.screenToModel, framesSent: this.modelFrames })) return undefined;
+    if (skipCapture || this.mcpGoal || !shouldSendModelFrame({ enabled: this.screenToModel, framesSent: this.modelFrames })) return undefined;
     const data = await ignoreErrorAsync(() => this.cdpController.captureModelShot(this.targetTabId), '');
     if (!modelScreenFrameFits(data)) return undefined;
-    this.modelFrames += 1;
     return { mimeType: 'image/jpeg', data };
   }
 
@@ -967,6 +994,20 @@ export class AgentLoop {
     }
   }
 
+  assertSafeResultSchema() {
+    if (!this.resultSchema || !this.secretVault.entries.length) return;
+    for (const name of Object.keys(this.resultSchema.fields)) {
+      const serializedName = JSON.stringify(name).slice(1, -1);
+      if (this.secretVault.entries.some(({ value }) => {
+        const serializedValue = JSON.stringify(value).slice(1, -1);
+        return name.includes(value) || serializedName.includes(value)
+          || name.includes(serializedValue) || serializedName.includes(serializedValue);
+      })) {
+        throw new RangeError('결과 스키마 필드 이름에 등록한 비밀 값이 들어 있습니다. 필드 이름을 바꿔 주세요.');
+      }
+    }
+  }
+
   async start(options) {
     this.runId = options.runId || `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     this.runStartedAt = Date.now();
@@ -983,9 +1024,11 @@ export class AgentLoop {
     this.turnAbortController = null;
     this.abortController = new AbortController();
     this.safeStatus = 'starting';
+    this.finalMetricsRef = null;
     try {
       const result = await this.runLoop(options);
       const reply = this.secretVault.redact({ ...result, metrics: this.runMetrics() });
+      this.finalMetricsRef = reply.metrics;
       if (!result.success) reply.outcome = result.outcome || 'error';
       return reply;
     } catch (error) {
@@ -1010,7 +1053,16 @@ export class AgentLoop {
 
   restoreStepState(backup, { lastResults, attachments, userNote } = {}) {
     this.currentStep = backup.currentStep;
+    const restoredStepMetric = this.stepMetric;
+    const preservedMetrics = this.stepMetrics.slice(backup.stepMetricsLen).filter((metric) => metric?.usage && metric !== restoredStepMetric);
     this.stepMetrics.length = backup.stepMetricsLen;
+    if (restoredStepMetric?.step === backup.currentStep + 1) {
+      if (restoredStepMetric.usage && !this.stepMetrics.includes(restoredStepMetric)) this.stepMetrics.push(restoredStepMetric);
+      this.restoredStepMetric = restoredStepMetric;
+    } else {
+      this.stepMetrics.push(...preservedMetrics);
+      this.restoredStepMetric = null;
+    }
     this.stepMetric = null;
     this.lastSignature = backup.lastSignature;
     this.lastExactSignature = backup.lastExactSignature;
@@ -1021,19 +1073,43 @@ export class AgentLoop {
     this.observeFailures = backup.observeFailures;
     this.observeFailureReason = backup.observeFailureReason;
     this.lastElements = backup.lastElements;
-    this.modelFrames = backup.modelFrames;
     if (lastResults !== undefined) this.lastResults = lastResults;
     if (attachments?.length) this.pendingAttachments = attachments;
     if (userNote) this.pendingUserNote = userNote;
     this.emitMetrics();
+    if (this.finalMetricsRef) {
+      Object.assign(this.finalMetricsRef, this.runMetrics());
+    }
   }
 
   runMetrics() {
-    return summarizeRunMetrics(this.stepMetrics, this.runStartedAt ? Date.now() - this.runStartedAt : 0);
+    const durationMs = this.finalMetricsRef?.durationMs ?? (this.runStartedAt ? Date.now() - this.runStartedAt : 0);
+    return summarizeRunMetrics(this.stepMetrics, durationMs);
   }
 
   emitMetrics() {
     this.onMetrics({ steps: this.stepMetrics, totals: this.runMetrics() });
+  }
+
+  recordAbortedQueryMetrics(stepMetric, msg) {
+    if (!stepMetric || !msg?.usage) return;
+    const queryId = typeof msg.id === 'string' && msg.id ? msg.id : '';
+    if (queryId && this.recordedAbortedQueryIds.has(queryId)) return;
+    if (!queryId && stepMetric.usage) return;
+    accumulateBridgeMetrics(stepMetric, msg);
+    if (!stepMetric.usage) return;
+    if (queryId) this.recordedAbortedQueryIds.add(queryId);
+    if (!this.stepMetrics.includes(stepMetric)) {
+      this.stepMetrics.push(stepMetric);
+    }
+    const tokens = Number(msg.usage.totalTokens || msg.usage.total_tokens || msg.tokens || 0);
+    if (tokens > 0) {
+      this.totalTokens += tokens;
+    }
+    this.emitMetrics();
+    if (this.finalMetricsRef) {
+      Object.assign(this.finalMetricsRef, this.runMetrics());
+    }
   }
 
   async timeAction(field, run) {
@@ -1095,6 +1171,7 @@ export class AgentLoop {
     }
     if (this.isStopped) return { success: false, outcome: this.stopOutcome, reason: this.stopReason || '작업이 중지되었습니다.' };
     this.resultSchema = normalizeResultSchema(resultSchema);
+    this.assertSafeResultSchema();
     goal = this.secretVault.redact(goal);
     threadContext = this.secretVault.redact(threadContext);
     userInstructions = this.secretVault.redact(userInstructions);
@@ -1168,6 +1245,7 @@ export class AgentLoop {
     this.modelFrames = 0;
     this.stepMetrics = [];
     this.stepMetric = null;
+    this.restoredStepMetric = null;
     this.knownTabIds = new Set();
     this.repeatState = null;
     this.observeFailures = { key: '', count: 0 };
@@ -1195,7 +1273,15 @@ export class AgentLoop {
 
     this.onStatusChange({ status: 'running', text: '작업 진행 중' });
 
+    let discardedObservations = 0;
     try {
+      if (this.activeReplay?.steps.some(({ action }) => this.actionScopeError(action))) {
+        this.activeReplay = null;
+        this.replayRecordingInvalid = true;
+        const reason = '읽기 전용 범위에서 허용하지 않는 동작이 있어 저장된 경로를 재생하지 않고 일반 에이전트로 전환했습니다.';
+        this.history.push({ step: this.currentStep, action: 'replay', status: 'interrupted', reason });
+        this.onStatusChange({ status: 'running', text: reason });
+      }
       while (this.isRunning && !this.isStopped) {
         if (this.pauseRequested) {
           await this.enterPause();
@@ -1203,6 +1289,7 @@ export class AgentLoop {
         }
         await this.refreshSecretVault();
         if (this.isStopped) break;
+        this.assertSafeResultSchema();
         if (this.maxSteps && this.currentStep - this.stepOffset >= this.maxSteps) {
           const reason = this.isScheduled
             ? `예약 실행 최대 스텝(${this.maxSteps})에 도달하여 작업을 중단했습니다.`
@@ -1249,11 +1336,12 @@ export class AgentLoop {
           observeFailures: this.observeFailures,
           observeFailureReason: this.observeFailureReason,
           lastElements: this.lastElements,
-          modelFrames: this.modelFrames,
         };
         this.currentStep++;
-        this.stepMetric = createStepMetric(this.currentStep);
-        this.stepMetrics.push(this.stepMetric);
+        const restoredStepMetric = this.restoredStepMetric?.step === this.currentStep ? this.restoredStepMetric : null;
+        this.restoredStepMetric = null;
+        this.stepMetric = restoredStepMetric || createStepMetric(this.currentStep);
+        if (!this.stepMetrics.includes(this.stepMetric)) this.stepMetrics.push(this.stepMetric);
         if (typeof chrome === 'undefined' || !chrome.tabs) {
           throw new Error('chrome.tabs API not available');
         }
@@ -1272,9 +1360,19 @@ export class AgentLoop {
         if (tabScopeError) throw new Error(tabScopeError);
 
         if (this.isStopped) break;
-        const observedOrigin = originKeyOf(tab.url);
-        if (this.lastObservedOrigin !== null && observedOrigin !== this.lastObservedOrigin) {
-          const decision = await this.enforceRiskyAction({ url: '' }, { action: 'observe_origin', url: tab.url });
+        const protectObservation = this.confirmRiskyActions || this.riskyHostRules.some((rule) => rule.mode !== 'allow');
+        const tabUrl = tab.url;
+        const candidate = await this.observationDocument();
+        const document = candidate?.id ? candidate : null;
+        if (this.isStopped) break;
+        if (protectObservation && !document) throw new Error('관찰할 문서를 확인하지 못했습니다.');
+        const observationUrl = document?.url || tabUrl;
+        const documentScopeError = this.goalTabError({ id: this.targetTabId, url: observationUrl });
+        if (documentScopeError) throw new Error(documentScopeError);
+        this.lastObservedOrigin ??= originKeyOf(tabUrl);
+        const observedOrigin = originKeyOf(observationUrl);
+        if (observedOrigin !== this.lastObservedOrigin) {
+          const decision = await this.enforceRiskyAction({ url: '' }, { action: 'observe_origin', url: observationUrl });
           if (decision.status === 'paused') {
             this.restoreStepState(stepBackup);
             continue;
@@ -1294,7 +1392,7 @@ export class AgentLoop {
           try {
             snapshot = await this.observePage();
           } catch (first) {
-            if (this.isStopped || pageControlFailureReason(tab?.url || '', first) !== PAGE_UNREADABLE) throw first;
+            if (this.isStopped || pageControlFailureReason(observationUrl, first) !== PAGE_UNREADABLE) throw first;
             console.debug('snapshot failed, retrying once:', first?.message || first);
             snapshot = await this.observePage();
           }
@@ -1305,12 +1403,12 @@ export class AgentLoop {
           if (missing) throw new Error('스냅샷 캡처 실패: ' + e.message);
           console.debug('snapshot failed:', e?.message || e);
           snapshot = {
-            url: tab?.url || '',
-            title: tab?.title || '',
+            url: observationUrl || '',
+            title: protectObservation ? '' : tab?.title || '',
             visibleText: '',
             interactiveElements: [],
           };
-          const reason = pageControlFailureReason(tab?.url || '', e);
+          const reason = pageControlFailureReason(observationUrl, e);
           const outcome = this.noteObserveFailure(snapshot, reason);
           if (outcome) {
             this.stop();
@@ -1321,6 +1419,21 @@ export class AgentLoop {
           this.stepMetric.snapshotMs = Date.now() - snapshotStartedAt;
         }
 
+        const snapshotMatches = !protectObservation || originKeyOf(snapshot.url) === observedOrigin;
+        const documentMatches = document
+          ? snapshotMatches && await this.observationDocumentMatches(document)
+          : Boolean(this.observeFailureReason) || typeof this.cdpController.readMainDocument !== 'function';
+        if (this.isStopped) break;
+        if (!documentMatches) {
+          this.cdpController.clearModelShot?.(this.targetTabId);
+          if (++discardedObservations >= 3) throw new Error('관찰 중 문서가 계속 바뀌어 작업을 중지했습니다.');
+          this.restoreStepState(stepBackup);
+          continue;
+        }
+        const previousDiscardedObservations = discardedObservations;
+        discardedObservations = 0;
+
+        snapshot = this.secretVault.redact(snapshot);
         const observedScopeError = this.goalTabError({ id: this.targetTabId, url: snapshot.url });
         if (observedScopeError) throw new Error(observedScopeError);
         if (this.isStopped) break;
@@ -1329,7 +1442,7 @@ export class AgentLoop {
           if (host) this.observedHosts.add(host);
         }
         if (!this.initialOriginRecorded) {
-          recordInitialOrigin(this.riskyState, tab?.url || snapshot.url);
+          recordInitialOrigin(this.riskyState, observationUrl || snapshot.url);
           this.initialOriginRecorded = true;
         }
 
@@ -1411,7 +1524,7 @@ export class AgentLoop {
           seenActionKeys: repeat.seenActionKeys,
           unchangedStreak: repeat.unchangedStreak,
         };
-        if (snapshot.blockingDialog) {
+        if (snapshot.blockingDialog && !snapshot.blockingDialog.reason) {
           snapshot.dialogMessage = snapshot.dialogMessage || snapshot.blockingDialog.message || '';
           snapshot.dialogType = snapshot.dialogType || snapshot.blockingDialog.type || 'alert';
         }
@@ -1421,7 +1534,9 @@ export class AgentLoop {
           consoleText: logs.consoleText,
           networkText: logs.networkText,
         });
-        const guard = this.activeReplay || !this.replayRecordingInvalid ? await replayGuard(snapshot) : null;
+        const observationVerified = !this.observeFailureReason && !snapshot.observationIncomplete
+          && typeof snapshot.visibleText === 'string' && Array.isArray(snapshot.interactiveElements);
+        const guard = observationVerified && (this.activeReplay || !this.replayRecordingInvalid) ? await replayGuard(snapshot) : null;
         if (this.replayPending) {
           this.replayPending.after = guard;
           this.replayPending = null;
@@ -1444,8 +1559,11 @@ export class AgentLoop {
           if (!replayAction) {
             this.activeReplay = null;
             this.replayRecordingInvalid = true;
-            this.history.push({ step: this.currentStep, action: 'replay', status: 'interrupted', reason: '재생 대상 또는 실행 결과가 일치하지 않아 현재 상태에서 일반 에이전트로 전환했습니다.' });
-            this.onStatusChange({ status: 'running', text: '재생 불일치 · 일반 에이전트로 전환' });
+            const reason = observationVerified
+              ? '재생 대상 또는 실행 결과가 일치하지 않아 현재 상태에서 일반 에이전트로 전환했습니다.'
+              : '페이지를 충분히 관찰하지 못해 재생을 검증할 수 없어 일반 에이전트로 전환했습니다.';
+            this.history.push({ step: this.currentStep, action: 'replay', status: 'interrupted', reason });
+            this.onStatusChange({ status: 'running', text: observationVerified ? '재생 불일치 · 일반 에이전트로 전환' : '재생 검증 불가 · 일반 에이전트로 전환' });
           }
         }
         if (this.needsPlanApproval) {
@@ -1461,7 +1579,16 @@ export class AgentLoop {
           if (planFailure?.paused) await this.enterPause();
           continue;
         }
-        const modelFrame = await this.captureModelFrame();
+        const modelFrame = replayAction || this.isStopped || this.pauseRequested ? undefined : await this.captureModelFrame({
+          skipCapture: Boolean(this.observeFailureReason),
+        });
+        if (document && !(await this.observationDocumentMatches(document))) {
+          this.cdpController.clearModelShot?.(this.targetTabId);
+          discardedObservations = previousDiscardedObservations + 1;
+          if (discardedObservations >= 3) throw new Error('관찰 중 문서가 계속 바뀌어 작업을 중지했습니다.');
+          this.restoreStepState(stepBackup);
+          continue;
+        }
         if (this.isStopped) break;
         if (this.pauseRequested) {
           this.restoreStepState(stepBackup);
@@ -1485,9 +1612,14 @@ export class AgentLoop {
         this.turnAbortController = queryAbortController;
 
         const queryStartedAt = Date.now();
+        const activeStepMetric = this.stepMetric;
         const queryPromise = replayAction ? Promise.resolve({ success: true, action: replayAction }) : this.bridgeClient.queryAction(
           this.buildActionQuery(snapshot, logs, repeat.repeatNote, stepQueryOptions),
-          { signal: queryAbortController.signal },
+          {
+            signal: queryAbortController.signal,
+            onAbortedResult: (msg) => this.recordAbortedQueryMetrics(activeStepMetric, msg),
+            onSent: modelFrame ? () => { this.modelFrames += 1; } : undefined,
+          },
         );
         const shotPromise = this.startPanelShot(snapshot);
         let rawBridgeResponse;
@@ -1513,8 +1645,8 @@ export class AgentLoop {
           throw new Error(t('run.queryFailed', { cli: agentCliName(this.backend), error: e.message }));
         }
         const bridgeResponse = this.secretVault.redact(rawBridgeResponse);
-        this.stepMetric.queryMs = replayAction ? 0 : Date.now() - queryStartedAt;
-        applyBridgeMetrics(this.stepMetric, bridgeResponse);
+        this.stepMetric.queryMs += replayAction ? 0 : Date.now() - queryStartedAt;
+        if (!replayAction) accumulateBridgeMetrics(this.stepMetric, bridgeResponse);
         this.emitMetrics();
         await this.waitPanelShot(shotPromise);
 
@@ -1533,9 +1665,25 @@ export class AgentLoop {
           return this.failStepQuery(snapshot, bridgeResponse.error || '행동 결정 실패');
         }
 
+        if (document && !await this.observationDocumentMatches(document)) {
+          this.cdpController.clearModelShot?.(this.targetTabId);
+          this.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
+          continue;
+        }
+        if (this.isStopped) break;
         const action = rawBridgeResponse.action;
         const actionType = action.action?.toLowerCase();
         const modelReason = [bridgeResponse.action.reason, bridgeResponse.reasoning].filter(Boolean).join('\n');
+
+        const scopeError = this.actionScopeError(action);
+        if (scopeError) {
+          const failure = this.recordFailure(snapshot, action, scopeError);
+          if (failure?.aborted) {
+            this.stop();
+            return { success: false, reason: failure.reason };
+          }
+          continue;
+        }
 
         if (actionType === 'done') {
           let answer = extractDoneAnswer(bridgeResponse.action, this.resultSchema)
@@ -1635,7 +1783,9 @@ export class AgentLoop {
           const failResult = this.recordFailure(
             snapshot,
             action,
-            'A dialog is open. Reply with a dialog action before any other action.',
+            snapshot.blockingDialog.reason
+              ? 'A dialog is open outside the MCP target scope. Ask the user to handle it.'
+              : 'A dialog is open. Reply with a dialog action before any other action.',
           );
           if (failResult?.aborted) {
             this.stop();
@@ -1647,7 +1797,7 @@ export class AgentLoop {
 
         if (actionType === 'batch') {
           this.replayRecordingInvalid = true;
-          const batchResult = await this.runBatch(snapshot, action, modelReason);
+          const batchResult = await this.runBatch(snapshot, action, modelReason, document);
           if (batchResult?.aborted) {
             this.stop();
             return batchResult.outcome
@@ -1655,7 +1805,7 @@ export class AgentLoop {
               : { success: false, reason: batchResult.reason };
           }
           if (this.isStopped) break;
-          if (batchResult?.paused) {
+          if (batchResult?.paused || batchResult?.stale) {
             this.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
           }
           continue;
@@ -1675,9 +1825,15 @@ export class AgentLoop {
         if (riskyDecision.status === 'skip' || riskyDecision.status === 'blocked') {
           continue;
         }
+        if (document && !await this.observationDocumentMatches(document)) {
+          this.cdpController.clearModelShot?.(this.targetTabId);
+          this.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
+          continue;
+        }
+        if (this.isStopped) break;
 
         try {
-          const outcome = await this.timeAction('actionMs', () => this.executeAction(action, targetElement));
+          const outcome = await this.timeAction('actionMs', () => this.executeAction(action, targetElement, riskyDecision.enterDestination));
           if (outcome && outcome.ok === false) {
             if (this.isStopped) break;
             const failResult = this.recordFailure(snapshot, action, outcome.reason, failureDetail(outcome));
@@ -1734,9 +1890,9 @@ export class AgentLoop {
     }
   }
 
-  async runBatch(snapshot, action, modelReason) {
+  async runBatch(snapshot, action, modelReason, document) {
     const subActions = Array.isArray(action?.actions) ? action.actions : [];
-    const scopeError = this.goalActionError(action);
+    const scopeError = this.actionScopeError(action) || this.goalActionError(action);
     if (scopeError) {
       const failure = this.recordFailure(snapshot, action, scopeError);
       return failure?.aborted ? failure : { ok: false };
@@ -1773,12 +1929,19 @@ export class AgentLoop {
         }
         return { ok: false };
       }
+      if (document && !await this.observationDocumentMatches(document)) {
+        this.cdpController.clearModelShot?.(initialTabId);
+        if (i === 0) return { stale: true };
+        this.recordBatchInterruption(snapshot, `Stopped after ${i}/${total} actions: document changed. Remaining actions were not run.`);
+        return { ok: false, interrupted: true };
+      }
+      if (this.isStopped) return { ok: false };
 
       let outcome;
       let failed = false;
       let failReason = '';
       try {
-        outcome = await this.timeAction('actionMs', () => this.executeAction(sub, targetElement));
+        outcome = await this.timeAction('actionMs', () => this.executeAction(sub, targetElement, riskyDecision.enterDestination));
         if (outcome && outcome.ok === false) {
           failed = true;
           failReason = outcome.reason;
@@ -1824,10 +1987,13 @@ export class AgentLoop {
           if (currentUrl) batchCurrentUrl = currentUrl;
           if (currentUrl && !urlsEqualIgnoreHash(snapshot?.url, currentUrl)) {
             interruption = 'page navigated';
+          } else if (document && !await this.observationDocumentMatches(document)) {
+            interruption = 'document changed';
           }
         }
 
         if (interruption) {
+          this.cdpController.clearModelShot?.(initialTabId);
           this.recordBatchInterruption(snapshot, `Stopped after ${i + 1}/${total} actions: ${interruption}. Remaining actions were not run.`);
           return { ok: false, interrupted: true };
         }
@@ -2036,12 +2202,13 @@ export class AgentLoop {
     }
     let focusedKey = null;
     let focusedDestination = null;
-    let destinationUnverified = false;
-    if (this.riskyHostRules.length > 0 && isActivationKeyPress(action) && typeof this.cdpController?.focusedKeyDestination === 'function') {
+    const submitsAfterTyping = actionType === 'type' && Boolean(action.press_enter);
+    const enterDestination = submitsAfterTyping ? targetElement?.enterFormAction ?? null : undefined;
+    const allowed = typeof enterDestination === 'string' ? { status: 'allow', enterDestination } : { status: 'allow' };
+    if (isActivationKeyPress(action)) {
       focusedKey = isSpaceKeyPress(action) ? 'Space' : 'Enter';
-      focusedDestination = await ignoreErrorAsync(() => this.cdpController.focusedKeyDestination(this.targetTabId, { key: focusedKey }), null);
-      destinationUnverified = focusedDestination === null && this.riskyHostRules.some((rule) => rule.mode !== 'allow');
-      if (destinationUnverified) {
+      focusedDestination = await ignoreErrorAsync(() => this.cdpController?.focusedKeyDestination?.(this.targetTabId, { key: focusedKey }), null) ?? null;
+      if (focusedDestination === null) {
         this.onStepLog({
           step: this.currentStep,
           url: snapshot?.url || '',
@@ -2085,14 +2252,20 @@ export class AgentLoop {
       : null;
     const knownRisk = classified ?? (confirmDestination ? hostRuleConfirmRisk(actionType, confirmDestination) : null);
     const knownRule = knownRisk ? riskyHostRuleForAction(this.riskyHostRules, knownRisk, pageUrl, destinationRestriction) : null;
-    const unverifiedDestination = destinationUnverified && knownRule?.mode !== 'block';
-    const risky = unverifiedDestination ? unverifiedDestinationRisk(actionType, focusedKey) : knownRisk;
+    const unverifiedDestination = knownRule?.mode !== 'block' && (
+      (focusedKey !== null && focusedDestination === null)
+      || enterDestination === null
+      || (needsPointInspect && actionType !== 'drag' && !inspectedElement)
+    );
+    const risky = unverifiedDestination ? unverifiedDestinationRisk(actionType, focusedKey || '') : knownRisk;
     if (!risky) return { status: 'allow' };
     const rule = unverifiedDestination ? UNVERIFIED_DESTINATION_RULE : knownRule;
     const destinationDecides = Boolean(destinationRestriction) && rule === destinationRestriction;
-    const shownRisk = destinationDecides ? { ...risky, targetHost: destinationHost } : risky;
+    const submitDestination = enterDestination || focusedDestination;
+    const shownRisk = destinationDecides ? { ...risky, targetHost: destinationHost }
+      : (!unverifiedDestination && submitDestination ? { ...risky, targetHost: hostDisplayOf(submitDestination) } : risky);
     if (rule?.mode === 'block') return this.blockRiskyAction(snapshot, pageUrl, action, risky, rule, destinationDecides ? destinationHost : '');
-    if (rule?.mode !== 'confirm' && !this.confirmRiskyActions) return { status: 'allow' };
+    if (rule?.mode !== 'confirm' && !this.confirmRiskyActions) return allowed;
     if (!this.isScheduled && rule?.mode === 'allow' && riskyAllowCoversAction(risky, pageUrl, destinationUrls)) {
       if (await this.pointTargetChanged(action, needsPointInspect, inspectedElement)) {
         return this.skipRiskyAction(snapshot, action, CHANGED_POINT_SKIP);
@@ -2100,10 +2273,10 @@ export class AgentLoop {
       if (await this.focusTargetChanged(focusedKey, focusedDestination)) {
         return this.skipRiskyAction(snapshot, action, CHANGED_FOCUS_SKIP);
       }
-      return { status: 'allow' };
+      return allowed;
     }
     if (rule?.mode !== 'confirm' && this.isScheduled && this.allowRisky && isScheduledRiskAllowed(risky.kind)) {
-      return { status: 'allow' };
+      return allowed;
     }
     const formattedAction = this.formatStepActionLabel(action);
     if (this.isScheduled || !this.onConfirmRisky) {
@@ -2175,10 +2348,10 @@ export class AgentLoop {
       if (this.isStopped) return { status: 'stop', reason: this.stopReason || '사용자가 실행을 중지했습니다.' };
       if (this.pauseRequested) return { status: 'paused' };
       if (pointChanged) return this.skipRiskyAction(snapshot, action, CHANGED_POINT_SKIP);
-      if (focusChanged) return this.skipRiskyAction(snapshot, action, CHANGED_FOCUS_SKIP);
+      if (focusChanged || enterDestination === null) return this.skipRiskyAction(snapshot, action, CHANGED_FOCUS_SKIP);
       markRiskyAllowed(this.riskyState, risky);
       this.onStatusChange({ status: 'running', text: '작업 진행 중' });
-      return { status: 'allow' };
+      return allowed;
     }
     const stopReason = '사용자가 실행을 중지했습니다.';
     this.stop(stopReason);
@@ -2194,7 +2367,7 @@ export class AgentLoop {
   async focusTargetChanged(key, before) {
     if (key === null) return false;
     const current = await ignoreErrorAsync(() => this.cdpController?.focusedKeyDestination?.(this.targetTabId, { key }), null);
-    return current !== before;
+    return before === null || current !== before;
   }
 
   skipRiskyAction(snapshot, action, { skipReason, stepReason }) {
@@ -2518,12 +2691,17 @@ export class AgentLoop {
     const queryAbortController = new AbortController();
     this.turnAbortController = queryAbortController;
     const queryStartedAt = Date.now();
+    const activeStepMetric = this.stepMetric;
     const queryPromise = this.bridgeClient.queryAction(
       this.buildActionQuery(snapshot, logs, repeatNote, {
         ...stepQueryOptions,
+        screenshot: undefined,
         resultSchemaError: initialValidation.reason,
       }),
-      { signal: queryAbortController.signal },
+      {
+        signal: queryAbortController.signal,
+        onAbortedResult: (msg) => this.recordAbortedQueryMetrics(activeStepMetric, msg),
+      },
     );
     let rawRetryResponse;
     try {
@@ -2565,7 +2743,9 @@ export class AgentLoop {
       url: snapshot.url,
       title: snapshot.title,
       snapshotText: snapshot.visibleText,
-      overflowNote: snapshot.overflowNote,
+      overflowNote: snapshot.blockingDialog?.reason
+        ? [snapshot.overflowNote, `A dialog is open outside the MCP target scope (${snapshot.blockingDialog.reason}). Ask the user to handle it.`].filter(Boolean).join('\n')
+        : snapshot.overflowNote,
       dialogMessage: snapshot.dialogMessage,
       interactiveElements: snapshot.interactiveElements,
       step: this.currentStep,
@@ -2581,9 +2761,9 @@ export class AgentLoop {
       networkText: logs.networkText,
       downloadText: snapshot.downloadText || '',
       repeatNote: repeatNote || '',
-      controlNote: observeControlNote(this.observeFailureReason),
+      controlNote: observeControlNote(this.observeFailureReason, this.mcpGoal ? this.mcpAllowedHosts : undefined),
       dialogType: snapshot.dialogType || '',
-      siteTools: snapshot.siteTools || [],
+      siteTools: this.mcpGoal ? undefined : snapshot.siteTools || [],
       lastResults,
       screenToModel: this.screenToModel,
       screenshot,
@@ -2610,6 +2790,7 @@ export class AgentLoop {
 
     const queryAbortController = new AbortController();
     this.turnAbortController = queryAbortController;
+    const activeStepMetric = this.stepMetric;
     let bridgeResponse;
     try {
       bridgeResponse = this.secretVault.redact(await this.bridgeClient.queryAction(
@@ -2620,7 +2801,10 @@ export class AgentLoop {
           userNote: normalizeUserNote(this.secretVault.redact(this.pendingUserNote)),
           planOnly: true,
         }),
-        { signal: queryAbortController.signal },
+        {
+          signal: queryAbortController.signal,
+          onAbortedResult: (msg) => this.recordAbortedQueryMetrics(activeStepMetric, msg),
+        },
       ));
     } catch (err) {
       if (this.isStopped || queryAbortController.signal.reason === 'paused') return;
@@ -2632,6 +2816,7 @@ export class AgentLoop {
     }
 
     if (this.isStopped) return;
+    accumulateBridgeMetrics(activeStepMetric, bridgeResponse);
     const tokens = Number(bridgeResponse?.usage?.totalTokens || bridgeResponse?.usage?.total_tokens || bridgeResponse?.tokens || 0);
     if (tokens > 0) this.totalTokens += tokens;
     if (bridgeResponse?.success === false) return bridgeResponse;
@@ -2683,12 +2868,12 @@ export class AgentLoop {
     this.onStatusChange({ status: 'stopped', text: reason });
   }
 
-  async executeAction(action, targetElement) {
+  async executeAction(action, targetElement, enterDestination) {
     if (this.needsPlanApproval) {
       throw new Error('실행 전 계획 승인이 필요합니다.');
     }
     try {
-      return this.secretVault.redact(await this.dispatchAction(action, targetElement));
+      return this.secretVault.redact(await this.dispatchAction(action, targetElement, enterDestination));
     } catch (error) {
       error.message = this.secretVault.redact(error.message);
       throw error;
@@ -2704,6 +2889,12 @@ export class AgentLoop {
     if ((!opened && !this.ownsGoalTab(tab?.id)) || (!this.mcpAllowedHosts.length && tab?.id !== this.initialTabId)) return 'mcp_tab_not_allowed';
     if (!this.mcpAllowedHosts.length) return '';
     return mcpGoalHostAllowed(tab?.pendingUrl || tab?.url, this.mcpAllowedHosts) ? '' : 'mcp_host_not_allowed';
+  }
+
+  actionScopeError(action) {
+    return this.scope === 'read-only' && !READ_ONLY_SCOPE_ACTIONS.includes(action?.action?.toLowerCase())
+      ? READ_ONLY_SCOPE_ERROR
+      : '';
   }
 
   goalActionError(action) {
@@ -2742,7 +2933,9 @@ export class AgentLoop {
     return '';
   }
 
-  async dispatchAction(action, targetElement) {
+  async dispatchAction(action, targetElement, enterDestination) {
+    const actionScopeError = this.actionScopeError(action);
+    if (actionScopeError) return { ok: false, reason: actionScopeError };
     if (this.mcpGoal) {
       const scopeError = await this.guardGoalAction(action, targetElement);
       if (scopeError) return { ok: false, reason: scopeError };
@@ -2757,7 +2950,7 @@ export class AgentLoop {
     };
 
     try {
-      return await this.dispatchActionSwitch(action, targetElement, actionType, tabId, frame);
+      return await this.dispatchActionSwitch(action, targetElement, actionType, tabId, frame, enterDestination);
     } finally {
       if (DOWNLOAD_INVALIDATING_ACTIONS.has(actionType)) {
         this.clearDownloadSources({ pageMayHaveChanged: true });
@@ -2765,7 +2958,7 @@ export class AgentLoop {
     }
   }
 
-  async dispatchActionSwitch(action, targetElement, actionType, tabId, frame) {
+  async dispatchActionSwitch(action, targetElement, actionType, tabId, frame, enterDestination) {
     switch (actionType) {
       case 'snapshot':
         return { ok: true };
@@ -2862,6 +3055,7 @@ export class AgentLoop {
           printBackground: action.printBackground,
           filename: action.filename,
           maxBytes: action.maxBytes,
+          signal: this.abortController?.signal,
         });
 
       case 'save_download':
@@ -2951,6 +3145,7 @@ export class AgentLoop {
           ref: action.ref,
           text: this.secretVault.redact(action.text),
           press_enter: Boolean(action.press_enter),
+          ...(enterDestination !== undefined ? { enterDestination } : {}),
           append: action.append === true,
           ...frame,
         });
@@ -3090,8 +3285,18 @@ export class AgentLoop {
     if (this.mcpGoal) return { ok: false, reason: 'mcp_action_not_allowed' };
     const { action: name, path, content, command, cwd, maxLength, timeoutMs, cursor } = action;
     const payload = this.secretVault.redact({ path, content, command, cwd, maxLength, timeoutMs, cursor });
+    const structuredRead = name === 'read_file' && this.secretVault.entries.length > 0;
+    if (structuredRead) payload.structuredRead = true;
     const reply = await this.bridgeClient.runLocalAction({ action: name, ...payload }, this.scope, this.runId);
     if (!reply.success) throw new Error(reply.error || 'local_action_failed');
+    if (structuredRead) {
+      const read = reply.detail;
+      if (typeof read?.body !== 'string' || typeof read.suffix !== 'string'
+        || typeof read.continued !== 'boolean' || typeof read.truncated !== 'boolean') {
+        throw new Error('파일 읽기에서 비밀 값을 보호하려면 브리지를 업데이트하세요.');
+      }
+      return { ok: true, detail: this.secretVault.redactChunk(read.body, read.continued, read.truncated) + read.suffix };
+    }
     return { ok: true, detail: reply.detail };
   }
 }

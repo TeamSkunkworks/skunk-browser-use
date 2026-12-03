@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
+import { runInNewContext } from 'node:vm';
 import { test } from 'node:test';
 import { createScheduledRunner } from '../extension/scheduled-runner.js';
-import { readWatchedDigest, watchDigest } from '../extension/scheduled-watch.js';
+import { readWatchedDigest, watchDigest, watchTextExpression } from '../extension/scheduled-watch.js';
 import { buildSettingsExport } from '../extension/settings-transfer.js';
 
 const flush = async () => {
@@ -53,7 +54,9 @@ const watchShortcut = (schedulePatch = {}, patch = {}) => ({
   ...patch,
 });
 
-function watchRunner({ saved = [], submit = () => {}, digestText = 'header\nprice: 10', tabs = fakeTabs('https://example.com/news'), readWatchedText = async () => digestText, saveWatchDigest = async (id, digest) => { saved.push({ id, digest }); return true; } } = {}) {
+const watchPage = (text, url = 'https://example.com/news') => ({ url, text });
+
+function watchRunner({ saved = [], submit = () => {}, digestText = 'header\nprice: 10', tabs = fakeTabs('https://example.com/news'), readWatchedText = async () => watchPage(digestText), saveWatchDigest = async (id, digest) => { saved.push({ id, digest }); return true; } } = {}) {
   return createScheduledRunner({
     locks: null,
     submit,
@@ -72,13 +75,18 @@ test('watch digest keeps only lines with the phrase and matches case-sensitively
   assert.notEqual(watchDigest('header 1'), watchDigest('header 2'));
 });
 
-test('watch read digests the loaded page and closes its tab', async () => {
+test('watch read digests the loaded page and closes its tab without URL.canParse', async (t) => {
+  const canParse = Object.getOwnPropertyDescriptor(URL, 'canParse');
+  if (canParse) {
+    delete URL.canParse;
+    t.after(() => Object.defineProperty(URL, 'canParse', canParse));
+  }
   const tabs = fakeTabs('https://example.com/news');
   const digest = await readWatchedDigest({
     url: 'https://example.com/news',
     phrase: 'price',
     tabs,
-    readText: async () => 'header\nprice: 10',
+    readText: async () => watchPage('header\nprice: 10', 'https://example.com/latest'),
   });
   assert.equal(digest, digestOf());
   assert.deepEqual(tabs.removed, [7]);
@@ -88,7 +96,7 @@ test('watch waits for navigation when the initial blank tab reports complete', a
   const tabs = fakeTabs('https://example.com/news');
   let calls = 0;
   tabs.get = async () => ({ id: 7, status: 'complete', url: ++calls === 1 ? 'about:blank' : 'https://example.com/news' });
-  const digest = await readWatchedDigest({ url: 'https://example.com/news', phrase: 'price', tabs, readText: async () => 'price: 10', pollMs: 0 });
+  const digest = await readWatchedDigest({ url: 'https://example.com/news', phrase: 'price', tabs, readText: async () => watchPage('price: 10'), pollMs: 0 });
   assert.equal(digest, digestOf('price: 10'));
   assert.equal(calls, 2);
   assert.deepEqual(tabs.removed, [7]);
@@ -102,6 +110,15 @@ test('watch read rejects a non-text result instead of digesting it', async () =>
   );
 });
 
+test('watch read rejects a malformed snapshot URL and closes its tab', async () => {
+  const tabs = fakeTabs('https://example.com/news');
+  await assert.rejects(
+    readWatchedDigest({ url: 'https://example.com/news', tabs, readText: async () => watchPage('price: 10', 'not a URL') }),
+    { watchReason: 'unreadable' },
+  );
+  assert.deepEqual(tabs.removed, [7]);
+});
+
 test('watch read rejects a page redirected to another host and still closes its tab', async () => {
   const tabs = fakeTabs('https://elsewhere.example.org/');
   let read = false;
@@ -111,7 +128,7 @@ test('watch read rejects a page redirected to another host and still closes its 
       tabs,
       readText: async () => {
         read = true;
-        return 'x';
+        return watchPage('x');
       },
     }),
     /다른 호스트/,
@@ -120,10 +137,20 @@ test('watch read rejects a page redirected to another host and still closes its 
   assert.deepEqual(tabs.removed, [7]);
 });
 
+test('watch read rejects a port change after load and closes its tab', async () => {
+  const url = 'https://example.com:8443/news';
+  const tabs = fakeTabs(url);
+  await assert.rejects(
+    readWatchedDigest({ url, tabs, readText: async () => watchPage('price: 20', 'https://example.com:9443/news') }),
+    { watchReason: 'redirect' },
+  );
+  assert.deepEqual(tabs.removed, [7]);
+});
+
 test('watch read fails when the page never finishes loading and closes its tab', async () => {
   const tabs = fakeTabs('https://example.com/news', 'loading');
   await assert.rejects(
-    readWatchedDigest({ url: 'https://example.com/news', tabs, readText: async () => '', timeoutMs: 0 }),
+    readWatchedDigest({ url: 'https://example.com/news', tabs, readText: async () => watchPage(''), timeoutMs: 0 }),
     /제때 열리지/,
   );
   assert.deepEqual(tabs.removed, [7]);
@@ -152,17 +179,20 @@ test('an unchanged digest stays silent and keeps the stored baseline', async () 
   });
 });
 
-test('notify mode records the new digest and sends a changed notice carrying only the title', async () => {
+test('notify mode saves the digest and sends the change to the accepting tab', async () => {
   const saved = [];
   await withRuntime(async (sent) => {
     const runner = watchRunner({ saved, digestText: 'header\nprice: 20' });
-    await runAccepted(runner, watchShortcut({}, { lastDigest: digestOf() }));
+    await new Promise((resolve) => runner.run(watchShortcut({}, { lastDigest: digestOf() }), resolve, 19));
     await flush();
     assert.deepEqual(saved, [{ id: 'watch-1', digest: digestOf('header\nprice: 20') }]);
     assert.equal(sent.length, 1);
     assert.equal(sent[0].outcome, 'changed');
     assert.equal(sent[0].title, '가격 감시');
     assert.equal(sent[0].shortcutId, 'watch-1');
+    assert.equal(sent[0].tabId, 19);
+    assert.equal(sent[0].watchCheck, true);
+    assert.equal(sent[0].threadId, null);
   });
 });
 
@@ -198,17 +228,17 @@ test('a missing price notifies without running, and recovery to a qualifying pri
   await withRuntime(async (sent) => {
     const runner = watchRunner({
       saved,
-      readWatchedText: async () => text,
+      readWatchedText: async () => watchPage(text),
       submit: (goal, opts) => {
         submitted.push(goal);
         opts.onStarted();
       },
     });
-    await runAccepted(runner, watchShortcut(schedule, { lastDigest: digestOf() }));
+    await new Promise((resolve) => runner.run(watchShortcut(schedule, { lastDigest: digestOf() }), resolve, 19));
     await flush();
     assert.deepEqual(submitted, []);
     assert.deepEqual(saved, [{ id: 'watch-1', digest: digestOf(text) }]);
-    assert.deepEqual(sent.map(({ outcome, watchReason }) => [outcome, watchReason]), [['error', 'number_lte']]);
+    assert.deepEqual(sent.map(({ outcome, watchReason, tabId, watchCheck }) => [outcome, watchReason, tabId, watchCheck]), [['error', 'number_lte', 19, true]]);
 
     text = 'header\nprice: 10';
     await runAccepted(runner, watchShortcut(schedule, { lastDigest: saved[0].digest }));
@@ -314,6 +344,31 @@ test('a watch page redirected to another host sends an error notice without savi
     assert.equal(sent[0].watchReason, 'redirect');
   });
 });
+
+for (const mode of ['notify', 'run']) {
+  test(`a cross-host navigation after load only sends a redirect error in ${mode} mode`, async () => {
+    const saved = [];
+    const submitted = [];
+    const tabs = fakeTabs('https://example.com/news');
+    await withRuntime(async (sent) => {
+      const runner = watchRunner({
+        tabs,
+        saved,
+        submit: (goal) => submitted.push(goal),
+        readWatchedText: async (_tabId, selector) => runInNewContext(watchTextExpression(selector), {
+          location: { href: 'https://elsewhere.example.org/' },
+          document: { body: { innerText: 'price: 20' } },
+        }),
+      });
+      await runAccepted(runner, watchShortcut({ mode }, { lastDigest: digestOf() }));
+      await flush();
+      assert.deepEqual(saved, []);
+      assert.deepEqual(submitted, []);
+      assert.deepEqual(sent.map(({ outcome, watchReason }) => [outcome, watchReason]), [['error', 'redirect']]);
+      assert.deepEqual(tabs.removed, [7]);
+    });
+  });
+}
 
 test('a check whose watch target was edited mid-read is discarded without notifying or submitting', async () => {
   let submitted = false;

@@ -62,13 +62,6 @@ export function saveScheduledRunResult({
 
 export function createScheduledDispatcher({
   connectedPanels = new Set(),
-  sendMessage = (msg, cb) => {
-    if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
-      chrome.runtime.sendMessage(msg, cb);
-    } else {
-      cb?.({ accepted: false });
-    }
-  },
   timeoutMs = 30000,
   onAccepted = () => {},
 } = {}) {
@@ -146,26 +139,14 @@ export function createScheduledDispatcher({
     });
   }
 
-  function dispatchViaSendMessage(item) {
-    return dispatchRequest(item, (finish) => {
-      sendMessage({ type: 'TRIGGER_SCHEDULED_RUN', shortcut: item }, (resp) => {
-        const err = typeof chrome !== 'undefined' ? chrome.runtime?.lastError : null;
-        finish(!err && Boolean(resp?.accepted));
-      });
-    });
-  }
-
   async function dispatch(item) {
     if (pendingIds.has(item.id)) return false;
-    if (connectedPanels.size > 0) {
-      for (const port of Array.from(connectedPanels)) {
-        const accepted = await dispatchToPort(port, item);
-        if (accepted) return true;
-        if (accepted === null) return false;
-      }
-      return false;
+    for (const port of Array.from(connectedPanels)) {
+      const accepted = await dispatchToPort(port, item);
+      if (accepted) return true;
+      if (accepted === null) return false;
     }
-    return (await dispatchViaSendMessage(item)) === true;
+    return false;
   }
 
   return {
@@ -179,6 +160,7 @@ export function createScheduledDispatcher({
 
 export function createScheduledRunner({
   submit,
+  validateOccurrence,
   locks = globalThis.navigator?.locks,
   saveWatchDigest,
   readWatchedText,
@@ -200,7 +182,7 @@ export function createScheduledRunner({
     });
   }
 
-  async function executeTask(shortcut, shortcutId, callback) {
+  async function executeTask(shortcut, shortcutId, callback, tabId) {
     runningIds.add(shortcutId);
     let responded = false;
     const reply = (res) => {
@@ -211,6 +193,13 @@ export function createScheduledRunner({
     };
 
     try {
+      if (validateOccurrence) {
+        shortcut = await validateOccurrence(shortcut);
+        if (!shortcut) {
+          reply({ accepted: false, reason: 'stale_occurrence' });
+          return;
+        }
+      }
       const resolved = resolveShortcutPrompt(shortcut.prompt);
       if (!resolved.ok) {
         reportInvalidTemplate(shortcut, shortcutId);
@@ -218,7 +207,7 @@ export function createScheduledRunner({
       }
       if (shortcut.schedule?.type === 'watch') {
         reply({ accepted: true });
-        await checkWatch(shortcut, shortcutId, resolved.text);
+        await checkWatch(shortcut, shortcutId, resolved.text, tabId);
         return;
       }
       await submitScheduledRun(shortcut, shortcutId, resolved.text, {
@@ -272,8 +261,10 @@ export function createScheduledRunner({
     return result;
   }
 
-  async function checkWatch(shortcut, shortcutId, promptText) {
-    const title = shortcut.title || shortcut.command;
+  async function checkWatch(shortcut, shortcutId, promptText, tabId) {
+    const notifyWatch = (outcome, watchReason) => notifyScheduledRunFinished({
+      shortcutId, title: shortcut.title || shortcut.command, outcome, watchReason, tabId, watchCheck: true,
+    });
     const watch = shortcut.schedule;
     try {
       const { digest, kept } = await readWatchedSnapshot({ url: watch.url, phrase: watch.phrase, selector: watch.selector, tabs, readText: readWatchedText });
@@ -287,11 +278,11 @@ export function createScheduledRunner({
       if (conditionStatus === 'unmet') return;
       if (conditionStatus === 'undetermined') {
         const watchReason = watch.condition.kind === 'lte' ? 'number_lte' : 'number_gte';
-        notifyScheduledRunFinished({ shortcutId, title, outcome: 'error', watchReason });
+        notifyWatch('error', watchReason);
         return;
       }
       if (shortcut.schedule.mode !== 'run') {
-        notifyScheduledRunFinished({ shortcutId, title, outcome: 'changed' });
+        notifyWatch('changed');
         return;
       }
       let started = false;
@@ -304,14 +295,14 @@ export function createScheduledRunner({
       } finally {
         if (!started) await saveWatchDigest(shortcutId, shortcut.lastDigest, watch);
       }
-      if (!started) notifyScheduledRunFinished({ shortcutId, title, outcome: 'error', watchReason: 'refused' });
+      if (!started) notifyWatch('error', 'refused');
     } catch (error) {
       console.warn('[ScheduledWatch] Check failed:', error?.message || error);
-      notifyScheduledRunFinished({ shortcutId, title, outcome: 'error', watchReason: error?.watchReason });
+      notifyWatch('error', error?.watchReason);
     }
   }
 
-  function run(shortcut, callback) {
+  function run(shortcut, callback, tabId) {
     if (!shortcut?.prompt) {
       callback?.({ accepted: false, reason: 'invalid_shortcut' });
       return;
@@ -328,12 +319,12 @@ export function createScheduledRunner({
           callback?.({ accepted: false, reason: 'locked_by_another_panel' });
           return;
         }
-        await executeTask(shortcut, shortcutId, callback);
+        await executeTask(shortcut, shortcutId, callback, tabId);
       });
       return;
     }
 
-    executeTask(shortcut, shortcutId, callback);
+    executeTask(shortcut, shortcutId, callback, tabId);
   }
 
   return {
@@ -342,11 +333,11 @@ export function createScheduledRunner({
   };
 }
 
-export function notifyScheduledRunFinished({ shortcutId, title, outcome, threadId = null, tabId = null, notifyOnChangeOnly = false, comparisonStatus = 'unavailable', watchReason, historyNotice }) {
+export function notifyScheduledRunFinished({ shortcutId, title, outcome, threadId = null, tabId = null, notifyOnChangeOnly = false, comparisonStatus = 'unavailable', watchReason, historyNotice, watchCheck }) {
   const runtime = globalThis.chrome?.runtime;
   if (!runtime?.sendMessage) return;
   try {
-    runtime.sendMessage({ type: 'SCHEDULED_RUN_FINISHED', shortcutId, title, outcome, threadId, tabId, notifyOnChangeOnly, comparisonStatus, watchReason, historyNotice })?.catch?.(() => {});
+    runtime.sendMessage({ type: 'SCHEDULED_RUN_FINISHED', shortcutId, title, outcome, threadId, tabId, notifyOnChangeOnly, comparisonStatus, watchReason, historyNotice, watchCheck })?.catch?.(() => {});
   } catch {}
 }
 

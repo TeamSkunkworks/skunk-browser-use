@@ -18,7 +18,7 @@ import { normalizeUserImages } from '../extension/user-images.js';
 import { normalizeUserInstructions } from '../extension/user-instructions.js';
 import { modelScreenFrameFits } from '../extension/agent/screen-capture.js';
 import { pickDefaultModel } from '../extension/model-options.js';
-import { handleMcpRpc, incomingQueryScope } from './mcp-protocol.js';
+import { handleMcpRpc, incomingQueryScope, MCP_PROTOCOL_VERSIONS } from './mcp-protocol.js';
 import { MCP_GOAL_ERRORS, mcpGoalActionError, normalizeMcpAllowedHosts } from '../extension/mcp-policy.js';
 import { completeMcpResult, dispatchMcpTool, forgetMcpPanel, forwardMcpProgress, noteMcpPanel } from './mcp-hub.js';
 
@@ -291,6 +291,11 @@ async function handleMcpHttp(req, res) {
   }
   if (!tokensMatch(extractHttpToken(req))) {
     mcpJson(res, 401, { jsonrpc: '2.0', id: null, error: { code: -32001, message: 'Unauthorized' } });
+    return;
+  }
+  const protocolVersion = req.headers['mcp-protocol-version'] ?? '2025-03-26';
+  if (!MCP_PROTOCOL_VERSIONS.includes(protocolVersion)) {
+    mcpJson(res, 400, { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Unsupported MCP protocol version' } });
     return;
   }
   let raw;
@@ -793,6 +798,7 @@ const defaultSessionFactory = (msg, opts) => createAgentSession(resolveAgentBack
   runId: msg.runId,
   conversationId: msg.conversationId,
   scope: msg.scope,
+  mcpAllowedHosts: msg.mcpAllowedHosts,
   screenToModel: Boolean(msg.screenToModel),
   userInstructions: msg.userInstructions,
   attachments: runImagesFor(msg.runId),
@@ -824,9 +830,10 @@ async function askSessionAttempts(ws, msg, signal, totals) {
     let started = null;
     let fromStandby = false;
     const continues = Boolean(session) && (session.backend || 'agy') === backend
-      && (session.runId === msg.runId || canReuseSession(session, msg));
+      && session.mcpAllowedHosts === msg.mcpAllowedHosts
+      && (session.runId === msg.runId || (!msg.mcpAllowedHosts && canReuseSession(session, msg)));
     if (!continues) {
-      const standby = revives === 0 ? claimStandbySession(ws, msg) : null;
+      const standby = revives === 0 && !msg.mcpAllowedHosts ? claimStandbySession(ws, msg) : null;
       if (session) {
         await session.close().catch((err) => console.warn('[Bridge] Failed to close session:', err.message));
         slot.delete(ws);
@@ -847,7 +854,7 @@ async function askSessionAttempts(ws, msg, signal, totals) {
       const reason = session.turns >= REANCHOR_TURN_LIMIT ? 'turns' : 'url';
       console.log(`[Bridge] Re-anchoring ${backend} session (${reason})`);
       const reanchored = session.runId === msg.runId;
-      const standby = claimStandbySession(ws, msg, { reanchored });
+      const standby = msg.mcpAllowedHosts ? null : claimStandbySession(ws, msg, { reanchored });
       if (session) {
         await session.close().catch((err) => console.warn('[Bridge] Failed to close session:', err.message));
         slot.delete(ws);
@@ -873,9 +880,9 @@ async function askSessionAttempts(ws, msg, signal, totals) {
     try {
       const carried = { usage: totals.usage, modelMs: totals.modelMs };
       const result = await session.ask(msg, signal, { sessionMs: () => totals.sessionMs + startupWaitMs(), carried });
-      return { ...result, timings: { ...result.timings, sessionMs: totals.sessionMs + startupWaitMs() } };
+      return { ...result, timings: { sessionMs: totals.sessionMs + startupWaitMs(), ...result.timings } };
     } catch (err) {
-      totals.sessionMs += startupWaitMs();
+      totals.sessionMs += startupWaitMs() + (err.startupMs || 0);
       totals.usage = err.usage || null;
       totals.modelMs = err.modelMs || 0;
       const recoverable = err instanceof AgySessionError && err.code === 'AGY_SESSION_ENDED';
@@ -1211,7 +1218,12 @@ wss.on('connection', (ws) => {
           }
           const scopeNote = scope === 'browser' ? '' : ` · scope ${scope}`;
           console.log(`[Bridge] Querying ${msg.backend} session (${model || 'auto'}${scopeNote}) for step ${step} on ${publicPageUrl(msg.url)}`);
-          const result = await askSession(ws, { ...msg, screenshot: screenshot.images[0] ?? null }, abortCtrl.signal);
+          const result = await askSession(ws, {
+            ...msg,
+            siteTools: restriction ? undefined : msg.siteTools,
+            screenshot: screenshot.images[0] ?? null,
+            mcpAllowedHosts: restriction?.allowedHosts,
+          }, abortCtrl.signal);
           if (restriction) validateGoalAction(result.action, restriction, msg.url);
           const finished = result?.action?.action === 'done';
           if (finished) {
@@ -1248,6 +1260,7 @@ wss.on('connection', (ws) => {
             armRunImagesIdle(msg.runId);
             const activeSession = slot.get(ws);
             if (!finished
+              && !restriction
               && (!standbySessions.get(ws)?.conversationId || msg.conversationId === standbySessions.get(ws)?.conversationId)
               && activeSession && activeSession.turns >= REANCHOR_TURN_LIMIT - 1) {
               armStandbySession(ws, {
@@ -1276,6 +1289,8 @@ wss.on('connection', (ws) => {
             ? '이전 CLI 프로세스가 아직 종료되지 않았습니다. 잠시 후 다시 이어서 실행하세요.'
             : (paused ? '질의가 일시정지되었습니다.'
               : (aborted ? '작업이 중지되었습니다.' : (err?.message || '행동 결정 실패')));
+          const authFailed = !aborted && (err?.code === 'AGENT_NOT_LOGGED_IN'
+            || (msg.backend === 'agy' && isAgyLoginFailure(error)));
           const usage = err?.usage || null;
           const timings = { queueMs, sessionMs: err?.timings?.sessionMs || 0, modelMs: err?.timings?.modelMs || 0 };
           if (aborted) {
@@ -1292,7 +1307,7 @@ wss.on('connection', (ws) => {
           } else {
             console.log(`[Bridge] Step ${step ?? '?'} failed: ${error}`);
             console.log(summarizeTurnMetrics(step, usage, timings));
-            if (err?.code === 'AGENT_NOT_LOGGED_IN' || (msg.backend === 'agy' && isAgyLoginFailure(error))) {
+            if (authFailed) {
               invalidateAgentStatus(msg.backend);
             }
             devLog(`step failed (step ${step ?? '?'})`, error, {
@@ -1310,6 +1325,7 @@ wss.on('connection', (ws) => {
               id,
               success: false,
               error,
+              authFailedBackend: authFailed ? msg.backend : undefined,
               aborted,
               paused,
               usage,

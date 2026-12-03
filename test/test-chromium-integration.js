@@ -1341,6 +1341,8 @@ run('WebMCP registered tools support observation, discovery and execution', () =
     });
     const snapshot = await ctl.takeSnapshot(TAB_ID);
     assert.ok(snapshot.siteTools.includes('add_to_cart'));
+    const restricted = await ctl.takeSnapshot(TAB_ID, { discoverSiteTools: false });
+    assert.deepStrictEqual(restricted.siteTools, []);
 
     const listed = await ctl.listSiteTools(TAB_ID);
     assert.strictEqual(listed.ok, true);
@@ -1698,7 +1700,8 @@ run('열린 팝오버는 덮인 배경 컨트롤을 차단하고 닫히면 복�
     await page.setViewportSize({ width: 800, height: 600 });
     await page.setContent(`
         <button id="bg-action" style="position:fixed;left:20px;top:20px">Background action</button>
-        <button id="visible-action" style="position:fixed;left:20px;top:200px">Visible action</button>
+        <div id="visible-action" role="button" tabindex="0" aria-label="Visible action"
+          style="position:fixed;left:20px;top:200px;width:120px;height:30px"></div>
         <div style="position:fixed;left:300px;top:20px;height:60px;overflow:auto">
           <button id="clip-top" style="display:block;height:60px">Clip top</button>
           <button id="clipped-action" style="display:block;height:60px">Clipped action</button>
@@ -1707,7 +1710,18 @@ run('열린 팝오버는 덮인 배경 컨트롤을 차단하고 닫히면 복�
         <div id="pop" popover="manual" style="position:fixed;inset:auto;left:10px;top:10px;width:200px;height:100px;margin:0;background:white">
           <button id="menu-item">Menu item</button>
         </div>`);
-    await page.evaluate(() => document.getElementById('pop').showPopover());
+    await page.evaluate(() => {
+      document.getElementById('visible-action').attachShadow({ mode: 'open' });
+      document.getElementById('pop').showPopover();
+    });
+    const centerHits = await page.evaluate(() => {
+      const host = document.getElementById('visible-action');
+      const { left, top, width, height } = host.getBoundingClientRect();
+      const x = left + width / 2;
+      const y = top + height / 2;
+      return [document.elementFromPoint(x, y)?.id, host.shadowRoot.elementFromPoint(x, y)?.id];
+    });
+    assert.deepEqual(centerHits, ['visible-action', 'visible-action']);
     const opened = await page.evaluate(PAGE_FINGERPRINT_SCRIPT);
     const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
     assert.deepEqual(
@@ -2176,6 +2190,49 @@ run(`waitForSettle: 정적 페이지는 ${SETTLE_BUDGET_MS}ms 안에 안정화�
   }),
 );
 
+for (const visibility of ['visible', 'hidden']) {
+  for (const fixture of ['text', 'shadow', 'late-shadow']) {
+    run(`${visibility}: ${fixture} 갱신이 끝난 뒤 다음 관찰을 시작한다`, () =>
+      withController('/quiet', async ({ page, ctl }) => {
+        await setDocumentVisibility(page, visibility);
+        await page.evaluate((kind) => {
+          const host = document.body.appendChild(document.createElement('div'));
+          const root = kind === 'text'
+            ? host
+            : host.attachShadow({ mode: 'open' }).appendChild(document.createElement('div'));
+          let button;
+          let text;
+          const mount = () => {
+            const target = kind === 'text' ? root : root.attachShadow({ mode: 'open' });
+            button = target.appendChild(document.createElement('button'));
+            text = button.appendChild(document.createTextNode('settle-fixture-0'));
+          };
+          if (kind !== 'late-shadow') mount();
+          let step = 0;
+          const ticker = setInterval(() => {
+            if (!button) {
+              mount();
+              return;
+            }
+            step += 1;
+            if (kind !== 'text') button.replaceChildren(`settle-fixture-${step}`);
+            else text.data = `settle-fixture-${step}`;
+            if (step === 3) {
+              clearInterval(ticker);
+              window.__fixtureFinishedAt = performance.now();
+            }
+          }, 150);
+        }, fixture);
+        assert.equal(await ctl.waitForSettle(TAB_ID, { quietMs: 300 }), 'quiet');
+        const idle = await page.evaluate(() => performance.now() - window.__fixtureFinishedAt);
+        assert.ok(idle >= 290, `마지막 갱신 뒤 ${idle}ms 만에 관찰을 시작함`);
+        const snapshot = await ctl.takeSnapshot(TAB_ID);
+        assert.ok(snapshot.interactiveElements.some((el) => el.text === 'settle-fixture-3'));
+      }),
+    );
+  }
+}
+
 run('백그라운드 탭: waitForSettle이 DOM 변화 뒤 조용해지면 반환하고 감시자를 남기지 않는다', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await setDocumentVisibility(page, 'hidden');
@@ -2496,6 +2553,30 @@ run('type·form_input은 브라우저가 정규화한 값을 저장값과 비교
   }),
 );
 
+run('섀도 DOM에서 날짜와 옵션을 바꾸면 호스트는 input만 한 번 받는다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`<div id="host"></div><script>
+const host = document.getElementById('host');
+const root = host.attachShadow({ mode: 'open' });
+root.innerHTML = '<input id="date" type="date" value="2026-01-01"><select id="choice"><option>A</option><option>B</option></select>';
+window.inputEvents = [];
+for (const [node, scope] of [[root, 'root'], [host, 'host']]) {
+  for (const type of ['input', 'change']) {
+    node.addEventListener(type, (e) => window.inputEvents.push([scope, e.type, e.target.id]));
+  }
+}
+</script>`);
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const ref = (id) => snapshot.interactiveElements.find((entry) => entry.id === id)?.ref;
+    assert.equal((await ctl.type(TAB_ID, { ref: ref('date'), text: '2026-11-06' })).ok, true);
+    assert.equal((await ctl.formInput(TAB_ID, { ref: ref('choice'), option: 'B' })).ok, true);
+    assert.deepEqual(await page.evaluate(() => window.inputEvents), [
+      ['root', 'input', 'date'], ['host', 'input', 'host'], ['root', 'change', 'date'],
+      ['root', 'input', 'choice'], ['host', 'input', 'host'], ['root', 'change', 'choice'],
+    ]);
+  }),
+);
+
 run('type 비우기는 취소된 beforeinput과 차단된 Backspace를 성공으로 보고하지 않는다', () =>
   withController('/clear-blocked', async ({ page, ctl }) => {
     await page.setContent(`<div id="editor" contenteditable="true">keep</div>
@@ -2540,6 +2621,24 @@ document.getElementById('editor').addEventListener('beforeinput', (e) => e.preve
     for (const method of ['type', 'formInput']) {
       assert.deepEqual(await ctl[method](TAB_ID, { ref: refs.editor, text: '원본' }), { ok: false, reason: 'value_rejected', value: '원본 글' }, method);
       assert.equal(await page.textContent('#editor'), '원본 글');
+    }
+  }),
+);
+
+run('편집기가 공백을 취소하거나 지우면 입력이 거부됐다고 알린다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`<div id="editor" contenteditable="true" style="min-height: 1em"></div><script>
+const editor = document.getElementById('editor');
+editor.addEventListener('beforeinput', (e) => {
+  e.preventDefault();
+  editor.textContent = e.data.replaceAll(' ', '');
+});
+</script>`);
+    await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const { editor } = await readRefs(page);
+    for (const method of ['type', 'formInput']) {
+      assert.deepEqual(await ctl[method](TAB_ID, { ref: editor, text: ' ' }), { ok: false, reason: 'value_rejected', value: '' });
+      assert.deepEqual(await ctl[method](TAB_ID, { ref: editor, text: '두 단어' }), { ok: false, reason: 'value_rejected', value: '두단어' });
     }
   }),
 );
@@ -3403,6 +3502,7 @@ run('범위형 위젯의 현재 값과 경계 및 미정 진행 상태를 관찰
         <input type="range" aria-label="Volume" value="40">
         <input type="range" aria-label="Balance" min="-10" max="10" value="0">
         <div role="spinbutton" aria-label="Quantity" aria-valuenow="0">Quantity</div>
+        <input type="number" aria-label="Stock" value="3" min="0" max="5" aria-valuemin="1" aria-valuemax="9">
         <div role="progressbar" aria-label="Upload" aria-valuenow="40">Upload status</div>
         <div role="meter" aria-label="Battery" aria-valuetext="Half full" aria-valuenow="50" aria-valuemin="0" aria-valuemax="100">Battery</div>
         <meter aria-label="Disk" min="0" max="100" value="72">72%</meter>
@@ -3422,6 +3522,7 @@ run('범위형 위젯의 현재 값과 경계 및 미정 진행 상태를 관찰
       'slider "Volume" value="40" min="0" max="100"',
       'slider "Balance" value="0" min="-10" max="10"',
       'spinbutton "Quantity" value="0"',
+      'spinbutton "Stock" value="3" min="0" max="5"',
       'progressbar "Upload" value="40" min="0" max="100"',
       'meter "Battery" value="Half full" min="0" max="100"',
       'meter "Disk" value="72" min="0" max="100"',
@@ -3438,9 +3539,27 @@ run('범위형 위젯의 현재 값과 경계 및 미정 진행 상태를 관찰
     assert.equal(quantity.min, undefined);
     assert.equal(quantity.max, undefined);
     assert.ok(!rows.includes('1234'), rows);
+    const snapshots = countPageSnapshots(ctl);
+    await ctl.takeSnapshot(TAB_ID);
+    assert.equal(snapshots.count, 0);
     await page.locator('[aria-label="Rating"]').evaluate((el) => el.removeAttribute('aria-valuetext'));
     const updated = await ctl.takeSnapshot(TAB_ID, { vision: false });
     assert.ok(formatObservationLines(updated.interactiveElements).includes('slider "Rating" value="7" min="1" max="10"'));
+    assert.equal(snapshots.count, 1);
+    const rating = page.locator('[aria-label="Rating"]');
+    for (const [attribute, value, expected] of [
+      ['aria-valuenow', '8', 'value="8" min="1" max="10"'],
+      ['aria-valuemin', '2', 'value="8" min="2" max="10"'],
+      ['aria-valuemax', '12', 'value="8" min="2" max="12"'],
+    ]) {
+      const count = snapshots.count;
+      await ctl.takeSnapshot(TAB_ID);
+      assert.equal(snapshots.count, count);
+      await rating.evaluate((el, [name, next]) => el.setAttribute(name, next), [attribute, value]);
+      const next = await ctl.takeSnapshot(TAB_ID);
+      assert.equal(snapshots.count, count + 1);
+      assert.ok(formatObservationLines(next.interactiveElements).includes(`slider "Rating" ${expected}`));
+    }
   }),
 );
 
@@ -4497,6 +4616,32 @@ run('find_search: label for·감싼 label·aria-labelledby·열린 shadow root�
   }
 });
 
+run('find_search: 입력창을 만들기 전에는 검색 버튼을, 연 뒤에는 편집 가능한 검색창을 찾는다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`
+      <button id="open" aria-label="검색 열기">⌕</button>
+      <button>메뉴</button>
+      <div role="searchbox">편집 불가</div>
+      <input type="search" hidden>
+      <div id="panel"></div>
+      <script>
+        document.querySelector('#open').onclick = () => {
+          document.querySelector('#panel').innerHTML = '<div role="searchbox" contenteditable aria-label="상품 검색"></div>';
+        };
+      </script>
+    `);
+    await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const closed = await ctl.findSearch(TAB_ID);
+    assert.equal(closed.ok, true);
+    assert.match(closed.detail, /^searchable=true\ntoggle ref=[1-9]\d* "검색 열기"$/);
+    await page.getByRole('button', { name: '검색 열기' }).click();
+    await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const open = await ctl.findSearch(TAB_ID);
+    assert.equal(open.ok, true);
+    assert.match(open.detail, /^searchable=true\nfield ref=[1-9]\d* hidden=false "상품 검색"$/);
+  }),
+);
+
 run('find_search: 최상위 문서에 검색 입력이 없으면 자식 프레임의 검색 입력을 찾고 프레임을 표시한다', () =>
   withController('/search-frame-host', async ({ ctl }) => {
     await ctl.takeSnapshot(TAB_ID, { vision: false });
@@ -4735,6 +4880,52 @@ run('스냅샷 캐시: 같은 출처 iframe 안의 변경은 이전 관찰을 �
 
     await ctl.takeSnapshot(TAB_ID);
     assert.equal(snapshots.count, 4, '변경이 멈추면 다시 캐시를 재사용해야 한다');
+  }),
+);
+
+run('스냅샷 캐시: 같은 모습의 버튼 교체와 포커스 이동을 반영한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent('<button id="save">Save</button><input id="first" aria-label="First"><input id="second" aria-label="Second">');
+    await page.locator('#first').focus();
+    const snapshots = countPageSnapshots(ctl);
+    const first = await ctl.takeSnapshot(TAB_ID);
+    await ctl.takeSnapshot(TAB_ID);
+    assert.equal(snapshots.count, 1);
+
+    await page.locator('#save').evaluate((el) => { el.outerHTML = '<button id="save">Save</button>'; });
+    const replaced = await ctl.takeSnapshot(TAB_ID);
+    assert.equal(snapshots.count, 2);
+    const button = replaced.interactiveElements.find((el) => el.text === 'Save');
+    assert.notEqual(button.ref, first.interactiveElements.find((el) => el.text === 'Save').ref);
+    assert.equal(await page.locator('#save').getAttribute('data-agy-ref'), String(button.ref));
+    assert.match(replaced.interactiveElements.find((el) => el.ariaLabel === 'First').state, /\bfocused\b/);
+
+    await ctl.takeSnapshot(TAB_ID);
+    assert.equal(snapshots.count, 2);
+    await page.locator('#second').focus();
+    const focused = await ctl.takeSnapshot(TAB_ID);
+    assert.equal(snapshots.count, 3);
+    assert.doesNotMatch(focused.interactiveElements.find((el) => el.ariaLabel === 'First').state || '', /\bfocused\b/);
+    assert.match(focused.interactiveElements.find((el) => el.ariaLabel === 'Second').state, /\bfocused\b/);
+  }),
+);
+
+run('스냅샷 캐시: 같은 출처 iframe을 같은 URL로 다시 열면 현재 ref를 반환한다', () =>
+  withController('/iframe-host', async ({ page, ctl }) => {
+    const frame = page.frames().find((candidate) => candidate !== page.mainFrame());
+    const snapshots = countPageSnapshots(ctl);
+    await ctl.takeSnapshot(TAB_ID);
+    await ctl.takeSnapshot(TAB_ID);
+    assert.equal(snapshots.count, 1);
+
+    await frame.goto(frame.url());
+    assert.equal(await frame.locator('#pay').getAttribute('data-agy-ref'), null);
+    const snapshot = await ctl.takeSnapshot(TAB_ID);
+    assert.equal(snapshots.count, 2);
+    const button = snapshot.interactiveElements.find((el) => el.text === '결제');
+    assert.equal(await frame.locator('#pay').getAttribute('data-agy-ref'), String(button.ref));
+    await ctl.takeSnapshot(TAB_ID);
+    assert.equal(snapshots.count, 2);
   }),
 );
 
@@ -6784,6 +6975,39 @@ run('표 추출 모달 native: inert 조상 안에서 열린 dialog의 표를 �
     assert.ok(endsTable(result.detail), result.detail);
   }));
 
+run('표 추출 모달 shadow: 열린 모달 안에서만 표를 찾고 닫으면 배경 표와 프레임을 다시 탐색한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent('<table id="background"><tr><td>배경 표</td></tr></table><div id="host"></div>'
+      + '<iframe srcdoc="<table><tr><td>프레임 표</td></tr></table>"></iframe>');
+    await page.frameLocator('iframe').locator('td').waitFor();
+    await page.evaluate(() => {
+      const outer = document.getElementById('host').attachShadow({ mode: 'open' });
+      outer.innerHTML = '<div></div>';
+      const inner = outer.firstElementChild.attachShadow({ mode: 'open' });
+      inner.innerHTML = '<dialog><button>닫기</button><table><tr><td>모달 표</td></tr></table></dialog>';
+    });
+
+    const background = await ctl.extractTable(TAB_ID, {});
+    assert.equal(background.ok, true, JSON.stringify(background));
+    assert.deepStrictEqual(tableRows(background.detail), [['배경 표']]);
+
+    const dialog = page.locator('#host dialog');
+    await dialog.evaluate((node) => node.showModal());
+    const modal = await ctl.extractTable(TAB_ID, {});
+    assert.equal(modal.ok, true, JSON.stringify(modal));
+    assert.deepStrictEqual(tableRows(modal.detail), [['모달 표']]);
+
+    await dialog.evaluate((node) => node.querySelector('table').remove());
+    assert.deepStrictEqual(await ctl.extractTable(TAB_ID, {}), { ok: false, reason: 'no_table' });
+
+    await dialog.evaluate((node) => node.close());
+    await page.locator('#background').evaluate((node) => node.remove());
+    const frame = await ctl.extractTable(TAB_ID, {});
+    assert.equal(frame.ok, true, JSON.stringify(frame));
+    assert.match(frame.detail, /^source=frame about:srcdoc /);
+    assert.deepStrictEqual(tableRows(frame.detail), [['프레임 표']]);
+  }));
+
 run('표 추출: aria-colindex로 건너뛴 열은 빈 칸으로 열 위치를 보존한다', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await page.setContent(`<div role="table">
@@ -6793,7 +7017,28 @@ run('표 추출: aria-colindex로 건너뛴 열은 빈 칸으로 열 위치를 �
     const result = await ctl.extractTable(TAB_ID, {});
     assert.equal(result.ok, true, JSON.stringify(result));
     assert.deepStrictEqual(tableRows(result.detail), [['이름', '', '점수'], ['철수', '', '90']]);
-    assert.ok(endsTable(result.detail), result.detail);
+    assert.match(result.detail, /coverage=rendered_only warning=rendered_columns_only rendered_only\n/);
+  }));
+
+run('표 추출: 가상 그리드의 행과 셀에 표시한 시작 열은 같은 결과를 반환한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    const extract = async (rowIndexed) => {
+      const rowIndex = rowIndexed ? ' aria-colindex="3"' : '';
+      const firstIndex = rowIndexed ? '' : ' aria-colindex="3"';
+      await page.setContent(`<div role="grid" aria-colcount="5">
+<div role="row"${rowIndex}><div role="columnheader"${firstIndex}>품목</div><div role="columnheader" aria-colindex="4">가격</div></div>
+<div role="row"${rowIndex}><div role="gridcell"${firstIndex}>사과</div><div role="gridcell" aria-colindex="4">10</div></div>
+</div>`);
+      return ctl.extractTable(TAB_ID, {});
+    };
+    const rowResult = await extract(true);
+    const cellResult = await extract(false);
+    assert.equal(rowResult.ok, true, JSON.stringify(rowResult));
+    assert.equal(rowResult.detail, cellResult.detail);
+    assert.deepStrictEqual(rowResult.download, cellResult.download);
+    assert.deepStrictEqual(tableRows(rowResult.detail), [['', '', '품목', '가격'], ['', '', '사과', '10']]);
+    assert.match(rowResult.detail, /coverage=rendered_only/);
+    assert.equal(rowResult.download.exact, false);
   }));
 
 run('표 추출: 과대한 aria-colindex·colspan·rowspan은 1000열과 렌더된 행 안으로 제한된다', () =>
@@ -7618,6 +7863,12 @@ run('업로드: webkitdirectory 입력에 폴더를 올리면 첨부된 파일 �
       fs.writeFileSync(path.join(folder, 'first.txt'), 'one');
       fs.writeFileSync(path.join(folder, 'second.txt'), 'two');
       await page.setContent('<input id="dir" type="file" webkitdirectory accept=".txt"><input id="empty" type="file" webkitdirectory>');
+      await page.$eval('#dir', (input) => {
+        window.folderEvents = [];
+        for (const type of ['input', 'change']) {
+          input.addEventListener(type, () => window.folderEvents.push([type, input.files.length]));
+        }
+      });
       const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
       const refOf = (id) => snapshot.interactiveElements.find((el) => el.id === id).ref;
 
@@ -7637,6 +7888,7 @@ run('업로드: webkitdirectory 입력에 폴더를 올리면 첨부된 파일 �
       assert.deepStrictEqual(uploaded.target, { id: 'dir', name: '', ref: String(refOf('dir')) });
       const attached = await page.$eval('#dir', (input) => Array.from(input.files, (f) => f.webkitRelativePath).sort());
       assert.deepStrictEqual(attached, ['docdir/first.txt', 'docdir/second.txt']);
+      assert.deepStrictEqual(await page.evaluate(() => window.folderEvents), [['input', 2], ['change', 2]]);
 
       const empty = await ctl.upload(TAB_ID, {
         ref: refOf('empty'),
@@ -7663,6 +7915,16 @@ run('업로드: webkitdirectory 입력도 허용되지 않은 파일 형식과 �
       fs.writeFileSync(path.join(mixedFolder, 'payload.bin'), 'bad');
       fs.writeFileSync(path.join(filledFolder, 'only.txt'), 'ok');
       await page.setContent('<input id="accept-dir" type="file" webkitdirectory accept=".txt"><input id="multi-dir" type="file" webkitdirectory multiple>');
+      await page.evaluate(() => {
+        window.directoryEvents = [];
+        for (const type of ['input', 'change']) {
+          document.addEventListener(type, (event) => {
+            if (event.target.matches('input[webkitdirectory]')) {
+              window.directoryEvents.push([type, event.target.id, event.target.files.length]);
+            }
+          }, true);
+        }
+      });
       const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
       const refOf = (id) => snapshot.interactiveElements.find((el) => el.id === id).ref;
 
@@ -7681,12 +7943,13 @@ run('업로드: webkitdirectory 입력도 허용되지 않은 파일 형식과 �
       });
       assert.deepStrictEqual(rejectedPartial, { ok: false, reason: 'upload_not_applied' });
       assert.equal(await page.$eval('#multi-dir', (input) => input.files.length), 0);
+      assert.deepStrictEqual(await page.evaluate(() => window.directoryEvents), []);
     } finally {
       fs.rmSync(rootDir, { recursive: true, force: true });
     }
   }));
 
-run('업로드: accept=".txt" webkitdirectory 입력에 OS 메타 파일이 섞인 폴더를 올리면 거절하고 입력을 비운다', () =>
+run('업로드: accept=".txt" webkitdirectory 입력에 OS 메타 파일이 섞인 폴더를 올리면 입력을 건드리지 않고 거절한다', () =>
   withController('/quiet', async ({ page, ctl }) => {
     const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-webkitdir-meta-'));
     const metaFolder = path.join(rootDir, 'metadir');
@@ -7712,7 +7975,7 @@ run('업로드: accept=".txt" webkitdirectory 입력에 OS 메타 파일이 섞�
     }
   }));
 
-run('업로드: accept=".txt" webkitdirectory 입력은 대량 파일 열거가 끝나기 전에도 OS 메타 파일이 섞인 폴더를 거절한다', () =>
+run('업로드: accept=".txt" webkitdirectory 입력은 대량 파일 열거 후 OS 메타 파일이 섞인 폴더를 거절한다', () =>
   withController('/quiet', async ({ page, ctl }) => {
     const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-webkitdir-large-'));
     const largeFolder = path.join(rootDir, 'largedir');
@@ -7751,9 +8014,11 @@ run('업로드: webkitdirectory 열거가 대기 시간을 넘기면 실패 후 
       await page.setContent('<input id="late-dir" type="file" webkitdirectory>');
       await page.evaluate(() => {
         window.__lateChangeCounts = [];
-        window.addEventListener('change', (event) => {
-          if (event.target.id === 'late-dir') window.__lateChangeCounts.push(event.target.files.length);
-        }, true);
+        for (const type of ['input', 'change']) {
+          window.addEventListener(type, (event) => {
+            if (event.target.id === 'late-dir') window.__lateChangeCounts.push(event.target.files.length);
+          }, true);
+        }
       });
       const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
       const ref = snapshot.interactiveElements.find((el) => el.id === 'late-dir').ref;
@@ -7762,11 +8027,7 @@ run('업로드: webkitdirectory 열거가 대기 시간을 넘기면 실패 후 
       const uploaded = await ctl.upload(TAB_ID, { ref, path: largeFolder, allowedContext: `Upload ${largeFolder}` });
       assert.deepStrictEqual(uploaded, { ok: false, reason: 'upload_not_applied' });
 
-      const deadline = Date.now() + 15000;
-      while (!(await page.evaluate(() => window.__lateChangeCounts.some((count) => count > 0))) && Date.now() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 50));
-      }
-      assert.ok(await page.evaluate(() => window.__lateChangeCounts.some((count) => count > 0)), 'late enumeration never delivered a change');
+      assert.deepStrictEqual(await page.evaluate(() => window.__lateChangeCounts), []);
       assert.equal(await page.$eval('#late-dir', (input) => input.files.length), 0);
     } finally {
       fs.rmSync(rootDir, { recursive: true, force: true });
@@ -7905,6 +8166,78 @@ run('이미지맵(<img usemap> + <area href>) 링크를 수집해 관찰과 클�
     const clicked = await ctl.click(TAB_ID, { ref: area.ref });
     assert.equal(clicked.ok, true, JSON.stringify(clicked));
     assert.equal(await page.evaluate(() => window.__clickedArea), 'area1');
+  }));
+
+for (const [trigger, fullyCovered] of [['focus', false], ['pointerenter', false], ['pointerenter', true]]) {
+  run(`ref 클릭: ${trigger} 뒤 ${fullyCovered ? '완전히 가려지면 누르지 않는다' : '중심이 가려지면 다른 지점을 누른다'}`, () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setContent(`
+        <button id="target" style="position:fixed;left:20px;top:20px;width:200px;height:100px">Target</button>
+        <button id="menu" hidden style="position:fixed;${fullyCovered ? 'inset:0' : 'left:95px;top:45px;width:50px;height:50px'}">Menu</button>
+        <script>
+          const target = document.getElementById('target');
+          const menu = document.getElementById('menu');
+          target.addEventListener('${trigger}', () => { menu.hidden = false; }, { once: true });
+          window.pressed = [];
+          document.addEventListener('mousedown', (event) => window.pressed.push(event.target.id));
+        </script>
+      `);
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const ref = snapshot.interactiveElements.find((el) => el.id === 'target').ref;
+      const result = await ctl.click(TAB_ID, { ref });
+      assert.equal(result.ok, !fullyCovered, JSON.stringify(result));
+      if (fullyCovered) assert.equal(result.reason, 'covered');
+      assert.deepEqual(await page.evaluate(() => window.pressed), fullyCovered ? [] : ['target']);
+    }));
+}
+
+run('ref 클릭: 연결된 라벨의 중심에 별도 링크가 있어도 체크박스를 누른다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`
+      <input id="target" type="checkbox" style="position:absolute;left:10px;top:10px;opacity:0;pointer-events:none">
+      <label for="target" style="display:grid;place-items:center;width:240px;height:100px">
+        <a href="/home"><span>Separate link</span></a>
+      </label>
+      <script>
+        window.clicked = [];
+        document.addEventListener('click', (event) => {
+          if (event.target.closest('a')) {
+            event.preventDefault();
+            window.clicked.push('link');
+          } else if (event.target.id === 'target') {
+            window.clicked.push('target');
+          }
+        });
+      </script>
+    `);
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const ref = snapshot.interactiveElements.find((el) => el.id === 'target').ref;
+    const result = await ctl.click(TAB_ID, { ref });
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.deepEqual(await page.evaluate(() => window.clicked), ['target']);
+  }));
+
+run('ref 클릭: 오목한 이미지맵 영역의 중심 대신 실제 영역을 누른다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`
+      <img width="100" height="100" usemap="#m" alt="map" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7">
+      <map name="m">
+        <area id="target" shape="poly" coords="0,0,100,0,100,30,30,30,30,100,0,100" href="/home" alt="Target">
+        <area id="other" shape="default" href="/secret" alt="Other">
+      </map>
+      <script>
+        window.clicked = [];
+        document.addEventListener('click', (event) => {
+          event.preventDefault();
+          window.clicked.push(event.target.id);
+        });
+      </script>
+    `);
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const ref = snapshot.interactiveElements.find((el) => el.id === 'target').ref;
+    const result = await ctl.click(TAB_ID, { ref });
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.deepEqual(await page.evaluate(() => window.clicked), ['target']);
   }));
 
 run('contentDocument로 내용을 쓴 about:blank iframe은 wait visible·find·read에 포함되고 wait hidden은 시간 초과한다', () =>

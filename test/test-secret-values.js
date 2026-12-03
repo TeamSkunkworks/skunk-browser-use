@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
+import { runLocalAction } from '../bridge/local-actions.js';
 import { AgentLoop } from '../extension/agent/agent-loop.js';
 import { CdpController } from '../extension/agent/cdp-controller.js';
 import { createSecretVault, normalizeSecretValues } from '../extension/secret-values.js';
@@ -10,6 +14,66 @@ const SECRET = 'Vault-Pass-7Qz!';
 const OTHER = 'Second-Token-93Lm';
 const LOGIN = 'https://login.example.com/session';
 const PW_ON_LOGIN = [{ name: 'pw', value: SECRET, domains: ['login.example.com'] }];
+
+test('console masks secrets before clipping messages, trace text and stack fields', async (t) => {
+  const chrome = globalThis.chrome;
+  t.after(() => { globalThis.chrome = chrome; });
+  let log;
+  globalThis.chrome = {
+    runtime: { lastError: null },
+    debugger: {
+      attach: async () => {},
+      detach: async () => {},
+      sendCommand: (_target, _method, _params, callback) => callback({}),
+      onEvent: { addListener: (listener) => { log = listener; }, removeListener() {} },
+    },
+  };
+  const controller = new CdpController();
+  controller.secretVault = createSecretVault(PW_ON_LOGIN);
+  const emit = (type, value, callFrames) => log({ tabId: 1 }, 'Runtime.consoleAPICalled', {
+    type, args: [{ type: 'string', value }], stackTrace: { callFrames },
+  });
+  try {
+    await controller.beginSession(1);
+    const prefix = 'x'.repeat(494);
+    emit('log', prefix + SECRET);
+    const tracePrefix = 'y'.repeat(273);
+    const fn = 'f'.repeat(34);
+    const url = 'https://example.com/'.padEnd(54, 'u');
+    emit('trace', tracePrefix + SECRET, [{ functionName: fn + SECRET, url: url + SECRET }]);
+    assert.equal(controller.consoleLogs[0].text, prefix + '{{secr');
+    assert.equal(controller.consoleLogs[1].text,
+      `${tracePrefix}{{secr at ${fn}{{secr (${url}{{secr:0:0)`);
+  } finally {
+    await controller.endSession();
+  }
+});
+
+test('file reads mask both sides of a split secret without moving byte cursors', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'secret-read-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, 'sample.txt');
+  const text = `한:${SECRET}:ok`;
+  await writeFile(path, text);
+  const loop = new AgentLoop();
+  loop.scope = 'local-read';
+  loop.secretVault = createSecretVault(PW_ON_LOGIN);
+  loop.bridgeClient = {
+    async runLocalAction(action, scope) {
+      assertNoLeak(JSON.stringify(action), [SECRET]);
+      return { success: true, detail: await runLocalAction(action, { scope }) };
+    },
+  };
+  const read = async (maxLength, cursor) => (
+    await loop.runLocalAction({ action: 'read_file', path, maxLength, cursor })
+  ).detail;
+  const total = Buffer.byteLength(text);
+  const first = await read(8);
+  assert.equal(first, `한:…\n[truncated: ${total} bytes total, next cursor 10]`);
+  const middle = await read(4, first.match(/next cursor (\d+)/)[1]);
+  assert.equal(middle, `…\n[truncated: ${total} bytes total, next cursor 14]`);
+  assert.equal(await read(20, middle.match(/next cursor (\d+)/)[1]), '…:ok');
+});
 
 const FIELDS = [
   { ref: 1, tag: 'input', role: 'textbox', type: 'text', ariaLabel: 'Email', text: '', value: '', context: { kind: 'region', text: 'Login' }, flags: {} },
@@ -298,6 +362,21 @@ test('redact preserves existing references and leaves unknown ones alone', () =>
   assert.equal(vault.redact('{{secret:missing}}'), '{{secret:missing}}');
 });
 
+test('legacy values containing references are masked without changing non-colliding references', () => {
+  const vault = createSecretVault([
+    { name: 'regular', value: SECRET },
+    { name: 'legacy', value: '{{secret:regular}}', domains: ['login.example.com'] },
+    { name: 'wrapped', value: 'prefix {{secret:missing}} suffix' },
+    { name: 'self', value: '{{secret:self}}' },
+  ]);
+  const input = `${SECRET} {{secret:regular}} prefix {{secret:missing}} suffix {{secret:self}}`;
+  const masked = '… {{secret:legacy}} {{secret:wrapped}} …';
+  assert.equal(vault.redact(input), masked);
+  assert.equal(vault.redact(masked), masked);
+  assert.equal(vault.resolve('{{secret:legacy}}', LOGIN), '{{secret:regular}}');
+  assert.throws(() => vault.resolve('{{secret:regular}}', LOGIN), failureWithCode('secret_not_found'));
+});
+
 test('redact replaces the longest overlapping value first regardless of entry order', () => {
   const entries = [
     { name: 'short', value: 'tok', domains: [] },
@@ -366,6 +445,19 @@ test('a literal secret displayed on the page is redacted from the snapshot sent 
   });
   assert.equal(result.success, true);
   assertNoLeak(exposed, [SECRET]);
+});
+
+test('reference-shaped legacy values do not reach bridge queries, answers or run logs', async () => {
+  const value = '{{secret:unregistered}}';
+  const { result, exposed, bridge } = await runAgent({
+    url: LOGIN,
+    entries: [...PW_ON_LOGIN, { name: 'legacy', value }],
+    visibleText: `Page: ${value} {{secret:pw}}`,
+    actions: [{ action: 'done', message: `Answer: ${value} {{secret:pw}}` }],
+  });
+  assert.equal(result.message, 'Answer: {{secret:legacy}} {{secret:pw}}');
+  assert.match(bridge.serialized.join('\n'), /Page: \{\{secret:legacy\}\} \{\{secret:pw\}\}/);
+  assertNoLeak(exposed, [value]);
 });
 
 test('secret collisions preserve action names and target refs in single and batch execution', async () => {
@@ -678,11 +770,16 @@ test('invalid numeric hosts are rejected at input and dropped by the normalizer'
 
 function secretSettingsHarness(initial) {
   const stored = structuredClone(initial);
+  let onWrite;
   const previousChrome = globalThis.chrome;
   const previousDocument = globalThis.document;
-  globalThis.chrome = { storage: { local: {
+  const listeners = [];
+  globalThis.chrome = { storage: { onChanged: { addListener: (listener) => listeners.push(listener) }, local: {
     get: async () => structuredClone(stored),
-    set: async (values) => Object.assign(stored, structuredClone(values)),
+    set: async (values) => {
+      Object.assign(stored, structuredClone(values));
+      return onWrite?.();
+    },
   } } };
   const field = () => ({
     value: '', children: [], classList: { add() {}, remove() {}, toggle() {} },
@@ -692,14 +789,105 @@ function secretSettingsHarness(initial) {
     setAttribute() {}, focus() {}, addEventListener() {},
   });
   globalThis.document = { createElement: field };
-  const elements = Object.fromEntries(['list', 'nameInput', 'valueInput', 'domainsInput', 'error', 'saveButton', 'cancelButton'].map((key) => [key, field()]));
-  const settings = createSecretSettings({ elements, onChange() {} });
+  const panel = () => {
+    const elements = Object.fromEntries(['list', 'nameInput', 'valueInput', 'domainsInput', 'error', 'saveButton', 'cancelButton'].map((key) => [key, field()]));
+    return { elements, settings: createSecretSettings({ elements, onChange() {} }) };
+  };
   const restore = () => {
     globalThis.chrome = previousChrome;
     globalThis.document = previousDocument;
   };
-  return { stored, elements, settings, restore };
+  return {
+    ...panel(), stored, restore, panel,
+    pauseWrites: (callback) => { onWrite = callback; },
+    notify: () => {
+      for (const listener of listeners) listener({ secretValues: { newValue: structuredClone(stored.secretValues) } }, 'local');
+    },
+  };
 }
+
+for (const notifyBeforeSave of [true, false]) {
+  test(`a stale secret edit keeps narrower domains ${notifyBeforeSave ? 'after a storage notification' : 'while saves overlap'}`, async () => {
+    const harness = secretSettingsHarness({ secretValues: [{ name: 'alpha', value: SECRET, domains: ['login.example.com', 'example.com'] }] });
+    const started = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    try {
+      const { elements, settings, stored } = harness;
+      const other = harness.panel();
+      await Promise.all([settings.load(), other.settings.load()]);
+      elements.list.children[0].children[1].onclick();
+      other.elements.list.children[0].children[1].onclick();
+      elements.nameInput.value = 'renamed';
+      elements.valueInput.value = OTHER;
+      other.elements.domainsInput.value = 'login.example.com';
+      if (notifyBeforeSave) {
+        await other.elements.saveButton.onclick();
+        harness.notify();
+      } else {
+        harness.pauseWrites(() => {
+          started.resolve();
+          return release.promise;
+        });
+        const narrowing = other.elements.saveButton.onclick();
+        await started.promise;
+        const stale = elements.saveButton.onclick();
+        release.resolve();
+        await Promise.all([narrowing, stale]);
+      }
+      assert.deepEqual(stored.secretValues, [{ name: 'alpha', value: SECRET, domains: ['login.example.com'] }]);
+      assert.equal(elements.domainsInput.value, 'login.example.com');
+      assert.match(elements.error.textContent, /최신 도메인/);
+      assert.equal(elements.nameInput.value, 'renamed');
+      assert.equal(elements.valueInput.value, OTHER);
+      await elements.saveButton.onclick();
+      assert.deepEqual(stored.secretValues, [{ name: 'renamed', value: OTHER, domains: ['login.example.com'] }]);
+    } finally {
+      release.resolve();
+      harness.restore();
+    }
+  });
+}
+
+test('settings refuse to save a value containing a reference and keep the form filled', async () => {
+  const harness = secretSettingsHarness({});
+  try {
+    const { elements, stored } = harness;
+    elements.nameInput.value = 'pw';
+    elements.domainsInput.value = 'login.example.com';
+    for (const value of ['{{secret:pw}}', 'prefix {{secret:other}} suffix']) {
+      elements.valueInput.value = value;
+      await elements.saveButton.onclick();
+      assert.equal(stored.secretValues, undefined);
+      assert.match(elements.error.textContent, /원문과 구분할 수 없어/);
+      assert.equal(elements.valueInput.value, value);
+    }
+  } finally {
+    harness.restore();
+  }
+});
+
+test('editing an existing reference-containing value allows metadata changes but rejects a reference-containing replacement', async () => {
+  const entry = { name: 'legacy', value: 'prefix {{secret:other}} suffix', domains: ['example.com'] };
+  const harness = secretSettingsHarness({ secretValues: [entry] });
+  try {
+    const { elements, settings, stored } = harness;
+    await settings.load();
+    elements.list.children[0].children[1].onclick();
+    elements.nameInput.value = 'renamed';
+    elements.domainsInput.value = 'login.example.com';
+    elements.valueInput.value = '{{secret:replacement}}';
+    await elements.saveButton.onclick();
+    assert.deepEqual(stored.secretValues, [entry]);
+    assert.match(elements.error.textContent, /원문과 구분할 수 없어/);
+
+    elements.valueInput.value = '';
+    await elements.saveButton.onclick();
+    assert.deepEqual(stored.secretValues, [{ name: 'renamed', value: entry.value, domains: ['login.example.com'] }]);
+    assert.equal(elements.error.textContent, '');
+  } finally {
+    harness.restore();
+  }
+});
 
 test('a save with an invalid domain is refused and the typed form stays filled', async () => {
   const harness = secretSettingsHarness({});

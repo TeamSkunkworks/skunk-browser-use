@@ -1,4 +1,42 @@
-import { OUTCOME_LABELS } from './run-history.js';
+import { t } from './i18n.js';
+import { OUTCOME_LABELS, outcomeLabel } from './run-history.js';
+
+const label = (key, params) => t(`history.markdown.${key}`, params);
+const yesNo = (value) => label(value ? 'yes' : 'no');
+const exportOutcome = (outcome, fallback = outcome) => Object.hasOwn(OUTCOME_LABELS, outcome) ? outcomeLabel(outcome) : fallback;
+
+const STEP_BADGE_KEYS = {
+  ok: 'diag.state.ok',
+  done: 'step.done',
+  blocked: 'history.markdown.stepBlocked',
+  auto: 'history.markdown.stepAutomatic',
+};
+
+const STEP_STATUS_KEYS = {
+  success: 'step.done',
+  failed: 'step.status.failed',
+  interrupted: 'step.status.stopped',
+  skipped: 'diag.state.skip',
+  '완료': 'step.done',
+  '안내 추가': 'action.user_note',
+  '토큰 초과': 'step.status.tokens',
+  '스텝 초과': 'step.status.steps',
+  '시간 초과': 'step.status.time',
+  '읽기 한도': 'step.status.read',
+  '진전 없음': 'step.status.stall',
+  '실패': 'step.status.failed',
+  '실패로 종료': 'step.status.aborted',
+  '재시도': 'step.retry',
+  '확인 필요': 'step.status.confirm',
+  '중지됨': 'step.status.stopped',
+  '건너뜀': 'diag.state.skip',
+  '차단됨': 'history.markdown.stepBlocked',
+  '배치 조기 중단': 'history.markdown.stepBatchStopped',
+  '자동 실행 성공': 'history.markdown.stepAutoSucceeded',
+  '목적지 미확인': 'history.markdown.stepDestinationUnverified',
+};
+
+const translateStepValue = (keys, value) => Object.hasOwn(keys, value) ? t(keys[value]) : value;
 
 function block(value) {
   const text = String(value ?? '');
@@ -8,46 +46,54 @@ function block(value) {
 }
 
 function timestamp(value) {
-  return value ? new Date(value).toISOString() : '미기록';
+  return value ? new Date(value).toISOString() : label('notRecorded');
 }
 
 function metricTable(rows) {
   const keys = [...new Set(rows.flatMap((row) => Object.keys(row)))];
   const cell = (value) => String(value ?? '—').replaceAll('|', '\\|').replaceAll('\n', '<br>');
   return [
-    `| ${keys.join(' | ')} |`,
+    `| ${keys.map((key) => {
+      const messageKey = `history.markdown.metric.${key}`;
+      const heading = t(messageKey);
+      return heading === messageKey ? key : heading;
+    }).join(' | ')} |`,
     `| ${keys.map(() => '---').join(' | ')} |`,
     ...rows.map((row) => `| ${keys.map((key) => cell(row[key])).join(' | ')} |`),
   ].join('\n');
 }
 
-function turnMarkdown(turn, index) {
+function turnMarkdown(turn, index, nested = false) {
+  const heading = nested ? '#####' : '###';
+  const section = `${heading}#`;
+  const stepHeading = nested ? section : `${section}#`;
   const lines = [
-    `### 턴 ${index + 1}`,
-    '#### 목표', block(turn.goal),
-    `- 시작: ${timestamp(turn.startedAt)}`,
-    `- 종료: ${timestamp(turn.endedAt)}`,
-    `- 소요 시간: ${turn.durationMs} ms`,
-    `- 결과: ${OUTCOME_LABELS[turn.outcome] || turn.outcome}`,
-    `- 스텝 수: ${turn.stepCount}`,
-    `- 입력값 가림: ${turn.masked ? '예' : '아니요'}`,
-    '#### 답변·오류', block(turn.result),
+    `${heading} ${label('turn', { count: index + 1 })}`,
+    `${section} ${label('goal')}`, block(turn.goal),
+    `- ${label('started')}: ${timestamp(turn.startedAt)}`,
+    `- ${label('ended')}: ${timestamp(turn.endedAt)}`,
+    `- ${label('duration')}: ${turn.durationMs} ms`,
+    `- ${label('result')}: ${exportOutcome(turn.outcome)}`,
+    `- ${label('stepCount')}: ${turn.stepCount}`,
+    `- ${label('masked')}: ${yesNo(turn.masked)}`,
+    `${section} ${label('answer')}`, block(turn.result),
   ];
-  if (turn.label) lines.push('#### 결과 설명', block(turn.label));
-  if (turn.model) lines.push('#### 모델', block(turn.model));
-  if (turn.effort) lines.push('#### Effort', block(turn.effort));
-  lines.push('#### 스텝 (동작·이유·결과)');
+  if (turn.label) lines.push(`${section} ${label('resultDescription')}`, block(turn.label));
+  if (turn.model) lines.push(`${section} ${label('model')}`, block(turn.model));
+  if (turn.effort) lines.push(`${section} ${label('effort')}`, block(turn.effort));
+  lines.push(`${section} ${label('steps')}`);
   const steps = turn.steps || [];
-  if (turn.stepCount > steps.length) lines.push(`저장된 마지막 ${steps.length}개 스텝만 포함합니다 (전체 ${turn.stepCount}개).`);
+  if (turn.stepCount > steps.length) lines.push(label('truncatedSteps', { saved: steps.length, total: turn.stepCount }));
   for (const step of steps) {
-    lines.push(`##### 스텝 ${step.step}`, '동작:', block(step.action), '이유:', block(step.reason), '결과:', block([step.badge, step.status].filter(Boolean).join(' · ')));
+    const result = [translateStepValue(STEP_BADGE_KEYS, step.badge), translateStepValue(STEP_STATUS_KEYS, step.status)];
+    lines.push(`${stepHeading} ${label('step', { count: step.step })}`, `${label('action')}:`, block(step.action), `${label('reason')}:`, block(step.reason), `${label('result')}:`, block(result.filter(Boolean).join(' · ')));
   }
   if (turn.metrics) {
-    lines.push('#### 토큰·시간 지표 (시간 단위: ms)');
-    if (turn.metrics.totals) lines.push('합계:', metricTable([turn.metrics.totals]));
+    lines.push(`${section} ${label('metrics')}`);
+    if (turn.metrics.totals) lines.push(`${label('totals')}:`, metricTable([turn.metrics.totals]));
     if (turn.metrics.steps?.length) {
-      const rows = turn.metrics.steps.map(({ usage, ...timings }) => ({ ...timings, ...(usage || {}), tokenReported: Boolean(usage) }));
-      lines.push('스텝별:', metricTable(rows));
+      const rows = turn.metrics.steps.map(({ usage, ...timings }) => ({ ...timings, ...(usage || {}), tokenReported: yesNo(Boolean(usage)) }));
+      lines.push(`${label('perStep')}:`, metricTable(rows));
     }
   }
   return lines.join('\n\n');
@@ -56,23 +102,28 @@ function turnMarkdown(turn, index) {
 function batchMarkdown(batch) {
   const rows = Array.isArray(batch?.rows) ? batch.rows : [];
   if (!rows.length) return [];
-  const lines = [`### 일괄 실행 행 (${batch.totalRows || rows.length}행)`];
+  const lines = [`### ${label('batchRows', { count: batch.totalRows || rows.length })}`];
   for (const row of rows) {
-    const statusLabel = row.status === 'cancelled' ? '실행 안 함' : (OUTCOME_LABELS[row.outcome || row.status] || row.status);
-    lines.push(`- #${row.index} \`${String(row.input ?? '').replaceAll('`', "'")}\` — ${statusLabel}${row.result ? `\n\n${block(row.result)}` : ''}`);
+    const statusLabel = ['cancelled', 'running', 'interrupted'].includes(row.status)
+      ? t(`history.batchRow.${row.status}`)
+      : exportOutcome(row.outcome || row.status, row.status);
+    lines.push(`#### ${label('batchRow', { count: row.index })}`, block(row.input), `- ${label('result')}: ${statusLabel}`);
+    if (row.result) lines.push(block(row.result));
+    if (row.thread === null) lines.push(label('missingBatchRow'));
+    if (row.thread) lines.push(...(row.thread.turns || []).map((turn, index) => turnMarkdown(turn, index, true)));
   }
   return lines;
 }
 
 export function formatHistoryExport(threads, format) {
   if (format === 'json') return JSON.stringify({ version: 1, threads }, null, 2) + '\n';
-  return ['# 대화·실행 기록', ...threads.map((thread, index) => [
-    `## 대화 ${index + 1}`,
-    '### 목표', block(thread.goal),
-    `- 생성: ${timestamp(thread.createdAt)}`,
-    `- 갱신: ${timestamp(thread.updatedAt)}`,
-    `- 예약 실행: ${thread.scheduled ? '예' : '아니요'}`,
+  return [`# ${label('title')}`, ...threads.map((thread, index) => [
+    `## ${label('thread', { count: index + 1 })}`,
+    `### ${label('goal')}`, block(thread.goal),
+    `- ${label('created')}: ${timestamp(thread.createdAt)}`,
+    `- ${label('updated')}: ${timestamp(thread.updatedAt)}`,
+    `- ${label('scheduled')}: ${yesNo(thread.scheduled)}`,
     ...(thread.batch ? batchMarkdown(thread.batch) : []),
-    ...(thread.turns || []).map(turnMarkdown),
+    ...(thread.turns || []).map((turn, turnIndex) => turnMarkdown(turn, turnIndex)),
   ].join('\n\n'))].join('\n\n') + '\n';
 }

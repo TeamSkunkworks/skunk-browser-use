@@ -47,7 +47,7 @@ import { MODEL_SCREEN_MAX_BYTES } from '../extension/agent/screen-capture.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-function postMcp(port, body, { token = '', origin = '', method = 'POST', accept = '', onEvent, rawBody } = {}) {
+function postMcp(port, body, { token = '', origin = '', method = 'POST', accept = '', onEvent, rawBody, protocolVersion } = {}) {
   const payload = rawBody ?? (body == null ? '' : JSON.stringify(body));
   return new Promise((resolve, reject) => {
     const req = http.request({
@@ -61,6 +61,7 @@ function postMcp(port, body, { token = '', origin = '', method = 'POST', accept 
         ...(token ? { authorization: `Bearer ${token}` } : {}),
         ...(origin ? { origin } : {}),
         ...(accept ? { accept } : {}),
+        ...(protocolVersion === undefined ? {} : { 'MCP-Protocol-Version': protocolVersion }),
       },
     }, (res) => {
       const chunks = [];
@@ -854,6 +855,71 @@ test('stdio writes no error for a notification when the bridge is down', async (
   assert.equal(stdout.includes('"id":null'), false);
 });
 
+test('stdio forwards the negotiated protocol version on every follow-up HTTP request', { timeout: 5000 }, async (t) => {
+  const requests = [];
+  const bridge = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const message = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    const response = await handleMcpRpc(message, {});
+    requests.push([message.method, req.headers['mcp-protocol-version']]);
+    res.writeHead(response ? 200 : 202, { 'content-type': 'application/json' });
+    res.end(response ? JSON.stringify(response) : undefined);
+  });
+  await new Promise((resolve) => bridge.listen(0, '127.0.0.1', resolve));
+  const previousEnv = { AGY_BRIDGE_HOST: process.env.AGY_BRIDGE_HOST, AGY_BRIDGE_PORT: process.env.AGY_BRIDGE_PORT };
+  process.env.AGY_BRIDGE_HOST = '127.0.0.1';
+  process.env.AGY_BRIDGE_PORT = String(bridge.address().port);
+  t.after(async () => {
+    for (const [key, value] of Object.entries(previousEnv)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await new Promise((resolve) => bridge.close(resolve));
+  });
+  for (const [requested, negotiated] of [['2025-11-25', '2025-06-18'], ['2024-11-05', '2024-11-05']]) {
+    const { promise, resolve } = Promise.withResolvers();
+    const writes = [];
+    await runMcpStdio({
+      token: 'secret',
+      input: (async function* () {
+        yield `${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: requested } })}\n`;
+        assert.equal((await promise).result.protocolVersion, negotiated);
+        yield '{"jsonrpc":"2.0","method":"notifications/initialized"}\n{"jsonrpc":"2.0","id":2,"method":"ping"}\n';
+      })(),
+      write: (response) => {
+        writes.push(response);
+        if (response.id === 1) resolve(response);
+      },
+    });
+    assert.deepEqual(writes.find((response) => response.id === 2)?.result, {});
+    assert.deepEqual(requests.splice(0).sort(), [
+      ['initialize', undefined],
+      ['notifications/initialized', negotiated],
+      ['ping', negotiated],
+    ]);
+  }
+});
+
+test('HTTP MCP accepts negotiated and omitted versions but rejects unsupported headers', async (t) => {
+  const bridge = await startBridge(0);
+  t.after(() => new Promise((resolve) => bridge.server.close(resolve)));
+  const token = bridge.token;
+  const send = (method, id, options, params) => postMcp(bridge.port, { jsonrpc: '2.0', method, id, params }, { token, ...options });
+  const init = await send('initialize', 1, {}, { protocolVersion: '2025-03-26' });
+  assert.equal(init.status, 200);
+  const protocolVersion = init.json.result.protocolVersion;
+  assert.equal(protocolVersion, '2025-03-26');
+  assert.equal((await send('notifications/initialized', undefined, { protocolVersion })).status, 202);
+  assert.equal((await send('ping', 2, { protocolVersion })).status, 200);
+  assert.equal((await send('ping', 3, {})).status, 200);
+  for (const unsupported of ['2025-11-25', '']) {
+    const response = await send('ping', 4, { protocolVersion: unsupported });
+    assert.equal(response.status, 400);
+    assert.equal(response.json.error.code, -32600);
+  }
+});
+
 test('stdio MCP proxies initialize to the running bridge', async () => {
   resetMcpHub();
   const bridge = await startBridge(0);
@@ -1130,11 +1196,11 @@ test('goal restrictions survive omitted metadata and validate all result actions
   const seen = [];
   let calls = 0;
   setSessionFactory((msg) => ({
-    runId: msg.runId, scope: msg.scope,
+    runId: msg.runId, scope: msg.scope, mcpAllowedHosts: msg.mcpAllowedHosts,
     async start() {},
     async ask(query) {
       calls += 1;
-      seen.push({ scope: query.scope, screenToModel: query.screenToModel });
+      seen.push({ scope: query.scope, screenToModel: query.screenToModel, allowedHosts: query.mcpAllowedHosts, siteTools: query.siteTools });
       return { action, attempt: 1 };
     },
     async close() {},
@@ -1146,7 +1212,7 @@ test('goal restrictions survive omitted metadata and validate all result actions
     ws.send(JSON.stringify({
       type: 'query_action', id: `goal-${++nextId}`, runId: 'restricted',
       step: nextId, scope: 'full', screenToModel: true,
-      goal: 'read', url: 'https://example.com/start', interactiveElements: [], ...extra,
+      goal: 'read', url: 'https://example.com/start', interactiveElements: [], siteTools: ['add_to_cart'], ...extra,
     }));
     return result;
   };
@@ -1167,6 +1233,7 @@ test('goal restrictions survive omitted metadata and validate all result actions
     }
     action = { action: 'batch', actions: [{ action: 'click', ref: 1 }, { action: 'navigate', url: 'https://example.com' }] };
     assert.equal((await query({ mcpGoal: false, allowedHosts: ['example.com'] })).success, false);
+    assert.ok(seen.every((item) => item.allowedHosts?.length === 0 && item.siteTools === undefined));
     action = { action: 'done' };
     const callsBefore = calls;
     assert.equal((await query({ screenshot: 'private screenshot' })).success, false);
@@ -1177,22 +1244,25 @@ test('goal restrictions survive omitted metadata and validate all result actions
     assert.equal(seen.every((item) => item.scope === 'browser' && item.screenToModel === false), true);
     action = { action: 'navigate', url: 'https://EXAMPLE.com/next' };
     assert.equal((await query({ runId: 'allowed', mcpGoal: true, allowedHosts: ['EXAMPLE.com'] })).success, true);
+    assert.deepEqual(seen.at(-1).allowedHosts, ['example.com']);
     for (const url of ['https://evil.test', 'https://sub.example.com', 'https://example.com.evil.test', 'file:///tmp/x', 'javascript:alert(1)', '/relative', 'https://user:password@example.com']) {
       action = { action: 'navigate', url };
       assert.equal((await query({ runId: 'allowed' })).success, false, url);
     }
     action = { action: 'batch', actions: [{ action: 'click', ref: 1 }, { action: 'batch', actions: [{ action: 'new_tab', url: 'https://evil.test' }] }] };
     assert.equal((await query({ runId: 'allowed' })).success, false);
-    for (const name of ['shell', 'read_file', 'write_file', 'list_dir', 'system_info', 'screenshot', 'save_pdf', 'upload', 'javascript', 'call_tool']) {
+    for (const name of ['shell', 'read_file', 'write_file', 'list_dir', 'system_info', 'screenshot', 'save_pdf', 'upload', 'javascript', 'list_tools', 'call_tool']) {
       action = { action: 'batch', actions: [{ action: name }] };
       assert.equal((await query({ runId: 'allowed' })).success, false, name);
     }
     action = { action: 'history', go: 'back', url: 'https://example.com' };
     assert.equal((await query({ runId: 'allowed' })).success, false);
     action = { action: 'history', go: 'reload' };
-    assert.equal((await query({ runId: 'allowed' })).success, true);
+    assert.equal((await query({ runId: 'allowed', url: 'https://example.com/start?view=next#result' })).success, true);
     action = { action: 'history', go: 'RELOAD' };
-    assert.equal((await query({ runId: 'allowed' })).success, true);
+    const credentialedReload = await query({ runId: 'allowed', url: 'https://user:password@example.com/start?view=next#result' });
+    assert.equal(credentialedReload.success, false);
+    assert.match(credentialedReload.error, /outside allowedHosts/);
     action = { action: 'new_tab', url: 'http://example.com:8080/path' };
     assert.equal((await query({ runId: 'allowed' })).success, true);
   } finally {
@@ -1204,10 +1274,11 @@ test('goal restrictions survive omitted metadata and validate all result actions
   }
 });
 
-test('HTTP goal progress streams on the pending call while status and cancellation remain responsive', async () => {
+test('HTTP run status and cancellation follow the owning panel across focus changes', async () => {
   resetMcpHub();
   const bridge = await startBridge(0);
   const panel = await openPanel(bridge.port, bridge.token);
+  const other = await openPanel(bridge.port, bridge.token, { tabId: 2, active: false });
   const events = [];
   let receiveProgress;
   const progressed = new Promise((resolve) => { receiveProgress = resolve; });
@@ -1242,10 +1313,18 @@ test('HTTP goal progress streams on the pending call while status and cancellati
     await progressed;
     assert.equal(complete, false);
     assert.equal(events[0].params.progressToken, 'live');
+    const ownerAck = onceMessage(panel, 'panel_state_ok');
+    panel.send(JSON.stringify({ type: 'panel_state', tabId: 1, active: false }));
+    await ownerAck;
+    const otherAck = onceMessage(other, 'panel_state_ok');
+    other.send(JSON.stringify({ type: 'panel_state', tabId: 2, active: true }));
+    await otherAck;
+    assert.match((await dispatchMcpTool('run_shortcut', { command: '/other' })).error, /진행 중/);
     const status = await postMcp(bridge.port, {
       jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'get_run_status', arguments: {} },
     }, { token: bridge.token });
     assert.deepEqual(Object.keys(JSON.parse(status.json.result.content[0].text)), ['running', 'runId', 'step', 'statusText', 'startedAt']);
+    assert.equal(JSON.parse(status.json.result.content[0].text).runId, 'live-run');
     const notification = await postMcp(bridge.port, {
       jsonrpc: '2.0', method: 'tools/call', params: { name: 'cancel_run', arguments: {} },
     }, { token: bridge.token, accept: 'text/event-stream' });
@@ -1268,6 +1347,28 @@ test('HTTP goal progress streams on the pending call while status and cancellati
     assert.equal(events.length, 2);
     assert.equal(events[1].id, 1);
     assert.equal(JSON.parse(events[1].result.content[0].text).outcome, 'stopped');
+
+    const nextRequest = onceMessage(other, 'mcp_request');
+    const next = dispatchMcpTool('run_goal', { goal: 'next' });
+    const nextId = (await nextRequest).id;
+    const nextStatus = onceMessage(other, 'mcp_request');
+    const reading = dispatchMcpTool('get_run_status', {});
+    assert.equal((await nextStatus).tool, 'get_run_status');
+    other.close();
+    assert.equal((await next).error, MCP_PANEL_CLOSED_ERROR);
+    assert.equal((await reading).error, MCP_PANEL_CLOSED_ERROR);
+    assert.deepEqual(await dispatchMcpTool('cancel_run', { runId: 'live-run' }), {
+      ok: true, result: { status: 'not_running' },
+    });
+    const recovered = await openPanel(bridge.port, bridge.token, { tabId: 2, active: true });
+    const recoveredAck = onceMessage(recovered, 'panel_state_ok');
+    recovered.send(JSON.stringify({ type: 'mcp_result', id: nextId, ok: true, result: { stale: true } }));
+    recovered.send(JSON.stringify({ type: 'panel_state', tabId: 2, active: true }));
+    await recoveredAck;
+    const freshRequest = onceMessage(recovered, 'mcp_request');
+    const fresh = dispatchMcpTool('run_goal', { goal: 'fresh' });
+    recovered.send(JSON.stringify({ type: 'mcp_result', id: (await freshRequest).id, ok: true }));
+    assert.equal((await fresh).ok, true);
   } finally {
     resetMcpHub();
     panel.close();

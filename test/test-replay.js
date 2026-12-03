@@ -2,35 +2,52 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { AgentLoop } from '../extension/agent/agent-loop.js';
 import { buildReplayScript, normalizeReplayPath, replayInputSlots } from '../extension/agent/replay.js';
+import { MODEL_SCREEN_MAX_FRAMES_PER_RUN } from '../extension/agent/screen-capture.js';
 import { SchedulerManager } from '../extension/agent/scheduler.js';
 
-function harness({ ref = 1, duplicate = false, changed = false, fail = false, input = false, echoLabel = false } = {}) {
+function harness({ ref = 1, duplicate = false, changed = false, fail = false, input = false, echoLabel = false, blank = false, finalObservation } = {}) {
   let completed = false;
   let value = '';
   let ended = 0;
   const actions = [];
   const queries = [];
+  let modelShots = 0;
+  let panelShots = 0;
   const tab = { id: 1, windowId: 1, url: 'https://example.com/task', title: 'Task' };
   globalThis.chrome = { tabs: { get: async () => tab, query: async () => [tab] } };
   const element = () => ({ ref, tag: input ? 'input' : 'button', role: input ? 'textbox' : 'button', type: input ? (input === 'text' ? 'text' : 'password') : undefined, ariaLabel: echoLabel && completed ? value : input ? (input === 'text' ? 'Query' : 'Password') : 'Confirm', text: input ? value : 'Confirm', value: input ? value : '', context: { kind: 'region', text: input === 'text' ? 'Work' : 'Task' }, flags: input && input !== 'text' ? { isPassword: true } : {} });
   const cdp = {
     beginSession: async () => {},
     endSession: async () => { ended++; },
-    takeSnapshot: async () => ({ url: tab.url, title: tab.title, visibleText: completed ? (changed ? 'Unexpected result' : 'Complete') : 'Ready', interactiveElements: completed && !input ? [] : [element(), ...(duplicate ? [{ ...element(), ref: ref + 1 }] : [])] }),
+    takeSnapshot: async () => {
+      if (completed && finalObservation === 'failed') throw new Error('Snapshot unavailable');
+      if (completed && finalObservation === 'unknown') return { url: tab.url };
+      return {
+        url: tab.url,
+        title: tab.title,
+        visibleText: completed ? (blank ? '' : changed ? 'Unexpected result' : 'Complete') : 'Ready',
+        interactiveElements: completed && !input ? [] : [element(), ...(duplicate ? [{ ...element(), ref: ref + 1 }] : [])],
+        ...(completed && finalObservation === 'partial' ? { observationIncomplete: true } : {}),
+      };
+    },
     click: async (_tab, params) => { actions.push(params); completed = true; return fail ? { ok: false, reason: 'disabled' } : { ok: true }; },
     type: async (_tab, params) => { actions.push(params); value = input === 'text' ? params.text : `(filled, ${params.text.length} chars)`; completed = true; return { ok: true }; },
     runPageScript: async () => ({ ok: true, detail: 'Script complete' }),
+    waitFor: async () => ({ ok: true }),
+    captureModelShot: async () => { modelShots++; return 'YWJj'; },
+    getModelShotInfo: () => ({ width: 100, height: 100 }),
+    capturePanelShot: async () => { panelShots++; return 'YWJj'; },
   };
   const bridge = {
     queryAction: async (query) => { queries.push(query); return { success: true, action: { action: 'done', message: 'Model completed' } }; },
     stop() {},
   };
   const run = (options = {}) => new AgentLoop({ cdpController: cdp }).start({ goal: 'Complete task', targetTabId: 1, bridgeClient: bridge, vision: false, ...options });
-  return { actions, queries, bridge, run, get ended() { return ended; } };
+  return { actions, queries, bridge, cdp, run, get ended() { return ended; }, get modelShots() { return modelShots; }, get panelShots() { return panelShots; } };
 }
 
-async function record(input = false, text = 'never-store-secret') {
-  const h = harness({ input });
+async function record(input = false, text = 'never-store-secret', options = {}) {
+  const h = harness({ input, ...options });
   let step = 0;
   h.bridge.queryAction = async () => ({ success: true, action: step++ === 0 ? (input ? { action: 'type', ref: 1, text } : { action: 'click', ref: 1 }) : { action: 'done', message: 'Original answer' } });
   const result = await h.run();
@@ -39,15 +56,55 @@ async function record(input = false, text = 'never-store-secret') {
   return result.replayPath;
 }
 
+test('a document change during failed model capture discards the old snapshot', async () => {
+  const h = harness();
+  const url = 'https://example.com/task';
+  let documentId = 'original';
+  h.cdp.readMainDocument = async () => ({ id: documentId, url });
+  h.cdp.takeSnapshot = async () => ({ url, visibleText: documentId, interactiveElements: [] });
+  h.cdp.captureModelShot = async () => {
+    documentId = 'replacement';
+    throw new Error('Capture failed');
+  };
+
+  const result = await h.run({ confirmRiskyActions: true, scope: 'local-read', screenToModel: true });
+
+  assert.equal(result.success, true);
+  assert.deepEqual(h.queries.map((query) => query.snapshotText), ['replacement']);
+});
+
 test('replay remaps refs and completes with no model request or stale answer', async () => {
   const replayPath = await record();
   const h = harness({ ref: 87 });
-  const result = await h.run({ replayPath });
+  const result = await h.run({ replayPath, scope: 'local-read', screenToModel: true, vision: true });
   assert.equal(result.success, true);
   assert.equal(h.actions[0].ref, 87);
   assert.equal(h.queries.length, 0);
+  assert.equal(h.modelShots, 0);
+  assert.ok(h.panelShots > 0);
   assert.notEqual(result.message, 'Original answer');
   assert.ok(h.ended > 0);
+});
+
+test('only an observed blank page verifies the final replay result', async () => {
+  const replayPath = await record(false, undefined, { blank: true });
+  const complete = harness({ blank: true });
+  assert.equal((await complete.run({ replayPath })).success, true);
+  assert.equal(complete.actions.length, 1);
+  assert.deepEqual(complete.queries, []);
+
+  for (const finalObservation of ['failed', 'partial', 'unknown']) {
+    const h = harness({ blank: true, finalObservation });
+    h.bridge.queryAction = async (query) => {
+      h.queries.push(query);
+      return { success: false, error: 'Model unavailable' };
+    };
+    const result = await h.run({ replayPath });
+    assert.equal(result.success, false, finalObservation);
+    assert.equal(h.actions.length, 1, finalObservation);
+    assert.equal(h.queries.length, 1, finalObservation);
+    assert.ok(h.queries[0].history.some((entry) => entry.action === 'replay' && entry.status === 'interrupted'), finalObservation);
+  }
 });
 
 test('saved replay completes without a plan when preview is enabled', async () => {
@@ -101,6 +158,37 @@ test('ambiguous elements hand off before clicking', async () => {
   assert.equal(result.success, true);
   assert.deepEqual(h.actions, []);
   assert.equal(h.queries.length, 1);
+});
+
+test('replay handoff retains the full frame budget and corrects the answer without resending the last frame', async () => {
+  const replayPath = await record();
+  const h = harness({ changed: true });
+  const frameLimit = MODEL_SCREEN_MAX_FRAMES_PER_RUN;
+  h.bridge.queryAction = async (query, { onSent }) => {
+    h.queries.push(query);
+    onSent?.();
+    const action = query.resultSchemaError
+      ? { action: 'done', message: '{"title":"Complete"}' }
+      : h.queries.length < frameLimit
+        ? { action: 'wait', text: 'Unexpected result' }
+        : { action: 'done', message: '{}' };
+    return { success: true, action };
+  };
+  const result = await h.run({
+    replayPath,
+    scope: 'local-read',
+    screenToModel: true,
+    maxUnchangedSteps: 0,
+    resultSchema: { fields: { title: { type: 'string', required: true } } },
+  });
+  assert.equal(result.success, true, result.reason);
+  assert.deepEqual(result.structured, { ok: true, value: { title: 'Complete' } });
+  assert.equal(h.modelShots, frameLimit);
+  assert.equal(h.queries.length, frameLimit + 1);
+  assert.ok(h.queries.slice(0, frameLimit).every((query) => query.screenshot?.data === 'YWJj'));
+  assert.ok(h.queries.at(-1).resultSchemaError);
+  assert.equal(h.queries.at(-1).screenshot, undefined);
+  assert.equal(h.queries.at(-1).screenMeta, undefined);
 });
 
 test('changed postcondition hands off without repeating completed action', async () => {

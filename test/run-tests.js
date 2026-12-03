@@ -15,18 +15,18 @@ import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, invalidateAgyStatusC
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from '../extension/agent/ignore-error.js';
 import { flattenFrameTree, formatConsoleRow, networkIsQuiet, hiddenSettleDelayMs, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, findUploadAcceptMismatch, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, scrubSnapshotOutput, keyDescriptor, modifierBits, splitKeyCombo, MAX_CHILD_FRAMES, MAX_FRAME_CONCURRENCY, FRAME_READ_TIMEOUT_MS } from '../extension/agent/cdp-controller.js';
 import { buildHoverScript, buildResolveAndClickScript } from '../extension/agent/page-scripts/click.js';
-import { buildFocusAndSelectScript, buildFormInputScript, buildReadValueScript } from '../extension/agent/page-scripts/input.js';
+import { buildFocusAndSelectScript, buildFormInputScript, buildReadValueScript, buildTypedTextCheckScript } from '../extension/agent/page-scripts/input.js';
 import { buildExtractTableScript, buildFindScript, buildFindSearchScript, buildReadTextScript } from '../extension/agent/page-scripts/read.js';
 import { buildPageScript, buildSiteToolScript, buildWaitProbeScript } from '../extension/agent/page-scripts/control.js';
 import { buildDropTargetScript, buildFileInputScript } from '../extension/agent/page-scripts/upload.js';
 import { buildScrollRefScript, buildSmartScrollScript } from '../extension/agent/page-scripts/scroll.js';
-import { buildSettleReadScript, buildSettleScript, buildSettleStopScript, buildSettleWatchScript } from '../extension/agent/page-scripts/settle.js';
+import { buildSettleScript } from '../extension/agent/page-scripts/settle.js';
 import { encodeGif } from '../extension/agent/gif-encoder.js';
 import { encodeGifInWorker } from '../extension/agent/gif-worker-client.js';
 import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, GIF_MAX_WIDTH, gifBitmapOptions, gifFrameSize, jpegFrameSize, jpegPixelSize, rasterizeGifFrames } from '../extension/agent/gif-frames.js';
 import { revokeGifObjectUrl, assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/gif-object-url.js';
 import { maskSensitiveText, maskSensitivePlainText, sensitiveFieldFlags, sensitiveValueFlags, labelHelpersSource, getSnapshotScript, composePageText, formatObservationLine, formatObservationLines, MAX_FRAME_PROBES, unreadFramesNote, frameLabelHelpersSource, frameTextBlock, SRCDOC_FRAME_LABEL } from '../extension/agent/dom-snapshot.js';
-import { clampInt, sliceRead, sliceTable, textDigest, formatSearchDetail, formatToolsDetail, publicPageUrl, clipText, capTextOnce, capTextWithin, textHelpersSource, serializePageValue, countPdfPages, sanitizeDownloadFilename, sanitizePdfFilename, decodeBase64Pdf, MAX_DOWNLOAD_BYTES } from '../extension/agent/page-tools.js';
+import { clampInt, sliceRead, sliceTable, textDigest, formatSearchDetail, formatToolsDetail, publicPageUrl, clipText, capTextOnce, capTextWithin, textHelpersSource, serializePageValue, countPdfPages, sanitizeDownloadFilename, sanitizePdfFilename, MAX_DOWNLOAD_BYTES } from '../extension/agent/page-tools.js';
 import { createSecretVault } from '../extension/secret-values.js';
 import { formatExtractedTable, redactFrameLabel } from '../extension/agent/cdp-controller.js';
 import { DuplicateShortcutError, SchedulerManager, positiveTokenBudget } from '../extension/agent/scheduler.js';
@@ -962,6 +962,33 @@ async function testSensitiveDataMasking() {
     generationDoc.defaultView.performance.timeOrigin = 2;
     assert.notEqual(fingerprintOfDoc(generationDoc, true).fingerprint, generationBefore);
 
+    const cacheWindow = { innerHeight: 800 };
+    const readCacheKey = new Function('document', 'location', 'window', 'NodeFilter', `return ${getPageFingerprintScript({ externalFrames: true })}`);
+    const sliderAttrs = { role: 'slider', 'aria-valuenow': '7', 'aria-valuemin': '1', 'aria-valuemax': '10' };
+    const slider = { ...makeControl('Rating'), getAttribute: (name) => sliderAttrs[name] ?? null };
+    const controls = [makeControl('Save'), slider];
+    const inner = makeDoc({ controls });
+    const frame = makeFrame(inner);
+    const doc = makeDoc({ frames: [frame] });
+    const keyOf = () => readCacheKey(doc, { href: doc.URL }, cacheWindow, { SHOW_TEXT: 4 }).fingerprint;
+    const changesKey = (change) => {
+      const before = keyOf();
+      assert.ok(before);
+      assert.equal(keyOf(), before);
+      change();
+      assert.notEqual(keyOf(), before);
+    };
+    changesKey(() => { controls[0] = makeControl('Save'); });
+    changesKey(() => { frame.contentDocument = makeDoc({ controls: [...controls] }); });
+    frame.contentDocument.activeElement = controls[0];
+    changesKey(() => { frame.contentDocument.activeElement = slider; });
+    changesKey(() => { sliderAttrs['aria-valuetext'] = '7 of 10'; });
+    changesKey(() => { sliderAttrs['aria-valuenow'] = '8'; });
+    changesKey(() => { sliderAttrs['aria-valuemin'] = '2'; });
+    changesKey(() => { sliderAttrs['aria-valuemax'] = '12'; });
+    const crowdedControls = makeDoc({ controls: Array.from({ length: 3001 }, () => controls[0]) });
+    assert.equal(fingerprintOfDoc(crowdedControls, true).fingerprint, '');
+
     const withFrameset = (inner, options) => makeDoc({ frames: [{ ...makeFrame(inner, options), tagName: 'FRAME' }] });
     const framesetBase = fingerprintOfDoc(withFrameset(makeDoc({ controls: [makeControl('card')] })));
     assert.ok(framesetBase, 'a readable same-origin frameset frame must produce a fingerprint');
@@ -1217,7 +1244,10 @@ async function testSensitiveDataMasking() {
       const stage = method === 'DOM.setFileInputFiles' ? 'set'
         : method === 'Runtime.callFunctionOn' ? (params.objectId === 'tracker-1' ? 'count' : 'info') : '';
       if (stage && inputState.dialogAt === stage) {
-        throw controller.dialogOpenedError({ type: 'alert', message: 'upload dialog' }, inputState.alreadyOpen);
+        throw controller.dialogOpenedError({
+          target: { tabId: 1 },
+          dialog: { type: 'alert', message: 'upload dialog' },
+        }, inputState.alreadyOpen);
       }
       if (method === 'Runtime.evaluate') return { result: { objectId: 'obj-1' } };
       if (method === 'DOM.requestNode') return { nodeId: 7 };
@@ -3593,10 +3623,10 @@ async function testStatusTimeoutKeepsLateResult() {
     const forced = verifier.verify({ force: true });
     const forcedId = lastStatusId(socket);
     await verifier.verify();
-    assert.deepStrictEqual(states, ['error']);
+    assert.deepStrictEqual(states, ['checkTimeout']);
     answerStatus(socket, forcedId, { installed: true, loggedIn: true, availableModels: ['m1'] });
     await forced;
-    assert.deepStrictEqual(states, ['error', 'ready']);
+    assert.deepStrictEqual(states, ['checkTimeout', 'ready']);
   } finally {
     socket.restore();
   }
@@ -6271,6 +6301,59 @@ async function testFindSearchReportsUnreadFrames() {
   assert.ok(found.detail.includes('"Site search"'), found.detail);
   assert.equal(found.unreadFrames, undefined);
 
+  ctl.eachChildFrame = async (_target, _options, visit) => {
+    for (const id of [8, 9, 10]) {
+      if (await visit({ target: { tabId: 1 }, contextId: id }, {
+        frameId: `F${id}`, sessionId: `S${id}`, url: `http://127.0.0.1/f${id}`,
+      })) break;
+    }
+    return {};
+  };
+  const link = {
+    ...main,
+    searchable: true,
+    links: [{ ref: 2, text: '검색', href: '/search' }],
+  };
+  const template = {
+    ...main,
+    searchable: true,
+    template: '/search?q={query}',
+  };
+  const toggle = {
+    ...main,
+    searchable: true,
+    toggles: [{ ref: 4, text: '검색 열기' }],
+  };
+  const open = {
+    ...main,
+    searchable: true,
+    fields: [{ ref: 5, hidden: false, label: 'Open search' }],
+  };
+  ctl.evaluate = async (_target, _script, { contextId }) => ({ 8: link, 9: toggle, 10: open })[contextId];
+  delete ctl.findInChildFrames;
+  const preferred = await ctl.findSearch(1);
+  assert.equal(preferred.ok, true);
+  assert.match(preferred.detail, /frame sessionId=S10 frameId=F10/);
+  assert.match(preferred.detail, /field ref=5 hidden=false "Open search"/);
+  assert.doesNotMatch(preferred.detail, /toggle ref=/);
+
+  ctl.evaluate = async (_target, _script, { contextId }) => ({ 8: template, 9: toggle, 10: main })[contextId];
+  assert.deepStrictEqual(await ctl.findSearch(1), {
+    ok: true,
+    detail: 'searchable=true\nframe sessionId=S9 frameId=F9 url=http://127.0.0.1/f9\ntoggle ref=4 "검색 열기"',
+  });
+
+  for (const [candidate, searchDetail] of [
+    [link, 'link ref=2 "검색" /search'],
+    [template, 'template (url): /search?q={query}'],
+  ]) {
+    ctl.evaluate = async (_target, _script, { contextId }) => contextId === 9 ? candidate : main;
+    assert.deepStrictEqual(await ctl.findSearch(1), {
+      ok: true,
+      detail: `searchable=true\nframe sessionId=S9 frameId=F9 url=http://127.0.0.1/f9\n${searchDetail}`,
+    });
+  }
+
   ctl.findInChildFrames = async () => null;
   const none = await ctl.findSearch(1);
   assert.deepStrictEqual(none, {
@@ -6453,6 +6536,23 @@ function testComposePageTextStyleLookups() {
   styleReads.clear();
   const iconDoc = documentOf(element('BODY', { children: [element('P', { children: [textNode('\uE866 저장됨 \uF8FF 본문')] })] }));
   assert.strictEqual(composePageText(iconDoc), '저장됨 본문', 'private-use icon glyphs are removed from body text');
+
+  const details = element('DETAILS', { children: [
+    element('SUMMARY', { children: [textNode('배송 정보')] }),
+    element('MAIN', { children: [textNode('배송 예정일')] }),
+    element('SUMMARY', { children: [textNode('두 번째 요약')] }),
+  ] });
+  details.children = details.childNodes;
+  const detailsDoc = documentOf(element('BODY', { children: [details] }));
+  const readDetails = new Function('document', `return ${buildReadTextScript()}`);
+  const waitDetails = new Function('document', 'getComputedStyle', `return ${buildWaitProbeScript({ text: '배송 예정일' })}`);
+  assert.strictEqual(composePageText(detailsDoc), '배송 정보');
+  assert.strictEqual(readDetails(detailsDoc).text, '배송 정보');
+  assert.strictEqual(waitDetails(detailsDoc, defaultView.getComputedStyle).matched, false);
+  details.open = true;
+  assert.match(composePageText(detailsDoc), /배송 예정일/);
+  assert.match(readDetails(detailsDoc).text, /배송 예정일/);
+  assert.strictEqual(waitDetails(detailsDoc, defaultView.getComputedStyle).matched, true);
   const controlElement = (tagName, attrs, children = []) => {
     const node = {
       ...element(tagName, { children }),
@@ -6579,6 +6679,33 @@ async function testPageReading() {
   assert.strictEqual(htmlExtract.ok, true);
   assert.deepStrictEqual(htmlExtract.table, { headers: ['Name', 'Score'], rows: [['Ann Lee', '10'], ['Bo', '7']] });
 
+  const shadowHost = { tagName: 'DIV', parentElement: tableBody };
+  const modal = {
+    tagName: 'DIALOG',
+    nodeType: 1,
+    matches: (selector) => modalOpen && selector === 'dialog:modal',
+    getRootNode: () => shadowHost.shadowRoot,
+  };
+  const modalTable = {
+    tagName: 'TABLE',
+    getAttribute: () => null,
+    parentElement: modal,
+    rows: [tableRow([tableCell('Dialog value')])],
+  };
+  let modalOpen = false;
+  let modalHasTable = true;
+  shadowHost.shadowRoot = {
+    host: shadowHost,
+    querySelectorAll: (selector) => (selector === '*' && modalHasTable ? [modal, modalTable] : [modal]),
+  };
+  const extractShadow = new Function('document', `return ${buildExtractTableScript()}`);
+  const shadowDocument = tableDocument([htmlTable, shadowHost]);
+  assert.deepStrictEqual(extractShadow(shadowDocument).table, htmlExtract.table);
+  modalOpen = true;
+  assert.deepStrictEqual(extractShadow(shadowDocument).table, { headers: null, rows: [['Dialog value']] });
+  modalHasTable = false;
+  assert.deepStrictEqual(extractShadow(shadowDocument), { ok: false, reason: 'no_table', hasActiveModal: true });
+
   const ariaGrid = { tagName: 'DIV', getAttribute: (attr) => (attr === 'role' ? 'grid' : null) };
   const ariaCell = (text, role) => ({ tagName: 'DIV', innerText: text, getAttribute: (attr) => (attr === 'role' ? role : null) });
   const ariaRow = (cells) => ({ tagName: 'DIV', getAttribute: (attr) => (attr === 'role' ? 'row' : null), parentElement: { closest: () => ariaGrid }, children: cells });
@@ -6677,6 +6804,24 @@ async function testPageReading() {
   assert.deepStrictEqual(carryFirst.table.rows, [['Bo', '7']]);
   assert.deepStrictEqual(carrySecond.table.rows, [['Bo', '8']], 'a rowspan that starts before the window still fills that row');
   assert.strictEqual(carrySecond.paging.digest, carryFirst.paging.digest);
+
+  for (const span of ['rowSpan', 'colSpan']) {
+    const mergedCell = spanCell('B');
+    const structureTable = {
+      ...carryTable,
+      rows: [
+        tableRow([spanCell('A'), mergedCell]),
+        tableRow([spanCell('C')]),
+        tableRow([spanCell('D'), spanCell('E'), spanCell('F')]),
+      ],
+    };
+    const first = formatExtractedTable(extractBuilt(structureTable), { maxRows: 1 });
+    const cursor = first.download.nextCursor;
+    assert.match(cursor, /^1\./);
+    mergedCell[span] = 2;
+    const changed = extractBuilt(structureTable, { start: 1, maxRows: 1 });
+    assert.match(formatExtractedTable(changed, { cursor, maxRows: 1 }).detail, /^stale:/, `${span} alone invalidates the cursor`);
+  }
 
   const groupOf = (tag) => ({ tagName: tag });
   const headGroup = groupOf('THEAD');
@@ -6800,6 +6945,38 @@ async function testPageReading() {
   const farDetail = formatExtractedTable(farExtract, { format: 'tsv' });
   assert.match(farDetail.detail, /clipped=columns/);
   assert.doesNotMatch(farDetail.detail, /clipped=cells/);
+
+  const columnWindow = (rowIndexed, colcount = 6) => ({
+    tagName: 'TABLE',
+    parentElement: tableBody,
+    getAttribute: (attr) => (attr === 'aria-colcount' ? String(colcount) : null),
+    rows: ['TH', 'TD'].map((tag, i) => {
+      const row = tableRow([
+        rowIndexed ? tableCell(i ? '사과' : '품목', tag) : farCell(i ? '사과' : '품목', tag, 3),
+        farCell(i ? '10' : '가격', tag, 4),
+      ]);
+      return {
+        ...row,
+        getAttribute: (attr) => (rowIndexed && attr === 'aria-colindex' ? '3' : null),
+      };
+    }),
+  });
+  const rowWindow = extractBuilt(columnWindow(true));
+  const cellWindow = extractBuilt(columnWindow(false));
+  assert.deepStrictEqual(rowWindow.table.headers, ['', '', '품목', '가격']);
+  assert.deepStrictEqual(rowWindow.table.rows, [['', '', '사과', '10']]);
+  for (const format of ['tsv', 'json']) {
+    const rowResult = formatExtractedTable(rowWindow, { format });
+    assert.deepStrictEqual(rowResult, formatExtractedTable(cellWindow, { format }));
+    assert.match(rowResult.detail, /declared_columns=6 coverage=rendered_only warning=rendered_columns_only rendered_only\n/);
+    assert.strictEqual(rowResult.download.exact, false);
+  }
+  const trailingWindow = columnWindow(true, 3);
+  trailingWindow.rows = [tableRow([tableCell('품목', 'TH')]), tableRow([tableCell('사과')])];
+  assert.match(formatExtractedTable(extractBuilt(trailingWindow)).detail, /coverage=rendered_only/);
+  const mixedWindow = columnWindow(true, 4);
+  mixedWindow.rows[1].cells[1] = farCell('10', 'TD', 5);
+  assert.deepStrictEqual(extractBuilt(mixedWindow).table.rows, [['', '', '사과', '', '10']]);
 
   const budgetRows = [tableRow([tableCell('n', 'TH'), tableCell('text', 'TH')])];
   for (let i = 0; i < 40; i += 1) budgetRows.push(tableRow([tableCell(String(i)), tableCell('x'.repeat(300))]));
@@ -6996,6 +7173,55 @@ async function testPageReading() {
   assert.strictEqual(found.templateFrom, 'form');
   assert.ok(found.template.includes('{query}'), 'The search template keeps a raw {query} token');
   assert.strictEqual(found.fields[0].ref, 3);
+
+  const searchNode = (tagName, attrs, props = {}) => ({
+    tagName,
+    getAttribute: (attr) => attrs[attr] ?? null,
+    getBoundingClientRect: search.getBoundingClientRect,
+    ...props,
+  });
+  const opener = searchNode('BUTTON', { 'aria-label': '검색 열기', 'data-agy-ref': '4' }, { innerText: '⌕' });
+  const unrelated = searchNode('BUTTON', { 'data-agy-ref': '5' }, { innerText: '메뉴' });
+  const readOnly = searchNode('INPUT', { type: 'search', 'data-agy-ref': '6' }, { readOnly: true });
+  const staticBox = searchNode('DIV', { role: 'searchbox', 'data-agy-ref': '7' });
+  const editor = searchNode('DIV', { role: 'searchbox', 'aria-label': '상품 검색', 'data-agy-ref': '8' }, {
+    isContentEditable: true,
+    closest: () => form,
+  });
+  const inputOpener = searchNode('INPUT', { type: 'button', 'data-agy-ref': '9' }, { value: '검색' });
+  const submitOpener = searchNode('INPUT', {
+    type: 'submit', 'aria-label': '상품 찾기', 'data-agy-ref': '10',
+  }, { value: '열기' });
+  const expandedInput = searchNode('INPUT', {
+    type: 'button', 'aria-expanded': 'true', 'data-agy-ref': '11',
+  }, { value: '검색' });
+  const nodes = [opener, unrelated, readOnly, staticBox, inputOpener, submitOpener, expandedInput];
+  const findSearch = new Function('document', 'window', `return ${buildFindSearchScript()}`);
+  const searchDetail = () => formatSearchDetail(findSearch({ querySelectorAll: () => nodes }, searchWindow));
+  assert.equal(searchDetail(), 'searchable=true\ntoggle ref=4 "검색 열기"\ntoggle ref=9 "검색"\ntoggle ref=10 "상품 찾기"');
+  nodes.push(editor);
+  assert.equal(searchDetail(), 'searchable=true\nfield ref=8 hidden=false "상품 검색"');
+  nodes.push(
+    searchNode('INPUT', { type: 'number', 'aria-label': '상품 번호 검색', 'data-agy-ref': '12' }),
+    searchNode('INPUT', { type: 'number', 'aria-label': '수량', 'data-agy-ref': '13' }),
+  );
+  assert.equal(searchDetail(), 'searchable=true\nfield ref=8 hidden=false "상품 검색"\nfield ref=12 hidden=false "상품 번호 검색"');
+
+  const panel = { opacity: '0' };
+  const panelSearch = { ...search, opacity: '1', parentElement: panel };
+  const panelWindow = {
+    ...searchWindow,
+    getComputedStyle: (el) => ({ ...searchWindow.getComputedStyle(), opacity: el.opacity ?? '1' }),
+  };
+  const panelDoc = { querySelectorAll: () => [opener, panelSearch] };
+  const panelDetail = () => formatSearchDetail(findSearch(panelDoc, panelWindow));
+  assert.equal(panelDetail(), 'searchable=true\ntoggle ref=4 "검색 열기"');
+  panel.opacity = '1';
+  const openedPanel = findSearch(panelDoc, panelWindow);
+  assert.deepEqual(openedPanel.fields.map(({ ref }) => ref), [3]);
+  assert.deepEqual(openedPanel.toggles, []);
+  panelSearch.opacity = '0';
+  assert.equal(panelDetail(), 'searchable=true\ntoggle ref=4 "검색 열기"');
 
   const toolsDoc = {
     modelContext: {
@@ -8570,7 +8796,7 @@ function runFindScript(query, children) {
       return { nextNode: () => nodes[index++] || null };
     },
   };
-  return new Function('document', 'getComputedStyle', `return ${buildFindScript(query)}`)(document, () => ({ display: 'block', visibility: 'visible' }));
+  return new Function('document', 'getComputedStyle', `return ${buildFindScript(query)}`)(document, (el) => ({ display: el.tagName === 'BR' ? 'inline' : 'block', visibility: 'visible' }));
 }
 
 function testFormatObservationLine() {
@@ -8954,6 +9180,42 @@ function testFindTagsMatchForNextObservation() {
   assert.strictEqual(hidden.getAttribute('data-agy-ref'), null, 'find does not assign a ref');
   assert.strictEqual(hidden.scrolled, true);
   assert.strictEqual(listed.getAttribute('data-agy-found'), null, 'only the matched control is tagged');
+
+  const shipping = findElement('button', { 'aria-label': '주문 추적' });
+  shipping.childNodes = [
+    { nodeType: 3, textContent: '배송' },
+    findElement('br', {}, { children: [] }),
+    { nodeType: 3, textContent: '조회' },
+  ];
+  assert.deepStrictEqual(runFindScript('배송 조회', [shipping]), { ok: true, listed: true, blocked: false, text: '배송 조회' });
+  assert.strictEqual(shipping.getAttribute('data-agy-found'), '1');
+
+  const concealed = findElement('button', { 'data-agy-ref': '6' }, { innerText: '배송 정보' });
+  concealed.checkVisibility = ({ checkOpacity, checkVisibilityCSS } = {}) => !checkOpacity && !checkVisibilityCSS;
+  const visible = findElement('button', {}, { innerText: '배송 정보' });
+  assert.deepStrictEqual(runFindScript('배송 정보', [concealed]), { ok: false, reason: 'not_found' });
+  assert.strictEqual(runFindScript('배송 정보', [concealed, visible]).listed, true);
+  assert.strictEqual(visible.getAttribute('data-agy-found'), '1');
+  assert.strictEqual(concealed.getAttribute('data-agy-found'), null);
+  assert.strictEqual(concealed.scrolled, false);
+
+  const summary = findElement('summary', {}, { innerText: '상세 보기' });
+  const bodyControl = findElement('button', { 'data-agy-ref': '7' }, { innerText: '배송 일정 변경' });
+  const bodyLabel = findElement('span', { id: 'details-label' }, { children: [] });
+  bodyLabel.childNodes = [{ nodeType: 3, textContent: '배송 안내' }];
+  bodyLabel.cloneNode = () => {};
+  const labelled = findElement('button', { 'aria-labelledby': 'details-label' });
+  const details = findElement('details', {}, { children: [summary, bodyControl, bodyLabel], ownText: '숨긴 본문' });
+  assert.deepStrictEqual(runFindScript('배송 일정 변경', [details]), { ok: false, reason: 'not_found' });
+  assert.deepStrictEqual(runFindScript('숨긴 본문', [details]), { ok: false, reason: 'not_found' });
+  assert.strictEqual(details.scrolled, false);
+  assert.deepStrictEqual(runFindScript('배송 안내', [details, labelled]), { ok: false, reason: 'not_found' });
+  assert.strictEqual(runFindScript('상세 보기', [details]).listed, true);
+  details.open = true;
+  assert.strictEqual(runFindScript('배송 일정 변경', [details]).listed, true);
+  assert.strictEqual(runFindScript('숨긴 본문', [details]).text, '숨긴 본문');
+  assert.strictEqual(runFindScript('배송 안내', [details, labelled]).listed, true);
+  assert.strictEqual(labelled.scrolled, true);
 
   const text = findElement('span', {}, { innerText: '가격 7원', ownText: '가격 7원' });
   const row = findElement('div', {}, { children: [text] });
@@ -9487,10 +9749,16 @@ async function testNestedRefCleanup() {
 function testShadowAndFileControls() {
   console.log('\n[TEST] File inputs are buttons; shadow labels and focus resolve inside the shadow root...');
   const rectAt = (y) => ({ x: 10, y, width: 120, height: 24, top: y, left: 10, bottom: y + 24, right: 130 });
-  const shadowLabel = { nodeType: 1, tagName: 'SPAN', innerText: 'Shadow Name', textContent: 'Shadow Name' };
+  const labelText = (textContent) => ({ nodeType: 3, textContent });
+  const summary = { nodeType: 1, tagName: 'SUMMARY', childNodes: [labelText('Shadow Name')] };
+  const bodyLabel = { nodeType: 1, tagName: 'SPAN', childNodes: [labelText(' Extra details')], cloneNode() {} };
+  const details = { nodeType: 1, tagName: 'DETAILS', open: false, children: [summary, bodyLabel] };
+  details.childNodes = details.children;
+  bodyLabel.parentElement = details;
+  const shadowLabel = { nodeType: 1, tagName: 'SPAN', childNodes: [details], cloneNode() {} };
   const shadowRoot = {
     activeElement: null,
-    getElementById: (id) => (id === 'shadow-label' ? shadowLabel : null),
+    getElementById: (id) => ({ 'shadow-label': shadowLabel, 'details-label': bodyLabel })[id] || null,
   };
   const shadowAttrs = { type: 'text', 'aria-labelledby': 'shadow-label' };
   const shadowField = {
@@ -9543,9 +9811,16 @@ function testShadowAndFileControls() {
   const byId = Object.fromEntries(snap.interactiveElements.map((el) => [el.id, el]));
   assert.strictEqual(byId.upload.role, 'button', 'a file input is announced as a button');
   assert.ok(formatObservationLine(byId.upload).includes('file-input'), 'the observation line marks file inputs');
-  assert.strictEqual(byId['shadow-field'].ariaLabel, 'Shadow Name', 'aria-labelledby resolves inside the shadow root');
+  assert.strictEqual(byId['shadow-field'].ariaLabel, 'Shadow Name', 'a referenced label keeps the summary but excludes the closed details body');
   assert.ok(byId['shadow-field'].state.includes('focused'), 'focus inside a shadow root is reported');
   assert.ok(!byId.upload.state.includes('focused'));
+  details.open = true;
+  const openSnap = new Function('window', 'document', `return ${getSnapshotScript()}`)(win, doc);
+  assert.strictEqual(openSnap.interactiveElements.find((el) => el.id === 'shadow-field').ariaLabel, 'Shadow Name Extra details');
+  shadowAttrs['aria-labelledby'] = 'details-label shadow-label';
+  details.open = false;
+  const closedSnap = new Function('window', 'document', `return ${getSnapshotScript()}`)(win, doc);
+  assert.strictEqual(closedSnap.interactiveElements.find((el) => el.id === 'shadow-field').ariaLabel, 'Shadow Name');
   console.log('OK File inputs, shadow-root labels, and shadow focus verified.');
 }
 
@@ -9661,12 +9936,14 @@ function testControlsInsideNonInteractiveShadowHosts() {
 
 function testImageMapAreaObservation() {
   console.log('\n[TEST] <area href> linked to <img usemap> is listed as a link...');
+  let scrollCount = 0;
   const img = {
     nodeType: 1,
     tagName: 'IMG',
     getAttribute: (name) => (name === 'usemap' ? '#m' : null),
     getBoundingClientRect: () => ({ x: 10, y: 20, width: 80, height: 40, top: 20, left: 10, bottom: 60, right: 90 }),
     checkVisibility: () => true,
+    scrollIntoView: () => { scrollCount++; },
   };
   let doc;
   const map = {
@@ -9733,6 +10010,7 @@ function testImageMapAreaObservation() {
       const query = String(sel);
       if (query === 'img[usemap]') return [img];
       if (query.includes('area[href]')) return [area, hiddenArea, shownButton];
+      if (query.startsWith('a,area,')) return [area, hiddenArea];
       return [];
     },
     querySelector: () => null,
@@ -9756,6 +10034,9 @@ function testImageMapAreaObservation() {
   assert.ok(shown, 'a control with the hidden attribute stays listed when CSS lays it out');
   assert.strictEqual(shown.role, 'button');
   assert.strictEqual(shown.text, 'Still shown');
+  const hiddenMatch = new Function('window', 'document', `return ${buildFindScript('Hidden area')}`)(win, doc);
+  assert.deepStrictEqual(hiddenMatch, { ok: false, reason: 'not_found' });
+  assert.strictEqual(scrollCount, 0, 'search must not scroll to the hidden area’s image');
   console.log('OK Image map <area href> elements are collected with host coordinates and alt label.');
 }
 
@@ -11175,6 +11456,66 @@ async function testDialogOpeningRacesInputAndAvoidsEvaluateOnSnapshot() {
     globalThis.chrome = previous;
   }
   console.log('OK Dialog opening races input and snapshot avoids evaluate.');
+}
+async function testUploadFailsFastOnOpenDialogWhileReadMainDocumentStillWorks() {
+  console.log('\n[TEST] Open dialog fails upload immediately but readMainDocument can still read the frame tree...');
+  const previous = globalThis.chrome;
+  let listener = null;
+  const commandLog = [];
+  const frameTreePending = [];
+  let holdFrameTree = false;
+  globalThis.chrome = {
+    runtime: { lastError: null },
+    debugger: {
+      attach: async () => {},
+      detach: async () => {},
+      sendCommand: (target, method, params, cb) => {
+        commandLog.push({ method, params });
+        if (method === 'Page.getFrameTree') {
+          if (holdFrameTree) {
+            frameTreePending.push(cb);
+            return;
+          }
+          cb({ frameTree: { frame: { id: 'root', loaderId: 'ldr', url: 'http://example.com/approved' } } });
+          return;
+        }
+        cb({});
+      },
+      onEvent: {
+        addListener(fn) { listener = fn; },
+        removeListener() { listener = null; },
+      },
+    },
+    tabs: {
+      get: async (id) => ({ id, url: 'http://example.com/approved', title: 'Approved' }),
+    },
+  };
+  try {
+    const cdp = new CdpController();
+    cdp.commandTimeoutMs = 1000;
+    await cdp.beginSession(4);
+    listener({ tabId: 4 }, 'Page.javascriptDialogOpening', { type: 'alert', message: 'Leave?' });
+    holdFrameTree = true;
+
+    const started = Date.now();
+    const blocked = await cdp.upload(4, { ref: '1', path: '/tmp/none' });
+    assert.ok(Date.now() - started < 200, 'upload must not wait for getFrameTree while a dialog is open');
+    assert.strictEqual(blocked.reason, 'dialog_open');
+    assert.strictEqual(frameTreePending.length, 0, 'upload/scopeFor must not send getFrameTree while a dialog is open');
+
+    const docPromise = cdp.readMainDocument(4);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.strictEqual(frameTreePending.length, 1, 'readMainDocument may send getFrameTree during a dialog');
+    frameTreePending.pop()({ frameTree: { frame: { id: 'root', loaderId: 'ldr', url: 'http://example.com/approved' } } });
+    const doc = await docPromise;
+    assert.ok(doc?.id);
+    assert.strictEqual(doc.url, 'http://example.com/approved');
+
+    await cdp.endSession();
+  } finally {
+    globalThis.chrome = previous;
+  }
+  console.log('OK Open dialog fails upload immediately but readMainDocument can still read the frame tree.');
 }
 async function testPopupTabDialogDetectionAndCleanup() {
   console.log('\n[TEST] Popup tab dialog interrupts parent commands, targets popup on acknowledge, and clears on close...');
@@ -13461,10 +13802,11 @@ async function testUnchangedPageSendsOneLineObservation() {
   await session.ask({ ...page, step: 3, history: historyBefore(3) });
   await session.ask({ ...page, step: 4, history: historyBefore(4) });
   await session.ask({ ...page, step: 5, history: historyBefore(5) });
-  await session.ask({ ...page, url: 'https://example.com/other', step: 6, history: historyBefore(6) });
-  await session.ask({ ...page, url: 'https://example.com/other', interactiveElements: [{ ref: 2, role: 'link', text: 'ELEMENT_TWO' }], step: 7, history: historyBefore(7) });
-  await session.ask({ ...page, url: 'https://example.com/other', interactiveElements: [{ ref: 2, role: 'link', text: 'ELEMENT_TWO' }], snapshotText: 'CHANGED_BODY', step: 8, history: historyBefore(8) });
-  const last = await session.ask({ ...page, url: 'https://example.com/other', interactiveElements: [{ ref: 2, role: 'link', text: 'ELEMENT_TWO' }], snapshotText: 'CHANGED_BODY', step: 9, history: historyBefore(9) });
+  const changedQuery = { ...page, url: `${page.url}?view=PRIVATE_VIEW#PRIVATE_FRAGMENT` };
+  await session.ask({ ...changedQuery, step: 6, history: historyBefore(6) });
+  await session.ask({ ...changedQuery, interactiveElements: [{ ref: 2, role: 'link', text: 'ELEMENT_TWO' }], step: 7, history: historyBefore(7) });
+  await session.ask({ ...changedQuery, interactiveElements: [{ ref: 2, role: 'link', text: 'ELEMENT_TWO' }], snapshotText: 'CHANGED_BODY', step: 8, history: historyBefore(8) });
+  const last = await session.ask({ ...changedQuery, interactiveElements: [{ ref: 2, role: 'link', text: 'ELEMENT_TWO' }], snapshotText: 'CHANGED_BODY', step: 9, history: historyBefore(9) });
   assert.strictEqual(last.action.action, 'done');
   assert.strictEqual(written.length, 9);
 
@@ -13479,7 +13821,9 @@ async function testUnchangedPageSendsOneLineObservation() {
   assert.ok(written[3].includes('Elements (changes since step 1):\n(no changes)') && written[3].includes('UNCHANGED_BODY'), 'Two unchanged observations refresh the visible text and retain the unchanged element refs');
   assert.ok(!written[3].includes('Page unchanged since'), 'The full page does not carry the unchanged note');
   assert.ok(written[4].includes(unchangedNote(4)), 'The count restarts after the full page');
-  assert.ok(written[5].includes('URL: https://example.com/other') && written[5].includes('Elements:'), 'A URL change sends the full page');
+  assert.match(written[5], /^URL: https:\/\/example\.com\/docs$/m);
+  assert.ok(written[5].includes('UNCHANGED_BODY') && !written[5].includes('Page unchanged since'), 'A query-only URL change refreshes the visible text');
+  assert.doesNotMatch(written.slice(5).join('\n'), /PRIVATE_VIEW|PRIVATE_FRAGMENT/);
   assert.ok(written[6].includes('ELEMENT_TWO') && written[6].includes('Elements:'), 'A changed element list sends the full page');
   assert.ok(written[7].includes('CHANGED_BODY') && written[7].includes('Elements (changes since step 7):\n(no changes)'), 'Changed visible text is sent while unchanged elements remain a delta');
   assert.ok(written[8].includes(unchangedNote(8)) && !written[8].includes('CHANGED_BODY'), 'The same page after a full send is collapsed again');
@@ -14406,7 +14750,7 @@ async function testBridgeDevLogJsonlFile() {
       },
     ];
 
-    const { session } = streamingAgySession(script, { runId });
+    const { session, written } = streamingAgySession(script, { runId });
     session.conversationId = 'conv-jsonl-1';
     session.goal = firstPreambleGoal;
     session.model = 'requested-model';
@@ -14416,7 +14760,7 @@ async function testBridgeDevLogJsonlFile() {
     await withDevLog('1', tempLogPath, async () => {
       await session.ask({
         step: 1,
-        url: 'https://example.com/',
+        url: 'https://private-user:private-password@example.com/reset?token=private-reset#private-fragment',
         goal: firstPreambleGoal,
         snapshotText: 'BODY_WITH_UNICODE \ud55c\uae00 \u001b[31mred\u0007',
       }, undefined, { sessionMs: () => 123 });
@@ -14431,6 +14775,9 @@ async function testBridgeDevLogJsonlFile() {
 
     assert.ok(fs.existsSync(tempLogPath), 'Dev log file is created');
     const content = fs.readFileSync(tempLogPath, 'utf8');
+    assert.doesNotMatch(content, /private-user|private-password|private-reset|private-fragment/);
+    assert.doesNotMatch(written.join('\n'), /private-user|private-password|private-reset|private-fragment/);
+    assert.match(written[0], /^URL: https:\/\/example\.com\/reset$/m);
     const rawLines = content.trim().split('\n');
     assert.ok(rawLines.length >= 6, `Expected multiple events, got ${rawLines.length}`);
 
@@ -14455,6 +14802,7 @@ async function testBridgeDevLogJsonlFile() {
 
     const obs1 = events.find((e) => e.step === 1 && e.kind === 'stdin.observation');
     assert.ok(obs1, 'Step 1 has stdin.observation');
+    assert.match(obs1.text, /^URL: https:\/\/example\.com\/reset$/m);
     assert.ok(obs1.text.includes('\ud55c\uae00'), 'Observation preserves UTF-8 text');
     assert.ok(obs1.text.includes('\\x1b[31mred\\x07'), 'Observation escapes control characters');
 
@@ -16478,6 +16826,9 @@ async function testLongCallToolFailureStaysBounded() {
       url: tab.url, title: tab.title, visibleText: 'page', interactiveElements: [],
     });
     cdp.sendCommand = async (_target, method) => {
+      if (method === 'Page.getFrameTree') {
+        return { frameTree: { frame: { id: 'main', loaderId: 'tools', url: tab.url } } };
+      }
       assert.strictEqual(method, 'Runtime.evaluate');
       calls += 1;
       return { exceptionDetails };
@@ -16959,6 +17310,37 @@ async function testAgentLoopBatchExecution() {
     assert.strictEqual(step1Success[2].action, 'scroll');
     assert.strictEqual(loop1.history.filter((h) => h.status === 'interrupted').length, 0);
     assert.strictEqual(stepLogs1.filter((l) => l.status === '배치 조기 중단').length, 0, 'a batch that finishes is not reported as interrupted');
+
+    let modalOpen = false;
+    const observedModalStates = [];
+    const modalLoop = new AgentLoop({
+      cdpController: {
+        ...cdp1,
+        async takeSnapshot() {
+          observedModalStates.push(modalOpen);
+          return cdp1.takeSnapshot();
+        },
+        async click() { modalOpen = true; return { ok: true }; },
+        async formInput() {
+          return modalOpen ? { ok: false, reason: 'interaction_blocked', detail: 'modal' } : { ok: true };
+        },
+        async scroll() { assert.fail('batch must not scroll after a blocked input'); },
+      },
+      onStepLog() {},
+      onStatusChange() {},
+    });
+    const modalResult = await modalLoop.start({
+      goal: 'test modal interruption',
+      targetTabId: 101,
+      bridgeClient: batchBridge([
+        { action: 'click', ref: 1 },
+        { action: 'form_input', ref: 2, checked: true },
+        { action: 'scroll', y: 100 },
+      ]),
+    });
+    assert.strictEqual(modalResult.success, true);
+    assert.deepStrictEqual(observedModalStates, [false, true]);
+    assert.ok(modalLoop.history.some((entry) => entry.action === 'batch' && entry.status === 'interrupted'));
 
     currentTab = { id: 101, url: 'https://example.com/step1' };
     const executedActions2 = [];
@@ -19246,12 +19628,14 @@ async function testHiddenSettlePollsPageActivity() {
   cdp.evaluate = async (target, expression) => {
     calls.push(expression);
     if (expression === 'document.visibilityState') return 'hidden';
-    if (expression === buildSettleWatchScript()) {
+    if (expression.includes('const root = document.documentElement')) {
       pageIdleSince = Date.now();
       return true;
     }
-    if (expression === buildSettleReadScript()) return mutating ? 0 : Date.now() - pageIdleSince;
-    if (expression === buildSettleStopScript()) return true;
+    if (expression.includes('const idle = performance.now() - watch.at')) {
+      return mutating ? 0 : Date.now() - pageIdleSince;
+    }
+    if (expression.includes('watch.obs.disconnect()')) return true;
     throw new Error(`unexpected expression: ${expression.slice(0, 60)}`);
   };
 
@@ -19259,7 +19643,7 @@ async function testHiddenSettlePollsPageActivity() {
   assert.strictEqual(await cdp.waitForSettle(1, { quietMs: 60 }), 'quiet');
   const elapsed = Date.now() - started;
   assert.ok(elapsed >= 60 && elapsed < 400, `hidden settle follows page idle time without a page timer (got ${elapsed}ms)`);
-  assert.strictEqual(calls.at(-1), buildSettleStopScript(), 'the page watcher is removed after settle');
+  assert.match(calls.at(-1), /watch\.obs\.disconnect\(\)/, 'the page watcher is removed after settle');
   assert.ok(!calls.includes(buildSettleScript(60, 3000)), 'hidden settle does not wait on the in-page timer script');
 
   mutating = true;
@@ -19271,8 +19655,8 @@ async function testHiddenSettlePollsPageActivity() {
 
   cdp.evaluate = async (target, expression) => {
     if (expression === 'document.visibilityState') return 'hidden';
-    if (expression === buildSettleWatchScript()) throw new Error('context destroyed');
-    if (expression === buildSettleStopScript()) return false;
+    if (expression.includes('const root = document.documentElement')) throw new Error('context destroyed');
+    if (expression.includes('watch.obs.disconnect()')) return false;
     throw new Error('unexpected read after failed install');
   };
   started = Date.now();
@@ -19313,9 +19697,9 @@ function hiddenSettleController(readIdle) {
   cdp.withSession = (tabId, fn) => fn({ tabId });
   cdp.evaluate = async (_target, expression) => {
     if (expression === 'document.visibilityState') return 'hidden';
-    if (expression === buildSettleWatchScript()) return true;
-    if (expression === buildSettleReadScript()) return readIdle();
-    if (expression === buildSettleStopScript()) return true;
+    if (expression.includes('const root = document.documentElement')) return true;
+    if (expression.includes('const idle = performance.now() - watch.at')) return readIdle();
+    if (expression.includes('watch.obs.disconnect()')) return true;
     throw new Error(`unexpected expression: ${expression.slice(0, 60)}`);
   };
   return cdp;
@@ -19401,7 +19785,7 @@ async function testIgnoreErrorHelpersAndInjectedScriptScope() {
   let scrollListenersAdded = 0;
   let scrollListenersRemoved = 0;
   const fakeDocument = {
-    documentElement: {},
+    documentElement: { querySelectorAll: () => [] },
     body: {},
     addEventListener(type, listener, capture) {
       if (type === 'scroll' && capture === true) scrollListenersAdded += 1;
@@ -19417,8 +19801,14 @@ async function testIgnoreErrorHelpersAndInjectedScriptScope() {
   );
   const outcome = await Promise.race([settled, new Promise((resolve) => setTimeout(() => resolve('hung'), 1000))]);
   {
-    const runSelectScript = (revertOnChange) => {
+    const runFormScript = async ({ revertOnChange = false, checkbox = false, scope = '' } = {}) => {
       let selectedIndex = 0;
+      const events = [];
+      const effects = [];
+      let checked = false;
+      let modalOpen = scope === 'outside' || scope === 'inside';
+      const dialog = { matches: (selector) => selector === 'dialog:modal' && modalOpen };
+      const inert = { hasAttribute: (name) => name === 'inert' };
       const makeOpt = (idx, value, label) => ({
         value,
         label,
@@ -19431,17 +19821,24 @@ async function testIgnoreErrorHelpersAndInjectedScriptScope() {
       });
       const options = [makeOpt(0, 'a', 'A'), makeOpt(1, 'b', 'B')];
       const selectEl = {
-        tagName: 'SELECT',
+        tagName: checkbox ? 'INPUT' : 'SELECT',
+        parentElement: scope === 'inside' ? dialog : scope === 'inert' ? inert : null,
+        get checked() { return checked; },
+        click() { checked = !checked; effects.push('click'); },
         multiple: false,
         options,
         isConnected: true,
         get selectedOptions() { return options.filter((o) => o.selected); },
         get value() { return (options.find((o) => o.selected) || options[0]).value; },
-        getAttribute: () => null,
+        getAttribute: (name) => checkbox && name === 'type' ? 'checkbox' : null,
         matches: () => false,
-        scrollIntoView: () => {},
-        focus: () => {},
+        scrollIntoView: () => effects.push('scroll'),
+        focus() {
+          effects.push('focus');
+          if (scope === 'opens_on_focus') modalOpen = true;
+        },
         dispatchEvent(ev) {
+          events.push([ev.type, ev.bubbles, ev.composed]);
           if (ev.type === 'change' && revertOnChange) {
             options[0].selected = true;
           }
@@ -19450,10 +19847,10 @@ async function testIgnoreErrorHelpersAndInjectedScriptScope() {
       };
       const fakeDoc = {
         querySelector: () => selectEl,
-        querySelectorAll: () => [],
+        querySelectorAll: (selector) => selector === '*' ? [dialog, selectEl] : [],
       };
-      const script = buildFormInputScript(2, '', 'B', null);
-      return new Function(
+      const script = buildFormInputScript(2, '', checkbox ? null : 'B', checkbox ? true : null);
+      const res = await new Function(
         'document',
         'requestAnimationFrame',
         'Event',
@@ -19461,15 +19858,129 @@ async function testIgnoreErrorHelpersAndInjectedScriptScope() {
       )(
         fakeDoc,
         (cb) => setTimeout(cb, 0),
-        class FakeEvent { constructor(type, init) { this.type = type; this.bubbles = Boolean(init?.bubbles); } },
-      ).then((res) => ({ res, value: selectEl.value }));
+        Event,
+      );
+      return { res, value: checkbox ? checked : selectEl.value, events, effects };
     };
-    const reverted = await runSelectScript(true);
+    const reverted = await runFormScript({ revertOnChange: true });
     assert.deepStrictEqual(reverted.res, { ok: false, reason: 'not_applied' });
     assert.strictEqual(reverted.value, 'a');
-    const applied = await runSelectScript(false);
+    const applied = await runFormScript();
     assert.deepStrictEqual(applied.res, { ok: true, value: 'b' });
     assert.strictEqual(applied.value, 'b');
+    assert.deepStrictEqual(applied.events, [['input', true, true], ['change', true, false]]);
+    for (const checkbox of [false, true]) {
+      for (const [scope, detail] of [['outside', 'modal'], ['inert', 'inert'], ['opens_on_focus', 'modal']]) {
+        const blocked = await runFormScript({ checkbox, scope });
+        assert.deepStrictEqual(blocked, {
+          res: { ok: false, reason: 'interaction_blocked', detail },
+          value: checkbox ? false : 'a',
+          events: [],
+          effects: scope === 'opens_on_focus' ? ['scroll', 'focus'] : [],
+        });
+      }
+      const inside = await runFormScript({ checkbox, scope: 'inside' });
+      assert.deepStrictEqual(inside.res, checkbox ? { ok: true, checked: true } : { ok: true, value: 'b' });
+    }
+  }
+  for (const opensOnFocus of [1, 2]) {
+    let focusCount = 0;
+    const rect = { left: 0, top: 0, right: 100, bottom: 100, width: 100, height: 100 };
+    const dialog = {
+      tagName: 'DIALOG',
+      matches: (selector) => selector === '[aria-modal="true"]',
+      getBoundingClientRect: () => rect,
+      checkVisibility: () => true,
+    };
+    const input = {
+      tagName: 'INPUT',
+      type: 'text',
+      value: 'original',
+      style: {},
+      matches: () => false,
+      getAttribute: () => null,
+      getBoundingClientRect: () => rect,
+      getRootNode: () => doc,
+      focus() {
+        focusCount += 1;
+        doc.activeElement = this;
+      },
+    };
+    const doc = {
+      querySelector: () => input,
+      querySelectorAll: (selector) => selector === '*' && focusCount >= opensOnFocus ? [input, dialog] : [input],
+      elementFromPoint: () => dialog,
+    };
+    input.ownerDocument = doc;
+    const controller = new CdpController();
+    const target = { tabId: 1 };
+    controller.withSession = async (_tabId, run) => run(target);
+    controller.scopeStrict = async () => ({ ok: true, scoped: { target } });
+    controller.evaluate = async (_target, script) => new Function('document', 'setTimeout', `return ${script}`)(doc, () => undefined);
+    const commands = [];
+    controller.sendCommand = async (_target, method) => { commands.push(method); };
+
+    const result = await controller.formInput(1, { ref: 2, text: 'replacement' });
+    assert.deepStrictEqual(result, { ok: false, reason: 'interaction_blocked', detail: 'modal' });
+    assert.strictEqual(focusCount, opensOnFocus);
+    assert.deepStrictEqual(commands, []);
+  }
+  for (const scope of ['modal', 'inert', 'opens_on_focus']) {
+    const effects = [];
+    let modalOpen = scope === 'modal';
+    const dialog = { matches: (selector) => selector === 'dialog:modal' };
+    const input = {
+      tagName: 'INPUT',
+      type: 'text',
+      style: {},
+      matches: () => false,
+      parentElement: scope === 'inert' ? { hasAttribute: (name) => name === 'inert' } : null,
+      scrollIntoView: () => effects.push('scroll'),
+      focus() {
+        effects.push('focus');
+        modalOpen = scope === 'opens_on_focus';
+        doc.activeElement = this;
+      },
+      getRootNode: () => doc,
+      select: () => effects.push('select'),
+    };
+    const doc = {
+      querySelector: () => input,
+      querySelectorAll: () => modalOpen ? [input, dialog] : [input],
+    };
+    input.ownerDocument = doc;
+    const controller = new CdpController();
+    const target = { tabId: 1 };
+    controller.withSession = async (_tabId, run) => run(target);
+    controller.scopeStrict = async () => ({ ok: true, scoped: { target } });
+    controller.evaluate = async (_target, script) => new Function('document', 'setTimeout', `return ${script}`)(doc, () => undefined);
+    controller.sendCommand = async (_target, method) => effects.push(method);
+
+    const result = await controller.type(1, { ref: 2, text: 'replacement' });
+    assert.deepStrictEqual(result, {
+      ok: false,
+      reason: 'interaction_blocked',
+      detail: scope === 'inert' ? 'inert' : 'modal',
+    });
+    assert.deepStrictEqual(effects, scope === 'opens_on_focus' ? ['scroll', 'focus'] : []);
+  }
+  {
+    for (const [text, innerText, expected] of [
+      [' ', '', false],
+      ['hello world', 'helloworld', false],
+      ['hello  world', 'hello world', false],
+      ['hello\nworld', 'hello world', false],
+      ['hello\r\n\r\nworld ', 'hello\n\nworld\u00a0', true],
+      ['hello\n\nworld', 'hello\n\n\nworld', true],
+      ['hello\n\nworld', 'hello\nworld', false],
+      ['hello\n\nworld', 'hello \n\n\nworld', false],
+    ]) {
+      const editor = { isContentEditable: true, innerText, textContent: innerText };
+      const check = new Function('document', `return ${buildTypedTextCheckScript(2, text, '', true, true)}`);
+      const result = check({ querySelector: () => editor });
+      assert.strictEqual(result.applied, expected, JSON.stringify({ text, innerText }));
+      if (!expected) assert.strictEqual(result.reason, 'value_rejected');
+    }
   }
   assert.strictEqual(outcome, 'quiet');
   assert.strictEqual(disconnected, 1);
@@ -20340,6 +20851,99 @@ async function testChildFrameResolutionBudgetAndOrder() {
   console.log('OK Child frame resolution honors the time budget and concurrency cap, and keeps tree order verified.');
 }
 
+async function testNestedFrameInChildSession() {
+  const previousDebugger = chrome.debugger;
+  const listeners = new Set();
+  const detached = [];
+  const rootUrl = 'https://top.example/';
+  const outerUrl = 'https://frame.example/';
+  const innerUrl = `${outerUrl}inner`;
+  const marker = 'text from nested frame';
+  const outer = { frame: { id: 'outer', parentId: 'root', url: outerUrl } };
+  const inner = { frame: { id: 'inner', parentId: 'outer', url: innerUrl } };
+  chrome.debugger = {
+    attach: async () => {},
+    detach: async ({ tabId }) => { detached.push(tabId); },
+    onEvent: {
+      addListener: (listener) => listeners.add(listener),
+      removeListener: (listener) => listeners.delete(listener),
+    },
+  };
+  const ctl = new CdpController();
+  const visited = [];
+  const prepared = [];
+  let mode = 'read';
+  ctl.sendCommand = async (target, method, params) => {
+    if (method === 'Target.setAutoAttach') {
+      prepared.push([target.tabId, target.sessionId]);
+      if (target.tabId === 3) throw new Error('auto attach denied');
+      if (!target.sessionId) {
+        for (const listener of listeners) {
+          listener(target, 'Target.attachedToTarget', {
+            sessionId: 'oopif',
+            targetInfo: { type: 'iframe', url: outerUrl },
+          });
+        }
+      }
+    }
+    if (method === 'Page.getFrameTree') {
+      return {
+        frameTree: target.sessionId
+          ? { ...outer, childFrames: [inner] }
+          : { frame: { id: 'root', url: rootUrl }, childFrames: [outer] },
+      };
+    }
+    if (method === 'Page.createIsolatedWorld') {
+      if (params.frameId === 'root' && !target.sessionId) return { executionContextId: 1 };
+      if (params.frameId === 'inner' && target.sessionId === 'oopif') return { executionContextId: 2 };
+      throw new Error('frame does not belong to this session');
+    }
+    return {};
+  };
+  ctl.evaluate = async (target, expression, { contextId } = {}) => {
+    const nested = target.sessionId === 'oopif' && contextId === 2;
+    if (expression === 'Boolean(window.frameElement)') return nested;
+    if (nested) visited.push(mode);
+    if (mode === 'find') return nested ? { ok: true, text: marker } : { ok: false, reason: 'not_found' };
+    if (mode === 'wait') return { present: nested };
+    return { ok: true, text: nested ? marker : '', source: 'page' };
+  };
+  ctl.frameContext = async () => ({ x: 0, y: 0 });
+  ctl.readDomSnapshot = async (scope) => {
+    assert.notEqual(scope.contextId, 2, 'parent snapshot already collects the same-origin controls');
+    return scope.target.sessionId
+      ? { url: outerUrl, visibleText: marker, interactiveElements: [{ ref: 1001, text: 'nested control' }] }
+      : { url: rootUrl, crossOriginFrames: [outerUrl], interactiveElements: [] };
+  };
+  try {
+    await ctl.beginSession(1);
+    const read = await ctl.readText(1);
+    assert.equal(read.download.text.split(marker).length - 1, 1);
+    mode = 'find';
+    assert.match((await ctl.find(1, { query: marker })).detail, /found "text from nested frame"/);
+    mode = 'wait';
+    assert.deepEqual(await ctl.waitFor(1, { text: marker, timeoutMs: 500 }), { ok: true, detail: 'visible' });
+    mode = 'snapshot';
+    const snapshot = await ctl.takeSnapshot(2, { discoverSiteTools: false });
+    assert.equal(snapshot.visibleText.split(marker).length - 1, 1);
+    assert.deepEqual(snapshot.interactiveElements.map((element) => element.text), ['nested control']);
+    assert.equal(snapshot.observationIncomplete, undefined);
+    assert.deepEqual(visited, ['read', 'find', 'wait']);
+    assert.ok(prepared.some(([tabId, sessionId]) => tabId === 2 && sessionId === 'oopif'));
+    assert.deepEqual(detached, [2]);
+    assert.equal(ctl.session.tabId, 1);
+    assert.equal(listeners.size, 1);
+    const incomplete = await ctl.takeSnapshot(3, { discoverSiteTools: false });
+    assert.equal(incomplete.observationIncomplete, true);
+    assert.match(incomplete.overflowNote, /하위 프레임 연결 미확인/);
+    assert.deepEqual(detached, [2, 3]);
+    assert.equal(listeners.size, 1);
+  } finally {
+    await ctl.endSession();
+    chrome.debugger = previousDebugger;
+  }
+}
+
 async function testQueryDistinctCrossOriginFrames() {
   console.log('\n[TEST] Query-distinct cross-origin frames stay distinct and capped frames stay unread (#713)...');
 
@@ -20534,7 +21138,7 @@ async function testQueryDistinctCrossOriginFrames() {
     treeFrames: [{ id: 'frame-a', url: sameUrl() }],
   });
   let excludedLookups = 0;
-  excluded.childMainFrame = async () => {
+  excluded.childFrameTree = async () => {
     excludedLookups += 1;
     throw new Error('excluded session queried');
   };
@@ -20553,8 +21157,8 @@ async function testQueryDistinctCrossOriginFrames() {
   let activeLookups = 0;
   let peakLookups = 0;
   let lookupCount = 0;
-  const lookupFrame = limited.childMainFrame.bind(limited);
-  limited.childMainFrame = async (target) => {
+  const lookupFrame = limited.childFrameTree.bind(limited);
+  limited.childFrameTree = async (target) => {
     lookupCount += 1;
     activeLookups += 1;
     peakLookups = Math.max(peakLookups, activeLookups);
@@ -20911,7 +21515,7 @@ async function testEmptyBlankFramesDoNotConsumeBlankCap() {
   assert.ok(nullSummaryEmpty.getIsolatedWorldCalls() <= MAX_FRAME_PROBES, `expected at most ${MAX_FRAME_PROBES} isolated world calls, got ${nullSummaryEmpty.getIsolatedWorldCalls()}`);
 
   const nullSummaryReadText = await nullSummaryEmpty.ctl.readFrameTexts({ tabId: 1 });
-  assert.equal(nullSummaryReadText, `[about:blank 프레임 ${nullSummaryEmptyTotal - MAX_FRAME_PROBES}개 확인 못 함]`);
+  assert.deepStrictEqual(nullSummaryReadText.notes, [`[about:blank 프레임 ${nullSummaryEmptyTotal - MAX_FRAME_PROBES}개 확인 못 함]`]);
 
   const nullSummaryHidden = await nullSummaryEmpty.ctl.waitFor(1, { text: 'TARGET', state: 'hidden', timeoutMs: 300 });
   assert.deepStrictEqual(nullSummaryHidden, {
@@ -21012,7 +21616,7 @@ async function testEmptyBlankFramesDoNotConsumeBlankCap() {
   assert.equal(childSessionBlankOutcome.uncertainBlankCount, 3);
 
   const cappedReadText = await cappedNonEmpty.ctl.readFrameTexts({ tabId: 1 });
-  assert.ok(cappedReadText.includes('[읽지 못한 프레임: about:blank #9, about:blank #10]'), cappedReadText);
+  assert.deepStrictEqual(cappedReadText.notes, ['[읽지 못한 프레임: about:blank #9, about:blank #10]']);
 
   const lateBlankCtl = new CdpController();
   lateBlankCtl.childSessions = new Map([
@@ -21541,13 +22145,10 @@ async function testSavePdfAction() {
   assert.strictEqual(countPdfPages('<< /Type /Page >> << /Type /Page >>'), 2);
   assert.strictEqual(countPdfPages('some text without pages'), 1);
 
-  const samplePdf = '%PDF-1.4\n1 0 obj\n<< /Type /Pages /Count 2 >>\nendobj';
-  const sampleB64 = Buffer.from(samplePdf).toString('base64');
-  let printData = sampleB64;
-  const decoded = decodeBase64Pdf(sampleB64);
-  assert.strictEqual(decoded.byteLength, samplePdf.length);
-  assert.strictEqual(decoded.binaryString, samplePdf);
-  assert.ok(decoded.createBlob());
+  const samplePdf = Buffer.from('%PDF-1.4\n1 0 obj\n<< /Type /Pages /Count 2 >>\nendobj\x00\xff', 'latin1');
+  let printData = samplePdf;
+  let offset = 0;
+  let onRead;
 
   const cdp = new CdpController();
   const previousChrome = globalThis.chrome;
@@ -21560,7 +22161,13 @@ async function testSavePdfAction() {
   globalThis.chrome.debugger.sendCommand = (target, method, params, cb) => {
     cdpCalls.push({ method, params });
     if (method === 'Page.printToPDF') {
-      cb({ data: printData });
+      offset = 0;
+      cb({ stream: 'pdf-stream' });
+    } else if (method === 'IO.read') {
+      if (onRead) return onRead(cb);
+      const chunk = printData.subarray(offset, offset + Math.min(params.size, printData === samplePdf ? 24 : Infinity));
+      offset += chunk.length;
+      cb({ data: chunk.toString('base64'), base64Encoded: true, eof: chunk.length === 0 });
     } else if (method === 'Target.getTargetInfo') {
       cb({ targetInfo: { url: 'https://example.com/receipt', title: 'Receipt' } });
     } else {
@@ -21569,6 +22176,12 @@ async function testSavePdfAction() {
   };
 
   const downloadClicks = [];
+  const blobs = [];
+  const createObjectURL = URL.createObjectURL;
+  URL.createObjectURL = (blob) => {
+    blobs.push(blob);
+    return createObjectURL(blob);
+  };
   globalThis.document = {
     body: { appendChild() {} },
     createElement() {
@@ -21582,41 +22195,41 @@ async function testSavePdfAction() {
     assert.strictEqual(saved.ok, true);
     assert.strictEqual(saved.detail, 'unconfirmed my-receipt.pdf (2 pages) https://example.com/receipt');
     assert.deepStrictEqual(downloadClicks, ['my-receipt.pdf']);
-    assert.ok(cdpCalls.some((c) => c.method === 'Page.printToPDF' && c.params.landscape === true && c.params.printBackground === true));
+    assert.ok(cdpCalls.some((c) => c.method === 'Page.printToPDF' && c.params.transferMode === 'ReturnAsStream'
+      && c.params.landscape === true && c.params.printBackground === true));
+    assert.deepStrictEqual(Buffer.from(await blobs[0].arrayBuffer()), samplePdf);
+    assert.deepStrictEqual(cdpCalls.find((c) => c.method === 'IO.close')?.params, { handle: 'pdf-stream' });
     assert.ok(cdp.downloads.some((d) => d.state === 'unconfirmed' && d.filename === 'my-receipt.pdf (2 pages)'));
     assert.ok(cdp.downloadDetail().includes('unconfirmed my-receipt.pdf (2 pages) https://example.com/receipt'));
 
-    const originalBufferFrom = Buffer.from;
-    let decodeCalls = 0;
-    Buffer.from = function (value, encoding, ...args) {
-      if (value === printData && encoding === 'base64') decodeCalls += 1;
-      return originalBufferFrom.call(this, value, encoding, ...args);
+    const maxBytes = 64 * 1024 + 5;
+    printData = Buffer.alloc(maxBytes * 2);
+    cdpCalls.length = 0;
+    const oversized = await cdp.savePdf(42, { maxBytes });
+    assert.deepStrictEqual(oversized, { ok: false, reason: 'size_limit_exceeded' });
+    assert.deepStrictEqual(cdpCalls.map((c) => c.method), ['Page.printToPDF', 'IO.read', 'IO.read', 'IO.close']);
+    assert.deepStrictEqual(cdpCalls.filter((c) => c.method === 'IO.read').map((c) => c.params), [
+      { handle: 'pdf-stream', size: 64 * 1024 },
+      { handle: 'pdf-stream', size: 6 },
+    ]);
+
+    onRead = (cb) => {
+      globalThis.chrome.runtime.lastError = { message: 'Reading failed' };
+      cb(undefined);
+      delete globalThis.chrome.runtime.lastError;
     };
-    try {
-      const oversized = await cdp.savePdf(42, { maxBytes: samplePdf.length - 1 });
-      assert.strictEqual(oversized.ok, false);
-      assert.strictEqual(oversized.reason, 'size_limit_exceeded');
-      assert.strictEqual(decodeCalls, 0);
+    assert.deepStrictEqual(await cdp.savePdf(42), { ok: false, reason: 'Reading failed' });
+    assert.strictEqual(cdpCalls.at(-1).method, 'IO.close');
 
-      for (const [suffix, padding] of [['\r\n', '='], ['\n', '==']]) {
-        const pdf = Buffer.from(samplePdf + suffix);
-        printData = pdf.toString('base64');
-        assert.strictEqual(printData.match(/=+$/)?.[0], padding);
+    const abort = new AbortController();
+    onRead = () => abort.abort();
+    assert.deepStrictEqual(await cdp.savePdf(42, { signal: abort.signal }), { ok: false, reason: 'CDP command aborted' });
+    assert.strictEqual(cdpCalls.at(-1).method, 'IO.close');
+    assert.deepStrictEqual(downloadClicks, ['my-receipt.pdf']);
+    assert.strictEqual(blobs.length, 1);
+    onRead = undefined;
+    printData = samplePdf;
 
-        const atLimit = await cdp.savePdf(42, { maxBytes: pdf.length });
-        assert.strictEqual(atLimit.ok, true, `padding ${padding}: exact byte limit`);
-
-        decodeCalls = 0;
-        const overLimit = await cdp.savePdf(42, { maxBytes: pdf.length - 1 });
-        assert.deepStrictEqual(overLimit, { ok: false, reason: 'size_limit_exceeded' }, `padding ${padding}: one byte over limit`);
-        assert.strictEqual(decodeCalls, 0, `padding ${padding}: oversized PDF was decoded`);
-      }
-    } finally {
-      Buffer.from = originalBufferFrom;
-      printData = sampleB64;
-    }
-
-    const createObjectURL = URL.createObjectURL;
     URL.createObjectURL = () => '';
     const downloadCount = cdp.downloads.length;
     let unsaved;
@@ -21650,6 +22263,7 @@ async function testSavePdfAction() {
     assert.strictEqual(failed.ok, false);
     assert.match(failed.reason, /Printing failed/);
   } finally {
+    URL.createObjectURL = createObjectURL;
     delete globalThis.document;
     await cdp.endSession();
     globalThis.chrome = previousChrome;
@@ -21663,11 +22277,13 @@ async function testSavePdfAction() {
     },
   };
   const loop = new AgentLoop({ cdpController: mockLoopCdp });
+  loop.abortController = new AbortController();
   loop.targetTabId = 42;
   const loopRes = await loop.executeAction({ action: 'save_pdf', landscape: false }, null);
   assert.strictEqual(loopRes.ok, true);
   assert.strictEqual(loopCalls.length, 1);
   assert.strictEqual(loopCalls[0].params.landscape, false);
+  assert.strictEqual(loopCalls[0].params.signal, loop.abortController.signal);
 
   let savePdfRepeat = nextRepeatState(null, 'same');
   savePdfRepeat = nextRepeatState({ ...savePdfRepeat, lastActionType: 'save_pdf' }, 'same');
@@ -22168,6 +22784,45 @@ async function testSaveDownloadAction() {
     assert.strictEqual(multiReadSave.ok, true);
     assert.strictEqual(multiSaved[1].content, 'hello world');
 
+    const savedSingleColumn = [];
+    let tableRows = [[''], ['value'], ['']];
+    const singleColumnLoop = new AgentLoop({
+      cdpController: {
+        extractTable: async (tabId, options) => {
+          const start = options.cursor ? Number(options.cursor.split('.')[0]) : 0;
+          return formatExtractedTable({
+            ok: true,
+            source: 'page',
+            paging: { total: tableRows.length, digest: '12345678' },
+            table: { headers: null, rows: tableRows.slice(start) },
+          }, options);
+        },
+        saveDownload: async (tabId, params) => {
+          savedSingleColumn.push(params.content);
+          return cdp.saveDownload(tabId, params);
+        },
+      },
+    });
+    singleColumnLoop.targetTabId = 42;
+    await singleColumnLoop.dispatchAction({ action: 'extract_table', maxRows: 1 }, null);
+    for (const cursor of ['1.12345678', '2.12345678']) {
+      await singleColumnLoop.dispatchAction({ action: 'extract_table', maxRows: 1, cursor }, null);
+    }
+    for (const format of ['json', 'csv', 'tsv']) {
+      const saved = await singleColumnLoop.dispatchAction({ action: 'save_download', source: 'extract_table', format }, null);
+      assert.strictEqual(saved.ok, true);
+    }
+    assert.deepStrictEqual(JSON.parse(savedSingleColumn[0]), { headers: null, rows: tableRows });
+    assert.deepStrictEqual(savedSingleColumn.slice(1), ['""\r\nvalue\r\n""', '""\r\nvalue\r\n""']);
+
+    for (const rows of [[['']], []]) {
+      tableRows = rows;
+      await singleColumnLoop.dispatchAction({ action: 'extract_table' }, null);
+      const saved = await singleColumnLoop.dispatchAction({ action: 'save_download', source: 'extract_table', format: 'json' }, null);
+      assert.strictEqual(saved.ok, true);
+      assert.deepStrictEqual(JSON.parse(savedSingleColumn.at(-1)), { headers: null, rows });
+    }
+
     const refMismatchLoop = new AgentLoop({
       cdpController: {
         extractTable: async (tabId, { cursor }) => (cursor
@@ -22292,7 +22947,23 @@ async function testSaveDownloadAction() {
     const readCdp = new CdpController();
     readCdp.withSession = async (tabId, run) => run({ tabId });
     readCdp.scopeFor = async () => ({});
-    readCdp.readFrameTexts = async () => '';
+    let frameTimesOut = false;
+    let frameTreeFails = false;
+    readCdp.sendCommand = async (_target, method) => {
+      if (method === 'Page.getFrameTree') {
+        if (frameTreeFails) throw new Error('frame tree unavailable');
+        return { frameTree: {
+          frame: { id: 'main', url: 'https://example.com/chain' },
+          childFrames: [{ frame: { id: 'child', url: 'https://example.com/frame' } }],
+        } };
+      }
+      if (method === 'Page.createIsolatedWorld') return { executionContextId: 42 };
+      assert.fail(`unexpected CDP command: ${method}`);
+    };
+    readCdp.evaluate = async () => {
+      if (frameTimesOut) throw new Error('frame read timeout');
+      return { ok: true, text: 'child frame body' };
+    };
     readCdp.evaluateScoped = async () => ({ ok: true, text: chainRead.text, source: 'page' });
     const tableCdp = new CdpController();
     tableCdp.withSession = async (tabId, run) => run({ tabId });
@@ -22343,8 +23014,35 @@ async function testSaveDownloadAction() {
     const singleReadLoop = newChainLoop(singleReadSaved);
     assert.strictEqual((await followCursor(singleReadLoop, { action: 'read', maxLength: 20000 })).length, 1);
     await singleReadLoop.dispatchAction({ action: 'save_download', source: 'read', format: 'md' }, null);
-    assert.strictEqual(chainReadSaved[0].content, chainText);
+    assert.strictEqual(chainReadSaved[0].content, `${chainText}\n[frame https://example.com/frame]\nchild frame body`);
     assert.strictEqual(chainReadSaved[0].content, singleReadSaved[0].content);
+
+    frameTimesOut = true;
+    const partialReadSaved = [];
+    const partialReadLoop = newChainLoop(partialReadSaved);
+    const partialReadPages = await followCursor(partialReadLoop, { action: 'read', maxLength: 200 });
+    assert.ok(partialReadPages.length > 1);
+    const lastPartialPage = partialReadPages.at(-1);
+    assert.strictEqual(lastPartialPage.partial, true);
+    assert.match(lastPartialPage.detail, /coverage=partial end\n/);
+    assert.match(lastPartialPage.detail, /\[읽지 못한 프레임: https:\/\/example\.com\/frame\]/);
+    assert.doesNotMatch(lastPartialPage.download.text, /읽지 못한 프레임/);
+    const partialReadSave = await partialReadLoop.dispatchAction({ action: 'save_download', source: 'read', format: 'md' }, null);
+    assert.strictEqual(partialReadSave.reason, 'incomplete_source');
+    assert.match(partialReadSave.detail, /read could not cover all frames/);
+    assert.deepStrictEqual(partialReadSaved, []);
+    frameTimesOut = false;
+
+    frameTreeFails = true;
+    const missingTreeRead = await chainReadLoop.dispatchAction({ action: 'read', maxLength: 20000 }, null);
+    assert.strictEqual(missingTreeRead.ok, true);
+    assert.strictEqual(missingTreeRead.partial, true);
+    assert.strictEqual(missingTreeRead.download.exact, false);
+    assert.strictEqual(missingTreeRead.download.text, chainText);
+    const missingTreeSave = await chainReadLoop.dispatchAction({ action: 'save_download', source: 'read', format: 'md' }, null);
+    assert.strictEqual(missingTreeSave.reason, 'incomplete_source');
+    assert.strictEqual(chainReadSaved.length, 1);
+    frameTreeFails = false;
 
     const chainTableSaved = [];
     const chainTableLoop = newChainLoop(chainTableSaved);
@@ -23835,6 +24533,30 @@ async function testResultSchemaParsingAndTypeChecks() {
   const optionalOmitted = validateStructuredAnswer('{"name":"item","count":0}', schema);
   assert.deepStrictEqual(optionalOmitted, { ok: true, value: { name: 'item', count: 0 } });
 
+  for (const [literal, expected] of [
+    ['9007199254740991', 9007199254740991],
+    ['-9007199254740991', -9007199254740991],
+    ['1299.95', 1299.95],
+    ['-0.125', -0.125],
+  ]) {
+    assert.deepStrictEqual(validateStructuredAnswer(`{"name":"item","count":${literal}}`, schema), {
+      ok: true,
+      value: { name: 'item', count: expected },
+    });
+  }
+  for (const literal of ['9007199254740992', '9007199254740993', '-9007199254740993', '9.007199254740993e15']) {
+    const result = validateStructuredAnswer(`{"name":"item","count":${literal}}`, schema);
+    assert.strictEqual(result.ok, false);
+    assert.match(result.reason, /안전한 정수 범위.*string/);
+  }
+  const nestedUnsafe = validateStructuredAnswer('{"name":"item","count":1,"meta":{"ids":[9007199254740993]}}', schema);
+  assert.strictEqual(nestedUnsafe.ok, false);
+  assert.match(nestedUnsafe.reason, /안전한 정수 범위.*string/);
+  assert.deepStrictEqual(validateStructuredAnswer('{"name":"9007199254740993","count":1}', schema), {
+    ok: true,
+    value: { name: '9007199254740993', count: 1 },
+  });
+
   const optionalNulls = validateStructuredAnswer('{"name":"item","count":0,"active":null,"items":["x"],"meta":null}', schema);
   assert.deepStrictEqual(optionalNulls, { ok: true, value: { name: 'item', count: 0, items: ['x'] } });
 
@@ -24125,6 +24847,7 @@ async function testResultSchemaSecretLiteralAnswers() {
         { name: 'FLAG', value: 'true', domains: ['example.com'] },
         { name: 'YEAR', value: '2024', domains: ['example.com'] },
         { name: 'KEYNAME', value: 'leakkey', domains: ['example.com'] },
+        { name: 'MULTILINE', value: 'abc\nxyz', domains: ['example.com'] },
       ],
     });
     const schema = { fields: { done: { type: 'boolean', required: true }, year: { type: 'number', required: true } } };
@@ -24137,8 +24860,7 @@ async function testResultSchemaSecretLiteralAnswers() {
       async waitForSettle() {},
     };
     const masked = { done: '{{secret:FLAG}}', year: '{{secret:YEAR}}' };
-    const runWith = async (answers) => {
-      const queries = [];
+    const runWith = async (answers, resultSchema = schema, queries = []) => {
       const stepLogs = [];
       const loop = new AgentLoop({
         cdpController: fakeCdp,
@@ -24148,7 +24870,7 @@ async function testResultSchemaSecretLiteralAnswers() {
       const result = await loop.start({
         goal: 'Extract the flag and year',
         targetTabId: 1,
-        resultSchema: schema,
+        resultSchema,
         bridgeClient: {
           async queryAction(payload) {
             queries.push(payload);
@@ -24159,8 +24881,18 @@ async function testResultSchemaSecretLiteralAnswers() {
       return { queries, stepLogs, result };
     };
 
+    for (const name of ['prefix-leakkey-suffix', '{{secret:leakkey}}', 'abc\\nxyz']) {
+      const queries = [];
+      await assert.rejects(
+        () => runWith([], { fields: { ...schema.fields, [name]: { type: 'string' } } }, queries),
+        { name: 'RangeError', message: '결과 스키마 필드 이름에 등록한 비밀 값이 들어 있습니다. 필드 이름을 바꿔 주세요.' },
+      );
+      assert.strictEqual(queries.length, 0);
+    }
+
     const direct = await runWith(['{"done": true, "year": 2024}']);
     assert.strictEqual(direct.queries.length, 1);
+    assert.deepStrictEqual(direct.queries[0].resultSchema, schema);
     assert.strictEqual(direct.result.success, true);
     assert.deepStrictEqual(direct.result.structured, { ok: true, value: masked });
     assert.deepStrictEqual(JSON.parse(direct.result.message), masked);
@@ -24424,15 +25156,18 @@ async function testAgentLoopResultSchemaRetryAbortAndError() {
   }
 }
 
-async function testResultSchemaRunSkipsSavedReplay() {
+async function testSavedReplayHonorsExecutionScopeAndResultSchema() {
   const previousChrome = globalThis.chrome;
-  const tab = { id: 1, windowId: 1, url: 'https://example.com/task', title: 'Task' };
+  const initialUrl = 'https://example.com/task';
+  const completedUrl = 'https://example.com/complete';
+  const tab = { id: 1, windowId: 1, url: initialUrl, title: 'Task' };
   globalThis.chrome = {
     storage: previousChrome.storage,
     tabs: { get: async () => tab, query: async () => [tab] },
   };
   try {
     const makeCdp = () => {
+      tab.url = initialUrl;
       const actions = [];
       let completed = false;
       const cdp = {
@@ -24447,11 +25182,12 @@ async function testResultSchemaRunSkipsSavedReplay() {
         click: async (_tab, params) => {
           actions.push(params);
           completed = true;
+          tab.url = completedUrl;
           return { ok: true };
         },
         runPageScript: async () => ({ ok: true, detail: 'Script complete' }),
       };
-      return { actions, cdp };
+      return { actions, cdp, isCompleted: () => completed };
     };
     const recording = makeCdp();
     let recordSteps = 0;
@@ -24469,6 +25205,47 @@ async function testResultSchemaRunSkipsSavedReplay() {
     });
     assert.strictEqual(recorded.success, true);
     assert.ok(recorded.replayPath);
+
+    for (const scope of ['read-only', 'browser']) {
+      const shortcut = makeCdp();
+      const statuses = [];
+      const logs = [];
+      let queries = 0;
+      const modelActions = [
+        { action: 'click', ref: 1 },
+        { action: 'batch', actions: [{ action: 'click', ref: 1 }] },
+        { action: 'done', message: 'Read-only answer' },
+      ];
+      const result = await new AgentLoop({
+        cdpController: shortcut.cdp,
+        onStatusChange: ({ text }) => statuses.push(text),
+        onStepLog: (entry) => logs.push(entry),
+      }).start({
+        goal: 'Confirm task',
+        targetTabId: 1,
+        vision: false,
+        scope,
+        replayPath: recorded.replayPath,
+        bridgeClient: {
+          queryAction: async () => ({ success: true, action: modelActions[queries++] }),
+          stop() {},
+        },
+      });
+      assert.strictEqual(result.success, true);
+      if (scope === 'read-only') {
+        assert.strictEqual(queries, 3);
+        assert.deepStrictEqual(shortcut.actions, []);
+        assert.strictEqual(shortcut.isCompleted(), false);
+        assert.strictEqual(tab.url, initialUrl);
+        assert.ok(statuses.some((text) => text.includes('읽기 전용') && text.includes('재생하지 않고')));
+        assert.deepStrictEqual(logs.filter(({ reason }) => reason?.includes('읽기 전용 범위')).map(({ action }) => action), ['click', 'batch']);
+      } else {
+        assert.strictEqual(queries, 0);
+        assert.strictEqual(shortcut.actions.length, 1);
+        assert.strictEqual(shortcut.isCompleted(), true);
+        assert.strictEqual(tab.url, completedUrl);
+      }
+    }
 
     const replay = makeCdp();
     const queries = [];
@@ -24508,6 +25285,7 @@ const TEST_SUITES = [
     testParallelChildFrameReadingAndDeterministicOrder,
     testChildFrameResolutionBudgetAndOrder,
     testQueryDistinctCrossOriginFrames,
+    testNestedFrameInChildSession,
     testWaitHiddenReportsUnreadChildFrames,
     testWaitHiddenTimesOutStalledChildFrame,
     testEmptyBlankFramesDoNotConsumeBlankCap,
@@ -24612,6 +25390,7 @@ const TEST_SUITES = [
     testAcknowledgeDialogKeepsPendingStateOnFailure,
     testOopifDialogUsesOpeningSessionAndKeepsNextDialog,
     testDialogOpeningRacesInputAndAvoidsEvaluateOnSnapshot,
+    testUploadFailsFastOnOpenDialogWhileReadMainDocumentStillWorks,
     testPopupTabDialogDetectionAndCleanup,
     testConcurrentMainAndPopupDialogsKeepRemainingPending,
     testSameTabReentryDoesNotDropPopupAttach,
@@ -24798,7 +25577,7 @@ const TEST_SUITES = [
     testResultSchemaSecretLiteralAnswers,
     testResultSchemaSecretFailureReasons,
     testAgentLoopResultSchemaRetryAbortAndError,
-    testResultSchemaRunSkipsSavedReplay,
+    testSavedReplayHonorsExecutionScopeAndResultSchema,
   ]],
 ];
 

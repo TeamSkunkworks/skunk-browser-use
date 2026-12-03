@@ -10,6 +10,7 @@ const LOGIN_FAILURE_KEYS = Object.freeze({
   timeout: ['diag.login.timeout', 'diag.login.timeoutGuidance'],
   noModels: ['diag.login.noModels', 'diag.login.noModelsGuidance'],
   unsupported: ['diag.login.unsupported', 'conn.unsupported.text'],
+  incompatible: ['diag.login.unsupported', 'conn.incompatible.text'],
   backendMismatch: ['conn.backendMismatch', 'diag.status.guidance'],
 });
 
@@ -27,23 +28,24 @@ async function connectBridge(bridgeClient, connect) {
   }
 }
 
-function bridgeRow(connected) {
+function bridgeRow(connected, extensionId) {
   return connected
     ? row('bridge', 'ok', t('diag.bridge.connected'))
-    : row('bridge', 'fail', t('diag.bridge.disconnected'), t('diag.bridge.guidance'));
+    : row('bridge', 'fail', t('diag.bridge.disconnected'), `${t('diag.bridge.guidance')} ${t('diag.bridge.extensionId', { extensionId })}`);
 }
 
-async function tokenRow(bridgeClient, fetchBridgeToken, connected) {
-  if (connected) return row('token', 'ok', t('diag.token.match'));
+async function tokenStatus(bridgeClient, fetchBridgeToken, connected) {
+  if (connected) return ['ok', 'diag.token.match'];
   let served;
   try {
     served = await fetchBridgeToken();
   } catch {
     served = null;
   }
-  if (served === null) return row('token', 'skip', t('diag.token.unknown'));
-  if (typeof served === 'string' && served === bridgeClient.token) return row('token', 'ok', t('diag.token.match'));
-  return row('token', 'fail', t('diag.token.mismatch'), t('diag.token.guidance'));
+  if (served === null) return ['skip', 'diag.token.unknown'];
+  if (served?.denied) return ['fail', 'diag.token.denied'];
+  if (typeof served === 'string' && served === bridgeClient.token) return ['ok', 'diag.token.match'];
+  return ['fail', 'diag.token.mismatch', 'diag.token.guidance'];
 }
 
 function statusGuidance(status, guidance) {
@@ -134,6 +136,7 @@ export async function runConnectionDiagnostics({
   bridgeClient,
   connect,
   fetchBridgeToken,
+  extensionId,
   checkStatus,
   historyStore,
   backend,
@@ -145,18 +148,21 @@ export async function runConnectionDiagnostics({
   if (connected && !status) status = await checkStatus({ force: false });
   const cliBackend = status?.backend || backend;
   const params = { cli: agentCliName(cliBackend), pathEnv: agentCliPathEnv(cliBackend) };
-  const [token, run] = await Promise.all([
-    tokenRow(bridgeClient, fetchBridgeToken, connected),
+  const [[tokenState, tokenValueKey, tokenGuidanceKey], run] = await Promise.all([
+    tokenStatus(bridgeClient, fetchBridgeToken, connected),
     readRuns(historyStore),
   ]);
-  return [
-    bridgeRow(connected),
-    token,
-    connected ? cliPathRow(status, params) : skippedRow('agyPath', params),
-    connected ? cliLoginRow(status, params) : skippedRow('agyLogin', params),
-    usageRow(run),
-    budgetRow(run, tokenBudget),
-  ];
+  return {
+    connected,
+    rows: () => [
+      bridgeRow(connected, extensionId),
+      row('token', tokenState, t(tokenValueKey), tokenGuidanceKey ? t(tokenGuidanceKey) : ''),
+      connected ? cliPathRow(status, params) : skippedRow('agyPath', params),
+      connected ? cliLoginRow(status, params) : skippedRow('agyLogin', params),
+      usageRow(run),
+      budgetRow(run, tokenBudget),
+    ],
+  };
 }
 
 function diagnosticRow(item, doc) {

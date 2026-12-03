@@ -51,7 +51,7 @@ export function createInteractionScope() {
   function topmostAt(doc, x, y) {
     let hit = doc.elementFromPoint(x, y);
     let inner = hit?.shadowRoot?.elementFromPoint(x, y);
-    while (inner) {
+    while (inner && inner !== hit) {
       hit = inner;
       inner = hit.shadowRoot?.elementFromPoint(x, y);
     }

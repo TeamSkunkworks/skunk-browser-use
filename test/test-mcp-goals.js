@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { AgentLoop } from '../extension/agent/agent-loop.js';
+import { CdpController } from '../extension/agent/cdp-controller.js';
+import { actionSchemaFor, buildObservation, buildSessionPreamble } from '../bridge/agy-client.js';
 import { normalizeMcpAllowedHosts } from '../extension/mcp-policy.js';
 import { createMcpRunController, handleMcpPanelRequest } from '../extension/mcp-panel.js';
 
@@ -43,6 +45,10 @@ function harness(t, { getStorage = async () => ({}) } = {}) {
   };
   t.after(() => { globalThis.chrome = previous; });
   const cdp = {
+    async readMainDocument(id) {
+      const { url } = await getTab(id);
+      return { id: `${id}:${url}`, url };
+    },
     async takeSnapshot(id) {
       calls.snapshots.push(id);
       return { url: (await getTab(id)).url, title: 'Target', visibleText: 'Page text', interactiveElements: [{ ref: 1, tag: 'button', text: 'Continue' }] };
@@ -67,6 +73,84 @@ function harness(t, { getStorage = async () => ({}) } = {}) {
     run: (options = {}) => loop.start({ goal: 'Read the page', targetTabId: 1, bridgeClient: bridge, mcpGoal: true, scope: 'full', vision: true, screenToModel: true, runId: 'reserved-goal', ...options }),
   };
 }
+
+function dialogFixture(t, allowedHosts = []) {
+  const { loop } = harness(t);
+  const cdp = new CdpController();
+  const answers = [];
+  let emit;
+  globalThis.chrome.runtime = { lastError: null };
+  globalThis.chrome.debugger = {
+    attach: async () => {},
+    detach: async () => {},
+    onEvent: {
+      addListener(listener) { emit = listener; },
+      removeListener() {},
+    },
+    sendCommand(target, method, params, callback) {
+      if (method === 'Page.handleJavaScriptDialog') answers.push({ target, params });
+      callback({});
+    },
+  };
+  Object.assign(loop, { cdpController: cdp, mcpGoal: true, mcpAllowedHosts: allowedHosts, initialTabId: 1, targetTabId: 1 });
+  return {
+    loop, cdp, answers,
+    open(target, url, message) {
+      emit(target, 'Page.javascriptDialogOpening', { type: 'prompt', url, message });
+    },
+    async query() {
+      const snapshot = await loop.observePage();
+      return loop.buildActionQuery(snapshot, {}, '', {});
+    },
+  };
+}
+
+test('current-tab MCP goals can observe and answer a dialog on the starting tab', async (t) => {
+  const fixture = dialogFixture(t);
+  await fixture.loop.ensureDebugger(1);
+  fixture.open({ tabId: 1 }, 'https://example.com/start', 'Starting tab prompt');
+
+  const query = await fixture.query();
+  assert.equal(query.dialogMessage, 'Starting tab prompt');
+  assert.equal(query.dialogType, 'prompt');
+  assert.equal((await fixture.loop.dispatchAction({ action: 'dialog', accept: true, text: 'answer' })).ok, true);
+  assert.deepEqual(fixture.answers, [{ target: { tabId: 1 }, params: { accept: true, promptText: 'answer' } }]);
+});
+
+test('current-tab MCP goals hide and cannot answer a popup dialog even on the same host', async (t) => {
+  const fixture = dialogFixture(t);
+  await fixture.loop.ensureDebugger(1);
+  const popupUrl = 'https://example.com/popup-private';
+  fixture.open({ tabId: 1 }, 'https://example.com/start', 'Starting tab prompt');
+  assert.equal((await fixture.query()).dialogMessage, 'Starting tab prompt');
+  fixture.cdp.popupTabs.add(2);
+  fixture.open({ tabId: 2 }, popupUrl, 'Private popup prompt');
+
+  const denied = { ok: false, reason: 'mcp_tab_not_allowed' };
+  assert.deepEqual(await fixture.loop.dispatchAction({ action: 'dialog', accept: false }), denied);
+  const query = await fixture.query();
+  assert.match(query.snapshotText, /outside the MCP target scope/);
+  assert.equal(query.dialogMessage, '');
+  assert.doesNotMatch(JSON.stringify(query), /Private popup prompt|popup-private/);
+  assert.deepEqual(await fixture.cdp.withSession(1, (target) => fixture.cdp.sendCommand(target, 'Runtime.evaluate')), denied);
+  assert.deepEqual(fixture.answers, []);
+});
+
+test('MCP host limits use the dialog source, not the allowed top-level tab URL', async (t) => {
+  const fixture = dialogFixture(t, ['example.com']);
+  await fixture.loop.ensureDebugger(1);
+
+  for (const url of ['https://other.example/frame-private', undefined]) {
+    fixture.open({ tabId: 1, sessionId: 'child-frame' }, url, 'Private frame prompt');
+    const query = await fixture.query();
+    assert.match(query.snapshotText, /mcp_host_not_allowed/);
+    assert.doesNotMatch(JSON.stringify(query), /Private frame prompt|frame-private/);
+    assert.deepEqual(await fixture.loop.dispatchAction({ action: 'dialog', accept: false }), {
+      ok: false, reason: 'mcp_host_not_allowed',
+    });
+  }
+  assert.deepEqual(fixture.answers, []);
+});
 
 test('goal arguments reject unsafe limits and hosts before submitting', async () => {
   let submissions = 0;
@@ -184,6 +268,84 @@ test('goal runs retain reserved identity and never capture either panel or model
   }
 });
 
+test('a page tool reaches the interactive model but not the MCP goal model', async (t) => {
+  const h = harness(t);
+  const discovery = [];
+  const takeSnapshot = h.cdp.takeSnapshot;
+  h.cdp.takeSnapshot = async (id, { discoverSiteTools }) => {
+    discovery.push(discoverSiteTools);
+    return { ...await takeSnapshot(id), siteTools: ['add_to_cart'] };
+  };
+  assert.equal((await h.run({ mcpGoal: false, vision: false, screenToModel: false })).success, true);
+  assert.equal((await h.run()).success, true);
+  assert.deepEqual(discovery, [true, false]);
+  const [interactive, restricted] = h.queries;
+  assert.match(buildObservation(interactive), /add_to_cart/);
+  assert.match(buildObservation(interactive), /Prefer call_tool/);
+  assert.equal(restricted.siteTools, undefined);
+  assert.doesNotMatch(buildObservation({ ...interactive, mcpAllowedHosts: [] }), /add_to_cart|call_tool/);
+});
+
+test('MCP action guidance and schemas distinguish current-tab runs from allowlisted runs', () => {
+  const denied = ['list_tools', 'call_tool', 'upload', 'javascript', 'save_pdf', 'save_download'];
+  const tabChanges = ['navigate', 'switch_tab', 'new_tab', 'close_tab', 'history'];
+  for (const mcpAllowedHosts of [[], ['example.com']]) {
+    const { properties } = actionSchemaFor('browser', mcpAllowedHosts);
+    const batch = properties.actions.items.properties.action.enum;
+    const prompt = buildSessionPreamble({ goal: 'Read', scope: 'browser', mcpAllowedHosts });
+    for (const action of denied) {
+      assert.ok(!properties.action.enum.includes(action), action);
+      assert.ok(!batch.includes(action), action);
+      assert.doesNotMatch(prompt, new RegExp(`\\b${action}\\b`));
+    }
+    assert.ok(batch.includes('click'));
+    for (const action of tabChanges) {
+      assert.equal(properties.action.enum.includes(action), mcpAllowedHosts.length > 0, action);
+      assert.equal(prompt.includes(`- ${action} {`), mcpAllowedHosts.length > 0, action);
+    }
+    if (mcpAllowedHosts.length) {
+      assert.deepEqual(properties.go.enum, ['reload']);
+      assert.match(prompt, /example\.com/);
+      assert.doesNotMatch(prompt, /go is back|chrome:\/\//);
+    } else {
+      assert.equal(properties.go, undefined);
+    }
+  }
+  assert.ok(actionSchemaFor('browser').properties.action.enum.includes('call_tool'));
+  assert.ok(actionSchemaFor('browser').properties.actions.items.properties.action.enum.includes('upload'));
+});
+
+test('MCP destination schema accepts HTTP(S) URLs only at exact allowlisted hosts', () => {
+  const hosts = normalizeMcpAllowedHosts(['Example.com', '192.0.2.1', '[2001:db8::1]']);
+  const { pattern } = actionSchemaFor('browser', hosts).properties.url;
+  assert.equal(typeof pattern, 'string');
+  const urlPattern = new RegExp(pattern);
+  for (const url of [
+    'https://example.com',
+    'HTTP://EXAMPLE.COM:8080/path',
+    'https://example.com?next=https://other.test',
+    'https://192.0.2.1#section',
+    'https://[2001:DB8::1]:8443/',
+  ]) {
+    assert.match(url, urlPattern);
+  }
+  for (const url of [
+    'https://other.test/',
+    'https://example.com.other.test/',
+    'https://sub.example.com/',
+    'https://exampleXcom/',
+    'https://example.com@other.test/',
+    'https://user@example.com/',
+    'https://example.com:443@other.test/',
+    'https://[2001:db8::2]/',
+    'ftp://example.com/',
+    '//example.com/',
+  ]) {
+    assert.doesNotMatch(url, urlPattern);
+  }
+  assert.equal(actionSchemaFor('browser').properties.url.pattern, undefined);
+});
+
 test('MCP allowed hosts do not bypass risky-action confirmation', async (t) => {
   const h = harness(t);
   h.cdp.takeSnapshot = async (id) => {
@@ -200,6 +362,14 @@ test('MCP allowed hosts do not bypass risky-action confirmation', async (t) => {
   assert.equal(result.success, false);
   assert.deepEqual(prompts, ['risky_click']);
   assert.deepEqual(h.calls.clicks, []);
+});
+
+test('protected observation stops before querying the model when the document ID is missing', async (t) => {
+  const h = harness(t);
+  h.cdp.readMainDocument = async (id) => ({ url: h.tabs.get(id).url });
+
+  await assert.rejects(h.run({ confirmRiskyActions: true }), /관찰할 문서를 확인하지 못했습니다/);
+  assert.deepEqual(h.queries, []);
 });
 
 test('stop during initial vault refresh cannot reset the reserved run into executing', async (t) => {

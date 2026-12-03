@@ -24,6 +24,7 @@ import {
   resolveModelAndEffort,
   spawnAgy,
 } from './agy-client.js';
+import { stopCliGroup } from './cli-process-group.js';
 import { devLog } from './dev-log.js';
 import {
   diffElementLines,
@@ -282,11 +283,13 @@ process.once('exit', () => {
 });
 
 export class AgentSession {
-  constructor({ backend, model, effort, goal, threadContext, runId, conversationId, scope, attachments = [], revived = false, reanchored = false, screenToModel = false, userInstructions = '' } = {}) {
+  constructor({ backend, model, effort, goal, threadContext, runId, conversationId, scope, mcpAllowedHosts, attachments = [], revived = false, reanchored = false, screenToModel = false, userInstructions = '' } = {}) {
     this.backend = backend;
+    this.inlineImages = backend === 'claude';
     this.model = model || '';
     this.effort = effort || (backend === 'agy' ? 'low' : undefined);
     this.scope = normalizeExecScope(scope);
+    this.mcpAllowedHosts = mcpAllowedHosts;
     this.goal = goal || '';
     this.userInstructions = normalizeUserInstructions(userInstructions);
     this.threadContext = threadContext || [];
@@ -316,7 +319,6 @@ export class AgentSession {
     this.screenToModel = Boolean(screenToModel);
     this.screenFrames = 0;
     this.lastScreenshot = null;
-    this.lastScreenFile = '';
     this.turns = 0;
     this.lastUrl = '';
     this.activeSiteNoteHost = '';
@@ -365,7 +367,7 @@ export class AgentSession {
     } catch (err) {
       console.warn(`Failed to write PID file in ${this.dir}:`, err);
     }
-    this.writeAttachments();
+    if (!this.inlineImages) this.writeAttachments();
   }
 
   writeAttachments() {
@@ -393,15 +395,17 @@ export class AgentSession {
     let screenFile = '';
     if (params?.screenshot) {
       if (!this.screenToModel || !this.viewsImages) throw new AgySessionError('Screen capture requires a session that can view images', 'AGY_SCREEN_UNSUPPORTED');
-      if (params.screenshot !== this.lastScreenshot) {
+      const newFrame = params.screenshot !== this.lastScreenshot;
+      if (newFrame) {
         if (this.screenFrames >= MODEL_SCREEN_MAX_FRAMES_PER_RUN) throw new AgySessionError('Screen capture limit reached for this run', 'AGY_SCREEN_LIMIT');
         if (!modelScreenFrameFits(params.screenshot.data)) throw new AgySessionError('Screen capture exceeds the model frame size limit', 'AGY_SCREEN_TOO_LARGE');
         this.screenFrames += 1;
         this.lastScreenshot = params.screenshot;
-        this.lastScreenFile = `screen-${this.screenFrames}.jpg`;
-        fs.writeFileSync(path.join(this.dir, this.lastScreenFile), Buffer.from(params.screenshot.data, 'base64'));
       }
-      screenFile = this.lastScreenFile;
+      screenFile = `screen-${this.screenFrames}.jpg`;
+      if (newFrame && !this.inlineImages) {
+        fs.writeFileSync(path.join(this.dir, screenFile), Buffer.from(params.screenshot.data, 'base64'));
+      }
     }
     const lastHistoryAction = Array.isArray(params?.history) && params.history.length > 0
       ? params.history[params.history.length - 1]?.action
@@ -439,7 +443,7 @@ export class AgentSession {
     const attachmentFiles = this.introduced ? [] : userImageFileNames(this.attachments);
     const parts = [{
       kind: 'observation',
-      text: buildObservation({ ...params, compactText, seenStep, pageUnchanged, unchangedSinceStep: this.pageStep, textUnchanged, textSinceStep: this.textStep, elementDelta, screenFile, nativeImages, shownLogFailures, previousTurnDiscarded, siteNote: observationSiteNote, droppedSiteNoteHost }),
+      text: buildObservation({ ...params, mcpAllowedHosts: this.mcpAllowedHosts, compactText, seenStep, pageUnchanged, unchangedSinceStep: this.pageStep, textUnchanged, textSinceStep: this.textStep, elementDelta, screenFile, nativeImages, shownLogFailures, previousTurnDiscarded, siteNote: observationSiteNote, droppedSiteNoteHost }),
     }];
     if (!this.introduced) {
       let sessionNote;
@@ -455,6 +459,7 @@ export class AgentSession {
           threadContext: this.threadContext,
           sessionNote,
           scope: this.scope,
+          mcpAllowedHosts: this.mcpAllowedHosts,
           attachmentFiles,
           nativeImages,
           userInstructions: this.userInstructions,
@@ -499,7 +504,11 @@ export class AgentSession {
         this.shownLogFailures = logFailureLines(params);
       }, meta || { step: params?.step, attempt: 1 }, {
         planOnly: params?.planOnly === true,
-        imagePaths: nativeImages ? [...attachmentFiles, ...(screenFile ? [screenFile] : [])].map((file) => path.join(this.dir, file)) : [],
+        imageInput: this.inlineImages
+          ? { images: [...(this.introduced ? [] : this.attachments), ...(screenFile ? [params.screenshot] : [])] }
+          : nativeImages
+            ? { imagePaths: [...attachmentFiles, ...(screenFile ? [screenFile] : [])].map((file) => path.join(this.dir, file)) }
+            : undefined,
       });
     } catch (err) {
       abandoned = true;
@@ -533,11 +542,12 @@ export class AgentSession {
     );
   }
 
-  async exchange(parts, signal, onWritten, meta, { planOnly = false, imagePaths = [] } = {}) {
+  async exchange(parts, signal, onWritten, meta, { planOnly = false, imageInput } = {}) {
     const sentAt = Date.now();
     let usage = null;
+    const timing = { readyAt: 0, startupMs: 0 };
     try {
-      const event = await this.sendTurn(parts, signal, onWritten, meta, imagePaths);
+      const event = await this.sendTurn(parts, signal, onWritten, meta, imageInput, timing);
       usage = this.readTurnUsage(event);
       const reasoning = event?.reasoning || '';
       logReasoning(reasoning, usage, meta, this.runId, this.backend);
@@ -561,10 +571,15 @@ export class AgentSession {
         throw new Error(error);
       }
       this.turns += 1;
-      return { action, usage, reasoning, modelMs: Date.now() - Math.max(sentAt, this.initAt) };
+      return { action, usage, reasoning, startupMs: timing.startupMs, modelMs: Date.now() - Math.max(sentAt, this.initAt, timing.readyAt) };
     } catch (err) {
       err.usage = usage || err.usage || null;
-      err.modelMs = Date.now() - (this.backend === 'agy' ? sentAt : Math.max(sentAt, this.initAt));
+      const endedAt = Date.now();
+      const failedStartupAt = timing.failedStartupAt;
+      err.startupMs = failedStartupAt === undefined ? timing.startupMs : Math.max(0, endedAt - failedStartupAt);
+      err.modelMs = failedStartupAt !== undefined
+        ? 0
+        : endedAt - (this.backend === 'agy' ? sentAt : Math.max(sentAt, this.initAt, timing.readyAt));
       throw err;
     }
   }
@@ -572,7 +587,8 @@ export class AgentSession {
   async ask(params, signal, { sessionMs = () => 0, carried = null } = {}) {
     let usage = carried?.usage || null;
     let modelMs = carried?.modelMs || 0;
-    const spent = (err) => Object.assign(err, { usage, modelMs });
+    let startupMs = 0;
+    const spent = (err) => Object.assign(err, { usage, modelMs, startupMs });
     if (signal?.aborted) throw spent(new AgySessionError('Operation aborted by user', 'AGY_SESSION_ABORTED'));
     let lastError = null;
     this.observedProc = null;
@@ -586,7 +602,7 @@ export class AgentSession {
         else if (this.observedProc && this.observedProc === this.transportIdentity) turn = await this.retry(lastError.message, signal, meta, { planOnly });
         else turn = await this.turn({ ...params, previousError: lastError.message }, signal, meta);
         const totalUsage = addUsage(usage, turn.usage);
-        const timings = { sessionMs: sessionMs(), modelMs: modelMs + turn.modelMs };
+        const timings = { sessionMs: sessionMs() + startupMs + turn.startupMs, modelMs: modelMs + turn.modelMs };
         const settings = this.modelSettings;
         devLog(`${this.backend} action (step ${params?.step ?? '?'}, attempt ${attempt + 1})`, JSON.stringify(turn.action), {
           kind: 'action',
@@ -612,6 +628,7 @@ export class AgentSession {
       } catch (err) {
         usage = addUsage(usage, err.usage);
         modelMs += err.modelMs || 0;
+        startupMs += err.startupMs || 0;
         if (signal?.aborted || err instanceof AgySessionError) throw spent(err);
         lastError = err;
       }
@@ -623,7 +640,7 @@ export class AgentSession {
       attempt: 3,
       runId: this.runId,
       usage,
-      timings: { sessionMs: sessionMs(), modelMs },
+      timings: { sessionMs: sessionMs() + startupMs, modelMs },
       toConsole: false,
     });
     throw spent(new Error(finalError));
@@ -641,6 +658,9 @@ export class AgentSession {
 }
 
 export class AgySession extends AgentSession {
+  #exitedProc;
+  #closing;
+
   constructor(options = {}) {
     super({ ...options, backend: 'agy' });
     const { agyPath, isolateHome = isolateHomeEnabled() } = options;
@@ -671,35 +691,46 @@ export class AgySession extends AgentSession {
   }
 
   async close() {
+    const closing = this.#closing ??= this.#closeProcess();
+    await closing;
+    if (this.#closing === closing) this.#closing = null;
+  }
+
+  async #closeProcess() {
     const proc = this.proc;
     this.proc = null;
     this.dead = true;
     this.discardedResults = 0;
     this.rejectWaiters(new AgySessionError('agy session ended'));
-    if (proc) {
-      try { proc.stdin?.end(); } catch (err) { console.error('Failed to end proc stdin:', err); }
-      try { killProcessTree(proc); } catch (err) { console.error('Failed to kill proc:', err); }
-      if (typeof proc.once === 'function') {
-        await new Promise((resolve) => {
-          if (proc.exitCode !== null || proc.signalCode != null) {
-            resolve();
-            return;
-          }
-          const timer = setTimeout(() => onDone(), 3000);
-          const onDone = () => {
-            clearTimeout(timer);
-            proc.off('exit', onDone);
-            proc.off('close', onDone);
-            resolve();
-          };
-          proc.once('exit', onDone);
-          proc.once('close', onDone);
-        });
+    try {
+      if (proc) {
+        try { proc.stdin?.end(); } catch (err) { console.error('Failed to end proc stdin:', err); }
       }
-      proc.stdout?.destroy();
-      proc.stderr?.destroy();
+      const groupExit = stopCliGroup(proc ?? this.#exitedProc);
+      if (groupExit) {
+        await groupExit;
+      } else if (proc) {
+        killProcessTree(proc);
+        if (typeof proc.once === 'function' && proc.exitCode === null && proc.signalCode == null) {
+          await new Promise((resolve) => {
+            const timer = setTimeout(() => onDone(), 3000);
+            const onDone = () => {
+              clearTimeout(timer);
+              proc.off('exit', onDone);
+              proc.off('close', onDone);
+              resolve();
+            };
+            proc.once('exit', onDone);
+            proc.once('close', onDone);
+          });
+        }
+      }
+    } finally {
+      proc?.stdout?.destroy();
+      proc?.stderr?.destroy();
+      this.#exitedProc = null;
+      await super.close();
     }
-    await super.close();
   }
 
   args() {
@@ -708,7 +739,7 @@ export class AgySession extends AgentSession {
     const args = [
       '--input-format', 'stream-json',
       '--output-format', 'stream-json',
-      '--json-schema', JSON.stringify(actionSchemaFor(this.scope)), // Fixed at spawn: shared sessions advertise plan on all turns; normal turns reject it and may retry.
+      '--json-schema', JSON.stringify(actionSchemaFor(this.scope, this.mcpAllowedHosts)), // Fixed at spawn: shared sessions advertise plan on all turns; normal turns reject it and may retry.
       '--disable-slash-commands',
       '--effort', effort,
       '--agent', BRIDGE_AGENT_NAME,
@@ -719,6 +750,7 @@ export class AgySession extends AgentSession {
 
   async start() {
     try {
+      this.#closing = null;
       this.prepareDirectory();
       this.writeAgentDefinition();
       this.dead = false;
@@ -766,6 +798,7 @@ export class AgySession extends AgentSession {
           this.parts = [];
         }
         this.pendingCr = false;
+        this.#exitedProc = proc;
         this.proc = null;
         while (this.waiters[0]?.drainedResult) {
           const waiter = this.waiters[0];

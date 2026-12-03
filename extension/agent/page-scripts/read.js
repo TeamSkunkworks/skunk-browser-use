@@ -12,6 +12,8 @@ export function buildFindScript(query, storedSecretValues = []) {
     if (!needle) return { ok: false, reason: 'empty' };
     const SKIPPED_TEXT_PARENTS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'CANVAS', 'VIDEO', 'AUDIO', 'IFRAME']);
     function textHolderVisible(el) {
+      const style = computedStyleOf(el);
+      if (style && (hiddenStyle(style) || style.opacity === '0' || visibilityHidden(el))) return false;
       if (typeof el.checkVisibility !== 'function') return true;
       try { return el.checkVisibility({ visibilityProperty: true, checkVisibilityCSS: true, checkOpacity: true }); } catch (e) { return true; }
     }
@@ -27,6 +29,7 @@ export function buildFindScript(query, storedSecretValues = []) {
         if (!holder || SKIPPED_TEXT_PARENTS.has(holder.tagName)) continue;
         if (isSensitiveValueControl(holder) || hasInheritedSensitiveAncestor(holder)) continue;
         if (String(node.data || '').length < needle.length) continue;
+        if (insideClosedDetails(node)) continue;
         const text = maskSensitivePlainText(String(node.data || '').replace(/\\s+/g, ' '));
         const at = text.toLowerCase().indexOf(needle);
         if (at >= 0) { const from = Math.max(0, at - 20); const low = text.charCodeAt(from); const start = from > 0 && low >= 0xDC00 && low <= 0xDFFF ? from - 1 : from; texts.push({ holder, slot: node.assignedSlot || null, text: text.slice(start) }); }
@@ -35,7 +38,7 @@ export function buildFindScript(query, storedSecretValues = []) {
     function walk(root, acc, texts) {
       if (!root || typeof root.querySelectorAll !== 'function') return;
       let nodes = [];
-      nodes = ignoreError(() => Array.from(root.querySelectorAll('a,area,button,input,textarea,select,h1,h2,h3,h4,p,li,label,[role],[data-agy-ref]')), []);
+      nodes = ignoreError(() => Array.from(root.querySelectorAll('a,area,button,input,textarea,select,summary,h1,h2,h3,h4,p,li,label,[role],[data-agy-ref]')), []);
       for (const el of nodes) acc.push(el);
       collectTextHolders(root, texts);
       let hosts = [];
@@ -50,8 +53,9 @@ export function buildFindScript(query, storedSecretValues = []) {
     }
     function listable(el) {
       if (!ignoreError(() => el.matches(${JSON.stringify(INTERACTIVE_QUERY)}), false)) return false;
-      const box = elementRectOf(el);
-      return box.width > 0 && box.height > 0;
+      const layoutEl = imageMapHostOf(el) || el;
+      if (insideClosedDetails(layoutEl) || (layoutEl !== el && el.hasAttribute?.('hidden'))) return false;
+      return hasLayoutBox(layoutEl, elementRectOf(el));
     }
     function computedNameOf(el, embeddedValues = true) {
       if (!listable(el)) return '';
@@ -63,29 +67,17 @@ export function buildFindScript(query, storedSecretValues = []) {
       const flags = sensitiveValueFlags(el, computedNameOf(el, false));
       return isSensitiveValue(flags) || attrOf(el, 'type').toLowerCase() === 'password';
     }
-    const sensitiveDescendantCache = new WeakMap();
-    function hasSensitiveDescendant(root) {
-      if (!root || typeof root !== 'object') return false;
-      if (sensitiveDescendantCache.has(root)) return sensitiveDescendantCache.get(root);
-      let found = false;
-      const stack = Array.from(childNodesOf(root) || []);
-      while (stack.length) {
-        const node = stack.pop();
-        if (!node || node.nodeType !== 1) continue;
-        if (isSensitiveValueControl(node)) {
-          found = true;
-          break;
-        }
-        for (const child of childNodesOf(node) || []) stack.push(child);
-      }
-      sensitiveDescendantCache.set(root, found);
-      return found;
-    }
-    function safeContainerText(node) {
+    function safeContainerText(node, parentShown = true) {
       if (!node) return '';
-      if (node.nodeType === 3) return node.textContent || '';
+      if (node.nodeType === 3) return parentShown ? node.textContent || '' : '';
       if (node.nodeType !== 1 || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/i.test(node.tagName || '') || isSensitiveValueControl(node)) return '';
-      return Array.from(childNodesOf(node) || [], safeContainerText).join(' ');
+      const style = computedStyleOf(node);
+      if (style && (hiddenStyle(style) || style.opacity === '0')) return '';
+      const shown = !visibilityHidden(node);
+      if (node.tagName === 'BR') return shown ? '\\n' : '';
+      if (shown && !node.childNodes && !node.shadowRoot) return node.textContent || node.innerText || '';
+      const content = Array.from(visibleChildNodesOf(node) || [], (child) => safeContainerText(child, shown)).join('');
+      return style && ['inline', 'contents', 'inline-block'].includes(style.display) ? content : ' ' + content + ' ';
     }
     function fieldsOf(el, { maskSensitive = false, includeValue = true } = {}) {
       if (!el) return [];
@@ -102,16 +94,10 @@ export function buildFindScript(query, storedSecretValues = []) {
         const rawText = clean(el.innerText || el.textContent || '');
         return [...base, maskSensitive ? maskSensitiveText(val || rawText) : (val || rawText)];
       }
-      if (hasSensitiveDescendant(el)) {
-        const safeText = maskSensitivePlainText(clean(safeContainerText(el)));
-        return [...base, safeText, val];
-      }
-      return [
-        ...base,
-        maskSensitivePlainText(el.innerText || ''),
-        maskSensitivePlainText(el.textContent || ''),
-        val,
-      ];
+      const text = el.tagName === 'SELECT' || (!el.childNodes && !el.shadowRoot)
+        ? (el.textContent || el.innerText || '')
+        : safeContainerText(el);
+      return [...base, maskSensitivePlainText(clean(text)), val];
     }
     function blobOf(el) {
       return fieldsOf(el, { includeValue: false }).join(' ').replace(/\\s+/g, ' ').toLowerCase();
@@ -125,7 +111,7 @@ export function buildFindScript(query, storedSecretValues = []) {
     }
     function closestControlOrSelf(el) {
       for (let node = el; node; node = parentOrHost(node)) {
-        if (refOf(node)) return node;
+        if (refOf(node) && !insideClosedDetails(node) && textHolderVisible(imageMapHostOf(node) || node)) return node;
       }
       for (let node = el; node; node = parentOrHost(node)) {
         if (listable(node)) return node;
@@ -137,14 +123,17 @@ export function buildFindScript(query, storedSecretValues = []) {
     walk(document, acc, texts);
     const matches = [];
     for (const el of acc) {
-      if (blobOf(el).includes(needle)) matches.push(el);
+      const layoutEl = imageMapHostOf(el) || el;
+      if (layoutEl !== el && el.hasAttribute?.('hidden')) continue;
+      if (!insideClosedDetails(el) && textHolderVisible(layoutEl) && blobOf(el).includes(needle)) matches.push(el);
     }
     const matched = new Set(matches);
     const labels = new Map();
     for (const { holder, slot, text } of texts) {
+      if (!textHolderVisible(holder)) continue;
       const slotted = slot ? closestControlOrSelf(slot) : null;
       const target = slotted && slotted !== slot ? slotted : closestControlOrSelf(holder);
-      if (matched.has(target) || !textHolderVisible(holder)) continue;
+      if (matched.has(target)) continue;
       matched.add(target);
       matches.push(target);
       labels.set(target, text);
@@ -187,33 +176,22 @@ export function buildReadTextScript(ref, storedSecretValues = []) {
       ${labelHelpersSource(storedSecretValues)}
       ${findRefSource(cleanRef)}
       const el = findRef();
-      if (!el) return { ok: false, reason: 'not_found' };
+      if (!el || insideClosedDetails(el)) return { ok: false, reason: 'not_found' };
       const tag = String(el.tagName || '').toUpperCase();
       const flags = sensitiveValueFlags(el, accessibleName(el, el.getAttribute('aria-label') || ''));
       const sensitive = isSensitiveValue(flags) || hasInheritedSensitiveAncestor(el);
-      const needsTraversal = Boolean(el.shadowRoot) || Array.from(el.querySelectorAll?.('*') || [])
-        .some((node) => node.shadowRoot || isSensitiveValueControl(node));
+      const needsTraversal = tag === 'DETAILS' || Boolean(el.shadowRoot) || Array.from(el.querySelectorAll?.('*') || [])
+        .some((node) => node.tagName === 'DETAILS' || node.shadowRoot || isSensitiveValueControl(node));
       function shadowAwareText(node, parentShown = true) {
         if (node.nodeType === 3) return parentShown ? (node.textContent || '') : '';
         if (node.nodeType !== 1 || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/i.test(node.tagName || '')) return '';
         if (node !== el && (/^(SELECT|DATALIST|OPTION|INPUT)$/i.test(node.tagName || '') || isSensitiveValueControl(node))) return '';
         const style = getComputedStyle(node);
-        if (style.display === 'none' || style.contentVisibility === 'hidden') return '';
+        if (hiddenStyle(style) || style.opacity === '0') return '';
         const shown = style.visibility === 'visible';
         if (node.tagName === 'BR') return shown ? '\\n' : '';
         const block = shown && !['inline', 'contents', 'inline-block'].includes(style.display);
-        let children = node.childNodes;
-        if (node.shadowRoot) {
-          children = node.shadowRoot.childNodes;
-        } else if (node.tagName === 'SLOT' && typeof node.assignedNodes === 'function') {
-          const assigned = node.assignedNodes({ flatten: true });
-          if (assigned.length) children = assigned;
-        }
-        if (node.tagName === 'DETAILS' && !node.open) {
-          const summary = Array.from(node.children).find((child) => child.tagName === 'SUMMARY');
-          children = summary ? [summary] : [];
-        }
-        return (block ? '\\n' : '') + Array.from(children, (child) => shadowAwareText(child, shown)).join('') + (block ? '\\n' : '');
+        return (block ? '\\n' : '') + Array.from(visibleChildNodesOf(node), (child) => shadowAwareText(child, shown)).join('') + (block ? '\\n' : '');
       }
       function selectText(selectEl, keepRaw = false) {
         if (!selectEl.selectedOptions) {
@@ -343,6 +321,9 @@ export function buildExtractTableScript(ref, options = {}) {
     const visible = rowNodes.filter((row) => !isPresentational(row) && !isHiddenNode(row));
     const declared = Number(el.getAttribute('aria-rowcount'));
     const declaredRows = Number.isInteger(declared) && declared >= 1 ? declared : null;
+    const columnCount = Number(el.getAttribute('aria-colcount'));
+    const declaredColumns = Number.isInteger(columnCount) && (columnCount >= 1 || columnCount === -1) ? columnCount : null;
+    let missingColumns = declaredColumns === -1;
     const indices = visible.map(rowIndexOf);
     let renderedOnly = declaredRows != null && declaredRows > rowNodes.length;
     visible.forEach((row, r) => {
@@ -375,7 +356,8 @@ export function buildExtractTableScript(ref, options = {}) {
       const asHeader = headerOpen && isHeader;
       const bodyIndex = bodyCount;
       const showSpan = (rowSpan) => asHeader || (bodyIndex < windowEnd && bodyIndex + rowSpan > START);
-      let col = 0;
+      const startColumn = Number(row.getAttribute('aria-colindex'));
+      let col = Number.isInteger(startColumn) && startColumn >= 1 ? startColumn - 1 : 0;
       for (const cell of cells) {
         const colIndex = Number(cell.getAttribute('aria-colindex'));
         if (Number.isInteger(colIndex) && colIndex > 0) {
@@ -406,6 +388,8 @@ export function buildExtractTableScript(ref, options = {}) {
         const shown = showSpan(rawRowSpan) ? cellText(cell, true) : null;
         const entry = { id: r + ':' + col, text: shown ? shown.text : keyed.text, clipped: Boolean(shown && shown.clipped) };
         mix(entry.id);
+        mix(rowSpan);
+        mix(colSpan);
         mix(keyed.text);
         for (let dc = 0; dc < colSpan; dc += 1) cover[col + dc] = { remaining: rowSpan, entry };
         if (col + colSpan > width) width = col + colSpan;
@@ -413,11 +397,12 @@ export function buildExtractTableScript(ref, options = {}) {
       }
       if (cover.length > width) width = cover.length;
       const snap = [];
-      let any = false;
+      let occupiedColumns = 0;
       for (let c = 0; c < cover.length; c += 1) {
         if (!occupied(c)) continue;
+        if (c > occupiedColumns) missingColumns = true;
+        occupiedColumns += 1;
         snap[c] = cover[c].entry;
-        any = true;
       }
       for (let c = 0; c < cover.length; c += 1) {
         if (!cover[c]) continue;
@@ -425,7 +410,7 @@ export function buildExtractTableScript(ref, options = {}) {
         if (cover[c].remaining <= 0) cover[c] = null;
       }
       mix(indices[r] == null ? '' : indices[r]);
-      if (!any) return;
+      if (occupiedColumns === 0) return;
       if (asHeader) {
         headerSnaps.push(snap);
         headerAria.push(indices[r]);
@@ -446,6 +431,9 @@ export function buildExtractTableScript(ref, options = {}) {
       }
     }
     mix(declaredRows == null ? '' : declaredRows);
+    if (declaredColumns > width && !columnsBounded) missingColumns = true;
+    mix(declaredColumns == null ? '' : declaredColumns);
+    mix(missingColumns ? 1 : 0);
     mix(renderedOnly ? 1 : 0);
     mix(bodyCount);
     mix(width);
@@ -503,8 +491,11 @@ export function buildExtractTableScript(ref, options = {}) {
     const table = { headers, rows: body };
     if (bounded) table.bounded = true;
     if (columnsBounded) table.columnsBounded = true;
-    if (declaredRows != null || indices.some((index) => index != null)) {
-      table.coverage = { declaredRows, rowIndices: bodySnaps.map((snap) => snap.aria), renderedOnly };
+    if (declaredRows != null || indices.some((index) => index != null) || declaredColumns != null || missingColumns) {
+      table.coverage = { declaredRows, rowIndices: bodySnaps.map((snap) => snap.aria), renderedOnly: renderedOnly || missingColumns };
+      if (declaredColumns != null) table.coverage.declaredColumns = declaredColumns;
+      if (missingColumns) table.coverage.missingColumns = true;
+      if (missingColumns && renderedOnly) table.coverage.missingRows = true;
     }
     return { ok: true, source, table, paging: { offset: START, total: bodyCount, digest } };
   })()`;
@@ -519,18 +510,27 @@ export function buildFindSearchScript() {
     }
     ${elementShownSource(2)}
     ${refOfSource()}
-    function labelOf(el) {
+    function searchCandidateShown(el) {
+      if (!shown(el)) return false;
+      for (let node = el; node; node = node.assignedSlot || node.parentElement || node.getRootNode?.()?.host) {
+        if (computedStyleOf(node)?.opacity === '0') return false;
+      }
+      return true;
+    }
+    function labelOf(el, fallback = '') {
       const aria = el.getAttribute && el.getAttribute('aria-label');
       const placeholder = el.getAttribute && el.getAttribute('placeholder');
       const name = el.getAttribute && el.getAttribute('name');
-      return clipText(clean(accessibleName(el, aria, true) || placeholder || name || el.id || ''), 80);
+      return clipText(clean(accessibleName(el, aria, true) || fallback || placeholder || name || el.id || ''), 80);
     }
     function isField(el) {
       const tag = String(el.tagName || '').toUpperCase();
-      if (tag !== 'INPUT' && tag !== 'TEXTAREA') return false;
-      const type = ((el.getAttribute && el.getAttribute('type')) || '').toLowerCase();
-      if (['hidden', 'password', 'checkbox', 'radio', 'file', 'submit', 'button'].includes(type)) return false;
       const role = ((el.getAttribute && el.getAttribute('role')) || '').toLowerCase();
+      if (el.matches?.(':disabled') || el.getAttribute('aria-disabled') === 'true' ||
+          el.readOnly || el.getAttribute('aria-readonly') === 'true') return false;
+      if (tag !== 'INPUT' && tag !== 'TEXTAREA') return role === 'searchbox' && el.isContentEditable;
+      const type = (el.type || el.getAttribute('type') || 'text').toLowerCase();
+      if (tag === 'INPUT' && !['text', 'search', 'url', 'tel', 'email', 'number'].includes(type)) return false;
       const blob = (type + ' ' + role + ' ' + labelOf(el) + ' ' + (el.id || '')).toLowerCase();
       if (type === 'search' || role === 'searchbox') return true;
       return /search|query|keyword|검색|찾기/.test(blob);
@@ -557,10 +557,10 @@ export function buildFindSearchScript() {
     const nodes = collectNodes(document, []);
     for (const el of nodes) {
       const tag = String(el.tagName || '').toUpperCase();
-      if (isField(el) && fields.length < 5) {
+      if (fields.length < 5 && searchCandidateShown(el) && isField(el)) {
         const name = (el.getAttribute && el.getAttribute('name')) || 'q';
-        fields.push({ ref: refOf(el), label: labelOf(el), hidden: !shown(el), name });
-        if (!template && el.closest) {
+        fields.push({ ref: refOf(el), label: labelOf(el), hidden: false, name });
+        if (!template && (tag === 'INPUT' || tag === 'TEXTAREA') && el.closest) {
           const form = el.closest('form');
           const method = form && form.getAttribute ? String(form.getAttribute('method') || 'get').toLowerCase() : '';
           if (form && method !== 'post') {
@@ -584,8 +584,13 @@ export function buildFindSearchScript() {
         continue;
       }
       const role = el.getAttribute && el.getAttribute('role');
-      if ((tag === 'BUTTON' || role === 'button') && /search|검색|찾기/i.test(text) && toggles.length < 5) {
-        toggles.push({ ref: refOf(el), text });
+      const type = tag === 'INPUT' ? (el.type || el.getAttribute('type') || '').toLowerCase() : '';
+      const inputButton = type === 'button' || type === 'submit';
+      if (toggles.length < 5 && (tag === 'BUTTON' || role === 'button' || inputButton) && searchCandidateShown(el) &&
+          !el.matches?.(':disabled') && el.getAttribute('aria-disabled') !== 'true' &&
+          el.getAttribute('aria-expanded') !== 'true') {
+        const label = labelOf(el, inputButton ? clean(el.value ?? el.getAttribute('value')) : '');
+        if (/search|검색|찾기/i.test(label || text)) toggles.push({ ref: refOf(el), text: label || text });
       }
     }
     if (!template) {
@@ -604,11 +609,11 @@ export function buildFindSearchScript() {
     }
     return {
       ok: true,
-      searchable: fields.length > 0 || links.length > 0 || Boolean(template),
+      searchable: fields.length > 0 || toggles.length > 0 || links.length > 0 || Boolean(template),
       template,
       templateFrom,
       fields,
-      toggles,
+      toggles: fields.length ? [] : toggles,
       links,
     };
   })()`;

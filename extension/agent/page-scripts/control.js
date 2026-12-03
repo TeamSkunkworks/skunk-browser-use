@@ -28,10 +28,10 @@ export function buildWaitProbeScript({ ref, text, url, state } = {}) {
         if (node.nodeType === 3) return parentShown ? (node.textContent || '') : '';
         if (node.nodeType !== 1 || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/i.test(node.tagName || '')) return '';
         const style = getComputedStyle(node);
-        if (style.display === 'none' || style.contentVisibility === 'hidden') return '';
+        if (hiddenStyle(style) || style.opacity === '0' || zeroAreaClip(style)) return '';
         if (isSensitiveValueControl(node)) {
           if (isEditableElement(node)) return '';
-          const actionsOf = (parent) => Array.from(parent.childNodes, (child) => {
+          const actionsOf = (parent) => Array.from(visibleChildNodesOf(parent), (child) => {
             if (child.nodeType !== 1) return '';
             if (isActionControl(child) && !hasInheritedSensitiveAncestor(child)) return '\\n' + walk(child, style.visibility === 'visible');
             return actionsOf(child);
@@ -42,18 +42,7 @@ export function buildWaitProbeScript({ ref, text, url, state } = {}) {
         const shown = style.visibility === 'visible';
         if (node.tagName === 'BR') return shown ? '\\n' : '';
         const block = shown && !['inline', 'contents', 'inline-block'].includes(style.display);
-        let children = node.childNodes;
-        if (node.shadowRoot) {
-          children = node.shadowRoot.childNodes;
-        } else if (node.tagName === 'SLOT' && typeof node.assignedNodes === 'function') {
-          const assigned = node.assignedNodes({ flatten: true });
-          if (assigned.length) children = assigned;
-        }
-        if (node.tagName === 'DETAILS' && !node.open) {
-          const summary = Array.from(node.children).find((child) => child.tagName === 'SUMMARY');
-          children = summary ? [summary] : [];
-        }
-        return (block ? '\\n' : '') + Array.from(children, (child) => walk(child, shown)).join('') + (block ? '\\n' : '');
+        return (block ? '\\n' : '') + Array.from(visibleChildNodesOf(node), (child) => walk(child, shown)).join('') + (block ? '\\n' : '');
       }
       return walk(root);
     }
@@ -70,10 +59,12 @@ export function buildWaitProbeScript({ ref, text, url, state } = {}) {
     ${elementShownSource(1)}
     function refOk() {
       if (!want.ref) return true;
-      return shown(findRef());
+      const el = findRef();
+      return shown(el) && !insideClosedDetails(el);
     }
-    const present = textOk() && refOk();
-    const matched = want.state === 'hidden' ? !present : present;
+    const visible = want.state === 'visible';
+    const matched = (!want.text || textOk() === visible) && (!want.ref || refOk() === visible);
+    const present = visible ? matched : !matched;
     const detail = matched
       ? (want.url && !want.text && !want.ref ? 'url contains ' + want.url : want.state)
       : 'waiting';

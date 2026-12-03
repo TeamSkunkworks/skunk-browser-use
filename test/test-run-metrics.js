@@ -3,6 +3,8 @@ import { test } from 'node:test';
 import { accumulateBridgeMetrics, applyBridgeMetrics, createStepMetric, metricsTableRows, summarizeRunMetrics } from '../extension/agent/run-metrics.js';
 import { buildTurnRecord, summarizeThread } from '../extension/run-history.js';
 import { setLocale } from '../extension/i18n.js';
+import { BridgeClient } from '../extension/bridge-client.js';
+import { AgentLoop } from '../extension/agent/agent-loop.js';
 
 test('partial usage survives retries, totals and history without manufacturing token counts', () => {
   const first = createStepMetric(1);
@@ -60,5 +62,377 @@ test('step and total token details follow the current display language', () => {
     assert.equal(rows.foot[0], 'Total');
   } finally {
     setLocale('ko');
+  }
+});
+
+test('aborted query delivers late action_result usage once without delaying abort', async () => {
+  const OrigWebSocket = globalThis.WebSocket;
+  const sent = [];
+  let fakeWs;
+  globalThis.WebSocket = class FakeWebSocket {
+    static OPEN = 1;
+    constructor() {
+      this.readyState = 1;
+      fakeWs = this;
+      queueMicrotask(() => this.onopen?.());
+    }
+    send(raw) {
+      sent.push(JSON.parse(raw));
+    }
+    close() {
+      this.readyState = 3;
+    }
+  };
+
+  try {
+    const client = new BridgeClient();
+    const ac = new AbortController();
+    const lateResults = [];
+    const queryPromise = client.queryAction(
+      { goal: 'test', runId: 'run-1' },
+      {
+        signal: ac.signal,
+        onAbortedResult: (msg) => lateResults.push(msg),
+      },
+    );
+
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    ac.abort('paused');
+    await assert.rejects(queryPromise, (err) => err?.aborted === true);
+
+    const queryMsg = sent.find((m) => m.type === 'query_action');
+    assert.ok(queryMsg?.id);
+
+    const latePayload = {
+      type: 'action_result',
+      id: queryMsg.id,
+      success: false,
+      aborted: true,
+      usage: { inputTokens: 120, outputTokens: 30, totalTokens: 150 },
+    };
+    fakeWs.onmessage({ data: JSON.stringify(latePayload) });
+    fakeWs.onmessage({ data: JSON.stringify(latePayload) });
+
+    assert.equal(lateResults.length, 1);
+    assert.deepEqual(lateResults[0].usage, { inputTokens: 120, outputTokens: 30, totalTokens: 150 });
+  } finally {
+    globalThis.WebSocket = OrigWebSocket;
+  }
+});
+
+test('restoreStepState preserves reported usage and recordAbortedQueryMetrics avoids duplicates', () => {
+  const emitted = [];
+  const loop = new AgentLoop({
+    onMetrics: (m) => emitted.push(m),
+  });
+
+  const backup = {
+    currentStep: 0,
+    stepMetricsLen: 0,
+    lastSignature: '',
+    lastExactSignature: '',
+    stallActionKeys: [],
+    consecutiveUnchangedSignatures: 0,
+    consecutiveReadChunks: 0,
+    repeatState: {},
+    observeFailures: 0,
+    observeFailureReason: '',
+    lastElements: [],
+    modelFrames: 0,
+  };
+
+  const reportedStep = createStepMetric(1);
+  applyBridgeMetrics(reportedStep, { usage: { inputTokens: 100, outputTokens: 20, totalTokens: 120 } });
+  loop.currentStep = 1;
+  loop.stepMetrics = [reportedStep];
+  loop.stepMetric = reportedStep;
+  loop.totalTokens = 120;
+
+  loop.restoreStepState(backup);
+  assert.equal(loop.stepMetrics.length, 1);
+  assert.equal(loop.runMetrics().totalTokens, 120);
+
+  const abortedStep = createStepMetric(2);
+  const backup2 = { ...backup, currentStep: 1, stepMetricsLen: 1 };
+  loop.currentStep = 2;
+  loop.stepMetrics.push(abortedStep);
+  loop.stepMetric = abortedStep;
+  loop.restoreStepState(backup2);
+  assert.equal(loop.stepMetrics.length, 1);
+
+  loop.recordAbortedQueryMetrics(abortedStep, {
+    usage: { inputTokens: 50, outputTokens: 10, totalTokens: 60 },
+  });
+  loop.recordAbortedQueryMetrics(abortedStep, {
+    usage: { inputTokens: 50, outputTokens: 10, totalTokens: 60 },
+  });
+
+  assert.equal(loop.stepMetrics.length, 2);
+  assert.equal(loop.runMetrics().totalTokens, 180);
+  assert.equal(loop.totalTokens, 180);
+  assert.ok(emitted.length >= 2);
+});
+
+test('aborted structured retry usage accumulates onto the prior response once', () => {
+  const loop = new AgentLoop({ onMetrics() {} });
+  const step = createStepMetric(1);
+  applyBridgeMetrics(step, {
+    timings: { queueMs: 4, sessionMs: 5, modelMs: 6 },
+    usage: { inputTokens: 100, outputTokens: 20, totalTokens: 120 },
+  });
+  loop.stepMetrics = [step];
+  loop.totalTokens = 120;
+  const finalMetrics = { totalTokens: 0, tokenReports: 0 };
+  loop.finalMetricsRef = finalMetrics;
+
+  const retry = {
+    id: 'req_retry',
+    timings: { queueMs: 1, sessionMs: 2, modelMs: 3 },
+    usage: { inputTokens: 40, outputTokens: 10, thinkingTokens: 3, totalTokens: 53 },
+  };
+  loop.recordAbortedQueryMetrics(step, retry);
+  loop.recordAbortedQueryMetrics(step, { ...retry });
+
+  assert.equal(loop.stepMetrics.length, 1);
+  assert.equal(loop.stepMetrics[0], step);
+  assert.deepEqual(step.usage, {
+    inputTokens: 140,
+    outputTokens: 30,
+    thinkingTokens: 3,
+    totalTokens: 173,
+  });
+  assert.equal(step.queueMs, 5);
+  assert.equal(step.sessionMs, 7);
+  assert.equal(step.modelMs, 9);
+  assert.equal(loop.totalTokens, 173);
+  assert.equal(loop.runMetrics().totalTokens, 173);
+  assert.equal(loop.runMetrics().tokenReports, 1);
+  assert.equal(finalMetrics.totalTokens, 173);
+  assert.equal(finalMetrics.tokenReports, 1);
+});
+
+test('late retry preserves timings from a response without usage', () => {
+  const loop = new AgentLoop();
+  const step = createStepMetric(1);
+  applyBridgeMetrics(step, { timings: { queueMs: 4, sessionMs: 5, modelMs: 6 } });
+  loop.stepMetrics = [step];
+  const retry = {
+    id: 'req_retry',
+    timings: { queueMs: 1, sessionMs: 2, modelMs: 3 },
+    usage: { totalTokens: 53 },
+  };
+  loop.recordAbortedQueryMetrics(step, retry);
+  loop.recordAbortedQueryMetrics(step, retry);
+
+  const totals = loop.runMetrics();
+  assert.equal(totals.queueMs, 5);
+  assert.equal(totals.sessionMs, 7);
+  assert.equal(totals.modelMs, 9);
+  assert.equal(totals.totalTokens, 53);
+});
+
+test('aborted plan preview usage is recorded after restoring its step', async () => {
+  const loop = new AgentLoop({ onConfirmPlan() {}, onMetrics() {} });
+  const step = createStepMetric(1);
+  loop.currentStep = 1;
+  loop.stepMetric = step;
+  loop.stepMetrics = [step];
+  loop.isRunning = true;
+  loop.pendingAttachments = [];
+  loop.lastResults = [];
+  loop.pendingUserNote = '';
+
+  let onAbortedResult;
+  loop.bridgeClient = {
+    queryAction(_params, { signal, onAbortedResult: callback }) {
+      onAbortedResult = callback;
+      return new Promise((resolve, reject) => {
+        signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { aborted: true })), { once: true });
+      });
+    },
+  };
+  loop.buildActionQuery = () => ({});
+
+  const request = loop.requestPlanApproval({}, {}, '');
+  assert.equal(loop.pause(), true);
+  await request;
+  loop.restoreStepState({
+    currentStep: 0,
+    stepMetricsLen: 0,
+    lastSignature: '',
+    lastExactSignature: '',
+    stallActionKeys: [],
+    consecutiveUnchangedSignatures: 0,
+    consecutiveReadChunks: 0,
+    repeatState: {},
+    observeFailures: 0,
+    observeFailureReason: '',
+    lastElements: [],
+    modelFrames: 0,
+  });
+
+  const lateResult = {
+    id: 'req_plan',
+    usage: { inputTokens: 60, outputTokens: 15, totalTokens: 75 },
+  };
+  onAbortedResult(lateResult);
+  onAbortedResult(lateResult);
+
+  assert.deepEqual(loop.stepMetrics, [step]);
+  assert.deepEqual(step.usage, { inputTokens: 60, outputTokens: 15, totalTokens: 75 });
+  assert.equal(loop.totalTokens, 75);
+  assert.equal(loop.runMetrics().tokenReports, 1);
+  assert.equal(loop.runMetrics().totalTokens, 75);
+});
+
+test('late aborted query metrics sync into final reply metrics and saved run history', async (t) => {
+  const { RunHistoryStore } = await import('../extension/run-history.js');
+  const data = {};
+  let delayNextSettingsRead = false;
+  const storage = {
+    get: async (keys) => {
+      if (delayNextSettingsRead && keys.includes('historyEnabled')) {
+        delayNextSettingsRead = false;
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      if (Array.isArray(keys)) {
+        return Object.fromEntries(keys.map((k) => [k, data[k]]));
+      }
+      if (keys && typeof keys === 'object') {
+        return Object.fromEntries(Object.entries(keys).map(([k, v]) => [k, data[k] ?? v]));
+      }
+      return { [keys]: data[keys] };
+    },
+    set: async (entries) => Object.assign(data, entries),
+    remove: async (keys) => {
+      for (const k of Array.isArray(keys) ? keys : [keys]) delete data[k];
+    },
+  };
+  const prevChrome = globalThis.chrome;
+  globalThis.chrome = { storage: { local: storage } };
+  const store = new RunHistoryStore();
+  try {
+  const startedAt = 1700000000000;
+  let now = startedAt + 500;
+  t.mock.method(Date, 'now', () => now);
+  const thread = await store.recordTurn({
+    turn: {
+      goal: 'stop test',
+      startedAt,
+      endedAt: startedAt + 500,
+      outcome: 'stopped',
+      metrics: { steps: [], totals: { totalTokens: 0, tokenReports: 0 } },
+    },
+  });
+
+  let emittedTotals;
+  const loop = new AgentLoop({ cdpController: {}, onMetrics: ({ totals }) => { emittedTotals = totals; } });
+  loop.runLoop = async () => {
+    loop.runStartedAt = startedAt;
+    return { success: false, outcome: 'stopped' };
+  };
+  const { metrics: finalMetrics } = await loop.start({});
+  assert.equal(finalMetrics.durationMs, 500);
+  now += 1000;
+  const abortedStep = createStepMetric(1);
+  loop.recordAbortedQueryMetrics(abortedStep, {
+    timings: { queueMs: 4, sessionMs: 5, modelMs: 6 },
+    usage: { inputTokens: 80, outputTokens: 20, totalTokens: 100 },
+  });
+  assert.equal(finalMetrics.totalTokens, 100);
+  assert.equal(finalMetrics.tokenReports, 1);
+  assert.equal(finalMetrics.durationMs, 500);
+  assert.equal(finalMetrics.modelMs, 6);
+  assert.equal(emittedTotals.durationMs, 500);
+
+  delayNextSettingsRead = true;
+  await Promise.all([
+    store.updateTurnMetrics(thread.id, startedAt, {
+      steps: [],
+      totals: { totalTokens: 0, tokenReports: 0 },
+    }),
+    store.updateTurnMetrics(thread.id, startedAt, {
+      steps: loop.stepMetrics,
+      totals: finalMetrics,
+    }),
+  ]);
+  const saved = await store.get(thread.id);
+  assert.equal(saved.turns[0].metrics.totals.totalTokens, 100);
+  assert.equal(saved.turns[0].metrics.totals.tokenReports, 1);
+  assert.equal(saved.turns[0].metrics.totals.durationMs, 500);
+  assert.equal(saved.turns[0].metrics.totals.modelMs, 6);
+  } finally {
+    globalThis.chrome = prevChrome;
+  }
+});
+
+test('pause and resume reuses step metrics when the same step is queried again', async () => {
+  const previousChrome = globalThis.chrome;
+  const tab = { id: 1, windowId: 1, url: 'https://example.com', title: 'Example', active: true };
+  globalThis.chrome = {
+    tabs: {
+      get: async () => tab,
+      query: async () => [tab],
+      update: async () => tab,
+    },
+  };
+  let loop;
+  let firstQueryStarted;
+  const firstStarted = new Promise((resolve) => { firstQueryStarted = resolve; });
+  let reportAbortedUsage;
+  let queryCount = 0;
+  const metricsEvents = [];
+  const bridgeClient = {
+    queryAction(_params, { signal, onAbortedResult }) {
+      queryCount++;
+      if (queryCount > 1) {
+        return Promise.resolve({
+          success: true,
+          action: { action: 'done', message: 'Finished' },
+          usage: { outputTokens: 50, totalTokens: 50 },
+        });
+      }
+      reportAbortedUsage = onAbortedResult;
+      firstQueryStarted();
+      return new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => {
+          reject(Object.assign(new Error('paused'), { aborted: true, reason: 'paused' }));
+        }, { once: true });
+      });
+    },
+  };
+  loop = new AgentLoop({
+    cdpController: {
+      async takeSnapshot() {
+        return { url: tab.url, title: tab.title, visibleText: 'Hello', interactiveElements: [] };
+      },
+    },
+    onMetrics: (metrics) => metricsEvents.push(metrics),
+    onPauseStateChange(state) {
+      if (state !== 'paused') return;
+      reportAbortedUsage({
+        id: 'paused-query',
+        usage: { inputTokens: 100, totalTokens: 100 },
+      });
+      queueMicrotask(() => loop.resume());
+    },
+  });
+
+  try {
+    const resultPromise = loop.start({ goal: 'Test goal', targetTabId: 1, bridgeClient, vision: false });
+    await firstStarted;
+    assert.equal(loop.pause(), true);
+    const result = await resultPromise;
+
+    assert.equal(queryCount, 2);
+    assert.equal(result.metrics.steps, 1);
+    assert.equal(result.metrics.tokenReports, 1);
+    assert.equal(result.metrics.totalTokens, 150);
+    const recordedSteps = metricsEvents.at(-1).steps;
+    assert.equal(recordedSteps.length, 1);
+    assert.equal(recordedSteps[0].step, 1);
+    assert.equal(recordedSteps[0].usage.totalTokens, 150);
+  } finally {
+    globalThis.chrome = previousChrome;
   }
 });

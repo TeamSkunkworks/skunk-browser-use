@@ -46,10 +46,16 @@ class MockCdpController {
     }
   }
 
+  async readMainDocument(tabId) {
+    this.useLiveSnapshotUrl = true;
+    const { url } = await chrome.tabs.get(tabId);
+    return { id: `${tabId}:${url}`, url };
+  }
+
   async takeSnapshot(tabId) {
     return this.withDebugger(tabId, async () => {
       return this.mockSnapshot || {
-        url: 'https://store.example.com/items',
+        url: this.useLiveSnapshotUrl ? (await chrome.tabs.get(tabId)).url : 'https://store.example.com/items',
         title: 'Example Store',
         visibleText: 'Welcome to store',
         interactiveElements: [
@@ -2448,6 +2454,138 @@ test('Scenarios 42-44: javascript progress, unchanging repetition and polling st
   assert.strictEqual(loop43.isRunning, false);
   console.log('OK Scenario 44 passed: Changing results of a repeated javascript call are not progress');
 });
+
+for (const race of ['snapshot', 'screenshot', 'same-url screenshot']) {
+  test(`document changes during ${race} discard the observation before querying`, async () => {
+    const tabId = 499;
+    const startUrl = 'https://start.example.com/';
+    const newUrl = race === 'same-url screenshot' ? startUrl : 'https://private.example.com/';
+    setupMockChrome([{ id: tabId, url: startUrl, title: 'Start' }]);
+    const cdp = new MockCdpController();
+    const bridge = new MockBridgeClient([{ action: 'done', message: '완료' }]);
+    let document = { id: 'initial', url: startUrl };
+    let snapshots = 0;
+    let captures = 0;
+    let approvals = 0;
+    const navigate = async () => {
+      document = { id: 'replacement', url: newUrl };
+      await chrome.tabs.update(tabId, { url: newUrl });
+    };
+    cdp.readMainDocument = async () => document;
+    cdp.takeSnapshot = async () => {
+      snapshots++;
+      if (race === 'snapshot' && snapshots === 1) await navigate();
+      return {
+        url: document.url,
+        visibleText: document.id === 'initial' ? 'initial text' : snapshots === 1 ? 'discarded text' : 'replacement text',
+        interactiveElements: [],
+      };
+    };
+    cdp.captureModelShot = async () => {
+      captures++;
+      if (race !== 'snapshot' && captures === 1) {
+        await navigate();
+        return 'QUJD';
+      }
+      return 'REVG';
+    };
+    cdp.getModelShotInfo = () => null;
+    const loop = new AgentLoop({
+      cdpController: cdp,
+      confirmRiskyActions: true,
+      onConfirmRisky: async (info) => {
+        assert.equal(info.action, 'observe_origin');
+        assert.equal(info.targetHost, 'private.example.com');
+        assert.equal(bridge.queries.length, 0);
+        approvals++;
+        return 'allow';
+      },
+    });
+    const result = await loop.start({ goal: '현재 페이지 확인', targetTabId: tabId, bridgeClient: bridge, scope: 'local-read', screenToModel: true });
+    assert.equal(result.success, true);
+    assert.equal(approvals, race === 'same-url screenshot' ? 0 : 1);
+    assert.equal(snapshots, 2);
+    assert.equal(bridge.queries.length, 1);
+    assert.equal(bridge.queries[0].snapshotText, 'replacement text');
+    assert.equal(bridge.queries[0].screenshot?.data, 'REVG');
+  });
+}
+
+for (const replacement of ['form submission', 'reload during model query', 'reload before done response', 'reload during action policy check', 'reload during batch action policy check']) {
+  test(`same-URL ${replacement} discards pending input and observes the replacement`, async () => {
+    const tabId = 499;
+    const url = 'https://example.com/form';
+    setupMockChrome([{ id: tabId, url, title: 'Form' }]);
+    const cdp = new MockCdpController();
+    const submitted = replacement === 'form submission';
+    const batch = submitted || replacement === 'reload during batch action policy check';
+    let documentId = 'original';
+    cdp.readMainDocument = async () => ({ id: documentId, url });
+    cdp.takeSnapshot = async () => ({
+      url,
+      visibleText: documentId,
+      interactiveElements: [{ ref: 1, tag: 'button', text: 'Submit' }],
+    });
+    cdp.captureModelShot = async () => documentId === 'original' ? 'QUJD' : 'REVG';
+    cdp.getModelShotInfo = () => null;
+    const click = cdp.click.bind(cdp);
+    cdp.click = async (...args) => {
+      await click(...args);
+      documentId = 'replacement';
+    };
+    const bridge = new MockBridgeClient([
+      batch ? { action: 'batch', actions: [{ action: 'click', ref: 1 }, { action: 'press_key', key: 'Enter' }] }
+        : replacement === 'reload before done response' ? { action: 'done', message: '이전 문서에서 완료' }
+          : { action: 'click_at', x: 20, y: 20 },
+      { action: 'done', message: '완료' },
+    ]);
+    const queryAction = bridge.queryAction.bind(bridge);
+    bridge.queryAction = async (query) => {
+      const response = await queryAction(query);
+      if (bridge.queries.length === 1 && (replacement === 'reload during model query' || replacement === 'reload before done response')) {
+        documentId = 'replacement';
+      }
+      return response;
+    };
+    const attachments = submitted ? undefined : [{ name: 'form.txt', type: 'text/plain', data: 'QUJD' }];
+    const lastResults = [{ action: 'read_page', text: 'Previous form instructions' }];
+    const userNote = 'Submit only after checking the form.';
+    const loop = new AgentLoop({
+      cdpController: cdp,
+      confirmRiskyActions: false,
+      onStatusChange: ({ status }) => {
+        if (submitted || status !== 'thinking' || bridge.queries.length !== 0) return;
+        loop.lastResults = lastResults;
+        loop.pendingUserNote = userNote;
+      },
+    });
+    if (replacement === 'reload during action policy check' || replacement === 'reload during batch action policy check') {
+      const enforceRiskyAction = loop.enforceRiskyAction.bind(loop);
+      loop.enforceRiskyAction = async (...args) => {
+        const decision = await enforceRiskyAction(...args);
+        documentId = 'replacement';
+        return decision;
+      };
+    }
+    const result = await loop.start({ goal: '폼 확인', targetTabId: tabId, bridgeClient: bridge, scope: 'local-read', screenToModel: true, attachments });
+
+    assert.equal(result.success, true);
+    assert.equal(result.message, '완료');
+    assert.deepStrictEqual(cdp.executedActions.map(({ type }) => type), submitted ? ['click'] : []);
+    assert.deepStrictEqual(bridge.queries.map(({ snapshotText, screenshot }) => [snapshotText, screenshot?.data]), [
+      ['original', 'QUJD'],
+      ['replacement', 'REVG'],
+    ]);
+    if (!submitted) {
+      assert.deepStrictEqual(
+        bridge.queries.map(({ step, attachments, userNote, lastResults }) => ({ step, attachments, userNote, lastResults })),
+        Array(2).fill({ step: 1, attachments, userNote, lastResults }),
+      );
+    }
+    if (submitted) assert.ok(loop.history.some(({ action, status, reason }) =>
+      action === 'batch' && status === 'interrupted' && /document changed/.test(reason)));
+  });
+}
 
 test('Scenarios 45-48: confirmRiskyActions confirmations, scheduled needs_confirm, and bypass paths', async () => {
   console.log('[Scenario 45] confirmRiskyActions pauses before risky actions and handles allow, skip, stop, and allowedHosts');

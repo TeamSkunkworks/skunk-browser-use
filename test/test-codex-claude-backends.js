@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
-import { PAUSE_ABORT_REASON } from '../bridge/agent-process.js';
+import { findAgentCli, PAUSE_ABORT_REASON, runAgentProcess } from '../bridge/agent-process.js';
 import { claudeBackend } from '../bridge/claude-backend.js';
 import { codexBackend } from '../bridge/codex-backend.js';
+import { CliSession } from '../bridge/agent-backends.js';
+import { MODEL_SCREEN_MAX_BYTES, MODEL_SCREEN_MAX_FRAMES_PER_RUN } from '../extension/agent/screen-capture.js';
 
 const THREAD_ID = '019b3308-6e30-7a75-b489-287a5c045ef5';
 const SESSION_ID = '781f9ead-63ab-49af-b493-a5b358e3448a';
@@ -278,7 +280,7 @@ test('closing Codex and Claude waits for the cancelled process to close', { time
   }
 });
 
-test('closing a stuck CLI stops waiting at the exit deadline', { timeout: 5_000 }, async (t) => {
+test('closing a stuck CLI reports an unconfirmed exit at the deadline', { timeout: 5_000 }, async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const started = Promise.withResolvers();
   const killed = Promise.withResolvers();
@@ -286,7 +288,7 @@ test('closing a stuck CLI stops waiting at the exit deadline', { timeout: 5_000 
   const transport = codexBackend.createTransport({ cli, cwd });
   const rejected = assert.rejects(transport.request('In flight'), { code: 'sessionEnded' });
   await started.promise;
-  const closing = transport.close();
+  const closing = assert.rejects(transport.close(), { code: 'cliCleanupFailed' });
   const finishProcess = await killed.promise;
   try {
     t.mock.timers.tick(5_000);
@@ -296,6 +298,56 @@ test('closing a stuck CLI stops waiting at the exit deadline', { timeout: 5_000 
     finishProcess();
   }
 });
+
+for (const stop of ['abort', 'timeout']) {
+  test(`CLI ${stop} cleans up its process group or reports an unconfirmed exit`, {
+    skip: process.platform !== 'linux',
+    timeout: 7000,
+  }, async (t) => {
+    const cli = findAgentCli('codex', { CODEX_PATH: process.execPath });
+    const controller = new AbortController();
+    const ready = Promise.withResolvers();
+    const script = `
+      const { spawn } = require('node:child_process');
+      process.on('SIGTERM', () => {});
+      const child = spawn(process.execPath, ['-e', \`
+        process.on('SIGTERM', () => {});
+        console.log('ready');
+        setInterval(() => {}, 1000);
+      \`], { stdio: ['ignore', 'pipe', 'inherit'] });
+      child.stdout.once('data', () => console.log(process.pid + ' ' + child.pid));
+    `;
+    const run = runAgentProcess(cli, ['-e', script], {
+      signal: controller.signal,
+      timeoutMs: stop === 'timeout' ? 1500 : undefined,
+      onLine: (line) => ready.resolve(line.split(' ').map(Number)),
+    });
+    const error = run.then(() => assert.fail('The cancelled CLI returned a result'), (err) => err);
+    const [pid, childPid] = await Promise.race([ready.promise, error.then((err) => { throw err; })]);
+    t.after(() => {
+      for (const target of [childPid, pid]) {
+        try { process.kill(target, 'SIGKILL'); } catch (err) {
+          if (err.code !== 'ESRCH') throw err;
+        }
+      }
+    });
+    const aborted = Object.assign(new Error('Stopped by user'), { code: 'stopped' });
+    if (stop === 'abort') controller.abort(aborted);
+    const abortCode = stop === 'abort' ? 'stopped' : 'timeout';
+    const result = await error;
+    const state = await readFile(`/proc/${childPid}/stat`, 'utf8').catch((err) => {
+      if (err.code !== 'ENOENT') throw err;
+      return '';
+    });
+    assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+    assert.ok(!state || state.slice(state.lastIndexOf(')') + 2).startsWith('Z '), 'CLI child is still running');
+    if (result.code === abortCode) {
+      assert.throws(() => process.kill(-pid, 0), { code: 'ESRCH' });
+    } else {
+      assert.equal(result.code, 'cliCleanupFailed');
+    }
+  });
+}
 
 test('Codex and Claude resume the same session after a delayed process exit', { timeout: 5_000 }, async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -339,31 +391,32 @@ test('Codex and Claude resume the same session after a delayed process exit', { 
   }
 });
 
-test('Claude can resume its confirmed session after pausing during image preparation', async (t) => {
+test('Claude can resume its confirmed session after pausing an image request', { timeout: 5_000 }, async (t) => {
   const dir = await mkdtemp(path.join(cwd, 'test-claude-pause-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  const imagePath = path.join(dir, 'frame.png');
-  await writeFile(imagePath, Buffer.from([0]));
-  const cli = fakeCli([claudeTurn({ result: 'First' }), claudeTurn({ result: 'Continued' })]);
+  let markStarted;
+  const started = new Promise((resolve) => { markStarted = resolve; });
+  const cli = fakeCli([
+    claudeTurn({ result: 'First' }), { onStarted: markStarted }, claudeTurn({ result: 'Continued' }),
+  ]);
   const transport = claudeBackend.createTransport({ cli, cwd: dir });
   await transport.request('First');
   const controller = new AbortController();
-  const paused = assert.rejects(transport.request('Pause the image read', {
-    signal: controller.signal, imagePaths: [imagePath],
+  const paused = assert.rejects(transport.request('Pause the image request', {
+    signal: controller.signal, images: [{ mimeType: 'image/png', data: 'AA==' }],
   }), (err) => err === PAUSE_ABORT_REASON);
+  await started;
   controller.abort(PAUSE_ABORT_REASON);
   await paused;
   assert.equal((await transport.request('Continue')).text, 'Continued');
-  assert.equal(valueAfter(cli.calls[1].args, '--resume'), SESSION_ID);
+  assert.equal(valueAfter(cli.calls[2].args, '--resume'), SESSION_ID);
   await transport.close();
 });
 
 test('Claude sends stream-json with a native image and resumes with isolated flags and turn-scoped usage', async (t) => {
   const dir = await mkdtemp(path.join(cwd, 'test-claude-backend-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  const imagePath = path.join(dir, 'frame.png');
-  const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a16cAAAAASUVORK5CYII=', 'base64');
-  await writeFile(imagePath, image);
+  const image = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a16cAAAAASUVORK5CYII=';
   const cli = fakeCli([
     claudeTurn({ result: '{"action":"snapshot"}', usage: {
       input_tokens: 7, cache_creation_input_tokens: 20, cache_read_input_tokens: 30, output_tokens: 12,
@@ -384,7 +437,7 @@ test('Claude sends stream-json with a native image and resumes with isolated fla
   });
   const transport = claudeBackend.createTransport({ cli, cwd: dir, model: 'sonnet', effort: 'high' });
   let activity = 0;
-  const first = await transport.request(PROMPT, { imagePaths: [imagePath], onActivity() { activity += 1; } });
+  const first = await transport.request(PROMPT, { images: [{ mimeType: 'image/png', data: image }], onActivity() { activity += 1; } });
   assert.equal(claudeBackend.supportsImages, true);
   assert.equal(first.text, '{"action":"snapshot"}');
   assert.equal(first.reasoning, 'Find a browser action.');
@@ -400,7 +453,7 @@ test('Claude sends stream-json with a native image and resumes with isolated fla
   assert.equal(input.parent_tool_use_id, null);
   assert.deepEqual(input.message.content, [
     { type: 'text', text: PROMPT },
-    { type: 'image', source: { type: 'base64', media_type: 'image/png', data: image.toString('base64') } },
+    { type: 'image', source: { type: 'base64', media_type: 'image/png', data: image } },
   ]);
   assert.equal(JSON.parse(resumed.input).session_id, SESSION_ID);
   assert.equal(initial.options.cwd, dir);
@@ -418,8 +471,56 @@ test('Claude sends stream-json with a native image and resumes with isolated fla
     }
     assert.ok(!args.includes('--dangerously-skip-permissions'));
     assert.ok(!args.includes(PROMPT));
-    assert.ok(!args.includes(imagePath));
   }
+});
+
+test('Claude sessions attach images and model frames without writing image files', async (t) => {
+  const attachment = { mimeType: 'image/png', data: 'AA==' };
+  const screenshot = { mimeType: 'image/jpeg', data: 'AQ==' };
+  const page = { url: 'https://example.test/', history: [], step: 1 };
+  const response = claudeTurn({ result: '{"action":"snapshot"}' });
+  const cli = fakeCli(Array(MODEL_SCREEN_MAX_FRAMES_PER_RUN + 1).fill(response));
+  const session = new CliSession({
+    backend: 'claude', scope: 'local-read', goal: 'Inspect the images', attachments: [attachment], screenToModel: true,
+  }, claudeBackend, cli);
+  t.after(() => session.close());
+  await session.start();
+  const canceled = AbortSignal.abort();
+  await assert.rejects(session.ask({ ...page, screenshot }, canceled), { code: 'AGY_SESSION_ABORTED' });
+  await assert.rejects(session.ask({
+    ...page, screenshot: { ...screenshot, data: 'AAAA'.repeat(Math.floor(MODEL_SCREEN_MAX_BYTES / 3) + 1) },
+  }), { code: 'AGY_SCREEN_TOO_LARGE' });
+  await session.ask({ ...page, screenshot });
+  await session.ask({ ...page, screenshot });
+  for (let frame = 1; frame < MODEL_SCREEN_MAX_FRAMES_PER_RUN; frame += 1) {
+    await session.ask({ ...page, screenshot: { ...screenshot } });
+  }
+  await assert.rejects(session.ask({ ...page, screenshot }), { code: 'AGY_SCREEN_LIMIT' });
+  const [first, second] = cli.calls.slice(0, 2).map(({ input }) => JSON.parse(input).message.content);
+  const imageBlock = ({ mimeType, data }) => ({ type: 'image', source: { type: 'base64', media_type: mimeType, data } });
+  assert.match(first[0].text, /The user attached images to this message/);
+  assert.match(first[0].text, /A screenshot of the current page is attached to this message/);
+  assert.deepEqual(first.slice(1), [imageBlock(attachment), imageBlock(screenshot)]);
+  assert.deepEqual(second.slice(1), [imageBlock(screenshot)]);
+  assert.deepEqual(await readdir(session.dir), ['.owner-pid']);
+});
+
+test('Codex sessions still supply attachment and model frame files', async (t) => {
+  const attachment = { mimeType: 'image/png', data: 'AA==' };
+  const screenshot = { mimeType: 'image/jpeg', data: 'AQ==' };
+  const cli = fakeCli([codexTurn('{"action":"snapshot"}')]);
+  const session = new CliSession({
+    backend: 'codex', scope: 'local-read', attachments: [attachment], screenToModel: true,
+  }, codexBackend, cli);
+  t.after(() => session.close());
+  await session.start();
+  await session.ask({ url: 'https://example.test/', history: [], step: 1, screenshot });
+  const [{ args, options }] = cli.calls;
+  const files = args.flatMap((arg, index) => arg === '--image' ? [args[index + 1]] : []);
+  assert.deepEqual(files, ['user-image-1.png', 'screen-1.jpg']);
+  assert.deepEqual(await Promise.all(files.map((file) => readFile(path.join(options.cwd, file), 'base64'))), [
+    attachment.data, screenshot.data,
+  ]);
 });
 
 test('Claude rejects unverified sessions and tool events without resuming the affected session', async (t) => {
@@ -494,9 +595,35 @@ function codexCatalogProbe({
   };
 }
 
+const codexExecHelp = { stdout: 'Options:\n      --ignore-user-config\n      --ignore-rules\n' };
+
+test('authenticated old CLI builds require an upgrade before model discovery or execution', async () => {
+  const codex = fakeCli([
+    { stderr: 'Logged in using ChatGPT' },
+    { stdout: 'Options:\n      --ignore-user-config\n' },
+  ]);
+  const claude = fakeCli([
+    { stdout: '{"loggedIn":true}' },
+    { stdout: '2.1.168 (Claude Code)' },
+  ]);
+  for (const [backend, cli, flag] of [
+    [codexBackend, codex, /--ignore-rules/],
+    [claudeBackend, claude, /2\.1\.169.*--safe-mode/],
+  ]) {
+    const status = await backend.checkStatus({ cli });
+    assert.equal(status.installed, true);
+    assert.equal(status.loggedIn, false);
+    assert.equal(status.reason, 'incompatible');
+    assert.match(status.error, flag);
+  }
+  assert.deepEqual(codex.calls[1].args, ['exec', '--help']);
+  assert.deepEqual(claude.calls[1].args, ['--version']);
+});
+
 test('Codex discovers visible model slugs, their efforts, and the single catalog default across pages', async () => {
   const cli = fakeCli([
     { stderr: 'Logged in using ChatGPT' },
+    codexExecHelp,
     codexCatalogProbe({ pages: [
       {
         data: [codexModel('other', ['minimal', 'medium']), codexModel('hidden-model', ['high'], { hidden: true })],
@@ -525,7 +652,7 @@ test('Codex discovers visible model slugs, their efforts, and the single catalog
       'no-effort': [],
     },
   });
-  const probe = cli.calls[1];
+  const probe = cli.calls[2];
   const messages = probe.input.trim().split('\n').map(JSON.parse);
   assert.deepEqual(messages.map(({ method }) => method), ['initialize', 'initialized', 'config/read', 'model/list', 'model/list']);
   assert.deepEqual(messages.slice(2).map(({ id, params }) => [id, params]), [
@@ -537,7 +664,7 @@ test('Codex discovers visible model slugs, their efforts, and the single catalog
   const transport = codexBackend.createTransport({ cli, cwd });
   await transport.request('First turn');
   await transport.close();
-  const defaultArgs = cli.calls[2].args;
+  const defaultArgs = cli.calls[3].args;
   assert.ok(defaultArgs.every((arg) => !arg.startsWith('--model') && !arg.startsWith('model_reasoning_effort=')));
   const execOverrides = defaultArgs.slice(7);
   assert.deepEqual(probe.args.slice(4, 4 + execOverrides.length), execOverrides);
@@ -552,7 +679,7 @@ test('Codex discovers visible model slugs, their efforts, and the single catalog
   });
   await explicit.request('Selected turn');
   await explicit.close();
-  assert.deepEqual(cli.calls[3].args, [...defaultArgs, '--model=gpt-default', '-c', 'model_reasoning_effort="xhigh"']);
+  assert.deepEqual(cli.calls[4].args, [...defaultArgs, '--model=gpt-default', '-c', 'model_reasoning_effort="xhigh"']);
 });
 
 test('Codex leaves execution on CLI defaults when the catalog is unavailable, ambiguous, or not comparable', async () => {
@@ -572,21 +699,21 @@ test('Codex leaves execution on CLI defaults when the catalog is unavailable, am
     ['configuration', codexCatalogProbe({ layers: [{ name: { type: 'user', profile: 'work' }, config: {} }] })],
     ['configuration', codexCatalogProbe({ layers: [{ name: { type: 'project' }, config: { model: 'project-model' } }] })],
   ]) {
-    const cli = fakeCli([{ stderr: 'Logged in using ChatGPT' }, probe]);
+    const cli = fakeCli([{ stderr: 'Logged in using ChatGPT' }, codexExecHelp, probe]);
     assert.deepEqual(await codexBackend.checkStatus({ cli }), {
       installed: true, loggedIn: true, availableModels: [], modelCatalogReason: reason,
     });
-    if (reason === 'configuration') assert.ok(!cli.calls[1].input.includes('model/list'));
+    if (reason === 'configuration') assert.ok(!cli.calls[2].input.includes('model/list'));
   }
   const cli = fakeCli([
-    { stderr: 'Logged in using ChatGPT' }, codexCatalogProbe({ error: { code: -32601 } }),
+    { stderr: 'Logged in using ChatGPT' }, codexExecHelp, codexCatalogProbe({ error: { code: -32601 } }),
     codexTurn('Default', { input_tokens: 5, output_tokens: 2 }),
   ]);
   assert.equal((await codexBackend.checkStatus({ cli })).modelCatalogReason, 'unavailable');
   const transport = codexBackend.createTransport({ cli, cwd });
   await transport.request('First turn');
   await transport.close();
-  assert.ok(cli.calls[2].args.every((arg) => !arg.startsWith('--model') && !arg.startsWith('model_reasoning_effort=')));
+  assert.ok(cli.calls[3].args.every((arg) => !arg.startsWith('--model') && !arg.startsWith('model_reasoning_effort=')));
 });
 
 test('Codex and Claude status distinguish authentication, execution errors, and missing binaries', async () => {
@@ -598,6 +725,7 @@ test('Codex and Claude status distinguish authentication, execution errors, and 
   const codex = fakeCli([
     { code: 1, stderr: 'Not logged in\n' },
     { stderr: 'Logged in using ChatGPT\n' },
+    codexExecHelp,
     codexCatalogProbe(),
     { code: 1, stderr: 'Error checking login status: keyring unavailable\n' },
   ], { AGY_BRIDGE_TOKEN: 'fake-bridge-token' });
@@ -609,17 +737,20 @@ test('Codex and Claude status distinguish authentication, execution errors, and 
   const loggedOut = { code: 1, stderr: 'Not logged in\n' };
   const codexKey = fakeCli([
     loggedOut,
+    codexExecHelp,
     { code: 1, events: [{ type: 'turn.failed', error: { message: '401 Unauthorized: Incorrect API key provided' } }] },
     loggedOut,
     { stderr: 'Logged in using ChatGPT\n' },
     loggedOut,
+    codexExecHelp,
     { stderr: 'Logged in using ChatGPT\n' },
+    codexExecHelp,
     codexCatalogProbe(),
   ], { CODEX_API_KEY: 'fake-key' });
   assert.deepEqual(await codexBackend.checkStatus({ cli: codexKey }), {
     installed: true, loggedIn: true, availableModels: [], modelCatalogReason: 'configuration',
   });
-  assert.equal(codexKey.calls.length, 1);
+  assert.equal(codexKey.calls.length, 2);
   const transport = codexBackend.createTransport({ cli: codexKey, cwd });
   await assert.rejects(transport.request('Check credentials'), { code: 'notLoggedIn' });
   assert.equal((await codexBackend.checkStatus({ cli: codexKey })).reason, 'notLoggedIn');
@@ -634,6 +765,7 @@ test('Codex and Claude status distinguish authentication, execution errors, and 
 
   const claude = fakeCli([
     { stdout: '{"loggedIn":true,"authMethod":"claude.ai"}\n' },
+    { stdout: '2.1.169 (Claude Code)' },
     { code: 1, stdout: '{"loggedIn":false,"authMethod":"none"}\n' },
     { code: 1, stdout: 'unexpected non-JSON output' },
   ], { AGY_BRIDGE_TOKEN: 'fake-bridge-token' });

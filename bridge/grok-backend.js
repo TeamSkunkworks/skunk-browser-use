@@ -4,6 +4,7 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { killProcessTree } from './agy-client.js';
 import { PAUSE_ABORT_REASON } from './agent-process.js';
+import { stopCliGroup } from './cli-process-group.js';
 
 const STATUS_TIMEOUT_MS = 15_000;
 const LOGIN_HINT = 'Sign in with `grok login` or set `XAI_API_KEY` for the bridge.';
@@ -252,7 +253,7 @@ function createTransport({ cli, cwd: sessionRoot, model, effort }, protocol) {
     lines?.close();
     if (child) {
       child.stdin.destroy();
-      killProcessTree(child, 'SIGKILL');
+      await (stopCliGroup(child) ?? killProcessTree(child, 'SIGKILL'));
       await exited;
     }
     if (root) await rm(root, { recursive: true, force: true });

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { getEventListeners } from 'node:events';
+import { runInNewContext } from 'node:vm';
 import { CdpController } from '../extension/agent/cdp-controller.js';
 
 const tree = { frameTree: { frame: { id: 'main', url: 'https://example.com' }, childFrames: [{ frame: { id: 'child', url: 'https://example.com/child' } }] } };
@@ -137,6 +138,51 @@ test('wait preserves successful, hidden, url, dialog, invalid and plain-duration
   assert.deepEqual(await ctl.waitFor(1, { timeoutMs: 200 }), { ok: true, detail: 'waited 200ms' });
 });
 
+test('wait hidden requires both text and ref to be hidden', async (t) => {
+  let textVisible = true;
+  let refVisible = false;
+  const style = { display: 'block', visibility: 'visible' };
+  const { ctl } = harness(t, (call) => {
+    if (call.method !== 'Runtime.evaluate') return reply(call);
+    const value = runInNewContext(call.params.expression, {
+      document: {
+        body: { nodeType: 1, tagName: 'BODY', childNodes: textVisible ? [{ nodeType: 3, textContent: 'Ready' }] : [] },
+        querySelector: () => refVisible ? { getBoundingClientRect: () => ({ width: 20, height: 20 }) } : null,
+        querySelectorAll: () => [],
+      },
+      getComputedStyle: () => style,
+      window: { getComputedStyle: () => style },
+    });
+    call.callback({ result: { value } });
+  });
+  const conditions = { text: 'Ready', ref: 1, state: 'hidden', timeoutMs: 200 };
+  assert.deepEqual(await ctl.waitFor(1, conditions), { ok: false, reason: 'timeout' });
+  textVisible = false;
+  refVisible = true;
+  assert.deepEqual(await ctl.waitFor(1, conditions), { ok: false, reason: 'timeout' });
+  refVisible = false;
+  assert.deepEqual(await ctl.waitFor(1, conditions), { ok: true, detail: 'hidden' });
+});
+
+test('wait matches the top-level URL and a child-frame ref', async (t) => {
+  const { ctl } = harness(t, (call) => {
+    if (call.method !== 'Runtime.evaluate') return reply(call);
+    const child = call.params.contextId === 2;
+    const value = runInNewContext(call.params.expression, {
+      document: {
+        querySelector: () => child ? { getBoundingClientRect: () => ({ width: 20, height: 20 }) } : null,
+        querySelectorAll: () => [],
+      },
+      location: { href: child ? 'https://example.com/child' : 'https://example.com/done' },
+      window: { getComputedStyle: () => ({ display: 'block', visibility: 'visible' }) },
+    });
+    call.callback({ result: { value } });
+  });
+  const conditions = { ref: 1, frameId: 'child', timeoutMs: 200 };
+  assert.deepEqual(await ctl.waitFor(1, { ...conditions, url: '/done' }), { ok: true, detail: 'visible' });
+  assert.deepEqual(await ctl.waitFor(1, { ...conditions, url: '/child' }), { ok: false, reason: 'timeout' });
+});
+
 test('deadline clears all concurrent child probes before returning', { timeout: 2000 }, async (t) => {
   const blocked = [];
   const { ctl, calls } = harness(t, (call) => {
@@ -229,4 +275,57 @@ for (const phase of ['attach', 'detach']) {
       assert.equal(getEventListeners(abort.signal, 'abort').length, 0);
     });
   }
+}
+
+for (const phase of ['install response', 'install execution', 'read', 'stop']) {
+  test(`hidden settle releases the next step when ${phase} stalls`, { timeout: 2000 }, async (t) => {
+    const window = {};
+    const document = {
+      documentElement: { nodeType: 1, querySelectorAll: () => [] },
+      visibilityState: 'hidden',
+      addEventListener() {},
+      removeEventListener() {},
+    };
+    const page = { window, document, performance, MutationObserver: class {
+      observe() {}
+      disconnect() {}
+    } };
+    const execute = ({ params }) => runInNewContext(params.expression, page);
+    let release;
+    let nextInstalled;
+    const { ctl } = harness(t, (call) => {
+      const { expression } = call.params;
+      const stage = expression.includes('const root = document.documentElement') ? 'install'
+        : expression.includes('const idle = performance.now() - watch.at') ? 'read'
+          : expression.includes('watch.obs.disconnect()') ? 'stop' : 'visibility';
+      const replyValue = (value) => call.callback({ result: { value } });
+      if (!release && (phase === stage || phase.startsWith(`${stage} `))) {
+        if (phase === 'install response') {
+          const value = execute(call);
+          release = () => replyValue(value);
+        } else {
+          release = () => replyValue(execute(call));
+        }
+      } else {
+        replyValue(execute(call));
+        if (stage === 'install') nextInstalled?.resolve(window.__agySettleWatch);
+      }
+    });
+    ctl.commandTimeoutMs = 1000;
+    const started = performance.now();
+    assert.equal(await ctl.waitForSettle(1, { timeoutMs: 100, quietMs: 20 }), 'timeout');
+    assert.ok(performance.now() - started < 500);
+    assert.equal(typeof release, 'function');
+    if (phase !== 'stop') assert.equal(window.__agySettleWatch, undefined);
+
+    nextInstalled = Promise.withResolvers();
+    const next = ctl.waitForSettle(1, { timeoutMs: 500, quietMs: 20 });
+    const nextWatch = window.__agySettleWatch;
+    const activeWatch = await nextInstalled.promise;
+    release();
+    assert.equal(window.__agySettleWatch, activeWatch);
+    assert.notEqual(activeWatch, nextWatch);
+    assert.equal(await next, 'quiet');
+    assert.equal(window.__agySettleWatch, undefined);
+  });
 }

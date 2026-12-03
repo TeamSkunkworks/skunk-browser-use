@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { RunHistoryStore, HISTORY_INDEX_KEY, HISTORY_INDEX_VERSION_KEY, HISTORY_INDEX_VERSION, LEGACY_HISTORY_KEY, summarizeThread, threadStorageKey } from '../extension/run-history.js';
+import { bindHistoryLimitInput } from '../extension/history-limit-settings.js';
 
 function thread(id, updatedAt) {
   return { id, goal: id, createdAt: updatedAt, updatedAt, turns: [{ goal: id, result: 'x'.repeat(3000), steps: [], outcome: 'done' }] };
@@ -185,3 +186,65 @@ test('clear retries after interruption and removes unlisted bodies without chang
     globalThis.chrome = previous;
   }
 });
+
+for (const [storageKey, max] of [['historyMaxEntries', 1000], ['historyMaxDays', 3650]]) {
+  test(`${storageKey} rejects invalid edits without saving or deleting history`, async () => {
+    const now = 10 * 86400000;
+    const recent = thread('recent', now);
+    const older = thread('older', now - 2 * 86400000);
+    const backing = {
+      [storageKey]: 3,
+      [HISTORY_INDEX_KEY]: [summarizeThread(recent), summarizeThread(older)],
+      [HISTORY_INDEX_VERSION_KEY]: HISTORY_INDEX_VERSION,
+      [threadStorageKey(recent.id)]: recent,
+      [threadStorageKey(older.id)]: older,
+    };
+    const original = structuredClone(backing);
+    const previous = globalThis.chrome;
+    globalThis.chrome = { storage: { local: {
+      get: async (keys) => Object.fromEntries(keys.filter((key) => key in backing).map((key) => [key, backing[key]])),
+      set: async (items) => Object.assign(backing, items),
+      remove: async (keys) => { for (const key of [].concat(keys)) delete backing[key]; },
+    } } };
+    try {
+      const handlers = {};
+      let message = '';
+      let reported = '';
+      const input = {
+        max: String(max),
+        validity: {},
+        addEventListener: (type, fn) => { handlers[type] = fn; },
+        setCustomValidity: (text) => { message = text; },
+        reportValidity: () => { reported = message; },
+      };
+      const store = new RunHistoryStore();
+      bindHistoryLimitInput(input, storageKey, () => store.prune(now));
+      for (const [value, badInput = false] of [['1e3'], ['1.5'], ['0'], [String(max + 1)], ['', true]]) {
+        input.value = value;
+        input.validity.badInput = badInput;
+        reported = '';
+        handlers.input();
+        await handlers.change();
+        assert.match(reported, new RegExp(String(max)));
+        assert.deepEqual(backing, original);
+      }
+
+      input.value = '1';
+      input.validity.badInput = false;
+      handlers.input();
+      await handlers.change();
+      assert.equal(message, '');
+      assert.equal(backing[storageKey], 1);
+      assert.deepEqual(backing[HISTORY_INDEX_KEY].map(({ id }) => id), [recent.id]);
+      assert.equal(backing[threadStorageKey(older.id)], undefined);
+
+      input.value = '';
+      handlers.input();
+      await handlers.change();
+      assert.equal(storageKey in backing, false);
+      assert.deepEqual(backing[HISTORY_INDEX_KEY].map(({ id }) => id), [recent.id]);
+    } finally {
+      globalThis.chrome = previous;
+    }
+  });
+}

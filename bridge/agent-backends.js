@@ -87,12 +87,13 @@ export class CliSession extends AgentSession {
     }
   }
 
-  async sendTurn(parts, signal, onWritten, meta, imagePaths) {
+  async sendTurn(parts, signal, onWritten, meta, imageInput, timing) {
     const controller = new AbortController();
     this.turnController = controller;
     const combined = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
     const transport = this.transport;
     let timer;
+    let requestedAt;
     const onActivity = () => {
       clearTimeout(timer);
       timer = setTimeout(() => controller.abort(new AgySessionError(`${this.backend} session timed out`, 'AGY_SESSION_TIMEOUT')), this.silenceLimitMs);
@@ -107,10 +108,15 @@ export class CliSession extends AgentSession {
       }
       combined.throwIfAborted();
       this.logPrompt(parts, meta);
-      if (!this.initAt) this.spawnedAt = Date.now();
-      const onReady = () => { this.initAt ||= Date.now(); };
-      this.turnRequest = transport.request(parts.map((part) => part.text).join('\n'), {
-        signal: combined, onActivity, onReady, imagePaths,
+      const prompt = parts.map((part) => part.text).join('\n');
+      if (!transport.start) requestedAt = Date.now();
+      const onReady = () => {
+        if (requestedAt === undefined || timing.readyAt) return;
+        timing.readyAt = Date.now();
+        timing.startupMs = Math.max(0, timing.readyAt - requestedAt);
+      };
+      this.turnRequest = transport.request(prompt, {
+        signal: combined, onActivity, onReady, ...imageInput,
       });
       const result = await this.turnRequest;
       combined.throwIfAborted();
@@ -124,6 +130,9 @@ export class CliSession extends AgentSession {
     } catch (err) {
       const paused = combined.reason === PAUSE_ABORT_REASON && err === PAUSE_ABORT_REASON;
       const waitingForExit = !combined.aborted && err.code === 'previousProcessPending';
+      if (requestedAt !== undefined && !timing.readyAt && !waitingForExit) {
+        timing.failedStartupAt = requestedAt;
+      }
       this.dead = (!paused && !waitingForExit) || Boolean(transport.start && !this.initAt);
       let error;
       if (signal?.aborted) error = new AgySessionError('Operation aborted by user', 'AGY_SESSION_ABORTED');

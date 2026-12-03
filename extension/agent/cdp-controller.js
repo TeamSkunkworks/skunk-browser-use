@@ -2,7 +2,7 @@ import { CLIPPED_ELEMENTS_NOTE, COLLAPSED_ELEMENTS_NOTE, collectCustomElements, 
 import { bytesFromBase64, jpegPixelSize } from './gif-frames.js';
 import { ignoreError, ignoreErrorAsync } from './ignore-error.js';
 import { getPageFingerprintScript, PAGE_FINGERPRINT_SCRIPT } from './page-fingerprint.js';
-import { ACTION_RESULT_CAP, capTextOnce, clampInt, clipText, countPdfPages, decodeBase64Pdf, DOWNLOAD_MIME_TYPES, formatSearchDetail, formatToolsDetail, MAX_DOWNLOAD_BYTES, MAX_PDF_BYTES, redactNetUrl, sanitizeDownloadFilename, sanitizePdfFilename, saveBlobToFile, sliceRead, sliceTable, utf8ByteLength } from './page-tools.js';
+import { ACTION_RESULT_CAP, capTextOnce, clampInt, clipText, countPdfPages, DOWNLOAD_MIME_TYPES, formatSearchDetail, formatToolsDetail, MAX_DOWNLOAD_BYTES, MAX_PDF_BYTES, redactNetUrl, sanitizeDownloadFilename, sanitizePdfFilename, saveBlobToFile, sliceRead, sliceTable, utf8ByteLength } from './page-tools.js';
 import { MODEL_SCREEN_JPEG_QUALITY, MODEL_SCREEN_MAX_SIDE, modelScreenFrameFits } from './screen-capture.js';
 import { createSecretVault, isSecretAllowedForUrl } from '../secret-values.js';
 import { buildResolveAndClickScript, buildHoverScript } from './page-scripts/click.js';
@@ -141,8 +141,6 @@ const SETTLE_POLL_MS = 40;
 const SETTLE_POLL_MIN_MS = 5;
 const UPLOAD_DIRECTORY_WAIT_MS = 30000;
 const UPLOAD_DIRECTORY_POLL_MS = 25;
-const UPLOAD_DIRECTORY_GUARD_MS = 30000;
-const UPLOAD_DIRECTORY_GUARD_KEY = 'agy.uploadDirectoryGuard';
 
 export function hiddenSettleDelayMs(idle, quietMs) {
   if (!(idle >= 0) || idle >= quietMs) return SETTLE_POLL_MS;
@@ -494,7 +492,13 @@ function formatConsoleArgs(args) {
   return args.map(formatConsoleArg).join(' ');
 }
 
-function formatConsoleStack(stackTrace, budget = CONSOLE_LINE_LIMIT) {
+function formatConsoleText(text, redact) {
+  const masked = redact(text);
+  const singleLine = masked.replace(/[\r\n]+/g, ' ');
+  return singleLine === masked ? masked : redact(singleLine);
+}
+
+function formatConsoleStack(stackTrace, budget, redact) {
   const frames = stackTrace?.callFrames;
   if (!Array.isArray(frames) || frames.length === 0) return '';
   const shown = [];
@@ -502,8 +506,8 @@ function formatConsoleStack(stackTrace, budget = CONSOLE_LINE_LIMIT) {
   const maxFrames = Math.min(frames.length, CONSOLE_STACK_LIMIT);
   for (let i = 0; i < maxFrames; i += 1) {
     const frame = frames[i];
-    const fn = clipText(String(frame?.functionName || '(anonymous)').replace(/[\r\n]+/g, ' '), CONSOLE_STACK_FN_LIMIT);
-    const url = frame?.url ? clipText(redactNetUrl(frame.url), CONSOLE_STACK_URL_LIMIT) : '<anonymous>';
+    const fn = clipText(formatConsoleText(String(frame?.functionName || '(anonymous)'), redact), CONSOLE_STACK_FN_LIMIT);
+    const url = frame?.url ? clipText(redactNetUrl(frame.url, redact), CONSOLE_STACK_URL_LIMIT) : '<anonymous>';
     const line = Number.isFinite(frame?.lineNumber) ? frame.lineNumber + 1 : 0;
     const col = Number.isFinite(frame?.columnNumber) ? frame.columnNumber + 1 : 0;
     const entry = `at ${fn} (${url}:${line}:${col})`;
@@ -574,7 +578,11 @@ export function formatExtractedTable(raw, { format = 'tsv', maxRows, maxLength, 
     ? ` rowindex=${pageIndices.reduce((min, index) => Math.min(min, index), Infinity)}-${pageIndices.reduce((max, index) => Math.max(max, index), 0)}`
     : '';
   const declaredText = declared != null ? ` declared_rows=${declared}` : '';
-  const coverageText = renderedOnly ? ' coverage=rendered_only warning=rendered_rows_only' : '';
+  const declaredColumnsText = coverage?.declaredColumns != null ? ` declared_columns=${coverage.declaredColumns}` : '';
+  const warning = coverage?.missingColumns
+    ? (coverage.missingRows ? 'rendered_rows_and_columns_only' : 'rendered_columns_only')
+    : 'rendered_rows_only';
+  const coverageText = renderedOnly ? ` coverage=rendered_only warning=${warning}` : '';
   const nextCursor = truncated ? `${end}.${paging.digest}` : '';
   const tail = nextCursor ? `cursor=${nextCursor}` : (renderedOnly ? 'rendered_only' : 'end');
   const cellClip = sliced.clipped || raw.table?.bounded ? ' clipped=cells' : '';
@@ -586,11 +594,12 @@ export function formatExtractedTable(raw, { format = 'tsv', maxRows, maxLength, 
   const source = raw.frame ? (frameUrl ? `frame ${frameUrl}` : 'frame') : raw.source;
   return {
     ok: true,
-    detail: `source=${source} format=${kind} ${range}${declaredText}${rowindex}${coverageText}${cellClip}${columnClip}${headersToken} ${tail}\n${sliced.content}`,
+    detail: `source=${source} format=${kind} ${range}${declaredText}${rowindex}${declaredColumnsText}${coverageText}${cellClip}${columnClip}${headersToken} ${tail}\n${sliced.content}`,
     download: {
       format: kind,
       exact: !renderedOnly && !clipped,
       hasHeaders,
+      rowCount: sliced.count,
       body: sliced.content,
       nextCursor,
     },
@@ -642,11 +651,15 @@ const UPLOAD_MIME_BY_EXTENSION = {
   mov: ['video/quicktime'],
 };
 
-export function findUploadAcceptMismatch(files, accept) {
-  const tokens = String(accept || '')
+function uploadAcceptTokens(accept) {
+  return String(accept || '')
     .split(',')
     .map((token) => token.trim().toLowerCase())
     .filter((token) => /^\.[^\s/]+$/.test(token) || /^[^\s/*]+\/(\*|[^\s/*]+)$/.test(token) || token === '*/*');
+}
+
+export function findUploadAcceptMismatch(files, accept) {
+  const tokens = uploadAcceptTokens(accept);
   if (!tokens.length || tokens.includes('*/*')) return '';
   for (const rawFile of files) {
     const file = normalizeUploadPath(rawFile);
@@ -733,6 +746,24 @@ function isUploadApplied(result, clean, webkitdirectory) {
   const roots = Array.isArray(result.relativeRoots) ? result.relativeRoots : [];
   const attachedRoots = new Set(roots);
   return roots.every((root) => expectedNames.has(root)) && [...expectedNames].every((name) => attachedRoots.has(name));
+}
+
+async function uploadFilesReadable(files) {
+  if (!files.length) return false;
+  for (const file of files) {
+    let reader;
+    try {
+      reader = file.stream().getReader();
+      await reader.read();
+    } catch {
+      return false;
+    } finally {
+      if (reader) {
+        try { await reader.cancel(); } catch {}
+      }
+    }
+  }
+  return true;
 }
 
 function storedSecretScrubber(secretEntries, boundShortValues = true) {
@@ -826,11 +857,13 @@ export class CdpController {
   constructor() {
     this.secretVault = createSecretVault([]);
     this.session = null;
+    this.mainDocumentRevision = 0;
     this.commandTimeoutMs = 60000;
     this.uploadDirectoryWaitMs = UPLOAD_DIRECTORY_WAIT_MS;
     this.panelShotTimeoutMs = 4000;
     this.panelShotTimeouts = 0;
     this._boundEvent = null;
+    this.temporaryFrameSessions = new WeakMap();
     this._boundDetach = null;
     this.resetSessionState();
   }
@@ -851,6 +884,7 @@ export class CdpController {
     this.networkRowLoaders = new WeakMap();
     this.documentRequestSessions = new Map();
     this.mainDocumentLoaderId = null;
+    this.mainDocumentRevision++;
     this.downloads = [];
     this.childSessions = new Map();
     this.pendingRequests = new Map();
@@ -875,8 +909,9 @@ export class CdpController {
   }
 
   pushConsole(level, text) {
-    const line = clipText(String(text || '').replace(/[\r\n]+/g, ' '), CONSOLE_LINE_LIMIT);
-    this.consoleLogs.push({ level: String(level || 'log').replace(/[\r\n]+/g, ' '), text: line });
+    const redact = this.secretVault.redact;
+    const line = clipText(formatConsoleText(String(text || ''), redact), CONSOLE_LINE_LIMIT);
+    this.consoleLogs.push({ level: formatConsoleText(String(level || 'log'), redact), text: line });
     if (this.consoleLogs.length > 80) this.consoleLogs.shift();
   }
 
@@ -988,7 +1023,7 @@ export class CdpController {
     return keyed[0];
   }
 
-  async beginSession(tabId) {
+  async beginSession(tabId, { dialogScopeError } = {}) {
     this.panelShotTimeouts = 0;
     if (typeof chrome === 'undefined' || !chrome.debugger) {
       throw new Error('chrome.debugger API not available');
@@ -996,6 +1031,7 @@ export class CdpController {
     const token = (this.sessionEpoch = (this.sessionEpoch || 0) + 1);
     if (this.session?.tabId === tabId) {
       this.session.token = token;
+      this.session.dialogScopeError = dialogScopeError;
       return token;
     }
 
@@ -1008,7 +1044,7 @@ export class CdpController {
       if (!/already/i.test(msg)) throw err;
       throw new Error(`다른 확장이나 도구가 이 탭을 제어하고 있어 디버거를 연결할 수 없습니다: ${msg}`);
     }
-    const session = { tabId, target, token };
+    const session = { tabId, target, token, dialogScopeError };
     this.session = session;
     this.onSessionChange?.(tabId, true);
     this.resetSessionState();
@@ -1055,10 +1091,11 @@ export class CdpController {
           const key = this.dialogTargetKey(dialogTarget);
           this._manualPendingDialog = null;
           this.pendingDialogs.delete(key);
-          this.pendingDialogs.set(key, { target: dialogTarget, dialog });
+          const entry = { target: dialogTarget, dialog, url: params?.url };
+          this.pendingDialogs.set(key, entry);
           this.pendingDialogTarget = dialogTarget;
           for (const waiter of this._dialogWaiters) {
-            ignoreError(() => { waiter(dialog); });
+            ignoreError(() => { waiter(entry); });
           }
           return;
         }
@@ -1075,6 +1112,7 @@ export class CdpController {
           return;
         }
         if (method === 'Page.frameNavigated' && !source.sessionId && params?.frame && !params.frame.parentId) {
+          this.mainDocumentRevision++;
           this.sessionCrashed = false;
           for (const key of this.frameRefSlots?.keys() || []) {
             if (key.startsWith(`${tabId}:`)) this.frameRefSlots.delete(key);
@@ -1124,13 +1162,13 @@ export class CdpController {
           if (!source.sessionId && this.retiredExecutionContexts.has(contextId)) return;
           if (method === 'Runtime.consoleAPICalled') {
             const type = params?.type || 'log';
-            const rawText = formatConsoleArgs(params?.args).replace(/[\r\n]+/g, ' ');
+            const rawText = formatConsoleArgs(params?.args);
             const includeStack = type === 'trace' || type === 'assert';
             if (includeStack && params?.stackTrace?.callFrames?.length) {
               const maxTextLen = CONSOLE_LINE_LIMIT - CONSOLE_MIN_STACK_BUDGET - 1;
-              const text = rawText.length > maxTextLen ? clipText(rawText, maxTextLen) : rawText;
+              const text = clipText(formatConsoleText(rawText, this.secretVault.redact), maxTextLen);
               const stackBudget = text ? CONSOLE_LINE_LIMIT - text.length - 1 : CONSOLE_LINE_LIMIT;
-              const stack = formatConsoleStack(params.stackTrace, stackBudget);
+              const stack = formatConsoleStack(params.stackTrace, stackBudget, this.secretVault.redact);
               this.pushConsole(type, [text, stack].filter(Boolean).join(' '));
             } else {
               this.pushConsole(type, rawText);
@@ -1327,6 +1365,7 @@ export class CdpController {
             sessionId,
             url: info.url || '',
             type: info.type,
+            parentSessionId: source.sessionId,
             documentLoaderId: source.sessionId
               ? this.childSessions.get(source.sessionId)?.documentLoaderId
               : this.mainDocumentLoaderId,
@@ -1425,7 +1464,7 @@ export class CdpController {
       const target = { tabId: this.session.tabId };
       const key = this.dialogTargetKey(target);
       this.pendingDialogs.delete(key);
-      this.pendingDialogs.set(key, { target, dialog: value });
+      this.pendingDialogs.set(key, { target, dialog: value, url: value.url });
       this.pendingDialogTarget = target;
       return;
     }
@@ -1614,12 +1653,57 @@ export class CdpController {
       throw err;
     }
     try {
-      return await fn(target);
+      return await (options.observeFrames ? this.observeTemporaryFrames(target, () => fn(target)) : fn(target));
     } finally {
       const detaching = Promise.resolve().then(() => chrome.debugger.detach(target));
       detaching.catch(() => {});
       await ignoreErrorAsync(() => this.invokeDebugger(() => detaching, 'detach', options));
     }
+  }
+
+  async observeTemporaryFrames(target, capture) {
+    const state = { children: new Map(), incomplete: false };
+    const pending = new Set();
+    const events = chrome.debugger.onEvent;
+    const enable = (owner) => this.sendCommand(owner, 'Target.setAutoAttach', {
+      autoAttach: true,
+      waitForDebuggerOnStart: false,
+      flatten: true,
+      filter: [{ type: 'iframe' }, { exclude: true }],
+    }, FRAME_READ_TIMEOUT_MS).catch(() => { state.incomplete = true; });
+    const onEvent = (source, method, params) => {
+      if (source?.tabId !== target.tabId || (source.sessionId && !state.children.has(source.sessionId))) return;
+      const sessionId = params?.sessionId;
+      if (method === 'Target.detachedFromTarget') state.children.delete(sessionId);
+      if (method !== 'Target.attachedToTarget' || !sessionId || params.targetInfo?.type !== 'iframe' || state.children.has(sessionId)) return;
+      state.children.set(sessionId, {
+        sessionId,
+        type: 'iframe',
+        url: params.targetInfo.url || '',
+        parentSessionId: source.sessionId,
+      });
+      const setup = enable({ tabId: target.tabId, sessionId });
+      pending.add(setup);
+      void setup.then(() => pending.delete(setup));
+    };
+    this.temporaryFrameSessions.set(target, state);
+    events?.addListener?.(onEvent);
+    try {
+      if (events?.addListener) {
+        await enable(target);
+        while (pending.size) await Promise.all(pending);
+      } else {
+        state.incomplete = true;
+      }
+      return await capture();
+    } finally {
+      events?.removeListener?.(onEvent);
+      this.temporaryFrameSessions.delete(target);
+    }
+  }
+
+  frameSessionsFor(target) {
+    return this.temporaryFrameSessions.get(target)?.children ?? this.childSessions;
   }
 
   invokeDebugger(work, label, { deadline, signal } = {}) {
@@ -1676,9 +1760,16 @@ export class CdpController {
     return ` [tab ${originTabId}${originUrl ? `: ${originUrl}` : ''}]`;
   }
 
-  dialogOpenedError(dialog, alreadyOpen) {
+  pendingDialogScopeError(entry) {
+    return this.session?.dialogScopeError?.({ id: entry?.target.tabId, url: entry?.url }) || '';
+  }
+
+  dialogOpenedError(entry, alreadyOpen) {
+    const scopeError = this.pendingDialogScopeError(entry);
+    const dialog = scopeError ? null : entry?.dialog || this.pendingDialog;
     const origin = this.dialogOriginLabel(dialog);
-    const err = new Error(`dialog opened${origin}: ${dialog?.type || 'alert'} "${dialog?.message || ''}"`);
+    const err = new Error(scopeError || `dialog opened${origin}: ${dialog?.type || 'alert'} "${dialog?.message || ''}"`);
+    err.dialogScopeError = scopeError;
     err.isDialogOpened = true;
     err.alreadyOpen = alreadyOpen;
     err.dialog = dialog;
@@ -1689,7 +1780,7 @@ export class CdpController {
     return new Error(method ? `탭 렌더러 충돌: ${method}` : '탭 렌더러 충돌');
   }
 
-  sendCommand(target, method, params = {}, timeoutMs = this.commandTimeoutMs, { deadline, signal } = {}) {
+  sendCommand(target, method, params = {}, timeoutMs = this.commandTimeoutMs, { deadline, signal, allowDuringDialog } = {}) {
     return new Promise((resolve, reject) => {
       const remaining = deadline === undefined ? Infinity : deadline - Date.now();
       const timeoutError = () => {
@@ -1708,9 +1799,9 @@ export class CdpController {
         reject(this.targetCrashedError(method));
         return;
       }
-      const watchDialog = !DIALOG_EXEMPT_METHODS.has(method) && sameSessionTab;
+      const watchDialog = !DIALOG_EXEMPT_METHODS.has(method) && !allowDuringDialog && sameSessionTab;
       if (watchDialog && this.pendingDialog) {
-        reject(this.dialogOpenedError(this.pendingDialog, true));
+        reject(this.dialogOpenedError(this.currentPendingDialogEntry(), true));
         return;
       }
       let settled = false;
@@ -1737,13 +1828,20 @@ export class CdpController {
         this._crashWaiters.add(crashWaiter);
       }
       if (watchDialog) {
-        onDialog = (dialog) => finish(reject, this.dialogOpenedError(dialog, false));
+        onDialog = (entry) => finish(reject, this.dialogOpenedError(entry, false));
         this._dialogWaiters.add(onDialog);
       }
       try {
         chrome.debugger.sendCommand(target, method, params, (result) => {
           if (chrome.runtime.lastError) {
             finish(reject, new Error(chrome.runtime.lastError.message));
+            return;
+          }
+          if (settled && method === 'Page.printToPDF' && params.transferMode === 'ReturnAsStream'
+              && typeof result?.stream === 'string' && result.stream) {
+            void ignoreErrorAsync(() => this.sendCommand(
+              target, 'IO.close', { handle: result.stream }, undefined, { allowDuringDialog: true },
+            ));
             return;
           }
           finish(resolve, result);
@@ -1756,6 +1854,7 @@ export class CdpController {
 
   dialogOutcome(err) {
     if (!err?.isDialogOpened) return null;
+    if (err.dialogScopeError) return { ok: false, reason: err.dialogScopeError };
     const origin = this.dialogOriginLabel(err.dialog);
     const detail = `dialog opened${origin}: ${err.dialog?.type || 'alert'} "${err.dialog?.message || ''}"`;
     const extra = origin
@@ -1936,7 +2035,7 @@ export class CdpController {
   }
 
   async localFrameContext(target, frameId) {
-    const targets = [target, ...Array.from(this.childSessions?.values() || [])
+    const targets = [target, ...Array.from(this.frameSessionsFor(target)?.values() || [])
       .filter((child) => child.type === 'iframe' && child.sessionId !== target.sessionId)
       .map((child) => ({ tabId: target.tabId, sessionId: child.sessionId }))];
     for (const ownerTarget of targets) {
@@ -2101,28 +2200,15 @@ export class CdpController {
     rememberParents(tree?.frameTree);
     const rawCandidates = flattenFrameTree(tree?.frameTree).slice(1).map((frame) => ({
       type: 'frame',
+      target,
       frame,
       frameUrl: frame.url || '',
     }));
-
-    const sessionEntries = [];
-    if (this.childSessions) {
-      for (const child of this.childSessions.values()) {
-        if (child.type === 'iframe') sessionEntries.push(child);
-      }
-    }
-    for (const cand of rawCandidates) {
-      const group = sessionEntries.filter((child) => child.url && this.frameUrlKey(child.url) === this.frameUrlKey(cand.frameUrl));
-      if (group.length > 1 && group.filter((child) => child.url === cand.frameUrl).length !== 1) {
-        cand.deferredToSessions = true;
-      }
-    }
-    for (const child of sessionEntries) {
-      rawCandidates.push({
-        type: 'childSession',
-        child,
-        frameUrl: child.url || '',
-      });
+    const rootId = tree?.frameTree?.frame?.id;
+    const sessionRoots = new Map();
+    for (const child of this.frameSessionsFor(target)?.values() || []) {
+      if (child.type !== 'iframe') continue;
+      rawCandidates.push({ type: 'childSession', child, frameUrl: child.url || '' });
     }
     const isBlankCandidate = (cand) => !cand.frameUrl || cand.frameUrl === 'about:blank';
     rawCandidates.sort((a, b) => Number(isBlankCandidate(a)) - Number(isBlankCandidate(b)));
@@ -2149,13 +2235,16 @@ export class CdpController {
     const resolveScope = async (cand) => {
       if (cand.type === 'childSession') {
         const scope = childScope(cand.child.sessionId);
-        const mainFrame = await this.childMainFrame(scope.target, commandOptions);
+        const localTree = await this.childFrameTree(scope.target, commandOptions, timeoutMs);
+        const mainFrame = localTree?.frame;
         if (!mainFrame && unknownChildUrl(cand)) throw new Error('frame URL unavailable');
         if (mainFrame?.url) cand.frameUrl = cand.child.url = mainFrame.url;
         ensureBlankOrder(cand);
-        if (mainFrame?.id && !frameParents.has(mainFrame.id)) {
-          const parentId = mainFrame.parentId || tree?.frameTree?.frame?.id;
-          if (parentId) frameParents.set(mainFrame.id, parentId);
+        if (mainFrame?.id) {
+          cand.localTree = localTree;
+          sessionRoots.set(cand.child.sessionId, mainFrame);
+        } else {
+          treeFailures.add(labelOf(cand));
         }
         return {
           scope,
@@ -2163,31 +2252,25 @@ export class CdpController {
         };
       }
       try {
-        const world = await this.sendCommand(target, 'Page.createIsolatedWorld', {
+        const world = await this.sendCommand(cand.target, 'Page.createIsolatedWorld', {
           frameId: cand.frame.id,
           worldName: 'agy-browser-use',
         }, this.commandTimeoutMs, commandOptions);
         const contextId = world?.executionContextId;
         if (!contextId) throw new Error('no frame context');
         return {
-          scope: { target, contextId },
-          meta: { frameId: cand.frame.id, sessionId: '', url: cand.frameUrl, label: labelOf(cand), frameParents },
+          scope: { target: cand.target, contextId },
+          meta: { frameId: cand.frame.id, sessionId: cand.target.sessionId || '', url: cand.frameUrl, label: labelOf(cand) },
         };
       } catch (err) {
         if (err?.isDeadlineExceeded || err?.isAborted) throw err;
-        const child = cand.deferredToSessions ? null : this.findChildSession(cand.frameUrl, { except: seenSessions });
-        if (!child) throw new Error('frame not readable');
-        seenSessions.add(child.sessionId);
-        return {
-          scope: childScope(child.sessionId),
-          meta: { frameId: cand.frame.id, sessionId: child.sessionId, url: cand.frameUrl, label: labelOf(cand) },
-        };
+        throw new Error('frame not readable');
       }
     };
 
     const unknownChildUrl = (cand) => cand.type === 'childSession' && (!cand.frameUrl || cand.frameUrl === 'about:blank');
-    const coveredChild = (cand) => cand.type === 'childSession' && seenSessions.has(cand.child.sessionId);
-    const matchesCandidate = (cand) => filter(cand.frameUrl) || (probeBlanks && isBlankCandidate(cand));
+    const matchesCandidate = (cand) => filter(cand.frameUrl, cand.child?.sessionId ?? cand.target?.sessionId)
+      || (probeBlanks && isBlankCandidate(cand));
 
     const readCandidate = async (cand, { probeOnly = false } = {}) => {
       const read = async () => {
@@ -2221,7 +2304,7 @@ export class CdpController {
       }
     };
 
-    const seenSessions = new Set();
+    const treeFailures = new Set();
     const readingFrames = new Set();
     const sessionFrames = new Set();
     const outcomes = new Map();
@@ -2237,17 +2320,15 @@ export class CdpController {
         nextIndex += 1;
         const cand = rawCandidates[index];
         if (!unknownChildUrl(cand) && !matchesCandidate(cand)) continue;
-        if (coveredChild(cand)) continue;
+        if (cand.type === 'frame' && readingFrames.has(cand.frame.id)) continue;
         if (isBlankCandidate(cand) && matchesCandidate(cand)) {
           if (blankEvaluatedCount >= MAX_FRAME_PROBES) continue;
           blankEvaluatedCount += 1;
-          if (cand.type === 'childSession') seenSessions.add(cand.child.sessionId);
           return { index, probeOnly: blankSuccessCount >= MAX_CHILD_FRAMES };
         }
         if (realSuccessCount >= MAX_CHILD_FRAMES) {
           continue;
         }
-        if (cand.type === 'childSession') seenSessions.add(cand.child.sessionId);
         return { index, probeOnly: false };
       }
       return null;
@@ -2265,12 +2346,37 @@ export class CdpController {
         if (outcome.value === true) stopped = true;
       }
     };
-    await Promise.all(Array.from({ length: Math.min(concurrency, rawCandidates.length) }, worker));
+    const runWorkers = () => Promise.all(Array.from({
+      length: Math.min(concurrency, rawCandidates.length - nextIndex),
+    }, worker));
+    await runWorkers();
+    const initialCount = rawCandidates.length;
+    for (let index = 0; index < initialCount; index += 1) {
+      const cand = rawCandidates[index];
+      if (!cand.localTree) continue;
+      const frame = cand.localTree.frame;
+      rememberParents(cand.localTree, frameParents.get(frame.id));
+      const nestedTarget = childScope(cand.child.sessionId).target;
+      for (const nestedFrame of flattenFrameTree(cand.localTree).slice(1)) {
+        const nested = { type: 'frame', target: nestedTarget, frame: nestedFrame, frameUrl: nestedFrame.url || '' };
+        ensureBlankOrder(nested);
+        rawCandidates.push(nested);
+      }
+    }
+    for (let index = 0; index < initialCount; index += 1) {
+      const cand = rawCandidates[index];
+      const frame = cand.localTree?.frame;
+      if (frame && !frameParents.get(frame.id)) {
+        const parentId = sessionRoots.get(cand.child.parentSessionId)?.id || rootId;
+        if (parentId && parentId !== frame.id) frameParents.set(frame.id, parentId);
+      }
+    }
+    if (!stopped && nextIndex < rawCandidates.length) await runWorkers();
 
-    const unread = [];
+    const unread = [...treeFailures];
     const capSkipped = [];
     const results = [];
-    let hasReadFailure = false;
+    let hasReadFailure = treeFailures.size > 0;
     let realCount = 0;
     let blankCount = 0;
     let uncertainBlankCount = 0;
@@ -2317,7 +2423,7 @@ export class CdpController {
         const cand = rawCandidates[index];
         if (!unknownChildUrl(cand) && !matchesCandidate(cand)) continue;
         if (cand.type === 'frame' && sessionFrames.has(cand.frame.id)) continue;
-        if (coveredChild(cand)) continue;
+        if (cand.type === 'frame' && readingFrames.has(cand.frame.id)) continue;
         if (isBlankCandidate(cand) && matchesCandidate(cand)) {
           uncertainBlankCount += 1;
           continue;
@@ -2328,13 +2434,13 @@ export class CdpController {
       }
     }
 
-    return { visited: results.length, unread, capSkipped, uncertainBlankCount, hasReadFailure, results, frameParents };
+    return { visited: results.length, unread, capSkipped, uncertainBlankCount, hasReadFailure, results, frameParents, frameTreeUnavailable: !tree?.frameTree?.frame?.id };
   }
 
-  async childMainFrame(target, commandOptions = {}) {
+  async childFrameTree(target, commandOptions = {}, timeoutMs) {
     try {
-      const tree = await this.sendCommand(target, 'Page.getFrameTree', {}, this.commandTimeoutMs, commandOptions);
-      return tree?.frameTree?.frame || null;
+      const tree = await this.sendCommand(target, 'Page.getFrameTree', {}, timeoutMs || this.commandTimeoutMs, commandOptions);
+      return tree?.frameTree || null;
     } catch (err) {
       if (err?.isDeadlineExceeded || err?.isAborted) throw err;
       return null;
@@ -2598,22 +2704,29 @@ export class CdpController {
 
   async readSnapshotFrame(target, job) {
     const read = async () => {
+      if (job.parent && !job.parent.failed) {
+        const includedByParent = await this.evaluate(job.scope.target, 'Boolean(window.frameElement)', {
+          contextId: job.scope.contextId,
+        });
+        if (includedByParent) return null;
+      }
       if (!job.offset) {
         const ownerFrameId = job.meta.frameId || job.meta.ownerFrameId;
         const context = await this.frameContext(target, ownerFrameId, job.frameParents, job.contexts);
         job.offset = context;
         if (context.clip) job.frameContext = { ...context, viewport: job.viewport };
       }
-      job.inner = await this.readDomSnapshot(job.scope, {
+      return await this.readDomSnapshot(job.scope, {
         stableRefs: true,
         refBase: job.refBases[0],
         refBases: job.refBases,
         frameContext: job.frameContext,
         frameUrl: job.meta?.url || '',
-      }, job.knownRoles) || {};
+      }, job.knownRoles) || undefined;
     };
     try {
-      await withTimeBudget(read(), FRAME_READ_TIMEOUT_MS);
+      job.inner = await withTimeBudget(read(), FRAME_READ_TIMEOUT_MS);
+      if (job.inner === undefined) job.failed = true;
     } catch {
       job.failed = true;
     }
@@ -2621,7 +2734,8 @@ export class CdpController {
 
   async collectChildFrames(target, snapshot, frameRoles) {
     const { visited, unread: rawUnread, uncertainBlankCount = 0, hasReadFailure, results, frameParents = new Map() } = await this.eachChildFrame(target, {
-      filter: (frameUrl) => shouldReadChildFrame(frameUrl, snapshot.url, snapshot.crossOriginFrames),
+      filter: (frameUrl, sessionId) => (sessionId && Boolean(frameUrl) && frameUrl !== 'about:blank')
+        || shouldReadChildFrame(frameUrl, snapshot.url, snapshot.crossOriginFrames),
       probeBlanks: true,
       skipBlankVisit: true,
       timeoutMs: FRAME_READ_TIMEOUT_MS,
@@ -2629,20 +2743,33 @@ export class CdpController {
       scope,
       meta,
       refBases: [],
-      knownRoles: frameRoles?.get(scope.contextId ?? scope.target.sessionId),
+      knownRoles: frameRoles?.get(meta.ownerFrameId || meta.frameId || meta.sessionId),
     }));
     const unread = rawUnread.map((label) => redactFrameLabel(label));
+    const attachIncomplete = this.temporaryFrameSessions.get(target)?.incomplete;
+    if (attachIncomplete) unread.push('하위 프레임 연결 미확인');
 
     const contexts = new Map();
     const jobs = results.map((item) => ({ ...item.value, frameParents, contexts, viewport: snapshot.viewport }));
+    const jobsByFrameId = new Map(jobs.map((job) => [job.meta.frameId || job.meta.ownerFrameId, job]));
+    for (const job of jobs) {
+      job.refBases.push(this.frameRefBase(target.tabId, job.meta, 0));
+      if (!job.meta.frameId || !job.meta.sessionId) continue;
+      const parent = jobsByFrameId.get(frameParents.get(job.meta.frameId));
+      if (parent && parent !== job && parent.meta.sessionId === job.meta.sessionId) job.parent = parent;
+    }
     let pending = jobs;
     while (pending.length) {
-      for (const job of pending) {
+      const ready = pending.filter((job) => !job.parent || job.parent.complete);
+      for (const job of ready) {
         const needed = job.inner?.refBlocksRequired || 1;
         while (job.refBases.length < needed) job.refBases.push(this.frameRefBase(target.tabId, job.meta, job.refBases.length));
       }
-      await runLimited(pending, MAX_FRAME_CONCURRENCY, (job) => this.readSnapshotFrame(target, job));
-      pending = jobs.filter((job) => !job.failed && job.inner?.refBlocksRequired);
+      await runLimited(ready, MAX_FRAME_CONCURRENCY, async (job) => {
+        await this.readSnapshotFrame(target, job);
+        job.complete = job.failed || !job.inner?.refBlocksRequired;
+      });
+      pending = pending.filter((job) => !job.complete);
     }
 
     for (const job of jobs) {
@@ -2651,6 +2778,7 @@ export class CdpController {
         unread.push(redactFrameLabel(job.meta.label || job.meta.url || job.meta.frameId || job.meta.sessionId || 'frame'));
         continue;
       }
+      if (!job.inner) continue;
       if (job.offset?.clippingUnknown) {
         const label = redactFrameLabel(job.meta.label || job.meta.url || job.meta.frameId || job.meta.sessionId || 'frame');
         if (!unread.includes(label)) unread.push(label);
@@ -2659,7 +2787,7 @@ export class CdpController {
       this.appendFrameText(snapshot, job.meta.url, job.inner.visibleText);
     }
 
-    if (hasReadFailure || jobs.some((job) => job.failed)) snapshot.frameReadIncomplete = true;
+    if (hasReadFailure || attachIncomplete || jobs.some((job) => job.failed)) snapshot.frameReadIncomplete = true;
 
     if (visited === 0) {
       for (const hint of snapshot.crossOriginFrames || []) {
@@ -2673,6 +2801,7 @@ export class CdpController {
       notes.push(`읽지 못한 프레임: ${formatUnreadFrameLabels(unread)}`);
     }
     if (uncertainBlankCount > 0) {
+      snapshot.observationIncomplete = true;
       notes.push(...unreadFrameNotes([], uncertainBlankCount));
     }
     if (notes.length) {
@@ -2682,6 +2811,8 @@ export class CdpController {
 
   blockingDialogFields(target) {
     if (!this.dialogBlocksTarget(target)) return { blockingDialog: null, dialogMessage: '', dialogType: '' };
+    const reason = this.pendingDialogScopeError(this.currentPendingDialogEntry());
+    if (reason) return { blockingDialog: { reason }, dialogMessage: '', dialogType: '' };
     const dialogType = this.pendingDialog.type || 'alert';
     const dialogMessage = this.pendingDialog.message || '';
     const originTabId = this.pendingDialog.tabId;
@@ -2722,7 +2853,9 @@ export class CdpController {
     return {
       url,
       title,
-      visibleText: `[JavaScript dialog open${this.dialogOriginLabel(this.pendingDialog)} (${dialogFields.dialogType}): ${dialogFields.dialogMessage}]`,
+      visibleText: dialogFields.blockingDialog?.reason
+        ? `[JavaScript dialog outside the MCP target scope: ${dialogFields.blockingDialog.reason}]`
+        : `[JavaScript dialog open${this.dialogOriginLabel(this.pendingDialog)} (${dialogFields.dialogType}): ${dialogFields.dialogMessage}]`,
       interactiveElements: [],
       overflowNote: '',
       siteTools: [],
@@ -2736,31 +2869,44 @@ export class CdpController {
     };
   }
 
-  async takeSnapshot(tabId) {
+  async readMainDocument(tabId) {
+    return this.withSession(tabId, async (target) => {
+      const revision = this.mainDocumentRevision;
+      const result = await this.sendCommand(target, 'Page.getFrameTree', {}, 2000, { allowDuringDialog: true });
+      const frame = result?.frameTree?.frame;
+      if (!frame?.id || !frame.loaderId || !frame.url || revision !== this.mainDocumentRevision) return null;
+      return { id: JSON.stringify([frame.id, frame.loaderId, revision]), url: frame.url };
+    });
+  }
+
+  async takeSnapshot(tabId, { discoverSiteTools = true } = {}) {
     return this.withSession(tabId, async (target) => {
       try {
-        return await this.captureSnapshot(tabId, target);
+        return await this.captureSnapshot(tabId, target, discoverSiteTools);
       } catch (err) {
         if (err?.isDialogOpened) return this.dialogSnapshot(tabId, target);
         throw err;
       }
-    });
+    }, { observeFrames: true });
   }
 
-  async captureSnapshot(tabId, target) {
+  async captureSnapshot(tabId, target, discoverSiteTools = true) {
     if (this.dialogBlocksTarget(target)) {
       return this.dialogSnapshot(tabId, target);
     }
 
     const started = Date.now();
-    const siteTools = await this.evaluate(target, buildSiteToolScript('list'), { timeoutMs: 2000 }).catch((error) => {
-      console.debug('Site tool discovery failed:', error?.message || error);
-      return null;
-    });
-    if (siteTools?.reason && siteTools.reason !== 'no_site_tools') {
-      console.debug('Site tool discovery failed:', siteTools.reason);
+    let siteToolNames = [];
+    if (discoverSiteTools) {
+      const siteTools = await this.evaluate(target, buildSiteToolScript('list'), { timeoutMs: 2000 }).catch((error) => {
+        console.debug('Site tool discovery failed:', error?.message || error);
+        return null;
+      });
+      if (siteTools?.reason && siteTools.reason !== 'no_site_tools') {
+        console.debug('Site tool discovery failed:', siteTools.reason);
+      }
+      if (siteTools?.ok) siteToolNames = siteTools.tools.map((tool) => tool.name).slice(0, 12);
     }
-    const siteToolNames = siteTools?.ok ? siteTools.tools.map((tool) => tool.name).slice(0, 12) : [];
     const scoped = await this.scopeFor(target);
     let fingerprint = '';
     let pageUrl = '';
@@ -2771,7 +2917,7 @@ export class CdpController {
       const page = await this.evaluateScoped(target, {}, script, scoped);
       pageUrl = page?.url || '';
       const pageFp = page?.fingerprint;
-      const frameFp = [...(this.childSessions?.values() || [])]
+      const frameFp = [...(this.frameSessionsFor(target)?.values() || [])]
         .filter((child) => isFrameTargetType(child.type))
         .map((child) => child.url || '')
         .sort()
@@ -2783,7 +2929,8 @@ export class CdpController {
         const { visited, unread = [], capSkipped = [], hasReadFailure } = await this.eachChildFrame(target, {
           concurrency: 1,
           timeoutMs: FRAME_READ_TIMEOUT_MS,
-          filter: (frameUrl) => shouldReadChildFrame(frameUrl, page.url, externalFrameUrls),
+          filter: (frameUrl, sessionId) => (sessionId && readableFrameUrl(frameUrl))
+            || shouldReadChildFrame(frameUrl, page.url, externalFrameUrls),
         }, async (scope, meta) => {
           const inner = await this.evaluate(scope.target, script, { contextId: scope.contextId });
           if (!inner?.fingerprint) complete = false;
@@ -2791,7 +2938,7 @@ export class CdpController {
           if (inner?.roleCandidateCount) {
             const childRoles = await this.discoverCustomRoles(scope);
             if (childRoles.signature == null) complete = false;
-            else frameRoles.set(scope.contextId ?? scope.target.sessionId, childRoles);
+            else frameRoles.set(meta.ownerFrameId || meta.frameId || meta.sessionId, childRoles);
             childSignature = childRoles.signature || '';
           }
           externalFrameUrls.push(...(inner?.externalFrameUrls || []));
@@ -2813,7 +2960,8 @@ export class CdpController {
         discovery = await this.discoverCustomRoles(scoped);
         if (discovery.signature == null) complete = false;
       }
-      fingerprint = complete ? JSON.stringify([tabId, pageFp, frameFp, keys, discovery?.signature || '']) : '';
+      fingerprint = complete && !this.temporaryFrameSessions.has(target)
+        ? JSON.stringify([tabId, pageFp, frameFp, keys, discovery?.signature || '']) : '';
     } catch {
       fingerprint = '';
       discovery = null;
@@ -2843,6 +2991,7 @@ export class CdpController {
     snapshot.siteTools = siteToolNames;
 
     if (snapshot.pdfViewer) {
+      snapshot.observationIncomplete = true;
       snapshot.overflowNote = [snapshot.overflowNote, PDF_VIEWER_NOTE].filter(Boolean).join('\n');
     } else {
       await this.collectChildFrames(target, snapshot, frameRoles).catch((err) => {
@@ -2852,6 +3001,9 @@ export class CdpController {
     }
     if (Array.isArray(snapshot.crossOriginFrames)) {
       snapshot.crossOriginFrames = snapshot.crossOriginFrames.map((hint) => redactFrameLabel(hint));
+    }
+    if (snapshot.customRoleIncomplete || snapshot.frameReadIncomplete || snapshot.unreadFrames?.length) {
+      snapshot.observationIncomplete = true;
     }
     if (snapshot.customRoleIncomplete || snapshot.frameReadIncomplete) {
       fingerprint = '';
@@ -2865,6 +3017,7 @@ export class CdpController {
     snapshot.downloadText = this.downloadDetail();
     snapshot.screenshot = '';
     snapshot.snapshotMs = Date.now() - started;
+    if (this.temporaryFrameSessions.has(target)) return snapshot;
     if (fingerprint && !this.dialogBlocksTarget(target)) {
       this.cachedFingerprint = fingerprint;
       this.cachedSnapshot = snapshot;
@@ -2877,15 +3030,16 @@ export class CdpController {
   }
 
   async scopeFor(target, { sessionId, frameId, allowMainWorld = true, deadline, signal } = {}) {
-    if (sessionId) return { target: { tabId: target.tabId, sessionId }, contextId: undefined, local: true };
+    const scopedTarget = sessionId ? { tabId: target.tabId, sessionId } : target;
+    if (sessionId && !frameId) return { target: scopedTarget, contextId: undefined, local: true };
     try {
       const targetFrameId = frameId || (await this.sendCommand(target, 'Page.getFrameTree', {}, this.commandTimeoutMs, { deadline, signal }))?.frameTree?.frame?.id;
       if (!targetFrameId) throw new Error('missing frame id');
-      const world = await this.sendCommand(target, 'Page.createIsolatedWorld', { frameId: targetFrameId, worldName: 'agy-browser-use' }, this.commandTimeoutMs, { deadline, signal });
+      const world = await this.sendCommand(scopedTarget, 'Page.createIsolatedWorld', { frameId: targetFrameId, worldName: 'agy-browser-use' }, this.commandTimeoutMs, { deadline, signal });
       if (!world?.executionContextId) throw new Error('missing isolated world context');
-      return { target, contextId: world.executionContextId, local: false };
+      return { target: scopedTarget, contextId: world.executionContextId, local: false };
     } catch (err) {
-      if (err?.isDialogOpened || err?.isDeadlineExceeded || err?.isAborted || !allowMainWorld) throw err;
+      if (err?.isDialogOpened || err?.isDeadlineExceeded || err?.isAborted || !allowMainWorld || (sessionId && frameId)) throw err;
       console.warn('Isolated world unavailable, using main world:', err?.message || err);
       return { target, contextId: undefined, local: false };
     }
@@ -2920,7 +3074,7 @@ export class CdpController {
     }
   }
 
-  async resolveRefPoint(target, { ref, frameId, sessionId, scroll = true, rejectDisabled = false }) {
+  async resolveRefPoint(target, { ref, frameId, sessionId, scroll = true, rejectDisabled = false, settled = false }) {
     if (!ref) return { ok: false, reason: 'missing_ref' };
     const scopedResult = await this.scopeStrict(target, { sessionId, frameId });
     if (!scopedResult.ok) return scopedResult;
@@ -2929,8 +3083,8 @@ export class CdpController {
     try {
       hit = await this.evaluate(
         scoped.target,
-        buildResolveAndClickScript(ref, { scroll, rejectDisabled }),
-        { userGesture: true, contextId: scoped.contextId },
+        buildResolveAndClickScript(ref, { scroll, rejectDisabled, settled }),
+        { userGesture: !settled, contextId: scoped.contextId },
       );
     } catch (err) {
       if (err?.isDialogOpened) throw err;
@@ -2949,21 +3103,38 @@ export class CdpController {
     return { ok: true, x: hit.x + offset.x, y: hit.y + offset.y, inputTarget: target };
   }
 
-  async dispatchClick(target, x, y, { button = 'left', clickCount = 1, modifiers } = {}) {
+  async dispatchClick(target, x, y, { button = 'left', clickCount = 1, modifiers, resolvePoint } = {}) {
     if (!isClickCoordinate(x) || !isClickCoordinate(y)) {
       return { ok: false, reason: 'bad_point' };
     }
-    const px = Math.round(Number(x));
-    const py = Math.round(Number(y));
+    let px = Math.round(Number(x));
+    let py = Math.round(Number(y));
     const name = button === 'right' ? 'right' : button === 'middle' ? 'middle' : 'left';
     const buttons = name === 'right' ? 2 : name === 'middle' ? 4 : 1;
     const bits = modifierBits(modifiers);
-    if (!(await this.isPageHidden(target))) {
-      await this.sendCommand(target, 'Input.dispatchMouseEvent', hoverMoveBeforeClick(px, py, bits));
+    const hidden = await this.isPageHidden(target);
+    for (let attempt = 0; ; attempt++) {
+      if (!hidden) {
+        await this.sendCommand(target, 'Input.dispatchMouseEvent', hoverMoveBeforeClick(px, py, bits));
+      }
+      if (!resolvePoint) break;
+      const fresh = await resolvePoint();
+      if (!fresh.ok) return fresh;
+      const nextX = Math.round(fresh.x);
+      const nextY = Math.round(fresh.y);
+      if (nextX === px && nextY === py) break;
+      if (attempt === 1) return { ok: false, reason: 'covered' };
+      px = nextX;
+      py = nextY;
     }
     if (name === 'left' && Number(clickCount) === 2) {
       await this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mousePressed', x: px, y: py, button: 'left', clickCount: 1, buttons: 1, modifiers: bits });
       await this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x: px, y: py, button: 'left', clickCount: 1, buttons: 0, modifiers: bits });
+      if (resolvePoint) {
+        const fresh = await resolvePoint();
+        if (!fresh.ok) return fresh;
+        if (Math.round(fresh.x) !== px || Math.round(fresh.y) !== py) return { ok: false, reason: 'covered' };
+      }
       await this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mousePressed', x: px, y: py, button: 'left', clickCount: 2, buttons: 1, modifiers: bits });
       await this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x: px, y: py, button: 'left', clickCount: 2, buttons: 0, modifiers: bits });
       return { ok: true, x: px, y: py, button: 'left', clickCount: 2, modifiers: bits };
@@ -3094,9 +3265,13 @@ export class CdpController {
       if (!ref && x != null && y != null) {
         return this.dispatchClickInView(tabId, target, x, y, { button, clickCount, modifiers });
       }
-      const point = await this.resolveRefPoint(target, { ref, frameId, sessionId, rejectDisabled: true });
+      const params = { ref, frameId, sessionId, rejectDisabled: true };
+      const point = await this.resolveRefPoint(target, params);
       if (!point.ok) return point;
-      return this.dispatchClick(point.inputTarget || target, point.x, point.y, { button, clickCount, modifiers });
+      return this.dispatchClick(point.inputTarget || target, point.x, point.y, {
+        button, clickCount, modifiers,
+        resolvePoint: () => this.resolveRefPoint(target, { ...params, settled: true }),
+      });
     });
   }
 
@@ -3229,36 +3404,6 @@ export class CdpController {
       objectId,
       functionDeclaration: 'function() { if (this.files && this.files.length) this.value = ""; }',
       returnByValue: true,
-    }).catch((err) => {
-      if (err?.isDialogOpened) throw err;
-      logIgnored(err);
-    });
-  }
-
-  async guardLateDirectoryEnumeration(target, objectId, clean) {
-    const names = clean.map(uploadPathBasename).filter(Boolean);
-    await this.sendCommand(target, 'Runtime.callFunctionOn', {
-      objectId,
-      functionDeclaration: `function(names) {
-        const key = Symbol.for('${UPLOAD_DIRECTORY_GUARD_KEY}');
-        const input = this;
-        const expected = new Set(names);
-        const disarm = () => {
-          input.removeEventListener('change', listener, true);
-          clearTimeout(timer);
-          if (input[key] === disarm) delete input[key];
-        };
-        const listener = (event) => {
-          if (event.target !== input || !input.files || input.files.length === 0) return;
-          const roots = Array.from(input.files, (file) => String(file.webkitRelativePath || '').split('/')[0] || file.name || '');
-          disarm();
-          if (roots.every((root) => expected.has(root))) input.value = '';
-        };
-        const timer = setTimeout(disarm, ${UPLOAD_DIRECTORY_GUARD_MS});
-        input.addEventListener('change', listener, true);
-        input[key] = disarm;
-      }`,
-      arguments: [{ value: names }],
     }).catch((err) => {
       if (err?.isDialogOpened) throw err;
       logIgnored(err);
@@ -3518,11 +3663,20 @@ export class CdpController {
       return { ok: false, reason: 'bad_ref' };
     }
     return this.withSession(tabId, async (target) => {
+      if (sessionId && !frameId) {
+        const tree = await this.sendCommand({ tabId: target.tabId, sessionId }, 'Page.getFrameTree', {}).catch((err) => {
+          if (err?.isDialogOpened) throw err;
+          return null;
+        });
+        frameId = tree?.frameTree?.frame?.id;
+        if (!frameId) return { ok: false, reason: 'isolated_world_failed' };
+      }
       const scopedResult = await this.scopeStrict(target, { sessionId, frameId });
       if (!scopedResult.ok) return scopedResult;
       const scoped = scopedResult.scoped;
       let objectId = '';
       let targetObjectId = '';
+      let stageId = '';
       let trackerId = '';
       try {
         await this.sendCommand(scoped.target, 'DOM.getDocument', { depth: 0, pierce: true }).catch(logIgnored);
@@ -3561,14 +3715,28 @@ export class CdpController {
         if (info.disabled) return { ok: false, reason: 'disabled' };
         if (!info.multiple && clean.length > 1) return { ok: false, reason: 'multiple_not_allowed' };
         if (!info.webkitdirectory && findUploadAcceptMismatch(clean, info.accept)) return { ok: false, reason: 'file_type_not_accepted' };
+        if (info.webkitdirectory) {
+          const stage = await this.sendCommand(scoped.target, 'Runtime.callFunctionOn', {
+            objectId,
+            functionDeclaration: `function() {
+              const input = this.ownerDocument.createElement('input');
+              input.type = 'file';
+              input.webkitdirectory = true;
+              input.multiple = this.multiple;
+              return input;
+            }`,
+          });
+          stageId = stage?.result?.objectId || '';
+          if (!stageId) return { ok: false, reason: 'upload_not_applied' };
+        }
         const tracking = await this.sendCommand(scoped.target, 'Runtime.callFunctionOn', {
-          objectId,
+          objectId: stageId || objectId,
           functionDeclaration: `function() {
-            const previousGuard = this[Symbol.for('${UPLOAD_DIRECTORY_GUARD_KEY}')];
-            if (typeof previousGuard === 'function') previousGuard();
             const tracker = { input: this, changed: false };
             tracker.listener = (event) => { if (event.target === this) tracker.changed = true; };
             this.addEventListener('change', tracker.listener, true);
+            tracker.cancel = () => { tracker.canceled = true; };
+            if (this.webkitdirectory) this.addEventListener('cancel', tracker.cancel, true);
             return tracker;
           }`,
           returnByValue: false,
@@ -3576,48 +3744,49 @@ export class CdpController {
         trackerId = tracking?.result?.objectId || '';
         if (!trackerId) return { ok: false, reason: 'upload_not_applied' };
         try {
-          await this.sendCommand(scoped.target, 'DOM.setFileInputFiles', { nodeId: node.nodeId, files: clean });
+          await this.sendCommand(scoped.target, 'DOM.setFileInputFiles', {
+            ...(stageId ? { objectId: stageId } : { nodeId: node.nodeId }),
+            files: clean,
+          });
         } catch (err) {
           if (err?.isDialogOpened) throw err;
           return { ok: false, reason: 'not_file_input' };
         }
         const applied = await this.sendCommand(scoped.target, 'Runtime.callFunctionOn', {
           objectId: trackerId,
-          functionDeclaration: `async function() {
+          arguments: [{ value: Boolean(stageId) }, { value: uploadAcceptTokens(info.accept) }],
+          functionDeclaration: `async function(staged, tokens) {
+            ${uploadFilesReadable.toString()}
             const input = this.input;
-            if (input.webkitdirectory) {
+            if (staged) {
               const deadline = Date.now() + ${this.uploadDirectoryWaitMs};
-              while (!this.changed && Date.now() < deadline) {
+              while (!this.changed && !this.canceled && Date.now() < deadline) {
                 await new Promise((resolve) => setTimeout(resolve, ${UPLOAD_DIRECTORY_POLL_MS}));
               }
             }
-            const changed = this.changed;
-            const attached = Array.from(input.files || []);
-            let allReadable = attached.length > 0;
-            for (const file of attached) {
-              if (typeof file?.stream !== 'function') {
-                allReadable = false;
-                break;
-              }
-              let reader = null;
-              try {
-                reader = file.stream().getReader();
-                await reader.read();
-              } catch (_) {
-                allReadable = false;
-                break;
-              } finally {
-                if (reader) {
-                  try { await reader.cancel(); } catch (_) {}
+            if (staged && !this.changed) return { changed: false };
+            const files = input.files;
+            if (staged) {
+              this.files = files;
+              const relativeRoots = new Set();
+              const unrestricted = !tokens.length || tokens.includes('*/*');
+              for (const file of files) {
+                relativeRoots.add(file.webkitRelativePath.split('/')[0] || file.name);
+                if (!unrestricted) {
+                  const name = file.name.toLowerCase();
+                  const type = file.type.toLowerCase();
+                  if (!tokens.some((token) => token.startsWith('.') ? name.endsWith(token)
+                    : token.endsWith('/*') ? type.startsWith(token.slice(0, -1)) : type === token)) {
+                    return { typeRejected: true };
+                  }
                 }
               }
+              return { count: files.length, relativeRoots: [...relativeRoots], changed: true };
             }
             return {
-              count: attached.length,
-              allReadable,
-              fileNames: attached.map((file) => String(file.name || '')),
-              relativeRoots: attached.map((file) => String(file.webkitRelativePath || '').split('/')[0] || file.name || ''),
-              changed,
+              count: files.length,
+              allReadable: await uploadFilesReadable(files),
+              changed: this.changed,
               target: { id: input.id || '', name: input.name || '', ref: input.getAttribute('data-agy-ref') || '' },
             };
           }`,
@@ -3628,14 +3797,37 @@ export class CdpController {
           return null;
         });
         const result = applied?.result?.value;
-        if (info.webkitdirectory && result?.fileNames?.length && findUploadAcceptMismatch(result.fileNames, info.accept)) {
-          await this.clearFileInput(scoped.target, { nodeId: node.nodeId, objectId });
-          return { ok: false, reason: 'file_type_not_accepted' };
-        }
+        if (result?.typeRejected) return { ok: false, reason: 'file_type_not_accepted' };
         if (!isUploadApplied(result, clean, info.webkitdirectory)) {
-          if (info.webkitdirectory && !result?.changed) await this.guardLateDirectoryEnumeration(scoped.target, objectId, clean);
-          await this.clearFileInput(scoped.target, { nodeId: node.nodeId, objectId });
+          if (!stageId) await this.clearFileInput(scoped.target, { nodeId: node.nodeId, objectId });
           return { ok: false, reason: 'upload_not_applied' };
+        }
+        if (stageId) {
+          const committed = await this.sendCommand(scoped.target, 'Runtime.callFunctionOn', {
+            objectId,
+            arguments: [{ objectId: trackerId }, { value: info.accept }, { value: clean.length }],
+            functionDeclaration: `async function(tracker, accept, requestedCount) {
+              ${controlDisabled.toString()}
+              ${uploadFilesReadable.toString()}
+              const files = tracker.files;
+              if (!await uploadFilesReadable(files)) return { reason: 'file_not_found' };
+              if (!this.isConnected || this.type !== 'file' || !this.webkitdirectory
+                || (!this.multiple && requestedCount > 1)
+                || (this.getAttribute('accept') || '') !== accept) return { reason: 'upload_not_applied' };
+              if (controlDisabled(this)) return { reason: 'disabled' };
+              const target = { id: this.id || '', name: this.name || '', ref: this.getAttribute('data-agy-ref') || '' };
+              this.files = files;
+              this.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+              this.dispatchEvent(new Event('change', { bubbles: true }));
+              return { target };
+            }`,
+            returnByValue: true,
+            awaitPromise: true,
+          });
+          const outcome = committed?.result?.value;
+          if (!outcome?.target) return { ok: false, reason: outcome?.reason || 'upload_not_applied' };
+          result.target = outcome.target;
+          result.allReadable = true;
         }
         if (result.allReadable !== true) {
           await this.clearFileInput(scoped.target, { nodeId: node.nodeId, objectId });
@@ -3656,10 +3848,14 @@ export class CdpController {
         if (trackerId) {
           await this.sendCommand(scoped.target, 'Runtime.callFunctionOn', {
             objectId: trackerId,
-            functionDeclaration: 'function() { this.input.removeEventListener("change", this.listener, true); }',
+            functionDeclaration: `function() {
+              this.input.removeEventListener('change', this.listener, true);
+              this.input.removeEventListener('cancel', this.cancel, true);
+            }`,
           }).catch(logIgnored);
           await this.sendCommand(scoped.target, 'Runtime.releaseObject', { objectId: trackerId }).catch(logIgnored);
         }
+        if (stageId) await this.sendCommand(scoped.target, 'Runtime.releaseObject', { objectId: stageId }).catch(logIgnored);
         if (objectId) await this.sendCommand(scoped.target, 'Runtime.releaseObject', { objectId }).catch(logIgnored);
         if (targetObjectId) await this.sendCommand(scoped.target, 'Runtime.releaseObject', { objectId: targetObjectId }).catch(logIgnored);
       }
@@ -3679,30 +3875,41 @@ export class CdpController {
       return await this.withSession(tabId, async (target) => {
         const res = await this.evaluate(target, `(() => {
           ${labelHelpersSource()}
-          const hostHit = document.elementFromPoint(${nx}, ${ny});
-          if (!hostHit) return null;
-          let hit = hostHit;
+          let hit = document.elementFromPoint(${nx}, ${ny});
+          if (!hit) return null;
           while (hit.shadowRoot) {
             const inner = hit.shadowRoot.elementFromPoint(${nx}, ${ny});
-            if (!inner || inner === hit) break;
+            if (!inner || inner === hit) return null;
             hit = inner;
           }
-          const el = hostHit.closest?.(${JSON.stringify(INTERACTIVE_QUERY)}) || hostHit;
-          const named = hit.closest?.(${JSON.stringify(INTERACTIVE_QUERY)}) || hit;
+          let interactive = null;
+          let activation = null;
+          for (let node = hit; node; node = parentNodeOf(node)) {
+            if (node.matches?.('a[href], area[href], button') || isSubmitControl(node)) {
+              activation = node;
+              break;
+            }
+            if (!interactive && node.matches?.(${JSON.stringify(INTERACTIVE_QUERY)})) interactive = node;
+          }
+          const el = activation || interactive || hit;
           const tag = String(el.tagName || '').toLowerCase();
           if (tag === 'iframe' || tag === 'frame') return null;
-          const ariaLabel = asText(named.getAttribute?.('aria-label') || '');
-          const computed = accessibleName(named, ariaLabel);
+          const ariaLabel = asText(el.getAttribute?.('aria-label') || '');
+          const computed = accessibleName(el, ariaLabel);
+          const href = el.getAttribute?.('href') || '';
+          const resolvedHref = resolvedHrefOf(el);
+          const resolvedFormAction = resolvedFormActionOf(el);
+          if ((href && !resolvedHref) || resolvedFormAction === null) return null;
           return {
             tag,
             role: (el.getAttribute?.('role') || '').toLowerCase(),
             ariaLabel: computed || ariaLabel,
-            text: asText(named.innerText || named.textContent || named.value || ''),
-            name: named.getAttribute?.('name') || '',
-            placeholder: asText(named.getAttribute?.('placeholder') || ''),
-            href: el.getAttribute?.('href') || '',
-            resolvedHref: resolvedHrefOf(el),
-            resolvedFormAction: resolvedFormActionOf(named),
+            text: asText(el.innerText || el.textContent || el.value || ''),
+            name: el.getAttribute?.('name') || '',
+            placeholder: asText(el.getAttribute?.('placeholder') || ''),
+            href,
+            resolvedHref,
+            resolvedFormAction,
           };
         })()`);
         return res && typeof res === 'object' ? res : null;
@@ -3758,8 +3965,10 @@ export class CdpController {
               ${labelHelpersSource()}
               const formAction = resolvedFormActionOf(this);
               if (${key === 'Space'}) return formAction;
-              if (this.matches('a[href], area[href]')) return resolvedHrefOf(this);
-              return formAction || enterFormActionOf(this);
+              if (this.matches('a[href], area[href]')) {
+                return this.getAttribute('href') === '' ? this.href : resolvedHrefOf(this) || null;
+              }
+              return formAction === '' ? enterFormActionOf(this) : formAction;
             }`,
             returnByValue: true,
           });
@@ -3813,7 +4022,7 @@ export class CdpController {
   async readFrameTexts(target) {
     const hasSecrets = Boolean(this.storedSecretsByTab.get(target.tabId)?.size);
     const blocks = [];
-    const { unread, uncertainBlankCount = 0, results = [] } = await this.eachChildFrame(target, { filter: readableFrameUrl, timeoutMs: FRAME_READ_TIMEOUT_MS }, async (scope, meta) => {
+    const { unread, uncertainBlankCount = 0, results = [], frameTreeUnavailable } = await this.eachChildFrame(target, { filter: readableFrameUrl, timeoutMs: FRAME_READ_TIMEOUT_MS }, async (scope, meta) => {
       const frameUrl = hasSecrets ? (meta.url || await this.frameUrlForScope(scope)) : '';
       const storedSecretValues = hasSecrets ? this.storedSecretValuesForTab(target.tabId, frameUrl) : [];
       const read = await this.evaluate(scope.target, buildReadTextScript(undefined, scope.contextId ? storedSecretValues : []), { contextId: scope.contextId });
@@ -3823,8 +4032,9 @@ export class CdpController {
     for (const item of results) {
       if (item.value) blocks.push(item.value);
     }
-    blocks.push(...unreadFrameNotes(unread, uncertainBlankCount));
-    return blocks.join('\n');
+    const notes = unreadFrameNotes(unread, uncertainBlankCount);
+    if (frameTreeUnavailable) notes.push('[프레임 목록을 확인하지 못했습니다.]');
+    return { text: blocks.join('\n'), notes };
   }
 
   async readText(tabId, { ref, cursor, maxLength, frameId, sessionId } = {}) {
@@ -3862,9 +4072,13 @@ export class CdpController {
       if (ref && (frameId || sessionId)) {
         text = redactSensitiveBodyText(text);
       }
+      let notes = [];
       if (!ref) {
-        text = [text, await this.readFrameTexts(target)].filter(Boolean).join('\n');
+        const frames = await this.readFrameTexts(target);
+        text = [text, frames.text].filter(Boolean).join('\n');
+        notes = frames.notes;
       }
+      const partial = notes.length > 0;
       const sliced = sliceRead(text, { cursor, maxLength });
       if (sliced.invalid) return { ok: false, reason: 'invalid_cursor' };
       if (sliced.stale) {
@@ -3873,9 +4087,10 @@ export class CdpController {
       const tail = sliced.truncated ? `cursor=${sliced.cursor}` : 'end';
       return {
         ok: true,
-        detail: `source=${raw.source} offset=${sliced.offset} length=${sliced.length} ${tail}\n${sliced.content}`,
+        ...(partial ? { partial: true } : {}),
+        detail: `source=${raw.source} offset=${sliced.offset} length=${sliced.length}${partial ? ' coverage=partial' : ''} ${tail}\n${sliced.content}${partial ? `\n${notes.join('\n')}` : ''}`,
         download: {
-          exact: true,
+          exact: !partial,
           nextCursor: sliced.cursor,
           text: sliced.span,
         },
@@ -4028,9 +4243,10 @@ export class CdpController {
       const pending = new AbortController();
       const commandOptions = { deadline, signal: pending.signal };
       const checkChildText = !ref && Boolean(waitText);
+      const urlExpression = waitUrl && ref && (frameId || sessionId) ? buildWaitProbeScript({ url }) : null;
       let expression;
       try {
-        expression = buildWaitProbeScript({ ref, text, url, state });
+        expression = buildWaitProbeScript({ ref, text, url: urlExpression ? undefined : url, state });
       } catch {
         return { ok: false, reason: 'bad_ref' };
       }
@@ -4050,13 +4266,18 @@ export class CdpController {
           return null;
         });
         if (!scoped) return { ok: false, reason: 'not_found' };
+        const urlScope = urlExpression ? await this.scopeFor(target, commandOptions) : null;
         while (true) {
           if (signal?.aborted) return { ok: false, reason: 'aborted' };
           if (Date.now() >= deadline) return { ok: false, reason: 'timeout' };
-          const probe = await Promise.race([
+          const urlMatched = !urlScope || (await Promise.race([
+            this.evaluateScoped(target, commandOptions, urlExpression, urlScope, commandOptions),
+            aborted,
+          ]))?.matched;
+          const probe = urlMatched ? await Promise.race([
             this.evaluateScoped(target, scopeOptions, expression, scoped, commandOptions),
             aborted,
-          ]);
+          ]) : null;
           if (signal?.aborted) return { ok: false, reason: 'aborted' };
           if (Date.now() >= deadline) return { ok: false, reason: 'timeout' };
           if (checkChildText && (!waitUrl || probe?.urlMatched)) {
@@ -4111,7 +4332,13 @@ export class CdpController {
       const scoped = await this.scopeFor(target);
       let result = await this.evaluateScoped(target, {}, script, scoped);
       if (!result?.fields?.length) {
-        const childResult = await this.findInChildFrames(target, script, (candidate) => Boolean(candidate?.ok && candidate.fields?.length));
+        const childResult = await this.findInChildFrames(
+          target,
+          script,
+          (candidate) => Boolean(candidate?.ok && candidate.fields?.length),
+          (candidate) => Boolean(candidate?.ok && candidate.toggles?.length),
+          (candidate) => Boolean(!result?.searchable && candidate?.ok && (candidate.links?.length || candidate.template)),
+        );
         if (childResult?.ok) result = childResult;
         else if (childResult) {
           result = {
@@ -4168,17 +4395,26 @@ export class CdpController {
     });
   }
 
-  async findInChildFrames(target, scriptOrBuilder, accept = (result) => Boolean(result?.ok)) {
+  async findInChildFrames(target, scriptOrBuilder, accept = (result) => Boolean(result?.ok), ...fallbackChecks) {
     let found = null;
+    let fallback = null;
+    let fallbackRank = fallbackChecks.length;
     const { unread = [], uncertainBlankCount = 0 } = await this.eachChildFrame(target, { filter: readableFrameUrl, concurrency: 1 }, async (scope, meta) => {
       const script = typeof scriptOrBuilder === 'function' ? await scriptOrBuilder(scope, meta) : scriptOrBuilder;
       if (!script) return false;
       const result = await this.evaluate(scope.target, script, { contextId: scope.contextId });
-      if (!accept(result)) return false;
-      found = { ...result, frame: { frameId: meta.frameId, sessionId: meta.sessionId, url: meta.url } };
-      return true;
+      const accepted = accept(result);
+      const rank = accepted ? -1 : fallbackChecks.findIndex((check, index) => index < fallbackRank && check(result));
+      if (!accepted && rank === -1) return false;
+      const match = { ...result, frame: { frameId: meta.frameId, sessionId: meta.sessionId, url: meta.url } };
+      if (accepted) found = match;
+      else {
+        fallback = match;
+        fallbackRank = rank;
+      }
+      return accepted;
     });
-    if (found) return found;
+    if (found || fallback) return found || fallback;
     if (!unread.length && !uncertainBlankCount) return null;
     const unreadFrames = unread.map((frameUrl) => redactFrameLabel(frameUrl));
     const notes = unreadFrameNotes(unread, uncertainBlankCount);
@@ -4248,14 +4484,14 @@ export class CdpController {
     });
   }
 
-  async type(tabId, { ref, text, append = false, press_enter, frameId, sessionId }) {
+  async type(tabId, { ref, text, append = false, press_enter, frameId, sessionId, enterDestination }) {
     return this.withSession(tabId, async (target) => {
       if (!ref) return { ok: false, reason: 'missing_ref' };
       const scopedResult = await this.scopeStrict(target, { sessionId, frameId });
       if (!scopedResult.ok) return scopedResult;
       const scoped = scopedResult.scoped;
       ({ text } = await this.resolveSecretInput(scoped, { text }));
-      return this.typeInScope(scoped, { ref, text, append, pressEnter: press_enter });
+      return this.typeInScope(scoped, { ref, text, append, pressEnter: press_enter, enterDestination });
     });
   }
 
@@ -4364,7 +4600,7 @@ export class CdpController {
     }
   }
 
-  async typeInScope(scoped, { ref, text, append = false, pressEnter = false }) {
+  async typeInScope(scoped, { ref, text, append = false, pressEnter = false, enterDestination }) {
     const preTypeToken = text ? crypto.randomUUID() : '';
     let focused;
     try {
@@ -4378,7 +4614,7 @@ export class CdpController {
     }
     if (focused && focused.ok === false) return focused;
 
-    const expectedText = append === true ? (focused?.previousValue || '') + (text || '') : text;
+    const expectedText = append === true ? (focused?.previousEditorText ?? focused?.previousValue ?? '') + (text || '') : text;
     const replacePlain = !scoped.secretInput && append !== true;
     const secretMarker = scoped.secretInput ? focused?.secretMarker || crypto.randomUUID() : '';
     const tabId = scoped.target.tabId;
@@ -4441,6 +4677,10 @@ export class CdpController {
     }
 
     if (pressEnter) {
+      if (enterDestination !== undefined
+        && await this.focusedKeyDestination(tabId, { key: 'Enter' }) !== enterDestination) {
+        return { ok: false, reason: 'submit_destination_changed' };
+      }
       await dispatchKeyPress((params) => this.sendCommand(scoped.target, 'Input.dispatchKeyEvent', params), 'Enter');
     }
     return { ok: true, ...(detail ? { detail } : {}) };
@@ -4565,22 +4805,51 @@ export class CdpController {
   }
 
   async settleHiddenPage(target, { since, quietMs, started, limit }) {
-    const armed = await this.evaluate(target, buildSettleWatchScript()).then(() => true, () => false);
-    const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    const deadline = started + limit;
+    const token = crypto.randomUUID();
+    const watchOptions = { deadline };
+    let armed = false;
+    let cleanup = false;
+    let outcome = 'timeout';
     try {
-      while (Date.now() - started < limit) {
-        if (this.hasBlockingDialog()) return 'dialog';
+      try {
+        armed = await this.evaluate(target, buildSettleWatchScript(token, deadline), watchOptions) === true;
+        cleanup = armed;
+      } catch (err) {
+        cleanup = Boolean(err?.isCommandTimeout);
+      }
+      while (Date.now() < deadline) {
+        if (this.hasBlockingDialog()) {
+          outcome = 'dialog';
+          break;
+        }
         const now = Date.now();
         const inflight = this.blockingRequestCount({ since, now });
-        const idle = armed ? await this.evaluate(target, buildSettleReadScript()).catch(() => -1) : -1;
+        const networkQuiet = networkIsQuiet({ inflight, lastEventAt: this.lastNetAt, now, quietMs });
+        const idle = armed
+          ? await this.evaluate(target, buildSettleReadScript(networkQuiet ? quietMs : undefined, token), watchOptions).catch(() => -1)
+          : -1;
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) break;
+        if (this.hasBlockingDialog()) {
+          outcome = 'dialog';
+          break;
+        }
         const domQuiet = !(idle >= 0) || idle >= quietMs;
-        if (domQuiet && networkIsQuiet({ inflight, lastEventAt: this.lastNetAt, now, quietMs })) return 'quiet';
-        await pause(hiddenSettleDelayMs(idle, quietMs));
+        if (domQuiet && networkQuiet && networkIsQuiet({ inflight, lastEventAt: this.lastNetAt, now, quietMs })) {
+          outcome = 'quiet';
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, Math.min(remaining, hiddenSettleDelayMs(idle, quietMs))));
       }
-      return 'timeout';
     } finally {
-      if (armed) await this.evaluate(target, buildSettleStopScript()).catch(logIgnored);
+      if (cleanup) {
+        const remaining = deadline - Date.now();
+        const stopped = this.evaluate(target, buildSettleStopScript(token), { timeoutMs: Math.max(1, remaining) }).catch(logIgnored);
+        if (remaining > 0) await stopped;
+      }
     }
+    return outcome === 'quiet' && Date.now() >= deadline ? 'timeout' : outcome;
   }
   hasBlockingDialog() {
     return Boolean(this.pendingDialog);
@@ -4592,6 +4861,8 @@ export class CdpController {
       return { ok: false, reason: !this.session ? 'no_session' : 'tab_mismatch' };
     }
     const entry = this.currentPendingDialogEntry();
+    const scopeError = this.pendingDialogScopeError(entry);
+    if (scopeError) return { ok: false, reason: scopeError };
     const dialog = entry?.dialog || this.pendingDialog;
     const target = entry?.target || this.pendingDialogTarget || this.session.target;
     const params = { accept: accept !== false };
@@ -4607,27 +4878,44 @@ export class CdpController {
     }
   }
 
-  async savePdf(tabId, { landscape, printBackground, filename, maxBytes } = {}) {
+  async savePdf(tabId, { landscape, printBackground, filename, maxBytes, signal } = {}) {
     return this.withSession(tabId, async (target) => {
       try {
-        const printParams = {};
+        signal?.throwIfAborted();
+        const printParams = { transferMode: 'ReturnAsStream' };
         if (landscape !== undefined) printParams.landscape = Boolean(landscape);
         if (printBackground !== undefined) printParams.printBackground = Boolean(printBackground);
 
-        const result = await this.sendCommand(target, 'Page.printToPDF', printParams);
-        const data = result?.data;
-        if (!data || typeof data !== 'string') {
-          return { ok: false, reason: 'pdf_failed' };
-        }
+        const { stream } = await this.sendCommand(target, 'Page.printToPDF', printParams, undefined, { signal }) ?? {};
+        if (typeof stream !== 'string' || !stream) return { ok: false, reason: 'pdf_failed' };
 
-        const padding = data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0;
         const byteLimit = clampInt(maxBytes, 1, MAX_PDF_BYTES, MAX_PDF_BYTES);
-        if (Math.floor(data.length * 3 / 4) - padding > byteLimit) {
-          return { ok: false, reason: 'size_limit_exceeded' };
+        const chunks = [];
+        let byteLength = 0;
+        try {
+          while (true) {
+            const size = Math.min(64 * 1024, byteLimit - byteLength + 1);
+            const { data, base64Encoded, eof } = await this.sendCommand(
+              target, 'IO.read', { handle: stream, size }, undefined, { signal },
+            );
+            if (typeof data !== 'string' || (!data && !eof)) return { ok: false, reason: 'pdf_failed' };
+            const padding = base64Encoded ? (data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0) : 0;
+            const sizeInBytes = base64Encoded ? Math.floor(data.length * 3 / 4) - padding : data.length;
+            if (sizeInBytes > byteLimit - byteLength) return { ok: false, reason: 'size_limit_exceeded' };
+            if (data) {
+              const chunk = base64Encoded ? atob(data) : data;
+              chunks.push(chunk);
+              byteLength += chunk.length;
+            }
+            if (eof) break;
+          }
+        } finally {
+          void ignoreErrorAsync(() => this.sendCommand(
+            target, 'IO.close', { handle: stream }, undefined, { allowDuringDialog: true },
+          ));
         }
-        const decoded = decodeBase64Pdf(data);
-
-        const pages = countPdfPages(decoded.binaryString);
+        signal?.throwIfAborted();
+        if (!byteLength) return { ok: false, reason: 'pdf_failed' };
 
         let targetUrl = '';
         let targetTitle = '';
@@ -4644,8 +4932,15 @@ export class CdpController {
           targetTitle = info?.targetInfo?.title || targetTitle;
         }
 
+        signal?.throwIfAborted();
+        const pages = countPdfPages(chunks.join(''));
+        const bytes = new Uint8Array(byteLength);
+        let offset = 0;
+        for (const chunk of chunks) {
+          for (let i = 0; i < chunk.length; i += 1) bytes[offset++] = chunk.charCodeAt(i);
+        }
         const safeName = sanitizePdfFilename(filename, targetTitle);
-        const blob = decoded.createBlob();
+        const blob = new Blob([bytes], { type: 'application/pdf' });
         if (!saveBlobToFile(blob, safeName)) return { ok: false, reason: 'download_failed' };
 
         const redactedUrl = redactNetUrl(targetUrl);
@@ -4656,7 +4951,7 @@ export class CdpController {
           url: redactedUrl,
           state: 'unconfirmed',
           received: 0,
-          total: decoded.byteLength,
+          total: byteLength,
         };
         this.downloads.push(downloadEntry);
         if (this.downloads.length > 20) this.downloads.shift();
