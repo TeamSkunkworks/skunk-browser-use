@@ -14,10 +14,10 @@ import {
   buildSessionPreamble,
   cachedAvailableModels,
   elementDeltaBlock,
-  elementsBlock,
   findAgyPath,
   killProcessTree,
   logFailureLines,
+  observationElementsBlock,
   pageIdentities,
   parseStreamLine,
   reasoningFromStreamEvent,
@@ -33,6 +33,7 @@ import {
   elementLineMap,
   pagePath,
 } from './element-delta.js';
+import { observationEntries } from '../extension/agent/dom-snapshot.js';
 import { IMAGE_ATTACHMENT_SCOPE_MESSAGE, imageAttachmentsAllowed, normalizeExecScope } from '../extension/agent/exec-scope.js';
 import { userImageFileNames } from '../extension/user-images.js';
 import { MODEL_SCREEN_MAX_FRAMES_PER_RUN, modelScreenFrameFits } from '../extension/agent/screen-capture.js';
@@ -90,13 +91,18 @@ const USAGE_KEYS = [...USAGE_FIELDS.map(([name]) => name), 'totalTokens'];
 
 export function normalizeUsage(raw) {
   if (!raw || typeof raw !== 'object') return null;
+  if (!Number.isFinite(raw.total_tokens) && !USAGE_FIELDS.some(([, source]) => Number.isFinite(raw[source]))) return null;
   const usage = {};
   for (const [key, source] of USAGE_FIELDS) {
     usage[key] = Number.isFinite(raw[source]) ? raw[source] : 0;
   }
-  usage.totalTokens = Number.isFinite(raw.total_tokens)
-    ? raw.total_tokens
-    : usage.inputTokens + usage.outputTokens + usage.thinkingTokens;
+  if (Number.isSafeInteger(raw.total_tokens) && raw.total_tokens >= 0) {
+    usage.totalTokens = raw.total_tokens;
+  } else if (Number.isSafeInteger(raw.input_tokens) && raw.input_tokens >= 0 &&
+    Number.isSafeInteger(raw.output_tokens) && raw.output_tokens >= 0 &&
+    Number.isSafeInteger(raw.thinking_tokens) && raw.thinking_tokens >= 0) {
+    usage.totalTokens = usage.inputTokens + usage.outputTokens + usage.thinkingTokens;
+  }
   return usage;
 }
 
@@ -107,6 +113,10 @@ export function addUsage(a, b) {
   for (const key of USAGE_KEYS) {
     if (Number.isFinite(a[key]) || Number.isFinite(b[key])) sum[key] = (a[key] || 0) + (b[key] || 0);
   }
+  if (!Number.isFinite(a.totalTokens) || !Number.isFinite(b.totalTokens) || a.incomplete || b.incomplete) {
+    delete sum.totalTokens;
+    sum.incomplete = true;
+  }
   return sum;
 }
 
@@ -115,6 +125,7 @@ function usageSincePrevious(previous, cumulative) {
   if (!previous) return cumulative;
   const delta = {};
   for (const key of USAGE_KEYS) {
+    if (!Number.isFinite(cumulative[key])) continue;
     delta[key] = cumulative[key] >= previous[key] ? cumulative[key] - previous[key] : cumulative[key];
   }
   return delta;
@@ -302,6 +313,7 @@ export class AgentSession {
     this.abortedTurnWritten = false;
     this.dead = false;
     this.introduced = false;
+    this.resultSchemaKey = '';
     this.seenStep = 0;
     this.pageKey = '';
     this.textKey = '';
@@ -414,9 +426,16 @@ export class AgentSession {
     const sameUrl = Boolean(this.lastUrl && stripHash(params?.url) === stripHash(this.lastUrl));
     const previousTurnDiscarded = Boolean(this.abortedTurnWritten);
     const bypassReuse = Boolean(params?.previousError || previousTurnDiscarded);
+    const planOnly = params?.planOnly === true;
+    const resultSchemaKey = !planOnly && params?.resultSchema ? JSON.stringify(params.resultSchema) : '';
+    const reuseResultSchema = Boolean(resultSchemaKey && resultSchemaKey === this.resultSchemaKey
+      && !this.newRunPending && !previousTurnDiscarded && !params.resultSchemaError);
+    const dropResultSchema = !planOnly && !resultSchemaKey && Boolean(this.resultSchemaKey || previousTurnDiscarded);
     const compactText = Boolean(this.introduced && sameUrl && isInteraction && !previousTurnDiscarded);
     const seenStep = this.introduced ? this.seenStep : null;
-    const keys = pageIdentities({ ...params, compactText });
+    const entries = observationEntries(params?.interactiveElements);
+    const elementText = observationElementsBlock(entries);
+    const keys = pageIdentities({ ...params, compactText }, elementText);
     const textUnchanged = this.introduced && keys.text === this.textKey
       && this.textReuses < PAGE_REUSE_LIMIT
       && !bypassReuse;
@@ -425,8 +444,8 @@ export class AgentSession {
       && this.pageStep === this.textStep
       && this.pageReuses < PAGE_REUSE_LIMIT
       && !bypassReuse;
-    const elementLines = elementLineMap(params?.interactiveElements);
-    const elementDelta = pageUnchanged || previousTurnDiscarded ? null : this.elementDeltaFor(params, elementLines);
+    const elementLines = pageUnchanged ? null : elementLineMap(entries);
+    const elementDelta = pageUnchanged || previousTurnDiscarded ? null : this.elementDeltaFor(params, elementLines, elementText.length);
     const shownLogFailures = bypassReuse ? null : this.shownLogFailures;
     const currentSiteNote = normalizeSiteNotePayload(params?.siteNote);
     let observationSiteNote = null;
@@ -443,7 +462,7 @@ export class AgentSession {
     const attachmentFiles = this.introduced ? [] : userImageFileNames(this.attachments);
     const parts = [{
       kind: 'observation',
-      text: buildObservation({ ...params, mcpAllowedHosts: this.mcpAllowedHosts, compactText, seenStep, pageUnchanged, unchangedSinceStep: this.pageStep, textUnchanged, textSinceStep: this.textStep, elementDelta, screenFile, nativeImages, shownLogFailures, previousTurnDiscarded, siteNote: observationSiteNote, droppedSiteNoteHost }),
+      text: buildObservation({ ...params, mcpAllowedHosts: this.mcpAllowedHosts, compactText, seenStep, pageUnchanged, unchangedSinceStep: this.pageStep, textUnchanged, textSinceStep: this.textStep, elementDelta, screenFile, nativeImages, shownLogFailures, previousTurnDiscarded, siteNote: observationSiteNote, droppedSiteNoteHost, reuseResultSchema, dropResultSchema }, elementDelta?.text ?? elementText),
     }];
     if (!this.introduced) {
       let sessionNote;
@@ -475,7 +494,10 @@ export class AgentSession {
         this.introduced = true;
         if (abandoned) return;
         this.abortedTurnWritten = false;
-        this.newRunPending = false;
+        if (!planOnly) {
+          this.newRunPending = false;
+          this.resultSchemaKey = resultSchemaKey;
+        }
         this.seenStep = latestHistoryStep(params?.history);
         this.lastUrl = params?.url || '';
         this.activeSiteNoteHost = currentSiteNote?.host || '';
@@ -503,7 +525,7 @@ export class AgentSession {
         }
         this.shownLogFailures = logFailureLines(params);
       }, meta || { step: params?.step, attempt: 1 }, {
-        planOnly: params?.planOnly === true,
+        planOnly,
         imageInput: this.inlineImages
           ? { images: [...(this.introduced ? [] : this.attachments), ...(screenFile ? [params.screenshot] : [])] }
           : nativeImages
@@ -519,15 +541,14 @@ export class AgentSession {
     }
   }
 
-  elementDeltaFor(params, elementLines) {
+  elementDeltaFor(params, elementLines, fullLength) {
     if (!this.introduced || !this.elementLines || !elementLines || params?.previousError) return null;
     if (this.elementChain >= ELEMENT_DELTA_CHAIN_LIMIT) return null;
     const path = pagePath(params?.url);
     if (!path || path !== this.elementPath) return null;
-    const diff = diffElementLines(this.elementLines, elementLines);
-    const fullLength = elementsBlock(params.interactiveElements).length;
-    if (elementDeltaBlock(diff).length > fullLength * ELEMENT_DELTA_MAX_RATIO) return null;
-    return { ...diff, sinceStep: this.elementStep };
+    const text = elementDeltaBlock(diffElementLines(this.elementLines, elementLines));
+    if (text.length > fullLength * ELEMENT_DELTA_MAX_RATIO) return null;
+    return { text, sinceStep: this.elementStep };
   }
 
   async retry(previousError, signal, meta, { planOnly = false } = {}) {
@@ -545,9 +566,15 @@ export class AgentSession {
   async exchange(parts, signal, onWritten, meta, { planOnly = false, imageInput } = {}) {
     const sentAt = Date.now();
     let usage = null;
+    let written = false;
+    let completed = false;
     const timing = { readyAt: 0, startupMs: 0 };
     try {
-      const event = await this.sendTurn(parts, signal, onWritten, meta, imageInput, timing);
+      const event = await this.sendTurn(parts, signal, () => {
+        written = true;
+        onWritten?.();
+      }, meta, imageInput, timing);
+      completed = true;
       usage = this.readTurnUsage(event);
       const reasoning = event?.reasoning || '';
       logReasoning(reasoning, usage, meta, this.runId, this.backend);
@@ -573,7 +600,7 @@ export class AgentSession {
       this.turns += 1;
       return { action, usage, reasoning, startupMs: timing.startupMs, modelMs: Date.now() - Math.max(sentAt, this.initAt, timing.readyAt) };
     } catch (err) {
-      err.usage = usage || err.usage || null;
+      err.usage = usage || err.usage || (written || completed ? { incomplete: true } : null);
       const endedAt = Date.now();
       const failedStartupAt = timing.failedStartupAt;
       err.startupMs = failedStartupAt === undefined ? timing.startupMs : Math.max(0, endedAt - failedStartupAt);
@@ -584,7 +611,7 @@ export class AgentSession {
     }
   }
 
-  async ask(params, signal, { sessionMs = () => 0, carried = null } = {}) {
+  async ask(params, signal, { sessionMs = () => 0, carried = null, revives = 0 } = {}) {
     let usage = carried?.usage || null;
     let modelMs = carried?.modelMs || 0;
     let startupMs = 0;
@@ -594,6 +621,19 @@ export class AgentSession {
     this.observedProc = null;
     for (let attempt = 0; attempt < 3; attempt++) {
       if (signal?.aborted) throw spent(new AgySessionError('Operation aborted by user', 'AGY_SESSION_ABORTED'));
+      const logAttempt = (usage, success) => {
+        if (!params?.requestId) return;
+        devLog('query attempt', '', {
+          kind: 'query.attempt',
+          requestId: params.requestId,
+          runId: this.runId,
+          step: params.step,
+          attempt: attempt + 1,
+          data: { revives, success },
+          usage: usage ?? null,
+          toConsole: false,
+        });
+      };
       try {
         let turn;
         const meta = { step: params?.step, attempt: attempt + 1 };
@@ -601,13 +641,15 @@ export class AgentSession {
         if (!lastError) turn = await this.turn(params, signal, meta);
         else if (this.observedProc && this.observedProc === this.transportIdentity) turn = await this.retry(lastError.message, signal, meta, { planOnly });
         else turn = await this.turn({ ...params, previousError: lastError.message }, signal, meta);
-        const totalUsage = addUsage(usage, turn.usage);
+        logAttempt(turn.usage, true);
+        const totalUsage = addUsage(usage, turn.usage ?? (usage ? { incomplete: true } : null));
         const timings = { sessionMs: sessionMs() + startupMs + turn.startupMs, modelMs: modelMs + turn.modelMs };
         const settings = this.modelSettings;
         devLog(`${this.backend} action (step ${params?.step ?? '?'}, attempt ${attempt + 1})`, JSON.stringify(turn.action), {
           kind: 'action',
           step: params?.step,
           attempt: attempt + 1,
+          requestId: params?.requestId,
           runId: this.runId,
           conversationId: this.conversationId,
           data: turn.action,
@@ -626,6 +668,7 @@ export class AgentSession {
           timings,
         };
       } catch (err) {
+        logAttempt(err.usage, false);
         usage = addUsage(usage, err.usage);
         modelMs += err.modelMs || 0;
         startupMs += err.startupMs || 0;
@@ -638,6 +681,7 @@ export class AgentSession {
       kind: 'error',
       step: params?.step,
       attempt: 3,
+      requestId: params?.requestId,
       runId: this.runId,
       usage,
       timings: { sessionMs: sessionMs() + startupMs, modelMs },

@@ -100,7 +100,7 @@ async function testManifest() {
   const content = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
   assert.strictEqual(content.manifest_version, 3, 'Must be Manifest V3');
   assert.strictEqual(content.name, 'agy-browser-use', 'Extension name must be agy-browser-use');
-  assert.strictEqual(content.minimum_chrome_version, '116', 'sidePanel.open() needs Chrome 116+');
+  assert.strictEqual(content.minimum_chrome_version, '125', 'Flat debugger sessions for cross-site iframes need Chrome 125+');
 
   // Strict permission requirement:
   // "권한은 sidePanel, contextMenus, tabs, tabGroups, debugger, storage, alarms, notifications만."
@@ -13914,6 +13914,43 @@ async function testElementDeltaSizeAndText() {
   console.log('OK Element deltas are compared with the full list they replace, and their lines are normalized like it.');
 }
 
+async function testObservationFormatsElementsOncePerTurn() {
+  for (const count of [3, 1000]) {
+    const { session, written } = scriptedAgySession(Array.from({ length: 4 }, () => ({ action: 'scroll', direction: 'down' })));
+    const page = { url: 'https://example.com/list', title: 'List', snapshotText: 'List body' };
+    const rows = Array.from({ length: count }, (_, i) => ({
+      ref: i + 1,
+      role: 'link',
+      text: `List item ${i + 1} with a descriptive label`,
+      region: i < 2 ? 'main' : '',
+      inViewport: i !== 0,
+    }));
+    const changed = [{ ...rows[0], text: 'Edited link' }, ...rows.slice(1)];
+    const cases = [
+      [rows, {}, {}],
+      [rows, {}, { pageUnchanged: true, unchangedSinceStep: 1 }],
+      [changed, { snapshotText: 'Updated list body' }, { elementDelta: { changed: ['[1] link "Edited link" (below) region=main'], gone: [], sinceStep: 1 } }],
+      [changed, { url: 'https://example.com/other' }, {}],
+    ];
+    for (const [index, [items, overrides, expectedFlags]] of cases.entries()) {
+      const params = { ...page, ...overrides, step: index + 1 };
+      const expected = buildObservation({ ...params, interactiveElements: items, ...expectedFlags });
+      let formatted = 0;
+      const interactiveElements = items.map((item) => ({
+        ...item,
+        get value() {
+          formatted += 1;
+          return '';
+        },
+      }));
+      await session.turn({ ...params, interactiveElements });
+      if (index === 0) assert.ok(written[index].endsWith(expected));
+      else assert.strictEqual(written[index], expected);
+      assert.strictEqual(formatted, count, `Each of the ${count} elements is formatted once on turn ${index + 1}`);
+    }
+  }
+}
+
 async function testUnchangedTextWithChangingElements() {
   const page = { url: 'https://example.com/docs', title: 'Docs', snapshotText: 'BODY_START ' + 'article '.repeat(550) };
   const { session, written } = scriptedAgySession(Array.from({ length: 9 }, () => ({ action: 'scroll', direction: 'down' })));
@@ -14102,6 +14139,8 @@ async function testFailedTurnKeepsSpentUsageAcrossRevives() {
     assert.strictEqual(created.length, 2, 'the ended session is revived once');
     assert.strictEqual(revived.usage.inputTokens, 1500, 'the failed attempt before the revive is still counted');
     assert.strictEqual(revived.usage.outputTokens, 150);
+    assert.strictEqual(revived.usage.incomplete, true, 'the sent attempt without a result leaves usage incomplete');
+    assert.strictEqual(revived.usage.totalTokens, undefined);
     await closeSession(revivedWs);
 
     useSessions((entry) => {
@@ -14112,6 +14151,8 @@ async function testFailedTurnKeepsSpentUsageAcrossRevives() {
       assert.strictEqual(created.length, 3, 'two revives, then the third ended session is given up');
       assert.strictEqual(err.usage.inputTokens, 3000, 'every failed attempt across all sessions is counted');
       assert.strictEqual(err.usage.outputTokens, 300);
+      assert.strictEqual(err.usage.incomplete, true);
+      assert.strictEqual(err.usage.totalTokens, undefined);
       assert.strictEqual(typeof err.timings.modelMs, 'number');
       return true;
     });
@@ -14831,7 +14872,7 @@ async function testBridgeDevLogJsonlFile() {
 
     const action2 = events.find((e) => e.step === 2 && e.attempt === 2 && e.kind === 'action');
     assert.ok(action2, 'Step 2 attempt 2 action chosen');
-    assert.deepStrictEqual(action2.usage, { inputTokens: 4, outputTokens: 1, thinkingTokens: 1, cacheReadTokens: 2, totalTokens: 6 });
+    assert.deepStrictEqual(action2.usage, { inputTokens: 4, outputTokens: 1, thinkingTokens: 1, cacheReadTokens: 2, incomplete: true });
     assert.strictEqual(action2.text, undefined, 'Structured action data is not duplicated as text');
 
     const { session: session2 } = streamingAgySession([{ output: { action: 'wait', text: 'Ready' } }], { runId: 'run-jsonl-2' });
@@ -25509,6 +25550,7 @@ const TEST_SUITES = [
     testUnchangedTextWithChangingElements,
     testChangedElementsAreSentAsDelta,
     testElementDeltaSizeAndText,
+    testObservationFormatsElementsOncePerTurn,
     testAgySessionReportsUsageAndTimings,
     testAgyUsageIsPerTurnFromCumulativeCounts,
     testAgyRestartCountsUsageFromZero,

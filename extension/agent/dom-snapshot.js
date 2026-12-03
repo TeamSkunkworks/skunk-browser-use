@@ -1491,9 +1491,13 @@ export function observationEntries(items) {
 }
 
 export function formatObservationLines(items) {
+  return formatObservationEntries(observationEntries(items));
+}
+
+export function formatObservationEntries(entries) {
   const lines = [];
   let current = '';
-  for (const entry of observationEntries(items)) {
+  for (const entry of entries) {
     if (entry.region !== current) {
       lines.push(entry.region ? `[${entry.region}]` : '[no region]');
       current = entry.region;
