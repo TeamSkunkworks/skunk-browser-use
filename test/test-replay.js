@@ -338,7 +338,7 @@ test('buildReplayScript generates Playwright script with limitations and input p
   assert.ok(script.includes('  await page.getByRole("textbox", { name: "Email" }).fill(input_1);'));
   assert.ok(script.includes('  await page.getByRole("textbox", { name: "Query" }).pressSequentially(input_2);'));
   assert.ok(script.includes('  await page.getByRole("textbox", { name: "Query" }).press(\'Enter\');'));
-  assert.ok(script.includes("test('replay', async ({ page }) => {\n  await replay(page);\n});"));
+  assert.ok(script.includes("test('replay', async ({ page }) => {\n  await replay(page, { input_1: process.env.REPLAY_INPUT_1, input_2: process.env.REPLAY_INPUT_2 });\n});"));
 
   const recordedInput = await record(true, 'never-store-secret');
   const recordedScript = buildReplayScript(recordedInput);

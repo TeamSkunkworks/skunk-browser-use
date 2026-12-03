@@ -4478,6 +4478,7 @@ run('스크립트 저장: 재생 경로가 있는 성공 턴에만 버튼을 만
     assert.ok(script.includes(`await page.goto(${JSON.stringify(`${base}/target`)});`));
     assert.ok(script.includes('export async function replay(page, { input_1 } = {}) {'));
     assert.ok(script.includes('await page.getByRole("textbox", { name: "검색어" }).fill(input_1);'));
+    assert.ok(script.includes('await replay(page, { input_1: process.env.REPLAY_INPUT_1 });'));
     assert.ok(script.includes('await page.getByRole("button", { name: "확인" }).click();'));
     assert.equal(script.includes('secret-term'), false);
 

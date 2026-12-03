@@ -167,6 +167,9 @@ export function buildReplayScript(path) {
     body.push(`  await ${locator}.${call};`);
   }
   const params = slots.length ? `page, { ${slots.join(', ')} } = {}` : 'page';
+  const testCall = slots.length
+    ? `  await replay(page, { ${slots.map((slot) => `${slot}: process.env.REPLAY_${slot.toUpperCase()}`).join(', ')} });`
+    : '  await replay(page);';
   return [
     ...SCRIPT_LIMIT_NOTES.map((line) => '// ' + line),
     "import { test } from '@playwright/test';",
@@ -176,7 +179,7 @@ export function buildReplayScript(path) {
     '}',
     '',
     "test('replay', async ({ page }) => {",
-    '  await replay(page);',
+    testCall,
     '});',
     '',
   ].join('\n');
