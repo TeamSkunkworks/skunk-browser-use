@@ -809,13 +809,13 @@ export class AgentLoop {
     return true;
   }
 
-  async enterPause() {
+  async enterPause(reason = '일시정지됨') {
     if (!this.isRunning || this.isStopped || this.isScheduled) return;
     this.pauseRequested = false;
     this.isPaused = true;
     this.bridgeClient?.pauseRun?.(this.runId);
     this.onPauseStateChange('paused');
-    this.onStatusChange({ status: 'paused', text: '일시정지됨' });
+    this.onStatusChange({ status: 'paused', text: reason });
     const pausedAt = Date.now();
     const rawNote = await new Promise((resolve) => {
       this.pauseWaiter = resolve;
@@ -961,6 +961,33 @@ export class AgentLoop {
       this.stepMetric.captureWaitMs += Date.now() - startedAt;
       this.emitMetrics();
     }
+  }
+
+  recordQueryTokens(response, snapshot) {
+    const usage = response?.usage;
+    const tokens = usage?.totalTokens ?? usage?.total_tokens ?? (usage == null ? response?.tokens : undefined);
+    if (Number.isSafeInteger(tokens) && tokens >= 0 && !usage?.incomplete) {
+      this.totalTokens += tokens;
+      return '';
+    }
+    if (!(this.maxTokens > 0) || !response?.success) return '';
+    const detail = usage == null ? 'CLI가 토큰 사용량을 보고하지 않았습니다.' : 'CLI가 토큰 사용량을 일부만 보고했습니다.';
+    const reason = `토큰 예산 적용 불가: ${detail}`;
+    this.onStepLog({
+      step: this.currentStep,
+      url: snapshot.url,
+      action: 'budget_unavailable',
+      reason,
+      badge: 'blocked',
+      status: '예산 적용 불가',
+    });
+    return reason;
+  }
+
+  async confirmUnmeteredContinuation(reason) {
+    if (this.isScheduled || this.mcpGoal) return false;
+    await this.enterPause(`${reason} 예산 없이 계속하려면 재개하세요.`);
+    return !this.isStopped;
   }
 
   tokenBudgetReason() {
@@ -1650,10 +1677,7 @@ export class AgentLoop {
         this.emitMetrics();
         await this.waitPanelShot(shotPromise);
 
-        const tokens = Number(bridgeResponse?.usage?.totalTokens || bridgeResponse?.usage?.total_tokens || bridgeResponse?.tokens || 0);
-        if (tokens > 0) {
-          this.totalTokens += tokens;
-        }
+        const unavailable = replayAction ? '' : this.recordQueryTokens(bridgeResponse, snapshot);
 
         if (this.isStopped) break;
         if (!bridgeResponse.success) {
@@ -1665,7 +1689,19 @@ export class AgentLoop {
           return this.failStepQuery(snapshot, bridgeResponse.error || '행동 결정 실패');
         }
 
+        if (unavailable && rawBridgeResponse.action?.action?.toLowerCase() !== 'done') {
+          if (!await this.confirmUnmeteredContinuation(unavailable)) {
+            if (this.isStopped) break;
+            return this.failStepQuery(snapshot, unavailable);
+          }
+        }
+
         if (document && !await this.observationDocumentMatches(document)) {
+          if (unavailable && rawBridgeResponse.action?.action?.toLowerCase() === 'done' &&
+              !await this.confirmUnmeteredContinuation(unavailable)) {
+            if (this.isStopped) break;
+            return this.failStepQuery(snapshot, unavailable);
+          }
           this.cdpController.clearModelShot?.(this.targetTabId);
           this.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
           continue;
@@ -1701,6 +1737,10 @@ export class AgentLoop {
               answer = checked.answer;
               this.onStatusChange({ status: 'thinking', text: '응답 형식 재요청 중...' });
               let retried;
+              if (unavailable && !this.tokenBudgetReason() && !await this.confirmUnmeteredContinuation(unavailable)) {
+                if (this.isStopped) break;
+                return this.failStepQuery(snapshot, unavailable);
+              }
               try {
                 retried = await this.retryStructuredDone(snapshot, logs, repeat.repeatNote, answer, checked.validation, stepQueryOptions);
               } catch (e) {
@@ -2718,8 +2758,7 @@ export class AgentLoop {
       accumulateBridgeMetrics(this.stepMetric, retryResponse);
       this.emitMetrics();
     }
-    const tokens = Number(retryResponse?.usage?.totalTokens || retryResponse?.usage?.total_tokens || retryResponse?.tokens || 0);
-    if (tokens > 0) this.totalTokens += tokens;
+    this.recordQueryTokens(retryResponse, snapshot);
     if (this.isStopped) return { stopped: true };
     if (!retryResponse?.success) {
       if (retryResponse?.paused) return { paused: true };
@@ -2817,10 +2856,10 @@ export class AgentLoop {
 
     if (this.isStopped) return;
     accumulateBridgeMetrics(activeStepMetric, bridgeResponse);
-    const tokens = Number(bridgeResponse?.usage?.totalTokens || bridgeResponse?.usage?.total_tokens || bridgeResponse?.tokens || 0);
-    if (tokens > 0) this.totalTokens += tokens;
+    const unavailable = this.recordQueryTokens(bridgeResponse, snapshot);
     if (bridgeResponse?.success === false) return bridgeResponse;
     if (this.pauseRequested) return;
+    if (unavailable && !await this.confirmUnmeteredContinuation(unavailable)) return { error: unavailable };
 
     const action = bridgeResponse?.action || {};
     const expectedHosts = Array.isArray(action.expectedHosts)

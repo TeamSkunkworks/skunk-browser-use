@@ -1353,6 +1353,77 @@ test('Scenarios 29-30 & Budget: token budget enforces limits while preserving do
   console.log('OK Scenario 29-30 passed: done survives the token budget and other actions stop');
 });
 
+test('CLI token budget distinguishes absent, partial, and zero usage on successful turns', { timeout: 10_000 }, async () => {
+  for (const [usage, isScheduled, done, expectedWarning] of [
+    [undefined, true, false, /사용량을 보고하지 않았습니다/],
+    [{ input_tokens: 5 }, true, false, /일부만 보고했습니다/],
+    [{ input_tokens: 0, output_tokens: 0 }, true, false, null],
+    [undefined, true, true, /사용량을 보고하지 않았습니다/],
+    [undefined, false, false, /사용량을 보고하지 않았습니다/],
+  ]) {
+    setupMockChrome([{ id: 128, url: 'https://store.example.com/items', title: 'Store' }]);
+    const logs = [];
+    const statuses = [];
+    let launches = 0;
+    let pausedAtLaunch;
+    const transport = codexBackend.createTransport({
+      cwd: os.tmpdir(),
+      cli: {
+        env: process.env,
+        spawn(_args, options) {
+          launches++;
+          assert.ok(launches <= 2);
+          const action = done || launches === 2
+            ? { action: 'done', message: '완료했습니다.' }
+            : { action: 'click', ref: 2 };
+          const events = [
+            { type: 'thread.started', thread_id: '019b3308-6e30-7a75-b489-287a5c045ef5' },
+            { type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify(action) } },
+            { type: 'turn.completed', usage: launches === 1 ? usage : { input_tokens: 0, output_tokens: 0 } },
+          ];
+          return spawn(process.execPath, ['-e', `process.stdin.resume(); for (const event of ${JSON.stringify(events)}) console.log(JSON.stringify(event));`], options);
+        },
+      },
+    });
+    const loop = new AgentLoop({
+      cdpController: new MockCdpController(),
+      isScheduled,
+      maxTokens: 100,
+      onStepLog: (entry) => logs.push(entry),
+      onStatusChange: ({ text }) => statuses.push(text),
+      onPauseStateChange(state) {
+        if (state !== 'paused') return;
+        pausedAtLaunch = launches;
+        queueMicrotask(() => loop.resume());
+      },
+    });
+    try {
+      const result = await loop.start({
+        goal: 'Open the item', targetTabId: 128,
+        bridgeClient: {
+          async queryAction() {
+            const response = await transport.request('Next action');
+            return { success: true, action: JSON.parse(response.text), usage: response.usage };
+          },
+          stop() {},
+        },
+      });
+      const blocked = isScheduled && !done && Boolean(expectedWarning);
+      assert.equal(result.success, !blocked);
+      assert.equal(launches, done || blocked ? 1 : 2);
+      const warning = logs.find(({ status }) => status === '예산 적용 불가');
+      if (expectedWarning) assert.match(warning?.reason ?? '', expectedWarning);
+      else assert.equal(warning, undefined);
+      if (!isScheduled) {
+        assert.equal(pausedAtLaunch, 1);
+        assert.ok(statuses.some((text) => text.includes('예산 없이 계속하려면 재개하세요')));
+      }
+    } finally {
+      await transport.close();
+    }
+  }
+});
+
 for (const completedBeforePause of [0, 1]) {
   test(`a resumed Codex turn that exhausts the token budget cannot click (${completedBeforePause} completed before pause)`, { timeout: 10_000 }, async () => {
     const url = 'https://store.example.com/items';
