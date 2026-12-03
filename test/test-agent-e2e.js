@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process';
 import os from 'node:os';
 import { PAUSE_ABORT_REASON } from '../bridge/agent-process.js';
 import { codexBackend } from '../bridge/codex-backend.js';
-import { AgySession } from '../bridge/agy-session.js';
+import { AgySession, shouldReanchor } from '../bridge/agy-session.js';
 import { buildObservation } from '../bridge/agy-client.js';
 import { AgentLoop, describeRunResult, isScheduledRiskAllowed, PAGE_UNCONTROLLABLE, PAGE_UNREADABLE } from '../extension/agent/agent-loop.js';
 import { createSecretVault } from '../extension/secret-values.js';
@@ -206,6 +206,159 @@ class MockBridgeClient {
 
   stop() {}
 }
+
+class ReanchoringMockBridgeClient extends MockBridgeClient {
+  constructor(actionQueue) {
+    super(actionQueue);
+    this.sessionTurns = 0;
+    this.lastUrl = '';
+    this.reanchors = 0;
+    this.observations = [];
+  }
+
+  async queryAction(params) {
+    if (shouldReanchor({ turns: this.sessionTurns, lastUrl: this.lastUrl }, params)) {
+      this.reanchors += 1;
+      this.sessionTurns = 0;
+    }
+    this.observations.push(buildObservation(params));
+    this.sessionTurns += 1;
+    this.lastUrl = params.url;
+    return super.queryAction(params);
+  }
+}
+
+test('read results can be recalled after session re-anchoring without rereading pages', async () => {
+  const tabId = 1397;
+  const secret = 'private-read-secret-1397';
+  setupMockChrome([{ id: tabId, url: 'https://one.example.com/a?token=one#section', title: 'Page one' }]);
+  chrome.storage.local.store.secretValues = [{ name: 'fixture_secret', value: secret, domains: [] }];
+  const cdp = new MockCdpController();
+  cdp.readText = async (sourceTabId, params) => {
+    cdp.executedActions.push({ type: 'read', ...params });
+    const pageOne = (await chrome.tabs.get(sourceTabId)).url.startsWith('https://one.example.com/');
+    const tail = pageOne ? 'PAGE_ONE_TAIL_EVIDENCE' : 'PAGE_TWO_TAIL_EVIDENCE';
+    const filler = pageOne ? '1' : '2';
+    return { ok: true, detail: `source=page offset=0 length=9000 end\n${filler.repeat(9000)}\n${tail} ${secret}` };
+  };
+  const bridge = new ReanchoringMockBridgeClient([
+    { action: 'read', reason: 'Read the first page' },
+    { action: 'navigate', url: 'https://two.example.net/b?token=two', reason: 'Open the second page' },
+    { action: 'read', reason: 'Read the second page' },
+    { action: 'navigate', url: 'https://three.example.org/c?token=three', reason: 'Continue to the comparison page' },
+    { action: 'get_read_result', id: 'r1', reason: 'Compare the first page' },
+    { action: 'get_read_result', id: 'r2', reason: 'Compare the second page' },
+    { action: 'done', message: 'Both pages compared' },
+  ]);
+  const loop = new AgentLoop({ cdpController: cdp });
+  const result = await loop.start({ goal: 'Compare both pages', targetTabId: tabId, bridgeClient: bridge });
+
+  assert.equal(result.success, true);
+  assert.equal(bridge.reanchors, 2);
+  assert.equal(cdp.executedActions.filter(({ type }) => type === 'read').length, 2);
+  assert.equal(bridge.queries[4].readResultArchive.results.length, 2);
+  assert.deepEqual(
+    bridge.queries[4].readResultArchive.results.map(({ id, source }) => [id, source]),
+    [['r1', 'https://one.example.com/a'], ['r2', 'https://two.example.net/b']],
+  );
+  assert.doesNotMatch(JSON.stringify(bridge.queries[4].readResultArchive), /PAGE_ONE_TAIL_EVIDENCE|PAGE_TWO_TAIL_EVIDENCE|private-read-secret-1397|token=/);
+  assert.match(bridge.observations[4], /Retained read results \(content is not repeated\):/);
+  assert.doesNotMatch(bridge.observations[4], /PAGE_ONE_TAIL_EVIDENCE|PAGE_TWO_TAIL_EVIDENCE|private-read-secret-1397|token=/);
+  assert.match(bridge.queries[5].lastResults[0].detail, /PAGE_ONE_TAIL_EVIDENCE/);
+  assert.match(bridge.queries[6].lastResults[0].detail, /PAGE_TWO_TAIL_EVIDENCE/);
+  assert.doesNotMatch(bridge.queries[5].lastResults[0].detail, /private-read-secret-1397/);
+  assert.equal(loop.retainedReadResults.length, 0);
+});
+
+test('read result archive omits oversized material and reports both limits', async () => {
+  const tabId = 1398;
+  setupMockChrome([{ id: tabId, url: 'https://example.com/page', title: 'Page' }]);
+  const cdp = new MockCdpController();
+  const details = ['x'.repeat(16001), 'a'.repeat(16000), 'b'.repeat(16000), 'z'];
+  cdp.readText = async (sourceTabId, params) => {
+    cdp.executedActions.push({ type: 'read', ...params });
+    return { ok: true, detail: details.shift() };
+  };
+  const bridge = new MockBridgeClient([
+    { action: 'read', maxLength: 20000, reason: 'Read one' },
+    { action: 'read', maxLength: 20000, reason: 'Read two' },
+    { action: 'read', maxLength: 20000, reason: 'Read three' },
+    { action: 'read', maxLength: 20000, reason: 'Read four' },
+    { action: 'done', message: 'Finished' },
+  ]);
+  const loop = new AgentLoop({ cdpController: cdp });
+  await loop.start({ goal: 'Keep read results', targetTabId: tabId, bridgeClient: bridge });
+
+  const archive = bridge.queries[4].readResultArchive;
+  assert.deepEqual(archive.results.map(({ id, length }) => [id, length]), [['r1', 16000], ['r2', 16000]]);
+  assert.equal(archive.omittedCount, 2);
+  assert.match(buildObservation(bridge.queries[4]), /2 read results could not be retained because the archive limit was reached/);
+  assert.equal(loop.retainedReadResults.length, 0);
+});
+
+test('stop clears retained read results immediately', async () => {
+  const tabId = 1399;
+  setupMockChrome([{ id: tabId, url: 'https://example.com/page', title: 'Page' }]);
+  const cdp = new MockCdpController();
+  cdp.readText = async (sourceTabId, params) => {
+    cdp.executedActions.push({ type: 'read', ...params });
+    return { ok: true, detail: 'retained body' };
+  };
+  let loop;
+  let clearedAtStop = false;
+  loop = new AgentLoop({
+    cdpController: cdp,
+    onStatusChange: ({ status, text }) => {
+      if (status !== 'running' || text !== 'Step 1 완료') return;
+      assert.equal(loop.retainedReadResults.length, 1);
+      loop.stop('Canceled by user');
+      clearedAtStop = loop.retainedReadResults.length === 0;
+    },
+  });
+  const result = await loop.start({
+    goal: 'Read and stop',
+    targetTabId: tabId,
+    bridgeClient: new MockBridgeClient([{ action: 'read', reason: 'Read page' }]),
+  });
+
+  assert.equal(result.success, false);
+  assert.equal(clearedAtStop, true);
+  assert.equal(loop.retainedReadResults.length, 0);
+  assert.deepEqual(loop.lastResults, []);
+  assert.deepEqual(loop.history, []);
+});
+
+test('secret permission changes clear retained read results before the next query', async () => {
+  const tabId = 1400;
+  const firstSecret = 'first-secret-1397';
+  setupMockChrome([{ id: tabId, url: 'https://example.com/page', title: 'Page' }]);
+  chrome.storage.local.store.secretValues = [{ name: 'fixture_secret', value: firstSecret, domains: ['example.com'] }];
+  const cdp = new MockCdpController();
+  cdp.readText = async (sourceTabId, params) => {
+    cdp.executedActions.push({ type: 'read', ...params });
+    return { ok: true, detail: `material ${firstSecret} after-secret-tail` };
+  };
+  const loop = new AgentLoop({
+    cdpController: cdp,
+    onStatusChange: ({ status, text }) => {
+      if (status === 'running' && text === 'Step 1 완료') {
+        chrome.storage.local.store.secretValues = [{ name: 'fixture_secret', value: firstSecret, domains: ['another.example'] }];
+      }
+    },
+  });
+  const bridge = new MockBridgeClient([
+    { action: 'read', reason: 'Read the page' },
+    { action: 'done', message: 'Finished' },
+  ]);
+  await loop.start({ goal: 'Read sensitive material', targetTabId: tabId, bridgeClient: bridge });
+
+  assert.deepEqual(bridge.queries[1].lastResults, []);
+  assert.deepEqual(bridge.queries[1].history.filter(({ action }) => ['read', 'extract_table', 'get_read_result'].includes(action)), []);
+  assert.deepEqual(bridge.queries[1].readResultArchive.results, []);
+  assert.equal(bridge.queries[1].readResultArchive.cleared, true);
+  assert.match(buildObservation(bridge.queries[1]), /cleared after a secret-value or permission change/);
+  assert.equal(loop.retainedReadResults.length, 0);
+});
 
 test('run images are restored after each missing-cache response', async () => {
   setupMockChrome([{ id: 7901, url: 'https://example.com/', title: 'Example' }]);
