@@ -80,7 +80,9 @@ const slashPopup = document.getElementById('slashPopup');
 const slashPopupList = document.getElementById('slashPopupList');
 const slashPopupLabel = document.getElementById('slashPopupLabel');
 const slashPopupHints = document.getElementById('slashPopupHints');
+const slashPopupStatus = document.getElementById('slashPopupStatus');
 let slashFillOpen = false;
+const promptCombobox = document.getElementById('promptCombobox');
 const promptInput = document.getElementById('promptInput');
 const attachmentStrip = document.getElementById('attachmentStrip');
 const attachmentHint = document.getElementById('attachmentHint');
@@ -3095,6 +3097,7 @@ function escapeHtml(str) {
 let slashSelectedIndex = -1;
 let slashCurrentItems = [];
 let slashSearchSeq = 0;
+let slashCurrentQuery = null;
 
 const WEEKDAY_KEYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 
@@ -3236,17 +3239,23 @@ async function handlePromptInput() {
   }
   const text = promptInput.value;
   if (text.trim().length > 0) maybePrepareSession();
-  const cursorPos = promptInput.selectionStart;
-  const query = slashQuery(text, cursorPos);
-  const requestSeq = ++slashSearchSeq;
-
-  if (query) {
-    const matches = await scheduler.searchShortcuts(query);
-    if (requestSeq !== slashSearchSeq) return;
-    renderSlashPopup(matches);
-  } else {
+  const query = slashQuery(text, promptInput.selectionStart);
+  if (!query) {
     hideSlashPopup();
+    return;
   }
+
+  resetSlashPopup();
+
+  slashCurrentQuery = query;
+  const requestSeq = slashSearchSeq;
+  const matches = await scheduler.searchShortcuts(query);
+  if (requestSeq !== slashSearchSeq) return;
+  if (query !== slashQuery(promptInput.value, promptInput.selectionStart)) {
+    hideSlashPopup();
+    return;
+  }
+  renderSlashPopup(matches);
 }
 
 function renderSlashPopup(items) {
@@ -3263,6 +3272,8 @@ function renderSlashPopup(items) {
   items.forEach((item, idx) => {
     const option = document.createElement('button');
     option.type = 'button';
+    option.id = `slash-option-${idx}`;
+    option.tabIndex = -1;
     option.className = idx === 0 ? 'slash-item selected' : 'slash-item';
     option.setAttribute('role', 'option');
     option.setAttribute('aria-selected', String(idx === 0));
@@ -3277,15 +3288,23 @@ function renderSlashPopup(items) {
   });
 
   slashPopup.classList.remove('hidden');
+  promptCombobox.setAttribute('aria-controls', slashPopupList.id);
+  promptCombobox.setAttribute('aria-expanded', 'true');
+  promptInput.setAttribute('aria-controls', slashPopupList.id);
+  promptInput.setAttribute('aria-activedescendant', slashPopupList.firstElementChild.id);
+  setSlashListStatus('slash.listOpened');
+}
+
+function setSlashListStatus(key) {
+  if (slashPopupStatus.getAttribute('data-i18n') === key) return;
+  slashPopupStatus.setAttribute('data-i18n', key);
+  slashPopupStatus.textContent = t(key);
 }
 
 function selectSlashItem(item) {
   const cursorPos = promptInput.selectionStart;
   const query = slashQuery(promptInput.value, cursorPos);
-  if (!query) {
-    hideSlashPopup();
-    return;
-  }
+  if (!query || query !== slashCurrentQuery || !slashCurrentItems.includes(item)) return;
   const range = { start: cursorPos - query.length, end: cursorPos };
   if (parseShortcutTemplate(item.prompt).slots.length > 0) {
     openSlashFill(item, range);
@@ -3314,11 +3333,25 @@ function updateSlashSelection() {
     const selected = idx === slashSelectedIndex;
     child.classList.toggle('selected', selected);
     child.setAttribute('aria-selected', String(selected));
-    if (selected) child.scrollIntoView({ block: 'nearest' });
+    if (selected) {
+      promptInput.setAttribute('aria-activedescendant', child.id);
+      child.scrollIntoView({ block: 'nearest' });
+    }
   });
 }
 
 function hideSlashPopup() {
+  resetSlashPopup();
+  setSlashListStatus('slash.listClosed');
+}
+
+function resetSlashPopup() {
+  slashSearchSeq += 1;
+  slashCurrentQuery = null;
+  promptInput.removeAttribute('aria-activedescendant');
+  promptInput.removeAttribute('aria-controls');
+  promptCombobox.setAttribute('aria-expanded', 'false');
+  promptCombobox.removeAttribute('aria-controls');
   slashSelectedIndex = -1;
   slashCurrentItems = [];
   restoreSlashPopupChrome();
@@ -3477,9 +3510,8 @@ async function runBatchShortcut(item, rows, options = {}) {
 
 function openSlashFill(item, range) {
   const { slots } = parseShortcutTemplate(item.prompt);
+  hideSlashPopup();
   slashFillOpen = true;
-  slashCurrentItems = [];
-  slashSelectedIndex = -1;
   slashPopupLabel.textContent = t('slash.fillLabel', { command: item.command });
   slashPopupList.setAttribute('role', 'group');
   slashPopupList.setAttribute('aria-label', slashPopupLabel.textContent);
@@ -4007,12 +4039,22 @@ function toggleSchedFields() {
 }
 
 function handlePromptKeydown(e) {
-  const isSubmitEnter = e.key === 'Enter' && !e.shiftKey && !e.isComposing;
+  if (e.isComposing || e.keyCode === 229) return;
+  const plainKey = !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey;
+  const isSubmitEnter = e.key === 'Enter' && !e.shiftKey;
   const usesModEnter = sendKey === 'mod-enter';
   const isModEnter = usesModEnter && isSubmitEnter && !e.altKey
     && (isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey);
 
-  if (!slashPopup.classList.contains('hidden') && slashCurrentItems.length > 0) {
+  if (slashCurrentQuery && e.key === 'Escape' && plainKey) {
+    e.preventDefault();
+    hideSlashPopup();
+    return;
+  }
+  if (slashCurrentQuery && slashCurrentQuery !== slashQuery(promptInput.value, promptInput.selectionStart)) {
+    hideSlashPopup();
+  }
+  if (plainKey && slashCurrentItems.length > 0) {
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       slashSelectedIndex = (slashSelectedIndex + 1) % slashCurrentItems.length;
@@ -4025,22 +4067,14 @@ function handlePromptKeydown(e) {
       updateSlashSelection();
       return;
     }
-    if ((e.key === 'Enter' && !isModEnter) || e.key === 'Tab') {
-      const inSlashQuery = slashQuery(promptInput.value, promptInput.selectionStart) !== null;
-      if (inSlashQuery && slashSelectedIndex >= 0 && slashSelectedIndex < slashCurrentItems.length) {
-        e.preventDefault();
-        selectSlashItem(slashCurrentItems[slashSelectedIndex]);
-        return;
-      }
-    }
-    if (e.key === 'Escape') {
+    if (e.key === 'Enter' || e.key === 'Tab') {
       e.preventDefault();
-      hideSlashPopup();
+      selectSlashItem(slashCurrentItems[slashSelectedIndex]);
       return;
     }
   }
 
-  if (isSubmitEnter && (!usesModEnter || isModEnter)) {
+  if (isSubmitEnter && (usesModEnter ? isModEnter : plainKey)) {
     e.preventDefault();
     if (currentAgentLoop?.isPaused) {
       resumeCurrentExecution();
@@ -4236,9 +4270,13 @@ async function handleImportSettingsFile() {
 function setupPromptListeners() {
   promptInput.addEventListener('input', handlePromptInput);
   promptInput.addEventListener('keydown', handlePromptKeydown);
+  promptInput.addEventListener('blur', () => {
+    if (slashCurrentQuery) hideSlashPopup();
+  });
   const handleSelectionChange = () => {
-    if (!slashPopup.classList.contains('hidden') && document.activeElement === promptInput) {
-      if (!slashQuery(promptInput.value, promptInput.selectionStart)) hideSlashPopup();
+    if (slashCurrentQuery && document.activeElement === promptInput
+      && slashCurrentQuery !== slashQuery(promptInput.value, promptInput.selectionStart)) {
+      hideSlashPopup();
     }
   };
   promptInput.addEventListener('selectionchange', handleSelectionChange);

@@ -88,8 +88,11 @@
       <div class="composer">
         <div class="attachment-strip hidden" id="attachmentStrip" aria-label="첨부한 이미지" data-i18n-aria-label="composer.attachmentsAria"></div>
         <p class="attachment-hint hidden" id="attachmentHint" role="status" aria-live="polite"></p>
-        <label class="sr-only" for="promptInput" data-i18n="composer.promptLabel">요청 입력</label>
-        <textarea id="promptInput" class="composer-input" rows="1" placeholder="무엇이든 시켜보세요  ·  / 로 단축키" data-i18n-placeholder="composer.promptPlaceholder"></textarea>
+        <label id="promptInputLabel" class="sr-only" for="promptInput" data-i18n="composer.promptLabel">요청 입력</label>
+        <div id="promptCombobox" role="combobox" aria-labelledby="promptInputLabel" aria-expanded="false">
+          <textarea id="promptInput" class="composer-input" rows="1" aria-autocomplete="list" aria-describedby="slashPopupStatus" placeholder="무엇이든 시켜보세요  ·  / 로 단축키" data-i18n-placeholder="composer.promptPlaceholder"></textarea>
+        </div>
+        <div id="slashPopupStatus" class="sr-only" role="status" data-i18n="slash.listClosed">저장된 단축키 목록 닫힘</div>
         <div class="allowed-hosts-row hidden" id="allowedHostsRow">
           <label class="sr-only" for="allowedHostsInput" data-i18n="hosts.label">이번 실행 허용 호스트</label>
           <input type="text" id="allowedHostsInput" data-i18n-placeholder="hosts.placeholder" class="allowed-hosts-input" placeholder="이번 실행 허용 호스트 (선택, 예: example.com)" autocomplete="off" spellcheck="false">
