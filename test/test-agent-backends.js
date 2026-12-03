@@ -8,6 +8,7 @@ import { CliSession, createAgentSession, resolveAgentBackend } from '../bridge/a
 import { AgySession } from '../bridge/agy-session.js';
 import { findAgentCli, runAgentProcess } from '../bridge/agent-process.js';
 import { closeAllSessions, resetSessionFactory, setSessionFactory, startBridge } from '../bridge/server.js';
+import { validateStructuredAnswer } from '../extension/agent/result-schema.js';
 import { isolateTempDir, wsAuth } from './test-helpers.js';
 
 const page = { url: 'https://example.test/', snapshotText: 'A product page', history: [], step: 1 };
@@ -93,6 +94,80 @@ test('an alternative CLI uses common scope validation, retry and per-turn usage'
     assert.doesNotMatch(prompts[3], /You are a browser automation agent/);
   } finally {
     await session.close();
+  }
+});
+
+test('result schema is sent in full only when the model needs it', async () => {
+  isolateTempDir();
+  const fields = Object.fromEntries(Array.from({ length: 50 }, (_, i) => [
+    `result_field_${i}`, { type: 'string', required: true },
+  ]));
+  const schema = { fields };
+  const shape = JSON.stringify(schema);
+  const value = Object.fromEntries(Object.keys(fields).map((name) => [name, '완료']));
+  const message = JSON.stringify(value);
+  const invalid = validateStructuredAnswer('{}', schema);
+  assert.equal(invalid.ok, false);
+  const prompts = [];
+  const adapter = {
+    createTransport: () => ({
+      async request(prompt) {
+        prompts.push(prompt);
+        return { text: JSON.stringify({ action: 'done', message }) };
+      },
+      async close() {},
+    }),
+  };
+  const session = new CliSession({ backend: 'codex', goal: 'First goal' }, adapter, {});
+  const recovered = new CliSession({ backend: 'codex', goal: 'Next goal', revived: true }, adapter, {});
+  const query = { ...page, resultSchema: schema };
+  const correction = { ...query, resultSchemaError: invalid.reason };
+  try {
+    await session.start();
+    await session.ask(query);
+    await session.ask({ ...query, step: 2, history: [{ step: 1, action: 'click', ok: true }], resultSchema: structuredClone(schema) });
+    await session.ask({ ...query, step: 3, history: [{ step: 2, action: 'scroll', ok: true }] });
+    const observationPrompts = prompts.slice();
+    const reminder = 'When you finish with done, use the same JSON result schema already given for this goal.';
+    const fullInstruction = prompts[0].split('\n').find((line) => line.includes(shape));
+    assert.ok(fullInstruction);
+    assert.equal(observationPrompts.join('\n').split(shape).length - 1, 1);
+    assert.ok(observationPrompts.slice(1).every((prompt) => prompt.includes(reminder)));
+    const compactBytes = Buffer.byteLength(observationPrompts.join('\n'));
+    const fullPrompts = observationPrompts.map((prompt) => prompt.replace(reminder, fullInstruction));
+    assert.equal(fullPrompts.join('\n').split(shape).length - 1, 3);
+    assert.ok(Buffer.byteLength(fullPrompts.join('\n')) - compactBytes >= 2 * Buffer.byteLength(shape));
+
+    const corrected = await session.ask(correction);
+    assert.ok(prompts.at(-1).includes(shape));
+    assert.match(prompts.at(-1), /failed schema validation/);
+    session.beginRun({ runId: 'next', goal: 'Next goal' });
+    await session.ask(query);
+    assert.match(prompts.at(-1), /Next goal/);
+    assert.ok(prompts.at(-1).includes(shape));
+
+    await recovered.start();
+    const retried = await recovered.ask(correction);
+    assert.ok(prompts.at(-1).includes(shape));
+    assert.match(prompts.at(-1), /failed schema validation/);
+    const expected = { ok: true, value };
+    assert.deepEqual(validateStructuredAnswer(corrected.action.message, schema), expected);
+    assert.deepEqual(validateStructuredAnswer(retried.action.message, schema), expected);
+
+    const changed = { fields: { total: { type: 'number', required: true } } };
+    await session.ask({ ...query, resultSchema: changed });
+    assert.ok(prompts.at(-1).includes(JSON.stringify(changed)));
+    assert.match(prompts.at(-1), /replaces any earlier result schema/);
+    assert.ok(!prompts.at(-1).includes(shape));
+    session.beginRun({ runId: 'plain', goal: 'Plain answer' });
+    await session.ask(page);
+    assert.match(prompts.at(-1), /No result schema applies now/);
+    assert.ok(!prompts.at(-1).includes(JSON.stringify(changed)));
+    await session.ask(query);
+    assert.ok(prompts.at(-1).includes(shape));
+  } finally {
+    await session.close();
+    await recovered.close();
   }
 });
 
