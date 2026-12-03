@@ -20,7 +20,7 @@ function lines(file) {
   return fs.readFileSync(file, 'utf8').trim().split(/\n/).filter(Boolean).map((line) => JSON.parse(line));
 }
 function fileText(file) {
-  return fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+  return fs.existsSync(file) && fs.statSync(file).isFile() ? fs.readFileSync(file, 'utf8') : '';
 }
 
 function rawSibling(support) {
@@ -39,11 +39,56 @@ function trySymlink(target, linkPath, type) {
   }
 }
 
+function aceRows(file) {
+  const listed = spawnSync('icacls', [file], { encoding: 'utf8', windowsHide: true });
+  assert.equal(listed.status, 0, listed.stderr || listed.stdout);
+  const lines = listed.stdout.split(/\r?\n/);
+  const prefix = `${file} `;
+  assert.equal(lines[0].startsWith(prefix), true, lines[0]);
+  const rows = [lines[0].slice(prefix.length)];
+  for (const line of lines.slice(1)) {
+    if (/^\s+\S/.test(line)) rows.push(line.trim());
+    else break;
+  }
+  return rows.map((row) => {
+    const split = row.lastIndexOf(':(');
+    assert.ok(split > 0, row);
+    return { principal: row.slice(0, split), flags: row.slice(split + 1) };
+  });
+}
+
+function daclSddl(file) {
+  const aclFile = path.join(os.tmpdir(), `acl-test-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}.txt`);
+  const saved = spawnSync('icacls', [file, '/save', aclFile, '/Q'], { encoding: 'utf8', windowsHide: true });
+  assert.equal(saved.status, 0, saved.stderr || saved.stdout);
+  try {
+    const text = fs.readFileSync(aclFile, 'utf16le').replace(/^\uFEFF/, '');
+    const sddl = text.split(/\r?\n/).map((line) => line.trim()).find((line) => /^D:[A-Z]*\(/.test(line));
+    assert.ok(sddl);
+    return sddl;
+  } finally {
+    fs.rmSync(aclFile, { force: true });
+  }
+}
+
 function assertOwnerOnly(file) {
   if (process.platform === 'win32') {
-    const acl = spawnSync('icacls', [file], { encoding: 'utf8', windowsHide: true }).stdout;
-    assert.doesNotMatch(acl, /\(I\)/);
-    assert.match(acl, new RegExp(os.userInfo().username.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'));
+    const username = os.userInfo().username.toLowerCase();
+    const aces = aceRows(file);
+    assert.ok(aces.some((ace) => {
+      const key = ace.principal.toLowerCase();
+      return key === username || key.endsWith(`\\${username}`);
+    }));
+    for (const ace of aces) {
+      const key = ace.principal.toLowerCase();
+      const allowed = key === 'system'
+        || key === 'nt authority\\system'
+        || key === 's-1-5-18'
+        || key === username
+        || key.endsWith(`\\${username}`);
+      assert.equal(allowed, true, ace.principal);
+      assert.equal(ace.flags.includes('(I)'), false, ace.flags);
+    }
     return;
   }
   assert.equal(fs.statSync(file).mode & 0o777, 0o600);
@@ -53,11 +98,19 @@ test('support error types do not echo the message', () => {
   assert.equal(classifySupportError(`No JSON object found in response: ${SECRET}`), 'invalid_json');
   assert.equal(classifySupportError('Action "fly" is not allowed. Allowed actions are: click'), 'action_not_allowed');
   assert.equal(classifySupportError('Failed to get valid action from agy after 3 attempts. Last error: password'), 'invalid_action');
+  assert.equal(classifySupportError(SECRET), '');
   assert.equal(supportErrorType(Object.assign(new Error(SECRET), { code: 'AGY_SESSION_TIMEOUT' })), 'agy_session_timeout');
   assert.equal(supportErrorType(Object.assign(new Error(SECRET), { budgetExhausted: true })), 'budget');
+  assert.equal(supportErrorType(Object.assign(new Error(SECRET), { code: SECRET })), 'unclassified');
+  assert.equal(supportErrorType(Object.assign(new Error(SECRET), { code: 'ENOENT' })), 'unclassified');
+  assert.equal(supportErrorType(Object.assign(new Error(SECRET), { code: 'not_a_real_code' })), 'unclassified');
   assert.equal(supportErrorType(new Error(`page said ${SECRET}`)), 'unclassified');
-  for (const value of [classifySupportError(`No JSON object found in response: ${SECRET}`), supportErrorType(new Error(SECRET))]) {
-    assert.equal(value.includes(SECRET), false);
+  for (const value of [
+    classifySupportError(SECRET),
+    supportErrorType(Object.assign(new Error(SECRET), { code: SECRET })),
+    supportErrorType(new Error(SECRET)),
+  ]) {
+    assert.equal(value.toLowerCase().includes(SECRET.toLowerCase()), false);
   }
 });
 
@@ -91,6 +144,8 @@ test('default dev log keeps latency, tokens, error type, and version, and drops 
           { action: 'type', ref: 4, text: SECRET, reason: `because ${SECRET}` },
           { action: 'shell', command: `echo ${SECRET}`, timeoutMs: 1000 },
           { action: 'navigate', url: `https://user:pass@example.com/reset?token=${SECRET}#frag` },
+          { action: 'navigate', url: `data:text/plain,${SECRET}` },
+          { action: 'navigate', url: `//user:pass@example.com/${SECRET}` },
         ],
       },
     }, env);
@@ -101,7 +156,7 @@ test('default dev log keeps latency, tokens, error type, and version, and drops 
       runId: 'run-1',
       data: { reason: `No JSON object found in response: ${SECRET}`, raw: SECRET },
     }, env);
-    devLog({ kind: 'error', step: 2, runId: `goal ${SECRET}`, toConsole: false }, `page said ${SECRET}`, {
+    devLog({ kind: 'error', step: 2, runId: `goal ${SECRET}`, toConsole: false, errorType: SECRET }, `page said ${SECRET}`, {
       usage: { totalTokens: 2 },
       timings: { modelMs: 5 },
     }, env);
@@ -110,9 +165,11 @@ test('default dev log keeps latency, tokens, error type, and version, and drops 
     const events = lines(logPath);
     const serialized = JSON.stringify(events);
     assert.equal(serialized.includes(SECRET), false);
+    assert.equal(serialized.toLowerCase().includes(SECRET.toLowerCase()), false);
     assert.equal(serialized.includes('user:pass'), false);
     assert.equal(serialized.includes('token='), false);
     assert.equal(serialized.includes('#frag'), false);
+    assert.equal(serialized.includes('data:text'), false);
     assert.equal(fs.existsSync(`${logPath.replace(/\.jsonl$/, '.raw.jsonl')}`), false);
 
     const action = events.find((event) => event.kind === 'action');
@@ -120,6 +177,8 @@ test('default dev log keeps latency, tokens, error type, and version, and drops 
     assert.deepEqual(action.data.actions[0], { action: 'type', ref: 4 });
     assert.deepEqual(action.data.actions[1], { action: 'shell', timeoutMs: 1000 });
     assert.deepEqual(action.data.actions[2], { action: 'navigate', url: 'https://example.com/reset' });
+    assert.deepEqual(action.data.actions[3], { action: 'navigate' });
+    assert.deepEqual(action.data.actions[4], { action: 'navigate' });
     assert.equal(action.model, 'resolved-model');
     assert.equal(action.usage.totalTokens, 14);
     assert.equal(action.timings.modelMs, 12);
@@ -360,6 +419,116 @@ test('raw bytes are skipped when owner restriction fails and a later success sti
     assertOwnerOnly(rawPath);
   } finally {
     console.warn = original;
+    resetDevLog();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('raw rotation is undone and the new entry is skipped when rotated restriction fails', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-rotate-acl-'));
+  const logPath = path.join(dir, 'dev.jsonl');
+  const rawPath = path.join(dir, 'dev.raw.jsonl');
+  const env = {
+    AGY_BRIDGE_DEV: '1',
+    AGY_BRIDGE_DEV_LOG: logPath,
+    AGY_BRIDGE_DEV_RAW: '1',
+    AGY_BRIDGE_DEV_RAW_LOG: rawPath,
+    AGY_BRIDGE_DEV_LOG_MAX_BYTES: '80',
+  };
+  const warnings = [];
+  const original = console.warn;
+  console.warn = (...args) => warnings.push(args.join(' '));
+  resetDevLog();
+  try {
+    devLog({ kind: 'stdin.goal', step: 1, runId: 'run', toConsole: false }, 'old-marker', undefined, env);
+    assert.match(fileText(rawPath), /old-marker/);
+    setDevLogPermissionRestrictorForTests((file) => {
+      if (String(file).endsWith('.1')) throw new Error('icacls failed');
+    });
+    devLog({ kind: 'stdin.goal', step: 2, runId: 'run', toConsole: false }, `${'n'.repeat(240)}-NEWSECRET`, undefined, env);
+    assert.equal(fileText(rawPath).includes('NEWSECRET'), false);
+    assert.match(fileText(rawPath), /old-marker/);
+    assert.equal(fs.existsSync(`${rawPath}.1`), false);
+    assert.match(warnings.join('\n'), /Failed to restrict dev log permissions/);
+    assertOwnerOnly(rawPath);
+  } finally {
+    console.warn = original;
+    resetDevLog();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('raw rotation removes the rotated file when it cannot be moved back after restriction fails', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-rotate-stuck-'));
+  const logPath = path.join(dir, 'dev.jsonl');
+  const rawPath = path.join(dir, 'dev.raw.jsonl');
+  const env = {
+    AGY_BRIDGE_DEV: '1',
+    AGY_BRIDGE_DEV_LOG: logPath,
+    AGY_BRIDGE_DEV_RAW: '1',
+    AGY_BRIDGE_DEV_RAW_LOG: rawPath,
+    AGY_BRIDGE_DEV_LOG_MAX_BYTES: '80',
+  };
+  const warnings = [];
+  const original = console.warn;
+  console.warn = (...args) => warnings.push(args.join(' '));
+  resetDevLog();
+  try {
+    devLog({ kind: 'stdin.goal', step: 1, runId: 'run', toConsole: false }, 'old-marker', undefined, env);
+    setDevLogPermissionRestrictorForTests((file) => {
+      if (!String(file).endsWith('.1')) return;
+      fs.mkdirSync(rawPath);
+      throw new Error('icacls failed');
+    });
+    devLog({ kind: 'stdin.goal', step: 2, runId: 'run', toConsole: false }, `${'n'.repeat(240)}-NEWSECRET`, undefined, env);
+    assert.equal(fs.existsSync(`${rawPath}.1`), false);
+    assert.equal(fs.statSync(rawPath).isDirectory(), true);
+    for (const name of fs.readdirSync(dir)) {
+      const full = path.join(dir, name);
+      if (!fs.statSync(full).isFile()) continue;
+      assert.equal(fs.readFileSync(full, 'utf8').includes('NEWSECRET'), false);
+      assert.equal(fs.readFileSync(full, 'utf8').includes('old-marker'), false);
+    }
+    assert.match(warnings.join('\n'), /Failed to restrict dev log permissions/);
+  } finally {
+    console.warn = original;
+    resetDevLog();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('raw log removes an existing explicit Everyone ACE before writing', { skip: process.platform !== 'win32' }, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-everyone-'));
+  const logPath = path.join(dir, 'dev.jsonl');
+  const rawPath = path.join(dir, 'dev.raw.jsonl');
+  fs.writeFileSync(rawPath, 'previous\n');
+  const granted = spawnSync('icacls', [rawPath, '/grant', '*S-1-1-0:R'], { encoding: 'utf8', windowsHide: true });
+  assert.equal(granted.status, 0, granted.stderr || granted.stdout);
+  assert.match(daclSddl(rawPath), /;;;WD\)/);
+  resetDevLog();
+  try {
+    devLog({ kind: 'stdin.goal', step: 1, runId: 'run', toConsole: false }, SECRET, undefined, {
+      AGY_BRIDGE_DEV: '1',
+      AGY_BRIDGE_DEV_LOG: logPath,
+      AGY_BRIDGE_DEV_RAW: '1',
+      AGY_BRIDGE_DEV_RAW_LOG: rawPath,
+    });
+    devLog({ kind: 'stdin.goal', step: 2, runId: 'run', toConsole: false }, `${SECRET}-again`, undefined, {
+      AGY_BRIDGE_DEV: '1',
+      AGY_BRIDGE_DEV_LOG: logPath,
+      AGY_BRIDGE_DEV_RAW: '1',
+      AGY_BRIDGE_DEV_RAW_LOG: rawPath,
+    });
+    assert.match(fileText(rawPath), new RegExp(SECRET));
+    assert.match(fileText(rawPath), new RegExp(`${SECRET}-again`));
+    assert.equal(fileText(logPath).includes(SECRET), false);
+    const sddl = daclSddl(rawPath);
+    assert.doesNotMatch(sddl, /;;;WD\)/);
+    assert.doesNotMatch(sddl, /;ID;/);
+    assert.match(sddl, /;;;SY\)/);
+    assert.equal(aceRows(rawPath).some((ace) => /everyone/i.test(ace.principal) || ace.principal.toUpperCase() === 'S-1-1-0'), false);
+    assertOwnerOnly(rawPath);
+  } finally {
     resetDevLog();
     fs.rmSync(dir, { recursive: true, force: true });
   }

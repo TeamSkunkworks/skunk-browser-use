@@ -3,7 +3,6 @@ import os from 'os';
 import path from 'path';
 import crypto from 'crypto';
 import { spawnSync } from 'child_process';
-import { publicPageUrl } from '../extension/agent/page-tools.js';
 
 const UNSAFE_CONTROL_CHARS = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g;
 const DEV_LOG_MAX_BYTES_DEFAULT = 20 * 1024 * 1024;
@@ -27,6 +26,44 @@ const EXACT_ERROR_TYPES = new Map([
   ['timeout', 'timeout'],
   ['failed', 'model_error'],
 ]);
+const KNOWN_ERROR_TYPES = new Set([
+  ...EXACT_ERROR_TYPES.values(),
+  'invalid_action',
+  'no_action',
+  'invalid_json',
+  'action_not_allowed',
+  'action_args',
+  'missing_action',
+  'batch_invalid',
+  'plan_invalid',
+  'agy_session_ended',
+  'agy_session_aborted',
+  'agy_session_timeout',
+  'agy_screen_unsupported',
+  'agy_screen_limit',
+  'agy_screen_too_large',
+  'agent_not_logged_in',
+  'agent_previous_process_pending',
+  'agent_request_failed',
+]);
+const SDDL_ALIAS_SIDS = new Map([
+  ['SY', 'S-1-5-18'],
+  ['WD', 'S-1-1-0'],
+  ['BA', 'S-1-5-32-544'],
+  ['BU', 'S-1-5-32-545'],
+  ['BG', 'S-1-5-32-546'],
+  ['AU', 'S-1-5-11'],
+  ['CO', 'S-1-3-0'],
+  ['CG', 'S-1-3-1'],
+  ['OW', 'S-1-3-4'],
+  ['IU', 'S-1-5-4'],
+  ['AN', 'S-1-5-7'],
+  ['ED', 'S-1-5-9'],
+  ['NU', 'S-1-5-2'],
+  ['SU', 'S-1-5-6'],
+  ['RC', 'S-1-5-12'],
+  ['AC', 'S-1-15-2-1'],
+]);
 const PACKAGE_JSON = new URL('../package.json', import.meta.url);
 const MANIFEST_JSON = new URL('../extension/manifest.json', import.meta.url);
 
@@ -37,6 +74,7 @@ let writeWarningLogged = false;
 let permissionWarningLogged = false;
 let rawPathWarned = false;
 let cachedVersions;
+let cachedUserSid = '';
 
 export function isDevMode(env = process.env) {
   return /^(1|true)$/i.test(String(env.AGY_BRIDGE_DEV || '').trim());
@@ -78,13 +116,29 @@ function rotateDevLogIfNeeded(resolvedPath, incomingBytes, maxBytes, restrict) {
   try {
     size = fs.statSync(resolvedPath).size;
   } catch {
-    return;
+    return true;
   }
-  if (size + incomingBytes <= maxBytes) return;
+  if (size + incomingBytes <= maxBytes) return true;
   const rotated = `${resolvedPath}.1`;
   fs.renameSync(resolvedPath, rotated);
   restrictedPaths.delete(resolvedPath);
-  if (restrict) ensureOwnerOnly(rotated);
+  if (!restrict || ensureOwnerOnly(rotated)) return true;
+  restoreUnrestrictedRotation(resolvedPath, rotated);
+  return false;
+}
+
+function restoreUnrestrictedRotation(resolvedPath, rotated) {
+  try {
+    if (!fs.existsSync(resolvedPath)) {
+      fs.renameSync(rotated, resolvedPath);
+      return;
+    }
+  } catch {
+  }
+  try {
+    if (fs.existsSync(rotated)) fs.unlinkSync(rotated);
+  } catch {
+  }
 }
 
 function rememberPreamble(hash) {
@@ -117,6 +171,11 @@ function safeType(value) {
   return SAFE_TYPE.test(text) ? text : '';
 }
 
+function knownErrorType(value) {
+  const text = safeType(value);
+  return KNOWN_ERROR_TYPES.has(text) ? text : '';
+}
+
 export function classifySupportError(text) {
   const line = String(text ?? '').split(/\r?\n/, 1)[0].trim();
   if (!line || line.length > 500) return '';
@@ -132,14 +191,13 @@ export function classifySupportError(text) {
   if (/^action must be a single json object\b/i.test(line)) return 'invalid_action';
   if (/^batch needs\b/i.test(line) || /^batch allows at most\b/i.test(line) || /^batch action \d+\b/i.test(line)) return 'batch_invalid';
   if (/^plan must be\b/i.test(line) || /^plan needs\b/i.test(line)) return 'plan_invalid';
-  if (/^[a-z][a-z0-9_]{0,40}$/i.test(line) && line === line.toUpperCase() && /[A-Z]/.test(line)) return safeType(line);
   return '';
 }
 
 export function supportErrorType(error) {
   if (error && typeof error === 'object') {
     if (error.budgetExhausted === true) return 'budget';
-    const code = safeType(error.code);
+    const code = knownErrorType(error.code);
     if (code) return code;
     if (error.name === 'AbortError') return 'aborted';
   }
@@ -148,7 +206,7 @@ export function supportErrorType(error) {
 }
 
 function resolveErrorType(context, body) {
-  const explicit = safeType(context.errorType);
+  const explicit = knownErrorType(context.errorType);
   if (explicit) return explicit;
   const reason = context.data && typeof context.data === 'object' && typeof context.data.reason === 'string'
     ? context.data.reason
@@ -198,8 +256,15 @@ function supportNumbers(value, keys) {
 
 function supportUrl(value) {
   if (typeof value !== 'string' || !value || value.length > 2000) return '';
-  const url = publicPageUrl(value);
-  if (!url || url.length > 300 || /[?#]/.test(url) || /^[a-z][a-z\d+.-]*:\/\/[^/?#\s]*@/i.test(url)) return '';
+  let parsed;
+  try {
+    parsed = new URL(value);
+  } catch {
+    return '';
+  }
+  if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname) return '';
+  const url = `${parsed.origin}${parsed.pathname}`;
+  if (!url || url.length > 300 || /[?#@]/.test(url)) return '';
   return url;
 }
 
@@ -393,11 +458,117 @@ function rememberRestriction(resolvedPath) {
   if (identity) restrictedPaths.set(resolvedPath, identity);
 }
 
+function currentUserSid() {
+  if (cachedUserSid) return cachedUserSid;
+  const result = spawnSync('whoami', ['/user', '/fo', 'csv', '/nh'], { encoding: 'utf8', windowsHide: true });
+  const sid = /S-1-[0-9-]+/.exec(result.stdout || '')?.[0];
+  if (result.status !== 0 || !sid) throw new Error((result.stderr || result.stdout || 'whoami failed').trim());
+  cachedUserSid = sid;
+  return sid;
+}
+
+function listAcePrincipals(file) {
+  const listed = spawnSync('icacls', [file], { encoding: 'utf8', windowsHide: true });
+  if (listed.status !== 0) throw new Error((listed.stderr || listed.stdout || 'icacls failed').trim());
+  const lines = String(listed.stdout || '').split(/\r?\n/);
+  const prefix = `${file} `;
+  if (!lines[0]?.startsWith(prefix)) throw new Error('unexpected icacls listing');
+  const rows = [lines[0].slice(prefix.length)];
+  for (const line of lines.slice(1)) {
+    if (/^\s+\S/.test(line)) rows.push(line.trim());
+    else break;
+  }
+  return rows.map((row) => {
+    const split = row.lastIndexOf(':(');
+    if (split <= 0) throw new Error('unexpected icacls ACE');
+    return row.slice(0, split);
+  });
+}
+
+function isAllowedPrincipal(principal, username, userSid) {
+  const key = principal.toLowerCase();
+  const user = username.toLowerCase();
+  return key === 'system'
+    || key === 'nt authority\\system'
+    || key === 's-1-5-18'
+    || key === userSid.toLowerCase()
+    || key === user
+    || key.endsWith(`\\${user}`);
+}
+
+function readDaclSddl(file) {
+  const aclFile = path.join(os.tmpdir(), `agy-dev-log-acl-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}.txt`);
+  try {
+    const saved = spawnSync('icacls', [file, '/save', aclFile, '/Q'], { encoding: 'utf8', windowsHide: true });
+    if (saved.status !== 0 || !fs.existsSync(aclFile)) {
+      throw new Error((saved.stderr || saved.stdout || 'icacls /save failed').trim());
+    }
+    const text = fs.readFileSync(aclFile, 'utf16le').replace(/^\uFEFF/, '');
+    const sddl = text.split(/\r?\n/).map((line) => line.trim()).find((line) => /^D:[A-Z]*\(/.test(line));
+    if (!sddl) throw new Error('icacls /save did not include a DACL');
+    return sddl;
+  } finally {
+    try {
+      fs.rmSync(aclFile, { force: true });
+    } catch {
+    }
+  }
+}
+
+function daclAces(sddl) {
+  return [...sddl.matchAll(/\(([A-Z]+);([^;]*);([^;]*);[^;]*;[^;]*;([^)]+)\)/g)].map((match) => ({
+    type: match[1],
+    flags: match[2],
+    rights: match[3],
+    trustee: match[4].toUpperCase(),
+  }));
+}
+
+function isAllowedTrustee(trustee, userSid) {
+  return trustee === 'SY' || trustee === 'S-1-5-18' || trustee === userSid.toUpperCase();
+}
+
+function foreignTrustees(sddl, userSid) {
+  return [...new Set(daclAces(sddl).map((ace) => ace.trustee).filter((trustee) => !isAllowedTrustee(trustee, userSid)))];
+}
+
+function assertOwnerAcl(sddl, userSid) {
+  const header = /^D:([^()]*)/.exec(sddl);
+  if (!header || !header[1].includes('P')) throw new Error('dev log ACL is not protected');
+  const aces = daclAces(sddl);
+  if (!aces.length) throw new Error('dev log ACL is empty');
+  const user = userSid.toUpperCase();
+  let userAllow = false;
+  let systemAllow = false;
+  for (const ace of aces) {
+    if (ace.flags.includes('ID')) throw new Error('dev log ACL kept an inherited ACE');
+    if (!isAllowedTrustee(ace.trustee, userSid)) throw new Error(`dev log ACL kept ${ace.trustee}`);
+    if (ace.type !== 'A') continue;
+    if (ace.trustee === user && ace.rights.toUpperCase() === 'FA') userAllow = true;
+    if ((ace.trustee === 'SY' || ace.trustee === 'S-1-5-18') && ace.rights.toUpperCase() === 'FA') systemAllow = true;
+  }
+  if (!userAllow || !systemAllow) throw new Error('dev log ACL does not grant the current user and SYSTEM');
+}
+
+function removeAce(file, target) {
+  spawnSync('icacls', [file, '/remove', target, '/Q'], { encoding: 'utf8', windowsHide: true });
+}
+
 function restrictWindows(file) {
-  const principals = [...new Set([os.userInfo().username, 'SYSTEM'])];
-  const grants = principals.flatMap((principal) => ['/grant:r', `${principal}:F`]);
-  const result = spawnSync('icacls', [file, '/inheritance:r', ...grants], { encoding: 'utf8', windowsHide: true });
-  if (result.status !== 0) throw new Error((result.stderr || result.stdout || 'icacls failed').trim());
+  const username = os.userInfo().username;
+  const userSid = currentUserSid();
+  const granted = spawnSync('icacls', [file, '/inheritance:r', '/grant:r', `${username}:F`, '/grant:r', '*S-1-5-18:F', '/Q'], { encoding: 'utf8', windowsHide: true });
+  if (granted.status !== 0) throw new Error((granted.stderr || granted.stdout || 'icacls failed').trim());
+  for (const principal of listAcePrincipals(file)) {
+    if (!isAllowedPrincipal(principal, username, userSid)) {
+      removeAce(file, /^S-1-/i.test(principal) ? `*${principal}` : principal);
+    }
+  }
+  for (const trustee of foreignTrustees(readDaclSddl(file), userSid)) {
+    const sid = trustee.startsWith('S-1-') ? trustee : SDDL_ALIAS_SIDS.get(trustee);
+    if (sid) removeAce(file, `*${sid}`);
+  }
+  assertOwnerAcl(readDaclSddl(file), userSid);
 }
 
 function restrictToOwner(resolvedPath) {
@@ -468,7 +639,7 @@ function writeEntry(filePath, serialized, restrict, maxBytes) {
   const resolvedPath = path.resolve(filePath);
   fs.mkdirSync(path.dirname(resolvedPath), { recursive: true });
   try {
-    rotateDevLogIfNeeded(resolvedPath, Buffer.byteLength(serialized, 'utf8'), maxBytes, restrict);
+    if (rotateDevLogIfNeeded(resolvedPath, Buffer.byteLength(serialized, 'utf8'), maxBytes, restrict) === false) return;
   } catch (err) {
     syncWarningFlags();
     warnOnce(writeWarning, `[Bridge][dev] Failed to rotate dev log at ${filePath}: ${err?.message || err}`);
