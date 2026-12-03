@@ -1,6 +1,7 @@
 import { clipSnippet, clipText, publicPageUrl } from './agent/page-tools.js';
 import { getLocale, t } from './i18n.js';
 import { summarizeBatchOutcome } from './shortcut-batch.js';
+import { normalizeReplayPath } from './agent/replay.js';
 
 export const LEGACY_HISTORY_KEY = 'runHistory';
 export const HISTORY_INDEX_KEY = 'runHistoryIndex';
@@ -124,6 +125,7 @@ export function buildTurnRecord({
   effort,
   maskInputs = true,
   resultSchema = null,
+  replayPath = null,
 }) {
   const logged = Array.isArray(steps) ? steps : [];
   const values = new Set();
@@ -149,6 +151,7 @@ export function buildTurnRecord({
     } catch {}
     if (hosts.size >= MAX_INDEX_DOMAINS) break;
   }
+  const safeReplayPath = outcome === 'done' ? normalizeReplayPath(replayPath) : null;
   return {
     goal: clipSnippet(goal, LIMITS.goal),
     startedAt: Number(startedAt) || 0,
@@ -164,6 +167,7 @@ export function buildTurnRecord({
     model: model || '',
     effort: effort || '',
     masked: Boolean(maskInputs),
+    ...(safeReplayPath ? { replayPath: safeReplayPath } : {}),
     ...(resultSchema ? { resultSchema: structuredClone(resultSchema) } : {}),
   };
 }

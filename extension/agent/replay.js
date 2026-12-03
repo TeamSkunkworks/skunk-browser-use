@@ -30,6 +30,13 @@ function safeUrl(value) {
   } catch { return null; }
 }
 
+function containsUnsafeUrlText(value) {
+  for (const [match] of value.matchAll(/\b[a-z][a-z\d+.-]*:\/\/[^\s"'`<>]*/gi)) {
+    if (!safeUrl(match)) return true;
+  }
+  return false;
+}
+
 export async function replayGuard(snapshot) {
   const url = safeUrl(snapshot?.url);
   if (!url || snapshot.blockingDialog || snapshot.dialogMessage) return null;
@@ -88,6 +95,7 @@ export function normalizeReplayPath(path) {
       if (typeof step.target[key] !== 'string' || step.target[key].length > 1000 || MASKED_REPLAY_VALUE.test(step.target[key])) return null;
       target[key] = step.target[key];
     }
+    if (Object.values(target).some(containsUnsafeUrlText)) return null;
     if (!target.role || !target.name) return null;
     if (target.href && safeUrl(target.href) !== target.href) return null;
     const inputSlot = step.action.inputSlot;

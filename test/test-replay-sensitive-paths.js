@@ -46,6 +46,22 @@ test('ordinary words containing sensitive substrings still support replay and ex
   }
 });
 
+test('unsafe URLs embedded in replay target text invalidate the path', () => {
+  for (const url of [
+    `https://app.example/inbox?token=${token}`,
+    `https://app.example/reset/${token}`,
+    `https://user:${token}@app.example/inbox`,
+  ]) {
+    const replayPath = path();
+    replayPath.steps[0].target.label = `Continue to ${url}`;
+    assert.equal(normalizeReplayPath(replayPath), null);
+  }
+
+  const replayPath = path();
+  replayPath.steps[0].target.label = `Continue to ${ordinaryUrl}`;
+  assert.deepEqual(normalizeReplayPath(replayPath), replayPath);
+});
+
 test('ordinary replay paths survive export and unknown replay metadata is discarded', () => {
   const replayPath = path();
   replayPath.steps[0].privateUrl = `https://app.example/reset/${token}`;

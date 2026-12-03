@@ -1,3 +1,4 @@
+import { buildReplayScript } from '../extension/agent/replay.js';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { RunHistoryStore, HISTORY_INDEX_KEY, HISTORY_INDEX_VERSION_KEY, HISTORY_INDEX_VERSION, LEGACY_HISTORY_KEY, summarizeThread, threadStorageKey } from '../extension/run-history.js';
@@ -248,3 +249,69 @@ for (const [storageKey, max] of [['historyMaxEntries', 1000], ['historyMaxDays',
     }
   });
 }
+test('successful history retains only normalized replay paths and removes them with the thread', async () => {
+  const guard = (digest) => ({ url: 'https://example.com/task', digest: digest.repeat(64) });
+  const replayPath = {
+    version: 1,
+    steps: [{
+      before: guard('a'),
+      after: guard('b'),
+      action: { action: 'type', inputSlot: 'input_1', append: false, press_enter: false, text: 'typed-secret' },
+      target: { role: 'textbox', name: 'Search', label: '', region: '["",null]', type: 'text', href: '' },
+    }],
+  };
+  const backing = {};
+  const previous = globalThis.chrome;
+  const clone = (value) => structuredClone(value);
+  globalThis.chrome = { storage: { local: {
+    get: async (keys) => {
+      if (keys === null) return clone(backing);
+      const selected = typeof keys === 'string' ? [keys] : Array.isArray(keys) ? keys : Object.keys(keys);
+      return Object.fromEntries(selected.filter((key) => Object.hasOwn(backing, key)).map((key) => [key, clone(backing[key])]));
+    },
+    set: async (items) => Object.assign(backing, clone(items)),
+    remove: async (keys) => { for (const key of [].concat(keys)) delete backing[key]; },
+  } } };
+  try {
+    const store = new RunHistoryStore();
+    const saved = await store.recordTurn({
+      now: 3000,
+      turn: { goal: '검색', startedAt: 2000, endedAt: 3000, outcome: 'done', replayPath, steps: [] },
+    });
+    assert.deepEqual(saved.turns[0].replayPath.steps[0].action, {
+      action: 'type', inputSlot: 'input_1', append: false, press_enter: false,
+    });
+    const reopened = await new RunHistoryStore().get(saved.id);
+    assert.deepEqual(reopened.turns[0].replayPath, saved.turns[0].replayPath);
+    assert.match(buildReplayScript(reopened.turns[0].replayPath), /fill\(input_1\)/);
+    assert.doesNotMatch(JSON.stringify(reopened), /typed-secret/);
+
+    const unsafePath = structuredClone(replayPath);
+    unsafePath.steps[0].before.url = 'https://example.com/task?token=private';
+    const unsafe = await store.recordTurn({
+      now: 4000,
+      turn: { goal: '민감한 주소', startedAt: 3000, endedAt: 4000, outcome: 'done', replayPath: unsafePath, steps: [] },
+    });
+    assert.equal(Object.hasOwn(unsafe.turns[0], 'replayPath'), false);
+
+    const maskedPath = structuredClone(replayPath);
+    maskedPath.steps[0].target.name = '•••';
+    const masked = await store.recordTurn({
+      now: 4500,
+      turn: { goal: '가린 대상', startedAt: 3500, endedAt: 4500, outcome: 'done', replayPath: maskedPath, steps: [] },
+    });
+    assert.equal(Object.hasOwn(masked.turns[0], 'replayPath'), false);
+
+    const failed = await store.recordTurn({
+      now: 5000,
+      turn: { goal: '실패', startedAt: 4000, endedAt: 5000, outcome: 'error', replayPath, steps: [] },
+    });
+    assert.equal(Object.hasOwn(failed.turns[0], 'replayPath'), false);
+
+    await store.remove(saved.id);
+    assert.equal(await new RunHistoryStore().get(saved.id), null);
+    assert.equal(Object.hasOwn(backing, threadStorageKey(saved.id)), false);
+  } finally {
+    globalThis.chrome = previous;
+  }
+});

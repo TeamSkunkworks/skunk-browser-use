@@ -7,6 +7,7 @@ import { describeTokenSuffix, formatDuration } from './agent/run-metrics.js';
 import { HISTORY_INDEX_KEY, OUTCOME_LABELS, formatDateTime, outcomeLabel, searchThreads, summarizeThread } from './run-history.js';
 import { focusFirstAvailable, syncBackgroundInert, trapTabFocus } from './drawer-focus.js';
 import { formatHistoryExport } from './history-export.js';
+import { buildReplayScript, normalizeReplayPath } from './agent/replay.js';
 
 const SEARCH_DEBOUNCE_MS = 150;
 const DAY_MS = 86_400_000;
@@ -41,6 +42,7 @@ export function createHistoryView({
   elements,
   renderStep,
   onReuseGoal,
+  onSaveShortcut,
   onRetryStep,
   canRetryStep = () => true,
   downloadBlob,
@@ -250,7 +252,30 @@ export function createHistoryView({
     const parts = [t('history.stepCount', { count: turn.stepCount }), formatDuration(turn.durationMs), tokens, turn.model].filter(Boolean);
     meta.appendChild(element(doc, 'span', 'history-meta', parts.join(' · ')));
     section.appendChild(meta);
-
+    const replayPath = turn.outcome === 'done' ? normalizeReplayPath(turn.replayPath) : null;
+    const replayScript = replayPath ? buildReplayScript(replayPath) : null;
+    if (replayPath && replayScript) {
+      const actions = element(doc, 'div', 'history-detail-actions');
+      if (onSaveShortcut) {
+        const shortcut = element(doc, 'button', 'btn btn-secondary btn-sm', t('history.saveShortcut'));
+        shortcut.type = 'button';
+        shortcut.dataset.focusKey = `${key}:save-shortcut`;
+        shortcut.onclick = () => {
+          close();
+          onSaveShortcut({ prompt: turn.goal, replayPath });
+        };
+        actions.appendChild(shortcut);
+      }
+      const script = element(doc, 'button', 'btn btn-secondary btn-sm', t('history.saveScript'));
+      script.type = 'button';
+      script.dataset.focusKey = `${key}:save-script`;
+      script.onclick = () => downloadBlob(
+        new Blob([replayScript], { type: 'text/javascript;charset=utf-8' }),
+        `agy-replay-${Date.now()}.spec.js`,
+      );
+      actions.appendChild(script);
+      section.appendChild(actions);
+    }
     if (turn.result) {
       if (turn.outcome === 'done') {
         const answer = element(doc, 'div', 'turn-answer');
