@@ -729,7 +729,7 @@ export class SchedulerManager {
       const now = Date.now();
       for (let index = 0; index < records.length; index += 1) {
         const record = records[index];
-        if (!ACTIVE_SCHEDULED_RUN_STATUSES.has(record.status)) continue;
+        if (record.status === 'started' || !ACTIVE_SCHEDULED_RUN_STATUSES.has(record.status)) continue;
         const interrupted = { ...record, status: 'interrupted', updatedAt: now };
         records[index] = interrupted;
         advanceScheduledCursor(shortcuts, interrupted, record.occurrenceTimestamp);

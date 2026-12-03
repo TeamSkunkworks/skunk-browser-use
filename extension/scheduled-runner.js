@@ -122,9 +122,7 @@ export function createScheduledDispatcher({
           if (timeoutMs > 0) {
             timer = setTimeout(() => {
               timer = null;
-              Promise.resolve().then(() => onUncertain(item, port)).then(() => {
-                resolve(null);
-              }).catch(reject);
+              finish(false, true);
             }, timeoutMs);
           }
           unsubscribe = subscribe(finish);

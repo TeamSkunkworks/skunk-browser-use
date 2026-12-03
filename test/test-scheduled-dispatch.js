@@ -20,6 +20,7 @@ function event() {
     addListener: (fn) => listeners.add(fn),
     removeListener: (fn) => listeners.delete(fn),
     emit: (value) => { for (const fn of [...listeners]) fn(value); },
+    get size() { return listeners.size; },
   };
 }
 
@@ -184,26 +185,46 @@ for (const change of ['edit', 'delete', 'disable', 'expire', 'next occurrence', 
   });
 }
 
-test('a late refusal releases the pending reservation and permits a retry', async (t) => {
+test('a dispatch timeout removes response listeners, ignores late replies, and releases the reservation', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  let reply;
+  const replies = [];
   let sends = 0;
-  const dispatcher = createScheduledDispatcher({ timeoutMs: 10 });
-  dispatcher.addPanel(panel((_message, respond) => { sends += 1; reply = respond; }));
+  let uncertain = 0;
+  let accepted = 0;
+  const dispatcher = createScheduledDispatcher({
+    timeoutMs: 10,
+    onAccepted: () => { accepted += 1; },
+    onUncertain: () => { uncertain += 1; },
+  });
+  const stalled = panel((_message, reply) => {
+    sends += 1;
+    replies.push(reply);
+  });
+  dispatcher.addPanel(stalled);
+  const listeners = {
+    messages: stalled.onMessage.size,
+    disconnects: stalled.onDisconnect.size,
+  };
   const item = { id: 'retry', prompt: 'run' };
   const first = dispatcher.dispatch(item);
   await flush();
+  assert.equal(stalled.onMessage.size, listeners.messages + 1);
+  assert.equal(stalled.onDisconnect.size, listeners.disconnects + 1);
   t.mock.timers.tick(10);
   assert.equal(await first, false);
-  assert.equal(await dispatcher.dispatch(item), false);
-  assert.equal(sends, 1);
-  reply({ accepted: false });
+  assert.equal(uncertain, 1);
+  assert.equal(stalled.onMessage.size, listeners.messages);
+  assert.equal(stalled.onDisconnect.size, listeners.disconnects);
+  replies[0]({ accepted: true });
   await flush();
+  assert.equal(accepted, 0);
   const retry = dispatcher.dispatch(item);
   await flush();
-  reply({ accepted: true });
-  assert.equal(await retry, true);
   assert.equal(sends, 2);
+  replies[1]({ accepted: false });
+  assert.equal(await retry, false);
+  assert.equal(stalled.onMessage.size, listeners.messages);
+  assert.equal(stalled.onDisconnect.size, listeners.disconnects);
 });
 
 test('disconnect after timeout marks the occurrence uncertain instead of retrying it', async (t) => {
@@ -268,34 +289,6 @@ test('recording failure retains the pending reservation to prevent duplicate run
   }
 });
 
-test('recording failure after timeout logs a warning and retains the pending reservation', async (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const warnings = [];
-  const originalWarn = console.warn;
-  console.warn = (...args) => warnings.push(args.join(' '));
-  try {
-    let reply;
-    const dispatcher = createScheduledDispatcher({
-      timeoutMs: 10,
-      onAccepted: async () => {
-        throw new Error('quota exceeded late');
-      },
-    });
-    dispatcher.addPanel(panel((_message, respond) => { reply = respond; }));
-    const item = { id: 'fail-late-record', prompt: 'run' };
-    const first = dispatcher.dispatch(item);
-    await flush();
-    t.mock.timers.tick(10);
-    assert.equal(await first, false);
-    assert.equal(await dispatcher.dispatch(item), false);
-    reply({ accepted: true });
-    await flush();
-    assert.equal(await dispatcher.dispatch(item), false);
-    assert.equal(warnings.some((msg) => msg.includes('quota exceeded late')), true);
-  } finally {
-    console.warn = originalWarn;
-  }
-});
 
 test('a submit that ends without starting or refusing releases the reservation for retry', async () => {
   let sends = 0;
@@ -314,7 +307,7 @@ test('a submit that ends without starting or refusing releases the reservation f
   assert.equal(sends, 2);
 });
 
-test('a restarted worker preserves scheduled occurrence lifecycle and advances to the next occurrence', async (t) => {
+test('a restarted worker preserves a running scheduled occurrence until panel interruption and advances the next occurrence', async (t) => {
   const previous = globalThis.chrome;
   let store = {};
   globalThis.chrome = { storage: { local: {
@@ -340,14 +333,16 @@ test('a restarted worker preserves scheduled occurrence lifecycle and advances t
   assert.equal(store.scheduledRunRecords[0].status, 'started');
 
   const restarted = new SchedulerManager();
-  const recovered = await restarted.recoverScheduledRuns();
-  assert.equal(recovered[0].status, 'interrupted');
-  assert.equal(store.scheduledRunRecords[0].status, 'interrupted');
+  assert.deepEqual(await restarted.recoverScheduledRuns(), []);
+  assert.equal(store.scheduledRunRecords[0].status, 'started');
   assert.deepEqual(await restarted.checkDueSchedules(now), []);
   assert.deepEqual(
     (await restarted.checkDueSchedules(new Date(2026, 10, 7, 9))).map((item) => item.id),
     ['daily-restart'],
   );
+  const interrupted = await restarted.interruptScheduledOccurrence(occurrence);
+  assert.equal(interrupted.status, 'interrupted');
+  assert.equal(store.scheduledRunRecords[0].status, 'interrupted');
 });
 
 test('a failed acceptance write leaves a recoverable reservation instead of replaying the occurrence', async (t) => {
