@@ -1302,6 +1302,52 @@ test('AgentLoop leaves a tab open when its lookup completes after the run time l
   assert.deepStrictEqual((await chrome.tabs.query({})).map(({ id }) => id), [127, 128]);
 });
 
+test('AgentLoop times out before the 400 ms blank-tab wait ends', { timeout: 2000 }, async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const tab = { id: 127, url: 'https://store.example.com/items', title: 'Store' };
+  const blank = { id: 128, openerTabId: tab.id, url: 'about:blank' };
+  setupMockChrome([tab]);
+  const get = chrome.tabs.get;
+  const blankLookups = t.mock.fn(async () => ({ ...blank, url: tab.url }));
+  t.mock.method(chrome.tabs, 'get', (id) => id === blank.id ? blankLookups() : get(id));
+  const followStarted = Promise.withResolvers();
+  let actionReady = false;
+  t.mock.method(chrome.tabs, 'query', async () => {
+    if (!actionReady) return [tab];
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    followStarted.resolve();
+    return [tab, blank];
+  });
+  const activate = t.mock.method(chrome.tabs, 'update', async () => blank);
+  const loop = new AgentLoop({ cdpController: new MockCdpController(), maxDurationMs: 1000 });
+  const run = loop.start({
+    goal: '새 탭 확인',
+    targetTabId: tab.id,
+    vision: false,
+    bridgeClient: {
+      async queryAction() {
+        now += 850;
+        actionReady = true;
+        return { success: true, action: { action: 'snapshot' } };
+      },
+    },
+  });
+
+  await followStarted.promise;
+  await new Promise((resolve) => setImmediate(resolve));
+  now += 150;
+  t.mock.timers.tick(150);
+  assert.equal((await run).outcome, 'paused_time');
+  t.mock.timers.tick(250);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(blankLookups.mock.callCount(), 0);
+  assert.equal(activate.mock.callCount(), 0);
+  assert.equal(loop.targetTabId, tab.id);
+  assert.equal(loop.openedTabIds.has(blank.id), false);
+  assert.equal(loop.knownTabIds.has(blank.id), false);
+});
+
 test('AgentLoop does not query the model after observation exhausts the time limit', async (t) => {
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);

@@ -37,6 +37,12 @@ class RunTimeLimitError extends Error {
   }
 }
 
+class RunStoppedError extends Error {
+  constructor() {
+    super('작업이 중지되었습니다.');
+  }
+}
+
 const READ_ONLY_SCOPE_ERROR = '읽기 전용 범위에서는 이 동작을 실행할 수 없습니다.';
 
 const SCHEDULED_ALLOWED_RISK_KINDS = new Set([
@@ -685,12 +691,14 @@ export class AgentLoop {
         this.assertRunTimeRemaining(signal);
         try {
           const group = await chrome.tabGroups.get(this.agentGroupId);
+          this.assertRunTimeRemaining(signal);
           if (!Number.isInteger(tab.windowId) || !Number.isInteger(group.windowId) || tab.windowId === group.windowId) {
-            this.assertRunTimeRemaining(signal);
             await chrome.tabs.group({ tabIds: [tabId], groupId: this.agentGroupId });
+            this.assertRunTimeRemaining(signal);
             return this.agentGroupId;
           }
         } catch {
+          this.assertRunTimeRemaining(signal);
           this.agentGroupId = null;
         }
       }
@@ -708,9 +716,11 @@ export class AgentLoop {
           color: 'purple',
         });
       }
+      this.assertRunTimeRemaining(signal);
       this.agentGroupId = groupId;
       return groupId;
     } catch (e) {
+      this.assertRunTimeRemaining(signal);
       console.warn('Tab group creation note:', e.message);
       return null;
     }
@@ -724,6 +734,7 @@ export class AgentLoop {
 
   async createTabNearTab(tabId, url) {
     const signal = this.abortController?.signal;
+    this.assertRunTimeRemaining(signal);
     const target = await ignoreErrorAsync(() => chrome.tabs.get(tabId), null);
     this.assertRunTimeRemaining(signal);
     if (target && !(await this.isPopupWindow(target.windowId))) {
@@ -786,7 +797,7 @@ export class AgentLoop {
     if (Number.isInteger(this.scheduledTabId)) ids.push(this.scheduledTabId);
     for (const id of this.openedTabIds) ids.push(id);
     for (const id of ids) {
-      const tab = await ignoreErrorAsync(() => chrome.tabs.get(id), null);
+      const tab = await this.withRunTimeLimit(() => ignoreErrorAsync(() => chrome.tabs.get(id), null));
       if (tab?.active) this.userActivatedTabIds.add(id);
     }
   }
@@ -984,10 +995,12 @@ export class AgentLoop {
     this.assertRunTimeRemaining();
     let active = true;
     const runId = this.runId;
+    const signal = this.abortController?.signal;
     this.panelShotPending = true;
     const promise = this.cdpController.capturePanelShot(this.targetTabId).then((shot) => {
       const image = shot || '';
       if (!active || this.runId !== runId || !image) return '';
+      this.assertRunTimeRemaining(signal);
       snapshot.screenshot = image;
       this.onObservation({ screenshot: image });
       return image;
@@ -1047,7 +1060,7 @@ export class AgentLoop {
   }
 
   assertRunTimeRemaining(signal = this.abortController?.signal) {
-    if (this.isStopped || signal?.aborted) throw new Error('작업이 중지되었습니다.');
+    if (this.isStopped || signal?.aborted) throw new RunStoppedError();
     if (this.runTimeRemaining() <= 0) throw new RunTimeLimitError();
   }
 
@@ -1055,24 +1068,31 @@ export class AgentLoop {
     const signal = this.abortController?.signal;
     this.assertRunTimeRemaining(signal);
     const remaining = this.runTimeRemaining();
-    if (!Number.isFinite(remaining)) return start();
+    if (!signal && !Number.isFinite(remaining)) return start();
+    let rejectInterrupted;
+    const interrupted = new Promise((_, reject) => { rejectInterrupted = reject; });
+    const onAbort = () => rejectInterrupted(new RunStoppedError());
+    signal?.addEventListener('abort', onAbort, { once: true });
     let timer;
     try {
-      const result = await Promise.race([
-        start(),
-        new Promise((_, reject) => {
-          timer = setTimeout(() => reject(new RunTimeLimitError()), remaining);
-        }),
-      ]);
+      const work = (async () => start())();
+      if (Number.isFinite(remaining)) {
+        timer = setTimeout(() => rejectInterrupted(new RunTimeLimitError()), Math.max(0, Math.min(remaining, this.runTimeRemaining())));
+      }
+      const result = await Promise.race([work, interrupted]);
       if (!keepCompletedResult) this.assertRunTimeRemaining(signal);
       return result;
+    } catch (error) {
+      if (!(error instanceof RunTimeLimitError)) this.assertRunTimeRemaining(signal);
+      throw error;
     } finally {
       clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
     }
   }
 
   async refreshSecretVault() {
-    const storedSecrets = await globalThis.chrome?.storage?.local?.get('secretValues');
+    const storedSecrets = await this.withRunTimeLimit(() => globalThis.chrome?.storage?.local?.get('secretValues'));
     this.secretVault = createSecretVault(storedSecrets?.secretValues);
     this.cdpController.secretVault = this.secretVault;
     if (this.secretVault.entries.length) {
@@ -1112,8 +1132,29 @@ export class AgentLoop {
     this.abortController = new AbortController();
     this.safeStatus = 'starting';
     this.finalMetricsRef = null;
+    const { isScheduled, maxSteps, maxDurationMs } = options;
+    const controller = this.abortController;
+    const assertActive = () => this.assertRunTimeRemaining(controller.signal);
+    this.cdpController.runAssertActive = assertActive;
+    this.currentStep = 0;
+    this.history = [];
+    if (isScheduled !== undefined) {
+      this.isScheduled = Boolean(isScheduled);
+      if (maxSteps === undefined && (this.maxSteps === null || this.maxSteps === 30 || this.maxSteps === 50)) {
+        this.maxSteps = this.isScheduled ? 30 : 50;
+      }
+      if (maxDurationMs === undefined && (this.maxDurationMs === null || this.maxDurationMs === 300000 || this.maxDurationMs === 900000)) {
+        this.maxDurationMs = this.isScheduled ? 300000 : 900000;
+      }
+    }
+    if (maxSteps !== undefined) this.maxSteps = maxSteps != null ? maxSteps : (this.isScheduled ? 30 : 50);
+    if (maxDurationMs !== undefined) this.maxDurationMs = maxDurationMs != null ? maxDurationMs : (this.isScheduled ? 300000 : 900000);
     try {
-      const result = await this.runLoop(options);
+      const result = await this.runLoop(options).catch((error) => {
+        if (error instanceof RunTimeLimitError) return this.stopForRunTimeLimit();
+        if (this.isStopped) return { success: false, outcome: this.stopOutcome, reason: this.stopReason || '작업이 중지되었습니다.' };
+        throw error;
+      });
       const reply = this.secretVault.redact({ ...result, metrics: this.runMetrics() });
       this.finalMetricsRef = reply.metrics;
       if (!result.success) reply.outcome = result.outcome || 'error';
@@ -1122,6 +1163,8 @@ export class AgentLoop {
       this.safeStatus = this.isStopped ? 'stopped' : 'error';
       throw error;
     } finally {
+      controller.abort();
+      if (this.cdpController.runAssertActive === assertActive) this.cdpController.runAssertActive = undefined;
       this.isRunning = false;
     }
   }
@@ -1226,9 +1269,6 @@ export class AgentLoop {
     scope,
     mcp,
     mcpGoal,
-    isScheduled,
-    maxSteps,
-    maxDurationMs,
     maxConsecutiveFailures,
     maxUnchangedSteps,
     maxReadChunks,
@@ -1250,10 +1290,11 @@ export class AgentLoop {
     resultSchema,
   }) {
     await this.refreshSecretVault();
+    if (this.isStopped) return { success: false, outcome: this.stopOutcome, reason: this.stopReason || '작업이 중지되었습니다.' };
     if (siteNotes !== undefined) {
       this.siteNotes = normalizeSiteNotes(siteNotes);
     } else {
-      const storedSiteNotes = await globalThis.chrome?.storage?.local?.get(SITE_NOTES_KEY);
+      const storedSiteNotes = await this.withRunTimeLimit(() => globalThis.chrome?.storage?.local?.get(SITE_NOTES_KEY));
       this.siteNotes = normalizeSiteNotes(storedSiteNotes?.[SITE_NOTES_KEY]);
     }
     if (this.isStopped) return { success: false, outcome: this.stopOutcome, reason: this.stopReason || '작업이 중지되었습니다.' };
@@ -1264,17 +1305,6 @@ export class AgentLoop {
     userInstructions = this.secretVault.redact(userInstructions);
     resume = this.secretVault.redact(resume);
     if (this.secretVault.entries.length && attachments?.length) throw new Error('비밀 값이 등록된 동안에는 이미지 첨부를 사용할 수 없습니다.');
-    if (isScheduled !== undefined) {
-      this.isScheduled = Boolean(isScheduled);
-      if (maxSteps === undefined && (this.maxSteps === null || this.maxSteps === 30 || this.maxSteps === 50)) {
-        this.maxSteps = this.isScheduled ? 30 : 50;
-      }
-      if (maxDurationMs === undefined && (this.maxDurationMs === null || this.maxDurationMs === 300000 || this.maxDurationMs === 900000)) {
-        this.maxDurationMs = this.isScheduled ? 300000 : 900000;
-      }
-    }
-    if (maxSteps !== undefined) this.maxSteps = maxSteps != null ? maxSteps : (this.isScheduled ? 30 : 50);
-    if (maxDurationMs !== undefined) this.maxDurationMs = maxDurationMs != null ? maxDurationMs : (this.isScheduled ? 300000 : 900000);
     if (maxConsecutiveFailures !== undefined) this.maxConsecutiveFailures = maxConsecutiveFailures;
     if (maxUnchangedSteps !== undefined) this.maxUnchangedSteps = maxUnchangedSteps != null ? maxUnchangedSteps : 6;
     if (maxReadChunks !== undefined) this.maxReadChunks = maxReadChunks != null ? maxReadChunks : DEFAULT_MAX_READ_CHUNKS;
@@ -1306,10 +1336,6 @@ export class AgentLoop {
     this.userActivatedTabIds = new Set();
     this.detachScheduledActivation();
     this.detachScheduledActivation = () => {};
-    if (this.isScheduled && this.closeTabsOnSuccess) {
-      this.detachScheduledActivation = this.watchScheduledTabActivation();
-      await this.noteActiveOwnedTabs();
-    }
     this.bridgeClient = bridgeClient;
     this.backend = backend;
     this.model = model;
@@ -1355,13 +1381,15 @@ export class AgentLoop {
     this.replaySteps = [];
     this.replayInputValues = [];
     this.replayRecordingInvalid = Boolean(resume);
-    await this.rememberOpenTabs();
-    if (this.isStopped) return { success: false, outcome: this.stopOutcome, reason: this.stopReason || '작업이 중지되었습니다.' };
-
-    this.onStatusChange({ status: 'running', text: '작업 진행 중' });
-
     let discardedObservations = 0;
+    let debuggerRelease;
     try {
+      if (this.isScheduled && this.closeTabsOnSuccess) {
+        this.detachScheduledActivation = this.watchScheduledTabActivation();
+        await this.noteActiveOwnedTabs();
+      }
+      await this.rememberOpenTabs();
+      this.onStatusChange({ status: 'running', text: '작업 진행 중' });
       if (this.activeReplay?.steps.some(({ action }) => this.actionScopeError(action))) {
         this.activeReplay = null;
         this.replayRecordingInvalid = true;
@@ -1420,10 +1448,12 @@ export class AgentLoop {
 
         let tab;
         try {
-          tab = await chrome.tabs.get(this.targetTabId);
+          tab = await this.withRunTimeLimit(() => chrome.tabs.get(this.targetTabId));
         } catch (e) {
+          if (e instanceof RunTimeLimitError) throw e;
+          this.assertRunTimeRemaining(abortController.signal);
           const closedTabId = this.targetTabId;
-          tab = await this.returnToLiveTab(closedTabId);
+          tab = await this.withRunTimeLimit(() => this.returnToLiveTab(closedTabId), { keepCompletedResult: true });
           if (this.isStopped) break;
           if (!tab) throw new Error('대상 탭을 찾을 수 없습니다: ' + e.message);
         }
@@ -1814,9 +1844,9 @@ export class AgentLoop {
               if (retried.thought) thought = [thought, retried.thought].filter(Boolean).join('\n');
             }
           }
-          await this.releaseDebugger();
-          await this.closeUnactivatedOwnedTabs();
-          const leftNotice = await this.openedTabsLeftNotice();
+          await this.withRunTimeLimit(() => (debuggerRelease = this.releaseDebugger()));
+          await this.withRunTimeLimit(() => this.closeUnactivatedOwnedTabs());
+          const leftNotice = await this.withRunTimeLimit(() => this.openedTabsLeftNotice());
           const schemaNotice = leftNotice && this.resultSchema ? leftNotice : '';
           const finalAnswer = leftNotice && !this.resultSchema ? `${answer}\n\n${leftNotice}` : answer;
           this.onStepLog({
@@ -1965,20 +1995,7 @@ export class AgentLoop {
         return { success: false, outcome: this.stopOutcome, reason: this.stopReason || '작업이 중지되었습니다.' };
       }
       if (!(error instanceof RunTimeLimitError)) throw error;
-      const reason = this.isScheduled
-        ? `예약 실행 최대 제한 시간(${Math.round(this.maxDurationMs / 1000)}초)에 도달하여 작업을 중단했습니다.`
-        : `최대 실행 시간을 초과했습니다.${this.formatProgressSummary()}`;
-      this.onStepLog({
-        step: this.currentStep,
-        url: '',
-        action: 'timeout',
-        reason,
-        badge: 'blocked',
-        status: '시간 초과',
-      });
-      this.onStatusChange({ status: 'error', text: reason });
-      this.stop();
-      return { success: false, outcome: LIMIT_OUTCOME.TIME, reason };
+      return this.stopForRunTimeLimit();
     } finally {
       this.detachScheduledActivation();
       this.detachScheduledActivation = () => {};
@@ -1991,10 +2008,27 @@ export class AgentLoop {
         resolve('');
       }
       abortController.abort();
-      await this.releaseDebugger();
+      void (debuggerRelease ?? this.releaseDebugger());
       bridgeClient?.endRun?.(this.runId);
       this.isRunning = false;
     }
+  }
+
+  stopForRunTimeLimit() {
+    const reason = this.isScheduled
+      ? `예약 실행 최대 제한 시간(${Math.round(this.maxDurationMs / 1000)}초)에 도달하여 작업을 중단했습니다.`
+      : `최대 실행 시간을 초과했습니다.${this.formatProgressSummary()}`;
+    this.onStepLog({
+      step: this.currentStep,
+      url: '',
+      action: 'timeout',
+      reason,
+      badge: 'blocked',
+      status: '시간 초과',
+    });
+    this.onStatusChange({ status: 'error', text: reason });
+    this.stop();
+    return { success: false, outcome: LIMIT_OUTCOME.TIME, reason };
   }
 
   async runBatch(snapshot, action, modelReason, document) {
@@ -2091,8 +2125,7 @@ export class AgentLoop {
         } else {
           let currentUrl = null;
           if (typeof chrome !== 'undefined' && chrome.tabs?.get && this.targetTabId) {
-            const tab = await ignoreErrorAsync(() => chrome.tabs.get(this.targetTabId), null);
-            currentUrl = tab?.url || null;
+            currentUrl = await this.currentTabUrl(this.targetTabId);
           }
           if (currentUrl) batchCurrentUrl = currentUrl;
           if (currentUrl && !urlsEqualIgnoreHash(snapshot?.url, currentUrl)) {
@@ -2258,10 +2291,9 @@ export class AgentLoop {
       if (!skipSettle && typeof this.cdpController.waitForSettle === 'function') {
         await this.withRunTimeLimit(() => ignoreErrorAsync(() => this.cdpController.waitForSettle(this.targetTabId, { since: this.actionStartedAt, quietMs })));
       }
-      if (actionType !== 'list_tabs') await this.maybeFollowOpenedTab(snapshotBefore);
+      if (actionType !== 'list_tabs') await this.withRunTimeLimit(() => this.maybeFollowOpenedTab(snapshotBefore));
       if (this.mcpGoal && !this.isStopped) {
-        this.assertRunTimeRemaining();
-        const tab = await chrome.tabs.get(this.targetTabId);
+        const tab = await this.withRunTimeLimit(() => chrome.tabs.get(this.targetTabId));
         const reason = this.goalTabError(tab);
         if (reason) throw new Error(reason);
       }
@@ -2272,7 +2304,7 @@ export class AgentLoop {
     this.knownTabIds = new Set();
     this.preExistingTabIds = new Set();
     if (typeof chrome !== 'undefined' && chrome.tabs?.query) {
-      const tabs = await ignoreErrorAsync(() => chrome.tabs.query({}), []);
+      const tabs = await this.withRunTimeLimit(() => ignoreErrorAsync(() => chrome.tabs.query({}), []));
       for (const tab of tabs) {
         this.knownTabIds.add(tab.id);
         if (!this.isScheduled || tab.id !== this.scheduledTabId) {
@@ -2301,7 +2333,7 @@ export class AgentLoop {
     if (actionType === 'close_tab' && typeof chrome !== 'undefined' && chrome.tabs?.get) {
       const closingId = Number(action.tabId) || this.targetTabId;
       if (closingId) {
-        closingTab = await ignoreErrorAsync(() => chrome.tabs.get(closingId), null);
+        closingTab = await this.withRunTimeLimit(() => ignoreErrorAsync(() => chrome.tabs.get(closingId), null));
       }
     }
     let inspectedElement = null;
@@ -2456,9 +2488,9 @@ export class AgentLoop {
       return this.skipRiskyAction(snapshot, action, USER_SKIP);
     }
     if (decision === 'allow') {
-      const pointChanged = await this.withRunTimeLimit(() => this.pointTargetChanged(action, needsPointInspect, inspectedElement));
+      const pointChanged = await this.pointTargetChanged(action, needsPointInspect, inspectedElement);
       const focusChanged = !pointChanged && !this.pauseRequested && !this.isStopped
-        && await this.withRunTimeLimit(() => this.focusTargetChanged(focusedKey, focusedDestination));
+        && await this.focusTargetChanged(focusedKey, focusedDestination);
       if (this.isStopped) return { status: 'stop', reason: this.stopReason || '사용자가 실행을 중지했습니다.' };
       if (this.pauseRequested) return { status: 'paused' };
       if (pointChanged) return this.skipRiskyAction(snapshot, action, CHANGED_POINT_SKIP);
@@ -2475,14 +2507,14 @@ export class AgentLoop {
   async pointTargetChanged(action, needsPointInspect, inspectedElement) {
     if (!needsPointInspect) return false;
     this.assertRunTimeRemaining();
-    const current = await ignoreErrorAsync(() => this.cdpController?.inspectPoint?.(this.targetTabId, { x: action.x, y: action.y }), null);
+    const current = await this.withRunTimeLimit(() => ignoreErrorAsync(() => this.cdpController?.inspectPoint?.(this.targetTabId, { x: action.x, y: action.y }), null));
     return !isSamePointTarget(inspectedElement, current);
   }
 
   async focusTargetChanged(key, before) {
     if (key === null) return false;
     this.assertRunTimeRemaining();
-    const current = await ignoreErrorAsync(() => this.cdpController?.focusedKeyDestination?.(this.targetTabId, { key }), null);
+    const current = await this.withRunTimeLimit(() => ignoreErrorAsync(() => this.cdpController?.focusedKeyDestination?.(this.targetTabId, { key }), null));
     return before === null || current !== before;
   }
 
@@ -2546,6 +2578,17 @@ export class AgentLoop {
     }
     this.assertRunTimeRemaining(signal);
     const spawned = tabs.filter((tab) => tab.openerTabId === this.targetTabId && !this.knownTabIds.has(tab.id));
+    let tab = spawned[spawned.length - 1];
+    if (tab && (!tab.url || tab.url === 'about:blank')) {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      this.assertRunTimeRemaining(signal);
+      try {
+        tab = await chrome.tabs.get(tab.id);
+      } catch {
+        tab = null;
+      }
+    }
+    this.assertRunTimeRemaining(signal);
     for (const item of tabs) this.knownTabIds.add(item.id);
     if (spawned.length === 0) return;
     for (const opened of spawned) {
@@ -2558,26 +2601,17 @@ export class AgentLoop {
         reason: `페이지가 새 탭을 열었습니다 (${publicPageUrl(opened.url)}). 이전 페이지: ${publicPageUrl(snapshotBefore?.url)}`,
       });
     }
-    const followedEntry = this.history[this.history.length - 1];
-    let tab = spawned[spawned.length - 1];
-    if (!tab.url || tab.url === 'about:blank') {
-      await new Promise((resolve) => setTimeout(resolve, 400));
-      this.assertRunTimeRemaining(signal);
-      try {
-        tab = await chrome.tabs.get(tab.id);
-      } catch {
-        return;
-      }
-    }
+    if (!tab) return;
     const scopeError = this.goalTabError(tab, true);
     if (scopeError) throw new Error(scopeError);
-    this.assertRunTimeRemaining(signal);
+    const followedEntry = this.history[this.history.length - 1];
     this.moveTargetTab(tab);
     if (!this.isScheduled) await ignoreErrorAsync(() => chrome.tabs.update(tab.id, { active: true }));
     this.assertRunTimeRemaining(signal);
     await this.deferDebugger(tab.id);
     this.assertRunTimeRemaining(signal);
     await this.ensureAgentTabGroup(tab.id);
+    this.assertRunTimeRemaining(signal);
     followedEntry.url = publicPageUrl(tab.url);
     followedEntry.status = 'followed';
     followedEntry.reason = `페이지가 연 새 탭을 따라갔습니다 (${publicPageUrl(tab.url)}). 이전 페이지: ${publicPageUrl(snapshotBefore?.url)}`;
@@ -2596,7 +2630,7 @@ export class AgentLoop {
 
   async currentTabUrl(tabId) {
     if (typeof chrome === 'undefined' || !chrome.tabs?.get || !tabId) return null;
-    const tab = await ignoreErrorAsync(() => chrome.tabs.get(tabId), null);
+    const tab = await this.withRunTimeLimit(() => ignoreErrorAsync(() => chrome.tabs.get(tabId), null));
     return tab?.url || null;
   }
 
@@ -2674,6 +2708,7 @@ export class AgentLoop {
       content,
       format,
       filename,
+      signal,
     });
   }
 
@@ -2705,6 +2740,7 @@ export class AgentLoop {
     await this.deferDebugger(tab.id);
     this.assertRunTimeRemaining(signal);
     await this.ensureAgentTabGroup(tab.id);
+    this.assertRunTimeRemaining(signal);
     this.history.push({
       step: this.currentStep,
       action: 'return_tab',
@@ -3020,6 +3056,7 @@ export class AgentLoop {
       );
       return this.secretVault.redact(result);
     } catch (error) {
+      if (error instanceof RunStoppedError) return { ok: false, reason: 'aborted' };
       error.message = this.secretVault.redact(error.message);
       throw error;
     }

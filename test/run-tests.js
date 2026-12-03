@@ -16807,8 +16807,9 @@ async function testLoopFailureCapAndScheduledCaps() {
 async function testRunTimeoutBlocksLateBrowserRequests() {
   const previousChrome = globalThis.chrome;
   const tab = { id: 1, windowId: 1, url: 'https://example.com/' };
+  const spawned = { id: 2, windowId: 1, openerTabId: tab.id, url: 'https://example.com/new' };
   try {
-    for (const phase of ['read', 'extract_table', 'close_tab', 'new_tab', 'document', 'snapshot']) {
+    for (const phase of ['read', 'extract_table', 'close_tab', 'new_tab', 'document', 'snapshot', 'startup_tabs', 'follow_tabs', 'stop_follow_tabs']) {
       const pending = Promise.withResolvers();
       const requests = [];
       let blocked = false;
@@ -16824,8 +16825,15 @@ async function testRunTimeoutBlocksLateBrowserRequests() {
       };
       globalThis.chrome = {
         tabs: {
-          get: () => actionReady ? block() : Promise.resolve(tab),
-          query: async () => [tab],
+          get: () => actionReady && !phase.endsWith('_tabs') ? block() : Promise.resolve(tab),
+          query: () => {
+            if (phase === 'startup_tabs' || (actionReady && phase.endsWith('follow_tabs'))) {
+              if (phase === 'stop_follow_tabs') queueMicrotask(() => loop.stop());
+              return block();
+            }
+            return Promise.resolve([tab]);
+          },
+          update: record('activate tab'),
           remove: record('remove tab'),
           create: record('create tab'),
         },
@@ -16861,7 +16869,7 @@ async function testRunTimeoutBlocksLateBrowserRequests() {
             bridgeClient: {
               async queryAction() {
                 actionReady = true;
-                return { success: true, action: { action: phase, url: tab.url } };
+                return { success: true, action: { action: phase.endsWith('_tabs') ? 'snapshot' : phase, url: tab.url } };
               },
             },
           }),
@@ -16870,14 +16878,17 @@ async function testRunTimeoutBlocksLateBrowserRequests() {
           }),
         ]);
         assert.equal(blocked, true, phase);
-        assert.equal(result.outcome, 'paused_time', phase);
+        assert.equal(result.outcome, phase === 'stop_follow_tabs' ? 'stopped' : 'paused_time', phase);
         assert.equal(loop.isStopped, true, phase);
       } finally {
         clearTimeout(watchdog);
-        pending.resolve(tab);
+        pending.resolve(phase.endsWith('_tabs') ? [tab, spawned] : tab);
         await new Promise((resolve) => setImmediate(resolve));
       }
       assert.deepEqual(requests, [], phase);
+      assert.equal(loop.targetTabId, tab.id, phase);
+      assert.equal(loop.openedTabIds.has(spawned.id), false, phase);
+      assert.equal(loop.knownTabIds.has(spawned.id), false, phase);
     }
   } finally {
     globalThis.chrome = previousChrome;
