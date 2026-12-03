@@ -1007,7 +1007,7 @@ export class AgentLoop {
     if (this.runTimeRemaining() <= 0) throw new RunTimeLimitError();
   }
 
-  async withRunTimeLimit(start) {
+  async withRunTimeLimit(start, { keepCompletedResult = false } = {}) {
     const remaining = this.runTimeRemaining();
     if (remaining <= 0) throw new RunTimeLimitError();
     if (!Number.isFinite(remaining)) return start();
@@ -1019,7 +1019,7 @@ export class AgentLoop {
           timer = setTimeout(() => reject(new RunTimeLimitError()), remaining);
         }),
       ]);
-      this.assertRunTimeRemaining();
+      if (!keepCompletedResult) this.assertRunTimeRemaining();
       return result;
     } finally {
       clearTimeout(timer);
@@ -2948,7 +2948,11 @@ export class AgentLoop {
       throw new Error('실행 전 계획 승인이 필요합니다.');
     }
     try {
-      return this.secretVault.redact(await this.dispatchAction(action, targetElement, enterDestination));
+      const result = await this.withRunTimeLimit(
+        () => this.dispatchAction(action, targetElement, enterDestination),
+        { keepCompletedResult: true },
+      );
+      return this.secretVault.redact(result);
     } catch (error) {
       error.message = this.secretVault.redact(error.message);
       throw error;

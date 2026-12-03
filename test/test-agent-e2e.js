@@ -1308,6 +1308,37 @@ test('AgentLoop keeps the completed batch action but sends no further actions at
   assert.strictEqual(loop.history.filter(({ status }) => status === 'success').length, 1);
 });
 
+for (const mode of ['single', 'batch']) {
+  test(`AgentLoop ends a pending ${mode} wait at the run time limit`, { timeout: 2000 }, async (t) => {
+    const now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    setupMockChrome([{ id: 127, url: 'https://store.example.com/items', title: 'Store' }]);
+    const cdp = new MockCdpController();
+    const started = Promise.withResolvers();
+    const waiting = Promise.withResolvers();
+    cdp.waitFor = (_tabId, { signal }) => {
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+      started.resolve(signal);
+      return waiting.promise;
+    };
+    const wait = { action: 'wait', timeoutMs: 15000 };
+    const action = mode === 'batch' ? { action: 'batch', actions: [wait, { action: 'click', ref: 2 }] } : wait;
+    const loop = new AgentLoop({ cdpController: cdp, maxDurationMs: 1000 });
+    const bridgeClient = new MockBridgeClient([action]);
+    const run = loop.start({ goal: '상품 목록 확인', targetTabId: 127, bridgeClient });
+
+    const signal = await started.promise;
+    t.mock.timers.tick(999);
+    assert.strictEqual(signal.aborted, false);
+    t.mock.timers.tick(1);
+    assert.strictEqual((await run).outcome, 'paused_time');
+    assert.strictEqual(signal.aborted, true);
+    waiting.resolve({ ok: true });
+    await waiting.promise;
+    assert.deepStrictEqual(cdp.executedActions, []);
+  });
+}
+
 test('AgentLoop excludes both plan and risky-action approval from the time limit', async (t) => {
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
