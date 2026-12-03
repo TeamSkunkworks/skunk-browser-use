@@ -1592,6 +1592,7 @@ function prepareSubmitUI(goal, options) {
 }
 
 async function executeAgentTurn(goal, turn, options, request) {
+  const historyContext = { threadId: historyThreadId, generation: chatGeneration };
   const resumed = options?.resumeFrom || null;
   const runGoal = resumed && !resumed.historyRetry ? resumed.goal : goal;
   const isScheduled = Boolean(options?.isScheduled);
@@ -1752,7 +1753,6 @@ async function executeAgentTurn(goal, turn, options, request) {
     renderInThreadError(err.message, turn, { outcome });
     options?.onComplete?.({ ok: false, outcome, text: secretVault.redact(err.message), metrics: null });
   } finally {
-    const historyContext = { threadId: historyThreadId, generation: chatGeneration };
     if (currentAgentLoop === loop) currentAgentLoop = null;
     if (!separateRun && options?.isolateConversation) {
       bridgeClient.endConversation(conversationId);
@@ -1854,10 +1854,43 @@ function redactReply(reply) {
   };
 }
 
+const pendingHistoryThreads = new Map();
+
+function settleHistoryThreadClaim(claim, threadId) {
+  if (!claim) return;
+  if (pendingHistoryThreads.get(claim.generation) === claim.promise) pendingHistoryThreads.delete(claim.generation);
+  claim.resolve(threadId ?? null);
+}
+
+async function historyThreadIdForSave(historyContext, separateThread) {
+  if (separateThread) return { threadId: null, claim: null };
+  if (historyContext.threadId) return { threadId: historyContext.threadId, claim: null };
+  let pending = pendingHistoryThreads.get(historyContext.generation);
+  while (pending) {
+    const createdId = await pending;
+    if (createdId) return { threadId: createdId, claim: null };
+    if (pendingHistoryThreads.get(historyContext.generation) === pending) {
+      pendingHistoryThreads.delete(historyContext.generation);
+    }
+    pending = pendingHistoryThreads.get(historyContext.generation);
+  }
+  if (historyContext.generation !== chatGeneration) return { threadId: null, claim: null };
+  if (historyThreadId) return { threadId: historyThreadId, claim: null };
+  let resolveClaim;
+  const promise = new Promise((resolve) => { resolveClaim = resolve; });
+  const claim = { generation: historyContext.generation, promise, resolve: resolveClaim };
+  pendingHistoryThreads.set(claim.generation, promise);
+  return { threadId: null, claim };
+}
+
 async function saveTurnToHistory(turn, { goal, isScheduled, shortcutId, turnData, forceNewThread = false, batchMeta = null, historyContext }) {
+  const separateThread = isScheduled || forceNewThread;
+  let claim = null;
   try {
+    const resolved = await historyThreadIdForSave(historyContext, separateThread);
+    claim = resolved.claim;
     const thread = await runHistoryStore.recordTurn({
-      threadId: isScheduled || forceNewThread ? null : historyContext.threadId,
+      threadId: resolved.threadId,
       scheduled: isScheduled,
       shortcutId: isScheduled ? shortcutId : null,
       batchMeta: !isScheduled && batchMeta ? batchMeta : null,
@@ -1875,9 +1908,11 @@ async function saveTurnToHistory(turn, { goal, isScheduled, shortcutId, turnData
         effort: selectedEffort(),
       }),
     });
-    if (thread && !isScheduled && !forceNewThread && historyContext.generation === chatGeneration) historyThreadId = thread.id;
+    if (thread && !separateThread && historyContext.generation === chatGeneration) historyThreadId = thread.id;
+    settleHistoryThreadClaim(claim, thread?.id ?? null);
     return { thread, historySaveFailed: false };
   } catch (err) {
+    settleHistoryThreadClaim(claim, null);
     console.warn('[RunHistory] Turn save failed:', err?.message);
     turn.saveNotice.textContent = t('turn.historySaveFailed');
     turn.saveNotice.classList.remove('hidden');

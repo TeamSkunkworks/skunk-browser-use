@@ -9252,6 +9252,10 @@ function testFindTagsMatchForNextObservation() {
   assert.deepStrictEqual(pwHit, { ok: false, reason: 'not_found' });
   assert.strictEqual(pwInput.getAttribute('data-agy-found'), null);
   assert.strictEqual(pwInput.scrolled, false);
+  const pinInput = findElement('input', {}, { value: '1234' });
+  assert.deepStrictEqual(runFindScript('123', [pinInput]), { ok: true, listed: true, blocked: false, text: '1234', fieldValue: true });
+  const labeledPin = findElement('input', { placeholder: '인증번호' }, { value: '1234' });
+  assert.deepStrictEqual(runFindScript('인증', [labeledPin]), { ok: true, listed: true, blocked: false, text: '인증번호' });
   console.log('OK find tags a control for the next observation and assigns no ref.');
 }
 
@@ -25249,6 +25253,28 @@ async function testAgentLoopResultSchemaRetryAbortAndError() {
     assert.strictEqual(failedRespFallback.message, 'bad');
     assert.strictEqual(failedRespFallback.structured.ok, false);
     assert.strictEqual(failedRespFallback.structured.reason, '재요청 실패: query failed');
+
+    for (const retryResponse of [null, undefined]) {
+      let missingResponseCalls = 0;
+      const loopMissingResponse = new AgentLoop({ cdpController: fakeCdp, onStepLog: () => {}, onStatusChange: () => {} });
+      const missingResponseFallback = await loopMissingResponse.start({
+        goal: 'Extract title',
+        targetTabId: 1,
+        resultSchema: schema,
+        bridgeClient: {
+          async queryAction() {
+            missingResponseCalls += 1;
+            if (missingResponseCalls === 1) return { success: true, action: { action: 'done', message: 'bad' } };
+            return retryResponse;
+          },
+        },
+      });
+      assert.strictEqual(missingResponseCalls, 2);
+      assert.strictEqual(missingResponseFallback.success, true);
+      assert.strictEqual(missingResponseFallback.message, 'bad');
+      assert.strictEqual(missingResponseFallback.structured.ok, false);
+      assert.strictEqual(missingResponseFallback.structured.reason, '재요청 실패: 알 수 없는 오류');
+    }
 
     let budgetCalls = 0;
     const loopBudgetExhausted = new AgentLoop({ cdpController: fakeCdp, onStepLog: () => {}, onStatusChange: () => {} });
