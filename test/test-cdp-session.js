@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { CdpController } from '../extension/agent/cdp-controller.js';
+import { AgentLoop } from '../extension/agent/agent-loop.js';
 
 test('key destination is unknown when a closed shadow root holds focus or cannot be read', async () => {
   const controller = new CdpController();
@@ -101,6 +102,63 @@ test('OOPIF console logs use session-scoped execution-context origins and omit u
     { text: 'main log', sourceOrigin: 'https://example.com' },
     { text: 'frame log', sourceOrigin: 'https://outside.test' },
   ]);
+});
+
+test('OOPIF WebSocket rows use the current frame origin and exclude unknown or disallowed sources', async (t) => {
+  const previousChrome = globalThis.chrome;
+  const eventListeners = new Set();
+  globalThis.chrome = {
+    runtime: {},
+    debugger: {
+      attach: async () => {},
+      detach: async () => {},
+      sendCommand: (_target, _method, _params, callback) => callback({}),
+      onEvent: {
+        addListener: (listener) => eventListeners.add(listener),
+        removeListener: (listener) => eventListeners.delete(listener),
+      },
+      onDetach: { addListener() {}, removeListener() {} },
+    },
+  };
+  const controller = new CdpController();
+  t.after(async () => {
+    await controller.endSession();
+    globalThis.chrome = previousChrome;
+  });
+  await controller.beginSession(1);
+  const emit = (source, method, params) => {
+    for (const listener of eventListeners) listener(source, method, params);
+  };
+  controller.cachedSnapshot = { url: 'https://example.com/start' };
+  emit({ tabId: 1 }, 'Target.attachedToTarget', {
+    sessionId: 'child-session',
+    targetInfo: { targetId: 'child-frame', type: 'iframe', url: 'https://example.com/frame' },
+  });
+  emit({ tabId: 1, sessionId: 'child-session' }, 'Page.frameNavigated', {
+    frame: { id: 'child-frame', url: 'https://outside.test/private' },
+  });
+  emit({ tabId: 1, sessionId: 'child-session' }, 'Network.webSocketCreated', {
+    requestId: 'disallowed-socket',
+    url: 'wss://outside.test/private',
+  });
+  emit({ tabId: 1 }, 'Target.attachedToTarget', {
+    sessionId: 'unknown-session',
+    targetInfo: { targetId: 'unknown-frame', type: 'iframe', url: '' },
+  });
+  emit({ tabId: 1, sessionId: 'unknown-session' }, 'Network.webSocketCreated', {
+    requestId: 'unknown-socket',
+    url: 'wss://outside.test/unknown',
+  });
+
+  assert.deepEqual(controller.networkLogs.map(({ sourceOrigin }) => sourceOrigin), [
+    'https://outside.test',
+    undefined,
+  ]);
+  const loop = new AgentLoop({ cdpController: controller });
+  Object.assign(loop, { mcpAllowedHosts: ['example.com'] });
+  const snapshot = { networkLogs: controller.networkLogs };
+  loop.filterMcpSnapshotLogs(snapshot);
+  assert.deepEqual(snapshot.networkLogs, []);
 });
 
 test('focused document and Enter destination resolve through the focused cross-origin OOPIF', async () => {

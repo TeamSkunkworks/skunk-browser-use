@@ -1178,6 +1178,13 @@ export class CdpController {
           this.clearPendingDialog({ tabId: source.tabId, sessionId: source.sessionId || '' });
           return;
         }
+        if (method === 'Page.frameNavigated' && source.sessionId && params?.frame) {
+          const childSession = this.childSessions.get(source.sessionId);
+          if (isFrameTargetType(childSession?.type) && (!childSession.frameId || childSession.frameId === params.frame.id)) {
+            childSession.frameId = params.frame.id || childSession.frameId;
+            childSession.url = params.frame.url || '';
+          }
+        }
         if (method === 'Page.frameNavigated' && !source.sessionId && params?.frame && !params.frame.parentId) {
           this.retainSameOriginStoredSecrets(source.tabId, params.frame.url);
         }
@@ -1355,7 +1362,7 @@ export class CdpController {
             method: 'WS',
             url: redactNetUrl(params?.url || ''),
             status: '',
-            sourceOrigin: webOriginOf(childSession?.url) || webOriginOf(this.cachedSnapshot?.url),
+            sourceOrigin: webOriginOf(source.sessionId ? childSession?.url : this.cachedSnapshot?.url),
           });
           if (!source.sessionId && this.mainDocumentLoaderId) this.networkRowLoaders.set(row, this.mainDocumentLoaderId);
           this.noteRequestStart(requestKey, 'WebSocket', row, {
@@ -1371,7 +1378,7 @@ export class CdpController {
           if (!existing) {
             const childSession = source.sessionId ? this.childSessions.get(source.sessionId) : null;
             const isWorker = isWorkerTargetType(childSession?.type);
-            const row = this.pushNetwork({ method: 'WS', url: '', status: '', sourceOrigin: webOriginOf(childSession?.url) || webOriginOf(this.cachedSnapshot?.url) });
+            const row = this.pushNetwork({ method: 'WS', url: '', status: '', sourceOrigin: webOriginOf(source.sessionId ? childSession?.url : this.cachedSnapshot?.url) });
             if (!source.sessionId && this.mainDocumentLoaderId) this.networkRowLoaders.set(row, this.mainDocumentLoaderId);
             this.noteRequestStart(requestKey, 'WebSocket', row, {
               worker: isWorker,
@@ -1388,7 +1395,7 @@ export class CdpController {
           if (row && this.networkLogs.includes(row)) {
             if (status !== '') row.status = status;
           } else if (row || this.mainDocumentLoaderId === null) {
-            const responseRow = this.pushNetwork({ method: 'WS', url: row?.url || '', status, sourceOrigin: row?.sourceOrigin || webOriginOf(this.cachedSnapshot?.url) });
+            const responseRow = this.pushNetwork({ method: 'WS', url: row?.url || '', status, sourceOrigin: row?.sourceOrigin || (!source.sessionId ? webOriginOf(this.cachedSnapshot?.url) : '') });
             if (!source.sessionId && this.mainDocumentLoaderId) this.networkRowLoaders.set(responseRow, this.mainDocumentLoaderId);
           }
           return;
@@ -2915,16 +2922,18 @@ export class CdpController {
         if (!unread.includes(label)) unread.push(label);
       }
       const innerSources = Array.isArray(job.inner.documentSources) ? job.inner.documentSources : [];
-      for (const source of innerSources) {
-        addDocumentSource(source.url === job.meta.url && !source.origin
-          ? { ...source, origin: job.meta.origin || '' }
-          : source);
+      const frameUrl = typeof job.inner.url === 'string' ? job.inner.url : '';
+      const currentSource = innerSources.find((source) => source?.url === frameUrl);
+      const frameSource = {
+        url: frameUrl,
+        origin: currentSource?.origin || webOriginOf(frameUrl),
+      };
+      for (const source of innerSources) addDocumentSource(source);
+      if (frameSource.url && !innerSources.some((source) => source?.url === frameSource.url)) {
+        addDocumentSource(frameSource);
       }
-      if (job.meta.url && !innerSources.some((source) => source.url === job.meta.url)) {
-        addDocumentSource({ url: job.meta.url, origin: job.meta.origin || '' });
-      }
-      this.absorbFrameElements(snapshot, job.inner, job.offset, { frameId: job.meta.frameId, sessionId: job.meta.sessionId, url: job.meta.url, origin: job.meta.origin, frameContext: job.frameContext });
-      this.appendFrameText(snapshot, job.meta.url, job.inner.visibleText);
+      this.absorbFrameElements(snapshot, job.inner, job.offset, { frameId: job.meta.frameId, sessionId: job.meta.sessionId, url: frameSource.url, origin: frameSource.origin, frameContext: job.frameContext });
+      this.appendFrameText(snapshot, frameSource.url, job.inner.visibleText);
     }
     snapshot.documentSources = [...documentSources.values()];
     snapshot.documentSourcesComplete = !frameTreeUnavailable && !rawUnread.length && !hasReadFailure

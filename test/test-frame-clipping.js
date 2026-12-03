@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { CdpController } from '../extension/agent/cdp-controller.js';
+import { AgentLoop } from '../extension/agent/agent-loop.js';
 
 for (const failure of ['DOM.resolveNode', 'Runtime.callFunctionOn', 'missing clip']) {
   test(`frame geometry fallback preserves its box and parent clip after ${failure}`, async () => {
@@ -208,4 +209,43 @@ test('MCP read frame filter excludes disallowed child content', async () => {
   assert.match(result.text, /Allowed frame text/);
   assert.doesNotMatch(result.text, /outside\.test|Private/);
   assert.match(result.notes.join('\n'), /프레임은 읽지 않았습니다/);
+});
+
+test('MCP frame content uses the live document URL after a frame navigation', async () => {
+  const ctl = new CdpController();
+  const allowedUrl = 'https://example.com/start';
+  const previousFrameUrl = 'https://example.com/frame';
+  const currentFrameUrl = 'https://outside.test/private';
+  ctl.eachChildFrame = async (_target, _options, visit) => ({
+    visited: 1,
+    unread: [],
+    frameParents: new Map(),
+    results: [{
+      value: await visit(
+        { target: { tabId: 1 }, contextId: 2 },
+        { frameId: 'frame', sessionId: 'session', url: previousFrameUrl, origin: 'https://example.com' },
+      ),
+    }],
+  });
+  ctl.readSnapshotFrame = async (_target, job) => {
+    job.inner = {
+      url: currentFrameUrl,
+      documentSources: [{ url: currentFrameUrl, origin: 'https://outside.test' }],
+      visibleText: 'Private iframe text',
+      interactiveElements: [{ ref: 2, tag: 'button', text: 'Private button' }],
+    };
+  };
+  const snapshot = {
+    url: allowedUrl,
+    visibleText: 'Allowed page text',
+    documentSources: [{ url: allowedUrl, origin: 'https://example.com' }],
+    interactiveElements: [{ ref: 1, tag: 'button', text: 'Allowed button', sourceOrigin: 'https://example.com' }],
+  };
+  await ctl.collectChildFrames({ tabId: 1 }, snapshot);
+  const loop = new AgentLoop({ cdpController: ctl });
+  Object.assign(loop, { mcpGoal: true, mcpAllowedHosts: ['example.com'] });
+  loop.filterMcpSnapshotSources(snapshot);
+  assert.equal(snapshot.visibleText, 'Allowed page text');
+  assert.deepEqual(snapshot.interactiveElements.map(({ ref }) => ref), [1]);
+  assert.deepEqual(snapshot.documentSources, [{ url: allowedUrl, origin: 'https://example.com' }]);
 });
