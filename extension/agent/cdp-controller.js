@@ -766,7 +766,7 @@ async function uploadFilesReadable(files) {
   return true;
 }
 
-function storedSecretScrubber(secretEntries, boundShortValues = true) {
+function storedSecretScrubber(secretEntries, boundShortValues = true, digitRunShort = false) {
   if (!Array.isArray(secretEntries) || !secretEntries.length) return (text) => text;
   const values = new Set(
     secretEntries
@@ -775,21 +775,34 @@ function storedSecretScrubber(secretEntries, boundShortValues = true) {
   );
   if (!values.size) return (text) => text;
   const maskPrefix = /^\(filled, \d+ chars\)/;
+  const escape = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const wordChar = (char) => Boolean(char) && /[\p{L}\p{M}\p{N}_]/u.test(char);
   const tokenSecrets = [];
   const alternatives = [];
+  const fieldLiterals = [];
   for (const value of [...values].sort((a, b) => b.length - a.length)) {
-    const literal = value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const literal = escape(value);
     if (boundShortValues && maskPrefix.test(value)) {
       tokenSecrets.push(literal);
-    } else {
-      alternatives.push(boundShortValues && value.length < 8 ? `(?<![\\p{L}\\p{M}\\p{N}_])${literal}(?![\\p{L}\\p{M}\\p{N}_])` : literal);
+      continue;
     }
+    fieldLiterals.push(literal);
+    if (!boundShortValues || value.length >= 8) {
+      alternatives.push(literal);
+      continue;
+    }
+    if (digitRunShort && /^\p{Nd}+$/u.test(value)) {
+      alternatives.push(`(?<!\\p{Nd})${literal}(?!\\p{Nd})`);
+      continue;
+    }
+    const chars = [...value];
+    const left = wordChar(chars[0]) ? '(?<![\\p{L}\\p{M}\\p{N}_])' : '';
+    const right = wordChar(chars.at(-1)) ? '(?![\\p{L}\\p{M}\\p{N}_])' : '';
+    alternatives.push(`${left}${literal}${right}`);
   }
-  const pattern = new RegExp([
-    ...tokenSecrets,
-    ...(boundShortValues ? [`(${maskPrefix.source.slice(1)})`] : []),
-    ...alternatives,
-  ].join('|'), 'gu');
+  const maskGroup = boundShortValues ? [`(${maskPrefix.source.slice(1)})`] : [];
+  const pattern = new RegExp([...tokenSecrets, ...maskGroup, ...alternatives].join('|'), 'gu');
+  const fieldPattern = new RegExp([...tokenSecrets, ...maskGroup, ...fieldLiterals].join('|'), 'gu');
   const hasStoredValue = (text, minLength = 1) => {
     for (const value of values) {
       if (value.length >= minLength && text.includes(value)) return true;
@@ -797,8 +810,8 @@ function storedSecretScrubber(secretEntries, boundShortValues = true) {
     return false;
   };
   const hiddenMask = boundShortValues && hasStoredValue('•••') ? '' : '•••';
-  return (text, { generatedMask = false } = {}) => typeof text === 'string'
-    ? text.replace(pattern, (match, existingMask) => {
+  const apply = (active) => (text, { generatedMask = false } = {}) => typeof text === 'string'
+    ? text.replace(active, (match, existingMask) => {
       if (boundShortValues && existingMask) return hasStoredValue(match, generatedMask && match === text ? 2 : 1) ? hiddenMask : match;
       let length = String(match.length);
       while (boundShortValues && values.has(`(filled, ${length} chars)`)) length = `0${length}`;
@@ -806,10 +819,13 @@ function storedSecretScrubber(secretEntries, boundShortValues = true) {
       return boundShortValues && hasStoredValue(mask) ? hiddenMask : mask;
     })
     : text;
+  const scrubBounded = apply(pattern);
+  const scrubField = apply(fieldPattern);
+  return (text, options = {}) => (options.fieldValue ? scrubField : scrubBounded)(text, options);
 }
 
-export function scrubSecretText(text, secretEntries = []) {
-  return storedSecretScrubber(secretEntries, false)(text);
+export function scrubSecretText(text, secretEntries = [], options = {}) {
+  return storedSecretScrubber(secretEntries, true, true)(text, options);
 }
 
 export function scrubSnapshotOutput(snapshot, secretEntries = [], isolated = false) {
@@ -825,15 +841,15 @@ export function scrubSnapshotOutput(snapshot, secretEntries = [], isolated = fal
   const interactiveElements = Array.isArray(snapshot.interactiveElements)
     ? snapshot.interactiveElements.map((item) => {
       if (!item || typeof item !== 'object') return item;
-      const fieldValue = isolated && (item.tag === 'input' || item.tag === 'textarea');
+      const isolatedField = isolated && (item.tag === 'input' || item.tag === 'textarea');
+      const editableField = item.tag === 'input' || item.tag === 'textarea';
       const { isSecret, isPassword, isPayment, isIdentity } = item.flags || {};
-      const scrubField = (text) => scrub(text, {
-        generatedMask: fieldValue && Boolean(isSecret || isPassword || isPayment || isIdentity),
-      });
+      const generatedMask = isolatedField && Boolean(isSecret || isPassword || isPayment || isIdentity);
+      const scrubField = (text, asValue) => scrub(text, { generatedMask, fieldValue: asValue });
       return {
         ...item,
-        ...(typeof item.text === 'string' ? { text: scrubField(item.text) } : {}),
-        ...(typeof item.value === 'string' ? { value: scrubField(item.value) } : {}),
+        ...(typeof item.text === 'string' ? { text: scrubField(item.text, editableField) } : {}),
+        ...(typeof item.value === 'string' ? { value: scrubField(item.value, true) } : {}),
         ...(typeof item.ariaLabel === 'string' ? { ariaLabel: scrub(item.ariaLabel) } : {}),
         ...(typeof item.placeholder === 'string' ? { placeholder: scrub(item.placeholder) } : {}),
         ...(typeof item.title === 'string' ? { title: scrub(item.title) } : {}),
@@ -4126,6 +4142,7 @@ export class CdpController {
       const rawText = String(raw.text ?? '');
       let text = storedSecretScrubber(storedSecretValues)(rawText, {
         generatedMask: isolated && raw.generatedMask === true,
+        fieldValue: raw.fieldValue === true,
       });
       if (ref && (frameId || sessionId)) {
         text = redactSensitiveBodyText(text);
@@ -4528,13 +4545,14 @@ export class CdpController {
       }
       let text = result.text || '';
       if (hasSecrets && text) {
-        if (matchedChildFrame && !matchedChildFrame.scope?.contextId) {
-          text = scrubSecretText(text, this.storedSecretValuesForTab(tabId, matchedChildFrame.url));
-        } else if (!matchedChildFrame && !scoped.contextId) {
-          const url = await this.frameUrlForScope(scoped);
-          text = scrubSecretText(text, this.storedSecretValuesForTab(tabId, url));
+        const fieldValue = result.fieldValue === true;
+        const fallback = matchedChildFrame ? !matchedChildFrame.scope?.contextId : !scoped.contextId;
+        if (fallback || fieldValue) {
+          const url = matchedChildFrame ? matchedChildFrame.url : await this.frameUrlForScope(scoped);
+          text = scrubSecretText(text, this.storedSecretValuesForTab(tabId, url), { fieldValue });
         }
       }
+      if (result.fieldValue === true) text = clipText(text, 80);
       if (result.blocked) return { ok: true, detail: `found "${text}" - blocked by inert content or an open modal dialog, so it is not listed in the next observation` };
       if (!result.listed) return { ok: true, detail: `found "${text}" - scrolled into view` };
       this.cachedSnapshot = null;

@@ -1278,8 +1278,8 @@ export class AgentLoop {
     return query;
   }
 
-  async pauseAfterQuery(snapshot, query) {
-    await this.enterPause();
+  async pauseAfterQuery(snapshot, query, reason) {
+    await this.enterPause(reason);
     if (this.isStopped || !query?.sent || this.queryTokenTotal(query.response) !== null) return '';
     const unavailable = this.reportUnavailableQueryTokens(query.response, snapshot, query.step);
     return unavailable && !await this.confirmUnmeteredContinuation(unavailable) ? unavailable : '';
@@ -1751,7 +1751,7 @@ export class AgentLoop {
           }
           this.restoreStepState(stepBackup);
           if (planFailure?.paused) {
-            const unavailable = await this.pauseAfterQuery(snapshot, planFailure.abortedQuery);
+            const unavailable = await this.pauseAfterQuery(snapshot, planFailure.abortedQuery, planFailure.error);
             if (this.isStopped) break;
             if (unavailable) return this.failStepQuery(snapshot, unavailable);
           }
@@ -1839,7 +1839,7 @@ export class AgentLoop {
         if (!bridgeResponse.success) {
           if (bridgeResponse.paused) {
             this.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
-            await this.enterPause();
+            await this.enterPause(bridgeResponse.error);
             continue;
           }
           return this.failStepQuery(snapshot, bridgeResponse.error || '행동 결정 실패', bridgeResponse.budgetExhausted);
@@ -1917,7 +1917,7 @@ export class AgentLoop {
               if (this.isStopped || retried.stopped) break;
               if (retried.paused) {
                 this.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
-                const retryUnavailable = await this.pauseAfterQuery(snapshot, retried.abortedQuery);
+                const retryUnavailable = await this.pauseAfterQuery(snapshot, retried.abortedQuery, retried.error);
                 if (this.isStopped) break;
                 if (retryUnavailable) return this.failStepQuery(snapshot, retryUnavailable);
                 continue;
@@ -2983,7 +2983,7 @@ export class AgentLoop {
       return { budgetExhausted: true, error: retryResponse?.error || '응답 형식 재요청 실패' };
     }
     if (!retryResponse?.success) {
-      if (retryResponse?.paused) return { paused: true };
+      if (retryResponse?.paused) return { paused: true, error: retryResponse.error };
       return this.withRetryFailure(fallback, retryResponse?.error);
     }
     const retryAction = retryResponse.action;
