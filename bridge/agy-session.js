@@ -613,10 +613,14 @@ export class AgentSession {
 
   async ask(params, signal, { sessionMs = () => 0, carried = null, revives = 0 } = {}) {
     let usage = carried?.usage || null;
+    let reportedTokens = carried?.reportedTokens ?? 0;
     let modelMs = carried?.modelMs || 0;
     let startupMs = 0;
-    const spent = (err) => Object.assign(err, { usage, modelMs, startupMs });
+    const spent = (err) => Object.assign(err, { usage, modelMs, startupMs, reportedTokens });
+    const budget = params?.remainingTokenBudget;
+    const budgetExhausted = () => Number.isSafeInteger(budget) && budget >= 0 && reportedTokens >= budget;
     if (signal?.aborted) throw spent(new AgySessionError('Operation aborted by user', 'AGY_SESSION_ABORTED'));
+    if (budgetExhausted()) throw spent(Object.assign(new Error('토큰 예산에 도달했습니다.'), { budgetExhausted: true }));
     let lastError = null;
     this.observedProc = null;
     for (let attempt = 0; attempt < 3; attempt++) {
@@ -670,9 +674,13 @@ export class AgentSession {
       } catch (err) {
         logAttempt(err.usage, false);
         usage = addUsage(usage, err.usage);
+        const tokens = err.usage?.totalTokens;
+        if (Number.isSafeInteger(tokens) && tokens >= 0) reportedTokens += tokens;
         modelMs += err.modelMs || 0;
         startupMs += err.startupMs || 0;
-        if (signal?.aborted || err instanceof AgySessionError) throw spent(err);
+        if (signal?.aborted) throw spent(err);
+        if (budgetExhausted()) throw spent(Object.assign(err, { budgetExhausted: true }));
+        if (err instanceof AgySessionError) throw spent(err);
         lastError = err;
       }
     }

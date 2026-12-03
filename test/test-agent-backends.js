@@ -9,6 +9,7 @@ import { AgySession } from '../bridge/agy-session.js';
 import { findAgentCli, runAgentProcess } from '../bridge/agent-process.js';
 import { closeAllSessions, resetSessionFactory, setSessionFactory, startBridge } from '../bridge/server.js';
 import { validateStructuredAnswer } from '../extension/agent/result-schema.js';
+import { buildQueryActionPayload } from '../extension/bridge-client.js';
 import { isolateTempDir, wsAuth } from './test-helpers.js';
 
 const page = { url: 'https://example.test/', snapshotText: 'A product page', history: [], step: 1 };
@@ -345,5 +346,68 @@ test('the bridge pins the active CLI and keeps a paused session only if it can r
       if (env[key] === undefined) delete process.env[key];
       else process.env[key] = env[key];
     }
+  }
+});
+
+test('the bridge stops retrying and reviving at the reported token budget', { timeout: 5000 }, async () => {
+  isolateTempDir();
+  const bridge = await startBridge(0);
+  const ws = new WebSocket(`ws://127.0.0.1:${bridge.port}/`, wsAuth(bridge.token));
+  let launches = 0;
+  let responses = [];
+  let requests = 0;
+  setSessionFactory((msg) => new CliSession(msg, {
+    createTransport() {
+      launches += 1;
+      return {
+        async request() {
+          requests += 1;
+          const response = responses.shift();
+          assert.ok(response, 'unexpected model request');
+          if (response instanceof Error) throw response;
+          return response;
+        },
+        async close() {},
+      };
+    },
+  }, {}));
+  const invalid = { text: 'not JSON', usage: { totalTokens: 10 } };
+  const ended = Object.assign(new Error('connection lost'), { code: 'sessionEnded', usage: { totalTokens: 10 } });
+  const done = { text: '{"action":"done","message":"complete"}', usage: { totalTokens: 8 } };
+  const query = (id, remainingTokenBudget) => reply(ws, {
+    ...buildQueryActionPayload({ ...page, runId: id, backend: 'codex', goal: 'Read the page', remainingTokenBudget }),
+    type: 'query_action', id,
+  });
+  try {
+    await once(ws, 'open');
+    for (const [id, failure] of [['invalid', invalid], ['ended', ended]]) {
+      const before = { launches, requests };
+      responses = [failure, done];
+      const blocked = await query(id, 10);
+      assert.equal(blocked.success, false);
+      assert.equal(blocked.budgetExhausted, true);
+      assert.equal(blocked.usage.totalTokens, 10);
+      assert.equal(launches - before.launches, 1);
+      assert.equal(requests - before.requests, 1);
+    }
+
+    responses = [invalid, done];
+    const retried = await query('retry', 11);
+    assert.equal(retried.success, true);
+    assert.equal(retried.action.message, 'complete');
+    assert.equal(retried.usage.totalTokens, 18);
+
+    responses = [ended, { text: 'not JSON' }, invalid, done];
+    const before = requests;
+    const revived = await query('revive', 20);
+    assert.equal(revived.success, false);
+    assert.equal(revived.budgetExhausted, true);
+    assert.equal(revived.usage.incomplete, true);
+    assert.equal(requests - before, 3);
+  } finally {
+    ws.terminate();
+    await closeAllSessions();
+    await new Promise((resolve) => bridge.server.close(resolve));
+    resetSessionFactory();
   }
 });

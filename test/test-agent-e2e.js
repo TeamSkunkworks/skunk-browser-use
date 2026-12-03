@@ -1452,10 +1452,15 @@ test('Scenarios 29-30 & Budget: token budget enforces limits while preserving do
     const logs = [];
     const cdp = new MockCdpController();
     const queue = [...steps];
+    const budgets = [];
     const bridge = {
-      async queryAction() {
+      async queryAction({ remainingTokenBudget }) {
+        budgets.push(remainingTokenBudget);
         const next = queue.shift();
-        if (next.fail) return { success: false, error: next.fail, usage: { totalTokens: next.tokens } };
+        if (next.fail) return {
+          success: false, error: next.fail, budgetExhausted: next.budgetExhausted,
+          usage: next.budgetExhausted ? { incomplete: true } : { totalTokens: next.tokens },
+        };
         return { success: true, action: next.action, usage: { totalTokens: next.tokens } };
       },
       stop() {},
@@ -1474,7 +1479,7 @@ test('Scenarios 29-30 & Budget: token budget enforces limits while preserving do
       isScheduled,
       maxTokens,
     });
-    return { result, logs, cdp, loop };
+    return { result, logs, cdp, loop, budgets };
   }
 
   console.log('[Scenario 29] A done turn that crosses the token budget still succeeds');
@@ -1485,6 +1490,7 @@ test('Scenarios 29-30 & Budget: token budget enforces limits while preserving do
   assert.strictEqual(doneOver.result.success, true);
   assert.strictEqual(doneOver.result.message, '가격은 15달러입니다.');
   assert.strictEqual(doneOver.loop.totalTokens, 110);
+  assert.deepEqual(doneOver.budgets, [100, 40]);
   assert.strictEqual(doneOver.cdp.executedActions.filter((item) => item.type === 'click').length, 1);
   assert.strictEqual(doneOver.logs.at(-1).action, 'done');
   assert.strictEqual(doneOver.logs.at(-1).status, '완료');
@@ -1527,6 +1533,12 @@ test('Scenarios 29-30 & Budget: token budget enforces limits while preserving do
   assert.strictEqual(failedOver.logs.at(-1).action, 'budget');
   assert.strictEqual(failedOver.logs.at(-1).status, '토큰 초과');
   assert.strictEqual(failedOver.cdp.executedActions.length, 0);
+
+  const incomplete = await runTokenBudget([
+    { fail: 'JSON 파싱 실패', budgetExhausted: true },
+  ], { maxTokens: 100, isScheduled: true });
+  assert.equal(incomplete.result.outcome, 'paused_budget');
+  assert.equal(incomplete.logs.at(-1).action, 'budget');
 
   const failedUnder = await runTokenBudget([
     { tokens: 60, fail: 'JSON 파싱 실패' },

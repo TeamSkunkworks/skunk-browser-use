@@ -1068,8 +1068,8 @@ export class AgentLoop {
     return !this.isStopped;
   }
 
-  tokenBudgetReason() {
-    if (!(this.maxTokens > 0 && this.totalTokens >= this.maxTokens)) return '';
+  tokenBudgetReason(exhausted = false) {
+    if (!(this.maxTokens > 0 && (exhausted || this.totalTokens >= this.maxTokens))) return '';
     return this.isScheduled
       ? `예약 실행 토큰 예산(${this.maxTokens})에 도달하여 작업을 중단했습니다.`
       : `토큰 예산(${this.maxTokens})에 도달했습니다.${this.formatProgressSummary()}`;
@@ -1842,7 +1842,7 @@ export class AgentLoop {
             await this.enterPause();
             continue;
           }
-          return this.failStepQuery(snapshot, bridgeResponse.error || '행동 결정 실패');
+          return this.failStepQuery(snapshot, bridgeResponse.error || '행동 결정 실패', bridgeResponse.budgetExhausted);
         }
 
         if (unavailable && rawBridgeResponse.action?.action?.toLowerCase() !== 'done') {
@@ -2895,8 +2895,8 @@ export class AgentLoop {
     }
   }
 
-  failStepQuery(snapshot, error) {
-    const exhausted = this.tokenBudgetReason();
+  failStepQuery(snapshot, error, budgetExhausted) {
+    const exhausted = this.tokenBudgetReason(budgetExhausted === true);
     if (exhausted) return this.stopForTokenBudget(snapshot, `실패 사유: ${error}\n${exhausted}`);
     this.onStepLog({
       step: this.currentStep,
@@ -3011,6 +3011,7 @@ export class AgentLoop {
       backend: this.backend,
       model: this.model,
       effort: this.effort,
+      remainingTokenBudget: this.maxTokens > 0 ? Math.max(0, this.maxTokens - this.totalTokens) : undefined,
       scope: this.scope,
       runId: this.runId,
       conversationId: this.conversationId,
@@ -3083,7 +3084,7 @@ export class AgentLoop {
     this.assertRunTimeRemaining();
     if (this.isStopped) return;
     const unavailable = this.recordQueryTokens(bridgeResponse, snapshot);
-    const budgetReason = this.tokenBudgetReason();
+    const budgetReason = this.tokenBudgetReason(bridgeResponse?.budgetExhausted === true);
     if (budgetReason) return { budgetReason };
     if (bridgeResponse?.success === false) return bridgeResponse;
     if (this.pauseRequested) return;
