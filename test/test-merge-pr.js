@@ -849,6 +849,31 @@ test('a PR that closes after the check is not merged', () => {
   assert.deepStrictEqual(calls, []);
 });
 
+test('runMerge does not merge when only the base commit changes', () => {
+  const nextBase = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+  let seen = 0;
+  const { calls, client } = gateClient({
+    pull: () => {
+      seen += 1;
+      return {
+        headSha: SHA,
+        baseSha: seen === 1 ? BASE : nextBase,
+        baseRef: 'main',
+        draft: false,
+        merged: false,
+        state: 'open',
+        mergeable: true,
+      };
+    },
+  });
+  const result = runMerge(['12'], { client, io: capture().io });
+  assert.equal(result.ok, false);
+  assert.equal(result.merged, false);
+  assert.equal(result.blockers[0].code, 'base-changed');
+  assert.equal(result.blockers[0].message, `base 커밋이 ${BASE}에서 ${nextBase}로 바뀌었습니다. 새 base 커밋으로 다시 확인하세요.`);
+  assert.deepStrictEqual(calls, []);
+});
+
 test('a no-op workflow edit cannot satisfy the merge gate', () => {
   const cases = [
     {
@@ -999,6 +1024,9 @@ test('docs and package entry point name the merge command and the bypass limit',
   assert.doesNotMatch(readme, /PR HEAD의 워크플로에서 읽습니다/);
   assert.match(contributing, /base 커밋의 워크플로/);
   assert.match(readRepo('CHANGELOG.md'), /워크플로 정의가 base와 다르/);
+  assert.match(readme, /확인한 뒤에 base 커밋이 바뀌었습니다/);
+  assert.match(contributing, /base 커밋이 바뀐 경우/);
+  assert.match(readRepo('CHANGELOG.md'), /base 커밋이 바뀌면/);
   assert.match(readme, /파일 경로로 확인/);
   assert.match(readme, /표시 이름이 `CI`나 `Docs`인 다른 파일/);
   assert.match(contributing, /표시 이름이 같은 다른 워크플로 파일/);

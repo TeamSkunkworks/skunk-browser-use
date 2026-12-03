@@ -697,8 +697,9 @@ function runMergeInner(argv, deps, io) {
   const headSha = assertSha(pull.headSha);
   const blockers = stateBlockers(pull);
   let checks = [];
+  let baseSha;
   try {
-    const baseSha = assertSha(pull.baseSha, 'base SHA');
+    baseSha = assertSha(pull.baseSha, 'base SHA');
     const baseCi = client.file(CI_WORKFLOW, baseSha);
     const baseDocs = client.file(DOCS_WORKFLOW, baseSha);
     const headCi = client.file(CI_WORKFLOW, headSha);
@@ -743,6 +744,18 @@ function runMergeInner(argv, deps, io) {
     return fail(io, options.number, headSha, [{
       code: 'head-changed',
       message: `HEAD가 ${headSha}에서 ${again.headSha}로 바뀌었습니다. 새 HEAD로 다시 확인하세요.`,
+    }]);
+  }
+  let againBaseSha;
+  try {
+    againBaseSha = assertSha(again.baseSha, 'base SHA');
+  } catch (error) {
+    return fail(io, options.number, headSha, [{ code: 'fetch-failed', message: `머지 직전에 base를 다시 읽지 못했습니다. ${error.message}` }]);
+  }
+  if (againBaseSha !== baseSha) {
+    return fail(io, options.number, headSha, [{
+      code: 'base-changed',
+      message: `base 커밋이 ${baseSha}에서 ${againBaseSha}로 바뀌었습니다. 새 base 커밋으로 다시 확인하세요.`,
     }]);
   }
   const againBlockers = stateBlockers(again);
