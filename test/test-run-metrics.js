@@ -238,6 +238,7 @@ test('aborted plan preview usage is recorded after restoring its step', async ()
   loop.stepMetric = step;
   loop.stepMetrics = [step];
   loop.isRunning = true;
+  loop.runStartedAt = Date.now();
   loop.pendingAttachments = [];
   loop.lastResults = [];
   loop.pendingUserNote = '';
@@ -459,3 +460,70 @@ test('resuming a sent query without an abort result requires budget-unavailable 
 
 test('resuming a sent query with partial abort usage requires budget-unavailable confirmation', () =>
   checkPausedQueryUsage({ id: 'paused-query', usage: { inputTokens: 100 } }, 'CLI가 토큰 사용량을 일부만 보고했습니다.'));
+
+for (const { name, planTokens, decision, queries, total, success, legacyUsage } of [
+  { name: 'at the budget', planTokens: 100, queries: [true], total: 100, success: false },
+  { name: 'over the budget with a bare token total', planTokens: 101, queries: [true], total: 101, success: false, legacyUsage: true },
+  { name: 'approved', planTokens: 60, decision: 'approve', queries: [true, false], total: 110, success: true },
+  { name: 'rejected', planTokens: 60, decision: 'reject', queries: [true], total: 60, success: false },
+  { name: 'paused and replanned', planTokens: 40, decision: 'pause', queries: [true, true, false], total: 130, success: true },
+]) {
+  test(`plan preview ${name} accounts for every reported query once`, async (t) => {
+    const previousChrome = globalThis.chrome;
+    t.after(() => { globalThis.chrome = previousChrome; });
+    const tab = { id: 1, windowId: 1, url: 'https://example.com', title: 'Example', active: true };
+    globalThis.chrome = {
+      tabs: { get: async () => tab, query: async () => [tab], update: async () => tab },
+    };
+    const sent = [];
+    const logs = [];
+    const previews = [];
+    let panelMetrics;
+    const loop = new AgentLoop({
+      cdpController: {
+        async takeSnapshot() {
+          return { url: tab.url, title: tab.title, visibleText: 'Hello', interactiveElements: [] };
+        },
+      },
+      onMetrics(metrics) { panelMetrics = metrics; },
+      onStepLog(log) { logs.push(log); },
+      onPauseStateChange(state) {
+        if (state === 'paused') queueMicrotask(() => loop.resume());
+      },
+    });
+    const result = await loop.start({
+      goal: 'Test goal',
+      targetTabId: tab.id,
+      vision: false,
+      maxTokens: 100,
+      previewPlanBeforeRun: true,
+      onConfirmPlan() {
+        previews.push(panelMetrics.totals.totalTokens);
+        if (decision === 'pause' && previews.length === 1) {
+          assert.equal(loop.pause(), true);
+          return 'paused';
+        }
+        return decision === 'reject' ? 'reject' : 'approve';
+      },
+      bridgeClient: {
+        async queryAction({ planOnly }) {
+          sent.push(Boolean(planOnly));
+          return planOnly
+            ? { success: true, action: { action: 'plan', goalSummary: 'Test goal' }, ...(legacyUsage ? { tokens: planTokens } : { usage: { totalTokens: planTokens } }) }
+            : { success: true, action: { action: 'done', message: 'Finished' }, usage: { totalTokens: 50 } };
+        },
+      },
+    });
+    assert.deepEqual(sent, queries);
+    assert.equal(result.success, success);
+    assert.deepEqual(previews, !decision ? [] : decision === 'pause' ? [planTokens, planTokens * 2] : [planTokens]);
+    assert.equal(panelMetrics.totals.totalTokens, total);
+    assert.equal(buildTurnRecord({ metrics: panelMetrics }).metrics.totals.totalTokens, total);
+    assert.equal(result.metrics.totalTokens, total);
+    if (!decision) {
+      assert.equal(result.outcome, 'paused_budget');
+      assert.match(result.reason, /토큰 예산\(100\)/);
+      assert.ok(logs.some(({ action }) => action === 'budget'));
+    }
+  });
+}
