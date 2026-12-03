@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { runLocalAction } from '../bridge/local-actions.js';
 import { AgentLoop } from '../extension/agent/agent-loop.js';
-import { CdpController } from '../extension/agent/cdp-controller.js';
+import { CdpController, scrubSecretText, scrubSnapshotOutput } from '../extension/agent/cdp-controller.js';
 import { createSecretVault, normalizeSecretValues } from '../extension/secret-values.js';
 import { buildTurnRecord } from '../extension/run-history.js';
 import { createSecretSettings, parseSecretDomains } from '../extension/secret-settings.js';
@@ -1119,7 +1119,7 @@ test('storedSecretsByTab clears when a tab is closed via chrome.tabs.onRemoved',
   }
 });
 
-function createObservationHarness({ failIsolatedWorld = false, childSession = false, loseContextThenFallback = false, frameUrl = LOGIN, topUrl = frameUrl, echoedText = '' } = {}) {
+function createObservationHarness({ failIsolatedWorld = false, childSession = false, loseContextThenFallback = false, frameUrl = LOGIN, topUrl = frameUrl, echoedText = '', findText = '' } = {}) {
   const controller = new CdpController();
   const stored = new Map();
   controller.storedSecretsByTab.set(1, stored);
@@ -1177,6 +1177,7 @@ function createObservationHarness({ failIsolatedWorld = false, childSession = fa
     }
     if (expression.includes('__agy_find') || expression.includes('listed')) {
       if (childSession && !target.sessionId) return { ok: false, reason: 'not_found' };
+      if (findText) return { ok: true, text: findText, listed: true };
       return { ok: true, text: `Field ${hasSecretInScript ? masked : SECRET}`, listed: true };
     }
     if (expression.includes('const TABLE_SELECTOR')) {
@@ -1423,3 +1424,68 @@ for (const mode of ['isolated', 'fallback', 'child', 'cross-domain child']) {
     assert.ok(evaluations.every(({ contextId, expression }) => contextId || !expression.includes(fragment)));
   });
 }
+
+test('scrubSecretText masks a short digit secret beside letters but not inside a longer number', () => {
+  const pin = [{ value: '123' }];
+  assert.equal(scrubSecretText('123', pin), '(filled, 3 chars)');
+  assert.equal(scrubSecretText('PIN: 123', pin), 'PIN: (filled, 3 chars)');
+  assert.equal(scrubSecretText('PIN123', pin), 'PIN(filled, 3 chars)');
+  assert.equal(scrubSecretText('A123B', pin), 'A(filled, 3 chars)B');
+  assert.equal(scrubSecretText('코드123를 입력하세요', pin), '코드(filled, 3 chars)를 입력하세요');
+  assert.equal(scrubSecretText('1234', pin), '1234');
+  assert.equal(scrubSecretText('0123', pin), '0123');
+  assert.equal(scrubSecretText('PIN123 vs 1234', pin), 'PIN(filled, 3 chars) vs 1234');
+  assert.equal(scrubSecretText('한sec-v2 and (sec-v)', [{ value: 'sec-v' }]), '한sec-v2 and ((filled, 5 chars))');
+  assert.equal(scrubSecretText(`x${SECRET}y`, [{ value: SECRET }]), `x(filled, ${SECRET.length} chars)y`);
+  assert.equal(scrubSecretText('x!abc', [{ value: '!abc' }]), 'x(filled, 4 chars)');
+});
+
+test('snapshot field values mask an embedded short secret while body text keeps word boundaries', () => {
+  const scrubbed = scrubSnapshotOutput({
+    visibleText: 'Item 20x and Item 20 code and order 1234',
+    interactiveElements: [
+      { tag: 'input', text: '20x', value: '20x', context: { kind: 'group', text: 'Item 20x' } },
+      { tag: 'input', text: 'Note', value: 'ABC123', context: { kind: 'group', text: 'Item 20 code' } },
+      { tag: 'button', text: 'PIN123', value: 'go' },
+    ],
+  }, [{ value: '20' }, { value: '123' }]);
+  assert.equal(scrubbed.visibleText, 'Item 20x and Item (filled, 2 chars) code and order 1234');
+  assert.equal(scrubbed.interactiveElements[0].context.text, 'Item 20x');
+  assert.equal(scrubbed.interactiveElements[0].value, '(filled, 2 chars)x');
+  assert.equal(scrubbed.interactiveElements[0].text, '(filled, 2 chars)x');
+  assert.equal(scrubbed.interactiveElements[1].context.text, 'Item (filled, 2 chars) code');
+  assert.equal(scrubbed.interactiveElements[1].value, 'ABC(filled, 3 chars)');
+  assert.equal(scrubbed.interactiveElements[1].text, 'Note');
+  assert.equal(scrubbed.interactiveElements[2].text, 'PIN123');
+  assert.equal(scrubbed.interactiveElements[2].value, 'go');
+});
+
+test('fallback find masks a short digit secret beside letters but not inside a longer number', async () => {
+  const { controller } = createObservationHarness({
+    failIsolatedWorld: true,
+    findText: 'PIN123 vs 1234 and 코드123를',
+  });
+  controller.rememberStoredSecrets(
+    controller.storedSecretsByTab.get(1), 'pin', ['123'], null, ['login.example.com'],
+  );
+  const found = await controller.find(1, { query: 'PIN' });
+  assert.equal(found.ok, true);
+  assert.equal(found.detail, 'found "PIN(filled, 3 chars) vs 1234 and 코드(filled, 3 chars)를" - listed in the next observation, tagged (found)');
+});
+
+test('fallback ref read of an input masks a short secret inside the value', async () => {
+  const { controller } = createObservationHarness({ failIsolatedWorld: true });
+  controller.rememberStoredSecrets(
+    controller.storedSecretsByTab.get(1), 'pin', ['123'], null, ['login.example.com'],
+  );
+  const evaluate = controller.evaluate;
+  controller.evaluate = (target, expression, options) => {
+    if (String(expression).includes("source: 'ref ")) {
+      return { ok: true, text: 'ABC123', source: 'ref 1', fieldValue: true };
+    }
+    return evaluate(target, expression, options);
+  };
+  const read = await controller.readText(1, { ref: '1' });
+  assert.equal(read.ok, true);
+  assert.equal(read.download.text, 'ABC(filled, 3 chars)');
+});

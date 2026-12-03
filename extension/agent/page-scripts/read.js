@@ -221,10 +221,10 @@ export function buildReadTextScript(ref, storedSecretValues = []) {
             ? shadowAwareText(el).split('\\n').map((line) => line.replace(/\\s+/g, ' ').trim()).filter(Boolean).join('\\n')
             : (el.innerText || el.textContent || '')));
       if (sensitive) {
-        return { ok: true, text: text ? ('(filled, ' + text.length + ' chars)') : '', source: 'ref ${cleanRef}', generatedMask: true };
+        return { ok: true, text: text ? ('(filled, ' + text.length + ' chars)') : '', source: 'ref ${cleanRef}', generatedMask: true, fieldValue: fieldValue };
       }
       const masked = fieldValue ? text : maskSensitivePlainText(text);
-      return { ok: true, text: masked, source: 'ref ${cleanRef}' };
+      return { ok: true, text: masked, source: 'ref ${cleanRef}', fieldValue: fieldValue };
     })()`;
   }
   return `(() => {
