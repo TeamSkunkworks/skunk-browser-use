@@ -4,13 +4,18 @@ import path from 'path';
 import { promisify } from 'util';
 
 const execFileAsync = promisify(execFile);
-const DRIVE_REMOTE = 4;
 const DRIVE_NO_ROOT = 1;
-const CONFIRM_TTL_MS = 60_000;
+const DRIVE_REMOVABLE = 2;
+const DRIVE_FIXED = 3;
+const DRIVE_REMOTE = 4;
+const DRIVE_CDROM = 5;
+const DRIVE_RAMDISK = 6;
+const CONFIRMED_LOCAL_DRIVE = new Set([DRIVE_NO_ROOT, DRIVE_REMOVABLE, DRIVE_FIXED, DRIVE_CDROM, DRIVE_RAMDISK]);
 const DRIVE_TYPE_TIMEOUT_MS = 8000;
 const LINK_DEPTH_LIMIT = 32;
 
 export const REMOTE_SHARE_ERROR = 'path is a remote share; local lookup does not access network files';
+export const DRIVE_TYPE_UNCONFIRMED_ERROR = 'drive type could not be confirmed; local lookup does not access the path. Use the full scope to read it.';
 
 const DRIVE_TYPE_COMMAND = [
   "$code = '[DllImport(\"kernel32.dll\", CharSet=CharSet.Unicode)] public static extern uint GetDriveType(string lpRootPathName);'",
@@ -22,8 +27,6 @@ const DRIVE_TYPE_COMMAND = [
   '}',
 ].join('\n');
 
-let confirmedDrives = new Map();
-let confirmedAt = 0;
 let driveQuery = null;
 
 function shareCandidates(target) {
@@ -110,53 +113,55 @@ async function queryDriveTypes() {
   return parseDriveTypes(stdout);
 }
 
-function rememberDriveTypes(types) {
-  const next = new Map(confirmedDrives);
-  for (const [letter, type] of types) {
-    if (type !== DRIVE_NO_ROOT) next.set(letter, type);
-  }
-  confirmedDrives = next;
-  confirmedAt = Date.now();
-}
-
 async function loadDriveTypes() {
   if (!driveQuery) {
     driveQuery = queryDriveTypes().finally(() => {
       driveQuery = null;
     });
   }
-  const types = await driveQuery;
-  rememberDriveTypes(types);
-  return types;
+  return driveQuery;
 }
 
-export async function readDriveType(letter) {
-  const key = String(letter || '').toUpperCase();
-  if (!/^[A-Z]$/.test(key)) return null;
-  const cached = confirmedDrives.get(key);
-  if (cached != null && cached !== DRIVE_NO_ROOT && Date.now() - confirmedAt < CONFIRM_TTL_MS) return cached;
-  try {
-    const types = await loadDriveTypes();
+export function createDriveTypeLookup(loadTypes = loadDriveTypes) {
+  let pending = null;
+  return async (letter) => {
+    const key = String(letter || '').toUpperCase();
+    if (!/^[A-Z]$/.test(key)) return null;
+    if (!pending) {
+      pending = Promise.resolve().then(loadTypes).then(
+        (value) => (value instanceof Map ? value : null),
+        () => null,
+      );
+    }
+    const types = await pending;
+    if (types == null) return null;
     return types.get(key) ?? DRIVE_NO_ROOT;
-  } catch {
-    return null;
-  }
+  };
 }
 
-async function isRemoteLetter(letter, driveTypeOf) {
+export async function readDriveType(letter, loadTypes = loadDriveTypes) {
+  return createDriveTypeLookup(loadTypes)(letter);
+}
+
+async function driveLetterAccess(letter, driveTypeOf) {
+  let type;
   try {
-    const type = await driveTypeOf(letter);
-    return type === DRIVE_REMOTE;
+    type = await driveTypeOf(letter);
   } catch {
-    return false;
+    return 'unknown';
   }
+  if (type === DRIVE_REMOTE) return 'remote';
+  if (CONFIRMED_LOCAL_DRIVE.has(type)) return 'local';
+  return 'unknown';
 }
 
 export async function remoteShareError(target, driveTypeOf = readDriveType) {
   if (isDirectRemoteShare(target)) return REMOTE_SHARE_ERROR;
   const letter = driveLetter(target);
   if (!letter) return null;
-  if (await isRemoteLetter(letter, driveTypeOf)) return REMOTE_SHARE_ERROR;
+  const access = await driveLetterAccess(letter, driveTypeOf);
+  if (access === 'remote') return REMOTE_SHARE_ERROR;
+  if (access !== 'local') return DRIVE_TYPE_UNCONFIRMED_ERROR;
   return null;
 }
 
@@ -261,7 +266,7 @@ async function targetIsRemote(link, parent, driveTypeOf, depth, seen) {
   if (seen.has(key)) return true;
   seen.add(key);
   const letter = driveLetter(resolved);
-  if (letter && await isRemoteLetter(letter, driveTypeOf)) return true;
+  if (letter && await driveLetterAccess(letter, driveTypeOf) !== 'local') return true;
   return pathHasRemoteLink(resolved, driveTypeOf, depth, seen);
 }
 

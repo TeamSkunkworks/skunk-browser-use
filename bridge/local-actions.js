@@ -8,7 +8,7 @@ import { StringDecoder } from 'string_decoder';
 import { killProcessTree } from './agy-client.js';
 import { clampInt, clipText } from '../extension/agent/page-tools.js';
 import { localActionsFor, normalizeExecScope } from '../extension/agent/exec-scope.js';
-import { assertLocalLookupPath, linkPointsToRemoteShare, remoteDriveLetterSet } from './remote-share.js';
+import { assertLocalLookupPath, createDriveTypeLookup, linkPointsToRemoteShare, remoteDriveLetterSet } from './remote-share.js';
 
 const SECRET_TOKEN_FILE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'secret.token');
 const SECRET_TOKEN_DIR = path.dirname(SECRET_TOKEN_FILE);
@@ -651,6 +651,6 @@ export async function runLocalAction(action, { scope, signal, driveTypeOf } = {}
   if (!localActionsFor(scope).includes(name)) {
     throw new Error(`Action "${name}" is not allowed in the "${scope}" scope`);
   }
-  const lookup = normalizeExecScope(scope) === 'local-read' ? { driveTypeOf } : null;
+  const lookup = normalizeExecScope(scope) === 'local-read' ? { driveTypeOf: driveTypeOf || createDriveTypeLookup() } : null;
   return await HANDLERS[name](action, signal, lookup);
 }
