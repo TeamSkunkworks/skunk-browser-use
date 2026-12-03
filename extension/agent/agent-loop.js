@@ -624,7 +624,6 @@ export class AgentLoop {
     this.panelShotWaitMs = panelShotWaitMs;
     this.runAttachments = [];
     this.attachmentConnectionGeneration = null;
-    this.attachmentRecoveryAttempted = false;
 
     this.isRunning = false;
     this.observedHosts = new Set();
@@ -1208,7 +1207,6 @@ export class AgentLoop {
       this.runAttachments = [];
       this.pendingAttachments = [];
       this.attachmentConnectionGeneration = null;
-      this.attachmentRecoveryAttempted = false;
     }
   }
 
@@ -1312,10 +1310,9 @@ export class AgentLoop {
         options.onSent?.();
       },
     });
-    if (!response?.attachmentsMissing || this.attachmentRecoveryAttempted || !this.runAttachments.length) {
+    if (!response?.attachmentsMissing || forceAttachments || !this.runAttachments.length) {
       return response;
     }
-    this.attachmentRecoveryAttempted = true;
     return this.queryBridgeAction(params, options, { forceAttachments: true });
   }
 
@@ -1433,7 +1430,6 @@ export class AgentLoop {
     this.runAttachments = mcpGoal ? [] : Array.isArray(attachments) ? attachments : [];
     this.pendingAttachments = this.runAttachments;
     this.attachmentConnectionGeneration = null;
-    this.attachmentRecoveryAttempted = false;
     this.targetTabId = targetTabId;
     this.initialTabId = targetTabId;
     this.scheduledTabId = this.isScheduled ? targetTabId : null;

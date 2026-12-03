@@ -205,7 +205,7 @@ class MockBridgeClient {
   stop() {}
 }
 
-test('run images are restored once for a reconnected bridge run', async () => {
+test('run images are restored after each missing-cache response', async () => {
   setupMockChrome([{ id: 7901, url: 'https://example.com/', title: 'Example' }]);
   const attachments = [{ mimeType: 'image/png', data: 'AAAA' }];
   const bridge = {
@@ -220,8 +220,8 @@ test('run images are restored once for a reconnected bridge run', async () => {
       this.queries.push(params);
       options.onSent?.();
       if (this.queries.length === 1) return { success: true, action: { action: 'scroll', direction: 'down', amount: 10 } };
-      if (this.queries.length === 2) return { success: false, attachmentsMissing: true, error: 'cache missing' };
-      if (this.queries.length === 3) return { success: true, action: { action: 'scroll', direction: 'down', amount: 10 } };
+      if ([2, 4].includes(this.queries.length)) return { success: false, attachmentsMissing: true, error: 'cache missing' };
+      if ([3, 5].includes(this.queries.length)) return { success: true, action: { action: 'scroll', direction: 'down', amount: 10 } };
       return { success: true, action: { action: 'done', message: '완료' } };
     },
     endRun() {},
@@ -234,8 +234,8 @@ test('run images are restored once for a reconnected bridge run', async () => {
     attachments,
   });
   assert.strictEqual(result.success, true);
-  assert.strictEqual(bridge.queries.length, 4);
-  assert.deepStrictEqual(bridge.queries.map(({ attachments: sent }) => Boolean(sent?.length)), [true, false, true, true]);
+  assert.strictEqual(bridge.queries.length, 6);
+  assert.deepStrictEqual(bridge.queries.map(({ attachments: sent }) => Boolean(sent?.length)), [true, false, true, true, true, false]);
   assert.ok(bridge.queries.every(({ attachmentsExpected }) => attachmentsExpected === true));
 });
 
