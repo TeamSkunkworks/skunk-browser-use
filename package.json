@@ -19,7 +19,7 @@
     "test:log": "node --test test/test-dev-log-summary.js"
   },
   "dependencies": {
-    "ws": "^8.23.0"
+    "ws": "^8.23.1"
   },
   "devDependencies": {
     "eslint": "^10.16.0",
