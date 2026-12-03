@@ -151,6 +151,8 @@ test('Codex status and isolated execution use the selected auth store and keyrin
     ['file', 'file-account', 'cli_auth_credentials_store = "file"\n', 'unix:path=/run/user/1000/bus', '/run/user/1000'],
     ['keyring', 'keyring-account', 'cli_auth_credentials_store = "keyring"\n', 'unix:path=/run/user/1001/bus', '/run/user/1001'],
     ['file', 'default-account', 'model = "gpt-default"\n', 'unix:path=/run/user/1002/bus', '/run/user/1002'],
+    ['file', 'multiline-default-account', 'notify = ["""\ncli_auth_credentials_store = "keyring"\n"""]\n', 'unix:path=/run/user/1003/bus', '/run/user/1003'],
+    ['file', 'multiline-file-account', 'notify = ["""\ncli_auth_credentials_store = "keyring"\n"""]\ncli_auth_credentials_store = "file"\n', 'unix:path=/run/user/1004/bus', '/run/user/1004'],
   ]) {
     const codexHome = path.join(root, account);
     await mkdir(codexHome);

@@ -18,6 +18,37 @@ const USAGE_FIELDS = [
   ['cacheReadTokens', 'cached_input_tokens'],
 ];
 const rejectedApiKeys = new Map();
+function advanceTomlStringState(line, quote = '') {
+  let activeQuote = quote;
+  for (let index = 0; index < line.length; index += 1) {
+    if (activeQuote) {
+      if (activeQuote === '"""' && line[index] === '\\') {
+        index += 1;
+      } else if (line.startsWith(activeQuote, index)) {
+        activeQuote = '';
+        index += 2;
+      }
+      continue;
+    }
+    if (line[index] === '#') break;
+    if (line.startsWith('"""', index) || line.startsWith("'''", index)) {
+      activeQuote = line.slice(index, index + 3);
+      index += 2;
+      continue;
+    }
+    if (line[index] !== '"' && line[index] !== "'") continue;
+    const delimiter = line[index];
+    for (index += 1; index < line.length; index += 1) {
+      if (delimiter === '"' && line[index] === '\\') {
+        index += 1;
+      } else if (line[index] === delimiter) {
+        break;
+      }
+    }
+  }
+  return activeQuote;
+}
+
 
 function resolveAuthStore(cli) {
   const env = cli.env ?? {};
@@ -32,16 +63,23 @@ function resolveAuthStore(cli) {
     if (error.code === 'ENOENT') return 'file';
     throw error;
   }
+  let multilineString = '';
   for (const line of config.replace(/^\uFEFF/u, '').split(/\r?\n/u)) {
+    if (multilineString) {
+      multilineString = advanceTomlStringState(line, multilineString);
+      continue;
+    }
     if (/^\s*\[{1,2}/u.test(line)) break;
     const assignment = /^\s*cli_auth_credentials_store\s*=\s*(.*?)\s*(?:#.*)?$/u.exec(line);
-    if (!assignment) continue;
-    const value = /^(?:"([^"]*)"|'([^']*)')$/u.exec(assignment[1]);
-    const store = value?.[1] ?? value?.[2];
-    if (!AUTH_STORES.has(store)) {
-      throw new Error('Codex cli_auth_credentials_store must be file, keyring, auto, or ephemeral.');
+    if (assignment) {
+      const value = /^(?:"([^"]*)"|'([^']*)')$/u.exec(assignment[1]);
+      const store = value?.[1] ?? value?.[2];
+      if (!AUTH_STORES.has(store)) {
+        throw new Error('Codex cli_auth_credentials_store must be file, keyring, auto, or ephemeral.');
+      }
+      return store;
     }
-    return store;
+    multilineString = advanceTomlStringState(line);
   }
   return 'file';
 }
