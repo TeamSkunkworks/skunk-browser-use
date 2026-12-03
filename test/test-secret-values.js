@@ -1594,6 +1594,41 @@ test('find field-scrubs a short digit secret when a label repeats the matching i
   );
 });
 
+test('find field-scrubs a short secret that crosses the result length limit', async () => {
+  const value = `${'a'.repeat(79)}123`;
+  const scriptResult = runFindValueScript('a', findValueElement('input', { value }));
+  assert.equal(scriptResult.ok, true);
+  assert.equal(scriptResult.text, value);
+  assert.equal(scriptResult.fieldValue, true);
+
+  const findWith = async (result, failIsolatedWorld) => {
+    const { controller } = createObservationHarness({ failIsolatedWorld });
+    controller.rememberStoredSecrets(
+      controller.storedSecretsByTab.get(1), 'pin', ['123'], null, ['login.example.com'],
+    );
+    const evaluate = controller.evaluate;
+    controller.evaluate = (target, expression, options) => {
+      if (String(expression).includes('listed')) return result;
+      return evaluate(target, expression, options);
+    };
+    return controller.find(1, { query: 'a' });
+  };
+  const shown = `${'a'.repeat(79)}(`;
+  const detail = `found "${shown}" - listed in the next observation, tagged (found)`;
+  assert.equal((await findWith(scriptResult, true)).detail, detail);
+  assert.equal((await findWith(scriptResult, false)).detail, detail);
+
+  const longValue = 'b'.repeat(120);
+  const longResult = runFindValueScript('b', findValueElement('input', { value: longValue }));
+  assert.equal(longResult.text, longValue);
+  const unscoped = new CdpController();
+  unscoped.withSession = async (_tabId, fn) => fn({ tabId: 1 });
+  unscoped.scopeFor = async () => ({});
+  unscoped.evaluateScoped = async () => longResult;
+  const clipped = await unscoped.find(1, { query: 'b' });
+  assert.equal(clipped.detail, `found "${'b'.repeat(80)}" - listed in the next observation, tagged (found)`);
+});
+
 test('child-frame fallback find masks a short digit secret inside an input value', async () => {
   const { controller } = createObservationHarness({
     childSession: true,

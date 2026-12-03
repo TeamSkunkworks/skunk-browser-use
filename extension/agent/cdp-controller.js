@@ -4552,6 +4552,7 @@ export class CdpController {
           text = scrubSecretText(text, this.storedSecretValuesForTab(tabId, url), { fieldValue });
         }
       }
+      if (result.fieldValue === true) text = clipText(text, 80);
       if (result.blocked) return { ok: true, detail: `found "${text}" - blocked by inert content or an open modal dialog, so it is not listed in the next observation` };
       if (!result.listed) return { ok: true, detail: `found "${text}" - scrolled into view` };
       this.cachedSnapshot = null;
