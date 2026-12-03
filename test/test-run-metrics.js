@@ -366,7 +366,7 @@ test('late aborted query metrics sync into final reply metrics and saved run his
   }
 });
 
-test('pause and resume reuses step metrics when the same step is queried again', async () => {
+async function checkPausedQueryUsage(abortedResult, unavailableDetail) {
   const previousChrome = globalThis.chrome;
   const tab = { id: 1, windowId: 1, url: 'https://example.com', title: 'Example', active: true };
   globalThis.chrome = {
@@ -382,8 +382,11 @@ test('pause and resume reuses step metrics when the same step is queried again',
   let reportAbortedUsage;
   let queryCount = 0;
   const metricsEvents = [];
+  const events = [];
   const bridgeClient = {
-    queryAction(_params, { signal, onAbortedResult }) {
+    queryAction(_params, { signal, onAbortedResult, onSent }) {
+      onSent();
+      events.push('query');
       queryCount++;
       if (queryCount > 1) {
         return Promise.resolve({
@@ -408,31 +411,51 @@ test('pause and resume reuses step metrics when the same step is queried again',
       },
     },
     onMetrics: (metrics) => metricsEvents.push(metrics),
+    onStepLog(log) {
+      if (log.action === 'budget_unavailable') events.push(log.status);
+    },
+    onStatusChange({ status, text }) {
+      if (status === 'paused') events.push(text);
+    },
     onPauseStateChange(state) {
       if (state !== 'paused') return;
-      reportAbortedUsage({
-        id: 'paused-query',
-        usage: { inputTokens: 100, totalTokens: 100 },
-      });
+      if (abortedResult && !events.includes('일시정지됨')) reportAbortedUsage(abortedResult);
       queueMicrotask(() => loop.resume());
     },
   });
 
   try {
-    const resultPromise = loop.start({ goal: 'Test goal', targetTabId: 1, bridgeClient, vision: false });
+    const resultPromise = loop.start({ goal: 'Test goal', targetTabId: 1, bridgeClient, vision: false, maxTokens: 200 });
     await firstStarted;
     assert.equal(loop.pause(), true);
     const result = await resultPromise;
 
-    assert.equal(queryCount, 2);
+    assert.equal(result.success, true);
+    assert.deepEqual(events, unavailableDetail ? [
+      'query',
+      '일시정지됨',
+      '예산 적용 불가',
+      `토큰 예산 적용 불가: ${unavailableDetail} 예산 없이 계속하려면 재개하세요.`,
+      'query',
+    ] : ['query', '일시정지됨', 'query']);
+    const expectedTokens = 50 + (abortedResult?.usage?.totalTokens ?? 0);
     assert.equal(result.metrics.steps, 1);
     assert.equal(result.metrics.tokenReports, 1);
-    assert.equal(result.metrics.totalTokens, 150);
+    assert.equal(result.metrics.totalTokens, expectedTokens);
     const recordedSteps = metricsEvents.at(-1).steps;
     assert.equal(recordedSteps.length, 1);
     assert.equal(recordedSteps[0].step, 1);
-    assert.equal(recordedSteps[0].usage.totalTokens, 150);
+    assert.equal(recordedSteps[0].usage.totalTokens, expectedTokens);
   } finally {
     globalThis.chrome = previousChrome;
   }
-});
+}
+
+test('pause and resume reuses step metrics when the same step is queried again', () =>
+  checkPausedQueryUsage({ id: 'paused-query', usage: { inputTokens: 100, totalTokens: 100 } }));
+
+test('resuming a sent query without an abort result requires budget-unavailable confirmation', () =>
+  checkPausedQueryUsage(undefined, 'CLI가 토큰 사용량을 보고하지 않았습니다.'));
+
+test('resuming a sent query with partial abort usage requires budget-unavailable confirmation', () =>
+  checkPausedQueryUsage({ id: 'paused-query', usage: { inputTokens: 100 } }, 'CLI가 토큰 사용량을 일부만 보고했습니다.'));
