@@ -97,7 +97,8 @@ export function normalizeUsage(raw) {
   if (Number.isSafeInteger(raw.total_tokens) && raw.total_tokens >= 0) {
     usage.totalTokens = raw.total_tokens;
   } else if (Number.isSafeInteger(raw.input_tokens) && raw.input_tokens >= 0 &&
-    Number.isSafeInteger(raw.output_tokens) && raw.output_tokens >= 0) {
+    Number.isSafeInteger(raw.output_tokens) && raw.output_tokens >= 0 &&
+    Number.isSafeInteger(raw.thinking_tokens) && raw.thinking_tokens >= 0) {
     usage.totalTokens = usage.inputTokens + usage.outputTokens + usage.thinkingTokens;
   }
   return usage;

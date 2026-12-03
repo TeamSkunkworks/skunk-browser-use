@@ -4,6 +4,7 @@ import { spawn } from 'node:child_process';
 import os from 'node:os';
 import { PAUSE_ABORT_REASON } from '../bridge/agent-process.js';
 import { codexBackend } from '../bridge/codex-backend.js';
+import { AgySession } from '../bridge/agy-session.js';
 import { buildObservation } from '../bridge/agy-client.js';
 import { AgentLoop, describeRunResult, isScheduledRiskAllowed, PAGE_UNCONTROLLABLE, PAGE_UNREADABLE } from '../extension/agent/agent-loop.js';
 
@@ -1422,6 +1423,36 @@ test('CLI token budget distinguishes absent, partial, and zero usage on successf
       await transport.close();
     }
   }
+});
+
+test('scheduled runs stop when agy reports input and output tokens without thinking or total tokens', async () => {
+  setupMockChrome([{ id: 128, url: 'https://store.example.com/items', title: 'Store' }]);
+  const session = new AgySession({ agyPath: 'agy' });
+  const logs = [];
+  let queries = 0;
+  const loop = new AgentLoop({
+    cdpController: new MockCdpController(),
+    isScheduled: true,
+    maxTokens: 100,
+    onStepLog: (entry) => logs.push(entry),
+  });
+  const result = await loop.start({
+    goal: 'Open the item', targetTabId: 128,
+    bridgeClient: {
+      async queryAction() {
+        if (++queries > 1) return { success: true, action: { action: 'done', message: '완료했습니다.' } };
+        const usage = session.readTurnUsage({
+          event: 'result',
+          result: { usage: { input_tokens: 5, output_tokens: 2 } },
+        });
+        return { success: true, action: { action: 'click', ref: 2 }, usage };
+      },
+      stop() {},
+    },
+  });
+  assert.equal(result.success, false);
+  assert.equal(queries, 1);
+  assert.match(logs.find(({ status }) => status === '예산 적용 불가')?.reason ?? '', /일부만 보고했습니다/);
 });
 
 for (const completedBeforePause of [0, 1]) {
