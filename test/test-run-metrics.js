@@ -9,27 +9,28 @@ import { AgentLoop } from '../extension/agent/agent-loop.js';
 test('partial usage survives retries, totals and history without manufacturing token counts', () => {
   const first = createStepMetric(1);
   const second = createStepMetric(2);
-  applyBridgeMetrics(first, { usage: { inputTokens: 25, outputTokens: 0, totalTokens: 25 } });
-  accumulateBridgeMetrics(first, { usage: { inputTokens: 7, cacheReadTokens: 2, totalTokens: 7 } });
+  applyBridgeMetrics(first, { usage: { inputTokens: 25, cacheReadTokens: 5, cacheWriteTokens: 2, totalInputTokens: 32, outputTokens: 0, totalTokens: 32 } });
+  accumulateBridgeMetrics(first, { usage: { inputTokens: 7, cacheReadTokens: 2, cacheWriteTokens: 3, totalInputTokens: 12, totalTokens: 7 } });
   applyBridgeMetrics(second, { usage: { thinkingTokens: null } });
 
-  assert.deepEqual(first.usage, { inputTokens: 32, outputTokens: 0, totalTokens: 32, cacheReadTokens: 2 });
+  assert.deepEqual(first.usage, { inputTokens: 32, cacheReadTokens: 7, cacheWriteTokens: 5, totalInputTokens: 44, outputTokens: 0, totalTokens: 39 });
   assert.equal(second.usage, null);
   const steps = [first, second];
   const totals = summarizeRunMetrics(steps);
   assert.equal(totals.tokenReports, 1);
   assert.ok(!('thinkingTokens' in totals));
   const metrics = { steps, totals };
-  const breakdown = '입력: 32 · 출력: 0 · 캐시 읽기: 2';
+  const breakdown = '미캐시 입력: 32 · 캐시 읽기: 7 · 캐시 쓰기: 5 · 전체 입력: 44 · 출력: 0';
   const table = metricsTableRows(metrics);
   assert.deepEqual(table.tokenBreakdowns, [breakdown, '']);
   assert.equal(table.totalTokenBreakdown, breakdown);
-  assert.deepEqual(table.body.map((row) => row.at(-1)), ['32', '–']);
-  assert.equal(table.foot.at(-1), '32');
+  assert.deepEqual(table.body.map((row) => row.at(-1)), ['39', '–']);
+  assert.equal(table.foot.at(-1), '39');
 
   const record = buildTurnRecord({ metrics });
   assert.ok(!('thinkingTokens' in record.metrics.steps[0].usage));
   assert.ok(!('thinkingTokens' in record.metrics.totals));
+  assert.equal(second.usage, null);
 });
 
 test('a real zero is shown and counted, but a missing total remains unavailable', () => {
@@ -48,7 +49,8 @@ test('a real zero is shown and counted, but a missing total remains unavailable'
 });
 
 test('step and total token details follow the current display language', () => {
-  const usage = { inputTokens: 42, outputTokens: 0, thinkingTokens: 7, cacheReadTokens: 2, totalTokens: 51 };
+
+  const usage = { inputTokens: 42, outputTokens: 0, thinkingTokens: 7, cacheReadTokens: 2, cacheWriteTokens: 3, totalInputTokens: 47, totalTokens: 51 };
   const metrics = {
     steps: [{ step: 1, usage }, { step: 2, usage: null }],
     totals: { tokenReports: 1, ...usage },
@@ -56,13 +58,65 @@ test('step and total token details follow the current display language', () => {
   setLocale('en');
   try {
     const rows = metricsTableRows(metrics);
-    const expected = 'Input: 42 · Output: 0 · Thinking: 7 · Cache read: 2';
+    const expected = 'Uncached input: 42 · Cache read: 2 · Cache write: 3 · Total input: 47 · Output: 0 · Thinking: 7';
     assert.deepEqual(rows.tokenBreakdowns, [expected, '']);
     assert.equal(rows.totalTokenBreakdown, expected);
     assert.equal(rows.foot[0], 'Total');
   } finally {
     setLocale('ko');
   }
+});
+
+test('the token budget uses totalTokens rather than uncached input alone', async (t) => {
+  const previousChrome = globalThis.chrome;
+  t.after(() => { globalThis.chrome = previousChrome; });
+  const tab = { id: 1, windowId: 1, url: 'https://example.com', title: 'Example', active: true };
+  globalThis.chrome = {
+    tabs: {
+      get: async () => tab,
+      query: async () => [tab],
+      update: async () => tab,
+    },
+  };
+  let queryCount = 0;
+  const logs = [];
+  const loop = new AgentLoop({
+    cdpController: {
+      async takeSnapshot() {
+        return { url: tab.url, title: tab.title, visibleText: 'Hello', interactiveElements: [] };
+      },
+    },
+    isScheduled: true,
+    maxTokens: 130,
+    onStepLog: (log) => logs.push(log),
+  });
+  const result = await loop.start({
+    goal: 'Budget test',
+    targetTabId: tab.id,
+    vision: false,
+    isScheduled: true,
+    maxTokens: 130,
+    bridgeClient: {
+      async queryAction() {
+        queryCount++;
+        return {
+          success: true,
+          action: { action: 'click', ref: 1 },
+          usage: {
+            inputTokens: 46, cacheReadTokens: 24, cacheWriteTokens: 30, totalInputTokens: 100,
+            outputTokens: 30, totalTokens: 130,
+          },
+        };
+      },
+      stop() {},
+    },
+  });
+  assert.equal(result.success, false);
+  assert.equal(queryCount, 1);
+  assert.equal(loop.totalTokens, 130);
+  assert.equal(loop.stepMetrics.at(-1).usage.inputTokens, 46);
+  assert.equal(loop.stepMetrics.at(-1).usage.totalTokens, 130);
+  assert.equal(logs.at(-1).status, '토큰 초과');
 });
 
 test('aborted query delivers late action_result usage once without delaying abort', async () => {

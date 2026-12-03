@@ -29,6 +29,32 @@ test('classifies sessions and keeps missing timing values distinct from zero', a
   assert.ok(!formatSummary(result).includes('PRIVATE_CONTENT'));
 });
 
+test('reports comparable token fields separately for each backend and model', async () => {
+  const codexUsage = {
+    inputTokens: 40, cacheReadTokens: 20, cacheWriteTokens: 10, totalInputTokens: 70,
+    outputTokens: 15, thinkingTokens: 5, totalTokens: 85,
+  };
+  const claudeUsage = {
+    inputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0, totalInputTokens: 100,
+    outputTokens: 25, thinkingTokens: 10, totalTokens: 125,
+  };
+  const lines = [
+    event(1, 'stdin.preamble', 0), event(1, 'stdin.observation', 1),
+    action(1, 2, 'click', { backend: 'codex', model: 'gpt-5.4', usage: codexUsage }),
+    event(1, 'stdin.preamble', 3, { runId: 'claude' }), event(1, 'stdin.observation', 4, { runId: 'claude' }),
+    action(1, 5, 'click', { runId: 'claude', backend: 'claude', model: 'sonnet', usage: claudeUsage }),
+  ];
+  const result = await summarize(lines);
+  const codex = result.backendGroups.find((group) => group.backend === 'codex');
+  const claude = result.backendGroups.find((group) => group.backend === 'claude');
+  assert.equal(codex.inputTokens.median, 40);
+  assert.equal(claude.inputTokens.median, 100);
+  const output = formatSummary(result);
+  assert.match(output, /백엔드\t모델\t종류\t스텝\t미캐시 입력\t캐시 읽기\t캐시 쓰기\t전체 입력/);
+  assert.match(output, /codex\tgpt-5\.4\tfirst\t1/);
+  assert.match(output, /claude\tsonnet\tfirst\t1/);
+});
+
 test('excludes done, retries, missing observations and invalid timestamps', async () => {
   const result = await summarize(['{', 'null', event(1, 'stdin.observation', 0), action(1, 2, 'done'),
     event(2, 'stdin.observation', 3), event(2, 'stdin.retry', 4), action(2, 5),
@@ -246,7 +272,7 @@ test('measure skips the rotated log on request so a restarted measurement does n
   }
 });
 
-test('run usage sums each reported attempt across plans, retries, corrections and done', (t) => {
+test('run usage sums reported attempts by backend and model without filling missing token fields', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-usage-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const file = path.join(dir, 'dev.jsonl');
@@ -254,9 +280,15 @@ test('run usage sums each reported attempt across plans, retries, corrections an
   const write = (requestId, kind, data, extra = {}) => devLog('fixture', 'PRIVATE_CONTENT', {
     requestId, kind, data, step: 1, runId: 'run', toConsole: false, ...extra,
   }, env);
-  const attempt = (requestId, number, revives, tokens, success = true) => write(
+  const attempt = (requestId, number, revives, tokens, success = true, backend = 'codex', model = 'gpt-5.4') => write(
     requestId, 'query.attempt', { revives, success },
-    { attempt: number, usage: tokens === null ? null : { totalTokens: tokens, inputTokens: tokens } },
+    {
+      attempt: number, backend, model,
+      usage: tokens === null ? null : {
+        totalTokens: tokens, totalInputTokens: tokens, inputTokens: tokens, cacheReadTokens: 0,
+        cacheWriteTokens: 0, outputTokens: 0, thinkingTokens: 0,
+      },
+    },
   );
   write('plan', 'query.start', { phase: 'plan' });
   attempt('plan', 1, 0, 10);
@@ -271,7 +303,7 @@ test('run usage sums each reported attempt across plans, retries, corrections an
   write('action', 'error', undefined, { usage: { totalTokens: 50 } });
   write('action', 'query.result', { success: false });
   write('correction', 'query.start', { phase: 'correction' });
-  attempt('correction', 1, 0, 40);
+  attempt('correction', 1, 0, 40, true, 'claude', 'sonnet');
   write('correction', 'query.result', { success: true });
   write('done', 'query.start', { phase: 'action' });
   attempt('done', 1, 0, 50);
@@ -281,8 +313,10 @@ test('run usage sums each reported attempt across plans, retries, corrections an
   const script = fileURLToPath(new URL('../scripts/summarize-dev-log.js', import.meta.url));
   const output = execFileSync(process.execPath, [script, file, '--run-usage'], { encoding: 'utf8' });
   assert.match(output, /50\.0% \(1\/2\)/);
-  assert.match(output, /^"run" \| 예 \| 75\.0% \(3\/4\) \| 6 \| 1 \| 1 \| 150 \| 150 \| N\/A \| N\/A \| N\/A$/m);
-  assert.match(output, /^"other" \| 아니요 \| 0\.0% \(0\/1\) \| 0 \| 0 \| 1 \| N\/A/m);
+  assert.match(output, /^"run" \| 예 \| 75\.0% \(3\/4\) \| 6 \| 1 \| 1$/m);
+  assert.match(output, /^"run" \| codex \| gpt-5\.4 \| 5 \| 110 \(4\/5\) \| 110 \(4\/5\)/m);
+  assert.match(output, /^"run" \| claude \| sonnet \| 1 \| 40 \(1\/1\) \| 40 \(1\/1\)/m);
+  assert.match(output, /^"other" \| 아니요 \| 0\.0% \(0\/1\) \| 0 \| 0 \| 1$/m);
   assert.doesNotMatch(output, /PRIVATE_CONTENT/);
 });
 

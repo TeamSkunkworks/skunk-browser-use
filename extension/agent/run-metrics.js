@@ -1,6 +1,6 @@
 import { t } from '../i18n.js';
 
-const USAGE_KEYS = ['inputTokens', 'outputTokens', 'thinkingTokens', 'cacheReadTokens', 'totalTokens'];
+const USAGE_KEYS = ['inputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'totalInputTokens', 'outputTokens', 'thinkingTokens', 'totalTokens'];
 const TIMING_KEYS = ['snapshotMs', 'captureWaitMs', 'queryMs', 'queueMs', 'sessionMs', 'modelMs', 'actionMs', 'settleMs'];
 
 function finiteOr(value, fallback = 0) {
@@ -107,9 +107,11 @@ function tokenBreakdown(usage) {
   if (!usage) return '';
   const fields = [];
   if (Number.isFinite(usage.inputTokens)) fields.push(t('metrics.inputTokens', { count: usage.inputTokens }));
+  if (Number.isFinite(usage.cacheReadTokens)) fields.push(t('metrics.cacheReadTokens', { count: usage.cacheReadTokens }));
+  if (Number.isFinite(usage.cacheWriteTokens)) fields.push(t('metrics.cacheWriteTokens', { count: usage.cacheWriteTokens }));
+  if (Number.isFinite(usage.totalInputTokens)) fields.push(t('metrics.totalInputTokens', { count: usage.totalInputTokens }));
   if (Number.isFinite(usage.outputTokens)) fields.push(t('metrics.outputTokens', { count: usage.outputTokens }));
   if (Number.isFinite(usage.thinkingTokens)) fields.push(t('metrics.thinkingTokens', { count: usage.thinkingTokens }));
-  if (Number.isFinite(usage.cacheReadTokens)) fields.push(t('metrics.cacheReadTokens', { count: usage.cacheReadTokens }));
   return fields.join(' · ');
 }
 

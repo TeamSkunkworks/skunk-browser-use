@@ -11,12 +11,6 @@ const DISABLED_FEATURES = [
   'shell_tool', 'unified_exec', 'shell_snapshot', 'apps', 'plugins', 'hooks', 'view_image',
   'browser_use', 'computer_use', 'multi_agent', 'multi_agent_v2', 'skill_search', 'skill_mcp_dependency_install',
 ];
-const USAGE_FIELDS = [
-  ['inputTokens', 'input_tokens'],
-  ['outputTokens', 'output_tokens'],
-  ['thinkingTokens', 'reasoning_output_tokens'],
-  ['cacheReadTokens', 'cached_input_tokens'],
-];
 const rejectedApiKeys = new Map();
 function advanceTomlStringState(line, quote = '') {
   let activeQuote = quote;
@@ -249,16 +243,33 @@ async function checkStatus({ cli }) {
 function turnUsage(snapshot, previous) {
   if (!snapshot) return undefined;
   const usage = {};
-  for (const [key, source] of USAGE_FIELDS) {
+  const delta = (source) => {
     const current = snapshot[source];
-    const baseline = previous?.[source] ?? 0;
-    if (!Number.isSafeInteger(current) || current < 0 || !Number.isSafeInteger(baseline) || baseline < 0) continue;
-    if (current < baseline) return undefined;
-    usage[key] = current - baseline;
+    if (!Number.isSafeInteger(current) || current < 0) return undefined;
+    if (!previous) return current;
+    const baseline = previous[source];
+    if (!Number.isSafeInteger(baseline) || baseline < 0) return undefined;
+    if (current < baseline) return null;
+    return current - baseline;
+  };
+  const input = delta('input_tokens');
+  if (input === null) return undefined;
+  for (const [key, source] of [
+    ['outputTokens', 'output_tokens'],
+    ['thinkingTokens', 'reasoning_output_tokens'],
+    ['cacheReadTokens', 'cached_input_tokens'],
+    ['cacheWriteTokens', 'cache_write_input_tokens'],
+  ]) {
+    const value = delta(source);
+    if (value === null) return undefined;
+    if (value !== undefined) usage[key] = value;
   }
-  if (usage.inputTokens !== undefined && usage.outputTokens !== undefined) {
-    usage.totalTokens = usage.inputTokens + usage.outputTokens;
+  if (input !== undefined) usage.totalInputTokens = input;
+  if (input !== undefined && Number.isSafeInteger(usage.cacheReadTokens) && Number.isSafeInteger(usage.cacheWriteTokens)) {
+    const uncachedInput = input - usage.cacheReadTokens - usage.cacheWriteTokens;
+    if (uncachedInput >= 0) usage.inputTokens = uncachedInput;
   }
+  if (input !== undefined && usage.outputTokens !== undefined) usage.totalTokens = input + usage.outputTokens;
   return Object.keys(usage).length ? usage : undefined;
 }
 

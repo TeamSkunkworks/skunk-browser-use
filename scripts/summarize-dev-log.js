@@ -6,7 +6,8 @@ import { REANCHOR_TURN_LIMIT } from '../bridge/agy-session.js';
 
 const navigation = new Set(['switch_tab', 'new_tab', 'close_tab', 'history', 'navigate']);
 const numeric = (value) => typeof value === 'number' && Number.isFinite(value) && value >= 0;
-const tokenKeys = ['tokens', 'inputTokens', 'cacheReadTokens'];
+const tokenKeys = ['tokens', 'inputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'totalInputTokens', 'outputTokens', 'totalTokens'];
+const usageMetricKeys = ['inputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'totalInputTokens', 'outputTokens', 'tokens', 'totalTokens'];
 
 export function statistics(values) {
   const sorted = values.filter(numeric).sort((a, b) => a - b);
@@ -23,16 +24,18 @@ function turnDelta(now, before) {
 function addTurnUsage(ordered, cumulativeUsage) {
   let previous = null;
   for (const step of ordered) {
-    if (step.preamble) previous = { tokens: 0, inputTokens: 0, cacheReadTokens: 0 };
+    if (step.preamble) previous = Object.fromEntries(tokenKeys.map((key) => [key, 0]));
     if (!cumulativeUsage) {
-      step.turn = { tokens: step.tokens, inputTokens: step.inputTokens, cacheReadTokens: step.cacheReadTokens };
+      step.turn = Object.fromEntries(tokenKeys.map((key) => [
+        key,
+        key === 'tokens' ? step.tokens : step.usage?.[key === 'tokens' ? 'thinkingTokens' : key],
+      ]));
       continue;
     }
-    const total = step.retried ? null : {
-      tokens: step.usage ? step.usage.thinkingTokens : step.reasoning ? step.reasoningTokens : previous?.tokens,
-      inputTokens: step.usage?.inputTokens,
-      cacheReadTokens: step.usage?.cacheReadTokens,
-    };
+    const total = step.retried ? null : step.usage ? Object.fromEntries(tokenKeys.map((key) => [
+      key,
+      key === 'tokens' ? step.usage.thinkingTokens : step.usage[key],
+    ])) : step.reasoning ? { tokens: step.reasoningTokens } : null;
     step.turn = Object.fromEntries(tokenKeys.map((key) => [key, total ? turnDelta(total[key], previous?.[key]) : null]));
     previous = total;
   }
@@ -92,8 +95,8 @@ export async function summarize(lines, { since = -Infinity, cumulativeUsage = fa
       step.modelMs = event.timings?.modelMs;
       step.usage = event.usage ?? null;
       step.tokens = event.usage?.thinkingTokens ?? step.reasoningTokens;
-      step.inputTokens = event.usage?.inputTokens;
-      step.cacheReadTokens = event.usage?.cacheReadTokens;
+      step.backend = typeof event.backend === 'string' && event.backend ? event.backend : null;
+      step.model = typeof event.model === 'string' && event.model ? event.model : null;
     }
   }
   const rows = [];
@@ -113,7 +116,10 @@ export async function summarize(lines, { since = -Infinity, cumulativeUsage = fa
       const elapsedMs = step.time - step.observation;
       if (step.time >= since) {
         if (step.action && step.action !== 'done' && step.attempt === 1 && !step.retried && numeric(elapsedMs)) {
-          rows.push({ type, cause, time: step.time, elapsedMs, sessionMs: step.sessionMs, modelMs: step.modelMs, ...step.turn });
+          rows.push({
+            type, cause, time: step.time, elapsedMs, sessionMs: step.sessionMs, modelMs: step.modelMs,
+            backend: step.backend, model: step.model, ...step.turn,
+          });
         } else excluded++;
       }
       if (step.preamble) turns = 0;
@@ -126,6 +132,18 @@ export async function summarize(lines, { since = -Infinity, cumulativeUsage = fa
     const selected = rows.filter((row) => row.type === type);
     return [type, { steps: selected.length, ...Object.fromEntries(['elapsedMs', 'sessionMs', 'modelMs', 'tokens', 'inputTokens', 'cacheReadTokens'].map((key) => [key, statistics(selected.map((row) => row[key]))])) }];
   }));
+  const groupedUsage = new Map();
+  for (const row of rows) {
+    const key = JSON.stringify([row.backend, row.model, row.type]);
+    if (!groupedUsage.has(key)) groupedUsage.set(key, { backend: row.backend, model: row.model, type: row.type, rows: [] });
+    groupedUsage.get(key).rows.push(row);
+  }
+  const backendGroups = [...groupedUsage.values()]
+    .map(({ backend, model, type, rows: selected }) => ({
+      backend, model, type, steps: selected.length,
+      ...Object.fromEntries(usageMetricKeys.map((key) => [key, statistics(selected.map((row) => row[key]))])),
+    }))
+    .sort((a, b) => `${a.backend ?? ''}\0${a.model ?? ''}\0${a.type}`.localeCompare(`${b.backend ?? ''}\0${b.model ?? ''}\0${b.type}`));
   const causes = {};
   for (const row of rows) if (row.cause) causes[row.cause] = (causes[row.cause] || 0) + 1;
   const totalMs = rows.reduce((sum, row) => sum + row.elapsedMs, 0);
@@ -136,18 +154,29 @@ export async function summarize(lines, { since = -Infinity, cumulativeUsage = fa
   const medianGapMs = reanchorMedian === null || reuseMedian === null ? null : reanchorMedian - reuseMedian;
   const times = rows.map((row) => row.time);
   const period = times.length ? { start: new Date(Math.min(...times)).toISOString(), end: new Date(Math.max(...times)).toISOString() } : null;
-  return { groups, causes, excluded, malformed, totalMs, freshMs, freshSteps: fresh.length, steps: rows.length, period, medianGapMs, usageMode: cumulativeUsage ? 'cumulative' : 'per-turn' };
+  return { groups, backendGroups, causes, excluded, malformed, totalMs, freshMs, freshSteps: fresh.length, steps: rows.length, period, medianGapMs, usageMode: cumulativeUsage ? 'cumulative' : 'per-turn' };
 }
 
 export function formatSummary(summary) {
-  const lines = ['첫 시도 성공, done 제외. 시간 단위 ms. 각 지표: n / 중앙값 / p90 / 평균', '종류\t스텝\t관찰→액션\tsessionMs\tmodelMs\t사고 토큰\t입력 토큰\t캐시 읽기 토큰'];
+  const lines = [
+    '첫 시도 성공, done 제외. 시간 단위 ms. 각 지표: n / 중앙값 / p90 / 평균',
+    '종류\t스텝\t관찰→액션\tsessionMs\tmodelMs',
+  ];
   const format = (s) => [s.n, s.median, s.p90, s.mean].map((v) => v === null ? 'N/A' : Number(v.toFixed(1))).join(' / ');
   lines.unshift(`측정 기간(집계 대상 액션, UTC): ${summary.period ? `${summary.period.start} ~ ${summary.period.end}` : 'N/A'}`);
-  for (const [type, group] of Object.entries(summary.groups)) lines.push([type, group.steps, ...['elapsedMs', 'sessionMs', 'modelMs', 'tokens', 'inputTokens', 'cacheReadTokens'].map((key) => format(group[key]))].join('\t'));
+  for (const [type, group] of Object.entries(summary.groups)) lines.push([type, group.steps, ...['elapsedMs', 'sessionMs', 'modelMs'].map((key) => format(group[key]))].join('\t'));
+  lines.push('백엔드·모델별 토큰 (각 지표: n / 중앙값 / p90 / 평균)', '백엔드\t모델\t종류\t스텝\t미캐시 입력\t캐시 읽기\t캐시 쓰기\t전체 입력\t출력\t사고\t전체 토큰');
+  for (const group of summary.backendGroups) {
+    lines.push([
+      group.backend ?? 'N/A', group.model ?? 'N/A', group.type, group.steps,
+      ...usageMetricKeys.map((key) => format(group[key])),
+    ].join('\t'));
+  }
   lines.push(`새 세션: ${summary.freshSteps}/${summary.steps} 스텝, 지연 합 ${summary.freshMs}/${summary.totalMs}ms (${summary.totalMs ? (100 * summary.freshMs / summary.totalMs).toFixed(1) : 'N/A'}%)`, `재앵커링 원인: ${JSON.stringify(summary.causes)}`, `제외 스텝: ${summary.excluded}, 잘못된 JSON 줄: ${summary.malformed}`, '원인은 직전 액션과 관측된 세션 턴 수로 추정합니다. 출처 변경은 기존 로그의 메타데이터만으로 확정할 수 없습니다.');
   lines.push(summary.usageMode === 'cumulative'
     ? '토큰: #452 이전 누적 usage를 턴 증가분으로 환산했습니다. 사고 토큰은 reasoning 기록도 usage도 없는 턴을 직전 누적값과 같다고 봅니다.'
     : '토큰: 턴 증가분으로 기록된 값입니다(#452 이후 기록). #452 이전 기록이면 --cumulative-usage를 붙이세요.');
+  lines.push('토큰 통계는 백엔드와 모델별로 나눕니다. 이전 로그처럼 해당 정보가 없으면 N/A로 묶습니다.');
   lines.push(summary.medianGapMs === null
     ? '재측정 판단: 표본 부족 (재앵커링과 재사용 표본이 모두 필요합니다).'
     : `재앵커링−재사용 중앙값 차이: ${summary.medianGapMs.toFixed(1)}ms, 20초 기준 ${summary.medianGapMs >= 20000 ? '이상' : '미만'}. 버전과 설정이 같은 최신 로그인지 확인한 뒤 비교하세요.`);
@@ -155,7 +184,7 @@ export function formatSummary(summary) {
 }
 
 const queryKinds = new Set(['query.start', 'query.attempt', 'query.result']);
-const usageFields = ['totalTokens', 'inputTokens', 'outputTokens', 'thinkingTokens', 'cacheReadTokens'];
+const usageFields = ['totalInputTokens', 'inputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'outputTokens', 'thinkingTokens', 'totalTokens'];
 
 async function summarizeRunUsage(lines, { since = -Infinity } = {}) {
   const queries = new Map();
@@ -174,7 +203,13 @@ async function summarizeRunUsage(lines, { since = -Infinity } = {}) {
     else if (event.kind === 'query.result') query.result ??= event.data;
     else {
       const key = `${event.data?.revives}:${event.attempt}`;
-      if (!query.attempts.has(key)) query.attempts.set(key, event.usage);
+      if (!query.attempts.has(key)) {
+        query.attempts.set(key, {
+          usage: event.usage,
+          backend: typeof event.backend === 'string' && event.backend ? event.backend : null,
+          model: typeof event.model === 'string' && event.model ? event.model : null,
+        });
+      }
     }
   }
 
@@ -182,7 +217,10 @@ async function summarizeRunUsage(lines, { since = -Infinity } = {}) {
   for (const query of queries.values()) {
     if (query.ts < since) continue;
     if (!runs.has(query.runId)) {
-      runs.set(query.runId, { queries: 0, succeeded: 0, done: false, attempts: 0, unreportedAttempts: 0, incompleteQueries: 0, usage: {} });
+      runs.set(query.runId, {
+        queries: 0, succeeded: 0, done: false, attempts: 0, unreportedAttempts: 0, incompleteQueries: 0,
+        backendUsage: new Map(),
+      });
     }
     const run = runs.get(query.runId);
     run.queries++;
@@ -192,12 +230,25 @@ async function summarizeRunUsage(lines, { since = -Infinity } = {}) {
     }
     run.attempts += query.attempts.size;
     let incomplete = !query.started || !query.result || !query.attempts.size;
-    for (const usage of query.attempts.values()) {
+    for (const attempt of query.attempts.values()) {
+      const key = JSON.stringify([attempt.backend, attempt.model]);
+      if (!run.backendUsage.has(key)) {
+        run.backendUsage.set(key, {
+          backend: attempt.backend,
+          model: attempt.model,
+          attempts: 0,
+          usage: Object.fromEntries(usageFields.map((field) => [field, { sum: 0, count: 0 }])),
+        });
+      }
+      const group = run.backendUsage.get(key);
+      group.attempts++;
       let reported = false;
-      for (const key of usageFields) {
-        if (!numeric(usage?.[key])) continue;
+      for (const field of usageFields) {
+        const value = attempt.usage?.[field];
+        if (!numeric(value)) continue;
         reported = true;
-        run.usage[key] = (run.usage[key] ?? 0) + usage[key];
+        group.usage[field].sum += value;
+        group.usage[field].count++;
       }
       if (!reported) {
         run.unreportedAttempts++;
@@ -213,18 +264,29 @@ function formatRunUsage(runs) {
   const rate = (n, total) => total ? `${(100 * n / total).toFixed(1)}% (${n}/${total})` : 'N/A';
   const rows = [
     `실행 완료율 (브리지에서 done 수락): ${rate([...runs.values()].filter((run) => run.done).length, runs.size)}`,
-    'runId | 완료 | 질의 성공률 | 시도 | 사용량 미보고 시도 | 집계 불완전 질의 | 총 토큰 | 입력 | 출력 | 사고 | 캐시 읽기',
+    'runId | 완료 | 질의 성공률 | 시도 | 사용량 미보고 시도 | 집계 불완전 질의',
   ];
   for (const [runId, run] of runs) {
     rows.push([
       JSON.stringify(runId), run.done ? '예' : '아니요', rate(run.succeeded, run.queries), run.attempts,
-      run.unreportedAttempts, run.incompleteQueries, ...usageFields.map((key) => run.usage[key] ?? 'N/A'),
+      run.unreportedAttempts, run.incompleteQueries,
     ].join(' | '));
+  }
+  rows.push('백엔드·모델별 토큰 합계 (값 뒤 괄호는 보고 건수/시도 건수)', 'runId | 백엔드 | 모델 | 시도 | 전체 입력 | 미캐시 입력 | 캐시 읽기 | 캐시 쓰기 | 출력 | 사고 | 전체 토큰');
+  for (const [runId, run] of runs) {
+    for (const group of run.backendUsage.values()) {
+      rows.push([
+        JSON.stringify(runId), group.backend ?? 'N/A', group.model ?? 'N/A', group.attempts,
+        ...usageFields.map((field) => {
+          const { sum, count } = group.usage[field];
+          return count ? `${sum} (${count}/${group.attempts})` : 'N/A';
+        }),
+      ].join(' | '));
+    }
   }
   if (!runs.size) rows.push('집계할 질의 기록이 없습니다. 이 모드는 query.* 이벤트가 있는 로그를 사용합니다.');
   return rows.join('\n');
 }
-
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const argv = process.argv.slice(2);

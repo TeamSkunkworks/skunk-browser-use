@@ -51,6 +51,11 @@ function turnUsage(raw) {
   if (input !== undefined) usage.inputTokens = input;
   if (output !== undefined) usage.outputTokens = output;
   if (cacheRead !== undefined) usage.cacheReadTokens = cacheRead;
+  if (cacheWrite !== undefined) usage.cacheWriteTokens = cacheWrite;
+  if (input !== undefined && cacheRead !== undefined && cacheWrite !== undefined) {
+    const totalInput = input + cacheRead + cacheWrite;
+    if (Number.isSafeInteger(totalInput)) usage.totalInputTokens = totalInput;
+  }
   if (input !== undefined && output !== undefined) usage.totalTokens = input + (cacheWrite ?? 0) + (cacheRead ?? 0) + output;
   return Object.keys(usage).length ? usage : undefined;
 }
