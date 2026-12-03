@@ -224,13 +224,30 @@ test('shortcut replay is skipped when template values do not map to replay input
     assert.deepEqual(replayInputs, {});
     assert.equal(resolveShortcutReplayPath(template, 'new goal', replayPath, replayInputs), null);
   }
+
+  const partialTemplate = 'run {{input_1|mapped}} to {{recipient|unmapped}}';
+  const partialInputs = shortcutReplayInputs(
+    partialTemplate,
+    { input_1: 'new query', recipient: 'Alice' },
+    ['input_1'],
+  );
+  assert.deepEqual(partialInputs, { input_1: 'new query' });
+  assert.equal(
+    resolveShortcutReplayPath(partialTemplate, 'run new query to Alice', replayPath, partialInputs),
+    null,
+  );
 });
 
-test('shortcut replay remains enabled when the prompt is unchanged or a template value is mapped', () => {
+test('shortcut replay remains enabled when the prompt is unchanged or every template value is mapped', () => {
   const replayPath = { steps: [] };
   assert.equal(resolveShortcutReplayPath('static goal', 'static goal', replayPath), replayPath);
 
-  const replayInputs = shortcutReplayInputs('{{input_1}}', { input_1: 'new goal' }, ['input_1']);
-  assert.deepEqual(replayInputs, { input_1: 'new goal' });
-  assert.equal(resolveShortcutReplayPath('{{input_1}}', 'new goal', replayPath, replayInputs), replayPath);
+  const template = '{{input_1}} {{input_2}}';
+  const replayInputs = shortcutReplayInputs(
+    template,
+    { input_1: 'new goal', input_2: 'today' },
+    ['input_1', 'input_2'],
+  );
+  assert.deepEqual(replayInputs, { input_1: 'new goal', input_2: 'today' });
+  assert.equal(resolveShortcutReplayPath(template, 'new goal today', replayPath, replayInputs), replayPath);
 });

@@ -72,7 +72,9 @@ export function shortcutReplayInputs(template, values = {}, replaySlots = []) {
 }
 
 export function resolveShortcutReplayPath(template, text, replayPath, replayInputs = {}) {
-  if (!replayPath || (text !== template && Object.keys(replayInputs).length === 0)) return null;
+  if (!replayPath || text === template) return replayPath;
+  const { slots, error } = parseShortcutTemplate(template);
+  if (error || slots.length === 0 || slots.some(({ name }) => !Object.hasOwn(replayInputs, name))) return null;
   return replayPath;
 }
 
