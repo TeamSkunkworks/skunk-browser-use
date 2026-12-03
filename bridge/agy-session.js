@@ -14,10 +14,10 @@ import {
   buildSessionPreamble,
   cachedAvailableModels,
   elementDeltaBlock,
-  elementsBlock,
   findAgyPath,
   killProcessTree,
   logFailureLines,
+  observationElementsBlock,
   pageIdentities,
   parseStreamLine,
   reasoningFromStreamEvent,
@@ -33,6 +33,7 @@ import {
   elementLineMap,
   pagePath,
 } from './element-delta.js';
+import { observationEntries } from '../extension/agent/dom-snapshot.js';
 import { IMAGE_ATTACHMENT_SCOPE_MESSAGE, imageAttachmentsAllowed, normalizeExecScope } from '../extension/agent/exec-scope.js';
 import { userImageFileNames } from '../extension/user-images.js';
 import { MODEL_SCREEN_MAX_FRAMES_PER_RUN, modelScreenFrameFits } from '../extension/agent/screen-capture.js';
@@ -422,7 +423,9 @@ export class AgentSession {
     const dropResultSchema = !planOnly && !resultSchemaKey && Boolean(this.resultSchemaKey || previousTurnDiscarded);
     const compactText = Boolean(this.introduced && sameUrl && isInteraction && !previousTurnDiscarded);
     const seenStep = this.introduced ? this.seenStep : null;
-    const keys = pageIdentities({ ...params, compactText });
+    const entries = observationEntries(params?.interactiveElements);
+    const elementText = observationElementsBlock(entries);
+    const keys = pageIdentities({ ...params, compactText }, elementText);
     const textUnchanged = this.introduced && keys.text === this.textKey
       && this.textReuses < PAGE_REUSE_LIMIT
       && !bypassReuse;
@@ -431,8 +434,8 @@ export class AgentSession {
       && this.pageStep === this.textStep
       && this.pageReuses < PAGE_REUSE_LIMIT
       && !bypassReuse;
-    const elementLines = elementLineMap(params?.interactiveElements);
-    const elementDelta = pageUnchanged || previousTurnDiscarded ? null : this.elementDeltaFor(params, elementLines);
+    const elementLines = pageUnchanged ? null : elementLineMap(entries);
+    const elementDelta = pageUnchanged || previousTurnDiscarded ? null : this.elementDeltaFor(params, elementLines, elementText.length);
     const shownLogFailures = bypassReuse ? null : this.shownLogFailures;
     const currentSiteNote = normalizeSiteNotePayload(params?.siteNote);
     let observationSiteNote = null;
@@ -449,7 +452,7 @@ export class AgentSession {
     const attachmentFiles = this.introduced ? [] : userImageFileNames(this.attachments);
     const parts = [{
       kind: 'observation',
-      text: buildObservation({ ...params, mcpAllowedHosts: this.mcpAllowedHosts, compactText, seenStep, pageUnchanged, unchangedSinceStep: this.pageStep, textUnchanged, textSinceStep: this.textStep, elementDelta, screenFile, nativeImages, shownLogFailures, previousTurnDiscarded, siteNote: observationSiteNote, droppedSiteNoteHost, reuseResultSchema, dropResultSchema }),
+      text: buildObservation({ ...params, mcpAllowedHosts: this.mcpAllowedHosts, compactText, seenStep, pageUnchanged, unchangedSinceStep: this.pageStep, textUnchanged, textSinceStep: this.textStep, elementDelta, screenFile, nativeImages, shownLogFailures, previousTurnDiscarded, siteNote: observationSiteNote, droppedSiteNoteHost, reuseResultSchema, dropResultSchema }, elementDelta?.text ?? elementText),
     }];
     if (!this.introduced) {
       let sessionNote;
@@ -528,15 +531,14 @@ export class AgentSession {
     }
   }
 
-  elementDeltaFor(params, elementLines) {
+  elementDeltaFor(params, elementLines, fullLength) {
     if (!this.introduced || !this.elementLines || !elementLines || params?.previousError) return null;
     if (this.elementChain >= ELEMENT_DELTA_CHAIN_LIMIT) return null;
     const path = pagePath(params?.url);
     if (!path || path !== this.elementPath) return null;
-    const diff = diffElementLines(this.elementLines, elementLines);
-    const fullLength = elementsBlock(params.interactiveElements).length;
-    if (elementDeltaBlock(diff).length > fullLength * ELEMENT_DELTA_MAX_RATIO) return null;
-    return { ...diff, sinceStep: this.elementStep };
+    const text = elementDeltaBlock(diffElementLines(this.elementLines, elementLines));
+    if (text.length > fullLength * ELEMENT_DELTA_MAX_RATIO) return null;
+    return { text, sinceStep: this.elementStep };
   }
 
   async retry(previousError, signal, meta, { planOnly = false } = {}) {
