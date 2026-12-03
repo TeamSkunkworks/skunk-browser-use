@@ -2598,7 +2598,7 @@ function finishTurn(turn) {
     applyTranslations(scriptBtn);
     scriptBtn.onclick = () => {
       const script = buildReplayScript(turn.replayPath);
-      if (script) downloadBlob(new Blob([script], { type: 'text/javascript;charset=utf-8' }), `agy-replay-${Date.now()}.spec.js`);
+      if (script) downloadBlob(new Blob([script], { type: 'text/javascript;charset=utf-8' }), `agy-replay-scaffold-${Date.now()}.js`);
     };
     turn.tools.querySelector('.tool-save').after(scriptBtn);
   }
