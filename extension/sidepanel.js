@@ -2853,6 +2853,26 @@ function armInteractiveConfirmNotice(signal) {
   return stop;
 }
 
+let confirmationCardSequence = 0;
+
+function linkConfirmationCardDescription(card) {
+  const id = `confirm-card-${++confirmationCardSequence}`;
+  const title = card.querySelector('.confirm-card-title');
+  const description = card.querySelector('.confirm-card-meta');
+  title.id = `${id}-title`;
+  description.id = `${id}-description`;
+  card.setAttribute('aria-labelledby', title.id);
+  card.setAttribute('aria-describedby', description.id);
+}
+
+function restoreConfirmationFocus(target) {
+  if (target && target !== document.body && target.isConnected && !target.matches(':disabled') && !target.closest('.hidden,[hidden]')) {
+    target.focus();
+    if (document.activeElement === target) return;
+  }
+  promptInput.focus();
+}
+
 function promptUserPlanConfirmation(turn, plan) {
   setTurnStatus(turn, t('plan.waiting'));
   const goalText = secretVault.redact(plan.goalSummary || t('plan.unknown'));
@@ -2863,6 +2883,7 @@ function promptUserPlanConfirmation(turn, plan) {
   );
   const stepsText = plan.estimatedSteps != null ? String(plan.estimatedSteps) : t('plan.unknown');
 
+  const returnFocus = document.activeElement;
   const card = document.createElement('div');
   card.className = 'confirm-card';
   card.setAttribute('role', 'alertdialog');
@@ -2883,11 +2904,13 @@ function promptUserPlanConfirmation(turn, plan) {
       <button type="button" class="btn btn-primary btn-sm" data-decision="approve">${escapeHtml(t('plan.approve'))}</button>
       <button type="button" class="btn btn-secondary btn-sm" data-decision="stop">${escapeHtml(t('plan.stop'))}</button>
     </div>
-    <div class="confirm-card-status hidden"></div>
+    <div class="confirm-card-status hidden" role="status" aria-live="polite" aria-atomic="true"></div>
   `;
 
+  linkConfirmationCardDescription(card);
   turn.cardsContainer.appendChild(card);
   scrollChatToBottom();
+  card.querySelector('[data-decision="stop"]')?.focus();
 
   const buttons = Array.from(card.querySelectorAll('button[data-decision]'));
   const statusEl = card.querySelector('.confirm-card-status');
@@ -2906,6 +2929,7 @@ function promptUserPlanConfirmation(turn, plan) {
       plan?.signal?.removeEventListener('abort', onAbort);
       if (decision === 'paused') {
         card.remove();
+        promptInput.focus();
         resolve(decision);
         return;
       }
@@ -2916,6 +2940,10 @@ function promptUserPlanConfirmation(turn, plan) {
         statusEl.classList.remove('hidden');
       }
       if (decision === 'approve') setTurnStatus(turn, t('plan.running'));
+      card.removeAttribute('role');
+      card.removeAttribute('aria-labelledby');
+      card.removeAttribute('aria-describedby');
+      restoreConfirmationFocus(returnFocus);
       resolve(decision);
     };
     const onAbort = () => settle(plan.signal.reason === 'paused' ? 'paused' : 'stop');
@@ -2931,6 +2959,7 @@ function promptUserPlanConfirmation(turn, plan) {
 }
 
 function promptUserRiskyConfirmation(turn, info) {
+  const returnFocus = document.activeElement;
   setTurnStatus(turn, t('risk.waiting'));
   const actionText = secretVault.redact(info.detail ? `${info.actionLabel} — ${info.detail}` : info.actionLabel);
   const hostText = secretVault.redact(info.targetHost || t('risk.unknown'));
@@ -2955,11 +2984,13 @@ function promptUserRiskyConfirmation(turn, info) {
       ${skipButton}
       <button type="button" class="btn btn-secondary btn-sm" data-decision="stop">${escapeHtml(t('risk.stop'))}</button>
     </div>
-    <div class="confirm-card-status hidden"></div>
+    <div class="confirm-card-status hidden" role="status" aria-live="polite" aria-atomic="true"></div>
   `;
 
+  linkConfirmationCardDescription(card);
   turn.cardsContainer.appendChild(card);
   scrollChatToBottom();
+  (card.querySelector('[data-decision="skip"]') || card.querySelector('[data-decision="stop"]'))?.focus();
 
   const buttons = Array.from(card.querySelectorAll('button[data-decision]'));
   const statusEl = card.querySelector('.confirm-card-status');
@@ -2979,6 +3010,7 @@ function promptUserRiskyConfirmation(turn, info) {
       info?.signal?.removeEventListener('abort', onAbort);
       if (decision === 'paused') {
         card.remove();
+        promptInput.focus();
         resolve(decision);
         return;
       }
@@ -2988,6 +3020,10 @@ function promptUserRiskyConfirmation(turn, info) {
         statusEl.textContent = decisionLabels[decision] || t('risk.resolved');
         statusEl.classList.remove('hidden');
       }
+      card.removeAttribute('role');
+      card.removeAttribute('aria-labelledby');
+      card.removeAttribute('aria-describedby');
+      restoreConfirmationFocus(returnFocus);
       resolve(decision);
     };
     const onAbort = () => settle(info.signal.reason === 'paused' ? 'paused' : 'stop');
