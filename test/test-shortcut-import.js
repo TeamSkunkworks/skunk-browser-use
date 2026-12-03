@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { SchedulerManager } from '../extension/agent/scheduler.js';
 import { saveSettingsImport } from '../extension/settings-transfer.js';
-import { parseShortcutTemplate, resolveShortcutPrompt, shortcutPromptError } from '../extension/shortcut-template.js';
+import { parseShortcutTemplate, resolveShortcutPrompt, shortcutPromptError, shortcutReplayInputs } from '../extension/shortcut-template.js';
 
 class MemoryLocalStorage {
   constructor() {
@@ -206,4 +206,13 @@ test('secret placeholders are not template variables and reach the run unchanged
   assert.equal(shortcutPromptError(template, { scheduled: true }), null);
   assert.deepEqual(resolveShortcutPrompt(template), { ok: true, text: 'login with {{secret:비밀번호}} as guest' });
   assert.deepEqual(resolveShortcutPrompt('{{secret:pw}}'), { ok: true, text: '{{secret:pw}}' });
+});
+
+test('shortcut replay inputs bind only exact non-secret template slots', () => {
+  const template = 'run {{input_1|default query}} {{query|latest}} {{secret:pw}}';
+  assert.deepEqual(
+    shortcutReplayInputs(template, { input_1: '  custom query  ', query: 'unused' }, ['input_1', 'input_2']),
+    { input_1: 'custom query' },
+  );
+  assert.deepEqual(shortcutReplayInputs(template, {}, ['input_1']), { input_1: 'default query' });
 });

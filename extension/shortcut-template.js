@@ -56,6 +56,21 @@ export function resolveShortcutPrompt(template, values = {}) {
   return { ok: true, text: rendered };
 }
 
+export function shortcutReplayInputs(template, values = {}, replaySlots = []) {
+  const { slots, error } = parseShortcutTemplate(template);
+  if (error) return {};
+  const variables = new Map(slots.map((slot) => [slot.name, slot]));
+  const replayInputs = {};
+  for (const name of replaySlots) {
+    if (!/^input_[1-9]\d*$/.test(name)) continue;
+    const variable = variables.get(name);
+    if (!variable) continue;
+    const value = suppliedValue(values, name) || variable.defaultValue;
+    if (typeof value === 'string' && value.trim() !== '') replayInputs[name] = value;
+  }
+  return replayInputs;
+}
+
 export function shortcutPromptError(template, { scheduled = false } = {}) {
   const { slots, error } = parseShortcutTemplate(template);
   if (error) return error;

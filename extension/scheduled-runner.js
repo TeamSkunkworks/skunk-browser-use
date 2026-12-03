@@ -1,6 +1,7 @@
 import { positiveTokenBudget } from './agent/scheduler.js';
 import { formatHistoryExport } from './history-export.js';
-import { resolveShortcutPrompt } from './shortcut-template.js';
+import { replayInputSlots } from './agent/replay.js';
+import { resolveShortcutPrompt, shortcutReplayInputs } from './shortcut-template.js';
 import { evaluateWatchCondition, readWatchedSnapshot } from './scheduled-watch.js';
 
 const SECRET_PLACEHOLDER = /\{\{\s*secret:[^{}]*\}\}/;
@@ -230,6 +231,10 @@ export function createScheduledRunner({
   }
 
   async function submitScheduledRun(shortcut, shortcutId, text, { onStarted, onRefused }) {
+    const replayPath = shortcut.replayPath && !shortcut.resultSchema ? shortcut.replayPath : null;
+    const replayInputs = replayPath
+      ? shortcutReplayInputs(shortcut.prompt, {}, replayInputSlots(replayPath))
+      : {};
     const maxTokens = positiveTokenBudget(shortcut.maxTokens);
     const closeTabsOnSuccess = shortcut.closeTabsOnSuccess === true;
     let finishedRun = null;
@@ -240,7 +245,7 @@ export function createScheduledRunner({
       ...(shortcut.allowRisky === true ? { allowRisky: true } : {}),
       notifyOnChangeOnly: shortcut.notifyOnChangeOnly === true,
       saveOnComplete: shortcut.saveOnComplete === true,
-      ...(shortcut.replayPath && text === shortcut.prompt ? { replayPath: shortcut.replayPath } : {}),
+      ...(replayPath ? { replayPath, replayInputs } : {}),
       ...(shortcut.resultSchema ? { resultSchema: shortcut.resultSchema } : {}),
       shortcutId,
       shortcutTitle: shortcut.title || shortcut.command,

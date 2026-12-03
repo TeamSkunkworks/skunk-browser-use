@@ -20,7 +20,7 @@ import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, rasterizeGifFrames } from './agent/
 import { assignGifObjectUrl, revokeGifObjectUrl, revokeGifUrlsUnder } from './gif-object-url.js';
 import { createSubmitGate, evaluateSubmitPrerequisites } from './submit-gate.js';
 import { slashQuery } from './slash-query.js';
-import { parseShortcutTemplate, resolveShortcutPrompt } from './shortcut-template.js';
+import { parseShortcutTemplate, resolveShortcutPrompt, shortcutReplayInputs } from './shortcut-template.js';
 import { formatBatchRefusalReason, prepareBatchRuns, runBatchSequentially, summarizeBatchOutcome } from './shortcut-batch.js';
 import { headerTabId } from './header-tab.js';
 import { containsSecretReference, createScheduledRunner, notifyInteractiveRunFinished, notifyScheduledRunFinished } from './scheduled-runner.js';
@@ -1925,9 +1925,14 @@ function isUsableReplayValue(value) {
   return text !== '' && !text.includes(MASKED_INPUT) && !MASKED_REPLAY_VALUE.test(text);
 }
 
-function collectReplayInputs(replayPath) {
+function collectReplayInputs(replayPath, linkedInputs = {}) {
   const inputs = {};
   for (const slot of replayInputSlots(replayPath)) {
+    const linkedValue = linkedInputs[slot];
+    if (typeof linkedValue === 'string' && isUsableReplayValue(linkedValue)) {
+      inputs[slot] = linkedValue;
+      continue;
+    }
     const value = window.prompt(t('replay.prompt', { slot }), '');
     if (value === null) return null;
     if (isUsableReplayValue(value)) inputs[slot] = value;
@@ -2069,7 +2074,7 @@ async function prepareAgentSubmit(rawGoal, draft, selectedTabId, options, reques
   const shortcut = draft?.shortcut?.prompt === goal ? draft.shortcut : null;
   const replayPath = draft ? (retry || shortcut?.resultSchema ? null : shortcut?.replayPath) : options.replayPath || null;
   const resultSchema = draft ? (retry || shortcut)?.resultSchema || null : options.resultSchema || null;
-  const replayInputs = replayPath && draft ? collectReplayInputs(replayPath) : options.replayInputs || {};
+  const replayInputs = replayPath && draft ? collectReplayInputs(replayPath, shortcut?.replayInputs) : options.replayInputs || {};
   if (replayInputs === null) return false;
 
   const consumeDraft = draft && draft.prompt === promptInput.value && draft.revision === promptRevision
@@ -3438,9 +3443,10 @@ function selectSlashItem(item) {
 function insertSlashPrompt(text, range, meta) {
   const replayPath = typeof meta === 'string' ? meta : (meta?.replayPath || null);
   const resultSchema = typeof meta === 'object' ? (meta?.resultSchema || null) : null;
+  const replayInputs = typeof meta === 'object' ? (meta?.replayInputs || {}) : {};
   promptInput.setRangeText(text, range.start, range.end, 'end');
   composerShortcut = (replayPath || resultSchema)
-    ? { prompt: String(text || '').trim(), replayPath, resultSchema }
+    ? { prompt: String(text || '').trim(), replayPath, replayInputs, resultSchema }
     : null;
   clearComposerRetry();
   if (!composerShortcut && promptInput.value.trim().length > 0) maybePrepareSession();
@@ -3773,7 +3779,11 @@ function openSlashFill(item, range) {
         error.textContent = resolved.error;
         return;
       }
-      insertSlashPrompt(resolved.text, range, { replayPath: null, resultSchema: item.resultSchema });
+      insertSlashPrompt(resolved.text, range, {
+        replayPath: item.replayPath,
+        replayInputs: shortcutReplayInputs(item.prompt, values, replayInputSlots(item.replayPath)),
+        resultSchema: item.resultSchema,
+      });
       return;
     }
 
