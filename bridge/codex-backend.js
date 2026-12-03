@@ -70,7 +70,7 @@ function resolveAuthStore(cli) {
       continue;
     }
     if (/^\s*\[{1,2}/u.test(line)) break;
-    const assignment = /^\s*cli_auth_credentials_store\s*=\s*(.*?)\s*(?:#.*)?$/u.exec(line);
+    const assignment = /^\s*(?:cli_auth_credentials_store|"cli_auth_credentials_store"|'cli_auth_credentials_store')\s*=\s*(.*?)\s*(?:#.*)?$/u.exec(line);
     if (assignment) {
       const value = /^(?:"([^"]*)"|'([^']*)')$/u.exec(assignment[1]);
       const store = value?.[1] ?? value?.[2];
