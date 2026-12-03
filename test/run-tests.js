@@ -14139,6 +14139,8 @@ async function testFailedTurnKeepsSpentUsageAcrossRevives() {
     assert.strictEqual(created.length, 2, 'the ended session is revived once');
     assert.strictEqual(revived.usage.inputTokens, 1500, 'the failed attempt before the revive is still counted');
     assert.strictEqual(revived.usage.outputTokens, 150);
+    assert.strictEqual(revived.usage.incomplete, true, 'the sent attempt without a result leaves usage incomplete');
+    assert.strictEqual(revived.usage.totalTokens, undefined);
     await closeSession(revivedWs);
 
     useSessions((entry) => {
@@ -14149,6 +14151,8 @@ async function testFailedTurnKeepsSpentUsageAcrossRevives() {
       assert.strictEqual(created.length, 3, 'two revives, then the third ended session is given up');
       assert.strictEqual(err.usage.inputTokens, 3000, 'every failed attempt across all sessions is counted');
       assert.strictEqual(err.usage.outputTokens, 300);
+      assert.strictEqual(err.usage.incomplete, true);
+      assert.strictEqual(err.usage.totalTokens, undefined);
       assert.strictEqual(typeof err.timings.modelMs, 'number');
       return true;
     });
@@ -14868,7 +14872,7 @@ async function testBridgeDevLogJsonlFile() {
 
     const action2 = events.find((e) => e.step === 2 && e.attempt === 2 && e.kind === 'action');
     assert.ok(action2, 'Step 2 attempt 2 action chosen');
-    assert.deepStrictEqual(action2.usage, { inputTokens: 4, outputTokens: 1, thinkingTokens: 1, cacheReadTokens: 2, totalTokens: 6 });
+    assert.deepStrictEqual(action2.usage, { inputTokens: 4, outputTokens: 1, thinkingTokens: 1, cacheReadTokens: 2, incomplete: true });
     assert.strictEqual(action2.text, undefined, 'Structured action data is not duplicated as text');
 
     const { session: session2 } = streamingAgySession([{ output: { action: 'wait', text: 'Ready' } }], { runId: 'run-jsonl-2' });

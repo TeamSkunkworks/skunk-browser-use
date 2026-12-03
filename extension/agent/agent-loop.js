@@ -809,13 +809,13 @@ export class AgentLoop {
     return true;
   }
 
-  async enterPause() {
+  async enterPause(reason = '일시정지됨') {
     if (!this.isRunning || this.isStopped || this.isScheduled) return;
     this.pauseRequested = false;
     this.isPaused = true;
     this.bridgeClient?.pauseRun?.(this.runId);
     this.onPauseStateChange('paused');
-    this.onStatusChange({ status: 'paused', text: '일시정지됨' });
+    this.onStatusChange({ status: 'paused', text: reason });
     const pausedAt = Date.now();
     const rawNote = await new Promise((resolve) => {
       this.pauseWaiter = resolve;
@@ -963,6 +963,42 @@ export class AgentLoop {
     }
   }
 
+  queryTokenTotal(response) {
+    const usage = response?.usage;
+    const tokens = usage?.totalTokens ?? usage?.total_tokens ?? (usage == null ? response?.tokens : undefined);
+    return Number.isSafeInteger(tokens) && tokens >= 0 && !usage?.incomplete ? tokens : null;
+  }
+
+  recordQueryTokens(response, snapshot) {
+    const tokens = this.queryTokenTotal(response);
+    if (tokens !== null) {
+      this.totalTokens += tokens;
+      return '';
+    }
+    return response?.success ? this.reportUnavailableQueryTokens(response, snapshot) : '';
+  }
+
+  reportUnavailableQueryTokens(response, snapshot, step = this.currentStep) {
+    if (!(this.maxTokens > 0)) return '';
+    const detail = response?.usage == null ? 'CLI가 토큰 사용량을 보고하지 않았습니다.' : 'CLI가 토큰 사용량을 일부만 보고했습니다.';
+    const reason = `토큰 예산 적용 불가: ${detail}`;
+    this.onStepLog({
+      step,
+      url: snapshot.url,
+      action: 'budget_unavailable',
+      reason,
+      badge: 'blocked',
+      status: '예산 적용 불가',
+    });
+    return reason;
+  }
+
+  async confirmUnmeteredContinuation(reason) {
+    if (this.isScheduled || this.mcpGoal) return false;
+    await this.enterPause(`${reason} 예산 없이 계속하려면 재개하세요.`);
+    return !this.isStopped;
+  }
+
   tokenBudgetReason() {
     if (!(this.maxTokens > 0 && this.totalTokens >= this.maxTokens)) return '';
     return this.isScheduled
@@ -1091,21 +1127,47 @@ export class AgentLoop {
     this.onMetrics({ steps: this.stepMetrics, totals: this.runMetrics() });
   }
 
+  trackQueryAbort(signal, onSent) {
+    const stepMetric = this.stepMetric;
+    const query = {
+      sent: false,
+      response: undefined,
+      step: this.currentStep,
+      options: {
+        signal,
+        onSent: () => {
+          query.sent = true;
+          onSent?.();
+        },
+        onAbortedResult: (msg) => {
+          query.response = msg;
+          this.recordAbortedQueryMetrics(stepMetric, msg);
+        },
+      },
+    };
+    return query;
+  }
+
+  async pauseAfterQuery(snapshot, query) {
+    await this.enterPause();
+    if (this.isStopped || !query?.sent || this.queryTokenTotal(query.response) !== null) return '';
+    const unavailable = this.reportUnavailableQueryTokens(query.response, snapshot, query.step);
+    return unavailable && !await this.confirmUnmeteredContinuation(unavailable) ? unavailable : '';
+  }
+
   recordAbortedQueryMetrics(stepMetric, msg) {
-    if (!stepMetric || !msg?.usage) return;
+    const tokens = this.queryTokenTotal(msg);
+    if (!stepMetric || (!msg?.usage && tokens === null)) return;
     const queryId = typeof msg.id === 'string' && msg.id ? msg.id : '';
     if (queryId && this.recordedAbortedQueryIds.has(queryId)) return;
     if (!queryId && stepMetric.usage) return;
     accumulateBridgeMetrics(stepMetric, msg);
-    if (!stepMetric.usage) return;
+    if (!stepMetric.usage && tokens === null) return;
     if (queryId) this.recordedAbortedQueryIds.add(queryId);
     if (!this.stepMetrics.includes(stepMetric)) {
       this.stepMetrics.push(stepMetric);
     }
-    const tokens = Number(msg.usage.totalTokens || msg.usage.total_tokens || msg.tokens || 0);
-    if (tokens > 0) {
-      this.totalTokens += tokens;
-    }
+    this.totalTokens += tokens ?? 0;
     this.emitMetrics();
     if (this.finalMetricsRef) {
       Object.assign(this.finalMetricsRef, this.runMetrics());
@@ -1576,7 +1638,11 @@ export class AgentLoop {
             throw new Error('실행 전 계획 승인이 필요합니다.');
           }
           this.restoreStepState(stepBackup);
-          if (planFailure?.paused) await this.enterPause();
+          if (planFailure?.paused) {
+            const unavailable = await this.pauseAfterQuery(snapshot, planFailure.abortedQuery);
+            if (this.isStopped) break;
+            if (unavailable) return this.failStepQuery(snapshot, unavailable);
+          }
           continue;
         }
         const modelFrame = replayAction || this.isStopped || this.pauseRequested ? undefined : await this.captureModelFrame({
@@ -1612,14 +1678,10 @@ export class AgentLoop {
         this.turnAbortController = queryAbortController;
 
         const queryStartedAt = Date.now();
-        const activeStepMetric = this.stepMetric;
+        const query = this.trackQueryAbort(queryAbortController.signal, modelFrame ? () => { this.modelFrames += 1; } : undefined);
         const queryPromise = replayAction ? Promise.resolve({ success: true, action: replayAction }) : this.bridgeClient.queryAction(
           this.buildActionQuery(snapshot, logs, repeat.repeatNote, stepQueryOptions),
-          {
-            signal: queryAbortController.signal,
-            onAbortedResult: (msg) => this.recordAbortedQueryMetrics(activeStepMetric, msg),
-            onSent: modelFrame ? () => { this.modelFrames += 1; } : undefined,
-          },
+          query.options,
         );
         const shotPromise = this.startPanelShot(snapshot);
         let rawBridgeResponse;
@@ -1633,7 +1695,9 @@ export class AgentLoop {
           if (queryAbortController.signal.aborted && queryAbortController.signal.reason === 'paused') {
             shotPromise.discard();
             this.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
-            await this.enterPause();
+            const unavailable = await this.pauseAfterQuery(snapshot, query);
+            if (this.isStopped) break;
+            if (unavailable) return this.failStepQuery(snapshot, unavailable);
             continue;
           }
           await this.waitPanelShot(shotPromise);
@@ -1650,10 +1714,7 @@ export class AgentLoop {
         this.emitMetrics();
         await this.waitPanelShot(shotPromise);
 
-        const tokens = Number(bridgeResponse?.usage?.totalTokens || bridgeResponse?.usage?.total_tokens || bridgeResponse?.tokens || 0);
-        if (tokens > 0) {
-          this.totalTokens += tokens;
-        }
+        const unavailable = replayAction ? '' : this.recordQueryTokens(bridgeResponse, snapshot);
 
         if (this.isStopped) break;
         if (!bridgeResponse.success) {
@@ -1665,7 +1726,19 @@ export class AgentLoop {
           return this.failStepQuery(snapshot, bridgeResponse.error || '행동 결정 실패');
         }
 
+        if (unavailable && rawBridgeResponse.action?.action?.toLowerCase() !== 'done') {
+          if (!await this.confirmUnmeteredContinuation(unavailable)) {
+            if (this.isStopped) break;
+            return this.failStepQuery(snapshot, unavailable);
+          }
+        }
+
         if (document && !await this.observationDocumentMatches(document)) {
+          if (unavailable && rawBridgeResponse.action?.action?.toLowerCase() === 'done' &&
+              !await this.confirmUnmeteredContinuation(unavailable)) {
+            if (this.isStopped) break;
+            return this.failStepQuery(snapshot, unavailable);
+          }
           this.cdpController.clearModelShot?.(this.targetTabId);
           this.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
           continue;
@@ -1701,6 +1774,10 @@ export class AgentLoop {
               answer = checked.answer;
               this.onStatusChange({ status: 'thinking', text: '응답 형식 재요청 중...' });
               let retried;
+              if (unavailable && !this.tokenBudgetReason() && !await this.confirmUnmeteredContinuation(unavailable)) {
+                if (this.isStopped) break;
+                return this.failStepQuery(snapshot, unavailable);
+              }
               try {
                 retried = await this.retryStructuredDone(snapshot, logs, repeat.repeatNote, answer, checked.validation, stepQueryOptions);
               } catch (e) {
@@ -1719,7 +1796,9 @@ export class AgentLoop {
               if (this.isStopped || retried.stopped) break;
               if (retried.paused) {
                 this.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
-                await this.enterPause();
+                const retryUnavailable = await this.pauseAfterQuery(snapshot, retried.abortedQuery);
+                if (this.isStopped) break;
+                if (retryUnavailable) return this.failStepQuery(snapshot, retryUnavailable);
                 continue;
               }
               answer = this.secretVault.redact(retried.answer);
@@ -2691,22 +2770,22 @@ export class AgentLoop {
     const queryAbortController = new AbortController();
     this.turnAbortController = queryAbortController;
     const queryStartedAt = Date.now();
-    const activeStepMetric = this.stepMetric;
+    const query = this.trackQueryAbort(queryAbortController.signal);
     const queryPromise = this.bridgeClient.queryAction(
       this.buildActionQuery(snapshot, logs, repeatNote, {
         ...stepQueryOptions,
         screenshot: undefined,
         resultSchemaError: initialValidation.reason,
       }),
-      {
-        signal: queryAbortController.signal,
-        onAbortedResult: (msg) => this.recordAbortedQueryMetrics(activeStepMetric, msg),
-      },
+      query.options,
     );
     let rawRetryResponse;
     try {
       rawRetryResponse = await this.raceTurnQuery(queryAbortController, queryPromise);
     } catch (e) {
+      if (!this.isStopped && queryAbortController.signal.reason === 'paused') {
+        return { paused: true, abortedQuery: query };
+      }
       if (this.isStopped || this.pauseRequested || e?.aborted || e?.outcome === 'stopped') {
         throw e;
       }
@@ -2718,8 +2797,7 @@ export class AgentLoop {
       accumulateBridgeMetrics(this.stepMetric, retryResponse);
       this.emitMetrics();
     }
-    const tokens = Number(retryResponse?.usage?.totalTokens || retryResponse?.usage?.total_tokens || retryResponse?.tokens || 0);
-    if (tokens > 0) this.totalTokens += tokens;
+    this.recordQueryTokens(retryResponse, snapshot);
     if (this.isStopped) return { stopped: true };
     if (!retryResponse?.success) {
       if (retryResponse?.paused) return { paused: true };
@@ -2791,6 +2869,7 @@ export class AgentLoop {
     const queryAbortController = new AbortController();
     this.turnAbortController = queryAbortController;
     const activeStepMetric = this.stepMetric;
+    const query = this.trackQueryAbort(queryAbortController.signal);
     let bridgeResponse;
     try {
       bridgeResponse = this.secretVault.redact(await this.bridgeClient.queryAction(
@@ -2801,13 +2880,11 @@ export class AgentLoop {
           userNote: normalizeUserNote(this.secretVault.redact(this.pendingUserNote)),
           planOnly: true,
         }),
-        {
-          signal: queryAbortController.signal,
-          onAbortedResult: (msg) => this.recordAbortedQueryMetrics(activeStepMetric, msg),
-        },
+        query.options,
       ));
     } catch (err) {
-      if (this.isStopped || queryAbortController.signal.reason === 'paused') return;
+      if (this.isStopped) return;
+      if (queryAbortController.signal.reason === 'paused') return { paused: true, abortedQuery: query };
       throw err;
     } finally {
       if (this.turnAbortController === queryAbortController) {
@@ -2817,10 +2894,10 @@ export class AgentLoop {
 
     if (this.isStopped) return;
     accumulateBridgeMetrics(activeStepMetric, bridgeResponse);
-    const tokens = Number(bridgeResponse?.usage?.totalTokens || bridgeResponse?.usage?.total_tokens || bridgeResponse?.tokens || 0);
-    if (tokens > 0) this.totalTokens += tokens;
+    const unavailable = this.recordQueryTokens(bridgeResponse, snapshot);
     if (bridgeResponse?.success === false) return bridgeResponse;
     if (this.pauseRequested) return;
+    if (unavailable && !await this.confirmUnmeteredContinuation(unavailable)) return { error: unavailable };
 
     const action = bridgeResponse?.action || {};
     const expectedHosts = Array.isArray(action.expectedHosts)

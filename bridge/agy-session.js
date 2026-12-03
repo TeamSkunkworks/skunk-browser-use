@@ -96,9 +96,13 @@ export function normalizeUsage(raw) {
   for (const [key, source] of USAGE_FIELDS) {
     usage[key] = Number.isFinite(raw[source]) ? raw[source] : 0;
   }
-  usage.totalTokens = Number.isFinite(raw.total_tokens)
-    ? raw.total_tokens
-    : usage.inputTokens + usage.outputTokens + usage.thinkingTokens;
+  if (Number.isSafeInteger(raw.total_tokens) && raw.total_tokens >= 0) {
+    usage.totalTokens = raw.total_tokens;
+  } else if (Number.isSafeInteger(raw.input_tokens) && raw.input_tokens >= 0 &&
+    Number.isSafeInteger(raw.output_tokens) && raw.output_tokens >= 0 &&
+    Number.isSafeInteger(raw.thinking_tokens) && raw.thinking_tokens >= 0) {
+    usage.totalTokens = usage.inputTokens + usage.outputTokens + usage.thinkingTokens;
+  }
   return usage;
 }
 
@@ -109,6 +113,10 @@ export function addUsage(a, b) {
   for (const key of USAGE_KEYS) {
     if (Number.isFinite(a[key]) || Number.isFinite(b[key])) sum[key] = (a[key] || 0) + (b[key] || 0);
   }
+  if (!Number.isFinite(a.totalTokens) || !Number.isFinite(b.totalTokens) || a.incomplete || b.incomplete) {
+    delete sum.totalTokens;
+    sum.incomplete = true;
+  }
   return sum;
 }
 
@@ -117,6 +125,7 @@ function usageSincePrevious(previous, cumulative) {
   if (!previous) return cumulative;
   const delta = {};
   for (const key of USAGE_KEYS) {
+    if (!Number.isFinite(cumulative[key])) continue;
     delta[key] = cumulative[key] >= previous[key] ? cumulative[key] - previous[key] : cumulative[key];
   }
   return delta;
@@ -557,9 +566,15 @@ export class AgentSession {
   async exchange(parts, signal, onWritten, meta, { planOnly = false, imageInput } = {}) {
     const sentAt = Date.now();
     let usage = null;
+    let written = false;
+    let completed = false;
     const timing = { readyAt: 0, startupMs: 0 };
     try {
-      const event = await this.sendTurn(parts, signal, onWritten, meta, imageInput, timing);
+      const event = await this.sendTurn(parts, signal, () => {
+        written = true;
+        onWritten?.();
+      }, meta, imageInput, timing);
+      completed = true;
       usage = this.readTurnUsage(event);
       const reasoning = event?.reasoning || '';
       logReasoning(reasoning, usage, meta, this.runId, this.backend);
@@ -585,7 +600,7 @@ export class AgentSession {
       this.turns += 1;
       return { action, usage, reasoning, startupMs: timing.startupMs, modelMs: Date.now() - Math.max(sentAt, this.initAt, timing.readyAt) };
     } catch (err) {
-      err.usage = usage || err.usage || null;
+      err.usage = usage || err.usage || (written || completed ? { incomplete: true } : null);
       const endedAt = Date.now();
       const failedStartupAt = timing.failedStartupAt;
       err.startupMs = failedStartupAt === undefined ? timing.startupMs : Math.max(0, endedAt - failedStartupAt);
@@ -627,7 +642,7 @@ export class AgentSession {
         else if (this.observedProc && this.observedProc === this.transportIdentity) turn = await this.retry(lastError.message, signal, meta, { planOnly });
         else turn = await this.turn({ ...params, previousError: lastError.message }, signal, meta);
         logAttempt(turn.usage, true);
-        const totalUsage = addUsage(usage, turn.usage);
+        const totalUsage = addUsage(usage, turn.usage ?? (usage ? { incomplete: true } : null));
         const timings = { sessionMs: sessionMs() + startupMs + turn.startupMs, modelMs: modelMs + turn.modelMs };
         const settings = this.modelSettings;
         devLog(`${this.backend} action (step ${params?.step ?? '?'}, attempt ${attempt + 1})`, JSON.stringify(turn.action), {
