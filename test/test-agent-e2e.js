@@ -1220,14 +1220,15 @@ test('Scenarios 25-28: unchanging repetition, cursor reads and read chunk limits
   console.log('OK Scenario 26 passed: Interactive run maxSteps cap enforced');
 });
 
-test('AgentLoop stops querying when the run reaches its time limit', async (t) => {
+test('AgentLoop discards a click returned at the time limit', async (t) => {
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
   setupMockChrome([{ id: 127, url: 'https://store.example.com/items', title: 'Store' }]);
-  const loop = new AgentLoop({ cdpController: new MockCdpController(), maxDurationMs: 1000 });
+  const cdp = new MockCdpController();
+  const loop = new AgentLoop({ cdpController: cdp, maxDurationMs: 1000 });
   const queryAction = t.mock.fn(async () => {
     now += 1000;
-    return { success: true, action: { action: 'snapshot', reason: '현재 화면 확인' } };
+    return { success: true, action: { action: 'click', ref: 2 } };
   });
   const result = await loop.start({
     goal: '상품 목록 확인',
@@ -1238,6 +1239,103 @@ test('AgentLoop stops querying when the run reaches its time limit', async (t) =
   assert.strictEqual(result.outcome, 'paused_time');
   assert.match(result.reason, /최대 실행 시간을 초과했습니다/);
   assert.strictEqual(queryAction.mock.callCount(), 1);
+  assert.deepStrictEqual(cdp.executedActions, []);
+});
+
+test('AgentLoop aborts an outstanding model query at the time limit', { timeout: 2000 }, async (t) => {
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  setupMockChrome([{ id: 127, url: 'https://store.example.com/items', title: 'Store' }]);
+  const cdp = new MockCdpController();
+  const loop = new AgentLoop({ cdpController: cdp, maxDurationMs: 1000 });
+  const response = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  let signal;
+  const run = loop.start({
+    goal: '상품 목록 확인',
+    targetTabId: 127,
+    bridgeClient: {
+      queryAction(_query, options) {
+        signal = options.signal;
+        t.mock.timers.enable({ apis: ['setTimeout'] });
+        started.resolve();
+        return response.promise;
+      },
+    },
+  });
+  await started.promise;
+  t.mock.timers.tick(1000);
+  assert.strictEqual((await run).outcome, 'paused_time');
+  assert.strictEqual(signal.aborted, true);
+  response.resolve({ success: true, action: { action: 'click', ref: 2 } });
+  await response.promise;
+  assert.deepStrictEqual(cdp.executedActions, []);
+});
+
+test('AgentLoop does not query the model after observation exhausts the time limit', async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  setupMockChrome([{ id: 127, url: 'https://store.example.com/items', title: 'Store' }]);
+  const cdp = new MockCdpController();
+  const takeSnapshot = cdp.takeSnapshot.bind(cdp);
+  cdp.takeSnapshot = async (...args) => {
+    const snapshot = await takeSnapshot(...args);
+    now += 1000;
+    return snapshot;
+  };
+  const loop = new AgentLoop({ cdpController: cdp, maxDurationMs: 1000 });
+  const queryAction = t.mock.fn();
+  const result = await loop.start({ goal: '상품 목록 확인', targetTabId: 127, bridgeClient: { queryAction } });
+  assert.strictEqual(result.outcome, 'paused_time');
+  assert.strictEqual(queryAction.mock.callCount(), 0);
+});
+
+test('AgentLoop keeps the completed batch action but sends no further actions at the time limit', async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  setupMockChrome([{ id: 127, url: 'https://store.example.com/items', title: 'Store' }]);
+  const cdp = new MockCdpController();
+  const click = cdp.click.bind(cdp);
+  cdp.click = async (...args) => {
+    await click(...args);
+    now += 1000;
+  };
+  const loop = new AgentLoop({ cdpController: cdp, maxDurationMs: 1000 });
+  const bridgeClient = new MockBridgeClient([{ action: 'batch', actions: [{ action: 'click', ref: 2 }, { action: 'type', ref: 3, text: '상품' }] }]);
+  const result = await loop.start({ goal: '상품 목록 확인', targetTabId: 127, bridgeClient });
+  assert.strictEqual(result.outcome, 'paused_time');
+  assert.deepStrictEqual(cdp.executedActions.map(({ type }) => type), ['click']);
+  assert.strictEqual(loop.history.filter(({ status }) => status === 'success').length, 1);
+});
+
+test('AgentLoop excludes both plan and risky-action approval from the time limit', async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  setupMockChrome([{ id: 127, url: 'https://store.example.com/items', title: 'Store' }]);
+  const cdp = new MockCdpController();
+  const loop = new AgentLoop({
+    cdpController: cdp,
+    maxDurationMs: 1000,
+    previewPlanBeforeRun: true,
+    confirmRiskyActions: true,
+    onConfirmPlan: async () => {
+      now += 2000;
+      return 'approve';
+    },
+    onConfirmRisky: async () => {
+      now += 2000;
+      return 'allow';
+    },
+  });
+  const bridgeClient = new MockBridgeClient([
+    { action: 'done', message: '삭제 버튼 확인' },
+    { action: 'click', ref: 5 },
+    { action: 'done', message: '완료' },
+  ]);
+  const result = await loop.start({ goal: '상품 삭제', targetTabId: 127, bridgeClient });
+  assert.strictEqual(result.success, true);
+  assert.strictEqual(now - loop.runStartedAt, 0);
+  assert.deepStrictEqual(cdp.executedActions.map(({ type, ref }) => [type, ref]), [['click', 5]]);
 });
 
 test('Scenarios 29-30 & Budget: token budget enforces limits while preserving done and failed-turn usage', async () => {
