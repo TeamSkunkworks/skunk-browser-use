@@ -3,6 +3,7 @@ import { runInNewContext } from 'node:vm';
 import { test } from 'node:test';
 import { createScheduledRunner } from '../extension/scheduled-runner.js';
 import { readWatchedDigest, watchDigest, watchTextExpression } from '../extension/scheduled-watch.js';
+import { createScheduledWatchTabRegistry } from '../extension/scheduled-watch-tabs.js';
 import { buildSettingsExport } from '../extension/settings-transfer.js';
 
 const flush = async () => {
@@ -41,6 +42,7 @@ const digestOf = (text = 'header\nprice: 10') => watchDigest(text, 'price');
 const watchShortcut = (schedulePatch = {}, patch = {}) => ({
   id: 'watch-1',
   title: '가격 감시',
+  occurrenceTimestamp: Date.UTC(2026, 10, 10, 9),
   prompt: '가격을 정리해 줘',
   schedule: {
     enabled: true,
@@ -57,12 +59,30 @@ const watchShortcut = (schedulePatch = {}, patch = {}) => ({
 const watchPage = (text, url = 'https://example.com/news') => ({ url, text });
 
 function watchRunner({ saved = [], submit = () => {}, digestText = 'header\nprice: 10', tabs = fakeTabs('https://example.com/news'), readWatchedText = async () => watchPage(digestText), saveWatchDigest = async (id, digest) => { saved.push({ id, digest }); return true; } } = {}) {
+  const pendingRuns = new Map();
   return createScheduledRunner({
     locks: null,
     submit,
     tabs,
     readWatchedText,
     saveWatchDigest,
+    beginWatchRun: async (id, digest, watch, occurrenceTimestamp, previousDigest) => {
+      if (!(await saveWatchDigest(id, digest, watch))) return false;
+      pendingRuns.set(id, { occurrenceTimestamp, previousDigest, started: false });
+      return true;
+    },
+    markWatchRunStarted: async (id, _watch, occurrenceTimestamp) => {
+      const run = pendingRuns.get(id);
+      if (!run || run.occurrenceTimestamp !== occurrenceTimestamp) return false;
+      run.started = true;
+      return true;
+    },
+    finishWatchRun: async (id, watch, occurrenceTimestamp) => {
+      const run = pendingRuns.get(id);
+      if (!run || run.occurrenceTimestamp !== occurrenceTimestamp) return false;
+      pendingRuns.delete(id);
+      return run.started ? true : saveWatchDigest(id, run.previousDigest, watch);
+    },
   });
 }
 
@@ -82,13 +102,22 @@ test('watch read digests the loaded page and closes its tab without URL.canParse
     t.after(() => Object.defineProperty(URL, 'canParse', canParse));
   }
   const tabs = fakeTabs('https://example.com/news');
+  const lifecycle = [];
+  const created = [];
   const digest = await readWatchedDigest({
     url: 'https://example.com/news',
     phrase: 'price',
     tabs,
+    createTab: async (url) => {
+      created.push(url);
+      return tabs.create({ url, active: false });
+    },
+    onTabRemoved: async (id) => lifecycle.push(['removed', id]),
     readText: async () => watchPage('header\nprice: 10', 'https://example.com/latest'),
   });
   assert.equal(digest, digestOf());
+  assert.deepEqual(lifecycle, [['removed', 7]]);
+  assert.deepEqual(created, ['https://example.com/news']);
   assert.deepEqual(tabs.removed, [7]);
 });
 
@@ -100,6 +129,54 @@ test('watch waits for navigation when the initial blank tab reports complete', a
   assert.equal(digest, digestOf('price: 10'));
   assert.equal(calls, 2);
   assert.deepEqual(tabs.removed, [7]);
+});
+test('watch tab ownership is limited to tracked tabs and closed panel owners', async () => {
+  const store = {};
+  const liveOwners = new Set([1, 2, 3]);
+  const openTabs = new Set([101, 102, 103, 201]);
+  const removed = [];
+  const storage = {
+    async get(key) {
+      return { [key]: structuredClone(store[key] || []) };
+    },
+    async set(items) {
+      Object.assign(store, structuredClone(items));
+    },
+  };
+  const tabs = {
+    async get(tabId) {
+      if (!openTabs.has(tabId)) throw new Error('missing');
+      return { id: tabId };
+    },
+    async remove(tabId) {
+      removed.push(tabId);
+      openTabs.delete(tabId);
+    },
+  };
+  const createRegistry = () => createScheduledWatchTabRegistry({
+    storage,
+    tabs,
+    isOwnerActive: async (ownerTabId) => liveOwners.has(ownerTabId),
+  });
+  const registry = createRegistry();
+  assert.equal(await registry.register(201, 4), false);
+  await registry.register(101, 1);
+  await registry.register(102, 2);
+  await registry.register(103, 3);
+  liveOwners.delete(1);
+  await registry.cleanup(1);
+  assert.deepEqual(removed, [101]);
+  assert.deepEqual(store.scheduledWatchTabs, [{ tabId: 102, ownerTabId: 2 }, { tabId: 103, ownerTabId: 3 }]);
+
+  const restarted = createRegistry();
+  liveOwners.delete(3);
+  await restarted.cleanup();
+  assert.deepEqual(removed, [101, 103]);
+  liveOwners.delete(2);
+  await restarted.cleanup(2);
+  assert.deepEqual(removed, [101, 103, 102]);
+  assert.deepEqual(store.scheduledWatchTabs, []);
+  assert.equal(openTabs.has(201), true);
 });
 
 test('watch read rejects a non-text result instead of digesting it', async () => {
@@ -203,9 +280,9 @@ test('run mode records the digest and submits the goal on change', async () => {
     const runner = watchRunner({
       saved,
       digestText: 'header\nprice: 20',
-      submit: (text, opts) => {
+      submit: async (text, opts) => {
         submits.push({ text, opts });
-        opts.onStarted();
+        await opts.onStarted();
       },
     });
     await runAccepted(runner, watchShortcut({ mode: 'run' }, { lastDigest: digestOf(), allowRisky: true }));
@@ -229,9 +306,9 @@ test('a missing price notifies without running, and recovery to a qualifying pri
     const runner = watchRunner({
       saved,
       readWatchedText: async () => watchPage(text),
-      submit: (goal, opts) => {
+      submit: async (goal, opts) => {
         submitted.push(goal);
-        opts.onStarted();
+        await opts.onStarted();
       },
     });
     await new Promise((resolve) => runner.run(watchShortcut(schedule, { lastDigest: digestOf() }), resolve, 19));
@@ -295,8 +372,8 @@ test('a run that throws after starting keeps the new digest', async () => {
     const runner = watchRunner({
       saved,
       digestText: 'header\nprice: 20',
-      submit: (_text, opts) => {
-        opts.onStarted();
+      submit: async (_text, opts) => {
+        await opts.onStarted();
         throw new Error('stream failed');
       },
     });
@@ -401,8 +478,12 @@ test('a failed watch read sends an error notice', async () => {
   });
 });
 
-test('settings export leaves out the watch digest', () => {
-  const exported = buildSettingsExport({}, [watchShortcut({}, { lastDigest: digestOf() })]);
+test('settings export leaves out the watch digest and run marker', () => {
+  const exported = buildSettingsExport({}, [watchShortcut({}, {
+    lastDigest: digestOf(),
+    watchRun: { occurrenceTimestamp: 1, digest: digestOf(), started: true },
+  })]);
   assert.equal(exported.shortcuts.length, 1);
   assert.equal('lastDigest' in exported.shortcuts[0], false);
+  assert.equal('watchRun' in exported.shortcuts[0], false);
 });

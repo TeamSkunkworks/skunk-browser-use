@@ -321,7 +321,10 @@ function upsertShortcut(list, shortcut, now) {
     assignAllowRisky(next, shortcut);
     assignReplayPath(next, shortcut, existing);
     assignResultSchema(next, shortcut);
-    if (watchReset) delete next.lastDigest;
+    if (watchReset) {
+      delete next.lastDigest;
+      delete next.watchRun;
+    }
     list[existingIdx] = next;
   } else {
     const created = {
@@ -533,7 +536,9 @@ export class SchedulerManager {
     const currentTime = now ?? new Date();
     if (!isWithinScheduleWindow(item.schedule, currentTime)) return null;
     const occurrence = dueOccurrence(item.schedule, currentTime);
-    return occurrence !== null && occurrence === queued.occurrenceTimestamp ? item : null;
+    return occurrence !== null && occurrence === queued.occurrenceTimestamp
+      ? { ...item, occurrenceTimestamp: queued.occurrenceTimestamp }
+      : null;
   }
 
   async checkDueSchedulesBody(now, pendingOccurrences) {
@@ -555,6 +560,14 @@ export class SchedulerManager {
 
       const occurrence = dueOccurrence(sched, now);
       if (occurrence === null) continue;
+      if (sched.type === 'watch' && item.watchRun) {
+        if (!item.watchRun.started && !watchStateChanged(sched, item.watchRun.watch)) {
+          if (item.watchRun.previousDigest == null) delete item.lastDigest;
+          else item.lastDigest = item.watchRun.previousDigest;
+        }
+        delete item.watchRun;
+        recoveredWatch = true;
+      }
       pendingOccurrences?.set(item.id, occurrence);
       if (canDispatch) due.push({ ...item, occurrenceTimestamp: occurrence });
     }
@@ -588,7 +601,61 @@ export class SchedulerManager {
     const item = list.find((s) => s.id === shortcutId);
     if (!item || watchStateChanged(item.schedule ?? {}, watch)) return false;
     item.lastDigest = digest;
+    delete item.watchRun;
     await persistShortcuts(list);
     return true;
+  }
+
+  async beginWatchRun(shortcutId, digest, watch, occurrenceTimestamp, previousDigest) {
+    return this.withShortcutLock(() => this.beginWatchRunBody(shortcutId, digest, watch, occurrenceTimestamp, previousDigest));
+  }
+
+  async beginWatchRunBody(shortcutId, digest, watch, occurrenceTimestamp, previousDigest) {
+    if (!Number.isFinite(occurrenceTimestamp)) return false;
+    const list = await this.readShortcutsBody();
+    const item = list.find((s) => s.id === shortcutId);
+    if (!item || watchStateChanged(item.schedule ?? {}, watch) ||
+      (item.lastDigest ?? null) !== (previousDigest ?? null) || item.watchRun) return false;
+    item.lastDigest = digest;
+    item.watchRun = {
+      occurrenceTimestamp,
+      previousDigest: previousDigest ?? null,
+      digest,
+      started: false,
+      watch: { ...watch },
+    };
+    await persistShortcuts(list);
+    return true;
+  }
+
+  async markWatchRunStarted(shortcutId, watch, occurrenceTimestamp) {
+    return this.withShortcutLock(async () => {
+      const list = await this.readShortcutsBody();
+      const item = list.find((s) => s.id === shortcutId);
+      const run = item?.watchRun;
+      if (!item || !run || run.occurrenceTimestamp !== occurrenceTimestamp ||
+        watchStateChanged(item.schedule ?? {}, watch) || watchStateChanged(item.schedule ?? {}, run.watch)) return false;
+      if (!run.started) {
+        run.started = true;
+        await persistShortcuts(list);
+      }
+      return true;
+    });
+  }
+
+  async finishWatchRun(shortcutId, watch, occurrenceTimestamp) {
+    return this.withShortcutLock(async () => {
+      const list = await this.readShortcutsBody();
+      const item = list.find((s) => s.id === shortcutId);
+      const run = item?.watchRun;
+      if (!item || !run || run.occurrenceTimestamp !== occurrenceTimestamp ||
+        watchStateChanged(item.schedule ?? {}, watch) || watchStateChanged(item.schedule ?? {}, run.watch)) return false;
+      if (run.started) return true;
+      if (run.previousDigest == null) delete item.lastDigest;
+      else item.lastDigest = run.previousDigest;
+      delete item.watchRun;
+      await persistShortcuts(list);
+      return true;
+    });
   }
 }

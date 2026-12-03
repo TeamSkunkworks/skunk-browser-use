@@ -449,6 +449,22 @@ const scheduledRunner = createScheduledRunner({
   submit: (prompt, opts) => handleUserSubmit(prompt, { ...opts, silentRefusal: true }),
   validateOccurrence: (shortcut) => scheduler.validateScheduledOccurrence(shortcut),
   saveWatchDigest: (shortcutId, digest, watch) => scheduler.saveWatchDigest(shortcutId, digest, watch),
+  beginWatchRun: (shortcutId, digest, watch, occurrenceTimestamp, previousDigest) =>
+    scheduler.beginWatchRun(shortcutId, digest, watch, occurrenceTimestamp, previousDigest),
+  markWatchRunStarted: (shortcutId, watch, occurrenceTimestamp) =>
+    scheduler.markWatchRunStarted(shortcutId, watch, occurrenceTimestamp),
+  finishWatchRun: (shortcutId, watch, occurrenceTimestamp) =>
+    scheduler.finishWatchRun(shortcutId, watch, occurrenceTimestamp),
+  createWatchTab: async (url, ownerTabId) => {
+    const response = await chrome.runtime.sendMessage({
+      type: 'CREATE_SCHEDULED_WATCH_TAB', url, ownerTabId,
+    });
+    if (!response?.ok || !Number.isInteger(response.tabId)) throw new Error('감시 임시 탭을 등록하지 못했습니다.');
+    return { id: response.tabId };
+  },
+  unregisterWatchTab: (watchTabId) => chrome.runtime.sendMessage({
+    type: 'UNREGISTER_SCHEDULED_WATCH_TAB', watchTabId,
+  }).catch(() => {}),
   readWatchedText: (tabId, selector) => cdpController.withSession(tabId, (target) => cdpController.evaluate(target, watchTextExpression(selector))),
   downloadBlob,
   prepareExport: (value) => secretVault.redact(value),
@@ -1586,7 +1602,6 @@ function prepareSubmitUI(goal, options) {
   currentTurnElements = turn;
 
   setRunningUI(true, { isScheduled: Boolean(options?.isScheduled) });
-  options?.onStarted?.();
 
   return turn;
 }
@@ -2085,6 +2100,7 @@ async function prepareAgentSubmit(rawGoal, draft, selectedTabId, options, reques
   }
   if ((selectedTabId && selectedTargetTabId === selectedTabId) || (retry && consumeDraft)) selectedTargetTabId = null;
   const attachments = images.map(({ mimeType, data }) => ({ mimeType, data }));
+  await options?.onStarted?.();
   runActive = true;
   const turn = prepareSubmitUI(goal, { ...options, attachments, consumeDraft });
   await executeAgentTurn(goal, turn, { ...options, allowedHosts, attachments, replayPath, replayInputs, resultSchema }, request);
