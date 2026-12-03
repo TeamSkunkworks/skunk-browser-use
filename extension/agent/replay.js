@@ -24,14 +24,14 @@ function isSensitivePath(url) {
 
 function safeUrl(value) {
   try {
-    const url = new URL(value);
+    const url = new URL(value.startsWith('//') ? `https:${value}` : value);
     if (isSensitivePath(url)) return null;
     return ['http:', 'https:', 'about:'].includes(url.protocol) && !url.username && !url.password && !url.search && !url.hash ? url.href : null;
   } catch { return null; }
 }
 
 function containsUnsafeUrlText(value) {
-  for (const [match] of value.matchAll(/\b[a-z][a-z\d+.-]*:\/\/[^\s"'`<>]*/gi)) {
+  for (const [match] of value.matchAll(/(?:\b[a-z][a-z\d+.-]*:\/\/|\/\/)[^\s"'`<>]*/gi)) {
     if (!safeUrl(match)) return true;
   }
   return false;

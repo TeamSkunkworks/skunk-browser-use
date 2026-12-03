@@ -57,6 +57,26 @@ test('unsafe URLs embedded in replay target text invalidate the path', () => {
     assert.equal(normalizeReplayPath(replayPath), null);
   }
 
+  for (const [field, url] of [
+    ['name', `//app.example/reset/${token}`],
+    ['label', `Continue to //app.example/reset/${token}`],
+    ['name', `//app.example/inbox?token=${token}`],
+    ['label', `Continue to //app.example/inbox?token=${token}`],
+  ]) {
+    const replayPath = path();
+    replayPath.steps[0].target[field] = url;
+    assert.equal(normalizeReplayPath(replayPath), null);
+    const exported = buildSettingsExport({}, [{ command: '/task', prompt: 'Task', replayPath }]);
+    assert.equal(Object.hasOwn(exported.shortcuts[0], 'replayPath'), false);
+    assert.equal(JSON.stringify(exported).includes(token), false);
+  }
+
+  for (const field of ['name', 'label']) {
+    const replayPath = path();
+    replayPath.steps[0].target[field] = 'Continue to //app.example/inbox';
+    assert.deepEqual(normalizeReplayPath(replayPath), replayPath);
+  }
+
   const replayPath = path();
   replayPath.steps[0].target.label = `Continue to ${ordinaryUrl}`;
   assert.deepEqual(normalizeReplayPath(replayPath), replayPath);
