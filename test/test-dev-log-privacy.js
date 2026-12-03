@@ -10,6 +10,7 @@ import {
   devLogRawFilePath,
   isDevRawMode,
   resetDevLog,
+  setDevLogPermissionRestrictorForTests,
   supportErrorType,
 } from '../bridge/dev-log.js';
 
@@ -17,6 +18,25 @@ const SECRET = 'SECRET_VALUE_9917';
 
 function lines(file) {
   return fs.readFileSync(file, 'utf8').trim().split(/\n/).filter(Boolean).map((line) => JSON.parse(line));
+}
+function fileText(file) {
+  return fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+}
+
+function rawSibling(support) {
+  return support.toLowerCase().endsWith('.jsonl')
+    ? `${support.slice(0, -'.jsonl'.length)}.raw.jsonl`
+    : `${support}.raw.jsonl`;
+}
+
+function trySymlink(target, linkPath, type) {
+  try {
+    fs.symlinkSync(target, linkPath, type);
+    return true;
+  } catch (err) {
+    if (['EPERM', 'ENOTSUP', 'EACCES', 'EINVAL'].includes(err.code)) return false;
+    throw err;
+  }
 }
 
 function assertOwnerOnly(file) {
@@ -182,5 +202,165 @@ test('raw mode without dev mode does not create a log file', () => {
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
     resetDevLog();
+  }
+});
+
+test('raw log aliases of the support file are separated instead of appended', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-alias-'));
+  resetDevLog();
+  try {
+    if (process.platform === 'win32') {
+      const support = path.join(dir, 'case', 'dev.jsonl');
+      fs.mkdirSync(path.dirname(support), { recursive: true });
+      const alias = `${support.slice(0, 1).toLowerCase()}${support.slice(1).toUpperCase()}`;
+      const env = {
+        AGY_BRIDGE_DEV: '1',
+        AGY_BRIDGE_DEV_LOG: support,
+        AGY_BRIDGE_DEV_RAW: '1',
+        AGY_BRIDGE_DEV_RAW_LOG: alias,
+      };
+      assert.equal(devLogRawFilePath(env), rawSibling(support));
+      devLog({ kind: 'stdin.goal', step: 1, runId: 'run', toConsole: false }, SECRET, undefined, env);
+      assert.equal(fileText(support).includes(SECRET), false);
+      assert.equal(fileText(alias).includes(SECRET), false);
+      assert.match(fileText(rawSibling(support)), new RegExp(SECRET));
+      assert.notEqual(fs.statSync(support, { bigint: true }).ino, fs.statSync(rawSibling(support), { bigint: true }).ino);
+    }
+
+    const hardDir = path.join(dir, 'hard');
+    fs.mkdirSync(hardDir);
+    const hardSupport = path.join(hardDir, 'dev.jsonl');
+    const hardAlias = path.join(hardDir, 'alias.jsonl');
+    fs.writeFileSync(hardSupport, '');
+    fs.linkSync(hardSupport, hardAlias);
+    const hardEnv = {
+      AGY_BRIDGE_DEV: '1',
+      AGY_BRIDGE_DEV_LOG: hardSupport,
+      AGY_BRIDGE_DEV_RAW: '1',
+      AGY_BRIDGE_DEV_RAW_LOG: hardAlias,
+    };
+    assert.equal(devLogRawFilePath(hardEnv), rawSibling(hardSupport));
+    devLog({ kind: 'stdin.goal', step: 1, runId: 'run', toConsole: false }, SECRET, undefined, hardEnv);
+    assert.equal(fileText(hardSupport).includes(SECRET), false);
+    assert.match(fileText(rawSibling(hardSupport)), new RegExp(SECRET));
+    assert.notEqual(fs.statSync(hardSupport, { bigint: true }).ino, fs.statSync(rawSibling(hardSupport), { bigint: true }).ino);
+
+    const linkDir = path.join(dir, 'link');
+    fs.mkdirSync(linkDir);
+    const linkSupport = path.join(linkDir, 'dev.jsonl');
+    const linkAlias = path.join(linkDir, 'alias.jsonl');
+    if (trySymlink('dev.jsonl', linkAlias, 'file')) {
+      const linkEnv = {
+        AGY_BRIDGE_DEV: '1',
+        AGY_BRIDGE_DEV_LOG: linkSupport,
+        AGY_BRIDGE_DEV_RAW: '1',
+        AGY_BRIDGE_DEV_RAW_LOG: linkAlias,
+      };
+      assert.equal(devLogRawFilePath(linkEnv), rawSibling(linkSupport));
+      devLog({ kind: 'stdin.goal', step: 1, runId: 'run', toConsole: false }, SECRET, undefined, linkEnv);
+      assert.equal(fileText(linkSupport).includes(SECRET), false);
+      assert.equal(fileText(linkAlias).includes(SECRET), false);
+      assert.match(fileText(rawSibling(linkSupport)), new RegExp(SECRET));
+    }
+
+    const logs = path.join(dir, 'dirlink', 'logs');
+    fs.mkdirSync(logs, { recursive: true });
+    const dirSupport = path.join(logs, 'dev.jsonl');
+    const aliasDir = path.join(dir, 'dirlink', 'alias');
+    if (trySymlink(logs, aliasDir, 'dir')) {
+      const via = path.join(aliasDir, 'dev.jsonl');
+      const dirEnv = {
+        AGY_BRIDGE_DEV: '1',
+        AGY_BRIDGE_DEV_LOG: dirSupport,
+        AGY_BRIDGE_DEV_RAW: '1',
+        AGY_BRIDGE_DEV_RAW_LOG: via,
+      };
+      assert.equal(devLogRawFilePath(dirEnv), rawSibling(dirSupport));
+      if (process.platform === 'win32') {
+        const caseEnv = { ...dirEnv, AGY_BRIDGE_DEV_RAW_LOG: path.join(aliasDir, 'DEV.JSONL') };
+        assert.equal(devLogRawFilePath(caseEnv), rawSibling(dirSupport));
+      }
+      devLog({ kind: 'stdin.goal', step: 1, runId: 'run', toConsole: false }, SECRET, undefined, dirEnv);
+      assert.equal(fileText(dirSupport).includes(SECRET), false);
+      assert.equal(fileText(via).includes(SECRET), false);
+      assert.match(fileText(rawSibling(dirSupport)), new RegExp(SECRET));
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+    resetDevLog();
+  }
+});
+
+test('raw log is skipped when the separated path is still the support file', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-same-'));
+  const support = path.join(dir, 'dev.jsonl');
+  const sibling = rawSibling(support);
+  fs.writeFileSync(support, '');
+  fs.linkSync(support, sibling);
+  const env = {
+    AGY_BRIDGE_DEV: '1',
+    AGY_BRIDGE_DEV_LOG: support,
+    AGY_BRIDGE_DEV_RAW: '1',
+    AGY_BRIDGE_DEV_RAW_LOG: sibling,
+  };
+  const warnings = [];
+  const original = console.warn;
+  console.warn = (...args) => warnings.push(args.join(' '));
+  resetDevLog();
+  try {
+    assert.equal(devLogRawFilePath(env), '');
+    devLog({ kind: 'stdin.goal', step: 1, runId: 'run', toConsole: false }, SECRET, undefined, env);
+    assert.equal(fileText(support).includes(SECRET), false);
+    assert.match(warnings.join('\n'), /Skipping raw log/);
+  } finally {
+    console.warn = original;
+    fs.rmSync(dir, { recursive: true, force: true });
+    resetDevLog();
+  }
+});
+
+test('raw bytes are skipped when owner restriction fails and a later success still restricts', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-acl-'));
+  const logPath = path.join(dir, 'dev.jsonl');
+  const rawPath = path.join(dir, 'dev.raw.jsonl');
+  const env = {
+    AGY_BRIDGE_DEV: '1',
+    AGY_BRIDGE_DEV_LOG: logPath,
+    AGY_BRIDGE_DEV_RAW: '1',
+    AGY_BRIDGE_DEV_RAW_LOG: rawPath,
+  };
+  const seen = [];
+  const warnings = [];
+  const original = console.warn;
+  console.warn = (...args) => warnings.push(args.join(' '));
+  resetDevLog();
+  setDevLogPermissionRestrictorForTests((file) => {
+    const content = fs.readFileSync(file, 'utf8');
+    if (seen.length < 3) assert.equal(content.includes(SECRET), false);
+    seen.push(content);
+    if (seen.length < 3) throw new Error('icacls failed');
+  });
+  try {
+    devLog({ kind: 'stdin.goal', step: 1, runId: 'run', toConsole: false }, SECRET, undefined, env);
+    devLog({ kind: 'stdin.goal', step: 2, runId: 'run', toConsole: false }, SECRET, undefined, env);
+    assert.equal(fileText(rawPath).includes(SECRET), false);
+    assert.equal(fileText(logPath).includes(SECRET), false);
+    assert.equal(seen.length, 2);
+    assert.match(warnings.join('\n'), /Failed to restrict dev log permissions/);
+
+    devLog({ kind: 'stdin.goal', step: 3, runId: 'run', toConsole: false }, SECRET, undefined, env);
+    assert.equal(seen.length, 3);
+    assert.match(fileText(rawPath), new RegExp(SECRET));
+    assertOwnerOnly(rawPath);
+
+    devLog({ kind: 'stdin.goal', step: 4, runId: 'run', toConsole: false }, `${SECRET}-again`, undefined, env);
+    if (process.platform === 'win32') assert.equal(seen.length, 3);
+    else assert.equal(seen.length, 4);
+    assert.match(fileText(rawPath), new RegExp(`${SECRET}-again`));
+    assertOwnerOnly(rawPath);
+  } finally {
+    console.warn = original;
+    resetDevLog();
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

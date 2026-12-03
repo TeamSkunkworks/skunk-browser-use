@@ -31,7 +31,8 @@ const PACKAGE_JSON = new URL('../package.json', import.meta.url);
 const MANIFEST_JSON = new URL('../extension/manifest.json', import.meta.url);
 
 const seenPreambles = new Set();
-const restrictedPaths = new Set();
+const restrictedPaths = new Map();
+let restrictOverride = null;
 let writeWarningLogged = false;
 let permissionWarningLogged = false;
 let rawPathWarned = false;
@@ -55,8 +56,10 @@ export function devLogRawFilePath(env = process.env) {
   const configured = String(env.AGY_BRIDGE_DEV_RAW_LOG || '').trim();
   const requested = configured || (support ? defaultRawSibling(support) : '');
   if (!requested) return '';
-  if (support && path.resolve(requested) === path.resolve(support)) return defaultRawSibling(support);
-  return requested;
+  if (!support || !sameFile(requested, support)) return requested;
+  const sibling = defaultRawSibling(support);
+  if (!sibling || sameFile(sibling, support)) return '';
+  return sibling;
 }
 
 export function devLogMaxBytes(env = process.env) {
@@ -95,6 +98,11 @@ export function resetDevLog() {
   writeWarningLogged = false;
   permissionWarningLogged = false;
   rawPathWarned = false;
+  restrictOverride = null;
+}
+
+export function setDevLogPermissionRestrictorForTests(restrict) {
+  restrictOverride = typeof restrict === 'function' ? restrict : null;
 }
 
 export function printableText(text) {
@@ -296,6 +304,95 @@ function rememberWarningFlags() {
   permissionWarningLogged = permissionWarning.logged;
 }
 
+function foldPath(file) {
+  const resolved = path.resolve(file);
+  if (process.platform !== 'win32') return resolved;
+  return stripWinExtended(resolved).toLocaleLowerCase('en-US');
+}
+
+function stripWinExtended(file) {
+  if (file.startsWith('\\\\?\\UNC\\')) return `\\\\${file.slice(8)}`;
+  if (file.startsWith('\\\\?\\') || file.startsWith('\\\\.\\')) return file.slice(4);
+  return file;
+}
+
+function followLinks(file) {
+  let current = path.resolve(file);
+  const seen = new Set();
+  for (let hop = 0; hop < 40; hop += 1) {
+    const key = foldPath(current);
+    if (seen.has(key)) return current;
+    seen.add(key);
+    let stat;
+    try {
+      stat = fs.lstatSync(current);
+    } catch {
+      return current;
+    }
+    if (!stat.isSymbolicLink()) return current;
+    let target;
+    try {
+      target = fs.readlinkSync(current);
+    } catch {
+      return current;
+    }
+    current = path.resolve(path.dirname(current), target);
+  }
+  return current;
+}
+
+function canonicalPath(file) {
+  let cursor = path.resolve(file);
+  const segments = [];
+  const seen = new Set();
+  while (!seen.has(cursor)) {
+    seen.add(cursor);
+    const parent = path.dirname(cursor);
+    if (parent === cursor) {
+      segments.push(cursor);
+      break;
+    }
+    segments.push(path.basename(cursor));
+    cursor = parent;
+  }
+  segments.reverse();
+  let built = segments[0];
+  for (const segment of segments.slice(1)) built = followLinks(path.join(built, segment));
+  return foldPath(built);
+}
+
+function fileIdentity(file) {
+  try {
+    const stats = fs.statSync(file, { bigint: true });
+    if (stats.ino === 0n) return null;
+    return `${stats.dev}:${stats.ino}`;
+  } catch {
+    return null;
+  }
+}
+
+function sameFile(a, b) {
+  if (!a || !b) return false;
+  if (canonicalPath(a) === canonicalPath(b)) return true;
+  const left = fileIdentity(a);
+  const right = fileIdentity(b);
+  return Boolean(left && right && left === right);
+}
+
+function cachedRestrictionMatches(resolvedPath) {
+  const cached = restrictedPaths.get(resolvedPath);
+  if (!cached) return false;
+  const identity = fileIdentity(resolvedPath);
+  if (identity && identity === cached) return true;
+  restrictedPaths.delete(resolvedPath);
+  return false;
+}
+
+function rememberRestriction(resolvedPath) {
+  const identity = fileIdentity(resolvedPath);
+  if (identity) restrictedPaths.set(resolvedPath, identity);
+}
+
 function restrictWindows(file) {
   const principals = [...new Set([os.userInfo().username, 'SYSTEM'])];
   const grants = principals.flatMap((principal) => ['/grant:r', `${principal}:F`]);
@@ -303,37 +400,68 @@ function restrictWindows(file) {
   if (result.status !== 0) throw new Error((result.stderr || result.stdout || 'icacls failed').trim());
 }
 
-function ensureOwnerOnly(resolvedPath) {
+function restrictToOwner(resolvedPath) {
+  if (restrictOverride) restrictOverride(resolvedPath);
   if (process.platform !== 'win32') {
-    try {
-      if ((fs.statSync(resolvedPath).mode & 0o077) === 0) return;
-      fs.chmodSync(resolvedPath, 0o600);
-    } catch (err) {
-      syncWarningFlags();
-      warnOnce(permissionWarning, `[Bridge][dev] Failed to restrict dev log permissions at ${resolvedPath}: ${err?.message || err}`);
-      rememberWarningFlags();
+    if ((fs.statSync(resolvedPath).mode & 0o077) !== 0) fs.chmodSync(resolvedPath, 0o600);
+    if ((fs.statSync(resolvedPath).mode & 0o077) !== 0) {
+      throw new Error('dev log permissions remained broader than 0600');
     }
     return;
   }
-  if (restrictedPaths.has(resolvedPath)) return;
-  restrictedPaths.add(resolvedPath);
+  restrictWindows(resolvedPath);
+}
+
+function ensureOwnerOnly(resolvedPath) {
+  if (process.platform === 'win32' && cachedRestrictionMatches(resolvedPath)) return true;
+  let created = false;
   try {
-    restrictWindows(resolvedPath);
+    if (!fs.existsSync(resolvedPath)) {
+      const fd = fs.openSync(resolvedPath, 'a', 0o600);
+      fs.closeSync(fd);
+      created = true;
+    }
+    restrictToOwner(resolvedPath);
+    if (process.platform === 'win32') rememberRestriction(resolvedPath);
+    return true;
   } catch (err) {
+    if (created) {
+      try {
+        fs.unlinkSync(resolvedPath);
+      } catch {
+        created = false;
+      }
+    }
     syncWarningFlags();
     warnOnce(permissionWarning, `[Bridge][dev] Failed to restrict dev log permissions at ${resolvedPath}: ${err?.message || err}`);
     rememberWarningFlags();
+    return false;
   }
 }
 
 function appendLine(resolvedPath, serialized, restrict) {
+  if (restrict && !ensureOwnerOnly(resolvedPath)) return;
   const fd = fs.openSync(resolvedPath, 'a', restrict ? 0o600 : 0o644);
   try {
     fs.writeSync(fd, serialized);
   } finally {
     fs.closeSync(fd);
   }
-  if (restrict) ensureOwnerOnly(resolvedPath);
+}
+
+function noteRawSeparation(env, supportPath, rawPath) {
+  if (!isDevRawMode(env) || !supportPath || rawPathWarned) return;
+  const configured = String(env.AGY_BRIDGE_DEV_RAW_LOG || '').trim();
+  const requested = configured || defaultRawSibling(supportPath);
+  const requestedCollides = Boolean(requested) && sameFile(requested, supportPath);
+  const destinationCollides = Boolean(rawPath) && sameFile(rawPath, supportPath);
+  if (!requestedCollides && !destinationCollides) return;
+  rawPathWarned = true;
+  if (rawPath && !destinationCollides) {
+    console.warn(`[Bridge][dev] Raw log path matches the support log. Writing raw entries to ${rawPath} instead.`);
+    return;
+  }
+  console.warn('[Bridge][dev] Raw log path matches the support log. Skipping raw log.');
 }
 
 function writeEntry(filePath, serialized, restrict, maxBytes) {
@@ -424,8 +552,7 @@ export function devLog(titleOrContext, body = '', extraContext, env = process.en
   }
 
   const supportPath = devLogFilePath(env);
-  const rawPath = devLogRawFilePath(env);
-  if (!supportPath && !rawPath) return;
+  if (!supportPath && !devLogRawFilePath(env)) return;
 
   const kind = context.kind || inferKind(title);
   const base = {
@@ -478,12 +605,9 @@ export function devLog(titleOrContext, body = '', extraContext, env = process.en
       rememberWarningFlags();
     }
   }
-  if (!rawPath) return;
-  const configuredRaw = String(env.AGY_BRIDGE_DEV_RAW_LOG || '').trim();
-  if (configuredRaw && supportPath && path.resolve(configuredRaw) === path.resolve(supportPath) && !rawPathWarned) {
-    rawPathWarned = true;
-    console.warn(`[Bridge][dev] Raw log path matches the support log. Writing raw entries to ${rawPath} instead.`);
-  }
+  const rawPath = devLogRawFilePath(env);
+  noteRawSeparation(env, supportPath, rawPath);
+  if (!rawPath || (supportPath && sameFile(rawPath, supportPath))) return;
   try {
     writeEntry(rawPath, `${JSON.stringify(rawEntry)}\n`, true, maxBytes);
   } catch (err) {
