@@ -266,6 +266,136 @@ test('a follow-up in the same chat joins the thread a delayed save creates', asy
   });
 });
 
+test('a follow-up save started while the first save is in flight joins that history thread', async () => {
+  const firstRecordEntered = deferred();
+  const releaseFirstRecord = deferred();
+  const secondSaveStarted = deferred();
+  let recordCalls = 0;
+  const recordedThreadIds = [];
+  await withPanel({
+    onRecord: async (record, index) => {
+      recordCalls += 1;
+      recordedThreadIds[index] = record.threadId ?? null;
+      if (index !== 0) return;
+      firstRecordEntered.resolve();
+      await releaseFirstRecord.promise;
+    },
+  }, async ({ context, store, run }) => {
+    const originalSave = context.saveTurnToHistory;
+    let saves = 0;
+    context.saveTurnToHistory = function (...args) {
+      const pending = originalSave.apply(this, args);
+      saves += 1;
+      if (saves === 2) secondSaveStarted.resolve();
+      return pending;
+    };
+
+    const first = run('첫 질문');
+    await untilEntered(first, firstRecordEntered);
+    const second = run('후속 질문');
+    await untilEntered(second, secondSaveStarted);
+    assert.equal(saves, 2);
+    assert.equal(recordCalls, 1);
+    assert.equal(context.historyThreadId, null);
+    assert.equal(recordedThreadIds[0], null);
+
+    releaseFirstRecord.resolve();
+    await first;
+    const threadId = context.historyThreadId;
+    assert.ok(threadId);
+    await second;
+
+    assert.equal(recordedThreadIds[1], threadId);
+    assert.equal(context.historyThreadId, threadId);
+    assert.deepEqual(goals(await store.get(threadId)), ['첫 질문', '후속 질문']);
+    assert.equal((await store.list()).length, 1);
+  });
+});
+
+test('a follow-up save still finishes when the in-flight save fails', async () => {
+  const firstRecordEntered = deferred();
+  const releaseFirstRecord = deferred();
+  const secondSaveStarted = deferred();
+  await withPanel({
+    onRecord: async (_record, index) => {
+      if (index !== 0) return;
+      firstRecordEntered.resolve();
+      await releaseFirstRecord.promise;
+      throw new Error('quota');
+    },
+  }, async ({ context, store, run }) => {
+    const originalSave = context.saveTurnToHistory;
+    let saves = 0;
+    context.saveTurnToHistory = function (...args) {
+      const pending = originalSave.apply(this, args);
+      saves += 1;
+      if (saves === 2) secondSaveStarted.resolve();
+      return pending;
+    };
+
+    const first = run('첫 질문');
+    await untilEntered(first, firstRecordEntered);
+    const second = run('후속 질문');
+    await untilEntered(second, secondSaveStarted);
+    assert.equal(saves, 2);
+    releaseFirstRecord.resolve();
+    await first;
+    await second;
+
+    assert.equal(context.historyThreadId, (await store.list())[0].id);
+    assert.deepEqual(goals(await store.get(context.historyThreadId)), ['후속 질문']);
+    assert.equal((await store.list()).length, 1);
+  });
+});
+
+test('a new chat save does not join an in-flight save from the previous chat', async () => {
+  const firstRecordEntered = deferred();
+  const releaseFirstRecord = deferred();
+  const secondSaveStarted = deferred();
+  let recordCalls = 0;
+  const recordedThreadIds = [];
+  await withPanel({
+    onRecord: async (record, index) => {
+      recordCalls += 1;
+      recordedThreadIds[index] = record.threadId ?? null;
+      if (index !== 0) return;
+      firstRecordEntered.resolve();
+      await releaseFirstRecord.promise;
+    },
+  }, async ({ context, store, run }) => {
+    const originalSave = context.saveTurnToHistory;
+    let saves = 0;
+    context.saveTurnToHistory = function (...args) {
+      const pending = originalSave.apply(this, args);
+      saves += 1;
+      if (saves === 2) secondSaveStarted.resolve();
+      return pending;
+    };
+
+    const first = run('이전 질문');
+    await untilEntered(first, firstRecordEntered);
+    context.startNewChat();
+    const second = run('새 질문');
+    await untilEntered(second, secondSaveStarted);
+    assert.equal(saves, 2);
+    assert.equal(recordCalls, 2);
+    assert.equal(recordedThreadIds[1], null);
+    assert.equal(context.chatGeneration, 1);
+
+    releaseFirstRecord.resolve();
+    await first;
+    await second;
+    const newId = context.historyThreadId;
+    assert.ok(newId);
+    const threads = await store.list();
+    assert.equal(threads.length, 2);
+    const oldId = threads.find((entry) => entry.id !== newId).id;
+    assert.deepEqual(goals(await store.get(newId)), ['새 질문']);
+    assert.deepEqual(goals(await store.get(oldId)), ['이전 질문']);
+    assert.equal(context.historyThreadId, newId);
+  });
+});
+
 test('scheduled save does not append to or replace the manual history thread', async () => {
   await withPanel({}, async ({ context, store, run }) => {
     const now = Date.now();
