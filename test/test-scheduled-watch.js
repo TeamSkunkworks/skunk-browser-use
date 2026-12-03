@@ -77,11 +77,11 @@ function watchRunner({ saved = [], submit = () => {}, digestText = 'header\npric
       run.started = true;
       return true;
     },
-    finishWatchRun: async (id, watch, occurrenceTimestamp) => {
+    finishWatchRun: async (id, watch, occurrenceTimestamp, didStart) => {
       const run = pendingRuns.get(id);
       if (!run || run.occurrenceTimestamp !== occurrenceTimestamp) return false;
       pendingRuns.delete(id);
-      return run.started ? true : saveWatchDigest(id, run.previousDigest, watch);
+      return run.started && didStart !== false ? true : saveWatchDigest(id, run.previousDigest, watch);
     },
   });
 }
@@ -382,6 +382,28 @@ test('a run that throws after starting keeps the new digest', async () => {
     assert.deepEqual(saved, [{ id: 'watch-1', digest: digestOf('header\nprice: 20') }]);
     assert.equal(sent.length, 1);
     assert.equal(sent[0].outcome, 'error');
+  });
+});
+
+test('a watch run cancelled after its start marker restores the previous digest', async () => {
+  const saved = [];
+  await withRuntime(async (sent) => {
+    const runner = watchRunner({
+      saved,
+      digestText: 'header\nprice: 20',
+      submit: async (_text, opts) => {
+        await opts.onStarted();
+        return false;
+      },
+    });
+    await runAccepted(runner, watchShortcut({ mode: 'run' }, { lastDigest: digestOf() }));
+    await flush();
+    assert.deepEqual(saved, [
+      { id: 'watch-1', digest: digestOf('header\nprice: 20') },
+      { id: 'watch-1', digest: digestOf() },
+    ]);
+    assert.equal(sent[0].outcome, 'error');
+    assert.equal(sent[0].watchReason, 'refused');
   });
 });
 

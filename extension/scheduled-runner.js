@@ -306,7 +306,7 @@ export function createScheduledRunner({
       if (!(await beginWatchRun?.(shortcutId, digest, watch, occurrenceTimestamp, shortcut.lastDigest))) return;
       let started = false;
       try {
-        await submitScheduledRun(shortcut, shortcutId, `${promptText}\n\n감시 대상 페이지 주소: ${watch.url}`, {
+        const result = await submitScheduledRun(shortcut, shortcutId, `${promptText}\n\n감시 대상 페이지 주소: ${watch.url}`, {
           onStarted: async () => {
             if (!(await markWatchRunStarted?.(shortcutId, watch, occurrenceTimestamp))) {
               throw new Error('watch_run_not_recorded');
@@ -314,8 +314,10 @@ export function createScheduledRunner({
             started = true;
           },
         });
+
+        if (result === false) started = false;
       } finally {
-        await finishWatchRun?.(shortcutId, watch, occurrenceTimestamp);
+        await finishWatchRun?.(shortcutId, watch, occurrenceTimestamp, started);
       }
       if (!started) notifyWatch('error', 'refused');
     } catch (error) {

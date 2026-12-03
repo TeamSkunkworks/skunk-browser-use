@@ -643,14 +643,14 @@ export class SchedulerManager {
     });
   }
 
-  async finishWatchRun(shortcutId, watch, occurrenceTimestamp) {
+  async finishWatchRun(shortcutId, watch, occurrenceTimestamp, didStart) {
     return this.withShortcutLock(async () => {
       const list = await this.readShortcutsBody();
       const item = list.find((s) => s.id === shortcutId);
       const run = item?.watchRun;
       if (!item || !run || run.occurrenceTimestamp !== occurrenceTimestamp ||
         watchStateChanged(item.schedule ?? {}, watch) || watchStateChanged(item.schedule ?? {}, run.watch)) return false;
-      if (run.started) return true;
+      if (run.started && didStart !== false) return true;
       if (run.previousDigest == null) delete item.lastDigest;
       else item.lastDigest = run.previousDigest;
       delete item.watchRun;

@@ -253,7 +253,7 @@ function submitFixture() {
     preparedStandby: false,
     historyThreadId: null,
     mcpRuns: { cancel: () => ({ status: 'not_running' }) },
-    chrome: { tabs: { get: async (id) => ({ id }) }, storage: { local: { get: async () => ({}) } } },
+    chrome: { tabs: { get: async (id) => ({ id }), create: async () => ({ id: 3 }) }, storage: { local: { get: async () => ({}) } } },
     submitGate: createSubmitGate(),
     evaluateSubmitPrerequisites,
     selectedAgent: () => ({ backend: 'agy', supportsImages: true }),
@@ -320,6 +320,29 @@ test('new chat cancels a submit waiting for CLI readiness without clearing the n
   cli.resolve();
 
   assert.equal(await pending, false);
+  assert.equal(fixture.promptInput.value, 'next draft');
+  assert.deepEqual(messages, []);
+  assert.deepEqual(queries, []);
+});
+
+test('new chat cancels a submit waiting for onStarted before executing it', async () => {
+  const { fixture, queries, messages } = submitFixture();
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const pending = fixture.handleUserSubmit('scheduled goal', {
+    isScheduled: true,
+    onStarted: async () => {
+      entered.resolve();
+      await release.promise;
+    },
+  });
+  await entered.promise;
+  fixture.startNewChat();
+  fixture.promptInput.value = 'next draft';
+  release.resolve();
+
+  assert.equal(await pending, false);
+  assert.equal(fixture.runActive, false);
   assert.equal(fixture.promptInput.value, 'next draft');
   assert.deepEqual(messages, []);
   assert.deepEqual(queries, []);

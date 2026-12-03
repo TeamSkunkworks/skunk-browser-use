@@ -453,8 +453,8 @@ const scheduledRunner = createScheduledRunner({
     scheduler.beginWatchRun(shortcutId, digest, watch, occurrenceTimestamp, previousDigest),
   markWatchRunStarted: (shortcutId, watch, occurrenceTimestamp) =>
     scheduler.markWatchRunStarted(shortcutId, watch, occurrenceTimestamp),
-  finishWatchRun: (shortcutId, watch, occurrenceTimestamp) =>
-    scheduler.finishWatchRun(shortcutId, watch, occurrenceTimestamp),
+  finishWatchRun: (shortcutId, watch, occurrenceTimestamp, didStart) =>
+    scheduler.finishWatchRun(shortcutId, watch, occurrenceTimestamp, didStart),
   createWatchTab: async (url, ownerTabId) => {
     const response = await chrome.runtime.sendMessage({
       type: 'CREATE_SCHEDULED_WATCH_TAB', url, ownerTabId,
@@ -2101,6 +2101,7 @@ async function prepareAgentSubmit(rawGoal, draft, selectedTabId, options, reques
   if ((selectedTabId && selectedTargetTabId === selectedTabId) || (retry && consumeDraft)) selectedTargetTabId = null;
   const attachments = images.map(({ mimeType, data }) => ({ mimeType, data }));
   await options?.onStarted?.();
+  if (submitStopped(request, options)) return false;
   runActive = true;
   const turn = prepareSubmitUI(goal, { ...options, attachments, consumeDraft });
   await executeAgentTurn(goal, turn, { ...options, allowedHosts, attachments, replayPath, replayInputs, resultSchema }, request);

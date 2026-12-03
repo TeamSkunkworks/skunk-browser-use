@@ -444,6 +444,22 @@ test('a started watch run keeps its consumed digest after the scheduler restarts
   assert.equal(next.watchRun, undefined);
 }));
 
+test('a watch run cancelled after its start marker restores its digest', () => withScheduler(async (s) => {
+  const schedule = watchSchedule({ mode: 'run' });
+  await s.saveShortcut(shortcutFor('w', schedule), at(10, 8, 30));
+  await s.saveWatchDigest('w', 'before', schedule);
+  const [due] = await s.checkDueSchedules(at(10, 8, 30));
+  await s.markExecuted('w', at(10, 8, 30));
+  assert.equal(await s.beginWatchRun('w', 'after', schedule, due.occurrenceTimestamp, 'before'), true);
+  assert.equal(await s.markWatchRunStarted('w', schedule, due.occurrenceTimestamp), true);
+  assert.equal(await s.finishWatchRun('w', schedule, due.occurrenceTimestamp, false), true);
+
+  const restarted = new SchedulerManager();
+  const [retry] = await restarted.checkDueSchedules(at(10, 9));
+  assert.equal(retry.lastDigest, 'before');
+  assert.equal(retry.watchRun, undefined);
+}));
+
 test('watch settings changes discard an unfinished run record', () => withScheduler(async (s) => {
   const schedule = watchSchedule({ mode: 'run' });
   await s.saveShortcut(shortcutFor('w', schedule), at(10, 8, 30));
