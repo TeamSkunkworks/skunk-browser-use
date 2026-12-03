@@ -13,6 +13,7 @@ import { buildQueryActionPayload } from '../extension/bridge-client.js';
 import { isolateTempDir, wsAuth } from './test-helpers.js';
 
 const page = { url: 'https://example.test/', snapshotText: 'A product page', history: [], step: 1 };
+const PREVIOUS_CLI_PENDING_MESSAGE = '이전 CLI 프로세스가 아직 종료되지 않아 현재 단계를 보류했습니다. 해당 프로세스가 종료된 뒤 \'계속\'을 누르면 같은 단계부터 다시 시도합니다.';
 
 function reply(ws, message) {
   return new Promise((resolve) => {
@@ -305,7 +306,7 @@ test('the bridge pins the active CLI and keeps a paused session only if it can r
     const delayed = await reply(ws, { ...query, id: 'resume-too-soon', step: 2, snapshotText: 'Wait for the previous process' });
     assert.equal(delayed.success, false);
     assert.equal(delayed.paused, true);
-    assert.match(delayed.error, /아직 종료되지 않았습니다/);
+    assert.equal(delayed.error, PREVIOUS_CLI_PENDING_MESSAGE);
     assert.deepEqual(closed, []);
     const resumed = await reply(ws, { ...query, id: 'resume', step: 2 });
     assert.equal(resumed.success, true);

@@ -20,6 +20,7 @@ const PLAN_JSON = {
   estimatedSteps: 2,
   reason: 'The goal needs that page',
 };
+const PREVIOUS_CLI_PENDING_MESSAGE = '이전 CLI 프로세스가 아직 종료되지 않아 현재 단계를 보류했습니다. 해당 프로세스가 종료된 뒤 \'계속\'을 누르면 같은 단계부터 다시 시도합니다.';
 
 function createStubCdp(snapshotFields = {}) {
   const page = {
@@ -348,6 +349,7 @@ test('AgentLoop reports a failed plan query and its metrics without asking for a
 test('AgentLoop resets document discards when a valid observation reaches planning before pause', async (t) => {
   t.after(installChromeStub());
   const events = [];
+  const pauseMessages = [];
   let planQueries = 0;
   const documentMatches = [false, false, true, false, true];
   const loop = new AgentLoop({
@@ -358,6 +360,9 @@ test('AgentLoop resets document discards when a valid observation reaches planni
       if (state !== 'paused') return;
       events.push('paused');
       queueMicrotask(() => loop.resume());
+    },
+    onStatusChange({ status, text }) {
+      if (status === 'paused') pauseMessages.push(text);
     },
     async onConfirmPlan({ goalSummary }) {
       events.push(`confirm: ${goalSummary}`);
@@ -373,7 +378,7 @@ test('AgentLoop resets document discards when a valid observation reaches planni
         return { success: true, action: { action: 'done', message: 'Finished' } };
       }
       events.push('plan query');
-      if (++planQueries === 1) return { success: false, paused: true, error: 'CLI is still exiting' };
+      if (++planQueries === 1) return { success: false, paused: true, error: PREVIOUS_CLI_PENDING_MESSAGE };
       return { success: true, action: PLAN_JSON };
     },
   };
@@ -383,6 +388,72 @@ test('AgentLoop resets document discards when a valid observation reaches planni
   assert.equal(result.success, true);
   assert.deepEqual(documentMatches, []);
   assert.deepEqual(events, ['plan query', 'paused', 'plan query', `confirm: ${PLAN_JSON.goalSummary}`, 'action query']);
+  assert.deepEqual(pauseMessages, [PREVIOUS_CLI_PENDING_MESSAGE]);
+});
+
+test('AgentLoop shows pending CLI guidance for an action query and resumes the same step', async (t) => {
+  t.after(installChromeStub());
+  const queries = [];
+  const pauseMessages = [];
+  const loop = new AgentLoop({
+    cdpController: createStubCdp(),
+    onPauseStateChange(state) {
+      if (state === 'paused') queueMicrotask(() => loop.resume());
+    },
+    onStatusChange({ status, text }) {
+      if (status === 'paused') pauseMessages.push(text);
+    },
+  });
+  const bridgeClient = {
+    async queryAction(params) {
+      queries.push(params);
+      if (queries.length === 1) return { success: false, paused: true, error: PREVIOUS_CLI_PENDING_MESSAGE };
+      return { success: true, action: { action: 'done', message: 'Finished' } };
+    },
+  };
+
+  const result = await loop.start({ goal: 'Test goal', targetTabId: 1, bridgeClient });
+
+  assert.equal(result.success, true);
+  assert.equal(queries.length, 2);
+  assert.equal(queries[1].step, queries[0].step);
+  assert.deepEqual(pauseMessages, [PREVIOUS_CLI_PENDING_MESSAGE]);
+});
+
+test('AgentLoop preserves pending CLI guidance while pausing structured-answer correction', async (t) => {
+  t.after(installChromeStub());
+  const queries = [];
+  const pauseMessages = [];
+  const loop = new AgentLoop({
+    cdpController: createStubCdp(),
+    onPauseStateChange(state) {
+      if (state === 'paused') queueMicrotask(() => loop.resume());
+    },
+    onStatusChange({ status, text }) {
+      if (status === 'paused') pauseMessages.push(text);
+    },
+  });
+  const bridgeClient = {
+    async queryAction(params) {
+      queries.push(params);
+      if (params.resultSchemaError) {
+        return { success: false, paused: true, error: PREVIOUS_CLI_PENDING_MESSAGE };
+      }
+      const message = queries.length === 1 ? '{"unexpected":"value"}' : '{"answer":"Finished"}';
+      return { success: true, action: { action: 'done', message } };
+    },
+  };
+
+  const result = await loop.start({
+    goal: 'Test goal',
+    targetTabId: 1,
+    bridgeClient,
+    resultSchema: { fields: { answer: { type: 'string', required: true } } },
+  });
+
+  assert.equal(result.success, true);
+  assert.deepEqual(queries.map((query) => Boolean(query.resultSchemaError)), [false, true, false]);
+  assert.deepEqual(pauseMessages, [PREVIOUS_CLI_PENDING_MESSAGE]);
 });
 
 test('stopping during plan generation returns normally', async () => {
