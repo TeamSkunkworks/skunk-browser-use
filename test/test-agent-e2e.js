@@ -7,6 +7,8 @@ import { codexBackend } from '../bridge/codex-backend.js';
 import { AgySession } from '../bridge/agy-session.js';
 import { buildObservation } from '../bridge/agy-client.js';
 import { AgentLoop, describeRunResult, isScheduledRiskAllowed, PAGE_UNCONTROLLABLE, PAGE_UNREADABLE } from '../extension/agent/agent-loop.js';
+import { createSecretVault } from '../extension/secret-values.js';
+
 
 // Mock CDP Controller to track attach/detach lifecycle and actions
 class MockCdpController {
@@ -2908,6 +2910,146 @@ for (const replacement of ['form submission', 'reload during model query', 'relo
       action === 'batch' && status === 'interrupted' && /document changed/.test(reason)));
   });
 }
+
+test('risky action review details redact registered values and sensitive URL parts', async () => {
+  const url = 'https://shop.example.com/checkout?session=target-secret#step';
+  setupMockChrome([{ id: 480, url, title: 'Checkout' }]);
+  const action = {
+    action: 'call_tool',
+    tool: 'submit_order',
+    args: {
+      accessToken: 'registered-secret',
+      callbackUrl: 'https://service.example/callback?token=private-query#private-fragment',
+    },
+  };
+  let reviewDetails;
+  const loop = new AgentLoop({
+    cdpController: new MockCdpController(),
+    confirmRiskyActions: true,
+    onConfirmRisky: async (info) => {
+      reviewDetails = info.reviewDetails;
+      return 'stop';
+    },
+  });
+  loop.secretVault = createSecretVault([{ name: 'access_token', value: 'registered-secret', domains: [] }]);
+  loop.targetTabId = 480;
+  await loop.enforceRiskyAction({ url }, action, null);
+
+  assert.equal(reviewDetails.targetSource, 'https://shop.example.com');
+  assert.deepEqual(reviewDetails.args, {
+    accessToken: '{{secret:access_token}}',
+    callbackUrl: 'https://service.example/callback',
+  });
+  assert.doesNotMatch(JSON.stringify(reviewDetails), /registered-secret|target-secret|private-query|private-fragment/);
+});
+
+test('risky tool confirmation is discarded when its arguments change before dispatch', async () => {
+  const url = 'https://shop.example.com/checkout';
+  setupMockChrome([{ id: 481, url, title: 'Checkout' }]);
+  const action = { action: 'call_tool', tool: 'submit_order', args: { orderId: 'reviewed' } };
+  const cdp = new MockCdpController();
+  let confirmed = false;
+  let changed = false;
+  const loop = new AgentLoop({
+    cdpController: cdp,
+    confirmRiskyActions: true,
+    onConfirmRisky: async () => {
+      confirmed = true;
+      return 'allow';
+    },
+  });
+  const documentMatches = loop.observationDocumentMatches.bind(loop);
+  loop.observationDocumentMatches = async (document) => {
+    const matches = await documentMatches(document);
+    if (confirmed && !changed) {
+      action.args.orderId = 'changed';
+      changed = true;
+    }
+    return matches;
+  };
+  const result = await loop.start({
+    goal: '주문 도구 확인',
+    targetTabId: 481,
+    bridgeClient: new MockBridgeClient([action, { action: 'done', message: '완료' }]),
+    vision: false,
+  });
+
+  assert.equal(result.success, true);
+  assert.equal(cdp.executedActions.some(({ type }) => type === 'call_tool'), false);
+  assert.equal(loop.history.some(({ action: entryAction, status }) => entryAction === 'call_tool' && status === 'skipped'), true);
+});
+
+test('risky script confirmation is discarded when its target URL changes before dispatch', async () => {
+  const url = 'https://shop.example.com/checkout';
+  setupMockChrome([{ id: 482, url, title: 'Checkout' }]);
+  const action = { action: 'javascript', code: 'window.__reviewActionRan = true;' };
+  const cdp = new MockCdpController();
+  let confirmed = false;
+  let changed = false;
+  const loop = new AgentLoop({
+    cdpController: cdp,
+    confirmRiskyActions: true,
+    onConfirmRisky: async () => {
+      confirmed = true;
+      return 'allow';
+    },
+  });
+  const documentMatches = loop.observationDocumentMatches.bind(loop);
+  loop.observationDocumentMatches = async (document) => {
+    const matches = await documentMatches(document);
+    if (confirmed && !changed) {
+      await chrome.tabs.update(482, { url: 'https://shop.example.com/checkout?state=changed' });
+      changed = true;
+    }
+    return matches;
+  };
+  const result = await loop.start({
+    goal: '화면 스크립트 확인',
+    targetTabId: 482,
+    bridgeClient: new MockBridgeClient([action, { action: 'done', message: '완료' }]),
+    vision: false,
+  });
+
+  assert.equal(result.success, true);
+  assert.equal(cdp.executedActions.some(({ type }) => type === 'javascript'), false);
+  assert.equal(loop.history.some(({ action: entryAction, status }) => entryAction === 'javascript' && status === 'skipped'), true);
+});
+
+test('risky script confirmation is discarded when its source changes before dispatch', async () => {
+  const url = 'https://shop.example.com/checkout';
+  setupMockChrome([{ id: 483, url, title: 'Checkout' }]);
+  const action = { action: 'javascript', code: 'window.__reviewActionRan = true;' };
+  const cdp = new MockCdpController();
+  let confirmed = false;
+  let changed = false;
+  const loop = new AgentLoop({
+    cdpController: cdp,
+    confirmRiskyActions: true,
+    onConfirmRisky: async () => {
+      confirmed = true;
+      return 'allow';
+    },
+  });
+  const documentMatches = loop.observationDocumentMatches.bind(loop);
+  loop.observationDocumentMatches = async (document) => {
+    const matches = await documentMatches(document);
+    if (confirmed && !changed) {
+      action.code = 'window.__reviewActionRan = false;';
+      changed = true;
+    }
+    return matches;
+  };
+  const result = await loop.start({
+    goal: '실행 스크립트 확인',
+    targetTabId: 483,
+    bridgeClient: new MockBridgeClient([action, { action: 'done', message: '완료' }]),
+    vision: false,
+  });
+
+  assert.equal(result.success, true);
+  assert.equal(cdp.executedActions.some(({ type }) => type === 'javascript'), false);
+  assert.equal(loop.history.some(({ action: entryAction, status }) => entryAction === 'javascript' && status === 'skipped'), true);
+});
 
 test('Scenarios 45-48: confirmRiskyActions confirmations, scheduled needs_confirm, and bypass paths', async () => {
   console.log('[Scenario 45] confirmRiskyActions pauses before risky actions and handles allow, skip, stop, and allowedHosts');

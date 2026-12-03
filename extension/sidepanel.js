@@ -2958,11 +2958,32 @@ function promptUserPlanConfirmation(turn, plan) {
   });
 }
 
+function riskyActionReview(info) {
+  const review = info?.reviewDetails;
+  if (!review) return null;
+  const targetSource = String(review.targetSource || t('risk.unknown'));
+  let payload;
+  if (info.action === 'javascript') {
+    payload = `${t('risk.script')}\n${String(review.script ?? '')}`;
+  } else if (info.action === 'call_tool') {
+    const args = review.hasArgs ? JSON.stringify(review.args, null, 2) : t('risk.noArguments');
+    payload = `${t('risk.tool')}: ${String(review.tool || '')}\n\n${t('risk.arguments')}\n${args}`;
+  } else {
+    return null;
+  }
+  return {
+    targetSource,
+    payload,
+    copyText: `${t('risk.targetSource')}: ${targetSource}\n\n${payload}`,
+  };
+}
+
 function promptUserRiskyConfirmation(turn, info) {
   const returnFocus = document.activeElement;
   setTurnStatus(turn, t('risk.waiting'));
   const actionText = secretVault.redact(info.detail ? `${info.actionLabel} — ${info.detail}` : info.actionLabel);
   const hostText = secretVault.redact(info.targetHost || t('risk.unknown'));
+  const review = riskyActionReview(info);
 
   const skipButton = info.action === 'observe_origin' ? '' : `<button type="button" class="btn btn-secondary btn-sm" data-decision="skip">${escapeHtml(t('risk.skip'))}</button>`;
   const card = document.createElement('div');
@@ -2979,6 +3000,17 @@ function promptUserRiskyConfirmation(turn, info) {
         </div>
       </div>
     </div>
+    ${review ? `<details class="confirm-card-review">
+      <summary>${escapeHtml(t('risk.details'))}</summary>
+      <div class="confirm-card-review-body">
+        <div class="confirm-card-review-source">
+          <span>${escapeHtml(t('risk.targetSource'))}</span>
+          <code class="confirm-card-review-target"></code>
+        </div>
+        <pre class="confirm-card-review-data"></pre>
+        <button type="button" class="btn btn-secondary btn-sm confirm-card-review-copy" data-copy-risk-review>${escapeHtml(t('risk.copyDetails'))}</button>
+      </div>
+    </details>` : ''}
     <div class="confirm-card-actions">
       <button type="button" class="btn btn-primary btn-sm" data-decision="allow">${escapeHtml(t('risk.allow'))}</button>
       ${skipButton}
@@ -2987,6 +3019,11 @@ function promptUserRiskyConfirmation(turn, info) {
     <div class="confirm-card-status hidden" role="status" aria-live="polite" aria-atomic="true"></div>
   `;
 
+  if (review) {
+    card.querySelector('.confirm-card-review-target').textContent = review.targetSource;
+    card.querySelector('.confirm-card-review-data').textContent = review.payload;
+  }
+
   linkConfirmationCardDescription(card);
   turn.cardsContainer.appendChild(card);
   scrollChatToBottom();
@@ -2994,6 +3031,20 @@ function promptUserRiskyConfirmation(turn, info) {
 
   const buttons = Array.from(card.querySelectorAll('button[data-decision]'));
   const statusEl = card.querySelector('.confirm-card-status');
+  const copyButton = card.querySelector('[data-copy-risk-review]');
+  if (copyButton) {
+    copyButton.onclick = async () => {
+      try {
+        if (!navigator.clipboard?.writeText) throw new Error('clipboard_unavailable');
+        await navigator.clipboard.writeText(review.copyText);
+        statusEl.textContent = t('risk.copied');
+      } catch {
+        statusEl.textContent = t('risk.copyFailed');
+      }
+      statusEl.classList.remove('hidden');
+    };
+  }
+
   const decisionLabels = {
     allow: t('risk.allowed'),
     skip: t('risk.skipped'),
