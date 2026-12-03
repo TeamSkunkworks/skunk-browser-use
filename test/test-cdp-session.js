@@ -393,6 +393,94 @@ test('child-frame timeouts stop scheduling at the shared deadline and concurrenc
 
 });
 
+test('child-frame snapshots share the CDP concurrency cap with custom-role requests', async (t) => {
+  const previousChrome = globalThis.chrome;
+  t.after(() => { globalThis.chrome = previousChrome; });
+  const frameCount = MAX_FRAME_CONCURRENCY;
+  const evaluationCounts = new Map();
+  let activeCommands = 0;
+  let peakCommands = 0;
+
+  globalThis.chrome = {
+    runtime: {},
+    debugger: {
+      sendCommand: (target, method, _params, callback) => {
+        activeCommands += 1;
+        peakCommands = Math.max(peakCommands, activeCommands);
+        const sessionId = target.sessionId || '';
+        setTimeout(() => {
+          activeCommands -= 1;
+          if (method === 'Page.getFrameTree') {
+            const frame = sessionId
+              ? { id: `${sessionId}-root`, url: `https://${sessionId}.example/` }
+              : { id: 'root', url: 'https://example.com/' };
+            callback({ frameTree: { frame } });
+            return;
+          }
+          if (method === 'Runtime.evaluate') {
+            const count = evaluationCounts.get(sessionId) || 0;
+            evaluationCounts.set(sessionId, count + 1);
+            if (count === 0) {
+              callback({ result: { value: frameCount } });
+            } else if (count === 1) {
+              callback({ result: { objectId: `${sessionId}-elements` } });
+            } else {
+              callback({
+                result: {
+                  value: {
+                    url: `https://${sessionId}.example/`,
+                    interactiveElements: [],
+                    visibleText: '',
+                  },
+                },
+              });
+            }
+            return;
+          }
+          if (method === 'Runtime.getProperties') {
+            callback({
+              result: Array.from({ length: frameCount }, (_, index) => ({
+                name: String(index),
+                value: { objectId: `${sessionId}-element-${index}` },
+              })),
+            });
+            return;
+          }
+          if (method === 'Accessibility.getPartialAXTree') {
+            callback({ nodes: [{ ignored: false, role: { value: 'button' }, backendDOMNodeId: 1 }] });
+            return;
+          }
+          if (method === 'Runtime.callFunctionOn') {
+            callback({ result: { value: [] } });
+            return;
+          }
+          callback({});
+        }, 5);
+      },
+    },
+  };
+
+  const controller = new CdpController();
+  controller.childSessions = new Map(Array.from({ length: frameCount }, (_, index) => {
+    const sessionId = `session-${index}`;
+    return [sessionId, { type: 'iframe', sessionId, url: `https://frame-${index}.example/` }];
+  }));
+  controller.frameContext = async () => ({ x: 0, y: 0 });
+  const snapshot = {
+    url: 'https://example.com/',
+    viewport: { width: 1280, height: 800 },
+    crossOriginFrames: [],
+    interactiveElements: [],
+    visibleText: '',
+  };
+
+  await controller.collectChildFrames({ tabId: 1 }, snapshot);
+
+  assert.ok(peakCommands > 1, `peak concurrency was ${peakCommands}, expected parallel commands`);
+  assert.ok(peakCommands <= MAX_FRAME_CONCURRENCY, `peak concurrency ${peakCommands} exceeded ${MAX_FRAME_CONCURRENCY}`);
+  assert.equal(snapshot.unreadFrames, undefined);
+});
+
 test('child-frame search does not send a command after late frame preparation', async (t) => {
   const previousChrome = globalThis.chrome;
   t.after(() => { globalThis.chrome = previousChrome; });

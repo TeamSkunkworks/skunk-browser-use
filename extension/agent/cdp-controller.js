@@ -358,6 +358,23 @@ async function runLimited(items, limit, fn) {
   };
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
 }
+function createCommandLimiter(limit) {
+  let active = 0;
+  const waiting = [];
+  return {
+    async run(task) {
+      if (active >= limit) await new Promise((resolve) => waiting.push(resolve));
+      else active += 1;
+      try {
+        return await task();
+      } finally {
+        const next = waiting.shift();
+        if (next) next();
+        else active -= 1;
+      }
+    },
+  };
+}
 
 export function formatConsoleRow(row) {
   const level = String(row?.level || 'log').replace(/[\r\n]+/g, ' ');
@@ -1851,7 +1868,14 @@ export class CdpController {
     return new Error(method ? `탭 렌더러 충돌: ${method}` : '탭 렌더러 충돌');
   }
 
-  sendCommand(target, method, params = {}, timeoutMs = this.commandTimeoutMs, { deadline, signal, allowDuringDialog } = {}) {
+  sendCommand(target, method, params = {}, timeoutMs = this.commandTimeoutMs, { deadline, signal, allowDuringDialog, commandLimiter } = {}) {
+    if (commandLimiter) {
+      return commandLimiter.run(() => this.sendCommand(target, method, params, timeoutMs, {
+        deadline,
+        signal,
+        allowDuringDialog,
+      }));
+    }
     return new Promise((resolve, reject) => {
       if (method !== 'IO.close') targetGuards.get(target)?.();
       const remaining = deadline === undefined ? Infinity : deadline - Date.now();
@@ -2846,7 +2870,10 @@ export class CdpController {
   }
 
   async collectChildFrames(target, snapshot, frameRoles) {
-    const commandOptions = { deadline: Date.now() + FRAME_READ_TIMEOUT_MS };
+    const commandOptions = {
+      deadline: Date.now() + FRAME_READ_TIMEOUT_MS,
+      commandLimiter: createCommandLimiter(MAX_FRAME_CONCURRENCY),
+    };
     const { visited, unread: rawUnread, uncertainBlankCount = 0, hasReadFailure, results, frameParents = new Map(), frameTreeUnavailable } = await this.eachChildFrame(target, {
       filter: (frameUrl, sessionId) => (sessionId && Boolean(frameUrl) && frameUrl !== 'about:blank')
         || shouldReadChildFrame(frameUrl, snapshot.url, snapshot.crossOriginFrames),
