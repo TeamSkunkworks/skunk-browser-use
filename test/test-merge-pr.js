@@ -20,6 +20,7 @@ import {
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SHA = '0123456789abcdef0123456789abcdef01234567';
 const OTHER = 'fedcba9876543210fedcba9876543210fedcba98';
+const BASE = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
 const FAILED_SHA = 'c6a652c4a50df8d7ebaf96f565ac90392ed12651';
 
 function readRepo(name) {
@@ -39,9 +40,10 @@ function job(fields) {
     status: 'completed',
     conclusion: 'success',
     steps: 8,
+    runId: 1,
     runAttempt: 1,
+    runCreatedAt: '2026-12-03T00:00:00Z',
     startedAt: '2026-12-03T00:00:00Z',
-    completedAt: '2026-12-03T00:01:00Z',
     billingNote: '',
     ...fields,
   };
@@ -64,7 +66,7 @@ function gateClient(overrides = {}) {
   const client = {
     pull: () => {
       pulls += 1;
-      return { headSha: SHA, baseRef: 'main', draft: false, merged: false, state: 'open', mergeable: true };
+      return { headSha: SHA, baseSha: BASE, baseRef: 'main', draft: false, merged: false, state: 'open', mergeable: true };
     },
     files: () => [{ filename: 'README.md', previousFilename: null }],
     file: (filePath) => readRepo(filePath),
@@ -224,32 +226,234 @@ test('missing, pending, cancelled, failed, unknown steps, and a changed HEAD sto
   assert.equal(evaluateMergeGate({ ...base, jobs: [job({ headSha: OTHER })], checkRunCount: 0 }).blockers[0].code, 'no-checks');
 });
 
-test('an in-progress or newer zero-step attempt blocks even when an older attempt succeeded', () => {
+test('a newer attempt blocks even when an older attempt succeeded', () => {
   const required = [{ name: 'docs', workflow: 'Docs' }];
-  const older = job({ conclusion: 'success', steps: 8, completedAt: '2026-12-03T00:01:00Z', id: 1 });
-  const newer = job({ conclusion: 'failure', steps: 0, completedAt: '2026-12-03T00:05:00Z', id: 2 });
-  const running = job({ status: 'queued', conclusion: null, steps: 0, completedAt: '', id: 3 });
+  const older = job({
+    runId: 7,
+    runCreatedAt: '2026-12-03T00:00:00Z',
+    runAttempt: 1,
+    conclusion: 'success',
+    steps: 8,
+    completedAt: '2026-12-03T00:09:00Z',
+    id: 1,
+  });
+  const newerZero = job({
+    runId: 7,
+    runCreatedAt: '2026-12-03T00:00:00Z',
+    runAttempt: 2,
+    conclusion: 'failure',
+    steps: 0,
+    completedAt: '2026-12-03T00:02:00Z',
+    id: 2,
+  });
+  const newerPending = job({
+    runId: 7,
+    runCreatedAt: '2026-12-03T00:00:00Z',
+    runAttempt: 2,
+    status: 'queued',
+    conclusion: null,
+    steps: 0,
+    completedAt: '',
+    id: 3,
+  });
+  const newerSuccess = job({
+    runId: 7,
+    runCreatedAt: '2026-12-03T00:00:00Z',
+    runAttempt: 3,
+    conclusion: 'success',
+    steps: 9,
+    completedAt: '2026-12-03T00:01:00Z',
+    id: 4,
+  });
   assert.equal(evaluateMergeGate({
     headSha: SHA,
     currentHeadSha: SHA,
     required,
-    jobs: [older, newer],
+    jobs: [older, newerZero],
     checkRunCount: 2,
   }).blockers[0].code, 'zero-step');
   assert.equal(evaluateMergeGate({
     headSha: SHA,
     currentHeadSha: SHA,
     required,
-    jobs: [older, running],
+    jobs: [older, newerPending],
     checkRunCount: 2,
   }).blockers[0].code, 'pending');
   assert.equal(evaluateMergeGate({
     headSha: SHA,
     currentHeadSha: SHA,
     required,
-    jobs: [newer, job({ conclusion: 'success', steps: 9, completedAt: '2026-12-03T00:06:00Z', id: 4 })],
+    jobs: [newerZero, newerSuccess],
     checkRunCount: 2,
   }).ok, true);
+});
+
+test('a queued older run does not hide a newer successful run', () => {
+  const decision = evaluateMergeGate({
+    headSha: SHA,
+    currentHeadSha: SHA,
+    required: [{ name: 'docs', workflow: 'Docs' }],
+    jobs: [
+      job({
+        runId: 1,
+        runCreatedAt: '2026-12-03T00:00:00Z',
+        status: 'queued',
+        conclusion: null,
+        steps: 0,
+        completedAt: '',
+        id: 1,
+      }),
+      job({
+        runId: 2,
+        runCreatedAt: '2026-12-03T00:05:00Z',
+        conclusion: 'success',
+        steps: 8,
+        completedAt: '2026-12-03T00:06:00Z',
+        id: 2,
+      }),
+    ],
+    checkRunCount: 2,
+  });
+  assert.equal(decision.ok, true);
+});
+
+test('an older run that finishes later does not override the newer run', () => {
+  const required = [{ name: 'docs', workflow: 'Docs' }];
+  const olderFailure = job({
+    runId: 1,
+    runCreatedAt: '2026-12-03T00:00:00Z',
+    conclusion: 'failure',
+    steps: 4,
+    completedAt: '2026-12-03T00:20:00Z',
+    id: 1,
+  });
+  const newerSuccess = job({
+    runId: 2,
+    runCreatedAt: '2026-12-03T00:05:00Z',
+    conclusion: 'success',
+    steps: 8,
+    completedAt: '2026-12-03T00:06:00Z',
+    id: 2,
+  });
+  assert.equal(evaluateMergeGate({
+    headSha: SHA,
+    currentHeadSha: SHA,
+    required,
+    jobs: [olderFailure, newerSuccess],
+    checkRunCount: 2,
+  }).ok, true);
+  const olderSuccess = job({
+    runId: 1,
+    runCreatedAt: '2026-12-03T00:00:00Z',
+    conclusion: 'success',
+    steps: 8,
+    completedAt: '2026-12-03T00:20:00Z',
+    id: 3,
+  });
+  const newerFailure = job({
+    runId: 2,
+    runCreatedAt: '2026-12-03T00:05:00Z',
+    conclusion: 'failure',
+    steps: 4,
+    completedAt: '2026-12-03T00:06:00Z',
+    id: 4,
+  });
+  assert.equal(evaluateMergeGate({
+    headSha: SHA,
+    currentHeadSha: SHA,
+    required,
+    jobs: [olderSuccess, newerFailure],
+    checkRunCount: 2,
+  }).blockers[0].code, 'failed');
+});
+
+test('a newer pending run blocks even when an older run succeeded', () => {
+  const decision = evaluateMergeGate({
+    headSha: SHA,
+    currentHeadSha: SHA,
+    required: [{ name: 'docs', workflow: 'Docs' }],
+    jobs: [
+      job({
+        runId: 1,
+        runCreatedAt: '2026-12-03T00:00:00Z',
+        conclusion: 'success',
+        steps: 8,
+        completedAt: '2026-12-03T00:09:00Z',
+        id: 1,
+      }),
+      job({
+        runId: 2,
+        runCreatedAt: '2026-12-03T00:05:00Z',
+        status: 'in_progress',
+        conclusion: null,
+        steps: 1,
+        completedAt: '',
+        id: 2,
+      }),
+    ],
+    checkRunCount: 2,
+  });
+  assert.equal(decision.blockers[0].code, 'pending');
+});
+
+test('a required check missing from the latest run is not satisfied by an older run', () => {
+  const decision = evaluateMergeGate({
+    headSha: SHA,
+    currentHeadSha: SHA,
+    required: [{ name: 'lint', workflow: 'CI' }, { name: 'test (24)', workflow: 'CI' }],
+    jobs: [
+      job({ name: 'lint', workflow: 'CI', runId: 1, runCreatedAt: '2026-12-03T00:00:00Z', conclusion: 'success', steps: 4, id: 1 }),
+      job({ name: 'test (24)', workflow: 'CI', runId: 1, runCreatedAt: '2026-12-03T00:00:00Z', conclusion: 'success', steps: 4, id: 2 }),
+      job({ name: 'lint', workflow: 'CI', runId: 2, runCreatedAt: '2026-12-03T00:05:00Z', conclusion: 'success', steps: 4, id: 3 }),
+    ],
+    checkRunCount: 3,
+  });
+  assert.equal(decision.ok, false);
+  assert.deepStrictEqual(decision.blockers.map((blocker) => blocker.code), ['missing']);
+});
+
+test('each workflow keeps its own latest run', () => {
+  const decision = evaluateMergeGate({
+    headSha: SHA,
+    currentHeadSha: SHA,
+    required: [
+      { name: 'lint', workflow: 'CI' },
+      { name: 'docs', workflow: 'Docs' },
+    ],
+    jobs: [
+      job({
+        name: 'docs',
+        workflow: 'Docs',
+        runId: 1,
+        runCreatedAt: '2026-12-03T00:00:00Z',
+        status: 'queued',
+        conclusion: null,
+        steps: 0,
+        completedAt: '',
+        id: 1,
+      }),
+      job({
+        name: 'docs',
+        workflow: 'Docs',
+        runId: 2,
+        runCreatedAt: '2026-12-03T00:02:00Z',
+        conclusion: 'success',
+        steps: 8,
+        id: 2,
+      }),
+      job({
+        name: 'lint',
+        workflow: 'CI',
+        runId: 3,
+        runCreatedAt: '2026-12-03T00:04:00Z',
+        conclusion: 'success',
+        steps: 8,
+        id: 3,
+      }),
+    ],
+    checkRunCount: 3,
+  });
+  assert.equal(decision.ok, true);
 });
 
 test('a success from another workflow does not satisfy the required check', () => {
@@ -269,7 +473,7 @@ test('createGhClient reads a zero-step jobs payload for that HEAD', () => {
     calls.push(args.join(' '));
     const url = args[args.length - 1];
     if (url.includes('/actions/runs?')) {
-      return JSON.stringify({ total_count: 1, workflow_runs: [{ id: 9, head_sha: FAILED_SHA }] });
+      return JSON.stringify({ total_count: 1, workflow_runs: [{ id: 9, head_sha: FAILED_SHA, created_at: '2026-11-30T09:06:40Z', run_attempt: 1 }] });
     }
     if (url.includes('/jobs?')) {
       return JSON.stringify({
@@ -293,8 +497,90 @@ test('createGhClient reads a zero-step jobs payload for that HEAD', () => {
   const jobs = createGhClient('ImKunYoung/browser-use-extention', gh).jobs(FAILED_SHA);
   assert.equal(jobs[0].steps, 0);
   assert.equal(jobs[0].conclusion, 'failure');
+  assert.equal(jobs[0].runId, 9);
+  assert.equal(jobs[0].runCreatedAt, '2026-11-30T09:06:40Z');
+  assert.equal(jobs[0].runAttempt, 1);
   assert.ok(calls.some((call) => call.includes(`head_sha=${FAILED_SHA}`)));
   assert.ok(calls.some((call) => call.includes('filter=latest')));
+});
+
+test('createGhClient keeps each run creation time on its jobs', () => {
+  const gh = (args) => {
+    const url = args[args.length - 1];
+    if (url.includes('/actions/runs?')) {
+      return JSON.stringify({
+        total_count: 2,
+        workflow_runs: [
+          { id: 1, head_sha: SHA, created_at: '2026-12-03T00:00:00Z', run_attempt: 1 },
+          { id: 2, head_sha: SHA, created_at: '2026-12-03T00:05:00Z', run_attempt: 3 },
+        ],
+      });
+    }
+    if (url.includes('/runs/1/jobs')) {
+      return JSON.stringify({
+        total_count: 1,
+        jobs: [{
+          id: 11,
+          name: 'docs',
+          workflow_name: 'Docs',
+          head_sha: SHA,
+          status: 'queued',
+          conclusion: null,
+          steps: [],
+          run_attempt: 1,
+          started_at: null,
+          completed_at: null,
+        }],
+      });
+    }
+    if (url.includes('/runs/2/jobs')) {
+      return JSON.stringify({
+        total_count: 1,
+        jobs: [{
+          id: 22,
+          name: 'docs',
+          workflow_name: 'Docs',
+          head_sha: SHA,
+          status: 'completed',
+          conclusion: 'success',
+          steps: [{ name: 'check' }],
+          run_attempt: 3,
+          started_at: '2026-12-03T00:05:01Z',
+          completed_at: '2026-12-03T00:06:00Z',
+        }],
+      });
+    }
+    throw new Error(url);
+  };
+  const jobs = createGhClient('owner/repo', gh).jobs(SHA);
+  assert.deepStrictEqual(jobs.map((item) => ({
+    runId: item.runId,
+    runCreatedAt: item.runCreatedAt,
+    runAttempt: item.runAttempt,
+    steps: item.steps,
+  })), [
+    { runId: 1, runCreatedAt: '2026-12-03T00:00:00Z', runAttempt: 1, steps: 0 },
+    { runId: 2, runCreatedAt: '2026-12-03T00:05:00Z', runAttempt: 3, steps: 1 },
+  ]);
+});
+
+test('createGhClient refuses a workflow run it cannot order', () => {
+  const gh = (args) => {
+    const url = args[args.length - 1];
+    if (url.includes('/actions/runs?')) {
+      return JSON.stringify({ total_count: 1, workflow_runs: [{ id: 9, head_sha: SHA, run_attempt: 1 }] });
+    }
+    throw new Error(url);
+  };
+  assert.throws(() => createGhClient('owner/repo', gh).jobs(SHA), /실행 시각/);
+  const missingAttempt = (args) => {
+    const url = args[args.length - 1];
+    if (url.includes('/actions/runs?')) {
+      return JSON.stringify({ total_count: 1, workflow_runs: [{ id: 9, head_sha: SHA, created_at: '2026-12-03T00:00:00Z' }] });
+    }
+    throw new Error(url);
+  };
+  assert.throws(() => createGhClient('owner/repo', missingAttempt).jobs(SHA), /실행 횟수/);
 });
 
 test('merge command is squash with the verified HEAD and no bypass flags', () => {
@@ -352,8 +638,8 @@ test('runMerge merges only after the same HEAD passes and stops if HEAD changes'
       seen += 1;
       return {
         headSha: seen === 1 ? SHA : OTHER,
+        baseSha: BASE,
         baseRef: 'main',
-        draft: false,
         merged: false,
         state: 'open',
         mergeable: true,
@@ -374,7 +660,7 @@ test('draft, closed, non-main, conflict, and merge command failure do not report
     [{ mergeable: false }, 'conflict'],
   ]) {
     const { calls, client } = gateClient({
-      pull: () => ({ headSha: SHA, baseRef: 'main', draft: false, merged: false, state: 'open', mergeable: true, ...fields }),
+      pull: () => ({ headSha: SHA, baseSha: BASE, baseRef: 'main', draft: false, merged: false, state: 'open', mergeable: true, ...fields }),
     });
     const result = runMerge(['12'], { client, io: capture().io });
     assert.equal(result.ok, false, code);
@@ -399,8 +685,8 @@ test('a PR that closes after the check is not merged', () => {
       seen += 1;
       return {
         headSha: SHA,
+        baseSha: BASE,
         baseRef: 'main',
-        draft: false,
         merged: false,
         state: seen === 1 ? 'open' : 'closed',
         mergeable: true,
@@ -410,6 +696,87 @@ test('a PR that closes after the check is not merged', () => {
   const result = runMerge(['12'], { client, io: capture().io });
   assert.equal(result.blockers[0].code, 'closed');
   assert.equal(result.merged, false);
+  assert.deepStrictEqual(calls, []);
+});
+
+test('a no-op workflow edit cannot satisfy the merge gate', () => {
+  const cases = [
+    {
+      filePath: '.github/workflows/ci.yml',
+      from: 'npm run lint',
+      files: [{ filename: 'bridge/server.js' }],
+      checks: () => contract().ciChecks,
+    },
+    {
+      filePath: '.github/workflows/docs.yml',
+      from: 'node scripts/check-docs.js',
+      files: [{ filename: 'README.md' }],
+      checks: () => contract().docsChecks,
+    },
+  ];
+  for (const item of cases) {
+    const refs = [];
+    const { calls, client } = gateClient({
+      files: () => item.files,
+      file: (filePath, ref) => {
+        refs.push(`${ref} ${filePath}`);
+        const text = readRepo(filePath);
+        if (ref === SHA && filePath === item.filePath) return text.replace(item.from, 'node -e "process.exit(0)"');
+        return text;
+      },
+      jobs: () => item.checks().map((check, index) => job({
+        ...check,
+        id: index + 1,
+        conclusion: 'success',
+        steps: 1,
+      })),
+      checkRunCount: () => item.checks().length,
+    });
+    const result = runMerge(['12'], { client, io: capture().io });
+    assert.equal(result.ok, false, item.filePath);
+    assert.equal(result.merged, false, item.filePath);
+    assert.equal(result.blockers[0].code, 'workflow-changed', item.filePath);
+    assert.match(result.blockers[0].message, /base/);
+    assert.deepStrictEqual(calls, [], item.filePath);
+    assert.ok(refs.includes(`${BASE} ${item.filePath}`), item.filePath);
+  }
+});
+
+test('runMerge accepts the latest successful run while an older run is still queued', () => {
+  const { calls, client } = gateClient({
+    jobs: () => [
+      job({
+        runId: 1,
+        runCreatedAt: '2026-12-03T00:00:00Z',
+        status: 'queued',
+        conclusion: null,
+        steps: 0,
+        completedAt: '',
+        id: 1,
+      }),
+      job({
+        runId: 2,
+        runCreatedAt: '2026-12-03T00:05:00Z',
+        conclusion: 'success',
+        steps: 8,
+        id: 2,
+      }),
+    ],
+  });
+  const result = runMerge(['12', '--dry-run'], { client, io: capture().io });
+  assert.equal(result.ok, true);
+  assert.equal(result.merged, false);
+  assert.deepStrictEqual(calls, []);
+});
+
+test('runMerge does not merge when the base commit is missing', () => {
+  const { calls, client } = gateClient({
+    pull: () => ({ headSha: SHA, baseRef: 'main', draft: false, merged: false, state: 'open', mergeable: true }),
+  });
+  const result = runMerge(['12'], { client, io: capture().io });
+  assert.equal(result.ok, false);
+  assert.equal(result.merged, false);
+  assert.ok(result.blockers.some((blocker) => /base SHA/.test(blocker.message)));
   assert.deepStrictEqual(calls, []);
 });
 
@@ -426,6 +793,11 @@ test('docs and package entry point name the merge command and the bypass limit',
   assert.match(readme, /기다리지 않고/);
   assert.match(readme, /no checks reported/);
   assert.doesNotMatch(readme, /gh pr checks <PR번호> --watch/);
+  assert.match(readme, /base 커밋/);
+  assert.match(readme, /마지막 실행/);
+  assert.doesNotMatch(readme, /PR HEAD의 워크플로에서 읽습니다/);
+  assert.match(contributing, /base 커밋의 워크플로/);
+  assert.match(readRepo('CHANGELOG.md'), /워크플로 정의가 base와 다르/);
   assert.equal(pkg.scripts.merge, 'node scripts/merge-pr.js');
   assert.match(pkg.scripts.test, /test\/test-merge-pr\.js/);
   assert.match(docs, /test\/test-merge-pr\.js/);

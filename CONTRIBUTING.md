@@ -18,7 +18,7 @@
   - `npm test`
   - 크롬 통합 테스트가 영향을 받으면 `npm run test:chromium`
   - 마크다운만 바꾼 경우 `node scripts/check-docs.js`
-- `.github/workflows/ci.yml`의 `paths`에 있는 파일이 바뀌면 `lint`, `test (24)`, `test-windows`가 통과해야 머지합니다. 그 경로 밖 파일만 바뀌면 이 세 검사는 시작되지 않고 `docs`가 필수 검사입니다. 둘 다 바뀌면 네 검사가 모두 통과해야 합니다. 검사가 없으면 머지하지 않습니다. 단계를 실행하지 않은 0단계 실패, 대기·취소, HEAD 변경도 머지하지 않습니다. 머지는 `npm run merge -- <PR번호>`만 사용합니다. 절차는 README의 "CI 및 머지 절차"를 따릅니다.
+- `.github/workflows/ci.yml`의 `paths`에 있는 파일이 바뀌면 `lint`, `test (24)`, `test-windows`가 통과해야 머지합니다. 그 경로 밖 파일만 바뀌면 이 세 검사는 시작되지 않고 `docs`가 필수 검사입니다. 둘 다 바뀌면 네 검사가 모두 통과해야 합니다. 검사가 없으면 머지하지 않습니다. 단계를 실행하지 않은 0단계 실패, 마지막 실행의 대기·취소, 워크플로 정의가 base와 다른 경우, HEAD 변경도 머지하지 않습니다. 필요한 검사는 base 커밋의 워크플로로 정합니다. 머지는 `npm run merge -- <PR번호>`만 사용합니다. 절차는 README의 "CI 및 머지 절차"를 따릅니다.
 - 비공개 저장소의 현재 플랜은 브랜치 보호로 필수 검사를 강제할 수 없습니다. GitHub 웹의 Merge 버튼이나 `gh pr merge`를 직접 호출하면 이 확인을 건너뛸 수 있습니다. 그 경로로 머지하지 마세요. PR 본문에는 위에서 실행한 로컬 명령과 결과를 적습니다.
 - `bridge/`와 `extension/`의 코드에는 TODO를 제외한 설명 주석을 달지 않습니다. `test/test-comment-policy.js`가 이를 검사합니다.
 

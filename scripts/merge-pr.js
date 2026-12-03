@@ -31,8 +31,8 @@ export function assertRepo(repo) {
   return repo;
 }
 
-export function assertSha(sha) {
-  if (typeof sha !== 'string' || !SHA.test(sha)) throw new Error('HEAD SHA가 올바르지 않습니다.');
+export function assertSha(sha, label = 'HEAD SHA') {
+  if (typeof sha !== 'string' || !SHA.test(sha)) throw new Error(`${label}가 올바르지 않습니다.`);
   return sha;
 }
 
@@ -394,16 +394,26 @@ function timeOf(value) {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
-function latestJob(jobs) {
-  return jobs.reduce((best, job) => {
-    if (!best) return job;
-    const byCompleted = timeOf(job.completedAt) - timeOf(best.completedAt);
-    if (byCompleted) return byCompleted > 0 ? job : best;
-    const byStarted = timeOf(job.startedAt) - timeOf(best.startedAt);
-    if (byStarted) return byStarted > 0 ? job : best;
-    if ((job.runAttempt || 0) !== (best.runAttempt || 0)) return job.runAttempt > best.runAttempt ? job : best;
-    return (job.id || 0) > (best.id || 0) ? job : best;
-  }, null);
+function executionRank(job) {
+  return [timeOf(job.runCreatedAt), job.runAttempt || 0, job.runId || 0];
+}
+
+function compareExecution(left, right) {
+  const leftRank = executionRank(left);
+  const rightRank = executionRank(right);
+  for (let index = 0; index < leftRank.length; index += 1) {
+    if (leftRank[index] !== rightRank[index]) return leftRank[index] > rightRank[index] ? 1 : -1;
+  }
+  return 0;
+}
+
+function latestExecutionJobs(jobs) {
+  let best = null;
+  for (const job of jobs) {
+    if (!best || compareExecution(job, best) > 0) best = job;
+  }
+  if (!best) return [];
+  return jobs.filter((job) => compareExecution(job, best) === 0);
 }
 
 function blockersFor(check, jobs) {
@@ -418,25 +428,30 @@ function blockersFor(check, jobs) {
       message: `${check.name} 검사가 아직 끝나지 않았습니다 (${pending.status || 'unknown'}). 끝난 뒤에 다시 실행하세요.`,
     }];
   }
-  const latest = latestJob(jobs);
-  if (latest.conclusion === 'cancelled' || latest.conclusion === 'canceled') {
-    return [{ code: 'cancelled', check: check.name, message: `${check.name} 검사가 취소되었습니다.` }];
+  const blockers = [];
+  for (const job of jobs) {
+    if (job.conclusion === 'cancelled' || job.conclusion === 'canceled') {
+      blockers.push({ code: 'cancelled', check: check.name, message: `${check.name} 검사가 취소되었습니다.` });
+      continue;
+    }
+    if (!Number.isInteger(job.steps) || job.steps < 0) {
+      blockers.push({ code: 'unverified-steps', check: check.name, message: `${check.name} 검사의 단계 수를 확인하지 못했습니다. 성공으로 보지 않습니다.` });
+      continue;
+    }
+    if (job.steps === 0) {
+      const extra = job.billingNote ? ` ${job.billingNote}` : '';
+      blockers.push({
+        code: 'zero-step',
+        check: check.name,
+        message: `${check.name} 검사가 단계를 실행하지 않고 끝났습니다 (${job.conclusion || 'unknown'}).${extra}`,
+      });
+      continue;
+    }
+    if (job.conclusion !== 'success') {
+      blockers.push({ code: 'failed', check: check.name, message: `${check.name} 검사가 성공이 아닙니다 (${job.conclusion || 'unknown'}).` });
+    }
   }
-  if (!Number.isInteger(latest.steps) || latest.steps < 0) {
-    return [{ code: 'unverified-steps', check: check.name, message: `${check.name} 검사의 단계 수를 확인하지 못했습니다. 성공으로 보지 않습니다.` }];
-  }
-  if (latest.steps === 0) {
-    const extra = latest.billingNote ? ` ${latest.billingNote}` : '';
-    return [{
-      code: 'zero-step',
-      check: check.name,
-      message: `${check.name} 검사가 단계를 실행하지 않고 끝났습니다 (${latest.conclusion || 'unknown'}).${extra}`,
-    }];
-  }
-  if (latest.conclusion !== 'success') {
-    return [{ code: 'failed', check: check.name, message: `${check.name} 검사가 성공이 아닙니다 (${latest.conclusion || 'unknown'}).` }];
-  }
-  return [];
+  return blockers;
 }
 
 export function evaluateMergeGate({ headSha, currentHeadSha, required, jobs, checkRunCount }) {
@@ -454,17 +469,31 @@ export function evaluateMergeGate({ headSha, currentHeadSha, required, jobs, che
       : { code: 'unverified-steps', message: '검사 기록은 있으나 작업 단계를 확인하지 못했습니다. 성공으로 보지 않습니다.' });
     return { ok: false, blockers };
   }
+  const byWorkflow = new Map();
+  for (const job of matching) {
+    if (!byWorkflow.has(job.workflow)) byWorkflow.set(job.workflow, []);
+    byWorkflow.get(job.workflow).push(job);
+  }
   for (const check of required) {
-    const named = matching.filter((job) => job.name === check.name && job.workflow === check.workflow);
+    const runJobs = latestExecutionJobs(byWorkflow.get(check.workflow) || []);
+    const named = runJobs.filter((job) => job.name === check.name);
     blockers.push(...blockersFor(check, named));
   }
   return { ok: blockers.length === 0, blockers };
 }
 
-export function normalizeJob(job) {
+export function normalizeJob(job, run = null) {
   if (!job || typeof job.name !== 'string' || typeof job.head_sha !== 'string') {
     throw new Error('작업 응답에 이름 또는 HEAD가 없습니다.');
   }
+  const runId = run && Number.isSafeInteger(run.id) ? run.id : (Number.isSafeInteger(job.run_id) ? job.run_id : 0);
+  const jobAttempt = Number(job.run_attempt);
+  const runAttemptValue = Number(run && run.run_attempt);
+  const runAttempt = Number.isSafeInteger(jobAttempt) && jobAttempt > 0
+    ? jobAttempt
+    : (Number.isSafeInteger(runAttemptValue) && runAttemptValue > 0 ? runAttemptValue : 0);
+  const createdAt = run && typeof run.created_at === 'string' ? run.created_at : '';
+  const jobCreatedAt = typeof job.run_created_at === 'string' ? job.run_created_at : '';
   return {
     id: job.id,
     name: job.name,
@@ -473,7 +502,9 @@ export function normalizeJob(job) {
     status: String(job.status || '').toLowerCase(),
     conclusion: job.conclusion == null ? null : String(job.conclusion).toLowerCase(),
     steps: Array.isArray(job.steps) ? job.steps.length : null,
-    runAttempt: Number(job.run_attempt) || 0,
+    runId,
+    runAttempt,
+    runCreatedAt: createdAt || jobCreatedAt,
     startedAt: job.started_at || '',
     completedAt: job.completed_at || '',
   };
@@ -513,6 +544,7 @@ export function createGhClient(repo, gh = defaultGh) {
       return {
         number,
         headSha: body.head && body.head.sha,
+        baseSha: body.base && body.base.sha,
         baseRef: body.base && body.base.ref,
         draft: Boolean(body.draft),
         merged: Boolean(body.merged),
@@ -544,12 +576,18 @@ export function createGhClient(repo, gh = defaultGh) {
       for (const run of runs) {
         if (run.head_sha !== sha) continue;
         if (!Number.isSafeInteger(run.id)) throw new Error('워크플로 실행 번호가 올바르지 않습니다.');
+        if (typeof run.created_at !== 'string' || !Number.isFinite(Date.parse(run.created_at))) {
+          throw new Error('워크플로 실행 시각을 읽지 못했습니다.');
+        }
+        if (!Number.isSafeInteger(run.run_attempt) || run.run_attempt < 1) {
+          throw new Error('워크플로 실행 횟수를 읽지 못했습니다.');
+        }
         const runJobs = listPaged((page) => {
           const body = ghJson(gh, ['api', `repos/${repo}/actions/runs/${run.id}/jobs?filter=latest&per_page=${PAGE_SIZE}&page=${page}`]);
           if (!body || !Array.isArray(body.jobs)) throw new Error('작업 목록을 읽지 못했습니다.');
           return { batch: body.jobs, totalCount: body.total_count };
         });
-        for (const job of runJobs) jobs.push(normalizeJob(job));
+        for (const job of runJobs) jobs.push(normalizeJob(job, run));
       }
       return jobs;
     },
@@ -642,22 +680,34 @@ function runMergeInner(argv, deps, io) {
   const blockers = stateBlockers(pull);
   let checks = [];
   try {
-    const contract = workflowContract(client.file(CI_WORKFLOW, headSha), client.file(DOCS_WORKFLOW, headSha));
-    const required = requiredChecks(client.files(options.number), contract);
-    if (!required.ok) blockers.push({ code: required.code, message: required.message });
-    else {
-      checks = required.checks;
-      const jobs = client.jobs(headSha).map((job) => ({
-        ...job,
-        billingNote: job.steps === 0 ? notesFor(client, job) : '',
-      }));
-      blockers.push(...evaluateMergeGate({
-        headSha,
-        currentHeadSha: headSha,
-        required: checks,
-        jobs,
-        checkRunCount: client.checkRunCount(headSha),
-      }).blockers);
+    const baseSha = assertSha(pull.baseSha, 'base SHA');
+    const baseCi = client.file(CI_WORKFLOW, baseSha);
+    const baseDocs = client.file(DOCS_WORKFLOW, baseSha);
+    const headCi = client.file(CI_WORKFLOW, headSha);
+    const headDocs = client.file(DOCS_WORKFLOW, headSha);
+    if (baseCi !== headCi || baseDocs !== headDocs) {
+      blockers.push({
+        code: 'workflow-changed',
+        message: 'ci.yml 또는 docs.yml이 base와 다릅니다. 바뀐 워크플로로 필수 검사를 정할 수 없으므로 머지하지 않습니다.',
+      });
+    } else {
+      const contract = workflowContract(baseCi, baseDocs);
+      const required = requiredChecks(client.files(options.number), contract);
+      if (!required.ok) blockers.push({ code: required.code, message: required.message });
+      else {
+        checks = required.checks;
+        const jobs = client.jobs(headSha).map((job) => ({
+          ...job,
+          billingNote: job.steps === 0 ? notesFor(client, job) : '',
+        }));
+        blockers.push(...evaluateMergeGate({
+          headSha,
+          currentHeadSha: headSha,
+          required: checks,
+          jobs,
+          checkRunCount: client.checkRunCount(headSha),
+        }).blockers);
+      }
     }
   } catch (error) {
     blockers.push({ code: 'fetch-failed', message: `검사를 확인하지 못했습니다. ${error.message}` });
