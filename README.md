@@ -574,14 +574,32 @@ npm run test:chromium
 
 - PR에서는 같은 워크플로의 이전 실행만 새 커밋으로 취소합니다. `CI`와 `Docs`는 동시 실행 그룹이 달라서 한쪽이 다른 쪽을 취소하지 않습니다. `main` 푸시는 다음 푸시가 와도 진행 중인 실행을 취소하지 않습니다. GitHub concurrency 그룹에는 대기 실행이 하나만 유지되므로 모든 main 커밋의 실행을 보장하지는 않습니다.
 - `.github/workflows/ci.yml`의 `paths`에 있는 파일이 바뀌면 `lint`, `test (24)`, `test-windows`가 돕니다. 그 밖 파일만 바뀌면 이 세 검사는 시작되지 않고, `docs` 검사가 마크다운의 상대 링크와 코드 펜스를 확인합니다. 둘 다 바뀌면 네 검사가 모두 돕니다.
-- 비공개 저장소를 유지하고, 공개 전환이나 Pro 플랜 변경 전까지 필수 상태 검사 대신 아래 절차로 머지합니다. 실패·취소·대기 중인 검사는 머지하지 않습니다. 실행된 단계가 없이 끝난 실패(결제·지출 한도 문제로 작업이 시작되지 않은 경우)도 실패로 보고 머지하지 않습니다. 검사가 하나도 보고되지 않으면(`gh pr checks`가 `no checks reported`) 머지하지 않습니다.
+- 비공개 저장소의 현재 플랜에서는 브랜치 보호로 필수 검사를 강제할 수 없습니다. 머지는 아래 명령만 사용합니다. 이 명령은 바뀐 파일에 필요한 검사가 같은 HEAD에서 성공했는지 확인하고, 통과한 뒤에만 squash로 머지합니다.
 
 ```bash
-gh pr checks <PR번호> --watch &&
-gh pr merge <PR번호> --squash --match-head-commit <검증한_HEAD_SHA>
+npm run merge -- <PR번호>
 ```
 
-검사 전에 `gh pr view <PR번호> --json headRefOid --jq .headRefOid`로 HEAD SHA를 기록합니다. `paths`에 있는 파일이 바뀌었으면 그 HEAD의 `lint`, `test (24)`, `test-windows`가 통과했는지 확인하고, 그 밖 파일만 바뀌었으면 `docs`가 통과했는지 확인합니다. 둘 다 바뀌었으면 네 검사를 모두 확인합니다. 검사 중 새 커밋이 올라오면 새 HEAD로 다시 검사합니다. 머지 후에는 `paths`에 있는 파일이 바뀌었으면 `gh run list --branch main --workflow CI --event push`, 그 밖 파일만 바뀌었으면 `gh run list --branch main --workflow Docs --event push`로 실행을 확인하고, 연속된 main 실행이 통과했는지 기록합니다.
+확인만 하려면 `npm run merge -- <PR번호> --dry-run`을 실행합니다. 머지하지 않습니다.
+
+다음 중 하나라도 있으면 머지하지 않습니다.
+
+- 이 HEAD에 검사가 하나도 없습니다. `gh pr checks`가 `no checks reported`로 끝나는 경우와 같습니다.
+- 필요한 검사가 없거나 성공이 아닙니다.
+- 작업이 단계를 실행하지 않고 끝났습니다. 결제 실패나 지출 한도로 러너가 시작되지 않은 0단계 실패도 여기 포함됩니다.
+- 필요한 검사가 대기 중이거나 취소되었습니다. 끝날 때까지 기다리지 않고 멈춥니다. 검사가 끝난 뒤에 명령을 다시 실행하세요.
+- 확인한 뒤에 HEAD가 바뀌었습니다.
+
+필요한 검사는 PR HEAD의 워크플로에서 읽습니다. `paths`에 걸린 파일이 바뀌면 `lint`, `test (24)`, `test-windows`이고, 그 밖 파일만 바뀌면 `docs`입니다. 둘 다 바뀌면 네 검사입니다.
+
+한계: GitHub 웹의 Merge 버튼이나 `gh pr merge`를 직접 호출하면 이 확인을 건너뛸 수 있습니다. 현재 플랜에서는 그 우회를 저장소 설정으로 막을 수 없습니다. 그 경로로 머지하지 마세요.
+
+호스티드 러너가 단계를 실행하려면 GitHub의 Billing & plans에서 결제 수단과 지출 한도를 복구해야 합니다. 복구 전에는 위 명령도 0단계 실패로 머지를 막습니다. 복구 뒤에는 코드와 문서가 함께 바뀐 PR과 main 푸시에서 `lint`, `test (24)`, `test-windows`, `docs`가 단계를 실행하고 통과하는지 확인하세요. 머지 후에는 필요한 워크플로의 main 푸시 실행을 확인합니다.
+
+```bash
+gh run list --branch main --workflow CI --event push --limit 5
+gh run list --branch main --workflow Docs --event push --limit 5
+```
 
 ## 라이선스·기여·변경 이력
 
