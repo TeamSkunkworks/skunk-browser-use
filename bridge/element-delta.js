@@ -1,11 +1,9 @@
-import { observationEntries } from '../extension/agent/dom-snapshot.js';
-
 export const ELEMENT_DELTA_CHAIN_LIMIT = 3;
 export const ELEMENT_DELTA_MAX_RATIO = 0.7;
 
-export function elementLineMap(items) {
+export function elementLineMap(entries) {
   const lines = new Map();
-  for (const entry of observationEntries(items)) {
+  for (const entry of entries) {
     if (!entry.ref) return null;
     lines.set(entry.ref, entry.region ? `${entry.line} region=${entry.region}` : entry.line);
   }
