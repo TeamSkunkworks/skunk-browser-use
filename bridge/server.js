@@ -878,14 +878,15 @@ async function askSessionAttempts(ws, msg, signal, totals) {
       ? (started?.initAt ? Math.max(0, started.initAt - sessionStartedAt) : 0)
       : (started?.initWaitMs || 0);
     try {
-      const carried = { usage: totals.usage, modelMs: totals.modelMs };
+      const carried = { usage: totals.usage, modelMs: totals.modelMs, reportedTokens: totals.reportedTokens };
       const result = await session.ask(msg, signal, { sessionMs: () => totals.sessionMs + startupWaitMs(), carried, revives });
       return { ...result, timings: { sessionMs: totals.sessionMs + startupWaitMs(), ...result.timings } };
     } catch (err) {
       totals.sessionMs += startupWaitMs() + (err.startupMs || 0);
       totals.usage = err.usage || null;
+      totals.reportedTokens = err.reportedTokens || 0;
       totals.modelMs = err.modelMs || 0;
-      const recoverable = err instanceof AgySessionError && err.code === 'AGY_SESSION_ENDED';
+      const recoverable = !err.budgetExhausted && err instanceof AgySessionError && err.code === 'AGY_SESSION_ENDED';
       const paused = Boolean(signal?.aborted && signal.reason === PAUSE_ABORT_REASON);
       if ((paused || err?.code === 'AGENT_PREVIOUS_PROCESS_PENDING') && session && !session.dead) {
         throw err;
@@ -903,7 +904,7 @@ async function askSessionAttempts(ws, msg, signal, totals) {
 }
 
 export async function askSession(ws, msg, signal) {
-  const totals = { usage: null, modelMs: 0, sessionMs: 0 };
+  const totals = { usage: null, modelMs: 0, sessionMs: 0, reportedTokens: 0 };
   try {
     return await askSessionAttempts(ws, msg, signal, totals);
   } catch (err) {
@@ -1334,6 +1335,7 @@ wss.on('connection', (ws) => {
               id,
               success: false,
               error,
+              budgetExhausted: !aborted && err?.budgetExhausted ? true : undefined,
               authFailedBackend: authFailed ? msg.backend : undefined,
               aborted,
               paused,

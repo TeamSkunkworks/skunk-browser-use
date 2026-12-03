@@ -38,6 +38,7 @@ const QUERY_ACTION_FIELDS = [
   'siteNote',
   'userNote',
   'planOnly',
+  'remainingTokenBudget',
   'resultSchema',
   'resultSchemaError',
 ];
