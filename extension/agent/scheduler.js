@@ -355,14 +355,19 @@ function uniqueCommand(command, list) {
   return `${base}-${n}`;
 }
 
+export function isExpiredOnceSchedule(schedule, now = new Date()) {
+  if (schedule?.type !== 'once') return false;
+  const occurrence = onceOccurrence(schedule);
+  return occurrence !== null && occurrence.getTime() <= toMillis(now);
+}
+
 function importedSchedule(schedule, now) {
   if (!schedule) return undefined;
   const imported = { ...schedule };
   delete imported.lastRunKey;
   delete imported.lastRunTimestamp;
-  if (imported.type === 'once' && imported.enabled) {
-    const occurrence = onceOccurrence(imported);
-    if (occurrence && occurrence.getTime() <= toMillis(now)) imported.enabled = false;
+  if (imported.type === 'once' && imported.enabled && isExpiredOnceSchedule(imported, now)) {
+    imported.enabled = false;
   }
   return imported;
 }
@@ -462,8 +467,9 @@ export class SchedulerManager {
     return list;
   }
 
-  async importShortcuts(shortcuts, now = new Date(), settings = {}) {
+  async importShortcuts(shortcuts, nowOrProvider = new Date(), settings = {}) {
     return this.withShortcutLock(async () => {
+      const now = typeof nowOrProvider === 'function' ? nowOrProvider() : nowOrProvider;
       const list = await this.readShortcutsBody(now, false);
       for (const shortcut of shortcuts) {
         const command = uniqueCommand(shortcut.command, list);

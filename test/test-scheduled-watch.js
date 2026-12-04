@@ -58,7 +58,7 @@ const watchShortcut = (schedulePatch = {}, patch = {}) => ({
 
 const watchPage = (text, url = 'https://example.com/news') => ({ url, text });
 
-function watchRunner({ saved = [], submit = () => {}, digestText = 'header\nprice: 10', tabs = fakeTabs('https://example.com/news'), readWatchedText = async () => watchPage(digestText), saveWatchDigest = async (id, digest) => { saved.push({ id, digest }); return true; } } = {}) {
+function watchRunner({ saved = [], submit = () => {}, digestText = 'header\nprice: 10', tabs = fakeTabs('https://example.com/news'), readWatchedText = async () => watchPage(digestText), saveWatchDigest = async (id, digest) => { saved.push({ id, digest }); return true; }, notifyWatchResult } = {}) {
   const pendingRuns = new Map();
   return createScheduledRunner({
     locks: null,
@@ -83,6 +83,7 @@ function watchRunner({ saved = [], submit = () => {}, digestText = 'header\npric
       pendingRuns.delete(id);
       return run.executionStarted && didStart !== false ? true : saveWatchDigest(id, run.previousDigest, watch);
     },
+    notifyWatchResult,
   });
 }
 
@@ -273,7 +274,63 @@ test('notify mode saves the digest and sends the change to the accepting tab', a
   });
 });
 
-test('run mode records the digest and submits the goal on change', async () => {
+test('a failed watch notification keeps the old digest so the next check retries the change', async () => {
+  const saved = [];
+  const events = [];
+  let notificationAvailable = false;
+  const runner = watchRunner({
+    saved,
+    digestText: 'header\nprice: 20',
+    saveWatchDigest: async (id, digest) => {
+      events.push('save');
+      saved.push({ id, digest });
+      return true;
+    },
+    notifyWatchResult: async ({ outcome }) => {
+      events.push(`notify:${outcome}`);
+      return notificationAvailable;
+    },
+  });
+  const shortcut = watchShortcut({}, { lastDigest: digestOf() });
+
+  assert.equal(await runner.checkNotifyWatch(shortcut), true);
+  assert.deepEqual(saved, []);
+  assert.deepEqual(events, ['notify:changed']);
+
+  notificationAvailable = true;
+  assert.equal(await runner.checkNotifyWatch(shortcut), true);
+  assert.deepEqual(saved, [{ id: 'watch-1', digest: digestOf('header\nprice: 20') }]);
+  assert.deepEqual(events, ['notify:changed', 'notify:changed', 'save']);
+});
+test('the notify-only watch check never submits a goal and rejects run-mode watches', async () => {
+  const saved = [];
+  const submitted = [];
+  await withRuntime(async (sent) => {
+    const runner = watchRunner({
+      saved,
+      digestText: 'header\nprice: 20',
+      submit: (...args) => submitted.push(args),
+    });
+    assert.equal(await runner.checkNotifyWatch(watchShortcut({}, { lastDigest: digestOf() })), true);
+    assert.equal(await runner.checkNotifyWatch(watchShortcut({ mode: 'run' }, { lastDigest: digestOf() })), false);
+    await flush();
+    assert.deepEqual(submitted, []);
+    assert.deepEqual(saved, [{ id: 'watch-1', digest: digestOf('header\nprice: 20') }]);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].outcome, 'changed');
+  });
+});
+
+test('run mode submits the goal on change without replaying saved paths', async () => {
+  const replayPath = {
+    version: 1,
+    steps: [{
+      before: { url: 'https://example.com/task', digest: '0'.repeat(64) },
+      after: { url: 'https://example.com/task', digest: '0'.repeat(64) },
+      action: { action: 'type', inputSlot: 'input_1' },
+      target: { role: 'textbox', name: 'Search', label: '', region: '', type: 'text', href: '' },
+    }],
+  };
   const saved = [];
   const submits = [];
   await withRuntime(async (sent) => {
@@ -285,13 +342,20 @@ test('run mode records the digest and submits the goal on change', async () => {
         await opts.onExecutionStarted();
       },
     });
-    await runAccepted(runner, watchShortcut({ mode: 'run' }, { lastDigest: digestOf(), allowRisky: true }));
+    await runAccepted(runner, watchShortcut({ mode: 'run' }, {
+      lastDigest: digestOf(),
+      allowRisky: true,
+      prompt: '가격을 정리해 줘 {{input_1|오늘}}',
+      replayPath,
+    }));
     await flush();
     assert.equal(submits.length, 1);
-    assert.equal(submits[0].text, '가격을 정리해 줘\n\n감시 대상 페이지 주소: https://example.com/news');
+    assert.equal(submits[0].text, '가격을 정리해 줘 오늘\n\n감시 대상 페이지 주소: https://example.com/news');
     assert.equal(submits[0].opts.isScheduled, true);
     assert.equal(submits[0].opts.shortcutId, 'watch-1');
     assert.equal(submits[0].opts.allowRisky, true);
+    assert.equal(submits[0].opts.replayPath, undefined);
+    assert.equal(submits[0].opts.replayInputs, undefined);
     assert.deepEqual(saved, [{ id: 'watch-1', digest: digestOf('header\nprice: 20') }]);
     assert.deepEqual(sent, []);
   });

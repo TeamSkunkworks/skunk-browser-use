@@ -5,8 +5,9 @@ import { clipSnippet, clipText, formatDownloadContent, MAX_DOWNLOAD_BYTES, parse
 import { accumulateBridgeMetrics, createStepMetric, summarizeRunMetrics } from './run-metrics.js';
 import { LOCAL_ACTIONS, READ_ONLY_ACTIONS as READ_ONLY_SCOPE_ACTIONS, normalizeExecScope } from './exec-scope.js';
 import { modelScreenAllowed, modelScreenFrameFits, shouldSendModelFrame } from './screen-capture.js';
-import { captureReplayStep, normalizeReplayPath, replayGuard, replayPathContainsInput, resolveReplayAction, sameReplayGuard } from './replay.js';
+import { captureReplayStep, normalizeReplayPath, replayGuard, replayInputsComplete, replayPathContainsInput, resolveReplayAction, sameReplayGuard } from './replay.js';
 import { createSecretVault } from '../secret-values.js';
+import { READ_RESULT_ARCHIVE_LIMITS } from './read-result-limits.js';
 import { agentCliName } from '../agent-backend.js';
 import { t } from '../i18n.js';
 import {
@@ -44,6 +45,7 @@ class RunStoppedError extends Error {
 }
 
 const READ_ONLY_SCOPE_ERROR = '읽기 전용 범위에서는 이 동작을 실행할 수 없습니다.';
+const READ_RESULT_ACTIONS = new Set(['read', 'extract_table', 'get_read_result']);
 
 const SCHEDULED_ALLOWED_RISK_KINDS = new Set([
   'new_origin', 'history_navigation', 'javascript', 'site_tool', 'drag',
@@ -187,6 +189,7 @@ const STALL_EXEMPT = new Set([
   'wait',
   'find_search',
   'list_tools',
+  'get_read_result',
   'read_file',
   'list_dir',
   'system_info',
@@ -205,6 +208,7 @@ const READ_ONLY_ACTIONS = new Set([
   'read_file',
   'list_dir',
   'system_info',
+  'get_read_result',
 ]);
 
 const BLOCK_STREAK_KEEPING_ACTIONS = new Set([...READ_ONLY_ACTIONS, 'scroll', 'wait']);
@@ -463,6 +467,15 @@ function parseDownloadChunk(source, download) {
   if (!body) return null;
   const size = rowsBytes(body.headers ? [body.headers, ...body.rows] : body.rows);
   return { ...body, size, exact, nextCursor };
+}
+
+function downloadCursorOffset(cursor) {
+  const value = String(cursor ?? '').trim();
+  if (!value) return 0;
+  const match = /^(\d+)\.([0-9a-f]{8})$/.exec(value);
+  if (!match) return null;
+  const offset = Number(match[1]);
+  return Number.isSafeInteger(offset) ? offset : null;
 }
 
 function dropOversizedContent(source, data) {
@@ -726,6 +739,11 @@ export class AgentLoop {
     this.stallActionKeys = [];
     this.lastResults = [];
     this.lastResultByAction = {};
+    this.retainedReadResults = [];
+    this.retainedReadResultChars = 0;
+    this.unretainedReadResultCount = 0;
+    this.retainedReadResultsCleared = false;
+    this.nextReadResultId = 1;
     this.clearDownloadSources();
     this.totalTokens = 0;
     this.panelShotTimeouts = 0;
@@ -953,6 +971,7 @@ export class AgentLoop {
     }
     this.isStopped = true;
     this.isRunning = false;
+    this.clearRetainedReadResults();
     this.pauseRequested = false;
     this.isPaused = false;
     if (this.safeStatus !== 'completed' && this.safeStatus !== 'error') this.safeStatus = 'stopped';
@@ -1194,7 +1213,11 @@ export class AgentLoop {
 
   async refreshSecretVault() {
     const storedSecrets = await this.withRunTimeLimit(() => globalThis.chrome?.storage?.local?.get('secretValues'));
-    this.secretVault = createSecretVault(storedSecrets?.secretValues);
+    const nextSecretVault = createSecretVault(storedSecrets?.secretValues);
+    if (JSON.stringify(this.secretVault.entries) !== JSON.stringify(nextSecretVault.entries)) {
+      this.clearRetainedReadResults(true);
+    }
+    this.secretVault = nextSecretVault;
     this.cdpController.secretVault = this.secretVault;
     if (this.secretVault.entries.length) {
       this.vision = false;
@@ -1272,6 +1295,7 @@ export class AgentLoop {
       if (this.cdpController.runAssertActive === assertActive) this.cdpController.runAssertActive = undefined;
       this.isRunning = false;
       this.runAttachments = [];
+      this.clearRetainedReadResults();
       this.pendingAttachments = [];
       this.attachmentConnectionGeneration = null;
     }
@@ -1318,6 +1342,29 @@ export class AgentLoop {
     if (this.finalMetricsRef) {
       Object.assign(this.finalMetricsRef, this.runMetrics());
     }
+  }
+  clearRetainedReadResults(notice = false) {
+    this.retainedReadResults = [];
+    this.retainedReadResultChars = 0;
+    this.unretainedReadResultCount = 0;
+    this.retainedReadResultsCleared = notice;
+    this.lastResults = this.lastResults.filter((entry) => !READ_RESULT_ACTIONS.has(entry?.action));
+    this.history = this.history.filter((entry) => !READ_RESULT_ACTIONS.has(entry?.action));
+    for (const action of READ_RESULT_ACTIONS) delete this.lastResultByAction[action];
+  }
+
+  readResultArchiveSummary() {
+    if (!this.retainedReadResults.length && !this.unretainedReadResultCount && !this.retainedReadResultsCleared) return undefined;
+    return {
+      results: this.retainedReadResults.map(({ id, action, source, detail }) => ({
+        id,
+        action,
+        source,
+        length: detail.length,
+      })),
+      omittedCount: this.unretainedReadResultCount,
+      cleared: this.retainedReadResultsCleared,
+    };
   }
 
   runMetrics() {
@@ -1541,6 +1588,8 @@ export class AgentLoop {
     this.stallActionKeys = [];
     this.lastResults = [];
     this.lastResultByAction = {};
+    this.clearRetainedReadResults();
+    this.nextReadResultId = 1;
     this.clearDownloadSources();
     this.totalTokens = 0;
     this.lastElements = [];
@@ -1563,6 +1612,13 @@ export class AgentLoop {
         this.activeReplay = null;
         this.replayRecordingInvalid = true;
         const reason = '읽기 전용 범위에서 허용하지 않는 동작이 있어 저장된 경로를 재생하지 않고 일반 에이전트로 전환했습니다.';
+        this.history.push({ step: this.currentStep, action: 'replay', status: 'interrupted', reason });
+        this.onStatusChange({ status: 'running', text: reason });
+      }
+      if (this.activeReplay && !replayInputsComplete(this.activeReplay, replayInputs)) {
+        this.activeReplay = null;
+        this.replayRecordingInvalid = true;
+        const reason = t('replay.inputsMissing');
         this.history.push({ step: this.currentStep, action: 'replay', status: 'interrupted', reason });
         this.onStatusChange({ status: 'running', text: reason });
       }
@@ -2142,7 +2198,7 @@ export class AgentLoop {
         this.assertRunTimeRemaining();
 
         try {
-          const outcome = await this.timeAction('actionMs', () => this.executeAction(action, targetElement, riskyDecision.enterDestination, riskyDecision.riskyApproval));
+          const outcome = await this.timeAction('actionMs', () => this.executeAction(action, targetElement, riskyDecision.enterDestination, riskyDecision.riskyApproval, document));
           if (outcome?.approvalStale) {
             this.skipRiskyAction(snapshot, action, CHANGED_REVIEW_SKIP);
             continue;
@@ -2412,6 +2468,7 @@ export class AgentLoop {
         target: LOCAL_ACTIONS.includes(actionType) ? action.path : undefined,
         detail: outcome.detail,
       });
+      this.retainReadResult(snapshot, action, outcome.detail);
     }
     this.recordHistory(snapshot, action, 'success', action?.reason || '', outcome?.detail, { yielded });
     this.onStepLog({
@@ -2423,6 +2480,28 @@ export class AgentLoop {
       status: '자동 실행 성공',
       screenshot: snapshot.screenshot,
     });
+  }
+
+  retainReadResult(snapshot, action, detail) {
+    const actionType = action?.action?.toLowerCase() || '';
+    if (this.isStopped || !['read', 'extract_table'].includes(actionType) || typeof detail !== 'string' || !detail) return;
+    const safeDetail = this.secretVault.redact(detail);
+    const length = safeDetail.length;
+    if (this.retainedReadResults.length >= READ_RESULT_ARCHIVE_LIMITS.maxResults
+      || length > READ_RESULT_ARCHIVE_LIMITS.maxResultChars
+      || this.retainedReadResultChars + length > READ_RESULT_ARCHIVE_LIMITS.maxTotalChars) {
+      this.unretainedReadResultCount += 1;
+      return;
+    }
+    const id = `r${this.nextReadResultId}`;
+    this.nextReadResultId += 1;
+    this.retainedReadResults.push({
+      id,
+      action: actionType,
+      source: publicPageUrl(snapshot?.url || ''),
+      detail: safeDetail,
+    });
+    this.retainedReadResultChars += length;
   }
 
   recordFailure(snapshot, action, reason, detail) {
@@ -2853,6 +2932,20 @@ export class AgentLoop {
     const tab = await this.withRunTimeLimit(() => ignoreErrorAsync(() => chrome.tabs.get(tabId), null));
     return tab?.url || null;
   }
+  async downloadSourcePageMatches(tabId, url, document) {
+    if (this.targetTabId !== tabId) return false;
+    if (typeof this.cdpController.readMainDocument === 'function') {
+      if (!document?.id) return false;
+      try {
+        const current = await this.cdpController.readMainDocument(tabId);
+        return Boolean(current?.id === document.id && urlsEqualIgnoreHash(url, current.url));
+      } catch {
+        return false;
+      }
+    }
+    const currentUrl = await this.currentTabUrl(tabId);
+    return Boolean(currentUrl && urlsEqualIgnoreHash(url, currentUrl));
+  }
 
   storeDownloadSource(source, action, tabId, result, url = null) {
     const chunk = result?.ok && !(this.secretVault?.entries?.length > 0)
@@ -2896,13 +2989,201 @@ export class AgentLoop {
     return source ? this.lastDownloadSources[source].storedAt : null;
   }
 
-  async saveDownloadFromSource(tabId, { source: rawSource, format: rawFormat, filename }) {
+  async extractAndSaveDownload(tabId, { source, format, filename, ref, maxRows, maxLength, frameId, sessionId, document } = {}) {
+    const signal = this.abortController?.signal;
+    let pageCount = 0;
+    let rowCount = 0;
+    let characterCount = 0;
+    let extractionComplete = false;
+    const clearSource = () => {
+      this.lastDownloadSources[source] = null;
+      if (this.lastDownloadSourceKind === source) this.lastDownloadSourceKind = '';
+      this.downloadSourceInvalidated[source] = false;
+    };
+    const countLabel = () => source === 'extract_table' ? `rows=${rowCount}` : `characters=${characterCount}`;
+    const countFields = () => source === 'extract_table' ? { rowCount } : { characterCount };
+    const failure = (reason, partial = pageCount > 0) => {
+      const code = typeof reason === 'string' && /^[a-z][a-z0-9_]*$/i.test(reason) ? reason : 'extraction_failed';
+      return {
+        ok: false,
+        reason: code,
+        ...countFields(),
+        pageCount,
+        complete: false,
+        partial,
+        detail: `${countLabel()} pages=${pageCount} complete=false partial=${partial} error=${code}`,
+      };
+    };
+
+    clearSource();
+    try {
+      this.assertRunTimeRemaining(signal);
+      const sourceUrl = await this.currentTabUrl(tabId);
+      this.assertRunTimeRemaining(signal);
+      if (!sourceUrl) return failure('tab_closed', false);
+
+      let sourceDocument = document || null;
+      if (typeof this.cdpController.readMainDocument === 'function') {
+        let currentDocument;
+        try {
+          currentDocument = await this.cdpController.readMainDocument(tabId);
+        } catch {
+          currentDocument = null;
+        }
+        if (!currentDocument?.id
+          || (sourceDocument && sourceDocument.id !== currentDocument.id)
+          || !urlsEqualIgnoreHash(sourceUrl, currentDocument.url)
+          || (sourceDocument && !urlsEqualIgnoreHash(sourceDocument.url, currentDocument.url))) {
+          return failure('no_source_result', false);
+        }
+        sourceDocument = currentDocument;
+      } else if (sourceDocument && !urlsEqualIgnoreHash(sourceUrl, sourceDocument.url)) {
+        return failure('no_source_result', false);
+      }
+
+      let cursor = '';
+      while (true) {
+        this.assertRunTimeRemaining(signal);
+        await this.refreshSecretVault();
+        if (this.secretVault.entries.length) return failure('secret_values_registered');
+        if (!await this.downloadSourcePageMatches(tabId, sourceUrl, sourceDocument)) return failure('no_source_result');
+
+        let result;
+        try {
+          result = source === 'read'
+            ? await this.cdpController.readText(tabId, {
+              ref,
+              cursor,
+              maxLength: maxLength === undefined || maxLength === null ? 20000 : maxLength,
+              frameId,
+              sessionId,
+            })
+            : await this.cdpController.extractTable(tabId, {
+              ref,
+              cursor,
+              maxRows: maxRows === undefined || maxRows === null ? 1000 : maxRows,
+              maxLength: maxLength === undefined || maxLength === null ? 20000 : maxLength,
+              format: 'tsv',
+              frameId,
+              sessionId,
+            });
+        } catch (error) {
+          if (error instanceof RunTimeLimitError || error instanceof RunStoppedError) throw error;
+          return failure('extraction_failed');
+        }
+
+        this.assertRunTimeRemaining(signal);
+        await this.refreshSecretVault();
+        if (this.secretVault.entries.length) return failure('secret_values_registered');
+        if (!await this.downloadSourcePageMatches(tabId, sourceUrl, sourceDocument)) return failure('no_source_result');
+        if (!result?.ok) return failure(result?.reason || 'extraction_failed');
+
+        const chunk = parseDownloadChunk(source, result.download);
+        if (!chunk) return failure('incomplete_source');
+        pageCount += 1;
+        if (source === 'extract_table') {
+          const reportedRows = result.download?.rowCount;
+          if (!Number.isSafeInteger(reportedRows) || reportedRows !== chunk.rows.length) return failure('incomplete_source', true);
+          rowCount += chunk.rows.length;
+        } else {
+          characterCount += chunk.text.length;
+        }
+
+        const currentOffset = downloadCursorOffset(cursor);
+        const nextOffset = downloadCursorOffset(chunk.nextCursor);
+        const advance = source === 'extract_table' ? chunk.rows.length : chunk.text.length;
+        if (currentOffset === null || (chunk.nextCursor && (nextOffset === null || nextOffset <= currentOffset || nextOffset !== currentOffset + advance))) {
+          return failure('invalid_cursor', true);
+        }
+        if (!chunk.exact) return failure('incomplete_source', true);
+
+        this.storeDownloadSource(source, { ref, cursor }, tabId, result, sourceUrl);
+        const data = this.lastDownloadSources[source];
+        if (!data) return failure('incomplete_source', true);
+        if (data.oversized) return failure('size_limit_exceeded', true);
+        if (!data.exact || !data.fromStart) return failure('incomplete_source', true);
+
+        if (chunk.nextCursor) {
+          if (data.nextCursor !== chunk.nextCursor) return failure('invalid_cursor', true);
+          cursor = chunk.nextCursor;
+          continue;
+        }
+        if (data.nextCursor || !isSavableDownload(data)) return failure('incomplete_source', true);
+        break;
+      }
+
+      await this.refreshSecretVault();
+      if (this.secretVault.entries.length) return failure('secret_values_registered');
+      if (!await this.downloadSourcePageMatches(tabId, sourceUrl, sourceDocument)) return failure('no_source_result');
+      if (!isSavableDownload(this.lastDownloadSources[source])) return failure('incomplete_source', true);
+
+      extractionComplete = true;
+      const saved = await this.saveDownloadFromSource(tabId, {
+        source,
+        format,
+        filename,
+        document: sourceDocument,
+      });
+      const metadata = `${countLabel()} pages=${pageCount} complete=true partial=false`;
+      if (!saved?.ok) {
+        const code = typeof saved?.reason === 'string' && /^[a-z][a-z0-9_]*$/i.test(saved.reason) ? saved.reason : 'download_failed';
+        return {
+          ...saved,
+          ok: false,
+          reason: code,
+          ...countFields(),
+          pageCount,
+          complete: true,
+          partial: false,
+          detail: `${metadata} saved=false error=${code}`,
+        };
+      }
+      return {
+        ...saved,
+        ...countFields(),
+        pageCount,
+        complete: true,
+        partial: false,
+        detail: `${metadata} saved=true`,
+      };
+    } finally {
+      if (!extractionComplete) clearSource();
+    }
+  }
+
+  async saveDownloadFromSource(tabId, {
+    source: rawSource,
+    format: rawFormat,
+    filename,
+    all = false,
+    ref,
+    cursor,
+    maxRows,
+    maxLength,
+    frameId,
+    sessionId,
+    document,
+  } = {}) {
     const signal = this.abortController?.signal;
     if (this.secretVault.entries.length) return { ok: false, reason: 'secret_values_registered' };
     const source = String(rawSource || '').trim().toLowerCase();
     if (source !== 'extract_table' && source !== 'read') return { ok: false, reason: 'bad_args' };
     const format = String(rawFormat || '').trim().toLowerCase();
     if (!['csv', 'tsv', 'json', 'md'].includes(format)) return { ok: false, reason: 'bad_format' };
+    if (all) {
+      if (String(cursor || '').trim()) return { ok: false, reason: 'bad_args' };
+      return this.extractAndSaveDownload(tabId, {
+        source,
+        format,
+        filename,
+        ref,
+        maxRows,
+        maxLength,
+        frameId,
+        sessionId,
+        document,
+      });
+    }
     const data = this.lastDownloadSources?.[source];
     if (!data) {
       if (this.downloadSourceInvalidated?.[source]) {
@@ -2914,6 +3195,10 @@ export class AgentLoop {
     this.assertRunTimeRemaining(signal);
     if (!currentUrl) return { ok: false, reason: 'tab_closed' };
     if (data.tabId !== (tabId ?? null) || !urlsEqualIgnoreHash(data.url, currentUrl)) {
+      this.lastDownloadSources[source] = null;
+      return { ok: false, reason: 'no_source_result', detail: 'page changed since extraction, extract again' };
+    }
+    if (document && !await this.downloadSourcePageMatches(tabId, data.url, document)) {
       this.lastDownloadSources[source] = null;
       return { ok: false, reason: 'no_source_result', detail: 'page changed since extraction, extract again' };
     }
@@ -3133,6 +3418,7 @@ export class AgentLoop {
   }
 
   buildActionQuery(snapshot, logs, repeatNote, { attachments, lastResults, screenshot, userNote, planOnly, resultSchemaError }) {
+    const readResultArchive = this.readResultArchiveSummary();
     return this.secretVault.redact({
       goal: this.goal,
       attachments,
@@ -3162,6 +3448,7 @@ export class AgentLoop {
       dialogType: snapshot.dialogType || '',
       siteTools: this.mcpGoal ? undefined : snapshot.siteTools || [],
       lastResults,
+      ...(readResultArchive ? { readResultArchive } : {}),
       screenToModel: this.screenToModel,
       screenshot,
       screenMeta: screenshot ? this.cdpController.getModelShotInfo(this.targetTabId) || undefined : undefined,
@@ -3275,13 +3562,13 @@ export class AgentLoop {
     this.onStatusChange({ status: 'stopped', text: reason });
   }
 
-  async executeAction(action, targetElement, enterDestination, riskyApproval = null) {
+  async executeAction(action, targetElement, enterDestination, riskyApproval = null, document = null) {
     if (this.needsPlanApproval) {
       throw new Error('실행 전 계획 승인이 필요합니다.');
     }
     try {
       const result = await this.withRunTimeLimit(
-        () => this.dispatchAction(action, targetElement, enterDestination, riskyApproval),
+        () => this.dispatchAction(action, targetElement, enterDestination, riskyApproval, document),
         { keepCompletedResult: true },
       );
       return this.secretVault.redact(result);
@@ -3348,7 +3635,7 @@ export class AgentLoop {
     return '';
   }
 
-  async dispatchAction(action, targetElement, enterDestination, riskyApproval = null) {
+  async dispatchAction(action, targetElement, enterDestination, riskyApproval = null, document = null) {
     const signal = this.abortController?.signal;
     const actionScopeError = this.actionScopeError(action);
     if (actionScopeError) return { ok: false, reason: actionScopeError };
@@ -3371,7 +3658,7 @@ export class AgentLoop {
     }
 
     try {
-      return await this.dispatchActionSwitch(action, targetElement, actionType, tabId, frame, enterDestination, riskyApproval);
+      return await this.dispatchActionSwitch(action, targetElement, actionType, tabId, frame, enterDestination, riskyApproval, document);
     } finally {
       if (DOWNLOAD_INVALIDATING_ACTIONS.has(actionType)) {
         this.clearDownloadSources({ pageMayHaveChanged: true });
@@ -3379,11 +3666,18 @@ export class AgentLoop {
     }
   }
 
-  async dispatchActionSwitch(action, targetElement, actionType, tabId, frame, enterDestination, riskyApproval = null) {
+  async dispatchActionSwitch(action, targetElement, actionType, tabId, frame, enterDestination, riskyApproval = null, document = null) {
     const signal = this.abortController?.signal;
     switch (actionType) {
       case 'snapshot':
         return { ok: true };
+
+      case 'get_read_result': {
+        await this.refreshSecretVault();
+        const retained = this.retainedReadResults.find(({ id }) => id === action.id);
+        if (!retained) return { ok: false, reason: 'read_result_not_available' };
+        return { ok: true, detail: this.secretVault.redact(retained.detail) };
+      }
 
       case 'click':
         return this.cdpController.click(tabId, { ref: action.ref, x: action.x, y: action.y, modifiers: action.modifiers, ...frame });
@@ -3491,6 +3785,14 @@ export class AgentLoop {
           source: action.source,
           format: action.format,
           filename: action.filename,
+          all: action.all === true,
+          ref: action.ref,
+          cursor: action.cursor,
+          maxRows: action.maxRows,
+          maxLength: action.maxLength,
+          frameId: frame.frameId,
+          sessionId: frame.sessionId,
+          document,
         });
 
       case 'history': {

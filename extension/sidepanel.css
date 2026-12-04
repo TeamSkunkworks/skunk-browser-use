@@ -1970,19 +1970,30 @@ select option {
 }
 
 .import-review-choice:not([hidden]) {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 8px;
   padding: 4px;
 }
 
 .import-review-choice input {
-  flex: none;
+  grid-column: 1;
+  grid-row: 1 / span 2;
   margin-top: 3px;
 }
 
-.import-review-choice span {
+.import-review-choice label {
   min-width: 0;
+  grid-column: 2;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.import-review-choice-details {
+  display: grid;
+  min-width: 0;
+  grid-column: 2;
+  gap: 4px;
   overflow-wrap: anywhere;
 }
 
@@ -1991,7 +2002,40 @@ select option {
   white-space: pre-wrap;
 }
 
-.import-review-choice bdi:first-child {
+.import-review-choice details,
+.import-review-choice summary {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.import-review-choice summary {
+  cursor: pointer;
+}
+
+.import-review pre {
+  margin: 4px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+}
+
+.import-review-targets {
+  white-space: pre-line;
+}
+
+#importSettingsImpact {
+  white-space: pre-line;
+}
+
+.import-review-setting {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px;
+  padding: 4px;
+  overflow-wrap: anywhere;
+}
+
+.import-review-setting bdi:last-child {
   font-weight: 600;
 }
 
