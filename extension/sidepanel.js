@@ -36,7 +36,10 @@ import { prepareUserImage } from './user-image-input.js';
 import { modelScreenAllowed } from './agent/screen-capture.js';
 import { createMcpRunController, formatRunResult, handleMcpPanelRequest, mcpNotice, mcpRefusalText } from './mcp-panel.js';
 import { USER_INSTRUCTIONS_LIMIT, instructionsForRun } from './user-instructions.js';
-import { EXPORTED_SETTING_KEYS, buildSettingsExport, parseSettingsFile, saveSettingsImport, SettingsImportReviewStaleError } from './settings-transfer.js';
+import {
+  EXPORTED_SETTING_KEYS, buildSettingsExport, parseSettingsFile, saveSettingsImport,
+  ScheduleImportReviewStaleError, SettingsImportReviewStaleError, shouldEnableImportedSchedule,
+} from './settings-transfer.js';
 import { clipSnippet } from './agent/page-tools.js';
 import { SITE_NOTES_KEY, countDroppedSiteNotes, countReplacedSiteNotes, mergeSiteNotes, normalizeSiteNotes } from './site-notes.js';
 import { createSecretVault } from './secret-values.js';
@@ -984,14 +987,14 @@ async function init() {
   await connectBridge();
 }
 
-async function loadHistorySettings() {
+async function loadHistorySettings({ prune = true } = {}) {
   const stored = await chrome.storage.local.get(HISTORY_SETTING_KEYS);
   const settings = normalizeHistorySettings(stored);
   drawerHistoryToggle.checked = settings.enabled;
   drawerHistoryMaskToggle.checked = settings.maskInputs;
   drawerHistoryMaxEntriesInput.value = stored.historyMaxEntries ? settings.maxEntries : '';
   drawerHistoryMaxDaysInput.value = stored.historyMaxDays ? settings.maxDays : '';
-  runHistoryStore.prune().catch(() => {});
+  if (prune) runHistoryStore.prune().catch(() => {});
 }
 
 let historySummarySeq = 0;
@@ -4279,7 +4282,7 @@ async function applyImportedSettings(settings) {
   if (settings.execScope !== undefined) execScope = settings.execScope;
   if (settings.sendKey !== undefined) applySendKey(settings.sendKey);
   renderExecScope();
-  await loadHistorySettings();
+  await loadHistorySettings({ prune: false });
   if (settings.siteNotes !== undefined) await siteNoteSettings.load();
   const sessionChanged = modelChanges.length > 0 || settings.execScope !== undefined;
   if (sessionChanged) {
@@ -4502,8 +4505,10 @@ async function reviewSettingsImport(settings, shortcuts, siteNotes, options = {}
     options.selectedSiteNoteIndexes,
   );
   const selectedSiteNotes = () => siteNotes.filter((_, index) => noteInputs[index].checked);
+  let scheduleReviewNow;
   const updateSchedules = () => {
     const now = new Date();
+    scheduleReviewNow = now;
     const eligible = shortcuts.filter((item, index) =>
       shortcutInputs[index].checked && item.schedule?.enabled === true &&
       !isExpiredOnceSchedule(item.schedule, now)).length;
@@ -4569,7 +4574,13 @@ async function reviewSettingsImport(settings, shortcuts, siteNotes, options = {}
   const selectedSiteNoteIndexes = noteInputs.flatMap((input, index) => input.checked ? [index] : []);
   const selectedShortcuts = shortcuts.filter((_, index) => shortcutInputs[index].checked).map((item) => {
     if (!item.schedule) return item;
-    return { ...item, schedule: { ...item.schedule, enabled: importEnableSchedules.checked && item.schedule.enabled === true } };
+    return {
+      ...item,
+      schedule: {
+        ...item.schedule,
+        enabled: shouldEnableImportedSchedule(item.schedule, importEnableSchedules.checked, scheduleReviewNow),
+      },
+    };
   });
   return {
     historyDeletions,
@@ -4603,27 +4614,48 @@ async function handleImportSettingsFile() {
       if (settings.execScope && isWiderScope(settings.execScope, execScope) && !globalThis.confirm(t(`scope.confirm.${settings.execScope}`))) {
         delete settings.execScope;
       }
-      const currentHistoryDeletions = await previewHistoryDeletions(settings);
-      if (currentHistoryDeletions !== reviewed.historyDeletions) {
-        reviewOptions = {
-          selectedShortcutIndexes: reviewed.selectedShortcutIndexes,
-          selectedSiteNoteIndexes: reviewed.selectedSiteNoteIndexes,
-          enableSchedules: reviewed.enableSchedules,
-          siteNotesChanged: reviewOptions?.siteNotesChanged === true,
-          historyImpactChanged: true,
-        };
-        continue;
-      }
       try {
-        added = await saveSettingsImport(
-          scheduler,
+        const result = await runHistoryStore.applyReviewedPrune(
           settings,
-          reviewed.shortcuts,
-          reviewed.siteNotes.length ? { expectedSiteNotes: reviewed.existingSiteNotes } : undefined,
+          reviewed.historyDeletions,
+          () => saveSettingsImport(
+            scheduler,
+            settings,
+            reviewed.shortcuts,
+            {
+              ...(reviewed.siteNotes.length ? { expectedSiteNotes: reviewed.existingSiteNotes } : {}),
+              scheduleReview: {
+                sourceShortcuts: fileShortcuts,
+                selectedIndexes: reviewed.selectedShortcutIndexes,
+                enableSchedules: reviewed.enableSchedules,
+              },
+            },
+          ),
         );
+        if (result.reviewRequired) {
+          reviewOptions = {
+            selectedShortcutIndexes: reviewed.selectedShortcutIndexes,
+            selectedSiteNoteIndexes: reviewed.selectedSiteNoteIndexes,
+            enableSchedules: reviewed.enableSchedules,
+            siteNotesChanged: reviewOptions?.siteNotesChanged === true,
+            historyImpactChanged: true,
+          };
+          continue;
+        }
+        added = result.result;
         shortcuts = reviewed.shortcuts;
         break;
       } catch (err) {
+        if (err instanceof ScheduleImportReviewStaleError) {
+          reviewOptions = {
+            selectedShortcutIndexes: reviewed.selectedShortcutIndexes,
+            selectedSiteNoteIndexes: reviewed.selectedSiteNoteIndexes,
+            enableSchedules: reviewed.enableSchedules,
+            siteNotesChanged: reviewOptions?.siteNotesChanged === true,
+            historyImpactChanged: reviewOptions?.historyImpactChanged === true,
+          };
+          continue;
+        }
         if (!(err instanceof SettingsImportReviewStaleError)) throw err;
         reviewOptions = {
           selectedShortcutIndexes: reviewed.selectedShortcutIndexes,

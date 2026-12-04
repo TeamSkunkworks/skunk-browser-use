@@ -6,6 +6,7 @@ import { normalizeReplayPath } from './agent/replay.js';
 import { normalizeResultSchema } from './agent/result-schema.js';
 import { SITE_NOTES_KEY, mergeSiteNotes, normalizeSiteNotes, withSiteNotesLock } from './site-notes.js';
 import { AGENT_BACKENDS, AGENT_MODEL_SETTING_KEYS } from './agent-backend.js';
+import { isExpiredOnceSchedule } from './agent/scheduler.js';
 
 export const SETTINGS_FILE_FORMAT = 'agy-browser-use-settings';
 export const SETTINGS_FILE_VERSION = 1;
@@ -19,6 +20,23 @@ export class SettingsImportReviewStaleError extends Error {
     this.siteNotes = siteNotes;
   }
 }
+export class ScheduleImportReviewStaleError extends Error {
+  constructor() {
+    super('Schedule import review is stale');
+    this.name = 'ScheduleImportReviewStaleError';
+  }
+}
+
+export function shouldEnableImportedSchedule(schedule, enableSchedules, now = new Date()) {
+  return enableSchedules && schedule?.enabled === true && !isExpiredOnceSchedule(schedule, now);
+}
+
+export function hasStaleImportedScheduleReview(sourceShortcuts, selectedIndexes, reviewedShortcuts, enableSchedules, now = new Date()) {
+  return selectedIndexes.some((index, position) =>
+    (reviewedShortcuts[position]?.schedule?.enabled === true)
+      !== shouldEnableImportedSchedule(sourceShortcuts[index]?.schedule, enableSchedules, now));
+}
+
 
 function siteNotesSnapshot(siteNotes) {
   return normalizeSiteNotes(siteNotes).map(({ host, note, updatedAt }) => [host, note, updatedAt]);
@@ -145,10 +163,23 @@ export function parseSettingsFile(text) {
   };
 }
 
-export async function saveSettingsImport(scheduler, settings, shortcuts, { expectedSiteNotes } = {}) {
+export async function saveSettingsImport(scheduler, settings, shortcuts, { expectedSiteNotes, scheduleReview, now } = {}) {
   const { siteNotes, ...updates } = settings;
+  const importTime = () => {
+    const timestamp = typeof now === 'function' ? now() : now ?? new Date();
+    if (scheduleReview && hasStaleImportedScheduleReview(
+      scheduleReview.sourceShortcuts,
+      scheduleReview.selectedIndexes,
+      shortcuts,
+      scheduleReview.enableSchedules,
+      timestamp,
+    )) {
+      throw new ScheduleImportReviewStaleError();
+    }
+    return timestamp;
+  };
   const save = async () => {
-    if (shortcuts.length) return (await scheduler.importShortcuts(shortcuts, undefined, updates)).slice(-shortcuts.length);
+    if (shortcuts.length) return (await scheduler.importShortcuts(shortcuts, importTime, updates)).slice(-shortcuts.length);
     if (Object.keys(updates).length) await chrome.storage.local.set(updates);
     return [];
   };

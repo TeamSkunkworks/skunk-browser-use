@@ -748,11 +748,11 @@ export class RunHistoryStore {
 
   async recordTurn({ threadId = null, scheduled = false, shortcutId = null, batchMeta = null, turn, now = Date.now() }) {
     if (!this.storage) return null;
-    const settings = await this.getSettings();
-    if (!settings.enabled) return null;
-    const record = buildTurnRecord({ ...turn, maskInputs: settings.maskInputs });
     await this.ensureMigrated();
     return this.withLock(async () => {
+      const settings = await this.getSettings();
+      if (!settings.enabled) return null;
+      const record = buildTurnRecord({ ...turn, maskInputs: settings.maskInputs });
       const index = await this.readIndex();
       const known = Boolean(threadId && index.some((entry) => entry.id === threadId));
       const existing = known ? await this.readThread(threadId) : null;
@@ -807,10 +807,10 @@ export class RunHistoryStore {
   async updateTurnMetrics(threadId, startedAt, metrics, now = Date.now()) {
     if (!this.storage || !threadId || !metrics) return null;
     const update = sharedMetricsUpdateChain.then(async () => {
-      const settings = await this.getSettings();
-      if (!settings.enabled) return null;
       await this.ensureMigrated();
       return this.withLock(async () => {
+        const settings = await this.getSettings();
+        if (!settings.enabled) return null;
         const index = await this.readIndex();
         const summary = index.find((entry) => entry.id === threadId);
         if (!summary) return null;
@@ -831,8 +831,6 @@ export class RunHistoryStore {
   async recordBatch({ threadId = null, batchId = null, inProgress = false, goal, command = '', totalRows = 0,
     rows = [], outcome = 'error', createdAt, now = Date.now() }) {
     if (!this.storage) return null;
-    const settings = await this.getSettings();
-    if (!settings.enabled) return null;
     const clippedRows = (Array.isArray(rows) ? rows : []).map((row) => ({
       index: Number(row.index) || 0,
       input: clipSnippet(row.input, LIMITS.goal),
@@ -846,6 +844,8 @@ export class RunHistoryStore {
     }));
     await this.ensureMigrated();
     return this.withLock(async () => {
+      const settings = await this.getSettings();
+      if (!settings.enabled) return null;
       const index = await this.readIndex();
       const indexById = new Map(index.map((entry) => [entry.id, entry]));
       const resolvedRows = clippedRows.map((row) => {
@@ -914,44 +914,66 @@ export class RunHistoryStore {
     });
   }
 
+  async buildPrunePlan(settings, now, { protectedBatchId = null, activeBatchIds } = {}) {
+    const index = await this.readIndex();
+    const batchId = protectedBatchId || this.activeBatchId || null;
+    const observedActiveBatchIds = activeBatchIds || await this.activeBatchIds();
+    let kept = pruneThreads(index, settings, now, { protectedBatchId: batchId, activeBatchIds: observedActiveBatchIds });
+    let expired = index.filter((entry) => !kept.includes(entry));
+    const prunedChildIds = await this.collectBatchChildIds(expired);
+    if (prunedChildIds.size) {
+      const prunedChildren = kept.filter((entry) => prunedChildIds.has(entry.id));
+      if (prunedChildren.length) {
+        kept = kept.filter((entry) => !prunedChildIds.has(entry.id));
+        expired = [...expired, ...prunedChildren];
+      }
+    }
+    return { kept, expired, activeBatchIds: observedActiveBatchIds };
+  }
+
+  async applyPrunePlan({ kept, expired, activeBatchIds }) {
+    if (expired.length) {
+      await this.storage.set({ [HISTORY_INDEX_KEY]: kept });
+      await this.removeThreads(expired);
+    }
+    return projectActiveBatches(kept, activeBatchIds);
+  }
+
   async previewPrune(settings, now = Date.now(), { protectedBatchId = null } = {}) {
     if (!this.storage) return 0;
     await this.ensureMigrated();
     return this.withLock(async () => {
-      const index = await this.readIndex();
-      const batchId = protectedBatchId || this.activeBatchId || null;
+      const plan = await this.buildPrunePlan(settings, now, { protectedBatchId });
+      return plan.expired.length;
+    });
+  }
+
+  async applyReviewedPrune(settings, expectedDeletionCount, apply, now = null) {
+    if (!this.storage) return { reviewRequired: false, result: await apply() };
+    await this.ensureMigrated();
+    return this.withLock(async () => {
+      const stored = await this.storage.get(HISTORY_SETTING_KEYS);
+      const pruneSettings = normalizeHistorySettings({ ...stored, ...settings });
+      const pruneAt = now ?? Date.now();
       const activeBatchIds = await this.activeBatchIds();
-      const kept = pruneThreads(index, settings, now, { protectedBatchId: batchId, activeBatchIds });
-      const expired = index.filter((entry) => !kept.includes(entry));
-      const prunedChildIds = await this.collectBatchChildIds(expired);
-      const prunedChildren = kept.filter((entry) => prunedChildIds.has(entry.id));
-      return expired.length + prunedChildren.length;
+      const plan = await this.buildPrunePlan(pruneSettings, pruneAt, { activeBatchIds });
+      if (plan.expired.length !== expectedDeletionCount) {
+        return { reviewRequired: true, deletionCount: plan.expired.length };
+      }
+      const result = await apply();
+      await this.applyPrunePlan(plan);
+      return { reviewRequired: false, result };
     });
   }
 
   async prune(now = Date.now(), { protectedBatchId = null } = {}) {
     if (!this.storage) return [];
     await this.ensureMigrated();
-    const settings = await this.getSettings();
     return this.withLock(async () => {
-      const index = await this.readIndex();
-      const batchId = protectedBatchId || this.activeBatchId || null;
+      const settings = await this.getSettings();
       const activeBatchIds = await this.activeBatchIds();
-      let kept = pruneThreads(index, settings, now, { protectedBatchId: batchId, activeBatchIds });
-      let expired = index.filter((entry) => !kept.includes(entry));
-      const prunedChildIds = await this.collectBatchChildIds(expired);
-      if (prunedChildIds.size) {
-        const prunedChildren = kept.filter((entry) => prunedChildIds.has(entry.id));
-        if (prunedChildren.length) {
-          kept = kept.filter((entry) => !prunedChildIds.has(entry.id));
-          expired = [...expired, ...prunedChildren];
-        }
-      }
-      if (expired.length) {
-        await this.storage.set({ [HISTORY_INDEX_KEY]: kept });
-        await this.removeThreads(expired);
-      }
-      return projectActiveBatches(kept, activeBatchIds);
+      const plan = await this.buildPrunePlan(settings, now, { protectedBatchId, activeBatchIds });
+      return this.applyPrunePlan(plan);
     });
   }
 }

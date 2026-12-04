@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { SchedulerManager } from '../extension/agent/scheduler.js';
-import { saveSettingsImport, SettingsImportReviewStaleError } from '../extension/settings-transfer.js';
+import {
+  hasStaleImportedScheduleReview, saveSettingsImport, shouldEnableImportedSchedule,
+  ScheduleImportReviewStaleError, SettingsImportReviewStaleError,
+} from '../extension/settings-transfer.js';
 import { parseShortcutTemplate, resolveShortcutPrompt, shortcutPromptError } from '../extension/shortcut-template.js';
 
 class MemoryLocalStorage {
@@ -228,4 +231,51 @@ test('settings import refuses to apply when site notes changed after review', ()
     },
   );
   assert.deepEqual(storage.store, before);
+}));
+
+test('schedule import review becomes stale when a selected one-time schedule expires', () => {
+  const schedule = { enabled: true, type: 'once', date: '2026-11-10', time: '09:30' };
+  const shortcuts = [incoming('/once', { schedule })];
+  const reviewed = [incoming('/once', { schedule: { ...schedule } })];
+
+  assert.equal(shouldEnableImportedSchedule(schedule, true, at(10, 9, 29)), true);
+  assert.equal(hasStaleImportedScheduleReview(shortcuts, [0], reviewed, true, at(10, 9, 29)), false);
+  assert.equal(shouldEnableImportedSchedule(schedule, true, at(10, 9, 31)), false);
+  assert.equal(hasStaleImportedScheduleReview(shortcuts, [0], reviewed, true, at(10, 9, 31)), true);
+});
+
+test('settings import refuses an expired one-time schedule after review', () => withScheduler(async (s) => {
+  const schedule = { enabled: true, type: 'once', date: '2026-11-10', time: '09:30' };
+  const shortcuts = [incoming('/once', { schedule })];
+
+  await assert.rejects(
+    saveSettingsImport(s, {}, shortcuts, {
+      scheduleReview: {
+        sourceShortcuts: shortcuts,
+        selectedIndexes: [0],
+        enableSchedules: true,
+      },
+      now: at(10, 9, 31),
+    }),
+    (error) => error instanceof ScheduleImportReviewStaleError,
+  );
+
+  assert.deepEqual(await s.getShortcuts(), []);
+}));
+
+
+test('settings import uses the schedule review timestamp when importing one-time schedules', () => withScheduler(async (s) => {
+  const occurrence = new Date(Math.floor(Date.now() / 60000) * 60000 - 60000);
+  const reviewTime = new Date(occurrence.getTime() - 1);
+  const date = `${occurrence.getFullYear()}-${String(occurrence.getMonth() + 1).padStart(2, '0')}-${String(occurrence.getDate()).padStart(2, '0')}`;
+  const time = `${String(occurrence.getHours()).padStart(2, '0')}:${String(occurrence.getMinutes()).padStart(2, '0')}`;
+
+  const [imported] = await saveSettingsImport(
+    s,
+    {},
+    [incoming('/once', { schedule: { enabled: true, type: 'once', date, time } })],
+    { now: reviewTime },
+  );
+
+  assert.equal(imported.schedule.enabled, true);
 }));

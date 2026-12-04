@@ -464,8 +464,9 @@ export class SchedulerManager {
     return list;
   }
 
-  async importShortcuts(shortcuts, now = new Date(), settings = {}) {
+  async importShortcuts(shortcuts, nowOrProvider = new Date(), settings = {}) {
     return this.withShortcutLock(async () => {
+      const now = typeof nowOrProvider === 'function' ? nowOrProvider() : nowOrProvider;
       const list = await this.readShortcutsBody(now, false);
       for (const shortcut of shortcuts) {
         const command = uniqueCommand(shortcut.command, list);
