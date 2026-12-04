@@ -523,6 +523,21 @@ test('MCP goals fail closed on mixed text from a document.domain-relaxed iframe'
     url,
     title: 'Target',
     visibleText: 'Allowed page text\n[frame https://sub.example.com/checkout]\nPrivate iframe text',
+    visibleTextParts: [
+      {
+        url,
+        text: 'Allowed page text\n[frame https://sub.example.com/checkout]\nPrivate iframe text',
+        documentSources: [
+          { url, origin: 'https://example.com' },
+          { url: relaxedFrameUrl, origin: 'https://sub.example.com' },
+        ],
+      },
+      {
+        url: relaxedFrameUrl,
+        text: 'Private iframe text',
+        documentSources: [{ url: relaxedFrameUrl, origin: 'https://sub.example.com' }],
+      },
+    ],
     documentSources: [
       { url, origin: 'https://example.com' },
       { url: relaxedFrameUrl, origin: 'https://sub.example.com' },
@@ -542,6 +557,40 @@ test('MCP goals fail closed on mixed text from a document.domain-relaxed iframe'
   assert.doesNotMatch(query.snapshotText, /Allowed page text|Private iframe text/);
   assert.doesNotMatch(JSON.stringify(query), /sub[.]example[.]com|Private iframe text|Private button|Unknown button/);
   assert.deepEqual(query.interactiveElements.map((element) => element.ref), [1]);
+});
+test('MCP goals keep allowed text when a disallowed iframe has a separate source part', async (t) => {
+  const h = harness(t);
+  const url = h.tabs.get(1).url;
+  const outsideUrl = 'https://outside.test/frame';
+  const snapshot = {
+    url,
+    title: 'Target',
+    visibleText: 'Allowed page text\n[frame https://outside.test/frame]\nPrivate iframe text',
+    visibleTextParts: [
+      {
+        url,
+        text: 'Allowed page text',
+        documentSources: [{ url, origin: 'https://example.com' }],
+      },
+      {
+        url: outsideUrl,
+        text: '[frame https://outside.test/frame]\nPrivate iframe text',
+        documentSources: [{ url: outsideUrl, origin: 'https://outside.test' }],
+      },
+    ],
+    documentSources: [
+      { url, origin: 'https://example.com' },
+      { url: outsideUrl, origin: 'https://outside.test' },
+    ],
+    documentSourcesComplete: true,
+    interactiveElements: [],
+  };
+  h.cdp.takeSnapshot = async () => snapshot;
+
+  await h.run({ allowedHosts: ['example.com'] });
+
+  assert.match(h.queries[0].snapshotText, /Allowed page text/);
+  assert.doesNotMatch(h.queries[0].snapshotText, /outside[.]test|Private iframe text/);
 });
 test('allowlisted MCP find_search rechecks the live child-frame URL after navigation', async (t) => {
   const h = harness(t);
@@ -594,6 +643,43 @@ test('allowlisted MCP find_search rechecks the live child-frame URL after naviga
   assert.doesNotMatch(result.detail, /Private search|outside\.test/);
 });
 
+test('MCP document reads reject a new context after navigation to a disallowed source', async () => {
+  const sourceAllowed = (url) => url.startsWith('https://example.com/');
+  const actions = [
+    ['read', (cdp) => cdp.readText(1, { ref: 1, sourceAllowed })],
+    ['extract_table', (cdp) => cdp.extractTable(1, { format: 'json', sourceAllowed })],
+    ['wait', (cdp) => cdp.waitFor(1, { text: 'Ready', timeoutMs: 500, sourceAllowed })],
+    ['find_search', (cdp) => cdp.findSearch(1, { sourceAllowed })],
+    ['find', (cdp) => cdp.find(1, { query: 'needle', sourceAllowed })],
+  ];
+  for (const [name, run] of actions) {
+    const cdp = new CdpController();
+    let scopeCount = 0;
+    let childFrameSearches = 0;
+    const evaluatedContexts = [];
+    cdp.withSession = async (_tabId, fn) => fn({ tabId: 1 });
+    cdp.scopeFor = async (target) => ({ target, contextId: ++scopeCount });
+    cdp.frameUrlForScope = async (scope) => scope.contextId === 1
+      ? 'https://example.com/start'
+      : 'https://outside.test/private';
+    cdp.evaluate = async (_target, _expression, { contextId }) => {
+      evaluatedContexts.push(contextId);
+      if (contextId === 1) throw new Error('Execution context was destroyed');
+      return { ok: true, fields: [], text: 'PRIVATE' };
+    };
+    cdp.eachChildFrame = async () => {
+      childFrameSearches += 1;
+      return { unread: [] };
+    };
+
+    const result = await run(cdp);
+
+    assert.deepEqual(result, { ok: false, reason: 'mcp_host_not_allowed' }, name);
+    assert.deepEqual(evaluatedContexts, [1], name);
+    assert.equal(scopeCount, 2, name);
+    assert.equal(childFrameSearches, 0, name);
+  }
+});
 
 test('allowlisted MCP goals permit Enter in a focused cross-origin frame', async (t) => {
   const h = harness(t);
@@ -693,6 +779,27 @@ test('MCP coordinate clicks validate the document-resolved destination', async (
   });
   h.pointTargets.set('50,60', {
     tag: 'a', href: '/billing', resolvedHref: 'https://outside.test/billing',
+    sourceOrigin: 'https://example.com',
+  });
+  h.cdp.clickAt = async (id) => { h.calls.clicks.push(id); return { ok: true }; };
+  h.queue.push({ action: 'click_at', x: 50, y: 60 });
+  await h.run({ allowedHosts: ['example.com'] });
+  assert.deepEqual(h.calls.clicks, []);
+  assert.ok(h.loop.history.some((row) => row.status === 'failed' && /mcp_host_not_allowed/.test(row.reason || '')));
+});
+test('MCP coordinate clicks block an empty href resolved through an external base', async (t) => {
+  const h = harness(t);
+  const url = h.tabs.get(1).url;
+  h.cdp.takeSnapshot = async () => ({
+    url, title: 'Target', visibleText: '',
+    documentSources: [{ url, origin: 'https://example.com' }],
+    documentSourcesComplete: true,
+  });
+  h.pointTargets.set('50,60', {
+    tag: 'a',
+    href: '',
+    hasHref: true,
+    resolvedHref: 'https://outside.test/base/',
     sourceOrigin: 'https://example.com',
   });
   h.cdp.clickAt = async (id) => { h.calls.clicks.push(id); return { ok: true }; };

@@ -331,6 +331,24 @@ test('coordinate approval shows and rechecks the link hit inside nested shadow r
   assert.deepEqual(await enforce(loop, SHOP_URL, { action: 'click_at', ...point }), { status: 'skip' });
   assert.deepEqual(cards, ['pay.example.com']);
 });
+test('coordinate inspection resolves an empty href against the effective base URL', async () => {
+  const controller = new CdpController();
+  controller.modelPointToCss = () => ({ cssX: 10, cssY: 20 });
+  controller.withSession = (_tab, run) => run({});
+  const anchor = {
+    tagName: 'A',
+    nodeType: 1,
+    baseURI: 'https://outside.test/base/',
+    getAttribute: (name) => ({ href: '', role: 'link', 'aria-label': 'Continue' })[name] ?? null,
+    matches: (selector) => selector.includes('a[href]'),
+  };
+  const document = { elementFromPoint: () => anchor };
+  controller.evaluate = async (_target, expression) => runInNewContext(expression, { document, URL });
+
+  const hit = await controller.inspectPoint(1, { x: 10, y: 20 });
+
+  assert.deepEqual([hit.href, hit.hasHref, hit.resolvedHref], ['', true, 'https://outside.test/base/']);
+});
 
 for (const kind of ['link', 'submit']) {
   test(`coordinate approval shows and rechecks the outer ${kind} destination across shadow hosts`, async () => {

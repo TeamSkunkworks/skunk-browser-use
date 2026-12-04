@@ -1283,8 +1283,8 @@ function hasInheritedSensitiveAncestor(node) {
   return Boolean(sensitiveTextAncestorFlags(node, true));
 }
 function resolvedHrefOf(el) {
-  const href = el.getAttribute?.('href') || '';
-  if (!href) return '';
+  const href = el.getAttribute?.('href');
+  if (href === null || href === undefined) return '';
   try {
     return new URL(href, el.baseURI).href;
   } catch {
@@ -1873,7 +1873,9 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       const type = (el.getAttribute('type') || '').toLowerCase();
       const explicitRole = (el.getAttribute('role') || interactiveCustomRole(el, customElementRoles)).toLowerCase();
       const role = impliedRole(el, tag, type, explicitRole);
-      const href = el.getAttribute('href') || '';
+      const rawHref = el.getAttribute('href');
+      const href = rawHref || '';
+      const hasHref = rawHref !== null;
       const name = el.getAttribute('name') || '';
       const id = el.id || '';
       const placeholder = asText(el.getAttribute('placeholder') || '');
@@ -1964,6 +1966,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         maxLength: (tag === 'input' || tag === 'textarea') && el.maxLength >= 0 ? el.maxLength : undefined,
         ariaLabel,
         href,
+        hasHref,
         sourceOrigin: String(el.ownerDocument?.defaultView?.location?.origin || ''),
         resolvedHref: resolvedHrefOf(el),
         resolvedFormAction: resolvedFormActionOf(el),
@@ -2322,6 +2325,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         iconAlt: item.iconAlt,
         ariaLabel: item.ariaLabel,
         href: item.href,
+        hasHref: item.hasHref,
         sourceOrigin: item.sourceOrigin,
         resolvedHref: item.resolvedHref,
         resolvedFormAction: item.resolvedFormAction,

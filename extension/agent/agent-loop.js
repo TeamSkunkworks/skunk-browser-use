@@ -517,9 +517,9 @@ function documentUrlOf(source, fallback = '') {
 function mcpActionDestinationError(action, element, allowedHosts) {
   const type = action?.action?.toLowerCase();
   if (MCP_CLICK_ACTIONS.has(type)) {
-    const href = String(element?.href || '');
+    const hasHref = element?.hasHref === true || Boolean(element?.href);
     const resolvedHref = element?.resolvedHref;
-    if ((href && (typeof resolvedHref !== 'string' || !resolvedHref))
+    if ((hasHref && (typeof resolvedHref !== 'string' || !resolvedHref))
       || (resolvedHref && !mcpGoalHostAllowed(resolvedHref, allowedHosts))) return 'mcp_host_not_allowed';
     const formAction = element?.resolvedFormAction;
     if (formAction === null || (formAction && !mcpGoalHostAllowed(formAction, allowedHosts))) return 'mcp_host_not_allowed';
@@ -3411,11 +3411,15 @@ export class AgentLoop {
   filterMcpSnapshotSources(snapshot) {
     const textParts = Array.isArray(snapshot?.visibleTextParts)
       ? snapshot.visibleTextParts
-      : [{ url: snapshot?.url, text: snapshot?.visibleText }];
-    const visibleTextMayContainDisallowedSource = (Array.isArray(snapshot?.documentSources) ? snapshot.documentSources : [])
-      .some((source) => !mcpGoalSourceAllowed(source, this.mcpAllowedHosts));
-    snapshot.visibleText = (visibleTextMayContainDisallowedSource ? [] : textParts)
-      .filter((part) => mcpGoalSourceAllowed(part?.url, this.mcpAllowedHosts))
+      : [{
+        url: snapshot?.url,
+        text: snapshot?.visibleText,
+        documentSources: snapshot?.documentSources,
+      }];
+    snapshot.visibleText = textParts
+      .filter((part) => mcpGoalSourceAllowed(part?.url, this.mcpAllowedHosts)
+        && (!Array.isArray(part?.documentSources)
+          || part.documentSources.every((source) => mcpGoalSourceAllowed(source, this.mcpAllowedHosts))))
       .map((part) => typeof part?.text === 'string' ? part.text : '')
       .filter(Boolean)
       .join('\n');

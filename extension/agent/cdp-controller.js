@@ -2572,14 +2572,18 @@ export class CdpController {
     }
   }
 
-  appendFrameText(snapshot, url, text) {
+  appendFrameText(snapshot, url, text, documentSources) {
     const body = capTextOnce(String(text || ''), FRAME_TEXT_LIMIT).trim();
     if (!body) return;
     const block = frameTextBlock(url, body);
     if (!Array.isArray(snapshot.visibleTextParts)) {
-      snapshot.visibleTextParts = [{ url: snapshot.url, text: snapshot.visibleText }];
+      snapshot.visibleTextParts = [{
+        url: snapshot.url,
+        text: snapshot.visibleText,
+        documentSources: Array.isArray(snapshot.documentSources) ? snapshot.documentSources : [],
+      }];
     }
-    snapshot.visibleTextParts.push({ url, text: block });
+    snapshot.visibleTextParts.push({ url, text: block, documentSources });
     snapshot.visibleText = [snapshot.visibleText, block].filter(Boolean).join('\n');
   }
 
@@ -2864,6 +2868,13 @@ export class CdpController {
   }
 
   async collectChildFrames(target, snapshot, frameRoles) {
+    if (!Array.isArray(snapshot.visibleTextParts)) {
+      snapshot.visibleTextParts = [{
+        url: snapshot.url,
+        text: snapshot.visibleText,
+        documentSources: Array.isArray(snapshot.documentSources) ? snapshot.documentSources : [],
+      }];
+    }
     const { visited, unread: rawUnread, uncertainBlankCount = 0, hasReadFailure, frameTreeUnavailable, capSkipped = [], results, frameParents = new Map() } = await this.eachChildFrame(target, {
       filter: (frameUrl, sessionId) => (sessionId && Boolean(frameUrl) && frameUrl !== 'about:blank')
         || shouldReadChildFrame(frameUrl, snapshot.url, snapshot.crossOriginFrames),
@@ -2933,7 +2944,7 @@ export class CdpController {
         addDocumentSource(frameSource);
       }
       this.absorbFrameElements(snapshot, job.inner, job.offset, { frameId: job.meta.frameId, sessionId: job.meta.sessionId, url: frameSource.url, origin: frameSource.origin, frameContext: job.frameContext });
-      this.appendFrameText(snapshot, frameSource.url, job.inner.visibleText);
+      this.appendFrameText(snapshot, frameSource.url, job.inner.visibleText, innerSources);
     }
     snapshot.documentSources = [...documentSources.values()];
     snapshot.documentSourcesComplete = !frameTreeUnavailable && !rawUnread.length && !hasReadFailure
@@ -3228,8 +3239,12 @@ export class CdpController {
 
   async evaluateScoped(target, scopeOptions, expression, scoped, options = {}) {
     const build = typeof expression === 'function' ? expression : () => expression;
+    const { sourceAllowed, ...evaluateOptions } = options;
     try {
-      return await this.evaluate(scoped.target, await build(scoped), { ...options, contextId: scoped.contextId });
+      if (sourceAllowed && !(await sourceAllowed(await this.frameUrlForScope(scoped)))) {
+        return { ok: false, reason: 'mcp_host_not_allowed' };
+      }
+      return await this.evaluate(scoped.target, await build(scoped), { ...evaluateOptions, contextId: scoped.contextId });
     } catch (err) {
       if (
         !scoped.contextId
@@ -3240,9 +3255,12 @@ export class CdpController {
       ) {
         throw err;
       }
-      const fresh = await this.scopeFor(target, { ...scopeOptions, deadline: options.deadline, signal: options.signal });
+      const fresh = await this.scopeFor(target, { ...scopeOptions, deadline: evaluateOptions.deadline, signal: evaluateOptions.signal });
       Object.assign(scoped, fresh);
-      return this.evaluate(fresh.target, await build(fresh), { ...options, contextId: fresh.contextId });
+      if (sourceAllowed && !(await sourceAllowed(await this.frameUrlForScope(fresh)))) {
+        return { ok: false, reason: 'mcp_host_not_allowed' };
+      }
+      return this.evaluate(fresh.target, await build(fresh), { ...evaluateOptions, contextId: fresh.contextId });
     }
   }
 
@@ -4055,12 +4073,15 @@ export class CdpController {
           ${findRefSource(safeRef)}
           const el = findRef();
           if (!el) return null;
-          const href = el.getAttribute?.('href') || '';
+          const rawHref = el.getAttribute?.('href');
+          const href = rawHref || '';
+          const hasHref = rawHref !== null && rawHref !== undefined;
           const resolvedHref = resolvedHrefOf(el);
           const resolvedFormAction = resolvedFormActionOf(el);
-          if ((href && !resolvedHref) || resolvedFormAction === null) return null;
+          if ((hasHref && !resolvedHref) || resolvedFormAction === null) return null;
           return {
             href,
+            hasHref,
             resolvedHref,
             resolvedFormAction,
             enterFormAction: enterFormActionOf(el),
@@ -4104,11 +4125,13 @@ export class CdpController {
           if (tag === 'iframe' || tag === 'frame') return null;
           const ariaLabel = asText(el.getAttribute?.('aria-label') || '');
           const computed = accessibleName(el, ariaLabel);
-          const href = el.getAttribute?.('href') || '';
+          const rawHref = el.getAttribute?.('href');
+          const href = rawHref || '';
+          const hasHref = rawHref !== null && rawHref !== undefined;
           const resolvedHref = resolvedHrefOf(el);
           const resolvedFormAction = resolvedFormActionOf(el);
           const sourceOrigin = el.ownerDocument?.defaultView?.location?.origin || '';
-          if ((href && !resolvedHref) || resolvedFormAction === null) return null;
+          if ((hasHref && !resolvedHref) || resolvedFormAction === null) return null;
           return {
             tag,
             role: (el.getAttribute?.('role') || '').toLowerCase(),
@@ -4117,6 +4140,7 @@ export class CdpController {
             name: el.getAttribute?.('name') || '',
             placeholder: asText(el.getAttribute?.('placeholder') || ''),
             href,
+            hasHref,
             sourceOrigin,
             resolvedHref,
             resolvedFormAction,
@@ -4358,9 +4382,6 @@ export class CdpController {
         if (err?.isDialogOpened) throw err;
         return { ok: false, reason: 'not_found' };
       }
-      if (sourceAllowed && !sourceAllowed(await this.frameUrlForScope(scoped))) {
-        return { ok: false, reason: 'mcp_host_not_allowed' };
-      }
       let storedSecretValues = [];
       let isolated = false;
       const buildExpression = async (scope) => {
@@ -4370,7 +4391,7 @@ export class CdpController {
         storedSecretValues = this.storedSecretValuesForTab(tabId, frameUrl);
         return scope.contextId && storedSecretValues.length ? buildReadTextScript(ref, storedSecretValues) : baseExpression;
       };
-      const raw = await this.evaluateScoped(target, scopeOptions, buildExpression, scoped);
+      const raw = await this.evaluateScoped(target, scopeOptions, buildExpression, scoped, { sourceAllowed });
       if (!raw?.ok) return { ok: false, reason: raw?.reason || 'not_found' };
       const rawText = String(raw.text ?? '');
       let text = storedSecretScrubber(storedSecretValues)(rawText, {
@@ -4478,16 +4499,13 @@ export class CdpController {
         if (err?.isDialogOpened) throw err;
         return { ok: false, reason: 'not_found' };
       }
-      if (sourceAllowed && !sourceAllowed(await this.frameUrlForScope(scoped))) {
-        return { ok: false, reason: 'mcp_host_not_allowed' };
-      }
       const hasSecrets = Boolean(this.storedSecretsByTab.get(tabId)?.size);
       let tableUrl = '';
       const tableScript = hasSecrets ? async (scope) => {
         tableUrl = await this.frameUrlForScope(scope);
         return expression;
       } : expression;
-      let raw = await this.evaluateScoped(target, scopeOptions, tableScript, scoped);
+      let raw = await this.evaluateScoped(target, scopeOptions, tableScript, scoped, { sourceAllowed });
       if (!ref && !raw?.ok && raw?.reason === 'no_table') {
         if (!raw?.hasActiveModal) {
           const childScript = sourceAllowed
@@ -4586,21 +4604,21 @@ export class CdpController {
           return null;
         });
         if (!scoped) return { ok: false, reason: 'not_found' };
-        if (sourceAllowed && !sourceAllowed(await this.frameUrlForScope(scoped))) {
-          return { ok: false, reason: 'mcp_host_not_allowed' };
-        }
         const urlScope = urlExpression ? await this.scopeFor(target, commandOptions) : null;
         while (true) {
           if (signal?.aborted) return { ok: false, reason: 'aborted' };
           if (Date.now() >= deadline) return { ok: false, reason: 'timeout' };
-          const urlMatched = !urlScope || (await Promise.race([
-            this.evaluateScoped(target, commandOptions, urlExpression, urlScope, commandOptions),
+          const urlProbe = !urlScope ? null : await Promise.race([
+            this.evaluateScoped(target, commandOptions, urlExpression, urlScope, { ...commandOptions, sourceAllowed }),
             aborted,
-          ]))?.matched;
+          ]);
+          if (urlProbe?.reason === 'mcp_host_not_allowed') return urlProbe;
+          const urlMatched = !urlScope || urlProbe?.matched;
           const probe = urlMatched ? await Promise.race([
-            this.evaluateScoped(target, scopeOptions, expression, scoped, commandOptions),
+            this.evaluateScoped(target, scopeOptions, expression, scoped, { ...commandOptions, sourceAllowed }),
             aborted,
           ]) : null;
+          if (probe?.reason === 'mcp_host_not_allowed') return probe;
           if (signal?.aborted) return { ok: false, reason: 'aborted' };
           if (Date.now() >= deadline) return { ok: false, reason: 'timeout' };
           if (checkChildText && (!waitUrl || probe?.urlMatched)) {
@@ -4656,7 +4674,8 @@ export class CdpController {
       if (sourceAllowed && !sourceAllowed(await this.frameUrlForScope(scoped))) {
         return { ok: false, reason: 'mcp_host_not_allowed' };
       }
-      let result = await this.evaluateScoped(target, {}, script, scoped);
+      let result = await this.evaluateScoped(target, {}, script, scoped, { sourceAllowed });
+      if (result?.reason === 'mcp_host_not_allowed') return result;
       if (!result?.fields?.length) {
         const childResult = await this.findInChildFrames(
           target,
@@ -4767,9 +4786,9 @@ export class CdpController {
         const url = await this.frameUrlForScope(scope);
         return buildFindScript(query, this.storedSecretValuesForTab(tabId, url));
       };
-      let result = await this.evaluateScoped(target, {}, buildScript, scoped);
+      let result = await this.evaluateScoped(target, {}, buildScript, scoped, { sourceAllowed });
       let matchedChildFrame = null;
-      if (!result?.ok && result?.reason !== 'empty') {
+      if (!result?.ok && result?.reason !== 'empty' && result?.reason !== 'mcp_host_not_allowed') {
         const frameScript = async (scope, meta) => {
           const url = sourceAllowed || hasSecrets ? await this.frameUrlForScope(scope) : meta.url;
           if (sourceAllowed && !sourceAllowed(url)) return null;
