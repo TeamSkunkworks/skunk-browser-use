@@ -3494,7 +3494,7 @@ export class AgentLoop {
       : 'mcp_host_not_allowed';
   }
 
-  async guardGoalAction(action, targetElement) {
+  async guardGoalAction(action, targetElement, execution) {
     const reason = this.goalActionError(action);
     if (reason || !this.mcpGoal) return reason;
     const signal = this.abortController?.signal;
@@ -3556,6 +3556,12 @@ export class AgentLoop {
     if (sourceError) return sourceError;
     const destinationError = mcpActionDestinationError(action, target, this.mcpAllowedHosts);
     if (destinationError) return destinationError;
+    if (execution && type === 'type' && action.press_enter) {
+      if (execution.enterDestination !== undefined && execution.enterDestination !== target.enterFormAction) {
+        return 'submit_destination_changed';
+      }
+      execution.enterDestination = target.enterFormAction;
+    }
     if (type === 'drag') {
       let destination = null;
       if (action?.toRef !== undefined && action?.toRef !== null && action.toRef !== '') {
@@ -3576,8 +3582,10 @@ export class AgentLoop {
     const actionScopeError = this.actionScopeError(action);
     if (actionScopeError) return { ok: false, reason: actionScopeError };
     if (this.mcpGoal) {
-      const scopeError = await this.guardGoalAction(action, targetElement);
+      const execution = { enterDestination };
+      const scopeError = await this.guardGoalAction(action, targetElement, execution);
       if (scopeError) return { ok: false, reason: scopeError };
+      enterDestination = execution.enterDestination;
       if (this.isStopped) return { ok: false, reason: 'stopped' };
     }
     this.assertRunTimeRemaining(signal);

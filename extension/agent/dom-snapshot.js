@@ -1308,7 +1308,7 @@ function isSubmitControl(el) {
 }
 
 function formSubmitActionOf(submitter, form, base) {
-  const action = submitter.hasAttribute('formaction') ? submitter.getAttribute('formaction') : form.getAttribute('action');
+  const action = submitter?.hasAttribute('formaction') ? submitter.getAttribute('formaction') : form.getAttribute('action');
   try {
     return new URL(action || base.ownerDocument.URL, base.baseURI).href;
   } catch {
@@ -1329,7 +1329,7 @@ function enterFormActionOf(el) {
     if (candidate.form !== form || !isSubmitControl(candidate)) continue;
     return candidate.matches(':disabled') ? '' : formSubmitActionOf(candidate, form, candidate);
   }
-  return formSubmitActionOf(form, form, form);
+  return formSubmitActionOf(null, form, form);
 }
 
 

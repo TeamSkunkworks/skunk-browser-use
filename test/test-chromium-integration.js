@@ -1561,6 +1561,88 @@ run('MCP ref clicks check the live destination of a label-associated submit cont
     assert.deepEqual(await page.evaluate(() => window.submissions), ['external']);
   }));
 
+run('MCP type rechecks the form and default submitter after input with risk confirmation off', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    const loop = restrictedGoalLoop(page, ctl);
+    loop.confirmRiskyActions = false;
+    loop.riskyHostRules = [];
+    const target = { sourceOrigin: new URL(page.url()).origin };
+    for (const changed of ['action', 'formaction', 'implicit-action', null]) {
+      await page.setContent(`
+        <form action="/quiet" formaction="/quiet">
+          <input id="field" data-agy-ref="1">
+          ${changed === 'implicit-action' ? '' : '<button type="submit">Submit</button>'}
+        </form>`);
+      await page.evaluate((attribute) => {
+        const form = document.querySelector('form');
+        window.submitted = false;
+        form.addEventListener('submit', (event) => {
+          event.preventDefault();
+          window.submitted = true;
+        });
+        form.addEventListener('input', () => {
+          if (attribute) {
+            const control = attribute === 'formaction' ? form.querySelector('button') : form;
+            control.setAttribute(attribute === 'formaction' ? attribute : 'action', 'https://outside.test/submit');
+          }
+        });
+      }, changed);
+      const action = { action: 'type', ref: 1, text: 'sample', press_enter: true };
+      const decision = await loop.enforceRiskyAction({ url: page.url() }, action, target);
+      const result = await loop.executeAction(action, target, decision.enterDestination);
+      if (changed) assert.deepEqual(result, { ok: false, reason: 'submit_destination_changed' }, changed);
+      else assert.equal(result.ok, true);
+      assert.equal(await page.locator('#field').inputValue(), 'sample');
+      assert.equal(await page.evaluate(() => window.submitted), !changed);
+    }
+  }));
+
+run('MCP ref clicks use native DOM attributes in an OOPIF', () =>
+  withExtensionController('/iframe-cross-host', async ({ page, extensionPage }) => {
+    const iframe = page.frameLocator('iframe');
+    const button = iframe.locator('#pay');
+    await button.evaluate((el) => {
+      const link = document.createElement('a');
+      link.href = 'https://outside.test/next';
+      link.textContent = 'Continue';
+      link.id = 'destination';
+      el.replaceWith(link);
+      link.addEventListener('click', (event) => {
+        event.preventDefault();
+        link.dataset.clicked = 'yes';
+      });
+      const getAttribute = Element.prototype.getAttribute;
+      Element.prototype.getAttribute = function (name) {
+        return this === link && name === 'href' ? '/quiet' : getAttribute.call(this, name);
+      };
+    });
+    await page.bringToFront();
+    await waitUntil(() => extensionPage.evaluate(() => {
+      const { ctl } = globalThis.__extWorkerTest;
+      return [...ctl.childSessions.values()].some((child) => child.type === 'iframe');
+    }), '교차 사이트 iframe의 CDP 세션이 연결되지 않음');
+    const execute = () => extensionPage.evaluate(async () => {
+      const { AgentLoop } = await import('./agent/agent-loop.js');
+      const { ctl, tabId } = globalThis.__extWorkerTest;
+      const snapshot = await ctl.takeSnapshot(tabId, { vision: false });
+      const link = snapshot.interactiveElements.find((el) => el.id === 'destination');
+      if (!link?.sessionId || link.frameId) throw new Error('Expected a session-only OOPIF ref');
+      const loop = Object.assign(new AgentLoop({ cdpController: ctl }), {
+        mcpGoal: true,
+        mcpAllowedHosts: [new URL(snapshot.url).hostname, new URL(link.sourceOrigin).hostname],
+        initialTabId: tabId,
+        targetTabId: tabId,
+      });
+      return loop.executeAction({ action: 'click', ref: link.ref }, link);
+    });
+    const link = iframe.locator('#destination');
+    assert.deepEqual(await execute(), { ok: false, reason: 'mcp_host_not_allowed' });
+    assert.equal(await link.getAttribute('data-clicked'), null);
+    await link.evaluate((el) => { el.href = '/quiet'; });
+    assert.equal((await execute()).ok, true);
+    assert.equal(await link.getAttribute('data-clicked'), 'yes');
+  }, { args: ['--site-per-process'] }));
+
 run('MCP Enter blocks external and unresolvable SVG XLink destinations', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await page.setContent(`<svg xmlns:xlink="http://www.w3.org/1999/xlink">

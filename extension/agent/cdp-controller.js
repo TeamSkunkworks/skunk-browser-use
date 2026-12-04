@@ -3222,13 +3222,14 @@ export class CdpController {
 
   async scopeFor(target, { sessionId, frameId, allowMainWorld = true, deadline, signal } = {}) {
     const scopedTarget = sessionId ? childTarget(target, sessionId) : target;
-    if (sessionId && !frameId) return { target: scopedTarget, contextId: undefined, local: true };
+    const local = Boolean(sessionId && !frameId);
+    if (local && allowMainWorld) return { target: scopedTarget, contextId: undefined, local };
     try {
-      const targetFrameId = frameId || (await this.sendCommand(target, 'Page.getFrameTree', {}, this.commandTimeoutMs, { deadline, signal }))?.frameTree?.frame?.id;
+      const targetFrameId = frameId || (await this.sendCommand(scopedTarget, 'Page.getFrameTree', {}, this.commandTimeoutMs, { deadline, signal }))?.frameTree?.frame?.id;
       if (!targetFrameId) throw new Error('missing frame id');
       const world = await this.sendCommand(scopedTarget, 'Page.createIsolatedWorld', { frameId: targetFrameId, worldName: 'agy-browser-use' }, this.commandTimeoutMs, { deadline, signal });
       if (!world?.executionContextId) throw new Error('missing isolated world context');
-      return { target: scopedTarget, contextId: world.executionContextId, local: false };
+      return { target: scopedTarget, contextId: world.executionContextId, local };
     } catch (err) {
       if (err?.isDialogOpened || err?.isDeadlineExceeded || err?.isAborted || !allowMainWorld || (sessionId && frameId)) throw err;
       console.warn('Isolated world unavailable, using main world:', err?.message || err);
@@ -4239,7 +4240,7 @@ export class CdpController {
       const frameTree = tree?.frameTree;
       const currentFrameId = frameId || frameTree?.frame?.id;
       if (!currentFrameId) return null;
-      const scoped = await this.scopeFor(scopedTarget, { frameId: currentFrameId });
+      const scoped = await this.scopeFor(scopedTarget, { frameId: currentFrameId, allowMainWorld: false });
       const objectGroup = `agy-focused-element-${crypto.randomUUID()}`;
       let keepObjectGroup = false;
       try {
@@ -5108,8 +5109,8 @@ export class CdpController {
     }
 
     if (pressEnter) {
-      if (enterDestination !== undefined
-        && await this.focusedKeyDestination(tabId, { key: 'Enter' }) !== enterDestination) {
+      if (enterDestination !== undefined && (typeof enterDestination !== 'string'
+        || await this.focusedKeyDestination(tabId, { key: 'Enter' }) !== enterDestination)) {
         return { ok: false, reason: 'submit_destination_changed' };
       }
       await dispatchKeyPress((params) => this.sendCommand(scoped.target, 'Input.dispatchKeyEvent', params), 'Enter');
