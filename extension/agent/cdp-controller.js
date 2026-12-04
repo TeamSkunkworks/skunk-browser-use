@@ -4088,14 +4088,27 @@ export class CdpController {
           ${findRefSource(safeRef)}
           const el = findRef();
           if (!el) return null;
-          const rawHref = el.getAttribute?.('href');
-          const href = rawHref || '';
-          const hasHref = rawHref !== null && rawHref !== undefined;
-          const resolvedHref = resolvedHrefOf(el);
-          const resolvedFormAction = resolvedFormActionOf(el);
-          if ((hasHref && !resolvedHref) || resolvedFormAction === null) return null;
+          let href = rawHrefOf(el);
+          let resolvedHref = href == null ? '' : resolvedHrefOf(el);
+          let resolvedFormAction = '';
+          for (let node = el; node; node = parentNodeOf(node)) {
+            if (node !== el && node.matches?.('a, area') && rawHrefOf(node) != null) {
+              const destination = resolvedHrefOf(node);
+              if (!destination || (href != null && resolvedHref !== destination)) return null;
+              href = rawHrefOf(node);
+              resolvedHref = destination;
+            }
+            const control = node.matches?.('label') && node.namespaceURI === 'http://www.w3.org/1999/xhtml'
+              ? node.control : node;
+            if (control === undefined) return null;
+            const action = resolvedFormActionOf(control);
+            if (action === null || (action && resolvedFormAction && action !== resolvedFormAction)) return null;
+            if (action) resolvedFormAction = action;
+          }
+          const hasHref = href != null;
+          if (hasHref && !resolvedHref) return null;
           return {
-            href,
+            href: href ?? '',
             hasHref,
             resolvedHref,
             resolvedFormAction,
@@ -4163,8 +4176,7 @@ export class CdpController {
               let activation = null;
               for (let node = hit; node; node = parentNodeOf(node)) {
                 const tagName = String(node.tagName || '').toLowerCase();
-                const hasHref = node.getAttribute?.('href') != null
-                  || node.getAttributeNS?.('http://www.w3.org/1999/xlink', 'href') != null;
+                const hasHref = rawHrefOf(node) != null;
                 if (tagName === 'label' && isSubmitControl(node.control)) {
                   activation = node.control;
                   break;
@@ -4182,11 +4194,9 @@ export class CdpController {
               if (tag === 'iframe' || tag === 'frame') return null;
               const ariaLabel = asText(el.getAttribute?.('aria-label') || '');
               const computed = accessibleName(el, ariaLabel);
-              const rawHref = el.getAttribute?.('href');
-              const xlinkHref = el.getAttributeNS?.('http://www.w3.org/1999/xlink', 'href');
-              const linkHref = rawHref ?? xlinkHref;
-              const href = linkHref || '';
-              const hasHref = linkHref !== null && linkHref !== undefined;
+              const linkHref = rawHrefOf(el);
+              const href = linkHref ?? '';
+              const hasHref = linkHref != null;
               const resolvedHref = resolvedHrefOf(el);
               const resolvedFormAction = resolvedFormActionOf(el);
               const sourceOrigin = el.ownerDocument?.defaultView?.location?.origin || '';
@@ -4327,8 +4337,11 @@ export class CdpController {
               ${labelHelpersSource()}
               const formAction = resolvedFormActionOf(this);
               if (${key === 'Space'}) return formAction;
-              if (this.matches('a[href], area[href]')) {
-                return this.getAttribute('href') === '' ? this.href : resolvedHrefOf(this) || null;
+              for (let node = this; node; node = parentNodeOf(node)) {
+                if (!node.matches?.('a, area') || rawHrefOf(node) == null) continue;
+                const destination = resolvedHrefOf(node);
+                const submitDestination = formAction === '' ? enterFormActionOf(this) : formAction;
+                return destination && (submitDestination === '' || submitDestination === destination) ? destination : null;
               }
               return formAction === '' ? enterFormActionOf(this) : formAction;
             }`,

@@ -11,7 +11,7 @@ import { CdpController, FRAME_READ_TIMEOUT_MS, MAX_CHILD_FRAMES, scrubSnapshotOu
 import { pageIdentities } from '../bridge/agy-client.js';
 import { createSecretVault } from '../extension/secret-values.js';
 import { CONTEXT_ROW_TEXT_LIMIT, formatObservationLine, formatObservationLines, getSnapshotScript, MAX_FRAME_PROBES, MAX_FRAME_TEXTS } from '../extension/agent/dom-snapshot.js';
-import { pageControlFailureReason, PAGE_UNCONTROLLABLE } from '../extension/agent/agent-loop.js';
+import { AgentLoop, pageControlFailureReason, PAGE_UNCONTROLLABLE } from '../extension/agent/agent-loop.js';
 import { bytesFromBase64, jpegPixelSize } from '../extension/agent/gif-frames.js';
 import { PAGE_FINGERPRINT_SCRIPT, pageSignature, stallSignature } from '../extension/agent/page-fingerprint.js';
 import { classifyRiskyAction, createRiskyState, isSamePointTarget } from '../extension/agent/risky-actions.js';
@@ -1518,6 +1518,77 @@ for (const kind of ['link', 'submit']) {
         `https://external.example/closed-${kind === 'link' ? 'link' : 'submit'}`);
     }));
 }
+
+function restrictedGoalLoop(page, ctl) {
+  chrome.tabs.get = async (id) => ({ id, url: page.url() });
+  return Object.assign(new AgentLoop({ cdpController: ctl }), {
+    mcpGoal: true,
+    mcpAllowedHosts: [new URL(page.url()).hostname],
+    initialTabId: TAB_ID,
+    targetTabId: TAB_ID,
+  });
+}
+
+run('MCP ref clicks check the live destination of a label-associated submit control', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`
+      <form id="form" action="/quiet">
+        <label tabindex="0" data-agy-ref="1" for="external">Explicit label</label>
+        <label onclick="" data-agy-ref="2">
+          Implicit label <span tabindex="0" data-agy-ref="3">Nested target</span>
+          <input type="submit" formaction="https://outside.test/implicit" value="Submit">
+        </label>
+        <label tabindex="0" data-agy-ref="4" for="invalid">Invalid address</label>
+      </form>
+      <button id="external" form="form" formaction="https://outside.test/explicit">Submit</button>
+      <button id="invalid" form="form" formaction="http://[">Submit</button>
+      <script>
+        window.submissions = [];
+        document.querySelector('form').addEventListener('submit', (event) => {
+          event.preventDefault();
+          window.submissions.push(event.submitter.id);
+        });
+      </script>`);
+    const loop = restrictedGoalLoop(page, ctl);
+    const target = { sourceOrigin: new URL(page.url()).origin };
+    for (const ref of [1, 2, 3, 4]) {
+      assert.deepEqual(await loop.executeAction({ action: 'click', ref }, target),
+        { ok: false, reason: 'mcp_host_not_allowed' }, `ref ${ref}`);
+    }
+    assert.deepEqual(await page.evaluate(() => window.submissions), []);
+    await page.locator('#external').evaluate((button) => button.removeAttribute('formaction'));
+    assert.equal((await loop.executeAction({ action: 'click', ref: 1 }, target)).ok, true);
+    assert.deepEqual(await page.evaluate(() => window.submissions), ['external']);
+  }));
+
+run('MCP Enter blocks external and unresolvable SVG XLink destinations', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`<svg xmlns:xlink="http://www.w3.org/1999/xlink">
+      <a id="link" tabindex="0" xlink:href="https://outside.test/next"><text y="25">Continue</text></a>
+    </svg>
+    <script>
+      window.enterKeys = 0;
+      document.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter') window.enterKeys += 1;
+      });
+    </script>`);
+    const loop = restrictedGoalLoop(page, ctl);
+    const link = page.locator('#link');
+    const press = { action: 'press_key', key: 'Enter' };
+    await link.focus();
+    assert.equal(await ctl.focusedKeyDestination(TAB_ID, { key: 'Enter' }), 'https://outside.test/next');
+    assert.deepEqual(await loop.executeAction(press), { ok: false, reason: 'mcp_host_not_allowed' });
+
+    await link.evaluate((el) => el.setAttributeNS('http://www.w3.org/1999/xlink', 'href', 'http://['));
+    assert.equal(await ctl.focusedKeyDestination(TAB_ID, { key: 'Enter' }), null);
+    assert.deepEqual(await loop.executeAction(press), { ok: false, reason: 'mcp_host_not_allowed' });
+    assert.equal(await page.evaluate(() => window.enterKeys), 0);
+
+    await link.evaluate((el) => el.setAttribute('href', '#allowed'));
+    assert.equal((await loop.executeAction(press)).ok, true);
+    assert.equal(await page.evaluate(() => window.enterKeys), 1);
+    await page.waitForURL((url) => url.hash === '#allowed', { timeout: COMMAND_TIMEOUT_MS });
+  }));
 
 
 run('키 입력 목적지: 포커스된 요소의 폼과 링크 목적지를 읽고, 폼 밖이나 포커스가 없으면 빈 값을 준다', () =>
