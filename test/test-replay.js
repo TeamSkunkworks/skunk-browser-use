@@ -4,6 +4,7 @@ import { AgentLoop } from '../extension/agent/agent-loop.js';
 import { buildReplayScript, normalizeReplayPath, replayInputSlots } from '../extension/agent/replay.js';
 import { MODEL_SCREEN_MAX_FRAMES_PER_RUN } from '../extension/agent/screen-capture.js';
 import { SchedulerManager } from '../extension/agent/scheduler.js';
+import { createScheduledRunner } from '../extension/scheduled-runner.js';
 
 function harness({ ref = 1, duplicate = false, changed = false, fail = false, input = false, echoLabel = false, blank = false, finalObservation } = {}) {
   let completed = false;
@@ -228,6 +229,90 @@ test('input recordings retain slots but neither secret nor masked value', async 
   await masked.run({ replayPath, replayInputs: { [slots[0]]: '•••' } });
   assert.deepEqual(masked.actions, []);
   assert.equal(masked.queries.length, 1);
+});
+
+test('replay validates every input slot before the first saved action', async () => {
+  const clickPath = await record();
+  const inputPath = await record(true);
+  const replayPath = normalizeReplayPath({
+    version: 1,
+    steps: [...clickPath.steps, ...inputPath.steps],
+  });
+  assert.ok(replayPath);
+
+  for (const replayInputs of [{}, { input_1: '•••' }]) {
+    const h = harness();
+    await h.run({ replayPath, replayInputs });
+    assert.deepEqual(h.actions, []);
+    assert.equal(h.queries.length, 1);
+    assert.ok(h.queries[0].history.some((entry) => entry.action === 'replay' && entry.status === 'interrupted'));
+  }
+});
+
+test('scheduled shortcut defaults bind exact replay slots and avoid a model request', async () => {
+  const replayPath = await record(true, 'recorded-only');
+  const h = harness({ input: true, ref: 42 });
+  let execution;
+  const runner = createScheduledRunner({
+    locks: null,
+    submit: async (goal, options) => {
+      assert.equal(goal, 'run scheduled-value');
+      assert.deepEqual(options.replayPath, replayPath);
+      assert.deepEqual(options.replayInputs, { input_1: 'scheduled-value' });
+      execution = h.run({
+        goal,
+        isScheduled: true,
+        replayPath: options.replayPath,
+        replayInputs: options.replayInputs,
+      });
+      options.onStarted();
+      return execution;
+    },
+  });
+  const accepted = await new Promise((resolve) => runner.run({
+    id: 'repeat',
+    prompt: 'run {{input_1|scheduled-value}}',
+    replayPath,
+  }, resolve));
+  assert.deepEqual(accepted, { accepted: true });
+  const result = await execution;
+  assert.equal(result.success, true);
+  assert.ok(result.replayPath);
+  assert.equal(h.actions[0].text, 'scheduled-value');
+  assert.equal(h.queries.length, 0);
+  assert.equal(JSON.stringify(result.replayPath).includes('scheduled-value'), false);
+});
+
+test('scheduled shortcuts skip replay when any template value is unmapped', async () => {
+  const replayPath = await record(true, 'recorded-only');
+  const h = harness({ input: true, ref: 42 });
+  let execution;
+  const runner = createScheduledRunner({
+    locks: null,
+    submit: async (goal, options) => {
+      assert.equal(goal, 'run scheduled-value other-value');
+      assert.equal(options.replayPath, undefined);
+      assert.equal(options.replayInputs, undefined);
+      execution = h.run({
+        goal,
+        isScheduled: true,
+        replayPath: options.replayPath,
+        replayInputs: options.replayInputs,
+      });
+      options.onStarted();
+      return execution;
+    },
+  });
+  const accepted = await new Promise((resolve) => runner.run({
+    id: 'repeat',
+    prompt: 'run {{input_1|scheduled-value}} {{recipient|other-value}}',
+    replayPath,
+  }, resolve));
+  assert.deepEqual(accepted, { accepted: true });
+  const result = await execution;
+  assert.equal(result.success, true);
+  assert.deepEqual(h.actions, []);
+  assert.equal(h.queries.length, 1);
 });
 
 test('ordinary inputs replay different values without a model request', async () => {

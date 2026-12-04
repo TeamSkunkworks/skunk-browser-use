@@ -108,6 +108,14 @@ export function replayInputSlots(path) {
   return [...new Set(normalizeReplayPath(path)?.steps.map((step) => step.action.inputSlot).filter(Boolean) || [])];
 }
 
+export function isUsableReplayInput(value) {
+  return typeof value === 'string' && value.trim() !== '' && !MASKED_REPLAY_VALUE.test(value);
+}
+
+export function replayInputsComplete(path, inputs) {
+  return replayInputSlots(path).every((slot) => isUsableReplayInput(inputs?.[slot]));
+}
+
 export function resolveReplayAction(step, snapshot, inputs) {
   if (step.action.action === 'navigate') return { ...step.action };
   const matches = (snapshot.interactiveElements || []).filter((element) => JSON.stringify(replayIdentity(element)) === JSON.stringify(step.target));
@@ -116,7 +124,7 @@ export function resolveReplayAction(step, snapshot, inputs) {
   const action = { ...storedAction, ref: matches[0].ref };
   if (inputSlot) {
     const text = inputs?.[inputSlot];
-    if (typeof text !== 'string' || !text.trim() || MASKED_REPLAY_VALUE.test(text)) return null;
+    if (!isUsableReplayInput(text)) return null;
     action.text = text;
   }
   return action;

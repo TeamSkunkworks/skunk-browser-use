@@ -5,7 +5,7 @@ import { clipSnippet, clipText, formatDownloadContent, MAX_DOWNLOAD_BYTES, parse
 import { accumulateBridgeMetrics, createStepMetric, summarizeRunMetrics } from './run-metrics.js';
 import { LOCAL_ACTIONS, READ_ONLY_ACTIONS as READ_ONLY_SCOPE_ACTIONS, normalizeExecScope } from './exec-scope.js';
 import { modelScreenAllowed, modelScreenFrameFits, shouldSendModelFrame } from './screen-capture.js';
-import { captureReplayStep, normalizeReplayPath, replayGuard, replayPathContainsInput, resolveReplayAction, sameReplayGuard } from './replay.js';
+import { captureReplayStep, normalizeReplayPath, replayGuard, replayInputsComplete, replayPathContainsInput, resolveReplayAction, sameReplayGuard } from './replay.js';
 import { createSecretVault } from '../secret-values.js';
 import { READ_RESULT_ARCHIVE_LIMITS } from './read-result-limits.js';
 import { agentCliName } from '../agent-backend.js';
@@ -1608,6 +1608,13 @@ export class AgentLoop {
         this.activeReplay = null;
         this.replayRecordingInvalid = true;
         const reason = '읽기 전용 범위에서 허용하지 않는 동작이 있어 저장된 경로를 재생하지 않고 일반 에이전트로 전환했습니다.';
+        this.history.push({ step: this.currentStep, action: 'replay', status: 'interrupted', reason });
+        this.onStatusChange({ status: 'running', text: reason });
+      }
+      if (this.activeReplay && !replayInputsComplete(this.activeReplay, replayInputs)) {
+        this.activeReplay = null;
+        this.replayRecordingInvalid = true;
+        const reason = t('replay.inputsMissing');
         this.history.push({ step: this.currentStep, action: 'replay', status: 'interrupted', reason });
         this.onStatusChange({ status: 'running', text: reason });
       }
