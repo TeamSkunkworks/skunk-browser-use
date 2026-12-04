@@ -224,6 +224,10 @@ test('shortcut replay is skipped when template values do not map to replay input
     assert.deepEqual(replayInputs, {});
     assert.equal(resolveShortcutReplayPath(template, 'new goal', replayPath, replayInputs), null);
   }
+  const unchangedTemplate = 'run {{query}}';
+  const unchangedReplayInputs = shortcutReplayInputs(unchangedTemplate, { query: '{{query}}' }, []);
+  assert.deepEqual(unchangedReplayInputs, {});
+  assert.equal(resolveShortcutReplayPath(unchangedTemplate, unchangedTemplate, replayPath, unchangedReplayInputs), null);
 
   const partialTemplate = 'run {{input_1|mapped}} to {{recipient|unmapped}}';
   const partialInputs = shortcutReplayInputs(
