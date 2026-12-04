@@ -10,7 +10,7 @@ import { checkAgyStatus, resetAgyStatusCache, ACTION_SCHEMA, BRIDGE_AGENT_NAME, 
 import { AgySession } from '../bridge/agy-session.js';
 import { runLocalAction } from '../bridge/local-actions.js';
 import { DRIVE_TYPE_UNCONFIRMED_ERROR, REMOTE_SHARE_ERROR, createDriveTypeLookup, isDirectRemoteShare, linkPointsToRemoteShare, readDriveType, remoteDriveLetterSet, remoteShareError } from '../bridge/remote-share.js';
-import { armIdleClose, closeAllSessions, getAllowedExtensionOrigins, armStandbySession, claimStandbySession, forgetRunImages, rememberRunImages, resetSessionFactory, runImagesFor, sessions, setSessionFactory, startBridge, wss } from '../bridge/server.js';
+import { armIdleClose, armRunImagesIdle, closeAllSessions, forgetClientRunImages, getAllowedExtensionOrigins, armStandbySession, claimStandbySession, forgetRunImages, rememberRunImages, resetSessionFactory, runImagesFor, sessions, setSessionFactory, startBridge, wss } from '../bridge/server.js';
 import { AgentLoop } from '../extension/agent/agent-loop.js';
 import { BridgeClient } from '../extension/bridge-client.js';
 import { EXEC_SCOPES, IMAGE_ATTACHMENT_SCOPE_MESSAGE, imageAttachmentsAllowed, isWiderScope, localActionsFor, normalizeExecScope } from '../extension/agent/exec-scope.js';
@@ -170,6 +170,7 @@ function testScopedActionValidation() {
     { action: 'snapshot' },
     { action: 'read' },
     { action: 'extract_table' },
+    { action: 'get_read_result', id: 'r1' },
     { action: 'find', query: 'price' },
     { action: 'find_search' },
     { action: 'list_tabs' },
@@ -240,6 +241,9 @@ function testScopedActionValidation() {
 
   assert.throws(() => extractAndValidateAction({ action: 'batch', actions: [{ action: 'click', ref: 1 }, { action: 'shell', command: 'x' }] }, 'full'), /not allowed inside batch/);
   assert.strictEqual(extractAndValidateAction({ action: 'click', ref: 4, reason: 'go' }, 'browser').ref, 4);
+  const retained = extractAndValidateAction({ action: 'get_read_result', id: 'r1', reason: 'retrieve' }, 'browser');
+  assert.equal(retained.id, 'r1');
+  assert.throws(() => extractAndValidateAction({ action: 'get_read_result', reason: 'missing id' }, 'browser'), /needs an "id" string/);
   console.log('OK scoped validation, required fields, and hoisting behave per scope.');
 }
 
@@ -249,6 +253,7 @@ function testScopedSchemaAndPreamble() {
   assert.strictEqual(batchActionsFor('read-only').size, 0);
   assert.strictEqual(readOnlyBrowserSchema.properties.actions, undefined);
   assert.ok(readOnlyBrowserSchema.properties.action.enum.includes('snapshot'));
+  assert.ok(readOnlyBrowserSchema.properties.action.enum.includes('get_read_result'));
   assert.ok(!readOnlyBrowserSchema.properties.action.enum.includes('click'));
   assert.ok(!readOnlyBrowserSchema.properties.action.enum.includes('navigate'));
   assert.ok(!readOnlyBrowserSchema.properties.action.enum.includes('batch'));
@@ -260,7 +265,15 @@ function testScopedSchemaAndPreamble() {
   assert.ok(!readOnlyBrowser.includes('- javascript {'));
   assert.ok(!readOnlyBrowser.includes('- batch {'));
   assert.ok(readOnlyBrowser.includes('- extract_table {'));
+  assert.ok(readOnlyBrowser.includes('- get_read_result { id }'));
 
+  const browser = buildSessionPreamble({ goal: 'G' });
+  assert.ok(browser.includes('Do not call tools, do not read files, and do not use a browser.'));
+  assert.ok(!browser.includes('shell {'));
+  assert.ok(!browser.includes('Local action results'));
+  assert.ok(browser.includes('- get_read_result { id }'));
+  assert.strictEqual(buildSessionPreamble({ goal: 'G', scope: 'browser' }), browser);
+  assert.ok(ACTION_SCHEMA.properties.action.enum.includes('get_read_result'));
   assert.deepStrictEqual(actionSchemaFor('browser'), ACTION_SCHEMA);
   const fullSchema = actionSchemaFor('full');
   assert.ok(fullSchema.properties.action.enum.includes('shell'));
@@ -268,11 +281,6 @@ function testScopedSchemaAndPreamble() {
   assert.ok(!ACTION_SCHEMA.properties.action.enum.includes('shell'));
   assert.ok(!ACTION_SCHEMA.properties.command);
 
-  const browser = buildSessionPreamble({ goal: 'G' });
-  assert.ok(browser.includes('Do not call tools, do not read files, and do not use a browser.'));
-  assert.ok(!browser.includes('shell {'));
-  assert.ok(!browser.includes('Local action results'));
-  assert.strictEqual(buildSessionPreamble({ goal: 'G', scope: 'browser' }), browser);
 
   const readOnly = buildSessionPreamble({ goal: 'G', scope: 'local-read' });
   assert.ok(readOnly.includes('- list_dir { path }'));
@@ -512,7 +520,7 @@ async function testLocalActionExecutor() {
     const longOutput = await runLocalAction({ action: 'shell', command: nodeCommand("process.stdout.write('x'.repeat(9000))") }, { scope: 'full' });
     assert.ok(longOutput.includes('[truncated: showing 8000 of 9000 chars]'));
     assert.ok(formatLastActionResult([{ action: 'shell', detail: longOutput }]).includes('x'.repeat(8000)));
-    assert.ok(formatLastActionResult([{ action: 'shell', detail: longOutput }]).includes('output lengths: stdout 9000 chars, stderr 0 chars'));
+    assert.strictEqual(formatLastActionResult([{ action: 'get_read_result', detail: 'x'.repeat(16000) }]), 'x'.repeat(16000));
     const failed = await runLocalAction({ action: 'shell', command: nodeCommand('process.exit(3)') }, { scope: 'full' });
     assert.strictEqual(failed, 'exit code 3\n(no output)');
     if (process.platform === 'win32') {
@@ -877,7 +885,8 @@ async function testLocalFailureRecovery() {
       const failed = loop.history.filter((entry) => entry.status === 'failed');
       assert.strictEqual(failed.length, 3);
       assert.ok(failed.every((entry) => entry.reason.includes('file looks binary')));
-      assert.match(observations[1], /read_file.*failed.*file looks binary/s);
+      assert.match(observations[1], /Recent step reasons[\s\S]*file looks binary/);
+      assert.match(observations[1], /Recent step results:[\s\S]*read_file -> failed/);
       const failureLogs = logs.filter((entry) => entry.badge === 'blocked');
       assert.strictEqual(failureLogs.length, 3);
       assert.ok(failureLogs.every((entry) => entry.reason.includes('file looks binary')));
@@ -1381,13 +1390,108 @@ async function testBridgeRefusesImagesInBrowserScope() {
   try {
     assert.strictEqual(reply.success, false);
     assert.strictEqual(reply.error, IMAGE_ATTACHMENT_SCOPE_MESSAGE);
-    assert.deepStrictEqual(runImagesFor(runId), [], 'The refused run keeps no images');
+    assert.deepStrictEqual(runImagesFor(ws, runId), [], 'The refused run keeps no images');
   } finally {
     ws.close();
     bridge.server.close();
     for (const client of wss.clients) client.terminate();
   }
   console.log('OK browser-scope image queries get the refusal message and keep no images.');
+}
+
+async function testBridgeImagesAreScopedByConnection() {
+  const observedAttachments = [];
+  setSessionFactory((msg) => {
+    observedAttachments.push(msg.attachments);
+    return {
+      backend: msg.backend,
+      scope: msg.scope,
+      runId: msg.runId,
+      turns: 0,
+      async start() {},
+      async ask() {
+        this.turns += 1;
+        return { action: { action: 'snapshot' }, attempt: 1, usage: null, timings: { modelMs: 1 } };
+      },
+      async close() {},
+    };
+  });
+  const bridge = await startBridge(0);
+  const panel = new BridgeClient({ port: bridge.port, token: bridge.token });
+  const otherPanel = new BridgeClient({ port: bridge.port, token: bridge.token });
+  const emptyPanel = new BridgeClient({ port: bridge.port, token: bridge.token });
+  let panelServerWs;
+  let otherPanelServerWs;
+  let emptyPanelServerWs;
+  const runId = 'shared-run-id';
+  const firstImage = { mimeType: 'image/png', data: 'AAAA' };
+  const secondImage = { mimeType: 'image/png', data: 'BBBB' };
+  const query = (attachments) => ({
+    backend: 'agy',
+    scope: 'local-read',
+    goal: '이미지 확인',
+    url: 'https://example.com/',
+    title: 'Example',
+    snapshotText: 'Example page',
+    step: 1,
+    runId,
+    attachments,
+  });
+  try {
+    await panel.connect();
+    panelServerWs = [...wss.clients].at(-1);
+    await otherPanel.connect();
+    otherPanelServerWs = [...wss.clients].at(-1);
+    await emptyPanel.connect();
+    emptyPanelServerWs = [...wss.clients].at(-1);
+    const replies = await Promise.all([
+      panel.queryAction(query([firstImage])),
+      otherPanel.queryAction(query([secondImage])),
+    ]);
+    assert.ok(replies.every(({ success }) => success));
+    assert.deepStrictEqual(runImagesFor(panelServerWs, runId), [firstImage]);
+    assert.deepStrictEqual(runImagesFor(otherPanelServerWs, runId), [secondImage]);
+    assert.deepStrictEqual(
+      new Set(observedAttachments.map((images) => images[0].data)),
+      new Set([firstImage.data, secondImage.data]),
+    );
+
+    const missing = await emptyPanel.queryAction({ ...query(undefined), attachmentsExpected: true });
+    assert.strictEqual(missing.success, false);
+    assert.strictEqual(missing.attachmentsMissing, true);
+    assert.deepStrictEqual(runImagesFor(otherPanelServerWs, runId), [secondImage], 'Another connection cannot supply the image');
+    assert.strictEqual(observedAttachments.length, 2, 'A missing attachment stops before creating a session');
+
+    panel.endRun(runId);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.deepStrictEqual(runImagesFor(panelServerWs, runId), [], 'Ending one connection run drops only its images');
+    assert.deepStrictEqual(runImagesFor(otherPanelServerWs, runId), [secondImage]);
+  } finally {
+    for (const serverWs of [panelServerWs, otherPanelServerWs, emptyPanelServerWs]) {
+      forgetClientRunImages(serverWs);
+    }
+    for (const client of [panel, otherPanel, emptyPanel]) {
+      client.ws?.close();
+    }
+    bridge.server.close();
+    for (const client of wss.clients) client.terminate();
+    await closeAllSessions();
+    resetSessionFactory();
+  }
+}
+
+async function testRunImageIdleTimersAreConnectionScoped() {
+  const first = {};
+  const second = {};
+  const image = [{ mimeType: 'image/png', data: 'AAAA' }];
+  rememberRunImages(first, 'same-run', image);
+  rememberRunImages(second, 'same-run', image);
+  armRunImagesIdle(first, 'same-run', 20);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepStrictEqual(runImagesFor(first, 'same-run'), []);
+  assert.deepStrictEqual(runImagesFor(second, 'same-run'), image, 'An identical run ID has an independent timer');
+  forgetClientRunImages(first);
+  forgetClientRunImages(second);
 }
 
 async function testStandbyKeepsImageViewerRule() {
@@ -1408,20 +1512,20 @@ async function testStandbyKeepsImageViewerRule() {
       async close() { this.dead = true; },
     };
   });
+  const viewerWs = {};
+  const plainWs = {};
   try {
-    const viewerWs = {};
-    rememberRunImages('viewer-run', [image], viewerWs);
+    rememberRunImages(viewerWs, 'viewer-run', [image]);
     const viewer = armStandbySession(viewerWs, { scope: 'local-read', runId: 'viewer-run' });
     assert.strictEqual(claimStandbySession(viewerWs, { scope: 'local-read', runId: 'viewer-run' }), viewer);
 
-    const plainWs = {};
     const plain = armStandbySession(plainWs, { scope: 'local-read', runId: 'plain-run' });
-    rememberRunImages('plain-run', [image], plainWs);
+    rememberRunImages(plainWs, 'plain-run', [image]);
     assert.strictEqual(claimStandbySession(plainWs, { scope: 'local-read', runId: 'plain-run' }), null);
     assert.strictEqual(plain.dead, true, 'The mismatched standby is closed');
   } finally {
-    forgetRunImages('viewer-run');
-    forgetRunImages('plain-run');
+    forgetRunImages(viewerWs, 'viewer-run');
+    forgetRunImages(plainWs, 'plain-run');
     resetSessionFactory();
   }
   console.log('OK standby sessions are reused only when their view tool matches the run images.');
@@ -2086,6 +2190,8 @@ for (const fn of [
   testBridgeAgentTurnsOffBuiltInTools,
   testImageViewerOnlyWithAttachmentsOutsideBrowser,
   testBridgeRefusesImagesInBrowserScope,
+  testBridgeImagesAreScopedByConnection,
+  testRunImageIdleTimersAreConnectionScoped,
   testStandbyKeepsImageViewerRule,
   testLocalActionExecutor,
   testListDirMarksDirectoryLinks,

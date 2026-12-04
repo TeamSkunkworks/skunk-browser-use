@@ -167,6 +167,7 @@ export function createScheduledRunner({
   tabs = globalThis.chrome?.tabs,
   downloadBlob,
   prepareExport = (value) => value,
+  notifyWatchResult = notifyScheduledRunFinished,
 } = {}) {
   const runningIds = new Set();
   const reportedInvalid = new Set();
@@ -197,7 +198,7 @@ export function createScheduledRunner({
         shortcut = await validateOccurrence(shortcut);
         if (!shortcut) {
           reply({ accepted: false, reason: 'stale_occurrence' });
-          return;
+          return false;
         }
       }
       const resolved = resolveShortcutPrompt(shortcut.prompt);
@@ -208,7 +209,7 @@ export function createScheduledRunner({
       if (shortcut.schedule?.type === 'watch') {
         reply({ accepted: true });
         await checkWatch(shortcut, shortcutId, resolved.text, tabId);
-        return;
+        return true;
       }
       await submitScheduledRun(shortcut, shortcutId, resolved.text, {
         onStarted: () => reply({ accepted: true }),
@@ -218,9 +219,11 @@ export function createScheduledRunner({
         },
       });
       reply({ accepted: false, reason: 'not_started' });
+      return false;
     } catch (err) {
       runningIds.delete(shortcutId);
       reply({ accepted: false, reason: err?.message || 'error' });
+      return false;
     } finally {
       runningIds.delete(shortcutId);
     }
@@ -262,7 +265,7 @@ export function createScheduledRunner({
   }
 
   async function checkWatch(shortcut, shortcutId, promptText, tabId) {
-    const notifyWatch = (outcome, watchReason) => notifyScheduledRunFinished({
+    const notifyWatch = (outcome, watchReason) => notifyWatchResult({
       shortcutId, title: shortcut.title || shortcut.command, outcome, watchReason, tabId, watchCheck: true,
     });
     const watch = shortcut.schedule;
@@ -273,18 +276,25 @@ export function createScheduledRunner({
         return;
       }
       if (digest === shortcut.lastDigest) return;
-      if (!(await saveWatchDigest(shortcutId, digest, watch))) return;
       const conditionStatus = evaluateWatchCondition(watch.condition, kept);
-      if (conditionStatus === 'unmet') return;
+      if (conditionStatus === 'unmet') {
+        await saveWatchDigest(shortcutId, digest, watch);
+        return;
+      }
       if (conditionStatus === 'undetermined') {
         const watchReason = watch.condition.kind === 'lte' ? 'number_lte' : 'number_gte';
-        notifyWatch('error', watchReason);
+        if ((await notifyWatch('error', watchReason)) !== false) {
+          await saveWatchDigest(shortcutId, digest, watch);
+        }
         return;
       }
       if (shortcut.schedule.mode !== 'run') {
-        notifyWatch('changed');
+        if ((await notifyWatch('changed')) !== false) {
+          await saveWatchDigest(shortcutId, digest, watch);
+        }
         return;
       }
+      if (!(await saveWatchDigest(shortcutId, digest, watch))) return;
       let started = false;
       try {
         await submitScheduledRun(shortcut, shortcutId, `${promptText}\n\n감시 대상 페이지 주소: ${watch.url}`, {
@@ -295,10 +305,10 @@ export function createScheduledRunner({
       } finally {
         if (!started) await saveWatchDigest(shortcutId, shortcut.lastDigest, watch);
       }
-      if (!started) notifyWatch('error', 'refused');
+      if (!started) await notifyWatch('error', 'refused');
     } catch (error) {
       console.warn('[ScheduledWatch] Check failed:', error?.message || error);
-      notifyWatch('error', error?.watchReason);
+      await notifyWatch('error', error?.watchReason);
     }
   }
 
@@ -326,9 +336,22 @@ export function createScheduledRunner({
 
     executeTask(shortcut, shortcutId, callback, tabId);
   }
+  async function checkNotifyWatch(shortcut, tabId = null) {
+    if (!shortcut?.prompt || shortcut.schedule?.type !== 'watch' || shortcut.schedule.mode !== 'notify') return false;
+    const shortcutId = shortcut.id || shortcut.command || shortcut.prompt;
+    if (runningIds.has(shortcutId)) return false;
+    if (typeof locks?.request === 'function') {
+      return locks.request(`agy-schedule-run-${shortcutId}`, { ifAvailable: true }, async (lock) => {
+        if (!lock) return false;
+        return executeTask(shortcut, shortcutId, () => {}, tabId);
+      });
+    }
+    return executeTask(shortcut, shortcutId, () => {}, tabId);
+  }
 
   return {
     run,
+    checkNotifyWatch,
     runningIds,
   };
 }
