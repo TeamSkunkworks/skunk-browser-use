@@ -482,9 +482,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return;
     }
     const operation = (async () => {
-      const tab = await chrome.tabs.create({ url: message.url, active: false });
+      const token = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      const markerUrl = `${chrome.runtime.getURL(WATCH_TAB_PATH)}?token=${token}`;
+      const tab = await chrome.tabs.create({ url: markerUrl, active: false });
       try {
         if (!(await scheduledWatchTabs.register(tab.id, message.ownerTabId))) throw new Error('inactive_owner');
+        await chrome.tabs.update(tab.id, { url: message.url, active: false });
         return tab.id;
       } catch (error) {
         await chrome.tabs.remove(tab.id).catch(() => {});
