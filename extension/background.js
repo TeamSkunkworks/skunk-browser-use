@@ -27,27 +27,11 @@ function scheduledOccurrenceKey(item) {
   return `${item.id}\u0000${item.occurrenceTimestamp}`;
 }
 
-let scheduleRecovery = null;
-
-function recoverScheduledRunRecords() {
-  if (!scheduleRecovery) {
-    scheduleRecovery = scheduler.recoverScheduledRuns()
-      .then(async (records) => {
-        for (const record of records) await notifier.notifyInterrupted(record);
-        return records;
-      })
-      .catch((err) => {
-        scheduleRecovery = null;
-        throw err;
-      });
-  }
-  return scheduleRecovery.then(async (records) => {
-    const activeRuns = await readyScheduledRuns();
-    if (!activeRuns) return records;
-    const recovered = await scheduler.recoverScheduledRuns(activeRuns);
-    for (const record of recovered) await notifier.notifyInterrupted(record);
-    return [...records, ...recovered];
-  });
+async function recoverScheduledRunRecords() {
+  const activeRuns = await readyScheduledRuns();
+  if (!activeRuns) return;
+  const recovered = await scheduler.recoverScheduledRuns(activeRuns);
+  for (const record of recovered) await notifier.notifyInterrupted(record);
 }
 
 async function readyScheduledRuns() {
@@ -68,7 +52,7 @@ const pendingContextGoals = new Map();
 const TOGGLE_PANEL_COMMAND = 'toggle-side-panel';
 const debuggerTabsKey = 'panelDebuggerTabs';
 let debuggerWork = Promise.resolve();
-recoverScheduledRunRecords().catch((err) => {
+const startupScheduleRecovery = recoverScheduledRunRecords().catch((err) => {
   console.warn('[Background] Scheduled run recovery failed:', err?.message);
 });
 
@@ -350,6 +334,7 @@ async function checkSchedules() {
   if (scheduleCheckRunning) return;
   scheduleCheckRunning = true;
   try {
+    await startupScheduleRecovery;
     await recoverScheduledRunRecords();
     const pendingOccurrences = new Map();
     const dueList = await scheduler.checkDueSchedules(new Date(), pendingOccurrences);

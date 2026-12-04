@@ -428,7 +428,7 @@ test('a failed acceptance write leaves a recoverable reservation instead of repl
   await assert.rejects(dispatcher.dispatch(occurrence), /quota exceeded/);
   assert.equal(store.scheduledRunRecords[0].status, 'dispatching');
   const restarted = new SchedulerManager();
-  assert.equal((await restarted.recoverScheduledRuns())[0].status, 'interrupted');
+  assert.equal((await restarted.recoverScheduledRuns([]))[0].status, 'interrupted');
   assert.deepEqual(await restarted.checkDueSchedules(now), []);
   assert.deepEqual(
     (await restarted.checkDueSchedules(new Date(2026, 10, 7, 9))).map((item) => item.id),

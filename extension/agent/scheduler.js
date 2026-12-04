@@ -718,9 +718,7 @@ export class SchedulerManager {
   }
 
   async recoverScheduledRuns(activeRuns) {
-    const activeRunKeys = Array.isArray(activeRuns)
-      ? new Set(activeRuns.map(scheduledRunKey).filter(Boolean))
-      : null;
+    const activeRunKeys = new Set(activeRuns.map(scheduledRunKey).filter(Boolean));
     const storage = globalThis.chrome?.storage?.local;
     if (!storage) return [];
     return this.withShortcutLock(async () => {
@@ -735,8 +733,7 @@ export class SchedulerManager {
       for (let index = 0; index < records.length; index += 1) {
         const record = records[index];
         if (!ACTIVE_SCHEDULED_RUN_STATUSES.has(record.status)
-          || (record.status === 'started'
-            && (!activeRunKeys || activeRunKeys.has(scheduledRunKey(record))))) continue;
+          || activeRunKeys.has(scheduledRunKey(record))) continue;
         const interrupted = { ...record, status: 'interrupted', updatedAt: now };
         records[index] = interrupted;
         advanceScheduledCursor(shortcuts, interrupted, record.occurrenceTimestamp);

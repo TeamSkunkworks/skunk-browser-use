@@ -445,8 +445,28 @@ const mcpRuns = createMcpRunController({
   onStop: (loop) => stopAgentExecution(loop),
 });
 bridgeClient.onMcpDisconnect = () => mcpRuns.cancel();
-let activeScheduledRun = null;
+const activeScheduledRuns = new Map();
 let bgPort = null;
+
+function settleScheduledRun({ id, occurrenceTimestamp }) {
+  if (!activeScheduledRuns.delete(`${id}\u0000${occurrenceTimestamp}`)) return;
+  try {
+    bgPort?.postMessage({ type: 'SCHEDULED_RUN_SETTLED', shortcutId: id, occurrenceTimestamp });
+  } catch {}
+}
+
+function announceScheduledRun(item) {
+  const { id, occurrenceTimestamp } = item;
+  const key = `${id}\u0000${occurrenceTimestamp}`;
+  if (!Number.isSafeInteger(occurrenceTimestamp) || activeScheduledRuns.has(key)) return false;
+  const run = { shortcutId: id, occurrenceTimestamp, title: item.title || item.command };
+  activeScheduledRuns.set(key, run);
+  try {
+    bgPort?.postMessage({ type: 'SCHEDULED_RUN_ACTIVE', ...run });
+  } catch {}
+  return true;
+}
+
 const scheduledRunner = createScheduledRunner({
   submit: (prompt, opts) => handleUserSubmit(prompt, { ...opts, silentRefusal: true }),
   validateOccurrence: (shortcut) => scheduler.validateScheduledOccurrence(shortcut),
@@ -454,27 +474,10 @@ const scheduledRunner = createScheduledRunner({
   readWatchedText: (tabId, selector) => cdpController.withSession(tabId, (target) => cdpController.evaluate(target, watchTextExpression(selector))),
   downloadBlob,
   prepareExport: (value) => secretVault.redact(value),
-  onAccepted: (item) => {
-    if (!Number.isSafeInteger(item.occurrenceTimestamp)) return;
-    activeScheduledRun = {
-      shortcutId: item.id,
-      occurrenceTimestamp: item.occurrenceTimestamp,
-      title: item.title || item.command,
-    };
-  },
   onStarted: (item) => scheduler.markScheduledOccurrenceStarted(item),
   onFinished: async (item, outcome) => {
-    const record = await scheduler.finishScheduledOccurrence(item, outcome);
-    if (!record) return;
-    if (activeScheduledRun?.shortcutId === item.id
-      && activeScheduledRun.occurrenceTimestamp === item.occurrenceTimestamp) activeScheduledRun = null;
-    try {
-      bgPort?.postMessage({
-        type: 'SCHEDULED_RUN_SETTLED',
-        shortcutId: item.id,
-        occurrenceTimestamp: item.occurrenceTimestamp,
-      });
-    } catch {}
+    await scheduler.finishScheduledOccurrence(item, outcome);
+    settleScheduledRun(item);
   },
 });
 let runActive = false;
@@ -4565,7 +4568,9 @@ function setupBackgroundCommunication() {
         if (message?.type === 'FOCUS_PROMPT') promptInput.focus();
         if (message?.type === 'FILL_CONTEXT_GOAL') fillContextGoal(message);
         if (message?.type === 'TRIGGER_SCHEDULED_RUN' && message.shortcut) {
+          const tracked = announceScheduledRun(message.shortcut);
           scheduledRunner.run(message.shortcut, (resp) => {
+            if (tracked && !resp.accepted) settleScheduledRun(message.shortcut);
             try {
               bgPort?.postMessage({
                 type: 'SCHEDULED_RUN_RESPONSE',
@@ -4586,8 +4591,8 @@ function setupBackgroundCommunication() {
         bgPort = null;
         setTimeout(connectBackgroundPort, 1000);
       });
-      if (activeScheduledRun) {
-        bgPort.postMessage({ type: 'SCHEDULED_RUN_ACTIVE', ...activeScheduledRun });
+      for (const run of activeScheduledRuns.values()) {
+        bgPort.postMessage({ type: 'SCHEDULED_RUN_ACTIVE', ...run });
       }
       try {
         bgPort.postMessage({ type: 'SCHEDULED_HISTORY_READY' });
