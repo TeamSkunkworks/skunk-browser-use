@@ -1120,7 +1120,7 @@ test('storedSecretsByTab clears when a tab is closed via chrome.tabs.onRemoved',
   }
 });
 
-function createObservationHarness({ failIsolatedWorld = false, childSession = false, loseContextThenFallback = false, frameUrl = LOGIN, topUrl = frameUrl, echoedText = '', findText = '', findFieldValue = false } = {}) {
+function createObservationHarness({ failIsolatedWorld = false, childSession = false, loseContextThenFallback = false, frameUrl = LOGIN, topUrl = frameUrl, echoedText = '', findText = '', findFieldValue = false, snapshotInteractiveElements = null } = {}) {
   const controller = new CdpController();
   const stored = new Map();
   controller.storedSecretsByTab.set(1, stored);
@@ -1173,7 +1173,7 @@ function createObservationHarness({ failIsolatedWorld = false, childSession = fa
         url,
         title: `Login ${shown}`,
         visibleText: echo || `hi ${shown}`,
-        interactiveElements: [{ ref: 1, tag: 'input', type: 'text', text: shown, value: shown, ariaLabel: `Code ${shown}` }],
+        interactiveElements: snapshotInteractiveElements ?? [{ ref: 1, tag: 'input', type: 'text', text: shown, value: shown, ariaLabel: `Code ${shown}` }],
       };
     }
     if (expression.includes('__agy_find') || expression.includes('listed')) {
@@ -1342,6 +1342,45 @@ test('isolated snapshots and ref reads scrub a one-character secret in a replace
   assert.equal(passwordRead.download.text, marker);
 });
 
+test('read(ref) field-scrubs contenteditable values, including inherited editability', async () => {
+  const { controller } = createObservationHarness();
+  controller.rememberStoredSecrets(
+    controller.storedSecretsByTab.get(1), 'pin', ['123'], null, ['login.example.com'],
+  );
+  const elements = new Map([
+    ['[data-agy-ref="1"]', {
+      tagName: 'DIV',
+      isContentEditable: true,
+      innerText: 'PIN123',
+      textContent: 'PIN123',
+      getAttribute: (name) => name === 'data-agy-ref' ? '1' : null,
+    }],
+    ['[data-agy-ref="2"]', {
+      tagName: 'SPAN',
+      isContentEditable: true,
+      innerText: 'PIN123',
+      textContent: 'PIN123',
+      getAttribute: (name) => name === 'data-agy-ref' ? '2' : null,
+    }],
+  ]);
+  const evaluate = controller.evaluate;
+  controller.evaluate = (target, expression, options = {}) => {
+    if (options.contextId && expression.includes("source: 'ref ")) {
+      return new Function('document', `return ${expression}`)({
+        querySelector: (selector) => elements.get(selector) || null,
+      });
+    }
+    return evaluate(target, expression, options);
+  };
+
+  for (const ref of ['1', '2']) {
+    const read = await controller.readText(1, { ref });
+    assert.equal(read.ok, true);
+    assert.equal(read.download.text, 'PIN(filled, 3 chars)');
+    assert.equal(read.detail.includes('PIN123'), false);
+  }
+});
+
 test('observation scrubbing masks stored values that look like length markers', async () => {
   const secret = '(filled, 5 chars)';
   const selfMaskingSecret = '(filled, 18 chars)';
@@ -1460,6 +1499,22 @@ test('snapshot field values mask an embedded short secret while body text keeps 
   assert.equal(scrubbed.interactiveElements[2].text, 'PIN123');
   assert.equal(scrubbed.interactiveElements[2].value, 'go');
 });
+
+test('fallback snapshot field-scrubs short secrets embedded in contenteditable text', async () => {
+  const { controller } = createObservationHarness({
+    failIsolatedWorld: true,
+    snapshotInteractiveElements: [{ tag: 'div', role: 'textbox', text: 'PIN123', value: 'PIN123' }],
+  });
+  controller.rememberStoredSecrets(
+    controller.storedSecretsByTab.get(1), 'pin', ['123'], null, ['login.example.com'],
+  );
+
+  const snapshot = await controller.takeSnapshot(1);
+
+  assert.equal(snapshot.interactiveElements[0].text, 'PIN(filled, 3 chars)');
+  assert.equal(snapshot.interactiveElements[0].value, 'PIN(filled, 3 chars)');
+});
+
 
 test('fallback find masks a short digit secret beside letters but not inside a longer number', async () => {
   const { controller } = createObservationHarness({
