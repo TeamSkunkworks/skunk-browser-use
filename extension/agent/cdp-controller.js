@@ -858,7 +858,10 @@ export function scrubSnapshotOutput(snapshot, secretEntries = [], isolated = fal
     ? snapshot.interactiveElements.map((item) => {
       if (!item || typeof item !== 'object') return item;
       const isolatedField = isolated && (item.tag === 'input' || item.tag === 'textarea');
-      const editableField = item.tag === 'input' || item.tag === 'textarea';
+      const editableField = item.tag === 'input'
+        || item.tag === 'textarea'
+        || item.role === 'textbox'
+        || item.role === 'searchbox';
       const { isSecret, isPassword, isPayment, isIdentity } = item.flags || {};
       const generatedMask = isolatedField && Boolean(isSecret || isPassword || isPayment || isIdentity);
       const scrubField = (text, asValue) => scrub(text, { generatedMask, fieldValue: asValue });
