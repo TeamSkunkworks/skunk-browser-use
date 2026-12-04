@@ -41,15 +41,22 @@ export function assertSha(sha, label = 'HEAD SHA') {
   return sha;
 }
 
-export function parsePrNumber(value) {
+function parsePrReference(value) {
   const text = String(value).trim();
-  const pull = text.match(/^https:\/\/github\.com\/[^/\s]+\/[^/\s]+\/pull\/(\d+)\/?$/);
+  const pull = text.match(/^https:\/\/github\.com\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)\/?$/);
   const plain = text.match(/^#?(\d+)$/);
-  const digits = pull?.[1] || plain?.[1];
+  const digits = pull?.[3] || plain?.[1];
   if (!digits) throw usageError('PR 번호가 아닙니다.');
   const number = Number(digits);
   if (!Number.isSafeInteger(number) || number < 1) throw usageError('PR 번호가 아닙니다.');
-  return number;
+  return {
+    number,
+    repo: pull ? assertRepo(`${pull[1]}/${pull[2]}`) : null,
+  };
+}
+
+export function parsePrNumber(value) {
+  return parsePrReference(value).number;
 }
 
 export function parseArgs(argv) {
@@ -81,7 +88,11 @@ export function parseArgs(argv) {
   }
   if (positionals.length !== 1) throw usageError('PR 번호가 필요합니다.');
   if (repo) assertRepo(repo);
-  return { number: parsePrNumber(positionals[0]), dryRun, repo, bootstrap };
+  const pull = parsePrReference(positionals[0]);
+  if (repo && pull.repo && repo.toLowerCase() !== pull.repo.toLowerCase()) {
+    throw usageError('PR URL의 저장소와 --repo가 다릅니다.');
+  }
+  return { number: pull.number, dryRun, repo: repo || pull.repo, bootstrap };
 }
 
 export function parseBootstrapToken(value) {

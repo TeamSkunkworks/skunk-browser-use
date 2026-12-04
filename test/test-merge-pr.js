@@ -5,6 +5,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { bootstrapMerge } from '../scripts/bootstrap-merge-pr.js';
+
 import {
   createGhClient,
   evaluateMergeGate,
@@ -745,7 +747,46 @@ test('merge command is squash with the verified HEAD and no bypass flags', () =>
   assert.throws(() => parseArgs(['12', '--force']), /알 수 없는 옵션/);
   assert.throws(() => parseArgs(['12', '--admin']), /알 수 없는 옵션/);
   assert.equal(parseArgs(['#12', '--dry-run']).dryRun, true);
-  assert.equal(parseArgs(['https://github.com/owner/repo/pull/12']).number, 12);
+  const pullUrl = 'https://github.com/owner/repo/pull/12';
+  assert.equal(parseArgs([pullUrl]).repo, 'owner/repo');
+  assert.equal(parseArgs([pullUrl, '--repo', 'OWNER/REPO']).repo, 'OWNER/REPO');
+  assert.throws(() => parseArgs([pullUrl, '--repo', 'other/repo']), /PR URL의 저장소와 --repo가 다릅니다/);
+});
+
+test('bootstrapMerge fetches and executes the checker from the reviewed PR HEAD', () => {
+  const args = ['1501', '--repo', 'owner/repo', '--bootstrap', `${BASE}:${SHA}`];
+  const requests = [];
+  const result = bootstrapMerge(args, {
+    gh(ghArgs) {
+      requests.push(ghArgs);
+      return 'process.stdout.write(process.argv.slice(2).join(" "));';
+    },
+    stdio: 'pipe',
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.stdout, `1501 --repo owner/repo --bootstrap ${BASE}:${SHA}`);
+  assert.deepStrictEqual(requests[0].slice(-1), [`repos/owner/repo/contents/scripts/merge-pr.js?ref=${SHA}`]);
+});
+
+test('bootstrapMerge fails on download errors or an empty checker before execution', () => {
+  const args = ['1501', '--repo', 'owner/repo', '--bootstrap', `${BASE}:${SHA}`];
+  let spawned = false;
+  const deps = {
+    spawn() {
+      spawned = true;
+      return spawnSync(process.execPath, [], { encoding: 'utf8' });
+    },
+  };
+  assert.throws(() => bootstrapMerge(args, {
+    ...deps,
+    gh() {
+      throw new Error('HTTP 404');
+    },
+  }), /HTTP 404/);
+  for (const source of ['', ' \n']) {
+    assert.throws(() => bootstrapMerge(args, { ...deps, gh: () => source }), /검사기를 읽지 못했습니다/);
+  }
+  assert.equal(spawned, false);
 });
 
 test('runMerge refuses the zero-step PR shape and does not merge', () => {
@@ -1034,9 +1075,9 @@ test('merge docs bypass the worktree package lifecycle scripts', () => {
   assert.doesNotMatch(readme, /PR HEAD의 워크플로에서 읽습니다/);
   assert.match(contributing, /base 커밋의 워크플로/);
   assert.match(changelog, /워크플로 정의가 base와 다르/);
-  assert.match(readme, /확인한 뒤에 base 커밋이 바뀌었습니다/);
-  assert.match(contributing, /base 커밋이 바뀐 경우/);
-  assert.match(changelog, /base 커밋이 바뀌면/);
+  assert.match(readme, /머지 직전 재조회에서 base 커밋 변경을 확인했습니다/);
+  assert.match(contributing, /머지 직전 재조회에서 HEAD나 base 커밋 변경을 확인한 경우/);
+  assert.match(changelog, /머지 직전 재조회에서 HEAD나 base 커밋 변경을 확인하면/);
   assert.match(readme, /파일 경로로 확인/);
   assert.match(readme, /표시 이름이 `CI`나 `Docs`인 다른 파일/);
   assert.match(contributing, /표시 이름이 같은 다른 워크플로 파일/);
@@ -1045,9 +1086,11 @@ test('merge docs bypass the worktree package lifecycle scripts', () => {
   assert.match(pkg.scripts.test, /test\/test-merge-pr\.js/);
   assert.match(docs, /test\/test-merge-pr\.js/);
   assert.match(readme, /--bootstrap "\$BASE_SHA:\$HEAD_SHA"/);
+  assert.match(readme, /scripts\/bootstrap-merge-pr\.js/);
   assert.match(readme, /merge 진입점/);
   assert.match(readme, /ref=main/);
   assert.match(readme, /작업 트리의 `package\.json`이나 검사기 복사본에 의존하지 않습니다/);
+  assert.match(readme, /마지막 base 조회와 GitHub의 `gh pr merge` 요청은 원자적이지 않습니다/);
   assert.match(contributing, /--bootstrap <baseSHA>:<headSHA>/);
   assert.match(contributing, /merge 진입점/);
   assert.match(changelog, /--bootstrap <baseSHA>:<headSHA>/);
