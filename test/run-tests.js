@@ -4137,52 +4137,62 @@ function testRunImageLifecycle() {
   console.log('\n[TEST] Run images stay with their own run and are dropped when it ends...');
   const first = [{ mimeType: 'image/png', data: 'AAAA' }];
   const second = [{ mimeType: 'image/jpeg', data: 'AAA=' }];
-  forgetRunImages('run-a');
-  forgetRunImages('run-b');
-  rememberRunImages('run-a', first);
-  rememberRunImages('run-b', second);
-  assert.deepStrictEqual(runImagesFor('run-a'), first, 'Concurrent runs keep their own images');
-  assert.deepStrictEqual(runImagesFor('run-b'), second);
-  assert.deepStrictEqual(runImagesFor('run-c'), []);
-  rememberRunImages('run-b', []);
-  assert.deepStrictEqual(runImagesFor('run-b'), second, 'Queries without images keep the run images');
-  forgetRunImages('run-b');
-  assert.deepStrictEqual(runImagesFor('run-a'), first, 'Forgetting one run keeps the other');
-  assert.deepStrictEqual(runImagesFor('run-b'), []);
-  forgetRunImages('run-a');
-  assert.deepStrictEqual(runImagesFor('run-a'), []);
+  const owner = {};
+  forgetRunImages(owner, 'run-a');
+  forgetRunImages(owner, 'run-b');
+  rememberRunImages(owner, 'run-a', first);
+  rememberRunImages(owner, 'run-b', second);
+  assert.deepStrictEqual(runImagesFor(owner, 'run-a'), first, 'Concurrent runs keep their own images');
+  assert.deepStrictEqual(runImagesFor(owner, 'run-b'), second);
+  assert.deepStrictEqual(runImagesFor(owner, 'run-c'), []);
+  rememberRunImages(owner, 'run-b', []);
+  assert.deepStrictEqual(runImagesFor(owner, 'run-b'), second, 'Queries without images keep the run images');
+  forgetRunImages(owner, 'run-b');
+  assert.deepStrictEqual(runImagesFor(owner, 'run-a'), first, 'Forgetting one run keeps the other');
+  assert.deepStrictEqual(runImagesFor(owner, 'run-b'), []);
+  forgetRunImages(owner, 'run-a');
+  assert.deepStrictEqual(runImagesFor(owner, 'run-a'), []);
   console.log('OK Run images are kept per run and forgotten when the run ends.');
 }
 
 async function testIdleRunImagesExpire() {
   console.log('\n[TEST] Images of an idle run expire, while a run that starts a new query keeps them...');
   const image = [{ mimeType: 'image/png', data: 'AAAA' }];
-  rememberRunImages('run-expiring', image);
-  armRunImagesIdle('run-expiring', 20);
-  await waitUntilTrue(() => runImagesFor('run-expiring').length === 0);
+  const owner = {};
+  rememberRunImages(owner, 'run-expiring', image);
+  armRunImagesIdle(owner, 'run-expiring', 20);
+  await waitUntilTrue(() => runImagesFor(owner, 'run-expiring').length === 0);
 
-  rememberRunImages('run-busy', image);
-  armRunImagesIdle('run-busy', 20);
-  rememberRunImages('run-busy', []);
+  rememberRunImages(owner, 'run-busy', image);
+  armRunImagesIdle(owner, 'run-busy', 20);
+  rememberRunImages(owner, 'run-busy', []);
   await new Promise((resolve) => setTimeout(resolve, 60));
-  assert.deepStrictEqual(runImagesFor('run-busy'), image, 'A run that starts a new query keeps its images');
-  forgetRunImages('run-busy');
+  assert.deepStrictEqual(runImagesFor(owner, 'run-busy'), image, 'A run that starts a new query keeps its images');
+  forgetRunImages(owner, 'run-busy');
+  forgetRunImages(owner, 'run-expiring');
   console.log('OK Idle run images expire, and a run in use keeps them.');
 }
 
 async function testRunImagesDroppedWhenPanelDisconnects() {
   console.log('\n[TEST] Run images go with the panel connection that attached them...');
   const image = { mimeType: 'image/png', data: 'AAAA' };
-  setSessionFactory(() => ({
-    async start() {},
-    async ask() {
-      return { action: { action: 'click', ref: 1 }, attempt: 1, usage: null, timings: { modelMs: 1 } };
-    },
-    async close() {},
-  }));
+  const otherImage = { mimeType: 'image/png', data: 'BBBB' };
+  const observedAttachments = [];
+  setSessionFactory((msg) => {
+    observedAttachments.push(msg.attachments);
+    return {
+      async start() {},
+      async ask() {
+        return { action: { action: 'click', ref: 1 }, attempt: 1, usage: null, timings: { modelMs: 1 } };
+      },
+      async close() {},
+    };
+  });
   const bridge = await startBridge(0);
   const panel = new BridgeClient({ host: '127.0.0.1', port: bridge.port, token: bridge.token });
   const otherPanel = new BridgeClient({ host: '127.0.0.1', port: bridge.port, token: bridge.token });
+  let panelServerWs;
+  let otherPanelServerWs;
   const query = (runId, attachments) => ({
     scope: 'local-read',
     goal: '이미지 확인',
@@ -4194,22 +4204,27 @@ async function testRunImagesDroppedWhenPanelDisconnects() {
     attachments,
   });
   try {
-    const reply = await panel.queryAction(query('run-panel', [image]));
+    await panel.connect();
+    panelServerWs = [...wss.clients].at(-1);
+    await otherPanel.connect();
+    otherPanelServerWs = [...wss.clients].at(-1);
+    const reply = await panel.queryAction(query('shared-run', [image]));
     assert.strictEqual(reply.success, true);
-    await otherPanel.queryAction(query('run-other', [image]));
-    assert.strictEqual(runImagesFor('run-panel').length, 1);
-    assert.strictEqual(runImagesFor('run-other').length, 1);
+    await otherPanel.queryAction(query('shared-run', [otherImage]));
+    assert.deepStrictEqual(observedAttachments, [[image], [otherImage]]);
+    assert.strictEqual(runImagesFor(panelServerWs, 'shared-run').length, 1);
+    assert.strictEqual(runImagesFor(otherPanelServerWs, 'shared-run').length, 1);
 
     panel.ws?.close();
-    await waitUntilTrue(() => runImagesFor('run-panel').length === 0);
-    assert.strictEqual(runImagesFor('run-other').length, 1, 'Another panel keeps its run images');
+    await waitUntilTrue(() => runImagesFor(panelServerWs, 'shared-run').length === 0);
+    assert.strictEqual(runImagesFor(otherPanelServerWs, 'shared-run').length, 1, 'Another panel keeps its run images');
   } finally {
     panel.ws?.close();
     otherPanel.ws?.close();
     bridge.server.close();
     await closeAllSessions();
     resetSessionFactory();
-    forgetRunImages('run-other');
+    forgetRunImages(otherPanelServerWs, 'shared-run');
   }
   console.log('OK Disconnecting a panel drops only the run images it attached.');
 }
@@ -4232,6 +4247,7 @@ function testQueryActionPayloadCarriesAttachments() {
   assert.deepStrictEqual(buildQueryActionPayload({ goal: '요약', attachments }).attachments, attachments);
   assert.strictEqual(buildQueryActionPayload({ goal: '요약', scope: 'local-read' }).scope, 'local-read', 'Queries carry the execution scope');
   assert.ok(!('attachments' in buildQueryActionPayload({ goal: '요약', attachments: undefined })), 'Queries without images omit the field');
+  assert.strictEqual(buildQueryActionPayload({ goal: '요약', attachmentsExpected: true }).attachmentsExpected, true, 'Queries declare when run images are expected');
   assert.strictEqual(buildQueryActionPayload({ goal: '요약', userInstructions: '  표로  ' }).userInstructions, '표로');
   assert.ok(!('userInstructions' in buildQueryActionPayload({ goal: '요약', userInstructions: '  ' })), 'Blank instructions are not sent');
   assert.ok(!('userInstructions' in buildQueryActionPayload({ goal: '요약' })), 'Missing instructions are not sent');
@@ -8600,7 +8616,14 @@ async function testObservationGaps() {
   cdp.evaluate = async () => {
     evalAttempts += 1;
     if (evalAttempts === 1) throw new Error('Cannot find context with specified id');
-    return { ok: true, source: 'body', controls: [], links: [] };
+    return {
+      ok: true,
+      searchable: true,
+      fields: [{ ref: 1, hidden: false, label: 'Search' }],
+      source: 'body',
+      controls: [],
+      links: [],
+    };
   };
   const recoveredSearch = await cdp.findSearch(12);
   assert.strictEqual(recoveredSearch.ok, true);
@@ -9252,6 +9275,10 @@ function testFindTagsMatchForNextObservation() {
   assert.deepStrictEqual(pwHit, { ok: false, reason: 'not_found' });
   assert.strictEqual(pwInput.getAttribute('data-agy-found'), null);
   assert.strictEqual(pwInput.scrolled, false);
+  const pinInput = findElement('input', {}, { value: '1234' });
+  assert.deepStrictEqual(runFindScript('123', [pinInput]), { ok: true, listed: true, blocked: false, text: '1234', fieldValue: true });
+  const labeledPin = findElement('input', { placeholder: '인증번호' }, { value: '1234' });
+  assert.deepStrictEqual(runFindScript('인증', [labeledPin]), { ok: true, listed: true, blocked: false, text: '인증번호' });
   console.log('OK find tags a control for the next observation and assigns no ref.');
 }
 
@@ -12840,9 +12867,9 @@ async function testPauseAbortKeepsRunSessionAlive() {
     }, { signal: pauseCtrl.signal });
 
     while (asked.length === 0) await new Promise((resolve) => setTimeout(resolve, 10));
-    rememberRunImages('run-pause-keep', [{ mimeType: 'image/png', data: 'AAAA' }], serverWs);
+    rememberRunImages(serverWs, 'run-pause-keep', [{ mimeType: 'image/png', data: 'AAAA' }]);
     armIdleClose(serverWs, 20);
-    armRunImagesIdle('run-pause-keep', 20);
+    armRunImagesIdle(serverWs, 'run-pause-keep', 20);
     pauseCtrl.abort('paused');
     await assert.rejects(firstQuery, (err) => Boolean(err.aborted));
     await new Promise((resolve) => setTimeout(resolve, 60));
@@ -12850,14 +12877,14 @@ async function testPauseAbortKeepsRunSessionAlive() {
     assert.strictEqual(created.length, 1);
     assert.strictEqual(created[0].closed, false, 'Pause abort keeps the agy session open beyond idle limit');
     assert.strictEqual(sessions.get(serverWs), created[0]);
-    assert.strictEqual(runImagesFor('run-pause-keep').length, 1, 'Paused run keeps attached images beyond idle limit');
+    assert.strictEqual(runImagesFor(serverWs, 'run-pause-keep').length, 1, 'Paused run keeps attached images beyond idle limit');
 
     client.pauseRun('run-pause-keep');
     armIdleClose(serverWs, 20);
-    armRunImagesIdle('run-pause-keep', 20);
+    armRunImagesIdle(serverWs, 'run-pause-keep', 20);
     await new Promise((resolve) => setTimeout(resolve, 60));
     assert.strictEqual(created[0].closed, false, 'pause_run blocks idle close between queries');
-    assert.strictEqual(runImagesFor('run-pause-keep').length, 1, 'pause_run blocks run image idle drop');
+    assert.strictEqual(runImagesFor(serverWs, 'run-pause-keep').length, 1, 'pause_run blocks run image idle drop');
 
     const resumed = await client.queryAction({
       runId: 'run-pause-keep',
@@ -12874,11 +12901,11 @@ async function testPauseAbortKeepsRunSessionAlive() {
     assert.strictEqual(resumed.action.message, '그 버튼 말고 옆의 필터를 써');
     assert.strictEqual(created.length, 1, 'Resumed query with the same runId reuses the exact session');
     assert.strictEqual(asked[1].userNote, '그 버튼 말고 옆의 필터를 써');
-    armRunImagesIdle('run-pause-keep', 20);
+    armRunImagesIdle(serverWs, 'run-pause-keep', 20);
     await new Promise((resolve) => setTimeout(resolve, 60));
-    assert.strictEqual(runImagesFor('run-pause-keep').length, 0, 'After resume, run image idle cleanup resumes normally');
+    assert.strictEqual(runImagesFor(serverWs, 'run-pause-keep').length, 0, 'After resume, run image idle cleanup resumes normally');
   } finally {
-    forgetRunImages('run-pause-keep');
+    forgetRunImages(serverWs, 'run-pause-keep');
     await closeSession(serverWs);
     resetSessionFactory();
     client.ws?.close();
@@ -17891,7 +17918,7 @@ async function testBridgeDeliversAttachmentsToAgyWorkingDirectory() {
     assert.strictEqual(report.present, true, 'The image files exist in the agy working directory');
     assert.strictEqual(report.mentioned, true, 'The re-anchored preamble names both files');
     assert.strictEqual(report.png, png.toString('hex'), 'The PNG bytes arrive unchanged');
-    assert.deepStrictEqual(runImagesFor('images-run'), [], 'The run images are dropped when the run is done');
+    assert.deepStrictEqual(runImagesFor(client.ws, 'images-run'), [], 'The run images are dropped when the run is done');
   } finally {
     client.ws?.close();
     bridge.server.close();
@@ -20969,8 +20996,8 @@ async function testChildFrameResolutionBudgetAndOrder() {
   await hungSnapshotCtl.ctl.collectChildFrames({ tabId: 10 }, hungSnapshot);
   const hungDuration = Date.now() - hungStart;
   assert.ok(hungDuration < 2500, `hung snapshot took ${hungDuration}ms, expected bounded by the frame budget`);
-  assert.deepStrictEqual(hungSnapshot.interactiveElements.map((el) => el.text), ['ctx-2']);
-  assert.deepStrictEqual(hungSnapshot.unreadFrames, ['https://frame-1.example/']);
+  assert.deepStrictEqual(hungSnapshot.interactiveElements.map((el) => el.text), []);
+  assert.deepStrictEqual(hungSnapshot.unreadFrames, ['https://frame-1.example/', 'https://frame-2.example/']);
 
   const roundsCtl = makeCtl({ ids: ['frame-1', 'frame-2'] });
   roundsCtl.ctl.evaluate = async (evalTarget, expression, { contextId } = {}) => {
@@ -20990,7 +21017,8 @@ async function testChildFrameResolutionBudgetAndOrder() {
     return { ok: true, listed: true, blocked: false, text: `found in ${contextId}` };
   };
   const slowMatch = await slowFind.ctl.findInChildFrames({ tabId: 12 }, 'mock-find-script');
-  assert.strictEqual(slowMatch?.text, 'found in 1');
+  assert.strictEqual(slowMatch?.ok, false);
+  assert.deepStrictEqual(slowMatch?.unreadFrames, ['https://frame-1.example/', 'https://frame-2.example/']);
 
   console.log('OK Child frame resolution honors the time budget and concurrency cap, and keeps tree order verified.');
 }
@@ -25261,6 +25289,28 @@ async function testAgentLoopResultSchemaRetryAbortAndError() {
     assert.strictEqual(failedRespFallback.message, 'bad');
     assert.strictEqual(failedRespFallback.structured.ok, false);
     assert.strictEqual(failedRespFallback.structured.reason, '재요청 실패: query failed');
+
+    for (const retryResponse of [null, undefined]) {
+      let missingResponseCalls = 0;
+      const loopMissingResponse = new AgentLoop({ cdpController: fakeCdp, onStepLog: () => {}, onStatusChange: () => {} });
+      const missingResponseFallback = await loopMissingResponse.start({
+        goal: 'Extract title',
+        targetTabId: 1,
+        resultSchema: schema,
+        bridgeClient: {
+          async queryAction() {
+            missingResponseCalls += 1;
+            if (missingResponseCalls === 1) return { success: true, action: { action: 'done', message: 'bad' } };
+            return retryResponse;
+          },
+        },
+      });
+      assert.strictEqual(missingResponseCalls, 2);
+      assert.strictEqual(missingResponseFallback.success, true);
+      assert.strictEqual(missingResponseFallback.message, 'bad');
+      assert.strictEqual(missingResponseFallback.structured.ok, false);
+      assert.strictEqual(missingResponseFallback.structured.reason, '재요청 실패: 알 수 없는 오류');
+    }
 
     let budgetCalls = 0;
     const loopBudgetExhausted = new AgentLoop({ cdpController: fakeCdp, onStepLog: () => {}, onStatusChange: () => {} });

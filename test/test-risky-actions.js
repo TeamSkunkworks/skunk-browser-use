@@ -501,6 +501,33 @@ test('call_tool always requires confirmation because tool names cannot prove a s
   assert.equal(result.detail, 'add_to_cart');
 });
 
+test('javascript and site-tool confirmation details include the full input and safe target source', () => {
+  const currentUrl = 'https://shop.example.com:8443/checkout?session=private#step';
+  const script = 'return 1;\nwindow.result = true;';
+  const scriptRisk = classifyRiskyAction({
+    action: { action: 'javascript', code: script },
+    currentUrl,
+  });
+  assert.equal(scriptRisk.detail, 'return 1; window.result = true;');
+  assert.deepEqual(scriptRisk.reviewDetails, {
+    targetSource: 'https://shop.example.com:8443',
+    script,
+  });
+
+  const toolRisk = classifyRiskyAction({
+    action: { action: 'call_tool', tool: 'submit_order', args: { orderId: 'order-1318' } },
+    currentUrl,
+  });
+  assert.equal(toolRisk.detail, 'submit_order');
+  assert.deepEqual(toolRisk.reviewDetails, {
+    targetSource: 'https://shop.example.com:8443',
+    tool: 'submit_order',
+    hasArgs: true,
+    args: { orderId: 'order-1318' },
+  });
+});
+
+
 test('press_key confirms when the activation key is the last token of a modifier combo', () => {
   const currentUrl = 'https://app.example.com/';
   for (const key of ['Control+Enter', 'Shift+Enter', 'Meta+Return', 'Ctrl+NumpadEnter', 'Shift+Space']) {

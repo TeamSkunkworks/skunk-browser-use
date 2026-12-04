@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { SchedulerManager } from '../extension/agent/scheduler.js';
-import { saveSettingsImport } from '../extension/settings-transfer.js';
-import { parseShortcutTemplate, resolveShortcutPrompt, shortcutPromptError } from '../extension/shortcut-template.js';
+import {
+  hasStaleImportedScheduleReview, saveSettingsImport, shouldEnableImportedSchedule,
+  ScheduleImportReviewStaleError, SettingsImportReviewStaleError,
+} from '../extension/settings-transfer.js';
+import { parseShortcutTemplate, resolveShortcutPrompt, resolveShortcutReplayPath, shortcutPromptError, shortcutReplayInputs } from '../extension/shortcut-template.js';
 
 class MemoryLocalStorage {
   constructor() {
@@ -207,3 +210,119 @@ test('secret placeholders are not template variables and reach the run unchanged
   assert.deepEqual(resolveShortcutPrompt(template), { ok: true, text: 'login with {{secret:비밀번호}} as guest' });
   assert.deepEqual(resolveShortcutPrompt('{{secret:pw}}'), { ok: true, text: '{{secret:pw}}' });
 });
+
+test('shortcut replay inputs bind only exact non-secret template slots', () => {
+  const template = 'run {{input_1|default query}} {{query|latest}} {{secret:pw}}';
+  assert.deepEqual(
+    shortcutReplayInputs(template, { input_1: '  custom query  ', query: 'unused' }, ['input_1', 'input_2']),
+    { input_1: 'custom query' },
+  );
+  assert.deepEqual(shortcutReplayInputs(template, {}, ['input_1']), { input_1: 'default query' });
+});
+
+test('shortcut replay is skipped when template values do not map to replay inputs', () => {
+  const replayPath = { steps: [] };
+  for (const [template, replaySlots] of [['{{query}}', []], ['{{input_1}}', ['input_2']]]) {
+    const replayInputs = shortcutReplayInputs(template, { query: 'new goal', input_1: 'new goal' }, replaySlots);
+    assert.deepEqual(replayInputs, {});
+    assert.equal(resolveShortcutReplayPath(template, 'new goal', replayPath, replayInputs), null);
+  }
+  const unchangedTemplate = 'run {{query}}';
+  const unchangedReplayInputs = shortcutReplayInputs(unchangedTemplate, { query: '{{query}}' }, []);
+  assert.deepEqual(unchangedReplayInputs, {});
+  assert.equal(resolveShortcutReplayPath(unchangedTemplate, unchangedTemplate, replayPath, unchangedReplayInputs), null);
+
+  const partialTemplate = 'run {{input_1|mapped}} to {{recipient|unmapped}}';
+  const partialInputs = shortcutReplayInputs(
+    partialTemplate,
+    { input_1: 'new query', recipient: 'Alice' },
+    ['input_1'],
+  );
+  assert.deepEqual(partialInputs, { input_1: 'new query' });
+  assert.equal(
+    resolveShortcutReplayPath(partialTemplate, 'run new query to Alice', replayPath, partialInputs),
+    null,
+  );
+});
+
+test('shortcut replay remains enabled when the prompt is unchanged or every template value is mapped', () => {
+  const replayPath = { steps: [] };
+  assert.equal(resolveShortcutReplayPath('static goal', 'static goal', replayPath), replayPath);
+
+  const template = '{{input_1}} {{input_2}}';
+  const replayInputs = shortcutReplayInputs(
+    template,
+    { input_1: 'new goal', input_2: 'today' },
+    ['input_1', 'input_2'],
+  );
+  assert.deepEqual(replayInputs, { input_1: 'new goal', input_2: 'today' });
+  assert.equal(resolveShortcutReplayPath(template, 'new goal today', replayPath, replayInputs), replayPath);
+});
+test('settings import refuses to apply when site notes changed after review', () => withScheduler(async (s) => {
+  const storage = chrome.storage.local;
+  const reviewed = [{ host: 'shop.example.com', note: 'reviewed note', updatedAt: 1 }];
+  await storage.set({ sendKey: 'enter', siteNotes: reviewed });
+  await storage.set({ siteNotes: [{ host: 'shop.example.com', note: 'edited elsewhere', updatedAt: 2 }] });
+  const before = structuredClone(storage.store);
+  await assert.rejects(
+    saveSettingsImport(
+      s,
+      { sendKey: 'mod-enter', siteNotes: [{ host: 'shop.example.com', note: 'imported note', updatedAt: 3 }] },
+      [incoming('/daily')],
+      { expectedSiteNotes: reviewed },
+    ),
+    (error) => {
+      assert.ok(error instanceof SettingsImportReviewStaleError);
+      assert.deepEqual(error.siteNotes, storage.store.siteNotes);
+      return true;
+    },
+  );
+  assert.deepEqual(storage.store, before);
+}));
+
+test('schedule import review becomes stale when a selected one-time schedule expires', () => {
+  const schedule = { enabled: true, type: 'once', date: '2026-11-10', time: '09:30' };
+  const shortcuts = [incoming('/once', { schedule })];
+  const reviewed = [incoming('/once', { schedule: { ...schedule } })];
+
+  assert.equal(shouldEnableImportedSchedule(schedule, true, at(10, 9, 29)), true);
+  assert.equal(hasStaleImportedScheduleReview(shortcuts, [0], reviewed, true, at(10, 9, 29)), false);
+  assert.equal(shouldEnableImportedSchedule(schedule, true, at(10, 9, 31)), false);
+  assert.equal(hasStaleImportedScheduleReview(shortcuts, [0], reviewed, true, at(10, 9, 31)), true);
+});
+
+test('settings import refuses an expired one-time schedule after review', () => withScheduler(async (s) => {
+  const schedule = { enabled: true, type: 'once', date: '2026-11-10', time: '09:30' };
+  const shortcuts = [incoming('/once', { schedule })];
+
+  await assert.rejects(
+    saveSettingsImport(s, {}, shortcuts, {
+      scheduleReview: {
+        sourceShortcuts: shortcuts,
+        selectedIndexes: [0],
+        enableSchedules: true,
+      },
+      now: at(10, 9, 31),
+    }),
+    (error) => error instanceof ScheduleImportReviewStaleError,
+  );
+
+  assert.deepEqual(await s.getShortcuts(), []);
+}));
+
+
+test('settings import uses the schedule review timestamp when importing one-time schedules', () => withScheduler(async (s) => {
+  const occurrence = new Date(Math.floor(Date.now() / 60000) * 60000 - 60000);
+  const reviewTime = new Date(occurrence.getTime() - 1);
+  const date = `${occurrence.getFullYear()}-${String(occurrence.getMonth() + 1).padStart(2, '0')}-${String(occurrence.getDate()).padStart(2, '0')}`;
+  const time = `${String(occurrence.getHours()).padStart(2, '0')}:${String(occurrence.getMinutes()).padStart(2, '0')}`;
+
+  const [imported] = await saveSettingsImport(
+    s,
+    {},
+    [incoming('/once', { schedule: { enabled: true, type: 'once', date, time } })],
+    { now: reviewTime },
+  );
+
+  assert.equal(imported.schedule.enabled, true);
+}));

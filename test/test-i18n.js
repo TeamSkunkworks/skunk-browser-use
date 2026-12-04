@@ -54,11 +54,12 @@ test('system preference follows the browser UI language, defaulting to Korean', 
   assert.equal(normalizeLocalePreference('fr'), 'system');
 });
 
-test('t() switches language and interpolates parameters', () => {
+test('t() switches language, interpolates parameters, and includes import review translations', () => {
   assert.equal(t('attach.max', { max: 4 }), '이미지는 최대 4장까지 첨부할 수 있어요.');
   assert.equal(setLocale('en'), true);
   assert.equal(getLocale(), 'en');
   assert.equal(t('attach.max', { max: 4 }), 'You can attach up to 4 images.');
+  assert.equal(t('backup.scheduleExpired'), 'The scheduled time has passed; importing this shortcut will not run it automatically.');
   assert.equal(t('no.such.key'), 'no.such.key');
   assert.equal(setLocale('en'), false);
 });
