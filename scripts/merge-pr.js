@@ -948,7 +948,7 @@ function loadGateDecision(client, options, headSha, baseSha) {
   };
 }
 
-function mergeAfterRecheck(client, options, io, headSha, baseSha, checks) {
+function mergeAfterRecheck(client, options, io, headSha, baseSha) {
   let again;
   try {
     again = client.pull(options.number);
@@ -976,12 +976,22 @@ function mergeAfterRecheck(client, options, io, headSha, baseSha, checks) {
   }
   const againBlockers = stateBlockers(again);
   if (againBlockers.length > 0) return fail(io, options.number, headSha, againBlockers);
+  let finalDecision;
+  try {
+    finalDecision = loadGateDecision(client, options, headSha, baseSha);
+  } catch (error) {
+    return fail(io, options.number, headSha, [{
+      code: 'fetch-failed',
+      message: `머지 직전에 필요한 검사를 다시 확인하지 못했습니다. ${error.message}`,
+    }]);
+  }
+  if (finalDecision.blockers.length > 0) return fail(io, options.number, headSha, finalDecision.blockers);
   try {
     client.merge(options.number, headSha);
   } catch (error) {
     return fail(io, options.number, headSha, [{ code: 'merge-failed', message: `머지 명령이 실패했습니다. ${error.message}` }]);
   }
-  return pass(io, options.number, headSha, checks, true, false);
+  return pass(io, options.number, headSha, finalDecision.checks, true, false);
 }
 
 function runMergeInner(argv, deps, io) {
@@ -1026,7 +1036,7 @@ function runMergeInner(argv, deps, io) {
     if (checks.length === 0) io.log('바뀐 워크플로 밖에는 확인할 GitHub 검사가 없습니다.');
   }
   if (options.dryRun) return pass(io, options.number, headSha, checks, false, true);
-  return mergeAfterRecheck(client, options, io, headSha, baseSha, checks);
+  return mergeAfterRecheck(client, options, io, headSha, baseSha);
 }
 
 export function runMerge(argv, deps = {}) {

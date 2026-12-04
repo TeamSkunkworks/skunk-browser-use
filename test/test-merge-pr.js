@@ -943,6 +943,28 @@ test('runMerge does not merge when only the base commit changes', () => {
   assert.deepStrictEqual(calls, []);
 });
 
+test('runMerge does not merge when required checks become pending or fail before merge', () => {
+  for (const [latest, code] of [
+    [job({ status: 'in_progress', conclusion: null }), 'pending'],
+    [job({ conclusion: 'failure' }), 'failed'],
+  ]) {
+    let reads = 0;
+    const { calls, client } = gateClient({
+      jobs: () => {
+        reads += 1;
+        return [reads === 1 ? job() : latest];
+      },
+    });
+    const result = runMerge(['12'], { client, io: capture().io });
+    assert.equal(result.ok, false, code);
+    assert.equal(result.merged, false, code);
+    assert.equal(result.blockers[0].code, code);
+    assert.equal(reads, 2);
+    assert.deepStrictEqual(calls, []);
+  }
+});
+
+
 test('a no-op workflow edit cannot satisfy the merge gate', () => {
   const cases = [
     {
