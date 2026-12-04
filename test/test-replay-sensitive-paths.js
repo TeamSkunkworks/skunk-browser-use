@@ -119,6 +119,15 @@ test('punctuation-adjacent sensitive URLs never reach successful history or sett
     ['name', `Continue to https://app.example/u/${base64}),next`, base64],
     ['label', `Continue to u/${base64}%5D`, base64],
     ['region', JSON.stringify([`/settings/profile),/u/${opaque}`, null]), opaque],
+    ['name', `Continue to reset%2F${token}`, token],
+    ['label', `Continue to reset%2F${token}`, token],
+    ['name', `Continue to %72eset%2f${token}`, token],
+    ['label', `Continue to .%2Freset%2F${token}`, token],
+    ['name', `Continue to %2Freset%2F${token}`, token],
+    ['label', `Continue to reset%5C${token}`, token],
+    ['name', `Continue to reset\\${token}`, token],
+    ['label', `Continue to %72eset/${token}`, token],
+    ['name', `Continue to u%2F${opaque}`, opaque],
   ]) {
     const replayPath = path();
     replayPath.steps[0].target[field] = text;
@@ -132,7 +141,7 @@ test('punctuation-adjacent sensitive URLs never reach successful history or sett
   }
 
   const replayPath = path();
-  for (const text of ['Continue),/settings/profile', 'Continue to (https://app.example/inbox),', 'Continue to /settings/profile,']) {
+  for (const text of ['Continue),/settings/profile', 'Continue to (https://app.example/inbox),', 'Continue to /settings/profile,', 'Continue to settings%2Fprofile']) {
     replayPath.steps[0].target.name = text;
     assert.deepEqual(normalizeReplayPath(replayPath), replayPath);
   }

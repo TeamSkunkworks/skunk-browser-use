@@ -43,7 +43,7 @@ function containsUnsafeUrlText(value, base) {
   for (const [match] of value.matchAll(/(?:\b[a-z][a-z\d+.-]*:\/\/|\/\/)[^\s"'`<>]*/gi)) {
     if (!safeUrl(match)) return true;
   }
-  for (const [, match] of value.matchAll(/(?<![\p{L}\p{M}\p{N}/])(?=((?:\/(?!\/)|\.{1,2}\/|[a-z\d._~-]+\/|[?#])[^\s"'`<>]*))/giu)) {
+  for (const [, match] of value.matchAll(/(?<![\p{L}\p{M}\p{N}/\\])(?=((?:\/(?!\/)|\\|%2f|%5c|(?:[\p{L}\p{M}\p{N}._~!$&+=@-]|%[\da-f]{2})+(?:[/\\]|%2f|%5c)|[?#])[^\s"'`<>]*))/giu)) {
     if (!safeRelativeUrl(match, base)) return true;
   }
   return false;
