@@ -1,6 +1,7 @@
 import { positiveTokenBudget } from './agent/scheduler.js';
 import { formatHistoryExport } from './history-export.js';
-import { resolveShortcutPrompt } from './shortcut-template.js';
+import { replayInputSlots } from './agent/replay.js';
+import { resolveShortcutPrompt, resolveShortcutReplayPath, shortcutReplayInputs } from './shortcut-template.js';
 import { evaluateWatchCondition, readWatchedSnapshot } from './scheduled-watch.js';
 
 const SECRET_PLACEHOLDER = /\{\{\s*secret:[^{}]*\}\}/;
@@ -229,7 +230,12 @@ export function createScheduledRunner({
     }
   }
 
-  async function submitScheduledRun(shortcut, shortcutId, text, { onStarted, onRefused }) {
+  async function submitScheduledRun(shortcut, shortcutId, text, { onStarted, onRefused, allowReplay = true }) {
+    const candidateReplayPath = allowReplay && shortcut.replayPath && !shortcut.resultSchema ? shortcut.replayPath : null;
+    const replayInputs = candidateReplayPath
+      ? shortcutReplayInputs(shortcut.prompt, {}, replayInputSlots(candidateReplayPath))
+      : {};
+    const replayPath = resolveShortcutReplayPath(shortcut.prompt, text, candidateReplayPath, replayInputs);
     const maxTokens = positiveTokenBudget(shortcut.maxTokens);
     const closeTabsOnSuccess = shortcut.closeTabsOnSuccess === true;
     let finishedRun = null;
@@ -240,7 +246,7 @@ export function createScheduledRunner({
       ...(shortcut.allowRisky === true ? { allowRisky: true } : {}),
       notifyOnChangeOnly: shortcut.notifyOnChangeOnly === true,
       saveOnComplete: shortcut.saveOnComplete === true,
-      ...(shortcut.replayPath && text === shortcut.prompt ? { replayPath: shortcut.replayPath } : {}),
+      ...(replayPath ? { replayPath, replayInputs } : {}),
       ...(shortcut.resultSchema ? { resultSchema: shortcut.resultSchema } : {}),
       shortcutId,
       shortcutTitle: shortcut.title || shortcut.command,
@@ -298,6 +304,7 @@ export function createScheduledRunner({
       let started = false;
       try {
         await submitScheduledRun(shortcut, shortcutId, `${promptText}\n\n감시 대상 페이지 주소: ${watch.url}`, {
+          allowReplay: false,
           onStarted: () => {
             started = true;
           },

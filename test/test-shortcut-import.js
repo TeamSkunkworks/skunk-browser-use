@@ -5,7 +5,7 @@ import {
   hasStaleImportedScheduleReview, saveSettingsImport, shouldEnableImportedSchedule,
   ScheduleImportReviewStaleError, SettingsImportReviewStaleError,
 } from '../extension/settings-transfer.js';
-import { parseShortcutTemplate, resolveShortcutPrompt, shortcutPromptError } from '../extension/shortcut-template.js';
+import { parseShortcutTemplate, resolveShortcutPrompt, resolveShortcutReplayPath, shortcutPromptError, shortcutReplayInputs } from '../extension/shortcut-template.js';
 
 class MemoryLocalStorage {
   constructor() {
@@ -211,6 +211,53 @@ test('secret placeholders are not template variables and reach the run unchanged
   assert.deepEqual(resolveShortcutPrompt('{{secret:pw}}'), { ok: true, text: '{{secret:pw}}' });
 });
 
+test('shortcut replay inputs bind only exact non-secret template slots', () => {
+  const template = 'run {{input_1|default query}} {{query|latest}} {{secret:pw}}';
+  assert.deepEqual(
+    shortcutReplayInputs(template, { input_1: '  custom query  ', query: 'unused' }, ['input_1', 'input_2']),
+    { input_1: 'custom query' },
+  );
+  assert.deepEqual(shortcutReplayInputs(template, {}, ['input_1']), { input_1: 'default query' });
+});
+
+test('shortcut replay is skipped when template values do not map to replay inputs', () => {
+  const replayPath = { steps: [] };
+  for (const [template, replaySlots] of [['{{query}}', []], ['{{input_1}}', ['input_2']]]) {
+    const replayInputs = shortcutReplayInputs(template, { query: 'new goal', input_1: 'new goal' }, replaySlots);
+    assert.deepEqual(replayInputs, {});
+    assert.equal(resolveShortcutReplayPath(template, 'new goal', replayPath, replayInputs), null);
+  }
+  const unchangedTemplate = 'run {{query}}';
+  const unchangedReplayInputs = shortcutReplayInputs(unchangedTemplate, { query: '{{query}}' }, []);
+  assert.deepEqual(unchangedReplayInputs, {});
+  assert.equal(resolveShortcutReplayPath(unchangedTemplate, unchangedTemplate, replayPath, unchangedReplayInputs), null);
+
+  const partialTemplate = 'run {{input_1|mapped}} to {{recipient|unmapped}}';
+  const partialInputs = shortcutReplayInputs(
+    partialTemplate,
+    { input_1: 'new query', recipient: 'Alice' },
+    ['input_1'],
+  );
+  assert.deepEqual(partialInputs, { input_1: 'new query' });
+  assert.equal(
+    resolveShortcutReplayPath(partialTemplate, 'run new query to Alice', replayPath, partialInputs),
+    null,
+  );
+});
+
+test('shortcut replay remains enabled when the prompt is unchanged or every template value is mapped', () => {
+  const replayPath = { steps: [] };
+  assert.equal(resolveShortcutReplayPath('static goal', 'static goal', replayPath), replayPath);
+
+  const template = '{{input_1}} {{input_2}}';
+  const replayInputs = shortcutReplayInputs(
+    template,
+    { input_1: 'new goal', input_2: 'today' },
+    ['input_1', 'input_2'],
+  );
+  assert.deepEqual(replayInputs, { input_1: 'new goal', input_2: 'today' });
+  assert.equal(resolveShortcutReplayPath(template, 'new goal today', replayPath, replayInputs), replayPath);
+});
 test('settings import refuses to apply when site notes changed after review', () => withScheduler(async (s) => {
   const storage = chrome.storage.local;
   const reviewed = [{ host: 'shop.example.com', note: 'reviewed note', updatedAt: 1 }];

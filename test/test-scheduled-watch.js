@@ -244,7 +244,16 @@ test('the notify-only watch check never submits a goal and rejects run-mode watc
   });
 });
 
-test('run mode records the digest and submits the goal on change', async () => {
+test('run mode submits the goal on change without replaying saved paths', async () => {
+  const replayPath = {
+    version: 1,
+    steps: [{
+      before: { url: 'https://example.com/task', digest: '0'.repeat(64) },
+      after: { url: 'https://example.com/task', digest: '0'.repeat(64) },
+      action: { action: 'type', inputSlot: 'input_1' },
+      target: { role: 'textbox', name: 'Search', label: '', region: '', type: 'text', href: '' },
+    }],
+  };
   const saved = [];
   const submits = [];
   await withRuntime(async (sent) => {
@@ -256,13 +265,20 @@ test('run mode records the digest and submits the goal on change', async () => {
         opts.onStarted();
       },
     });
-    await runAccepted(runner, watchShortcut({ mode: 'run' }, { lastDigest: digestOf(), allowRisky: true }));
+    await runAccepted(runner, watchShortcut({ mode: 'run' }, {
+      lastDigest: digestOf(),
+      allowRisky: true,
+      prompt: '가격을 정리해 줘 {{input_1|오늘}}',
+      replayPath,
+    }));
     await flush();
     assert.equal(submits.length, 1);
-    assert.equal(submits[0].text, '가격을 정리해 줘\n\n감시 대상 페이지 주소: https://example.com/news');
+    assert.equal(submits[0].text, '가격을 정리해 줘 오늘\n\n감시 대상 페이지 주소: https://example.com/news');
     assert.equal(submits[0].opts.isScheduled, true);
     assert.equal(submits[0].opts.shortcutId, 'watch-1');
     assert.equal(submits[0].opts.allowRisky, true);
+    assert.equal(submits[0].opts.replayPath, undefined);
+    assert.equal(submits[0].opts.replayInputs, undefined);
     assert.deepEqual(saved, [{ id: 'watch-1', digest: digestOf('header\nprice: 20') }]);
     assert.deepEqual(sent, []);
   });
