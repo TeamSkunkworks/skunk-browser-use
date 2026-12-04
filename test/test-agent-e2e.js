@@ -828,6 +828,70 @@ function setupMockChrome(tabs, windows = [{ id: 1, type: 'normal', focused: true
     },
   };
 }
+test('agent loop waits for execution-start confirmation before contacting the model', async () => {
+  setupMockChrome([{ id: 7900, url: 'https://example.com/', title: 'Example' }]);
+  const cdp = new MockCdpController();
+  const bridge = new MockBridgeClient([{ action: 'done', message: 'done' }]);
+  let releaseStartMarker;
+  let startMarkerSaved = false;
+  const startMarker = new Promise((resolve) => {
+    releaseStartMarker = resolve;
+  });
+  const loop = new AgentLoop({ cdpController: cdp });
+
+  const runPromise = loop.start({
+    goal: '확인해 줘',
+    targetTabId: 7900,
+    bridgeClient: bridge,
+    onExecutionStarted: async () => {
+      await startMarker;
+      startMarkerSaved = true;
+    },
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  const queriesBeforeStartMarker = bridge.queries.length;
+  releaseStartMarker();
+  const result = await runPromise;
+
+  assert.equal(queriesBeforeStartMarker, 0);
+  assert.equal(startMarkerSaved, true);
+  assert.equal(result.success, true);
+  assert.equal(result.executionStarted, true);
+});
+test('agent loop reports a run cancelled while saving its start marker as not started', async () => {
+  setupMockChrome([{ id: 7901, url: 'https://example.com/', title: 'Example' }]);
+  const cdp = new MockCdpController();
+  const bridge = new MockBridgeClient([{ action: 'done', message: 'done' }]);
+  let releaseStartMarker;
+  let markStartReached;
+  const startMarker = new Promise((resolve) => {
+    releaseStartMarker = resolve;
+  });
+  const reachedStartMarker = new Promise((resolve) => {
+    markStartReached = resolve;
+  });
+  const loop = new AgentLoop({ cdpController: cdp });
+
+  const runPromise = loop.start({
+    goal: '확인해 줘',
+    targetTabId: 7901,
+    bridgeClient: bridge,
+    onExecutionStarted: async () => {
+      markStartReached();
+      await startMarker;
+    },
+  });
+  await reachedStartMarker;
+  loop.stop();
+  releaseStartMarker();
+  const result = await runPromise;
+
+  assert.equal(result.success, false);
+  assert.equal(result.outcome, 'stopped');
+  assert.equal(result.executionStarted, false);
+  assert.equal(bridge.queries.length, 0);
+});
+
 
 test('Scenarios 1-11: standard actions, navigation, summary and unsupported action', async () => {
   // Test 1: Standard allowed host - Safe click & type executed automatically without extra confirmation

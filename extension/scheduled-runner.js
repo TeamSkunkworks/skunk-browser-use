@@ -164,6 +164,11 @@ export function createScheduledRunner({
   validateOccurrence,
   locks = globalThis.navigator?.locks,
   saveWatchDigest,
+  beginWatchRun,
+  markWatchRunExecutionStarted,
+  finishWatchRun,
+  createWatchTab,
+  unregisterWatchTab,
   readWatchedText,
   tabs = globalThis.chrome?.tabs,
   downloadBlob,
@@ -230,7 +235,7 @@ export function createScheduledRunner({
     }
   }
 
-  async function submitScheduledRun(shortcut, shortcutId, text, { onStarted, onRefused, allowReplay = true }) {
+  async function submitScheduledRun(shortcut, shortcutId, text, { onStarted, onExecutionStarted, onRefused, allowReplay = true }) {
     const candidateReplayPath = allowReplay && shortcut.replayPath && !shortcut.resultSchema ? shortcut.replayPath : null;
     const replayInputs = candidateReplayPath
       ? shortcutReplayInputs(shortcut.prompt, {}, replayInputSlots(candidateReplayPath))
@@ -251,6 +256,7 @@ export function createScheduledRunner({
       shortcutId,
       shortcutTitle: shortcut.title || shortcut.command,
       onStarted,
+      onExecutionStarted,
       onRefused,
       onFinished: (info) => {
         finishedRun = info;
@@ -276,7 +282,15 @@ export function createScheduledRunner({
     });
     const watch = shortcut.schedule;
     try {
-      const { digest, kept } = await readWatchedSnapshot({ url: watch.url, phrase: watch.phrase, selector: watch.selector, tabs, readText: readWatchedText });
+      const { digest, kept } = await readWatchedSnapshot({
+        url: watch.url,
+        phrase: watch.phrase,
+        selector: watch.selector,
+        tabs,
+        readText: readWatchedText,
+        createTab: createWatchTab ? (url) => createWatchTab(url, tabId) : undefined,
+        onTabRemoved: unregisterWatchTab ? (watchTabId) => unregisterWatchTab(watchTabId, tabId) : undefined,
+      });
       if (shortcut.lastDigest == null) {
         await saveWatchDigest(shortcutId, digest, watch);
         return;
@@ -300,17 +314,23 @@ export function createScheduledRunner({
         }
         return;
       }
-      if (!(await saveWatchDigest(shortcutId, digest, watch))) return;
+      const occurrenceTimestamp = shortcut.occurrenceTimestamp;
+      if (!(await beginWatchRun?.(shortcutId, digest, watch, occurrenceTimestamp, shortcut.lastDigest))) return;
       let started = false;
       try {
-        await submitScheduledRun(shortcut, shortcutId, `${promptText}\n\n감시 대상 페이지 주소: ${watch.url}`, {
+        const result = await submitScheduledRun(shortcut, shortcutId, `${promptText}\n\n감시 대상 페이지 주소: ${watch.url}`, {
           allowReplay: false,
-          onStarted: () => {
+          onExecutionStarted: async () => {
+            if (!(await markWatchRunExecutionStarted?.(shortcutId, watch, occurrenceTimestamp))) {
+              throw new Error('watch_run_not_recorded');
+            }
             started = true;
           },
         });
+
+        if (result === false) started = false;
       } finally {
-        if (!started) await saveWatchDigest(shortcutId, shortcut.lastDigest, watch);
+        await finishWatchRun?.(shortcutId, watch, occurrenceTimestamp, started);
       }
       if (!started) await notifyWatch('error', 'refused');
     } catch (error) {

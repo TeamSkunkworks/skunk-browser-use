@@ -458,6 +458,22 @@ const scheduledRunner = createScheduledRunner({
   submit: (prompt, opts) => handleUserSubmit(prompt, { ...opts, silentRefusal: true }),
   validateOccurrence: (shortcut) => scheduler.validateScheduledOccurrence(shortcut),
   saveWatchDigest: (shortcutId, digest, watch) => scheduler.saveWatchDigest(shortcutId, digest, watch),
+  beginWatchRun: (shortcutId, digest, watch, occurrenceTimestamp, previousDigest) =>
+    scheduler.beginWatchRun(shortcutId, digest, watch, occurrenceTimestamp, previousDigest),
+  markWatchRunExecutionStarted: (shortcutId, watch, occurrenceTimestamp) =>
+    scheduler.markWatchRunExecutionStarted(shortcutId, watch, occurrenceTimestamp),
+  finishWatchRun: (shortcutId, watch, occurrenceTimestamp, didStart) =>
+    scheduler.finishWatchRun(shortcutId, watch, occurrenceTimestamp, didStart),
+  createWatchTab: async (url, ownerTabId) => {
+    const response = await chrome.runtime.sendMessage({
+      type: 'CREATE_SCHEDULED_WATCH_TAB', url, ownerTabId,
+    });
+    if (!response?.ok || !Number.isInteger(response.tabId)) throw new Error('감시 임시 탭을 등록하지 못했습니다.');
+    return { id: response.tabId };
+  },
+  unregisterWatchTab: (watchTabId) => chrome.runtime.sendMessage({
+    type: 'UNREGISTER_SCHEDULED_WATCH_TAB', watchTabId,
+  }).catch(() => {}),
   readWatchedText: (tabId, selector) => cdpController.withSession(tabId, (target) => cdpController.evaluate(target, watchTextExpression(selector))),
   downloadBlob,
   prepareExport: (value) => secretVault.redact(value),
@@ -1595,7 +1611,6 @@ function prepareSubmitUI(goal, options) {
   currentTurnElements = turn;
 
   setRunningUI(true, { isScheduled: Boolean(options?.isScheduled) });
-  options?.onStarted?.();
 
   return turn;
 }
@@ -1695,7 +1710,7 @@ async function executeAgentTurn(goal, turn, options, request) {
     }
     hideExtractSaveTools();
     currentAgentLoop = loop;
-    const result = await loop.start({
+    const runPromise = loop.start({
       goal: runGoal,
       targetTabId: options.targetTabId,
       bridgeClient,
@@ -1729,7 +1744,9 @@ async function executeAgentTurn(goal, turn, options, request) {
       allowedHosts: options?.allowedHosts || [],
       confirmedOrigins: options?.confirmedOrigins || resumed?.confirmedOrigins || [],
       resultSchema,
+      onExecutionStarted: options?.onExecutionStarted,
     });
+    const result = await runPromise;
     const reply = redactReply(describeRunResult(result));
     turn.replayPath = reply.ok && !resumed ? result.replayPath || null : null;
     if (reply.metrics) turn.metrics = reply.metrics;
@@ -1757,6 +1774,7 @@ async function executeAgentTurn(goal, turn, options, request) {
       renderInThreadError(reply.text, turn, { outcome: reply.outcome, canContinue, resumeTab, mcp, mcpGoal: options.mcpGoal });
     }
     options?.onComplete?.(reply);
+    return result.executionStarted;
   } catch (err) {
     const outcome = loop?.isStopped ? (loop.stopOutcome || 'stopped') : (err.outcome || 'error');
     renderInThreadError(err.message, turn, { outcome });
@@ -2099,10 +2117,12 @@ async function prepareAgentSubmit(rawGoal, draft, selectedTabId, options, reques
   }
   if ((selectedTabId && selectedTargetTabId === selectedTabId) || (retry && consumeDraft)) selectedTargetTabId = null;
   const attachments = images.map(({ mimeType, data }) => ({ mimeType, data }));
+  await options?.onStarted?.();
+  if (submitStopped(request, options)) return false;
   runActive = true;
   const turn = prepareSubmitUI(goal, { ...options, attachments, consumeDraft });
-  await executeAgentTurn(goal, turn, { ...options, allowedHosts, attachments, replayPath, replayInputs, resultSchema }, request);
-  return true;
+  const executionStarted = await executeAgentTurn(goal, turn, { ...options, allowedHosts, attachments, replayPath, replayInputs, resultSchema }, request);
+  return executionStarted !== false;
 }
 
 function pauseCurrentExecution() {

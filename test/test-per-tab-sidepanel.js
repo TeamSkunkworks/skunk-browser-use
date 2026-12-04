@@ -422,6 +422,48 @@ test('notify-only page watches check without a panel and never start a goal', as
   assert.equal(chromeMock.storage.session.data.scheduledWatchCheckState, undefined);
 });
 
+test('scheduled watch tabs are registered before navigating away from the recovery marker', async (t) => {
+  const previous = globalThis.chrome;
+  const chromeMock = installChromeMock();
+  t.after(() => { globalThis.chrome = previous; });
+  chromeMock.runtime.getContexts = async ({ contextTypes }) =>
+    [{ contextType: 'SIDE_PANEL', tabId: 42 }].filter(({ contextType }) => contextTypes.includes(contextType));
+
+  const operations = [];
+  const create = chromeMock.tabs.create.bind(chromeMock.tabs);
+  chromeMock.tabs.create = async (options) => {
+    operations.push(['create', options.url]);
+    return create(options);
+  };
+  const set = chromeMock.storage.session.set.bind(chromeMock.storage.session);
+  chromeMock.storage.session.set = async (value) => {
+    if (Array.isArray(value.scheduledWatchTabs)) operations.push(['register']);
+    await set(value);
+  };
+  const update = chromeMock.tabs.update.bind(chromeMock.tabs);
+  chromeMock.tabs.update = async (tabId, changes) => {
+    operations.push(['update', changes.url, chromeMock.storage.session.data.scheduledWatchTabs]);
+    return update(tabId, changes);
+  };
+
+  await import(`${BACKGROUND_URL}?scheduled-watch-tab-create`);
+  const response = await new Promise((resolve) => {
+    chromeMock.runtime.onMessage.dispatch(
+      { type: 'CREATE_SCHEDULED_WATCH_TAB', url: 'https://example.com/watch', ownerTabId: 42 },
+      { id: chromeMock.runtime.id },
+      resolve,
+    );
+  });
+
+  assert.deepStrictEqual(response, { ok: true, tabId: 900 });
+  assert.deepStrictEqual(operations.map(([operation]) => operation), ['create', 'register', 'update']);
+  assert.match(operations[0][1], /^chrome-extension:\/\/agy-test-extension\/scheduled-watch-tab\.html\?token=/);
+  assert.equal(operations[2][1], 'https://example.com/watch');
+  assert.deepStrictEqual(operations[2][2], [{ tabId: 900, ownerTabId: 42 }]);
+  assert.equal(chromeMock.tabs.records.get(900).url, 'https://example.com/watch');
+});
+
+
 test('worker recovery removes interrupted watch tabs and clears check state', async (t) => {
   const previous = globalThis.chrome;
   const chromeMock = installChromeMock();
@@ -504,6 +546,47 @@ test('reconnecting side panels receive a due occurrence one at a time without a 
   assert.strictEqual(notifications.length, 1);
   assert.strictEqual(runs, 1);
 });
+
+test('default side panel disconnect cleans inactive scheduled-watch owners', async (t) => {
+  const previous = globalThis.chrome;
+  const chromeMock = installChromeMock();
+  t.after(() => { globalThis.chrome = previous; });
+  let contexts = [
+    { contextType: 'SIDE_PANEL', tabId: 101 },
+    { contextType: 'SIDE_PANEL', tabId: 202 },
+  ];
+  chromeMock.runtime.getContexts = async ({ contextTypes }) =>
+    contexts.filter(({ contextType }) => contextTypes.includes(contextType));
+  const openTabs = new Set([1001, 2002]);
+  const removed = [];
+  chromeMock.tabs.get = async (tabId) => {
+    if (!openTabs.has(tabId)) throw new Error('missing');
+    return { id: tabId };
+  };
+  chromeMock.tabs.remove = async (tabId) => {
+    removed.push(tabId);
+    openTabs.delete(tabId);
+  };
+  await chromeMock.storage.session.set({
+    scheduledWatchTabs: [
+      { tabId: 1001, ownerTabId: 101 },
+      { tabId: 2002, ownerTabId: 202 },
+    ],
+  });
+  await import(`${BACKGROUND_URL}?default-sidepanel-cleanup`);
+  await new Promise(setImmediate);
+
+  const panel = createPort('agy-sidepanel');
+  await chromeMock.runtime.onConnect.dispatch(panel);
+  contexts = [{ contextType: 'SIDE_PANEL', tabId: 202 }];
+  await panel.onDisconnect.dispatch();
+
+  assert.deepStrictEqual(removed, [1001]);
+  assert.deepStrictEqual(chromeMock.storage.session.data.scheduledWatchTabs, [
+    { tabId: 2002, ownerTabId: 202 },
+  ]);
+});
+
 
 for (const hasExistingAlarm of [true, false]) {
   test(`worker restart ${hasExistingAlarm ? 'preserves the scheduled alarm' : 'recreates a missing alarm once'}`, async () => {

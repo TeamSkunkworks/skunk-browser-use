@@ -1,3 +1,4 @@
+import { createScheduledWatchTabRegistry } from './scheduled-watch-tabs.js';
 import { SchedulerManager } from './agent/scheduler.js';
 import { createScheduledDispatcher, createScheduledRunner } from './scheduled-runner.js';
 import { createScheduledNotifications } from './scheduled-notifications.js';
@@ -16,7 +17,7 @@ const notifier = createScheduledNotifications({
 const WATCH_TAB_PATH = 'scheduled-watch-tab.html';
 const WATCH_TAB_IDS_KEY = 'scheduledWatchTemporaryTabIds';
 const WATCH_CHECK_STATE_KEY = 'scheduledWatchCheckState';
-const scheduledWatchTabs = {
+const scheduledWatchTabAccess = {
   create: createTemporaryWatchTab,
   get: (tabId) => chrome.tabs.get(tabId),
   remove: removeTemporaryWatchTab,
@@ -26,7 +27,7 @@ const scheduledWatchRunner = createScheduledRunner({
   validateOccurrence: (shortcut) => scheduler.validateScheduledOccurrence(shortcut),
   saveWatchDigest: (shortcutId, digest, watch) => scheduler.saveWatchDigest(shortcutId, digest, watch),
   readWatchedText: (tabId, selector) => readScheduledWatchText(tabId, selector),
-  tabs: scheduledWatchTabs,
+  tabs: scheduledWatchTabAccess,
   notifyWatchResult: (message) => notifier.notifyResult(message),
 });
 
@@ -37,6 +38,26 @@ const pendingContextGoals = new Map();
 const TOGGLE_PANEL_COMMAND = 'toggle-side-panel';
 const debuggerTabsKey = 'panelDebuggerTabs';
 let debuggerWork = Promise.resolve();
+const scheduledWatchTabs = chrome.storage?.session
+  ? createScheduledWatchTabRegistry({
+    storage: chrome.storage.session,
+    tabs: chrome.tabs,
+    isOwnerActive: async (ownerTabId) => {
+      if (activePanelTabs.has(ownerTabId) || [...panelPorts.values()].some((panel) => panel.tabId === ownerTabId)) return true;
+      try {
+        const contexts = await chrome.runtime.getContexts({ contextTypes: ['SIDE_PANEL'] });
+        return contexts.some((context) => {
+          if (context.tabId === ownerTabId) return true;
+          const url = context.documentUrl || context.url || '';
+          const match = /[?&]tabId=(\d+)(?:&|$)/.exec(url);
+          return match !== null && Number(match[1]) === ownerTabId;
+        });
+      } catch {
+        return true;
+      }
+    },
+  })
+  : null;
 
 function queueDebuggerWork(work) {
   debuggerWork = debuggerWork.then(work).catch(() => {});
@@ -111,6 +132,7 @@ if (chrome.runtime?.onConnect) {
             await updateDebuggerTabs(ownedTab, false);
           }
           if (chrome.storage?.session) await cleanupDebuggerTabs();
+          await scheduledWatchTabs?.cleanup(tabId).catch(() => {});
         });
       });
       if (tabId) {
@@ -222,9 +244,15 @@ if (chrome.tabs?.onRemoved) {
     activePanelTabs.delete(tabId);
     pendingContextGoals.delete(tabId);
     notifier.onTabRemoved(tabId).catch(() => {});
+    scheduledWatchTabs?.unregister(tabId).catch(() => {});
   });
 }
 
+if (scheduledWatchTabs) {
+  scheduledWatchTabs.cleanup().catch((err) => {
+    console.warn('[ScheduledWatch] Startup tab cleanup failed:', err?.message || err);
+  });
+}
 if (chrome.notifications?.onClicked) {
   chrome.notifications.onClicked.addListener((notificationId) => {
     notifier.onNotificationClicked(notificationId).catch((err) => {
@@ -445,8 +473,39 @@ async function checkSchedules() {
     scheduleCheckRunning = false;
   }
 }
-
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+
+  if (message?.type === 'CREATE_SCHEDULED_WATCH_TAB') {
+    if (sender?.id !== chrome.runtime.id || !scheduledWatchTabs ||
+      typeof message.url !== 'string' || !Number.isInteger(message.ownerTabId) || message.ownerTabId <= 0) {
+      sendResponse({ ok: false });
+      return;
+    }
+    const operation = (async () => {
+      const token = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      const markerUrl = `${chrome.runtime.getURL(WATCH_TAB_PATH)}?token=${token}`;
+      const tab = await chrome.tabs.create({ url: markerUrl, active: false });
+      try {
+        if (!(await scheduledWatchTabs.register(tab.id, message.ownerTabId))) throw new Error('inactive_owner');
+        await chrome.tabs.update(tab.id, { url: message.url, active: false });
+        return tab.id;
+      } catch (error) {
+        await chrome.tabs.remove(tab.id).catch(() => {});
+        throw error;
+      }
+    })();
+    operation.then((tabId) => sendResponse({ ok: true, tabId }), () => sendResponse({ ok: false }));
+    return true;
+  }
+  if (message?.type === 'UNREGISTER_SCHEDULED_WATCH_TAB') {
+    if (sender?.id !== chrome.runtime.id) {
+      sendResponse({ ok: false });
+      return;
+    }
+    const operation = scheduledWatchTabs ? scheduledWatchTabs.unregister(message.watchTabId) : Promise.resolve(false);
+    operation.then((ok) => sendResponse({ ok })).catch(() => sendResponse({ ok: false }));
+    return true;
+  }
   if (message.type === 'SCHEDULED_RUN_FINISHED') {
     if (sender?.id === chrome.runtime.id) notifier.notifyResult(message);
     return;
