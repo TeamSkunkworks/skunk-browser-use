@@ -35,6 +35,48 @@ for (const route of ['reset', 'reset-password', 'password/reset', 'forgot', 'for
   });
 }
 
+const opaqueHostLabel = '3f9a8c7d6e5b4a3f2e1d0c9b';
+for (const [component, url] of [
+  ['username', `https://${opaqueHostLabel}@app.example/inbox`],
+  ['password', `https://user:${opaqueHostLabel}@app.example/inbox`],
+  ['host label', `https://${opaqueHostLabel}.app.example/inbox`],
+  ['encoded host label', `https://app.%33${opaqueHostLabel.slice(1)}.example/inbox`],
+  ['case-folded host label', 'https://app.ab3de5gh7jk9mn2pq4st6vw8xy0zabcd.example/inbox'],
+  ['sensitive host label', 'https://app.team-invite.example/inbox'],
+  ['host label requiring IDNA decoding', 'https://xn--bcher-kva.example/inbox'],
+  ['path', `https://app.example/inbox/${opaqueHostLabel}`],
+  ['query', `https://app.example/inbox?next=${opaqueHostLabel}`],
+  ['fragment', `https://app.example/inbox#${opaqueHostLabel}`],
+  ['invalid percent encoding', 'https://app.example/inbox/%FF'],
+  ['invalid port', 'https://app.example:65536/inbox'],
+]) {
+  test(`${component} prevents replay URLs from reaching successful history`, async () => {
+    const snapshot = { url, interactiveElements: [{ ref: 1, role: 'link', text: 'Continue', href: url }] };
+    assert.equal(await replayGuard(snapshot), null);
+    assert.equal(captureReplayStep(snapshot, { action: 'click', ref: 1 }, 0), null);
+    assert.equal(captureReplayStep(snapshot, { action: 'navigate', url }, 0), null);
+    for (const [position, setUrl] of [
+      ['before', (step) => { step.before.url = url; }],
+      ['after', (step) => { step.after.url = url; }],
+      ['href', (step) => { step.target.href = url; }],
+      ['label', (step) => { step.target.label = `Continue to (${url}),`; }],
+      ['navigate', (step) => { step.action = { action: 'navigate', url }; step.target = null; }],
+    ]) {
+      const replayPath = path();
+      setUrl(replayPath.steps[0]);
+      const record = buildTurnRecord({ outcome: 'done', replayPath });
+      assert.equal(Object.hasOwn(record, 'replayPath'), false, position);
+    }
+  });
+}
+
+test('ordinary hosts and numeric ports survive successful history', () => {
+  const replayPath = path();
+  replayPath.steps[0].before.url = 'http://[::1]:8080/inbox';
+  replayPath.steps[0].target.href = 'https://team-42.app.example:8443/inbox';
+  assert.deepEqual(buildTurnRecord({ outcome: 'done', replayPath }).replayPath, replayPath);
+});
+
 test('ordinary words containing sensitive substrings still support replay and export', async () => {
   for (const route of ['author', 'tokenizer', 'invited-team', 'resettable', 'confirmationary', 'news/the-top-10-things-everyone-should-know-about-javascript-2025', 'products/iphone-15-pro-max-256gb-space-black-unlocked', 'docs/getting-started-with-web-components-v2-guide']) {
     const url = `https://app.example/${route}/42`;

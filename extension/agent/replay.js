@@ -1,7 +1,7 @@
 const MAX_STEPS = 100;
 const ELEMENT_ACTIONS = new Set(['click', 'double_click', 'right_click', 'hover', 'type']);
-const SENSITIVE_PATH_SEGMENT = /(?:^|[^a-z0-9])(?:reset(?:password)?|password(?:reset)?|forgot(?:password)?|setpassword|recover(?:y)?|verify|verification|confirm(?:ation)?|activate|activation|invite|invitation|join|signup|sign[^a-z0-9]up|register|registration|unsubscribe|magic[^a-z0-9]?link|token|auth|oauth|sso)(?:$|[^a-z0-9])/i;
-const OPAQUE_PATH_SEGMENT = /^(?:[a-fA-F0-9]{24,}|(?=[A-Za-z0-9_+\/-]*[A-Za-z])(?=[A-Za-z0-9_+\/-]*\d)(?=[A-Za-z0-9_+\/=-]*[A-Z+\/=])[A-Za-z0-9_+\/-]{32,}={0,2})$/;
+const SENSITIVE_URL_SEGMENT = /(?:^|[^a-z0-9])(?:reset(?:password)?|password(?:reset)?|forgot(?:password)?|setpassword|recover(?:y)?|verify|verification|confirm(?:ation)?|activate|activation|invite|invitation|join|signup|sign[^a-z0-9]up|register|registration|unsubscribe|magic[^a-z0-9]?link|token|auth|oauth|sso)(?:$|[^a-z0-9])/i;
+const OPAQUE_URL_SEGMENT = /^(?:[a-fA-F0-9]{24,}|(?=[A-Za-z0-9_+\/-]*[A-Za-z])(?=[A-Za-z0-9_+\/-]*\d)(?=[A-Za-z0-9_+\/=-]*[A-Z+\/=])[A-Za-z0-9_+\/-]{32,}={0,2})$/;
 export const MASKED_REPLAY_VALUE = /•••|\(filled, \d+ chars\)|^[*•●·∙]+$/;
 
 export function replayIdentity(element) {
@@ -14,13 +14,12 @@ export function replayIdentity(element) {
   return { role, name, label: element.ariaLabel || '', region: JSON.stringify([element.region || '', element.context || null]), type: element.type || '', href };
 }
 
-function isSensitivePath(url, checkSensitiveWords) {
-  return url.pathname.split('/').some((part) => {
-    const decoded = decodeURIComponent(part);
-    return decoded.split(/[^A-Za-z0-9_+/=-]+/).some((segment) => OPAQUE_PATH_SEGMENT.test(segment)) ||
-      decoded.split(/[\/\\;]/).some((segment) => (checkSensitiveWords && SENSITIVE_PATH_SEGMENT.test(segment)) ||
-        segment.split(/[^A-Za-z0-9_+=-]+/).some((candidate) => OPAQUE_PATH_SEGMENT.test(candidate)));
-  });
+function isSensitiveUrlPart(part, checkSensitiveWords, ignoreCase = false) {
+  const decoded = decodeURIComponent(part);
+  const opaque = (segment) => OPAQUE_URL_SEGMENT.test(ignoreCase ? segment.toUpperCase() : segment);
+  return decoded.split(/[^A-Za-z0-9_+/=-]+/).some(opaque) ||
+    decoded.split(/[\/\\;]/).some((segment) => (checkSensitiveWords && SENSITIVE_URL_SEGMENT.test(segment)) ||
+      segment.split(/[^A-Za-z0-9_+=-]+/).some(opaque));
 }
 
 function someDecoded(value, rejects) {
@@ -35,7 +34,9 @@ function someDecoded(value, rejects) {
 
 function isUnsafeUrl(url, checkSensitiveWords = true) {
   return !['http:', 'https:', 'about:'].includes(url.protocol) ||
-    Boolean(url.username || url.password || url.search || url.hash) || isSensitivePath(url, checkSensitiveWords);
+    Boolean(url.username || url.password || url.search || url.hash) ||
+    url.hostname.split('.').some((label) => label.startsWith('xn--') || isSensitiveUrlPart(label, true, true)) ||
+    url.pathname.split('/').some((part) => isSensitiveUrlPart(part, checkSensitiveWords));
 }
 
 function explicitUrl(value) {
