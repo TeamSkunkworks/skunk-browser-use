@@ -4606,6 +4606,7 @@ async function handleImportSettingsFile() {
     let settings;
     let shortcuts;
     let added;
+    let pruneError;
     while (true) {
       const reviewed = await reviewSettingsImport(baseSettings, fileShortcuts, fileSiteNotes, reviewOptions);
       if (!reviewed) return;
@@ -4644,6 +4645,7 @@ async function handleImportSettingsFile() {
         }
         added = result.result;
         shortcuts = reviewed.shortcuts;
+        pruneError = result.pruneError;
         break;
       } catch (err) {
         if (err instanceof ScheduleImportReviewStaleError) {
@@ -4670,6 +4672,7 @@ async function handleImportSettingsFile() {
     const armed = added.filter((item) => item.schedule?.enabled).length;
     const parts = [t('backup.imported', { settings: Object.keys(settings).length, shortcuts: shortcuts.length })];
     if (renamed) parts.push(t('backup.renamed', { count: renamed }));
+    if (pruneError) parts.push(t('backup.importPruneFailed', { message: pruneError.message }));
     if (armed) parts.push(t('backup.armed', { count: armed }));
     try {
       await applyImportedSettings(settings);

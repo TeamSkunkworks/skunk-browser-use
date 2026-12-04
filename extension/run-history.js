@@ -961,8 +961,12 @@ export class RunHistoryStore {
         return { reviewRequired: true, deletionCount: plan.expired.length };
       }
       const result = await apply();
-      await this.applyPrunePlan(plan);
-      return { reviewRequired: false, result };
+      try {
+        await this.applyPrunePlan(plan);
+        return { reviewRequired: false, result };
+      } catch (pruneError) {
+        return { reviewRequired: false, result, pruneError };
+      }
     });
   }
 

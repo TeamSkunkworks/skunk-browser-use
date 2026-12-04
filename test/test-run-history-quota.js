@@ -378,4 +378,37 @@ test('reviewed history settings and pruning share a lock with concurrent history
     assert.equal(backing[threadStorageKey('expired')], undefined);
     assert.equal(backing[threadStorageKey('arrived-during-import')], undefined);
   });
+
+test('reviewed import remains successful when history pruning fails', async () => {
+  const now = 100 * 86400000;
+  const expired = thread('expired', now - 40 * 86400000);
+  const backing = historyBacking([expired], { historyMaxDays: 100 });
+
+  await withHistoryStorage(backing, async () => {
+    const storage = chrome.storage.local;
+    const set = storage.set.bind(storage);
+    storage.set = async (items) => {
+      if (HISTORY_INDEX_KEY in items) throw new Error('history storage unavailable');
+      return set(items);
+    };
+
+    let importCount = 0;
+    const result = await new RunHistoryStore().applyReviewedPrune(
+      { historyMaxDays: 30 },
+      1,
+      async () => {
+        importCount += 1;
+        await storage.set({ savedShortcuts: ['/daily'] });
+        return ['/daily'];
+      },
+      now,
+    );
+
+    assert.equal(result.reviewRequired, false);
+    assert.deepEqual(result.result, ['/daily']);
+    assert.match(result.pruneError.message, /history storage unavailable/);
+    assert.equal(importCount, 1);
+    assert.deepEqual(backing.savedShortcuts, ['/daily']);
+  });
+});
 });
