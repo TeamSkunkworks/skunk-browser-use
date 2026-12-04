@@ -147,6 +147,16 @@ export function buildReplayScript(path) {
   if (!normalized) return null;
   const slots = replayInputSlots(normalized);
   const body = [];
+  if (slots.length) {
+    const maskedReplayValueSource = JSON.stringify(MASKED_REPLAY_VALUE.source).replaceAll('•', '\\u2022');
+    body.push(`  const maskedReplayValue = new RegExp(${maskedReplayValueSource});`);
+    for (const slot of slots) {
+      body.push(`  const ${slot} = inputs?.[${JSON.stringify(slot)}];`);
+      body.push(`  if (typeof ${slot} !== 'string' || !${slot}.trim() || maskedReplayValue.test(${slot})) {`);
+      body.push(`    throw new Error(${JSON.stringify(`Required replay input "${slot}" is missing or invalid.`)});`);
+      body.push('  }');
+    }
+  }
   if (normalized.steps[0].action.action !== 'navigate') {
     body.push(`  await page.goto(${JSON.stringify(normalized.steps[0].before.url)});`);
   }
@@ -166,18 +176,13 @@ export function buildReplayScript(path) {
     if (!call) return null;
     body.push(`  await ${locator}.${call};`);
   }
-  const params = slots.length ? `page, { ${slots.join(', ')} } = {}` : 'page';
+  const params = slots.length ? 'page, inputs = {}' : 'page';
   return [
     ...SCRIPT_LIMIT_NOTES.map((line) => '// ' + line),
-    "import { test } from '@playwright/test';",
     '',
-    `export async function replay(${params}) {`,
+    `export async function replayActions(${params}) {`,
     ...body,
     '}',
-    '',
-    "test('replay', async ({ page }) => {",
-    '  await replay(page);',
-    '});',
     '',
   ].join('\n');
 }
