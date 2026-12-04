@@ -4,6 +4,7 @@ import { AgentLoop } from '../extension/agent/agent-loop.js';
 import { captureReplayStep, normalizeReplayPath, replayGuard } from '../extension/agent/replay.js';
 import { buildSettingsExport } from '../extension/settings-transfer.js';
 import { SchedulerManager } from '../extension/agent/scheduler.js';
+import { buildTurnRecord } from '../extension/run-history.js';
 
 const token = 's3cret';
 const ordinaryUrl = 'https://app.example/inbox';
@@ -97,6 +98,33 @@ test('unsafe URLs embedded in replay target text invalidate the path', () => {
 
   const replayPath = path();
   replayPath.steps[0].target.label = `Continue to ${ordinaryUrl}`;
+  assert.deepEqual(normalizeReplayPath(replayPath), replayPath);
+});
+
+test('punctuation-adjacent sensitive URLs never reach successful history or settings export', () => {
+  const opaque = '3f9a8c7d6e5b4a3f2e1d0c9b';
+  for (const [field, text, secret] of [
+    ['name', `Continue,/reset/${token}`, token],
+    ['label', `Continue;reset/${token}`, token],
+    ['name', `Continue)../verify/${token}`, token],
+    ['name', `계속）/invite/${token}`, token],
+    ['label', `Continue;?session=${token}`, token],
+    ['name', `Continue}#session=${token}`, token],
+    ['region', JSON.stringify([`/settings/profile),/u/${opaque}`, null]), opaque],
+  ]) {
+    const replayPath = path();
+    replayPath.steps[0].target[field] = text;
+    assert.equal(normalizeReplayPath(replayPath), null, text);
+    const record = buildTurnRecord({ outcome: 'done', replayPath });
+    assert.equal(Object.hasOwn(record, 'replayPath'), false, text);
+    assert.equal(JSON.stringify(record).includes(secret), false, text);
+    const exported = buildSettingsExport({}, [{ command: '/task', prompt: 'Task', replayPath }]);
+    assert.equal(Object.hasOwn(exported.shortcuts[0], 'replayPath'), false, text);
+    assert.equal(JSON.stringify(exported).includes(secret), false, text);
+  }
+
+  const replayPath = path();
+  replayPath.steps[0].target.name = 'Continue),/settings/profile';
   assert.deepEqual(normalizeReplayPath(replayPath), replayPath);
 });
 
