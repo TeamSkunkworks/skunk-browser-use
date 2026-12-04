@@ -3354,6 +3354,39 @@ run('설정 백업: 예약도 켜기를 선택하면 선택한 단축키의 켜�
     ]);
   }),
 );
+run('설정 백업: 미리보기 중 만료된 한 번 예약은 가져오기 직전에 자동 실행 집계에서 빠진다', () =>
+  openSidepanel({ controlClock: true }, async (page) => {
+    await page.clock.setSystemTime(new Date('2030-01-01T10:00:00'));
+    await page.click('#btnOpenSettings');
+    await page.setInputFiles('#settingsImportInput', {
+      name: 'once-schedule.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify({
+        format: 'agy-browser-use-settings',
+        version: 1,
+        settings: {},
+        shortcuts: [{
+          command: '/once',
+          prompt: '한 번 실행',
+          schedule: { enabled: true, type: 'once', date: '2030-01-01', time: '10:01' },
+        }],
+      })),
+    });
+    const review = page.locator('#settingsImportReview');
+    await review.waitFor();
+    await page.locator('#importEnableSchedules').check();
+    await waitForText(page, '#importScheduleImpact', '선택한 예약 1개가 자동 실행됩니다');
+
+    await page.clock.setSystemTime(new Date('2030-01-01T10:02:00'));
+    await review.getByRole('button', { name: '가져오기', exact: true }).click();
+    await page.waitForFunction(() => !document.getElementById('btnImportSettings').disabled, null, { timeout: WAIT_MS });
+
+    assert.strictEqual(await page.locator('#importEnableSchedules').isDisabled(), true);
+    assert.strictEqual(await page.locator('#importScheduleImpact').isHidden(), true);
+    const shortcuts = await page.evaluate(async () => (await chrome.storage.local.get('savedShortcuts')).savedShortcuts);
+    assert.deepStrictEqual(shortcuts.map(({ command, schedule }) => [command, schedule.enabled]), [['/once', false]]);
+  }),
+);
 
 run('설정 백업: 끈 채 가져온 예약은 같은 단축키에서 개별로 켜고 끌 수 있다', () =>
   openSidepanel({}, async (page) => {
@@ -5453,3 +5486,166 @@ run('단축키 일괄 실행: 실행 중 보관 개수를 낮춰도 진행 중 �
     await waitForText(page, '.history-detail-goal', 'row1 확인');
   });
 });
+
+run('설정 백업: 설정만 든 파일도 적용 값과 기록 삭제 영향을 보여 주고 취소를 지킨다', () =>
+  openSidepanel({ storage: { historyMaxEntries: 12 } }, async (page) => {
+    await page.click('#btnOpenSettings');
+    await page.setInputFiles('#settingsImportInput', {
+      name: 'settings-only.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify({
+        format: 'agy-browser-use-settings',
+        version: 1,
+        settings: { historyMaxEntries: 4 },
+        shortcuts: [],
+      })),
+    });
+    const review = page.locator('#settingsImportReview');
+    await review.waitFor();
+    assert.match(await page.locator('#importSettingChoices').innerText(), /보관 개수\s+4/);
+    assert.match(await page.locator('#importHistoryImpact').innerText(), /기존 실행 기록은 삭제되지 않습니다/);
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => !document.getElementById('btnImportSettings').disabled);
+    assert.equal(await page.evaluate(async () => (await chrome.storage.local.get('historyMaxEntries')).historyMaxEntries), 12);
+  }),
+);
+
+run('설정 백업: 미리보기 도중 사이트 메모가 바뀌면 최신 영향으로 다시 확인한다', () =>
+  openSidepanel({ storage: { siteNotes: [
+    { host: 'shop.example.com', note: '기존 메모', updatedAt: 1 },
+  ] } }, async (page) => {
+    await page.click('#btnOpenSettings');
+    await page.setInputFiles('#settingsImportInput', {
+      name: 'settings-with-note.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify({
+        format: 'agy-browser-use-settings',
+        version: 1,
+        settings: {
+          sendKey: 'mod-enter',
+          siteNotes: [{ host: 'shop.example.com', note: '가져올 메모', updatedAt: 3 }],
+        },
+        shortcuts: [],
+      })),
+    });
+    const review = page.locator('#settingsImportReview');
+    await review.waitFor();
+    await page.evaluate(async () => {
+      await chrome.storage.local.set({ siteNotes: [
+        { host: 'shop.example.com', note: '다른 패널에서 바꾼 메모', updatedAt: 2 },
+        { host: 'keep.example.com', note: '새로 추가한 메모', updatedAt: 2 },
+      ] });
+    });
+    await review.getByRole('button', { name: '가져오기', exact: true }).click();
+    await waitForText(page, '#importReviewStatus', '다른 패널에서 사이트 메모가 바뀌어 최신 내용과 영향을 다시 확인합니다');
+    await waitForText(page, '#importSiteNotesSummary', '기존 메모 2개와 합칩니다');
+    await review.getByRole('button', { name: '가져오기', exact: true }).click();
+    await waitForText(page, '#settingsTransferStatus', '설정 2개와 단축키 0개를 가져왔습니다');
+    assert.deepStrictEqual(await page.evaluate(async () => (await chrome.storage.local.get('siteNotes')).siteNotes), [
+      { host: 'shop.example.com', note: '가져올 메모', updatedAt: 3 },
+      { host: 'keep.example.com', note: '새로 추가한 메모', updatedAt: 2 },
+    ]);
+  }),
+);
+
+run('설정 백업: 미리보기 도중 실행 기록이 늘면 최신 삭제 영향을 다시 확인한다', () =>
+  openSidepanel({ storage: { historyMaxEntries: 10 } }, async (page) => {
+    await waitForReady(page);
+    await page.evaluate(async () => {
+      const { RunHistoryStore } = await import('./run-history.js');
+      const store = new RunHistoryStore();
+      const now = Date.now();
+      for (const [index, goal] of ['첫 기록', '둘째 기록'].entries()) {
+        await store.recordTurn({
+          now: now + index,
+          turn: { goal, startedAt: now + index, outcome: 'done', result: `${goal} 결과` },
+        });
+      }
+    });
+    await page.click('#btnOpenSettings');
+    await page.setInputFiles('#settingsImportInput', {
+      name: 'settings-with-history-limit.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify({
+        format: 'agy-browser-use-settings',
+        version: 1,
+        settings: { historyMaxEntries: 1 },
+        shortcuts: [],
+      })),
+    });
+    const review = page.locator('#settingsImportReview');
+    await review.waitFor();
+    await waitForText(page, '#importHistoryImpact', '실행 기록 1개가 삭제됩니다');
+    await page.evaluate(async () => {
+      const { RunHistoryStore } = await import('./run-history.js');
+      const now = Date.now() + 10000;
+      await new RunHistoryStore().recordTurn({
+        now,
+        turn: { goal: '새 기록', startedAt: now, outcome: 'done', result: '새 결과' },
+      });
+    });
+    await review.getByRole('button', { name: '가져오기', exact: true }).click();
+    await waitForText(page, '#importReviewStatus', '실행 기록이 바뀌어 삭제 영향을 다시 확인합니다');
+    await waitForText(page, '#importHistoryImpact', '실행 기록 2개가 삭제됩니다');
+    await review.getByRole('button', { name: '가져오기', exact: true }).click();
+    await waitForText(page, '#settingsTransferStatus', '설정 1개와 단축키 0개를 가져왔습니다');
+    const remaining = await page.evaluate(async () => {
+      const { RunHistoryStore } = await import('./run-history.js');
+      const store = new RunHistoryStore();
+      await store.prune();
+      return (await store.list()).map(({ goal }) => goal);
+    });
+    assert.deepStrictEqual(remaining, ['새 기록']);
+  }),
+);
+
+run('설정 백업: 긴 목표·메모와 예약·재생 경로를 펼쳐 확인한다', () =>
+  openSidepanel({}, async (page) => {
+    const longPrompt = '전체 목표를 확인합니다. '.repeat(12);
+    const longNote = '사이트 메모 전문을 확인합니다. '.repeat(12);
+    const replayPath = {
+      version: 1,
+      steps: [{
+        before: { url: 'https://example.com/', digest: 'a'.repeat(64) },
+        after: { url: 'https://example.com/home', digest: 'b'.repeat(64) },
+        action: { action: 'click' },
+        target: { role: 'button', name: 'Continue', label: '', region: '[]', type: '', href: '' },
+      }],
+    };
+    await page.click('#btnOpenSettings');
+    await page.setInputFiles('#settingsImportInput', {
+      name: 'expanded-settings.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify({
+        format: 'agy-browser-use-settings',
+        version: 1,
+        settings: { siteNotes: [{ host: 'shop.example.com', note: longNote, updatedAt: 3 }] },
+        shortcuts: [{
+          command: '/long',
+          title: 'Long',
+          prompt: longPrompt,
+          schedule: { enabled: true, type: 'daily', time: '09:00' },
+          replayPath,
+        }],
+      })),
+    });
+    const review = page.locator('#settingsImportReview');
+    await review.waitFor();
+    const shortcutDetails = review.locator('#importShortcutChoices details');
+    const goalDetails = shortcutDetails.nth(0);
+    await goalDetails.locator('summary').click();
+    assert.ok((await goalDetails.innerText()).includes(longPrompt));
+    const scheduleDetails = shortcutDetails.nth(1);
+    await scheduleDetails.locator('summary').click();
+    assert.match(await scheduleDetails.innerText(), /daily/);
+    const pathDetails = shortcutDetails.nth(2);
+    await pathDetails.locator('summary').click();
+    assert.match(await pathDetails.innerText(), /https:\/\/example\.com\/home/);
+    const noteDetails = review.locator('#importSiteNoteChoices details').first();
+    await noteDetails.locator('summary').click();
+    assert.ok((await noteDetails.innerText()).includes(longNote));
+    await page.locator('#importEnableSchedules').check();
+    await waitForText(page, '#importScheduleImpact', '선택한 예약 1개가 자동 실행됩니다');
+    await page.keyboard.press('Escape');
+  }),
+);
