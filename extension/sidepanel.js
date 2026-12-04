@@ -1735,14 +1735,8 @@ async function executeAgentTurn(goal, turn, options, request) {
       allowedHosts: options?.allowedHosts || [],
       confirmedOrigins: options?.confirmedOrigins || resumed?.confirmedOrigins || [],
       resultSchema,
+      onExecutionStarted: options?.onExecutionStarted,
     });
-    try {
-      await options?.onExecutionStarted?.();
-    } catch (error) {
-      loop.stop();
-      await runPromise.catch(() => {});
-      throw error;
-    }
     const result = await runPromise;
     const reply = redactReply(describeRunResult(result));
     turn.replayPath = reply.ok && !resumed ? result.replayPath || null : null;

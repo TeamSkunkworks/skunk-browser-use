@@ -409,6 +409,35 @@ function setupMockChrome(tabs, windows = [{ id: 1, type: 'normal', focused: true
     },
   };
 }
+test('agent loop waits for execution-start confirmation before contacting the model', async () => {
+  setupMockChrome([{ id: 7900, url: 'https://example.com/', title: 'Example' }]);
+  const cdp = new MockCdpController();
+  const bridge = new MockBridgeClient([{ action: 'done', message: 'done' }]);
+  let releaseStartMarker;
+  let startMarkerSaved = false;
+  const startMarker = new Promise((resolve) => {
+    releaseStartMarker = resolve;
+  });
+  const loop = new AgentLoop({ cdpController: cdp });
+
+  const runPromise = loop.start({
+    goal: '확인해 줘',
+    targetTabId: 7900,
+    bridgeClient: bridge,
+    onExecutionStarted: async () => {
+      await startMarker;
+      startMarkerSaved = true;
+    },
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  const queriesBeforeStartMarker = bridge.queries.length;
+  releaseStartMarker();
+  const result = await runPromise;
+
+  assert.equal(queriesBeforeStartMarker, 0);
+  assert.equal(startMarkerSaved, true);
+  assert.equal(result.success, true);
+});
 
 test('Scenarios 1-11: standard actions, navigation, summary and unsupported action', async () => {
   // Test 1: Standard allowed host - Safe click & type executed automatically without extra confirmation
