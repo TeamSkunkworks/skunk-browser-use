@@ -41,12 +41,25 @@ function recoverScheduledRunRecords() {
         throw err;
       });
   }
-  return scheduleRecovery;
+  return scheduleRecovery.then(async (records) => {
+    const activeRuns = await readyScheduledRuns();
+    if (!activeRuns) return records;
+    const recovered = await scheduler.recoverScheduledRuns(activeRuns);
+    for (const record of recovered) await notifier.notifyInterrupted(record);
+    return [...records, ...recovered];
+  });
 }
 
-recoverScheduledRunRecords().catch((err) => {
-  console.warn('[Background] Scheduled run recovery failed:', err?.message);
-});
+async function readyScheduledRuns() {
+  try {
+    const contexts = await chrome.runtime.getContexts({ contextTypes: ['SIDE_PANEL'] });
+    const panels = [...panelPorts.values()];
+    if (contexts.length !== panels.length || panels.some((panel) => !panel.ready)) return null;
+    return panels.flatMap((panel) => [...panel.scheduledRuns.values()]);
+  } catch {
+    return null;
+  }
+}
 
 const activePanelTabs = new Set();
 const panelPorts = new Map();
@@ -55,6 +68,9 @@ const pendingContextGoals = new Map();
 const TOGGLE_PANEL_COMMAND = 'toggle-side-panel';
 const debuggerTabsKey = 'panelDebuggerTabs';
 let debuggerWork = Promise.resolve();
+recoverScheduledRunRecords().catch((err) => {
+  console.warn('[Background] Scheduled run recovery failed:', err?.message);
+});
 
 function queueDebuggerWork(work) {
   debuggerWork = debuggerWork.then(work).catch(() => {});

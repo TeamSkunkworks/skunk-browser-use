@@ -185,6 +185,52 @@ for (const change of ['edit', 'delete', 'disable', 'expire', 'next occurrence', 
   });
 }
 
+test('validated scheduled occurrences retain their key through run completion', async (t) => {
+  const previous = globalThis.chrome;
+  let store = {};
+  globalThis.chrome = { storage: { local: {
+    get: async () => structuredClone(store),
+    set: async (items) => { store = { ...store, ...structuredClone(items) }; },
+  } } };
+  t.after(() => { globalThis.chrome = previous; });
+
+  const scheduler = new SchedulerManager();
+  const savedAt = new Date(2026, 10, 6, 8);
+  const now = new Date(2026, 10, 6, 9);
+  await scheduler.saveShortcut({
+    id: 'daily-validated', command: '/daily-validated', prompt: 'daily',
+    schedule: { enabled: true, type: 'daily', time: '09:00' },
+  }, savedAt);
+  const [occurrence] = await scheduler.checkDueSchedules(now);
+  let resolveRunFinished;
+  const runFinished = new Promise((resolve) => { resolveRunFinished = resolve; });
+  const runner = createScheduledRunner({
+    locks: null,
+    validateOccurrence: (item) => scheduler.validateScheduledOccurrence(item, now),
+    onAccepted: (item) => scheduler.markScheduledOccurrenceAccepted(item, now),
+    onStarted: (item) => scheduler.markScheduledOccurrenceStarted(item, now),
+    onFinished: async (item, outcome) => {
+      resolveRunFinished(await scheduler.finishScheduledOccurrence(item, outcome, now));
+    },
+    submit: async (_prompt, options) => {
+      options.onAccepted();
+      await options.onStarted();
+      options.onFinished({ outcome: 'done' });
+    },
+  });
+  const dispatcher = createScheduledDispatcher({
+    onDispatching: (item) => scheduler.beginScheduledOccurrence(item),
+    onAccepted: (item) => scheduler.markScheduledOccurrenceAccepted(item, now),
+  });
+  dispatcher.addPanel(panel((message, reply) => runner.run(message.shortcut, reply)));
+
+  assert.equal(await dispatcher.dispatch(occurrence), true);
+  const finished = await runFinished;
+  assert.equal(finished.status, 'completed');
+  assert.equal(finished.occurrenceTimestamp, occurrence.occurrenceTimestamp);
+});
+
+
 test('a dispatch timeout removes response listeners, ignores late replies, and releases the reservation', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const replies = [];
@@ -307,7 +353,7 @@ test('a submit that ends without starting or refusing releases the reservation f
   assert.equal(sends, 2);
 });
 
-test('a restarted worker preserves a running scheduled occurrence until panel interruption and advances the next occurrence', async (t) => {
+test('a restarted worker recovers a started occurrence only when no panel reports it active', async (t) => {
   const previous = globalThis.chrome;
   let store = {};
   globalThis.chrome = { storage: { local: {
@@ -333,14 +379,14 @@ test('a restarted worker preserves a running scheduled occurrence until panel in
   assert.equal(store.scheduledRunRecords[0].status, 'started');
 
   const restarted = new SchedulerManager();
-  assert.deepEqual(await restarted.recoverScheduledRuns(), []);
+  assert.deepEqual(await restarted.recoverScheduledRuns([occurrence]), []);
   assert.equal(store.scheduledRunRecords[0].status, 'started');
   assert.deepEqual(await restarted.checkDueSchedules(now), []);
   assert.deepEqual(
     (await restarted.checkDueSchedules(new Date(2026, 10, 7, 9))).map((item) => item.id),
     ['daily-restart'],
   );
-  const interrupted = await restarted.interruptScheduledOccurrence(occurrence);
+  const [interrupted] = await restarted.recoverScheduledRuns([]);
   assert.equal(interrupted.status, 'interrupted');
   assert.equal(store.scheduledRunRecords[0].status, 'interrupted');
 });
