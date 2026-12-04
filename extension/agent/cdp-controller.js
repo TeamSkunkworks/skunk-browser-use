@@ -5,6 +5,8 @@ import { getPageFingerprintScript, PAGE_FINGERPRINT_SCRIPT } from './page-finger
 import { ACTION_RESULT_CAP, capTextOnce, clampInt, clipText, countPdfPages, DOWNLOAD_MIME_TYPES, formatSearchDetail, formatToolsDetail, MAX_DOWNLOAD_BYTES, MAX_PDF_BYTES, redactNetUrl, sanitizeDownloadFilename, sanitizePdfFilename, saveBlobToFile, sliceRead, sliceTable, utf8ByteLength } from './page-tools.js';
 import { MODEL_SCREEN_JPEG_QUALITY, MODEL_SCREEN_MAX_SIDE, modelScreenFrameFits } from './screen-capture.js';
 import { createSecretVault, isSecretAllowedForUrl } from '../secret-values.js';
+import { mcpGoalHostAllowed } from '../mcp-policy.js';
+import { buildMcpActivationGuard, STOP_MCP_ACTIVATION_GUARD } from './page-scripts/mcp-activation.js';
 import { buildResolveAndClickScript, buildHoverScript } from './page-scripts/click.js';
 import { buildFocusAndSelectScript, buildCommitValueScript, buildFormInputScript, buildReadValueScript, buildSettledReadValueScript, buildTypedTextCheckScript, normalizeInputTextForTag } from './page-scripts/input.js';
 import { buildFindScript, buildReadTextScript, buildExtractTableScript, buildFindSearchScript } from './page-scripts/read.js';
@@ -926,6 +928,7 @@ export class CdpController {
     this.retiredExecutionContexts = new Set();
     this.networkLogs = [];
     this.networkRowLoaders = new WeakMap();
+    this.webSocketRequests = new WeakMap();
     this.documentRequestSessions = new Map();
     this.mainDocumentLoaderId = null;
     this.mainDocumentRevision++;
@@ -984,6 +987,20 @@ export class CdpController {
     this.networkLogs.push(row);
     if (this.networkLogs.length > 80) this.networkLogs.shift();
     return row;
+  }
+
+  recordWebSocketEvent(source, method, params) {
+    const key = networkRequestKey(source.sessionId, params?.requestId);
+    if (!key) return;
+    if (method === 'Network.webSocketCreated') {
+      const row = this.pushNetwork({ method: 'WS', url: redactNetUrl(params.url || '') });
+      this.webSocketRequests.set(row, key);
+      this.networkRowLoaders.set(row, this.mainDocumentLoaderId);
+      return;
+    }
+    const row = this.networkLogs.findLast((entry) => this.webSocketRequests.get(entry) === key);
+    if (row && method === 'Network.webSocketHandshakeResponseReceived') row.status = params?.response?.status ?? '';
+    if (row && method === 'Network.webSocketFrameError') row.status = 'failed';
   }
 
   isDuplicateChildDocumentRequest(sessionId, isWorker, params) {
@@ -1130,6 +1147,16 @@ export class CdpController {
         const isMainTab = source.tabId === tabId;
         const isPopupTab = !isMainTab && Boolean(this.popupTabs?.has(source.tabId));
         if (!isMainTab && !isPopupTab) return;
+        if (isMainTab && method === 'Fetch.requestPaused' && session.mcpNavigation) {
+          const policy = session.mcpNavigation;
+          const allowed = params.resourceType === 'Document' && mcpGoalHostAllowed(params.request?.url, policy.hosts);
+          if (!allowed) policy.blocked++;
+          const { requestId } = params;
+          const command = allowed ? 'Fetch.continueRequest' : 'Fetch.failRequest';
+          const options = allowed ? { requestId } : { requestId, errorReason: 'BlockedByClient' };
+          this.sendCommand(source, command, options, this.commandTimeoutMs, { allowDuringDialog: true }).catch(logIgnored);
+          return;
+        }
         if (method === 'Inspector.targetCrashed') {
           if (isPopupTab) {
             this.clearPendingDialog({ tabId: source.tabId });
@@ -1244,7 +1271,7 @@ export class CdpController {
           const contextKey = executionContextKey(source.sessionId, contextId);
           if (this.retiredExecutionContexts.has(contextKey)) return;
           const sourceOrigin = this.executionContextOrigins.get(contextKey);
-          if (!sourceOrigin) return;
+          if (!sourceOrigin && !isWorkerTargetType(childSession?.type)) return;
           if (method === 'Runtime.consoleAPICalled') {
             const type = params?.type || 'log';
             const rawText = formatConsoleArgs(params?.args);
@@ -1267,6 +1294,13 @@ export class CdpController {
         }
         if (method === 'Input.dragIntercepted') {
           this.dragIntercept = { sessionId: source.sessionId || '', data: params?.data };
+          return;
+        }
+        if (method === 'Network.webSocketCreated' || method === 'Network.webSocketHandshakeResponseReceived'
+          || method === 'Network.webSocketFrameError') {
+          const child = source.sessionId && this.childSessions.get(source.sessionId);
+          if (source.sessionId && child?.type !== 'service_worker' && child?.documentLoaderId !== this.mainDocumentLoaderId) return;
+          this.recordWebSocketEvent(source, method, params);
           return;
         }
         if (method === 'Network.requestWillBeSent') {
@@ -1400,6 +1434,7 @@ export class CdpController {
           this.sendCommand(child, 'Runtime.enable').catch(logIgnored);
           this.sendCommand(child, 'Network.enable').catch(logIgnored);
           if (!isWorker) {
+            if (session.mcpNavigation) this.enableMcpNavigation(session.mcpNavigation, child).catch(logIgnored);
             this.sendCommand(child, 'Page.enable').catch(logIgnored);
             this.sendCommand(child, 'Target.setAutoAttach', {
               autoAttach: true,
@@ -1413,6 +1448,7 @@ export class CdpController {
           const detachedId = params?.sessionId;
           if (detachedId) {
             this.childSessions.delete(detachedId);
+            session.mcpNavigation?.owners.delete(detachedId);
             this.clearExecutionContextsForSession(detachedId);
             this.clearSessionRequests(detachedId);
             this.clearPendingDialog({ tabId, sessionId: detachedId });
@@ -3146,6 +3182,64 @@ export class CdpController {
     return snapshot;
   }
 
+  enableMcpNavigation(policy, { tabId, sessionId }) {
+    const key = sessionId || '';
+    if (!policy.owners.has(key)) {
+      const owner = sessionId ? { tabId, sessionId } : { tabId };
+      policy.owners.set(key, this.sendCommand(owner, 'Fetch.enable', {
+        patterns: [{ resourceType: 'Document' }],
+      }, this.commandTimeoutMs, { allowDuringDialog: true }));
+    }
+    return policy.owners.get(key);
+  }
+
+  async withMcpActivationPolicy(tabId, hosts, work) {
+    if (this.session?.tabId !== tabId || !this._boundEvent) return { ok: false, reason: 'mcp_host_not_allowed' };
+    const { target } = this.session;
+    const policy = this.session.mcpNavigation ??= { hosts, owners: new Map(), blocked: 0 };
+    policy.hosts = hosts;
+    const startBlocked = policy.blocked;
+    const owners = [target];
+    for (const frame of this.childSessions.values()) {
+      if (isFrameTargetType(frame.type)) owners.push(childTarget(target, frame.sessionId));
+    }
+    const scopes = [];
+    const guard = buildMcpActivationGuard(hosts);
+    let result;
+    let blocked = false;
+    try {
+      try {
+        await Promise.all(owners.map((owner) => this.enableMcpNavigation(policy, owner)));
+        for (const owner of owners) {
+          const frames = flattenFrameTree((await this.sendCommand(owner, 'Page.getFrameTree'))?.frameTree);
+          if (!frames.length) return { ok: false, reason: 'mcp_host_not_allowed' };
+          for (const { id } of frames) {
+            const scope = await this.scopeFor(owner, { frameId: id, allowMainWorld: false });
+            scopes.push(scope);
+            if (await this.evaluate(owner, guard, { contextId: scope.contextId }) !== true) {
+              return { ok: false, reason: 'mcp_host_not_allowed' };
+            }
+          }
+        }
+      } catch (error) {
+        const dialog = this.dialogOutcome(error);
+        if (dialog) return dialog;
+        if (error?.isAborted || error?.isDeadlineExceeded) throw error;
+        return { ok: false, reason: 'mcp_host_not_allowed' };
+      }
+      result = await work();
+    } finally {
+      await Promise.all(scopes.map(async ({ target: { sessionId }, contextId }) => {
+        const owner = sessionId ? { tabId, sessionId } : { tabId };
+        const response = await this.sendCommand(owner, 'Runtime.evaluate', {
+          expression: STOP_MCP_ACTIVATION_GUARD, contextId, returnByValue: true,
+        }, this.commandTimeoutMs, { allowDuringDialog: true }).catch(logIgnored);
+        if (response?.result?.value === true) blocked = true;
+      }));
+    }
+    return blocked || policy.blocked !== startBlocked ? { ok: false, reason: 'mcp_host_not_allowed' } : result;
+  }
+
   async scopeFor(target, { sessionId, frameId, allowMainWorld = true, deadline, signal } = {}) {
     const scopedTarget = sessionId ? childTarget(target, sessionId) : target;
     const local = Boolean(sessionId && !frameId);
@@ -3172,14 +3266,38 @@ export class CdpController {
     }
   }
 
+  async sourceGuardedExpression(scope, build, sourceAllowed) {
+    if (!sourceAllowed) return build(scope);
+    if (!scope.contextId) return null;
+    const url = await this.frameUrlForScope(scope);
+    if (!url || !await sourceAllowed(url)) return null;
+    const expression = await build(scope, url);
+    return expression && `(() => location.href === ${JSON.stringify(url)} && self.origin === location.origin
+      ? (${expression})
+      : { ok: false, reason: 'mcp_host_not_allowed' })()`;
+  }
+
+  async evaluateFrameSource(scope, meta, build, sourceAllowed, options = {}) {
+    if (sourceAllowed && !scope.contextId) {
+      scope = await this.scopeFor(scope.target, { ...options, frameId: meta.ownerFrameId || meta.frameId, allowMainWorld: false });
+    }
+    const expression = await this.sourceGuardedExpression(scope, (current, url) => build(current, meta, url), sourceAllowed);
+    return expression ? this.evaluate(scope.target, expression, { ...options, contextId: scope.contextId }) : null;
+  }
+
   async evaluateScoped(target, scopeOptions, expression, scoped, options = {}) {
     const build = typeof expression === 'function' ? expression : () => expression;
     const { sourceAllowed, ...evaluateOptions } = options;
+    const evaluateIn = async (scope) => {
+      const guarded = await this.sourceGuardedExpression(scope, build, sourceAllowed);
+      return guarded ? this.evaluate(scope.target, guarded, { ...evaluateOptions, contextId: scope.contextId })
+        : { ok: false, reason: 'mcp_host_not_allowed' };
+    };
     try {
-      if (sourceAllowed && !(await sourceAllowed(await this.frameUrlForScope(scoped)))) {
-        return { ok: false, reason: 'mcp_host_not_allowed' };
+      if (sourceAllowed && !scoped.contextId) {
+        Object.assign(scoped, await this.scopeFor(target, { ...scopeOptions, ...evaluateOptions, allowMainWorld: false }));
       }
-      return await this.evaluate(scoped.target, await build(scoped), { ...evaluateOptions, contextId: scoped.contextId });
+      return await evaluateIn(scoped);
     } catch (err) {
       if (
         !scoped.contextId
@@ -3190,12 +3308,9 @@ export class CdpController {
       ) {
         throw err;
       }
-      const fresh = await this.scopeFor(target, { ...scopeOptions, deadline: evaluateOptions.deadline, signal: evaluateOptions.signal });
+      const fresh = await this.scopeFor(target, { ...scopeOptions, ...evaluateOptions, allowMainWorld: !sourceAllowed });
       Object.assign(scoped, fresh);
-      if (sourceAllowed && !(await sourceAllowed(await this.frameUrlForScope(fresh)))) {
-        return { ok: false, reason: 'mcp_host_not_allowed' };
-      }
-      return this.evaluate(fresh.target, await build(fresh), { ...evaluateOptions, contextId: fresh.contextId });
+      return evaluateIn(fresh);
     }
   }
 
@@ -4356,17 +4471,14 @@ export class CdpController {
       timeoutMs: FRAME_READ_TIMEOUT_MS,
     }, async (scope, meta) => {
       let frameUrl = meta.url;
-      if (sourceAllowed) {
-        frameUrl = await this.frameUrlForScope(scope);
-        if (!sourceAllowed(frameUrl)) {
-          excludedSourceCount += 1;
-          return '';
-        }
-      } else if (hasSecrets) {
-        frameUrl = meta.url || await this.frameUrlForScope(scope);
-      }
-      const storedSecretValues = hasSecrets ? this.storedSecretValuesForTab(target.tabId, frameUrl) : [];
-      const read = await this.evaluate(scope.target, buildReadTextScript(undefined, scope.contextId ? storedSecretValues : []), { contextId: scope.contextId });
+      let storedSecretValues = [];
+      const read = await this.evaluateFrameSource(scope, meta, async (current, _meta, url) => {
+        frameUrl = url || frameUrl;
+        if (hasSecrets && !frameUrl) frameUrl = await this.frameUrlForScope(current);
+        if (hasSecrets) storedSecretValues = this.storedSecretValuesForTab(target.tabId, frameUrl);
+        return buildReadTextScript(undefined, current.contextId ? storedSecretValues : []);
+      }, sourceAllowed);
+      if (sourceAllowed && (!read || read.reason === 'mcp_host_not_allowed')) excludedSourceCount += 1;
       const body = storedSecretScrubber(storedSecretValues)(String(read?.text || '').trim());
       return body ? frameTextBlock(frameUrl, body) : '';
     });
@@ -4388,7 +4500,7 @@ export class CdpController {
       } catch {
         return { ok: false, reason: 'bad_ref' };
       }
-      const scopeOptions = ref ? { sessionId, frameId } : {};
+      const scopeOptions = { ...(ref ? { sessionId, frameId } : {}), allowMainWorld: !sourceAllowed };
       let scoped;
       try {
         scoped = await this.scopeFor(target, scopeOptions);
@@ -4398,10 +4510,10 @@ export class CdpController {
       }
       let storedSecretValues = [];
       let isolated = false;
-      const buildExpression = async (scope) => {
+      const buildExpression = async (scope, url) => {
         if (!hasSecrets) return baseExpression;
         isolated = Boolean(scope.contextId);
-        const frameUrl = await this.frameUrlForScope(scope);
+        const frameUrl = url || await this.frameUrlForScope(scope);
         storedSecretValues = this.storedSecretValuesForTab(tabId, frameUrl);
         return scope.contextId && storedSecretValues.length ? buildReadTextScript(ref, storedSecretValues) : baseExpression;
       };
@@ -4505,7 +4617,7 @@ export class CdpController {
       } catch {
         return { ok: false, reason: 'bad_ref' };
       }
-      const scopeOptions = ref ? { sessionId, frameId } : {};
+      const scopeOptions = { ...(ref ? { sessionId, frameId } : {}), allowMainWorld: !sourceAllowed };
       let scoped;
       try {
         scoped = await this.scopeFor(target, scopeOptions);
@@ -4515,24 +4627,20 @@ export class CdpController {
       }
       const hasSecrets = Boolean(this.storedSecretsByTab.get(tabId)?.size);
       let tableUrl = '';
-      const tableScript = hasSecrets ? async (scope) => {
-        tableUrl = await this.frameUrlForScope(scope);
+      const tableScript = hasSecrets ? async (scope, url) => {
+        tableUrl = url || await this.frameUrlForScope(scope);
         return expression;
       } : expression;
       let raw = await this.evaluateScoped(target, scopeOptions, tableScript, scoped, { sourceAllowed });
       if (!ref && !raw?.ok && raw?.reason === 'no_table') {
         if (!raw?.hasActiveModal) {
-          const childScript = sourceAllowed
-            ? async (scope) => sourceAllowed(await this.frameUrlForScope(scope)) ? expression : null
-            : expression;
-          const childRaw = await this.findInChildFrames(target, childScript);
+          const childRaw = await this.findInChildFrames(target, expression, { sourceAllowed });
           if (childRaw?.ok) raw = childRaw;
         } else {
           const childRaw = await this.findInChildFrames(target, async (scope, meta) => {
-            if (sourceAllowed && !sourceAllowed(await this.frameUrlForScope(scope))) return null;
             if (meta.sessionId || !meta.frameId) return null;
             return (await this.isFrameInActiveModal(target, meta.frameId, meta.frameParents)) ? expression : null;
-          });
+          }, { sourceAllowed });
           if (childRaw?.ok) raw = childRaw;
         }
       }
@@ -4554,9 +4662,8 @@ export class CdpController {
       filter: (frameUrl) => readableFrameUrl(frameUrl) && (!sourceAllowed || sourceAllowed(frameUrl)),
       timeoutMs: FRAME_READ_TIMEOUT_MS,
       ...commandOptions,
-    }, async (scope) => {
-      if (sourceAllowed && !sourceAllowed(await this.frameUrlForScope(scope))) return false;
-      const probe = await this.evaluate(scope.target, expression, { contextId: scope.contextId, ...commandOptions });
+    }, async (scope, meta) => {
+      const probe = await this.evaluateFrameSource(scope, meta, () => expression, sourceAllowed, commandOptions);
       return Boolean(probe?.present);
     });
     return {
@@ -4602,7 +4709,7 @@ export class CdpController {
       } catch {
         return { ok: false, reason: 'bad_ref' };
       }
-      const scopeOptions = { ...(ref ? { sessionId, frameId } : {}), ...commandOptions };
+      const scopeOptions = { ...(ref ? { sessionId, frameId } : {}), ...commandOptions, allowMainWorld: !sourceAllowed };
       let onAbort;
       const aborted = new Promise((resolve) => {
         onAbort = () => {
@@ -4618,7 +4725,7 @@ export class CdpController {
           return null;
         });
         if (!scoped) return { ok: false, reason: 'not_found' };
-        const urlScope = urlExpression ? await this.scopeFor(target, commandOptions) : null;
+        const urlScope = urlExpression ? await this.scopeFor(target, { ...commandOptions, allowMainWorld: !sourceAllowed }) : null;
         while (true) {
           if (signal?.aborted) return { ok: false, reason: 'aborted' };
           if (Date.now() >= deadline) return { ok: false, reason: 'timeout' };
@@ -4684,19 +4791,14 @@ export class CdpController {
   async findSearch(tabId, { sourceAllowed } = {}) {
     return this.withSession(tabId, async (target) => {
       const script = buildFindSearchScript();
-      const scoped = await this.scopeFor(target);
-      if (sourceAllowed && !sourceAllowed(await this.frameUrlForScope(scoped))) {
-        return { ok: false, reason: 'mcp_host_not_allowed' };
-      }
+      const scoped = await this.scopeFor(target, { allowMainWorld: !sourceAllowed });
       let result = await this.evaluateScoped(target, {}, script, scoped, { sourceAllowed });
       if (result?.reason === 'mcp_host_not_allowed') return result;
       if (!result?.fields?.length) {
         const childResult = await this.findInChildFrames(
           target,
-          async (scope) => {
-            if (sourceAllowed && !sourceAllowed(await this.frameUrlForScope(scope))) return null;
-            return script;
-          },
+          script,
+          { sourceAllowed },
           (candidate) => Boolean(candidate?.ok && candidate.fields?.length),
           (candidate) => Boolean(candidate?.ok && candidate.toggles?.length),
           (candidate) => Boolean(!result?.searchable && candidate?.ok && (candidate.links?.length || candidate.template)),
@@ -4757,14 +4859,13 @@ export class CdpController {
     });
   }
 
-  async findInChildFrames(target, scriptOrBuilder, accept = (result) => Boolean(result?.ok), ...fallbackChecks) {
+  async findInChildFrames(target, scriptOrBuilder, { sourceAllowed } = {}, accept = (result) => Boolean(result?.ok), ...fallbackChecks) {
+    const build = typeof scriptOrBuilder === 'function' ? scriptOrBuilder : () => scriptOrBuilder;
     let found = null;
     let fallback = null;
     let fallbackRank = fallbackChecks.length;
     const { unread = [], uncertainBlankCount = 0 } = await this.eachChildFrame(target, { filter: readableFrameUrl, concurrency: 1 }, async (scope, meta) => {
-      const script = typeof scriptOrBuilder === 'function' ? await scriptOrBuilder(scope, meta) : scriptOrBuilder;
-      if (!script) return false;
-      const result = await this.evaluate(scope.target, script, { contextId: scope.contextId });
+      const result = await this.evaluateFrameSource(scope, meta, build, sourceAllowed);
       const accepted = accept(result);
       const rank = accepted ? -1 : fallbackChecks.findIndex((check, index) => index < fallbackRank && check(result));
       if (!accepted && rank === -1) return false;
@@ -4791,25 +4892,21 @@ export class CdpController {
   async find(tabId, { query, sourceAllowed }) {
     return this.withSession(tabId, async (target) => {
       const hasSecrets = Boolean(this.storedSecretsByTab.get(tabId)?.size);
-      const scoped = await this.scopeFor(target);
-      if (sourceAllowed && !sourceAllowed(await this.frameUrlForScope(scoped))) {
-        return { ok: false, reason: 'mcp_host_not_allowed' };
-      }
-      const buildScript = async (scope) => {
+      const scoped = await this.scopeFor(target, { allowMainWorld: !sourceAllowed });
+      const buildScript = async (scope, approvedUrl) => {
         if (!hasSecrets || !scope.contextId) return buildFindScript(query, []);
-        const url = await this.frameUrlForScope(scope);
+        const url = approvedUrl || await this.frameUrlForScope(scope);
         return buildFindScript(query, this.storedSecretValuesForTab(tabId, url));
       };
       let result = await this.evaluateScoped(target, {}, buildScript, scoped, { sourceAllowed });
       let matchedChildFrame = null;
       if (!result?.ok && result?.reason !== 'empty' && result?.reason !== 'mcp_host_not_allowed') {
-        const frameScript = async (scope, meta) => {
-          const url = sourceAllowed || hasSecrets ? await this.frameUrlForScope(scope) : meta.url;
-          if (sourceAllowed && !sourceAllowed(url)) return null;
+        const frameScript = async (scope, meta, approvedUrl) => {
+          const url = approvedUrl || (hasSecrets ? await this.frameUrlForScope(scope) : meta.url);
           if (hasSecrets) matchedChildFrame = { scope, url };
           return buildFindScript(query, hasSecrets && scope.contextId ? this.storedSecretValuesForTab(tabId, url) : []);
         };
-        const childResult = await this.findInChildFrames(target, frameScript);
+        const childResult = await this.findInChildFrames(target, frameScript, { sourceAllowed });
         if (childResult?.ok) result = childResult;
         else {
           matchedChildFrame = null;

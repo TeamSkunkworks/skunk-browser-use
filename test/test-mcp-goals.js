@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { runInNewContext } from 'node:vm';
 import { AgentLoop } from '../extension/agent/agent-loop.js';
 import { CdpController } from '../extension/agent/cdp-controller.js';
 import { actionSchemaFor, buildObservation, buildSessionPreamble } from '../bridge/agy-client.js';
@@ -48,6 +49,7 @@ function harness(t, { getStorage = async () => ({}) } = {}) {
   };
   t.after(() => { globalThis.chrome = previous; });
   const cdp = {
+    async withMcpActivationPolicy(_id, _hosts, work) { return work(); },
     async readMainDocument(id) {
       const { url } = await getTab(id);
       return { id: `${id}:${url}`, url };
@@ -423,6 +425,7 @@ test('current-tab goal rejects navigation, tab changes, history, and file action
   const h = harness(t);
   await h.run();
   h.loop.isStopped = false;
+  h.loop.abortController = new AbortController();
   for (const action of [
     { action: 'navigate', url: 'https://example.com/next' }, { action: 'new_tab', url: 'https://example.com/next' },
     { action: 'switch_tab', tabId: 2 }, { action: 'close_tab', tabId: 1 }, { action: 'history', go: 'back' },
@@ -446,6 +449,7 @@ test('allowlisted goal blocks an entire unsafe batch and cannot switch to unrela
   assert.deepEqual(h.calls.clicks, []);
   assert.deepEqual(h.calls.updates, []);
   h.loop.isStopped = false;
+  h.loop.abortController = new AbortController();
   assert.equal((await h.loop.executeAction({ action: 'switch_tab', tabId: 2 })).reason, 'mcp_tab_not_allowed');
   assert.equal((await h.loop.executeAction({ action: 'history', go: 'back' })).ok, false);
   const listed = await h.loop.executeAction({ action: 'list_tabs' });
@@ -679,6 +683,33 @@ test('MCP document reads reject a new context after navigation to a disallowed s
     assert.equal(scopeCount, 2, name);
     assert.equal(childFrameSearches, 0, name);
   }
+});
+
+test('a session-only OOPIF rechecks its live origin in the isolated body evaluation', async () => {
+  const cdp = new CdpController();
+  const originalUrl = 'https://example.com/start';
+  const newUrl = 'https://outside.test/private';
+  cdp.withSession = async (_tabId, run) => run({ tabId: 1 });
+  cdp.sendCommand = async (target, method, params) => {
+    assert.equal(target.sessionId, 'oopif');
+    if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'child' } } };
+    if (method === 'Page.createIsolatedWorld') {
+      assert.equal(params.frameId, 'child');
+      return { executionContextId: 23 };
+    }
+    assert.equal(method, 'Runtime.evaluate');
+    assert.equal(params.contextId, 23);
+    const value = params.expression === 'location.href' ? originalUrl : runInNewContext(params.expression, {
+      location: new URL(newUrl),
+      self: { origin: new URL(newUrl).origin },
+      get document() { assert.fail('Disallowed body was accessed'); },
+    });
+    return { result: { value } };
+  };
+  const result = await cdp.readText(1, {
+    ref: 1, sessionId: 'oopif', sourceAllowed: (url) => new URL(url).hostname === 'example.com',
+  });
+  assert.deepEqual(result, { ok: false, reason: 'mcp_host_not_allowed' });
 });
 
 test('allowlisted MCP goals permit Enter in a focused cross-origin frame', async (t) => {
@@ -942,6 +973,31 @@ test('MCP model and explicit logs exclude entries without an allowed source', as
   assert.doesNotMatch(h.queries[0].networkText, /outside\.test/);
   assert.match(JSON.stringify(h.queries[1]), /ALLOWED_CONSOLE/);
   assert.doesNotMatch(JSON.stringify(h.queries[1]), /PRIVATE_CONSOLE|outside\.test/);
+});
+
+test('a restricted run leaves cached snapshot text, refs, and logs available to the next run', async (t) => {
+  const h = harness(t);
+  const cached = await h.cdp.takeSnapshot(1);
+  const outside = { url: 'https://outside.test/frame', origin: 'https://outside.test' };
+  cached.visibleText = 'Page text\nFRAME_BODY';
+  cached.visibleTextParts = [{ url: cached.url, text: 'Page text' }, { ...outside, text: 'FRAME_BODY' }];
+  cached.documentSources.push(outside);
+  cached.interactiveElements.push({ ref: 2, text: 'FRAME_BUTTON', sourceOrigin: outside.origin });
+  cached.consoleLogs = [{ level: 'log', text: 'FRAME_CONSOLE', sourceOrigin: outside.origin }];
+  cached.networkLogs = [{ method: 'WS', url: 'wss://outside.test/FRAME_SOCKET' }];
+  h.cdp.takeSnapshot = async () => cached;
+
+  await h.run({ allowedHosts: ['example.com'] });
+  assert.doesNotMatch(JSON.stringify(h.queries[0]), /FRAME_/);
+  assert.equal(cached.visibleTextParts[1].text, 'FRAME_BODY');
+  assert.equal(cached.visibleText, 'Page text\nFRAME_BODY');
+  assert.equal(cached.documentSources[1], outside);
+  assert.equal(cached.interactiveElements[1].text, 'FRAME_BUTTON');
+  assert.equal(cached.consoleLogs[0].text, 'FRAME_CONSOLE');
+  assert.equal(cached.networkLogs[0].method, 'WS');
+  await h.run();
+  const nextObservation = JSON.stringify(h.queries.at(-1));
+  assert.match(nextObservation, /FRAME_BODY/);
 });
 
 test('risky iframe action confirmation names the action document host', async (t) => {

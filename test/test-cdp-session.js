@@ -104,7 +104,7 @@ test('OOPIF console logs use session-scoped execution-context origins and omit u
   ]);
 });
 
-test('OOPIF WebSocket rows are excluded when the event does not identify their owner frame', async (t) => {
+test('unattributed OOPIF WebSockets remain in ordinary logs but not MCP observations', async (t) => {
   const previousChrome = globalThis.chrome;
   const eventListeners = new Set();
   globalThis.chrome = {
@@ -150,7 +150,9 @@ test('OOPIF WebSocket rows are excluded when the event does not identify their o
     url: 'wss://outside.test/unknown',
   });
 
-  assert.deepEqual(controller.networkLogs, []);
+  assert.match(controller.networkDetail(), /wss:\/\/outside\.test\/private/);
+  assert.match(controller.networkDetail(), /wss:\/\/outside\.test\/unknown/);
+  assert.ok(controller.networkLogs.every((row) => !row.sourceOrigin));
   const loop = new AgentLoop({ cdpController: controller });
   Object.assign(loop, { mcpAllowedHosts: ['example.com'] });
   const snapshot = { networkLogs: controller.networkLogs };
@@ -196,7 +198,8 @@ test('the initial document URL does not establish the source of main-session Web
   const snapshot = { networkLogs: controller.networkLogs };
   loop.filterMcpSnapshotLogs(snapshot);
 
-  assert.deepEqual(controller.networkLogs, []);
+  assert.match(controller.networkDetail(), /wss:\/\/example\.com\/socket/);
+  assert.ok(controller.networkLogs.every((row) => !row.sourceOrigin));
   assert.deepEqual(snapshot.networkLogs, []);
 });
 

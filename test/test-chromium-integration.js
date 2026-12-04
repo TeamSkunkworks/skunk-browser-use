@@ -754,6 +754,14 @@ async function showSearchCapFrames(page, count) {
 function startServer() {
   const server = http.createServer((req, res) => {
     const { pathname } = new URL(req.url, 'http://localhost');
+    if (pathname === '/mcp-delayed-redirect') {
+      const timer = setTimeout(() => {
+        res.writeHead(302, { location: base.replace('127.0.0.1', 'localhost') + '/quiet?redirected' });
+        res.end();
+      }, SLOW_RESPONSE_MS);
+      res.on('close', () => clearTimeout(timer));
+      return;
+    }
     if (pathname === '/events') {
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
       const timer = setInterval(() => res.write('data: ping\n\n'), 500);
@@ -881,6 +889,9 @@ function startServer() {
     res.end(html);
   });
   server.on('upgrade', (req, socket) => {
+    socket.on('error', (error) => {
+      if (error.code !== 'ECONNRESET') throw error;
+    });
     const { pathname } = new URL(req.url, 'http://localhost');
     if (pathname === '/ws-fail') {
       socket.end('HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n');
@@ -1529,6 +1540,70 @@ function restrictedGoalLoop(page, ctl) {
   });
 }
 
+for (const [event, action, variant] of [
+  ['mouseup', { action: 'click', ref: 1 }],
+  ['keydown', { action: 'press_key', key: 'Enter' }],
+  ['click', { action: 'click', ref: 1 }],
+  ['click', { action: 'click', ref: 1 }, 'no-bubble'],
+  ['click', { action: 'click', ref: 1 }, 'new-tab'],
+]) {
+  run(`MCP blocks a link destination changed during ${event}${variant ? ` (${variant})` : ''}`, () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setContent('<a id="link" data-agy-ref="1" href="/quiet#allowed">Continue</a>');
+      const original = page.url();
+      const outside = original.replace('127.0.0.1', 'localhost') + '?blocked';
+      const link = page.locator('#link');
+      await link.focus();
+      const pagesBefore = page.context().pages().length;
+      await link.evaluate((el, { event, outside, variant }) => {
+        el.addEventListener(event, (activation) => {
+          el.href = outside;
+          if (variant === 'no-bubble') activation.stopPropagation();
+          if (variant === 'new-tab') el.target = '_blank';
+          el.dataset.changed = 'yes';
+        }, { once: true });
+      }, { event, outside, variant });
+      const loop = restrictedGoalLoop(page, ctl);
+      const snapshot = await ctl.takeSnapshot(TAB_ID);
+      const target = snapshot.interactiveElements.find((el) => el.id === 'link');
+      const response = await loop.executeAction({ ...action, ...(action.ref ? { ref: target.ref } : {}) }, action.ref ? target : null);
+      assert.deepEqual(response, { ok: false, reason: 'mcp_host_not_allowed' });
+      assert.equal(page.url(), original);
+      assert.equal(page.context().pages().length, pagesBefore);
+      assert.equal(await link.getAttribute('data-changed'), 'yes');
+    }));
+}
+
+run('MCP blocks a delayed document redirect to a disallowed host', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent('<a id="link" href="/mcp-delayed-redirect">Continue</a>');
+    const snapshot = await ctl.takeSnapshot(TAB_ID);
+    const link = snapshot.interactiveElements.find((el) => el.id === 'link');
+    const loop = restrictedGoalLoop(page, ctl);
+    const failed = page.waitForEvent('requestfailed', { predicate: (request) => request.isNavigationRequest(), timeout: COMMAND_TIMEOUT_MS });
+    const [request] = await Promise.all([failed, loop.executeAction({ action: 'click', ref: link.ref }, link)]);
+    assert.match(request.failure()?.errorText, /ERR_BLOCKED_BY_CLIENT/);
+  }));
+
+run('MCP type with Enter blocks a default submitter changed during keydown', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent('<form action="/quiet"><input id="field" name="q"><button id="submit">Submit</button></form>');
+    const original = page.url();
+    const field = page.locator('#field');
+    await field.evaluate((el, outside) => {
+      el.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter') document.querySelector('#submit').formAction = outside;
+      });
+    }, original.replace('127.0.0.1', 'localhost'));
+    const snapshot = await ctl.takeSnapshot(TAB_ID);
+    const target = snapshot.interactiveElements.find((el) => el.id === 'field');
+    const loop = restrictedGoalLoop(page, ctl);
+    const result = await loop.executeAction({ action: 'type', ref: target.ref, text: 'sample', press_enter: true }, target);
+    assert.deepEqual(result, { ok: false, reason: 'mcp_host_not_allowed' });
+    assert.equal(page.url(), original);
+    assert.equal(await field.inputValue(), 'sample');
+  }));
+
 run('MCP ref clicks check the live destination of a label-associated submit control', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await page.setContent(`
@@ -1750,16 +1825,18 @@ run('키 입력 목적지: 포커스된 요소의 폼과 링크 목적지를 읽
     assert.equal(await ctl.focusedKeyDestination(TAB_ID, { key: 'Enter' }), '');
   }));
 
-run('키 입력 목적지: 같은 출처 iframe 안의 포커스는 안쪽 폼을 읽고, 교차 출처 iframe 안의 포커스는 null을 준다', () =>
+run('키 입력 목적지: 같은 출처와 CDP로 읽을 수 있는 교차 출처 iframe의 폼 목적지를 읽는다', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await page.setContent(`<iframe id="same" srcdoc='<form action="https://external.example/submit"><input id="field" type="text"></form>'></iframe><iframe id="cross" src="http://localhost:${new URL(base).port}/quiet"></iframe>`);
     await page.frameLocator('#same').locator('#field').focus();
     assert.equal(await ctl.focusedKeyDestination(TAB_ID, { key: 'Enter' }), 'https://external.example/submit');
     await page.frame({ url: /localhost/ }).evaluate(() => {
-      document.body.innerHTML = '<input id="field" type="text">';
+      document.body.innerHTML = '<form action="/cross-submit"><input id="field" type="text"></form>';
       document.getElementById('field').focus();
     });
-    assert.equal(await ctl.focusedKeyDestination(TAB_ID, { key: 'Enter' }), null);
+    const crossing = await ctl.focusedKeyTarget(TAB_ID, { key: 'Enter' });
+    assert.equal(crossing.source.origin, `http://localhost:${new URL(base).port}`);
+    assert.equal(crossing.destination, `${crossing.source.origin}/cross-submit`);
   }));
 
 run('키 입력 목적지: 닫힌 shadow root 안에 포커스가 있으면 목적지를 알 수 없다', () =>
@@ -6211,10 +6288,11 @@ run('console: console.log·warn·error를 한 번씩 호출하면 버퍼에 한 
       console.error('boom');
     });
     await page.waitForTimeout(300);
+    const sourceOrigin = new URL(page.url()).origin;
     assert.deepStrictEqual(ctl.consoleLogs, [
-      { level: 'log', text: 'hello from page' },
-      { level: 'warning', text: 'careful' },
-      { level: 'error', text: 'boom' },
+      { level: 'log', text: 'hello from page', sourceOrigin },
+      { level: 'warning', text: 'careful', sourceOrigin },
+      { level: 'error', text: 'boom', sourceOrigin },
     ]);
   }),
 );
@@ -6550,12 +6628,12 @@ run('network: 연결에 실패한 요청은 시작 줄에 URL을 남기고 오�
     await page.evaluate(() => fetch('http://127.0.0.1:1/api/orders').catch(() => {}));
     await page.waitForTimeout(300);
     assert.deepStrictEqual(ctl.networkLogs.filter((row) => row.url.includes('/api/orders')), [
-      { method: 'GET', url: 'http://127.0.0.1:1/api/orders', status: 'net::ERR_UNSAFE_PORT' },
+      { method: 'GET', url: 'http://127.0.0.1:1/api/orders', status: 'net::ERR_UNSAFE_PORT', sourceOrigin: new URL(page.url()).origin },
     ], JSON.stringify(ctl.networkLogs));
   }),
 );
 
-run('network: 소유 프레임을 알 수 없는 WebSocket은 기록하지 않고 열린 연결도 대기를 막지 않는다', () =>
+run('network: 소유 프레임을 알 수 없는 WebSocket은 일반 로그에 남고 열린 연결은 대기를 막지 않는다', () =>
   withController('/quiet', async ({ page, ctl }) => {
     const wsBase = base.replace(/^http:/, 'ws:');
     await page.evaluate(async (origin) => {
@@ -6572,7 +6650,13 @@ run('network: 소유 프레임을 알 수 없는 WebSocket은 기록하지 않�
       });
     }, wsBase);
 
-    assert.ok(!ctl.networkLogs.some((row) => row.url.startsWith(wsBase)));
+    const socketRows = () => ctl.networkLogs.filter((row) => row.url.startsWith(wsBase));
+    assert.deepEqual(socketRows().map(({ url }) => new URL(url).pathname), ['/ws-fail', '/ws-open']);
+    assert.ok(socketRows().every((row) => !row.sourceOrigin));
+    assert.doesNotMatch(ctl.networkDetail(), /access_token=secret/);
+    const loop = restrictedGoalLoop(page, ctl);
+    const mcpNetwork = await loop.executeAction({ action: 'read_network' });
+    assert.doesNotMatch(mcpNetwork.detail, /\/ws-(?:fail|open)/);
 
     const settle = await ctl.waitForSettle(TAB_ID, { quietMs: 80, timeoutMs: 800 });
     assert.equal(settle, 'quiet');
@@ -6581,7 +6665,7 @@ run('network: 소유 프레임을 알 수 없는 WebSocket은 기록하지 않�
       window.__openWs.addEventListener('close', resolve, { once: true });
       window.__openWs.close();
     }));
-    assert.ok(!ctl.networkLogs.some((row) => row.url.startsWith(wsBase)));
+    assert.equal(socketRows().length, 2);
   }),
 );
 

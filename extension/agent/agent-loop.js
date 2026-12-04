@@ -1779,6 +1779,7 @@ export class AgentLoop {
         const observedScopeError = this.goalTabError({ id: this.targetTabId, url: snapshot.url });
         if (observedScopeError) throw new Error(observedScopeError);
         if (this.mcpGoal && this.mcpAllowedHosts.length) {
+          snapshot = { ...snapshot };
           this.filterMcpSnapshotSources(snapshot);
           this.filterMcpSnapshotLogs(snapshot);
         }
@@ -3615,7 +3616,12 @@ export class AgentLoop {
     }
 
     try {
-      return await this.dispatchActionSwitch(action, targetElement, actionType, tabId, frame, execution, riskyApproval);
+      const dispatch = () => this.dispatchActionSwitch(action, targetElement, actionType, tabId, frame, execution, riskyApproval);
+      if (this.mcpGoal && this.mcpAllowedHosts.length && (MCP_CLICK_ACTIONS.has(actionType)
+        || actionType === 'press_key' || (actionType === 'type' && action.press_enter))) {
+        return await this.cdpController.withMcpActivationPolicy(tabId, this.mcpAllowedHosts, dispatch);
+      }
+      return await dispatch();
     } finally {
       if (DOWNLOAD_INVALIDATING_ACTIONS.has(actionType)) {
         this.clearDownloadSources({ pageMayHaveChanged: true });
