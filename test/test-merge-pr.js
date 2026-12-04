@@ -332,6 +332,30 @@ test('a queued older run does not hide a newer successful run', () => {
   assert.equal(decision.ok, true);
 });
 
+test('run id breaks creation-time ties before attempt numbers', () => {
+  const decision = evaluateMergeGate({
+    headSha: SHA,
+    currentHeadSha: SHA,
+    required: [{ name: 'docs', workflow: 'Docs' }],
+    jobs: [
+      job({
+        runId: 10,
+        runAttempt: 7,
+        runCreatedAt: '2026-12-03T00:00:00Z',
+        conclusion: 'success',
+      }),
+      job({
+        runId: 11,
+        runAttempt: 1,
+        runCreatedAt: '2026-12-03T00:00:00Z',
+        conclusion: 'failure',
+      }),
+    ],
+    checkRunCount: 2,
+  });
+  assert.equal(decision.blockers[0].code, 'failed');
+});
+
 test('an older run that finishes later does not override the newer run', () => {
   const required = [{ name: 'docs', workflow: 'Docs' }];
   const olderFailure = job({
@@ -1308,10 +1332,42 @@ test('a workflow install can merge only through reviewed bootstrap and still req
   assert.deepStrictEqual(zero.calls, []);
 });
 
+test('bootstrap refuses when every required workflow is changed', () => {
+  let jobReads = 0;
+  const { calls, client } = gateClient({
+    files: () => [...installFiles(), { filename: '.github/workflows/ci.yml' }],
+    file: (filePath, ref) => {
+      const source = installFile(filePath, ref);
+      if (filePath === '.github/workflows/ci.yml' && ref === SHA) {
+        const changed = source.replace('timeout-minutes: 10', 'timeout-minutes: 11');
+        assert.notEqual(changed, source);
+        return changed;
+      }
+      return source;
+    },
+    jobs: () => {
+      jobReads += 1;
+      return [];
+    },
+  });
+  const result = runMerge(['1501', '--bootstrap', `${BASE}:${SHA}`], {
+    client,
+    io: capture().io,
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.merged, false);
+  assert.equal(result.blockers[0].code, 'no-unchanged-checks');
+  assert.equal(jobReads, 0);
+  assert.deepStrictEqual(calls, []);
+});
+
 test('bootstrap does not merge when only the base commit changes', () => {
   const nextBase = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
   let seen = 0;
   const { calls, client } = gateClient({
+    files: () => [{ filename: 'README.md' }, { filename: 'scripts/merge-pr.js' }],
+    jobs: () => passingCiJobs(),
+    checkRunCount: () => contract().ciChecks.length,
     file: (filePath, ref) => {
       const text = readRepo(filePath);
       if (filePath === '.github/workflows/docs.yml' && ref === SHA) {

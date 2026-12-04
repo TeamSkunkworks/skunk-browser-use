@@ -437,16 +437,16 @@ function timeOf(value) {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
-function executionRank(job) {
-  return [timeOf(job.runCreatedAt), job.runAttempt || 0, job.runId || 0];
-}
-
 function compareExecution(left, right) {
-  const leftRank = executionRank(left);
-  const rightRank = executionRank(right);
-  for (let index = 0; index < leftRank.length; index += 1) {
-    if (leftRank[index] !== rightRank[index]) return leftRank[index] > rightRank[index] ? 1 : -1;
-  }
+  const leftCreatedAt = timeOf(left.runCreatedAt);
+  const rightCreatedAt = timeOf(right.runCreatedAt);
+  if (leftCreatedAt !== rightCreatedAt) return leftCreatedAt > rightCreatedAt ? 1 : -1;
+  const leftRunId = left.runId || 0;
+  const rightRunId = right.runId || 0;
+  if (leftRunId !== rightRunId) return leftRunId > rightRunId ? 1 : -1;
+  const leftAttempt = left.runAttempt || 0;
+  const rightAttempt = right.runAttempt || 0;
+  if (leftAttempt !== rightAttempt) return leftAttempt > rightAttempt ? 1 : -1;
   return 0;
 }
 
@@ -921,10 +921,16 @@ function loadGateDecision(client, options, headSha, baseSha) {
   const waive = tokenMatches && diffs.length > 0;
   const waived = waive ? required.checks.filter((check) => workflowChanged(check, gate)) : [];
   const checks = waive ? required.checks.filter((check) => !workflowChanged(check, gate)) : required.checks;
-  if (checks.length === 0 && waived.length === 0) {
-    return { blockers: [{ code: 'no-required', message: '필요한 검사가 없어 머지하지 않습니다.' }], checks: [], waived: [] };
+  if (checks.length === 0) {
+    return {
+      blockers: [{
+        code: 'no-unchanged-checks',
+        message: '변경되지 않은 워크플로 검사가 없어 머지하지 않습니다.',
+      }],
+      checks: [],
+      waived,
+    };
   }
-  if (checks.length === 0) return { blockers: [], checks, waived };
   const jobs = client.jobs(headSha).map((job) => ({
     ...job,
     billingNote: job.steps === 0 ? notesFor(client, job) : '',
