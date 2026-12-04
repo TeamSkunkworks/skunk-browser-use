@@ -25,6 +25,7 @@ const SHA = '0123456789abcdef0123456789abcdef01234567';
 const OTHER = 'fedcba9876543210fedcba9876543210fedcba98';
 const BASE = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
 const FAILED_SHA = 'c6a652c4a50df8d7ebaf96f565ac90392ed12651';
+const SUCCESSFUL_STEP = { name: 'check', started_at: '2026-12-03T00:01:00Z', conclusion: 'success' };
 
 function readRepo(name) {
   return fs.readFileSync(path.join(ROOT, name), 'utf8');
@@ -80,6 +81,7 @@ function gateClient(overrides = {}) {
       return { headSha: SHA, baseSha: BASE, baseRef: 'main', draft: false, merged: false, state: 'open', mergeable: true };
     },
     files: () => [{ filename: 'README.md', previousFilename: null }],
+    gateChanges: () => [],
     file: (filePath) => readRepo(filePath),
     jobs: () => [job({ name: 'docs', workflow: 'Docs' })],
     checkRunCount: () => 1,
@@ -219,8 +221,27 @@ test('empty steps from the jobs API are a zero-step failure', () => {
   });
   assert.equal(decision.ok, false);
   assert.deepStrictEqual(decision.blockers.map((blocker) => blocker.code), ['zero-step', 'zero-step', 'zero-step', 'zero-step']);
-  assert.match(decision.blockers[0].message, /단계를 실행하지 않고/);
+  assert.match(decision.blockers[0].message, /성공한 단계 없이/);
   assert.match(decision.blockers[0].message, /결제 실패 또는 지출 한도/);
+});
+
+test('completed successful jobs require at least one step that started and succeeded', () => {
+  const run = { path: '.github/workflows/docs.yml' };
+  const skipped = { name: 'conditional', started_at: null, conclusion: 'skipped' };
+  for (const [label, steps, code] of [
+    ['missing steps', undefined, 'unverified-steps'],
+    ['all skipped', [skipped, skipped], 'zero-step'],
+    ['success without a start', [{ ...SUCCESSFUL_STEP, started_at: null }], 'zero-step'],
+    ['success with an invalid start', [{ ...SUCCESSFUL_STEP, started_at: 'invalid' }], 'zero-step'],
+    ['started without success', [{ ...SUCCESSFUL_STEP, conclusion: 'failure' }], 'zero-step'],
+    ['started but skipped', [{ ...skipped, started_at: SUCCESSFUL_STEP.started_at }], 'zero-step'],
+    ['skipped alongside success', [skipped, SUCCESSFUL_STEP], undefined],
+  ]) {
+    const normalized = normalizeJob({ name: 'docs', head_sha: SHA, status: 'completed', conclusion: 'success', steps }, run);
+    const result = evaluateMergeGate({ headSha: SHA, required: contract().docsChecks, jobs: [normalized], checkRunCount: 1 });
+    assert.equal(result.ok, code === undefined, label);
+    assert.equal(result.blockers[0]?.code, code, label);
+  }
 });
 
 test('missing, pending, cancelled, failed, unknown steps, and a changed HEAD stop the merge', () => {
@@ -652,7 +673,7 @@ test('createGhClient keeps each run creation time on its jobs', () => {
           head_sha: SHA,
           status: 'completed',
           conclusion: 'success',
-          steps: [{ name: 'check' }],
+          steps: [SUCCESSFUL_STEP],
           run_attempt: 3,
           started_at: '2026-12-03T00:05:01Z',
           completed_at: '2026-12-03T00:06:00Z',
@@ -714,7 +735,7 @@ test('createGhClient binds jobs to the workflow file, not the display name', () 
           head_sha: SHA,
           status: 'completed',
           conclusion: 'failure',
-          steps: [{ name: 'check' }],
+          steps: [SUCCESSFUL_STEP, { ...SUCCESSFUL_STEP, name: 'failed check', conclusion: 'failure' }],
           run_attempt: 1,
         }],
       });
@@ -729,7 +750,7 @@ test('createGhClient binds jobs to the workflow file, not the display name', () 
           head_sha: SHA,
           status: 'completed',
           conclusion: 'success',
-          steps: [{ name: 'noop' }],
+          steps: [SUCCESSFUL_STEP],
           run_attempt: 1,
         }],
       });
@@ -981,7 +1002,7 @@ test('final job lookup rejects a same-HEAD rerun even if it still returns the pr
 test('runMerge requires jobs from the latest required workflow execution on both lookups', () => {
   const docs = { id: 1, path: '.github/workflows/docs.yml', head_sha: SHA, created_at: '2026-12-03T00:00:00Z', run_attempt: 1 };
   const newer = { ...docs, id: 2, created_at: '2026-12-03T00:05:00Z' };
-  const success = { id: 11, name: 'docs', head_sha: SHA, status: 'completed', conclusion: 'success', steps: [{ name: 'check' }], run_attempt: 1 };
+  const success = { id: 11, name: 'docs', head_sha: SHA, status: 'completed', conclusion: 'success', steps: [SUCCESSFUL_STEP], run_attempt: 1 };
   const empty = { total_count: 0, jobs: [] };
   const cases = [
     { name: 'empty latest run on first lookup', runs: [newer, docs], blockedAt: 1 },
@@ -1210,14 +1231,88 @@ function docsWithoutMergeTest() {
   return base;
 }
 
+function treeGateChanges(before, after, { truncated = false } = {}) {
+  const trees = { [BASE]: before, [SHA]: after };
+  return createGhClient('owner/repo', (args) => {
+    const endpoint = args.at(-1);
+    const ref = endpoint.match(/\/git\/commits\/([0-9a-f]{40})$/)?.[1];
+    if (ref && Object.hasOwn(trees, ref)) return JSON.stringify({ tree: { sha: ref } });
+    const sha = endpoint.match(/\/git\/trees\/([0-9a-f]{40})\?recursive=1$/)?.[1];
+    if (sha && Object.hasOwn(trees, sha)) return JSON.stringify({ sha, truncated: sha === SHA && truncated, tree: trees[sha] });
+    throw new Error(endpoint);
+  }).gateChanges;
+}
+
+function treeFile(filename, sha = BASE, mode = '100644') {
+  return { path: filename, sha, mode };
+}
+
+test('changed trust inputs block green CI, including under bootstrap', () => {
+  for (const [label, filename, variant] of [
+    ['GitHub workflow', '.github/workflows/extra.yml', 'add'],
+    ['local action', '.github/actions/setup/action.yml', 'remove'],
+    ['GitHub markdown', '.github/PULL_REQUEST_TEMPLATE.md'],
+    ['manifest dependencies', 'package.json', (pkg) => { pkg.dependencies.ws = '^9.0.0'; }],
+    ['manifest devDependencies', 'package.json', (pkg) => { pkg.devDependencies.eslint = '^11.0.0'; }],
+    ['manifest overrides', 'package.json', (pkg) => { pkg.overrides = { eslint: '$eslint' }; }],
+    ['manifest metadata', 'package.json', (pkg) => { pkg.description += '.'; }],
+    ['lockfile', 'package-lock.json'],
+    ['shrinkwrap addition', 'npm-shrinkwrap.json', 'add'],
+    ['npm config removal', '.npmrc', 'remove'],
+    ['implicit npm install hook', 'binding.gyp', 'add'],
+    ['install hook target', 'tooling/setup', 'mode'],
+    ['workflow runner rename', 'test/test-lint.js', 'rename'],
+    ['npm test helper', 'test/test-helpers.js'],
+    ['lint config', 'eslint.config.js'],
+    ['lint suppressions', 'eslint-suppressions.json'],
+    ['docs runner', 'scripts/check-docs.js'],
+    ['transitive product code', 'bridge/server.js'],
+    ['markdown replaced by a symlink', 'docs/guide.md', 'symlink'],
+  ]) {
+    const before = variant === 'add' ? [] : [treeFile(filename)];
+    let after = [treeFile(filename, SHA)];
+    if (variant === 'remove') after = [];
+    if (variant === 'rename') after = [treeFile('tooling/renamed-check.js')];
+    if (variant === 'mode') after = [treeFile(filename, BASE, '100755')];
+    if (variant === 'symlink') after = [treeFile(filename, BASE, '120000')];
+    const { calls, client } = gateClient({
+      files: () => [{ filename: 'bridge/feature.js' }],
+      gateChanges: treeGateChanges(before, after),
+      file: (filePath, ref) => {
+        const source = readRepo(filePath);
+        if (filePath !== 'package.json' || ref !== SHA || typeof variant !== 'function') return source;
+        const pkg = JSON.parse(source);
+        variant(pkg);
+        return JSON.stringify(pkg);
+      },
+      jobs: passingCiJobs,
+      checkRunCount: () => contract().ciChecks.length,
+    });
+    const normal = runMerge(['12'], { client, io: capture().io });
+    assert.equal(normal.blockers[0]?.code, 'ci-inputs-changed', label);
+    assert.ok(normal.blockers[0].message.includes(JSON.stringify(filename)), label);
+    const reviewed = runMerge(['12', '--bootstrap', `${BASE}:${SHA}`], { client, io: capture().io });
+    assert.equal(reviewed.blockers[0]?.code, 'no-unchanged-checks', label);
+    assert.deepEqual(calls, [], label);
+  }
+});
+
+test('a truncated tree blocks even an otherwise green docs-only PR', () => {
+  const { calls, client } = gateClient({ gateChanges: treeGateChanges([], [], { truncated: true }) });
+  const result = runMerge(['12'], { client, io: capture().io });
+  assert.equal(result.blockers[0]?.code, 'fetch-failed');
+  assert.match(result.blockers[0].message, /전체 파일 트리/);
+  assert.deepEqual(calls, []);
+});
+
+test('ordinary markdown remains eligible with a green Docs job', () => {
+  const { calls, client } = gateClient({ gateChanges: treeGateChanges([treeFile('README.md')], [treeFile('README.md', SHA)]) });
+  assert.equal(runMerge(['12'], { client, io: capture().io }).merged, true);
+  assert.deepEqual(calls, [{ number: 12, sha: SHA }]);
+});
+
 function installFiles() {
-  return [
-    { filename: 'scripts/merge-pr.js' },
-    { filename: 'package.json' },
-    { filename: 'README.md' },
-    { filename: '.github/workflows/docs.yml' },
-    { filename: 'test/test-merge-pr.js' },
-  ];
+  return ['scripts/merge-pr.js', 'package.json', 'README.md', '.github/workflows/docs.yml', 'test/test-merge-pr.js'];
 }
 
 function installFile(filePath, ref) {
@@ -1271,13 +1366,14 @@ test('detached main checker runs bootstrap without loading the worktree or PR HE
     fs.writeFileSync(path.join(dir, 'scripts', 'merge-pr.js'), prSource);
     const { runMerge: detachedMerge } = await import(pathToFileURL(checker).href);
     const { calls, client } = gateClient({
+      gateChanges: treeGateChanges([treeFile('scripts/merge-pr.js')], [treeFile('scripts/merge-pr.js', SHA)]),
       file: (filePath, ref) => ref === SHA && filePath === 'scripts/merge-pr.js'
         ? prSource
         : readRepo(filePath),
     });
     const result = detachedMerge(['12', '--bootstrap', `${BASE}:${SHA}`], { client, io: capture().io });
-    assert.equal(result.merged, true);
-    assert.deepEqual(calls, [{ number: 12, sha: SHA }]);
+    assert.equal(result.blockers[0]?.code, 'no-unchanged-checks');
+    assert.deepEqual(calls, []);
     assert.equal(fs.existsSync(marker), false);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -1344,6 +1440,7 @@ test('bootstrap is rejected when the token or the diff does not need it', () => 
 test('a workflow update can merge only through reviewed bootstrap and still requires unchanged checks', () => {
   const blocked = gateClient({
     files: installFiles,
+    gateChanges: treeGateChanges(installFiles().map((filename) => treeFile(filename)), installFiles().map((filename) => treeFile(filename, SHA))),
     file: installFile,
     jobs: () => passingCiJobs().concat([job({
       name: 'docs',
@@ -1363,50 +1460,30 @@ test('a workflow update can merge only through reviewed bootstrap and still requ
   assert.match(refused.blockers[0].message, new RegExp(`--bootstrap ${BASE}:${SHA}`));
   assert.deepStrictEqual(blocked.calls, []);
 
-  const { lines, io } = capture();
-  const { calls, client } = gateClient({
-    files: installFiles,
-    file: installFile,
-    jobs: () => passingCiJobs().concat([job({
-      name: 'docs',
-      conclusion: 'failure',
-      steps: 1,
-      runId: 9,
-      runCreatedAt: '2026-12-03T00:10:00Z',
-    })]),
-    checkRunCount: () => contract().ciChecks.length + 1,
-  });
-  const merged = runMerge(['1501', '--bootstrap', `${BASE}:${SHA}`], { client, io });
-  assert.equal(merged.ok, true);
-  assert.equal(merged.merged, true);
-  assert.deepStrictEqual(calls, [{ number: 1501, sha: SHA }]);
-  assert.match(lines.log.join('\n'), /docs/);
-  assert.match(lines.log.join('\n'), /결과로 보지 않습니다/);
-  assert.equal(merged.checks.some((check) => check.name === 'docs'), false);
-  assert.equal(merged.checks.length, contract().ciChecks.length);
+  const reviewed = runMerge(['1501', '--bootstrap', `${BASE}:${SHA}`], { client: blocked.client, io: capture().io });
+  assert.equal(reviewed.blockers[0]?.code, 'no-unchanged-checks');
+  assert.deepEqual(blocked.calls, []);
 
-  const zero = gateClient({
-    files: installFiles,
-    file: installFile,
-    jobs: () => contract().ciChecks.map((check, index) => job({
-      ...check,
-      id: index + 1,
-      conclusion: 'failure',
-      steps: 0,
-    })).concat([job({
-      name: 'docs',
-      conclusion: 'success',
-      steps: 1,
-      runId: 9,
-      runCreatedAt: '2026-12-03T00:10:00Z',
-    })]),
-    checkRunCount: () => contract().ciChecks.length + 1,
-  });
-  const held = runMerge(['1501', '--bootstrap', `${BASE}:${SHA}`], { client: zero.client, io: capture().io });
-  assert.equal(held.ok, false);
-  assert.equal(held.merged, false);
-  assert.ok(held.blockers.every((blocker) => blocker.code === 'zero-step'));
-  assert.deepStrictEqual(zero.calls, []);
+  const workflow = '.github/workflows/ci.yml';
+  for (const [docs, expected] of [[job(), true], [job({ steps: 0 }), false]]) {
+    const { calls, client } = gateClient({
+      files: () => [workflow, 'README.md'],
+      gateChanges: treeGateChanges([treeFile(workflow)], [treeFile(workflow, SHA)]),
+      file: (filePath, ref) => filePath === workflow && ref === SHA
+        ? readRepo(filePath).replace('npm run lint', 'node --version')
+        : readRepo(filePath),
+      jobs: (_sha, checks) => {
+        assert.deepEqual(checks, contract().docsChecks);
+        return [docs];
+      },
+    });
+    const { lines, io } = capture();
+    const result = runMerge(['1501', '--bootstrap', `${BASE}:${SHA}`], { client, io });
+    assert.equal(result.merged, expected);
+    assert.deepEqual(calls, expected ? [{ number: 1501, sha: SHA }] : []);
+    if (expected) assert.match(lines.log.join('\n'), /결과로 보지 않습니다: lint/);
+    else assert.equal(result.blockers[0]?.code, 'zero-step');
+  }
 });
 
 test('bootstrap refuses when every required workflow is changed', () => {

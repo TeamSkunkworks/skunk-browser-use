@@ -500,7 +500,7 @@ function blockersFor(check, jobs) {
       blockers.push({
         code: 'zero-step',
         check: check.name,
-        message: `${check.name} 검사가 단계를 실행하지 않고 끝났습니다 (${job.conclusion || 'unknown'}).${extra}`,
+        message: `${check.name} 검사가 시작해서 성공한 단계 없이 끝났습니다 (${job.conclusion || 'unknown'}).${extra}`,
       });
       continue;
     }
@@ -575,7 +575,9 @@ export function normalizeJob(job, run = null) {
     headSha: job.head_sha,
     status: String(job.status || '').toLowerCase(),
     conclusion: job.conclusion == null ? null : String(job.conclusion).toLowerCase(),
-    steps: Array.isArray(job.steps) ? job.steps.length : null,
+    steps: Array.isArray(job.steps)
+      ? job.steps.filter((step) => step?.conclusion === 'success' && typeof step.started_at === 'string' && Number.isFinite(Date.parse(step.started_at))).length
+      : null,
     runId,
     runAttempt,
     runCreatedAt: createdAt || jobCreatedAt,
@@ -610,6 +612,39 @@ function listPaged(fetchPage) {
   return items;
 }
 
+function readTree(repo, gh, ref) {
+  const commit = ghJson(gh, ['api', `repos/${repo}/git/commits/${assertSha(ref)}`]);
+  const treeSha = assertSha(commit?.tree?.sha, 'tree SHA');
+  const body = ghJson(gh, ['api', `repos/${repo}/git/trees/${treeSha}?recursive=1`]);
+  if (body?.sha !== treeSha || body.truncated !== false || !Array.isArray(body.tree)) {
+    throw new Error('커밋의 전체 파일 트리를 확인하지 못했습니다.');
+  }
+  const files = new Map();
+  for (const entry of body.tree) {
+    if (!isClassifiable(entry?.path) || files.has(entry.path) || !SHA.test(entry.sha || '')
+      || !['040000', '100644', '100755', '120000', '160000'].includes(entry.mode)) {
+      throw new Error('커밋 파일 트리의 항목을 확인하지 못했습니다.');
+    }
+    files.set(entry.path, entry);
+  }
+  return files;
+}
+
+function changedTreeFiles(base, head) {
+  const changes = [];
+  for (const filename of new Set([...base.keys(), ...head.keys()])) {
+    const before = base.get(filename);
+    const after = head.get(filename);
+    if ((!before || before.mode === '040000') && (!after || after.mode === '040000')) continue;
+    if (before?.sha === after?.sha && before?.mode === after?.mode) continue;
+    changes.push({
+      filename,
+      markdown: /\.md$/i.test(filename) && [before, after].every((entry) => !entry || entry.mode === '100644'),
+    });
+  }
+  return changes;
+}
+
 export function createGhClient(repo, gh = defaultGh) {
   assertRepo(repo);
   return {
@@ -634,6 +669,9 @@ export function createGhClient(repo, gh = defaultGh) {
         previousFilename: file.previous_filename || null,
         status: file.status,
       }));
+    },
+    gateChanges(baseSha, headSha) {
+      return changedTreeFiles(readTree(repo, gh, baseSha), readTree(repo, gh, headSha));
     },
     file(filePath, ref) {
       const encoded = filePath.split('/').map(encodeURIComponent).join('/');
@@ -806,13 +844,25 @@ function changedCiScripts(gate) {
   return CI_PACKAGE_SCRIPTS.filter((name) => gate.base.scripts?.[name] !== gate.head.scripts?.[name]);
 }
 
-function workflowChanged(check, gate, ciScriptsChanged) {
-  if (check.workflowPath === CI_WORKFLOW) return gate.base.ci !== gate.head.ci || ciScriptsChanged;
-  if (check.workflowPath === DOCS_WORKFLOW) return gate.base.docs !== gate.head.docs;
+function gateInputChanges(client, baseSha, headSha) {
+  const ci = [];
+  const docs = [];
+  for (const { filename, markdown } of client.gateChanges(baseSha, headSha)) {
+    const executionPath = /^(?:\.github|bridge|extension|scripts|test|node_modules)(?:\/|$)/i.test(filename);
+    if (markdown && !executionPath) continue;
+    ci.push(filename);
+    if (filename !== CI_WORKFLOW) docs.push(filename);
+  }
+  return { ci, docs };
+}
+
+function workflowChanged(check, gate, inputs, ciScriptsChanged) {
+  if (check.workflowPath === CI_WORKFLOW) return gate.base.ci !== gate.head.ci || ciScriptsChanged || inputs.ci.length > 0;
+  if (check.workflowPath === DOCS_WORKFLOW) return gate.base.docs !== gate.head.docs || inputs.docs.length > 0;
   return false;
 }
 
-function gateIntegrityDiff(gate, ciScripts, number, baseSha, headSha) {
+function gateIntegrityDiff(gate, inputs, ciScripts, number, baseSha, headSha) {
   const diffs = [];
   const workflowNames = [];
   if (gate.base.ci !== gate.head.ci) workflowNames.push('ci.yml');
@@ -828,6 +878,15 @@ function gateIntegrityDiff(gate, ciScripts, number, baseSha, headSha) {
     diffs.push({
       code: 'ci-scripts-changed',
       message: `CI에서 실행하는 package.json 스크립트가 base와 다릅니다: ${ciScripts.join(', ')}. 해당 CI 결과는 인정하지 않습니다. ${reviewHint(number, baseSha, headSha)}`,
+    });
+  }
+  if (inputs.ci.length > 0) {
+    const paths = inputs.ci.slice(0, 5);
+    const remaining = inputs.ci.length - paths.length;
+    const listed = paths.map((filename) => JSON.stringify(filename)).join(', ');
+    diffs.push({
+      code: 'ci-inputs-changed',
+      message: `CI 신뢰 입력이 base와 다릅니다: ${listed}${remaining > 0 ? ` 외 ${remaining}개` : ''}. 해당 검사 결과는 인정하지 않습니다. ${reviewHint(number, baseSha, headSha)}`,
     });
   }
   if (!sameScript(gate.base.script, gate.head.script)) {
@@ -854,10 +913,10 @@ function loadGateFiles(client, baseSha, headSha, baseScript) {
       scripts: packageScripts(client.file(PACKAGE_JSON, baseSha)),
     },
     head: {
-      ci: client.file(CI_WORKFLOW, headSha),
-      docs: client.file(DOCS_WORKFLOW, headSha),
+      ci: readOptionalFile(client, CI_WORKFLOW, headSha),
+      docs: readOptionalFile(client, DOCS_WORKFLOW, headSha),
       script: readOptionalFile(client, MERGE_SCRIPT, headSha),
-      scripts: packageScripts(client.file(PACKAGE_JSON, headSha)),
+      scripts: packageScripts(readOptionalFile(client, PACKAGE_JSON, headSha)),
     },
   };
 }
@@ -885,12 +944,13 @@ function loadGateDecision(client, options, headSha, baseSha) {
   }
   const gate = loadGateFiles(client, baseSha, headSha, baseScript);
   const ciScripts = changedCiScripts(gate);
-  const diffs = gateIntegrityDiff(gate, ciScripts, options.number, baseSha, headSha);
+  const inputs = gateInputChanges(client, baseSha, headSha);
+  const diffs = gateIntegrityDiff(gate, inputs, ciScripts, options.number, baseSha, headSha);
   if (tokenMatches && diffs.length === 0) {
     return {
       blockers: [{
         code: 'bootstrap-unneeded',
-        message: '검사기와 워크플로가 base와 같습니다. --bootstrap 없이 다시 실행하세요.',
+        message: '검사기와 검사 입력이 base와 같습니다. --bootstrap 없이 다시 실행하세요.',
       }],
       checks: [],
       waived: [],
@@ -901,13 +961,14 @@ function loadGateDecision(client, options, headSha, baseSha) {
   const required = requiredChecks(client.files(options.number), contract);
   if (!required.ok) return { blockers: [{ code: required.code, message: required.message }], checks: [], waived: [] };
   const waive = tokenMatches && diffs.length > 0;
-  const waived = waive ? required.checks.filter((check) => workflowChanged(check, gate, ciScripts.length > 0)) : [];
-  const checks = waive ? required.checks.filter((check) => !workflowChanged(check, gate, ciScripts.length > 0)) : required.checks;
+  const changed = (check) => workflowChanged(check, gate, inputs, ciScripts.length > 0);
+  const waived = waive ? required.checks.filter(changed) : [];
+  const checks = waive ? required.checks.filter((check) => !changed(check)) : required.checks;
   if (checks.length === 0) {
     return {
       blockers: [{
         code: 'no-unchanged-checks',
-        message: '변경되지 않은 워크플로 검사가 없어 머지하지 않습니다.',
+        message: '신뢰할 수 있는 필수 검사가 남지 않았습니다. 저장소 관리자가 변경 사항과 검사 결과를 직접 확인하세요.',
       }],
       checks: [],
       waived,
@@ -1025,7 +1086,7 @@ function runMergeInner(argv, deps, io) {
   }
   if (blockers.length > 0) return fail(io, options.number, headSha, blockers);
   if (waived.length > 0) {
-    io.log(`워크플로 또는 CI 스크립트가 바뀐 검사는 결과로 보지 않습니다: ${waived.map((check) => check.name).join(', ')}.`);
+    io.log(`워크플로 또는 신뢰 입력이 바뀐 검사는 결과로 보지 않습니다: ${waived.map((check) => check.name).join(', ')}.`);
     if (checks.length === 0) io.log('바뀐 워크플로 밖에는 확인할 GitHub 검사가 없습니다.');
   }
   if (options.dryRun) return pass(io, options.number, headSha, checks, false, true);
