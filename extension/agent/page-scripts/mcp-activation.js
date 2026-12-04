@@ -22,6 +22,13 @@ function installActivationGuard(hosts) {
     event.stopImmediatePropagation();
   };
   const baseTarget = () => document.querySelector('base[target]')?.getAttribute('target');
+  for (const type of ['click', 'auxclick', 'dblclick', 'contextmenu']) {
+    window.addEventListener(type, (event) => {
+      if (!state.cancelMouseActivation) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }, capture);
+  }
   const click = (event) => {
     if (!allowedSource()) return block(event);
     const link = event.composedPath().find((node) => node instanceof Element && node.matches('a[href], area[href], a[*|href]'));
@@ -61,6 +68,13 @@ function installActivationGuard(hosts) {
 export function buildMcpActivationGuard(hosts) {
   return `(${installActivationGuard})(${JSON.stringify(hosts)})`;
 }
+
+export const CANCEL_MCP_MOUSE_ACTIVATION = `(() => {
+  const state = globalThis.agyMcpActivation;
+  if (!state) return false;
+  state.cancelMouseActivation = true;
+  return true;
+})()`;
 
 export const STOP_MCP_ACTIVATION_GUARD = `(() => {
   const state = globalThis.agyMcpActivation;

@@ -6,7 +6,7 @@ import { ACTION_RESULT_CAP, capTextOnce, clampInt, clipText, countPdfPages, DOWN
 import { MODEL_SCREEN_JPEG_QUALITY, MODEL_SCREEN_MAX_SIDE, modelScreenFrameFits } from './screen-capture.js';
 import { createSecretVault, isSecretAllowedForUrl } from '../secret-values.js';
 import { mcpGoalHostAllowed } from '../mcp-policy.js';
-import { buildMcpActivationGuard, STOP_MCP_ACTIVATION_GUARD } from './page-scripts/mcp-activation.js';
+import { buildMcpActivationGuard, CANCEL_MCP_MOUSE_ACTIVATION, STOP_MCP_ACTIVATION_GUARD } from './page-scripts/mcp-activation.js';
 import { buildResolveAndClickScript, buildHoverScript } from './page-scripts/click.js';
 import { buildFocusAndSelectScript, buildCommitValueScript, buildFormInputScript, buildReadValueScript, buildSettledReadValueScript, buildTypedTextCheckScript, normalizeInputTextForTag } from './page-scripts/input.js';
 import { buildFindScript, buildReadTextScript, buildExtractTableScript, buildFindSearchScript } from './page-scripts/read.js';
@@ -3195,7 +3195,8 @@ export class CdpController {
 
   async withMcpActivationPolicy(tabId, hosts, work) {
     if (this.session?.tabId !== tabId || !this._boundEvent) return { ok: false, reason: 'mcp_host_not_allowed' };
-    const { target } = this.session;
+    const session = this.session;
+    const { target } = session;
     const policy = this.session.mcpNavigation ??= { hosts, owners: new Map(), blocked: 0 };
     policy.hosts = hosts;
     const startBlocked = policy.blocked;
@@ -3227,8 +3228,10 @@ export class CdpController {
         if (error?.isAborted || error?.isDeadlineExceeded) throw error;
         return { ok: false, reason: 'mcp_host_not_allowed' };
       }
+      session.mcpActivationScopes = scopes;
       result = await work();
     } finally {
+      delete session.mcpActivationScopes;
       await Promise.all(scopes.map(async ({ target: { sessionId }, contextId }) => {
         const owner = sessionId ? { tabId, sessionId } : { tabId };
         const response = await this.sendCommand(owner, 'Runtime.evaluate', {
@@ -3343,6 +3346,19 @@ export class CdpController {
     return { ok: true, x: hit.x + offset.x, y: hit.y + offset.y, inputTarget: target };
   }
 
+  async releaseBlockedMcpClick(target, params) {
+    const scopes = this.session?.mcpActivationScopes;
+    if (!scopes?.length) return;
+    const armed = await Promise.all(scopes.map(({ target: { sessionId }, contextId }) => {
+      const owner = sessionId ? { tabId: target.tabId, sessionId } : { tabId: target.tabId };
+      return this.evaluate(owner, CANCEL_MCP_MOUSE_ACTIVATION, { contextId });
+    }));
+    if (!armed.every((value) => value === true)) return;
+    await this.sendCommand(target, 'Input.dispatchMouseEvent', {
+      ...params, type: 'mouseReleased', buttons: 0,
+    });
+  }
+
   async dispatchClick(target, x, y, { button = 'left', clickCount = 1, modifiers, resolvePoint, guardRelease } = {}) {
     if (!isClickCoordinate(x) || !isClickCoordinate(y)) {
       return { ok: false, reason: 'bad_point' };
@@ -3382,8 +3398,17 @@ export class CdpController {
       const params = { x: px, y: py, button: name, clickCount: index, modifiers: bits };
       await this.sendCommand(target, 'Input.dispatchMouseEvent', { ...params, type: 'mousePressed', buttons });
       if (guardRelease) {
-        const blocked = await checkPoint();
-        if (blocked) return blocked;
+        let blocked;
+        try {
+          blocked = await checkPoint();
+        } catch (error) {
+          await this.releaseBlockedMcpClick(target, params).catch(logIgnored);
+          throw error;
+        }
+        if (blocked) {
+          await this.releaseBlockedMcpClick(target, params);
+          return blocked;
+        }
       }
       await this.sendCommand(target, 'Input.dispatchMouseEvent', { ...params, type: 'mouseReleased', buttons: 0 });
     }

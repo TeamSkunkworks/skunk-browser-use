@@ -1636,7 +1636,7 @@ run('MCP ref clicks check the live destination of a label-associated submit cont
     assert.deepEqual(await page.evaluate(() => window.submissions), ['external']);
   }));
 
-run('MCP click, click_at and double_click stop before releasing a changed destination', () =>
+run('MCP click, click_at and double_click release a blocked press without activating the changed target', () =>
   withController('/quiet', async ({ page, ctl }) => {
     const loop = restrictedGoalLoop(page, ctl);
     const target = { sourceOrigin: new URL(page.url()).origin };
@@ -1648,8 +1648,15 @@ run('MCP click, click_at and double_click stop before releasing a changed destin
       await page.setContent(destination === 'href'
         ? '<a id="control" data-agy-ref="1" href="/quiet">Continue</a>'
         : '<form action="/quiet"><button id="control" data-agy-ref="1">Submit</button></form>');
+      await page.locator('body').evaluate((body) => {
+        body.insertAdjacentHTML('beforeend', '<button id="next" data-agy-ref="2">Next</button>');
+      });
       const point = await page.locator('#control').evaluate((control, { destination, changeOn }) => {
-        window.activations = { downs: 0, releases: 0, clicks: 0 };
+        window.activations = { downs: 0, releases: [], clicks: 0, buttonClicks: 0, doubles: 0, next: 0 };
+        document.querySelector('#next').addEventListener('click', () => window.activations.next++);
+        control.addEventListener('pointerdown', (event) => control.setPointerCapture(event.pointerId));
+        control.addEventListener('click', () => window.activations.buttonClicks++);
+        control.addEventListener('dblclick', () => window.activations.doubles++);
         (control.form || control).addEventListener(control.form ? 'submit' : 'click', (event) => {
           event.preventDefault();
           window.activations.clicks++;
@@ -1661,15 +1668,17 @@ run('MCP click, click_at and double_click stop before releasing a changed destin
             );
           }
         });
-        control.addEventListener('mouseup', () => window.activations.releases++);
+        control.addEventListener('mouseup', (event) => window.activations.releases.push(event.buttons));
         const rect = control.getBoundingClientRect();
         return { x: Math.round(rect.x + rect.width / 2), y: Math.round(rect.y + rect.height / 2) };
       }, { destination, changeOn });
       const result = await loop.executeAction(kind === 'click_at'
         ? { action: kind, ...point } : { action: kind, ref: 1 }, target);
       assert.deepEqual(result, { ok: false, reason: 'mcp_host_not_allowed' }, kind);
+      assert.equal((await loop.executeAction({ action: 'click', ref: 2 }, target)).ok, true, kind);
       assert.deepEqual(await page.evaluate(() => window.activations), {
-        downs: changeOn, releases: expectedClicks, clicks: expectedClicks,
+        downs: changeOn, releases: Array(changeOn).fill(0), clicks: expectedClicks,
+        buttonClicks: expectedClicks, doubles: 0, next: 1,
       }, kind);
     }
   }));
