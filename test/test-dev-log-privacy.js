@@ -352,6 +352,32 @@ test('raw log aliases of the support file are separated instead of appended', ()
   }
 });
 
+test('raw log path does not collide with the support log rotation', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-rotation-collision-'));
+  const support = path.join(dir, 'dev.jsonl');
+  const rotatedSupport = `${support}.1`;
+  const raw = rawSibling(support);
+  const env = {
+    AGY_BRIDGE_DEV: '1',
+    AGY_BRIDGE_DEV_LOG: support,
+    AGY_BRIDGE_DEV_RAW: '1',
+    AGY_BRIDGE_DEV_RAW_LOG: rotatedSupport,
+    AGY_BRIDGE_DEV_LOG_MAX_BYTES: '1',
+  };
+  resetDevLog();
+  try {
+    fs.writeFileSync(support, 'safe-support-marker\n');
+    devLog({ kind: 'stdin.goal', step: 1, runId: 'run', toConsole: false }, SECRET, undefined, env);
+    assert.match(fileText(rotatedSupport), /safe-support-marker/);
+    assert.equal(fileText(rotatedSupport).includes(SECRET), false);
+    assert.equal(fileText(support).includes(SECRET), false);
+    assert.match(fileText(raw), new RegExp(SECRET));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+    resetDevLog();
+  }
+});
+
 test('raw log is skipped when the separated path is still the support file', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-same-'));
   const support = path.join(dir, 'dev.jsonl');

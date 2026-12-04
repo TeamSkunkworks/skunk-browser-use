@@ -96,9 +96,9 @@ export function devLogRawFilePath(env = process.env) {
   const configured = String(env.AGY_BRIDGE_DEV_RAW_LOG || '').trim();
   const requested = configured || (support ? defaultRawSibling(support) : '');
   if (!requested) return '';
-  if (!support || !sameFile(requested, support)) return requested;
+  if (!support || !sameSupportLogFile(requested, support)) return requested;
   const sibling = defaultRawSibling(support);
-  if (!sibling || sameFile(sibling, support)) return '';
+  if (!sibling || sameSupportLogFile(sibling, support)) return '';
   return sibling;
 }
 
@@ -456,6 +456,10 @@ function sameFile(a, b) {
   return Boolean(left && right && left === right);
 }
 
+function sameSupportLogFile(file, supportPath) {
+  return sameFile(file, supportPath) || sameFile(file, `${supportPath}.1`);
+}
+
 function cachedRestrictionMatches(resolvedPath) {
   const cached = restrictedPaths.get(resolvedPath);
   if (!cached) return false;
@@ -661,8 +665,8 @@ function noteRawSeparation(env, supportPath, rawPath) {
   if (!isDevRawMode(env) || !supportPath || rawPathWarned) return;
   const configured = String(env.AGY_BRIDGE_DEV_RAW_LOG || '').trim();
   const requested = configured || defaultRawSibling(supportPath);
-  const requestedCollides = Boolean(requested) && sameFile(requested, supportPath);
-  const destinationCollides = Boolean(rawPath) && sameFile(rawPath, supportPath);
+  const requestedCollides = Boolean(requested) && sameSupportLogFile(requested, supportPath);
+  const destinationCollides = Boolean(rawPath) && sameSupportLogFile(rawPath, supportPath);
   if (!requestedCollides && !destinationCollides) return;
   rawPathWarned = true;
   if (rawPath && !destinationCollides) {
@@ -815,7 +819,7 @@ export function devLog(titleOrContext, body = '', extraContext, env = process.en
   }
   const rawPath = devLogRawFilePath(env);
   noteRawSeparation(env, supportPath, rawPath);
-  if (!rawPath || (supportPath && sameFile(rawPath, supportPath))) return;
+  if (!rawPath || (supportPath && sameSupportLogFile(rawPath, supportPath))) return;
   try {
     writeEntry(rawPath, `${JSON.stringify(rawEntry)}\n`, true, maxBytes);
   } catch (err) {
