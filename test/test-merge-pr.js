@@ -978,6 +978,45 @@ test('final job lookup rejects a same-HEAD rerun even if it still returns the pr
   assert.deepEqual(calls, []);
 });
 
+test('runMerge requires jobs from the latest required workflow execution on both lookups', () => {
+  const docs = { id: 1, path: '.github/workflows/docs.yml', head_sha: SHA, created_at: '2026-12-03T00:00:00Z', run_attempt: 1 };
+  const newer = { ...docs, id: 2, created_at: '2026-12-03T00:05:00Z' };
+  const success = { id: 11, name: 'docs', head_sha: SHA, status: 'completed', conclusion: 'success', steps: [{ name: 'check' }], run_attempt: 1 };
+  const empty = { total_count: 0, jobs: [] };
+  const cases = [
+    { name: 'empty latest run on first lookup', runs: [newer, docs], blockedAt: 1 },
+    { name: 'empty latest run on final lookup', runs: [docs, newer], blockedAt: 2 },
+    { name: 'rerun returns only the previous attempt', runs: [{ ...docs, run_attempt: 2 }], blockedAt: 2 },
+    { name: 'latest run returns jobs for a different HEAD', runs: [docs, newer], blockedAt: 2, latestJobs: [{ ...success, head_sha: OTHER }] },
+    { name: 'empty older run', runs: [newer, { ...docs, id: 3 }], latestJobs: [success] },
+    { name: 'empty unrelated workflow', runs: [docs, { ...newer, path: '.github/workflows/other.yml' }] },
+  ];
+  for (const { name, runs, blockedAt, latestJobs = [] } of cases) {
+    let reads = 0;
+    const ghClient = createGhClient('owner/repo', (args) => {
+      const url = args.at(-1);
+      if (url.includes('/actions/runs?')) {
+        reads += 1;
+        const workflowRuns = reads === 1 && blockedAt === 2 ? [docs] : runs;
+        return JSON.stringify({ total_count: workflowRuns.length, workflow_runs: workflowRuns });
+      }
+      if (url.includes('/runs/1/jobs?')) return JSON.stringify({ total_count: 1, jobs: [success] });
+      if (url.includes('/runs/2/jobs?')) return JSON.stringify({ total_count: latestJobs.length, jobs: latestJobs });
+      if (url.includes('/runs/3/jobs?')) return JSON.stringify(empty);
+      throw new Error(url);
+    });
+    const { calls, client } = gateClient({ jobs: ghClient.jobs });
+    const result = runMerge(['12'], { client, io: capture().io });
+    assert.equal(reads, blockedAt ?? 2, name);
+    assert.equal(result.merged, !blockedAt, name);
+    if (blockedAt) {
+      assert.equal(result.blockers[0].code, 'fetch-failed', name);
+      assert.match(result.blockers[0].message, /docs\.yml의 최신 실행/, name);
+    }
+    assert.deepEqual(calls, blockedAt ? [] : [{ number: 12, sha: SHA }], name);
+  }
+});
+
 
 test('a no-op workflow edit cannot satisfy the merge gate', () => {
   const cases = [

@@ -639,7 +639,7 @@ export function createGhClient(repo, gh = defaultGh) {
       const encoded = filePath.split('/').map(encodeURIComponent).join('/');
       return gh(['api', '-H', 'Accept: application/vnd.github.raw', `repos/${repo}/contents/${encoded}?ref=${encodeURIComponent(ref)}`]);
     },
-    jobs(sha) {
+    jobs(sha, required) {
       assertSha(sha);
       const runs = listPaged((page) => {
         const body = ghJson(gh, ['api', `repos/${repo}/actions/runs?head_sha=${sha}&per_page=${PAGE_SIZE}&page=${page}`]);
@@ -647,6 +647,8 @@ export function createGhClient(repo, gh = defaultGh) {
         return { batch: body.workflow_runs, totalCount: body.total_count };
       });
       const jobs = [];
+      const requiredPaths = required && new Set(required.map(trustedWorkflowPath));
+      const latestByWorkflow = new Map();
       for (const run of runs) {
         if (run.head_sha !== sha) continue;
         if (!Number.isSafeInteger(run.id)) throw new Error('워크플로 실행 번호가 올바르지 않습니다.');
@@ -656,13 +658,35 @@ export function createGhClient(repo, gh = defaultGh) {
         if (!Number.isSafeInteger(run.run_attempt) || run.run_attempt < 1) {
           throw new Error('워크플로 실행 횟수를 읽지 못했습니다.');
         }
-        if (!workflowFilePath(run)) throw new Error('워크플로 파일 경로를 읽지 못했습니다.');
+        const workflowPath = workflowFilePath(run);
+        if (!workflowPath) throw new Error('워크플로 파일 경로를 읽지 못했습니다.');
         const runJobs = listPaged((page) => {
           const body = ghJson(gh, ['api', `repos/${repo}/actions/runs/${run.id}/jobs?filter=latest&per_page=${PAGE_SIZE}&page=${page}`]);
           if (!body || !Array.isArray(body.jobs)) throw new Error('작업 목록을 읽지 못했습니다.');
           return { batch: body.jobs, totalCount: body.total_count };
         });
-        for (const job of runJobs) jobs.push(normalizeJob(job, run));
+        const execution = {
+          runId: run.id,
+          runAttempt: run.run_attempt,
+          runCreatedAt: run.created_at,
+          hasJobs: false,
+        };
+        for (const job of runJobs) {
+          const normalized = normalizeJob(job, run);
+          if (normalized.headSha === sha && compareExecution(normalized, execution) === 0) {
+            execution.hasJobs = true;
+          }
+          jobs.push(normalized);
+        }
+        if (!requiredPaths || requiredPaths.has(workflowPath)) {
+          const latest = latestByWorkflow.get(workflowPath);
+          if (!latest || compareExecution(execution, latest) > 0) latestByWorkflow.set(workflowPath, execution);
+        }
+      }
+      for (const [workflowPath, latest] of latestByWorkflow) {
+        if (!latest.hasJobs) {
+          throw new Error(`${workflowPath}의 최신 실행(${latest.runId}, ${latest.runAttempt}번째 시도)에 이 HEAD의 작업이 없습니다.`);
+        }
       }
       return jobs;
     },
@@ -889,7 +913,7 @@ function loadGateDecision(client, options, headSha, baseSha) {
       waived,
     };
   }
-  const jobs = client.jobs(headSha).map((job) => ({
+  const jobs = client.jobs(headSha, checks).map((job) => ({
     ...job,
     billingNote: job.steps === 0 ? notesFor(client, job) : '',
   }));
