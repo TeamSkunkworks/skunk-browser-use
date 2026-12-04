@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { SchedulerManager } from '../extension/agent/scheduler.js';
+import { AgentLoop } from '../extension/agent/agent-loop.js';
 import { formatHistoryExport } from '../extension/history-export.js';
 import { createSecretVault } from '../extension/secret-values.js';
 import {
@@ -19,16 +20,42 @@ function event() {
     addListener: (fn) => listeners.add(fn),
     removeListener: (fn) => listeners.delete(fn),
     emit: (value) => { for (const fn of [...listeners]) fn(value); },
+    get size() { return listeners.size; },
   };
 }
 
 function panel(handle) {
   const port = { onMessage: event(), onDisconnect: event() };
   port.postMessage = (message) => handle(message, (response) => port.onMessage.emit({
-    type: 'SCHEDULED_RUN_RESPONSE', shortcutId: message.shortcut.id, ...response,
+    type: 'SCHEDULED_RUN_RESPONSE',
+    shortcutId: message.shortcut.id,
+    occurrenceTimestamp: message.shortcut.occurrenceTimestamp,
+    ...response,
   }));
   return port;
 }
+
+test('AgentLoop reports scheduled execution started only after entering the active state', async () => {
+  const loop = new AgentLoop({ cdpController: {} });
+  let started = false;
+  let loopStarted = false;
+  loop.runLoop = async () => {
+    loopStarted = true;
+    assert.equal(started, true);
+    return { success: true };
+  };
+  const result = await loop.start({
+    isScheduled: true,
+    onStarted: async () => {
+      await Promise.resolve();
+      assert.equal(loop.isRunning, true);
+      started = true;
+    },
+  });
+  assert.equal(loopStarted, true);
+  assert.equal(result.success, true);
+  assert.equal(loop.isRunning, false);
+});
 
 test('acceptance after timeout records the occurrence without a second execution', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -51,16 +78,22 @@ test('acceptance after timeout records the occurrence without a second execution
   let finish;
   const runner = createScheduledRunner({
     locks: null,
+    onStarted: (item) => scheduler.markScheduledOccurrenceStarted(item, now),
+    onFinished: (item, outcome) => scheduler.finishScheduledOccurrence(item, outcome, now),
     submit: async (_prompt, options) => {
       submitCalls += 1;
       await new Promise((resolve) => { start = resolve; });
-      options.onStarted();
+      options.onAccepted();
+      await options.onStarted();
       await new Promise((resolve) => { finish = resolve; });
+      options.onFinished({ outcome: 'done' });
     },
   });
   const dispatcher = createScheduledDispatcher({
     timeoutMs: 10000,
-    onAccepted: (item) => scheduler.markExecuted(item.id, now),
+    onDispatching: (item) => scheduler.beginScheduledOccurrence(item),
+    onAccepted: (item) => scheduler.markScheduledOccurrenceAccepted(item, now),
+    onUncertain: (item) => scheduler.interruptScheduledOccurrence(item),
   });
   let fallbackCalls = 0;
   dispatcher.addPanel(panel((message, reply) => runner.run(message.shortcut, reply)));
@@ -82,6 +115,7 @@ test('acceptance after timeout records the occurrence without a second execution
   await flush();
   finish();
   await flush();
+  assert.equal((await scheduler.getScheduledRunRecords())[0].status, 'completed');
   assert.equal(runner.runningIds.size, 0);
   assert.deepEqual(await scheduler.checkDueSchedules(now), []);
   await tick();
@@ -125,6 +159,7 @@ for (const change of ['edit', 'delete', 'disable', 'expire', 'next occurrence', 
             firstEntered();
           });
         }
+        options.onAccepted();
         options.onStarted();
       },
     });
@@ -150,37 +185,117 @@ for (const change of ['edit', 'delete', 'disable', 'expire', 'next occurrence', 
   });
 }
 
-test('a late refusal releases the pending reservation and permits a retry', async (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  let reply;
-  let sends = 0;
-  const dispatcher = createScheduledDispatcher({ timeoutMs: 10 });
-  dispatcher.addPanel(panel((_message, respond) => { sends += 1; reply = respond; }));
-  const item = { id: 'retry', prompt: 'run' };
-  const first = dispatcher.dispatch(item);
-  t.mock.timers.tick(10);
-  assert.equal(await first, false);
-  assert.equal(await dispatcher.dispatch(item), false);
-  assert.equal(sends, 1);
-  reply({ accepted: false });
-  const retry = dispatcher.dispatch(item);
-  reply({ accepted: true });
-  assert.equal(await retry, true);
-  assert.equal(sends, 2);
+test('validated scheduled occurrences retain their key through run completion', async (t) => {
+  const previous = globalThis.chrome;
+  let store = {};
+  globalThis.chrome = { storage: { local: {
+    get: async () => structuredClone(store),
+    set: async (items) => { store = { ...store, ...structuredClone(items) }; },
+  } } };
+  t.after(() => { globalThis.chrome = previous; });
+
+  const scheduler = new SchedulerManager();
+  const savedAt = new Date(2026, 10, 6, 8);
+  const now = new Date(2026, 10, 6, 9);
+  await scheduler.saveShortcut({
+    id: 'daily-validated', command: '/daily-validated', prompt: 'daily',
+    schedule: { enabled: true, type: 'daily', time: '09:00' },
+  }, savedAt);
+  const [occurrence] = await scheduler.checkDueSchedules(now);
+  let resolveRunFinished;
+  const runFinished = new Promise((resolve) => { resolveRunFinished = resolve; });
+  const runner = createScheduledRunner({
+    locks: null,
+    validateOccurrence: (item) => scheduler.validateScheduledOccurrence(item, now),
+    onAccepted: (item) => scheduler.markScheduledOccurrenceAccepted(item, now),
+    onStarted: (item) => scheduler.markScheduledOccurrenceStarted(item, now),
+    onFinished: async (item, outcome) => {
+      resolveRunFinished(await scheduler.finishScheduledOccurrence(item, outcome, now));
+    },
+    submit: async (_prompt, options) => {
+      options.onAccepted();
+      await options.onStarted();
+      options.onFinished({ outcome: 'done' });
+    },
+  });
+  const dispatcher = createScheduledDispatcher({
+    onDispatching: (item) => scheduler.beginScheduledOccurrence(item),
+    onAccepted: (item) => scheduler.markScheduledOccurrenceAccepted(item, now),
+  });
+  dispatcher.addPanel(panel((message, reply) => runner.run(message.shortcut, reply)));
+
+  assert.equal(await dispatcher.dispatch(occurrence), true);
+  const finished = await runFinished;
+  assert.equal(finished.status, 'completed');
+  assert.equal(finished.occurrenceTimestamp, occurrence.occurrenceTimestamp);
 });
 
-test('disconnect after timeout releases the reservation for another panel', async (t) => {
+
+test('a dispatch timeout removes response listeners, ignores late replies, and releases the reservation', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  const dispatcher = createScheduledDispatcher({ timeoutMs: 10 });
+  const replies = [];
+  let sends = 0;
+  let uncertain = 0;
+  let accepted = 0;
+  const dispatcher = createScheduledDispatcher({
+    timeoutMs: 10,
+    onAccepted: () => { accepted += 1; },
+    onUncertain: () => { uncertain += 1; },
+  });
+  const stalled = panel((_message, reply) => {
+    sends += 1;
+    replies.push(reply);
+  });
+  dispatcher.addPanel(stalled);
+  const listeners = {
+    messages: stalled.onMessage.size,
+    disconnects: stalled.onDisconnect.size,
+  };
+  const item = { id: 'retry', prompt: 'run' };
+  const first = dispatcher.dispatch(item);
+  await flush();
+  assert.equal(stalled.onMessage.size, listeners.messages + 1);
+  assert.equal(stalled.onDisconnect.size, listeners.disconnects + 1);
+  t.mock.timers.tick(10);
+  assert.equal(await first, false);
+  assert.equal(uncertain, 1);
+  assert.equal(stalled.onMessage.size, listeners.messages);
+  assert.equal(stalled.onDisconnect.size, listeners.disconnects);
+  replies[0]({ accepted: true });
+  await flush();
+  assert.equal(accepted, 0);
+  const retry = dispatcher.dispatch(item);
+  await flush();
+  assert.equal(sends, 2);
+  replies[1]({ accepted: false });
+  assert.equal(await retry, false);
+  assert.equal(stalled.onMessage.size, listeners.messages);
+  assert.equal(stalled.onDisconnect.size, listeners.disconnects);
+});
+
+test('disconnect after timeout marks the occurrence uncertain instead of retrying it', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let interrupted = false;
+  let fallbackCalls = 0;
+  const dispatcher = createScheduledDispatcher({
+    timeoutMs: 10,
+    onDispatching: () => !interrupted,
+    onUncertain: () => { interrupted = true; },
+  });
   const stalled = panel(() => {});
   dispatcher.addPanel(stalled);
-  dispatcher.addPanel(panel((_message, reply) => reply({ accepted: true })));
+  dispatcher.addPanel(panel((_message, reply) => {
+    fallbackCalls += 1;
+    reply({ accepted: true });
+  }));
   const item = { id: 'disconnect', prompt: 'run' };
   const first = dispatcher.dispatch(item);
+  await flush();
   t.mock.timers.tick(10);
   assert.equal(await first, false);
   stalled.onDisconnect.emit();
-  assert.equal(await dispatcher.dispatch(item), true);
+  assert.equal(await dispatcher.dispatch(item), false);
+  assert.equal(fallbackCalls, 0);
 });
 
 test('explicit refusal falls back, but acceptance stays reserved until recording finishes', async () => {
@@ -220,33 +335,6 @@ test('recording failure retains the pending reservation to prevent duplicate run
   }
 });
 
-test('recording failure after timeout logs a warning and retains the pending reservation', async (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const warnings = [];
-  const originalWarn = console.warn;
-  console.warn = (...args) => warnings.push(args.join(' '));
-  try {
-    let reply;
-    const dispatcher = createScheduledDispatcher({
-      timeoutMs: 10,
-      onAccepted: async () => {
-        throw new Error('quota exceeded late');
-      },
-    });
-    dispatcher.addPanel(panel((_message, respond) => { reply = respond; }));
-    const item = { id: 'fail-late-record', prompt: 'run' };
-    const first = dispatcher.dispatch(item);
-    t.mock.timers.tick(10);
-    assert.equal(await first, false);
-    assert.equal(await dispatcher.dispatch(item), false);
-    reply({ accepted: true });
-    await flush();
-    assert.equal(await dispatcher.dispatch(item), false);
-    assert.equal(warnings.some((msg) => msg.includes('quota exceeded late')), true);
-  } finally {
-    console.warn = originalWarn;
-  }
-});
 
 test('a submit that ends without starting or refusing releases the reservation for retry', async () => {
   let sends = 0;
@@ -263,6 +351,131 @@ test('a submit that ends without starting or refusing releases the reservation f
   assert.equal(await dispatcher.dispatch(item), false);
   assert.equal(await dispatcher.dispatch(item), false);
   assert.equal(sends, 2);
+});
+
+test('a restarted worker recovers a started occurrence only when no panel reports it active', async (t) => {
+  const previous = globalThis.chrome;
+  let store = {};
+  globalThis.chrome = { storage: { local: {
+    get: async (keys) => Object.fromEntries([keys].flat().filter((key) => key in store)
+      .map((key) => [key, structuredClone(store[key])])),
+    set: async (items) => { store = { ...store, ...structuredClone(items) }; },
+  } } };
+  t.after(() => { globalThis.chrome = previous; });
+
+  const scheduler = new SchedulerManager();
+  const savedAt = new Date(2026, 10, 6, 8);
+  const now = new Date(2026, 10, 6, 9);
+  await scheduler.saveShortcut({
+    id: 'daily-restart', command: '/daily-restart', prompt: 'daily',
+    schedule: { enabled: true, type: 'daily', time: '09:00' },
+  }, savedAt);
+  const [occurrence] = await scheduler.checkDueSchedules(now);
+  assert.equal(await scheduler.beginScheduledOccurrence(occurrence), true);
+  assert.equal(store.scheduledRunRecords[0].status, 'dispatching');
+  await scheduler.markScheduledOccurrenceAccepted(occurrence, now);
+  assert.equal(store.scheduledRunRecords[0].status, 'accepted');
+  await scheduler.markScheduledOccurrenceStarted(occurrence, now);
+  assert.equal(store.scheduledRunRecords[0].status, 'started');
+
+  const restarted = new SchedulerManager();
+  assert.deepEqual(await restarted.recoverScheduledRuns([occurrence]), []);
+  assert.equal(store.scheduledRunRecords[0].status, 'started');
+  assert.deepEqual(await restarted.checkDueSchedules(now), []);
+  assert.deepEqual(
+    (await restarted.checkDueSchedules(new Date(2026, 10, 7, 9))).map((item) => item.id),
+    ['daily-restart'],
+  );
+  const [interrupted] = await restarted.recoverScheduledRuns([]);
+  assert.equal(interrupted.status, 'interrupted');
+  assert.equal(store.scheduledRunRecords[0].status, 'interrupted');
+});
+
+test('a failed acceptance write leaves a recoverable reservation instead of replaying the occurrence', async (t) => {
+  const previous = globalThis.chrome;
+  let store = {};
+  let failNextWrite = false;
+  globalThis.chrome = { storage: { local: {
+    get: async (keys) => Object.fromEntries([keys].flat().filter((key) => key in store)
+      .map((key) => [key, structuredClone(store[key])])),
+    set: async (items) => {
+      if (failNextWrite) {
+        failNextWrite = false;
+        throw new Error('quota exceeded');
+      }
+      store = { ...store, ...structuredClone(items) };
+    },
+  } } };
+  t.after(() => { globalThis.chrome = previous; });
+
+  const scheduler = new SchedulerManager();
+  const savedAt = new Date(2026, 10, 6, 8);
+  const now = new Date(2026, 10, 6, 9);
+  await scheduler.saveShortcut({
+    id: 'daily-write-failure', command: '/daily-write-failure', prompt: 'daily',
+    schedule: { enabled: true, type: 'daily', time: '09:00' },
+  }, savedAt);
+  const [occurrence] = await scheduler.checkDueSchedules(now);
+  const dispatcher = createScheduledDispatcher({
+    onDispatching: (item) => scheduler.beginScheduledOccurrence(item),
+    onAccepted: (item) => scheduler.markScheduledOccurrenceAccepted(item, now),
+  });
+  dispatcher.addPanel(panel((_message, reply) => {
+    failNextWrite = true;
+    reply({ accepted: true });
+  }));
+
+  await assert.rejects(dispatcher.dispatch(occurrence), /quota exceeded/);
+  assert.equal(store.scheduledRunRecords[0].status, 'dispatching');
+  const restarted = new SchedulerManager();
+  assert.equal((await restarted.recoverScheduledRuns([]))[0].status, 'interrupted');
+  assert.deepEqual(await restarted.checkDueSchedules(now), []);
+  assert.deepEqual(
+    (await restarted.checkDueSchedules(new Date(2026, 10, 7, 9))).map((item) => item.id),
+    ['daily-write-failure'],
+  );
+});
+
+test('closing a panel after one-time acceptance but before loop start marks it interrupted without replay', async (t) => {
+  const previous = globalThis.chrome;
+  let store = {};
+  globalThis.chrome = { storage: { local: {
+    get: async (keys) => Object.fromEntries([keys].flat().filter((key) => key in store)
+      .map((key) => [key, structuredClone(store[key])])),
+    set: async (items) => { store = { ...store, ...structuredClone(items) }; },
+  } } };
+  t.after(() => { globalThis.chrome = previous; });
+
+  const scheduler = new SchedulerManager();
+  const savedAt = new Date(2026, 10, 6, 8);
+  const now = new Date(2026, 10, 6, 9);
+  await scheduler.saveShortcut({
+    id: 'once-close', command: '/once-close', prompt: 'once',
+    schedule: { enabled: true, type: 'once', date: '2026-11-06', time: '09:00' },
+  }, savedAt);
+  const [occurrence] = await scheduler.checkDueSchedules(now);
+  let submitCalls = 0;
+  const runner = createScheduledRunner({
+    locks: null,
+    submit: async (_prompt, options) => {
+      submitCalls += 1;
+      options.onAccepted();
+    },
+  });
+  const dispatcher = createScheduledDispatcher({
+    onDispatching: (item) => scheduler.beginScheduledOccurrence(item),
+    onAccepted: (item) => scheduler.markScheduledOccurrenceAccepted(item, now),
+  });
+  dispatcher.addPanel(panel((message, reply) => runner.run(message.shortcut, reply)));
+
+  assert.equal(await dispatcher.dispatch(occurrence), true);
+  assert.equal(store.scheduledRunRecords[0].status, 'accepted');
+  assert.equal(await scheduler.getShortcuts(now).then(([item]) => item.schedule.enabled), false);
+  const interrupted = await scheduler.interruptScheduledOccurrence(occurrence);
+  assert.equal(interrupted.status, 'interrupted');
+  assert.deepEqual(await scheduler.checkDueSchedules(now), []);
+  assert.equal(await dispatcher.dispatch(occurrence), false);
+  assert.equal(submitCalls, 1);
 });
 
 test('scheduledResultFilename uses agy-예약-<단축어>-<시각>.md and sanitizes unsafe characters', () => {
@@ -312,6 +525,7 @@ test('saveScheduledRunResult saves completed runs as history Markdown and skips 
     prepareExport: (value) => vault.redact(value),
     submit: async (_text, options) => {
       assert.equal(options.saveOnComplete, true);
+      options.onAccepted?.();
       options.onStarted?.();
       options.onFinished?.({ outcome: 'done', thread: sampleThread, hasSecret: false });
       return true;
@@ -326,6 +540,7 @@ test('saveScheduledRunResult saves completed runs as history Markdown and skips 
     saveOnComplete: true,
   }, resolve));
   assert.deepEqual(accepted, { accepted: true });
+  await flush();
   assert.equal(savedFiles.length, 1);
   assert.equal(savedFiles[0].filename, 'agy-예약-news-1700000005000.md');
   assert.equal(savedFiles[0].blob.type, 'text/markdown;charset=utf-8');

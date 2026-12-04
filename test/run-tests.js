@@ -15223,6 +15223,7 @@ async function testShortcutPlaceholdersSaveAndRunnerRendering() {
       locks: null,
       submit: async (prompt, opts) => {
         calls.push({ prompt, replayPath: opts.replayPath });
+        opts.onAccepted();
         opts.onStarted();
       },
     });
@@ -15309,6 +15310,7 @@ async function testTokenBudgetStoredAndPassedToScheduledRun() {
           maxTokens: opts.maxTokens,
           hasMaxTokens: Object.hasOwn(opts, 'maxTokens'),
         });
+        opts.onAccepted();
         opts.onStarted();
       },
     });
@@ -15377,6 +15379,7 @@ async function testCloseTabsOnSuccessStoredAndPassedToScheduledRun() {
           closeTabsOnSuccess: opts.closeTabsOnSuccess,
           hasCloseTabs: Object.hasOwn(opts, 'closeTabsOnSuccess'),
         });
+        opts.onAccepted();
         opts.onStarted();
       },
     });
@@ -15437,6 +15440,7 @@ async function testScheduledRunStartsBeforeMark() {
 
     const runner = createScheduledRunner({
       submit: async (prompt, opts) => {
+        opts.onAccepted();
         opts.onStarted();
         startedCalled = true;
         await runGate;
@@ -15615,7 +15619,13 @@ async function testScheduledRunOnlyExecutedOnceWithMultiplePanels() {
       postMessage(msg) {
         Promise.resolve().then(() => {
           behavior(msg, (reply) => {
-            for (const fn of [...messageListeners]) fn(reply);
+            const response = {
+              type: 'SCHEDULED_RUN_RESPONSE',
+              shortcutId: msg.shortcut.id,
+              occurrenceTimestamp: msg.shortcut.occurrenceTimestamp,
+              ...reply,
+            };
+            for (const fn of [...messageListeners]) fn(response);
           });
         });
       },
@@ -15829,6 +15839,7 @@ async function testScheduledRunLockPreventsConcurrentExecution() {
   const runner1 = createScheduledRunner({
     locks: mockLocks,
     submit: async (prompt, opts) => {
+      opts.onAccepted();
       opts.onStarted();
       runCount += 1;
       await barrier;
@@ -15839,6 +15850,7 @@ async function testScheduledRunLockPreventsConcurrentExecution() {
   const runner2 = createScheduledRunner({
     locks: mockLocks,
     submit: async (prompt, opts) => {
+      opts.onAccepted();
       opts.onStarted();
       runCount += 1;
       return true;

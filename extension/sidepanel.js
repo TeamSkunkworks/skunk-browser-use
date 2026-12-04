@@ -454,8 +454,32 @@ const mcpRuns = createMcpRunController({
   onStop: (loop) => stopAgentExecution(loop),
 });
 bridgeClient.onMcpDisconnect = () => mcpRuns.cancel();
+const activeScheduledRuns = new Map();
+let bgPort = null;
+
+function settleScheduledRun({ id, occurrenceTimestamp }) {
+  if (!activeScheduledRuns.delete(`${id}\u0000${occurrenceTimestamp}`)) return;
+  try {
+    bgPort?.postMessage({ type: 'SCHEDULED_RUN_SETTLED', shortcutId: id, occurrenceTimestamp });
+  } catch {}
+}
+
+function announceScheduledRun(item) {
+  const { id, occurrenceTimestamp } = item;
+  const key = `${id}\u0000${occurrenceTimestamp}`;
+  if (!Number.isSafeInteger(occurrenceTimestamp) || activeScheduledRuns.has(key)) return false;
+  const run = { shortcutId: id, occurrenceTimestamp, title: item.title || item.command };
+  activeScheduledRuns.set(key, run);
+  try {
+    bgPort?.postMessage({ type: 'SCHEDULED_RUN_ACTIVE', ...run });
+  } catch {}
+  return true;
+}
+
 const scheduledRunner = createScheduledRunner({
-  submit: (prompt, opts) => handleUserSubmit(prompt, { ...opts, silentRefusal: true }),
+  submit: (prompt, { onStarted, ...opts }) => handleUserSubmit(prompt, {
+    ...opts, onRunStarted: onStarted, silentRefusal: true,
+  }),
   validateOccurrence: (shortcut) => scheduler.validateScheduledOccurrence(shortcut),
   saveWatchDigest: (shortcutId, digest, watch) => scheduler.saveWatchDigest(shortcutId, digest, watch),
   beginWatchRun: (shortcutId, digest, watch, occurrenceTimestamp, previousDigest) =>
@@ -477,6 +501,11 @@ const scheduledRunner = createScheduledRunner({
   readWatchedText: (tabId, selector) => cdpController.withSession(tabId, (target) => cdpController.evaluate(target, watchTextExpression(selector))),
   downloadBlob,
   prepareExport: (value) => secretVault.redact(value),
+  onStarted: (item) => scheduler.markScheduledOccurrenceStarted(item),
+  onFinished: async (item, outcome) => {
+    await scheduler.finishScheduledOccurrence(item, outcome);
+    settleScheduledRun(item);
+  },
 });
 let runActive = false;
 let preparedStandby = false;
@@ -1611,6 +1640,7 @@ function prepareSubmitUI(goal, options) {
   currentTurnElements = turn;
 
   setRunningUI(true, { isScheduled: Boolean(options?.isScheduled) });
+  options?.onAccepted?.();
 
   return turn;
 }
@@ -1727,6 +1757,7 @@ async function executeAgentTurn(goal, turn, options, request) {
       conversationId: separateRun ? '' : request.conversationId,
       resume: resumed ? { history: resumed.history, step: resumed.step, historyRetry: resumed.historyRetry } : undefined,
       isScheduled,
+      onStarted: options?.onRunStarted,
       maxSteps,
       maxDurationMs,
       maxTokens,
@@ -3907,6 +3938,14 @@ function openScheduledHistory({ threadId = null, view, historyNotice } = {}) {
 
 async function renderShortcutsList(focusScheduleId, watchResult) {
   const list = await scheduler.getShortcuts();
+  const runRecords = await scheduler.getScheduledRunRecords();
+  const latestRuns = new Map();
+  for (const record of runRecords) {
+    const previous = latestRuns.get(record.id);
+    if (!previous || record.occurrenceTimestamp > previous.occurrenceTimestamp) {
+      latestRuns.set(record.id, record);
+    }
+  }
   savedShortcutsList.innerHTML = '';
   const watchItem = watchResult && list.find((item) => item.id === watchResult.shortcutId && item.schedule?.type === 'watch');
   if (watchResult && !watchItem) {
@@ -3948,6 +3987,13 @@ async function renderShortcutsList(focusScheduleId, watchResult) {
     };
 
     savedShortcutsList.appendChild(row);
+    if (latestRuns.get(item.id)?.status === 'interrupted') {
+      const notice = document.createElement('div');
+      notice.className = 'shortcut-watch-detail';
+      notice.setAttribute('role', 'status');
+      notice.textContent = t('sched.runInterrupted');
+      row.querySelector('.shortcut-main').append(notice);
+    }
     const toggle = row.querySelector('input');
     if (item === watchItem) {
       const { url, phrase, selector, condition } = item.schedule;
@@ -4960,7 +5006,6 @@ function setupBackgroundCommunication() {
       refreshHistorySummary();
     }
   });
-  let bgPort = null;
   function connectBackgroundPort() {
     if (!chrome.runtime?.connect) return;
     try {
@@ -4979,11 +5024,14 @@ function setupBackgroundCommunication() {
         if (message?.type === 'FOCUS_PROMPT') promptInput.focus();
         if (message?.type === 'FILL_CONTEXT_GOAL') fillContextGoal(message);
         if (message?.type === 'TRIGGER_SCHEDULED_RUN' && message.shortcut) {
+          const tracked = announceScheduledRun(message.shortcut);
           scheduledRunner.run(message.shortcut, (resp) => {
+            if (tracked && !resp.accepted) settleScheduledRun(message.shortcut);
             try {
               bgPort?.postMessage({
                 type: 'SCHEDULED_RUN_RESPONSE',
                 shortcutId: message.shortcut.id,
+                occurrenceTimestamp: message.shortcut.occurrenceTimestamp,
                 ...resp,
               });
             } catch {}
@@ -4999,6 +5047,9 @@ function setupBackgroundCommunication() {
         bgPort = null;
         setTimeout(connectBackgroundPort, 1000);
       });
+      for (const run of activeScheduledRuns.values()) {
+        bgPort.postMessage({ type: 'SCHEDULED_RUN_ACTIVE', ...run });
+      }
       try {
         bgPort.postMessage({ type: 'SCHEDULED_HISTORY_READY' });
       } catch {}

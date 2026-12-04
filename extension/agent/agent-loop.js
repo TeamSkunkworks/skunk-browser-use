@@ -1256,7 +1256,7 @@ export class AgentLoop {
     this.abortController = new AbortController();
     this.safeStatus = 'starting';
     this.finalMetricsRef = null;
-    const { isScheduled, maxSteps, maxDurationMs } = options;
+    const { isScheduled, maxSteps, maxDurationMs, onStarted } = options;
     const controller = this.abortController;
     const assertActive = () => this.assertRunTimeRemaining(controller.signal);
     this.cdpController.runAssertActive = assertActive;
@@ -1274,7 +1274,8 @@ export class AgentLoop {
     if (maxSteps !== undefined) this.maxSteps = maxSteps != null ? maxSteps : (this.isScheduled ? 30 : 50);
     if (maxDurationMs !== undefined) this.maxDurationMs = maxDurationMs != null ? maxDurationMs : (this.isScheduled ? 300000 : 900000);
     try {
-      if (options.onExecutionStarted) await options.onExecutionStarted();
+      await onStarted?.();
+      if (!this.isStopped) await options.onExecutionStarted?.();
       const executionStarted = !this.isStopped;
       const result = executionStarted
         ? await this.runLoop(options).catch((error) => {

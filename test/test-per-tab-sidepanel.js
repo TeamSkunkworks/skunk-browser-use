@@ -524,7 +524,7 @@ test('reconnecting side panels receive a due occurrence one at a time without a 
       if (accepted) runs += 1;
       replies.push(accepted);
       void port.onMessage.dispatch({
-        type: 'SCHEDULED_RUN_RESPONSE', shortcutId: shortcut.id, accepted,
+        type: 'SCHEDULED_RUN_RESPONSE', shortcutId: shortcut.id, occurrenceTimestamp: shortcut.occurrenceTimestamp, accepted,
         ...(accepted ? {} : { reason: 'locked_by_another_panel' }),
       });
     };
@@ -543,8 +543,128 @@ test('reconnecting side panels receive a due occurrence one at a time without a 
   contexts = [];
   await save('closed');
   await check();
-  assert.strictEqual(notifications.length, 1);
+  assert.strictEqual(notifications.length, 2);
   assert.strictEqual(runs, 1);
+});
+
+for (const resolution of ['accept', 'refuse', 'disconnect', 'other occurrence']) {
+  test(`background handles a dispatch timeout with panel inventory: ${resolution}`, async (t) => {
+    const previous = globalThis.chrome;
+    const chromeMock = installChromeMock();
+    t.after(() => { globalThis.chrome = previous; });
+    const now = new Date(2026, 10, 6, 9);
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now });
+    const notifications = [];
+    chromeMock.runtime.getContexts = async () => [{ contextType: 'SIDE_PANEL' }, { contextType: 'SIDE_PANEL' }];
+    chromeMock.runtime.getURL = (filename) => filename;
+    chromeMock.notifications = { create: async (_id, notification) => notifications.push(notification) };
+    await import(`${BACKGROUND_URL}?schedule-timeout=${resolution}`);
+
+    const scheduler = new SchedulerManager();
+    await scheduler.saveShortcut({
+      id: 'slow', command: '/slow', prompt: 'slow',
+      schedule: { enabled: true, type: 'daily', time: '09:00' },
+    }, new Date(2026, 10, 6, 8));
+    const check = () => new Promise((resolve) => {
+      chromeMock.runtime.onMessage.dispatch({ type: 'CHECK_SCHEDULES_NOW' }, {}, resolve);
+    });
+    const port = createPort('agy-sidepanel-101');
+    const fallback = createPort('agy-sidepanel-202');
+    const sent = Promise.withResolvers();
+    port.postMessage = ({ shortcut }) => sent.resolve(shortcut);
+    await chromeMock.runtime.onConnect.dispatch(port);
+    await chromeMock.runtime.onConnect.dispatch(fallback);
+    const checking = check();
+    const item = await sent.promise;
+    const occurrence = { shortcutId: item.id, occurrenceTimestamp: item.occurrenceTimestamp };
+    await port.onMessage.dispatch({
+      type: 'SCHEDULED_RUN_ACTIVE', ...occurrence,
+      occurrenceTimestamp: item.occurrenceTimestamp + (resolution === 'other occurrence' ? 60_000 : 0),
+    });
+    t.mock.timers.tick(30_000);
+    await checking;
+    const status = async () => (await scheduler.getScheduledRunRecords())[0].status;
+    if (resolution === 'other occurrence') {
+      assert.equal(await status(), 'interrupted');
+      assert.equal(notifications.length, 1);
+    } else {
+      assert.equal(await status(), 'dispatching');
+      assert.deepStrictEqual(notifications, []);
+      if (resolution === 'disconnect') {
+        await port.onDisconnect.dispatch();
+        assert.equal(await status(), 'interrupted');
+        assert.equal(notifications.length, 1);
+      } else {
+        const accepted = resolution === 'accept';
+        if (!accepted) await port.onMessage.dispatch({ type: 'SCHEDULED_RUN_SETTLED', ...occurrence });
+        await port.onMessage.dispatch({ type: 'SCHEDULED_RUN_RESPONSE', ...occurrence, accepted });
+        await new Promise(setImmediate);
+        assert.equal(await status(), accepted ? 'accepted' : 'refused');
+        assert.deepStrictEqual(notifications, []);
+      }
+    }
+    assert.deepStrictEqual(fallback.posted, []);
+  });
+}
+
+test('worker restart waits for the panel inventory before interrupting unclaimed occurrences', async (t) => {
+  const previous = globalThis.chrome;
+  const chromeMock = installChromeMock();
+  t.after(() => { globalThis.chrome = previous; });
+  const now = new Date(2026, 10, 6, 9);
+  t.mock.timers.enable({ apis: ['Date'], now });
+  const notifications = [];
+  chromeMock.runtime.getContexts = async () => [{ contextType: 'SIDE_PANEL' }];
+  chromeMock.runtime.getURL = (filename) => filename;
+  chromeMock.notifications = { create: async (_id, notification) => notifications.push(notification) };
+
+  const scheduler = new SchedulerManager();
+  const statuses = ['dispatching', 'accepted', 'started'];
+  for (const status of statuses) {
+    for (const owner of ['live', 'missing']) {
+      const id = `${owner}-${status}`;
+      await scheduler.saveShortcut({
+        id, command: `/${id}`, prompt: id,
+        schedule: { enabled: true, type: 'daily', time: '09:00' },
+      }, new Date(2026, 10, 6, 8));
+    }
+  }
+  const occurrences = await scheduler.checkDueSchedules(now);
+  const initial = new Map();
+  for (const item of occurrences) {
+    const status = statuses.find((value) => item.id.endsWith(value));
+    initial.set(item.id, status);
+    assert.equal(await scheduler.beginScheduledOccurrence(item), true);
+    if (status !== 'dispatching') await scheduler.markScheduledOccurrenceAccepted(item, now);
+    if (status === 'started') await scheduler.markScheduledOccurrenceStarted(item, now);
+  }
+
+  const records = async () => new Map((await scheduler.getScheduledRunRecords()).map(({ id, status }) => [id, status]));
+  const check = () => new Promise((resolve) => {
+    chromeMock.runtime.onMessage.dispatch({ type: 'CHECK_SCHEDULES_NOW' }, {}, resolve);
+  });
+  await import(`${BACKGROUND_URL}?schedule-active-recovery`);
+  await check();
+  assert.deepStrictEqual(await records(), initial);
+  assert.deepStrictEqual(notifications, []);
+
+  const port = createPort('agy-sidepanel-101');
+  await chromeMock.runtime.onConnect.dispatch(port);
+  await check();
+  assert.deepStrictEqual(await records(), initial);
+  assert.deepStrictEqual(notifications, []);
+
+  for (const item of occurrences.filter(({ id }) => id.startsWith('live-'))) {
+    await port.onMessage.dispatch({
+      type: 'SCHEDULED_RUN_ACTIVE', shortcutId: item.id, occurrenceTimestamp: item.occurrenceTimestamp,
+    });
+  }
+  await port.onMessage.dispatch({ type: 'SCHEDULED_HISTORY_READY' });
+  await check();
+  for (const status of statuses) initial.set(`missing-${status}`, 'interrupted');
+  assert.deepStrictEqual(await records(), initial);
+  assert.equal(notifications.length, statuses.length);
+  assert.deepStrictEqual(port.posted, []);
 });
 
 test('default side panel disconnect cleans inactive scheduled-watch owners', async (t) => {
@@ -586,7 +706,6 @@ test('default side panel disconnect cleans inactive scheduled-watch owners', asy
     { tabId: 2002, ownerTabId: 202 },
   ]);
 });
-
 
 for (const hasExistingAlarm of [true, false]) {
   test(`worker restart ${hasExistingAlarm ? 'preserves the scheduled alarm' : 'recreates a missing alarm once'}`, async () => {

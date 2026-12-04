@@ -17,6 +17,10 @@ const WATCH_MIN_INTERVAL_MINUTES = 15;
 const WATCH_MODES = ['notify', 'run'];
 const WATCH_SELECTOR_MAX = 200;
 const WATCH_CONDITION_KINDS = ['lte', 'gte', 'absent'];
+const SCHEDULED_RUNS_KEY = 'scheduledRunRecords';
+const SCHEDULED_RUNS_LIMIT = 500;
+const SCHEDULED_RUN_STATUSES = new Set(['dispatching', 'accepted', 'started', 'completed', 'failed', 'stopped', 'interrupted', 'refused']);
+const ACTIVE_SCHEDULED_RUN_STATUSES = new Set(['dispatching', 'accepted', 'started']);
 
 export function positiveTokenBudget(value) {
   if (value == null || value === '') return null;
@@ -74,6 +78,41 @@ function assignResultSchema(record, shortcut) {
 
 function toMillis(d) {
   return d instanceof Date ? d.getTime() : (typeof d === 'number' ? d : Date.now());
+}
+
+function scheduledRunKey(item) {
+  if (typeof item?.id !== 'string' || !item.id || !Number.isSafeInteger(item.occurrenceTimestamp) || item.occurrenceTimestamp <= 0) {
+    return null;
+  }
+  return `${item.id}\u0000${item.occurrenceTimestamp}`;
+}
+
+function scheduledRunRecords(value) {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((record) => {
+    if (typeof record?.id !== 'string' || !record.id || !Number.isSafeInteger(record.occurrenceTimestamp) || record.occurrenceTimestamp <= 0) {
+      return [];
+    }
+    const status = SCHEDULED_RUN_STATUSES.has(record.status) ? record.status : 'interrupted';
+    return [{ ...record, status }];
+  });
+}
+
+function boundedScheduledRunRecords(records) {
+  const active = records.filter((record) => ACTIVE_SCHEDULED_RUN_STATUSES.has(record.status));
+  const settled = records.filter((record) => !ACTIVE_SCHEDULED_RUN_STATUSES.has(record.status));
+  return [...settled.slice(-SCHEDULED_RUNS_LIMIT), ...active];
+}
+
+function advanceScheduledCursor(shortcuts, record, timestamp) {
+  const shortcut = shortcuts.find((item) => item.id === record.id);
+  if (!shortcut?.schedule
+    || (record.shortcutCreatedAt != null && shortcut.createdAt !== record.shortcutCreatedAt)
+    || (record.shortcutUpdatedAt != null && shortcut.updatedAt !== record.shortcutUpdatedAt)) return false;
+  const lastRun = Number.isFinite(shortcut.schedule.lastRunTimestamp) ? shortcut.schedule.lastRunTimestamp : -Infinity;
+  if (timestamp > lastRun) shortcut.schedule.lastRunTimestamp = timestamp;
+  if (shortcut.schedule.type === 'once') shortcut.schedule.enabled = false;
+  return true;
 }
 
 function getEffectiveDay(year, month, target) {
@@ -596,6 +635,135 @@ export class SchedulerManager {
     if (typeof chrome !== 'undefined' && chrome.storage?.local) {
       await chrome.storage.local.set({ savedShortcuts: list });
     }
+  }
+
+  async getScheduledRunRecords() {
+    const storage = globalThis.chrome?.storage?.local;
+    if (!storage) return [];
+    return this.withShortcutLock(async () => {
+      const data = await storage.get(SCHEDULED_RUNS_KEY);
+      return scheduledRunRecords(data[SCHEDULED_RUNS_KEY]);
+    });
+  }
+
+  async beginScheduledOccurrence(item) {
+    const key = scheduledRunKey(item);
+    const storage = globalThis.chrome?.storage?.local;
+    if (!key || !storage) return false;
+    return this.withShortcutLock(async () => {
+      const data = await storage.get(SCHEDULED_RUNS_KEY);
+      const records = scheduledRunRecords(data[SCHEDULED_RUNS_KEY]);
+      const index = records.findIndex((record) => scheduledRunKey(record) === key);
+      const previous = index < 0 ? null : records[index];
+      if (previous && previous.status !== 'refused') return false;
+      const record = {
+        id: item.id,
+        occurrenceTimestamp: item.occurrenceTimestamp,
+        title: item.title || item.command || item.id,
+        status: 'dispatching',
+        attempts: (previous?.attempts || 0) + 1,
+        shortcutCreatedAt: item.createdAt ?? null,
+        shortcutUpdatedAt: item.updatedAt ?? null,
+        updatedAt: Date.now(),
+      };
+      if (index < 0) records.push(record);
+      else records[index] = record;
+      await storage.set({ [SCHEDULED_RUNS_KEY]: boundedScheduledRunRecords(records) });
+      return true;
+    });
+  }
+
+  async mutateScheduledOccurrence(item, transition, cursorTimestamp) {
+    const key = scheduledRunKey(item);
+    const storage = globalThis.chrome?.storage?.local;
+    if (!key || !storage) return null;
+    return this.withShortcutLock(async () => {
+      const data = await storage.get([SCHEDULED_RUNS_KEY, 'savedShortcuts']);
+      const records = scheduledRunRecords(data[SCHEDULED_RUNS_KEY]);
+      const index = records.findIndex((record) => scheduledRunKey(record) === key);
+      if (index < 0) return null;
+      const current = records[index];
+      const status = transition(current);
+      if (!status) return null;
+      const record = { ...current, status, updatedAt: Date.now() };
+      records[index] = record;
+      const changes = { [SCHEDULED_RUNS_KEY]: boundedScheduledRunRecords(records) };
+      if (Number.isSafeInteger(cursorTimestamp) && cursorTimestamp > 0) {
+        const shortcuts = (data.savedShortcuts || []).map((shortcut) => ({
+          ...shortcut,
+          ...(shortcut.schedule ? { schedule: { ...shortcut.schedule } } : {}),
+        }));
+        if (advanceScheduledCursor(shortcuts, record, cursorTimestamp)) changes.savedShortcuts = shortcuts;
+      }
+      await storage.set(changes);
+      return record;
+    });
+  }
+
+  markScheduledOccurrenceRefused(item) {
+    return this.mutateScheduledOccurrence(item, (record) => record.status === 'dispatching' ? 'refused' : null);
+  }
+
+  markScheduledOccurrenceAccepted(item, now = new Date()) {
+    return this.mutateScheduledOccurrence(item, (record) => {
+      if (['completed', 'failed', 'stopped'].includes(record.status)) return null;
+      if (record.status === 'started' || record.status === 'interrupted') return record.status;
+      return 'accepted';
+    }, toMillis(now));
+  }
+
+  markScheduledOccurrenceStarted(item, now = new Date()) {
+    return this.mutateScheduledOccurrence(item, (record) => {
+      if (['completed', 'failed', 'stopped'].includes(record.status)) return null;
+      return 'started';
+    }, toMillis(now));
+  }
+
+  finishScheduledOccurrence(item, outcome, now = new Date()) {
+    return this.mutateScheduledOccurrence(item, (record) => {
+      if (['completed', 'failed', 'stopped'].includes(record.status)) return null;
+      if (outcome === 'done' || outcome === 'changed') return 'completed';
+      if (outcome === 'stopped' || outcome === 'paused') return 'stopped';
+      return 'failed';
+    }, toMillis(now));
+  }
+
+  interruptScheduledOccurrence(item) {
+    return this.mutateScheduledOccurrence(item, (record) => (
+      ACTIVE_SCHEDULED_RUN_STATUSES.has(record.status) ? 'interrupted' : null
+    ), item?.occurrenceTimestamp);
+  }
+
+  async recoverScheduledRuns(activeRuns) {
+    const activeRunKeys = new Set(activeRuns.map(scheduledRunKey).filter(Boolean));
+    const storage = globalThis.chrome?.storage?.local;
+    if (!storage) return [];
+    return this.withShortcutLock(async () => {
+      const data = await storage.get([SCHEDULED_RUNS_KEY, 'savedShortcuts']);
+      const records = scheduledRunRecords(data[SCHEDULED_RUNS_KEY]);
+      const shortcuts = (data.savedShortcuts || []).map((shortcut) => ({
+        ...shortcut,
+        ...(shortcut.schedule ? { schedule: { ...shortcut.schedule } } : {}),
+      }));
+      const recovered = [];
+      const now = Date.now();
+      for (let index = 0; index < records.length; index += 1) {
+        const record = records[index];
+        if (!ACTIVE_SCHEDULED_RUN_STATUSES.has(record.status)
+          || activeRunKeys.has(scheduledRunKey(record))) continue;
+        const interrupted = { ...record, status: 'interrupted', updatedAt: now };
+        records[index] = interrupted;
+        advanceScheduledCursor(shortcuts, interrupted, record.occurrenceTimestamp);
+        recovered.push(interrupted);
+      }
+      if (recovered.length > 0) {
+        await storage.set({
+          [SCHEDULED_RUNS_KEY]: boundedScheduledRunRecords(records),
+          savedShortcuts: shortcuts,
+        });
+      }
+      return recovered;
+    });
   }
 
   async saveWatchDigest(shortcutId, digest, watch) {

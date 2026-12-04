@@ -64,7 +64,11 @@ export function saveScheduledRunResult({
 export function createScheduledDispatcher({
   connectedPanels = new Set(),
   timeoutMs = 30000,
+  onDispatching = () => true,
+  isActive = () => false,
   onAccepted = () => {},
+  onRefused = () => {},
+  onUncertain = () => {},
 } = {}) {
   const pendingIds = new Set();
 
@@ -83,54 +87,82 @@ export function createScheduledDispatcher({
     return connectedPanels.size > 0;
   }
 
-  function dispatchRequest(item, send, subscribe = () => () => {}) {
-    pendingIds.add(item.id);
+  function dispatchRequest(item, port, send, subscribe = () => () => {}) {
+    const pendingId = item.occurrenceTimestamp == null
+      ? item.id
+      : `${item.id}\u0000${item.occurrenceTimestamp}`;
+    pendingIds.add(pendingId);
     return new Promise((resolve, reject) => {
       let responded = false;
       let timer = null;
       let unsubscribe = () => {};
 
-      const finish = (accepted) => {
+      const finish = (accepted, uncertain = false) => {
         if (responded) return;
         responded = true;
         clearTimeout(timer);
         unsubscribe();
-        if (!accepted) {
-          pendingIds.delete(item.id);
-          resolve(false);
-          return;
-        }
-        Promise.resolve().then(() => onAccepted(item)).then(() => {
-          pendingIds.delete(item.id);
-          resolve(true);
+        Promise.resolve().then(() => {
+          if (accepted) return onAccepted(item, port);
+          return uncertain ? onUncertain(item, port) : onRefused(item, port);
+        }).then(() => {
+          pendingIds.delete(pendingId);
+          resolve(uncertain ? null : accepted);
         }).catch((err) => {
           console.warn(`[ScheduledDispatcher] Failed to record scheduled run (${item.id}):`, err?.message || err);
           reject(err);
         });
       };
 
-      if (timeoutMs > 0) {
-        timer = setTimeout(() => resolve(null), timeoutMs);
-      }
-      unsubscribe = subscribe(finish);
-      try {
-        send(finish);
-      } catch {
-        finish(false);
-      }
+      const handleMissingResponse = () => {
+        if (!responded && connectedPanels.has(port) && isActive(item, port)) {
+          resolve(null);
+          return;
+        }
+        finish(false, true);
+      };
+
+      const start = async () => {
+        try {
+          if (await onDispatching(item, port) === false) {
+            pendingIds.delete(pendingId);
+            resolve(null);
+            return;
+          }
+          if (timeoutMs > 0) {
+            timer = setTimeout(() => {
+              timer = null;
+              handleMissingResponse();
+            }, timeoutMs);
+          }
+          unsubscribe = subscribe(finish);
+          try {
+            send(finish);
+          } catch {
+            handleMissingResponse();
+          }
+        } catch (err) {
+          pendingIds.delete(pendingId);
+          reject(err);
+        }
+      };
+
+      start();
     });
   }
 
   function dispatchToPort(port, item) {
-    return dispatchRequest(item, () => {
+    return dispatchRequest(item, port, () => {
       port.postMessage({ type: 'TRIGGER_SCHEDULED_RUN', shortcut: item });
     }, (finish) => {
       const onMsg = (msg) => {
-        if (msg?.type === 'SCHEDULED_RUN_RESPONSE' && msg.shortcutId === item.id) {
+        if (msg?.type === 'SCHEDULED_RUN_RESPONSE'
+          && msg.shortcutId === item.id
+          && (item.occurrenceTimestamp == null || msg.occurrenceTimestamp === item.occurrenceTimestamp)) {
           finish(Boolean(msg.accepted));
         }
       };
-      const onDis = () => finish(false);
+      const onDis = () => finish(false, true);
       port?.onMessage?.addListener?.(onMsg);
       port?.onDisconnect?.addListener?.(onDis);
       return () => {
@@ -141,7 +173,10 @@ export function createScheduledDispatcher({
   }
 
   async function dispatch(item) {
-    if (pendingIds.has(item.id)) return false;
+    const pendingId = item.occurrenceTimestamp == null
+      ? item.id
+      : `${item.id}\u0000${item.occurrenceTimestamp}`;
+    if (pendingIds.has(pendingId)) return false;
     for (const port of Array.from(connectedPanels)) {
       const accepted = await dispatchToPort(port, item);
       if (accepted) return true;
@@ -158,7 +193,6 @@ export function createScheduledDispatcher({
     connectedPanels,
   };
 }
-
 export function createScheduledRunner({
   submit,
   validateOccurrence,
@@ -173,6 +207,9 @@ export function createScheduledRunner({
   tabs = globalThis.chrome?.tabs,
   downloadBlob,
   prepareExport = (value) => value,
+  onAccepted = () => {},
+  onStarted = () => {},
+  onFinished = () => {},
   notifyWatchResult = notifyScheduledRunFinished,
 } = {}) {
   const runningIds = new Set();
@@ -192,11 +229,25 @@ export function createScheduledRunner({
   async function executeTask(shortcut, shortcutId, callback, tabId) {
     runningIds.add(shortcutId);
     let responded = false;
+    let accepted = false;
+    let finished = false;
     const reply = (res) => {
       if (!responded) {
         responded = true;
         callback?.(res);
       }
+    };
+    const accept = () => {
+      if (accepted) return;
+      accepted = true;
+      onAccepted(shortcut);
+      reply({ accepted: true });
+    };
+    const markStarted = () => onStarted(shortcut);
+    const finish = async (outcome) => {
+      if (finished) return;
+      finished = true;
+      await onFinished(shortcut, outcome);
     };
 
     try {
@@ -213,20 +264,26 @@ export function createScheduledRunner({
         throw new Error(resolved.error);
       }
       if (shortcut.schedule?.type === 'watch') {
-        reply({ accepted: true });
-        await checkWatch(shortcut, shortcutId, resolved.text, tabId);
+        accept();
+        await checkWatch(shortcut, shortcutId, resolved.text, tabId, {
+          onStarted: markStarted,
+          onFinished: finish,
+        });
         return true;
       }
       await submitScheduledRun(shortcut, shortcutId, resolved.text, {
-        onStarted: () => reply({ accepted: true }),
+        onAccepted: accept,
+        onStarted: markStarted,
+        onFinished: finish,
         onRefused: (reason) => {
           runningIds.delete(shortcutId);
           reply({ accepted: false, reason });
         },
       });
-      reply({ accepted: false, reason: 'not_started' });
-      return false;
+      if (!accepted) reply({ accepted: false, reason: 'not_started' });
+      return accepted;
     } catch (err) {
+      if (accepted && !finished) await finish('error').catch(() => {});
       runningIds.delete(shortcutId);
       reply({ accepted: false, reason: err?.message || 'error' });
       return false;
@@ -235,7 +292,13 @@ export function createScheduledRunner({
     }
   }
 
-  async function submitScheduledRun(shortcut, shortcutId, text, { onStarted, onExecutionStarted, onRefused, allowReplay = true }) {
+  async function submitScheduledRun(shortcut, shortcutId, text, {
+    onAccepted,
+    onStarted,
+    onExecutionStarted,
+    onFinished: reportFinished,
+    onRefused,
+  }, { reportOutcome = true, allowReplay = true } = {}) {
     const candidateReplayPath = allowReplay && shortcut.replayPath && !shortcut.resultSchema ? shortcut.replayPath : null;
     const replayInputs = candidateReplayPath
       ? shortcutReplayInputs(shortcut.prompt, {}, replayInputSlots(candidateReplayPath))
@@ -244,26 +307,34 @@ export function createScheduledRunner({
     const maxTokens = positiveTokenBudget(shortcut.maxTokens);
     const closeTabsOnSuccess = shortcut.closeTabsOnSuccess === true;
     let finishedRun = null;
-    const result = await submit(text, {
-      isScheduled: true,
-      ...(maxTokens ? { maxTokens } : {}),
-      ...(closeTabsOnSuccess ? { closeTabsOnSuccess: true } : {}),
-      ...(shortcut.allowRisky === true ? { allowRisky: true } : {}),
-      notifyOnChangeOnly: shortcut.notifyOnChangeOnly === true,
-      saveOnComplete: shortcut.saveOnComplete === true,
-      ...(replayPath ? { replayPath, replayInputs } : {}),
-      ...(shortcut.resultSchema ? { resultSchema: shortcut.resultSchema } : {}),
-      shortcutId,
-      shortcutTitle: shortcut.title || shortcut.command,
-      onStarted,
-      onExecutionStarted,
-      onRefused,
-      onFinished: (info) => {
-        finishedRun = info;
-      },
-    });
+    let result;
+    try {
+      result = await submit(text, {
+        isScheduled: true,
+        ...(maxTokens ? { maxTokens } : {}),
+        ...(closeTabsOnSuccess ? { closeTabsOnSuccess: true } : {}),
+        ...(shortcut.allowRisky === true ? { allowRisky: true } : {}),
+        notifyOnChangeOnly: shortcut.notifyOnChangeOnly === true,
+        saveOnComplete: shortcut.saveOnComplete === true,
+        ...(replayPath ? { replayPath, replayInputs } : {}),
+        ...(shortcut.resultSchema ? { resultSchema: shortcut.resultSchema } : {}),
+        shortcutId,
+        shortcutTitle: shortcut.title || shortcut.command,
+        onAccepted,
+        onStarted,
+        onExecutionStarted,
+        onRefused,
+        onFinished: (info) => {
+          finishedRun = info;
+        },
+      });
+    } catch (err) {
+      if (reportOutcome && finishedRun) await reportFinished(finishedRun.outcome);
+      throw err;
+    }
     const completed = finishedRun ?? (result && typeof result === 'object' ? result : null);
     if (completed) {
+      if (reportOutcome) await reportFinished(completed.outcome);
       saveScheduledRunResult({
         shortcut,
         outcome: completed.outcome,
@@ -273,15 +344,17 @@ export function createScheduledRunner({
         prepareExport,
       });
     }
-    return result;
+    return result === false ? false : completed ?? result;
   }
 
-  async function checkWatch(shortcut, shortcutId, promptText, tabId) {
+  async function checkWatch(shortcut, shortcutId, promptText, tabId, { onStarted, onFinished }) {
     const notifyWatch = (outcome, watchReason) => notifyWatchResult({
       shortcutId, title: shortcut.title || shortcut.command, outcome, watchReason, tabId, watchCheck: true,
     });
     const watch = shortcut.schedule;
+    let outcome = 'done';
     try {
+      await onStarted();
       const { digest, kept } = await readWatchedSnapshot({
         url: watch.url,
         phrase: watch.phrase,
@@ -303,6 +376,7 @@ export function createScheduledRunner({
       }
       if (conditionStatus === 'undetermined') {
         const watchReason = watch.condition.kind === 'lte' ? 'number_lte' : 'number_gte';
+        outcome = 'error';
         if ((await notifyWatch('error', watchReason)) !== false) {
           await saveWatchDigest(shortcutId, digest, watch);
         }
@@ -317,25 +391,32 @@ export function createScheduledRunner({
       const occurrenceTimestamp = shortcut.occurrenceTimestamp;
       if (!(await beginWatchRun?.(shortcutId, digest, watch, occurrenceTimestamp, shortcut.lastDigest))) return;
       let started = false;
+      let completed;
       try {
-        const result = await submitScheduledRun(shortcut, shortcutId, `${promptText}\n\n감시 대상 페이지 주소: ${watch.url}`, {
-          allowReplay: false,
+        completed = await submitScheduledRun(shortcut, shortcutId, `${promptText}\n\n감시 대상 페이지 주소: ${watch.url}`, {
           onExecutionStarted: async () => {
             if (!(await markWatchRunExecutionStarted?.(shortcutId, watch, occurrenceTimestamp))) {
               throw new Error('watch_run_not_recorded');
             }
             started = true;
           },
-        });
+        }, { reportOutcome: false, allowReplay: false });
 
-        if (result === false) started = false;
+        if (completed === false) started = false;
       } finally {
         await finishWatchRun?.(shortcutId, watch, occurrenceTimestamp, started);
       }
-      if (!started) await notifyWatch('error', 'refused');
+      if (started && completed?.outcome) outcome = completed.outcome;
+      if (!started) {
+        outcome = 'error';
+        await notifyWatch('error', 'refused');
+      }
     } catch (error) {
+      outcome = 'error';
       console.warn('[ScheduledWatch] Check failed:', error?.message || error);
       await notifyWatch('error', error?.watchReason);
+    } finally {
+      await onFinished(outcome);
     }
   }
 
@@ -382,6 +463,7 @@ export function createScheduledRunner({
     runningIds,
   };
 }
+
 
 export function notifyScheduledRunFinished({ shortcutId, title, outcome, threadId = null, tabId = null, notifyOnChangeOnly = false, comparisonStatus = 'unavailable', watchReason, historyNotice, watchCheck }) {
   const runtime = globalThis.chrome?.runtime;
