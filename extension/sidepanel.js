@@ -1765,6 +1765,7 @@ async function executeAgentTurn(goal, turn, options, request) {
       renderInThreadError(reply.text, turn, { outcome: reply.outcome, canContinue, resumeTab, mcp, mcpGoal: options.mcpGoal });
     }
     options?.onComplete?.(reply);
+    return result.executionStarted;
   } catch (err) {
     const outcome = loop?.isStopped ? (loop.stopOutcome || 'stopped') : (err.outcome || 'error');
     renderInThreadError(err.message, turn, { outcome });
@@ -2106,8 +2107,8 @@ async function prepareAgentSubmit(rawGoal, draft, selectedTabId, options, reques
   if (submitStopped(request, options)) return false;
   runActive = true;
   const turn = prepareSubmitUI(goal, { ...options, attachments, consumeDraft });
-  await executeAgentTurn(goal, turn, { ...options, allowedHosts, attachments, replayPath, replayInputs, resultSchema }, request);
-  return true;
+  const executionStarted = await executeAgentTurn(goal, turn, { ...options, allowedHosts, attachments, replayPath, replayInputs, resultSchema }, request);
+  return executionStarted !== false;
 }
 
 function pauseCurrentExecution() {

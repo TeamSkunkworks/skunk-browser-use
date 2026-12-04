@@ -1252,12 +1252,15 @@ export class AgentLoop {
     if (maxDurationMs !== undefined) this.maxDurationMs = maxDurationMs != null ? maxDurationMs : (this.isScheduled ? 300000 : 900000);
     try {
       if (options.onExecutionStarted) await options.onExecutionStarted();
-      const result = await this.runLoop(options).catch((error) => {
-        if (error instanceof RunTimeLimitError) return this.stopForRunTimeLimit();
-        if (this.isStopped) return { success: false, outcome: this.stopOutcome, reason: this.stopReason || '작업이 중지되었습니다.' };
-        throw error;
-      });
-      const reply = this.secretVault.redact({ ...result, metrics: this.runMetrics() });
+      const executionStarted = !this.isStopped;
+      const result = executionStarted
+        ? await this.runLoop(options).catch((error) => {
+          if (error instanceof RunTimeLimitError) return this.stopForRunTimeLimit();
+          if (this.isStopped) return { success: false, outcome: this.stopOutcome, reason: this.stopReason || '작업이 중지되었습니다.' };
+          throw error;
+        })
+        : { success: false, outcome: this.stopOutcome, reason: this.stopReason || '작업이 중지되었습니다.' };
+      const reply = this.secretVault.redact({ ...result, executionStarted, metrics: this.runMetrics() });
       this.finalMetricsRef = reply.metrics;
       if (!result.success) reply.outcome = result.outcome || 'error';
       return reply;
