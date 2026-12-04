@@ -1,11 +1,9 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { bootstrapMerge } from '../scripts/bootstrap-merge-pr.js';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
   createGhClient,
@@ -19,7 +17,6 @@ import {
   parseArgs,
   requiredChecks,
   runMerge,
-  spawnTrustedChecker,
   workflowContract,
 } from '../scripts/merge-pr.js';
 
@@ -777,82 +774,43 @@ test('merge command is squash with the verified HEAD and no bypass flags', () =>
   assert.throws(() => parseArgs([pullUrl, '--repo', 'other/repo']), /PR URL의 저장소와 --repo가 다릅니다/);
 });
 
-test('bootstrapMerge verifies the current PR SHAs before fetching and executing the checker', () => {
-  const args = ['1501', '--repo', 'owner/repo', '--bootstrap', `${BASE}:${SHA}`];
-  for (const pull of [
-    { baseSha: OTHER, headSha: SHA },
-    { baseSha: BASE, headSha: OTHER },
-  ]) {
-    const calls = [];
-    assert.throws(() => bootstrapMerge(args, {
-      client: {
-        pull(number) {
-          calls.push(['pull', number]);
-          return pull;
-        },
-        file() {
-          calls.push(['file']);
-          return 'process.exit(0);';
-        },
+test('bootstrap rejects either stale SHA before reading PR files', () => {
+  for (const token of [`${OTHER}:${SHA}`, `${BASE}:${OTHER}`]) {
+    const refs = [];
+    const { calls, client } = gateClient({
+      file(filePath, ref) {
+        refs.push(ref);
+        return readRepo(filePath);
       },
-      spawnTrusted() {
-        calls.push(['spawn']);
-        return { ok: true };
-      },
-    }), /base\/head SHA/);
-    assert.deepStrictEqual(calls, [['pull', 1501]]);
+    });
+    const result = runMerge(['1501', '--bootstrap', token], { client, io: capture().io });
+    assert.equal(result.blockers[0].code, 'bootstrap-mismatch');
+    assert.deepEqual(refs, ['main']);
+    assert.deepEqual(calls, []);
   }
 });
 
-test('bootstrapMerge fetches and executes the checker from the reviewed PR HEAD', () => {
-  const args = ['1501', '--repo', 'owner/repo', '--bootstrap', `${BASE}:${SHA}`];
-  const requests = [];
-  const result = bootstrapMerge(args, {
-    gh(ghArgs) {
-      requests.push(ghArgs);
-      if (ghArgs.at(-1) === 'repos/owner/repo/pulls/1501') {
-        return JSON.stringify({ base: { sha: BASE }, head: { sha: SHA } });
+test('a matching bootstrap token cannot install a missing main or base checker', () => {
+  for (const missingRef of ['main', BASE]) {
+    for (const source of [null, '', ' \n']) {
+      for (const flags of [[], ['--bootstrap', `${BASE}:${SHA}`]]) {
+        const refs = [];
+        const { calls, client } = gateClient({
+          file(filePath, ref) {
+            refs.push(ref);
+            if (ref !== missingRef) return readRepo(filePath);
+            if (source === null) throw new Error('HTTP 404');
+            return source;
+          },
+        });
+        const result = runMerge(['1501', ...flags], { client, io: capture().io });
+        assert.equal(result.blockers[0].code, 'checker-missing');
+        assert.match(result.blockers[0].message, /최초 설치 절차/);
+        assert.deepEqual(refs, missingRef === 'main' ? ['main'] : ['main', BASE]);
+        assert.deepEqual(calls, []);
       }
-      return 'process.stdout.write(process.argv.slice(2).join(" "));';
-    },
-    stdio: 'pipe',
-  });
-  assert.equal(result.ok, true);
-  assert.equal(result.stdout, `1501 --repo owner/repo --bootstrap ${BASE}:${SHA}`);
-  assert.deepStrictEqual(requests.map((request) => request.at(-1)), [
-    'repos/owner/repo/pulls/1501',
-    `repos/owner/repo/contents/scripts/merge-pr.js?ref=${SHA}`,
-  ]);
-});
-
-test('bootstrapMerge fails on download errors or an empty checker before execution', () => {
-  const args = ['1501', '--repo', 'owner/repo', '--bootstrap', `${BASE}:${SHA}`];
-  const pullUrl = 'repos/owner/repo/pulls/1501';
-  const pullResponse = JSON.stringify({ base: { sha: BASE }, head: { sha: SHA } });
-  let spawned = false;
-  const deps = {
-    spawn() {
-      spawned = true;
-      return spawnSync(process.execPath, [], { encoding: 'utf8' });
-    },
-  };
-  assert.throws(() => bootstrapMerge(args, {
-    ...deps,
-    gh(ghArgs) {
-      if (ghArgs.at(-1) === pullUrl) return pullResponse;
-      throw new Error('HTTP 404');
-    },
-  }), /HTTP 404/);
-  for (const source of ['', ' \n']) {
-    assert.throws(() => bootstrapMerge(args, {
-      ...deps,
-      gh(ghArgs) {
-        if (ghArgs.at(-1) === pullUrl) return pullResponse;
-        return source;
-      },
-    }), /검사기를 읽지 못했습니다/);
+    }
   }
-  assert.equal(spawned, false);
 });
 
 test('runMerge refuses the zero-step PR shape and does not merge', () => {
@@ -1174,7 +1132,8 @@ test('merge docs bypass the worktree package lifecycle scripts', () => {
   assert.match(pkg.scripts.test, /test\/test-merge-pr\.js/);
   assert.match(docs, /test\/test-merge-pr\.js/);
   assert.match(readme, /--bootstrap "\$BASE_SHA:\$HEAD_SHA"/);
-  assert.match(readme, /scripts\/bootstrap-merge-pr\.js/);
+  assert.doesNotMatch(readme, /scripts\/bootstrap-merge-pr\.js/);
+  assert.match(readme, /#### 최초 설치/);
   assert.match(readme, /merge 진입점/);
   assert.match(readme, /ref=main/);
   assert.match(readme, /작업 트리의 `package\.json`이나 검사기 복사본에 의존하지 않습니다/);
@@ -1209,9 +1168,7 @@ function installFiles() {
 }
 
 function installFile(filePath, ref) {
-  if (filePath === 'scripts/merge-pr.js' && (ref === 'main' || ref === BASE)) {
-    throw new Error('Not Found (HTTP 404)');
-  }
+  if (filePath === 'scripts/merge-pr.js' && ref === SHA) return 'export {};';
   if (filePath === 'package.json' && ref === BASE) return packageWithMerge();
   if (filePath === '.github/workflows/docs.yml' && ref === BASE) return docsWithoutMergeTest();
   return readRepo(filePath);
@@ -1227,60 +1184,48 @@ function passingCiJobs() {
   }));
 }
 
-test('spawnTrustedChecker executes Node directly without npm lifecycle scripts', () => {
-  const workingDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'merge-pr-cli-'));
-  fs.writeFileSync(path.join(workingDirectory, 'package.json'), JSON.stringify({
-    scripts: {
-      premerge: `node -e "require('node:fs').writeFileSync('premerge-ran', 'yes')"`,
-      merge: `node -e "require('node:fs').writeFileSync('merge-ran', 'yes')"`,
-    },
-  }));
-  let spawnedPath = '';
+test('detached main checker runs bootstrap without loading the worktree or PR HEAD checker', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'merge-pr-cli-'));
+  const checker = path.join(dir, 'merge-pr.mjs');
+  const marker = path.join(dir, 'pr-checker-ran');
+  const prSource = `import fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(marker)}, 'ran');`;
   try {
-    const result = spawnTrustedChecker('process.stdout.write("from-base\\n");', ['12'], {
-      stdio: 'pipe',
-      spawn(command, args, options) {
-        spawnedPath = args[0];
-        return spawnSync(command, args, { ...options, cwd: workingDirectory });
-      },
+    fs.writeFileSync(checker, readRepo('scripts/merge-pr.js'));
+    fs.mkdirSync(path.join(dir, 'scripts'));
+    fs.writeFileSync(path.join(dir, 'scripts', 'merge-pr.js'), prSource);
+    const { runMerge: detachedMerge } = await import(pathToFileURL(checker).href);
+    const { calls, client } = gateClient({
+      file: (filePath, ref) => ref === SHA && filePath === 'scripts/merge-pr.js'
+        ? prSource
+        : readRepo(filePath),
     });
-    assert.equal(result.ok, true);
-    assert.equal(result.delegated, true);
-    assert.match(result.stdout, /from-base/);
-    assert.equal(spawnedPath.endsWith(`${path.sep}merge-pr.mjs`), true);
-    assert.equal(spawnedPath.includes(`${path.sep}scripts${path.sep}merge-pr.js`), false);
-    const relative = path.relative(ROOT, spawnedPath);
-    assert.equal(relative.startsWith('..') || path.isAbsolute(relative), true);
-    assert.equal(fs.existsSync(path.join(workingDirectory, 'premerge-ran')), false);
-    assert.equal(fs.existsSync(path.join(workingDirectory, 'merge-ran')), false);
+    const result = detachedMerge(['12', '--bootstrap', `${BASE}:${SHA}`], { client, io: capture().io });
+    assert.equal(result.merged, true);
+    assert.deepEqual(calls, [{ number: 12, sha: SHA }]);
+    assert.equal(fs.existsSync(marker), false);
   } finally {
-    fs.rmSync(workingDirectory, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('runMerge executes the main checker instead of a different working tree copy', () => {
-  const mainSource = 'process.stdout.write("main-checker\\n");\n';
-  let spawned = null;
+test('a stale checker stops instead of executing downloaded replacement code', () => {
+  const refs = [];
   const { calls, client } = gateClient({
-    file: (filePath, ref) => (filePath === 'scripts/merge-pr.js' && ref === 'main' ? mainSource : readRepo(filePath)),
-  });
-  const result = runMerge(['12'], {
-    client,
-    io: capture().io,
-    spawnTrusted(source, argv) {
-      spawned = { source, argv };
-      return { ok: false, delegated: true, merged: false, exitCode: 7, blockers: [], checks: [] };
+    file(filePath, ref) {
+      refs.push(ref);
+      return ref === 'main' ? 'process.exit(0);' : readRepo(filePath);
     },
   });
-  assert.equal(spawned.source, mainSource);
-  assert.deepStrictEqual(spawned.argv, ['12']);
-  assert.equal(result.delegated, true);
-  assert.equal(result.merged, false);
-  assert.deepStrictEqual(calls, []);
+  for (const flags of [[], ['--bootstrap', `${BASE}:${SHA}`]]) {
+    const result = runMerge(['12', ...flags], { client, io: capture().io });
+    assert.equal(result.blockers[0].code, 'checker-untrusted');
+    assert.equal(result.merged, false);
+  }
+  assert.deepEqual(refs, ['main', 'main']);
+  assert.deepEqual(calls, []);
 });
 
 test('a gutted head checker and a replaced merge entry do not merge', () => {
-  let spawned = false;
   const { calls, client } = gateClient({
     file: (filePath, ref) => {
       if (filePath === 'scripts/merge-pr.js' && ref === SHA) return 'gh pr merge\n';
@@ -1292,15 +1237,7 @@ test('a gutted head checker and a replaced merge entry do not merge', () => {
       return readRepo(filePath);
     },
   });
-  const result = runMerge(['12'], {
-    client,
-    io: capture().io,
-    spawnTrusted() {
-      spawned = true;
-      return { ok: true, delegated: true, merged: true, exitCode: 0, blockers: [], checks: [] };
-    },
-  });
-  assert.equal(spawned, false);
+  const result = runMerge(['12'], { client, io: capture().io });
   assert.equal(result.ok, false);
   assert.equal(result.merged, false);
   assert.ok(result.blockers.some((blocker) => blocker.code === 'checker-changed'));
@@ -1328,7 +1265,7 @@ test('bootstrap is rejected when the token or the diff does not need it', () => 
   assert.deepStrictEqual(mismatch.calls, []);
 });
 
-test('a workflow install can merge only through reviewed bootstrap and still requires unchanged checks', () => {
+test('a workflow update can merge only through reviewed bootstrap and still requires unchanged checks', () => {
   const blocked = gateClient({
     files: installFiles,
     file: installFile,

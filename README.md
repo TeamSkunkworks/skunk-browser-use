@@ -576,32 +576,36 @@ npm run test:chromium
 - `.github/workflows/ci.yml`의 `paths`에 있는 파일이 바뀌면 `lint`, `test (24)`, `test-windows`가 돕니다. 그 밖 파일만 바뀌면 이 세 검사는 시작되지 않고, `docs` 검사가 마크다운의 상대 링크와 코드 펜스를 확인합니다. 둘 다 바뀌면 네 검사가 모두 돕니다.
 - 비공개 저장소에서는 브랜치 보호로 필수 검사를 강제할 수 없습니다. 머지는 `main`의 검사기를 임시 파일로 받아 `node`로 직접 실행합니다. `npm run merge`는 `package.json`의 `premerge`와 `merge` 스크립트를 먼저 실행하므로 사용하지 않습니다.
 
+아래 명령은 PR 체크아웃 밖의 디렉터리에서 실행하세요. `REPO`에는 PR의 대상 저장소를 지정하고, 반드시 그 저장소의 신뢰하는 `main`에서 검사기를 받으세요. PR 브랜치·HEAD·로컬 복사본으로 바꾸면 안 됩니다.
+
 ```bash
 PR_NUMBER=1501
+REPO=ImKunYoung/browser-use-extention
 tmpdir=$(mktemp -d)
 trap 'rm -rf "$tmpdir"' EXIT
-if ! gh api -H "Accept: application/vnd.github.raw" "repos/{owner}/{repo}/contents/scripts/merge-pr.js?ref=main" > "$tmpdir/merge-pr.mjs"; then
-  echo "main 검사기를 내려받지 못했습니다." >&2
+if ! gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/scripts/merge-pr.js?ref=main" > "$tmpdir/merge-pr.mjs"; then
+  echo "main 검사기를 내려받지 못했습니다. 파일이 없다면 README의 최초 설치 절차를 따르세요." >&2
   exit 1
 fi
 if [ ! -s "$tmpdir/merge-pr.mjs" ]; then
   echo "main 검사기가 비어 있습니다." >&2
   exit 1
 fi
-node "$tmpdir/merge-pr.mjs" "$PR_NUMBER"
+node "$tmpdir/merge-pr.mjs" "$PR_NUMBER" --repo "$REPO"
 ```
 
 확인만 하려면 마지막 `node` 명령에 `--dry-run`을 붙입니다. 머지하지 않습니다. Windows PowerShell에서는 아래처럼 `%TEMP%`에 저장하고 직접 실행합니다. main 검사기는 임시 파일로 실행하므로 작업 트리의 `package.json`이나 검사기 복사본에 의존하지 않습니다.
 
 ```powershell
 $PR_NUMBER = 1501
+$REPO = 'ImKunYoung/browser-use-extention'
 $script = Join-Path $env:TEMP ("merge-pr-" + [guid]::NewGuid().ToString() + ".mjs")
 try {
-  $source = gh api -H "Accept: application/vnd.github.raw" "repos/{owner}/{repo}/contents/scripts/merge-pr.js?ref=main"
-  if ($LASTEXITCODE -ne 0) { throw "main 검사기를 내려받지 못했습니다." }
+  $source = gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/scripts/merge-pr.js?ref=main"
+  if ($LASTEXITCODE -ne 0) { throw "main 검사기를 내려받지 못했습니다. 파일이 없다면 README의 최초 설치 절차를 따르세요." }
   if ([string]::IsNullOrWhiteSpace($source -join "`n")) { throw "main 검사기가 비어 있습니다." }
   [IO.File]::WriteAllText($script, ($source -join "`n"), [Text.UTF8Encoding]::new($false))
-  node $script $PR_NUMBER
+  node $script $PR_NUMBER --repo $REPO
   if ($LASTEXITCODE -ne 0) { throw "머지 확인에 실패했습니다." }
 } finally {
   Remove-Item $script -Force -ErrorAction SilentlyContinue
@@ -622,28 +626,20 @@ try {
 
 필요한 검사는 PR의 base 커밋에 있는 워크플로에서 읽습니다. `paths`에 걸린 파일이 바뀌면 `lint`, `test (24)`, `test-windows`이고, 그 밖 파일만 바뀌면 `docs`입니다. 둘 다 바뀌면 네 검사입니다. PR HEAD의 워크플로로 필수 검사를 줄이거나 바꾸지 않습니다. 표시 이름이 `CI`나 `Docs`인 다른 파일의 성공은 그 검사로 보지 않습니다. 실행이 `.github/workflows/ci.yml` 또는 `.github/workflows/docs.yml`에서 나왔는지 파일 경로로 확인합니다.
 
-`ci.yml`, `docs.yml`, `scripts/merge-pr.js`, `package.json`의 merge 진입점이 base 커밋과 다르면 일반 명령은 머지하지 않습니다. 그 차이를 직접 검토한 뒤 아래 bootstrap 명령을 실행합니다. 바뀌지 않은 워크플로의 검사는 그대로 통과해야 하고, 바뀐 워크플로의 성공은 검사로 보지 않습니다. 넘긴 SHA와 머지 직전 재조회 값이 다르면 머지하지 않습니다. base에 검사기가 없는 첫 설치는 검토한 PR 체크아웃에서 bootstrap 스크립트를 실행합니다. 이 스크립트는 지정한 HEAD SHA의 검사기를 내려받아 실행하며, 요청 실패나 빈 응답이면 중단합니다.
+`ci.yml`, `docs.yml`, `scripts/merge-pr.js` 또는 `package.json`의 merge 진입점이 base와 다르면 일반 명령은 머지하지 않습니다. 차이를 직접 검토하고 base·HEAD SHA를 확인한 뒤, 위 다운로드 절차는 그대로 두고 `node` 명령 끝에 아래 인자를 붙이세요. 검사기는 PR HEAD 파일을 비교용 데이터로만 읽고 실행하지 않습니다. 바뀌지 않은 워크플로의 검사는 통과해야 하며, 바뀐 워크플로의 성공은 인정하지 않습니다. 검토한 SHA와 조회한 SHA가 다르면 머지하지 않습니다.
 
-```bash
-REPO=ImKunYoung/browser-use-extention
-PR_NUMBER=1501
-BASE_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-HEAD_SHA=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
-node scripts/bootstrap-merge-pr.js "$PR_NUMBER" --repo "$REPO" --bootstrap "$BASE_SHA:$HEAD_SHA"
-```
+- Bash: `--bootstrap "$BASE_SHA:$HEAD_SHA"`
+- PowerShell: `--bootstrap "${BASE_SHA}:$HEAD_SHA"`
 
-```powershell
-$REPO = 'ImKunYoung/browser-use-extention'
-$PR_NUMBER = 1501
-$BASE_SHA = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
-$HEAD_SHA = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
-node scripts/bootstrap-merge-pr.js $PR_NUMBER --repo $REPO --bootstrap "${BASE_SHA}:$HEAD_SHA"
-if ($LASTEXITCODE -ne 0) { throw "bootstrap 검사에 실패했습니다." }
-```
+#### 최초 설치
 
-bootstrap은 PR HEAD의 검사기 코드를 실행하므로, 먼저 차이를 직접 검토하고 base·HEAD SHA를 확인해야 합니다.
+`main`이나 PR의 base에 검사기가 없으면 자동 bootstrap을 사용할 수 없습니다. 저장소 관리자가 다음 절차를 직접 진행하세요.
 
-한계: 마지막 base 조회와 GitHub의 `gh pr merge` 요청은 원자적이지 않습니다. 재조회 직후 base가 바뀌면 새 base에 머지될 수 있습니다. 이 경쟁을 막으려면 서버 측 merge queue나 필수 검사가 필요합니다. 현재 플랜에서는 이를 설정으로 강제할 수 없습니다. 또 GitHub 웹의 Merge 버튼이나 `gh pr merge`를 직접 호출하면 검사 자체를 건너뛸 수 있습니다. 이 경로는 사용하지 마세요.
+1. GitHub에서 대상 저장소, base·HEAD SHA, 전체 diff를 확인합니다. 검사기뿐 아니라 워크플로와 머지 진입점 변경도 검토합니다.
+2. 검토한 HEAD에서 필요한 GitHub 검사가 실제로 실행되어 통과했고 PR 충돌이 없는지 확인합니다. 추가 로컬 검증이 필요하면 GitHub 자격 증명과 사용자 환경을 공유하지 않는 별도 환경에서 실행합니다. 검사 결과가 없거나 실패했거나 충돌이 있으면 머지하지 않습니다.
+3. 머지 직전에 base·HEAD가 그대로인지 다시 확인하고, 위 조건을 모두 충족한 경우에만 저장소 관리자가 GitHub 웹에서 직접 squash 머지합니다. 이후에는 `main`에서 받은 검사기를 사용합니다.
+
+한계: 마지막 base 조회와 GitHub의 `gh pr merge` 요청은 원자적이지 않습니다. 재조회 직후 base가 바뀌면 새 base에 머지될 수 있습니다. 이 경쟁을 막으려면 서버 측 merge queue나 필수 검사가 필요합니다. 현재 플랜에서는 이를 설정으로 강제할 수 없습니다. 또 GitHub 웹의 Merge 버튼이나 `gh pr merge`를 직접 호출하면 검사 자체를 건너뛸 수 있습니다. 위 최초 설치 절차 외에는 이 경로를 사용하지 마세요.
 
 호스티드 러너가 단계를 실행하려면 GitHub의 Billing & plans에서 결제 수단과 지출 한도를 복구해야 합니다. 복구 전에는 위 명령도 0단계 실패로 머지를 막습니다. 복구 뒤에는 코드와 문서가 함께 바뀐 PR과 main 푸시에서 `lint`, `test (24)`, `test-windows`, `docs`가 단계를 실행하고 통과하는지 확인하세요. 머지 후에는 필요한 워크플로의 main 푸시 실행을 확인합니다.
 

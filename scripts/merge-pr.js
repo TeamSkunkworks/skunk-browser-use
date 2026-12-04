@@ -1,6 +1,5 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
@@ -14,6 +13,7 @@ const MAX_PAGES = 30;
 const MERGE_SCRIPT = 'scripts/merge-pr.js';
 const PACKAGE_JSON = 'package.json';
 const MAIN_REF = 'main';
+const MANUAL_INSTALL = '자동 머지를 중단합니다. README의 최초 설치 절차에 따라 저장소 관리자가 직접 검토하고 머지하세요.';
 
 function usageError(message) {
   const error = new Error(message);
@@ -761,7 +761,7 @@ function sameScript(left, right) {
 }
 
 function reviewHint(number, baseSha, headSha) {
-  return `PR #${number}의 차이를 검토한 뒤 main 검사기를 직접 실행하고 --bootstrap ${baseSha}:${headSha} 를 전달하세요.`;
+  return `PR #${number}의 차이를 검토한 뒤 작업 트리 밖에 내려받은 main 검사기에 --bootstrap ${baseSha}:${headSha} 를 전달하세요.`;
 }
 
 function workflowChanged(check, gate) {
@@ -785,9 +785,7 @@ function gateIntegrityDiff(gate, number, baseSha, headSha) {
   if (!sameScript(gate.base.script, gate.head.script)) {
     diffs.push({
       code: 'checker-changed',
-      message: gate.base.script == null
-        ? `base 커밋에 scripts/merge-pr.js가 없습니다. 작업 트리의 검사기로 바로 머지하지 않습니다. ${reviewHint(number, baseSha, headSha)}`
-        : `HEAD의 scripts/merge-pr.js가 base와 다릅니다. 작업 트리의 검사기는 실행하지 않습니다. ${reviewHint(number, baseSha, headSha)}`,
+      message: `HEAD의 scripts/merge-pr.js가 base와 다릅니다. HEAD 검사기는 실행하지 않습니다. ${reviewHint(number, baseSha, headSha)}`,
     });
   }
   if (gate.base.entry !== gate.head.entry) {
@@ -799,12 +797,12 @@ function gateIntegrityDiff(gate, number, baseSha, headSha) {
   return diffs;
 }
 
-function loadGateFiles(client, baseSha, headSha) {
+function loadGateFiles(client, baseSha, headSha, baseScript) {
   return {
     base: {
       ci: client.file(CI_WORKFLOW, baseSha),
       docs: client.file(DOCS_WORKFLOW, baseSha),
-      script: readOptionalFile(client, MERGE_SCRIPT, baseSha),
+      script: baseScript,
       entry: mergeEntryPoint(client.file(PACKAGE_JSON, baseSha)),
     },
     head: {
@@ -816,82 +814,7 @@ function loadGateFiles(client, baseSha, headSha) {
   };
 }
 
-export function spawnTrustedChecker(source, argv, options = {}) {
-  if (typeof source !== 'string' || source.length === 0) {
-    return {
-      ok: false,
-      delegated: true,
-      merged: false,
-      dryRun: false,
-      blockers: [{ code: 'fetch-failed', message: 'main 검사기 내용이 비어 있습니다.' }],
-      checks: [],
-      exitCode: 1,
-      number: null,
-      headSha: null,
-    };
-  }
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'merge-pr-'));
-  const file = path.join(dir, 'merge-pr.mjs');
-  fs.writeFileSync(file, source);
-  const spawn = options.spawn || spawnSync;
-  try {
-    const result = spawn(process.execPath, [file, ...argv], {
-      encoding: 'utf8',
-      env: process.env,
-      stdio: options.stdio || 'inherit',
-      windowsHide: true,
-    });
-    if (result.error) {
-      return {
-        ok: false,
-        delegated: true,
-        merged: false,
-        dryRun: false,
-        blockers: [{ code: 'fetch-failed', message: `main 검사기를 실행하지 못했습니다. ${result.error.message}` }],
-        checks: [],
-        exitCode: 1,
-        number: null,
-        headSha: null,
-      };
-    }
-    const exitCode = result.status === 0 ? 0 : (result.status || 1);
-    return {
-      ok: exitCode === 0,
-      delegated: true,
-      merged: false,
-      dryRun: false,
-      blockers: [],
-      checks: [],
-      exitCode,
-      number: null,
-      headSha: null,
-      stdout: result.stdout || '',
-      stderr: result.stderr || '',
-    };
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-}
-
-function ensureTrustedChecker(client, argv, deps) {
-  let mainSource;
-  try {
-    mainSource = client.file(MERGE_SCRIPT, MAIN_REF);
-  } catch (error) {
-    if (isMissingFile(error)) return null;
-    throw error;
-  }
-  if (typeof mainSource !== 'string' || mainSource.length === 0) {
-    throw new Error('main의 검사기를 읽지 못했습니다.');
-  }
-  if (sameScript(mainSource, runningScriptSource())) return null;
-  const spawn = deps.spawnTrusted || ((source, args) => spawnTrustedChecker(source, args));
-  return spawn(mainSource, argv);
-}
-
 function loadGateDecision(client, options, headSha, baseSha) {
-  const gate = loadGateFiles(client, baseSha, headSha);
-  const diffs = gateIntegrityDiff(gate, options.number, baseSha, headSha);
   const bootstrap = options.bootstrap;
   const tokenMatches = Boolean(bootstrap) && bootstrap.baseSha === baseSha && bootstrap.headSha === headSha;
   if (bootstrap && !tokenMatches) {
@@ -904,6 +827,16 @@ function loadGateDecision(client, options, headSha, baseSha) {
       waived: [],
     };
   }
+  const baseScript = readOptionalFile(client, MERGE_SCRIPT, baseSha);
+  if (typeof baseScript !== 'string' || !baseScript.trim()) {
+    return {
+      blockers: [{ code: 'checker-missing', message: `base 커밋에 검사기가 없습니다. ${MANUAL_INSTALL}` }],
+      checks: [],
+      waived: [],
+    };
+  }
+  const gate = loadGateFiles(client, baseSha, headSha, baseScript);
+  const diffs = gateIntegrityDiff(gate, options.number, baseSha, headSha);
   if (tokenMatches && diffs.length === 0) {
     return {
       blockers: [{
@@ -1009,8 +942,19 @@ function runMergeInner(argv, deps, io) {
     }]);
   }
   try {
-    const delegated = ensureTrustedChecker(client, argv, deps);
-    if (delegated) return delegated;
+    const mainSource = readOptionalFile(client, MERGE_SCRIPT, MAIN_REF);
+    if (typeof mainSource !== 'string' || !mainSource.trim()) {
+      return fail(io, options.number, headSha, [{
+        code: 'checker-missing',
+        message: `main에서 검사기를 읽지 못했습니다. ${MANUAL_INSTALL}`,
+      }]);
+    }
+    if (!sameScript(mainSource, runningScriptSource())) {
+      return fail(io, options.number, headSha, [{
+        code: 'checker-untrusted',
+        message: '실행 중인 검사기가 main과 다릅니다. README대로 작업 트리 밖에 main 검사기를 다시 내려받으세요.',
+      }]);
+    }
   } catch (error) {
     return fail(io, options.number, headSha, [{
       code: 'fetch-failed',
