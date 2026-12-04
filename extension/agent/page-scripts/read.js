@@ -238,10 +238,11 @@ export function buildReadTextScript(ref, storedSecretValues = []) {
           return label || maskedVal;
         }).filter(Boolean).join(', ');
       }
-      const fieldValue = tag === 'INPUT' || tag === 'TEXTAREA';
+      const nativeFieldValue = tag === 'INPUT' || tag === 'TEXTAREA';
+      const fieldValue = nativeFieldValue || el.isContentEditable === true;
       const text = String(tag === 'SELECT'
         ? selectText(el, sensitive)
-        : fieldValue
+        : nativeFieldValue
           ? (el.value == null ? '' : el.value)
           : (needsTraversal
             ? shadowAwareText(el).split('\\n').map((line) => line.replace(/\\s+/g, ' ').trim()).filter(Boolean).join('\\n')
