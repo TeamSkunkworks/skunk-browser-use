@@ -574,13 +574,31 @@ npm run test:chromium
 
 - PR에서는 같은 워크플로의 이전 실행만 새 커밋으로 취소합니다. `CI`와 `Docs`는 동시 실행 그룹이 달라서 한쪽이 다른 쪽을 취소하지 않습니다. `main` 푸시는 다음 푸시가 와도 진행 중인 실행을 취소하지 않습니다. GitHub concurrency 그룹에는 대기 실행이 하나만 유지되므로 모든 main 커밋의 실행을 보장하지는 않습니다.
 - `.github/workflows/ci.yml`의 `paths`에 있는 파일이 바뀌면 `lint`, `test (24)`, `test-windows`가 돕니다. 그 밖 파일만 바뀌면 이 세 검사는 시작되지 않고, `docs` 검사가 마크다운의 상대 링크와 코드 펜스를 확인합니다. 둘 다 바뀌면 네 검사가 모두 돕니다.
-- 비공개 저장소의 현재 플랜에서는 브랜치 보호로 필수 검사를 강제할 수 없습니다. 머지는 아래 명령만 사용합니다. 이 명령은 바뀐 파일에 필요한 검사가 같은 HEAD에서 성공했는지 확인하고, 통과한 뒤에만 squash로 머지합니다.
+- 비공개 저장소에서는 브랜치 보호로 필수 검사를 강제할 수 없습니다. 머지는 `main`의 검사기를 임시 파일로 받아 `node`로 직접 실행합니다. `npm run merge`는 `package.json`의 `premerge`와 `merge` 스크립트를 먼저 실행하므로 사용하지 않습니다.
 
 ```bash
-npm run merge -- <PR번호>
+PR_NUMBER=1501
+tmpdir=$(mktemp -d)
+trap 'rm -rf "$tmpdir"' EXIT
+gh api -H "Accept: application/vnd.github.raw" "repos/{owner}/{repo}/contents/scripts/merge-pr.js?ref=main" > "$tmpdir/merge-pr.mjs"
+node "$tmpdir/merge-pr.mjs" "$PR_NUMBER"
 ```
 
-확인만 하려면 `npm run merge -- <PR번호> --dry-run`을 실행합니다. 머지하지 않습니다.
+확인만 하려면 마지막 `node` 명령에 `--dry-run`을 붙입니다. 머지하지 않습니다. Windows PowerShell에서는 아래처럼 `%TEMP%`에 저장하고 직접 실행합니다.
+
+```powershell
+$PR_NUMBER = 1501
+$script = Join-Path $env:TEMP ("merge-pr-" + [guid]::NewGuid().ToString() + ".mjs")
+try {
+  $source = gh api -H "Accept: application/vnd.github.raw" "repos/{owner}/{repo}/contents/scripts/merge-pr.js?ref=main"
+  if ($LASTEXITCODE -ne 0) { throw "main 검사기를 내려받지 못했습니다." }
+  [IO.File]::WriteAllText($script, ($source -join "`n"), [Text.UTF8Encoding]::new($false))
+  node $script $PR_NUMBER
+  if ($LASTEXITCODE -ne 0) { throw "머지 확인에 실패했습니다." }
+} finally {
+  Remove-Item $script -Force -ErrorAction SilentlyContinue
+}
+```
 
 다음 중 하나라도 있으면 머지하지 않습니다.
 
@@ -596,20 +614,19 @@ npm run merge -- <PR번호>
 
 필요한 검사는 PR의 base 커밋에 있는 워크플로에서 읽습니다. `paths`에 걸린 파일이 바뀌면 `lint`, `test (24)`, `test-windows`이고, 그 밖 파일만 바뀌면 `docs`입니다. 둘 다 바뀌면 네 검사입니다. PR HEAD의 워크플로로 필수 검사를 줄이거나 바꾸지 않습니다. 표시 이름이 `CI`나 `Docs`인 다른 파일의 성공은 그 검사로 보지 않습니다. 실행이 `.github/workflows/ci.yml` 또는 `.github/workflows/docs.yml`에서 나왔는지 파일 경로로 확인합니다.
 
-`ci.yml`, `docs.yml`, `scripts/merge-pr.js`, `package.json`의 merge 진입점이 base 커밋과 다르면 일반 명령은 머지하지 않습니다. 그 차이를 직접 본 뒤에만 아래 명령을 씁니다. 바뀌지 않은 워크플로의 검사는 그대로 통과해야 합니다. 바뀐 워크플로가 성공으로 끝나도 그 결과는 검사로 보지 않습니다. 넘긴 SHA가 현재 base, HEAD와 다르면 머지하지 않습니다. base에 검사기가 아직 없는 첫 설치도 이 명령으로 머지합니다.
+`ci.yml`, `docs.yml`, `scripts/merge-pr.js`, `package.json`의 merge 진입점이 base 커밋과 다르면 일반 명령은 머지하지 않습니다. 그 차이를 직접 본 뒤에만 아래 bootstrap 명령을 실행합니다. 바뀌지 않은 워크플로의 검사는 그대로 통과해야 합니다. 바뀐 워크플로가 성공으로 끝나도 그 결과는 검사로 보지 않습니다. 넘긴 SHA가 현재 base, HEAD와 다르면 머지하지 않습니다. base에 검사기가 아직 없는 첫 설치도 이 명령으로 머지합니다.
 
 ```bash
-npm run merge -- <PR번호> --bootstrap <baseSHA>:<headSHA>
+PR_NUMBER=1501
+BASE_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+HEAD_SHA=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+tmpdir=$(mktemp -d)
+trap 'rm -rf "$tmpdir"' EXIT
+gh api -H "Accept: application/vnd.github.raw" "repos/{owner}/{repo}/contents/scripts/merge-pr.js?ref=main" > "$tmpdir/merge-pr.mjs"
+node "$tmpdir/merge-pr.mjs" "$PR_NUMBER" --bootstrap "$BASE_SHA:$HEAD_SHA"
 ```
 
-실행 중인 `scripts/merge-pr.js`가 main과 다르면 작업 트리 복사본으로 머지하지 않고 main의 검사기를 받아 실행합니다. 작업 트리의 파일을 통째로 바꿔 그 검사가 빠지면 `npm run merge`가 검사를 건너뛸 수 있습니다. 그 파일을 신뢰할 수 없으면 저장소 루트에서 main의 검사기만 받아 실행합니다.
-
-```bash
-gh api -H "Accept: application/vnd.github.raw" "repos/{owner}/{repo}/contents/scripts/merge-pr.js?ref=main" > "$TMPDIR/merge-pr.mjs"
-node "$TMPDIR/merge-pr.mjs" <PR번호>
-```
-
-Windows에서는 `$TMPDIR` 대신 `%TEMP%`에 저장합니다.
+PowerShell에서는 기본 명령에서 `$BASE_SHA`와 `$HEAD_SHA`를 지정한 뒤 마지막 `node` 호출에 `--bootstrap "${BASE_SHA}:$HEAD_SHA"`를 추가합니다. 검사기는 main에서 받아온 임시 파일로 실행되므로 작업 트리의 `package.json`이나 검사기 복사본에 의존하지 않습니다.
 
 한계: GitHub 웹의 Merge 버튼이나 `gh pr merge`를 직접 호출하면 이 확인을 건너뛸 수 있습니다. 현재 플랜에서는 그 우회를 저장소 설정으로 막을 수 없습니다. 그 경로로 머지하지 마세요.
 

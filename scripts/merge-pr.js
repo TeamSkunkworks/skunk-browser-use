@@ -750,7 +750,7 @@ function sameScript(left, right) {
 }
 
 function reviewHint(number, baseSha, headSha) {
-  return `차이를 검토한 뒤에만 npm run merge -- ${number} --bootstrap ${baseSha}:${headSha} 를 실행하세요.`;
+  return `PR #${number}의 차이를 검토한 뒤 main 검사기를 직접 실행하고 --bootstrap ${baseSha}:${headSha} 를 전달하세요.`;
 }
 
 function workflowChanged(check, gate) {
@@ -1019,7 +1019,7 @@ export function runMerge(argv, deps = {}) {
   } catch (error) {
     const message = error && error.message ? error.message : '머지 확인에 실패했습니다.';
     io.error(message);
-    if (error && error.usage) io.error('사용법: npm run merge -- <PR번호> [--dry-run] [--repo owner/name] [--bootstrap baseSHA:headSHA]');
+    if (error && error.usage) io.error('사용법: node merge-pr.mjs <PR번호> [--dry-run] [--repo owner/name] [--bootstrap baseSHA:headSHA]');
     return { ok: false, blockers: [{ code: error && error.usage ? 'usage' : 'error', message }], merged: false, exitCode: 1 };
   }
 }

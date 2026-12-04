@@ -16,8 +16,7 @@
     "test:chromium": "node --test --test-concurrency=1 test/test-wait-deadline-chromium.js test/test-hidden-settle.js test/test-smart-scroll.js test/test-keyboard.js test/test-element-internals.js test/test-select-multiple.js test/test-chromium-integration.js test/test-sidepanel-ui.js",
     "measure:session": "node scripts/measure-agy-session.js",
     "measure:log": "node scripts/summarize-dev-log.js",
-    "test:log": "node --test test/test-dev-log-summary.js",
-    "merge": "node scripts/merge-pr.js"
+    "test:log": "node --test test/test-dev-log-summary.js"
   },
   "dependencies": {
     "ws": "^8.23.1"

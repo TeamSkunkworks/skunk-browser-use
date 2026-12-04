@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -1009,15 +1010,21 @@ test('runMerge does not accept a same-named workflow added beside the trusted fi
   assert.equal(dry.merged, false);
 });
 
-test('docs and package entry point name the merge command and the bypass limit', () => {
+test('merge docs bypass the worktree package lifecycle scripts', () => {
   const readme = readRepo('README.md');
   const contributing = readRepo('CONTRIBUTING.md');
+  const changelog = readRepo('CHANGELOG.md');
   const docs = readRepo('.github/workflows/docs.yml');
   const pkg = JSON.parse(readRepo('package.json'));
   for (const text of [readme, contributing]) {
-    assert.match(text, /npm run merge -- <PR번호>/);
+    assert.match(text, /main.*검사기/);
+    assert.doesNotMatch(text, /npm run merge\s+--/);
     assert.match(text, /건너뛸 수 있습니다/);
   }
+  assert.match(readme, /gh api .*ref=main/);
+  assert.match(readme, /node "\$tmpdir\/merge-pr\.mjs"/);
+  assert.match(readme, /premerge/);
+  assert.doesNotMatch(changelog, /npm run merge/);
   assert.match(readme, /0단계/);
   assert.match(readme, /기다리지 않고/);
   assert.match(readme, /no checks reported/);
@@ -1026,30 +1033,30 @@ test('docs and package entry point name the merge command and the bypass limit',
   assert.match(readme, /마지막 실행/);
   assert.doesNotMatch(readme, /PR HEAD의 워크플로에서 읽습니다/);
   assert.match(contributing, /base 커밋의 워크플로/);
-  assert.match(readRepo('CHANGELOG.md'), /워크플로 정의가 base와 다르/);
+  assert.match(changelog, /워크플로 정의가 base와 다르/);
   assert.match(readme, /확인한 뒤에 base 커밋이 바뀌었습니다/);
   assert.match(contributing, /base 커밋이 바뀐 경우/);
-  assert.match(readRepo('CHANGELOG.md'), /base 커밋이 바뀌면/);
+  assert.match(changelog, /base 커밋이 바뀌면/);
   assert.match(readme, /파일 경로로 확인/);
   assert.match(readme, /표시 이름이 `CI`나 `Docs`인 다른 파일/);
   assert.match(contributing, /표시 이름이 같은 다른 워크플로 파일/);
-  assert.match(readRepo('CHANGELOG.md'), /표시 이름만 같은/);
-  assert.equal(pkg.scripts.merge, 'node scripts/merge-pr.js');
+  assert.match(changelog, /표시 이름만 같은/);
+  assert.equal(pkg.scripts.merge, undefined);
   assert.match(pkg.scripts.test, /test\/test-merge-pr\.js/);
   assert.match(docs, /test\/test-merge-pr\.js/);
-  assert.match(readme, /--bootstrap <baseSHA>:<headSHA>/);
+  assert.match(readme, /--bootstrap "\$BASE_SHA:\$HEAD_SHA"/);
   assert.match(readme, /merge 진입점/);
   assert.match(readme, /ref=main/);
-  assert.match(readme, /작업 트리 복사본으로 머지하지 않고/);
+  assert.match(readme, /작업 트리의 `package\.json`이나 검사기 복사본에 의존하지 않습니다/);
   assert.match(contributing, /--bootstrap <baseSHA>:<headSHA>/);
   assert.match(contributing, /merge 진입점/);
-  assert.match(readRepo('CHANGELOG.md'), /--bootstrap <baseSHA>:<headSHA>/);
-  assert.match(readRepo('CHANGELOG.md'), /merge 진입점/);
+  assert.match(changelog, /--bootstrap <baseSHA>:<headSHA>/);
+  assert.match(changelog, /merge 진입점/);
 });
 
-function packageWithoutMerge() {
+function packageWithMerge() {
   const parsed = JSON.parse(readRepo('package.json'));
-  delete parsed.scripts.merge;
+  parsed.scripts.merge = 'node scripts/merge-pr.js';
   return JSON.stringify(parsed);
 }
 
@@ -1074,7 +1081,7 @@ function installFile(filePath, ref) {
   if (filePath === 'scripts/merge-pr.js' && (ref === 'main' || ref === BASE)) {
     throw new Error('Not Found (HTTP 404)');
   }
-  if (filePath === 'package.json' && ref === BASE) return packageWithoutMerge();
+  if (filePath === 'package.json' && ref === BASE) return packageWithMerge();
   if (filePath === '.github/workflows/docs.yml' && ref === BASE) return docsWithoutMergeTest();
   return readRepo(filePath);
 }
@@ -1089,22 +1096,35 @@ function passingCiJobs() {
   }));
 }
 
-test('spawnTrustedChecker runs the supplied source outside the repository', () => {
-  let spawnedPath = '';
-  const result = spawnTrustedChecker('process.stdout.write("from-base\\n");', ['12'], {
-    stdio: 'pipe',
-    spawn(command, args, options) {
-      spawnedPath = args[0];
-      return spawnSync(command, args, options);
+test('spawnTrustedChecker executes Node directly without npm lifecycle scripts', () => {
+  const workingDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'merge-pr-cli-'));
+  fs.writeFileSync(path.join(workingDirectory, 'package.json'), JSON.stringify({
+    scripts: {
+      premerge: `node -e "require('node:fs').writeFileSync('premerge-ran', 'yes')"`,
+      merge: `node -e "require('node:fs').writeFileSync('merge-ran', 'yes')"`,
     },
-  });
-  assert.equal(result.ok, true);
-  assert.equal(result.delegated, true);
-  assert.match(result.stdout, /from-base/);
-  assert.equal(spawnedPath.endsWith(`${path.sep}merge-pr.mjs`), true);
-  assert.equal(spawnedPath.includes(`${path.sep}scripts${path.sep}merge-pr.js`), false);
-  const relative = path.relative(ROOT, spawnedPath);
-  assert.equal(relative.startsWith('..') || path.isAbsolute(relative), true);
+  }));
+  let spawnedPath = '';
+  try {
+    const result = spawnTrustedChecker('process.stdout.write("from-base\\n");', ['12'], {
+      stdio: 'pipe',
+      spawn(command, args, options) {
+        spawnedPath = args[0];
+        return spawnSync(command, args, { ...options, cwd: workingDirectory });
+      },
+    });
+    assert.equal(result.ok, true);
+    assert.equal(result.delegated, true);
+    assert.match(result.stdout, /from-base/);
+    assert.equal(spawnedPath.endsWith(`${path.sep}merge-pr.mjs`), true);
+    assert.equal(spawnedPath.includes(`${path.sep}scripts${path.sep}merge-pr.js`), false);
+    const relative = path.relative(ROOT, spawnedPath);
+    assert.equal(relative.startsWith('..') || path.isAbsolute(relative), true);
+    assert.equal(fs.existsSync(path.join(workingDirectory, 'premerge-ran')), false);
+    assert.equal(fs.existsSync(path.join(workingDirectory, 'merge-ran')), false);
+  } finally {
+    fs.rmSync(workingDirectory, { recursive: true, force: true });
+  }
 });
 
 test('runMerge executes the main checker instead of a different working tree copy', () => {
@@ -1155,8 +1175,8 @@ test('a gutted head checker and a replaced merge entry do not merge', () => {
   assert.ok(result.blockers.some((blocker) => blocker.code === 'checker-changed'));
   assert.ok(result.blockers.some((blocker) => blocker.code === 'entry-changed'));
   assert.deepStrictEqual(calls, []);
-  assert.equal(mergeEntryPoint(readRepo('package.json')), 'node scripts/merge-pr.js');
-  assert.equal(mergeEntryPoint(packageWithoutMerge()), '');
+  assert.equal(mergeEntryPoint(readRepo('package.json')), '');
+  assert.equal(mergeEntryPoint(packageWithMerge()), 'node scripts/merge-pr.js');
 });
 
 test('bootstrap is rejected when the token or the diff does not need it', () => {
