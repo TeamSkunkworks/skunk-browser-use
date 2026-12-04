@@ -668,3 +668,42 @@ test('raw logging skips directories and directory symlinks without changing them
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('raw logging does not append through a path replaced with the support log', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-path-race-'));
+  const supportPath = path.join(dir, 'dev.jsonl');
+  const rawPath = path.join(dir, 'dev.raw.jsonl');
+  const movedRawPath = path.join(dir, 'moved.raw.jsonl');
+  const env = {
+    AGY_BRIDGE_DEV: '1',
+    AGY_BRIDGE_DEV_LOG: supportPath,
+    AGY_BRIDGE_DEV_RAW: '1',
+    AGY_BRIDGE_DEV_RAW_LOG: rawPath,
+  };
+  let replaced = false;
+  resetDevLog();
+  setDevLogPermissionRestrictorForTests((file) => {
+    if (file !== rawPath || replaced) return;
+    replaced = true;
+    fs.renameSync(rawPath, movedRawPath);
+    fs.linkSync(supportPath, rawPath);
+  });
+  try {
+    devLog({ kind: 'stdin.goal', step: 1, runId: 'run', toConsole: false }, SECRET, undefined, env);
+    assert.equal(replaced, true);
+    assert.equal(fs.existsSync(movedRawPath), true);
+    const supportIdentity = fs.statSync(supportPath, { bigint: true });
+    const replacementIdentity = fs.statSync(rawPath, { bigint: true });
+    assert.equal(replacementIdentity.dev, supportIdentity.dev);
+    assert.equal(replacementIdentity.ino, supportIdentity.ino);
+    assert.equal(fileText(supportPath).includes(SECRET), false);
+    assert.equal(fileText(rawPath).includes(SECRET), false);
+    if (process.platform !== 'win32') {
+      assert.match(fileText(movedRawPath), new RegExp(SECRET));
+      assert.equal(fs.statSync(movedRawPath).mode & 0o077, 0);
+    }
+  } finally {
+    resetDevLog();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

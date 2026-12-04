@@ -439,11 +439,14 @@ function canonicalPath(file) {
   return foldPath(built);
 }
 
+function fileIdentityFromStats(stats) {
+  if (stats.ino === 0n) return null;
+  return `${stats.dev}:${stats.ino}`;
+}
+
 function fileIdentity(file) {
   try {
-    const stats = fs.statSync(file, { bigint: true });
-    if (stats.ino === 0n) return null;
-    return `${stats.dev}:${stats.ino}`;
+    return fileIdentityFromStats(fs.statSync(file, { bigint: true }));
   } catch {
     return null;
   }
@@ -461,17 +464,26 @@ function sameSupportLogFile(file, supportPath) {
   return sameFile(file, supportPath) || sameFile(file, `${supportPath}.1`);
 }
 
-function cachedRestrictionMatches(resolvedPath) {
+function sameSupportLogHandle(fd, file, supportPath) {
+  if (!supportPath) return false;
+  const identity = fileIdentityFromStats(fs.fstatSync(fd, { bigint: true }));
+  if (!identity) return true;
+  const supportIdentity = fileIdentity(supportPath);
+  if (supportIdentity ? identity === supportIdentity : sameFile(file, supportPath)) return true;
+  const rotatedPath = `${supportPath}.1`;
+  const rotatedIdentity = fileIdentity(rotatedPath);
+  return rotatedIdentity ? identity === rotatedIdentity : sameFile(file, rotatedPath);
+}
+
+function cachedRestrictionMatches(resolvedPath, identity) {
   const cached = restrictedPaths.get(resolvedPath);
   if (!cached) return false;
-  const identity = fileIdentity(resolvedPath);
   if (identity && identity === cached) return true;
   restrictedPaths.delete(resolvedPath);
   return false;
 }
 
-function rememberRestriction(resolvedPath) {
-  const identity = fileIdentity(resolvedPath);
+function rememberRestriction(resolvedPath, identity) {
   if (identity) restrictedPaths.set(resolvedPath, identity);
 }
 
@@ -605,64 +617,79 @@ function restrictWindows(file) {
   assertOwnerAcl(readDaclSddl(file), userSid);
 }
 
-function fileOwnerUid(file) {
-  return ownerUidOverride ? ownerUidOverride(file) : fs.statSync(file).uid;
+function fileOwnerUid(file, fd) {
+  return ownerUidOverride ? ownerUidOverride(file) : fs.fstatSync(fd).uid;
 }
 
-function restrictToOwner(resolvedPath) {
+function restrictToOwner(resolvedPath, fd, identity) {
   if (restrictOverride) restrictOverride(resolvedPath);
+  const stats = assertRegularFile(fd);
   if (process.platform !== 'win32') {
     const currentUid = typeof process.getuid === 'function' ? process.getuid() : undefined;
-    if (currentUid !== undefined && fileOwnerUid(resolvedPath) !== currentUid) {
+    if (currentUid !== undefined && fileOwnerUid(resolvedPath, fd) !== currentUid) {
       throw new Error('dev log is not owned by the current user');
     }
-    if ((fs.statSync(resolvedPath).mode & 0o077) !== 0) fs.chmodSync(resolvedPath, 0o600);
-    if ((fs.statSync(resolvedPath).mode & 0o077) !== 0) {
+    if ((stats.mode & 0o077) !== 0) fs.fchmodSync(fd, 0o600);
+    if ((fs.fstatSync(fd).mode & 0o077) !== 0) {
       throw new Error('dev log permissions remained broader than 0600');
     }
     return;
   }
+  if (!identity || fileIdentity(resolvedPath) !== identity) {
+    throw new Error('dev log path changed during permission check');
+  }
   restrictWindows(resolvedPath);
+  if (fileIdentity(resolvedPath) !== identity) {
+    throw new Error('dev log path changed during permission check');
+  }
 }
 
-function assertRegularFile(file) {
-  if (!fs.statSync(file).isFile()) throw new Error('dev log is not a regular file');
+function assertRegularFile(fd) {
+  const stats = fs.fstatSync(fd);
+  if (!stats.isFile()) throw new Error('dev log is not a regular file');
+  return stats;
 }
 
-function ensureOwnerOnly(resolvedPath) {
-  let created = false;
+function openRestrictedLog(resolvedPath) {
+  const flags = fs.constants.O_WRONLY
+    | fs.constants.O_APPEND
+    | fs.constants.O_CREAT
+    | (fs.constants.O_NOFOLLOW ?? 0)
+    | (fs.constants.O_NONBLOCK ?? 0);
+  return fs.openSync(resolvedPath, flags, 0o600);
+}
+
+function ensureOwnerOnly(resolvedPath, fd) {
+  let ownedFd = false;
   try {
-    const exists = fs.existsSync(resolvedPath);
-    if (exists) assertRegularFile(resolvedPath);
-    if (exists && process.platform === 'win32' && cachedRestrictionMatches(resolvedPath)) return true;
-    if (!exists) {
-      const fd = fs.openSync(resolvedPath, 'a', 0o600);
-      fs.closeSync(fd);
-      created = true;
-      assertRegularFile(resolvedPath);
+    if (fd === undefined) {
+      fd = openRestrictedLog(resolvedPath);
+      ownedFd = true;
     }
-    restrictToOwner(resolvedPath);
-    if (process.platform === 'win32') rememberRestriction(resolvedPath);
+    assertRegularFile(fd);
+    const identity = fileIdentityFromStats(fs.fstatSync(fd, { bigint: true }));
+    if (process.platform === 'win32' && cachedRestrictionMatches(resolvedPath, identity)) return true;
+    restrictToOwner(resolvedPath, fd, identity);
+    if (process.platform === 'win32') rememberRestriction(resolvedPath, identity);
     return true;
   } catch (err) {
-    if (created) {
-      try {
-        fs.unlinkSync(resolvedPath);
-      } catch {
-        created = false;
-      }
-    }
     syncWarningFlags();
     warnOnce(permissionWarning, `[Bridge][dev] Failed to restrict dev log permissions at ${resolvedPath}: ${err?.message || err}`);
     rememberWarningFlags();
     return false;
+  } finally {
+    if (ownedFd) fs.closeSync(fd);
   }
 }
 
-function appendLine(resolvedPath, serialized, restrict) {
-  if (restrict && !ensureOwnerOnly(resolvedPath)) return;
-  const fd = fs.openSync(resolvedPath, 'a', restrict ? 0o600 : 0o644);
+function appendLine(resolvedPath, serialized, restrict, supportPath) {
+  const fd = restrict
+    ? openRestrictedLog(resolvedPath)
+    : fs.openSync(resolvedPath, 'a', 0o644);
   try {
+    if (restrict && sameSupportLogHandle(fd, resolvedPath, supportPath)) return;
+    if (restrict && !ensureOwnerOnly(resolvedPath, fd)) return;
+    if (restrict && sameSupportLogHandle(fd, resolvedPath, supportPath)) return;
     fs.writeSync(fd, serialized);
   } finally {
     fs.closeSync(fd);
@@ -684,7 +711,7 @@ function noteRawSeparation(env, supportPath, rawPath) {
   console.warn('[Bridge][dev] Raw log path matches the support log. Skipping raw log.');
 }
 
-function writeEntry(filePath, serialized, restrict, maxBytes) {
+function writeEntry(filePath, serialized, restrict, maxBytes, supportPath) {
   const resolvedPath = path.resolve(filePath);
   fs.mkdirSync(path.dirname(resolvedPath), { recursive: true });
   try {
@@ -694,7 +721,7 @@ function writeEntry(filePath, serialized, restrict, maxBytes) {
     warnOnce(writeWarning, `[Bridge][dev] Failed to rotate dev log at ${filePath}: ${err?.message || err}`);
     rememberWarningFlags();
   }
-  appendLine(resolvedPath, serialized, restrict);
+  appendLine(resolvedPath, serialized, restrict, supportPath);
 }
 
 function inferKind(title) {
@@ -829,7 +856,7 @@ export function devLog(titleOrContext, body = '', extraContext, env = process.en
   noteRawSeparation(env, supportPath, rawPath);
   if (!rawPath || (supportPath && sameSupportLogFile(rawPath, supportPath))) return;
   try {
-    writeEntry(rawPath, `${JSON.stringify(rawEntry)}\n`, true, maxBytes);
+    writeEntry(rawPath, `${JSON.stringify(rawEntry)}\n`, true, maxBytes, supportPath);
   } catch (err) {
     syncWarningFlags();
     warnOnce(writeWarning, `[Bridge][dev] Failed to write dev log to ${rawPath}: ${err?.message || err}`);
