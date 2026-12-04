@@ -66,6 +66,8 @@ test('unsafe URLs embedded in replay target text invalidate the path', () => {
     ['label', `Continue to /reset/${token}`],
     ['name', `Continue to reset/${token}`],
     ['label', `Continue to reset/${token}`],
+    ['name', `링크:/reset/${token}`],
+    ['label', `링크:/reset/${token}`],
   ]) {
     const replayPath = path();
     replayPath.steps[0].target[field] = url;
