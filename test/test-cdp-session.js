@@ -161,6 +161,50 @@ test('OOPIF WebSocket rows use the current frame origin and exclude unknown or d
   assert.deepEqual(snapshot.networkLogs, []);
 });
 
+test('initial main-frame WebSocket rows retain the document origin before the first snapshot', async (t) => {
+  const previousChrome = globalThis.chrome;
+  const eventListeners = new Set();
+  globalThis.chrome = {
+    runtime: {},
+    debugger: {
+      attach: async () => {},
+      detach: async () => {},
+      sendCommand: (_target, method, _params, callback) => callback(
+        method === 'Page.getFrameTree'
+          ? { frameTree: { frame: { id: 'main-frame', url: 'https://example.com/start' } } }
+          : {},
+      ),
+      onEvent: {
+        addListener: (listener) => eventListeners.add(listener),
+        removeListener: (listener) => eventListeners.delete(listener),
+      },
+      onDetach: { addListener() {}, removeListener() {} },
+    },
+  };
+  const controller = new CdpController();
+  t.after(async () => {
+    await controller.endSession();
+    globalThis.chrome = previousChrome;
+  });
+  await controller.beginSession(1);
+  assert.equal(controller.cachedSnapshot, null);
+  const emit = (method, params) => {
+    for (const listener of eventListeners) listener({ tabId: 1 }, method, params);
+  };
+  emit('Network.webSocketCreated', { requestId: 'created', url: 'wss://example.com/socket' });
+  emit('Network.webSocketWillSendHandshakeRequest', { requestId: 'handshake' });
+
+  const loop = new AgentLoop({ cdpController: controller });
+  Object.assign(loop, { mcpAllowedHosts: ['example.com'] });
+  const snapshot = { networkLogs: controller.networkLogs };
+  loop.filterMcpSnapshotLogs(snapshot);
+
+  assert.deepEqual(snapshot.networkLogs.map(({ method, sourceOrigin }) => ({ method, sourceOrigin })), [
+    { method: 'WS', sourceOrigin: 'https://example.com' },
+    { method: 'WS', sourceOrigin: 'https://example.com' },
+  ]);
+});
+
 test('focused document and Enter destination resolve through the focused cross-origin OOPIF', async () => {
   const controller = new CdpController();
   const target = { tabId: 1 };

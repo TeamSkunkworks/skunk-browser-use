@@ -928,6 +928,7 @@ export class CdpController {
     this.networkRowLoaders = new WeakMap();
     this.documentRequestSessions = new Map();
     this.mainDocumentLoaderId = null;
+    this.mainDocumentUrl = '';
     this.mainDocumentRevision++;
     this.downloads = [];
     this.childSessions = new Map();
@@ -1194,6 +1195,7 @@ export class CdpController {
           return;
         }
         if (method === 'Page.frameNavigated' && !source.sessionId && params?.frame && !params.frame.parentId) {
+          this.mainDocumentUrl = params.frame.url || '';
           this.mainDocumentRevision++;
           this.sessionCrashed = false;
           for (const key of this.frameRefSlots?.keys() || []) {
@@ -1362,7 +1364,7 @@ export class CdpController {
             method: 'WS',
             url: redactNetUrl(params?.url || ''),
             status: '',
-            sourceOrigin: webOriginOf(source.sessionId ? childSession?.url : this.cachedSnapshot?.url),
+            sourceOrigin: webOriginOf(source.sessionId ? childSession?.url : (this.mainDocumentUrl || this.cachedSnapshot?.url)),
           });
           if (!source.sessionId && this.mainDocumentLoaderId) this.networkRowLoaders.set(row, this.mainDocumentLoaderId);
           this.noteRequestStart(requestKey, 'WebSocket', row, {
@@ -1378,7 +1380,7 @@ export class CdpController {
           if (!existing) {
             const childSession = source.sessionId ? this.childSessions.get(source.sessionId) : null;
             const isWorker = isWorkerTargetType(childSession?.type);
-            const row = this.pushNetwork({ method: 'WS', url: '', status: '', sourceOrigin: webOriginOf(source.sessionId ? childSession?.url : this.cachedSnapshot?.url) });
+            const row = this.pushNetwork({ method: 'WS', url: '', status: '', sourceOrigin: webOriginOf(source.sessionId ? childSession?.url : (this.mainDocumentUrl || this.cachedSnapshot?.url)) });
             if (!source.sessionId && this.mainDocumentLoaderId) this.networkRowLoaders.set(row, this.mainDocumentLoaderId);
             this.noteRequestStart(requestKey, 'WebSocket', row, {
               worker: isWorker,
@@ -1395,7 +1397,7 @@ export class CdpController {
           if (row && this.networkLogs.includes(row)) {
             if (status !== '') row.status = status;
           } else if (row || this.mainDocumentLoaderId === null) {
-            const responseRow = this.pushNetwork({ method: 'WS', url: row?.url || '', status, sourceOrigin: row?.sourceOrigin || (!source.sessionId ? webOriginOf(this.cachedSnapshot?.url) : '') });
+            const responseRow = this.pushNetwork({ method: 'WS', url: row?.url || '', status, sourceOrigin: row?.sourceOrigin || (!source.sessionId ? webOriginOf(this.mainDocumentUrl || this.cachedSnapshot?.url) : '') });
             if (!source.sessionId && this.mainDocumentLoaderId) this.networkRowLoaders.set(responseRow, this.mainDocumentLoaderId);
           }
           return;
@@ -1524,6 +1526,12 @@ export class CdpController {
     }
 
     await this.sendCommand(target, 'Page.enable').catch(logIgnored);
+    assertActive?.();
+    const documentRevision = this.mainDocumentRevision;
+    const frameTree = await this.sendCommand(target, 'Page.getFrameTree', {}, 2000).catch(logIgnored);
+    if (this.mainDocumentRevision === documentRevision) {
+      this.mainDocumentUrl = frameTree?.frameTree?.frame?.url || this.mainDocumentUrl;
+    }
     assertActive?.();
     await this.sendCommand(target, 'Runtime.enable').catch(logIgnored);
     assertActive?.();
