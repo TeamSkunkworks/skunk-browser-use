@@ -89,6 +89,7 @@ function gateClient(overrides = {}) {
     merge: (number, sha) => {
       calls.push({ number, sha });
     },
+    mergeOutcome: () => ({ state: 'MERGED', headRefOid: calls.at(-1)?.sha, mergeQueueEntry: null }),
     ...overrides,
   };
   return { calls, pulls: () => pulls, client };
@@ -864,7 +865,7 @@ test('runMerge merges only after the same HEAD passes and stops if HEAD changes'
   assert.equal(merged.ok, true);
   assert.equal(merged.merged, true);
   assert.deepStrictEqual(passing.calls, [{ number: 12, sha: SHA }]);
-  assert.match(lines.log.join('\n'), /squash 머지했습니다/);
+  assert.match(lines.log.join('\n'), /머지가 완료됐습니다/);
 
   const dry = gateClient();
   const dryResult = runMerge(['12', '--dry-run'], { client: dry.client, io: capture().io });
@@ -889,6 +890,36 @@ test('runMerge merges only after the same HEAD passes and stops if HEAD changes'
   const movedResult = runMerge(['12'], { client: moved.client, io: capture().io });
   assert.equal(movedResult.blockers[0].code, 'head-changed');
   assert.deepStrictEqual(moved.calls, []);
+});
+
+test('runMerge reports completion only when GitHub confirms the verified HEAD was merged', () => {
+  for (const [response, code] of [
+    [{ state: 'MERGED', headRefOid: SHA, mergeQueueEntry: null }, null],
+    [{ state: 'OPEN', headRefOid: SHA, mergeQueueEntry: { id: 'entry' } }, 'merge-queued'],
+    [{ state: 'OPEN', headRefOid: SHA, mergeQueueEntry: null }, 'merge-unconfirmed'],
+    [{ state: 'CLOSED', headRefOid: SHA, mergeQueueEntry: null }, 'merge-unconfirmed'],
+    [{ state: 'MERGED', headRefOid: OTHER }, 'merge-unconfirmed'],
+    [{ state: 'OPEN', headRefOid: OTHER, mergeQueueEntry: { id: 'entry' } }, 'merge-unconfirmed'],
+    [null, 'merge-status-unverified'],
+    [new Error('API unavailable'), 'merge-status-unverified'],
+  ]) {
+    const { calls, client } = gateClient();
+    const ghClient = createGhClient('owner/repo', (args) => {
+      assert.deepEqual(calls, [{ number: 12, sha: SHA }]);
+      assert.deepEqual(args.slice(-6), ['-f', 'owner=owner', '-f', 'name=repo', '-F', 'number=12']);
+      if (response instanceof Error) throw response;
+      return JSON.stringify({ data: { repository: { pullRequest: response } } });
+    });
+    const { lines, io } = capture();
+    const result = runMerge(['12'], { client: { ...client, mergeOutcome: ghClient.mergeOutcome }, io });
+    assert.deepEqual(calls, [{ number: 12, sha: SHA }]);
+    assert.equal(result.ok, code === null);
+    assert.equal(result.merged, code === null);
+    assert.equal(result.exitCode, code === null ? 0 : 1);
+    assert.equal(result.blockers[0]?.code ?? null, code);
+    assert.equal(/머지가 완료됐습니다/.test(lines.log.join('\n')), code === null);
+    if (code === 'merge-queued') assert.match(lines.error.join('\n'), /merge queue에 있습니다/);
+  }
 });
 
 test('draft, closed, non-main, conflict, and merge command failure do not report a merge', () => {

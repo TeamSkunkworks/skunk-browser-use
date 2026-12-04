@@ -744,6 +744,19 @@ export function createGhClient(repo, gh = defaultGh) {
     merge(number, sha) {
       return gh(mergeCommand(repo, number, sha));
     },
+    mergeOutcome(number) {
+      const [owner, name] = repo.split('/');
+      const body = ghJson(gh, [
+        'api', 'graphql',
+        '-f', 'query=query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { state headRefOid mergeQueueEntry { id } } } }',
+        '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${number}`,
+      ]);
+      const pull = body?.data?.repository?.pullRequest;
+      if (body?.errors?.length || !['OPEN', 'CLOSED', 'MERGED'].includes(pull?.state)) {
+        throw new Error('GitHub 응답에서 PR 상태를 확인할 수 없습니다.');
+      }
+      return pull;
+    },
   };
 }
 
@@ -794,19 +807,19 @@ function notesFor(client, job) {
   return '';
 }
 
-function fail(io, number, headSha, blockers) {
+function fail(io, number, headSha, blockers, heading = '머지하지 않습니다.') {
   const head = headSha ? ` HEAD ${headSha}` : '';
-  io.error(`머지하지 않습니다.${head}`);
+  io.error(`${heading}${head}`);
   for (const blocker of blockers) io.error(`- ${blocker.message}`);
   return { ok: false, blockers, merged: false, dryRun: false, number, headSha, checks: [], exitCode: 1 };
 }
 
-function pass(io, number, headSha, checks, merged, dryRun) {
+function pass(io, number, headSha, checks, dryRun) {
   const names = checks.map((check) => check.name).join(', ');
   io.log(`PR #${number} HEAD ${headSha} 검사를 통과했습니다: ${names}.`);
   if (dryRun) io.log('확인만 했습니다. 머지하지 않습니다.');
-  else io.log(`PR #${number}를 squash 머지했습니다.`);
-  return { ok: true, blockers: [], merged, dryRun, number, headSha, checks, exitCode: 0 };
+  else io.log(`PR #${number}의 머지가 완료됐습니다.`);
+  return { ok: true, blockers: [], merged: !dryRun, dryRun, number, headSha, checks, exitCode: 0 };
 }
 
 function normalizeSource(text) {
@@ -1034,7 +1047,28 @@ function mergeAfterRecheck(client, options, io, headSha, baseSha) {
   } catch (error) {
     return fail(io, options.number, headSha, [{ code: 'merge-failed', message: `머지 명령이 실패했습니다. ${error.message}` }]);
   }
-  return pass(io, options.number, headSha, finalDecision.checks, true, false);
+  let outcome;
+  try {
+    outcome = client.mergeOutcome(options.number);
+  } catch (error) {
+    return fail(io, options.number, headSha, [{
+      code: 'merge-status-unverified',
+      message: `GitHub에서 PR 상태를 다시 확인하세요. ${error.message}`,
+    }], '머지 결과를 확인하지 못했습니다.');
+  }
+  if (outcome.headRefOid === headSha) {
+    if (outcome.state === 'MERGED') return pass(io, options.number, headSha, finalDecision.checks, false);
+    if (outcome.state === 'OPEN' && outcome.mergeQueueEntry?.id) {
+      return fail(io, options.number, headSha, [{
+        code: 'merge-queued',
+        message: `PR #${options.number}가 merge queue에 있습니다. GitHub에서 머지가 끝났는지 확인하세요.`,
+      }], '아직 머지되지 않았습니다.');
+    }
+  }
+  return fail(io, options.number, headSha, [{
+    code: 'merge-unconfirmed',
+    message: `검사한 HEAD가 머지됐는지 GitHub에서 PR #${options.number}의 상태를 확인하세요.`,
+  }], '머지 완료를 확인하지 못했습니다.');
 }
 
 function runMergeInner(argv, deps, io) {
@@ -1089,7 +1123,7 @@ function runMergeInner(argv, deps, io) {
     io.log(`워크플로 또는 신뢰 입력이 바뀐 검사는 결과로 보지 않습니다: ${waived.map((check) => check.name).join(', ')}.`);
     if (checks.length === 0) io.log('바뀐 워크플로 밖에는 확인할 GitHub 검사가 없습니다.');
   }
-  if (options.dryRun) return pass(io, options.number, headSha, checks, false, true);
+  if (options.dryRun) return pass(io, options.number, headSha, checks, true);
   return mergeAfterRecheck(client, options, io, headSha, baseSha);
 }
 
