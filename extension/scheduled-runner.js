@@ -64,6 +64,7 @@ export function createScheduledDispatcher({
   connectedPanels = new Set(),
   timeoutMs = 30000,
   onDispatching = () => true,
+  isActive = () => false,
   onAccepted = () => {},
   onRefused = () => {},
   onUncertain = () => {},
@@ -112,6 +113,14 @@ export function createScheduledDispatcher({
         });
       };
 
+      const handleMissingResponse = () => {
+        if (!responded && connectedPanels.has(port) && isActive(item, port)) {
+          resolve(null);
+          return;
+        }
+        finish(false, true);
+      };
+
       const start = async () => {
         try {
           if (await onDispatching(item, port) === false) {
@@ -122,14 +131,14 @@ export function createScheduledDispatcher({
           if (timeoutMs > 0) {
             timer = setTimeout(() => {
               timer = null;
-              finish(false, true);
+              handleMissingResponse();
             }, timeoutMs);
           }
           unsubscribe = subscribe(finish);
           try {
             send(finish);
           } catch {
-            finish(false, true);
+            handleMissingResponse();
           }
         } catch (err) {
           pendingIds.delete(pendingId);

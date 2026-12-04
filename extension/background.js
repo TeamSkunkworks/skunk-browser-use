@@ -7,6 +7,7 @@ const scheduler = new SchedulerManager();
 const ALARM_NAME = 'agy-schedule-check';
 const dispatcher = createScheduledDispatcher({
   onDispatching: (item) => scheduler.beginScheduledOccurrence(item),
+  isActive: (item, port) => panelPorts.get(port)?.scheduledRuns.has(scheduledOccurrenceKey(item)) === true,
   onAccepted: async (item, port) => {
     const panel = panelPorts.get(port);
     panel?.scheduledRuns.set(scheduledOccurrenceKey(item), item);
