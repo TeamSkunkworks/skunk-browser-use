@@ -6,12 +6,46 @@ import { normalizeReplayPath } from './agent/replay.js';
 import { normalizeResultSchema } from './agent/result-schema.js';
 import { SITE_NOTES_KEY, mergeSiteNotes, normalizeSiteNotes, withSiteNotesLock } from './site-notes.js';
 import { AGENT_BACKENDS, AGENT_MODEL_SETTING_KEYS } from './agent-backend.js';
+import { isExpiredOnceSchedule } from './agent/scheduler.js';
 
 export const SETTINGS_FILE_FORMAT = 'agy-browser-use-settings';
 export const SETTINGS_FILE_VERSION = 1;
 
 const SHORTCUT_OPTIONAL_FIELDS = Object.freeze(['maxTokens', 'closeTabsOnSuccess', 'notifyOnChangeOnly', 'saveOnComplete', 'replayPath', 'resultSchema']);
 const SHORTCUT_IMPORT_FIELDS = Object.freeze(['title', 'schedule', ...SHORTCUT_OPTIONAL_FIELDS]);
+export class SettingsImportReviewStaleError extends Error {
+  constructor(siteNotes) {
+    super(t('backup.siteNotesChanged'));
+    this.name = 'SettingsImportReviewStaleError';
+    this.siteNotes = siteNotes;
+  }
+}
+export class ScheduleImportReviewStaleError extends Error {
+  constructor() {
+    super('Schedule import review is stale');
+    this.name = 'ScheduleImportReviewStaleError';
+  }
+}
+
+export function shouldEnableImportedSchedule(schedule, enableSchedules, now = new Date()) {
+  return enableSchedules && schedule?.enabled === true && !isExpiredOnceSchedule(schedule, now);
+}
+
+export function hasStaleImportedScheduleReview(sourceShortcuts, selectedIndexes, reviewedShortcuts, enableSchedules, now = new Date()) {
+  return selectedIndexes.some((index, position) =>
+    (reviewedShortcuts[position]?.schedule?.enabled === true)
+      !== shouldEnableImportedSchedule(sourceShortcuts[index]?.schedule, enableSchedules, now));
+}
+
+
+function siteNotesSnapshot(siteNotes) {
+  return normalizeSiteNotes(siteNotes).map(({ host, note, updatedAt }) => [host, note, updatedAt]);
+}
+
+function sameSiteNotesSnapshot(left, right) {
+  return JSON.stringify(siteNotesSnapshot(left)) === JSON.stringify(siteNotesSnapshot(right));
+}
+
 
 const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const isNonEmptyString = (value) => typeof value === 'string' && value.trim() !== '';
@@ -129,17 +163,34 @@ export function parseSettingsFile(text) {
   };
 }
 
-export async function saveSettingsImport(scheduler, settings, shortcuts) {
+export async function saveSettingsImport(scheduler, settings, shortcuts, { expectedSiteNotes, scheduleReview, now } = {}) {
   const { siteNotes, ...updates } = settings;
+  const importTime = () => {
+    const timestamp = typeof now === 'function' ? now() : now ?? new Date();
+    if (scheduleReview && hasStaleImportedScheduleReview(
+      scheduleReview.sourceShortcuts,
+      scheduleReview.selectedIndexes,
+      shortcuts,
+      scheduleReview.enableSchedules,
+      timestamp,
+    )) {
+      throw new ScheduleImportReviewStaleError();
+    }
+    return timestamp;
+  };
   const save = async () => {
-    if (shortcuts.length) return (await scheduler.importShortcuts(shortcuts, undefined, updates)).slice(-shortcuts.length);
+    if (shortcuts.length) return (await scheduler.importShortcuts(shortcuts, importTime, updates)).slice(-shortcuts.length);
     if (Object.keys(updates).length) await chrome.storage.local.set(updates);
     return [];
   };
   if (siteNotes === undefined) return save();
   return withSiteNotesLock(async () => {
     const stored = await chrome.storage.local.get(SITE_NOTES_KEY);
-    updates[SITE_NOTES_KEY] = mergeSiteNotes(stored[SITE_NOTES_KEY], siteNotes);
+    const existing = normalizeSiteNotes(stored[SITE_NOTES_KEY]);
+    if (expectedSiteNotes !== undefined && !sameSiteNotesSnapshot(existing, expectedSiteNotes)) {
+      throw new SettingsImportReviewStaleError(existing);
+    }
+    updates[SITE_NOTES_KEY] = mergeSiteNotes(existing, siteNotes);
     return save();
   });
 }

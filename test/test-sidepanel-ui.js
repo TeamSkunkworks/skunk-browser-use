@@ -316,6 +316,30 @@ async function waitForText(page, selector, text) {
   );
 }
 
+async function assertAccessibleConfirmationCard(page, safeDecision) {
+  const dialog = page.getByRole('alertdialog');
+  const title = (await dialog.locator('.confirm-card-title').innerText()).trim();
+  const description = (await dialog.locator('.confirm-card-meta').innerText()).trim();
+  assert.strictEqual(await dialog.getAttribute('aria-labelledby'), await dialog.locator('.confirm-card-title').getAttribute('id'));
+  assert.strictEqual(await dialog.getAttribute('aria-describedby'), await dialog.locator('.confirm-card-meta').getAttribute('id'));
+  assert.strictEqual(await page.getByRole('alertdialog', { name: title, description }).count(), 1);
+  assert.strictEqual(await page.evaluate(() => document.activeElement.dataset.decision), safeDecision);
+}
+
+async function assertConfirmationFocusReturn(page, action) {
+  await page.evaluate(() => {
+    window.__confirmationFocusReturned = false;
+    document.addEventListener('focusin', function onFocus(event) {
+      if (event.target.id !== 'promptInput') return;
+      window.__confirmationFocusReturned = true;
+      document.removeEventListener('focusin', onFocus);
+    });
+  });
+  await action();
+  await page.waitForFunction(() => window.__confirmationFocusReturned, null, { timeout: WAIT_MS });
+}
+
+
 async function waitForCount(page, selector, count) {
   await page.waitForFunction(
     ([sel, n]) => document.querySelectorAll(sel).length === n,
@@ -858,17 +882,21 @@ run('실행 계획: 승인 대기 중 일시정지하면 카드를 닫고 재개
     await waitForReady(page);
     await submitGoal(page, '현재 페이지를 알려줘');
     await waitForText(page, '.confirm-card-meta', '현재 페이지 확인');
+    await assertAccessibleConfirmationCard(page, 'stop');
     await page.click('#btnPause');
     await page.waitForSelector('#btnResume', { timeout: WAIT_MS });
     assert.strictEqual(await page.locator('.confirm-card').count(), 0);
+    assert.strictEqual(await page.evaluate(() => document.activeElement.id), 'promptInput');
     assert.deepStrictEqual(queries.map((query) => query.planOnly), [true]);
 
     await page.fill('#promptInput', '제목만 확인');
     await page.click('#btnResume');
     await waitForText(page, '.confirm-card-meta', '제목만 확인');
+    await assertAccessibleConfirmationCard(page, 'stop');
     assert.deepStrictEqual(queries.map((query) => query.planOnly), [true, true]);
-    await page.click('.confirm-card [data-decision="approve"]');
+    await assertConfirmationFocusReturn(page, () => page.click('.confirm-card [data-decision="approve"]'));
     await page.waitForSelector('#btnSend', { timeout: WAIT_MS });
+    assert.strictEqual(await page.evaluate(() => document.activeElement.id), 'promptInput');
     assert.deepStrictEqual(queries.map((query) => query.planOnly), [true, true, undefined]);
   });
 });
@@ -3326,6 +3354,39 @@ run('설정 백업: 예약도 켜기를 선택하면 선택한 단축키의 켜�
     ]);
   }),
 );
+run('설정 백업: 미리보기 중 만료된 한 번 예약은 가져오기 직전에 자동 실행 집계에서 빠진다', () =>
+  openSidepanel({ controlClock: true }, async (page) => {
+    await page.clock.setSystemTime(new Date('2030-01-01T10:00:00'));
+    await page.click('#btnOpenSettings');
+    await page.setInputFiles('#settingsImportInput', {
+      name: 'once-schedule.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify({
+        format: 'agy-browser-use-settings',
+        version: 1,
+        settings: {},
+        shortcuts: [{
+          command: '/once',
+          prompt: '한 번 실행',
+          schedule: { enabled: true, type: 'once', date: '2030-01-01', time: '10:01' },
+        }],
+      })),
+    });
+    const review = page.locator('#settingsImportReview');
+    await review.waitFor();
+    await page.locator('#importEnableSchedules').check();
+    await waitForText(page, '#importScheduleImpact', '선택한 예약 1개가 자동 실행됩니다');
+
+    await page.clock.setSystemTime(new Date('2030-01-01T10:02:00'));
+    await review.getByRole('button', { name: '가져오기', exact: true }).click();
+    await page.waitForFunction(() => !document.getElementById('btnImportSettings').disabled, null, { timeout: WAIT_MS });
+
+    assert.strictEqual(await page.locator('#importEnableSchedules').isDisabled(), true);
+    assert.strictEqual(await page.locator('#importScheduleImpact').isHidden(), true);
+    const shortcuts = await page.evaluate(async () => (await chrome.storage.local.get('savedShortcuts')).savedShortcuts);
+    assert.deepStrictEqual(shortcuts.map(({ command, schedule }) => [command, schedule.enabled]), [['/once', false]]);
+  }),
+);
 
 run('설정 백업: 끈 채 가져온 예약은 같은 단축키에서 개별로 켜고 끌 수 있다', () =>
   openSidepanel({}, async (page) => {
@@ -3911,21 +3972,24 @@ run('위험 동작 전 확인: 설정을 켜면 허용 호스트 입력창이 �
     await page.waitForSelector('.confirm-card', { timeout: WAIT_MS });
     await waitForText(page, '.confirm-card-action', '파일 업로드');
     await waitForText(page, '.confirm-card-host', '127.0.0.1');
-    await page.click('.confirm-card [data-decision="skip"]');
+    await assertAccessibleConfirmationCard(page, 'skip');
+    await assertConfirmationFocusReturn(page, () => page.keyboard.press('Enter'));
     await waitForText(page, '.confirm-card-status', '이번 동작 건너뜀');
 
     await waitForCount(page, '.confirm-card', 2);
     const secondCard = page.locator('.confirm-card').nth(1);
     await secondCard.locator('.confirm-card-host').waitFor({ state: 'visible', timeout: WAIT_MS });
     assert.ok((await secondCard.locator('.confirm-card-host').textContent()).includes('blocked.example.com'));
-    await secondCard.locator('[data-decision="allow"]').click();
+    await assertAccessibleConfirmationCard(page, 'skip');
+    await assertConfirmationFocusReturn(page, () => secondCard.locator('[data-decision="allow"]').click());
     await waitForText(page, '.confirm-card-status', '허용됨');
 
     await waitForCount(page, '.confirm-card', 3);
     const thirdCard = page.locator('.confirm-card').nth(2);
     await thirdCard.locator('.confirm-card-action').waitFor({ state: 'visible', timeout: WAIT_MS });
     assert.ok((await thirdCard.locator('.confirm-card-action').textContent()).includes('기존 탭 닫기'));
-    await thirdCard.locator('[data-decision="stop"]').click();
+    await assertAccessibleConfirmationCard(page, 'skip');
+    await assertConfirmationFocusReturn(page, () => thirdCard.locator('[data-decision="stop"]').click());
     await waitForText(page, '.turn-error-title', '중지');
     assert.deepStrictEqual(await page.evaluate(() => window.__agyRemovedTabs), []);
   }),
@@ -3973,11 +4037,84 @@ run('위험 동작 전 확인: 미확인 출처 도착 카드에는 건너뛰기
     await waitForText(page, '.confirm-card-host', 'away.example.com');
     assert.strictEqual(await page.locator('.confirm-card [data-decision="skip"]').count(), 0);
     assert.strictEqual(await page.locator('.confirm-card [data-decision="allow"]').count(), 1);
-    await page.click('.confirm-card [data-decision="stop"]');
+    await assertAccessibleConfirmationCard(page, 'stop');
+    await assertConfirmationFocusReturn(page, () => page.click('.confirm-card [data-decision="stop"]'));
+    assert.strictEqual(await page.getByRole('alertdialog').count(), 0);
     await waitForText(page, '.confirm-card-status', '실행 중지됨');
     assert.strictEqual(queries, 1);
   });
 });
+
+for (const reviewCase of [
+  {
+    name: '페이지 스크립트',
+    action: { action: 'javascript', code: 'window.__riskyReviewRan = true;' },
+    expected: 'window.__riskyReviewRan = true;',
+  },
+  {
+    name: '사이트 도구',
+    action: {
+      action: 'call_tool',
+      tool: 'submit_order',
+      args: {
+        orderId: 'order-1318',
+        callbackUrl: 'https://service.example/callback?token=private-query#private-fragment',
+      },
+    },
+    expected: 'order-1318',
+    redacted: ['private-query', 'private-fragment'],
+  },
+]) {
+  run(`위험 동작 확인 상세: ${reviewCase.name}을 열고 복사해도 실행하지 않는다`, () => {
+    let queries = 0;
+    const bridge = bridgeHandler((ws, msg) => {
+      queries += 1;
+      ws.send(JSON.stringify({
+        type: 'action_result',
+        id: msg.id,
+        success: true,
+        action: queries === 1 ? reviewCase.action : { action: 'done', message: '완료' },
+        usage: { totalTokens: 1 },
+      }));
+    });
+    return openSidepanel({ storage: { confirmRiskyActions: true }, bridge }, async (page) => {
+      await page.evaluate(() => {
+        Object.defineProperty(navigator, 'clipboard', {
+          configurable: true,
+          value: { writeText: async (text) => { window.__copiedRiskReview = text; } },
+        });
+      });
+      await submitGoal(page, '위험 동작 내용 확인');
+      await page.waitForSelector('.confirm-card', { timeout: WAIT_MS });
+      const details = page.locator('.confirm-card-review');
+      assert.strictEqual(await details.locator('summary').textContent(), '실행 내용 보기');
+      assert.strictEqual(await details.locator('.confirm-card-review-data').isVisible(), false);
+
+      const target = page.context().pages()[0];
+      await details.locator('summary').click();
+      await details.locator('.confirm-card-review-data').waitFor({ state: 'visible', timeout: WAIT_MS });
+      const content = await details.locator('.confirm-card-review-data').textContent();
+      assert.ok(content.includes(reviewCase.expected));
+      assert.strictEqual(await details.locator('.confirm-card-review-target').textContent(), new URL(base).origin);
+      for (const secret of reviewCase.redacted || []) assert.ok(!content.includes(secret));
+
+      await details.locator('[data-copy-risk-review]').click();
+      await waitForText(page, '.confirm-card-status', '가린 실행 내용을 복사했습니다.');
+      assert.ok((await page.evaluate(() => window.__copiedRiskReview)).includes(reviewCase.expected));
+      for (const secret of reviewCase.redacted || []) {
+        assert.ok(!(await page.evaluate(() => window.__copiedRiskReview)).includes(secret));
+      }
+      assert.strictEqual(await page.locator('.confirm-card').evaluate((card) => card.classList.contains('is-resolved')), false);
+      assert.strictEqual(queries, 1);
+      assert.strictEqual(await target.evaluate(() => window.__riskyReviewRan === true), false);
+
+      await page.click('.confirm-card [data-decision="stop"]');
+      await waitForText(page, '.confirm-card-status', '실행 중지됨');
+      assert.strictEqual(queries, 1);
+    });
+  });
+}
+
 
 run('일시정지 후 추가 안내를 넣어 같은 실행으로 이어 가고, 500자 제한과 비밀 값 가림을 지킨다', async () => {
   const messages = [];
@@ -4260,7 +4397,7 @@ run('언어: 실행 중 언어를 바꿔도 실행은 이어지고 설정이 저
   }),
 );
 
-run('스크립트 저장: 재생 경로가 있는 성공 턴에만 버튼을 만들고 입력값 없이 Playwright 스크립트를 내려받는다', () => {
+run('액션 스캐폴드 저장: 재생 경로가 있는 성공 턴에만 버튼을 만들고 입력값 없이 검증 없는 Playwright 파일을 내려받는다', () => {
   let step = 0;
   return openSidepanel({
     bridge: bridgeHandler((ws, msg) => {
@@ -4318,18 +4455,21 @@ run('스크립트 저장: 재생 경로가 있는 성공 턴에만 버튼을 만
     const scriptBtn = page.locator('.tool-save-script');
     assert.strictEqual(await scriptBtn.count(), 1);
     assert.strictEqual(await scriptBtn.isVisible(), true);
-    assert.strictEqual(await scriptBtn.textContent(), '스크립트 저장');
+    assert.strictEqual(await scriptBtn.textContent(), '액션 스캐폴드 저장');
 
     const downloaded = page.waitForEvent('download');
     await scriptBtn.click();
     const download = await downloaded;
-    assert.match(download.suggestedFilename(), /^agy-replay-\d+\.spec\.js$/);
+    assert.match(download.suggestedFilename(), /^agy-replay-scaffold-\d+\.js$/);
     const script = fs.readFileSync(await download.path(), 'utf8');
     const lines = script.split('\n');
     assert.match(lines[0], /^\/\/ .*쿼리·해시.*batch.*javascript.*지문/);
     assert.match(lines[1], /^\/\/ .*통과를 보장하지 않/);
     assert.ok(script.includes(`await page.goto(${JSON.stringify(`${base}/target`)});`));
-    assert.ok(script.includes('export async function replay(page, { input_1 } = {}) {'));
+    assert.ok(script.includes('export async function replayActions(page, inputs = {}) {'));
+    assert.ok(script.indexOf('const input_1 = inputs?.["input_1"];') < script.indexOf(`await page.goto(${JSON.stringify(`${base}/target`)});`));
+    assert.equal(script.includes("import { test } from '@playwright/test';"), false);
+    assert.equal(script.includes("test('replay'"), false);
     assert.ok(script.includes('await page.getByRole("textbox", { name: "검색어" }).fill(input_1);'));
     assert.ok(script.includes('await page.getByRole("button", { name: "확인" }).click();'));
     assert.equal(script.includes('secret-term'), false);
@@ -4337,7 +4477,7 @@ run('스크립트 저장: 재생 경로가 있는 성공 턴에만 버튼을 만
     await page.click('#btnOpenSettings');
     await page.selectOption('#drawerLocaleSelect', 'en');
     await waitForText(page, '#settingsTitle', 'Settings');
-    assert.strictEqual(await scriptBtn.textContent(), 'Save script');
+    assert.strictEqual(await scriptBtn.textContent(), 'Save action scaffold');
   });
 });
 
@@ -5346,3 +5486,166 @@ run('단축키 일괄 실행: 실행 중 보관 개수를 낮춰도 진행 중 �
     await waitForText(page, '.history-detail-goal', 'row1 확인');
   });
 });
+
+run('설정 백업: 설정만 든 파일도 적용 값과 기록 삭제 영향을 보여 주고 취소를 지킨다', () =>
+  openSidepanel({ storage: { historyMaxEntries: 12 } }, async (page) => {
+    await page.click('#btnOpenSettings');
+    await page.setInputFiles('#settingsImportInput', {
+      name: 'settings-only.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify({
+        format: 'agy-browser-use-settings',
+        version: 1,
+        settings: { historyMaxEntries: 4 },
+        shortcuts: [],
+      })),
+    });
+    const review = page.locator('#settingsImportReview');
+    await review.waitFor();
+    assert.match(await page.locator('#importSettingChoices').innerText(), /보관 개수\s+4/);
+    assert.match(await page.locator('#importHistoryImpact').innerText(), /기존 실행 기록은 삭제되지 않습니다/);
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => !document.getElementById('btnImportSettings').disabled);
+    assert.equal(await page.evaluate(async () => (await chrome.storage.local.get('historyMaxEntries')).historyMaxEntries), 12);
+  }),
+);
+
+run('설정 백업: 미리보기 도중 사이트 메모가 바뀌면 최신 영향으로 다시 확인한다', () =>
+  openSidepanel({ storage: { siteNotes: [
+    { host: 'shop.example.com', note: '기존 메모', updatedAt: 1 },
+  ] } }, async (page) => {
+    await page.click('#btnOpenSettings');
+    await page.setInputFiles('#settingsImportInput', {
+      name: 'settings-with-note.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify({
+        format: 'agy-browser-use-settings',
+        version: 1,
+        settings: {
+          sendKey: 'mod-enter',
+          siteNotes: [{ host: 'shop.example.com', note: '가져올 메모', updatedAt: 3 }],
+        },
+        shortcuts: [],
+      })),
+    });
+    const review = page.locator('#settingsImportReview');
+    await review.waitFor();
+    await page.evaluate(async () => {
+      await chrome.storage.local.set({ siteNotes: [
+        { host: 'shop.example.com', note: '다른 패널에서 바꾼 메모', updatedAt: 2 },
+        { host: 'keep.example.com', note: '새로 추가한 메모', updatedAt: 2 },
+      ] });
+    });
+    await review.getByRole('button', { name: '가져오기', exact: true }).click();
+    await waitForText(page, '#importReviewStatus', '다른 패널에서 사이트 메모가 바뀌어 최신 내용과 영향을 다시 확인합니다');
+    await waitForText(page, '#importSiteNotesSummary', '기존 메모 2개와 합칩니다');
+    await review.getByRole('button', { name: '가져오기', exact: true }).click();
+    await waitForText(page, '#settingsTransferStatus', '설정 2개와 단축키 0개를 가져왔습니다');
+    assert.deepStrictEqual(await page.evaluate(async () => (await chrome.storage.local.get('siteNotes')).siteNotes), [
+      { host: 'shop.example.com', note: '가져올 메모', updatedAt: 3 },
+      { host: 'keep.example.com', note: '새로 추가한 메모', updatedAt: 2 },
+    ]);
+  }),
+);
+
+run('설정 백업: 미리보기 도중 실행 기록이 늘면 최신 삭제 영향을 다시 확인한다', () =>
+  openSidepanel({ storage: { historyMaxEntries: 10 } }, async (page) => {
+    await waitForReady(page);
+    await page.evaluate(async () => {
+      const { RunHistoryStore } = await import('./run-history.js');
+      const store = new RunHistoryStore();
+      const now = Date.now();
+      for (const [index, goal] of ['첫 기록', '둘째 기록'].entries()) {
+        await store.recordTurn({
+          now: now + index,
+          turn: { goal, startedAt: now + index, outcome: 'done', result: `${goal} 결과` },
+        });
+      }
+    });
+    await page.click('#btnOpenSettings');
+    await page.setInputFiles('#settingsImportInput', {
+      name: 'settings-with-history-limit.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify({
+        format: 'agy-browser-use-settings',
+        version: 1,
+        settings: { historyMaxEntries: 1 },
+        shortcuts: [],
+      })),
+    });
+    const review = page.locator('#settingsImportReview');
+    await review.waitFor();
+    await waitForText(page, '#importHistoryImpact', '실행 기록 1개가 삭제됩니다');
+    await page.evaluate(async () => {
+      const { RunHistoryStore } = await import('./run-history.js');
+      const now = Date.now() + 10000;
+      await new RunHistoryStore().recordTurn({
+        now,
+        turn: { goal: '새 기록', startedAt: now, outcome: 'done', result: '새 결과' },
+      });
+    });
+    await review.getByRole('button', { name: '가져오기', exact: true }).click();
+    await waitForText(page, '#importReviewStatus', '실행 기록이 바뀌어 삭제 영향을 다시 확인합니다');
+    await waitForText(page, '#importHistoryImpact', '실행 기록 2개가 삭제됩니다');
+    await review.getByRole('button', { name: '가져오기', exact: true }).click();
+    await waitForText(page, '#settingsTransferStatus', '설정 1개와 단축키 0개를 가져왔습니다');
+    const remaining = await page.evaluate(async () => {
+      const { RunHistoryStore } = await import('./run-history.js');
+      const store = new RunHistoryStore();
+      await store.prune();
+      return (await store.list()).map(({ goal }) => goal);
+    });
+    assert.deepStrictEqual(remaining, ['새 기록']);
+  }),
+);
+
+run('설정 백업: 긴 목표·메모와 예약·재생 경로를 펼쳐 확인한다', () =>
+  openSidepanel({}, async (page) => {
+    const longPrompt = '전체 목표를 확인합니다. '.repeat(12);
+    const longNote = '사이트 메모 전문을 확인합니다. '.repeat(12);
+    const replayPath = {
+      version: 1,
+      steps: [{
+        before: { url: 'https://example.com/', digest: 'a'.repeat(64) },
+        after: { url: 'https://example.com/home', digest: 'b'.repeat(64) },
+        action: { action: 'click' },
+        target: { role: 'button', name: 'Continue', label: '', region: '[]', type: '', href: '' },
+      }],
+    };
+    await page.click('#btnOpenSettings');
+    await page.setInputFiles('#settingsImportInput', {
+      name: 'expanded-settings.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify({
+        format: 'agy-browser-use-settings',
+        version: 1,
+        settings: { siteNotes: [{ host: 'shop.example.com', note: longNote, updatedAt: 3 }] },
+        shortcuts: [{
+          command: '/long',
+          title: 'Long',
+          prompt: longPrompt,
+          schedule: { enabled: true, type: 'daily', time: '09:00' },
+          replayPath,
+        }],
+      })),
+    });
+    const review = page.locator('#settingsImportReview');
+    await review.waitFor();
+    const shortcutDetails = review.locator('#importShortcutChoices details');
+    const goalDetails = shortcutDetails.nth(0);
+    await goalDetails.locator('summary').click();
+    assert.ok((await goalDetails.innerText()).includes(longPrompt));
+    const scheduleDetails = shortcutDetails.nth(1);
+    await scheduleDetails.locator('summary').click();
+    assert.match(await scheduleDetails.innerText(), /daily/);
+    const pathDetails = shortcutDetails.nth(2);
+    await pathDetails.locator('summary').click();
+    assert.match(await pathDetails.innerText(), /https:\/\/example\.com\/home/);
+    const noteDetails = review.locator('#importSiteNoteChoices details').first();
+    await noteDetails.locator('summary').click();
+    assert.ok((await noteDetails.innerText()).includes(longNote));
+    await page.locator('#importEnableSchedules').check();
+    await waitForText(page, '#importScheduleImpact', '선택한 예약 1개가 자동 실행됩니다');
+    await page.keyboard.press('Escape');
+  }),
+);

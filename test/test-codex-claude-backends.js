@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -114,11 +114,11 @@ test('Codex streams the final message and reasoning, resumes explicitly, and dif
   assert.equal(codexBackend.supportsImages, true);
   assert.equal(first.text, '{"action":"snapshot"}');
   assert.equal(first.reasoning, 'Check the page.');
-  assert.deepEqual(first.usage, { inputTokens: 100, outputTokens: 30, thinkingTokens: 4, cacheReadTokens: 24, totalTokens: 130 });
+  assert.deepEqual(first.usage, { inputTokens: 100, uncachedInputTokens: 46, outputTokens: 30, thinkingTokens: 4, cacheReadTokens: 24, cacheWriteTokens: 30, totalInputTokens: 100, totalTokens: 130 });
   assert.equal(activity, 6);
   const second = await transport.request('Continue', { imagePaths: [path.join(cwd, 'next.png')] });
   assert.equal(second.text, '{"action":"done"}');
-  assert.deepEqual(second.usage, { inputTokens: 150, outputTokens: 20, thinkingTokens: 5, cacheReadTokens: 61, totalTokens: 170 });
+  assert.deepEqual(second.usage, { inputTokens: 150, uncachedInputTokens: 69, outputTokens: 20, thinkingTokens: 5, cacheReadTokens: 61, cacheWriteTokens: 20, totalInputTokens: 150, totalTokens: 170 });
 
   const [initial, resumed] = cli.calls;
   assert.equal(initial.input, PROMPT);
@@ -144,6 +144,92 @@ test('Codex streams the final message and reasoning, resumes explicitly, and dif
   await assert.rejects(transport.request('After close'), { code: 'sessionEnded' });
 });
 
+test('Codex and Claude preserve input usage and report confirmed uncached input separately', async () => {
+  const codex = codexBackend.createTransport({
+    cli: fakeCli([codexTurn('Codex', {
+      input_tokens: 100, cached_input_tokens: 24, cache_write_input_tokens: 30, output_tokens: 30,
+    })]),
+    cwd,
+  });
+  const claude = claudeBackend.createTransport({
+    cli: fakeCli([claudeTurn({ result: 'Claude', usage: {
+      input_tokens: 46, cache_read_input_tokens: 24, cache_creation_input_tokens: 30, output_tokens: 30,
+    } })]),
+    cwd,
+  });
+  const codexUsage = (await codex.request('Same request')).usage;
+  const claudeUsage = (await claude.request('Same request')).usage;
+  const expected = {
+    cacheReadTokens: 24, cacheWriteTokens: 30, totalInputTokens: 100,
+    outputTokens: 30, totalTokens: 130,
+  };
+  assert.deepEqual(codexUsage, { ...expected, inputTokens: 100, uncachedInputTokens: 46 });
+  assert.deepEqual(claudeUsage, { ...expected, inputTokens: 46, uncachedInputTokens: 46 });
+  await codex.close();
+  await claude.close();
+});
+
+test('backend usage omits unavailable cache details instead of reporting zero', async () => {
+  const codex = codexBackend.createTransport({ cli: fakeCli([codexTurn('Codex', { input_tokens: 10, output_tokens: 2 })]), cwd });
+  const claude = claudeBackend.createTransport({
+    cli: fakeCli([claudeTurn({ result: 'Claude', usage: { input_tokens: 10, output_tokens: 2 } })]),
+    cwd,
+  });
+  assert.deepEqual((await codex.request('Request')).usage, { inputTokens: 10, totalInputTokens: 10, outputTokens: 2, totalTokens: 12 });
+  assert.deepEqual((await claude.request('Request')).usage, { inputTokens: 10, uncachedInputTokens: 10, outputTokens: 2, totalTokens: 12 });
+  await codex.close();
+  await claude.close();
+});
+
+test('Codex status and isolated execution use the selected auth store and keyring environment', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'codex-auth-store-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  for (const [store, account, config, busAddress, runtimeDir] of [
+    ['file', 'file-account', 'cli_auth_credentials_store = "file"\n', 'unix:path=/run/user/1000/bus', '/run/user/1000'],
+    ['keyring', 'keyring-account', 'cli_auth_credentials_store = "keyring"\n', 'unix:path=/run/user/1001/bus', '/run/user/1001'],
+    ['file', 'default-account', 'model = "gpt-default"\n', 'unix:path=/run/user/1002/bus', '/run/user/1002'],
+    ['file', 'multiline-default-account', 'notify = ["""\ncli_auth_credentials_store = "keyring"\n"""]\n', 'unix:path=/run/user/1003/bus', '/run/user/1003'],
+    ['file', 'multiline-file-account', 'notify = ["""\ncli_auth_credentials_store = "keyring"\n"""]\ncli_auth_credentials_store = "file"\n', 'unix:path=/run/user/1004/bus', '/run/user/1004'],
+    ['keyring', 'quoted-keyring-account', '"cli_auth_credentials_store" = "keyring"\n', 'unix:path=/run/user/1005/bus', '/run/user/1005'],
+    ['keyring', 'nested-array-keyring-account', 'notify = [\n  [\n    "entry",\n  ],\n]\ncli_auth_credentials_store = "keyring"\n', 'unix:path=/run/user/1006/bus', '/run/user/1006'],
+  ]) {
+    const codexHome = path.join(root, account);
+    await mkdir(codexHome);
+    await writeFile(path.join(codexHome, 'config.toml'), config);
+    const cli = fakeCli([
+      { stderr: `Logged in using ${account}` },
+      codexExecHelp,
+      codexCatalogProbe(),
+      codexTurn(account, { input_tokens: 1, output_tokens: 1 }),
+    ], {
+      CODEX_HOME: codexHome,
+      DBUS_SESSION_BUS_ADDRESS: busAddress,
+      XDG_RUNTIME_DIR: runtimeDir,
+      AGY_BRIDGE_TOKEN: 'private-bridge-token',
+      ANTHROPIC_API_KEY: 'other-backend-key',
+      UNRELATED_SECRET: 'private',
+    });
+    assert.equal((await codexBackend.checkStatus({ cli })).loggedIn, true);
+    const transport = codexBackend.createTransport({ cli, cwd });
+    assert.equal((await transport.request('Use the configured login')).text, account);
+    await transport.close();
+    const authStore = `cli_auth_credentials_store="${store}"`;
+    const expectedEnv = {
+      CODEX_HOME: codexHome,
+      DBUS_SESSION_BUS_ADDRESS: busAddress,
+      XDG_RUNTIME_DIR: runtimeDir,
+    };
+    assert.deepEqual(cli.calls[0].args, ['-c', authStore, 'login', 'status']);
+    assert.ok(cli.calls[2].args.includes(authStore));
+    assert.ok(cli.calls[3].args.includes(authStore));
+    assert.deepEqual(cli.calls[0].options.env, expectedEnv);
+    assert.deepEqual(cli.calls[2].options.env, {
+      ...expectedEnv, CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED: '1',
+    });
+    assert.deepEqual(cli.calls[3].options.env, expectedEnv);
+  }
+});
+
 test('Codex rejects images outside its session directory before launching the CLI', async () => {
   const cli = fakeCli([codexTurn('Attached')]);
   const sessionDir = path.join(cwd, 'codex-session');
@@ -164,9 +250,9 @@ test('Codex maps stream auth errors and counts the full snapshot when there is n
     codexTurn('Fourth', { input_tokens: 80, output_tokens: 40 }),
   ]);
   const transport = codexBackend.createTransport({ cli, cwd });
-  assert.deepEqual((await transport.request('First')).usage, { inputTokens: 50, outputTokens: 10, totalTokens: 60 });
+  assert.deepEqual((await transport.request('First')).usage, { inputTokens: 50, totalInputTokens: 50, outputTokens: 10, totalTokens: 60 });
   await assert.rejects(transport.request('Second'), { code: 'notLoggedIn' });
-  assert.deepEqual((await transport.request('Third')).usage, { inputTokens: 150, outputTokens: 30, totalTokens: 180 });
+  assert.deepEqual((await transport.request('Third')).usage, { inputTokens: 150, totalInputTokens: 150, outputTokens: 30, totalTokens: 180 });
   assert.equal((await transport.request('Fourth')).usage, undefined);
 });
 
@@ -216,7 +302,7 @@ test('Codex rejects unexpected stream items without returning an action or resum
   await assert.rejects(transport.request('Second'), /unexpected item/);
   assert.equal(cli.calls[1].killed, true);
   assert.deepEqual(await transport.request('Fresh request'), {
-    text: 'Clean thread', usage: { inputTokens: 2, outputTokens: 1, totalTokens: 3 }, reasoning: undefined,
+    text: 'Clean thread', usage: { totalInputTokens: 2, inputTokens: 2, outputTokens: 1, totalTokens: 3 }, reasoning: undefined,
   });
   assert.ok(!cli.calls[2].args.includes('resume'));
 });
@@ -385,7 +471,7 @@ test('Codex and Claude resume the same session after a delayed process exit', { 
     assert.equal(result.text, 'Continued');
     assert.equal(valueAfter(cli.calls[2].args, flag), id);
     if (backend === codexBackend) {
-      assert.deepEqual(result.usage, { inputTokens: 50, outputTokens: 8, totalTokens: 58 });
+      assert.deepEqual(result.usage, { totalInputTokens: 50, inputTokens: 50, outputTokens: 8, totalTokens: 58 });
     }
     await transport.close();
   }
@@ -441,11 +527,11 @@ test('Claude sends stream-json with a native image and resumes with isolated fla
   assert.equal(claudeBackend.supportsImages, true);
   assert.equal(first.text, '{"action":"snapshot"}');
   assert.equal(first.reasoning, 'Find a browser action.');
-  assert.deepEqual(first.usage, { inputTokens: 7, cacheReadTokens: 30, outputTokens: 12, totalTokens: 69 });
+  assert.deepEqual(first.usage, { inputTokens: 7, uncachedInputTokens: 7, cacheReadTokens: 30, outputTokens: 12, cacheWriteTokens: 20, totalInputTokens: 57, totalTokens: 69 });
   assert.equal(activity, 4);
   const second = await transport.request('Continue');
   assert.deepEqual(second.structuredOutput, { action: 'done' });
-  assert.deepEqual(second.usage, { inputTokens: 4, cacheReadTokens: 60, outputTokens: 2, totalTokens: 66 });
+  assert.deepEqual(second.usage, { inputTokens: 4, uncachedInputTokens: 4, cacheReadTokens: 60, outputTokens: 2, cacheWriteTokens: 0, totalInputTokens: 64, totalTokens: 66 });
   const [initial, resumed] = cli.calls;
   const input = JSON.parse(initial.input);
   assert.equal(input.type, 'user');
@@ -565,7 +651,7 @@ test('Claude maps auth failures reported on stdout even without session metadata
   ] }]);
   const transport = claudeBackend.createTransport({ cli, cwd });
   await assert.rejects(transport.request('Prompt'), {
-    code: 'notLoggedIn', usage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 },
+    code: 'notLoggedIn', usage: { inputTokens: 5, uncachedInputTokens: 5, outputTokens: 2, totalTokens: 7 },
   });
 });
 
@@ -768,10 +854,16 @@ test('Codex and Claude status distinguish authentication, execution errors, and 
     { stdout: '2.1.169 (Claude Code)' },
     { code: 1, stdout: '{"loggedIn":false,"authMethod":"none"}\n' },
     { code: 1, stdout: 'unexpected non-JSON output' },
-  ], { AGY_BRIDGE_TOKEN: 'fake-bridge-token' });
+  ], {
+    AGY_BRIDGE_TOKEN: 'fake-bridge-token',
+    DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1000/bus',
+    XDG_RUNTIME_DIR: '/run/user/1000',
+  });
   assert.equal((await claudeBackend.checkStatus({ cli: claude })).loggedIn, true);
   assert.equal((await claudeBackend.checkStatus({ cli: claude })).reason, 'notLoggedIn');
   assert.equal((await claudeBackend.checkStatus({ cli: claude })).reason, 'exited');
   assert.deepEqual(claude.calls[0].args, ['auth', 'status']);
   assert.ok(claude.calls.every(({ options }) => !Object.hasOwn(options.env, 'AGY_BRIDGE_TOKEN')));
+  assert.ok(claude.calls.every(({ options }) =>
+    !Object.hasOwn(options.env, 'DBUS_SESSION_BUS_ADDRESS') && !Object.hasOwn(options.env, 'XDG_RUNTIME_DIR')));
 });

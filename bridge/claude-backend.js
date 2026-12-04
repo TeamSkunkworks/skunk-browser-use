@@ -48,9 +48,17 @@ function turnUsage(raw) {
   const cacheRead = tokenCount(raw?.cache_read_input_tokens);
   const output = tokenCount(raw?.output_tokens);
   const usage = {};
-  if (input !== undefined) usage.inputTokens = input;
+  if (input !== undefined) {
+    usage.inputTokens = input;
+    usage.uncachedInputTokens = input;
+  }
   if (output !== undefined) usage.outputTokens = output;
   if (cacheRead !== undefined) usage.cacheReadTokens = cacheRead;
+  if (cacheWrite !== undefined) usage.cacheWriteTokens = cacheWrite;
+  if (input !== undefined && cacheRead !== undefined && cacheWrite !== undefined) {
+    const totalInput = input + cacheRead + cacheWrite;
+    if (Number.isSafeInteger(totalInput)) usage.totalInputTokens = totalInput;
+  }
   if (input !== undefined && output !== undefined) usage.totalTokens = input + (cacheWrite ?? 0) + (cacheRead ?? 0) + output;
   return Object.keys(usage).length ? usage : undefined;
 }

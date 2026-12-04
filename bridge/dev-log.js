@@ -154,7 +154,7 @@ export function devLog(titleOrContext, body = '', extraContext, env = process.en
     entry.data = context.data;
   }
   if (kind === 'action' || kind === 'error' || kind === 'query.attempt') {
-    for (const key of ['model', 'effort', 'scope', 'usage', 'timings']) {
+    for (const key of ['backend', 'model', 'effort', 'scope', 'usage', 'timings']) {
       if (context[key] !== undefined) entry[key] = context[key];
     }
   }

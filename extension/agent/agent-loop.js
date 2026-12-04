@@ -7,6 +7,7 @@ import { LOCAL_ACTIONS, READ_ONLY_ACTIONS as READ_ONLY_SCOPE_ACTIONS, normalizeE
 import { modelScreenAllowed, modelScreenFrameFits, shouldSendModelFrame } from './screen-capture.js';
 import { captureReplayStep, normalizeReplayPath, replayGuard, replayPathContainsInput, resolveReplayAction, sameReplayGuard } from './replay.js';
 import { createSecretVault } from '../secret-values.js';
+import { READ_RESULT_ARCHIVE_LIMITS } from './read-result-limits.js';
 import { agentCliName } from '../agent-backend.js';
 import { t } from '../i18n.js';
 import {
@@ -44,6 +45,7 @@ class RunStoppedError extends Error {
 }
 
 const READ_ONLY_SCOPE_ERROR = '읽기 전용 범위에서는 이 동작을 실행할 수 없습니다.';
+const READ_RESULT_ACTIONS = new Set(['read', 'extract_table', 'get_read_result']);
 
 const SCHEDULED_ALLOWED_RISK_KINDS = new Set([
   'new_origin', 'history_navigation', 'javascript', 'site_tool', 'drag',
@@ -62,6 +64,12 @@ const CHANGED_FOCUS_SKIP = Object.freeze({
   skipReason: '실행 직전에 포커스된 요소의 목적지를 다시 확인하지 못했거나 목적지가 바뀌어 이번 키 입력을 실행하지 않았습니다. 이 키 입력을 다시 시도하지 말고 새 스냅샷에서 포커스된 요소를 다시 확인하세요.',
   stepReason: '실행 직전에 포커스된 요소의 목적지를 다시 확인하지 못했거나 목적지가 바뀌어 실행하지 않았습니다.',
 });
+
+const CHANGED_REVIEW_SKIP = Object.freeze({
+  skipReason: '승인 뒤 실행 대상이나 내용이 바뀌어 실행하지 않았습니다.',
+  stepReason: '승인 뒤 실행 대상이나 내용이 바뀌어 실행을 취소했습니다. 현재 화면을 다시 확인한 뒤 필요하면 다시 승인해 주세요.',
+});
+
 
 const USER_SKIP = Object.freeze({
   skipReason: '사용자가 이번 동작을 건너뛰었습니다. 이 동작을 다시 시도하지 말고 다른 방법을 찾거나 사용자에게 안내하세요.',
@@ -111,6 +119,63 @@ function redactStructuredValue(vault, value) {
   return masked === text ? value : masked;
 }
 
+function redactRiskReviewValue(vault, value) {
+  if (Array.isArray(value)) return value.map((item) => redactRiskReviewValue(vault, item));
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [
+      redactUrlsInText(vault.redact(key)),
+      redactRiskReviewValue(vault, item),
+    ]));
+  }
+  return typeof value === 'string' ? redactUrlsInText(vault.redact(value)) : value;
+}
+
+async function riskyActionApprovalSignature(action, tabId, targetUrl) {
+  const actionType = action?.action?.toLowerCase() || '';
+  const url = String(targetUrl ?? '');
+  try {
+    let input;
+    if (actionType === 'javascript') {
+      input = [actionType, tabId, url, String(action.code || action.script || action.text || '')];
+    } else if (actionType === 'call_tool') {
+      input = [
+        actionType,
+        tabId,
+        url,
+        String(action.tool || action.text || ''),
+        Object.hasOwn(action, 'args'),
+        action.args,
+      ];
+    } else {
+      return null;
+    }
+    const bytes = new TextEncoder().encode(JSON.stringify(input));
+    const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes);
+    return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+  } catch {
+    return null;
+  }
+}
+
+async function createRiskyActionApproval(action, tabId, targetUrl, vault) {
+  const actionType = action?.action?.toLowerCase() || '';
+  const signature = await riskyActionApprovalSignature(action, tabId, targetUrl);
+  if (!signature) return null;
+  if (actionType === 'javascript') {
+    return { actionType, tabId, signature, code: String(action.code || action.script || action.text || '') };
+  }
+  if (actionType === 'call_tool') {
+    return {
+      actionType,
+      tabId,
+      signature,
+      tool: String(action.tool || action.text || ''),
+      args: vault.redact(action.args),
+    };
+  }
+  return null;
+}
+
 const STALL_EXEMPT = new Set([
   'scroll',
   'hover',
@@ -124,6 +189,7 @@ const STALL_EXEMPT = new Set([
   'wait',
   'find_search',
   'list_tools',
+  'get_read_result',
   'read_file',
   'list_dir',
   'system_info',
@@ -142,6 +208,7 @@ const READ_ONLY_ACTIONS = new Set([
   'read_file',
   'list_dir',
   'system_info',
+  'get_read_result',
 ]);
 
 const BLOCK_STREAK_KEEPING_ACTIONS = new Set([...READ_ONLY_ACTIONS, 'scroll', 'wait']);
@@ -402,6 +469,15 @@ function parseDownloadChunk(source, download) {
   return { ...body, size, exact, nextCursor };
 }
 
+function downloadCursorOffset(cursor) {
+  const value = String(cursor ?? '').trim();
+  if (!value) return 0;
+  const match = /^(\d+)\.([0-9a-f]{8})$/.exec(value);
+  if (!match) return null;
+  const offset = Number(match[1]);
+  return Number.isSafeInteger(offset) ? offset : null;
+}
+
 function dropOversizedContent(source, data) {
   if (!data.oversized && data.size <= MAX_DOWNLOAD_BYTES) return data;
   const emptied = source === 'read' ? { text: '' } : { headers: null, rows: [] };
@@ -622,6 +698,8 @@ export class AgentLoop {
     this.riskyState = createRiskyState({ allowedHosts: this.allowedHosts });
     this.initialOriginRecorded = false;
     this.panelShotWaitMs = panelShotWaitMs;
+    this.runAttachments = [];
+    this.attachmentConnectionGeneration = null;
 
     this.isRunning = false;
     this.observedHosts = new Set();
@@ -661,6 +739,11 @@ export class AgentLoop {
     this.stallActionKeys = [];
     this.lastResults = [];
     this.lastResultByAction = {};
+    this.retainedReadResults = [];
+    this.retainedReadResultChars = 0;
+    this.unretainedReadResultCount = 0;
+    this.retainedReadResultsCleared = false;
+    this.nextReadResultId = 1;
     this.clearDownloadSources();
     this.totalTokens = 0;
     this.panelShotTimeouts = 0;
@@ -888,6 +971,7 @@ export class AgentLoop {
     }
     this.isStopped = true;
     this.isRunning = false;
+    this.clearRetainedReadResults();
     this.pauseRequested = false;
     this.isPaused = false;
     if (this.safeStatus !== 'completed' && this.safeStatus !== 'error') this.safeStatus = 'stopped';
@@ -1129,7 +1213,11 @@ export class AgentLoop {
 
   async refreshSecretVault() {
     const storedSecrets = await this.withRunTimeLimit(() => globalThis.chrome?.storage?.local?.get('secretValues'));
-    this.secretVault = createSecretVault(storedSecrets?.secretValues);
+    const nextSecretVault = createSecretVault(storedSecrets?.secretValues);
+    if (JSON.stringify(this.secretVault.entries) !== JSON.stringify(nextSecretVault.entries)) {
+      this.clearRetainedReadResults(true);
+    }
+    this.secretVault = nextSecretVault;
     this.cdpController.secretVault = this.secretVault;
     if (this.secretVault.entries.length) {
       this.vision = false;
@@ -1202,6 +1290,10 @@ export class AgentLoop {
       controller.abort();
       if (this.cdpController.runAssertActive === assertActive) this.cdpController.runAssertActive = undefined;
       this.isRunning = false;
+      this.runAttachments = [];
+      this.clearRetainedReadResults();
+      this.pendingAttachments = [];
+      this.attachmentConnectionGeneration = null;
     }
   }
 
@@ -1247,6 +1339,29 @@ export class AgentLoop {
       Object.assign(this.finalMetricsRef, this.runMetrics());
     }
   }
+  clearRetainedReadResults(notice = false) {
+    this.retainedReadResults = [];
+    this.retainedReadResultChars = 0;
+    this.unretainedReadResultCount = 0;
+    this.retainedReadResultsCleared = notice;
+    this.lastResults = this.lastResults.filter((entry) => !READ_RESULT_ACTIONS.has(entry?.action));
+    this.history = this.history.filter((entry) => !READ_RESULT_ACTIONS.has(entry?.action));
+    for (const action of READ_RESULT_ACTIONS) delete this.lastResultByAction[action];
+  }
+
+  readResultArchiveSummary() {
+    if (!this.retainedReadResults.length && !this.unretainedReadResultCount && !this.retainedReadResultsCleared) return undefined;
+    return {
+      results: this.retainedReadResults.map(({ id, action, source, detail }) => ({
+        id,
+        action,
+        source,
+        length: detail.length,
+      })),
+      omittedCount: this.unretainedReadResultCount,
+      cleared: this.retainedReadResultsCleared,
+    };
+  }
 
   runMetrics() {
     const durationMs = this.finalMetricsRef?.durationMs ?? (this.runStartedAt ? Date.now() - this.runStartedAt : 0);
@@ -1278,8 +1393,41 @@ export class AgentLoop {
     return query;
   }
 
-  async pauseAfterQuery(snapshot, query) {
-    await this.enterPause();
+  async queryBridgeAction(params, options = {}, { forceAttachments = false } = {}) {
+    const bridgeClient = this.bridgeClient;
+    const tracksConnection = this.runAttachments.length > 0
+      && typeof bridgeClient?.connect === 'function'
+      && Number.isInteger(bridgeClient.connectionGeneration);
+    let queryParams = params;
+    let attachmentsToSend = params.attachments;
+    let connectionGeneration = null;
+    if (tracksConnection) {
+      await bridgeClient.connect();
+      connectionGeneration = bridgeClient.connectionGeneration;
+      attachmentsToSend = forceAttachments || connectionGeneration !== this.attachmentConnectionGeneration
+        ? this.runAttachments
+        : params.attachments;
+      queryParams = { ...params, attachmentsExpected: true };
+      if (attachmentsToSend?.length) queryParams.attachments = attachmentsToSend;
+      else delete queryParams.attachments;
+    }
+    const response = await bridgeClient.queryAction(queryParams, {
+      ...options,
+      onSent: () => {
+        if (tracksConnection && attachmentsToSend?.length) {
+          this.attachmentConnectionGeneration = connectionGeneration;
+        }
+        options.onSent?.();
+      },
+    });
+    if (!response?.attachmentsMissing || forceAttachments || !this.runAttachments.length) {
+      return response;
+    }
+    return this.queryBridgeAction(params, options, { forceAttachments: true });
+  }
+
+  async pauseAfterQuery(snapshot, query, reason) {
+    await this.enterPause(reason);
     if (this.isStopped || !query?.sent || this.queryTokenTotal(query.response) !== null) return '';
     const unavailable = this.reportUnavailableQueryTokens(query.response, snapshot, query.step);
     return unavailable && !await this.confirmUnmeteredContinuation(unavailable) ? unavailable : '';
@@ -1389,7 +1537,9 @@ export class AgentLoop {
     this.goal = resume?.historyRetry
       ? historyRetryGoal(goal, resume.step)
       : resume ? continuationGoal(goal) : goal;
-    this.pendingAttachments = mcpGoal ? [] : Array.isArray(attachments) ? attachments : [];
+    this.runAttachments = mcpGoal ? [] : Array.isArray(attachments) ? attachments : [];
+    this.pendingAttachments = this.runAttachments;
+    this.attachmentConnectionGeneration = null;
     this.targetTabId = targetTabId;
     this.initialTabId = targetTabId;
     this.scheduledTabId = this.isScheduled ? targetTabId : null;
@@ -1434,6 +1584,8 @@ export class AgentLoop {
     this.stallActionKeys = [];
     this.lastResults = [];
     this.lastResultByAction = {};
+    this.clearRetainedReadResults();
+    this.nextReadResultId = 1;
     this.clearDownloadSources();
     this.totalTokens = 0;
     this.lastElements = [];
@@ -1751,7 +1903,7 @@ export class AgentLoop {
           }
           this.restoreStepState(stepBackup);
           if (planFailure?.paused) {
-            const unavailable = await this.pauseAfterQuery(snapshot, planFailure.abortedQuery);
+            const unavailable = await this.pauseAfterQuery(snapshot, planFailure.abortedQuery, planFailure.error);
             if (this.isStopped) break;
             if (unavailable) return this.failStepQuery(snapshot, unavailable);
           }
@@ -1794,7 +1946,7 @@ export class AgentLoop {
 
         const queryStartedAt = Date.now();
         const query = this.trackQueryAbort(queryAbortController.signal, modelFrame ? () => { this.modelFrames += 1; } : undefined);
-        const queryPromise = replayAction ? Promise.resolve({ success: true, action: replayAction }) : this.bridgeClient.queryAction(
+        const queryPromise = replayAction ? Promise.resolve({ success: true, action: replayAction }) : this.queryBridgeAction(
           this.buildActionQuery(snapshot, logs, repeat.repeatNote, stepQueryOptions),
           query.options,
         );
@@ -1839,7 +1991,7 @@ export class AgentLoop {
         if (!bridgeResponse.success) {
           if (bridgeResponse.paused) {
             this.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
-            await this.enterPause();
+            await this.enterPause(bridgeResponse.error);
             continue;
           }
           return this.failStepQuery(snapshot, bridgeResponse.error || '행동 결정 실패', bridgeResponse.budgetExhausted);
@@ -1917,7 +2069,7 @@ export class AgentLoop {
               if (this.isStopped || retried.stopped) break;
               if (retried.paused) {
                 this.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
-                const retryUnavailable = await this.pauseAfterQuery(snapshot, retried.abortedQuery);
+                const retryUnavailable = await this.pauseAfterQuery(snapshot, retried.abortedQuery, retried.error);
                 if (this.isStopped) break;
                 if (retryUnavailable) return this.failStepQuery(snapshot, retryUnavailable);
                 continue;
@@ -2035,7 +2187,12 @@ export class AgentLoop {
         this.assertRunTimeRemaining();
 
         try {
-          const outcome = await this.timeAction('actionMs', () => this.executeAction(action, targetElement, riskyDecision.enterDestination));
+          const outcome = await this.timeAction('actionMs', () => this.executeAction(action, targetElement, riskyDecision.enterDestination, riskyDecision.riskyApproval, document));
+          if (outcome?.approvalStale) {
+            this.skipRiskyAction(snapshot, action, CHANGED_REVIEW_SKIP);
+            continue;
+          }
+
           if (outcome && outcome.ok === false) {
             if (this.isStopped) break;
             const failResult = this.recordFailure(snapshot, action, outcome.reason, failureDetail(outcome));
@@ -2169,7 +2326,13 @@ export class AgentLoop {
       let failed = false;
       let failReason = '';
       try {
-        outcome = await this.timeAction('actionMs', () => this.executeAction(sub, targetElement, riskyDecision.enterDestination));
+        outcome = await this.timeAction('actionMs', () => this.executeAction(sub, targetElement, riskyDecision.enterDestination, riskyDecision.riskyApproval));
+        if (outcome?.approvalStale) {
+          this.skipRiskyAction(snapshot, sub, CHANGED_REVIEW_SKIP);
+          if (i < total - 1) this.recordBatchInterruption(snapshot, `Stopped after ${i + 1}/${total} actions: approved action changed. Remaining actions were not run.`);
+          return { ok: false };
+        }
+
         if (outcome && outcome.ok === false) {
           failed = true;
           failReason = outcome.reason;
@@ -2294,6 +2457,7 @@ export class AgentLoop {
         target: LOCAL_ACTIONS.includes(actionType) ? action.path : undefined,
         detail: outcome.detail,
       });
+      this.retainReadResult(snapshot, action, outcome.detail);
     }
     this.recordHistory(snapshot, action, 'success', action?.reason || '', outcome?.detail, { yielded });
     this.onStepLog({
@@ -2305,6 +2469,28 @@ export class AgentLoop {
       status: '자동 실행 성공',
       screenshot: snapshot.screenshot,
     });
+  }
+
+  retainReadResult(snapshot, action, detail) {
+    const actionType = action?.action?.toLowerCase() || '';
+    if (this.isStopped || !['read', 'extract_table'].includes(actionType) || typeof detail !== 'string' || !detail) return;
+    const safeDetail = this.secretVault.redact(detail);
+    const length = safeDetail.length;
+    if (this.retainedReadResults.length >= READ_RESULT_ARCHIVE_LIMITS.maxResults
+      || length > READ_RESULT_ARCHIVE_LIMITS.maxResultChars
+      || this.retainedReadResultChars + length > READ_RESULT_ARCHIVE_LIMITS.maxTotalChars) {
+      this.unretainedReadResultCount += 1;
+      return;
+    }
+    const id = `r${this.nextReadResultId}`;
+    this.nextReadResultId += 1;
+    this.retainedReadResults.push({
+      id,
+      action: actionType,
+      source: publicPageUrl(snapshot?.url || ''),
+      detail: safeDetail,
+    });
+    this.retainedReadResultChars += length;
   }
 
   recordFailure(snapshot, action, reason, detail) {
@@ -2495,6 +2681,7 @@ export class AgentLoop {
     const shownRisk = destinationDecides ? { ...risky, targetHost: destinationHost }
       : (!unverifiedDestination && submitDestination ? { ...risky, targetHost: hostDisplayOf(submitDestination) } : risky);
     if (rule?.mode === 'block') return this.blockRiskyAction(snapshot, pageUrl, action, risky, rule, destinationDecides ? destinationHost : '');
+
     if (rule?.mode !== 'confirm' && !this.confirmRiskyActions) return allowed;
     if (!this.isScheduled && rule?.mode === 'allow' && riskyAllowCoversAction(risky, pageUrl, destinationUrls)) {
       if (await this.pointTargetChanged(action, needsPointInspect, inspectedElement)) {
@@ -2524,6 +2711,10 @@ export class AgentLoop {
       return { status: 'needs_confirm', reason };
     }
     if (this.pauseRequested) return { status: 'paused' };
+    const riskyApproval = risky.reviewDetails
+      ? await createRiskyActionApproval(action, this.targetTabId, pageUrl, this.secretVault)
+      : null;
+
     this.assertRunTimeRemaining();
     const confirmController = new AbortController();
     const { signal } = confirmController;
@@ -2545,7 +2736,8 @@ export class AgentLoop {
           return;
         }
         signal.addEventListener('abort', onAbort, { once: true });
-        Promise.resolve(this.onConfirmRisky({ ...this.secretVault.redact(shownRisk), step: this.currentStep, signal }))
+        const confirmationRisk = redactRiskReviewValue(this.secretVault, shownRisk);
+        Promise.resolve(this.onConfirmRisky({ ...confirmationRisk, step: this.currentStep, signal }))
           .then(finish, () => finish('stop'));
       });
     } finally {
@@ -2578,15 +2770,26 @@ export class AgentLoop {
         && await this.focusTargetChanged(focusedKey, focusedDestination);
       if (this.isStopped) return { status: 'stop', reason: this.stopReason || '사용자가 실행을 중지했습니다.' };
       if (this.pauseRequested) return { status: 'paused' };
+      if (risky.reviewDetails && (!riskyApproval || !await this.riskyActionApprovalIsCurrent(riskyApproval, action))) {
+        return this.skipRiskyAction(snapshot, action, CHANGED_REVIEW_SKIP);
+      }
+
       if (pointChanged) return this.skipRiskyAction(snapshot, action, CHANGED_POINT_SKIP);
       if (focusChanged || enterDestination === null) return this.skipRiskyAction(snapshot, action, CHANGED_FOCUS_SKIP);
       markRiskyAllowed(this.riskyState, risky);
       this.onStatusChange({ status: 'running', text: '작업 진행 중' });
-      return allowed;
+      return riskyApproval ? { ...allowed, riskyApproval } : allowed;
     }
     const stopReason = '사용자가 실행을 중지했습니다.';
     this.stop(stopReason);
     return { status: 'stop', reason: stopReason };
+  }
+
+  async riskyActionApprovalIsCurrent(approval, action, tabId = this.targetTabId) {
+    if (!approval || approval.tabId !== tabId || typeof approval.signature !== 'string' || !approval.signature) return false;
+    const currentUrl = await this.currentTabUrl(tabId);
+    const signature = await riskyActionApprovalSignature(action, tabId, currentUrl);
+    return signature === approval.signature;
   }
 
   async pointTargetChanged(action, needsPointInspect, inspectedElement) {
@@ -2718,6 +2921,20 @@ export class AgentLoop {
     const tab = await this.withRunTimeLimit(() => ignoreErrorAsync(() => chrome.tabs.get(tabId), null));
     return tab?.url || null;
   }
+  async downloadSourcePageMatches(tabId, url, document) {
+    if (this.targetTabId !== tabId) return false;
+    if (typeof this.cdpController.readMainDocument === 'function') {
+      if (!document?.id) return false;
+      try {
+        const current = await this.cdpController.readMainDocument(tabId);
+        return Boolean(current?.id === document.id && urlsEqualIgnoreHash(url, current.url));
+      } catch {
+        return false;
+      }
+    }
+    const currentUrl = await this.currentTabUrl(tabId);
+    return Boolean(currentUrl && urlsEqualIgnoreHash(url, currentUrl));
+  }
 
   storeDownloadSource(source, action, tabId, result, url = null) {
     const chunk = result?.ok && !(this.secretVault?.entries?.length > 0)
@@ -2761,13 +2978,201 @@ export class AgentLoop {
     return source ? this.lastDownloadSources[source].storedAt : null;
   }
 
-  async saveDownloadFromSource(tabId, { source: rawSource, format: rawFormat, filename }) {
+  async extractAndSaveDownload(tabId, { source, format, filename, ref, maxRows, maxLength, frameId, sessionId, document } = {}) {
+    const signal = this.abortController?.signal;
+    let pageCount = 0;
+    let rowCount = 0;
+    let characterCount = 0;
+    let extractionComplete = false;
+    const clearSource = () => {
+      this.lastDownloadSources[source] = null;
+      if (this.lastDownloadSourceKind === source) this.lastDownloadSourceKind = '';
+      this.downloadSourceInvalidated[source] = false;
+    };
+    const countLabel = () => source === 'extract_table' ? `rows=${rowCount}` : `characters=${characterCount}`;
+    const countFields = () => source === 'extract_table' ? { rowCount } : { characterCount };
+    const failure = (reason, partial = pageCount > 0) => {
+      const code = typeof reason === 'string' && /^[a-z][a-z0-9_]*$/i.test(reason) ? reason : 'extraction_failed';
+      return {
+        ok: false,
+        reason: code,
+        ...countFields(),
+        pageCount,
+        complete: false,
+        partial,
+        detail: `${countLabel()} pages=${pageCount} complete=false partial=${partial} error=${code}`,
+      };
+    };
+
+    clearSource();
+    try {
+      this.assertRunTimeRemaining(signal);
+      const sourceUrl = await this.currentTabUrl(tabId);
+      this.assertRunTimeRemaining(signal);
+      if (!sourceUrl) return failure('tab_closed', false);
+
+      let sourceDocument = document || null;
+      if (typeof this.cdpController.readMainDocument === 'function') {
+        let currentDocument;
+        try {
+          currentDocument = await this.cdpController.readMainDocument(tabId);
+        } catch {
+          currentDocument = null;
+        }
+        if (!currentDocument?.id
+          || (sourceDocument && sourceDocument.id !== currentDocument.id)
+          || !urlsEqualIgnoreHash(sourceUrl, currentDocument.url)
+          || (sourceDocument && !urlsEqualIgnoreHash(sourceDocument.url, currentDocument.url))) {
+          return failure('no_source_result', false);
+        }
+        sourceDocument = currentDocument;
+      } else if (sourceDocument && !urlsEqualIgnoreHash(sourceUrl, sourceDocument.url)) {
+        return failure('no_source_result', false);
+      }
+
+      let cursor = '';
+      while (true) {
+        this.assertRunTimeRemaining(signal);
+        await this.refreshSecretVault();
+        if (this.secretVault.entries.length) return failure('secret_values_registered');
+        if (!await this.downloadSourcePageMatches(tabId, sourceUrl, sourceDocument)) return failure('no_source_result');
+
+        let result;
+        try {
+          result = source === 'read'
+            ? await this.cdpController.readText(tabId, {
+              ref,
+              cursor,
+              maxLength: maxLength === undefined || maxLength === null ? 20000 : maxLength,
+              frameId,
+              sessionId,
+            })
+            : await this.cdpController.extractTable(tabId, {
+              ref,
+              cursor,
+              maxRows: maxRows === undefined || maxRows === null ? 1000 : maxRows,
+              maxLength: maxLength === undefined || maxLength === null ? 20000 : maxLength,
+              format: 'tsv',
+              frameId,
+              sessionId,
+            });
+        } catch (error) {
+          if (error instanceof RunTimeLimitError || error instanceof RunStoppedError) throw error;
+          return failure('extraction_failed');
+        }
+
+        this.assertRunTimeRemaining(signal);
+        await this.refreshSecretVault();
+        if (this.secretVault.entries.length) return failure('secret_values_registered');
+        if (!await this.downloadSourcePageMatches(tabId, sourceUrl, sourceDocument)) return failure('no_source_result');
+        if (!result?.ok) return failure(result?.reason || 'extraction_failed');
+
+        const chunk = parseDownloadChunk(source, result.download);
+        if (!chunk) return failure('incomplete_source');
+        pageCount += 1;
+        if (source === 'extract_table') {
+          const reportedRows = result.download?.rowCount;
+          if (!Number.isSafeInteger(reportedRows) || reportedRows !== chunk.rows.length) return failure('incomplete_source', true);
+          rowCount += chunk.rows.length;
+        } else {
+          characterCount += chunk.text.length;
+        }
+
+        const currentOffset = downloadCursorOffset(cursor);
+        const nextOffset = downloadCursorOffset(chunk.nextCursor);
+        const advance = source === 'extract_table' ? chunk.rows.length : chunk.text.length;
+        if (currentOffset === null || (chunk.nextCursor && (nextOffset === null || nextOffset <= currentOffset || nextOffset !== currentOffset + advance))) {
+          return failure('invalid_cursor', true);
+        }
+        if (!chunk.exact) return failure('incomplete_source', true);
+
+        this.storeDownloadSource(source, { ref, cursor }, tabId, result, sourceUrl);
+        const data = this.lastDownloadSources[source];
+        if (!data) return failure('incomplete_source', true);
+        if (data.oversized) return failure('size_limit_exceeded', true);
+        if (!data.exact || !data.fromStart) return failure('incomplete_source', true);
+
+        if (chunk.nextCursor) {
+          if (data.nextCursor !== chunk.nextCursor) return failure('invalid_cursor', true);
+          cursor = chunk.nextCursor;
+          continue;
+        }
+        if (data.nextCursor || !isSavableDownload(data)) return failure('incomplete_source', true);
+        break;
+      }
+
+      await this.refreshSecretVault();
+      if (this.secretVault.entries.length) return failure('secret_values_registered');
+      if (!await this.downloadSourcePageMatches(tabId, sourceUrl, sourceDocument)) return failure('no_source_result');
+      if (!isSavableDownload(this.lastDownloadSources[source])) return failure('incomplete_source', true);
+
+      extractionComplete = true;
+      const saved = await this.saveDownloadFromSource(tabId, {
+        source,
+        format,
+        filename,
+        document: sourceDocument,
+      });
+      const metadata = `${countLabel()} pages=${pageCount} complete=true partial=false`;
+      if (!saved?.ok) {
+        const code = typeof saved?.reason === 'string' && /^[a-z][a-z0-9_]*$/i.test(saved.reason) ? saved.reason : 'download_failed';
+        return {
+          ...saved,
+          ok: false,
+          reason: code,
+          ...countFields(),
+          pageCount,
+          complete: true,
+          partial: false,
+          detail: `${metadata} saved=false error=${code}`,
+        };
+      }
+      return {
+        ...saved,
+        ...countFields(),
+        pageCount,
+        complete: true,
+        partial: false,
+        detail: `${metadata} saved=true`,
+      };
+    } finally {
+      if (!extractionComplete) clearSource();
+    }
+  }
+
+  async saveDownloadFromSource(tabId, {
+    source: rawSource,
+    format: rawFormat,
+    filename,
+    all = false,
+    ref,
+    cursor,
+    maxRows,
+    maxLength,
+    frameId,
+    sessionId,
+    document,
+  } = {}) {
     const signal = this.abortController?.signal;
     if (this.secretVault.entries.length) return { ok: false, reason: 'secret_values_registered' };
     const source = String(rawSource || '').trim().toLowerCase();
     if (source !== 'extract_table' && source !== 'read') return { ok: false, reason: 'bad_args' };
     const format = String(rawFormat || '').trim().toLowerCase();
     if (!['csv', 'tsv', 'json', 'md'].includes(format)) return { ok: false, reason: 'bad_format' };
+    if (all) {
+      if (String(cursor || '').trim()) return { ok: false, reason: 'bad_args' };
+      return this.extractAndSaveDownload(tabId, {
+        source,
+        format,
+        filename,
+        ref,
+        maxRows,
+        maxLength,
+        frameId,
+        sessionId,
+        document,
+      });
+    }
     const data = this.lastDownloadSources?.[source];
     if (!data) {
       if (this.downloadSourceInvalidated?.[source]) {
@@ -2779,6 +3184,10 @@ export class AgentLoop {
     this.assertRunTimeRemaining(signal);
     if (!currentUrl) return { ok: false, reason: 'tab_closed' };
     if (data.tabId !== (tabId ?? null) || !urlsEqualIgnoreHash(data.url, currentUrl)) {
+      this.lastDownloadSources[source] = null;
+      return { ok: false, reason: 'no_source_result', detail: 'page changed since extraction, extract again' };
+    }
+    if (document && !await this.downloadSourcePageMatches(tabId, data.url, document)) {
       this.lastDownloadSources[source] = null;
       return { ok: false, reason: 'no_source_result', detail: 'page changed since extraction, extract again' };
     }
@@ -2950,7 +3359,7 @@ export class AgentLoop {
     this.turnAbortController = queryAbortController;
     const queryStartedAt = Date.now();
     const query = this.trackQueryAbort(queryAbortController.signal);
-    const queryPromise = this.bridgeClient.queryAction(
+    const queryPromise = this.queryBridgeAction(
       this.buildActionQuery(snapshot, logs, repeatNote, {
         ...stepQueryOptions,
         screenshot: undefined,
@@ -2983,7 +3392,7 @@ export class AgentLoop {
       return { budgetExhausted: true, error: retryResponse?.error || '응답 형식 재요청 실패' };
     }
     if (!retryResponse?.success) {
-      if (retryResponse?.paused) return { paused: true };
+      if (retryResponse?.paused) return { paused: true, error: retryResponse.error };
       return this.withRetryFailure(fallback, retryResponse?.error);
     }
     const retryAction = retryResponse.action;
@@ -2998,6 +3407,7 @@ export class AgentLoop {
   }
 
   buildActionQuery(snapshot, logs, repeatNote, { attachments, lastResults, screenshot, userNote, planOnly, resultSchemaError }) {
+    const readResultArchive = this.readResultArchiveSummary();
     return this.secretVault.redact({
       goal: this.goal,
       attachments,
@@ -3027,6 +3437,7 @@ export class AgentLoop {
       dialogType: snapshot.dialogType || '',
       siteTools: this.mcpGoal ? undefined : snapshot.siteTools || [],
       lastResults,
+      ...(readResultArchive ? { readResultArchive } : {}),
       screenToModel: this.screenToModel,
       screenshot,
       screenMeta: screenshot ? this.cdpController.getModelShotInfo(this.targetTabId) || undefined : undefined,
@@ -3057,7 +3468,7 @@ export class AgentLoop {
     const query = this.trackQueryAbort(queryAbortController.signal);
     let bridgeResponse;
     try {
-      const queryPromise = this.bridgeClient.queryAction(
+      const queryPromise = this.queryBridgeAction(
         this.buildActionQuery(snapshot, logs, repeatNote, {
           attachments: this.pendingAttachments.length > 0 ? this.pendingAttachments : undefined,
           lastResults: this.lastResults,
@@ -3140,13 +3551,13 @@ export class AgentLoop {
     this.onStatusChange({ status: 'stopped', text: reason });
   }
 
-  async executeAction(action, targetElement, enterDestination) {
+  async executeAction(action, targetElement, enterDestination, riskyApproval = null, document = null) {
     if (this.needsPlanApproval) {
       throw new Error('실행 전 계획 승인이 필요합니다.');
     }
     try {
       const result = await this.withRunTimeLimit(
-        () => this.dispatchAction(action, targetElement, enterDestination),
+        () => this.dispatchAction(action, targetElement, enterDestination, riskyApproval, document),
         { keepCompletedResult: true },
       );
       return this.secretVault.redact(result);
@@ -3213,7 +3624,7 @@ export class AgentLoop {
     return '';
   }
 
-  async dispatchAction(action, targetElement, enterDestination) {
+  async dispatchAction(action, targetElement, enterDestination, riskyApproval = null, document = null) {
     const signal = this.abortController?.signal;
     const actionScopeError = this.actionScopeError(action);
     if (actionScopeError) return { ok: false, reason: actionScopeError };
@@ -3231,8 +3642,12 @@ export class AgentLoop {
       sessionId: targetElement?.sessionId,
     };
 
+    if (riskyApproval && !await this.riskyActionApprovalIsCurrent(riskyApproval, action, tabId)) {
+      return { ok: false, approvalStale: true };
+    }
+
     try {
-      return await this.dispatchActionSwitch(action, targetElement, actionType, tabId, frame, enterDestination);
+      return await this.dispatchActionSwitch(action, targetElement, actionType, tabId, frame, enterDestination, riskyApproval, document);
     } finally {
       if (DOWNLOAD_INVALIDATING_ACTIONS.has(actionType)) {
         this.clearDownloadSources({ pageMayHaveChanged: true });
@@ -3240,11 +3655,18 @@ export class AgentLoop {
     }
   }
 
-  async dispatchActionSwitch(action, targetElement, actionType, tabId, frame, enterDestination) {
+  async dispatchActionSwitch(action, targetElement, actionType, tabId, frame, enterDestination, riskyApproval = null, document = null) {
     const signal = this.abortController?.signal;
     switch (actionType) {
       case 'snapshot':
         return { ok: true };
+
+      case 'get_read_result': {
+        await this.refreshSecretVault();
+        const retained = this.retainedReadResults.find(({ id }) => id === action.id);
+        if (!retained) return { ok: false, reason: 'read_result_not_available' };
+        return { ok: true, detail: this.secretVault.redact(retained.detail) };
+      }
 
       case 'click':
         return this.cdpController.click(tabId, { ref: action.ref, x: action.x, y: action.y, modifiers: action.modifiers, ...frame });
@@ -3275,8 +3697,7 @@ export class AgentLoop {
 
       case 'javascript':
         if (this.secretVault.entries.length) return { ok: false, reason: 'secret_values_registered' };
-        return this.cdpController.runPageScript(tabId, { code: action.code || action.script || action.text || '' });
-
+        return this.cdpController.runPageScript(tabId, { code: riskyApproval?.actionType === 'javascript' ? riskyApproval.code : action.code || action.script || action.text || '' });
       case 'read_console':
         return { ok: true, detail: this.cdpController.consoleDetail?.() || '(empty)' };
 
@@ -3333,7 +3754,10 @@ export class AgentLoop {
         return this.cdpController.listSiteTools(tabId);
 
       case 'call_tool':
-        return this.cdpController.callSiteTool(tabId, { tool: action.tool || action.text || '', args: this.secretVault.redact(action.args) });
+        return this.cdpController.callSiteTool(tabId, {
+          tool: riskyApproval?.actionType === 'call_tool' ? riskyApproval.tool : action.tool || action.text || '',
+          args: riskyApproval?.actionType === 'call_tool' ? riskyApproval.args : this.secretVault.redact(action.args),
+        });
 
       case 'save_pdf':
         if (this.secretVault.entries.length) return { ok: false, reason: 'secret_values_registered' };
@@ -3350,6 +3774,14 @@ export class AgentLoop {
           source: action.source,
           format: action.format,
           filename: action.filename,
+          all: action.all === true,
+          ref: action.ref,
+          cursor: action.cursor,
+          maxRows: action.maxRows,
+          maxLength: action.maxLength,
+          frameId: frame.frameId,
+          sessionId: frame.sessionId,
+          document,
         });
 
       case 'history': {

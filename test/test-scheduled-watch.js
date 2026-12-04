@@ -56,13 +56,14 @@ const watchShortcut = (schedulePatch = {}, patch = {}) => ({
 
 const watchPage = (text, url = 'https://example.com/news') => ({ url, text });
 
-function watchRunner({ saved = [], submit = () => {}, digestText = 'header\nprice: 10', tabs = fakeTabs('https://example.com/news'), readWatchedText = async () => watchPage(digestText), saveWatchDigest = async (id, digest) => { saved.push({ id, digest }); return true; } } = {}) {
+function watchRunner({ saved = [], submit = () => {}, digestText = 'header\nprice: 10', tabs = fakeTabs('https://example.com/news'), readWatchedText = async () => watchPage(digestText), saveWatchDigest = async (id, digest) => { saved.push({ id, digest }); return true; }, notifyWatchResult } = {}) {
   return createScheduledRunner({
     locks: null,
     submit,
     tabs,
     readWatchedText,
     saveWatchDigest,
+    notifyWatchResult,
   });
 }
 
@@ -193,6 +194,53 @@ test('notify mode saves the digest and sends the change to the accepting tab', a
     assert.equal(sent[0].tabId, 19);
     assert.equal(sent[0].watchCheck, true);
     assert.equal(sent[0].threadId, null);
+  });
+});
+
+test('a failed watch notification keeps the old digest so the next check retries the change', async () => {
+  const saved = [];
+  const events = [];
+  let notificationAvailable = false;
+  const runner = watchRunner({
+    saved,
+    digestText: 'header\nprice: 20',
+    saveWatchDigest: async (id, digest) => {
+      events.push('save');
+      saved.push({ id, digest });
+      return true;
+    },
+    notifyWatchResult: async ({ outcome }) => {
+      events.push(`notify:${outcome}`);
+      return notificationAvailable;
+    },
+  });
+  const shortcut = watchShortcut({}, { lastDigest: digestOf() });
+
+  assert.equal(await runner.checkNotifyWatch(shortcut), true);
+  assert.deepEqual(saved, []);
+  assert.deepEqual(events, ['notify:changed']);
+
+  notificationAvailable = true;
+  assert.equal(await runner.checkNotifyWatch(shortcut), true);
+  assert.deepEqual(saved, [{ id: 'watch-1', digest: digestOf('header\nprice: 20') }]);
+  assert.deepEqual(events, ['notify:changed', 'notify:changed', 'save']);
+});
+test('the notify-only watch check never submits a goal and rejects run-mode watches', async () => {
+  const saved = [];
+  const submitted = [];
+  await withRuntime(async (sent) => {
+    const runner = watchRunner({
+      saved,
+      digestText: 'header\nprice: 20',
+      submit: (...args) => submitted.push(args),
+    });
+    assert.equal(await runner.checkNotifyWatch(watchShortcut({}, { lastDigest: digestOf() })), true);
+    assert.equal(await runner.checkNotifyWatch(watchShortcut({ mode: 'run' }, { lastDigest: digestOf() })), false);
+    await flush();
+    assert.deepEqual(submitted, []);
+    assert.deepEqual(saved, [{ id: 'watch-1', digest: digestOf('header\nprice: 20') }]);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].outcome, 'changed');
   });
 });
 

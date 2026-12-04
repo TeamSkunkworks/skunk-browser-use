@@ -93,6 +93,18 @@ export function hostDisplayOf(rawUrl) {
   }
 }
 
+function targetSourceOf(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return '(알 수 없음)';
+  try {
+    const url = new URL(rawUrl);
+    if (url.origin && url.origin !== 'null') return url.origin.toLowerCase();
+    if (url.protocol === 'file:') return 'file:// (로컬 파일)';
+    return url.protocol || '(알 수 없음)';
+  } catch {
+    return '(알 수 없음)';
+  }
+}
+
 export function normalizeHostname(hostname) {
   return String(hostname ?? '').toLowerCase().replace(/\.+$/, '');
 }
@@ -267,22 +279,34 @@ export function classifyRiskyAction({
 
   if (actionType === 'javascript') {
     if (secretCount > 0) return null;
-    const code = String(action?.code || action?.script || action?.text || '').replace(/\s+/g, ' ').trim();
+    const script = String(action?.code || action?.script || action?.text || '');
+    const code = script.replace(/\s+/g, ' ').trim();
     return {
       kind: 'javascript',
       action: 'javascript',
       actionLabel: '페이지 스크립트 실행',
       targetHost: hostDisplayOf(currentUrl),
       detail: clipText(code, 80),
+      reviewDetails: {
+        targetSource: targetSourceOf(currentUrl),
+        script,
+      },
     };
   }
   if (actionType === 'call_tool') {
+    const tool = String(action.tool || action.text || '');
     return {
       kind: 'site_tool',
       action: 'call_tool',
       actionLabel: '사이트 도구 실행',
       targetHost: hostDisplayOf(currentUrl),
-      detail: clipText(String(action.tool || action.text || '').trim(), 80),
+      detail: clipText(tool.trim(), 80),
+      reviewDetails: {
+        targetSource: targetSourceOf(currentUrl),
+        tool,
+        hasArgs: Object.hasOwn(action, 'args'),
+        args: action.args,
+      },
     };
   }
 

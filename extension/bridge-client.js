@@ -29,6 +29,7 @@ const QUERY_ACTION_FIELDS = [
   'siteTools',
   'lastResults',
   'attachments',
+  'attachmentsExpected',
   'screenToModel',
   'screenshot',
   'mcp',
@@ -85,6 +86,7 @@ export class BridgeClient {
     this.panelState = null;
     this.isConnected = false;
     this.endpointRevision = 0;
+    this.connectionGeneration = 0;
   }
 
   setToken(token) {
@@ -169,6 +171,7 @@ export class BridgeClient {
     socket.onopen = () => {
       if (this.ws !== socket) return;
       this.isConnected = true;
+      this.connectionGeneration += 1;
       this.sendPanelState();
       if (this.onStatusChange) this.onStatusChange(true);
       finish(true, true);
