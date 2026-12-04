@@ -12,6 +12,12 @@ const PAGE_SIZE = 100;
 const MAX_PAGES = 30;
 const MERGE_SCRIPT = 'scripts/merge-pr.js';
 const PACKAGE_JSON = 'package.json';
+const CI_PACKAGE_SCRIPTS = [
+  'prelint', 'lint', 'postlint',
+  'pretest', 'test', 'posttest',
+  'pretest:chromium', 'test:chromium', 'posttest:chromium',
+  'preinstall', 'install', 'postinstall', 'prepublish', 'preprepare', 'prepare', 'postprepare',
+];
 const MAIN_REF = 'main';
 const MANUAL_INSTALL = '자동 머지를 중단합니다. README의 최초 설치 절차에 따라 저장소 관리자가 직접 검토하고 머지하세요.';
 
@@ -101,14 +107,22 @@ export function parseBootstrapToken(value) {
   return { baseSha: match[1], headSha: match[2] };
 }
 
-export function mergeEntryPoint(packageJson) {
+function packageScripts(packageJson) {
   let parsed;
   try {
     parsed = JSON.parse(packageJson);
   } catch {
     throw new Error('package.json을 읽지 못했습니다.');
   }
-  const entry = parsed && parsed.scripts ? parsed.scripts.merge : undefined;
+  return parsed?.scripts;
+}
+
+export function mergeEntryPoint(packageJson) {
+  return mergeEntry(packageScripts(packageJson));
+}
+
+function mergeEntry(scripts) {
+  const entry = scripts?.merge;
   if (entry == null) return '';
   if (typeof entry !== 'string') throw new Error('package.json의 merge 진입점을 읽지 못했습니다.');
   return entry;
@@ -764,13 +778,17 @@ function reviewHint(number, baseSha, headSha) {
   return `PR #${number}의 차이를 검토한 뒤 작업 트리 밖에 내려받은 main 검사기에 --bootstrap ${baseSha}:${headSha} 를 전달하세요.`;
 }
 
-function workflowChanged(check, gate) {
-  if (check.workflowPath === CI_WORKFLOW) return gate.base.ci !== gate.head.ci;
+function changedCiScripts(gate) {
+  return CI_PACKAGE_SCRIPTS.filter((name) => gate.base.scripts?.[name] !== gate.head.scripts?.[name]);
+}
+
+function workflowChanged(check, gate, ciScriptsChanged) {
+  if (check.workflowPath === CI_WORKFLOW) return gate.base.ci !== gate.head.ci || ciScriptsChanged;
   if (check.workflowPath === DOCS_WORKFLOW) return gate.base.docs !== gate.head.docs;
   return false;
 }
 
-function gateIntegrityDiff(gate, number, baseSha, headSha) {
+function gateIntegrityDiff(gate, ciScripts, number, baseSha, headSha) {
   const diffs = [];
   const workflowNames = [];
   if (gate.base.ci !== gate.head.ci) workflowNames.push('ci.yml');
@@ -782,13 +800,19 @@ function gateIntegrityDiff(gate, number, baseSha, headSha) {
       message: `${listed}이 base와 다릅니다. 바뀐 워크플로로 필수 검사를 정할 수 없으므로 머지하지 않습니다. ${reviewHint(number, baseSha, headSha)}`,
     });
   }
+  if (ciScripts.length > 0) {
+    diffs.push({
+      code: 'ci-scripts-changed',
+      message: `CI에서 실행하는 package.json 스크립트가 base와 다릅니다: ${ciScripts.join(', ')}. 해당 CI 결과는 인정하지 않습니다. ${reviewHint(number, baseSha, headSha)}`,
+    });
+  }
   if (!sameScript(gate.base.script, gate.head.script)) {
     diffs.push({
       code: 'checker-changed',
       message: `HEAD의 scripts/merge-pr.js가 base와 다릅니다. HEAD 검사기는 실행하지 않습니다. ${reviewHint(number, baseSha, headSha)}`,
     });
   }
-  if (gate.base.entry !== gate.head.entry) {
+  if (mergeEntry(gate.base.scripts) !== mergeEntry(gate.head.scripts)) {
     diffs.push({
       code: 'entry-changed',
       message: `package.json의 merge 진입점이 base와 다릅니다. 바뀐 진입점으로 머지하지 않습니다. ${reviewHint(number, baseSha, headSha)}`,
@@ -803,13 +827,13 @@ function loadGateFiles(client, baseSha, headSha, baseScript) {
       ci: client.file(CI_WORKFLOW, baseSha),
       docs: client.file(DOCS_WORKFLOW, baseSha),
       script: baseScript,
-      entry: mergeEntryPoint(client.file(PACKAGE_JSON, baseSha)),
+      scripts: packageScripts(client.file(PACKAGE_JSON, baseSha)),
     },
     head: {
       ci: client.file(CI_WORKFLOW, headSha),
       docs: client.file(DOCS_WORKFLOW, headSha),
       script: readOptionalFile(client, MERGE_SCRIPT, headSha),
-      entry: mergeEntryPoint(client.file(PACKAGE_JSON, headSha)),
+      scripts: packageScripts(client.file(PACKAGE_JSON, headSha)),
     },
   };
 }
@@ -836,7 +860,8 @@ function loadGateDecision(client, options, headSha, baseSha) {
     };
   }
   const gate = loadGateFiles(client, baseSha, headSha, baseScript);
-  const diffs = gateIntegrityDiff(gate, options.number, baseSha, headSha);
+  const ciScripts = changedCiScripts(gate);
+  const diffs = gateIntegrityDiff(gate, ciScripts, options.number, baseSha, headSha);
   if (tokenMatches && diffs.length === 0) {
     return {
       blockers: [{
@@ -852,8 +877,8 @@ function loadGateDecision(client, options, headSha, baseSha) {
   const required = requiredChecks(client.files(options.number), contract);
   if (!required.ok) return { blockers: [{ code: required.code, message: required.message }], checks: [], waived: [] };
   const waive = tokenMatches && diffs.length > 0;
-  const waived = waive ? required.checks.filter((check) => workflowChanged(check, gate)) : [];
-  const checks = waive ? required.checks.filter((check) => !workflowChanged(check, gate)) : required.checks;
+  const waived = waive ? required.checks.filter((check) => workflowChanged(check, gate, ciScripts.length > 0)) : [];
+  const checks = waive ? required.checks.filter((check) => !workflowChanged(check, gate, ciScripts.length > 0)) : required.checks;
   if (checks.length === 0) {
     return {
       blockers: [{
@@ -976,7 +1001,7 @@ function runMergeInner(argv, deps, io) {
   }
   if (blockers.length > 0) return fail(io, options.number, headSha, blockers);
   if (waived.length > 0) {
-    io.log(`바뀐 워크플로의 검사는 결과로 보지 않습니다: ${waived.map((check) => check.name).join(', ')}.`);
+    io.log(`워크플로 또는 CI 스크립트가 바뀐 검사는 결과로 보지 않습니다: ${waived.map((check) => check.name).join(', ')}.`);
     if (checks.length === 0) io.log('바뀐 워크플로 밖에는 확인할 GitHub 검사가 없습니다.');
   }
   if (options.dryRun) return pass(io, options.number, headSha, checks, false, true);

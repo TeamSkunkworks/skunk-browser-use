@@ -964,6 +964,20 @@ test('runMerge does not merge when required checks become pending or fail before
   }
 });
 
+test('final job lookup rejects a same-HEAD rerun even if it still returns the previous success', () => {
+  let reads = 0;
+  const previous = job();
+  const { calls, client } = gateClient({
+    jobs: () => ++reads === 1
+      ? [previous]
+      : [previous, job({ id: 2, runAttempt: 2, status: 'queued', conclusion: null, steps: 0 })],
+    checkRunCount: () => reads,
+  });
+  const result = runMerge(['12'], { client, io: capture().io });
+  assert.equal(result.blockers[0].code, 'pending');
+  assert.deepEqual(calls, []);
+});
+
 
 test('a no-op workflow edit cannot satisfy the merge gate', () => {
   const cases = [
@@ -1183,6 +1197,29 @@ function passingCiJobs() {
     runId: 1,
   }));
 }
+
+test('CI script changes cannot use green jobs as proof, including under bootstrap', () => {
+  for (const name of ['test', 'test:chromium', 'lint', 'pretest', 'posttest:chromium', 'prelint', 'prepare']) {
+    const { calls, client } = gateClient({
+      files: () => [{ filename: 'package.json' }],
+      file: (filePath, ref) => {
+        const source = readRepo(filePath);
+        if (filePath !== 'package.json' || ref !== SHA) return source;
+        const pkg = JSON.parse(source);
+        pkg.scripts[name] = 'node -e "process.exit(0)"';
+        return JSON.stringify(pkg);
+      },
+      jobs: passingCiJobs,
+      checkRunCount: () => contract().ciChecks.length,
+    });
+    const normal = runMerge(['12'], { client, io: capture().io });
+    assert.equal(normal.blockers[0].code, 'ci-scripts-changed', name);
+    assert.ok(normal.blockers[0].message.includes(`: ${name}.`));
+    const reviewed = runMerge(['12', '--bootstrap', `${BASE}:${SHA}`], { client, io: capture().io });
+    assert.equal(reviewed.blockers[0].code, 'no-unchanged-checks', name);
+    assert.deepEqual(calls, []);
+  }
+});
 
 test('detached main checker runs bootstrap without loading the worktree or PR HEAD checker', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'merge-pr-cli-'));
