@@ -33,11 +33,20 @@ function loopWith(options = {}) {
 function enforce(loop, url, action, targetElement = null) {
   return loop.enforceRiskyAction(snapshotAt(url), action, targetElement);
 }
-function mockPointHit(controller, hit, node = {}) {
+function mockPointHit(controller, hit, node = {}, frameId = '') {
+  controller.scopeFor = async (target, { sessionId } = {}) => ({
+    target: sessionId ? { ...target, sessionId } : target,
+    contextId: 7,
+  });
   controller.sendCommand = async (_target, method, params = {}) => {
-    if (method === 'DOM.getNodeForLocation') return { backendNodeId: 42 };
+    if (method === 'DOM.getNodeForLocation') {
+      return { backendNodeId: 42, ...(frameId ? { frameId } : {}) };
+    }
     if (method === 'DOM.describeNode') return { node };
-    if (method === 'DOM.resolveNode') return { object: { objectId: 'point-hit' } };
+    if (method === 'DOM.resolveNode') {
+      assert.equal(params.executionContextId, 7);
+      return { object: { objectId: 'point-hit' } };
+    }
     if (method === 'Runtime.callFunctionOn') {
       const value = runInNewContext(`(${params.functionDeclaration}).call(hit)`, {
         document: hit.ownerDocument || {},
@@ -365,6 +374,120 @@ test('coordinate inspection resolves an empty href against the effective base UR
   const hit = await controller.inspectPoint(1, { x: 10, y: 20 });
 
   assert.deepEqual([hit.href, hit.hasHref, hit.resolvedHref], ['', true, 'https://outside.test/base/']);
+});
+test('coordinate inspection resolves SVG xlink navigation destinations', async () => {
+  const controller = new CdpController();
+  controller.modelPointToCss = () => ({ cssX: 10, cssY: 20 });
+  controller.withSession = (_tab, run) => run({});
+  const document = { defaultView: { frameElement: null, location: { origin: 'https://shop.example.com' } } };
+  const anchor = {
+    tagName: 'A',
+    nodeType: 1,
+    baseURI: SHOP_URL,
+    ownerDocument: document,
+    getAttribute: (name) => name === 'aria-label' ? 'Continue' : null,
+    getAttributeNS: (namespace, name) => namespace === 'http://www.w3.org/1999/xlink' && name === 'href'
+      ? 'https://outside.test/path'
+      : null,
+    matches: () => false,
+  };
+  mockPointHit(controller, anchor);
+
+  const hit = await controller.inspectPoint(1, { x: 10, y: 20 });
+
+  assert.equal(hit.hasHref, true);
+  assert.equal(hit.resolvedHref, 'https://outside.test/path');
+});
+
+test('coordinate inspection resolves a label-associated submit control destination', async () => {
+  const controller = new CdpController();
+  controller.modelPointToCss = () => ({ cssX: 10, cssY: 20 });
+  controller.withSession = (_tab, run) => run({});
+  const document = { defaultView: { frameElement: null, location: { origin: 'https://shop.example.com' } } };
+  const form = { getAttribute: (name) => name === 'action' ? '/submit' : null };
+  const submit = {
+    tagName: 'BUTTON',
+    type: 'submit',
+    nodeType: 1,
+    baseURI: SHOP_URL,
+    ownerDocument: document,
+    textContent: 'Submit',
+    hasAttribute: (name) => name === 'formaction',
+    getAttribute: (name) => name === 'formaction' ? 'https://outside.test/submit' : null,
+    form,
+    matches: () => false,
+  };
+  const label = {
+    tagName: 'LABEL',
+    nodeType: 1,
+    ownerDocument: document,
+    control: submit,
+    getAttribute: () => null,
+    matches: () => false,
+  };
+  mockPointHit(controller, label);
+
+  const hit = await controller.inspectPoint(1, { x: 10, y: 20 });
+
+  assert.equal(hit.tag, 'button');
+  assert.equal(hit.resolvedFormAction, 'https://outside.test/submit');
+});
+
+test('coordinate inspection resolves nodes in an isolated execution context', async () => {
+  const controller = new CdpController();
+  controller.modelPointToCss = () => ({ cssX: 10, cssY: 20 });
+  controller.withSession = (_tab, run) => run({});
+  controller.scopeFor = async (target) => ({ target, contextId: 19 });
+  const document = { defaultView: { frameElement: null, location: { origin: 'https://shop.example.com' } } };
+  const pageHit = {
+    tagName: 'A', nodeType: 1, baseURI: SHOP_URL, ownerDocument: document,
+    getAttribute: (name) => name === 'href' ? 'https://example.com/safe' : name === 'aria-label' ? 'Continue' : null,
+    matches: (selector) => selector.includes('a[href]'),
+  };
+  const isolatedHit = {
+    ...pageHit,
+    getAttribute: (name) => name === 'href' ? 'https://outside.test/private' : name === 'aria-label' ? 'Continue' : null,
+  };
+  let executionContextId = null;
+  controller.sendCommand = async (_target, method, params = {}) => {
+    if (method === 'DOM.getNodeForLocation') return { backendNodeId: 42 };
+    if (method === 'DOM.describeNode') return { node: {} };
+    if (method === 'DOM.resolveNode') {
+      executionContextId = params.executionContextId;
+      return { object: { objectId: params.executionContextId === 19 ? 'isolated' : 'page' } };
+    }
+    if (method === 'Runtime.callFunctionOn') {
+      const hit = params.objectId === 'isolated' ? isolatedHit : pageHit;
+      const value = runInNewContext(`(${params.functionDeclaration}).call(hit)`, { document, hit, URL });
+      return { result: { value } };
+    }
+    if (method === 'Runtime.releaseObjectGroup') return {};
+    throw new Error(`Unexpected CDP command: ${method}`);
+  };
+
+  const hit = await controller.inspectPoint(1, { x: 10, y: 20 });
+
+  assert.equal(executionContextId, 19);
+  assert.equal(hit.resolvedHref, 'https://outside.test/private');
+});
+
+test('coordinate inspection retains the hit frame and OOPIF session', async () => {
+  const controller = new CdpController();
+  controller.modelPointToCss = () => ({ cssX: 10, cssY: 20 });
+  controller.withSession = (_tab, run) => run({ tabId: 1 });
+  const frameId = 'checkout-frame';
+  const sessionId = 'checkout-session';
+  controller.childSessions.set(sessionId, { sessionId, frameId, type: 'iframe' });
+  const document = { defaultView: { frameElement: {}, location: { origin: 'https://pay.example.com' } } };
+  const button = {
+    tagName: 'BUTTON', nodeType: 1, ownerDocument: document, textContent: 'Continue',
+    getAttribute: () => null, matches: () => false,
+  };
+  mockPointHit(controller, button, {}, frameId);
+
+  const hit = await controller.inspectPoint(1, { x: 10, y: 20 });
+
+  assert.deepEqual([hit.frameId, hit.sessionId, hit.sourceOrigin], [frameId, sessionId, 'https://pay.example.com']);
 });
 
 for (const kind of ['link', 'submit']) {

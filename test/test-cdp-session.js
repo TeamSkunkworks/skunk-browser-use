@@ -211,6 +211,57 @@ test('focused document and Enter destination resolve through the focused cross-o
   assert.equal(await controller.focusedKeyDestination(1, { key: 'Enter' }), 'https://pay.example/submit');
   assert.ok(calls.some(({ scopedTarget }) => scopedTarget.sessionId === 'oopif-session'));
 });
+test('focusedKeyTarget reads source and activation destination in one focus lookup', async () => {
+  const controller = new CdpController();
+  let focusReads = 0;
+  controller.withSession = (_tabId, run) => run({ tabId: 1 });
+  controller.focusedElementScope = async (target) => {
+    focusReads += 1;
+    return {
+      target,
+      contextId: 7,
+      objectId: 'focused-button',
+      objectGroup: 'focus',
+      node: {},
+      frameId: 'payment-frame',
+      source: { url: 'https://pay.example/checkout', origin: 'https://pay.example' },
+    };
+  };
+  controller.sendCommand = async (_target, method) => method === 'Runtime.callFunctionOn'
+    ? { result: { value: 'https://pay.example/submit' } }
+    : {};
+
+  const focused = await controller.focusedKeyTarget(1, { key: 'Enter' });
+
+  assert.deepEqual(focused, {
+    source: {
+      url: 'https://pay.example/checkout',
+      origin: 'https://pay.example',
+      frameId: 'payment-frame',
+    },
+    destination: 'https://pay.example/submit',
+  });
+  assert.equal(focusReads, 1);
+});
+
+test('pressKey dispatches through the validated OOPIF session', async () => {
+  const controller = new CdpController();
+  const calls = [];
+  controller.withSession = (_tabId, run) => run({ tabId: 1 });
+  controller.sendCommand = async (target, method, params) => {
+    calls.push({ target, method, params });
+    return {};
+  };
+
+  const result = await controller.pressKey(1, {
+    key: 'Enter',
+    beforeInput: async () => ({ ok: true, sessionId: 'payment-session' }),
+  });
+
+  assert.equal(result.ok, true);
+  assert.ok(calls.length > 0);
+  assert.ok(calls.every(({ target }) => target.sessionId === 'payment-session'));
+});
 
 test('external debugger detach notifies the panel once after clearing the session', async (t) => {
   const previousChrome = globalThis.chrome;

@@ -3308,7 +3308,7 @@ export class CdpController {
         await this.sendCommand(target, 'Input.dispatchMouseEvent', hoverMoveBeforeClick(px, py, bits));
       }
       if (!resolvePoint) break;
-      const fresh = await resolvePoint();
+      const fresh = await resolvePoint({ x: px, y: py });
       if (!fresh.ok) return fresh;
       const nextX = Math.round(fresh.x);
       const nextY = Math.round(fresh.y);
@@ -3321,7 +3321,7 @@ export class CdpController {
       await this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mousePressed', x: px, y: py, button: 'left', clickCount: 1, buttons: 1, modifiers: bits });
       await this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x: px, y: py, button: 'left', clickCount: 1, buttons: 0, modifiers: bits });
       if (resolvePoint) {
-        const fresh = await resolvePoint();
+        const fresh = await resolvePoint({ x: px, y: py });
         if (!fresh.ok) return fresh;
         if (Math.round(fresh.x) !== px || Math.round(fresh.y) !== py) return { ok: false, reason: 'covered' };
       }
@@ -3450,17 +3450,22 @@ export class CdpController {
     };
   }
 
-  async click(tabId, { ref, frameId, sessionId, x, y, button, clickCount, modifiers }) {
+  async click(tabId, { ref, frameId, sessionId, x, y, button, clickCount, modifiers, resolvePoint }) {
     return this.withSession(tabId, async (target) => {
       if (!ref && x != null && y != null) {
-        return this.dispatchClickInView(tabId, target, x, y, { button, clickCount, modifiers });
+        return this.dispatchClickInView(tabId, target, x, y, { button, clickCount, modifiers, resolvePoint });
       }
       const params = { ref, frameId, sessionId, rejectDisabled: true };
       const point = await this.resolveRefPoint(target, params);
       if (!point.ok) return point;
       return this.dispatchClick(point.inputTarget || target, point.x, point.y, {
         button, clickCount, modifiers,
-        resolvePoint: () => this.resolveRefPoint(target, { ...params, settled: true }),
+        resolvePoint: async (currentPoint) => {
+          const fresh = await this.resolveRefPoint(target, { ...params, settled: true });
+          if (!fresh.ok || !resolvePoint) return fresh;
+          const validated = await resolvePoint(currentPoint);
+          return validated?.ok ? fresh : validated;
+        },
       });
     });
   }
@@ -4052,8 +4057,10 @@ export class CdpController {
     });
   }
 
-  async clickAt(tabId, { x, y }) {
-    return this.withSession(tabId, async (target) => this.dispatchClickInView(tabId, target, x, y));
+  async clickAt(tabId, { x, y, resolvePoint }) {
+    return this.withSession(tabId, async (target) => (
+      this.dispatchClickInView(tabId, target, x, y, { resolvePoint })
+    ));
   }
 
   async inspectRefDestination(tabId, { ref, frameId, sessionId } = {}) {
@@ -4103,6 +4110,7 @@ export class CdpController {
     try {
       return await this.withSession(tabId, async (target) => {
         const objectGroup = `agy-point-hit-${crypto.randomUUID()}`;
+        let objectGroupTarget = target;
         try {
           const hit = await this.sendCommand(target, 'DOM.getNodeForLocation', {
             x: Math.round(nx),
@@ -4110,30 +4118,52 @@ export class CdpController {
             includeUserAgentShadowDOM: true,
           });
           if (!hit?.backendNodeId) return null;
-          const described = await this.sendCommand(target, 'DOM.describeNode', {
+          const frameId = hit.frameId || '';
+          const childSession = frameId
+            ? [...(this.frameSessionsFor(target)?.values() || [])]
+              .find((entry) => isFrameTargetType(entry.type) && entry.frameId === frameId)
+            : null;
+          const sessionId = childSession?.sessionId || '';
+          const scoped = await this.scopeFor(target, {
+            ...(frameId ? { frameId } : {}),
+            ...(sessionId ? { sessionId } : {}),
+            allowMainWorld: false,
+          });
+          objectGroupTarget = scoped.target;
+          const described = await this.sendCommand(scoped.target, 'DOM.describeNode', {
             backendNodeId: hit.backendNodeId,
             depth: 0,
             pierce: true,
           });
           if (described?.node?.shadowRootType === 'closed'
             || described?.node?.shadowRoots?.some((root) => root.shadowRootType === 'closed')) return null;
-          const resolved = await this.sendCommand(target, 'DOM.resolveNode', {
+          const resolved = await this.sendCommand(scoped.target, 'DOM.resolveNode', {
             backendNodeId: hit.backendNodeId,
             objectGroup,
+            ...(scoped.contextId ? { executionContextId: scoped.contextId } : {}),
           });
           const objectId = resolved?.object?.objectId;
           if (!objectId) return null;
-          const inspected = await this.sendCommand(target, 'Runtime.callFunctionOn', {
+          const inspected = await this.sendCommand(scoped.target, 'Runtime.callFunctionOn', {
             objectId,
             functionDeclaration: `function() {
               ${labelHelpersSource()}
               let hit = this;
               while (hit && hit.nodeType !== 1) hit = hit.parentNode || hit.host;
-              if (!hit || hit.ownerDocument?.defaultView?.frameElement) return null;
+              if (!hit) return null;
               let interactive = null;
               let activation = null;
               for (let node = hit; node; node = parentNodeOf(node)) {
-                if (node.matches?.('a[href], area[href], button') || isSubmitControl(node)) {
+                const tagName = String(node.tagName || '').toLowerCase();
+                const hasHref = node.getAttribute?.('href') != null
+                  || node.getAttributeNS?.('http://www.w3.org/1999/xlink', 'href') != null;
+                if (tagName === 'label' && isSubmitControl(node.control)) {
+                  activation = node.control;
+                  break;
+                }
+                if (node.matches?.('a[href], area[href], button')
+                  || ((tagName === 'a' || tagName === 'area') && hasHref)
+                  || isSubmitControl(node)) {
                   activation = node;
                   break;
                 }
@@ -4145,8 +4175,10 @@ export class CdpController {
               const ariaLabel = asText(el.getAttribute?.('aria-label') || '');
               const computed = accessibleName(el, ariaLabel);
               const rawHref = el.getAttribute?.('href');
-              const href = rawHref || '';
-              const hasHref = rawHref !== null && rawHref !== undefined;
+              const xlinkHref = el.getAttributeNS?.('http://www.w3.org/1999/xlink', 'href');
+              const linkHref = rawHref ?? xlinkHref;
+              const href = linkHref || '';
+              const hasHref = linkHref !== null && linkHref !== undefined;
               const resolvedHref = resolvedHrefOf(el);
               const resolvedFormAction = resolvedFormActionOf(el);
               const sourceOrigin = el.ownerDocument?.defaultView?.location?.origin || '';
@@ -4168,11 +4200,13 @@ export class CdpController {
             returnByValue: true,
           });
           const value = inspected?.result?.value;
-          return !inspected?.exceptionDetails && value && typeof value === 'object' ? value : null;
+          return !inspected?.exceptionDetails && value && typeof value === 'object'
+            ? { ...value, ...(frameId ? { frameId } : {}), ...(sessionId ? { sessionId } : {}) }
+            : null;
         } finally {
-          await ignoreErrorAsync(() => this.sendCommand(target, 'Runtime.releaseObjectGroup', { objectGroup }));
+          await ignoreErrorAsync(() => this.sendCommand(objectGroupTarget, 'Runtime.releaseObjectGroup', { objectGroup }));
         }
-      });
+      }, { observeFrames: true });
     } catch {
       return null;
     }
@@ -4246,34 +4280,20 @@ export class CdpController {
     return null;
   }
 
-  async focusedDocumentSource(tabId) {
+  async focusedKeyTarget(tabId, { key }) {
     try {
       return await this.withSession(tabId, async (target) => {
         const focused = await this.focusedElementScope(target);
         if (!focused) return null;
         try {
-          return {
-            ...focused.source,
-            frameId: focused.frameId,
-            ...(focused.target.sessionId ? { sessionId: focused.target.sessionId } : {}),
-          };
-        } finally {
-          await ignoreErrorAsync(() => this.sendCommand(focused.target, 'Runtime.releaseObjectGroup', {
-            objectGroup: focused.objectGroup,
-          }));
-        }
-      }, { observeFrames: true });
-    } catch {
-      return null;
-    }
-  }
-
-  async focusedKeyDestination(tabId, { key }) {
-    try {
-      return await this.withSession(tabId, async (target) => {
-        const focused = await this.focusedElementScope(target);
-        if (!focused) return null;
-        try {
+          const source = focused.source && typeof focused.source.url === 'string'
+            && typeof focused.source.origin === 'string'
+            ? {
+              ...focused.source,
+              frameId: focused.frameId,
+              ...(focused.target.sessionId ? { sessionId: focused.target.sessionId } : {}),
+            }
+            : null;
           const closedRoot = focused.node.shadowRoots?.find((root) => root.shadowRootType === 'closed');
           if (closedRoot) {
             const { object } = await this.sendCommand(focused.target, 'DOM.resolveNode', {
@@ -4281,14 +4301,17 @@ export class CdpController {
               objectGroup: focused.objectGroup,
               ...(focused.contextId ? { executionContextId: focused.contextId } : {}),
             });
-            if (!object?.objectId) return null;
+            if (!object?.objectId) return { source, destination: null };
             const innerFocus = await this.sendCommand(focused.target, 'Runtime.callFunctionOn', {
               objectId: object.objectId,
               functionDeclaration: 'function () { return this.activeElement !== null; }',
               returnByValue: true,
             });
-            if (innerFocus?.exceptionDetails || innerFocus?.result?.value !== false) return null;
+            if (innerFocus?.exceptionDetails || innerFocus?.result?.value !== false) {
+              return { source, destination: null };
+            }
           }
+          if (!key) return { source, destination: null };
 
           const destination = await this.sendCommand(focused.target, 'Runtime.callFunctionOn', {
             objectId: focused.objectId,
@@ -4304,7 +4327,10 @@ export class CdpController {
             returnByValue: true,
           });
           const value = destination?.result?.value;
-          return !destination?.exceptionDetails && typeof value === 'string' ? value : null;
+          return {
+            source,
+            destination: !destination?.exceptionDetails && typeof value === 'string' ? value : null,
+          };
         } finally {
           await ignoreErrorAsync(() => this.sendCommand(focused.target, 'Runtime.releaseObjectGroup', {
             objectGroup: focused.objectGroup,
@@ -4314,6 +4340,14 @@ export class CdpController {
     } catch {
       return null;
     }
+  }
+
+  async focusedDocumentSource(tabId) {
+    return (await this.focusedKeyTarget(tabId, { key: '' }))?.source || null;
+  }
+
+  async focusedKeyDestination(tabId, { key }) {
+    return (await this.focusedKeyTarget(tabId, { key }))?.destination ?? null;
   }
 
   async runPageScript(tabId, { code }) {
@@ -5093,13 +5127,16 @@ export class CdpController {
     });
   }
 
-  async pressKey(tabId, { key, modifiers }) {
+  async pressKey(tabId, { key, modifiers, beforeInput }) {
     const combo = splitKeyCombo(key);
     const names = [...modifierNames(combo.modifiers), ...modifierNames(modifiers)];
     if (!isKnownKeyName(combo.key)) return { ok: false, reason: 'unknown_key' };
     if (names.some((name) => !MODIFIER_BITS.has(name))) return { ok: false, reason: 'unknown_modifier' };
     return this.withSession(tabId, async (target) => {
-      await dispatchKeyPress((params) => this.sendCommand(target, 'Input.dispatchKeyEvent', params), combo.key, modifierBits(names));
+      const prepared = await beforeInput?.();
+      if (prepared?.ok === false) return prepared;
+      const inputTarget = prepared?.sessionId ? childTarget(target, prepared.sessionId) : target;
+      await dispatchKeyPress((params) => this.sendCommand(inputTarget, 'Input.dispatchKeyEvent', params), combo.key, modifierBits(names));
       return { ok: true };
     });
   }

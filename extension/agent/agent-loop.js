@@ -3476,6 +3476,23 @@ export class AgentLoop {
     if (!current || !(current.sourceUrl || current.sourceOrigin || current.url || current.origin)) current = { url: fallbackUrl };
     return mcpGoalSourceAllowed(current, this.mcpAllowedHosts) ? '' : 'mcp_host_not_allowed';
   }
+  async inspectGoalKeyTarget(action) {
+    const key = isSpaceKeyPress(action) ? 'Space' : 'Enter';
+    return await this.withRunTimeLimit(() => ignoreErrorAsync(
+      () => this.cdpController?.focusedKeyTarget?.(this.targetTabId, { key }),
+      null,
+    )) ?? null;
+  }
+
+  goalKeyTargetError(action, focused) {
+    if (!focused?.source) return 'mcp_host_not_allowed';
+    if (!isActivationKeyPress(action)) return '';
+    const destination = focused.destination;
+    return typeof destination === 'string'
+      && (!destination || mcpGoalHostAllowed(destination, this.mcpAllowedHosts))
+      ? ''
+      : 'mcp_host_not_allowed';
+  }
 
   async guardGoalAction(action, targetElement) {
     const reason = this.goalActionError(action);
@@ -3495,7 +3512,19 @@ export class AgentLoop {
     const fallbackUrl = tab.pendingUrl || tab.url;
     const hasRef = action?.ref !== undefined && action?.ref !== null && action.ref !== '';
     let target = null;
-    if (hasRef) {
+    if (type === 'click_at') {
+      if (action?.x == null || action?.y == null) return 'mcp_host_not_allowed';
+      target = await this.withRunTimeLimit(() => ignoreErrorAsync(
+        () => this.cdpController?.inspectPoint?.(this.targetTabId, { x: action.x, y: action.y }),
+        null,
+      ));
+      if (!target) return 'mcp_host_not_allowed';
+    } else if (type === 'press_key') {
+      const focused = await this.inspectGoalKeyTarget(action);
+      const focusError = this.goalKeyTargetError(action, focused);
+      if (focusError) return focusError;
+      target = focused.source;
+    } else if (hasRef) {
       if (!targetElement) return 'mcp_host_not_allowed';
       if (typeof this.cdpController?.inspectRefDestination !== 'function') return 'mcp_host_not_allowed';
       const currentTarget = await this.withRunTimeLimit(() => ignoreErrorAsync(
@@ -3516,19 +3545,6 @@ export class AgentLoop {
         null,
       ));
       if (!target) return 'mcp_host_not_allowed';
-    } else if (type === 'press_key') {
-      target = await this.withRunTimeLimit(() => ignoreErrorAsync(
-        () => this.cdpController?.focusedDocumentSource?.(this.targetTabId),
-        null,
-      ));
-      if (!target) return 'mcp_host_not_allowed';
-      if (isActivationKeyPress(action)) {
-        const destination = await this.withRunTimeLimit(() => ignoreErrorAsync(
-          () => this.cdpController?.focusedKeyDestination?.(this.targetTabId, { key: isSpaceKeyPress(action) ? 'Space' : 'Enter' }),
-          null,
-        ));
-        if (destination === null || (destination && !mcpGoalHostAllowed(destination, this.mcpAllowedHosts))) return 'mcp_host_not_allowed';
-      }
     } else if (type === 'dialog') {
       const dialogUrl = this.cdpController?.pendingDialog?.url;
       if (!dialogUrl) return 'mcp_host_not_allowed';
@@ -3588,6 +3604,26 @@ export class AgentLoop {
 
   async dispatchActionSwitch(action, targetElement, actionType, tabId, frame, enterDestination, riskyApproval = null) {
     const signal = this.abortController?.signal;
+    const resolveGoalPoint = this.mcpGoal && this.mcpAllowedHosts.length && MCP_CLICK_ACTIONS.has(actionType)
+      ? async (point) => {
+        const reason = await this.guardGoalAction(action, targetElement);
+        return reason ? { ok: false, reason } : { ok: true, ...point };
+      }
+      : undefined;
+    const validateGoalKey = this.mcpGoal && this.mcpAllowedHosts.length
+      ? async () => {
+        const tab = await chrome.tabs.get(tabId);
+        const tabReason = this.goalTabError(tab);
+        if (tabReason) return { ok: false, reason: tabReason };
+        const focused = await this.inspectGoalKeyTarget(action);
+        const focusError = this.goalKeyTargetError(action, focused);
+        if (focusError) return { ok: false, reason: focusError };
+        const sourceError = await this.goalDocumentError(focused.source, tab.pendingUrl || tab.url);
+        if (sourceError) return { ok: false, reason: sourceError };
+        return { ok: true, sessionId: focused.source.sessionId || '' };
+      }
+      : undefined;
+
     switch (actionType) {
       case 'snapshot':
         return { ok: true };
@@ -3600,13 +3636,13 @@ export class AgentLoop {
       }
 
       case 'click':
-        return this.cdpController.click(tabId, { ref: action.ref, x: action.x, y: action.y, modifiers: action.modifiers, ...frame });
+        return this.cdpController.click(tabId, { ref: action.ref, x: action.x, y: action.y, modifiers: action.modifiers, resolvePoint: resolveGoalPoint, ...frame });
 
       case 'double_click':
-        return this.cdpController.doubleClick(tabId, { ref: action.ref, x: action.x, y: action.y, modifiers: action.modifiers, ...frame });
+        return this.cdpController.doubleClick(tabId, { ref: action.ref, x: action.x, y: action.y, modifiers: action.modifiers, resolvePoint: resolveGoalPoint, ...frame });
 
       case 'right_click':
-        return this.cdpController.rightClick(tabId, { ref: action.ref, x: action.x, y: action.y, modifiers: action.modifiers, ...frame });
+        return this.cdpController.rightClick(tabId, { ref: action.ref, x: action.x, y: action.y, modifiers: action.modifiers, resolvePoint: resolveGoalPoint, ...frame });
 
       case 'drag': {
         const toElement = this.elementByRef(action.toRef);
@@ -3624,7 +3660,7 @@ export class AgentLoop {
       }
 
       case 'click_at':
-        return this.cdpController.clickAt(tabId, { x: action.x, y: action.y });
+        return this.cdpController.clickAt(tabId, { x: action.x, y: action.y, resolvePoint: resolveGoalPoint });
 
       case 'javascript':
         if (this.secretVault.entries.length) return { ok: false, reason: 'secret_values_registered' };
@@ -3832,7 +3868,7 @@ export class AgentLoop {
 
       case 'press_key':
         if (!String(action.key || '').trim()) return { ok: false, reason: 'bad_args' };
-        return this.cdpController.pressKey(tabId, { key: action.key, modifiers: action.modifiers });
+        return this.cdpController.pressKey(tabId, { key: action.key, modifiers: action.modifiers, beforeInput: validateGoalKey });
 
       case 'list_tabs': {
         if (typeof chrome === 'undefined' || !chrome.tabs?.query) return { ok: false, reason: 'tabs_unavailable' };

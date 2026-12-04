@@ -690,8 +690,7 @@ test('allowlisted MCP goals permit Enter in a focused cross-origin frame', async
     sessionId: 'payment-session',
   };
   h.frameSources.set(source.sessionId, source);
-  h.cdp.focusedDocumentSource = async () => source;
-  h.cdp.focusedKeyDestination = async () => '';
+  h.cdp.focusedKeyTarget = async () => ({ source, destination: '' });
   Object.assign(h.loop, {
     mcpGoal: true,
     mcpAllowedHosts: ['example.com', 'pay.example'],
@@ -821,6 +820,98 @@ test('MCP coordinate clicks reject a closed shadow target that cannot be inspect
   await h.run({ allowedHosts: ['example.com'] });
   assert.deepEqual(h.calls.clicks, []);
   assert.ok(h.loop.history.some((row) => row.status === 'failed' && /mcp_host_not_allowed/.test(row.reason || '')));
+});
+test('MCP click_at uses its coordinate target and rechecks it after hover despite an extra ref', async (t) => {
+  const h = harness(t);
+  Object.assign(h.loop, { mcpGoal: true, mcpAllowedHosts: ['example.com'], initialTabId: 1, targetTabId: 1 });
+  let pointReads = 0;
+  let refReads = 0;
+  h.cdp.inspectPoint = async () => {
+    pointReads += 1;
+    return pointReads === 1
+      ? { tag: 'a', hasHref: true, resolvedHref: 'https://example.com/first', sourceOrigin: 'https://example.com' }
+      : { tag: 'a', hasHref: true, resolvedHref: 'https://outside.test/after-hover', sourceOrigin: 'https://example.com' };
+  };
+  h.cdp.inspectRefDestination = async () => {
+    refReads += 1;
+    return { sourceOrigin: 'https://example.com', resolvedHref: 'https://example.com/ref' };
+  };
+  h.cdp.clickAt = async (id, { x, y, resolvePoint }) => {
+    const checked = await resolvePoint({ x, y });
+    if (!checked.ok) return checked;
+    h.calls.clicks.push(id);
+    return { ok: true };
+  };
+
+  const result = await h.loop.executeAction({ action: 'click_at', ref: 1, x: 50, y: 60 });
+
+  assert.deepEqual(result, { ok: false, reason: 'mcp_host_not_allowed' });
+  assert.equal(pointReads, 2);
+  assert.equal(refReads, 0);
+  assert.deepEqual(h.calls.clicks, []);
+});
+
+test('MCP coordinate clicks recheck the current frame source after hover', async (t) => {
+  const h = harness(t);
+  Object.assign(h.loop, { mcpGoal: true, mcpAllowedHosts: ['example.com'], initialTabId: 1, targetTabId: 1 });
+  const allowedSource = { url: 'https://example.com/start', origin: 'https://example.com' };
+  const outsideSource = { url: 'https://outside.test/private', origin: 'https://outside.test' };
+  const target = {
+    tag: 'button', frameId: 'checkout-frame', sessionId: 'checkout-session',
+    sourceOrigin: allowedSource.origin,
+  };
+  h.frameSources.set(target.sessionId, allowedSource);
+  h.cdp.inspectPoint = async () => target;
+  h.cdp.clickAt = async (id, { x, y, resolvePoint }) => {
+    h.frameSources.set(target.sessionId, outsideSource);
+    const checked = await resolvePoint({ x, y });
+    if (!checked.ok) return checked;
+    h.calls.clicks.push(id);
+    return { ok: true };
+  };
+
+  const result = await h.loop.executeAction({ action: 'click_at', x: 50, y: 60 });
+
+  assert.deepEqual(result, { ok: false, reason: 'mcp_host_not_allowed' });
+  assert.deepEqual(h.calls.clicks, []);
+});
+
+test('MCP press_key ignores an extra ref and binds source, destination, and input to a fresh focus target', async (t) => {
+  const h = harness(t);
+  Object.assign(h.loop, { mcpGoal: true, mcpAllowedHosts: ['example.com'], initialTabId: 1, targetTabId: 1 });
+  const allowedSource = {
+    url: 'https://example.com/start', origin: 'https://example.com',
+    frameId: 'allowed-frame', sessionId: 'allowed-session',
+  };
+  const outsideSource = {
+    url: 'https://outside.test/private', origin: 'https://outside.test',
+    frameId: 'outside-frame', sessionId: 'outside-session',
+  };
+  h.frameSources.set(allowedSource.sessionId, allowedSource);
+  h.frameSources.set(outsideSource.sessionId, outsideSource);
+  let focusReads = 0;
+  let legacyReads = 0;
+  let keyEvents = 0;
+  h.cdp.focusedKeyTarget = async () => ({
+    source: focusReads++ === 0 ? allowedSource : outsideSource,
+    destination: '',
+  });
+  h.cdp.focusedDocumentSource = async () => { legacyReads += 1; return allowedSource; };
+  h.cdp.focusedKeyDestination = async () => { legacyReads += 1; return ''; };
+  h.cdp.inspectRefDestination = async () => ({ sourceOrigin: 'https://example.com' });
+  h.cdp.pressKey = async (_id, { beforeInput }) => {
+    const checked = await beforeInput();
+    if (!checked.ok) return checked;
+    keyEvents += 1;
+    return { ok: true };
+  };
+
+  const result = await h.loop.executeAction({ action: 'press_key', key: 'Enter', ref: 1 });
+
+  assert.deepEqual(result, { ok: false, reason: 'mcp_host_not_allowed' });
+  assert.equal(focusReads, 2);
+  assert.equal(legacyReads, 0);
+  assert.equal(keyEvents, 0);
 });
 
 

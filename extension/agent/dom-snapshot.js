@@ -1283,7 +1283,8 @@ function hasInheritedSensitiveAncestor(node) {
   return Boolean(sensitiveTextAncestorFlags(node, true));
 }
 function resolvedHrefOf(el) {
-  const href = el.getAttribute?.('href');
+  const href = el.getAttribute?.('href')
+    ?? el.getAttributeNS?.('http://www.w3.org/1999/xlink', 'href');
   if (href === null || href === undefined) return '';
   try {
     return new URL(href, el.baseURI).href;
