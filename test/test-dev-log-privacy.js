@@ -237,11 +237,6 @@ test('raw text is opt-in, separated from the support file, and restricted on the
     assert.match(fs.readFileSync(`${rawPath}.1`, 'utf8'), new RegExp(SECRET));
     assertOwnerOnly(rawPath);
     assertOwnerOnly(`${rawPath}.1`);
-    if (process.platform !== 'win32') {
-      fs.chmodSync(rawPath, 0o644);
-      devLog({ kind: 'stdin.goal', step: 5, runId: 'run', toConsole: false }, SECRET, undefined, env);
-      assertOwnerOnly(rawPath);
-    }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
     resetDevLog();
@@ -405,6 +400,44 @@ test('raw log is skipped when the separated path is still the support file', () 
     resetDevLog();
   }
 });
+
+for (const maxBytes of ['80', '4096']) {
+  test(`POSIX skips raw writes to a shared inode with an open reader (limit ${maxBytes})`, { skip: process.platform === 'win32' }, () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-posix-reader-'));
+    const rawPath = path.join(dir, 'raw.jsonl');
+    const supportPath = path.join(dir, 'support.jsonl');
+    const env = {
+      AGY_BRIDGE_DEV: '1',
+      AGY_BRIDGE_DEV_LOG: supportPath,
+      AGY_BRIDGE_DEV_RAW: '1',
+      AGY_BRIDGE_DEV_RAW_LOG: rawPath,
+      AGY_BRIDGE_DEV_LOG_MAX_BYTES: maxBytes,
+    };
+    resetDevLog();
+    let reader;
+    try {
+      fs.writeFileSync(rawPath, 'previous\n');
+      fs.chmodSync(rawPath, 0o644);
+      fs.writeFileSync(`${rawPath}.1`, 'backup\n', { mode: 0o600 });
+      reader = fs.openSync(rawPath, 'r');
+
+      for (let step = 1; step <= 2; step += 1) {
+        devLog({ kind: 'stdin.goal', step, toConsole: false }, SECRET, undefined, env);
+      }
+
+      assert.equal(fs.readFileSync(reader, 'utf8'), 'previous\n');
+      assert.equal(fileText(rawPath), 'previous\n');
+      assert.equal(fs.statSync(rawPath).mode & 0o777, 0o644);
+      assert.equal(fileText(`${rawPath}.1`), 'backup\n');
+      assert.ok(lines(supportPath).some((entry) => entry.kind === 'stdin.goal'));
+      assert.equal(fileText(supportPath).includes(SECRET), false);
+    } finally {
+      if (reader !== undefined) fs.closeSync(reader);
+      resetDevLog();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
 
 test('raw bytes are skipped when owner restriction fails and a later success still restricts', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-acl-'));

@@ -101,6 +101,10 @@ function rotateDevLogIfNeeded(resolvedPath, incomingBytes, maxBytes, restrict) {
   }
   if (restrict && !stats.isFile()) return false;
   if (stats.size + incomingBytes <= maxBytes) return true;
+  if (restrict && process.platform !== 'win32' && (stats.mode & 0o077) !== 0) {
+    warnRestrictionFailure(resolvedPath, new Error('dev log permissions are broader than 0600'));
+    return false;
+  }
   const rotated = `${resolvedPath}.1`;
   fs.renameSync(resolvedPath, rotated);
   if (!restrict || ensureOwnerOnly(rotated)) return true;
@@ -565,9 +569,8 @@ function restrictToOwner(resolvedPath, fd) {
   if (currentUid !== undefined && fileOwnerUid(resolvedPath, fd) !== currentUid) {
     throw new Error('dev log is not owned by the current user');
   }
-  if ((stats.mode & 0o077) !== 0) fs.fchmodSync(fd, 0o600);
-  if ((fs.fstatSync(fd).mode & 0o077) !== 0) {
-    throw new Error('dev log permissions remained broader than 0600');
+  if ((stats.mode & 0o077) !== 0) {
+    throw new Error('dev log permissions are broader than 0600');
   }
 }
 
