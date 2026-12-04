@@ -3412,7 +3412,9 @@ export class AgentLoop {
     const textParts = Array.isArray(snapshot?.visibleTextParts)
       ? snapshot.visibleTextParts
       : [{ url: snapshot?.url, text: snapshot?.visibleText }];
-    snapshot.visibleText = textParts
+    const visibleTextMayContainDisallowedSource = (Array.isArray(snapshot?.documentSources) ? snapshot.documentSources : [])
+      .some((source) => !mcpGoalSourceAllowed(source, this.mcpAllowedHosts));
+    snapshot.visibleText = (visibleTextMayContainDisallowedSource ? [] : textParts)
       .filter((part) => mcpGoalSourceAllowed(part?.url, this.mcpAllowedHosts))
       .map((part) => typeof part?.text === 'string' ? part.text : '')
       .filter(Boolean)

@@ -515,41 +515,33 @@ test('completed MCP loop cannot be stopped again while its completion cleanup is
   assert.deepEqual(runs.cancel(run.runId), { status: 'not_running' });
   assert.equal(stops, 0);
 });
-test('MCP goals exclude disallowed and unknown frame sources while observing allowed documents', async (t) => {
+test('MCP goals fail closed on mixed text from a document.domain-relaxed iframe', async (t) => {
   const h = harness(t);
   const url = h.tabs.get(1).url;
-  const allowedFrameUrl = 'https://pay.example/checkout';
-  const privateFrameUrl = 'https://outside.test/private';
+  const relaxedFrameUrl = 'https://sub.example.com/checkout';
   const snapshot = {
     url,
     title: 'Target',
-    visibleText: 'Allowed page text',
+    visibleText: 'Allowed page text\n[frame https://sub.example.com/checkout]\nPrivate iframe text',
     documentSources: [
       { url, origin: 'https://example.com' },
-      { url: allowedFrameUrl, origin: 'https://pay.example' },
-      { url: privateFrameUrl, origin: 'https://outside.test' },
+      { url: relaxedFrameUrl, origin: 'https://sub.example.com' },
     ],
-    documentSourcesComplete: false,
+    documentSourcesComplete: true,
     interactiveElements: [
       { ref: 1, tag: 'button', text: 'Allowed button', sourceOrigin: 'https://example.com' },
-      { ref: 2, tag: 'button', text: 'Allowed frame button', sourceOrigin: 'https://pay.example' },
-      { ref: 3, tag: 'button', text: 'Private button', sourceOrigin: 'https://outside.test' },
-      { ref: 4, tag: 'button', text: 'Unknown button' },
+      { ref: 2, tag: 'button', text: 'Private button', sourceOrigin: 'https://sub.example.com' },
+      { ref: 3, tag: 'button', text: 'Unknown button' },
     ],
   };
-  const cdp = new CdpController();
-  cdp.appendFrameText(snapshot, allowedFrameUrl, 'Allowed iframe text');
-  cdp.appendFrameText(snapshot, privateFrameUrl, 'Private iframe text');
-  cdp.appendFrameText(snapshot, '', 'Unknown iframe text');
   h.cdp.takeSnapshot = async () => snapshot;
 
-  await h.run({ allowedHosts: ['example.com', 'pay.example'] });
+  await h.run({ allowedHosts: ['example.com'] });
 
   const query = h.queries[0];
-  assert.match(query.snapshotText, /Allowed page text/);
-  assert.match(query.snapshotText, /Allowed iframe text/);
-  assert.doesNotMatch(JSON.stringify(query), /Private iframe text|Unknown iframe text|Private button|Unknown button|outside[.]test/);
-  assert.deepEqual(query.interactiveElements.map((element) => element.ref), [1, 2]);
+  assert.doesNotMatch(query.snapshotText, /Allowed page text|Private iframe text/);
+  assert.doesNotMatch(JSON.stringify(query), /sub[.]example[.]com|Private iframe text|Private button|Unknown button/);
+  assert.deepEqual(query.interactiveElements.map((element) => element.ref), [1]);
 });
 test('allowlisted MCP find_search rechecks the live child-frame URL after navigation', async (t) => {
   const h = harness(t);
