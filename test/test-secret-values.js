@@ -1342,6 +1342,45 @@ test('isolated snapshots and ref reads scrub a one-character secret in a replace
   assert.equal(passwordRead.download.text, marker);
 });
 
+test('read(ref) field-scrubs contenteditable values, including inherited editability', async () => {
+  const { controller } = createObservationHarness();
+  controller.rememberStoredSecrets(
+    controller.storedSecretsByTab.get(1), 'pin', ['123'], null, ['login.example.com'],
+  );
+  const elements = new Map([
+    ['[data-agy-ref="1"]', {
+      tagName: 'DIV',
+      isContentEditable: true,
+      innerText: 'PIN123',
+      textContent: 'PIN123',
+      getAttribute: (name) => name === 'data-agy-ref' ? '1' : null,
+    }],
+    ['[data-agy-ref="2"]', {
+      tagName: 'SPAN',
+      isContentEditable: true,
+      innerText: 'PIN123',
+      textContent: 'PIN123',
+      getAttribute: (name) => name === 'data-agy-ref' ? '2' : null,
+    }],
+  ]);
+  const evaluate = controller.evaluate;
+  controller.evaluate = (target, expression, options = {}) => {
+    if (options.contextId && expression.includes("source: 'ref ")) {
+      return new Function('document', `return ${expression}`)({
+        querySelector: (selector) => elements.get(selector) || null,
+      });
+    }
+    return evaluate(target, expression, options);
+  };
+
+  for (const ref of ['1', '2']) {
+    const read = await controller.readText(1, { ref });
+    assert.equal(read.ok, true);
+    assert.equal(read.download.text, 'PIN(filled, 3 chars)');
+    assert.equal(read.detail.includes('PIN123'), false);
+  }
+});
+
 test('observation scrubbing masks stored values that look like length markers', async () => {
   const secret = '(filled, 5 chars)';
   const selfMaskingSecret = '(filled, 18 chars)';
