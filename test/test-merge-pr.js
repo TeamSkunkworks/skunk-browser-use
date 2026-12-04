@@ -777,23 +777,58 @@ test('merge command is squash with the verified HEAD and no bypass flags', () =>
   assert.throws(() => parseArgs([pullUrl, '--repo', 'other/repo']), /PR URL의 저장소와 --repo가 다릅니다/);
 });
 
+test('bootstrapMerge verifies the current PR SHAs before fetching and executing the checker', () => {
+  const args = ['1501', '--repo', 'owner/repo', '--bootstrap', `${BASE}:${SHA}`];
+  for (const pull of [
+    { baseSha: OTHER, headSha: SHA },
+    { baseSha: BASE, headSha: OTHER },
+  ]) {
+    const calls = [];
+    assert.throws(() => bootstrapMerge(args, {
+      client: {
+        pull(number) {
+          calls.push(['pull', number]);
+          return pull;
+        },
+        file() {
+          calls.push(['file']);
+          return 'process.exit(0);';
+        },
+      },
+      spawnTrusted() {
+        calls.push(['spawn']);
+        return { ok: true };
+      },
+    }), /base\/head SHA/);
+    assert.deepStrictEqual(calls, [['pull', 1501]]);
+  }
+});
+
 test('bootstrapMerge fetches and executes the checker from the reviewed PR HEAD', () => {
   const args = ['1501', '--repo', 'owner/repo', '--bootstrap', `${BASE}:${SHA}`];
   const requests = [];
   const result = bootstrapMerge(args, {
     gh(ghArgs) {
       requests.push(ghArgs);
+      if (ghArgs.at(-1) === 'repos/owner/repo/pulls/1501') {
+        return JSON.stringify({ base: { sha: BASE }, head: { sha: SHA } });
+      }
       return 'process.stdout.write(process.argv.slice(2).join(" "));';
     },
     stdio: 'pipe',
   });
   assert.equal(result.ok, true);
   assert.equal(result.stdout, `1501 --repo owner/repo --bootstrap ${BASE}:${SHA}`);
-  assert.deepStrictEqual(requests[0].slice(-1), [`repos/owner/repo/contents/scripts/merge-pr.js?ref=${SHA}`]);
+  assert.deepStrictEqual(requests.map((request) => request.at(-1)), [
+    'repos/owner/repo/pulls/1501',
+    `repos/owner/repo/contents/scripts/merge-pr.js?ref=${SHA}`,
+  ]);
 });
 
 test('bootstrapMerge fails on download errors or an empty checker before execution', () => {
   const args = ['1501', '--repo', 'owner/repo', '--bootstrap', `${BASE}:${SHA}`];
+  const pullUrl = 'repos/owner/repo/pulls/1501';
+  const pullResponse = JSON.stringify({ base: { sha: BASE }, head: { sha: SHA } });
   let spawned = false;
   const deps = {
     spawn() {
@@ -803,12 +838,19 @@ test('bootstrapMerge fails on download errors or an empty checker before executi
   };
   assert.throws(() => bootstrapMerge(args, {
     ...deps,
-    gh() {
+    gh(ghArgs) {
+      if (ghArgs.at(-1) === pullUrl) return pullResponse;
       throw new Error('HTTP 404');
     },
   }), /HTTP 404/);
   for (const source of ['', ' \n']) {
-    assert.throws(() => bootstrapMerge(args, { ...deps, gh: () => source }), /검사기를 읽지 못했습니다/);
+    assert.throws(() => bootstrapMerge(args, {
+      ...deps,
+      gh(ghArgs) {
+        if (ghArgs.at(-1) === pullUrl) return pullResponse;
+        return source;
+      },
+    }), /검사기를 읽지 못했습니다/);
   }
   assert.equal(spawned, false);
 });
