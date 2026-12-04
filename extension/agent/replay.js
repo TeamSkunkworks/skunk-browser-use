@@ -17,8 +17,9 @@ export function replayIdentity(element) {
 function isSensitivePath(url) {
   return url.pathname.split('/').some((part) => {
     const decoded = decodeURIComponent(part);
-    return OPAQUE_PATH_SEGMENT.test(decoded) || decoded.split(/[\/\\;]/).some((segment) =>
-      SENSITIVE_PATH_SEGMENT.test(segment) || OPAQUE_PATH_SEGMENT.test(segment));
+    return decoded.split(/[^A-Za-z0-9_+/=-]+/).some((segment) => OPAQUE_PATH_SEGMENT.test(segment)) ||
+      decoded.split(/[\/\\;]/).some((segment) => SENSITIVE_PATH_SEGMENT.test(segment) ||
+        segment.split(/[^A-Za-z0-9_+=-]+/).some((candidate) => OPAQUE_PATH_SEGMENT.test(candidate)));
   });
 }
 

@@ -103,6 +103,7 @@ test('unsafe URLs embedded in replay target text invalidate the path', () => {
 
 test('punctuation-adjacent sensitive URLs never reach successful history or settings export', () => {
   const opaque = '3f9a8c7d6e5b4a3f2e1d0c9b';
+  const base64 = 'aB3%2FdE5gH7jK9mN2pQ4sT6vW8xY0zABCDeF1==';
   for (const [field, text, secret] of [
     ['name', `Continue,/reset/${token}`, token],
     ['label', `Continue;reset/${token}`, token],
@@ -110,6 +111,13 @@ test('punctuation-adjacent sensitive URLs never reach successful history or sett
     ['name', `계속）/invite/${token}`, token],
     ['label', `Continue;?session=${token}`, token],
     ['name', `Continue}#session=${token}`, token],
+    ['name', `Continue to https://app.example/u/${opaque},`, opaque],
+    ['name', `Continue to /u/${opaque},`, opaque],
+    ['label', `Continue to (//app.example/u/${opaque})`, opaque],
+    ['label', `Continue to (../u/${opaque}%29%2C`, opaque],
+    ['name', `Continue to /u/${opaque}）,`, opaque],
+    ['name', `Continue to https://app.example/u/${base64}),next`, base64],
+    ['label', `Continue to u/${base64}%5D`, base64],
     ['region', JSON.stringify([`/settings/profile),/u/${opaque}`, null]), opaque],
   ]) {
     const replayPath = path();
@@ -124,8 +132,10 @@ test('punctuation-adjacent sensitive URLs never reach successful history or sett
   }
 
   const replayPath = path();
-  replayPath.steps[0].target.name = 'Continue),/settings/profile';
-  assert.deepEqual(normalizeReplayPath(replayPath), replayPath);
+  for (const text of ['Continue),/settings/profile', 'Continue to (https://app.example/inbox),', 'Continue to /settings/profile,']) {
+    replayPath.steps[0].target.name = text;
+    assert.deepEqual(normalizeReplayPath(replayPath), replayPath);
+  }
 });
 
 test('ordinary replay paths survive export and unknown replay metadata is discarded', () => {
