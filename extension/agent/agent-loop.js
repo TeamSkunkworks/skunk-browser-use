@@ -531,6 +531,11 @@ function mcpActionDestinationError(action, element, allowedHosts) {
   return '';
 }
 
+function sameActivation(expected, current) {
+  return Boolean(expected && current && expected.length === current.length
+    && expected.every((value, index) => value === current[index]));
+}
+
 function extractDoneAnswer(action, resultSchema) {
   const candidates = [action?.message, action?.answer, action?.text, action?.result];
   if (!resultSchema) {
@@ -3524,6 +3529,9 @@ export class AgentLoop {
       const focusError = this.goalKeyTargetError(action, focused);
       if (focusError) return focusError;
       target = focused.source;
+      if (execution && isActivationKeyPress(action)) {
+        execution.activation = [target.origin, target.url, target.frameId, target.sessionId, focused.destination];
+      }
     } else if (hasRef) {
       if (!targetElement) return 'mcp_host_not_allowed';
       if (typeof this.cdpController?.inspectRefDestination !== 'function') return 'mcp_host_not_allowed';
@@ -3556,11 +3564,17 @@ export class AgentLoop {
     if (sourceError) return sourceError;
     const destinationError = mcpActionDestinationError(action, target, this.mcpAllowedHosts);
     if (destinationError) return destinationError;
+    if (execution && MCP_CLICK_ACTIONS.has(type)) {
+      execution.activation = [
+        target.sourceOrigin, target.frameId, target.sessionId, target.resolvedHref, target.resolvedFormAction,
+      ];
+    }
     if (execution && type === 'type' && action.press_enter) {
       if (execution.enterDestination !== undefined && execution.enterDestination !== target.enterFormAction) {
         return 'submit_destination_changed';
       }
       execution.enterDestination = target.enterFormAction;
+      execution.activation = [target.sourceOrigin, target.enterFormAction];
     }
     if (type === 'drag') {
       let destination = null;
@@ -3581,11 +3595,10 @@ export class AgentLoop {
     const signal = this.abortController?.signal;
     const actionScopeError = this.actionScopeError(action);
     if (actionScopeError) return { ok: false, reason: actionScopeError };
+    const execution = { enterDestination };
     if (this.mcpGoal) {
-      const execution = { enterDestination };
       const scopeError = await this.guardGoalAction(action, targetElement, execution);
       if (scopeError) return { ok: false, reason: scopeError };
-      enterDestination = execution.enterDestination;
       if (this.isStopped) return { ok: false, reason: 'stopped' };
     }
     this.assertRunTimeRemaining(signal);
@@ -3602,7 +3615,7 @@ export class AgentLoop {
     }
 
     try {
-      return await this.dispatchActionSwitch(action, targetElement, actionType, tabId, frame, enterDestination, riskyApproval);
+      return await this.dispatchActionSwitch(action, targetElement, actionType, tabId, frame, execution, riskyApproval);
     } finally {
       if (DOWNLOAD_INVALIDATING_ACTIONS.has(actionType)) {
         this.clearDownloadSources({ pageMayHaveChanged: true });
@@ -3610,12 +3623,15 @@ export class AgentLoop {
     }
   }
 
-  async dispatchActionSwitch(action, targetElement, actionType, tabId, frame, enterDestination, riskyApproval = null) {
+  async dispatchActionSwitch(action, targetElement, actionType, tabId, frame, { enterDestination, activation }, riskyApproval = null) {
     const signal = this.abortController?.signal;
     const resolveGoalPoint = this.mcpGoal && this.mcpAllowedHosts.length && MCP_CLICK_ACTIONS.has(actionType)
       ? async (point) => {
-        const reason = await this.guardGoalAction(action, targetElement);
-        return reason ? { ok: false, reason } : { ok: true, ...point };
+        const fresh = {};
+        const reason = await this.guardGoalAction(action, targetElement, fresh);
+        return reason || !sameActivation(activation, fresh.activation)
+          ? { ok: false, reason: reason || 'mcp_host_not_allowed' }
+          : { ok: true, ...point };
       }
       : undefined;
     const validateGoalKey = this.mcpGoal && this.mcpAllowedHosts.length
@@ -3628,6 +3644,11 @@ export class AgentLoop {
         if (focusError) return { ok: false, reason: focusError };
         const sourceError = await this.goalDocumentError(focused.source, tab.pendingUrl || tab.url);
         if (sourceError) return { ok: false, reason: sourceError };
+        const { origin, url, frameId, sessionId } = focused.source;
+        if (isActivationKeyPress(action)
+          && !sameActivation(activation, [origin, url, frameId, sessionId, focused.destination])) {
+          return { ok: false, reason: 'mcp_host_not_allowed' };
+        }
         return { ok: true, sessionId: focused.source.sessionId || '' };
       }
       : undefined;
@@ -3859,6 +3880,13 @@ export class AgentLoop {
         if (typeof action.text !== 'string') return { ok: false, reason: 'bad_args' };
         return this.cdpController.type(tabId, {
           ref: action.ref,
+          ...(activation && action.press_enter ? {
+            beforeEnter: async () => {
+              const focused = await this.inspectGoalKeyTarget({ action: 'press_key', key: 'Enter' });
+              return sameActivation(activation, [focused?.source?.origin, focused?.destination])
+                ? { ok: true } : { ok: false, reason: 'submit_destination_changed' };
+            },
+          } : {}),
           text: this.secretVault.redact(action.text),
           press_enter: Boolean(action.press_enter),
           ...(enterDestination !== undefined ? { enterDestination } : {}),

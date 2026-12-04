@@ -1561,6 +1561,66 @@ run('MCP ref clicks check the live destination of a label-associated submit cont
     assert.deepEqual(await page.evaluate(() => window.submissions), ['external']);
   }));
 
+run('MCP click, click_at and double_click stop before releasing a changed destination', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    const loop = restrictedGoalLoop(page, ctl);
+    const target = { sourceOrigin: new URL(page.url()).origin };
+    for (const [kind, destination, changeOn, expectedClicks] of [
+      ['click', 'href', 1, 0],
+      ['click_at', 'action', 1, 0],
+      ['double_click', 'formaction', 2, 1],
+    ]) {
+      await page.setContent(destination === 'href'
+        ? '<a id="control" data-agy-ref="1" href="/quiet">Continue</a>'
+        : '<form action="/quiet"><button id="control" data-agy-ref="1">Submit</button></form>');
+      const point = await page.locator('#control').evaluate((control, { destination, changeOn }) => {
+        window.activations = { downs: 0, releases: 0, clicks: 0 };
+        (control.form || control).addEventListener(control.form ? 'submit' : 'click', (event) => {
+          event.preventDefault();
+          window.activations.clicks++;
+        });
+        control.addEventListener('mousedown', () => {
+          if (++window.activations.downs === changeOn) {
+            (destination === 'action' ? control.form : control).setAttribute(
+              destination, destination === 'formaction' ? '/changed' : 'https://outside.test/next',
+            );
+          }
+        });
+        control.addEventListener('mouseup', () => window.activations.releases++);
+        const rect = control.getBoundingClientRect();
+        return { x: Math.round(rect.x + rect.width / 2), y: Math.round(rect.y + rect.height / 2) };
+      }, { destination, changeOn });
+      const result = await loop.executeAction(kind === 'click_at'
+        ? { action: kind, ...point } : { action: kind, ref: 1 }, target);
+      assert.deepEqual(result, { ok: false, reason: 'mcp_host_not_allowed' }, kind);
+      assert.deepEqual(await page.evaluate(() => window.activations), {
+        downs: changeOn, releases: expectedClicks, clicks: expectedClicks,
+      }, kind);
+    }
+  }));
+
+run('MCP Space rechecks the submit destination between keydown and keyup', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent('<form action="/quiet"><button>Submit</button></form>');
+    await page.locator('button').evaluate((button) => {
+      window.keys = [];
+      button.form.addEventListener('submit', (event) => {
+        event.preventDefault();
+        window.keys.push('submit');
+      });
+      button.addEventListener('keydown', () => {
+        window.keys.push('down');
+        button.form.action = '/changed';
+      });
+      button.addEventListener('keyup', () => window.keys.push('up'));
+    });
+    await page.locator('button').focus();
+    const loop = restrictedGoalLoop(page, ctl);
+    assert.deepEqual(await loop.executeAction({ action: 'press_key', key: 'Space' }),
+      { ok: false, reason: 'mcp_host_not_allowed' });
+    assert.deepEqual(await page.evaluate(() => window.keys), ['down']);
+  }));
+
 run('MCP type rechecks the form and default submitter after input with risk confirmation off', () =>
   withController('/quiet', async ({ page, ctl }) => {
     const loop = restrictedGoalLoop(page, ctl);
@@ -6495,7 +6555,7 @@ run('network: 연결에 실패한 요청은 시작 줄에 URL을 남기고 오�
   }),
 );
 
-run('network: WebSocket 핸드셰이크 실패와 열린 연결을 쿼리 없이 기록하고 열린 WebSocket이 대기를 막지 않는다', () =>
+run('network: 소유 프레임을 알 수 없는 WebSocket은 기록하지 않고 열린 연결도 대기를 막지 않는다', () =>
   withController('/quiet', async ({ page, ctl }) => {
     const wsBase = base.replace(/^http:/, 'ws:');
     await page.evaluate(async (origin) => {
@@ -6512,26 +6572,16 @@ run('network: WebSocket 핸드셰이크 실패와 열린 연결을 쿼리 없이
       });
     }, wsBase);
 
-    await waitUntil(() => {
-      const detail = ctl.networkDetail();
-      return detail.includes(`WS Error during WebSocket handshake: Unexpected response code: 200 ${wsBase}/ws-fail`)
-        && detail.includes(`WS 101 ${wsBase}/ws-open`);
-    }, 'WebSocket 로그가 기록되지 않음');
-
-    const detail = ctl.networkDetail();
-    assert.ok(!detail.includes('access_token'), detail);
-    assert.ok(!detail.includes('secret'), detail);
-    assert.ok(detail.includes(`WS Error during WebSocket handshake: Unexpected response code: 200 ${wsBase}/ws-fail`), detail);
-    assert.ok(detail.includes(`WS 101 ${wsBase}/ws-open`), detail);
-
-    assert.ok(!detail.includes(`WS 101 ${wsBase}/ws-open (closed)`), detail);
+    assert.ok(!ctl.networkLogs.some((row) => row.url.startsWith(wsBase)));
 
     const settle = await ctl.waitForSettle(TAB_ID, { quietMs: 80, timeoutMs: 800 });
     assert.equal(settle, 'quiet');
 
-    await page.evaluate(() => window.__openWs?.close());
-    await waitUntil(() => ctl.networkDetail().includes(`WS 101 ${wsBase}/ws-open (closed)`), 'WebSocket 종료 표시가 기록되지 않음');
-    assert.ok(ctl.networkDetail().includes(`WS 101 ${wsBase}/ws-open (closed)`));
+    await page.evaluate(() => new Promise((resolve) => {
+      window.__openWs.addEventListener('close', resolve, { once: true });
+      window.__openWs.close();
+    }));
+    assert.ok(!ctl.networkLogs.some((row) => row.url.startsWith(wsBase)));
   }),
 );
 

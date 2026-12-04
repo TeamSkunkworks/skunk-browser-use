@@ -8515,7 +8515,7 @@ async function testObservationGaps() {
   assert.strictEqual(cdp.blockingRequestCount({ since: 0, now: Date.now() }), 0, 'OOPIF EventSource/WebSocket do not block settle');
   assert.strictEqual(cdp.lastNetAt, 0, 'OOPIF EventSource/WebSocket do not update lastNetAt');
   assert.ok(cdp.networkLogs.some((row) => row.url === 'https://widget.example/events'), 'OOPIF EventSource recorded in networkLogs');
-  assert.ok(cdp.networkLogs.some((row) => row.method === 'WS' && row.url === 'wss://widget.example/ws'), 'OOPIF WebSocket recorded in networkLogs');
+  assert.ok(!cdp.networkLogs.some((row) => row.url === 'wss://widget.example/ws'), 'OOPIF session alone cannot identify the WebSocket owner frame');
   listener({ tabId: 12, sessionId: 'oopif-scope' }, 'Network.loadingFinished', { requestId: 'oopif-sse' });
   listener({ tabId: 12, sessionId: 'oopif-scope' }, 'Network.webSocketClosed', { requestId: 'oopif-ws' });
   assert.strictEqual(cdp.inflight, 0);
@@ -24461,74 +24461,38 @@ async function testWebSocketNetworkLogs() {
   try {
     await ctl.beginSession(102);
 
-    listener({ tabId: 102 }, 'Network.webSocketCreated', {
-      requestId: 'ws-1',
-      url: 'ws://127.0.0.1:53570/ws?access_token=secret#frag',
+    const source = { tabId: 102 };
+    listener(source, 'Page.frameNavigated', {
+      frame: { id: 'main', url: 'https://example.com/', loaderId: 'main-loader' },
     });
-    listener({ tabId: 102 }, 'Network.webSocketWillSendHandshakeRequest', {
-      requestId: 'ws-1',
-      request: { headers: {} },
+    listener(source, 'Page.frameNavigated', {
+      frame: { id: 'child', parentId: 'main', url: 'https://outside.test/', loaderId: 'child-loader' },
     });
-    assert.strictEqual(ctl.blockingRequestCount(), 0);
-    listener({ tabId: 102 }, 'Network.webSocketHandshakeResponseReceived', {
-      requestId: 'ws-1',
-      response: { status: 101, statusText: 'Switching Protocols', headers: {} },
+    listener(source, 'Network.requestWillBeSent', {
+      requestId: 'allowed', documentURL: 'https://example.com/', loaderId: 'main-loader',
+      frameId: 'main', type: 'Fetch', request: { method: 'GET', url: 'https://example.com/data' },
     });
-    assert.strictEqual(ctl.blockingRequestCount(), 0);
-    assert.strictEqual(ctl.networkDetail(), 'WS 101 ws://127.0.0.1:53570/ws');
-    listener({ tabId: 102 }, 'Network.webSocketClosed', { requestId: 'ws-1' });
-    assert.strictEqual(ctl.networkDetail(), 'WS 101 ws://127.0.0.1:53570/ws (closed)');
+    listener(source, 'Network.loadingFinished', { requestId: 'allowed' });
+    for (const [method, params] of [
+      ['webSocketCreated', { requestId: 'child-ws', url: 'wss://outside.test/private?token=hidden' }],
+      ['webSocketWillSendHandshakeRequest', { requestId: 'child-ws' }],
+      ['webSocketWillSendHandshakeRequest', { requestId: 'handshake-only' }],
+      ['webSocketHandshakeResponseReceived', { requestId: 'child-ws', response: { status: 101 } }],
+      ['webSocketHandshakeResponseReceived', { requestId: 'response-only', response: { status: 101 } }],
+      ['webSocketFrameError', { requestId: 'child-ws', errorMessage: 'private socket error' }],
+      ['webSocketClosed', { requestId: 'child-ws' }],
+    ]) listener(source, `Network.${method}`, params);
 
-    listener({ tabId: 102 }, 'Network.webSocketCreated', {
-      requestId: 'ws-2',
-      url: 'wss://example.com/socket?access_token=secret',
+    const loop = Object.assign(new AgentLoop({ cdpController: ctl }), {
+      mcpGoal: true, mcpAllowedHosts: ['example.com'], targetTabId: 102, initialTabId: 102,
     });
-    listener({ tabId: 102 }, 'Network.webSocketWillSendHandshakeRequest', {
-      requestId: 'ws-2',
-      request: { headers: {} },
+    chrome.tabs = { get: async () => ({ id: 102, url: 'https://example.com/' }) };
+    assert.deepStrictEqual(await loop.executeAction({ action: 'read_network' }), {
+      ok: true, detail: 'GET https://example.com/data',
     });
-    listener({ tabId: 102 }, 'Network.webSocketFrameError', {
-      requestId: 'ws-2',
-      errorMessage: 'Error during WebSocket handshake: Unexpected response code: 200',
-    });
-    listener({ tabId: 102 }, 'Network.webSocketClosed', { requestId: 'ws-2' });
-
-    listener({ tabId: 102 }, 'Network.webSocketCreated', {
-      requestId: 'ws-3',
-      url: 'wss://example.com/early?token=hidden',
-    });
-    listener({ tabId: 102 }, 'Network.webSocketClosed', { requestId: 'ws-3' });
-
-    listener({ tabId: 102 }, 'Network.webSocketCreated', {
-      requestId: 'ws-4',
-      url: 'wss://example.com/x?token=hidden',
-    });
-    listener({ tabId: 102 }, 'Network.webSocketHandshakeResponseReceived', {
-      requestId: 'ws-4',
-      response: { status: 101, statusText: 'Switching Protocols', headers: {} },
-    });
-    listener({ tabId: 102 }, 'Network.webSocketFrameError', {
-      requestId: 'ws-4',
-      errorMessage: 'Invalid frame header',
-    });
-    listener({ tabId: 102 }, 'Network.webSocketClosed', { requestId: 'ws-4' });
-
-    listener({ tabId: 102 }, 'Network.webSocketFrameError', {
-      requestId: 'ws-unknown',
-      errorMessage: 'Should be ignored',
-    });
-
-    const detail = ctl.networkDetail();
-    assert.ok(!detail.includes('access_token'), detail);
-    assert.ok(!detail.includes('secret'), detail);
-    assert.ok(!detail.includes('hidden'), detail);
-    assert.deepStrictEqual(detail.split('\n'), [
-      'WS 101 ws://127.0.0.1:53570/ws (closed)',
-      'WS Error during WebSocket handshake: Unexpected response code: 200 wss://example.com/socket (closed)',
-      'WS wss://example.com/early (closed)',
-      'WS 101 wss://example.com/x Invalid frame header (closed)',
-    ]);
+    assert.deepStrictEqual(ctl.networkLogs.map(({ url }) => url), ['https://example.com/data']);
     assert.strictEqual(ctl.pendingRequests.size, 0);
+    assert.strictEqual(ctl.blockingRequestCount(), 0);
   } finally {
     await ctl.endSession().catch(() => {});
     if (hadChrome) globalThis.chrome = previousChrome;
@@ -24536,7 +24500,7 @@ async function testWebSocketNetworkLogs() {
   }
 }
 
-async function testWorkerSessionDetachClearsWebSocketAndFetch() {
+async function testWorkerSessionDetachClearsFetch() {
   const hadChrome = Object.prototype.hasOwnProperty.call(globalThis, 'chrome');
   const previousChrome = globalThis.chrome;
   let listener = null;
@@ -24581,8 +24545,9 @@ async function testWorkerSessionDetachClearsWebSocketAndFetch() {
       request: { method: 'GET', url: 'https://example.com/api/data' },
     });
 
-    assert.strictEqual(ctl.pendingRequests.size, 2);
-    assert.strictEqual(ctl.inflight, 2);
+    assert.strictEqual(ctl.pendingRequests.size, 1);
+    assert.strictEqual(ctl.inflight, 1);
+    assert.ok(!ctl.networkLogs.some((row) => row.method === 'WS'));
 
     listener({ tabId: 103 }, 'Target.detachedFromTarget', { sessionId: 'worker-1' });
 
@@ -25516,7 +25481,7 @@ const TEST_SUITES = [
     testPublicPageUrl,
     testSensitiveDataMasking,
     testWebSocketNetworkLogs,
-    testWorkerSessionDetachClearsWebSocketAndFetch,
+    testWorkerSessionDetachClearsFetch,
   ]],
   ['Scheduler and shortcuts', [
     testSchedulerAndShortcuts,

@@ -104,7 +104,7 @@ test('OOPIF console logs use session-scoped execution-context origins and omit u
   ]);
 });
 
-test('OOPIF WebSocket rows use the current frame origin and exclude unknown or disallowed sources', async (t) => {
+test('OOPIF WebSocket rows are excluded when the event does not identify their owner frame', async (t) => {
   const previousChrome = globalThis.chrome;
   const eventListeners = new Set();
   globalThis.chrome = {
@@ -150,10 +150,7 @@ test('OOPIF WebSocket rows use the current frame origin and exclude unknown or d
     url: 'wss://outside.test/unknown',
   });
 
-  assert.deepEqual(controller.networkLogs.map(({ sourceOrigin }) => sourceOrigin), [
-    'https://outside.test',
-    undefined,
-  ]);
+  assert.deepEqual(controller.networkLogs, []);
   const loop = new AgentLoop({ cdpController: controller });
   Object.assign(loop, { mcpAllowedHosts: ['example.com'] });
   const snapshot = { networkLogs: controller.networkLogs };
@@ -161,7 +158,7 @@ test('OOPIF WebSocket rows use the current frame origin and exclude unknown or d
   assert.deepEqual(snapshot.networkLogs, []);
 });
 
-test('initial main-frame WebSocket rows retain the document origin before the first snapshot', async (t) => {
+test('the initial document URL does not establish the source of main-session WebSocket events', async (t) => {
   const previousChrome = globalThis.chrome;
   const eventListeners = new Set();
   globalThis.chrome = {
@@ -199,10 +196,8 @@ test('initial main-frame WebSocket rows retain the document origin before the fi
   const snapshot = { networkLogs: controller.networkLogs };
   loop.filterMcpSnapshotLogs(snapshot);
 
-  assert.deepEqual(snapshot.networkLogs.map(({ method, sourceOrigin }) => ({ method, sourceOrigin })), [
-    { method: 'WS', sourceOrigin: 'https://example.com' },
-    { method: 'WS', sourceOrigin: 'https://example.com' },
-  ]);
+  assert.deepEqual(controller.networkLogs, []);
+  assert.deepEqual(snapshot.networkLogs, []);
 });
 
 test('focused document and Enter destination resolve through the focused cross-origin OOPIF', async () => {

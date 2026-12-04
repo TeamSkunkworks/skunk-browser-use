@@ -928,7 +928,6 @@ export class CdpController {
     this.networkRowLoaders = new WeakMap();
     this.documentRequestSessions = new Map();
     this.mainDocumentLoaderId = null;
-    this.mainDocumentUrl = '';
     this.mainDocumentRevision++;
     this.downloads = [];
     this.childSessions = new Map();
@@ -1195,7 +1194,6 @@ export class CdpController {
           return;
         }
         if (method === 'Page.frameNavigated' && !source.sessionId && params?.frame && !params.frame.parentId) {
-          this.mainDocumentUrl = params.frame.url || '';
           this.mainDocumentRevision++;
           this.sessionCrashed = false;
           for (const key of this.frameRefSlots?.keys() || []) {
@@ -1355,72 +1353,6 @@ export class CdpController {
           this.noteRequestDone(requestKey);
           return;
         }
-        if (method === 'Network.webSocketCreated') {
-          const requestKey = networkRequestKey(source.sessionId, params?.requestId);
-          if (this.discardedRequestIds.has(requestKey)) return;
-          const childSession = source.sessionId ? this.childSessions.get(source.sessionId) : null;
-          const isWorker = isWorkerTargetType(childSession?.type);
-          const row = this.pushNetwork({
-            method: 'WS',
-            url: redactNetUrl(params?.url || ''),
-            status: '',
-            sourceOrigin: webOriginOf(source.sessionId ? childSession?.url : (this.mainDocumentUrl || this.cachedSnapshot?.url)),
-          });
-          if (!source.sessionId && this.mainDocumentLoaderId) this.networkRowLoaders.set(row, this.mainDocumentLoaderId);
-          this.noteRequestStart(requestKey, 'WebSocket', row, {
-            worker: isWorker,
-            sessionId: source.sessionId || '',
-          });
-          return;
-        }
-        if (method === 'Network.webSocketWillSendHandshakeRequest') {
-          const requestKey = networkRequestKey(source.sessionId, params?.requestId);
-          if (this.discardedRequestIds.has(requestKey)) return;
-          const existing = this.pendingRequests?.get(requestKey)?.row;
-          if (!existing) {
-            const childSession = source.sessionId ? this.childSessions.get(source.sessionId) : null;
-            const isWorker = isWorkerTargetType(childSession?.type);
-            const row = this.pushNetwork({ method: 'WS', url: '', status: '', sourceOrigin: webOriginOf(source.sessionId ? childSession?.url : (this.mainDocumentUrl || this.cachedSnapshot?.url)) });
-            if (!source.sessionId && this.mainDocumentLoaderId) this.networkRowLoaders.set(row, this.mainDocumentLoaderId);
-            this.noteRequestStart(requestKey, 'WebSocket', row, {
-              worker: isWorker,
-              sessionId: source.sessionId || '',
-            });
-          }
-          return;
-        }
-        if (method === 'Network.webSocketHandshakeResponseReceived') {
-          const requestKey = networkRequestKey(source.sessionId, params?.requestId);
-          if (this.discardedRequestIds.has(requestKey)) return;
-          const status = params?.response?.status ?? '';
-          const row = this.pendingRequests?.get(requestKey)?.row;
-          if (row && this.networkLogs.includes(row)) {
-            if (status !== '') row.status = status;
-          } else if (row || this.mainDocumentLoaderId === null) {
-            const responseRow = this.pushNetwork({ method: 'WS', url: row?.url || '', status, sourceOrigin: row?.sourceOrigin || (!source.sessionId ? webOriginOf(this.mainDocumentUrl || this.cachedSnapshot?.url) : '') });
-            if (!source.sessionId && this.mainDocumentLoaderId) this.networkRowLoaders.set(responseRow, this.mainDocumentLoaderId);
-          }
-          return;
-        }
-        if (method === 'Network.webSocketFrameError') {
-          const requestKey = networkRequestKey(source.sessionId, params?.requestId);
-          if (this.discardedRequestIds.has(requestKey)) return;
-          const row = this.pendingRequests?.get(requestKey)?.row;
-          if (row && this.networkLogs.includes(row)) {
-            const error = params?.errorMessage || 'failed';
-            if (row.status === '' || row.status == null) row.status = error;
-            else row.error = error;
-          }
-          return;
-        }
-        if (method === 'Network.webSocketClosed') {
-          const requestKey = networkRequestKey(source.sessionId, params?.requestId);
-          if (this.discardedRequestIds.delete(requestKey)) return;
-          const row = this.pendingRequests?.get(requestKey)?.row;
-          if (row && this.networkLogs.includes(row)) row.closed = true;
-          this.noteRequestDone(requestKey);
-          return;
-        }
         if (method === 'Page.downloadWillBegin') {
           this.downloads.push({
             guid: params?.guid || '',
@@ -1526,12 +1458,6 @@ export class CdpController {
     }
 
     await this.sendCommand(target, 'Page.enable').catch(logIgnored);
-    assertActive?.();
-    const documentRevision = this.mainDocumentRevision;
-    const frameTree = await this.sendCommand(target, 'Page.getFrameTree', {}, 2000).catch(logIgnored);
-    if (this.mainDocumentRevision === documentRevision) {
-      this.mainDocumentUrl = frameTree?.frameTree?.frame?.url || this.mainDocumentUrl;
-    }
     assertActive?.();
     await this.sendCommand(target, 'Runtime.enable').catch(logIgnored);
     assertActive?.();
@@ -3302,7 +3228,7 @@ export class CdpController {
     return { ok: true, x: hit.x + offset.x, y: hit.y + offset.y, inputTarget: target };
   }
 
-  async dispatchClick(target, x, y, { button = 'left', clickCount = 1, modifiers, resolvePoint } = {}) {
+  async dispatchClick(target, x, y, { button = 'left', clickCount = 1, modifiers, resolvePoint, guardRelease } = {}) {
     if (!isClickCoordinate(x) || !isClickCoordinate(y)) {
       return { ok: false, reason: 'bad_point' };
     }
@@ -3326,21 +3252,27 @@ export class CdpController {
       px = nextX;
       py = nextY;
     }
-    if (name === 'left' && Number(clickCount) === 2) {
-      await this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mousePressed', x: px, y: py, button: 'left', clickCount: 1, buttons: 1, modifiers: bits });
-      await this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x: px, y: py, button: 'left', clickCount: 1, buttons: 0, modifiers: bits });
-      if (resolvePoint) {
-        const fresh = await resolvePoint({ x: px, y: py });
-        if (!fresh.ok) return fresh;
-        if (Math.round(fresh.x) !== px || Math.round(fresh.y) !== py) return { ok: false, reason: 'covered' };
+    const count = name === 'left' && Number(clickCount) === 2 ? 2 : 1;
+    const checkPoint = async () => {
+      const fresh = await resolvePoint({ x: px, y: py });
+      if (!fresh?.ok) return fresh || { ok: false, reason: 'covered' };
+      return Math.round(fresh.x) === px && Math.round(fresh.y) === py
+        ? null : { ok: false, reason: 'covered' };
+    };
+    for (let index = 1; index <= count; index++) {
+      if (index > 1 && resolvePoint) {
+        const blocked = await checkPoint();
+        if (blocked) return blocked;
       }
-      await this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mousePressed', x: px, y: py, button: 'left', clickCount: 2, buttons: 1, modifiers: bits });
-      await this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x: px, y: py, button: 'left', clickCount: 2, buttons: 0, modifiers: bits });
-      return { ok: true, x: px, y: py, button: 'left', clickCount: 2, modifiers: bits };
+      const params = { x: px, y: py, button: name, clickCount: index, modifiers: bits };
+      await this.sendCommand(target, 'Input.dispatchMouseEvent', { ...params, type: 'mousePressed', buttons });
+      if (guardRelease) {
+        const blocked = await checkPoint();
+        if (blocked) return blocked;
+      }
+      await this.sendCommand(target, 'Input.dispatchMouseEvent', { ...params, type: 'mouseReleased', buttons: 0 });
     }
-    await this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mousePressed', x: px, y: py, button: name, clickCount: 1, buttons, modifiers: bits });
-    await this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x: px, y: py, button: name, clickCount: 1, buttons: 0, modifiers: bits });
-    return { ok: true, x: px, y: py, button: name, clickCount: 1, modifiers: bits };
+    return { ok: true, x: px, y: py, button: name, clickCount: count, modifiers: bits };
   }
 
   async isPageHidden(target) {
@@ -3462,13 +3394,14 @@ export class CdpController {
   async click(tabId, { ref, frameId, sessionId, x, y, button, clickCount, modifiers, resolvePoint }) {
     return this.withSession(tabId, async (target) => {
       if (!ref && x != null && y != null) {
-        return this.dispatchClickInView(tabId, target, x, y, { button, clickCount, modifiers, resolvePoint });
+        return this.dispatchClickInView(tabId, target, x, y, { button, clickCount, modifiers, resolvePoint, guardRelease: Boolean(resolvePoint) });
       }
       const params = { ref, frameId, sessionId, rejectDisabled: true };
       const point = await this.resolveRefPoint(target, params);
       if (!point.ok) return point;
       return this.dispatchClick(point.inputTarget || target, point.x, point.y, {
         button, clickCount, modifiers,
+        guardRelease: Boolean(resolvePoint),
         resolvePoint: async (currentPoint) => {
           const fresh = await this.resolveRefPoint(target, { ...params, settled: true });
           if (!fresh.ok || !resolvePoint) return fresh;
@@ -4068,7 +4001,7 @@ export class CdpController {
 
   async clickAt(tabId, { x, y, resolvePoint }) {
     return this.withSession(tabId, async (target) => (
-      this.dispatchClickInView(tabId, target, x, y, { resolvePoint })
+      this.dispatchClickInView(tabId, target, x, y, { resolvePoint, guardRelease: Boolean(resolvePoint) })
     ));
   }
 
@@ -4916,14 +4849,14 @@ export class CdpController {
     });
   }
 
-  async type(tabId, { ref, text, append = false, press_enter, frameId, sessionId, enterDestination }) {
+  async type(tabId, { ref, text, append = false, press_enter, frameId, sessionId, enterDestination, beforeEnter }) {
     return this.withSession(tabId, async (target) => {
       if (!ref) return { ok: false, reason: 'missing_ref' };
       const scopedResult = await this.scopeStrict(target, { sessionId, frameId });
       if (!scopedResult.ok) return scopedResult;
       const scoped = scopedResult.scoped;
       ({ text } = await this.resolveSecretInput(scoped, { text }));
-      return this.typeInScope(scoped, { ref, text, append, pressEnter: press_enter, enterDestination });
+      return this.typeInScope(scoped, { ref, text, append, pressEnter: press_enter, enterDestination, beforeEnter });
     });
   }
 
@@ -5032,7 +4965,7 @@ export class CdpController {
     }
   }
 
-  async typeInScope(scoped, { ref, text, append = false, pressEnter = false, enterDestination }) {
+  async typeInScope(scoped, { ref, text, append = false, pressEnter = false, enterDestination, beforeEnter }) {
     const preTypeToken = text ? crypto.randomUUID() : '';
     let focused;
     try {
@@ -5109,7 +5042,10 @@ export class CdpController {
     }
 
     if (pressEnter) {
-      if (enterDestination !== undefined && (typeof enterDestination !== 'string'
+      if (beforeEnter) {
+        const ready = await beforeEnter();
+        if (!ready?.ok) return ready || { ok: false, reason: 'submit_destination_changed' };
+      } else if (enterDestination !== undefined && (typeof enterDestination !== 'string'
         || await this.focusedKeyDestination(tabId, { key: 'Enter' }) !== enterDestination)) {
         return { ok: false, reason: 'submit_destination_changed' };
       }
@@ -5156,9 +5092,20 @@ export class CdpController {
     if (names.some((name) => !MODIFIER_BITS.has(name))) return { ok: false, reason: 'unknown_modifier' };
     return this.withSession(tabId, async (target) => {
       const prepared = await beforeInput?.();
-      if (prepared?.ok === false) return prepared;
+      if (beforeInput && !prepared?.ok) return prepared || { ok: false, reason: 'mcp_host_not_allowed' };
       const inputTarget = prepared?.sessionId ? childTarget(target, prepared.sessionId) : target;
-      await dispatchKeyPress((params) => this.sendCommand(inputTarget, 'Input.dispatchKeyEvent', params), combo.key, modifierBits(names));
+      let blocked;
+      await dispatchKeyPress(async (params) => {
+        if (beforeInput && params.type === 'keyUp' && params.code === 'Space') {
+          const fresh = await beforeInput();
+          if (!fresh?.ok || fresh.sessionId !== prepared.sessionId) {
+            blocked = fresh?.ok === false ? fresh : { ok: false, reason: 'mcp_host_not_allowed' };
+            return;
+          }
+        }
+        await this.sendCommand(inputTarget, 'Input.dispatchKeyEvent', params);
+      }, combo.key, modifierBits(names));
+      if (blocked) return blocked;
       return { ok: true };
     });
   }
