@@ -441,8 +441,7 @@ test('raw bytes are skipped when owner restriction fails and a later success sti
     assertOwnerOnly(rawPath);
 
     devLog({ kind: 'stdin.goal', step: 4, runId: 'run', toConsole: false }, `${SECRET}-again`, undefined, env);
-    if (process.platform === 'win32') assert.equal(seen.length, 3);
-    else assert.equal(seen.length, 4);
+    assert.equal(seen.length, 4);
     assert.match(fileText(rawPath), new RegExp(`${SECRET}-again`));
     assertOwnerOnly(rawPath);
   } finally {
@@ -520,6 +519,83 @@ test('raw rotation removes the rotated file when it cannot be moved back after r
     assert.match(warnings.join('\n'), /Failed to restrict dev log permissions/);
   } finally {
     console.warn = original;
+    resetDevLog();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Windows creates raw logs with a private DACL even under a shared parent', { skip: process.platform !== 'win32' }, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-shared-parent-'));
+  const rawPath = path.join(dir, 'raw.jsonl');
+  const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_RAW: '1', AGY_BRIDGE_DEV_RAW_LOG: rawPath };
+  resetDevLog();
+  try {
+    const granted = spawnSync('icacls', [dir, '/grant', '*S-1-1-0:(OI)(CI)R'], { encoding: 'utf8', windowsHide: true });
+    assert.equal(granted.status, 0, granted.stderr || granted.stdout);
+    const control = path.join(dir, 'control');
+    fs.writeFileSync(control, '');
+    assert.match(daclSddl(control), /;;;WD\)/);
+    const firstDacls = [];
+    setDevLogPermissionRestrictorForTests((file) => firstDacls.push(daclSddl(file)));
+    devLog({ kind: 'stdin.goal', toConsole: false }, SECRET, undefined, env);
+    assert.equal(firstDacls.length, 1);
+    assert.match(firstDacls[0], /^D:P/);
+    assert.doesNotMatch(firstDacls[0], /;;;WD\)/);
+    assert.match(fileText(rawPath), new RegExp(SECRET));
+    assertOwnerOnly(rawPath);
+  } finally {
+    resetDevLog();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Windows skips a swapped raw destination while an existing reader still holds it open', { skip: process.platform !== 'win32' }, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-held-reader-'));
+  const rawPath = path.join(dir, 'raw.jsonl');
+  const replacement = path.join(dir, 'replacement.jsonl');
+  const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_RAW: '1', AGY_BRIDGE_DEV_RAW_LOG: rawPath };
+  resetDevLog();
+  try {
+    fs.writeFileSync(replacement, 'previous\n');
+    const granted = spawnSync('icacls', [replacement, '/grant', '*S-1-1-0:R'], { encoding: 'utf8', windowsHide: true });
+    assert.equal(granted.status, 0, granted.stderr || granted.stdout);
+    const reader = fs.openSync(replacement, 'r');
+    const swapped = [];
+    try {
+      setDevLogPermissionRestrictorForTests((file) => {
+        fs.renameSync(file, `${file}.saved`);
+        fs.renameSync(replacement, file);
+        swapped.push(file);
+      });
+      devLog({ kind: 'stdin.goal', toConsole: false }, SECRET, undefined, env);
+      assert.deepEqual(swapped, [rawPath]);
+      assert.equal(fs.readFileSync(reader, 'utf8'), 'previous\n');
+      assert.match(daclSddl(rawPath), /;;;WD\)/);
+    } finally {
+      fs.closeSync(reader);
+    }
+    setDevLogPermissionRestrictorForTests(null);
+    devLog({ kind: 'stdin.goal', toConsole: false }, SECRET, undefined, env);
+    assert.match(fileText(rawPath), new RegExp(SECRET));
+    assertOwnerOnly(rawPath);
+  } finally {
+    resetDevLog();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Windows does not append to a raw log that granted foreign ACL changes', { skip: process.platform !== 'win32' }, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-foreign-acl-'));
+  const rawPath = path.join(dir, 'raw.jsonl');
+  const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_RAW: '1', AGY_BRIDGE_DEV_RAW_LOG: rawPath };
+  resetDevLog();
+  try {
+    fs.writeFileSync(rawPath, 'previous\n');
+    const granted = spawnSync('icacls', [rawPath, '/grant', '*S-1-1-0:(WDAC)'], { encoding: 'utf8', windowsHide: true });
+    assert.equal(granted.status, 0, granted.stderr || granted.stdout);
+    devLog({ kind: 'stdin.goal', toConsole: false }, SECRET, undefined, env);
+    assert.equal(fileText(rawPath), 'previous\n');
+  } finally {
     resetDevLog();
     fs.rmSync(dir, { recursive: true, force: true });
   }

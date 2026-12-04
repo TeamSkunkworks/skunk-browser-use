@@ -1,5 +1,4 @@
 import fs from 'fs';
-import os from 'os';
 import path from 'path';
 import crypto from 'crypto';
 import { spawnSync } from 'child_process';
@@ -46,29 +45,10 @@ const KNOWN_ERROR_TYPES = new Set([
   'agent_previous_process_pending',
   'agent_request_failed',
 ]);
-const SDDL_ALIAS_SIDS = new Map([
-  ['SY', 'S-1-5-18'],
-  ['WD', 'S-1-1-0'],
-  ['BA', 'S-1-5-32-544'],
-  ['BU', 'S-1-5-32-545'],
-  ['BG', 'S-1-5-32-546'],
-  ['AU', 'S-1-5-11'],
-  ['CO', 'S-1-3-0'],
-  ['CG', 'S-1-3-1'],
-  ['OW', 'S-1-3-4'],
-  ['IU', 'S-1-5-4'],
-  ['AN', 'S-1-5-7'],
-  ['ED', 'S-1-5-9'],
-  ['NU', 'S-1-5-2'],
-  ['SU', 'S-1-5-6'],
-  ['RC', 'S-1-5-12'],
-  ['AC', 'S-1-15-2-1'],
-]);
 const PACKAGE_JSON = new URL('../package.json', import.meta.url);
 const MANIFEST_JSON = new URL('../extension/manifest.json', import.meta.url);
 
 const seenPreambles = new Set();
-const restrictedPaths = new Map();
 let restrictOverride = null;
 let ownerSidOverride = null;
 let ownerUidOverride = null;
@@ -76,7 +56,6 @@ let writeWarningLogged = false;
 let permissionWarningLogged = false;
 let rawPathWarned = false;
 let cachedVersions;
-let cachedUserSid = '';
 
 export function isDevMode(env = process.env) {
   return /^(1|true)$/i.test(String(env.AGY_BRIDGE_DEV || '').trim());
@@ -116,7 +95,7 @@ function defaultRawSibling(supportPath) {
 function rotateDevLogIfNeeded(resolvedPath, incomingBytes, maxBytes, restrict) {
   let stats;
   try {
-    stats = fs.statSync(resolvedPath);
+    stats = restrict && process.platform === 'win32' ? fs.lstatSync(resolvedPath) : fs.statSync(resolvedPath);
   } catch {
     return true;
   }
@@ -124,7 +103,6 @@ function rotateDevLogIfNeeded(resolvedPath, incomingBytes, maxBytes, restrict) {
   if (stats.size + incomingBytes <= maxBytes) return true;
   const rotated = `${resolvedPath}.1`;
   fs.renameSync(resolvedPath, rotated);
-  restrictedPaths.delete(resolvedPath);
   if (!restrict || ensureOwnerOnly(rotated)) return true;
   restoreUnrestrictedRotation(resolvedPath, rotated);
   return false;
@@ -151,7 +129,6 @@ function rememberPreamble(hash) {
 
 export function resetDevLog() {
   seenPreambles.clear();
-  restrictedPaths.clear();
   writeWarningLogged = false;
   permissionWarningLogged = false;
   rawPathWarned = false;
@@ -475,172 +452,122 @@ function sameSupportLogHandle(fd, file, supportPath) {
   return rotatedIdentity ? identity === rotatedIdentity : sameFile(file, rotatedPath);
 }
 
-function cachedRestrictionMatches(resolvedPath, identity) {
-  const cached = restrictedPaths.get(resolvedPath);
-  if (!cached) return false;
-  if (identity && identity === cached) return true;
-  restrictedPaths.delete(resolvedPath);
-  return false;
-}
-
-function rememberRestriction(resolvedPath, identity) {
-  if (identity) restrictedPaths.set(resolvedPath, identity);
-}
-
-function currentUserSid() {
-  if (cachedUserSid) return cachedUserSid;
-  const result = spawnSync('whoami', ['/user', '/fo', 'csv', '/nh'], { encoding: 'utf8', windowsHide: true });
-  const sid = /S-1-[0-9-]+/.exec(result.stdout || '')?.[0];
-  if (result.status !== 0 || !sid) throw new Error((result.stderr || result.stdout || 'whoami failed').trim());
-  cachedUserSid = sid;
-  return sid;
-}
-
-function fileOwnerSid(file) {
-  if (ownerSidOverride) return ownerSidOverride(file);
-  const owner = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', "$ErrorActionPreference = 'Stop'; try { ([System.IO.File]::GetAccessControl($env:AGY_BRIDGE_DEV_LOG_OWNER_PATH)).GetOwner([System.Security.Principal.SecurityIdentifier]).Value } catch { [Console]::Error.WriteLine($_); exit 1 }"], {
-    encoding: 'utf8',
-    windowsHide: true,
-    env: { ...process.env, AGY_BRIDGE_DEV_LOG_OWNER_PATH: file },
-  });
-  const sid = String(owner.stdout || '').trim();
-  if (owner.status !== 0 || !/^S-1-[0-9-]+$/i.test(sid)) {
-    throw new Error((owner.stderr || owner.stdout || owner.error?.message || 'Unable to determine dev log owner').trim());
-  }
-  return sid;
-}
-
-function listAcePrincipals(file) {
-  const listed = spawnSync('icacls', [file], { encoding: 'utf8', windowsHide: true });
-  if (listed.status !== 0) throw new Error((listed.stderr || listed.stdout || 'icacls failed').trim());
-  const lines = String(listed.stdout || '').split(/\r?\n/);
-  const prefix = `${file} `;
-  if (!lines[0]?.startsWith(prefix)) throw new Error('unexpected icacls listing');
-  const rows = [lines[0].slice(prefix.length)];
-  for (const line of lines.slice(1)) {
-    if (/^\s+\S/.test(line)) rows.push(line.trim());
-    else break;
-  }
-  return rows.map((row) => {
-    const split = row.lastIndexOf(':(');
-    if (split <= 0) throw new Error('unexpected icacls ACE');
-    return row.slice(0, split);
-  });
-}
-
-function isAllowedPrincipal(principal, username, userSid) {
-  const key = principal.toLowerCase();
-  const user = username.toLowerCase();
-  return key === 'system'
-    || key === 'nt authority\\system'
-    || key === 's-1-5-18'
-    || key === userSid.toLowerCase()
-    || key === user
-    || key.endsWith(`\\${user}`);
-}
-
-function readDaclSddl(file) {
-  const aclFile = path.join(os.tmpdir(), `agy-dev-log-acl-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}.txt`);
+const WINDOWS_RAW_LOG = `
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$file = $env:AGY_RAW_FILE
+$sidType = [System.Security.Principal.SecurityIdentifier]
+$sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+$access = [System.Security.AccessControl.AccessControlSections]::Access
+$security = New-Object System.Security.AccessControl.FileSecurity
+$security.SetSecurityDescriptorSddlForm("D:P(A;;FA;;;$($sid.Value))(A;;FA;;;SY)", $access)
+$security.SetOwner($sid)
+$expected = $security.GetSecurityDescriptorSddlForm($access) -replace '^D:[^(]*', ''
+$rights = [System.Security.AccessControl.FileSystemRights]::FullControl
+$share = [System.IO.FileShare]::None
+$stream = $null
+try {
   try {
-    const saved = spawnSync('icacls', [file, '/save', aclFile, '/Q'], { encoding: 'utf8', windowsHide: true });
-    if (saved.status !== 0 || !fs.existsSync(aclFile)) {
-      throw new Error((saved.stderr || saved.stdout || 'icacls /save failed').trim());
-    }
-    const text = fs.readFileSync(aclFile, 'utf16le').replace(/^\uFEFF/, '');
-    const sddl = text.split(/\r?\n/).map((line) => line.trim()).find((line) => /^D:[A-Z]*\(/.test(line));
-    if (!sddl) throw new Error('icacls /save did not include a DACL');
-    return sddl;
-  } finally {
+    $stream = [System.IO.FileStream]::new($file, 'Open', $rights, $share, 4096, 'None')
+  } catch [System.IO.FileNotFoundException] {
+    if ($env:AGY_RAW_CREATE -ne '1') { throw }
+    $stream = [System.IO.FileStream]::new($file, 'CreateNew', $rights, $share, 4096, 'None', $security)
+  }
+  if (-not $stream.CanSeek) { throw 'dev log is not a regular file' }
+  foreach ($support in @($env:AGY_SUPPORT_FILE, $env:AGY_ROTATED_SUPPORT_FILE)) {
+    if (-not $support) { continue }
     try {
-      fs.rmSync(aclFile, { force: true });
-    } catch {
+      $probe = [System.IO.FileStream]::new($support, 'Open', 'Read', 'ReadWrite, Delete')
+      $probe.Dispose()
+    } catch [System.IO.FileNotFoundException], [System.IO.DirectoryNotFoundException] {
     }
   }
-}
-
-function daclAces(sddl) {
-  return [...sddl.matchAll(/\(([A-Z]+);([^;]*);([^;]*);[^;]*;[^;]*;([^)]+)\)/g)].map((match) => ({
-    type: match[1],
-    flags: match[2],
-    rights: match[3],
-    trustee: match[4].toUpperCase(),
-  }));
-}
-
-function isAllowedTrustee(trustee, userSid) {
-  return trustee === 'SY' || trustee === 'S-1-5-18' || trustee === userSid.toUpperCase();
-}
-
-function foreignTrustees(sddl, userSid) {
-  return [...new Set(daclAces(sddl).map((ace) => ace.trustee).filter((trustee) => !isAllowedTrustee(trustee, userSid)))];
-}
-
-function assertOwnerAcl(sddl, userSid) {
-  const header = /^D:([^()]*)/.exec(sddl);
-  if (!header || !header[1].includes('P')) throw new Error('dev log ACL is not protected');
-  const aces = daclAces(sddl);
-  if (!aces.length) throw new Error('dev log ACL is empty');
-  const user = userSid.toUpperCase();
-  let userAllow = false;
-  let systemAllow = false;
-  for (const ace of aces) {
-    if (ace.flags.includes('ID')) throw new Error('dev log ACL kept an inherited ACE');
-    if (!isAllowedTrustee(ace.trustee, userSid)) throw new Error(`dev log ACL kept ${ace.trustee}`);
-    if (ace.type !== 'A') continue;
-    if (ace.trustee === user && ace.rights.toUpperCase() === 'FA') userAllow = true;
-    if ((ace.trustee === 'SY' || ace.trustee === 'S-1-5-18') && ace.rights.toUpperCase() === 'FA') systemAllow = true;
-  }
-  if (!userAllow || !systemAllow) throw new Error('dev log ACL does not grant the current user and SYSTEM');
-}
-
-function removeAce(file, target) {
-  spawnSync('icacls', [file, '/remove', target, '/Q'], { encoding: 'utf8', windowsHide: true });
-}
-
-function restrictWindows(file) {
-  const username = os.userInfo().username;
-  const userSid = currentUserSid();
-  if (fileOwnerSid(file).toUpperCase() !== userSid.toUpperCase()) {
-    throw new Error('dev log is not owned by the current user');
-  }
-  const granted = spawnSync('icacls', [file, '/inheritance:r', '/grant:r', `${username}:F`, '/grant:r', '*S-1-5-18:F', '/Q'], { encoding: 'utf8', windowsHide: true });
-  if (granted.status !== 0) throw new Error((granted.stderr || granted.stdout || 'icacls failed').trim());
-  for (const principal of listAcePrincipals(file)) {
-    if (!isAllowedPrincipal(principal, username, userSid)) {
-      removeAce(file, /^S-1-/i.test(principal) ? `*${principal}` : principal);
+  $actual = $stream.GetAccessControl()
+  $owner = $actual.GetOwner($sidType).Value
+  if ($env:AGY_RAW_TEST_OWNER) { $owner = $env:AGY_RAW_TEST_OWNER }
+  if ($owner -ne $sid.Value) { throw 'dev log is not owned by the current user' }
+  $actualDacl = $actual.GetSecurityDescriptorSddlForm($access) -replace '^D:[^(]*', ''
+  if (-not $actual.AreAccessRulesProtected -or $actualDacl -ne $expected) {
+    $descriptor = [System.Security.AccessControl.RawSecurityDescriptor]::new($actual.GetSecurityDescriptorBinaryForm(), 0)
+    if ($null -eq $descriptor.DiscretionaryAcl) { throw 'dev log has no discretionary ACL' }
+    foreach ($ace in $descriptor.DiscretionaryAcl) {
+      if ($ace -isnot [System.Security.AccessControl.QualifiedAce]) { throw 'dev log has an unsupported ACE' }
+      if ($ace.AceQualifier -ne 'AccessAllowed' -or $ace.AceFlags.HasFlag([System.Security.AccessControl.AceFlags]::InheritOnly)) { continue }
+      if ($ace.SecurityIdentifier.Value -in @($sid.Value, 'S-1-5-18', 'S-1-5-32-544')) { continue }
+      if ($ace.AccessMask -band 0x100C0000) { throw 'dev log granted ACL or owner changes to another account' }
+    }
+    $actual.SetSecurityDescriptorSddlForm($security.GetSecurityDescriptorSddlForm($access), $access)
+    $stream.SetAccessControl($actual)
+    $verified = $stream.GetAccessControl()
+    if (-not $verified.AreAccessRulesProtected -or ($verified.GetSecurityDescriptorSddlForm($access) -replace '^D:[^(]*', '') -ne $expected) {
+      throw 'dev log ACL is not restricted to the current user and SYSTEM'
     }
   }
-  for (const trustee of foreignTrustees(readDaclSddl(file), userSid)) {
-    const sid = trustee.startsWith('S-1-') ? trustee : SDDL_ALIAS_SIDS.get(trustee);
-    if (sid) removeAce(file, `*${sid}`);
+  $null = $stream.Seek(0, 'End')
+  [Console]::OpenStandardInput().CopyTo($stream)
+} catch {
+  [Console]::Error.WriteLine($_.Exception.Message)
+  exit 1
+} finally {
+  if ($null -ne $stream) { $stream.Dispose() }
+}
+`;
+
+function writeWindowsRawLog(file, serialized, supportPath, create) {
+  if (!/^[a-z]:\\[^:]*$/i.test(file) || (fs.lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink())) {
+    throw new Error('dev log must be a regular local file');
   }
-  assertOwnerAcl(readDaclSddl(file), userSid);
+  const powershell = path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const command = Buffer.from(WINDOWS_RAW_LOG, 'utf16le').toString('base64');
+  const result = spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-EncodedCommand', command], {
+    encoding: 'utf8',
+    input: serialized,
+    windowsHide: true,
+    env: {
+      ...process.env,
+      AGY_RAW_FILE: file,
+      AGY_RAW_CREATE: create ? '1' : '0',
+      AGY_SUPPORT_FILE: supportPath ? path.resolve(supportPath) : '',
+      AGY_ROTATED_SUPPORT_FILE: supportPath ? path.resolve(`${supportPath}.1`) : '',
+      AGY_RAW_TEST_OWNER: ownerSidOverride?.(file) || '',
+    },
+  });
+  if (result.status !== 0) throw new Error(result.stderr?.trim() || result.error?.message || 'Windows raw log writer failed');
+}
+
+function warnRestrictionFailure(file, err) {
+  syncWarningFlags();
+  warnOnce(permissionWarning, `[Bridge][dev] Failed to restrict dev log permissions at ${file}: ${err?.message || err}`);
+  rememberWarningFlags();
+}
+
+function appendWindowsRawLog(file, serialized, supportPath) {
+  try {
+    if (restrictOverride) {
+      writeWindowsRawLog(file, '', supportPath, true);
+      restrictOverride(file);
+    }
+    writeWindowsRawLog(file, serialized, supportPath, true);
+  } catch (err) {
+    warnRestrictionFailure(file, err);
+  }
 }
 
 function fileOwnerUid(file, fd) {
   return ownerUidOverride ? ownerUidOverride(file) : fs.fstatSync(fd).uid;
 }
 
-function restrictToOwner(resolvedPath, fd, identity) {
+function restrictToOwner(resolvedPath, fd) {
   if (restrictOverride) restrictOverride(resolvedPath);
   const stats = assertRegularFile(fd);
-  if (process.platform !== 'win32') {
-    const currentUid = typeof process.getuid === 'function' ? process.getuid() : undefined;
-    if (currentUid !== undefined && fileOwnerUid(resolvedPath, fd) !== currentUid) {
-      throw new Error('dev log is not owned by the current user');
-    }
-    if ((stats.mode & 0o077) !== 0) fs.fchmodSync(fd, 0o600);
-    if ((fs.fstatSync(fd).mode & 0o077) !== 0) {
-      throw new Error('dev log permissions remained broader than 0600');
-    }
-    return;
+  const currentUid = typeof process.getuid === 'function' ? process.getuid() : undefined;
+  if (currentUid !== undefined && fileOwnerUid(resolvedPath, fd) !== currentUid) {
+    throw new Error('dev log is not owned by the current user');
   }
-  if (!identity || fileIdentity(resolvedPath) !== identity) {
-    throw new Error('dev log path changed during permission check');
-  }
-  restrictWindows(resolvedPath);
-  if (fileIdentity(resolvedPath) !== identity) {
-    throw new Error('dev log path changed during permission check');
+  if ((stats.mode & 0o077) !== 0) fs.fchmodSync(fd, 0o600);
+  if ((fs.fstatSync(fd).mode & 0o077) !== 0) {
+    throw new Error('dev log permissions remained broader than 0600');
   }
 }
 
@@ -662,20 +589,19 @@ function openRestrictedLog(resolvedPath) {
 function ensureOwnerOnly(resolvedPath, fd) {
   let ownedFd = false;
   try {
+    if (process.platform === 'win32') {
+      restrictOverride?.(resolvedPath);
+      writeWindowsRawLog(resolvedPath, '', undefined, false);
+      return true;
+    }
     if (fd === undefined) {
       fd = openRestrictedLog(resolvedPath);
       ownedFd = true;
     }
-    assertRegularFile(fd);
-    const identity = fileIdentityFromStats(fs.fstatSync(fd, { bigint: true }));
-    if (process.platform === 'win32' && cachedRestrictionMatches(resolvedPath, identity)) return true;
-    restrictToOwner(resolvedPath, fd, identity);
-    if (process.platform === 'win32') rememberRestriction(resolvedPath, identity);
+    restrictToOwner(resolvedPath, fd);
     return true;
   } catch (err) {
-    syncWarningFlags();
-    warnOnce(permissionWarning, `[Bridge][dev] Failed to restrict dev log permissions at ${resolvedPath}: ${err?.message || err}`);
-    rememberWarningFlags();
+    warnRestrictionFailure(resolvedPath, err);
     return false;
   } finally {
     if (ownedFd) fs.closeSync(fd);
@@ -683,6 +609,10 @@ function ensureOwnerOnly(resolvedPath, fd) {
 }
 
 function appendLine(resolvedPath, serialized, restrict, supportPath) {
+  if (restrict && process.platform === 'win32') {
+    appendWindowsRawLog(resolvedPath, serialized, supportPath);
+    return;
+  }
   const fd = restrict
     ? openRestrictedLog(resolvedPath)
     : fs.openSync(resolvedPath, 'a', 0o644);

@@ -196,12 +196,13 @@ test('dev log forgets the oldest preamble once its cache is full, so a repeat is
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-preamble-'));
   const logPath = path.join(dir, 'dev.jsonl');
   const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_RAW: '1', AGY_BRIDGE_DEV_RAW_LOG: logPath };
+  const cacheFillEnv = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_LOG: path.join(dir, 'support.jsonl') };
   const lastEntry = () => JSON.parse(fs.readFileSync(logPath, 'utf8').trim().split(String.fromCharCode(10)).at(-1));
   resetDevLog();
   try {
     devLog({ kind: 'stdin.preamble', runId: 'run', toConsole: false }, 'preamble-0', undefined, env);
     for (let index = 1; index <= 500; index += 1) {
-      devLog({ kind: 'stdin.preamble', runId: 'run', toConsole: false }, `preamble-${index}`, undefined, env);
+      devLog({ kind: 'stdin.preamble', runId: 'run', toConsole: false }, `preamble-${index}`, undefined, cacheFillEnv);
     }
     devLog({ kind: 'stdin.preamble', runId: 'run', toConsole: false }, 'preamble-0', undefined, env);
     assert.equal(lastEntry().text, 'preamble-0');
