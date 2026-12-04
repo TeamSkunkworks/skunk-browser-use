@@ -529,6 +529,80 @@ test('child-frame search does not send a command after late frame preparation', 
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(calls.includes('Runtime.evaluate'), false);
 });
+
+test('modal table frame lookup shares its deadline with every CDP command', async (t) => {
+  const previousChrome = globalThis.chrome;
+  t.after(() => { globalThis.chrome = previousChrome; });
+  const calls = [];
+  let delayOwner = false;
+  globalThis.chrome = {
+    runtime: {},
+    debugger: {
+      sendCommand: (_target, method, _params, callback) => {
+        calls.push(method);
+        if (method === 'DOM.getFrameOwner') {
+          if (delayOwner) setTimeout(() => callback({ backendNodeId: 1 }), 40);
+          else callback({ backendNodeId: 1 });
+        } else if (method === 'DOM.resolveNode') {
+          callback({ object: { objectId: 'owner' } });
+        } else if (method === 'Runtime.callFunctionOn') {
+          callback({ result: { value: true } });
+        } else {
+          callback({});
+        }
+      },
+    },
+  };
+
+  const target = { tabId: 1 };
+  const controller = new CdpController();
+  controller.withSession = async (_tabId, run) => run(target);
+  controller.scopeFor = async () => ({ target, contextId: 1 });
+  controller.evaluateScoped = async () => ({ ok: false, reason: 'no_table', hasActiveModal: true });
+  let commandOptions = { deadline: Date.now() + 500, signal: new AbortController().signal };
+  controller.eachChildFrame = async (_target, _options, visit) => {
+    await visit(
+      { target, contextId: 1, commandOptions },
+      { frameId: 'child', sessionId: '', frameParents: new Map() },
+      commandOptions,
+    );
+    return { unread: [], uncertainBlankCount: 0 };
+  };
+  const commands = [];
+  const sendCommand = controller.sendCommand.bind(controller);
+  controller.sendCommand = (...args) => {
+    commands.push({ method: args[1], options: args[4] });
+    return sendCommand(...args);
+  };
+
+  await controller.extractTable(1, {});
+
+  const modalCommands = commands.filter(({ method }) => [
+    'DOM.getFrameOwner',
+    'DOM.resolveNode',
+    'Runtime.callFunctionOn',
+    'Runtime.releaseObject',
+  ].includes(method));
+  assert.deepEqual(modalCommands.map(({ method }) => method), [
+    'DOM.getFrameOwner',
+    'DOM.resolveNode',
+    'Runtime.callFunctionOn',
+    'Runtime.releaseObject',
+  ]);
+  assert.ok(modalCommands.every(({ options }) => options === commandOptions));
+
+  calls.length = 0;
+  commands.length = 0;
+  delayOwner = true;
+  commandOptions = { deadline: Date.now() + 10, signal: new AbortController().signal };
+
+  await controller.extractTable(1, {});
+  await new Promise((resolve) => setTimeout(resolve, 60));
+
+  assert.deepEqual(calls, ['DOM.getFrameOwner']);
+  assert.deepEqual(commands.map(({ method }) => method), ['DOM.getFrameOwner']);
+});
+
 test('find and observation report an unavailable child-frame tree', async (t) => {
   const previousChrome = globalThis.chrome;
   t.after(() => { globalThis.chrome = previousChrome; });

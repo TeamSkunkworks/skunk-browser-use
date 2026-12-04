@@ -4270,7 +4270,7 @@ export class CdpController {
     });
   }
 
-  async isFrameInActiveModal(target, frameId, frameParents) {
+  async isFrameInActiveModal(target, frameId, frameParents, commandOptions = {}) {
     if (!frameId) return false;
     const chain = [];
     const seen = new Set();
@@ -4285,14 +4285,14 @@ export class CdpController {
     for (const id of chain) {
       let owner;
       try {
-        owner = await this.sendCommand(target, 'DOM.getFrameOwner', { frameId: id });
+        owner = await this.sendCommand(target, 'DOM.getFrameOwner', { frameId: id }, undefined, commandOptions);
       } catch {
         return false;
       }
       if (!owner?.backendNodeId) return false;
       let objectId;
       try {
-        const resolved = await this.sendCommand(target, 'DOM.resolveNode', { backendNodeId: owner.backendNodeId });
+        const resolved = await this.sendCommand(target, 'DOM.resolveNode', { backendNodeId: owner.backendNodeId }, undefined, commandOptions);
         objectId = resolved?.object?.objectId;
         if (!objectId) return false;
         const result = await this.sendCommand(target, 'Runtime.callFunctionOn', {
@@ -4309,12 +4309,12 @@ export class CdpController {
           }`,
           arguments: [{ value: id === topFrameId }],
           returnByValue: true,
-        });
+        }, undefined, commandOptions);
         if (result?.exceptionDetails || !result?.result?.value) return false;
       } catch {
         return false;
       } finally {
-        if (objectId) await ignoreErrorAsync(() => this.sendCommand(target, 'Runtime.releaseObject', { objectId }));
+        if (objectId) await ignoreErrorAsync(() => this.sendCommand(target, 'Runtime.releaseObject', { objectId }, undefined, commandOptions));
       }
     }
     return true;
@@ -4354,9 +4354,9 @@ export class CdpController {
           const childRaw = await this.findInChildFrames(target, expression);
           if (childRaw?.ok) raw = childRaw;
         } else {
-          const childRaw = await this.findInChildFrames(target, async (_scope, meta) => {
+          const childRaw = await this.findInChildFrames(target, async (_scope, meta, commandOptions) => {
             if (meta.sessionId || !meta.frameId) return null;
-            return (await this.isFrameInActiveModal(target, meta.frameId, meta.frameParents)) ? expression : null;
+            return (await this.isFrameInActiveModal(target, meta.frameId, meta.frameParents, commandOptions)) ? expression : null;
           });
           if (childRaw?.ok) raw = childRaw;
         }
@@ -4578,8 +4578,8 @@ export class CdpController {
     let found = null;
     let fallback = null;
     let fallbackRank = fallbackChecks.length;
-    const { unread = [], uncertainBlankCount = 0, frameTreeUnavailable } = await this.eachChildFrame(target, { filter: readableFrameUrl, concurrency: 1, timeoutMs: FRAME_READ_TIMEOUT_MS }, async (scope, meta) => {
-      const script = typeof scriptOrBuilder === 'function' ? await scriptOrBuilder(scope, meta) : scriptOrBuilder;
+    const { unread = [], uncertainBlankCount = 0, frameTreeUnavailable } = await this.eachChildFrame(target, { filter: readableFrameUrl, concurrency: 1, timeoutMs: FRAME_READ_TIMEOUT_MS }, async (scope, meta, commandOptions) => {
+      const script = typeof scriptOrBuilder === 'function' ? await scriptOrBuilder(scope, meta, commandOptions) : scriptOrBuilder;
       if (!script) return false;
       const result = await this.frameEvaluate(scope, script, { contextId: scope.contextId });
       const accepted = accept(result);
