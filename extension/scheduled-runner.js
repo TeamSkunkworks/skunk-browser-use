@@ -230,8 +230,8 @@ export function createScheduledRunner({
     }
   }
 
-  async function submitScheduledRun(shortcut, shortcutId, text, { onStarted, onRefused }) {
-    const candidateReplayPath = shortcut.replayPath && !shortcut.resultSchema ? shortcut.replayPath : null;
+  async function submitScheduledRun(shortcut, shortcutId, text, { onStarted, onRefused, allowReplay = true }) {
+    const candidateReplayPath = allowReplay && shortcut.replayPath && !shortcut.resultSchema ? shortcut.replayPath : null;
     const replayInputs = candidateReplayPath
       ? shortcutReplayInputs(shortcut.prompt, {}, replayInputSlots(candidateReplayPath))
       : {};
@@ -304,6 +304,7 @@ export function createScheduledRunner({
       let started = false;
       try {
         await submitScheduledRun(shortcut, shortcutId, `${promptText}\n\n감시 대상 페이지 주소: ${watch.url}`, {
+          allowReplay: false,
           onStarted: () => {
             started = true;
           },
