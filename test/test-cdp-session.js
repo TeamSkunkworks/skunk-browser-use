@@ -408,6 +408,9 @@ test('child-frame snapshots share the CDP concurrency cap with custom-role reque
         activeCommands += 1;
         peakCommands = Math.max(peakCommands, activeCommands);
         const sessionId = target.sessionId || '';
+        const delay = method === 'Runtime.evaluate' && sessionId !== 'session-0' && !evaluationCounts.has(sessionId)
+          ? 40
+          : method === 'Accessibility.getPartialAXTree' ? 40 : 5;
         setTimeout(() => {
           activeCommands -= 1;
           if (method === 'Page.getFrameTree') {
@@ -455,7 +458,7 @@ test('child-frame snapshots share the CDP concurrency cap with custom-role reque
             return;
           }
           callback({});
-        }, 5);
+        }, delay);
       },
     },
   };

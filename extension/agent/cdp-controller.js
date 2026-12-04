@@ -1962,7 +1962,7 @@ export class CdpController {
     return { ok: true, dialog: true, detail, ...extra };
   }
 
-  async evaluate(target, expression, { userGesture = false, contextId, timeoutMs = this.commandTimeoutMs, deadline, signal } = {}) {
+  async evaluate(target, expression, { userGesture = false, contextId, timeoutMs = this.commandTimeoutMs, deadline, signal, commandLimiter } = {}) {
     const params = {
       expression,
       returnByValue: true,
@@ -1970,7 +1970,7 @@ export class CdpController {
       userGesture,
     };
     if (contextId) params.contextId = contextId;
-    const result = await this.sendCommand(target, 'Runtime.evaluate', params, timeoutMs, { deadline, signal });
+    const result = await this.sendCommand(target, 'Runtime.evaluate', params, timeoutMs, { deadline, signal, commandLimiter });
     if (result?.exceptionDetails) {
       const error = new Error('CDP evaluation error: ' + this.secretVault.redact(JSON.stringify(result.exceptionDetails)));
       error.isEvaluationError = true;
