@@ -623,3 +623,48 @@ test('raw logging skips an existing file with a foreign owner UID', { skip: proc
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+test('raw logging skips directories and directory symlinks without changing them', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-non-file-'));
+  const logPath = path.join(dir, 'dev.jsonl');
+  const rawDirectory = path.join(dir, 'raw-directory');
+  const linkTarget = path.join(dir, 'directory-target');
+  const directoryLink = path.join(dir, 'raw-directory-link');
+  fs.mkdirSync(rawDirectory);
+  fs.mkdirSync(linkTarget);
+  const rawDirectoryMode = fs.statSync(rawDirectory).mode & 0o777;
+  const linkTargetMode = fs.statSync(linkTarget).mode & 0o777;
+  const env = {
+    AGY_BRIDGE_DEV: '1',
+    AGY_BRIDGE_DEV_LOG: logPath,
+    AGY_BRIDGE_DEV_RAW: '1',
+    AGY_BRIDGE_DEV_RAW_LOG: rawDirectory,
+  };
+  const restrictionAttempts = [];
+  resetDevLog();
+  setDevLogPermissionRestrictorForTests((file) => restrictionAttempts.push(file));
+  try {
+    devLog({ kind: 'stdin.goal', step: 1, runId: 'run', toConsole: false }, SECRET, undefined, env);
+    assert.equal(fs.statSync(rawDirectory).isDirectory(), true);
+    assert.equal(fs.statSync(rawDirectory).mode & 0o777, rawDirectoryMode);
+    assert.deepEqual(fs.readdirSync(rawDirectory), []);
+
+    if (trySymlink(linkTarget, directoryLink, process.platform === 'win32' ? 'junction' : 'dir')) {
+      const linkEnv = { ...env, AGY_BRIDGE_DEV_RAW_LOG: directoryLink };
+      devLog({ kind: 'stdin.goal', step: 2, runId: 'run', toConsole: false }, SECRET, undefined, linkEnv);
+      assert.equal(fs.lstatSync(directoryLink).isSymbolicLink(), true);
+      assert.equal(fs.statSync(linkTarget).isDirectory(), true);
+      assert.equal(fs.statSync(linkTarget).mode & 0o777, linkTargetMode);
+      assert.deepEqual(fs.readdirSync(linkTarget), []);
+    }
+
+    assert.deepEqual(restrictionAttempts, []);
+    assert.equal(fileText(logPath).includes(SECRET), false);
+  } finally {
+    resetDevLog();
+    if (process.platform !== 'win32') {
+      fs.chmodSync(rawDirectory, rawDirectoryMode);
+      fs.chmodSync(linkTarget, linkTargetMode);
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

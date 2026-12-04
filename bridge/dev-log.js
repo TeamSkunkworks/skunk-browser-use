@@ -114,13 +114,14 @@ function defaultRawSibling(supportPath) {
 }
 
 function rotateDevLogIfNeeded(resolvedPath, incomingBytes, maxBytes, restrict) {
-  let size = 0;
+  let stats;
   try {
-    size = fs.statSync(resolvedPath).size;
+    stats = fs.statSync(resolvedPath);
   } catch {
     return true;
   }
-  if (size + incomingBytes <= maxBytes) return true;
+  if (restrict && !stats.isFile()) return false;
+  if (stats.size + incomingBytes <= maxBytes) return true;
   const rotated = `${resolvedPath}.1`;
   fs.renameSync(resolvedPath, rotated);
   restrictedPaths.delete(resolvedPath);
@@ -624,14 +625,21 @@ function restrictToOwner(resolvedPath) {
   restrictWindows(resolvedPath);
 }
 
+function assertRegularFile(file) {
+  if (!fs.statSync(file).isFile()) throw new Error('dev log is not a regular file');
+}
+
 function ensureOwnerOnly(resolvedPath) {
-  if (process.platform === 'win32' && cachedRestrictionMatches(resolvedPath)) return true;
   let created = false;
   try {
-    if (!fs.existsSync(resolvedPath)) {
+    const exists = fs.existsSync(resolvedPath);
+    if (exists) assertRegularFile(resolvedPath);
+    if (exists && process.platform === 'win32' && cachedRestrictionMatches(resolvedPath)) return true;
+    if (!exists) {
       const fd = fs.openSync(resolvedPath, 'a', 0o600);
       fs.closeSync(fd);
       created = true;
+      assertRegularFile(resolvedPath);
     }
     restrictToOwner(resolvedPath);
     if (process.platform === 'win32') rememberRestriction(resolvedPath);
