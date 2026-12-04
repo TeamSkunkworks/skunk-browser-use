@@ -33,6 +33,24 @@ function loopWith(options = {}) {
 function enforce(loop, url, action, targetElement = null) {
   return loop.enforceRiskyAction(snapshotAt(url), action, targetElement);
 }
+function mockPointHit(controller, hit, node = {}) {
+  controller.sendCommand = async (_target, method, params = {}) => {
+    if (method === 'DOM.getNodeForLocation') return { backendNodeId: 42 };
+    if (method === 'DOM.describeNode') return { node };
+    if (method === 'DOM.resolveNode') return { object: { objectId: 'point-hit' } };
+    if (method === 'Runtime.callFunctionOn') {
+      const value = runInNewContext(`(${params.functionDeclaration}).call(hit)`, {
+        document: hit.ownerDocument || {},
+        hit,
+        URL,
+      });
+      return { result: { value } };
+    }
+    if (method === 'Runtime.releaseObjectGroup') return {};
+    throw new Error(`Unexpected CDP command: ${method}`);
+  };
+}
+
 
 test('normalizeRiskyHost keeps only bare lowercase hostnames', () => {
   assert.equal(normalizeRiskyHost(' Shop.Example.COM '), 'shop.example.com');
@@ -304,17 +322,15 @@ test('coordinate approval shows and rechecks the link hit inside nested shadow r
   const controller = new CdpController();
   controller.modelPointToCss = () => ({ cssX: 10, cssY: 20 });
   controller.withSession = (_tab, run) => run({});
+  const document = { defaultView: { frameElement: null, location: { origin: 'https://shop.example.com' } } };
   let href = 'https://pay.example.com/first';
   const anchor = {
-    tagName: 'A', nodeType: 1, baseURI: SHOP_URL, textContent: '계속',
+    tagName: 'A', nodeType: 1, baseURI: SHOP_URL, ownerDocument: document, textContent: '계속',
     getAttribute: (name) => ({ href, role: 'link', 'aria-label': '계속' })[name] ?? null,
   };
   anchor.matches = (selector) => selector.includes('a[href]');
-  const span = { parentElement: anchor };
-  const nested = { shadowRoot: { elementFromPoint: () => span } };
-  const host = { tagName: 'DIV', shadowRoot: { elementFromPoint: () => nested } };
-  const document = { elementFromPoint: () => host };
-  controller.evaluate = async (_target, expression) => runInNewContext(expression, { document, URL });
+  const span = { nodeType: 1, parentElement: anchor };
+  mockPointHit(controller, span);
   const point = { x: 10, y: 20 };
   const hit = await controller.inspectPoint(1, point);
   assert.deepEqual([hit.tag, hit.role, hit.ariaLabel, hit.resolvedHref], ['a', 'link', '계속', href]);
@@ -335,15 +351,16 @@ test('coordinate inspection resolves an empty href against the effective base UR
   const controller = new CdpController();
   controller.modelPointToCss = () => ({ cssX: 10, cssY: 20 });
   controller.withSession = (_tab, run) => run({});
+  const document = { defaultView: { frameElement: null, location: { origin: 'https://outside.test' } } };
   const anchor = {
     tagName: 'A',
     nodeType: 1,
     baseURI: 'https://outside.test/base/',
+    ownerDocument: document,
     getAttribute: (name) => ({ href: '', role: 'link', 'aria-label': 'Continue' })[name] ?? null,
     matches: (selector) => selector.includes('a[href]'),
   };
-  const document = { elementFromPoint: () => anchor };
-  controller.evaluate = async (_target, expression) => runInNewContext(expression, { document, URL });
+  mockPointHit(controller, anchor);
 
   const hit = await controller.inspectPoint(1, { x: 10, y: 20 });
 
@@ -355,6 +372,7 @@ for (const kind of ['link', 'submit']) {
     const controller = new CdpController();
     controller.modelPointToCss = () => ({ cssX: 10, cssY: 20 });
     controller.withSession = (_tab, run) => run({});
+    const document = { defaultView: { frameElement: null, location: { origin: 'https://shop.example.com' } } };
     let destination = 'https://pay.example.com/first';
     const isLink = kind === 'link';
     const activation = {
@@ -362,13 +380,16 @@ for (const kind of ['link', 'submit']) {
       type: isLink ? '' : 'submit',
       nodeType: 1,
       baseURI: SHOP_URL,
+      ownerDocument: document,
       textContent: 'Continue',
       matches: (selector) => selector.includes(isLink ? 'a[href]' : 'button'),
-      getAttribute: (name) => isLink && name === 'href' ? destination : null,
+      getAttribute: (name) => isLink && name === 'href'
+        ? destination
+        : name === 'aria-label' ? 'Continue' : null,
       hasAttribute: () => false,
       form: isLink ? null : { getAttribute: (name) => name === 'action' ? destination : null },
     };
-    const hit = { matches: (selector) => selector.includes('[role="button"]'), getRootNode: () => nested.shadowRoot };
+    const hit = { nodeType: 1, matches: (selector) => selector.includes('[role="button"]'), getRootNode: () => nested.shadowRoot };
     const nested = {
       shadowRoot: { get host() { return nested; }, elementFromPoint: () => hit },
       getRootNode: () => host.shadowRoot,
@@ -377,8 +398,7 @@ for (const kind of ['link', 'submit']) {
       parentElement: { parentElement: activation },
       shadowRoot: { get host() { return host; }, elementFromPoint: () => nested },
     };
-    const document = { elementFromPoint: () => host };
-    controller.evaluate = async (_target, expression) => runInNewContext(expression, { document, URL });
+    mockPointHit(controller, hit);
     const cards = [];
     const loop = loopWith({
       cdpController: controller,
@@ -393,6 +413,67 @@ for (const kind of ['link', 'submit']) {
     assert.deepEqual(cards, ['pay.example.com']);
   });
 }
+
+for (const kind of ['link', 'submit']) {
+  test(`coordinate approval reads and rechecks a ${kind} inside a closed shadow root`, async () => {
+    const controller = new CdpController();
+    controller.modelPointToCss = () => ({ cssX: 10, cssY: 20 });
+    controller.withSession = (_tab, run) => run({});
+    const document = {
+      URL: SHOP_URL,
+      defaultView: { frameElement: null, location: { origin: 'https://shop.example.com' } },
+    };
+    const closedRoot = {};
+    const host = { tagName: 'CHECKOUT-COMPONENT', getAttribute: () => null };
+    closedRoot.host = host;
+    let destination = 'https://pay.example.com/first';
+    const isLink = kind === 'link';
+    const activation = {
+      tagName: isLink ? 'A' : 'BUTTON',
+      type: isLink ? '' : 'submit',
+      nodeType: 1,
+      baseURI: SHOP_URL,
+      ownerDocument: document,
+      textContent: 'Continue',
+      getRootNode: () => closedRoot,
+      matches: (selector) => selector.includes(isLink ? 'a[href]' : 'button'),
+      getAttribute: (name) => isLink && name === 'href'
+        ? destination
+        : name === 'aria-label' ? 'Continue' : null,
+      hasAttribute: () => false,
+      form: isLink ? null : { getAttribute: (name) => name === 'action' ? destination : null },
+    };
+    mockPointHit(controller, activation);
+    const point = { x: 10, y: 20 };
+    const hit = await controller.inspectPoint(1, point);
+    assert.equal(isLink ? hit.resolvedHref : hit.resolvedFormAction, destination);
+    const cards = [];
+    const loop = loopWith({
+      cdpController: controller,
+      confirmRiskyActions: true,
+      onConfirmRisky: async (info) => {
+        cards.push(info.targetHost);
+        destination = 'https://pay.example.com/second';
+        return 'allow';
+      },
+    });
+    assert.deepEqual(await enforce(loop, SHOP_URL, { action: 'click_at', ...point }), { status: 'skip' });
+    assert.deepEqual(cards, ['pay.example.com']);
+  });
+}
+
+test('coordinate inspection refuses a closed shadow host when CDP cannot identify its inner target', async () => {
+  const controller = new CdpController();
+  controller.modelPointToCss = () => ({ cssX: 10, cssY: 20 });
+  controller.withSession = (_tab, run) => run({});
+  const host = { nodeType: 1, tagName: 'CHECKOUT-COMPONENT' };
+  mockPointHit(controller, host, { shadowRoots: [{ shadowRootType: 'closed' }] });
+
+  assert.equal(await controller.inspectPoint(1, { x: 10, y: 20 }), null);
+  const closedRoot = { nodeType: 11, host };
+  mockPointHit(controller, closedRoot, { shadowRootType: 'closed' });
+  assert.equal(await controller.inspectPoint(1, { x: 10, y: 20 }), null);
+});
 
 test('a block rule on both the page and the form destination names the destination host in the block reason', async () => {
   const loop = loopWith({ riskyHostRules: [{ host: 'shop.example.com', mode: 'block' }, { host: 'pay.example.com', mode: 'block' }] });

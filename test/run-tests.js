@@ -3804,7 +3804,7 @@ function testModelScreenshotCoordinateConversion() {
   const dispatched = [];
   let currentViewport = { width: 1600, height: 900 };
   let currentDpr = 1;
-  let inspectExpr = '';
+  let pointHitParams = null;
 
   let captureResult = async () => ({ data: 'mock-jpeg-base64' });
 
@@ -3825,12 +3825,16 @@ function testModelScreenshotCoordinateConversion() {
       if (params?.expression === 'document.visibilityState') {
         return { result: { value: 'visible' } };
       }
-      if (String(params?.expression || '').includes('document.elementFromPoint(')) {
-        inspectExpr = params.expression;
-        return { result: { value: null } };
-      }
       return { result: { value: null } };
     }
+    if (method === 'DOM.getNodeForLocation') {
+      pointHitParams = params;
+      return { backendNodeId: 42 };
+    }
+    if (method === 'DOM.describeNode') return { node: {} };
+    if (method === 'DOM.resolveNode') return { object: { objectId: 'point-hit' } };
+    if (method === 'Runtime.callFunctionOn') return { result: { value: null } };
+    if (method === 'Runtime.releaseObjectGroup') return {};
     if (method === 'Page.captureScreenshot') {
       return captureResult();
     }
@@ -3939,9 +3943,9 @@ function testModelScreenshotCoordinateConversion() {
     assert.deepEqual(await dragController.drag(8, { ref: 1, toX: 160, toY: 90 }), { ok: false, reason: 'cross_frame_drag' });
     assert.deepEqual(input, []);
 
-    inspectExpr = '';
+    pointHitParams = null;
     await ctl.inspectPoint(8, { x: 922, y: 38 });
-    assert.ok(inspectExpr.includes('document.elementFromPoint(1441, 59)'));
+    assert.deepStrictEqual([pointHitParams.x, pointHitParams.y], [1441, 59]);
 
     const loop = new AgentLoop({ cdpController: ctl, onStepLog() {}, onStatusChange() {} });
     loop.targetTabId = 8;

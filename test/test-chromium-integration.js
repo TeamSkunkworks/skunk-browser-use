@@ -1487,6 +1487,38 @@ run('form submit destinations are captured for snapshots and point inspection', 
     const after = await ctl.inspectPoint(TAB_ID, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
     assert.equal(isSamePointTarget(before, after), false);
   }));
+for (const kind of ['link', 'submit']) {
+  run(`click_at inspection resolves ${kind} destinations inside a closed shadow root`, () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      const point = await page.evaluate((targetKind) => {
+        const host = document.createElement('div');
+        document.body.replaceChildren(host);
+        const root = host.attachShadow({ mode: 'closed' });
+        let target;
+        if (targetKind === 'link') {
+          target = document.createElement('a');
+          target.href = 'https://external.example/closed-link';
+          target.textContent = 'Continue';
+        } else {
+          const form = document.createElement('form');
+          form.action = 'https://external.example/closed-submit';
+          target = document.createElement('button');
+          target.type = 'submit';
+          target.textContent = 'Continue';
+          form.append(target);
+          root.append(form);
+        }
+        if (targetKind === 'link') root.append(target);
+        const rect = target.getBoundingClientRect();
+        return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+      }, kind);
+      const hit = await ctl.inspectPoint(TAB_ID, point);
+      assert.ok(hit);
+      assert.equal(kind === 'link' ? hit.resolvedHref : hit.resolvedFormAction,
+        `https://external.example/closed-${kind === 'link' ? 'link' : 'submit'}`);
+    }));
+}
+
 
 run('키 입력 목적지: 포커스된 요소의 폼과 링크 목적지를 읽고, 폼 밖이나 포커스가 없으면 빈 값을 준다', () =>
   withController('/quiet', async ({ page, ctl }) => {

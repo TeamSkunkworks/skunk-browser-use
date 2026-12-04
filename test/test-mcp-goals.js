@@ -808,6 +808,21 @@ test('MCP coordinate clicks block an empty href resolved through an external bas
   assert.deepEqual(h.calls.clicks, []);
   assert.ok(h.loop.history.some((row) => row.status === 'failed' && /mcp_host_not_allowed/.test(row.reason || '')));
 });
+test('MCP coordinate clicks reject a closed shadow target that cannot be inspected', async (t) => {
+  const h = harness(t);
+  const url = h.tabs.get(1).url;
+  h.cdp.takeSnapshot = async () => ({
+    url, title: 'Target', visibleText: '',
+    documentSources: [{ url, origin: 'https://example.com' }],
+    documentSourcesComplete: true,
+  });
+  h.cdp.clickAt = async (id) => { h.calls.clicks.push(id); return { ok: true }; };
+  h.queue.push({ action: 'click_at', x: 50, y: 60 });
+  await h.run({ allowedHosts: ['example.com'] });
+  assert.deepEqual(h.calls.clicks, []);
+  assert.ok(h.loop.history.some((row) => row.status === 'failed' && /mcp_host_not_allowed/.test(row.reason || '')));
+});
+
 
 test('MCP model and explicit logs exclude entries without an allowed source', async (t) => {
   const h = harness(t);

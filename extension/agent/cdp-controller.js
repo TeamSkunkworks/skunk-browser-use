@@ -4102,51 +4102,76 @@ export class CdpController {
     const ny = point.cssY;
     try {
       return await this.withSession(tabId, async (target) => {
-        const res = await this.evaluate(target, `(() => {
-          ${labelHelpersSource()}
-          let hit = document.elementFromPoint(${nx}, ${ny});
-          if (!hit) return null;
-          while (hit.shadowRoot) {
-            const inner = hit.shadowRoot.elementFromPoint(${nx}, ${ny});
-            if (!inner || inner === hit) return null;
-            hit = inner;
-          }
-          let interactive = null;
-          let activation = null;
-          for (let node = hit; node; node = parentNodeOf(node)) {
-            if (node.matches?.('a[href], area[href], button') || isSubmitControl(node)) {
-              activation = node;
-              break;
-            }
-            if (!interactive && node.matches?.(${JSON.stringify(INTERACTIVE_QUERY)})) interactive = node;
-          }
-          const el = activation || interactive || hit;
-          const tag = String(el.tagName || '').toLowerCase();
-          if (tag === 'iframe' || tag === 'frame') return null;
-          const ariaLabel = asText(el.getAttribute?.('aria-label') || '');
-          const computed = accessibleName(el, ariaLabel);
-          const rawHref = el.getAttribute?.('href');
-          const href = rawHref || '';
-          const hasHref = rawHref !== null && rawHref !== undefined;
-          const resolvedHref = resolvedHrefOf(el);
-          const resolvedFormAction = resolvedFormActionOf(el);
-          const sourceOrigin = el.ownerDocument?.defaultView?.location?.origin || '';
-          if ((hasHref && !resolvedHref) || resolvedFormAction === null) return null;
-          return {
-            tag,
-            role: (el.getAttribute?.('role') || '').toLowerCase(),
-            ariaLabel: computed || ariaLabel,
-            text: asText(el.innerText || el.textContent || el.value || ''),
-            name: el.getAttribute?.('name') || '',
-            placeholder: asText(el.getAttribute?.('placeholder') || ''),
-            href,
-            hasHref,
-            sourceOrigin,
-            resolvedHref,
-            resolvedFormAction,
-          };
-        })()`);
-        return res && typeof res === 'object' ? res : null;
+        const objectGroup = `agy-point-hit-${crypto.randomUUID()}`;
+        try {
+          const hit = await this.sendCommand(target, 'DOM.getNodeForLocation', {
+            x: Math.round(nx),
+            y: Math.round(ny),
+            includeUserAgentShadowDOM: true,
+          });
+          if (!hit?.backendNodeId) return null;
+          const described = await this.sendCommand(target, 'DOM.describeNode', {
+            backendNodeId: hit.backendNodeId,
+            depth: 0,
+            pierce: true,
+          });
+          if (described?.node?.shadowRootType === 'closed'
+            || described?.node?.shadowRoots?.some((root) => root.shadowRootType === 'closed')) return null;
+          const resolved = await this.sendCommand(target, 'DOM.resolveNode', {
+            backendNodeId: hit.backendNodeId,
+            objectGroup,
+          });
+          const objectId = resolved?.object?.objectId;
+          if (!objectId) return null;
+          const inspected = await this.sendCommand(target, 'Runtime.callFunctionOn', {
+            objectId,
+            functionDeclaration: `function() {
+              ${labelHelpersSource()}
+              let hit = this;
+              while (hit && hit.nodeType !== 1) hit = hit.parentNode || hit.host;
+              if (!hit || hit.ownerDocument?.defaultView?.frameElement) return null;
+              let interactive = null;
+              let activation = null;
+              for (let node = hit; node; node = parentNodeOf(node)) {
+                if (node.matches?.('a[href], area[href], button') || isSubmitControl(node)) {
+                  activation = node;
+                  break;
+                }
+                if (!interactive && node.matches?.(${JSON.stringify(INTERACTIVE_QUERY)})) interactive = node;
+              }
+              const el = activation || interactive || hit;
+              const tag = String(el.tagName || '').toLowerCase();
+              if (tag === 'iframe' || tag === 'frame') return null;
+              const ariaLabel = asText(el.getAttribute?.('aria-label') || '');
+              const computed = accessibleName(el, ariaLabel);
+              const rawHref = el.getAttribute?.('href');
+              const href = rawHref || '';
+              const hasHref = rawHref !== null && rawHref !== undefined;
+              const resolvedHref = resolvedHrefOf(el);
+              const resolvedFormAction = resolvedFormActionOf(el);
+              const sourceOrigin = el.ownerDocument?.defaultView?.location?.origin || '';
+              if ((hasHref && !resolvedHref) || resolvedFormAction === null) return null;
+              return {
+                tag,
+                role: (el.getAttribute?.('role') || '').toLowerCase(),
+                ariaLabel: computed || ariaLabel,
+                text: asText(el.innerText || el.textContent || el.value || ''),
+                name: el.getAttribute?.('name') || '',
+                placeholder: asText(el.getAttribute?.('placeholder') || ''),
+                href,
+                hasHref,
+                sourceOrigin,
+                resolvedHref,
+                resolvedFormAction,
+              };
+            }`,
+            returnByValue: true,
+          });
+          const value = inspected?.result?.value;
+          return !inspected?.exceptionDetails && value && typeof value === 'object' ? value : null;
+        } finally {
+          await ignoreErrorAsync(() => this.sendCommand(target, 'Runtime.releaseObjectGroup', { objectGroup }));
+        }
       });
     } catch {
       return null;
