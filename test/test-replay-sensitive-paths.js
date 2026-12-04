@@ -128,6 +128,16 @@ test('punctuation-adjacent sensitive URLs never reach successful history or sett
     ['name', `Continue to reset\\${token}`, token],
     ['label', `Continue to %72eset/${token}`, token],
     ['name', `Continue to u%2F${opaque}`, opaque],
+    ['name', `Continue to reset%3Ftoken=${token}`, token],
+    ['label', `Continue:(reset%23session=${token}),`, token],
+    ['name', `Continue）[%253Fsession=${token}];`, token],
+    ['label', `Continue,{%2523session=${token}}.`, token],
+    ['name', `Continue;[.%252Freset%252F${token}],`, token],
+    ['label', `Continue）(verify%255C${token})!`, token],
+    ['name', `Continue，[https%253A%252F%252Fapp.example%252Finbox%253Fsession=${token}]`, token],
+    ['region', JSON.stringify(['', { heading: `Open (%25%33%46session=${token})` }]), token],
+    ['label', `Open !https%253A%252F%252Fuser:${token}@app.example/inbox`, token],
+    ['name', `Continue (<%FF%3Fsession=${token}>).`, token],
   ]) {
     const replayPath = path();
     replayPath.steps[0].target[field] = text;

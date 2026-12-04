@@ -14,39 +14,54 @@ export function replayIdentity(element) {
   return { role, name, label: element.ariaLabel || '', region: JSON.stringify([element.region || '', element.context || null]), type: element.type || '', href };
 }
 
-function isSensitivePath(url) {
+function isSensitivePath(url, checkSensitiveWords) {
   return url.pathname.split('/').some((part) => {
     const decoded = decodeURIComponent(part);
     return decoded.split(/[^A-Za-z0-9_+/=-]+/).some((segment) => OPAQUE_PATH_SEGMENT.test(segment)) ||
-      decoded.split(/[\/\\;]/).some((segment) => SENSITIVE_PATH_SEGMENT.test(segment) ||
+      decoded.split(/[\/\\;]/).some((segment) => (checkSensitiveWords && SENSITIVE_PATH_SEGMENT.test(segment)) ||
         segment.split(/[^A-Za-z0-9_+=-]+/).some((candidate) => OPAQUE_PATH_SEGMENT.test(candidate)));
   });
 }
 
-function safeUrl(value) {
+function someDecoded(value, rejects) {
   try {
-    const url = new URL(value.startsWith('//') ? `https:${value}` : value);
-    if (isSensitivePath(url)) return null;
-    return ['http:', 'https:', 'about:'].includes(url.protocol) && !url.username && !url.password && !url.search && !url.hash ? url.href : null;
-  } catch { return null; }
+    while (true) {
+      if (rejects(value)) return true;
+      if (!value.includes('%')) return false;
+      value = decodeURIComponent(value);
+    }
+  } catch { return true; }
 }
 
-function safeRelativeUrl(value, base) {
-  try {
-    const baseUrl = new URL(base);
-    const url = new URL(value, baseUrl);
-    return url.origin === baseUrl.origin && !isSensitivePath(url) && !url.search && !url.hash;
-  } catch { return false; }
+function isUnsafeUrl(url, checkSensitiveWords = true) {
+  return !['http:', 'https:', 'about:'].includes(url.protocol) ||
+    Boolean(url.username || url.password || url.search || url.hash) || isSensitivePath(url, checkSensitiveWords);
+}
+
+function explicitUrl(value) {
+  return new URL(value.startsWith('//') ? `https:${value}` : value);
+}
+
+function safeUrl(value) {
+  if (typeof value !== 'string' || someDecoded(value, (candidate) => isUnsafeUrl(explicitUrl(candidate)))) return null;
+  return explicitUrl(value).href;
 }
 
 function containsUnsafeUrlText(value, base) {
-  for (const [match] of value.matchAll(/(?:\b[a-z][a-z\d+.-]*:\/\/|\/\/)[^\s"'`<>]*/gi)) {
-    if (!safeUrl(match)) return true;
-  }
-  for (const [, match] of value.matchAll(/(?<![\p{L}\p{M}\p{N}/\\])(?=((?:\/(?!\/)|\\|%2f|%5c|(?:[\p{L}\p{M}\p{N}._~!$&+=@-]|%[\da-f]{2})+(?:[/\\]|%2f|%5c)|[?#])[^\s"'`<>]*))/giu)) {
-    if (!safeRelativeUrl(match, base)) return true;
-  }
-  return false;
+  const baseUrl = new URL(base === 'about:blank' ? 'https://replay.invalid/' : base);
+  const unsafeToken = (token) => isUnsafeUrl(new URL(token, baseUrl), !/^\p{L}+$/u.test(token));
+  return someDecoded(value, (text) => {
+    for (const [chunk] of text.matchAll(/[^\s"'`<>]+/gu)) {
+      if (unsafeToken(chunk)) return true;
+      for (const [token] of chunk.matchAll(/[\p{L}\p{M}\p{N}._~!$&*+=:@/?#%\\-]+/gu)) {
+        if (token !== chunk && unsafeToken(token)) return true;
+      }
+      for (const [url] of chunk.matchAll(/(?:[a-z][a-z\d+.-]*:)?[/\\]{2}.+/gi)) {
+        if (url !== chunk && isUnsafeUrl(new URL(url, baseUrl))) return true;
+      }
+    }
+    return false;
+  });
 }
 
 export async function replayGuard(snapshot) {
@@ -88,7 +103,7 @@ export function captureReplayStep(snapshot, action, index) {
 
 export function normalizeReplayPath(path) {
   if (!path || path.version !== 1 || !Array.isArray(path.steps) || !path.steps.length || path.steps.length > MAX_STEPS) return null;
-  const guard = (value) => value && safeUrl(value.url) === value.url && /^[a-f0-9]{64}$/.test(value.digest) ? { url: value.url, digest: value.digest } : null;
+  const guard = (value) => typeof value?.url === 'string' && safeUrl(value.url) === value.url && /^[a-f0-9]{64}$/.test(value.digest) ? { url: value.url, digest: value.digest } : null;
   const steps = [];
   for (const step of path.steps) {
     const before = guard(step?.before);
@@ -107,7 +122,8 @@ export function normalizeReplayPath(path) {
       if (typeof step.target[key] !== 'string' || step.target[key].length > 1000 || MASKED_REPLAY_VALUE.test(step.target[key])) return null;
       target[key] = step.target[key];
     }
-    if (Object.values(target).some((value) => containsUnsafeUrlText(value, before.url))) return null;
+    if (containsUnsafeUrlText(target.region, before.url) ||
+        targetStrings(target).some((value) => containsUnsafeUrlText(value, before.url))) return null;
     if (!target.role || !target.name) return null;
     if (target.href && safeUrl(target.href) !== target.href) return null;
     const inputSlot = step.action.inputSlot;
