@@ -1871,14 +1871,15 @@ export class CdpController {
     return new Error(method ? `탭 렌더러 충돌: ${method}` : '탭 렌더러 충돌');
   }
 
-  sendCommand(target, method, params = {}, timeoutMs = this.commandTimeoutMs, { deadline, signal, allowDuringDialog, commandLimiter } = {}) {
+  sendCommand(target, method, params = {}, timeoutMs = this.commandTimeoutMs, options = {}) {
+    const { commandLimiter } = options;
     if (commandLimiter) {
-      return commandLimiter.run(() => this.sendCommand(target, method, params, timeoutMs, {
-        deadline,
-        signal,
-        allowDuringDialog,
-      }));
+      return commandLimiter.run(() => this.#dispatchCommand(target, method, params, timeoutMs, options));
     }
+    return this.#dispatchCommand(target, method, params, timeoutMs, options);
+  }
+
+  #dispatchCommand(target, method, params, timeoutMs, { deadline, signal, allowDuringDialog } = {}) {
     return new Promise((resolve, reject) => {
       if (method !== 'IO.close') targetGuards.get(target)?.();
       const remaining = deadline === undefined ? Infinity : deadline - Date.now();
