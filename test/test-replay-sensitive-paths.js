@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { AgentLoop } from '../extension/agent/agent-loop.js';
-import { captureReplayStep, normalizeReplayPath, replayGuard } from '../extension/agent/replay.js';
+import { captureReplayStep, normalizeReplayPath, replayGuard, buildReplayScript } from '../extension/agent/replay.js';
 import { buildSettingsExport } from '../extension/settings-transfer.js';
 import { SchedulerManager } from '../extension/agent/scheduler.js';
+import { buildTurnRecord } from '../extension/run-history.js';
 
 const token = 's3cret';
 const ordinaryUrl = 'https://app.example/inbox';
@@ -34,6 +35,50 @@ for (const route of ['reset', 'reset-password', 'password/reset', 'forgot', 'for
   });
 }
 
+const opaqueHostLabel = '3f9a8c7d6e5b4a3f2e1d0c9b';
+for (const [component, url] of [
+  ['username', `https://${opaqueHostLabel}@app.example/inbox`],
+  ['password', `https://user:${opaqueHostLabel}@app.example/inbox`],
+  ['host label', `https://${opaqueHostLabel}.app.example/inbox`],
+  ['encoded host label', `https://app.%33${opaqueHostLabel.slice(1)}.example/inbox`],
+  ['case-folded host label', 'https://app.ab3de5gh7jk9mn2pq4st6vw8xy0zabcd.example/inbox'],
+  ['sensitive host label', 'https://app.team-invite.example/inbox'],
+  ['host label requiring IDNA decoding', 'https://xn--bcher-kva.example/inbox'],
+  ['path', `https://app.example/inbox/${opaqueHostLabel}`],
+  ['lowercase UUID path', 'https://app.example/share/550e8400-e29b-41d4-a716-446655440000'],
+  ['query', `https://app.example/inbox?next=${opaqueHostLabel}`],
+  ['fragment', `https://app.example/inbox#${opaqueHostLabel}`],
+  ['invalid percent encoding', 'https://app.example/inbox/%FF'],
+  ['invalid port', 'https://app.example:65536/inbox'],
+]) {
+  test(`${component} prevents replay URLs from reaching successful history`, async () => {
+    const snapshot = { url, interactiveElements: [{ ref: 1, role: 'link', text: 'Continue', href: url }] };
+    assert.equal(await replayGuard(snapshot), null);
+    assert.equal(captureReplayStep(snapshot, { action: 'click', ref: 1 }, 0), null);
+    assert.equal(captureReplayStep(snapshot, { action: 'navigate', url }, 0), null);
+    for (const [position, setUrl] of [
+      ['before', (step) => { step.before.url = url; }],
+      ['after', (step) => { step.after.url = url; }],
+      ['href', (step) => { step.target.href = url; }],
+      ['label', (step) => { step.target.label = `Continue to (${url}),`; }],
+      ['navigate', (step) => { step.action = { action: 'navigate', url }; step.target = null; }],
+    ]) {
+      const replayPath = path();
+      setUrl(replayPath.steps[0]);
+      assert.equal(buildReplayScript(replayPath), null, position);
+      const record = buildTurnRecord({ outcome: 'done', replayPath });
+      assert.equal(Object.hasOwn(record, 'replayPath'), false, position);
+    }
+  });
+}
+
+test('ordinary hosts and numeric ports survive successful history', () => {
+  const replayPath = path();
+  replayPath.steps[0].before.url = 'http://[::1]:8080/inbox';
+  replayPath.steps[0].target.href = 'https://team-42.app.example:8443/inbox';
+  assert.deepEqual(buildTurnRecord({ outcome: 'done', replayPath }).replayPath, replayPath);
+});
+
 test('ordinary words containing sensitive substrings still support replay and export', async () => {
   for (const route of ['author', 'tokenizer', 'invited-team', 'resettable', 'confirmationary', 'news/the-top-10-things-everyone-should-know-about-javascript-2025', 'products/iphone-15-pro-max-256gb-space-black-unlocked', 'docs/getting-started-with-web-components-v2-guide']) {
     const url = `https://app.example/${route}/42`;
@@ -43,6 +88,125 @@ test('ordinary words containing sensitive substrings still support replay and ex
     const replayPath = path();
     replayPath.steps[0].target.href = url;
     assert.deepEqual(buildSettingsExport({}, [{ replayPath }]).shortcuts[0].replayPath, replayPath);
+  }
+});
+
+test('unsafe URLs embedded in replay target text invalidate the path', () => {
+  for (const url of [
+    `https://app.example/inbox?token=${token}`,
+    `https://app.example/reset/${token}`,
+    `https://user:${token}@app.example/inbox`,
+  ]) {
+    const replayPath = path();
+    replayPath.steps[0].target.label = `Continue to ${url}`;
+    assert.equal(normalizeReplayPath(replayPath), null);
+  }
+
+  for (const [field, url] of [
+    ['name', `//app.example/reset/${token}`],
+    ['label', `Continue to //app.example/reset/${token}`],
+    ['name', `//app.example/inbox?token=${token}`],
+    ['label', `Continue to //app.example/inbox?token=${token}`],
+    ['name', `/reset/${token}`],
+    ['label', `Continue to /reset/${token}`],
+    ['name', `Continue to reset/${token}`],
+    ['label', `Continue to reset/${token}`],
+    ['name', `링크:/reset/${token}`],
+    ['label', `링크:/reset/${token}`],
+    ['name', `Continue [/reset/${token}]`],
+    ['label', `Continue [/reset/${token}]`],
+    ['name', `?token=${token}`],
+    ['label', `Continue to ?token=${token}`],
+    ['name', `#access_token=${token}`],
+    ['label', `Continue to #access_token=${token}`],
+  ]) {
+    const replayPath = path();
+    replayPath.steps[0].target[field] = url;
+    assert.equal(normalizeReplayPath(replayPath), null);
+    const exported = buildSettingsExport({}, [{ command: '/task', prompt: 'Task', replayPath }]);
+    assert.equal(Object.hasOwn(exported.shortcuts[0], 'replayPath'), false);
+    assert.equal(JSON.stringify(exported).includes(token), false);
+  }
+
+  for (const field of ['name', 'label']) {
+    const replayPath = path();
+    replayPath.steps[0].target[field] = 'Continue to //app.example/inbox';
+    assert.deepEqual(normalizeReplayPath(replayPath), replayPath);
+  }
+
+  for (const field of ['name', 'label']) {
+    const replayPath = path();
+    replayPath.steps[0].target[field] = 'Continue to /settings/profile';
+    assert.deepEqual(normalizeReplayPath(replayPath), replayPath);
+  }
+
+  const replayPath = path();
+  replayPath.steps[0].target.label = `Continue to ${ordinaryUrl}`;
+  assert.deepEqual(normalizeReplayPath(replayPath), replayPath);
+});
+
+test('punctuation-adjacent sensitive URLs never reach successful history or settings export', () => {
+  const opaque = '3f9a8c7d6e5b4a3f2e1d0c9b';
+  const uuid = '550e8400-e29b-41d4-a716-446655440000';
+  const base64 = 'aB3%2FdE5gH7jK9mN2pQ4sT6vW8xY0zABCDeF1==';
+  for (const [field, text, secret] of [
+    ['name', `Continue,/reset/${token}`, token],
+    ['label', `Continue;reset/${token}`, token],
+    ['name', `Continue)../verify/${token}`, token],
+    ['name', `계속）/invite/${token}`, token],
+    ['label', `Continue;?session=${token}`, token],
+    ['name', `Continue}#session=${token}`, token],
+    ['name', `Continue to https://app.example/u/${opaque},`, opaque],
+    ['name', `Continue to /u/${opaque},`, opaque],
+    ['name', `Continue to https://app.example/share/${uuid},`, uuid],
+    ['label', `Continue to /share/${uuid}/../../inbox`, uuid],
+    ['label', `Continue to (//app.example/u/${opaque})`, opaque],
+    ['label', `Continue to (../u/${opaque}%29%2C`, opaque],
+    ['name', `Continue to /u/${opaque}）,`, opaque],
+    ['name', `Continue to https://app.example/u/${base64}),next`, base64],
+    ['label', `Continue to u/${base64}%5D`, base64],
+    ['region', JSON.stringify([`/settings/profile),/u/${opaque}`, null]), opaque],
+    ['name', `Continue to reset%2F${token}`, token],
+    ['label', `Continue to reset%2F${token}`, token],
+    ['name', `Continue to %72eset%2f${token}`, token],
+    ['label', `Continue to .%2Freset%2F${token}`, token],
+    ['name', `Continue to %2Freset%2F${token}`, token],
+    ['label', `Continue to reset%5C${token}`, token],
+    ['name', `Continue to reset\\${token}`, token],
+    ['label', `Continue to %72eset/${token}`, token],
+    ['name', `Continue to u%2F${opaque}`, opaque],
+    ['name', `Continue to reset%3Ftoken=${token}`, token],
+    ['label', `Continue:(reset%23session=${token}),`, token],
+    ['name', `Continue）[%253Fsession=${token}];`, token],
+    ['label', `Continue,{%2523session=${token}}.`, token],
+    ['name', `Continue;[.%252Freset%252F${token}],`, token],
+    ['label', `Continue）(verify%255C${token})!`, token],
+    ['name', `Continue，[https%253A%252F%252Fapp.example%252Finbox%253Fsession=${token}]`, token],
+    ['region', JSON.stringify(['', { heading: `Open (%25%33%46session=${token})` }]), token],
+    ['label', `Open !https%253A%252F%252Fuser:${token}@app.example/inbox`, token],
+    ['name', `Continue (<%FF%3Fsession=${token}>).`, token],
+    ['name', `Continue to /reset/${token}/../../inbox`, token],
+    ['label', `Continue to /u/${opaque}/../../inbox`, opaque],
+    ['name', `Continue to https://app.example/reset/${token}/../../inbox`, token],
+    ['label', `Continue to //app.example/u/${opaque}/%2e%2e/%2e%2e/inbox`, opaque],
+    ['name', `Continue to reset/${token}/../../inbox`, token],
+  ]) {
+    const replayPath = path();
+    replayPath.steps[0].target[field] = text;
+    assert.equal(normalizeReplayPath(replayPath), null, text);
+    assert.equal(buildReplayScript(replayPath), null, text);
+    const record = buildTurnRecord({ outcome: 'done', replayPath });
+    assert.equal(Object.hasOwn(record, 'replayPath'), false, text);
+    assert.equal(JSON.stringify(record).includes(secret), false, text);
+    const exported = buildSettingsExport({}, [{ command: '/task', prompt: 'Task', replayPath }]);
+    assert.equal(Object.hasOwn(exported.shortcuts[0], 'replayPath'), false, text);
+    assert.equal(JSON.stringify(exported).includes(secret), false, text);
+  }
+
+  const replayPath = path();
+  for (const text of ['Continue),/settings/profile', 'Continue to (https://app.example/inbox),', 'Continue to /settings/profile,', 'Continue to settings%2Fprofile']) {
+    replayPath.steps[0].target.name = text;
+    assert.deepEqual(normalizeReplayPath(replayPath), replayPath);
   }
 });
 
