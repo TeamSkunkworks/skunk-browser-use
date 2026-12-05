@@ -8,7 +8,7 @@ import { StringDecoder } from 'string_decoder';
 import { killProcessTree } from './agy-client.js';
 import { clampInt, clipText } from '../extension/agent/page-tools.js';
 import { localActionsFor, normalizeExecScope } from '../extension/agent/exec-scope.js';
-import { assertLocalLookupPath, createDriveTypeLookup, linkPointsToRemoteShare, remoteDriveLetterSet } from './remote-share.js';
+import { assertLocalLookupPath, createDriveTypeLookup, createPosixMountLookup, linkPointsToRemoteShare, remoteDriveLetterSet } from './remote-share.js';
 
 const SECRET_TOKEN_FILE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'secret.token');
 const SECRET_TOKEN_DIR = path.dirname(SECRET_TOKEN_FILE);
@@ -132,7 +132,7 @@ async function isDirectoryEntry(dir, entry, lookup) {
   if (lookup) {
     let remote;
     try {
-      remote = await linkPointsToRemoteShare(full, lookup.driveTypeOf);
+      remote = await linkPointsToRemoteShare(full, lookup.driveTypeOf, lookup.posixMountsOf);
     } catch {
       return false;
     }
@@ -646,11 +646,16 @@ const HANDLERS = {
   shell: (action, signal) => runShell(action, signal),
 };
 
-export async function runLocalAction(action, { scope, signal, driveTypeOf } = {}) {
+export async function runLocalAction(action, { scope, signal, driveTypeOf, posixMountsOf } = {}) {
   const name = String(action?.action || '').toLowerCase().trim();
   if (!localActionsFor(scope).includes(name)) {
     throw new Error(`Action "${name}" is not allowed in the "${scope}" scope`);
   }
-  const lookup = normalizeExecScope(scope) === 'local-read' ? { driveTypeOf: driveTypeOf || createDriveTypeLookup() } : null;
+  const lookup = normalizeExecScope(scope) === 'local-read'
+    ? {
+        driveTypeOf: driveTypeOf || createDriveTypeLookup(),
+        posixMountsOf: posixMountsOf || createPosixMountLookup(),
+      }
+    : null;
   return await HANDLERS[name](action, signal, lookup);
 }

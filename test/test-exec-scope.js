@@ -9,7 +9,7 @@ import WebSocket from 'ws';
 import { checkAgyStatus, resetAgyStatusCache, ACTION_SCHEMA, BRIDGE_AGENT_NAME, actionSchemaFor, batchActionsFor, buildObservation, buildSessionPreamble, bridgeAgentDefinition, extractAndValidateAction, formatLastActionResult } from '../bridge/agy-client.js';
 import { AgySession } from '../bridge/agy-session.js';
 import { runLocalAction } from '../bridge/local-actions.js';
-import { DRIVE_TYPE_UNCONFIRMED_ERROR, REMOTE_SHARE_ERROR, createDriveTypeLookup, isDirectRemoteShare, linkPointsToRemoteShare, readDriveType, remoteDriveLetterSet, remoteShareError } from '../bridge/remote-share.js';
+import { DRIVE_TYPE_UNCONFIRMED_ERROR, REMOTE_SHARE_ERROR, createDriveTypeLookup, isDirectRemoteShare, linkPointsToRemoteShare, parsePosixMountOutput, parseProcMounts, readDriveType, remoteDriveLetterSet, remoteShareError } from '../bridge/remote-share.js';
 import { armIdleClose, armRunImagesIdle, closeAllSessions, forgetClientRunImages, getAllowedExtensionOrigins, armStandbySession, claimStandbySession, forgetRunImages, rememberRunImages, resetSessionFactory, runImagesFor, sessions, setSessionFactory, startBridge, wss } from '../bridge/server.js';
 import { AgentLoop } from '../extension/agent/agent-loop.js';
 import { BridgeClient } from '../extension/bridge-client.js';
@@ -630,6 +630,45 @@ async function testListDirPosixDirectorySymlinks() {
   console.log('OK POSIX absolute and relative local directory symlinks keep trailing / and directory-first sorting.');
 }
 
+async function testPosixMountParsing() {
+  console.log('\n[TEST] POSIX mount table parsers identify local vs network mounts...');
+  const linuxMounts = parseProcMounts([
+    '/dev/nvme0n1p2 / ext4 rw,relatime 0 0',
+    'tmpfs /tmp tmpfs rw,nosuid,nodev 0 0',
+    '//nas/share /mnt/corp\\040share cifs rw,relatime 0 0',
+    'nas:/export /mnt/nfs nfs4 rw,relatime 0 0',
+    'user@host:/data /mnt/sshfs fuse.sshfs rw,nosuid,nodev 0 0',
+    'systemd-1 /mnt/auto autofs rw,relatime 0 0',
+  ].join('\n'));
+  assert.deepStrictEqual(
+    linuxMounts.map((entry) => [entry.mountPoint, entry.fsType, entry.local]),
+    [
+      ['/', 'ext4', true],
+      ['/tmp', 'tmpfs', true],
+      ['/mnt/corp share', 'cifs', false],
+      ['/mnt/nfs', 'nfs4', false],
+      ['/mnt/sshfs', 'fuse.sshfs', false],
+      ['/mnt/auto', 'autofs', false],
+    ],
+  );
+  const macMounts = parsePosixMountOutput([
+    '/dev/disk3s1s1 on / (apfs, sealed, local, read-only, journaled)',
+    '//user@nas/share on /Volumes/corp share (smbfs, nodev, nosuid, mounted by user)',
+    'nas:/export on /Volumes/nfs (nfs, nosuid)',
+    'map auto_home on /System/Volumes/Data/home (autofs, automounted, nobrowse)',
+  ].join('\n'));
+  assert.deepStrictEqual(
+    macMounts.map((entry) => [entry.mountPoint, entry.fsType, entry.local]),
+    [
+      ['/', 'apfs', true],
+      ['/Volumes/corp share', 'smbfs', false],
+      ['/Volumes/nfs', 'nfs', false],
+      ['/System/Volumes/Data/home', 'autofs', false],
+    ],
+  );
+  console.log('OK POSIX mount table parsers distinguish local and remote filesystems.');
+}
+
 async function testListDirPosixUnconfirmedSymlinksNotFollowed() {
   console.log('\n[TEST] list_dir on POSIX does not follow symlinks that cannot be confirmed local...');
   if (process.platform === 'win32') {
@@ -640,12 +679,23 @@ async function testListDirPosixUnconfirmedSymlinksNotFollowed() {
   const saved = {
     readdir: fs.promises.readdir,
     readlink: fs.promises.readlink,
+    lstat: fs.promises.lstat,
     stat: fs.promises.stat,
   };
+  const posixMountsOf = async () => ([
+    { mountPoint: '/', fsType: 'ext4', local: true },
+    { mountPoint: '/Volumes/corp-share', fsType: 'smbfs', local: false },
+    { mountPoint: '/mnt/nfs', fsType: 'nfs4', local: false },
+  ]);
   const targets = new Map([
     [path.join(dir, 'unc-fwd'), '//server/share/dir'],
     [path.join(dir, 'unc-back'), '\\\\server\\share\\dir'],
     [path.join(dir, 'empty-link'), ''],
+    [path.join(dir, 'smb-mount'), '/Volumes/corp-share/dir'],
+    [path.join(dir, 'via-mid'), path.join(dir, 'mid-link', 'sub')],
+    [path.join(dir, 'mid-link'), '/mnt/nfs/export'],
+    [path.join(dir, 'cycle-a'), path.join(dir, 'cycle-b')],
+    [path.join(dir, 'cycle-b'), path.join(dir, 'cycle-a')],
     [path.join(dir, 'ok-abs'), '/tmp/local-target'],
     [path.join(dir, 'ok-rel'), 'local-target'],
   ]);
@@ -656,6 +706,9 @@ async function testListDirPosixUnconfirmedSymlinksNotFollowed() {
       { name: 'unc-fwd', isDirectory: () => false, isSymbolicLink: () => true, isFile: () => false },
       { name: 'unc-back', isDirectory: () => false, isSymbolicLink: () => true, isFile: () => false },
       { name: 'empty-link', isDirectory: () => false, isSymbolicLink: () => true, isFile: () => false },
+      { name: 'smb-mount', isDirectory: () => false, isSymbolicLink: () => true, isFile: () => false },
+      { name: 'via-mid', isDirectory: () => false, isSymbolicLink: () => true, isFile: () => false },
+      { name: 'cycle-a', isDirectory: () => false, isSymbolicLink: () => true, isFile: () => false },
       { name: 'note.txt', isDirectory: () => false, isSymbolicLink: () => false, isFile: () => true },
     ];
   };
@@ -664,31 +717,50 @@ async function testListDirPosixUnconfirmedSymlinksNotFollowed() {
     if (targets.has(key)) return targets.get(key);
     return saved.readlink(target, ...args);
   };
+  fs.promises.lstat = async (target, ...args) => {
+    const key = path.resolve(String(target));
+    if (key.startsWith('/Volumes/corp-share') || key.startsWith('/mnt/nfs')) {
+      throw new Error(`lstat should not touch remote mount: ${target}`);
+    }
+    if (targets.has(key)) {
+      return { isSymbolicLink: () => true };
+    }
+    return saved.lstat(target, ...args);
+  };
   fs.promises.stat = async (target, ...args) => {
     const key = path.resolve(String(target));
-    if (targets.has(key)) {
+    if (targets.has(key) || key.startsWith('/Volumes/corp-share') || key.startsWith('/mnt/nfs')) {
       statCalls.push(String(target));
       throw new Error(`stat should not follow unconfirmed link: ${target}`);
     }
     return saved.stat(target, ...args);
   };
   try {
-    assert.equal(await linkPointsToRemoteShare(path.join(dir, 'unc-fwd')), true);
-    assert.equal(await linkPointsToRemoteShare(path.join(dir, 'unc-back')), true);
-    assert.equal(await linkPointsToRemoteShare(path.join(dir, 'empty-link')), true);
-    assert.equal(await linkPointsToRemoteShare(path.join(dir, 'ok-abs')), false);
-    assert.equal(await linkPointsToRemoteShare(path.join(dir, 'ok-rel')), false);
-    const listing = await runLocalAction({ action: 'list_dir', path: dir }, { scope: 'local-read' });
+    assert.equal(await linkPointsToRemoteShare(path.join(dir, 'unc-fwd'), undefined, posixMountsOf), true);
+    assert.equal(await linkPointsToRemoteShare(path.join(dir, 'unc-back'), undefined, posixMountsOf), true);
+    assert.equal(await linkPointsToRemoteShare(path.join(dir, 'empty-link'), undefined, posixMountsOf), true);
+    assert.equal(await linkPointsToRemoteShare(path.join(dir, 'smb-mount'), undefined, posixMountsOf), true);
+    assert.equal(await linkPointsToRemoteShare(path.join(dir, 'via-mid'), undefined, posixMountsOf), true);
+    assert.equal(await linkPointsToRemoteShare(path.join(dir, 'cycle-a'), undefined, posixMountsOf), true);
+    assert.equal(await linkPointsToRemoteShare(path.join(dir, 'ok-abs'), undefined, async () => null), true);
+    assert.equal(await linkPointsToRemoteShare(path.join(dir, 'ok-abs'), undefined, async () => { throw new Error('mount failed'); }), true);
+    assert.equal(await linkPointsToRemoteShare(path.join(dir, 'ok-abs'), undefined, posixMountsOf), false);
+    assert.equal(await linkPointsToRemoteShare(path.join(dir, 'ok-rel'), undefined, posixMountsOf), false);
+    const listing = await runLocalAction({ action: 'list_dir', path: dir }, { scope: 'local-read', posixMountsOf });
     assert.deepStrictEqual(listing.split('\n').slice(1), [
+      'cycle-a',
       'empty-link',
       'note.txt',
+      'smb-mount',
       'unc-back',
       'unc-fwd',
+      'via-mid',
     ]);
     assert.deepStrictEqual(statCalls, []);
   } finally {
     fs.promises.readdir = saved.readdir;
     fs.promises.readlink = saved.readlink;
+    fs.promises.lstat = saved.lstat;
     fs.promises.stat = saved.stat;
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -2292,6 +2364,7 @@ for (const fn of [
   testStandbyKeepsImageViewerRule,
   testLocalActionExecutor,
   testListDirMarksDirectoryLinks,
+  testPosixMountParsing,
   testListDirPosixDirectorySymlinks,
   testListDirPosixUnconfirmedSymlinksNotFollowed,
   testListDirKeepsLocaleOrderWithFoldersFirst,
