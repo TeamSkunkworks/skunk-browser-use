@@ -598,6 +598,103 @@ async function testListDirMarksDirectoryLinks() {
   console.log('OK Directory junctions and symlinks are listed with a trailing slash in the folder group.');
 }
 
+async function testListDirPosixDirectorySymlinks() {
+  console.log('\n[TEST] list_dir on POSIX marks absolute and relative local directory symlinks with /...');
+  if (process.platform === 'win32') {
+    console.log('OK Windows skipped for POSIX symlink test.');
+    return;
+  }
+  const dir = tempDir();
+  try {
+    const realDir = path.join(dir, 'real-dir');
+    fs.mkdirSync(realDir);
+    fs.writeFileSync(path.join(dir, 'file.txt'), 'x');
+    fs.symlinkSync(realDir, path.join(dir, 'abs-dir'));
+    fs.symlinkSync('real-dir', path.join(dir, 'rel-dir'));
+    fs.symlinkSync(`../${path.basename(dir)}/real-dir`, path.join(dir, 'parent-rel-dir'));
+    fs.symlinkSync('file.txt', path.join(dir, 'file-link'));
+    fs.symlinkSync('missing-dir', path.join(dir, 'dangling'));
+    const listing = await runLocalAction({ action: 'list_dir', path: dir }, { scope: 'local-read' });
+    assert.deepStrictEqual(listing.split('\n').slice(1), [
+      'abs-dir/',
+      'parent-rel-dir/',
+      'real-dir/',
+      'rel-dir/',
+      'dangling',
+      'file-link',
+      'file.txt',
+    ]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  console.log('OK POSIX absolute and relative local directory symlinks keep trailing / and directory-first sorting.');
+}
+
+async function testListDirPosixUnconfirmedSymlinksNotFollowed() {
+  console.log('\n[TEST] list_dir on POSIX does not follow symlinks that cannot be confirmed local...');
+  if (process.platform === 'win32') {
+    console.log('OK Windows skipped for POSIX unconfirmed symlink test.');
+    return;
+  }
+  const dir = tempDir();
+  const saved = {
+    readdir: fs.promises.readdir,
+    readlink: fs.promises.readlink,
+    stat: fs.promises.stat,
+  };
+  const targets = new Map([
+    [path.join(dir, 'unc-fwd'), '//server/share/dir'],
+    [path.join(dir, 'unc-back'), '\\\\server\\share\\dir'],
+    [path.join(dir, 'empty-link'), ''],
+    [path.join(dir, 'ok-abs'), '/tmp/local-target'],
+    [path.join(dir, 'ok-rel'), 'local-target'],
+  ]);
+  const statCalls = [];
+  fs.promises.readdir = async (target, ...args) => {
+    if (path.resolve(String(target)) !== path.resolve(dir)) return saved.readdir(target, ...args);
+    return [
+      { name: 'unc-fwd', isDirectory: () => false, isSymbolicLink: () => true, isFile: () => false },
+      { name: 'unc-back', isDirectory: () => false, isSymbolicLink: () => true, isFile: () => false },
+      { name: 'empty-link', isDirectory: () => false, isSymbolicLink: () => true, isFile: () => false },
+      { name: 'note.txt', isDirectory: () => false, isSymbolicLink: () => false, isFile: () => true },
+    ];
+  };
+  fs.promises.readlink = async (target, ...args) => {
+    const key = path.resolve(String(target));
+    if (targets.has(key)) return targets.get(key);
+    return saved.readlink(target, ...args);
+  };
+  fs.promises.stat = async (target, ...args) => {
+    const key = path.resolve(String(target));
+    if (targets.has(key)) {
+      statCalls.push(String(target));
+      throw new Error(`stat should not follow unconfirmed link: ${target}`);
+    }
+    return saved.stat(target, ...args);
+  };
+  try {
+    assert.equal(await linkPointsToRemoteShare(path.join(dir, 'unc-fwd')), true);
+    assert.equal(await linkPointsToRemoteShare(path.join(dir, 'unc-back')), true);
+    assert.equal(await linkPointsToRemoteShare(path.join(dir, 'empty-link')), true);
+    assert.equal(await linkPointsToRemoteShare(path.join(dir, 'ok-abs')), false);
+    assert.equal(await linkPointsToRemoteShare(path.join(dir, 'ok-rel')), false);
+    const listing = await runLocalAction({ action: 'list_dir', path: dir }, { scope: 'local-read' });
+    assert.deepStrictEqual(listing.split('\n').slice(1), [
+      'empty-link',
+      'note.txt',
+      'unc-back',
+      'unc-fwd',
+    ]);
+    assert.deepStrictEqual(statCalls, []);
+  } finally {
+    fs.promises.readdir = saved.readdir;
+    fs.promises.readlink = saved.readlink;
+    fs.promises.stat = saved.stat;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  console.log('OK POSIX unconfirmed symlinks are not followed.');
+}
+
 async function testListDirKeepsLocaleOrderWithFoldersFirst() {
   console.log('\n[TEST] list_dir lists folders first and sorts names in locale order, ignoring case...');
   const dir = tempDir();
@@ -2195,6 +2292,8 @@ for (const fn of [
   testStandbyKeepsImageViewerRule,
   testLocalActionExecutor,
   testListDirMarksDirectoryLinks,
+  testListDirPosixDirectorySymlinks,
+  testListDirPosixUnconfirmedSymlinksNotFollowed,
   testListDirKeepsLocaleOrderWithFoldersFirst,
   testWriteFileSkipsDriveRootParent,
   testAgentLoopRoutesLocalActions,

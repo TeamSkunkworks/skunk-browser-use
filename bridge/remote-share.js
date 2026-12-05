@@ -324,7 +324,27 @@ export async function assertLocalLookupPath(target, lookup = {}) {
   if (await pathHasRemoteLink(target, driveTypeOf)) throw new Error(REMOTE_SHARE_ERROR);
 }
 
+function isWindowsPath(value) {
+  const text = String(value ?? '');
+  return /^[A-Za-z]:/.test(text) || text.startsWith('\\\\');
+}
+
+function posixLinkIsRemote(link, parent) {
+  if (typeof link !== 'string' || link.length === 0) return true;
+  if (link.startsWith('\\\\') || /^\/\/[^/]/.test(link)) {
+    return isDirectRemoteShare(link);
+  }
+  if (!path.posix.isAbsolute(parent)) return true;
+  const resolved = path.posix.resolve(parent, link);
+  if (!resolved.startsWith('/')) return true;
+  if (/^\/\/[^/]/.test(resolved) && isDirectRemoteShare(resolved)) return true;
+  return false;
+}
+
 export async function linkPointsToRemoteShare(fullPath, driveTypeOf = readDriveType) {
   const link = await fs.promises.readlink(fullPath);
+  if (process.platform !== 'win32' && !isWindowsPath(fullPath)) {
+    return posixLinkIsRemote(link, path.posix.dirname(fullPath));
+  }
   return targetIsRemote(link, path.win32.dirname(fullPath), driveTypeOf, 0, new Set());
 }
