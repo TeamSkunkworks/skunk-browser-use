@@ -138,7 +138,7 @@ test('default dev log keeps latency, tokens, error type, and version, and drops 
       model: 'resolved-model',
       effort: 'medium',
       scope: 'browser',
-      usage: { inputTokens: 4, outputTokens: 1, thinkingTokens: 9, totalTokens: 14 },
+      usage: { inputTokens: 4, uncachedInputTokens: 2, outputTokens: 1, thinkingTokens: 9, cacheReadTokens: 1, cacheWriteTokens: 1, totalInputTokens: 4, totalTokens: 14 },
       timings: { sessionMs: 30, modelMs: 12 },
       data: {
         action: 'batch',
@@ -182,6 +182,9 @@ test('default dev log keeps latency, tokens, error type, and version, and drops 
     assert.deepEqual(action.data.actions[3], { action: 'navigate' });
     assert.deepEqual(action.data.actions[4], { action: 'navigate' });
     assert.equal(action.model, 'resolved-model');
+    assert.equal(action.usage.uncachedInputTokens, 2);
+    assert.equal(action.usage.cacheWriteTokens, 1);
+    assert.equal(action.usage.totalInputTokens, 4);
     assert.equal(action.usage.totalTokens, 14);
     assert.equal(action.timings.modelMs, 12);
     assert.equal(action.versions.bridge, JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version);
@@ -368,6 +371,64 @@ test('raw log path does not collide with the support log rotation', () => {
     assert.equal(fileText(support).includes(SECRET), false);
     assert.match(fileText(raw), new RegExp(SECRET));
   } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+    resetDevLog();
+  }
+});
+
+test('raw log rotation path does not overwrite the support log', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-raw-rotation-collision-'));
+  const rawBase = path.join(dir, 'dev.log');
+  const support = `${rawBase}.1`;
+  const separatedRaw = rawSibling(support);
+  const env = {
+    AGY_BRIDGE_DEV: '1',
+    AGY_BRIDGE_DEV_LOG: support,
+    AGY_BRIDGE_DEV_RAW: '1',
+    AGY_BRIDGE_DEV_RAW_LOG: rawBase,
+    AGY_BRIDGE_DEV_LOG_MAX_BYTES: '1',
+  };
+  resetDevLog();
+  try {
+    assert.equal(devLogRawFilePath(env), separatedRaw);
+    devLog({ kind: 'stdin.goal', step: 1, runId: 'run', toConsole: false }, `${SECRET}-first`, undefined, env);
+    devLog({ kind: 'stdin.goal', step: 2, runId: 'run', toConsole: false }, `${SECRET}-second`, undefined, env);
+    assert.equal(fs.existsSync(rawBase), false);
+    assert.equal(fileText(support).includes(SECRET), false);
+    assert.equal(fileText(`${support}.1`).includes(SECRET), false);
+    assert.match(fileText(`${separatedRaw}.1`), new RegExp(`${SECRET}-first`));
+    assert.match(fileText(separatedRaw), new RegExp(`${SECRET}-second`));
+    assertOwnerOnly(separatedRaw);
+    assertOwnerOnly(`${separatedRaw}.1`);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+    resetDevLog();
+  }
+});
+
+test('raw log is skipped when its rotation path aliases the support log or support rotation', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-raw-rotation-alias-'));
+  const support = path.join(dir, 'dev.jsonl');
+  const sibling = rawSibling(support);
+  const warnings = [];
+  const original = console.warn;
+  console.warn = (...args) => warnings.push(args.join(' '));
+  resetDevLog();
+  try {
+    fs.writeFileSync(support, '');
+    fs.linkSync(support, `${sibling}.1`);
+    const env = {
+      AGY_BRIDGE_DEV: '1',
+      AGY_BRIDGE_DEV_LOG: support,
+      AGY_BRIDGE_DEV_RAW: '1',
+      AGY_BRIDGE_DEV_RAW_LOG: sibling,
+    };
+    assert.equal(devLogRawFilePath(env), '');
+    devLog({ kind: 'stdin.goal', step: 1, runId: 'run', toConsole: false }, SECRET, undefined, env);
+    assert.equal(fileText(support).includes(SECRET), false);
+    assert.match(warnings.join('\n'), /Skipping raw log/);
+  } finally {
+    console.warn = original;
     fs.rmSync(dir, { recursive: true, force: true });
     resetDevLog();
   }

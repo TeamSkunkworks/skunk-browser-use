@@ -13,7 +13,7 @@ const ACTION_NAME = /^[a-z_]{1,40}$/;
 const MODIFIER_NAMES = new Set(['alt', 'option', 'ctrl', 'control', 'meta', 'cmd', 'command', 'win', 'shift']);
 const ACTION_INT_FIELDS = ['ref', 'toRef', 'tabId', 'x', 'y', 'toX', 'toY', 'amount', 'timeoutMs', 'maxLength', 'maxRows', 'maxBytes'];
 const ACTION_BOOL_FIELDS = ['press_enter', 'append', 'accept', 'checked'];
-const USAGE_FIELDS = ['inputTokens', 'outputTokens', 'thinkingTokens', 'cacheReadTokens', 'totalTokens'];
+const USAGE_FIELDS = ['inputTokens', 'uncachedInputTokens', 'outputTokens', 'thinkingTokens', 'cacheReadTokens', 'cacheWriteTokens', 'totalInputTokens', 'totalTokens'];
 const TIMING_FIELDS = ['queueMs', 'sessionMs', 'modelMs', 'startupMs'];
 const EXACT_ERROR_TYPES = new Map([
   ['operation aborted by user', 'aborted'],
@@ -93,7 +93,7 @@ function defaultRawSibling(supportPath) {
     : `${supportPath}.raw.jsonl`;
 }
 
-function rotateDevLogIfNeeded(resolvedPath, incomingBytes, maxBytes, restrict) {
+function rotateDevLogIfNeeded(resolvedPath, incomingBytes, maxBytes, restrict, supportPath) {
   let stats;
   let identity;
   try {
@@ -111,6 +111,10 @@ function rotateDevLogIfNeeded(resolvedPath, incomingBytes, maxBytes, restrict) {
     return false;
   }
   const rotated = `${resolvedPath}.1`;
+  if (restrict && supportPath && (sameFile(rotated, supportPath) || sameFile(rotated, `${supportPath}.1`))) {
+    warnRestrictionFailure(rotated, new Error('raw dev log rotation collides with support log'));
+    return false;
+  }
   fs.renameSync(resolvedPath, rotated);
   if (!restrict || ensureOwnerOnly(rotated)) return true;
   restoreUnrestrictedRotation(resolvedPath, rotated);
@@ -448,7 +452,12 @@ function sameFile(a, b) {
 }
 
 function sameSupportLogFile(file, supportPath) {
-  return sameFile(file, supportPath) || sameFile(file, `${supportPath}.1`);
+  const rotatedRaw = `${file}.1`;
+  const rotatedSupport = `${supportPath}.1`;
+  return sameFile(file, supportPath)
+    || sameFile(file, rotatedSupport)
+    || sameFile(rotatedRaw, supportPath)
+    || sameFile(rotatedRaw, rotatedSupport);
 }
 
 function sameSupportLogHandle(fd, file, supportPath) {
@@ -689,9 +698,10 @@ function noteRawSeparation(env, supportPath, rawPath) {
 
 function writeEntry(filePath, serialized, restrict, maxBytes, supportPath) {
   const resolvedPath = path.resolve(filePath);
+  if (restrict && supportPath && sameSupportLogFile(resolvedPath, supportPath)) return;
   fs.mkdirSync(path.dirname(resolvedPath), { recursive: true });
   try {
-    if (rotateDevLogIfNeeded(resolvedPath, Buffer.byteLength(serialized, 'utf8'), maxBytes, restrict) === false) return;
+    if (rotateDevLogIfNeeded(resolvedPath, Buffer.byteLength(serialized, 'utf8'), maxBytes, restrict, supportPath) === false) return;
   } catch (err) {
     syncWarningFlags();
     warnOnce(writeWarning, `[Bridge][dev] Failed to rotate dev log at ${filePath}: ${err?.message || err}`);

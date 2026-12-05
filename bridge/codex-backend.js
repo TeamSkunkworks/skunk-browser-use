@@ -1,29 +1,98 @@
 import os from 'node:os';
 import path from 'node:path';
+import { readFileSync } from 'node:fs';
 import { createAgentProcessScope, PAUSE_ABORT_REASON, runAgentProcess } from './agent-process.js';
 
 const AUTH_FAILURE = /\b(?:not logged in|authentication (?:failed|required)|unauthorized|invalid api key|incorrect api key|missing api key|401\s+unauthorized)\b/i;
 const MISSING_THREAD = /no (?:saved )?(?:session|thread) found|(?:session|thread|rollout path) not found/i;
 const THREAD_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-const AUTH_STORE = 'cli_auth_credentials_store="auto"';
+const AUTH_STORES = new Set(['file', 'keyring', 'auto', 'ephemeral']);
 const DISABLED_FEATURES = [
   'shell_tool', 'unified_exec', 'shell_snapshot', 'apps', 'plugins', 'hooks', 'view_image',
   'browser_use', 'computer_use', 'multi_agent', 'multi_agent_v2', 'skill_search', 'skill_mcp_dependency_install',
 ];
-const USAGE_FIELDS = [
-  ['inputTokens', 'input_tokens'],
-  ['outputTokens', 'output_tokens'],
-  ['thinkingTokens', 'reasoning_output_tokens'],
-  ['cacheReadTokens', 'cached_input_tokens'],
-];
 const rejectedApiKeys = new Map();
+function advanceTomlState(line, state) {
+  let activeQuote = state.multilineString;
+  let arrayDepth = state.arrayDepth;
+  for (let index = 0; index < line.length; index += 1) {
+    if (activeQuote) {
+      if (activeQuote === '"""' && line[index] === '\\') {
+        index += 1;
+      } else if (line.startsWith(activeQuote, index)) {
+        activeQuote = '';
+        index += 2;
+      }
+      continue;
+    }
+    if (line[index] === '#') break;
+    if (line.startsWith('"""', index) || line.startsWith("'''", index)) {
+      activeQuote = line.slice(index, index + 3);
+      index += 2;
+      continue;
+    }
+    if (line[index] === '"' || line[index] === "'") {
+      const delimiter = line[index];
+      for (index += 1; index < line.length; index += 1) {
+        if (delimiter === '"' && line[index] === '\\') {
+          index += 1;
+        } else if (line[index] === delimiter) {
+          break;
+        }
+      }
+      continue;
+    }
+    if (line[index] === '[') arrayDepth += 1;
+    else if (line[index] === ']' && arrayDepth > 0) arrayDepth -= 1;
+  }
+  state.multilineString = activeQuote;
+  state.arrayDepth = arrayDepth;
+}
 
-const isolationArgs = [
-  '-c', 'approval_policy="never"', '-c', 'web_search="disabled"', '-c', AUTH_STORE,
-  '-c', 'project_root_markers=[]', '-c', 'project_doc_max_bytes=0',
-  ...DISABLED_FEATURES.flatMap((feature) => ['-c', `features.${feature}=false`]),
-  ...(process.platform === 'win32' ? ['-c', 'windows.sandbox="unelevated"'] : []),
-];
+
+function resolveAuthStore(cli) {
+  const env = cli.env ?? {};
+  const configuredHome = typeof env.CODEX_HOME === 'string' ? env.CODEX_HOME.trim() : '';
+  const userHome = env.HOME || env.USERPROFILE || (env === process.env ? os.homedir() : '');
+  const codexHome = configuredHome || (userHome && path.join(userHome, '.codex'));
+  if (!codexHome) return 'file';
+  let config;
+  try {
+    config = readFileSync(path.join(codexHome, 'config.toml'), 'utf8');
+  } catch (error) {
+    if (error.code === 'ENOENT') return 'file';
+    throw error;
+  }
+  const tomlState = { multilineString: '', arrayDepth: 0 };
+  for (const line of config.replace(/^\uFEFF/u, '').split(/\r?\n/u)) {
+    if (tomlState.multilineString || tomlState.arrayDepth > 0) {
+      advanceTomlState(line, tomlState);
+      continue;
+    }
+    if (/^\s*\[{1,2}/u.test(line)) break;
+    const assignment = /^\s*(?:cli_auth_credentials_store|"cli_auth_credentials_store"|'cli_auth_credentials_store')\s*=\s*(.*?)\s*(?:#.*)?$/u.exec(line);
+    if (assignment) {
+      const value = /^(?:"([^"]*)"|'([^']*)')$/u.exec(assignment[1]);
+      const store = value?.[1] ?? value?.[2];
+      if (!AUTH_STORES.has(store)) {
+        throw new Error('Codex cli_auth_credentials_store must be file, keyring, auto, or ephemeral.');
+      }
+      return store;
+    }
+    advanceTomlState(line, tomlState);
+  }
+  return 'file';
+}
+
+function isolationArgs(authStore) {
+  return [
+    '-c', 'approval_policy="never"', '-c', 'web_search="disabled"',
+    '-c', `cli_auth_credentials_store=${JSON.stringify(authStore)}`,
+    '-c', 'project_root_markers=[]', '-c', 'project_doc_max_bytes=0',
+    ...DISABLED_FEATURES.flatMap((feature) => ['-c', `features.${feature}=false`]),
+    ...(process.platform === 'win32' ? ['-c', 'windows.sandbox="unelevated"'] : []),
+  ];
+}
 
 function catalogConfigReason(layers) {
   if (!Array.isArray(layers) || !layers.length || !layers.every((layer) =>
@@ -62,7 +131,7 @@ function addCatalogPage(models, data) {
   return true;
 }
 
-async function readModelCatalog(cli, apiKey) {
+async function readModelCatalog(cli, apiKey, authStore) {
   const fallback = (modelCatalogReason) => ({ availableModels: [], modelCatalogReason });
   if (apiKey) return fallback('configuration');
 
@@ -80,7 +149,7 @@ async function readModelCatalog(cli, apiKey) {
   let catalog;
   try {
     const { code } = await runAgentProcess(probeCli, [
-      'app-server', '--listen', 'stdio://', '--strict-config', ...isolationArgs,
+      'app-server', '--listen', 'stdio://', '--strict-config', ...isolationArgs(authStore),
       '-c', 'sandbox_mode="read-only"', '-c', 'model_provider="openai"', '-c', 'analytics.enabled=false',
       '-c', 'features.remote_control=false', '-c', 'notify=[]', '-c', 'allow_login_shell=false',
       '-c', 'features.login_shell_package_path=false', '-c', 'features.mcp_lazy_stdio_startup=true',
@@ -91,7 +160,8 @@ async function readModelCatalog(cli, apiKey) {
         id: 0, method: 'initialize', params: { clientInfo: { name: 'agy_browser_use', version: '1.0.0' } },
       }),
       onLine(line, stdin) {
-        const reply = JSON.parse(line);
+        let reply;
+        try { reply = JSON.parse(line); } catch { return; }
         if (expectedId === undefined || reply?.id !== expectedId || reply.method != null) return;
         const { result, error } = reply;
         const sendRequest = (method, params) => {
@@ -144,7 +214,9 @@ async function checkStatus({ cli }) {
     return { installed: false, loggedIn: false, reason: 'notInstalled', error: 'Install Codex CLI or set CODEX_PATH.' };
   }
   try {
-    const { code, stdout, stderr } = await runAgentProcess(cli, ['-c', AUTH_STORE, 'login', 'status'], { backend: 'codex', timeoutMs: 10_000 });
+    const authStore = resolveAuthStore(cli);
+    const authStoreOverride = `cli_auth_credentials_store=${JSON.stringify(authStore)}`;
+    const { code, stdout, stderr } = await runAgentProcess(cli, ['-c', authStoreOverride, 'login', 'status'], { backend: 'codex', timeoutMs: 10_000 });
     const apiKey = cli.env?.CODEX_API_KEY?.trim();
     if (apiKey && rejectedApiKeys.get(cli.path) === apiKey) {
       return { installed: true, loggedIn: false, reason: 'notLoggedIn', error: 'Codex rejected CODEX_API_KEY. Replace or unset it.' };
@@ -157,7 +229,7 @@ async function checkStatus({ cli }) {
       ))) {
         return { installed: true, loggedIn: false, reason: 'incompatible', error: 'Update Codex CLI to a version with --ignore-user-config and --ignore-rules.' };
       }
-      return { installed: true, loggedIn: true, ...(await readModelCatalog(cli, apiKey)) };
+      return { installed: true, loggedIn: true, ...(await readModelCatalog(cli, apiKey, authStore)) };
     }
     if (AUTH_FAILURE.test(status)) {
       return { installed: true, loggedIn: false, reason: 'notLoggedIn', error: 'Run codex login or set CODEX_API_KEY.' };
@@ -177,24 +249,45 @@ async function checkStatus({ cli }) {
 function turnUsage(snapshot, previous) {
   if (!snapshot) return undefined;
   const usage = {};
-  for (const [key, source] of USAGE_FIELDS) {
+  const delta = (source) => {
     const current = snapshot[source];
-    const baseline = previous?.[source] ?? 0;
-    if (!Number.isSafeInteger(current) || current < 0 || !Number.isSafeInteger(baseline) || baseline < 0) continue;
-    if (current < baseline) return undefined;
-    usage[key] = current - baseline;
+    if (!Number.isSafeInteger(current) || current < 0) return undefined;
+    if (!previous) return current;
+    const baseline = previous[source];
+    if (!Number.isSafeInteger(baseline) || baseline < 0) return undefined;
+    if (current < baseline) return null;
+    return current - baseline;
+  };
+  const input = delta('input_tokens');
+  if (input === null) return undefined;
+  for (const [key, source] of [
+    ['outputTokens', 'output_tokens'],
+    ['thinkingTokens', 'reasoning_output_tokens'],
+    ['cacheReadTokens', 'cached_input_tokens'],
+    ['cacheWriteTokens', 'cache_write_input_tokens'],
+  ]) {
+    const value = delta(source);
+    if (value === null) return undefined;
+    if (value !== undefined) usage[key] = value;
   }
-  if (usage.inputTokens !== undefined && usage.outputTokens !== undefined) {
-    usage.totalTokens = usage.inputTokens + usage.outputTokens;
+  if (input !== undefined) {
+    usage.inputTokens = input;
+    usage.totalInputTokens = input;
   }
+  if (input !== undefined && Number.isSafeInteger(usage.cacheReadTokens) && Number.isSafeInteger(usage.cacheWriteTokens)) {
+    const uncachedInput = input - usage.cacheReadTokens - usage.cacheWriteTokens;
+    if (uncachedInput >= 0) usage.uncachedInputTokens = uncachedInput;
+  }
+  if (input !== undefined && usage.outputTokens !== undefined) usage.totalTokens = input + usage.outputTokens;
   return Object.keys(usage).length ? usage : undefined;
 }
 
 function createTransport({ cli, cwd, model, effort }) {
+  const authStore = resolveAuthStore(cli);
   const processScope = createAgentProcessScope(cli, cwd, 'codex');
   const apiKey = cli.env?.CODEX_API_KEY?.trim();
   const baseArgs = [
-    'exec', '--json', '--skip-git-repo-check', '--ignore-user-config', '--ignore-rules', '--sandbox', 'read-only', ...isolationArgs,
+    'exec', '--json', '--skip-git-repo-check', '--ignore-user-config', '--ignore-rules', '--sandbox', 'read-only', ...isolationArgs(authStore),
   ];
   if (model) baseArgs.push(`--model=${model}`);
   if (effort) baseArgs.push('-c', `model_reasoning_effort=${JSON.stringify(effort)}`);

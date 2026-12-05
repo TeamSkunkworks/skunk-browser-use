@@ -5,7 +5,8 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { runLocalAction } from '../bridge/local-actions.js';
 import { AgentLoop } from '../extension/agent/agent-loop.js';
-import { CdpController } from '../extension/agent/cdp-controller.js';
+import { CdpController, scrubSecretText, scrubSnapshotOutput } from '../extension/agent/cdp-controller.js';
+import { buildFindScript } from '../extension/agent/page-scripts/read.js';
 import { createSecretVault, normalizeSecretValues } from '../extension/secret-values.js';
 import { buildTurnRecord } from '../extension/run-history.js';
 import { createSecretSettings, parseSecretDomains } from '../extension/secret-settings.js';
@@ -1119,7 +1120,7 @@ test('storedSecretsByTab clears when a tab is closed via chrome.tabs.onRemoved',
   }
 });
 
-function createObservationHarness({ failIsolatedWorld = false, childSession = false, loseContextThenFallback = false, frameUrl = LOGIN, topUrl = frameUrl, echoedText = '' } = {}) {
+function createObservationHarness({ failIsolatedWorld = false, childSession = false, loseContextThenFallback = false, frameUrl = LOGIN, topUrl = frameUrl, echoedText = '', findText = '', findFieldValue = false, snapshotInteractiveElements = null } = {}) {
   const controller = new CdpController();
   const stored = new Map();
   controller.storedSecretsByTab.set(1, stored);
@@ -1172,11 +1173,12 @@ function createObservationHarness({ failIsolatedWorld = false, childSession = fa
         url,
         title: `Login ${shown}`,
         visibleText: echo || `hi ${shown}`,
-        interactiveElements: [{ ref: 1, tag: 'input', type: 'text', text: shown, value: shown, ariaLabel: `Code ${shown}` }],
+        interactiveElements: snapshotInteractiveElements ?? [{ ref: 1, tag: 'input', type: 'text', text: shown, value: shown, ariaLabel: `Code ${shown}` }],
       };
     }
     if (expression.includes('__agy_find') || expression.includes('listed')) {
       if (childSession && !target.sessionId) return { ok: false, reason: 'not_found' };
+      if (findText) return { ok: true, text: findText, listed: true, ...(findFieldValue ? { fieldValue: true } : {}) };
       return { ok: true, text: `Field ${hasSecretInScript ? masked : SECRET}`, listed: true };
     }
     if (expression.includes('const TABLE_SELECTOR')) {
@@ -1340,6 +1342,45 @@ test('isolated snapshots and ref reads scrub a one-character secret in a replace
   assert.equal(passwordRead.download.text, marker);
 });
 
+test('read(ref) field-scrubs contenteditable values, including inherited editability', async () => {
+  const { controller } = createObservationHarness();
+  controller.rememberStoredSecrets(
+    controller.storedSecretsByTab.get(1), 'pin', ['123'], null, ['login.example.com'],
+  );
+  const elements = new Map([
+    ['[data-agy-ref="1"]', {
+      tagName: 'DIV',
+      isContentEditable: true,
+      innerText: 'PIN123',
+      textContent: 'PIN123',
+      getAttribute: (name) => name === 'data-agy-ref' ? '1' : null,
+    }],
+    ['[data-agy-ref="2"]', {
+      tagName: 'SPAN',
+      isContentEditable: true,
+      innerText: 'PIN123',
+      textContent: 'PIN123',
+      getAttribute: (name) => name === 'data-agy-ref' ? '2' : null,
+    }],
+  ]);
+  const evaluate = controller.evaluate;
+  controller.evaluate = (target, expression, options = {}) => {
+    if (options.contextId && expression.includes("source: 'ref ")) {
+      return new Function('document', `return ${expression}`)({
+        querySelector: (selector) => elements.get(selector) || null,
+      });
+    }
+    return evaluate(target, expression, options);
+  };
+
+  for (const ref of ['1', '2']) {
+    const read = await controller.readText(1, { ref });
+    assert.equal(read.ok, true);
+    assert.equal(read.download.text, 'PIN(filled, 3 chars)');
+    assert.equal(read.detail.includes('PIN123'), false);
+  }
+});
+
 test('observation scrubbing masks stored values that look like length markers', async () => {
   const secret = '(filled, 5 chars)';
   const selfMaskingSecret = '(filled, 18 chars)';
@@ -1423,3 +1464,316 @@ for (const mode of ['isolated', 'fallback', 'child', 'cross-domain child']) {
     assert.ok(evaluations.every(({ contextId, expression }) => contextId || !expression.includes(fragment)));
   });
 }
+
+test('scrubSecretText masks a short digit secret beside letters but not inside a longer number', () => {
+  const pin = [{ value: '123' }];
+  assert.equal(scrubSecretText('123', pin), '(filled, 3 chars)');
+  assert.equal(scrubSecretText('PIN: 123', pin), 'PIN: (filled, 3 chars)');
+  assert.equal(scrubSecretText('PIN123', pin), 'PIN(filled, 3 chars)');
+  assert.equal(scrubSecretText('A123B', pin), 'A(filled, 3 chars)B');
+  assert.equal(scrubSecretText('코드123를 입력하세요', pin), '코드(filled, 3 chars)를 입력하세요');
+  assert.equal(scrubSecretText('1234', pin), '1234');
+  assert.equal(scrubSecretText('0123', pin), '0123');
+  assert.equal(scrubSecretText('PIN123 vs 1234', pin), 'PIN(filled, 3 chars) vs 1234');
+  assert.equal(scrubSecretText('한sec-v2 and (sec-v)', [{ value: 'sec-v' }]), '한sec-v2 and ((filled, 5 chars))');
+  assert.equal(scrubSecretText(`x${SECRET}y`, [{ value: SECRET }]), `x(filled, ${SECRET.length} chars)y`);
+  assert.equal(scrubSecretText('x!abc', [{ value: '!abc' }]), 'x(filled, 4 chars)');
+});
+
+test('snapshot field values mask an embedded short secret while body text keeps word boundaries', () => {
+  const scrubbed = scrubSnapshotOutput({
+    visibleText: 'Item 20x and Item 20 code and order 1234',
+    interactiveElements: [
+      { tag: 'input', text: '20x', value: '20x', context: { kind: 'group', text: 'Item 20x' } },
+      { tag: 'input', text: 'Note', value: 'ABC123', context: { kind: 'group', text: 'Item 20 code' } },
+      { tag: 'button', text: 'PIN123', value: 'go' },
+    ],
+  }, [{ value: '20' }, { value: '123' }]);
+  assert.equal(scrubbed.visibleText, 'Item 20x and Item (filled, 2 chars) code and order 1234');
+  assert.equal(scrubbed.interactiveElements[0].context.text, 'Item 20x');
+  assert.equal(scrubbed.interactiveElements[0].value, '(filled, 2 chars)x');
+  assert.equal(scrubbed.interactiveElements[0].text, '(filled, 2 chars)x');
+  assert.equal(scrubbed.interactiveElements[1].context.text, 'Item (filled, 2 chars) code');
+  assert.equal(scrubbed.interactiveElements[1].value, 'ABC(filled, 3 chars)');
+  assert.equal(scrubbed.interactiveElements[1].text, 'Note');
+  assert.equal(scrubbed.interactiveElements[2].text, 'PIN123');
+  assert.equal(scrubbed.interactiveElements[2].value, 'go');
+});
+
+test('fallback snapshot field-scrubs short secrets embedded in contenteditable text', async () => {
+  const { controller } = createObservationHarness({
+    failIsolatedWorld: true,
+    snapshotInteractiveElements: [{ tag: 'div', role: 'textbox', text: 'PIN123', value: 'PIN123' }],
+  });
+  controller.rememberStoredSecrets(
+    controller.storedSecretsByTab.get(1), 'pin', ['123'], null, ['login.example.com'],
+  );
+
+  const snapshot = await controller.takeSnapshot(1);
+
+  assert.equal(snapshot.interactiveElements[0].text, 'PIN(filled, 3 chars)');
+  assert.equal(snapshot.interactiveElements[0].value, 'PIN(filled, 3 chars)');
+});
+
+
+test('fallback find masks a short digit secret beside letters but not inside a longer number', async () => {
+  const { controller } = createObservationHarness({
+    failIsolatedWorld: true,
+    findText: 'PIN123 vs 1234 and 코드123를',
+  });
+  controller.rememberStoredSecrets(
+    controller.storedSecretsByTab.get(1), 'pin', ['123'], null, ['login.example.com'],
+  );
+  const found = await controller.find(1, { query: 'PIN' });
+  assert.equal(found.ok, true);
+  assert.equal(found.detail, 'found "PIN(filled, 3 chars) vs 1234 and 코드(filled, 3 chars)를" - listed in the next observation, tagged (found)');
+});
+
+function findValueElement(tag, { value = '', placeholder = '', ariaLabel = '', text = '', contenteditable } = {}) {
+  const element = {
+    nodeType: 1,
+    tagName: tag.toUpperCase(),
+    value,
+    textContent: text,
+    innerText: text,
+    childNodes: [],
+    children: [],
+    parentElement: null,
+    attrs: {
+      ...(placeholder ? { placeholder } : {}),
+      ...(ariaLabel ? { 'aria-label': ariaLabel } : {}),
+      ...(contenteditable != null ? { contenteditable } : {}),
+    },
+    isContentEditable: contenteditable === '' || contenteditable === 'true' || contenteditable === 'plaintext-only',
+    getAttribute(name) {
+      return Object.prototype.hasOwnProperty.call(this.attrs, name) ? this.attrs[name] : null;
+    },
+    hasAttribute(name) {
+      return Object.prototype.hasOwnProperty.call(this.attrs, name);
+    },
+    setAttribute(name, next) {
+      this.attrs[name] = String(next);
+    },
+    getRootNode() {
+      return { host: null };
+    },
+    scrollIntoView() {},
+    matches(selector) {
+      if (selector === 'dialog:modal' || selector === ':popover-open') return false;
+      if (['INPUT', 'TEXTAREA', 'BUTTON', 'A', 'SELECT'].includes(this.tagName)) return true;
+      const editable = this.getAttribute('contenteditable');
+      return editable === '' || editable === 'true' || editable === 'plaintext-only';
+    },
+    checkVisibility() {
+      return true;
+    },
+    getBoundingClientRect() {
+      return { x: 0, y: 0, width: 16, height: 16, top: 0, left: 0, bottom: 16, right: 16 };
+    },
+  };
+  if (text) {
+    element.childNodes = [{ nodeType: 3, textContent: text, data: text, parentElement: element }];
+  }
+  return element;
+}
+
+function runFindValueScript(query, element) {
+  const document = {
+    querySelectorAll(selector) {
+      const text = String(selector);
+      if (text === '*' || text === 'iframe, frame') return [];
+      return [element];
+    },
+  };
+  element.ownerDocument = document;
+  return new Function('document', `return ${buildFindScript(query)}`)(document);
+}
+
+test('fallback find masks a short digit secret inside an input value', async () => {
+  const input = findValueElement('input', { value: '1234' });
+  const scriptResult = runFindValueScript('123', input);
+  assert.equal(scriptResult.ok, true);
+  assert.equal(scriptResult.text, '1234');
+  assert.equal(scriptResult.fieldValue, true);
+  const labeled = runFindValueScript('code', findValueElement('input', { value: '1234', placeholder: 'code' }));
+  assert.equal(labeled.text, 'code');
+  assert.equal(labeled.fieldValue, undefined);
+
+  const { controller } = createObservationHarness({ failIsolatedWorld: true });
+  controller.rememberStoredSecrets(
+    controller.storedSecretsByTab.get(1), 'pin', ['123'], null, ['login.example.com'],
+  );
+  const evaluate = controller.evaluate;
+  controller.evaluate = (target, expression, options) => {
+    if (String(expression).includes('listed')) return scriptResult;
+    return evaluate(target, expression, options);
+  };
+  const found = await controller.find(1, { query: '123' });
+  assert.equal(found.ok, true);
+  assert.equal(found.detail, 'found "(filled, 3 chars)4" - listed in the next observation, tagged (found)');
+});
+
+test('find field-scrubs a short digit secret when a label repeats the matching input value', async () => {
+  const overlapping = runFindValueScript('123', findValueElement('input', { value: '1234', placeholder: '1234' }));
+  assert.equal(overlapping.text, '1234');
+  assert.equal(overlapping.fieldValue, true);
+  const ariaLabel = runFindValueScript('123', findValueElement('input', { value: '1234', ariaLabel: '1234' }));
+  assert.equal(ariaLabel.text, '1234');
+  assert.equal(ariaLabel.fieldValue, true);
+  const embedded = runFindValueScript('123', findValueElement('input', { value: '123', placeholder: 'order 12345' }));
+  assert.equal(embedded.text, 'order 12345');
+  assert.equal(embedded.fieldValue, true);
+  const labelOnly = runFindValueScript('123', findValueElement('input', { placeholder: '1234' }));
+  assert.equal(labelOnly.text, '1234');
+  assert.equal(labelOnly.fieldValue, undefined);
+  const otherValue = runFindValueScript('123', findValueElement('input', { value: '9999', placeholder: '1234' }));
+  assert.equal(otherValue.text, '1234');
+  assert.equal(otherValue.fieldValue, undefined);
+
+  const findWith = async (result, failIsolatedWorld) => {
+    const { controller } = createObservationHarness({ failIsolatedWorld });
+    controller.rememberStoredSecrets(
+      controller.storedSecretsByTab.get(1), 'pin', ['123'], null, ['login.example.com'],
+    );
+    const evaluate = controller.evaluate;
+    controller.evaluate = (target, expression, options) => {
+      if (String(expression).includes('listed')) return result;
+      return evaluate(target, expression, options);
+    };
+    return controller.find(1, { query: '123' });
+  };
+  const masked = 'found "(filled, 3 chars)4" - listed in the next observation, tagged (found)';
+  assert.equal((await findWith(overlapping, true)).detail, masked);
+  assert.equal((await findWith(overlapping, false)).detail, masked);
+  assert.equal((await findWith(ariaLabel, false)).detail, masked);
+  assert.equal(
+    (await findWith(embedded, true)).detail,
+    'found "order (filled, 3 chars)45" - listed in the next observation, tagged (found)',
+  );
+  assert.equal(
+    (await findWith(labelOnly, true)).detail,
+    'found "1234" - listed in the next observation, tagged (found)',
+  );
+});
+
+test('find field-scrubs a short secret that crosses the result length limit', async () => {
+  const value = `${'a'.repeat(79)}123`;
+  const scriptResult = runFindValueScript('a', findValueElement('input', { value }));
+  assert.equal(scriptResult.ok, true);
+  assert.equal(scriptResult.text, value);
+  assert.equal(scriptResult.fieldValue, true);
+
+  const findWith = async (result, failIsolatedWorld) => {
+    const { controller } = createObservationHarness({ failIsolatedWorld });
+    controller.rememberStoredSecrets(
+      controller.storedSecretsByTab.get(1), 'pin', ['123'], null, ['login.example.com'],
+    );
+    const evaluate = controller.evaluate;
+    controller.evaluate = (target, expression, options) => {
+      if (String(expression).includes('listed')) return result;
+      return evaluate(target, expression, options);
+    };
+    return controller.find(1, { query: 'a' });
+  };
+  const shown = `${'a'.repeat(79)}(`;
+  const detail = `found "${shown}" - listed in the next observation, tagged (found)`;
+  assert.equal((await findWith(scriptResult, true)).detail, detail);
+  assert.equal((await findWith(scriptResult, false)).detail, detail);
+
+  const longValue = 'b'.repeat(120);
+  const longResult = runFindValueScript('b', findValueElement('input', { value: longValue }));
+  assert.equal(longResult.text, longValue);
+  const unscoped = new CdpController();
+  unscoped.withSession = async (_tabId, fn) => fn({ tabId: 1 });
+  unscoped.scopeFor = async () => ({});
+  unscoped.evaluateScoped = async () => longResult;
+  const clipped = await unscoped.find(1, { query: 'b' });
+  assert.equal(clipped.detail, `found "${'b'.repeat(80)}" - listed in the next observation, tagged (found)`);
+});
+
+test('find field-scrubs a short digit secret inside a contenteditable value', async () => {
+  const editor = findValueElement('div', { text: '1234', contenteditable: 'true' });
+  const scriptResult = runFindValueScript('123', editor);
+  assert.equal(scriptResult.ok, true);
+  assert.equal(scriptResult.text, '1234');
+  assert.equal(scriptResult.fieldValue, true);
+  const plaintext = runFindValueScript('123', findValueElement('div', { text: '1234', contenteditable: 'plaintext-only' }));
+  assert.equal(plaintext.text, '1234');
+  assert.equal(plaintext.fieldValue, true);
+  const emptyAttr = runFindValueScript('123', findValueElement('div', { text: '1234', contenteditable: '' }));
+  assert.equal(emptyAttr.fieldValue, true);
+  const nested = findValueElement('p', { text: '1234' });
+  nested.isContentEditable = true;
+  const inherited = runFindValueScript('123', nested);
+  assert.equal(inherited.text, '1234');
+  assert.equal(inherited.fieldValue, true);
+  const body = runFindValueScript('123', findValueElement('div', { text: '1234' }));
+  assert.equal(body.text, '1234');
+  assert.equal(body.fieldValue, undefined);
+
+  const findWith = async (result, failIsolatedWorld) => {
+    const { controller } = createObservationHarness({ failIsolatedWorld });
+    controller.rememberStoredSecrets(
+      controller.storedSecretsByTab.get(1), 'pin', ['123'], null, ['login.example.com'],
+    );
+    const evaluate = controller.evaluate;
+    controller.evaluate = (target, expression, options) => {
+      if (String(expression).includes('listed')) return result;
+      return evaluate(target, expression, options);
+    };
+    return controller.find(1, { query: '123' });
+  };
+  const masked = 'found "(filled, 3 chars)4" - listed in the next observation, tagged (found)';
+  assert.equal((await findWith(scriptResult, true)).detail, masked);
+  assert.equal((await findWith(scriptResult, false)).detail, masked);
+  assert.equal(
+    (await findWith(inherited, false)).detail,
+    'found "(filled, 3 chars)4" - scrolled into view',
+  );
+});
+
+test('child-frame fallback find masks a short digit secret inside an input value', async () => {
+  const { controller } = createObservationHarness({
+    childSession: true,
+    findText: '1234',
+    findFieldValue: true,
+  });
+  controller.rememberStoredSecrets(
+    controller.storedSecretsByTab.get(1), 'pin', ['123'], null, ['login.example.com'],
+  );
+  const found = await controller.find(1, { query: '123' });
+  assert.equal(found.ok, true);
+  assert.equal(found.detail, 'found "(filled, 3 chars)4" - listed in the next observation, tagged (found)');
+});
+
+test('fallback find does not field-scrub an input value outside the secret domain', async () => {
+  const { controller } = createObservationHarness({
+    failIsolatedWorld: true,
+    frameUrl: 'https://other.example.com/page',
+    findText: '1234',
+    findFieldValue: true,
+  });
+  controller.rememberStoredSecrets(
+    controller.storedSecretsByTab.get(1), 'pin', ['123'], null, ['login.example.com'],
+  );
+  const found = await controller.find(1, { query: '123' });
+  assert.equal(found.ok, true);
+  assert.equal(found.detail, 'found "1234" - listed in the next observation, tagged (found)');
+});
+
+test('fallback ref read of an input masks a short secret inside the value', async () => {
+  const { controller } = createObservationHarness({ failIsolatedWorld: true });
+  controller.rememberStoredSecrets(
+    controller.storedSecretsByTab.get(1), 'pin', ['123'], null, ['login.example.com'],
+  );
+  const evaluate = controller.evaluate;
+  controller.evaluate = (target, expression, options) => {
+    if (String(expression).includes("source: 'ref ")) {
+      return { ok: true, text: 'ABC123', source: 'ref 1', fieldValue: true };
+    }
+    return evaluate(target, expression, options);
+  };
+  const read = await controller.readText(1, { ref: '1' });
+  assert.equal(read.ok, true);
+  assert.equal(read.download.text, 'ABC(filled, 3 chars)');
+});

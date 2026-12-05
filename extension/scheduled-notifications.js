@@ -150,7 +150,7 @@ export function createScheduledNotifications({
   function publishResult({ title, body, tabId, threadId, view = null, historyNotice, watchResult }) {
     const id = notificationIdFor(tabId);
     return mutate(async (state) => {
-      if (watchResult && !(await chromeApi.tabs.get(tabId).catch(() => null))) return false;
+      if (watchResult && tabId != null && !(await chromeApi.tabs.get(tabId).catch(() => null))) return false;
       await show(id, title, body);
       state.clickTargets[id] = watchResult
         ? { watchResult, createdAt: now() }
@@ -244,8 +244,8 @@ export function createScheduledNotifications({
       const reason = message.outcome === 'error' && WATCH_ERROR_REASONS.get(message.watchReason);
       const shortcutTitle = displayTitle(message.title);
       if (message.watchCheck === true) {
-        const tabId = positiveInteger(message.tabId);
-        if (tabId == null || typeof message.shortcutId !== 'string' || !message.shortcutId) return false;
+        const tabId = message.tabId == null ? null : positiveInteger(message.tabId) ?? (await activeTabId());
+        if (typeof message.shortcutId !== 'string' || !message.shortcutId) return false;
         const watchResult = { shortcutId: message.shortcutId, text: reason ? `${title} · ${reason}` : title, shortcutTitle };
         const body = reason ? `${shortcutTitle} · ${reason}` : shortcutTitle;
         return await publishResult({ title, body, tabId, watchResult });
@@ -259,6 +259,19 @@ export function createScheduledNotifications({
       return await publishResult({ title, body, tabId, threadId, historyNotice });
     } catch (err) {
       console.warn('[Notifications] Result notification failed:', err?.message);
+      return false;
+    }
+
+  }
+  async function notifyInterrupted(record) {
+    try {
+      if (typeof record?.id !== 'string' || !record.id) return false;
+      const title = '예약 실행 결과를 확인해 주세요';
+      const body = `${displayTitle(record.title)} · 실행 여부가 불분명해 자동으로 다시 실행하지 않았습니다`;
+      const tabId = await activeTabId();
+      return await publishResult({ title, body, tabId, threadId: null, view: 'shortcuts' });
+    } catch (err) {
+      console.warn('[Notifications] Interrupted run notification failed:', err?.message);
       return false;
     }
   }
@@ -288,28 +301,32 @@ export function createScheduledNotifications({
   async function onNotificationClicked(notificationId) {
     const parsed = parseNotificationId(notificationId);
     if (!parsed) return false;
-    const opened = parsed.tabId == null ? Promise.resolve(false) : openSidePanel(parsed.tabId).catch(() => false);
+    const targetTabId = parsed.tabId == null ? activeTabId() : Promise.resolve(parsed.tabId);
+    const opened = parsed.tabId == null
+      ? targetTabId.then((tabId) => tabId == null ? false : Promise.resolve().then(() => openSidePanel(tabId)).catch(() => false))
+      : openSidePanel(parsed.tabId).catch(() => false);
     const target = await mutate((state) => {
       const found = state.clickTargets[notificationId] ?? null;
       delete state.clickTargets[notificationId];
       return found;
     });
     await clearNotification(notificationId);
-    if (!(await opened) || target == null) return false;
+    const tabId = await targetTabId;
+    if (!(await opened) || target == null || tabId == null) return false;
     const queued = await mutate(async (state) => {
       if (target.watchResult) {
         try {
-          const { windowId } = await chromeApi.tabs.update(parsed.tabId, { active: true });
+          const { windowId } = await chromeApi.tabs.update(tabId, { active: true });
           await chromeApi.windows.update(windowId, { focused: true });
         } catch {
           return false;
         }
       }
-      state.navigations[parsed.tabId] = { ...target, createdAt: now() };
+      state.navigations[tabId] = { ...target, createdAt: now() };
       return true;
     });
     if (!queued) return false;
-    await deliverNavigation(parsed.tabId);
+    await deliverNavigation(tabId);
     return true;
   }
 
@@ -333,6 +350,7 @@ export function createScheduledNotifications({
     prunePending,
     notifyPending,
     notifyResult,
+    notifyInterrupted,
     notifyInteractiveResult,
     onNotificationClicked,
     onPanelReady,
