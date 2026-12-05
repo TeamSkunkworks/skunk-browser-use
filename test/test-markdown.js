@@ -208,6 +208,10 @@ function testTableCellBackticks() {
   const unmatchedMultiAndMixed = `| A | B |\n| --- | --- |\n| ${BT}${BT}x | ${BT}y |`;
   assert.deepStrictEqual(parseMarkdown(unmatchedMultiAndMixed)[0].rows, [[`${BT}${BT}x`, `${BT}y`]]);
   assert.ok(html(unmatchedMultiAndMixed).includes(`<td>${BT}${BT}x</td><td>${BT}y</td>`));
+
+  const unmatchedFollowedByEscaped = `| A | B | C |\n| --- | --- | --- |\n| ${BT}x | y ${BS}${BT} | z |`;
+  assert.deepStrictEqual(parseMarkdown(unmatchedFollowedByEscaped)[0].rows, [[`${BT}x`, `y ${BS}${BT}`, 'z']]);
+  assert.ok(html(unmatchedFollowedByEscaped).includes(`<td>${BT}x</td><td>y ${BT}</td><td>z</td>`));
   console.log('  OK escaped backticks, matched code spans, and unmatched backticks in table cells behave properly');
 }
 

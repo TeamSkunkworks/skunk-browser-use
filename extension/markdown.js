@@ -64,6 +64,10 @@ function matchListItem(line) {
 
 function hasClosingBackticks(s, from, run) {
   for (let j = from; j < s.length; j++) {
+    if (s[j] === '\\' && s[j + 1] === '`') {
+      j++;
+      continue;
+    }
     if (s[j] !== '`') continue;
     let m = 1;
     while (s[j + m] === '`') m++;
