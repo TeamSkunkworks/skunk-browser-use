@@ -32,11 +32,19 @@ function someDecoded(value, rejects) {
   } catch { return true; }
 }
 
-function isUnsafeUrl(url, checkSensitiveWords = true) {
+function rawUrlPath(value) {
+  const withoutQuery = value.split(/[?#]/, 1)[0];
+  const authorityMatch = /^(?:[a-z][a-z\d+.-]*:)?[/\\]{2}[^/\\]*(.*)/i.exec(withoutQuery);
+  if (authorityMatch) return authorityMatch[1];
+  return withoutQuery.replace(/^[a-z][a-z\d+.-]*:/i, '');
+}
+
+function isUnsafeUrl(url, rawPath = '', checkSensitiveWords = true) {
   return !['http:', 'https:', 'about:'].includes(url.protocol) ||
     Boolean(url.username || url.password || url.search || url.hash) ||
     url.hostname.split('.').some((label) => label.startsWith('xn--') || isSensitiveUrlPart(label, true, true)) ||
-    url.pathname.split('/').some((part) => isSensitiveUrlPart(part, checkSensitiveWords));
+    url.pathname.split('/').some((part) => isSensitiveUrlPart(part, checkSensitiveWords)) ||
+    rawPath.split(/[/\\]/).some((part) => isSensitiveUrlPart(part, checkSensitiveWords));
 }
 
 function explicitUrl(value) {
@@ -44,13 +52,13 @@ function explicitUrl(value) {
 }
 
 function safeUrl(value) {
-  if (typeof value !== 'string' || someDecoded(value, (candidate) => isUnsafeUrl(explicitUrl(candidate)))) return null;
+  if (typeof value !== 'string' || someDecoded(value, (candidate) => isUnsafeUrl(explicitUrl(candidate), rawUrlPath(candidate)))) return null;
   return explicitUrl(value).href;
 }
 
 function containsUnsafeUrlText(value, base) {
   const baseUrl = new URL(base === 'about:blank' ? 'https://replay.invalid/' : base);
-  const unsafeToken = (token) => isUnsafeUrl(new URL(token, baseUrl), !/^\p{L}+$/u.test(token));
+  const unsafeToken = (token) => isUnsafeUrl(new URL(token, baseUrl), rawUrlPath(token), !/^\p{L}+$/u.test(token));
   return someDecoded(value, (text) => {
     for (const [chunk] of text.matchAll(/[^\s"'`<>]+/gu)) {
       if (unsafeToken(chunk)) return true;
@@ -58,7 +66,7 @@ function containsUnsafeUrlText(value, base) {
         if (token !== chunk && unsafeToken(token)) return true;
       }
       for (const [url] of chunk.matchAll(/(?:[a-z][a-z\d+.-]*:)?[/\\]{2}.+/gi)) {
-        if (url !== chunk && isUnsafeUrl(new URL(url, baseUrl))) return true;
+        if (url !== chunk && unsafeToken(url)) return true;
       }
     }
     return false;

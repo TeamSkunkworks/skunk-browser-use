@@ -180,6 +180,11 @@ test('punctuation-adjacent sensitive URLs never reach successful history or sett
     ['region', JSON.stringify(['', { heading: `Open (%25%33%46session=${token})` }]), token],
     ['label', `Open !https%253A%252F%252Fuser:${token}@app.example/inbox`, token],
     ['name', `Continue (<%FF%3Fsession=${token}>).`, token],
+    ['name', `Continue to /reset/${token}/../../inbox`, token],
+    ['label', `Continue to /u/${opaque}/../../inbox`, opaque],
+    ['name', `Continue to https://app.example/reset/${token}/../../inbox`, token],
+    ['label', `Continue to //app.example/u/${opaque}/%2e%2e/%2e%2e/inbox`, opaque],
+    ['name', `Continue to reset/${token}/../../inbox`, token],
   ]) {
     const replayPath = path();
     replayPath.steps[0].target[field] = text;
