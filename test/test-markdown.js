@@ -193,7 +193,26 @@ function testTableCellBackticks() {
   const multiTick = `| Command | Description |\n| --- | --- |\n| ${BT}${BT}foo | bar${BT}${BT} | Test |`;
   assert.deepStrictEqual(parseMarkdown(multiTick)[0].rows, [[`${BT}${BT}foo | bar${BT}${BT}`, 'Test']]);
   assert.ok(html(multiTick).includes('<code>foo | bar</code>'), 'A double-backtick code span keeps its pipe');
-  console.log('  OK escaped backticks and multi-backtick code spans do not split or break table rows');
+
+  const unmatchedBody = `| A | B | C |\n| --- | --- | --- |\n| ${BT}x | y | z |`;
+  assert.deepStrictEqual(parseMarkdown(unmatchedBody)[0].rows, [[`${BT}x`, 'y', 'z']]);
+  assert.ok(html(unmatchedBody).includes(`<td>${BT}x</td><td>y</td><td>z</td>`));
+
+  const unmatchedHeader = `| ${BT}A | B |\n| --- | --- |\n| 1 | 2 |`;
+  const unmatchedHeaderBlocks = parseMarkdown(unmatchedHeader);
+  assert.deepStrictEqual(unmatchedHeaderBlocks.map((block) => block.type), ['table']);
+  assert.deepStrictEqual(unmatchedHeaderBlocks[0].header, [`${BT}A`, 'B']);
+  assert.deepStrictEqual(unmatchedHeaderBlocks[0].rows, [['1', '2']]);
+  assert.ok(html(unmatchedHeader).includes(`<th>${BT}A</th><th>B</th>`));
+
+  const unmatchedMultiAndMixed = `| A | B |\n| --- | --- |\n| ${BT}${BT}x | ${BT}y |`;
+  assert.deepStrictEqual(parseMarkdown(unmatchedMultiAndMixed)[0].rows, [[`${BT}${BT}x`, `${BT}y`]]);
+  assert.ok(html(unmatchedMultiAndMixed).includes(`<td>${BT}${BT}x</td><td>${BT}y</td>`));
+
+  const unmatchedFollowedByEscaped = `| A | B | C |\n| --- | --- | --- |\n| ${BT}x | y ${BS}${BT} | z |`;
+  assert.deepStrictEqual(parseMarkdown(unmatchedFollowedByEscaped)[0].rows, [[`${BT}x`, `y ${BS}${BT}`, 'z']]);
+  assert.ok(html(unmatchedFollowedByEscaped).includes(`<td>${BT}x</td><td>y ${BT}</td><td>z</td>`));
+  console.log('  OK escaped backticks, matched code spans, and unmatched backticks in table cells behave properly');
 }
 
 function testUnclosedDelimiters() {
