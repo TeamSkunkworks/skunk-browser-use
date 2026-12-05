@@ -228,6 +228,272 @@ class ReanchoringMockBridgeClient extends MockBridgeClient {
   }
 }
 
+test('file-only table downloads page internally and reduce model calls and prompt bytes', async () => {
+  const rows = Array.from({ length: 60 }, (_, index) => [
+    `row-${String(index + 1).padStart(3, '0')}`,
+    `record-${String(index + 1).padStart(3, '0')}`,
+  ]);
+  const pageSize = 2;
+  const makeTableController = () => {
+    const cdp = new MockCdpController();
+    cdp.savedDownloads = [];
+    cdp.extractTable = async (sourceTabId, params) => {
+      const start = params.cursor ? Number(params.cursor.split('.')[0]) : 0;
+      const pageRows = rows.slice(start, start + pageSize);
+      const end = start + pageRows.length;
+      const nextCursor = end < rows.length ? `${end}.abcdef12` : '';
+      const format = params.format || 'tsv';
+      const body = format === 'json'
+        ? JSON.stringify({ headers: ['id', 'value'], rows: pageRows })
+        : [['id', 'value'], ...pageRows].map((row) => row.join('\t')).join('\n');
+      cdp.executedActions.push({ type: 'extract_table', tabId: sourceTabId, ...params });
+      return {
+        ok: true,
+        detail: `source=page format=${format} rows=${start + 1}-${end} of ${rows.length} ${nextCursor || 'end'}\n${body}`,
+        download: {
+          format,
+          exact: true,
+          hasHeaders: true,
+          rowCount: pageRows.length,
+          body,
+          nextCursor,
+        },
+      };
+    };
+    cdp.saveDownload = async (sourceTabId, params) => {
+      cdp.savedDownloads.push({ tabId: sourceTabId, ...params });
+      return { ok: true, detail: `completed ${params.filename}` };
+    };
+    return cdp;
+  };
+  const expectedCsv = [
+    'id,value',
+    ...rows.map(([id, value]) => `${id},${value}`),
+  ].join('\r\n');
+  const promptBytes = (bridge) => bridge.queries.reduce(
+    (total, query) => total + Buffer.byteLength(buildObservation(query)),
+    0,
+  );
+
+  const directTabId = 1480;
+  setupMockChrome([{ id: directTabId, url: 'https://store.example.com/items', title: 'Store' }]);
+  const directCdp = makeTableController();
+  const directBridge = new MockBridgeClient([
+    {
+      action: 'save_download',
+      source: 'extract_table',
+      format: 'csv',
+      filename: 'records.csv',
+      all: true,
+      ref: 1,
+      maxRows: pageSize,
+      reason: 'Save the table without analyzing its rows',
+    },
+    { action: 'done', message: 'Saved the table' },
+  ]);
+  const directResult = await new AgentLoop({ cdpController: directCdp, maxReadChunks: 1 }).start({
+    goal: 'Save this table as CSV without analyzing it',
+    targetTabId: directTabId,
+    bridgeClient: directBridge,
+  });
+
+  const baselineTabId = 1481;
+  setupMockChrome([{ id: baselineTabId, url: 'https://store.example.com/items', title: 'Store' }]);
+  const baselineCdp = makeTableController();
+  const baselineActions = Array.from({ length: rows.length / pageSize }, (_, index) => ({
+    action: 'extract_table',
+    format: 'json',
+    maxRows: pageSize,
+    cursor: index === 0 ? '' : `${index * pageSize}.abcdef12`,
+    reason: `Read table page ${index + 1}`,
+  }));
+  baselineActions.push(
+    { action: 'save_download', source: 'extract_table', format: 'csv', filename: 'records.csv', reason: 'Save the table' },
+    { action: 'done', message: 'Saved the table' },
+  );
+  const baselineBridge = new MockBridgeClient(baselineActions);
+  const baselineResult = await new AgentLoop({ cdpController: baselineCdp, maxReadChunks: 40 }).start({
+    goal: 'Save this table as CSV',
+    targetTabId: baselineTabId,
+    bridgeClient: baselineBridge,
+  });
+
+  assert.equal(directResult.success, true);
+  assert.equal(baselineResult.success, true);
+  assert.equal(directCdp.savedDownloads.length, 1);
+  assert.equal(baselineCdp.savedDownloads.length, 1);
+  assert.equal(directCdp.savedDownloads[0].content, expectedCsv);
+  assert.equal(baselineCdp.savedDownloads[0].content, expectedCsv);
+  assert.equal(directCdp.executedActions.filter(({ type }) => type === 'extract_table').length, rows.length / pageSize);
+  assert.equal(directBridge.queries.length, 2);
+  assert.equal(baselineBridge.queries.length, rows.length / pageSize + 2);
+  assert.ok(promptBytes(directBridge) < promptBytes(baselineBridge));
+  assert.match(directBridge.queries[1].lastResults[0].detail, /rows=60 pages=30 complete=true partial=false saved=true/);
+  assert.doesNotMatch(JSON.stringify(directBridge.queries), /row-001|record-001/);
+});
+
+test('file-only body downloads follow read cursors without sending body text to the model', async () => {
+  const tabId = 1482;
+  const body = 'first line\nsecond line\nthird line';
+  const pageSize = 7;
+  setupMockChrome([{ id: tabId, url: 'https://store.example.com/items', title: 'Store' }]);
+  const cdp = new MockCdpController();
+  cdp.savedDownloads = [];
+  cdp.readText = async (sourceTabId, params) => {
+    const start = params.cursor ? Number(params.cursor.split('.')[0]) : 0;
+    const text = body.slice(start, start + pageSize);
+    const end = start + text.length;
+    const nextCursor = end < body.length ? `${end}.abcdef12` : '';
+    cdp.executedActions.push({ type: 'read', tabId: sourceTabId, ...params });
+    return {
+      ok: true,
+      detail: `source=page offset=${start} length=${body.length} ${nextCursor ? `cursor=${nextCursor}` : 'end'}\n${text}`,
+      download: { exact: true, nextCursor, text },
+    };
+  };
+  cdp.saveDownload = async (sourceTabId, params) => {
+    cdp.savedDownloads.push({ tabId: sourceTabId, ...params });
+    return { ok: true, detail: `completed ${params.filename}` };
+  };
+  const bridge = new MockBridgeClient([
+    {
+      action: 'save_download',
+      source: 'read',
+      format: 'md',
+      filename: 'body.md',
+      all: true,
+      maxLength: pageSize,
+      reason: 'Save the page text without analyzing it',
+    },
+    { action: 'done', message: 'Saved the page text' },
+  ]);
+  const result = await new AgentLoop({ cdpController: cdp, maxReadChunks: 1 }).start({
+    goal: 'Save the page text as Markdown without analyzing it',
+    targetTabId: tabId,
+    bridgeClient: bridge,
+  });
+
+  assert.equal(result.success, true);
+  assert.equal(cdp.savedDownloads.length, 1);
+  assert.equal(cdp.savedDownloads[0].content, body);
+  assert.equal(cdp.executedActions.filter(({ type }) => type === 'read').length, Math.ceil(body.length / pageSize));
+  assert.match(bridge.queries[1].lastResults[0].detail, /characters=33 pages=5 complete=true partial=false saved=true/);
+  assert.doesNotMatch(JSON.stringify(bridge.queries), /first line|second line|third line/);
+});
+
+test('file-only exports reject clipped tables and document changes without exposing partial rows', async () => {
+  const clippedTabId = 1483;
+  const clippedValue = 'private-clipped-row-1483';
+  setupMockChrome([{ id: clippedTabId, url: 'https://store.example.com/items', title: 'Store' }]);
+  const clippedCdp = new MockCdpController();
+  clippedCdp.savedDownloads = [];
+  clippedCdp.extractTable = async () => ({
+    ok: true,
+    detail: `source=page rows=1 of 1 clipped=cells end\n${clippedValue}`,
+    download: {
+      format: 'json',
+      exact: false,
+      hasHeaders: true,
+      rowCount: 1,
+      body: JSON.stringify({ headers: ['id'], rows: [[clippedValue]] }),
+      nextCursor: '',
+    },
+  });
+  clippedCdp.saveDownload = async (_tabId, params) => {
+    clippedCdp.savedDownloads.push(params);
+    return { ok: true, detail: 'completed' };
+  };
+  const clippedBridge = new MockBridgeClient([
+    { action: 'save_download', source: 'extract_table', format: 'csv', all: true, reason: 'Save the table' },
+    { action: 'done', message: 'Finished' },
+  ]);
+  await new AgentLoop({ cdpController: clippedCdp }).start({
+    goal: 'Save the table',
+    targetTabId: clippedTabId,
+    bridgeClient: clippedBridge,
+  });
+
+  assert.equal(clippedCdp.savedDownloads.length, 0);
+  assert.match(clippedBridge.queries[1].lastResults[0].detail, /rows=1 pages=1 complete=false partial=true error=incomplete_source/);
+  assert.doesNotMatch(JSON.stringify(clippedBridge.queries), /private-clipped-row-1483/);
+
+  const changedTabId = 1484;
+  const changedValue = 'private-changed-document-row-1484';
+  setupMockChrome([{ id: changedTabId, url: 'https://store.example.com/items', title: 'Store' }]);
+  const changedCdp = new MockCdpController();
+  changedCdp.savedDownloads = [];
+  let changed = false;
+  changedCdp.readMainDocument = async (sourceTabId) => {
+    const tab = await chrome.tabs.get(sourceTabId);
+    return { id: `${sourceTabId}:${changed ? 'new' : 'initial'}`, url: tab.url };
+  };
+  changedCdp.extractTable = async () => {
+    changed = true;
+    return {
+      ok: true,
+      detail: `source=page rows=1 of 2 cursor=1.abcdef12\n${changedValue}`,
+      download: {
+        format: 'json',
+        exact: true,
+        hasHeaders: true,
+        rowCount: 1,
+        body: JSON.stringify({ headers: ['id'], rows: [[changedValue]] }),
+        nextCursor: '1.abcdef12',
+      },
+    };
+  };
+  changedCdp.saveDownload = async (_tabId, params) => {
+    changedCdp.savedDownloads.push(params);
+    return { ok: true, detail: 'completed' };
+  };
+  const changedBridge = new MockBridgeClient([
+    { action: 'save_download', source: 'extract_table', format: 'csv', all: true, reason: 'Save the table' },
+    { action: 'done', message: 'Finished' },
+  ]);
+  await new AgentLoop({ cdpController: changedCdp }).start({
+    goal: 'Save the table',
+    targetTabId: changedTabId,
+    bridgeClient: changedBridge,
+  });
+
+  assert.equal(changedCdp.executedActions.filter(({ type }) => type === 'extract_table').length, 0);
+  assert.equal(changedCdp.savedDownloads.length, 0);
+  assert.match(changedBridge.queries[1].lastResults[0].detail, /complete=false partial=false error=no_source_result/);
+  assert.doesNotMatch(JSON.stringify(changedBridge.queries), /private-changed-document-row-1484/);
+});
+
+test('file-only exports still refuse when any secret value is registered', async () => {
+  const tabId = 1485;
+  const secret = 'private-export-secret-1485';
+  setupMockChrome([{ id: tabId, url: 'https://store.example.com/items', title: 'Store' }]);
+  chrome.storage.local.store.secretValues = [{ name: 'export_secret', value: secret, domains: [] }];
+  const cdp = new MockCdpController();
+  cdp.extractCalls = 0;
+  cdp.savedDownloads = [];
+  cdp.extractTable = async () => {
+    cdp.extractCalls += 1;
+    return { ok: false, reason: 'no_table' };
+  };
+  cdp.saveDownload = async (_tabId, params) => {
+    cdp.savedDownloads.push(params);
+    return { ok: true, detail: 'completed' };
+  };
+  const bridge = new MockBridgeClient([
+    { action: 'save_download', source: 'extract_table', format: 'csv', all: true, reason: 'Save the table' },
+    { action: 'done', message: 'Finished' },
+  ]);
+  await new AgentLoop({ cdpController: cdp }).start({
+    goal: 'Save the table',
+    targetTabId: tabId,
+    bridgeClient: bridge,
+  });
+
+  assert.equal(cdp.extractCalls, 0);
+  assert.equal(cdp.savedDownloads.length, 0);
+  assert.equal(bridge.queries[1].lastResults.some(({ detail }) => String(detail || '').includes(secret)), false);
+  assert.doesNotMatch(JSON.stringify(bridge.queries), /private-export-secret-1485/);
+});
+
 test('read results can be recalled after session re-anchoring without rereading pages', async () => {
   const tabId = 1397;
   const secret = 'private-read-secret-1397';
@@ -562,6 +828,70 @@ function setupMockChrome(tabs, windows = [{ id: 1, type: 'normal', focused: true
     },
   };
 }
+test('agent loop waits for execution-start confirmation before contacting the model', async () => {
+  setupMockChrome([{ id: 7900, url: 'https://example.com/', title: 'Example' }]);
+  const cdp = new MockCdpController();
+  const bridge = new MockBridgeClient([{ action: 'done', message: 'done' }]);
+  let releaseStartMarker;
+  let startMarkerSaved = false;
+  const startMarker = new Promise((resolve) => {
+    releaseStartMarker = resolve;
+  });
+  const loop = new AgentLoop({ cdpController: cdp });
+
+  const runPromise = loop.start({
+    goal: '확인해 줘',
+    targetTabId: 7900,
+    bridgeClient: bridge,
+    onExecutionStarted: async () => {
+      await startMarker;
+      startMarkerSaved = true;
+    },
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  const queriesBeforeStartMarker = bridge.queries.length;
+  releaseStartMarker();
+  const result = await runPromise;
+
+  assert.equal(queriesBeforeStartMarker, 0);
+  assert.equal(startMarkerSaved, true);
+  assert.equal(result.success, true);
+  assert.equal(result.executionStarted, true);
+});
+test('agent loop reports a run cancelled while saving its start marker as not started', async () => {
+  setupMockChrome([{ id: 7901, url: 'https://example.com/', title: 'Example' }]);
+  const cdp = new MockCdpController();
+  const bridge = new MockBridgeClient([{ action: 'done', message: 'done' }]);
+  let releaseStartMarker;
+  let markStartReached;
+  const startMarker = new Promise((resolve) => {
+    releaseStartMarker = resolve;
+  });
+  const reachedStartMarker = new Promise((resolve) => {
+    markStartReached = resolve;
+  });
+  const loop = new AgentLoop({ cdpController: cdp });
+
+  const runPromise = loop.start({
+    goal: '확인해 줘',
+    targetTabId: 7901,
+    bridgeClient: bridge,
+    onExecutionStarted: async () => {
+      markStartReached();
+      await startMarker;
+    },
+  });
+  await reachedStartMarker;
+  loop.stop();
+  releaseStartMarker();
+  const result = await runPromise;
+
+  assert.equal(result.success, false);
+  assert.equal(result.outcome, 'stopped');
+  assert.equal(result.executionStarted, false);
+  assert.equal(bridge.queries.length, 0);
+});
+
 
 test('Scenarios 1-11: standard actions, navigation, summary and unsupported action', async () => {
   // Test 1: Standard allowed host - Safe click & type executed automatically without extra confirmation

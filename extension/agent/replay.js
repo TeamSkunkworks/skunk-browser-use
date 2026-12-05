@@ -1,7 +1,7 @@
 const MAX_STEPS = 100;
 const ELEMENT_ACTIONS = new Set(['click', 'double_click', 'right_click', 'hover', 'type']);
 const SENSITIVE_URL_SEGMENT = /(?:^|[^a-z0-9])(?:reset(?:password)?|password(?:reset)?|forgot(?:password)?|setpassword|recover(?:y)?|verify|verification|confirm(?:ation)?|activate|activation|invite|invitation|join|signup|sign[^a-z0-9]up|register|registration|unsubscribe|magic[^a-z0-9]?link|token|auth|oauth|sso)(?:$|[^a-z0-9])/i;
-const OPAQUE_URL_SEGMENT = /^(?:[a-fA-F0-9]{24,}|(?=[A-Za-z0-9_+\/-]*[A-Za-z])(?=[A-Za-z0-9_+\/-]*\d)(?=[A-Za-z0-9_+\/=-]*[A-Z+\/=])[A-Za-z0-9_+\/-]{32,}={0,2})$/;
+const OPAQUE_URL_SEGMENT = /^(?:[a-fA-F0-9]{24,}|[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}|(?=[A-Za-z0-9_+\/-]*[A-Za-z])(?=[A-Za-z0-9_+\/-]*\d)(?=[A-Za-z0-9_+\/=-]*[A-Z+\/=])[A-Za-z0-9_+\/-]{32,}={0,2})$/;
 export const MASKED_REPLAY_VALUE = /•••|\(filled, \d+ chars\)|^[*•●·∙]+$/;
 
 export function replayIdentity(element) {
@@ -153,6 +153,14 @@ export function replayInputSlots(path) {
   return [...new Set(normalizeReplayPath(path)?.steps.map((step) => step.action.inputSlot).filter(Boolean) || [])];
 }
 
+export function isUsableReplayInput(value) {
+  return typeof value === 'string' && value.trim() !== '' && !MASKED_REPLAY_VALUE.test(value);
+}
+
+export function replayInputsComplete(path, inputs) {
+  return replayInputSlots(path).every((slot) => isUsableReplayInput(inputs?.[slot]));
+}
+
 export function resolveReplayAction(step, snapshot, inputs) {
   if (step.action.action === 'navigate') return { ...step.action };
   const matches = (snapshot.interactiveElements || []).filter((element) => JSON.stringify(replayIdentity(element)) === JSON.stringify(step.target));
@@ -161,7 +169,7 @@ export function resolveReplayAction(step, snapshot, inputs) {
   const action = { ...storedAction, ref: matches[0].ref };
   if (inputSlot) {
     const text = inputs?.[inputSlot];
-    if (typeof text !== 'string' || !text.trim() || MASKED_REPLAY_VALUE.test(text)) return null;
+    if (!isUsableReplayInput(text)) return null;
     action.text = text;
   }
   return action;
@@ -184,6 +192,16 @@ export function buildReplayScript(path) {
   if (!normalized) return null;
   const slots = replayInputSlots(normalized);
   const body = [];
+  if (slots.length) {
+    const maskedReplayValueSource = JSON.stringify(MASKED_REPLAY_VALUE.source).replaceAll('•', '\\u2022');
+    body.push(`  const maskedReplayValue = new RegExp(${maskedReplayValueSource});`);
+    for (const slot of slots) {
+      body.push(`  const ${slot} = inputs?.[${JSON.stringify(slot)}];`);
+      body.push(`  if (typeof ${slot} !== 'string' || !${slot}.trim() || maskedReplayValue.test(${slot})) {`);
+      body.push(`    throw new Error(${JSON.stringify(`Required replay input "${slot}" is missing or invalid.`)});`);
+      body.push('  }');
+    }
+  }
   if (normalized.steps[0].action.action !== 'navigate') {
     body.push(`  await page.goto(${JSON.stringify(normalized.steps[0].before.url)});`);
   }
@@ -203,21 +221,13 @@ export function buildReplayScript(path) {
     if (!call) return null;
     body.push(`  await ${locator}.${call};`);
   }
-  const params = slots.length ? `page, { ${slots.join(', ')} } = {}` : 'page';
-  const testCall = slots.length
-    ? `  await replay(page, { ${slots.map((slot) => `${slot}: process.env.REPLAY_${slot.toUpperCase()}`).join(', ')} });`
-    : '  await replay(page);';
+  const params = slots.length ? 'page, inputs = {}' : 'page';
   return [
     ...SCRIPT_LIMIT_NOTES.map((line) => '// ' + line),
-    "import { test } from '@playwright/test';",
     '',
-    `export async function replay(${params}) {`,
+    `export async function replayActions(${params}) {`,
     ...body,
     '}',
-    '',
-    "test('replay', async ({ page }) => {",
-    testCall,
-    '});',
     '',
   ].join('\n');
 }

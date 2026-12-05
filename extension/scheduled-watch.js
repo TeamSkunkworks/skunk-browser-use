@@ -44,8 +44,18 @@ async function waitForComplete(tabs, tabId, timeoutMs, pollMs) {
   }
 }
 
-export async function readWatchedSnapshot({ url, phrase, selector, tabs, readText, timeoutMs = LOAD_TIMEOUT_MS, pollMs = LOAD_POLL_MS }) {
-  const tab = await tabs.create({ url, active: false });
+export async function readWatchedSnapshot({
+  url,
+  phrase,
+  selector,
+  tabs,
+  readText,
+  createTab,
+  onTabRemoved,
+  timeoutMs = LOAD_TIMEOUT_MS,
+  pollMs = LOAD_POLL_MS,
+}) {
+  const tab = createTab ? await createTab(url) : await tabs.create({ url, active: false });
   try {
     const expectedHost = new URL(url).host;
     const checkHost = (host) => {
@@ -67,7 +77,12 @@ export async function readWatchedSnapshot({ url, phrase, selector, tabs, readTex
     if (typeof text !== 'string') throw Object.assign(new Error('감시할 페이지 본문을 읽지 못했습니다.'), { watchReason: 'unreadable' });
     return { digest: watchDigest(text, phrase), kept: keptWatchText(text, phrase) };
   } finally {
-    await tabs.remove(tab.id).catch(() => {});
+    const removed = await tabs.remove(tab.id).then(() => true, () => false);
+    if (removed) {
+      try {
+        await onTabRemoved?.(tab.id);
+      } catch {}
+    }
   }
 }
 

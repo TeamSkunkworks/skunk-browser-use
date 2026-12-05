@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { AgentLoop } from '../extension/agent/agent-loop.js';
-import { captureReplayStep, normalizeReplayPath, replayGuard } from '../extension/agent/replay.js';
+import { captureReplayStep, normalizeReplayPath, replayGuard, buildReplayScript } from '../extension/agent/replay.js';
 import { buildSettingsExport } from '../extension/settings-transfer.js';
 import { SchedulerManager } from '../extension/agent/scheduler.js';
 import { buildTurnRecord } from '../extension/run-history.js';
@@ -45,6 +45,7 @@ for (const [component, url] of [
   ['sensitive host label', 'https://app.team-invite.example/inbox'],
   ['host label requiring IDNA decoding', 'https://xn--bcher-kva.example/inbox'],
   ['path', `https://app.example/inbox/${opaqueHostLabel}`],
+  ['lowercase UUID path', 'https://app.example/share/550e8400-e29b-41d4-a716-446655440000'],
   ['query', `https://app.example/inbox?next=${opaqueHostLabel}`],
   ['fragment', `https://app.example/inbox#${opaqueHostLabel}`],
   ['invalid percent encoding', 'https://app.example/inbox/%FF'],
@@ -64,6 +65,7 @@ for (const [component, url] of [
     ]) {
       const replayPath = path();
       setUrl(replayPath.steps[0]);
+      assert.equal(buildReplayScript(replayPath), null, position);
       const record = buildTurnRecord({ outcome: 'done', replayPath });
       assert.equal(Object.hasOwn(record, 'replayPath'), false, position);
     }
@@ -145,6 +147,7 @@ test('unsafe URLs embedded in replay target text invalidate the path', () => {
 
 test('punctuation-adjacent sensitive URLs never reach successful history or settings export', () => {
   const opaque = '3f9a8c7d6e5b4a3f2e1d0c9b';
+  const uuid = '550e8400-e29b-41d4-a716-446655440000';
   const base64 = 'aB3%2FdE5gH7jK9mN2pQ4sT6vW8xY0zABCDeF1==';
   for (const [field, text, secret] of [
     ['name', `Continue,/reset/${token}`, token],
@@ -155,6 +158,8 @@ test('punctuation-adjacent sensitive URLs never reach successful history or sett
     ['name', `Continue}#session=${token}`, token],
     ['name', `Continue to https://app.example/u/${opaque},`, opaque],
     ['name', `Continue to /u/${opaque},`, opaque],
+    ['name', `Continue to https://app.example/share/${uuid},`, uuid],
+    ['label', `Continue to /share/${uuid}/../../inbox`, uuid],
     ['label', `Continue to (//app.example/u/${opaque})`, opaque],
     ['label', `Continue to (../u/${opaque}%29%2C`, opaque],
     ['name', `Continue to /u/${opaque}）,`, opaque],
@@ -189,6 +194,7 @@ test('punctuation-adjacent sensitive URLs never reach successful history or sett
     const replayPath = path();
     replayPath.steps[0].target[field] = text;
     assert.equal(normalizeReplayPath(replayPath), null, text);
+    assert.equal(buildReplayScript(replayPath), null, text);
     const record = buildTurnRecord({ outcome: 'done', replayPath });
     assert.equal(Object.hasOwn(record, 'replayPath'), false, text);
     assert.equal(JSON.stringify(record).includes(secret), false, text);

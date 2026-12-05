@@ -249,6 +249,170 @@ for (const [storageKey, max] of [['historyMaxEntries', 1000], ['historyMaxDays',
     }
   });
 }
+test('previewPrune reports retention deletions without changing stored history', async () => {
+  const now = 40 * 86400000;
+  const recent = thread('recent', now - 86400000);
+  const expired = thread('expired', now - 31 * 86400000);
+  const backing = {
+    [HISTORY_INDEX_KEY]: [summarizeThread(recent), summarizeThread(expired)],
+    [HISTORY_INDEX_VERSION_KEY]: HISTORY_INDEX_VERSION,
+    [threadStorageKey(recent.id)]: recent,
+    [threadStorageKey(expired.id)]: expired,
+  };
+  const original = structuredClone(backing);
+  const previous = globalThis.chrome;
+  globalThis.chrome = { storage: { local: {
+    get: async (keys) => Object.fromEntries([keys].flat().filter((key) => key in backing)
+      .map((key) => [key, structuredClone(backing[key])])),
+    set: async (items) => Object.assign(backing, structuredClone(items)),
+    remove: async (keys) => { for (const key of [].concat(keys)) delete backing[key]; },
+  } } };
+  try {
+    assert.equal(await new RunHistoryStore().previewPrune({ maxEntries: 10, maxDays: 30 }, now), 1);
+    assert.deepEqual(backing, original);
+  } finally {
+    globalThis.chrome = previous;
+  }
+});
+
+async function withHistoryStorage(backing, run) {
+  const previous = globalThis.chrome;
+  const writes = [];
+  globalThis.chrome = { storage: { local: {
+    get: async (keys) => {
+      const selected = keys == null ? Object.keys(backing) : [keys].flat();
+      return Object.fromEntries(selected.filter((key) => key in backing)
+        .map((key) => [key, structuredClone(backing[key])]));
+    },
+    set: async (items) => {
+      writes.push({ type: 'set', keys: Object.keys(items) });
+      Object.assign(backing, structuredClone(items));
+    },
+    remove: async (keys) => {
+      const removed = [keys].flat();
+      writes.push({ type: 'remove', keys: removed });
+      for (const key of removed) delete backing[key];
+    },
+  } } };
+  try {
+    await run(writes);
+  } finally {
+    globalThis.chrome = previous;
+  }
+}
+
+function historyBacking(entries, settings = {}) {
+  return {
+    ...settings,
+    [HISTORY_INDEX_KEY]: entries.map(summarizeThread),
+    [HISTORY_INDEX_VERSION_KEY]: HISTORY_INDEX_VERSION,
+    ...Object.fromEntries(entries.map((entry) => [threadStorageKey(entry.id), entry])),
+  };
+}
+
+test('reviewed history prune asks for confirmation again when the impact changes', async () => {
+  const now = 100 * 86400000;
+  const entries = [thread('newest', now), thread('middle', now - 1), thread('oldest', now - 2)];
+  const backing = historyBacking(entries, { historyMaxEntries: 100, historyMaxDays: 100 });
+
+  await withHistoryStorage(backing, async () => {
+    const store = new RunHistoryStore();
+    const reviewedCount = await store.previewPrune({ maxEntries: 1, maxDays: 100 }, now);
+    assert.equal(reviewedCount, 2);
+
+    await store.recordBatch({ batchId: 'arrived-after-review', goal: 'new run', command: '/new', now: now + 1 });
+    const before = structuredClone(backing[HISTORY_INDEX_KEY]);
+    let applied = false;
+    const result = await store.applyReviewedPrune(
+      { historyMaxEntries: 1, historyMaxDays: 100 },
+      reviewedCount,
+      async () => { applied = true; },
+      now,
+    );
+
+    assert.deepEqual(result, { reviewRequired: true, deletionCount: 3 });
+    assert.equal(applied, false);
+    assert.deepEqual(backing[HISTORY_INDEX_KEY], before);
+  });
+});
+
+test('reviewed history settings and pruning share a lock with concurrent history writes', async () => {
+  const now = 100 * 86400000;
+  const entries = [thread('newest', now), thread('middle', now - 1), thread('expired', now - 40 * 86400000)];
+  const backing = historyBacking(entries, { historyEnabled: true, historyMaxEntries: 100, historyMaxDays: 100 });
+
+  await withHistoryStorage(backing, async () => {
+    const store = new RunHistoryStore();
+    const reviewedCount = await store.previewPrune({ maxEntries: 100, maxDays: 30 }, now);
+    assert.equal(reviewedCount, 1);
+    const entered = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const transaction = store.applyReviewedPrune(
+      { historyEnabled: false, historyMaxDays: 30 },
+      reviewedCount,
+      async () => {
+        entered.resolve();
+        await release.promise;
+        await globalThis.chrome.storage.local.set({ historyEnabled: false, historyMaxDays: 30 });
+      },
+      now,
+    );
+    await entered.promise;
+    let writeCompleted = false;
+    const write = store.recordBatch({
+      batchId: 'arrived-during-import',
+      goal: 'new run',
+      command: '/new',
+      now: now + 1,
+    }).then(() => { writeCompleted = true; });
+    await new Promise((resolve) => setImmediate(resolve));
+    const writeWasBlocked = !writeCompleted;
+    release.resolve();
+
+    const result = await transaction;
+    await write;
+
+    assert.equal(writeWasBlocked, true);
+    assert.deepEqual(result, { reviewRequired: false, result: undefined });
+    assert.deepEqual(backing[HISTORY_INDEX_KEY].map(({ id }) => id), ['newest', 'middle']);
+    assert.equal(backing[threadStorageKey('expired')], undefined);
+    assert.equal(backing[threadStorageKey('arrived-during-import')], undefined);
+  });
+});
+
+test('reviewed import remains successful when history pruning fails', async () => {
+  const now = 100 * 86400000;
+  const expired = thread('expired', now - 40 * 86400000);
+  const backing = historyBacking([expired], { historyMaxDays: 100 });
+
+  await withHistoryStorage(backing, async () => {
+    const storage = chrome.storage.local;
+    const set = storage.set.bind(storage);
+    storage.set = async (items) => {
+      if (HISTORY_INDEX_KEY in items) throw new Error('history storage unavailable');
+      return set(items);
+    };
+
+    let importCount = 0;
+    const result = await new RunHistoryStore().applyReviewedPrune(
+      { historyMaxDays: 30 },
+      1,
+      async () => {
+        importCount += 1;
+        await storage.set({ savedShortcuts: ['/daily'] });
+        return ['/daily'];
+      },
+      now,
+    );
+
+    assert.equal(result.reviewRequired, false);
+    assert.deepEqual(result.result, ['/daily']);
+    assert.match(result.pruneError.message, /history storage unavailable/);
+    assert.equal(importCount, 1);
+    assert.deepEqual(backing.savedShortcuts, ['/daily']);
+  });
+});
+
 test('successful history retains only normalized replay paths and removes them with the thread', async () => {
   const guard = (digest) => ({ url: 'https://example.com/task', digest: digest.repeat(64) });
   const replayPath = {

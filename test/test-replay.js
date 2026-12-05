@@ -4,6 +4,7 @@ import { AgentLoop } from '../extension/agent/agent-loop.js';
 import { buildReplayScript, normalizeReplayPath, replayInputSlots } from '../extension/agent/replay.js';
 import { MODEL_SCREEN_MAX_FRAMES_PER_RUN } from '../extension/agent/screen-capture.js';
 import { SchedulerManager } from '../extension/agent/scheduler.js';
+import { createScheduledRunner } from '../extension/scheduled-runner.js';
 
 function harness({ ref = 1, duplicate = false, changed = false, fail = false, input = false, echoLabel = false, blank = false, finalObservation } = {}) {
   let completed = false;
@@ -230,6 +231,92 @@ test('input recordings retain slots but neither secret nor masked value', async 
   assert.equal(masked.queries.length, 1);
 });
 
+test('replay validates every input slot before the first saved action', async () => {
+  const clickPath = await record();
+  const inputPath = await record(true);
+  const replayPath = normalizeReplayPath({
+    version: 1,
+    steps: [...clickPath.steps, ...inputPath.steps],
+  });
+  assert.ok(replayPath);
+
+  for (const replayInputs of [{}, { input_1: '•••' }]) {
+    const h = harness();
+    await h.run({ replayPath, replayInputs });
+    assert.deepEqual(h.actions, []);
+    assert.equal(h.queries.length, 1);
+    assert.ok(h.queries[0].history.some((entry) => entry.action === 'replay' && entry.status === 'interrupted'));
+  }
+});
+
+test('scheduled shortcut defaults bind exact replay slots and avoid a model request', async () => {
+  const replayPath = await record(true, 'recorded-only');
+  const h = harness({ input: true, ref: 42 });
+  let execution;
+  const runner = createScheduledRunner({
+    locks: null,
+    submit: async (goal, options) => {
+      assert.equal(goal, 'run scheduled-value');
+      assert.deepEqual(options.replayPath, replayPath);
+      assert.deepEqual(options.replayInputs, { input_1: 'scheduled-value' });
+      execution = h.run({
+        goal,
+        isScheduled: true,
+        replayPath: options.replayPath,
+        replayInputs: options.replayInputs,
+      });
+      options.onAccepted();
+      options.onStarted();
+      return execution;
+    },
+  });
+  const accepted = await new Promise((resolve) => runner.run({
+    id: 'repeat',
+    prompt: 'run {{input_1|scheduled-value}}',
+    replayPath,
+  }, resolve));
+  assert.deepEqual(accepted, { accepted: true });
+  const result = await execution;
+  assert.equal(result.success, true);
+  assert.ok(result.replayPath);
+  assert.equal(h.actions[0].text, 'scheduled-value');
+  assert.equal(h.queries.length, 0);
+  assert.equal(JSON.stringify(result.replayPath).includes('scheduled-value'), false);
+});
+
+test('scheduled shortcuts skip replay when any template value is unmapped', async () => {
+  const replayPath = await record(true, 'recorded-only');
+  const h = harness({ input: true, ref: 42 });
+  let execution;
+  const runner = createScheduledRunner({
+    locks: null,
+    submit: async (goal, options) => {
+      assert.equal(goal, 'run scheduled-value other-value');
+      assert.equal(options.replayPath, undefined);
+      assert.equal(options.replayInputs, undefined);
+      execution = h.run({
+        goal,
+        isScheduled: true,
+        replayPath: options.replayPath,
+        replayInputs: options.replayInputs,
+      });
+      options.onAccepted();
+      options.onStarted();
+      return execution;
+    },
+  });
+  const accepted = await new Promise((resolve) => runner.run({
+    id: 'repeat',
+    prompt: 'run {{input_1|scheduled-value}} {{recipient|other-value}}',
+    replayPath,
+  }, resolve));
+  assert.deepEqual(accepted, { accepted: true });
+  const result = await execution;
+  assert.equal(result.success, true);
+  assert.deepEqual(h.actions, []);
+  assert.equal(h.queries.length, 1);
+});
+
 test('ordinary inputs replay different values without a model request', async () => {
   const replayPath = await record('text', 'hello');
   const h = harness({ input: 'text', ref: 42 });
@@ -305,11 +392,13 @@ test('buildReplayScript returns null for missing or invalid paths', () => {
   assert.equal(buildReplayScript({ version: 1, steps: [] }), null);
 });
 
-test('buildReplayScript generates Playwright script with limitations and input parameters without values', async () => {
+test('buildReplayScript emits an action scaffold with input parameters and no automatic test', async () => {
   const clickOnlyScript = buildReplayScript(await record());
-  assert.ok(clickOnlyScript.includes('export async function replay(page) {'));
+  assert.ok(clickOnlyScript.includes('export async function replayActions(page) {'));
   assert.ok(clickOnlyScript.includes('await page.goto("https://example.com/task");'));
   assert.ok(clickOnlyScript.includes('await page.getByRole("button", { name: "Confirm" }).click();'));
+  assert.equal(clickOnlyScript.includes("import { test } from '@playwright/test';"), false);
+  assert.equal(clickOnlyScript.includes("test('replay'"), false);
 
   const guard = { url: 'https://example.com/start', digest: 'a'.repeat(64) };
   const target = (role, name) => ({ role, name, label: '', region: '["",null]', type: '', href: '' });
@@ -328,8 +417,9 @@ test('buildReplayScript generates Playwright script with limitations and input p
   const lines = script.split('\n');
   assert.match(lines[0], /^\/\/ .*쿼리·해시.*batch.*javascript.*지문/);
   assert.match(lines[1], /^\/\/ .*통과를 보장하지 않/);
-  assert.ok(script.includes("import { test } from '@playwright/test';"));
-  assert.ok(script.includes('export async function replay(page, { input_1, input_2 } = {}) {'));
+  assert.ok(script.includes('export async function replayActions(page, inputs = {}) {'));
+  assert.ok(script.includes('  const input_1 = inputs?.["input_1"];'));
+  assert.ok(script.includes('  const input_2 = inputs?.["input_2"];'));
   assert.ok(script.includes('  await page.goto("https://example.com/next");'));
   assert.ok(script.includes('  await page.getByRole("button", { name: "Submit" }).click();'));
   assert.ok(script.includes('  await page.getByRole("button", { name: "Open" }).dblclick();'));
@@ -338,11 +428,43 @@ test('buildReplayScript generates Playwright script with limitations and input p
   assert.ok(script.includes('  await page.getByRole("textbox", { name: "Email" }).fill(input_1);'));
   assert.ok(script.includes('  await page.getByRole("textbox", { name: "Query" }).pressSequentially(input_2);'));
   assert.ok(script.includes('  await page.getByRole("textbox", { name: "Query" }).press(\'Enter\');'));
-  assert.ok(script.includes("test('replay', async ({ page }) => {\n  await replay(page, { input_1: process.env.REPLAY_INPUT_1, input_2: process.env.REPLAY_INPUT_2 });\n});"));
+  assert.equal(script.includes("import { test } from '@playwright/test';"), false);
+  assert.equal(script.includes("test('replay'"), false);
+
+  const { replayActions } = await import(`data:text/javascript;base64,${Buffer.from(script).toString('base64')}`);
+  const calls = [];
+  const page = { goto: async (url) => calls.push(url) };
+  await assert.rejects(replayActions(page, { input_1: 'provided' }), /input_2.*missing or invalid/);
+  assert.deepEqual(calls, []);
 
   const recordedInput = await record(true, 'never-store-secret');
   const recordedScript = buildReplayScript(recordedInput);
-  assert.ok(recordedScript.includes('export async function replay(page, { input_1 } = {}) {'));
+  assert.ok(recordedScript.includes('export async function replayActions(page, inputs = {}) {'));
   assert.equal(recordedScript.includes('never-store-secret'), false);
   assert.equal(recordedScript.includes('•••'), false);
+});
+
+test('buildReplayScript rejects missing inputs before page actions and uses caller values', async () => {
+  const script = buildReplayScript(await record(true, 'never-store-secret'));
+  const { replayActions } = await import(`data:text/javascript;base64,${Buffer.from(script).toString('base64')}`);
+  const calls = [];
+  const page = {
+    goto: async (url) => calls.push(['goto', url]),
+    getByRole: (role, options) => ({
+      fill: async (value) => calls.push(['fill', role, options.name, value]),
+    }),
+  };
+
+  await assert.rejects(replayActions(page), /input_1.*missing or invalid/);
+  await assert.rejects(replayActions(page, { input_1: '   ' }), /input_1.*missing or invalid/);
+  await assert.rejects(replayActions(page, { input_1: '•••' }), /input_1.*missing or invalid/);
+  assert.deepEqual(calls, []);
+
+  await replayActions(page, { input_1: 'manual-value' });
+  assert.deepEqual(calls, [
+    ['goto', 'https://example.com/task'],
+    ['fill', 'textbox', 'Password', 'manual-value'],
+  ]);
+  assert.equal(script.includes('never-store-secret'), false);
+  assert.equal(script.includes('manual-value'), false);
 });

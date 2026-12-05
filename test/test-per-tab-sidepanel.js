@@ -4,6 +4,7 @@ import path from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { buildContextMenuGoal, SELECTION_MENU_ID, SUMMARY_MENU_ID } from '../extension/context-menu-goal.js';
 import { SchedulerManager } from '../extension/agent/scheduler.js';
+import { watchDigest } from '../extension/scheduled-watch.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BACKGROUND_URL = pathToFileURL(path.join(__dirname, '..', 'extension', 'background.js')).href;
@@ -54,7 +55,45 @@ function installChromeMock() {
     },
     onAlarm: createEvent(),
   };
-  globalThis.chrome = {
+  const tabs = {
+    records: new Map(),
+    created: [],
+    removed: [],
+    onRemoved: createEvent(),
+    async create({ url, active }) {
+      const tab = { id: 900 + this.created.length, url, status: 'complete', active: active === true, windowId: 1 };
+      this.records.set(tab.id, tab);
+      this.created.push({ ...tab });
+      return { ...tab };
+    },
+    async get(id) {
+      const tab = this.records.get(id);
+      if (!tab) throw new Error('tab not found');
+      return { ...tab };
+    },
+    async update(id, changes) {
+      const tab = this.records.get(id);
+      if (!tab) throw new Error('tab not found');
+      Object.assign(tab, changes);
+      return { ...tab };
+    },
+    async remove(id) {
+      if (!this.records.has(id)) throw new Error('tab not found');
+      this.records.delete(id);
+      this.removed.push(id);
+      await this.onRemoved.dispatch(id);
+    },
+    async query(filter = {}) {
+      let result = [...this.records.values()];
+      if (filter.url) {
+        const prefix = filter.url.replace(/\*$/, '');
+        result = result.filter((tab) => tab.url?.startsWith(prefix));
+      }
+      if (filter.active) result = result.filter((tab) => tab.active);
+      return result.map((tab) => ({ ...tab }));
+    },
+  };
+  const chromeMock = globalThis.chrome = {
     storage: {
       local: {
         data: {},
@@ -66,16 +105,49 @@ function installChromeMock() {
       },
       session: {
         data: {},
-        async get(key) { return { [key]: this.data[key] }; },
+        async get(key) {
+          const keys = Array.isArray(key) ? key : [key];
+          return Object.fromEntries(keys.map((name) => [name, this.data[name]]));
+        },
         async set(value) { Object.assign(this.data, value); },
+        async remove(keys) {
+          for (const key of [keys].flat()) delete this.data[key];
+        },
       },
     },
     debugger: {
+      attached: [],
       detached: [],
-      async detach(target) { this.detached.push(target.tabId); },
+      commands: [],
+      readResult: { url: 'https://example.com/news', text: 'price: 20' },
+      attach(target, version, callback) {
+        this.attached.push({ tabId: target.tabId, version });
+        callback();
+      },
+      sendCommand(target, method, params, callback) {
+        this.commands.push({ tabId: target.tabId, method, params });
+        callback({ result: { value: this.readResult } });
+      },
+      async detach(target, callback) {
+        this.detached.push(target.tabId);
+        callback?.();
+      },
     },
     sidePanel,
     alarms,
+    notifications: {
+      created: [],
+      cleared: [],
+      onClicked: createEvent(),
+      async create(id, options) {
+        this.created.push({ id, options });
+        return id;
+      },
+      async clear(id) {
+        this.cleared.push(id);
+        return true;
+      },
+    },
     action: { onClicked: createEvent() },
     commands: { onCommand: createEvent() },
     contextMenus: {
@@ -84,17 +156,20 @@ function installChromeMock() {
       create(item) { this.items.set(item.id, item); },
       onClicked: createEvent(),
     },
-    tabs: {
-      onRemoved: createEvent(),
-    },
+    tabs,
     runtime: {
+      id: 'agy-test-extension',
+      lastError: null,
+      getURL: (filename) => `chrome-extension://agy-test-extension/${filename}`,
+      getContexts: async () => [],
       onConnect: createEvent(),
       onMessage: createEvent(),
       onInstalled: createEvent(),
       onStartup: createEvent(),
     },
   };
-  return globalThis.chrome;
+  chromeMock.runtime.sendMessage = () => Promise.resolve();
+  return chromeMock;
 }
 
 function createPort(name) {
@@ -302,6 +377,114 @@ async function testBackgroundServiceWorker() {
 test('background service worker per-tab sidepanel', async () => {
   await testBackgroundServiceWorker();
 });
+test('notify-only page watches check without a panel and never start a goal', async (t) => {
+  const previous = globalThis.chrome;
+  const chromeMock = installChromeMock();
+  t.after(() => { globalThis.chrome = previous; });
+  const now = new Date();
+  chromeMock.tabs.records.set(42, {
+    id: 42, url: 'https://active.example/', status: 'complete', active: true, windowId: 1,
+  });
+  chromeMock.debugger.readResult = { url: 'https://example.com/news', text: 'price: 20' };
+  await import(`${BACKGROUND_URL}?notify-watch`);
+  const scheduler = new SchedulerManager();
+  const saved = await scheduler.saveShortcut({
+    id: 'notify-watch',
+    command: '/notify-watch',
+    title: '가격 감시',
+    prompt: '이 프롬프트는 실행하지 않음',
+    schedule: {
+      enabled: true,
+      type: 'watch',
+      url: 'https://example.com/news',
+      phrase: 'price',
+      intervalMinutes: 15,
+      mode: 'notify',
+    },
+  }, now);
+  saved[0].lastDigest = watchDigest('price: 10', 'price');
+  await chromeMock.storage.local.set({ savedShortcuts: saved });
+  assert.equal(saved[0].schedule.lastRunTimestamp, now.getTime() - 15 * 60_000);
+  assert.equal((await scheduler.checkDueSchedules(now)).length, 1);
+
+  await new Promise((resolve) => {
+    chromeMock.runtime.onMessage.dispatch({ type: 'CHECK_SCHEDULES_NOW' }, {}, resolve);
+  });
+  for (let i = 0; i < 10; i += 1) await new Promise(setImmediate);
+
+  assert.equal(chromeMock.debugger.commands.filter(({ method }) => method === 'Runtime.evaluate').length, 1);
+  assert.deepEqual(chromeMock.debugger.attached.map(({ tabId }) => tabId), [900]);
+  assert.deepEqual(chromeMock.debugger.detached, [900]);
+  assert.deepEqual(chromeMock.tabs.removed, [900]);
+  assert.deepEqual(chromeMock.notifications.created.map(({ options }) => [options.title, options.message]), [['내용이 바뀌었습니다', '가격 감시']]);
+  assert.equal(chromeMock.sidePanel.opens.length, 0);
+  assert.deepEqual(chromeMock.storage.session.data.scheduledWatchTemporaryTabIds, []);
+  assert.equal(chromeMock.storage.session.data.scheduledWatchCheckState, undefined);
+});
+
+test('scheduled watch tabs are registered before navigating away from the recovery marker', async (t) => {
+  const previous = globalThis.chrome;
+  const chromeMock = installChromeMock();
+  t.after(() => { globalThis.chrome = previous; });
+  chromeMock.runtime.getContexts = async ({ contextTypes }) =>
+    [{ contextType: 'SIDE_PANEL', tabId: 42 }].filter(({ contextType }) => contextTypes.includes(contextType));
+
+  const operations = [];
+  const create = chromeMock.tabs.create.bind(chromeMock.tabs);
+  chromeMock.tabs.create = async (options) => {
+    operations.push(['create', options.url]);
+    return create(options);
+  };
+  const set = chromeMock.storage.session.set.bind(chromeMock.storage.session);
+  chromeMock.storage.session.set = async (value) => {
+    if (Array.isArray(value.scheduledWatchTabs)) operations.push(['register']);
+    await set(value);
+  };
+  const update = chromeMock.tabs.update.bind(chromeMock.tabs);
+  chromeMock.tabs.update = async (tabId, changes) => {
+    operations.push(['update', changes.url, chromeMock.storage.session.data.scheduledWatchTabs]);
+    return update(tabId, changes);
+  };
+
+  await import(`${BACKGROUND_URL}?scheduled-watch-tab-create`);
+  const response = await new Promise((resolve) => {
+    chromeMock.runtime.onMessage.dispatch(
+      { type: 'CREATE_SCHEDULED_WATCH_TAB', url: 'https://example.com/watch', ownerTabId: 42 },
+      { id: chromeMock.runtime.id },
+      resolve,
+    );
+  });
+
+  assert.deepStrictEqual(response, { ok: true, tabId: 900 });
+  assert.deepStrictEqual(operations.map(([operation]) => operation), ['create', 'register', 'update']);
+  assert.match(operations[0][1], /^chrome-extension:\/\/agy-test-extension\/scheduled-watch-tab\.html\?token=/);
+  assert.equal(operations[2][1], 'https://example.com/watch');
+  assert.deepStrictEqual(operations[2][2], [{ tabId: 900, ownerTabId: 42 }]);
+  assert.equal(chromeMock.tabs.records.get(900).url, 'https://example.com/watch');
+});
+
+
+test('worker recovery removes interrupted watch tabs and clears check state', async (t) => {
+  const previous = globalThis.chrome;
+  const chromeMock = installChromeMock();
+  t.after(() => { globalThis.chrome = previous; });
+  const markerUrl = `${chromeMock.runtime.getURL('scheduled-watch-tab.html')}?token=orphan`;
+  chromeMock.tabs.records.set(701, { id: 701, url: 'https://example.com/news', status: 'complete' });
+  chromeMock.tabs.records.set(702, { id: 702, url: markerUrl, status: 'complete' });
+  chromeMock.storage.session.data.scheduledWatchTemporaryTabIds = [701];
+  chromeMock.storage.session.data.scheduledWatchCheckState = { watch: { occurrenceTimestamp: 1000 } };
+  await import(`${BACKGROUND_URL}?watch-recovery`);
+
+  await new Promise((resolve) => {
+    chromeMock.runtime.onMessage.dispatch({ type: 'CHECK_SCHEDULES_NOW' }, {}, resolve);
+  });
+
+  assert.deepEqual(chromeMock.tabs.removed.sort(), [701, 702]);
+  assert.equal(chromeMock.tabs.records.has(701), false);
+  assert.equal(chromeMock.tabs.records.has(702), false);
+  assert.equal(chromeMock.storage.session.data.scheduledWatchTemporaryTabIds, undefined);
+  assert.equal(chromeMock.storage.session.data.scheduledWatchCheckState, undefined);
+});
 
 test('reconnecting side panels receive a due occurrence one at a time without a pending notification', async (t) => {
   const previous = globalThis.chrome;
@@ -341,7 +524,7 @@ test('reconnecting side panels receive a due occurrence one at a time without a 
       if (accepted) runs += 1;
       replies.push(accepted);
       void port.onMessage.dispatch({
-        type: 'SCHEDULED_RUN_RESPONSE', shortcutId: shortcut.id, accepted,
+        type: 'SCHEDULED_RUN_RESPONSE', shortcutId: shortcut.id, occurrenceTimestamp: shortcut.occurrenceTimestamp, accepted,
         ...(accepted ? {} : { reason: 'locked_by_another_panel' }),
       });
     };
@@ -360,8 +543,168 @@ test('reconnecting side panels receive a due occurrence one at a time without a 
   contexts = [];
   await save('closed');
   await check();
-  assert.strictEqual(notifications.length, 1);
+  assert.strictEqual(notifications.length, 2);
   assert.strictEqual(runs, 1);
+});
+
+for (const resolution of ['accept', 'refuse', 'disconnect', 'other occurrence']) {
+  test(`background handles a dispatch timeout with panel inventory: ${resolution}`, async (t) => {
+    const previous = globalThis.chrome;
+    const chromeMock = installChromeMock();
+    t.after(() => { globalThis.chrome = previous; });
+    const now = new Date(2026, 10, 6, 9);
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now });
+    const notifications = [];
+    chromeMock.runtime.getContexts = async () => [{ contextType: 'SIDE_PANEL' }, { contextType: 'SIDE_PANEL' }];
+    chromeMock.runtime.getURL = (filename) => filename;
+    chromeMock.notifications = { create: async (_id, notification) => notifications.push(notification) };
+    await import(`${BACKGROUND_URL}?schedule-timeout=${resolution}`);
+
+    const scheduler = new SchedulerManager();
+    await scheduler.saveShortcut({
+      id: 'slow', command: '/slow', prompt: 'slow',
+      schedule: { enabled: true, type: 'daily', time: '09:00' },
+    }, new Date(2026, 10, 6, 8));
+    const check = () => new Promise((resolve) => {
+      chromeMock.runtime.onMessage.dispatch({ type: 'CHECK_SCHEDULES_NOW' }, {}, resolve);
+    });
+    const port = createPort('agy-sidepanel-101');
+    const fallback = createPort('agy-sidepanel-202');
+    const sent = Promise.withResolvers();
+    port.postMessage = ({ shortcut }) => sent.resolve(shortcut);
+    await chromeMock.runtime.onConnect.dispatch(port);
+    await chromeMock.runtime.onConnect.dispatch(fallback);
+    const checking = check();
+    const item = await sent.promise;
+    const occurrence = { shortcutId: item.id, occurrenceTimestamp: item.occurrenceTimestamp };
+    await port.onMessage.dispatch({
+      type: 'SCHEDULED_RUN_ACTIVE', ...occurrence,
+      occurrenceTimestamp: item.occurrenceTimestamp + (resolution === 'other occurrence' ? 60_000 : 0),
+    });
+    t.mock.timers.tick(30_000);
+    await checking;
+    const status = async () => (await scheduler.getScheduledRunRecords())[0].status;
+    if (resolution === 'other occurrence') {
+      assert.equal(await status(), 'interrupted');
+      assert.equal(notifications.length, 1);
+    } else {
+      assert.equal(await status(), 'dispatching');
+      assert.deepStrictEqual(notifications, []);
+      if (resolution === 'disconnect') {
+        await port.onDisconnect.dispatch();
+        assert.equal(await status(), 'interrupted');
+        assert.equal(notifications.length, 1);
+      } else {
+        const accepted = resolution === 'accept';
+        if (!accepted) await port.onMessage.dispatch({ type: 'SCHEDULED_RUN_SETTLED', ...occurrence });
+        await port.onMessage.dispatch({ type: 'SCHEDULED_RUN_RESPONSE', ...occurrence, accepted });
+        await new Promise(setImmediate);
+        assert.equal(await status(), accepted ? 'accepted' : 'refused');
+        assert.deepStrictEqual(notifications, []);
+      }
+    }
+    assert.deepStrictEqual(fallback.posted, []);
+  });
+}
+
+test('worker restart waits for the panel inventory before interrupting unclaimed occurrences', async (t) => {
+  const previous = globalThis.chrome;
+  const chromeMock = installChromeMock();
+  t.after(() => { globalThis.chrome = previous; });
+  const now = new Date(2026, 10, 6, 9);
+  t.mock.timers.enable({ apis: ['Date'], now });
+  const notifications = [];
+  chromeMock.runtime.getContexts = async () => [{ contextType: 'SIDE_PANEL' }];
+  chromeMock.runtime.getURL = (filename) => filename;
+  chromeMock.notifications = { create: async (_id, notification) => notifications.push(notification) };
+
+  const scheduler = new SchedulerManager();
+  const statuses = ['dispatching', 'accepted', 'started'];
+  for (const status of statuses) {
+    for (const owner of ['live', 'missing']) {
+      const id = `${owner}-${status}`;
+      await scheduler.saveShortcut({
+        id, command: `/${id}`, prompt: id,
+        schedule: { enabled: true, type: 'daily', time: '09:00' },
+      }, new Date(2026, 10, 6, 8));
+    }
+  }
+  const occurrences = await scheduler.checkDueSchedules(now);
+  const initial = new Map();
+  for (const item of occurrences) {
+    const status = statuses.find((value) => item.id.endsWith(value));
+    initial.set(item.id, status);
+    assert.equal(await scheduler.beginScheduledOccurrence(item), true);
+    if (status !== 'dispatching') await scheduler.markScheduledOccurrenceAccepted(item, now);
+    if (status === 'started') await scheduler.markScheduledOccurrenceStarted(item, now);
+  }
+
+  const records = async () => new Map((await scheduler.getScheduledRunRecords()).map(({ id, status }) => [id, status]));
+  const check = () => new Promise((resolve) => {
+    chromeMock.runtime.onMessage.dispatch({ type: 'CHECK_SCHEDULES_NOW' }, {}, resolve);
+  });
+  await import(`${BACKGROUND_URL}?schedule-active-recovery`);
+  await check();
+  assert.deepStrictEqual(await records(), initial);
+  assert.deepStrictEqual(notifications, []);
+
+  const port = createPort('agy-sidepanel-101');
+  await chromeMock.runtime.onConnect.dispatch(port);
+  await check();
+  assert.deepStrictEqual(await records(), initial);
+  assert.deepStrictEqual(notifications, []);
+
+  for (const item of occurrences.filter(({ id }) => id.startsWith('live-'))) {
+    await port.onMessage.dispatch({
+      type: 'SCHEDULED_RUN_ACTIVE', shortcutId: item.id, occurrenceTimestamp: item.occurrenceTimestamp,
+    });
+  }
+  await port.onMessage.dispatch({ type: 'SCHEDULED_HISTORY_READY' });
+  await check();
+  for (const status of statuses) initial.set(`missing-${status}`, 'interrupted');
+  assert.deepStrictEqual(await records(), initial);
+  assert.equal(notifications.length, statuses.length);
+  assert.deepStrictEqual(port.posted, []);
+});
+
+test('default side panel disconnect cleans inactive scheduled-watch owners', async (t) => {
+  const previous = globalThis.chrome;
+  const chromeMock = installChromeMock();
+  t.after(() => { globalThis.chrome = previous; });
+  let contexts = [
+    { contextType: 'SIDE_PANEL', tabId: 101 },
+    { contextType: 'SIDE_PANEL', tabId: 202 },
+  ];
+  chromeMock.runtime.getContexts = async ({ contextTypes }) =>
+    contexts.filter(({ contextType }) => contextTypes.includes(contextType));
+  const openTabs = new Set([1001, 2002]);
+  const removed = [];
+  chromeMock.tabs.get = async (tabId) => {
+    if (!openTabs.has(tabId)) throw new Error('missing');
+    return { id: tabId };
+  };
+  chromeMock.tabs.remove = async (tabId) => {
+    removed.push(tabId);
+    openTabs.delete(tabId);
+  };
+  await chromeMock.storage.session.set({
+    scheduledWatchTabs: [
+      { tabId: 1001, ownerTabId: 101 },
+      { tabId: 2002, ownerTabId: 202 },
+    ],
+  });
+  await import(`${BACKGROUND_URL}?default-sidepanel-cleanup`);
+  await new Promise(setImmediate);
+
+  const panel = createPort('agy-sidepanel');
+  await chromeMock.runtime.onConnect.dispatch(panel);
+  contexts = [{ contextType: 'SIDE_PANEL', tabId: 202 }];
+  await panel.onDisconnect.dispatch();
+
+  assert.deepStrictEqual(removed, [1001]);
+  assert.deepStrictEqual(chromeMock.storage.session.data.scheduledWatchTabs, [
+    { tabId: 2002, ownerTabId: 202 },
+  ]);
 });
 
 for (const hasExistingAlarm of [true, false]) {

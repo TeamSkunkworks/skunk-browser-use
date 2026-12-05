@@ -271,7 +271,7 @@ export function createHistoryView({
       script.dataset.focusKey = `${key}:save-script`;
       script.onclick = () => downloadBlob(
         new Blob([replayScript], { type: 'text/javascript;charset=utf-8' }),
-        `agy-replay-${Date.now()}.spec.js`,
+        `agy-replay-scaffold-${Date.now()}.js`,
       );
       actions.appendChild(script);
       section.appendChild(actions);
