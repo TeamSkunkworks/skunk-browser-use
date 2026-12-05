@@ -49,6 +49,7 @@ const PACKAGE_JSON = new URL('../package.json', import.meta.url);
 const MANIFEST_JSON = new URL('../extension/manifest.json', import.meta.url);
 
 const seenPreambles = new Set();
+const verifiedRawInodes = new Set();
 let restrictOverride = null;
 let ownerSidOverride = null;
 let ownerUidOverride = null;
@@ -94,15 +95,19 @@ function defaultRawSibling(supportPath) {
 
 function rotateDevLogIfNeeded(resolvedPath, incomingBytes, maxBytes, restrict) {
   let stats;
+  let identity;
   try {
-    stats = restrict && process.platform === 'win32' ? fs.lstatSync(resolvedPath) : fs.statSync(resolvedPath);
+    stats = restrict ? fs.lstatSync(resolvedPath) : fs.statSync(resolvedPath);
+    if (restrict && process.platform !== 'win32') {
+      identity = fileIdentityFromStats(fs.lstatSync(resolvedPath, { bigint: true }));
+    }
   } catch {
     return true;
   }
   if (restrict && !stats.isFile()) return false;
   if (stats.size + incomingBytes <= maxBytes) return true;
-  if (restrict && process.platform !== 'win32' && (stats.mode & 0o077) !== 0) {
-    warnRestrictionFailure(resolvedPath, new Error('dev log permissions are broader than 0600'));
+  if (restrict && process.platform !== 'win32' && ((stats.mode & 0o077) !== 0 || !identity || !verifiedRawInodes.has(identity))) {
+    warnRestrictionFailure(resolvedPath, new Error('dev log cannot be verified as owner-only'));
     return false;
   }
   const rotated = `${resolvedPath}.1`;
@@ -133,6 +138,7 @@ function rememberPreamble(hash) {
 
 export function resetDevLog() {
   seenPreambles.clear();
+  verifiedRawInodes.clear();
   writeWarningLogged = false;
   permissionWarningLogged = false;
   rawPathWarned = false;
@@ -562,7 +568,17 @@ function fileOwnerUid(file, fd) {
   return ownerUidOverride ? ownerUidOverride(file) : fs.fstatSync(fd).uid;
 }
 
-function restrictToOwner(resolvedPath, fd) {
+function removeUnverifiedCreatedFile(resolvedPath, fd) {
+  try {
+    const createdIdentity = fileIdentityFromStats(fs.fstatSync(fd, { bigint: true }));
+    if (createdIdentity && fileIdentity(resolvedPath) === createdIdentity) {
+      fs.unlinkSync(resolvedPath);
+    }
+  } catch {
+  }
+}
+
+function restrictToOwner(resolvedPath, fd, created = false) {
   if (restrictOverride) restrictOverride(resolvedPath);
   const stats = assertRegularFile(fd);
   const currentUid = typeof process.getuid === 'function' ? process.getuid() : undefined;
@@ -571,6 +587,17 @@ function restrictToOwner(resolvedPath, fd) {
   }
   if ((stats.mode & 0o077) !== 0) {
     throw new Error('dev log permissions are broader than 0600');
+  }
+  const identity = fileIdentityFromStats(fs.fstatSync(fd, { bigint: true }));
+  if (!identity) {
+    throw new Error('dev log identity could not be verified');
+  }
+  if (created) {
+    verifiedRawInodes.add(identity);
+    return;
+  }
+  if (!verifiedRawInodes.has(identity)) {
+    throw new Error('dev log already exists without verified owner-only creation');
   }
 }
 
@@ -581,15 +608,21 @@ function assertRegularFile(fd) {
 }
 
 function openRestrictedLog(resolvedPath) {
-  const flags = fs.constants.O_WRONLY
+  const baseFlags = fs.constants.O_WRONLY
     | fs.constants.O_APPEND
-    | fs.constants.O_CREAT
     | (fs.constants.O_NOFOLLOW ?? 0)
     | (fs.constants.O_NONBLOCK ?? 0);
-  return fs.openSync(resolvedPath, flags, 0o600);
+  try {
+    const fd = fs.openSync(resolvedPath, baseFlags | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600);
+    return { fd, created: true };
+  } catch (err) {
+    if (err?.code !== 'EEXIST') throw err;
+    const fd = fs.openSync(resolvedPath, baseFlags, 0o600);
+    return { fd, created: false };
+  }
 }
 
-function ensureOwnerOnly(resolvedPath, fd) {
+function ensureOwnerOnly(resolvedPath, fd, created = false) {
   let ownedFd = false;
   try {
     if (process.platform === 'win32') {
@@ -598,10 +631,10 @@ function ensureOwnerOnly(resolvedPath, fd) {
       return true;
     }
     if (fd === undefined) {
-      fd = openRestrictedLog(resolvedPath);
+      ({ fd, created } = openRestrictedLog(resolvedPath));
       ownedFd = true;
     }
-    restrictToOwner(resolvedPath, fd);
+    restrictToOwner(resolvedPath, fd, created);
     return true;
   } catch (err) {
     warnRestrictionFailure(resolvedPath, err);
@@ -616,13 +649,23 @@ function appendLine(resolvedPath, serialized, restrict, supportPath) {
     appendWindowsRawLog(resolvedPath, serialized, supportPath);
     return;
   }
-  const fd = restrict
-    ? openRestrictedLog(resolvedPath)
-    : fs.openSync(resolvedPath, 'a', 0o644);
+  if (!restrict) {
+    const fd = fs.openSync(resolvedPath, 'a', 0o644);
+    try {
+      fs.writeSync(fd, serialized);
+    } finally {
+      fs.closeSync(fd);
+    }
+    return;
+  }
+  const { fd, created } = openRestrictedLog(resolvedPath);
   try {
-    if (restrict && sameSupportLogHandle(fd, resolvedPath, supportPath)) return;
-    if (restrict && !ensureOwnerOnly(resolvedPath, fd)) return;
-    if (restrict && sameSupportLogHandle(fd, resolvedPath, supportPath)) return;
+    if (sameSupportLogHandle(fd, resolvedPath, supportPath)
+      || !ensureOwnerOnly(resolvedPath, fd, created)
+      || sameSupportLogHandle(fd, resolvedPath, supportPath)) {
+      if (created) removeUnverifiedCreatedFile(resolvedPath, fd);
+      return;
+    }
     fs.writeSync(fd, serialized);
   } finally {
     fs.closeSync(fd);

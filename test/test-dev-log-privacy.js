@@ -439,6 +439,40 @@ for (const maxBytes of ['80', '4096']) {
   });
 }
 
+test('POSIX skips raw writes when an existing file was chmodded to 0600 while a reader FD is open', { skip: process.platform === 'win32' }, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-posix-chmod-reader-'));
+  const rawPath = path.join(dir, 'raw.jsonl');
+  const supportPath = path.join(dir, 'support.jsonl');
+  const env = {
+    AGY_BRIDGE_DEV: '1',
+    AGY_BRIDGE_DEV_LOG: supportPath,
+    AGY_BRIDGE_DEV_RAW: '1',
+    AGY_BRIDGE_DEV_RAW_LOG: rawPath,
+    AGY_BRIDGE_DEV_LOG_MAX_BYTES: '80',
+  };
+  resetDevLog();
+  let reader;
+  try {
+    fs.writeFileSync(rawPath, 'previous\n');
+    fs.chmodSync(rawPath, 0o644);
+    reader = fs.openSync(rawPath, 'r');
+    fs.chmodSync(rawPath, 0o600);
+
+    for (let step = 1; step <= 2; step += 1) {
+      devLog({ kind: 'stdin.goal', step, toConsole: false }, SECRET, undefined, env);
+    }
+
+    assert.equal(fs.readFileSync(reader, 'utf8'), 'previous\n');
+    assert.equal(fileText(rawPath), 'previous\n');
+    assert.ok(lines(supportPath).some((entry) => entry.kind === 'stdin.goal'));
+    assert.equal(fileText(supportPath).includes(SECRET), false);
+  } finally {
+    if (reader !== undefined) fs.closeSync(reader);
+    resetDevLog();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('raw bytes are skipped when owner restriction fails and a later success still restricts', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-acl-'));
   const logPath = path.join(dir, 'dev.jsonl');
