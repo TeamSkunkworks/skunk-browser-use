@@ -609,8 +609,9 @@ $script = Join-Path $env:TEMP ("merge-pr-" + [guid]::NewGuid().ToString() + ".mj
 try {
   $source = gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/scripts/merge-pr.js?ref=main"
   if ($LASTEXITCODE -ne 0) { throw "main 검사기를 내려받지 못했습니다. 파일이 없다면 README의 최초 설치 절차를 따르세요." }
-  if ([string]::IsNullOrWhiteSpace($source -join "`n")) { throw "main 검사기가 비어 있습니다." }
-  [IO.File]::WriteAllText($script, ($source -join "`n"), [Text.UTF8Encoding]::new($false))
+  $text = ($source -join "`n") + "`n"
+  if ([string]::IsNullOrWhiteSpace($text)) { throw "main 검사기가 비어 있습니다." }
+  [IO.File]::WriteAllText($script, $text, [Text.UTF8Encoding]::new($false))
   node $script $PR_NUMBER --repo $REPO
   if ($LASTEXITCODE -ne 0) { throw "머지 확인에 실패했습니다." }
 } finally {

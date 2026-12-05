@@ -19,7 +19,7 @@ const CI_PACKAGE_SCRIPTS = [
   'preinstall', 'install', 'postinstall', 'prepublish', 'preprepare', 'prepare', 'postprepare',
 ];
 const MAIN_REF = 'main';
-const PRODUCT_PATH = /^(?:bridge|extension)\//i;
+const PRODUCT_PATH = /^(?:bridge|extension)\//;
 const TRUST_BASENAME = /^(?:package\.json|package-lock\.json|npm-shrinkwrap\.json|\.npmrc|binding\.gyp|eslint\.config\.[^/]+|eslint-suppressions\.json)$/i;
 const MANUAL_INSTALL = '자동 머지를 중단합니다. README의 최초 설치 절차에 따라 저장소 관리자가 직접 검토하고 머지하세요.';
 

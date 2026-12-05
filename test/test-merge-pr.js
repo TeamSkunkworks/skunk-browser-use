@@ -1243,6 +1243,7 @@ test('merge docs bypass the worktree package lifecycle scripts', () => {
   assert.match(readme, /ref=main/);
   assert.match(readme, /작업 트리의 `package\.json`이나 검사기 복사본에 의존하지 않습니다/);
   assert.match(readme, /마지막 base 조회와 GitHub의 `gh pr merge` 요청은 원자적이지 않습니다/);
+  assert.match(readme, /\(\$source -join "`n"\) \+ "`n"/);
   assert.match(contributing, /--bootstrap <baseSHA>:<headSHA>/);
   assert.match(contributing, /merge 진입점/);
   assert.match(changelog, /--bootstrap <baseSHA>:<headSHA>/);
@@ -1370,6 +1371,26 @@ test('product code changes merge when required CI checks pass', () => {
   });
   assert.equal(runMerge(['12'], { client: productAndDocs.client, io: capture().io }).merged, true);
   assert.deepEqual(productAndDocs.calls, [{ number: 12, sha: SHA }]);
+});
+
+test('uppercase product path variants cannot bypass CI with a green Docs job', () => {
+  for (const filename of ['Bridge/server.js', 'EXTENSION/sidepanel.js', 'Bridge/README.md']) {
+    const { calls, client } = gateClient({
+      files: () => [{ filename }],
+      gateChanges: treeGateChanges([treeFile(filename)], [treeFile(filename, SHA)]),
+      jobs: () => [job({ ...contract().docsChecks[0], id: 99, conclusion: 'success', steps: 3, runId: 2 })],
+      checkRunCount: () => contract().docsChecks.length,
+    });
+    const normal = runMerge(['12'], { client, io: capture().io });
+    assert.equal(normal.ok, false, filename);
+    assert.equal(normal.merged, false, filename);
+    assert.equal(normal.blockers[0]?.code, 'ci-inputs-changed', filename);
+    const reviewed = runMerge(['12', '--bootstrap', `${BASE}:${SHA}`], { client, io: capture().io });
+    assert.equal(reviewed.ok, false, filename);
+    assert.equal(reviewed.merged, false, filename);
+    assert.equal(reviewed.blockers[0]?.code, 'no-unchanged-checks', filename);
+    assert.deepEqual(calls, [], filename);
+  }
 });
 
 function installFiles() {
