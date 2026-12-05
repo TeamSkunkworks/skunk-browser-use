@@ -62,6 +62,17 @@ function matchListItem(line) {
   };
 }
 
+function hasClosingBackticks(s, from, run) {
+  for (let j = from; j < s.length; j++) {
+    if (s[j] !== '`') continue;
+    let m = 1;
+    while (s[j + m] === '`') m++;
+    if (m === run) return true;
+    j += m - 1;
+  }
+  return false;
+}
+
 function splitRow(line) {
   let s = line.trim();
   if (s.startsWith('|')) s = s.slice(1);
@@ -80,8 +91,11 @@ function splitRow(line) {
     } else if (c === '`') {
       let run = 1;
       while (s[i + run] === '`') run++;
-      if (!codeRun) codeRun = run;
-      else if (run === codeRun) codeRun = 0;
+      if (!codeRun) {
+        if (hasClosingBackticks(s, i + run, run)) codeRun = run;
+      } else if (run === codeRun) {
+        codeRun = 0;
+      }
       cell += '`'.repeat(run);
       i += run - 1;
     } else if (c === '|' && !codeRun) {
