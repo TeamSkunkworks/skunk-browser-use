@@ -52,4 +52,4 @@ jobs:
         run: node scripts/check-docs.js
 
       - name: Check docs workflow contracts
-        run: node --test test/test-check-docs.js test/test-workflow-pinning.js
+        run: node --test test/test-check-docs.js test/test-workflow-pinning.js test/test-merge-pr.js

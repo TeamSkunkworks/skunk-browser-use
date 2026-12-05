@@ -582,14 +582,84 @@ npm run test:chromium
 
 - PR에서는 같은 워크플로의 이전 실행만 새 커밋으로 취소합니다. `CI`와 `Docs`는 동시 실행 그룹이 달라서 한쪽이 다른 쪽을 취소하지 않습니다. `main` 푸시는 다음 푸시가 와도 진행 중인 실행을 취소하지 않습니다. GitHub concurrency 그룹에는 대기 실행이 하나만 유지되므로 모든 main 커밋의 실행을 보장하지는 않습니다.
 - `.github/workflows/ci.yml`의 `paths`에 있는 파일이 바뀌면 `lint`, `test (24)`, `test-windows`가 돕니다. 그 밖 파일만 바뀌면 이 세 검사는 시작되지 않고, `docs` 검사가 마크다운의 상대 링크와 코드 펜스를 확인합니다. 둘 다 바뀌면 네 검사가 모두 돕니다.
-- 비공개 저장소를 유지하고, 공개 전환이나 Pro 플랜 변경 전까지 필수 상태 검사 대신 아래 절차로 머지합니다. 실패·취소·대기 중인 검사는 머지하지 않습니다. 실행된 단계가 없이 끝난 실패(결제·지출 한도 문제로 작업이 시작되지 않은 경우)도 실패로 보고 머지하지 않습니다. 검사가 하나도 보고되지 않으면(`gh pr checks`가 `no checks reported`) 머지하지 않습니다.
+- 비공개 저장소에서는 브랜치 보호로 필수 검사를 강제할 수 없습니다. 머지는 `main`의 검사기를 임시 파일로 받아 `node`로 직접 실행합니다. `npm run merge`는 `package.json`의 `premerge`와 `merge` 스크립트를 먼저 실행하므로 사용하지 않습니다.
+
+아래 명령은 PR 체크아웃 밖의 디렉터리에서 실행하세요. `REPO`에는 PR의 대상 저장소를 지정하고, 반드시 그 저장소의 신뢰하는 `main`에서 검사기를 받으세요. PR 브랜치·HEAD·로컬 복사본으로 바꾸면 안 됩니다.
 
 ```bash
-gh pr checks <PR번호> --watch &&
-gh pr merge <PR번호> --squash --match-head-commit <검증한_HEAD_SHA>
+PR_NUMBER=1501
+REPO=ImKunYoung/browser-use-extention
+tmpdir=$(mktemp -d)
+trap 'rm -rf "$tmpdir"' EXIT
+if ! gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/scripts/merge-pr.js?ref=main" > "$tmpdir/merge-pr.mjs"; then
+  echo "main 검사기를 내려받지 못했습니다. 파일이 없다면 README의 최초 설치 절차를 따르세요." >&2
+  exit 1
+fi
+if [ ! -s "$tmpdir/merge-pr.mjs" ]; then
+  echo "main 검사기가 비어 있습니다." >&2
+  exit 1
+fi
+node "$tmpdir/merge-pr.mjs" "$PR_NUMBER" --repo "$REPO"
 ```
 
-검사 전에 `gh pr view <PR번호> --json headRefOid --jq .headRefOid`로 HEAD SHA를 기록합니다. `paths`에 있는 파일이 바뀌었으면 그 HEAD의 `lint`, `test (24)`, `test-windows`가 통과했는지 확인하고, 그 밖 파일만 바뀌었으면 `docs`가 통과했는지 확인합니다. 둘 다 바뀌었으면 네 검사를 모두 확인합니다. 검사 중 새 커밋이 올라오면 새 HEAD로 다시 검사합니다. 머지 후에는 `paths`에 있는 파일이 바뀌었으면 `gh run list --branch main --workflow CI --event push`, 그 밖 파일만 바뀌었으면 `gh run list --branch main --workflow Docs --event push`로 실행을 확인하고, 연속된 main 실행이 통과했는지 기록합니다.
+확인만 하려면 마지막 `node` 명령에 `--dry-run`을 붙입니다. 머지하지 않습니다. Windows PowerShell에서는 아래처럼 `%TEMP%`에 저장하고 직접 실행합니다. main 검사기는 임시 파일로 실행하므로 작업 트리의 `package.json`이나 검사기 복사본에 의존하지 않습니다.
+
+```powershell
+$PR_NUMBER = 1501
+$REPO = 'ImKunYoung/browser-use-extention'
+$script = Join-Path $env:TEMP ("merge-pr-" + [guid]::NewGuid().ToString() + ".mjs")
+try {
+  $source = gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/scripts/merge-pr.js?ref=main"
+  if ($LASTEXITCODE -ne 0) { throw "main 검사기를 내려받지 못했습니다. 파일이 없다면 README의 최초 설치 절차를 따르세요." }
+  $text = ($source -join "`n") + "`n"
+  if ([string]::IsNullOrWhiteSpace($text)) { throw "main 검사기가 비어 있습니다." }
+  [IO.File]::WriteAllText($script, $text, [Text.UTF8Encoding]::new($false))
+  node $script $PR_NUMBER --repo $REPO
+  if ($LASTEXITCODE -ne 0) { throw "머지 확인에 실패했습니다." }
+} finally {
+  Remove-Item $script -Force -ErrorAction SilentlyContinue
+}
+```
+
+다음 중 하나라도 있으면 머지하지 않습니다.
+
+- 이 HEAD에 검사가 하나도 없습니다. `gh pr checks`가 `no checks reported`로 끝나는 경우와 같습니다.
+- 필요한 검사가 없거나 성공이 아닙니다.
+- 성공으로 끝난 작업이라도 `started_at`이 있고 `conclusion`이 `success`인 단계가 하나 이상 있어야 합니다. 모든 단계를 건너뛰었거나, 결제 실패나 지출 한도로 러너가 시작되지 않았거나, 단계 정보를 확인할 수 없으면 머지하지 않습니다.
+- 필요한 검사의 마지막 실행이 대기 중이거나 취소되었습니다. 워크플로 파일마다 생성 시각이 가장 늦은 실행만 보고, 시각이 같으면 run ID가 큰 실행을 봅니다. 같은 run ID 안에서는 재시도 횟수가 큰 실행을 봅니다. 이전 실행이 대기 중이거나 나중에 끝나도 그 결과로 머지를 결정하지 않습니다. 끝날 때까지 기다리지 않고 멈춥니다. 검사가 끝난 뒤에 명령을 다시 실행하세요.
+- 검사 후 머지 직전에 HEAD와 필요한 검사 상태를 다시 확인합니다. HEAD가 바뀌었거나 필요한 검사가 모두 성공 상태가 아니면 머지하지 않습니다.
+- 머지 직전 재조회에서 base 커밋 변경을 확인했습니다. 이 재조회와 GitHub의 머지 요청 처리 사이에 base 변경이나 새 검사 실행이 발생하는 경쟁은 막지 못합니다.
+- CI나 Docs의 신뢰 입력이 base 커밋과 다르거나 두 커밋의 전체 파일 트리를 확인할 수 없습니다.
+- HEAD의 `scripts/merge-pr.js`가 base 커밋과 다릅니다. 작업 트리의 검사기로 바로 머지하지 않습니다.
+- `package.json`의 merge 진입점이 base 커밋과 다릅니다. 바뀐 진입점으로 머지하지 않습니다.
+
+필요한 검사는 PR의 base 커밋에 있는 워크플로에서 읽습니다. `paths`에 걸린 파일이 바뀌면 `lint`, `test (24)`, `test-windows`이고, 그 밖 파일만 바뀌면 `docs`입니다. 둘 다 바뀌면 네 검사입니다. PR HEAD의 워크플로로 필수 검사를 줄이거나 바꾸지 않습니다. 표시 이름이 `CI`나 `Docs`인 다른 파일의 성공은 그 검사로 보지 않습니다. 실행이 `.github/workflows/ci.yml` 또는 `.github/workflows/docs.yml`에서 나왔는지 파일 경로로 확인합니다.
+
+검사기는 base와 HEAD의 Git 파일 트리에서 파일 내용과 모드를 비교합니다. PR 변경 목록에 없는 차이도 확인하며, 파일 추가·삭제·이름 변경도 잡습니다. CI는 `.github/**`, `package.json` 전체(의존성·설치 훅 포함), `package-lock.json`, `npm-shrinkwrap.json`, `.npmrc`, 그리고 워크플로와 npm 명령이 직접 또는 간접으로 사용하는 저장소 파일을 신뢰 입력으로 봅니다. 실행 경로를 놓치지 않도록 변경 파일 중 문서로만 쓰는 일반 `.md` 파일만 제외합니다. `.github/`, `bridge/`, `extension/`, `scripts/`, `test/`, `node_modules/` 아래의 Markdown과 실행 가능 파일·심볼릭 링크는 이 예외에 속하지 않습니다. Docs도 같은 입력을 확인하되, 별도 워크플로인 `.github/workflows/ci.yml` 변경만으로 Docs 성공을 무효로 보지는 않습니다.
+
+신뢰 입력이 바뀌면 일반 명령은 머지하지 않습니다. 차이를 직접 검토하고 base·HEAD SHA를 확인한 뒤, 위 다운로드 절차는 그대로 두고 `node` 명령 끝에 아래 인자를 붙이세요. 검사기는 PR HEAD 파일을 비교용 데이터로만 읽고 실행하지 않습니다. `--bootstrap`을 써도 입력이 바뀐 검사의 성공은 인정하지 않으며, 입력이 그대로인 필수 검사가 하나 이상 남아 있고 그 검사들이 모두 통과해야 합니다. 남는 검사가 없다면 자동 머지를 중단하므로 저장소 관리자가 검토한 SHA에서 별도로 검증해야 합니다. 검토한 SHA와 조회한 SHA가 다르면 머지하지 않습니다.
+
+- Bash: `--bootstrap "$BASE_SHA:$HEAD_SHA"`
+- PowerShell: `--bootstrap "${BASE_SHA}:$HEAD_SHA"`
+
+#### 최초 설치
+
+`main`이나 PR의 base에 검사기가 없으면 자동 bootstrap을 사용할 수 없습니다. 저장소 관리자가 다음 절차를 직접 진행하세요.
+
+1. GitHub에서 대상 저장소, base·HEAD SHA, 전체 diff를 확인합니다. 검사기와 머지 진입점뿐 아니라 워크플로, npm 설정·의존성·설치 훅, 검사 실행 경로 변경도 검토합니다.
+2. 검토한 HEAD에서 필요한 GitHub 검사가 실제로 실행되어 통과했고 PR 충돌이 없는지 확인합니다. 추가 로컬 검증이 필요하면 GitHub 자격 증명과 사용자 환경을 공유하지 않는 별도 환경에서 실행합니다. 검사 결과가 없거나 실패했거나 충돌이 있으면 머지하지 않습니다.
+3. 머지 직전에 base·HEAD가 그대로인지 다시 확인하고, 위 조건을 모두 충족한 경우에만 저장소 관리자가 GitHub 웹에서 직접 squash 머지합니다. 이후에는 `main`에서 받은 검사기를 사용합니다.
+
+한계: 마지막 base 조회와 GitHub의 `gh pr merge` 요청은 원자적이지 않습니다. 재조회 직후 base가 바뀌면 새 base에 머지될 수 있습니다. 마지막 CI 작업 조회도 머지 요청과 원자적이지 않습니다. 조회 직후 같은 HEAD에서 재실행이 시작되면 `--match-head-commit`은 HEAD만 고정하므로 이전 실행의 성공을 근거로 머지될 수 있습니다. 이 경합까지 막으려면 GitHub가 머지 시점에 필수 검사를 강제하거나 merge queue에서 검사해야 합니다. 현재 플랜에서는 이를 설정으로 강제할 수 없습니다. 또 GitHub 웹의 Merge 버튼이나 `gh pr merge`를 직접 호출하면 검사 자체를 건너뛸 수 있습니다. 위 최초 설치 절차 외에는 이 경로를 사용하지 마세요.
+
+머지 명령이 성공해도 GitHub에서 검사한 HEAD가 실제로 머지됐는지 확인한 뒤에만 완료를 알립니다. PR이 merge queue에 있거나 머지 완료를 확인하지 못하면 종료 코드 `1`을 반환합니다. 명령을 다시 실행하기 전에 GitHub에서 PR 상태를 확인하세요.
+
+호스티드 러너가 단계를 실행하려면 GitHub의 Billing & plans에서 결제 수단과 지출 한도를 복구해야 합니다. 복구 전에는 위 명령도 0단계 실패로 머지를 막습니다. 복구 뒤에는 코드와 문서가 함께 바뀐 PR과 main 푸시에서 `lint`, `test (24)`, `test-windows`, `docs`가 단계를 실행하고 통과하는지 확인하세요. 머지 후에는 필요한 워크플로의 main 푸시 실행을 확인합니다.
+
+```bash
+gh run list --branch main --workflow CI --event push --limit 5
+gh run list --branch main --workflow Docs --event push --limit 5
+```
 
 ## 라이선스·기여·변경 이력
 
