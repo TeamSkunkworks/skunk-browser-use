@@ -3,6 +3,32 @@ import test from 'node:test';
 import { CdpController } from '../extension/agent/cdp-controller.js';
 import { AgentLoop } from '../extension/agent/agent-loop.js';
 
+test('frame owner script context preserves transformed geometry without fallback', async () => {
+  const ctl = new CdpController();
+  const commandOptions = { deadline: Date.now() + 1000, signal: new AbortController().signal };
+  const calls = [];
+  const frameContext = {
+    x: 12.5,
+    y: -3,
+    scaleX: 1.25,
+    scaleY: 0.75,
+    clip: { left: 10, right: 110, top: -5, bottom: 75, collapsed: false },
+  };
+  ctl.sendCommand = async (_target, method, params, timeoutMs, options) => {
+    calls.push({ method, params, timeoutMs, options });
+    if (method === 'DOM.getFrameOwner') return { backendNodeId: 1 };
+    if (method === 'DOM.resolveNode') return { object: { objectId: 'owner' } };
+    if (method === 'Runtime.callFunctionOn') return { result: { value: frameContext } };
+    return {};
+  };
+
+  const local = await ctl.localFrameContext({ tabId: 1 }, 'inner', commandOptions);
+
+  assert.deepEqual(local, frameContext);
+  assert.ok(calls.some((call) => call.method === 'Runtime.callFunctionOn' && call.params.returnByValue));
+  assert.ok(!calls.some((call) => call.method === 'DOM.getBoxModel'));
+  assert.ok(calls.every((call) => call.options === commandOptions));
+});
 for (const failure of ['DOM.resolveNode', 'Runtime.callFunctionOn', 'missing clip']) {
   test(`frame geometry fallback preserves its box and parent clip after ${failure}`, async () => {
     const ctl = new CdpController();

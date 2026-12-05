@@ -1,3 +1,12 @@
+function installEarlyActivationListeners() {
+  if (globalThis.agyMcpEarlyGuardInstalled) return;
+  globalThis.agyMcpEarlyGuardInstalled = true;
+  for (const type of ['click', 'auxclick', 'dblclick', 'contextmenu', 'submit', 'keydown']) {
+    window.addEventListener(type, (event) => globalThis.agyMcpActivation?.onEvent?.(event), true);
+  }
+  window.navigation?.addEventListener('navigate', (event) => globalThis.agyMcpActivation?.onNavigate?.(event), true);
+}
+
 function installActivationGuard(hosts) {
   const allowed = (value) => {
     try {
@@ -14,7 +23,11 @@ function installActivationGuard(hosts) {
   globalThis.agyMcpActivation?.stop();
   const controller = new AbortController();
   const capture = { capture: true, signal: controller.signal };
-  const state = { blocked: false, stop: () => controller.abort() };
+  const state = {
+    blocked: false,
+    handled: new WeakSet(),
+    stop: () => controller.abort(),
+  };
   globalThis.agyMcpActivation = state;
   const block = (event) => {
     state.blocked = true;
@@ -22,13 +35,12 @@ function installActivationGuard(hosts) {
     event.stopImmediatePropagation();
   };
   const baseTarget = () => document.querySelector('base[target]')?.getAttribute('target');
-  for (const type of ['click', 'auxclick', 'dblclick', 'contextmenu']) {
-    window.addEventListener(type, (event) => {
-      if (!state.cancelMouseActivation) return;
-      event.preventDefault();
-      event.stopImmediatePropagation();
-    }, capture);
-  }
+  const cancelMouse = (event) => {
+    if (!state.cancelMouseActivation) return false;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    return true;
+  };
   const click = (event) => {
     if (!allowedSource()) return block(event);
     const link = event.composedPath().find((node) => node instanceof Element && node.matches('a[href], area[href], a[*|href]'));
@@ -38,8 +50,6 @@ function installActivationGuard(hosts) {
     if (href === null || !allowed(href) || !allowedTarget(target)
       || event.button === 1 || event.ctrlKey || event.metaKey || event.shiftKey || link.hasAttribute('download')) block(event);
   };
-  window.addEventListener('click', click, capture);
-  window.addEventListener('auxclick', click, capture);
   const submit = (event) => {
     const form = event.target;
     const submitter = event.submitter;
@@ -50,20 +60,36 @@ function installActivationGuard(hosts) {
     const action = submitter?.getAttribute('formaction') ?? form.getAttribute('action');
     if (!allowed(action || location.href) || !allowedTarget(target)) block(event);
   };
-  window.addEventListener('submit', submit, capture);
+  const keydown = (event) => {
+    if (event.key === 'Enter' && !allowedSource()) block(event);
+  };
+  const navigate = (event) => {
+    if (state.handled.has(event)) return;
+    state.handled.add(event);
+    if (!allowedSource() || !allowed(event.destination.url)) block(event);
+  };
+  state.onEvent = (event) => {
+    if (state.handled.has(event)) return;
+    state.handled.add(event);
+    if (['click', 'auxclick', 'dblclick', 'contextmenu'].includes(event.type) && cancelMouse(event)) return;
+    if (event.type === 'click' || event.type === 'auxclick') click(event);
+    else if (event.type === 'submit') submit(event);
+    else if (event.type === 'keydown') keydown(event);
+  };
+  state.onNavigate = navigate;
+  for (const type of ['click', 'auxclick', 'dblclick', 'contextmenu', 'submit', 'keydown']) {
+    window.addEventListener(type, state.onEvent, capture);
+  }
+  window.navigation.addEventListener('navigate', navigate, capture);
   for (const [type, check] of [['click', click], ['auxclick', click], ['submit', submit]]) {
     window.addEventListener(type, (event) => {
       if (!event.defaultPrevented) check(event);
     }, { signal: controller.signal });
   }
-  window.addEventListener('keydown', (event) => {
-    if (event.key === 'Enter' && !allowedSource()) block(event);
-  }, capture);
-  window.navigation.addEventListener('navigate', (event) => {
-    if (!allowedSource() || !allowed(event.destination.url)) block(event);
-  }, capture);
   return true;
 }
+
+export const EARLY_MCP_ACTIVATION_GUARD = `(${installEarlyActivationListeners})()`;
 
 export function buildMcpActivationGuard(hosts) {
   return `(${installActivationGuard})(${JSON.stringify(hosts)})`;

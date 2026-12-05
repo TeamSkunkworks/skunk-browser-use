@@ -164,6 +164,30 @@ test('wait hidden requires both text and ref to be hidden', async (t) => {
   assert.deepEqual(await ctl.waitFor(1, conditions), { ok: true, detail: 'hidden' });
 });
 
+test('wait hidden does not succeed when the child frame tree is unavailable', async (t) => {
+  const { ctl } = harness(t, (call) => {
+    if (call.method === 'Page.getFrameTree') {
+      chrome.runtime.lastError = { message: 'frame tree unavailable' };
+      call.callback();
+      delete chrome.runtime.lastError;
+    } else {
+      reply(call);
+    }
+  });
+  ctl.scopeFor = async (target) => ({ target, contextId: undefined });
+
+  assert.deepEqual(await ctl.textInChildFrames({ tabId: 1 }, 'Ready'), {
+    present: false,
+    unread: [],
+    uncertainBlankCount: 0,
+    frameTreeUnavailable: true,
+  });
+  assert.deepEqual(
+    await ctl.waitFor(1, { text: 'Ready', state: 'hidden', timeoutMs: 200 }),
+    { ok: false, reason: 'timeout' },
+  );
+});
+
 test('wait matches the top-level URL and a child-frame ref', async (t) => {
   const { ctl } = harness(t, (call) => {
     if (call.method !== 'Runtime.evaluate') return reply(call);

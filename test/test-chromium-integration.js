@@ -948,7 +948,7 @@ function installChromeDebuggerShim(session, context = null) {
       const popupSession = await context.newCDPSession(popupPage).catch(() => null);
       if (!popupSession) return;
       const popupTabId = nextTabId++;
-      tabs.set(popupTabId, { id: popupTabId, openerTabId: TAB_ID, session: popupSession, attached: false });
+      tabs.set(popupTabId, { id: popupTabId, openerTabId: TAB_ID, session: popupSession, attached: false, page: popupPage });
       attachSessionEvents(popupTabId, popupSession);
       popupPage.on('close', () => {
         tabs.delete(popupTabId);
@@ -963,6 +963,12 @@ function installChromeDebuggerShim(session, context = null) {
     tabs: {
       query: async () => [...tabs.values()].map(({ id, openerTabId }) => ({ id, openerTabId })),
       get: async (id) => (tabs.has(id) ? { id, openerTabId: tabs.get(id).openerTabId } : null),
+      remove: async (id) => {
+        const entry = tabs.get(id);
+        if (!entry) return;
+        tabs.delete(id);
+        if (entry.page && !entry.page.isClosed()) await entry.page.close().catch(() => {});
+      },
       onCreated: {
         addListener: (listener) => tabCreatedListeners.add(listener),
         removeListener: (listener) => tabCreatedListeners.delete(listener),
@@ -1583,6 +1589,94 @@ run('MCP blocks a delayed document redirect to a disallowed host', () =>
     const failed = page.waitForEvent('requestfailed', { predicate: (request) => request.isNavigationRequest(), timeout: COMMAND_TIMEOUT_MS });
     const [request] = await Promise.all([failed, loop.executeAction({ action: 'click', ref: link.ref }, link)]);
     assert.match(request.failure()?.errorText, /ERR_BLOCKED_BY_CLIENT/);
+  }));
+
+run('MCP blocks popup targets and stopImmediatePropagation popup bypasses before reaching disallowed redirects', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    const outsideRequests = [];
+    page.context().on('request', (request) => {
+      if (new URL(request.url()).hostname === 'localhost') outsideRequests.push(request.url());
+    });
+    const loop = restrictedGoalLoop(page, ctl);
+    const pagesBefore = page.context().pages().length;
+
+    await page.setContent(`
+      <a id="blank-link" target="_blank" href="/mcp-delayed-redirect">Open</a>
+      <form target="_blank" action="/mcp-delayed-redirect">
+        <button id="blank-submit" type="submit">Submit</button>
+      </form>`);
+    let snapshot = await ctl.takeSnapshot(TAB_ID);
+    const blankLink = snapshot.interactiveElements.find((el) => el.id === 'blank-link');
+    const blankSubmit = snapshot.interactiveElements.find((el) => el.id === 'blank-submit');
+    assert.deepEqual(await loop.executeAction({ action: 'click', ref: blankLink.ref }, blankLink),
+      { ok: false, reason: 'mcp_host_not_allowed' });
+    assert.deepEqual(await loop.executeAction({ action: 'click', ref: blankSubmit.ref }, blankSubmit),
+      { ok: false, reason: 'mcp_host_not_allowed' });
+
+    const html = '<script>window.addEventListener("click", (e) => { e.stopImmediatePropagation(); const link = document.getElementById("link"); link.target = "_blank"; }, true);</script><a id="link" href="/mcp-delayed-redirect">Go</a>';
+    await page.route('**/mcp-stop-prop-popup', (route) => route.fulfill({ contentType: 'text/html', body: html }));
+    await page.goto(`${base}/mcp-stop-prop-popup`);
+    snapshot = await ctl.takeSnapshot(TAB_ID);
+    const navigatedLink = snapshot.interactiveElements.find((el) => el.id === 'link');
+    assert.deepEqual(await loop.executeAction({ action: 'click', ref: navigatedLink.ref }, navigatedLink),
+      { ok: false, reason: 'mcp_host_not_allowed' });
+
+    await page.setContent(`
+      <a id="setcontent-link" href="/mcp-delayed-redirect">Go</a>
+      <script>
+        window.addEventListener('click', (event) => {
+          event.stopImmediatePropagation();
+          document.getElementById('setcontent-link').target = '_blank';
+        }, true);
+      </script>`);
+    snapshot = await ctl.takeSnapshot(TAB_ID);
+    const setContentLink = snapshot.interactiveElements.find((el) => el.id === 'setcontent-link');
+    assert.deepEqual(await loop.executeAction({ action: 'click', ref: setContentLink.ref }, setContentLink),
+      { ok: false, reason: 'mcp_host_not_allowed' });
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.equal(page.context().pages().length, pagesBefore);
+    assert.deepEqual(outsideRequests, []);
+  }));
+
+run('MCP plain type and form_input block typing or editing when the tab navigates to a disallowed origin after pre-check', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    const outsideBase = base.replace('127.0.0.1', 'localhost');
+    const outsideHtml = `
+      <input id="field" data-agy-ref="1" value="initial">
+      <select id="picker" data-agy-ref="2"><option value="a">A</option><option value="b">B</option></select>
+      <input id="agree" type="checkbox" data-agy-ref="3">`;
+    await page.route('**/mcp-outside-form', (route) => route.fulfill({ contentType: 'text/html', body: outsideHtml }));
+    for (const action of [
+      { action: 'type', ref: 1, text: 'pasted-secret' },
+      { action: 'form_input', ref: 1, text: 'pasted-secret' },
+      { action: 'form_input', ref: 2, option: 'b' },
+      { action: 'form_input', ref: 3, checked: true },
+    ]) {
+      await ctl.sendCommand({ tabId: TAB_ID }, 'Fetch.disable').catch(() => {});
+      delete ctl.session.mcpNavigation;
+      await page.goto(`${base}/quiet`);
+      await page.setContent(`
+        <input id="field" data-agy-ref="1" value="initial">
+        <select id="picker" data-agy-ref="2"><option value="a">A</option><option value="b">B</option></select>
+        <input id="agree" type="checkbox" data-agy-ref="3">`);
+      const loop = restrictedGoalLoop(page, ctl);
+      const snapshot = await ctl.takeSnapshot(TAB_ID);
+      const target = snapshot.interactiveElements.find((el) => el.ref === action.ref);
+      const origWithPolicy = ctl.withMcpActivationPolicy.bind(ctl);
+      ctl.withMcpActivationPolicy = async (tabId, hosts, work) => {
+        await page.goto(`${outsideBase}/mcp-outside-form`);
+        return origWithPolicy(tabId, hosts, work);
+      };
+      try {
+        const result = await loop.executeAction(action, target);
+        assert.deepEqual(result, { ok: false, reason: 'mcp_host_not_allowed' }, JSON.stringify(action));
+      } finally {
+        ctl.withMcpActivationPolicy = origWithPolicy;
+      }
+      assert.equal(await page.locator('#field').inputValue(), 'initial');
+      assert.equal(await page.locator('#picker').inputValue(), 'a');
+      assert.equal(await page.locator('#agree').isChecked(), false);
+    }
   }));
 
 run('MCP type with Enter blocks a default submitter changed during keydown', () =>

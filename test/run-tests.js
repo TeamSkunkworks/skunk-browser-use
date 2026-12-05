@@ -8623,7 +8623,14 @@ async function testObservationGaps() {
   cdp.evaluate = async () => {
     evalAttempts += 1;
     if (evalAttempts === 1) throw new Error('Cannot find context with specified id');
-    return { ok: true, source: 'body', controls: [], links: [] };
+    return {
+      ok: true,
+      searchable: true,
+      fields: [{ ref: 1, hidden: false, label: 'Search' }],
+      source: 'body',
+      controls: [],
+      links: [],
+    };
   };
   const recoveredSearch = await cdp.findSearch(12);
   assert.strictEqual(recoveredSearch.ok, true);
@@ -15223,6 +15230,7 @@ async function testShortcutPlaceholdersSaveAndRunnerRendering() {
       locks: null,
       submit: async (prompt, opts) => {
         calls.push({ prompt, replayPath: opts.replayPath });
+        opts.onAccepted();
         opts.onStarted();
       },
     });
@@ -15309,6 +15317,7 @@ async function testTokenBudgetStoredAndPassedToScheduledRun() {
           maxTokens: opts.maxTokens,
           hasMaxTokens: Object.hasOwn(opts, 'maxTokens'),
         });
+        opts.onAccepted();
         opts.onStarted();
       },
     });
@@ -15377,6 +15386,7 @@ async function testCloseTabsOnSuccessStoredAndPassedToScheduledRun() {
           closeTabsOnSuccess: opts.closeTabsOnSuccess,
           hasCloseTabs: Object.hasOwn(opts, 'closeTabsOnSuccess'),
         });
+        opts.onAccepted();
         opts.onStarted();
       },
     });
@@ -15437,6 +15447,7 @@ async function testScheduledRunStartsBeforeMark() {
 
     const runner = createScheduledRunner({
       submit: async (prompt, opts) => {
+        opts.onAccepted();
         opts.onStarted();
         startedCalled = true;
         await runGate;
@@ -15615,7 +15626,13 @@ async function testScheduledRunOnlyExecutedOnceWithMultiplePanels() {
       postMessage(msg) {
         Promise.resolve().then(() => {
           behavior(msg, (reply) => {
-            for (const fn of [...messageListeners]) fn(reply);
+            const response = {
+              type: 'SCHEDULED_RUN_RESPONSE',
+              shortcutId: msg.shortcut.id,
+              occurrenceTimestamp: msg.shortcut.occurrenceTimestamp,
+              ...reply,
+            };
+            for (const fn of [...messageListeners]) fn(response);
           });
         });
       },
@@ -15829,6 +15846,7 @@ async function testScheduledRunLockPreventsConcurrentExecution() {
   const runner1 = createScheduledRunner({
     locks: mockLocks,
     submit: async (prompt, opts) => {
+      opts.onAccepted();
       opts.onStarted();
       runCount += 1;
       await barrier;
@@ -15839,6 +15857,7 @@ async function testScheduledRunLockPreventsConcurrentExecution() {
   const runner2 = createScheduledRunner({
     locks: mockLocks,
     submit: async (prompt, opts) => {
+      opts.onAccepted();
       opts.onStarted();
       runCount += 1;
       return true;
@@ -20985,8 +21004,8 @@ async function testChildFrameResolutionBudgetAndOrder() {
   await hungSnapshotCtl.ctl.collectChildFrames({ tabId: 10 }, hungSnapshot);
   const hungDuration = Date.now() - hungStart;
   assert.ok(hungDuration < 2500, `hung snapshot took ${hungDuration}ms, expected bounded by the frame budget`);
-  assert.deepStrictEqual(hungSnapshot.interactiveElements.map((el) => el.text), ['ctx-2']);
-  assert.deepStrictEqual(hungSnapshot.unreadFrames, ['https://frame-1.example/']);
+  assert.deepStrictEqual(hungSnapshot.interactiveElements.map((el) => el.text), []);
+  assert.deepStrictEqual(hungSnapshot.unreadFrames, ['https://frame-1.example/', 'https://frame-2.example/']);
 
   const roundsCtl = makeCtl({ ids: ['frame-1', 'frame-2'] });
   roundsCtl.ctl.evaluate = async (evalTarget, expression, { contextId } = {}) => {
@@ -21006,7 +21025,8 @@ async function testChildFrameResolutionBudgetAndOrder() {
     return { ok: true, listed: true, blocked: false, text: `found in ${contextId}` };
   };
   const slowMatch = await slowFind.ctl.findInChildFrames({ tabId: 12 }, 'mock-find-script');
-  assert.strictEqual(slowMatch?.text, 'found in 1');
+  assert.strictEqual(slowMatch?.ok, false);
+  assert.deepStrictEqual(slowMatch?.unreadFrames, ['https://frame-1.example/', 'https://frame-2.example/']);
 
   console.log('OK Child frame resolution honors the time budget and concurrency cap, and keeps tree order verified.');
 }

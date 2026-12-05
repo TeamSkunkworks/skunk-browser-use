@@ -6,7 +6,7 @@ import { ACTION_RESULT_CAP, capTextOnce, clampInt, clipText, countPdfPages, DOWN
 import { MODEL_SCREEN_JPEG_QUALITY, MODEL_SCREEN_MAX_SIDE, modelScreenFrameFits } from './screen-capture.js';
 import { createSecretVault, isSecretAllowedForUrl } from '../secret-values.js';
 import { mcpGoalHostAllowed } from '../mcp-policy.js';
-import { buildMcpActivationGuard, CANCEL_MCP_MOUSE_ACTIVATION, STOP_MCP_ACTIVATION_GUARD } from './page-scripts/mcp-activation.js';
+import { buildMcpActivationGuard, CANCEL_MCP_MOUSE_ACTIVATION, EARLY_MCP_ACTIVATION_GUARD, STOP_MCP_ACTIVATION_GUARD } from './page-scripts/mcp-activation.js';
 import { buildResolveAndClickScript, buildHoverScript } from './page-scripts/click.js';
 import { buildFocusAndSelectScript, buildCommitValueScript, buildFormInputScript, buildReadValueScript, buildSettledReadValueScript, buildTypedTextCheckScript, normalizeInputTextForTag } from './page-scripts/input.js';
 import { buildFindScript, buildReadTextScript, buildExtractTableScript, buildFindSearchScript } from './page-scripts/read.js';
@@ -346,13 +346,12 @@ function blankFrameNonEmptyExpression() {
   return `((${isNonEmptyFrameDoc.toString()})(document))`;
 }
 
-function withTimeBudget(task, ms) {
-  if (!ms) return task;
-  let timer = null;
+function settleBeforeDeadline(task, deadline) {
+  let timer;
   return Promise.race([
-    task,
-    new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error('frame_timeout')), ms);
+    Promise.resolve(task).then((value) => ({ completed: true, value })),
+    new Promise((resolve) => {
+      timer = setTimeout(() => resolve({ completed: false }), Math.max(0, deadline - Date.now()));
     }),
   ]).finally(() => clearTimeout(timer));
 }
@@ -367,6 +366,23 @@ async function runLimited(items, limit, fn) {
     }
   };
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+}
+function createCommandLimiter(limit) {
+  let active = 0;
+  const waiting = [];
+  return {
+    async run(task) {
+      if (active >= limit) await new Promise((resolve) => waiting.push(resolve));
+      else active += 1;
+      try {
+        return await task();
+      } finally {
+        const next = waiting.shift();
+        if (next) next();
+        else active -= 1;
+      }
+    },
+  };
 }
 
 export function formatConsoleRow(row) {
@@ -860,7 +876,10 @@ export function scrubSnapshotOutput(snapshot, secretEntries = [], isolated = fal
     ? snapshot.interactiveElements.map((item) => {
       if (!item || typeof item !== 'object') return item;
       const isolatedField = isolated && (item.tag === 'input' || item.tag === 'textarea');
-      const editableField = item.tag === 'input' || item.tag === 'textarea';
+      const editableField = item.tag === 'input'
+        || item.tag === 'textarea'
+        || item.role === 'textbox'
+        || item.role === 'searchbox';
       const { isSecret, isPassword, isPayment, isIdentity } = item.flags || {};
       const generatedMask = isolatedField && Boolean(isSecret || isPassword || isPayment || isIdentity);
       const scrubField = (text, asValue) => scrub(text, { generatedMask, fieldValue: asValue });
@@ -1148,7 +1167,7 @@ export class CdpController {
         const isMainTab = source.tabId === tabId;
         const isPopupTab = !isMainTab && Boolean(this.popupTabs?.has(source.tabId));
         if (!isMainTab && !isPopupTab) return;
-        if (isMainTab && method === 'Fetch.requestPaused' && session.mcpNavigation) {
+        if ((isMainTab || isPopupTab) && method === 'Fetch.requestPaused' && session.mcpNavigation) {
           const policy = session.mcpNavigation;
           const allowed = params.resourceType === 'Document' && mcpGoalHostAllowed(params.request?.url, policy.hosts);
           if (!allowed) policy.blocked++;
@@ -1156,6 +1175,11 @@ export class CdpController {
           const command = allowed ? 'Fetch.continueRequest' : 'Fetch.failRequest';
           const options = allowed ? { requestId } : { requestId, errorReason: 'BlockedByClient' };
           this.sendCommand(source, command, options, this.commandTimeoutMs, { allowDuringDialog: true }).catch(logIgnored);
+          return;
+        }
+        if (method === 'Page.windowOpen' && session.mcpNavigation && session.mcpActivationScopes) {
+          session.mcpNavigation.blocked++;
+          session.mcpNavigation.pendingBlockedPopups = (session.mcpNavigation.pendingBlockedPopups || 0) + 1;
           return;
         }
         if (method === 'Inspector.targetCrashed') {
@@ -1437,6 +1461,10 @@ export class CdpController {
           if (!isWorker) {
             if (session.mcpNavigation) this.enableMcpNavigation(session.mcpNavigation, child).catch(logIgnored);
             this.sendCommand(child, 'Page.enable').catch(logIgnored);
+            this.sendCommand(child, 'Page.addScriptToEvaluateOnNewDocument', {
+              source: EARLY_MCP_ACTIVATION_GUARD,
+              worldName: 'agy-browser-use',
+            }).catch(logIgnored);
             this.sendCommand(child, 'Target.setAutoAttach', {
               autoAttach: true,
               waitForDebuggerOnStart: false,
@@ -1449,7 +1477,7 @@ export class CdpController {
           const detachedId = params?.sessionId;
           if (detachedId) {
             this.childSessions.delete(detachedId);
-            session.mcpNavigation?.owners.delete(detachedId);
+            session.mcpNavigation?.owners.delete(`${source.tabId ?? tabId}:${detachedId}`);
             this.clearExecutionContextsForSession(detachedId);
             this.clearSessionRequests(detachedId);
             this.clearPendingDialog({ tabId, sessionId: detachedId });
@@ -1479,6 +1507,14 @@ export class CdpController {
           return;
         }
         if (tab.openerTabId === tabId || this.popupTabs?.has(tab.openerTabId)) {
+          if (session.mcpNavigation && (session.mcpActivationScopes || session.mcpNavigation.pendingBlockedPopups > 0)) {
+            if (session.mcpNavigation.pendingBlockedPopups > 0) session.mcpNavigation.pendingBlockedPopups -= 1;
+            else session.mcpNavigation.blocked++;
+            if (typeof chrome !== 'undefined' && typeof chrome.tabs?.remove === 'function') {
+              void ignoreErrorAsync(() => chrome.tabs.remove(tab.id));
+              return;
+            }
+          }
           const initialUrl = tab.url || tab.pendingUrl || '';
           if (initialUrl) this.popupTabUrls?.set(tab.id, initialUrl);
           void this.attachPopupTab(tab.id, tabId, session);
@@ -1495,6 +1531,11 @@ export class CdpController {
     }
 
     await this.sendCommand(target, 'Page.enable').catch(logIgnored);
+    assertActive?.();
+    await this.sendCommand(target, 'Page.addScriptToEvaluateOnNewDocument', {
+      source: EARLY_MCP_ACTIVATION_GUARD,
+      worldName: 'agy-browser-use',
+    }).catch(logIgnored);
     assertActive?.();
     await this.sendCommand(target, 'Runtime.enable').catch(logIgnored);
     assertActive?.();
@@ -1570,6 +1611,12 @@ export class CdpController {
   }
 
   forgetPopupTab(popupTabId) {
+    if (this.session?.mcpNavigation?.owners) {
+      const prefix = `${popupTabId}:`;
+      for (const key of this.session.mcpNavigation.owners.keys()) {
+        if (key.startsWith(prefix)) this.session.mcpNavigation.owners.delete(key);
+      }
+    }
     if (!this.popupTabs?.delete(popupTabId)) return;
     this.popupTabUrls?.delete(popupTabId);
     this.clearPendingDialog({ tabId: popupTabId });
@@ -1616,6 +1663,19 @@ export class CdpController {
       if (attachedByUs) await ignoreErrorAsync(() => chrome.debugger.detach(target));
       return;
     }
+    if (session.mcpNavigation) {
+      const initialUrl = this.popupTabUrls?.get(popupTabId) || '';
+      if (initialUrl && initialUrl !== 'about:blank' && !mcpGoalHostAllowed(initialUrl, session.mcpNavigation.hosts)) {
+        session.mcpNavigation.blocked++;
+        if (typeof chrome !== 'undefined' && typeof chrome.tabs?.remove === 'function') {
+          void ignoreErrorAsync(() => chrome.tabs.remove(popupTabId));
+        }
+        this.forgetPopupTab(popupTabId);
+        if (attachedByUs) await ignoreErrorAsync(() => chrome.debugger.detach(target));
+        return;
+      }
+      await this.enableMcpNavigation(session.mcpNavigation, target).catch(logIgnored);
+    }
     if (!this.popupTabUrls?.has(popupTabId) && typeof chrome !== 'undefined' && chrome.tabs?.get) {
       void ignoreErrorAsync(() => chrome.tabs.get(popupTabId), null).then((tab) => {
         const tabUrl = tab?.url || tab?.pendingUrl || '';
@@ -1626,9 +1686,12 @@ export class CdpController {
     }
     try {
       await this.sendCommand(target, 'Page.enable');
+      await this.sendCommand(target, 'Page.addScriptToEvaluateOnNewDocument', {
+        source: EARLY_MCP_ACTIVATION_GUARD,
+        worldName: 'agy-browser-use',
+      }).catch(logIgnored);
     } catch (err) {
-      this.popupTabs.delete(popupTabId);
-      this.popupTabUrls?.delete(popupTabId);
+      this.forgetPopupTab(popupTabId);
       if (attachedByUs) await ignoreErrorAsync(() => chrome.debugger.detach(target));
       console.warn('[cdp-controller] popup Page.enable failed:', err?.message || err);
     }
@@ -1874,7 +1937,15 @@ export class CdpController {
     return new Error(method ? `탭 렌더러 충돌: ${method}` : '탭 렌더러 충돌');
   }
 
-  sendCommand(target, method, params = {}, timeoutMs = this.commandTimeoutMs, { deadline, signal, allowDuringDialog } = {}) {
+  sendCommand(target, method, params = {}, timeoutMs = this.commandTimeoutMs, options = {}) {
+    const { commandLimiter } = options;
+    if (commandLimiter) {
+      return commandLimiter.run(() => this.#dispatchCommand(target, method, params, timeoutMs, options));
+    }
+    return this.#dispatchCommand(target, method, params, timeoutMs, options);
+  }
+
+  #dispatchCommand(target, method, params, timeoutMs, { deadline, signal, allowDuringDialog } = {}) {
     return new Promise((resolve, reject) => {
       if (method !== 'IO.close') targetGuards.get(target)?.();
       const remaining = deadline === undefined ? Infinity : deadline - Date.now();
@@ -1961,7 +2032,7 @@ export class CdpController {
     return { ok: true, dialog: true, detail, ...extra };
   }
 
-  async evaluate(target, expression, { userGesture = false, contextId, timeoutMs = this.commandTimeoutMs, deadline, signal } = {}) {
+  async evaluate(target, expression, { userGesture = false, contextId, timeoutMs = this.commandTimeoutMs, deadline, signal, commandLimiter } = {}) {
     const params = {
       expression,
       returnByValue: true,
@@ -1969,7 +2040,7 @@ export class CdpController {
       userGesture,
     };
     if (contextId) params.contextId = contextId;
-    const result = await this.sendCommand(target, 'Runtime.evaluate', params, timeoutMs, { deadline, signal });
+    const result = await this.sendCommand(target, 'Runtime.evaluate', params, timeoutMs, { deadline, signal, commandLimiter });
     if (result?.exceptionDetails) {
       const error = new Error('CDP evaluation error: ' + this.secretVault.redact(JSON.stringify(result.exceptionDetails)));
       error.isEvaluationError = true;
@@ -2129,36 +2200,37 @@ export class CdpController {
     }
   }
 
-  async localFrameContext(target, frameId) {
+  async localFrameContext(target, frameId, commandOptions = {}) {
     const targets = [target, ...Array.from(this.frameSessionsFor(target)?.values() || [])
       .filter((child) => child.type === 'iframe' && child.sessionId !== target.sessionId)
       .map((child) => childTarget(target, child.sessionId))];
     for (const ownerTarget of targets) {
       let owner;
       try {
-        owner = await this.sendCommand(ownerTarget, 'DOM.getFrameOwner', { frameId });
+        owner = await this.sendCommand(ownerTarget, 'DOM.getFrameOwner', { frameId }, undefined, commandOptions);
       } catch {
         continue;
       }
       if (!owner?.backendNodeId) continue;
       let objectId;
       try {
-        const resolved = await this.sendCommand(ownerTarget, 'DOM.resolveNode', { backendNodeId: owner.backendNodeId });
+        const resolved = await this.sendCommand(ownerTarget, 'DOM.resolveNode', { backendNodeId: owner.backendNodeId }, undefined, commandOptions);
         objectId = resolved?.object?.objectId;
         if (objectId) {
           const result = await this.sendCommand(ownerTarget, 'Runtime.callFunctionOn', {
             objectId,
             functionDeclaration: getFrameContextScript(),
             returnByValue: true,
-          });
-          if (!result?.exceptionDetails && result?.result?.value?.clip) return result.result.value;
+          }, undefined, commandOptions);
+          const frameContext = result?.result?.value;
+          if (frameContext?.clip) return frameContext;
         }
       } catch {
       } finally {
-        if (objectId) await ignoreErrorAsync(() => this.sendCommand(ownerTarget, 'Runtime.releaseObject', { objectId }));
+        if (objectId) await ignoreErrorAsync(() => this.sendCommand(ownerTarget, 'Runtime.releaseObject', { objectId }, undefined, commandOptions));
       }
       try {
-        const box = await this.sendCommand(ownerTarget, 'DOM.getBoxModel', { backendNodeId: owner.backendNodeId });
+        const box = await this.sendCommand(ownerTarget, 'DOM.getBoxModel', { backendNodeId: owner.backendNodeId }, undefined, commandOptions);
         const quad = box?.model?.content || box?.model?.border;
         if (quad?.length === 8 && quad.every(Number.isFinite)) {
           return {
@@ -2181,13 +2253,13 @@ export class CdpController {
     return { x: 0, y: 0, clippingUnknown: true };
   }
 
-  frameContext(target, frameId, frameParents, contexts) {
+  frameContext(target, frameId, frameParents, contexts, commandOptions = {}) {
     if (!frameId || frameParents.get(frameId) === '') return Promise.resolve({ x: 0, y: 0 });
     if (contexts.has(frameId)) return contexts.get(frameId);
     const pending = (async () => {
-      const local = await this.localFrameContext(target, frameId);
+      const local = await this.localFrameContext(target, frameId, commandOptions);
       const parentId = frameParents.get(frameId);
-      const parent = parentId ? await this.frameContext(target, parentId, frameParents, contexts) : { x: 0, y: 0 };
+      const parent = parentId ? await this.frameContext(target, parentId, frameParents, contexts, commandOptions) : { x: 0, y: 0 };
       const parentScaleX = parent.scaleX ?? 1;
       const parentScaleY = parent.scaleY ?? 1;
       const scaleX = parentScaleX * (local.scaleX ?? 1);
@@ -2276,15 +2348,26 @@ export class CdpController {
       timeoutMs = 0,
       deadline,
       signal,
+      commandOptions: sharedCommandOptions,
     } = options;
-    const commandOptions = { deadline, signal };
+    const commandOptions = sharedCommandOptions || { deadline, signal };
+    commandOptions.deadline ??= deadline ?? Date.now() + (timeoutMs || FRAME_READ_TIMEOUT_MS);
+    const operationDeadline = commandOptions.deadline;
     const concurrency = clampInt(requestedConcurrency, 1, MAX_CHILD_FRAMES, MAX_FRAME_CONCURRENCY);
 
     let tree = null;
     try {
-      tree = await this.sendCommand(target, 'Page.getFrameTree', {}, this.commandTimeoutMs, commandOptions);
+      const treeResult = await settleBeforeDeadline(
+        this.sendCommand(target, 'Page.getFrameTree', {}, this.commandTimeoutMs, commandOptions),
+        operationDeadline,
+      );
+      if (treeResult.completed) tree = treeResult.value;
+      else commandOptions.deadline = Math.min(commandOptions.deadline, Date.now());
     } catch (err) {
-      if (err?.isDeadlineExceeded || err?.isAborted) throw err;
+      if (commandOptions.signal?.aborted) throw err;
+      if (err?.isDeadlineExceeded || err?.isCommandTimeout) {
+        commandOptions.deadline = Math.min(commandOptions.deadline, Date.now());
+      }
       tree = null;
     }
     const frameParents = new Map();
@@ -2326,7 +2409,7 @@ export class CdpController {
       return cand.frameUrl || cand.frame?.id || cand.child?.sessionId || 'frame';
     };
 
-    const childScope = (sessionId) => ({ target: childTarget(target, sessionId), contextId: undefined });
+    const childScope = (sessionId) => ({ target: childTarget(target, sessionId), contextId: undefined, commandOptions });
 
     const resolveScope = async (cand) => {
       if (cand.type === 'childSession') {
@@ -2355,11 +2438,11 @@ export class CdpController {
         const contextId = world?.executionContextId;
         if (!contextId) throw new Error('no frame context');
         return {
-          scope: { target: cand.target, contextId },
+          scope: { target: cand.target, contextId, commandOptions },
           meta: { frameId: cand.frame.id, sessionId: cand.target.sessionId || '', url: cand.frameUrl, origin: cand.frame.securityOrigin || '', label: labelOf(cand) },
         };
       } catch (err) {
-        if (err?.isDeadlineExceeded || err?.isAborted) throw err;
+        if (err?.isDeadlineExceeded || err?.isCommandTimeout || err?.isAborted) throw err;
         throw new Error('frame not readable');
       }
     };
@@ -2386,13 +2469,17 @@ export class CdpController {
           if (skipBlankVisit) return { skipped: true };
           if (probeOnly) return { ok: false, unread: labelOf(cand), transient: false, capSkipped: true };
         }
-        const value = await visit(scope, meta);
+        const value = await visit(scope, meta, commandOptions);
         return { ok: true, value, scope, meta, isBlank };
       };
       try {
-        return await withTimeBudget(read(), timeoutMs);
+        return await read();
       } catch (err) {
-        if (err?.isDeadlineExceeded || err?.isAborted) throw err;
+        if (commandOptions.signal?.aborted) throw err;
+        if (err?.isCommandTimeout || err?.isDeadlineExceeded) {
+          commandOptions.deadline = Math.min(commandOptions.deadline, Date.now());
+          stopped = true;
+        }
         if (probeBlanks && skipBlankVisit && isBlankCandidate(cand)) {
           return { ok: false, uncertainBlank: true };
         }
@@ -2411,6 +2498,10 @@ export class CdpController {
     let stopped = false;
 
     const pickNext = () => {
+      if (stopped || commandOptions.signal?.aborted || Date.now() >= commandOptions.deadline) {
+        stopped = true;
+        return null;
+      }
       while (nextIndex < rawCandidates.length) {
         const index = nextIndex;
         nextIndex += 1;
@@ -2442,9 +2533,15 @@ export class CdpController {
         if (outcome.value === true) stopped = true;
       }
     };
-    const runWorkers = () => Promise.all(Array.from({
-      length: Math.min(concurrency, rawCandidates.length - nextIndex),
-    }, worker));
+    const runWorkers = async () => {
+      const result = await settleBeforeDeadline(Promise.all(Array.from({
+        length: Math.min(concurrency, rawCandidates.length - nextIndex),
+      }, worker)), operationDeadline);
+      if (!result.completed) {
+        commandOptions.deadline = Math.min(commandOptions.deadline, Date.now());
+        stopped = true;
+      }
+    };
     await runWorkers();
     const initialCount = rawCandidates.length;
     for (let index = 0; index < initialCount; index += 1) {
@@ -2472,7 +2569,7 @@ export class CdpController {
     const unread = [...treeFailures];
     const capSkipped = [];
     const results = [];
-    let hasReadFailure = treeFailures.size > 0;
+    let hasReadFailure = treeFailures.size > 0 || commandOptions.deadline <= Date.now();
     let realCount = 0;
     let blankCount = 0;
     let uncertainBlankCount = 0;
@@ -2519,7 +2616,6 @@ export class CdpController {
         const cand = rawCandidates[index];
         if (!unknownChildUrl(cand) && !matchesCandidate(cand)) continue;
         if (cand.type === 'frame' && sessionFrames.has(cand.frame.id)) continue;
-        if (cand.type === 'frame' && readingFrames.has(cand.frame.id)) continue;
         if (isBlankCandidate(cand) && matchesCandidate(cand)) {
           uncertainBlankCount += 1;
           continue;
@@ -2538,7 +2634,7 @@ export class CdpController {
       const tree = await this.sendCommand(target, 'Page.getFrameTree', {}, timeoutMs || this.commandTimeoutMs, commandOptions);
       return tree?.frameTree || null;
     } catch (err) {
-      if (err?.isDeadlineExceeded || err?.isAborted) throw err;
+      if (err?.isDeadlineExceeded || err?.isCommandTimeout || err?.isAborted) throw err;
       return null;
     }
   }
@@ -2562,7 +2658,7 @@ export class CdpController {
   async discoverCustomRoles(scope) {
     let count;
     try {
-      count = await this.evaluate(scope.target, customRoleCountExpression(), { contextId: scope.contextId });
+      count = await this.frameEvaluate(scope, customRoleCountExpression(), { contextId: scope.contextId });
     } catch (err) {
       if (err?.isDialogOpened || isContextLostError(err)) throw err;
       return { signature: null, matches: [] };
@@ -2582,7 +2678,7 @@ export class CdpController {
     const objectGroup = `agy-custom-element-roles-${crypto.randomUUID()}`;
     let incomplete = false;
     try {
-      const evaluated = await this.sendCommand(scope.target, 'Runtime.evaluate', {
+      const evaluated = await this.frameCommand(scope, 'Runtime.evaluate', {
         expression: `(() => { ${customRolePagePrelude()} return (${collectCustomElements.toString()})(); })()`,
         returnByValue: false,
         objectGroup,
@@ -2591,7 +2687,7 @@ export class CdpController {
       if (evaluated?.exceptionDetails) throw evaluationError(evaluated.exceptionDetails, 'Custom element discovery failed');
       const objectId = evaluated?.result?.objectId;
       if (!objectId) return { signature: '', matches: [] };
-      const properties = await this.sendCommand(scope.target, 'Runtime.getProperties', { objectId, ownProperties: true });
+      const properties = await this.frameCommand(scope, 'Runtime.getProperties', { objectId, ownProperties: true });
       const elements = (properties?.result || []).filter((property) => /^\d+$/.test(property.name) && property.value?.objectId);
       if (!elements.length) return { signature: '', matches: [] };
       const raw = [];
@@ -2599,7 +2695,7 @@ export class CdpController {
       await runLimited(elements, MAX_FRAME_CONCURRENCY, async (property) => {
         const index = Number(property.name);
         try {
-          const tree = await this.sendCommand(scope.target, 'Accessibility.getPartialAXTree', {
+          const tree = await this.frameCommand(scope, 'Accessibility.getPartialAXTree', {
             objectId: property.value.objectId,
             fetchRelatives: false,
           });
@@ -2613,7 +2709,7 @@ export class CdpController {
           backendIds[index] = 0;
         }
       });
-      const filtered = await this.sendCommand(scope.target, 'Runtime.callFunctionOn', {
+      const filtered = await this.frameCommand(scope, 'Runtime.callFunctionOn', {
         objectId,
         functionDeclaration: `function(rawRoles) {
           ${customRolePagePrelude()}
@@ -2634,17 +2730,17 @@ export class CdpController {
       }
       return { signature: incomplete ? null : customRoleSignature(matches), matches };
     } finally {
-      await this.sendCommand(scope.target, 'Runtime.releaseObjectGroup', { objectGroup }).catch(logIgnored);
+      await this.frameCommand(scope, 'Runtime.releaseObjectGroup', { objectGroup }).catch(logIgnored);
     }
   }
 
   async customRoleDocumentIds(scope) {
     const objectGroup = `agy-custom-element-docs-${crypto.randomUUID()}`;
     try {
-      const root = await this.sendCommand(scope.target, 'DOM.getDocument', { depth: 0 });
+      const root = await this.frameCommand(scope, 'DOM.getDocument', { depth: 0 });
       const ids = [];
       if (root?.root?.nodeId) ids.push(root.root.nodeId);
-      const evaluated = await this.sendCommand(scope.target, 'Runtime.evaluate', {
+      const evaluated = await this.frameCommand(scope, 'Runtime.evaluate', {
         expression: `(() => {
           const docs = [];
           const roots = [document];
@@ -2672,15 +2768,15 @@ export class CdpController {
       if (evaluated?.exceptionDetails) throw evaluationError(evaluated.exceptionDetails, 'Frame document discovery failed');
       const objectId = evaluated?.result?.objectId;
       if (!objectId) return ids;
-      const properties = await this.sendCommand(scope.target, 'Runtime.getProperties', { objectId, ownProperties: true });
+      const properties = await this.frameCommand(scope, 'Runtime.getProperties', { objectId, ownProperties: true });
       const docs = (properties?.result || []).filter((property) => /^\d+$/.test(property.name) && property.value?.objectId);
       for (const property of docs) {
-        const requested = await this.sendCommand(scope.target, 'DOM.requestNode', { objectId: property.value.objectId });
+        const requested = await this.frameCommand(scope, 'DOM.requestNode', { objectId: property.value.objectId });
         if (requested?.nodeId) ids.push(requested.nodeId);
       }
       return ids;
     } finally {
-      await this.sendCommand(scope.target, 'Runtime.releaseObjectGroup', { objectGroup }).catch(logIgnored);
+      await this.frameCommand(scope, 'Runtime.releaseObjectGroup', { objectGroup }).catch(logIgnored);
     }
   }
 
@@ -2695,7 +2791,7 @@ export class CdpController {
     let incomplete = false;
     await runLimited(jobs, MAX_FRAME_CONCURRENCY, async (job) => {
       try {
-        const tree = await this.sendCommand(scope.target, 'Accessibility.queryAXTree', {
+        const tree = await this.frameCommand(scope, 'Accessibility.queryAXTree', {
           nodeId: job.nodeId,
           role: job.role,
         });
@@ -2711,7 +2807,7 @@ export class CdpController {
     const matches = [];
     await runLimited([...found.entries()], MAX_FRAME_CONCURRENCY, async ([backendDOMNodeId, axRole]) => {
       try {
-        const described = await this.sendCommand(scope.target, 'DOM.describeNode', { backendNodeId: backendDOMNodeId });
+        const described = await this.frameCommand(scope, 'DOM.describeNode', { backendNodeId: backendDOMNodeId });
         const role = describedCustomRole(described?.node, axRole);
         if (role) matches.push({ backendDOMNodeId, role });
       } catch (err) {
@@ -2725,7 +2821,7 @@ export class CdpController {
   async snapshotWithMatches(scope, options, matches) {
     const active = matches.filter((item) => item.role && item.backendDOMNodeId);
     if (!active.length) {
-      return await this.evaluate(scope.target, getSnapshotScript(options), { contextId: scope.contextId });
+      return await this.frameEvaluate(scope, getSnapshotScript(options), { contextId: scope.contextId });
     }
     const objectGroup = `agy-custom-element-roles-${crypto.randomUUID()}`;
     try {
@@ -2734,7 +2830,7 @@ export class CdpController {
       let incomplete = false;
       for (const item of active) {
         try {
-          const resolved = await this.sendCommand(scope.target, 'DOM.resolveNode', {
+          const resolved = await this.frameCommand(scope, 'DOM.resolveNode', {
             backendNodeId: item.backendDOMNodeId,
             objectGroup,
             ...(scope.contextId ? { executionContextId: scope.contextId } : {}),
@@ -2751,18 +2847,18 @@ export class CdpController {
         }
       }
       if (!nodes.length) {
-        const value = await this.evaluate(scope.target, getSnapshotScript(options), { contextId: scope.contextId });
+        const value = await this.frameEvaluate(scope, getSnapshotScript(options), { contextId: scope.contextId });
         if (value && incomplete) value.customRoleIncomplete = true;
         return value;
       }
-      const holder = await this.sendCommand(scope.target, 'Runtime.evaluate', {
+      const holder = await this.frameCommand(scope, 'Runtime.evaluate', {
         expression: '[]',
         returnByValue: false,
         objectGroup,
         ...(scope.contextId ? { contextId: scope.contextId } : {}),
       });
       if (holder?.exceptionDetails) throw evaluationError(holder.exceptionDetails, 'Custom element snapshot failed');
-      const result = await this.sendCommand(scope.target, 'Runtime.callFunctionOn', {
+      const result = await this.frameCommand(scope, 'Runtime.callFunctionOn', {
         objectId: holder.result.objectId,
         functionDeclaration: [
           'function(roleNames, ...nodes) {',
@@ -2779,12 +2875,20 @@ export class CdpController {
       if (value && incomplete) value.customRoleIncomplete = true;
       return value;
     } finally {
-      await this.sendCommand(scope.target, 'Runtime.releaseObjectGroup', { objectGroup }).catch(logIgnored);
+      await this.frameCommand(scope, 'Runtime.releaseObjectGroup', { objectGroup }).catch(logIgnored);
     }
   }
 
+  frameCommand(scope, method, params = {}) {
+    return this.sendCommand(scope.target, method, params, undefined, scope.commandOptions || {});
+  }
+
+  frameEvaluate(scope, expression, options = {}) {
+    return this.evaluate(scope.target, expression, { ...options, ...(scope.commandOptions || {}) });
+  }
+
   async frameUrlForScope(scope) {
-    return await ignoreErrorAsync(() => this.evaluate(scope.target, 'location.href', { contextId: scope.contextId }), '') || '';
+    return await ignoreErrorAsync(() => this.frameEvaluate(scope, 'location.href', { contextId: scope.contextId }), '') || '';
   }
 
   async readDomSnapshot(scope, options, known = null) {
@@ -2798,7 +2902,7 @@ export class CdpController {
     }
     const found = known || await this.discoverCustomRoles(scope);
     const value = !found.matches?.length
-      ? await this.evaluate(scope.target, getSnapshotScript(options), { contextId: scope.contextId })
+      ? await this.frameEvaluate(scope, getSnapshotScript(options), { contextId: scope.contextId })
       : await this.snapshotWithMatches(scope, options, found.matches);
     if (value && found.signature == null) value.customRoleIncomplete = true;
     if (!scope.contextId && hasSecrets && value) {
@@ -2809,16 +2913,21 @@ export class CdpController {
   }
 
   async readSnapshotFrame(target, job) {
+    const commandOptions = job.scope.commandOptions || {};
+    if (commandOptions.signal?.aborted || (commandOptions.deadline !== undefined && Date.now() >= commandOptions.deadline)) {
+      job.failed = true;
+      return;
+    }
     const read = async () => {
       if (job.parent && !job.parent.failed) {
-        const includedByParent = await this.evaluate(job.scope.target, 'Boolean(window.frameElement)', {
+        const includedByParent = await this.frameEvaluate(job.scope, 'Boolean(window.frameElement)', {
           contextId: job.scope.contextId,
         });
         if (includedByParent) return null;
       }
       if (!job.offset) {
         const ownerFrameId = job.meta.frameId || job.meta.ownerFrameId;
-        const context = await this.frameContext(target, ownerFrameId, job.frameParents, job.contexts);
+        const context = await this.frameContext(target, ownerFrameId, job.frameParents, job.contexts, commandOptions);
         job.offset = context;
         if (context.clip) job.frameContext = { ...context, viewport: job.viewport };
       }
@@ -2831,9 +2940,12 @@ export class CdpController {
       }, job.knownRoles) || undefined;
     };
     try {
-      job.inner = await withTimeBudget(read(), FRAME_READ_TIMEOUT_MS);
+      job.inner = await read();
       if (job.inner === undefined) job.failed = true;
-    } catch {
+    } catch (err) {
+      if ((err?.isCommandTimeout || err?.isDeadlineExceeded) && Number.isFinite(commandOptions.deadline)) {
+        commandOptions.deadline = Math.min(commandOptions.deadline, Date.now());
+      }
       job.failed = true;
     }
   }
@@ -2846,12 +2958,17 @@ export class CdpController {
         documentSources: Array.isArray(snapshot.documentSources) ? snapshot.documentSources : [],
       }];
     }
-    const { visited, unread: rawUnread, uncertainBlankCount = 0, hasReadFailure, frameTreeUnavailable, capSkipped = [], results, frameParents = new Map() } = await this.eachChildFrame(target, {
+    const commandOptions = {
+      deadline: Date.now() + FRAME_READ_TIMEOUT_MS,
+      commandLimiter: createCommandLimiter(MAX_FRAME_CONCURRENCY),
+    };
+    const { visited, unread: rawUnread, uncertainBlankCount = 0, hasReadFailure, results, frameParents = new Map(), frameTreeUnavailable, capSkipped = [] } = await this.eachChildFrame(target, {
       filter: (frameUrl, sessionId) => (sessionId && Boolean(frameUrl) && frameUrl !== 'about:blank')
         || shouldReadChildFrame(frameUrl, snapshot.url, snapshot.crossOriginFrames),
       probeBlanks: true,
       skipBlankVisit: true,
       timeoutMs: FRAME_READ_TIMEOUT_MS,
+      commandOptions,
     }, async (scope, meta) => ({
       scope,
       meta,
@@ -2880,15 +2997,39 @@ export class CdpController {
     }
     let pending = jobs;
     while (pending.length) {
+      if (commandOptions.signal?.aborted || Date.now() >= commandOptions.deadline) {
+        for (const job of jobs) {
+          if (job.complete) continue;
+          job.failed = true;
+          job.complete = true;
+        }
+        break;
+      }
       const ready = pending.filter((job) => !job.parent || job.parent.complete);
+      if (!ready.length) {
+        for (const job of pending) {
+          job.failed = true;
+          job.complete = true;
+        }
+        break;
+      }
       for (const job of ready) {
         const needed = job.inner?.refBlocksRequired || 1;
         while (job.refBases.length < needed) job.refBases.push(this.frameRefBase(target.tabId, job.meta, job.refBases.length));
       }
-      await runLimited(ready, MAX_FRAME_CONCURRENCY, async (job) => {
+      const result = await settleBeforeDeadline(runLimited(ready, MAX_FRAME_CONCURRENCY, async (job) => {
         await this.readSnapshotFrame(target, job);
         job.complete = job.failed || !job.inner?.refBlocksRequired;
-      });
+      }), commandOptions.deadline);
+      if (!result.completed) {
+        commandOptions.deadline = Math.min(commandOptions.deadline, Date.now());
+        for (const job of jobs) {
+          if (job.complete) continue;
+          job.failed = true;
+          job.complete = true;
+        }
+        break;
+      }
       pending = pending.filter((job) => !job.complete);
     }
 
@@ -2922,7 +3063,7 @@ export class CdpController {
       && !attachIncomplete && !capSkipped.length && !uncertainBlankCount && !jobs.some((job) => job.failed)
       && !(visited === 0 && snapshot.crossOriginFrames?.length);
 
-    if (hasReadFailure || attachIncomplete || jobs.some((job) => job.failed)) snapshot.frameReadIncomplete = true;
+    if (hasReadFailure || frameTreeUnavailable || attachIncomplete || jobs.some((job) => job.failed)) snapshot.frameReadIncomplete = true;
 
     if (visited === 0) {
       for (const hint of snapshot.crossOriginFrames || []) {
@@ -2935,6 +3076,7 @@ export class CdpController {
       snapshot.unreadFrames = unread;
       notes.push(`읽지 못한 프레임: ${formatUnreadFrameLabels(unread)}`);
     }
+    if (frameTreeUnavailable) notes.push('[프레임 목록을 확인하지 못했습니다.]');
     if (uncertainBlankCount > 0) {
       snapshot.observationIncomplete = true;
       notes.push(...unreadFrameNotes([], uncertainBlankCount));
@@ -3085,7 +3227,7 @@ export class CdpController {
           filter: (frameUrl, sessionId) => (sessionId && readableFrameUrl(frameUrl))
             || shouldReadChildFrame(frameUrl, page.url, externalFrameUrls),
         }, async (scope, meta) => {
-          const inner = await this.evaluate(scope.target, script, { contextId: scope.contextId });
+          const inner = await this.frameEvaluate(scope, script, { contextId: scope.contextId });
           if (!inner?.fingerprint) complete = false;
           let childSignature = '';
           if (inner?.roleCandidateCount) {
@@ -3184,7 +3326,7 @@ export class CdpController {
   }
 
   enableMcpNavigation(policy, { tabId, sessionId }) {
-    const key = sessionId || '';
+    const key = `${tabId}:${sessionId || ''}`;
     if (!policy.owners.has(key)) {
       const owner = sessionId ? { tabId, sessionId } : { tabId };
       policy.owners.set(key, this.sendCommand(owner, 'Fetch.enable', {
@@ -3198,12 +3340,15 @@ export class CdpController {
     if (this.session?.tabId !== tabId || !this._boundEvent) return { ok: false, reason: 'mcp_host_not_allowed' };
     const session = this.session;
     const { target } = session;
-    const policy = this.session.mcpNavigation ??= { hosts, owners: new Map(), blocked: 0 };
+    const policy = this.session.mcpNavigation ??= { hosts, owners: new Map(), blocked: 0, pendingBlockedPopups: 0 };
     policy.hosts = hosts;
     const startBlocked = policy.blocked;
     const owners = [target];
     for (const frame of this.childSessions.values()) {
       if (isFrameTargetType(frame.type)) owners.push(childTarget(target, frame.sessionId));
+    }
+    for (const popupTabId of this.popupTabs || []) {
+      owners.push({ tabId: popupTabId });
     }
     const scopes = [];
     const guard = buildMcpActivationGuard(hosts);
@@ -3233,8 +3378,10 @@ export class CdpController {
       result = await work();
     } finally {
       delete session.mcpActivationScopes;
-      await Promise.all(scopes.map(async ({ target: { sessionId }, contextId }) => {
-        const owner = sessionId ? { tabId, sessionId } : { tabId };
+      await Promise.all(scopes.map(async ({ target: scopeTarget, contextId }) => {
+        const owner = scopeTarget.sessionId
+          ? { tabId: scopeTarget.tabId, sessionId: scopeTarget.sessionId }
+          : { tabId: scopeTarget.tabId };
         const response = await this.sendCommand(owner, 'Runtime.evaluate', {
           expression: STOP_MCP_ACTIVATION_GUARD, contextId, returnByValue: true,
         }, this.commandTimeoutMs, { allowDuringDialog: true }).catch(logIgnored);
@@ -3283,10 +3430,11 @@ export class CdpController {
 
   async evaluateFrameSource(scope, meta, build, sourceAllowed, options = {}) {
     if (sourceAllowed && !scope.contextId) {
-      scope = await this.scopeFor(scope.target, { ...options, frameId: meta.ownerFrameId || meta.frameId, allowMainWorld: false });
+      const fresh = await this.scopeFor(scope.target, { ...options, ...(scope.commandOptions || {}), frameId: meta.ownerFrameId || meta.frameId, allowMainWorld: false });
+      scope = scope.commandOptions ? { ...fresh, commandOptions: scope.commandOptions } : fresh;
     }
     const expression = await this.sourceGuardedExpression(scope, (current, url) => build(current, meta, url), sourceAllowed);
-    return expression ? this.evaluate(scope.target, expression, { ...options, contextId: scope.contextId }) : null;
+    return expression ? this.frameEvaluate(scope, expression, { ...options, contextId: scope.contextId }) : null;
   }
 
   async evaluateScoped(target, scopeOptions, expression, scoped, options = {}) {
@@ -4166,22 +4314,28 @@ export class CdpController {
           let href = rawHrefOf(el);
           let resolvedHref = href == null ? '' : resolvedHrefOf(el);
           let resolvedFormAction = '';
+          let opensNewTab = href != null && !isAllowedNavigationTarget(linkTargetOf(el));
           for (let node = el; node; node = parentNodeOf(node)) {
             if (node !== el && node.matches?.('a, area') && rawHrefOf(node) != null) {
               const destination = resolvedHrefOf(node);
               if (!destination || (href != null && resolvedHref !== destination)) return null;
               href = rawHrefOf(node);
               resolvedHref = destination;
+              if (!isAllowedNavigationTarget(linkTargetOf(node))) opensNewTab = true;
             }
             const control = node.matches?.('label') && node.namespaceURI === 'http://www.w3.org/1999/xhtml'
               ? node.control : node;
             if (control === undefined) return null;
+            if (isSubmitControl(control) && !isAllowedNavigationTarget(formTargetOf(control, control.form))) {
+              opensNewTab = true;
+            }
             const action = resolvedFormActionOf(control);
             if (action === null || (action && resolvedFormAction && action !== resolvedFormAction)) return null;
             if (action) resolvedFormAction = action;
           }
           const hasHref = href != null;
           if (hasHref && !resolvedHref) return null;
+          const enterOpensNewTab = !isAllowedNavigationTarget(enterFormTargetOf(el));
           return {
             href: href ?? '',
             hasHref,
@@ -4189,6 +4343,8 @@ export class CdpController {
             resolvedFormAction,
             enterFormAction: enterFormActionOf(el),
             sourceOrigin: String(el.ownerDocument?.defaultView?.location?.origin || ''),
+            ...(opensNewTab ? { opensNewTab: true } : {}),
+            ...(enterOpensNewTab ? { enterOpensNewTab: true } : {}),
           };
         })()`, { contextId: scoped.contextId });
         return result && typeof result === 'object' ? result : null;
@@ -4276,6 +4432,8 @@ export class CdpController {
               const resolvedFormAction = resolvedFormActionOf(el);
               const sourceOrigin = el.ownerDocument?.defaultView?.location?.origin || '';
               if ((hasHref && !resolvedHref) || resolvedFormAction === null) return null;
+              const opensNewTab = (hasHref && !isAllowedNavigationTarget(linkTargetOf(el)))
+                || (isSubmitControl(el) && !isAllowedNavigationTarget(formTargetOf(el, el.form)));
               return {
                 tag,
                 role: (el.getAttribute?.('role') || '').toLowerCase(),
@@ -4288,6 +4446,7 @@ export class CdpController {
                 sourceOrigin,
                 resolvedHref,
                 resolvedFormAction,
+                ...(opensNewTab ? { opensNewTab: true } : {}),
               };
             }`,
             returnByValue: true,
@@ -4411,21 +4570,33 @@ export class CdpController {
             functionDeclaration: `function () {
               ${labelHelpersSource()}
               const formAction = resolvedFormActionOf(this);
-              if (${key === 'Space'}) return formAction;
+              const submitTarget = isSubmitControl(this) ? formTargetOf(this, this.form) : '';
+              if (${key === 'Space'}) {
+                const opensNewTab = isSubmitControl(this) && !isAllowedNavigationTarget(submitTarget);
+                return opensNewTab ? { destination: formAction, opensNewTab: true } : formAction;
+              }
               for (let node = this; node; node = parentNodeOf(node)) {
                 if (!node.matches?.('a, area') || rawHrefOf(node) == null) continue;
                 const destination = resolvedHrefOf(node);
                 const submitDestination = formAction === '' ? enterFormActionOf(this) : formAction;
-                return destination && (submitDestination === '' || submitDestination === destination) ? destination : null;
+                const resolved = destination && (submitDestination === '' || submitDestination === destination) ? destination : null;
+                const opensNewTab = !isAllowedNavigationTarget(linkTargetOf(node))
+                  || (formAction === '' ? !isAllowedNavigationTarget(enterFormTargetOf(this)) : !isAllowedNavigationTarget(submitTarget));
+                return opensNewTab ? { destination: resolved, opensNewTab: true } : resolved;
               }
-              return formAction === '' ? enterFormActionOf(this) : formAction;
+              const enterTarget = formAction === '' ? enterFormTargetOf(this) : submitTarget;
+              const resolved = formAction === '' ? enterFormActionOf(this) : formAction;
+              return isAllowedNavigationTarget(enterTarget) ? resolved : { destination: resolved, opensNewTab: true };
             }`,
             returnByValue: true,
           });
           const value = destination?.result?.value;
+          const rawDestination = value && typeof value === 'object' ? value.destination : value;
+          const opensNewTab = Boolean(!destination?.exceptionDetails && value && typeof value === 'object' && value.opensNewTab);
           return {
             source,
-            destination: !destination?.exceptionDetails && typeof value === 'string' ? value : null,
+            destination: !destination?.exceptionDetails && typeof rawDestination === 'string' ? rawDestination : null,
+            ...(opensNewTab ? { opensNewTab: true } : {}),
           };
         } finally {
           await ignoreErrorAsync(() => this.sendCommand(focused.target, 'Runtime.releaseObjectGroup', {
@@ -4456,16 +4627,56 @@ export class CdpController {
     });
   }
 
-  async formInput(tabId, { ref, text, option, checked, frameId, sessionId }) {
+  async verifyScopedSource(scoped, { sourceAllowed, expectedOrigin } = {}) {
+    if (!sourceAllowed && !expectedOrigin) return { ok: true, url: '' };
+    if (!scoped.contextId) return { ok: false, reason: 'mcp_host_not_allowed' };
+    const source = await ignoreErrorAsync(
+      () => this.evaluate(
+        scoped.target,
+        '({ url: String(location.href), origin: String(location.origin), same: self.origin === location.origin })',
+        { contextId: scoped.contextId },
+      ),
+      null,
+    );
+    if (!source?.same || !source.url) return { ok: false, reason: 'mcp_host_not_allowed' };
+    if (sourceAllowed && !await sourceAllowed(source.url)) return { ok: false, reason: 'mcp_host_not_allowed' };
+    if (expectedOrigin && source.origin !== expectedOrigin) return { ok: false, reason: 'mcp_host_not_allowed' };
+    return { ok: true, url: source.url, origin: source.origin };
+  }
+
+  guardDocumentExpression(expression, verified) {
+    if (!verified?.url) return expression;
+    return `(() => location.href === ${JSON.stringify(verified.url)} && self.origin === location.origin
+      ? (${expression})
+      : { ok: false, reason: 'mcp_host_not_allowed' })()`;
+  }
+
+  async verifyScopedInputActive(scoped, verified) {
+    if (!verified?.url) return true;
+    const ok = await ignoreErrorAsync(() => this.evaluate(
+      scoped.target,
+      `location.href === ${JSON.stringify(verified.url)} && self.origin === location.origin && document.activeElement?.tagName !== 'IFRAME' && document.activeElement?.tagName !== 'FRAME'`,
+      { contextId: scoped.contextId },
+    ), false);
+    return ok === true;
+  }
+
+  async formInput(tabId, { ref, text, option, checked, frameId, sessionId, sourceAllowed, expectedOrigin }) {
     return this.withSession(tabId, async (target) => {
       if (!ref) return { ok: false, reason: 'missing_ref' };
       const scopedResult = await this.scopeStrict(target, { sessionId, frameId });
       if (!scopedResult.ok) return scopedResult;
       const scoped = scopedResult.scoped;
+      const verified = await this.verifyScopedSource(scoped, { sourceAllowed, expectedOrigin });
+      if (!verified.ok) return { ok: false, reason: verified.reason };
       ({ text, option } = await this.resolveSecretInput(scoped, { text, option }));
       let result;
       try {
-        result = await this.evaluate(scoped.target, buildFormInputScript(ref, text, option, checked), { userGesture: true, contextId: scoped.contextId });
+        result = await this.evaluate(
+          scoped.target,
+          this.guardDocumentExpression(buildFormInputScript(ref, text, option, checked), verified),
+          { userGesture: true, contextId: scoped.contextId },
+        );
       } catch (err) {
         if (err?.isDialogOpened) throw err;
         if (isContextLostError(err)) {
@@ -4475,7 +4686,7 @@ export class CdpController {
       }
       if (result?.editable) {
         if (typeof text !== 'string') return { ok: false, reason: 'needs_text' };
-        return this.typeInScope(scoped, { ref, text });
+        return this.typeInScope(scoped, { ref, text, sourceAllowed, expectedOrigin, verifiedSource: verified });
       }
       if (result?.ok) return { ok: true, detail: result.detail ?? (result.value != null ? `value=${result.value}` : `checked=${result.checked}`) };
       return { ok: false, reason: result?.reason || 'not_editable', ...(result?.detail ? { detail: result.detail } : {}) };
@@ -4579,7 +4790,7 @@ export class CdpController {
     });
   }
 
-  async isFrameInActiveModal(target, frameId, frameParents) {
+  async isFrameInActiveModal(target, frameId, frameParents, commandOptions = {}) {
     if (!frameId) return false;
     const chain = [];
     const seen = new Set();
@@ -4594,14 +4805,14 @@ export class CdpController {
     for (const id of chain) {
       let owner;
       try {
-        owner = await this.sendCommand(target, 'DOM.getFrameOwner', { frameId: id });
+        owner = await this.sendCommand(target, 'DOM.getFrameOwner', { frameId: id }, undefined, commandOptions);
       } catch {
         return false;
       }
       if (!owner?.backendNodeId) return false;
       let objectId;
       try {
-        const resolved = await this.sendCommand(target, 'DOM.resolveNode', { backendNodeId: owner.backendNodeId });
+        const resolved = await this.sendCommand(target, 'DOM.resolveNode', { backendNodeId: owner.backendNodeId }, undefined, commandOptions);
         objectId = resolved?.object?.objectId;
         if (!objectId) return false;
         const result = await this.sendCommand(target, 'Runtime.callFunctionOn', {
@@ -4618,12 +4829,12 @@ export class CdpController {
           }`,
           arguments: [{ value: id === topFrameId }],
           returnByValue: true,
-        });
+        }, undefined, commandOptions);
         if (result?.exceptionDetails || !result?.result?.value) return false;
       } catch {
         return false;
       } finally {
-        if (objectId) await ignoreErrorAsync(() => this.sendCommand(target, 'Runtime.releaseObject', { objectId }));
+        if (objectId) await ignoreErrorAsync(() => this.sendCommand(target, 'Runtime.releaseObject', { objectId }, undefined, commandOptions));
       }
     }
     return true;
@@ -4665,7 +4876,7 @@ export class CdpController {
         } else {
           const childRaw = await this.findInChildFrames(target, async (scope, meta) => {
             if (meta.sessionId || !meta.frameId) return null;
-            return (await this.isFrameInActiveModal(target, meta.frameId, meta.frameParents)) ? expression : null;
+            return (await this.isFrameInActiveModal(target, meta.frameId, meta.frameParents, scope.commandOptions)) ? expression : null;
           }, { sourceAllowed });
           if (childRaw?.ok) raw = childRaw;
         }
@@ -4684,10 +4895,12 @@ export class CdpController {
 
   async textInChildFrames(target, text, commandOptions = {}, sourceAllowed) {
     const expression = buildWaitProbeScript({ text, state: 'visible' });
-    const { unread = [], uncertainBlankCount = 0, results = [] } = await this.eachChildFrame(target, {
+    const frameDeadline = Math.min(commandOptions.deadline ?? Infinity, Date.now() + FRAME_READ_TIMEOUT_MS);
+    const { unread = [], uncertainBlankCount = 0, results = [], frameTreeUnavailable } = await this.eachChildFrame(target, {
       filter: (frameUrl) => readableFrameUrl(frameUrl) && (!sourceAllowed || sourceAllowed(frameUrl)),
       timeoutMs: FRAME_READ_TIMEOUT_MS,
       ...commandOptions,
+      deadline: frameDeadline,
     }, async (scope, meta) => {
       const probe = await this.evaluateFrameSource(scope, meta, () => expression, sourceAllowed, commandOptions);
       return Boolean(probe?.present);
@@ -4696,6 +4909,7 @@ export class CdpController {
       present: results.some((item) => Boolean(item.value)),
       unread,
       uncertainBlankCount,
+      frameTreeUnavailable: Boolean(frameTreeUnavailable),
     };
   }
 
@@ -4774,7 +4988,7 @@ export class CdpController {
             if (Date.now() >= deadline) return { ok: false, reason: 'timeout' };
             const present = Boolean(probe?.present || childResult.present);
             const matched = state === 'hidden' ? !present : present;
-            if (matched) {
+            if (matched && !(state === 'hidden' && childResult.frameTreeUnavailable)) {
               if (state === 'hidden' && (childResult.unread.length || childResult.uncertainBlankCount > 0)) {
                 const unreadFrames = childResult.unread.map((frameUrl) => redactFrameLabel(frameUrl));
                 const notes = unreadFrameNotes(childResult.unread, childResult.uncertainBlankCount);
@@ -4890,7 +5104,7 @@ export class CdpController {
     let found = null;
     let fallback = null;
     let fallbackRank = fallbackChecks.length;
-    const { unread = [], uncertainBlankCount = 0 } = await this.eachChildFrame(target, { filter: readableFrameUrl, concurrency: 1 }, async (scope, meta) => {
+    const { unread = [], uncertainBlankCount = 0, frameTreeUnavailable } = await this.eachChildFrame(target, { filter: readableFrameUrl, concurrency: 1, timeoutMs: FRAME_READ_TIMEOUT_MS }, async (scope, meta) => {
       const result = await this.evaluateFrameSource(scope, meta, build, sourceAllowed);
       const accepted = accept(result);
       const rank = accepted ? -1 : fallbackChecks.findIndex((check, index) => index < fallbackRank && check(result));
@@ -4904,9 +5118,10 @@ export class CdpController {
       return accepted;
     });
     if (found || fallback) return found || fallback;
-    if (!unread.length && !uncertainBlankCount) return null;
+    if (!unread.length && !uncertainBlankCount && !frameTreeUnavailable) return null;
     const unreadFrames = unread.map((frameUrl) => redactFrameLabel(frameUrl));
     const notes = unreadFrameNotes(unread, uncertainBlankCount);
+    if (frameTreeUnavailable) notes.push('[프레임 목록을 확인하지 못했습니다.]');
     return {
       ok: false,
       ...(unreadFrames.length ? { unreadFrames } : {}),
@@ -4972,14 +5187,18 @@ export class CdpController {
     });
   }
 
-  async type(tabId, { ref, text, append = false, press_enter, frameId, sessionId, enterDestination, beforeEnter }) {
+  async type(tabId, { ref, text, append = false, press_enter, frameId, sessionId, enterDestination, beforeEnter, sourceAllowed, expectedOrigin }) {
     return this.withSession(tabId, async (target) => {
       if (!ref) return { ok: false, reason: 'missing_ref' };
       const scopedResult = await this.scopeStrict(target, { sessionId, frameId });
       if (!scopedResult.ok) return scopedResult;
       const scoped = scopedResult.scoped;
+      const verified = await this.verifyScopedSource(scoped, { sourceAllowed, expectedOrigin });
+      if (!verified.ok) return { ok: false, reason: verified.reason };
       ({ text } = await this.resolveSecretInput(scoped, { text }));
-      return this.typeInScope(scoped, { ref, text, append, pressEnter: press_enter, enterDestination, beforeEnter });
+      return this.typeInScope(scoped, {
+        ref, text, append, pressEnter: press_enter, enterDestination, beforeEnter, sourceAllowed, expectedOrigin, verifiedSource: verified,
+      });
     });
   }
 
@@ -5088,11 +5307,13 @@ export class CdpController {
     }
   }
 
-  async typeInScope(scoped, { ref, text, append = false, pressEnter = false, enterDestination, beforeEnter }) {
+  async typeInScope(scoped, { ref, text, append = false, pressEnter = false, enterDestination, beforeEnter, sourceAllowed, expectedOrigin, verifiedSource }) {
+    const verified = verifiedSource || await this.verifyScopedSource(scoped, { sourceAllowed, expectedOrigin });
+    if (!verified.ok) return { ok: false, reason: verified.reason };
     const preTypeToken = text ? crypto.randomUUID() : '';
     let focused;
     try {
-      focused = await this.evaluate(scoped.target, buildFocusAndSelectScript(ref, append, preTypeToken), { userGesture: true, contextId: scoped.contextId });
+      focused = await this.evaluate(scoped.target, this.guardDocumentExpression(buildFocusAndSelectScript(ref, append, preTypeToken), verified), { userGesture: true, contextId: scoped.contextId });
     } catch (err) {
       if (err?.isDialogOpened) throw err;
       if (isContextLostError(err)) {
@@ -5116,17 +5337,18 @@ export class CdpController {
     if (text === '' && append !== true) {
       let deleted = false;
       if (focused?.previousValue && !focused.directValue) {
+        if (!await this.verifyScopedInputActive(scoped, verified)) return { ok: false, reason: 'mcp_host_not_allowed' };
         await dispatchKeyPress((params) => this.sendCommand(scoped.target, 'Input.dispatchKeyEvent', params), 'Backspace');
         const settled = await ignoreErrorAsync(() => this.evaluate(scoped.target, buildSettledReadValueScript(ref), { contextId: scoped.contextId }), null);
         deleted = settled === '';
       }
       const cleared = deleted ? { ok: true, value: '' } : focused?.richText || focused?.directValue
-        ? await this.evaluate(scoped.target, buildCommitValueScript(ref, '', secretMarker), { userGesture: true, contextId: scoped.contextId })
+        ? await this.evaluate(scoped.target, this.guardDocumentExpression(buildCommitValueScript(ref, '', secretMarker), verified), { userGesture: true, contextId: scoped.contextId })
         : { ok: !focused?.previousValue, value: focused?.previousValue || '' };
       if (!cleared?.ok || cleared.value !== '') return valueFailure(cleared, 'not_cleared');
       let current = null;
       try {
-        current = await this.evaluate(scoped.target, buildReadValueScript(ref, replacePlain), { contextId: scoped.contextId });
+        current = await this.evaluate(scoped.target, this.guardDocumentExpression(buildReadValueScript(ref, replacePlain), verified), { contextId: scoped.contextId });
       } catch {
         return { ok: false, reason: 'not_cleared' };
       }
@@ -5135,10 +5357,11 @@ export class CdpController {
     } else if (text) {
       const typed = !focused?.directValue;
       if (!typed) {
-        const committed = await this.evaluate(scoped.target, buildCommitValueScript(ref, expectedText, secretMarker), { userGesture: true, contextId: scoped.contextId });
+        const committed = await this.evaluate(scoped.target, this.guardDocumentExpression(buildCommitValueScript(ref, expectedText, secretMarker), verified), { userGesture: true, contextId: scoped.contextId });
         if (secretMarker) this.rememberStoredSecrets(storedSecrets, secretMarker, committed?.storedSecretValues, committed?.secretIdentity || focused?.secretIdentity, scoped.secretDomains, scoped.secretEntryHost, scoped.secretEntryOrigin);
         if (!committed?.ok) return valueFailure(committed, 'not_applied');
       } else {
+        if (!await this.verifyScopedInputActive(scoped, verified)) return { ok: false, reason: 'mcp_host_not_allowed' };
         if (append === true && !focused?.richText) {
           await dispatchKeyPress((params) => this.sendCommand(scoped.target, 'Input.dispatchKeyEvent', params), 'End');
         }
@@ -5153,7 +5376,7 @@ export class CdpController {
       const expectedIdentity = focused?.secretIdentity
         ? { ...focused.secretIdentity, ...(focused.inputType ? { type: focused.inputType } : {}) }
         : null;
-      const check = await ignoreErrorAsync(() => this.evaluate(scoped.target, buildTypedTextCheckScript(ref, expectedText, focused?.previousValue, typed, scoped.secretInput, replacePlain, secretMarker, expectedIdentity, focused?.tagName, preTypeToken), { contextId: scoped.contextId }), null);
+      const check = await ignoreErrorAsync(() => this.evaluate(scoped.target, this.guardDocumentExpression(buildTypedTextCheckScript(ref, expectedText, focused?.previousValue, typed, scoped.secretInput, replacePlain, secretMarker, expectedIdentity, focused?.tagName, preTypeToken), verified), { contextId: scoped.contextId }), null);
       if (secretMarker) this.rememberStoredSecrets(storedSecrets, secretMarker, check?.storedSecretValues, check?.secretIdentity || focused?.secretIdentity, scoped.secretDomains, scoped.secretEntryHost, scoped.secretEntryOrigin);
       if (storedSecrets?.delete(check?.clearedMarker)) this.cachedSnapshot = null;
       detail = check?.detail;

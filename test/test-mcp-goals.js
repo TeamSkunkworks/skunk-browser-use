@@ -1027,3 +1027,95 @@ test('risky iframe action confirmation names the action document host', async (t
   assert.deepEqual(prompts, ['pay.example.com']);
   assert.deepEqual(h.calls.clicks, []);
 });
+
+test('MCP plain type and form_input run inside activation policy and reject origin changes before input', async (t) => {
+  for (const action of [
+    { action: 'type', ref: 1, text: 'secret text' },
+    { action: 'form_input', ref: 1, text: 'secret text' },
+    { action: 'form_input', ref: 1, option: 'opt-a' },
+    { action: 'form_input', ref: 1, checked: true },
+  ]) {
+    const h = harness(t);
+    const cdp = new CdpController();
+    let policyCalls = 0;
+    let typed = 0;
+    let currentUrl = 'https://example.com/start';
+    cdp.withSession = async (_tabId, work) => work({ tabId: 1 });
+    cdp.scopeStrict = async (target) => ({ ok: true, scoped: { target, contextId: 5 } });
+    cdp.inspectRefDestination = async () => ({
+      ref: 1,
+      sourceOrigin: 'https://example.com',
+      enterFormAction: '',
+    });
+    cdp.withMcpActivationPolicy = async (_id, _hosts, work) => {
+      policyCalls += 1;
+      currentUrl = 'https://outside.test/form';
+      return work();
+    };
+    cdp.evaluate = async (_target, expression) => {
+      if (String(expression).includes('location.href')) {
+        return { url: currentUrl, origin: new URL(currentUrl).origin, same: true };
+      }
+      typed += 1;
+      return { ok: true };
+    };
+    cdp.sendCommand = async () => {
+      typed += 1;
+      return {};
+    };
+    Object.assign(h.loop, {
+      cdpController: cdp,
+      mcpGoal: true,
+      mcpAllowedHosts: ['example.com'],
+      initialTabId: 1,
+      targetTabId: 1,
+    });
+
+    const result = await h.loop.executeAction(action, {
+      ref: 1,
+      sourceOrigin: 'https://example.com',
+    });
+
+    assert.deepEqual(result, { ok: false, reason: 'mcp_host_not_allowed' }, JSON.stringify(action));
+    assert.equal(policyCalls, 1, JSON.stringify(action));
+    assert.equal(typed, 0, JSON.stringify(action));
+  }
+});
+
+test('MCP actions reject popup targets (_blank / formtarget) in links, buttons, and key activation', async (t) => {
+  const scenarios = [
+    {
+      action: { action: 'click', ref: 1 },
+      element: { ref: 1, tag: 'a', resolvedHref: 'https://example.com/next', sourceOrigin: 'https://example.com', opensNewTab: true },
+    },
+    {
+      action: { action: 'click_at', x: 50, y: 60 },
+      point: { tag: 'a', hasHref: true, resolvedHref: 'https://example.com/next', sourceOrigin: 'https://example.com', opensNewTab: true },
+    },
+    {
+      action: { action: 'type', ref: 1, text: 'q', press_enter: true },
+      element: { ref: 1, tag: 'input', enterFormAction: 'https://example.com/submit', sourceOrigin: 'https://example.com', enterOpensNewTab: true },
+    },
+    {
+      action: { action: 'press_key', key: 'Enter' },
+      focused: { source: { url: 'https://example.com/start', origin: 'https://example.com' }, destination: 'https://example.com/next', opensNewTab: true },
+    },
+  ];
+  for (const scenario of scenarios) {
+    const h = harness(t);
+    Object.assign(h.loop, {
+      mcpGoal: true,
+      mcpAllowedHosts: ['example.com'],
+      initialTabId: 1,
+      targetTabId: 1,
+    });
+    if (scenario.element) h.currentTargets.set('1', scenario.element);
+    if (scenario.point) h.pointTargets.set('50,60', scenario.point);
+    if (scenario.focused) h.cdp.focusedKeyTarget = async () => scenario.focused;
+
+    const result = await h.loop.executeAction(scenario.action, scenario.element || null);
+
+    assert.deepEqual(result, { ok: false, reason: 'mcp_host_not_allowed' }, JSON.stringify(scenario.action));
+    assert.deepEqual(h.calls.clicks, []);
+  }
+});

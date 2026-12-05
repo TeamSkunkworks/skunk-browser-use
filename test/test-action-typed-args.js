@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
-import { extractAndValidateAction } from '../bridge/agy-client.js';
+import { actionSchemaFor, extractAndValidateAction } from '../bridge/agy-client.js';
+import { test } from 'node:test';
 
 test('press_enter accepts only boolean values in every action input format', () => {
   for (const pressEnter of ['false', 'true', 0, 1, [], {}, '   ', '\t', '']) {
@@ -67,6 +67,30 @@ test('args values are checked against their enums and integer types, not only to
   assert.equal(extractAndValidateAction(JSON.stringify({ action: 'scroll', args: { direction: ' up ' }, reason: 'scroll' })).direction, 'up');
   assert.equal(extractAndValidateAction(JSON.stringify({ action: 'wait', args: { state: 'Hidden', timeoutMs: 100 }, reason: 'wait' })).state, 'hidden');
   assert.equal(extractAndValidateAction(JSON.stringify({ action: 'extract_table', format: 'JSON', reason: 'read table' })).format, 'json');
+});
+
+test('save_download all flag is an explicit boolean available in the browser schema', () => {
+  assert.equal(actionSchemaFor('browser').properties.all.type, 'boolean');
+  assert.equal(extractAndValidateAction({
+    action: 'save_download',
+    source: 'extract_table',
+    format: 'csv',
+    all: true,
+  }).all, true);
+  assert.equal(extractAndValidateAction({
+    action: 'save_download',
+    source: 'read',
+    format: 'md',
+    all: false,
+  }).all, false);
+  for (const all of ['true', 'false', 0, 1, [], {}]) {
+    assert.throws(() => extractAndValidateAction({
+      action: 'save_download',
+      source: 'read',
+      format: 'md',
+      all,
+    }));
+  }
 });
 
 test('empty optional integers and enums stay absent, and spaced integers are trimmed', () => {

@@ -3,11 +3,11 @@ import { bindCodeCopyButtons, copyWithFeedback } from './copy-feedback.js';
 import { serializeAnswerTables } from './answer-tables.js';
 import { BridgeClient } from './bridge-client.js';
 import { CdpController } from './agent/cdp-controller.js';
-import { DuplicateShortcutError, SchedulerManager, positiveTokenBudget } from './agent/scheduler.js';
+import { DuplicateShortcutError, isExpiredOnceSchedule, SchedulerManager, positiveTokenBudget } from './agent/scheduler.js';
 import { AgentLoop, describeRunResult } from './agent/agent-loop.js';
 import { parseResultSchemaInput } from './agent/result-schema.js';
 import { LIMIT_OUTCOME } from './agent/limit-outcomes.js';
-import { MASKED_REPLAY_VALUE, buildReplayScript, replayInputSlots } from './agent/replay.js';
+import { MASKED_REPLAY_VALUE, buildReplayScript, normalizeReplayPath, replayInputSlots } from './agent/replay.js';
 import { describeTokenSuffix, formatDuration } from './agent/run-metrics.js';
 import { buildMetricsHeader, fillMetricsRows } from './metrics-table.js';
 import { GOAL_CHAR_LIMIT, HISTORY_INDEX_KEY, HISTORY_SETTING_KEYS, MASKED_INPUT, RunHistoryStore, buildTurnRecord, normalizeHistorySettings } from './run-history.js';
@@ -20,7 +20,7 @@ import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, rasterizeGifFrames } from './agent/
 import { assignGifObjectUrl, revokeGifObjectUrl, revokeGifUrlsUnder } from './gif-object-url.js';
 import { createSubmitGate, evaluateSubmitPrerequisites } from './submit-gate.js';
 import { slashQuery } from './slash-query.js';
-import { parseShortcutTemplate, resolveShortcutPrompt } from './shortcut-template.js';
+import { parseShortcutTemplate, resolveShortcutPrompt, resolveShortcutReplayPath, shortcutReplayInputs } from './shortcut-template.js';
 import { formatBatchRefusalReason, prepareBatchRuns, runBatchSequentially, summarizeBatchOutcome } from './shortcut-batch.js';
 import { headerTabId } from './header-tab.js';
 import { containsSecretReference, createScheduledRunner, notifyInteractiveRunFinished, notifyScheduledRunFinished } from './scheduled-runner.js';
@@ -36,7 +36,10 @@ import { prepareUserImage } from './user-image-input.js';
 import { modelScreenAllowed } from './agent/screen-capture.js';
 import { createMcpRunController, formatRunResult, handleMcpPanelRequest, mcpNotice, mcpRefusalText } from './mcp-panel.js';
 import { USER_INSTRUCTIONS_LIMIT, instructionsForRun } from './user-instructions.js';
-import { EXPORTED_SETTING_KEYS, buildSettingsExport, parseSettingsFile, saveSettingsImport } from './settings-transfer.js';
+import {
+  EXPORTED_SETTING_KEYS, buildSettingsExport, parseSettingsFile, saveSettingsImport,
+  ScheduleImportReviewStaleError, SettingsImportReviewStaleError, shouldEnableImportedSchedule,
+} from './settings-transfer.js';
 import { clipSnippet } from './agent/page-tools.js';
 import { SITE_NOTES_KEY, countDroppedSiteNotes, countReplacedSiteNotes, mergeSiteNotes, normalizeSiteNotes } from './site-notes.js';
 import { createSecretVault } from './secret-values.js';
@@ -46,7 +49,7 @@ import { createSecretSettings, loadSecretEntries } from './secret-settings.js';
 import { parseAllowedHosts } from './agent/risky-actions.js';
 import { codexModelGuidance, renderDiagnosticRows, runConnectionDiagnostics } from './connection-diagnostics.js';
 import { RISKY_HOST_RULES_KEY, normalizeRiskyHostRules, riskyHostBlocksRunStart } from './risky-host-rules.js';
-import { AGENT_MODEL_SETTING_KEYS, agentCliName, agentCliPathEnv, agentSettingKey, normalizeAgentBackend } from './agent-backend.js';
+import { AGENT_BACKENDS, AGENT_MODEL_SETTING_KEYS, agentCliName, agentCliPathEnv, agentSettingKey, normalizeAgentBackend } from './agent-backend.js';
 let previewPlanBeforeRun = false;
 let activeBatch = null;
 
@@ -235,6 +238,12 @@ const settingsImportReview = document.getElementById('settingsImportReview');
 const importShortcutChoices = document.getElementById('importShortcutChoices');
 const importSiteNoteChoices = document.getElementById('importSiteNoteChoices');
 const importSiteNotesSummary = document.getElementById('importSiteNotesSummary');
+const importSettingChoices = document.getElementById('importSettingChoices');
+const importHistoryImpact = document.getElementById('importHistoryImpact');
+const importSettingsImpact = document.getElementById('importSettingsImpact');
+const importScheduleImpact = document.getElementById('importScheduleImpact');
+const importReviewStatus = document.getElementById('importReviewStatus');
+const importSiteNotesTargets = document.getElementById('importSiteNotesTargets');
 const importEnableSchedules = document.getElementById('importEnableSchedules');
 
 let confirmRiskyActions = false;
@@ -445,13 +454,58 @@ const mcpRuns = createMcpRunController({
   onStop: (loop) => stopAgentExecution(loop),
 });
 bridgeClient.onMcpDisconnect = () => mcpRuns.cancel();
+const activeScheduledRuns = new Map();
+let bgPort = null;
+
+function settleScheduledRun({ id, occurrenceTimestamp }) {
+  if (!activeScheduledRuns.delete(`${id}\u0000${occurrenceTimestamp}`)) return;
+  try {
+    bgPort?.postMessage({ type: 'SCHEDULED_RUN_SETTLED', shortcutId: id, occurrenceTimestamp });
+  } catch {}
+}
+
+function announceScheduledRun(item) {
+  const { id, occurrenceTimestamp } = item;
+  const key = `${id}\u0000${occurrenceTimestamp}`;
+  if (!Number.isSafeInteger(occurrenceTimestamp) || activeScheduledRuns.has(key)) return false;
+  const run = { shortcutId: id, occurrenceTimestamp, title: item.title || item.command };
+  activeScheduledRuns.set(key, run);
+  try {
+    bgPort?.postMessage({ type: 'SCHEDULED_RUN_ACTIVE', ...run });
+  } catch {}
+  return true;
+}
+
 const scheduledRunner = createScheduledRunner({
-  submit: (prompt, opts) => handleUserSubmit(prompt, { ...opts, silentRefusal: true }),
+  submit: (prompt, { onStarted, ...opts }) => handleUserSubmit(prompt, {
+    ...opts, onRunStarted: onStarted, silentRefusal: true,
+  }),
   validateOccurrence: (shortcut) => scheduler.validateScheduledOccurrence(shortcut),
   saveWatchDigest: (shortcutId, digest, watch) => scheduler.saveWatchDigest(shortcutId, digest, watch),
+  beginWatchRun: (shortcutId, digest, watch, occurrenceTimestamp, previousDigest) =>
+    scheduler.beginWatchRun(shortcutId, digest, watch, occurrenceTimestamp, previousDigest),
+  markWatchRunExecutionStarted: (shortcutId, watch, occurrenceTimestamp) =>
+    scheduler.markWatchRunExecutionStarted(shortcutId, watch, occurrenceTimestamp),
+  finishWatchRun: (shortcutId, watch, occurrenceTimestamp, didStart) =>
+    scheduler.finishWatchRun(shortcutId, watch, occurrenceTimestamp, didStart),
+  createWatchTab: async (url, ownerTabId) => {
+    const response = await chrome.runtime.sendMessage({
+      type: 'CREATE_SCHEDULED_WATCH_TAB', url, ownerTabId,
+    });
+    if (!response?.ok || !Number.isInteger(response.tabId)) throw new Error('감시 임시 탭을 등록하지 못했습니다.');
+    return { id: response.tabId };
+  },
+  unregisterWatchTab: (watchTabId) => chrome.runtime.sendMessage({
+    type: 'UNREGISTER_SCHEDULED_WATCH_TAB', watchTabId,
+  }).catch(() => {}),
   readWatchedText: (tabId, selector) => cdpController.withSession(tabId, (target) => cdpController.evaluate(target, watchTextExpression(selector))),
   downloadBlob,
   prepareExport: (value) => secretVault.redact(value),
+  onStarted: (item) => scheduler.markScheduledOccurrenceStarted(item),
+  onFinished: async (item, outcome) => {
+    await scheduler.finishScheduledOccurrence(item, outcome);
+    settleScheduledRun(item);
+  },
 });
 let runActive = false;
 let preparedStandby = false;
@@ -978,14 +1032,14 @@ async function init() {
   await connectBridge();
 }
 
-async function loadHistorySettings() {
+async function loadHistorySettings({ prune = true } = {}) {
   const stored = await chrome.storage.local.get(HISTORY_SETTING_KEYS);
   const settings = normalizeHistorySettings(stored);
   drawerHistoryToggle.checked = settings.enabled;
   drawerHistoryMaskToggle.checked = settings.maskInputs;
   drawerHistoryMaxEntriesInput.value = stored.historyMaxEntries ? settings.maxEntries : '';
   drawerHistoryMaxDaysInput.value = stored.historyMaxDays ? settings.maxDays : '';
-  runHistoryStore.prune().catch(() => {});
+  if (prune) runHistoryStore.prune().catch(() => {});
 }
 
 let historySummarySeq = 0;
@@ -1586,7 +1640,7 @@ function prepareSubmitUI(goal, options) {
   currentTurnElements = turn;
 
   setRunningUI(true, { isScheduled: Boolean(options?.isScheduled) });
-  options?.onStarted?.();
+  options?.onAccepted?.();
 
   return turn;
 }
@@ -1686,7 +1740,7 @@ async function executeAgentTurn(goal, turn, options, request) {
     }
     hideExtractSaveTools();
     currentAgentLoop = loop;
-    const result = await loop.start({
+    const runPromise = loop.start({
       goal: runGoal,
       targetTabId: options.targetTabId,
       bridgeClient,
@@ -1703,6 +1757,7 @@ async function executeAgentTurn(goal, turn, options, request) {
       conversationId: separateRun ? '' : request.conversationId,
       resume: resumed ? { history: resumed.history, step: resumed.step, historyRetry: resumed.historyRetry } : undefined,
       isScheduled,
+      onStarted: options?.onRunStarted,
       maxSteps,
       maxDurationMs,
       maxTokens,
@@ -1720,7 +1775,9 @@ async function executeAgentTurn(goal, turn, options, request) {
       allowedHosts: options?.allowedHosts || [],
       confirmedOrigins: options?.confirmedOrigins || resumed?.confirmedOrigins || [],
       resultSchema,
+      onExecutionStarted: options?.onExecutionStarted,
     });
+    const result = await runPromise;
     const reply = redactReply(describeRunResult(result));
     turn.replayPath = reply.ok && !resumed ? result.replayPath || null : null;
     if (reply.metrics) turn.metrics = reply.metrics;
@@ -1748,6 +1805,7 @@ async function executeAgentTurn(goal, turn, options, request) {
       renderInThreadError(reply.text, turn, { outcome: reply.outcome, canContinue, resumeTab, mcp, mcpGoal: options.mcpGoal });
     }
     options?.onComplete?.(reply);
+    return result.executionStarted;
   } catch (err) {
     const outcome = loop?.isStopped ? (loop.stopOutcome || 'stopped') : (err.outcome || 'error');
     renderInThreadError(err.message, turn, { outcome });
@@ -1925,9 +1983,14 @@ function isUsableReplayValue(value) {
   return text !== '' && !text.includes(MASKED_INPUT) && !MASKED_REPLAY_VALUE.test(text);
 }
 
-function collectReplayInputs(replayPath) {
+function collectReplayInputs(replayPath, linkedInputs = {}) {
   const inputs = {};
   for (const slot of replayInputSlots(replayPath)) {
+    const linkedValue = linkedInputs[slot];
+    if (typeof linkedValue === 'string' && isUsableReplayValue(linkedValue)) {
+      inputs[slot] = linkedValue;
+      continue;
+    }
     const value = window.prompt(t('replay.prompt', { slot }), '');
     if (value === null) return null;
     if (isUsableReplayValue(value)) inputs[slot] = value;
@@ -2069,7 +2132,7 @@ async function prepareAgentSubmit(rawGoal, draft, selectedTabId, options, reques
   const shortcut = draft?.shortcut?.prompt === goal ? draft.shortcut : null;
   const replayPath = draft ? (retry || shortcut?.resultSchema ? null : shortcut?.replayPath) : options.replayPath || null;
   const resultSchema = draft ? (retry || shortcut)?.resultSchema || null : options.resultSchema || null;
-  const replayInputs = replayPath && draft ? collectReplayInputs(replayPath) : options.replayInputs || {};
+  const replayInputs = replayPath && draft ? collectReplayInputs(replayPath, shortcut?.replayInputs) : options.replayInputs || {};
   if (replayInputs === null) return false;
 
   const consumeDraft = draft && draft.prompt === promptInput.value && draft.revision === promptRevision
@@ -2085,10 +2148,12 @@ async function prepareAgentSubmit(rawGoal, draft, selectedTabId, options, reques
   }
   if ((selectedTabId && selectedTargetTabId === selectedTabId) || (retry && consumeDraft)) selectedTargetTabId = null;
   const attachments = images.map(({ mimeType, data }) => ({ mimeType, data }));
+  await options?.onStarted?.();
+  if (submitStopped(request, options)) return false;
   runActive = true;
   const turn = prepareSubmitUI(goal, { ...options, attachments, consumeDraft });
-  await executeAgentTurn(goal, turn, { ...options, allowedHosts, attachments, replayPath, replayInputs, resultSchema }, request);
-  return true;
+  const executionStarted = await executeAgentTurn(goal, turn, { ...options, allowedHosts, attachments, replayPath, replayInputs, resultSchema }, request);
+  return executionStarted !== false;
 }
 
 function pauseCurrentExecution() {
@@ -2598,7 +2663,7 @@ function finishTurn(turn) {
     applyTranslations(scriptBtn);
     scriptBtn.onclick = () => {
       const script = buildReplayScript(turn.replayPath);
-      if (script) downloadBlob(new Blob([script], { type: 'text/javascript;charset=utf-8' }), `agy-replay-${Date.now()}.spec.js`);
+      if (script) downloadBlob(new Blob([script], { type: 'text/javascript;charset=utf-8' }), `agy-replay-scaffold-${Date.now()}.js`);
     };
     turn.tools.querySelector('.tool-save').after(scriptBtn);
   }
@@ -3438,9 +3503,10 @@ function selectSlashItem(item) {
 function insertSlashPrompt(text, range, meta) {
   const replayPath = typeof meta === 'string' ? meta : (meta?.replayPath || null);
   const resultSchema = typeof meta === 'object' ? (meta?.resultSchema || null) : null;
+  const replayInputs = typeof meta === 'object' ? (meta?.replayInputs || {}) : {};
   promptInput.setRangeText(text, range.start, range.end, 'end');
   composerShortcut = (replayPath || resultSchema)
-    ? { prompt: String(text || '').trim(), replayPath, resultSchema }
+    ? { prompt: String(text || '').trim(), replayPath, replayInputs, resultSchema }
     : null;
   clearComposerRetry();
   if (!composerShortcut && promptInput.value.trim().length > 0) maybePrepareSession();
@@ -3773,7 +3839,12 @@ function openSlashFill(item, range) {
         error.textContent = resolved.error;
         return;
       }
-      insertSlashPrompt(resolved.text, range, { replayPath: null, resultSchema: item.resultSchema });
+      const replayInputs = shortcutReplayInputs(item.prompt, values, replayInputSlots(item.replayPath));
+      insertSlashPrompt(resolved.text, range, {
+        replayPath: resolveShortcutReplayPath(item.prompt, resolved.text, item.replayPath, replayInputs),
+        replayInputs,
+        resultSchema: item.resultSchema,
+      });
       return;
     }
 
@@ -3867,6 +3938,14 @@ function openScheduledHistory({ threadId = null, view, historyNotice } = {}) {
 
 async function renderShortcutsList(focusScheduleId, watchResult) {
   const list = await scheduler.getShortcuts();
+  const runRecords = await scheduler.getScheduledRunRecords();
+  const latestRuns = new Map();
+  for (const record of runRecords) {
+    const previous = latestRuns.get(record.id);
+    if (!previous || record.occurrenceTimestamp > previous.occurrenceTimestamp) {
+      latestRuns.set(record.id, record);
+    }
+  }
   savedShortcutsList.innerHTML = '';
   const watchItem = watchResult && list.find((item) => item.id === watchResult.shortcutId && item.schedule?.type === 'watch');
   if (watchResult && !watchItem) {
@@ -3908,6 +3987,13 @@ async function renderShortcutsList(focusScheduleId, watchResult) {
     };
 
     savedShortcutsList.appendChild(row);
+    if (latestRuns.get(item.id)?.status === 'interrupted') {
+      const notice = document.createElement('div');
+      notice.className = 'shortcut-watch-detail';
+      notice.setAttribute('role', 'status');
+      notice.textContent = t('sched.runInterrupted');
+      row.querySelector('.shortcut-main').append(notice);
+    }
     const toggle = row.querySelector('input');
     if (item === watchItem) {
       const { url, phrase, selector, condition } = item.schedule;
@@ -4273,7 +4359,7 @@ async function applyImportedSettings(settings) {
   if (settings.execScope !== undefined) execScope = settings.execScope;
   if (settings.sendKey !== undefined) applySendKey(settings.sendKey);
   renderExecScope();
-  await loadHistorySettings();
+  await loadHistorySettings({ prune: false });
   if (settings.siteNotes !== undefined) await siteNoteSettings.load();
   const sessionChanged = modelChanges.length > 0 || settings.execScope !== undefined;
   if (sessionChanged) {
@@ -4287,21 +4373,170 @@ async function readStoredSiteNotes() {
   return normalizeSiteNotes(stored[SITE_NOTES_KEY]);
 }
 
-function renderImportChoices(group, items, describe) {
-  const rows = document.createDocumentFragment();
-  const choices = items.map((item) => {
-    const row = document.createElement('label');
-    const checkbox = document.createElement('input');
-    checkbox.type = 'checkbox';
-    checkbox.checked = true;
-    const details = document.createElement('span');
-    for (const text of describe(item)) {
-      const line = document.createElement('bdi');
-      line.textContent = clipSnippet(text, 200);
-      details.append(line);
+async function previewHistoryDeletions(settings) {
+  const stored = await chrome.storage.local.get(HISTORY_SETTING_KEYS);
+  return runHistoryStore.previewPrune(normalizeHistorySettings({ ...stored, ...settings }));
+}
+
+function importedSettingLabel(key) {
+  const labels = {
+    agentBackend: 'settings.backend',
+    execScope: 'composer.scope',
+    uiLocale: 'settings.language',
+    sendKey: 'settings.sendKey',
+    historyEnabled: 'settings.historyEnabled',
+    historyMaskInputs: 'settings.historyMask',
+    historyMaxEntries: 'settings.historyMaxEntries',
+    historyMaxDays: 'settings.historyMaxDays',
+  };
+  if (labels[key]) return t(labels[key]);
+  for (const backend of AGENT_BACKENDS) {
+    if (key === agentSettingKey(backend, 'preferredModel')) {
+      return t('backup.settingModel', { backend: agentCliName(backend) });
     }
+    if (key === agentSettingKey(backend, 'preferredEffort')) {
+      return t('backup.settingEffort', { backend: agentCliName(backend) });
+    }
+  }
+  return key;
+}
+
+function importedSettingValue(key, value) {
+  if (key === 'agentBackend') return value ? agentCliName(value) : t('settings.backendAuto');
+  if (key === 'execScope') {
+    const scopeKey = value === 'read-only' ? 'readOnly' : value === 'local-read' ? 'localRead' : value;
+    return t(`scope.${scopeKey}`);
+  }
+  if (key === 'uiLocale') return t(`settings.language.${value}`);
+  if (key === 'sendKey') return t(value === 'mod-enter' ? 'backup.valueModEnter' : 'backup.valueEnter');
+  if (key === 'historyEnabled' || key === 'historyMaskInputs') {
+    return t(value ? 'backup.valueOn' : 'backup.valueOff');
+  }
+  if (key.startsWith('preferredEffort')) {
+    const localized = t(`effort.${value}`);
+    return localized === `effort.${value}` ? String(value) : localized;
+  }
+  if (typeof value === 'number') return value.toLocaleString(numberLocale());
+  return String(value);
+}
+
+function renderImportedSettings(settings) {
+  const rows = document.createDocumentFragment();
+  const entries = Object.entries(settings).filter(([key]) => key !== 'siteNotes');
+  if (!entries.length) {
+    const empty = document.createElement('p');
+    empty.className = 'section-hint';
+    empty.textContent = t('backup.noSettings');
+    rows.append(empty);
+  } else {
+    for (const [key, value] of entries) {
+      const row = document.createElement('div');
+      const name = document.createElement('bdi');
+      const settingValue = document.createElement('bdi');
+      row.className = 'import-review-setting';
+      name.textContent = importedSettingLabel(key);
+      settingValue.textContent = importedSettingValue(key, value);
+      row.append(name, settingValue);
+      rows.append(row);
+    }
+  }
+  importSettingChoices.replaceChildren(rows);
+}
+
+function appendReviewText(parent, text) {
+  const value = String(text ?? '');
+  if (value.length > 200) {
+    const disclosure = document.createElement('details');
+    const summary = document.createElement('summary');
+    const full = document.createElement('bdi');
+    summary.textContent = clipSnippet(value, 200);
+    full.textContent = value;
+    disclosure.append(summary, full);
+    parent.append(disclosure);
+    return;
+  }
+  const line = document.createElement('bdi');
+  line.textContent = value;
+  parent.append(line);
+}
+
+function appendReviewDisclosure(parent, label, value) {
+  if (!value) return;
+  const disclosure = document.createElement('details');
+  const summary = document.createElement('summary');
+  const content = document.createElement('pre');
+  summary.textContent = label;
+  content.textContent = value;
+  disclosure.append(summary, content);
+  parent.append(disclosure);
+}
+
+function describeImportedReplayPath(path) {
+  const replayPath = normalizeReplayPath(path);
+  if (!replayPath) return '';
+  return replayPath.steps.map((step, index) => {
+    const action = step.action.action === 'navigate'
+      ? `${t('backup.replayNavigate')}: ${step.action.url}`
+      : `${step.action.action} · ${step.target.role} · ${step.target.name}${step.target.href ? ` · ${step.target.href}` : ''}`;
+    return `${index + 1}. ${step.before.url} → ${action} → ${step.after.url}`;
+  }).join('\n');
+}
+
+function renderShortcutReviewDetails(parent, item, index, scheduleStates) {
+  appendReviewText(parent, item.prompt);
+  const scheduleDescription = document.createElement('bdi');
+  scheduleDescription.textContent = describeSchedule(item.schedule);
+  parent.append(scheduleDescription);
+  if (item.title) {
+    const title = document.createElement('bdi');
+    title.textContent = t('backup.shortcutTitle', { title: item.title });
+    parent.append(title);
+  }
+  const metadata = [];
+  const budget = positiveTokenBudget(item.maxTokens);
+  if (budget) metadata.push(t('sched.meta.tokens', { count: budget.toLocaleString(numberLocale()) }));
+  if (item.closeTabsOnSuccess === true) metadata.push(t('sched.meta.closeTabs'));
+  if (item.notifyOnChangeOnly === true) metadata.push(t('sched.notifyChanges'));
+  if (item.saveOnComplete === true) metadata.push(t('sched.saveFile'));
+  if (metadata.length) {
+    const line = document.createElement('bdi');
+    line.textContent = metadata.join(' · ');
+    parent.append(line);
+  }
+  if (item.schedule) {
+    const schedule = { ...item.schedule };
+    delete schedule.lastRunKey;
+    delete schedule.lastRunTimestamp;
+    appendReviewDisclosure(parent, t('backup.scheduleDetails'), JSON.stringify(schedule, null, 2));
+    const status = document.createElement('bdi');
+    status.className = 'import-review-schedule-state';
+    scheduleStates.push({ index, item, element: status });
+    parent.append(status);
+  }
+  const replayPath = describeImportedReplayPath(item.replayPath);
+  if (replayPath) appendReviewDisclosure(parent, t('backup.replayDetails'), replayPath);
+  if (item.resultSchema) {
+    appendReviewDisclosure(parent, t('backup.resultSchemaDetails'), JSON.stringify(item.resultSchema, null, 2));
+  }
+}
+
+function renderImportChoices(group, items, idPrefix, labelForItem, renderDetails, selectedIndexes) {
+  const rows = document.createDocumentFragment();
+  const choices = items.map((item, index) => {
+    const row = document.createElement('div');
+    const checkbox = document.createElement('input');
+    const label = document.createElement('label');
+    const details = document.createElement('div');
+    checkbox.id = `import-${idPrefix}-${index}`;
+    checkbox.type = 'checkbox';
+    checkbox.checked = selectedIndexes === undefined || selectedIndexes.includes(index);
+    label.htmlFor = checkbox.id;
+    label.textContent = labelForItem(item);
+    label.className = 'import-review-label';
+    details.className = 'import-review-choice-details';
     row.className = 'import-review-choice';
-    row.append(checkbox, details);
+    renderDetails(details, item, index);
+    row.append(checkbox, label, details);
     rows.append(row);
     return checkbox;
   });
@@ -4310,44 +4545,129 @@ function renderImportChoices(group, items, describe) {
   return choices;
 }
 
-async function reviewSettingsImport(shortcuts, siteNotes) {
+async function reviewSettingsImport(settings, shortcuts, siteNotes, options = {}) {
   const existing = siteNotes.length ? await readStoredSiteNotes() : [];
-  const shortcutInputs = renderImportChoices(importShortcutChoices, shortcuts, (item) => [
-    withSlash(item.command), item.prompt, describeSchedule(item.schedule),
-  ]);
-  const noteInputs = renderImportChoices(importSiteNoteChoices, siteNotes, (item) => [item.host, item.note]);
+  const historyDeletions = await previewHistoryDeletions(settings);
+  const scheduleStates = [];
+  renderImportedSettings(settings);
+  const reviewNotices = [
+    options.siteNotesChanged ? t('backup.siteNotesChanged') : '',
+    options.historyImpactChanged ? t('backup.historyImpactChanged') : '',
+  ].filter(Boolean);
+  importReviewStatus.hidden = reviewNotices.length === 0;
+  importReviewStatus.textContent = reviewNotices.join('\n');
+  importHistoryImpact.textContent = historyDeletions
+    ? t('backup.historyDeleteImpact', { count: historyDeletions.toLocaleString(numberLocale()) })
+    : t('backup.historyNoDeleteImpact');
+  const impacts = [];
+  if (settings.historyEnabled === false) impacts.push(t('backup.historyDisabledImpact'));
+  if (settings.historyMaskInputs === false) impacts.push(t('backup.historyMaskDisabledImpact'));
+  if (settings.execScope && isWiderScope(settings.execScope, execScope)) impacts.push(t('backup.scopeWidenedImpact'));
+  importSettingsImpact.hidden = impacts.length === 0;
+  importSettingsImpact.textContent = impacts.join('\n');
+  const shortcutInputs = renderImportChoices(
+    importShortcutChoices,
+    shortcuts,
+    'shortcut',
+    (item) => withSlash(item.command),
+    (parent, item, index) => renderShortcutReviewDetails(parent, item, index, scheduleStates),
+    options.selectedShortcutIndexes,
+  );
+  const noteInputs = renderImportChoices(
+    importSiteNoteChoices,
+    siteNotes,
+    'site-note',
+    (item) => item.host,
+    (parent, item) => appendReviewText(parent, item.note),
+    options.selectedSiteNoteIndexes,
+  );
   const selectedSiteNotes = () => siteNotes.filter((_, index) => noteInputs[index].checked);
+  let scheduleReviewNow;
   const updateSchedules = () => {
-    importEnableSchedules.disabled = !shortcuts.some((item, index) =>
-      shortcutInputs[index].checked && item.schedule?.enabled === true);
+    const now = new Date();
+    scheduleReviewNow = now;
+    const eligible = shortcuts.filter((item, index) =>
+      shortcutInputs[index].checked && item.schedule?.enabled === true &&
+      !isExpiredOnceSchedule(item.schedule, now)).length;
+    importEnableSchedules.disabled = eligible === 0;
     if (importEnableSchedules.disabled) importEnableSchedules.checked = false;
     importEnableSchedules.parentElement.hidden = importEnableSchedules.disabled;
+    importScheduleImpact.hidden = eligible === 0;
+    importScheduleImpact.textContent = eligible
+      ? importEnableSchedules.checked
+        ? t('backup.schedulesEnabledImpact', { count: eligible.toLocaleString(numberLocale()) })
+        : t('backup.schedulesDisabledImpact', { count: eligible.toLocaleString(numberLocale()) })
+      : '';
+    for (const { index, item, element } of scheduleStates) {
+      element.hidden = !shortcutInputs[index].checked;
+      element.textContent = item.schedule.enabled
+        ? isExpiredOnceSchedule(item.schedule, now)
+          ? t('backup.scheduleExpired')
+          : importEnableSchedules.checked && shortcutInputs[index].checked
+            ? t('backup.scheduleWillEnable')
+            : t('backup.scheduleDefaultOff')
+        : t('backup.scheduleFileOff');
+    }
   };
   const updateSiteNotesSummary = () => {
     const selected = selectedSiteNotes();
     importSiteNotesSummary.hidden = selected.length === 0;
-    if (!selected.length) return;
+    importSiteNotesTargets.hidden = selected.length === 0;
+    if (!selected.length) {
+      importSiteNotesSummary.textContent = '';
+      importSiteNotesTargets.textContent = '';
+      return;
+    }
+    const merged = mergeSiteNotes(existing, selected);
     const replaced = countReplacedSiteNotes(existing, selected);
-    const dropped = countDroppedSiteNotes(existing, mergeSiteNotes(existing, selected));
+    const dropped = countDroppedSiteNotes(existing, merged);
     const key = dropped > 0 ? 'backup.siteNotesMergeDrop' : 'backup.siteNotesMerge';
     importSiteNotesSummary.textContent = t(key, { count: selected.length, existing: existing.length, replaced, dropped });
+    const importedHosts = new Set(selected.map((item) => item.host));
+    const mergedHosts = new Set(merged.map((item) => item.host));
+    const replacedHosts = existing.filter((item) => importedHosts.has(item.host)).map((item) => item.host);
+    const droppedHosts = existing.filter((item) => !mergedHosts.has(item.host)).map((item) => item.host);
+    importSiteNotesTargets.textContent = [
+      replacedHosts.length ? t('backup.siteNotesReplaceTargets', { hosts: replacedHosts.join(', ') }) : '',
+      droppedHosts.length ? t('backup.siteNotesDropTargets', { hosts: droppedHosts.join(', ') }) : '',
+    ].filter(Boolean).join('\n');
   };
-  importEnableSchedules.checked = false;
+  importEnableSchedules.checked = options.enableSchedules === true;
   updateSchedules();
   updateSiteNotesSummary();
+  importEnableSchedules.onchange = updateSchedules;
   importShortcutChoices.onchange = updateSchedules;
+  settingsImportReview.onsubmit = updateSchedules;
   importSiteNoteChoices.onchange = updateSiteNotesSummary;
   settingsImportReview.returnValue = '';
   settingsImportReview.showModal();
   await new Promise((resolve) => settingsImportReview.addEventListener('close', resolve, { once: true }));
+  importEnableSchedules.onchange = null;
   importShortcutChoices.onchange = null;
+  settingsImportReview.onsubmit = null;
   importSiteNoteChoices.onchange = null;
   if (settingsImportReview.returnValue !== 'import') return null;
+  const selectedShortcutIndexes = shortcutInputs.flatMap((input, index) => input.checked ? [index] : []);
+  const selectedSiteNoteIndexes = noteInputs.flatMap((input, index) => input.checked ? [index] : []);
   const selectedShortcuts = shortcuts.filter((_, index) => shortcutInputs[index].checked).map((item) => {
     if (!item.schedule) return item;
-    return { ...item, schedule: { ...item.schedule, enabled: importEnableSchedules.checked && item.schedule.enabled === true } };
+    return {
+      ...item,
+      schedule: {
+        ...item.schedule,
+        enabled: shouldEnableImportedSchedule(item.schedule, importEnableSchedules.checked, scheduleReviewNow),
+      },
+    };
   });
-  return { shortcuts: selectedShortcuts, siteNotes: selectedSiteNotes() };
+  return {
+    historyDeletions,
+    shortcuts: selectedShortcuts,
+    siteNotes: selectedSiteNotes(),
+    existingSiteNotes: existing,
+    selectedShortcutIndexes,
+    selectedSiteNoteIndexes,
+    enableSchedules: importEnableSchedules.checked,
+  };
 }
 
 async function handleImportSettingsFile() {
@@ -4355,24 +4675,81 @@ async function handleImportSettingsFile() {
   if (!file) return;
   btnImportSettings.disabled = true;
   try {
-    const { settings, shortcuts: fileShortcuts } = parseSettingsFile(await file.text());
-    let shortcuts = fileShortcuts;
-    const fileSiteNotes = settings.siteNotes ?? [];
-    delete settings.siteNotes;
-    if (fileShortcuts.length || fileSiteNotes.length) {
-      const reviewed = await reviewSettingsImport(fileShortcuts, fileSiteNotes);
+    const { settings: parsedSettings, shortcuts: fileShortcuts } = parseSettingsFile(await file.text());
+    const baseSettings = { ...parsedSettings };
+    const fileSiteNotes = baseSettings.siteNotes ?? [];
+    delete baseSettings.siteNotes;
+    let reviewOptions;
+    let settings;
+    let shortcuts;
+    let added;
+    let pruneError;
+    while (true) {
+      const reviewed = await reviewSettingsImport(baseSettings, fileShortcuts, fileSiteNotes, reviewOptions);
       if (!reviewed) return;
-      shortcuts = reviewed.shortcuts;
+      settings = { ...baseSettings };
       if (reviewed.siteNotes.length) settings.siteNotes = reviewed.siteNotes;
+      if (settings.execScope && isWiderScope(settings.execScope, execScope) && !globalThis.confirm(t(`scope.confirm.${settings.execScope}`))) {
+        delete settings.execScope;
+      }
+      try {
+        const result = await runHistoryStore.applyReviewedPrune(
+          settings,
+          reviewed.historyDeletions,
+          () => saveSettingsImport(
+            scheduler,
+            settings,
+            reviewed.shortcuts,
+            {
+              ...(reviewed.siteNotes.length ? { expectedSiteNotes: reviewed.existingSiteNotes } : {}),
+              scheduleReview: {
+                sourceShortcuts: fileShortcuts,
+                selectedIndexes: reviewed.selectedShortcutIndexes,
+                enableSchedules: reviewed.enableSchedules,
+              },
+            },
+          ),
+        );
+        if (result.reviewRequired) {
+          reviewOptions = {
+            selectedShortcutIndexes: reviewed.selectedShortcutIndexes,
+            selectedSiteNoteIndexes: reviewed.selectedSiteNoteIndexes,
+            enableSchedules: reviewed.enableSchedules,
+            siteNotesChanged: reviewOptions?.siteNotesChanged === true,
+            historyImpactChanged: true,
+          };
+          continue;
+        }
+        added = result.result;
+        shortcuts = reviewed.shortcuts;
+        pruneError = result.pruneError;
+        break;
+      } catch (err) {
+        if (err instanceof ScheduleImportReviewStaleError) {
+          reviewOptions = {
+            selectedShortcutIndexes: reviewed.selectedShortcutIndexes,
+            selectedSiteNoteIndexes: reviewed.selectedSiteNoteIndexes,
+            enableSchedules: reviewed.enableSchedules,
+            siteNotesChanged: reviewOptions?.siteNotesChanged === true,
+            historyImpactChanged: reviewOptions?.historyImpactChanged === true,
+          };
+          continue;
+        }
+        if (!(err instanceof SettingsImportReviewStaleError)) throw err;
+        reviewOptions = {
+          selectedShortcutIndexes: reviewed.selectedShortcutIndexes,
+          selectedSiteNoteIndexes: reviewed.selectedSiteNoteIndexes,
+          enableSchedules: reviewed.enableSchedules,
+          siteNotesChanged: true,
+          historyImpactChanged: reviewOptions?.historyImpactChanged === true,
+        };
+      }
     }
-    if (settings.execScope && isWiderScope(settings.execScope, execScope) && !globalThis.confirm(t(`scope.confirm.${settings.execScope}`))) {
-      delete settings.execScope;
-    }
-    const added = await saveSettingsImport(scheduler, settings, shortcuts);
     const renamed = added.filter((item, index) => item.command !== withSlash(shortcuts[index].command)).length;
     const armed = added.filter((item) => item.schedule?.enabled).length;
     const parts = [t('backup.imported', { settings: Object.keys(settings).length, shortcuts: shortcuts.length })];
     if (renamed) parts.push(t('backup.renamed', { count: renamed }));
+    if (pruneError) parts.push(t('backup.importPruneFailed', { message: pruneError.message }));
     if (armed) parts.push(t('backup.armed', { count: armed }));
     try {
       await applyImportedSettings(settings);
@@ -4629,7 +5006,6 @@ function setupBackgroundCommunication() {
       refreshHistorySummary();
     }
   });
-  let bgPort = null;
   function connectBackgroundPort() {
     if (!chrome.runtime?.connect) return;
     try {
@@ -4648,11 +5024,14 @@ function setupBackgroundCommunication() {
         if (message?.type === 'FOCUS_PROMPT') promptInput.focus();
         if (message?.type === 'FILL_CONTEXT_GOAL') fillContextGoal(message);
         if (message?.type === 'TRIGGER_SCHEDULED_RUN' && message.shortcut) {
+          const tracked = announceScheduledRun(message.shortcut);
           scheduledRunner.run(message.shortcut, (resp) => {
+            if (tracked && !resp.accepted) settleScheduledRun(message.shortcut);
             try {
               bgPort?.postMessage({
                 type: 'SCHEDULED_RUN_RESPONSE',
                 shortcutId: message.shortcut.id,
+                occurrenceTimestamp: message.shortcut.occurrenceTimestamp,
                 ...resp,
               });
             } catch {}
@@ -4668,6 +5047,9 @@ function setupBackgroundCommunication() {
         bgPort = null;
         setTimeout(connectBackgroundPort, 1000);
       });
+      for (const run of activeScheduledRuns.values()) {
+        bgPort.postMessage({ type: 'SCHEDULED_RUN_ACTIVE', ...run });
+      }
       try {
         bgPort.postMessage({ type: 'SCHEDULED_HISTORY_READY' });
       } catch {}

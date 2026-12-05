@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { DuplicateShortcutError, SchedulerManager } from '../extension/agent/scheduler.js';
+import { DuplicateShortcutError, isExpiredOnceSchedule, SchedulerManager } from '../extension/agent/scheduler.js';
 import { evaluateWatchCondition, readWatchedSnapshot, watchTextExpression } from '../extension/scheduled-watch.js';
 
 class MemoryLocalStorage {
@@ -413,6 +413,85 @@ test('a watch digest read before settings change is not saved', async () => {
     });
   }
 });
+test('a legacy started marker without execution confirmation restores its digest after restart', () => withScheduler(async (s) => {
+  const schedule = watchSchedule({ mode: 'run' });
+  await s.saveShortcut(shortcutFor('w', schedule), at(10, 8, 30));
+  await s.saveWatchDigest('w', 'before', schedule);
+  const [due] = await s.checkDueSchedules(at(10, 8, 30));
+  await s.markExecuted('w', at(10, 8, 30));
+  assert.equal(await s.beginWatchRun('w', 'after', schedule, due.occurrenceTimestamp, 'before'), true);
+
+  const { savedShortcuts } = await chrome.storage.local.get('savedShortcuts');
+  savedShortcuts[0].watchRun.started = true;
+  await chrome.storage.local.set({ savedShortcuts });
+
+  const restarted = new SchedulerManager();
+  const [retry] = await restarted.checkDueSchedules(at(10, 9));
+  assert.equal(retry.occurrenceTimestamp, at(10, 9).getTime());
+  assert.equal(retry.lastDigest, 'before');
+  assert.equal(retry.watchRun, undefined);
+}));
+
+test('an unstarted watch run restores its digest after the scheduler restarts', () => withScheduler(async (s) => {
+  const schedule = watchSchedule({ mode: 'run' });
+  await s.saveShortcut(shortcutFor('w', schedule), at(10, 8, 30));
+  await s.saveWatchDigest('w', 'before', schedule);
+  const [due] = await s.checkDueSchedules(at(10, 8, 30));
+  await s.markExecuted('w', at(10, 8, 30));
+  assert.equal(await s.beginWatchRun('w', 'after', schedule, due.occurrenceTimestamp, 'before'), true);
+
+  const restarted = new SchedulerManager();
+  const [retry] = await restarted.checkDueSchedules(at(10, 9));
+  assert.equal(retry.occurrenceTimestamp, at(10, 9).getTime());
+  assert.equal(retry.lastDigest, 'before');
+  assert.equal(retry.watchRun, undefined);
+}));
+
+test('an execution-started watch run keeps its consumed digest after the scheduler restarts', () => withScheduler(async (s) => {
+  const schedule = watchSchedule({ mode: 'run' });
+  await s.saveShortcut(shortcutFor('w', schedule), at(10, 8, 30));
+  await s.saveWatchDigest('w', 'before', schedule);
+  const [due] = await s.checkDueSchedules(at(10, 8, 30));
+  await s.markExecuted('w', at(10, 8, 30));
+  assert.equal(await s.beginWatchRun('w', 'after', schedule, due.occurrenceTimestamp, 'before'), true);
+  assert.equal(await s.markWatchRunExecutionStarted('w', schedule, due.occurrenceTimestamp), true);
+  assert.equal(await s.finishWatchRun('w', schedule, due.occurrenceTimestamp), true);
+
+  const restarted = new SchedulerManager();
+  const [next] = await restarted.checkDueSchedules(at(10, 9));
+  assert.equal(next.lastDigest, 'after');
+  assert.equal(next.watchRun, undefined);
+}));
+
+test('a watch run cancelled after its start marker restores its digest', () => withScheduler(async (s) => {
+  const schedule = watchSchedule({ mode: 'run' });
+  await s.saveShortcut(shortcutFor('w', schedule), at(10, 8, 30));
+  await s.saveWatchDigest('w', 'before', schedule);
+  const [due] = await s.checkDueSchedules(at(10, 8, 30));
+  await s.markExecuted('w', at(10, 8, 30));
+  assert.equal(await s.beginWatchRun('w', 'after', schedule, due.occurrenceTimestamp, 'before'), true);
+  assert.equal(await s.markWatchRunExecutionStarted('w', schedule, due.occurrenceTimestamp), true);
+  assert.equal(await s.finishWatchRun('w', schedule, due.occurrenceTimestamp, false), true);
+
+  const restarted = new SchedulerManager();
+  const [retry] = await restarted.checkDueSchedules(at(10, 9));
+  assert.equal(retry.lastDigest, 'before');
+  assert.equal(retry.watchRun, undefined);
+}));
+
+test('watch settings changes discard an unfinished run record', () => withScheduler(async (s) => {
+  const schedule = watchSchedule({ mode: 'run' });
+  await s.saveShortcut(shortcutFor('w', schedule), at(10, 8, 30));
+  await s.saveWatchDigest('w', 'before', schedule);
+  const [due] = await s.checkDueSchedules(at(10, 8, 30));
+  await s.markExecuted('w', at(10, 8, 30));
+  assert.equal(await s.beginWatchRun('w', 'after', schedule, due.occurrenceTimestamp, 'before'), true);
+
+  await s.saveShortcut(shortcutFor('w', watchSchedule({ mode: 'notify' })), at(10, 8, 35));
+  const [saved] = await s.getShortcuts(at(10, 8, 35));
+  assert.equal(saved.watchRun, undefined);
+  assert.equal(saved.lastDigest, undefined);
+}));
 
 test('a duplicate check ignores letter case, matching how MCP resolves shortcut commands', () => withScheduler(async (s) => {
   await s.saveShortcut(shortcutFor('sc_upper', { ...once('2026-11-12', '09:30'), enabled: false }), at(10, 8));
@@ -420,6 +499,21 @@ test('a duplicate check ignores letter case, matching how MCP resolves shortcut 
     s.saveShortcut({ id: 'sc_lower', command: '/SC_UPPER', prompt: 'x', schedule: { enabled: false, type: 'daily', time: '09:00' } }, at(13, 10)),
     DuplicateShortcutError,
   );
+}));
+
+test('설정 가져오기 미리보기에서 지난 한 번 예약은 자동 실행 대상으로 세지 않는다', () => withScheduler(async (s) => {
+  const now = at(10, 9, 30);
+  const expired = once('2026-11-10', '09:30');
+  const future = once('2026-11-10', '09:31');
+
+  assert.equal(isExpiredOnceSchedule(expired, now), true);
+  assert.equal(isExpiredOnceSchedule(future, now), false);
+
+  const imported = await s.importShortcuts([
+    shortcutFor('expired', expired),
+    shortcutFor('future', future),
+  ], now);
+  assert.deepEqual(imported.slice(-2).map((item) => item.schedule.enabled), [false, true]);
 }));
 
 test('watch conditions distinguish a match, a non-match, and a missing number', () => {

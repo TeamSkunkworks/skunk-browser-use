@@ -1321,6 +1321,33 @@ function resolvedFormActionOf(el) {
   return formSubmitActionOf(el, el.form, el);
 }
 
+function isAllowedNavigationTarget(target) {
+  return ['', '_self', '_top', '_parent'].includes(String(target ?? '').toLowerCase());
+}
+
+function baseTargetOf(node) {
+  return node?.ownerDocument?.querySelector?.('base[target]')?.getAttribute?.('target') ?? '';
+}
+
+function linkTargetOf(el) {
+  return el?.getAttribute?.('target') ?? baseTargetOf(el);
+}
+
+function formTargetOf(submitter, form) {
+  return submitter?.getAttribute?.('formtarget') ?? form?.getAttribute?.('target') ?? baseTargetOf(submitter || form);
+}
+
+function enterFormTargetOf(el) {
+  if (String(el?.tagName || '').toLowerCase() !== 'input' || !el.form) return '';
+  const form = el.form;
+  const root = form.getRootNode();
+  for (const candidate of root.querySelectorAll('button, input[type="submit" i], input[type="image" i]')) {
+    if (candidate.form !== form || !isSubmitControl(candidate)) continue;
+    return candidate.matches(':disabled') ? '' : formTargetOf(candidate, form);
+  }
+  return formTargetOf(null, form);
+}
+
 function enterFormActionOf(el) {
   if (String(el?.tagName || '').toLowerCase() !== 'input' || !el.form) return '';
   const form = el.form;
@@ -1428,7 +1455,7 @@ export function areaLayoutHelpersSource() {
 }
 
 export function labelHelpersSource(secretValues = []) {
-  const fns = [stripPrivateUse, asText, collapseObservationLineBreaks, skippedTag, svgTitle, computedStyleOf, pseudoTextOf, hiddenStyle, parentNodeOf, childNodesOf, hiddenElement, skippedElement, visibilityHidden, isEmbeddedValueControl, flatTextOf, nameContentOf, nameTextOf, nodeLabel, labelScope, accessibleName, accessibleNameOf, sensitiveFieldFlags, isDesignModeEditor, isEditableElement, isValueControl, isActionControl, ownSensitiveValueFlags, isSingleCharacterInput, isSensitiveInputGroup, secretFieldIdentity, matchesSecretFieldIdentity, matchesStoredSecret, sensitiveValueFlags, isSensitiveValue, sensitiveControlFlags, isSensitiveValueControl, sensitiveTextAncestorFlags, hasInheritedSensitiveAncestor, hasSensitivePlainTextKeyword, maskSensitiveText, maskSensitivePlainText, consumeDateTimeWithTz, isExemptDateTimeValue, hasLongDigitRun, maskSelectValue, maskSelectOptionLabel, rawHrefOf, resolvedHrefOf, resolvedFormActionOf, isSubmitControl, formSubmitActionOf, enterFormActionOf, imageMapHostOf, areaRectOf, elementRectOf];
+  const fns = [stripPrivateUse, asText, collapseObservationLineBreaks, skippedTag, svgTitle, computedStyleOf, pseudoTextOf, hiddenStyle, parentNodeOf, childNodesOf, hiddenElement, skippedElement, visibilityHidden, isEmbeddedValueControl, flatTextOf, nameContentOf, nameTextOf, nodeLabel, labelScope, accessibleName, accessibleNameOf, sensitiveFieldFlags, isDesignModeEditor, isEditableElement, isValueControl, isActionControl, ownSensitiveValueFlags, isSingleCharacterInput, isSensitiveInputGroup, secretFieldIdentity, matchesSecretFieldIdentity, matchesStoredSecret, sensitiveValueFlags, isSensitiveValue, sensitiveControlFlags, isSensitiveValueControl, sensitiveTextAncestorFlags, hasInheritedSensitiveAncestor, hasSensitivePlainTextKeyword, maskSensitiveText, maskSensitivePlainText, consumeDateTimeWithTz, isExemptDateTimeValue, hasLongDigitRun, maskSelectValue, maskSelectOptionLabel, rawHrefOf, resolvedHrefOf, resolvedFormActionOf, isSubmitControl, formSubmitActionOf, isAllowedNavigationTarget, baseTargetOf, linkTargetOf, formTargetOf, enterFormTargetOf, enterFormActionOf, imageMapHostOf, areaRectOf, elementRectOf];
   return [
     textHelpersSource(),
     `const SECRET_INPUT_ATTRIBUTE = ${JSON.stringify(SECRET_INPUT_ATTRIBUTE)};`,

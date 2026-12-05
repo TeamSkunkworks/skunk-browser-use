@@ -494,6 +494,7 @@ const ACTION_PROPERTIES = {
   toY: { type: 'integer' },
   cursor: { type: 'string' },
   maxLength: { type: 'integer' },
+  all: { type: 'boolean', description: 'save_download only: when true, extract and save all pages internally without returning page text to the model' },
   format: {
     type: 'string',
     enum: ['csv', 'tsv', 'json', 'md'],
@@ -502,7 +503,7 @@ const ACTION_PROPERTIES = {
   source: {
     type: 'string',
     enum: ['extract_table', 'read'],
-    description: 'save_download only: saves the last extract_table or read result of this run. A cursor-continued result is saved only when every page came from the same ref and page, the chain reached the end (no cursor), and nothing was clipped or rendered_only. Each page is limited to 1000 rows / 20000 chars (extract_table) or 20000 chars (read)',
+    description: 'save_download only: without all, saves the last result of this run. With all:true, extracts every cursor page from the current tab and document; ref, maxRows, and maxLength apply to each page. Clipped or rendered_only tables are refused, and the 2 MiB file limit still applies.',
   },
   maxRows: { type: 'integer' },
   timeoutMs: { type: 'integer' },
@@ -572,7 +573,7 @@ function mcpUrlPattern(allowedHosts) {
 
 function restrictMcpProperties(properties, allowedHosts) {
   const allowed = { ...properties };
-  for (const name of ['code', 'path', 'files', 'source', 'tool', 'args', 'landscape', 'printBackground', 'filename', 'maxBytes', 'go']) {
+  for (const name of ['code', 'path', 'files', 'source', 'all', 'tool', 'args', 'landscape', 'printBackground', 'filename', 'maxBytes', 'go']) {
     delete allowed[name];
   }
   allowed.action = { ...allowed.action, enum: allowed.action.enum.filter((type) => !mcpGoalActionTypeError(type, allowedHosts)) };
@@ -899,6 +900,7 @@ const TYPED_ARG_RULES = {
   save_download: {
     source: oneOfArg(['extract_table', 'read']),
     format: oneOfArg(['csv', 'tsv', 'json', 'md']),
+    all: { ok: (value) => typeof value === 'boolean', need: 'a boolean' },
   },
 };
 
@@ -1213,7 +1215,7 @@ ${tabChanges ? `- switch_tab { tabId }
 ` : ''}${mcp ? '' : '- javascript { code } runs in the page. Put the value you need in a return statement. The code is the body of an async function.\n'}- read_console
 - read_network
 ${mcp ? '' : `- save_pdf { landscape?, printBackground?, filename?, maxBytes? } saves the current page as a PDF file
-- save_download { source, format, filename? } saves the last successful extract_table or read result of this run as a file. source is extract_table or read; format is csv, tsv, json, or md. Pages continued with cursor are accumulated into one result when they come from the same ref and page; it is saved only when the chain reaches the end (no cursor) and nothing was clipped or rendered_only. Each page is limited to 1000 rows / 20000 chars (extract_table) or 20000 chars (read).
+- save_download { source, format, filename?, all?, ref?, maxRows?, maxLength? } saves the last successful extract_table or read result as a file. Use all: true when the user wants only a file and does not need the page data analyzed: the extension reads every cursor page from the same tab and document, then returns only row/character counts, page count, completion, and any error. ref selects the table or text scope; maxRows and maxLength cap each page (up to 1000 rows / 20000 characters). The 2 MiB file limit and rendered_only/clipped-table checks still apply. Omit all to save an existing result as before.
 `}- read { ref?, cursor?, maxLength? } reads rendered text in sentence-sized chunks. Pass cursor back to continue. If the result says stale, call read again with no cursor.
 - extract_table { ref?, format?, maxRows?, cursor?, maxLength? } reads a table or grid (HTML table or role=table/grid) as rows. format is tsv (default) or json. The first page starts with the header row. Pass cursor back to continue with the next rows. coverage=rendered_only means the page rendered only some rows; it is not an output limit. clipped=columns means columns past the limit were omitted. clipped=cells means cell text was shortened. If the result says stale, call extract_table again with no cursor.
 ${READ_RESULT_RULE}
