@@ -1,19 +1,85 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
+import { spawnSync } from 'child_process';
 
 const UNSAFE_CONTROL_CHARS = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g;
 const DEV_LOG_MAX_BYTES_DEFAULT = 20 * 1024 * 1024;
 const SEEN_PREAMBLES_LIMIT = 500;
+const SAFE_TYPE = /^[a-z][a-z0-9_]{0,63}$/;
+const SAFE_ID = /^[A-Za-z0-9._:-]{1,80}$/;
+const SAFE_LABEL = /^[A-Za-z0-9._:+-]{1,80}$/;
+const ACTION_NAME = /^[a-z_]{1,40}$/;
+const MODIFIER_NAMES = new Set(['alt', 'option', 'ctrl', 'control', 'meta', 'cmd', 'command', 'win', 'shift']);
+const ACTION_INT_FIELDS = ['ref', 'toRef', 'tabId', 'x', 'y', 'toX', 'toY', 'amount', 'timeoutMs', 'maxLength', 'maxRows', 'maxBytes'];
+const ACTION_BOOL_FIELDS = ['press_enter', 'append', 'accept', 'checked'];
+const USAGE_FIELDS = ['inputTokens', 'uncachedInputTokens', 'outputTokens', 'thinkingTokens', 'cacheReadTokens', 'cacheWriteTokens', 'totalInputTokens', 'totalTokens'];
+const TIMING_FIELDS = ['queueMs', 'sessionMs', 'modelMs', 'startupMs'];
+const EXACT_ERROR_TYPES = new Map([
+  ['operation aborted by user', 'aborted'],
+  ['작업이 중지되었습니다.', 'aborted'],
+  ['질의가 일시정지되었습니다.', 'paused'],
+  ['이전 cli 프로세스가 아직 종료되지 않았습니다. 잠시 후 다시 이어서 실행하세요.', 'previous_process_pending'],
+  ['토큰 예산에 도달했습니다.', 'budget'],
+  ['error', 'model_error'],
+  ['timeout', 'timeout'],
+  ['failed', 'model_error'],
+]);
+const KNOWN_ERROR_TYPES = new Set([
+  ...EXACT_ERROR_TYPES.values(),
+  'invalid_action',
+  'no_action',
+  'invalid_json',
+  'action_not_allowed',
+  'action_args',
+  'missing_action',
+  'batch_invalid',
+  'plan_invalid',
+  'agy_session_ended',
+  'agy_session_aborted',
+  'agy_session_timeout',
+  'agy_screen_unsupported',
+  'agy_screen_limit',
+  'agy_screen_too_large',
+  'agent_not_logged_in',
+  'agent_previous_process_pending',
+  'agent_request_failed',
+]);
+const PACKAGE_JSON = new URL('../package.json', import.meta.url);
+const MANIFEST_JSON = new URL('../extension/manifest.json', import.meta.url);
+
 const seenPreambles = new Set();
+const verifiedRawInodes = new Set();
+let restrictOverride = null;
+let ownerSidOverride = null;
+let ownerUidOverride = null;
 let writeWarningLogged = false;
+let permissionWarningLogged = false;
+let rawPathWarned = false;
+let cachedVersions;
 
 export function isDevMode(env = process.env) {
   return /^(1|true)$/i.test(String(env.AGY_BRIDGE_DEV || '').trim());
 }
 
+export function isDevRawMode(env = process.env) {
+  return /^(1|true)$/i.test(String(env.AGY_BRIDGE_DEV_RAW || '').trim());
+}
+
 export function devLogFilePath(env = process.env) {
   return String(env.AGY_BRIDGE_DEV_LOG || '').trim();
+}
+
+export function devLogRawFilePath(env = process.env) {
+  if (!isDevRawMode(env)) return '';
+  const support = devLogFilePath(env);
+  const configured = String(env.AGY_BRIDGE_DEV_RAW_LOG || '').trim();
+  const requested = configured || (support ? defaultRawSibling(support) : '');
+  if (!requested) return '';
+  if (!support || !sameSupportLogFile(requested, support)) return requested;
+  const sibling = defaultRawSibling(support);
+  if (!sibling || sameSupportLogFile(sibling, support)) return '';
+  return sibling;
 }
 
 export function devLogMaxBytes(env = process.env) {
@@ -21,15 +87,52 @@ export function devLogMaxBytes(env = process.env) {
   return Number.isSafeInteger(configured) && configured > 0 ? configured : DEV_LOG_MAX_BYTES_DEFAULT;
 }
 
-function rotateDevLogIfNeeded(resolvedPath, incomingBytes, maxBytes) {
-  let size = 0;
+function defaultRawSibling(supportPath) {
+  return supportPath.toLowerCase().endsWith('.jsonl')
+    ? `${supportPath.slice(0, -'.jsonl'.length)}.raw.jsonl`
+    : `${supportPath}.raw.jsonl`;
+}
+
+function rotateDevLogIfNeeded(resolvedPath, incomingBytes, maxBytes, restrict, supportPath) {
+  let stats;
+  let identity;
   try {
-    size = fs.statSync(resolvedPath).size;
+    stats = restrict ? fs.lstatSync(resolvedPath) : fs.statSync(resolvedPath);
+    if (restrict && process.platform !== 'win32') {
+      identity = fileIdentityFromStats(fs.lstatSync(resolvedPath, { bigint: true }));
+    }
   } catch {
-    return;
+    return true;
   }
-  if (size + incomingBytes <= maxBytes) return;
-  fs.renameSync(resolvedPath, `${resolvedPath}.1`);
+  if (restrict && !stats.isFile()) return false;
+  if (stats.size + incomingBytes <= maxBytes) return true;
+  if (restrict && process.platform !== 'win32' && ((stats.mode & 0o077) !== 0 || !identity || !verifiedRawInodes.has(identity))) {
+    warnRestrictionFailure(resolvedPath, new Error('dev log cannot be verified as owner-only'));
+    return false;
+  }
+  const rotated = `${resolvedPath}.1`;
+  if (restrict && supportPath && (sameFile(rotated, supportPath) || sameFile(rotated, `${supportPath}.1`))) {
+    warnRestrictionFailure(rotated, new Error('raw dev log rotation collides with support log'));
+    return false;
+  }
+  fs.renameSync(resolvedPath, rotated);
+  if (!restrict || ensureOwnerOnly(rotated)) return true;
+  restoreUnrestrictedRotation(resolvedPath, rotated);
+  return false;
+}
+
+function restoreUnrestrictedRotation(resolvedPath, rotated) {
+  try {
+    if (!fs.existsSync(resolvedPath)) {
+      fs.renameSync(rotated, resolvedPath);
+      return;
+    }
+  } catch {
+  }
+  try {
+    if (fs.existsSync(rotated)) fs.unlinkSync(rotated);
+  } catch {
+  }
 }
 
 function rememberPreamble(hash) {
@@ -39,7 +142,25 @@ function rememberPreamble(hash) {
 
 export function resetDevLog() {
   seenPreambles.clear();
+  verifiedRawInodes.clear();
   writeWarningLogged = false;
+  permissionWarningLogged = false;
+  rawPathWarned = false;
+  restrictOverride = null;
+  ownerSidOverride = null;
+  ownerUidOverride = null;
+}
+
+export function setDevLogPermissionRestrictorForTests(restrict) {
+  restrictOverride = typeof restrict === 'function' ? restrict : null;
+}
+
+export function setDevLogOwnerSidForTests(resolve) {
+  ownerSidOverride = typeof resolve === 'function' ? resolve : null;
+}
+
+export function setDevLogOwnerUidForTests(resolve) {
+  ownerUidOverride = typeof resolve === 'function' ? resolve : null;
 }
 
 export function printableText(text) {
@@ -47,6 +168,546 @@ export function printableText(text) {
     .split(/\r?\n/)
     .map((line) => line.replace(UNSAFE_CONTROL_CHARS, (ch) => `\\x${ch.charCodeAt(0).toString(16).padStart(2, '0')}`))
     .join('\n');
+}
+
+function safeType(value) {
+  const text = String(value ?? '').trim().toLowerCase();
+  return SAFE_TYPE.test(text) ? text : '';
+}
+
+function knownErrorType(value) {
+  const text = safeType(value);
+  return KNOWN_ERROR_TYPES.has(text) ? text : '';
+}
+
+export function classifySupportError(text) {
+  const line = String(text ?? '').split(/\r?\n/, 1)[0].trim();
+  if (!line || line.length > 500) return '';
+  const folded = line.toLowerCase();
+  if (EXACT_ERROR_TYPES.has(line)) return EXACT_ERROR_TYPES.get(line);
+  if (EXACT_ERROR_TYPES.has(folded)) return EXACT_ERROR_TYPES.get(folded);
+  if (/^failed to get valid action from [a-z0-9_-]+ after 3 attempts\b/i.test(line)) return 'invalid_action';
+  if (/^no action in [a-z0-9_-]+ result$/i.test(line)) return 'no_action';
+  if (/^no json object found in response:/i.test(line)) return 'invalid_json';
+  if (/^action "[^"\n]{1,80}" is not allowed\b/i.test(line)) return 'action_not_allowed';
+  if (/^action "[^"\n]{1,80}" needs\b/i.test(line)) return 'action_args';
+  if (/^missing "action" string field\b/i.test(line)) return 'missing_action';
+  if (/^action must be a single json object\b/i.test(line)) return 'invalid_action';
+  if (/^batch needs\b/i.test(line) || /^batch allows at most\b/i.test(line) || /^batch action \d+\b/i.test(line)) return 'batch_invalid';
+  if (/^plan must be\b/i.test(line) || /^plan needs\b/i.test(line)) return 'plan_invalid';
+  return '';
+}
+
+export function supportErrorType(error) {
+  if (error && typeof error === 'object') {
+    if (error.budgetExhausted === true) return 'budget';
+    const code = knownErrorType(error.code);
+    if (code) return code;
+    if (error.name === 'AbortError') return 'aborted';
+  }
+  const message = typeof error === 'string' ? error : error?.message;
+  return classifySupportError(message) || 'unclassified';
+}
+
+function resolveErrorType(context, body) {
+  const explicit = knownErrorType(context.errorType);
+  if (explicit) return explicit;
+  const reason = context.data && typeof context.data === 'object' && typeof context.data.reason === 'string'
+    ? context.data.reason
+    : '';
+  return classifySupportError(reason) || classifySupportError(body) || 'unclassified';
+}
+
+function readVersion(url) {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(url, 'utf8'));
+    return typeof parsed.version === 'string' && parsed.version.length <= 40 ? parsed.version : null;
+  } catch {
+    return null;
+  }
+}
+
+function logVersions() {
+  if (!cachedVersions) {
+    cachedVersions = {
+      bridge: readVersion(PACKAGE_JSON),
+      extension: readVersion(MANIFEST_JSON),
+      node: process.version,
+    };
+  }
+  return cachedVersions;
+}
+
+function supportId(value) {
+  const text = String(value ?? '');
+  return SAFE_ID.test(text) ? text : null;
+}
+
+function supportLabel(value) {
+  if (value === null) return null;
+  if (typeof value !== 'string' || !SAFE_LABEL.test(value)) return undefined;
+  return value;
+}
+
+function supportNumbers(value, keys) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const out = {};
+  for (const key of keys) {
+    if (typeof value[key] === 'number' && Number.isFinite(value[key])) out[key] = value[key];
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+function supportUrl(value) {
+  if (typeof value !== 'string' || !value || value.length > 2000) return '';
+  let parsed;
+  try {
+    parsed = new URL(value);
+  } catch {
+    return '';
+  }
+  if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname) return '';
+  const url = `${parsed.origin}${parsed.pathname}`;
+  if (!url || url.length > 300 || /[?#@]/.test(url)) return '';
+  return url;
+}
+
+function supportAction(value, depth = 0) {
+  if (!value || typeof value !== 'object' || Array.isArray(value) || depth > 3) return undefined;
+  const name = typeof value.action === 'string' ? value.action.trim().toLowerCase() : '';
+  if (!ACTION_NAME.test(name)) return undefined;
+  const out = { action: name };
+  for (const key of ACTION_INT_FIELDS) {
+    if (Number.isInteger(value[key])) out[key] = value[key];
+  }
+  for (const key of ACTION_BOOL_FIELDS) {
+    if (typeof value[key] === 'boolean') out[key] = value[key];
+  }
+  if (['down', 'up', 'left', 'right'].includes(value.direction)) out.direction = value.direction;
+  if (['csv', 'tsv', 'json', 'md'].includes(value.format)) out.format = value.format;
+  if (value.source === 'extract_table' || value.source === 'read') out.source = value.source;
+  if (Array.isArray(value.modifiers)) {
+    const modifiers = [...new Set(value.modifiers
+      .map((item) => String(item || '').toLowerCase().trim())
+      .filter((item) => MODIFIER_NAMES.has(item)))];
+    if (modifiers.length) out.modifiers = modifiers;
+  }
+  const url = supportUrl(value.url);
+  if (url) out.url = url;
+  if (name === 'batch' && Array.isArray(value.actions)) {
+    const actions = value.actions.slice(0, 20).map((item) => supportAction(item, depth + 1)).filter(Boolean);
+    if (actions.length) out.actions = actions;
+  }
+  return out;
+}
+
+function supportQueryData(kind, data) {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return undefined;
+  const out = {};
+  if (kind === 'query.start' && ['plan', 'action', 'correction'].includes(data.phase)) out.phase = data.phase;
+  if (kind === 'query.attempt') {
+    if (Number.isInteger(data.revives) && data.revives >= 0 && data.revives < 1000) out.revives = data.revives;
+    if (typeof data.success === 'boolean') out.success = data.success;
+  }
+  if (kind === 'query.result') {
+    if (typeof data.success === 'boolean') out.success = data.success;
+    if (typeof data.done === 'boolean') out.done = data.done;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+function copyLabel(entry, key, value) {
+  if (value === undefined) return;
+  const label = supportLabel(value);
+  if (label !== undefined) entry[key] = label;
+}
+
+function supportEntry(base, context, body) {
+  const entry = {
+    ...base,
+    versions: logVersions(),
+  };
+  copyLabel(entry, 'model', context.model);
+  copyLabel(entry, 'effort', context.effort);
+  copyLabel(entry, 'scope', context.scope);
+  const usage = supportNumbers(context.usage, USAGE_FIELDS);
+  if (usage) {
+    if (context.usage?.incomplete === true) usage.incomplete = true;
+    entry.usage = usage;
+  } else if (context.usage?.incomplete === true) {
+    entry.usage = { incomplete: true };
+  }
+  const timings = supportNumbers(context.timings, TIMING_FIELDS);
+  if (timings) entry.timings = timings;
+  if (typeof context.tokens === 'number' && Number.isFinite(context.tokens)) entry.tokens = context.tokens;
+  if (typeof context.streamed === 'boolean') entry.streamed = context.streamed;
+  if (typeof context.aborted === 'boolean') entry.aborted = context.aborted;
+  if (entry.kind === 'action') {
+    const data = supportAction(context.data);
+    if (data) entry.data = data;
+  } else if (entry.kind === 'query.start' || entry.kind === 'query.attempt' || entry.kind === 'query.result') {
+    const data = supportQueryData(entry.kind, context.data);
+    if (data) entry.data = data;
+  } else if (entry.kind === 'error' || entry.kind === 'rejected') {
+    entry.errorType = resolveErrorType(context, body);
+  }
+  return entry;
+}
+
+function warnOnce(flag, message) {
+  if (flag.logged) return;
+  flag.logged = true;
+  console.warn(message);
+}
+
+const writeWarning = { logged: false };
+const permissionWarning = { logged: false };
+
+function syncWarningFlags() {
+  writeWarning.logged = writeWarningLogged;
+  permissionWarning.logged = permissionWarningLogged;
+}
+
+function rememberWarningFlags() {
+  writeWarningLogged = writeWarning.logged;
+  permissionWarningLogged = permissionWarning.logged;
+}
+
+function foldPath(file) {
+  const resolved = path.resolve(file);
+  if (process.platform !== 'win32') return resolved;
+  return stripWinExtended(resolved).toLocaleLowerCase('en-US');
+}
+
+function stripWinExtended(file) {
+  if (file.startsWith('\\\\?\\UNC\\')) return `\\\\${file.slice(8)}`;
+  if (file.startsWith('\\\\?\\') || file.startsWith('\\\\.\\')) return file.slice(4);
+  return file;
+}
+
+function followLinks(file) {
+  let current = path.resolve(file);
+  const seen = new Set();
+  for (let hop = 0; hop < 40; hop += 1) {
+    const key = foldPath(current);
+    if (seen.has(key)) return current;
+    seen.add(key);
+    let stat;
+    try {
+      stat = fs.lstatSync(current);
+    } catch {
+      return current;
+    }
+    if (!stat.isSymbolicLink()) return current;
+    let target;
+    try {
+      target = fs.readlinkSync(current);
+    } catch {
+      return current;
+    }
+    current = path.resolve(path.dirname(current), target);
+  }
+  return current;
+}
+
+function canonicalPath(file) {
+  let cursor = path.resolve(file);
+  const segments = [];
+  const seen = new Set();
+  while (!seen.has(cursor)) {
+    seen.add(cursor);
+    const parent = path.dirname(cursor);
+    if (parent === cursor) {
+      segments.push(cursor);
+      break;
+    }
+    segments.push(path.basename(cursor));
+    cursor = parent;
+  }
+  segments.reverse();
+  let built = segments[0];
+  for (const segment of segments.slice(1)) built = followLinks(path.join(built, segment));
+  return foldPath(built);
+}
+
+function fileIdentityFromStats(stats) {
+  if (stats.ino === 0n) return null;
+  return `${stats.dev}:${stats.ino}`;
+}
+
+function fileIdentity(file) {
+  try {
+    return fileIdentityFromStats(fs.statSync(file, { bigint: true }));
+  } catch {
+    return null;
+  }
+}
+
+function sameFile(a, b) {
+  if (!a || !b) return false;
+  if (canonicalPath(a) === canonicalPath(b)) return true;
+  const left = fileIdentity(a);
+  const right = fileIdentity(b);
+  return Boolean(left && right && left === right);
+}
+
+function sameSupportLogFile(file, supportPath) {
+  const rotatedRaw = `${file}.1`;
+  const rotatedSupport = `${supportPath}.1`;
+  return sameFile(file, supportPath)
+    || sameFile(file, rotatedSupport)
+    || sameFile(rotatedRaw, supportPath)
+    || sameFile(rotatedRaw, rotatedSupport);
+}
+
+function sameSupportLogHandle(fd, file, supportPath) {
+  if (!supportPath) return false;
+  const identity = fileIdentityFromStats(fs.fstatSync(fd, { bigint: true }));
+  if (!identity) return true;
+  const supportIdentity = fileIdentity(supportPath);
+  if (supportIdentity ? identity === supportIdentity : sameFile(file, supportPath)) return true;
+  const rotatedPath = `${supportPath}.1`;
+  const rotatedIdentity = fileIdentity(rotatedPath);
+  return rotatedIdentity ? identity === rotatedIdentity : sameFile(file, rotatedPath);
+}
+
+const WINDOWS_RAW_LOG = `
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$file = $env:AGY_RAW_FILE
+$sidType = [System.Security.Principal.SecurityIdentifier]
+$sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+$access = [System.Security.AccessControl.AccessControlSections]::Access
+$security = New-Object System.Security.AccessControl.FileSecurity
+$security.SetSecurityDescriptorSddlForm("D:P(A;;FA;;;$($sid.Value))(A;;FA;;;SY)", $access)
+$security.SetOwner($sid)
+$expected = $security.GetSecurityDescriptorSddlForm($access) -replace '^D:[^(]*', ''
+$rights = [System.Security.AccessControl.FileSystemRights]::FullControl
+$share = [System.IO.FileShare]::None
+$stream = $null
+try {
+  try {
+    $stream = [System.IO.FileStream]::new($file, 'Open', $rights, $share, 4096, 'None')
+  } catch [System.IO.FileNotFoundException] {
+    if ($env:AGY_RAW_CREATE -ne '1') { throw }
+    $stream = [System.IO.FileStream]::new($file, 'CreateNew', $rights, $share, 4096, 'None', $security)
+  }
+  if (-not $stream.CanSeek) { throw 'dev log is not a regular file' }
+  foreach ($support in @($env:AGY_SUPPORT_FILE, $env:AGY_ROTATED_SUPPORT_FILE)) {
+    if (-not $support) { continue }
+    try {
+      $probe = [System.IO.FileStream]::new($support, 'Open', 'Read', 'ReadWrite, Delete')
+      $probe.Dispose()
+    } catch [System.IO.FileNotFoundException], [System.IO.DirectoryNotFoundException] {
+    }
+  }
+  $actual = $stream.GetAccessControl()
+  $owner = $actual.GetOwner($sidType).Value
+  if ($env:AGY_RAW_TEST_OWNER) { $owner = $env:AGY_RAW_TEST_OWNER }
+  if ($owner -ne $sid.Value) { throw 'dev log is not owned by the current user' }
+  $actualDacl = $actual.GetSecurityDescriptorSddlForm($access) -replace '^D:[^(]*', ''
+  if (-not $actual.AreAccessRulesProtected -or $actualDacl -ne $expected) {
+    $descriptor = [System.Security.AccessControl.RawSecurityDescriptor]::new($actual.GetSecurityDescriptorBinaryForm(), 0)
+    if ($null -eq $descriptor.DiscretionaryAcl) { throw 'dev log has no discretionary ACL' }
+    foreach ($ace in $descriptor.DiscretionaryAcl) {
+      if ($ace -isnot [System.Security.AccessControl.QualifiedAce]) { throw 'dev log has an unsupported ACE' }
+      if ($ace.AceQualifier -ne 'AccessAllowed' -or $ace.AceFlags.HasFlag([System.Security.AccessControl.AceFlags]::InheritOnly)) { continue }
+      if ($ace.SecurityIdentifier.Value -in @($sid.Value, 'S-1-5-18', 'S-1-5-32-544')) { continue }
+      if ($ace.AccessMask -band 0x100C0000) { throw 'dev log granted ACL or owner changes to another account' }
+    }
+    $actual.SetSecurityDescriptorSddlForm($security.GetSecurityDescriptorSddlForm($access), $access)
+    $stream.SetAccessControl($actual)
+    $verified = $stream.GetAccessControl()
+    if (-not $verified.AreAccessRulesProtected -or ($verified.GetSecurityDescriptorSddlForm($access) -replace '^D:[^(]*', '') -ne $expected) {
+      throw 'dev log ACL is not restricted to the current user and SYSTEM'
+    }
+  }
+  $null = $stream.Seek(0, 'End')
+  [Console]::OpenStandardInput().CopyTo($stream)
+} catch {
+  [Console]::Error.WriteLine($_.Exception.Message)
+  exit 1
+} finally {
+  if ($null -ne $stream) { $stream.Dispose() }
+}
+`;
+
+function writeWindowsRawLog(file, serialized, supportPath, create) {
+  if (!/^[a-z]:\\[^:]*$/i.test(file) || (fs.lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink())) {
+    throw new Error('dev log must be a regular local file');
+  }
+  const powershell = path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const command = Buffer.from(WINDOWS_RAW_LOG, 'utf16le').toString('base64');
+  const result = spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-EncodedCommand', command], {
+    encoding: 'utf8',
+    input: serialized,
+    windowsHide: true,
+    env: {
+      ...process.env,
+      AGY_RAW_FILE: file,
+      AGY_RAW_CREATE: create ? '1' : '0',
+      AGY_SUPPORT_FILE: supportPath ? path.resolve(supportPath) : '',
+      AGY_ROTATED_SUPPORT_FILE: supportPath ? path.resolve(`${supportPath}.1`) : '',
+      AGY_RAW_TEST_OWNER: ownerSidOverride?.(file) || '',
+    },
+  });
+  if (result.status !== 0) throw new Error(result.stderr?.trim() || result.error?.message || 'Windows raw log writer failed');
+}
+
+function warnRestrictionFailure(file, err) {
+  syncWarningFlags();
+  warnOnce(permissionWarning, `[Bridge][dev] Failed to restrict dev log permissions at ${file}: ${err?.message || err}`);
+  rememberWarningFlags();
+}
+
+function appendWindowsRawLog(file, serialized, supportPath) {
+  try {
+    if (restrictOverride) {
+      writeWindowsRawLog(file, '', supportPath, true);
+      restrictOverride(file);
+    }
+    writeWindowsRawLog(file, serialized, supportPath, true);
+  } catch (err) {
+    warnRestrictionFailure(file, err);
+  }
+}
+
+function fileOwnerUid(file, fd) {
+  return ownerUidOverride ? ownerUidOverride(file) : fs.fstatSync(fd).uid;
+}
+
+function removeUnverifiedCreatedFile(resolvedPath, fd) {
+  try {
+    const createdIdentity = fileIdentityFromStats(fs.fstatSync(fd, { bigint: true }));
+    if (createdIdentity && fileIdentity(resolvedPath) === createdIdentity) {
+      fs.unlinkSync(resolvedPath);
+    }
+  } catch {
+  }
+}
+
+function restrictToOwner(resolvedPath, fd, created = false) {
+  if (restrictOverride) restrictOverride(resolvedPath);
+  const stats = assertRegularFile(fd);
+  const currentUid = typeof process.getuid === 'function' ? process.getuid() : undefined;
+  if (currentUid !== undefined && fileOwnerUid(resolvedPath, fd) !== currentUid) {
+    throw new Error('dev log is not owned by the current user');
+  }
+  if ((stats.mode & 0o077) !== 0) {
+    throw new Error('dev log permissions are broader than 0600');
+  }
+  const identity = fileIdentityFromStats(fs.fstatSync(fd, { bigint: true }));
+  if (!identity) {
+    throw new Error('dev log identity could not be verified');
+  }
+  if (created) {
+    verifiedRawInodes.add(identity);
+    return;
+  }
+  if (!verifiedRawInodes.has(identity)) {
+    throw new Error('dev log already exists without verified owner-only creation');
+  }
+}
+
+function assertRegularFile(fd) {
+  const stats = fs.fstatSync(fd);
+  if (!stats.isFile()) throw new Error('dev log is not a regular file');
+  return stats;
+}
+
+function openRestrictedLog(resolvedPath) {
+  const baseFlags = fs.constants.O_WRONLY
+    | fs.constants.O_APPEND
+    | (fs.constants.O_NOFOLLOW ?? 0)
+    | (fs.constants.O_NONBLOCK ?? 0);
+  try {
+    const fd = fs.openSync(resolvedPath, baseFlags | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600);
+    return { fd, created: true };
+  } catch (err) {
+    if (err?.code !== 'EEXIST') throw err;
+    const fd = fs.openSync(resolvedPath, baseFlags, 0o600);
+    return { fd, created: false };
+  }
+}
+
+function ensureOwnerOnly(resolvedPath, fd, created = false) {
+  let ownedFd = false;
+  try {
+    if (process.platform === 'win32') {
+      restrictOverride?.(resolvedPath);
+      writeWindowsRawLog(resolvedPath, '', undefined, false);
+      return true;
+    }
+    if (fd === undefined) {
+      ({ fd, created } = openRestrictedLog(resolvedPath));
+      ownedFd = true;
+    }
+    restrictToOwner(resolvedPath, fd, created);
+    return true;
+  } catch (err) {
+    warnRestrictionFailure(resolvedPath, err);
+    return false;
+  } finally {
+    if (ownedFd) fs.closeSync(fd);
+  }
+}
+
+function appendLine(resolvedPath, serialized, restrict, supportPath) {
+  if (restrict && process.platform === 'win32') {
+    appendWindowsRawLog(resolvedPath, serialized, supportPath);
+    return;
+  }
+  if (!restrict) {
+    const fd = fs.openSync(resolvedPath, 'a', 0o644);
+    try {
+      fs.writeSync(fd, serialized);
+    } finally {
+      fs.closeSync(fd);
+    }
+    return;
+  }
+  const { fd, created } = openRestrictedLog(resolvedPath);
+  try {
+    if (sameSupportLogHandle(fd, resolvedPath, supportPath)
+      || !ensureOwnerOnly(resolvedPath, fd, created)
+      || sameSupportLogHandle(fd, resolvedPath, supportPath)) {
+      if (created) removeUnverifiedCreatedFile(resolvedPath, fd);
+      return;
+    }
+    fs.writeSync(fd, serialized);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function noteRawSeparation(env, supportPath, rawPath) {
+  if (!isDevRawMode(env) || !supportPath || rawPathWarned) return;
+  const configured = String(env.AGY_BRIDGE_DEV_RAW_LOG || '').trim();
+  const requested = configured || defaultRawSibling(supportPath);
+  const requestedCollides = Boolean(requested) && sameSupportLogFile(requested, supportPath);
+  const destinationCollides = Boolean(rawPath) && sameSupportLogFile(rawPath, supportPath);
+  if (!requestedCollides && !destinationCollides) return;
+  rawPathWarned = true;
+  if (rawPath && !destinationCollides) {
+    console.warn(`[Bridge][dev] Raw log path matches the support log. Writing raw entries to ${rawPath} instead.`);
+    return;
+  }
+  console.warn('[Bridge][dev] Raw log path matches the support log. Skipping raw log.');
+}
+
+function writeEntry(filePath, serialized, restrict, maxBytes, supportPath) {
+  const resolvedPath = path.resolve(filePath);
+  if (restrict && supportPath && sameSupportLogFile(resolvedPath, supportPath)) return;
+  fs.mkdirSync(path.dirname(resolvedPath), { recursive: true });
+  try {
+    if (rotateDevLogIfNeeded(resolvedPath, Buffer.byteLength(serialized, 'utf8'), maxBytes, restrict, supportPath) === false) return;
+  } catch (err) {
+    syncWarningFlags();
+    warnOnce(writeWarning, `[Bridge][dev] Failed to rotate dev log at ${filePath}: ${err?.message || err}`);
+    rememberWarningFlags();
+  }
+  appendLine(resolvedPath, serialized, restrict, supportPath);
 }
 
 function inferKind(title) {
@@ -116,75 +777,75 @@ export function devLog(titleOrContext, body = '', extraContext, env = process.en
 
   const rawText = String(body);
   const text = printableText(rawText);
+  const rawMode = isDevRawMode(env);
 
   if (context.toConsole !== false) {
-    console.log(text ? `[Bridge][dev] ${title}\n${text}` : `[Bridge][dev] ${title}`);
+    const consoleText = rawMode ? text : '';
+    console.log(consoleText ? `[Bridge][dev] ${title}\n${consoleText}` : `[Bridge][dev] ${title}`);
   }
 
-  const filePath = devLogFilePath(env);
-  if (!filePath) return;
+  const supportPath = devLogFilePath(env);
+  if (!supportPath && !devLogRawFilePath(env)) return;
 
   const kind = context.kind || inferKind(title);
-  const entry = {
+  const base = {
     ts: new Date().toISOString(),
-    runId: context.runId ? String(context.runId) : null,
+    runId: supportId(context.runId),
     step: Number.isInteger(Number(context.step)) ? Number(context.step) : null,
     attempt: Number.isInteger(Number(context.attempt)) ? Number(context.attempt) : null,
     kind,
   };
-  if (context.requestId) entry.requestId = context.requestId;
-  if (context.conversationId) entry.conversationId = String(context.conversationId);
-  if (context.backend && context.backend !== 'agy') entry.backend = context.backend;
+  const requestId = supportId(context.requestId);
+  if (requestId) base.requestId = requestId;
+  const conversationId = supportId(context.conversationId);
+  if (conversationId) base.conversationId = conversationId;
+  if (context.backend && context.backend !== 'agy' && supportLabel(context.backend)) base.backend = context.backend;
 
+  let preambleHash = '';
+  let preambleOmitted = false;
   if (kind === 'stdin.preamble') {
-    const hash = crypto.createHash('sha256').update(rawText, 'utf8').digest('hex').slice(0, 16);
-    entry.hash = hash;
-    entry.length = rawText.length;
-    if (seenPreambles.has(hash)) {
-      entry.omitted = true;
-    } else {
-      rememberPreamble(hash);
-      entry.text = text;
-    }
+    preambleHash = crypto.createHash('sha256').update(rawText, 'utf8').digest('hex').slice(0, 16);
+    preambleOmitted = seenPreambles.has(preambleHash);
+    if (!preambleOmitted) rememberPreamble(preambleHash);
+  }
+
+  const rawEntry = { ...base };
+  if (kind === 'stdin.preamble') {
+    rawEntry.hash = preambleHash;
+    rawEntry.length = rawText.length;
+    if (preambleOmitted) rawEntry.omitted = true;
+    else rawEntry.text = text;
   } else if (context.data == null) {
-    entry.text = text;
+    rawEntry.text = text;
   }
-
-  if (context.data !== undefined) {
-    entry.data = context.data;
-  }
+  if (context.data !== undefined) rawEntry.data = context.data;
   if (kind === 'action' || kind === 'error' || kind === 'query.attempt') {
-    for (const key of ['backend', 'model', 'effort', 'scope', 'usage', 'timings']) {
-      if (context[key] !== undefined) entry[key] = context[key];
+    for (const key of ['model', 'effort', 'scope', 'usage', 'timings']) {
+      if (context[key] !== undefined) rawEntry[key] = context[key];
     }
   }
-  if (context.tokens !== undefined) {
-    entry.tokens = context.tokens;
-  }
-  if (context.streamed !== undefined) {
-    entry.streamed = context.streamed;
-  }
-  if (context.aborted !== undefined) {
-    entry.aborted = context.aborted;
-  }
+  if (context.tokens !== undefined) rawEntry.tokens = context.tokens;
+  if (context.streamed !== undefined) rawEntry.streamed = context.streamed;
+  if (context.aborted !== undefined) rawEntry.aborted = context.aborted;
 
-  const serialized = JSON.stringify(entry) + '\n';
-  try {
-    const resolvedPath = path.resolve(filePath);
-    fs.mkdirSync(path.dirname(resolvedPath), { recursive: true });
+  const maxBytes = devLogMaxBytes(env);
+  if (supportPath) {
     try {
-      rotateDevLogIfNeeded(resolvedPath, Buffer.byteLength(serialized, 'utf8'), devLogMaxBytes(env));
+      writeEntry(supportPath, `${JSON.stringify(supportEntry(base, context, rawText))}\n`, false, maxBytes);
     } catch (err) {
-      if (!writeWarningLogged) {
-        writeWarningLogged = true;
-        console.warn(`[Bridge][dev] Failed to rotate dev log at ${filePath}:`, err?.message || err);
-      }
+      syncWarningFlags();
+      warnOnce(writeWarning, `[Bridge][dev] Failed to write dev log to ${supportPath}: ${err?.message || err}`);
+      rememberWarningFlags();
     }
-    fs.appendFileSync(resolvedPath, serialized, 'utf8');
+  }
+  const rawPath = devLogRawFilePath(env);
+  noteRawSeparation(env, supportPath, rawPath);
+  if (!rawPath || (supportPath && sameSupportLogFile(rawPath, supportPath))) return;
+  try {
+    writeEntry(rawPath, `${JSON.stringify(rawEntry)}\n`, true, maxBytes, supportPath);
   } catch (err) {
-    if (!writeWarningLogged) {
-      writeWarningLogged = true;
-      console.warn(`[Bridge][dev] Failed to write dev log to ${filePath}:`, err?.message || err);
-    }
+    syncWarningFlags();
+    warnOnce(writeWarning, `[Bridge][dev] Failed to write dev log to ${rawPath}: ${err?.message || err}`);
+    rememberWarningFlags();
   }
 }
