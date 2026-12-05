@@ -5694,3 +5694,47 @@ run('설정 백업: 긴 목표·메모와 예약·재생 경로를 펼쳐 확인
     await page.keyboard.press('Escape');
   }),
 );
+
+run('설정 백업: Esc·취소·적용·잘못된 파일 후에도 설정 서랍이 열려 있으면 가져오기 버튼으로 포커스가 돌아온다', () =>
+  openSidepanel({}, async (page) => {
+    await page.click('#btnOpenSettings');
+    const review = page.locator('#settingsImportReview');
+    const validFile = {
+      name: 'settings.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify({
+        format: 'agy-browser-use-settings',
+        version: 1,
+        settings: { historyMaxEntries: 10 },
+        shortcuts: [],
+      })),
+    };
+
+    await page.setInputFiles('#settingsImportInput', validFile);
+    await review.waitFor();
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => document.activeElement?.id === 'btnImportSettings', null, { timeout: WAIT_MS });
+    await page.keyboard.press('Shift+Tab');
+    assert.strictEqual(await page.evaluate(() => document.activeElement?.id), 'btnExportSettings');
+
+    await page.setInputFiles('#settingsImportInput', validFile);
+    await review.waitFor();
+    await review.getByRole('button', { name: '취소', exact: true }).click();
+    await page.waitForFunction(() => document.activeElement?.id === 'btnImportSettings', null, { timeout: WAIT_MS });
+
+    await page.setInputFiles('#settingsImportInput', validFile);
+    await review.waitFor();
+    await review.getByRole('button', { name: '가져오기', exact: true }).click();
+    await waitForText(page, '#settingsTransferStatus', '설정 1개와 단축키 0개를 가져왔습니다.');
+    await page.waitForFunction(() => document.activeElement?.id === 'btnImportSettings', null, { timeout: WAIT_MS });
+
+    await page.setInputFiles('#settingsImportInput', {
+      name: 'broken.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from('{"format":"other"}'),
+    });
+    await waitForText(page, '#settingsTransferError', '가져오기에 실패했습니다');
+    await page.waitForFunction(() => document.activeElement?.id === 'btnImportSettings', null, { timeout: WAIT_MS });
+  }),
+);
+

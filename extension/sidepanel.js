@@ -4771,6 +4771,7 @@ async function handleImportSettingsFile() {
   } finally {
     settingsImportInput.value = '';
     btnImportSettings.disabled = false;
+    if (!settingsDrawer.classList.contains('hidden')) focusFirstAvailable(btnImportSettings);
   }
 }
 
