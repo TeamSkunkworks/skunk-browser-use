@@ -19,6 +19,8 @@ const CI_PACKAGE_SCRIPTS = [
   'preinstall', 'install', 'postinstall', 'prepublish', 'preprepare', 'prepare', 'postprepare',
 ];
 const MAIN_REF = 'main';
+const PRODUCT_PATH = /^(?:bridge|extension)\//i;
+const TRUST_BASENAME = /^(?:package\.json|package-lock\.json|npm-shrinkwrap\.json|\.npmrc|binding\.gyp|eslint\.config\.[^/]+|eslint-suppressions\.json)$/i;
 const MANUAL_INSTALL = '자동 머지를 중단합니다. README의 최초 설치 절차에 따라 저장소 관리자가 직접 검토하고 머지하세요.';
 
 function usageError(message) {
@@ -630,6 +632,10 @@ function readTree(repo, gh, ref) {
   return files;
 }
 
+function isRegularFile(entry) {
+  return !entry || entry.mode === '100644' || entry.mode === '100755';
+}
+
 function changedTreeFiles(base, head) {
   const changes = [];
   for (const filename of new Set([...base.keys(), ...head.keys()])) {
@@ -637,9 +643,11 @@ function changedTreeFiles(base, head) {
     const after = head.get(filename);
     if ((!before || before.mode === '040000') && (!after || after.mode === '040000')) continue;
     if (before?.sha === after?.sha && before?.mode === after?.mode) continue;
+    const regular = [before, after].every(isRegularFile);
     changes.push({
       filename,
       markdown: /\.md$/i.test(filename) && [before, after].every((entry) => !entry || entry.mode === '100644'),
+      product: PRODUCT_PATH.test(filename) && regular && !TRUST_BASENAME.test(path.posix.basename(filename)),
     });
   }
   return changes;
@@ -860,7 +868,8 @@ function changedCiScripts(gate) {
 function gateInputChanges(client, baseSha, headSha) {
   const ci = [];
   const docs = [];
-  for (const { filename, markdown } of client.gateChanges(baseSha, headSha)) {
+  for (const { filename, markdown, product } of client.gateChanges(baseSha, headSha)) {
+    if (product) continue;
     const executionPath = /^(?:\.github|bridge|extension|scripts|test|node_modules)(?:\/|$)/i.test(filename);
     if (markdown && !executionPath) continue;
     ci.push(filename);

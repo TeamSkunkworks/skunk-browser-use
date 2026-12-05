@@ -1297,7 +1297,8 @@ test('changed trust inputs block green CI, including under bootstrap', () => {
     ['lint config', 'eslint.config.js'],
     ['lint suppressions', 'eslint-suppressions.json'],
     ['docs runner', 'scripts/check-docs.js'],
-    ['transitive product code', 'bridge/server.js'],
+    ['product symlink', 'bridge/server.js', 'symlink'],
+    ['nested npm manifest', 'bridge/package.json', 'add'],
     ['markdown replaced by a symlink', 'docs/guide.md', 'symlink'],
   ]) {
     const before = variant === 'add' ? [] : [treeFile(filename)];
@@ -1340,6 +1341,35 @@ test('ordinary markdown remains eligible with a green Docs job', () => {
   const { calls, client } = gateClient({ gateChanges: treeGateChanges([treeFile('README.md')], [treeFile('README.md', SHA)]) });
   assert.equal(runMerge(['12'], { client, io: capture().io }).merged, true);
   assert.deepEqual(calls, [{ number: 12, sha: SHA }]);
+});
+
+test('product code changes merge when required CI checks pass', () => {
+  const productOnly = gateClient({
+    files: () => [{ filename: 'bridge/server.js' }, { filename: 'extension/sidepanel.js' }],
+    gateChanges: treeGateChanges(
+      [treeFile('bridge/server.js'), treeFile('extension/sidepanel.js')],
+      [treeFile('bridge/server.js', SHA), treeFile('extension/sidepanel.js', SHA)],
+    ),
+    jobs: passingCiJobs,
+    checkRunCount: () => contract().ciChecks.length,
+  });
+  assert.equal(runMerge(['12'], { client: productOnly.client, io: capture().io }).merged, true);
+  assert.deepEqual(productOnly.calls, [{ number: 12, sha: SHA }]);
+
+  const productAndDocs = gateClient({
+    files: () => [{ filename: 'bridge/server.js' }, { filename: 'README.md' }],
+    gateChanges: treeGateChanges(
+      [treeFile('bridge/server.js'), treeFile('README.md')],
+      [treeFile('bridge/server.js', SHA), treeFile('README.md', SHA)],
+    ),
+    jobs: () => [
+      ...passingCiJobs(),
+      job({ ...contract().docsChecks[0], id: 99, conclusion: 'success', steps: 3, runId: 2 }),
+    ],
+    checkRunCount: () => contract().ciChecks.length + contract().docsChecks.length,
+  });
+  assert.equal(runMerge(['12'], { client: productAndDocs.client, io: capture().io }).merged, true);
+  assert.deepEqual(productAndDocs.calls, [{ number: 12, sha: SHA }]);
 });
 
 function installFiles() {

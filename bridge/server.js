@@ -157,8 +157,12 @@ function validateGoalAction(action, restriction, currentUrl) {
   const reason = mcpGoalActionError(action, { allowedHosts: restriction.allowedHosts, currentUrl });
   if (reason) throw new Error(MCP_GOAL_ERRORS[reason]);
 }
+
 const pausedRuns = new WeakMap();
-const pausedRunIds = new Set();
+
+function runIsPaused(ws, runId) {
+  return Boolean(pausedRuns.get(ws)?.has(runId || ''));
+}
 
 function markRunPaused(ws, runId) {
   let runs = pausedRuns.get(ws);
@@ -167,26 +171,17 @@ function markRunPaused(ws, runId) {
     pausedRuns.set(ws, runs);
   }
   const key = runId || '';
-  if (!runs.has(key)) {
-    runs.add(key);
-    if (key) pausedRunIds.add(key);
-  }
+  runs.add(key);
   clearIdleClose(ws, sessions);
   clearIdleClose(ws, isolatedSessions);
-  if (key) clearRunImagesIdle(key);
+  if (key) clearRunImagesIdle(ws, key);
 }
 
 function unmarkRunPaused(ws, runId) {
   const runs = pausedRuns.get(ws);
   if (!runs) return;
-  if (runId) {
-    if (runs.delete(runId)) pausedRunIds.delete(runId);
-  } else {
-    for (const key of runs) {
-      if (key) pausedRunIds.delete(key);
-    }
-    runs.clear();
-  }
+  if (runId) runs.delete(runId);
+  else runs.clear();
   if (runs.size === 0) pausedRuns.delete(ws);
 }
 
@@ -535,7 +530,7 @@ function isLiveSession(session) {
     : !session.dead && Boolean(session.proc) && session.proc.exitCode == null && !session.proc.killed;
 }
 
-function canReuseSession(session, msg) {
+function canReuseSession(ws, session, msg) {
   if (!msg?.conversationId || session.conversationId !== msg.conversationId) return false;
   if (!isLiveSession(session) || (session.backend || 'agy') !== resolveAgentBackend(msg.backend)) return false;
   const defaultEffort = session.backend && session.backend !== 'agy' ? undefined : 'low';
@@ -544,7 +539,7 @@ function canReuseSession(session, msg) {
     && (session.effort || defaultEffort) === (msg.effort || defaultEffort)
     && normalizeUserInstructions(session.userInstructions) === normalizeUserInstructions(msg?.userInstructions)
     && !session.viewsImages
-    && runImagesFor(msg.runId).length === 0
+    && runImagesFor(ws, msg.runId).length === 0
     && !msg.screenToModel;
 }
 
@@ -586,7 +581,7 @@ export function armStandbySession(ws, options) {
     threadContext: options?.threadContext || [],
     runId: options?.runId || '',
     conversationId: options?.conversationId || '',
-    attachments: options?.runId ? runImagesFor(options.runId) : [],
+    attachments: options?.runId ? runImagesFor(ws, options.runId) : [],
     screenToModel: Boolean(options?.screenToModel),
     userInstructions: options?.userInstructions,
   }, {
@@ -622,7 +617,7 @@ export function claimStandbySession(ws, msg, opts) {
   const matchesRun = !standby.runId || !msg?.runId || standby.runId === msg.runId;
   const isAlive = isLiveSession(standby);
   const wantsScreen = imageAttachmentsAllowed(scope) && Boolean(msg?.screenToModel);
-  const wantsViewer = imageAttachmentsAllowed(scope) && (runImagesFor(msg?.runId).length > 0 || wantsScreen);
+  const wantsViewer = imageAttachmentsAllowed(scope) && (runImagesFor(ws, msg?.runId).length > 0 || wantsScreen);
   const matchesViewer = Boolean(standby.viewsImages) === wantsViewer;
   const matchesScreen = Boolean(standby.screenToModel) === wantsScreen;
 
@@ -634,7 +629,7 @@ export function claimStandbySession(ws, msg, opts) {
 
   if (msg?.runId) {
     standby.runId = msg.runId;
-    standby.attachments = runImagesFor(msg.runId);
+    standby.attachments = runImagesFor(ws, msg.runId);
     if (standby.attachments.length > 0 && typeof standby.writeAttachments === 'function') {
       standby.writeAttachments();
     }
@@ -749,45 +744,76 @@ export function installBridgeShutdown() {
 
 installBridgeShutdown();
 
-const runImages = new Map();
-const runImageIdleTimers = new Map();
+const runImages = new WeakMap();
+const runImageIdleTimers = new WeakMap();
 
-function clearRunImagesIdle(runId) {
-  const timer = runImageIdleTimers.get(runId);
+function runScopedMap(storage, ws, create = false) {
+  if (!ws || (typeof ws !== 'object' && typeof ws !== 'function')) return null;
+  let entries = storage.get(ws);
+  if (!entries && create) {
+    entries = new Map();
+    storage.set(ws, entries);
+  }
+  return entries || null;
+}
+
+function clearRunImagesIdle(ws, runId) {
+  const timers = runScopedMap(runImageIdleTimers, ws);
+  const timer = timers?.get(runId);
   if (!timer) return;
   clearTimeout(timer);
-  runImageIdleTimers.delete(runId);
+  timers.delete(runId);
+  if (timers.size === 0) runImageIdleTimers.delete(ws);
 }
 
-export function rememberRunImages(runId, images, owner = null) {
-  clearRunImagesIdle(runId);
-  if (images.length > 0) runImages.set(runId, { images, owner });
+export function rememberRunImages(ws, runId, images) {
+  if (!runId?.trim?.() || !ws) return;
+  clearRunImagesIdle(ws, runId);
+  if (images.length > 0) {
+    runScopedMap(runImages, ws, true).set(runId, { images, expired: false });
+  }
 }
 
-export function armRunImagesIdle(runId, limitMs = SESSION_IDLE_LIMIT_MS) {
-  clearRunImagesIdle(runId);
-  if (!runImages.has(runId) || pausedRunIds.has(runId)) return;
+export function armRunImagesIdle(ws, runId, limitMs = SESSION_IDLE_LIMIT_MS) {
+  clearRunImagesIdle(ws, runId);
+  const entry = runScopedMap(runImages, ws)?.get(runId);
+  if (!entry?.images.length || runIsPaused(ws, runId)) return;
+  const timers = runScopedMap(runImageIdleTimers, ws, true);
   const timer = setTimeout(() => {
+    if (timers.get(runId) !== timer) return;
+    timers.delete(runId);
+    if (timers.size === 0) runImageIdleTimers.delete(ws);
+    const current = runScopedMap(runImages, ws)?.get(runId);
+    if (!current) return;
     console.log(`[Bridge] Dropped images of run ${runId} after ${limitMs}ms idle`);
-    forgetRunImages(runId);
+    current.images = [];
+    current.expired = true;
   }, limitMs);
   timer.unref();
-  runImageIdleTimers.set(runId, timer);
+  timers.set(runId, timer);
 }
 
-export function runImagesFor(runId) {
-  return runImages.get(runId)?.images || [];
+export function runImagesFor(ws, runId) {
+  return runScopedMap(runImages, ws)?.get(runId)?.images || [];
 }
 
-export function forgetRunImages(runId) {
-  clearRunImagesIdle(runId);
-  runImages.delete(runId);
+function runImagesExpired(ws, runId) {
+  return runScopedMap(runImages, ws)?.get(runId)?.expired === true;
+}
+
+export function forgetRunImages(ws, runId) {
+  clearRunImagesIdle(ws, runId);
+  const entries = runScopedMap(runImages, ws);
+  entries?.delete(runId);
+  if (entries?.size === 0) runImages.delete(ws);
 }
 
 export function forgetClientRunImages(ws) {
-  for (const [runId, entry] of runImages) {
-    if (entry.owner === ws) forgetRunImages(runId);
-  }
+  const entries = runScopedMap(runImages, ws);
+  if (!entries) return;
+  for (const runId of entries.keys()) clearRunImagesIdle(ws, runId);
+  runImages.delete(ws);
+  runImageIdleTimers.delete(ws);
 }
 
 const defaultSessionFactory = (msg, opts) => createAgentSession(resolveAgentBackend(msg.backend), {
@@ -801,7 +827,7 @@ const defaultSessionFactory = (msg, opts) => createAgentSession(resolveAgentBack
   mcpAllowedHosts: msg.mcpAllowedHosts,
   screenToModel: Boolean(msg.screenToModel),
   userInstructions: msg.userInstructions,
-  attachments: runImagesFor(msg.runId),
+  attachments: msg.attachments || [],
   revived: Boolean(opts?.revived),
   reanchored: Boolean(opts?.reanchored),
 });
@@ -831,7 +857,7 @@ async function askSessionAttempts(ws, msg, signal, totals) {
     let fromStandby = false;
     const continues = Boolean(session) && (session.backend || 'agy') === backend
       && session.mcpAllowedHosts === msg.mcpAllowedHosts
-      && (session.runId === msg.runId || (!msg.mcpAllowedHosts && canReuseSession(session, msg)));
+      && (session.runId === msg.runId || (!msg.mcpAllowedHosts && canReuseSession(ws, session, msg)));
     if (!continues) {
       const standby = revives === 0 && !msg.mcpAllowedHosts ? claimStandbySession(ws, msg) : null;
       if (session) {
@@ -844,7 +870,7 @@ async function askSessionAttempts(ws, msg, signal, totals) {
         started = session;
         fromStandby = true;
       } else {
-        session = createSession(msg, { revived: revives > 0 });
+        session = createSession({ ...msg, attachments: runImagesFor(ws, msg.runId) }, { revived: revives > 0 });
         await session.start();
         rememberSession(ws, session, slot);
         started = session;
@@ -865,7 +891,7 @@ async function askSessionAttempts(ws, msg, signal, totals) {
         started = session;
         fromStandby = true;
       } else {
-        session = createSession(msg, { reanchored });
+        session = createSession({ ...msg, attachments: runImagesFor(ws, msg.runId) }, { reanchored });
         await session.start();
         rememberSession(ws, session, slot);
         started = session;
@@ -1094,7 +1120,7 @@ wss.on('connection', (ws) => {
       msg.backend = backend;
       enqueueMessage(ws, async () => {
         const currentSession = sessions.get(ws);
-        if (!currentSession || !canReuseSession(currentSession, msg) || shouldReanchor(currentSession, msg)) {
+        if (!currentSession || !canReuseSession(ws, currentSession, msg) || shouldReanchor(currentSession, msg)) {
           armStandbySession(ws, {
             backend,
             model: msg.model,
@@ -1135,7 +1161,7 @@ wss.on('connection', (ws) => {
 
       if (msg.type === 'end_run') {
         await closeRunSession(ws, msg.runId);
-        forgetRunImages(msg.runId);
+        forgetRunImages(ws, msg.runId);
         forgetClientRun(ws, msg.runId);
         mcpGoalRuns.get(ws)?.delete(msg.runId || '');
         return;
@@ -1203,10 +1229,20 @@ wss.on('connection', (ws) => {
           if (!attachments.ok) {
             throw new Error(attachments.error);
           }
-          rememberRunImages(msg.runId, attachments.images, ws);
+          if (attachments.images.length > 0
+            && (typeof msg.runId !== 'string' || !msg.runId.trim() || !clientRuns.get(ws)?.has(msg.runId))) {
+            throw new Error('이미지 첨부를 현재 실행에 연결할 수 없습니다.');
+          }
+          rememberRunImages(ws, msg.runId, attachments.images);
+          const images = runImagesFor(ws, msg.runId);
+          if ((msg.attachmentsExpected === true || runImagesExpired(ws, msg.runId)) && images.length === 0) {
+            throw Object.assign(new Error('이미지 첨부를 복구하지 못해 현재 실행을 중단했습니다. 이미지를 다시 첨부해 새 실행을 시작해 주세요.'), {
+              attachmentsMissing: true,
+            });
+          }
           queueMs = Date.now() - receivedAt;
           const scope = normalizeExecScope(msg.scope);
-          if (!imageAttachmentsAllowed(scope) && runImagesFor(msg.runId).length > 0) {
+          if (!imageAttachmentsAllowed(scope) && images.length > 0) {
             throw new Error(IMAGE_ATTACHMENT_SCOPE_MESSAGE);
           }
           const screenshot = normalizeUserImages(msg.screenshot ? [msg.screenshot] : []);
@@ -1233,7 +1269,7 @@ wss.on('connection', (ws) => {
           if (restriction) validateGoalAction(result.action, restriction, msg.url);
           const finished = result?.action?.action === 'done';
           if (finished) {
-            forgetRunImages(msg.runId);
+            forgetRunImages(ws, msg.runId);
           }
 
           untrackQuery(ws, abortCtrl);
@@ -1264,7 +1300,7 @@ wss.on('connection', (ws) => {
             await closeSession(ws, slot, Boolean(msg.conversationId));
           } else {
             armIdleClose(ws, SESSION_IDLE_LIMIT_MS, slot);
-            armRunImagesIdle(msg.runId);
+            armRunImagesIdle(ws, msg.runId);
             const activeSession = slot.get(ws);
             if (!finished
               && !restriction
@@ -1290,10 +1326,10 @@ wss.on('connection', (ws) => {
           const waitingForExit = !aborted && err?.code === 'AGENT_PREVIOUS_PROCESS_PENDING';
           const paused = waitingForExit || (aborted && abortCtrl?.signal?.reason === PAUSE_ABORT_REASON);
           if (!paused) {
-            forgetRunImages(msg.runId);
+            forgetRunImages(ws, msg.runId);
           }
           const error = waitingForExit
-            ? '이전 CLI 프로세스가 아직 종료되지 않았습니다. 잠시 후 다시 이어서 실행하세요.'
+            ? '이전 CLI 프로세스가 아직 종료되지 않아 현재 단계를 보류했습니다. 해당 프로세스가 종료된 뒤 \'계속\'을 누르면 같은 단계부터 다시 시도합니다.'
             : (paused ? '질의가 일시정지되었습니다.'
               : (aborted ? '작업이 중지되었습니다.' : (err?.message || '행동 결정 실패')));
           const authFailed = !aborted && (err?.code === 'AGENT_NOT_LOGGED_IN'
@@ -1334,6 +1370,7 @@ wss.on('connection', (ws) => {
               type: 'action_result',
               id,
               success: false,
+              attachmentsMissing: err?.attachmentsMissing === true ? true : undefined,
               error,
               budgetExhausted: !aborted && err?.budgetExhausted ? true : undefined,
               authFailedBackend: authFailed ? msg.backend : undefined,

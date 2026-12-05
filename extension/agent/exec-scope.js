@@ -6,6 +6,7 @@ export const READ_ONLY_ACTIONS = Object.freeze([
   'snapshot',
   'read',
   'extract_table',
+  'get_read_result',
   'find',
   'find_search',
   'list_tabs',
