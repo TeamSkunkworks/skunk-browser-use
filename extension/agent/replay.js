@@ -1,7 +1,7 @@
 const MAX_STEPS = 100;
 const ELEMENT_ACTIONS = new Set(['click', 'double_click', 'right_click', 'hover', 'type']);
-const SENSITIVE_PATH_SEGMENT = /(?:^|[^a-z0-9])(?:reset(?:password)?|password(?:reset)?|forgot(?:password)?|setpassword|recover(?:y)?|verify|verification|confirm(?:ation)?|activate|activation|invite|invitation|join|signup|sign[^a-z0-9]up|register|registration|unsubscribe|magic[^a-z0-9]?link|token|auth|oauth|sso)(?:$|[^a-z0-9])/i;
-const OPAQUE_PATH_SEGMENT = /^(?:[a-fA-F0-9]{24,}|(?=[A-Za-z0-9_+\/-]*[A-Za-z])(?=[A-Za-z0-9_+\/-]*\d)(?=[A-Za-z0-9_+\/=-]*[A-Z+\/=])[A-Za-z0-9_+\/-]{32,}={0,2})$/;
+const SENSITIVE_URL_SEGMENT = /(?:^|[^a-z0-9])(?:reset(?:password)?|password(?:reset)?|forgot(?:password)?|setpassword|recover(?:y)?|verify|verification|confirm(?:ation)?|activate|activation|invite|invitation|join|signup|sign[^a-z0-9]up|register|registration|unsubscribe|magic[^a-z0-9]?link|token|auth|oauth|sso)(?:$|[^a-z0-9])/i;
+const OPAQUE_URL_SEGMENT = /^(?:[a-fA-F0-9]{24,}|[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}|(?=[A-Za-z0-9_+\/-]*[A-Za-z])(?=[A-Za-z0-9_+\/-]*\d)(?=[A-Za-z0-9_+\/=-]*[A-Z+\/=])[A-Za-z0-9_+\/-]{32,}={0,2})$/;
 export const MASKED_REPLAY_VALUE = /•••|\(filled, \d+ chars\)|^[*•●·∙]+$/;
 
 export function replayIdentity(element) {
@@ -14,20 +14,63 @@ export function replayIdentity(element) {
   return { role, name, label: element.ariaLabel || '', region: JSON.stringify([element.region || '', element.context || null]), type: element.type || '', href };
 }
 
-function isSensitivePath(url) {
-  return url.pathname.split('/').some((part) => {
-    const decoded = decodeURIComponent(part);
-    return OPAQUE_PATH_SEGMENT.test(decoded) || decoded.split(/[\/\\;]/).some((segment) =>
-      SENSITIVE_PATH_SEGMENT.test(segment) || OPAQUE_PATH_SEGMENT.test(segment));
-  });
+function isSensitiveUrlPart(part, checkSensitiveWords, ignoreCase = false) {
+  const decoded = decodeURIComponent(part);
+  const opaque = (segment) => OPAQUE_URL_SEGMENT.test(ignoreCase ? segment.toUpperCase() : segment);
+  return decoded.split(/[^A-Za-z0-9_+/=-]+/).some(opaque) ||
+    decoded.split(/[\/\\;]/).some((segment) => (checkSensitiveWords && SENSITIVE_URL_SEGMENT.test(segment)) ||
+      segment.split(/[^A-Za-z0-9_+=-]+/).some(opaque));
+}
+
+function someDecoded(value, rejects) {
+  try {
+    while (true) {
+      if (rejects(value)) return true;
+      if (!value.includes('%')) return false;
+      value = decodeURIComponent(value);
+    }
+  } catch { return true; }
+}
+
+function rawUrlPath(value) {
+  const withoutQuery = value.split(/[?#]/, 1)[0];
+  const authorityMatch = /^(?:[a-z][a-z\d+.-]*:)?[/\\]{2}[^/\\]*(.*)/i.exec(withoutQuery);
+  if (authorityMatch) return authorityMatch[1];
+  return withoutQuery.replace(/^[a-z][a-z\d+.-]*:/i, '');
+}
+
+function isUnsafeUrl(url, rawPath = '', checkSensitiveWords = true) {
+  return !['http:', 'https:', 'about:'].includes(url.protocol) ||
+    Boolean(url.username || url.password || url.search || url.hash) ||
+    url.hostname.split('.').some((label) => label.startsWith('xn--') || isSensitiveUrlPart(label, true, true)) ||
+    url.pathname.split('/').some((part) => isSensitiveUrlPart(part, checkSensitiveWords)) ||
+    rawPath.split(/[/\\]/).some((part) => isSensitiveUrlPart(part, checkSensitiveWords));
+}
+
+function explicitUrl(value) {
+  return new URL(value.startsWith('//') ? `https:${value}` : value);
 }
 
 function safeUrl(value) {
-  try {
-    const url = new URL(value);
-    if (isSensitivePath(url)) return null;
-    return ['http:', 'https:', 'about:'].includes(url.protocol) && !url.username && !url.password && !url.search && !url.hash ? url.href : null;
-  } catch { return null; }
+  if (typeof value !== 'string' || someDecoded(value, (candidate) => isUnsafeUrl(explicitUrl(candidate), rawUrlPath(candidate)))) return null;
+  return explicitUrl(value).href;
+}
+
+function containsUnsafeUrlText(value, base) {
+  const baseUrl = new URL(base === 'about:blank' ? 'https://replay.invalid/' : base);
+  const unsafeToken = (token) => isUnsafeUrl(new URL(token, baseUrl), rawUrlPath(token), !/^\p{L}+$/u.test(token));
+  return someDecoded(value, (text) => {
+    for (const [chunk] of text.matchAll(/[^\s"'`<>]+/gu)) {
+      if (unsafeToken(chunk)) return true;
+      for (const [token] of chunk.matchAll(/[\p{L}\p{M}\p{N}._~!$&*+=:@/?#%\\-]+/gu)) {
+        if (token !== chunk && unsafeToken(token)) return true;
+      }
+      for (const [url] of chunk.matchAll(/(?:[a-z][a-z\d+.-]*:)?[/\\]{2}.+/gi)) {
+        if (url !== chunk && unsafeToken(url)) return true;
+      }
+    }
+    return false;
+  });
 }
 
 export async function replayGuard(snapshot) {
@@ -69,7 +112,7 @@ export function captureReplayStep(snapshot, action, index) {
 
 export function normalizeReplayPath(path) {
   if (!path || path.version !== 1 || !Array.isArray(path.steps) || !path.steps.length || path.steps.length > MAX_STEPS) return null;
-  const guard = (value) => value && safeUrl(value.url) === value.url && /^[a-f0-9]{64}$/.test(value.digest) ? { url: value.url, digest: value.digest } : null;
+  const guard = (value) => typeof value?.url === 'string' && safeUrl(value.url) === value.url && /^[a-f0-9]{64}$/.test(value.digest) ? { url: value.url, digest: value.digest } : null;
   const steps = [];
   for (const step of path.steps) {
     const before = guard(step?.before);
@@ -88,6 +131,8 @@ export function normalizeReplayPath(path) {
       if (typeof step.target[key] !== 'string' || step.target[key].length > 1000 || MASKED_REPLAY_VALUE.test(step.target[key])) return null;
       target[key] = step.target[key];
     }
+    if (containsUnsafeUrlText(target.region, before.url) ||
+        targetStrings(target).some((value) => containsUnsafeUrlText(value, before.url))) return null;
     if (!target.role || !target.name) return null;
     if (target.href && safeUrl(target.href) !== target.href) return null;
     const inputSlot = step.action.inputSlot;

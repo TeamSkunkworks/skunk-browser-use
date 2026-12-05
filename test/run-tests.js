@@ -46,7 +46,7 @@ import { slashQuery } from '../extension/slash-query.js';
 import { parseShortcutTemplate, resolveShortcutPrompt, shortcutPromptError } from '../extension/shortcut-template.js';
 import { headerTabId } from '../extension/header-tab.js';
 import { AgySession, AgySessionError, addUsage, shouldReanchor, REANCHOR_TURN_LIMIT, RESULT_SILENCE_LIMIT_MS, formatRawResponse, isProcessAlive, isolateHomeEnabled } from '../bridge/agy-session.js';
-import { isDevMode, printableText, devLogFilePath, resetDevLog } from '../bridge/dev-log.js';
+import { isDevMode, isDevRawMode, printableText, devLogFilePath, devLogRawFilePath, resetDevLog } from '../bridge/dev-log.js';
 import { createScheduledDispatcher, createScheduledRunner } from '../extension/scheduled-runner.js';
 import { createStatusVerifier } from '../extension/status-verifier.js';
 import { baseModelId, baseModelIds, nearestEffort, pickDefaultModel, resolveSelectedModel, supportedEfforts } from '../extension/model-options.js';
@@ -14439,31 +14439,59 @@ async function captureConsoleLog(fn) {
   }
 }
 
-async function withDevMode(value, fn) {
-  const previous = process.env.AGY_BRIDGE_DEV;
+async function withDevMode(value, fn, options = {}) {
+  const previousDev = process.env.AGY_BRIDGE_DEV;
+  const previousRaw = process.env.AGY_BRIDGE_DEV_RAW;
+  const previousLog = process.env.AGY_BRIDGE_DEV_LOG;
+  const previousRawLog = process.env.AGY_BRIDGE_DEV_RAW_LOG;
   if (value === undefined) delete process.env.AGY_BRIDGE_DEV;
   else process.env.AGY_BRIDGE_DEV = value;
-  try {
-    return await fn();
-  } finally {
-    if (previous === undefined) delete process.env.AGY_BRIDGE_DEV;
-    else process.env.AGY_BRIDGE_DEV = previous;
-  }
-}
-async function withDevLog(devValue, logPath, fn) {
-  const previousDev = process.env.AGY_BRIDGE_DEV;
-  const previousLog = process.env.AGY_BRIDGE_DEV_LOG;
-  if (devValue === undefined) delete process.env.AGY_BRIDGE_DEV;
-  else process.env.AGY_BRIDGE_DEV = devValue;
-  if (logPath === undefined) delete process.env.AGY_BRIDGE_DEV_LOG;
-  else process.env.AGY_BRIDGE_DEV_LOG = logPath;
+  if (options.raw) process.env.AGY_BRIDGE_DEV_RAW = '1';
+  else delete process.env.AGY_BRIDGE_DEV_RAW;
+  delete process.env.AGY_BRIDGE_DEV_LOG;
+  delete process.env.AGY_BRIDGE_DEV_RAW_LOG;
   try {
     return await fn();
   } finally {
     if (previousDev === undefined) delete process.env.AGY_BRIDGE_DEV;
     else process.env.AGY_BRIDGE_DEV = previousDev;
+    if (previousRaw === undefined) delete process.env.AGY_BRIDGE_DEV_RAW;
+    else process.env.AGY_BRIDGE_DEV_RAW = previousRaw;
     if (previousLog === undefined) delete process.env.AGY_BRIDGE_DEV_LOG;
     else process.env.AGY_BRIDGE_DEV_LOG = previousLog;
+    if (previousRawLog === undefined) delete process.env.AGY_BRIDGE_DEV_RAW_LOG;
+    else process.env.AGY_BRIDGE_DEV_RAW_LOG = previousRawLog;
+  }
+}
+async function withDevLog(devValue, logPath, fn, options = {}) {
+  const previousDev = process.env.AGY_BRIDGE_DEV;
+  const previousRaw = process.env.AGY_BRIDGE_DEV_RAW;
+  const previousLog = process.env.AGY_BRIDGE_DEV_LOG;
+  const previousRawLog = process.env.AGY_BRIDGE_DEV_RAW_LOG;
+  if (devValue === undefined) delete process.env.AGY_BRIDGE_DEV;
+  else process.env.AGY_BRIDGE_DEV = devValue;
+  if (options.raw) {
+    process.env.AGY_BRIDGE_DEV_RAW = '1';
+    delete process.env.AGY_BRIDGE_DEV_LOG;
+    if (logPath === undefined) delete process.env.AGY_BRIDGE_DEV_RAW_LOG;
+    else process.env.AGY_BRIDGE_DEV_RAW_LOG = logPath;
+  } else {
+    delete process.env.AGY_BRIDGE_DEV_RAW;
+    delete process.env.AGY_BRIDGE_DEV_RAW_LOG;
+    if (logPath === undefined) delete process.env.AGY_BRIDGE_DEV_LOG;
+    else process.env.AGY_BRIDGE_DEV_LOG = logPath;
+  }
+  try {
+    return await fn();
+  } finally {
+    if (previousDev === undefined) delete process.env.AGY_BRIDGE_DEV;
+    else process.env.AGY_BRIDGE_DEV = previousDev;
+    if (previousRaw === undefined) delete process.env.AGY_BRIDGE_DEV_RAW;
+    else process.env.AGY_BRIDGE_DEV_RAW = previousRaw;
+    if (previousLog === undefined) delete process.env.AGY_BRIDGE_DEV_LOG;
+    else process.env.AGY_BRIDGE_DEV_LOG = previousLog;
+    if (previousRawLog === undefined) delete process.env.AGY_BRIDGE_DEV_RAW_LOG;
+    else process.env.AGY_BRIDGE_DEV_RAW_LOG = previousRawLog;
   }
 }
 
@@ -14476,6 +14504,16 @@ function testDevSwitchAndStreamReasoningParsing() {
   assert.strictEqual(isDevMode({ AGY_BRIDGE_DEV: '1' }), true);
   assert.strictEqual(isDevMode({ AGY_BRIDGE_DEV: ' 1\r' }), true);
   assert.strictEqual(isDevMode({ AGY_BRIDGE_DEV: 'TRUE' }), true);
+  assert.strictEqual(isDevRawMode({}), false);
+  assert.strictEqual(isDevRawMode({ AGY_BRIDGE_DEV_RAW: 'yes' }), false);
+  assert.strictEqual(isDevRawMode({ AGY_BRIDGE_DEV_RAW: '1' }), true);
+  assert.strictEqual(isDevRawMode({ AGY_BRIDGE_DEV_RAW: ' TRUE ' }), true);
+  assert.strictEqual(devLogRawFilePath({}), '');
+  assert.strictEqual(devLogRawFilePath({ AGY_BRIDGE_DEV_RAW: '1', AGY_BRIDGE_DEV_LOG: 'bridge/dev.log.jsonl' }), 'bridge/dev.log.raw.jsonl');
+  assert.strictEqual(
+    devLogRawFilePath({ AGY_BRIDGE_DEV_RAW: '1', AGY_BRIDGE_DEV_LOG: 'bridge/dev.log.jsonl', AGY_BRIDGE_DEV_RAW_LOG: 'bridge/dev.log.jsonl' }),
+    'bridge/dev.log.raw.jsonl',
+  );
 
   assert.strictEqual(devLogFilePath({}), '');
   assert.strictEqual(devLogFilePath({ AGY_BRIDGE_DEV_LOG: '' }), '');
@@ -14491,6 +14529,8 @@ function testDevSwitchAndStreamReasoningParsing() {
   assert.ok(envFile, 'npm run dev loads an env file');
   assert.ok(pkg.scripts.dev.includes('bridge/server.js'));
   assert.strictEqual(isDevMode(parseEnv(fs.readFileSync(path.join(__dirname, '..', envFile[1]), 'utf8'))), true);
+  assert.strictEqual(isDevRawMode(parseEnv(fs.readFileSync(path.join(__dirname, '..', envFile[1]), 'utf8'))), false);
+  assert.equal(/^\s*AGY_BRIDGE_DEV_RAW\s*=/m.test(fs.readFileSync(path.join(__dirname, '..', envFile[1]), 'utf8')), false);
   assert.ok(!pkg.scripts.start.includes('env-file') && !pkg.scripts.bridge.includes('env-file'));
 
   assert.strictEqual(reasoningFromStreamEvent(streamStep('thinking', { text_delta: 'plan the click' })), 'plan the click');
@@ -14535,7 +14575,7 @@ async function testAgySessionDevLogsAndReasoning() {
   ];
 
   const on = streamingAgySession(script());
-  const dev = await withDevMode('1', () => captureConsoleLog(() => on.session.ask(params)));
+  const dev = await withDevMode('1', () => captureConsoleLog(() => on.session.ask(params)), { raw: true });
   const log = dev.lines.join('\n');
   assert.strictEqual(dev.value.attempt, 2);
   assert.strictEqual(dev.value.action.action, 'click');
@@ -14567,7 +14607,7 @@ async function testAgySessionDevLogsAndReasoning() {
   const steps = await withDevMode('1', () => captureConsoleLog(async () => {
     await running.session.ask({ ...params, step: 1, snapshotText: 'FIRST_STEP_BODY' });
     await running.session.ask({ ...params, step: 2, snapshotText: 'SECOND_STEP_BODY' });
-  }));
+  }), { raw: true });
   const stepsLog = steps.lines.join('\n');
   const firstStepEnd = stepsLog.indexOf('agy action (step 1, attempt 1)');
   assert.ok(stepsLog.slice(0, firstStepEnd).includes('agy stdin (preamble)'), 'The first step sends the preamble');
@@ -14615,7 +14655,7 @@ async function testAgySessionDevLogsRejectedAttempts() {
   ];
 
   const errorSession = streamingAgySession(errorScript());
-  const errorDev = await withDevMode('1', () => captureConsoleLog(() => errorSession.session.ask(params)));
+  const errorDev = await withDevMode('1', () => captureConsoleLog(() => errorSession.session.ask(params)), { raw: true });
   const errorLog = errorDev.lines.join('\n');
   assert.strictEqual(errorDev.value.attempt, 2);
   assert.strictEqual(errorDev.value.action.action, 'click');
@@ -14652,7 +14692,7 @@ async function testAgySessionDevLogsRejectedAttempts() {
     },
   ];
   const textSession = streamingAgySession(textScript());
-  const textDev = await withDevMode('1', () => captureConsoleLog(() => textSession.session.ask({ ...params, step: 6 })));
+  const textDev = await withDevMode('1', () => captureConsoleLog(() => textSession.session.ask({ ...params, step: 6 })), { raw: true });
   const textLog = textDev.lines.join('\n');
   assert.ok(textLog.includes('[Bridge][dev] agy rejected (step 6, attempt 1)'));
   assert.ok(textLog.includes('No JSON object found in response: just text without json'));
@@ -14669,7 +14709,7 @@ async function testAgySessionDevLogsRejectedAttempts() {
     },
   ];
   const noActionSession = streamingAgySession(noActionScript());
-  const noActionDev = await withDevMode('1', () => captureConsoleLog(() => noActionSession.session.ask({ ...params, step: 7 })));
+  const noActionDev = await withDevMode('1', () => captureConsoleLog(() => noActionSession.session.ask({ ...params, step: 7 })), { raw: true });
   const noActionLog = noActionDev.lines.join('\n');
   assert.ok(noActionLog.includes('[Bridge][dev] agy rejected (step 7, attempt 1)\nNo action in agy result'));
   assert.ok(noActionLog.includes('[Bridge][dev] agy action (step 7, attempt 2)'));
@@ -14684,7 +14724,7 @@ async function testAgySessionDevLogsRejectedAttempts() {
     },
   ];
   const errorWithoutMessageSession = streamingAgySession(errorWithoutMessageScript());
-  const errorWithoutMessageDev = await withDevMode('1', () => captureConsoleLog(() => errorWithoutMessageSession.session.ask({ ...params, step: 8 })));
+  const errorWithoutMessageDev = await withDevMode('1', () => captureConsoleLog(() => errorWithoutMessageSession.session.ask({ ...params, step: 8 })), { raw: true });
   const errorWithoutMessageLog = errorWithoutMessageDev.lines.join('\n');
   assert.ok(errorWithoutMessageLog.includes('[Bridge][dev] agy rejected (step 8, attempt 1)\nERROR'));
   assert.ok(errorWithoutMessageLog.includes('[Bridge][dev] agy stdin (retry)\nYour previous response failed validation: ERROR'));
@@ -14755,7 +14795,7 @@ async function testBridgeDevLogging() {
     ws.send(JSON.stringify({ type: 'query_action', id, runId, step, goal: 'g', url: 'https://example.com/', title: 'Example', snapshotText }));
   });
 
-  const dev = await withDevMode('1', () => captureConsoleLog(() => query('dev-1', 1, 'DEV_PAGE_BODY')));
+  const dev = await withDevMode('1', () => captureConsoleLog(() => query('dev-1', 1, 'DEV_PAGE_BODY')), { raw: true });
   const devLog = dev.lines.join('\n');
   assert.strictEqual(dev.value.success, true);
   assert.strictEqual(dev.value.reasoning, 'BRIDGE_THINKING', 'action_result carries the streamed reasoning');
@@ -14839,7 +14879,7 @@ async function testBridgeDevLogJsonlFile() {
         goal: firstPreambleGoal,
         snapshotText: 'BODY_STEP_2',
       });
-    });
+    }, { raw: true });
 
     assert.ok(fs.existsSync(tempLogPath), 'Dev log file is created');
     const content = fs.readFileSync(tempLogPath, 'utf8');
@@ -14912,7 +14952,7 @@ async function testBridgeDevLogJsonlFile() {
         goal: firstPreambleGoal,
         snapshotText: 'BODY_NEW',
       });
-    });
+    }, { raw: true });
 
     const updatedLines = fs.readFileSync(tempLogPath, 'utf8').trim().split('\n');
     const updatedEvents = updatedLines.map((l) => JSON.parse(l));
