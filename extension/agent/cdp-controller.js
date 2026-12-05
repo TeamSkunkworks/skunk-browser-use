@@ -1001,6 +1001,7 @@ export class CdpController {
     const row = this.networkLogs.findLast((entry) => this.webSocketRequests.get(entry) === key);
     if (row && method === 'Network.webSocketHandshakeResponseReceived') row.status = params?.response?.status ?? '';
     if (row && method === 'Network.webSocketFrameError') row.status = 'failed';
+    if (row && method === 'Network.webSocketClosed' && row.status !== 'failed') row.closed = true;
   }
 
   isDuplicateChildDocumentRequest(sessionId, isWorker, params) {
@@ -1297,7 +1298,7 @@ export class CdpController {
           return;
         }
         if (method === 'Network.webSocketCreated' || method === 'Network.webSocketHandshakeResponseReceived'
-          || method === 'Network.webSocketFrameError') {
+          || method === 'Network.webSocketFrameError' || method === 'Network.webSocketClosed') {
           const child = source.sessionId && this.childSessions.get(source.sessionId);
           if (source.sessionId && child?.type !== 'service_worker' && child?.documentLoaderId !== this.mainDocumentLoaderId) return;
           this.recordWebSocketEvent(source, method, params);

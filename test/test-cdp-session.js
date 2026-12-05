@@ -191,6 +191,7 @@ test('the initial document URL does not establish the source of main-session Web
     for (const listener of eventListeners) listener({ tabId: 1 }, method, params);
   };
   emit('Network.webSocketCreated', { requestId: 'created', url: 'wss://example.com/socket' });
+  emit('Network.webSocketHandshakeResponseReceived', { requestId: 'created', response: { status: 101 } });
   emit('Network.webSocketWillSendHandshakeRequest', { requestId: 'handshake' });
 
   const loop = new AgentLoop({ cdpController: controller });
@@ -198,7 +199,10 @@ test('the initial document URL does not establish the source of main-session Web
   const snapshot = { networkLogs: controller.networkLogs };
   loop.filterMcpSnapshotLogs(snapshot);
 
-  assert.match(controller.networkDetail(), /wss:\/\/example\.com\/socket/);
+  assert.match(controller.networkDetail(), /WS 101 wss:\/\/example\.com\/socket$/);
+  assert.doesNotMatch(controller.networkDetail(), /\(closed\)/);
+  emit('Network.webSocketClosed', { requestId: 'created' });
+  assert.match(controller.networkDetail(), /WS 101 wss:\/\/example\.com\/socket \(closed\)/);
   assert.ok(controller.networkLogs.every((row) => !row.sourceOrigin));
   assert.deepEqual(snapshot.networkLogs, []);
 });

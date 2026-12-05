@@ -6660,9 +6660,11 @@ run('network: 소유 프레임을 알 수 없는 WebSocket은 일반 로그에 �
     }, wsBase);
 
     const socketRows = () => ctl.networkLogs.filter((row) => row.url.startsWith(wsBase));
+    await waitUntil(() => ctl.networkDetail().includes(`WS 101 ${wsBase}/ws-open`), 'WebSocket 핸드셰이크 로그가 기록되지 않음');
     assert.deepEqual(socketRows().map(({ url }) => new URL(url).pathname), ['/ws-fail', '/ws-open']);
     assert.ok(socketRows().every((row) => !row.sourceOrigin));
     assert.doesNotMatch(ctl.networkDetail(), /access_token=secret/);
+    assert.ok(!ctl.networkDetail().includes(`WS 101 ${wsBase}/ws-open (closed)`), ctl.networkDetail());
     const loop = restrictedGoalLoop(page, ctl);
     const mcpNetwork = await loop.executeAction({ action: 'read_network' });
     assert.doesNotMatch(mcpNetwork.detail, /\/ws-(?:fail|open)/);
@@ -6674,6 +6676,8 @@ run('network: 소유 프레임을 알 수 없는 WebSocket은 일반 로그에 �
       window.__openWs.addEventListener('close', resolve, { once: true });
       window.__openWs.close();
     }));
+    await waitUntil(() => ctl.networkDetail().includes(`WS 101 ${wsBase}/ws-open (closed)`), 'WebSocket 종료 표시가 기록되지 않음');
+    assert.ok(ctl.networkDetail().includes(`WS 101 ${wsBase}/ws-open (closed)`));
     assert.equal(socketRows().length, 2);
   }),
 );
