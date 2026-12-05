@@ -265,6 +265,7 @@ test('scheduled shortcut defaults bind exact replay slots and avoid a model requ
         replayPath: options.replayPath,
         replayInputs: options.replayInputs,
       });
+      options.onAccepted();
       options.onStarted();
       return execution;
     },
@@ -299,6 +300,7 @@ test('scheduled shortcuts skip replay when any template value is unmapped', asyn
         replayPath: options.replayPath,
         replayInputs: options.replayInputs,
       });
+      options.onAccepted();
       options.onStarted();
       return execution;
     },

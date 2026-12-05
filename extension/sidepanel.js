@@ -638,6 +638,7 @@ const historyView = createHistoryView({
     setAttachmentHint('');
     promptInput.focus();
   },
+  onSaveShortcut: ({ prompt, replayPath, resultSchema }) => openShortcutForm({ prompt, replayPath, resultSchema, trigger: btnOpenHistory }),
   onReuseGoal: (goal) => {
     clearComposerRetry();
     promptInput.value = goal;
@@ -1841,6 +1842,7 @@ async function executeAgentTurn(goal, turn, options, request) {
       observedHosts: loop ? [...loop.observedHosts] : [],
       metrics: turn.runMetrics,
       model: options.agent.model || 'default',
+      replayPath: turn.replayPath,
       effort: options.agent.effort,
       ...(resultSchema ? { resultSchema } : {}),
     });
@@ -2432,20 +2434,12 @@ function wireTurnControls(turn) {
   const saveExtractBtn = turn.tools.querySelector('.tool-save-extract');
   saveExtractBtn.onclick = () => saveExtractedResult(turn, saveExtractBtn);
 
-  turn.tools.querySelector('.tool-save').onclick = async (event) => {
-    openSettingsDrawer({ trigger: event.currentTarget });
-    formReplay = turn.replayPath ? { prompt: (turn.goal || '').trim(), replayPath: turn.replayPath } : null;
-    if (schedPrompt) schedPrompt.value = turn.goal || currentAgentLoop?.goal || '';
-    if (schedTitle) schedTitle.value = t('turn.savedTitlePrefix') + (turn.goal || '').slice(0, 20);
-    if (schedResultSchema) {
-      const schema = turn.resumeFrom?.resultSchema;
-      schedResultSchema.value = schema ? JSON.stringify(schema, null, 2) : '';
-    }
-    if (schedCmd) {
-      schedCmd.value = await scheduler.suggestTaskCommand();
-      schedCmd.focus();
-    }
-  };
+  turn.tools.querySelector('.tool-save').onclick = (event) => openShortcutForm({
+    prompt: turn.goal || currentAgentLoop?.goal || '',
+    replayPath: turn.replayPath,
+    resultSchema: turn.resumeFrom?.resultSchema || null,
+    trigger: event.currentTarget,
+  });
 
   const recordingBtn = turn.tools.querySelector('.tool-recording');
   recordingBtn.onclick = () => togglePanel(recordingBtn, turn.recording);
@@ -3910,6 +3904,20 @@ function openSettingsDrawer({ trigger = btnOpenSettings, watchResult } = {}) {
   renderShortcutsList(undefined, watchResult);
   refreshHistorySummary();
   btnCloseSettings.focus();
+}
+
+async function openShortcutForm({ prompt, replayPath = null, resultSchema = null, trigger = btnOpenSettings } = {}) {
+  if (historyView.isOpen()) historyView.close();
+  openSettingsDrawer({ trigger });
+  const goal = String(prompt || '');
+  formReplay = replayPath ? { prompt: goal.trim(), replayPath } : null;
+  if (schedPrompt) schedPrompt.value = goal;
+  if (schedTitle) schedTitle.value = t('turn.savedTitlePrefix') + goal.slice(0, 20);
+  if (schedResultSchema) schedResultSchema.value = resultSchema ? JSON.stringify(resultSchema, null, 2) : '';
+  if (schedCmd) {
+    schedCmd.value = await scheduler.suggestTaskCommand();
+    schedCmd.focus();
+  }
 }
 
 function closeSettingsDrawer() {
