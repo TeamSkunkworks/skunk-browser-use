@@ -10,9 +10,72 @@ function extractTestFiles(command) {
   return matches ? [...new Set(matches)] : [];
 }
 
-function extractCiSeparateTests(ciText) {
-  const files = new Set();
+function stripComment(line) {
+  let quote = null;
+  let escaped = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\' && quote !== "'") {
+      escaped = true;
+      continue;
+    }
+    if (quote) {
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === '#' && (i === 0 || /\s/.test(line[i - 1]))) {
+      return line.slice(0, i).trim();
+    }
+  }
+  return line.trim();
+}
+
+function extractCiRunLines(ciText) {
+  const runLines = [];
+  let inRunBlock = false;
+  let runKeyIndent = 0;
+
   for (const line of ciText.split(/\r?\n/)) {
+    if (inRunBlock) {
+      if (line.trim() === '') continue;
+      const indent = line.match(/^\s*/)[0].length;
+      if (indent > runKeyIndent) {
+        const cleaned = stripComment(line);
+        if (cleaned) runLines.push(cleaned);
+        continue;
+      }
+      inRunBlock = false;
+    }
+
+    const match = line.match(/^(\s*(?:-\s+)?)run:\s*(.*)$/);
+    if (!match) continue;
+
+    const keyIndent = match[1].length;
+    const rest = match[2].trim();
+    if (/^[|>][+-]?\d*(?:\s+#.*)?$/.test(rest)) {
+      inRunBlock = true;
+      runKeyIndent = keyIndent;
+      continue;
+    }
+
+    const cleaned = stripComment(rest);
+    if (cleaned) runLines.push(cleaned);
+  }
+
+  return runLines;
+}
+
+function extractCiSeparateTests(ciRunLines) {
+  const files = new Set();
+  for (const line of ciRunLines) {
     if (!/\bnode\s+--test\b/.test(line)) continue;
     for (const file of extractTestFiles(line)) files.add(file);
   }
@@ -29,11 +92,13 @@ export function parseTestGroups(packageJson, ciText = '') {
     if (typeof command !== 'string' || !/\bnode\s+--test\b/.test(command)) continue;
     for (const file of extractTestFiles(command)) separateScriptFiles.add(file);
   }
-  const ciSeparate = extractCiSeparateTests(ciText);
+  const ciRunLines = extractCiRunLines(ciText);
+  const ciRunText = ciRunLines.join('\n');
+  const ciSeparate = extractCiSeparateTests(ciRunLines);
   const separate = [...new Set([...separateScriptFiles, ...ciSeparate])];
 
-  const ciRunsUnit = /\bnpm\s+test\b/.test(ciText);
-  const ciRunsChromium = /\bnpm\s+run\s+test:chromium\b/.test(ciText);
+  const ciRunsUnit = /\bnpm\s+test\b/.test(ciRunText);
+  const ciRunsChromium = /\bnpm\s+run\s+test:chromium\b/.test(ciRunText);
   const ciExecuted = new Set(ciSeparate);
   if (ciRunsUnit) {
     for (const file of unit) ciExecuted.add(file);
@@ -45,7 +110,7 @@ export function parseTestGroups(packageJson, ciText = '') {
     if (name === 'test' || name === 'test:chromium' || !name.startsWith('test:')) continue;
     if (typeof command !== 'string' || !/\bnode\s+--test\b/.test(command)) continue;
     const escapedName = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    if (new RegExp(`\\bnpm\\s+run\\s+${escapedName}\\b`).test(ciText)) {
+    if (new RegExp(`\\bnpm\\s+run\\s+${escapedName}\\b`).test(ciRunText)) {
       for (const file of extractTestFiles(command)) ciExecuted.add(file);
     }
   }

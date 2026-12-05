@@ -167,3 +167,59 @@ test('missing test file referenced in package.json fails check', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('commented-out or non-run CI commands do not count as CI execution paths', () => {
+  const commentedCi = [
+    'jobs:',
+    '  lint:',
+    '    steps:',
+    '      # - run: node --test test/test-lint.js',
+    '      - name: Run npm test and npm run test:chromium in description only',
+    '        run: echo "skipping"',
+    '  test:',
+    '    steps:',
+    '      # run: npm test',
+    '      - run: |',
+    '          # npm test',
+    '          # npm run test:chromium',
+    '          echo "no tests"',
+  ].join('\n');
+
+  const dir = createFixtureRepo({
+    scripts: {
+      test: 'node --test test/test-unit.js',
+      'test:chromium': 'node --test test/test-browser.js',
+    },
+    ciYml: commentedCi,
+    testFiles: [
+      'test/test-helpers.js',
+      'test/test-unit.js',
+      'test/test-browser.js',
+      'test/test-lint.js',
+    ],
+  });
+  try {
+    const groups = parseTestGroups(
+      {
+        scripts: {
+          test: 'node --test test/test-unit.js',
+          'test:chromium': 'node --test test/test-browser.js',
+        },
+      },
+      commentedCi
+    );
+    assert.equal(groups.ciRunsUnit, false);
+    assert.equal(groups.ciRunsChromium, false);
+    assert.equal(groups.ciExecuted.size, 0);
+
+    assert.deepStrictEqual(checkTestRegistry(dir), [
+      'CI workflow does not run `npm test` for unit tests',
+      'CI workflow does not run `npm run test:chromium` for Chromium tests',
+      'unregistered test file without CI execution path: test/test-browser.js',
+      'unregistered test file without CI execution path: test/test-lint.js',
+      'unregistered test file without CI execution path: test/test-unit.js',
+    ]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
