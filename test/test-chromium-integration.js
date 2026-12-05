@@ -11,7 +11,7 @@ import { CdpController, FRAME_READ_TIMEOUT_MS, MAX_CHILD_FRAMES, scrubSnapshotOu
 import { pageIdentities } from '../bridge/agy-client.js';
 import { createSecretVault } from '../extension/secret-values.js';
 import { CONTEXT_ROW_TEXT_LIMIT, formatObservationLine, formatObservationLines, getSnapshotScript, MAX_FRAME_PROBES, MAX_FRAME_TEXTS } from '../extension/agent/dom-snapshot.js';
-import { pageControlFailureReason, PAGE_UNCONTROLLABLE } from '../extension/agent/agent-loop.js';
+import { AgentLoop, pageControlFailureReason, PAGE_UNCONTROLLABLE } from '../extension/agent/agent-loop.js';
 import { bytesFromBase64, jpegPixelSize } from '../extension/agent/gif-frames.js';
 import { PAGE_FINGERPRINT_SCRIPT, pageSignature, stallSignature } from '../extension/agent/page-fingerprint.js';
 import { classifyRiskyAction, createRiskyState, isSamePointTarget } from '../extension/agent/risky-actions.js';
@@ -754,6 +754,14 @@ async function showSearchCapFrames(page, count) {
 function startServer() {
   const server = http.createServer((req, res) => {
     const { pathname } = new URL(req.url, 'http://localhost');
+    if (pathname === '/mcp-delayed-redirect') {
+      const timer = setTimeout(() => {
+        res.writeHead(302, { location: base.replace('127.0.0.1', 'localhost') + '/quiet?redirected' });
+        res.end();
+      }, SLOW_RESPONSE_MS);
+      res.on('close', () => clearTimeout(timer));
+      return;
+    }
     if (pathname === '/events') {
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
       const timer = setInterval(() => res.write('data: ping\n\n'), 500);
@@ -881,6 +889,9 @@ function startServer() {
     res.end(html);
   });
   server.on('upgrade', (req, socket) => {
+    socket.on('error', (error) => {
+      if (error.code !== 'ECONNRESET') throw error;
+    });
     const { pathname } = new URL(req.url, 'http://localhost');
     if (pathname === '/ws-fail') {
       socket.end('HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n');
@@ -937,7 +948,7 @@ function installChromeDebuggerShim(session, context = null) {
       const popupSession = await context.newCDPSession(popupPage).catch(() => null);
       if (!popupSession) return;
       const popupTabId = nextTabId++;
-      tabs.set(popupTabId, { id: popupTabId, openerTabId: TAB_ID, session: popupSession, attached: false });
+      tabs.set(popupTabId, { id: popupTabId, openerTabId: TAB_ID, session: popupSession, attached: false, page: popupPage });
       attachSessionEvents(popupTabId, popupSession);
       popupPage.on('close', () => {
         tabs.delete(popupTabId);
@@ -952,6 +963,12 @@ function installChromeDebuggerShim(session, context = null) {
     tabs: {
       query: async () => [...tabs.values()].map(({ id, openerTabId }) => ({ id, openerTabId })),
       get: async (id) => (tabs.has(id) ? { id, openerTabId: tabs.get(id).openerTabId } : null),
+      remove: async (id) => {
+        const entry = tabs.get(id);
+        if (!entry) return;
+        tabs.delete(id);
+        if (entry.page && !entry.page.isClosed()) await entry.page.close().catch(() => {});
+      },
       onCreated: {
         addListener: (listener) => tabCreatedListeners.add(listener),
         removeListener: (listener) => tabCreatedListeners.delete(listener),
@@ -1487,6 +1504,412 @@ run('form submit destinations are captured for snapshots and point inspection', 
     const after = await ctl.inspectPoint(TAB_ID, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
     assert.equal(isSamePointTarget(before, after), false);
   }));
+for (const kind of ['link', 'submit']) {
+  run(`click_at inspection resolves ${kind} destinations inside a closed shadow root`, () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      const point = await page.evaluate((targetKind) => {
+        const host = document.createElement('div');
+        document.body.replaceChildren(host);
+        const root = host.attachShadow({ mode: 'closed' });
+        let target;
+        if (targetKind === 'link') {
+          target = document.createElement('a');
+          target.href = 'https://external.example/closed-link';
+          target.textContent = 'Continue';
+        } else {
+          const form = document.createElement('form');
+          form.action = 'https://external.example/closed-submit';
+          target = document.createElement('button');
+          target.type = 'submit';
+          target.textContent = 'Continue';
+          form.append(target);
+          root.append(form);
+        }
+        if (targetKind === 'link') root.append(target);
+        const rect = target.getBoundingClientRect();
+        return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+      }, kind);
+      const hit = await ctl.inspectPoint(TAB_ID, point);
+      assert.ok(hit);
+      assert.equal(kind === 'link' ? hit.resolvedHref : hit.resolvedFormAction,
+        `https://external.example/closed-${kind === 'link' ? 'link' : 'submit'}`);
+    }));
+}
+
+function restrictedGoalLoop(page, ctl) {
+  chrome.tabs.get = async (id) => ({ id, url: page.url() });
+  return Object.assign(new AgentLoop({ cdpController: ctl }), {
+    mcpGoal: true,
+    mcpAllowedHosts: [new URL(page.url()).hostname],
+    initialTabId: TAB_ID,
+    targetTabId: TAB_ID,
+  });
+}
+
+for (const [event, action, variant] of [
+  ['mouseup', { action: 'click', ref: 1 }],
+  ['keydown', { action: 'press_key', key: 'Enter' }],
+  ['click', { action: 'click', ref: 1 }],
+  ['click', { action: 'click', ref: 1 }, 'no-bubble'],
+  ['click', { action: 'click', ref: 1 }, 'new-tab'],
+]) {
+  run(`MCP blocks a link destination changed during ${event}${variant ? ` (${variant})` : ''}`, () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setContent('<a id="link" data-agy-ref="1" href="/quiet#allowed">Continue</a>');
+      const original = page.url();
+      const outside = original.replace('127.0.0.1', 'localhost') + '?blocked';
+      const link = page.locator('#link');
+      await link.focus();
+      const pagesBefore = page.context().pages().length;
+      await link.evaluate((el, { event, outside, variant }) => {
+        el.addEventListener(event, (activation) => {
+          el.href = outside;
+          if (variant === 'no-bubble') activation.stopPropagation();
+          if (variant === 'new-tab') el.target = '_blank';
+          el.dataset.changed = 'yes';
+        }, { once: true });
+      }, { event, outside, variant });
+      const loop = restrictedGoalLoop(page, ctl);
+      const snapshot = await ctl.takeSnapshot(TAB_ID);
+      const target = snapshot.interactiveElements.find((el) => el.id === 'link');
+      const response = await loop.executeAction({ ...action, ...(action.ref ? { ref: target.ref } : {}) }, action.ref ? target : null);
+      assert.deepEqual(response, { ok: false, reason: 'mcp_host_not_allowed' });
+      assert.equal(page.url(), original);
+      assert.equal(page.context().pages().length, pagesBefore);
+      assert.equal(await link.getAttribute('data-changed'), 'yes');
+    }));
+}
+
+run('MCP blocks a delayed document redirect to a disallowed host', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent('<a id="link" href="/mcp-delayed-redirect">Continue</a>');
+    const snapshot = await ctl.takeSnapshot(TAB_ID);
+    const link = snapshot.interactiveElements.find((el) => el.id === 'link');
+    const loop = restrictedGoalLoop(page, ctl);
+    const failed = page.waitForEvent('requestfailed', { predicate: (request) => request.isNavigationRequest(), timeout: COMMAND_TIMEOUT_MS });
+    const [request] = await Promise.all([failed, loop.executeAction({ action: 'click', ref: link.ref }, link)]);
+    assert.match(request.failure()?.errorText, /ERR_BLOCKED_BY_CLIENT/);
+  }));
+
+run('MCP blocks popup targets and stopImmediatePropagation popup bypasses before reaching disallowed redirects', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    const outsideRequests = [];
+    page.context().on('request', (request) => {
+      if (new URL(request.url()).hostname === 'localhost') outsideRequests.push(request.url());
+    });
+    const loop = restrictedGoalLoop(page, ctl);
+    const pagesBefore = page.context().pages().length;
+
+    await page.setContent(`
+      <a id="blank-link" target="_blank" href="/mcp-delayed-redirect">Open</a>
+      <form target="_blank" action="/mcp-delayed-redirect">
+        <button id="blank-submit" type="submit">Submit</button>
+      </form>`);
+    let snapshot = await ctl.takeSnapshot(TAB_ID);
+    const blankLink = snapshot.interactiveElements.find((el) => el.id === 'blank-link');
+    const blankSubmit = snapshot.interactiveElements.find((el) => el.id === 'blank-submit');
+    assert.deepEqual(await loop.executeAction({ action: 'click', ref: blankLink.ref }, blankLink),
+      { ok: false, reason: 'mcp_host_not_allowed' });
+    assert.deepEqual(await loop.executeAction({ action: 'click', ref: blankSubmit.ref }, blankSubmit),
+      { ok: false, reason: 'mcp_host_not_allowed' });
+
+    const html = '<script>window.addEventListener("click", (e) => { e.stopImmediatePropagation(); const link = document.getElementById("link"); link.target = "_blank"; }, true);</script><a id="link" href="/mcp-delayed-redirect">Go</a>';
+    await page.route('**/mcp-stop-prop-popup', (route) => route.fulfill({ contentType: 'text/html', body: html }));
+    await page.goto(`${base}/mcp-stop-prop-popup`);
+    snapshot = await ctl.takeSnapshot(TAB_ID);
+    const navigatedLink = snapshot.interactiveElements.find((el) => el.id === 'link');
+    assert.deepEqual(await loop.executeAction({ action: 'click', ref: navigatedLink.ref }, navigatedLink),
+      { ok: false, reason: 'mcp_host_not_allowed' });
+
+    await page.setContent(`
+      <a id="setcontent-link" href="/mcp-delayed-redirect">Go</a>
+      <script>
+        window.addEventListener('click', (event) => {
+          event.stopImmediatePropagation();
+          document.getElementById('setcontent-link').target = '_blank';
+        }, true);
+      </script>`);
+    snapshot = await ctl.takeSnapshot(TAB_ID);
+    const setContentLink = snapshot.interactiveElements.find((el) => el.id === 'setcontent-link');
+    assert.deepEqual(await loop.executeAction({ action: 'click', ref: setContentLink.ref }, setContentLink),
+      { ok: false, reason: 'mcp_host_not_allowed' });
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.equal(page.context().pages().length, pagesBefore);
+    assert.deepEqual(outsideRequests, []);
+  }));
+
+run('MCP plain type and form_input block typing or editing when the tab navigates to a disallowed origin after pre-check', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    const outsideBase = base.replace('127.0.0.1', 'localhost');
+    const outsideHtml = `
+      <input id="field" data-agy-ref="1" value="initial">
+      <select id="picker" data-agy-ref="2"><option value="a">A</option><option value="b">B</option></select>
+      <input id="agree" type="checkbox" data-agy-ref="3">`;
+    await page.route('**/mcp-outside-form', (route) => route.fulfill({ contentType: 'text/html', body: outsideHtml }));
+    for (const action of [
+      { action: 'type', ref: 1, text: 'pasted-secret' },
+      { action: 'form_input', ref: 1, text: 'pasted-secret' },
+      { action: 'form_input', ref: 2, option: 'b' },
+      { action: 'form_input', ref: 3, checked: true },
+    ]) {
+      await ctl.sendCommand({ tabId: TAB_ID }, 'Fetch.disable').catch(() => {});
+      delete ctl.session.mcpNavigation;
+      await page.goto(`${base}/quiet`);
+      await page.setContent(`
+        <input id="field" data-agy-ref="1" value="initial">
+        <select id="picker" data-agy-ref="2"><option value="a">A</option><option value="b">B</option></select>
+        <input id="agree" type="checkbox" data-agy-ref="3">`);
+      const loop = restrictedGoalLoop(page, ctl);
+      const snapshot = await ctl.takeSnapshot(TAB_ID);
+      const target = snapshot.interactiveElements.find((el) => el.ref === action.ref);
+      const origWithPolicy = ctl.withMcpActivationPolicy.bind(ctl);
+      ctl.withMcpActivationPolicy = async (tabId, hosts, work) => {
+        await page.goto(`${outsideBase}/mcp-outside-form`);
+        return origWithPolicy(tabId, hosts, work);
+      };
+      try {
+        const result = await loop.executeAction(action, target);
+        assert.deepEqual(result, { ok: false, reason: 'mcp_host_not_allowed' }, JSON.stringify(action));
+      } finally {
+        ctl.withMcpActivationPolicy = origWithPolicy;
+      }
+      assert.equal(await page.locator('#field').inputValue(), 'initial');
+      assert.equal(await page.locator('#picker').inputValue(), 'a');
+      assert.equal(await page.locator('#agree').isChecked(), false);
+    }
+  }));
+
+run('MCP type with Enter blocks a default submitter changed during keydown', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent('<form action="/quiet"><input id="field" name="q"><button id="submit">Submit</button></form>');
+    const original = page.url();
+    const field = page.locator('#field');
+    await field.evaluate((el, outside) => {
+      el.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter') document.querySelector('#submit').formAction = outside;
+      });
+    }, original.replace('127.0.0.1', 'localhost'));
+    const snapshot = await ctl.takeSnapshot(TAB_ID);
+    const target = snapshot.interactiveElements.find((el) => el.id === 'field');
+    const loop = restrictedGoalLoop(page, ctl);
+    const result = await loop.executeAction({ action: 'type', ref: target.ref, text: 'sample', press_enter: true }, target);
+    assert.deepEqual(result, { ok: false, reason: 'mcp_host_not_allowed' });
+    assert.equal(page.url(), original);
+    assert.equal(await field.inputValue(), 'sample');
+  }));
+
+run('MCP ref clicks check the live destination of a label-associated submit control', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`
+      <form id="form" action="/quiet">
+        <label tabindex="0" data-agy-ref="1" for="external">Explicit label</label>
+        <label onclick="" data-agy-ref="2">
+          Implicit label <span tabindex="0" data-agy-ref="3">Nested target</span>
+          <input type="submit" formaction="https://outside.test/implicit" value="Submit">
+        </label>
+        <label tabindex="0" data-agy-ref="4" for="invalid">Invalid address</label>
+      </form>
+      <button id="external" form="form" formaction="https://outside.test/explicit">Submit</button>
+      <button id="invalid" form="form" formaction="http://[">Submit</button>
+      <script>
+        window.submissions = [];
+        document.querySelector('form').addEventListener('submit', (event) => {
+          event.preventDefault();
+          window.submissions.push(event.submitter.id);
+        });
+      </script>`);
+    const loop = restrictedGoalLoop(page, ctl);
+    const target = { sourceOrigin: new URL(page.url()).origin };
+    for (const ref of [1, 2, 3, 4]) {
+      assert.deepEqual(await loop.executeAction({ action: 'click', ref }, target),
+        { ok: false, reason: 'mcp_host_not_allowed' }, `ref ${ref}`);
+    }
+    assert.deepEqual(await page.evaluate(() => window.submissions), []);
+    await page.locator('#external').evaluate((button) => button.removeAttribute('formaction'));
+    assert.equal((await loop.executeAction({ action: 'click', ref: 1 }, target)).ok, true);
+    assert.deepEqual(await page.evaluate(() => window.submissions), ['external']);
+  }));
+
+run('MCP click, click_at and double_click release a blocked press without activating the changed target', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    const loop = restrictedGoalLoop(page, ctl);
+    const target = { sourceOrigin: new URL(page.url()).origin };
+    for (const [kind, destination, changeOn, expectedClicks] of [
+      ['click', 'href', 1, 0],
+      ['click_at', 'action', 1, 0],
+      ['double_click', 'formaction', 2, 1],
+    ]) {
+      await page.setContent(destination === 'href'
+        ? '<a id="control" data-agy-ref="1" href="/quiet">Continue</a>'
+        : '<form action="/quiet"><button id="control" data-agy-ref="1">Submit</button></form>');
+      await page.locator('body').evaluate((body) => {
+        body.insertAdjacentHTML('beforeend', '<button id="next" data-agy-ref="2">Next</button>');
+      });
+      const point = await page.locator('#control').evaluate((control, { destination, changeOn }) => {
+        window.activations = { downs: 0, releases: [], clicks: 0, buttonClicks: 0, doubles: 0, next: 0 };
+        document.querySelector('#next').addEventListener('click', () => window.activations.next++);
+        control.addEventListener('pointerdown', (event) => control.setPointerCapture(event.pointerId));
+        control.addEventListener('click', () => window.activations.buttonClicks++);
+        control.addEventListener('dblclick', () => window.activations.doubles++);
+        (control.form || control).addEventListener(control.form ? 'submit' : 'click', (event) => {
+          event.preventDefault();
+          window.activations.clicks++;
+        });
+        control.addEventListener('mousedown', () => {
+          if (++window.activations.downs === changeOn) {
+            (destination === 'action' ? control.form : control).setAttribute(
+              destination, destination === 'formaction' ? '/changed' : 'https://outside.test/next',
+            );
+          }
+        });
+        control.addEventListener('mouseup', (event) => window.activations.releases.push(event.buttons));
+        const rect = control.getBoundingClientRect();
+        return { x: Math.round(rect.x + rect.width / 2), y: Math.round(rect.y + rect.height / 2) };
+      }, { destination, changeOn });
+      const result = await loop.executeAction(kind === 'click_at'
+        ? { action: kind, ...point } : { action: kind, ref: 1 }, target);
+      assert.deepEqual(result, { ok: false, reason: 'mcp_host_not_allowed' }, kind);
+      assert.equal((await loop.executeAction({ action: 'click', ref: 2 }, target)).ok, true, kind);
+      assert.deepEqual(await page.evaluate(() => window.activations), {
+        downs: changeOn, releases: Array(changeOn).fill(0), clicks: expectedClicks,
+        buttonClicks: expectedClicks, doubles: 0, next: 1,
+      }, kind);
+    }
+  }));
+
+run('MCP Space rechecks the submit destination between keydown and keyup', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent('<form action="/quiet"><button>Submit</button></form>');
+    await page.locator('button').evaluate((button) => {
+      window.keys = [];
+      button.form.addEventListener('submit', (event) => {
+        event.preventDefault();
+        window.keys.push('submit');
+      });
+      button.addEventListener('keydown', () => {
+        window.keys.push('down');
+        button.form.action = '/changed';
+      });
+      button.addEventListener('keyup', () => window.keys.push('up'));
+    });
+    await page.locator('button').focus();
+    const loop = restrictedGoalLoop(page, ctl);
+    assert.deepEqual(await loop.executeAction({ action: 'press_key', key: 'Space' }),
+      { ok: false, reason: 'mcp_host_not_allowed' });
+    assert.deepEqual(await page.evaluate(() => window.keys), ['down']);
+  }));
+
+run('MCP type rechecks the form and default submitter after input with risk confirmation off', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    const loop = restrictedGoalLoop(page, ctl);
+    loop.confirmRiskyActions = false;
+    loop.riskyHostRules = [];
+    const target = { sourceOrigin: new URL(page.url()).origin };
+    for (const changed of ['action', 'formaction', 'implicit-action', null]) {
+      await page.setContent(`
+        <form action="/quiet" formaction="/quiet">
+          <input id="field" data-agy-ref="1">
+          ${changed === 'implicit-action' ? '' : '<button type="submit">Submit</button>'}
+        </form>`);
+      await page.evaluate((attribute) => {
+        const form = document.querySelector('form');
+        window.submitted = false;
+        form.addEventListener('submit', (event) => {
+          event.preventDefault();
+          window.submitted = true;
+        });
+        form.addEventListener('input', () => {
+          if (attribute) {
+            const control = attribute === 'formaction' ? form.querySelector('button') : form;
+            control.setAttribute(attribute === 'formaction' ? attribute : 'action', 'https://outside.test/submit');
+          }
+        });
+      }, changed);
+      const action = { action: 'type', ref: 1, text: 'sample', press_enter: true };
+      const decision = await loop.enforceRiskyAction({ url: page.url() }, action, target);
+      const result = await loop.executeAction(action, target, decision.enterDestination);
+      if (changed) assert.deepEqual(result, { ok: false, reason: 'submit_destination_changed' }, changed);
+      else assert.equal(result.ok, true);
+      assert.equal(await page.locator('#field').inputValue(), 'sample');
+      assert.equal(await page.evaluate(() => window.submitted), !changed);
+    }
+  }));
+
+run('MCP ref clicks use native DOM attributes in an OOPIF', () =>
+  withExtensionController('/iframe-cross-host', async ({ page, extensionPage }) => {
+    const iframe = page.frameLocator('iframe');
+    const button = iframe.locator('#pay');
+    await button.evaluate((el) => {
+      const link = document.createElement('a');
+      link.href = 'https://outside.test/next';
+      link.textContent = 'Continue';
+      link.id = 'destination';
+      el.replaceWith(link);
+      link.addEventListener('click', (event) => {
+        event.preventDefault();
+        link.dataset.clicked = 'yes';
+      });
+      const getAttribute = Element.prototype.getAttribute;
+      Element.prototype.getAttribute = function (name) {
+        return this === link && name === 'href' ? '/quiet' : getAttribute.call(this, name);
+      };
+    });
+    await page.bringToFront();
+    await waitUntil(() => extensionPage.evaluate(() => {
+      const { ctl } = globalThis.__extWorkerTest;
+      return [...ctl.childSessions.values()].some((child) => child.type === 'iframe');
+    }), '교차 사이트 iframe의 CDP 세션이 연결되지 않음');
+    const execute = () => extensionPage.evaluate(async () => {
+      const { AgentLoop } = await import('./agent/agent-loop.js');
+      const { ctl, tabId } = globalThis.__extWorkerTest;
+      const snapshot = await ctl.takeSnapshot(tabId, { vision: false });
+      const link = snapshot.interactiveElements.find((el) => el.id === 'destination');
+      if (!link?.sessionId || link.frameId) throw new Error('Expected a session-only OOPIF ref');
+      const loop = Object.assign(new AgentLoop({ cdpController: ctl }), {
+        mcpGoal: true,
+        mcpAllowedHosts: [new URL(snapshot.url).hostname, new URL(link.sourceOrigin).hostname],
+        initialTabId: tabId,
+        targetTabId: tabId,
+      });
+      return loop.executeAction({ action: 'click', ref: link.ref }, link);
+    });
+    const link = iframe.locator('#destination');
+    assert.deepEqual(await execute(), { ok: false, reason: 'mcp_host_not_allowed' });
+    assert.equal(await link.getAttribute('data-clicked'), null);
+    await link.evaluate((el) => { el.href = '/quiet'; });
+    assert.equal((await execute()).ok, true);
+    assert.equal(await link.getAttribute('data-clicked'), 'yes');
+  }, { args: ['--site-per-process'] }));
+
+run('MCP Enter blocks external and unresolvable SVG XLink destinations', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`<svg xmlns:xlink="http://www.w3.org/1999/xlink">
+      <a id="link" tabindex="0" xlink:href="https://outside.test/next"><text y="25">Continue</text></a>
+    </svg>
+    <script>
+      window.enterKeys = 0;
+      document.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter') window.enterKeys += 1;
+      });
+    </script>`);
+    const loop = restrictedGoalLoop(page, ctl);
+    const link = page.locator('#link');
+    const press = { action: 'press_key', key: 'Enter' };
+    await link.focus();
+    assert.equal(await ctl.focusedKeyDestination(TAB_ID, { key: 'Enter' }), 'https://outside.test/next');
+    assert.deepEqual(await loop.executeAction(press), { ok: false, reason: 'mcp_host_not_allowed' });
+
+    await link.evaluate((el) => el.setAttributeNS('http://www.w3.org/1999/xlink', 'href', 'http://['));
+    assert.equal(await ctl.focusedKeyDestination(TAB_ID, { key: 'Enter' }), null);
+    assert.deepEqual(await loop.executeAction(press), { ok: false, reason: 'mcp_host_not_allowed' });
+    assert.equal(await page.evaluate(() => window.enterKeys), 0);
+
+    await link.evaluate((el) => el.setAttribute('href', '#allowed'));
+    assert.equal((await loop.executeAction(press)).ok, true);
+    assert.equal(await page.evaluate(() => window.enterKeys), 1);
+    await page.waitForURL((url) => url.hash === '#allowed', { timeout: COMMAND_TIMEOUT_MS });
+  }));
+
 
 run('키 입력 목적지: 포커스된 요소의 폼과 링크 목적지를 읽고, 폼 밖이나 포커스가 없으면 빈 값을 준다', () =>
   withController('/quiet', async ({ page, ctl }) => {
@@ -1505,16 +1928,18 @@ run('키 입력 목적지: 포커스된 요소의 폼과 링크 목적지를 읽
     assert.equal(await ctl.focusedKeyDestination(TAB_ID, { key: 'Enter' }), '');
   }));
 
-run('키 입력 목적지: 같은 출처 iframe 안의 포커스는 안쪽 폼을 읽고, 교차 출처 iframe 안의 포커스는 null을 준다', () =>
+run('키 입력 목적지: 같은 출처와 CDP로 읽을 수 있는 교차 출처 iframe의 폼 목적지를 읽는다', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await page.setContent(`<iframe id="same" srcdoc='<form action="https://external.example/submit"><input id="field" type="text"></form>'></iframe><iframe id="cross" src="http://localhost:${new URL(base).port}/quiet"></iframe>`);
     await page.frameLocator('#same').locator('#field').focus();
     assert.equal(await ctl.focusedKeyDestination(TAB_ID, { key: 'Enter' }), 'https://external.example/submit');
     await page.frame({ url: /localhost/ }).evaluate(() => {
-      document.body.innerHTML = '<input id="field" type="text">';
+      document.body.innerHTML = '<form action="/cross-submit"><input id="field" type="text"></form>';
       document.getElementById('field').focus();
     });
-    assert.equal(await ctl.focusedKeyDestination(TAB_ID, { key: 'Enter' }), null);
+    const crossing = await ctl.focusedKeyTarget(TAB_ID, { key: 'Enter' });
+    assert.equal(crossing.source.origin, `http://localhost:${new URL(base).port}`);
+    assert.equal(crossing.destination, `${crossing.source.origin}/cross-submit`);
   }));
 
 run('키 입력 목적지: 닫힌 shadow root 안에 포커스가 있으면 목적지를 알 수 없다', () =>
@@ -5966,10 +6391,11 @@ run('console: console.log·warn·error를 한 번씩 호출하면 버퍼에 한 
       console.error('boom');
     });
     await page.waitForTimeout(300);
+    const sourceOrigin = new URL(page.url()).origin;
     assert.deepStrictEqual(ctl.consoleLogs, [
-      { level: 'log', text: 'hello from page' },
-      { level: 'warning', text: 'careful' },
-      { level: 'error', text: 'boom' },
+      { level: 'log', text: 'hello from page', sourceOrigin },
+      { level: 'warning', text: 'careful', sourceOrigin },
+      { level: 'error', text: 'boom', sourceOrigin },
     ]);
   }),
 );
@@ -6305,12 +6731,12 @@ run('network: 연결에 실패한 요청은 시작 줄에 URL을 남기고 오�
     await page.evaluate(() => fetch('http://127.0.0.1:1/api/orders').catch(() => {}));
     await page.waitForTimeout(300);
     assert.deepStrictEqual(ctl.networkLogs.filter((row) => row.url.includes('/api/orders')), [
-      { method: 'GET', url: 'http://127.0.0.1:1/api/orders', status: 'net::ERR_UNSAFE_PORT' },
+      { method: 'GET', url: 'http://127.0.0.1:1/api/orders', status: 'net::ERR_UNSAFE_PORT', sourceOrigin: new URL(page.url()).origin },
     ], JSON.stringify(ctl.networkLogs));
   }),
 );
 
-run('network: WebSocket 핸드셰이크 실패와 열린 연결을 쿼리 없이 기록하고 열린 WebSocket이 대기를 막지 않는다', () =>
+run('network: 소유 프레임을 알 수 없는 WebSocket은 일반 로그에 남고 열린 연결은 대기를 막지 않는다', () =>
   withController('/quiet', async ({ page, ctl }) => {
     const wsBase = base.replace(/^http:/, 'ws:');
     await page.evaluate(async (origin) => {
@@ -6327,26 +6753,26 @@ run('network: WebSocket 핸드셰이크 실패와 열린 연결을 쿼리 없이
       });
     }, wsBase);
 
-    await waitUntil(() => {
-      const detail = ctl.networkDetail();
-      return detail.includes(`WS Error during WebSocket handshake: Unexpected response code: 200 ${wsBase}/ws-fail`)
-        && detail.includes(`WS 101 ${wsBase}/ws-open`);
-    }, 'WebSocket 로그가 기록되지 않음');
-
-    const detail = ctl.networkDetail();
-    assert.ok(!detail.includes('access_token'), detail);
-    assert.ok(!detail.includes('secret'), detail);
-    assert.ok(detail.includes(`WS Error during WebSocket handshake: Unexpected response code: 200 ${wsBase}/ws-fail`), detail);
-    assert.ok(detail.includes(`WS 101 ${wsBase}/ws-open`), detail);
-
-    assert.ok(!detail.includes(`WS 101 ${wsBase}/ws-open (closed)`), detail);
+    const socketRows = () => ctl.networkLogs.filter((row) => row.url.startsWith(wsBase));
+    await waitUntil(() => ctl.networkDetail().includes(`WS 101 ${wsBase}/ws-open`), 'WebSocket 핸드셰이크 로그가 기록되지 않음');
+    assert.deepEqual(socketRows().map(({ url }) => new URL(url).pathname), ['/ws-fail', '/ws-open']);
+    assert.ok(socketRows().every((row) => !row.sourceOrigin));
+    assert.doesNotMatch(ctl.networkDetail(), /access_token=secret/);
+    assert.ok(!ctl.networkDetail().includes(`WS 101 ${wsBase}/ws-open (closed)`), ctl.networkDetail());
+    const loop = restrictedGoalLoop(page, ctl);
+    const mcpNetwork = await loop.executeAction({ action: 'read_network' });
+    assert.doesNotMatch(mcpNetwork.detail, /\/ws-(?:fail|open)/);
 
     const settle = await ctl.waitForSettle(TAB_ID, { quietMs: 80, timeoutMs: 800 });
     assert.equal(settle, 'quiet');
 
-    await page.evaluate(() => window.__openWs?.close());
+    await page.evaluate(() => new Promise((resolve) => {
+      window.__openWs.addEventListener('close', resolve, { once: true });
+      window.__openWs.close();
+    }));
     await waitUntil(() => ctl.networkDetail().includes(`WS 101 ${wsBase}/ws-open (closed)`), 'WebSocket 종료 표시가 기록되지 않음');
     assert.ok(ctl.networkDetail().includes(`WS 101 ${wsBase}/ws-open (closed)`));
+    assert.equal(socketRows().length, 2);
   }),
 );
 

@@ -73,3 +73,9 @@ export function mcpGoalActionError(action, { allowedHosts, currentUrl }) {
     || (currentUrl !== undefined && !mcpGoalHostAllowed(currentUrl, allowedHosts)))) return 'mcp_host_not_allowed';
   return '';
 }
+export function mcpGoalSourceAllowed(source, allowedHosts) {
+  const value = typeof source === 'string'
+    ? source
+    : source?.sourceOrigin || source?.origin || source?.sourceUrl || source?.url;
+  return mcpGoalHostAllowed(value, allowedHosts);
+}

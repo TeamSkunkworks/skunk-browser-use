@@ -5,6 +5,8 @@ import { getPageFingerprintScript, PAGE_FINGERPRINT_SCRIPT } from './page-finger
 import { ACTION_RESULT_CAP, capTextOnce, clampInt, clipText, countPdfPages, DOWNLOAD_MIME_TYPES, formatSearchDetail, formatToolsDetail, MAX_DOWNLOAD_BYTES, MAX_PDF_BYTES, redactNetUrl, sanitizeDownloadFilename, sanitizePdfFilename, saveBlobToFile, sliceRead, sliceTable, utf8ByteLength } from './page-tools.js';
 import { MODEL_SCREEN_JPEG_QUALITY, MODEL_SCREEN_MAX_SIDE, modelScreenFrameFits } from './screen-capture.js';
 import { createSecretVault, isSecretAllowedForUrl } from '../secret-values.js';
+import { mcpGoalHostAllowed } from '../mcp-policy.js';
+import { buildMcpActivationGuard, CANCEL_MCP_MOUSE_ACTIVATION, EARLY_MCP_ACTIVATION_GUARD, STOP_MCP_ACTIVATION_GUARD } from './page-scripts/mcp-activation.js';
 import { buildResolveAndClickScript, buildHoverScript } from './page-scripts/click.js';
 import { buildFocusAndSelectScript, buildCommitValueScript, buildFormInputScript, buildReadValueScript, buildSettledReadValueScript, buildTypedTextCheckScript, normalizeInputTextForTag } from './page-scripts/input.js';
 import { buildFindScript, buildReadTextScript, buildExtractTableScript, buildFindSearchScript } from './page-scripts/read.js';
@@ -12,7 +14,7 @@ import { buildWaitProbeScript, buildSiteToolScript, buildPageScript, buildClearR
 import { buildFileInputScript, buildDropTargetScript } from './page-scripts/upload.js';
 import { buildSmartScrollScript, buildScrollRefScript } from './page-scripts/scroll.js';
 import { buildSettleScript, buildSettleWatchScript, buildSettleReadScript, buildSettleStopScript } from './page-scripts/settle.js';
-import { dropAimSource, frameOffsetSource, hitTestSource } from './page-scripts/shared.js';
+import { dropAimSource, findRefSource, frameOffsetSource, hitTestSource, sanitizeRef } from './page-scripts/shared.js';
 
 export { PAGE_FINGERPRINT_SCRIPT, redactFrameLabel, redactNetUrl };
 export {
@@ -133,6 +135,13 @@ function shouldTrackChildNetworkType(source, childSession, type) {
 function networkRequestKey(sessionId, requestId) {
   if (!requestId) return '';
   return sessionId ? `${sessionId}:${requestId}` : requestId;
+}
+function executionContextPrefix(sessionId) {
+  return `${sessionId || ''}\0`;
+}
+
+function executionContextKey(sessionId, contextId) {
+  return `${executionContextPrefix(sessionId)}${contextId}`;
 }
 const SETTLE_TIMEOUT_MS = 3000;
 const SETTLE_REPEAT_TIMEOUT_MS = 1000;
@@ -380,6 +389,15 @@ export function formatConsoleRow(row) {
   const level = String(row?.level || 'log').replace(/[\r\n]+/g, ' ');
   const text = String(row?.text || '').replace(/[\r\n]+/g, ' ');
   return `${level}: ${text}`;
+}
+function webOriginOf(value) {
+  if (typeof value !== 'string' || !value) return '';
+  try {
+    const url = new URL(value);
+    return url.protocol === 'http:' || url.protocol === 'https:' ? url.origin : '';
+  } catch {
+    return '';
+  }
 }
 
 const CONSOLE_PREVIEW_LIMIT = 10;
@@ -925,9 +943,11 @@ export class CdpController {
     this.popupTabUrls = new Map();
     this.consoleLogs = [];
     this.frameExecutionContexts = new Set();
+    this.executionContextOrigins = new Map();
     this.retiredExecutionContexts = new Set();
     this.networkLogs = [];
     this.networkRowLoaders = new WeakMap();
+    this.webSocketRequests = new WeakMap();
     this.documentRequestSessions = new Map();
     this.mainDocumentLoaderId = null;
     this.mainDocumentRevision++;
@@ -953,11 +973,26 @@ export class CdpController {
       this.retiredExecutionContexts.delete(this.retiredExecutionContexts.values().next().value);
     }
   }
+  clearExecutionContextsForSession(sessionId) {
+    const prefix = executionContextPrefix(sessionId);
+    for (const key of this.frameExecutionContexts) {
+      if (!key.startsWith(prefix)) continue;
+      this.frameExecutionContexts.delete(key);
+      this.retireExecutionContext(key);
+    }
+    for (const key of this.executionContextOrigins.keys()) {
+      if (key.startsWith(prefix)) this.executionContextOrigins.delete(key);
+    }
+  }
 
-  pushConsole(level, text) {
+  pushConsole(level, text, sourceOrigin = '') {
     const redact = this.secretVault.redact;
     const line = clipText(formatConsoleText(String(text || ''), redact), CONSOLE_LINE_LIMIT);
-    this.consoleLogs.push({ level: formatConsoleText(String(level || 'log'), redact), text: line });
+    this.consoleLogs.push({
+      level: formatConsoleText(String(level || 'log'), redact),
+      text: line,
+      ...(webOriginOf(sourceOrigin) ? { sourceOrigin: webOriginOf(sourceOrigin) } : {}),
+    });
     if (this.consoleLogs.length > 80) this.consoleLogs.shift();
   }
 
@@ -966,10 +1001,26 @@ export class CdpController {
       method: String(entry?.method || ''),
       url: String(entry?.url || ''),
       status: entry?.status ?? '',
+      ...(entry?.sourceOrigin ? { sourceOrigin: webOriginOf(entry.sourceOrigin) } : {}),
     };
     this.networkLogs.push(row);
     if (this.networkLogs.length > 80) this.networkLogs.shift();
     return row;
+  }
+
+  recordWebSocketEvent(source, method, params) {
+    const key = networkRequestKey(source.sessionId, params?.requestId);
+    if (!key) return;
+    if (method === 'Network.webSocketCreated') {
+      const row = this.pushNetwork({ method: 'WS', url: redactNetUrl(params.url || '') });
+      this.webSocketRequests.set(row, key);
+      this.networkRowLoaders.set(row, this.mainDocumentLoaderId);
+      return;
+    }
+    const row = this.networkLogs.findLast((entry) => this.webSocketRequests.get(entry) === key);
+    if (row && method === 'Network.webSocketHandshakeResponseReceived') row.status = params?.response?.status ?? '';
+    if (row && method === 'Network.webSocketFrameError') row.status = 'failed';
+    if (row && method === 'Network.webSocketClosed' && row.status !== 'failed') row.closed = true;
   }
 
   isDuplicateChildDocumentRequest(sessionId, isWorker, params) {
@@ -1116,6 +1167,21 @@ export class CdpController {
         const isMainTab = source.tabId === tabId;
         const isPopupTab = !isMainTab && Boolean(this.popupTabs?.has(source.tabId));
         if (!isMainTab && !isPopupTab) return;
+        if ((isMainTab || isPopupTab) && method === 'Fetch.requestPaused' && session.mcpNavigation) {
+          const policy = session.mcpNavigation;
+          const allowed = params.resourceType === 'Document' && mcpGoalHostAllowed(params.request?.url, policy.hosts);
+          if (!allowed) policy.blocked++;
+          const { requestId } = params;
+          const command = allowed ? 'Fetch.continueRequest' : 'Fetch.failRequest';
+          const options = allowed ? { requestId } : { requestId, errorReason: 'BlockedByClient' };
+          this.sendCommand(source, command, options, this.commandTimeoutMs, { allowDuringDialog: true }).catch(logIgnored);
+          return;
+        }
+        if (method === 'Page.windowOpen' && session.mcpNavigation && session.mcpActivationScopes) {
+          session.mcpNavigation.blocked++;
+          session.mcpNavigation.pendingBlockedPopups = (session.mcpNavigation.pendingBlockedPopups || 0) + 1;
+          return;
+        }
         if (method === 'Inspector.targetCrashed') {
           if (isPopupTab) {
             this.clearPendingDialog({ tabId: source.tabId });
@@ -1164,6 +1230,13 @@ export class CdpController {
           this.clearPendingDialog({ tabId: source.tabId, sessionId: source.sessionId || '' });
           return;
         }
+        if (method === 'Page.frameNavigated' && source.sessionId && params?.frame) {
+          const childSession = this.childSessions.get(source.sessionId);
+          if (isFrameTargetType(childSession?.type) && (!childSession.frameId || childSession.frameId === params.frame.id)) {
+            childSession.frameId = params.frame.id || childSession.frameId;
+            childSession.url = params.frame.url || '';
+          }
+        }
         if (method === 'Page.frameNavigated' && !source.sessionId && params?.frame && !params.frame.parentId) {
           this.retainSameOriginStoredSecrets(source.tabId, params.frame.url);
         }
@@ -1195,32 +1268,35 @@ export class CdpController {
           this.lastNetAt = Date.now();
           return;
         }
-        if (!source.sessionId) {
-          if (method === 'Runtime.executionContextCreated') {
-            const context = params?.context;
-            if (context?.id != null) {
-              this.retiredExecutionContexts.delete(context.id);
-              if (context.auxData?.frameId) this.frameExecutionContexts.add(context.id);
-            }
-            return;
+        if (method === 'Runtime.executionContextCreated') {
+          const context = params?.context;
+          if (context?.id != null) {
+            const key = executionContextKey(source.sessionId, context.id);
+            this.retiredExecutionContexts.delete(key);
+            this.executionContextOrigins.set(key, webOriginOf(context.origin));
+            if (context.auxData?.frameId) this.frameExecutionContexts.add(key);
           }
-          if (method === 'Runtime.executionContextDestroyed') {
-            const id = params?.executionContextId;
-            if (this.frameExecutionContexts.delete(id)) this.retireExecutionContext(id);
-            return;
-          }
-          if (method === 'Runtime.executionContextsCleared') {
-            for (const id of this.frameExecutionContexts) this.retireExecutionContext(id);
-            this.frameExecutionContexts.clear();
-            return;
-          }
+          return;
+        }
+        if (method === 'Runtime.executionContextDestroyed') {
+          const key = executionContextKey(source.sessionId, params?.executionContextId);
+          this.executionContextOrigins.delete(key);
+          if (this.frameExecutionContexts.delete(key)) this.retireExecutionContext(key);
+          return;
+        }
+        if (method === 'Runtime.executionContextsCleared') {
+          this.clearExecutionContextsForSession(source.sessionId);
+          return;
         }
         if (method === 'Runtime.consoleAPICalled' || method === 'Runtime.exceptionThrown') {
           const childSession = source.sessionId ? this.childSessions.get(source.sessionId) : null;
           if (source.sessionId && childSession?.type !== 'service_worker' && childSession?.documentLoaderId !== this.mainDocumentLoaderId) return;
           const contextId = method === 'Runtime.consoleAPICalled'
             ? params?.executionContextId : params?.exceptionDetails?.executionContextId;
-          if (!source.sessionId && this.retiredExecutionContexts.has(contextId)) return;
+          const contextKey = executionContextKey(source.sessionId, contextId);
+          if (this.retiredExecutionContexts.has(contextKey)) return;
+          const sourceOrigin = this.executionContextOrigins.get(contextKey);
+          if (!sourceOrigin && !isWorkerTargetType(childSession?.type)) return;
           if (method === 'Runtime.consoleAPICalled') {
             const type = params?.type || 'log';
             const rawText = formatConsoleArgs(params?.args);
@@ -1230,19 +1306,26 @@ export class CdpController {
               const text = clipText(formatConsoleText(rawText, this.secretVault.redact), maxTextLen);
               const stackBudget = text ? CONSOLE_LINE_LIMIT - text.length - 1 : CONSOLE_LINE_LIMIT;
               const stack = formatConsoleStack(params.stackTrace, stackBudget, this.secretVault.redact);
-              this.pushConsole(type, [text, stack].filter(Boolean).join(' '));
+              this.pushConsole(type, [text, stack].filter(Boolean).join(' '), sourceOrigin);
             } else {
-              this.pushConsole(type, rawText);
+              this.pushConsole(type, rawText, sourceOrigin);
             }
           } else {
             const details = params?.exceptionDetails || {};
             const exception = details.exception || {};
-            this.pushConsole('error', exception.description || String(exception.value ?? '') || details.text || 'exception');
+            this.pushConsole('error', exception.description || String(exception.value ?? '') || details.text || 'exception', sourceOrigin);
           }
           return;
         }
         if (method === 'Input.dragIntercepted') {
           this.dragIntercept = { sessionId: source.sessionId || '', data: params?.data };
+          return;
+        }
+        if (method === 'Network.webSocketCreated' || method === 'Network.webSocketHandshakeResponseReceived'
+          || method === 'Network.webSocketFrameError' || method === 'Network.webSocketClosed') {
+          const child = source.sessionId && this.childSessions.get(source.sessionId);
+          if (source.sessionId && child?.type !== 'service_worker' && child?.documentLoaderId !== this.mainDocumentLoaderId) return;
+          this.recordWebSocketEvent(source, method, params);
           return;
         }
         if (method === 'Network.requestWillBeSent') {
@@ -1256,6 +1339,7 @@ export class CdpController {
           }
           const isWorker = isWorkerTargetType(childSession?.type);
           const url = redactNetUrl(params?.request?.url || '');
+          const sourceOrigin = webOriginOf(params?.documentURL) || webOriginOf(childSession?.url);
           if (params?.type === 'Document') {
             if (this.isDuplicateChildDocumentRequest(source.sessionId, isWorker, params)) {
               if (requestKey) this.discardedRequestIds.add(requestKey);
@@ -1278,6 +1362,7 @@ export class CdpController {
             method: params?.request?.method || 'GET',
             url,
             status: '',
+            sourceOrigin,
           });
           if (!source.sessionId && params?.loaderId) this.networkRowLoaders.set(row, params.loaderId);
           this.noteRequestStart(requestKey, params?.type, row, {
@@ -1297,13 +1382,14 @@ export class CdpController {
           }
           const isWorker = isWorkerTargetType(childSession?.type);
           const url = redactNetUrl(params?.response?.url || '');
+          const sourceOrigin = webOriginOf(params?.documentURL) || webOriginOf(childSession?.url);
           const status = params?.response?.status || '';
           const row = this.pendingRequests?.get(requestKey)?.row;
           if (row && this.networkLogs.includes(row)) row.status = status;
           else if (row || this.mainDocumentLoaderId === null || isWorker ||
             (!source.sessionId && params?.loaderId && params.loaderId === this.mainDocumentLoaderId)) {
             if (this.isDuplicateChildDocumentRequest(source.sessionId, isWorker, params)) return;
-            const responseRow = this.pushNetwork({ method: '', url, status });
+            const responseRow = this.pushNetwork({ method: '', url, status, sourceOrigin });
             if (!source.sessionId && params?.loaderId) this.networkRowLoaders.set(responseRow, params.loaderId);
           }
           return;
@@ -1321,73 +1407,8 @@ export class CdpController {
           if (method === 'Network.loadingFailed') {
             const status = params?.errorText || 'failed';
             if (row && this.networkLogs.includes(row)) row.status = status;
-            else this.pushNetwork({ method: 'ERR', url: row?.url || '', status });
+            else this.pushNetwork({ method: 'ERR', url: row?.url || '', status, sourceOrigin: row?.sourceOrigin || webOriginOf(childSession?.url) });
           }
-          this.noteRequestDone(requestKey);
-          return;
-        }
-        if (method === 'Network.webSocketCreated') {
-          const requestKey = networkRequestKey(source.sessionId, params?.requestId);
-          if (this.discardedRequestIds.has(requestKey)) return;
-          const childSession = source.sessionId ? this.childSessions.get(source.sessionId) : null;
-          const isWorker = isWorkerTargetType(childSession?.type);
-          const row = this.pushNetwork({
-            method: 'WS',
-            url: redactNetUrl(params?.url || ''),
-            status: '',
-          });
-          if (!source.sessionId && this.mainDocumentLoaderId) this.networkRowLoaders.set(row, this.mainDocumentLoaderId);
-          this.noteRequestStart(requestKey, 'WebSocket', row, {
-            worker: isWorker,
-            sessionId: source.sessionId || '',
-          });
-          return;
-        }
-        if (method === 'Network.webSocketWillSendHandshakeRequest') {
-          const requestKey = networkRequestKey(source.sessionId, params?.requestId);
-          if (this.discardedRequestIds.has(requestKey)) return;
-          const existing = this.pendingRequests?.get(requestKey)?.row;
-          if (!existing) {
-            const childSession = source.sessionId ? this.childSessions.get(source.sessionId) : null;
-            const isWorker = isWorkerTargetType(childSession?.type);
-            const row = this.pushNetwork({ method: 'WS', url: '', status: '' });
-            if (!source.sessionId && this.mainDocumentLoaderId) this.networkRowLoaders.set(row, this.mainDocumentLoaderId);
-            this.noteRequestStart(requestKey, 'WebSocket', row, {
-              worker: isWorker,
-              sessionId: source.sessionId || '',
-            });
-          }
-          return;
-        }
-        if (method === 'Network.webSocketHandshakeResponseReceived') {
-          const requestKey = networkRequestKey(source.sessionId, params?.requestId);
-          if (this.discardedRequestIds.has(requestKey)) return;
-          const status = params?.response?.status ?? '';
-          const row = this.pendingRequests?.get(requestKey)?.row;
-          if (row && this.networkLogs.includes(row)) {
-            if (status !== '') row.status = status;
-          } else if (row || this.mainDocumentLoaderId === null) {
-            const responseRow = this.pushNetwork({ method: 'WS', url: row?.url || '', status });
-            if (!source.sessionId && this.mainDocumentLoaderId) this.networkRowLoaders.set(responseRow, this.mainDocumentLoaderId);
-          }
-          return;
-        }
-        if (method === 'Network.webSocketFrameError') {
-          const requestKey = networkRequestKey(source.sessionId, params?.requestId);
-          if (this.discardedRequestIds.has(requestKey)) return;
-          const row = this.pendingRequests?.get(requestKey)?.row;
-          if (row && this.networkLogs.includes(row)) {
-            const error = params?.errorMessage || 'failed';
-            if (row.status === '' || row.status == null) row.status = error;
-            else row.error = error;
-          }
-          return;
-        }
-        if (method === 'Network.webSocketClosed') {
-          const requestKey = networkRequestKey(source.sessionId, params?.requestId);
-          if (this.discardedRequestIds.delete(requestKey)) return;
-          const row = this.pendingRequests?.get(requestKey)?.row;
-          if (row && this.networkLogs.includes(row)) row.closed = true;
           this.noteRequestDone(requestKey);
           return;
         }
@@ -1420,10 +1441,12 @@ export class CdpController {
           const known = this.childSessions.get(sessionId);
           if (known?.autoAttach) {
             if (info.url) known.url = info.url;
+            if (info.targetId) known.frameId = info.targetId;
             return;
           }
           this.childSessions.set(sessionId, {
             sessionId,
+            frameId: isFrame ? info.targetId || '' : '',
             url: info.url || '',
             type: info.type,
             parentSessionId: source.sessionId,
@@ -1436,7 +1459,12 @@ export class CdpController {
           this.sendCommand(child, 'Runtime.enable').catch(logIgnored);
           this.sendCommand(child, 'Network.enable').catch(logIgnored);
           if (!isWorker) {
+            if (session.mcpNavigation) this.enableMcpNavigation(session.mcpNavigation, child).catch(logIgnored);
             this.sendCommand(child, 'Page.enable').catch(logIgnored);
+            this.sendCommand(child, 'Page.addScriptToEvaluateOnNewDocument', {
+              source: EARLY_MCP_ACTIVATION_GUARD,
+              worldName: 'agy-browser-use',
+            }).catch(logIgnored);
             this.sendCommand(child, 'Target.setAutoAttach', {
               autoAttach: true,
               waitForDebuggerOnStart: false,
@@ -1449,6 +1477,8 @@ export class CdpController {
           const detachedId = params?.sessionId;
           if (detachedId) {
             this.childSessions.delete(detachedId);
+            session.mcpNavigation?.owners.delete(`${source.tabId ?? tabId}:${detachedId}`);
+            this.clearExecutionContextsForSession(detachedId);
             this.clearSessionRequests(detachedId);
             this.clearPendingDialog({ tabId, sessionId: detachedId });
           }
@@ -1477,6 +1507,14 @@ export class CdpController {
           return;
         }
         if (tab.openerTabId === tabId || this.popupTabs?.has(tab.openerTabId)) {
+          if (session.mcpNavigation && (session.mcpActivationScopes || session.mcpNavigation.pendingBlockedPopups > 0)) {
+            if (session.mcpNavigation.pendingBlockedPopups > 0) session.mcpNavigation.pendingBlockedPopups -= 1;
+            else session.mcpNavigation.blocked++;
+            if (typeof chrome !== 'undefined' && typeof chrome.tabs?.remove === 'function') {
+              void ignoreErrorAsync(() => chrome.tabs.remove(tab.id));
+              return;
+            }
+          }
           const initialUrl = tab.url || tab.pendingUrl || '';
           if (initialUrl) this.popupTabUrls?.set(tab.id, initialUrl);
           void this.attachPopupTab(tab.id, tabId, session);
@@ -1493,6 +1531,11 @@ export class CdpController {
     }
 
     await this.sendCommand(target, 'Page.enable').catch(logIgnored);
+    assertActive?.();
+    await this.sendCommand(target, 'Page.addScriptToEvaluateOnNewDocument', {
+      source: EARLY_MCP_ACTIVATION_GUARD,
+      worldName: 'agy-browser-use',
+    }).catch(logIgnored);
     assertActive?.();
     await this.sendCommand(target, 'Runtime.enable').catch(logIgnored);
     assertActive?.();
@@ -1568,6 +1611,12 @@ export class CdpController {
   }
 
   forgetPopupTab(popupTabId) {
+    if (this.session?.mcpNavigation?.owners) {
+      const prefix = `${popupTabId}:`;
+      for (const key of this.session.mcpNavigation.owners.keys()) {
+        if (key.startsWith(prefix)) this.session.mcpNavigation.owners.delete(key);
+      }
+    }
     if (!this.popupTabs?.delete(popupTabId)) return;
     this.popupTabUrls?.delete(popupTabId);
     this.clearPendingDialog({ tabId: popupTabId });
@@ -1614,6 +1663,19 @@ export class CdpController {
       if (attachedByUs) await ignoreErrorAsync(() => chrome.debugger.detach(target));
       return;
     }
+    if (session.mcpNavigation) {
+      const initialUrl = this.popupTabUrls?.get(popupTabId) || '';
+      if (initialUrl && initialUrl !== 'about:blank' && !mcpGoalHostAllowed(initialUrl, session.mcpNavigation.hosts)) {
+        session.mcpNavigation.blocked++;
+        if (typeof chrome !== 'undefined' && typeof chrome.tabs?.remove === 'function') {
+          void ignoreErrorAsync(() => chrome.tabs.remove(popupTabId));
+        }
+        this.forgetPopupTab(popupTabId);
+        if (attachedByUs) await ignoreErrorAsync(() => chrome.debugger.detach(target));
+        return;
+      }
+      await this.enableMcpNavigation(session.mcpNavigation, target).catch(logIgnored);
+    }
     if (!this.popupTabUrls?.has(popupTabId) && typeof chrome !== 'undefined' && chrome.tabs?.get) {
       void ignoreErrorAsync(() => chrome.tabs.get(popupTabId), null).then((tab) => {
         const tabUrl = tab?.url || tab?.pendingUrl || '';
@@ -1624,9 +1686,12 @@ export class CdpController {
     }
     try {
       await this.sendCommand(target, 'Page.enable');
+      await this.sendCommand(target, 'Page.addScriptToEvaluateOnNewDocument', {
+        source: EARLY_MCP_ACTIVATION_GUARD,
+        worldName: 'agy-browser-use',
+      }).catch(logIgnored);
     } catch (err) {
-      this.popupTabs.delete(popupTabId);
-      this.popupTabUrls?.delete(popupTabId);
+      this.forgetPopupTab(popupTabId);
       if (attachedByUs) await ignoreErrorAsync(() => chrome.debugger.detach(target));
       console.warn('[cdp-controller] popup Page.enable failed:', err?.message || err);
     }
@@ -1767,6 +1832,7 @@ export class CdpController {
       if (method !== 'Target.attachedToTarget' || !sessionId || params.targetInfo?.type !== 'iframe' || state.children.has(sessionId)) return;
       state.children.set(sessionId, {
         sessionId,
+        frameId: params.targetInfo.targetId || '',
         type: 'iframe',
         url: params.targetInfo.url || '',
         parentSessionId: source.sessionId,
@@ -2241,6 +2307,7 @@ export class CdpController {
     for (const el of inner?.interactiveElements || []) {
       if (meta.frameId) el.frameId = meta.frameId;
       if (meta.sessionId) el.sessionId = meta.sessionId;
+      if (meta.origin && !el.sourceOrigin) el.sourceOrigin = meta.origin;
       if (el.rect && !meta.frameContext) {
         const x = (el.rect.x || 0) * scaleX + offsetX;
         const y = (el.rect.y || 0) * scaleY + offsetY;
@@ -2360,7 +2427,7 @@ export class CdpController {
         }
         return {
           scope,
-          meta: { frameId: '', ownerFrameId: mainFrame?.id || '', sessionId: cand.child.sessionId, url: cand.frameUrl, label: labelOf(cand) },
+          meta: { frameId: '', ownerFrameId: mainFrame?.id || '', sessionId: cand.child.sessionId, url: cand.frameUrl, origin: mainFrame?.securityOrigin || '', label: labelOf(cand) },
         };
       }
       try {
@@ -2372,7 +2439,7 @@ export class CdpController {
         if (!contextId) throw new Error('no frame context');
         return {
           scope: { target: cand.target, contextId, commandOptions },
-          meta: { frameId: cand.frame.id, sessionId: cand.target.sessionId || '', url: cand.frameUrl, label: labelOf(cand) },
+          meta: { frameId: cand.frame.id, sessionId: cand.target.sessionId || '', url: cand.frameUrl, origin: cand.frame.securityOrigin || '', label: labelOf(cand) },
         };
       } catch (err) {
         if (err?.isDeadlineExceeded || err?.isCommandTimeout || err?.isAborted) throw err;
@@ -2572,11 +2639,21 @@ export class CdpController {
     }
   }
 
-  appendFrameText(snapshot, url, text) {
+  appendFrameText(snapshot, url, text, documentSources) {
     const body = capTextOnce(String(text || ''), FRAME_TEXT_LIMIT).trim();
     if (!body) return;
-    snapshot.visibleText = [snapshot.visibleText, frameTextBlock(url, body)].filter(Boolean).join('\n');
+    const block = frameTextBlock(url, body);
+    if (!Array.isArray(snapshot.visibleTextParts)) {
+      snapshot.visibleTextParts = [{
+        url: snapshot.url,
+        text: snapshot.visibleText,
+        documentSources: Array.isArray(snapshot.documentSources) ? snapshot.documentSources : [],
+      }];
+    }
+    snapshot.visibleTextParts.push({ url, text: block, documentSources });
+    snapshot.visibleText = [snapshot.visibleText, block].filter(Boolean).join('\n');
   }
+
 
   async discoverCustomRoles(scope) {
     let count;
@@ -2874,11 +2951,18 @@ export class CdpController {
   }
 
   async collectChildFrames(target, snapshot, frameRoles) {
+    if (!Array.isArray(snapshot.visibleTextParts)) {
+      snapshot.visibleTextParts = [{
+        url: snapshot.url,
+        text: snapshot.visibleText,
+        documentSources: Array.isArray(snapshot.documentSources) ? snapshot.documentSources : [],
+      }];
+    }
     const commandOptions = {
       deadline: Date.now() + FRAME_READ_TIMEOUT_MS,
       commandLimiter: createCommandLimiter(MAX_FRAME_CONCURRENCY),
     };
-    const { visited, unread: rawUnread, uncertainBlankCount = 0, hasReadFailure, results, frameParents = new Map(), frameTreeUnavailable } = await this.eachChildFrame(target, {
+    const { visited, unread: rawUnread, uncertainBlankCount = 0, hasReadFailure, results, frameParents = new Map(), frameTreeUnavailable, capSkipped = [] } = await this.eachChildFrame(target, {
       filter: (frameUrl, sessionId) => (sessionId && Boolean(frameUrl) && frameUrl !== 'about:blank')
         || shouldReadChildFrame(frameUrl, snapshot.url, snapshot.crossOriginFrames),
       probeBlanks: true,
@@ -2892,6 +2976,13 @@ export class CdpController {
       knownRoles: frameRoles?.get(meta.ownerFrameId || meta.frameId || meta.sessionId),
     }));
     const unread = rawUnread.map((label) => redactFrameLabel(label));
+    const documentSources = new Map();
+    const addDocumentSource = (source) => {
+      const url = typeof source?.url === 'string' ? source.url : '';
+      const origin = typeof source?.origin === 'string' ? source.origin : '';
+      if (url || origin) documentSources.set(`${url}\u0000${origin}`, { url, origin });
+    };
+    for (const source of snapshot.documentSources || []) addDocumentSource(source);
     const attachIncomplete = this.temporaryFrameSessions.get(target)?.incomplete;
     if (attachIncomplete) unread.push('하위 프레임 연결 미확인');
 
@@ -2953,9 +3044,24 @@ export class CdpController {
         const label = redactFrameLabel(job.meta.label || job.meta.url || job.meta.frameId || job.meta.sessionId || 'frame');
         if (!unread.includes(label)) unread.push(label);
       }
-      this.absorbFrameElements(snapshot, job.inner, job.offset, { frameId: job.meta.frameId, sessionId: job.meta.sessionId, frameContext: job.frameContext });
-      this.appendFrameText(snapshot, job.meta.url, job.inner.visibleText);
+      const innerSources = Array.isArray(job.inner.documentSources) ? job.inner.documentSources : [];
+      const frameUrl = typeof job.inner.url === 'string' ? job.inner.url : '';
+      const currentSource = innerSources.find((source) => source?.url === frameUrl);
+      const frameSource = {
+        url: frameUrl,
+        origin: currentSource?.origin || webOriginOf(frameUrl),
+      };
+      for (const source of innerSources) addDocumentSource(source);
+      if (frameSource.url && !innerSources.some((source) => source?.url === frameSource.url)) {
+        addDocumentSource(frameSource);
+      }
+      this.absorbFrameElements(snapshot, job.inner, job.offset, { frameId: job.meta.frameId, sessionId: job.meta.sessionId, url: frameSource.url, origin: frameSource.origin, frameContext: job.frameContext });
+      this.appendFrameText(snapshot, frameSource.url, job.inner.visibleText, innerSources);
     }
+    snapshot.documentSources = [...documentSources.values()];
+    snapshot.documentSourcesComplete = !frameTreeUnavailable && !rawUnread.length && !hasReadFailure
+      && !attachIncomplete && !capSkipped.length && !uncertainBlankCount && !jobs.some((job) => job.failed)
+      && !(visited === 0 && snapshot.crossOriginFrames?.length);
 
     if (hasReadFailure || frameTreeUnavailable || attachIncomplete || jobs.some((job) => job.failed)) snapshot.frameReadIncomplete = true;
 
@@ -3029,6 +3135,8 @@ export class CdpController {
         ? `[JavaScript dialog outside the MCP target scope: ${dialogFields.blockingDialog.reason}]`
         : `[JavaScript dialog open${this.dialogOriginLabel(this.pendingDialog)} (${dialogFields.dialogType}): ${dialogFields.dialogMessage}]`,
       interactiveElements: [],
+      documentSources: [{ url: this.pendingDialog?.url || url, origin: webOriginOf(this.pendingDialog?.url || url) }],
+      documentSourcesComplete: true,
       overflowNote: '',
       siteTools: [],
       crossOriginFrames: [],
@@ -3049,6 +3157,21 @@ export class CdpController {
       if (!frame?.id || !frame.loaderId || !frame.url || revision !== this.mainDocumentRevision) return null;
       return { id: JSON.stringify([frame.id, frame.loaderId, revision]), url: frame.url };
     });
+  }
+  async frameDocumentSource(tabId, { frameId, sessionId } = {}) {
+    if (!frameId && !sessionId) return null;
+    try {
+      return await this.withSession(tabId, async (target) => {
+        const scopedResult = await this.scopeStrict(target, { frameId, sessionId });
+        if (!scopedResult.ok) return null;
+        const source = await this.evaluate(scopedResult.scoped.target, '({ url: String(location.href), origin: String(location.origin) })', {
+          contextId: scopedResult.scoped.contextId,
+        });
+        return source && typeof source.url === 'string' && typeof source.origin === 'string' ? source : null;
+      }, { observeFrames: true });
+    } catch {
+      return null;
+    }
   }
 
   async takeSnapshot(tabId, { discoverSiteTools = true } = {}) {
@@ -3169,6 +3292,7 @@ export class CdpController {
       await this.collectChildFrames(target, snapshot, frameRoles).catch((err) => {
         logIgnored(err);
         snapshot.frameReadIncomplete = true;
+        snapshot.documentSourcesComplete = false;
       });
     }
     if (Array.isArray(snapshot.crossOriginFrames)) {
@@ -3201,15 +3325,82 @@ export class CdpController {
     return snapshot;
   }
 
+  enableMcpNavigation(policy, { tabId, sessionId }) {
+    const key = `${tabId}:${sessionId || ''}`;
+    if (!policy.owners.has(key)) {
+      const owner = sessionId ? { tabId, sessionId } : { tabId };
+      policy.owners.set(key, this.sendCommand(owner, 'Fetch.enable', {
+        patterns: [{ resourceType: 'Document' }],
+      }, this.commandTimeoutMs, { allowDuringDialog: true }));
+    }
+    return policy.owners.get(key);
+  }
+
+  async withMcpActivationPolicy(tabId, hosts, work) {
+    if (this.session?.tabId !== tabId || !this._boundEvent) return { ok: false, reason: 'mcp_host_not_allowed' };
+    const session = this.session;
+    const { target } = session;
+    const policy = this.session.mcpNavigation ??= { hosts, owners: new Map(), blocked: 0, pendingBlockedPopups: 0 };
+    policy.hosts = hosts;
+    const startBlocked = policy.blocked;
+    const owners = [target];
+    for (const frame of this.childSessions.values()) {
+      if (isFrameTargetType(frame.type)) owners.push(childTarget(target, frame.sessionId));
+    }
+    for (const popupTabId of this.popupTabs || []) {
+      owners.push({ tabId: popupTabId });
+    }
+    const scopes = [];
+    const guard = buildMcpActivationGuard(hosts);
+    let result;
+    let blocked = false;
+    try {
+      try {
+        await Promise.all(owners.map((owner) => this.enableMcpNavigation(policy, owner)));
+        for (const owner of owners) {
+          const frames = flattenFrameTree((await this.sendCommand(owner, 'Page.getFrameTree'))?.frameTree);
+          if (!frames.length) return { ok: false, reason: 'mcp_host_not_allowed' };
+          for (const { id } of frames) {
+            const scope = await this.scopeFor(owner, { frameId: id, allowMainWorld: false });
+            scopes.push(scope);
+            if (await this.evaluate(owner, guard, { contextId: scope.contextId }) !== true) {
+              return { ok: false, reason: 'mcp_host_not_allowed' };
+            }
+          }
+        }
+      } catch (error) {
+        const dialog = this.dialogOutcome(error);
+        if (dialog) return dialog;
+        if (error?.isAborted || error?.isDeadlineExceeded) throw error;
+        return { ok: false, reason: 'mcp_host_not_allowed' };
+      }
+      session.mcpActivationScopes = scopes;
+      result = await work();
+    } finally {
+      delete session.mcpActivationScopes;
+      await Promise.all(scopes.map(async ({ target: scopeTarget, contextId }) => {
+        const owner = scopeTarget.sessionId
+          ? { tabId: scopeTarget.tabId, sessionId: scopeTarget.sessionId }
+          : { tabId: scopeTarget.tabId };
+        const response = await this.sendCommand(owner, 'Runtime.evaluate', {
+          expression: STOP_MCP_ACTIVATION_GUARD, contextId, returnByValue: true,
+        }, this.commandTimeoutMs, { allowDuringDialog: true }).catch(logIgnored);
+        if (response?.result?.value === true) blocked = true;
+      }));
+    }
+    return blocked || policy.blocked !== startBlocked ? { ok: false, reason: 'mcp_host_not_allowed' } : result;
+  }
+
   async scopeFor(target, { sessionId, frameId, allowMainWorld = true, deadline, signal } = {}) {
     const scopedTarget = sessionId ? childTarget(target, sessionId) : target;
-    if (sessionId && !frameId) return { target: scopedTarget, contextId: undefined, local: true };
+    const local = Boolean(sessionId && !frameId);
+    if (local && allowMainWorld) return { target: scopedTarget, contextId: undefined, local };
     try {
-      const targetFrameId = frameId || (await this.sendCommand(target, 'Page.getFrameTree', {}, this.commandTimeoutMs, { deadline, signal }))?.frameTree?.frame?.id;
+      const targetFrameId = frameId || (await this.sendCommand(scopedTarget, 'Page.getFrameTree', {}, this.commandTimeoutMs, { deadline, signal }))?.frameTree?.frame?.id;
       if (!targetFrameId) throw new Error('missing frame id');
       const world = await this.sendCommand(scopedTarget, 'Page.createIsolatedWorld', { frameId: targetFrameId, worldName: 'agy-browser-use' }, this.commandTimeoutMs, { deadline, signal });
       if (!world?.executionContextId) throw new Error('missing isolated world context');
-      return { target: scopedTarget, contextId: world.executionContextId, local: false };
+      return { target: scopedTarget, contextId: world.executionContextId, local };
     } catch (err) {
       if (err?.isDialogOpened || err?.isDeadlineExceeded || err?.isAborted || !allowMainWorld || (sessionId && frameId)) throw err;
       console.warn('Isolated world unavailable, using main world:', err?.message || err);
@@ -3226,10 +3417,39 @@ export class CdpController {
     }
   }
 
+  async sourceGuardedExpression(scope, build, sourceAllowed) {
+    if (!sourceAllowed) return build(scope);
+    if (!scope.contextId) return null;
+    const url = await this.frameUrlForScope(scope);
+    if (!url || !await sourceAllowed(url)) return null;
+    const expression = await build(scope, url);
+    return expression && `(() => location.href === ${JSON.stringify(url)} && self.origin === location.origin
+      ? (${expression})
+      : { ok: false, reason: 'mcp_host_not_allowed' })()`;
+  }
+
+  async evaluateFrameSource(scope, meta, build, sourceAllowed, options = {}) {
+    if (sourceAllowed && !scope.contextId) {
+      const fresh = await this.scopeFor(scope.target, { ...options, ...(scope.commandOptions || {}), frameId: meta.ownerFrameId || meta.frameId, allowMainWorld: false });
+      scope = scope.commandOptions ? { ...fresh, commandOptions: scope.commandOptions } : fresh;
+    }
+    const expression = await this.sourceGuardedExpression(scope, (current, url) => build(current, meta, url), sourceAllowed);
+    return expression ? this.frameEvaluate(scope, expression, { ...options, contextId: scope.contextId }) : null;
+  }
+
   async evaluateScoped(target, scopeOptions, expression, scoped, options = {}) {
     const build = typeof expression === 'function' ? expression : () => expression;
+    const { sourceAllowed, ...evaluateOptions } = options;
+    const evaluateIn = async (scope) => {
+      const guarded = await this.sourceGuardedExpression(scope, build, sourceAllowed);
+      return guarded ? this.evaluate(scope.target, guarded, { ...evaluateOptions, contextId: scope.contextId })
+        : { ok: false, reason: 'mcp_host_not_allowed' };
+    };
     try {
-      return await this.evaluate(scoped.target, await build(scoped), { ...options, contextId: scoped.contextId });
+      if (sourceAllowed && !scoped.contextId) {
+        Object.assign(scoped, await this.scopeFor(target, { ...scopeOptions, ...evaluateOptions, allowMainWorld: false }));
+      }
+      return await evaluateIn(scoped);
     } catch (err) {
       if (
         !scoped.contextId
@@ -3240,9 +3460,9 @@ export class CdpController {
       ) {
         throw err;
       }
-      const fresh = await this.scopeFor(target, { ...scopeOptions, deadline: options.deadline, signal: options.signal });
+      const fresh = await this.scopeFor(target, { ...scopeOptions, ...evaluateOptions, allowMainWorld: !sourceAllowed });
       Object.assign(scoped, fresh);
-      return this.evaluate(fresh.target, await build(fresh), { ...options, contextId: fresh.contextId });
+      return evaluateIn(fresh);
     }
   }
 
@@ -3275,7 +3495,20 @@ export class CdpController {
     return { ok: true, x: hit.x + offset.x, y: hit.y + offset.y, inputTarget: target };
   }
 
-  async dispatchClick(target, x, y, { button = 'left', clickCount = 1, modifiers, resolvePoint } = {}) {
+  async releaseBlockedMcpClick(target, params) {
+    const scopes = this.session?.mcpActivationScopes;
+    if (!scopes?.length) return;
+    const armed = await Promise.all(scopes.map(({ target: { sessionId }, contextId }) => {
+      const owner = sessionId ? { tabId: target.tabId, sessionId } : { tabId: target.tabId };
+      return this.evaluate(owner, CANCEL_MCP_MOUSE_ACTIVATION, { contextId });
+    }));
+    if (!armed.every((value) => value === true)) return;
+    await this.sendCommand(target, 'Input.dispatchMouseEvent', {
+      ...params, type: 'mouseReleased', buttons: 0,
+    });
+  }
+
+  async dispatchClick(target, x, y, { button = 'left', clickCount = 1, modifiers, resolvePoint, guardRelease } = {}) {
     if (!isClickCoordinate(x) || !isClickCoordinate(y)) {
       return { ok: false, reason: 'bad_point' };
     }
@@ -3290,7 +3523,7 @@ export class CdpController {
         await this.sendCommand(target, 'Input.dispatchMouseEvent', hoverMoveBeforeClick(px, py, bits));
       }
       if (!resolvePoint) break;
-      const fresh = await resolvePoint();
+      const fresh = await resolvePoint({ x: px, y: py });
       if (!fresh.ok) return fresh;
       const nextX = Math.round(fresh.x);
       const nextY = Math.round(fresh.y);
@@ -3299,21 +3532,36 @@ export class CdpController {
       px = nextX;
       py = nextY;
     }
-    if (name === 'left' && Number(clickCount) === 2) {
-      await this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mousePressed', x: px, y: py, button: 'left', clickCount: 1, buttons: 1, modifiers: bits });
-      await this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x: px, y: py, button: 'left', clickCount: 1, buttons: 0, modifiers: bits });
-      if (resolvePoint) {
-        const fresh = await resolvePoint();
-        if (!fresh.ok) return fresh;
-        if (Math.round(fresh.x) !== px || Math.round(fresh.y) !== py) return { ok: false, reason: 'covered' };
+    const count = name === 'left' && Number(clickCount) === 2 ? 2 : 1;
+    const checkPoint = async () => {
+      const fresh = await resolvePoint({ x: px, y: py });
+      if (!fresh?.ok) return fresh || { ok: false, reason: 'covered' };
+      return Math.round(fresh.x) === px && Math.round(fresh.y) === py
+        ? null : { ok: false, reason: 'covered' };
+    };
+    for (let index = 1; index <= count; index++) {
+      if (index > 1 && resolvePoint) {
+        const blocked = await checkPoint();
+        if (blocked) return blocked;
       }
-      await this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mousePressed', x: px, y: py, button: 'left', clickCount: 2, buttons: 1, modifiers: bits });
-      await this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x: px, y: py, button: 'left', clickCount: 2, buttons: 0, modifiers: bits });
-      return { ok: true, x: px, y: py, button: 'left', clickCount: 2, modifiers: bits };
+      const params = { x: px, y: py, button: name, clickCount: index, modifiers: bits };
+      await this.sendCommand(target, 'Input.dispatchMouseEvent', { ...params, type: 'mousePressed', buttons });
+      if (guardRelease) {
+        let blocked;
+        try {
+          blocked = await checkPoint();
+        } catch (error) {
+          await this.releaseBlockedMcpClick(target, params).catch(logIgnored);
+          throw error;
+        }
+        if (blocked) {
+          await this.releaseBlockedMcpClick(target, params);
+          return blocked;
+        }
+      }
+      await this.sendCommand(target, 'Input.dispatchMouseEvent', { ...params, type: 'mouseReleased', buttons: 0 });
     }
-    await this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mousePressed', x: px, y: py, button: name, clickCount: 1, buttons, modifiers: bits });
-    await this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x: px, y: py, button: name, clickCount: 1, buttons: 0, modifiers: bits });
-    return { ok: true, x: px, y: py, button: name, clickCount: 1, modifiers: bits };
+    return { ok: true, x: px, y: py, button: name, clickCount: count, modifiers: bits };
   }
 
   async isPageHidden(target) {
@@ -3432,17 +3680,23 @@ export class CdpController {
     };
   }
 
-  async click(tabId, { ref, frameId, sessionId, x, y, button, clickCount, modifiers }) {
+  async click(tabId, { ref, frameId, sessionId, x, y, button, clickCount, modifiers, resolvePoint }) {
     return this.withSession(tabId, async (target) => {
       if (!ref && x != null && y != null) {
-        return this.dispatchClickInView(tabId, target, x, y, { button, clickCount, modifiers });
+        return this.dispatchClickInView(tabId, target, x, y, { button, clickCount, modifiers, resolvePoint, guardRelease: Boolean(resolvePoint) });
       }
       const params = { ref, frameId, sessionId, rejectDisabled: true };
       const point = await this.resolveRefPoint(target, params);
       if (!point.ok) return point;
       return this.dispatchClick(point.inputTarget || target, point.x, point.y, {
         button, clickCount, modifiers,
-        resolvePoint: () => this.resolveRefPoint(target, { ...params, settled: true }),
+        guardRelease: Boolean(resolvePoint),
+        resolvePoint: async (currentPoint) => {
+          const fresh = await this.resolveRefPoint(target, { ...params, settled: true });
+          if (!fresh.ok || !resolvePoint) return fresh;
+          const validated = await resolvePoint(currentPoint);
+          return validated?.ok ? fresh : validated;
+        },
       });
     });
   }
@@ -4034,8 +4288,70 @@ export class CdpController {
     });
   }
 
-  async clickAt(tabId, { x, y }) {
-    return this.withSession(tabId, async (target) => this.dispatchClickInView(tabId, target, x, y));
+  async clickAt(tabId, { x, y, resolvePoint }) {
+    return this.withSession(tabId, async (target) => (
+      this.dispatchClickInView(tabId, target, x, y, { resolvePoint, guardRelease: Boolean(resolvePoint) })
+    ));
+  }
+
+  async inspectRefDestination(tabId, { ref, frameId, sessionId } = {}) {
+    let safeRef;
+    try {
+      safeRef = sanitizeRef(ref);
+    } catch {
+      return null;
+    }
+    try {
+      return await this.withSession(tabId, async (target) => {
+        const scopedResult = await this.scopeStrict(target, { frameId, sessionId });
+        if (!scopedResult.ok) return null;
+        const scoped = scopedResult.scoped;
+        const result = await this.evaluate(scoped.target, `(() => {
+          ${labelHelpersSource()}
+          ${findRefSource(safeRef)}
+          const el = findRef();
+          if (!el) return null;
+          let href = rawHrefOf(el);
+          let resolvedHref = href == null ? '' : resolvedHrefOf(el);
+          let resolvedFormAction = '';
+          let opensNewTab = href != null && !isAllowedNavigationTarget(linkTargetOf(el));
+          for (let node = el; node; node = parentNodeOf(node)) {
+            if (node !== el && node.matches?.('a, area') && rawHrefOf(node) != null) {
+              const destination = resolvedHrefOf(node);
+              if (!destination || (href != null && resolvedHref !== destination)) return null;
+              href = rawHrefOf(node);
+              resolvedHref = destination;
+              if (!isAllowedNavigationTarget(linkTargetOf(node))) opensNewTab = true;
+            }
+            const control = node.matches?.('label') && node.namespaceURI === 'http://www.w3.org/1999/xhtml'
+              ? node.control : node;
+            if (control === undefined) return null;
+            if (isSubmitControl(control) && !isAllowedNavigationTarget(formTargetOf(control, control.form))) {
+              opensNewTab = true;
+            }
+            const action = resolvedFormActionOf(control);
+            if (action === null || (action && resolvedFormAction && action !== resolvedFormAction)) return null;
+            if (action) resolvedFormAction = action;
+          }
+          const hasHref = href != null;
+          if (hasHref && !resolvedHref) return null;
+          const enterOpensNewTab = !isAllowedNavigationTarget(enterFormTargetOf(el));
+          return {
+            href: href ?? '',
+            hasHref,
+            resolvedHref,
+            resolvedFormAction,
+            enterFormAction: enterFormActionOf(el),
+            sourceOrigin: String(el.ownerDocument?.defaultView?.location?.origin || ''),
+            ...(opensNewTab ? { opensNewTab: true } : {}),
+            ...(enterOpensNewTab ? { enterOpensNewTab: true } : {}),
+          };
+        })()`, { contextId: scoped.contextId });
+        return result && typeof result === 'object' ? result : null;
+      }, { observeFrames: true });
+    } catch {
+      return null;
+    }
   }
 
   async inspectPoint(tabId, { x, y }) {
@@ -4045,114 +4361,260 @@ export class CdpController {
     const ny = point.cssY;
     try {
       return await this.withSession(tabId, async (target) => {
-        const res = await this.evaluate(target, `(() => {
-          ${labelHelpersSource()}
-          let hit = document.elementFromPoint(${nx}, ${ny});
-          if (!hit) return null;
-          while (hit.shadowRoot) {
-            const inner = hit.shadowRoot.elementFromPoint(${nx}, ${ny});
-            if (!inner || inner === hit) return null;
-            hit = inner;
-          }
-          let interactive = null;
-          let activation = null;
-          for (let node = hit; node; node = parentNodeOf(node)) {
-            if (node.matches?.('a[href], area[href], button') || isSubmitControl(node)) {
-              activation = node;
-              break;
-            }
-            if (!interactive && node.matches?.(${JSON.stringify(INTERACTIVE_QUERY)})) interactive = node;
-          }
-          const el = activation || interactive || hit;
-          const tag = String(el.tagName || '').toLowerCase();
-          if (tag === 'iframe' || tag === 'frame') return null;
-          const ariaLabel = asText(el.getAttribute?.('aria-label') || '');
-          const computed = accessibleName(el, ariaLabel);
-          const href = el.getAttribute?.('href') || '';
-          const resolvedHref = resolvedHrefOf(el);
-          const resolvedFormAction = resolvedFormActionOf(el);
-          if ((href && !resolvedHref) || resolvedFormAction === null) return null;
-          return {
-            tag,
-            role: (el.getAttribute?.('role') || '').toLowerCase(),
-            ariaLabel: computed || ariaLabel,
-            text: asText(el.innerText || el.textContent || el.value || ''),
-            name: el.getAttribute?.('name') || '',
-            placeholder: asText(el.getAttribute?.('placeholder') || ''),
-            href,
-            resolvedHref,
-            resolvedFormAction,
-          };
-        })()`);
-        return res && typeof res === 'object' ? res : null;
-      });
+        const objectGroup = `agy-point-hit-${crypto.randomUUID()}`;
+        let objectGroupTarget = target;
+        try {
+          const hit = await this.sendCommand(target, 'DOM.getNodeForLocation', {
+            x: Math.round(nx),
+            y: Math.round(ny),
+            includeUserAgentShadowDOM: true,
+          });
+          if (!hit?.backendNodeId) return null;
+          const frameId = hit.frameId || '';
+          const childSession = frameId
+            ? [...(this.frameSessionsFor(target)?.values() || [])]
+              .find((entry) => isFrameTargetType(entry.type) && entry.frameId === frameId)
+            : null;
+          const sessionId = childSession?.sessionId || '';
+          const scoped = await this.scopeFor(target, {
+            ...(frameId ? { frameId } : {}),
+            ...(sessionId ? { sessionId } : {}),
+            allowMainWorld: false,
+          });
+          objectGroupTarget = scoped.target;
+          const described = await this.sendCommand(scoped.target, 'DOM.describeNode', {
+            backendNodeId: hit.backendNodeId,
+            depth: 0,
+            pierce: true,
+          });
+          if (described?.node?.shadowRootType === 'closed'
+            || described?.node?.shadowRoots?.some((root) => root.shadowRootType === 'closed')) return null;
+          const resolved = await this.sendCommand(scoped.target, 'DOM.resolveNode', {
+            backendNodeId: hit.backendNodeId,
+            objectGroup,
+            ...(scoped.contextId ? { executionContextId: scoped.contextId } : {}),
+          });
+          const objectId = resolved?.object?.objectId;
+          if (!objectId) return null;
+          const inspected = await this.sendCommand(scoped.target, 'Runtime.callFunctionOn', {
+            objectId,
+            functionDeclaration: `function() {
+              ${labelHelpersSource()}
+              let hit = this;
+              while (hit && hit.nodeType !== 1) hit = hit.parentNode || hit.host;
+              if (!hit) return null;
+              let interactive = null;
+              let activation = null;
+              for (let node = hit; node; node = parentNodeOf(node)) {
+                const tagName = String(node.tagName || '').toLowerCase();
+                const hasHref = rawHrefOf(node) != null;
+                if (tagName === 'label' && isSubmitControl(node.control)) {
+                  activation = node.control;
+                  break;
+                }
+                if (node.matches?.('a[href], area[href], button')
+                  || ((tagName === 'a' || tagName === 'area') && hasHref)
+                  || isSubmitControl(node)) {
+                  activation = node;
+                  break;
+                }
+                if (!interactive && node.matches?.(${JSON.stringify(INTERACTIVE_QUERY)})) interactive = node;
+              }
+              const el = activation || interactive || hit;
+              const tag = String(el.tagName || '').toLowerCase();
+              if (tag === 'iframe' || tag === 'frame') return null;
+              const ariaLabel = asText(el.getAttribute?.('aria-label') || '');
+              const computed = accessibleName(el, ariaLabel);
+              const linkHref = rawHrefOf(el);
+              const href = linkHref ?? '';
+              const hasHref = linkHref != null;
+              const resolvedHref = resolvedHrefOf(el);
+              const resolvedFormAction = resolvedFormActionOf(el);
+              const sourceOrigin = el.ownerDocument?.defaultView?.location?.origin || '';
+              if ((hasHref && !resolvedHref) || resolvedFormAction === null) return null;
+              const opensNewTab = (hasHref && !isAllowedNavigationTarget(linkTargetOf(el)))
+                || (isSubmitControl(el) && !isAllowedNavigationTarget(formTargetOf(el, el.form)));
+              return {
+                tag,
+                role: (el.getAttribute?.('role') || '').toLowerCase(),
+                ariaLabel: computed || ariaLabel,
+                text: asText(el.innerText || el.textContent || el.value || ''),
+                name: el.getAttribute?.('name') || '',
+                placeholder: asText(el.getAttribute?.('placeholder') || ''),
+                href,
+                hasHref,
+                sourceOrigin,
+                resolvedHref,
+                resolvedFormAction,
+                ...(opensNewTab ? { opensNewTab: true } : {}),
+              };
+            }`,
+            returnByValue: true,
+          });
+          const value = inspected?.result?.value;
+          return !inspected?.exceptionDetails && value && typeof value === 'object'
+            ? { ...value, ...(frameId ? { frameId } : {}), ...(sessionId ? { sessionId } : {}) }
+            : null;
+        } finally {
+          await ignoreErrorAsync(() => this.sendCommand(objectGroupTarget, 'Runtime.releaseObjectGroup', { objectGroup }));
+        }
+      }, { observeFrames: true });
     } catch {
       return null;
     }
   }
 
-  async focusedKeyDestination(tabId, { key }) {
+  async focusedElementScope(target) {
+    const frameSessions = this.frameSessionsFor(target);
+    let scopedTarget = target;
+    let frameId = '';
+    for (let depth = 0; depth < MAX_CHILD_FRAMES; depth++) {
+      const tree = await this.sendCommand(scopedTarget, 'Page.getFrameTree');
+      const frameTree = tree?.frameTree;
+      const currentFrameId = frameId || frameTree?.frame?.id;
+      if (!currentFrameId) return null;
+      const scoped = await this.scopeFor(scopedTarget, { frameId: currentFrameId, allowMainWorld: false });
+      const objectGroup = `agy-focused-element-${crypto.randomUUID()}`;
+      let keepObjectGroup = false;
+      try {
+        const focused = await this.sendCommand(scoped.target, 'Runtime.evaluate', {
+          objectGroup,
+          expression: `(() => {
+            let el = document.activeElement;
+            while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
+            return el || null;
+          })()`,
+          returnByValue: false,
+          ...(scoped.contextId ? { contextId: scoped.contextId } : {}),
+        });
+        const objectId = focused?.result?.objectId;
+        if (focused?.exceptionDetails || !objectId) return null;
+        const { node } = await this.sendCommand(scoped.target, 'DOM.describeNode', { objectId, depth: 0, pierce: true });
+        if (!node) return null;
+        if (!/^(?:iframe|frame)$/i.test(node.nodeName || '')) {
+          const source = await this.evaluate(
+            scoped.target,
+            '({ url: String(location.href), origin: String(location.origin) })',
+            { contextId: scoped.contextId },
+          );
+          if (!source || typeof source.url !== 'string' || typeof source.origin !== 'string') return null;
+          keepObjectGroup = true;
+          return {
+            target: scoped.target,
+            contextId: scoped.contextId,
+            frameId: currentFrameId,
+            objectId,
+            objectGroup,
+            node,
+            source,
+          };
+        }
+        if (!node.backendNodeId) return null;
+        let focusedFrameId = '';
+        for (const child of flattenFrameTree(frameTree).filter((frame) => frame.parentId === currentFrameId)) {
+          const owner = await this.sendCommand(scoped.target, 'DOM.getFrameOwner', { frameId: child.id }).catch(() => null);
+          if (owner?.backendNodeId !== node.backendNodeId) continue;
+          if (focusedFrameId) return null;
+          focusedFrameId = child.id;
+        }
+        if (!focusedFrameId) return null;
+        const childSession = [...(frameSessions?.values() || [])].find(
+          (entry) => isFrameTargetType(entry.type) && entry.frameId === focusedFrameId,
+        );
+        scopedTarget = childSession ? childTarget(target, childSession.sessionId) : scopedTarget;
+        frameId = focusedFrameId;
+      } finally {
+        if (!keepObjectGroup) {
+          await ignoreErrorAsync(() => this.sendCommand(scoped.target, 'Runtime.releaseObjectGroup', { objectGroup }));
+        }
+      }
+    }
+    return null;
+  }
+
+  async focusedKeyTarget(tabId, { key }) {
     try {
       return await this.withSession(tabId, async (target) => {
-        const objectGroup = `agy-key-destination-${crypto.randomUUID()}`;
+        const focused = await this.focusedElementScope(target);
+        if (!focused) return null;
         try {
-          const focused = await this.sendCommand(target, 'Runtime.evaluate', {
-            objectGroup,
-            expression: `(() => {
-              let el = document.activeElement;
-              while (el) {
-                while (el.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
-                if (!/^(?:iframe|frame)$/i.test(el.tagName)) return el;
-                const doc = el.contentDocument;
-                if (!doc) return null;
-                el = doc.activeElement;
-              }
-              return '';
-            })()`,
-          });
-          if (focused?.exceptionDetails) return null;
-          const objectId = focused?.result?.objectId;
-          if (!objectId) return focused?.result?.value === '' ? '' : null;
-
-          const { node } = await this.sendCommand(target, 'DOM.describeNode', { objectId, depth: 0, pierce: true });
-          if (!node) return null;
-          const closedRoot = node.shadowRoots?.find((root) => root.shadowRootType === 'closed');
+          const source = focused.source && typeof focused.source.url === 'string'
+            && typeof focused.source.origin === 'string'
+            ? {
+              ...focused.source,
+              frameId: focused.frameId,
+              ...(focused.target.sessionId ? { sessionId: focused.target.sessionId } : {}),
+            }
+            : null;
+          const closedRoot = focused.node.shadowRoots?.find((root) => root.shadowRootType === 'closed');
           if (closedRoot) {
-            const { object } = await this.sendCommand(target, 'DOM.resolveNode', {
+            const { object } = await this.sendCommand(focused.target, 'DOM.resolveNode', {
               backendNodeId: closedRoot.backendNodeId,
-              objectGroup,
+              objectGroup: focused.objectGroup,
+              ...(focused.contextId ? { executionContextId: focused.contextId } : {}),
             });
-            if (!object?.objectId) return null;
-            const innerFocus = await this.sendCommand(target, 'Runtime.callFunctionOn', {
+            if (!object?.objectId) return { source, destination: null };
+            const innerFocus = await this.sendCommand(focused.target, 'Runtime.callFunctionOn', {
               objectId: object.objectId,
               functionDeclaration: 'function () { return this.activeElement !== null; }',
               returnByValue: true,
             });
-            if (innerFocus?.exceptionDetails || innerFocus?.result?.value !== false) return null;
+            if (innerFocus?.exceptionDetails || innerFocus?.result?.value !== false) {
+              return { source, destination: null };
+            }
           }
+          if (!key) return { source, destination: null };
 
-          const destination = await this.sendCommand(target, 'Runtime.callFunctionOn', {
-            objectId,
+          const destination = await this.sendCommand(focused.target, 'Runtime.callFunctionOn', {
+            objectId: focused.objectId,
             functionDeclaration: `function () {
               ${labelHelpersSource()}
               const formAction = resolvedFormActionOf(this);
-              if (${key === 'Space'}) return formAction;
-              if (this.matches('a[href], area[href]')) {
-                return this.getAttribute('href') === '' ? this.href : resolvedHrefOf(this) || null;
+              const submitTarget = isSubmitControl(this) ? formTargetOf(this, this.form) : '';
+              if (${key === 'Space'}) {
+                const opensNewTab = isSubmitControl(this) && !isAllowedNavigationTarget(submitTarget);
+                return opensNewTab ? { destination: formAction, opensNewTab: true } : formAction;
               }
-              return formAction === '' ? enterFormActionOf(this) : formAction;
+              for (let node = this; node; node = parentNodeOf(node)) {
+                if (!node.matches?.('a, area') || rawHrefOf(node) == null) continue;
+                const destination = resolvedHrefOf(node);
+                const submitDestination = formAction === '' ? enterFormActionOf(this) : formAction;
+                const resolved = destination && (submitDestination === '' || submitDestination === destination) ? destination : null;
+                const opensNewTab = !isAllowedNavigationTarget(linkTargetOf(node))
+                  || (formAction === '' ? !isAllowedNavigationTarget(enterFormTargetOf(this)) : !isAllowedNavigationTarget(submitTarget));
+                return opensNewTab ? { destination: resolved, opensNewTab: true } : resolved;
+              }
+              const enterTarget = formAction === '' ? enterFormTargetOf(this) : submitTarget;
+              const resolved = formAction === '' ? enterFormActionOf(this) : formAction;
+              return isAllowedNavigationTarget(enterTarget) ? resolved : { destination: resolved, opensNewTab: true };
             }`,
             returnByValue: true,
           });
           const value = destination?.result?.value;
-          return !destination?.exceptionDetails && typeof value === 'string' ? value : null;
+          const rawDestination = value && typeof value === 'object' ? value.destination : value;
+          const opensNewTab = Boolean(!destination?.exceptionDetails && value && typeof value === 'object' && value.opensNewTab);
+          return {
+            source,
+            destination: !destination?.exceptionDetails && typeof rawDestination === 'string' ? rawDestination : null,
+            ...(opensNewTab ? { opensNewTab: true } : {}),
+          };
         } finally {
-          await ignoreErrorAsync(() => this.sendCommand(target, 'Runtime.releaseObjectGroup', { objectGroup }));
+          await ignoreErrorAsync(() => this.sendCommand(focused.target, 'Runtime.releaseObjectGroup', {
+            objectGroup: focused.objectGroup,
+          }));
         }
-      });
+      }, { observeFrames: true });
     } catch {
       return null;
     }
+  }
+
+  async focusedDocumentSource(tabId) {
+    return (await this.focusedKeyTarget(tabId, { key: '' }))?.source || null;
+  }
+
+  async focusedKeyDestination(tabId, { key }) {
+    return (await this.focusedKeyTarget(tabId, { key }))?.destination ?? null;
   }
 
   async runPageScript(tabId, { code }) {
@@ -4165,16 +4627,56 @@ export class CdpController {
     });
   }
 
-  async formInput(tabId, { ref, text, option, checked, frameId, sessionId }) {
+  async verifyScopedSource(scoped, { sourceAllowed, expectedOrigin } = {}) {
+    if (!sourceAllowed && !expectedOrigin) return { ok: true, url: '' };
+    if (!scoped.contextId) return { ok: false, reason: 'mcp_host_not_allowed' };
+    const source = await ignoreErrorAsync(
+      () => this.evaluate(
+        scoped.target,
+        '({ url: String(location.href), origin: String(location.origin), same: self.origin === location.origin })',
+        { contextId: scoped.contextId },
+      ),
+      null,
+    );
+    if (!source?.same || !source.url) return { ok: false, reason: 'mcp_host_not_allowed' };
+    if (sourceAllowed && !await sourceAllowed(source.url)) return { ok: false, reason: 'mcp_host_not_allowed' };
+    if (expectedOrigin && source.origin !== expectedOrigin) return { ok: false, reason: 'mcp_host_not_allowed' };
+    return { ok: true, url: source.url, origin: source.origin };
+  }
+
+  guardDocumentExpression(expression, verified) {
+    if (!verified?.url) return expression;
+    return `(() => location.href === ${JSON.stringify(verified.url)} && self.origin === location.origin
+      ? (${expression})
+      : { ok: false, reason: 'mcp_host_not_allowed' })()`;
+  }
+
+  async verifyScopedInputActive(scoped, verified) {
+    if (!verified?.url) return true;
+    const ok = await ignoreErrorAsync(() => this.evaluate(
+      scoped.target,
+      `location.href === ${JSON.stringify(verified.url)} && self.origin === location.origin && document.activeElement?.tagName !== 'IFRAME' && document.activeElement?.tagName !== 'FRAME'`,
+      { contextId: scoped.contextId },
+    ), false);
+    return ok === true;
+  }
+
+  async formInput(tabId, { ref, text, option, checked, frameId, sessionId, sourceAllowed, expectedOrigin }) {
     return this.withSession(tabId, async (target) => {
       if (!ref) return { ok: false, reason: 'missing_ref' };
       const scopedResult = await this.scopeStrict(target, { sessionId, frameId });
       if (!scopedResult.ok) return scopedResult;
       const scoped = scopedResult.scoped;
+      const verified = await this.verifyScopedSource(scoped, { sourceAllowed, expectedOrigin });
+      if (!verified.ok) return { ok: false, reason: verified.reason };
       ({ text, option } = await this.resolveSecretInput(scoped, { text, option }));
       let result;
       try {
-        result = await this.evaluate(scoped.target, buildFormInputScript(ref, text, option, checked), { userGesture: true, contextId: scoped.contextId });
+        result = await this.evaluate(
+          scoped.target,
+          this.guardDocumentExpression(buildFormInputScript(ref, text, option, checked), verified),
+          { userGesture: true, contextId: scoped.contextId },
+        );
       } catch (err) {
         if (err?.isDialogOpened) throw err;
         if (isContextLostError(err)) {
@@ -4184,32 +4686,49 @@ export class CdpController {
       }
       if (result?.editable) {
         if (typeof text !== 'string') return { ok: false, reason: 'needs_text' };
-        return this.typeInScope(scoped, { ref, text });
+        return this.typeInScope(scoped, { ref, text, sourceAllowed, expectedOrigin, verifiedSource: verified });
       }
       if (result?.ok) return { ok: true, detail: result.detail ?? (result.value != null ? `value=${result.value}` : `checked=${result.checked}`) };
       return { ok: false, reason: result?.reason || 'not_editable', ...(result?.detail ? { detail: result.detail } : {}) };
     });
   }
 
-  async readFrameTexts(target) {
+  async readFrameTexts(target, sourceAllowed) {
     const hasSecrets = Boolean(this.storedSecretsByTab.get(target.tabId)?.size);
     const blocks = [];
-    const { unread, uncertainBlankCount = 0, results = [], frameTreeUnavailable } = await this.eachChildFrame(target, { filter: readableFrameUrl, timeoutMs: FRAME_READ_TIMEOUT_MS }, async (scope, meta) => {
-      const frameUrl = hasSecrets ? (meta.url || await this.frameUrlForScope(scope)) : '';
-      const storedSecretValues = hasSecrets ? this.storedSecretValuesForTab(target.tabId, frameUrl) : [];
-      const read = await this.frameEvaluate(scope, buildReadTextScript(undefined, scope.contextId ? storedSecretValues : []), { contextId: scope.contextId });
+    let excludedSourceCount = 0;
+    const { unread, uncertainBlankCount = 0, results = [], frameTreeUnavailable } = await this.eachChildFrame(target, {
+      filter: (frameUrl) => {
+        if (!readableFrameUrl(frameUrl) || (sourceAllowed && !sourceAllowed(frameUrl))) {
+          if (sourceAllowed) excludedSourceCount += 1;
+          return false;
+        }
+        return true;
+      },
+      timeoutMs: FRAME_READ_TIMEOUT_MS,
+    }, async (scope, meta) => {
+      let frameUrl = meta.url;
+      let storedSecretValues = [];
+      const read = await this.evaluateFrameSource(scope, meta, async (current, _meta, url) => {
+        frameUrl = url || frameUrl;
+        if (hasSecrets && !frameUrl) frameUrl = await this.frameUrlForScope(current);
+        if (hasSecrets) storedSecretValues = this.storedSecretValuesForTab(target.tabId, frameUrl);
+        return buildReadTextScript(undefined, current.contextId ? storedSecretValues : []);
+      }, sourceAllowed);
+      if (sourceAllowed && (!read || read.reason === 'mcp_host_not_allowed')) excludedSourceCount += 1;
       const body = storedSecretScrubber(storedSecretValues)(String(read?.text || '').trim());
-      return body ? frameTextBlock(meta.url, body) : '';
+      return body ? frameTextBlock(frameUrl, body) : '';
     });
     for (const item of results) {
       if (item.value) blocks.push(item.value);
     }
     const notes = unreadFrameNotes(unread, uncertainBlankCount);
     if (frameTreeUnavailable) notes.push('[프레임 목록을 확인하지 못했습니다.]');
+    if (excludedSourceCount) notes.push('허용 호스트 밖이거나 출처를 확인할 수 없는 프레임은 읽지 않았습니다.');
     return { text: blocks.join('\n'), notes };
   }
 
-  async readText(tabId, { ref, cursor, maxLength, frameId, sessionId } = {}) {
+  async readText(tabId, { ref, cursor, maxLength, frameId, sessionId, sourceAllowed } = {}) {
     return this.withSession(tabId, async (target) => {
       const hasSecrets = Boolean(this.storedSecretsByTab.get(tabId)?.size);
       let baseExpression;
@@ -4218,7 +4737,7 @@ export class CdpController {
       } catch {
         return { ok: false, reason: 'bad_ref' };
       }
-      const scopeOptions = ref ? { sessionId, frameId } : {};
+      const scopeOptions = { ...(ref ? { sessionId, frameId } : {}), allowMainWorld: !sourceAllowed };
       let scoped;
       try {
         scoped = await this.scopeFor(target, scopeOptions);
@@ -4228,14 +4747,14 @@ export class CdpController {
       }
       let storedSecretValues = [];
       let isolated = false;
-      const buildExpression = async (scope) => {
+      const buildExpression = async (scope, url) => {
         if (!hasSecrets) return baseExpression;
         isolated = Boolean(scope.contextId);
-        const frameUrl = await this.frameUrlForScope(scope);
+        const frameUrl = url || await this.frameUrlForScope(scope);
         storedSecretValues = this.storedSecretValuesForTab(tabId, frameUrl);
         return scope.contextId && storedSecretValues.length ? buildReadTextScript(ref, storedSecretValues) : baseExpression;
       };
-      const raw = await this.evaluateScoped(target, scopeOptions, buildExpression, scoped);
+      const raw = await this.evaluateScoped(target, scopeOptions, buildExpression, scoped, { sourceAllowed });
       if (!raw?.ok) return { ok: false, reason: raw?.reason || 'not_found' };
       const rawText = String(raw.text ?? '');
       let text = storedSecretScrubber(storedSecretValues)(rawText, {
@@ -4247,7 +4766,7 @@ export class CdpController {
       }
       let notes = [];
       if (!ref) {
-        const frames = await this.readFrameTexts(target);
+        const frames = await this.readFrameTexts(target, sourceAllowed);
         text = [text, frames.text].filter(Boolean).join('\n');
         notes = frames.notes;
       }
@@ -4321,7 +4840,7 @@ export class CdpController {
     return true;
   }
 
-  async extractTable(tabId, { ref, cursor, maxRows, maxLength, format, frameId, sessionId } = {}) {
+  async extractTable(tabId, { ref, cursor, maxRows, maxLength, format, frameId, sessionId, sourceAllowed } = {}) {
     const kind = normalizeExtractTableFormat(format);
     if (!kind) return { ok: false, reason: 'bad_format' };
     const parsed = tableCursor(cursor);
@@ -4335,7 +4854,7 @@ export class CdpController {
       } catch {
         return { ok: false, reason: 'bad_ref' };
       }
-      const scopeOptions = ref ? { sessionId, frameId } : {};
+      const scopeOptions = { ...(ref ? { sessionId, frameId } : {}), allowMainWorld: !sourceAllowed };
       let scoped;
       try {
         scoped = await this.scopeFor(target, scopeOptions);
@@ -4345,20 +4864,20 @@ export class CdpController {
       }
       const hasSecrets = Boolean(this.storedSecretsByTab.get(tabId)?.size);
       let tableUrl = '';
-      const tableScript = hasSecrets ? async (scope) => {
-        tableUrl = await this.frameUrlForScope(scope);
+      const tableScript = hasSecrets ? async (scope, url) => {
+        tableUrl = url || await this.frameUrlForScope(scope);
         return expression;
       } : expression;
-      let raw = await this.evaluateScoped(target, scopeOptions, tableScript, scoped);
+      let raw = await this.evaluateScoped(target, scopeOptions, tableScript, scoped, { sourceAllowed });
       if (!ref && !raw?.ok && raw?.reason === 'no_table') {
         if (!raw?.hasActiveModal) {
-          const childRaw = await this.findInChildFrames(target, expression);
+          const childRaw = await this.findInChildFrames(target, expression, { sourceAllowed });
           if (childRaw?.ok) raw = childRaw;
         } else {
-          const childRaw = await this.findInChildFrames(target, async (_scope, meta, commandOptions) => {
+          const childRaw = await this.findInChildFrames(target, async (scope, meta) => {
             if (meta.sessionId || !meta.frameId) return null;
-            return (await this.isFrameInActiveModal(target, meta.frameId, meta.frameParents, commandOptions)) ? expression : null;
-          });
+            return (await this.isFrameInActiveModal(target, meta.frameId, meta.frameParents, scope.commandOptions)) ? expression : null;
+          }, { sourceAllowed });
           if (childRaw?.ok) raw = childRaw;
         }
       }
@@ -4374,16 +4893,16 @@ export class CdpController {
     });
   }
 
-  async textInChildFrames(target, text, commandOptions = {}) {
+  async textInChildFrames(target, text, commandOptions = {}, sourceAllowed) {
     const expression = buildWaitProbeScript({ text, state: 'visible' });
     const frameDeadline = Math.min(commandOptions.deadline ?? Infinity, Date.now() + FRAME_READ_TIMEOUT_MS);
     const { unread = [], uncertainBlankCount = 0, results = [], frameTreeUnavailable } = await this.eachChildFrame(target, {
-      filter: readableFrameUrl,
+      filter: (frameUrl) => readableFrameUrl(frameUrl) && (!sourceAllowed || sourceAllowed(frameUrl)),
       timeoutMs: FRAME_READ_TIMEOUT_MS,
       ...commandOptions,
       deadline: frameDeadline,
-    }, async (scope) => {
-      const probe = await this.frameEvaluate(scope, expression, { contextId: scope.contextId });
+    }, async (scope, meta) => {
+      const probe = await this.evaluateFrameSource(scope, meta, () => expression, sourceAllowed, commandOptions);
       return Boolean(probe?.present);
     });
     return {
@@ -4394,7 +4913,7 @@ export class CdpController {
     };
   }
 
-  async waitFor(tabId, { ref, text, url, state, timeoutMs, frameId, sessionId, signal } = {}) {
+  async waitFor(tabId, { ref, text, url, state, timeoutMs, frameId, sessionId, signal, sourceAllowed } = {}) {
     if (signal?.aborted) return { ok: false, reason: 'aborted' };
     const timeout = clampInt(timeoutMs, 200, 15000, 5000);
     const waitText = String(text || '').trim();
@@ -4430,7 +4949,7 @@ export class CdpController {
       } catch {
         return { ok: false, reason: 'bad_ref' };
       }
-      const scopeOptions = { ...(ref ? { sessionId, frameId } : {}), ...commandOptions };
+      const scopeOptions = { ...(ref ? { sessionId, frameId } : {}), ...commandOptions, allowMainWorld: !sourceAllowed };
       let onAbort;
       const aborted = new Promise((resolve) => {
         onAbort = () => {
@@ -4446,22 +4965,25 @@ export class CdpController {
           return null;
         });
         if (!scoped) return { ok: false, reason: 'not_found' };
-        const urlScope = urlExpression ? await this.scopeFor(target, commandOptions) : null;
+        const urlScope = urlExpression ? await this.scopeFor(target, { ...commandOptions, allowMainWorld: !sourceAllowed }) : null;
         while (true) {
           if (signal?.aborted) return { ok: false, reason: 'aborted' };
           if (Date.now() >= deadline) return { ok: false, reason: 'timeout' };
-          const urlMatched = !urlScope || (await Promise.race([
-            this.evaluateScoped(target, commandOptions, urlExpression, urlScope, commandOptions),
+          const urlProbe = !urlScope ? null : await Promise.race([
+            this.evaluateScoped(target, commandOptions, urlExpression, urlScope, { ...commandOptions, sourceAllowed }),
             aborted,
-          ]))?.matched;
+          ]);
+          if (urlProbe?.reason === 'mcp_host_not_allowed') return urlProbe;
+          const urlMatched = !urlScope || urlProbe?.matched;
           const probe = urlMatched ? await Promise.race([
-            this.evaluateScoped(target, scopeOptions, expression, scoped, commandOptions),
+            this.evaluateScoped(target, scopeOptions, expression, scoped, { ...commandOptions, sourceAllowed }),
             aborted,
           ]) : null;
+          if (probe?.reason === 'mcp_host_not_allowed') return probe;
           if (signal?.aborted) return { ok: false, reason: 'aborted' };
           if (Date.now() >= deadline) return { ok: false, reason: 'timeout' };
           if (checkChildText && (!waitUrl || probe?.urlMatched)) {
-            const childResult = probe?.present ? { present: false, unread: [] } : await this.textInChildFrames(target, text, commandOptions);
+            const childResult = probe?.present ? { present: false, unread: [] } : await this.textInChildFrames(target, text, commandOptions, sourceAllowed);
             if (signal?.aborted) return { ok: false, reason: 'aborted' };
             if (Date.now() >= deadline) return { ok: false, reason: 'timeout' };
             const present = Boolean(probe?.present || childResult.present);
@@ -4506,15 +5028,17 @@ export class CdpController {
     });
   }
 
-  async findSearch(tabId) {
+  async findSearch(tabId, { sourceAllowed } = {}) {
     return this.withSession(tabId, async (target) => {
       const script = buildFindSearchScript();
-      const scoped = await this.scopeFor(target);
-      let result = await this.evaluateScoped(target, {}, script, scoped);
+      const scoped = await this.scopeFor(target, { allowMainWorld: !sourceAllowed });
+      let result = await this.evaluateScoped(target, {}, script, scoped, { sourceAllowed });
+      if (result?.reason === 'mcp_host_not_allowed') return result;
       if (!result?.fields?.length) {
         const childResult = await this.findInChildFrames(
           target,
           script,
+          { sourceAllowed },
           (candidate) => Boolean(candidate?.ok && candidate.fields?.length),
           (candidate) => Boolean(candidate?.ok && candidate.toggles?.length),
           (candidate) => Boolean(!result?.searchable && candidate?.ok && (candidate.links?.length || candidate.template)),
@@ -4575,14 +5099,13 @@ export class CdpController {
     });
   }
 
-  async findInChildFrames(target, scriptOrBuilder, accept = (result) => Boolean(result?.ok), ...fallbackChecks) {
+  async findInChildFrames(target, scriptOrBuilder, { sourceAllowed } = {}, accept = (result) => Boolean(result?.ok), ...fallbackChecks) {
+    const build = typeof scriptOrBuilder === 'function' ? scriptOrBuilder : () => scriptOrBuilder;
     let found = null;
     let fallback = null;
     let fallbackRank = fallbackChecks.length;
-    const { unread = [], uncertainBlankCount = 0, frameTreeUnavailable } = await this.eachChildFrame(target, { filter: readableFrameUrl, concurrency: 1, timeoutMs: FRAME_READ_TIMEOUT_MS }, async (scope, meta, commandOptions) => {
-      const script = typeof scriptOrBuilder === 'function' ? await scriptOrBuilder(scope, meta, commandOptions) : scriptOrBuilder;
-      if (!script) return false;
-      const result = await this.frameEvaluate(scope, script, { contextId: scope.contextId });
+    const { unread = [], uncertainBlankCount = 0, frameTreeUnavailable } = await this.eachChildFrame(target, { filter: readableFrameUrl, concurrency: 1, timeoutMs: FRAME_READ_TIMEOUT_MS }, async (scope, meta) => {
+      const result = await this.evaluateFrameSource(scope, meta, build, sourceAllowed);
       const accepted = accept(result);
       const rank = accepted ? -1 : fallbackChecks.findIndex((check, index) => index < fallbackRank && check(result));
       if (!accepted && rank === -1) return false;
@@ -4607,26 +5130,24 @@ export class CdpController {
     };
   }
 
-  async find(tabId, { query }) {
+  async find(tabId, { query, sourceAllowed }) {
     return this.withSession(tabId, async (target) => {
       const hasSecrets = Boolean(this.storedSecretsByTab.get(tabId)?.size);
-      const scoped = await this.scopeFor(target);
-      const buildScript = async (scope) => {
+      const scoped = await this.scopeFor(target, { allowMainWorld: !sourceAllowed });
+      const buildScript = async (scope, approvedUrl) => {
         if (!hasSecrets || !scope.contextId) return buildFindScript(query, []);
-        const url = await this.frameUrlForScope(scope);
+        const url = approvedUrl || await this.frameUrlForScope(scope);
         return buildFindScript(query, this.storedSecretValuesForTab(tabId, url));
       };
-      let result = await this.evaluateScoped(target, {}, buildScript, scoped);
+      let result = await this.evaluateScoped(target, {}, buildScript, scoped, { sourceAllowed });
       let matchedChildFrame = null;
-      if (!result?.ok && result?.reason !== 'empty') {
-        const frameScript = hasSecrets
-          ? async (scope, meta) => {
-            const url = meta.url || await this.frameUrlForScope(scope);
-            matchedChildFrame = { scope, url };
-            return buildFindScript(query, scope.contextId ? this.storedSecretValuesForTab(tabId, url) : []);
-          }
-          : buildFindScript(query, []);
-        const childResult = await this.findInChildFrames(target, frameScript);
+      if (!result?.ok && result?.reason !== 'empty' && result?.reason !== 'mcp_host_not_allowed') {
+        const frameScript = async (scope, meta, approvedUrl) => {
+          const url = approvedUrl || (hasSecrets ? await this.frameUrlForScope(scope) : meta.url);
+          if (hasSecrets) matchedChildFrame = { scope, url };
+          return buildFindScript(query, hasSecrets && scope.contextId ? this.storedSecretValuesForTab(tabId, url) : []);
+        };
+        const childResult = await this.findInChildFrames(target, frameScript, { sourceAllowed });
         if (childResult?.ok) result = childResult;
         else {
           matchedChildFrame = null;
@@ -4666,14 +5187,18 @@ export class CdpController {
     });
   }
 
-  async type(tabId, { ref, text, append = false, press_enter, frameId, sessionId, enterDestination }) {
+  async type(tabId, { ref, text, append = false, press_enter, frameId, sessionId, enterDestination, beforeEnter, sourceAllowed, expectedOrigin }) {
     return this.withSession(tabId, async (target) => {
       if (!ref) return { ok: false, reason: 'missing_ref' };
       const scopedResult = await this.scopeStrict(target, { sessionId, frameId });
       if (!scopedResult.ok) return scopedResult;
       const scoped = scopedResult.scoped;
+      const verified = await this.verifyScopedSource(scoped, { sourceAllowed, expectedOrigin });
+      if (!verified.ok) return { ok: false, reason: verified.reason };
       ({ text } = await this.resolveSecretInput(scoped, { text }));
-      return this.typeInScope(scoped, { ref, text, append, pressEnter: press_enter, enterDestination });
+      return this.typeInScope(scoped, {
+        ref, text, append, pressEnter: press_enter, enterDestination, beforeEnter, sourceAllowed, expectedOrigin, verifiedSource: verified,
+      });
     });
   }
 
@@ -4782,11 +5307,13 @@ export class CdpController {
     }
   }
 
-  async typeInScope(scoped, { ref, text, append = false, pressEnter = false, enterDestination }) {
+  async typeInScope(scoped, { ref, text, append = false, pressEnter = false, enterDestination, beforeEnter, sourceAllowed, expectedOrigin, verifiedSource }) {
+    const verified = verifiedSource || await this.verifyScopedSource(scoped, { sourceAllowed, expectedOrigin });
+    if (!verified.ok) return { ok: false, reason: verified.reason };
     const preTypeToken = text ? crypto.randomUUID() : '';
     let focused;
     try {
-      focused = await this.evaluate(scoped.target, buildFocusAndSelectScript(ref, append, preTypeToken), { userGesture: true, contextId: scoped.contextId });
+      focused = await this.evaluate(scoped.target, this.guardDocumentExpression(buildFocusAndSelectScript(ref, append, preTypeToken), verified), { userGesture: true, contextId: scoped.contextId });
     } catch (err) {
       if (err?.isDialogOpened) throw err;
       if (isContextLostError(err)) {
@@ -4810,17 +5337,18 @@ export class CdpController {
     if (text === '' && append !== true) {
       let deleted = false;
       if (focused?.previousValue && !focused.directValue) {
+        if (!await this.verifyScopedInputActive(scoped, verified)) return { ok: false, reason: 'mcp_host_not_allowed' };
         await dispatchKeyPress((params) => this.sendCommand(scoped.target, 'Input.dispatchKeyEvent', params), 'Backspace');
         const settled = await ignoreErrorAsync(() => this.evaluate(scoped.target, buildSettledReadValueScript(ref), { contextId: scoped.contextId }), null);
         deleted = settled === '';
       }
       const cleared = deleted ? { ok: true, value: '' } : focused?.richText || focused?.directValue
-        ? await this.evaluate(scoped.target, buildCommitValueScript(ref, '', secretMarker), { userGesture: true, contextId: scoped.contextId })
+        ? await this.evaluate(scoped.target, this.guardDocumentExpression(buildCommitValueScript(ref, '', secretMarker), verified), { userGesture: true, contextId: scoped.contextId })
         : { ok: !focused?.previousValue, value: focused?.previousValue || '' };
       if (!cleared?.ok || cleared.value !== '') return valueFailure(cleared, 'not_cleared');
       let current = null;
       try {
-        current = await this.evaluate(scoped.target, buildReadValueScript(ref, replacePlain), { contextId: scoped.contextId });
+        current = await this.evaluate(scoped.target, this.guardDocumentExpression(buildReadValueScript(ref, replacePlain), verified), { contextId: scoped.contextId });
       } catch {
         return { ok: false, reason: 'not_cleared' };
       }
@@ -4829,10 +5357,11 @@ export class CdpController {
     } else if (text) {
       const typed = !focused?.directValue;
       if (!typed) {
-        const committed = await this.evaluate(scoped.target, buildCommitValueScript(ref, expectedText, secretMarker), { userGesture: true, contextId: scoped.contextId });
+        const committed = await this.evaluate(scoped.target, this.guardDocumentExpression(buildCommitValueScript(ref, expectedText, secretMarker), verified), { userGesture: true, contextId: scoped.contextId });
         if (secretMarker) this.rememberStoredSecrets(storedSecrets, secretMarker, committed?.storedSecretValues, committed?.secretIdentity || focused?.secretIdentity, scoped.secretDomains, scoped.secretEntryHost, scoped.secretEntryOrigin);
         if (!committed?.ok) return valueFailure(committed, 'not_applied');
       } else {
+        if (!await this.verifyScopedInputActive(scoped, verified)) return { ok: false, reason: 'mcp_host_not_allowed' };
         if (append === true && !focused?.richText) {
           await dispatchKeyPress((params) => this.sendCommand(scoped.target, 'Input.dispatchKeyEvent', params), 'End');
         }
@@ -4847,7 +5376,7 @@ export class CdpController {
       const expectedIdentity = focused?.secretIdentity
         ? { ...focused.secretIdentity, ...(focused.inputType ? { type: focused.inputType } : {}) }
         : null;
-      const check = await ignoreErrorAsync(() => this.evaluate(scoped.target, buildTypedTextCheckScript(ref, expectedText, focused?.previousValue, typed, scoped.secretInput, replacePlain, secretMarker, expectedIdentity, focused?.tagName, preTypeToken), { contextId: scoped.contextId }), null);
+      const check = await ignoreErrorAsync(() => this.evaluate(scoped.target, this.guardDocumentExpression(buildTypedTextCheckScript(ref, expectedText, focused?.previousValue, typed, scoped.secretInput, replacePlain, secretMarker, expectedIdentity, focused?.tagName, preTypeToken), verified), { contextId: scoped.contextId }), null);
       if (secretMarker) this.rememberStoredSecrets(storedSecrets, secretMarker, check?.storedSecretValues, check?.secretIdentity || focused?.secretIdentity, scoped.secretDomains, scoped.secretEntryHost, scoped.secretEntryOrigin);
       if (storedSecrets?.delete(check?.clearedMarker)) this.cachedSnapshot = null;
       detail = check?.detail;
@@ -4859,8 +5388,11 @@ export class CdpController {
     }
 
     if (pressEnter) {
-      if (enterDestination !== undefined
-        && await this.focusedKeyDestination(tabId, { key: 'Enter' }) !== enterDestination) {
+      if (beforeEnter) {
+        const ready = await beforeEnter();
+        if (!ready?.ok) return ready || { ok: false, reason: 'submit_destination_changed' };
+      } else if (enterDestination !== undefined && (typeof enterDestination !== 'string'
+        || await this.focusedKeyDestination(tabId, { key: 'Enter' }) !== enterDestination)) {
         return { ok: false, reason: 'submit_destination_changed' };
       }
       await dispatchKeyPress((params) => this.sendCommand(scoped.target, 'Input.dispatchKeyEvent', params), 'Enter');
@@ -4899,13 +5431,27 @@ export class CdpController {
     });
   }
 
-  async pressKey(tabId, { key, modifiers }) {
+  async pressKey(tabId, { key, modifiers, beforeInput }) {
     const combo = splitKeyCombo(key);
     const names = [...modifierNames(combo.modifiers), ...modifierNames(modifiers)];
     if (!isKnownKeyName(combo.key)) return { ok: false, reason: 'unknown_key' };
     if (names.some((name) => !MODIFIER_BITS.has(name))) return { ok: false, reason: 'unknown_modifier' };
     return this.withSession(tabId, async (target) => {
-      await dispatchKeyPress((params) => this.sendCommand(target, 'Input.dispatchKeyEvent', params), combo.key, modifierBits(names));
+      const prepared = await beforeInput?.();
+      if (beforeInput && !prepared?.ok) return prepared || { ok: false, reason: 'mcp_host_not_allowed' };
+      const inputTarget = prepared?.sessionId ? childTarget(target, prepared.sessionId) : target;
+      let blocked;
+      await dispatchKeyPress(async (params) => {
+        if (beforeInput && params.type === 'keyUp' && params.code === 'Space') {
+          const fresh = await beforeInput();
+          if (!fresh?.ok || fresh.sessionId !== prepared.sessionId) {
+            blocked = fresh?.ok === false ? fresh : { ok: false, reason: 'mcp_host_not_allowed' };
+            return;
+          }
+        }
+        await this.sendCommand(inputTarget, 'Input.dispatchKeyEvent', params);
+      }, combo.key, modifierBits(names));
+      if (blocked) return blocked;
       return { ok: true };
     });
   }

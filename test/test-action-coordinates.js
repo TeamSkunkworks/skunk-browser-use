@@ -117,3 +117,23 @@ test('dispatchClick on a visible page hovers the point once before pressing', as
   ]);
   assert.ok(calls.every(([, , params]) => params.x === 10 && params.y === 20));
 });
+test('dispatchClick revalidates after hover and skips mouse press when the target is denied', async () => {
+  const calls = [];
+  const controller = {
+    async isPageHidden() { return false; },
+    async sendCommand(...args) { calls.push(args); },
+  };
+
+  const result = await CdpController.prototype.dispatchClick.call(controller, {}, 40, 50, {
+    resolvePoint: async ({ x, y }) => {
+      calls.push([null, 'validate', { x, y }]);
+      return { ok: false, reason: 'mcp_host_not_allowed' };
+    },
+  });
+
+  assert.deepEqual(result, { ok: false, reason: 'mcp_host_not_allowed' });
+  assert.deepEqual(calls.map(([, method, params]) => [method, params]), [
+    ['Input.dispatchMouseEvent', { type: 'mouseMoved', x: 40, y: 50, modifiers: 0 }],
+    ['validate', { x: 40, y: 50 }],
+  ]);
+});

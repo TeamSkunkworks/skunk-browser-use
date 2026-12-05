@@ -1282,9 +1282,18 @@ function sensitiveTextAncestorFlags(node, respectActionControl = false) {
 function hasInheritedSensitiveAncestor(node) {
   return Boolean(sensitiveTextAncestorFlags(node, true));
 }
+function rawHrefOf(el) {
+  const href = el.getAttribute?.('href')
+    ?? el.getAttributeNS?.('http://www.w3.org/1999/xlink', 'href');
+  if (el.matches?.('a') && el.namespaceURI === 'http://www.w3.org/2000/svg') {
+    if (el.href && el.href.animVal !== el.href.baseVal) return el.href.animVal;
+  }
+  return href;
+}
+
 function resolvedHrefOf(el) {
-  const href = el.getAttribute?.('href') || '';
-  if (!href) return '';
+  const href = rawHrefOf(el);
+  if (href === null || href === undefined) return '';
   try {
     return new URL(href, el.baseURI).href;
   } catch {
@@ -1299,7 +1308,7 @@ function isSubmitControl(el) {
 }
 
 function formSubmitActionOf(submitter, form, base) {
-  const action = submitter.hasAttribute('formaction') ? submitter.getAttribute('formaction') : form.getAttribute('action');
+  const action = submitter?.hasAttribute('formaction') ? submitter.getAttribute('formaction') : form.getAttribute('action');
   try {
     return new URL(action || base.ownerDocument.URL, base.baseURI).href;
   } catch {
@@ -1312,6 +1321,33 @@ function resolvedFormActionOf(el) {
   return formSubmitActionOf(el, el.form, el);
 }
 
+function isAllowedNavigationTarget(target) {
+  return ['', '_self', '_top', '_parent'].includes(String(target ?? '').toLowerCase());
+}
+
+function baseTargetOf(node) {
+  return node?.ownerDocument?.querySelector?.('base[target]')?.getAttribute?.('target') ?? '';
+}
+
+function linkTargetOf(el) {
+  return el?.getAttribute?.('target') ?? baseTargetOf(el);
+}
+
+function formTargetOf(submitter, form) {
+  return submitter?.getAttribute?.('formtarget') ?? form?.getAttribute?.('target') ?? baseTargetOf(submitter || form);
+}
+
+function enterFormTargetOf(el) {
+  if (String(el?.tagName || '').toLowerCase() !== 'input' || !el.form) return '';
+  const form = el.form;
+  const root = form.getRootNode();
+  for (const candidate of root.querySelectorAll('button, input[type="submit" i], input[type="image" i]')) {
+    if (candidate.form !== form || !isSubmitControl(candidate)) continue;
+    return candidate.matches(':disabled') ? '' : formTargetOf(candidate, form);
+  }
+  return formTargetOf(null, form);
+}
+
 function enterFormActionOf(el) {
   if (String(el?.tagName || '').toLowerCase() !== 'input' || !el.form) return '';
   const form = el.form;
@@ -1320,7 +1356,7 @@ function enterFormActionOf(el) {
     if (candidate.form !== form || !isSubmitControl(candidate)) continue;
     return candidate.matches(':disabled') ? '' : formSubmitActionOf(candidate, form, candidate);
   }
-  return formSubmitActionOf(form, form, form);
+  return formSubmitActionOf(null, form, form);
 }
 
 
@@ -1419,7 +1455,7 @@ export function areaLayoutHelpersSource() {
 }
 
 export function labelHelpersSource(secretValues = []) {
-  const fns = [stripPrivateUse, asText, collapseObservationLineBreaks, skippedTag, svgTitle, computedStyleOf, pseudoTextOf, hiddenStyle, parentNodeOf, childNodesOf, hiddenElement, skippedElement, visibilityHidden, isEmbeddedValueControl, flatTextOf, nameContentOf, nameTextOf, nodeLabel, labelScope, accessibleName, accessibleNameOf, sensitiveFieldFlags, isDesignModeEditor, isEditableElement, isValueControl, isActionControl, ownSensitiveValueFlags, isSingleCharacterInput, isSensitiveInputGroup, secretFieldIdentity, matchesSecretFieldIdentity, matchesStoredSecret, sensitiveValueFlags, isSensitiveValue, sensitiveControlFlags, isSensitiveValueControl, sensitiveTextAncestorFlags, hasInheritedSensitiveAncestor, hasSensitivePlainTextKeyword, maskSensitiveText, maskSensitivePlainText, consumeDateTimeWithTz, isExemptDateTimeValue, hasLongDigitRun, maskSelectValue, maskSelectOptionLabel, resolvedHrefOf, resolvedFormActionOf, isSubmitControl, formSubmitActionOf, enterFormActionOf, imageMapHostOf, areaRectOf, elementRectOf];
+  const fns = [stripPrivateUse, asText, collapseObservationLineBreaks, skippedTag, svgTitle, computedStyleOf, pseudoTextOf, hiddenStyle, parentNodeOf, childNodesOf, hiddenElement, skippedElement, visibilityHidden, isEmbeddedValueControl, flatTextOf, nameContentOf, nameTextOf, nodeLabel, labelScope, accessibleName, accessibleNameOf, sensitiveFieldFlags, isDesignModeEditor, isEditableElement, isValueControl, isActionControl, ownSensitiveValueFlags, isSingleCharacterInput, isSensitiveInputGroup, secretFieldIdentity, matchesSecretFieldIdentity, matchesStoredSecret, sensitiveValueFlags, isSensitiveValue, sensitiveControlFlags, isSensitiveValueControl, sensitiveTextAncestorFlags, hasInheritedSensitiveAncestor, hasSensitivePlainTextKeyword, maskSensitiveText, maskSensitivePlainText, consumeDateTimeWithTz, isExemptDateTimeValue, hasLongDigitRun, maskSelectValue, maskSelectOptionLabel, rawHrefOf, resolvedHrefOf, resolvedFormActionOf, isSubmitControl, formSubmitActionOf, isAllowedNavigationTarget, baseTargetOf, linkTargetOf, formTargetOf, enterFormTargetOf, enterFormActionOf, imageMapHostOf, areaRectOf, elementRectOf];
   return [
     textHelpersSource(),
     `const SECRET_INPUT_ATTRIBUTE = ${JSON.stringify(SECRET_INPUT_ATTRIBUTE)};`,
@@ -1873,7 +1909,9 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       const type = (el.getAttribute('type') || '').toLowerCase();
       const explicitRole = (el.getAttribute('role') || interactiveCustomRole(el, customElementRoles)).toLowerCase();
       const role = impliedRole(el, tag, type, explicitRole);
-      const href = el.getAttribute('href') || '';
+      const rawHref = el.getAttribute('href');
+      const href = rawHref || '';
+      const hasHref = rawHref !== null;
       const name = el.getAttribute('name') || '';
       const id = el.id || '';
       const placeholder = asText(el.getAttribute('placeholder') || '');
@@ -1964,6 +2002,8 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         maxLength: (tag === 'input' || tag === 'textarea') && el.maxLength >= 0 ? el.maxLength : undefined,
         ariaLabel,
         href,
+        hasHref,
+        sourceOrigin: String(el.ownerDocument?.defaultView?.location?.origin || ''),
         resolvedHref: resolvedHrefOf(el),
         resolvedFormAction: resolvedFormActionOf(el),
         enterFormAction: enterFormActionOf(el),
@@ -2075,6 +2115,17 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       const seen = new Set();
       const candidates = [];
       const crossOriginFrames = [];
+      const documentSources = new Map();
+      const rememberDocument = (doc) => {
+        if (!doc || doc.nodeType !== 9) return;
+        let url = '';
+        let origin = '';
+        try {
+          url = String(doc.URL || '');
+          origin = String(doc.defaultView?.location?.origin || '');
+        } catch {}
+        if (url || origin) documentSources.set(`${url}\u0000${origin}`, { url, origin });
+      };
       let omittedBlocked = 0;
 
       function consider(el, offsetX, offsetY, outerClip, scaleX = 1, scaleY = 1) {
@@ -2143,6 +2194,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
 
       function walkRoot(root, offsetX, offsetY, outerClip = unboundedClip, scaleX = 1, scaleY = 1) {
         if (!root || typeof root.querySelectorAll !== 'function') return;
+        if (root.nodeType === 9) rememberDocument(root);
         registerCollapsedTree(root);
         if (root.nodeType === 9 && root.designMode?.toLowerCase() === 'on') {
           consider(root.body || root.documentElement, offsetX || 0, offsetY || 0, outerClip, scaleX, scaleY);
@@ -2231,6 +2283,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       return {
         collected: visibleShown.concat(offscreenShown, hiddenAll),
         crossOriginFrames,
+        documentSources: [...documentSources.values()],
         omittedBlocked,
         omittedVisible: visibleAll.length - visibleShown.length,
         offscreenCounts,
@@ -2287,7 +2340,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       return assigned;
     }
 
-    const { collected, crossOriginFrames, omittedVisible, omittedBlocked, offscreenCounts, thSortStates } = collectInteractiveElements();
+    const { collected, crossOriginFrames, documentSources, omittedVisible, omittedBlocked, offscreenCounts, thSortStates } = collectInteractiveElements();
     const refs = assignRefs(collected);
     if (!refs) return { refBlocksRequired: REF_BASES.length + 1 };
     const interactiveList = [];
@@ -2308,6 +2361,8 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         iconAlt: item.iconAlt,
         ariaLabel: item.ariaLabel,
         href: item.href,
+        hasHref: item.hasHref,
+        sourceOrigin: item.sourceOrigin,
         resolvedHref: item.resolvedHref,
         resolvedFormAction: item.resolvedFormAction,
         enterFormAction: item.enterFormAction,
@@ -2366,6 +2421,8 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       title: document.title || '',
       visibleText,
       interactiveElements: interactiveList,
+      documentSources,
+      documentSourcesComplete: crossOriginFrames.length === 0,
       ...(thSortStates ? { thSortStates } : {}),
       viewport: viewportSize(),
       overflowNote: notes.join('\n'),

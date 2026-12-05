@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { runInNewContext } from 'node:vm';
 import { AgentLoop } from '../extension/agent/agent-loop.js';
 import { CdpController } from '../extension/agent/cdp-controller.js';
 import { actionSchemaFor, buildObservation, buildSessionPreamble } from '../bridge/agy-client.js';
@@ -18,6 +19,9 @@ function harness(t, { getStorage = async () => ({}) } = {}) {
     [1, { id: 1, windowId: 1, active: true, url: 'https://example.com/start', title: 'Target' }],
     [2, { id: 2, windowId: 1, active: false, url: 'https://example.com/private', title: 'Unrelated private tab' }],
   ]);
+  const frameSources = new Map();
+  const currentTargets = new Map();
+  const pointTargets = new Map();
   const calls = { snapshots: [], clicks: [], updates: [], removed: [], modelShots: 0, panelShots: 0, local: 0 };
   const getTab = async (id) => {
     if (!tabs.has(id)) throw new Error(`No tab with id: ${id}`);
@@ -45,13 +49,34 @@ function harness(t, { getStorage = async () => ({}) } = {}) {
   };
   t.after(() => { globalThis.chrome = previous; });
   const cdp = {
+    async withMcpActivationPolicy(_id, _hosts, work) { return work(); },
     async readMainDocument(id) {
       const { url } = await getTab(id);
       return { id: `${id}:${url}`, url };
     },
     async takeSnapshot(id) {
+      const { url } = await getTab(id);
       calls.snapshots.push(id);
-      return { url: (await getTab(id)).url, title: 'Target', visibleText: 'Page text', interactiveElements: [{ ref: 1, tag: 'button', text: 'Continue' }] };
+      return {
+        url, title: 'Target', visibleText: 'Page text',
+        documentSources: [{ url, origin: new URL(url).origin }],
+        documentSourcesComplete: true,
+        interactiveElements: [{
+          ref: 1, tag: 'button', text: 'Continue', sourceOrigin: 'https://example.com',
+        }],
+      };
+    },
+    async frameDocumentSource(_id, { frameId, sessionId }) {
+      return frameSources.get(sessionId || frameId) || null;
+    },
+    async inspectRefDestination(id, { ref, frameId, sessionId }) {
+      return currentTargets.get(String(ref)) || {
+        ref,
+        sourceOrigin: frameSources.get(sessionId || frameId)?.origin || new URL(tabs.get(id).url).origin,
+      };
+    },
+    async inspectPoint(_id, { x, y }) {
+      return pointTargets.get(`${x},${y}`) || null;
     },
     async click(id) { calls.clicks.push(id); return { ok: true }; },
     async captureModelShot() { calls.modelShots++; return 'image'; },
@@ -69,7 +94,7 @@ function harness(t, { getStorage = async () => ({}) } = {}) {
   };
   const loop = new AgentLoop({ cdpController: cdp, maxSteps: 5 });
   return {
-    tabs, calls, cdp, bridge, queries, queue, loop,
+    tabs, calls, cdp, bridge, queries, queue, loop, frameSources, pointTargets, currentTargets,
     run: (options = {}) => loop.start({ goal: 'Read the page', targetTabId: 1, bridgeClient: bridge, mcpGoal: true, scope: 'full', vision: true, screenToModel: true, runId: 'reserved-goal', ...options }),
   };
 }
@@ -350,7 +375,15 @@ test('MCP allowed hosts do not bypass risky-action confirmation', async (t) => {
   const h = harness(t);
   h.cdp.takeSnapshot = async (id) => {
     h.calls.snapshots.push(id);
-    return { url: h.tabs.get(id).url, title: 'Target', visibleText: '', interactiveElements: [{ ref: 1, tag: 'button', text: '결제' }] };
+    const url = h.tabs.get(id).url;
+    return {
+      url, title: 'Target', visibleText: '',
+      documentSources: [{ url, origin: new URL(url).origin }],
+      documentSourcesComplete: true,
+      interactiveElements: [{
+        ref: 1, tag: 'button', text: '결제', sourceOrigin: 'https://example.com',
+      }],
+    };
   };
   const prompts = [];
   h.queue.push({ action: 'click', ref: 1 });
@@ -392,6 +425,7 @@ test('current-tab goal rejects navigation, tab changes, history, and file action
   const h = harness(t);
   await h.run();
   h.loop.isStopped = false;
+  h.loop.abortController = new AbortController();
   for (const action of [
     { action: 'navigate', url: 'https://example.com/next' }, { action: 'new_tab', url: 'https://example.com/next' },
     { action: 'switch_tab', tabId: 2 }, { action: 'close_tab', tabId: 1 }, { action: 'history', go: 'back' },
@@ -415,6 +449,7 @@ test('allowlisted goal blocks an entire unsafe batch and cannot switch to unrela
   assert.deepEqual(h.calls.clicks, []);
   assert.deepEqual(h.calls.updates, []);
   h.loop.isStopped = false;
+  h.loop.abortController = new AbortController();
   assert.equal((await h.loop.executeAction({ action: 'switch_tab', tabId: 2 })).reason, 'mcp_tab_not_allowed');
   assert.equal((await h.loop.executeAction({ action: 'history', go: 'back' })).ok, false);
   const listed = await h.loop.executeAction({ action: 'list_tabs' });
@@ -483,4 +518,604 @@ test('completed MCP loop cannot be stopped again while its completion cleanup is
   assert.equal(runs.getStatus().running, false);
   assert.deepEqual(runs.cancel(run.runId), { status: 'not_running' });
   assert.equal(stops, 0);
+});
+test('MCP goals fail closed on mixed text from a document.domain-relaxed iframe', async (t) => {
+  const h = harness(t);
+  const url = h.tabs.get(1).url;
+  const relaxedFrameUrl = 'https://sub.example.com/checkout';
+  const snapshot = {
+    url,
+    title: 'Target',
+    visibleText: 'Allowed page text\n[frame https://sub.example.com/checkout]\nPrivate iframe text',
+    visibleTextParts: [
+      {
+        url,
+        text: 'Allowed page text\n[frame https://sub.example.com/checkout]\nPrivate iframe text',
+        documentSources: [
+          { url, origin: 'https://example.com' },
+          { url: relaxedFrameUrl, origin: 'https://sub.example.com' },
+        ],
+      },
+      {
+        url: relaxedFrameUrl,
+        text: 'Private iframe text',
+        documentSources: [{ url: relaxedFrameUrl, origin: 'https://sub.example.com' }],
+      },
+    ],
+    documentSources: [
+      { url, origin: 'https://example.com' },
+      { url: relaxedFrameUrl, origin: 'https://sub.example.com' },
+    ],
+    documentSourcesComplete: true,
+    interactiveElements: [
+      { ref: 1, tag: 'button', text: 'Allowed button', sourceOrigin: 'https://example.com' },
+      { ref: 2, tag: 'button', text: 'Private button', sourceOrigin: 'https://sub.example.com' },
+      { ref: 3, tag: 'button', text: 'Unknown button' },
+    ],
+  };
+  h.cdp.takeSnapshot = async () => snapshot;
+
+  await h.run({ allowedHosts: ['example.com'] });
+
+  const query = h.queries[0];
+  assert.doesNotMatch(query.snapshotText, /Allowed page text|Private iframe text/);
+  assert.doesNotMatch(JSON.stringify(query), /sub[.]example[.]com|Private iframe text|Private button|Unknown button/);
+  assert.deepEqual(query.interactiveElements.map((element) => element.ref), [1]);
+});
+test('MCP goals keep allowed text when a disallowed iframe has a separate source part', async (t) => {
+  const h = harness(t);
+  const url = h.tabs.get(1).url;
+  const outsideUrl = 'https://outside.test/frame';
+  const snapshot = {
+    url,
+    title: 'Target',
+    visibleText: 'Allowed page text\n[frame https://outside.test/frame]\nPrivate iframe text',
+    visibleTextParts: [
+      {
+        url,
+        text: 'Allowed page text',
+        documentSources: [{ url, origin: 'https://example.com' }],
+      },
+      {
+        url: outsideUrl,
+        text: '[frame https://outside.test/frame]\nPrivate iframe text',
+        documentSources: [{ url: outsideUrl, origin: 'https://outside.test' }],
+      },
+    ],
+    documentSources: [
+      { url, origin: 'https://example.com' },
+      { url: outsideUrl, origin: 'https://outside.test' },
+    ],
+    documentSourcesComplete: true,
+    interactiveElements: [],
+  };
+  h.cdp.takeSnapshot = async () => snapshot;
+
+  await h.run({ allowedHosts: ['example.com'] });
+
+  assert.match(h.queries[0].snapshotText, /Allowed page text/);
+  assert.doesNotMatch(h.queries[0].snapshotText, /outside[.]test|Private iframe text/);
+});
+test('allowlisted MCP find_search rechecks the live child-frame URL after navigation', async (t) => {
+  const h = harness(t);
+  const cdp = new CdpController();
+  const evaluatedContexts = [];
+  cdp.withSession = async (_tabId, fn) => fn({ tabId: 1 });
+  cdp.scopeFor = async (target) => ({ target, contextId: 1 });
+  cdp.frameUrlForScope = async (scope) => scope.contextId === 1
+    ? 'https://example.com/start'
+    : 'https://outside.test/private';
+  cdp.evaluateScoped = async (_target, _scopeOptions, _script, scope) => {
+    evaluatedContexts.push(scope.contextId);
+    return { ok: true, searchable: false, fields: [], toggles: [], links: [], template: '', templateFrom: '' };
+  };
+  cdp.evaluate = async (_target, _script, { contextId }) => {
+    evaluatedContexts.push(contextId);
+    return {
+      ok: true,
+      searchable: true,
+      fields: [{ ref: 4, hidden: false, label: 'Private search' }],
+      toggles: [],
+      links: [],
+      template: '',
+      templateFrom: '',
+    };
+  };
+  cdp.eachChildFrame = async (_target, { filter }, visit) => {
+    const meta = {
+      frameId: 'child-frame',
+      sessionId: 'child-session',
+      url: 'https://example.com/frame',
+    };
+    if (filter(meta.url)) {
+      await visit({ target: { tabId: 1, sessionId: meta.sessionId }, contextId: 2 }, meta);
+    }
+    return { unread: [] };
+  };
+  Object.assign(h.loop, {
+    cdpController: cdp,
+    mcpGoal: true,
+    mcpAllowedHosts: ['example.com'],
+    initialTabId: 1,
+    targetTabId: 1,
+  });
+
+  const result = await h.loop.dispatchAction({ action: 'find_search' }, null);
+
+  assert.equal(result.ok, true);
+  assert.deepEqual(evaluatedContexts, [1]);
+  assert.doesNotMatch(result.detail, /Private search|outside\.test/);
+});
+
+test('MCP document reads reject a new context after navigation to a disallowed source', async () => {
+  const sourceAllowed = (url) => url.startsWith('https://example.com/');
+  const actions = [
+    ['read', (cdp) => cdp.readText(1, { ref: 1, sourceAllowed })],
+    ['extract_table', (cdp) => cdp.extractTable(1, { format: 'json', sourceAllowed })],
+    ['wait', (cdp) => cdp.waitFor(1, { text: 'Ready', timeoutMs: 500, sourceAllowed })],
+    ['find_search', (cdp) => cdp.findSearch(1, { sourceAllowed })],
+    ['find', (cdp) => cdp.find(1, { query: 'needle', sourceAllowed })],
+  ];
+  for (const [name, run] of actions) {
+    const cdp = new CdpController();
+    let scopeCount = 0;
+    let childFrameSearches = 0;
+    const evaluatedContexts = [];
+    cdp.withSession = async (_tabId, fn) => fn({ tabId: 1 });
+    cdp.scopeFor = async (target) => ({ target, contextId: ++scopeCount });
+    cdp.frameUrlForScope = async (scope) => scope.contextId === 1
+      ? 'https://example.com/start'
+      : 'https://outside.test/private';
+    cdp.evaluate = async (_target, _expression, { contextId }) => {
+      evaluatedContexts.push(contextId);
+      if (contextId === 1) throw new Error('Execution context was destroyed');
+      return { ok: true, fields: [], text: 'PRIVATE' };
+    };
+    cdp.eachChildFrame = async () => {
+      childFrameSearches += 1;
+      return { unread: [] };
+    };
+
+    const result = await run(cdp);
+
+    assert.deepEqual(result, { ok: false, reason: 'mcp_host_not_allowed' }, name);
+    assert.deepEqual(evaluatedContexts, [1], name);
+    assert.equal(scopeCount, 2, name);
+    assert.equal(childFrameSearches, 0, name);
+  }
+});
+
+test('a session-only OOPIF rechecks its live origin in the isolated body evaluation', async () => {
+  const cdp = new CdpController();
+  const originalUrl = 'https://example.com/start';
+  const newUrl = 'https://outside.test/private';
+  cdp.withSession = async (_tabId, run) => run({ tabId: 1 });
+  cdp.sendCommand = async (target, method, params) => {
+    assert.equal(target.sessionId, 'oopif');
+    if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'child' } } };
+    if (method === 'Page.createIsolatedWorld') {
+      assert.equal(params.frameId, 'child');
+      return { executionContextId: 23 };
+    }
+    assert.equal(method, 'Runtime.evaluate');
+    assert.equal(params.contextId, 23);
+    const value = params.expression === 'location.href' ? originalUrl : runInNewContext(params.expression, {
+      location: new URL(newUrl),
+      self: { origin: new URL(newUrl).origin },
+      get document() { assert.fail('Disallowed body was accessed'); },
+    });
+    return { result: { value } };
+  };
+  const result = await cdp.readText(1, {
+    ref: 1, sessionId: 'oopif', sourceAllowed: (url) => new URL(url).hostname === 'example.com',
+  });
+  assert.deepEqual(result, { ok: false, reason: 'mcp_host_not_allowed' });
+});
+
+test('allowlisted MCP goals permit Enter in a focused cross-origin frame', async (t) => {
+  const h = harness(t);
+  const source = {
+    url: 'https://pay.example/checkout',
+    origin: 'https://pay.example',
+    frameId: 'payment-frame',
+    sessionId: 'payment-session',
+  };
+  h.frameSources.set(source.sessionId, source);
+  h.cdp.focusedKeyTarget = async () => ({ source, destination: '' });
+  Object.assign(h.loop, {
+    mcpGoal: true,
+    mcpAllowedHosts: ['example.com', 'pay.example'],
+    initialTabId: 1,
+    targetTabId: 1,
+  });
+
+  assert.equal(await h.loop.guardGoalAction({ action: 'press_key', key: 'Enter' }, null), '');
+});
+
+test('MCP actions use browser-resolved destinations from <base> and current frame origin', async (t) => {
+  const scenarios = [
+    {
+      action: { action: 'click', ref: 1 },
+      element: {
+        ref: 1, tag: 'a', href: '/checkout', resolvedHref: new URL('/checkout', 'https://outside.test/base/').href,
+        sourceOrigin: 'https://example.com',
+      },
+    },
+    {
+      action: { action: 'click', ref: 1 },
+      element: {
+        ref: 1, tag: 'a', href: '/checkout', resolvedHref: 'https://example.com/checkout',
+        sourceOrigin: 'https://example.com',
+      },
+      currentTarget: {
+        ref: 1, tag: 'a', href: '/checkout', resolvedHref: 'https://outside.test/checkout',
+        sourceOrigin: 'https://example.com',
+      },
+    },
+    {
+      action: { action: 'click', ref: 1 },
+      element: {
+        ref: 1, tag: 'button', resolvedFormAction: 'https://outside.test/submit',
+        sourceOrigin: 'https://example.com',
+      },
+    },
+    {
+      action: { action: 'type', ref: 1, text: 'example', press_enter: true },
+      element: {
+        ref: 1, tag: 'input', enterFormAction: 'https://outside.test/submit',
+        sourceOrigin: 'https://example.com',
+      },
+    },
+    {
+      action: { action: 'click', ref: 1 },
+      element: {
+        ref: 1, tag: 'button', frameId: 'frame-1', sessionId: 'frame-session',
+        sourceOrigin: 'https://frame.example',
+      },
+      frameSource: { url: 'https://outside.test/private', origin: 'https://outside.test' },
+      allowedHosts: ['example.com', 'frame.example'],
+    },
+  ];
+  for (const scenario of scenarios) {
+    const h = harness(t);
+    const url = h.tabs.get(1).url;
+    h.cdp.takeSnapshot = async () => ({
+      url,
+      title: 'Target',
+      visibleText: '',
+      documentSources: [
+        { url, origin: 'https://example.com' },
+        ...(scenario.element.frameId ? [{ url: scenario.element.sourceOrigin, origin: scenario.element.sourceOrigin }] : []),
+      ],
+      documentSourcesComplete: true,
+      interactiveElements: [scenario.element],
+    });
+    h.currentTargets.set('1', scenario.currentTarget || scenario.element);
+    if (scenario.frameSource) h.frameSources.set('frame-session', scenario.frameSource);
+    h.queue.push(scenario.action);
+    await h.run({ allowedHosts: scenario.allowedHosts || ['example.com'] });
+    assert.deepEqual(h.calls.clicks, []);
+    assert.ok(h.loop.history.some((row) => row.status === 'failed' && /mcp_host_not_allowed/.test(row.reason || '')));
+  }
+});
+
+test('MCP coordinate clicks validate the document-resolved destination', async (t) => {
+  const h = harness(t);
+  const url = h.tabs.get(1).url;
+  h.cdp.takeSnapshot = async () => ({
+    url, title: 'Target', visibleText: '',
+    documentSources: [{ url, origin: 'https://example.com' }],
+    documentSourcesComplete: true,
+  });
+  h.pointTargets.set('50,60', {
+    tag: 'a', href: '/billing', resolvedHref: 'https://outside.test/billing',
+    sourceOrigin: 'https://example.com',
+  });
+  h.cdp.clickAt = async (id) => { h.calls.clicks.push(id); return { ok: true }; };
+  h.queue.push({ action: 'click_at', x: 50, y: 60 });
+  await h.run({ allowedHosts: ['example.com'] });
+  assert.deepEqual(h.calls.clicks, []);
+  assert.ok(h.loop.history.some((row) => row.status === 'failed' && /mcp_host_not_allowed/.test(row.reason || '')));
+});
+test('MCP coordinate clicks block an empty href resolved through an external base', async (t) => {
+  const h = harness(t);
+  const url = h.tabs.get(1).url;
+  h.cdp.takeSnapshot = async () => ({
+    url, title: 'Target', visibleText: '',
+    documentSources: [{ url, origin: 'https://example.com' }],
+    documentSourcesComplete: true,
+  });
+  h.pointTargets.set('50,60', {
+    tag: 'a',
+    href: '',
+    hasHref: true,
+    resolvedHref: 'https://outside.test/base/',
+    sourceOrigin: 'https://example.com',
+  });
+  h.cdp.clickAt = async (id) => { h.calls.clicks.push(id); return { ok: true }; };
+  h.queue.push({ action: 'click_at', x: 50, y: 60 });
+  await h.run({ allowedHosts: ['example.com'] });
+  assert.deepEqual(h.calls.clicks, []);
+  assert.ok(h.loop.history.some((row) => row.status === 'failed' && /mcp_host_not_allowed/.test(row.reason || '')));
+});
+test('MCP coordinate clicks reject a closed shadow target that cannot be inspected', async (t) => {
+  const h = harness(t);
+  const url = h.tabs.get(1).url;
+  h.cdp.takeSnapshot = async () => ({
+    url, title: 'Target', visibleText: '',
+    documentSources: [{ url, origin: 'https://example.com' }],
+    documentSourcesComplete: true,
+  });
+  h.cdp.clickAt = async (id) => { h.calls.clicks.push(id); return { ok: true }; };
+  h.queue.push({ action: 'click_at', x: 50, y: 60 });
+  await h.run({ allowedHosts: ['example.com'] });
+  assert.deepEqual(h.calls.clicks, []);
+  assert.ok(h.loop.history.some((row) => row.status === 'failed' && /mcp_host_not_allowed/.test(row.reason || '')));
+});
+test('MCP click_at uses its coordinate target and rechecks it after hover despite an extra ref', async (t) => {
+  const h = harness(t);
+  Object.assign(h.loop, { mcpGoal: true, mcpAllowedHosts: ['example.com'], initialTabId: 1, targetTabId: 1 });
+  let pointReads = 0;
+  let refReads = 0;
+  h.cdp.inspectPoint = async () => {
+    pointReads += 1;
+    return pointReads === 1
+      ? { tag: 'a', hasHref: true, resolvedHref: 'https://example.com/first', sourceOrigin: 'https://example.com' }
+      : { tag: 'a', hasHref: true, resolvedHref: 'https://outside.test/after-hover', sourceOrigin: 'https://example.com' };
+  };
+  h.cdp.inspectRefDestination = async () => {
+    refReads += 1;
+    return { sourceOrigin: 'https://example.com', resolvedHref: 'https://example.com/ref' };
+  };
+  h.cdp.clickAt = async (id, { x, y, resolvePoint }) => {
+    const checked = await resolvePoint({ x, y });
+    if (!checked.ok) return checked;
+    h.calls.clicks.push(id);
+    return { ok: true };
+  };
+
+  const result = await h.loop.executeAction({ action: 'click_at', ref: 1, x: 50, y: 60 });
+
+  assert.deepEqual(result, { ok: false, reason: 'mcp_host_not_allowed' });
+  assert.equal(pointReads, 2);
+  assert.equal(refReads, 0);
+  assert.deepEqual(h.calls.clicks, []);
+});
+
+test('MCP coordinate clicks recheck the current frame source after hover', async (t) => {
+  const h = harness(t);
+  Object.assign(h.loop, { mcpGoal: true, mcpAllowedHosts: ['example.com'], initialTabId: 1, targetTabId: 1 });
+  const allowedSource = { url: 'https://example.com/start', origin: 'https://example.com' };
+  const outsideSource = { url: 'https://outside.test/private', origin: 'https://outside.test' };
+  const target = {
+    tag: 'button', frameId: 'checkout-frame', sessionId: 'checkout-session',
+    sourceOrigin: allowedSource.origin,
+  };
+  h.frameSources.set(target.sessionId, allowedSource);
+  h.cdp.inspectPoint = async () => target;
+  h.cdp.clickAt = async (id, { x, y, resolvePoint }) => {
+    h.frameSources.set(target.sessionId, outsideSource);
+    const checked = await resolvePoint({ x, y });
+    if (!checked.ok) return checked;
+    h.calls.clicks.push(id);
+    return { ok: true };
+  };
+
+  const result = await h.loop.executeAction({ action: 'click_at', x: 50, y: 60 });
+
+  assert.deepEqual(result, { ok: false, reason: 'mcp_host_not_allowed' });
+  assert.deepEqual(h.calls.clicks, []);
+});
+
+test('MCP press_key ignores an extra ref and binds source, destination, and input to a fresh focus target', async (t) => {
+  const h = harness(t);
+  Object.assign(h.loop, { mcpGoal: true, mcpAllowedHosts: ['example.com'], initialTabId: 1, targetTabId: 1 });
+  const allowedSource = {
+    url: 'https://example.com/start', origin: 'https://example.com',
+    frameId: 'allowed-frame', sessionId: 'allowed-session',
+  };
+  const outsideSource = {
+    url: 'https://outside.test/private', origin: 'https://outside.test',
+    frameId: 'outside-frame', sessionId: 'outside-session',
+  };
+  h.frameSources.set(allowedSource.sessionId, allowedSource);
+  h.frameSources.set(outsideSource.sessionId, outsideSource);
+  let focusReads = 0;
+  let legacyReads = 0;
+  let keyEvents = 0;
+  h.cdp.focusedKeyTarget = async () => ({
+    source: focusReads++ === 0 ? allowedSource : outsideSource,
+    destination: '',
+  });
+  h.cdp.focusedDocumentSource = async () => { legacyReads += 1; return allowedSource; };
+  h.cdp.focusedKeyDestination = async () => { legacyReads += 1; return ''; };
+  h.cdp.inspectRefDestination = async () => ({ sourceOrigin: 'https://example.com' });
+  h.cdp.pressKey = async (_id, { beforeInput }) => {
+    const checked = await beforeInput();
+    if (!checked.ok) return checked;
+    keyEvents += 1;
+    return { ok: true };
+  };
+
+  const result = await h.loop.executeAction({ action: 'press_key', key: 'Enter', ref: 1 });
+
+  assert.deepEqual(result, { ok: false, reason: 'mcp_host_not_allowed' });
+  assert.equal(focusReads, 2);
+  assert.equal(legacyReads, 0);
+  assert.equal(keyEvents, 0);
+});
+
+
+test('MCP model and explicit logs exclude entries without an allowed source', async (t) => {
+  const h = harness(t);
+  const url = h.tabs.get(1).url;
+  const consoleLogs = [
+    { level: 'log', text: 'ALLOWED_CONSOLE', sourceOrigin: 'https://example.com' },
+    { level: 'log', text: 'PRIVATE_CONSOLE', sourceOrigin: 'https://outside.test' },
+  ];
+  const networkLogs = [
+    { method: 'GET', url: 'https://example.com/api', status: 200, sourceOrigin: 'https://example.com' },
+    { method: 'GET', url: 'https://outside.test/private', status: 200, sourceOrigin: 'https://outside.test' },
+  ];
+  h.cdp.consoleLogs = consoleLogs;
+  h.cdp.networkLogs = networkLogs;
+  h.cdp.takeSnapshot = async () => ({
+    url, title: 'Target', visibleText: '',
+    documentSources: [{ url, origin: 'https://example.com' }],
+    documentSourcesComplete: true,
+    consoleLogs, networkLogs,
+  });
+  h.queue.push({ action: 'read_console' }, { action: 'read_network' });
+  await h.run({ allowedHosts: ['example.com'] });
+  assert.match(h.queries[0].consoleText, /ALLOWED_CONSOLE/);
+  assert.doesNotMatch(h.queries[0].consoleText, /PRIVATE_CONSOLE/);
+  assert.match(h.queries[0].networkText, /https:\/\/example\.com\/api/);
+  assert.doesNotMatch(h.queries[0].networkText, /outside\.test/);
+  assert.match(JSON.stringify(h.queries[1]), /ALLOWED_CONSOLE/);
+  assert.doesNotMatch(JSON.stringify(h.queries[1]), /PRIVATE_CONSOLE|outside\.test/);
+});
+
+test('a restricted run leaves cached snapshot text, refs, and logs available to the next run', async (t) => {
+  const h = harness(t);
+  const cached = await h.cdp.takeSnapshot(1);
+  const outside = { url: 'https://outside.test/frame', origin: 'https://outside.test' };
+  cached.visibleText = 'Page text\nFRAME_BODY';
+  cached.visibleTextParts = [{ url: cached.url, text: 'Page text' }, { ...outside, text: 'FRAME_BODY' }];
+  cached.documentSources.push(outside);
+  cached.interactiveElements.push({ ref: 2, text: 'FRAME_BUTTON', sourceOrigin: outside.origin });
+  cached.consoleLogs = [{ level: 'log', text: 'FRAME_CONSOLE', sourceOrigin: outside.origin }];
+  cached.networkLogs = [{ method: 'WS', url: 'wss://outside.test/FRAME_SOCKET' }];
+  h.cdp.takeSnapshot = async () => cached;
+
+  await h.run({ allowedHosts: ['example.com'] });
+  assert.doesNotMatch(JSON.stringify(h.queries[0]), /FRAME_/);
+  assert.equal(cached.visibleTextParts[1].text, 'FRAME_BODY');
+  assert.equal(cached.visibleText, 'Page text\nFRAME_BODY');
+  assert.equal(cached.documentSources[1], outside);
+  assert.equal(cached.interactiveElements[1].text, 'FRAME_BUTTON');
+  assert.equal(cached.consoleLogs[0].text, 'FRAME_CONSOLE');
+  assert.equal(cached.networkLogs[0].method, 'WS');
+  await h.run();
+  const nextObservation = JSON.stringify(h.queries.at(-1));
+  assert.match(nextObservation, /FRAME_BODY/);
+});
+
+test('risky iframe action confirmation names the action document host', async (t) => {
+  const h = harness(t);
+  const url = h.tabs.get(1).url;
+  const frameUrl = 'https://pay.example.com/checkout';
+  h.cdp.takeSnapshot = async () => ({
+    url, title: 'Target', visibleText: '',
+    documentSources: [
+      { url, origin: 'https://example.com' },
+      { url: frameUrl, origin: 'https://pay.example.com' },
+    ],
+    documentSourcesComplete: true,
+    interactiveElements: [{
+      ref: 1, tag: 'button', text: '결제', flags: { isPayment: true },
+      frameId: 'frame-1', sessionId: 'frame-session', sourceOrigin: 'https://pay.example.com',
+    }],
+  });
+  h.currentTargets.set('1', { ref: 1, sourceOrigin: 'https://pay.example.com' });
+  const prompts = [];
+  h.queue.push({ action: 'click', ref: 1 });
+  await h.run({
+    allowedHosts: ['example.com', 'pay.example.com'],
+    confirmRiskyActions: true,
+    onConfirmRisky: async (risk) => { prompts.push(risk.targetHost); return 'skip'; },
+  });
+  assert.deepEqual(prompts, ['pay.example.com']);
+  assert.deepEqual(h.calls.clicks, []);
+});
+
+test('MCP plain type and form_input run inside activation policy and reject origin changes before input', async (t) => {
+  for (const action of [
+    { action: 'type', ref: 1, text: 'secret text' },
+    { action: 'form_input', ref: 1, text: 'secret text' },
+    { action: 'form_input', ref: 1, option: 'opt-a' },
+    { action: 'form_input', ref: 1, checked: true },
+  ]) {
+    const h = harness(t);
+    const cdp = new CdpController();
+    let policyCalls = 0;
+    let typed = 0;
+    let currentUrl = 'https://example.com/start';
+    cdp.withSession = async (_tabId, work) => work({ tabId: 1 });
+    cdp.scopeStrict = async (target) => ({ ok: true, scoped: { target, contextId: 5 } });
+    cdp.inspectRefDestination = async () => ({
+      ref: 1,
+      sourceOrigin: 'https://example.com',
+      enterFormAction: '',
+    });
+    cdp.withMcpActivationPolicy = async (_id, _hosts, work) => {
+      policyCalls += 1;
+      currentUrl = 'https://outside.test/form';
+      return work();
+    };
+    cdp.evaluate = async (_target, expression) => {
+      if (String(expression).includes('location.href')) {
+        return { url: currentUrl, origin: new URL(currentUrl).origin, same: true };
+      }
+      typed += 1;
+      return { ok: true };
+    };
+    cdp.sendCommand = async () => {
+      typed += 1;
+      return {};
+    };
+    Object.assign(h.loop, {
+      cdpController: cdp,
+      mcpGoal: true,
+      mcpAllowedHosts: ['example.com'],
+      initialTabId: 1,
+      targetTabId: 1,
+    });
+
+    const result = await h.loop.executeAction(action, {
+      ref: 1,
+      sourceOrigin: 'https://example.com',
+    });
+
+    assert.deepEqual(result, { ok: false, reason: 'mcp_host_not_allowed' }, JSON.stringify(action));
+    assert.equal(policyCalls, 1, JSON.stringify(action));
+    assert.equal(typed, 0, JSON.stringify(action));
+  }
+});
+
+test('MCP actions reject popup targets (_blank / formtarget) in links, buttons, and key activation', async (t) => {
+  const scenarios = [
+    {
+      action: { action: 'click', ref: 1 },
+      element: { ref: 1, tag: 'a', resolvedHref: 'https://example.com/next', sourceOrigin: 'https://example.com', opensNewTab: true },
+    },
+    {
+      action: { action: 'click_at', x: 50, y: 60 },
+      point: { tag: 'a', hasHref: true, resolvedHref: 'https://example.com/next', sourceOrigin: 'https://example.com', opensNewTab: true },
+    },
+    {
+      action: { action: 'type', ref: 1, text: 'q', press_enter: true },
+      element: { ref: 1, tag: 'input', enterFormAction: 'https://example.com/submit', sourceOrigin: 'https://example.com', enterOpensNewTab: true },
+    },
+    {
+      action: { action: 'press_key', key: 'Enter' },
+      focused: { source: { url: 'https://example.com/start', origin: 'https://example.com' }, destination: 'https://example.com/next', opensNewTab: true },
+    },
+  ];
+  for (const scenario of scenarios) {
+    const h = harness(t);
+    Object.assign(h.loop, {
+      mcpGoal: true,
+      mcpAllowedHosts: ['example.com'],
+      initialTabId: 1,
+      targetTabId: 1,
+    });
+    if (scenario.element) h.currentTargets.set('1', scenario.element);
+    if (scenario.point) h.pointTargets.set('50,60', scenario.point);
+    if (scenario.focused) h.cdp.focusedKeyTarget = async () => scenario.focused;
+
+    const result = await h.loop.executeAction(scenario.action, scenario.element || null);
+
+    assert.deepEqual(result, { ok: false, reason: 'mcp_host_not_allowed' }, JSON.stringify(scenario.action));
+    assert.deepEqual(h.calls.clicks, []);
+  }
 });

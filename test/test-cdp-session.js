@@ -1,10 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { CdpController, MAX_FRAME_CONCURRENCY } from '../extension/agent/cdp-controller.js';
+import { AgentLoop } from '../extension/agent/agent-loop.js';
 
 test('key destination is unknown when a closed shadow root holds focus or cannot be read', async () => {
   const controller = new CdpController();
   controller.withSession = (tabId, work) => work({ tabId });
+  controller.focusedElementScope = async (target) => ({
+    target,
+    contextId: 1,
+    objectId: 'host',
+    objectGroup: 'focus',
+    node: { shadowRoots: [{ shadowRootType: 'closed', backendNodeId: 42 }] },
+  });
   let hasInnerFocus;
   controller.sendCommand = async (_target, method, params) => {
     switch (method) {
@@ -36,6 +44,269 @@ test('key destination is unknown when a closed shadow root holds focus or cannot
     hasInnerFocus = undefined;
     assert.equal(await controller.focusedKeyDestination(1, { key }), null);
   }
+});
+
+test('OOPIF console logs use session-scoped execution-context origins and omit unknown origins', async (t) => {
+  const previousChrome = globalThis.chrome;
+  const eventListeners = new Set();
+  globalThis.chrome = {
+    runtime: {},
+    debugger: {
+      attach: async () => {},
+      detach: async () => {},
+      sendCommand: (_target, _method, _params, callback) => callback({}),
+      onEvent: {
+        addListener: (listener) => eventListeners.add(listener),
+        removeListener: (listener) => eventListeners.delete(listener),
+      },
+      onDetach: { addListener() {}, removeListener() {} },
+    },
+  };
+  const controller = new CdpController();
+  t.after(async () => {
+    await controller.endSession();
+    globalThis.chrome = previousChrome;
+  });
+  await controller.beginSession(1);
+  const emit = (source, method, params) => {
+    for (const listener of eventListeners) listener(source, method, params);
+  };
+  emit({ tabId: 1 }, 'Runtime.executionContextCreated', {
+    context: { id: 8, origin: 'https://example.com', auxData: { frameId: 'main-frame' } },
+  });
+  emit({ tabId: 1 }, 'Target.attachedToTarget', {
+    sessionId: 'child-session',
+    targetInfo: { targetId: 'child-frame', type: 'iframe', url: 'https://example.com/start' },
+  });
+  emit({ tabId: 1, sessionId: 'child-session' }, 'Runtime.executionContextCreated', {
+    context: { id: 7, origin: 'https://example.com', auxData: { frameId: 'child-frame' } },
+  });
+  emit({ tabId: 1, sessionId: 'child-session' }, 'Page.frameNavigated', {
+    frame: { id: 'child-frame', url: 'https://outside.test/private' },
+  });
+  emit({ tabId: 1, sessionId: 'child-session' }, 'Runtime.executionContextDestroyed', { executionContextId: 7 });
+  emit({ tabId: 1, sessionId: 'child-session' }, 'Runtime.executionContextCreated', {
+    context: { id: 8, origin: 'https://outside.test', auxData: { frameId: 'child-frame' } },
+  });
+  emit({ tabId: 1 }, 'Runtime.consoleAPICalled', {
+    executionContextId: 8, type: 'log', args: [{ type: 'string', value: 'main log' }],
+  });
+  emit({ tabId: 1, sessionId: 'child-session' }, 'Runtime.consoleAPICalled', {
+    executionContextId: 8, type: 'log', args: [{ type: 'string', value: 'frame log' }],
+  });
+  emit({ tabId: 1, sessionId: 'child-session' }, 'Runtime.consoleAPICalled', {
+    executionContextId: 9, type: 'log', args: [{ type: 'string', value: 'unknown origin log' }],
+  });
+
+  assert.deepEqual(controller.consoleLogs.map(({ text, sourceOrigin }) => ({ text, sourceOrigin })), [
+    { text: 'main log', sourceOrigin: 'https://example.com' },
+    { text: 'frame log', sourceOrigin: 'https://outside.test' },
+  ]);
+});
+
+test('unattributed OOPIF WebSockets remain in ordinary logs but not MCP observations', async (t) => {
+  const previousChrome = globalThis.chrome;
+  const eventListeners = new Set();
+  globalThis.chrome = {
+    runtime: {},
+    debugger: {
+      attach: async () => {},
+      detach: async () => {},
+      sendCommand: (_target, _method, _params, callback) => callback({}),
+      onEvent: {
+        addListener: (listener) => eventListeners.add(listener),
+        removeListener: (listener) => eventListeners.delete(listener),
+      },
+      onDetach: { addListener() {}, removeListener() {} },
+    },
+  };
+  const controller = new CdpController();
+  t.after(async () => {
+    await controller.endSession();
+    globalThis.chrome = previousChrome;
+  });
+  await controller.beginSession(1);
+  const emit = (source, method, params) => {
+    for (const listener of eventListeners) listener(source, method, params);
+  };
+  controller.cachedSnapshot = { url: 'https://example.com/start' };
+  emit({ tabId: 1 }, 'Target.attachedToTarget', {
+    sessionId: 'child-session',
+    targetInfo: { targetId: 'child-frame', type: 'iframe', url: 'https://example.com/frame' },
+  });
+  emit({ tabId: 1, sessionId: 'child-session' }, 'Page.frameNavigated', {
+    frame: { id: 'child-frame', url: 'https://outside.test/private' },
+  });
+  emit({ tabId: 1, sessionId: 'child-session' }, 'Network.webSocketCreated', {
+    requestId: 'disallowed-socket',
+    url: 'wss://outside.test/private',
+  });
+  emit({ tabId: 1 }, 'Target.attachedToTarget', {
+    sessionId: 'unknown-session',
+    targetInfo: { targetId: 'unknown-frame', type: 'iframe', url: '' },
+  });
+  emit({ tabId: 1, sessionId: 'unknown-session' }, 'Network.webSocketCreated', {
+    requestId: 'unknown-socket',
+    url: 'wss://outside.test/unknown',
+  });
+
+  assert.match(controller.networkDetail(), /wss:\/\/outside\.test\/private/);
+  assert.match(controller.networkDetail(), /wss:\/\/outside\.test\/unknown/);
+  assert.ok(controller.networkLogs.every((row) => !row.sourceOrigin));
+  const loop = new AgentLoop({ cdpController: controller });
+  Object.assign(loop, { mcpAllowedHosts: ['example.com'] });
+  const snapshot = { networkLogs: controller.networkLogs };
+  loop.filterMcpSnapshotLogs(snapshot);
+  assert.deepEqual(snapshot.networkLogs, []);
+});
+
+test('the initial document URL does not establish the source of main-session WebSocket events', async (t) => {
+  const previousChrome = globalThis.chrome;
+  const eventListeners = new Set();
+  globalThis.chrome = {
+    runtime: {},
+    debugger: {
+      attach: async () => {},
+      detach: async () => {},
+      sendCommand: (_target, method, _params, callback) => callback(
+        method === 'Page.getFrameTree'
+          ? { frameTree: { frame: { id: 'main-frame', url: 'https://example.com/start' } } }
+          : {},
+      ),
+      onEvent: {
+        addListener: (listener) => eventListeners.add(listener),
+        removeListener: (listener) => eventListeners.delete(listener),
+      },
+      onDetach: { addListener() {}, removeListener() {} },
+    },
+  };
+  const controller = new CdpController();
+  t.after(async () => {
+    await controller.endSession();
+    globalThis.chrome = previousChrome;
+  });
+  await controller.beginSession(1);
+  assert.equal(controller.cachedSnapshot, null);
+  const emit = (method, params) => {
+    for (const listener of eventListeners) listener({ tabId: 1 }, method, params);
+  };
+  emit('Network.webSocketCreated', { requestId: 'created', url: 'wss://example.com/socket' });
+  emit('Network.webSocketHandshakeResponseReceived', { requestId: 'created', response: { status: 101 } });
+  emit('Network.webSocketWillSendHandshakeRequest', { requestId: 'handshake' });
+
+  const loop = new AgentLoop({ cdpController: controller });
+  Object.assign(loop, { mcpAllowedHosts: ['example.com'] });
+  const snapshot = { networkLogs: controller.networkLogs };
+  loop.filterMcpSnapshotLogs(snapshot);
+
+  assert.match(controller.networkDetail(), /WS 101 wss:\/\/example\.com\/socket$/);
+  assert.doesNotMatch(controller.networkDetail(), /\(closed\)/);
+  emit('Network.webSocketClosed', { requestId: 'created' });
+  assert.match(controller.networkDetail(), /WS 101 wss:\/\/example\.com\/socket \(closed\)/);
+  assert.ok(controller.networkLogs.every((row) => !row.sourceOrigin));
+  assert.deepEqual(snapshot.networkLogs, []);
+});
+
+test('focused document and Enter destination resolve through the focused cross-origin OOPIF', async () => {
+  const controller = new CdpController();
+  const target = { tabId: 1 };
+  const childSession = { sessionId: 'oopif-session', type: 'iframe', frameId: 'child-frame' };
+  const calls = [];
+  controller.withSession = async (_tabId, work) => work(target);
+  controller.frameSessionsFor = () => new Map([[childSession.sessionId, childSession]]);
+  controller.scopeFor = async (scopedTarget) => ({
+    target: scopedTarget,
+    contextId: scopedTarget.sessionId ? 2 : 1,
+  });
+  controller.evaluate = async (scopedTarget) => scopedTarget.sessionId
+    ? { url: 'https://pay.example/checkout', origin: 'https://pay.example' }
+    : { url: 'https://example.com/start', origin: 'https://example.com' };
+  controller.sendCommand = async (scopedTarget, method, params = {}) => {
+    calls.push({ scopedTarget, method, params });
+    if (method === 'Page.getFrameTree') {
+      return scopedTarget.sessionId
+        ? { frameTree: { frame: { id: 'child-frame', url: 'https://pay.example/checkout' } } }
+        : {
+          frameTree: {
+            frame: { id: 'main-frame', url: 'https://example.com/start' },
+            childFrames: [{ frame: { id: 'child-frame', parentId: 'main-frame', url: 'https://pay.example/checkout' } }],
+          },
+        };
+    }
+    if (method === 'Runtime.evaluate') {
+      return { result: { objectId: scopedTarget.sessionId ? 'focused-button' : 'focused-iframe' } };
+    }
+    if (method === 'DOM.describeNode') {
+      return {
+        node: scopedTarget.sessionId
+          ? { nodeName: 'BUTTON', backendNodeId: 22 }
+          : { nodeName: 'IFRAME', backendNodeId: 11 },
+      };
+    }
+    if (method === 'DOM.getFrameOwner') return { backendNodeId: 11 };
+    if (method === 'Runtime.callFunctionOn') return { result: { value: 'https://pay.example/submit' } };
+    return {};
+  };
+
+  assert.deepEqual(await controller.focusedDocumentSource(1), {
+    url: 'https://pay.example/checkout',
+    origin: 'https://pay.example',
+    frameId: 'child-frame',
+    sessionId: 'oopif-session',
+  });
+  assert.equal(await controller.focusedKeyDestination(1, { key: 'Enter' }), 'https://pay.example/submit');
+  assert.ok(calls.some(({ scopedTarget }) => scopedTarget.sessionId === 'oopif-session'));
+});
+test('focusedKeyTarget reads source and activation destination in one focus lookup', async () => {
+  const controller = new CdpController();
+  let focusReads = 0;
+  controller.withSession = (_tabId, run) => run({ tabId: 1 });
+  controller.focusedElementScope = async (target) => {
+    focusReads += 1;
+    return {
+      target,
+      contextId: 7,
+      objectId: 'focused-button',
+      objectGroup: 'focus',
+      node: {},
+      frameId: 'payment-frame',
+      source: { url: 'https://pay.example/checkout', origin: 'https://pay.example' },
+    };
+  };
+  controller.sendCommand = async (_target, method) => method === 'Runtime.callFunctionOn'
+    ? { result: { value: 'https://pay.example/submit' } }
+    : {};
+
+  const focused = await controller.focusedKeyTarget(1, { key: 'Enter' });
+
+  assert.deepEqual(focused, {
+    source: {
+      url: 'https://pay.example/checkout',
+      origin: 'https://pay.example',
+      frameId: 'payment-frame',
+    },
+    destination: 'https://pay.example/submit',
+  });
+  assert.equal(focusReads, 1);
+});
+
+test('pressKey dispatches through the validated OOPIF session', async () => {
+  const controller = new CdpController();
+  const calls = [];
+  controller.withSession = (_tabId, run) => run({ tabId: 1 });
+  controller.sendCommand = async (target, method, params) => {
+    calls.push({ target, method, params });
+    return {};
+  };
+
+  const result = await controller.pressKey(1, {
+    key: 'Enter',
+    beforeInput: async () => ({ ok: true, sessionId: 'payment-session' }),
+  });
+
+  assert.equal(result.ok, true);
+  assert.ok(calls.length > 0);
+  assert.ok(calls.every(({ target }) => target.sessionId === 'payment-session'));
 });
 
 test('external debugger detach notifies the panel once after clearing the session', async (t) => {

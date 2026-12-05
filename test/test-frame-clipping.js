@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { CdpController } from '../extension/agent/cdp-controller.js';
+import { AgentLoop } from '../extension/agent/agent-loop.js';
 
 test('frame owner script context preserves transformed geometry without fallback', async () => {
   const ctl = new CdpController();
@@ -197,3 +198,161 @@ for (const outcome of ['failure', 'timeout', 'ref retry']) {
     assert.deepEqual(snapshot.unreadFrames, parentRead ? undefined : [outerUrl]);
   });
 }
+test('frame element source metadata is retained when child elements are absorbed', () => {
+  const ctl = new CdpController();
+  const snapshot = { interactiveElements: [] };
+  ctl.absorbFrameElements(snapshot, {
+    interactiveElements: [{ ref: 1, tag: 'button', text: 'Child' }],
+  }, null, {
+    frameId: 'frame-1',
+    sessionId: 'frame-session',
+    url: 'https://frame.example/content',
+    origin: 'https://frame.example',
+  });
+  assert.deepEqual(snapshot.interactiveElements, [{
+    ref: 1,
+    tag: 'button',
+    text: 'Child',
+    frameId: 'frame-1',
+    sessionId: 'frame-session',
+    sourceOrigin: 'https://frame.example',
+  }]);
+});
+
+test('MCP read frame filter excludes disallowed child content', async () => {
+  const ctl = new CdpController();
+  ctl.eachChildFrame = async (_target, { filter }, visit) => {
+    const results = [];
+    for (const url of ['https://allowed.test/page', 'https://outside.test/private']) {
+      if (!filter(url)) continue;
+      results.push({ value: await visit({ target: {}, contextId: 1 }, { url }) });
+    }
+    return { results, unread: [], uncertainBlankCount: 0 };
+  };
+  ctl.evaluate = async () => ({ text: 'Allowed frame text' });
+  ctl.frameUrlForScope = async () => 'https://allowed.test/page';
+  const result = await ctl.readFrameTexts({ tabId: 1 }, (url) => url === 'https://allowed.test/page');
+  assert.match(result.text, /Allowed frame text/);
+  assert.doesNotMatch(result.text, /outside\.test|Private/);
+  assert.match(result.notes.join('\n'), /프레임은 읽지 않았습니다/);
+});
+
+test('MCP frame content uses the live document URL after a frame navigation', async () => {
+  const ctl = new CdpController();
+  const allowedUrl = 'https://example.com/start';
+  const previousFrameUrl = 'https://example.com/frame';
+  const currentFrameUrl = 'https://outside.test/private';
+  ctl.eachChildFrame = async (_target, _options, visit) => ({
+    visited: 1,
+    unread: [],
+    frameParents: new Map(),
+    results: [{
+      value: await visit(
+        { target: { tabId: 1 }, contextId: 2 },
+        { frameId: 'frame', sessionId: 'session', url: previousFrameUrl, origin: 'https://example.com' },
+      ),
+    }],
+  });
+  ctl.readSnapshotFrame = async (_target, job) => {
+    job.inner = {
+      url: currentFrameUrl,
+      documentSources: [{ url: currentFrameUrl, origin: 'https://outside.test' }],
+      visibleText: 'Private iframe text',
+      interactiveElements: [{ ref: 2, tag: 'button', text: 'Private button' }],
+    };
+  };
+  const snapshot = {
+    url: allowedUrl,
+    visibleText: 'Allowed page text',
+    documentSources: [{ url: allowedUrl, origin: 'https://example.com' }],
+    interactiveElements: [{ ref: 1, tag: 'button', text: 'Allowed button', sourceOrigin: 'https://example.com' }],
+  };
+  await ctl.collectChildFrames({ tabId: 1 }, snapshot);
+  const loop = new AgentLoop({ cdpController: ctl });
+  Object.assign(loop, { mcpGoal: true, mcpAllowedHosts: ['example.com'] });
+  loop.filterMcpSnapshotSources(snapshot);
+  assert.equal(snapshot.visibleText, 'Allowed page text');
+  assert.deepEqual(snapshot.interactiveElements.map(({ ref }) => ref), [1]);
+  assert.deepEqual(snapshot.documentSources, [{ url: allowedUrl, origin: 'https://example.com' }]);
+});
+test('MCP frame text parts retain their own document sources', async () => {
+  const ctl = new CdpController();
+  const allowedUrl = 'https://example.com/start';
+  const currentFrameUrl = 'https://outside.test/private';
+  ctl.eachChildFrame = async (_target, _options, visit) => ({
+    visited: 1,
+    unread: [],
+    frameParents: new Map(),
+    results: [{
+      value: await visit(
+        { target: { tabId: 1 }, contextId: 2 },
+        { frameId: 'frame', sessionId: 'session', url: currentFrameUrl, origin: 'https://outside.test' },
+      ),
+    }],
+  });
+  ctl.readSnapshotFrame = async (_target, job) => {
+    job.inner = {
+      url: currentFrameUrl,
+      documentSources: [{ url: currentFrameUrl, origin: 'https://outside.test' }],
+      visibleText: 'Private iframe text',
+      interactiveElements: [],
+    };
+  };
+  const snapshot = {
+    url: allowedUrl,
+    visibleText: 'Allowed page text',
+    documentSources: [{ url: allowedUrl, origin: 'https://example.com' }],
+    interactiveElements: [],
+  };
+  await ctl.collectChildFrames({ tabId: 1 }, snapshot);
+
+  assert.deepEqual(snapshot.visibleTextParts.map((part) => part.documentSources), [
+    [{ url: allowedUrl, origin: 'https://example.com' }],
+    [{ url: currentFrameUrl, origin: 'https://outside.test' }],
+  ]);
+  const loop = new AgentLoop({ cdpController: ctl });
+  Object.assign(loop, { mcpGoal: true, mcpAllowedHosts: ['example.com'] });
+  loop.filterMcpSnapshotSources(snapshot);
+  assert.equal(snapshot.visibleText, 'Allowed page text');
+});
+test('MCP filtering removes a text part mixed with a disallowed relaxed-domain frame', async () => {
+  const ctl = new CdpController();
+  const allowedUrl = 'https://example.com/start';
+  const relaxedFrameUrl = 'https://sub.example.com/checkout';
+  const documentSources = [
+    { url: allowedUrl, origin: 'https://example.com' },
+    { url: relaxedFrameUrl, origin: 'https://sub.example.com' },
+  ];
+  ctl.eachChildFrame = async (_target, _options, visit) => ({
+    visited: 1,
+    unread: [],
+    frameParents: new Map(),
+    results: [{
+      value: await visit(
+        { target: { tabId: 1 }, contextId: 2 },
+        { frameId: 'frame', sessionId: 'session', url: relaxedFrameUrl, origin: 'https://sub.example.com' },
+      ),
+    }],
+  });
+  ctl.readSnapshotFrame = async (_target, job) => {
+    job.inner = {
+      url: relaxedFrameUrl,
+      documentSources: [documentSources[1]],
+      visibleText: 'Private iframe text',
+      interactiveElements: [],
+    };
+  };
+  const snapshot = {
+    url: allowedUrl,
+    visibleText: 'Allowed page text\nPrivate iframe text',
+    documentSources,
+    interactiveElements: [],
+  };
+  await ctl.collectChildFrames({ tabId: 1 }, snapshot);
+
+  assert.deepEqual(snapshot.visibleTextParts[0].documentSources, documentSources);
+  const loop = new AgentLoop({ cdpController: ctl });
+  Object.assign(loop, { mcpGoal: true, mcpAllowedHosts: ['example.com'] });
+  loop.filterMcpSnapshotSources(snapshot);
+  assert.equal(snapshot.visibleText, '');
+});
