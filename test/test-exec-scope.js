@@ -9,7 +9,7 @@ import WebSocket from 'ws';
 import { checkAgyStatus, resetAgyStatusCache, ACTION_SCHEMA, BRIDGE_AGENT_NAME, actionSchemaFor, batchActionsFor, buildObservation, buildSessionPreamble, bridgeAgentDefinition, extractAndValidateAction, formatLastActionResult } from '../bridge/agy-client.js';
 import { AgySession } from '../bridge/agy-session.js';
 import { runLocalAction } from '../bridge/local-actions.js';
-import { DRIVE_TYPE_UNCONFIRMED_ERROR, REMOTE_SHARE_ERROR, createDriveTypeLookup, isDirectRemoteShare, linkPointsToRemoteShare, parsePosixMountOutput, parseProcMounts, readDriveType, remoteDriveLetterSet, remoteShareError } from '../bridge/remote-share.js';
+import { DRIVE_TYPE_UNCONFIRMED_ERROR, POSIX_FS_UNCONFIRMED_ERROR, REMOTE_SHARE_ERROR, createDriveTypeLookup, isDirectRemoteShare, linkPointsToRemoteShare, parsePosixMountOutput, parseProcMounts, posixPathError, readDriveType, remoteDriveLetterSet, remoteShareError } from '../bridge/remote-share.js';
 import { armIdleClose, armRunImagesIdle, closeAllSessions, forgetClientRunImages, getAllowedExtensionOrigins, armStandbySession, claimStandbySession, forgetRunImages, rememberRunImages, resetSessionFactory, runImagesFor, sessions, setSessionFactory, startBridge, wss } from '../bridge/server.js';
 import { AgentLoop } from '../extension/agent/agent-loop.js';
 import { BridgeClient } from '../extension/bridge-client.js';
@@ -2351,6 +2351,178 @@ async function testUnconfirmedDriveTypeIsNotTreatedAsLocal() {
   console.log('OK unconfirmed and stale drive types are refused before any file check.');
 }
 
+async function testPosixLocalLookupRefusesRemoteAndUnconfirmedMounts() {
+  console.log('\n[TEST] POSIX local lookup refuses remote and unconfirmed filesystems before I/O...');
+  if (process.platform === 'win32') {
+    console.log('OK Windows skips POSIX mount lookup test.');
+    return;
+  }
+  const mounts = [
+    { mountPoint: '/', fsType: 'ext4', local: true },
+    { mountPoint: '/Volumes/corp-share', fsType: 'smbfs', local: false },
+    { mountPoint: '/mnt/nfs', fsType: 'nfs4', local: false },
+    { mountPoint: '/mnt/unknown', fsType: 'fuse.custom', local: false },
+  ];
+  const posixMountsOf = async () => mounts;
+
+  assert.equal(await posixPathError('/Volumes/corp-share/secret.txt', posixMountsOf), REMOTE_SHARE_ERROR);
+  assert.equal(await posixPathError('/mnt/nfs/export/data.txt', posixMountsOf), REMOTE_SHARE_ERROR);
+  assert.equal(await posixPathError('/mnt/nfs/../tmp/local.txt', posixMountsOf), REMOTE_SHARE_ERROR);
+  assert.equal(await posixPathError('//server/share/secret.txt', posixMountsOf), REMOTE_SHARE_ERROR);
+  assert.equal(await posixPathError('/mnt/unknown/secret.txt', posixMountsOf), POSIX_FS_UNCONFIRMED_ERROR);
+  assert.equal(await posixPathError('/tmp/local.txt', async () => null), POSIX_FS_UNCONFIRMED_ERROR);
+  assert.equal(await posixPathError('/tmp/local.txt', async () => []), POSIX_FS_UNCONFIRMED_ERROR);
+  assert.equal(await posixPathError('/tmp/local.txt', async () => { throw new Error('mount failed'); }), POSIX_FS_UNCONFIRMED_ERROR);
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'posix-remote-lookup-'));
+  const localFile = path.join(dir, 'local.txt');
+  const localDir = path.join(dir, 'sub');
+  const localSubFile = path.join(localDir, 'nested.txt');
+  fs.writeFileSync(localFile, 'local ok');
+  fs.mkdirSync(localDir);
+  fs.writeFileSync(localSubFile, 'nested ok');
+  fs.symlinkSync('/mnt/nfs/secret.txt', path.join(dir, 'to-nfs'));
+  fs.symlinkSync('/Volumes/corp-share', path.join(dir, 'to-smb-dir'));
+  fs.symlinkSync('/mnt/unknown/secret.txt', path.join(dir, 'to-unknown'));
+  fs.symlinkSync(localFile, path.join(dir, 'to-local'));
+
+  const probed = [];
+  const saved = {
+    lstat: fs.promises.lstat,
+    stat: fs.promises.stat,
+    open: fs.promises.open,
+    readFile: fs.promises.readFile,
+    readdir: fs.promises.readdir,
+    realpath: fs.promises.realpath,
+    readlink: fs.promises.readlink,
+  };
+  for (const name of Object.keys(saved)) {
+    fs.promises[name] = async (target, ...args) => {
+      const text = String(target);
+      if (text.startsWith('/Volumes/corp-share') || text.startsWith('/mnt/nfs') || text.startsWith('/mnt/unknown')) {
+        probed.push(`${name} ${text}`);
+        throw new Error(`probed ${name}: ${text}`);
+      }
+      return saved[name](target, ...args);
+    };
+  }
+  try {
+    await assert.rejects(
+      runLocalAction({ action: 'read_file', path: '/mnt/nfs/secret.txt' }, { scope: 'local-read', posixMountsOf }),
+      /remote share/,
+    );
+    await assert.rejects(
+      runLocalAction({ action: 'list_dir', path: '/Volumes/corp-share' }, { scope: 'local-read', posixMountsOf }),
+      /remote share/,
+    );
+    await assert.rejects(
+      runLocalAction({ action: 'read_file', path: '/mnt/nfs/../tmp/local.txt' }, { scope: 'local-read', posixMountsOf }),
+      /remote share/,
+    );
+    await assert.rejects(
+      runLocalAction({ action: 'read_file', path: '/mnt/unknown/secret.txt' }, { scope: 'local-read', posixMountsOf }),
+      /filesystem type could not be confirmed/,
+    );
+    await assert.rejects(
+      runLocalAction({ action: 'list_dir', path: '/mnt/unknown' }, { scope: 'local-read', posixMountsOf }),
+      /filesystem type could not be confirmed/,
+    );
+    await assert.rejects(
+      runLocalAction({ action: 'read_file', path: path.join(dir, 'to-nfs') }, { scope: 'local-read', posixMountsOf }),
+      /remote share/,
+    );
+    await assert.rejects(
+      runLocalAction({ action: 'read_file', path: `${path.join(dir, 'to-smb-dir')}/../local.txt` }, { scope: 'local-read', posixMountsOf }),
+      /remote share/,
+    );
+    await assert.rejects(
+      runLocalAction({ action: 'list_dir', path: path.join(dir, 'to-smb-dir') }, { scope: 'local-read', posixMountsOf }),
+      /remote share/,
+    );
+    await assert.rejects(
+      runLocalAction({ action: 'read_file', path: path.join(dir, 'to-unknown') }, { scope: 'local-read', posixMountsOf }),
+      /filesystem type could not be confirmed/,
+    );
+    assert.equal(probed.length, 0, probed.join('\n'));
+
+    for (const badMounts of [async () => null, async () => { throw new Error('mount timeout'); }]) {
+      const unconfirmedProbed = [];
+      for (const name of Object.keys(saved)) {
+        fs.promises[name] = async (target) => {
+          unconfirmedProbed.push(`${name} ${target}`);
+          throw new Error(`probed ${name}: ${target}`);
+        };
+      }
+      await assert.rejects(
+        runLocalAction({ action: 'read_file', path: localFile }, { scope: 'local-read', posixMountsOf: badMounts }),
+        /filesystem type could not be confirmed/,
+      );
+      await assert.rejects(
+        runLocalAction({ action: 'list_dir', path: dir }, { scope: 'local-read', posixMountsOf: badMounts }),
+        /filesystem type could not be confirmed/,
+      );
+      assert.equal(unconfirmedProbed.length, 0, unconfirmedProbed.join('\n'));
+    }
+
+    for (const [name, fn] of Object.entries(saved)) fs.promises[name] = fn;
+
+    assert.equal(
+      await runLocalAction({ action: 'read_file', path: localFile }, { scope: 'local-read', posixMountsOf }),
+      'local ok',
+    );
+    assert.equal(
+      await runLocalAction({ action: 'read_file', path: path.join(dir, 'to-local') }, { scope: 'local-read', posixMountsOf }),
+      'local ok',
+    );
+    const listing = await runLocalAction({ action: 'list_dir', path: dir }, { scope: 'local-read', posixMountsOf });
+    assert.match(listing, /sub\//);
+    assert.match(listing, /local\.txt/);
+    assert.match(listing, /to-nfs/);
+    assert.doesNotMatch(listing, /to-nfs\//);
+
+    assert.equal(
+      await runLocalAction({ action: 'read_file', path: localFile }, { scope: 'full', posixMountsOf: async () => null }),
+      'local ok',
+    );
+  } finally {
+    for (const [name, fn] of Object.entries(saved)) fs.promises[name] = fn;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  console.log('OK POSIX local lookup refuses remote/unconfirmed mounts before I/O and reads local fixtures.');
+}
+
+async function testPosixSystemInfoSkipsUnconfirmedRoot() {
+  console.log('\n[TEST] POSIX system_info skips root capacity when mount is remote or unknown...');
+  if (process.platform === 'win32') {
+    console.log('OK Windows skips POSIX system_info root test.');
+    return;
+  }
+  const calls = [];
+  const original = fs.promises.statfs;
+  fs.promises.statfs = async (target, ...args) => {
+    calls.push(String(target));
+    return original(target, ...args);
+  };
+  try {
+    const unknown = await runLocalAction(
+      { action: 'system_info' },
+      { scope: 'local-read', posixMountsOf: async () => null },
+    );
+    assert.match(unknown, /not queried; filesystem type unknown/);
+    assert.equal(calls.length, 0, calls.join('\n'));
+
+    const remote = await runLocalAction(
+      { action: 'system_info' },
+      { scope: 'local-read', posixMountsOf: async () => [{ mountPoint: '/', fsType: 'nfs4', local: false }] },
+    );
+    assert.match(remote, /\/ remote share, not queried/);
+    assert.equal(calls.length, 0, calls.join('\n'));
+  } finally {
+    fs.promises.statfs = original;
+  }
+  console.log('OK POSIX system_info skips root capacity when mount is remote or unknown.');
+}
+
 for (const fn of [
   testScopeDefinitions,
   testScopedActionValidation,
@@ -2390,6 +2562,8 @@ for (const fn of [
   testListDirSkipsStatWhenLinkTargetUnknown,
   testSystemInfoSkipsDrivesWhenTypeUnknown,
   testUnconfirmedDriveTypeIsNotTreatedAsLocal,
+  testPosixLocalLookupRefusesRemoteAndUnconfirmedMounts,
+  testPosixSystemInfoSkipsUnconfirmedRoot,
 ]) {
   test(fn.name, (t) => fn(t));
 }
