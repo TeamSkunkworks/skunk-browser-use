@@ -584,3 +584,49 @@ for (const { name, planTokens, decision, queries, total, success, legacyUsage } 
     }
   });
 }
+
+test('incomplete usage without cache totals pauses as budget_unavailable while preserving confirmed fields', async (t) => {
+  const previousChrome = globalThis.chrome;
+  t.after(() => { globalThis.chrome = previousChrome; });
+  const tab = { id: 1, windowId: 1, url: 'https://example.com', title: 'Example', active: true };
+  globalThis.chrome = {
+    tabs: { get: async () => tab, query: async () => [tab], update: async () => tab },
+  };
+  const logs = [];
+  let panelMetrics;
+  const loop = new AgentLoop({
+    cdpController: {
+      async takeSnapshot() {
+        return { url: tab.url, title: tab.title, visibleText: 'Hello', interactiveElements: [] };
+      },
+    },
+    isScheduled: true,
+    maxTokens: 100,
+    onMetrics(metrics) { panelMetrics = metrics; },
+    onStepLog(log) { logs.push(log); },
+  });
+  const result = await loop.start({
+    goal: 'Incomplete usage test',
+    targetTabId: tab.id,
+    vision: false,
+    isScheduled: true,
+    maxTokens: 100,
+    bridgeClient: {
+      async queryAction() {
+        return {
+          success: true,
+          action: { action: 'click', ref: 1 },
+          usage: { inputTokens: 10, uncachedInputTokens: 10, outputTokens: 2, incomplete: true },
+        };
+      },
+      stop() {},
+    },
+  });
+  assert.equal(result.success, false);
+  assert.equal(loop.totalTokens, 0);
+  assert.ok(logs.some((log) => log.action === 'budget_unavailable' && log.reason.includes('CLI가 토큰 사용량을 일부만 보고했습니다.')));
+  const table = metricsTableRows(panelMetrics);
+  assert.equal(table.tokenBreakdowns[0], '미캐시 입력: 10 · 출력: 2');
+  assert.equal(table.foot.at(-1), '–');
+});
+
