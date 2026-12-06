@@ -93,7 +93,7 @@ export function createHistoryView({
     return invalid;
   }
 
-  function exportActions(getThreads, listMode = false) {
+  function exportActions(getThreads, listMode = false, captureArgs = () => []) {
     const actions = element(doc, 'div', 'history-detail-actions');
     const status = element(doc, 'p', 'history-note');
     status.setAttribute('role', 'status');
@@ -103,10 +103,11 @@ export function createHistoryView({
       button.type = 'button';
       button.onclick = async () => {
         if (!confirmExport(t('history.exportConfirm'))) return;
+        const args = captureArgs();
         buttons.forEach((item) => { item.disabled = true; });
         status.textContent = '';
         try {
-          const threads = await getThreads();
+          const threads = await getThreads(...args);
           if (!threads.length) {
             status.textContent = t('history.exportEmpty');
             return;
@@ -150,12 +151,16 @@ export function createHistoryView({
     return index.some((entry) => entry.id === id) ? store.get(id) : null;
   }
 
-  async function listExportThreads() {
+  async function listExportThreads(query, filters) {
     const index = await retainedIndex();
-    return store.readExportThreads(index, searchThreads(index, search.value, currentFilters()));
+    return store.readExportThreads(index, searchThreads(index, query, filters));
   }
 
-  let listExports = exportActions(listExportThreads, true);
+  function captureListExportArgs() {
+    return [search.value, { ...currentFilters(), now: Date.now() }];
+  }
+
+  let listExports = exportActions(listExportThreads, true, captureListExportArgs);
   listView.insertBefore(listExports, list);
 
   function isOpen() {
@@ -509,7 +514,7 @@ export function createHistoryView({
   }
 
   function refreshExportActions() {
-    const nextExports = exportActions(listExportThreads, true);
+    const nextExports = exportActions(listExportThreads, true, captureListExportArgs);
     listExports.replaceWith(nextExports);
     listExports = nextExports;
   }
