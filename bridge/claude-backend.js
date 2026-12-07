@@ -58,9 +58,14 @@ function turnUsage(raw) {
   if (input !== undefined && cacheRead !== undefined && cacheWrite !== undefined) {
     const totalInput = input + cacheRead + cacheWrite;
     if (Number.isSafeInteger(totalInput)) usage.totalInputTokens = totalInput;
+    if (output !== undefined) {
+      const total = totalInput + output;
+      if (Number.isSafeInteger(total)) usage.totalTokens = total;
+    }
   }
-  if (input !== undefined && output !== undefined) usage.totalTokens = input + (cacheWrite ?? 0) + (cacheRead ?? 0) + output;
-  return Object.keys(usage).length ? usage : undefined;
+  if (!Object.keys(usage).length) return undefined;
+  if (usage.totalTokens === undefined) usage.incomplete = true;
+  return usage;
 }
 
 function isToolBlock(type) {

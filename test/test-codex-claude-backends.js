@@ -172,11 +172,43 @@ test('Codex and Claude preserve input usage and report confirmed uncached input 
 test('backend usage omits unavailable cache details instead of reporting zero', async () => {
   const codex = codexBackend.createTransport({ cli: fakeCli([codexTurn('Codex', { input_tokens: 10, output_tokens: 2 })]), cwd });
   const claude = claudeBackend.createTransport({
-    cli: fakeCli([claudeTurn({ result: 'Claude', usage: { input_tokens: 10, output_tokens: 2 } })]),
+    cli: fakeCli([
+      claudeTurn({ result: 'Claude missing cache', usage: { input_tokens: 10, output_tokens: 2 } }),
+      claudeTurn({
+        result: 'Claude null cache',
+        usage: { input_tokens: 10, cache_read_input_tokens: null, cache_creation_input_tokens: null, output_tokens: 2 },
+      }),
+      claudeTurn({
+        result: 'Claude partial null cache',
+        usage: { input_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: null, output_tokens: 2 },
+      }),
+      claudeTurn({
+        result: 'Claude missing output',
+        usage: { input_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+      }),
+      claudeTurn({
+        result: 'Claude explicit zero cache',
+        usage: { input_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 2 },
+      }),
+    ]),
     cwd,
   });
   assert.deepEqual((await codex.request('Request')).usage, { inputTokens: 10, totalInputTokens: 10, outputTokens: 2, totalTokens: 12 });
-  assert.deepEqual((await claude.request('Request')).usage, { inputTokens: 10, uncachedInputTokens: 10, outputTokens: 2, totalTokens: 12 });
+  assert.deepEqual((await claude.request('Missing cache')).usage, {
+    inputTokens: 10, uncachedInputTokens: 10, outputTokens: 2, incomplete: true,
+  });
+  assert.deepEqual((await claude.request('Null cache')).usage, {
+    inputTokens: 10, uncachedInputTokens: 10, outputTokens: 2, incomplete: true,
+  });
+  assert.deepEqual((await claude.request('Partial null cache')).usage, {
+    inputTokens: 10, uncachedInputTokens: 10, cacheReadTokens: 0, outputTokens: 2, incomplete: true,
+  });
+  assert.deepEqual((await claude.request('Missing output')).usage, {
+    inputTokens: 10, uncachedInputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0, totalInputTokens: 10, incomplete: true,
+  });
+  assert.deepEqual((await claude.request('Explicit zero cache')).usage, {
+    inputTokens: 10, uncachedInputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0, totalInputTokens: 10, outputTokens: 2, totalTokens: 12,
+  });
   await codex.close();
   await claude.close();
 });
@@ -651,7 +683,7 @@ test('Claude maps auth failures reported on stdout even without session metadata
   ] }]);
   const transport = claudeBackend.createTransport({ cli, cwd });
   await assert.rejects(transport.request('Prompt'), {
-    code: 'notLoggedIn', usage: { inputTokens: 5, uncachedInputTokens: 5, outputTokens: 2, totalTokens: 7 },
+    code: 'notLoggedIn', usage: { inputTokens: 5, uncachedInputTokens: 5, outputTokens: 2, incomplete: true },
   });
 });
 
