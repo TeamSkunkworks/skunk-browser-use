@@ -750,17 +750,72 @@ test('clicking a pending notification does not clear it twice when pruned later'
   assert.deepEqual(chromeApi.store.scheduledNotificationState.pending, {});
 });
 
-test('prunePending handles legacy pending entries without a notificationId', async () => {
+test('prunePending clears orphaned legacy pending notifications while preserving result and active notifications', async () => {
+  const chromeApi = fakeChrome();
+  const notifier = makeNotifier(chromeApi);
+
+  await notifier.notifyPending({ id: 'modern', title: '최신 예약', occurrenceTimestamp: 2000 });
+  await notifier.notifyResult({ outcome: 'done', title: '완료된 예약', tabId: 42, threadId: 'thread-done' });
+  await notifier.notifyInterrupted({ id: 'interrupted', title: '중단된 예약' });
+  const [modernId, resultId, interruptedId] = chromeApi.created.map(({ id }) => id);
+
+  chromeApi.store.scheduledNotificationState.clickTargets['agy-scheduled:42:legacy'] = {
+    threadId: null,
+    view: 'shortcuts',
+    createdAt: 1000,
+  };
+  chromeApi.store.scheduledNotificationState.pending.legacy = { occurrenceTimestamp: 1000 };
+
+  assert.equal(await notifier.prunePending(new Map([['modern', 2000]])), true);
+  assert.deepEqual(chromeApi.cleared, ['agy-scheduled:42:legacy']);
+  assert.deepEqual(
+    Object.keys(chromeApi.store.scheduledNotificationState.clickTargets).sort(),
+    [modernId, resultId, interruptedId].sort(),
+  );
+  assert.deepEqual(chromeApi.store.scheduledNotificationState.pending, {
+    modern: { occurrenceTimestamp: 2000, notificationId: modernId },
+  });
+});
+
+test('clearPending clears orphaned legacy pending notification while preserving result notifications', async () => {
   const chromeApi = fakeChrome();
   chromeApi.store.scheduledNotificationState = {
-    clickTargets: {},
+    clickTargets: {
+      'agy-scheduled:42:legacy-accepted': { threadId: null, view: 'shortcuts', createdAt: 1000 },
+      'agy-scheduled:42:done': { threadId: 'thread-1', view: null, historyNotice: 'missing', createdAt: 1500 },
+    },
     navigations: {},
     pending: { legacy: { occurrenceTimestamp: 1000 } },
   };
   const notifier = makeNotifier(chromeApi);
 
-  assert.equal(await notifier.prunePending(new Map()), true);
+  assert.equal(await notifier.clearPending('legacy', 1000), true);
+  assert.deepEqual(chromeApi.cleared, ['agy-scheduled:42:legacy-accepted']);
+  assert.deepEqual(Object.keys(chromeApi.store.scheduledNotificationState.clickTargets), ['agy-scheduled:42:done']);
+  assert.deepEqual(chromeApi.store.scheduledNotificationState.pending, {});
+});
+
+test('legacy pending cleanup waits until no unmigrated legacy pending entries remain', async () => {
+  const chromeApi = fakeChrome();
+  chromeApi.store.scheduledNotificationState = {
+    clickTargets: {
+      'agy-scheduled:42:legacy-1': { threadId: null, view: 'shortcuts', createdAt: 1000 },
+      'agy-scheduled:42:legacy-2': { threadId: null, view: 'shortcuts', createdAt: 2000 },
+      'agy-scheduled:42:done': { threadId: 'thread-1', view: null, historyNotice: 'missing', createdAt: 2500 },
+    },
+    navigations: {},
+    pending: {
+      first: { occurrenceTimestamp: 1000 },
+      second: { occurrenceTimestamp: 2000 },
+    },
+  };
+  const notifier = makeNotifier(chromeApi);
+
+  assert.equal(await notifier.clearPending('first', 1000), true);
   assert.deepEqual(chromeApi.cleared, []);
+  assert.equal(await notifier.prunePending(new Map()), true);
+  assert.deepEqual(chromeApi.cleared, ['agy-scheduled:42:legacy-1', 'agy-scheduled:42:legacy-2']);
+  assert.deepEqual(Object.keys(chromeApi.store.scheduledNotificationState.clickTargets), ['agy-scheduled:42:done']);
   assert.deepEqual(chromeApi.store.scheduledNotificationState.pending, {});
 });
 
