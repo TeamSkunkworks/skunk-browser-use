@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { AgentLoop } from '../extension/agent/agent-loop.js';
 import { formatHistoryExport } from '../extension/history-export.js';
-import { setLocale } from '../extension/i18n.js';
+import { createHistoryView } from '../extension/history-view.js';
+import { setLocale, t } from '../extension/i18n.js';
 import { createSecretVault } from '../extension/secret-values.js';
 import {
   HISTORY_INDEX_KEY,
@@ -439,5 +440,437 @@ test('batch export loads retained row details in one body read and marks missing
     [HISTORY_INDEX_VERSION_KEY]: HISTORY_INDEX_VERSION,
     [HISTORY_INDEX_KEY]: [parent, child, missing, excluded, normal].map(summarizeThread),
     ...Object.fromEntries([parent, child, excluded, normal].map((entry) => [threadStorageKey(entry.id), entry])),
+  });
+});
+
+function createHistoryViewHarness(store, { confirmExport = () => true } = {}) {
+  class FakeClassList {
+    constructor(node) {
+      this.node = node;
+      this.set = new Set();
+    }
+    sync() {
+      this.node._className = [...this.set].join(' ');
+    }
+    add(...tokens) {
+      for (const token of tokens) if (token) this.set.add(token);
+      this.sync();
+    }
+    remove(...tokens) {
+      for (const token of tokens) this.set.delete(token);
+      this.sync();
+    }
+    toggle(token, force) {
+      const next = force === undefined ? !this.set.has(token) : Boolean(force);
+      if (next) this.set.add(token);
+      else this.set.delete(token);
+      this.sync();
+      return next;
+    }
+    contains(token) {
+      return this.set.has(token);
+    }
+  }
+
+  class FakeElement {
+    constructor(tagName, ownerDocument) {
+      this.tagName = tagName.toUpperCase();
+      this.ownerDocument = ownerDocument;
+      this.children = [];
+      this.parentElement = null;
+      this.dataset = {};
+      this.attributes = new Map();
+      this.listeners = new Map();
+      this.classList = new FakeClassList(this);
+      this._className = '';
+      this.textContent = '';
+      this.innerHTML = '';
+      this.value = '';
+      this.disabled = false;
+      this.type = '';
+      this.title = '';
+      this.inert = false;
+      this.onclick = null;
+    }
+    get className() {
+      return this._className;
+    }
+    set className(value) {
+      this._className = String(value || '');
+      this.classList.set = new Set(this._className.split(/\s+/).filter(Boolean));
+    }
+    get isConnected() {
+      let cur = this;
+      while (cur.parentElement) cur = cur.parentElement;
+      return cur === doc.root;
+    }
+    setAttribute(name, value) {
+      this.attributes.set(name, String(value));
+    }
+    removeAttribute(name) {
+      this.attributes.delete(name);
+    }
+    getAttribute(name) {
+      return this.attributes.get(name) ?? null;
+    }
+    append(...nodes) {
+      for (const node of nodes) {
+        if (!node) continue;
+        node.parentElement?.removeChild?.(node);
+        node.parentElement = this;
+        this.children.push(node);
+      }
+    }
+    appendChild(node) {
+      this.append(node);
+      return node;
+    }
+    removeChild(node) {
+      const index = this.children.indexOf(node);
+      if (index >= 0) {
+        this.children.splice(index, 1);
+        node.parentElement = null;
+      }
+    }
+    insertBefore(node, ref) {
+      node.parentElement?.removeChild?.(node);
+      node.parentElement = this;
+      const index = ref ? this.children.indexOf(ref) : -1;
+      if (index >= 0) this.children.splice(index, 0, node);
+      else this.children.push(node);
+      return node;
+    }
+    replaceChildren(...nodes) {
+      for (const child of this.children) child.parentElement = null;
+      this.children = [];
+      this.append(...nodes);
+    }
+    replaceWith(node) {
+      if (!this.parentElement) return;
+      const siblings = this.parentElement.children;
+      const index = siblings.indexOf(this);
+      if (index < 0) return;
+      node.parentElement?.removeChild?.(node);
+      node.parentElement = this.parentElement;
+      siblings.splice(index, 1, node);
+      this.parentElement = null;
+    }
+    contains(node) {
+      if (node === this) return true;
+      return this.children.some((child) => child.contains(node));
+    }
+    matches(selector) {
+      if (selector === '.settings:not(.hidden)') {
+        return this.classList.contains('settings') && !this.classList.contains('hidden');
+      }
+      if (selector === 'button[data-outcome]') {
+        return this.tagName === 'BUTTON' && Object.hasOwn(this.dataset, 'outcome');
+      }
+      if (selector === 'button[data-period]') {
+        return this.tagName === 'BUTTON' && Object.hasOwn(this.dataset, 'period');
+      }
+      if (selector.startsWith('.')) {
+        return this.classList.contains(selector.slice(1));
+      }
+      return this.tagName.toLowerCase() === selector.toLowerCase();
+    }
+    closest(selector) {
+      let cur = this;
+      while (cur) {
+        if (cur.matches(selector)) return cur;
+        cur = cur.parentElement;
+      }
+      return null;
+    }
+    querySelectorAll(selector) {
+      const results = [];
+      const visit = (node) => {
+        for (const child of node.children) {
+          if (child.matches(selector)) results.push(child);
+          visit(child);
+        }
+      };
+      visit(this);
+      return results;
+    }
+    querySelector(selector) {
+      return this.querySelectorAll(selector)[0] ?? null;
+    }
+    addEventListener(type, listener) {
+      if (!this.listeners.has(type)) this.listeners.set(type, []);
+      this.listeners.get(type).push(listener);
+    }
+    dispatchEvent(event) {
+      const evt = { target: this, preventDefault() {}, ...event };
+      for (const listener of this.listeners.get(evt.type) || []) listener(evt);
+    }
+    focus() {
+      this.ownerDocument.activeElement = this;
+    }
+    getClientRects() {
+      return [{}];
+    }
+  }
+
+  const doc = {
+    activeElement: null,
+    root: null,
+    createElement(tagName) {
+      return new FakeElement(tagName, doc);
+    },
+    getElementById() {
+      return null;
+    },
+  };
+  const app = doc.createElement('div');
+  doc.root = app;
+  const el = (tag, className = '') => {
+    const node = doc.createElement(tag);
+    if (className) node.className = className;
+    return node;
+  };
+  const drawer = el('aside', 'settings hidden');
+  const title = el('h2');
+  const btnBack = el('button');
+  const btnClear = el('button');
+  const search = el('input');
+  const listView = el('div');
+  const list = el('ul');
+  const openNotice = el('p', 'hidden');
+  const detailView = el('div', 'hidden');
+  const detailScroll = el('div');
+  const opener = el('button');
+  const outcomeFilter = el('div');
+  for (const outcome of ['all', 'done', 'error']) {
+    const chip = el('button');
+    chip.dataset.outcome = outcome;
+    chip.setAttribute('aria-pressed', String(outcome === 'all'));
+    outcomeFilter.appendChild(chip);
+  }
+  const periodFilter = el('div');
+  for (const period of ['all', '7d', '30d', 'custom']) {
+    const chip = el('button');
+    chip.dataset.period = period;
+    chip.setAttribute('aria-pressed', String(period === 'all'));
+    periodFilter.appendChild(chip);
+  }
+  const dateRange = el('div', 'hidden');
+  const dateFrom = el('input');
+  const dateTo = el('input');
+  const dateError = el('p', 'hidden');
+
+  listView.append(list);
+  drawer.append(title, btnBack, btnClear, search, outcomeFilter, periodFilter, dateRange, dateFrom, dateTo, dateError, openNotice, listView, detailView, detailScroll);
+  app.append(opener, drawer);
+
+  const downloads = [];
+  const pendingDownloads = [];
+  const view = createHistoryView({
+    store,
+    elements: {
+      drawer, title, btnBack, btnClear, search, listView, list, openNotice, detailView, detailScroll, opener,
+      outcomeFilter, periodFilter, dateRange, dateFrom, dateTo, dateError,
+    },
+    renderStep: () => el('li'),
+    downloadBlob: (blob, filename) => {
+      const entry = { filename, text: '' };
+      downloads.push(entry);
+      pendingDownloads.push(blob.text().then((text) => { entry.text = text; }));
+    },
+    confirmExport,
+    doc,
+  });
+
+  return {
+    view,
+    search,
+    outcomeFilter,
+    periodFilter,
+    dateFrom,
+    dateTo,
+    listView,
+    downloads,
+    async flushDownloads() {
+      await Promise.all(pendingDownloads.splice(0));
+    },
+    clickChip(container, attr, value) {
+      const target = container.querySelectorAll('button').find((btn) => btn.dataset[attr] === value);
+      container.dispatchEvent({ type: 'click', target });
+    },
+    exportButtons() {
+      return listView.querySelector('.history-detail-actions').querySelectorAll('button');
+    },
+    exportStatus() {
+      return listView.querySelector('.history-detail-actions').querySelector('.history-note');
+    },
+  };
+}
+
+test('createHistoryView export keeps approved search query, outcome, and period filters during delayed storage lookup', async (context) => {
+  setLocale('ko');
+  context.after(() => setLocale('ko'));
+  const now = Date.now();
+  const day = 86_400_000;
+  const makeThread = (id, goal, outcome, updatedAt) => ({
+    id,
+    goal,
+    createdAt: updatedAt - 1000,
+    updatedAt,
+    turns: [{
+      goal,
+      startedAt: updatedAt - 1000,
+      endedAt: updatedAt,
+      durationMs: 1000,
+      outcome,
+      result: `${goal} 결과`,
+      stepCount: 1,
+      steps: [],
+    }],
+  });
+  const matching = makeThread('match_recent', '예약 확인', 'done', now - day);
+  const wrongQuery = makeThread('wrong_query', '쇼핑 검색', 'done', now - day);
+  const wrongOutcome = makeThread('wrong_outcome', '예약 실패', 'error', now - day);
+  const wrongPeriod = makeThread('wrong_period', '예약 이전 기록', 'done', now - 15 * day);
+  const allThreads = [matching, wrongQuery, wrongOutcome, wrongPeriod];
+
+  await withStorage(async (store) => {
+    const harness = createHistoryViewHarness(store);
+    await harness.view.open();
+
+    const applyApprovedFilters = () => {
+      harness.search.value = '예약';
+      harness.search.dispatchEvent({ type: 'input' });
+      harness.clickChip(harness.outcomeFilter, 'outcome', 'done');
+      harness.clickChip(harness.periodFilter, 'period', '7d');
+    };
+
+    const baseGet = globalThis.chrome.storage.local.get;
+    let releaseLookup = null;
+    const gateStorageOnce = () => {
+      let blocked = false;
+      globalThis.chrome.storage.local.get = async (keys) => {
+        let gate = null;
+        if (!blocked) {
+          blocked = true;
+          gate = new Promise((resolve) => { releaseLookup = resolve; });
+        }
+        const result = await baseGet(keys);
+        if (gate) await gate;
+        return result;
+      };
+    };
+
+    applyApprovedFilters();
+    gateStorageOnce();
+    const [mdBtn] = harness.exportButtons();
+    const mdExport = mdBtn.onclick();
+    assert.equal(mdBtn.disabled, true);
+
+    harness.search.value = '';
+    harness.search.dispatchEvent({ type: 'input' });
+    harness.clickChip(harness.outcomeFilter, 'outcome', 'all');
+    harness.clickChip(harness.periodFilter, 'period', 'all');
+    releaseLookup();
+    await mdExport;
+    await harness.flushDownloads();
+
+    assert.equal(harness.downloads.length, 1);
+    assert.match(harness.downloads[0].filename, /\.md$/);
+    assert.match(harness.downloads[0].text, /예약 확인/);
+    assert.doesNotMatch(harness.downloads[0].text, /쇼핑 검색|예약 실패|예약 이전 기록/);
+
+    applyApprovedFilters();
+    const customDate = new Date(matching.createdAt);
+    const yyyy = customDate.getFullYear();
+    const mm = String(customDate.getMonth() + 1).padStart(2, '0');
+    const dd = String(customDate.getDate()).padStart(2, '0');
+    const dayStr = `${yyyy}-${mm}-${dd}`;
+    harness.clickChip(harness.periodFilter, 'period', 'custom');
+    harness.dateFrom.value = dayStr;
+    harness.dateTo.value = dayStr;
+    harness.dateFrom.dispatchEvent({ type: 'change' });
+
+    gateStorageOnce();
+    const [, jsonBtn] = harness.exportButtons();
+    const jsonExport = jsonBtn.onclick();
+    assert.equal(jsonBtn.disabled, true);
+
+    harness.search.value = '';
+    harness.search.dispatchEvent({ type: 'input' });
+    harness.clickChip(harness.outcomeFilter, 'outcome', 'all');
+    harness.clickChip(harness.periodFilter, 'period', 'all');
+    harness.dateFrom.value = '';
+    harness.dateTo.value = '';
+    releaseLookup();
+    await jsonExport;
+    await harness.flushDownloads();
+
+    assert.equal(harness.downloads.length, 2);
+    assert.match(harness.downloads[1].filename, /\.json$/);
+    const exportedIds = JSON.parse(harness.downloads[1].text).threads.map((entry) => entry.id);
+    assert.deepEqual(exportedIds, [matching.id]);
+    harness.view.close();
+  }, {
+    [HISTORY_INDEX_VERSION_KEY]: HISTORY_INDEX_VERSION,
+    [HISTORY_INDEX_KEY]: allThreads.map(summarizeThread),
+    ...Object.fromEntries(allThreads.map((entry) => [threadStorageKey(entry.id), entry])),
+  });
+});
+
+test('createHistoryView export excludes deleted and expired threads even if they matched approved filters', async (context) => {
+  setLocale('ko');
+  context.after(() => setLocale('ko'));
+  const now = Date.now();
+  const day = 86_400_000;
+  const makeThread = (id, goal, updatedAt) => ({
+    id,
+    goal,
+    createdAt: updatedAt - 1000,
+    updatedAt,
+    turns: [{
+      goal,
+      startedAt: updatedAt - 1000,
+      endedAt: updatedAt,
+      durationMs: 1000,
+      outcome: 'done',
+      result: `${goal} 결과`,
+      stepCount: 1,
+      steps: [],
+    }],
+  });
+  const active = makeThread('active', '점검 유지', now - day);
+  const deleted = makeThread('deleted', '점검 삭제', now - day);
+  const expired = makeThread('expired', '점검 만료', now - 40 * day);
+
+  await withStorage(async (store, data) => {
+    const harness = createHistoryViewHarness(store);
+    await harness.view.open();
+    harness.search.value = '점검';
+
+    delete data[threadStorageKey(deleted.id)];
+    data[HISTORY_INDEX_KEY] = data[HISTORY_INDEX_KEY].filter((entry) => entry.id !== deleted.id);
+
+    const [mdBtn, jsonBtn] = harness.exportButtons();
+    await mdBtn.onclick();
+    await jsonBtn.onclick();
+    await harness.flushDownloads();
+
+    assert.equal(harness.downloads.length, 2);
+    assert.match(harness.downloads[0].text, /점검 유지/);
+    assert.doesNotMatch(harness.downloads[0].text, /점검 삭제|점검 만료/);
+    assert.deepEqual(JSON.parse(harness.downloads[1].text).threads.map((entry) => entry.id), [active.id]);
+
+    delete data[threadStorageKey(active.id)];
+    data[HISTORY_INDEX_KEY] = [];
+    await mdBtn.onclick();
+    await harness.flushDownloads();
+    assert.equal(harness.downloads.length, 2);
+    assert.equal(harness.exportStatus().textContent, t('history.exportEmpty'));
+    harness.view.close();
+  }, {
+    historyMaxDays: 30,
+    [HISTORY_INDEX_VERSION_KEY]: HISTORY_INDEX_VERSION,
+    [HISTORY_INDEX_KEY]: [active, deleted, expired].map(summarizeThread),
+    ...Object.fromEntries([active, deleted, expired].map((entry) => [threadStorageKey(entry.id), entry])),
   });
 });
