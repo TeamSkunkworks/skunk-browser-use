@@ -2382,9 +2382,13 @@ async function testPosixLocalLookupRefusesRemoteAndUnconfirmedMounts() {
   fs.mkdirSync(localDir);
   fs.writeFileSync(localSubFile, 'nested ok');
   fs.symlinkSync('/mnt/nfs/secret.txt', path.join(dir, 'to-nfs'));
+  fs.symlinkSync('/mnt/nfs/../tmp/local.txt', path.join(dir, 'to-nfs-dotdot'));
+  fs.symlinkSync(`${'../'.repeat(dir.split('/').filter(Boolean).length)}mnt/nfs/../${localFile.slice(1)}`, path.join(dir, 'to-rel-nfs-dotdot'));
   fs.symlinkSync('/Volumes/corp-share', path.join(dir, 'to-smb-dir'));
   fs.symlinkSync('/mnt/unknown/secret.txt', path.join(dir, 'to-unknown'));
+  fs.symlinkSync('/mnt/unknown/../tmp/local.txt', path.join(dir, 'to-unknown-dotdot'));
   fs.symlinkSync(localFile, path.join(dir, 'to-local'));
+  fs.symlinkSync(dir, path.join(dir, 'to-local-dir'));
 
   const probed = [];
   const saved = {
@@ -2432,6 +2436,18 @@ async function testPosixLocalLookupRefusesRemoteAndUnconfirmedMounts() {
       /remote share/,
     );
     await assert.rejects(
+      runLocalAction({ action: 'read_file', path: path.join(dir, 'to-nfs-dotdot') }, { scope: 'local-read', posixMountsOf }),
+      /remote share/,
+    );
+    await assert.rejects(
+      runLocalAction({ action: 'read_file', path: path.join(dir, 'to-rel-nfs-dotdot') }, { scope: 'local-read', posixMountsOf }),
+      /remote share/,
+    );
+    await assert.rejects(
+      runLocalAction({ action: 'read_file', path: `${path.join(dir, 'to-local-dir')}/${'../'.repeat(dir.split('/').filter(Boolean).length)}mnt/nfs/../${localFile.slice(1)}` }, { scope: 'local-read', posixMountsOf }),
+      /remote share/,
+    );
+    await assert.rejects(
       runLocalAction({ action: 'read_file', path: `${path.join(dir, 'to-smb-dir')}/../local.txt` }, { scope: 'local-read', posixMountsOf }),
       /remote share/,
     );
@@ -2441,6 +2457,10 @@ async function testPosixLocalLookupRefusesRemoteAndUnconfirmedMounts() {
     );
     await assert.rejects(
       runLocalAction({ action: 'read_file', path: path.join(dir, 'to-unknown') }, { scope: 'local-read', posixMountsOf }),
+      /filesystem type could not be confirmed/,
+    );
+    await assert.rejects(
+      runLocalAction({ action: 'read_file', path: path.join(dir, 'to-unknown-dotdot') }, { scope: 'local-read', posixMountsOf }),
       /filesystem type could not be confirmed/,
     );
     assert.equal(probed.length, 0, probed.join('\n'));

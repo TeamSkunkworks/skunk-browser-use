@@ -556,7 +556,7 @@ async function posixComponentsError(value, mounts, depth, seen) {
       if (link.startsWith('\\\\') || /^\/\/[^/]/.test(link)) return REMOTE_SHARE_ERROR;
       const resolved = path.posix.resolve(parent, link);
       if (!resolved.startsWith('/') || /^\/\/[^/]/.test(resolved)) return POSIX_FS_UNCONFIRMED_ERROR;
-      return posixTargetError(path.posix.join(resolved, ...rest), parent, mounts, depth + 1, seen);
+      return posixTargetError(rest.join('/'), resolved, mounts, depth + 1, seen);
     }
     current = next;
   }
@@ -575,6 +575,12 @@ async function posixTargetError(link, parent, mounts, depth, seen) {
   const targetAccess = posixMountEntryAccess(findPosixMount(resolved, mounts));
   if (targetAccess === 'remote') return REMOTE_SHARE_ERROR;
   if (targetAccess !== 'local') return POSIX_FS_UNCONFIRMED_ERROR;
+  const rawTarget = link.startsWith('/') ? link : (parent === '/' ? `/${link}` : `${parent}/${link}`);
+  if (rawTarget !== resolved && !seen.has(rawTarget)) {
+    seen.add(rawTarget);
+    const rawErr = await posixComponentsError(rawTarget, mounts, depth, seen);
+    if (rawErr) return rawErr;
+  }
   if (seen.has(resolved)) return null;
   seen.add(resolved);
   return posixComponentsError(resolved, mounts, depth, seen);
