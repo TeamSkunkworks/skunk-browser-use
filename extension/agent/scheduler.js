@@ -419,8 +419,23 @@ async function persistShortcuts(list) {
 
 function isWithinScheduleWindow(schedule, now) {
   if (schedule.type !== 'interval') return true;
+  if (!validInterval(schedule)) return false;
+  const start = clockMinutes(schedule.startTime);
+  const end = clockMinutes(schedule.endTime);
   const minute = now.getHours() * 60 + now.getMinutes();
-  return validInterval(schedule) && minute >= clockMinutes(schedule.startTime) && minute <= clockMinutes(schedule.endTime);
+  if (minute >= start && minute <= end) return true;
+  const step = schedule.intervalHours * 60;
+  const lastMinutes = start + Math.floor((end - start) / step) * step;
+  const year = now.getFullYear();
+  const month = now.getMonth();
+  const day = now.getDate();
+  const windowStart = new Date(year, month, day, Math.floor(start / 60), start % 60, 0, 0).getTime();
+  const windowEnd = Math.max(
+    new Date(year, month, day, Math.floor(end / 60), end % 60, 59, 999).getTime(),
+    new Date(year, month, day, Math.floor(lastMinutes / 60), lastMinutes % 60, 59, 999).getTime(),
+  );
+  const nowMs = now.getTime();
+  return nowMs >= windowStart && nowMs <= windowEnd;
 }
 
 function dueOccurrence(schedule, now) {
