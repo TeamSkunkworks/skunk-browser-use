@@ -2499,6 +2499,15 @@ async function testPosixLocalLookupRefusesRemoteAndUnconfirmedMounts() {
     assert.match(listing, /local\.txt/);
     assert.match(listing, /to-nfs/);
     assert.doesNotMatch(listing, /to-nfs\//);
+    assert.doesNotMatch(listing, /to-nfs-dotdot\//);
+    assert.doesNotMatch(listing, /to-rel-nfs-dotdot\//);
+    assert.doesNotMatch(listing, /to-unknown-dotdot\//);
+    for (const name of ['to-nfs', 'to-nfs-dotdot', 'to-rel-nfs-dotdot', 'to-smb-dir', 'to-unknown', 'to-unknown-dotdot']) {
+      assert.equal(await linkPointsToRemoteShare(path.join(dir, name), undefined, posixMountsOf), true, name);
+    }
+    assert.equal(await linkPointsToRemoteShare(path.join(dir, 'to-local'), undefined, posixMountsOf), false);
+    assert.equal(await linkPointsToRemoteShare(path.join(dir, 'to-local-dir'), undefined, posixMountsOf), false);
+    assert.equal(await linkPointsToRemoteShare(path.join(dir, 'to-local'), undefined, async () => null), true);
 
     assert.equal(
       await runLocalAction({ action: 'read_file', path: localFile }, { scope: 'full', posixMountsOf: async () => null }),

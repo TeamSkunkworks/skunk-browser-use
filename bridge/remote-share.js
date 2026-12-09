@@ -518,10 +518,6 @@ export async function posixPathAccess(targetPath, posixMountsOf = readPosixMount
   return posixMountEntryAccess(findPosixMount(targetPath, mounts));
 }
 
-async function posixPathIsLocalMount(targetPath, posixMountsOf) {
-  return (await posixPathAccess(targetPath, posixMountsOf)) === 'local';
-}
-
 async function posixComponentsError(value, mounts, depth, seen) {
   const rootAccess = posixMountEntryAccess(findPosixMount('/', mounts));
   if (rootAccess === 'remote') return REMOTE_SHARE_ERROR;
@@ -610,60 +606,16 @@ export async function posixPathError(target, posixMountsOf = readPosixMounts) {
   return posixComponentsError(normalized, mounts, 0, new Set());
 }
 
-async function posixPathHasRemoteLink(resolved, posixMountsOf, depth, seen) {
-  if (!(await posixPathIsLocalMount('/', posixMountsOf))) return true;
-  if (!(await posixPathIsLocalMount(resolved, posixMountsOf))) return true;
-  const parts = resolved.split('/').filter(Boolean);
-  let current = '/';
-  for (let index = 0; index < parts.length; index += 1) {
-    const part = parts[index];
-    const next = current === '/' ? `/${part}` : `${current}/${part}`;
-    if (!(await posixPathIsLocalMount(next, posixMountsOf))) return true;
-    let stats;
-    try {
-      stats = await fs.promises.lstat(next);
-    } catch (err) {
-      if (err.code === 'ENOENT' || err.code === 'ENOTDIR' || err.code === 'ENOTFOUND' || err.code === 'EINVAL') return false;
-      return true;
-    }
-    if (stats.isSymbolicLink()) {
-      let subLink;
-      try {
-        subLink = await fs.promises.readlink(next);
-      } catch {
-        return true;
-      }
-      const subParent = path.posix.dirname(next);
-      if (await posixTargetIsRemote(subLink, subParent, posixMountsOf, depth + 1, seen)) return true;
-      const rest = parts.slice(index + 1);
-      if (rest.length === 0) return false;
-      const subResolved = path.posix.resolve(subParent, subLink);
-      if (!subResolved.startsWith('/') || /^\/\/[^/]/.test(subResolved)) return true;
-      return posixTargetIsRemote(path.posix.join(subResolved, ...rest), subParent, posixMountsOf, depth + 1, seen);
-    }
-    current = next;
-  }
-  return false;
-}
-
-async function posixTargetIsRemote(link, parent, posixMountsOf, depth, seen) {
-  if (depth > LINK_DEPTH_LIMIT) return true;
-  if (typeof link !== 'string' || link.length === 0) return true;
-  if (link.startsWith('\\\\') || /^\/\/[^/]/.test(link)) {
-    return isDirectRemoteShare(link);
-  }
-  if (!path.posix.isAbsolute(parent)) return true;
-  const resolved = path.posix.resolve(parent, link);
-  if (!resolved.startsWith('/') || /^\/\/[^/]/.test(resolved)) return true;
-  if (seen.has(resolved)) return true;
-  seen.add(resolved);
-  return posixPathHasRemoteLink(resolved, posixMountsOf, depth, seen);
-}
-
 export async function linkPointsToRemoteShare(fullPath, driveTypeOf = readDriveType, posixMountsOf = readPosixMounts) {
   const link = await fs.promises.readlink(fullPath);
   if (process.platform !== 'win32' && !isWindowsPath(fullPath)) {
-    return posixTargetIsRemote(link, path.posix.dirname(fullPath), posixMountsOf, 0, new Set());
+    let mounts;
+    try {
+      mounts = await posixMountsOf();
+      return (await posixTargetError(link, path.posix.dirname(fullPath), mounts, 0, new Set())) !== null;
+    } catch {
+      return true;
+    }
   }
   return targetIsRemote(link, path.win32.dirname(fullPath), driveTypeOf, 0, new Set());
 }
