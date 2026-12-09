@@ -665,3 +665,111 @@ test('interactive waiting notification opens the panel without a history thread'
     message: { type: 'OPEN_SCHEDULED_HISTORY', threadId: null, view: 'chat' },
   }]);
 });
+
+test('prunePending clears removed occurrence notification and click target while keeping other pending and same-tab result notifications', async () => {
+  const chromeApi = fakeChrome();
+  const posted = [];
+  const notifier = makeNotifier(chromeApi, {
+    postToReadyPanels: (tabId, message) => {
+      posted.push({ tabId, message });
+      return true;
+    },
+  });
+
+  await notifier.notifyPending({ id: 'first', title: '첫 번째 예약', occurrenceTimestamp: 1000 });
+  await notifier.notifyPending({ id: 'second', title: '두 번째 예약', occurrenceTimestamp: 2000 });
+  await notifier.notifyResult({ outcome: 'done', title: '완료된 예약', tabId: 42, threadId: 'thread-done' });
+
+  const [pendingFirstId, pendingSecondId, resultId] = chromeApi.created.map(({ id }) => id);
+  assert.equal(await notifier.prunePending(new Map([['second', 2000]])), true);
+
+  assert.deepEqual(chromeApi.cleared, [pendingFirstId]);
+  assert.deepEqual(Object.keys(chromeApi.store.scheduledNotificationState.clickTargets), [pendingSecondId, resultId]);
+  assert.equal(await notifier.onNotificationClicked(pendingFirstId), false);
+  assert.equal(posted.length, 0);
+
+  assert.equal(await notifier.onNotificationClicked(pendingSecondId), true);
+  assert.equal(await notifier.onNotificationClicked(resultId), true);
+  assert.deepEqual(posted, [
+    { tabId: 42, message: { type: 'OPEN_SCHEDULED_HISTORY', threadId: null, view: 'shortcuts' } },
+    { tabId: 42, message: { type: 'OPEN_SCHEDULED_HISTORY', threadId: 'thread-done', historyNotice: 'missing' } },
+  ]);
+});
+
+test('clearPending removes only the accepted occurrence notification and click target', async () => {
+  const chromeApi = fakeChrome();
+  const posted = [];
+  const notifier = makeNotifier(chromeApi, {
+    postToReadyPanels: (tabId, message) => {
+      posted.push({ tabId, message });
+      return true;
+    },
+  });
+
+  await notifier.notifyPending({ id: 'accepted', title: '수락된 예약', occurrenceTimestamp: 1000 });
+  await notifier.notifyPending({ id: 'other', title: '다른 예약', occurrenceTimestamp: 2000 });
+  await notifier.notifyResult({ outcome: 'done', title: '완료 알림', tabId: 42, threadId: 'thread-1' });
+
+  const [acceptedId, otherId, resultId] = chromeApi.created.map(({ id }) => id);
+  assert.equal(await notifier.clearPending('accepted', 9999), false);
+  assert.equal(await notifier.clearPending('missing', 1000), false);
+  assert.deepEqual(chromeApi.cleared, []);
+
+  assert.equal(await notifier.clearPending('accepted', 1000), true);
+  assert.deepEqual(chromeApi.cleared, [acceptedId]);
+  assert.deepEqual(Object.keys(chromeApi.store.scheduledNotificationState.clickTargets), [otherId, resultId]);
+  assert.equal(Object.hasOwn(chromeApi.store.scheduledNotificationState.pending, 'accepted'), false);
+  assert.equal(await notifier.onNotificationClicked(acceptedId), false);
+  assert.equal(posted.length, 0);
+});
+
+test('notifyPending replacing an occurrence clears the superseded notification and click target', async () => {
+  const chromeApi = fakeChrome();
+  const notifier = makeNotifier(chromeApi);
+
+  await notifier.notifyPending({ id: 'daily', title: '데일리 요약', occurrenceTimestamp: 1000 });
+  const firstId = chromeApi.created[0].id;
+  await notifier.notifyPending({ id: 'daily', title: '데일리 요약', occurrenceTimestamp: 2000 });
+  const secondId = chromeApi.created[1].id;
+
+  assert.deepEqual(chromeApi.cleared, [firstId]);
+  assert.deepEqual(Object.keys(chromeApi.store.scheduledNotificationState.clickTargets), [secondId]);
+  assert.equal(chromeApi.store.scheduledNotificationState.pending.daily.notificationId, secondId);
+});
+
+test('clicking a pending notification does not clear it twice when pruned later', async () => {
+  const chromeApi = fakeChrome();
+  const notifier = makeNotifier(chromeApi);
+
+  await notifier.notifyPending({ id: 'daily', title: '데일리 요약', occurrenceTimestamp: 1000 });
+  const pendingId = chromeApi.created[0].id;
+
+  assert.equal(await notifier.onNotificationClicked(pendingId), true);
+  assert.equal(await notifier.prunePending(new Map()), true);
+  assert.deepEqual(chromeApi.cleared, [pendingId]);
+  assert.deepEqual(chromeApi.store.scheduledNotificationState.pending, {});
+});
+
+test('legacy pending entries without notificationId keep their notifications and click targets when dropped', async () => {
+  const chromeApi = fakeChrome();
+  chromeApi.store.scheduledNotificationState = {
+    clickTargets: {
+      'agy-scheduled:42:legacy': { threadId: null, view: 'shortcuts', createdAt: 1000 },
+      'agy-scheduled:42:interrupted': { threadId: null, view: 'shortcuts', createdAt: 1500 },
+      'agy-scheduled:42:done': { threadId: 'thread-1', view: null, historyNotice: 'missing', createdAt: 2000 },
+    },
+    navigations: {},
+    pending: { legacy: { occurrenceTimestamp: 1000 }, other: { occurrenceTimestamp: 3000 } },
+  };
+  const notifier = makeNotifier(chromeApi);
+
+  assert.equal(await notifier.clearPending('legacy', 1000), true);
+  assert.equal(await notifier.prunePending(new Map()), true);
+  assert.deepEqual(chromeApi.cleared, []);
+  assert.deepEqual(Object.keys(chromeApi.store.scheduledNotificationState.clickTargets), [
+    'agy-scheduled:42:legacy',
+    'agy-scheduled:42:interrupted',
+    'agy-scheduled:42:done',
+  ]);
+  assert.deepEqual(chromeApi.store.scheduledNotificationState.pending, {});
+});

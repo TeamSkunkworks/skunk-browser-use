@@ -534,7 +534,11 @@ async function checkSchedules() {
       }
       const hadPanels = dispatcher.hasPanels();
       const accepted = await dispatcher.dispatch(item);
-      if (!accepted && !hadPanels && await scheduler.validateScheduledOccurrence(item)
+      if (accepted) {
+        await notifier.clearPending(item.id, item.occurrenceTimestamp).catch((err) => {
+          console.warn('[Notifications] Pending notification cleanup failed:', err?.message);
+        });
+      } else if (!hadPanels && await scheduler.validateScheduledOccurrence(item)
         && !(await chrome.runtime.getContexts({ contextTypes: ['SIDE_PANEL'] })).length
         && !dispatcher.hasPanels()) {
         await notifier.notifyPending(item);

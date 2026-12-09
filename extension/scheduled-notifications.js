@@ -198,15 +198,35 @@ export function createScheduledNotifications({
     });
   }
 
+  async function dropPendingEntry(state, id) {
+    const entry = state.pending[id];
+    if (!entry) return false;
+    delete state.pending[id];
+    if (entry.notificationId) {
+      delete state.clickTargets[entry.notificationId];
+      await clearNotification(entry.notificationId);
+    }
+    return true;
+  }
+
   function prunePending(occurrences) {
-    return mutate((state) => {
+    return mutate(async (state) => {
       let changed = false;
       for (const [id, entry] of Object.entries(state.pending)) {
         if (occurrences.get(id) === entry.occurrenceTimestamp) continue;
-        delete state.pending[id];
+        await dropPendingEntry(state, id);
         changed = true;
       }
       return changed;
+    });
+  }
+
+  function clearPending(shortcutId, occurrenceTimestamp) {
+    const occurrence = positiveInteger(occurrenceTimestamp);
+    if (!shortcutId || occurrence == null) return Promise.resolve(false);
+    return mutate(async (state) => {
+      if (state.pending[shortcutId]?.occurrenceTimestamp !== occurrence) return false;
+      return dropPendingEntry(state, shortcutId);
     });
   }
 
@@ -220,9 +240,10 @@ export function createScheduledNotifications({
       return await mutate(async (state) => {
         if (state.pending[item.id]?.occurrenceTimestamp === occurrence) return false;
         await show(id, PENDING_TITLE, message);
+        await dropPendingEntry(state, item.id);
         const createdAt = now();
         state.clickTargets[id] = { threadId: null, view: 'shortcuts', createdAt };
-        state.pending[item.id] = { occurrenceTimestamp: occurrence };
+        state.pending[item.id] = { occurrenceTimestamp: occurrence, notificationId: id };
         return true;
       });
     } catch (err) {
@@ -308,6 +329,9 @@ export function createScheduledNotifications({
     const target = await mutate((state) => {
       const found = state.clickTargets[notificationId] ?? null;
       delete state.clickTargets[notificationId];
+      for (const entry of Object.values(state.pending)) {
+        if (entry?.notificationId === notificationId) entry.notificationId = null;
+      }
       return found;
     });
     await clearNotification(notificationId);
@@ -348,6 +372,7 @@ export function createScheduledNotifications({
 
   return {
     prunePending,
+    clearPending,
     notifyPending,
     notifyResult,
     notifyInterrupted,
