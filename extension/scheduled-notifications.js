@@ -147,15 +147,13 @@ export function createScheduledNotifications({
     return stored?.[INTERACTIVE_NOTIFICATIONS_SETTING] === true;
   }
 
-  function publishResult({ title, body, tabId, threadId, view = null, historyNotice, watchResult, interrupted = false }) {
+  function publishResult({ title, body, tabId, threadId, view = null, historyNotice, watchResult }) {
     const id = notificationIdFor(tabId);
     return mutate(async (state) => {
       if (watchResult && tabId != null && !(await chromeApi.tabs.get(tabId).catch(() => null))) return false;
       await show(id, title, body);
       state.clickTargets[id] = watchResult
         ? { watchResult, createdAt: now() }
-        : interrupted
-        ? { threadId, view, historyNotice, interrupted: true, createdAt: now() }
         : { threadId, view, historyNotice, createdAt: now() };
       return true;
     });
@@ -200,31 +198,6 @@ export function createScheduledNotifications({
     });
   }
 
-  function isLegacyPendingTarget(target) {
-    return Boolean(
-      target
-      && target.threadId === null
-      && target.view === 'shortcuts'
-      && !target.historyNotice
-      && !target.watchResult
-      && !target.interrupted,
-    );
-  }
-
-  async function clearOrphanedLegacyPendingTargets(state) {
-    if (Object.values(state.pending).some((entry) => entry && entry.notificationId === undefined)) return;
-    const activeIds = new Set(
-      Object.values(state.pending)
-        .map((entry) => entry?.notificationId)
-        .filter(Boolean),
-    );
-    for (const [notificationId, target] of Object.entries(state.clickTargets)) {
-      if (activeIds.has(notificationId) || !isLegacyPendingTarget(target)) continue;
-      delete state.clickTargets[notificationId];
-      await clearNotification(notificationId);
-    }
-  }
-
   async function dropPendingEntry(state, id) {
     const entry = state.pending[id];
     if (!entry) return false;
@@ -232,8 +205,6 @@ export function createScheduledNotifications({
     if (entry.notificationId) {
       delete state.clickTargets[entry.notificationId];
       await clearNotification(entry.notificationId);
-    } else if (entry.notificationId === undefined) {
-      await clearOrphanedLegacyPendingTargets(state);
     }
     return true;
   }
@@ -319,7 +290,7 @@ export function createScheduledNotifications({
       const title = '예약 실행 결과를 확인해 주세요';
       const body = `${displayTitle(record.title)} · 실행 여부가 불분명해 자동으로 다시 실행하지 않았습니다`;
       const tabId = await activeTabId();
-      return await publishResult({ title, body, tabId, threadId: null, view: 'shortcuts', interrupted: true });
+      return await publishResult({ title, body, tabId, threadId: null, view: 'shortcuts' });
     } catch (err) {
       console.warn('[Notifications] Interrupted run notification failed:', err?.message);
       return false;
