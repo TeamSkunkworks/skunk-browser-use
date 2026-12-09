@@ -7375,6 +7375,26 @@ run('격리 월드: 페이지가 getBoundingClientRect·querySelector·elementFr
 const tableRows = (detail) => detail.split('\n').slice(1).map((line) => line.split('\t'));
 const endsTable = (detail) => / end(\n|$)/.test(detail.split('\n')[0]);
 
+run('표 추출: 숨은 셀 문구를 제외하고 빈 셀의 위치를 유지한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`<table>
+<thead><tr><th>상품</th><th>메모</th><th>재고</th><th>가격</th></tr></thead>
+<tbody>
+<tr><td>사과<span hidden>보조 문구</span></td><td><span hidden>숨은 메모</span></td><td></td><td>1,000</td></tr>
+<tr><td>배</td><td>입고 예정</td><td>3</td><td>2,000</td></tr>
+</tbody>
+</table>`);
+    const result = await ctl.extractTable(TAB_ID, { format: 'json' });
+    assert.equal(result.ok, true, JSON.stringify(result));
+    const expected = {
+      headers: ['상품', '메모', '재고', '가격'],
+      rows: [['사과', '', '', '1,000'], ['배', '입고 예정', '3', '2,000']],
+    };
+    assert.deepStrictEqual(JSON.parse(result.detail.slice(result.detail.indexOf('\n') + 1)), expected);
+    assert.equal(result.download.exact, true);
+    assert.deepStrictEqual(JSON.parse(result.download.body), expected);
+  }));
+
 run('표 추출: 숨김·inert·presentation 표는 건너뛰고 보이는 표를 고른다', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await page.setContent(`<main>
