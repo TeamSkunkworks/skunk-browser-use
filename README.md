@@ -211,7 +211,7 @@ CLI에 보낸 메시지와 추론을 콘솔에서 보려면 `npm start` 대신 `
 | `AGY_BRIDGE_TOKEN` | 자동 생성 | 공유 토큰. 지정하면 토큰 파일보다 우선합니다. |
 | `AGY_EXTENSION_ID` | `nefibgmnajbbgfafiohbgiekcdfocaci` | 브리지가 `/token`과 CORS를 허용할 확장 프로그램 ID 목록(쉼표로 구분). 지정하면 기본값 대신 이 목록만 허용합니다. 확장을 포크하거나 `manifest.json`의 `key`가 다른 빌드를 로드했을 때 그 빌드의 ID를 넣어야 토큰을 자동으로 받습니다. |
 | `AGY_BRIDGE_DEV` | 꺼짐 | `1` 또는 `true`이면 지원용 dev 로그를 남깁니다. 지연, 토큰, 오류 유형, 버전과 단계·시도 같은 실행 구분 정보만 기록하고, 목표·페이지 본문·추론 문장·입력값은 넣지 않습니다. `npm run dev`가 이 값을 켭니다. |
-| `AGY_BRIDGE_DEV_LOG` | 비어 있음 | 지원용 JSONL 경로. 지정하지 않으면 파일로 저장하지 않습니다. 비용과 연결 문제를 볼 때 이 파일을 공유할 수 있습니다. 이 변경 전에 같은 경로에 쌓인 파일에는 원문이 남아 있을 수 있으니, 공유하기 전에 지우거나 옮기세요. |
+| `AGY_BRIDGE_DEV_LOG` | 비어 있음 | 지원용 JSONL 경로. 지정하지 않으면 파일로 저장하지 않습니다. 비용과 연결 문제를 볼 때 이 파일을 공유할 수 있습니다. 이전 버전에서 쌓인 로그와 `.1` 회전본에는 페이지 경로나 원문이 남아 있을 수 있습니다. 공유용 로그가 필요하면 새 경로를 지정해 다시 수집하세요. |
 | `AGY_BRIDGE_DEV_RAW` | 꺼짐 | `1` 또는 `true`이면 목표·관찰·추론·액션 원문을 콘솔과 별도 파일에 남깁니다. `AGY_BRIDGE_DEV`가 꺼져 있으면 기록하지 않습니다. |
 | `AGY_BRIDGE_DEV_RAW_LOG` | 지원 로그가 `이름.jsonl`이면 `이름.raw.jsonl` | 원문 JSONL 경로. 지원 로그와 같은 파일이면(Windows 대소문자 차이, 심볼릭·하드 링크 포함) 원문을 섞지 않고 `이름.raw.jsonl`로 분리합니다. 분리해도 같은 파일이거나 권한을 현재 사용자만 읽도록 제한하지 못하면 원문을 쓰지 않습니다. 제한은 내용을 쓰기 전에 이 파일과 `<경로>.1` 회전본에 적용합니다. Windows에서는 상속을 끄고 현재 사용자와 `SYSTEM`만 남기며, 그 외에는 소유자 읽기/쓰기(`0600`)로 맞춥니다. |
 | `AGY_BRIDGE_DEV_LOG_MAX_BYTES` | `20971520` (20MiB) | 지원 로그와 원문 로그가 각각 이 바이트를 넘으면 해당 파일을 `<경로>.1`로 옮기고 새 파일에 이어 씁니다. 이전 `.1` 파일은 덮어씁니다. 파일을 옮기지 못하면 기존 파일에 계속 기록하며, 한 항목이 상한보다 크면 해당 항목은 통째로 기록합니다. 원문 로그의 회전본에도 같은 제한 권한을 적용하고, 그 제한에 실패하면 회전을 되돌리거나 회전본을 지운 뒤 그 항목은 쓰지 않습니다. |
@@ -265,7 +265,7 @@ Codex가 응답·추론 이외의 도구 이벤트를 보내면 브리지는 그
 npm run dev
 ```
 
-`npm run dev`는 `bridge/dev.env`의 `AGY_BRIDGE_DEV=1`과 `AGY_BRIDGE_DEV_LOG=bridge/dev.log.jsonl` 설정을 읽어 브리지를 실행합니다. 기본 기록은 지원용 로그입니다. 콘솔의 `[Bridge][dev]` 줄에는 종류와 단계만 나오고, `bridge/dev.log.jsonl`에는 지연·토큰·오류 유형·버전과 실행을 구분하는 정보만 쌓입니다. 목표, 관찰 본문, 추론 문장, 입력값은 이 파일에 넣지 않습니다. 주소는 http(s)의 호스트와 경로만 남기고, 다른 스킴과 잘못된 주소는 뺍니다. `npm start`와 `npm run bridge`는 성공 턴의 요약 한 줄(`[Bridge] Step N: ...`), 실패 사유(`[Bridge] Step N failed: ...`), 중지(`[Bridge] Step N aborted`), 세션 재기동(`[Bridge] Reviving agy session ...`)만 남깁니다. 원문이 필요할 때는 `AGY_BRIDGE_DEV_RAW=1`을 켭니다. 그때는 아래 표의 본문이 콘솔과 `bridge/dev.log.raw.jsonl`에 함께 남고, 그 파일과 회전본은 현재 사용자만 읽을 수 있습니다. 같은 파일이면 원문을 분리하고, 권한을 제한하지 못하면 원문을 쓰지 않습니다.
+`npm run dev`는 `bridge/dev.env`의 `AGY_BRIDGE_DEV=1`과 `AGY_BRIDGE_DEV_LOG=bridge/dev.log.jsonl` 설정을 읽어 브리지를 실행합니다. 기본 기록은 지원용 로그입니다. 콘솔의 `[Bridge][dev]` 줄에는 종류와 단계만 나오고, `bridge/dev.log.jsonl`에는 지연·토큰·오류 유형·버전과 실행을 구분하는 정보만 쌓입니다. 목표, 관찰 본문, 추론 문장, 입력값은 이 파일에 넣지 않습니다. 이동 주소는 HTTP(S)의 스킴·호스트·포트만 남기고, 다른 스킴과 잘못된 주소는 뺍니다. `npm start`와 `npm run bridge`는 성공 턴의 요약 한 줄(`[Bridge] Step N: ...`), 실패 사유(`[Bridge] Step N failed: ...`), 중지(`[Bridge] Step N aborted`), 세션 재기동(`[Bridge] Reviving agy session ...`)만 남깁니다. 원문이 필요할 때는 `AGY_BRIDGE_DEV_RAW=1`을 켭니다. 그때는 아래 표의 본문이 콘솔과 `bridge/dev.log.raw.jsonl`에 함께 남고, 그 파일과 회전본은 현재 사용자만 읽을 수 있습니다. 같은 파일이면 원문을 분리하고, 권한을 제한하지 못하면 원문을 쓰지 않습니다.
 
 | 로그 | 내용 |
 | --- | --- |
@@ -280,7 +280,7 @@ npm run dev
 - 원문 모드를 켜면 관찰의 페이지 내용과 입력칸의 실제 값이 원문 파일에 들어갑니다. 개발할 때만 켜고, 그 파일은 공유하지 마세요. 지원 로그에는 그 내용이 들어가지 않습니다. 공유 토큰은 어느 로그에도 남지 않고, 원문에 섞인 제어 문자는 `\x1b`처럼 이스케이프해서 출력합니다.
 - 같은 추론 텍스트는 `action_result.reasoning`으로 확장에 전달되어 패널의 **생각 과정**에 액션의 `reason`과 함께 표시됩니다. 이 값은 dev 모드와 상관없이 채워집니다.
 - `agy` 1.3.3(Gemini 모델)에서는 스트림에 추론 문장을 싣지 않고 `thinking_tokens` 수치만 줬습니다. 1.4.2에서 같은 동작인지는 재확인하지 않았습니다. 이때는 `agy reasoning not streamed (thinking N tokens)` 한 줄만 남고 `reasoning`은 빈 문자열입니다. 추론 문장은 `step_type`에 `think`·`reason`·`thought`가 들어간 스트림 이벤트(또는 `thinking`·`reasoning`·`thought` 필드)로 오면 자동으로 모아 로그와 패널에 넣습니다.
-- 모델에 보내는 관찰과 그 관찰을 기록한 원문 로그의 현재 페이지 주소에는 쿼리 문자열, `#` 뒤의 조각, URL에 포함된 사용자 이름과 비밀번호를 남기지 않습니다. 지원 로그의 이동 주소도 같은 규칙으로 스킴·호스트·경로만 남깁니다. 브라우저와 브리지는 관찰이 달라졌는지 비교하고 정책을 확인할 때 원래 주소를 사용합니다.
+- 모델에 보내는 관찰과 그 관찰을 기록한 원문 로그의 현재 페이지 주소에는 쿼리 문자열, `#` 뒤의 조각, URL에 포함된 사용자 이름과 비밀번호를 남기지 않습니다. 이동 액션의 전체 주소가 로컬 진단에 필요하면 `AGY_BRIDGE_DEV_RAW=1`을 켜고 원문 로그의 `action` 기록을 확인하세요. 지원 로그는 원문 모드를 켜도 이동 주소의 경로를 기록하지 않습니다. 브라우저와 브리지는 관찰이 달라졌는지 비교하고 정책을 확인할 때 원래 주소를 사용합니다.
 - 지원 로그의 각 줄은 `ts`, `runId`, `step`, `attempt`, `kind`, `versions`(`bridge`·`extension`·`node`)를 가집니다. 액션·오류·질의 시도에는 `usage`와 `timings`가 붙고, 오류와 거부에는 메시지 대신 `errorType`만 남습니다. 액션 `data`에는 동작 이름과 ref·좌표 같은 식별 값만 남기고 `text`·`reason`·`message`·`key`·`code`·`command` 같은 입력값은 빼니다. 지원 로그에는 `text` 필드가 없습니다.
 - `AGY_BRIDGE_DEV_RAW=1`이면 원문 파일에 기존처럼 `text` 또는 `data`가 들어갑니다. `kind`는 `stdin.preamble`·`stdin.goal`·`stdin.observation`·`stdin.retry`·`reasoning`·`action`·`rejected`·`error`입니다. 프리앰블은 원문 파일의 첫 기록에만 본문(`text`)을 남기고, 이후 같은 내용에는 `hash`와 `length`만 남기며 본문(`omitted: true`)을 생략합니다.
 
