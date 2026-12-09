@@ -8,7 +8,7 @@ import { StringDecoder } from 'string_decoder';
 import { killProcessTree } from './agy-client.js';
 import { clampInt, clipText } from '../extension/agent/page-tools.js';
 import { localActionsFor, normalizeExecScope } from '../extension/agent/exec-scope.js';
-import { assertLocalLookupPath, createDriveTypeLookup, createPosixMountLookup, linkPointsToRemoteShare, remoteDriveLetterSet } from './remote-share.js';
+import { assertLocalLookupPath, createDriveTypeLookup, createPosixMountLookup, linkPointsToRemoteShare, posixPathAccess, remoteDriveLetterSet } from './remote-share.js';
 
 const SECRET_TOKEN_FILE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'secret.token');
 const SECRET_TOKEN_DIR = path.dirname(SECRET_TOKEN_FILE);
@@ -53,9 +53,20 @@ function formatUptime(seconds) {
 }
 
 async function driveLines(lookup) {
-  const roots = process.platform === 'win32'
-    ? Array.from({ length: DRIVE_LETTER_COUNT }, (_, index) => `${String.fromCharCode(DRIVE_LETTER_START + index)}:\\`)
-    : ['/'];
+  if (process.platform !== 'win32') {
+    if (lookup) {
+      const access = await posixPathAccess('/', lookup.posixMountsOf);
+      if (access === 'remote') return ['  / remote share, not queried'];
+      if (access !== 'local') return ['  not queried; filesystem type unknown'];
+    }
+    try {
+      const stats = await fs.promises.statfs('/');
+      return [`  / ${formatBytes(stats.bavail * stats.bsize)} free of ${formatBytes(stats.blocks * stats.bsize)}`];
+    } catch {
+      return ['  (none)'];
+    }
+  }
+  const roots = Array.from({ length: DRIVE_LETTER_COUNT }, (_, index) => `${String.fromCharCode(DRIVE_LETTER_START + index)}:\\`);
   const remoteLetters = lookup ? await remoteDriveLetterSet(lookup.driveTypeOf) : null;
   if (lookup && remoteLetters == null) return ['  not queried; drive type unknown'];
   const lines = [];

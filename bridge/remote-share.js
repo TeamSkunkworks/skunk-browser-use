@@ -81,6 +81,7 @@ const LINUX_LOCAL_FS_TYPES = new Set([
 
 export const REMOTE_SHARE_ERROR = 'path is a remote share; local lookup does not access network files';
 export const DRIVE_TYPE_UNCONFIRMED_ERROR = 'drive type could not be confirmed; local lookup does not access the path. Use the full scope to read it.';
+export const POSIX_FS_UNCONFIRMED_ERROR = 'filesystem type could not be confirmed; local lookup does not access the path. Use the full scope to read it.';
 
 const DRIVE_TYPE_COMMAND = [
   "$code = '[DllImport(\"kernel32.dll\", CharSet=CharSet.Unicode)] public static extern uint GetDriveType(string lpRootPathName);'",
@@ -382,7 +383,12 @@ async function pathComponentsHaveRemoteLink(value, driveTypeOf, depth, seen) {
 }
 
 export async function assertLocalLookupPath(target, lookup = {}) {
-  if (process.platform !== 'win32') return;
+  if (process.platform !== 'win32') {
+    const posixMountsOf = lookup.posixMountsOf || readPosixMounts;
+    const reason = await posixPathError(target, posixMountsOf);
+    if (reason) throw new Error(reason);
+    return;
+  }
   const driveTypeOf = lookup.driveTypeOf || readDriveType;
   const reason = await remoteShareError(target, driveTypeOf);
   if (reason) throw new Error(reason);
@@ -478,14 +484,8 @@ export async function readPosixMounts(loadMounts = loadPosixMounts) {
   return createPosixMountLookup(loadMounts)();
 }
 
-async function posixPathIsLocalMount(targetPath, posixMountsOf) {
-  let mounts;
-  try {
-    mounts = await posixMountsOf();
-  } catch {
-    return false;
-  }
-  if (!Array.isArray(mounts) || mounts.length === 0) return false;
+function findPosixMount(targetPath, mounts) {
+  if (!Array.isArray(mounts) || mounts.length === 0) return null;
   let best = null;
   for (const entry of mounts) {
     if (!entry || typeof entry.mountPoint !== 'string') continue;
@@ -497,62 +497,125 @@ async function posixPathIsLocalMount(targetPath, posixMountsOf) {
       }
     }
   }
-  return Boolean(best && best.local);
+  return best;
 }
 
-async function posixPathHasRemoteLink(resolved, posixMountsOf, depth, seen) {
-  if (!(await posixPathIsLocalMount('/', posixMountsOf))) return true;
-  const parts = resolved.split('/').filter(Boolean);
+function posixMountEntryAccess(entry) {
+  if (!entry) return 'unknown';
+  const fsType = String(entry.fsType || '').toLowerCase();
+  if (POSIX_REMOTE_FS_TYPES.has(fsType)) return 'remote';
+  if (entry.local) return 'local';
+  return 'unknown';
+}
+
+export async function posixPathAccess(targetPath, posixMountsOf = readPosixMounts) {
+  let mounts;
+  try {
+    mounts = await posixMountsOf();
+  } catch {
+    return 'unknown';
+  }
+  return posixMountEntryAccess(findPosixMount(targetPath, mounts));
+}
+
+async function posixComponentsError(value, mounts, depth, seen) {
+  const rootAccess = posixMountEntryAccess(findPosixMount('/', mounts));
+  if (rootAccess === 'remote') return REMOTE_SHARE_ERROR;
+  if (rootAccess !== 'local') return POSIX_FS_UNCONFIRMED_ERROR;
+  const parts = value.split('/').filter(Boolean);
   let current = '/';
   for (let index = 0; index < parts.length; index += 1) {
     const part = parts[index];
+    if (part === '.') continue;
+    if (part === '..') {
+      if (current.length > 1) current = path.posix.dirname(current);
+      continue;
+    }
     const next = current === '/' ? `/${part}` : `${current}/${part}`;
-    if (!(await posixPathIsLocalMount(next, posixMountsOf))) return true;
+    const access = posixMountEntryAccess(findPosixMount(next, mounts));
+    if (access === 'remote') return REMOTE_SHARE_ERROR;
+    if (access !== 'local') return POSIX_FS_UNCONFIRMED_ERROR;
     let stats;
     try {
       stats = await fs.promises.lstat(next);
     } catch (err) {
-      if (err.code === 'ENOENT' || err.code === 'ENOTDIR' || err.code === 'ENOTFOUND' || err.code === 'EINVAL') return false;
-      return true;
+      if (err.code === 'ENOENT' || err.code === 'ENOTDIR' || err.code === 'ENOTFOUND' || err.code === 'EINVAL') return null;
+      throw err;
     }
     if (stats.isSymbolicLink()) {
-      let subLink;
-      try {
-        subLink = await fs.promises.readlink(next);
-      } catch {
-        return true;
-      }
-      const subParent = path.posix.dirname(next);
-      if (await posixTargetIsRemote(subLink, subParent, posixMountsOf, depth + 1, seen)) return true;
+      const link = await fs.promises.readlink(next);
+      const parent = path.posix.dirname(next);
+      const err = await posixTargetError(link, parent, mounts, depth + 1, seen);
+      if (err) return err;
       const rest = parts.slice(index + 1);
-      if (rest.length === 0) return false;
-      const subResolved = path.posix.resolve(subParent, subLink);
-      if (!subResolved.startsWith('/') || /^\/\/[^/]/.test(subResolved)) return true;
-      return posixTargetIsRemote(path.posix.join(subResolved, ...rest), subParent, posixMountsOf, depth + 1, seen);
+      if (rest.length === 0) return null;
+      if (link.startsWith('\\\\') || /^\/\/[^/]/.test(link)) return REMOTE_SHARE_ERROR;
+      const resolved = path.posix.resolve(parent, link);
+      if (!resolved.startsWith('/') || /^\/\/[^/]/.test(resolved)) return POSIX_FS_UNCONFIRMED_ERROR;
+      return posixTargetError(rest.join('/'), resolved, mounts, depth + 1, seen);
     }
     current = next;
   }
-  return false;
+  return null;
 }
 
-async function posixTargetIsRemote(link, parent, posixMountsOf, depth, seen) {
-  if (depth > LINK_DEPTH_LIMIT) return true;
-  if (typeof link !== 'string' || link.length === 0) return true;
+async function posixTargetError(link, parent, mounts, depth, seen) {
+  if (depth > LINK_DEPTH_LIMIT) return REMOTE_SHARE_ERROR;
+  if (typeof link !== 'string' || link.length === 0) return POSIX_FS_UNCONFIRMED_ERROR;
   if (link.startsWith('\\\\') || /^\/\/[^/]/.test(link)) {
-    return isDirectRemoteShare(link);
+    return isDirectRemoteShare(link) ? REMOTE_SHARE_ERROR : POSIX_FS_UNCONFIRMED_ERROR;
   }
-  if (!path.posix.isAbsolute(parent)) return true;
+  if (!path.posix.isAbsolute(parent)) return POSIX_FS_UNCONFIRMED_ERROR;
   const resolved = path.posix.resolve(parent, link);
-  if (!resolved.startsWith('/') || /^\/\/[^/]/.test(resolved)) return true;
-  if (seen.has(resolved)) return true;
+  if (!resolved.startsWith('/') || /^\/\/[^/]/.test(resolved)) return POSIX_FS_UNCONFIRMED_ERROR;
+  const targetAccess = posixMountEntryAccess(findPosixMount(resolved, mounts));
+  if (targetAccess === 'remote') return REMOTE_SHARE_ERROR;
+  if (targetAccess !== 'local') return POSIX_FS_UNCONFIRMED_ERROR;
+  const rawTarget = link.startsWith('/') ? link : (parent === '/' ? `/${link}` : `${parent}/${link}`);
+  if (rawTarget !== resolved && !seen.has(rawTarget)) {
+    seen.add(rawTarget);
+    const rawErr = await posixComponentsError(rawTarget, mounts, depth, seen);
+    if (rawErr) return rawErr;
+  }
+  if (seen.has(resolved)) return null;
   seen.add(resolved);
-  return posixPathHasRemoteLink(resolved, posixMountsOf, depth, seen);
+  return posixComponentsError(resolved, mounts, depth, seen);
+}
+
+export async function posixPathError(target, posixMountsOf = readPosixMounts) {
+  const raw = String(target ?? '');
+  if (raw.startsWith('\\\\') || /^\/\/[^/]/.test(raw)) {
+    if (isDirectRemoteShare(raw)) return REMOTE_SHARE_ERROR;
+  }
+  let mounts;
+  try {
+    mounts = await posixMountsOf();
+  } catch {
+    return POSIX_FS_UNCONFIRMED_ERROR;
+  }
+  if (!Array.isArray(mounts) || mounts.length === 0) return POSIX_FS_UNCONFIRMED_ERROR;
+  const normalized = path.posix.normalize(raw);
+  if (!normalized.startsWith('/') || /^\/\/[^/]/.test(normalized)) return POSIX_FS_UNCONFIRMED_ERROR;
+  const access = posixMountEntryAccess(findPosixMount(normalized, mounts));
+  if (access === 'remote') return REMOTE_SHARE_ERROR;
+  if (access !== 'local') return POSIX_FS_UNCONFIRMED_ERROR;
+  const seen = new Set();
+  const rawErr = await posixComponentsError(raw, mounts, 0, seen);
+  if (rawErr) return rawErr;
+  if (raw === normalized) return null;
+  return posixComponentsError(normalized, mounts, 0, new Set());
 }
 
 export async function linkPointsToRemoteShare(fullPath, driveTypeOf = readDriveType, posixMountsOf = readPosixMounts) {
   const link = await fs.promises.readlink(fullPath);
   if (process.platform !== 'win32' && !isWindowsPath(fullPath)) {
-    return posixTargetIsRemote(link, path.posix.dirname(fullPath), posixMountsOf, 0, new Set());
+    let mounts;
+    try {
+      mounts = await posixMountsOf();
+      return (await posixTargetError(link, path.posix.dirname(fullPath), mounts, 0, new Set())) !== null;
+    } catch {
+      return true;
+    }
   }
   return targetIsRemote(link, path.win32.dirname(fullPath), driveTypeOf, 0, new Set());
 }
