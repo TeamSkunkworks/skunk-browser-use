@@ -7,7 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import WebSocket from 'ws';
-import { closeAllSessions, resetSessionFactory, restrictTokenFile, setSessionFactory, startBridge, WS_MAX_PAYLOAD_BYTES, wss } from '../bridge/server.js';
+import { closeAllSessions, loadSharedToken, resetSessionFactory, restrictTokenFile, setSessionFactory, startBridge, WS_MAX_PAYLOAD_BYTES, wss } from '../bridge/server.js';
 import {
   completeMcpResult,
   dispatchMcpTool,
@@ -241,7 +241,7 @@ test('restrictTokenFile removes group and other permissions on POSIX', { skip: p
   try {
     fs.writeFileSync(file, 'token');
     fs.chmodSync(file, 0o644);
-    restrictTokenFile(file);
+    assert.equal(restrictTokenFile(file), true);
     assert.equal(fs.statSync(file).mode & 0o777, 0o600);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -253,11 +253,134 @@ test('restrictTokenFile removes inherited access on Windows and keeps the curren
   const file = path.join(dir, 'secret.token');
   fs.writeFileSync(file, 'agy-test-token-value-0000');
   try {
-    restrictTokenFile(file);
+    assert.equal(restrictTokenFile(file), true);
     const acl = spawnSync('icacls', [file], { encoding: 'utf8', windowsHide: true }).stdout;
     assert.doesNotMatch(acl, /\(I\)/);
     assert.match(acl, new RegExp(os.userInfo().username, 'i'));
   } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function windowsAclEntries(file) {
+  const acl = spawnSync('icacls', [file], { encoding: 'utf8', windowsHide: true }).stdout;
+  const principals = [];
+  for (const line of acl.split(/\r?\n/)) {
+    let text = line.trim();
+    if (!text) continue;
+    if (text.toLowerCase().startsWith(file.toLowerCase())) text = text.slice(file.length).trim();
+    const match = text.match(/^(.*):(?:\([^)]+\))+$/);
+    if (match) principals.push(match[1]);
+  }
+  return { acl, principals };
+}
+
+test('restrictTokenFile removes explicit Everyone access and loadSharedToken keeps the token', { skip: process.platform !== 'win32' }, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-acl-extra-'));
+  const file = path.join(dir, 'secret.token');
+  const token = 'agy-explicit-everyone-token';
+  fs.writeFileSync(file, token);
+  try {
+    const grant = spawnSync('icacls', [file, '/grant', 'Everyone:R', '/grant', 'BUILTIN\\Administrators:R'], { encoding: 'utf8', windowsHide: true });
+    assert.equal(grant.status, 0);
+    assert.match(windowsAclEntries(file).acl, /Everyone:\(R\)/i);
+    assert.equal(restrictTokenFile(file), true);
+    const { acl, principals } = windowsAclEntries(file);
+    const username = os.userInfo().username.toLowerCase();
+    assert.doesNotMatch(acl, /\(I\)/);
+    assert.equal(principals.some((principal) => /everyone|모든 사람|administrators|관리자/i.test(principal)), false);
+    assert.ok(principals.some((principal) => principal.split('\\').pop().toLowerCase() === username));
+    assert.ok(principals.every((principal) => {
+      const tail = principal.split('\\').pop().toLowerCase();
+      return tail === username || tail === 'system';
+    }));
+    assert.equal(loadSharedToken(file), token);
+    assert.equal(fs.readFileSync(file, 'utf8').trim(), token);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('loadSharedToken returns an already secured Windows token unchanged', { skip: process.platform !== 'win32' }, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-acl-safe-'));
+  const file = path.join(dir, 'secret.token');
+  const token = 'agy-already-safe-token-00';
+  fs.writeFileSync(file, token);
+  try {
+    assert.equal(restrictTokenFile(file), true);
+    const before = fs.readFileSync(file);
+    assert.equal(loadSharedToken(file), token);
+    assert.deepEqual(fs.readFileSync(file), before);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('loadSharedToken creates and restricts a missing Windows token file', { skip: process.platform !== 'win32' }, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-acl-new-'));
+  const file = path.join(dir, 'secret.token');
+  try {
+    assert.equal(fs.existsSync(file), false);
+    const token = loadSharedToken(file);
+    assert.match(token, /^agy-[0-9a-f]{48}$/);
+    assert.equal(fs.readFileSync(file, 'utf8').trim(), token);
+    const { acl, principals } = windowsAclEntries(file);
+    const username = os.userInfo().username.toLowerCase();
+    assert.doesNotMatch(acl, /\(I\)/);
+    assert.ok(principals.some((principal) => principal.split('\\').pop().toLowerCase() === username));
+    assert.ok(principals.every((principal) => {
+      const tail = principal.split('\\').pop().toLowerCase();
+      return tail === username || tail === 'system';
+    }));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('loadSharedToken does not use or overwrite a token file that cannot be secured', { skip: process.platform !== 'win32' }, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-acl-fail-'));
+  const file = path.join(dir, 'secret.token');
+  const token = 'agy-unverified-token-value';
+  fs.writeFileSync(file, token);
+  const before = fs.readFileSync(file);
+  const warnings = [];
+  const originalWarn = console.warn;
+  console.warn = (...args) => warnings.push(args.join(' '));
+  try {
+    const loaded = loadSharedToken(file, { restrict: () => false });
+    assert.notEqual(loaded, token);
+    assert.match(loaded, /^agy-[0-9a-f]{48}$/);
+    assert.deepEqual(fs.readFileSync(file), before);
+    const warning = warnings.join('\n');
+    assert.match(warning, /bridge\/secret\.token/);
+    assert.match(warning, /remove extra ACEs or delete the file and restart/i);
+    assert.equal(warning.includes(token), false);
+    assert.equal(warning.includes(loaded), false);
+  } finally {
+    console.warn = originalWarn;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('loadSharedToken does not return a new token whose file could not be secured', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-acl-new-fail-'));
+  const file = path.join(dir, 'secret.token');
+  const warnings = [];
+  const originalWarn = console.warn;
+  console.warn = (...args) => warnings.push(args.join(' '));
+  try {
+    assert.equal(fs.existsSync(file), false);
+    const loaded = loadSharedToken(file, { restrict: () => false });
+    assert.match(loaded, /^agy-[0-9a-f]{48}$/);
+    if (fs.existsSync(file)) {
+      assert.equal(fs.readFileSync(file, 'utf8').includes(loaded), false);
+    }
+    const warning = warnings.join('\n');
+    assert.match(warning, /bridge\/secret\.token/);
+    assert.match(warning, /remove extra ACEs or delete the file and restart/i);
+    assert.equal(warning.includes(loaded), false);
+  } finally {
+    console.warn = originalWarn;
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

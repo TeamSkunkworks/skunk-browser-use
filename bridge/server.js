@@ -29,16 +29,108 @@ const HOST = process.env.AGY_BRIDGE_HOST || '127.0.0.1';
 const PORT = parseInt(process.env.AGY_BRIDGE_PORT || '8765', 10);
 const TOKEN_FILE = path.join(__dirname, 'secret.token');
 
-export function getOrCreateSharedToken() {
-  if (process.env.AGY_BRIDGE_TOKEN) {
-    return process.env.AGY_BRIDGE_TOKEN.trim();
+function runIcacls(args) {
+  const result = spawnSync('icacls', args, { encoding: 'utf8', windowsHide: true });
+  if (result.error || result.status !== 0) {
+    throw new Error((result.stderr || result.stdout || result.error?.message || 'icacls failed').trim());
   }
+  return result.stdout || '';
+}
 
+function parseIcaclsEntries(stdout, file) {
+  const entries = [];
+  const fileKey = file.toLowerCase();
+  const quotedKey = `"${file}"`.toLowerCase();
+  for (const line of stdout.split(/\r?\n/)) {
+    let text = line.trim();
+    if (!text) continue;
+    const lower = text.toLowerCase();
+    if (lower.startsWith(quotedKey)) text = text.slice(quotedKey.length).trim();
+    else if (lower.startsWith(fileKey)) text = text.slice(file.length).trim();
+    const match = text.match(/^(.*):((?:\([^)]+\))+)$/);
+    if (!match) continue;
+    entries.push({
+      principal: match[1].trim(),
+      inherited: match[2].includes('(I)'),
+    });
+  }
+  return entries;
+}
+
+function principalTail(principal) {
+  const parts = principal.split('\\');
+  return parts[parts.length - 1];
+}
+
+function principalsMatch(left, right) {
+  return left.localeCompare(right, undefined, { sensitivity: 'accent' }) === 0;
+}
+
+function isSystemPrincipal(principal) {
+  return principalsMatch(principalTail(principal), 'SYSTEM') || principalsMatch(principal, 'S-1-5-18');
+}
+
+function isCurrentUserPrincipal(principal, username, whoamiName) {
+  if (whoamiName && principalsMatch(principal, whoamiName)) return true;
+  return principalsMatch(principalTail(principal), username);
+}
+
+function isAllowedTokenPrincipal(principal, username, whoamiName) {
+  return isSystemPrincipal(principal) || isCurrentUserPrincipal(principal, username, whoamiName);
+}
+
+function currentWindowsUser() {
+  const username = os.userInfo().username;
+  const result = spawnSync('whoami', [], { encoding: 'utf8', windowsHide: true });
+  const whoamiName = result.status === 0 ? (result.stdout || '').trim() : '';
+  return { username, whoamiName };
+}
+
+function windowsTokenAclIsRestricted(file, username, whoamiName) {
+  const entries = parseIcaclsEntries(runIcacls([file]), file);
+  if (entries.length === 0) return false;
+  if (entries.some((entry) => entry.inherited)) return false;
+  if (entries.some((entry) => !isAllowedTokenPrincipal(entry.principal, username, whoamiName))) return false;
+  if (!entries.some((entry) => isCurrentUserPrincipal(entry.principal, username, whoamiName))) return false;
+  if (!entries.some((entry) => isSystemPrincipal(entry.principal))) return false;
+  return true;
+}
+
+function restrictWindowsTokenFile(file) {
+  const { username, whoamiName } = currentWindowsUser();
+  const grantUser = whoamiName || username;
+  runIcacls([file, '/inheritance:r']);
+  const extras = [...new Set(
+    parseIcaclsEntries(runIcacls([file]), file)
+      .map((entry) => entry.principal)
+      .filter((principal) => !isAllowedTokenPrincipal(principal, username, whoamiName)),
+  )];
+  if (extras.length > 0) {
+    runIcacls([file, ...extras.flatMap((principal) => ['/remove', principal])]);
+  }
+  runIcacls([file, '/grant:r', `${grantUser}:F`, '/grant:r', 'SYSTEM:F']);
+  if (!windowsTokenAclIsRestricted(file, username, whoamiName)) {
+    throw new Error('token file ACL still grants another principal');
+  }
+  return true;
+}
+
+export function loadSharedToken(file, options = {}) {
+  const restrict = options.restrict || restrictTokenFile;
   try {
-    if (fs.existsSync(TOKEN_FILE)) {
-      const saved = fs.readFileSync(TOKEN_FILE, 'utf8').trim();
+    if (fs.existsSync(file)) {
+      const saved = fs.readFileSync(file, 'utf8').trim();
       if (saved.length >= 16) {
-        restrictTokenFile(TOKEN_FILE);
+        let secured = false;
+        try {
+          secured = restrict(file) === true;
+        } catch {
+          secured = false;
+        }
+        if (!secured) {
+          console.warn('Could not secure bridge/secret.token. Recovery: remove extra ACEs or delete the file and restart.');
+          return 'agy-' + crypto.randomBytes(24).toString('hex');
+        }
         return saved;
       }
     }
@@ -48,26 +140,45 @@ export function getOrCreateSharedToken() {
 
   const token = 'agy-' + crypto.randomBytes(24).toString('hex');
   try {
-    fs.writeFileSync(TOKEN_FILE, token, { encoding: 'utf8', mode: 0o600 });
-    restrictTokenFile(TOKEN_FILE);
+    fs.writeFileSync(file, token, { encoding: 'utf8', mode: 0o600 });
   } catch (err) {
     console.warn('Could not persist secret.token file:', err.message);
+    return token;
+  }
+  let secured = false;
+  try {
+    secured = restrict(file) === true;
+  } catch {
+    secured = false;
+  }
+  if (!secured) {
+    try {
+      if (fs.readFileSync(file, 'utf8') === token) fs.unlinkSync(file);
+    } catch {
+    }
+    console.warn('Could not secure bridge/secret.token. Recovery: remove extra ACEs or delete the file and restart.');
+    return 'agy-' + crypto.randomBytes(24).toString('hex');
   }
   return token;
+}
+
+export function getOrCreateSharedToken() {
+  if (process.env.AGY_BRIDGE_TOKEN) {
+    return process.env.AGY_BRIDGE_TOKEN.trim();
+  }
+  return loadSharedToken(TOKEN_FILE);
 }
 
 export function restrictTokenFile(file) {
   try {
     if (process.platform !== 'win32') {
       if ((fs.statSync(file).mode & 0o077) !== 0) fs.chmodSync(file, 0o600);
-      return;
+      return (fs.statSync(file).mode & 0o077) === 0;
     }
-    const principals = [...new Set([os.userInfo().username, 'SYSTEM'])];
-    const grants = principals.flatMap((principal) => ['/grant:r', `${principal}:F`]);
-    const result = spawnSync('icacls', [file, '/inheritance:r', ...grants], { encoding: 'utf8', windowsHide: true });
-    if (result.status !== 0) throw new Error((result.stderr || result.stdout || 'icacls failed').trim());
+    return restrictWindowsTokenFile(file);
   } catch (err) {
     console.warn('Could not restrict secret.token permissions:', err.message);
+    return false;
   }
 }
 
