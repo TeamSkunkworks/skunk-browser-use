@@ -756,3 +756,16 @@ test('row context is clipped on a token boundary and records an adjacent word', 
     await browser.close();
   }
 });
+
+test('buildReplayScript matches row context case-sensitively', async () => {
+  const script = replayScript({ kind: 'in', text: '주문 abc123' });
+  const { replayActions } = await loadReplay(script);
+  await withOrdersPage(`
+    <table>
+      <tr><td>주문 ABC123</td><td><button id="upper" type="button">상세 보기</button></td></tr>
+    </table>
+  `, async (page) => {
+    await assert.rejects(replayActions(page), /rows: 0/);
+    assert.deepEqual(await clickedButtonIds(page), []);
+  });
+});

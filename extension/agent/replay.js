@@ -201,7 +201,7 @@ function rowHasTextExpr(text, head, tail) {
   const escape = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const body = text.split(/ +/).filter(Boolean).map(escape).join('\\s*');
   const source = `(?<![\\p{L}\\p{N}_])(?:${escape(head)}${body}${escape(tail)})(?![\\p{L}\\p{N}_])`;
-  return `new RegExp(${JSON.stringify(source)}, 'iu')`;
+  return `new RegExp(${JSON.stringify(source)}, 'u')`;
 }
 
 function scopeGuard(index, scopeExpr, noun, target) {
