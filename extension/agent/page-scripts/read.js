@@ -628,6 +628,8 @@ export function buildFindSearchScript() {
       if (submissionMethod(form) !== 'get') return null;
       const fieldName = field.getAttribute && field.getAttribute('name');
       if (!fieldName) return null;
+      const directionName = field.getAttribute && field.getAttribute('dirname');
+      if (directionName != null) return null;
       const controls = form.elements ? Array.from(form.elements) : [];
       if (controls.some((control) => controlChangesRequest(control, field))) return null;
       if (imageSubmitters(form).some((control) => control !== field && submitterChangesRequest(control))) return null;

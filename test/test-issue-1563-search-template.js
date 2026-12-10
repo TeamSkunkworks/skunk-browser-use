@@ -149,6 +149,36 @@ test('find_search advertises a GET template only when it matches a real submit',
     assert.equal(imageButtonSearch.template, imageButtonSubmit.pageUrl.replaceAll(probe, '{query}'));
     assert.equal(imageButtonSearch.template, 'https://cdn.example/search?q={query}');
 
+    const direction = await browser.newPage();
+    await direction.setContent(pageHtml(`
+      <form id="find" action="/search" method="get">
+        <input type="search" name="q" dirname="q.dir" data-agy-ref="23" aria-label="Direction search">
+        <button type="submit">Search</button>
+      </form>
+    `));
+    const directionSearch = await findSearch(direction);
+    assert.equal(directionSearch.template, '');
+    assert.equal(directionSearch.templateFrom, '');
+    assert.equal(directionSearch.fields[0].ref, 23);
+    await direction.locator('#find [name="q"]').fill(probe);
+    const directionSubmit = await clickSubmit(direction, '#find button');
+    assert.equal(directionSubmit.pageUrl, 'https://cdn.example/search?q=probevalue&q.dir=ltr');
+
+    const blankDirection = await browser.newPage();
+    await blankDirection.setContent(pageHtml(`
+      <form id="find" action="/search" method="get">
+        <input type="search" name="q" dirname="" data-agy-ref="24" aria-label="Blank direction">
+        <button type="submit">Search</button>
+      </form>
+    `));
+    const blankDirectionSearch = await findSearch(blankDirection);
+    assert.equal(blankDirectionSearch.template, '');
+    assert.equal(blankDirectionSearch.templateFrom, '');
+    assert.equal(blankDirectionSearch.fields[0].ref, 24);
+    await blankDirection.locator('#find [name="q"]').fill(probe);
+    const blankDirectionSubmit = await clickSubmit(blankDirection, '#find button');
+    assert.equal(blankDirectionSubmit.pageUrl, 'https://cdn.example/search?q=probevalue&=ltr');
+
     const secret = await browser.newPage();
     await secret.setContent(pageHtml(`
       <form id="password" action="find" method="get">
