@@ -2156,6 +2156,59 @@ run('좁은 패널: 전송 버튼이 보이고 클릭하여 요청을 보낼 수
   }),
 );
 
+for (const [locale, runLabel, forceLabel] of [
+  ['ko', '연결 진단', '강제 확인'],
+  ['en', 'Run check', 'Force check'],
+]) {
+  run(`좁은 패널: ${locale} 연결 진단 버튼을 읽고 마우스와 키보드로 실행할 수 있다`, () => {
+    const checks = [];
+    return openSidepanel({ bridge: recordStatusChecks(checks), storage: { uiLocale: locale } }, async (page) => {
+      await waitForReady(page);
+      await page.evaluate(() => document.fonts.ready);
+      const regular = page.getByRole('button', { name: runLabel, exact: true });
+      const forced = page.getByRole('button', { name: forceLabel, exact: true });
+
+      for (const width of [200, 240, 280]) {
+        await page.setViewportSize({ width, height: 800 });
+        await page.click('#btnOpenSettings');
+        checks.length = 0;
+
+        for (const button of [regular, forced]) {
+          const fits = await button.evaluate((element) => {
+            const bounds = element.getBoundingClientRect();
+            const row = element.parentElement.getBoundingClientRect();
+            const label = document.createRange();
+            label.selectNodeContents(element);
+            const text = label.getBoundingClientRect();
+            return bounds.left >= row.left && bounds.right <= Math.min(row.right, innerWidth)
+              && text.left >= bounds.left && text.right <= bounds.right;
+          });
+          assert.ok(fits, `${width}px에서 ${await button.innerText()} 버튼이나 이름이 잘립니다`);
+          await button.click();
+          await page.waitForSelector('#btnRunDiagnostics:enabled', { timeout: WAIT_MS });
+          await page.locator('#diagResult').waitFor({ timeout: WAIT_MS });
+        }
+
+        const advanced = page.locator('#advancedConnection summary');
+        await advanced.focus();
+        await page.keyboard.press('Tab');
+        assert.ok(await regular.evaluate((button) => button === document.activeElement));
+        await page.keyboard.press('Tab');
+        assert.ok(await forced.evaluate((button) => button === document.activeElement));
+        await page.keyboard.press('Space');
+        await page.waitForSelector('#btnRunDiagnosticsForce:enabled', { timeout: WAIT_MS });
+
+        await advanced.focus();
+        await page.keyboard.press('Tab');
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('#btnRunDiagnostics:enabled', { timeout: WAIT_MS });
+        assert.deepStrictEqual(checks.map(({ force }) => force === true), [false, true, true, false]);
+        await page.click('#btnCloseSettings');
+      }
+    });
+  });
+}
+
 run('좁은 패널: 표는 단어와 가격을 보존하며 가로 스크롤하고 문단과 코드는 기존 표시를 유지한다', () => {
   const longUrl = `https://example.com/${'longpath'.repeat(40)}`;
   const message = [

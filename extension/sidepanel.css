@@ -2156,6 +2156,10 @@ select option {
   gap: 8px;
 }
 
+.row-controls-wrap {
+  flex-wrap: wrap;
+}
+
 .field {
   width: 100%;
   height: 40px;
