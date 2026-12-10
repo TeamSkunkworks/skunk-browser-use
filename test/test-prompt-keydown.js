@@ -30,7 +30,7 @@ function makeElement(id) {
   };
 }
 
-function setup({ sendKey = 'enter', isMac = false } = {}) {
+function setup({ sendKey = 'enter', isMac = false, pauseState = 'none', shortcut = null } = {}) {
   const promptCombobox = makeElement('promptCombobox');
   const promptInput = makeElement('promptInput');
   const slashPopup = makeElement('slashPopup');
@@ -49,17 +49,14 @@ function setup({ sendKey = 'enter', isMac = false } = {}) {
     'hideSlashPopup', 'resetSlashPopup', 'setSlashListStatus', 'restoreSlashPopupChrome', 'handlePromptKeydown',
   ];
   const functions = names.map((name) => source.match(new RegExp(`^(?:async )?function ${name}\\([^\\n]*\\) \\{[\\s\\S]*?^\\}`, 'm'))[0]);
-  const { handlePromptInput, handlePromptKeydown } = runInNewContext(`
-    let slashSearchSeq = 0, slashSelectedIndex = -1, slashCurrentItems = [], slashCurrentQuery = null;
-    ${functions.join('\n')}
-    ({ handlePromptInput, handlePromptKeydown });
-  `, {
+  const context = {
     sendKey, isMac, promptCombobox, promptInput, slashPopup, slashPopupList, slashPopupStatus, slashQuery,
     promptRevision: 0,
     slashPopupLabel: makeElement('slashPopupLabel'),
     slashPopupHints: makeElement('slashPopupHints'),
     slashFillOpen: false,
-    composerShortcut: null,
+    composerShortcut: shortcut,
+    runningUiState: { pauseState },
     runActive: false,
     currentAgentLoop: null,
     resizePromptInput() {},
@@ -71,9 +68,15 @@ function setup({ sendKey = 'enter', isMac = false } = {}) {
     parseShortcutTemplate: () => ({ slots: [] }),
     insertSlashPrompt: (text) => selected.push(text),
     handleUserSubmit: () => submitted.push(promptInput.value),
-  });
+  };
+  const { handlePromptInput, handlePromptKeydown } = runInNewContext(`
+    let slashSearchSeq = 0, slashSelectedIndex = -1, slashCurrentItems = [], slashCurrentQuery = null;
+    ${functions.join('\n')}
+    ({ handlePromptInput, handlePromptKeydown });
+  `, context);
   return {
     promptCombobox, promptInput, slashPopup, slashPopupList, slashPopupStatus, announcements, submitted, selected,
+    get shortcut() { return context.composerShortcut; },
     input(value) {
       promptInput.value = value;
       promptInput.selectionStart = value.length;
@@ -104,6 +107,20 @@ for (const isMac of [false, true]) {
     assert.deepEqual(ui.selected, ['Daily report']);
   });
 }
+
+test('typing while paused keeps the next-request shortcut', async () => {
+  const shortcut = { prompt: 'next request', replayPath: 'replay.json' };
+  const ui = setup({ pauseState: 'paused', shortcut });
+  await ui.input('   \n');
+  assert.equal(ui.shortcut, shortcut);
+});
+
+test('typing while not paused drops the next-request shortcut', async () => {
+  const shortcut = { prompt: 'next request', replayPath: 'replay.json' };
+  const ui = setup({ shortcut });
+  await ui.input('x');
+  assert.equal(ui.shortcut, null);
+});
 
 test('Korean IME keys and modified keys do not select, dismiss, navigate, or submit', async () => {
   const ui = setup();
