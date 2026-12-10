@@ -643,6 +643,7 @@ export function buildFindSearchScript() {
       const raw = String(form.getAttribute('action') || '');
       const base = document.baseURI || window.location.href;
       const action = reflected ? new URL(reflected) : (raw ? new URL(raw, base) : new URL(window.location.href));
+      if (action.protocol !== 'http:' && action.protocol !== 'https:') return null;
       action.search = '';
       action.searchParams.set(fieldName, '{query}');
       return action.toString().replace(/%7Bquery%7D/ig, '{query}');

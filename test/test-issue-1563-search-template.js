@@ -381,6 +381,18 @@ test('find_search advertises a GET template only when it matches a real submit',
     const checkedRadioSubmit = await clickSubmit(checkedRadio, '#checked-radio button');
     assert.equal(checkedRadioSubmit.pageUrl, 'https://cdn.example/search?q=probevalue&sort=asc');
 
+    const scriptAction = await browser.newPage();
+    await scriptAction.setContent(pageHtml(`
+      <form id="script" action="javascript:void(0)" method="get">
+        <input type="search" name="q" data-agy-ref="32" aria-label="Script action">
+        <button type="submit">Search</button>
+      </form>
+    `));
+    const scriptActionSearch = await findSearch(scriptAction);
+    assert.equal(scriptActionSearch.template, '');
+    assert.equal(scriptActionSearch.templateFrom, '');
+    assert.equal(scriptActionSearch.fields[0].ref, 32);
+
     const open = await browser.newPage();
     await open.setContent(`<!doctype html><input type="search" data-agy-ref="11" aria-label="상품 검색">`);
     const opened = await findSearch(open);
