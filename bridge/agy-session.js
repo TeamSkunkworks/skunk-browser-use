@@ -128,7 +128,11 @@ function usageSincePrevious(session, cumulative) {
   if (!cumulative) return null;
   const previous = session.cumulativeUsage;
   if (!previous) {
-    session.usageFieldGaps = null;
+    const gaps = {};
+    for (const key of USAGE_KEYS) {
+      if (key !== 'totalTokens' && !Number.isFinite(cumulative[key])) gaps[key] = true;
+    }
+    session.usageFieldGaps = Object.keys(gaps).length ? gaps : null;
     session.cumulativeUsage = cumulative;
     return cumulative;
   }

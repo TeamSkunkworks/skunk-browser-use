@@ -88,6 +88,26 @@ test('a reported total is kept and unreported details are not summed as a comple
   });
 });
 
+test('details missing from the first snapshot stay out of the turn that first reports them', () => {
+  const session = { cumulativeUsage: null };
+  const totalOnly = readTurn(session, { total_tokens: 13 });
+  assert.deepEqual(totalOnly, { totalTokens: 13 });
+
+  const returned = readTurn(session, { input_tokens: 15, total_tokens: 28 });
+  assert.equal(Object.hasOwn(returned, 'inputTokens'), false);
+  assert.equal(returned.totalTokens, 15);
+
+  const next = readTurn(session, { input_tokens: 18, output_tokens: 4, total_tokens: 33 });
+  assert.equal(next.inputTokens, 3);
+  assert.equal(Object.hasOwn(next, 'outputTokens'), false);
+  assert.equal(next.totalTokens, 5);
+
+  const followed = readTurn(session, { input_tokens: 19, output_tokens: 6, total_tokens: 36 });
+  assert.equal(followed.inputTokens, 1);
+  assert.equal(followed.outputTokens, 2);
+  assert.equal(followed.totalTokens, 3);
+});
+
 test('a missing total does not drop the next reported total from the budget delta', () => {
   const session = { cumulativeUsage: null };
   const first = readTurn(session, {
