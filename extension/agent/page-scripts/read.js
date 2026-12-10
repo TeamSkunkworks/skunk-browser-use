@@ -565,11 +565,52 @@ export function buildFindSearchScript() {
     function controlType(control) {
       return String((control.getAttribute && control.getAttribute('type')) || control.type || '').toLowerCase();
     }
+    function submissionMethod(source) {
+      const reflected = source && typeof source.method === 'string' ? source.method : '';
+      const raw = String(reflected || (source && source.getAttribute && source.getAttribute('method')) || 'get').trim().toLowerCase();
+      if (raw === 'post' || raw === 'dialog') return raw;
+      return 'get';
+    }
+    function isSubmitter(control) {
+      const tag = String(control.tagName || '').toUpperCase();
+      const type = controlType(control);
+      if (tag === 'BUTTON') return type === '' || type === 'submit';
+      return tag === 'INPUT' && (type === 'submit' || type === 'image');
+    }
+    function submitterChangesRequest(control) {
+      if (!isSubmitter(control)) return false;
+      if (control.disabled || control.matches?.(':disabled')) return false;
+      if (controlType(control) === 'image') return true;
+      const name = control.getAttribute ? control.getAttribute('name') : control.name;
+      if (name != null && String(name) !== '') return true;
+      if (control.getAttribute && control.getAttribute('formaction') != null) return true;
+      const formMethod = control.getAttribute && control.getAttribute('formmethod');
+      return formMethod != null && submissionMethod({ method: formMethod }) !== 'get';
+    }
+    function imageSubmitters(form) {
+      const owned = [];
+      const seen = new Set();
+      const add = (control) => {
+        if (!control || seen.has(control) || controlType(control) !== 'image') return;
+        if (control.form && control.form !== form) return;
+        seen.add(control);
+        owned.push(control);
+      };
+      if (form.querySelectorAll) {
+        for (const control of form.querySelectorAll('input')) add(control);
+      }
+      if (form.id && document.querySelectorAll && window.CSS && CSS.escape) {
+        const selector = 'input[form="' + CSS.escape(form.id) + '"]';
+        for (const control of document.querySelectorAll(selector)) add(control);
+      }
+      return owned;
+    }
     function controlChangesRequest(control, field) {
       if (!control || control === field) return false;
       const type = controlType(control);
       if (type === 'password' || type === 'file') return true;
       if (control.disabled || control.matches?.(':disabled')) return false;
+      if (submitterChangesRequest(control)) return true;
       const tag = String(control.tagName || '').toUpperCase();
       if (tag === 'BUTTON' || type === 'submit' || type === 'button' || type === 'reset' || type === 'image') return false;
       if (tag === 'FIELDSET' || tag === 'OBJECT' || tag === 'OUTPUT') return false;
@@ -580,12 +621,12 @@ export function buildFindSearchScript() {
     }
     function searchFormTemplate(form, field) {
       if (!form || !form.getAttribute) return null;
-      const method = String(form.getAttribute('method') || 'get').toLowerCase();
-      if (method === 'post') return null;
+      if (submissionMethod(form) !== 'get') return null;
       const fieldName = field.getAttribute && field.getAttribute('name');
       if (!fieldName) return null;
       const controls = form.elements ? Array.from(form.elements) : [];
       if (controls.some((control) => controlChangesRequest(control, field))) return null;
+      if (imageSubmitters(form).some((control) => control !== field && submitterChangesRequest(control))) return null;
       const reflected = typeof form.action === 'string' ? form.action : '';
       const raw = String(form.getAttribute('action') || '');
       const base = document.baseURI || window.location.href;

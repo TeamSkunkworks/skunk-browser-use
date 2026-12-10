@@ -4,6 +4,7 @@ import { chromium } from 'playwright';
 import { buildFindSearchScript } from '../extension/agent/page-scripts/read.js';
 
 const script = buildFindSearchScript();
+const probe = 'probevalue';
 
 function pageHtml(body) {
   return `<!doctype html><html><head><base href="https://cdn.example/shop/"></head><body>${body}</body></html>`;
@@ -13,37 +14,95 @@ async function findSearch(page) {
   return page.evaluate((source) => (0, eval)(source), script);
 }
 
+async function clickSubmit(page, selector) {
+  await page.route('**/*', (route) => route.fulfill({
+    status: 200,
+    contentType: 'text/html',
+    body: '<!doctype html><title>landed</title>',
+  }));
+  const pending = page.waitForRequest(() => true, { timeout: 5000 });
+  await page.locator(selector).click();
+  const request = await pending;
+  await page.waitForURL((url) => url.protocol === 'https:');
+  return { method: request.method(), requestUrl: request.url(), pageUrl: page.url() };
+}
+
 test('find_search advertises a GET template only when it matches a real submit', async () => {
   const browser = await chromium.launch({ headless: true });
   try {
     const page = await browser.newPage();
     await page.setContent(pageHtml(`
-      <form id="find" action="find" method="get">
+      <form id="find" action="find?kept=1#section" method="get">
         <input type="search" name="q" data-agy-ref="3" aria-label="Search">
+        <button type="submit">Search</button>
       </form>
     `));
     const simple = await findSearch(page);
-    const probe = 'probevalue';
     await page.locator('#find [name="q"]').fill(probe);
-    const pending = page.waitForRequest((request) => request.method() === 'GET' && request.url().includes(probe));
-    await page.locator('#find').evaluate((form) => form.submit());
-    const submitted = (await pending).url();
+    const submitted = await clickSubmit(page, '#find button');
     assert.equal(simple.templateFrom, 'form');
     assert.equal(simple.fields[0].ref, 3);
-    assert.equal(simple.template, submitted.replaceAll(probe, '{query}'));
-    assert.match(simple.template, /^https:\/\/cdn\.example\/shop\/find\?q=\{query\}$/);
+    assert.equal(simple.template, submitted.pageUrl.replaceAll(probe, '{query}'));
+    assert.equal(simple.template, 'https://cdn.example/shop/find?q={query}#section');
+    assert.equal(submitted.requestUrl, 'https://cdn.example/shop/find?q=probevalue');
+
+    const queried = await browser.newPage();
+    await queried.setContent(pageHtml(`
+      <form id="find" action="/search?category=books#results" method="get">
+        <input type="search" name="q" data-agy-ref="4" aria-label="Search">
+        <button type="submit">Search</button>
+      </form>
+    `));
+    const replaced = await findSearch(queried);
+    await queried.locator('#find [name="q"]').fill(probe);
+    const replacedSubmit = await clickSubmit(queried, '#find button');
+    assert.equal(replaced.template, replacedSubmit.pageUrl.replaceAll(probe, '{query}'));
+    assert.equal(replaced.template, 'https://cdn.example/search?q={query}#results');
+    assert.doesNotMatch(replaced.template, /category=/);
 
     const extra = await browser.newPage();
     await extra.setContent(pageHtml(`
       <form id="find" action="find" method="get">
         <input type="hidden" name="category" value="books">
         <input type="search" name="q" data-agy-ref="7" aria-label="Search">
+        <button type="submit">Search</button>
       </form>
     `));
     const categorized = await findSearch(extra);
     assert.equal(categorized.template, '');
     assert.equal(categorized.templateFrom, '');
     assert.equal(categorized.fields[0].ref, 7);
+
+    const named = await browser.newPage();
+    await named.setContent(pageHtml(`
+      <form id="find" action="/search" method="get">
+        <input type="search" name="q" data-agy-ref="12" aria-label="Search">
+        <button type="submit" name="scope" value="books">Books</button>
+      </form>
+      <form id="override" action="/search" method="get">
+        <input type="search" name="q" data-agy-ref="13" aria-label="Override">
+        <button type="submit" formaction="/other" formmethod="post">Send</button>
+      </form>
+      <form id="image" action="/search" method="get">
+        <input type="search" name="q" data-agy-ref="14" aria-label="Image">
+        <input type="image" alt="Search">
+      </form>
+      <form id="linked" action="/search" method="get">
+        <input type="search" name="q" data-agy-ref="15" aria-label="Linked">
+      </form>
+      <button type="submit" form="linked" name="scope" value="music">Music</button>
+      <form id="outside-image" action="/search" method="get">
+        <input type="search" name="q" data-agy-ref="19" aria-label="Outside image">
+      </form>
+      <input type="image" form="outside-image" alt="Search">
+    `));
+    const submitters = await findSearch(named);
+    assert.equal(submitters.template, '');
+    assert.equal(submitters.templateFrom, '');
+    assert.deepEqual(submitters.fields.map((field) => field.ref), [12, 13, 14, 15, 19]);
+    await named.locator('#find [name="q"]').fill(probe);
+    const namedSubmit = await clickSubmit(named, '#find button');
+    assert.equal(namedSubmit.pageUrl, 'https://cdn.example/search?q=probevalue&scope=books');
 
     const secret = await browser.newPage();
     await secret.setContent(pageHtml(`
@@ -60,6 +119,50 @@ test('find_search advertises a GET template only when it matches a real submit',
     assert.equal(unsafe.template, '');
     assert.equal(unsafe.templateFrom, '');
     assert.deepEqual(unsafe.fields.map((field) => field.ref), [8, 9]);
+
+    const dialog = await browser.newPage();
+    await dialog.setContent(pageHtml(`
+      <form id="dialog" action="/search" method="dialog">
+        <input type="search" name="q" data-agy-ref="16" aria-label="Dialog search">
+        <button type="submit">Search</button>
+      </form>
+    `));
+    const dialogSearch = await findSearch(dialog);
+    assert.equal(dialogSearch.template, '');
+    assert.equal(dialogSearch.templateFrom, '');
+    assert.equal(dialogSearch.fields[0].ref, 16);
+    const dialogRequest = dialog.waitForRequest(() => true, { timeout: 500 }).then(() => true, () => false);
+    await dialog.locator('#dialog button').click();
+    assert.equal(await dialogRequest, false);
+
+    const invalid = await browser.newPage();
+    await invalid.setContent(pageHtml(`
+      <form id="invalid" action="/search?category=books" method="foo">
+        <input type="search" name="q" data-agy-ref="17" aria-label="Invalid method">
+        <button type="submit">Search</button>
+      </form>
+    `));
+    const invalidSearch = await findSearch(invalid);
+    await invalid.locator('#invalid [name="q"]').fill(probe);
+    const invalidSubmit = await clickSubmit(invalid, '#invalid button');
+    assert.equal(invalidSearch.templateFrom, 'form');
+    assert.equal(invalidSearch.template, invalidSubmit.pageUrl.replaceAll(probe, '{query}'));
+    assert.equal(invalidSearch.template, 'https://cdn.example/search?q={query}');
+
+    const disabled = await browser.newPage();
+    await disabled.setContent(pageHtml(`
+      <form id="disabled" action="/search" method="get">
+        <input type="search" name="q" data-agy-ref="18" aria-label="Disabled submitter">
+        <button type="submit" name="scope" value="books" disabled>Books</button>
+        <button type="submit">Search</button>
+      </form>
+    `));
+    const disabledSearch = await findSearch(disabled);
+    await disabled.locator('#disabled [name="q"]').fill(probe);
+    const disabledSubmit = await clickSubmit(disabled, '#disabled button:not([disabled])');
+    assert.equal(disabledSearch.templateFrom, 'form');
+    assert.equal(disabledSearch.template, disabledSubmit.pageUrl.replaceAll(probe, '{query}'));
+    assert.equal(disabledSearch.template, 'https://cdn.example/search?q={query}');
 
     const open = await browser.newPage();
     await open.setContent(`<!doctype html><input type="search" data-agy-ref="11" aria-label="상품 검색">`);
