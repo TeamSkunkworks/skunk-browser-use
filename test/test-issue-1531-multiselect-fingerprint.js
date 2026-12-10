@@ -39,6 +39,12 @@ test('a multiple select fingerprint includes later selected option values', () =
   assert.strictEqual(unchanged, added, 'an unchanged selected set must keep the fingerprint');
 });
 
+test('an empty multiple selection differs from one selected empty option value', () => {
+  const none = fingerprintOf([makeSelect({ multiple: true, value: '', selected: [] })]);
+  const emptyValue = fingerprintOf([makeSelect({ multiple: true, value: '', selected: [''] })]);
+  assert.notStrictEqual(emptyValue, none);
+});
+
 test('a non-multiple select fingerprint follows its single value', () => {
   const before = fingerprintOf([makeSelect({ multiple: false, value: 'open', selected: ['open', 'closed'] })]);
   const sameValue = fingerprintOf([makeSelect({ multiple: false, value: 'open', selected: ['open'] })]);

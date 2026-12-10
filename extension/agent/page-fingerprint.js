@@ -201,7 +201,7 @@ export function getPageFingerprintScript({ externalFrames = false } = {}) {
     + (externalFrames ? ',meter,progress' : '');
   function fingerprintControlValue(el) {
     if (String(el.tagName || '').toUpperCase() === 'SELECT' && el.multiple && el.selectedOptions) {
-      return Array.from(el.selectedOptions, (option) => option.value == null ? '' : String(option.value)).join('\\u0000');
+      return JSON.stringify(Array.from(el.selectedOptions, (option) => option.value == null ? '' : String(option.value)));
     }
     return el.value == null ? '' : String(el.value);
   }
