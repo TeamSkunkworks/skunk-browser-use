@@ -2317,6 +2317,7 @@ function createAssistantTurn() {
   turnCard.innerHTML = `
     <div class="sr-only turn-live-status" role="status" aria-live="polite"></div>
     <div class="sr-only turn-live-result" role="status" aria-live="polite"></div>
+    <div class="sr-only turn-live-recording" role="status" aria-live="polite"></div>
     <button type="button" class="turn-summary" aria-expanded="true" disabled>
       <span class="turn-summary-icon"><span class="spinner"></span></span>
       <span class="turn-status-text">${t('turn.thinking')}</span>
@@ -2346,6 +2347,7 @@ function createAssistantTurn() {
       <div class="recording-info">
         <span class="recording-title" data-i18n="turn.recording"></span>
         <span class="recording-meta"></span>
+        <span class="recording-omission hidden" data-i18n="turn.recordingFramesOmitted"></span>
       </div>
       <button type="button" class="tool-btn recording-play hidden"><span data-i18n="turn.recordingPlay"></span></button>
       <button type="button" class="icon-btn recording-download" data-i18n-aria-label="turn.recordingSave" data-i18n-title="turn.recordingSave">${icon('download', 16)}</button>
@@ -2398,6 +2400,7 @@ function createAssistantTurn() {
     networkPre: turnCard.querySelector('.network-log'),
     gifImg: turnCard.querySelector('.run-gif'),
     gifFrames: [],
+    gifFramesOmitted: false,
     gifBlob: null,
     gifPreview: '',
     answerText: '',
@@ -2668,9 +2671,12 @@ function updateRunView(view, turn) {
   if (!turn || !view) return;
   if (view.consoleText && turn.consolePre) turn.consolePre.textContent = secretVault.redact(view.consoleText);
   if (view.networkText && turn.networkPre) turn.networkPre.textContent = secretVault.redact(view.networkText);
-  if (view.screenshot && turn.gifFrames.length < GIF_MAX_FRAMES) {
-    const last = turn.gifFrames[turn.gifFrames.length - 1];
-    if (last !== view.screenshot) turn.gifFrames.push(view.screenshot);
+  if (!view.screenshot || turn.gifFrames.at(-1) === view.screenshot) return;
+  if (turn.gifFrames.length < GIF_MAX_FRAMES) {
+    turn.gifFrames.push(view.screenshot);
+  } else {
+    turn.gifFrames[GIF_MAX_FRAMES - 1] = view.screenshot;
+    turn.gifFramesOmitted = true;
   }
 }
 
@@ -2697,6 +2703,12 @@ async function finishRunGif(turn) {
     }
     turn.gifBlob = blob;
     turn.recordingMeta.textContent = `GIF · ${encoded.length} FRAMES`;
+    if (turn.gifFramesOmitted) {
+      turn.recording.querySelector('.recording-omission').classList.remove('hidden');
+      const live = turn.card.querySelector('.turn-live-recording');
+      live.dataset.i18n = 'turn.recordingFramesOmitted';
+      live.textContent = t('turn.recordingFramesOmitted');
+    }
     turn.recording.classList.remove('hidden');
     turn.tools.classList.remove('hidden');
     turn.tools.querySelector('.tool-recording').classList.remove('hidden');
