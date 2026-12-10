@@ -3569,11 +3569,11 @@ export class CdpController {
     return state === 'hidden';
   }
 
-  async dispatchDrag(target, x1, y1, x2, y2) {
+  async dispatchDrag(target, x1, y1, x2, y2, { resolveStart } = {}) {
     const steps = 8;
     const hidden = await this.isPageHidden(target);
-    const startX = Math.round(Number(x1) || 0);
-    const startY = Math.round(Number(y1) || 0);
+    let startX = Math.round(Number(x1) || 0);
+    let startY = Math.round(Number(y1) || 0);
     const endX = Math.round(Number(x2) || 0);
     const endY = Math.round(Number(y2) || 0);
     this.dragIntercept = null;
@@ -3595,6 +3595,19 @@ export class CdpController {
     let buttonDown = false;
     try {
       await move({ type: 'mouseMoved', x: startX, y: startY });
+      if (resolveStart) {
+        for (let attempt = 0; ; attempt += 1) {
+          const fresh = await resolveStart({ x: startX, y: startY });
+          if (!fresh?.ok) return fresh || { ok: false, reason: 'covered' };
+          const nextX = Math.round(fresh.x);
+          const nextY = Math.round(fresh.y);
+          if (nextX === startX && nextY === startY) break;
+          if (attempt === 1) return { ok: false, reason: 'covered' };
+          startX = nextX;
+          startY = nextY;
+          await move({ type: 'mouseMoved', x: startX, y: startY });
+        }
+      }
       buttonDown = true;
       await this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mousePressed', x: startX, y: startY, button: 'left', clickCount: 1, buttons: 1 });
       for (let i = 1; i <= steps; i += 1) {
@@ -3792,7 +3805,14 @@ export class CdpController {
       if (!this.#pointInViewport(x1, y1, inputViewport) || !this.#pointInViewport(x2, y2, inputViewport)) {
         return { ok: false, reason: 'out_of_view' };
       }
-      const result = await this.dispatchDrag(inputTarget, x1, y1, x2, y2);
+      const result = await this.dispatchDrag(inputTarget, x1, y1, x2, y2, params.ref ? {
+        resolveStart: () => this.resolveRefPoint(target, {
+          ref: params.ref,
+          frameId: params.frameId,
+          sessionId: params.sessionId,
+          settled: true,
+        }),
+      } : {});
       if (!result?.ok) return result;
       const coords = {};
       const conversions = [];
