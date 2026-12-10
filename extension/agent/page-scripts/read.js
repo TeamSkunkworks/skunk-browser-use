@@ -317,7 +317,7 @@ export function buildExtractTableScript(ref, options = {}) {
     const cellText = (node, rendered) => {
       const plain = node.textContent;
       const source = rendered
-        ? (node.innerText || plain || '')
+        ? (node.innerText ?? plain ?? '')
         : (plain != null ? plain : (node.innerText || ''));
       const text = stripPrivateUse(String(source)).replace(/\\s+/g, ' ').trim();
       if (text.length <= MAX_CELL_CHARS) return { text, clipped: false };
