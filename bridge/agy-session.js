@@ -94,14 +94,14 @@ export function normalizeUsage(raw) {
   if (!Number.isFinite(raw.total_tokens) && !USAGE_FIELDS.some(([, source]) => Number.isFinite(raw[source]))) return null;
   const usage = {};
   for (const [key, source] of USAGE_FIELDS) {
-    usage[key] = Number.isFinite(raw[source]) ? raw[source] : 0;
+    if (Number.isFinite(raw[source])) usage[key] = raw[source];
   }
   if (Number.isSafeInteger(raw.total_tokens) && raw.total_tokens >= 0) {
     usage.totalTokens = raw.total_tokens;
   } else if (Number.isSafeInteger(raw.input_tokens) && raw.input_tokens >= 0 &&
     Number.isSafeInteger(raw.output_tokens) && raw.output_tokens >= 0 &&
     Number.isSafeInteger(raw.thinking_tokens) && raw.thinking_tokens >= 0) {
-    usage.totalTokens = usage.inputTokens + usage.outputTokens + usage.thinkingTokens;
+    usage.totalTokens = raw.input_tokens + raw.output_tokens + raw.thinking_tokens;
   }
   return usage;
 }
@@ -109,25 +109,51 @@ export function normalizeUsage(raw) {
 export function addUsage(a, b) {
   if (!a) return b || null;
   if (!b) return a;
+  const totalsTrusted = Number.isFinite(a.totalTokens) && Number.isFinite(b.totalTokens) && !a.incomplete && !b.incomplete;
   const sum = {};
   for (const key of USAGE_KEYS) {
-    if (Number.isFinite(a[key]) || Number.isFinite(b[key])) sum[key] = (a[key] || 0) + (b[key] || 0);
+    const left = Number.isFinite(a[key]);
+    const right = Number.isFinite(b[key]);
+    if (left && right) sum[key] = a[key] + b[key];
+    else if (!totalsTrusted && (left || right) && key !== 'totalTokens') sum[key] = (left ? a[key] : 0) + (right ? b[key] : 0);
   }
-  if (!Number.isFinite(a.totalTokens) || !Number.isFinite(b.totalTokens) || a.incomplete || b.incomplete) {
+  if (!totalsTrusted) {
     delete sum.totalTokens;
     sum.incomplete = true;
   }
   return sum;
 }
 
-function usageSincePrevious(previous, cumulative) {
+function usageSincePrevious(session, cumulative) {
   if (!cumulative) return null;
-  if (!previous) return cumulative;
-  const delta = {};
-  for (const key of USAGE_KEYS) {
-    if (!Number.isFinite(cumulative[key])) continue;
-    delta[key] = cumulative[key] >= previous[key] ? cumulative[key] - previous[key] : cumulative[key];
+  const previous = session.cumulativeUsage;
+  if (!previous) {
+    const gaps = {};
+    for (const key of USAGE_KEYS) {
+      if (key !== 'totalTokens' && !Number.isFinite(cumulative[key])) gaps[key] = true;
+    }
+    session.usageFieldGaps = Object.keys(gaps).length ? gaps : null;
+    session.cumulativeUsage = cumulative;
+    return cumulative;
   }
+  const gaps = session.usageFieldGaps ||= {};
+  const delta = {};
+  const next = { ...previous };
+  for (const key of USAGE_KEYS) {
+    if (!Number.isFinite(cumulative[key])) {
+      if (key !== 'totalTokens' && Number.isFinite(previous[key])) gaps[key] = true;
+      continue;
+    }
+    next[key] = cumulative[key];
+    if (key !== 'totalTokens' && gaps[key]) {
+      delete gaps[key];
+      continue;
+    }
+    delta[key] = Number.isFinite(previous[key]) && cumulative[key] >= previous[key]
+      ? cumulative[key] - previous[key]
+      : cumulative[key];
+  }
+  session.cumulativeUsage = next;
   return delta;
 }
 
@@ -724,6 +750,7 @@ export class AgySession extends AgentSession {
     this.agyPath = agyPath || findAgyPath();
     this.isolateHome = Boolean(isolateHome);
     this.cumulativeUsage = null;
+    this.usageFieldGaps = null;
     this.proc = null;
     this.parts = [];
     this.pendingCr = false;
@@ -819,6 +846,7 @@ export class AgySession extends AgentSession {
       this.reasoningChunks = [];
       this.initAt = 0;
       this.cumulativeUsage = null;
+      this.usageFieldGaps = null;
       this.proc = spawnAgy(this.agyPath, this.args(), {
         cwd: this.dir,
         stdio: ['pipe', 'pipe', 'pipe'],
@@ -1059,10 +1087,7 @@ export class AgySession extends AgentSession {
   }
 
   readTurnUsage(event) {
-    const cumulative = normalizeUsage(event?.result?.usage);
-    const usage = usageSincePrevious(this.cumulativeUsage, cumulative);
-    if (cumulative) this.cumulativeUsage = cumulative;
-    return usage;
+    return usageSincePrevious(this, normalizeUsage(event?.result?.usage));
   }
 }
 
