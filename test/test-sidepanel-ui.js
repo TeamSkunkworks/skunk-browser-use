@@ -9,6 +9,7 @@ import { chromium } from 'playwright';
 import { USER_IMAGE_MAX_BYTES } from '../extension/user-images.js';
 import { buildContextMenuGoal, SELECTION_MENU_ID, SUMMARY_MENU_ID } from '../extension/context-menu-goal.js';
 import { GOAL_CHAR_LIMIT } from '../extension/run-history.js';
+import { GIF_MAX_FRAMES } from '../extension/agent/gif-frames.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const EXTENSION_DIR = path.resolve(__dirname, '..', 'extension');
@@ -1094,15 +1095,18 @@ run('숨겨진 실행 지표는 로그를 열 때 생성하고 다시 열어도 
 for (const reducedMotion of ['reduce', 'no-preference']) {
   run(`모션 설정(${reducedMotion})에 따라 로그 스크롤과 실행 녹화 자동 재생을 제어한다`, () =>
     openSidepanel({ bridge: answerWith('녹화 완료'), storage: { locale: 'ko' } }, async (page) => {
+      const reduce = reducedMotion === 'reduce';
+      const frameCount = reduce ? GIF_MAX_FRAMES + 2 : GIF_MAX_FRAMES;
       await page.emulateMedia({ reducedMotion });
       await waitForReady(page);
-      await page.evaluate(async () => {
+      await page.evaluate(async (frameCount) => {
         const { AgentLoop } = await import('./agent/agent-loop.js');
         AgentLoop.prototype.start = async function () {
           const canvas = document.createElement('canvas');
           canvas.width = canvas.height = 16;
           const context = canvas.getContext('2d');
-          for (const color of ['red', 'blue']) {
+          const middleColors = Array.from({ length: frameCount - 2 }, (_, index) => `rgb(0, ${(index + 1) * 7}, 0)`);
+          for (const color of ['red', ...middleColors, 'blue', 'blue']) {
             context.fillStyle = color;
             context.fillRect(0, 0, 16, 16);
             this.onObservation({ screenshot: canvas.toDataURL('image/jpeg').split(',')[1] });
@@ -1111,18 +1115,25 @@ for (const reducedMotion of ['reduce', 'no-preference']) {
             window.__finishRecording = () => resolve({ success: true, message: '녹화 완료' });
           });
         };
-      });
+      }, frameCount);
       await submitGoal(page, GOAL);
       await page.waitForFunction(() => Boolean(window.__finishRecording), null, { timeout: WAIT_MS });
       assert.strictEqual(await page.locator('.agent-turn.is-running .turn-recording').isHidden(), true);
       const image = page.locator('.run-gif');
       assert.strictEqual(await image.getAttribute('src'), null);
       await page.evaluate(() => window.__finishRecording());
-      await waitForText(page, '.recording-meta', 'GIF · 2 FRAMES');
+      await waitForText(page, '.recording-meta', `GIF · ${GIF_MAX_FRAMES} FRAMES`);
       await page.waitForFunction(() => document.querySelector('.run-gif').naturalWidth > 0, null, { timeout: WAIT_MS });
       const initialSource = await image.getAttribute('src');
-      const reduce = reducedMotion === 'reduce';
       assert.match(initialSource, reduce ? /^data:image\/jpeg;base64,/ : /^blob:/);
+      const omission = page.locator('.recording-omission');
+      const recordingStatus = page.locator('.turn-live-recording');
+      assert.strictEqual(await omission.isVisible(), reduce);
+      assert.strictEqual(await recordingStatus.getAttribute('role'), 'status');
+      assert.strictEqual(await recordingStatus.getAttribute('aria-live'), 'polite');
+      assert.strictEqual(await recordingStatus.textContent(), reduce ? '중간 화면 일부를 생략했어요.' : '');
+      assert.strictEqual(await recordingStatus.getAttribute('data-i18n'), null);
+      if (reduce) assert.strictEqual(await omission.textContent(), await recordingStatus.textContent());
 
       const scrolls = await page.evaluate(() => {
         const calls = [];
@@ -1151,13 +1162,44 @@ for (const reducedMotion of ['reduce', 'no-preference']) {
         await page.locator('.recording-download').click();
         const download = await downloadEvent;
         assert.match(download.suggestedFilename(), /^agy-run-\d+\.gif$/);
-        assert.match(fs.readFileSync(await download.path()).toString('ascii', 0, 6), /^GIF8[79]a$/);
+        const gif = fs.readFileSync(await download.path());
+        assert.match(gif.toString('ascii', 0, 6), /^GIF8[79]a$/);
+        const saved = await page.evaluate(async (base64) => {
+          const decoder = new ImageDecoder({
+            data: Uint8Array.from(atob(base64), (byte) => byte.charCodeAt(0)),
+            type: 'image/gif',
+          });
+          await decoder.tracks.ready;
+          const { frameCount } = decoder.tracks.selectedTrack;
+          const canvas = document.createElement('canvas');
+          canvas.width = canvas.height = 16;
+          const context = canvas.getContext('2d');
+          const pixels = [];
+          for (const frameIndex of [0, frameCount - 1]) {
+            const { image } = await decoder.decode({ frameIndex });
+            context.drawImage(image, 0, 0);
+            image.close();
+            pixels.push([...context.getImageData(0, 0, 1, 1).data]);
+          }
+          decoder.close();
+          return { frameCount, pixels };
+        }, gif.toString('base64'));
+        assert.strictEqual(saved.frameCount, GIF_MAX_FRAMES);
+        const [first, last] = saved.pixels;
+        assert.ok(first[0] > 200 && first[1] < 40 && first[2] < 40, String(first));
+        assert.ok(last[0] < 40 && last[1] < 40 && last[2] > 200, String(last));
         assert.strictEqual(await image.getAttribute('src'), initialSource);
 
         await play.click();
         assert.match(await image.getAttribute('src'), /^blob:/);
         await play.click();
         assert.strictEqual(await image.getAttribute('src'), initialSource);
+
+        await page.click('#btnOpenSettings');
+        await page.selectOption('#drawerLocaleSelect', 'en');
+        await waitForText(page, '.recording-omission', 'Some intermediate frames were omitted.');
+        assert.strictEqual(await recordingStatus.textContent(), '중간 화면 일부를 생략했어요.');
+        assert.strictEqual(await recordingStatus.getAttribute('data-i18n'), null);
       }
     }));
 }
