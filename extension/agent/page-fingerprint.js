@@ -199,6 +199,12 @@ export function getPageFingerprintScript({ externalFrames = false } = {}) {
   const blockedBy = (${createInteractionScope.toString()})();
   const CONTROL_SELECTOR = 'button,a,input,textarea,select,summary,th[aria-sort],[role],[tabindex],[onclick],[contenteditable],[data-agy-ref]'
     + (externalFrames ? ',meter,progress' : '');
+  function fingerprintControlValue(el) {
+    if (String(el.tagName || '').toUpperCase() === 'SELECT' && el.multiple && el.selectedOptions) {
+      return JSON.stringify(Array.from(el.selectedOptions, (option) => option.value == null ? '' : String(option.value)));
+    }
+    return el.value == null ? '' : String(el.value);
+  }
   ${customRolePagePrelude()}
   let framesLeft = PAGE_FRAME_LIMIT;
   let unreadableFrame = false;
@@ -292,7 +298,7 @@ export function getPageFingerprintScript({ externalFrames = false } = {}) {
         top: r.top,
         left: r.left,
         label: String(el.getAttribute('aria-label') || el.value || ''),
-        value: el.value == null ? '' : String(el.value),
+        value: fingerprintControlValue(el),
         placeholder: el.getAttribute('placeholder') || '',
         alt: el.getAttribute('alt') || '',
         iconAlt: iconAltTextOf(el, ancestorClipOf),
