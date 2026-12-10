@@ -204,6 +204,15 @@ function rowHasTextExpr(text, head, tail) {
   return `new RegExp(${JSON.stringify(source)}, 'iu')`;
 }
 
+function scopeGuard(index, scopeExpr, noun, target) {
+  const head = JSON.stringify(`Replay step ${index} cannot be located unambiguously (role: ${target.role}, name: ${target.name}, ${noun}: `);
+  return [
+    `  const scope_${index} = ${scopeExpr};`,
+    `  const scopeCount_${index} = await scope_${index}.count();`,
+    `  if (scopeCount_${index} !== 1) throw new Error(${head} + scopeCount_${index} + ${JSON.stringify(').')});`,
+  ];
+}
+
 function replayLocator(target, index) {
   let parsed = false;
   let context;
@@ -216,19 +225,21 @@ function replayLocator(target, index) {
   } catch {}
   const inner = exactRole(target.role, target.name);
   const unscoped = `throw new Error(${JSON.stringify(`Replay step ${index} cannot be located unambiguously (role: ${target.role}, name: ${target.name}).`)})`;
-  if (!parsed) return unscoped;
-  if (context == null) return `page.${inner}`;
+  if (!parsed) return { stop: unscoped };
+  if (context == null) return { expr: `page.${inner}` };
   const text = context && typeof context === 'object' && !Array.isArray(context) ? context.text : undefined;
-  if (typeof text !== 'string' || text.trim() === '') return unscoped;
+  if (typeof text !== 'string' || text.trim() === '') return { stop: unscoped };
   if (context.kind === 'in') {
     const hasText = rowHasTextExpr(text, contextToken(context.head), contextToken(context.tail));
-    return `page.locator(${JSON.stringify(ROW_SCOPE)}).filter({ hasText: ${hasText} }).${inner}`;
+    const scope = `page.locator(${JSON.stringify(ROW_SCOPE)}).filter({ hasText: ${hasText} })`;
+    return { prelude: scopeGuard(index, scope, 'rows', target), expr: `scope_${index}.${inner}` };
   }
   if (context.kind === 'group') {
     const named = `{ name: ${JSON.stringify(text)}, exact: true }`;
-    return `page.locator(${JSON.stringify(GROUP_SCOPE)}).and(page.getByRole('group', ${named}).or(page.getByRole('radiogroup', ${named}))).${inner}`;
+    const scope = `page.locator(${JSON.stringify(GROUP_SCOPE)}).and(page.getByRole('group', ${named}).or(page.getByRole('radiogroup', ${named})))`;
+    return { prelude: scopeGuard(index, scope, 'groups', target), expr: `scope_${index}.${inner}` };
   }
-  return unscoped;
+  return { stop: unscoped };
 }
 
 
@@ -255,11 +266,13 @@ export function buildReplayScript(path) {
       body.push(`  await page.goto(${JSON.stringify(action.url)});`);
       continue;
     }
-    const locator = replayLocator(target, index);
-    if (locator.startsWith('throw ')) {
-      body.push(`  ${locator};`);
+    const located = replayLocator(target, index);
+    if (located.stop) {
+      body.push(`  ${located.stop};`);
       break;
     }
+    if (located.prelude) body.push(...located.prelude);
+    const locator = located.expr;
     if (action.action === 'type') {
       const method = action.append ? `pressSequentially(${action.inputSlot})` : `fill(${action.inputSlot})`;
       body.push(`  await ${locator}.${method};`);

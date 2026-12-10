@@ -649,8 +649,7 @@ test('buildReplayScript does not treat a longer token as the recorded row', asyn
   });
 
   await withOrdersPage('<table><tr><td>주문 10010</td><td><button id="longer" type="button">상세 보기</button></td></tr></table>', async (page) => {
-    page.setDefaultTimeout(1000);
-    await assert.rejects(replayActions(page));
+    await assert.rejects(replayActions(page), /rows: 0/);
     assert.deepEqual(await clickedButtonIds(page), []);
   });
 });
@@ -686,8 +685,39 @@ test('buildReplayScript does not click when the bounded row context is shared', 
       <tr><td>공통 메모 둘</td><td><button id="two" type="button">상세 보기</button></td></tr>
     </table>
   `, async (page) => {
-    page.setDefaultTimeout(1000);
-    await assert.rejects(replayActions(page));
+    await assert.rejects(replayActions(page), /rows: 2/);
+    assert.deepEqual(await clickedButtonIds(page), []);
+  });
+});
+
+test('buildReplayScript does not click the only button when several rows share the context', async () => {
+  const script = replayScript({ kind: 'in', text: '공통 메모' });
+  assert.match(script, /await scope_0\.count\(\)/);
+  const { replayActions } = await loadReplay(script);
+  await withOrdersPage(`
+    <table>
+      <tr><td>공통 메모 하나</td></tr>
+      <tr><td>공통 메모 둘</td><td><button id="two" type="button">상세 보기</button></td></tr>
+    </table>
+  `, async (page) => {
+    await assert.rejects(replayActions(page), /rows: 2/);
+    assert.deepEqual(await clickedButtonIds(page), []);
+  });
+});
+
+test('buildReplayScript does not click the only button when several groups share the name', async () => {
+  const script = buildReplayScript({
+    version: 1,
+    steps: [replayStep({ action: 'click' }, replayTarget('button', '선택', { kind: 'group', text: '결제 수단' }))],
+  });
+  assert.match(script, /await scope_0\.count\(\)/);
+  const { replayActions } = await loadReplay(script);
+  await withOrdersPage(`
+    <div role="group" aria-label="결제 수단"></div>
+    <div role="group" aria-label="결제 수단"><button id="only" type="button">선택</button></div>
+    <fieldset><legend>결제 수단</legend><button id="fieldset" type="button">선택</button></fieldset>
+  `, async (page) => {
+    await assert.rejects(replayActions(page), /groups: 3/);
     assert.deepEqual(await clickedButtonIds(page), []);
   });
 });
