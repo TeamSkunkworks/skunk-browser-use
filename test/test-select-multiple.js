@@ -31,6 +31,10 @@ test('form_input replaces multiple selections atomically and reports every selec
     await page.setContent(`<select id="choices" multiple>
       <option value="a" selected>A</option><option value="b">B</option><option value="c" selected>C</option>
       <option value="d" disabled>D</option><optgroup disabled><option value="e">E</option></optgroup>
+      <option value="local">express</option><option value="express">Express delivery</option>
+      <option value="north">Pickup</option><option value="south" label="Pickup">South depot</option>
+      <option value="courier">Courier A</option><option value="courier">Courier B</option>
+      <option value="paused" disabled>Paused</option><option value="active">paused</option>
     </select><select id="single"><option value="a">A</option><option value="b">B</option></select>
     <input id="input" value="keep"><textarea id="textarea">keep</textarea><div id="editor" contenteditable="true">keep</div>
     <script>window.events = []; document.querySelector('#choices').addEventListener('input', () => events.push('input'));
@@ -47,6 +51,19 @@ test('form_input replaces multiple selections atomically and reports every selec
       assert.deepEqual(await selected(), ['a', 'c']);
       assert.deepEqual(await page.evaluate(() => window.events), []);
     }
+    for (const [input, candidates] of [
+      ['Pickup', [{ label: 'Pickup', value: 'north' }, { label: 'Pickup', value: 'south' }]],
+      ['courier', [{ label: 'Courier A', value: 'courier' }, { label: 'Courier B', value: 'courier' }]],
+    ]) {
+      assert.deepEqual(await apply(['B', input]), { ok: false, reason: 'option_ambiguous', detail: { input, candidates } });
+      assert.deepEqual(await selected(), ['a', 'c']);
+      assert.deepEqual(await page.evaluate(() => window.events), []);
+    }
+    assert.deepEqual(await apply('paused'), {
+      ok: false, reason: 'option_disabled', detail: { input: 'paused', value: 'paused' },
+    });
+    assert.deepEqual(await selected(), ['a', 'c']);
+    assert.deepEqual(await page.evaluate(() => window.events), []);
     assert.deepEqual(await apply(['B', 'a', 'B']), { ok: true, detail: 'values=["a","b"]' });
     assert.deepEqual(await selected(), ['a', 'b']);
     assert.deepEqual(await page.evaluate(() => window.events), ['input', 'change']);
@@ -54,6 +71,8 @@ test('form_input replaces multiple selections atomically and reports every selec
     assert.deepEqual(await selected(), ['c']);
     assert.deepEqual(await apply([]), { ok: true, detail: 'values=[]' });
     assert.deepEqual(await selected(), []);
+    assert.deepEqual(await apply('express'), { ok: true, detail: 'values=["express"]' });
+    assert.deepEqual(await selected(), ['express']);
     const singleRef = snapshot.interactiveElements.find((item) => item.id === 'single').ref;
     for (const option of [[], ['A', 'B']]) {
       assert.equal((await ctl.formInput(1, { ref: singleRef, option })).reason, 'needs_multiple');

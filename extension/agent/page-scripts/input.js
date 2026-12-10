@@ -202,9 +202,13 @@ export function buildFormInputScript(ref, text, option, checked) {
       if (!el.multiple && wants.length !== 1) return { ok: false, reason: 'needs_multiple' };
       const opts = Array.from(el.options || []);
       const optionDisabled = (item) => item.disabled || Boolean(item.closest('optgroup')?.disabled);
+      const optionCandidate = (item) => ({ label: item.label || item.text, value: item.value });
       const selected = new Set();
       for (const want of wants) {
-        const matching = opts.filter((item) => item.value === want || item.label === want || item.text === want);
+        const valueMatches = opts.filter((item) => item.value === want);
+        const matching = valueMatches.length
+          ? valueMatches
+          : opts.filter((item) => item.label === want || item.text === want);
         if (!matching.length) {
           const query = want.trim().toLowerCase();
           const ranked = opts.map((item, index) => {
@@ -215,14 +219,20 @@ export function buildFormInputScript(ref, text, option, checked) {
           }).filter(({ item, rank }) => rank < 2 && !optionDisabled(item)).sort((a, b) => a.rank - b.rank || a.index - b.index);
           return { ok: false, reason: 'option_not_found', detail: {
             input: want,
-            candidates: ranked.slice(0, 8).map(({ item }) => ({ label: item.label || item.text, value: item.value })),
+            candidates: ranked.slice(0, 8).map(({ item }) => optionCandidate(item)),
           } };
         }
-        const match = matching.find((item) => !optionDisabled(item));
-        if (!match) {
+        const enabled = matching.filter((item) => !optionDisabled(item));
+        if (!enabled.length) {
           return { ok: false, reason: 'option_disabled', detail: { input: want, value: matching[0].value } };
         }
-        selected.add(match);
+        if (enabled.length > 1) {
+          return { ok: false, reason: 'option_ambiguous', detail: {
+            input: want,
+            candidates: enabled.slice(0, 8).map(optionCandidate),
+          } };
+        }
+        selected.add(enabled[0]);
       }
       if (el.multiple) {
         for (const item of opts) item.selected = selected.has(item);

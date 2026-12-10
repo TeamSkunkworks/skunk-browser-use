@@ -288,6 +288,7 @@ const RETRY_REASON_MESSAGES = Object.freeze({
   tool_error: '사이트 도구 실행 중 예외가 발생했습니다 (tool_error). 다음 스텝에서 다시 시도합니다.',
   no_history: '이동할 브라우저 히스토리가 없습니다 (no_history). navigate나 다른 탭으로 이동하세요.',
   option_not_found: '요청한 선택 옵션을 찾지 못했습니다 (option_not_found). 관찰의 선택 목록과 옵션 값을 확인해 다시 선택하세요.',
+  option_ambiguous: '요청과 일치하는 활성 옵션이 여러 개입니다 (option_ambiguous). 후보에서 하나만 일치하는 값이나 표시명을 확인하세요.',
   option_disabled: '선택하려는 옵션이 비활성 상태입니다 (option_disabled). 선택 가능한 다른 옵션을 사용하세요.',
   needs_text: '이 입력 동작에는 문자열 text가 필요합니다 (needs_text). text 값을 지정해 다시 시도하세요.',
   needs_multiple: '단일 선택 상자에는 하나의 옵션만 지정할 수 있습니다 (needs_multiple). option 값을 하나로 줄여 다시 선택하세요.',
