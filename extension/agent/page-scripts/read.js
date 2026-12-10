@@ -562,6 +562,38 @@ export function buildFindSearchScript() {
       if (type === 'search' || role === 'searchbox') return true;
       return /search|query|keyword|검색|찾기/.test(blob);
     }
+    function controlType(control) {
+      return String((control.getAttribute && control.getAttribute('type')) || control.type || '').toLowerCase();
+    }
+    function controlChangesRequest(control, field) {
+      if (!control || control === field) return false;
+      const type = controlType(control);
+      if (type === 'password' || type === 'file') return true;
+      if (control.disabled || control.matches?.(':disabled')) return false;
+      const tag = String(control.tagName || '').toUpperCase();
+      if (tag === 'BUTTON' || type === 'submit' || type === 'button' || type === 'reset' || type === 'image') return false;
+      if (tag === 'FIELDSET' || tag === 'OBJECT' || tag === 'OUTPUT') return false;
+      const controlName = control.getAttribute ? control.getAttribute('name') : control.name;
+      if (controlName == null || String(controlName) === '') return false;
+      if (type === 'checkbox' || type === 'radio') return Boolean(control.checked);
+      return tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA';
+    }
+    function searchFormTemplate(form, field) {
+      if (!form || !form.getAttribute) return null;
+      const method = String(form.getAttribute('method') || 'get').toLowerCase();
+      if (method === 'post') return null;
+      const fieldName = field.getAttribute && field.getAttribute('name');
+      if (!fieldName) return null;
+      const controls = form.elements ? Array.from(form.elements) : [];
+      if (controls.some((control) => controlChangesRequest(control, field))) return null;
+      const reflected = typeof form.action === 'string' ? form.action : '';
+      const raw = String(form.getAttribute('action') || '');
+      const base = document.baseURI || window.location.href;
+      const action = reflected ? new URL(reflected) : (raw ? new URL(raw, base) : new URL(window.location.href));
+      action.search = '';
+      action.searchParams.set(fieldName, '{query}');
+      return action.toString().replace(/%7Bquery%7D/ig, '{query}');
+    }
     const fields = [];
     const toggles = [];
     const links = [];
@@ -588,18 +620,10 @@ export function buildFindSearchScript() {
         const name = (el.getAttribute && el.getAttribute('name')) || 'q';
         fields.push({ ref: refOf(el), label: labelOf(el), hidden: false, name });
         if (!template && (tag === 'INPUT' || tag === 'TEXTAREA') && el.closest) {
-          const form = el.closest('form');
-          const method = form && form.getAttribute ? String(form.getAttribute('method') || 'get').toLowerCase() : '';
-          if (form && method !== 'post') {
-            const formTemplate = ignoreError(() => {
-              const action = new URL((form.getAttribute && form.getAttribute('action')) || window.location.href, window.location.href);
-              action.searchParams.set(name, '{query}');
-              return action.toString().replace(/%7Bquery%7D/ig, '{query}');
-            }, null);
-            if (formTemplate) {
-              template = formTemplate;
-              templateFrom = 'form';
-            }
+          const formTemplate = ignoreError(() => searchFormTemplate(el.closest('form'), el), null);
+          if (formTemplate) {
+            template = formTemplate;
+            templateFrom = 'form';
           }
         }
         continue;
