@@ -1,3 +1,4 @@
+import { decideResumeDraft } from './resume-draft.js';
 import { effectiveTheme, normalizeThemePreference } from './ui-theme.js';
 import { bindCodeCopyButtons, copyWithFeedback } from './copy-feedback.js';
 import { serializeAnswerTables } from './answer-tables.js';
@@ -1577,11 +1578,14 @@ function setRunningUI(running, { isScheduled = false, pauseState = 'none' } = {}
   tabContextPill.disabled = running;
   if (running) closeTabPicker();
   if (allowedHostsInput) allowedHostsInput.disabled = running;
+  if (pauseState === 'paused' && runningUiState.pauseState !== 'paused') pausedDraftSnapshot = promptInput.value;
+  else if (pauseState !== 'paused') pausedDraftSnapshot = null;
   runningUiState = { running, isScheduled, pauseState };
   renderPromptPlaceholder();
   historyView.syncRetryState();
 }
 
+let pausedDraftSnapshot = null;
 let runningUiState = { running: false, isScheduled: false, pauseState: 'none' };
 
 function renderPromptPlaceholder() {
@@ -2165,13 +2169,13 @@ function pauseCurrentExecution() {
 
 function resumeCurrentExecution() {
   if (!currentAgentLoop?.isRunning || !currentAgentLoop.isPaused) return;
-  const note = promptInput.value;
-  promptInput.value = '';
+  const decision = decideResumeDraft(pausedDraftSnapshot ?? '', promptInput.value);
+  promptInput.value = decision.composer;
   resizePromptInput();
   setAttachmentHint('');
   hideSlashPopup();
-  composerShortcut = null;
-  currentAgentLoop.resume(note);
+  if (decision.note) composerShortcut = null;
+  currentAgentLoop.resume(decision.note);
 }
 
 function stopAgentExecution(loop) {
