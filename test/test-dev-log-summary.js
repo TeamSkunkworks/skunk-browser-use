@@ -7,7 +7,9 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { summarize, statistics, formatSummary, logFiles, logLines } from '../scripts/summarize-dev-log.js';
 import { REANCHOR_TURN_LIMIT } from '../bridge/agy-session.js';
-import { devLog, resetDevLog } from '../bridge/dev-log.js';
+import { devLog, flushDevLog, resetDevLog } from '../bridge/dev-log.js';
+
+const script = fileURLToPath(new URL('../scripts/summarize-dev-log.js', import.meta.url));
 
 const event = (step, kind, seconds, extra = {}) => JSON.stringify({ runId: 'run', step, kind, attempt: 1, ts: new Date(Date.UTC(2026, 9, 18, 0, 0, seconds)).toISOString(), text: 'PRIVATE_CONTENT', ...extra });
 const action = (step, seconds, name = 'click', extra = {}) => event(step, 'action', seconds, { data: { action: name, text: 'PRIVATE_CONTENT' }, ...extra });
@@ -191,7 +193,7 @@ test('carries turns only within the same conversation when runs interleave', asy
   assert.equal(withoutConversation.causes['turn-limit (inferred)'], undefined);
 });
 
-test('dev log moves the file to one previous generation once it passes its byte limit', () => {
+test('dev log moves the file to one previous generation once it passes its byte limit', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-rotate-'));
   const logPath = path.join(dir, 'dev.jsonl');
   const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_RAW: '1', AGY_BRIDGE_DEV_RAW_LOG: logPath, AGY_BRIDGE_DEV_LOG_MAX_BYTES: '700' };
@@ -200,6 +202,7 @@ test('dev log moves the file to one previous generation once it passes its byte 
     for (let step = 1; step <= 6; step += 1) {
       devLog({ kind: 'action', step, runId: 'run', toConsole: false }, 'x'.repeat(200), undefined, env);
     }
+    await flushDevLog();
     assert.ok(fs.existsSync(`${logPath}.1`));
     assert.ok(fs.statSync(logPath).size <= 700);
     assert.ok(fs.statSync(`${logPath}.1`).size <= 700);
@@ -209,7 +212,7 @@ test('dev log moves the file to one previous generation once it passes its byte 
   }
 });
 
-test('dev log keeps the entry when rotation fails', () => {
+test('dev log keeps the entry when rotation fails', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-rotate-fail-'));
   const logPath = path.join(dir, 'dev.jsonl');
   const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_RAW: '1', AGY_BRIDGE_DEV_RAW_LOG: logPath, AGY_BRIDGE_DEV_LOG_MAX_BYTES: '1' };
@@ -218,13 +221,14 @@ test('dev log keeps the entry when rotation fails', () => {
     devLog({ kind: 'action', toConsole: false }, 'existing', undefined, { ...env, AGY_BRIDGE_DEV_LOG_MAX_BYTES: '10000' });
     fs.mkdirSync(`${logPath}.1`);
     devLog({ kind: 'action', toConsole: false }, 'retained', undefined, env);
+    await flushDevLog();
     assert.match(fs.readFileSync(logPath, 'utf8'), /retained/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('dev log forgets the oldest preamble once its cache is full, so a repeat is logged again', () => {
+test('dev log forgets the oldest preamble once its cache is full, so a repeat is logged again', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-preamble-'));
   const logPath = path.join(dir, 'dev.jsonl');
   const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_RAW: '1', AGY_BRIDGE_DEV_RAW_LOG: logPath };
@@ -237,8 +241,10 @@ test('dev log forgets the oldest preamble once its cache is full, so a repeat is
       devLog({ kind: 'stdin.preamble', runId: 'run', toConsole: false }, `preamble-${index}`, undefined, cacheFillEnv);
     }
     devLog({ kind: 'stdin.preamble', runId: 'run', toConsole: false }, 'preamble-0', undefined, env);
+    await flushDevLog();
     assert.equal(lastEntry().text, 'preamble-0');
     devLog({ kind: 'stdin.preamble', runId: 'run', toConsole: false }, 'preamble-500', undefined, env);
+    await flushDevLog();
     assert.equal(lastEntry().omitted, true);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -279,7 +285,7 @@ test('measure skips the rotated log on request so a restarted measurement does n
   }
 });
 
-test('run usage sums reported attempts by backend and model without filling missing token fields', (t) => {
+test('run usage sums reported attempts by backend and model without filling missing token fields', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-usage-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const file = path.join(dir, 'dev.jsonl');
@@ -318,7 +324,7 @@ test('run usage sums reported attempts by backend and model without filling miss
   write('done', 'query.result', { success: true, done: true });
   write('pending', 'query.start', { phase: 'action' }, { runId: 'other' });
 
-  const script = fileURLToPath(new URL('../scripts/summarize-dev-log.js', import.meta.url));
+  await flushDevLog();
   const output = execFileSync(process.execPath, [script, file, '--run-usage'], { encoding: 'utf8' });
   assert.match(output, /50\.0% \(1\/2\)/);
   assert.match(output, /^"run" \| 예 \| 75\.0% \(3\/4\) \| 6 \| 1 \| 1$/m);

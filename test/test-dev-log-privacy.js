@@ -8,9 +8,11 @@ import {
   classifySupportError,
   devLog,
   devLogRawFilePath,
+  flushDevLog,
   isDevRawMode,
   resetDevLog,
   setDevLogPermissionRestrictorForTests,
+  setDevLogWindowsRawWriterForTests,
   setDevLogOwnerSidForTests,
   setDevLogOwnerUidForTests,
   supportErrorType,
@@ -116,7 +118,7 @@ test('support error types do not echo the message', () => {
   }
 });
 
-test('default dev log keeps latency, tokens, error type, and version, and drops goals, bodies, private URL parts, and input values', () => {
+test('default dev log keeps latency, tokens, error type, and version, and drops goals, bodies, private URL parts, and input values', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-support-'));
   const logPath = path.join(dir, 'dev.jsonl');
   const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_LOG: logPath };
@@ -166,6 +168,7 @@ test('default dev log keeps latency, tokens, error type, and version, and drops 
     }, env);
     devLog('visible', SECRET, { kind: 'stdin.goal', step: 3, runId: 'run-1' }, env);
 
+    await flushDevLog();
     const events = lines(logPath);
     const serialized = JSON.stringify(events);
     assert.equal(serialized.includes(SECRET), false);
@@ -218,7 +221,7 @@ test('default dev log keeps latency, tokens, error type, and version, and drops 
   }
 });
 
-test('raw log keeps the full navigation URL while the support log keeps only the origin', () => {
+test('raw log keeps the full navigation URL while the support log keeps only the origin', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-navigation-'));
   const logPath = path.join(dir, 'dev.jsonl');
   const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_LOG: logPath, AGY_BRIDGE_DEV_RAW: '1' };
@@ -226,6 +229,7 @@ test('raw log keeps the full navigation URL while the support log keeps only the
   resetDevLog();
   try {
     devLog({ kind: 'action', data, toConsole: false }, '', undefined, env);
+    await flushDevLog();
     assert.deepEqual(lines(logPath)[0].data, { action: 'navigate', url: 'https://example.com' });
     assert.deepEqual(lines(devLogRawFilePath(env))[0].data, data);
   } finally {
@@ -234,7 +238,7 @@ test('raw log keeps the full navigation URL while the support log keeps only the
   }
 });
 
-test('raw text is opt-in, separated from the support file, and restricted on the file and its rotation', () => {
+test('raw text is opt-in, separated from the support file, and restricted on the file and its rotation', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-raw-'));
   const logPath = path.join(dir, 'dev.jsonl');
   const env = {
@@ -252,6 +256,7 @@ test('raw text is opt-in, separated from the support file, and restricted on the
       devLog({ kind: 'stdin.goal', step, runId: 'run', toConsole: false }, `${SECRET}-${'x'.repeat(180)}`, undefined, env);
     }
     const rawPath = devLogRawFilePath(env);
+    await flushDevLog();
     const support = JSON.stringify(lines(logPath));
     const raw = fs.readFileSync(rawPath, 'utf8');
     assert.equal(support.includes(SECRET), false);
@@ -266,7 +271,7 @@ test('raw text is opt-in, separated from the support file, and restricted on the
   }
 });
 
-test('raw mode without dev mode does not create a log file', () => {
+test('raw mode without dev mode does not create a log file', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-off-'));
   const logPath = path.join(dir, 'dev.jsonl');
   resetDevLog();
@@ -276,6 +281,7 @@ test('raw mode without dev mode does not create a log file', () => {
       AGY_BRIDGE_DEV_LOG: logPath,
       AGY_BRIDGE_DEV_RAW_LOG: logPath,
     });
+    await flushDevLog();
     assert.equal(fs.existsSync(logPath), false);
     assert.equal(fs.existsSync(logPath.replace(/\.jsonl$/, '.raw.jsonl')), false);
   } finally {
@@ -284,7 +290,7 @@ test('raw mode without dev mode does not create a log file', () => {
   }
 });
 
-test('raw log aliases of the support file are separated instead of appended', () => {
+test('raw log aliases of the support file are separated instead of appended', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-alias-'));
   resetDevLog();
   try {
@@ -300,6 +306,7 @@ test('raw log aliases of the support file are separated instead of appended', ()
       };
       assert.equal(devLogRawFilePath(env), rawSibling(support));
       devLog({ kind: 'stdin.goal', step: 1, runId: 'run', toConsole: false }, SECRET, undefined, env);
+      await flushDevLog();
       assert.equal(fileText(support).includes(SECRET), false);
       assert.equal(fileText(alias).includes(SECRET), false);
       assert.match(fileText(rawSibling(support)), new RegExp(SECRET));
@@ -320,6 +327,7 @@ test('raw log aliases of the support file are separated instead of appended', ()
     };
     assert.equal(devLogRawFilePath(hardEnv), rawSibling(hardSupport));
     devLog({ kind: 'stdin.goal', step: 1, runId: 'run', toConsole: false }, SECRET, undefined, hardEnv);
+    await flushDevLog();
     assert.equal(fileText(hardSupport).includes(SECRET), false);
     assert.match(fileText(rawSibling(hardSupport)), new RegExp(SECRET));
     assert.notEqual(fs.statSync(hardSupport, { bigint: true }).ino, fs.statSync(rawSibling(hardSupport), { bigint: true }).ino);
@@ -337,6 +345,7 @@ test('raw log aliases of the support file are separated instead of appended', ()
       };
       assert.equal(devLogRawFilePath(linkEnv), rawSibling(linkSupport));
       devLog({ kind: 'stdin.goal', step: 1, runId: 'run', toConsole: false }, SECRET, undefined, linkEnv);
+      await flushDevLog();
       assert.equal(fileText(linkSupport).includes(SECRET), false);
       assert.equal(fileText(linkAlias).includes(SECRET), false);
       assert.match(fileText(rawSibling(linkSupport)), new RegExp(SECRET));
@@ -360,6 +369,7 @@ test('raw log aliases of the support file are separated instead of appended', ()
         assert.equal(devLogRawFilePath(caseEnv), rawSibling(dirSupport));
       }
       devLog({ kind: 'stdin.goal', step: 1, runId: 'run', toConsole: false }, SECRET, undefined, dirEnv);
+      await flushDevLog();
       assert.equal(fileText(dirSupport).includes(SECRET), false);
       assert.equal(fileText(via).includes(SECRET), false);
       assert.match(fileText(rawSibling(dirSupport)), new RegExp(SECRET));
@@ -370,7 +380,7 @@ test('raw log aliases of the support file are separated instead of appended', ()
   }
 });
 
-test('raw log path does not collide with the support log rotation', () => {
+test('raw log path does not collide with the support log rotation', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-rotation-collision-'));
   const support = path.join(dir, 'dev.jsonl');
   const rotatedSupport = `${support}.1`;
@@ -386,6 +396,7 @@ test('raw log path does not collide with the support log rotation', () => {
   try {
     fs.writeFileSync(support, 'safe-support-marker\n');
     devLog({ kind: 'stdin.goal', step: 1, runId: 'run', toConsole: false }, SECRET, undefined, env);
+    await flushDevLog();
     assert.match(fileText(rotatedSupport), /safe-support-marker/);
     assert.equal(fileText(rotatedSupport).includes(SECRET), false);
     assert.equal(fileText(support).includes(SECRET), false);
@@ -396,7 +407,7 @@ test('raw log path does not collide with the support log rotation', () => {
   }
 });
 
-test('raw log rotation path does not overwrite the support log', () => {
+test('raw log rotation path does not overwrite the support log', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-raw-rotation-collision-'));
   const rawBase = path.join(dir, 'dev.log');
   const support = `${rawBase}.1`;
@@ -413,6 +424,7 @@ test('raw log rotation path does not overwrite the support log', () => {
     assert.equal(devLogRawFilePath(env), separatedRaw);
     devLog({ kind: 'stdin.goal', step: 1, runId: 'run', toConsole: false }, `${SECRET}-first`, undefined, env);
     devLog({ kind: 'stdin.goal', step: 2, runId: 'run', toConsole: false }, `${SECRET}-second`, undefined, env);
+    await flushDevLog();
     assert.equal(fs.existsSync(rawBase), false);
     assert.equal(fileText(support).includes(SECRET), false);
     assert.equal(fileText(`${support}.1`).includes(SECRET), false);
@@ -426,7 +438,7 @@ test('raw log rotation path does not overwrite the support log', () => {
   }
 });
 
-test('raw log is skipped when its rotation path aliases the support log or support rotation', () => {
+test('raw log is skipped when its rotation path aliases the support log or support rotation', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-raw-rotation-alias-'));
   const support = path.join(dir, 'dev.jsonl');
   const sibling = rawSibling(support);
@@ -445,6 +457,7 @@ test('raw log is skipped when its rotation path aliases the support log or suppo
     };
     assert.equal(devLogRawFilePath(env), '');
     devLog({ kind: 'stdin.goal', step: 1, runId: 'run', toConsole: false }, SECRET, undefined, env);
+    await flushDevLog();
     assert.equal(fileText(support).includes(SECRET), false);
     assert.match(warnings.join('\n'), /Skipping raw log/);
   } finally {
@@ -454,7 +467,7 @@ test('raw log is skipped when its rotation path aliases the support log or suppo
   }
 });
 
-test('raw log is skipped when the separated path is still the support file', () => {
+test('raw log is skipped when the separated path is still the support file', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-same-'));
   const support = path.join(dir, 'dev.jsonl');
   const sibling = rawSibling(support);
@@ -473,6 +486,7 @@ test('raw log is skipped when the separated path is still the support file', () 
   try {
     assert.equal(devLogRawFilePath(env), '');
     devLog({ kind: 'stdin.goal', step: 1, runId: 'run', toConsole: false }, SECRET, undefined, env);
+    await flushDevLog();
     assert.equal(fileText(support).includes(SECRET), false);
     assert.match(warnings.join('\n'), /Skipping raw log/);
   } finally {
@@ -483,7 +497,7 @@ test('raw log is skipped when the separated path is still the support file', () 
 });
 
 for (const maxBytes of ['80', '4096']) {
-  test(`POSIX skips raw writes to a shared inode with an open reader (limit ${maxBytes})`, { skip: process.platform === 'win32' }, () => {
+  test(`POSIX skips raw writes to a shared inode with an open reader (limit ${maxBytes})`, { skip: process.platform === 'win32' }, async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-posix-reader-'));
     const rawPath = path.join(dir, 'raw.jsonl');
     const supportPath = path.join(dir, 'support.jsonl');
@@ -506,6 +520,7 @@ for (const maxBytes of ['80', '4096']) {
         devLog({ kind: 'stdin.goal', step, toConsole: false }, SECRET, undefined, env);
       }
 
+      await flushDevLog();
       assert.equal(fs.readFileSync(reader, 'utf8'), 'previous\n');
       assert.equal(fileText(rawPath), 'previous\n');
       assert.equal(fs.statSync(rawPath).mode & 0o777, 0o644);
@@ -520,7 +535,7 @@ for (const maxBytes of ['80', '4096']) {
   });
 }
 
-test('POSIX skips raw writes when an existing file was chmodded to 0600 while a reader FD is open', { skip: process.platform === 'win32' }, () => {
+test('POSIX skips raw writes when an existing file was chmodded to 0600 while a reader FD is open', { skip: process.platform === 'win32' }, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-posix-chmod-reader-'));
   const rawPath = path.join(dir, 'raw.jsonl');
   const supportPath = path.join(dir, 'support.jsonl');
@@ -543,6 +558,7 @@ test('POSIX skips raw writes when an existing file was chmodded to 0600 while a 
       devLog({ kind: 'stdin.goal', step, toConsole: false }, SECRET, undefined, env);
     }
 
+    await flushDevLog();
     assert.equal(fs.readFileSync(reader, 'utf8'), 'previous\n');
     assert.equal(fileText(rawPath), 'previous\n');
     assert.ok(lines(supportPath).some((entry) => entry.kind === 'stdin.goal'));
@@ -554,7 +570,7 @@ test('POSIX skips raw writes when an existing file was chmodded to 0600 while a 
   }
 });
 
-test('raw bytes are skipped when owner restriction fails and a later success still restricts', () => {
+test('raw bytes are skipped when owner restriction fails and a later success still restricts', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-acl-'));
   const logPath = path.join(dir, 'dev.jsonl');
   const rawPath = path.join(dir, 'dev.raw.jsonl');
@@ -578,17 +594,20 @@ test('raw bytes are skipped when owner restriction fails and a later success sti
   try {
     devLog({ kind: 'stdin.goal', step: 1, runId: 'run', toConsole: false }, SECRET, undefined, env);
     devLog({ kind: 'stdin.goal', step: 2, runId: 'run', toConsole: false }, SECRET, undefined, env);
+    await flushDevLog();
     assert.equal(fileText(rawPath).includes(SECRET), false);
     assert.equal(fileText(logPath).includes(SECRET), false);
     assert.equal(seen.length, 2);
     assert.match(warnings.join('\n'), /Failed to restrict dev log permissions/);
 
     devLog({ kind: 'stdin.goal', step: 3, runId: 'run', toConsole: false }, SECRET, undefined, env);
+    await flushDevLog();
     assert.equal(seen.length, 3);
     assert.match(fileText(rawPath), new RegExp(SECRET));
     assertOwnerOnly(rawPath);
 
     devLog({ kind: 'stdin.goal', step: 4, runId: 'run', toConsole: false }, `${SECRET}-again`, undefined, env);
+    await flushDevLog();
     assert.equal(seen.length, 4);
     assert.match(fileText(rawPath), new RegExp(`${SECRET}-again`));
     assertOwnerOnly(rawPath);
@@ -599,7 +618,7 @@ test('raw bytes are skipped when owner restriction fails and a later success sti
   }
 });
 
-test('raw rotation is undone and the new entry is skipped when rotated restriction fails', () => {
+test('raw rotation is undone and the new entry is skipped when rotated restriction fails', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-rotate-acl-'));
   const logPath = path.join(dir, 'dev.jsonl');
   const rawPath = path.join(dir, 'dev.raw.jsonl');
@@ -616,11 +635,13 @@ test('raw rotation is undone and the new entry is skipped when rotated restricti
   resetDevLog();
   try {
     devLog({ kind: 'stdin.goal', step: 1, runId: 'run', toConsole: false }, 'old-marker', undefined, env);
+    await flushDevLog();
     assert.match(fileText(rawPath), /old-marker/);
     setDevLogPermissionRestrictorForTests((file) => {
       if (String(file).endsWith('.1')) throw new Error('icacls failed');
     });
     devLog({ kind: 'stdin.goal', step: 2, runId: 'run', toConsole: false }, `${'n'.repeat(240)}-NEWSECRET`, undefined, env);
+    await flushDevLog();
     assert.equal(fileText(rawPath).includes('NEWSECRET'), false);
     assert.match(fileText(rawPath), /old-marker/);
     assert.equal(fs.existsSync(`${rawPath}.1`), false);
@@ -633,7 +654,7 @@ test('raw rotation is undone and the new entry is skipped when rotated restricti
   }
 });
 
-test('raw rotation removes the rotated file when it cannot be moved back after restriction fails', () => {
+test('raw rotation removes the rotated file when it cannot be moved back after restriction fails', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-rotate-stuck-'));
   const logPath = path.join(dir, 'dev.jsonl');
   const rawPath = path.join(dir, 'dev.raw.jsonl');
@@ -650,12 +671,14 @@ test('raw rotation removes the rotated file when it cannot be moved back after r
   resetDevLog();
   try {
     devLog({ kind: 'stdin.goal', step: 1, runId: 'run', toConsole: false }, 'old-marker', undefined, env);
+    await flushDevLog();
     setDevLogPermissionRestrictorForTests((file) => {
       if (!String(file).endsWith('.1')) return;
       fs.mkdirSync(rawPath);
       throw new Error('icacls failed');
     });
     devLog({ kind: 'stdin.goal', step: 2, runId: 'run', toConsole: false }, `${'n'.repeat(240)}-NEWSECRET`, undefined, env);
+    await flushDevLog();
     assert.equal(fs.existsSync(`${rawPath}.1`), false);
     assert.equal(fs.statSync(rawPath).isDirectory(), true);
     for (const name of fs.readdirSync(dir)) {
@@ -672,7 +695,7 @@ test('raw rotation removes the rotated file when it cannot be moved back after r
   }
 });
 
-test('Windows creates raw logs with a private DACL even under a shared parent', { skip: process.platform !== 'win32' }, () => {
+test('Windows creates raw logs with a private DACL even under a shared parent', { skip: process.platform !== 'win32' }, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-shared-parent-'));
   const rawPath = path.join(dir, 'raw.jsonl');
   const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_RAW: '1', AGY_BRIDGE_DEV_RAW_LOG: rawPath };
@@ -686,6 +709,7 @@ test('Windows creates raw logs with a private DACL even under a shared parent', 
     const firstDacls = [];
     setDevLogPermissionRestrictorForTests((file) => firstDacls.push(daclSddl(file)));
     devLog({ kind: 'stdin.goal', toConsole: false }, SECRET, undefined, env);
+    await flushDevLog();
     assert.equal(firstDacls.length, 1);
     assert.match(firstDacls[0], /^D:P/);
     assert.doesNotMatch(firstDacls[0], /;;;WD\)/);
@@ -697,7 +721,7 @@ test('Windows creates raw logs with a private DACL even under a shared parent', 
   }
 });
 
-test('Windows skips a swapped raw destination while an existing reader still holds it open', { skip: process.platform !== 'win32' }, () => {
+test('Windows skips a swapped raw destination while an existing reader still holds it open', { skip: process.platform !== 'win32' }, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-held-reader-'));
   const rawPath = path.join(dir, 'raw.jsonl');
   const replacement = path.join(dir, 'replacement.jsonl');
@@ -716,7 +740,8 @@ test('Windows skips a swapped raw destination while an existing reader still hol
         swapped.push(file);
       });
       devLog({ kind: 'stdin.goal', toConsole: false }, SECRET, undefined, env);
-      assert.deepEqual(swapped, [rawPath]);
+    await flushDevLog();
+    assert.deepEqual(swapped, [rawPath]);
       assert.equal(fs.readFileSync(reader, 'utf8'), 'previous\n');
       assert.match(daclSddl(rawPath), /;;;WD\)/);
     } finally {
@@ -724,6 +749,7 @@ test('Windows skips a swapped raw destination while an existing reader still hol
     }
     setDevLogPermissionRestrictorForTests(null);
     devLog({ kind: 'stdin.goal', toConsole: false }, SECRET, undefined, env);
+    await flushDevLog();
     assert.match(fileText(rawPath), new RegExp(SECRET));
     assertOwnerOnly(rawPath);
   } finally {
@@ -732,7 +758,7 @@ test('Windows skips a swapped raw destination while an existing reader still hol
   }
 });
 
-test('Windows does not append to a raw log that granted foreign ACL changes', { skip: process.platform !== 'win32' }, () => {
+test('Windows does not append to a raw log that granted foreign ACL changes', { skip: process.platform !== 'win32' }, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-foreign-acl-'));
   const rawPath = path.join(dir, 'raw.jsonl');
   const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_RAW: '1', AGY_BRIDGE_DEV_RAW_LOG: rawPath };
@@ -742,6 +768,7 @@ test('Windows does not append to a raw log that granted foreign ACL changes', { 
     const granted = spawnSync('icacls', [rawPath, '/grant', '*S-1-1-0:(WDAC)'], { encoding: 'utf8', windowsHide: true });
     assert.equal(granted.status, 0, granted.stderr || granted.stdout);
     devLog({ kind: 'stdin.goal', toConsole: false }, SECRET, undefined, env);
+    await flushDevLog();
     assert.equal(fileText(rawPath), 'previous\n');
   } finally {
     resetDevLog();
@@ -749,7 +776,7 @@ test('Windows does not append to a raw log that granted foreign ACL changes', { 
   }
 });
 
-test('raw log removes an existing explicit Everyone ACE before writing', { skip: process.platform !== 'win32' }, () => {
+test('raw log removes an existing explicit Everyone ACE before writing', { skip: process.platform !== 'win32' }, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-everyone-'));
   const logPath = path.join(dir, 'dev.jsonl');
   const rawPath = path.join(dir, 'dev.raw.jsonl');
@@ -771,6 +798,7 @@ test('raw log removes an existing explicit Everyone ACE before writing', { skip:
       AGY_BRIDGE_DEV_RAW: '1',
       AGY_BRIDGE_DEV_RAW_LOG: rawPath,
     });
+    await flushDevLog();
     assert.match(fileText(rawPath), new RegExp(SECRET));
     assert.match(fileText(rawPath), new RegExp(`${SECRET}-again`));
     assert.equal(fileText(logPath).includes(SECRET), false);
@@ -786,7 +814,7 @@ test('raw log removes an existing explicit Everyone ACE before writing', { skip:
   }
 });
 
-test('raw logging skips an existing file with a foreign owner SID', { skip: process.platform !== 'win32' }, () => {
+test('raw logging skips an existing file with a foreign owner SID', { skip: process.platform !== 'win32' }, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-foreign-owner-'));
   const logPath = path.join(dir, 'dev.jsonl');
   const rawPath = path.join(dir, 'dev.raw.jsonl');
@@ -806,6 +834,7 @@ test('raw logging skips an existing file with a foreign owner SID', { skip: proc
       AGY_BRIDGE_DEV_RAW: '1',
       AGY_BRIDGE_DEV_RAW_LOG: rawPath,
     });
+    await flushDevLog();
     assert.equal(fileText(rawPath), 'previous\n');
     assert.equal(fileText(logPath).includes(SECRET), false);
     assert.match(warnings.join('\n'), /Failed to restrict dev log permissions/);
@@ -816,7 +845,7 @@ test('raw logging skips an existing file with a foreign owner SID', { skip: proc
   }
 });
 
-test('raw logging skips an existing file with a foreign owner UID', { skip: process.platform === 'win32' || typeof process.getuid !== 'function' }, () => {
+test('raw logging skips an existing file with a foreign owner UID', { skip: process.platform === 'win32' || typeof process.getuid !== 'function' }, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-foreign-owner-'));
   const logPath = path.join(dir, 'dev.jsonl');
   const rawPath = path.join(dir, 'dev.raw.jsonl');
@@ -837,6 +866,7 @@ test('raw logging skips an existing file with a foreign owner UID', { skip: proc
       AGY_BRIDGE_DEV_RAW: '1',
       AGY_BRIDGE_DEV_RAW_LOG: rawPath,
     });
+    await flushDevLog();
     assert.equal(fileText(rawPath), 'previous\n');
     assert.equal(fs.statSync(rawPath).mode & 0o777, originalMode);
     assert.equal(fileText(logPath).includes(SECRET), false);
@@ -847,7 +877,7 @@ test('raw logging skips an existing file with a foreign owner UID', { skip: proc
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
-test('raw logging skips directories and directory symlinks without changing them', () => {
+test('raw logging skips directories and directory symlinks without changing them', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-non-file-'));
   const logPath = path.join(dir, 'dev.jsonl');
   const rawDirectory = path.join(dir, 'raw-directory');
@@ -868,6 +898,7 @@ test('raw logging skips directories and directory symlinks without changing them
   setDevLogPermissionRestrictorForTests((file) => restrictionAttempts.push(file));
   try {
     devLog({ kind: 'stdin.goal', step: 1, runId: 'run', toConsole: false }, SECRET, undefined, env);
+    await flushDevLog();
     assert.equal(fs.statSync(rawDirectory).isDirectory(), true);
     assert.equal(fs.statSync(rawDirectory).mode & 0o777, rawDirectoryMode);
     assert.deepEqual(fs.readdirSync(rawDirectory), []);
@@ -875,7 +906,8 @@ test('raw logging skips directories and directory symlinks without changing them
     if (trySymlink(linkTarget, directoryLink, process.platform === 'win32' ? 'junction' : 'dir')) {
       const linkEnv = { ...env, AGY_BRIDGE_DEV_RAW_LOG: directoryLink };
       devLog({ kind: 'stdin.goal', step: 2, runId: 'run', toConsole: false }, SECRET, undefined, linkEnv);
-      assert.equal(fs.lstatSync(directoryLink).isSymbolicLink(), true);
+    await flushDevLog();
+    assert.equal(fs.lstatSync(directoryLink).isSymbolicLink(), true);
       assert.equal(fs.statSync(linkTarget).isDirectory(), true);
       assert.equal(fs.statSync(linkTarget).mode & 0o777, linkTargetMode);
       assert.deepEqual(fs.readdirSync(linkTarget), []);
@@ -893,7 +925,7 @@ test('raw logging skips directories and directory symlinks without changing them
   }
 });
 
-test('raw logging does not append through a path replaced with the support log', () => {
+test('raw logging does not append through a path replaced with the support log', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-path-race-'));
   const supportPath = path.join(dir, 'dev.jsonl');
   const rawPath = path.join(dir, 'dev.raw.jsonl');
@@ -914,6 +946,7 @@ test('raw logging does not append through a path replaced with the support log',
   });
   try {
     devLog({ kind: 'stdin.goal', step: 1, runId: 'run', toConsole: false }, SECRET, undefined, env);
+    await flushDevLog();
     assert.equal(replaced, true);
     assert.equal(fs.existsSync(movedRawPath), true);
     const supportIdentity = fs.statSync(supportPath, { bigint: true });
@@ -927,6 +960,75 @@ test('raw logging does not append through a path replaced with the support log',
       assert.equal(fs.statSync(movedRawPath).mode & 0o077, 0);
     }
   } finally {
+    resetDevLog();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a stalled raw writer is still pending when devLog returns and flushes in order', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-queue-order-'));
+  const rawPath = path.join(dir, 'raw.jsonl');
+  const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_RAW: '1', AGY_BRIDGE_DEV_RAW_LOG: rawPath };
+  let release = () => {};
+  const gate = new Promise((resolve) => { release = resolve; });
+  let entered = 0;
+  resetDevLog();
+  setDevLogWindowsRawWriterForTests(async (file, serialized) => {
+    entered += 1;
+    await gate;
+    if (serialized) fs.appendFileSync(file, serialized);
+  });
+  try {
+    devLog({ kind: 'stdin.goal', step: 1, toConsole: false }, 'queued-first', undefined, env);
+    devLog({ kind: 'stdin.goal', step: 2, toConsole: false }, 'queued-second', undefined, env);
+    assert.equal(entered, 1);
+    assert.equal(fs.existsSync(rawPath) && fs.readFileSync(rawPath, 'utf8').includes('queued-first'), false);
+    release();
+    await flushDevLog();
+    const text = fs.readFileSync(rawPath, 'utf8');
+    const first = text.indexOf('queued-first');
+    const second = text.indexOf('queued-second');
+    assert.ok(first >= 0);
+    assert.ok(second > first);
+  } finally {
+    release();
+    await flushDevLog();
+    resetDevLog();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a stalled raw writer drops queued lines past 32 and warns', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-queue-cap-'));
+  const rawPath = path.join(dir, 'raw.jsonl');
+  const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_RAW: '1', AGY_BRIDGE_DEV_RAW_LOG: rawPath };
+  let release = () => {};
+  const gate = new Promise((resolve) => { release = resolve; });
+  const warnings = [];
+  const original = console.warn;
+  console.warn = (...args) => warnings.push(args.join(' '));
+  resetDevLog();
+  setDevLogWindowsRawWriterForTests(async (file, serialized) => {
+    await gate;
+    if (serialized) fs.appendFileSync(file, serialized);
+  });
+  try {
+    for (let step = 1; step <= 40; step += 1) {
+      devLog({ kind: 'stdin.goal', step, toConsole: false }, `cap-line-${step}`, undefined, env);
+    }
+    assert.match(warnings.join('\n'), /Failed to write dev log/);
+    release();
+    await flushDevLog();
+    const text = fs.readFileSync(rawPath, 'utf8');
+    assert.match(text, /cap-line-1\b/);
+    assert.match(text, /cap-line-32\b/);
+    assert.equal(text.includes('cap-line-33'), false);
+    assert.equal(text.includes('cap-line-40'), false);
+    assert.ok(text.indexOf('cap-line-1') < text.indexOf('cap-line-32'));
+  } finally {
+    release();
+    await flushDevLog();
+    console.warn = original;
     resetDevLog();
     fs.rmSync(dir, { recursive: true, force: true });
   }
