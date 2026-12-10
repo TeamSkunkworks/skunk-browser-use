@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
-import { findAgentCli, PAUSE_ABORT_REASON, runAgentProcess } from '../bridge/agent-process.js';
+import { createAgentProcessScope, findAgentCli, PAUSE_ABORT_REASON, runAgentProcess } from '../bridge/agent-process.js';
 import { claudeBackend } from '../bridge/claude-backend.js';
 import { codexBackend } from '../bridge/codex-backend.js';
+import { cleanupError, cliGroupCleanup, spawnCliProcess } from '../bridge/cli-process-group.js';
 import { CliSession } from '../bridge/agent-backends.js';
 import { MODEL_SCREEN_MAX_BYTES, MODEL_SCREEN_MAX_FRAMES_PER_RUN } from '../extension/agent/screen-capture.js';
 
@@ -466,6 +468,134 @@ for (const stop of ['abort', 'timeout']) {
     }
   });
 }
+
+function processAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    if (err.code === 'ESRCH') return false;
+    throw err;
+  }
+}
+
+test('successful close reaps the CLI group and still returns the result', async (t) => {
+  const calls = [];
+  const original = cliGroupCleanup.stop;
+  t.after(() => { cliGroupCleanup.stop = original; });
+  let release;
+  const cleanup = new Promise((resolve) => { release = resolve; });
+  cliGroupCleanup.stop = (proc) => {
+    calls.push(proc);
+    return cleanup;
+  };
+  const outsider = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  t.after(() => outsider.kill());
+  const pendingExits = new Set();
+  const result = await runAgentProcess(fakeCli([{ stdout: 'kept' }]), ['exec'], { pendingExits });
+  assert.deepEqual(result, { code: 0, stdout: 'kept', stderr: '' });
+  assert.equal(calls.length, 1);
+  assert.equal(pendingExits.size, 1);
+  assert.equal(outsider.exitCode, null);
+  release();
+  await Promise.all(pendingExits);
+  assert.equal(pendingExits.size, 0);
+  assert.equal(outsider.exitCode, null);
+});
+
+test('unconfirmed group cleanup does not report the previous CLI as exited', { timeout: 5_000 }, async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const original = cliGroupCleanup.stop;
+  t.after(() => { cliGroupCleanup.stop = original; });
+  cliGroupCleanup.stop = () => new Promise(() => {});
+  const scope = createAgentProcessScope(fakeCli([{ stdout: 'kept' }, { stdout: 'next' }]), cwd, 'codex');
+  const result = await scope.run(['exec']);
+  assert.equal(result.code, 0);
+  assert.equal(result.stdout, 'kept');
+  const blocked = assert.rejects(scope.run(['exec']), { code: 'previousProcessPending' });
+  await Promise.resolve();
+  t.mock.timers.tick(5_000);
+  await blocked;
+  const closing = assert.rejects(scope.close(), { code: 'cliCleanupFailed' });
+  await Promise.resolve();
+  t.mock.timers.tick(5_000);
+  await closing;
+});
+
+test('rejected group cleanup keeps the previous CLI pending', async (t) => {
+  const original = cliGroupCleanup.stop;
+  t.after(() => { cliGroupCleanup.stop = original; });
+  cliGroupCleanup.stop = () => Promise.reject(cleanupError());
+  const scope = createAgentProcessScope(fakeCli([{ stdout: 'kept' }, { stdout: 'next' }]), cwd, 'codex');
+  const result = await scope.run(['exec']);
+  assert.deepEqual(result, { code: 0, stdout: 'kept', stderr: '' });
+  await assert.rejects(scope.run(['exec']), { code: 'cliCleanupFailed' });
+});
+
+test('abort still stops the CLI group once', async (t) => {
+  const calls = [];
+  const original = cliGroupCleanup.stop;
+  t.after(() => { cliGroupCleanup.stop = original; });
+  let release;
+  const cleanup = new Promise((resolve) => { release = resolve; });
+  cliGroupCleanup.stop = (proc) => {
+    calls.push(proc);
+    return cleanup;
+  };
+  const started = Promise.withResolvers();
+  const controller = new AbortController();
+  const run = runAgentProcess(fakeCli([{ onStarted: started.resolve }]), ['exec'], { signal: controller.signal });
+  await started.promise;
+  const reason = Object.assign(new Error('Stopped by user'), { code: 'stopped' });
+  controller.abort(reason);
+  await Promise.resolve();
+  assert.equal(calls.length, 1);
+  release();
+  await assert.rejects(run, reason);
+  assert.equal(calls.length, 1);
+});
+
+test('a same-group CLI child is reaped after success and an outsider is left running', {
+  skip: process.platform === 'win32',
+  timeout: 7000,
+}, async (t) => {
+  const script = `
+    const { spawn } = require('node:child_process');
+    const outsider = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' });
+    outsider.unref();
+    const insider = spawn(process.execPath, ['-e', 'process.on("SIGTERM", () => {}); setInterval(() => {}, 1000);'], { stdio: 'ignore' });
+    process.stdout.write(outsider.pid + ' ' + insider.pid + '\\n', () => process.exit(0));
+  `;
+  const cli = {
+    env: {},
+    spawn(_args, options) {
+      return spawnCliProcess(process.execPath, ['-e', script], {
+        ...options,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+    },
+  };
+  const pendingExits = new Set();
+  const result = await runAgentProcess(cli, ['exec'], { pendingExits, timeoutMs: 5000 });
+  const [outsider, insider] = result.stdout.trim().split(' ').map(Number);
+  t.after(() => {
+    for (const pid of [outsider, insider]) {
+      try { process.kill(pid, 'SIGKILL'); } catch (err) {
+        if (err.code !== 'ESRCH') throw err;
+      }
+    }
+  });
+  assert.equal(result.code, 0);
+  assert.equal(processAlive(outsider), true);
+  const deadline = Date.now() + 3000;
+  while (processAlive(insider) && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.equal(processAlive(insider), false);
+  assert.equal(processAlive(outsider), true);
+  await Promise.all(pendingExits);
+  assert.equal(pendingExits.size, 0);
+});
 
 test('Codex and Claude resume the same session after a delayed process exit', { timeout: 5_000 }, async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });

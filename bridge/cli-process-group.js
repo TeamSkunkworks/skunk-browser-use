@@ -59,3 +59,5 @@ export function stopCliGroup(proc) {
   if (!group) return;
   return group.stopping ??= stopGroup(group);
 }
+
+export const cliGroupCleanup = { stop: stopCliGroup };

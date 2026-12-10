@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { killProcessTree } from './agy-client.js';
-import { cleanupError, spawnCliProcess, stopCliGroup } from './cli-process-group.js';
+import { cleanupError, cliGroupCleanup, spawnCliProcess } from './cli-process-group.js';
 
 const WINDOWS = process.platform === 'win32';
 const OUTPUT_LIMIT = 1024 * 1024;
@@ -105,7 +105,7 @@ export function createAgentProcessScope(cli, cwd, backend) {
     signal: lifetime.signal,
     async run(args, options) {
       if (pendingExits.size) {
-        const exited = await waitForProcessExits(pendingExits, options.signal);
+        const exited = await waitForProcessExits(pendingExits, options?.signal);
         if (!exited || pendingExits.size) {
           throw Object.assign(new Error('Previous CLI process has not exited.'), { code: 'previousProcessPending' });
         }
@@ -134,10 +134,18 @@ export function runAgentProcess(cli, args, { cwd, backend, signal, input, onLine
     let termination;
     let groupExit;
     let rejectExit;
+    function reapGroup() {
+      if (terminating) return;
+      const cleanup = cliGroupCleanup.stop(proc);
+      if (!cleanup) return;
+      terminating = true;
+      termination = cleanup;
+      cleanup.catch((error) => rejectExit?.(error));
+    }
     function stop() {
       if (terminating) return;
       terminating = true;
-      groupExit = stopCliGroup(proc);
+      groupExit = cliGroupCleanup.stop(proc);
       termination = groupExit ? groupExit.finally(() => {
         proc.stdin.destroy();
         proc.stdout.destroy();
@@ -147,7 +155,10 @@ export function runAgentProcess(cli, args, { cwd, backend, signal, input, onLine
     }
     const exit = pendingExits && new Promise((resolveExit, reject) => {
       rejectExit = reject;
-      proc.once('close', () => resolveExit(termination));
+      proc.once('close', () => {
+        reapGroup();
+        resolveExit(termination);
+      });
     });
     if (exit) {
       pendingExits.add(exit);
@@ -183,6 +194,7 @@ export function runAgentProcess(cli, args, { cwd, backend, signal, input, onLine
     signal?.addEventListener('abort', abort, { once: true });
     proc.on('error', finish);
     proc.once('close', (code) => {
+      reapGroup();
       if (pausing) {
         Promise.resolve(termination).then(
           () => finish(PAUSE_ABORT_REASON, code, true),
