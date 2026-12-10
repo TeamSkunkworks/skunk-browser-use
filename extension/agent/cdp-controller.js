@@ -2458,6 +2458,7 @@ export class CdpController {
         if (admit) {
           const admitted = await admit(cand, frameParents);
           if (admitted === false) return { skipped: true };
+          if (admitted === null) return { ok: false, unread: labelOf(cand), transient: false };
         }
         const { scope, meta } = await resolveScope(cand);
         if (cand.type === 'childSession' && !matchesCandidate(cand)) return { skipped: true };
@@ -4919,8 +4920,17 @@ export class CdpController {
     });
   }
 
-  async frameHostShown(target, frameId, commandOptions = {}) {
+  async frameHostShown(targets, frameId, commandOptions = {}) {
     if (!frameId) return null;
+    for (const target of Array.isArray(targets) ? targets : [targets]) {
+      if (!target) continue;
+      const shown = await this.frameHostShownOn(target, frameId, commandOptions);
+      if (shown !== null) return shown;
+    }
+    return null;
+  }
+
+  async frameHostShownOn(target, frameId, commandOptions = {}) {
     let objectId = '';
     try {
       const owner = await this.sendCommand(target, 'DOM.getFrameOwner', { frameId }, undefined, commandOptions);
@@ -4943,11 +4953,28 @@ export class CdpController {
     }
   }
 
-  async cachedFrameHostShown(target, frameId, commandOptions, cache) {
+  cachedFrameHostShown(targets, frameId, commandOptions, cache) {
     if (cache.has(frameId)) return cache.get(frameId);
-    const shown = await this.frameHostShown(target, frameId, commandOptions);
-    cache.set(frameId, shown);
-    return shown;
+    const pending = this.frameHostShown(targets, frameId, commandOptions);
+    cache.set(frameId, pending);
+    return pending;
+  }
+
+  frameOwnerTargets(target, cand) {
+    const targets = [];
+    const seen = new Set();
+    const add = (ownerTarget) => {
+      if (!ownerTarget || seen.has(ownerTarget.sessionId || '')) return;
+      seen.add(ownerTarget.sessionId || '');
+      targets.push(ownerTarget);
+    };
+    if (cand.type === 'childSession') add(childTarget(target, cand.child.sessionId));
+    else add(cand.target);
+    add(target);
+    for (const child of this.frameSessionsFor(target)?.values() || []) {
+      if (child.type === 'iframe' && child.sessionId) add(childTarget(target, child.sessionId));
+    }
+    return targets;
   }
 
   frameHostChain(frameId, frameParents) {
@@ -4971,6 +4998,7 @@ export class CdpController {
     const tree = await this.childFrameTree(childTarget(target, cand.child.sessionId), commandOptions, FRAME_READ_TIMEOUT_MS);
     if (tree?.frame?.id) {
       cand.localTree = tree;
+      if (tree.frame.url) cand.frameUrl = cand.child.url = tree.frame.url;
       return tree.frame.id;
     }
     return cand.child?.frameId || '';
@@ -4979,9 +5007,10 @@ export class CdpController {
   async childFrameHostVisible(target, cand, frameParents, commandOptions, cache) {
     const frameId = await this.childFrameHostId(target, cand, commandOptions);
     if (!frameId) return null;
+    const ownerTargets = this.frameOwnerTargets(target, cand);
     let unknown = false;
     for (const id of this.frameHostChain(frameId, frameParents)) {
-      const shown = await this.cachedFrameHostShown(target, id, commandOptions, cache);
+      const shown = await this.cachedFrameHostShown(ownerTargets, id, commandOptions, cache);
       if (shown === false) return false;
       if (shown !== true) unknown = true;
     }

@@ -29,6 +29,10 @@ function harness(t, respond) {
 function reply(call) {
   if (call.method === 'Page.getFrameTree') call.callback(tree);
   else if (call.method === 'Page.createIsolatedWorld') call.callback({ executionContextId: call.params.frameId === 'child' ? 2 : 1 });
+  else if (call.method === 'DOM.getFrameOwner') call.callback({ backendNodeId: call.params.frameId });
+  else if (call.method === 'DOM.resolveNode') call.callback({ object: { objectId: String(call.params.backendNodeId) } });
+  else if (call.method === 'Runtime.callFunctionOn') call.callback({ result: { value: true } });
+  else if (call.method === 'Runtime.releaseObject') call.callback({});
   else call.callback({ result: { value: { matched: false, present: false } } });
 }
 
@@ -369,15 +373,32 @@ function hostElement({ display = 'block', visibility = 'visible', closedDetails 
 
 function childDocumentReads(calls) {
   return calls.filter((call) => (
-    (call.method === 'Runtime.evaluate' && (call.target.sessionId || call.params.contextId === 2))
+    (call.method === 'Runtime.evaluate' && (call.target.sessionId || call.params.contextId === 2 || call.params.contextId === 3))
     || (call.method === 'Page.createIsolatedWorld' && call.params.frameId !== 'main')
   ));
 }
 
-function frameWaitHarness(t, { sameOrigin = false, crossOrigin = false, host = {}, childReadable = true, childPresent = false } = {}) {
+function leafDocumentReads(calls) {
+  return calls.filter((call) => (
+    (call.method === 'Runtime.evaluate' && call.params.contextId === 3)
+    || (call.method === 'Page.createIsolatedWorld' && call.params.frameId === 'leaf')
+  ));
+}
+
+function frameWaitHarness(t, { sameOrigin = false, crossOrigin = false, host = {}, childReadable = true, childPresent = false, ownerUnknown = false, nestedSame = false, nestedCross = false, midHost = {}, leafHost = {}, xoHost = null, leafPresent = true } = {}) {
   const hosts = {};
-  if (sameOrigin) hosts.child = hostElement(host);
-  if (crossOrigin) hosts['xo-frame'] = hostElement(host);
+  if (!ownerUnknown) {
+    if (sameOrigin) hosts.child = hostElement(host);
+    if (crossOrigin) hosts['xo-frame'] = hostElement(xoHost ?? host);
+    if (nestedSame) {
+      hosts.mid = hostElement(midHost);
+      hosts.leaf = hostElement(leafHost);
+    }
+    if (nestedCross) {
+      hosts['xo-frame'] = hostElement(xoHost ?? host);
+      hosts.leaf = hostElement(leafHost);
+    }
+  }
   const calls = [];
   const original = globalThis.chrome;
   globalThis.chrome = {
@@ -388,13 +409,20 @@ function frameWaitHarness(t, { sameOrigin = false, crossOrigin = false, host = {
         calls.push(call);
         if (method === 'Page.getFrameTree') {
           if (target.sessionId) {
-            callback({ frameTree: { frame: { id: 'xo-frame', url: 'https://other.example/embed', parentId: 'main', securityOrigin: 'https://other.example' } } });
+            callback({
+              frameTree: {
+                frame: { id: 'xo-frame', url: 'https://other.example/embed', parentId: 'main', securityOrigin: 'https://other.example' },
+                ...(nestedCross ? { childFrames: [{ frame: { id: 'leaf', url: 'https://other.example/leaf', parentId: 'xo-frame', securityOrigin: 'https://other.example' } }] } : {}),
+              },
+            });
             return;
           }
           callback({
             frameTree: {
               frame: { id: 'main', url: 'https://example.com', securityOrigin: 'https://example.com' },
-              childFrames: sameOrigin ? [{ frame: { id: 'child', url: 'https://example.com/child', parentId: 'main', securityOrigin: 'https://example.com' } }] : [],
+              childFrames: nestedSame
+                ? [{ frame: { id: 'mid', url: 'https://example.com/mid', parentId: 'main', securityOrigin: 'https://example.com' }, childFrames: [{ frame: { id: 'leaf', url: 'https://example.com/leaf', parentId: 'mid', securityOrigin: 'https://example.com' } }] }]
+                : sameOrigin ? [{ frame: { id: 'child', url: 'https://example.com/child', parentId: 'main', securityOrigin: 'https://example.com' } }] : [],
             },
           });
           return;
@@ -406,11 +434,12 @@ function frameWaitHarness(t, { sameOrigin = false, crossOrigin = false, host = {
             delete chrome.runtime.lastError;
             return;
           }
-          callback({ executionContextId: params.frameId === 'child' ? 2 : 1 });
+          callback({ executionContextId: params.frameId === 'leaf' ? 3 : (params.frameId === 'child' || params.frameId === 'mid') ? 2 : 1 });
           return;
         }
         if (method === 'DOM.getFrameOwner') {
-          callback(hosts[params.frameId] ? { backendNodeId: params.frameId } : {});
+          const ownerSession = nestedCross && params.frameId === 'leaf' ? 'xo' : '';
+          callback((target.sessionId || '') === ownerSession && hosts[params.frameId] ? { backendNodeId: params.frameId } : {});
           return;
         }
         if (method === 'DOM.resolveNode') {
@@ -430,14 +459,21 @@ function frameWaitHarness(t, { sameOrigin = false, crossOrigin = false, host = {
           return;
         }
         if (method === 'Runtime.evaluate') {
-          const child = Boolean(target.sessionId) || params.contextId === 2;
+          const child = Boolean(target.sessionId) || params.contextId === 2 || params.contextId === 3;
           if (child && !childReadable) {
             chrome.runtime.lastError = { message: 'Execution context was destroyed.' };
             callback();
             delete chrome.runtime.lastError;
             return;
           }
-          callback({ result: { value: child && childPresent ? { present: true, matched: true } : { present: false, matched: false, urlMatched: true } } });
+          const present = params.contextId === 3
+            ? leafPresent
+            : nestedSame && params.contextId === 2
+              ? false
+              : nestedCross && target.sessionId && !params.contextId
+                ? false
+                : child && childPresent;
+          callback({ result: { value: present ? { present: true, matched: true } : { present: false, matched: false, urlMatched: true } } });
           return;
         }
         callback({});
@@ -484,4 +520,51 @@ test('unreadable shown child frames stay unread instead of visible', { timeout: 
   assert.deepEqual(hidden.unreadFrames, ['https://example.com/child', 'https://other.example/embed']);
   assert.match(hidden.detail, /읽지 못한 프레임/);
   assert.notEqual(hidden.detail, 'visible');
+});
+
+test('unknown host visibility stays unread instead of visible', { timeout: 2000 }, async (t) => {
+  const { ctl, calls } = frameWaitHarness(t, { sameOrigin: true, ownerUnknown: true, childPresent: true });
+  assert.deepEqual(await ctl.textInChildFrames({ tabId: 1 }, 'Ready'), {
+    present: false,
+    unread: ['https://example.com/child'],
+    uncertainBlankCount: 0,
+    frameTreeUnavailable: false,
+  });
+  assert.equal(childDocumentReads(calls).length, 0);
+  assert.deepEqual(await ctl.waitFor(1, { text: 'Ready', timeoutMs: 200 }), { ok: false, reason: 'timeout' });
+  const hidden = await ctl.waitFor(1, { text: 'Ready', state: 'hidden', timeoutMs: 1000 });
+  assert.equal(hidden.ok, true);
+  assert.deepEqual(hidden.unreadFrames, ['https://example.com/child']);
+  assert.match(hidden.detail, /읽지 못한 프레임/);
+});
+
+test('hidden same-origin mid frame hides nested leaf text', { timeout: 2000 }, async (t) => {
+  const { ctl, calls } = frameWaitHarness(t, { nestedSame: true, midHost: { display: 'none' }, leafPresent: true });
+  assert.deepEqual(await ctl.waitFor(1, { text: 'Ready', timeoutMs: 200 }), { ok: false, reason: 'timeout' });
+  assert.equal(childDocumentReads(calls).length, 0);
+  assert.deepEqual(await ctl.waitFor(1, { text: 'Ready', state: 'hidden', timeoutMs: 1000 }), { ok: true, detail: 'hidden' });
+});
+
+test('hidden leaf inside shown cross-origin frame is not visible', { timeout: 2000 }, async (t) => {
+  const { ctl, calls } = frameWaitHarness(t, { crossOrigin: true, nestedCross: true, leafHost: { display: 'none' }, leafPresent: true });
+  assert.deepEqual(await ctl.waitFor(1, { text: 'Ready', timeoutMs: 200 }), { ok: false, reason: 'timeout' });
+  assert.equal(leafDocumentReads(calls).length, 0);
+  assert.deepEqual(await ctl.waitFor(1, { text: 'Ready', state: 'hidden', timeoutMs: 1000 }), { ok: true, detail: 'hidden' });
+});
+
+test('shown leaf inside cross-origin frame still counts as visible', { timeout: 2000 }, async (t) => {
+  const { ctl } = frameWaitHarness(t, { crossOrigin: true, nestedCross: true, leafPresent: true });
+  assert.deepEqual(await ctl.waitFor(1, { text: 'Ready', timeoutMs: 1000 }), { ok: true, detail: 'visible' });
+});
+
+test('concurrent host lookups for one frame share a single owner query', { timeout: 2000 }, async (t) => {
+  const { ctl, calls } = frameWaitHarness(t, { sameOrigin: true });
+  const cache = new Map();
+  const [first, second] = await Promise.all([
+    ctl.cachedFrameHostShown([{ tabId: 1 }], 'child', {}, cache),
+    ctl.cachedFrameHostShown([{ tabId: 1 }], 'child', {}, cache),
+  ]);
+  assert.equal(first, true);
+  assert.equal(second, true);
+  assert.equal(calls.filter((call) => call.method === 'DOM.getFrameOwner' && call.params.frameId === 'child').length, 1);
 });
