@@ -1019,6 +1019,7 @@ test('a stalled raw writer drops queued lines past 32 and warns', async () => {
     assert.match(warnings.join('\n'), /Failed to write dev log/);
     release();
     await flushDevLog();
+    assert.match(warnings.join('\n'), /Dropped 8 dev log lines while the write queue was full/);
     const text = fs.readFileSync(rawPath, 'utf8');
     assert.match(text, /cap-line-1\b/);
     assert.match(text, /cap-line-32\b/);

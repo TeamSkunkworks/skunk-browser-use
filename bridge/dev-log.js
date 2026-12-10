@@ -7,6 +7,7 @@ const UNSAFE_CONTROL_CHARS = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g;
 const DEV_LOG_MAX_BYTES_DEFAULT = 20 * 1024 * 1024;
 const SEEN_PREAMBLES_LIMIT = 500;
 const RAW_WRITE_QUEUE_LIMIT = 32;
+const WINDOWS_RAW_STDERR_LIMIT = 8192;
 const SAFE_TYPE = /^[a-z][a-z0-9_]{0,63}$/;
 const SAFE_ID = /^[A-Za-z0-9._:-]{1,80}$/;
 const SAFE_LABEL = /^[A-Za-z0-9._:+-]{1,80}$/;
@@ -59,6 +60,8 @@ const rawWriteQueue = [];
 let rawWriteActive = null;
 let rawWriteGeneration = 0;
 const rawWriteFlushWaiters = [];
+let rawWriteDroppedLines = 0;
+let rawQueueFullWarningLogged = false;
 let writeWarningLogged = false;
 let permissionWarningLogged = false;
 let rawPathWarned = false;
@@ -161,6 +164,8 @@ export function resetDevLog() {
   writeWarningLogged = false;
   permissionWarningLogged = false;
   rawPathWarned = false;
+  rawWriteDroppedLines = 0;
+  rawQueueFullWarningLogged = false;
   restrictOverride = null;
   ownerSidOverride = null;
   ownerUidOverride = null;
@@ -563,6 +568,11 @@ try {
 
 function settleRawWriteFlush() {
   if (rawWriteActive || rawWriteQueue.length) return;
+  if (rawWriteDroppedLines > 1) {
+    console.warn(`[Bridge][dev] Dropped ${rawWriteDroppedLines} dev log lines while the write queue was full`);
+  }
+  rawWriteDroppedLines = 0;
+  rawQueueFullWarningLogged = false;
   const waiters = rawWriteFlushWaiters.splice(0);
   for (const resolve of waiters) resolve();
 }
@@ -592,9 +602,16 @@ function warnRawWrite(filePath, err) {
   rememberWarningFlags();
 }
 
+function warnRawQueueFull(filePath) {
+  rawWriteDroppedLines += 1;
+  if (rawQueueFullWarningLogged) return;
+  rawQueueFullWarningLogged = true;
+  console.warn(`[Bridge][dev] Failed to write dev log to ${filePath}: dev log write queue is full`);
+}
+
 function enqueueRawWrite(filePath, serialized, maxBytes, supportPath) {
   if (rawWriteQueue.length + (rawWriteActive ? 1 : 0) >= RAW_WRITE_QUEUE_LIMIT) {
-    warnRawWrite(filePath, new Error('dev log write queue is full'));
+    warnRawQueueFull(filePath);
     return;
   }
   const generation = rawWriteGeneration;
@@ -625,6 +642,7 @@ async function writeWindowsRawLog(file, serialized, supportPath, create) {
     };
     const child = spawn(powershell, ['-NoProfile', '-NonInteractive', '-EncodedCommand', command], {
       windowsHide: true,
+      stdio: ['pipe', 'ignore', 'pipe'],
       env: {
         ...process.env,
         AGY_RAW_FILE: file,
@@ -635,7 +653,13 @@ async function writeWindowsRawLog(file, serialized, supportPath, create) {
       },
     });
     const stderr = [];
-    child.stderr.on('data', (chunk) => stderr.push(chunk));
+    let stderrBytes = 0;
+    child.stderr.on('data', (chunk) => {
+      if (stderrBytes >= WINDOWS_RAW_STDERR_LIMIT) return;
+      const kept = chunk.subarray(0, WINDOWS_RAW_STDERR_LIMIT - stderrBytes);
+      stderr.push(kept);
+      stderrBytes += kept.length;
+    });
     child.on('error', fail);
     child.stdin.on('error', fail);
     child.on('close', (status) => {

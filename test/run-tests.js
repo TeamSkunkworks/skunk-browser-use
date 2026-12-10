@@ -47,7 +47,7 @@ import { slashQuery } from '../extension/slash-query.js';
 import { parseShortcutTemplate, resolveShortcutPrompt, shortcutPromptError } from '../extension/shortcut-template.js';
 import { headerTabId } from '../extension/header-tab.js';
 import { AgySession, AgySessionError, addUsage, shouldReanchor, REANCHOR_TURN_LIMIT, RESULT_SILENCE_LIMIT_MS, formatRawResponse, isProcessAlive, isolateHomeEnabled } from '../bridge/agy-session.js';
-import { isDevMode, isDevRawMode, printableText, devLogFilePath, devLogRawFilePath, resetDevLog } from '../bridge/dev-log.js';
+import { isDevMode, isDevRawMode, printableText, devLogFilePath, devLogRawFilePath, flushDevLog, resetDevLog } from '../bridge/dev-log.js';
 import { createScheduledDispatcher, createScheduledRunner } from '../extension/scheduled-runner.js';
 import { createStatusVerifier } from '../extension/status-verifier.js';
 import { baseModelId, baseModelIds, nearestEffort, pickDefaultModel, resolveSelectedModel, supportedEfforts } from '../extension/model-options.js';
@@ -14970,6 +14970,7 @@ async function testBridgeDevLogJsonlFile() {
       });
     }, { raw: true });
 
+    await flushDevLog();
     assert.ok(fs.existsSync(tempLogPath), 'Dev log file is created');
     const content = fs.readFileSync(tempLogPath, 'utf8');
     assert.doesNotMatch(content, /private-user|private-password|private-reset|private-fragment/);
@@ -15043,6 +15044,7 @@ async function testBridgeDevLogJsonlFile() {
       });
     }, { raw: true });
 
+    await flushDevLog();
     const updatedLines = fs.readFileSync(tempLogPath, 'utf8').trim().split('\n');
     const updatedEvents = updatedLines.map((l) => JSON.parse(l));
     const preamble2 = updatedEvents.find((e) => e.runId === 'run-jsonl-2' && e.kind === 'stdin.preamble');
@@ -15073,6 +15075,7 @@ async function testBridgeDevLogJsonlFile() {
       try { fs.rmSync(barrierFile, { force: true }); } catch {}
     }
   } finally {
+    await flushDevLog();
     try { fs.rmSync(tempLogPath, { force: true }); } catch {}
     resetDevLog();
   }
