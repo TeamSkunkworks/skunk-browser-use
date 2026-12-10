@@ -193,6 +193,17 @@ function exactRole(role, name) {
   return `getByRole(${JSON.stringify(role)}, { name: ${JSON.stringify(name)}, exact: true })`;
 }
 
+function contextToken(value) {
+  return typeof value === 'string' && value.length <= 30 && /^[\p{L}\p{N}_]+$/u.test(value) ? value : '';
+}
+
+function rowHasTextExpr(text, head, tail) {
+  const escape = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const body = text.split(/ +/).filter(Boolean).map(escape).join('\\s*');
+  const source = `(?<![\\p{L}\\p{N}_])(?:${escape(head)}${body}${escape(tail)})(?![\\p{L}\\p{N}_])`;
+  return `new RegExp(${JSON.stringify(source)}, 'iu')`;
+}
+
 function replayLocator(target, index) {
   let parsed = false;
   let context;
@@ -210,7 +221,8 @@ function replayLocator(target, index) {
   const text = context && typeof context === 'object' && !Array.isArray(context) ? context.text : undefined;
   if (typeof text !== 'string' || text.trim() === '') return unscoped;
   if (context.kind === 'in') {
-    return `page.locator(${JSON.stringify(ROW_SCOPE)}).filter({ hasText: ${JSON.stringify(text)} }).${inner}`;
+    const hasText = rowHasTextExpr(text, contextToken(context.head), contextToken(context.tail));
+    return `page.locator(${JSON.stringify(ROW_SCOPE)}).filter({ hasText: ${hasText} }).${inner}`;
   }
   if (context.kind === 'group') {
     const named = `{ name: ${JSON.stringify(text)}, exact: true }`;

@@ -2048,19 +2048,54 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       return nodes;
     }
 
+    function contextWord(char) {
+      return Boolean(char) && /[\p{L}\p{N}_]/u.test(char);
+    }
+
     function removeContextText(text, value) {
-      const word = (char) => /[\p{L}\p{N}_]/u.test(char);
       let result = '';
       let cursor = 0;
       let index;
       while ((index = text.indexOf(value, cursor)) !== -1) {
         const before = text[index - 1] || '';
         const after = text[index + value.length] || '';
-        const embedded = (word(value[0]) && word(before)) || (word(value.at(-1)) && word(after));
+        const embedded = (contextWord(value[0]) && contextWord(before)) || (contextWord(value.at(-1)) && contextWord(after));
         result += text.slice(cursor, index) + (embedded ? value : '');
         cursor = index + value.length;
       }
       return result + text.slice(cursor);
+    }
+
+    function clipRowContextText(value, cap) {
+      const clipped = clipText(value, cap);
+      if (clipped.length === value.length) return clipped;
+      if (!(contextWord(clipped.at(-1)) && contextWord(value[clipped.length]))) return clipped.trim();
+      let end = clipped.length;
+      while (end > 0 && contextWord(clipped[end - 1])) end -= 1;
+      return clipped.slice(0, end).trim();
+    }
+
+    function placeContext(raw, text) {
+      const parts = text.split(/ +/).filter(Boolean).map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+      if (!parts.length) return null;
+      const match = new RegExp(parts.join('\\s*'), 'u').exec(raw);
+      if (!match) return null;
+      return { index: match.index, end: match.index + match[0].length };
+    }
+
+    function contextToken(raw, index, step) {
+      if (!contextWord(raw[index])) return '';
+      let cursor = index;
+      while (contextWord(raw[cursor + step])) cursor += step;
+      const start = Math.min(index, cursor);
+      const end = Math.max(index, cursor) + 1;
+      return raw.slice(start, end);
+    }
+
+    function cleanContextToken(token, secrets) {
+      if (!token || token.length > 30) return '';
+      if (secrets.some((secret) => secret && (token.includes(secret) || secret.includes(token)))) return '';
+      return token;
     }
 
     function contextOf(el) {
@@ -2093,8 +2128,23 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       for (const { value, regularSensitive } of contextValues.get(container)) {
         text = regularSensitive ? text.split(value).join('') : removeContextText(text, value);
       }
-      text = clipText(text.replace(/\s+/g, ' ').trim(), 30);
-      return text ? { kind: groupName ? 'group' : 'in', text } : undefined;
+      const flat = text.replace(/\s+/g, ' ').trim();
+      if (groupName) {
+        const groupText = clipText(flat, 30);
+        return groupText ? { kind: 'group', text: groupText } : undefined;
+      }
+      text = clipRowContextText(flat, 30);
+      if (!text) return undefined;
+      const rawNodes = row ? rowTextNodes(row) : null;
+      const raw = rawNodes ? stripPrivateUse(rawNodes.map((node) => node.textContent || '').join('')).replace(/[\u200b\u00ad]/g, '') : '';
+      const secrets = (contextValues.get(container) || []).map((entry) => entry.value);
+      const placed = placeContext(raw, text);
+      const context = { kind: 'in', text };
+      const head = placed ? cleanContextToken(contextToken(raw, placed.index - 1, -1), secrets) : '';
+      const tail = placed ? cleanContextToken(contextToken(raw, placed.end, 1), secrets) : '';
+      if (head) context.head = head;
+      if (tail) context.tail = tail;
+      return context;
     }
 
     function frameLabel(frame) {

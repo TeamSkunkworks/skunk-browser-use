@@ -482,10 +482,11 @@ test('buildReplayScript clicks only the recorded row when names repeat', async (
   const recorded = '주문 1001';
   const script = buildReplayScript({
     version: 1,
-    steps: [replayStep({ action: 'click' }, replayTarget('button', '상세 보기', { kind: 'in', text: recorded }))],
+    steps: [replayStep({ action: 'click' }, replayTarget('button', '상세 보기', { kind: 'in', text: recorded, tail: '상세' }))],
   });
   assert.ok(script.includes('exact: true'));
-  assert.ok(script.includes(recorded));
+  assert.ok(script.includes('주문\\\\s*1001'));
+  assert.ok(script.includes('상세'));
   assert.equal(script.includes("import { test } from '@playwright/test';"), false);
   assert.equal(script.includes("test('replay'"), false);
 
@@ -617,4 +618,111 @@ test('buildReplayScript scopes a group by accessible name', async () => {
       assert.deepEqual(await clickedButtonIds(page), [id]);
     }
   });
+});
+
+function replayScript(context) {
+  return buildReplayScript({
+    version: 1,
+    steps: [replayStep({ action: 'click' }, replayTarget('button', '상세 보기', context))],
+  });
+}
+
+async function loadReplay(script) {
+  return import(`data:text/javascript;base64,${Buffer.from(script).toString('base64')}`);
+}
+
+test('buildReplayScript does not treat a longer token as the recorded row', async () => {
+  const recorded = '주문 1001';
+  const script = replayScript({ kind: 'in', text: recorded, tail: '상세' });
+  assert.match(script, /hasText: new RegExp\(/);
+  assert.equal(script.includes(`hasText: ${JSON.stringify(recorded)}`), false);
+  const { replayActions } = await loadReplay(script);
+
+  await withOrdersPage(`
+    <table>
+      <tr><td>주문 10010</td><td><button id="longer" type="button">상세 보기</button></td></tr>
+      <tr><td>주문 1001</td><td><button id="exact" type="button">상세 보기</button></td></tr>
+    </table>
+  `, async (page) => {
+    await replayActions(page);
+    assert.deepEqual(await clickedButtonIds(page), ['exact']);
+  });
+
+  await withOrdersPage('<table><tr><td>주문 10010</td><td><button id="longer" type="button">상세 보기</button></td></tr></table>', async (page) => {
+    page.setDefaultTimeout(1000);
+    await assert.rejects(replayActions(page));
+    assert.deepEqual(await clickedButtonIds(page), []);
+  });
+});
+
+test('buildReplayScript keeps a following word on adjacent cells and escapes context text', async () => {
+  const adjacent = replayScript({ kind: 'in', text: '주문 1001', tail: '상세' });
+  const { replayActions } = await loadReplay(adjacent);
+  await withOrdersPage('<table><tr><td>주문 10010</td><td><button id="longer" type="button">상세 보기</button></td></tr><tr><td>주문 1001</td><td><button id="exact" type="button">상세 보기</button></td></tr></table>', async (page) => {
+    await replayActions(page);
+    assert.deepEqual(await clickedButtonIds(page), ['exact']);
+  });
+
+  const escaped = replayScript({ kind: 'in', text: 'C++ 1001', tail: '상세' });
+  assert.ok(escaped.includes('C\\\\+\\\\+'));
+  const { replayActions: replayEscaped } = await loadReplay(escaped);
+  await withOrdersPage(`
+    <table>
+      <tr><td>C++ 10010</td><td><button id="longer" type="button">상세 보기</button></td></tr>
+      <tr><td>C++ 1001</td><td><button id="exact" type="button">상세 보기</button></td></tr>
+    </table>
+  `, async (page) => {
+    await replayEscaped(page);
+    assert.deepEqual(await clickedButtonIds(page), ['exact']);
+  });
+});
+
+test('buildReplayScript does not click when the bounded row context is shared', async () => {
+  const script = replayScript({ kind: 'in', text: '공통 메모' });
+  const { replayActions } = await loadReplay(script);
+  await withOrdersPage(`
+    <table>
+      <tr><td>공통 메모 하나</td><td><button id="one" type="button">상세 보기</button></td></tr>
+      <tr><td>공통 메모 둘</td><td><button id="two" type="button">상세 보기</button></td></tr>
+    </table>
+  `, async (page) => {
+    page.setDefaultTimeout(1000);
+    await assert.rejects(replayActions(page));
+    assert.deepEqual(await clickedButtonIds(page), []);
+  });
+});
+
+test('row context is clipped on a token boundary and records an adjacent word', async () => {
+  const { getSnapshotScript } = await import('../extension/agent/dom-snapshot.js');
+  const long = '주문 1001 김철수 서울특별시 강남구 테헤란로 123 배송준비중';
+  const { chromium } = await import('playwright');
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.setContent(`<table><tr><td>${long}</td><td><button type="button">상세 보기</button></td></tr><tr><td>주문 2002</td><td><button type="button">상세 보기</button></td></tr></table>`);
+    const snapshot = await page.evaluate((source) => eval(source), getSnapshotScript());
+    const context = snapshot.interactiveElements.find((item) => item.context?.text?.startsWith('주문 1001'))?.context;
+    assert.ok(context);
+    assert.ok(context.text.length <= 30);
+    assert.equal(long.startsWith(context.text), true);
+    const next = long[context.text.length] || '';
+    const word = (char) => /[\p{L}\p{N}_]/u.test(char || '');
+    assert.equal(word(context.text.at(-1)) && word(next), false);
+    const script = replayScript(context);
+    const { replayActions } = await loadReplay(script);
+    const extended = `${context.text}9`;
+    await withOrdersPage(`<table><tr><td>${long}</td><td><button id="exact" type="button">상세 보기</button></td></tr><tr><td>${extended}</td><td><button id="extended" type="button">상세 보기</button></td></tr></table>`, async (replayPage) => {
+      replayPage.setDefaultTimeout(1000);
+      await replayActions(replayPage);
+      assert.deepEqual(await clickedButtonIds(replayPage), ['exact']);
+    });
+
+    await page.setContent('<ul><li>카드 1234-5678<input id="card1" aria-label="카드번호" autocomplete="cc-number" value="1234-5678"></li><li>카드 1234-5678<input id="card2" aria-label="카드번호" autocomplete="cc-number" value="1234-5678"></li></ul>');
+    const cards = await page.evaluate((source) => eval(source), getSnapshotScript());
+    const cardContext = cards.interactiveElements.find((item) => item.ariaLabel === '카드번호')?.context;
+    assert.deepEqual(cardContext, { kind: 'in', text: '카드' });
+    assert.equal(replayScript(cardContext).includes('1234'), false);
+  } finally {
+    await browser.close();
+  }
 });
