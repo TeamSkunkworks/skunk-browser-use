@@ -3426,7 +3426,7 @@ function handlePromptPaste(e) {
 
 async function handlePromptInput() {
   promptRevision += 1;
-  composerShortcut = null;
+  if (runningUiState.pauseState !== 'paused') composerShortcut = null;
   resizePromptInput();
   if (runActive || currentAgentLoop?.isRunning) {
     hideSlashPopup();

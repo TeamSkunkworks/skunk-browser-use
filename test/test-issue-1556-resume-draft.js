@@ -21,6 +21,18 @@ test('a whitespace-only suffix is not guidance', () => {
   assert.equal(decision.composer, 'next request');
 });
 
+test('replacing the draft with whitespace is not guidance', () => {
+  const decision = decideResumeDraft('next request', '   \n\t');
+  assert.equal(decision.note, '');
+  assert.equal(decision.composer, 'next request');
+});
+
+test('whitespace shorter than a whitespace draft is not guidance', () => {
+  const decision = decideResumeDraft('  ', ' ');
+  assert.equal(decision.note, '');
+  assert.equal(decision.composer, '  ');
+});
+
 test('replacing the field sends the replacement and restores the original draft', () => {
   const decision = decideResumeDraft('next request', 'look at the footer instead');
   assert.equal(decision.note, 'look at the footer instead');
