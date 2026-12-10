@@ -121,12 +121,14 @@ test('default dev log keeps latency, tokens, error type, and version, and drops 
   const logPath = path.join(dir, 'dev.jsonl');
   const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_LOG: logPath };
   const logged = [];
+  const customerPath = '/customers/customer-fixture-42/documents/report';
+  const pageUrl = `https://user:pass@example.com:8443${customerPath}?token=${SECRET}#frag`;
   const original = console.log;
   console.log = (...args) => logged.push(args.join(' '));
   resetDevLog();
   try {
     devLog('agy stdin (goal)', `Goal: "${SECRET}"`, { kind: 'stdin.goal', step: 1, runId: 'run-1', toConsole: false }, env);
-    devLog('agy stdin (observation)', `URL: https://user:pass@example.com/reset?token=${SECRET}#frag\nBODY ${SECRET}`, {
+    devLog('agy stdin (observation)', `URL: ${pageUrl}\nBODY ${SECRET}`, {
       kind: 'stdin.observation', step: 1, runId: 'run-1', toConsole: false,
     }, env);
     devLog('agy reasoning', `think ${SECRET}`, { kind: 'reasoning', step: 1, runId: 'run-1', tokens: 9, toConsole: false }, env);
@@ -145,7 +147,7 @@ test('default dev log keeps latency, tokens, error type, and version, and drops 
         actions: [
           { action: 'type', ref: 4, text: SECRET, reason: `because ${SECRET}` },
           { action: 'shell', command: `echo ${SECRET}`, timeoutMs: 1000 },
-          { action: 'navigate', url: `https://user:pass@example.com/reset?token=${SECRET}#frag` },
+          { action: 'navigate', url: pageUrl },
           { action: 'navigate', url: `data:text/plain,${SECRET}` },
           { action: 'navigate', url: `//user:pass@example.com/${SECRET}` },
         ],
@@ -168,6 +170,8 @@ test('default dev log keeps latency, tokens, error type, and version, and drops 
     const serialized = JSON.stringify(events);
     assert.equal(serialized.includes(SECRET), false);
     assert.equal(serialized.toLowerCase().includes(SECRET.toLowerCase()), false);
+    assert.equal(serialized.includes(customerPath), false);
+    assert.equal(serialized.includes('customer-fixture-42'), false);
     assert.equal(serialized.includes('user:pass'), false);
     assert.equal(serialized.includes('token='), false);
     assert.equal(serialized.includes('#frag'), false);
@@ -178,7 +182,7 @@ test('default dev log keeps latency, tokens, error type, and version, and drops 
     assert.equal(action.data.action, 'batch');
     assert.deepEqual(action.data.actions[0], { action: 'type', ref: 4 });
     assert.deepEqual(action.data.actions[1], { action: 'shell', timeoutMs: 1000 });
-    assert.deepEqual(action.data.actions[2], { action: 'navigate', url: 'https://example.com/reset' });
+    assert.deepEqual(action.data.actions[2], { action: 'navigate', url: 'https://example.com:8443' });
     assert.deepEqual(action.data.actions[3], { action: 'navigate' });
     assert.deepEqual(action.data.actions[4], { action: 'navigate' });
     assert.equal(action.model, 'resolved-model');
@@ -209,6 +213,22 @@ test('default dev log keeps latency, tokens, error type, and version, and drops 
     assert.deepEqual(logged, ['[Bridge][dev] agy action', '[Bridge][dev] agy rejected', '[Bridge][dev] visible']);
   } finally {
     console.log = original;
+    fs.rmSync(dir, { recursive: true, force: true });
+    resetDevLog();
+  }
+});
+
+test('raw log keeps the full navigation URL while the support log keeps only the origin', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-navigation-'));
+  const logPath = path.join(dir, 'dev.jsonl');
+  const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_LOG: logPath, AGY_BRIDGE_DEV_RAW: '1' };
+  const data = { action: 'navigate', url: 'https://example.com/customers/customer-fixture-42?view=full#report' };
+  resetDevLog();
+  try {
+    devLog({ kind: 'action', data, toConsole: false }, '', undefined, env);
+    assert.deepEqual(lines(logPath)[0].data, { action: 'navigate', url: 'https://example.com' });
+    assert.deepEqual(lines(devLogRawFilePath(env))[0].data, data);
+  } finally {
     fs.rmSync(dir, { recursive: true, force: true });
     resetDevLog();
   }

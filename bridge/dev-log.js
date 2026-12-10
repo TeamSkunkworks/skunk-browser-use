@@ -258,7 +258,7 @@ function supportNumbers(value, keys) {
   return Object.keys(out).length ? out : undefined;
 }
 
-function supportUrl(value) {
+function supportOrigin(value) {
   if (typeof value !== 'string' || !value || value.length > 2000) return '';
   let parsed;
   try {
@@ -267,9 +267,7 @@ function supportUrl(value) {
     return '';
   }
   if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname) return '';
-  const url = `${parsed.origin}${parsed.pathname}`;
-  if (!url || url.length > 300 || /[?#@]/.test(url)) return '';
-  return url;
+  return parsed.origin.length <= 300 ? parsed.origin : '';
 }
 
 function supportAction(value, depth = 0) {
@@ -292,8 +290,8 @@ function supportAction(value, depth = 0) {
       .filter((item) => MODIFIER_NAMES.has(item)))];
     if (modifiers.length) out.modifiers = modifiers;
   }
-  const url = supportUrl(value.url);
-  if (url) out.url = url;
+  const origin = supportOrigin(value.url);
+  if (origin) out.url = origin;
   if (name === 'batch' && Array.isArray(value.actions)) {
     const actions = value.actions.slice(0, 20).map((item) => supportAction(item, depth + 1)).filter(Boolean);
     if (actions.length) out.actions = actions;
