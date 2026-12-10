@@ -12,7 +12,7 @@ import { LOCAL_ACTIONS, LOCAL_READ_ACTIONS, READ_ONLY_ACTIONS, localActionsFor, 
 import { READ_RESULT_ARCHIVE_LIMITS } from '../extension/agent/read-result-limits.js';
 import { pickDefaultModel } from '../extension/model-options.js';
 import { formatResultSchemaInstruction } from '../extension/agent/result-schema.js';
-import { latinSkeletons } from '../extension/agent/confusables.js';
+import { latinSkeletonStrings, latinSkeletons } from '../extension/agent/confusables.js';
 import { mcpGoalActionTypeError } from '../extension/mcp-policy.js';
 import { spawnCliProcess, stopCliGroup } from './cli-process-group.js';
 
@@ -1524,10 +1524,138 @@ function elementDeltaNote(delta) {
   return `Elements delta since step ${delta.sinceStep}: unchanged refs remain valid; gone=removed refs; region=X places a line under header [X].\n`;
 }
 
+const MARKER_BREAK = 0;
+const MARKER_WILD = 1;
+const MARKER_LATIN = 2;
+const MARKER_LOOKALIKE = 3;
+const markerClassCache = new Map();
+
+function markerClass(char, code) {
+  if (code >= 65 && code <= 90) return { kind: MARKER_LATIN, upper: code };
+  if (code >= 97 && code <= 122) return { kind: MARKER_LATIN, upper: code - 32 };
+  if ((code >= 0x1100 && code <= 0x11FF) || (code >= 0xAC00 && code <= 0xD7A3)) return { kind: MARKER_WILD, upper: 0 };
+  const cached = markerClassCache.get(char);
+  if (cached) return cached;
+  const up = char.toUpperCase();
+  let classified = { kind: MARKER_BREAK, upper: 0 };
+  if (up.length === 1 && up.charCodeAt(0) >= 65 && up.charCodeAt(0) <= 90) {
+    classified = { kind: MARKER_LATIN, upper: up.charCodeAt(0) };
+  } else if (NON_LATIN_LETTER.test(char)) {
+    const mapped = FENCE_MARKER_LOOKALIKES.get(char);
+    classified = mapped
+      ? { kind: MARKER_LOOKALIKE, upper: mapped.charCodeAt(0) }
+      : { kind: MARKER_WILD, upper: 0 };
+  }
+  markerClassCache.set(char, classified);
+  return classified;
+}
+
+function markerTables(skeleton) {
+  const n = skeleton.length;
+  const kind = new Uint8Array(n);
+  const upper = new Uint8Array(n);
+  const next = new Uint32Array(n);
+  let i = 0;
+  while (i < n) {
+    const unit = skeleton.charCodeAt(i);
+    let end = i + 1;
+    let char = skeleton[i];
+    let code = unit;
+    if (unit >= 0xd800 && unit <= 0xdbff && i + 1 < n) {
+      const tail = skeleton.charCodeAt(i + 1);
+      if (tail >= 0xdc00 && tail <= 0xdfff) {
+        end = i + 2;
+        char = skeleton.slice(i, end);
+        code = skeleton.codePointAt(i);
+      }
+    }
+    const classified = markerClass(char, code);
+    kind[i] = classified.kind;
+    upper[i] = classified.upper;
+    next[i] = end;
+    i = end;
+  }
+  return { kind, upper, next, n };
+}
+
+function markerWordEnd(index, word, tables) {
+  let i = index;
+  let hasLatin = false;
+  let unverified = false;
+  for (let w = 0; w < word.length; w += 1) {
+    if (i >= tables.n) return -1;
+    const expected = word.charCodeAt(w);
+    const kind = tables.kind[i];
+    if (kind === MARKER_LATIN) {
+      if (tables.upper[i] !== expected) return -1;
+      hasLatin = true;
+    } else if (kind === MARKER_WILD) {
+      unverified = true;
+    } else if (kind === MARKER_LOOKALIKE) {
+      if (tables.upper[i] !== expected) unverified = true;
+    } else return -1;
+    i = tables.next[i];
+  }
+  if (!hasLatin && unverified) return -1;
+  return i;
+}
+
+function markerPhraseAt(index, tables, skeleton) {
+  const startEnd = markerWordEnd(index, 'START', tables);
+  const headEnd = startEnd >= 0 ? startEnd : markerWordEnd(index, 'END', tables);
+  if (headEnd < 0) return false;
+  let cursor = headEnd;
+  for (const word of ['UNTRUSTED', 'PAGE', 'CONTENT']) {
+    const gap = /^\s+/.exec(skeleton.slice(cursor));
+    if (!gap) return false;
+    const next = markerWordEnd(cursor + gap[0].length, word, tables);
+    if (next < 0) return false;
+    cursor = next;
+  }
+  return true;
+}
+
+function skeletonHasFenceMarker(skeleton) {
+  const tables = markerTables(skeleton);
+  const { kind, next, n } = tables;
+  let i = 0;
+  while (i < n) {
+    if (kind[i] === MARKER_WILD && next[i] === i + 1) {
+      let runEnd = i + 1;
+      while (runEnd < n && kind[runEnd] === MARKER_WILD && next[runEnd] === runEnd + 1) runEnd += 1;
+      const resume = runEnd - 4;
+      if (resume > i) {
+        i = resume;
+        continue;
+      }
+    }
+    if (markerPhraseAt(i, tables, skeleton)) return true;
+    i = next[i] || i + 1;
+  }
+  return false;
+}
+
+export function hasUntrustedFenceMarker(text) {
+  return latinSkeletonStrings(text).some(skeletonHasFenceMarker);
+}
+
+export function untrustedFenceMarkerCount(text) {
+  const source = String(text ?? '');
+  let count = 0;
+  for (const { skeleton } of latinSkeletons(source)) count += markerPhrases(skeleton).length;
+  return count;
+}
+
+function neutralizedByteLength(text) {
+  const source = String(text ?? '');
+  if (!hasUntrustedFenceMarker(source)) return Buffer.byteLength(source);
+  return Buffer.byteLength(neutralizeUntrustedMarkers(source));
+}
+
 export function isShorterElementDelta(fullText, delta) {
-  const full = neutralizeUntrustedMarkers(elementSection(fullText));
-  const compact = neutralizeUntrustedMarkers(elementSection(delta.text, delta)) + elementDeltaNote(delta);
-  return Buffer.byteLength(compact) < Buffer.byteLength(full);
+  const full = neutralizedByteLength(elementSection(fullText));
+  const compact = neutralizedByteLength(elementSection(delta.text, delta)) + Buffer.byteLength(elementDeltaNote(delta));
+  return compact < full;
 }
 
 const UNREAD_FRAME_MARK = '읽지 못한 프레임:';

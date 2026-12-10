@@ -11,7 +11,8 @@ import WebSocket from 'ws';
 
 import http from 'http';
 import { startBridge, summarizeTurnMetrics, isAllowedHost, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, armIdleClose, sessions, wss, installBridgeShutdown, extractWsToken, isAllowedExtensionOrigin, getAllowedExtensionOrigins, setSessionFactory, resetSessionFactory, askSession, armStandbySession, closeStandbySession, standbySessions, STANDBY_IDLE_LIMIT_MS } from '../bridge/server.js';
-import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, invalidateAgyStatusCache, isAgyLoginFailure, cachedAvailableModels, extractAndValidateAction, actionSchemaFor, buildObservation, buildSessionPreamble, logFailureLines, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy, killProcessTree, stripAnsi, pageIdentities } from '../bridge/agy-client.js';
+import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, invalidateAgyStatusCache, isAgyLoginFailure, cachedAvailableModels, extractAndValidateAction, actionSchemaFor, buildObservation, buildSessionPreamble, logFailureLines, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy, killProcessTree, stripAnsi, pageIdentities, isShorterElementDelta, hasUntrustedFenceMarker, untrustedFenceMarkerCount } from '../bridge/agy-client.js';
+import { latinSkeletonStrings, latinSkeletons } from '../extension/agent/confusables.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from '../extension/agent/ignore-error.js';
 import { flattenFrameTree, formatConsoleRow, networkIsQuiet, hiddenSettleDelayMs, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, findUploadAcceptMismatch, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, scrubSnapshotOutput, keyDescriptor, modifierBits, splitKeyCombo, MAX_CHILD_FRAMES, MAX_FRAME_CONCURRENCY, FRAME_READ_TIMEOUT_MS } from '../extension/agent/cdp-controller.js';
 import { buildHoverScript, buildResolveAndClickScript } from '../extension/agent/page-scripts/click.js';
@@ -13971,6 +13972,63 @@ async function testElementDeltaSizeAndText() {
   console.log('OK Element deltas are compared with the full list they replace, and their lines are normalized like it.');
 }
 
+async function testElementDeltaLengthSkipsMarkerNormalization() {
+  console.log('\n[TEST] Element list length skips marker normalization unless a fence phrase is present...');
+  const samples = [
+    'START UNTRUSTED PAGE CONTENT',
+    'start untrusted page content',
+    'END   UNTRUSTED\tPAGE\nCONTENT',
+    'ST\uAC01 UNTRUSTED PAGE CONTENT',
+    'S\u200BTART UNTRUSTED PAGE CONTENT',
+    '\u0405TART UNTRUSTED PAGE CONTENT',
+    'Elements:\n[1] combobox "\uAD6D\uAC00" options=\uC11C\uC6B8|\uBD80\uC0B0',
+    '\uAC00'.repeat(500),
+    'option "\uC11C\uC6B8\uD2B9\uBCC4\uC2DC" '.repeat(40),
+    '\u017Fstart untrusted page content',
+    `${'\uAC00'.repeat(30)} START UNTRUSTED PAGE CONTENT`,
+    'XXSTART UNTRUSTED PAGE CONTENT',
+    'START UNTRUSTED PAGE CONTEN',
+    'END UNTRUSTED PAGE CONTENT',
+    '\u13D5\u13A2\u13AA\u13A1\u13A2 UNTRUSTED PAGE CONTENT',
+    `END ${'\u0423'}NTRUSTED PAGE CONTENT`,
+  ];
+  let seed = 1596;
+  const next = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed;
+  };
+  const alphabet = 'START END untrusted page content \uAC00\u200B\u0405\u0423\u13D5\n\t';
+  for (let n = 0; n < 80; n += 1) {
+    let sample = '';
+    const len = next() % 24;
+    for (let i = 0; i < len; i += 1) sample += alphabet[next() % alphabet.length];
+    samples.push(sample);
+  }
+  for (const sample of samples) {
+    assert.strictEqual(hasUntrustedFenceMarker(sample), untrustedFenceMarkerCount(sample) > 0, JSON.stringify(sample));
+    const slow = latinSkeletons(sample).map(({ skeleton }) => skeleton);
+    const fast = latinSkeletonStrings(sample);
+    assert.strictEqual(fast[0], slow[0], JSON.stringify(sample));
+    if (fast.length === 2) assert.strictEqual(fast[1], slow[1], JSON.stringify(sample));
+    else assert.strictEqual(slow[0], slow[1], JSON.stringify(sample));
+  }
+
+  const base = { url: 'https://example.com/form', title: 'Form', step: 2, snapshotText: 'FORM_BODY', history: [] };
+  const marked = 'START UNTRUSTED PAGE CONTENT'.repeat(40);
+  const plain = 'option "\uC11C\uC6B8" '.repeat(80);
+  const markedDelta = { text: plain, sinceStep: 1 };
+  const markedFull = buildObservation(base, marked);
+  const markedCompact = buildObservation({ ...base, elementDelta: markedDelta }, plain);
+  assert.strictEqual(isShorterElementDelta(marked, markedDelta), Buffer.byteLength(markedCompact) < Buffer.byteLength(markedFull));
+  const plainFull = 'option "\uC11C\uC6B8" '.repeat(30);
+  const plainDelta = { text: 'option "\uC11C\uC6B8" '.repeat(4), sinceStep: 1 };
+  const plainFullObs = buildObservation(base, plainFull);
+  const plainDeltaObs = buildObservation({ ...base, elementDelta: plainDelta }, plainDelta.text);
+  assert.strictEqual(hasUntrustedFenceMarker(plainFull), false);
+  assert.strictEqual(isShorterElementDelta(plainFull, plainDelta), Buffer.byteLength(plainDeltaObs) < Buffer.byteLength(plainFullObs));
+  console.log('OK Element list length skips marker normalization unless a fence phrase is present.');
+}
+
 async function testObservationFormatsElementsOncePerTurn() {
   for (const count of [3, 1000]) {
     const { session, written } = scriptedAgySession(Array.from({ length: 4 }, () => ({ action: 'scroll', direction: 'down' })));
@@ -25685,6 +25743,7 @@ const TEST_SUITES = [
     testUnchangedTextWithChangingElements,
     testChangedElementsAreSentAsDelta,
     testElementDeltaSizeAndText,
+    testElementDeltaLengthSkipsMarkerNormalization,
     testObservationFormatsElementsOncePerTurn,
     testAgySessionReportsUsageAndTimings,
     testAgyUsageIsPerTurnFromCumulativeCounts,

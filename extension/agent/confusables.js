@@ -50,6 +50,43 @@ export function latinSkeletons(source) {
   return [CONFUSABLE_LATIN, CONFUSABLE_LATIN_ALT].map((table) => renderSkeleton(pieces, table));
 }
 
+const skeletonPieceCache = new Map();
+
+function skeletonPieces(char) {
+  const cached = skeletonPieceCache.get(char);
+  if (cached) return cached;
+  const pieces = [];
+  if (!SKELETON_INVISIBLE.test(char)) {
+    for (const piece of char.normalize('NFKD')) {
+      if (SKELETON_INVISIBLE.test(piece) || SKELETON_MARK.test(piece)) continue;
+      pieces.push(piece);
+    }
+  }
+  skeletonPieceCache.set(char, pieces);
+  return pieces;
+}
+
+function renderSkeletonText(text, table) {
+  let skeleton = '';
+  for (const char of text) {
+    for (const piece of skeletonPieces(char)) skeleton += table.get(piece) ?? piece;
+  }
+  return skeleton;
+}
+
+export function latinSkeletonStrings(source) {
+  const text = String(source ?? '');
+  let primary = '';
+  let ambiguous = false;
+  for (const char of text) {
+    for (const piece of skeletonPieces(char)) {
+      if (AMBIGUOUS_LATIN.has(piece)) ambiguous = true;
+      primary += CONFUSABLE_LATIN.get(piece) ?? piece;
+    }
+  }
+  return ambiguous ? [primary, renderSkeletonText(text, CONFUSABLE_LATIN_ALT)] : [primary];
+}
+
 function addAmbiguousCombinations(skeletons, pieces, base, indices) {
   if (indices.length === 0 || indices.length > MAX_AMBIGUOUS_PER_WORD) return;
   const total = 2 ** indices.length;
