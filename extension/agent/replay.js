@@ -186,6 +186,30 @@ const SIMPLE_PLAYWRIGHT_CALLS = {
   right_click: "click({ button: 'right' })",
   hover: 'hover()',
 };
+const ROW_SCOPE = 'tr, li, [role="row"], [role="listitem"], article';
+const GROUP_SCOPE = 'fieldset, [role="radiogroup"], [role="group"]';
+
+function replayLocator(target, index) {
+  let parsed = false;
+  let context;
+  try {
+    const parts = JSON.parse(target.region);
+    if (Array.isArray(parts)) {
+      parsed = true;
+      context = parts[1];
+    }
+  } catch {}
+  const role = JSON.stringify(target.role);
+  const name = JSON.stringify(target.name);
+  const unscoped = `throw new Error(${JSON.stringify(`Replay step ${index} cannot be located unambiguously (role: ${target.role}, name: ${target.name}).`)})`;
+  if (!parsed) return unscoped;
+  if (context == null) return `page.getByRole(${role}, { name: ${name} })`;
+  const text = context && typeof context === 'object' && !Array.isArray(context) ? context.text : undefined;
+  const scope = context?.kind === 'in' ? ROW_SCOPE : context?.kind === 'group' ? GROUP_SCOPE : '';
+  if (!scope || typeof text !== 'string' || text.trim() === '') return unscoped;
+  return `page.locator(${JSON.stringify(scope)}).filter({ hasText: ${JSON.stringify(text)} }).getByRole(${role}, { name: ${name}, exact: true })`;
+}
+
 
 export function buildReplayScript(path) {
   const normalized = normalizeReplayPath(path);
@@ -205,12 +229,16 @@ export function buildReplayScript(path) {
   if (normalized.steps[0].action.action !== 'navigate') {
     body.push(`  await page.goto(${JSON.stringify(normalized.steps[0].before.url)});`);
   }
-  for (const { action, target } of normalized.steps) {
+  for (const [index, { action, target }] of normalized.steps.entries()) {
     if (action.action === 'navigate') {
       body.push(`  await page.goto(${JSON.stringify(action.url)});`);
       continue;
     }
-    const locator = `page.getByRole(${JSON.stringify(target.role)}, { name: ${JSON.stringify(target.name)} })`;
+    const locator = replayLocator(target, index);
+    if (locator.startsWith('throw ')) {
+      body.push(`  ${locator};`);
+      break;
+    }
     if (action.action === 'type') {
       const method = action.append ? `pressSequentially(${action.inputSlot})` : `fill(${action.inputSlot})`;
       body.push(`  await ${locator}.${method};`);

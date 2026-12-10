@@ -16,7 +16,7 @@ function harness({ ref = 1, duplicate = false, changed = false, fail = false, in
   let panelShots = 0;
   const tab = { id: 1, windowId: 1, url: 'https://example.com/task', title: 'Task' };
   globalThis.chrome = { tabs: { get: async () => tab, query: async () => [tab] } };
-  const element = () => ({ ref, tag: input ? 'input' : 'button', role: input ? 'textbox' : 'button', type: input ? (input === 'text' ? 'text' : 'password') : undefined, ariaLabel: echoLabel && completed ? value : input ? (input === 'text' ? 'Query' : 'Password') : 'Confirm', text: input ? value : 'Confirm', value: input ? value : '', context: { kind: 'region', text: input === 'text' ? 'Work' : 'Task' }, flags: input && input !== 'text' ? { isPassword: true } : {} });
+  const element = () => ({ ref, tag: input ? 'input' : 'button', role: input ? 'textbox' : 'button', type: input ? (input === 'text' ? 'text' : 'password') : undefined, ariaLabel: echoLabel && completed ? value : input ? (input === 'text' ? 'Query' : 'Password') : 'Confirm', text: input ? value : 'Confirm', value: input ? value : '', flags: input && input !== 'text' ? { isPassword: true } : {} });
   const cdp = {
     beginSession: async () => {},
     endSession: async () => { ended++; },
@@ -467,4 +467,69 @@ test('buildReplayScript rejects missing inputs before page actions and uses call
   ]);
   assert.equal(script.includes('never-store-secret'), false);
   assert.equal(script.includes('manual-value'), false);
+});
+
+function replayTarget(role, name, context) {
+  return { role, name, label: '', region: JSON.stringify(['', context]), type: '', href: '' };
+}
+
+function replayStep(action, target, url = 'https://example.com/orders') {
+  const guard = { url, digest: 'a'.repeat(64) };
+  return { before: guard, after: guard, action, target };
+}
+
+test('buildReplayScript clicks only the recorded row when names repeat', async () => {
+  const recorded = '주문 1001';
+  const script = buildReplayScript({
+    version: 1,
+    steps: [replayStep({ action: 'click' }, replayTarget('button', '상세 보기', { kind: 'in', text: recorded }))],
+  });
+  assert.ok(script.includes('exact: true'));
+  assert.ok(script.includes(recorded));
+  assert.equal(script.includes("import { test } from '@playwright/test';"), false);
+  assert.equal(script.includes("test('replay'"), false);
+
+  const { chromium } = await import('playwright');
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.route('https://example.com/orders', (route) => route.fulfill({
+      contentType: 'text/html; charset=utf-8',
+      body: `<table>
+        <tr data-row="1002"><td>주문 1002</td><td><button type="button">상세 보기</button></td></tr>
+        <tr data-row="1001"><td>주문 1001</td><td><button type="button">상세 보기</button></td></tr>
+      </table>
+      <script>
+        for (const button of document.querySelectorAll('button')) {
+          button.addEventListener('click', () => { button.dataset.clicked = '1'; });
+        }
+      </script>`,
+    }));
+    const { replayActions } = await import(`data:text/javascript;base64,${Buffer.from(script).toString('base64')}`);
+    await replayActions(page);
+    const clicked = await page.locator('tr').evaluateAll((rows) => rows.filter((row) => row.querySelector('button')?.dataset.clicked === '1').map((row) => row.dataset.row));
+    assert.deepEqual(clicked, ['1001']);
+  } finally {
+    await browser.close();
+  }
+});
+
+test('buildReplayScript names an unscoped step and does not click it', async () => {
+  const script = buildReplayScript({
+    version: 1,
+    steps: [replayStep({ action: 'click' }, replayTarget('button', '상세 보기', { kind: 'in', text: '' }))],
+  });
+  assert.match(script, /쿼리·해시/);
+  assert.match(script, /통과를 보장하지 않/);
+  assert.match(script, /Replay step 0 cannot be located unambiguously \(role: button, name: 상세 보기\)/);
+  assert.equal(script.includes('getByRole'), false);
+  assert.equal(script.includes('.click('), false);
+  assert.equal(script.includes("import { test } from '@playwright/test';"), false);
+  assert.equal(script.includes("test('replay'"), false);
+
+  const { replayActions } = await import(`data:text/javascript;base64,${Buffer.from(script).toString('base64')}`);
+  const calls = [];
+  const page = { goto: async (url) => calls.push(url), getByRole: () => { throw new Error('ambiguous locator'); } };
+  await assert.rejects(replayActions(page), /Replay step 0.*role: button.*name: 상세 보기/);
+  assert.deepEqual(calls, ['https://example.com/orders']);
 });
