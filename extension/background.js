@@ -39,6 +39,10 @@ const scheduledWatchRunner = createScheduledRunner({
   saveWatchDigest: (shortcutId, digest, watch) => scheduler.saveWatchDigest(shortcutId, digest, watch),
   readWatchedText: (tabId, selector) => readScheduledWatchText(tabId, selector),
   tabs: scheduledWatchTabAccess,
+  reloadStoredShortcut: async (shortcutId) => {
+    const shortcuts = await scheduler.getShortcuts();
+    return shortcuts.find((item) => (item.id || item.command || item.prompt) === shortcutId) ?? null;
+  },
   notifyWatchResult: (message) => notifier.notifyResult(message),
 });
 

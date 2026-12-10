@@ -500,6 +500,10 @@ const scheduledRunner = createScheduledRunner({
     type: 'UNREGISTER_SCHEDULED_WATCH_TAB', watchTabId,
   }).catch(() => {}),
   readWatchedText: (tabId, selector) => cdpController.withSession(tabId, (target) => cdpController.evaluate(target, watchTextExpression(selector))),
+  reloadStoredShortcut: async (shortcutId) => {
+    const shortcuts = await scheduler.getShortcuts();
+    return shortcuts.find((item) => (item.id || item.command || item.prompt) === shortcutId) ?? null;
+  },
   downloadBlob,
   prepareExport: (value) => secretVault.redact(value),
   onStarted: (item) => scheduler.markScheduledOccurrenceStarted(item),

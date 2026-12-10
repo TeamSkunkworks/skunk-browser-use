@@ -167,7 +167,7 @@ function validWatch(sched) {
   }
 }
 
-function watchStateChanged(sched, previous) {
+export function watchStateChanged(sched, previous) {
   if (sched.type !== 'watch' || sched.enabled !== true) return true;
   return previous?.type !== 'watch' || previous.enabled !== true ||
     sched.url !== previous.url ||
