@@ -200,7 +200,7 @@ function contextToken(value) {
 function rowHasTextExpr(text, head, tail) {
   const escape = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const body = text.split(/ +/).filter(Boolean).map(escape).join('\\s*');
-  const source = `(?<![\\p{L}\\p{N}_])(?:${escape(head)}${body}${escape(tail)})(?![\\p{L}\\p{N}_])`;
+  const source = `(?<![\\p{L}\\p{N}_])(?:${escape(head)}\\s*${body}\\s*${escape(tail)})(?![\\p{L}\\p{N}_])`;
   return `new RegExp(${JSON.stringify(source)}, 'u')`;
 }
 
@@ -230,7 +230,9 @@ function replayLocator(target, index) {
   const text = context && typeof context === 'object' && !Array.isArray(context) ? context.text : undefined;
   if (typeof text !== 'string' || text.trim() === '') return { stop: unscoped };
   if (context.kind === 'in') {
-    const hasText = rowHasTextExpr(text, contextToken(context.head), contextToken(context.tail));
+    const tail = contextToken(context.tail);
+    if (context.clipped && !tail) return { stop: unscoped };
+    const hasText = rowHasTextExpr(text, contextToken(context.head), tail);
     const scope = `page.locator(${JSON.stringify(ROW_SCOPE)}).filter({ hasText: ${hasText} })`;
     return { prelude: scopeGuard(index, scope, 'rows', target), expr: `scope_${index}.${inner}` };
   }

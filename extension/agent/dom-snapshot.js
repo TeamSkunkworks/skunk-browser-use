@@ -2084,12 +2084,13 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
     }
 
     function contextToken(raw, index, step) {
-      if (!contextWord(raw[index])) return '';
       let cursor = index;
+      while (/\s/.test(raw[cursor] || '')) cursor += step;
+      if (!contextWord(raw[cursor])) return '';
+      const start = cursor;
       while (contextWord(raw[cursor + step])) cursor += step;
-      const start = Math.min(index, cursor);
-      const end = Math.max(index, cursor) + 1;
-      return raw.slice(start, end);
+      const end = Math.max(start, cursor) + 1;
+      return raw.slice(Math.min(start, cursor), end);
     }
 
     function cleanContextToken(token, secrets) {
@@ -2144,6 +2145,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       const tail = placed ? cleanContextToken(contextToken(raw, placed.end, 1), secrets) : '';
       if (head) context.head = head;
       if (tail) context.tail = tail;
+      if (!tail && text.length < flat.length) context.clipped = true;
       return context;
     }
 

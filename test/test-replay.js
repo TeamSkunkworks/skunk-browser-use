@@ -738,6 +738,7 @@ test('row context is clipped on a token boundary and records an adjacent word', 
     const next = long[context.text.length] || '';
     const word = (char) => /[\p{L}\p{N}_]/u.test(char || '');
     assert.equal(word(context.text.at(-1)) && word(next), false);
+    assert.ok(context.tail?.startsWith('배송준비중'));
     const script = replayScript(context);
     const { replayActions } = await loadReplay(script);
     const extended = `${context.text}9`;
@@ -745,6 +746,11 @@ test('row context is clipped on a token boundary and records an adjacent word', 
       replayPage.setDefaultTimeout(1000);
       await replayActions(replayPage);
       assert.deepEqual(await clickedButtonIds(replayPage), ['exact']);
+    });
+
+    await withOrdersPage(`<table><tr><td>${context.text} 배송완료</td><td><button id="other" type="button">상세 보기</button></td></tr></table>`, async (replayPage) => {
+      await assert.rejects(replayActions(replayPage), /rows: 0/);
+      assert.deepEqual(await clickedButtonIds(replayPage), []);
     });
 
     await page.setContent('<ul><li>카드 1234-5678<input id="card1" aria-label="카드번호" autocomplete="cc-number" value="1234-5678"></li><li>카드 1234-5678<input id="card2" aria-label="카드번호" autocomplete="cc-number" value="1234-5678"></li></ul>');
@@ -755,6 +761,19 @@ test('row context is clipped on a token boundary and records an adjacent word', 
   } finally {
     await browser.close();
   }
+});
+
+test('buildReplayScript does not click a clipped row context without a following word', async () => {
+  const script = replayScript({ kind: 'in', text: '주문 1001 김철수 서울특별시 강남구 테헤란로 123', clipped: true });
+  const { replayActions } = await loadReplay(script);
+  await withOrdersPage(`
+    <table>
+      <tr><td>주문 1001 김철수 서울특별시 강남구 테헤란로 123 배송완료</td><td><button id="other" type="button">상세 보기</button></td></tr>
+    </table>
+  `, async (page) => {
+    await assert.rejects(replayActions(page), /cannot be located unambiguously/);
+    assert.deepEqual(await clickedButtonIds(page), []);
+  });
 });
 
 test('buildReplayScript matches row context case-sensitively', async () => {
