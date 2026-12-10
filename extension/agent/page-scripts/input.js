@@ -222,6 +222,7 @@ export function buildFormInputScript(ref, text, option, checked) {
         label: maskedOptionPart(displayedLabel(item), true),
         value: maskedOptionPart(item.value, false),
       });
+      const reportedInput = (raw) => (optionFieldSensitive() ? maskedOptionPart(raw, false) : raw);
       const selected = new Set();
       for (const want of wants) {
         const valueMatches = opts.filter((item) => item.value === want);
@@ -240,17 +241,17 @@ export function buildFormInputScript(ref, text, option, checked) {
             return { item, index, rank };
           }).filter(({ item, rank }) => rank < 2 && !optionDisabled(item)).sort((a, b) => a.rank - b.rank || a.index - b.index);
           return { ok: false, reason: 'option_not_found', detail: {
-            input: want,
+            input: reportedInput(want),
             candidates: ranked.slice(0, 8).map(({ item }) => optionCandidate(item)),
           } };
         }
         const enabled = matching.filter((item) => !optionDisabled(item));
         if (!enabled.length) {
-          return { ok: false, reason: 'option_disabled', detail: { input: want, value: maskedOptionPart(matching[0].value, false) } };
+          return { ok: false, reason: 'option_disabled', detail: { input: reportedInput(want), value: maskedOptionPart(matching[0].value, false) } };
         }
         if (enabled.length > 1) {
           return { ok: false, reason: 'option_ambiguous', detail: {
-            input: want,
+            input: reportedInput(want),
             candidates: enabled.slice(0, 8).map(optionCandidate),
           } };
         }

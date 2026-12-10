@@ -45,6 +45,11 @@ test('form_input replaces multiple selections atomically and reports every selec
       <option value="5500000000000004">Visa</option>
       <option value="4000000000000002" disabled>Hidden</option>
     </select>
+    <label for="saved-cards">Card number</label>
+    <select id="saved-cards" autocomplete="cc-number">
+      <option value="4111111111111111">Primary</option>
+      <option value="4111111111111111">Backup</option>
+    </select>
     <select id="tokens">
       <option value="4111111111111111">Token</option>
       <option value="5500000000000004">Token</option>
@@ -99,12 +104,13 @@ test('form_input replaces multiple selections atomically and reports every selec
     const cardsRef = snapshot.interactiveElements.find((item) => item.id === 'cards').ref;
     const tokensRef = snapshot.interactiveElements.find((item) => item.id === 'tokens').ref;
     const printedRef = snapshot.interactiveElements.find((item) => item.id === 'printed').ref;
+    const savedCardsRef = snapshot.interactiveElements.find((item) => item.id === 'saved-cards').ref;
     const filled = (length) => `(filled, ${length} chars)`;
     assert.deepEqual(await ctl.formInput(1, { ref: cardsRef, option: 'Visa' }), {
       ok: false,
       reason: 'option_ambiguous',
       detail: {
-        input: 'Visa',
+        input: filled(4),
         candidates: [
           { label: filled(4), value: filled(16) },
           { label: filled(4), value: filled(16) },
@@ -115,7 +121,7 @@ test('form_input replaces multiple selections atomically and reports every selec
       ok: false,
       reason: 'option_not_found',
       detail: {
-        input: 'vis',
+        input: filled(3),
         candidates: [
           { label: filled(4), value: filled(16) },
           { label: filled(4), value: filled(16) },
@@ -125,7 +131,28 @@ test('form_input replaces multiple selections atomically and reports every selec
     assert.deepEqual(await ctl.formInput(1, { ref: cardsRef, option: 'Hidden' }), {
       ok: false,
       reason: 'option_disabled',
-      detail: { input: 'Hidden', value: filled(16) },
+      detail: { input: filled(6), value: filled(16) },
+    });
+    assert.deepEqual(await ctl.formInput(1, { ref: cardsRef, option: '4000000000000002' }), {
+      ok: false,
+      reason: 'option_disabled',
+      detail: { input: filled(16), value: filled(16) },
+    });
+    assert.deepEqual(await ctl.formInput(1, { ref: cardsRef, option: '9999999999999999' }), {
+      ok: false,
+      reason: 'option_not_found',
+      detail: { input: filled(16), candidates: [] },
+    });
+    assert.deepEqual(await ctl.formInput(1, { ref: savedCardsRef, option: '4111111111111111' }), {
+      ok: false,
+      reason: 'option_ambiguous',
+      detail: {
+        input: filled(16),
+        candidates: [
+          { label: filled(7), value: filled(16) },
+          { label: filled(6), value: filled(16) },
+        ],
+      },
     });
     assert.deepEqual(await ctl.formInput(1, { ref: tokensRef, option: 'Token' }), {
       ok: false,
