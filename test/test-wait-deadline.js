@@ -353,3 +353,135 @@ for (const phase of ['install response', 'install execution', 'read', 'stop']) {
     assert.equal(window.__agySettleWatch, undefined);
   });
 }
+
+function hostElement({ display = 'block', visibility = 'visible', closedDetails = false } = {}) {
+  const body = { tagName: 'BODY', parentElement: null, children: [] };
+  const details = { tagName: 'DETAILS', open: !closedDetails, parentElement: body, children: [] };
+  details.children = [{ tagName: 'SUMMARY', parentElement: details }];
+  return {
+    tagName: 'IFRAME',
+    nodeType: 1,
+    style: { display, visibility },
+    parentElement: closedDetails ? details : body,
+    getBoundingClientRect: () => ({ width: 240, height: 160, top: 0, left: 0, right: 240, bottom: 160 }),
+  };
+}
+
+function childDocumentReads(calls) {
+  return calls.filter((call) => (
+    (call.method === 'Runtime.evaluate' && (call.target.sessionId || call.params.contextId === 2))
+    || (call.method === 'Page.createIsolatedWorld' && call.params.frameId !== 'main')
+  ));
+}
+
+function frameWaitHarness(t, { sameOrigin = false, crossOrigin = false, host = {}, childReadable = true, childPresent = false } = {}) {
+  const hosts = {};
+  if (sameOrigin) hosts.child = hostElement(host);
+  if (crossOrigin) hosts['xo-frame'] = hostElement(host);
+  const calls = [];
+  const original = globalThis.chrome;
+  globalThis.chrome = {
+    runtime: {},
+    debugger: {
+      sendCommand(target, method, params, callback) {
+        const call = { target, method, params, callback };
+        calls.push(call);
+        if (method === 'Page.getFrameTree') {
+          if (target.sessionId) {
+            callback({ frameTree: { frame: { id: 'xo-frame', url: 'https://other.example/embed', parentId: 'main', securityOrigin: 'https://other.example' } } });
+            return;
+          }
+          callback({
+            frameTree: {
+              frame: { id: 'main', url: 'https://example.com', securityOrigin: 'https://example.com' },
+              childFrames: sameOrigin ? [{ frame: { id: 'child', url: 'https://example.com/child', parentId: 'main', securityOrigin: 'https://example.com' } }] : [],
+            },
+          });
+          return;
+        }
+        if (method === 'Page.createIsolatedWorld') {
+          if (!childReadable && params.frameId === 'child') {
+            chrome.runtime.lastError = { message: 'Cannot find frame' };
+            callback();
+            delete chrome.runtime.lastError;
+            return;
+          }
+          callback({ executionContextId: params.frameId === 'child' ? 2 : 1 });
+          return;
+        }
+        if (method === 'DOM.getFrameOwner') {
+          callback(hosts[params.frameId] ? { backendNodeId: params.frameId } : {});
+          return;
+        }
+        if (method === 'DOM.resolveNode') {
+          callback({ object: { objectId: params.backendNodeId } });
+          return;
+        }
+        if (method === 'Runtime.callFunctionOn') {
+          const value = runInNewContext(`(${params.functionDeclaration}).call(host)`, {
+            host: hosts[params.objectId],
+            window: { getComputedStyle: (el) => el.style },
+          });
+          callback({ result: { value } });
+          return;
+        }
+        if (method === 'Runtime.releaseObject') {
+          callback({});
+          return;
+        }
+        if (method === 'Runtime.evaluate') {
+          const child = Boolean(target.sessionId) || params.contextId === 2;
+          if (child && !childReadable) {
+            chrome.runtime.lastError = { message: 'Execution context was destroyed.' };
+            callback();
+            delete chrome.runtime.lastError;
+            return;
+          }
+          callback({ result: { value: child && childPresent ? { present: true, matched: true } : { present: false, matched: false, urlMatched: true } } });
+          return;
+        }
+        callback({});
+      },
+    },
+  };
+  t.after(() => { globalThis.chrome = original; });
+  const ctl = new CdpController();
+  ctl.session = { tabId: 1, target: { tabId: 1 } };
+  if (crossOrigin) ctl.childSessions.set('xo', { type: 'iframe', sessionId: 'xo', url: 'https://other.example/embed' });
+  return { ctl, calls };
+}
+
+for (const origin of ['same-origin', 'cross-origin']) {
+  const crossOrigin = origin === 'cross-origin';
+  const host = crossOrigin ? { closedDetails: true } : { display: 'none', visibility: 'visible' };
+
+  test(`hidden ${origin} iframe text is not visible`, { timeout: 2000 }, async (t) => {
+    const { ctl, calls } = frameWaitHarness(t, { sameOrigin: !crossOrigin, crossOrigin, host, childPresent: true });
+    assert.deepEqual(await ctl.waitFor(1, { text: 'Ready', timeoutMs: 200 }), { ok: false, reason: 'timeout' });
+    assert.equal(childDocumentReads(calls).length, 0);
+    assert.ok(calls.some((call) => call.method === 'Runtime.callFunctionOn'));
+    assert.deepEqual(await ctl.waitFor(1, { text: 'Ready', state: 'hidden', timeoutMs: 1000 }), { ok: true, detail: 'hidden' });
+  });
+
+  test(`shown ${origin} iframe text still counts as visible`, { timeout: 2000 }, async (t) => {
+    const { ctl } = frameWaitHarness(t, { sameOrigin: !crossOrigin, crossOrigin, childPresent: true });
+    assert.deepEqual(await ctl.waitFor(1, { text: 'Ready', timeoutMs: 1000 }), { ok: true, detail: 'visible' });
+    assert.deepEqual(await ctl.waitFor(1, { text: 'Ready', state: 'hidden', timeoutMs: 200 }), { ok: false, reason: 'timeout' });
+  });
+}
+
+test('unreadable shown child frames stay unread instead of visible', { timeout: 2000 }, async (t) => {
+  const { ctl } = frameWaitHarness(t, { sameOrigin: true, crossOrigin: true, childReadable: false, childPresent: true });
+  assert.deepEqual(await ctl.textInChildFrames({ tabId: 1 }, 'Ready'), {
+    present: false,
+    unread: ['https://example.com/child', 'https://other.example/embed'],
+    uncertainBlankCount: 0,
+    frameTreeUnavailable: false,
+  });
+  assert.deepEqual(await ctl.waitFor(1, { text: 'Ready', timeoutMs: 200 }), { ok: false, reason: 'timeout' });
+  const hidden = await ctl.waitFor(1, { text: 'Ready', state: 'hidden', timeoutMs: 1000 });
+  assert.equal(hidden.ok, true);
+  assert.deepEqual(hidden.unreadFrames, ['https://example.com/child', 'https://other.example/embed']);
+  assert.match(hidden.detail, /읽지 못한 프레임/);
+  assert.notEqual(hidden.detail, 'visible');
+});

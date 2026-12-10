@@ -10,7 +10,7 @@ import { buildMcpActivationGuard, CANCEL_MCP_MOUSE_ACTIVATION, EARLY_MCP_ACTIVAT
 import { buildResolveAndClickScript, buildHoverScript } from './page-scripts/click.js';
 import { buildFocusAndSelectScript, buildCommitValueScript, buildFormInputScript, buildReadValueScript, buildSettledReadValueScript, buildTypedTextCheckScript, normalizeInputTextForTag } from './page-scripts/input.js';
 import { buildFindScript, buildReadTextScript, buildExtractTableScript, buildFindSearchScript } from './page-scripts/read.js';
-import { buildWaitProbeScript, buildSiteToolScript, buildPageScript, buildClearRefsScript } from './page-scripts/control.js';
+import { buildWaitProbeScript, buildFrameHostShownScript, buildSiteToolScript, buildPageScript, buildClearRefsScript } from './page-scripts/control.js';
 import { buildFileInputScript, buildDropTargetScript } from './page-scripts/upload.js';
 import { buildSmartScrollScript, buildScrollRefScript } from './page-scripts/scroll.js';
 import { buildSettleScript, buildSettleWatchScript, buildSettleReadScript, buildSettleStopScript } from './page-scripts/settle.js';
@@ -26,6 +26,7 @@ export {
   buildReadTextScript,
   buildExtractTableScript,
   buildWaitProbeScript,
+  buildFrameHostShownScript,
   buildFileInputScript,
   buildDropTargetScript,
   buildFindSearchScript,
@@ -2342,6 +2343,7 @@ export class CdpController {
   async eachChildFrame(target, options = {}, visit) {
     const {
       filter = () => true,
+      admit,
       probeBlanks = false,
       skipBlankVisit = false,
       concurrency: requestedConcurrency,
@@ -2414,7 +2416,7 @@ export class CdpController {
     const resolveScope = async (cand) => {
       if (cand.type === 'childSession') {
         const scope = childScope(cand.child.sessionId);
-        const localTree = await this.childFrameTree(scope.target, commandOptions, timeoutMs);
+        const localTree = cand.localTree || await this.childFrameTree(scope.target, commandOptions, timeoutMs);
         const mainFrame = localTree?.frame;
         if (!mainFrame && unknownChildUrl(cand)) throw new Error('frame URL unavailable');
         if (mainFrame?.url) cand.frameUrl = cand.child.url = mainFrame.url;
@@ -2453,6 +2455,10 @@ export class CdpController {
 
     const readCandidate = async (cand, { probeOnly = false } = {}) => {
       const read = async () => {
+        if (admit) {
+          const admitted = await admit(cand, frameParents);
+          if (admitted === false) return { skipped: true };
+        }
         const { scope, meta } = await resolveScope(cand);
         if (cand.type === 'childSession' && !matchesCandidate(cand)) return { skipped: true };
         if (cand.type === 'childSession' && meta.ownerFrameId) sessionFrames.add(meta.ownerFrameId);
@@ -4913,14 +4919,85 @@ export class CdpController {
     });
   }
 
+  async frameHostShown(target, frameId, commandOptions = {}) {
+    if (!frameId) return null;
+    let objectId = '';
+    try {
+      const owner = await this.sendCommand(target, 'DOM.getFrameOwner', { frameId }, undefined, commandOptions);
+      if (!owner?.backendNodeId) return null;
+      const resolved = await this.sendCommand(target, 'DOM.resolveNode', { backendNodeId: owner.backendNodeId }, undefined, commandOptions);
+      objectId = resolved?.object?.objectId || '';
+      if (!objectId) return null;
+      const result = await this.sendCommand(target, 'Runtime.callFunctionOn', {
+        objectId,
+        functionDeclaration: buildFrameHostShownScript(),
+        returnByValue: true,
+      }, undefined, commandOptions);
+      if (result?.exceptionDetails || typeof result?.result?.value !== 'boolean') return null;
+      return result.result.value;
+    } catch (err) {
+      if (err?.isAborted || err?.isDeadlineExceeded || err?.isCommandTimeout || err?.isDialogOpened) throw err;
+      return null;
+    } finally {
+      if (objectId) await ignoreErrorAsync(() => this.sendCommand(target, 'Runtime.releaseObject', { objectId }, undefined, commandOptions));
+    }
+  }
+
+  async cachedFrameHostShown(target, frameId, commandOptions, cache) {
+    if (cache.has(frameId)) return cache.get(frameId);
+    const shown = await this.frameHostShown(target, frameId, commandOptions);
+    cache.set(frameId, shown);
+    return shown;
+  }
+
+  frameHostChain(frameId, frameParents) {
+    const ids = [];
+    const seen = new Set();
+    let current = frameId;
+    while (current && !seen.has(current)) {
+      seen.add(current);
+      const parent = frameParents?.get(current);
+      if (!parent) break;
+      ids.push(current);
+      current = parent;
+    }
+    if (!ids.length && frameId) ids.push(frameId);
+    return ids;
+  }
+
+  async childFrameHostId(target, cand, commandOptions) {
+    if (cand.type !== 'childSession') return cand.frame?.id || '';
+    if (cand.localTree?.frame?.id) return cand.localTree.frame.id;
+    const tree = await this.childFrameTree(childTarget(target, cand.child.sessionId), commandOptions, FRAME_READ_TIMEOUT_MS);
+    if (tree?.frame?.id) {
+      cand.localTree = tree;
+      return tree.frame.id;
+    }
+    return cand.child?.frameId || '';
+  }
+
+  async childFrameHostVisible(target, cand, frameParents, commandOptions, cache) {
+    const frameId = await this.childFrameHostId(target, cand, commandOptions);
+    if (!frameId) return null;
+    let unknown = false;
+    for (const id of this.frameHostChain(frameId, frameParents)) {
+      const shown = await this.cachedFrameHostShown(target, id, commandOptions, cache);
+      if (shown === false) return false;
+      if (shown !== true) unknown = true;
+    }
+    return unknown ? null : true;
+  }
+
   async textInChildFrames(target, text, commandOptions = {}, sourceAllowed) {
     const expression = buildWaitProbeScript({ text, state: 'visible' });
     const frameDeadline = Math.min(commandOptions.deadline ?? Infinity, Date.now() + FRAME_READ_TIMEOUT_MS);
+    const hostCommandOptions = { ...commandOptions, deadline: frameDeadline };
+    const hostShown = new Map();
     const { unread = [], uncertainBlankCount = 0, results = [], frameTreeUnavailable } = await this.eachChildFrame(target, {
       filter: (frameUrl) => readableFrameUrl(frameUrl) && (!sourceAllowed || sourceAllowed(frameUrl)),
       timeoutMs: FRAME_READ_TIMEOUT_MS,
-      ...commandOptions,
-      deadline: frameDeadline,
+      commandOptions: hostCommandOptions,
+      admit: (cand, frameParents) => this.childFrameHostVisible(target, cand, frameParents, hostCommandOptions, hostShown),
     }, async (scope, meta) => {
       const probe = await this.evaluateFrameSource(scope, meta, () => expression, sourceAllowed, commandOptions);
       return Boolean(probe?.present);
