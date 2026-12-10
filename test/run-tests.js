@@ -13852,14 +13852,14 @@ async function testUnchangedPageSendsOneLineObservation() {
   assert.ok(written[2].includes(unchangedNote(1)), 'A second unchanged observation still points at the full page');
   assert.ok(written[2].includes('Step 2: scroll -> success') && !written[2].includes('Step 1: scroll'), 'Recent step results keep only steps the session has not seen');
   assert.ok(written[2].lastIndexOf('SCROLL_REASON') < written[2].lastIndexOf('--- END UNTRUSTED PAGE CONTENT ---'), 'The unseen step reason stays inside the fence');
-  assert.ok(written[3].includes('Elements (changes since step 1):\n(no changes)') && written[3].includes('UNCHANGED_BODY'), 'Two unchanged observations refresh the visible text and retain the unchanged element refs');
+  assert.ok(written[3].includes('Elements:\n[1] link "ELEMENT_ONE"') && written[3].includes('UNCHANGED_BODY'), 'Two unchanged observations refresh the visible text and retain the unchanged element refs');
   assert.ok(!written[3].includes('Page unchanged since'), 'The full page does not carry the unchanged note');
   assert.ok(written[4].includes(unchangedNote(4)), 'The count restarts after the full page');
   assert.match(written[5], /^URL: https:\/\/example\.com\/docs$/m);
   assert.ok(written[5].includes('UNCHANGED_BODY') && !written[5].includes('Page unchanged since'), 'A query-only URL change refreshes the visible text');
   assert.doesNotMatch(written.slice(5).join('\n'), /PRIVATE_VIEW|PRIVATE_FRAGMENT/);
   assert.ok(written[6].includes('ELEMENT_TWO') && written[6].includes('Elements:'), 'A changed element list sends the full page');
-  assert.ok(written[7].includes('CHANGED_BODY') && written[7].includes('Elements (changes since step 7):\n(no changes)'), 'Changed visible text is sent while unchanged elements remain a delta');
+  assert.ok(written[7].includes('CHANGED_BODY') && written[7].includes('Elements:\n[2] link "ELEMENT_TWO"'), 'Changed visible text is sent with the shorter full element list');
   assert.ok(written[8].includes(unchangedNote(8)) && !written[8].includes('CHANGED_BODY'), 'The same page after a full send is collapsed again');
 
   const retried = scriptedAgySession([
@@ -13915,7 +13915,7 @@ async function testChangedElementsAreSentAsDelta() {
   const mostlyNew = scriptedAgySession([{ action: 'scroll', direction: 'down' }, { action: 'scroll', direction: 'down' }]);
   await mostlyNew.session.ask({ ...page, step: 1, history: [], interactiveElements: rows(30) });
   await mostlyNew.session.ask({ ...page, snapshotText: 'OTHER_BODY', step: 2, history: history(2), interactiveElements: rows(30).map((row) => ({ ...row, ref: row.ref + 100 })) });
-  assert.ok(mostlyNew.written[1].includes('Elements:') && !mostlyNew.written[1].includes('Elements (changes'), 'A delta larger than 70% of the list falls back to the full list');
+  assert.ok(mostlyNew.written[1].includes('Elements:') && !mostlyNew.written[1].includes('Elements (changes'), 'A longer delta falls back to the full list');
   console.log('OK Partly changed element lists are sent as deltas, with a chain limit and full lists for new pages and retries.');
 }
 
@@ -13932,11 +13932,34 @@ async function testElementDeltaSizeAndText() {
   const send = (session, step, extra = {}) => session.ask({ ...page, snapshotText: `FEED_BODY_${step}`, step, history: history(step), ...extra });
   const scrolls = () => Array.from({ length: 2 }, () => ({ action: 'scroll', direction: 'down' }));
 
-  const sized = scriptedAgySession(scrolls());
+  const button = { ref: 1, role: 'button', text: 'Save' };
+  for (const elements of [[button], feed(2)]) {
+    const { session, written } = scriptedAgySession(scrolls());
+    const params = { ...page, step: 2, snapshotText: 'Updated feed body', interactiveElements: elements };
+    const full = buildObservation(params);
+    const delta = buildObservation({ ...params, elementDelta: { changed: [], gone: [], sinceStep: 1 } });
+    assert.ok(Buffer.byteLength(full) < Buffer.byteLength(delta));
+    await session.turn({ ...params, step: 1, snapshotText: 'Original feed body' });
+    await session.turn(params);
+    assert.strictEqual(written[1], full);
+  }
+
+  const { session, written } = scriptedAgySession(scrolls());
   const edits = Object.fromEntries(Array.from({ length: 18 }, (_, i) => [i + 1, `FEED_EDITED_${i + 1}_LONG_ENOUGH_TO_COUNT`]));
-  await send(sized.session, 1, { interactiveElements: feed(30) });
-  await send(sized.session, 2, { interactiveElements: feed(30, edits) });
-  assert.ok(sized.written[1].includes('Elements:') && !sized.written[1].includes('Elements (changes'), 'Changes that are 84% of the full list are sent as the full list, even though the lines with region= would look like 60%');
+  const changed = feed(29, edits);
+  const params = { ...page, step: 2, snapshotText: 'Updated feed body', interactiveElements: changed };
+  const full = buildObservation(params);
+  const delta = buildObservation({ ...params, elementDelta: {
+    changed: changed.slice(0, 18).map(({ ref, text, region }) => `[${ref}] link "${text}" region=${region}`),
+    gone: [30],
+    sinceStep: 1,
+  } });
+  assert.ok(Buffer.byteLength(delta) < Buffer.byteLength(full));
+  await session.turn({ ...params, step: 1, snapshotText: 'Original feed body', interactiveElements: feed(30) });
+  await session.turn(params);
+  assert.strictEqual(written[1], delta);
+  assert.match(written[1], /\[1\] link "FEED_EDITED_1_LONG_ENOUGH_TO_COUNT" region=main "Feed"/);
+  assert.match(written[1], /^gone: 30$/m);
 
   const memo = scriptedAgySession(scrolls());
   const memoElement = (value) => ({ ref: 31, role: 'textbox', ariaLabel: 'Memo', value, region: 'main "Feed"' });
@@ -13960,10 +13983,11 @@ async function testObservationFormatsElementsOncePerTurn() {
       inViewport: i !== 0,
     }));
     const changed = [{ ...rows[0], text: 'Edited link' }, ...rows.slice(1)];
+    const delta = count === 3 ? {} : { elementDelta: { changed: ['[1] link "Edited link" (below) region=main'], gone: [], sinceStep: 1 } };
     const cases = [
       [rows, {}, {}],
       [rows, {}, { pageUnchanged: true, unchangedSinceStep: 1 }],
-      [changed, { snapshotText: 'Updated list body' }, { elementDelta: { changed: ['[1] link "Edited link" (below) region=main'], gone: [], sinceStep: 1 } }],
+      [changed, { snapshotText: 'Updated list body' }, delta],
       [changed, { url: 'https://example.com/other' }, {}],
     ];
     for (const [index, [items, overrides, expectedFlags]] of cases.entries()) {

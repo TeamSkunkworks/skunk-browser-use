@@ -1,5 +1,4 @@
 export const ELEMENT_DELTA_CHAIN_LIMIT = 3;
-export const ELEMENT_DELTA_MAX_RATIO = 0.7;
 
 export function elementLineMap(entries) {
   const lines = new Map();

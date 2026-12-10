@@ -15,6 +15,7 @@ import {
   cachedAvailableModels,
   elementDeltaBlock,
   findAgyPath,
+  isShorterElementDelta,
   killProcessTree,
   logFailureLines,
   observationElementsBlock,
@@ -29,7 +30,6 @@ import { devLog, supportErrorType } from './dev-log.js';
 import {
   diffElementLines,
   ELEMENT_DELTA_CHAIN_LIMIT,
-  ELEMENT_DELTA_MAX_RATIO,
   elementLineMap,
   pagePath,
 } from './element-delta.js';
@@ -445,7 +445,7 @@ export class AgentSession {
       && this.pageReuses < PAGE_REUSE_LIMIT
       && !bypassReuse;
     const elementLines = pageUnchanged ? null : elementLineMap(entries);
-    const elementDelta = pageUnchanged || previousTurnDiscarded ? null : this.elementDeltaFor(params, elementLines, elementText.length);
+    const elementDelta = pageUnchanged || previousTurnDiscarded ? null : this.elementDeltaFor(params, elementLines, elementText);
     const shownLogFailures = bypassReuse ? null : this.shownLogFailures;
     const currentSiteNote = normalizeSiteNotePayload(params?.siteNote);
     let observationSiteNote = null;
@@ -541,14 +541,16 @@ export class AgentSession {
     }
   }
 
-  elementDeltaFor(params, elementLines, fullLength) {
+  elementDeltaFor(params, elementLines, fullText) {
     if (!this.introduced || !this.elementLines || !elementLines || params?.previousError) return null;
     if (this.elementChain >= ELEMENT_DELTA_CHAIN_LIMIT) return null;
     const path = pagePath(params?.url);
     if (!path || path !== this.elementPath) return null;
-    const text = elementDeltaBlock(diffElementLines(this.elementLines, elementLines));
-    if (text.length > fullLength * ELEMENT_DELTA_MAX_RATIO) return null;
-    return { text, sinceStep: this.elementStep };
+    const delta = {
+      text: elementDeltaBlock(diffElementLines(this.elementLines, elementLines)),
+      sinceStep: this.elementStep,
+    };
+    return isShorterElementDelta(fullText, delta) ? delta : null;
   }
 
   async retry(previousError, signal, meta, { planOnly = false } = {}) {
