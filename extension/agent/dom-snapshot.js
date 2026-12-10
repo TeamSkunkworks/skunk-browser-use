@@ -2142,14 +2142,16 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       }
       const flat = text.replace(/\s+/g, ' ').trim();
       if (groupName) {
-        const groupText = clipText(flat, 900);
+        const groupText = clipText(flat, 850);
         if (!groupText) return undefined;
         const context = { kind: 'group', text: groupText, depth: contextDepth(group, GROUP_CONTEXT_SELECTOR) };
         if (groupText.length < flat.length) context.clipped = true;
         return context;
       }
+      if (!flat) return undefined;
+      const identityText = clipText(flat, 30);
       text = clipRowContextText(flat, 30);
-      if (!text) return { kind: 'in', text: '', clipped: true, depth: contextDepth(row, ROW_CONTEXT_SELECTOR) };
+      if (!text) return { kind: 'in', text: '', clipped: true, depth: contextDepth(row, ROW_CONTEXT_SELECTOR), idText: identityText };
       const rawNodes = row ? rowTextNodes(row) : null;
       const raw = rawNodes ? stripPrivateUse(rawNodes.map((node) => node.textContent || '').join('')).replace(/[\u200b\u00ad]/g, '') : '';
       const secrets = (contextValues.get(container) || []).map((entry) => entry.value);
@@ -2160,6 +2162,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       if (head) context.head = head;
       if (tail) context.tail = tail;
       if (!tail && text.length < flat.length) context.clipped = true;
+      if (identityText !== text) context.idText = identityText;
       return context;
     }
 

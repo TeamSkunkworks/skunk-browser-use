@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { AgentLoop } from '../extension/agent/agent-loop.js';
-import { buildReplayScript, normalizeReplayPath, replayInputSlots } from '../extension/agent/replay.js';
+import { buildReplayScript, normalizeReplayPath, replayGuard, replayIdentity, replayInputSlots, resolveReplayAction } from '../extension/agent/replay.js';
 import { MODEL_SCREEN_MAX_FRAMES_PER_RUN } from '../extension/agent/screen-capture.js';
 import { SchedulerManager } from '../extension/agent/scheduler.js';
 import { createScheduledRunner } from '../extension/scheduled-runner.js';
@@ -739,6 +739,7 @@ test('row context is clipped on a token boundary and records an adjacent word', 
     const word = (char) => /[\p{L}\p{N}_]/u.test(char || '');
     assert.equal(word(context.text.at(-1)) && word(next), false);
     assert.ok(context.tail?.startsWith('배송준비중'));
+    assert.equal(context.idText ?? context.text, long.slice(0, 30));
     const script = replayScript(context);
     const { replayActions } = await loadReplay(script);
     const extended = `${context.text}9`;
@@ -799,6 +800,28 @@ test('buildReplayScript waits for a late-rendered row before counting scopes', a
       setTimeout(() => {
         document.getElementById('rows').innerHTML = '<table><tr><td>주문 1001</td><td><button id="late" type="button">상세 보기</button></td></tr></table>';
         for (const button of document.querySelectorAll('button')) button.addEventListener('click', () => { button.dataset.clicked = '1'; });
+      }, 800);
+    </script>
+  `, async (page) => {
+    await replayActions(page);
+    assert.deepEqual(await clickedButtonIds(page), ['late']);
+  });
+});
+
+test('buildReplayScript waits for a late-rendered target button', async () => {
+  const script = replayScript({ kind: 'in', text: '주문 1001', tail: '상세' });
+  assert.ok(script.includes("await target_0.first().waitFor({ state: 'attached', timeout: 5000 })"));
+  const { replayActions } = await loadReplay(script);
+  await withOrdersPage(`
+    <table><tr><td>주문 1001</td><td id="cell"></td></tr></table>
+    <script>
+      setTimeout(() => {
+        const button = document.createElement('button');
+        button.id = 'late';
+        button.type = 'button';
+        button.textContent = '상세 보기';
+        button.addEventListener('click', () => { button.dataset.clicked = '1'; });
+        document.getElementById('cell').appendChild(button);
       }, 800);
     </script>
   `, async (page) => {
@@ -908,6 +931,36 @@ test('buildReplayScript does not search by a clipped group name', async () => {
   assert.deepEqual(calls, ['https://example.com/orders']);
 });
 
+test('group context is clipped below the saved region limit', async () => {
+  const { getSnapshotScript } = await import('../extension/agent/dom-snapshot.js');
+  const { chromium } = await import('playwright');
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.setContent(`
+      <div role="dialog" aria-label="${'나'.repeat(40)}">
+        <div role="group" aria-label="${'가'.repeat(900)}"><button type="button">선택</button></div>
+      </div>
+      <div role="group" aria-label="다른 그룹"><button type="button">선택</button></div>
+    `);
+    const snapshot = await page.evaluate((source) => eval(source), getSnapshotScript());
+    const element = snapshot.interactiveElements.find((item) => item.context?.text?.startsWith('가'));
+    assert.ok(element);
+    assert.equal(element.context.text.length, 850);
+    assert.equal(element.context.clipped, true);
+    const target = replayIdentity(element);
+    assert.ok(target.region.length <= 1000);
+    const script = buildReplayScript({
+      version: 1,
+      steps: [replayStep({ action: 'click' }, target)],
+    });
+    assert.ok(script);
+    assert.match(script, /cannot be located unambiguously/);
+  } finally {
+    await browser.close();
+  }
+});
+
 test('row context records the word before the text when the button comes first', async () => {
   const { getSnapshotScript } = await import('../extension/agent/dom-snapshot.js');
   const { chromium } = await import('playwright');
@@ -991,7 +1044,8 @@ test('row context with a first token longer than 30 characters is recorded as cl
     const snapshot = await page.evaluate((source) => eval(source), getSnapshotScript());
     const contexts = snapshot.interactiveElements.map((item) => item.context);
     assert.equal(contexts.length, 2);
-    for (const context of contexts) assert.deepEqual(context, { kind: 'in', text: '', clipped: true, depth: 1 });
+    assert.deepEqual(contexts[0], { kind: 'in', text: '', clipped: true, depth: 1, idText: '가'.repeat(30) });
+    assert.deepEqual(contexts[1], { kind: 'in', text: '', clipped: true, depth: 1, idText: '나'.repeat(30) });
 
     const script = replayScript(contexts[0]);
     assert.ok(script);
@@ -1004,6 +1058,29 @@ test('row context with a first token longer than 30 characters is recorded as cl
   } finally {
     await browser.close();
   }
+});
+
+test('saved replay matches a legacy context without scaffold-only fields', async () => {
+  const legacyRowText = `${'가'.repeat(20)} ${'나'.repeat(9)}`;
+  const freshRowContext = { kind: 'in', text: '가'.repeat(20), depth: 2, head: '보기', tail: '다', idText: legacyRowText };
+  const element = (ref, context) => ({ ref, role: 'button', text: '상세 보기', context, region: '', type: '', flags: {} });
+  const legacyTarget = { role: 'button', name: '상세 보기', label: '', region: JSON.stringify(['', { kind: 'in', text: legacyRowText }]), type: '', href: '' };
+  const snapshot = { url: 'https://example.com/orders', visibleText: '주문', interactiveElements: [element(7, freshRowContext)] };
+  assert.deepEqual(resolveReplayAction({ action: { action: 'click' }, target: legacyTarget }, snapshot), { action: 'click', ref: 7 });
+
+  const legacySnapshot = { ...snapshot, interactiveElements: [element(7, { kind: 'in', text: legacyRowText })] };
+  assert.deepEqual(await replayGuard(snapshot), await replayGuard(legacySnapshot));
+
+  const duplicate = { ...snapshot, interactiveElements: [element(7, freshRowContext), element(8, { ...freshRowContext, depth: 1 })] };
+  assert.equal(resolveReplayAction({ action: { action: 'click' }, target: legacyTarget }, duplicate), null);
+
+  const groupName = '가'.repeat(36);
+  const groupTarget = { ...legacyTarget, name: '선택', region: JSON.stringify(['', { kind: 'group', text: groupName.slice(0, 30) }]) };
+  const groupElement = { ref: 9, role: 'button', text: '선택', context: { kind: 'group', text: groupName, depth: 1 }, region: '', type: '', flags: {} };
+  assert.deepEqual(resolveReplayAction({ action: { action: 'click' }, target: groupTarget }, { interactiveElements: [groupElement] }), { action: 'click', ref: 9 });
+  const groupSnapshot = { url: snapshot.url, visibleText: '주문', interactiveElements: [groupElement] };
+  const legacyGroupSnapshot = { ...groupSnapshot, interactiveElements: [{ ...groupElement, context: { kind: 'group', text: groupName.slice(0, 30) } }] };
+  assert.deepEqual(await replayGuard(groupSnapshot), await replayGuard(legacyGroupSnapshot));
 });
 
 test('row and group contexts record nested scope depth', async () => {

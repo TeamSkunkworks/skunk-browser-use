@@ -7,10 +7,46 @@ export const MASKED_REPLAY_VALUE = /•••|\(filled, \d+ chars\)|^[*•●·�
 function cleanReplayContext(context) {
   if (!context || typeof context !== 'object' || Array.isArray(context)) return context || null;
   const cleaned = { ...context };
-  for (const key of ['head', 'tail']) {
+  for (const key of ['head', 'tail', 'idText']) {
     if (typeof cleaned[key] === 'string' && MASKED_REPLAY_VALUE.test(cleaned[key])) delete cleaned[key];
   }
   return cleaned;
+}
+
+function replayContextIdentity(context) {
+  const cleaned = cleanReplayContext(context);
+  if (!cleaned || typeof cleaned !== 'object') return cleaned;
+  if (typeof cleaned.idText === 'string') return { kind: cleaned.kind, text: cleaned.idText };
+  if (typeof cleaned.text === 'string') {
+    let text = cleaned.text;
+    if (cleaned.kind === 'group') {
+      text = text.slice(0, 30);
+      const last = text.charCodeAt(text.length - 1);
+      if (last >= 0xd800 && last <= 0xdbff) text = text.slice(0, -1);
+    }
+    return { kind: cleaned.kind, text };
+  }
+  return cleaned;
+}
+
+function replayRegionIdentity(region) {
+  try {
+    const parts = JSON.parse(region);
+    if (!Array.isArray(parts)) return region;
+    return JSON.stringify(parts.map((part, index) => index === 1 ? replayContextIdentity(part) : part));
+  } catch {
+    return region;
+  }
+}
+
+function replayIdentityObject(identity) {
+  if (!identity) return null;
+  return { ...identity, region: replayRegionIdentity(identity.region) };
+}
+
+function replayIdentityKey(identity) {
+  const normalized = replayIdentityObject(identity);
+  return normalized ? JSON.stringify(normalized) : null;
 }
 
 function cleanReplayRegion(region) {
@@ -95,7 +131,7 @@ function containsUnsafeUrlText(value, base) {
 export async function replayGuard(snapshot) {
   const url = safeUrl(snapshot?.url);
   if (!url || snapshot.blockingDialog || snapshot.dialogMessage) return null;
-  const text = JSON.stringify({ text: snapshot.visibleText || '', elements: (snapshot.interactiveElements || []).map((element) => ({ identity: replayIdentity(element), flags: element.flags || {}, state: element.state || '' })) });
+  const text = JSON.stringify({ text: snapshot.visibleText || '', elements: (snapshot.interactiveElements || []).map((element) => ({ identity: replayIdentityObject(replayIdentity(element)), flags: element.flags || {}, state: element.state || '' })) });
   const digest = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
   return { url, digest: Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('') };
 }
@@ -184,7 +220,8 @@ export function replayInputsComplete(path, inputs) {
 
 export function resolveReplayAction(step, snapshot, inputs) {
   if (step.action.action === 'navigate') return { ...step.action };
-  const matches = (snapshot.interactiveElements || []).filter((element) => JSON.stringify(replayIdentity(element)) === JSON.stringify(step.target));
+  const targetKey = replayIdentityKey(step.target);
+  const matches = (snapshot.interactiveElements || []).filter((element) => replayIdentityKey(replayIdentity(element)) === targetKey);
   if (matches.length !== 1) return null;
   const { inputSlot, ...storedAction } = step.action;
   const action = { ...storedAction, ref: matches[0].ref };
@@ -240,6 +277,7 @@ function scopeGuard(index, scopeExpr, scopeSelector, noun, target, depth, inner)
     `  if (scopeCount_${index} !== 1) throw new Error(${head} + scopeCount_${index} + ${JSON.stringify(').')});`,
     `  const scopeIndex_${index} = scopeDepths_${index}.findIndex((depth) => depth === ${depth});`,
     `  const target_${index} = scope_${index}.nth(scopeIndex_${index}).${inner};`,
+    `  await target_${index}.first().waitFor({ state: 'attached', timeout: 5000 }).catch(() => {});`,
     `  const targetTotal_${index} = await target_${index}.count();`,
     `  const targetDepths_${index} = targetTotal_${index} ? await target_${index}.evaluateAll(${targetDepths}, ${selector}) : [];`,
     `  const targetCount_${index} = targetDepths_${index}.filter((depth) => depth === ${depth}).length;`,

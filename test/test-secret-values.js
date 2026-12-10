@@ -1484,7 +1484,7 @@ test('snapshot field values mask an embedded short secret while body text keeps 
   const scrubbed = scrubSnapshotOutput({
     visibleText: 'Item 20x and Item 20 code and order 1234',
     interactiveElements: [
-      { tag: 'input', text: '20x', value: '20x', context: { kind: 'group', text: 'Item 20x', head: '123', tail: '20' } },
+      { tag: 'input', text: '20x', value: '20x', context: { kind: 'group', text: 'Item 20x', head: '123', tail: '20', idText: 'Item 123' } },
       { tag: 'input', text: 'Note', value: 'ABC123', context: { kind: 'group', text: 'Item 20 code' } },
       { tag: 'button', text: 'PIN123', value: 'go' },
     ],
@@ -1493,6 +1493,7 @@ test('snapshot field values mask an embedded short secret while body text keeps 
   assert.equal(scrubbed.interactiveElements[0].context.text, 'Item 20x');
   assert.equal(scrubbed.interactiveElements[0].context.head, undefined);
   assert.equal(scrubbed.interactiveElements[0].context.tail, undefined);
+  assert.equal(scrubbed.interactiveElements[0].context.idText, undefined);
   assert.equal(scrubbed.interactiveElements[0].value, '(filled, 2 chars)x');
   assert.equal(scrubbed.interactiveElements[0].text, '(filled, 2 chars)x');
   assert.equal(scrubbed.interactiveElements[1].context.text, 'Item (filled, 2 chars) code');
