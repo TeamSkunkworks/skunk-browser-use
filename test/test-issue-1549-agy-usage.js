@@ -58,15 +58,56 @@ test('a detail that disappears and returns is not charged to the returning turn'
   assert.equal(followed.totalTokens, 5);
 });
 
-test('a reported total is kept for the budget field when details are omitted', () => {
+test('a reported total is kept and unreported details are not summed as a complete breakdown', () => {
   const totalOnly = normalizeUsage({ total_tokens: 80 });
   assert.equal(totalOnly.totalTokens, 80);
   const complete = { inputTokens: 10, outputTokens: 2, thinkingTokens: 1, cacheReadTokens: 0, totalTokens: 13 };
   const summed = addUsage(complete, totalOnly);
   assert.equal(summed.totalTokens, 93);
   assert.equal(summed.incomplete, undefined);
+  for (const key of DETAIL_KEYS) assert.equal(Object.hasOwn(summed, key), false);
+  assert.deepEqual(addUsage(totalOnly, complete), summed);
+  const partial = addUsage(
+    { inputTokens: 10, outputTokens: 2, totalTokens: 13 },
+    { inputTokens: 4, thinkingTokens: 1, totalTokens: 10 },
+  );
+  assert.equal(partial.inputTokens, 14);
+  assert.equal(partial.totalTokens, 23);
+  assert.equal(Object.hasOwn(partial, 'outputTokens'), false);
+  assert.equal(Object.hasOwn(partial, 'thinkingTokens'), false);
   assert.deepEqual(addUsage(
     { inputTokens: 1, outputTokens: 2, thinkingTokens: 3, cacheReadTokens: 4, totalTokens: 6 },
     { inputTokens: 10, outputTokens: 20, thinkingTokens: 30, cacheReadTokens: 40, totalTokens: 60 },
   ), { inputTokens: 11, outputTokens: 22, thinkingTokens: 33, cacheReadTokens: 44, totalTokens: 66 });
+  assert.deepEqual(addUsage(complete, { incomplete: true }), {
+    inputTokens: 10,
+    outputTokens: 2,
+    thinkingTokens: 1,
+    cacheReadTokens: 0,
+    incomplete: true,
+  });
+});
+
+test('a missing total does not drop the next reported total from the budget delta', () => {
+  const session = { cumulativeUsage: null };
+  const first = readTurn(session, {
+    input_tokens: 10,
+    output_tokens: 2,
+    thinking_tokens: 1,
+    cache_read_tokens: 0,
+    total_tokens: 13,
+  });
+  assert.equal(first.totalTokens, 13);
+  const missingTotal = readTurn(session, { input_tokens: 12 });
+  assert.equal(missingTotal.inputTokens, 2);
+  assert.equal(Number.isFinite(missingTotal.totalTokens), false);
+  const returned = readTurn(session, {
+    input_tokens: 20,
+    output_tokens: 4,
+    thinking_tokens: 2,
+    cache_read_tokens: 0,
+    total_tokens: 26,
+  });
+  assert.equal(returned.totalTokens, 13);
+  assert.equal(returned.inputTokens, 8);
 });

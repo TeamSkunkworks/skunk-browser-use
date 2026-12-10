@@ -109,11 +109,15 @@ export function normalizeUsage(raw) {
 export function addUsage(a, b) {
   if (!a) return b || null;
   if (!b) return a;
+  const totalsTrusted = Number.isFinite(a.totalTokens) && Number.isFinite(b.totalTokens) && !a.incomplete && !b.incomplete;
   const sum = {};
   for (const key of USAGE_KEYS) {
-    if (Number.isFinite(a[key]) || Number.isFinite(b[key])) sum[key] = (a[key] || 0) + (b[key] || 0);
+    const left = Number.isFinite(a[key]);
+    const right = Number.isFinite(b[key]);
+    if (left && right) sum[key] = a[key] + b[key];
+    else if (!totalsTrusted && (left || right) && key !== 'totalTokens') sum[key] = (left ? a[key] : 0) + (right ? b[key] : 0);
   }
-  if (!Number.isFinite(a.totalTokens) || !Number.isFinite(b.totalTokens) || a.incomplete || b.incomplete) {
+  if (!totalsTrusted) {
     delete sum.totalTokens;
     sum.incomplete = true;
   }
@@ -133,11 +137,11 @@ function usageSincePrevious(session, cumulative) {
   const next = { ...previous };
   for (const key of USAGE_KEYS) {
     if (!Number.isFinite(cumulative[key])) {
-      if (Number.isFinite(previous[key])) gaps[key] = true;
+      if (key !== 'totalTokens' && Number.isFinite(previous[key])) gaps[key] = true;
       continue;
     }
     next[key] = cumulative[key];
-    if (gaps[key]) {
+    if (key !== 'totalTokens' && gaps[key]) {
       delete gaps[key];
       continue;
     }
