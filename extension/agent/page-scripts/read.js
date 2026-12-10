@@ -562,6 +562,92 @@ export function buildFindSearchScript() {
       if (type === 'search' || role === 'searchbox') return true;
       return /search|query|keyword|검색|찾기/.test(blob);
     }
+    function controlType(control) {
+      return String((control.getAttribute && control.getAttribute('type')) || control.type || '').toLowerCase();
+    }
+    function submissionMethod(source) {
+      const reflected = source && typeof source.method === 'string' ? source.method : '';
+      const raw = String(reflected || (source && source.getAttribute && source.getAttribute('method')) || 'get').trim().toLowerCase();
+      if (raw === 'post' || raw === 'dialog') return raw;
+      return 'get';
+    }
+    function isSubmitter(control) {
+      const tag = String(control.tagName || '').toUpperCase();
+      if (tag === 'BUTTON') {
+        const type = String(control.type || '').trim().toLowerCase();
+        return type === '' || type === 'submit';
+      }
+      const type = controlType(control);
+      return tag === 'INPUT' && (type === 'submit' || type === 'image');
+    }
+    function submitterChangesRequest(control) {
+      if (!isSubmitter(control)) return false;
+      if (control.disabled || control.matches?.(':disabled')) return false;
+      const tag = String(control.tagName || '').toUpperCase();
+      if (tag === 'INPUT' && controlType(control) === 'image') return true;
+      const name = control.getAttribute ? control.getAttribute('name') : control.name;
+      if (name != null && String(name) !== '') return true;
+      if (control.getAttribute && control.getAttribute('formaction') != null) return true;
+      const formMethod = control.getAttribute && control.getAttribute('formmethod');
+      return formMethod != null && submissionMethod({ method: formMethod }) !== 'get';
+    }
+    function imageSubmitters(form) {
+      const owned = [];
+      const seen = new Set();
+      const add = (control) => {
+        if (!control || seen.has(control) || controlType(control) !== 'image') return;
+        if (control.form && control.form !== form) return;
+        seen.add(control);
+        owned.push(control);
+      };
+      if (form.querySelectorAll) {
+        for (const control of form.querySelectorAll('input')) add(control);
+      }
+      if (form.id && document.querySelectorAll && window.CSS && CSS.escape) {
+        const selector = 'input[form="' + CSS.escape(form.id) + '"]';
+        for (const control of document.querySelectorAll(selector)) add(control);
+      }
+      return owned;
+    }
+    function controlChangesRequest(control, field) {
+      if (!control || control === field) return false;
+      const type = controlType(control);
+      if (type === 'password' || type === 'file') return true;
+      if (control.disabled || control.matches?.(':disabled')) return false;
+      if (submitterChangesRequest(control)) return true;
+      const tag = String(control.tagName || '').toUpperCase();
+      if (tag === 'BUTTON' || (tag === 'INPUT' && (type === 'submit' || type === 'button' || type === 'reset' || type === 'image'))) return false;
+      if (tag === 'FIELDSET' || tag === 'OBJECT' || tag === 'OUTPUT') return false;
+      const controlName = control.getAttribute ? control.getAttribute('name') : control.name;
+      if (controlName == null || String(controlName) === '') return false;
+      if (tag === 'INPUT' && (type === 'checkbox' || type === 'radio')) return Boolean(control.checked);
+      return true;
+    }
+    function searchFormTemplate(form, field) {
+      if (!form || !form.getAttribute) return null;
+      if (submissionMethod(form) !== 'get') return null;
+      const fieldName = field.getAttribute && field.getAttribute('name');
+      if (!fieldName) return null;
+      const directionName = field.getAttribute && field.getAttribute('dirname');
+      if (directionName != null) return null;
+      const formElementsDescriptor = typeof HTMLFormElement !== 'undefined'
+        ? Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, 'elements')
+        : null;
+      const elements = formElementsDescriptor && formElementsDescriptor.get
+        ? formElementsDescriptor.get.call(form)
+        : form.elements;
+      const controls = elements ? Array.from(elements) : [];
+      if (controls.some((control) => controlChangesRequest(control, field))) return null;
+      if (imageSubmitters(form).some((control) => control !== field && submitterChangesRequest(control))) return null;
+      const reflected = typeof form.action === 'string' ? form.action : '';
+      const raw = String(form.getAttribute('action') || '');
+      const base = document.baseURI || window.location.href;
+      const action = reflected ? new URL(reflected) : (raw ? new URL(raw, base) : new URL(window.location.href));
+      if (action.protocol !== 'http:' && action.protocol !== 'https:') return null;
+      action.search = '';
+      action.searchParams.set(fieldName, '{query}');
+      return action.toString().replace(/%7Bquery%7D/ig, '{query}');
+    }
     const fields = [];
     const toggles = [];
     const links = [];
@@ -587,19 +673,12 @@ export function buildFindSearchScript() {
       if (fields.length < 5 && searchCandidateShown(el) && isField(el)) {
         const name = (el.getAttribute && el.getAttribute('name')) || 'q';
         fields.push({ ref: refOf(el), label: labelOf(el), hidden: false, name });
-        if (!template && (tag === 'INPUT' || tag === 'TEXTAREA') && el.closest) {
-          const form = el.closest('form');
-          const method = form && form.getAttribute ? String(form.getAttribute('method') || 'get').toLowerCase() : '';
-          if (form && method !== 'post') {
-            const formTemplate = ignoreError(() => {
-              const action = new URL((form.getAttribute && form.getAttribute('action')) || window.location.href, window.location.href);
-              action.searchParams.set(name, '{query}');
-              return action.toString().replace(/%7Bquery%7D/ig, '{query}');
-            }, null);
-            if (formTemplate) {
-              template = formTemplate;
-              templateFrom = 'form';
-            }
+        if (!template && (tag === 'INPUT' || tag === 'TEXTAREA')) {
+          const ownerForm = 'form' in el ? el.form : (el.closest ? el.closest('form') : null);
+          const formTemplate = ignoreError(() => searchFormTemplate(ownerForm, el), null);
+          if (formTemplate) {
+            template = formTemplate;
+            templateFrom = 'form';
           }
         }
         continue;
