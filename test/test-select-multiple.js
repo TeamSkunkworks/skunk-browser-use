@@ -31,7 +31,33 @@ test('form_input replaces multiple selections atomically and reports every selec
     await page.setContent(`<select id="choices" multiple>
       <option value="a" selected>A</option><option value="b">B</option><option value="c" selected>C</option>
       <option value="d" disabled>D</option><optgroup disabled><option value="e">E</option></optgroup>
+      <option value="local">express</option><option value="express">Express delivery</option>
+      <option value="north">Pickup</option><option value="south" label="Pickup">South depot</option>
+      <option value="courier">Courier A</option><option value="courier">Courier B</option>
+      <option value="paused" disabled>Paused</option><option value="active">paused</option>
+      <option value="counter">Counter pickup</option>
+      <option value="depot" label="South depot">Counter pickup</option>
+      <option value="locker" label="Locker desk">Locker text</option>
     </select><select id="single"><option value="a">A</option><option value="b">B</option></select>
+    <label for="cards">Card number</label>
+    <select id="cards" autocomplete="cc-number">
+      <option value="4111111111111111">Visa</option>
+      <option value="5500000000000004">Visa</option>
+      <option value="4000000000000002" disabled>Hidden</option>
+    </select>
+    <label for="saved-cards">Card number</label>
+    <select id="saved-cards" autocomplete="cc-number">
+      <option value="4111111111111111">Primary</option>
+      <option value="4111111111111111">Backup</option>
+    </select>
+    <select id="tokens">
+      <option value="4111111111111111">Token</option>
+      <option value="5500000000000004">Token</option>
+    </select>
+    <select id="printed">
+      <option value="a">4111111111111111</option>
+      <option value="b">4111111111111111</option>
+    </select>
     <input id="input" value="keep"><textarea id="textarea">keep</textarea><div id="editor" contenteditable="true">keep</div>
     <script>window.events = []; document.querySelector('#choices').addEventListener('input', () => events.push('input'));
     document.querySelector('#choices').addEventListener('change', () => events.push('change'));</script>`);
@@ -47,6 +73,19 @@ test('form_input replaces multiple selections atomically and reports every selec
       assert.deepEqual(await selected(), ['a', 'c']);
       assert.deepEqual(await page.evaluate(() => window.events), []);
     }
+    for (const [input, candidates] of [
+      ['Pickup', [{ label: 'Pickup', value: 'north' }, { label: 'Pickup', value: 'south' }]],
+      ['courier', [{ label: 'Courier A', value: 'courier' }, { label: 'Courier B', value: 'courier' }]],
+    ]) {
+      assert.deepEqual(await apply(['B', input]), { ok: false, reason: 'option_ambiguous', detail: { input, candidates } });
+      assert.deepEqual(await selected(), ['a', 'c']);
+      assert.deepEqual(await page.evaluate(() => window.events), []);
+    }
+    assert.deepEqual(await apply('paused'), {
+      ok: false, reason: 'option_disabled', detail: { input: 'paused', value: 'paused' },
+    });
+    assert.deepEqual(await selected(), ['a', 'c']);
+    assert.deepEqual(await page.evaluate(() => window.events), []);
     assert.deepEqual(await apply(['B', 'a', 'B']), { ok: true, detail: 'values=["a","b"]' });
     assert.deepEqual(await selected(), ['a', 'b']);
     assert.deepEqual(await page.evaluate(() => window.events), ['input', 'change']);
@@ -54,6 +93,89 @@ test('form_input replaces multiple selections atomically and reports every selec
     assert.deepEqual(await selected(), ['c']);
     assert.deepEqual(await apply([]), { ok: true, detail: 'values=[]' });
     assert.deepEqual(await selected(), []);
+    assert.deepEqual(await apply('express'), { ok: true, detail: 'values=["express"]' });
+    assert.deepEqual(await selected(), ['express']);
+    assert.deepEqual(await apply('Counter pickup'), { ok: true, detail: 'values=["counter"]' });
+    assert.deepEqual(await selected(), ['counter']);
+    assert.deepEqual(await apply('South depot'), { ok: true, detail: 'values=["depot"]' });
+    assert.deepEqual(await selected(), ['depot']);
+    assert.deepEqual(await apply('Locker text'), { ok: true, detail: 'values=["locker"]' });
+    assert.deepEqual(await selected(), ['locker']);
+    const cardsRef = snapshot.interactiveElements.find((item) => item.id === 'cards').ref;
+    const tokensRef = snapshot.interactiveElements.find((item) => item.id === 'tokens').ref;
+    const printedRef = snapshot.interactiveElements.find((item) => item.id === 'printed').ref;
+    const savedCardsRef = snapshot.interactiveElements.find((item) => item.id === 'saved-cards').ref;
+    const filled = (length) => `(filled, ${length} chars)`;
+    assert.deepEqual(await ctl.formInput(1, { ref: cardsRef, option: 'Visa' }), {
+      ok: false,
+      reason: 'option_ambiguous',
+      detail: {
+        input: filled(4),
+        candidates: [
+          { label: filled(4), value: filled(16) },
+          { label: filled(4), value: filled(16) },
+        ],
+      },
+    });
+    assert.deepEqual(await ctl.formInput(1, { ref: cardsRef, option: 'vis' }), {
+      ok: false,
+      reason: 'option_not_found',
+      detail: {
+        input: filled(3),
+        candidates: [
+          { label: filled(4), value: filled(16) },
+          { label: filled(4), value: filled(16) },
+        ],
+      },
+    });
+    assert.deepEqual(await ctl.formInput(1, { ref: cardsRef, option: 'Hidden' }), {
+      ok: false,
+      reason: 'option_disabled',
+      detail: { input: filled(6), value: filled(16) },
+    });
+    assert.deepEqual(await ctl.formInput(1, { ref: cardsRef, option: '4000000000000002' }), {
+      ok: false,
+      reason: 'option_disabled',
+      detail: { input: filled(16), value: filled(16) },
+    });
+    assert.deepEqual(await ctl.formInput(1, { ref: cardsRef, option: '9999999999999999' }), {
+      ok: false,
+      reason: 'option_not_found',
+      detail: { input: filled(16), candidates: [] },
+    });
+    assert.deepEqual(await ctl.formInput(1, { ref: savedCardsRef, option: '4111111111111111' }), {
+      ok: false,
+      reason: 'option_ambiguous',
+      detail: {
+        input: filled(16),
+        candidates: [
+          { label: filled(7), value: filled(16) },
+          { label: filled(6), value: filled(16) },
+        ],
+      },
+    });
+    assert.deepEqual(await ctl.formInput(1, { ref: tokensRef, option: 'Token' }), {
+      ok: false,
+      reason: 'option_ambiguous',
+      detail: {
+        input: 'Token',
+        candidates: [
+          { label: 'Token', value: filled(16) },
+          { label: 'Token', value: filled(16) },
+        ],
+      },
+    });
+    assert.deepEqual(await ctl.formInput(1, { ref: printedRef, option: '4111111111111111' }), {
+      ok: false,
+      reason: 'option_ambiguous',
+      detail: {
+        input: '4111111111111111',
+        candidates: [
+          { label: filled(16), value: 'a' },
+          { label: filled(16), value: 'b' },
+        ],
+      },
+    });
     const singleRef = snapshot.interactiveElements.find((item) => item.id === 'single').ref;
     for (const option of [[], ['A', 'B']]) {
       assert.equal((await ctl.formInput(1, { ref: singleRef, option })).reason, 'needs_multiple');

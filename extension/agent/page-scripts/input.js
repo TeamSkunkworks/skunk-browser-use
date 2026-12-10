@@ -167,6 +167,7 @@ export function buildFormInputScript(ref, text, option, checked) {
   const checkedJson = typeof checked === 'boolean' ? String(checked) : 'null';
   return `(() => {
     ${findRefSource(cleanRef)}
+    ${labelHelpersSource()}
     const el = findRef();
     if (!el) return { ok: false, reason: 'not_found' };
     const createInteractionScope = ${createInteractionScope.toString()};
@@ -202,9 +203,35 @@ export function buildFormInputScript(ref, text, option, checked) {
       if (!el.multiple && wants.length !== 1) return { ok: false, reason: 'needs_multiple' };
       const opts = Array.from(el.options || []);
       const optionDisabled = (item) => item.disabled || Boolean(item.closest('optgroup')?.disabled);
+      const displayedLabel = (item) => item.label || item.text;
+      let fieldSensitive;
+      const optionFieldSensitive = () => {
+        if (fieldSensitive === undefined) {
+          const flags = sensitiveValueFlags(el, accessibleName(el, el.getAttribute('aria-label') || ''));
+          fieldSensitive = isSensitiveValue(flags) || hasInheritedSensitiveAncestor(el);
+        }
+        return fieldSensitive;
+      };
+      const maskedOptionPart = (raw, asLabel) => {
+        const text = collapseObservationLineBreaks(asText(String(raw ?? '')));
+        if (!text) return '';
+        if (optionFieldSensitive()) return maskSensitiveText(text);
+        return asLabel ? maskSelectOptionLabel(text) : maskSelectValue(text);
+      };
+      const optionCandidate = (item) => ({
+        label: maskedOptionPart(displayedLabel(item), true),
+        value: maskedOptionPart(item.value, false),
+      });
+      const reportedInput = (raw) => (optionFieldSensitive() ? maskedOptionPart(raw, false) : raw);
       const selected = new Set();
       for (const want of wants) {
-        const matching = opts.filter((item) => item.value === want || item.label === want || item.text === want);
+        const valueMatches = opts.filter((item) => item.value === want);
+        const labelMatches = opts.filter((item) => displayedLabel(item) === want);
+        const matching = valueMatches.length
+          ? valueMatches
+          : labelMatches.length
+            ? labelMatches
+            : opts.filter((item) => item.text === want);
         if (!matching.length) {
           const query = want.trim().toLowerCase();
           const ranked = opts.map((item, index) => {
@@ -214,15 +241,21 @@ export function buildFormInputScript(ref, text, option, checked) {
             return { item, index, rank };
           }).filter(({ item, rank }) => rank < 2 && !optionDisabled(item)).sort((a, b) => a.rank - b.rank || a.index - b.index);
           return { ok: false, reason: 'option_not_found', detail: {
-            input: want,
-            candidates: ranked.slice(0, 8).map(({ item }) => ({ label: item.label || item.text, value: item.value })),
+            input: reportedInput(want),
+            candidates: ranked.slice(0, 8).map(({ item }) => optionCandidate(item)),
           } };
         }
-        const match = matching.find((item) => !optionDisabled(item));
-        if (!match) {
-          return { ok: false, reason: 'option_disabled', detail: { input: want, value: matching[0].value } };
+        const enabled = matching.filter((item) => !optionDisabled(item));
+        if (!enabled.length) {
+          return { ok: false, reason: 'option_disabled', detail: { input: reportedInput(want), value: maskedOptionPart(matching[0].value, false) } };
         }
-        selected.add(match);
+        if (enabled.length > 1) {
+          return { ok: false, reason: 'option_ambiguous', detail: {
+            input: reportedInput(want),
+            candidates: enabled.slice(0, 8).map(optionCandidate),
+          } };
+        }
+        selected.add(enabled[0]);
       }
       if (el.multiple) {
         for (const item of opts) item.selected = selected.has(item);
