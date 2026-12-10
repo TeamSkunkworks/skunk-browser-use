@@ -94,14 +94,14 @@ export function normalizeUsage(raw) {
   if (!Number.isFinite(raw.total_tokens) && !USAGE_FIELDS.some(([, source]) => Number.isFinite(raw[source]))) return null;
   const usage = {};
   for (const [key, source] of USAGE_FIELDS) {
-    usage[key] = Number.isFinite(raw[source]) ? raw[source] : 0;
+    if (Number.isFinite(raw[source])) usage[key] = raw[source];
   }
   if (Number.isSafeInteger(raw.total_tokens) && raw.total_tokens >= 0) {
     usage.totalTokens = raw.total_tokens;
   } else if (Number.isSafeInteger(raw.input_tokens) && raw.input_tokens >= 0 &&
     Number.isSafeInteger(raw.output_tokens) && raw.output_tokens >= 0 &&
     Number.isSafeInteger(raw.thinking_tokens) && raw.thinking_tokens >= 0) {
-    usage.totalTokens = usage.inputTokens + usage.outputTokens + usage.thinkingTokens;
+    usage.totalTokens = raw.input_tokens + raw.output_tokens + raw.thinking_tokens;
   }
   return usage;
 }
@@ -120,14 +120,32 @@ export function addUsage(a, b) {
   return sum;
 }
 
-function usageSincePrevious(previous, cumulative) {
+function usageSincePrevious(session, cumulative) {
   if (!cumulative) return null;
-  if (!previous) return cumulative;
-  const delta = {};
-  for (const key of USAGE_KEYS) {
-    if (!Number.isFinite(cumulative[key])) continue;
-    delta[key] = cumulative[key] >= previous[key] ? cumulative[key] - previous[key] : cumulative[key];
+  const previous = session.cumulativeUsage;
+  if (!previous) {
+    session.usageFieldGaps = null;
+    session.cumulativeUsage = cumulative;
+    return cumulative;
   }
+  const gaps = session.usageFieldGaps ||= {};
+  const delta = {};
+  const next = { ...previous };
+  for (const key of USAGE_KEYS) {
+    if (!Number.isFinite(cumulative[key])) {
+      if (Number.isFinite(previous[key])) gaps[key] = true;
+      continue;
+    }
+    next[key] = cumulative[key];
+    if (gaps[key]) {
+      delete gaps[key];
+      continue;
+    }
+    delta[key] = Number.isFinite(previous[key]) && cumulative[key] >= previous[key]
+      ? cumulative[key] - previous[key]
+      : cumulative[key];
+  }
+  session.cumulativeUsage = next;
   return delta;
 }
 
@@ -724,6 +742,7 @@ export class AgySession extends AgentSession {
     this.agyPath = agyPath || findAgyPath();
     this.isolateHome = Boolean(isolateHome);
     this.cumulativeUsage = null;
+    this.usageFieldGaps = null;
     this.proc = null;
     this.parts = [];
     this.pendingCr = false;
@@ -819,6 +838,7 @@ export class AgySession extends AgentSession {
       this.reasoningChunks = [];
       this.initAt = 0;
       this.cumulativeUsage = null;
+      this.usageFieldGaps = null;
       this.proc = spawnAgy(this.agyPath, this.args(), {
         cwd: this.dir,
         stdio: ['pipe', 'pipe', 'pipe'],
@@ -1059,10 +1079,7 @@ export class AgySession extends AgentSession {
   }
 
   readTurnUsage(event) {
-    const cumulative = normalizeUsage(event?.result?.usage);
-    const usage = usageSincePrevious(this.cumulativeUsage, cumulative);
-    if (cumulative) this.cumulativeUsage = cumulative;
-    return usage;
+    return usageSincePrevious(this, normalizeUsage(event?.result?.usage));
   }
 }
 
