@@ -14,7 +14,9 @@ const SECRET_TOKEN_FILE = path.join(path.dirname(fileURLToPath(import.meta.url))
 const SECRET_TOKEN_DIR = path.dirname(SECRET_TOKEN_FILE);
 const SECRET_FILE_ERROR = 'path is a protected bridge file';
 const LIST_ENTRY_LIMIT = 200;
+const LIST_CLASSIFY_CONCURRENCY = 8;
 const nameCollator = new Intl.Collator();
+const nativeReadDir = fs.promises.readdir;
 const READ_CHARS_DEFAULT = 8000;
 const READ_CHARS_MAX = 20000;
 const READ_BYTES_LIMIT = 256 * 1024;
@@ -156,22 +158,88 @@ async function isDirectoryEntry(dir, entry, lookup) {
   }
 }
 
-async function listDir(action, lookup) {
+function throwIfAborted(signal) {
+  if (signal?.aborted) throw new Error('Operation aborted by user');
+}
+
+function listedBefore(left, right) {
+  return Number(right.isDirectory) - Number(left.isDirectory)
+    || nameCollator.compare(left.name, right.name)
+    || left.order - right.order;
+}
+
+function considerListed(top, candidate) {
+  let index = 0;
+  while (index < top.length && listedBefore(top[index], candidate) <= 0) index += 1;
+  if (index === top.length && top.length >= LIST_ENTRY_LIMIT) return;
+  top.splice(index, 0, candidate);
+  if (top.length > LIST_ENTRY_LIMIT) top.pop();
+}
+
+async function* iterateDirectory(dir, signal) {
+  throwIfAborted(signal);
+  if (fs.promises.readdir !== nativeReadDir) {
+    const entries = await fs.promises.readdir(dir, { withFileTypes: true });
+    try {
+      for (let index = 0; index < entries.length; index += 1) {
+        throwIfAborted(signal);
+        const entry = entries[index];
+        entries[index] = undefined;
+        yield entry;
+      }
+    } finally {
+      entries.length = 0;
+    }
+    return;
+  }
+  const handle = await fs.promises.opendir(dir);
+  try {
+    while (true) {
+      throwIfAborted(signal);
+      const entry = await handle.read();
+      if (!entry) break;
+      yield entry;
+    }
+  } finally {
+    await handle.close();
+  }
+}
+
+async function listDir(action, signal, lookup) {
+  throwIfAborted(signal);
   const dir = requireAbsolute(action.path);
   if (lookup) await assertLocalLookupPath(dir, lookup);
+  throwIfAborted(signal);
   const hidesSecret = await sameFile(dir, SECRET_TOKEN_DIR);
-  const entries = (await fs.promises.readdir(dir, { withFileTypes: true }))
-    .filter((entry) => !hidesSecret || !isSecretTokenName(entry.name));
-  const listed = await Promise.all(entries.map(async (entry) => ({
-    name: entry.name,
-    isDirectory: await isDirectoryEntry(dir, entry, lookup),
-  })));
-  listed.sort((a, b) => Number(b.isDirectory) - Number(a.isDirectory) || nameCollator.compare(a.name, b.name));
-  const shown = listed
-    .slice(0, LIST_ENTRY_LIMIT)
-    .map((entry) => `${entry.name}${entry.isDirectory ? '/' : ''}`);
-  const more = listed.length > LIST_ENTRY_LIMIT ? [`... ${listed.length - LIST_ENTRY_LIMIT} more`] : [];
-  return [`${listed.length} entries in ${dir}`, ...shown, ...more].join('\n');
+  throwIfAborted(signal);
+  const top = [];
+  let count = 0;
+  const pending = new Set();
+  try {
+    for await (const entry of iterateDirectory(dir, signal)) {
+      throwIfAborted(signal);
+      if (hidesSecret && isSecretTokenName(entry.name)) continue;
+      count += 1;
+      const name = entry.name;
+      const order = count;
+      const task = isDirectoryEntry(dir, entry, lookup).then((isDirectory) => {
+        considerListed(top, { name, isDirectory, order });
+      });
+      const tracked = task.finally(() => pending.delete(tracked));
+      pending.add(tracked);
+      if (pending.size >= LIST_CLASSIFY_CONCURRENCY) {
+        await Promise.race(pending);
+        throwIfAborted(signal);
+      }
+    }
+    await Promise.all(pending);
+    throwIfAborted(signal);
+  } finally {
+    await Promise.allSettled(pending);
+  }
+  const shown = top.map((entry) => `${entry.name}${entry.isDirectory ? '/' : ''}`);
+  const more = count > LIST_ENTRY_LIMIT ? [`... ${count - LIST_ENTRY_LIMIT} more`] : [];
+  return [`${count} entries in ${dir}`, ...shown, ...more].join('\n');
 }
 
 function bomEncoding(bytes) {
@@ -651,7 +719,7 @@ async function runShell(action, signal) {
 
 const HANDLERS = {
   system_info: (_action, _signal, lookup) => systemInfo(lookup),
-  list_dir: (action, _signal, lookup) => listDir(action, lookup),
+  list_dir: (action, signal, lookup) => listDir(action, signal, lookup),
   read_file: (action, _signal, lookup) => readFile(action, lookup),
   write_file: (action) => writeFile(action),
   shell: (action, signal) => runShell(action, signal),
