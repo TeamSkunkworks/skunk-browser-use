@@ -1,4 +1,4 @@
-import { positiveTokenBudget } from './agent/scheduler.js';
+import { positiveTokenBudget, watchStateChanged } from './agent/scheduler.js';
 import { formatHistoryExport } from './history-export.js';
 import { replayInputSlots } from './agent/replay.js';
 import { resolveShortcutPrompt, resolveShortcutReplayPath, shortcutReplayInputs } from './shortcut-template.js';
@@ -204,6 +204,7 @@ export function createScheduledRunner({
   createWatchTab,
   unregisterWatchTab,
   readWatchedText,
+  reloadStoredShortcut,
   tabs = globalThis.chrome?.tabs,
   downloadBlob,
   prepareExport = (value) => value,
@@ -353,17 +354,42 @@ export function createScheduledRunner({
     });
     const watch = shortcut.schedule;
     let outcome = 'done';
+    let discarded = false;
+    const watchStillMatches = async () => {
+      if (typeof reloadStoredShortcut !== 'function') return true;
+      try {
+        const stored = await reloadStoredShortcut(shortcutId);
+        return !!stored && !watchStateChanged(stored.schedule ?? {}, watch);
+      } catch (error) {
+        console.warn('[ScheduledWatch] Could not reload watch:', error?.message || error);
+        return false;
+      }
+    };
     try {
       await onStarted();
-      const { digest, kept } = await readWatchedSnapshot({
-        url: watch.url,
-        phrase: watch.phrase,
-        selector: watch.selector,
-        tabs,
-        readText: readWatchedText,
-        createTab: createWatchTab ? (url) => createWatchTab(url, tabId) : undefined,
-        onTabRemoved: unregisterWatchTab ? (watchTabId) => unregisterWatchTab(watchTabId, tabId) : undefined,
-      });
+      let snapshot;
+      try {
+        snapshot = await readWatchedSnapshot({
+          url: watch.url,
+          phrase: watch.phrase,
+          selector: watch.selector,
+          tabs,
+          readText: readWatchedText,
+          createTab: createWatchTab ? (url) => createWatchTab(url, tabId) : undefined,
+          onTabRemoved: unregisterWatchTab ? (watchTabId) => unregisterWatchTab(watchTabId, tabId) : undefined,
+        });
+      } catch (error) {
+        if (!(await watchStillMatches())) {
+          discarded = true;
+          return;
+        }
+        throw error;
+      }
+      if (!(await watchStillMatches())) {
+        discarded = true;
+        return;
+      }
+      const { digest, kept } = snapshot;
       if (shortcut.lastDigest == null) {
         await saveWatchDigest(shortcutId, digest, watch);
         return;
@@ -416,7 +442,7 @@ export function createScheduledRunner({
       console.warn('[ScheduledWatch] Check failed:', error?.message || error);
       await notifyWatch('error', error?.watchReason);
     } finally {
-      await onFinished(outcome);
+      await onFinished(discarded ? 'stopped' : outcome);
     }
   }
 

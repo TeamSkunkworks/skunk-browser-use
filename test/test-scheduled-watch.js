@@ -58,13 +58,14 @@ const watchShortcut = (schedulePatch = {}, patch = {}) => ({
 
 const watchPage = (text, url = 'https://example.com/news') => ({ url, text });
 
-function watchRunner({ saved = [], submit = () => {}, digestText = 'header\nprice: 10', tabs = fakeTabs('https://example.com/news'), readWatchedText = async () => watchPage(digestText), saveWatchDigest = async (id, digest) => { saved.push({ id, digest }); return true; }, onFinished = () => {}, notifyWatchResult } = {}) {
+function watchRunner({ saved = [], submit = () => {}, digestText = 'header\nprice: 10', tabs = fakeTabs('https://example.com/news'), readWatchedText = async () => watchPage(digestText), saveWatchDigest = async (id, digest) => { saved.push({ id, digest }); return true; }, onFinished = () => {}, notifyWatchResult, reloadStoredShortcut } = {}) {
   const pendingRuns = new Map();
   return createScheduledRunner({
     locks: null,
     submit,
     tabs,
     readWatchedText,
+    reloadStoredShortcut,
     saveWatchDigest,
     onFinished,
     beginWatchRun: async (id, digest, watch, occurrenceTimestamp, previousDigest) => {
@@ -582,6 +583,78 @@ test('a failed watch read sends an error notice', async () => {
     await flush();
     assert.equal(sent.length, 1);
     assert.equal(sent[0].outcome, 'error');
+  });
+});
+
+test('a slow read that disables or deletes the watch does not notify, save, or finish as done', async () => {
+  for (const change of ['disabled', 'deleted']) {
+    const saved = [];
+    const finished = [];
+    const tabs = fakeTabs('https://example.com/news');
+    let stored = watchShortcut({}, { lastDigest: digestOf() });
+    await withRuntime(async (sent) => {
+      const runner = watchRunner({
+        saved,
+        tabs,
+        readWatchedText: async () => {
+          stored = change === 'deleted' ? null : { ...stored, schedule: { ...stored.schedule, enabled: false } };
+          return watchPage('header\nprice: 20');
+        },
+        reloadStoredShortcut: async () => stored,
+        onFinished: (_shortcut, finishedOutcome) => finished.push(finishedOutcome),
+      });
+      await runAccepted(runner, watchShortcut({}, { lastDigest: digestOf() }));
+      await flush();
+      assert.deepEqual(saved, []);
+      assert.deepEqual(sent, []);
+      assert.deepEqual(tabs.removed, [7]);
+      assert.deepEqual(finished, ['stopped']);
+    });
+  }
+});
+
+test('an unchanged watch still notifies, saves, and finishes after the read', async () => {
+  const saved = [];
+  const finished = [];
+  const stored = watchShortcut({}, { lastDigest: digestOf() });
+  await withRuntime(async (sent) => {
+    const runner = watchRunner({
+      saved,
+      digestText: 'header\nprice: 20',
+      reloadStoredShortcut: async () => stored,
+      onFinished: (_shortcut, finishedOutcome) => finished.push(finishedOutcome),
+    });
+    await runAccepted(runner, stored);
+    await flush();
+    assert.deepEqual(saved, [{ id: 'watch-1', digest: digestOf('header\nprice: 20') }]);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].outcome, 'changed');
+    assert.deepEqual(finished, ['done']);
+  });
+});
+
+test('a read error after the watch is disabled does not notify or finish as done', async () => {
+  const saved = [];
+  const finished = [];
+  const tabs = fakeTabs('https://example.com/news');
+  let stored = watchShortcut({}, { lastDigest: digestOf() });
+  await withRuntime(async (sent) => {
+    const runner = watchRunner({
+      saved,
+      tabs,
+      readWatchedText: async () => {
+        stored = { ...stored, schedule: { ...stored.schedule, enabled: false } };
+        throw new Error('boom');
+      },
+      reloadStoredShortcut: async () => stored,
+      onFinished: (_shortcut, finishedOutcome) => finished.push(finishedOutcome),
+    });
+    await runAccepted(runner, watchShortcut({}, { lastDigest: digestOf() }));
+    await flush();
+    assert.deepEqual(saved, []);
+    assert.deepEqual(sent, []);
+    assert.deepEqual(tabs.removed, [7]);
+    assert.deepEqual(finished, ['stopped']);
   });
 });
 
