@@ -869,8 +869,9 @@ export function scrubSnapshotOutput(snapshot, secretEntries = [], isolated = fal
     if (typeof context === 'string') return scrub(context);
     if (context && typeof context === 'object' && typeof context.text === 'string') {
       const scrubbed = { ...context, text: scrub(context.text) };
-      if (typeof context.head === 'string') scrubbed.head = scrub(context.head);
-      if (typeof context.tail === 'string') scrubbed.tail = scrub(context.tail);
+      for (const key of ['head', 'tail']) {
+        if (typeof context[key] === 'string' && scrub(context[key]) !== context[key]) delete scrubbed[key];
+      }
       return scrubbed;
     }
     return context;

@@ -2052,6 +2052,17 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       return Boolean(char) && /[\p{L}\p{N}_]/u.test(char);
     }
 
+    const ROW_CONTEXT_SELECTOR = 'tr, li, [role="row"], [role="listitem"], article';
+    const GROUP_CONTEXT_SELECTOR = 'fieldset, [role="radiogroup"], [role="group"]';
+
+    function contextDepth(container, selector) {
+      let depth = 0;
+      for (let node = container; node; node = node.parentElement) {
+        if (node.nodeType === 1 && node.matches(selector)) depth += 1;
+      }
+      return depth;
+    }
+
     function removeContextText(text, value) {
       let result = '';
       let cursor = 0;
@@ -2133,17 +2144,17 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       if (groupName) {
         const groupText = clipText(flat, 900);
         if (!groupText) return undefined;
-        const context = { kind: 'group', text: groupText };
+        const context = { kind: 'group', text: groupText, depth: contextDepth(group, GROUP_CONTEXT_SELECTOR) };
         if (groupText.length < flat.length) context.clipped = true;
         return context;
       }
       text = clipRowContextText(flat, 30);
-      if (!text) return undefined;
+      if (!text) return { kind: 'in', text: '', clipped: true, depth: contextDepth(row, ROW_CONTEXT_SELECTOR) };
       const rawNodes = row ? rowTextNodes(row) : null;
       const raw = rawNodes ? stripPrivateUse(rawNodes.map((node) => node.textContent || '').join('')).replace(/[\u200b\u00ad]/g, '') : '';
       const secrets = (contextValues.get(container) || []).map((entry) => entry.value);
       const placed = placeContext(raw, text);
-      const context = { kind: 'in', text };
+      const context = { kind: 'in', text, depth: contextDepth(row, ROW_CONTEXT_SELECTOR) };
       const head = placed ? cleanContextToken(contextToken(raw, placed.index - 1, -1), secrets) : '';
       const tail = placed ? cleanContextToken(contextToken(raw, placed.end, 1), secrets) : '';
       if (head) context.head = head;

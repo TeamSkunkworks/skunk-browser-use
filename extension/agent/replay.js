@@ -4,6 +4,25 @@ const SENSITIVE_URL_SEGMENT = /(?:^|[^a-z0-9])(?:reset(?:password)?|password(?:r
 const OPAQUE_URL_SEGMENT = /^(?:[a-fA-F0-9]{24,}|[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}|(?=[A-Za-z0-9_+\/-]*[A-Za-z])(?=[A-Za-z0-9_+\/-]*\d)(?=[A-Za-z0-9_+\/=-]*[A-Z+\/=])[A-Za-z0-9_+\/-]{32,}={0,2})$/;
 export const MASKED_REPLAY_VALUE = /•••|\(filled, \d+ chars\)|^[*•●·∙]+$/;
 
+function cleanReplayContext(context) {
+  if (!context || typeof context !== 'object' || Array.isArray(context)) return context || null;
+  const cleaned = { ...context };
+  for (const key of ['head', 'tail']) {
+    if (typeof cleaned[key] === 'string' && MASKED_REPLAY_VALUE.test(cleaned[key])) delete cleaned[key];
+  }
+  return cleaned;
+}
+
+function cleanReplayRegion(region) {
+  try {
+    const parts = JSON.parse(region);
+    if (!Array.isArray(parts)) return region;
+    return JSON.stringify(parts.map((part, index) => index === 1 ? cleanReplayContext(part) : part));
+  } catch {
+    return region;
+  }
+}
+
 export function replayIdentity(element) {
   if (!element || element.frameId || element.framePath || element.flags?.disabled || element.disabled || String(element.state || '').split(/\s+/).includes('disabled')) return null;
   const role = element.role || element.tag || '';
@@ -11,7 +30,7 @@ export function replayIdentity(element) {
   if (!role || !name || name.length > 300 || MASKED_REPLAY_VALUE.test(name)) return null;
   const href = element.href ? safeUrl(element.href) : '';
   if (element.href && !href) return null;
-  return { role, name, label: element.ariaLabel || '', region: JSON.stringify([element.region || '', element.context || null]), type: element.type || '', href };
+  return { role, name, label: element.ariaLabel || '', region: JSON.stringify([element.region || '', cleanReplayContext(element.context || null)]), type: element.type || '', href };
 }
 
 function isSensitiveUrlPart(part, checkSensitiveWords, ignoreCase = false) {
@@ -127,9 +146,11 @@ export function normalizeReplayPath(path) {
     }
     if (!ELEMENT_ACTIONS.has(kind) || !step.target) return null;
     const target = {};
+    const region = typeof step.target.region === 'string' ? cleanReplayRegion(step.target.region) : step.target.region;
     for (const key of ['role', 'name', 'label', 'region', 'type', 'href']) {
-      if (typeof step.target[key] !== 'string' || step.target[key].length > 1000 || MASKED_REPLAY_VALUE.test(step.target[key])) return null;
-      target[key] = step.target[key];
+      const value = key === 'region' ? region : step.target[key];
+      if (typeof value !== 'string' || value.length > 1000 || MASKED_REPLAY_VALUE.test(value)) return null;
+      target[key] = value;
     }
     if (containsUnsafeUrlText(target.region, before.url) ||
         targetStrings(target).some((value) => containsUnsafeUrlText(value, before.url))) return null;
@@ -204,14 +225,28 @@ function rowHasTextExpr(text, head, tail) {
   return `new RegExp(${JSON.stringify(source)}, 'u')`;
 }
 
-function scopeGuard(index, scopeExpr, noun, target) {
+function scopeGuard(index, scopeExpr, scopeSelector, noun, target, depth, inner) {
   const head = JSON.stringify(`Replay step ${index} cannot be located unambiguously (role: ${target.role}, name: ${target.name}, ${noun}: `);
-  return [
-    `  const scope_${index} = ${scopeExpr}.filter({ hasNot: ${scopeExpr} });`,
-    `  await scope_${index}.first().waitFor({ state: 'attached' }).catch(() => {});`,
-    `  const scopeCount_${index} = await scope_${index}.count();`,
+  const ambiguous = JSON.stringify(`Replay step ${index} cannot be located unambiguously (role: ${target.role}, name: ${target.name}).`);
+  const selector = JSON.stringify(scopeSelector);
+  const scopeDepths = `(elements, selector) => elements.map((element) => { let depth = 0; for (let node = element; node; node = node.parentElement) { if (node.matches(selector)) depth += 1; } return depth; })`;
+  const targetDepths = `(elements, selector) => elements.map((element) => { let depth = 0; for (let node = element.closest(selector); node; node = node.parentElement) { if (node.matches(selector)) depth += 1; } return depth; })`;
+  const prelude = [
+    `  const scope_${index} = ${scopeExpr};`,
+    `  await scope_${index}.first().waitFor({ state: 'attached', timeout: 5000 }).catch(() => {});`,
+    `  const scopeTotal_${index} = await scope_${index}.count();`,
+    `  const scopeDepths_${index} = scopeTotal_${index} ? await scope_${index}.evaluateAll(${scopeDepths}, ${selector}) : [];`,
+    `  const scopeCount_${index} = scopeDepths_${index}.filter((depth) => depth === ${depth}).length;`,
     `  if (scopeCount_${index} !== 1) throw new Error(${head} + scopeCount_${index} + ${JSON.stringify(').')});`,
+    `  const scopeIndex_${index} = scopeDepths_${index}.findIndex((depth) => depth === ${depth});`,
+    `  const target_${index} = scope_${index}.nth(scopeIndex_${index}).${inner};`,
+    `  const targetTotal_${index} = await target_${index}.count();`,
+    `  const targetDepths_${index} = targetTotal_${index} ? await target_${index}.evaluateAll(${targetDepths}, ${selector}) : [];`,
+    `  const targetCount_${index} = targetDepths_${index}.filter((depth) => depth === ${depth}).length;`,
+    `  if (targetCount_${index} !== 1) throw new Error(${ambiguous});`,
+    `  const targetIndex_${index} = targetDepths_${index}.findIndex((depth) => depth === ${depth});`,
   ];
+  return { prelude, expr: `target_${index}.nth(targetIndex_${index})` };
 }
 
 function replayLocator(target, index) {
@@ -230,18 +265,19 @@ function replayLocator(target, index) {
   if (context == null) return { expr: `page.${inner}` };
   const text = context && typeof context === 'object' && !Array.isArray(context) ? context.text : undefined;
   if (typeof text !== 'string' || text.trim() === '') return { stop: unscoped };
+  const depth = Number.isInteger(context.depth) && context.depth >= 1 ? context.depth : 1;
   if (context.kind === 'in') {
     const tail = contextToken(context.tail);
     if (context.clipped && !tail) return { stop: unscoped };
     const hasText = rowHasTextExpr(text, contextToken(context.head), tail);
     const scope = `page.locator(${JSON.stringify(ROW_SCOPE)}).filter({ hasText: ${hasText} })`;
-    return { prelude: scopeGuard(index, scope, 'rows', target), expr: `scope_${index}.${inner}` };
+    return scopeGuard(index, scope, ROW_SCOPE, 'rows', target, depth, inner);
   }
   if (context.kind === 'group') {
     if (context.clipped) return { stop: unscoped };
     const named = `{ name: ${JSON.stringify(text)}, exact: true }`;
     const scope = `page.locator(${JSON.stringify(GROUP_SCOPE)}).and(page.getByRole('group', ${named}).or(page.getByRole('radiogroup', ${named})))`;
-    return { prelude: scopeGuard(index, scope, 'groups', target), expr: `scope_${index}.${inner}` };
+    return scopeGuard(index, scope, GROUP_SCOPE, 'groups', target, depth, inner);
   }
   return { stop: unscoped };
 }

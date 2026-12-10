@@ -1491,8 +1491,8 @@ test('snapshot field values mask an embedded short secret while body text keeps 
   }, [{ value: '20' }, { value: '123' }]);
   assert.equal(scrubbed.visibleText, 'Item 20x and Item (filled, 2 chars) code and order 1234');
   assert.equal(scrubbed.interactiveElements[0].context.text, 'Item 20x');
-  assert.equal(scrubbed.interactiveElements[0].context.head, '(filled, 3 chars)');
-  assert.equal(scrubbed.interactiveElements[0].context.tail, '(filled, 2 chars)');
+  assert.equal(scrubbed.interactiveElements[0].context.head, undefined);
+  assert.equal(scrubbed.interactiveElements[0].context.tail, undefined);
   assert.equal(scrubbed.interactiveElements[0].value, '(filled, 2 chars)x');
   assert.equal(scrubbed.interactiveElements[0].text, '(filled, 2 chars)x');
   assert.equal(scrubbed.interactiveElements[1].context.text, 'Item (filled, 2 chars) code');

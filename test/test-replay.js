@@ -756,7 +756,7 @@ test('row context is clipped on a token boundary and records an adjacent word', 
     await page.setContent('<ul><li>카드 1234-5678<input id="card1" aria-label="카드번호" autocomplete="cc-number" value="1234-5678"></li><li>카드 1234-5678<input id="card2" aria-label="카드번호" autocomplete="cc-number" value="1234-5678"></li></ul>');
     const cards = await page.evaluate((source) => eval(source), getSnapshotScript());
     const cardContext = cards.interactiveElements.find((item) => item.ariaLabel === '카드번호')?.context;
-    assert.deepEqual(cardContext, { kind: 'in', text: '카드' });
+    assert.deepEqual(cardContext, { kind: 'in', text: '카드', depth: 1 });
     assert.equal(replayScript(cardContext).includes('1234'), false);
   } finally {
     await browser.close();
@@ -791,7 +791,7 @@ test('buildReplayScript matches row context case-sensitively', async () => {
 
 test('buildReplayScript waits for a late-rendered row before counting scopes', async () => {
   const script = replayScript({ kind: 'in', text: '주문 1001', tail: '상세' });
-  assert.ok(script.includes("await scope_0.first().waitFor({ state: 'attached' })"));
+  assert.ok(script.includes("await scope_0.first().waitFor({ state: 'attached', timeout: 5000 })"));
   const { replayActions } = await loadReplay(script);
   await withOrdersPage(`
     <div id="rows"></div>
@@ -807,9 +807,10 @@ test('buildReplayScript waits for a late-rendered row before counting scopes', a
   });
 });
 
-test('buildReplayScript counts only the innermost row scope', async () => {
-  const script = replayScript({ kind: 'in', text: '주문 1001', tail: '상세' });
-  assert.ok(script.includes('hasNot:'));
+test('buildReplayScript counts only the row scope at the recorded depth', async () => {
+  const script = replayScript({ kind: 'in', text: '주문 1001', tail: '상세', depth: 2 });
+  assert.ok(script.includes('depth === 2'));
+  assert.equal(script.includes('hasNot:'), false);
   const { replayActions } = await loadReplay(script);
   await withOrdersPage(`
     <article><ul>
@@ -820,22 +821,44 @@ test('buildReplayScript counts only the innermost row scope', async () => {
     await replayActions(page);
     assert.deepEqual(await clickedButtonIds(page), ['one']);
   });
+
+  const outerScript = replayScript({ kind: 'in', text: '주문 1001', tail: '상세', depth: 1 });
+  const { replayActions: replayOuter } = await loadReplay(outerScript);
+  await withOrdersPage(`
+    <article><button id="outer" type="button">상세 보기</button><ul>
+      <li>주문 1001 <button id="inner" type="button">상세 보기</button></li>
+    </ul></article>
+  `, async (page) => {
+    await replayOuter(page);
+    assert.deepEqual(await clickedButtonIds(page), ['outer']);
+  });
 });
 
-test('buildReplayScript counts only the innermost group scope', async () => {
+test('buildReplayScript counts only the group scope at the recorded depth', async () => {
   const script = buildReplayScript({
     version: 1,
-    steps: [replayStep({ action: 'click' }, replayTarget('button', '선택', { kind: 'group', text: '결제 수단' }))],
+    steps: [replayStep({ action: 'click' }, replayTarget('button', '선택', { kind: 'group', text: '결제 수단', depth: 2 }))],
   });
   const { replayActions } = await loadReplay(script);
-  await withOrdersPage(`
+  const body = `
     <div role="group" aria-label="결제 수단">
       <button id="outer" type="button">선택</button>
       <div role="group" aria-label="결제 수단"><button id="inner" type="button">선택</button></div>
     </div>
-  `, async (page) => {
+  `;
+  await withOrdersPage(body, async (page) => {
     await replayActions(page);
     assert.deepEqual(await clickedButtonIds(page), ['inner']);
+  });
+
+  const outerScript = buildReplayScript({
+    version: 1,
+    steps: [replayStep({ action: 'click' }, replayTarget('button', '선택', { kind: 'group', text: '결제 수단', depth: 1 }))],
+  });
+  const { replayActions: replayOuter } = await loadReplay(outerScript);
+  await withOrdersPage(body, async (page) => {
+    await replayOuter(page);
+    assert.deepEqual(await clickedButtonIds(page), ['outer']);
   });
 });
 
@@ -852,7 +875,7 @@ test('group context keeps a name longer than 30 characters intact', async () => 
     `);
     const snapshot = await page.evaluate((source) => eval(source), getSnapshotScript());
     const context = snapshot.interactiveElements.find((item) => item.context?.text?.startsWith('아주 긴'))?.context;
-    assert.deepEqual(context, { kind: 'group', text: longName });
+    assert.deepEqual(context, { kind: 'group', text: longName, depth: 1 });
     const script = buildReplayScript({
       version: 1,
       steps: [replayStep({ action: 'click' }, replayTarget('button', '선택', context))],
@@ -917,6 +940,85 @@ test('row context records the word before the text when the button comes first',
       await assert.rejects(replayActions(replayPage), /rows: 0/);
       assert.deepEqual(await clickedButtonIds(replayPage), []);
     });
+  } finally {
+    await browser.close();
+  }
+});
+
+test('buildReplayScript drops masked head and tail tokens instead of discarding the path', async () => {
+  const rows = `
+    <table>
+      <tr><td>주문 1002</td><td><button id="two" type="button">상세 보기</button></td></tr>
+      <tr><td>주문 1001</td><td><button id="one" type="button">상세 보기</button></td></tr>
+    </table>
+  `;
+  const maskedHead = replayScript({ kind: 'in', text: '주문 1001', head: '(filled, 3 chars)', tail: '상세' });
+  assert.ok(maskedHead);
+  assert.equal(maskedHead.includes('(filled,'), false);
+  const { replayActions } = await loadReplay(maskedHead);
+  await withOrdersPage(rows, async (page) => {
+    await replayActions(page);
+    assert.deepEqual(await clickedButtonIds(page), ['one']);
+  });
+
+  const maskedTail = replayScript({ kind: 'in', text: '주문 1001', tail: '(filled, 2 chars)' });
+  assert.ok(maskedTail);
+  const { replayActions: replayMaskedTail } = await loadReplay(maskedTail);
+  await withOrdersPage(`
+    <table>
+      <tr><td>주문 1002 배송준비</td><td><button id="two" type="button">상세 보기</button></td></tr>
+      <tr><td>주문 1001 배송준비</td><td><button id="one" type="button">상세 보기</button></td></tr>
+    </table>
+  `, async (page) => {
+    await replayMaskedTail(page);
+    assert.deepEqual(await clickedButtonIds(page), ['one']);
+  });
+
+  const clipped = replayScript({ kind: 'in', text: '주문 1001 김철수 서울특별시 강남구 테헤란로 123', clipped: true, tail: '•••' });
+  assert.ok(clipped);
+  assert.equal(clipped.includes('.click('), false);
+  const { replayActions: replayClipped } = await loadReplay(clipped);
+  await assert.rejects(replayClipped({ goto: async () => {} }), /cannot be located unambiguously/);
+});
+
+test('row context with a first token longer than 30 characters is recorded as clipped and not clicked', async () => {
+  const { getSnapshotScript } = await import('../extension/agent/dom-snapshot.js');
+  const { chromium } = await import('playwright');
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.setContent(`<ul><li>${'가'.repeat(40)} <button type="button">상세 보기</button></li><li>${'나'.repeat(40)} <button type="button">상세 보기</button></li></ul>`);
+    const snapshot = await page.evaluate((source) => eval(source), getSnapshotScript());
+    const contexts = snapshot.interactiveElements.map((item) => item.context);
+    assert.equal(contexts.length, 2);
+    for (const context of contexts) assert.deepEqual(context, { kind: 'in', text: '', clipped: true, depth: 1 });
+
+    const script = replayScript(contexts[0]);
+    assert.ok(script);
+    assert.equal(script.includes('.click('), false);
+    const { replayActions } = await loadReplay(script);
+    await withOrdersPage(`<ul><li>${'가'.repeat(40)} <button id="one" type="button">상세 보기</button></li></ul>`, async (replayPage) => {
+      await assert.rejects(replayActions(replayPage), /cannot be located unambiguously/);
+      assert.deepEqual(await clickedButtonIds(replayPage), []);
+    });
+  } finally {
+    await browser.close();
+  }
+});
+
+test('row and group contexts record nested scope depth', async () => {
+  const { getSnapshotScript } = await import('../extension/agent/dom-snapshot.js');
+  const { chromium } = await import('playwright');
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.setContent(`<article><button type="button">상세 보기</button><ul><li>주문 1001 <button type="button">상세 보기</button></li></ul></article>`);
+    let snapshot = await page.evaluate((source) => eval(source), getSnapshotScript());
+    assert.deepEqual(snapshot.interactiveElements.map((item) => item.context?.depth), [1, 2]);
+
+    await page.setContent(`<div role="group" aria-label="결제 수단"><button type="button">선택</button><div role="group" aria-label="결제 수단"><button type="button">선택</button></div></div>`);
+    snapshot = await page.evaluate((source) => eval(source), getSnapshotScript());
+    assert.deepEqual(snapshot.interactiveElements.map((item) => item.context?.depth), [1, 2]);
   } finally {
     await browser.close();
   }
