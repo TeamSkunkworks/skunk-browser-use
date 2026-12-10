@@ -207,7 +207,8 @@ function rowHasTextExpr(text, head, tail) {
 function scopeGuard(index, scopeExpr, noun, target) {
   const head = JSON.stringify(`Replay step ${index} cannot be located unambiguously (role: ${target.role}, name: ${target.name}, ${noun}: `);
   return [
-    `  const scope_${index} = ${scopeExpr};`,
+    `  const scope_${index} = ${scopeExpr}.filter({ hasNot: ${scopeExpr} });`,
+    `  await scope_${index}.first().waitFor({ state: 'attached' }).catch(() => {});`,
     `  const scopeCount_${index} = await scope_${index}.count();`,
     `  if (scopeCount_${index} !== 1) throw new Error(${head} + scopeCount_${index} + ${JSON.stringify(').')});`,
   ];
@@ -237,6 +238,7 @@ function replayLocator(target, index) {
     return { prelude: scopeGuard(index, scope, 'rows', target), expr: `scope_${index}.${inner}` };
   }
   if (context.kind === 'group') {
+    if (context.clipped) return { stop: unscoped };
     const named = `{ name: ${JSON.stringify(text)}, exact: true }`;
     const scope = `page.locator(${JSON.stringify(GROUP_SCOPE)}).and(page.getByRole('group', ${named}).or(page.getByRole('radiogroup', ${named})))`;
     return { prelude: scopeGuard(index, scope, 'groups', target), expr: `scope_${index}.${inner}` };

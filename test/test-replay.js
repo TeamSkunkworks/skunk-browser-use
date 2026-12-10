@@ -788,3 +788,136 @@ test('buildReplayScript matches row context case-sensitively', async () => {
     assert.deepEqual(await clickedButtonIds(page), []);
   });
 });
+
+test('buildReplayScript waits for a late-rendered row before counting scopes', async () => {
+  const script = replayScript({ kind: 'in', text: '주문 1001', tail: '상세' });
+  assert.ok(script.includes("await scope_0.first().waitFor({ state: 'attached' })"));
+  const { replayActions } = await loadReplay(script);
+  await withOrdersPage(`
+    <div id="rows"></div>
+    <script>
+      setTimeout(() => {
+        document.getElementById('rows').innerHTML = '<table><tr><td>주문 1001</td><td><button id="late" type="button">상세 보기</button></td></tr></table>';
+        for (const button of document.querySelectorAll('button')) button.addEventListener('click', () => { button.dataset.clicked = '1'; });
+      }, 800);
+    </script>
+  `, async (page) => {
+    await replayActions(page);
+    assert.deepEqual(await clickedButtonIds(page), ['late']);
+  });
+});
+
+test('buildReplayScript counts only the innermost row scope', async () => {
+  const script = replayScript({ kind: 'in', text: '주문 1001', tail: '상세' });
+  assert.ok(script.includes('hasNot:'));
+  const { replayActions } = await loadReplay(script);
+  await withOrdersPage(`
+    <article><ul>
+      <li>주문 1001 <button id="one" type="button">상세 보기</button></li>
+      <li>주문 1002 <button id="two" type="button">상세 보기</button></li>
+    </ul></article>
+  `, async (page) => {
+    await replayActions(page);
+    assert.deepEqual(await clickedButtonIds(page), ['one']);
+  });
+});
+
+test('buildReplayScript counts only the innermost group scope', async () => {
+  const script = buildReplayScript({
+    version: 1,
+    steps: [replayStep({ action: 'click' }, replayTarget('button', '선택', { kind: 'group', text: '결제 수단' }))],
+  });
+  const { replayActions } = await loadReplay(script);
+  await withOrdersPage(`
+    <div role="group" aria-label="결제 수단">
+      <button id="outer" type="button">선택</button>
+      <div role="group" aria-label="결제 수단"><button id="inner" type="button">선택</button></div>
+    </div>
+  `, async (page) => {
+    await replayActions(page);
+    assert.deepEqual(await clickedButtonIds(page), ['inner']);
+  });
+});
+
+test('group context keeps a name longer than 30 characters intact', async () => {
+  const { getSnapshotScript } = await import('../extension/agent/dom-snapshot.js');
+  const longName = '아주 긴 그룹 이름 결제 수단 선택 영역 문구입니다 추가 설명';
+  const { chromium } = await import('playwright');
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.setContent(`
+      <div role="group" aria-label="${longName}"><button type="button">선택</button></div>
+      <div role="group" aria-label="다른 그룹"><button type="button">선택</button></div>
+    `);
+    const snapshot = await page.evaluate((source) => eval(source), getSnapshotScript());
+    const context = snapshot.interactiveElements.find((item) => item.context?.text?.startsWith('아주 긴'))?.context;
+    assert.deepEqual(context, { kind: 'group', text: longName });
+    const script = buildReplayScript({
+      version: 1,
+      steps: [replayStep({ action: 'click' }, replayTarget('button', '선택', context))],
+    });
+    const { replayActions } = await loadReplay(script);
+    await withOrdersPage(`
+      <div role="group" aria-label="${longName}"><button id="long" type="button">선택</button></div>
+      <div role="group" aria-label="다른 그룹"><button id="other" type="button">선택</button></div>
+    `, async (replayPage) => {
+      await replayActions(replayPage);
+      assert.deepEqual(await clickedButtonIds(replayPage), ['long']);
+    });
+  } finally {
+    await browser.close();
+  }
+});
+
+test('buildReplayScript does not search by a clipped group name', async () => {
+  const script = buildReplayScript({
+    version: 1,
+    steps: [replayStep({ action: 'click' }, replayTarget('button', '선택', { kind: 'group', text: '아주 긴 그룹 이름', clipped: true }))],
+  });
+  assert.match(script, /Replay step 0 cannot be located unambiguously \(role: button, name: 선택\)/);
+  assert.equal(script.includes("getByRole('group'"), false);
+  assert.equal(script.includes('.click('), false);
+  const { replayActions } = await loadReplay(script);
+  const calls = [];
+  const page = { goto: async (url) => calls.push(url) };
+  await assert.rejects(replayActions(page), /Replay step 0.*role: button.*name: 선택/);
+  assert.deepEqual(calls, ['https://example.com/orders']);
+});
+
+test('row context records the word before the text when the button comes first', async () => {
+  const { getSnapshotScript } = await import('../extension/agent/dom-snapshot.js');
+  const { chromium } = await import('playwright');
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.setContent(`
+      <ul>
+        <li><button type="button">상세 보기</button> 주문 1001 배송준비</li>
+        <li><button type="button">상세 보기</button> 주문 1002 배송준비</li>
+      </ul>
+    `);
+    const snapshot = await page.evaluate((source) => eval(source), getSnapshotScript());
+    const context = snapshot.interactiveElements.find((item) => item.context?.text?.startsWith('주문 1001'))?.context;
+    assert.ok(context);
+    assert.equal(context.head, '보기');
+    const script = replayScript(context);
+    const { replayActions } = await loadReplay(script);
+    await withOrdersPage(`
+      <ul>
+        <li><button id="one" type="button">상세 보기</button> 주문 1001 배송준비</li>
+        <li><button id="two" type="button">상세 보기</button> 주문 1002 배송준비</li>
+      </ul>
+    `, async (replayPage) => {
+      await replayActions(replayPage);
+      assert.deepEqual(await clickedButtonIds(replayPage), ['one']);
+    });
+
+    await withOrdersPage('<ul><li><button id="wrong" type="button">상세 삭제</button> 주문 1001 배송준비</li></ul>', async (replayPage) => {
+      await assert.rejects(replayActions(replayPage), /rows: 0/);
+      assert.deepEqual(await clickedButtonIds(replayPage), []);
+    });
+  } finally {
+    await browser.close();
+  }
+});

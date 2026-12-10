@@ -2131,8 +2131,11 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       }
       const flat = text.replace(/\s+/g, ' ').trim();
       if (groupName) {
-        const groupText = clipText(flat, 30);
-        return groupText ? { kind: 'group', text: groupText } : undefined;
+        const groupText = clipText(flat, 900);
+        if (!groupText) return undefined;
+        const context = { kind: 'group', text: groupText };
+        if (groupText.length < flat.length) context.clipped = true;
+        return context;
       }
       text = clipRowContextText(flat, 30);
       if (!text) return undefined;
