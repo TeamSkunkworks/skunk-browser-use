@@ -189,6 +189,10 @@ const SIMPLE_PLAYWRIGHT_CALLS = {
 const ROW_SCOPE = 'tr, li, [role="row"], [role="listitem"], article';
 const GROUP_SCOPE = 'fieldset, [role="radiogroup"], [role="group"]';
 
+function exactRole(role, name) {
+  return `getByRole(${JSON.stringify(role)}, { name: ${JSON.stringify(name)}, exact: true })`;
+}
+
 function replayLocator(target, index) {
   let parsed = false;
   let context;
@@ -199,15 +203,20 @@ function replayLocator(target, index) {
       context = parts[1];
     }
   } catch {}
-  const role = JSON.stringify(target.role);
-  const name = JSON.stringify(target.name);
+  const inner = exactRole(target.role, target.name);
   const unscoped = `throw new Error(${JSON.stringify(`Replay step ${index} cannot be located unambiguously (role: ${target.role}, name: ${target.name}).`)})`;
   if (!parsed) return unscoped;
-  if (context == null) return `page.getByRole(${role}, { name: ${name} })`;
+  if (context == null) return `page.${inner}`;
   const text = context && typeof context === 'object' && !Array.isArray(context) ? context.text : undefined;
-  const scope = context?.kind === 'in' ? ROW_SCOPE : context?.kind === 'group' ? GROUP_SCOPE : '';
-  if (!scope || typeof text !== 'string' || text.trim() === '') return unscoped;
-  return `page.locator(${JSON.stringify(scope)}).filter({ hasText: ${JSON.stringify(text)} }).getByRole(${role}, { name: ${name}, exact: true })`;
+  if (typeof text !== 'string' || text.trim() === '') return unscoped;
+  if (context.kind === 'in') {
+    return `page.locator(${JSON.stringify(ROW_SCOPE)}).filter({ hasText: ${JSON.stringify(text)} }).${inner}`;
+  }
+  if (context.kind === 'group') {
+    const named = `{ name: ${JSON.stringify(text)}, exact: true }`;
+    return `page.locator(${JSON.stringify(GROUP_SCOPE)}).and(page.getByRole('group', ${named}).or(page.getByRole('radiogroup', ${named}))).${inner}`;
+  }
+  return unscoped;
 }
 
 

@@ -396,7 +396,7 @@ test('buildReplayScript emits an action scaffold with input parameters and no au
   const clickOnlyScript = buildReplayScript(await record());
   assert.ok(clickOnlyScript.includes('export async function replayActions(page) {'));
   assert.ok(clickOnlyScript.includes('await page.goto("https://example.com/task");'));
-  assert.ok(clickOnlyScript.includes('await page.getByRole("button", { name: "Confirm" }).click();'));
+  assert.ok(clickOnlyScript.includes('await page.getByRole("button", { name: "Confirm", exact: true }).click();'));
   assert.equal(clickOnlyScript.includes("import { test } from '@playwright/test';"), false);
   assert.equal(clickOnlyScript.includes("test('replay'"), false);
 
@@ -421,13 +421,13 @@ test('buildReplayScript emits an action scaffold with input parameters and no au
   assert.ok(script.includes('  const input_1 = inputs?.["input_1"];'));
   assert.ok(script.includes('  const input_2 = inputs?.["input_2"];'));
   assert.ok(script.includes('  await page.goto("https://example.com/next");'));
-  assert.ok(script.includes('  await page.getByRole("button", { name: "Submit" }).click();'));
-  assert.ok(script.includes('  await page.getByRole("button", { name: "Open" }).dblclick();'));
-  assert.ok(script.includes('  await page.getByRole("link", { name: "Options" }).click({ button: \'right\' });'));
-  assert.ok(script.includes('  await page.getByRole("menuitem", { name: "More" }).hover();'));
-  assert.ok(script.includes('  await page.getByRole("textbox", { name: "Email" }).fill(input_1);'));
-  assert.ok(script.includes('  await page.getByRole("textbox", { name: "Query" }).pressSequentially(input_2);'));
-  assert.ok(script.includes('  await page.getByRole("textbox", { name: "Query" }).press(\'Enter\');'));
+  assert.ok(script.includes('  await page.getByRole("button", { name: "Submit", exact: true }).click();'));
+  assert.ok(script.includes('  await page.getByRole("button", { name: "Open", exact: true }).dblclick();'));
+  assert.ok(script.includes('  await page.getByRole("link", { name: "Options", exact: true }).click({ button: \'right\' });'));
+  assert.ok(script.includes('  await page.getByRole("menuitem", { name: "More", exact: true }).hover();'));
+  assert.ok(script.includes('  await page.getByRole("textbox", { name: "Email", exact: true }).fill(input_1);'));
+  assert.ok(script.includes('  await page.getByRole("textbox", { name: "Query", exact: true }).pressSequentially(input_2);'));
+  assert.ok(script.includes('  await page.getByRole("textbox", { name: "Query", exact: true }).press(\'Enter\');'));
   assert.equal(script.includes("import { test } from '@playwright/test';"), false);
   assert.equal(script.includes("test('replay'"), false);
 
@@ -532,4 +532,89 @@ test('buildReplayScript names an unscoped step and does not click it', async () 
   const page = { goto: async (url) => calls.push(url), getByRole: () => { throw new Error('ambiguous locator'); } };
   await assert.rejects(replayActions(page), /Replay step 0.*role: button.*name: 상세 보기/);
   assert.deepEqual(calls, ['https://example.com/orders']);
+});
+
+function clickPage(body) {
+  return `<!doctype html><html><body>${body}<script>
+    for (const button of document.querySelectorAll('button')) {
+      button.addEventListener('click', () => { button.dataset.clicked = '1'; });
+    }
+  </script></body></html>`;
+}
+
+async function withOrdersPage(body, run) {
+  const { chromium } = await import('playwright');
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(3000);
+    await page.route('https://example.com/orders', (route) => route.fulfill({
+      contentType: 'text/html; charset=utf-8',
+      body: clickPage(body),
+    }));
+    await run(page);
+  } finally {
+    await browser.close();
+  }
+}
+
+async function clickedButtonIds(page) {
+  return page.locator('button').evaluateAll((buttons) => buttons.filter((button) => button.dataset.clicked === '1').map((button) => button.id));
+}
+
+test('buildReplayScript matches an unscoped name exactly', async () => {
+  const script = buildReplayScript({
+    version: 1,
+    steps: [replayStep({ action: 'click' }, replayTarget('button', '상세 보기', null))],
+  });
+  assert.match(script, /getByRole\("button", \{ name: "상세 보기", exact: true \}\)/);
+  const { replayActions } = await import(`data:text/javascript;base64,${Buffer.from(script).toString('base64')}`);
+
+  await withOrdersPage(`
+    <button id="long" type="button">상세 보기 전체</button>
+    <button id="exact" type="button">상세 보기</button>
+  `, async (page) => {
+    await replayActions(page);
+    assert.deepEqual(await clickedButtonIds(page), ['exact']);
+  });
+
+  await withOrdersPage('<button id="long" type="button">상세 보기 전체</button>', async (page) => {
+    await assert.rejects(replayActions(page), /상세 보기/);
+    assert.deepEqual(await clickedButtonIds(page), []);
+  });
+});
+
+test('buildReplayScript scopes a group by accessible name', async () => {
+  const body = `
+    <div role="group" aria-label="결제 수단"><button id="aria-btn" type="button">선택</button></div>
+    <div role="group"><span>결제 수단</span><button id="text-btn" type="button">선택</button></div>
+    <details open aria-label="결제 수단"><summary>결제 수단</summary><button id="details-btn" type="button">선택</button></details>
+    <span id="ship-label">배송 옵션</span>
+    <div role="group" aria-labelledby="ship-label"><button id="by-btn" type="button">적용</button></div>
+    <div role="group"><span>배송 옵션</span><button id="by-decoy-btn" type="button">적용</button></div>
+    <fieldset><legend>수령 방법</legend><button id="fs-btn" type="button">변경</button></fieldset>
+    <div role="group"><span>수령 방법</span><button id="fs-decoy-btn" type="button">변경</button></div>
+    <div role="radiogroup" aria-label="알림"><button id="radio-btn" type="button">켜기</button></div>
+    <div role="group"><span>알림</span><button id="radio-decoy-btn" type="button">켜기</button></div>
+  `;
+  const cases = [
+    ['결제 수단', '선택', 'aria-btn'],
+    ['배송 옵션', '적용', 'by-btn'],
+    ['수령 방법', '변경', 'fs-btn'],
+    ['알림', '켜기', 'radio-btn'],
+  ];
+  await withOrdersPage(body, async (page) => {
+    for (const [group, name, id] of cases) {
+      const script = buildReplayScript({
+        version: 1,
+        steps: [replayStep({ action: 'click' }, replayTarget('button', name, { kind: 'group', text: group }))],
+      });
+      assert.ok(script.includes(`getByRole('group', { name: ${JSON.stringify(group)}, exact: true })`));
+      assert.ok(script.includes(`getByRole('radiogroup', { name: ${JSON.stringify(group)}, exact: true })`));
+      assert.equal(script.includes('hasText'), false);
+      const { replayActions } = await import(`data:text/javascript;base64,${Buffer.from(script).toString('base64')}`);
+      await replayActions(page);
+      assert.deepEqual(await clickedButtonIds(page), [id]);
+    }
+  });
 });
