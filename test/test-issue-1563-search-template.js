@@ -283,6 +283,104 @@ test('find_search advertises a GET template only when it matches a real submit',
     assert.equal(clobberedSearch.fields[0].ref, 19);
     assert.match(clobberedSubmit.pageUrl, /[?&]elements=books\b/);
 
+    const reassigned = await browser.newPage();
+    await reassigned.setContent(pageHtml(`
+      <form id="outer" action="/outer" method="get">
+        <input type="search" name="q" form="owner" data-agy-ref="26" aria-label="Reassigned search">
+        <button type="submit">Outer</button>
+      </form>
+      <form id="owner" action="/owner" method="get">
+        <input type="hidden" name="cat" value="books">
+        <button type="submit">Owner</button>
+      </form>
+    `));
+    const reassignedSearch = await findSearch(reassigned);
+    assert.equal(reassignedSearch.template, '');
+    assert.equal(reassignedSearch.templateFrom, '');
+    assert.equal(reassignedSearch.fields[0].ref, 26);
+    await reassigned.locator('#outer [name="q"]').fill(probe);
+    const reassignedSubmit = await clickSubmit(reassigned, '#owner button');
+    assert.equal(reassignedSubmit.pageUrl, 'https://cdn.example/owner?q=probevalue&cat=books');
+
+    const missingForm = await browser.newPage();
+    await missingForm.setContent(pageHtml(`
+      <form id="outer" action="/outer" method="get">
+        <input type="search" name="q" form="missing" data-agy-ref="27" aria-label="Missing form">
+        <button type="submit">Outer</button>
+      </form>
+    `));
+    const missingFormSearch = await findSearch(missingForm);
+    assert.equal(missingFormSearch.template, '');
+    assert.equal(missingFormSearch.templateFrom, '');
+    assert.equal(missingFormSearch.fields[0].ref, 27);
+    await missingForm.locator('#outer [name="q"]').fill(probe);
+    const missingFormSubmit = await clickSubmit(missingForm, '#outer button');
+    assert.doesNotMatch(missingFormSubmit.pageUrl, /[?&]q=/);
+
+    const externalOwned = await browser.newPage();
+    await externalOwned.setContent(pageHtml(`
+      <input type="search" name="q" form="owner" data-agy-ref="28" aria-label="External owned">
+      <form id="owner" action="/owner" method="get">
+        <button type="submit">Owner</button>
+      </form>
+    `));
+    const externalOwnedSearch = await findSearch(externalOwned);
+    await externalOwned.locator('[name="q"]').fill(probe);
+    const externalOwnedSubmit = await clickSubmit(externalOwned, '#owner button');
+    assert.equal(externalOwnedSearch.templateFrom, 'form');
+    assert.equal(externalOwnedSearch.fields[0].ref, 28);
+    assert.equal(externalOwnedSearch.template, externalOwnedSubmit.pageUrl.replaceAll(probe, '{query}'));
+    assert.equal(externalOwnedSearch.template, 'https://cdn.example/owner?q={query}');
+
+    const unchecked = await browser.newPage();
+    await unchecked.setContent(pageHtml(`
+      <form id="unchecked" action="/search" method="get">
+        <input type="search" name="q" data-agy-ref="29" aria-label="Unchecked controls">
+        <input type="checkbox" name="in_stock" value="1">
+        <input type="radio" name="sort" value="asc">
+        <button type="submit">Search</button>
+      </form>
+    `));
+    const uncheckedSearch = await findSearch(unchecked);
+    await unchecked.locator('#unchecked [name="q"]').fill(probe);
+    const uncheckedSubmit = await clickSubmit(unchecked, '#unchecked button');
+    assert.equal(uncheckedSearch.templateFrom, 'form');
+    assert.equal(uncheckedSearch.fields[0].ref, 29);
+    assert.equal(uncheckedSearch.template, uncheckedSubmit.pageUrl.replaceAll(probe, '{query}'));
+    assert.equal(uncheckedSearch.template, 'https://cdn.example/search?q={query}');
+
+    const checkedBox = await browser.newPage();
+    await checkedBox.setContent(pageHtml(`
+      <form id="checked-box" action="/search" method="get">
+        <input type="search" name="q" data-agy-ref="30" aria-label="Checked checkbox">
+        <input type="checkbox" name="in_stock" value="1" checked>
+        <button type="submit">Search</button>
+      </form>
+    `));
+    const checkedBoxSearch = await findSearch(checkedBox);
+    assert.equal(checkedBoxSearch.template, '');
+    assert.equal(checkedBoxSearch.templateFrom, '');
+    assert.equal(checkedBoxSearch.fields[0].ref, 30);
+    await checkedBox.locator('#checked-box [name="q"]').fill(probe);
+    const checkedBoxSubmit = await clickSubmit(checkedBox, '#checked-box button');
+    assert.equal(checkedBoxSubmit.pageUrl, 'https://cdn.example/search?q=probevalue&in_stock=1');
+
+    const checkedRadio = await browser.newPage();
+    await checkedRadio.setContent(pageHtml(`
+      <form id="checked-radio" action="/search" method="get">
+        <input type="search" name="q" data-agy-ref="31" aria-label="Checked radio">
+        <input type="radio" name="sort" value="asc" checked>
+        <button type="submit">Search</button>
+      </form>
+    `));
+    const checkedRadioSearch = await findSearch(checkedRadio);
+    assert.equal(checkedRadioSearch.template, '');
+    assert.equal(checkedRadioSearch.templateFrom, '');
+    assert.equal(checkedRadioSearch.fields[0].ref, 31);
+    await checkedRadio.locator('#checked-radio [name="q"]').fill(probe);
+    const checkedRadioSubmit = await clickSubmit(checkedRadio, '#checked-radio button');
+    assert.equal(checkedRadioSubmit.pageUrl, 'https://cdn.example/search?q=probevalue&sort=asc');
+
     const open = await browser.newPage();
     await open.setContent(`<!doctype html><input type="search" data-agy-ref="11" aria-label="상품 검색">`);
     const opened = await findSearch(open);

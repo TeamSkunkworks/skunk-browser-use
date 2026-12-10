@@ -672,8 +672,9 @@ export function buildFindSearchScript() {
       if (fields.length < 5 && searchCandidateShown(el) && isField(el)) {
         const name = (el.getAttribute && el.getAttribute('name')) || 'q';
         fields.push({ ref: refOf(el), label: labelOf(el), hidden: false, name });
-        if (!template && (tag === 'INPUT' || tag === 'TEXTAREA') && el.closest) {
-          const formTemplate = ignoreError(() => searchFormTemplate(el.closest('form'), el), null);
+        if (!template && (tag === 'INPUT' || tag === 'TEXTAREA')) {
+          const ownerForm = 'form' in el ? el.form : (el.closest ? el.closest('form') : null);
+          const formTemplate = ignoreError(() => searchFormTemplate(ownerForm, el), null);
           if (formTemplate) {
             template = formTemplate;
             templateFrom = 'form';
