@@ -267,6 +267,22 @@ test('find_search advertises a GET template only when it matches a real submit',
     assert.equal(disabledSearch.template, disabledSubmit.pageUrl.replaceAll(probe, '{query}'));
     assert.equal(disabledSearch.template, 'https://cdn.example/search?q={query}');
 
+    const clobbered = await browser.newPage();
+    await clobbered.setContent(pageHtml(`
+      <form id="clobbered" action="/search" method="get">
+        <input type="search" name="q" data-agy-ref="19" aria-label="Clobbered elements">
+        <input type="hidden" name="elements" value="books">
+        <button type="submit">Search</button>
+      </form>
+    `));
+    const clobberedSearch = await findSearch(clobbered);
+    await clobbered.locator('#clobbered [name="q"]').fill(probe);
+    const clobberedSubmit = await clickSubmit(clobbered, '#clobbered button');
+    assert.equal(clobberedSearch.template, '');
+    assert.equal(clobberedSearch.templateFrom, '');
+    assert.equal(clobberedSearch.fields[0].ref, 19);
+    assert.match(clobberedSubmit.pageUrl, /[?&]elements=books\b/);
+
     const open = await browser.newPage();
     await open.setContent(`<!doctype html><input type="search" data-agy-ref="11" aria-label="상품 검색">`);
     const opened = await findSearch(open);
