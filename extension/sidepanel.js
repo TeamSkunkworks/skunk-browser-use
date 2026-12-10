@@ -2705,9 +2705,7 @@ async function finishRunGif(turn) {
     turn.recordingMeta.textContent = `GIF · ${encoded.length} FRAMES`;
     if (turn.gifFramesOmitted) {
       turn.recording.querySelector('.recording-omission').classList.remove('hidden');
-      const live = turn.card.querySelector('.turn-live-recording');
-      live.dataset.i18n = 'turn.recordingFramesOmitted';
-      live.textContent = t('turn.recordingFramesOmitted');
+      turn.card.querySelector('.turn-live-recording').textContent = t('turn.recordingFramesOmitted');
     }
     turn.recording.classList.remove('hidden');
     turn.tools.classList.remove('hidden');

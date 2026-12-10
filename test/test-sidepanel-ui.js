@@ -1132,6 +1132,7 @@ for (const reducedMotion of ['reduce', 'no-preference']) {
       assert.strictEqual(await recordingStatus.getAttribute('role'), 'status');
       assert.strictEqual(await recordingStatus.getAttribute('aria-live'), 'polite');
       assert.strictEqual(await recordingStatus.textContent(), reduce ? '중간 화면 일부를 생략했어요.' : '');
+      assert.strictEqual(await recordingStatus.getAttribute('data-i18n'), null);
       if (reduce) assert.strictEqual(await omission.textContent(), await recordingStatus.textContent());
 
       const scrolls = await page.evaluate(() => {
@@ -1193,6 +1194,12 @@ for (const reducedMotion of ['reduce', 'no-preference']) {
         assert.match(await image.getAttribute('src'), /^blob:/);
         await play.click();
         assert.strictEqual(await image.getAttribute('src'), initialSource);
+
+        await page.click('#btnOpenSettings');
+        await page.selectOption('#drawerLocaleSelect', 'en');
+        await waitForText(page, '.recording-omission', 'Some intermediate frames were omitted.');
+        assert.strictEqual(await recordingStatus.textContent(), '중간 화면 일부를 생략했어요.');
+        assert.strictEqual(await recordingStatus.getAttribute('data-i18n'), null);
       }
     }));
 }
