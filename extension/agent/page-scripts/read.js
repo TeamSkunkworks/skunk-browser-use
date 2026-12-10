@@ -573,14 +573,18 @@ export function buildFindSearchScript() {
     }
     function isSubmitter(control) {
       const tag = String(control.tagName || '').toUpperCase();
+      if (tag === 'BUTTON') {
+        const type = String(control.type || '').trim().toLowerCase();
+        return type === '' || type === 'submit';
+      }
       const type = controlType(control);
-      if (tag === 'BUTTON') return type === '' || type === 'submit';
       return tag === 'INPUT' && (type === 'submit' || type === 'image');
     }
     function submitterChangesRequest(control) {
       if (!isSubmitter(control)) return false;
       if (control.disabled || control.matches?.(':disabled')) return false;
-      if (controlType(control) === 'image') return true;
+      const tag = String(control.tagName || '').toUpperCase();
+      if (tag === 'INPUT' && controlType(control) === 'image') return true;
       const name = control.getAttribute ? control.getAttribute('name') : control.name;
       if (name != null && String(name) !== '') return true;
       if (control.getAttribute && control.getAttribute('formaction') != null) return true;

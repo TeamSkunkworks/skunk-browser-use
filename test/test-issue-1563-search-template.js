@@ -104,6 +104,51 @@ test('find_search advertises a GET template only when it matches a real submit',
     const namedSubmit = await clickSubmit(named, '#find button');
     assert.equal(namedSubmit.pageUrl, 'https://cdn.example/search?q=probevalue&scope=books');
 
+    const invalidButton = await browser.newPage();
+    await invalidButton.setContent(pageHtml(`
+      <form id="find" action="/search" method="get">
+        <input type="search" name="q" data-agy-ref="20" aria-label="Invalid button type">
+        <button type="foo" name="scope" value="books">Books</button>
+      </form>
+    `));
+    const invalidButtonSearch = await findSearch(invalidButton);
+    assert.equal(invalidButtonSearch.template, '');
+    assert.equal(invalidButtonSearch.templateFrom, '');
+    assert.equal(invalidButtonSearch.fields[0].ref, 20);
+    await invalidButton.locator('#find [name="q"]').fill(probe);
+    const invalidButtonSubmit = await clickSubmit(invalidButton, '#find button');
+    assert.equal(invalidButtonSubmit.pageUrl, 'https://cdn.example/search?q=probevalue&scope=books');
+
+    const plainInvalidButton = await browser.newPage();
+    await plainInvalidButton.setContent(pageHtml(`
+      <form id="find" action="/search" method="get">
+        <input type="search" name="q" data-agy-ref="21" aria-label="Plain invalid button">
+        <button type="foo">Search</button>
+      </form>
+    `));
+    const plainInvalidSearch = await findSearch(plainInvalidButton);
+    await plainInvalidButton.locator('#find [name="q"]').fill(probe);
+    const plainInvalidSubmit = await clickSubmit(plainInvalidButton, '#find button');
+    assert.equal(plainInvalidSearch.templateFrom, 'form');
+    assert.equal(plainInvalidSearch.fields[0].ref, 21);
+    assert.equal(plainInvalidSearch.template, plainInvalidSubmit.pageUrl.replaceAll(probe, '{query}'));
+    assert.equal(plainInvalidSearch.template, 'https://cdn.example/search?q={query}');
+
+    const imageButton = await browser.newPage();
+    await imageButton.setContent(pageHtml(`
+      <form id="find" action="/search" method="get">
+        <input type="search" name="q" data-agy-ref="22" aria-label="Image button">
+        <button type="image">Search</button>
+      </form>
+    `));
+    const imageButtonSearch = await findSearch(imageButton);
+    await imageButton.locator('#find [name="q"]').fill(probe);
+    const imageButtonSubmit = await clickSubmit(imageButton, '#find button');
+    assert.equal(imageButtonSearch.templateFrom, 'form');
+    assert.equal(imageButtonSearch.fields[0].ref, 22);
+    assert.equal(imageButtonSearch.template, imageButtonSubmit.pageUrl.replaceAll(probe, '{query}'));
+    assert.equal(imageButtonSearch.template, 'https://cdn.example/search?q={query}');
+
     const secret = await browser.newPage();
     await secret.setContent(pageHtml(`
       <form id="password" action="find" method="get">
