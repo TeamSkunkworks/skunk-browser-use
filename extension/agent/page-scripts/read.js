@@ -616,12 +616,12 @@ export function buildFindSearchScript() {
       if (control.disabled || control.matches?.(':disabled')) return false;
       if (submitterChangesRequest(control)) return true;
       const tag = String(control.tagName || '').toUpperCase();
-      if (tag === 'BUTTON' || type === 'submit' || type === 'button' || type === 'reset' || type === 'image') return false;
+      if (tag === 'BUTTON' || (tag === 'INPUT' && (type === 'submit' || type === 'button' || type === 'reset' || type === 'image'))) return false;
       if (tag === 'FIELDSET' || tag === 'OBJECT' || tag === 'OUTPUT') return false;
       const controlName = control.getAttribute ? control.getAttribute('name') : control.name;
       if (controlName == null || String(controlName) === '') return false;
-      if (type === 'checkbox' || type === 'radio') return Boolean(control.checked);
-      return tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA';
+      if (tag === 'INPUT' && (type === 'checkbox' || type === 'radio')) return Boolean(control.checked);
+      return true;
     }
     function searchFormTemplate(form, field) {
       if (!form || !form.getAttribute) return null;

@@ -179,6 +179,34 @@ test('find_search advertises a GET template only when it matches a real submit',
     const blankDirectionSubmit = await clickSubmit(blankDirection, '#find button');
     assert.equal(blankDirectionSubmit.pageUrl, 'https://cdn.example/search?q=probevalue&=ltr');
 
+    const customControl = await browser.newPage();
+    await customControl.setContent(pageHtml(`
+      <form id="find" action="/search" method="get">
+        <my-filter name="category"></my-filter>
+        <input type="search" name="q" data-agy-ref="25" aria-label="Custom control">
+        <button type="submit">Search</button>
+      </form>
+      <script>
+        customElements.define('my-filter', class extends HTMLElement {
+          static formAssociated = true;
+          constructor() {
+            super();
+            this.internals = this.attachInternals();
+          }
+          connectedCallback() {
+            this.internals.setFormValue('books');
+          }
+        });
+      </script>
+    `));
+    const customControlSearch = await findSearch(customControl);
+    assert.equal(customControlSearch.template, '');
+    assert.equal(customControlSearch.templateFrom, '');
+    assert.equal(customControlSearch.fields[0].ref, 25);
+    await customControl.locator('#find [name="q"]').fill(probe);
+    const customControlSubmit = await clickSubmit(customControl, '#find button');
+    assert.equal(customControlSubmit.pageUrl, 'https://cdn.example/search?category=books&q=probevalue');
+
     const secret = await browser.newPage();
     await secret.setContent(pageHtml(`
       <form id="password" action="find" method="get">
