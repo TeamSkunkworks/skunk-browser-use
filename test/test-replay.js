@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { AgentLoop } from '../extension/agent/agent-loop.js';
+import { CdpController } from '../extension/agent/cdp-controller.js';
 import { buildReplayScript, captureReplayStep, normalizeReplayPath, replayGuard, replayIdentity, replayInputSlots, replayScriptStoppedStep, resolveReplayAction } from '../extension/agent/replay.js';
 import { MODEL_SCREEN_MAX_FRAMES_PER_RUN } from '../extension/agent/screen-capture.js';
 import { SchedulerManager } from '../extension/agent/scheduler.js';
@@ -426,8 +427,6 @@ test('buildReplayScript emits an action scaffold with input parameters and no au
   assert.ok(script.includes('  await page.getByRole("link", { name: "Options", exact: true }).click({ button: \'right\' });'));
   assert.ok(script.includes('  await page.getByRole("menuitem", { name: "More", exact: true }).hover();'));
   assert.ok(script.includes('  await page.getByRole("textbox", { name: "Email", exact: true }).fill(input_1);'));
-  assert.ok(script.includes('  await page.getByRole("textbox", { name: "Query", exact: true }).pressSequentially(input_2);'));
-  assert.ok(script.includes('  await page.getByRole("textbox", { name: "Query", exact: true }).press(\'Enter\');'));
   assert.equal(script.includes("import { test } from '@playwright/test';"), false);
   assert.equal(script.includes("test('replay'"), false);
 
@@ -630,6 +629,67 @@ function replayScript(context) {
 async function loadReplay(script) {
   return import(`data:text/javascript;base64,${Buffer.from(script).toString('base64')}`);
 }
+
+test('buildReplayScript appends at the end like the agent and preserves replacement', async () => {
+  const cases = [
+    { id: 'line-caret', field: '<input value="first last">', selection: [3, 3], text: ' tail', expected: 'first last tail', pressEnter: true },
+    { id: 'line-selection', field: '<input value="first last">', selection: [2, 5], text: ' tail', expected: 'first last tail' },
+    { id: 'area-caret', field: '<textarea>first line\nlast line</textarea>', selection: [3, 3], text: '\nnew line', expected: 'first line\nlast line\nnew line' },
+    { id: 'area-selection', field: '<textarea>first line\nlast line</textarea>', selection: [2, 5], text: '\nnew line', expected: 'first line\nlast line\nnew line' },
+    { id: 'replacement', field: '<input value="first last">', selection: [2, 5], text: 'new value', expected: 'new value', append: false },
+    { id: 'email', field: '<input type="email" value="user">', text: '@example.com', expected: 'user@example.com' },
+    { id: 'number', field: '<input type="number" value="12">', role: 'spinbutton', text: '34', expected: '1234' },
+    { id: 'range', field: '<input type="range" value="12" max="1000">', role: 'slider', text: '3', expected: '123' },
+  ];
+  const inputs = {};
+  const steps = [];
+  const fields = cases.map(({ id, field, role = 'textbox', text, append = true, pressEnter = false }, index) => {
+    const slot = `input_${index + 1}`;
+    inputs[slot] = text;
+    steps.push(
+      replayStep({ action: 'click' }, replayTarget('button', `Focus ${id}`, null)),
+      replayStep({ action: 'type', inputSlot: slot, append, press_enter: pressEnter }, replayTarget(role, id, null)),
+    );
+    const control = field.replace(/^<\w+/, `$& id="${id}" aria-label="${id}" data-agy-ref="${index + 1}"`);
+    return `<button type="button">Focus ${id}</button>${control}`;
+  }).join('');
+  const body = `${fields}<script>
+    for (const [id, selection] of ${JSON.stringify(cases.map(({ id, selection }) => [id, selection]))}) {
+      const field = document.getElementById(id);
+      field.previousElementSibling.addEventListener('click', () => {
+        field.focus();
+        if (selection) field.setSelectionRange(...selection);
+      });
+      field.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter') field.dataset.enterValue = field.value;
+      });
+    }
+  </script>`;
+  const { replayActions } = await loadReplay(buildReplayScript({ version: 1, steps }));
+  await withOrdersPage(body, async (page) => {
+    const readFields = () => page.locator('input, textarea').evaluateAll((fields) =>
+      fields.map((field) => [field.value, field.dataset.enterValue ?? null]));
+    await replayActions(page, inputs);
+    const exported = await readFields();
+
+    await page.goto(steps[0].before.url);
+    const session = await page.context().newCDPSession(page);
+    const controller = new CdpController();
+    controller.withSession = (tabId, run) => run({ tabId });
+    controller.sendCommand = (_target, method, params) => session.send(method, params);
+    for (const [index, { id, selection, text, append = true, pressEnter = false }] of cases.entries()) {
+      await page.getByRole('button', { name: `Focus ${id}`, exact: true }).click();
+      if (selection) {
+        const actual = await page.locator(`#${id}`).evaluate((field) => [field.selectionStart, field.selectionEnd]);
+        assert.deepEqual(actual, selection, id);
+      }
+      const result = await controller.type(1, { ref: String(index + 1), text, append, press_enter: pressEnter });
+      assert.equal(result.ok, true, `${id}: ${JSON.stringify(result)}`);
+    }
+    assert.deepEqual(exported, await readFields());
+    assert.deepEqual(exported, cases.map(({ expected, pressEnter }) => [expected, pressEnter ? expected : null]));
+  });
+});
 
 test('buildReplayScript does not treat a longer token as the recorded row', async () => {
   const recorded = '주문 1001';
