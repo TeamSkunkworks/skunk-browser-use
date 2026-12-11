@@ -32,6 +32,7 @@ import {
 } from '../bridge/mcp-protocol.js';
 import {
   formatHistoryList,
+  formatRunResult,
   formatShortcutList,
   formatObservation,
   handleMcpPanelRequest,
@@ -40,6 +41,7 @@ import {
   missingShortcutMessage,
   resolveShortcut,
 } from '../extension/mcp-panel.js';
+import { describeRunResult } from '../extension/agent/agent-loop.js';
 import { wsAuth } from './test-helpers.js';
 import { USER_IMAGE_MAX_BYTES, USER_IMAGE_MAX_COUNT } from '../extension/user-images.js';
 import { createSecretVault } from '../extension/secret-values.js';
@@ -485,6 +487,70 @@ test('panel MCP handler stays inside the narrow tools and browser scope', async 
   assert.equal(Object.hasOwn(observation, 'screenshot'), false);
   assert.equal(JSON.stringify(observation).includes('secret'), false);
   assert.equal(JSON.stringify(observation).includes('raw-image'), false);
+});
+
+test('panel run results carry a machine-readable outcome through the actual conversion', () => {
+  const metrics = { steps: 3, durationMs: 1200, totalTokens: 42 };
+  const completed = formatRunResult(describeRunResult({
+    success: true,
+    message: '목표를 마쳤습니다.',
+    structured: { ok: true, value: { title: '뉴스' } },
+    metrics,
+  }));
+  assert.deepEqual(completed, {
+    ok: true,
+    outcome: 'done',
+    text: '목표를 마쳤습니다.',
+    steps: 3,
+    durationMs: 1200,
+    totalTokens: 42,
+    structured: { ok: true, value: { title: '뉴스' } },
+  });
+
+  const schemaFailed = formatRunResult(describeRunResult({
+    success: true,
+    message: '{"title":1}',
+    structured: { ok: false, reason: '형식 오류' },
+    metrics,
+  }));
+  assert.equal(schemaFailed.ok, true);
+  assert.equal(schemaFailed.outcome, 'done');
+  assert.equal(schemaFailed.text, '{"title":1}');
+  assert.deepEqual(schemaFailed.structured, { ok: false, reason: '형식 오류' });
+
+  const cancelled = formatRunResult(describeRunResult({
+    success: false,
+    outcome: 'stopped',
+    reason: '작업이 중지되었습니다.',
+    metrics,
+  }));
+  assert.equal(cancelled.ok, false);
+  assert.equal(cancelled.outcome, 'stopped');
+  assert.equal(cancelled.text, '작업이 중지되었습니다.');
+
+  const stepLimit = formatRunResult(describeRunResult({
+    success: false,
+    outcome: 'paused_steps',
+    reason: '스텝 상한에 도달했습니다.',
+    metrics,
+  }));
+  assert.equal(stepLimit.ok, false);
+  assert.equal(stepLimit.outcome, 'paused_steps');
+  assert.equal(stepLimit.text, '스텝 상한에 도달했습니다.');
+
+  const failed = formatRunResult(describeRunResult({
+    success: false,
+    reason: 'agy session timed out',
+    metrics,
+  }));
+  assert.equal(failed.ok, false);
+  assert.equal(failed.outcome, 'error');
+  assert.equal(failed.text, 'agy session timed out');
+
+  assert.equal(formatRunResult({ ok: true, text: '완료' }).outcome, 'done');
+  assert.equal(formatRunResult({ ok: false, text: '실패' }).outcome, 'error');
+  assert.equal(formatRunResult(undefined).outcome, 'error');
+  assert.equal(formatRunResult({ ok: false, outcome: 'needs_confirm', text: '확인 필요' }).outcome, 'needs_confirm');
 });
 
 test('list_shortcuts returns names without prompt bodies and does not take the run lock', async () => {

@@ -3512,6 +3512,7 @@ function testDescribeRunResultMapping() {
   console.log('\n[TEST] Run results map to reply status and text...');
   const done = describeRunResult({ success: true, message: '요약을 마쳤습니다.' });
   assert.strictEqual(done.ok, true);
+  assert.strictEqual(done.outcome, 'done');
   assert.strictEqual(done.text, '요약을 마쳤습니다.');
   const failed = describeRunResult({ success: false, reason: 'agy session timed out' });
   assert.strictEqual(failed.ok, false);
