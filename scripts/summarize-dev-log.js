@@ -85,7 +85,7 @@ export async function summarize(lines, { since = -Infinity, cumulativeUsage = fa
     const step = steps.get(event.step);
     if (event.kind === 'stdin.preamble') step.preamble = true;
     if (event.kind === 'stdin.goal') step.goal = true;
-    if (event.kind === 'stdin.retry' && event.written !== false) step.retries = (step.retries || 0) + 1;
+    if (event.kind === 'stdin.retry') step.retries = (step.retries || 0) + 1;
     if (event.kind === 'rejected') step.rejected = (step.rejected || 0) + 1;
     if (event.kind === 'stdin.retry' || event.kind === 'rejected' || event.attempt > 1) step.retried = true;
     if (event.kind === 'stdin.observation' && step.observation === undefined) step.observation = time;

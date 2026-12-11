@@ -163,7 +163,6 @@ function answeredSteps(count) {
 function mixedRetry(step, seconds) {
   return [
     event(step, 'rejected', seconds),
-    event(step, 'stdin.retry', seconds, { written: false }),
     event(step, 'stdin.retry', seconds),
     action(step, seconds + 1),
   ];
@@ -173,7 +172,7 @@ function reanchor(step, seconds) {
   return [event(step, 'stdin.preamble', seconds), event(step, 'stdin.observation', seconds), action(step, seconds + 1)];
 }
 
-test('an unwritten stdin retry does not make reject plus success look like 3 turns', async () => {
+test('a rejected attempt followed by a written retry and action counts as 2 turns', async () => {
   assert.equal(estimatedModelTurns({ rejected: 1, retries: 1, action: 'click' }), 2);
 
   const underLimit = await summarize([
@@ -190,11 +189,4 @@ test('an unwritten stdin retry does not make reject plus success look like 3 tur
     ...reanchor(10, 50),
   ]);
   assert.equal(atLimit.causes['turn-limit (inferred)'], 1);
-
-  const unwrittenOnly = await summarize([
-    ...answeredSteps(9),
-    event(10, 'stdin.retry', 40, { written: false }),
-    ...reanchor(11, 50),
-  ]);
-  assert.equal(unwrittenOnly.causes['turn-limit (inferred)'], undefined);
 });
