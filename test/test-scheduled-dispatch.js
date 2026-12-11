@@ -4,6 +4,7 @@ import { SchedulerManager } from '../extension/agent/scheduler.js';
 import { AgentLoop } from '../extension/agent/agent-loop.js';
 import { formatHistoryExport } from '../extension/history-export.js';
 import { createSecretVault } from '../extension/secret-values.js';
+import { watchDigest } from '../extension/scheduled-watch.js';
 import {
   containsSecretReference,
   createScheduledDispatcher,
@@ -369,6 +370,107 @@ test('validated scheduled occurrences retain their key through run completion', 
   const finished = await runFinished;
   assert.equal(finished.status, 'completed');
   assert.equal(finished.occurrenceTimestamp, occurrence.occurrenceTimestamp);
+});
+
+test('the background retries the same watch occurrence after a failed settings reload', async (t) => {
+  const time = Date.UTC(2026, 10, 6, 9);
+  t.mock.timers.enable({ apis: ['Date'], now: time });
+  const previous = globalThis.chrome;
+  const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {} });
+  t.after(() => {
+    globalThis.chrome = previous;
+    if (previousNavigator) Object.defineProperty(globalThis, 'navigator', previousNavigator);
+    else delete globalThis.navigator;
+  });
+
+  const storageArea = () => {
+    const data = {};
+    return {
+      get: async (keys) => Object.fromEntries([keys].flat().map((key) => [key, structuredClone(data[key])])),
+      set: async (items) => { Object.assign(data, structuredClone(items)); },
+      remove: async (keys) => { for (const key of [keys].flat()) delete data[key]; },
+    };
+  };
+  const local = storageArea();
+  const session = storageArea();
+  const getLocal = local.get;
+  let rejectReload = false;
+  let rejectedReloads = 0;
+  local.get = async (keys) => {
+    if (rejectReload && [keys].flat().includes('savedShortcuts')) {
+      rejectReload = false;
+      rejectedReloads += 1;
+      throw new Error('storage temporarily unavailable');
+    }
+    return getLocal(keys);
+  };
+
+  const url = 'https://example.com/news';
+  const tabs = new Map();
+  const notifications = [];
+  let onMessage;
+  let nextTabId = 1;
+  let observations = 0;
+  globalThis.chrome = {
+    storage: { local, session },
+    runtime: {
+      getContexts: async () => [],
+      getURL: (path) => `chrome-extension://test/${path}`,
+      onMessage: { addListener: (listener) => { onMessage = listener; } },
+    },
+    tabs: {
+      query: async () => [],
+      create: async ({ url }) => {
+        const tab = { id: nextTabId++, status: 'complete', url };
+        tabs.set(tab.id, tab);
+        return tab;
+      },
+      get: async (id) => tabs.get(id),
+      update: async (id, changes) => Object.assign(tabs.get(id), changes),
+      remove: async (id) => { tabs.delete(id); },
+    },
+    debugger: {
+      attach: (_target, _version, reply) => reply(),
+      detach: (_target, reply) => reply(),
+      sendCommand: (_target, _method, _params, reply) => {
+        if (++observations === 1) rejectReload = true;
+        reply({ result: { value: { url, text: 'price: 20' } } });
+      },
+    },
+    notifications: { create: async (_id, { title }) => { notifications.push(title); } },
+  };
+
+  const scheduler = new SchedulerManager();
+  const baseline = watchDigest('price: 10', 'price');
+  const schedule = { enabled: true, type: 'watch', url, phrase: 'price', intervalMinutes: 15, mode: 'notify' };
+  await scheduler.saveShortcut({ id: 'watch-retry', command: '/watch-retry', prompt: 'watch prices', schedule });
+  await scheduler.saveWatchDigest('watch-retry', baseline, schedule);
+  const [due] = await scheduler.checkDueSchedules();
+  assert.equal(due.occurrenceTimestamp, time);
+
+  await import('../extension/background.js');
+  const checkSchedules = async () => {
+    await new Promise((resolve) => onMessage({ type: 'CHECK_SCHEDULES_NOW' }, {}, resolve));
+    await flush();
+  };
+
+  await checkSchedules();
+  assert.equal(rejectedReloads, 1);
+  assert.deepEqual(notifications, []);
+  assert.equal((await session.get('scheduledWatchCheckState')).scheduledWatchCheckState, undefined);
+  const [retry] = await scheduler.checkDueSchedules();
+  assert.equal(retry.occurrenceTimestamp, due.occurrenceTimestamp);
+  assert.equal(retry.lastDigest, baseline);
+
+  await checkSchedules();
+  assert.deepEqual(await scheduler.checkDueSchedules(), []);
+  const [stored] = await scheduler.getShortcuts();
+  assert.equal(stored.lastDigest, watchDigest('price: 20', 'price'));
+
+  await checkSchedules();
+  assert.equal(observations, 2);
+  assert.deepEqual(notifications, ['내용이 바뀌었습니다']);
 });
 
 

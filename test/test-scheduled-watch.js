@@ -305,6 +305,38 @@ test('a failed watch notification keeps the old digest so the next check retries
   assert.deepEqual(saved, [{ id: 'watch-1', digest: digestOf('header\nprice: 20') }]);
   assert.deepEqual(events, ['notify:changed', 'notify:changed', 'save']);
 });
+
+for (const firstRead of ['success', 'error']) {
+  test(`a failed settings reload after a page read (${firstRead}) leaves the watch retryable`, async () => {
+    const shortcut = watchShortcut({}, { lastDigest: digestOf() });
+    const text = 'header\nprice: 20';
+    const saved = [];
+    const notifications = [];
+    let reads = 0;
+    let reloads = 0;
+    const runner = watchRunner({
+      saved,
+      readWatchedText: async () => {
+        if (++reads === 1 && firstRead === 'error') throw new Error('page read failed');
+        return watchPage(text);
+      },
+      reloadStoredShortcut: async () => {
+        if (++reloads === 1) throw new Error('storage temporarily unavailable');
+        return shortcut;
+      },
+      notifyWatchResult: async ({ outcome }) => { notifications.push(outcome); },
+    });
+
+    assert.equal(await runner.checkNotifyWatch(shortcut), false);
+    assert.deepEqual(notifications, []);
+    assert.deepEqual(saved, []);
+
+    assert.equal(await runner.checkNotifyWatch(shortcut), true);
+    assert.deepEqual(notifications, ['changed']);
+    assert.deepEqual(saved, [{ id: shortcut.id, digest: digestOf(text) }]);
+  });
+}
+
 test('the notify-only watch check never submits a goal and rejects run-mode watches', async () => {
   const saved = [];
   const submitted = [];
@@ -557,19 +589,28 @@ for (const mode of ['notify', 'run']) {
 }
 
 test('a check whose watch target was edited mid-read is discarded without notifying or submitting', async () => {
-  let submitted = false;
+  const shortcut = watchShortcut({ mode: 'run' }, { lastDigest: digestOf() });
+  const saved = [];
+  const submitted = [];
+  const finished = [];
+  let stored = shortcut;
   await withRuntime(async (sent) => {
     const runner = watchRunner({
-      digestText: 'header\nprice: 20',
-      submit: () => {
-        submitted = true;
+      saved,
+      readWatchedText: async () => {
+        stored = { ...shortcut, schedule: { ...shortcut.schedule, url: 'https://example.com/other' } };
+        return watchPage('header\nprice: 20');
       },
-      saveWatchDigest: async () => false,
+      reloadStoredShortcut: async () => stored,
+      submit: (goal) => submitted.push(goal),
+      onFinished: (_shortcut, outcome) => finished.push(outcome),
     });
-    await runAccepted(runner, watchShortcut({ mode: 'run' }, { lastDigest: digestOf() }));
+    await runAccepted(runner, shortcut);
     await flush();
-    assert.equal(submitted, false);
     assert.deepEqual(sent, []);
+    assert.deepEqual(saved, []);
+    assert.deepEqual(submitted, []);
+    assert.deepEqual(finished, ['stopped']);
   });
 });
 
@@ -592,7 +633,8 @@ test('a slow read that disables or deletes the watch does not notify, save, or f
     const saved = [];
     const finished = [];
     const tabs = fakeTabs('https://example.com/news');
-    let stored = watchShortcut({}, { lastDigest: digestOf() });
+    const shortcut = watchShortcut({}, { lastDigest: digestOf() });
+    let stored = shortcut;
     await withRuntime(async (sent) => {
       const runner = watchRunner({
         saved,
@@ -604,8 +646,7 @@ test('a slow read that disables or deletes the watch does not notify, save, or f
         reloadStoredShortcut: async () => stored,
         onFinished: (_shortcut, finishedOutcome) => finished.push(finishedOutcome),
       });
-      await runAccepted(runner, watchShortcut({}, { lastDigest: digestOf() }));
-      await flush();
+      assert.equal(await runner.checkNotifyWatch(shortcut), false);
       assert.deepEqual(saved, []);
       assert.deepEqual(sent, []);
       assert.deepEqual(tabs.removed, [7]);

@@ -311,11 +311,11 @@ export function createScheduledRunner({
       }
       if (shortcut.schedule?.type === 'watch') {
         accept();
-        await checkWatch(shortcut, shortcutId, resolved.text, tabId, {
+        const interruption = await checkWatch(shortcut, shortcutId, resolved.text, tabId, {
           onStarted: markStarted,
           onFinished: finish,
         });
-        return true;
+        return interruption == null;
       }
       await submitScheduledRun(shortcut, shortcutId, resolved.text, {
         onAccepted: accept,
@@ -393,26 +393,28 @@ export function createScheduledRunner({
     return result === false ? false : completed ?? result;
   }
 
+  async function recheckWatch(shortcutId, watch) {
+    if (typeof reloadStoredShortcut !== 'function') return null;
+    let stored;
+    try {
+      stored = await reloadStoredShortcut(shortcutId);
+    } catch (error) {
+      console.warn('[ScheduledWatch] Could not reload watch:', error?.message || error);
+      return 'retry';
+    }
+    return !stored || watchStateChanged(stored.schedule ?? {}, watch) ? 'stopped' : null;
+  }
+
   async function checkWatch(shortcut, shortcutId, promptText, tabId, { onStarted, onFinished }) {
     const notifyWatch = (outcome, watchReason) => notifyWatchResult({
       shortcutId, title: shortcut.title || shortcut.command, outcome, watchReason, tabId, watchCheck: true,
     });
     const watch = shortcut.schedule;
     let outcome = 'done';
-    let discarded = false;
-    const watchStillMatches = async () => {
-      if (typeof reloadStoredShortcut !== 'function') return true;
-      try {
-        const stored = await reloadStoredShortcut(shortcutId);
-        return !!stored && !watchStateChanged(stored.schedule ?? {}, watch);
-      } catch (error) {
-        console.warn('[ScheduledWatch] Could not reload watch:', error?.message || error);
-        return false;
-      }
-    };
     try {
       await onStarted();
       let snapshot;
+      let readError;
       try {
         snapshot = await readWatchedSnapshot({
           url: watch.url,
@@ -425,16 +427,14 @@ export function createScheduledRunner({
           onTabRemoved: unregisterWatchTab ? (watchTabId) => unregisterWatchTab(watchTabId, tabId) : undefined,
         });
       } catch (error) {
-        if (!(await watchStillMatches())) {
-          discarded = true;
-          return;
-        }
-        throw error;
+        readError = error;
       }
-      if (!(await watchStillMatches())) {
-        discarded = true;
-        return;
+      const interruption = await recheckWatch(shortcutId, watch);
+      if (interruption) {
+        outcome = interruption;
+        return interruption;
       }
+      if (!snapshot) throw readError;
       const { digest, kept } = snapshot;
       if (shortcut.lastDigest == null) {
         await saveWatchDigest(shortcutId, digest, watch);
@@ -485,14 +485,14 @@ export function createScheduledRunner({
       }
     } catch (error) {
       if (error?.outcome === 'stopped') {
-        discarded = true;
-      } else {
-        outcome = 'error';
-        console.warn('[ScheduledWatch] Check failed:', error?.message || error);
-        await notifyWatch('error', error?.watchReason);
+        outcome = 'stopped';
+        return outcome;
       }
+      outcome = 'error';
+      console.warn('[ScheduledWatch] Check failed:', error?.message || error);
+      await notifyWatch('error', error?.watchReason);
     } finally {
-      await onFinished(discarded ? 'stopped' : outcome);
+      await onFinished(outcome === 'retry' ? 'stopped' : outcome);
     }
   }
 
