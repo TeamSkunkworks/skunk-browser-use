@@ -393,13 +393,37 @@ export function buildExtractTableScript(ref, options = {}) {
     let headerOpen = true;
     let bodyCount = 0;
     const windowEnd = START + ROW_CAP;
+    const evictCacheEntry = (entry) => {
+      if (!entry) return;
+      clearTimeout(entry.timer);
+      entry.timer = null;
+      entry.dirty = true;
+      try { if (entry.observer) entry.observer.disconnect(); } catch (e) {}
+      entry.observer = null;
+      if (entry.headerSnaps) entry.headerSnaps.length = 0;
+      if (entry.bodySnaps) entry.bodySnaps.length = 0;
+      if (entry.headerAria) entry.headerAria.length = 0;
+    };
+    const dropCacheEntry = (entry) => {
+      evictCacheEntry(entry);
+      try {
+        if (cacheStore && cacheStore.byTable.get(el) === entry) cacheStore.byTable.delete(el);
+      } catch (e) {}
+    };
     const armCacheExpiry = (entry) => {
       clearTimeout(entry.timer);
-      entry.timer = setTimeout(() => {
-        entry.dirty = true;
-        try { if (entry.observer) entry.observer.disconnect(); } catch (e) {}
-      }, TABLE_CACHE_TTL_MS);
+      entry.timer = setTimeout(() => dropCacheEntry(entry), TABLE_CACHE_TTL_MS);
       if (entry.timer && typeof entry.timer.unref === 'function') entry.timer.unref();
+    };
+    const visibilityKeyOf = () => {
+      const visibleSet = new Set(visible);
+      const parts = [rowNodes.map((row) => (visibleSet.has(row) ? '1' : '0')).join('')];
+      for (const row of visible) {
+        let rowCells = [];
+        try { rowCells = cellsOf(row); } catch (e) { rowCells = []; }
+        parts.push(rowCells.map((cell) => (hiddenStyle(styleOf(cell)) ? '0' : '1')).join(''));
+      }
+      return parts.join('|');
     };
     const shadowRootsInside = (node, out = [], seen = new Set()) => {
       if (!node || seen.has(node) || typeof node.querySelectorAll !== 'function') return out;
@@ -415,25 +439,17 @@ export function buildExtractTableScript(ref, options = {}) {
     const rememberTableCache = (data) => {
       if (!cacheStore || !cacheHeaderSnaps || !cacheBodySnaps) return;
       if (cachePlacements > TABLE_CACHE_MAX_PLACEMENTS) {
-        const previous = cacheStore.byTable.get(el);
-        if (previous) {
-          clearTimeout(previous.timer);
-          try { if (previous.observer) previous.observer.disconnect(); } catch (e) {}
-          cacheStore.byTable.delete(el);
-        }
+        dropCacheEntry(cacheStore.byTable.get(el));
         return;
       }
       const entry = data;
       try {
         const previous = cacheStore.byTable.get(el);
-        if (previous && previous !== entry) {
-          clearTimeout(previous.timer);
-          try { if (previous.observer) previous.observer.disconnect(); } catch (e) {}
-        }
+        if (previous && previous !== entry) dropCacheEntry(previous);
         const observer = new MutationObserver((records) => {
           for (const record of records) {
             if (record.type === 'attributes' && record.attributeName === 'data-agy-ref') continue;
-            entry.dirty = true;
+            dropCacheEntry(entry);
             break;
           }
         });
@@ -446,9 +462,7 @@ export function buildExtractTableScript(ref, options = {}) {
         cacheStore.byTable.set(el, entry);
         armCacheExpiry(entry);
       } catch (e) {
-        entry.dirty = true;
-        try { if (entry.observer) entry.observer.disconnect(); } catch (err) {}
-        cacheStore.byTable.delete(el);
+        dropCacheEntry(entry);
       }
     };
     const finishTable = (headerSnaps, bodySnaps, meta) => {
@@ -542,6 +556,11 @@ export function buildExtractTableScript(ref, options = {}) {
       }
       return { ok: true, source, table, paging: { offset: START, total: bodyCount, digest } };
     };
+    if (cacheHit) {
+      let visibilityMatches = false;
+      try { visibilityMatches = cacheHit.visibilityKey != null && cacheHit.visibilityKey === visibilityKeyOf(); } catch (e) { visibilityMatches = false; }
+      if (!visibilityMatches) cacheHit = null;
+    }
     if (cacheHit) {
       armCacheExpiry(cacheHit);
       const headersAll = cacheHit.headerSnaps;
@@ -646,6 +665,9 @@ export function buildExtractTableScript(ref, options = {}) {
       bodySnaps.push({ cells: snap, aria: indices[r] });
     });
     const bodyCountBeforeDemotion = bodyCount;
+    const headerAriaBeforeDemotion = headerAria.slice();
+    let visibilityKey = null;
+    try { visibilityKey = visibilityKeyOf(); } catch (e) { visibilityKey = null; }
     if (bodyCount === 0 && headerSnaps.length > 1) {
       const demoted = headerSnaps.splice(1);
       const demotedAria = headerAria.splice(1);
@@ -671,7 +693,8 @@ export function buildExtractTableScript(ref, options = {}) {
       observer: null,
       timer: null,
       headerSnaps: cacheHeaderSnaps,
-      headerAria: headerAria.slice(),
+      headerAria: headerAriaBeforeDemotion,
+      visibilityKey,
       bodySnaps: cacheBodySnaps,
       bodyCount: bodyCountBeforeDemotion,
       width,
