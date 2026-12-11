@@ -177,6 +177,9 @@ export function readAgyVersion(agyPath, { timeout = 15000 } = {}) {
 }
 
 const TASKKILL_TIMEOUT_MS = 5000;
+const PROCESS_GONE_TIMEOUT_MS = 1000;
+const WINDOWS_PROCESS_LIST_TIMEOUT_MS = 4000;
+const WINDOWS_PROCESS_LIST_MAX_BYTES = 1024 * 1024;
 const AGY_STATUS_TIMEOUT_MS = 15000;
 const AGY_STATUS_DETAIL_LENGTH = 200;
 const LOGIN_HINT_PATTERN = /please sign in|not signed in|not logged in|agy login|로그인/i;
@@ -194,26 +197,152 @@ function taskkillPath() {
   return path.join(systemRoot, 'System32', 'taskkill.exe');
 }
 
-function taskkillTree(pid, onDone) {
-  let child;
+function powershellPath() {
+  const systemRoot = process.env.SystemRoot || process.env.windir || 'C:\\Windows';
+  return path.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+}
+
+function taskkillTree(pid) {
+  return new Promise((resolve) => {
+    let child;
+    try {
+      child = spawn(taskkillPath(), ['/pid', String(pid), '/T', '/F'], {
+        windowsHide: true,
+        stdio: 'ignore',
+        timeout: TASKKILL_TIMEOUT_MS,
+      });
+    } catch {
+      resolve(null);
+      return;
+    }
+    let finished = false;
+    const finish = (code) => {
+      if (finished) return;
+      finished = true;
+      resolve(code);
+    };
+    child.on('error', () => finish(null));
+    child.on('exit', (code) => finish(code));
+  });
+}
+
+function processAlive(pid) {
+  if (!isValidPid(pid)) return false;
   try {
-    child = spawn(taskkillPath(), ['/pid', String(pid), '/T', '/F'], {
-      windowsHide: true,
-      stdio: 'ignore',
-      timeout: TASKKILL_TIMEOUT_MS,
-    });
-  } catch {
-    onDone();
-    return;
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
   }
-  let finished = false;
-  const finish = () => {
-    if (finished) return;
-    finished = true;
-    onDone();
-  };
-  child.on('error', finish);
-  child.on('exit', finish);
+}
+
+export async function waitForProcessGone(pid, timeoutMs = PROCESS_GONE_TIMEOUT_MS) {
+  if (!isValidPid(pid)) return false;
+  const deadline = Date.now() + timeoutMs;
+  while (true) {
+    if (!processAlive(pid)) return true;
+    if (Date.now() >= deadline) return false;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+}
+
+async function taskkillConfirmed(pid) {
+  const code = await taskkillTree(pid);
+  if (code === 128) return true;
+  return waitForProcessGone(pid);
+}
+
+function firstLine(text) {
+  return String(text ?? '').trim().split(/\r?\n/).map((line) => line.trim()).find(Boolean) ?? '';
+}
+
+export function listWindowsProcesses() {
+  if (process.platform !== 'win32') return Promise.resolve(null);
+  return new Promise((resolve) => {
+    let output = '';
+    let stderrOutput = '';
+    let overflowed = false;
+    let finished = false;
+    const finish = (value) => {
+      if (finished) return;
+      finished = true;
+      resolve(value);
+    };
+    const fail = (reason) => {
+      if (finished) return;
+      const stderrLine = firstLine(stderrOutput);
+      const detail = [reason, stderrLine].filter(Boolean).join(': ');
+      console.warn(`[Bridge] Windows process listing failed${detail ? `: ${detail}` : ''}`);
+      finish(null);
+    };
+    let child;
+    try {
+      child = spawn(powershellPath(), [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        'Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CreationDate | ForEach-Object { "$($_.ProcessId)`t$($_.ParentProcessId)`t$($_.Name)`t$($_.CreationDate.ToString(\'o\'))" }',
+      ], {
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: WINDOWS_PROCESS_LIST_TIMEOUT_MS,
+      });
+    } catch (err) {
+      fail(err?.message || String(err));
+      return;
+    }
+    child.stdout?.setEncoding?.('utf8');
+    child.stdout?.on('data', (chunk) => {
+      if (overflowed) return;
+      const incoming = String(chunk);
+      if (Buffer.byteLength(output) + Buffer.byteLength(incoming) > WINDOWS_PROCESS_LIST_MAX_BYTES) {
+        overflowed = true;
+        output = '';
+        try { child.kill(); } catch {}
+        return;
+      }
+      output += incoming;
+    });
+    child.stderr?.setEncoding?.('utf8');
+    child.stderr?.on('data', (chunk) => {
+      if (stderrOutput.length >= 4096) return;
+      stderrOutput += String(chunk).slice(0, 4096 - stderrOutput.length);
+    });
+    child.on('error', (err) => fail(err?.message || String(err)));
+    child.on('close', (code, signal) => {
+      if (overflowed) {
+        fail(`output exceeded ${WINDOWS_PROCESS_LIST_MAX_BYTES}`);
+        return;
+      }
+      if (code !== 0) {
+        const terminated = signal ? ` (${signal})` : '';
+        fail(`PowerShell exited with code ${code ?? 'unknown'}${terminated}`);
+        return;
+      }
+      const processes = [];
+      for (const line of output.split(/\r?\n/)) {
+        const [pidText, parentPidText, name, creationDate] = line.split('\t');
+        const pid = Number(pidText);
+        const parentPid = Number(parentPidText);
+        if (!isValidPid(pid) || !Number.isInteger(parentPid) || parentPid < 0 || !name || !creationDate) continue;
+        processes.push({ pid, parentPid, name, creationDate });
+      }
+      finish(processes.length > 0 ? processes : null);
+    });
+  });
+}
+
+export function killManagedProcessTree(pid) {
+  if (!isValidPid(pid)) return Promise.resolve(false);
+  if (process.platform !== 'win32') {
+    try {
+      process.kill(pid, 'SIGKILL');
+      return Promise.resolve(true);
+    } catch (err) {
+      return Promise.resolve(err?.code === 'ESRCH');
+    }
+  }
+  return taskkillConfirmed(pid);
 }
 
 export function killProcessTree(proc, signal) {
@@ -231,10 +360,11 @@ export function killProcessTree(proc, signal) {
     }
   };
   if (process.platform === 'win32' && isValidPid(pid) && !hasExited(proc)) {
-    return new Promise((resolve) => taskkillTree(pid, () => {
+    return taskkillTree(pid).then(async (code) => {
       killRoot();
-      resolve();
-    }));
+      if (code === 128) return true;
+      return waitForProcessGone(pid);
+    });
   }
   killRoot();
 }

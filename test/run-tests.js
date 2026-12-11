@@ -17188,6 +17188,16 @@ async function testLoopFailureCapAndScheduledCaps() {
   assert.doesNotMatch(disabledLogs[0].reason, /가리고/);
   assert.strictEqual(disabledLoop.history[0].reason, '실행 실패: disabled');
 
+  const shellLoop = new AgentLoop({
+    cdpController: {},
+    maxConsecutiveFailures: 3,
+    onStepLog() {},
+  });
+  shellLoop.recordFailure({ url: 'https://example.com' }, { action: 'shell', command: 'ping' }, 'shell cleanup was not confirmed\nstdout:\nfirst');
+  assert.strictEqual(shellLoop.consecutiveFailures.count, 1);
+  shellLoop.recordFailure({ url: 'https://example.com' }, { action: 'shell', command: 'ping' }, 'shell cleanup was not confirmed\nstdout:\nsecond');
+  assert.strictEqual(shellLoop.consecutiveFailures.count, 2);
+
   const nonElementCases = [
     [{ action: 'history', go: 'back' }, 'no_history', /히스토리/],
     [{ action: 'form_input', ref: 2, option: '없는옵션' }, 'option_not_found', /옵션/],
