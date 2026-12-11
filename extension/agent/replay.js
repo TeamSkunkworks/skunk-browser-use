@@ -392,7 +392,7 @@ export function buildReplayScript(path) {
   const params = slots.length ? 'page, inputs = {}' : 'page';
   return [
     ...SCRIPT_LIMIT_NOTES.map((line) => '// ' + line),
-    ...(stoppedStep ? [`// Replay step ${stoppedStep.step}에서 멈춥니다(role: ${stoppedStep.role.replace(/[\r\n]+/g, ' ')}, name: ${stoppedStep.name.replace(/[\r\n]+/g, ' ')}). 이후 단계는 포함되지 않았습니다.`] : []),
+    ...(stoppedStep ? [`// Replay step ${stoppedStep.step}에서 멈춥니다(role: ${stoppedStep.role.replace(/[\r\n\u2028\u2029]+/g, ' ')}, name: ${stoppedStep.name.replace(/[\r\n\u2028\u2029]+/g, ' ')}). 이후 단계는 포함되지 않았습니다.`] : []),
     '',
     `export async function replayActions(${params}) {`,
     ...body,

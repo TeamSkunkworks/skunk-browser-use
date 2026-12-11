@@ -1231,3 +1231,21 @@ test('buildReplayScript names the stopped step at the top and exposes it for sav
   assert.equal(replayScriptStoppedStep({ version: 1, steps: [replayStep({ action: 'click' }, replayTarget('button', '확인', null))] }), null);
   assert.equal(buildReplayScript({ version: 1, steps: [replayStep({ action: 'click' }, replayTarget('button', '확인', null))] }).includes('멈춥니다'), false);
 });
+
+test('buildReplayScript replaces line separators in the stopped step header so the file imports', async () => {
+  const path = {
+    version: 1,
+    steps: [
+      replayStep({ action: 'click' }, replayTarget('button', '확인', null)),
+      replayStep({ action: 'click' }, replayTarget('but\u2028\u2029ton', '상세\u2028\u2029보기', { kind: 'in', text: '' })),
+    ],
+  };
+  const script = buildReplayScript(path);
+  assert.ok(script);
+  const header = script.split('\n')[2];
+  assert.equal(header.includes('\u2028'), false);
+  assert.equal(header.includes('\u2029'), false);
+  assert.match(header, /Replay step 1에서 멈춥니다\(role: but ton, name: 상세 보기\)\. 이후 단계는 포함되지 않았습니다\./);
+  const { replayActions } = await import(`data:text/javascript;base64,${Buffer.from(script).toString('base64')}`);
+  assert.equal(typeof replayActions, 'function');
+});
