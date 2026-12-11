@@ -195,6 +195,6 @@ test('sidepanel syncs historyEnabled across panels via normalizeHistorySettings 
   );
   assert.match(
     source,
-    /drawerHistoryToggle\.onchange\s*=\s*async\s*\(\)\s*=>\s*\{\s*const\s+nextEnabled\s*=\s*drawerHistoryToggle\.checked;\s*try\s*\{\s*await\s+chrome\.storage\.local\.set\(\{\s*historyEnabled:\s*nextEnabled\s*\}\);\s*\}\s*catch\s*\{\s*drawerHistoryToggle\.checked\s*=\s*!nextEnabled;\s*\}\s*\};/,
+    /drawerHistoryToggle\.onchange\s*=\s*async\s*\(\)\s*=>\s*\{\s*const\s+nextEnabled\s*=\s*drawerHistoryToggle\.checked;\s*try\s*\{\s*await\s+chrome\.storage\.local\.set\(\{\s*historyEnabled:\s*nextEnabled\s*\}\);\s*\}\s*catch\s*\{\s*try\s*\{\s*const\s+stored\s*=\s*await\s+chrome\.storage\.local\.get\(\['historyEnabled'\]\);\s*drawerHistoryToggle\.checked\s*=\s*normalizeHistorySettings\(stored\)\.enabled;\s*\}\s*catch\s*\{\s*drawerHistoryToggle\.checked\s*=\s*!nextEnabled;\s*\}\s*\}\s*\};/,
   );
 });

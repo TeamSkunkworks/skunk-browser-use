@@ -5079,7 +5079,12 @@ function setupSettingsDrawerListeners() {
     try {
       await chrome.storage.local.set({ historyEnabled: nextEnabled });
     } catch {
-      drawerHistoryToggle.checked = !nextEnabled;
+      try {
+        const stored = await chrome.storage.local.get(['historyEnabled']);
+        drawerHistoryToggle.checked = normalizeHistorySettings(stored).enabled;
+      } catch {
+        drawerHistoryToggle.checked = !nextEnabled;
+      }
     }
   };
   drawerHistoryMaskToggle.onchange = async () => {
