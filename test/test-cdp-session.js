@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { CdpController, MAX_FRAME_CONCURRENCY } from '../extension/agent/cdp-controller.js';
+import { DIALOG_MESSAGE_CAP } from '../extension/agent/page-tools.js';
+import { buildObservation } from '../bridge/agy-client.js';
 import { AgentLoop } from '../extension/agent/agent-loop.js';
 
 test('key destination is unknown when a closed shadow root holds focus or cannot be read', async () => {
@@ -910,4 +912,57 @@ test('find and observation report an unavailable child-frame tree', async (t) =>
   assert.equal(snapshot.frameReadIncomplete, true);
   assert.match(snapshot.overflowNote, /\[프레임 목록을 확인하지 못했습니다\.\]/);
   assert.deepStrictEqual(calls, ['Page.getFrameTree', 'Page.getFrameTree']);
+});
+
+test('blockingDialogFields and buildObservationPrompt cap long dialog messages while preserving surrogate boundaries and metadata', () => {
+  const controller = new CdpController();
+  controller.session = { tabId: 10, target: { tabId: 10 }, token: 1 };
+
+  const shortMessage = '계속 진행할까요? 😊';
+  controller.pendingDialog = { type: 'confirm', message: shortMessage, tabId: 11, url: 'https://popup.example/path?token=secret' };
+  const shortFields = controller.blockingDialogFields({ tabId: 10 });
+  assert.equal(shortFields.dialogType, 'confirm');
+  assert.equal(shortFields.dialogMessage, shortMessage);
+  assert.equal(shortFields.blockingDialog.tabId, 11);
+  assert.equal(shortFields.blockingDialog.url, 'https://popup.example/path');
+
+  const shortPrompt = buildObservation({
+    step: 1,
+    url: 'https://example.com/',
+    title: 'Example',
+    dialogType: shortFields.dialogType,
+    dialogMessage: shortFields.dialogMessage,
+  });
+  assert.match(shortPrompt, /A JavaScript dialog is open \(confirm\): 계속 진행할까요\? 😊/);
+
+  const longMessage = `${'가'.repeat(DIALOG_MESSAGE_CAP - 1)}🚀${'나'.repeat(500)}`;
+  controller.pendingDialog = { type: 'prompt', message: longMessage, tabId: 11, url: 'https://popup.example/form?code=123' };
+  const longFields = controller.blockingDialogFields({ tabId: 10 });
+  assert.equal(longFields.dialogType, 'prompt');
+  assert.equal(longFields.blockingDialog.tabId, 11);
+  assert.equal(longFields.blockingDialog.url, 'https://popup.example/form');
+  assert.match(longFields.dialogMessage, new RegExp(`^가{${DIALOG_MESSAGE_CAP - 1}}\\n\\[truncated: showing ${DIALOG_MESSAGE_CAP - 1} of ${longMessage.length} chars\\]$`));
+  assert.equal(longFields.dialogMessage.includes('\uD83D'), false);
+
+  const longPrompt = buildObservation({
+    step: 2,
+    url: 'https://example.com/',
+    title: 'Example',
+    dialogType: longFields.dialogType,
+    dialogMessage: longFields.dialogMessage,
+  });
+  assert.equal((longPrompt.match(/\[truncated:/g) || []).length, 1);
+
+  const rawLongPrompt = buildObservation({
+    step: 3,
+    url: 'https://example.com/',
+    title: 'Example',
+    dialogType: 'alert',
+    dialogMessage: longMessage,
+  });
+  assert.match(rawLongPrompt, new RegExp(`\\[truncated: showing ${DIALOG_MESSAGE_CAP - 1} of ${longMessage.length} chars\\]`));
+
+  controller.session.dialogScopeError = () => 'outside scope';
+  const scopedFields = controller.blockingDialogFields({ tabId: 10 });
+  assert.deepStrictEqual(scopedFields, { blockingDialog: { reason: 'outside scope' }, dialogMessage: '', dialogType: '' });
 });
