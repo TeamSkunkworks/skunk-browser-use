@@ -159,7 +159,7 @@ function usageSincePrevious(session, cumulative) {
 }
 
 function logReasoning(reasoning, usage, meta, runId, backend) {
-  const tokens = usage?.thinkingTokens || 0;
+  const tokens = usage?.thinkingTokens;
   const suffix = tokens > 0 ? ` (thinking ${tokens} tokens)` : '';
   const context = {
     kind: 'reasoning',
