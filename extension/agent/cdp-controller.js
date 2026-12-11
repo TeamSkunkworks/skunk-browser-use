@@ -2,7 +2,7 @@ import { CLIPPED_ELEMENTS_NOTE, COLLAPSED_ELEMENTS_NOTE, collectCustomElements, 
 import { bytesFromBase64, jpegPixelSize } from './gif-frames.js';
 import { ignoreError, ignoreErrorAsync } from './ignore-error.js';
 import { getPageFingerprintScript, PAGE_FINGERPRINT_SCRIPT } from './page-fingerprint.js';
-import { ACTION_RESULT_CAP, capTextOnce, clampInt, clipText, countPdfPages, DOWNLOAD_MIME_TYPES, formatSearchDetail, formatToolsDetail, MAX_DOWNLOAD_BYTES, MAX_PDF_BYTES, redactNetUrl, sanitizeDownloadFilename, sanitizePdfFilename, saveBlobToFile, sliceRead, sliceTable, utf8ByteLength } from './page-tools.js';
+import { ACTION_RESULT_CAP, capTextOnce, clampInt, clipText, countPdfPages, DIALOG_MESSAGE_CAP, DOWNLOAD_MIME_TYPES, formatSearchDetail, formatToolsDetail, MAX_DOWNLOAD_BYTES, MAX_PDF_BYTES, redactNetUrl, sanitizeDownloadFilename, sanitizePdfFilename, saveBlobToFile, sliceRead, sliceTable, utf8ByteLength } from './page-tools.js';
 import { MODEL_SCREEN_JPEG_QUALITY, MODEL_SCREEN_MAX_SIDE, modelScreenFrameFits } from './screen-capture.js';
 import { createSecretVault, isSecretAllowedForUrl } from '../secret-values.js';
 import { mcpGoalHostAllowed } from '../mcp-policy.js';
@@ -1932,7 +1932,8 @@ export class CdpController {
     const scopeError = this.pendingDialogScopeError(entry);
     const dialog = scopeError ? null : entry?.dialog || this.pendingDialog;
     const origin = this.dialogOriginLabel(dialog);
-    const err = new Error(scopeError || `dialog opened${origin}: ${dialog?.type || 'alert'} "${dialog?.message || ''}"`);
+    const dialogMessage = capTextOnce(dialog?.message || '', DIALOG_MESSAGE_CAP);
+    const err = new Error(scopeError || `dialog opened${origin}: ${dialog?.type || 'alert'} "${dialogMessage}"`);
     err.dialogScopeError = scopeError;
     err.isDialogOpened = true;
     err.alreadyOpen = alreadyOpen;
@@ -2029,7 +2030,8 @@ export class CdpController {
     if (!err?.isDialogOpened) return null;
     if (err.dialogScopeError) return { ok: false, reason: err.dialogScopeError };
     const origin = this.dialogOriginLabel(err.dialog);
-    const detail = `dialog opened${origin}: ${err.dialog?.type || 'alert'} "${err.dialog?.message || ''}"`;
+    const dialogMessage = capTextOnce(err.dialog?.message || '', DIALOG_MESSAGE_CAP);
+    const detail = `dialog opened${origin}: ${err.dialog?.type || 'alert'} "${dialogMessage}"`;
     const extra = origin
       ? { tabId: err.dialog.tabId, ...(err.dialog.url ? { url: redactNetUrl(err.dialog.url) } : {}) }
       : {};
@@ -3104,7 +3106,7 @@ export class CdpController {
     const reason = this.pendingDialogScopeError(this.currentPendingDialogEntry());
     if (reason) return { blockingDialog: { reason }, dialogMessage: '', dialogType: '' };
     const dialogType = this.pendingDialog.type || 'alert';
-    const dialogMessage = this.pendingDialog.message || '';
+    const dialogMessage = capTextOnce(this.pendingDialog.message || '', DIALOG_MESSAGE_CAP);
     const originTabId = this.pendingDialog.tabId;
     const isPopup = originTabId != null && originTabId !== this.session?.tabId;
     const originUrl = isPopup && this.pendingDialog.url ? redactNetUrl(this.pendingDialog.url) : '';

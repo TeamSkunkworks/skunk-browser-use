@@ -18,6 +18,7 @@ export function clampInt(value, min, max, fallback) {
 }
 
 export const ACTION_RESULT_CAP = 4000;
+export const DIALOG_MESSAGE_CAP = 1000;
 
 export function clipText(text, cap) {
   const value = String(text ?? '');

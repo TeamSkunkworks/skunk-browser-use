@@ -5,7 +5,7 @@ import path from 'path';
 import os from 'os';
 import { escapeObservationText, formatObservationEntries, observationEntries } from '../extension/agent/dom-snapshot.js';
 import { elementDeltaText } from './element-delta.js';
-import { ACTION_RESULT_CAP, capText, capTextOnce, capTextWithin, clampInt, clipSnippet, clipText, publicPageUrl } from '../extension/agent/page-tools.js';
+import { ACTION_RESULT_CAP, capText, capTextOnce, capTextWithin, clampInt, clipSnippet, clipText, DIALOG_MESSAGE_CAP, publicPageUrl } from '../extension/agent/page-tools.js';
 import { normalizeUserInstructions, normalizeUserNote } from '../extension/user-instructions.js';
 import { normalizeSiteNotePayload } from '../extension/site-notes.js';
 import { LOCAL_ACTIONS, LOCAL_READ_ACTIONS, READ_ONLY_ACTIONS, localActionsFor, normalizeExecScope } from '../extension/agent/exec-scope.js';
@@ -1988,7 +1988,7 @@ export function buildObservation({
   }
   if (toolNames.length) pageParts.push('', `Site tools: ${toolNames.join(', ')}`);
   if (dialogMessage) {
-    pageParts.push('', `A JavaScript dialog is open (${oneLine(dialogType || 'alert')}): ${String(dialogMessage)}`);
+    pageParts.push('', `A JavaScript dialog is open (${oneLine(dialogType || 'alert')}): ${capTextOnce(String(dialogMessage), DIALOG_MESSAGE_CAP)}`);
   }
   if (logs.consoleText) pageParts.push('', 'Recent console:', String(logs.consoleText).slice(0, PAGE_LOG_LIMIT));
   if (logs.networkText) pageParts.push('', 'Recent network:', String(logs.networkText).slice(0, PAGE_LOG_LIMIT));
