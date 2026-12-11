@@ -3498,6 +3498,60 @@ for (const replacement of ['form submission', 'reload during model query', 'relo
   });
 }
 
+async function runStructuredCorrection(replaceDuringRetry) {
+  const tabId = 499;
+  const url = 'https://example.com/form';
+  setupMockChrome([{ id: tabId, url, title: 'Form' }]);
+  const cdp = new MockCdpController();
+  let documentId = 'original';
+  cdp.readMainDocument = async () => ({ id: documentId, url });
+  cdp.takeSnapshot = async () => ({ url, visibleText: documentId, interactiveElements: [] });
+  const bridge = new MockBridgeClient([
+    { action: 'done', message: '이전 문서 답변' },
+    { action: 'done', message: '{"answer":"이전 문서에서 고친 답변"}' },
+    { action: 'done', message: '{"answer":"새 문서 답변"}' },
+  ]);
+  const queryAction = bridge.queryAction.bind(bridge);
+  bridge.queryAction = async (query) => {
+    const response = await queryAction(query);
+    response.usage = { totalTokens: 10 };
+    if (replaceDuringRetry && bridge.queries.length === 2) documentId = 'replacement';
+    return response;
+  };
+  const loop = new AgentLoop({ cdpController: cdp });
+  const result = await loop.start({
+    goal: '문서 답변 확인',
+    targetTabId: tabId,
+    bridgeClient: bridge,
+    resultSchema: { fields: { answer: { type: 'string', required: true } } },
+  });
+  return { bridge, loop, result };
+}
+
+test('structured done correction completes from the same document after one retry', async () => {
+  const { bridge, loop, result } = await runStructuredCorrection(false);
+
+  assert.equal(result.success, true);
+  assert.deepEqual(result.structured, { ok: true, value: { answer: '이전 문서에서 고친 답변' } });
+  assert.deepEqual(bridge.queries.map(({ snapshotText }) => snapshotText), ['original', 'original']);
+  assert.deepEqual(bridge.queries.map((query) => Boolean(query.resultSchemaError)), [false, true]);
+  assert.equal(loop.totalTokens, 20);
+  assert.equal(result.metrics.totalTokens, 20);
+});
+
+test('structured done correction is discarded when the document changes during the retry', async () => {
+  const { bridge, loop, result } = await runStructuredCorrection(true);
+
+  assert.equal(result.success, true);
+  assert.deepEqual(result.structured, { ok: true, value: { answer: '새 문서 답변' } });
+  assert.deepEqual(JSON.parse(result.message), { answer: '새 문서 답변' });
+  assert.deepEqual(bridge.queries.map(({ snapshotText }) => snapshotText), ['original', 'original', 'replacement']);
+  assert.deepEqual(bridge.queries.map((query) => Boolean(query.resultSchemaError)), [false, true, false]);
+  assert.deepEqual(bridge.queries.map(({ step }) => step), [1, 1, 1]);
+  assert.equal(loop.totalTokens, 30);
+  assert.equal(result.metrics.totalTokens, 30);
+});
+
 test('risky action review details redact registered values and sensitive URL parts', async () => {
   const url = 'https://shop.example.com/checkout?session=target-secret#step';
   setupMockChrome([{ id: 480, url, title: 'Checkout' }]);
