@@ -2132,6 +2132,11 @@ export class AgentLoop {
                 continue;
               }
               if (retried.budgetExhausted) return this.failStepQuery(snapshot, retried.error, true);
+              if (document && !await this.observationDocumentMatches(document)) {
+                this.cdpController.clearModelShot?.(this.targetTabId);
+                this.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
+                continue;
+              }
               answer = this.secretVault.redact(retried.answer);
               structured = this.secretVault.redact(retried.structured);
               if (retried.followups !== undefined) followups = retried.followups;
