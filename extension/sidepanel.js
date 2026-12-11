@@ -16,6 +16,7 @@ import { bindHistoryLimitInput } from './history-limit-settings.js';
 import { createHistoryView } from './history-view.js';
 import { renderHistorySummary } from './history-summary.js';
 import { focusFirstAvailable, syncBackgroundInert, trapTabFocus } from './drawer-focus.js';
+import { isNearChatBottom, shouldAutoScrollChat } from './chat-scroll.js';
 import { encodeGifInWorker } from './agent/gif-worker-client.js';
 import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, rasterizeGifFrames } from './agent/gif-frames.js';
 import { assignGifObjectUrl, revokeGifObjectUrl, revokeGifUrlsUnder } from './gif-object-url.js';
@@ -62,6 +63,8 @@ const btnOpenHistory = document.getElementById('btnOpenHistory');
 const btnOpenSettings = document.getElementById('btnOpenSettings');
 
 const chatViewport = document.getElementById('chatViewport');
+const btnJumpToBottom = document.getElementById('btnJumpToBottom');
+let chatFollowingBottom = true;
 const welcomeHero = document.getElementById('welcomeHero');
 const messageStream = document.getElementById('messageStream');
 const turnsByLogs = new WeakMap();
@@ -1625,6 +1628,9 @@ function updateTurnPauseUI(turn, isScheduled, pauseState) {
 function clearMessageArea() {
   messageStream.innerHTML = '';
   currentTurnElements = null;
+  chatFollowingBottom = true;
+  syncChatJumpButton();
+  chatViewport.scrollTop = 0;
 }
 
 function prepareSubmitUI(goal, options) {
@@ -2314,7 +2320,7 @@ function appendUserMessage(text, imageCount = 0, note = '') {
     div.appendChild(imageNote);
   }
   messageStream.appendChild(div);
-  scrollChatToBottom();
+  scrollChatToBottom(true);
 }
 
 function createAssistantTurn() {
@@ -2378,7 +2384,7 @@ function createAssistantTurn() {
   applyTranslations(turnCard);
   turnCard.querySelector('.step-metrics').prepend(buildMetricsHeader());
   messageStream.appendChild(turnCard);
-  scrollChatToBottom();
+  scrollChatToBottom(true);
 
   const turn = {
     card: turnCard,
@@ -3024,7 +3030,7 @@ function promptUserPlanConfirmation(turn, plan) {
 
   linkConfirmationCardDescription(card);
   turn.cardsContainer.appendChild(card);
-  scrollChatToBottom();
+  scrollChatToBottom(true);
   card.querySelector('[data-decision="stop"]')?.focus();
 
   const buttons = Array.from(card.querySelectorAll('button[data-decision]'));
@@ -3141,7 +3147,7 @@ function promptUserRiskyConfirmation(turn, info) {
 
   linkConfirmationCardDescription(card);
   turn.cardsContainer.appendChild(card);
-  scrollChatToBottom();
+  scrollChatToBottom(true);
   (card.querySelector('[data-decision="skip"]') || card.querySelector('[data-decision="stop"]'))?.focus();
 
   const buttons = Array.from(card.querySelectorAll('button[data-decision]'));
@@ -3281,10 +3287,41 @@ function renderInThreadError(errorMessage, turn, options = {}) {
   }
 }
 
-function scrollChatToBottom() {
-  requestAnimationFrame(() => {
-    chatViewport.scrollTop = chatViewport.scrollHeight;
+function syncChatJumpButton() {
+  if (!btnJumpToBottom) return;
+  btnJumpToBottom.classList.toggle('hidden', chatFollowingBottom);
+}
+
+function focusInMessageStream() {
+  const active = document.activeElement;
+  return Boolean(messageStream && active && messageStream.contains(active));
+}
+
+function scrollChatToBottom(force = false) {
+  const follow = shouldAutoScrollChat({
+    following: chatFollowingBottom,
+    focusInMessages: focusInMessageStream(),
+    force,
   });
+  if (!follow) {
+    chatFollowingBottom = false;
+    syncChatJumpButton();
+    return;
+  }
+  chatFollowingBottom = true;
+  syncChatJumpButton();
+  requestAnimationFrame(() => {
+    if (!force && !chatFollowingBottom) return;
+    chatViewport.scrollTop = chatViewport.scrollHeight;
+    chatFollowingBottom = true;
+    syncChatJumpButton();
+  });
+}
+
+function jumpChatToLatest() {
+  const hadFocus = document.activeElement === btnJumpToBottom;
+  scrollChatToBottom(true);
+  if (hadFocus) promptInput.focus();
 }
 
 function escapeHtml(str) {
@@ -5235,6 +5272,17 @@ function setupEventListeners() {
   setupPromptListeners();
   setupSettingsDrawerListeners();
   setupTabListeners();
+  chatViewport.addEventListener('scroll', () => {
+    chatFollowingBottom = isNearChatBottom(chatViewport);
+    syncChatJumpButton();
+  }, { passive: true });
+  chatViewport.addEventListener('keydown', (event) => {
+    if (event.key !== 'End' || !focusInMessageStream()) return;
+    event.preventDefault();
+    scrollChatToBottom(true);
+    promptInput.focus();
+  });
+  btnJumpToBottom?.addEventListener('click', jumpChatToLatest);
   tabContextPill.addEventListener('click', () => openTabPicker());
   btnResetTargetTab.addEventListener('click', () => {
     selectedTargetTabId = null;
