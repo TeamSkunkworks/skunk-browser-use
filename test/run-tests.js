@@ -7009,8 +7009,8 @@ async function testPageReading() {
     const secondPage = extractCacheRun(cacheWindow, cacheDocument, { start: 1, maxRows: 1, maxLength: 20000 });
     assert.deepStrictEqual(secondPage.table.rows, [['1']], 'a later page reads the next row without scanning the whole table');
     assert.strictEqual(secondPage.paging.digest, firstPage.paging.digest, 'an unchanged table keeps its digest');
-    assert.deepStrictEqual(states.map((state) => state.plainReads), [0, 0, 1, 0, 0, 0], 'a later page does not scan cells outside its window');
-    assert.deepStrictEqual(states.map((state) => state.renderedReads), [0, 0, 1, 0, 0, 0]);
+    assert.deepStrictEqual(states.map((state) => state.plainReads), [1, 0, 1, 0, 0, 0], 'a later page re-reads only the header and its window without scanning the whole table');
+    assert.deepStrictEqual(states.map((state) => state.renderedReads), [1, 0, 1, 0, 0, 0]);
     assert.doesNotMatch(formatExtractedTable(secondPage, { cursor: `1.${firstPage.paging.digest}`, maxRows: 1 }).detail, /^stale:/);
   }
   {
@@ -7091,6 +7091,41 @@ async function testPageReading() {
     assert.deepStrictEqual(secondPage.table.rows, [['2']]);
     assert.ok(states[5].plainReads > 0, 'a stylesheet-only row display change rescans the table');
     assert.match(formatExtractedTable(secondPage, { cursor: `1.${firstPage.paging.digest}`, maxRows: 1 }).detail, /^stale:/, 'a stylesheet-only row display change invalidates the cursor');
+  }
+  {
+    extractCacheObservers.length = 0;
+    const cacheWindow = {};
+    let headerShownText = 'H';
+    const styledHeaderCell = {
+      tagName: 'TH',
+      colSpan: 1,
+      rowSpan: 1,
+      getAttribute: () => null,
+      get textContent() { return 'H'; },
+      get innerText() { return headerShownText; },
+    };
+    const styledBodyCell = (text) => ({
+      tagName: 'TD',
+      colSpan: 1,
+      rowSpan: 1,
+      getAttribute: () => null,
+      get textContent() { return text; },
+      get innerText() { return text; },
+    });
+    const styledTable = {
+      tagName: 'TABLE',
+      getAttribute: () => null,
+      parentElement: tableBody,
+      rows: [tableRow([styledHeaderCell]), tableRow([styledBodyCell('0')]), tableRow([styledBodyCell('1')])],
+    };
+    const cacheDocument = tableDocument([styledTable]);
+    const firstPage = extractCacheRun(cacheWindow, cacheDocument, { start: 0, maxRows: 1, maxLength: 20000 });
+    assert.deepStrictEqual(firstPage.table.headers, ['H']);
+    headerShownText = 'H2';
+    const secondPage = extractCacheRun(cacheWindow, cacheDocument, { start: 1, maxRows: 1, maxLength: 20000 });
+    assert.deepStrictEqual(secondPage.table.headers, ['H2'], 'a header re-reads its shown text on a cache hit after a stylesheet-only innerText change');
+    assert.deepStrictEqual(secondPage.table.rows, [['1']]);
+    assert.strictEqual(secondPage.paging.digest, firstPage.paging.digest, 'a stylesheet-only innerText change does not change the textContent digest');
   }
   {
     extractCacheObservers.length = 0;
