@@ -152,6 +152,121 @@ test('a watch read through the scheduled runner aborts its signal on timeout and
   assert.equal(notifications[0].shortcutId, 'watch');
 });
 
+function isolationTabs(removed, create = async () => ({ id: 7 })) {
+  return {
+    create,
+    get: async () => ({ id: 7, status: 'complete', url: 'https://example.com/watch' }),
+    remove: async (id) => {
+      removed.push(id);
+    },
+  };
+}
+
+test('a watch read that ignores the abort signal still times out and its late rejection is swallowed', async () => {
+  const removed = [];
+  const unhandled = [];
+  const onUnhandledRejection = (error) => {
+    unhandled.push(error);
+  };
+  let rejectRead;
+  let receivedSignal = null;
+  process.on('unhandledRejection', onUnhandledRejection);
+  try {
+    await assert.rejects(
+      readWatchedSnapshot({
+        url: 'https://example.com/watch',
+        tabs: isolationTabs(removed),
+        timeoutMs: 40,
+        pollMs: 5,
+        readText: (_tabId, _selector, { signal } = {}) => {
+          receivedSignal = signal;
+          return new Promise((_, reject) => {
+            rejectRead = reject;
+          });
+        },
+      }),
+      { watchReason: 'timeout' },
+    );
+    assert.equal(receivedSignal.aborted, true);
+    assert.deepEqual(removed, [7]);
+    rejectRead(new Error('late read failure'));
+    for (let i = 0; i < 10; i += 1) await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(unhandled, []);
+    assert.deepEqual(removed, [7]);
+  } finally {
+    process.removeListener('unhandledRejection', onUnhandledRejection);
+  }
+});
+
+test('an abort error from the page read is reported as a watch timeout', async () => {
+  const removed = [];
+  let receivedSignal = null;
+  await assert.rejects(
+    readWatchedSnapshot({
+      url: 'https://example.com/watch',
+      tabs: isolationTabs(removed),
+      timeoutMs: 40,
+      pollMs: 5,
+      readText: (_tabId, _selector, { signal } = {}) => {
+        receivedSignal = signal;
+        return new Promise((_, reject) => {
+          signal?.addEventListener('abort', () => {
+            reject(Object.assign(new Error('CDP command aborted'), { isAborted: true }));
+          }, { once: true });
+        });
+      },
+    }),
+    { watchReason: 'timeout' },
+  );
+  assert.equal(receivedSignal.aborted, true);
+  assert.deepEqual(removed, [7]);
+});
+
+test('slow tab creation counts toward the watch deadline and the late tab is removed', async () => {
+  const removed = [];
+  let readCalls = 0;
+  await assert.rejects(
+    readWatchedSnapshot({
+      url: 'https://example.com/watch',
+      tabs: isolationTabs(removed, async () => {
+        await new Promise((resolve) => setTimeout(resolve, 80));
+        return { id: 7 };
+      }),
+      timeoutMs: 40,
+      pollMs: 5,
+      readText: async () => {
+        readCalls += 1;
+        return { url: 'https://example.com/watch', text: 'price' };
+      },
+    }),
+    { watchReason: 'timeout' },
+  );
+  assert.equal(readCalls, 0);
+  for (let i = 0; i < 200 && removed.length === 0; i += 1) await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.deepEqual(removed, [7]);
+  assert.equal(readCalls, 0);
+});
+
+test('a tab creation that never finishes does not block the watch deadline', async () => {
+  const removed = [];
+  let readCalls = 0;
+  await assert.rejects(
+    readWatchedSnapshot({
+      url: 'https://example.com/watch',
+      tabs: isolationTabs(removed, () => new Promise(() => {})),
+      timeoutMs: 40,
+      pollMs: 5,
+      readText: async () => {
+        readCalls += 1;
+        return { url: 'https://example.com/watch', text: 'price' };
+      },
+    }),
+    { watchReason: 'timeout' },
+  );
+  assert.equal(readCalls, 0);
+  assert.deepEqual(removed, []);
+});
+
 test('background and sidepanel watch readers forward the abort signal', () => {
   const background = readFileSync(new URL('../extension/background.js', import.meta.url), 'utf8');
   const sidepanel = readFileSync(new URL('../extension/sidepanel.js', import.meta.url), 'utf8');

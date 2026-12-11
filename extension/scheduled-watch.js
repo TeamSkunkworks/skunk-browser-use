@@ -59,7 +59,6 @@ export async function readWatchedSnapshot({
   timeoutMs = LOAD_TIMEOUT_MS,
   pollMs = LOAD_POLL_MS,
 }) {
-  const tab = createTab ? await createTab(url) : await tabs.create({ url, active: false });
   const started = Date.now();
   const controller = new AbortController();
   let timer;
@@ -69,15 +68,47 @@ export async function readWatchedSnapshot({
       reject(watchTimeoutError());
     }, timeoutMs);
   });
+  timeout.catch(() => {});
+  let createdTab = null;
+  let removeCreatedTabPromise = null;
+  const removeCreatedTab = () => {
+    if (!createdTab) return Promise.resolve();
+    removeCreatedTabPromise ??= (async () => {
+      const removed = await tabs.remove(createdTab.id).then(() => true, () => false);
+      if (removed) {
+        try {
+          await onTabRemoved?.(createdTab.id);
+        } catch {}
+      }
+    })();
+    return removeCreatedTabPromise;
+  };
   const work = (async () => {
     const expectedHost = new URL(url).host;
     const checkHost = (host) => {
       if (host !== expectedHost) throw Object.assign(new Error(`감시 페이지가 다른 호스트(${host})로 이동했습니다.`), { watchReason: 'redirect' });
     };
-    const loaded = await waitForComplete(tabs, tab.id, Math.max(0, timeoutMs - (Date.now() - started)), pollMs);
+    createdTab = createTab ? await createTab(url) : await tabs.create({ url, active: false });
+    if (controller.signal.aborted) {
+      await removeCreatedTab();
+      throw watchTimeoutError();
+    }
+    let loaded;
+    try {
+      loaded = await waitForComplete(tabs, createdTab.id, Math.max(0, timeoutMs - (Date.now() - started)), pollMs);
+    } catch (error) {
+      if (controller.signal.aborted) throw watchTimeoutError();
+      throw error;
+    }
     if (controller.signal.aborted) throw watchTimeoutError();
     checkHost(new URL(loaded.url).host);
-    const snapshot = await readText(tab.id, selector, { signal: controller.signal });
+    let snapshot;
+    try {
+      snapshot = await readText(createdTab.id, selector, { signal: controller.signal });
+    } catch (error) {
+      if (controller.signal.aborted) throw watchTimeoutError();
+      throw error;
+    }
     if (controller.signal.aborted) throw watchTimeoutError();
     let snapshotUrl;
     try {
@@ -98,12 +129,7 @@ export async function readWatchedSnapshot({
     clearTimeout(timer);
     controller.abort();
     work.catch(() => {});
-    const removed = await tabs.remove(tab.id).then(() => true, () => false);
-    if (removed) {
-      try {
-        await onTabRemoved?.(tab.id);
-      } catch {}
-    }
+    await removeCreatedTab();
   }
 }
 
