@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { CliSession } from '../bridge/agent-backends.js';
 import { MESSAGE_CONTRACT_ID } from '../bridge/build-identity.js';
 import {
   classifySupportError,
@@ -219,6 +220,68 @@ test('default dev log keeps latency, tokens, error type, and version, and drops 
     assert.deepEqual(logged, ['[Bridge][dev] agy action', '[Bridge][dev] agy rejected', '[Bridge][dev] visible']);
   } finally {
     console.log = original;
+    fs.rmSync(dir, { recursive: true, force: true });
+    resetDevLog();
+  }
+});
+
+test('CLI reasoning logs distinguish omitted token counts from explicit zero without exposing text in support logs', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-reasoning-'));
+  const logPath = path.join(dir, 'dev.jsonl');
+  const env = {
+    AGY_BRIDGE_DEV: '1',
+    AGY_BRIDGE_DEV_LOG: logPath,
+    AGY_BRIDGE_DEV_RAW: '1',
+    AGY_BRIDGE_DEV_RAW_LOG: path.join(dir, 'reasoning.raw.jsonl'),
+    AGY_BRIDGE_DEV_LOG_MAX_BYTES: '',
+  };
+  const previous = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
+  const replies = [
+    { reasoning: SECRET, usage: { inputTokens: 4 } },
+    { reasoning: SECRET, usage: { thinkingTokens: 0 } },
+    { usage: { thinkingTokens: 9 } },
+    { usage: { thinkingTokens: 0 } },
+    { usage: { inputTokens: 4 } },
+  ];
+  const session = new CliSession({ backend: 'claude', runId: 'run' }, {
+    createTransport: () => ({
+      async request() {
+        return { structuredOutput: { action: 'scroll', direction: 'down' }, ...replies.shift() };
+      },
+      async close() {},
+    }),
+  }, {});
+  t.mock.method(console, 'log', () => {});
+  Object.assign(process.env, env);
+  resetDevLog();
+  try {
+    await session.start();
+    for (let step = 1; step <= 5; step++) {
+      await session.exchange([], undefined, undefined, { step, attempt: 1 });
+    }
+    await flushDevLog();
+
+    const support = lines(logPath).filter((entry) => entry.kind === 'reasoning');
+    assert.deepEqual(support.map(({ step }) => step), [1, 2, 3]);
+    assert.equal('tokens' in support[0], false);
+    assert.equal(support[1].tokens, 0);
+    assert.equal(support[2].tokens, 9);
+    assert.equal(support[2].streamed, false);
+    assert.doesNotMatch(JSON.stringify(support), new RegExp(SECRET));
+    assert.ok(support.every((entry) => !('text' in entry)));
+
+    const raw = lines(env.AGY_BRIDGE_DEV_RAW_LOG).filter((entry) => entry.kind === 'reasoning');
+    assert.deepEqual(raw.map(({ text }) => text), [SECRET, SECRET, '']);
+    assert.equal('tokens' in raw[0], false);
+    assert.equal(raw[1].tokens, 0);
+    assert.equal(raw[2].tokens, 9);
+    assert.equal(raw[2].streamed, false);
+  } finally {
+    await session.close();
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
     fs.rmSync(dir, { recursive: true, force: true });
     resetDevLog();
   }

@@ -31,6 +31,17 @@ test('classifies sessions and keeps missing timing values distinct from zero', a
   assert.ok(!formatSummary(result).includes('PRIVATE_CONTENT'));
 });
 
+test('counts only measured thinking tokens in support reasoning events', async () => {
+  const lines = [
+    event(1, 'stdin.observation', 0), event(1, 'reasoning', 1), action(1, 2, 'click', { usage: { inputTokens: 10 } }),
+    event(2, 'stdin.observation', 3), event(2, 'reasoning', 4, { tokens: 0 }), action(2, 5),
+    event(3, 'stdin.observation', 6), event(3, 'reasoning', 7, { tokens: 12 }), action(3, 8),
+  ];
+  const result = await summarize(lines);
+  assert.equal(result.groups.reuse.steps, 3);
+  assert.deepEqual(result.groups.reuse.tokens, { n: 2, median: 6, p90: 12, mean: 6 });
+});
+
 test('reports comparable token fields separately for each backend and model', async () => {
   const codexUsage = {
     inputTokens: 70, uncachedInputTokens: 40, cacheReadTokens: 20, cacheWriteTokens: 10, totalInputTokens: 70,
