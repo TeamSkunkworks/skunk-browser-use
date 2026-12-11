@@ -18,7 +18,7 @@ Chrome MV3 사이드 패널 확장과 로컬 에이전트 CLI를 연결해 웹 �
 | `agy` (기본) | agy CLI | `agy`에서 로그인한 뒤 `agy models` |
 | `codex` | [Codex CLI](https://github.com/openai/codex) | `codex login`, `codex login status` |
 | `claude` | [Claude Code](https://code.claude.com/docs/en/setup) | `claude auth login`, `claude auth status` |
-| `grok` (미지원) | [Grok Build CLI](https://docs.x.ai/build/overview) | 실행 및 로그인 확인 미지원 |
+| `grok` | [Grok Build CLI](https://docs.x.ai/build/overview) | `grok login` 또는 `XAI_API_KEY` 환경 변수 |
 
 Codex는 `--ignore-user-config`를 지원하는 최신 CLI를, Claude Code는 `--safe-mode`를 지원하는 2.1.169 이상을 사용하세요.
 
@@ -27,7 +27,7 @@ Codex 브리지는 `CODEX_HOME`의 `config.toml`(미설정 시 `~/.codex/config.
 
 Codex가 설정, 지원 종료, 모델 변경 경고를 보내면 브리지 콘솔에 표시합니다. Codex가 턴을 정상적으로 마치면 실행을 이어가고, 격리된 세션에서 금지된 도구 이벤트가 나오면 중단합니다.
 
-현재 이 브리지에서 실행을 허용하는 Grok Build 버전은 없습니다. 설정에서 **Grok (지원 여부 확인)**을 고르거나 `AGENT_BACKEND=grok`으로 설정하면 패널에서 미지원 사유를 확인할 수 있습니다. 실행하려면 ACP가 모델에 제공할 도구가 없다고 응답하고, 턴의 모든 알림을 보냈다는 신호를 보내야 합니다. 이 두 가지를 확인한 버전이 없으므로 브리지는 CLI를 실행하거나 브라우저 관찰을 보내지 않습니다.
+Grok Build CLI는 ACP 프로토콜(`available_commands_update`의 `_meta.tools` 빈 배열 검증 및 `end_turn` 완료 응답)을 통해 격리된 텍스트 전용 세션으로 실행합니다. 격리된 세션에서 금지된 도구 이벤트가 나오면 브리지가 즉시 실행을 중단합니다.
 
 ### 2. 브리지 서버 실행
 ```bash
