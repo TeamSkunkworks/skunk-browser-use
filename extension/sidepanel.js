@@ -565,6 +565,7 @@ let currentTurnElements = null;
 let pendingImages = [];
 let preparingImageCount = 0;
 let chatGeneration = 0;
+let composerDraftGeneration = 0;
 let threadTurns = [];
 let historyThreadId = null;
 let pendingBatchViewReset = false;
@@ -2236,6 +2237,8 @@ function startNewChat() {
   pendingBatchViewReset = false;
   conversationId = newConversationId();
   clearPendingImages();
+  selectedTargetTabId = null;
+  if (allowedHostsInput) allowedHostsInput.value = '';
   promptInput.value = '';
   resizePromptInput();
   if (welcomeHero) welcomeHero.classList.remove('hidden');
@@ -2854,10 +2857,13 @@ function fillContextGoal(message) {
     return;
   }
   submitGate.leave();
+  composerDraftGeneration += 1;
   selectedTargetTabId = null;
   composerShortcut = null;
   clearComposerRetry();
   closeTabPicker();
+  clearPendingImages();
+  if (allowedHostsInput) allowedHostsInput.value = '';
   promptInput.value = goal;
   resizePromptInput();
   hideSlashPopup();
@@ -3454,8 +3460,9 @@ function clearPendingImages() {
 
 async function addPendingImages(files) {
   const generation = chatGeneration;
+  const draftGeneration = composerDraftGeneration;
   for (const file of files) {
-    if (chatGeneration !== generation) return;
+    if (chatGeneration !== generation || composerDraftGeneration !== draftGeneration) return;
     if (pendingImages.length + preparingImageCount >= USER_IMAGE_MAX_COUNT) {
       setAttachmentHint(t('attach.max', { max: USER_IMAGE_MAX_COUNT }));
       return;
@@ -3463,7 +3470,7 @@ async function addPendingImages(files) {
     preparingImageCount += 1;
     try {
       const prepared = await prepareUserImage(file);
-      if (chatGeneration !== generation) {
+      if (chatGeneration !== generation || composerDraftGeneration !== draftGeneration) {
         URL.revokeObjectURL(prepared.previewUrl);
         return;
       }
@@ -3471,7 +3478,7 @@ async function addPendingImages(files) {
       setAttachmentHint('');
       renderAttachmentStrip();
     } catch (err) {
-      if (chatGeneration === generation) {
+      if (chatGeneration === generation && composerDraftGeneration === draftGeneration) {
         setAttachmentHint(err.message);
       }
     } finally {
