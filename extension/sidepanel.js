@@ -2241,6 +2241,7 @@ function startNewChat() {
   if (allowedHostsInput) allowedHostsInput.value = '';
   promptInput.value = '';
   resizePromptInput();
+  refreshActiveTab();
   if (welcomeHero) welcomeHero.classList.remove('hidden');
   hideSlashPopup();
   promptInput.focus();
@@ -2858,6 +2859,7 @@ function fillContextGoal(message) {
   }
   submitGate.leave();
   composerDraftGeneration += 1;
+  preparingImageCount = 0;
   selectedTargetTabId = null;
   composerShortcut = null;
   clearComposerRetry();
@@ -3482,7 +3484,7 @@ async function addPendingImages(files) {
         setAttachmentHint(err.message);
       }
     } finally {
-      if (chatGeneration === generation) {
+      if (chatGeneration === generation && composerDraftGeneration === draftGeneration) {
         preparingImageCount = Math.max(0, preparingImageCount - 1);
       }
     }
