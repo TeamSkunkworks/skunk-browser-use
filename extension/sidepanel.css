@@ -1245,6 +1245,29 @@ kbd {
   gap: 8px;
 }
 
+.chat-jump-bottom {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 8px);
+  transform: translateX(-50%);
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background-color: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  box-shadow: var(--shadow-float);
+  white-space: nowrap;
+}
+
+.chat-jump-bottom:hover {
+  background-color: var(--raised);
+}
+
 .banner {
   padding: 14px;
   border: 1px solid var(--line-strong);

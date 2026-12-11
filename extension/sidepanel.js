@@ -16,6 +16,7 @@ import { bindHistoryLimitInput } from './history-limit-settings.js';
 import { createHistoryView } from './history-view.js';
 import { renderHistorySummary } from './history-summary.js';
 import { focusFirstAvailable, syncBackgroundInert, trapTabFocus } from './drawer-focus.js';
+import { isNearChatBottom, shouldAutoScrollChat, shouldReleaseChatFocusHold, shouldShowChatJumpButton } from './chat-scroll.js';
 import { encodeGifInWorker } from './agent/gif-worker-client.js';
 import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, rasterizeGifFrames } from './agent/gif-frames.js';
 import { assignGifObjectUrl, revokeGifObjectUrl, revokeGifUrlsUnder } from './gif-object-url.js';
@@ -62,6 +63,9 @@ const btnOpenHistory = document.getElementById('btnOpenHistory');
 const btnOpenSettings = document.getElementById('btnOpenSettings');
 
 const chatViewport = document.getElementById('chatViewport');
+const btnJumpToBottom = document.getElementById('btnJumpToBottom');
+let chatFollowingBottom = true;
+let chatFocusScrollHeld = false;
 const welcomeHero = document.getElementById('welcomeHero');
 const messageStream = document.getElementById('messageStream');
 const turnsByLogs = new WeakMap();
@@ -1487,7 +1491,7 @@ async function validateSubmitPrerequisites(goal, options, request) {
   if (!evaluation.ok) {
     if (evaluation.reason === 'busy') {
       if (goal && (runActive || currentAgentLoop?.isRunning || batchBusy) && !options?.silentRefusal) {
-        showBusySubmitRefusal(goal, options?.note);
+        showBusySubmitRefusal(goal, options?.note, !options?.isScheduled && !options?.mcp);
       }
     } else if (evaluation.reason === 'bridge_offline') {
       if (!options?.silentRefusal) {
@@ -1495,6 +1499,7 @@ async function validateSubmitPrerequisites(goal, options, request) {
           badge: t('refuse.badge'),
           title: t('refuse.title'),
           note: options?.note || '',
+          forceScroll: !options?.isScheduled && !options?.mcp,
         });
       }
     } else if (evaluation.reason === 'agy_not_ready') {
@@ -1503,6 +1508,7 @@ async function validateSubmitPrerequisites(goal, options, request) {
           badge: t('refuse.badge'),
           title: t('refuse.title'),
           note: options?.note || '',
+          forceScroll: !options?.isScheduled && !options?.mcp,
         });
       }
     }
@@ -1543,6 +1549,7 @@ async function validateSubmitPrerequisites(goal, options, request) {
         badge: t('refuse.badge'),
         title: t('refuse.title'),
         note: options?.note || '',
+        forceScroll: !options?.isScheduled && !options?.mcp,
       });
     }
     options?.onRefused?.('no_tab');
@@ -1627,6 +1634,10 @@ function updateTurnPauseUI(turn, isScheduled, pauseState) {
 function clearMessageArea() {
   messageStream.innerHTML = '';
   currentTurnElements = null;
+  chatFollowingBottom = true;
+  chatFocusScrollHeld = false;
+  syncChatJumpButton();
+  chatViewport.scrollTop = 0;
 }
 
 function prepareSubmitUI(goal, options) {
@@ -1644,9 +1655,10 @@ function prepareSubmitUI(goal, options) {
     welcomeHero.classList.add('hidden');
   }
 
-  appendUserMessage(goal, options?.attachments?.length || 0, options?.note || '');
+  const forceScroll = !options?.isScheduled && !options?.mcp;
+  appendUserMessage(goal, options?.attachments?.length || 0, options?.note || '', forceScroll);
 
-  const turn = createAssistantTurn();
+  const turn = createAssistantTurn(forceScroll);
   turn.goal = goal;
   currentTurnElements = turn;
 
@@ -2035,7 +2047,7 @@ async function handleUserSubmit(promptText, options = {}) {
   }
   if (activeSubmit || (activeBatch && !options.batchMeta)) {
     if (fromComposer && activeBatch) setAttachmentHint(t('refuse.busy'));
-    else if (rawGoal && (activeBatch || runActive) && !options.silentRefusal) showBusySubmitRefusal(secretVault.redact(rawGoal), options.note);
+    else if (rawGoal && (activeBatch || runActive) && !options.silentRefusal) showBusySubmitRefusal(secretVault.redact(rawGoal), options.note, !options?.isScheduled && !options?.mcp);
     options.onRefused?.('busy');
     return false;
   }
@@ -2299,7 +2311,7 @@ function formatClock(ms) {
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
 }
 
-function appendUserMessage(text, imageCount = 0, note = '') {
+function appendUserMessage(text, imageCount = 0, note = '', forceScroll = true) {
   const div = document.createElement('div');
   div.className = 'user-msg';
   div.textContent = text;
@@ -2316,10 +2328,10 @@ function appendUserMessage(text, imageCount = 0, note = '') {
     div.appendChild(imageNote);
   }
   messageStream.appendChild(div);
-  scrollChatToBottom();
+  scrollChatToBottom(forceScroll);
 }
 
-function createAssistantTurn() {
+function createAssistantTurn(forceScroll = true) {
   const turnCard = document.createElement('section');
   turnCard.className = 'agent-turn is-running';
   turnCard.setAttribute('aria-label', t('turn.aria'));
@@ -2380,7 +2392,7 @@ function createAssistantTurn() {
   applyTranslations(turnCard);
   turnCard.querySelector('.step-metrics').prepend(buildMetricsHeader());
   messageStream.appendChild(turnCard);
-  scrollChatToBottom();
+  scrollChatToBottom(forceScroll);
 
   const turn = {
     card: turnCard,
@@ -2823,12 +2835,13 @@ function handleStepLog(rawEntry, turn) {
   scrollChatToBottom();
 }
 
-function showBusySubmitRefusal(goal, note = '') {
+function showBusySubmitRefusal(goal, note = '', forceScroll = true) {
   showSubmitRefusal(goal, t('refuse.busy'), {
     badge: t('refuse.busyBadge'),
     title: t('refuse.busyTitle'),
     tone: 'neutral',
     note,
+    forceScroll,
   });
 }
 
@@ -2855,8 +2868,9 @@ function fillContextGoal(message) {
 function showSubmitRefusal(goal, message, options) {
   if (welcomeHero) welcomeHero.classList.add('hidden');
   hideSlashPopup();
-  if (goal) appendUserMessage(goal, 0, options?.note || '');
-  const turn = createAssistantTurn();
+  const forceScroll = options?.forceScroll !== false;
+  if (goal) appendUserMessage(goal, 0, options?.note || '', forceScroll);
+  const turn = createAssistantTurn(forceScroll);
   renderInThreadError(message, turn, options);
   finishTurn(turn);
 }
@@ -3026,7 +3040,7 @@ function promptUserPlanConfirmation(turn, plan) {
 
   linkConfirmationCardDescription(card);
   turn.cardsContainer.appendChild(card);
-  scrollChatToBottom();
+  scrollChatToBottom(true);
   card.querySelector('[data-decision="stop"]')?.focus();
 
   const buttons = Array.from(card.querySelectorAll('button[data-decision]'));
@@ -3143,7 +3157,7 @@ function promptUserRiskyConfirmation(turn, info) {
 
   linkConfirmationCardDescription(card);
   turn.cardsContainer.appendChild(card);
-  scrollChatToBottom();
+  scrollChatToBottom(true);
   (card.querySelector('[data-decision="skip"]') || card.querySelector('[data-decision="stop"]'))?.focus();
 
   const buttons = Array.from(card.querySelectorAll('button[data-decision]'));
@@ -3283,10 +3297,62 @@ function renderInThreadError(errorMessage, turn, options = {}) {
   }
 }
 
-function scrollChatToBottom() {
-  requestAnimationFrame(() => {
-    chatViewport.scrollTop = chatViewport.scrollHeight;
+function syncChatJumpButton() {
+  if (!btnJumpToBottom) return;
+  btnJumpToBottom.classList.toggle('hidden', !shouldShowChatJumpButton({
+    following: chatFollowingBottom,
+    focusHeld: chatFocusScrollHeld,
+  }));
+}
+
+function focusInMessageStream() {
+  const active = document.activeElement;
+  return Boolean(messageStream && active && messageStream.contains(active));
+}
+
+function releaseChatFocusHold(event) {
+  if (!shouldReleaseChatFocusHold({
+    focusHeld: chatFocusScrollHeld,
+    focusTargetInMessages: messageStream.contains(event.relatedTarget),
+    focusTargetIsJumpButton: event.relatedTarget === btnJumpToBottom,
+  })) return;
+  chatFocusScrollHeld = false;
+  syncChatJumpButton();
+}
+
+function scrollChatToBottom(force = false) {
+  const focusInMessages = focusInMessageStream();
+  const follow = shouldAutoScrollChat({
+    following: chatFollowingBottom,
+    focusInMessages,
+    force,
   });
+  if (!follow) {
+    if (focusInMessages) chatFocusScrollHeld = true;
+    syncChatJumpButton();
+    return;
+  }
+  chatFollowingBottom = true;
+  chatFocusScrollHeld = false;
+  syncChatJumpButton();
+  requestAnimationFrame(() => {
+    if (!force && !chatFollowingBottom) return;
+    if (!force && focusInMessageStream()) {
+      chatFocusScrollHeld = true;
+      syncChatJumpButton();
+      return;
+    }
+    chatViewport.scrollTop = chatViewport.scrollHeight;
+    chatFollowingBottom = true;
+    chatFocusScrollHeld = false;
+    syncChatJumpButton();
+  });
+}
+
+function jumpChatToLatest() {
+  const hadFocus = document.activeElement === btnJumpToBottom;
+  scrollChatToBottom(true);
+  if (hadFocus) promptInput.focus();
 }
 
 function escapeHtml(str) {
@@ -5252,6 +5318,19 @@ function setupEventListeners() {
   setupPromptListeners();
   setupSettingsDrawerListeners();
   setupTabListeners();
+  chatViewport.addEventListener('scroll', () => {
+    chatFollowingBottom = isNearChatBottom(chatViewport);
+    syncChatJumpButton();
+  }, { passive: true });
+  messageStream.addEventListener('focusout', releaseChatFocusHold);
+  btnJumpToBottom?.addEventListener('focusout', releaseChatFocusHold);
+  chatViewport.addEventListener('keydown', (event) => {
+    if (event.key !== 'End' || !focusInMessageStream()) return;
+    event.preventDefault();
+    scrollChatToBottom(true);
+    promptInput.focus();
+  });
+  btnJumpToBottom?.addEventListener('click', jumpChatToLatest);
   tabContextPill.addEventListener('click', () => openTabPicker());
   btnResetTargetTab.addEventListener('click', () => {
     selectedTargetTabId = null;
