@@ -916,6 +916,52 @@ test('group context keeps a name longer than 30 characters intact', async () => 
   }
 });
 
+test('fieldset group context prefers aria-labelledby and aria-label over legend', async () => {
+  const { getSnapshotScript } = await import('../extension/agent/dom-snapshot.js');
+  const { chromium } = await import('playwright');
+  const body = `
+    <form>
+      <fieldset aria-label="배송 정보">
+        <legend>결제 수단</legend>
+        <button id="recorded" type="button">선택</button>
+      </fieldset>
+    </form>
+    <fieldset>
+      <legend>결제 수단</legend>
+      <button id="decoy" type="button">선택</button>
+    </fieldset>
+    <span id="ship-method-label">수령 방법</span>
+    <fieldset aria-labelledby="ship-method-label" aria-label="배송 옵션">
+      <legend>결제 수단</legend>
+      <button id="labelledby-btn" type="button">적용</button>
+    </fieldset>
+    <button id="plain-btn" type="button">적용</button>
+  `;
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.setContent(body);
+    const snapshot = await page.evaluate((source) => eval(source), getSnapshotScript());
+    const contextOfText = (text) => snapshot.interactiveElements.find((item) => item.context?.text === text)?.context;
+    assert.deepEqual(contextOfText('배송 정보'), { kind: 'group', text: '배송 정보', depth: 1 });
+    assert.deepEqual(contextOfText('수령 방법'), { kind: 'group', text: '수령 방법', depth: 1 });
+    assert.deepEqual(contextOfText('결제 수단'), { kind: 'group', text: '결제 수단', depth: 1 });
+    for (const [name, text, id] of [['선택', '배송 정보', 'recorded'], ['적용', '수령 방법', 'labelledby-btn']]) {
+      const script = buildReplayScript({
+        version: 1,
+        steps: [replayStep({ action: 'click' }, replayTarget('button', name, contextOfText(text)))],
+      });
+      const { replayActions } = await loadReplay(script);
+      await withOrdersPage(body, async (replayPage) => {
+        await replayActions(replayPage);
+        assert.deepEqual(await clickedButtonIds(replayPage), [id]);
+      });
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
 test('buildReplayScript does not search by a clipped group name', async () => {
   const script = buildReplayScript({
     version: 1,

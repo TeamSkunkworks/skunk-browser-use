@@ -2117,7 +2117,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       const labelledBy = (group?.getAttribute('aria-labelledby') || '').trim().split(/\s+/).filter(Boolean)
         .map((id) => scope.getElementById(id)).filter(Boolean)
         .map((node) => node.innerText || node.textContent || '').join(' ');
-      const groupName = legend ? (legend.innerText || '') : (labelledBy || group?.getAttribute('aria-label') || '');
+      const groupName = labelledBy || group?.getAttribute('aria-label') || (legend ? legend.innerText || '' : '');
       const row = el.closest('tr, li, [role="row"], [role="listitem"], article');
       const rowNodes = row ? rowTextNodes(row) : null;
       const rowText = rowNodes ? rowNodes.filter((node) => !el.contains(node)).map((node) => node.textContent).join(' ') : '';
