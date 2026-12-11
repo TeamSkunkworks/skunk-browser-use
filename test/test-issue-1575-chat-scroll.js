@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { CHAT_BOTTOM_THRESHOLD_PX, isNearChatBottom, shouldAutoScrollChat } from '../extension/chat-scroll.js';
+import { CHAT_BOTTOM_THRESHOLD_PX, isNearChatBottom, shouldAutoScrollChat, shouldShowChatJumpButton } from '../extension/chat-scroll.js';
 import { messages } from '../extension/locales/panel.js';
 
 const source = readFileSync(new URL('../extension/sidepanel.js', import.meta.url), 'utf8');
@@ -37,6 +37,21 @@ test('직접 이동이나 확인 카드는 읽는 위치와 포커스를 덮어�
   assert.equal(shouldAutoScrollChat({ force: true }), true);
 });
 
+test('포커스 보류 중에는 맨 아래로 버튼을 보이고 보류가 풀리면 숨긴다', () => {
+  assert.equal(shouldShowChatJumpButton({ following: true, focusHeld: false }), false);
+  assert.equal(shouldShowChatJumpButton({ following: true, focusHeld: true }), true);
+  assert.equal(shouldShowChatJumpButton({ following: false, focusHeld: false }), true);
+  assert.equal(shouldShowChatJumpButton({ following: false, focusHeld: true }), true);
+  assert.equal(shouldShowChatJumpButton({}), true);
+});
+
+test('포커스 때문에 보류된 뒤 밖으로 나가면 근접 상태를 유지한 채 다음 항목을 따라간다', () => {
+  assert.equal(shouldAutoScrollChat({ following: true, focusInMessages: true }), false);
+  assert.equal(shouldShowChatJumpButton({ following: true, focusHeld: true }), true);
+  assert.equal(shouldAutoScrollChat({ following: true, focusInMessages: false }), true);
+  assert.equal(shouldShowChatJumpButton({ following: true, focusHeld: false }), false);
+});
+
 test('스텝과 완료 결과는 조건부로 이동하고 새 턴과 확인 카드는 맨 아래로 이동한다', () => {
   assert.match(functionBody('handleStepLog'), /scrollChatToBottom\(\);/);
   assert.match(functionBody('renderInThreadDone'), /scrollChatToBottom\(\);/);
@@ -49,13 +64,21 @@ test('스텝과 완료 결과는 조건부로 이동하고 새 턴과 확인 카
 });
 
 test('스크롤 위치와 메시지 포커스를 함께 보고 맨 아래로 버튼을 표시한다', () => {
-  assert.match(source, /import \{ isNearChatBottom, shouldAutoScrollChat \} from '\.\/chat-scroll\.js'/);
+  assert.match(source, /import \{ isNearChatBottom, shouldAutoScrollChat, shouldShowChatJumpButton \} from '\.\/chat-scroll\.js'/);
   assert.match(source, /chatViewport\.addEventListener\('scroll',/);
   assert.match(source, /chatFollowingBottom = isNearChatBottom\(chatViewport\)/);
   assert.match(source, /messageStream\.contains\(active\)/);
   assert.match(functionBody('scrollChatToBottom'), /shouldAutoScrollChat\(\{/);
-  assert.match(functionBody('scrollChatToBottom'), /chatFollowingBottom = false/);
+  assert.doesNotMatch(functionBody('scrollChatToBottom'), /chatFollowingBottom = false/);
+  assert.match(functionBody('scrollChatToBottom'), /if \(focusInMessages\) chatFocusScrollHeld = true;/);
   assert.match(functionBody('scrollChatToBottom'), /if \(!force && !chatFollowingBottom\) return;/);
+  assert.match(functionBody('scrollChatToBottom'), /if \(!force && focusInMessageStream\(\)\)/);
+  assert.match(functionBody('syncChatJumpButton'), /shouldShowChatJumpButton\(\{/);
+  assert.match(functionBody('syncChatJumpButton'), /focusHeld: chatFocusScrollHeld/);
+  const focusOut = source.match(/messageStream\.addEventListener\('focusout',[\s\S]*?\n  \}\);/);
+  assert.ok(focusOut, 'messageStream focusout missing');
+  assert.match(focusOut[0], /chatFocusScrollHeld = false;/);
+  assert.doesNotMatch(focusOut[0], /chatFollowingBottom/);
   assert.match(functionBody('jumpChatToLatest'), /scrollChatToBottom\(true\)/);
   assert.match(functionBody('jumpChatToLatest'), /promptInput\.focus\(\)/);
   assert.match(source, /btnJumpToBottom\?\.addEventListener\('click', jumpChatToLatest\)/);
@@ -70,6 +93,7 @@ test('스크롤 위치와 메시지 포커스를 함께 보고 맨 아래로 버
 test('화면을 비우면 맨 아래로 버튼을 감추고 처음 위치로 되돌린다', () => {
   const body = functionBody('clearMessageArea');
   assert.match(body, /chatFollowingBottom = true/);
+  assert.match(body, /chatFocusScrollHeld = false/);
   assert.match(body, /syncChatJumpButton\(\)/);
   assert.match(body, /chatViewport\.scrollTop = 0/);
 });

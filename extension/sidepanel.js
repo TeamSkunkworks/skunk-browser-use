@@ -16,7 +16,7 @@ import { bindHistoryLimitInput } from './history-limit-settings.js';
 import { createHistoryView } from './history-view.js';
 import { renderHistorySummary } from './history-summary.js';
 import { focusFirstAvailable, syncBackgroundInert, trapTabFocus } from './drawer-focus.js';
-import { isNearChatBottom, shouldAutoScrollChat } from './chat-scroll.js';
+import { isNearChatBottom, shouldAutoScrollChat, shouldShowChatJumpButton } from './chat-scroll.js';
 import { encodeGifInWorker } from './agent/gif-worker-client.js';
 import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, rasterizeGifFrames } from './agent/gif-frames.js';
 import { assignGifObjectUrl, revokeGifObjectUrl, revokeGifUrlsUnder } from './gif-object-url.js';
@@ -65,6 +65,7 @@ const btnOpenSettings = document.getElementById('btnOpenSettings');
 const chatViewport = document.getElementById('chatViewport');
 const btnJumpToBottom = document.getElementById('btnJumpToBottom');
 let chatFollowingBottom = true;
+let chatFocusScrollHeld = false;
 const welcomeHero = document.getElementById('welcomeHero');
 const messageStream = document.getElementById('messageStream');
 const turnsByLogs = new WeakMap();
@@ -1631,6 +1632,7 @@ function clearMessageArea() {
   messageStream.innerHTML = '';
   currentTurnElements = null;
   chatFollowingBottom = true;
+  chatFocusScrollHeld = false;
   syncChatJumpButton();
   chatViewport.scrollTop = 0;
 }
@@ -3291,7 +3293,10 @@ function renderInThreadError(errorMessage, turn, options = {}) {
 
 function syncChatJumpButton() {
   if (!btnJumpToBottom) return;
-  btnJumpToBottom.classList.toggle('hidden', chatFollowingBottom);
+  btnJumpToBottom.classList.toggle('hidden', !shouldShowChatJumpButton({
+    following: chatFollowingBottom,
+    focusHeld: chatFocusScrollHeld,
+  }));
 }
 
 function focusInMessageStream() {
@@ -3300,22 +3305,30 @@ function focusInMessageStream() {
 }
 
 function scrollChatToBottom(force = false) {
+  const focusInMessages = focusInMessageStream();
   const follow = shouldAutoScrollChat({
     following: chatFollowingBottom,
-    focusInMessages: focusInMessageStream(),
+    focusInMessages,
     force,
   });
   if (!follow) {
-    chatFollowingBottom = false;
+    if (focusInMessages) chatFocusScrollHeld = true;
     syncChatJumpButton();
     return;
   }
   chatFollowingBottom = true;
+  chatFocusScrollHeld = false;
   syncChatJumpButton();
   requestAnimationFrame(() => {
     if (!force && !chatFollowingBottom) return;
+    if (!force && focusInMessageStream()) {
+      chatFocusScrollHeld = true;
+      syncChatJumpButton();
+      return;
+    }
     chatViewport.scrollTop = chatViewport.scrollHeight;
     chatFollowingBottom = true;
+    chatFocusScrollHeld = false;
     syncChatJumpButton();
   });
 }
@@ -5293,6 +5306,11 @@ function setupEventListeners() {
     chatFollowingBottom = isNearChatBottom(chatViewport);
     syncChatJumpButton();
   }, { passive: true });
+  messageStream.addEventListener('focusout', (event) => {
+    if (messageStream.contains(event.relatedTarget) || !chatFocusScrollHeld) return;
+    chatFocusScrollHeld = false;
+    syncChatJumpButton();
+  });
   chatViewport.addEventListener('keydown', (event) => {
     if (event.key !== 'End' || !focusInMessageStream()) return;
     event.preventDefault();

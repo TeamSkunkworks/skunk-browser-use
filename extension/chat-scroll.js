@@ -12,3 +12,7 @@ export function isNearChatBottom({ scrollTop, scrollHeight, clientHeight } = {},
 export function shouldAutoScrollChat({ following = false, focusInMessages = false, force = false } = {}) {
   return Boolean(force || (following && !focusInMessages));
 }
+
+export function shouldShowChatJumpButton({ following = false, focusHeld = false } = {}) {
+  return Boolean(!following || focusHeld);
+}
