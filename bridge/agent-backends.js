@@ -107,7 +107,6 @@ export class CliSession extends AgentSession {
         onActivity();
       }
       combined.throwIfAborted();
-      this.logPrompt(parts, meta);
       const prompt = parts.map((part) => part.text).join('\n');
       if (!transport.start) requestedAt = Date.now();
       const onReady = () => {
@@ -115,12 +114,19 @@ export class CliSession extends AgentSession {
         timing.readyAt = Date.now();
         timing.startupMs = Math.max(0, timing.readyAt - requestedAt);
       };
+      let accepted = false;
+      const acceptPrompt = () => {
+        if (accepted) return;
+        accepted = true;
+        this.logPrompt(parts, meta);
+        onWritten?.();
+      };
       this.turnRequest = transport.request(prompt, {
-        signal: combined, onActivity, onReady, ...imageInput,
+        signal: combined, onActivity, onReady, onPromptAccepted: acceptPrompt, ...imageInput,
       });
       const result = await this.turnRequest;
+      acceptPrompt();
       combined.throwIfAborted();
-      onWritten?.();
       return {
         event: 'result',
         result: { response: result.text, structured_output: result.structuredOutput },

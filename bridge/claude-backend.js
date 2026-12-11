@@ -102,7 +102,7 @@ function createTransport({ cli, cwd, model, effort }) {
   }
 
   return {
-    async request(prompt, { signal, onActivity, onReady, images = [] } = {}) {
+    async request(prompt, { signal, onActivity, onReady, onPromptAccepted, images = [] } = {}) {
       const requestSignal = signal ? AbortSignal.any([processScope.signal, signal]) : processScope.signal;
       requestSignal.throwIfAborted();
       const args = sessionId ? [...baseArgs, '--resume', sessionId] : baseArgs;
@@ -110,6 +110,12 @@ function createTransport({ cli, cwd, model, effort }) {
       let isolated = false;
       let result;
       let assistantError;
+      let promptAccepted = false;
+      const acceptPrompt = () => {
+        if (promptAccepted) return;
+        promptAccepted = true;
+        onPromptAccepted?.();
+      };
       const reasoning = [];
       const { code, stderr } = await processScope.run(args, {
         signal: requestSignal, input,
@@ -128,6 +134,12 @@ function createTransport({ cli, cwd, model, effort }) {
                 typeof plugin.source !== 'string' || !plugin.source.endsWith('@builtin'))))) {
               rejectIsolation('loaded native tools, MCP servers, or external plugins in the isolated session.');
             }
+            if (typeof event.session_id === 'string' && SESSION_ID.test(event.session_id)) {
+              if (sessionId && sessionId !== event.session_id) {
+                rejectIsolation('reported a different session ID after resume.');
+              }
+              sessionId = event.session_id;
+            }
             isolated = true;
             onReady?.();
           }
@@ -136,6 +148,7 @@ function createTransport({ cli, cwd, model, effort }) {
               isToolBlock(event.event.content_block?.type))) {
             rejectIsolation('emitted a tool event in the isolated session.');
           }
+          if (event.type === 'stream_event') acceptPrompt();
           if (event.type === 'assistant' || event.type === 'user') {
             if (event.type === 'assistant' && event.error) assistantError = event.error;
             const blocks = event.message?.content;
@@ -147,12 +160,14 @@ function createTransport({ cli, cwd, model, effort }) {
                 }
               }
             }
+            if (event.type === 'assistant') acceptPrompt();
           }
           if (event.type === 'result') {
             if (event.permission_denials?.length) rejectIsolation('reported denied tool use in the isolated session.');
             if (event.subtype === 'success' && !event.is_error && !isolated) {
               rejectIsolation('returned a result before confirming an isolated session.');
             }
+            acceptPrompt();
             result ??= event;
           }
         },
