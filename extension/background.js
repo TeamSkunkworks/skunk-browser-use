@@ -1,8 +1,8 @@
 import { createScheduledWatchTabRegistry } from './scheduled-watch-tabs.js';
 import { SchedulerManager } from './agent/scheduler.js';
-import { createScheduledDispatcher, createScheduledRunner } from './scheduled-runner.js';
+import { createScheduledDispatcher, createScheduledRunner, runDueScheduleItems } from './scheduled-runner.js';
 import { createScheduledNotifications } from './scheduled-notifications.js';
-import { watchTextExpression } from './scheduled-watch.js';
+import { watchTextExpression, watchTimeoutError } from './scheduled-watch.js';
 import { buildContextMenuGoal, SELECTION_MENU_ID, SUMMARY_MENU_ID } from './context-menu-goal.js';
 
 const scheduler = new SchedulerManager();
@@ -37,7 +37,7 @@ const scheduledWatchRunner = createScheduledRunner({
   submit: () => { throw new Error('알림 전용 페이지 감시는 목표를 실행하지 않습니다.'); },
   validateOccurrence: (shortcut) => scheduler.validateScheduledOccurrence(shortcut),
   saveWatchDigest: (shortcutId, digest, watch) => scheduler.saveWatchDigest(shortcutId, digest, watch),
-  readWatchedText: (tabId, selector) => readScheduledWatchText(tabId, selector),
+  readWatchedText: (tabId, selector, options) => readScheduledWatchText(tabId, selector, options),
   tabs: scheduledWatchTabAccess,
   reloadStoredShortcut: async (shortcutId) => {
     const shortcuts = await scheduler.getShortcuts();
@@ -75,6 +75,13 @@ const pendingContextGoals = new Map();
 const TOGGLE_PANEL_COMMAND = 'toggle-side-panel';
 const debuggerTabsKey = 'panelDebuggerTabs';
 let debuggerWork = Promise.resolve();
+let scheduledWatchStorageWork = Promise.resolve();
+
+function queueScheduledWatchStorageWork(work) {
+  const run = scheduledWatchStorageWork.then(work, work);
+  scheduledWatchStorageWork = run.then(() => {}, () => {});
+  return run;
+}
 const startupScheduleRecovery = recoverScheduledRunRecords().catch((err) => {
   console.warn('[Background] Scheduled run recovery failed:', err?.message);
 });
@@ -337,19 +344,23 @@ if (chrome.notifications?.onClicked) {
 }
 
 async function rememberScheduledWatchTab(tabId) {
-  const session = chrome.storage.session;
-  if (!session?.get || !session?.set) throw new Error('감시 탭 정리 상태를 저장할 수 없습니다.');
-  const stored = await session.get(WATCH_TAB_IDS_KEY);
-  const ids = Array.isArray(stored[WATCH_TAB_IDS_KEY]) ? stored[WATCH_TAB_IDS_KEY] : [];
-  if (!ids.includes(tabId)) await session.set({ [WATCH_TAB_IDS_KEY]: [...ids, tabId] });
+  return queueScheduledWatchStorageWork(async () => {
+    const session = chrome.storage.session;
+    if (!session?.get || !session?.set) throw new Error('감시 탭 정리 상태를 저장할 수 없습니다.');
+    const stored = await session.get(WATCH_TAB_IDS_KEY);
+    const ids = Array.isArray(stored[WATCH_TAB_IDS_KEY]) ? stored[WATCH_TAB_IDS_KEY] : [];
+    if (!ids.includes(tabId)) await session.set({ [WATCH_TAB_IDS_KEY]: [...ids, tabId] });
+  });
 }
 
 async function forgetScheduledWatchTab(tabId) {
-  const session = chrome.storage.session;
-  if (!session?.get || !session?.set) return;
-  const stored = await session.get(WATCH_TAB_IDS_KEY);
-  const ids = Array.isArray(stored[WATCH_TAB_IDS_KEY]) ? stored[WATCH_TAB_IDS_KEY] : [];
-  await session.set({ [WATCH_TAB_IDS_KEY]: ids.filter((id) => id !== tabId) });
+  return queueScheduledWatchStorageWork(async () => {
+    const session = chrome.storage.session;
+    if (!session?.get || !session?.set) return;
+    const stored = await session.get(WATCH_TAB_IDS_KEY);
+    const ids = Array.isArray(stored[WATCH_TAB_IDS_KEY]) ? stored[WATCH_TAB_IDS_KEY] : [];
+    await session.set({ [WATCH_TAB_IDS_KEY]: ids.filter((id) => id !== tabId) });
+  });
 }
 
 async function createTemporaryWatchTab({ url }) {
@@ -388,19 +399,48 @@ function debuggerRequest(method, ...args) {
   });
 }
 
-async function readScheduledWatchText(tabId, selector) {
+async function readScheduledWatchText(tabId, selector, { signal } = {}) {
   const target = { tabId };
-  await debuggerRequest('attach', target, '1.3');
+  let attached = false;
+  const detach = async () => {
+    if (!attached) return;
+    attached = false;
+    await debuggerRequest('detach', target).catch(() => {});
+  };
+  const onAbort = () => {
+    detach().catch(() => {});
+  };
+  signal?.addEventListener('abort', onAbort, { once: true });
   try {
-    const result = await debuggerRequest('sendCommand', target, 'Runtime.evaluate', {
+    if (signal?.aborted) throw watchTimeoutError();
+    await debuggerRequest('attach', target, '1.3');
+    attached = true;
+    if (signal?.aborted) throw watchTimeoutError();
+    const command = debuggerRequest('sendCommand', target, 'Runtime.evaluate', {
       expression: watchTextExpression(selector),
       returnByValue: true,
       awaitPromise: true,
     });
+    const result = await new Promise((resolve, reject) => {
+      const fail = () => reject(watchTimeoutError());
+      if (signal?.aborted) {
+        fail();
+        return;
+      }
+      signal?.addEventListener('abort', fail, { once: true });
+      command.then((value) => {
+        signal?.removeEventListener('abort', fail);
+        resolve(value);
+      }, (error) => {
+        signal?.removeEventListener('abort', fail);
+        reject(error);
+      });
+    });
     if (result?.exceptionDetails) throw new Error('감시할 페이지 본문을 읽지 못했습니다.');
     return result?.result?.value;
   } finally {
-    await debuggerRequest('detach', target).catch(() => {});
+    signal?.removeEventListener('abort', onAbort);
+    await detach();
   }
 }
 
@@ -438,21 +478,23 @@ function ensureScheduledWatchRecovery() {
 }
 
 async function setScheduledWatchCheckState(shortcutId, occurrenceTimestamp, active) {
-  const session = chrome.storage.session;
-  const stored = await session.get(WATCH_CHECK_STATE_KEY);
-  const current = stored[WATCH_CHECK_STATE_KEY];
-  const checks = current && typeof current === 'object' && !Array.isArray(current) ? { ...current } : {};
-  if (active) {
-    if (checks[shortcutId]?.occurrenceTimestamp === occurrenceTimestamp) return false;
-    checks[shortcutId] = { occurrenceTimestamp };
-    await session.set({ [WATCH_CHECK_STATE_KEY]: checks });
+  return queueScheduledWatchStorageWork(async () => {
+    const session = chrome.storage.session;
+    const stored = await session.get(WATCH_CHECK_STATE_KEY);
+    const current = stored[WATCH_CHECK_STATE_KEY];
+    const checks = current && typeof current === 'object' && !Array.isArray(current) ? { ...current } : {};
+    if (active) {
+      if (checks[shortcutId]?.occurrenceTimestamp === occurrenceTimestamp) return false;
+      checks[shortcutId] = { occurrenceTimestamp };
+      await session.set({ [WATCH_CHECK_STATE_KEY]: checks });
+      return true;
+    }
+    if (checks[shortcutId]?.occurrenceTimestamp !== occurrenceTimestamp) return false;
+    delete checks[shortcutId];
+    if (Object.keys(checks).length) await session.set({ [WATCH_CHECK_STATE_KEY]: checks });
+    else await session.remove(WATCH_CHECK_STATE_KEY);
     return true;
-  }
-  if (checks[shortcutId]?.occurrenceTimestamp !== occurrenceTimestamp) return false;
-  delete checks[shortcutId];
-  if (Object.keys(checks).length) await session.set({ [WATCH_CHECK_STATE_KEY]: checks });
-  else await session.remove(WATCH_CHECK_STATE_KEY);
-  return true;
+  });
 }
 
 async function checkNotificationWatch(item) {
@@ -518,6 +560,21 @@ if (chrome.alarms?.onAlarm) {
 
 
 let scheduleCheckRunning = false;
+const inflightNotificationWatches = new Set();
+
+async function dispatchDueSchedule(item) {
+  const hadPanels = dispatcher.hasPanels();
+  const accepted = await dispatcher.dispatch(item);
+  if (accepted) {
+    await notifier.clearPending(item.id, item.occurrenceTimestamp).catch((err) => {
+      console.warn('[Notifications] Pending notification cleanup failed:', err?.message);
+    });
+  } else if (!hadPanels && await scheduler.validateScheduledOccurrence(item)
+    && !(await chrome.runtime.getContexts({ contextTypes: ['SIDE_PANEL'] })).length
+    && !dispatcher.hasPanels()) {
+    await notifier.notifyPending(item);
+  }
+}
 
 async function checkSchedules() {
   if (scheduleCheckRunning) return;
@@ -531,23 +588,13 @@ async function checkSchedules() {
     await notifier.prunePending(pendingOccurrences).catch((err) => {
       console.warn('[Notifications] Pending notification cleanup failed:', err?.message);
     });
-    for (const item of dueList) {
-      if (item.schedule?.type === 'watch' && item.schedule.mode === 'notify') {
-        await checkNotificationWatch(item);
-        continue;
-      }
-      const hadPanels = dispatcher.hasPanels();
-      const accepted = await dispatcher.dispatch(item);
-      if (accepted) {
-        await notifier.clearPending(item.id, item.occurrenceTimestamp).catch((err) => {
-          console.warn('[Notifications] Pending notification cleanup failed:', err?.message);
-        });
-      } else if (!hadPanels && await scheduler.validateScheduledOccurrence(item)
-        && !(await chrome.runtime.getContexts({ contextTypes: ['SIDE_PANEL'] })).length
-        && !dispatcher.hasPanels()) {
-        await notifier.notifyPending(item);
-      }
-    }
+    await runDueScheduleItems(dueList, {
+      inflightWatches: inflightNotificationWatches,
+      checkNotificationWatch: (item) => checkNotificationWatch(item).catch((err) => {
+        console.warn('[Background] Schedule check error:', err?.message);
+      }),
+      dispatchItem: dispatchDueSchedule,
+    });
   } catch (err) {
     console.warn('[Background] Schedule check error:', err.message);
   } finally {
