@@ -78,6 +78,7 @@ async function withPanel(hooks, callback) {
     composerShortcut: null,
     pendingBatchViewReset: false,
     promptInput: { value: '', focus() {} },
+    allowedHostsInput: { value: '' },
     boundTabId: 1,
     runHistoryStore: store,
     welcomeHero: null,
