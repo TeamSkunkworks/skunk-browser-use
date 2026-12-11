@@ -7,7 +7,7 @@ import { spawnSync } from 'child_process';
 import { WebSocketServer, WebSocket } from 'ws';
 import { fileURLToPath } from 'url';
 import { isAgyLoginFailure } from './agy-client.js';
-import { AgySessionError, cleanupStaleDirs, shouldReanchor, REANCHOR_TURN_LIMIT } from './agy-session.js';
+import { AgySessionError, cleanupStaleDirs, modelTurnCount, shouldReanchor, REANCHOR_TURN_LIMIT } from './agy-session.js';
 import { agentSupportsImages, createAgentSession, getAgentStatus, invalidateAgentStatus, resolveAgentBackend } from './agent-backends.js';
 import { PAUSE_ABORT_REASON } from './agent-process.js';
 import { isDevMode, isDevRawMode, devLog, flushDevLog, supportErrorType } from './dev-log.js';
@@ -1021,7 +1021,7 @@ async function askSessionAttempts(ws, msg, signal, totals) {
         totals.sessionMs += Date.now() - sessionStartedAt;
       }
     } else if (shouldReanchor(session, msg)) {
-      const reason = session.turns >= REANCHOR_TURN_LIMIT ? 'turns' : 'url';
+      const reason = modelTurnCount(session) >= REANCHOR_TURN_LIMIT ? 'turns' : 'url';
       console.log(`[Bridge] Re-anchoring ${backend} session (${reason})`);
       const reanchored = session.runId === msg.runId;
       const standby = msg.mcpAllowedHosts ? null : claimStandbySession(ws, msg, { reanchored });
@@ -1460,7 +1460,7 @@ wss.on('connection', (ws) => {
             if (!finished
               && !restriction
               && (!standbySessions.get(ws)?.conversationId || msg.conversationId === standbySessions.get(ws)?.conversationId)
-              && activeSession && activeSession.turns >= REANCHOR_TURN_LIMIT - 1) {
+              && activeSession && modelTurnCount(activeSession) >= REANCHOR_TURN_LIMIT - 1) {
               armStandbySession(ws, {
                 backend: msg.backend,
                 model: msg.model,
