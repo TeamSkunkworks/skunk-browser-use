@@ -4610,8 +4610,8 @@ run('액션 스캐폴드 저장: 재생 경로가 있는 성공 턴에만 버튼
     assert.ok(script.indexOf('const input_1 = inputs?.["input_1"];') < script.indexOf(`await page.goto(${JSON.stringify(`${base}/target`)});`));
     assert.equal(script.includes("import { test } from '@playwright/test';"), false);
     assert.equal(script.includes("test('replay'"), false);
-    assert.ok(script.includes('await page.getByRole("textbox", { name: "검색어" }).fill(input_1);'));
-    assert.ok(script.includes('await page.getByRole("button", { name: "확인" }).click();'));
+    assert.ok(script.includes('await page.getByRole("textbox", { name: "검색어", exact: true }).fill(input_1);'));
+    assert.ok(script.includes('await page.getByRole("button", { name: "확인", exact: true }).click();'));
     assert.equal(script.includes('secret-term'), false);
 
     await page.click('#btnOpenSettings');

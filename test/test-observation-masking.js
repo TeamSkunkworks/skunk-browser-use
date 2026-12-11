@@ -573,7 +573,7 @@ async function testPrivateUseGlyphsOnRealChrome(client) {
   assert.strictEqual(byId.saved.text, '저장됨');
   assert.strictEqual(byId.named.ariaLabel, '확인');
   for (const id of ['card1', 'card2']) {
-    assert.deepStrictEqual(byId[id].context, { kind: 'in', text: '카드' });
+    assert.deepStrictEqual(byId[id].context, { kind: 'in', text: '카드', depth: 1 });
     assert.strictEqual(await evaluate(`document.getElementById('${id}').value`), '1234\uE000-5678');
   }
   const observed = formatObservationLines(snapshot.interactiveElements);

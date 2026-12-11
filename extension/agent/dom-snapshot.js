@@ -2048,19 +2048,66 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       return nodes;
     }
 
+    function contextWord(char) {
+      return Boolean(char) && /[\p{L}\p{N}_]/u.test(char);
+    }
+
+    const ROW_CONTEXT_SELECTOR = 'tr, li, [role="row"], [role="listitem"], article';
+    const GROUP_CONTEXT_SELECTOR = 'fieldset, [role="radiogroup"], [role="group"]';
+
+    function contextDepth(container, selector) {
+      let depth = 0;
+      for (let node = container; node; node = node.parentElement) {
+        if (node.nodeType === 1 && node.matches(selector)) depth += 1;
+      }
+      return depth;
+    }
+
     function removeContextText(text, value) {
-      const word = (char) => /[\p{L}\p{N}_]/u.test(char);
       let result = '';
       let cursor = 0;
       let index;
       while ((index = text.indexOf(value, cursor)) !== -1) {
         const before = text[index - 1] || '';
         const after = text[index + value.length] || '';
-        const embedded = (word(value[0]) && word(before)) || (word(value.at(-1)) && word(after));
+        const embedded = (contextWord(value[0]) && contextWord(before)) || (contextWord(value.at(-1)) && contextWord(after));
         result += text.slice(cursor, index) + (embedded ? value : '');
         cursor = index + value.length;
       }
       return result + text.slice(cursor);
+    }
+
+    function clipRowContextText(value, cap) {
+      const clipped = clipText(value, cap);
+      if (clipped.length === value.length) return clipped;
+      if (!(contextWord(clipped.at(-1)) && contextWord(value[clipped.length]))) return clipped.trim();
+      let end = clipped.length;
+      while (end > 0 && contextWord(clipped[end - 1])) end -= 1;
+      return clipped.slice(0, end).trim();
+    }
+
+    function placeContext(raw, text) {
+      const parts = text.split(/ +/).filter(Boolean).map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+      if (!parts.length) return null;
+      const match = new RegExp(parts.join('\\s*'), 'u').exec(raw);
+      if (!match) return null;
+      return { index: match.index, end: match.index + match[0].length };
+    }
+
+    function contextToken(raw, index, step) {
+      let cursor = index;
+      while (/\s/.test(raw[cursor] || '')) cursor += step;
+      if (!contextWord(raw[cursor])) return '';
+      const start = cursor;
+      while (contextWord(raw[cursor + step])) cursor += step;
+      const end = Math.max(start, cursor) + 1;
+      return raw.slice(Math.min(start, cursor), end);
+    }
+
+    function cleanContextToken(token, secrets) {
+      if (!token || token.length > 30) return '';
+      if (secrets.some((secret) => secret && (token.includes(secret) || secret.includes(token)))) return '';
+      return token;
     }
 
     function contextOf(el) {
@@ -2070,7 +2117,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       const labelledBy = (group?.getAttribute('aria-labelledby') || '').trim().split(/\s+/).filter(Boolean)
         .map((id) => scope.getElementById(id)).filter(Boolean)
         .map((node) => node.innerText || node.textContent || '').join(' ');
-      const groupName = legend ? (legend.innerText || '') : (labelledBy || group?.getAttribute('aria-label') || '');
+      const groupName = labelledBy || group?.getAttribute('aria-label') || (legend ? legend.innerText || '' : '');
       const row = el.closest('tr, li, [role="row"], [role="listitem"], article');
       const rowNodes = row ? rowTextNodes(row) : null;
       const rowText = rowNodes ? rowNodes.filter((node) => !el.contains(node)).map((node) => node.textContent).join(' ') : '';
@@ -2093,8 +2140,30 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       for (const { value, regularSensitive } of contextValues.get(container)) {
         text = regularSensitive ? text.split(value).join('') : removeContextText(text, value);
       }
-      text = clipText(text.replace(/\s+/g, ' ').trim(), 30);
-      return text ? { kind: groupName ? 'group' : 'in', text } : undefined;
+      const flat = text.replace(/\s+/g, ' ').trim();
+      if (groupName) {
+        const groupText = clipText(flat, 850);
+        if (!groupText) return undefined;
+        const context = { kind: 'group', text: groupText, depth: contextDepth(group, GROUP_CONTEXT_SELECTOR) };
+        if (groupText.length < flat.length) context.clipped = true;
+        return context;
+      }
+      if (!flat) return undefined;
+      const identityText = clipText(flat, 30);
+      text = clipRowContextText(flat, 30);
+      if (!text) return { kind: 'in', text: '', clipped: true, depth: contextDepth(row, ROW_CONTEXT_SELECTOR), idText: identityText };
+      const rawNodes = row ? rowTextNodes(row) : null;
+      const raw = rawNodes ? stripPrivateUse(rawNodes.map((node) => node.textContent || '').join('')).replace(/[\u200b\u00ad]/g, '') : '';
+      const secrets = (contextValues.get(container) || []).map((entry) => entry.value);
+      const placed = placeContext(raw, text);
+      const context = { kind: 'in', text, depth: contextDepth(row, ROW_CONTEXT_SELECTOR) };
+      const head = placed ? cleanContextToken(contextToken(raw, placed.index - 1, -1), secrets) : '';
+      const tail = placed ? cleanContextToken(contextToken(raw, placed.end, 1), secrets) : '';
+      if (head) context.head = head;
+      if (tail) context.tail = tail;
+      if (!tail && text.length < flat.length) context.clipped = true;
+      if (identityText !== text) context.idText = identityText;
+      return context;
     }
 
     function frameLabel(frame) {

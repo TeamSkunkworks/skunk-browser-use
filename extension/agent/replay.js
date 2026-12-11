@@ -4,6 +4,61 @@ const SENSITIVE_URL_SEGMENT = /(?:^|[^a-z0-9])(?:reset(?:password)?|password(?:r
 const OPAQUE_URL_SEGMENT = /^(?:[a-fA-F0-9]{24,}|[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}|(?=[A-Za-z0-9_+\/-]*[A-Za-z])(?=[A-Za-z0-9_+\/-]*\d)(?=[A-Za-z0-9_+\/=-]*[A-Z+\/=])[A-Za-z0-9_+\/-]{32,}={0,2})$/;
 export const MASKED_REPLAY_VALUE = /•••|\(filled, \d+ chars\)|^[*•●·∙]+$/;
 
+function cleanReplayContext(context) {
+  if (!context || typeof context !== 'object' || Array.isArray(context)) return context || null;
+  const cleaned = { ...context };
+  for (const key of ['head', 'tail', 'idText']) {
+    if (typeof cleaned[key] === 'string' && MASKED_REPLAY_VALUE.test(cleaned[key])) delete cleaned[key];
+  }
+  return cleaned;
+}
+
+function replayContextIdentity(context) {
+  const cleaned = cleanReplayContext(context);
+  if (!cleaned || typeof cleaned !== 'object') return cleaned;
+  if (typeof cleaned.idText === 'string') return { kind: cleaned.kind, text: cleaned.idText };
+  if (typeof cleaned.text === 'string') {
+    let text = cleaned.text;
+    if (cleaned.kind === 'group') {
+      text = text.slice(0, 30);
+      const last = text.charCodeAt(text.length - 1);
+      if (last >= 0xd800 && last <= 0xdbff) text = text.slice(0, -1);
+    }
+    return { kind: cleaned.kind, text };
+  }
+  return cleaned;
+}
+
+function replayRegionIdentity(region) {
+  try {
+    const parts = JSON.parse(region);
+    if (!Array.isArray(parts)) return region;
+    return JSON.stringify(parts.map((part, index) => index === 1 ? replayContextIdentity(part) : part));
+  } catch {
+    return region;
+  }
+}
+
+function replayIdentityObject(identity) {
+  if (!identity) return null;
+  return { ...identity, region: replayRegionIdentity(identity.region) };
+}
+
+function replayIdentityKey(identity) {
+  const normalized = replayIdentityObject(identity);
+  return normalized ? JSON.stringify(normalized) : null;
+}
+
+function cleanReplayRegion(region) {
+  try {
+    const parts = JSON.parse(region);
+    if (!Array.isArray(parts)) return region;
+    return JSON.stringify(parts.map((part, index) => index === 1 ? cleanReplayContext(part) : part));
+  } catch {
+    return region;
+  }
+}
+
 export function replayIdentity(element) {
   if (!element || element.frameId || element.framePath || element.flags?.disabled || element.disabled || String(element.state || '').split(/\s+/).includes('disabled')) return null;
   const role = element.role || element.tag || '';
@@ -11,7 +66,7 @@ export function replayIdentity(element) {
   if (!role || !name || name.length > 300 || MASKED_REPLAY_VALUE.test(name)) return null;
   const href = element.href ? safeUrl(element.href) : '';
   if (element.href && !href) return null;
-  return { role, name, label: element.ariaLabel || '', region: JSON.stringify([element.region || '', element.context || null]), type: element.type || '', href };
+  return { role, name, label: element.ariaLabel || '', region: JSON.stringify([element.region || '', cleanReplayContext(element.context || null)]), type: element.type || '', href };
 }
 
 function isSensitiveUrlPart(part, checkSensitiveWords, ignoreCase = false) {
@@ -76,7 +131,7 @@ function containsUnsafeUrlText(value, base) {
 export async function replayGuard(snapshot) {
   const url = safeUrl(snapshot?.url);
   if (!url || snapshot.blockingDialog || snapshot.dialogMessage) return null;
-  const text = JSON.stringify({ text: snapshot.visibleText || '', elements: (snapshot.interactiveElements || []).map((element) => ({ identity: replayIdentity(element), flags: element.flags || {}, state: element.state || '' })) });
+  const text = JSON.stringify({ text: snapshot.visibleText || '', elements: (snapshot.interactiveElements || []).map((element) => ({ identity: replayIdentityObject(replayIdentity(element)), flags: element.flags || {}, state: element.state || '' })) });
   const digest = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
   return { url, digest: Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('') };
 }
@@ -105,7 +160,7 @@ export function captureReplayStep(snapshot, action, index) {
   const element = snapshot.interactiveElements?.find((item) => String(item.ref) === String(action.ref));
   const target = replayIdentity(element);
   if (!target) return null;
-  if (snapshot.interactiveElements.filter((item) => JSON.stringify(replayIdentity(item)) === JSON.stringify(target)).length !== 1) return null;
+  if (snapshot.interactiveElements.filter((item) => replayIdentityKey(replayIdentity(item)) === replayIdentityKey(target)).length !== 1) return null;
   if (kind === 'type' && (typeof action.text !== 'string' || !action.text.trim() || MASKED_REPLAY_VALUE.test(action.text) || targetStrings(target).some((value) => value.includes(action.text)))) return null;
   return { action: { action: kind, ...(kind === 'type' ? { inputSlot: `input_${index + 1}`, append: action.append === true, press_enter: action.press_enter === true } : {}) }, target };
 }
@@ -127,9 +182,11 @@ export function normalizeReplayPath(path) {
     }
     if (!ELEMENT_ACTIONS.has(kind) || !step.target) return null;
     const target = {};
+    const region = typeof step.target.region === 'string' ? cleanReplayRegion(step.target.region) : step.target.region;
     for (const key of ['role', 'name', 'label', 'region', 'type', 'href']) {
-      if (typeof step.target[key] !== 'string' || step.target[key].length > 1000 || MASKED_REPLAY_VALUE.test(step.target[key])) return null;
-      target[key] = step.target[key];
+      const value = key === 'region' ? region : step.target[key];
+      if (typeof value !== 'string' || value.length > 1000 || MASKED_REPLAY_VALUE.test(value)) return null;
+      target[key] = value;
     }
     if (containsUnsafeUrlText(target.region, before.url) ||
         targetStrings(target).some((value) => containsUnsafeUrlText(value, before.url))) return null;
@@ -163,7 +220,8 @@ export function replayInputsComplete(path, inputs) {
 
 export function resolveReplayAction(step, snapshot, inputs) {
   if (step.action.action === 'navigate') return { ...step.action };
-  const matches = (snapshot.interactiveElements || []).filter((element) => JSON.stringify(replayIdentity(element)) === JSON.stringify(step.target));
+  const targetKey = replayIdentityKey(step.target);
+  const matches = (snapshot.interactiveElements || []).filter((element) => replayIdentityKey(replayIdentity(element)) === targetKey);
   if (matches.length !== 1) return null;
   const { inputSlot, ...storedAction } = step.action;
   const action = { ...storedAction, ref: matches[0].ref };
@@ -186,6 +244,108 @@ const SIMPLE_PLAYWRIGHT_CALLS = {
   right_click: "click({ button: 'right' })",
   hover: 'hover()',
 };
+const ROW_SCOPE = 'tr, li, [role="row"], [role="listitem"], article';
+const GROUP_SCOPE = 'fieldset, [role="radiogroup"], [role="group"]';
+
+function exactRole(role, name) {
+  return `getByRole(${JSON.stringify(role)}, { name: ${JSON.stringify(name)}, exact: true })`;
+}
+
+function contextToken(value) {
+  return typeof value === 'string' && value.length <= 30 && /^[\p{L}\p{N}_]+$/u.test(value) ? value : '';
+}
+
+function rowHasTextExpr(text, head, tail) {
+  const escape = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const body = text.split(/ +/).filter(Boolean).map(escape).join('\\s*');
+  const source = `(?<![\\p{L}\\p{N}_])(?:${escape(head)}\\s*${body}\\s*${escape(tail)})(?![\\p{L}\\p{N}_])`;
+  return `new RegExp(${JSON.stringify(source)}, 'u')`;
+}
+
+function scopeGuard(index, scopeExpr, scopeSelector, noun, target, depth, inner) {
+  const head = JSON.stringify(`Replay step ${index} cannot be located unambiguously (role: ${target.role}, name: ${target.name}, ${noun}: `);
+  const ambiguous = JSON.stringify(`Replay step ${index} cannot be located unambiguously (role: ${target.role}, name: ${target.name}).`);
+  const selector = JSON.stringify(scopeSelector);
+  const scopeDepths = `(elements, selector) => elements.map((element) => { let depth = 0; for (let node = element; node; node = node.parentElement) { if (node.matches(selector)) depth += 1; } return depth; })`;
+  const targetDepths = `(elements, selector) => elements.map((element) => { let depth = 0; for (let node = element.closest(selector); node; node = node.parentElement) { if (node.matches(selector)) depth += 1; } return depth; })`;
+  const prelude = [
+    `  const scope_${index} = ${scopeExpr};`,
+    `  await scope_${index}.first().waitFor({ state: 'attached', timeout: 5000 }).catch(() => {});`,
+    `  let scopeTotal_${index} = await scope_${index}.count();`,
+    `  let scopeDepths_${index} = scopeTotal_${index} ? await scope_${index}.evaluateAll(${scopeDepths}, ${selector}) : [];`,
+    `  let scopeCount_${index} = scopeDepths_${index}.filter((depth) => depth === ${depth}).length;`,
+    `  let targetTotal_${index} = 0;`,
+    `  let targetDepths_${index} = [];`,
+    `  let targetCount_${index} = 0;`,
+    `  let observedSignature_${index} = JSON.stringify([scopeDepths_${index}, targetDepths_${index}]);`,
+    `  let stableSince_${index} = Date.now();`,
+    `  const observeSince_${index} = stableSince_${index};`,
+    `  while (scopeCount_${index} === 1) {`,
+    `    if (targetCount_${index} > 1) break;`,
+    `    if (targetCount_${index} === 1 && Date.now() - stableSince_${index} >= 2000) break;`,
+    `    if (Date.now() - observeSince_${index} >= 10000) break;`,
+    `    await new Promise((resolve) => setTimeout(resolve, 100));`,
+    `    scopeTotal_${index} = await scope_${index}.count();`,
+    `    scopeDepths_${index} = scopeTotal_${index} ? await scope_${index}.evaluateAll(${scopeDepths}, ${selector}) : [];`,
+    `    scopeCount_${index} = scopeDepths_${index}.filter((depth) => depth === ${depth}).length;`,
+    `    if (scopeCount_${index} !== 1) break;`,
+    `    const observedTarget_${index} = scope_${index}.nth(scopeDepths_${index}.findIndex((depth) => depth === ${depth})).${inner};`,
+    `    const observedTargetTotal_${index} = await observedTarget_${index}.count();`,
+    `    targetDepths_${index} = observedTargetTotal_${index} ? await observedTarget_${index}.evaluateAll(${targetDepths}, ${selector}) : [];`,
+    `    targetCount_${index} = targetDepths_${index}.filter((depth) => depth === ${depth}).length;`,
+    `    const signature_${index} = JSON.stringify([scopeDepths_${index}, targetDepths_${index}]);`,
+    `    if (signature_${index} !== observedSignature_${index} || targetCount_${index} !== 1) {`,
+    `      observedSignature_${index} = signature_${index};`,
+    `      stableSince_${index} = Date.now();`,
+    `    }`,
+    `  }`,
+    `  if (scopeCount_${index} !== 1) throw new Error(${head} + scopeCount_${index} + ${JSON.stringify(').')});`,
+    `  if (targetCount_${index} !== 1 || Date.now() - stableSince_${index} < 2000) throw new Error(${ambiguous});`,
+    `  const scopeIndex_${index} = scopeDepths_${index}.findIndex((depth) => depth === ${depth});`,
+    `  const target_${index} = scope_${index}.nth(scopeIndex_${index}).${inner};`,
+    `  await target_${index}.first().waitFor({ state: 'attached', timeout: 5000 }).catch(() => {});`,
+    `  targetTotal_${index} = await target_${index}.count();`,
+    `  targetDepths_${index} = targetTotal_${index} ? await target_${index}.evaluateAll(${targetDepths}, ${selector}) : [];`,
+    `  targetCount_${index} = targetDepths_${index}.filter((depth) => depth === ${depth}).length;`,
+    `  if (targetCount_${index} !== 1) throw new Error(${ambiguous});`,
+    `  const targetIndex_${index} = targetDepths_${index}.findIndex((depth) => depth === ${depth});`,
+  ];
+  return { prelude, expr: `target_${index}.nth(targetIndex_${index})` };
+}
+
+function replayLocator(target, index) {
+  let parsed = false;
+  let context;
+  try {
+    const parts = JSON.parse(target.region);
+    if (Array.isArray(parts)) {
+      parsed = true;
+      context = parts[1];
+    }
+  } catch {}
+  const inner = exactRole(target.role, target.name);
+  const unscoped = `throw new Error(${JSON.stringify(`Replay step ${index} cannot be located unambiguously (role: ${target.role}, name: ${target.name}).`)})`;
+  if (!parsed) return { stop: unscoped };
+  if (context == null) return { expr: `page.${inner}` };
+  const text = context && typeof context === 'object' && !Array.isArray(context) ? context.text : undefined;
+  if (typeof text !== 'string' || text.trim() === '') return { stop: unscoped };
+  const depth = Number.isInteger(context.depth) && context.depth >= 1 ? context.depth : 1;
+  if (context.kind === 'in') {
+    const tail = contextToken(context.tail);
+    if (context.clipped && !tail) return { stop: unscoped };
+    const hasText = rowHasTextExpr(text, contextToken(context.head), tail);
+    const scope = `page.locator(${JSON.stringify(ROW_SCOPE)}).filter({ hasText: ${hasText} })`;
+    return scopeGuard(index, scope, ROW_SCOPE, 'rows', target, depth, inner);
+  }
+  if (context.kind === 'group') {
+    if (context.clipped) return { stop: unscoped };
+    const named = `{ name: ${JSON.stringify(text)}, exact: true }`;
+    const scope = `page.locator(${JSON.stringify(GROUP_SCOPE)}).and(page.getByRole('group', ${named}).or(page.getByRole('radiogroup', ${named})))`;
+    return scopeGuard(index, scope, GROUP_SCOPE, 'groups', target, depth, inner);
+  }
+  return { stop: unscoped };
+}
+
 
 export function buildReplayScript(path) {
   const normalized = normalizeReplayPath(path);
@@ -205,12 +365,20 @@ export function buildReplayScript(path) {
   if (normalized.steps[0].action.action !== 'navigate') {
     body.push(`  await page.goto(${JSON.stringify(normalized.steps[0].before.url)});`);
   }
-  for (const { action, target } of normalized.steps) {
+  let stoppedStep = null;
+  for (const [index, { action, target }] of normalized.steps.entries()) {
     if (action.action === 'navigate') {
       body.push(`  await page.goto(${JSON.stringify(action.url)});`);
       continue;
     }
-    const locator = `page.getByRole(${JSON.stringify(target.role)}, { name: ${JSON.stringify(target.name)} })`;
+    const located = replayLocator(target, index);
+    if (located.stop) {
+      stoppedStep = { step: index, role: target.role, name: target.name };
+      body.push(`  ${located.stop};`);
+      break;
+    }
+    if (located.prelude) body.push(...located.prelude);
+    const locator = located.expr;
     if (action.action === 'type') {
       const method = action.append ? `pressSequentially(${action.inputSlot})` : `fill(${action.inputSlot})`;
       body.push(`  await ${locator}.${method};`);
@@ -224,10 +392,21 @@ export function buildReplayScript(path) {
   const params = slots.length ? 'page, inputs = {}' : 'page';
   return [
     ...SCRIPT_LIMIT_NOTES.map((line) => '// ' + line),
+    ...(stoppedStep ? [`// Replay step ${stoppedStep.step}에서 멈춥니다(role: ${stoppedStep.role.replace(/[\r\n\u2028\u2029]+/g, ' ')}, name: ${stoppedStep.name.replace(/[\r\n\u2028\u2029]+/g, ' ')}). 이후 단계는 포함되지 않았습니다.`] : []),
     '',
     `export async function replayActions(${params}) {`,
     ...body,
     '}',
     '',
   ].join('\n');
+}
+
+export function replayScriptStoppedStep(path) {
+  const normalized = normalizeReplayPath(path);
+  if (!normalized) return null;
+  for (const [index, { action, target }] of normalized.steps.entries()) {
+    if (action.action === 'navigate') continue;
+    if (replayLocator(target, index).stop) return { step: index, role: target.role, name: target.name };
+  }
+  return null;
 }
