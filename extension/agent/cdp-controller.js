@@ -607,7 +607,8 @@ export function formatExtractedTable(raw, { format = 'tsv', maxRows, maxLength, 
     : `rows=0 of ${paging.total}`;
   const coverage = raw.table?.coverage;
   const declared = coverage?.declaredRows ?? null;
-  const renderedOnly = Boolean(coverage?.renderedOnly);
+  const unknownTotal = coverage?.unknownTotal === true;
+  const renderedOnly = Boolean(coverage?.renderedOnly) || unknownTotal;
   const pageIndices = coverage ? coverage.rowIndices.slice(sliced.offset, sliced.offset + sliced.count).filter((index) => index != null) : [];
   const rowindex = pageIndices.length
     ? ` rowindex=${pageIndices.reduce((min, index) => Math.min(min, index), Infinity)}-${pageIndices.reduce((max, index) => Math.max(max, index), 0)}`
@@ -618,6 +619,7 @@ export function formatExtractedTable(raw, { format = 'tsv', maxRows, maxLength, 
     ? (coverage.missingRows ? 'rendered_rows_and_columns_only' : 'rendered_columns_only')
     : 'rendered_rows_only';
   const coverageText = renderedOnly ? ` coverage=rendered_only warning=${warning}` : '';
+  const unknownText = unknownTotal ? ' total=unconfirmed' : '';
   const nextCursor = truncated ? `${end}.${paging.digest}` : '';
   const tail = nextCursor ? `cursor=${nextCursor}` : (renderedOnly ? 'rendered_only' : 'end');
   const cellClip = sliced.clipped || raw.table?.bounded ? ' clipped=cells' : '';
@@ -629,7 +631,7 @@ export function formatExtractedTable(raw, { format = 'tsv', maxRows, maxLength, 
   const source = raw.frame ? (frameUrl ? `frame ${frameUrl}` : 'frame') : raw.source;
   return {
     ok: true,
-    detail: `source=${source} format=${kind} ${range}${declaredText}${rowindex}${declaredColumnsText}${coverageText}${cellClip}${columnClip}${headersToken} ${tail}\n${sliced.content}`,
+    detail: `source=${source} format=${kind} ${range}${declaredText}${rowindex}${declaredColumnsText}${coverageText}${unknownText}${cellClip}${columnClip}${headersToken} ${tail}\n${sliced.content}`,
     download: {
       format: kind,
       exact: !renderedOnly && !clipped,
