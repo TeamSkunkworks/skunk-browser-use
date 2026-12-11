@@ -381,3 +381,38 @@ test('query accounting events do not change the first-attempt latency table', as
   assert.equal(after.steps, 1);
   assert.equal(formatSummary(after), formatSummary(before));
 });
+
+test('records agy backend in new support logs and keeps legacy lines without backend as N/A', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-agy-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'dev.jsonl');
+  const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_LOG: file };
+  devLog('fixture', 'PRIVATE_CONTENT', {
+    requestId: 'agy-q', kind: 'query.start', data: { phase: 'action' }, step: 1, runId: 'run', toConsole: false,
+  }, env);
+  devLog('fixture', 'PRIVATE_CONTENT', {
+    requestId: 'agy-q', kind: 'query.attempt', data: { revives: 0, success: true },
+    step: 1, attempt: 1, runId: 'run', backend: 'agy', model: 'gemini-3-flash',
+    usage: { totalTokens: 15, totalInputTokens: 15, inputTokens: 15, cacheWriteTokens: 0, outputTokens: 0, thinkingTokens: 0 },
+    toConsole: false,
+  }, env);
+  devLog('fixture', 'PRIVATE_CONTENT', {
+    requestId: 'agy-q', kind: 'query.result', data: { success: true }, step: 1, runId: 'run', toConsole: false,
+  }, env);
+  await flushDevLog();
+
+  fs.appendFileSync(file, [
+    JSON.stringify({ ts: new Date().toISOString(), runId: 'run', step: 2, attempt: null, kind: 'query.start', requestId: 'legacy-q', data: { phase: 'action' } }),
+    JSON.stringify({
+      ts: new Date().toISOString(), runId: 'run', step: 2, attempt: 1, kind: 'query.attempt', requestId: 'legacy-q',
+      model: 'gemini-3-flash', data: { revives: 0, success: true },
+      usage: { totalTokens: 25, totalInputTokens: 25, inputTokens: 25, cacheWriteTokens: 0, outputTokens: 0, thinkingTokens: 0 },
+    }),
+    JSON.stringify({ ts: new Date().toISOString(), runId: 'run', step: 2, attempt: null, kind: 'query.result', requestId: 'legacy-q', data: { success: true } }),
+  ].join('\n') + '\n');
+
+  const output = execFileSync(process.execPath, [script, file, '--run-usage'], { encoding: 'utf8' });
+  assert.match(output, /^"run" \| agy \| gemini-3-flash \| 1 \| 15 \(1\/1\)/m);
+  assert.match(output, /^"run" \| N\/A \| gemini-3-flash \| 1 \| 25 \(1\/1\)/m);
+  assert.doesNotMatch(output, /PRIVATE_CONTENT/);
+});
