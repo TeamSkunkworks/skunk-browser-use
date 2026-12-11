@@ -240,8 +240,10 @@ export function formatObservation(snapshot) {
 
 export function formatRunResult(reply) {
   const metrics = reply?.metrics || {};
+  const ok = Boolean(reply?.ok);
   const result = {
-    ok: Boolean(reply?.ok),
+    ok,
+    outcome: typeof reply?.outcome === 'string' && reply.outcome ? reply.outcome : ok ? 'done' : 'error',
     text: reply?.text || '',
     steps: Number(metrics.steps) || 0,
     durationMs: Number(metrics.durationMs) || 0,
