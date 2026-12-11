@@ -393,7 +393,6 @@ export function buildExtractTableScript(ref, options = {}) {
     const bodySnaps = [];
     let headerOpen = true;
     let bodyCount = 0;
-    const windowEnd = START + ROW_CAP;
     const evictCacheEntry = (entry) => {
       if (!entry) return;
       clearTimeout(entry.timer);
@@ -480,7 +479,7 @@ export function buildExtractTableScript(ref, options = {}) {
       const shownTexts = new Map();
       const shownOf = (entry) => {
         if (!entry) return null;
-        if (entry.rendered || !entry.node) return entry;
+        if (!entry.node) return entry;
         let shown = shownTexts.get(entry);
         if (!shown) {
           const rendered = cellText(entry.node, true);
@@ -599,7 +598,6 @@ export function buildExtractTableScript(ref, options = {}) {
       const isHeader = cells.length > 0 && cells.every(isHeaderCell);
       const asHeader = headerOpen && isHeader;
       const bodyIndex = bodyCount;
-      const showSpan = (rowSpan) => asHeader || (bodyIndex < windowEnd && bodyIndex + rowSpan > START);
       const startColumn = Number(row.getAttribute('aria-colindex'));
       let col = Number.isInteger(startColumn) && startColumn >= 1 ? startColumn - 1 : 0;
       for (const cell of cells) {
@@ -629,8 +627,7 @@ export function buildExtractTableScript(ref, options = {}) {
         if (colSpan < rawColSpan) columnsBounded = true;
         if (colSpan < 1 || rowSpan < 1) continue;
         const keyed = cellText(cell, false);
-        const shown = showSpan(rawRowSpan) ? cellText(cell, true) : null;
-        const entry = { id: r + ':' + col, text: shown ? shown.text : keyed.text, clipped: Boolean(shown && shown.clipped), node: cell, rendered: Boolean(shown) };
+        const entry = { id: r + ':' + col, text: keyed.text, clipped: false, node: cell, rendered: false };
         cachePlacements += 1;
         mix(entry.id);
         mix(rowSpan);
