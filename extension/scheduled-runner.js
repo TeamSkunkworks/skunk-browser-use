@@ -244,7 +244,13 @@ export function createScheduledRunner({
       onAccepted(shortcut);
       reply({ accepted: true });
     };
-    const markStarted = () => onStarted(shortcut);
+    const markStarted = async () => {
+      const result = await onStarted(shortcut);
+      if (result === null) {
+        throw Object.assign(new Error('예약 설정이 바뀌어 실행을 시작하지 않았습니다.'), { outcome: 'stopped' });
+      }
+      return result;
+    };
     const finish = async (outcome) => {
       if (finished) return;
       finished = true;
