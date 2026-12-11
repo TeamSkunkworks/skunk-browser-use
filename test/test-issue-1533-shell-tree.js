@@ -46,6 +46,7 @@ function installWindowsSpawn(t) {
   let listingFails = false;
   let parentExited = true;
   let lastShell = null;
+  let extraRows = [];
   const originalKill = process.kill;
   function deleteSubtree(pid) {
     const queue = [pid];
@@ -70,6 +71,7 @@ function installWindowsSpawn(t) {
     listingFails = false;
     parentExited = !parentAlive;
     lastShell = null;
+    extraRows = [];
     killEffect = deleteSubtree;
     killCode = 0;
     killDone = Promise.resolve();
@@ -113,7 +115,8 @@ function installWindowsSpawn(t) {
           return;
         }
         const now = Date.now();
-        const text = ROWS.filter((row) => alive.has(row.pid))
+        const rows = [...ROWS, ...extraRows];
+        const text = rows.filter((row) => alive.has(row.pid))
           .map((row) => `${row.pid}\t${row.parentPid}\t${row.name}\t${new Date(now + row.offsetMs).toISOString()}`)
           .join('\n') + '\n';
         proc.stdout.emit('data', Buffer.from(text, 'utf8'));
@@ -156,6 +159,10 @@ function installWindowsSpawn(t) {
     remove(pid) { alive.delete(pid); },
     setKillEffect(effect) { killEffect = effect; },
     setListingFails(value) { listingFails = value; },
+    addListingRow(row) {
+      extraRows.push(row);
+      alive.add(row.pid);
+    },
   };
 }
 
@@ -326,6 +333,53 @@ test('Windows stop and timeout succeed on taskkill success codes, a live parent,
   await fake.spawned;
   emptyController.abort();
   await assert.rejects(emptyStopped, { message: 'Operation aborted by user' });
+  assert.deepEqual(fake.calls, []);
+});
+
+test('Windows process listing failures include the failure reason in diagnostic output', async (t) => {
+  if (process.platform !== 'win32') {
+    t.skip();
+    return;
+  }
+  const fake = installWindowsSpawn(t);
+  const warnings = [];
+  t.mock.method(console, 'warn', (message) => { warnings.push(String(message)); });
+  fake.reset({ parentAlive: false });
+  fake.setListingFails(true);
+  const controller = new AbortController();
+  const stopped = runLocalAction(
+    { action: 'shell', command: 'ping', timeoutMs: 30000 },
+    { scope: 'full', signal: controller.signal },
+  );
+  await fake.spawned;
+  controller.abort();
+  await assertUnconfirmed(stopped);
+  assert.ok(warnings.some((message) => (
+    message.includes('Windows process listing failed') && message.includes('PowerShell exited with code 1')
+  )));
+});
+
+test('Windows cleanup refuses to kill children when the root pid has been reused', async (t) => {
+  if (process.platform !== 'win32') {
+    t.skip();
+    return;
+  }
+  const fake = installWindowsSpawn(t);
+  fake.reset({ parentAlive: false });
+  fake.addListingRow({
+    pid: PARENT_PID,
+    parentPid: UNRELATED_PID,
+    name: 'unrelated.exe',
+    offsetMs: 100,
+  });
+  const controller = new AbortController();
+  const stopped = runLocalAction(
+    { action: 'shell', command: 'ping', timeoutMs: 30000 },
+    { scope: 'full', signal: controller.signal },
+  );
+  await fake.spawned;
+  controller.abort();
+  await assertUnconfirmed(stopped);
   assert.deepEqual(fake.calls, []);
 });
 

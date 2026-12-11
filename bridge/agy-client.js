@@ -252,9 +252,29 @@ async function taskkillConfirmed(pid) {
   return waitForProcessGone(pid);
 }
 
+function firstLine(text) {
+  return String(text ?? '').trim().split(/\r?\n/).map((line) => line.trim()).find(Boolean) ?? '';
+}
+
 export function listWindowsProcesses() {
   if (process.platform !== 'win32') return Promise.resolve(null);
   return new Promise((resolve) => {
+    let output = '';
+    let stderrOutput = '';
+    let overflowed = false;
+    let finished = false;
+    const finish = (value) => {
+      if (finished) return;
+      finished = true;
+      resolve(value);
+    };
+    const fail = (reason) => {
+      if (finished) return;
+      const stderrLine = firstLine(stderrOutput);
+      const detail = [reason, stderrLine].filter(Boolean).join(': ');
+      console.warn(`[Bridge] Windows process listing failed${detail ? `: ${detail}` : ''}`);
+      finish(null);
+    };
     let child;
     try {
       child = spawn(powershellPath(), [
@@ -267,33 +287,35 @@ export function listWindowsProcesses() {
         stdio: ['ignore', 'pipe', 'pipe'],
         timeout: WINDOWS_PROCESS_LIST_TIMEOUT_MS,
       });
-    } catch {
-      resolve(null);
+    } catch (err) {
+      fail(err?.message || String(err));
       return;
     }
-    let output = '';
-    let overflowed = false;
-    let finished = false;
-    const finish = (value) => {
-      if (finished) return;
-      finished = true;
-      resolve(value);
-    };
     child.stdout?.setEncoding?.('utf8');
     child.stdout?.on('data', (chunk) => {
       if (overflowed) return;
-      if (output.length + chunk.length > WINDOWS_PROCESS_LIST_MAX_BYTES) {
+      const incoming = String(chunk);
+      if (Buffer.byteLength(output) + Buffer.byteLength(incoming) > WINDOWS_PROCESS_LIST_MAX_BYTES) {
         overflowed = true;
         output = '';
         return;
       }
-      output += chunk;
+      output += incoming;
     });
-    child.stderr?.on('data', () => {});
-    child.on('error', () => finish(null));
-    child.on('close', (code) => {
-      if (code !== 0 || overflowed) {
-        finish(null);
+    child.stderr?.setEncoding?.('utf8');
+    child.stderr?.on('data', (chunk) => {
+      if (stderrOutput.length >= 4096) return;
+      stderrOutput += String(chunk).slice(0, 4096 - stderrOutput.length);
+    });
+    child.on('error', (err) => fail(err?.message || String(err)));
+    child.on('close', (code, signal) => {
+      if (overflowed) {
+        fail(`output exceeded ${WINDOWS_PROCESS_LIST_MAX_BYTES}`);
+        return;
+      }
+      if (code !== 0) {
+        const terminated = signal ? ` (${signal})` : '';
+        fail(`PowerShell exited with code ${code ?? 'unknown'}${terminated}`);
         return;
       }
       const processes = [];

@@ -517,6 +517,7 @@ async function killShell(child, spawnedAt) {
   const parentConfirmed = parentExited ? true : await killProcessTree(child) === true;
   const processes = await listWindowsProcesses();
   if (!processes) return false;
+  if (processes.some((proc) => proc.pid === rootPid)) return false;
   const targets = shellDescendants(processes, rootPid, spawnedAt)
     .filter((proc) => !SHELL_INFRASTRUCTURE_NAMES.has(proc.name.toLowerCase()));
   if (targets.length > 0) {
@@ -746,7 +747,7 @@ async function runShell(action, signal) {
           closePipes();
           takeCaptures(true);
           finish(reject, new Error(confirmed ? 'Operation aborted by user' : cleanupFailureMessage()));
-        }, (err) => finish(reject, err));
+        }).catch((err) => finish(reject, err));
       };
       timer = setTimeout(() => {
         if (signal?.aborted) {
@@ -764,7 +765,7 @@ async function runShell(action, signal) {
             return;
           }
           finish(resolve, formatShellResult({ code: null, stdout, stderr, stdoutLength, stderrLength, stdoutCp949, stderrCp949, timedOut, timeoutMs }));
-        }, (err) => finish(reject, err));
+        }).catch((err) => finish(reject, err));
       }, timeoutMs);
       signal?.addEventListener('abort', abort, { once: true });
       if (signal?.aborted) abort();
