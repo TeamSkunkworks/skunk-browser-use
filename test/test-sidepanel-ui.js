@@ -4900,6 +4900,54 @@ run('단축키 일괄 실행: 모드와 반복 변수를 바꿔도 변수별 입
   });
 });
 
+run('언어: 다른 패널이 언어를 바꿔도 작성 중인 단축어 변수와 일괄 모드, 포커스를 유지한다', () =>
+  openSidepanel({
+    storage: {
+      savedShortcuts: [{ id: 's1', command: '/compare', title: '비교', prompt: '{{left}}와 {{right}} 비교' }],
+    },
+  }, async (page) => {
+    await waitForReady(page);
+    await page.fill('#promptInput', '/comp');
+    await page.waitForSelector('#slashPopup:not(.hidden)');
+    await page.press('#promptInput', 'Enter');
+    const left = page.locator('.slash-fill [data-slot="left"]');
+    const right = page.locator('.slash-fill [data-slot="right"]');
+    const batch = page.locator('.slash-fill-batch-check');
+    const slot = page.locator('.slash-fill-slot-select');
+    await left.fill('왼쪽');
+    await right.fill('오른쪽');
+    await batch.check();
+    await left.fill('첫 행\n둘째 행');
+    await slot.selectOption('right');
+    assert.strictEqual(await left.inputValue(), '왼쪽');
+    await right.fill('다른 첫 행\n다른 둘째 행');
+    await right.evaluate((element) => {
+      element.focus();
+      element.setSelectionRange(2, 4);
+    });
+
+    await page.evaluate(() => chrome.storage.onChanged.emit({ uiLocale: { newValue: 'en' } }, 'local'));
+    await waitForText(page, '#slashPopupLabel', 'Fill placeholders · /compare');
+
+    assert.strictEqual(await isHidden(page, 'slashPopup'), false);
+    assert.strictEqual(await batch.isChecked(), true);
+    assert.strictEqual(await slot.inputValue(), 'right');
+    assert.strictEqual(await left.inputValue(), '왼쪽');
+    assert.strictEqual(await right.inputValue(), '다른 첫 행\n다른 둘째 행');
+    assert.strictEqual(await page.evaluate(() => document.activeElement.dataset.slot), 'right');
+    assert.strictEqual(await page.evaluate(() => document.activeElement.tagName), 'TEXTAREA');
+    assert.strictEqual(await page.evaluate(() => document.activeElement.selectionStart), 2);
+    assert.strictEqual(await page.evaluate(() => document.activeElement.selectionEnd), 4);
+    assert.strictEqual(await page.textContent('.slash-fill-toggle span'), 'Multi-line input (batch)');
+    assert.strictEqual(await slot.getAttribute('aria-label'), 'Placeholder to repeat');
+    assert.strictEqual(await left.getAttribute('placeholder'), 'Enter a value');
+    assert.strictEqual(await right.getAttribute('placeholder'), 'Enter one value per line (max 50)');
+    assert.strictEqual(await page.textContent('.slash-fill-actions .btn-secondary'), 'Cancel');
+    assert.strictEqual(await page.textContent('.slash-fill button[type="submit"]'), 'Run batch');
+    assert.strictEqual(await page.getAttribute('#slashPopupList', 'aria-label'), 'Fill placeholders · /compare');
+  }),
+);
+
 run('단축키 일괄 실행: 여러 줄 입력 모드에서 50행 제한과 confirmRiskyActions 경고를 표시하고, 행 실패 시 계속 진행하며 부모·자식 기록을 저장한다', () => {
   const received = [];
   return openSidepanel({
