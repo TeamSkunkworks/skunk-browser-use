@@ -771,7 +771,10 @@ async function runShell(action, signal) {
       if (signal?.aborted) abort();
       child.stdout.on('data', (chunk) => stdoutCapture.push(chunk));
       child.stderr.on('data', (chunk) => stderrCapture.push(chunk));
-      child.on('error', (err) => finish(reject, err));
+      child.on('error', (err) => {
+        if (settled || stopping) return;
+        finish(reject, err);
+      });
       child.on('close', (code) => {
         if (settled || stopping) return;
         takeCaptures(false);

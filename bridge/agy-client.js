@@ -298,6 +298,7 @@ export function listWindowsProcesses() {
       if (Buffer.byteLength(output) + Buffer.byteLength(incoming) > WINDOWS_PROCESS_LIST_MAX_BYTES) {
         overflowed = true;
         output = '';
+        try { child.kill(); } catch {}
         return;
       }
       output += incoming;
