@@ -9,6 +9,10 @@ const numeric = (value) => typeof value === 'number' && Number.isFinite(value) &
 const tokenKeys = ['tokens', 'inputTokens', 'uncachedInputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'totalInputTokens', 'outputTokens', 'totalTokens'];
 const usageMetricKeys = ['uncachedInputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'totalInputTokens', 'outputTokens', 'tokens', 'totalTokens'];
 
+export function estimatedModelTurns(step) {
+  return Math.max(step?.rejected || 0, step?.retries || 0) + (step?.action ? 1 : 0);
+}
+
 export function statistics(values) {
   const sorted = values.filter(numeric).sort((a, b) => a - b);
   const n = sorted.length;
@@ -125,7 +129,7 @@ export async function summarize(lines, { since = -Infinity, cumulativeUsage = fa
         } else excluded++;
       }
       if (step.preamble) turns = 0;
-      if (turns !== null) turns += Math.max(step.rejected || 0, step.retries || 0) + (step.action ? 1 : 0);
+      if (turns !== null) turns += estimatedModelTurns(step);
       previous = step;
     }
     if (conversation) carriedTurns.set(conversation, turns);
