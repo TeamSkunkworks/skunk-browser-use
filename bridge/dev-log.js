@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import { spawn } from 'child_process';
+import { bridgeRevision, MESSAGE_CONTRACT_ID } from './build-identity.js';
 
 const UNSAFE_CONTROL_CHARS = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g;
 const DEV_LOG_MAX_BYTES_DEFAULT = 20 * 1024 * 1024;
@@ -47,8 +48,6 @@ const KNOWN_ERROR_TYPES = new Set([
   'agent_previous_process_pending',
   'agent_request_failed',
 ]);
-const PACKAGE_JSON = new URL('../package.json', import.meta.url);
-const MANIFEST_JSON = new URL('../extension/manifest.json', import.meta.url);
 
 const seenPreambles = new Set();
 const verifiedRawInodes = new Set();
@@ -253,20 +252,11 @@ function resolveErrorType(context, body) {
   return classifySupportError(reason) || classifySupportError(body) || 'unclassified';
 }
 
-function readVersion(url) {
-  try {
-    const parsed = JSON.parse(fs.readFileSync(url, 'utf8'));
-    return typeof parsed.version === 'string' && parsed.version.length <= 40 ? parsed.version : null;
-  } catch {
-    return null;
-  }
-}
-
 function logVersions() {
   if (!cachedVersions) {
     cachedVersions = {
-      bridge: readVersion(PACKAGE_JSON),
-      extension: readVersion(MANIFEST_JSON),
+      bridge: bridgeRevision(),
+      contract: MESSAGE_CONTRACT_ID,
       node: process.version,
     };
   }

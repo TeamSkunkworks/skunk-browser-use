@@ -9,7 +9,7 @@ import { summarizeThread } from '../extension/run-history.js';
 
 const LOCAL_TOKEN = 'local-token-value';
 const EXTENSION_ID = 'abcdefghijklmnopabcdefghijklmnop';
-const ROW_KEYS = ['bridge', 'token', 'agyPath', 'agyLogin', 'usage', 'budget'];
+const ROW_KEYS = ['bridge', 'build', 'token', 'agyPath', 'agyLogin', 'usage', 'budget'];
 
 function bridge({ connected = true, connectError = null, token = LOCAL_TOKEN } = {}) {
   const client = {
@@ -186,6 +186,7 @@ test('reports all six checks in order when the bridge is connected and agy is re
   assert.deepEqual(rows.map((row) => row.key), ROW_KEYS);
   assert.deepEqual(Object.fromEntries(rows.map((row) => [row.key, row.state])), {
     bridge: 'ok',
+    build: 'warn',
     token: 'ok',
     agyPath: 'ok',
     agyLogin: 'ok',

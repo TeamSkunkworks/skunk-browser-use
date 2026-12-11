@@ -1,4 +1,5 @@
-import { t } from './i18n.js';
+import { getLocale, t } from './i18n.js';
+import { extensionRevision, MESSAGE_CONTRACT_ID } from './build-identity.js';
 import { formatTokenCount } from './agent/run-metrics.js';
 import { outcomeLabel } from './run-history.js';
 import { agentCliName, agentCliPathEnv } from './agent-backend.js';
@@ -131,6 +132,78 @@ function budgetRow({ status, manual }, tokenBudget) {
   if (used >= tokenBudget * BUDGET_WARN_RATIO) return row('budget', 'warn', value, t('diag.budget.nearGuidance'));
   return row('budget', 'ok', value);
 }
+const SAFE_REVISION = /^[a-f0-9]{12}$/;
+
+function buildCopy(english) {
+  if (english) {
+    return {
+      label: 'Build',
+      unknown: 'unknown',
+      value: (extensionBuild, bridgeBuild) => `extension ${extensionBuild} · bridge ${bridgeBuild}`,
+      contractMismatch: 'The message contract does not match, so the two sides cannot talk. Install the same build, then reload the extension and restart the bridge.',
+      unknownBridge: 'The bridge build could not be read. Restart the bridge.',
+      extensionStale: 'The loaded extension does not match the sources the bridge has. Reload the extension.',
+      bridgeStale: 'The running bridge does not match the bridge sources on disk. Restart the bridge.',
+      bothStale: 'The extension and the bridge are both behind their sources. Reload the extension and restart the bridge.',
+    };
+  }
+  return {
+    label: '빌드',
+    unknown: '알 수 없음',
+    value: (extensionBuild, bridgeBuild) => `확장 프로그램 ${extensionBuild} · 브리지 ${bridgeBuild}`,
+    contractMismatch: '메시지 계약이 맞지 않아 서로 통신할 수 없습니다. 같은 설치로 맞춘 다음 확장 프로그램을 새로고침하고 브리지를 다시 시작하세요.',
+    unknownBridge: '브리지 빌드를 확인하지 못했습니다. 브리지를 다시 시작하세요.',
+    extensionStale: '불러온 확장 프로그램이 브리지가 가진 소스와 다릅니다. 확장 프로그램을 새로고침하세요.',
+    bridgeStale: '실행 중인 브리지가 디스크의 브리지 소스와 다릅니다. 브리지를 다시 시작하세요.',
+    bothStale: '확장 프로그램과 브리지가 모두 소스보다 이전입니다. 확장 프로그램을 새로고침하고 브리지를 다시 시작하세요.',
+  };
+}
+
+function shownRevision(value, unknown) {
+  return typeof value === 'string' && SAFE_REVISION.test(value) ? value : unknown;
+}
+
+export async function buildIdentityRow(status) {
+  const copy = buildCopy(getLocale() === 'en');
+  let loaded = null;
+  try {
+    loaded = await extensionRevision();
+  } catch {
+    loaded = null;
+  }
+  const extensionShown = shownRevision(loaded, copy.unknown);
+  const bridgeShown = shownRevision(status?.bridgeRevision, copy.unknown);
+  const remoteContract = status?.messageContract;
+  const contractMismatch = typeof remoteContract === 'string' && remoteContract !== MESSAGE_CONTRACT_ID;
+  const extensionStale = SAFE_REVISION.test(loaded)
+    && SAFE_REVISION.test(status?.extensionSourceRevision)
+    && status.extensionSourceRevision !== loaded;
+  const bridgeStale = SAFE_REVISION.test(status?.bridgeRevision)
+    && SAFE_REVISION.test(status?.bridgeSourceRevision)
+    && status.bridgeSourceRevision !== status.bridgeRevision;
+  let state = 'ok';
+  let guidance = '';
+  if (contractMismatch) {
+    state = 'fail';
+    guidance = copy.contractMismatch;
+  } else if (bridgeShown === copy.unknown || typeof remoteContract !== 'string') {
+    state = 'warn';
+    guidance = copy.unknownBridge;
+  } else if (extensionStale || bridgeStale) {
+    state = 'warn';
+    guidance = extensionStale && bridgeStale
+      ? copy.bothStale
+      : extensionStale ? copy.extensionStale : copy.bridgeStale;
+  }
+  return {
+    key: 'build',
+    label: copy.label,
+    state,
+    value: copy.value(extensionShown, bridgeShown),
+    guidance,
+  };
+}
+
 
 export async function runConnectionDiagnostics({
   bridgeClient,
@@ -152,10 +225,12 @@ export async function runConnectionDiagnostics({
     tokenStatus(bridgeClient, fetchBridgeToken, connected),
     readRuns(historyStore),
   ]);
+  const identity = await buildIdentityRow(connected ? status : undefined);
   return {
     connected,
     rows: () => [
       bridgeRow(connected, extensionId),
+      identity,
       row('token', tokenState, t(tokenValueKey), tokenGuidanceKey ? t(tokenGuidanceKey) : ''),
       connected ? cliPathRow(status, params) : skippedRow('agyPath', params),
       connected ? cliLoginRow(status, params) : skippedRow('agyLogin', params),
