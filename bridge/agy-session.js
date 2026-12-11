@@ -974,9 +974,14 @@ export class AgySession extends AgentSession {
         reject(new AgySessionError('agy session ended'));
         return;
       }
-      this.logPrompt(parts, meta);
       const line = JSON.stringify({ event: 'user', message: { content: prompt } }) + '\n';
-      stdin.write(line, (err) => (err ? reject(err) : resolve()));
+      stdin.write(line, (err) => {
+        if (err) reject(err);
+        else {
+          this.logPrompt(parts, meta);
+          resolve();
+        }
+      });
     });
   }
 
