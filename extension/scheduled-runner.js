@@ -84,11 +84,13 @@ export async function runDueScheduleItems(dueList, {
     claimed.push({ item, key });
   }
   for (const { item, key } of claimed) {
-    started.push(Promise.resolve()
+    const startedWatch = Promise.resolve()
       .then(() => checkNotificationWatch(item))
       .finally(() => {
         inflightWatches.delete(key);
-      }));
+      });
+    startedWatch.catch(() => {});
+    started.push(startedWatch);
   }
   for (const item of dueList) {
     if (isNotificationWatch(item)) continue;
@@ -240,6 +242,7 @@ export function createScheduledRunner({
   createWatchTab,
   unregisterWatchTab,
   readWatchedText,
+  watchTimeoutMs,
   reloadStoredShortcut,
   tabs = globalThis.chrome?.tabs,
   downloadBlob,
@@ -417,6 +420,7 @@ export function createScheduledRunner({
           selector: watch.selector,
           tabs,
           readText: readWatchedText,
+          timeoutMs: watchTimeoutMs,
           createTab: createWatchTab ? (url) => createWatchTab(url, tabId) : undefined,
           onTabRemoved: unregisterWatchTab ? (watchTabId) => unregisterWatchTab(watchTabId, tabId) : undefined,
         });

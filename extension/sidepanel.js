@@ -504,7 +504,7 @@ const scheduledRunner = createScheduledRunner({
   unregisterWatchTab: (watchTabId) => chrome.runtime.sendMessage({
     type: 'UNREGISTER_SCHEDULED_WATCH_TAB', watchTabId,
   }).catch(() => {}),
-  readWatchedText: (tabId, selector) => cdpController.withSession(tabId, (target) => cdpController.evaluate(target, watchTextExpression(selector))),
+  readWatchedText: (tabId, selector, { signal } = {}) => cdpController.withSession(tabId, (target) => cdpController.evaluate(target, watchTextExpression(selector), { signal })),
   reloadStoredShortcut: async (shortcutId) => {
     const shortcuts = await scheduler.getShortcuts();
     return shortcuts.find((item) => (item.id || item.command || item.prompt) === shortcutId) ?? null;

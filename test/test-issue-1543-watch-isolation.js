@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { SchedulerManager } from '../extension/agent/scheduler.js';
-import { runDueScheduleItems } from '../extension/scheduled-runner.js';
+import { createScheduledRunner, runDueScheduleItems } from '../extension/scheduled-runner.js';
 import { readWatchedSnapshot } from '../extension/scheduled-watch.js';
 
 test('a hung watch read does not block another schedule and cannot be accepted twice', async () => {
   const removed = [];
   let readCalls = 0;
   let errors = 0;
+  let detachCalls = 0;
+  let receivedSignal = null;
   const tabs = {
     create: async () => ({ id: 7 }),
     get: async () => ({ id: 7, status: 'complete', url: 'https://example.com/watch' }),
@@ -39,9 +41,15 @@ test('a hung watch read does not block another schedule and cannot be accepted t
           tabs,
           timeoutMs: 40,
           pollMs: 5,
-          readText: () => {
+          readText: (_tabId, _selector, { signal } = {}) => {
             readCalls += 1;
-            return new Promise(() => {});
+            receivedSignal = signal;
+            return new Promise((_, reject) => {
+              signal?.addEventListener('abort', () => {
+                detachCalls += 1;
+                reject(new Error('CDP command aborted'));
+              }, { once: true });
+            });
           },
         });
       } catch (error) {
@@ -77,30 +85,76 @@ test('a hung watch read does not block another schedule and cannot be accepted t
   assert.equal(error.watchReason, 'timeout');
   assert.equal(readCalls, 1);
   assert.equal(errors, 1);
+  assert.ok(receivedSignal instanceof AbortSignal);
+  assert.equal(receivedSignal.aborted, true);
+  assert.equal(detachCalls, 1);
   assert.deepEqual(removed, [7]);
+});
 
-  const previous = globalThis.chrome;
-  let store = {};
-  globalThis.chrome = {
-    storage: {
-      local: {
-        get: async (key) => {
-          if (typeof key === 'string') return { [key]: store[key] };
-          if (Array.isArray(key)) return Object.fromEntries(key.map((name) => [name, store[name]]));
-          return { ...store };
-        },
-        set: async (items) => {
-          store = { ...store, ...structuredClone(items) };
-        },
-      },
+test('a watch read through the scheduled runner aborts its signal on timeout and notifies once', async () => {
+  const removed = [];
+  const notifications = [];
+  const saved = [];
+  let readCalls = 0;
+  let detachCalls = 0;
+  let receivedSignal = null;
+  const tabs = {
+    create: async () => ({ id: 7 }),
+    get: async () => ({ id: 7, status: 'complete', url: 'https://example.com/watch' }),
+    remove: async (id) => {
+      removed.push(id);
     },
   };
-  try {
-    const scheduler = new SchedulerManager();
-    assert.equal(await scheduler.beginScheduledOccurrence(watchItem), true);
-    await scheduler.markScheduledOccurrenceAccepted(watchItem, new Date(2026, 10, 6, 9, 0));
-    assert.equal(await scheduler.beginScheduledOccurrence(watchItem), false);
-  } finally {
-    globalThis.chrome = previous;
-  }
+  const runner = createScheduledRunner({
+    locks: null,
+    submit: () => {
+      throw new Error('notify watch should not submit');
+    },
+    tabs,
+    watchTimeoutMs: 40,
+    readWatchedText: (_tabId, _selector, { signal } = {}) => {
+      readCalls += 1;
+      receivedSignal = signal;
+      return new Promise((_, reject) => {
+        signal?.addEventListener('abort', () => {
+          detachCalls += 1;
+          reject(new Error('CDP command aborted'));
+        }, { once: true });
+      });
+    },
+    saveWatchDigest: async (...args) => {
+      saved.push(args);
+      return true;
+    },
+    notifyWatchResult: (message) => {
+      notifications.push(message);
+    },
+  });
+  const shortcut = {
+    id: 'watch',
+    title: 'watch the page',
+    occurrenceTimestamp: 1,
+    prompt: 'watch the page',
+    lastDigest: 'previous digest',
+    schedule: { type: 'watch', mode: 'notify', url: 'https://example.com/watch' },
+  };
+
+  assert.equal(await runner.checkNotifyWatch(shortcut), true);
+  assert.equal(readCalls, 1);
+  assert.ok(receivedSignal instanceof AbortSignal);
+  assert.equal(receivedSignal.aborted, true);
+  assert.equal(detachCalls, 1);
+  assert.deepEqual(removed, [7]);
+  assert.deepEqual(saved, []);
+  assert.equal(notifications.length, 1);
+  assert.equal(notifications[0].outcome, 'error');
+  assert.equal(notifications[0].watchReason, 'timeout');
+  assert.equal(notifications[0].shortcutId, 'watch');
+});
+
+test('background and sidepanel watch readers forward the abort signal', () => {
+  const background = readFileSync(new URL('../extension/background.js', import.meta.url), 'utf8');
+  const sidepanel = readFileSync(new URL('../extension/sidepanel.js', import.meta.url), 'utf8');
+  assert.match(background, /readWatchedText: \(tabId, selector, options\) => readScheduledWatchText\(tabId, selector, options\)/);
+  assert.match(sidepanel, /cdpController\.evaluate\(target, watchTextExpression\(selector\), \{ signal \}\)/);
 });

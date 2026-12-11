@@ -37,7 +37,7 @@ const scheduledWatchRunner = createScheduledRunner({
   submit: () => { throw new Error('알림 전용 페이지 감시는 목표를 실행하지 않습니다.'); },
   validateOccurrence: (shortcut) => scheduler.validateScheduledOccurrence(shortcut),
   saveWatchDigest: (shortcutId, digest, watch) => scheduler.saveWatchDigest(shortcutId, digest, watch),
-  readWatchedText: (tabId, selector) => readScheduledWatchText(tabId, selector),
+  readWatchedText: (tabId, selector, options) => readScheduledWatchText(tabId, selector, options),
   tabs: scheduledWatchTabAccess,
   reloadStoredShortcut: async (shortcutId) => {
     const shortcuts = await scheduler.getShortcuts();
@@ -75,6 +75,13 @@ const pendingContextGoals = new Map();
 const TOGGLE_PANEL_COMMAND = 'toggle-side-panel';
 const debuggerTabsKey = 'panelDebuggerTabs';
 let debuggerWork = Promise.resolve();
+let scheduledWatchStorageWork = Promise.resolve();
+
+function queueScheduledWatchStorageWork(work) {
+  const run = scheduledWatchStorageWork.then(work, work);
+  scheduledWatchStorageWork = run.then(() => {}, () => {});
+  return run;
+}
 const startupScheduleRecovery = recoverScheduledRunRecords().catch((err) => {
   console.warn('[Background] Scheduled run recovery failed:', err?.message);
 });
@@ -337,19 +344,23 @@ if (chrome.notifications?.onClicked) {
 }
 
 async function rememberScheduledWatchTab(tabId) {
-  const session = chrome.storage.session;
-  if (!session?.get || !session?.set) throw new Error('감시 탭 정리 상태를 저장할 수 없습니다.');
-  const stored = await session.get(WATCH_TAB_IDS_KEY);
-  const ids = Array.isArray(stored[WATCH_TAB_IDS_KEY]) ? stored[WATCH_TAB_IDS_KEY] : [];
-  if (!ids.includes(tabId)) await session.set({ [WATCH_TAB_IDS_KEY]: [...ids, tabId] });
+  return queueScheduledWatchStorageWork(async () => {
+    const session = chrome.storage.session;
+    if (!session?.get || !session?.set) throw new Error('감시 탭 정리 상태를 저장할 수 없습니다.');
+    const stored = await session.get(WATCH_TAB_IDS_KEY);
+    const ids = Array.isArray(stored[WATCH_TAB_IDS_KEY]) ? stored[WATCH_TAB_IDS_KEY] : [];
+    if (!ids.includes(tabId)) await session.set({ [WATCH_TAB_IDS_KEY]: [...ids, tabId] });
+  });
 }
 
 async function forgetScheduledWatchTab(tabId) {
-  const session = chrome.storage.session;
-  if (!session?.get || !session?.set) return;
-  const stored = await session.get(WATCH_TAB_IDS_KEY);
-  const ids = Array.isArray(stored[WATCH_TAB_IDS_KEY]) ? stored[WATCH_TAB_IDS_KEY] : [];
-  await session.set({ [WATCH_TAB_IDS_KEY]: ids.filter((id) => id !== tabId) });
+  return queueScheduledWatchStorageWork(async () => {
+    const session = chrome.storage.session;
+    if (!session?.get || !session?.set) return;
+    const stored = await session.get(WATCH_TAB_IDS_KEY);
+    const ids = Array.isArray(stored[WATCH_TAB_IDS_KEY]) ? stored[WATCH_TAB_IDS_KEY] : [];
+    await session.set({ [WATCH_TAB_IDS_KEY]: ids.filter((id) => id !== tabId) });
+  });
 }
 
 async function createTemporaryWatchTab({ url }) {
@@ -467,21 +478,23 @@ function ensureScheduledWatchRecovery() {
 }
 
 async function setScheduledWatchCheckState(shortcutId, occurrenceTimestamp, active) {
-  const session = chrome.storage.session;
-  const stored = await session.get(WATCH_CHECK_STATE_KEY);
-  const current = stored[WATCH_CHECK_STATE_KEY];
-  const checks = current && typeof current === 'object' && !Array.isArray(current) ? { ...current } : {};
-  if (active) {
-    if (checks[shortcutId]?.occurrenceTimestamp === occurrenceTimestamp) return false;
-    checks[shortcutId] = { occurrenceTimestamp };
-    await session.set({ [WATCH_CHECK_STATE_KEY]: checks });
+  return queueScheduledWatchStorageWork(async () => {
+    const session = chrome.storage.session;
+    const stored = await session.get(WATCH_CHECK_STATE_KEY);
+    const current = stored[WATCH_CHECK_STATE_KEY];
+    const checks = current && typeof current === 'object' && !Array.isArray(current) ? { ...current } : {};
+    if (active) {
+      if (checks[shortcutId]?.occurrenceTimestamp === occurrenceTimestamp) return false;
+      checks[shortcutId] = { occurrenceTimestamp };
+      await session.set({ [WATCH_CHECK_STATE_KEY]: checks });
+      return true;
+    }
+    if (checks[shortcutId]?.occurrenceTimestamp !== occurrenceTimestamp) return false;
+    delete checks[shortcutId];
+    if (Object.keys(checks).length) await session.set({ [WATCH_CHECK_STATE_KEY]: checks });
+    else await session.remove(WATCH_CHECK_STATE_KEY);
     return true;
-  }
-  if (checks[shortcutId]?.occurrenceTimestamp !== occurrenceTimestamp) return false;
-  delete checks[shortcutId];
-  if (Object.keys(checks).length) await session.set({ [WATCH_CHECK_STATE_KEY]: checks });
-  else await session.remove(WATCH_CHECK_STATE_KEY);
-  return true;
+  });
 }
 
 async function checkNotificationWatch(item) {
