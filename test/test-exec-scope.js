@@ -1316,6 +1316,185 @@ async function testStoppedShellReportsFailure() {
   console.log('OK a stopped running shell command reports success:false with the abort error.');
 }
 
+async function testRunEndAndDeadlineCancelOnlyItsLocalActions() {
+  console.log('\n[TEST] end_run and the run deadline cancel only that run\'s running and queued local actions...');
+  ensureMockAgy();
+  const dir = tempDir();
+  const completedFile = path.join(dir, 'completed.txt');
+  const readyFile = path.join(dir, 'ready.txt');
+  const queuedFile = path.join(dir, 'queued.txt');
+  const otherFile = path.join(dir, 'other.txt');
+  const deadlineQueuedFile = path.join(dir, 'deadline-queued.txt');
+  const bridge = await startBridge(0);
+  const ws = new WebSocket(`ws://127.0.0.1:${bridge.port}/`, wsAuth(bridge.token));
+  await new Promise((resolve) => ws.on('open', resolve));
+  const nextLocalResult = (id) => new Promise((resolve) => {
+    const onMessage = (data) => {
+      const msg = JSON.parse(data.toString());
+      if (msg.type === 'local_result' && msg.id === id) {
+        ws.off('message', onMessage);
+        resolve(msg);
+      }
+    };
+    ws.on('message', onMessage);
+  });
+  const waitForFile = async (file) => {
+    const deadline = Date.now() + 10000;
+    while (!fs.existsSync(file)) {
+      if (Date.now() > deadline) throw new Error('shell never started');
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  };
+  const send = (message) => ws.send(JSON.stringify(message));
+  const query = (id, runId) => send({
+    type: 'query_action', id, runId, scope: 'full', step: 1, url: 'https://example.com', goal: 'g', interactiveElements: [],
+  });
+  try {
+    const runId = 'end-run-cancel';
+    const otherRunId = 'other-run-kept';
+    query('q-end-run', runId);
+    query('q-other-run', otherRunId);
+
+    const completedResult = nextLocalResult('completed');
+    send({
+      type: 'local_action', id: 'completed', runId, scope: 'full',
+      action: { action: 'write_file', path: completedFile, content: 'done' },
+    });
+    assert.strictEqual((await completedResult).success, true);
+
+    const slowResult = nextLocalResult('slow');
+    send({
+      type: 'local_action', id: 'slow', runId, scope: 'full',
+      action: { action: 'shell', command: nodeCommand("require('fs').writeFileSync('ready.txt', 'x'); setTimeout(() => {}, 20000)"), cwd: dir },
+    });
+    const queuedResult = nextLocalResult('queued');
+    send({
+      type: 'local_action', id: 'queued', runId, scope: 'full',
+      action: { action: 'shell', command: nodeCommand(`require('fs').writeFileSync('${queuedFile.split(path.sep).join('/')}', 'ran')`) },
+    });
+    const otherResult = nextLocalResult('other');
+    send({
+      type: 'local_action', id: 'other', runId: otherRunId, scope: 'full',
+      action: { action: 'shell', command: nodeCommand(`require('fs').writeFileSync('${otherFile.split(path.sep).join('/')}', 'ran')`) },
+    });
+
+    await waitForFile(readyFile);
+    send({ type: 'end_run', runId });
+
+    const slow = await slowResult;
+    assert.strictEqual(slow.success, false);
+    assert.strictEqual(slow.error, 'Operation aborted by user');
+    const queued = await queuedResult;
+    assert.strictEqual(queued.success, false);
+    assert.strictEqual(queued.error, 'Operation aborted by user');
+    assert.ok(!fs.existsSync(queuedFile), 'the cancelled queued shell command never ran');
+    assert.strictEqual((await otherResult).success, true);
+    assert.ok(fs.existsSync(otherFile), 'another run\'s local action still runs');
+    assert.strictEqual(fs.readFileSync(completedFile, 'utf8'), 'done', 'a completed file change stays in place');
+
+    const probeResult = nextLocalResult('probe-after-end');
+    send({
+      type: 'local_action', id: 'probe-after-end', runId, scope: 'full',
+      action: { action: 'system_info' },
+    });
+    const probe = await probeResult;
+    assert.strictEqual(probe.success, false);
+    assert.match(probe.error, /No run in progress/);
+
+    const deadlineRunId = 'deadline-timer-run';
+    query('q-deadline-run', deadlineRunId);
+    const runDeadlineAt = Date.now() + 3000;
+    const deadlineSlowResult = nextLocalResult('slow-deadline');
+    send({
+      type: 'local_action', id: 'slow-deadline', runId: deadlineRunId, scope: 'full', runDeadlineAt,
+      action: { action: 'shell', command: nodeCommand("require('fs').writeFileSync('deadline-ready.txt', 'x'); setTimeout(() => {}, 20000)"), cwd: dir },
+    });
+    const deadlineQueuedResult = nextLocalResult('queued-deadline');
+    send({
+      type: 'local_action', id: 'queued-deadline', runId: deadlineRunId, scope: 'full', runDeadlineAt,
+      action: { action: 'shell', command: nodeCommand(`require('fs').writeFileSync('${deadlineQueuedFile.split(path.sep).join('/')}', 'ran')`) },
+    });
+
+    const deadlineSlow = await deadlineSlowResult;
+    assert.strictEqual(deadlineSlow.success, false);
+    assert.strictEqual(deadlineSlow.error, 'Operation aborted by user');
+    const deadlineQueued = await deadlineQueuedResult;
+    assert.strictEqual(deadlineQueued.success, false);
+    assert.strictEqual(deadlineQueued.error, 'Operation aborted by user');
+    assert.ok(!fs.existsSync(deadlineQueuedFile), 'the deadline-cancelled queued shell command never ran');
+
+    const otherAfterResult = nextLocalResult('other-after');
+    send({
+      type: 'local_action', id: 'other-after', runId: otherRunId, scope: 'full',
+      action: { action: 'list_dir', path: dir },
+    });
+    const otherAfter = await otherAfterResult;
+    assert.strictEqual(otherAfter.success, true);
+    assert.match(otherAfter.detail, /completed\.txt/);
+  } finally {
+    ws.close();
+    bridge.server.close();
+    for (const client of wss.clients) client.terminate();
+    await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 });
+  }
+  console.log('OK end_run and the run deadline cancel only the matching run\'s local actions and the run is forgotten afterwards.');
+}
+
+async function testClientSignalAbortCancelsRunningLocalAction() {
+  console.log('\n[TEST] aborting the client signal cancels the running local action at the bridge...');
+  ensureMockAgy();
+  const dir = tempDir();
+  const readyFile = path.join(dir, 'ready.txt');
+  const doneFile = path.join(dir, 'done.txt');
+  const bridge = await startBridge(0);
+  const client = new BridgeClient({ port: bridge.port, token: bridge.token, queryTimeoutMs: 20000 });
+  await client.connect();
+  try {
+    const preAborted = new AbortController();
+    preAborted.abort();
+    await assert.rejects(
+      client.runLocalAction({ action: 'system_info' }, 'full', 'signal-abort-run', { signal: preAborted.signal }),
+      (err) => err.name === 'AbortError' && err.aborted === true,
+    );
+
+    client.ws.send(JSON.stringify({
+      type: 'query_action', id: 'q-signal-abort', runId: 'signal-abort-run', scope: 'full', step: 1, url: 'https://example.com', goal: 'g', interactiveElements: [],
+    }));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    const controller = new AbortController();
+    const slow = client.runLocalAction(
+      {
+        action: 'shell',
+        command: nodeCommand("require('fs').writeFileSync('ready.txt', 'x'); setTimeout(() => require('fs').writeFileSync('done.txt', 'x'), 20000)"),
+        cwd: dir,
+        timeoutMs: 60000,
+      },
+      'full',
+      'signal-abort-run',
+      { signal: controller.signal },
+    );
+    const startedAt = Date.now();
+    while (!fs.existsSync(readyFile)) {
+      if (Date.now() - startedAt > 10000) throw new Error('shell never started');
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    controller.abort();
+    await assert.rejects(slow, (err) => err.name === 'AbortError' && err.aborted === true);
+
+    const after = await client.runLocalAction({ action: 'list_dir', path: dir }, 'full', 'signal-abort-run');
+    assert.strictEqual(after.success, true);
+    assert.match(after.detail, /ready\.txt/);
+    assert.ok(!fs.existsSync(doneFile), 'the cancelled shell command never finished');
+  } finally {
+    client.ws?.close();
+    bridge.server.close();
+    for (const connected of wss.clients) connected.terminate();
+    await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 });
+  }
+  console.log('OK aborting the client signal rejects locally and kills the running shell at the bridge.');
+}
+
 async function testLocalActionKeepsSessionPastIdleTimer() {
   console.log('\n[TEST] an idle timer that expires during a local action does not close the session after it...');
   let closed = 0;
@@ -2581,6 +2760,8 @@ for (const fn of [
   testStoppedQueuedLocalActionNeverStarts,
   testFailedLocalActionReportsFailure,
   testStoppedShellReportsFailure,
+  testRunEndAndDeadlineCancelOnlyItsLocalActions,
+  testClientSignalAbortCancelsRunningLocalAction,
   testLocalActionKeepsSessionPastIdleTimer,
   testBridgeRejectsForeignOrigin,
   testSecretTokenFileIsProtected,

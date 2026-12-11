@@ -1965,6 +1965,46 @@ for (const mode of ['single', 'batch']) {
   });
 }
 
+test('AgentLoop aborts an outstanding local action at the time limit', { timeout: 2000 }, async (t) => {
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  setupMockChrome([{ id: 127, url: 'https://store.example.com/items', title: 'Store' }]);
+  const started = Promise.withResolvers();
+  const pending = Promise.withResolvers();
+  let signal;
+  let runDeadlineAt;
+  let queries = 0;
+  const bridgeClient = {
+    queryAction() {
+      queries += 1;
+      return Promise.resolve({ success: true, action: { action: 'shell', command: 'echo slow' } });
+    },
+    runLocalAction(_action, _scope, _runId, options) {
+      signal = options.signal;
+      runDeadlineAt = options.runDeadlineAt;
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+      started.resolve();
+      return pending.promise;
+    },
+    endRun() {},
+  };
+  const loop = new AgentLoop({ cdpController: new MockCdpController(), maxDurationMs: 1000 });
+  const run = loop.start({ goal: '로컬 명령 확인', targetTabId: 127, bridgeClient, scope: 'full' });
+
+  await started.promise;
+  assert.strictEqual(runDeadlineAt, now + 1000);
+  t.mock.timers.tick(999);
+  assert.strictEqual(signal.aborted, false);
+  t.mock.timers.tick(1);
+  assert.strictEqual((await run).outcome, 'paused_time');
+  assert.strictEqual(signal.aborted, true);
+  pending.resolve({ success: true, detail: 'late' });
+  await pending.promise;
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.strictEqual(queries, 1);
+  assert.strictEqual(loop.history.filter(({ action, status }) => action === 'shell' && status === 'success').length, 0);
+});
+
 test('AgentLoop excludes both plan and risky-action approval from the time limit', async (t) => {
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);

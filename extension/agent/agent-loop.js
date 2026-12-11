@@ -4307,7 +4307,16 @@ export class AgentLoop {
     const payload = this.secretVault.redact({ path, content, command, cwd, maxLength, timeoutMs, cursor });
     const structuredRead = name === 'read_file' && this.secretVault.entries.length > 0;
     if (structuredRead) payload.structuredRead = true;
-    const reply = await this.bridgeClient.runLocalAction({ action: name, ...payload }, this.scope, this.runId);
+    const remaining = this.runTimeRemaining();
+    const reply = await this.bridgeClient.runLocalAction(
+      { action: name, ...payload },
+      this.scope,
+      this.runId,
+      {
+        signal: this.abortController?.signal,
+        runDeadlineAt: Number.isFinite(remaining) ? Date.now() + remaining : undefined,
+      },
+    );
     if (!reply.success) throw new Error(reply.error || 'local_action_failed');
     if (structuredRead) {
       const read = reply.detail;

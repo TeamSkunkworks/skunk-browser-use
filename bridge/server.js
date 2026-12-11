@@ -569,6 +569,10 @@ function trackQuery(ws, ctrl) {
 }
 
 function untrackQuery(ws, ctrl) {
+  if (ctrl?.deadlineTimer) {
+    clearTimeout(ctrl.deadlineTimer);
+    ctrl.deadlineTimer = null;
+  }
   const ctrls = activeQueries.get(ws);
   if (!ctrls) return;
   ctrls.delete(ctrl);
@@ -582,11 +586,32 @@ function abortQueries(ws, { queryId = '', runId = '', reason = undefined } = {})
     if (queryId && ctrl.queryId !== queryId) continue;
     if (runId && ctrl.runId !== runId) continue;
     ctrls.delete(ctrl);
+    if (ctrl.deadlineTimer) {
+      clearTimeout(ctrl.deadlineTimer);
+      ctrl.deadlineTimer = null;
+    }
     try { ctrl.abort(reason); } catch (err) {
       console.warn('[Bridge] Failed to abort query:', err.message);
     }
   }
   if (ctrls.size === 0) activeQueries.delete(ws);
+}
+
+function armQueryDeadline(ctrl, deadlineAt) {
+  const deadline = Number(deadlineAt);
+  if (!Number.isFinite(deadline) || deadline <= 0) return;
+  ctrl.runDeadlineAt = deadline;
+  const delay = deadline - Date.now();
+  if (delay <= 0) {
+    try { ctrl.abort(); } catch {}
+    return;
+  }
+  if (delay > 2147483647) return;
+  ctrl.deadlineTimer = setTimeout(() => {
+    ctrl.deadlineTimer = null;
+    try { ctrl.abort(); } catch {}
+  }, delay);
+  ctrl.deadlineTimer.unref?.();
 }
 export const sessions = new Map();
 const isolatedSessions = new Map();
@@ -1147,6 +1172,13 @@ wss.on('connection', (ws) => {
       });
       return;
     }
+    if (msg.type === 'abort_local') {
+      abortQueries(ws, {
+        queryId: msg.queryId || '',
+        runId: msg.runId || '',
+      });
+      return;
+    }
     if (msg.type === 'pause_run') {
       markRunPaused(ws, msg.runId || '');
       return;
@@ -1154,6 +1186,9 @@ wss.on('connection', (ws) => {
     if (msg.type === 'stop') {
       unmarkRunPaused(ws);
       abortQueries(ws);
+    }
+    if (msg.type === 'end_run' && msg.runId) {
+      abortQueries(ws, { runId: msg.runId });
     }
 
     const restriction = goalRestriction(ws, msg);
@@ -1188,6 +1223,7 @@ wss.on('connection', (ws) => {
       queryAbortCtrl.queryId = msg.id || '';
       queryAbortCtrl.runId = msg.runId || '';
       trackQuery(ws, queryAbortCtrl);
+      if (msg.type === 'local_action') armQueryDeadline(queryAbortCtrl, msg.runDeadlineAt);
     }
     if (msg.type === 'check_status') {
       (async () => {
@@ -1303,7 +1339,7 @@ wss.on('connection', (ws) => {
         const scope = normalizeExecScope(msg.scope);
         clearIdleClose(ws, slot);
         try {
-          if (abortCtrl?.signal?.aborted) {
+          if (abortCtrl?.signal?.aborted || (abortCtrl?.runDeadlineAt && Date.now() >= abortCtrl.runDeadlineAt)) {
             throw new Error('Operation aborted by user');
           }
           if (restriction) throw new Error('Local actions are forbidden for MCP goals');
