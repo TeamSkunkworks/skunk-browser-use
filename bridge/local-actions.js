@@ -5,7 +5,7 @@ import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { StringDecoder } from 'string_decoder';
-import { killManagedProcessTree, killProcessTree } from './agy-client.js';
+import { killManagedProcessTree, killProcessTree, listWindowsProcesses, waitForProcessGone } from './agy-client.js';
 import { clampInt, clipText } from '../extension/agent/page-tools.js';
 import { localActionsFor, normalizeExecScope } from '../extension/agent/exec-scope.js';
 import { assertLocalLookupPath, createDriveTypeLookup, createPosixMountLookup, linkPointsToRemoteShare, posixPathAccess, remoteDriveLetterSet } from './remote-share.js';
@@ -434,24 +434,12 @@ async function writeFile(action) {
   return `wrote ${size} bytes to ${file}`;
 }
 
-function windowsShellScript(command, pidFile) {
-  const quotedPidFile = String(pidFile).replace(/'/g, "''");
+function windowsShellScript(command) {
   return [
-    '$global:__skunkOk = $false',
-    '$global:__skunkCode = $null',
-    `$skunkShellPidFile = '${quotedPidFile}'`,
-    'try {',
     command,
-    '  $global:__skunkOk = $?',
-    '  $global:__skunkCode = $LASTEXITCODE',
-    '} finally {',
-    '  try {',
-    '    $skunkChildPids = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$PID" | Select-Object -ExpandProperty ProcessId)',
-    '    [System.IO.File]::WriteAllText($skunkShellPidFile, ($skunkChildPids -join "`n"), [System.Text.UTF8Encoding]::new($false))',
-    '  } catch {}',
-    '}',
-    '$ok = $global:__skunkOk',
-    '$code = $global:__skunkCode',
+    '',
+    '$ok = $?',
+    '$code = $LASTEXITCODE',
     'if ($null -ne $code -and $code -ne 0) { exit $code }',
     'if (-not $ok) { exit 1 }',
     'exit 0',
@@ -460,10 +448,8 @@ function windowsShellScript(command, pidFile) {
 
 async function shellInvocation(command) {
   if (process.platform === 'win32') {
-    const id = crypto.randomUUID();
-    const scriptPath = path.join(os.tmpdir(), `local-shell-${id}.ps1`);
-    const pidFile = path.join(os.tmpdir(), `local-shell-${id}.pids`);
-    await fs.promises.writeFile(scriptPath, `\ufeff${windowsShellScript(command, pidFile)}`, 'utf8');
+    const scriptPath = path.join(os.tmpdir(), `local-shell-${crypto.randomUUID()}.ps1`);
+    await fs.promises.writeFile(scriptPath, `\ufeff${windowsShellScript(command)}`, 'utf8');
     return {
       file: 'powershell.exe',
       args: [
@@ -481,43 +467,59 @@ async function shellInvocation(command) {
           'exit 0',
         ].join('\n'),
       ],
-      pidFile,
-      cleanup: () => Promise.all([
-        fs.promises.unlink(scriptPath).catch(() => {}),
-        fs.promises.unlink(pidFile).catch(() => {}),
-      ]),
+      cleanup: () => fs.promises.unlink(scriptPath).catch(() => {}),
     };
   }
   return { file: '/bin/sh', args: ['-c', command], cleanup: () => Promise.resolve() };
 }
 
-function readShellChildPids(pidFile) {
-  if (!pidFile) return Promise.resolve(null);
-  return fs.promises.readFile(pidFile, 'utf8').then((text) => {
-    const pids = [];
-    for (const line of text.split(/\r?\n/)) {
-      const pid = Number(line.trim());
-      if (Number.isInteger(pid) && pid > 0) pids.push(pid);
+const SHELL_INFRASTRUCTURE_NAMES = new Set(['conhost.exe', 'openconsole.exe']);
+
+function shellDescendants(processes, rootPid) {
+  const byParent = new Map();
+  for (const proc of processes) {
+    const siblings = byParent.get(proc.parentPid) ?? [];
+    siblings.push(proc);
+    byParent.set(proc.parentPid, siblings);
+  }
+  const descendants = [];
+  const seen = new Set([rootPid]);
+  const queue = [rootPid];
+  while (queue.length > 0) {
+    const parentPid = queue.shift();
+    for (const proc of byParent.get(parentPid) ?? []) {
+      if (seen.has(proc.pid)) continue;
+      seen.add(proc.pid);
+      descendants.push(proc);
+      queue.push(proc.pid);
     }
-    return pids;
-  }, () => null);
+  }
+  return descendants;
 }
 
-async function killShell(child, pidFile) {
+async function killShell(child) {
   if (process.platform !== 'win32') {
     try {
       process.kill(-child.pid, 'SIGKILL');
-    } catch {}
-    return true;
+      return true;
+    } catch (err) {
+      return err?.code === 'ESRCH';
+    }
   }
+  const rootPid = child.pid;
+  if (!Number.isInteger(rootPid) || rootPid <= 0) return false;
   const parentExited = child.exitCode != null || child.signalCode != null;
-  const parentKilled = parentExited ? false : await killProcessTree(child) === true;
-  const recorded = await readShellChildPids(pidFile);
-  const childPids = [...new Set((recorded ?? []).filter((pid) => pid !== child.pid))];
-  const childKills = await Promise.all(childPids.map((pid) => killManagedProcessTree(pid)));
-  if (!parentExited) return parentKilled;
-  if (recorded == null) return false;
-  return childKills.every(Boolean);
+  const parentConfirmed = parentExited ? true : await killProcessTree(child) === true;
+  const processes = await listWindowsProcesses();
+  if (!processes) return false;
+  const targets = shellDescendants(processes, rootPid)
+    .filter((proc) => !SHELL_INFRASTRUCTURE_NAMES.has(proc.name.toLowerCase()));
+  if (targets.length > 0) {
+    const kills = await Promise.all(targets.map((proc) => killManagedProcessTree(proc.pid)));
+    if (!kills.every(Boolean)) return false;
+  }
+  if (!parentExited && !parentConfirmed) return waitForProcessGone(rootPid);
+  return true;
 }
 
 function utf8SequenceLength(lead) {
@@ -676,7 +678,7 @@ async function runShell(action, signal) {
     if (signal?.aborted) throw new Error('Operation aborted by user');
   }
   const timeoutMs = clampInt(action.timeoutMs, SHELL_TIMEOUT_MIN_MS, SHELL_TIMEOUT_MAX_MS, SHELL_TIMEOUT_DEFAULT_MS);
-  const { file, args, cleanup, pidFile } = await shellInvocation(command);
+  const { file, args, cleanup } = await shellInvocation(command);
   try {
     if (signal?.aborted) throw new Error('Operation aborted by user');
     return await new Promise((resolve, reject) => {
@@ -688,7 +690,7 @@ async function runShell(action, signal) {
       });
       const stdoutCapture = createShellCapture();
       const stderrCapture = createShellCapture();
-      const kill = () => killShell(child, pidFile);
+      const kill = () => killShell(child);
       let stdout = '';
       let stderr = '';
       let stdoutLength = 0;

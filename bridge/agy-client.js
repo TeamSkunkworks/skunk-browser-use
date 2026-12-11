@@ -177,6 +177,8 @@ export function readAgyVersion(agyPath, { timeout = 15000 } = {}) {
 }
 
 const TASKKILL_TIMEOUT_MS = 5000;
+const PROCESS_GONE_TIMEOUT_MS = 1000;
+const WINDOWS_PROCESS_LIST_TIMEOUT_MS = 10000;
 const AGY_STATUS_TIMEOUT_MS = 15000;
 const AGY_STATUS_DETAIL_LENGTH = 200;
 const LOGIN_HINT_PATTERN = /please sign in|not signed in|not logged in|agy login|로그인/i;
@@ -218,6 +220,82 @@ function taskkillTree(pid) {
   });
 }
 
+function processAlive(pid) {
+  if (!isValidPid(pid)) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
+export async function waitForProcessGone(pid, timeoutMs = PROCESS_GONE_TIMEOUT_MS) {
+  if (!isValidPid(pid)) return false;
+  const deadline = Date.now() + timeoutMs;
+  while (true) {
+    if (!processAlive(pid)) return true;
+    if (Date.now() >= deadline) return false;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+}
+
+async function taskkillConfirmed(pid) {
+  const code = await taskkillTree(pid);
+  if (code === 128) return true;
+  return waitForProcessGone(pid);
+}
+
+export function listWindowsProcesses() {
+  if (process.platform !== 'win32') return Promise.resolve(null);
+  return new Promise((resolve) => {
+    let child;
+    try {
+      child = spawn('powershell.exe', [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        'Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CreationDate | ForEach-Object { "$($_.ProcessId)`t$($_.ParentProcessId)`t$($_.Name)`t$($_.CreationDate.ToString(\'o\'))" }',
+      ], {
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: WINDOWS_PROCESS_LIST_TIMEOUT_MS,
+      });
+    } catch {
+      resolve(null);
+      return;
+    }
+    let output = '';
+    let finished = false;
+    const finish = (value) => {
+      if (finished) return;
+      finished = true;
+      resolve(value);
+    };
+    child.stdout?.setEncoding?.('utf8');
+    child.stdout?.on('data', (chunk) => {
+      if (output.length < 1024 * 1024) output += chunk;
+    });
+    child.stderr?.on('data', () => {});
+    child.on('error', () => finish(null));
+    child.on('close', (code) => {
+      if (code !== 0) {
+        finish(null);
+        return;
+      }
+      const processes = [];
+      for (const line of output.split(/\r?\n/)) {
+        const [pidText, parentPidText, name, creationDate] = line.split('\t');
+        const pid = Number(pidText);
+        const parentPid = Number(parentPidText);
+        if (!isValidPid(pid) || !Number.isInteger(parentPid) || parentPid < 0 || !name || !creationDate) continue;
+        processes.push({ pid, parentPid, name, creationDate });
+      }
+      finish(processes.length > 0 ? processes : null);
+    });
+  });
+}
+
 export function killManagedProcessTree(pid) {
   if (!isValidPid(pid)) return Promise.resolve(false);
   if (process.platform !== 'win32') {
@@ -228,7 +306,7 @@ export function killManagedProcessTree(pid) {
       return Promise.resolve(err?.code === 'ESRCH');
     }
   }
-  return taskkillTree(pid).then((code) => code === 0 || code === 128);
+  return taskkillConfirmed(pid);
 }
 
 export function killProcessTree(proc, signal) {
@@ -246,9 +324,10 @@ export function killProcessTree(proc, signal) {
     }
   };
   if (process.platform === 'win32' && isValidPid(pid) && !hasExited(proc)) {
-    return taskkillTree(pid).then((code) => {
+    return taskkillTree(pid).then(async (code) => {
       killRoot();
-      return code === 0;
+      if (code === 128) return true;
+      return waitForProcessGone(pid);
     });
   }
   killRoot();
