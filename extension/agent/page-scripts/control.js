@@ -1,4 +1,4 @@
-import { clearAgyRefs, composePageTextSource } from '../dom-snapshot.js';
+import { clearAgyRefs, composePageTextSource, pageModalHelpersSource } from '../dom-snapshot.js';
 import { ignoreErrorSource } from '../ignore-error.js';
 import { ACTION_RESULT_CAP, clipText, pageTextCapInline, textHelpersSource } from '../page-tools.js';
 import { elementShownSource, findRefSource, sanitizeRef } from './shared.js';
@@ -70,6 +70,14 @@ export function buildWaitProbeScript({ ref, text, url, state } = {}) {
       : 'waiting';
     return { matched, present, urlMatched: true, detail };
   })()`;
+}
+
+export function buildFrameHostShownScript() {
+  return `function () {
+    ${elementShownSource(1)}
+    ${pageModalHelpersSource()}
+    return shown(this) && !insideClosedDetails(this);
+  }`;
 }
 
 export function buildSiteToolScript(mode, name, args) {
