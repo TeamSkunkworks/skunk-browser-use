@@ -188,15 +188,22 @@ function fitCells(row, fits) {
   return shownAt(lo);
 }
 
-export function sliceTable(table, { maxRows, maxLength = 8000, format = 'tsv' } = {}) {
+export function sliceTable(table, { maxRows, maxLength = 8000, format = 'tsv', profile } = {}) {
   const json = format === 'json';
   const headers = Array.isArray(table?.headers) ? table.headers : null;
   const rows = Array.isArray(table?.rows) ? table.rows : [];
   const budget = clampInt(maxLength, 200, 20000, 8000);
   const limit = maxRows == null ? Infinity : clampInt(maxRows, 1, 1000, Infinity);
-  const encode = (headRow, list) => (json
-    ? JSON.stringify({ headers: headRow, rows: list })
-    : [headRow, ...list].filter(Boolean).map((row) => row.join('\t')).join('\n'));
+  const note = (count) => {
+    if (!profile) return;
+    profile.encodedRows = (profile.encodedRows || 0) + count;
+  };
+  const encode = (headRow, list) => {
+    note(list.length);
+    return json
+      ? JSON.stringify({ headers: headRow, rows: list })
+      : [headRow, ...list].filter(Boolean).map((row) => row.join('\t')).join('\n');
+  };
   const first = rows[0] || null;
   const reserved = first ? [first.map((cell) => (cell ? '…' : ''))] : [];
   const minimal = encode(headers ? headers.map((cell) => (cell ? '…' : '')) : null, reserved).length;
@@ -205,9 +212,24 @@ export function sliceTable(table, { maxRows, maxLength = 8000, format = 'tsv' } 
   let clipped = head !== headers;
   const picked = [];
   let end = 0;
+  const jsonPrefix = json ? `{"headers":${JSON.stringify(head)},"rows":[` : '';
+  let jsonRowsLen = 0;
+  const tsvHead = !json && head ? head.join('\t') : null;
+  let tsvLen = tsvHead == null ? 0 : tsvHead.length;
+  let tsvPieces = tsvHead == null ? 0 : 1;
   while (end < rows.length && picked.length < limit) {
     const whole = rows[end];
-    if (encode(head, [...picked, whole]).length <= budget) {
+    const pieceLen = json ? (JSON.stringify(whole) ?? 'null').length : (whole ? whole.join('\t').length : null);
+    note(1);
+    const nextLen = json
+      ? jsonPrefix.length + jsonRowsLen + (picked.length ? 1 : 0) + pieceLen + 2
+      : (pieceLen == null ? tsvLen : tsvLen + (tsvPieces ? 1 : 0) + pieceLen);
+    if (nextLen <= budget) {
+      if (json) jsonRowsLen += (picked.length ? 1 : 0) + pieceLen;
+      else if (pieceLen != null) {
+        tsvLen += (tsvPieces ? 1 : 0) + pieceLen;
+        tsvPieces += 1;
+      }
       picked.push(whole);
       end += 1;
       continue;

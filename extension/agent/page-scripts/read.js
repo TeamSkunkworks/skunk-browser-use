@@ -363,12 +363,13 @@ export function buildExtractTableScript(ref, options = {}) {
     const domPosition = new Map(rowNodes.map((row, i) => [row, i + 1]));
     const visible = rowNodes.filter((row) => !isPresentational(row) && !isHiddenNode(row));
     const declared = Number(el.getAttribute('aria-rowcount'));
+    const unknownTotal = Number.isInteger(declared) && declared === -1;
     const declaredRows = Number.isInteger(declared) && declared >= 1 ? declared : null;
     const columnCount = Number(el.getAttribute('aria-colcount'));
     const declaredColumns = Number.isInteger(columnCount) && (columnCount >= 1 || columnCount === -1) ? columnCount : null;
     let missingColumns = declaredColumns === -1;
     const indices = visible.map(rowIndexOf);
-    let renderedOnly = declaredRows != null && declaredRows > rowNodes.length;
+    let renderedOnly = unknownTotal || (declaredRows != null && declaredRows > rowNodes.length);
     visible.forEach((row, r) => {
       const index = indices[r];
       if (index == null) return;
@@ -392,7 +393,6 @@ export function buildExtractTableScript(ref, options = {}) {
     const bodySnaps = [];
     let headerOpen = true;
     let bodyCount = 0;
-    const windowEnd = START + ROW_CAP;
     const evictCacheEntry = (entry) => {
       if (!entry) return;
       clearTimeout(entry.timer);
@@ -471,6 +471,7 @@ export function buildExtractTableScript(ref, options = {}) {
       const columnsBounded = meta.columnsBounded;
       const missingColumns = meta.missingColumns;
       const renderedOnly = meta.renderedOnly;
+      const unknownTotal = meta.unknownTotal;
       const declaredRows = meta.declaredRows;
       const declaredColumns = meta.declaredColumns;
       const digest = meta.digest;
@@ -478,7 +479,7 @@ export function buildExtractTableScript(ref, options = {}) {
       const shownTexts = new Map();
       const shownOf = (entry) => {
         if (!entry) return null;
-        if (entry.rendered || !entry.node) return entry;
+        if (!entry.node) return entry;
         let shown = shownTexts.get(entry);
         if (!shown) {
           const rendered = cellText(entry.node, true);
@@ -548,11 +549,12 @@ export function buildExtractTableScript(ref, options = {}) {
       const table = { headers, rows: body };
       if (bounded) table.bounded = true;
       if (columnsBounded) table.columnsBounded = true;
-      if (declaredRows != null || meta.hasRowIndices || declaredColumns != null || missingColumns) {
-        table.coverage = { declaredRows, rowIndices: bodySnaps.map((snap) => snap.aria), renderedOnly: renderedOnly || missingColumns };
+      if (declaredRows != null || meta.hasRowIndices || declaredColumns != null || missingColumns || unknownTotal) {
+        table.coverage = { declaredRows, rowIndices: bodySnaps.map((snap) => snap.aria), renderedOnly: renderedOnly || missingColumns || Boolean(unknownTotal) };
+        if (unknownTotal) table.coverage.unknownTotal = true;
         if (declaredColumns != null) table.coverage.declaredColumns = declaredColumns;
         if (missingColumns) table.coverage.missingColumns = true;
-        if (missingColumns && renderedOnly) table.coverage.missingRows = true;
+        if (missingColumns && (renderedOnly || unknownTotal)) table.coverage.missingRows = true;
       }
       return { ok: true, source, table, paging: { offset: START, total: bodyCount, digest } };
     };
@@ -584,6 +586,7 @@ export function buildExtractTableScript(ref, options = {}) {
         columnsBounded: cacheHit.columnsBounded,
         missingColumns: cacheHit.missingColumns,
         renderedOnly: cacheHit.renderedOnly,
+        unknownTotal: cacheHit.unknownTotal,
         declaredRows: cacheHit.declaredRows,
         declaredColumns: cacheHit.declaredColumns,
         hasRowIndices: cacheHit.hasRowIndices,
@@ -595,7 +598,6 @@ export function buildExtractTableScript(ref, options = {}) {
       const isHeader = cells.length > 0 && cells.every(isHeaderCell);
       const asHeader = headerOpen && isHeader;
       const bodyIndex = bodyCount;
-      const showSpan = (rowSpan) => asHeader || (bodyIndex < windowEnd && bodyIndex + rowSpan > START);
       const startColumn = Number(row.getAttribute('aria-colindex'));
       let col = Number.isInteger(startColumn) && startColumn >= 1 ? startColumn - 1 : 0;
       for (const cell of cells) {
@@ -625,8 +627,7 @@ export function buildExtractTableScript(ref, options = {}) {
         if (colSpan < rawColSpan) columnsBounded = true;
         if (colSpan < 1 || rowSpan < 1) continue;
         const keyed = cellText(cell, false);
-        const shown = showSpan(rawRowSpan) ? cellText(cell, true) : null;
-        const entry = { id: r + ':' + col, text: shown ? shown.text : keyed.text, clipped: Boolean(shown && shown.clipped), node: cell, rendered: Boolean(shown) };
+        const entry = { id: r + ':' + col, text: keyed.text, clipped: false, node: cell, rendered: false };
         cachePlacements += 1;
         mix(entry.id);
         mix(rowSpan);
@@ -682,6 +683,7 @@ export function buildExtractTableScript(ref, options = {}) {
     mix(declaredColumns == null ? '' : declaredColumns);
     mix(missingColumns ? 1 : 0);
     mix(renderedOnly ? 1 : 0);
+    mix(unknownTotal ? 1 : 0);
     mix(bodyCount);
     mix(width);
     const digest = (hash >>> 0).toString(16).padStart(8, '0');
@@ -701,6 +703,7 @@ export function buildExtractTableScript(ref, options = {}) {
       columnsBounded,
       missingColumns,
       renderedOnly,
+      unknownTotal,
       declaredRows,
       declaredColumns,
       hasRowIndices,
@@ -712,6 +715,7 @@ export function buildExtractTableScript(ref, options = {}) {
       columnsBounded,
       missingColumns,
       renderedOnly,
+      unknownTotal,
       declaredRows,
       declaredColumns,
       hasRowIndices,
