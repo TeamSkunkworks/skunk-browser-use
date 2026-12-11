@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { MESSAGE_CONTRACT_ID } from '../bridge/build-identity.js';
 import {
   classifySupportError,
   devLog,
@@ -194,8 +195,10 @@ test('default dev log keeps latency, tokens, error type, and version, and drops 
     assert.equal(action.usage.totalInputTokens, 4);
     assert.equal(action.usage.totalTokens, 14);
     assert.equal(action.timings.modelMs, 12);
-    assert.equal(action.versions.bridge, JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version);
-    assert.equal(action.versions.extension, JSON.parse(fs.readFileSync(new URL('../extension/manifest.json', import.meta.url), 'utf8')).version);
+    assert.match(action.versions.bridge, /^[a-f0-9]{12}$/);
+    assert.equal(action.versions.contract, MESSAGE_CONTRACT_ID);
+    assert.match(action.versions.extensionSource, /^[a-f0-9]{12}$/);
+    assert.equal('extension' in action.versions, false);
     assert.equal(action.versions.node, process.version);
     assert.equal('text' in action, false);
 

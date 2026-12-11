@@ -21,6 +21,7 @@ import { pickDefaultModel } from '../extension/model-options.js';
 import { handleMcpRpc, incomingQueryScope, MCP_PROTOCOL_VERSIONS } from './mcp-protocol.js';
 import { MCP_GOAL_ERRORS, mcpGoalActionError, normalizeMcpAllowedHosts } from '../extension/mcp-policy.js';
 import { completeMcpResult, dispatchMcpTool, forgetMcpPanel, forwardMcpProgress, noteMcpPanel } from './mcp-hub.js';
+import { bridgeRevision, bridgeSourceRevision, extensionSourceRevision, MESSAGE_CONTRACT_ID } from './build-identity.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -28,6 +29,15 @@ const __dirname = path.dirname(__filename);
 const HOST = process.env.AGY_BRIDGE_HOST || '127.0.0.1';
 const PORT = parseInt(process.env.AGY_BRIDGE_PORT || '8765', 10);
 const TOKEN_FILE = path.join(__dirname, 'secret.token');
+
+function bridgeIdentityFields() {
+  return {
+    bridgeRevision: bridgeRevision(),
+    bridgeSourceRevision: bridgeSourceRevision(),
+    extensionSourceRevision: extensionSourceRevision(),
+    messageContract: MESSAGE_CONTRACT_ID,
+  };
+}
 
 function runIcacls(args) {
   const result = spawnSync('icacls', args, { encoding: 'utf8', windowsHide: true });
@@ -507,6 +517,7 @@ const server = http.createServer((req, res) => {
         bridge: 'running',
         host: HOST,
         port: listeningPort(),
+        ...bridgeIdentityFields(),
         agent: status,
         ...(status.backend === 'agy' ? { agy: status } : {}),
       }));
@@ -1235,6 +1246,7 @@ wss.on('connection', (ws) => {
             ws.send(JSON.stringify({
               type: 'status_result',
               id: msg.id,
+              ...bridgeIdentityFields(),
               backend: status.backend,
               supportsImages: status.supportsImages,
               installed: status.installed,
@@ -1255,6 +1267,7 @@ wss.on('connection', (ws) => {
             ws.send(JSON.stringify({
               type: 'status_result',
               id: msg.id,
+              ...bridgeIdentityFields(),
               backend,
               supportsImages: backend ? agentSupportsImages(backend) : undefined,
               installed: true,
