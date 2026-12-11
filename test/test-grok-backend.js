@@ -24,7 +24,7 @@ const verifiedBackend = createGrokBackend({
     frame.params?.sessionId === sessionId && frame.params?.requestId === requestId,
 });
 
-async function fixture(t, { apiKey, authMethods, authError, effectiveTools = [], onPrompt, onCancel } = {}) {
+async function fixture(t, { apiKey, authMethods, authError, effectiveTools = [], onPrompt, onCancel, stallPromptWrite = false } = {}) {
   const home = await mkdtemp(path.join(os.tmpdir(), 'grok-user-'));
   t.after(() => rm(home, { recursive: true, force: true }));
   const launches = [];
@@ -63,6 +63,19 @@ async function fixture(t, { apiKey, authMethods, authError, effectiveTools = [],
         queueMicrotask(() => proc.emit('close', null));
         return true;
       };
+      if (stallPromptWrite) {
+        const write = proc.stdin.write.bind(proc.stdin);
+        proc.stdin.write = (chunkToWrite, callback) => {
+          if (typeof callback === 'function' && String(chunkToWrite).includes('"session/prompt"') && !launch.releasedPromptWrite) {
+            launch.releasePromptWrite = () => {
+              launch.releasedPromptWrite = true;
+              callback();
+            };
+            return write(chunkToWrite);
+          }
+          return write(chunkToWrite, callback);
+        };
+      }
       reader.on('line', (line) => {
         const frame = JSON.parse(line);
         frames.push(frame);
@@ -367,6 +380,50 @@ test('pausing a Grok prompt discards the ACP process before another prompt can r
   t.after(() => fresh.close());
   assert.deepEqual(await fresh.request('Resume'), { text: 'new response' });
   assert.ok(!launches[1].args.includes('--effort'));
+});
+
+test('Grok accepts the prompt when its stdin write flushes', { timeout: 5000 }, async (t) => {
+  let releasePromptWrite;
+  const { cli, launches } = await fixture(t, {
+    stallPromptWrite: true,
+    onPrompt({ emit, frame }) {
+      releasePromptWrite();
+      emit(chunk('ok'), { id: frame.id, result: { stopReason: 'end_turn' } }, complete(frame.id));
+    },
+  });
+  releasePromptWrite = () => launches[0].releasePromptWrite();
+  const transport = verifiedBackend.createTransport({ cli });
+  t.after(() => transport.close());
+  let accepted = 0;
+  const response = await transport.request('prompt', { onPromptAccepted() { accepted += 1; } });
+  assert.deepEqual(response, { text: 'ok' });
+  assert.equal(accepted, 1);
+});
+
+test('Grok abort before the prompt write flushes discards immediately and never accepts the late flush', { timeout: 5000 }, async (t) => {
+  const prompting = Promise.withResolvers();
+  const { cli, launches } = await fixture(t, {
+    stallPromptWrite: true,
+    onPrompt() { prompting.resolve(); },
+  });
+  const transport = verifiedBackend.createTransport({ cli });
+  t.after(() => transport.close());
+  let accepted = 0;
+  const controller = new AbortController();
+  const reason = new Error('browser cancelled the run');
+  const canceled = assert.rejects(transport.request('pending prompt', {
+    signal: controller.signal,
+    onPromptAccepted() { accepted += 1; },
+  }), reason);
+  await prompting.promise;
+  controller.abort(reason);
+  await canceled;
+  assert.equal(accepted, 0);
+  assert.deepEqual(launches[0].frames.at(-1), withRpc({ method: 'session/cancel', params: { sessionId: SESSION } }));
+  launches[0].releasePromptWrite();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(accepted, 0);
+  assert.equal(launches[0].killed, true);
 });
 
 test('Grok discards the action and ACP session when tool notifications arrive', { timeout: 5000 }, async (t) => {

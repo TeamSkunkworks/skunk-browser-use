@@ -365,6 +365,123 @@ test('Codex and Claude wait for a paused process to exit and resume the last con
   }
 });
 
+test('Codex accepts the prompt at turn.started and keeps the thread from thread.started after a pause', { timeout: 5000 }, async () => {
+  const beforeStart = Promise.withResolvers();
+  const beforeCli = fakeCli([
+    { events: [{ type: 'thread.started', thread_id: THREAD_ID }], onStarted: beforeStart.resolve },
+    codexTurn('Continued', { input_tokens: 100, output_tokens: 18 }),
+  ]);
+  const beforeTransport = codexBackend.createTransport({ cli: beforeCli, cwd });
+  let acceptedBeforeTurn = 0;
+  const beforeController = new AbortController();
+  const beforePaused = assert.rejects(beforeTransport.request('First', {
+    signal: beforeController.signal,
+    onPromptAccepted() { acceptedBeforeTurn += 1; },
+  }), PAUSE_ABORT_REASON);
+  await beforeStart.promise;
+  await new Promise((resolve) => setImmediate(resolve));
+  beforeController.abort(PAUSE_ABORT_REASON);
+  await beforePaused;
+  assert.equal(acceptedBeforeTurn, 0);
+  assert.equal((await beforeTransport.request('Continue')).text, 'Continued');
+  assert.equal(valueAfter(beforeCli.calls[1].args, 'resume'), THREAD_ID);
+  await beforeTransport.close();
+
+  const started = Promise.withResolvers();
+  const cli = fakeCli([
+    { events: [{ type: 'thread.started', thread_id: THREAD_ID }, { type: 'turn.started' }], onStarted: started.resolve },
+    codexTurn('Continued', { input_tokens: 100, output_tokens: 18 }),
+  ]);
+  const transport = codexBackend.createTransport({ cli, cwd });
+  let acceptedAfterTurn = 0;
+  const controller = new AbortController();
+  const paused = assert.rejects(transport.request('First', {
+    signal: controller.signal,
+    onPromptAccepted() { acceptedAfterTurn += 1; },
+  }), PAUSE_ABORT_REASON);
+  await started.promise;
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(acceptedAfterTurn, 1);
+  controller.abort(PAUSE_ABORT_REASON);
+  await paused;
+  assert.equal((await transport.request('Continue')).text, 'Continued');
+  assert.equal(valueAfter(cli.calls[1].args, 'resume'), THREAD_ID);
+  await transport.close();
+});
+
+test('Claude captures the session at init, accepts at the first model output, and drives pause resume preamble', { timeout: 5000 }, async () => {
+  const goal = 'Claude pause goal';
+  const page = { url: 'https://example.test/', history: [], step: 1 };
+  const { events: [init] } = claudeTurn({ result: 'First' });
+
+  const earlyStarted = Promise.withResolvers();
+  const earlyCli = fakeCli([
+    { events: [init], onStarted: earlyStarted.resolve },
+    claudeTurn({ result: '{"action":"snapshot"}' }),
+  ]);
+  const earlySession = new CliSession({ backend: 'claude', scope: 'local-read', goal }, claudeBackend, earlyCli);
+  await earlySession.start();
+  const earlyController = new AbortController();
+  const earlyPaused = assert.rejects(earlySession.ask(page, earlyController.signal));
+  await earlyStarted.promise;
+  await new Promise((resolve) => setImmediate(resolve));
+  earlyController.abort(PAUSE_ABORT_REASON);
+  await earlyPaused;
+  assert.equal(earlySession.introduced, false);
+  assert.equal(earlySession.dead, false);
+  assert.equal((await earlySession.ask({ ...page, step: 2 })).action.action, 'snapshot');
+  assert.equal(valueAfter(earlyCli.calls[1].args, '--resume'), SESSION_ID);
+  assert.ok(JSON.parse(earlyCli.calls[1].input).message.content[0].text.includes(`Goal: "${goal}"`));
+  await earlySession.close();
+
+  const started = Promise.withResolvers();
+  const cli = fakeCli([
+    {
+      events: [init, { type: 'assistant', parent_tool_use_id: null, message: { id: 'msg_1', content: [{ type: 'text', text: 'working' }] } }],
+      onStarted: started.resolve,
+    },
+    claudeTurn({ result: '{"action":"snapshot"}' }),
+  ]);
+  const session = new CliSession({ backend: 'claude', scope: 'local-read', goal }, claudeBackend, cli);
+  await session.start();
+  const controller = new AbortController();
+  const paused = assert.rejects(session.ask(page, controller.signal));
+  await started.promise;
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(session.introduced, true);
+  controller.abort(PAUSE_ABORT_REASON);
+  await paused;
+  assert.equal(session.dead, false);
+  assert.equal((await session.ask({ ...page, step: 2 })).action.action, 'snapshot');
+  assert.equal(valueAfter(cli.calls[1].args, '--resume'), SESSION_ID);
+  assert.ok(!JSON.parse(cli.calls[1].input).message.content[0].text.includes(`Goal: "${goal}"`));
+  await session.close();
+
+  const streamStarted = Promise.withResolvers();
+  const streamCli = fakeCli([
+    {
+      events: [init, { type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'w' } } }],
+      onStarted: streamStarted.resolve,
+    },
+    claudeTurn({ result: '{"action":"snapshot"}' }),
+  ]);
+  const streamSession = new CliSession({ backend: 'claude', scope: 'local-read', goal }, claudeBackend, streamCli);
+  await streamSession.start();
+  const streamController = new AbortController();
+  const streamPaused = assert.rejects(streamSession.ask(page, streamController.signal));
+  await streamStarted.promise;
+  await new Promise((resolve) => setImmediate(resolve));
+  const introducedAfterStream = streamSession.introduced;
+  streamController.abort(PAUSE_ABORT_REASON);
+  await streamPaused;
+  assert.equal(introducedAfterStream, true);
+  assert.equal(streamSession.dead, false);
+  assert.equal((await streamSession.ask({ ...page, step: 2 })).action.action, 'snapshot');
+  assert.equal(valueAfter(streamCli.calls[1].args, '--resume'), SESSION_ID);
+  assert.ok(!JSON.parse(streamCli.calls[1].input).message.content[0].text.includes(`Goal: "${goal}"`));
+  await streamSession.close();
+});
+
 test('Codex discards the resumed action if the paused thread has no usable usage snapshot', async () => {
   const started = Promise.withResolvers();
   const cli = fakeCli([
@@ -786,6 +903,9 @@ test('Claude rejects unverified sessions and tool events without resuming the af
     ['streaming tool use', [init, { type: 'stream_event', event: {
       type: 'content_block_start', content_block: { type: 'tool_use' },
     } }, result], /emitted a tool event/],
+    ['resumed session reports a different session ID', [
+      { ...init, session_id: freshId }, { ...result, session_id: freshId },
+    ], /different session ID after resume/],
   ];
   for (const [name, events, expectedError] of cases) {
     await t.test(name, async () => {
