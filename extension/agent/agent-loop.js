@@ -2563,7 +2563,7 @@ export class AgentLoop {
     if (!BLOCK_STREAK_KEEPING_ACTIONS.has(actionType)) this.blockedStreak = 0;
     if (detail) this.lastResults.push({ action: actionType, detail: typeof detail === 'string' ? detail : JSON.stringify(detail) });
     const actionKey = LOCAL_ACTIONS.includes(actionType)
-      ? JSON.stringify([actionType, action.path, action.command, action.cwd, reason])
+      ? JSON.stringify([actionType, action.path, action.command, action.cwd, String(reason || '').split('\n')[0]])
       : `${actionType}:${action?.ref || ''}:${action?.text || ''}:${action?.tool || ''}:${action?.url || ''}:${action?.go || ''}:${reason || ''}`;
     if (this.consecutiveFailures?.key === actionKey) {
       this.consecutiveFailures.count += 1;

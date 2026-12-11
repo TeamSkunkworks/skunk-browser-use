@@ -650,13 +650,19 @@ function withDecodeNote(body, cp949) {
   return cp949 ? `${body}\n${CP949_NOTE}` : body;
 }
 
-function formatShellResult({ code, stdout, stderr, stdoutLength, stderrLength, stdoutCp949, stderrCp949, timedOut, timeoutMs }) {
-  const lines = [timedOut ? `timed out after ${timeoutMs} ms` : `exit code ${code}`];
+function shellOutputLines({ stdout, stderr, stdoutLength, stderrLength, stdoutCp949, stderrCp949 }) {
+  const lines = [];
   if (stdoutLength > stdout.length || stderrLength > stderr.length) {
     lines.push(`output lengths: stdout ${stdoutLength} chars, stderr ${stderrLength} chars`);
   }
   if (stdout.trim()) lines.push(`stdout:\n${withDecodeNote(withTruncation(stdout, stdoutLength), stdoutCp949)}`);
   if (stderr.trim()) lines.push(`stderr:\n${withDecodeNote(withTruncation(stderr, stderrLength), stderrCp949)}`);
+  return lines;
+}
+
+function formatShellResult({ code, stdout, stderr, stdoutLength, stderrLength, stdoutCp949, stderrCp949, timedOut, timeoutMs }) {
+  const lines = [timedOut ? `timed out after ${timeoutMs} ms` : `exit code ${code}`];
+  lines.push(...shellOutputLines({ stdout, stderr, stdoutLength, stderrLength, stdoutCp949, stderrCp949 }));
   if (!stdout.trim() && !stderr.trim()) lines.push('(no output)');
   return lines.join('\n');
 }
@@ -721,6 +727,10 @@ async function runShell(action, signal) {
         stdoutCp949 = out.cp949;
         stderrCp949 = err.cp949;
       };
+      const cleanupFailureMessage = () => [
+        'shell cleanup was not confirmed',
+        ...shellOutputLines({ stdout, stderr, stdoutLength, stderrLength, stdoutCp949, stderrCp949 }),
+      ].join('\n');
       let timer;
       const abort = () => {
         if (settled || stopping) return;
@@ -728,7 +738,8 @@ async function runShell(action, signal) {
         clearTimeout(timer);
         void kill().then((confirmed) => {
           closePipes();
-          finish(reject, new Error(confirmed ? 'Operation aborted by user' : 'shell cleanup was not confirmed'));
+          takeCaptures(true);
+          finish(reject, new Error(confirmed ? 'Operation aborted by user' : cleanupFailureMessage()));
         });
       };
       timer = setTimeout(() => {
@@ -743,7 +754,7 @@ async function runShell(action, signal) {
           closePipes();
           takeCaptures(true);
           if (!confirmed) {
-            finish(reject, new Error('shell cleanup was not confirmed'));
+            finish(reject, new Error(cleanupFailureMessage()));
             return;
           }
           finish(resolve, formatShellResult({ code: null, stdout, stderr, stdoutLength, stderrLength, stdoutCp949, stderrCp949, timedOut, timeoutMs }));

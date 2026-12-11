@@ -9,8 +9,10 @@ const PARENT_PID = 4242;
 const CHILD_PID = 5252;
 const CONHOST_PID = 5353;
 const GRANDCHILD_PID = 6262;
+const UNRELATED_PID = 9000;
 const ROWS = [
-  { pid: PARENT_PID, parentPid: 9000, name: 'powershell.exe', creationDate: 't0' },
+  { pid: UNRELATED_PID, parentPid: 0, name: 'node.exe', creationDate: 't-1' },
+  { pid: PARENT_PID, parentPid: UNRELATED_PID, name: 'powershell.exe', creationDate: 't0' },
   { pid: CONHOST_PID, parentPid: PARENT_PID, name: 'conhost.exe', creationDate: 't1' },
   { pid: CHILD_PID, parentPid: PARENT_PID, name: 'PING.EXE', creationDate: 't2' },
   { pid: GRANDCHILD_PID, parentPid: CHILD_PID, name: 'PING.EXE', creationDate: 't3' },
@@ -41,6 +43,7 @@ function installWindowsSpawn(t) {
   let killEffect = () => {};
   let listingFails = false;
   let parentExited = true;
+  let lastShell = null;
   const originalKill = process.kill;
   function deleteSubtree(pid) {
     const queue = [pid];
@@ -64,6 +67,7 @@ function installWindowsSpawn(t) {
     }
     listingFails = false;
     parentExited = !parentAlive;
+    lastShell = null;
     killEffect = deleteSubtree;
     killCode = 0;
     killDone = Promise.resolve();
@@ -115,6 +119,7 @@ function installWindowsSpawn(t) {
       return proc;
     }
     const shell = fakeProc(PARENT_PID);
+    lastShell = shell;
     shell.exitCode = parentExited ? 0 : null;
     queueMicrotask(() => markSpawned());
     return shell;
@@ -141,6 +146,7 @@ function installWindowsSpawn(t) {
   return {
     calls,
     get spawned() { return spawned; },
+    get lastShell() { return lastShell; },
     reset,
     armKill,
     deleteSubtree,
@@ -251,6 +257,123 @@ test('Windows stop and timeout clean up after the parent shell exits and confirm
   failedSurvivorKill.finish(1);
   await assertUnconfirmed(failedSurvivorStopped);
   assert.deepEqual(fake.calls.map((args) => args[1]), [String(PARENT_PID), String(CHILD_PID), String(GRANDCHILD_PID)]);
+});
+
+test('Windows stop and timeout succeed on taskkill success codes, a live parent, and no descendants', async (t) => {
+  if (process.platform !== 'win32') {
+    t.skip();
+    return;
+  }
+  const fake = installWindowsSpawn(t);
+
+  fake.reset({ parentAlive: false });
+  const stopKill = fake.armKill();
+  const stopController = new AbortController();
+  const stopped = runLocalAction(
+    { action: 'shell', command: 'ping', timeoutMs: 30000 },
+    { scope: 'full', signal: stopController.signal },
+  );
+  await fake.spawned;
+  stopController.abort();
+  await stopKill.started;
+  assert.deepEqual(fake.calls.map((args) => args[1]), [String(CHILD_PID), String(GRANDCHILD_PID)]);
+  stopKill.finish(0);
+  await assert.rejects(stopped, { message: 'Operation aborted by user' });
+
+  fake.reset({ parentAlive: false });
+  fake.setKillEffect(() => {});
+  const timeoutKill = fake.armKill();
+  const timedOut = runLocalAction(
+    { action: 'shell', command: 'ping', timeoutMs: 1000 },
+    { scope: 'full' },
+  );
+  await timeoutKill.started;
+  assert.deepEqual(fake.calls.map((args) => args[1]), [String(CHILD_PID), String(GRANDCHILD_PID)]);
+  timeoutKill.finish(128);
+  const timeoutResult = await timedOut;
+  assert.match(timeoutResult, /^timed out after 1000 ms/);
+  assert.doesNotMatch(timeoutResult, /shell cleanup was not confirmed/);
+
+  fake.reset({ parentAlive: true });
+  fake.setKillEffect((pid) => {
+    if (pid === PARENT_PID) fake.remove(pid);
+    else fake.deleteSubtree(pid);
+  });
+  const liveParentKill = fake.armKill();
+  const liveParentTimedOut = runLocalAction(
+    { action: 'shell', command: 'ping', timeoutMs: 1000 },
+    { scope: 'full' },
+  );
+  await liveParentKill.started;
+  assert.deepEqual(fake.calls.map((args) => args[1]), [String(PARENT_PID)]);
+  liveParentKill.finish(255);
+  const liveParentResult = await liveParentTimedOut;
+  assert.match(liveParentResult, /^timed out after 1000 ms/);
+  assert.deepEqual(fake.calls.map((args) => args[1]), [String(PARENT_PID), String(CHILD_PID), String(GRANDCHILD_PID)]);
+
+  fake.reset({ parentAlive: false });
+  fake.remove(CHILD_PID);
+  fake.remove(GRANDCHILD_PID);
+  fake.remove(CONHOST_PID);
+  const emptyController = new AbortController();
+  const emptyStopped = runLocalAction(
+    { action: 'shell', command: 'ping', timeoutMs: 30000 },
+    { scope: 'full', signal: emptyController.signal },
+  );
+  await fake.spawned;
+  emptyController.abort();
+  await assert.rejects(emptyStopped, { message: 'Operation aborted by user' });
+  assert.deepEqual(fake.calls, []);
+});
+
+test('Windows cleanup failure includes captured output on stop and timeout', async (t) => {
+  if (process.platform !== 'win32') {
+    t.skip();
+    return;
+  }
+  const fake = installWindowsSpawn(t);
+
+  fake.reset({ parentAlive: false });
+  fake.setKillEffect(() => {});
+  const stopKill = fake.armKill();
+  const stopController = new AbortController();
+  const stopped = runLocalAction(
+    { action: 'shell', command: 'ping', timeoutMs: 30000 },
+    { scope: 'full', signal: stopController.signal },
+  );
+  await fake.spawned;
+  fake.lastShell.stdout.emit('data', Buffer.from('partial out\n', 'utf8'));
+  fake.lastShell.stderr.emit('data', Buffer.from('partial err\n', 'utf8'));
+  stopController.abort();
+  await stopKill.started;
+  assert.deepEqual(fake.calls.map((args) => args[1]), [String(CHILD_PID), String(GRANDCHILD_PID)]);
+  stopKill.finish(1);
+  await assert.rejects(stopped, (err) => {
+    assert.ok(err.message.startsWith('shell cleanup was not confirmed\n'));
+    assert.match(err.message, /stdout:\npartial out/);
+    assert.match(err.message, /stderr:\npartial err/);
+    return true;
+  });
+
+  fake.reset({ parentAlive: false });
+  fake.setKillEffect(() => {});
+  const timeoutKill = fake.armKill();
+  const timedOut = runLocalAction(
+    { action: 'shell', command: 'ping', timeoutMs: 1000 },
+    { scope: 'full' },
+  );
+  await fake.spawned;
+  fake.lastShell.stdout.emit('data', Buffer.from('timeout out\n', 'utf8'));
+  fake.lastShell.stderr.emit('data', Buffer.from('timeout err\n', 'utf8'));
+  await timeoutKill.started;
+  assert.deepEqual(fake.calls.map((args) => args[1]), [String(CHILD_PID), String(GRANDCHILD_PID)]);
+  timeoutKill.finish(1);
+  await assert.rejects(timedOut, (err) => {
+    assert.ok(err.message.startsWith('shell cleanup was not confirmed\n'));
+    assert.match(err.message, /stdout:\ntimeout out/);
+    assert.match(err.message, /stderr:\ntimeout err/);
+    return true;
+  });
 });
 
 test('non-Windows stop and timeout still signal the process group', async (t) => {
