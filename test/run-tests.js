@@ -13520,7 +13520,7 @@ function testShouldReanchorUnit() {
   assert.strictEqual(shouldReanchor(fresh, { url: 'https://example.com/other' }), false);
 
   const oneTurn = new AgySession({ goal: 'test' });
-  oneTurn.turns = 1;
+  oneTurn.modelTurns = 1;
   oneTurn.lastUrl = 'https://example.com/search?q=1#results';
 
   assert.strictEqual(shouldReanchor(oneTurn, { url: 'https://example.com/search?q=1#filter' }), false);
@@ -13533,15 +13533,15 @@ function testShouldReanchorUnit() {
   assert.strictEqual(shouldReanchor(oneTurn, { url: 'https://other.com/item/42' }), true);
 
   const limitReached = new AgySession({ goal: 'test' });
-  limitReached.turns = REANCHOR_TURN_LIMIT - 1;
+  limitReached.modelTurns = REANCHOR_TURN_LIMIT - 1;
   limitReached.lastUrl = 'https://example.com/search?q=1#results';
   assert.strictEqual(shouldReanchor(limitReached, { url: 'https://example.com/search?q=1' }), false);
-  limitReached.turns = REANCHOR_TURN_LIMIT;
+  limitReached.modelTurns = REANCHOR_TURN_LIMIT;
   assert.strictEqual(shouldReanchor(limitReached, { url: 'https://example.com/search?q=1#results' }), true);
   assert.strictEqual(shouldReanchor(limitReached, { url: 'https://example.com/search?q=1' }), true);
 
   const overLimit = new AgySession({ goal: 'test' });
-  overLimit.turns = REANCHOR_TURN_LIMIT + 1;
+  overLimit.modelTurns = REANCHOR_TURN_LIMIT + 1;
   overLimit.lastUrl = 'https://example.com/search?q=1';
   assert.strictEqual(shouldReanchor(overLimit, { url: 'https://example.com/search?q=1' }), true);
 
@@ -13744,6 +13744,7 @@ async function testValidationRetrySendsOnlyError() {
   assert.ok(written[1].includes('"fly" is not allowed'));
   assert.ok(written[2].includes('"teleport" is not allowed'));
   assert.strictEqual(session.turns, 1);
+  assert.strictEqual(session.modelTurns, 3);
 
   const next = scriptedAgySession([
     { action: 'fly' },
@@ -13764,6 +13765,8 @@ async function testValidationRetrySendsOnlyError() {
   assert.strictEqual(unsent.written.length, 1);
   assert.ok(unsent.written[0].includes('PORTAL_BODY'), 'The first delivered message still carries the observation');
   assert.ok(unsent.written[0].includes('Goal: "Summarize the portal"'), 'The first delivered message still carries the preamble');
+  assert.strictEqual(unsent.session.turns, 1);
+  assert.strictEqual(unsent.session.modelTurns, 1, 'A request that was never written is not counted as a model turn');
   console.log('OK Validation retries send a short correction and resend the observation only when it never arrived.');
 }
 
