@@ -102,7 +102,7 @@ function createTransport({ cli, cwd, model, effort }) {
   }
 
   return {
-    async request(prompt, { signal, onActivity, onReady, images = [] } = {}) {
+    async request(prompt, { signal, onActivity, onReady, onPromptAccepted, images = [] } = {}) {
       const requestSignal = signal ? AbortSignal.any([processScope.signal, signal]) : processScope.signal;
       requestSignal.throwIfAborted();
       const args = sessionId ? [...baseArgs, '--resume', sessionId] : baseArgs;
@@ -112,7 +112,7 @@ function createTransport({ cli, cwd, model, effort }) {
       let assistantError;
       const reasoning = [];
       const { code, stderr } = await processScope.run(args, {
-        signal: requestSignal, input,
+        signal: requestSignal, input, onPromptAccepted,
         onLine(line) {
           let event;
           try { event = JSON.parse(line); } catch { return; }

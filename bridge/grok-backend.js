@@ -132,8 +132,23 @@ function createTransport({ cli, cwd: sessionRoot, model, effort }, protocol) {
     pending?.finish(failure);
   }
 
-  function send(frame) {
-    child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', ...frame })}\n`);
+  function send(frame, onFlushed) {
+    const line = `${JSON.stringify({ jsonrpc: '2.0', ...frame })}\n`;
+    if (!onFlushed) {
+      child.stdin.write(line);
+      return;
+    }
+    let settled = false;
+    const finishWrite = (err) => {
+      if (settled) return;
+      settled = true;
+      onFlushed(err);
+    };
+    try {
+      child.stdin.write(line, finishWrite);
+    } catch (err) {
+      finishWrite(err);
+    }
   }
 
   function onLine(line) {
@@ -181,18 +196,19 @@ function createTransport({ cli, cwd: sessionRoot, model, effort }, protocol) {
     } else pending.finish(null, frame.result);
   }
 
-  function requestRpc(method, params, signal) {
+  function requestRpc(method, params, signal, onPromptAccepted) {
     return new Promise((resolve, reject) => {
       signal?.throwIfAborted();
       if (failure) throw failure;
       const id = nextId++;
+      let writeSettled = method !== 'session/prompt';
       const finish = (error, result) => {
         pending = null;
         signal?.removeEventListener('abort', abort);
         if (error) reject(error);
         else resolve(result);
       };
-      const abort = () => {
+      const discard = () => {
         if (method === 'session/prompt') {
           send({ method: 'session/cancel', params: { sessionId } });
         }
@@ -200,9 +216,25 @@ function createTransport({ cli, cwd: sessionRoot, model, effort }, protocol) {
           ? grokError('Grok ACP session discarded after a pause', 'sessionEnded')
           : signal.reason);
       };
+      const abort = () => {
+        if (!writeSettled) {
+          pending.afterWrite = discard;
+          return;
+        }
+        discard();
+      };
       pending = { id, method, finish };
       signal?.addEventListener('abort', abort, { once: true });
-      send({ id, method, params });
+      if (method !== 'session/prompt') {
+        send({ id, method, params });
+        return;
+      }
+      send({ id, method, params }, (err) => {
+        writeSettled = true;
+        if (!err) onPromptAccepted?.();
+        if (pending?.afterWrite) pending.afterWrite();
+        else if (err && pending?.id === id) finish(err);
+      });
     });
   }
 
@@ -280,7 +312,7 @@ function createTransport({ cli, cwd: sessionRoot, model, effort }, protocol) {
 
   return {
     start,
-    async request(prompt, { signal, onActivity } = {}) {
+    async request(prompt, { signal, onActivity, onPromptAccepted } = {}) {
       await start({ signal });
       signal?.throwIfAborted();
       if (turn) throw new Error('A Grok prompt is already running');
@@ -290,7 +322,7 @@ function createTransport({ cli, cwd: sessionRoot, model, effort }, protocol) {
           sessionId,
           prompt: [{ type: 'text', text: prompt }],
           _meta: { verbatim: true },
-        }, signal);
+        }, signal, onPromptAccepted);
         if (failure) throw failure;
         const meta = result?._meta;
         const usage = normalizeUsage(meta?.usage ?? meta, Boolean(meta?.usage));

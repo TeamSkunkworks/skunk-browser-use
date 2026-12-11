@@ -9,6 +9,10 @@ const numeric = (value) => typeof value === 'number' && Number.isFinite(value) &
 const tokenKeys = ['tokens', 'inputTokens', 'uncachedInputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'totalInputTokens', 'outputTokens', 'totalTokens'];
 const usageMetricKeys = ['uncachedInputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'totalInputTokens', 'outputTokens', 'tokens', 'totalTokens'];
 
+export function estimatedModelTurns(step) {
+  return Math.max(step?.rejected || 0, step?.retries || 0) + (step?.action ? 1 : 0);
+}
+
 export function statistics(values) {
   const sorted = values.filter(numeric).sort((a, b) => a - b);
   const n = sorted.length;
@@ -81,7 +85,7 @@ export async function summarize(lines, { since = -Infinity, cumulativeUsage = fa
     const step = steps.get(event.step);
     if (event.kind === 'stdin.preamble') step.preamble = true;
     if (event.kind === 'stdin.goal') step.goal = true;
-    if (event.kind === 'stdin.retry') step.retries = (step.retries || 0) + 1;
+    if (event.kind === 'stdin.retry' && event.written !== false) step.retries = (step.retries || 0) + 1;
     if (event.kind === 'rejected') step.rejected = (step.rejected || 0) + 1;
     if (event.kind === 'stdin.retry' || event.kind === 'rejected' || event.attempt > 1) step.retried = true;
     if (event.kind === 'stdin.observation' && step.observation === undefined) step.observation = time;
@@ -125,7 +129,7 @@ export async function summarize(lines, { since = -Infinity, cumulativeUsage = fa
         } else excluded++;
       }
       if (step.preamble) turns = 0;
-      if (turns !== null) turns += Math.max(step.rejected || 0, step.retries || 0) + (step.action ? 1 : 0);
+      if (turns !== null) turns += estimatedModelTurns(step);
       previous = step;
     }
     if (conversation) carriedTurns.set(conversation, turns);

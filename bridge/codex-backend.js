@@ -296,7 +296,7 @@ function createTransport({ cli, cwd, model, effort }) {
   let pausedThread = false;
 
   return {
-    async request(prompt, { signal, onActivity, onReady, imagePaths = [] } = {}) {
+    async request(prompt, { signal, onActivity, onReady, onPromptAccepted, imagePaths = [] } = {}) {
       const requestSignal = signal ? AbortSignal.any([processScope.signal, signal]) : processScope.signal;
       requestSignal.throwIfAborted();
       const args = [...baseArgs];
@@ -346,6 +346,7 @@ function createTransport({ cli, cwd, model, effort }) {
                 }
                 break;
               }
+              case 'turn.started': onPromptAccepted?.(); break;
               case 'turn.completed': completed = event; break;
               case 'turn.failed': failure = event.error?.message ?? 'Codex turn failed.'; break;
               case 'error': streamError = event.message; break;
