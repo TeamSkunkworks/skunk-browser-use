@@ -93,6 +93,34 @@ test('infers turn limit and calculates nearest-rank p90', async () => {
   assert.deepEqual(statistics([0, 10, 20, 30, null, -1]), { n: 4, median: 15, p90: 30, mean: 15 });
 });
 
+test('counts rejected retries toward the inferred turn limit', async () => {
+  const retried = [event(1, 'stdin.preamble', 0), event(1, 'stdin.observation', 0), event(1, 'rejected', 1), event(1, 'stdin.retry', 1), action(1, 2, 'click', { attempt: 2 })];
+  for (let step = 2; step <= REANCHOR_TURN_LIMIT - 1; step++) {
+    retried.push(event(step, 'stdin.observation', step * 2), action(step, step * 2 + 1));
+  }
+  retried.push(event(REANCHOR_TURN_LIMIT, 'stdin.preamble', 30), event(REANCHOR_TURN_LIMIT, 'stdin.observation', 30), action(REANCHOR_TURN_LIMIT, 31));
+  const retriedResult = await summarize(retried);
+  assert.equal(retriedResult.causes['turn-limit (inferred)'], 1);
+  assert.equal(retriedResult.causes['origin-change/other (unknown)'], undefined);
+
+  const failedLines = [event(1, 'stdin.preamble', 0)];
+  for (let step = 1; step <= REANCHOR_TURN_LIMIT - 3; step++) {
+    failedLines.push(event(step, 'stdin.observation', step * 2), action(step, step * 2 + 1));
+  }
+  const failedStep = REANCHOR_TURN_LIMIT - 2;
+  failedLines.push(
+    event(failedStep, 'rejected', failedStep * 2),
+    event(failedStep, 'stdin.retry', failedStep * 2),
+    event(failedStep, 'rejected', failedStep * 2 + 1),
+    event(failedStep, 'stdin.retry', failedStep * 2 + 1),
+    event(failedStep, 'rejected', failedStep * 2 + 2),
+  );
+  failedLines.push(event(REANCHOR_TURN_LIMIT - 1, 'stdin.preamble', 30), event(REANCHOR_TURN_LIMIT - 1, 'stdin.observation', 30), action(REANCHOR_TURN_LIMIT - 1, 31));
+  const failedResult = await summarize(failedLines);
+  assert.equal(failedResult.causes['turn-limit (inferred)'], 1);
+  assert.equal(failedResult.causes['origin-change/other (unknown)'], undefined);
+});
+
 test('reports the inclusive 20 second median gap and filtered measurement period', async () => {
   for (const [delay, expected] of [[21, '이상'], [20, '미만']]) {
     const result = await summarize([

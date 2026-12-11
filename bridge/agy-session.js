@@ -233,9 +233,15 @@ function latestHistoryStep(history) {
   return history.reduce((latest, item) => (item?.step > latest ? item.step : latest), 0);
 }
 
+export function modelTurnCount(session) {
+  if (Number.isFinite(session?.modelTurns)) return session.modelTurns;
+  return Number.isFinite(session?.turns) ? session.turns : 0;
+}
+
 export function shouldReanchor(session, msg) {
-  if (!session || !session.turns || session.turns < 1) return false;
-  if (session.turns >= REANCHOR_TURN_LIMIT) return true;
+  const turns = modelTurnCount(session);
+  if (!session || turns < 1) return false;
+  if (turns >= REANCHOR_TURN_LIMIT) return true;
   const msgUrl = stripHash(msg?.url);
   const sessionUrl = stripHash(session?.lastUrl);
   if (!msgUrl || !sessionUrl || msgUrl === sessionUrl) return false;
@@ -359,6 +365,7 @@ export class AgentSession {
     this.screenFrames = 0;
     this.lastScreenshot = null;
     this.turns = 0;
+    this.modelTurns = 0;
     this.lastUrl = '';
     this.activeSiteNoteHost = '';
     this.activeSiteNoteText = '';
@@ -620,6 +627,7 @@ export class AgentSession {
     const timing = { readyAt: 0, startupMs: 0 };
     try {
       const event = await this.sendTurn(parts, signal, () => {
+        if (!written) this.modelTurns = (this.modelTurns || 0) + 1;
         written = true;
         onWritten?.();
       }, meta, imageInput, timing);
