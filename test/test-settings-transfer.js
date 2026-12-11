@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { test } from 'node:test';
 import {
   SETTINGS_FILE_FORMAT,
@@ -183,4 +185,16 @@ test('riskyHostRules is never exported and an imported riskyHostRules entry is i
   const tampered = { ...exported, settings: { ...exported.settings, riskyHostRules: [{ host: 'evil.example.com', mode: 'allow', includeSubdomains: true }] } };
   const parsed = parseSettingsFile(JSON.stringify(tampered));
   assert.equal(Object.hasOwn(parsed.settings, 'riskyHostRules'), false);
+});
+
+test('sidepanel syncs historyEnabled across panels via normalizeHistorySettings and reverts failed saves', () => {
+  const source = fs.readFileSync(path.resolve('extension/sidepanel.js'), 'utf8');
+  assert.match(
+    source,
+    /if\s*\(changes\.historyEnabled\s*&&\s*drawerHistoryToggle\)\s*\{\s*drawerHistoryToggle\.checked\s*=\s*normalizeHistorySettings\(\{\s*historyEnabled:\s*changes\.historyEnabled\.newValue\s*\}\)\.enabled;\s*\}/,
+  );
+  assert.match(
+    source,
+    /drawerHistoryToggle\.onchange\s*=\s*async\s*\(\)\s*=>\s*\{\s*const\s+nextEnabled\s*=\s*drawerHistoryToggle\.checked;\s*try\s*\{\s*await\s+chrome\.storage\.local\.set\(\{\s*historyEnabled:\s*nextEnabled\s*\}\);\s*\}\s*catch\s*\{\s*drawerHistoryToggle\.checked\s*=\s*!nextEnabled;\s*\}\s*\};/,
+  );
 });

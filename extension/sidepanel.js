@@ -991,6 +991,9 @@ async function init() {
       if (drawerModelScreenToggle) drawerModelScreenToggle.checked = changes.modelScreenEnabled.newValue === true;
       preparedStandby = false;
     }
+    if (changes.historyEnabled && drawerHistoryToggle) {
+      drawerHistoryToggle.checked = normalizeHistorySettings({ historyEnabled: changes.historyEnabled.newValue }).enabled;
+    }
     if (changes.historyMaskInputs) drawerHistoryMaskToggle.checked = changes.historyMaskInputs.newValue !== false;
     const modelChanges = AGENT_MODEL_SETTING_KEYS.filter((key) => changes[key] && agentModelSettings[key] !== changes[key].newValue);
     for (const key of modelChanges) agentModelSettings[key] = changes[key].newValue;
@@ -5072,7 +5075,12 @@ function setupSettingsDrawerListeners() {
 
 
   drawerHistoryToggle.onchange = async () => {
-    await chrome.storage.local.set({ historyEnabled: drawerHistoryToggle.checked });
+    const nextEnabled = drawerHistoryToggle.checked;
+    try {
+      await chrome.storage.local.set({ historyEnabled: nextEnabled });
+    } catch {
+      drawerHistoryToggle.checked = !nextEnabled;
+    }
   };
   drawerHistoryMaskToggle.onchange = async () => {
     await chrome.storage.local.set({ historyMaskInputs: drawerHistoryMaskToggle.checked });
