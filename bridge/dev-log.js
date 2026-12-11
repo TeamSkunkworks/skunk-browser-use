@@ -1,11 +1,13 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
-import { spawnSync } from 'child_process';
+import { spawn } from 'child_process';
 
 const UNSAFE_CONTROL_CHARS = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g;
 const DEV_LOG_MAX_BYTES_DEFAULT = 20 * 1024 * 1024;
 const SEEN_PREAMBLES_LIMIT = 500;
+const RAW_WRITE_QUEUE_LIMIT = 32;
+const WINDOWS_RAW_STDERR_LIMIT = 8192;
 const SAFE_TYPE = /^[a-z][a-z0-9_]{0,63}$/;
 const SAFE_ID = /^[A-Za-z0-9._:-]{1,80}$/;
 const SAFE_LABEL = /^[A-Za-z0-9._:+-]{1,80}$/;
@@ -53,6 +55,13 @@ const verifiedRawInodes = new Set();
 let restrictOverride = null;
 let ownerSidOverride = null;
 let ownerUidOverride = null;
+let windowsRawWriterOverride = null;
+const rawWriteQueue = [];
+let rawWriteActive = null;
+let rawWriteGeneration = 0;
+const rawWriteFlushWaiters = [];
+let rawWriteDroppedLines = 0;
+let rawQueueFullWarningLogged = false;
 let writeWarningLogged = false;
 let permissionWarningLogged = false;
 let rawPathWarned = false;
@@ -93,7 +102,7 @@ function defaultRawSibling(supportPath) {
     : `${supportPath}.raw.jsonl`;
 }
 
-function rotateDevLogIfNeeded(resolvedPath, incomingBytes, maxBytes, restrict, supportPath) {
+function rotateDevLogIfNeeded(resolvedPath, incomingBytes, maxBytes, restrict, supportPath, ensure = ensureOwnerOnly) {
   let stats;
   let identity;
   try {
@@ -116,7 +125,16 @@ function rotateDevLogIfNeeded(resolvedPath, incomingBytes, maxBytes, restrict, s
     return false;
   }
   fs.renameSync(resolvedPath, rotated);
-  if (!restrict || ensureOwnerOnly(rotated)) return true;
+  if (!restrict) return true;
+  const owned = ensure(rotated);
+  if (owned && typeof owned.then === 'function') {
+    return owned.then((ok) => {
+      if (ok) return true;
+      restoreUnrestrictedRotation(resolvedPath, rotated);
+      return false;
+    });
+  }
+  if (owned) return true;
   restoreUnrestrictedRotation(resolvedPath, rotated);
   return false;
 }
@@ -146,9 +164,15 @@ export function resetDevLog() {
   writeWarningLogged = false;
   permissionWarningLogged = false;
   rawPathWarned = false;
+  rawWriteDroppedLines = 0;
+  rawQueueFullWarningLogged = false;
   restrictOverride = null;
   ownerSidOverride = null;
   ownerUidOverride = null;
+  windowsRawWriterOverride = null;
+  rawWriteGeneration += 1;
+  rawWriteQueue.length = 0;
+  if (!rawWriteActive) settleRawWriteFlush();
 }
 
 export function setDevLogPermissionRestrictorForTests(restrict) {
@@ -161,6 +185,17 @@ export function setDevLogOwnerSidForTests(resolve) {
 
 export function setDevLogOwnerUidForTests(resolve) {
   ownerUidOverride = typeof resolve === 'function' ? resolve : null;
+}
+
+export function setDevLogWindowsRawWriterForTests(writer) {
+  windowsRawWriterOverride = typeof writer === 'function' ? writer : null;
+}
+
+export function flushDevLog() {
+  if (!rawWriteActive && rawWriteQueue.length === 0) return Promise.resolve();
+  return new Promise((resolve) => {
+    rawWriteFlushWaiters.push(resolve);
+  });
 }
 
 export function printableText(text) {
@@ -531,26 +566,113 @@ try {
 }
 `;
 
-function writeWindowsRawLog(file, serialized, supportPath, create) {
+function settleRawWriteFlush() {
+  if (rawWriteActive || rawWriteQueue.length) return;
+  if (rawWriteDroppedLines > 1) {
+    console.warn(`[Bridge][dev] Dropped ${rawWriteDroppedLines} dev log lines while the write queue was full`);
+  }
+  rawWriteDroppedLines = 0;
+  rawQueueFullWarningLogged = false;
+  const waiters = rawWriteFlushWaiters.splice(0);
+  for (const resolve of waiters) resolve();
+}
+
+function pumpRawWriteQueue() {
+  if (rawWriteActive) return;
+  if (rawWriteQueue.length === 0) {
+    settleRawWriteFlush();
+    return;
+  }
+  const job = rawWriteQueue.shift();
+  rawWriteActive = (async () => {
+    try {
+      if (job.generation === rawWriteGeneration) await job.run();
+    } catch (err) {
+      if (job.generation === rawWriteGeneration) warnRawWrite(job.filePath, err);
+    } finally {
+      rawWriteActive = null;
+      pumpRawWriteQueue();
+    }
+  })();
+}
+
+function warnRawWrite(filePath, err) {
+  syncWarningFlags();
+  warnOnce(writeWarning, `[Bridge][dev] Failed to write dev log to ${filePath}: ${err?.message || err}`);
+  rememberWarningFlags();
+}
+
+function warnRawQueueFull(filePath) {
+  rawWriteDroppedLines += 1;
+  if (rawQueueFullWarningLogged) return;
+  rawQueueFullWarningLogged = true;
+  console.warn(`[Bridge][dev] Failed to write dev log to ${filePath}: dev log write queue is full`);
+}
+
+function enqueueRawWrite(filePath, serialized, maxBytes, supportPath) {
+  if (rawWriteQueue.length + (rawWriteActive ? 1 : 0) >= RAW_WRITE_QUEUE_LIMIT) {
+    warnRawQueueFull(filePath);
+    return;
+  }
+  const generation = rawWriteGeneration;
+  rawWriteQueue.push({
+    filePath,
+    generation,
+    run: () => writeQueuedRawEntry(filePath, serialized, maxBytes, supportPath, generation),
+  });
+  pumpRawWriteQueue();
+}
+
+async function writeWindowsRawLog(file, serialized, supportPath, create) {
+  if (windowsRawWriterOverride) {
+    await windowsRawWriterOverride(file, serialized, supportPath, create);
+    return;
+  }
   if (!/^[a-z]:\\[^:]*$/i.test(file) || (fs.lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink())) {
     throw new Error('dev log must be a regular local file');
   }
   const powershell = path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   const command = Buffer.from(WINDOWS_RAW_LOG, 'utf16le').toString('base64');
-  const result = spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-EncodedCommand', command], {
-    encoding: 'utf8',
-    input: serialized,
-    windowsHide: true,
-    env: {
-      ...process.env,
-      AGY_RAW_FILE: file,
-      AGY_RAW_CREATE: create ? '1' : '0',
-      AGY_SUPPORT_FILE: supportPath ? path.resolve(supportPath) : '',
-      AGY_ROTATED_SUPPORT_FILE: supportPath ? path.resolve(`${supportPath}.1`) : '',
-      AGY_RAW_TEST_OWNER: ownerSidOverride?.(file) || '',
-    },
+  await new Promise((resolve, reject) => {
+    let settled = false;
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err instanceof Error ? err : new Error(String(err)));
+    };
+    const child = spawn(powershell, ['-NoProfile', '-NonInteractive', '-EncodedCommand', command], {
+      windowsHide: true,
+      stdio: ['pipe', 'ignore', 'pipe'],
+      env: {
+        ...process.env,
+        AGY_RAW_FILE: file,
+        AGY_RAW_CREATE: create ? '1' : '0',
+        AGY_SUPPORT_FILE: supportPath ? path.resolve(supportPath) : '',
+        AGY_ROTATED_SUPPORT_FILE: supportPath ? path.resolve(`${supportPath}.1`) : '',
+        AGY_RAW_TEST_OWNER: ownerSidOverride?.(file) || '',
+      },
+    });
+    const stderr = [];
+    let stderrBytes = 0;
+    child.stderr.on('data', (chunk) => {
+      if (stderrBytes >= WINDOWS_RAW_STDERR_LIMIT) return;
+      const kept = chunk.subarray(0, WINDOWS_RAW_STDERR_LIMIT - stderrBytes);
+      stderr.push(kept);
+      stderrBytes += kept.length;
+    });
+    child.on('error', fail);
+    child.stdin.on('error', fail);
+    child.on('close', (status) => {
+      if (settled) return;
+      settled = true;
+      if (status !== 0) {
+        reject(new Error(Buffer.concat(stderr).toString('utf8').trim() || 'Windows raw log writer failed'));
+        return;
+      }
+      resolve();
+    });
+    child.stdin.end(serialized);
   });
-  if (result.status !== 0) throw new Error(result.stderr?.trim() || result.error?.message || 'Windows raw log writer failed');
 }
 
 function warnRestrictionFailure(file, err) {
@@ -559,16 +681,58 @@ function warnRestrictionFailure(file, err) {
   rememberWarningFlags();
 }
 
-function appendWindowsRawLog(file, serialized, supportPath) {
+async function ensureQueuedRawOwner(resolvedPath, generation) {
+  if (generation !== rawWriteGeneration) return true;
   try {
+    restrictOverride?.(resolvedPath);
+    await writeWindowsRawLog(resolvedPath, '', undefined, false);
+    return true;
+  } catch (err) {
+    if (generation !== rawWriteGeneration) return true;
+    warnRestrictionFailure(resolvedPath, err);
+    return false;
+  }
+}
+
+async function appendQueuedRawLog(file, serialized, supportPath, generation) {
+  try {
+    if (generation !== rawWriteGeneration) return;
     if (restrictOverride) {
-      writeWindowsRawLog(file, '', supportPath, true);
+      await writeWindowsRawLog(file, '', supportPath, true);
+      if (generation !== rawWriteGeneration) return;
       restrictOverride(file);
     }
-    writeWindowsRawLog(file, serialized, supportPath, true);
+    if (generation !== rawWriteGeneration) return;
+    await writeWindowsRawLog(file, serialized, supportPath, true);
   } catch (err) {
+    if (generation !== rawWriteGeneration) return;
     warnRestrictionFailure(file, err);
   }
+}
+
+async function writeQueuedRawEntry(filePath, serialized, maxBytes, supportPath, generation) {
+  if (generation !== rawWriteGeneration) return;
+  const resolvedPath = path.resolve(filePath);
+  if (supportPath && sameSupportLogFile(resolvedPath, supportPath)) return;
+  fs.mkdirSync(path.dirname(resolvedPath), { recursive: true });
+  try {
+    let rotated = rotateDevLogIfNeeded(
+      resolvedPath,
+      Buffer.byteLength(serialized, 'utf8'),
+      maxBytes,
+      true,
+      supportPath,
+      (rotatedPath) => ensureQueuedRawOwner(rotatedPath, generation),
+    );
+    if (rotated && typeof rotated.then === 'function') rotated = await rotated;
+    if (rotated === false || generation !== rawWriteGeneration) return;
+  } catch (err) {
+    if (generation !== rawWriteGeneration) return;
+    syncWarningFlags();
+    warnOnce(writeWarning, `[Bridge][dev] Failed to rotate dev log at ${filePath}: ${err?.message || err}`);
+    rememberWarningFlags();
+  }
+  await appendQueuedRawLog(resolvedPath, serialized, supportPath, generation);
 }
 
 function fileOwnerUid(file, fd) {
@@ -633,9 +797,7 @@ function ensureOwnerOnly(resolvedPath, fd, created = false) {
   let ownedFd = false;
   try {
     if (process.platform === 'win32') {
-      restrictOverride?.(resolvedPath);
-      writeWindowsRawLog(resolvedPath, '', undefined, false);
-      return true;
+      throw new Error('Windows raw log writes must be queued');
     }
     if (fd === undefined) {
       ({ fd, created } = openRestrictedLog(resolvedPath));
@@ -652,9 +814,8 @@ function ensureOwnerOnly(resolvedPath, fd, created = false) {
 }
 
 function appendLine(resolvedPath, serialized, restrict, supportPath) {
-  if (restrict && process.platform === 'win32') {
-    appendWindowsRawLog(resolvedPath, serialized, supportPath);
-    return;
+  if (restrict && (process.platform === 'win32' || windowsRawWriterOverride)) {
+    throw new Error('Windows raw log writes must be queued');
   }
   if (!restrict) {
     const fd = fs.openSync(resolvedPath, 'a', 0o644);
@@ -839,8 +1000,13 @@ export function devLog(titleOrContext, body = '', extraContext, env = process.en
   const rawPath = devLogRawFilePath(env);
   noteRawSeparation(env, supportPath, rawPath);
   if (!rawPath || (supportPath && sameSupportLogFile(rawPath, supportPath))) return;
+  const rawSerialized = `${JSON.stringify(rawEntry)}\n`;
+  if (process.platform === 'win32' || windowsRawWriterOverride) {
+    enqueueRawWrite(rawPath, rawSerialized, maxBytes, supportPath);
+    return;
+  }
   try {
-    writeEntry(rawPath, `${JSON.stringify(rawEntry)}\n`, true, maxBytes, supportPath);
+    writeEntry(rawPath, rawSerialized, true, maxBytes, supportPath);
   } catch (err) {
     syncWarningFlags();
     warnOnce(writeWarning, `[Bridge][dev] Failed to write dev log to ${rawPath}: ${err?.message || err}`);

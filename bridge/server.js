@@ -10,7 +10,7 @@ import { isAgyLoginFailure } from './agy-client.js';
 import { AgySessionError, cleanupStaleDirs, shouldReanchor, REANCHOR_TURN_LIMIT } from './agy-session.js';
 import { agentSupportsImages, createAgentSession, getAgentStatus, invalidateAgentStatus, resolveAgentBackend } from './agent-backends.js';
 import { PAUSE_ABORT_REASON } from './agent-process.js';
-import { isDevMode, isDevRawMode, devLog, supportErrorType } from './dev-log.js';
+import { isDevMode, isDevRawMode, devLog, flushDevLog, supportErrorType } from './dev-log.js';
 import { runLocalAction } from './local-actions.js';
 import { IMAGE_ATTACHMENT_SCOPE_MESSAGE, imageAttachmentsAllowed, isWiderScope, normalizeExecScope } from '../extension/agent/exec-scope.js';
 import { publicPageUrl } from '../extension/agent/page-tools.js';
@@ -834,7 +834,15 @@ export async function closeAllSessions() {
 function shutdownBridge() {
   closeAllSessions().catch((err) => {
     console.error('[Bridge] shutdown failed:', err);
-  }).finally(() => {
+  }).finally(async () => {
+    const flushed = await Promise.race([
+      flushDevLog().then(() => true),
+      new Promise((resolve) => {
+        const timer = setTimeout(() => resolve(false), 3000);
+        timer.unref();
+      }),
+    ]);
+    if (!flushed) console.warn('[Bridge] Dev log flush timed out during shutdown; queued raw log lines may be lost.');
     for (const client of wss.clients) {
       try { client.close(1001, 'bridge shutdown'); } catch (err) {
         console.warn('[Bridge] Failed to close client during shutdown:', err.message);
