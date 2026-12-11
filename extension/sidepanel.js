@@ -16,7 +16,7 @@ import { bindHistoryLimitInput } from './history-limit-settings.js';
 import { createHistoryView } from './history-view.js';
 import { renderHistorySummary } from './history-summary.js';
 import { focusFirstAvailable, syncBackgroundInert, trapTabFocus } from './drawer-focus.js';
-import { isNearChatBottom, shouldAutoScrollChat, shouldShowChatJumpButton } from './chat-scroll.js';
+import { isNearChatBottom, shouldAutoScrollChat, shouldReleaseChatFocusHold, shouldShowChatJumpButton } from './chat-scroll.js';
 import { encodeGifInWorker } from './agent/gif-worker-client.js';
 import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, rasterizeGifFrames } from './agent/gif-frames.js';
 import { assignGifObjectUrl, revokeGifObjectUrl, revokeGifUrlsUnder } from './gif-object-url.js';
@@ -1491,7 +1491,7 @@ async function validateSubmitPrerequisites(goal, options, request) {
   if (!evaluation.ok) {
     if (evaluation.reason === 'busy') {
       if (goal && (runActive || currentAgentLoop?.isRunning || batchBusy) && !options?.silentRefusal) {
-        showBusySubmitRefusal(goal, options?.note);
+        showBusySubmitRefusal(goal, options?.note, !options?.isScheduled && !options?.mcp);
       }
     } else if (evaluation.reason === 'bridge_offline') {
       if (!options?.silentRefusal) {
@@ -1499,6 +1499,7 @@ async function validateSubmitPrerequisites(goal, options, request) {
           badge: t('refuse.badge'),
           title: t('refuse.title'),
           note: options?.note || '',
+          forceScroll: !options?.isScheduled && !options?.mcp,
         });
       }
     } else if (evaluation.reason === 'agy_not_ready') {
@@ -1507,6 +1508,7 @@ async function validateSubmitPrerequisites(goal, options, request) {
           badge: t('refuse.badge'),
           title: t('refuse.title'),
           note: options?.note || '',
+          forceScroll: !options?.isScheduled && !options?.mcp,
         });
       }
     }
@@ -1547,6 +1549,7 @@ async function validateSubmitPrerequisites(goal, options, request) {
         badge: t('refuse.badge'),
         title: t('refuse.title'),
         note: options?.note || '',
+        forceScroll: !options?.isScheduled && !options?.mcp,
       });
     }
     options?.onRefused?.('no_tab');
@@ -1652,9 +1655,10 @@ function prepareSubmitUI(goal, options) {
     welcomeHero.classList.add('hidden');
   }
 
-  appendUserMessage(goal, options?.attachments?.length || 0, options?.note || '');
+  const forceScroll = !options?.isScheduled && !options?.mcp;
+  appendUserMessage(goal, options?.attachments?.length || 0, options?.note || '', forceScroll);
 
-  const turn = createAssistantTurn();
+  const turn = createAssistantTurn(forceScroll);
   turn.goal = goal;
   currentTurnElements = turn;
 
@@ -2043,7 +2047,7 @@ async function handleUserSubmit(promptText, options = {}) {
   }
   if (activeSubmit || (activeBatch && !options.batchMeta)) {
     if (fromComposer && activeBatch) setAttachmentHint(t('refuse.busy'));
-    else if (rawGoal && (activeBatch || runActive) && !options.silentRefusal) showBusySubmitRefusal(secretVault.redact(rawGoal), options.note);
+    else if (rawGoal && (activeBatch || runActive) && !options.silentRefusal) showBusySubmitRefusal(secretVault.redact(rawGoal), options.note, !options?.isScheduled && !options?.mcp);
     options.onRefused?.('busy');
     return false;
   }
@@ -2307,7 +2311,7 @@ function formatClock(ms) {
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
 }
 
-function appendUserMessage(text, imageCount = 0, note = '') {
+function appendUserMessage(text, imageCount = 0, note = '', forceScroll = true) {
   const div = document.createElement('div');
   div.className = 'user-msg';
   div.textContent = text;
@@ -2324,10 +2328,10 @@ function appendUserMessage(text, imageCount = 0, note = '') {
     div.appendChild(imageNote);
   }
   messageStream.appendChild(div);
-  scrollChatToBottom(true);
+  scrollChatToBottom(forceScroll);
 }
 
-function createAssistantTurn() {
+function createAssistantTurn(forceScroll = true) {
   const turnCard = document.createElement('section');
   turnCard.className = 'agent-turn is-running';
   turnCard.setAttribute('aria-label', t('turn.aria'));
@@ -2388,7 +2392,7 @@ function createAssistantTurn() {
   applyTranslations(turnCard);
   turnCard.querySelector('.step-metrics').prepend(buildMetricsHeader());
   messageStream.appendChild(turnCard);
-  scrollChatToBottom(true);
+  scrollChatToBottom(forceScroll);
 
   const turn = {
     card: turnCard,
@@ -2831,12 +2835,13 @@ function handleStepLog(rawEntry, turn) {
   scrollChatToBottom();
 }
 
-function showBusySubmitRefusal(goal, note = '') {
+function showBusySubmitRefusal(goal, note = '', forceScroll = true) {
   showSubmitRefusal(goal, t('refuse.busy'), {
     badge: t('refuse.busyBadge'),
     title: t('refuse.busyTitle'),
     tone: 'neutral',
     note,
+    forceScroll,
   });
 }
 
@@ -2863,8 +2868,9 @@ function fillContextGoal(message) {
 function showSubmitRefusal(goal, message, options) {
   if (welcomeHero) welcomeHero.classList.add('hidden');
   hideSlashPopup();
-  if (goal) appendUserMessage(goal, 0, options?.note || '');
-  const turn = createAssistantTurn();
+  const forceScroll = options?.forceScroll !== false;
+  if (goal) appendUserMessage(goal, 0, options?.note || '', forceScroll);
+  const turn = createAssistantTurn(forceScroll);
   renderInThreadError(message, turn, options);
   finishTurn(turn);
 }
@@ -3302,6 +3308,16 @@ function syncChatJumpButton() {
 function focusInMessageStream() {
   const active = document.activeElement;
   return Boolean(messageStream && active && messageStream.contains(active));
+}
+
+function releaseChatFocusHold(event) {
+  if (!shouldReleaseChatFocusHold({
+    focusHeld: chatFocusScrollHeld,
+    focusTargetInMessages: messageStream.contains(event.relatedTarget),
+    focusTargetIsJumpButton: event.relatedTarget === btnJumpToBottom,
+  })) return;
+  chatFocusScrollHeld = false;
+  syncChatJumpButton();
 }
 
 function scrollChatToBottom(force = false) {
@@ -5306,11 +5322,8 @@ function setupEventListeners() {
     chatFollowingBottom = isNearChatBottom(chatViewport);
     syncChatJumpButton();
   }, { passive: true });
-  messageStream.addEventListener('focusout', (event) => {
-    if (messageStream.contains(event.relatedTarget) || !chatFocusScrollHeld) return;
-    chatFocusScrollHeld = false;
-    syncChatJumpButton();
-  });
+  messageStream.addEventListener('focusout', releaseChatFocusHold);
+  btnJumpToBottom?.addEventListener('focusout', releaseChatFocusHold);
   chatViewport.addEventListener('keydown', (event) => {
     if (event.key !== 'End' || !focusInMessageStream()) return;
     event.preventDefault();

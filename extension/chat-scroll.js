@@ -16,3 +16,7 @@ export function shouldAutoScrollChat({ following = false, focusInMessages = fals
 export function shouldShowChatJumpButton({ following = false, focusHeld = false } = {}) {
   return Boolean(!following || focusHeld);
 }
+
+export function shouldReleaseChatFocusHold({ focusHeld = false, focusTargetInMessages = false, focusTargetIsJumpButton = false } = {}) {
+  return Boolean(focusHeld && !focusTargetInMessages && !focusTargetIsJumpButton);
+}
