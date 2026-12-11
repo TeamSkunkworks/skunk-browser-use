@@ -112,19 +112,85 @@ async function fixture(t, { apiKey, authMethods, authError, effectiveTools = [],
 
 test('Grok rejects unverified CLI versions before starting the process', async () => {
   const cli = { spawn() { assert.fail('Unverified CLI process started'); } };
-  const status = await grokBackend.checkStatus({ cli });
+  const unverifiedBackend = createGrokBackend();
+  const status = await unverifiedBackend.checkStatus({ cli });
   assert.equal(status.installed, true);
   assert.equal(status.loggedIn, false);
   assert.equal(status.reason, 'unsupported');
   assert.match(status.error, /empty model tool registry before the first prompt/);
   assert.match(status.error, /turn-completion notification guaranteed to follow all tool events/);
   assert.match(status.error, /Select another provider/);
-  const missing = await grokBackend.checkStatus({ cli: null });
+  const missing = await unverifiedBackend.checkStatus({ cli: null });
   assert.equal(missing.installed, false);
   assert.equal(missing.reason, 'unsupported');
-  const transport = grokBackend.createTransport({ cli });
+  const transport = unverifiedBackend.createTransport({ cli });
   await assert.rejects(transport.request('page text'), { code: 'unsupported', message: status.error });
   await transport.close();
+});
+
+test('Default grokBackend verifies empty tools from available_commands_update and completes on end_turn', { timeout: 5000 }, async (t) => {
+  const { cli, launches } = await fixture(t, {
+    onPrompt({ emit, frame }) {
+      emit(
+        chunk('{"action":"done"}'),
+        { id: frame.id, result: { stopReason: 'end_turn' } },
+      );
+    },
+  });
+  const origSpawn = cli.spawn;
+  cli.spawn = (args, options) => {
+    const proc = origSpawn(args, options);
+    const origWrite = proc.stdin.write.bind(proc.stdin);
+    proc.stdin.write = (chunkToWrite, callback) => {
+      if (String(chunkToWrite).includes('"session/new"')) {
+        queueMicrotask(() => {
+          proc.stdout.write(`${JSON.stringify(withRpc({
+            method: 'session/update',
+            params: { sessionId: SESSION, update: { sessionUpdate: 'available_commands_update', _meta: { tools: [] } } },
+          }))}\r\n`);
+        });
+      }
+      return origWrite(chunkToWrite, callback);
+    };
+    return proc;
+  };
+
+  assert.deepEqual(await grokBackend.checkStatus({ cli }), {
+    installed: true,
+    loggedIn: true,
+    availableModels: ['grok-build'],
+  });
+  const transport = grokBackend.createTransport({ cli });
+  const response = await transport.request('page text');
+  assert.deepEqual(response, { text: '{"action":"done"}' });
+  await transport.close();
+  assert.equal(launches.length, 2);
+});
+
+test('Default grokBackend rejects non-empty tools in available_commands_update', { timeout: 5000 }, async (t) => {
+  const { cli } = await fixture(t, {});
+  const origSpawn = cli.spawn;
+  cli.spawn = (args, options) => {
+    const proc = origSpawn(args, options);
+    const origWrite = proc.stdin.write.bind(proc.stdin);
+    proc.stdin.write = (chunkToWrite, callback) => {
+      if (String(chunkToWrite).includes('"session/new"')) {
+        queueMicrotask(() => {
+          proc.stdout.write(`${JSON.stringify(withRpc({
+            method: 'session/update',
+            params: { sessionId: SESSION, update: { sessionUpdate: 'available_commands_update', _meta: { tools: ['run_terminal_command'] } } },
+          }))}\r\n`);
+        });
+      }
+      return origWrite(chunkToWrite, callback);
+    };
+    return proc;
+  };
+
+  const status = await grokBackend.checkStatus({ cli });
+  assert.equal(status.installed, true);
+  assert.equal(status.loggedIn, false);
+  assert.equal(status.reason, 'unsupported');
 });
 
 test('Grok withholds the first prompt unless ACP confirms an empty tool list', async (t) => {

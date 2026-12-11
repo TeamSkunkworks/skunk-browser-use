@@ -6,10 +6,11 @@ import { createStatusVerifier } from '../extension/status-verifier.js';
 import { setLocale, t } from '../extension/i18n.js';
 import { formatTokenCount } from '../extension/agent/run-metrics.js';
 import { summarizeThread } from '../extension/run-history.js';
+import { extensionRevision, MESSAGE_CONTRACT_ID } from '../extension/build-identity.js';
 
 const LOCAL_TOKEN = 'local-token-value';
 const EXTENSION_ID = 'abcdefghijklmnopabcdefghijklmnop';
-const ROW_KEYS = ['bridge', 'token', 'agyPath', 'agyLogin', 'usage', 'budget'];
+const ROW_KEYS = ['bridge', 'build', 'token', 'agyPath', 'agyLogin', 'usage', 'budget'];
 
 function bridge({ connected = true, connectError = null, token = LOCAL_TOKEN } = {}) {
   const client = {
@@ -181,17 +182,32 @@ test('only an authentication failure for the selected CLI clears readiness and s
   assert.equal(states.at(-1), 'ready');
 });
 
-test('reports all six checks in order when the bridge is connected and agy is ready', async () => {
+test('reports all seven checks in order when the bridge is connected and agy is ready', async () => {
   const rows = await run();
   assert.deepEqual(rows.map((row) => row.key), ROW_KEYS);
   assert.deepEqual(Object.fromEntries(rows.map((row) => [row.key, row.state])), {
     bridge: 'ok',
+    build: 'warn',
     token: 'ok',
     agyPath: 'ok',
     agyLogin: 'ok',
     usage: 'skip',
     budget: 'ok',
   });
+});
+
+test('reports a matching build as ok', async () => {
+  const loaded = await extensionRevision();
+  const rows = byKey(await run({
+    checkStatus: async () => readyStatus({
+      bridgeRevision: loaded,
+      bridgeSourceRevision: loaded,
+      extensionSourceRevision: loaded,
+      messageContract: MESSAGE_CONTRACT_ID,
+    }),
+  }));
+  assert.equal(rows.build.state, 'ok');
+  assert.equal(rows.build.guidance, '');
 });
 
 test('shows the agy path and the model count for a ready agy', async () => {
@@ -215,6 +231,10 @@ test('formats the same diagnostics in the selected language without checking CLI
   const en = byKey(diagnostics.rows());
   assert.equal(ko.bridge.label, '브리지 연결');
   assert.equal(en.bridge.label, 'Bridge connection');
+  assert.equal(ko.build.label, '빌드');
+  assert.equal(en.build.label, 'Build');
+  assert.notEqual(en.build.value, ko.build.value);
+  assert.notEqual(en.build.guidance, ko.build.guidance);
   assert.notEqual(en.token.value, ko.token.value);
   assert.equal(en.agyPath.value, '/opt/codex');
   assert.match(en.agyLogin.value, /gpt-default/);
@@ -276,6 +296,9 @@ test('marks the bridge failed and skips the agy checks when the connection canno
   assert.ok(rows.bridge.guidance);
   assert.equal(rows.agyPath.state, 'skip');
   assert.equal(rows.agyLogin.state, 'skip');
+  assert.equal(rows.build.state, 'skip');
+  assert.equal(rows.build.value, t('diag.build.extensionOnly', { extension: await extensionRevision() }));
+  assert.equal(rows.build.guidance, '');
 });
 
 test('checks CLI status once after opening a new connection', async ({ mock }) => {

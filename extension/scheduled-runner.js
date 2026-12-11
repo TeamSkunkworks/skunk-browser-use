@@ -61,6 +61,44 @@ export function saveScheduledRunResult({
   }
 }
 
+export function isNotificationWatch(item) {
+  return item?.schedule?.type === 'watch' && item?.schedule?.mode === 'notify';
+}
+
+export function notificationWatchKey(item) {
+  return `${item.id}\u0000${item.occurrenceTimestamp}`;
+}
+
+export async function runDueScheduleItems(dueList, {
+  checkNotificationWatch,
+  dispatchItem,
+  inflightWatches,
+}) {
+  const started = [];
+  const claimed = [];
+  for (const item of dueList) {
+    if (!isNotificationWatch(item)) continue;
+    const key = notificationWatchKey(item);
+    if (inflightWatches.has(key)) continue;
+    inflightWatches.add(key);
+    claimed.push({ item, key });
+  }
+  for (const { item, key } of claimed) {
+    const startedWatch = Promise.resolve()
+      .then(() => checkNotificationWatch(item))
+      .finally(() => {
+        inflightWatches.delete(key);
+      });
+    startedWatch.catch(() => {});
+    started.push(startedWatch);
+  }
+  for (const item of dueList) {
+    if (isNotificationWatch(item)) continue;
+    await dispatchItem(item);
+  }
+  return started;
+}
+
 export function createScheduledDispatcher({
   connectedPanels = new Set(),
   timeoutMs = 30000,
@@ -204,6 +242,7 @@ export function createScheduledRunner({
   createWatchTab,
   unregisterWatchTab,
   readWatchedText,
+  watchTimeoutMs,
   reloadStoredShortcut,
   tabs = globalThis.chrome?.tabs,
   downloadBlob,
@@ -381,6 +420,7 @@ export function createScheduledRunner({
           selector: watch.selector,
           tabs,
           readText: readWatchedText,
+          timeoutMs: watchTimeoutMs,
           createTab: createWatchTab ? (url) => createWatchTab(url, tabId) : undefined,
           onTabRemoved: unregisterWatchTab ? (watchTabId) => unregisterWatchTab(watchTabId, tabId) : undefined,
         });

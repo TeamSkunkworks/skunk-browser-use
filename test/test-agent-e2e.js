@@ -4364,6 +4364,7 @@ test('Scenarios 45-48: pause, resume with userNote, stop while paused, and error
     panelShotWaitMs: 50,
   });
   loop48.cdpController.capturePanelShot = async () => {
+    await new Promise((resolve) => setTimeout(resolve, 10));
     loop48.pause();
     return '';
   };

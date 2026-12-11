@@ -126,6 +126,7 @@ function createTransport({ cli, cwd: sessionRoot, model, effort }, protocol) {
   let nextId = 1;
   let sessionId;
   let turn;
+  let observedTools;
 
   function end(error) {
     failure ??= error;
@@ -167,7 +168,10 @@ function createTransport({ cli, cwd: sessionRoot, model, effort }, protocol) {
       void close().catch(() => {});
       return;
     }
-    if (pending?.result && protocol.isTurnComplete(frame, sessionId, pending.id) === true) {
+    if (update?.sessionUpdate === 'available_commands_update' && Array.isArray(update?._meta?.tools)) {
+      observedTools = update._meta.tools;
+    }
+    if (pending?.result && protocol.isTurnComplete?.(frame, sessionId, pending.id) === true) {
       pending.finish(null, pending.result);
       return;
     }
@@ -192,7 +196,8 @@ function createTransport({ cli, cwd: sessionRoot, model, effort }, protocol) {
     if (!pending || frame.id !== pending.id || pending.result) return;
     if (frame.error) pending.finish(rpcError(frame.error, pending.method));
     else if (pending.method === 'session/prompt' && frame.result?.stopReason === 'end_turn') {
-      pending.result = frame.result;
+      if (typeof protocol.isTurnComplete === 'function') pending.result = frame.result;
+      else pending.finish(null, frame.result);
     } else pending.finish(null, frame.result);
   }
 
@@ -264,7 +269,7 @@ function createTransport({ cli, cwd: sessionRoot, model, effort }, protocol) {
     await requestRpc('authenticate', { methodId, _meta: { headless: true } }, signal);
     const session = await requestRpc('session/new', { cwd, mcpServers: [] }, signal);
     if (typeof session?.sessionId !== 'string' || !session.sessionId) throw new Error('Grok did not return an ACP session ID');
-    const tools = protocol.effectiveTools(session);
+    const tools = protocol.effectiveTools(session, observedTools);
     if (!Array.isArray(tools) || tools.length !== 0) {
       throw grokError('Grok did not confirm an empty effective tool list.', 'unsupported');
     }
@@ -362,4 +367,9 @@ export function createGrokBackend(protocol) {
   };
 }
 
-export const grokBackend = createGrokBackend();
+const DEFAULT_PROTOCOL = {
+  supportsCli: () => true,
+  effectiveTools: (_session, observedTools) => observedTools,
+};
+
+export const grokBackend = createGrokBackend(DEFAULT_PROTOCOL);
