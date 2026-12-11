@@ -3,6 +3,7 @@
 이 파일은 사용자에게 보이는 변경을 기록합니다. 형식은 [Keep a Changelog](https://keepachangelog.com/ko/1.1.0/)를 따릅니다.
 
 ## [Unreleased]
+- 연결 진단에 빌드 행을 추가해 브리지·확장 프로그램 리비전, 소스 차이, 메시지 계약 호환 여부를 확인합니다. 지원 로그 `versions`에서 기존 `extension`은 빼고 `contract`·`extensionSource`를 남기며, `bridge`는 실행 중인 브리지 리비전을 뜻합니다. (#1547)
 - `aria-rowcount="-1"`인 가상 그리드는 행 번호가 1부터 연속이어도 전체 행 수를 모르는 것으로 표시해 `total=unconfirmed`로 알립니다. 이 결과는 전체 표가 아니므로 `save_download`에서 `incomplete_source`를 반환합니다. (#1528)
 - MCP `run_goal`·`run_shortcut` 결과에 종료 사유 `outcome`을 담아 완료(`done`)·취소(`stopped`)·상한(`paused_steps` 등)·실패(`error`)를 텍스트가 아닌 기계 판독 값으로 구분합니다. 기존 `ok`·`text`·`structured.ok`의 의미는 유지합니다. (#1566)
 - 표를 파일로 저장할 때 같은 표를 매 페이지마다 다시 훑지 않고 첫 추출 결과를 재사용합니다. 셀·병합·표시 상태가 바뀌면 다시 훑어 기존 커서를 무효화하므로, 중간에 바뀐 표를 부분 저장하지 않는 규칙은 그대로입니다. (#1560)

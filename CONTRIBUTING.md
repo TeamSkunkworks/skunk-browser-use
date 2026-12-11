@@ -22,6 +22,7 @@
 - 머지는 README의 "CI 및 머지 절차"를 따릅니다. PR 체크아웃 밖에서 신뢰하는 `main`의 검사기를 임시 파일로 내려받아 `node`로 직접 실행합니다. 워크플로, 검사기, merge 진입점 또는 CI가 실행하는 npm 스크립트가 바뀌면 차이를 검토한 뒤 같은 명령에 `--bootstrap <baseSHA>:<headSHA>`를 전달합니다. 바뀐 CI 스크립트로 실행한 검사는 bootstrap에서도 인정하지 않습니다. PR HEAD 검사기는 실행하지 않습니다. base에 검사기가 없는 최초 설치는 자동 머지하지 않고 저장소 관리자가 README의 최초 설치 절차를 따릅니다.
 - 비공개 저장소의 현재 플랜은 브랜치 보호로 필수 검사를 강제할 수 없습니다. 마지막 base·CI 작업 조회와 GitHub 머지 요청은 원자적이지 않습니다. 조회 직후 base가 바뀌거나 같은 HEAD에서 CI 재실행이 시작되면, `--match-head-commit`은 HEAD만 고정하므로 새 base에 머지되거나 이전 CI 성공으로 머지될 수 있습니다. 이 경합까지 막으려면 GitHub가 머지 시점에 필수 검사를 강제하거나 merge queue에서 검사해야 합니다. GitHub 웹의 Merge 버튼이나 `gh pr merge`를 직접 호출하면 검사도 건너뛸 수 있습니다. README의 최초 설치 절차 외에는 이 경로를 사용하지 마세요. PR 본문에는 실행한 로컬 명령과 결과를 적습니다.
 - `bridge/`와 `extension/`의 코드에는 TODO를 제외한 설명 주석을 달지 않습니다. `test/test-comment-policy.js`가 이를 검사합니다.
+- 브리지·확장 프로그램 사이에서 주고받는 메시지 형태가 바뀌면 `extension/build-constants.js`의 `MESSAGE_CONTRACT_ID`를 올립니다. 기존 메시지와 호환되는 내부 수정에서는 바꾸지 않습니다.
 
 ## 라이선스
 

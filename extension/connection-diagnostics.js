@@ -138,17 +138,14 @@ function shownRevision(value, unknown) {
   return typeof value === 'string' && SAFE_REVISION.test(value) ? value : unknown;
 }
 
-export async function buildIdentityRow(status, { loadedRevision, connected = true } = {}) {
-  let loaded = loadedRevision;
-  if (loaded === undefined) {
-    try {
-      loaded = await extensionRevision();
-    } catch {
-      loaded = null;
-    }
-  }
+function hasRevision(value) {
+  return typeof value === 'string' && SAFE_REVISION.test(value);
+}
+
+export function formatIdentityRow(status, { loadedRevision, connected = true } = {}) {
   const unknown = t('diag.build.unknown');
-  const extensionShown = shownRevision(loaded, unknown);
+  const extensionShown = shownRevision(loadedRevision, unknown);
+  const extensionValid = hasRevision(loadedRevision);
   if (!connected) {
     return {
       key: 'build',
@@ -159,16 +156,17 @@ export async function buildIdentityRow(status, { loadedRevision, connected = tru
     };
   }
   const bridgeShown = shownRevision(status?.bridgeRevision, unknown);
+  const bridgeValid = hasRevision(status?.bridgeRevision);
   const remoteContract = status?.messageContract;
   const contractMismatch = typeof remoteContract === 'string' && remoteContract !== MESSAGE_CONTRACT_ID;
-  const extensionStale = SAFE_REVISION.test(loaded)
-    && SAFE_REVISION.test(status?.extensionSourceRevision)
-    && status.extensionSourceRevision !== loaded;
-  const bridgeStale = SAFE_REVISION.test(status?.bridgeRevision)
-    && SAFE_REVISION.test(status?.bridgeSourceRevision)
+  const extensionStale = extensionValid
+    && hasRevision(status?.extensionSourceRevision)
+    && status.extensionSourceRevision !== loadedRevision;
+  const bridgeStale = bridgeValid
+    && hasRevision(status?.bridgeSourceRevision)
     && status.bridgeSourceRevision !== status.bridgeRevision;
-  const bridgeUnknown = bridgeShown === unknown || typeof remoteContract !== 'string';
-  const extensionUnknown = extensionShown === unknown;
+  const bridgeUnknown = !bridgeValid || typeof remoteContract !== 'string';
+  const extensionUnknown = !extensionValid;
   let state = 'ok';
   let guidance = '';
   if (contractMismatch) {
@@ -198,6 +196,20 @@ export async function buildIdentityRow(status, { loadedRevision, connected = tru
   };
 }
 
+async function readLoadedRevision() {
+  try {
+    return await extensionRevision();
+  } catch {
+    return null;
+  }
+}
+
+export async function buildIdentityRow(status, options = {}) {
+  const loadedRevision = options.loadedRevision === undefined
+    ? await readLoadedRevision()
+    : options.loadedRevision;
+  return formatIdentityRow(status, { ...options, loadedRevision });
+}
 
 export async function runConnectionDiagnostics({
   bridgeClient,
@@ -215,16 +227,16 @@ export async function runConnectionDiagnostics({
   if (connected && !status) status = await checkStatus({ force: false });
   const cliBackend = status?.backend || backend;
   const params = { cli: agentCliName(cliBackend), pathEnv: agentCliPathEnv(cliBackend) };
-  const [[tokenState, tokenValueKey, tokenGuidanceKey], run] = await Promise.all([
+  const [[tokenState, tokenValueKey, tokenGuidanceKey], run, loadedRevision] = await Promise.all([
     tokenStatus(bridgeClient, fetchBridgeToken, connected),
     readRuns(historyStore),
+    readLoadedRevision(),
   ]);
-  const identity = await buildIdentityRow(connected ? status : undefined, { connected });
   return {
     connected,
     rows: () => [
       bridgeRow(connected, extensionId),
-      identity,
+      formatIdentityRow(connected ? status : undefined, { loadedRevision, connected }),
       row('token', tokenState, t(tokenValueKey), tokenGuidanceKey ? t(tokenGuidanceKey) : ''),
       connected ? cliPathRow(status, params) : skippedRow('agyPath', params),
       connected ? cliLoginRow(status, params) : skippedRow('agyLogin', params),

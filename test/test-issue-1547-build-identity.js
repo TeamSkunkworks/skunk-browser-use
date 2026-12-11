@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { buildIdentityRow, renderDiagnosticRows } from '../extension/connection-diagnostics.js';
 import { BRIDGE_SHARED_SOURCES, EXTENSION_SOURCES, MESSAGE_CONTRACT_ID, extensionRevision } from '../extension/build-identity.js';
-import { bridgeRevision, bridgeSourceRevision } from '../bridge/build-identity.js';
+import { bridgeRevision, bridgeSourceRevision, extensionSourceRevision } from '../bridge/build-identity.js';
 import { setLocale } from '../extension/i18n.js';
 
 const LOADED = 'aaaaaaaaaaaa';
@@ -37,6 +37,28 @@ function render(row) {
   for (const node of tbody.nodes) walk(node);
   return texts.join('\n');
 }
+
+test('matching revisions are ok, and both sides can be stale together', async () => {
+  setLocale('ko');
+  const matching = await buildIdentityRow({
+    bridgeRevision: LOADED,
+    bridgeSourceRevision: LOADED,
+    extensionSourceRevision: LOADED,
+    messageContract: MESSAGE_CONTRACT_ID,
+  }, { loadedRevision: LOADED });
+  assert.equal(matching.state, 'ok');
+  assert.equal(matching.guidance, '');
+
+  const bothStale = await buildIdentityRow({
+    bridgeRevision: LOADED,
+    bridgeSourceRevision: OTHER,
+    extensionSourceRevision: OTHER,
+    messageContract: MESSAGE_CONTRACT_ID,
+  }, { loadedRevision: LOADED });
+  assert.equal(bothStale.state, 'warn');
+  assert.match(bothStale.guidance, /확장 프로그램을 새로고침/);
+  assert.match(bothStale.guidance, /브리지를 다시 시작/);
+});
 
 test('compatible drift names the stale side, and a contract mismatch is not the same version', async () => {
   setLocale('ko');
@@ -130,6 +152,10 @@ test('an unknown loaded extension revision is a warning, not the same version', 
   assert.match(english.guidance, /loaded extension build could not be read/);
 });
 
+test('bridge and extension calculate the extension source revision identically', async () => {
+  assert.equal(extensionSourceRevision(), await extensionRevision());
+});
+
 test('EXTENSION_SOURCES lists every extension file except fonts and icons', () => {
   const extensionDir = fileURLToPath(new URL('../extension/', import.meta.url));
   const found = [];
@@ -143,6 +169,7 @@ test('EXTENSION_SOURCES lists every extension file except fonts and icons', () =
   walk(extensionDir);
   const expected = found
     .filter((name) => !name.startsWith('fonts/') && !name.startsWith('icons/'))
+    .filter((name) => !name.split('/').some((part) => part.startsWith('.')))
     .sort();
   assert.deepEqual([...EXTENSION_SOURCES].sort(), expected);
 });

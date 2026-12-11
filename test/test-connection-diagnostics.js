@@ -6,7 +6,7 @@ import { createStatusVerifier } from '../extension/status-verifier.js';
 import { setLocale, t } from '../extension/i18n.js';
 import { formatTokenCount } from '../extension/agent/run-metrics.js';
 import { summarizeThread } from '../extension/run-history.js';
-import { extensionRevision } from '../extension/build-identity.js';
+import { extensionRevision, MESSAGE_CONTRACT_ID } from '../extension/build-identity.js';
 
 const LOCAL_TOKEN = 'local-token-value';
 const EXTENSION_ID = 'abcdefghijklmnopabcdefghijklmnop';
@@ -196,6 +196,20 @@ test('reports all seven checks in order when the bridge is connected and agy is 
   });
 });
 
+test('reports a matching build as ok', async () => {
+  const loaded = await extensionRevision();
+  const rows = byKey(await run({
+    checkStatus: async () => readyStatus({
+      bridgeRevision: loaded,
+      bridgeSourceRevision: loaded,
+      extensionSourceRevision: loaded,
+      messageContract: MESSAGE_CONTRACT_ID,
+    }),
+  }));
+  assert.equal(rows.build.state, 'ok');
+  assert.equal(rows.build.guidance, '');
+});
+
 test('shows the agy path and the model count for a ready agy', async () => {
   const rows = byKey(await run());
   assert.equal(rows.agyPath.value, '/opt/agy');
@@ -217,6 +231,10 @@ test('formats the same diagnostics in the selected language without checking CLI
   const en = byKey(diagnostics.rows());
   assert.equal(ko.bridge.label, '브리지 연결');
   assert.equal(en.bridge.label, 'Bridge connection');
+  assert.equal(ko.build.label, '빌드');
+  assert.equal(en.build.label, 'Build');
+  assert.notEqual(en.build.value, ko.build.value);
+  assert.notEqual(en.build.guidance, ko.build.guidance);
   assert.notEqual(en.token.value, ko.token.value);
   assert.equal(en.agyPath.value, '/opt/codex');
   assert.match(en.agyLogin.value, /gpt-default/);
