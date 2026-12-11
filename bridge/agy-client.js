@@ -194,26 +194,41 @@ function taskkillPath() {
   return path.join(systemRoot, 'System32', 'taskkill.exe');
 }
 
-function taskkillTree(pid, onDone) {
-  let child;
-  try {
-    child = spawn(taskkillPath(), ['/pid', String(pid), '/T', '/F'], {
-      windowsHide: true,
-      stdio: 'ignore',
-      timeout: TASKKILL_TIMEOUT_MS,
-    });
-  } catch {
-    onDone();
-    return;
+function taskkillTree(pid) {
+  return new Promise((resolve) => {
+    let child;
+    try {
+      child = spawn(taskkillPath(), ['/pid', String(pid), '/T', '/F'], {
+        windowsHide: true,
+        stdio: 'ignore',
+        timeout: TASKKILL_TIMEOUT_MS,
+      });
+    } catch {
+      resolve(null);
+      return;
+    }
+    let finished = false;
+    const finish = (code) => {
+      if (finished) return;
+      finished = true;
+      resolve(code);
+    };
+    child.on('error', () => finish(null));
+    child.on('exit', (code) => finish(code));
+  });
+}
+
+export function killManagedProcessTree(pid) {
+  if (!isValidPid(pid)) return Promise.resolve(false);
+  if (process.platform !== 'win32') {
+    try {
+      process.kill(pid, 'SIGKILL');
+      return Promise.resolve(true);
+    } catch (err) {
+      return Promise.resolve(err?.code === 'ESRCH');
+    }
   }
-  let finished = false;
-  const finish = () => {
-    if (finished) return;
-    finished = true;
-    onDone();
-  };
-  child.on('error', finish);
-  child.on('exit', finish);
+  return taskkillTree(pid).then((code) => code === 0 || code === 128);
 }
 
 export function killProcessTree(proc, signal) {
@@ -231,10 +246,10 @@ export function killProcessTree(proc, signal) {
     }
   };
   if (process.platform === 'win32' && isValidPid(pid) && !hasExited(proc)) {
-    return new Promise((resolve) => taskkillTree(pid, () => {
+    return taskkillTree(pid).then((code) => {
       killRoot();
-      resolve();
-    }));
+      return code === 0;
+    });
   }
   killRoot();
 }

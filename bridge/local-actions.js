@@ -5,7 +5,7 @@ import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { StringDecoder } from 'string_decoder';
-import { killProcessTree } from './agy-client.js';
+import { killManagedProcessTree, killProcessTree } from './agy-client.js';
 import { clampInt, clipText } from '../extension/agent/page-tools.js';
 import { localActionsFor, normalizeExecScope } from '../extension/agent/exec-scope.js';
 import { assertLocalLookupPath, createDriveTypeLookup, createPosixMountLookup, linkPointsToRemoteShare, posixPathAccess, remoteDriveLetterSet } from './remote-share.js';
@@ -434,12 +434,24 @@ async function writeFile(action) {
   return `wrote ${size} bytes to ${file}`;
 }
 
-function windowsShellScript(command) {
+function windowsShellScript(command, pidFile) {
+  const quotedPidFile = String(pidFile).replace(/'/g, "''");
   return [
+    '$global:__skunkOk = $false',
+    '$global:__skunkCode = $null',
+    `$skunkShellPidFile = '${quotedPidFile}'`,
+    'try {',
     command,
-    '',
-    '$ok = $?',
-    '$code = $LASTEXITCODE',
+    '  $global:__skunkOk = $?',
+    '  $global:__skunkCode = $LASTEXITCODE',
+    '} finally {',
+    '  try {',
+    '    $skunkChildPids = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$PID" | Select-Object -ExpandProperty ProcessId)',
+    '    [System.IO.File]::WriteAllText($skunkShellPidFile, ($skunkChildPids -join "`n"), [System.Text.UTF8Encoding]::new($false))',
+    '  } catch {}',
+    '}',
+    '$ok = $global:__skunkOk',
+    '$code = $global:__skunkCode',
     'if ($null -ne $code -and $code -ne 0) { exit $code }',
     'if (-not $ok) { exit 1 }',
     'exit 0',
@@ -448,8 +460,10 @@ function windowsShellScript(command) {
 
 async function shellInvocation(command) {
   if (process.platform === 'win32') {
-    const scriptPath = path.join(os.tmpdir(), `local-shell-${crypto.randomUUID()}.ps1`);
-    await fs.promises.writeFile(scriptPath, `\ufeff${windowsShellScript(command)}`, 'utf8');
+    const id = crypto.randomUUID();
+    const scriptPath = path.join(os.tmpdir(), `local-shell-${id}.ps1`);
+    const pidFile = path.join(os.tmpdir(), `local-shell-${id}.pids`);
+    await fs.promises.writeFile(scriptPath, `\ufeff${windowsShellScript(command, pidFile)}`, 'utf8');
     return {
       file: 'powershell.exe',
       args: [
@@ -467,20 +481,43 @@ async function shellInvocation(command) {
           'exit 0',
         ].join('\n'),
       ],
-      cleanup: () => fs.promises.unlink(scriptPath).catch(() => {}),
+      pidFile,
+      cleanup: () => Promise.all([
+        fs.promises.unlink(scriptPath).catch(() => {}),
+        fs.promises.unlink(pidFile).catch(() => {}),
+      ]),
     };
   }
   return { file: '/bin/sh', args: ['-c', command], cleanup: () => Promise.resolve() };
 }
 
-function killShell(child) {
-  if (process.platform === 'win32') {
-    killProcessTree(child);
-    return;
+function readShellChildPids(pidFile) {
+  if (!pidFile) return Promise.resolve(null);
+  return fs.promises.readFile(pidFile, 'utf8').then((text) => {
+    const pids = [];
+    for (const line of text.split(/\r?\n/)) {
+      const pid = Number(line.trim());
+      if (Number.isInteger(pid) && pid > 0) pids.push(pid);
+    }
+    return pids;
+  }, () => null);
+}
+
+async function killShell(child, pidFile) {
+  if (process.platform !== 'win32') {
+    try {
+      process.kill(-child.pid, 'SIGKILL');
+    } catch {}
+    return true;
   }
-  try {
-    process.kill(-child.pid, 'SIGKILL');
-  } catch {}
+  const parentExited = child.exitCode != null || child.signalCode != null;
+  const parentKilled = parentExited ? false : await killProcessTree(child) === true;
+  const recorded = await readShellChildPids(pidFile);
+  const childPids = [...new Set((recorded ?? []).filter((pid) => pid !== child.pid))];
+  const childKills = await Promise.all(childPids.map((pid) => killManagedProcessTree(pid)));
+  if (!parentExited) return parentKilled;
+  if (recorded == null) return false;
+  return childKills.every(Boolean);
 }
 
 function utf8SequenceLength(lead) {
@@ -639,7 +676,7 @@ async function runShell(action, signal) {
     if (signal?.aborted) throw new Error('Operation aborted by user');
   }
   const timeoutMs = clampInt(action.timeoutMs, SHELL_TIMEOUT_MIN_MS, SHELL_TIMEOUT_MAX_MS, SHELL_TIMEOUT_DEFAULT_MS);
-  const { file, args, cleanup } = await shellInvocation(command);
+  const { file, args, cleanup, pidFile } = await shellInvocation(command);
   try {
     if (signal?.aborted) throw new Error('Operation aborted by user');
     return await new Promise((resolve, reject) => {
@@ -651,7 +688,7 @@ async function runShell(action, signal) {
       });
       const stdoutCapture = createShellCapture();
       const stderrCapture = createShellCapture();
-      const kill = () => killShell(child);
+      const kill = () => killShell(child, pidFile);
       let stdout = '';
       let stderr = '';
       let stdoutLength = 0;
@@ -660,6 +697,7 @@ async function runShell(action, signal) {
       let stderrCp949 = false;
       let timedOut = false;
       let settled = false;
+      let stopping = false;
       const finish = (settle, value) => {
         if (settled) return;
         settled = true;
@@ -681,21 +719,33 @@ async function runShell(action, signal) {
         stdoutCp949 = out.cp949;
         stderrCp949 = err.cp949;
       };
+      let timer;
       const abort = () => {
-        kill();
-        closePipes();
-        finish(reject, new Error('Operation aborted by user'));
+        if (settled || stopping) return;
+        stopping = true;
+        clearTimeout(timer);
+        void kill().then((confirmed) => {
+          closePipes();
+          finish(reject, new Error(confirmed ? 'Operation aborted by user' : 'shell cleanup was not confirmed'));
+        });
       };
-      const timer = setTimeout(() => {
+      timer = setTimeout(() => {
         if (signal?.aborted) {
           abort();
           return;
         }
+        if (settled || stopping) return;
+        stopping = true;
         timedOut = true;
-        kill();
-        closePipes();
-        takeCaptures(true);
-        finish(resolve, formatShellResult({ code: null, stdout, stderr, stdoutLength, stderrLength, stdoutCp949, stderrCp949, timedOut, timeoutMs }));
+        void kill().then((confirmed) => {
+          closePipes();
+          takeCaptures(true);
+          if (!confirmed) {
+            finish(reject, new Error('shell cleanup was not confirmed'));
+            return;
+          }
+          finish(resolve, formatShellResult({ code: null, stdout, stderr, stdoutLength, stderrLength, stdoutCp949, stderrCp949, timedOut, timeoutMs }));
+        });
       }, timeoutMs);
       signal?.addEventListener('abort', abort, { once: true });
       if (signal?.aborted) abort();
@@ -703,7 +753,7 @@ async function runShell(action, signal) {
       child.stderr.on('data', (chunk) => stderrCapture.push(chunk));
       child.on('error', (err) => finish(reject, err));
       child.on('close', (code) => {
-        if (settled) return;
+        if (settled || stopping) return;
         takeCaptures(false);
         if (signal?.aborted) {
           finish(reject, new Error('Operation aborted by user'));
