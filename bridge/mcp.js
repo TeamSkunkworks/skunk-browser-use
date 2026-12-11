@@ -74,6 +74,7 @@ export function takeStdioMessages(buffer, {
   const errors = [];
   let skipBytes = 0;
   let skipUntilNewline = false;
+  let skipHeader = false;
   let needBytes = 0;
   let rest = buffer;
   while (rest.length) {
@@ -125,18 +126,37 @@ export function takeStdioMessages(buffer, {
       if (line && !/^[A-Za-z][A-Za-z0-9-]*\s*:/.test(line)) messages.push(line);
       continue;
     }
+    const contentLengthMatch = /^content-length:\s*(\d+)/i.exec(line);
     const sep = headerEnd(framed);
     if (!sep) {
       if (framed.length > headerLimit) {
         errors.push('Header too large');
-        skipUntilNewline = true;
+        skipHeader = true;
+        if (contentLengthMatch) {
+          const declaredLength = Number(contentLengthMatch[1]);
+          if (Number.isSafeInteger(declaredLength)) skipBytes = declaredLength;
+        }
         rest = Buffer.alloc(0);
       }
       break;
     }
     if (sep.end > headerLimit) {
       errors.push('Header too large');
-      rest = rest.subarray(start + sep.end + sep.sep);
+      const bodyStart = start + sep.end + sep.sep;
+      if (contentLengthMatch) {
+        const declaredLength = Number(contentLengthMatch[1]);
+        if (Number.isSafeInteger(declaredLength)) {
+          const available = rest.length - bodyStart;
+          if (available >= declaredLength) {
+            rest = rest.subarray(bodyStart + declaredLength);
+            continue;
+          }
+          skipBytes = declaredLength - available;
+          rest = Buffer.alloc(0);
+          break;
+        }
+      }
+      rest = rest.subarray(bodyStart);
       continue;
     }
     const header = framed.subarray(0, sep.end).toString('utf8');
@@ -165,7 +185,7 @@ export function takeStdioMessages(buffer, {
     messages.push(rest.subarray(bodyStart, bodyStart + length).toString('utf8'));
     rest = rest.subarray(bodyStart + length);
   }
-  return { messages, rest, errors, skipBytes, skipUntilNewline, needBytes };
+  return { messages, rest, errors, skipBytes, skipUntilNewline, skipHeader, needBytes };
 }
 
 export function postRpc(token, message, onNotification = () => {}, {
@@ -269,6 +289,8 @@ export async function runMcpStdio({
   let pendingBytes = 0;
   let skipBytes = 0;
   let skipUntilNewline = false;
+  let skipHeader = false;
+  let skipHeaderTail = Buffer.alloc(0);
   let needBytes = 0;
   let protocolVersion;
   let chain = Promise.resolve();
@@ -317,6 +339,18 @@ export async function runMcpStdio({
   const onChunk = async (chunk) => {
     let slice = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     while (slice.length > 0) {
+      if (skipHeader) {
+        const probe = skipHeaderTail.length ? Buffer.concat([skipHeaderTail, slice]) : slice;
+        const sep = headerEnd(probe);
+        if (!sep) {
+          skipHeaderTail = probe.subarray(Math.max(0, probe.length - 3));
+          return;
+        }
+        slice = probe.subarray(sep.end + sep.sep);
+        skipHeader = false;
+        skipHeaderTail = Buffer.alloc(0);
+        continue;
+      }
       if (skipBytes > 0) {
         if (slice.length <= skipBytes) {
           skipBytes -= slice.length;
@@ -345,6 +379,8 @@ export async function runMcpStdio({
       for (const text of taken.messages) handleText(text);
       skipBytes = taken.skipBytes;
       skipUntilNewline = taken.skipUntilNewline;
+      skipHeader = taken.skipHeader;
+      skipHeaderTail = skipHeader ? combined.subarray(Math.max(0, combined.length - 3)) : Buffer.alloc(0);
       needBytes = taken.needBytes;
       if (taken.rest.length) {
         chunks = [taken.rest];

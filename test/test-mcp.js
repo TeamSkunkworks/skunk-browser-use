@@ -1734,3 +1734,55 @@ test('stdio framing rejects oversized Content-Length header and body without for
     { jsonrpc: '2.0', id: 3, result: {} },
   ]);
 });
+
+test('stdio framing discards body of Content-Length frame whose header exceeds limit', async () => {
+  const rejectedBody = `${JSON.stringify({ jsonrpc: '2.0', id: 99, method: 'ping' })}\n`;
+  const ok = JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'ping' });
+  const extraHeader = `X-Pad: ${'a'.repeat(STDIO_HEADER_LIMIT)}\r\n`;
+  const fullFrame = `Content-Length: ${Buffer.byteLength(rejectedBody)}\r\n${extraHeader}\r\n${rejectedBody}`;
+  const posted = [];
+  const writes = [];
+  await runMcpStdio({
+    input: (async function* () {
+      yield Buffer.from(fullFrame);
+      yield Buffer.from(`Content-Length: ${Buffer.byteLength(ok)}\r\n\r\n${ok}`);
+    })(),
+    token: 't',
+    post: async (message) => {
+      posted.push(message.id);
+      return { jsonrpc: '2.0', id: message.id, result: {} };
+    },
+    write: (message) => writes.push(message),
+  });
+  assert.deepEqual(posted, [4]);
+  assert.deepEqual(writes, [
+    { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Header too large' } },
+    { jsonrpc: '2.0', id: 4, result: {} },
+  ]);
+});
+
+test('stdio framing discards body when oversized Content-Length header is split across chunks', async () => {
+  const rejectedBody = `${JSON.stringify({ jsonrpc: '2.0', id: 100, method: 'ping' })}\n`;
+  const ok = JSON.stringify({ jsonrpc: '2.0', id: 5, method: 'ping' });
+  const headerPrefix = `Content-Length: ${Buffer.byteLength(rejectedBody)}\r\nX-Pad: ${'b'.repeat(STDIO_HEADER_LIMIT + 10)}\r\n`;
+  const posted = [];
+  const writes = [];
+  await runMcpStdio({
+    input: (async function* () {
+      yield Buffer.from(headerPrefix);
+      yield Buffer.from(`\r\n${rejectedBody.slice(0, 15)}`);
+      yield Buffer.from(`${rejectedBody.slice(15)}${ok}\n`);
+    })(),
+    token: 't',
+    post: async (message) => {
+      posted.push(message.id);
+      return { jsonrpc: '2.0', id: message.id, result: {} };
+    },
+    write: (message) => writes.push(message),
+  });
+  assert.deepEqual(posted, [5]);
+  assert.deepEqual(writes, [
+    { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Header too large' } },
+    { jsonrpc: '2.0', id: 5, result: {} },
+  ]);
+});
