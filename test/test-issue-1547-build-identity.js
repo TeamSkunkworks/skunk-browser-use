@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { buildIdentityRow, renderDiagnosticRows } from '../extension/connection-diagnostics.js';
-import { MESSAGE_CONTRACT_ID, extensionRevision } from '../extension/build-identity.js';
+import { EXTENSION_SOURCES, MESSAGE_CONTRACT_ID, extensionRevision } from '../extension/build-identity.js';
+import { bridgeRevision, bridgeSourceRevision } from '../bridge/build-identity.js';
 import { setLocale } from '../extension/i18n.js';
 
 const LOADED = 'aaaaaaaaaaaa';
@@ -92,4 +96,68 @@ test('compatible drift names the stale side, and a contract mismatch is not the 
   assert.equal(rendered.includes(SECRET_PATH), false);
   assert.equal(rendered.includes('secret.token'), false);
   assert.doesNotMatch(rendered, /[A-Za-z]:\\|\bUsers\b|file:\/\//);
+});
+
+test('an unknown loaded extension revision is a warning, not the same version', async () => {
+  setLocale('ko');
+  const extensionUnknown = await buildIdentityRow({
+    bridgeRevision: LOADED,
+    bridgeSourceRevision: LOADED,
+    extensionSourceRevision: LOADED,
+    messageContract: MESSAGE_CONTRACT_ID,
+  }, { loadedRevision: null });
+  assert.equal(extensionUnknown.state, 'warn');
+  assert.match(extensionUnknown.value, new RegExp(`확장 프로그램 알 수 없음 · 브리지 ${LOADED}`));
+  assert.match(extensionUnknown.guidance, /확장 프로그램 빌드를 확인하지 못했습니다/);
+  assert.doesNotMatch(extensionUnknown.guidance, /브리지를 다시 시작/);
+
+  const bothUnknown = await buildIdentityRow({
+    messageContract: MESSAGE_CONTRACT_ID,
+  }, { loadedRevision: 'not-a-revision' });
+  assert.equal(bothUnknown.state, 'warn');
+  assert.match(bothUnknown.guidance, /모두 확인하지 못했습니다/);
+
+  setLocale('en');
+  const english = await buildIdentityRow({
+    bridgeRevision: LOADED,
+    bridgeSourceRevision: LOADED,
+    extensionSourceRevision: LOADED,
+    messageContract: MESSAGE_CONTRACT_ID,
+  }, { loadedRevision: null });
+  assert.equal(english.state, 'warn');
+  assert.equal(english.label, 'Build');
+  assert.match(english.value, new RegExp(`extension unknown · bridge ${LOADED}`));
+  assert.match(english.guidance, /loaded extension build could not be read/);
+});
+
+test('EXTENSION_SOURCES lists every extension file except fonts and icons', () => {
+  const extensionDir = fileURLToPath(new URL('../extension/', import.meta.url));
+  const found = [];
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.isFile()) found.push(path.relative(extensionDir, full).split(path.sep).join('/'));
+    }
+  };
+  walk(extensionDir);
+  const expected = found
+    .filter((name) => !name.startsWith('fonts/') && !name.startsWith('icons/'))
+    .sort();
+  assert.deepEqual([...EXTENSION_SOURCES].sort(), expected);
+});
+
+test('bridgeRevision stays at the revision captured when the module loaded', () => {
+  const bridgeDir = fileURLToPath(new URL('../bridge/', import.meta.url));
+  const probe = path.join(bridgeDir, 'zzz-build-identity-probe.js');
+  const running = bridgeRevision();
+  assert.equal(running, bridgeSourceRevision());
+  try {
+    fs.writeFileSync(probe, 'export const probe = 1;\n');
+    assert.notEqual(bridgeSourceRevision(), running);
+    assert.equal(bridgeRevision(), running);
+  } finally {
+    fs.rmSync(probe, { force: true });
+  }
+  assert.equal(bridgeSourceRevision(), running);
 });

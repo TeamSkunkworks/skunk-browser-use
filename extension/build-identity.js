@@ -146,14 +146,14 @@ export async function revisionFromEntries(entries) {
 }
 
 async function hashExtensionSources() {
-  const entries = [];
-  for (const name of EXTENSION_SOURCES) entries.push([name, await readSource(name)]);
+  const entries = await Promise.all(EXTENSION_SOURCES.map(async (name) => [name, await readSource(name)]));
   return revisionFromEntries(entries);
 }
 
-let cachedRevision;
+let cachedRevision = hashExtensionSources();
+cachedRevision.catch(() => {});
+
 export function extensionRevision() {
-  cachedRevision ??= hashExtensionSources();
   return cachedRevision;
 }
 

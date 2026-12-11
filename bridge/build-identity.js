@@ -29,32 +29,55 @@ function readNamed(dir, names) {
   });
 }
 
-function bridgeEntries() {
-  const names = fs.readdirSync(BRIDGE_DIR).filter((name) => name.endsWith('.js')).sort();
-  return readNamed(BRIDGE_DIR, names);
+function bridgeNames() {
+  return fs.readdirSync(BRIDGE_DIR).filter((name) => name.endsWith('.js')).sort();
 }
 
-let runningRevision;
-export function bridgeRevision() {
+function statSignature(dir, names) {
+  return names.map((name) => {
+    try {
+      const stats = fs.statSync(path.join(dir, ...name.split('/')));
+      return `${name}:${stats.size}:${stats.mtimeMs}`;
+    } catch {
+      return `${name}:missing`;
+    }
+  }).join('\n');
+}
+
+const runningRevision = (() => {
   try {
-    runningRevision ??= hashEntries(bridgeEntries());
-    return runningRevision;
+    return hashEntries(readNamed(BRIDGE_DIR, bridgeNames()));
   } catch {
     return null;
   }
+})();
+
+export function bridgeRevision() {
+  return runningRevision;
 }
 
+let bridgeSourceCache;
 export function bridgeSourceRevision() {
   try {
-    return hashEntries(bridgeEntries());
+    const names = bridgeNames();
+    const signature = statSignature(BRIDGE_DIR, names);
+    if (bridgeSourceCache?.signature === signature) return bridgeSourceCache.value;
+    const value = hashEntries(readNamed(BRIDGE_DIR, names));
+    bridgeSourceCache = { signature, value };
+    return value;
   } catch {
     return null;
   }
 }
 
+let extensionSourceCache;
 export function extensionSourceRevision() {
   try {
-    return hashEntries(readNamed(EXTENSION_DIR, EXTENSION_SOURCES));
+    const signature = statSignature(EXTENSION_DIR, EXTENSION_SOURCES);
+    if (extensionSourceCache?.signature === signature) return extensionSourceCache.value;
+    const value = hashEntries(readNamed(EXTENSION_DIR, EXTENSION_SOURCES));
+    extensionSourceCache = { signature, value };
+    return value;
   } catch {
     return null;
   }
