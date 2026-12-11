@@ -34,12 +34,16 @@ export function evaluateWatchCondition(condition, kept) {
   return met ? 'met' : 'unmet';
 }
 
+export function watchTimeoutError() {
+  return Object.assign(new Error('감시할 페이지가 제때 열리지 않았습니다.'), { watchReason: 'timeout' });
+}
+
 async function waitForComplete(tabs, tabId, timeoutMs, pollMs) {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     const tab = await tabs.get(tabId);
     if (tab.status === 'complete' && tab.url && tab.url !== 'about:blank') return tab;
-    if (Date.now() >= deadline) throw Object.assign(new Error('감시할 페이지가 제때 열리지 않았습니다.'), { watchReason: 'timeout' });
+    if (Date.now() >= deadline) throw watchTimeoutError();
     await new Promise((resolve) => setTimeout(resolve, pollMs));
   }
 }
@@ -56,14 +60,25 @@ export async function readWatchedSnapshot({
   pollMs = LOAD_POLL_MS,
 }) {
   const tab = createTab ? await createTab(url) : await tabs.create({ url, active: false });
-  try {
+  const started = Date.now();
+  const controller = new AbortController();
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      reject(watchTimeoutError());
+    }, timeoutMs);
+  });
+  const work = (async () => {
     const expectedHost = new URL(url).host;
     const checkHost = (host) => {
       if (host !== expectedHost) throw Object.assign(new Error(`감시 페이지가 다른 호스트(${host})로 이동했습니다.`), { watchReason: 'redirect' });
     };
-    const loaded = await waitForComplete(tabs, tab.id, timeoutMs, pollMs);
+    const loaded = await waitForComplete(tabs, tab.id, Math.max(0, timeoutMs - (Date.now() - started)), pollMs);
+    if (controller.signal.aborted) throw watchTimeoutError();
     checkHost(new URL(loaded.url).host);
-    const snapshot = await readText(tab.id, selector);
+    const snapshot = await readText(tab.id, selector, { signal: controller.signal });
+    if (controller.signal.aborted) throw watchTimeoutError();
     let snapshotUrl;
     try {
       if (typeof snapshot?.url !== 'string') throw new TypeError();
@@ -76,7 +91,13 @@ export async function readWatchedSnapshot({
     if (selector && text === null) throw Object.assign(new Error('감시 영역 선택자와 맞는 요소가 없습니다.'), { watchReason: 'selector' });
     if (typeof text !== 'string') throw Object.assign(new Error('감시할 페이지 본문을 읽지 못했습니다.'), { watchReason: 'unreadable' });
     return { digest: watchDigest(text, phrase), kept: keptWatchText(text, phrase) };
+  })();
+  try {
+    return await Promise.race([work, timeout]);
   } finally {
+    clearTimeout(timer);
+    controller.abort();
+    work.catch(() => {});
     const removed = await tabs.remove(tab.id).then(() => true, () => false);
     if (removed) {
       try {

@@ -1,8 +1,8 @@
 import { createScheduledWatchTabRegistry } from './scheduled-watch-tabs.js';
 import { SchedulerManager } from './agent/scheduler.js';
-import { createScheduledDispatcher, createScheduledRunner } from './scheduled-runner.js';
+import { createScheduledDispatcher, createScheduledRunner, runDueScheduleItems } from './scheduled-runner.js';
 import { createScheduledNotifications } from './scheduled-notifications.js';
-import { watchTextExpression } from './scheduled-watch.js';
+import { watchTextExpression, watchTimeoutError } from './scheduled-watch.js';
 import { buildContextMenuGoal, SELECTION_MENU_ID, SUMMARY_MENU_ID } from './context-menu-goal.js';
 
 const scheduler = new SchedulerManager();
@@ -388,19 +388,48 @@ function debuggerRequest(method, ...args) {
   });
 }
 
-async function readScheduledWatchText(tabId, selector) {
+async function readScheduledWatchText(tabId, selector, { signal } = {}) {
   const target = { tabId };
-  await debuggerRequest('attach', target, '1.3');
+  let attached = false;
+  const detach = async () => {
+    if (!attached) return;
+    attached = false;
+    await debuggerRequest('detach', target).catch(() => {});
+  };
+  const onAbort = () => {
+    detach().catch(() => {});
+  };
+  signal?.addEventListener('abort', onAbort, { once: true });
   try {
-    const result = await debuggerRequest('sendCommand', target, 'Runtime.evaluate', {
+    if (signal?.aborted) throw watchTimeoutError();
+    await debuggerRequest('attach', target, '1.3');
+    attached = true;
+    if (signal?.aborted) throw watchTimeoutError();
+    const command = debuggerRequest('sendCommand', target, 'Runtime.evaluate', {
       expression: watchTextExpression(selector),
       returnByValue: true,
       awaitPromise: true,
     });
+    const result = await new Promise((resolve, reject) => {
+      const fail = () => reject(watchTimeoutError());
+      if (signal?.aborted) {
+        fail();
+        return;
+      }
+      signal?.addEventListener('abort', fail, { once: true });
+      command.then((value) => {
+        signal?.removeEventListener('abort', fail);
+        resolve(value);
+      }, (error) => {
+        signal?.removeEventListener('abort', fail);
+        reject(error);
+      });
+    });
     if (result?.exceptionDetails) throw new Error('감시할 페이지 본문을 읽지 못했습니다.');
     return result?.result?.value;
   } finally {
-    await debuggerRequest('detach', target).catch(() => {});
+    signal?.removeEventListener('abort', onAbort);
+    await detach();
   }
 }
 
@@ -518,6 +547,21 @@ if (chrome.alarms?.onAlarm) {
 
 
 let scheduleCheckRunning = false;
+const inflightNotificationWatches = new Set();
+
+async function dispatchDueSchedule(item) {
+  const hadPanels = dispatcher.hasPanels();
+  const accepted = await dispatcher.dispatch(item);
+  if (accepted) {
+    await notifier.clearPending(item.id, item.occurrenceTimestamp).catch((err) => {
+      console.warn('[Notifications] Pending notification cleanup failed:', err?.message);
+    });
+  } else if (!hadPanels && await scheduler.validateScheduledOccurrence(item)
+    && !(await chrome.runtime.getContexts({ contextTypes: ['SIDE_PANEL'] })).length
+    && !dispatcher.hasPanels()) {
+    await notifier.notifyPending(item);
+  }
+}
 
 async function checkSchedules() {
   if (scheduleCheckRunning) return;
@@ -531,23 +575,13 @@ async function checkSchedules() {
     await notifier.prunePending(pendingOccurrences).catch((err) => {
       console.warn('[Notifications] Pending notification cleanup failed:', err?.message);
     });
-    for (const item of dueList) {
-      if (item.schedule?.type === 'watch' && item.schedule.mode === 'notify') {
-        await checkNotificationWatch(item);
-        continue;
-      }
-      const hadPanels = dispatcher.hasPanels();
-      const accepted = await dispatcher.dispatch(item);
-      if (accepted) {
-        await notifier.clearPending(item.id, item.occurrenceTimestamp).catch((err) => {
-          console.warn('[Notifications] Pending notification cleanup failed:', err?.message);
-        });
-      } else if (!hadPanels && await scheduler.validateScheduledOccurrence(item)
-        && !(await chrome.runtime.getContexts({ contextTypes: ['SIDE_PANEL'] })).length
-        && !dispatcher.hasPanels()) {
-        await notifier.notifyPending(item);
-      }
-    }
+    await runDueScheduleItems(dueList, {
+      inflightWatches: inflightNotificationWatches,
+      checkNotificationWatch: (item) => checkNotificationWatch(item).catch((err) => {
+        console.warn('[Background] Schedule check error:', err?.message);
+      }),
+      dispatchItem: dispatchDueSchedule,
+    });
   } catch (err) {
     console.warn('[Background] Schedule check error:', err.message);
   } finally {

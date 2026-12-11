@@ -61,6 +61,42 @@ export function saveScheduledRunResult({
   }
 }
 
+export function isNotificationWatch(item) {
+  return item?.schedule?.type === 'watch' && item?.schedule?.mode === 'notify';
+}
+
+export function notificationWatchKey(item) {
+  return `${item.id}\u0000${item.occurrenceTimestamp}`;
+}
+
+export async function runDueScheduleItems(dueList, {
+  checkNotificationWatch,
+  dispatchItem,
+  inflightWatches,
+}) {
+  const started = [];
+  const claimed = [];
+  for (const item of dueList) {
+    if (!isNotificationWatch(item)) continue;
+    const key = notificationWatchKey(item);
+    if (inflightWatches.has(key)) continue;
+    inflightWatches.add(key);
+    claimed.push({ item, key });
+  }
+  for (const { item, key } of claimed) {
+    started.push(Promise.resolve()
+      .then(() => checkNotificationWatch(item))
+      .finally(() => {
+        inflightWatches.delete(key);
+      }));
+  }
+  for (const item of dueList) {
+    if (isNotificationWatch(item)) continue;
+    await dispatchItem(item);
+  }
+  return started;
+}
+
 export function createScheduledDispatcher({
   connectedPanels = new Set(),
   timeoutMs = 30000,
