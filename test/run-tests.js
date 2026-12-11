@@ -6948,6 +6948,219 @@ async function testPageReading() {
   assert.strictEqual(countedNext.paging.digest, countedFirst.paging.digest);
   assert.strictEqual(renderedReads, 2, 'a later page does not read innerText for rows outside the window');
 
+  const extractCacheObservers = [];
+  class ExtractCacheObserver {
+    constructor(callback) {
+      this.callback = callback;
+      this.targets = [];
+      extractCacheObservers.push(this);
+    }
+
+    observe(target) {
+      this.targets.push(target);
+    }
+
+    disconnect() {
+      this.targets = [];
+    }
+
+    trigger(records) {
+      this.callback(records);
+    }
+  }
+  const extractCacheTable = () => {
+    const states = [];
+    const counted = (text, tag = 'TD') => {
+      const state = { text, plainReads: 0, renderedReads: 0 };
+      states.push(state);
+      return {
+        tagName: tag,
+        colSpan: 1,
+        rowSpan: 1,
+        getAttribute: () => null,
+        get textContent() { state.plainReads += 1; return state.text; },
+        get innerText() { state.renderedReads += 1; return state.text; },
+      };
+    };
+    const rows = [tableRow([counted('H', 'TH')])];
+    for (let i = 0; i < 5; i += 1) rows.push(tableRow([counted(String(i))]));
+    return { states, table: { tagName: 'TABLE', getAttribute: () => null, parentElement: tableBody, rows } };
+  };
+  const extractCacheRun = (cacheWindow, cacheDocument, options) => new Function(
+    'document', 'window', 'getComputedStyle', 'MutationObserver',
+    `return ${buildExtractTableScript(undefined, options)}`,
+  )(cacheDocument, cacheWindow, () => ({ display: 'table-row' }), ExtractCacheObserver);
+  const resetExtractCacheReads = (states) => {
+    for (const state of states) {
+      state.plainReads = 0;
+      state.renderedReads = 0;
+    }
+  };
+  {
+    extractCacheObservers.length = 0;
+    const cacheWindow = {};
+    const { states, table } = extractCacheTable();
+    const cacheDocument = tableDocument([table]);
+    const firstPage = extractCacheRun(cacheWindow, cacheDocument, { start: 0, maxRows: 1, maxLength: 20000 });
+    assert.deepStrictEqual(firstPage.table.rows, [['0']]);
+    assert.strictEqual(extractCacheObservers.length, 1, 'the first extract watches the table for changes');
+    resetExtractCacheReads(states);
+    extractCacheObservers[0].trigger([{ type: 'attributes', attributeName: 'data-agy-ref', target: table.rows[1].cells[0] }]);
+    const secondPage = extractCacheRun(cacheWindow, cacheDocument, { start: 1, maxRows: 1, maxLength: 20000 });
+    assert.deepStrictEqual(secondPage.table.rows, [['1']], 'a later page reads the next row without scanning the whole table');
+    assert.strictEqual(secondPage.paging.digest, firstPage.paging.digest, 'an unchanged table keeps its digest');
+    assert.deepStrictEqual(states.map((state) => state.plainReads), [0, 0, 1, 0, 0, 0], 'a later page does not scan cells outside its window');
+    assert.deepStrictEqual(states.map((state) => state.renderedReads), [0, 0, 1, 0, 0, 0]);
+    assert.doesNotMatch(formatExtractedTable(secondPage, { cursor: `1.${firstPage.paging.digest}`, maxRows: 1 }).detail, /^stale:/);
+  }
+  {
+    extractCacheObservers.length = 0;
+    const cacheWindow = {};
+    const { states, table } = extractCacheTable();
+    const cacheDocument = tableDocument([table]);
+    const firstPage = extractCacheRun(cacheWindow, cacheDocument, { start: 0, maxRows: 1, maxLength: 20000 });
+    states[5].text = 'changed';
+    extractCacheObservers[0].trigger([{ type: 'characterData', target: table.rows[5].cells[0] }]);
+    resetExtractCacheReads(states);
+    const secondPage = extractCacheRun(cacheWindow, cacheDocument, { start: 1, maxRows: 1, maxLength: 20000 });
+    assert.deepStrictEqual(secondPage.table.rows, [['1']]);
+    assert.notStrictEqual(secondPage.paging.digest, firstPage.paging.digest, 'a changed cell outside the window changes the digest');
+    assert.ok(states[5].plainReads > 0, 'a changed table is scanned again');
+    assert.match(formatExtractedTable(secondPage, { cursor: `1.${firstPage.paging.digest}`, maxRows: 1 }).detail, /^stale:/, 'a changed cell invalidates the cursor');
+  }
+  {
+    extractCacheObservers.length = 0;
+    const cacheWindow = {};
+    const { table } = extractCacheTable();
+    const cacheDocument = tableDocument([table]);
+    const firstPage = extractCacheRun(cacheWindow, cacheDocument, { start: 0, maxRows: 1, maxLength: 20000 });
+    table.rows[1].cells[0].rowSpan = 2;
+    extractCacheObservers[0].trigger([{ type: 'attributes', attributeName: 'rowspan', target: table.rows[1].cells[0] }]);
+    const secondPage = extractCacheRun(cacheWindow, cacheDocument, { start: 1, maxRows: 1, maxLength: 20000 });
+    assert.deepStrictEqual(secondPage.table.rows, [['0', '1']], 'a span change is scanned again');
+    assert.notStrictEqual(secondPage.paging.digest, firstPage.paging.digest, 'a changed span changes the digest');
+    assert.match(formatExtractedTable(secondPage, { cursor: `1.${firstPage.paging.digest}`, maxRows: 1 }).detail, /^stale:/, 'a changed span invalidates the cursor');
+  }
+  {
+    extractCacheObservers.length = 0;
+    const cacheWindow = {};
+    const { table } = extractCacheTable();
+    const cacheDocument = tableDocument([table]);
+    let hideLastCell = false;
+    cacheDocument.defaultView.getComputedStyle = (node) => ({
+      display: hideLastCell && node === table.rows[5].cells[0] ? 'none' : 'table-row',
+    });
+    const firstPage = extractCacheRun(cacheWindow, cacheDocument, { start: 0, maxRows: 1, maxLength: 20000 });
+    hideLastCell = true;
+    extractCacheObservers[0].trigger([{ type: 'attributes', attributeName: 'style', target: table.rows[5].cells[0] }]);
+    const secondPage = extractCacheRun(cacheWindow, cacheDocument, { start: 1, maxRows: 1, maxLength: 20000 });
+    assert.strictEqual(secondPage.paging.total, 4, 'a hidden cell is excluded when the table is scanned again');
+    assert.match(formatExtractedTable(secondPage, { cursor: `1.${firstPage.paging.digest}`, maxRows: 1 }).detail, /^stale:/, 'a display state change invalidates the cursor');
+  }
+  {
+    extractCacheObservers.length = 0;
+    const cacheWindow = {};
+    const { states, table } = extractCacheTable();
+    const cacheDocument = tableDocument([table]);
+    let hideLastCell = false;
+    cacheDocument.defaultView.getComputedStyle = (node) => ({
+      display: hideLastCell && node === table.rows[5].cells[0] ? 'none' : 'table-row',
+    });
+    const firstPage = extractCacheRun(cacheWindow, cacheDocument, { start: 0, maxRows: 1, maxLength: 20000 });
+    hideLastCell = true;
+    resetExtractCacheReads(states);
+    const secondPage = extractCacheRun(cacheWindow, cacheDocument, { start: 1, maxRows: 1, maxLength: 20000 });
+    assert.strictEqual(secondPage.paging.total, 4, 'a cell hidden by a stylesheet alone is excluded without a mutation');
+    assert.ok(states[4].plainReads > 0, 'a stylesheet-only display change rescans the table');
+    assert.match(formatExtractedTable(secondPage, { cursor: `1.${firstPage.paging.digest}`, maxRows: 1 }).detail, /^stale:/, 'a stylesheet-only display change invalidates the cursor');
+  }
+  {
+    extractCacheObservers.length = 0;
+    const cacheWindow = {};
+    const { states, table } = extractCacheTable();
+    const cacheDocument = tableDocument([table]);
+    let hideRow = false;
+    cacheDocument.defaultView.getComputedStyle = (node) => ({
+      display: hideRow && node === table.rows[2] ? 'none' : 'table-row',
+    });
+    const firstPage = extractCacheRun(cacheWindow, cacheDocument, { start: 0, maxRows: 1, maxLength: 20000 });
+    hideRow = true;
+    resetExtractCacheReads(states);
+    const secondPage = extractCacheRun(cacheWindow, cacheDocument, { start: 1, maxRows: 1, maxLength: 20000 });
+    assert.strictEqual(secondPage.paging.total, 4, 'a row hidden by a stylesheet alone is excluded without a mutation');
+    assert.deepStrictEqual(secondPage.table.rows, [['2']]);
+    assert.ok(states[5].plainReads > 0, 'a stylesheet-only row display change rescans the table');
+    assert.match(formatExtractedTable(secondPage, { cursor: `1.${firstPage.paging.digest}`, maxRows: 1 }).detail, /^stale:/, 'a stylesheet-only row display change invalidates the cursor');
+  }
+  {
+    extractCacheObservers.length = 0;
+    const cacheWindow = {};
+    const cacheCell = (text) => ({
+      tagName: 'TH',
+      colSpan: 1,
+      rowSpan: 1,
+      getAttribute: () => null,
+      get textContent() { return text; },
+      get innerText() { return text; },
+    });
+    const cacheRow = (text, index) => {
+      const cell = cacheCell(text);
+      return {
+        tagName: 'TR',
+        cells: [cell],
+        children: [cell],
+        getAttribute: (attr) => (attr === 'aria-rowindex' ? String(index) : null),
+      };
+    };
+    const headerOnlyCacheTable = {
+      tagName: 'TABLE',
+      getAttribute: () => null,
+      parentElement: tableBody,
+      rows: [cacheRow('only', 1), cacheRow('a', 2), cacheRow('b', 3)],
+    };
+    const cacheDocument = tableDocument([headerOnlyCacheTable]);
+    const firstPage = extractCacheRun(cacheWindow, cacheDocument, { start: 0, maxRows: 1, maxLength: 20000 });
+    assert.deepStrictEqual(firstPage.table.rows, [['a']]);
+    assert.deepStrictEqual(firstPage.table.coverage.rowIndices, [2]);
+    const secondPage = extractCacheRun(cacheWindow, cacheDocument, { start: 1, maxRows: 1, maxLength: 20000 });
+    assert.deepStrictEqual(secondPage.table.rows, [['b']]);
+    assert.deepStrictEqual(secondPage.table.coverage.rowIndices, [3], 'a demoted header row keeps its row index on a cache hit');
+    assert.strictEqual(secondPage.paging.total, 2);
+    assert.strictEqual(secondPage.paging.digest, firstPage.paging.digest);
+  }
+  {
+    extractCacheObservers.length = 0;
+    const cacheWindow = {};
+    const { states, table } = extractCacheTable();
+    const cacheDocument = tableDocument([table]);
+    let scheduledTimer = null;
+    const runWithFakeTimer = (options) => new Function(
+      'document', 'window', 'getComputedStyle', 'MutationObserver', 'setTimeout', 'clearTimeout',
+      `return ${buildExtractTableScript(undefined, options)}`,
+    )(cacheDocument, cacheWindow, () => ({ display: 'table-row' }), ExtractCacheObserver, (callback, delay) => {
+      scheduledTimer = { callback, delay, cleared: false, unref: () => {} };
+      return scheduledTimer;
+    }, (timer) => { if (timer) timer.cleared = true; });
+    const firstPage = runWithFakeTimer({ start: 0, maxRows: 1, maxLength: 20000 });
+    assert.deepStrictEqual(firstPage.table.rows, [['0']]);
+    const cacheStore = cacheWindow[Symbol.for('agy.extractTableCache')];
+    const cachedEntry = cacheStore.byTable.get(table);
+    assert.ok(cachedEntry);
+    assert.ok(cachedEntry.headerSnaps.length > 0 && cachedEntry.bodySnaps.length > 0);
+    assert.strictEqual(scheduledTimer.delay, 30000);
+    scheduledTimer.callback();
+    assert.strictEqual(cacheStore.byTable.get(table), undefined, 'an expired cache entry is removed');
+    assert.strictEqual(cachedEntry.headerSnaps.length, 0, 'an expired cache entry releases its header cells');
+    assert.strictEqual(cachedEntry.bodySnaps.length, 0, 'an expired cache entry releases its body cells');
+    assert.strictEqual(cachedEntry.headerAria.length, 0);
+    assert.strictEqual(extractCacheObservers[0].targets.length, 0, 'an expired cache entry disconnects its observer');
+    resetExtractCacheReads(states);
+    const secondPage = runWithFakeTimer({ start: 1, maxRows: 1, maxLength: 20000 });
+    assert.deepStrictEqual(secondPage.table.rows, [['1']]);
+    assert.ok(states[4].plainReads > 0, 'an expired cache entry is scanned again');
+    assert.strictEqual(secondPage.paging.digest, firstPage.paging.digest);
+  }
+
   const farCell = (text, tag, index) => ({
     tagName: tag,
     innerText: text,
