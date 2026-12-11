@@ -1739,7 +1739,7 @@ export function formatLastActionResult(lastResults) {
     return `${entry.label}:\nFile chunk exceeds the batch result limit. Retry this read on its own with the same input cursor.`;
   }).join('\n\n');
 }
-function formatReadResultArchive(archive) {
+export function formatReadResultArchive(archive) {
   if (!archive || typeof archive !== 'object') return [];
   const lines = [];
   const results = Array.isArray(archive.results) ? archive.results.slice(0, READ_RESULT_ARCHIVE_LIMITS.maxResults) : [];
@@ -1812,6 +1812,8 @@ export function buildObservation({
   compactText,
   lastResults,
   readResultArchive,
+  readResultArchiveUnchangedSince,
+  readResultArchiveDropped,
   seenStep,
   pageUnchanged,
   unchangedSinceStep,
@@ -1845,6 +1847,8 @@ export function buildObservation({
     `Title: ${oneLine(title, OBSERVATION_TITLE_LENGTH)}`,
   ];
   if (readResultArchiveLines.length) pageParts.push('', ...readResultArchiveLines);
+  else if (readResultArchiveDropped) pageParts.push('', '- Retained read results from earlier in this session are no longer available; their IDs cannot be retrieved.');
+  else if (Number.isFinite(readResultArchiveUnchangedSince)) pageParts.push('', `- Retained read results unchanged since step ${readResultArchiveUnchangedSince}; IDs, sources, and sizes are listed in that earlier observation.`);
   if (!pageUnchanged) {
     const elements = elementText ?? (elementDelta ? elementDeltaBlock(elementDelta) : elementsBlock(interactiveElements));
     pageParts.push('', elementSection(elements, elementDelta));
