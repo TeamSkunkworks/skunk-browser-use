@@ -160,7 +160,7 @@ export function captureReplayStep(snapshot, action, index) {
   const element = snapshot.interactiveElements?.find((item) => String(item.ref) === String(action.ref));
   const target = replayIdentity(element);
   if (!target) return null;
-  if (snapshot.interactiveElements.filter((item) => JSON.stringify(replayIdentity(item)) === JSON.stringify(target)).length !== 1) return null;
+  if (snapshot.interactiveElements.filter((item) => replayIdentityKey(replayIdentity(item)) === replayIdentityKey(target)).length !== 1) return null;
   if (kind === 'type' && (typeof action.text !== 'string' || !action.text.trim() || MASKED_REPLAY_VALUE.test(action.text) || targetStrings(target).some((value) => value.includes(action.text)))) return null;
   return { action: { action: kind, ...(kind === 'type' ? { inputSlot: `input_${index + 1}`, append: action.append === true, press_enter: action.press_enter === true } : {}) }, target };
 }
@@ -271,16 +271,42 @@ function scopeGuard(index, scopeExpr, scopeSelector, noun, target, depth, inner)
   const prelude = [
     `  const scope_${index} = ${scopeExpr};`,
     `  await scope_${index}.first().waitFor({ state: 'attached', timeout: 5000 }).catch(() => {});`,
-    `  const scopeTotal_${index} = await scope_${index}.count();`,
-    `  const scopeDepths_${index} = scopeTotal_${index} ? await scope_${index}.evaluateAll(${scopeDepths}, ${selector}) : [];`,
-    `  const scopeCount_${index} = scopeDepths_${index}.filter((depth) => depth === ${depth}).length;`,
+    `  let scopeTotal_${index} = await scope_${index}.count();`,
+    `  let scopeDepths_${index} = scopeTotal_${index} ? await scope_${index}.evaluateAll(${scopeDepths}, ${selector}) : [];`,
+    `  let scopeCount_${index} = scopeDepths_${index}.filter((depth) => depth === ${depth}).length;`,
+    `  let targetTotal_${index} = 0;`,
+    `  let targetDepths_${index} = [];`,
+    `  let targetCount_${index} = 0;`,
+    `  let observedSignature_${index} = JSON.stringify([scopeDepths_${index}, targetDepths_${index}]);`,
+    `  let stableSince_${index} = Date.now();`,
+    `  const observeSince_${index} = stableSince_${index};`,
+    `  while (scopeCount_${index} === 1) {`,
+    `    if (targetCount_${index} > 1) break;`,
+    `    if (targetCount_${index} === 1 && Date.now() - stableSince_${index} >= 2000) break;`,
+    `    if (Date.now() - observeSince_${index} >= 10000) break;`,
+    `    await new Promise((resolve) => setTimeout(resolve, 100));`,
+    `    scopeTotal_${index} = await scope_${index}.count();`,
+    `    scopeDepths_${index} = scopeTotal_${index} ? await scope_${index}.evaluateAll(${scopeDepths}, ${selector}) : [];`,
+    `    scopeCount_${index} = scopeDepths_${index}.filter((depth) => depth === ${depth}).length;`,
+    `    if (scopeCount_${index} !== 1) break;`,
+    `    const observedTarget_${index} = scope_${index}.nth(scopeDepths_${index}.findIndex((depth) => depth === ${depth})).${inner};`,
+    `    const observedTargetTotal_${index} = await observedTarget_${index}.count();`,
+    `    targetDepths_${index} = observedTargetTotal_${index} ? await observedTarget_${index}.evaluateAll(${targetDepths}, ${selector}) : [];`,
+    `    targetCount_${index} = targetDepths_${index}.filter((depth) => depth === ${depth}).length;`,
+    `    const signature_${index} = JSON.stringify([scopeDepths_${index}, targetDepths_${index}]);`,
+    `    if (signature_${index} !== observedSignature_${index} || targetCount_${index} !== 1) {`,
+    `      observedSignature_${index} = signature_${index};`,
+    `      stableSince_${index} = Date.now();`,
+    `    }`,
+    `  }`,
     `  if (scopeCount_${index} !== 1) throw new Error(${head} + scopeCount_${index} + ${JSON.stringify(').')});`,
+    `  if (targetCount_${index} !== 1 || Date.now() - stableSince_${index} < 2000) throw new Error(${ambiguous});`,
     `  const scopeIndex_${index} = scopeDepths_${index}.findIndex((depth) => depth === ${depth});`,
     `  const target_${index} = scope_${index}.nth(scopeIndex_${index}).${inner};`,
     `  await target_${index}.first().waitFor({ state: 'attached', timeout: 5000 }).catch(() => {});`,
-    `  const targetTotal_${index} = await target_${index}.count();`,
-    `  const targetDepths_${index} = targetTotal_${index} ? await target_${index}.evaluateAll(${targetDepths}, ${selector}) : [];`,
-    `  const targetCount_${index} = targetDepths_${index}.filter((depth) => depth === ${depth}).length;`,
+    `  targetTotal_${index} = await target_${index}.count();`,
+    `  targetDepths_${index} = targetTotal_${index} ? await target_${index}.evaluateAll(${targetDepths}, ${selector}) : [];`,
+    `  targetCount_${index} = targetDepths_${index}.filter((depth) => depth === ${depth}).length;`,
     `  if (targetCount_${index} !== 1) throw new Error(${ambiguous});`,
     `  const targetIndex_${index} = targetDepths_${index}.findIndex((depth) => depth === ${depth});`,
   ];
@@ -339,6 +365,7 @@ export function buildReplayScript(path) {
   if (normalized.steps[0].action.action !== 'navigate') {
     body.push(`  await page.goto(${JSON.stringify(normalized.steps[0].before.url)});`);
   }
+  let stoppedStep = null;
   for (const [index, { action, target }] of normalized.steps.entries()) {
     if (action.action === 'navigate') {
       body.push(`  await page.goto(${JSON.stringify(action.url)});`);
@@ -346,6 +373,7 @@ export function buildReplayScript(path) {
     }
     const located = replayLocator(target, index);
     if (located.stop) {
+      stoppedStep = { step: index, role: target.role, name: target.name };
       body.push(`  ${located.stop};`);
       break;
     }
@@ -364,10 +392,21 @@ export function buildReplayScript(path) {
   const params = slots.length ? 'page, inputs = {}' : 'page';
   return [
     ...SCRIPT_LIMIT_NOTES.map((line) => '// ' + line),
+    ...(stoppedStep ? [`// Replay step ${stoppedStep.step}에서 멈춥니다(role: ${stoppedStep.role.replace(/[\r\n]+/g, ' ')}, name: ${stoppedStep.name.replace(/[\r\n]+/g, ' ')}). 이후 단계는 포함되지 않았습니다.`] : []),
     '',
     `export async function replayActions(${params}) {`,
     ...body,
     '}',
     '',
   ].join('\n');
+}
+
+export function replayScriptStoppedStep(path) {
+  const normalized = normalizeReplayPath(path);
+  if (!normalized) return null;
+  for (const [index, { action, target }] of normalized.steps.entries()) {
+    if (action.action === 'navigate') continue;
+    if (replayLocator(target, index).stop) return { step: index, role: target.role, name: target.name };
+  }
+  return null;
 }

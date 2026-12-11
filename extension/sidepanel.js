@@ -7,7 +7,7 @@ import { DuplicateShortcutError, isExpiredOnceSchedule, SchedulerManager, positi
 import { AgentLoop, describeRunResult } from './agent/agent-loop.js';
 import { parseResultSchemaInput } from './agent/result-schema.js';
 import { LIMIT_OUTCOME } from './agent/limit-outcomes.js';
-import { MASKED_REPLAY_VALUE, buildReplayScript, normalizeReplayPath, replayInputSlots } from './agent/replay.js';
+import { MASKED_REPLAY_VALUE, buildReplayScript, normalizeReplayPath, replayInputSlots, replayScriptStoppedStep } from './agent/replay.js';
 import { describeTokenSuffix, formatDuration } from './agent/run-metrics.js';
 import { buildMetricsHeader, fillMetricsRows } from './metrics-table.js';
 import { GOAL_CHAR_LIMIT, HISTORY_INDEX_KEY, HISTORY_SETTING_KEYS, MASKED_INPUT, RunHistoryStore, buildTurnRecord, normalizeHistorySettings } from './run-history.js';
@@ -2660,7 +2660,10 @@ function finishTurn(turn) {
     applyTranslations(scriptBtn);
     scriptBtn.onclick = () => {
       const script = buildReplayScript(turn.replayPath);
-      if (script) downloadBlob(new Blob([script], { type: 'text/javascript;charset=utf-8' }), `agy-replay-scaffold-${Date.now()}.js`);
+      if (!script) return;
+      const stoppedStep = replayScriptStoppedStep(turn.replayPath);
+      if (stoppedStep && !globalThis.confirm(t('turn.saveScriptStopped', stoppedStep))) return;
+      downloadBlob(new Blob([script], { type: 'text/javascript;charset=utf-8' }), `agy-replay-scaffold-${Date.now()}.js`);
     };
     turn.tools.querySelector('.tool-save').after(scriptBtn);
   }

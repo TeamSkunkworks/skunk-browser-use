@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { AgentLoop } from '../extension/agent/agent-loop.js';
-import { buildReplayScript, normalizeReplayPath, replayGuard, replayIdentity, replayInputSlots, resolveReplayAction } from '../extension/agent/replay.js';
+import { buildReplayScript, captureReplayStep, normalizeReplayPath, replayGuard, replayIdentity, replayInputSlots, replayScriptStoppedStep, resolveReplayAction } from '../extension/agent/replay.js';
 import { MODEL_SCREEN_MAX_FRAMES_PER_RUN } from '../extension/agent/screen-capture.js';
 import { SchedulerManager } from '../extension/agent/scheduler.js';
 import { createScheduledRunner } from '../extension/scheduled-runner.js';
@@ -1145,4 +1145,89 @@ test('row and group contexts record nested scope depth', async () => {
   } finally {
     await browser.close();
   }
+});
+
+test('buildReplayScript does not click when a duplicate row arrives late', async () => {
+  const script = replayScript({ kind: 'in', text: '주문 1001', tail: '상세' });
+  const { replayActions } = await loadReplay(script);
+  await withOrdersPage(`
+    <table><tr><td>주문 1001</td><td><button id="first" type="button">상세 보기</button></td></tr></table>
+    <script>
+      setTimeout(() => {
+        const row = document.createElement('tr');
+        row.innerHTML = '<td>주문 1001</td><td><button id="late" type="button">상세 보기</button></td>';
+        document.querySelector('table').appendChild(row);
+        const button = row.querySelector('button');
+        button.addEventListener('click', () => { button.dataset.clicked = '1'; });
+      }, 1500);
+    </script>
+  `, async (page) => {
+    await assert.rejects(replayActions(page), /rows: 2/);
+    assert.deepEqual(await clickedButtonIds(page), []);
+  });
+});
+
+test('buildReplayScript does not click when a duplicate target arrives late', async () => {
+  const script = replayScript({ kind: 'in', text: '주문 1001', tail: '상세' });
+  const { replayActions } = await loadReplay(script);
+  await withOrdersPage(`
+    <table><tr><td>주문 1001</td><td id="cell"><button id="first" type="button">상세 보기</button></td></tr></table>
+    <script>
+      setTimeout(() => {
+        const button = document.createElement('button');
+        button.id = 'late';
+        button.type = 'button';
+        button.textContent = '상세 보기';
+        button.addEventListener('click', () => { button.dataset.clicked = '1'; });
+        document.getElementById('cell').appendChild(button);
+      }, 1500);
+    </script>
+  `, async (page) => {
+    await assert.rejects(replayActions(page), /cannot be located unambiguously/);
+    assert.deepEqual(await clickedButtonIds(page), []);
+  });
+});
+
+test('captureReplayStep rejects targets that differ only in scaffold-only context fields', () => {
+  const element = (ref, context) => ({ ref, role: 'button', text: '상세 보기', context, region: '', type: '', flags: {} });
+  const tailSnapshot = { interactiveElements: [
+    element(1, { kind: 'in', text: '주문 1001', tail: '상세', depth: 1 }),
+    element(2, { kind: 'in', text: '주문 1001', tail: '배송', depth: 1 }),
+  ] };
+  assert.equal(captureReplayStep(tailSnapshot, { action: 'click', ref: 1 }, 0), null);
+  const depthSnapshot = { interactiveElements: [
+    element(1, { kind: 'in', text: '주문 1001', depth: 1 }),
+    element(2, { kind: 'in', text: '주문 1001', depth: 2 }),
+  ] };
+  assert.equal(captureReplayStep(depthSnapshot, { action: 'click', ref: 1 }, 0), null);
+  const uniqueSnapshot = { interactiveElements: [element(1, { kind: 'in', text: '주문 1001', tail: '상세' })] };
+  assert.ok(captureReplayStep(uniqueSnapshot, { action: 'click', ref: 1 }, 0));
+});
+
+test('saved replay does not match a legacy fieldset legend context after the aria name takes over', () => {
+  const element = (ref, context) => ({ ref, role: 'button', text: '선택', context, region: '', type: '', flags: {} });
+  const legacyTarget = { role: 'button', name: '선택', label: '', region: JSON.stringify(['', { kind: 'group', text: '결제 수단' }]), type: '', href: '' };
+  const snapshot = { interactiveElements: [element(7, { kind: 'group', text: '배송 정보', depth: 1 })] };
+  assert.equal(resolveReplayAction({ action: { action: 'click' }, target: legacyTarget }, snapshot), null);
+  const freshTarget = { ...legacyTarget, region: JSON.stringify(['', { kind: 'group', text: '배송 정보' }]) };
+  assert.deepEqual(resolveReplayAction({ action: { action: 'click' }, target: freshTarget }, snapshot), { action: 'click', ref: 7 });
+});
+
+test('buildReplayScript names the stopped step at the top and exposes it for save warnings', () => {
+  const path = {
+    version: 1,
+    steps: [
+      replayStep({ action: 'click' }, replayTarget('button', '확인', null)),
+      replayStep({ action: 'click' }, replayTarget('button', '상세 보기', { kind: 'in', text: '' })),
+      replayStep({ action: 'click' }, replayTarget('button', '다음 버튼', null)),
+    ],
+  };
+  assert.deepEqual(replayScriptStoppedStep(path), { step: 1, role: 'button', name: '상세 보기' });
+  const script = buildReplayScript(path);
+  assert.ok(script);
+  assert.match(script.split('\n')[2], /Replay step 1에서 멈춥니다\(role: button, name: 상세 보기\)\. 이후 단계는 포함되지 않았습니다\./);
+  assert.ok(script.includes('확인'));
+  assert.equal(script.includes('다음 버튼'), false);
+  assert.equal(replayScriptStoppedStep({ version: 1, steps: [replayStep({ action: 'click' }, replayTarget('button', '확인', null))] }), null);
+  assert.equal(buildReplayScript({ version: 1, steps: [replayStep({ action: 'click' }, replayTarget('button', '확인', null))] }).includes('멈춥니다'), false);
 });

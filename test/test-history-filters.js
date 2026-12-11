@@ -443,7 +443,7 @@ test('batch export loads retained row details in one body read and marks missing
   });
 });
 
-function createHistoryViewHarness(store, { confirmExport = () => true } = {}) {
+function createHistoryViewHarness(store, { confirmExport = () => true, confirmSaveScript = () => true } = {}) {
   class FakeClassList {
     constructor(node) {
       this.node = node;
@@ -678,6 +678,7 @@ function createHistoryViewHarness(store, { confirmExport = () => true } = {}) {
       pendingDownloads.push(blob.text().then((text) => { entry.text = text; }));
     },
     confirmExport,
+    confirmSaveScript,
     doc,
   });
 
@@ -689,6 +690,7 @@ function createHistoryViewHarness(store, { confirmExport = () => true } = {}) {
     dateFrom,
     dateTo,
     listView,
+    detailView,
     downloads,
     async flushDownloads() {
       await Promise.all(pendingDownloads.splice(0));
@@ -872,5 +874,60 @@ test('createHistoryView export excludes deleted and expired threads even if they
     [HISTORY_INDEX_VERSION_KEY]: HISTORY_INDEX_VERSION,
     [HISTORY_INDEX_KEY]: [active, deleted, expired].map(summarizeThread),
     ...Object.fromEntries([active, deleted, expired].map((entry) => [threadStorageKey(entry.id), entry])),
+  });
+});
+
+test('createHistoryView warns before saving a scaffold that stops at a step', async (context) => {
+  setLocale('ko');
+  context.after(() => setLocale('ko'));
+  const now = Date.now();
+  const guard = { url: 'https://example.com/task', digest: 'a'.repeat(64) };
+  const target = (name, context) => ({ role: 'button', name, label: '', region: JSON.stringify(['', context]), type: '', href: '' });
+  const replayPath = { version: 1, steps: [
+    { before: guard, after: guard, action: { action: 'click' }, target: target('확인', null) },
+    { before: guard, after: guard, action: { action: 'click' }, target: target('상세 보기', { kind: 'in', text: '' }) },
+  ] };
+  const thread = {
+    id: 'scaffold-stop',
+    goal: '멈추는 스캐폴드',
+    createdAt: now - 1000,
+    updatedAt: now,
+    turns: [{
+      goal: '멈추는 스캐폴드',
+      startedAt: now - 1000,
+      endedAt: now,
+      durationMs: 1000,
+      outcome: 'done',
+      result: '',
+      stepCount: 2,
+      steps: [],
+      replayPath,
+    }],
+  };
+  const messages = [];
+  let allow = false;
+  await withStorage(async (store) => {
+    const harness = createHistoryViewHarness(store, {
+      confirmSaveScript: (message) => { messages.push(message); return allow; },
+    });
+    await harness.view.open();
+    const openButton = harness.listView.querySelector('.history-open');
+    assert.ok(openButton);
+    await openButton.onclick();
+    const saveButton = harness.detailView.querySelector('.history-save-script');
+    assert.ok(saveButton);
+    saveButton.onclick();
+    assert.deepEqual(messages, [t('history.saveScriptStopped', { step: 1, role: 'button', name: '상세 보기' })]);
+    assert.equal(harness.downloads.length, 0);
+    allow = true;
+    saveButton.onclick();
+    await harness.flushDownloads();
+    assert.equal(harness.downloads.length, 1);
+    assert.match(harness.downloads[0].text, /Replay step 1에서 멈춥니다\(role: button, name: 상세 보기\)/);
+    harness.view.close();
+  }, {
+    [HISTORY_INDEX_VERSION_KEY]: HISTORY_INDEX_VERSION,
+    [HISTORY_INDEX_KEY]: [summarizeThread(thread)],
+    [threadStorageKey(thread.id)]: thread,
   });
 });

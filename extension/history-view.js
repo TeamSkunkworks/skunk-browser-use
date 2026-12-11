@@ -7,7 +7,7 @@ import { describeTokenSuffix, formatDuration } from './agent/run-metrics.js';
 import { HISTORY_INDEX_KEY, OUTCOME_LABELS, formatDateTime, outcomeLabel, searchThreads, summarizeThread } from './run-history.js';
 import { focusFirstAvailable, syncBackgroundInert, trapTabFocus } from './drawer-focus.js';
 import { formatHistoryExport } from './history-export.js';
-import { buildReplayScript, normalizeReplayPath } from './agent/replay.js';
+import { buildReplayScript, normalizeReplayPath, replayScriptStoppedStep } from './agent/replay.js';
 
 const SEARCH_DEBOUNCE_MS = 150;
 const DAY_MS = 86_400_000;
@@ -49,6 +49,7 @@ export function createHistoryView({
   prepareExport = (threads) => threads,
   confirmExport = (message) => globalThis.confirm(message),
   confirmClear = (message) => globalThis.confirm(message),
+  confirmSaveScript = (message) => globalThis.confirm(message),
   doc = document,
 }) {
   const {
@@ -259,6 +260,7 @@ export function createHistoryView({
     section.appendChild(meta);
     const replayPath = turn.outcome === 'done' ? normalizeReplayPath(turn.replayPath) : null;
     const replayScript = replayPath ? buildReplayScript(replayPath) : null;
+    const stoppedStep = replayPath ? replayScriptStoppedStep(replayPath) : null;
     if (replayPath && replayScript) {
       const actions = element(doc, 'div', 'history-detail-actions');
       if (onSaveShortcut) {
@@ -274,10 +276,13 @@ export function createHistoryView({
       const script = element(doc, 'button', 'btn btn-secondary btn-sm history-save-script', t('history.saveScript'));
       script.type = 'button';
       script.dataset.focusKey = `${key}:save-script`;
-      script.onclick = () => downloadBlob(
-        new Blob([replayScript], { type: 'text/javascript;charset=utf-8' }),
-        `agy-replay-scaffold-${Date.now()}.js`,
-      );
+      script.onclick = () => {
+        if (stoppedStep && !confirmSaveScript(t('history.saveScriptStopped', stoppedStep))) return;
+        downloadBlob(
+          new Blob([replayScript], { type: 'text/javascript;charset=utf-8' }),
+          `agy-replay-scaffold-${Date.now()}.js`,
+        );
+      };
       actions.appendChild(script);
       section.appendChild(actions);
     }
