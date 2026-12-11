@@ -9,6 +9,8 @@ import { rpcError } from '../extension/mcp-shared.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const TOKEN_FILE = path.join(__dirname, 'secret.token');
 const CONNECT_TIMEOUT_MS = 5000;
+export const STDIO_BODY_LIMIT = 65536;
+export const STDIO_HEADER_LIMIT = 8192;
 
 function fail(message) {
   process.stderr.write(`${message}\n`);
@@ -64,17 +66,39 @@ function headerEnd(buffer) {
   return { end: crlf, sep: 4 };
 }
 
-export function takeStdioMessages(buffer) {
+export function takeStdioMessages(buffer, {
+  bodyLimit = STDIO_BODY_LIMIT,
+  headerLimit = STDIO_HEADER_LIMIT,
+} = {}) {
   const messages = [];
+  const errors = [];
+  let skipBytes = 0;
+  let skipUntilNewline = false;
+  let needBytes = 0;
   let rest = buffer;
   while (rest.length) {
     let start = 0;
     while (start < rest.length && isSpace(rest[start])) start += 1;
-    if (start === rest.length) break;
+    if (start === rest.length) {
+      rest = Buffer.alloc(0);
+      break;
+    }
     const head = rest[start];
     if (head === 0x7b || head === 0x5b) {
       const nl = rest.indexOf(0x0a, start);
-      if (nl === -1) break;
+      if (nl === -1) {
+        if (rest.length - start > bodyLimit) {
+          errors.push('Request too large');
+          skipUntilNewline = true;
+          rest = Buffer.alloc(0);
+        }
+        break;
+      }
+      if (nl - start > bodyLimit) {
+        errors.push('Request too large');
+        rest = rest.subarray(nl + 1);
+        continue;
+      }
       const line = rest.subarray(start, nl).toString('utf8').replace(/\r$/, '').trim();
       rest = rest.subarray(nl + 1);
       if (line) messages.push(line);
@@ -82,7 +106,19 @@ export function takeStdioMessages(buffer) {
     }
     const framed = rest.subarray(start);
     const nl = framed.indexOf(0x0a);
-    if (nl === -1) break;
+    if (nl === -1) {
+      if (framed.length > headerLimit) {
+        errors.push('Header too large');
+        skipUntilNewline = true;
+        rest = Buffer.alloc(0);
+      }
+      break;
+    }
+    if (nl > headerLimit) {
+      errors.push('Header too large');
+      rest = rest.subarray(start + nl + 1);
+      continue;
+    }
     const line = framed.subarray(0, nl).toString('utf8').replace(/\r$/, '').trim();
     if (!/^content-length\s*:/i.test(line)) {
       rest = rest.subarray(start + nl + 1);
@@ -90,7 +126,19 @@ export function takeStdioMessages(buffer) {
       continue;
     }
     const sep = headerEnd(framed);
-    if (!sep) break;
+    if (!sep) {
+      if (framed.length > headerLimit) {
+        errors.push('Header too large');
+        skipUntilNewline = true;
+        rest = Buffer.alloc(0);
+      }
+      break;
+    }
+    if (sep.end > headerLimit) {
+      errors.push('Header too large');
+      rest = rest.subarray(start + sep.end + sep.sep);
+      continue;
+    }
     const header = framed.subarray(0, sep.end).toString('utf8');
     const match = /content-length:\s*(\d+)/i.exec(header);
     const bodyStart = start + sep.end + sep.sep;
@@ -99,11 +147,25 @@ export function takeStdioMessages(buffer) {
       continue;
     }
     const length = Number(match[1]);
-    if (rest.length < bodyStart + length) break;
+    if (!Number.isSafeInteger(length) || length > bodyLimit) {
+      errors.push('Request too large');
+      const available = rest.length - bodyStart;
+      if (available >= length) {
+        rest = rest.subarray(bodyStart + length);
+        continue;
+      }
+      skipBytes = length - available;
+      rest = Buffer.alloc(0);
+      break;
+    }
+    if (rest.length < bodyStart + length) {
+      needBytes = bodyStart + length;
+      break;
+    }
     messages.push(rest.subarray(bodyStart, bodyStart + length).toString('utf8'));
     rest = rest.subarray(bodyStart + length);
   }
-  return { messages, rest };
+  return { messages, rest, errors, skipBytes, skipUntilNewline, needBytes };
 }
 
 export function postRpc(token, message, onNotification = () => {}, {
@@ -203,7 +265,11 @@ export async function runMcpStdio({
   post = (message, onNotification, options) => postRpc(token, message, onNotification, options),
   write = writeMessage,
 } = {}) {
-  let buffer = Buffer.alloc(0);
+  let chunks = [];
+  let pendingBytes = 0;
+  let skipBytes = 0;
+  let skipUntilNewline = false;
+  let needBytes = 0;
   let protocolVersion;
   let chain = Promise.resolve();
   const inflight = new Set();
@@ -249,10 +315,46 @@ export async function runMcpStdio({
     });
   };
   const onChunk = async (chunk) => {
-    buffer = Buffer.concat([buffer, Buffer.from(chunk)]);
-    const taken = takeStdioMessages(buffer);
-    buffer = taken.rest;
-    for (const text of taken.messages) handleText(text);
+    let slice = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    while (slice.length > 0) {
+      if (skipBytes > 0) {
+        if (slice.length <= skipBytes) {
+          skipBytes -= slice.length;
+          return;
+        }
+        slice = slice.subarray(skipBytes);
+        skipBytes = 0;
+      }
+      if (skipUntilNewline) {
+        const nl = slice.indexOf(0x0a);
+        if (nl === -1) return;
+        slice = slice.subarray(nl + 1);
+        skipUntilNewline = false;
+      }
+      if (slice.length === 0) return;
+      chunks.push(slice);
+      pendingBytes += slice.length;
+      if (chunks.length > 1
+        && (needBytes > 0 ? pendingBytes < needBytes : slice.indexOf(0x0a) === -1)
+        && pendingBytes <= STDIO_BODY_LIMIT + STDIO_HEADER_LIMIT) {
+        return;
+      }
+      const combined = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, pendingBytes);
+      const taken = takeStdioMessages(combined);
+      for (const errMsg of taken.errors) write(rpcError(null, -32600, errMsg));
+      for (const text of taken.messages) handleText(text);
+      skipBytes = taken.skipBytes;
+      skipUntilNewline = taken.skipUntilNewline;
+      needBytes = taken.needBytes;
+      if (taken.rest.length) {
+        chunks = [taken.rest];
+        pendingBytes = taken.rest.length;
+      } else {
+        chunks = [];
+        pendingBytes = 0;
+      }
+      return;
+    }
   };
   const enqueue = (chunk) => {
     chain = chain.then(() => onChunk(chunk)).catch((err) => process.stderr.write(`${err.message}\n`));

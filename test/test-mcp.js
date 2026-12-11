@@ -20,7 +20,7 @@ import {
   selectMcpPanel,
   setMcpTimeouts,
 } from '../bridge/mcp-hub.js';
-import { postRpc, runMcpStdio, takeStdioMessages } from '../bridge/mcp.js';
+import { postRpc, runMcpStdio, STDIO_BODY_LIMIT, STDIO_HEADER_LIMIT, takeStdioMessages } from '../bridge/mcp.js';
 import {
   DENIED_MCP_TOOLS,
   handleMcpRpc,
@@ -1678,4 +1678,59 @@ test('MCP progress values increase strictly, so repeated panel updates are not f
   assert.deepEqual(progress, [0, 1]);
   completeMcpResult({ id, ok: true, result: { outcome: 'done' } }, ws);
   assert.equal((await result).result.isError, false);
+});
+
+test('stdio framing rejects oversized newline JSON without forwarding to HTTP and recovers on next frame', async () => {
+  const big = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping', params: { pad: 'a'.repeat(STDIO_BODY_LIMIT) } });
+  const ok = JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'ping' });
+  const posted = [];
+  const writes = [];
+  await runMcpStdio({
+    input: (async function* () {
+      const half = Math.floor(big.length / 2);
+      yield Buffer.from(big.slice(0, half));
+      yield Buffer.from(`${big.slice(half)}\n${ok}\n`);
+    })(),
+    token: 't',
+    post: async (message) => {
+      posted.push(message.id);
+      return { jsonrpc: '2.0', id: message.id, result: {} };
+    },
+    write: (message) => writes.push(message),
+  });
+  assert.deepEqual(posted, [2]);
+  assert.deepEqual(writes, [
+    { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Request too large' } },
+    { jsonrpc: '2.0', id: 2, result: {} },
+  ]);
+});
+
+test('stdio framing rejects oversized Content-Length header and body without forwarding to HTTP', async () => {
+  const ok = JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'ping' });
+  const bigBody = 'x'.repeat(STDIO_BODY_LIMIT + 100);
+  const posted = [];
+  const writes = [];
+  await runMcpStdio({
+    input: (async function* () {
+      yield Buffer.from(`X-Pad: ${'a'.repeat(STDIO_HEADER_LIMIT)}\r\n\r\n`);
+      yield Buffer.from(`Content-Length: ${bigBody.length}\r\n\r\n`);
+      yield Buffer.from(bigBody.slice(0, 1000));
+      yield Buffer.from(bigBody.slice(1000));
+      yield Buffer.from(`Content-Length: ${Buffer.byteLength(ok)}\r\n\r\n`);
+      yield Buffer.from(ok.slice(0, 10));
+      yield Buffer.from(ok.slice(10));
+    })(),
+    token: 't',
+    post: async (message) => {
+      posted.push(message.id);
+      return { jsonrpc: '2.0', id: message.id, result: {} };
+    },
+    write: (message) => writes.push(message),
+  });
+  assert.deepEqual(posted, [3]);
+  assert.deepEqual(writes, [
+    { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Header too large' } },
+    { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Request too large' } },
+    { jsonrpc: '2.0', id: 3, result: {} },
+  ]);
 });
