@@ -569,6 +569,7 @@ export function describeRunResult(result) {
   if (result?.success) {
     return {
       ok: true,
+      outcome: 'done',
       text: result.message || '목표를 성공적으로 완수했습니다.',
       ...(result.notice ? { notice: result.notice } : {}),
       ...(result.structured !== undefined ? { structured: result.structured } : {}),
