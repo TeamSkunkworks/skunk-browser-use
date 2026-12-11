@@ -201,7 +201,6 @@ function createTransport({ cli, cwd: sessionRoot, model, effort }, protocol) {
       signal?.throwIfAborted();
       if (failure) throw failure;
       const id = nextId++;
-      let writeSettled = method !== 'session/prompt';
       const finish = (error, result) => {
         pending = null;
         signal?.removeEventListener('abort', abort);
@@ -216,13 +215,7 @@ function createTransport({ cli, cwd: sessionRoot, model, effort }, protocol) {
           ? grokError('Grok ACP session discarded after a pause', 'sessionEnded')
           : signal.reason);
       };
-      const abort = () => {
-        if (!writeSettled) {
-          pending.afterWrite = discard;
-          return;
-        }
-        discard();
-      };
+      const abort = () => discard();
       pending = { id, method, finish };
       signal?.addEventListener('abort', abort, { once: true });
       if (method !== 'session/prompt') {
@@ -230,10 +223,9 @@ function createTransport({ cli, cwd: sessionRoot, model, effort }, protocol) {
         return;
       }
       send({ id, method, params }, (err) => {
-        writeSettled = true;
-        if (!err) onPromptAccepted?.();
-        if (pending?.afterWrite) pending.afterWrite();
-        else if (err && pending?.id === id) finish(err);
+        if (pending?.id !== id) return;
+        if (err) finish(err);
+        else onPromptAccepted?.();
       });
     });
   }

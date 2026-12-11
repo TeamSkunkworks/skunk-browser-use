@@ -3,6 +3,7 @@ import { test } from 'node:test';
 
 import { CliSession } from '../bridge/agent-backends.js';
 import { PAUSE_ABORT_REASON } from '../bridge/agent-process.js';
+import { AgySession } from '../bridge/agy-session.js';
 import { modelTurnCount, REANCHOR_TURN_LIMIT, shouldReanchor } from '../bridge/agy-session.js';
 import { estimatedModelTurns, summarize } from '../scripts/summarize-dev-log.js';
 
@@ -79,6 +80,47 @@ test('a paused CLI turn counts once after the prompt is committed and not before
   } finally {
     await early.session.close();
   }
+});
+
+test('a CLI write that fails before acceptance leaves no prompt log', async () => {
+  const session = cliSession(async () => { throw new Error('write failed'); });
+  let logged = 0;
+  session.logPrompt = () => { logged += 1; };
+  await session.start();
+  try {
+    await assert.rejects(session.ask(page), /write failed/);
+    assert.equal(logged, 0);
+    assert.equal(session.modelTurns, 0);
+    assert.equal(session.introduced, false);
+  } finally {
+    await session.close();
+  }
+});
+
+test('agy writeMessage logs the prompt only after the write succeeds', async () => {
+  const session = new AgySession({ goal: 'Summarize the portal', agyPath: 'agy' });
+  const flushes = [];
+  session.proc = {
+    stdin: {
+      write(_line, callback) { flushes.push(callback); },
+      destroyed: false,
+    },
+    kill() {},
+  };
+  session.dead = false;
+  let logged = 0;
+  session.logPrompt = () => { logged += 1; };
+  const parts = [{ kind: 'retry', text: 'prompt' }];
+  const meta = { step: 1, attempt: 1 };
+  const failed = session.writeMessage('prompt', parts, meta);
+  const failure = assert.rejects(failed, /write failed/);
+  flushes.shift()(new Error('write failed'));
+  await failure;
+  assert.equal(logged, 0);
+  const succeeded = session.writeMessage('prompt', parts, meta);
+  flushes.shift()();
+  await succeeded;
+  assert.equal(logged, 1);
 });
 
 test('a successful CLI turn still counts the committed prompt once', async () => {
