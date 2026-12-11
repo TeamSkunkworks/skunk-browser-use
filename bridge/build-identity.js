@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { EXTENSION_SOURCES, MESSAGE_CONTRACT_ID } from '../extension/build-identity.js';
+import { BRIDGE_SHARED_SOURCES, EXTENSION_SOURCES, MESSAGE_CONTRACT_ID } from '../extension/build-constants.js';
 
 const BRIDGE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const EXTENSION_DIR = path.resolve(BRIDGE_DIR, '../extension');
@@ -33,6 +33,13 @@ function bridgeNames() {
   return fs.readdirSync(BRIDGE_DIR).filter((name) => name.endsWith('.js')).sort();
 }
 
+function runningEntries() {
+  return [
+    ...readNamed(BRIDGE_DIR, bridgeNames()).map(([name, bytes]) => [`bridge/${name}`, bytes]),
+    ...readNamed(EXTENSION_DIR, BRIDGE_SHARED_SOURCES).map(([name, bytes]) => [`extension/${name}`, bytes]),
+  ];
+}
+
 function statSignature(dir, names) {
   return names.map((name) => {
     try {
@@ -41,12 +48,19 @@ function statSignature(dir, names) {
     } catch {
       return `${name}:missing`;
     }
-  }).join('\n');
+  });
+}
+
+function bridgeSourceSignature() {
+  return [
+    ...statSignature(BRIDGE_DIR, bridgeNames()).map((line) => `bridge/${line}`),
+    ...statSignature(EXTENSION_DIR, BRIDGE_SHARED_SOURCES).map((line) => `extension/${line}`),
+  ].join('\n');
 }
 
 const runningRevision = (() => {
   try {
-    return hashEntries(readNamed(BRIDGE_DIR, bridgeNames()));
+    return hashEntries(runningEntries());
   } catch {
     return null;
   }
@@ -59,10 +73,9 @@ export function bridgeRevision() {
 let bridgeSourceCache;
 export function bridgeSourceRevision() {
   try {
-    const names = bridgeNames();
-    const signature = statSignature(BRIDGE_DIR, names);
+    const signature = bridgeSourceSignature();
     if (bridgeSourceCache?.signature === signature) return bridgeSourceCache.value;
-    const value = hashEntries(readNamed(BRIDGE_DIR, names));
+    const value = hashEntries(runningEntries());
     bridgeSourceCache = { signature, value };
     return value;
   } catch {
@@ -73,7 +86,7 @@ export function bridgeSourceRevision() {
 let extensionSourceCache;
 export function extensionSourceRevision() {
   try {
-    const signature = statSignature(EXTENSION_DIR, EXTENSION_SOURCES);
+    const signature = statSignature(EXTENSION_DIR, EXTENSION_SOURCES).join('\n');
     if (extensionSourceCache?.signature === signature) return extensionSourceCache.value;
     const value = hashEntries(readNamed(EXTENSION_DIR, EXTENSION_SOURCES));
     extensionSourceCache = { signature, value };

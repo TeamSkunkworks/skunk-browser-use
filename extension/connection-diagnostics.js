@@ -138,7 +138,7 @@ function shownRevision(value, unknown) {
   return typeof value === 'string' && SAFE_REVISION.test(value) ? value : unknown;
 }
 
-export async function buildIdentityRow(status, { loadedRevision } = {}) {
+export async function buildIdentityRow(status, { loadedRevision, connected = true } = {}) {
   let loaded = loadedRevision;
   if (loaded === undefined) {
     try {
@@ -149,6 +149,15 @@ export async function buildIdentityRow(status, { loadedRevision } = {}) {
   }
   const unknown = t('diag.build.unknown');
   const extensionShown = shownRevision(loaded, unknown);
+  if (!connected) {
+    return {
+      key: 'build',
+      label: t('diag.row.build'),
+      state: 'skip',
+      value: t('diag.build.extensionOnly', { extension: extensionShown }),
+      guidance: '',
+    };
+  }
   const bridgeShown = shownRevision(status?.bridgeRevision, unknown);
   const remoteContract = status?.messageContract;
   const contractMismatch = typeof remoteContract === 'string' && remoteContract !== MESSAGE_CONTRACT_ID;
@@ -210,7 +219,7 @@ export async function runConnectionDiagnostics({
     tokenStatus(bridgeClient, fetchBridgeToken, connected),
     readRuns(historyStore),
   ]);
-  const identity = await buildIdentityRow(connected ? status : undefined);
+  const identity = await buildIdentityRow(connected ? status : undefined, { connected });
   return {
     connected,
     rows: () => [

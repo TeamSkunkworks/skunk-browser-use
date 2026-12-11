@@ -197,6 +197,7 @@ test('default dev log keeps latency, tokens, error type, and version, and drops 
     assert.equal(action.timings.modelMs, 12);
     assert.match(action.versions.bridge, /^[a-f0-9]{12}$/);
     assert.equal(action.versions.contract, MESSAGE_CONTRACT_ID);
+    assert.match(action.versions.extensionSource, /^[a-f0-9]{12}$/);
     assert.equal('extension' in action.versions, false);
     assert.equal(action.versions.node, process.version);
     assert.equal('text' in action, false);

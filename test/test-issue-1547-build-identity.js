@@ -4,7 +4,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { buildIdentityRow, renderDiagnosticRows } from '../extension/connection-diagnostics.js';
-import { EXTENSION_SOURCES, MESSAGE_CONTRACT_ID, extensionRevision } from '../extension/build-identity.js';
+import { BRIDGE_SHARED_SOURCES, EXTENSION_SOURCES, MESSAGE_CONTRACT_ID, extensionRevision } from '../extension/build-identity.js';
 import { bridgeRevision, bridgeSourceRevision } from '../bridge/build-identity.js';
 import { setLocale } from '../extension/i18n.js';
 
@@ -147,6 +147,29 @@ test('EXTENSION_SOURCES lists every extension file except fonts and icons', () =
   assert.deepEqual([...EXTENSION_SOURCES].sort(), expected);
 });
 
+test('BRIDGE_SHARED_SOURCES lists every extension file the bridge loads', () => {
+  const root = fileURLToPath(new URL('../', import.meta.url));
+  const readImports = (rel) => [...fs.readFileSync(path.join(root, ...rel.split('/')), 'utf8')
+    .matchAll(/(?:from|import|import\()\s*['"](\.[^'"]+)['"]/g)]
+    .map(([, spec]) => path.posix.normalize(path.posix.join(path.posix.dirname(rel), spec)));
+  const found = new Set();
+  const visited = new Set();
+  const queue = fs.readdirSync(path.join(root, 'bridge'))
+    .filter((name) => name.endsWith('.js'))
+    .map((name) => `bridge/${name}`);
+  while (queue.length) {
+    const rel = queue.pop();
+    if (visited.has(rel)) continue;
+    visited.add(rel);
+    for (const imp of readImports(rel)) {
+      if (!imp.startsWith('extension/')) continue;
+      found.add(imp.slice('extension/'.length));
+      queue.push(imp);
+    }
+  }
+  assert.deepEqual([...BRIDGE_SHARED_SOURCES].sort(), [...found].sort());
+});
+
 test('bridgeRevision stays at the revision captured when the module loaded', () => {
   const bridgeDir = fileURLToPath(new URL('../bridge/', import.meta.url));
   const probe = path.join(bridgeDir, 'zzz-build-identity-probe.js');
@@ -158,6 +181,21 @@ test('bridgeRevision stays at the revision captured when the module loaded', () 
     assert.equal(bridgeRevision(), running);
   } finally {
     fs.rmSync(probe, { force: true });
+  }
+  assert.equal(bridgeSourceRevision(), running);
+});
+
+test('bridgeRevision covers shared extension files the bridge loads', () => {
+  const shared = fileURLToPath(new URL('../extension/agent/exec-scope.js', import.meta.url));
+  const original = fs.readFileSync(shared);
+  const running = bridgeRevision();
+  assert.equal(running, bridgeSourceRevision());
+  try {
+    fs.writeFileSync(shared, Buffer.concat([original, Buffer.from('\n// probe\n')]));
+    assert.notEqual(bridgeSourceRevision(), running);
+    assert.equal(bridgeRevision(), running);
+  } finally {
+    fs.writeFileSync(shared, original);
   }
   assert.equal(bridgeSourceRevision(), running);
 });

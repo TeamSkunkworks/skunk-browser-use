@@ -2,7 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import { spawn } from 'child_process';
-import { bridgeRevision, MESSAGE_CONTRACT_ID } from './build-identity.js';
+import { bridgeRevision, extensionSourceRevision, MESSAGE_CONTRACT_ID } from './build-identity.js';
 
 const UNSAFE_CONTROL_CHARS = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g;
 const DEV_LOG_MAX_BYTES_DEFAULT = 20 * 1024 * 1024;
@@ -257,6 +257,7 @@ function logVersions() {
     cachedVersions = {
       bridge: bridgeRevision(),
       contract: MESSAGE_CONTRACT_ID,
+      extensionSource: extensionSourceRevision(),
       node: process.version,
     };
   }

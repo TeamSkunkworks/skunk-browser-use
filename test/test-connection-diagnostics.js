@@ -6,6 +6,7 @@ import { createStatusVerifier } from '../extension/status-verifier.js';
 import { setLocale, t } from '../extension/i18n.js';
 import { formatTokenCount } from '../extension/agent/run-metrics.js';
 import { summarizeThread } from '../extension/run-history.js';
+import { extensionRevision } from '../extension/build-identity.js';
 
 const LOCAL_TOKEN = 'local-token-value';
 const EXTENSION_ID = 'abcdefghijklmnopabcdefghijklmnop';
@@ -181,7 +182,7 @@ test('only an authentication failure for the selected CLI clears readiness and s
   assert.equal(states.at(-1), 'ready');
 });
 
-test('reports all six checks in order when the bridge is connected and agy is ready', async () => {
+test('reports all seven checks in order when the bridge is connected and agy is ready', async () => {
   const rows = await run();
   assert.deepEqual(rows.map((row) => row.key), ROW_KEYS);
   assert.deepEqual(Object.fromEntries(rows.map((row) => [row.key, row.state])), {
@@ -277,6 +278,9 @@ test('marks the bridge failed and skips the agy checks when the connection canno
   assert.ok(rows.bridge.guidance);
   assert.equal(rows.agyPath.state, 'skip');
   assert.equal(rows.agyLogin.state, 'skip');
+  assert.equal(rows.build.state, 'skip');
+  assert.equal(rows.build.value, t('diag.build.extensionOnly', { extension: await extensionRevision() }));
+  assert.equal(rows.build.guidance, '');
 });
 
 test('checks CLI status once after opening a new connection', async ({ mock }) => {
