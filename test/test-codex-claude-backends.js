@@ -456,6 +456,30 @@ test('Claude captures the session at init, accepts at the first model output, an
   assert.equal(valueAfter(cli.calls[1].args, '--resume'), SESSION_ID);
   assert.ok(!JSON.parse(cli.calls[1].input).message.content[0].text.includes(`Goal: "${goal}"`));
   await session.close();
+
+  const streamStarted = Promise.withResolvers();
+  const streamCli = fakeCli([
+    {
+      events: [init, { type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'w' } } }],
+      onStarted: streamStarted.resolve,
+    },
+    claudeTurn({ result: '{"action":"snapshot"}' }),
+  ]);
+  const streamSession = new CliSession({ backend: 'claude', scope: 'local-read', goal }, claudeBackend, streamCli);
+  await streamSession.start();
+  const streamController = new AbortController();
+  const streamPaused = assert.rejects(streamSession.ask(page, streamController.signal));
+  await streamStarted.promise;
+  await new Promise((resolve) => setImmediate(resolve));
+  const introducedAfterStream = streamSession.introduced;
+  streamController.abort(PAUSE_ABORT_REASON);
+  await streamPaused;
+  assert.equal(introducedAfterStream, true);
+  assert.equal(streamSession.dead, false);
+  assert.equal((await streamSession.ask({ ...page, step: 2 })).action.action, 'snapshot');
+  assert.equal(valueAfter(streamCli.calls[1].args, '--resume'), SESSION_ID);
+  assert.ok(!JSON.parse(streamCli.calls[1].input).message.content[0].text.includes(`Goal: "${goal}"`));
+  await streamSession.close();
 });
 
 test('Codex discards the resumed action if the paused thread has no usable usage snapshot', async () => {
@@ -879,6 +903,9 @@ test('Claude rejects unverified sessions and tool events without resuming the af
     ['streaming tool use', [init, { type: 'stream_event', event: {
       type: 'content_block_start', content_block: { type: 'tool_use' },
     } }, result], /emitted a tool event/],
+    ['resumed session reports a different session ID', [
+      { ...init, session_id: freshId }, { ...result, session_id: freshId },
+    ], /different session ID after resume/],
   ];
   for (const [name, events, expectedError] of cases) {
     await t.test(name, async () => {
