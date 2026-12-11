@@ -10,12 +10,14 @@ const CHILD_PID = 5252;
 const CONHOST_PID = 5353;
 const GRANDCHILD_PID = 6262;
 const UNRELATED_PID = 9000;
+const STALE_CHILD_PID = 5959;
 const ROWS = [
-  { pid: UNRELATED_PID, parentPid: 0, name: 'node.exe', creationDate: 't-1' },
-  { pid: PARENT_PID, parentPid: UNRELATED_PID, name: 'powershell.exe', creationDate: 't0' },
-  { pid: CONHOST_PID, parentPid: PARENT_PID, name: 'conhost.exe', creationDate: 't1' },
-  { pid: CHILD_PID, parentPid: PARENT_PID, name: 'PING.EXE', creationDate: 't2' },
-  { pid: GRANDCHILD_PID, parentPid: CHILD_PID, name: 'PING.EXE', creationDate: 't3' },
+  { pid: UNRELATED_PID, parentPid: 0, name: 'node.exe', offsetMs: -60000 },
+  { pid: PARENT_PID, parentPid: UNRELATED_PID, name: 'powershell.exe', offsetMs: 0 },
+  { pid: CONHOST_PID, parentPid: PARENT_PID, name: 'conhost.exe', offsetMs: 10 },
+  { pid: CHILD_PID, parentPid: PARENT_PID, name: 'PING.EXE', offsetMs: 20 },
+  { pid: GRANDCHILD_PID, parentPid: CHILD_PID, name: 'PING.EXE', offsetMs: 30 },
+  { pid: STALE_CHILD_PID, parentPid: PARENT_PID, name: 'PING.EXE', offsetMs: -60000 },
 ];
 const FAKE_PIDS = new Set(ROWS.map((row) => row.pid));
 
@@ -110,8 +112,9 @@ function installWindowsSpawn(t) {
           proc.emit('close', 1, null);
           return;
         }
+        const now = Date.now();
         const text = ROWS.filter((row) => alive.has(row.pid))
-          .map((row) => `${row.pid}\t${row.parentPid}\t${row.name}\t${row.creationDate}`)
+          .map((row) => `${row.pid}\t${row.parentPid}\t${row.name}\t${new Date(now + row.offsetMs).toISOString()}`)
           .join('\n') + '\n';
         proc.stdout.emit('data', Buffer.from(text, 'utf8'));
         proc.emit('close', 0, null);

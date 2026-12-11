@@ -178,7 +178,8 @@ export function readAgyVersion(agyPath, { timeout = 15000 } = {}) {
 
 const TASKKILL_TIMEOUT_MS = 5000;
 const PROCESS_GONE_TIMEOUT_MS = 1000;
-const WINDOWS_PROCESS_LIST_TIMEOUT_MS = 10000;
+const WINDOWS_PROCESS_LIST_TIMEOUT_MS = 4000;
+const WINDOWS_PROCESS_LIST_MAX_BYTES = 1024 * 1024;
 const AGY_STATUS_TIMEOUT_MS = 15000;
 const AGY_STATUS_DETAIL_LENGTH = 200;
 const LOGIN_HINT_PATTERN = /please sign in|not signed in|not logged in|agy login|로그인/i;
@@ -194,6 +195,11 @@ function hasExited(proc) {
 function taskkillPath() {
   const systemRoot = process.env.SystemRoot || process.env.windir || 'C:\\Windows';
   return path.join(systemRoot, 'System32', 'taskkill.exe');
+}
+
+function powershellPath() {
+  const systemRoot = process.env.SystemRoot || process.env.windir || 'C:\\Windows';
+  return path.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
 }
 
 function taskkillTree(pid) {
@@ -251,7 +257,7 @@ export function listWindowsProcesses() {
   return new Promise((resolve) => {
     let child;
     try {
-      child = spawn('powershell.exe', [
+      child = spawn(powershellPath(), [
         '-NoProfile',
         '-NonInteractive',
         '-Command',
@@ -266,6 +272,7 @@ export function listWindowsProcesses() {
       return;
     }
     let output = '';
+    let overflowed = false;
     let finished = false;
     const finish = (value) => {
       if (finished) return;
@@ -274,12 +281,18 @@ export function listWindowsProcesses() {
     };
     child.stdout?.setEncoding?.('utf8');
     child.stdout?.on('data', (chunk) => {
-      if (output.length < 1024 * 1024) output += chunk;
+      if (overflowed) return;
+      if (output.length + chunk.length > WINDOWS_PROCESS_LIST_MAX_BYTES) {
+        overflowed = true;
+        output = '';
+        return;
+      }
+      output += chunk;
     });
     child.stderr?.on('data', () => {});
     child.on('error', () => finish(null));
     child.on('close', (code) => {
-      if (code !== 0) {
+      if (code !== 0 || overflowed) {
         finish(null);
         return;
       }

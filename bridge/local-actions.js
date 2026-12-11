@@ -474,8 +474,9 @@ async function shellInvocation(command) {
 }
 
 const SHELL_INFRASTRUCTURE_NAMES = new Set(['conhost.exe', 'openconsole.exe']);
+const CREATED_BEFORE_SPAWN_TOLERANCE_MS = 1000;
 
-function shellDescendants(processes, rootPid) {
+function shellDescendants(processes, rootPid, spawnedAt) {
   const byParent = new Map();
   for (const proc of processes) {
     const siblings = byParent.get(proc.parentPid) ?? [];
@@ -489,6 +490,10 @@ function shellDescendants(processes, rootPid) {
     const parentPid = queue.shift();
     for (const proc of byParent.get(parentPid) ?? []) {
       if (seen.has(proc.pid)) continue;
+      if (Number.isFinite(spawnedAt)) {
+        const createdAt = Date.parse(proc.creationDate);
+        if (Number.isFinite(createdAt) && createdAt < spawnedAt - CREATED_BEFORE_SPAWN_TOLERANCE_MS) continue;
+      }
       seen.add(proc.pid);
       descendants.push(proc);
       queue.push(proc.pid);
@@ -497,7 +502,7 @@ function shellDescendants(processes, rootPid) {
   return descendants;
 }
 
-async function killShell(child) {
+async function killShell(child, spawnedAt) {
   if (process.platform !== 'win32') {
     try {
       process.kill(-child.pid, 'SIGKILL');
@@ -512,7 +517,7 @@ async function killShell(child) {
   const parentConfirmed = parentExited ? true : await killProcessTree(child) === true;
   const processes = await listWindowsProcesses();
   if (!processes) return false;
-  const targets = shellDescendants(processes, rootPid)
+  const targets = shellDescendants(processes, rootPid, spawnedAt)
     .filter((proc) => !SHELL_INFRASTRUCTURE_NAMES.has(proc.name.toLowerCase()));
   if (targets.length > 0) {
     const kills = await Promise.all(targets.map((proc) => killManagedProcessTree(proc.pid)));
@@ -688,6 +693,7 @@ async function runShell(action, signal) {
   try {
     if (signal?.aborted) throw new Error('Operation aborted by user');
     return await new Promise((resolve, reject) => {
+      const spawnedAt = Date.now();
       const child = spawn(file, args, {
         cwd,
         windowsHide: true,
@@ -696,7 +702,7 @@ async function runShell(action, signal) {
       });
       const stdoutCapture = createShellCapture();
       const stderrCapture = createShellCapture();
-      const kill = () => killShell(child);
+      const kill = () => killShell(child, spawnedAt);
       let stdout = '';
       let stderr = '';
       let stdoutLength = 0;
@@ -740,7 +746,7 @@ async function runShell(action, signal) {
           closePipes();
           takeCaptures(true);
           finish(reject, new Error(confirmed ? 'Operation aborted by user' : cleanupFailureMessage()));
-        });
+        }, (err) => finish(reject, err));
       };
       timer = setTimeout(() => {
         if (signal?.aborted) {
@@ -758,7 +764,7 @@ async function runShell(action, signal) {
             return;
           }
           finish(resolve, formatShellResult({ code: null, stdout, stderr, stdoutLength, stderrLength, stdoutCp949, stderrCp949, timedOut, timeoutMs }));
-        });
+        }, (err) => finish(reject, err));
       }, timeoutMs);
       signal?.addEventListener('abort', abort, { once: true });
       if (signal?.aborted) abort();
