@@ -935,6 +935,12 @@ export class AgentLoop {
     await ignoreErrorAsync(() => chrome.tabs.remove(closing));
   }
 
+  async discardUnstartedScheduledTab(tabId) {
+    if (!this.isScheduled || !Number.isInteger(tabId)) return;
+    if (typeof chrome === 'undefined' || !chrome.tabs?.remove) return;
+    await ignoreErrorAsync(() => chrome.tabs.remove(tabId));
+  }
+
   pause() {
     if (!this.isRunning || this.isStopped || this.isScheduled || this.isPaused || this.pauseRequested) {
       return false;
@@ -1304,10 +1310,11 @@ export class AgentLoop {
     }
     if (maxSteps !== undefined) this.maxSteps = maxSteps != null ? maxSteps : (this.isScheduled ? 30 : 50);
     if (maxDurationMs !== undefined) this.maxDurationMs = maxDurationMs != null ? maxDurationMs : (this.isScheduled ? 300000 : 900000);
+    let executionStarted = false;
     try {
       await onStarted?.();
       if (!this.isStopped) await options.onExecutionStarted?.();
-      const executionStarted = !this.isStopped;
+      executionStarted = !this.isStopped;
       const result = executionStarted
         ? await this.runLoop(options).catch((error) => {
           if (error instanceof RunTimeLimitError) return this.stopForRunTimeLimit();
@@ -1318,9 +1325,11 @@ export class AgentLoop {
       const reply = this.secretVault.redact({ ...result, executionStarted, metrics: this.runMetrics() });
       this.finalMetricsRef = reply.metrics;
       if (!result.success) reply.outcome = result.outcome || 'error';
+      if (!executionStarted) await this.discardUnstartedScheduledTab(options.targetTabId);
       return reply;
     } catch (error) {
       this.safeStatus = this.isStopped ? 'stopped' : 'error';
+      if (!executionStarted) await this.discardUnstartedScheduledTab(options.targetTabId);
       throw error;
     } finally {
       controller.abort();

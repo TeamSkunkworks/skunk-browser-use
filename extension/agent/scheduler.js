@@ -688,7 +688,7 @@ export class SchedulerManager {
     });
   }
 
-  async mutateScheduledOccurrence(item, transition, cursorTimestamp) {
+  async mutateScheduledOccurrence(item, transition, cursorTimestamp, requireUnchangedShortcut = false) {
     const key = scheduledRunKey(item);
     const storage = globalThis.chrome?.storage?.local;
     if (!key || !storage) return null;
@@ -698,6 +698,18 @@ export class SchedulerManager {
       const index = records.findIndex((record) => scheduledRunKey(record) === key);
       if (index < 0) return null;
       const current = records[index];
+      if (requireUnchangedShortcut) {
+        const stored = (data.savedShortcuts || []).find((shortcut) => shortcut.id === current.id);
+        const createdAt = current.shortcutCreatedAt ?? item.createdAt ?? null;
+        const updatedAt = current.shortcutUpdatedAt ?? item.updatedAt ?? null;
+        const acceptedOnce = stored?.schedule?.type === 'once'
+          && Number.isFinite(stored.schedule.lastRunTimestamp)
+          && stored.schedule.lastRunTimestamp >= current.occurrenceTimestamp;
+        if (!stored?.schedule
+          || (stored.createdAt ?? null) !== createdAt
+          || (stored.updatedAt ?? null) !== updatedAt
+          || (!stored.schedule.enabled && !acceptedOnce)) return null;
+      }
       const status = transition(current);
       if (!status) return null;
       const record = { ...current, status, updatedAt: Date.now() };
@@ -731,7 +743,7 @@ export class SchedulerManager {
     return this.mutateScheduledOccurrence(item, (record) => {
       if (['completed', 'failed', 'stopped'].includes(record.status)) return null;
       return 'started';
-    }, toMillis(now));
+    }, toMillis(now), true);
   }
 
   finishScheduledOccurrence(item, outcome, now = new Date()) {

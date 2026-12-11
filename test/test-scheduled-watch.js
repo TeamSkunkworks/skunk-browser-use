@@ -58,7 +58,7 @@ const watchShortcut = (schedulePatch = {}, patch = {}) => ({
 
 const watchPage = (text, url = 'https://example.com/news') => ({ url, text });
 
-function watchRunner({ saved = [], submit = () => {}, digestText = 'header\nprice: 10', tabs = fakeTabs('https://example.com/news'), readWatchedText = async () => watchPage(digestText), saveWatchDigest = async (id, digest) => { saved.push({ id, digest }); return true; }, onFinished = () => {}, notifyWatchResult, reloadStoredShortcut } = {}) {
+function watchRunner({ saved = [], submit = () => {}, digestText = 'header\nprice: 10', tabs = fakeTabs('https://example.com/news'), readWatchedText = async () => watchPage(digestText), saveWatchDigest = async (id, digest) => { saved.push({ id, digest }); return true; }, onFinished = () => {}, onStarted, notifyWatchResult, reloadStoredShortcut } = {}) {
   const pendingRuns = new Map();
   return createScheduledRunner({
     locks: null,
@@ -68,6 +68,7 @@ function watchRunner({ saved = [], submit = () => {}, digestText = 'header\npric
     reloadStoredShortcut,
     saveWatchDigest,
     onFinished,
+    onStarted,
     beginWatchRun: async (id, digest, watch, occurrenceTimestamp, previousDigest) => {
       if (!(await saveWatchDigest(id, digest, watch))) return false;
       pendingRuns.set(id, { occurrenceTimestamp, previousDigest, executionStarted: false });
@@ -655,6 +656,30 @@ test('a read error after the watch is disabled does not notify or finish as done
     assert.deepEqual(sent, []);
     assert.deepEqual(tabs.removed, [7]);
     assert.deepEqual(finished, ['stopped']);
+  });
+});
+
+test('a watch occurrence stopped at start is discarded without an error notice', async () => {
+  const saved = [];
+  const finished = [];
+  let read = false;
+  let submitted = false;
+  await withRuntime(async (sent) => {
+    const runner = watchRunner({
+      saved,
+      submit: () => { submitted = true; },
+      readWatchedText: async () => { read = true; return watchPage('header\nprice: 20'); },
+      onFinished: (_shortcut, finishedOutcome) => finished.push(finishedOutcome),
+      onStarted: () => null,
+    });
+    const accepted = await runAccepted(runner, watchShortcut({}, { lastDigest: digestOf() }));
+    await flush();
+    assert.deepEqual(accepted, { accepted: true });
+    assert.deepEqual(finished, ['stopped']);
+    assert.deepEqual(sent, []);
+    assert.deepEqual(saved, []);
+    assert.equal(read, false);
+    assert.equal(submitted, false);
   });
 });
 

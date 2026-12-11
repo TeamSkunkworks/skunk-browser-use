@@ -185,6 +185,147 @@ for (const change of ['edit', 'delete', 'disable', 'expire', 'next occurrence', 
   });
 }
 
+for (const change of ['disable', 'delete', 'edit', 'none']) {
+  test(`an occurrence changed during preparation does not start after preparation: ${change}`, async (t) => {
+    const previous = globalThis.chrome;
+    let store = {};
+    const removedTabs = [];
+    globalThis.chrome = {
+      storage: { local: {
+        get: async () => structuredClone(store),
+        set: async (items) => { store = { ...store, ...structuredClone(items) }; },
+      } },
+      tabs: { remove: async (id) => { removedTabs.push(id); } },
+    };
+    t.after(() => { globalThis.chrome = previous; });
+
+    const scheduler = new SchedulerManager();
+    const savedAt = new Date(2026, 10, 6, 8);
+    const now = new Date(2026, 10, 6, 9);
+    await scheduler.saveShortcut({
+      id: 'prep', command: '/prep', prompt: 'prep goal',
+      schedule: { enabled: true, type: 'daily', time: '09:00' },
+    }, savedAt);
+    const [occurrence] = await scheduler.checkDueSchedules(now);
+
+    const prepTabId = 777;
+    let releasePrep;
+    let enteredPrep;
+    const prepEntered = new Promise((resolve) => { enteredPrep = resolve; });
+    const prepGate = new Promise((resolve) => { releasePrep = resolve; });
+    let resolveRunFinished;
+    const runFinished = new Promise((resolve) => { resolveRunFinished = resolve; });
+    let runLoopCalls = 0;
+    let modelQueries = 0;
+    const runner = createScheduledRunner({
+      locks: null,
+      validateOccurrence: (item) => scheduler.validateScheduledOccurrence(item, now),
+      onAccepted: (item) => scheduler.markScheduledOccurrenceAccepted(item, now),
+      onStarted: (item) => scheduler.markScheduledOccurrenceStarted(item, now),
+      onFinished: async (item, outcome) => {
+        resolveRunFinished(await scheduler.finishScheduledOccurrence(item, outcome, now));
+      },
+      submit: async (prompt, options) => {
+        options.onAccepted();
+        enteredPrep();
+        await prepGate;
+        const loop = new AgentLoop({ cdpController: {} });
+        loop.runLoop = async () => {
+          runLoopCalls += 1;
+          return { success: true };
+        };
+        try {
+          const result = await loop.start({
+            goal: prompt,
+            targetTabId: prepTabId,
+            bridgeClient: { queryAction: async () => { modelQueries += 1; return { success: false }; } },
+            isScheduled: true,
+            onStarted: options.onStarted,
+            onExecutionStarted: options.onExecutionStarted,
+          });
+          options.onFinished({ outcome: result.success ? 'done' : (result.outcome || 'error') });
+          return result.executionStarted;
+        } catch (err) {
+          options.onFinished({ outcome: err.outcome || 'error' });
+          return false;
+        }
+      },
+    });
+    const dispatcher = createScheduledDispatcher({
+      onDispatching: (item) => scheduler.beginScheduledOccurrence(item),
+      onAccepted: (item) => scheduler.markScheduledOccurrenceAccepted(item, now),
+      onRefused: (item) => scheduler.markScheduledOccurrenceRefused(item),
+    });
+    dispatcher.addPanel(panel((message, reply) => runner.run(message.shortcut, reply)));
+
+    const dispatching = dispatcher.dispatch(occurrence);
+    await prepEntered;
+    if (change === 'disable') await scheduler.setScheduleEnabled('prep', false, now);
+    if (change === 'delete') await scheduler.deleteShortcut('prep');
+    if (change === 'edit') {
+      const stored = (await scheduler.getShortcuts(now)).find((item) => item.id === 'prep');
+      await scheduler.saveShortcut({ ...stored, prompt: 'edited goal' }, now);
+    }
+    releasePrep();
+    assert.equal(await dispatching, true);
+    const finished = await runFinished;
+    assert.equal(runLoopCalls, change === 'none' ? 1 : 0);
+    assert.equal(modelQueries, 0);
+    assert.deepEqual(removedTabs, change === 'none' ? [] : [prepTabId]);
+    assert.equal(finished.status, change === 'none' ? 'completed' : 'stopped');
+    if (change !== 'none') assert.equal(await scheduler.beginScheduledOccurrence(occurrence), false);
+  });
+}
+
+test('an accepted one-time occurrence can still mark started after its cursor disables it', async (t) => {
+  const previous = globalThis.chrome;
+  let store = {};
+  globalThis.chrome = { storage: { local: {
+    get: async () => structuredClone(store),
+    set: async (items) => { store = { ...store, ...structuredClone(items) }; },
+  } } };
+  t.after(() => { globalThis.chrome = previous; });
+
+  const scheduler = new SchedulerManager();
+  const savedAt = new Date(2026, 10, 6, 8);
+  const now = new Date(2026, 10, 6, 9);
+  await scheduler.saveShortcut({
+    id: 'once-start', command: '/once-start', prompt: 'once',
+    schedule: { enabled: true, type: 'once', date: '2026-11-06', time: '09:00' },
+  }, savedAt);
+  const [occurrence] = await scheduler.checkDueSchedules(now);
+  assert.equal(await scheduler.beginScheduledOccurrence(occurrence), true);
+  await scheduler.markScheduledOccurrenceAccepted(occurrence, now);
+  assert.equal((await scheduler.getShortcuts(now))[0].schedule.enabled, false);
+  const started = await scheduler.markScheduledOccurrenceStarted(occurrence, now);
+  assert.equal(started.status, 'started');
+});
+
+test('disabling a schedule after execution started keeps the existing finish policy', async (t) => {
+  const previous = globalThis.chrome;
+  let store = {};
+  globalThis.chrome = { storage: { local: {
+    get: async () => structuredClone(store),
+    set: async (items) => { store = { ...store, ...structuredClone(items) }; },
+  } } };
+  t.after(() => { globalThis.chrome = previous; });
+
+  const scheduler = new SchedulerManager();
+  const savedAt = new Date(2026, 10, 6, 8);
+  const now = new Date(2026, 10, 6, 9);
+  await scheduler.saveShortcut({
+    id: 'started-disable', command: '/started-disable', prompt: 'started',
+    schedule: { enabled: true, type: 'daily', time: '09:00' },
+  }, savedAt);
+  const [occurrence] = await scheduler.checkDueSchedules(now);
+  assert.equal(await scheduler.beginScheduledOccurrence(occurrence), true);
+  await scheduler.markScheduledOccurrenceAccepted(occurrence, now);
+  assert.equal((await scheduler.markScheduledOccurrenceStarted(occurrence, now)).status, 'started');
+  await scheduler.setScheduleEnabled('started-disable', false, now);
+  const finished = await scheduler.finishScheduledOccurrence(occurrence, 'done', now);
+  assert.equal(finished.status, 'completed');
+});
+
 test('validated scheduled occurrences retain their key through run completion', async (t) => {
   const previous = globalThis.chrome;
   let store = {};
