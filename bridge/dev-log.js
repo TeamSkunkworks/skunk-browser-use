@@ -949,7 +949,7 @@ export function devLog(titleOrContext, body = '', extraContext, env = process.en
   if (requestId) base.requestId = requestId;
   const conversationId = supportId(context.conversationId);
   if (conversationId) base.conversationId = conversationId;
-  if (context.backend && context.backend !== 'agy' && supportLabel(context.backend)) base.backend = context.backend;
+  if (context.backend && supportLabel(context.backend)) base.backend = context.backend;
 
   let preambleHash = '';
   let preambleOmitted = false;
