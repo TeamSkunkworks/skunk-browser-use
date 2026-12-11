@@ -15,6 +15,7 @@ import {
   cachedAvailableModels,
   elementDeltaBlock,
   findAgyPath,
+  formatReadResultArchive,
   isShorterElementDelta,
   killProcessTree,
   logFailureLines,
@@ -368,6 +369,8 @@ export class AgentSession {
     this.lastUrl = '';
     this.activeSiteNoteHost = '';
     this.activeSiteNoteText = '';
+    this.sentReadResultArchive = null;
+    this.sentReadResultArchiveStep = 0;
     this.observedProc = null;
     this.silenceLimitMs = RESULT_SILENCE_LIMIT_MS;
     this.spawnedAt = 0;
@@ -491,11 +494,25 @@ export class AgentSession {
         observationSiteNote = currentSiteNote;
       }
     }
+    const readResultArchiveLines = formatReadResultArchive(params?.readResultArchive);
+    const readResultArchiveSignature = readResultArchiveLines.join('\n');
+    const forceReadResultArchive = !this.introduced || bypassReuse || this.newRunPending;
+    let observationReadResultArchive = params?.readResultArchive;
+    let readResultArchiveUnchangedSince;
+    let readResultArchiveDropped = false;
+    let commitReadResultArchive = false;
+    if (forceReadResultArchive || this.sentReadResultArchive !== readResultArchiveSignature) {
+      commitReadResultArchive = true;
+      if (!readResultArchiveLines.length && this.sentReadResultArchive) readResultArchiveDropped = true;
+    } else {
+      observationReadResultArchive = undefined;
+      if (readResultArchiveLines.length) readResultArchiveUnchangedSince = this.sentReadResultArchiveStep;
+    }
     const nativeImages = this.backend !== 'agy';
     const attachmentFiles = this.introduced ? [] : userImageFileNames(this.attachments);
     const parts = [{
       kind: 'observation',
-      text: buildObservation({ ...params, mcpAllowedHosts: this.mcpAllowedHosts, compactText, seenStep, pageUnchanged, unchangedSinceStep: this.pageStep, textUnchanged, textSinceStep: this.textStep, elementDelta, screenFile, nativeImages, shownLogFailures, previousTurnDiscarded, siteNote: observationSiteNote, droppedSiteNoteHost, reuseResultSchema, dropResultSchema }, elementDelta?.text ?? elementText),
+      text: buildObservation({ ...params, mcpAllowedHosts: this.mcpAllowedHosts, compactText, seenStep, pageUnchanged, unchangedSinceStep: this.pageStep, textUnchanged, textSinceStep: this.textStep, elementDelta, screenFile, nativeImages, shownLogFailures, previousTurnDiscarded, siteNote: observationSiteNote, droppedSiteNoteHost, reuseResultSchema, dropResultSchema, readResultArchive: observationReadResultArchive, readResultArchiveUnchangedSince, readResultArchiveDropped }, elementDelta?.text ?? elementText),
     }];
     if (!this.introduced) {
       let sessionNote;
@@ -535,6 +552,10 @@ export class AgentSession {
         this.lastUrl = params?.url || '';
         this.activeSiteNoteHost = currentSiteNote?.host || '';
         this.activeSiteNoteText = currentSiteNote?.note || '';
+        if (commitReadResultArchive) {
+          this.sentReadResultArchive = readResultArchiveSignature;
+          this.sentReadResultArchiveStep = params?.step;
+        }
         this.observedProc = this.transportIdentity;
         if (textUnchanged) {
           this.textReuses += 1;
