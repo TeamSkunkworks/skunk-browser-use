@@ -219,7 +219,7 @@ export function sliceTable(table, { maxRows, maxLength = 8000, format = 'tsv', p
   let tsvPieces = tsvHead == null ? 0 : 1;
   while (end < rows.length && picked.length < limit) {
     const whole = rows[end];
-    const pieceLen = json ? JSON.stringify(whole).length : (whole ? whole.join('\t').length : null);
+    const pieceLen = json ? (JSON.stringify(whole) ?? 'null').length : (whole ? whole.join('\t').length : null);
     note(1);
     const nextLen = json
       ? jsonPrefix.length + jsonRowsLen + (picked.length ? 1 : 0) + pieceLen + 2

@@ -76,6 +76,10 @@ test('sliceTable page splits match the previous JSON and TSV encoder', () => {
     rows: [[], ['a'], ['']],
   });
   cases.push({
+    headers: ['h'],
+    rows: [undefined, ['a']],
+  });
+  cases.push({
     headers: ['say'],
     rows: [['he said "hi" \\path'], ['line1\nline2\tmore'], ['ok']],
   });
