@@ -346,6 +346,35 @@ function replayLocator(target, index) {
   return { stop: unscoped };
 }
 
+async function appendReplayText(locator, text) {
+  const { fillValue, pressEnd } = await locator.evaluate((element, suffix) => {
+    element.focus();
+    if (element.getRootNode().activeElement !== element) throw new Error('Replay append target could not be focused.');
+
+    if (element.tagName === 'INPUT' && ['date', 'datetime-local', 'month', 'week', 'time', 'color', 'range'].includes(element.type)) {
+      const probe = element.cloneNode();
+      probe.value = element.value + suffix;
+      if (probe.value === '') throw new Error('Replay append value was rejected by the input.');
+      return { fillValue: probe.value };
+    }
+    if (typeof element.selectionStart === 'number') {
+      const end = element.value.length;
+      element.setSelectionRange(end, end);
+    } else if (element.isContentEditable) {
+      element.ownerDocument.getSelection()?.collapse(element, element.childNodes.length);
+    } else if (element.tagName === 'INPUT') {
+      return { pressEnd: true };
+    }
+    return {};
+  }, text);
+  if (fillValue !== undefined) {
+    await locator.fill(fillValue);
+  } else {
+    const keyboard = locator.page().keyboard;
+    if (pressEnd) await keyboard.press('End');
+    await keyboard.insertText(text);
+  }
+}
 
 export function buildReplayScript(path) {
   const normalized = normalizeReplayPath(path);
@@ -366,6 +395,7 @@ export function buildReplayScript(path) {
     body.push(`  await page.goto(${JSON.stringify(normalized.steps[0].before.url)});`);
   }
   let stoppedStep = null;
+  let hasAppend = false;
   for (const [index, { action, target }] of normalized.steps.entries()) {
     if (action.action === 'navigate') {
       body.push(`  await page.goto(${JSON.stringify(action.url)});`);
@@ -380,8 +410,12 @@ export function buildReplayScript(path) {
     if (located.prelude) body.push(...located.prelude);
     const locator = located.expr;
     if (action.action === 'type') {
-      const method = action.append ? `pressSequentially(${action.inputSlot})` : `fill(${action.inputSlot})`;
-      body.push(`  await ${locator}.${method};`);
+      if (action.append) {
+        hasAppend = true;
+        body.push(`  await appendReplayText(${locator}, ${action.inputSlot});`);
+      } else {
+        body.push(`  await ${locator}.fill(${action.inputSlot});`);
+      }
       if (action.press_enter) body.push(`  await ${locator}.press('Enter');`);
       continue;
     }
@@ -398,6 +432,7 @@ export function buildReplayScript(path) {
     ...body,
     '}',
     '',
+    ...(hasAppend ? [appendReplayText.toString(), ''] : []),
   ].join('\n');
 }
 
