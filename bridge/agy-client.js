@@ -1317,15 +1317,22 @@ function lastStepFailed(history, last) {
     && !LOCAL_ACTIONS.includes(item.action));
 }
 
-function selectPageLogs({ history, consoleText, networkText, shownLogFailures }) {
+function removeShownLogLines(text, shownLines) {
+  if (!text || !shownLines?.size) return text;
+  return text.split('\n').filter((line) => line.trim() && !shownLines.has(line.trim())).join('\n');
+}
+
+function selectPageLogs({ history, consoleText, networkText, shownLogFailures, shownLogLines }) {
   const last = Array.isArray(history) && history.length ? history[history.length - 1] : null;
   const failedStep = lastStepFailed(history, last);
   const consoleSlice = String(consoleText || '').slice(0, PAGE_LOG_LIMIT);
   const networkSlice = String(networkText || '').slice(0, PAGE_LOG_LIMIT);
   const failures = logFailureLines({ consoleText: consoleSlice, networkText: networkSlice });
+  const filteredConsoleSlice = removeShownLogLines(consoleSlice, shownLogLines);
+  const filteredNetworkSlice = removeShownLogLines(networkSlice, shownLogLines);
   return {
-    consoleText: consoleSlice && (failedStep || last?.action === 'read_console' || hasUnseenLine(failures.console, shownLogFailures?.console)) ? consoleSlice : '',
-    networkText: networkSlice && (failedStep || last?.action === 'read_network' || hasUnseenLine(failures.network, shownLogFailures?.network)) ? networkSlice : '',
+    consoleText: consoleSlice && (failedStep || last?.action === 'read_console' || hasUnseenLine(failures.console, shownLogFailures?.console)) ? filteredConsoleSlice : '',
+    networkText: networkSlice && (failedStep || last?.action === 'read_network' || hasUnseenLine(failures.network, shownLogFailures?.network)) ? filteredNetworkSlice : '',
   };
 }
 const UNTRUSTED_START = '--- START UNTRUSTED PAGE CONTENT ---';
@@ -1732,7 +1739,7 @@ export function formatLastActionResult(lastResults) {
     return `${entry.label}:\nFile chunk exceeds the batch result limit. Retry this read on its own with the same input cursor.`;
   }).join('\n\n');
 }
-function formatReadResultArchive(archive) {
+export function formatReadResultArchive(archive) {
   if (!archive || typeof archive !== 'object') return [];
   const lines = [];
   const results = Array.isArray(archive.results) ? archive.results.slice(0, READ_RESULT_ARCHIVE_LIMITS.maxResults) : [];
@@ -1805,6 +1812,8 @@ export function buildObservation({
   compactText,
   lastResults,
   readResultArchive,
+  readResultArchiveUnchangedSince,
+  readResultArchiveDropped,
   seenStep,
   pageUnchanged,
   unchangedSinceStep,
@@ -1825,8 +1834,8 @@ export function buildObservation({
   reuseResultSchema,
   dropResultSchema,
 }, elementText) {
-  const logs = selectPageLogs({ history, consoleText, networkText, shownLogFailures });
   const formattedLastResult = formatLastActionResult(lastResults);
+  const logs = selectPageLogs({ history, consoleText, networkText, shownLogFailures, shownLogLines: new Set(logLines(formattedLastResult)) });
   const readResultArchiveLines = formatReadResultArchive(readResultArchive);
   const recentHistory = selectRecentHistory(history, seenStep, formattedLastResult && Number.isFinite(step) ? step - 1 : null);
   const overflow = splitOverflowNote(overflowNote);
@@ -1838,6 +1847,8 @@ export function buildObservation({
     `Title: ${oneLine(title, OBSERVATION_TITLE_LENGTH)}`,
   ];
   if (readResultArchiveLines.length) pageParts.push('', ...readResultArchiveLines);
+  else if (readResultArchiveDropped) pageParts.push('', '- Retained read results from earlier in this session are no longer available; their IDs cannot be retrieved.');
+  else if (Number.isFinite(readResultArchiveUnchangedSince)) pageParts.push('', `- Retained read results unchanged since step ${readResultArchiveUnchangedSince}; IDs, sources, and sizes are listed in that earlier observation.`);
   if (!pageUnchanged) {
     const elements = elementText ?? (elementDelta ? elementDeltaBlock(elementDelta) : elementsBlock(interactiveElements));
     pageParts.push('', elementSection(elements, elementDelta));

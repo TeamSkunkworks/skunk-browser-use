@@ -28,6 +28,7 @@ const QUERY_ACTION_FIELDS = [
   'controlNote',
   'siteTools',
   'lastResults',
+  'readResultArchive',
   'attachments',
   'attachmentsExpected',
   'screenToModel',
