@@ -285,6 +285,8 @@ export function buildExtractTableScript(ref, options = {}) {
     const START = ${startRow};
     const ROW_CAP = ${rowCap};
     const PAGE_BUDGET = ${pageBudget};
+    const TABLE_CACHE_TTL_MS = 30000;
+    const TABLE_CACHE_MAX_PLACEMENTS = 200000;
     ${pageModalHelpersSource()}
     ${textHelpersSource()}
     ${stripPrivateUse.toString()}
@@ -312,7 +314,21 @@ export function buildExtractTableScript(ref, options = {}) {
       && Array.from(node.querySelectorAll('th, [role=columnheader]')).some((cell) => cell.closest && cell.closest(TABLE_SELECTOR) === node);
     const pickable = (node) => tableEligible(node) && !(containsEligibleTable(node) && !ownsHeader(node));
     ${locate}
-    let bounded = false;
+    let cacheStore = null;
+    let cacheHit = null;
+    let cacheHeaderSnaps = null;
+    let cacheBodySnaps = null;
+    let cachePlacements = 0;
+    try {
+      if (typeof window !== 'undefined' && typeof MutationObserver === 'function' && window && document.documentElement) {
+        const cacheStoreKey = Symbol.for('agy.extractTableCache');
+        cacheStore = window[cacheStoreKey] || (window[cacheStoreKey] = { byTable: new WeakMap() });
+        cacheHeaderSnaps = [];
+        cacheBodySnaps = [];
+        const existingCache = cacheStore.byTable.get(el);
+        if (existingCache && !existingCache.dirty && existingCache.doc === document && existingCache.cellCap === MAX_CELL_CHARS) cacheHit = existingCache;
+      }
+    } catch (e) { cacheStore = null; cacheHit = null; cacheHeaderSnaps = null; cacheBodySnaps = null; }
     let columnsBounded = false;
     const cellText = (node, rendered) => {
       const plain = node.textContent;
@@ -377,6 +393,184 @@ export function buildExtractTableScript(ref, options = {}) {
     let headerOpen = true;
     let bodyCount = 0;
     const windowEnd = START + ROW_CAP;
+    const armCacheExpiry = (entry) => {
+      clearTimeout(entry.timer);
+      entry.timer = setTimeout(() => {
+        entry.dirty = true;
+        try { if (entry.observer) entry.observer.disconnect(); } catch (e) {}
+      }, TABLE_CACHE_TTL_MS);
+      if (entry.timer && typeof entry.timer.unref === 'function') entry.timer.unref();
+    };
+    const shadowRootsInside = (node, out = [], seen = new Set()) => {
+      if (!node || seen.has(node) || typeof node.querySelectorAll !== 'function') return out;
+      seen.add(node);
+      for (const host of node.querySelectorAll('*')) {
+        if (host.shadowRoot) {
+          out.push(host.shadowRoot);
+          shadowRootsInside(host.shadowRoot, out, seen);
+        }
+      }
+      return out;
+    };
+    const rememberTableCache = (data) => {
+      if (!cacheStore || !cacheHeaderSnaps || !cacheBodySnaps) return;
+      if (cachePlacements > TABLE_CACHE_MAX_PLACEMENTS) {
+        const previous = cacheStore.byTable.get(el);
+        if (previous) {
+          clearTimeout(previous.timer);
+          try { if (previous.observer) previous.observer.disconnect(); } catch (e) {}
+          cacheStore.byTable.delete(el);
+        }
+        return;
+      }
+      const entry = data;
+      try {
+        const previous = cacheStore.byTable.get(el);
+        if (previous && previous !== entry) {
+          clearTimeout(previous.timer);
+          try { if (previous.observer) previous.observer.disconnect(); } catch (e) {}
+        }
+        const observer = new MutationObserver((records) => {
+          for (const record of records) {
+            if (record.type === 'attributes' && record.attributeName === 'data-agy-ref') continue;
+            entry.dirty = true;
+            break;
+          }
+        });
+        entry.observer = observer;
+        const observeOptions = { subtree: true, childList: true, attributes: true, characterData: true };
+        observer.observe(document.documentElement, observeOptions);
+        const rootNode = typeof el.getRootNode === 'function' ? el.getRootNode() : null;
+        if (rootNode && rootNode !== document) observer.observe(rootNode, observeOptions);
+        for (const shadowRoot of shadowRootsInside(el)) observer.observe(shadowRoot, observeOptions);
+        cacheStore.byTable.set(el, entry);
+        armCacheExpiry(entry);
+      } catch (e) {
+        entry.dirty = true;
+        try { if (entry.observer) entry.observer.disconnect(); } catch (err) {}
+        cacheStore.byTable.delete(el);
+      }
+    };
+    const finishTable = (headerSnaps, bodySnaps, meta) => {
+      const width = meta.width;
+      const bodyCount = meta.bodyCount;
+      const columnsBounded = meta.columnsBounded;
+      const missingColumns = meta.missingColumns;
+      const renderedOnly = meta.renderedOnly;
+      const declaredRows = meta.declaredRows;
+      const declaredColumns = meta.declaredColumns;
+      const digest = meta.digest;
+      let bounded = false;
+      const shownTexts = new Map();
+      const shownOf = (entry) => {
+        if (!entry) return null;
+        if (entry.rendered || !entry.node) return entry;
+        let shown = shownTexts.get(entry);
+        if (!shown) {
+          const rendered = cellText(entry.node, true);
+          shown = { text: rendered.text, clipped: rendered.clipped };
+          shownTexts.set(entry, shown);
+        }
+        return shown;
+      };
+      const entryText = (entry) => {
+        const shown = shownOf(entry);
+        return shown && shown.text ? shown.text : '';
+      };
+      const rowLimit = Math.max(1, Math.floor(MAX_OUTPUT_CELLS / Math.max(width, 1)));
+      let headerShown = Math.min(headerSnaps.length, rowLimit);
+      let bodyBudget = rowLimit - headerShown;
+      if (bodyCount > START && bodyBudget < 1 && headerShown > 0) {
+        headerShown -= 1;
+        bodyBudget = 1;
+      }
+      bodyBudget = Math.min(bodyBudget, ROW_CAP);
+      if (headerSnaps.length > headerShown) {
+        headerSnaps.length = headerShown;
+        bounded = true;
+      }
+      if (bodySnaps.length > bodyBudget) bodySnaps.length = bodyBudget;
+      const rowSize = (snap) => {
+        let size = 0;
+        for (let c = 0; c < width; c += 1) size += entryText(snap[c]).length + 1;
+        return size;
+      };
+      if (bodySnaps.length > 0) {
+        let used = headerSnaps.reduce((sum, snap) => sum + rowSize(snap), 0);
+        let keepBody = 1;
+        used += rowSize(bodySnaps[0].cells);
+        for (let i = 1; i < bodySnaps.length; i += 1) {
+          const size = rowSize(bodySnaps[i].cells);
+          if (used + size > PAGE_BUDGET) break;
+          used += size;
+          keepBody += 1;
+        }
+        bodySnaps.length = keepBody;
+      }
+      const snapClipped = (snap) => {
+        for (let c = 0; c < snap.length; c += 1) {
+          const shown = snap[c] ? shownOf(snap[c]) : null;
+          if (shown && shown.clipped) return true;
+        }
+        return false;
+      };
+      if (headerSnaps.some(snapClipped) || bodySnaps.some((snap) => snapClipped(snap.cells))) bounded = true;
+      const textAt = (snap, c) => (snap[c] ? entryText(snap[c]) : '');
+      const headers = headerShown > 0
+        ? Array.from({ length: width }, (_, c) => {
+          const seen = new Set();
+          const parts = [];
+          for (const snap of headerSnaps) {
+            const entry = snap[c];
+            if (!entry || seen.has(entry.id)) continue;
+            seen.add(entry.id);
+            const text = entryText(entry);
+            if (text) parts.push(text);
+          }
+          return parts.join(' / ');
+        })
+        : null;
+      const body = bodySnaps.map((snap) => Array.from({ length: width }, (_, c) => textAt(snap.cells, c)));
+      const table = { headers, rows: body };
+      if (bounded) table.bounded = true;
+      if (columnsBounded) table.columnsBounded = true;
+      if (declaredRows != null || meta.hasRowIndices || declaredColumns != null || missingColumns) {
+        table.coverage = { declaredRows, rowIndices: bodySnaps.map((snap) => snap.aria), renderedOnly: renderedOnly || missingColumns };
+        if (declaredColumns != null) table.coverage.declaredColumns = declaredColumns;
+        if (missingColumns) table.coverage.missingColumns = true;
+        if (missingColumns && renderedOnly) table.coverage.missingRows = true;
+      }
+      return { ok: true, source, table, paging: { offset: START, total: bodyCount, digest } };
+    };
+    if (cacheHit) {
+      armCacheExpiry(cacheHit);
+      const headersAll = cacheHit.headerSnaps;
+      let headerWorking = headersAll.slice();
+      let bodyWorking = [];
+      let hitBodyCount = cacheHit.bodyCount;
+      if (cacheHit.bodyCount === 0 && headersAll.length > 1) {
+        hitBodyCount = headersAll.length - 1;
+        headerWorking = headersAll.slice(0, 1);
+        const demotedAria = cacheHit.headerAria.slice(1);
+        for (let i = 1; i < headersAll.length; i += 1) {
+          if (i - 1 < START || bodyWorking.length >= ROW_CAP) continue;
+          bodyWorking.push({ cells: headersAll[i], aria: demotedAria[i - 1] });
+        }
+      } else {
+        bodyWorking = cacheHit.bodySnaps.slice(START, START + ROW_CAP);
+      }
+      return finishTable(headerWorking, bodyWorking, {
+        width: cacheHit.width,
+        bodyCount: hitBodyCount,
+        columnsBounded: cacheHit.columnsBounded,
+        missingColumns: cacheHit.missingColumns,
+        renderedOnly: cacheHit.renderedOnly,
+        declaredRows: cacheHit.declaredRows,
+        declaredColumns: cacheHit.declaredColumns,
+        hasRowIndices: cacheHit.hasRowIndices,
+        digest: cacheHit.digest,
+      });
+    }
     visible.forEach((row, r) => {
       const cells = cellsOf(row).filter((cell) => !hiddenStyle(styleOf(cell)));
       const isHeader = cells.length > 0 && cells.every(isHeaderCell);
@@ -413,7 +607,8 @@ export function buildExtractTableScript(ref, options = {}) {
         if (colSpan < 1 || rowSpan < 1) continue;
         const keyed = cellText(cell, false);
         const shown = showSpan(rawRowSpan) ? cellText(cell, true) : null;
-        const entry = { id: r + ':' + col, text: shown ? shown.text : keyed.text, clipped: Boolean(shown && shown.clipped) };
+        const entry = { id: r + ':' + col, text: shown ? shown.text : keyed.text, clipped: Boolean(shown && shown.clipped), node: cell, rendered: Boolean(shown) };
+        cachePlacements += 1;
         mix(entry.id);
         mix(rowSpan);
         mix(colSpan);
@@ -441,13 +636,16 @@ export function buildExtractTableScript(ref, options = {}) {
       if (asHeader) {
         headerSnaps.push(snap);
         headerAria.push(indices[r]);
+        if (cacheHeaderSnaps) cacheHeaderSnaps.push(snap);
         return;
       }
       headerOpen = false;
       bodyCount += 1;
+      if (cacheBodySnaps) cacheBodySnaps.push({ cells: snap, aria: indices[r] });
       if (bodyIndex < START || bodySnaps.length >= ROW_CAP) return;
       bodySnaps.push({ cells: snap, aria: indices[r] });
     });
+    const bodyCountBeforeDemotion = bodyCount;
     if (bodyCount === 0 && headerSnaps.length > 1) {
       const demoted = headerSnaps.splice(1);
       const demotedAria = headerAria.splice(1);
@@ -465,66 +663,37 @@ export function buildExtractTableScript(ref, options = {}) {
     mix(bodyCount);
     mix(width);
     const digest = (hash >>> 0).toString(16).padStart(8, '0');
-    const rowLimit = Math.max(1, Math.floor(MAX_OUTPUT_CELLS / Math.max(width, 1)));
-    let headerShown = Math.min(headerSnaps.length, rowLimit);
-    let bodyBudget = rowLimit - headerShown;
-    if (bodyCount > START && bodyBudget < 1 && headerShown > 0) {
-      headerShown -= 1;
-      bodyBudget = 1;
-    }
-    bodyBudget = Math.min(bodyBudget, ROW_CAP);
-    if (headerSnaps.length > headerShown) {
-      headerSnaps.length = headerShown;
-      bounded = true;
-    }
-    if (bodySnaps.length > bodyBudget) bodySnaps.length = bodyBudget;
-    const rowSize = (snap) => {
-      let size = 0;
-      for (let c = 0; c < width; c += 1) size += ((snap[c] && snap[c].text) ? snap[c].text.length : 0) + 1;
-      return size;
-    };
-    if (bodySnaps.length > 0) {
-      let used = headerSnaps.reduce((sum, snap) => sum + rowSize(snap), 0);
-      let keepBody = 1;
-      used += rowSize(bodySnaps[0].cells);
-      for (let i = 1; i < bodySnaps.length; i += 1) {
-        const size = rowSize(bodySnaps[i].cells);
-        if (used + size > PAGE_BUDGET) break;
-        used += size;
-        keepBody += 1;
-      }
-      bodySnaps.length = keepBody;
-    }
-    const snapClipped = (snap) => {
-      for (let c = 0; c < snap.length; c += 1) if (snap[c] && snap[c].clipped) return true;
-      return false;
-    };
-    if (headerSnaps.some(snapClipped) || bodySnaps.some((snap) => snapClipped(snap.cells))) bounded = true;
-    const textAt = (snap, c) => (snap[c] ? snap[c].text : '');
-    const headers = headerShown > 0
-      ? Array.from({ length: width }, (_, c) => {
-        const seen = new Set();
-        const parts = [];
-        for (const snap of headerSnaps) {
-          const entry = snap[c];
-          if (!entry || seen.has(entry.id)) continue;
-          seen.add(entry.id);
-          if (entry.text) parts.push(entry.text);
-        }
-        return parts.join(' / ');
-      })
-      : null;
-    const body = bodySnaps.map((snap) => Array.from({ length: width }, (_, c) => textAt(snap.cells, c)));
-    const table = { headers, rows: body };
-    if (bounded) table.bounded = true;
-    if (columnsBounded) table.columnsBounded = true;
-    if (declaredRows != null || indices.some((index) => index != null) || declaredColumns != null || missingColumns) {
-      table.coverage = { declaredRows, rowIndices: bodySnaps.map((snap) => snap.aria), renderedOnly: renderedOnly || missingColumns };
-      if (declaredColumns != null) table.coverage.declaredColumns = declaredColumns;
-      if (missingColumns) table.coverage.missingColumns = true;
-      if (missingColumns && renderedOnly) table.coverage.missingRows = true;
-    }
-    return { ok: true, source, table, paging: { offset: START, total: bodyCount, digest } };
+    const hasRowIndices = indices.some((index) => index != null);
+    rememberTableCache({
+      doc: document,
+      cellCap: MAX_CELL_CHARS,
+      dirty: false,
+      observer: null,
+      timer: null,
+      headerSnaps: cacheHeaderSnaps,
+      headerAria: headerAria.slice(),
+      bodySnaps: cacheBodySnaps,
+      bodyCount: bodyCountBeforeDemotion,
+      width,
+      columnsBounded,
+      missingColumns,
+      renderedOnly,
+      declaredRows,
+      declaredColumns,
+      hasRowIndices,
+      digest,
+    });
+    return finishTable(headerSnaps, bodySnaps, {
+      width,
+      bodyCount,
+      columnsBounded,
+      missingColumns,
+      renderedOnly,
+      declaredRows,
+      declaredColumns,
+      hasRowIndices,
+      digest,
+    });
   })()`;
 }
 
