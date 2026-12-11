@@ -81,6 +81,8 @@ export async function summarize(lines, { since = -Infinity, cumulativeUsage = fa
     const step = steps.get(event.step);
     if (event.kind === 'stdin.preamble') step.preamble = true;
     if (event.kind === 'stdin.goal') step.goal = true;
+    if (event.kind === 'stdin.retry') step.retries = (step.retries || 0) + 1;
+    if (event.kind === 'rejected') step.rejected = (step.rejected || 0) + 1;
     if (event.kind === 'stdin.retry' || event.kind === 'rejected' || event.attempt > 1) step.retried = true;
     if (event.kind === 'stdin.observation' && step.observation === undefined) step.observation = time;
     if (event.kind === 'reasoning') {
@@ -123,7 +125,7 @@ export async function summarize(lines, { since = -Infinity, cumulativeUsage = fa
         } else excluded++;
       }
       if (step.preamble) turns = 0;
-      if (step.action && turns !== null) turns++;
+      if (turns !== null) turns += Math.max(step.rejected || 0, step.retries || 0) + (step.action ? 1 : 0);
       previous = step;
     }
     if (conversation) carriedTurns.set(conversation, turns);
