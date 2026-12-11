@@ -354,25 +354,51 @@ export class BridgeClient {
     });
   }
 
-  async runLocalAction(action, scope, runId) {
+  async runLocalAction(action, scope, runId, { signal, runDeadlineAt } = {}) {
+    const abortedError = () => Object.assign(new Error('로컬 실행이 취소되었습니다.'), {
+      name: 'AbortError',
+      aborted: true,
+      reason: signal?.reason,
+    });
+    if (signal?.aborted) {
+      throw abortedError();
+    }
     if (!this.isConnected) {
       await this.connect();
+    }
+    if (signal?.aborted) {
+      throw abortedError();
     }
 
     const id = 'local_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
 
     return new Promise((resolve, reject) => {
       let settled = false;
+      let onAbort = null;
       const finish = (fn, value) => {
         if (settled) return;
         settled = true;
         clearTimeout(timeout);
+        if (signal && onAbort) signal.removeEventListener('abort', onAbort);
         this.pendingRequests.delete(id);
         fn(value);
       };
       const timeout = setTimeout(() => {
         finish(reject, new Error('로컬 실행 응답이 제한 시간 안에 오지 않았습니다.'));
       }, this.queryTimeoutMs);
+
+      if (signal) {
+        onAbort = () => {
+          if (settled) return;
+          if (signal.reason !== 'stopped' && this.ws && this.ws.readyState === WebSocket.OPEN) {
+            try {
+              this.ws.send(JSON.stringify({ type: 'abort_local', queryId: id, runId }));
+            } catch {}
+          }
+          finish(reject, abortedError());
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
 
       this.pendingRequests.set(id, {
         kind: 'local',
@@ -381,7 +407,14 @@ export class BridgeClient {
       });
 
       try {
-        this.ws.send(JSON.stringify({ type: 'local_action', id, scope, runId, action }));
+        this.ws.send(JSON.stringify({
+          type: 'local_action',
+          id,
+          scope,
+          runId,
+          action,
+          ...(Number.isFinite(runDeadlineAt) ? { runDeadlineAt } : {}),
+        }));
       } catch (err) {
         finish(reject, err);
       }

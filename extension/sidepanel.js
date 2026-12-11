@@ -89,6 +89,7 @@ const slashPopupLabel = document.getElementById('slashPopupLabel');
 const slashPopupHints = document.getElementById('slashPopupHints');
 const slashPopupStatus = document.getElementById('slashPopupStatus');
 let slashFillOpen = false;
+let slashFillLocaleRefresh = null;
 const promptCombobox = document.getElementById('promptCombobox');
 const promptInput = document.getElementById('promptInput');
 const attachmentStrip = document.getElementById('attachmentStrip');
@@ -860,7 +861,8 @@ function renderLocale() {
   if (composerRetry) setAttachmentHint('');
   renderAttachmentStrip();
   closeTabPicker();
-  if (!slashPopup.classList.contains('hidden')) hideSlashPopup();
+  if (slashFillOpen && slashFillLocaleRefresh) slashFillLocaleRefresh();
+  else if (!slashPopup.classList.contains('hidden')) hideSlashPopup();
   renderShortcutsList();
   if (!settingsDrawer.classList.contains('hidden')) refreshHistorySummary();
   refreshActiveTab();
@@ -3874,6 +3876,20 @@ function openSlashFill(item, range) {
     };
   }
 
+  slashFillLocaleRefresh = () => {
+    slashPopupLabel.textContent = t('slash.fillLabel', { command: item.command });
+    slashPopupList.setAttribute('aria-label', slashPopupLabel.textContent);
+    batchText.textContent = t('slash.batchToggle');
+    if (slotSelect) slotSelect.setAttribute('aria-label', t('slash.batchSlotLabel'));
+    for (const entry of controls.values()) {
+      if (entry.el.tagName === 'TEXTAREA') entry.el.placeholder = t('slash.batchPlaceholder');
+      else if (entry.slot.defaultValue === null) entry.el.placeholder = t('slash.valuePlaceholder');
+    }
+    warning.textContent = t('slash.batchRiskyWarning');
+    cancel.textContent = t('slash.cancel');
+    apply.textContent = t(batchCheck.checked ? 'slash.runBatch' : 'slash.insert');
+  };
+
   form.onkeydown = (e) => {
     if (e.key !== 'Escape') return;
     e.preventDefault();
@@ -3947,6 +3963,7 @@ function closeSlashFill() {
 
 function restoreSlashPopupChrome() {
   slashFillOpen = false;
+  slashFillLocaleRefresh = null;
   slashPopupLabel.textContent = t('slash.savedShortcuts');
   slashPopupList.setAttribute('role', 'listbox');
   slashPopupList.setAttribute('aria-label', t('slash.savedShortcuts'));
