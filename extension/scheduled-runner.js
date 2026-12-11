@@ -444,9 +444,13 @@ export function createScheduledRunner({
         await notifyWatch('error', 'refused');
       }
     } catch (error) {
-      outcome = 'error';
-      console.warn('[ScheduledWatch] Check failed:', error?.message || error);
-      await notifyWatch('error', error?.watchReason);
+      if (error?.outcome === 'stopped') {
+        discarded = true;
+      } else {
+        outcome = 'error';
+        console.warn('[ScheduledWatch] Check failed:', error?.message || error);
+        await notifyWatch('error', error?.watchReason);
+      }
     } finally {
       await onFinished(discarded ? 'stopped' : outcome);
     }

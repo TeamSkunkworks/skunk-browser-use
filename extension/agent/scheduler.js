@@ -706,8 +706,8 @@ export class SchedulerManager {
           && Number.isFinite(stored.schedule.lastRunTimestamp)
           && stored.schedule.lastRunTimestamp >= current.occurrenceTimestamp;
         if (!stored?.schedule
-          || (createdAt != null && stored.createdAt !== createdAt)
-          || (updatedAt != null && stored.updatedAt !== updatedAt)
+          || (stored.createdAt ?? null) !== createdAt
+          || (stored.updatedAt ?? null) !== updatedAt
           || (!stored.schedule.enabled && !acceptedOnce)) return null;
       }
       const status = transition(current);

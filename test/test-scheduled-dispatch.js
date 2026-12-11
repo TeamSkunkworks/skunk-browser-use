@@ -185,7 +185,7 @@ for (const change of ['edit', 'delete', 'disable', 'expire', 'next occurrence', 
   });
 }
 
-for (const change of ['disable', 'delete', 'none']) {
+for (const change of ['disable', 'delete', 'edit', 'none']) {
   test(`an occurrence changed during preparation does not start after preparation: ${change}`, async (t) => {
     const previous = globalThis.chrome;
     let store = {};
@@ -262,6 +262,10 @@ for (const change of ['disable', 'delete', 'none']) {
     await prepEntered;
     if (change === 'disable') await scheduler.setScheduleEnabled('prep', false, now);
     if (change === 'delete') await scheduler.deleteShortcut('prep');
+    if (change === 'edit') {
+      const stored = (await scheduler.getShortcuts(now)).find((item) => item.id === 'prep');
+      await scheduler.saveShortcut({ ...stored, prompt: 'edited goal' }, now);
+    }
     releasePrep();
     assert.equal(await dispatching, true);
     const finished = await runFinished;
