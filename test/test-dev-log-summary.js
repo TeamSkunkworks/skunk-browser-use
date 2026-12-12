@@ -15,8 +15,8 @@ const event = (step, kind, seconds, extra = {}) => JSON.stringify({ runId: 'run'
 const action = (step, seconds, name = 'click', extra = {}) => event(step, 'action', seconds, { data: { action: name, text: 'PRIVATE_CONTENT' }, ...extra });
 
 test('classifies sessions and keeps missing timing values distinct from zero', async () => {
-  const lines = [event(1, 'stdin.preamble', 0), event(1, 'stdin.observation', 1), event(1, 'reasoning', 2, { tokens: 42 }), action(1, 4, 'switch_tab'),
-    event(2, 'stdin.preamble', 5), event(2, 'stdin.observation', 5), action(2, 9, 'click', { timings: { sessionMs: 0, modelMs: 4000 }, usage: { thinkingTokens: 20 } }),
+  const lines = [event(1, 'stdin.preamble', 0), event(1, 'stdin.observation', 1), event(1, 'reasoning', 2, { tokens: 42 }), action(1, 4, 'switch_tab', { usageUnit: 'per-turn' }),
+    event(2, 'stdin.preamble', 5), event(2, 'stdin.observation', 5), action(2, 9, 'click', { timings: { sessionMs: 0, modelMs: 4000 }, usageUnit: 'per-turn', usage: { thinkingTokens: 20 } }),
     event(3, 'stdin.observation', 10), action(3, 12)];
   const result = await summarize(lines);
   assert.equal(result.groups.first.elapsedMs.median, 3000);
@@ -33,9 +33,9 @@ test('classifies sessions and keeps missing timing values distinct from zero', a
 
 test('counts only measured thinking tokens in support reasoning events', async () => {
   const lines = [
-    event(1, 'stdin.observation', 0), event(1, 'reasoning', 1), action(1, 2, 'click', { usage: { inputTokens: 10 } }),
-    event(2, 'stdin.observation', 3), event(2, 'reasoning', 4, { tokens: 0 }), action(2, 5),
-    event(3, 'stdin.observation', 6), event(3, 'reasoning', 7, { tokens: 12 }), action(3, 8),
+    event(1, 'stdin.observation', 0), event(1, 'reasoning', 1), action(1, 2, 'click', { usageUnit: 'per-turn', usage: { inputTokens: 10 } }),
+    event(2, 'stdin.observation', 3), event(2, 'reasoning', 4, { tokens: 0 }), action(2, 5, 'click', { usageUnit: 'per-turn' }),
+    event(3, 'stdin.observation', 6), event(3, 'reasoning', 7, { tokens: 12 }), action(3, 8, 'click', { usageUnit: 'per-turn' }),
   ];
   const result = await summarize(lines);
   assert.equal(result.groups.reuse.steps, 3);
@@ -53,11 +53,11 @@ test('reports comparable token fields separately for each backend and model', as
   };
   const lines = [
     event(1, 'stdin.preamble', 0), event(1, 'stdin.observation', 1),
-    action(1, 2, 'click', { backend: 'codex', model: 'gpt-5.4', usage: codexUsage }),
+    action(1, 2, 'click', { backend: 'codex', model: 'gpt-5.4', usageUnit: 'per-turn', usage: codexUsage }),
     event(1, 'stdin.preamble', 3, { runId: 'claude' }), event(1, 'stdin.observation', 4, { runId: 'claude' }),
-    action(1, 5, 'click', { runId: 'claude', backend: 'claude', model: 'sonnet', usage: claudeUsage }),
+    action(1, 5, 'click', { runId: 'claude', backend: 'claude', model: 'sonnet', usageUnit: 'per-turn', usage: claudeUsage }),
     event(1, 'stdin.preamble', 6, { runId: 'legacy' }), event(1, 'stdin.observation', 7, { runId: 'legacy' }),
-    action(1, 8, 'click', { runId: 'legacy', backend: 'legacy', model: 'old-log', usage: { inputTokens: 30, totalInputTokens: 30 } }),
+    action(1, 8, 'click', { runId: 'legacy', backend: 'legacy', model: 'old-log', usageUnit: 'per-turn', usage: { inputTokens: 30, totalInputTokens: 30 } }),
   ];
   const result = await summarize(lines);
   const codex = result.backendGroups.find((group) => group.backend === 'codex');
@@ -155,16 +155,17 @@ test('reports insufficient comparison samples and empty periods', async () => {
 
 test('converts cumulative process usage to per-turn values only when requested', async () => {
   const lines = [
-    event(1, 'stdin.preamble', 0), event(1, 'stdin.observation', 1), action(1, 2, 'click', { usage: { thinkingTokens: 100, inputTokens: 1000, cacheReadTokens: 0 } }),
-    event(2, 'stdin.observation', 3), action(2, 4, 'click', { usage: { thinkingTokens: 100, inputTokens: 2500, cacheReadTokens: 800 } }),
-    event(3, 'stdin.observation', 5), event(3, 'reasoning', 6, { tokens: 400 }), action(3, 7),
-    event(4, 'stdin.observation', 8), action(4, 9, 'click', { usage: { thinkingTokens: 450, inputTokens: 4000, cacheReadTokens: 1200 } }),
-    event(5, 'stdin.preamble', 10), event(5, 'stdin.observation', 10), action(5, 11, 'click', { usage: { thinkingTokens: 30, inputTokens: 900, cacheReadTokens: 0 } }),
+    event(1, 'stdin.preamble', 0), event(1, 'stdin.observation', 1), action(1, 2, 'click', { usageUnit: 'cumulative', usage: { thinkingTokens: 100, inputTokens: 1000, cacheReadTokens: 0 } }),
+    event(2, 'stdin.observation', 3), action(2, 4, 'click', { usageUnit: 'cumulative', usage: { thinkingTokens: 100, inputTokens: 2500, cacheReadTokens: 800 } }),
+    event(3, 'stdin.observation', 5), event(3, 'reasoning', 6, { tokens: 400 }), action(3, 7, 'click', { usageUnit: 'cumulative' }),
+    event(4, 'stdin.observation', 8), action(4, 9, 'click', { usageUnit: 'cumulative', usage: { thinkingTokens: 450, inputTokens: 4000, cacheReadTokens: 1200 } }),
+    event(5, 'stdin.preamble', 10), event(5, 'stdin.observation', 10), action(5, 11, 'click', { usageUnit: 'cumulative', usage: { thinkingTokens: 30, inputTokens: 900, cacheReadTokens: 0 } }),
   ];
   const perTurn = await summarize(lines);
   assert.equal(perTurn.usageMode, 'per-turn');
-  assert.equal(perTurn.groups.reuse.tokens.median, 400);
-  assert.equal(perTurn.groups.reuse.inputTokens.median, 3250);
+  assert.equal(perTurn.unverifiedUsage, true);
+  assert.equal(perTurn.groups.reuse.tokens.n, 0);
+  assert.equal(perTurn.groups.reuse.inputTokens.n, 0);
 
   const cumulative = await summarize(lines, { cumulativeUsage: true });
   assert.equal(cumulative.usageMode, 'cumulative');
@@ -183,9 +184,9 @@ test('converts cumulative process usage to per-turn values only when requested',
 
 test('does not difference usage across a retried step or a missing usage record', async () => {
   const lines = [
-    event(1, 'stdin.preamble', 0), event(1, 'stdin.observation', 1), action(1, 2, 'click', { usage: { thinkingTokens: 100, inputTokens: 1000, cacheReadTokens: 0 } }),
-    event(2, 'stdin.observation', 3), event(2, 'stdin.retry', 4), action(2, 5, 'click', { attempt: 2, usage: { thinkingTokens: 300, inputTokens: 3000, cacheReadTokens: 0 } }),
-    event(3, 'stdin.observation', 6), action(3, 7, 'click', { usage: { thinkingTokens: 350, inputTokens: 4000, cacheReadTokens: 0 } }),
+    event(1, 'stdin.preamble', 0), event(1, 'stdin.observation', 1), action(1, 2, 'click', { usageUnit: 'cumulative', usage: { thinkingTokens: 100, inputTokens: 1000, cacheReadTokens: 0 } }),
+    event(2, 'stdin.observation', 3), event(2, 'stdin.retry', 4), action(2, 5, 'click', { attempt: 2, usageUnit: 'cumulative', usage: { thinkingTokens: 300, inputTokens: 3000, cacheReadTokens: 0 } }),
+    event(3, 'stdin.observation', 6), action(3, 7, 'click', { usageUnit: 'cumulative', usage: { thinkingTokens: 350, inputTokens: 4000, cacheReadTokens: 0 } }),
   ];
   const result = await summarize(lines, { cumulativeUsage: true });
   assert.equal(result.groups.reuse.steps, 1);
@@ -488,7 +489,7 @@ test('marks mixed cumulative/legacy and per-turn usage sections as unverified wh
   const lines = [
     event(1, 'stdin.preamble', 0, { runId: 'legacy-run' }),
     event(1, 'stdin.observation', 1, { runId: 'legacy-run' }),
-    action(1, 2, 'click', { runId: 'legacy-run', usage: { inputTokens: 1000, thinkingTokens: 100 } }),
+    action(1, 2, 'click', { runId: 'legacy-run', usageUnit: 'cumulative', usage: { inputTokens: 1000, thinkingTokens: 100 } }),
     event(1, 'stdin.preamble', 10, { runId: 'new-run' }),
     event(1, 'stdin.observation', 11, { runId: 'new-run' }),
     action(1, 13, 'click', { runId: 'new-run', usageUnit: 'per-turn', usage: { inputTokens: 300, thinkingTokens: 30 } }),
@@ -496,15 +497,95 @@ test('marks mixed cumulative/legacy and per-turn usage sections as unverified wh
 
   const perTurn = await summarize(lines);
   assert.equal(perTurn.mixedUsage, true);
+  assert.equal(perTurn.unverifiedUsage, true);
   assert.equal(perTurn.groups.first.steps, 2);
   assert.equal(perTurn.groups.first.elapsedMs.n, 2);
   assert.equal(perTurn.groups.first.inputTokens.n, 1);
   assert.equal(perTurn.groups.first.inputTokens.median, 300);
-  assert.match(formatSummary(perTurn), /경고: 누적\(또는 구형\) 로그와 턴별 로그가 섞여 있어/);
+  assert.match(formatSummary(perTurn), /경고: 단위가 불일치하거나 확인되지 않은 구간의 토큰 열은 미확인\(N\/A\)으로 표시했습니다/);
 
   const cumulative = await summarize(lines, { cumulativeUsage: true });
   assert.equal(cumulative.mixedUsage, true);
+  assert.equal(cumulative.unverifiedUsage, true);
   assert.equal(cumulative.groups.first.elapsedMs.n, 2);
   assert.equal(cumulative.groups.first.inputTokens.n, 1);
   assert.equal(cumulative.groups.first.inputTokens.median, 1000);
+});
+
+test('does not use a mismatched unit row as the baseline for cumulative differencing', async () => {
+  const lines = [
+    event(1, 'stdin.preamble', 0),
+    event(1, 'stdin.observation', 1),
+    action(1, 2, 'click', { usageUnit: 'cumulative', usage: { inputTokens: 1000 } }),
+    event(2, 'stdin.observation', 3),
+    action(2, 4, 'click', { usageUnit: 'per-turn', usage: { inputTokens: 300 } }),
+    event(3, 'stdin.observation', 5),
+    action(3, 6, 'click', { usageUnit: 'cumulative', usage: { inputTokens: 1500 } }),
+  ];
+
+  const cumulative = await summarize(lines, { cumulativeUsage: true });
+  assert.equal(cumulative.mixedUsage, true);
+  assert.equal(cumulative.unverifiedUsage, true);
+  assert.equal(cumulative.groups.first.inputTokens.n, 1);
+  assert.equal(cumulative.groups.first.inputTokens.median, 1000);
+  assert.equal(cumulative.groups.reuse.steps, 2);
+  assert.equal(cumulative.groups.reuse.inputTokens.n, 0);
+});
+
+test('marks single-unit logs as unverified when the selected mode mismatches the recorded unit', async () => {
+  const perTurnOnly = [
+    event(1, 'stdin.preamble', 0),
+    event(1, 'stdin.observation', 1),
+    action(1, 2, 'click', { usageUnit: 'per-turn', usage: { inputTokens: 100 } }),
+    event(2, 'stdin.observation', 3),
+    action(2, 4, 'click', { usageUnit: 'per-turn', usage: { inputTokens: 150 } }),
+  ];
+  const asCumulative = await summarize(perTurnOnly, { cumulativeUsage: true });
+  assert.equal(asCumulative.mixedUsage, false);
+  assert.equal(asCumulative.unverifiedUsage, true);
+  assert.equal(asCumulative.groups.first.inputTokens.n, 0);
+  assert.equal(asCumulative.groups.reuse.inputTokens.n, 0);
+  assert.match(formatSummary(asCumulative), /경고: 단위가 불일치하거나 확인되지 않은 구간의 토큰 열은 미확인\(N\/A\)으로 표시했습니다/);
+
+  const cumulativeOnly = [
+    event(1, 'stdin.preamble', 0),
+    event(1, 'stdin.observation', 1),
+    action(1, 2, 'click', { usageUnit: 'cumulative', usage: { inputTokens: 1000 } }),
+  ];
+  const asPerTurn = await summarize(cumulativeOnly);
+  assert.equal(asPerTurn.mixedUsage, false);
+  assert.equal(asPerTurn.unverifiedUsage, true);
+  assert.equal(asPerTurn.groups.first.inputTokens.n, 0);
+  assert.match(formatSummary(asPerTurn), /경고: 단위가 불일치하거나 확인되지 않은 구간의 토큰 열은 미확인\(N\/A\)으로 표시했습니다/);
+});
+
+test('marks legacy logs without usageUnit as unverified across rotated files', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-unverified-rotated-'));
+  const logPath = path.join(dir, 'dev.jsonl');
+  try {
+    fs.writeFileSync(`${logPath}.1`, [
+      event(1, 'stdin.preamble', 0, { runId: 'old' }),
+      event(1, 'stdin.observation', 1, { runId: 'old' }),
+      action(1, 2, 'click', { runId: 'old', usage: { inputTokens: 1000 } }),
+    ].join('\n') + '\n');
+    fs.writeFileSync(logPath, [
+      event(1, 'stdin.preamble', 10, { runId: 'new' }),
+      event(1, 'stdin.observation', 11, { runId: 'new' }),
+      action(1, 13, 'click', { runId: 'new', usage: { inputTokens: 300 } }),
+    ].join('\n') + '\n');
+
+    const files = await logFiles(logPath);
+    const perTurn = await summarize(logLines(files));
+    assert.equal(perTurn.unverifiedUsage, true);
+    assert.equal(perTurn.groups.first.elapsedMs.n, 2);
+    assert.equal(perTurn.groups.first.inputTokens.n, 0);
+    assert.match(formatSummary(perTurn), /경고: 단위가 불일치하거나 확인되지 않은 구간의 토큰 열은 미확인\(N\/A\)으로 표시했습니다/);
+
+    const cumulative = await summarize(logLines(files), { cumulativeUsage: true });
+    assert.equal(cumulative.unverifiedUsage, true);
+    assert.equal(cumulative.groups.first.elapsedMs.n, 2);
+    assert.equal(cumulative.groups.first.inputTokens.n, 0);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
