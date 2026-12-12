@@ -291,7 +291,7 @@ function toRunRecord(taskId, state, run = {}) {
   return {
     ...judged,
     variant: typeof run.variant === 'string' && run.variant ? run.variant : null,
-    retries: retries === null ? 0 : Math.floor(retries),
+    retries: retries === null ? null : Math.floor(retries),
     durationMs: nonNegativeNumber(run.durationMs),
     totalTokens: reportedTotalTokens(run),
     model: typeof run.model === 'string' && run.model ? run.model : null,
@@ -353,6 +353,7 @@ function summarizeGroup(taskId, runs) {
   const falseCompletions = runs.filter((run) => run.falseCompletion === true
     || (run.falseCompletion === undefined && run.claimedDone === true && run.verdict !== 'success')).length;
   const durations = runs.map((run) => nonNegativeNumber(run.durationMs)).filter((value) => value !== null);
+  const reportedRetries = runs.map((run) => nonNegativeNumber(run.retries)).filter((value) => value !== null);
   const reportedTokens = runs.map((run) => nonNegativeNumber(run.totalTokens)).filter((value) => value !== null);
   return {
     taskId,
@@ -364,7 +365,8 @@ function summarizeGroup(taskId, runs) {
     falseCompletions,
     completionRate: runs.length ? successes / runs.length : null,
     falseCompletionRate: runs.length ? falseCompletions / runs.length : null,
-    retries: runs.reduce((sum, run) => sum + (nonNegativeNumber(run.retries) ?? 0), 0),
+    retries: reportedRetries.length ? reportedRetries.reduce((sum, value) => sum + value, 0) : null,
+    retriesReportedRuns: reportedRetries.length,
     durationMs: {
       n: durations.length,
       p50: percentile(durations, 50),
@@ -404,13 +406,14 @@ function formatMs(value) {
 }
 
 function formatGroupLine(group) {
+  const retriesText = `${group.retries === null ? 'N/A' : `${group.retries}회`} (보고 ${group.retriesReportedRuns}/${group.runs}건)`;
   const tokenText = `${group.tokens.confirmedTotal === null ? 'N/A' : group.tokens.confirmedTotal} (보고 ${group.tokens.reportedRuns}/${group.tokens.totalRuns}건)`;
   return [
     `${group.taskId}: 완수율 ${formatRateText(group.successes, group.runs)}`,
     `잘못된 완료율 ${formatRateText(group.falseCompletions, group.runs)}`,
     `부분 완료 ${group.partials}건`,
     `실패 ${group.failures}건`,
-    `재시도 ${group.retries}회`,
+    `재시도 ${retriesText}`,
     `시간 p50 ${formatMs(group.durationMs.p50)} p90 ${formatMs(group.durationMs.p90)} (n=${group.durationMs.n})`,
     `토큰 ${tokenText}`,
   ].join(' · ');
@@ -427,7 +430,7 @@ export function formatSummary(summary, meta = {}) {
   for (const group of summary.groups) lines.push(formatGroupLine(group));
   lines.push(formatGroupLine(summary.overall));
   lines.push('판정은 모델 답변 문장이 아니라 서버 기록과 다운로드 데이터로 합니다. 잘못된 완료는 완료를 주장했지만 판정이 성공이 아닌 경우입니다.');
-  lines.push('토큰은 공급자가 보고한 건만 합산하고 보고 범위를 함께 표시합니다. 누락된 토큰은 0으로 채우지 않습니다.');
+  lines.push('토큰과 재시도는 보고한 건만 합산하고 보고 범위를 함께 표시합니다. 누락된 값은 0으로 채우지 않습니다.');
   return lines.join('\n');
 }
 
@@ -620,6 +623,10 @@ export async function startFixtureServer({ port = 0, host = '127.0.0.1', stateFi
   const persist = () => {
     if (stateFile) fs.writeFileSync(stateFile, JSON.stringify(state, null, 2) + '\n', 'utf8');
   };
+  if (stateFile) {
+    fs.mkdirSync(path.dirname(path.resolve(stateFile)), { recursive: true });
+    persist();
+  }
   const server = http.createServer(async (request, response) => {
     try {
       const url = new URL(request.url, 'http://127.0.0.1');

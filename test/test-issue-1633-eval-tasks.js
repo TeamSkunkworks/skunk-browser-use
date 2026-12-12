@@ -172,16 +172,41 @@ test('summary reports rates, retries, nearest-rank p50/p90 and confirmed tokens 
   assert.equal(group.completionRate, 0.5);
   assert.equal(group.falseCompletionRate, 0.5);
   assert.equal(group.retries, 6);
+  assert.equal(group.retriesReportedRuns, 4);
   assert.deepEqual(group.durationMs, { n: 4, p50: 200, p90: 400 });
   assert.deepEqual(group.tokens, { confirmedTotal: 150, reportedRuns: 2, totalRuns: 4 });
 
   const unreported = summarizeRuns([
-    { taskId: 'filter-find', verdict: 'failed', claimedDone: false, retries: 0, durationMs: null, totalTokens: null },
+    { taskId: 'filter-find', verdict: 'failed', claimedDone: false, durationMs: null, totalTokens: null },
   ]);
+  assert.equal(unreported.groups[0].retries, null);
+  assert.equal(unreported.groups[0].retriesReportedRuns, 0);
   assert.equal(unreported.groups[0].tokens.confirmedTotal, null);
   const text = formatSummary(unreported, { provider: 'mock' });
+  assert.match(text, /재시도 N\/A \(보고 0\/1건\)/);
   assert.match(text, /토큰 N\/A \(보고 0\/1건\)/);
-  assert.match(text, /누락된 토큰은 0으로 채우지 않습니다/);
+  assert.match(text, /누락된 값은 0으로 채우지 않습니다/);
+
+  const mixedRetries = summarizeRuns([
+    { taskId: 'filter-find', verdict: 'success', claimedDone: true, retries: 2, durationMs: 100, totalTokens: 10 },
+    { taskId: 'filter-find', verdict: 'failed', claimedDone: false, durationMs: 100, totalTokens: 10 },
+  ]);
+  assert.equal(mixedRetries.groups[0].retries, 2);
+  assert.equal(mixedRetries.groups[0].retriesReportedRuns, 1);
+  assert.match(formatSummary(mixedRetries, { provider: 'mock' }), /재시도 2회 \(보고 1\/2건\)/);
+});
+
+test('evidence runs without retries keep retries unreported instead of zero', () => {
+  const { runs, summary } = judgeEvidence({
+    runs: [
+      { taskId: 'filter-find', claimedDone: true, durationMs: 100, totalTokens: 10 },
+      { taskId: 'filter-find', claimedDone: true, retries: 3, durationMs: 100, totalTokens: 10 },
+    ],
+  });
+  assert.equal(runs[0].retries, null);
+  assert.equal(runs[1].retries, 3);
+  assert.equal(summary.groups[0].retries, 3);
+  assert.equal(summary.groups[0].retriesReportedRuns, 1);
 });
 
 test('mock evaluation summary separates mock evidence from real model quality', () => {
@@ -199,6 +224,7 @@ test('mock evaluation summary separates mock evidence from real model quality', 
   assert.match(text, /빌드: abc123/);
   assert.match(text, /완수율 33\.3% \(3\/9\)/);
   assert.match(text, /잘못된 완료율 66\.7% \(6\/9\)/);
+  assert.match(text, /재시도 3회 \(보고 9\/9건\)/);
   assert.match(text, /토큰 4500 \(보고 6\/9건\)/);
 });
 
@@ -286,6 +312,38 @@ test('fixture server records filter, form and table state without external sites
     assert.equal(missing.status, 404);
   } finally {
     await started.close();
+  }
+});
+
+test('fixture server creates the state file parent folder at startup and persists mutations', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'eval-tasks-state-'));
+  const stateFile = path.join(dir, 'nested', 'state.json');
+  let started;
+  try {
+    started = await startFixtureServer({ port: 0, stateFile });
+    assert.equal(fs.existsSync(stateFile), true);
+    assert.deepEqual(JSON.parse(fs.readFileSync(stateFile, 'utf8')), createEvalState());
+
+    const response = await fetch(`http://127.0.0.1:${started.port}/api/filter?q=alpha`);
+    assert.equal(response.status, 200);
+    const filtered = await response.json();
+    assert.deepEqual(filtered.items.map((item) => item.id), EXPECTED_FILTER_IDS);
+
+    const saved = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+    assert.equal(saved.filter.lastQuery, 'alpha');
+    assert.deepEqual(saved.filter.lastResultIds, EXPECTED_FILTER_IDS);
+  } finally {
+    await started?.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('fixture server fails at startup when the state file cannot be written', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'eval-tasks-state-'));
+  try {
+    await assert.rejects(() => startFixtureServer({ port: 0, stateFile: dir }));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
