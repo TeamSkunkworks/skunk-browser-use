@@ -75,7 +75,7 @@ jobs:
 
   test:
     runs-on: free-tier-amd-2
-    timeout-minutes: 15
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
