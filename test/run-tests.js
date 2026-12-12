@@ -9568,6 +9568,26 @@ function testFindTagsHiddenFileInput() {
   assert.deepStrictEqual(runFindScript('증명서 첨부', [certMain]), { ok: true, listed: true, blocked: false, text: '증명서 첨부' });
   assert.strictEqual(certFile.getAttribute('data-agy-found'), '1');
   assert.strictEqual(refText.getAttribute('data-agy-found'), null);
+
+  const dupNameListed = findElement('input', { type: 'file', name: 'row-file', 'data-agy-ref': '20' }, { visible: false });
+  const dupNameUnlisted = findElement('input', { type: 'file', name: 'row-file' }, { visible: false });
+  const dupNameMain = findElement('main', {}, { children: [dupNameListed, dupNameUnlisted] });
+  assert.deepStrictEqual(runFindScript('row-file', [dupNameMain]), { ok: true, listed: true, blocked: false, text: 'row-file' });
+  assert.strictEqual(dupNameUnlisted.getAttribute('data-agy-found'), '1');
+  assert.strictEqual(dupNameListed.getAttribute('data-agy-found'), '1');
+  assert.strictEqual(dupNameUnlisted.scrolled, true);
+
+  const dupLabelFile1 = findElement('input', { type: 'file', name: 'f1', 'data-agy-ref': '21' }, { visible: false });
+  const dupLabelText1 = findElement('span', {}, { innerText: '첨부하기', ownText: '첨부하기' });
+  const dupLabel1 = findElement('label', {}, { children: [dupLabelText1, dupLabelFile1] });
+  const dupLabelFile2 = findElement('input', { type: 'file', name: 'f2' }, { visible: false });
+  const dupLabelText2 = findElement('span', {}, { innerText: '첨부하기', ownText: '첨부하기' });
+  const dupLabel2 = findElement('label', {}, { children: [dupLabelText2, dupLabelFile2] });
+  const dupLabelMain = findElement('main', {}, { children: [dupLabel1, dupLabel2] });
+  assert.deepStrictEqual(runFindScript('첨부하기', [dupLabelMain]), { ok: true, listed: true, blocked: false, text: '첨부하기' });
+  assert.strictEqual(dupLabelFile2.getAttribute('data-agy-found'), '1');
+  assert.strictEqual(dupLabelFile1.getAttribute('data-agy-found'), '1');
+  assert.strictEqual(dupLabelFile2.scrolled, true);
   console.log('OK find tags a hidden file input by its name, its label, its wrapping label, and its aria-labelledby text.');
 }
 
