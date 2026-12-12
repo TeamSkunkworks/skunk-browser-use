@@ -9,6 +9,8 @@ import { rpcError } from '../extension/mcp-shared.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const TOKEN_FILE = path.join(__dirname, 'secret.token');
 const CONNECT_TIMEOUT_MS = 5000;
+export const STDIO_BODY_LIMIT = 65536;
+export const STDIO_HEADER_LIMIT = 8192;
 
 function fail(message) {
   process.stderr.write(`${message}\n`);
@@ -57,53 +59,253 @@ function isSpace(byte) {
 }
 
 function headerEnd(buffer) {
-  const crlf = buffer.indexOf('\r\n\r\n');
-  const lf = buffer.indexOf('\n\n');
-  if (crlf === -1 && lf === -1) return null;
-  if (crlf === -1 || (lf !== -1 && lf < crlf)) return { end: lf, sep: 2 };
-  return { end: crlf, sep: 4 };
+  let best = null;
+  for (const sep of ['\r\n\r\n', '\n\r\n', '\r\n\n', '\n\n']) {
+    const end = buffer.indexOf(sep);
+    if (end !== -1 && (!best || end < best.end || (end === best.end && sep.length > best.sep))) {
+      best = { end, sep: sep.length };
+    }
+  }
+  return best;
 }
 
-export function takeStdioMessages(buffer) {
+const HEADER_SCAN_LINE_LIMIT = STDIO_BODY_LIMIT;
+
+function isHeaderLine(text) {
+  return /^[A-Za-z][A-Za-z0-9-]*\s*:/.test(text);
+}
+
+function parseDeclaredLength(text, truncated = false) {
+  const match = /^\s*content-length\s*:/i.exec(text);
+  if (!match) return null;
+  let index = match[0].length;
+  while (text[index] === ' ' || text[index] === '\t') index += 1;
+  if (index >= text.length || text[index] < '0' || text[index] > '9') return { trusted: false, length: null };
+  let significant = '';
+  let significantDigits = 0;
+  while (index < text.length && text[index] >= '0' && text[index] <= '9') {
+    if (significantDigits > 0 || text[index] !== '0') {
+      significantDigits += 1;
+      if (significant.length < 17) significant += text[index];
+    }
+    index += 1;
+  }
+  if (truncated && index >= text.length) return { trusted: false, length: null };
+  if (significantDigits > 16) return { trusted: false, length: null };
+  const length = significant ? Number(significant) : 0;
+  return Number.isSafeInteger(length) ? { trusted: true, length } : { trusted: false, length: null };
+}
+
+function createHeaderScan() {
+  return {
+    declaredSeen: false,
+    declaredTrusted: false,
+    declaredLength: null,
+    line: Buffer.alloc(0),
+    lineTruncated: false,
+  };
+}
+
+function addHeaderLineFragment(scan, fragment) {
+  if (!fragment.length) return;
+  if (scan.line.length >= HEADER_SCAN_LINE_LIMIT) {
+    scan.lineTruncated = true;
+    return;
+  }
+  const room = HEADER_SCAN_LINE_LIMIT - scan.line.length;
+  if (fragment.length > room) {
+    scan.line = Buffer.concat([scan.line, fragment.subarray(0, room)]);
+    scan.lineTruncated = true;
+    return;
+  }
+  scan.line = scan.line.length ? Buffer.concat([scan.line, fragment]) : Buffer.from(fragment);
+}
+
+function finishHeaderLine(scan) {
+  const text = scan.line.toString('utf8').replace(/\r$/, '').trim();
+  const truncated = scan.lineTruncated;
+  if (text && !scan.declaredSeen) {
+    const declared = parseDeclaredLength(text, truncated);
+    if (declared) {
+      scan.declaredSeen = true;
+      scan.declaredTrusted = declared.trusted;
+      scan.declaredLength = declared.trusted ? declared.length : null;
+    }
+  }
+  scan.line = Buffer.alloc(0);
+  scan.lineTruncated = false;
+  return { blank: !text, text, truncated };
+}
+
+function headerScanFromBuffer(buffer) {
+  const scan = createHeaderScan();
+  let start = 0;
+  while (start < buffer.length) {
+    const nl = buffer.indexOf(0x0a, start);
+    if (nl === -1) break;
+    addHeaderLineFragment(scan, buffer.subarray(start, nl));
+    finishHeaderLine(scan);
+    start = nl + 1;
+  }
+  if (start < buffer.length) addHeaderLineFragment(scan, buffer.subarray(start));
+  return scan;
+}
+
+export function takeStdioMessages(buffer, {
+  bodyLimit = STDIO_BODY_LIMIT,
+  headerLimit = STDIO_HEADER_LIMIT,
+} = {}) {
   const messages = [];
+  const errors = [];
+  let skipBytes = 0;
+  let skipUntilNewline = false;
+  let skipHeader = false;
+  let headerScan = null;
+  let needBytes = 0;
   let rest = buffer;
   while (rest.length) {
     let start = 0;
     while (start < rest.length && isSpace(rest[start])) start += 1;
-    if (start === rest.length) break;
+    if (start === rest.length) {
+      rest = Buffer.alloc(0);
+      break;
+    }
     const head = rest[start];
     if (head === 0x7b || head === 0x5b) {
       const nl = rest.indexOf(0x0a, start);
-      if (nl === -1) break;
+      if (nl === -1) {
+        if (rest.length - start > bodyLimit) {
+          errors.push('Request too large');
+          skipUntilNewline = true;
+          rest = Buffer.alloc(0);
+        }
+        break;
+      }
+      if (nl - start > bodyLimit) {
+        errors.push('Request too large');
+        rest = rest.subarray(nl + 1);
+        continue;
+      }
       const line = rest.subarray(start, nl).toString('utf8').replace(/\r$/, '').trim();
       rest = rest.subarray(nl + 1);
       if (line) messages.push(line);
       continue;
     }
     const framed = rest.subarray(start);
-    const nl = framed.indexOf(0x0a);
-    if (nl === -1) break;
-    const line = framed.subarray(0, nl).toString('utf8').replace(/\r$/, '').trim();
-    if (!/^content-length\s*:/i.test(line)) {
-      rest = rest.subarray(start + nl + 1);
-      if (line && !/^[A-Za-z][A-Za-z0-9-]*\s*:/.test(line)) messages.push(line);
-      continue;
-    }
     const sep = headerEnd(framed);
-    if (!sep) break;
-    const header = framed.subarray(0, sep.end).toString('utf8');
-    const match = /content-length:\s*(\d+)/i.exec(header);
-    const bodyStart = start + sep.end + sep.sep;
-    if (!match) {
-      rest = rest.subarray(bodyStart);
+    if (sep) {
+      const headerLines = framed.subarray(0, sep.end).toString('utf8').split('\n')
+        .map((line) => line.replace(/\r$/, '').trim());
+      let declared = null;
+      let stray = false;
+      for (const line of headerLines) {
+        if (!line) continue;
+        if (!isHeaderLine(line)) {
+          stray = !declared;
+          break;
+        }
+        if (!declared) declared = parseDeclaredLength(line);
+      }
+      if (!stray) {
+        const bodyStart = start + sep.end + sep.sep;
+        if (sep.end > headerLimit) {
+          errors.push('Header too large');
+          if (!declared) {
+            rest = rest.subarray(bodyStart);
+            continue;
+          }
+          if (declared.trusted) {
+            const available = rest.length - bodyStart;
+            if (available >= declared.length) {
+              rest = rest.subarray(bodyStart + declared.length);
+              continue;
+            }
+            skipBytes = declared.length - available;
+            rest = Buffer.alloc(0);
+            break;
+          }
+          const nl = rest.indexOf(0x0a, bodyStart);
+          if (nl === -1) {
+            skipUntilNewline = true;
+            rest = Buffer.alloc(0);
+            break;
+          }
+          rest = rest.subarray(nl + 1);
+          continue;
+        }
+        if (!declared) {
+          rest = rest.subarray(bodyStart);
+          continue;
+        }
+        if (!declared.trusted) {
+          errors.push('Request too large');
+          const nl = rest.indexOf(0x0a, bodyStart);
+          if (nl === -1) {
+            skipUntilNewline = true;
+            rest = Buffer.alloc(0);
+            break;
+          }
+          rest = rest.subarray(nl + 1);
+          continue;
+        }
+        if (declared.length > bodyLimit) {
+          errors.push('Request too large');
+          const available = rest.length - bodyStart;
+          if (available >= declared.length) {
+            rest = rest.subarray(bodyStart + declared.length);
+            continue;
+          }
+          skipBytes = declared.length - available;
+          rest = Buffer.alloc(0);
+          break;
+        }
+        if (rest.length < bodyStart + declared.length) {
+          needBytes = bodyStart + declared.length;
+          break;
+        }
+        messages.push(rest.subarray(bodyStart, bodyStart + declared.length).toString('utf8'));
+        rest = rest.subarray(bodyStart + declared.length);
+        continue;
+      }
+    }
+    let incompleteDeclared = null;
+    let badStart = -1;
+    let declaredAtBad = null;
+    for (let pos = 0; pos < framed.length;) {
+      const nl = framed.indexOf(0x0a, pos);
+      if (nl === -1) break;
+      const line = framed.subarray(pos, nl).toString('utf8').replace(/\r$/, '').trim();
+      if (line && !isHeaderLine(line)) {
+        badStart = pos;
+        declaredAtBad = incompleteDeclared;
+        break;
+      }
+      if (line && !incompleteDeclared) incompleteDeclared = parseDeclaredLength(line);
+      pos = nl + 1;
+    }
+    if (badStart !== -1 && !declaredAtBad) {
+      if (badStart > 0) {
+        if (badStart > headerLimit) errors.push('Header too large');
+        rest = rest.subarray(start + badStart);
+        continue;
+      }
+      const nl = framed.indexOf(0x0a);
+      const line = framed.subarray(0, nl).toString('utf8').replace(/\r$/, '').trim();
+      if (nl > headerLimit) errors.push('Header too large');
+      else if (line) messages.push(line);
+      rest = rest.subarray(start + nl + 1);
       continue;
     }
-    const length = Number(match[1]);
-    if (rest.length < bodyStart + length) break;
-    messages.push(rest.subarray(bodyStart, bodyStart + length).toString('utf8'));
-    rest = rest.subarray(bodyStart + length);
+    if (framed.length <= headerLimit) break;
+    errors.push('Header too large');
+    skipHeader = true;
+    headerScan = headerScanFromBuffer(framed);
+    if (headerScan.declaredSeen && headerScan.declaredTrusted) skipBytes = headerScan.declaredLength;
+    else if (headerScan.declaredSeen) skipUntilNewline = true;
+    rest = Buffer.alloc(0);
+    break;
   }
-  return { messages, rest };
+  return { messages, rest, errors, skipBytes, skipUntilNewline, skipHeader, headerScan, needBytes };
 }
 
 export function postRpc(token, message, onNotification = () => {}, {
@@ -203,7 +405,13 @@ export async function runMcpStdio({
   post = (message, onNotification, options) => postRpc(token, message, onNotification, options),
   write = writeMessage,
 } = {}) {
-  let buffer = Buffer.alloc(0);
+  let chunks = [];
+  let pendingBytes = 0;
+  let skipBytes = 0;
+  let skipUntilNewline = false;
+  let skipHeader = false;
+  let headerScan = null;
+  let needBytes = 0;
   let protocolVersion;
   let chain = Promise.resolve();
   const inflight = new Set();
@@ -249,10 +457,89 @@ export async function runMcpStdio({
     });
   };
   const onChunk = async (chunk) => {
-    buffer = Buffer.concat([buffer, Buffer.from(chunk)]);
-    const taken = takeStdioMessages(buffer);
-    buffer = taken.rest;
-    for (const text of taken.messages) handleText(text);
+    let slice = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    while (slice.length > 0) {
+      if (skipHeader) {
+        if (!headerScan) headerScan = createHeaderScan();
+        let pos = 0;
+        let ended = false;
+        while (pos < slice.length) {
+          const nl = slice.indexOf(0x0a, pos);
+          if (nl === -1) {
+            addHeaderLineFragment(headerScan, slice.subarray(pos));
+            slice = Buffer.alloc(0);
+            break;
+          }
+          addHeaderLineFragment(headerScan, slice.subarray(pos, nl));
+          const finished = finishHeaderLine(headerScan);
+          pos = nl + 1;
+          if (finished.blank) {
+            slice = slice.subarray(pos);
+            if (headerScan.declaredSeen && headerScan.declaredTrusted) skipBytes = headerScan.declaredLength;
+            else if (headerScan.declaredSeen) skipUntilNewline = true;
+            skipHeader = false;
+            headerScan = null;
+            ended = true;
+            break;
+          }
+          if (!headerScan.declaredSeen && finished.text && !isHeaderLine(finished.text)) {
+            slice = slice.subarray(pos);
+            skipHeader = false;
+            headerScan = null;
+            ended = true;
+            if (!finished.truncated) {
+              const lineBytes = Buffer.byteLength(finished.text);
+              const jsonStart = finished.text[0] === '{' || finished.text[0] === '[';
+              if (jsonStart && lineBytes <= STDIO_BODY_LIMIT) handleText(finished.text);
+              else if (jsonStart) write(rpcError(null, -32600, 'Request too large'));
+              else if (lineBytes <= STDIO_HEADER_LIMIT) handleText(finished.text);
+            }
+            break;
+          }
+        }
+        if (!ended) return;
+        continue;
+      }
+      if (skipBytes > 0) {
+        if (slice.length <= skipBytes) {
+          skipBytes -= slice.length;
+          return;
+        }
+        slice = slice.subarray(skipBytes);
+        skipBytes = 0;
+      }
+      if (skipUntilNewline) {
+        const nl = slice.indexOf(0x0a);
+        if (nl === -1) return;
+        slice = slice.subarray(nl + 1);
+        skipUntilNewline = false;
+      }
+      if (slice.length === 0) return;
+      chunks.push(slice);
+      pendingBytes += slice.length;
+      if (chunks.length > 1
+        && (needBytes > 0 ? pendingBytes < needBytes : slice.indexOf(0x0a) === -1)
+        && pendingBytes <= STDIO_BODY_LIMIT + STDIO_HEADER_LIMIT) {
+        return;
+      }
+      const combined = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, pendingBytes);
+      const taken = takeStdioMessages(combined);
+      for (const errMsg of taken.errors) write(rpcError(null, -32600, errMsg));
+      for (const text of taken.messages) handleText(text);
+      skipBytes = taken.skipBytes;
+      skipUntilNewline = taken.skipUntilNewline;
+      skipHeader = taken.skipHeader;
+      headerScan = taken.headerScan;
+      needBytes = taken.needBytes;
+      if (taken.rest.length) {
+        chunks = [taken.rest];
+        pendingBytes = taken.rest.length;
+      } else {
+        chunks = [];
+        pendingBytes = 0;
+      }
+      return;
+    }
   };
   const enqueue = (chunk) => {
     chain = chain.then(() => onChunk(chunk)).catch((err) => process.stderr.write(`${err.message}\n`));

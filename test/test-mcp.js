@@ -20,7 +20,7 @@ import {
   selectMcpPanel,
   setMcpTimeouts,
 } from '../bridge/mcp-hub.js';
-import { postRpc, runMcpStdio, takeStdioMessages } from '../bridge/mcp.js';
+import { postRpc, runMcpStdio, STDIO_BODY_LIMIT, STDIO_HEADER_LIMIT, takeStdioMessages } from '../bridge/mcp.js';
 import {
   DENIED_MCP_TOOLS,
   handleMcpRpc,
@@ -1678,4 +1678,183 @@ test('MCP progress values increase strictly, so repeated panel updates are not f
   assert.deepEqual(progress, [0, 1]);
   completeMcpResult({ id, ok: true, result: { outcome: 'done' } }, ws);
   assert.equal((await result).result.isError, false);
+});
+
+test('stdio framing rejects oversized newline JSON without forwarding to HTTP and recovers on next frame', async () => {
+  const big = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping', params: { pad: 'a'.repeat(STDIO_BODY_LIMIT) } });
+  const ok = JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'ping' });
+  const posted = [];
+  const writes = [];
+  await runMcpStdio({
+    input: (async function* () {
+      const half = Math.floor(big.length / 2);
+      yield Buffer.from(big.slice(0, half));
+      yield Buffer.from(`${big.slice(half)}\n${ok}\n`);
+    })(),
+    token: 't',
+    post: async (message) => {
+      posted.push(message.id);
+      return { jsonrpc: '2.0', id: message.id, result: {} };
+    },
+    write: (message) => writes.push(message),
+  });
+  assert.deepEqual(posted, [2]);
+  assert.deepEqual(writes, [
+    { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Request too large' } },
+    { jsonrpc: '2.0', id: 2, result: {} },
+  ]);
+});
+
+test('stdio framing rejects oversized Content-Length header and body without forwarding to HTTP', async () => {
+  const ok = JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'ping' });
+  const bigBody = 'x'.repeat(STDIO_BODY_LIMIT + 100);
+  const posted = [];
+  const writes = [];
+  await runMcpStdio({
+    input: (async function* () {
+      yield Buffer.from(`X-Pad: ${'a'.repeat(STDIO_HEADER_LIMIT)}\r\n\r\n`);
+      yield Buffer.from(`Content-Length: ${bigBody.length}\r\n\r\n`);
+      yield Buffer.from(bigBody.slice(0, 1000));
+      yield Buffer.from(bigBody.slice(1000));
+      yield Buffer.from(`Content-Length: ${Buffer.byteLength(ok)}\r\n\r\n`);
+      yield Buffer.from(ok.slice(0, 10));
+      yield Buffer.from(ok.slice(10));
+    })(),
+    token: 't',
+    post: async (message) => {
+      posted.push(message.id);
+      return { jsonrpc: '2.0', id: message.id, result: {} };
+    },
+    write: (message) => writes.push(message),
+  });
+  assert.deepEqual(posted, [3]);
+  assert.deepEqual(writes, [
+    { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Header too large' } },
+    { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Request too large' } },
+    { jsonrpc: '2.0', id: 3, result: {} },
+  ]);
+});
+
+test('stdio framing discards body of Content-Length frame whose header exceeds limit', async () => {
+  const rejectedBody = `${JSON.stringify({ jsonrpc: '2.0', id: 99, method: 'ping' })}\n`;
+  const ok = JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'ping' });
+  const extraHeader = `X-Pad: ${'a'.repeat(STDIO_HEADER_LIMIT)}\r\n`;
+  const fullFrame = `Content-Length: ${Buffer.byteLength(rejectedBody)}\r\n${extraHeader}\r\n${rejectedBody}`;
+  const posted = [];
+  const writes = [];
+  await runMcpStdio({
+    input: (async function* () {
+      yield Buffer.from(fullFrame);
+      yield Buffer.from(`Content-Length: ${Buffer.byteLength(ok)}\r\n\r\n${ok}`);
+    })(),
+    token: 't',
+    post: async (message) => {
+      posted.push(message.id);
+      return { jsonrpc: '2.0', id: message.id, result: {} };
+    },
+    write: (message) => writes.push(message),
+  });
+  assert.deepEqual(posted, [4]);
+  assert.deepEqual(writes, [
+    { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Header too large' } },
+    { jsonrpc: '2.0', id: 4, result: {} },
+  ]);
+});
+
+test('stdio framing discards body when oversized Content-Length header is split across chunks', async () => {
+  const rejectedBody = `${JSON.stringify({ jsonrpc: '2.0', id: 100, method: 'ping' })}\n`;
+  const ok = JSON.stringify({ jsonrpc: '2.0', id: 5, method: 'ping' });
+  const headerPrefix = `Content-Length: ${Buffer.byteLength(rejectedBody)}\r\nX-Pad: ${'b'.repeat(STDIO_HEADER_LIMIT + 10)}\r\n`;
+  const posted = [];
+  const writes = [];
+  await runMcpStdio({
+    input: (async function* () {
+      yield Buffer.from(headerPrefix);
+      yield Buffer.from(`\r\n${rejectedBody.slice(0, 15)}`);
+      yield Buffer.from(`${rejectedBody.slice(15)}${ok}\n`);
+    })(),
+    token: 't',
+    post: async (message) => {
+      posted.push(message.id);
+      return { jsonrpc: '2.0', id: message.id, result: {} };
+    },
+    write: (message) => writes.push(message),
+  });
+  assert.deepEqual(posted, [5]);
+  assert.deepEqual(writes, [
+    { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Header too large' } },
+    { jsonrpc: '2.0', id: 5, result: {} },
+  ]);
+});
+
+test('stdio framing discards body when headers before Content-Length exceed the limit in total', async () => {
+  const rejectedBody = JSON.stringify({ jsonrpc: '2.0', id: 99, method: 'ping' });
+  const ok = JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'ping' });
+  const contentLength = `Content-Length: ${Buffer.byteLength(rejectedBody)}\r\n`;
+  const afterContentLength = `\r\n${rejectedBody}\n${ok}\n`;
+  const oversizedLine = `X-Pad: ${'a'.repeat(9000)}\r\n`;
+  const beforeContentLength = `Content-Type: application/json\r\n${oversizedLine}`;
+  const singlePadFrame = `${beforeContentLength}${contentLength}${afterContentLength}`;
+  const smallPadLine = `X-Pad: ${'a'.repeat(171)}\r\n`;
+  const manySmallLinesFrame = `${smallPadLine.repeat(60)}${contentLength}${afterContentLength}`;
+  for (const chunks of [
+    [singlePadFrame],
+    [singlePadFrame.slice(0, 5000), singlePadFrame.slice(5000)],
+    ['Content-Type: application/json\r\n', oversizedLine, contentLength, afterContentLength],
+    [manySmallLinesFrame],
+    [...Array.from({ length: 60 }, () => smallPadLine), contentLength, afterContentLength],
+  ]) {
+    const posted = [];
+    const writes = [];
+    await runMcpStdio({
+      input: (async function* () {
+        for (const chunk of chunks) yield Buffer.from(chunk);
+      })(),
+      token: 't',
+      post: async (message) => {
+        posted.push(message.id);
+        return { jsonrpc: '2.0', id: message.id, result: {} };
+      },
+      write: (message) => writes.push(message),
+    });
+    assert.deepEqual(posted, [7]);
+    assert.deepEqual(writes, [
+      { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Header too large' } },
+      { jsonrpc: '2.0', id: 7, result: {} },
+    ]);
+  }
+});
+
+test('stdio framing discards body when the Content-Length line itself exceeds the limit', async () => {
+  const rejectedBody = JSON.stringify({ jsonrpc: '2.0', id: 99, method: 'ping' });
+  const ok = JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'ping' });
+  const longDigits = '9'.repeat(9000);
+  const unsafeLength = '9'.repeat(25);
+  const padLine = `X-Pad: ${'a'.repeat(9000)}\r\n`;
+  const afterHeader = `\r\n${rejectedBody}\n${ok}\n`;
+  for (const chunks of [
+    [`Content-Length:${longDigits}\r\n${afterHeader}`],
+    [`Content-Length: ${longDigits}`, `\r\n${afterHeader}`],
+    [`Content-Length: ${unsafeLength}\r\n${padLine}${afterHeader}`],
+    [`Content-Length: ${unsafeLength}\r\n`, padLine, afterHeader],
+  ]) {
+    const posted = [];
+    const writes = [];
+    await runMcpStdio({
+      input: (async function* () {
+        for (const chunk of chunks) yield Buffer.from(chunk);
+      })(),
+      token: 't',
+      post: async (message) => {
+        posted.push(message.id);
+        return { jsonrpc: '2.0', id: message.id, result: {} };
+      },
+      write: (message) => writes.push(message),
+    });
+    assert.deepEqual(posted, [7]);
+    assert.deepEqual(writes, [
+      { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Header too large' } },
+      { jsonrpc: '2.0', id: 7, result: {} },
+    ]);
+  }
 });
