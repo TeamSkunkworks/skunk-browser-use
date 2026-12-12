@@ -126,9 +126,72 @@ function defaultSupportSibling(supportPath) {
     : `${supportPath}.support.jsonl`;
 }
 
+const SUPPORT_TOP_LEVEL_KEYS = new Set([
+  'ts',
+  'runId',
+  'step',
+  'attempt',
+  'kind',
+  'requestId',
+  'conversationId',
+  'backend',
+  'versions',
+  'model',
+  'effort',
+  'scope',
+  'usage',
+  'timings',
+  'tokens',
+  'streamed',
+  'aborted',
+  'errorType',
+  'data',
+]);
+
+const VERSION_KEYS = new Set(['bridge', 'contract', 'extensionSource', 'node']);
+const SUPPORT_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+
+function isValidSupportTimestamp(value) {
+  if (typeof value !== 'string' || !SUPPORT_TIMESTAMP.test(value)) return false;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) && new Date(parsed).toISOString() === value;
+}
+
 function entryContainsRawBody(entry) {
-  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return false;
-  if ('text' in entry || 'hash' in entry || 'omitted' in entry) return true;
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return true;
+  for (const key of Object.keys(entry)) {
+    if (!SUPPORT_TOP_LEVEL_KEYS.has(key)) return true;
+  }
+  if (entry.ts !== undefined && !isValidSupportTimestamp(entry.ts)) return true;
+  if (entry.runId !== undefined && entry.runId !== null && (typeof entry.runId !== 'string' || supportId(entry.runId) !== entry.runId)) return true;
+  if (entry.step !== undefined && entry.step !== null && !Number.isInteger(entry.step)) return true;
+  if (entry.attempt !== undefined && entry.attempt !== null && !Number.isInteger(entry.attempt)) return true;
+  if (entry.kind !== undefined && supportLabel(entry.kind) !== entry.kind) return true;
+  if (entry.requestId !== undefined && (typeof entry.requestId !== 'string' || supportId(entry.requestId) !== entry.requestId)) return true;
+  if (entry.conversationId !== undefined && (typeof entry.conversationId !== 'string' || supportId(entry.conversationId) !== entry.conversationId)) return true;
+  if (entry.backend !== undefined && (typeof entry.backend !== 'string' || supportLabel(entry.backend) !== entry.backend)) return true;
+  if (entry.model !== undefined && supportLabel(entry.model) !== entry.model) return true;
+  if (entry.effort !== undefined && supportLabel(entry.effort) !== entry.effort) return true;
+  if (entry.scope !== undefined && supportLabel(entry.scope) !== entry.scope) return true;
+  if (entry.tokens !== undefined && (typeof entry.tokens !== 'number' || !Number.isFinite(entry.tokens))) return true;
+  if (entry.streamed !== undefined && typeof entry.streamed !== 'boolean') return true;
+  if (entry.aborted !== undefined && typeof entry.aborted !== 'boolean') return true;
+  if (entry.errorType !== undefined && knownErrorType(entry.errorType) !== entry.errorType && entry.errorType !== 'unclassified') return true;
+  if (entry.versions !== undefined) {
+    if (!entry.versions || typeof entry.versions !== 'object' || Array.isArray(entry.versions)) return true;
+    for (const [k, v] of Object.entries(entry.versions)) {
+      if (!VERSION_KEYS.has(k) || typeof v !== 'string' || supportLabel(v) !== v) return true;
+    }
+  }
+  if (entry.usage !== undefined) {
+    const usage = supportNumbers(entry.usage, USAGE_FIELDS) || {};
+    if (entry.usage?.incomplete === true) usage.incomplete = true;
+    if (!Object.keys(usage).length || !sameSupportData(entry.usage, usage)) return true;
+  }
+  if (entry.timings !== undefined) {
+    const timings = supportNumbers(entry.timings, TIMING_FIELDS);
+    if (!timings || !sameSupportData(entry.timings, timings)) return true;
+  }
   if (entry.data === undefined) return false;
   if (!entry.data || typeof entry.data !== 'object' || Array.isArray(entry.data)) return true;
   let sanitized;
@@ -153,7 +216,7 @@ function fileContainsRawBody(filePath) {
     try {
       entry = JSON.parse(line);
     } catch {
-      continue;
+      return true;
     }
     if (entryContainsRawBody(entry)) return true;
   }

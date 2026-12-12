@@ -514,7 +514,7 @@ test('raw log path does not collide with the support log rotation', async () => 
   };
   resetDevLog();
   try {
-    fs.writeFileSync(support, 'safe-support-marker\n');
+    fs.writeFileSync(support, `${JSON.stringify({ ts: '2026-01-01T00:00:00.000Z', runId: 'safe-support-marker', step: 0, attempt: 0, kind: 'error' })}\n`);
     devLog({ kind: 'stdin.goal', step: 1, runId: 'run', toConsole: false }, SECRET, undefined, env);
     await flushDevLog();
     assert.match(fileText(rotatedSupport), /safe-support-marker/);
@@ -1554,4 +1554,81 @@ test('default dev command writes the support log to a path separate from the leg
   const envText = fs.readFileSync(new URL('../bridge/dev.env', import.meta.url), 'utf8');
   assert.match(envText, /^AGY_BRIDGE_DEV_LOG=bridge\/dev\.support\.jsonl$/m);
   assert.doesNotMatch(envText, /^AGY_BRIDGE_DEV_LOG=bridge\/dev\.log\.jsonl$/m);
+});
+
+test('support log is separated when a secret hides in top-level or unknown fields', async () => {
+  const base = { ts: '2026-01-01T00:00:00.000Z', runId: 'old-run', step: 1, attempt: 1, kind: 'error' };
+  const cases = [
+    { ts: SECRET, kind: 'error' },
+    { ...base, ts: '2026-01-01T00:00:00Z' },
+    { ...base, ts: '2026-02-31T00:00:00.000Z' },
+    { ...base, ts: 'not-a-timestamp' },
+    { ...base, model: `model with ${SECRET}` },
+    { ...base, runId: `run with ${SECRET}` },
+    { ...base, requestId: `req with ${SECRET}` },
+    { ...base, backend: `backend with ${SECRET}` },
+    { ...base, errorType: SECRET },
+    { ...base, versions: { bridge: `bridge with ${SECRET}` } },
+    { ...base, usage: { inputTokens: 1, extra: SECRET } },
+    { ...base, extraField: SECRET },
+  ];
+  const warnings = [];
+  const original = console.warn;
+  console.warn = (...args) => warnings.push(args.join(' '));
+  try {
+    for (const [index, entry] of cases.entries()) {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), `dev-log-top-secret-${index}-`));
+      const logPath = path.join(dir, 'dev.jsonl');
+      const seeded = `${JSON.stringify(entry)}\n`;
+      fs.writeFileSync(logPath, seeded);
+      const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_LOG: logPath };
+      resetDevLog();
+      try {
+        assert.equal(effectiveDevLogFilePath(env), supportSibling(logPath), seeded);
+        devLog({ kind: 'stdin.goal', step: 2, runId: 'run', toConsole: false }, SECRET, undefined, env);
+        await flushDevLog();
+        assert.equal(fileText(logPath), seeded);
+        assert.equal(fileText(supportSibling(logPath)).includes(SECRET), false);
+        assert.equal(lines(supportSibling(logPath)).length, 1);
+      } finally {
+        resetDevLog();
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  } finally {
+    console.warn = original;
+  }
+});
+
+test('support log is separated when existing file has malformed, BOM-prefixed, or string JSON lines', async () => {
+  const cases = [
+    `{"ts":"2026-01-01T00:00:00.000Z","text":"${SECRET}\n`,
+    `\uFEFF{"ts":"2026-01-01T00:00:00.000Z","runId":"old-run","step":1,"attempt":1,"kind":"error"}\n`,
+    `${JSON.stringify(SECRET)}\n`,
+  ];
+  const warnings = [];
+  const original = console.warn;
+  console.warn = (...args) => warnings.push(args.join(' '));
+  try {
+    for (const [index, seeded] of cases.entries()) {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), `dev-log-malformed-${index}-`));
+      const logPath = path.join(dir, 'dev.jsonl');
+      fs.writeFileSync(logPath, seeded);
+      const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_LOG: logPath };
+      resetDevLog();
+      try {
+        assert.equal(effectiveDevLogFilePath(env), supportSibling(logPath), `case ${index}`);
+        devLog({ kind: 'stdin.goal', step: 2, runId: 'run', toConsole: false }, SECRET, undefined, env);
+        await flushDevLog();
+        assert.equal(fileText(logPath), seeded);
+        assert.equal(fileText(supportSibling(logPath)).includes(SECRET), false);
+        assert.equal(lines(supportSibling(logPath)).length, 1);
+      } finally {
+        resetDevLog();
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  } finally {
+    console.warn = original;
+  }
 });
