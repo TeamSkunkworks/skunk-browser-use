@@ -1221,7 +1221,7 @@ export function devLog(titleOrContext, body = '', extraContext, env = process.en
       rawEntry.text = text;
     }
     if (context.data !== undefined) rawEntry.data = context.data;
-    if (kind === 'action' || kind === 'error' || kind === 'query.attempt') {
+    if (kind === 'action' || kind === 'error' || kind === 'query.attempt' || kind === 'usage.late') {
       for (const key of ['model', 'effort', 'scope', 'usage', 'timings']) {
         if (context[key] !== undefined) rawEntry[key] = context[key];
       }

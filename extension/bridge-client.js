@@ -86,6 +86,7 @@ export class BridgeClient {
     this.onStatusChange = null;
     this.onMcpRequest = null;
     this.onMcpDisconnect = null;
+    this.onLateUsage = null;
     this.panelState = null;
     this.isConnected = false;
     this.endpointRevision = 0;
@@ -257,6 +258,8 @@ export class BridgeClient {
         if (handler?.kind === 'status') handler.resolve(msg);
       } else if ((msg.type === 'mcp_request' || msg.type === 'mcp_timeout') && msg.id) {
         this.onMcpRequest?.(msg, socket);
+      } else if (msg.type === 'late_usage' && msg.usage) {
+        this.onLateUsage?.(msg);
       }
     };
     return promise;
@@ -367,7 +370,7 @@ export class BridgeClient {
           id,
           ...buildQueryActionPayload(params),
         }));
-        onSent?.();
+        onSent?.(id);
       } catch (err) {
         finish(reject, err);
       }

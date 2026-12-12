@@ -803,6 +803,7 @@ export class AgentLoop {
     this.panelShotPending = false;
     this.stepMetrics = [];
     this.recordedAbortedQueryIds = new Set();
+    this.trackedQueriesById = new Map();
     this.stepMetric = null;
     this.restoredStepMetric = null;
     this.runStartedAt = 0;
@@ -1438,6 +1439,7 @@ export class AgentLoop {
     this.emitMetrics();
     this.syncFinalMetrics();
   }
+
   clearRetainedReadResults(notice = false) {
     this.retainedReadResults = [];
     this.retainedReadResultChars = 0;
@@ -1491,19 +1493,24 @@ export class AgentLoop {
       }
     };
     const query = {
+      id: '',
       sent: false,
       response: undefined,
       step: this.currentStep,
       settle,
       options: {
         signal,
-        onSent: () => {
+        onSent: (queryId = '') => {
           query.sent = true;
+          if (typeof queryId === 'string' && queryId) {
+            query.id = queryId;
+            this.trackedQueriesById.set(queryId, query);
+          }
           if (!settled && !pending && stepMetric) {
             pending = true;
             stepMetric.pendingTokenQueries = (stepMetric.pendingTokenQueries || 0) + 1;
           }
-          onSent?.();
+          onSent?.(queryId);
         },
         onAbortedResult: (msg) => {
           query.response = msg;
@@ -1535,11 +1542,11 @@ export class AgentLoop {
     }
     const response = await bridgeClient.queryAction(queryParams, {
       ...options,
-      onSent: () => {
+      onSent: (queryId) => {
         if (tracksConnection && attachmentsToSend?.length) {
           this.attachmentConnectionGeneration = connectionGeneration;
         }
-        options.onSent?.();
+        options.onSent?.(queryId);
       },
     });
     if (!response?.attachmentsMissing || forceAttachments || !this.runAttachments.length) {
@@ -1571,6 +1578,46 @@ export class AgentLoop {
     this.totalTokens += tokens ?? 0;
     this.emitMetrics();
     this.syncFinalMetrics();
+  }
+
+  recordLateUsage(usage, step = null, queryId = null) {
+    if (!usage || typeof usage !== 'object') return;
+    if (typeof queryId === 'string' && queryId) {
+      const trackedQuery = this.trackedQueriesById.get(queryId);
+      if (trackedQuery) {
+        const previousResponse = trackedQuery.response && typeof trackedQuery.response === 'object'
+          ? trackedQuery.response
+          : {};
+        trackedQuery.response = { ...previousResponse, usage };
+      }
+    }
+    const tokens = this.queryTokenTotal({ usage });
+    let stepMetric = null;
+    if (Number.isInteger(step) && step > 0) {
+      if (this.stepMetric?.step === step) {
+        stepMetric = this.stepMetric;
+      } else {
+        stepMetric = this.stepMetrics.find((metric) => metric?.step === step) || createStepMetric(step);
+      }
+    } else {
+      stepMetric = this.stepMetric
+        || this.stepMetrics[this.stepMetrics.length - 1]
+        || createStepMetric(this.currentStep || 1);
+    }
+    accumulateBridgeMetrics(stepMetric, { usage });
+    if (!stepMetric.usage && tokens === null) return;
+    if (!this.stepMetrics.includes(stepMetric)) {
+      const insertAt = this.stepMetrics.findIndex((metric) => Number.isInteger(metric?.step) && metric.step > stepMetric.step);
+      if (insertAt === -1) this.stepMetrics.push(stepMetric);
+      else this.stepMetrics.splice(insertAt, 0, stepMetric);
+    }
+    if (tokens !== null) {
+      this.totalTokens += tokens;
+    }
+    this.emitMetrics();
+    if (this.finalMetricsRef) {
+      Object.assign(this.finalMetricsRef, this.runMetrics());
+    }
   }
 
   async timeAction(field, run) {
