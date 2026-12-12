@@ -88,7 +88,7 @@ const USAGE_FIELDS = [
   ['thinkingTokens', 'thinking_tokens'],
   ['cacheReadTokens', 'cache_read_tokens'],
 ];
-const USAGE_KEYS = [...USAGE_FIELDS.map(([name]) => name), 'totalTokens'];
+const USAGE_KEYS = [...USAGE_FIELDS.map(([name]) => name), 'uncachedInputTokens', 'cacheWriteTokens', 'totalInputTokens', 'totalTokens'];
 
 export function normalizeUsage(raw) {
   if (!raw || typeof raw !== 'object') return null;
