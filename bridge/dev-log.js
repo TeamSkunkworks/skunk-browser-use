@@ -49,7 +49,8 @@ const KNOWN_ERROR_TYPES = new Set([
   'agent_request_failed',
 ]);
 
-const seenPreambles = new Set();
+const seenPreambles = new Map();
+const preambleGenerations = new Map();
 const verifiedRawInodes = new Set();
 let restrictOverride = null;
 let ownerSidOverride = null;
@@ -124,6 +125,7 @@ function rotateDevLogIfNeeded(resolvedPath, incomingBytes, maxBytes, restrict, s
     return false;
   }
   fs.renameSync(resolvedPath, rotated);
+  bumpPreambleGeneration(resolvedPath);
   if (!restrict) return true;
   const owned = ensure(rotated);
   if (owned && typeof owned.then === 'function') {
@@ -152,13 +154,57 @@ function restoreUnrestrictedRotation(resolvedPath, rotated) {
   }
 }
 
-function rememberPreamble(hash) {
-  if (seenPreambles.size >= SEEN_PREAMBLES_LIMIT) seenPreambles.delete(seenPreambles.values().next().value);
-  seenPreambles.add(hash);
+function preambleStateKey(filePath) {
+  return foldPath(filePath);
+}
+
+function preambleGeneration(filePath) {
+  return preambleGenerations.get(preambleStateKey(filePath)) || 0;
+}
+
+function bumpPreambleGeneration(filePath) {
+  const key = preambleStateKey(filePath);
+  if (!seenPreambles.has(key) && !preambleGenerations.has(key)) return;
+  preambleGenerations.set(key, (preambleGenerations.get(key) || 0) + 1);
+}
+
+function preambleBodyPreserved(filePath, hash) {
+  const record = seenPreambles.get(preambleStateKey(filePath))?.get(hash);
+  if (!record || record.generation !== preambleGeneration(filePath)) return false;
+  return record.identity === fileIdentity(filePath);
+}
+
+function rememberPreambleBody(filePath, hash) {
+  const key = preambleStateKey(filePath);
+  let seen = seenPreambles.get(key);
+  if (!seen) {
+    if (seenPreambles.size >= SEEN_PREAMBLES_LIMIT) seenPreambles.delete(seenPreambles.keys().next().value);
+    seen = new Map();
+    seenPreambles.set(key, seen);
+  }
+  if (seen.has(hash)) seen.delete(hash);
+  else if (seen.size >= SEEN_PREAMBLES_LIMIT) seen.delete(seen.keys().next().value);
+  seen.set(hash, { generation: preambleGeneration(filePath), identity: fileIdentity(filePath) });
+}
+
+function planRawSerialized(filePath, buildSerialized, preambleHash) {
+  const omitted = preambleHash ? preambleBodyPreserved(filePath, preambleHash) : false;
+  return { omitted, serialized: buildSerialized(omitted) };
+}
+
+function replanRawSerialized(filePath, buildSerialized, preambleHash, plan) {
+  if (!preambleHash) return plan;
+  const omitted = preambleBodyPreserved(filePath, preambleHash);
+  return omitted === plan.omitted ? plan : { omitted, serialized: buildSerialized(omitted) };
+}
+
+function rememberWrittenPreamble(filePath, preambleHash, omitted) {
+  if (preambleHash && !omitted) rememberPreambleBody(filePath, preambleHash);
 }
 
 export function resetDevLog() {
   seenPreambles.clear();
+  preambleGenerations.clear();
   verifiedRawInodes.clear();
   writeWarningLogged = false;
   permissionWarningLogged = false;
@@ -600,18 +646,19 @@ function warnRawQueueFull(filePath) {
   console.warn(`[Bridge][dev] Failed to write dev log to ${filePath}: dev log write queue is full`);
 }
 
-function enqueueRawWrite(filePath, serialized, maxBytes, supportPath) {
+function enqueueRawWrite(filePath, buildSerialized, preambleHash, maxBytes, supportPath) {
   if (rawWriteQueue.length + (rawWriteActive ? 1 : 0) >= RAW_WRITE_QUEUE_LIMIT) {
     warnRawQueueFull(filePath);
-    return;
+    return false;
   }
   const generation = rawWriteGeneration;
   rawWriteQueue.push({
     filePath,
     generation,
-    run: () => writeQueuedRawEntry(filePath, serialized, maxBytes, supportPath, generation),
+    run: () => writeQueuedRawEntry(filePath, buildSerialized, preambleHash, maxBytes, supportPath, generation),
   });
   pumpRawWriteQueue();
+  return true;
 }
 
 async function writeWindowsRawLog(file, serialized, supportPath, create) {
@@ -687,43 +734,50 @@ async function ensureQueuedRawOwner(resolvedPath, generation) {
 
 async function appendQueuedRawLog(file, serialized, supportPath, generation) {
   try {
-    if (generation !== rawWriteGeneration) return;
+    if (generation !== rawWriteGeneration) return false;
     if (restrictOverride) {
       await writeWindowsRawLog(file, '', supportPath, true);
-      if (generation !== rawWriteGeneration) return;
+      if (generation !== rawWriteGeneration) return false;
       restrictOverride(file);
     }
-    if (generation !== rawWriteGeneration) return;
+    if (generation !== rawWriteGeneration) return false;
     await writeWindowsRawLog(file, serialized, supportPath, true);
+    return true;
   } catch (err) {
-    if (generation !== rawWriteGeneration) return;
+    if (generation !== rawWriteGeneration) return false;
     warnRestrictionFailure(file, err);
+    return false;
   }
 }
 
-async function writeQueuedRawEntry(filePath, serialized, maxBytes, supportPath, generation) {
-  if (generation !== rawWriteGeneration) return;
+async function writeQueuedRawEntry(filePath, buildSerialized, preambleHash, maxBytes, supportPath, generation) {
+  if (generation !== rawWriteGeneration) return false;
   const resolvedPath = path.resolve(filePath);
-  if (supportPath && sameSupportLogFile(resolvedPath, supportPath)) return;
+  if (supportPath && sameSupportLogFile(resolvedPath, supportPath)) return false;
   fs.mkdirSync(path.dirname(resolvedPath), { recursive: true });
+  let plan = planRawSerialized(resolvedPath, buildSerialized, preambleHash);
   try {
     let rotated = rotateDevLogIfNeeded(
       resolvedPath,
-      Buffer.byteLength(serialized, 'utf8'),
+      Buffer.byteLength(plan.serialized, 'utf8'),
       maxBytes,
       true,
       supportPath,
       (rotatedPath) => ensureQueuedRawOwner(rotatedPath, generation),
     );
     if (rotated && typeof rotated.then === 'function') rotated = await rotated;
-    if (rotated === false || generation !== rawWriteGeneration) return;
+    if (rotated === false || generation !== rawWriteGeneration) return false;
   } catch (err) {
-    if (generation !== rawWriteGeneration) return;
+    if (generation !== rawWriteGeneration) return false;
     syncWarningFlags();
     warnOnce(writeWarning, `[Bridge][dev] Failed to rotate dev log at ${filePath}: ${err?.message || err}`);
     rememberWarningFlags();
   }
-  await appendQueuedRawLog(resolvedPath, serialized, supportPath, generation);
+  plan = replanRawSerialized(resolvedPath, buildSerialized, preambleHash, plan);
+  if (!await appendQueuedRawLog(resolvedPath, plan.serialized, supportPath, generation)) return false;
+  if (generation !== rawWriteGeneration) return false;
+  rememberWrittenPreamble(resolvedPath, preambleHash, plan.omitted);
+  return true;
 }
 
 function fileOwnerUid(file, fd) {
@@ -815,7 +869,7 @@ function appendLine(resolvedPath, serialized, restrict, supportPath) {
     } finally {
       fs.closeSync(fd);
     }
-    return;
+    return true;
   }
   const { fd, created } = openRestrictedLog(resolvedPath);
   try {
@@ -823,9 +877,10 @@ function appendLine(resolvedPath, serialized, restrict, supportPath) {
       || !ensureOwnerOnly(resolvedPath, fd, created)
       || sameSupportLogHandle(fd, resolvedPath, supportPath)) {
       if (created) removeUnverifiedCreatedFile(resolvedPath, fd);
-      return;
+      return false;
     }
     fs.writeSync(fd, serialized);
+    return true;
   } finally {
     fs.closeSync(fd);
   }
@@ -848,16 +903,34 @@ function noteRawSeparation(env, supportPath, rawPath) {
 
 function writeEntry(filePath, serialized, restrict, maxBytes, supportPath) {
   const resolvedPath = path.resolve(filePath);
-  if (restrict && supportPath && sameSupportLogFile(resolvedPath, supportPath)) return;
+  if (restrict && supportPath && sameSupportLogFile(resolvedPath, supportPath)) return false;
   fs.mkdirSync(path.dirname(resolvedPath), { recursive: true });
   try {
-    if (rotateDevLogIfNeeded(resolvedPath, Buffer.byteLength(serialized, 'utf8'), maxBytes, restrict, supportPath) === false) return;
+    if (rotateDevLogIfNeeded(resolvedPath, Buffer.byteLength(serialized, 'utf8'), maxBytes, restrict, supportPath) === false) return false;
   } catch (err) {
     syncWarningFlags();
     warnOnce(writeWarning, `[Bridge][dev] Failed to rotate dev log at ${filePath}: ${err?.message || err}`);
     rememberWarningFlags();
   }
-  appendLine(resolvedPath, serialized, restrict, supportPath);
+  return appendLine(resolvedPath, serialized, restrict, supportPath);
+}
+
+function writeRawEntry(filePath, buildSerialized, preambleHash, maxBytes, supportPath) {
+  const resolvedPath = path.resolve(filePath);
+  if (supportPath && sameSupportLogFile(resolvedPath, supportPath)) return false;
+  fs.mkdirSync(path.dirname(resolvedPath), { recursive: true });
+  let plan = planRawSerialized(resolvedPath, buildSerialized, preambleHash);
+  try {
+    if (rotateDevLogIfNeeded(resolvedPath, Buffer.byteLength(plan.serialized, 'utf8'), maxBytes, true, supportPath) === false) return false;
+  } catch (err) {
+    syncWarningFlags();
+    warnOnce(writeWarning, `[Bridge][dev] Failed to rotate dev log at ${filePath}: ${err?.message || err}`);
+    rememberWarningFlags();
+  }
+  plan = replanRawSerialized(resolvedPath, buildSerialized, preambleHash, plan);
+  if (!appendLine(resolvedPath, plan.serialized, true, supportPath)) return false;
+  rememberWrittenPreamble(resolvedPath, preambleHash, plan.omitted);
+  return true;
 }
 
 function inferKind(title) {
@@ -951,32 +1024,30 @@ export function devLog(titleOrContext, body = '', extraContext, env = process.en
   if (conversationId) base.conversationId = conversationId;
   if (context.backend && supportLabel(context.backend)) base.backend = context.backend;
 
-  let preambleHash = '';
-  let preambleOmitted = false;
-  if (kind === 'stdin.preamble') {
-    preambleHash = crypto.createHash('sha256').update(rawText, 'utf8').digest('hex').slice(0, 16);
-    preambleOmitted = seenPreambles.has(preambleHash);
-    if (!preambleOmitted) rememberPreamble(preambleHash);
-  }
-
-  const rawEntry = { ...base };
-  if (kind === 'stdin.preamble') {
-    rawEntry.hash = preambleHash;
-    rawEntry.length = rawText.length;
-    if (preambleOmitted) rawEntry.omitted = true;
-    else rawEntry.text = text;
-  } else if (context.data == null) {
-    rawEntry.text = text;
-  }
-  if (context.data !== undefined) rawEntry.data = context.data;
-  if (kind === 'action' || kind === 'error' || kind === 'query.attempt') {
-    for (const key of ['model', 'effort', 'scope', 'usage', 'timings']) {
-      if (context[key] !== undefined) rawEntry[key] = context[key];
+  const preambleHash = kind === 'stdin.preamble'
+    ? crypto.createHash('sha256').update(rawText, 'utf8').digest('hex').slice(0, 16)
+    : '';
+  const buildRawSerialized = (omitted) => {
+    const rawEntry = { ...base };
+    if (kind === 'stdin.preamble') {
+      rawEntry.hash = preambleHash;
+      rawEntry.length = rawText.length;
+      if (omitted) rawEntry.omitted = true;
+      else rawEntry.text = text;
+    } else if (context.data == null) {
+      rawEntry.text = text;
     }
-  }
-  if (context.tokens !== undefined) rawEntry.tokens = context.tokens;
-  if (context.streamed !== undefined) rawEntry.streamed = context.streamed;
-  if (context.aborted !== undefined) rawEntry.aborted = context.aborted;
+    if (context.data !== undefined) rawEntry.data = context.data;
+    if (kind === 'action' || kind === 'error' || kind === 'query.attempt') {
+      for (const key of ['model', 'effort', 'scope', 'usage', 'timings']) {
+        if (context[key] !== undefined) rawEntry[key] = context[key];
+      }
+    }
+    if (context.tokens !== undefined) rawEntry.tokens = context.tokens;
+    if (context.streamed !== undefined) rawEntry.streamed = context.streamed;
+    if (context.aborted !== undefined) rawEntry.aborted = context.aborted;
+    return `${JSON.stringify(rawEntry)}\n`;
+  };
 
   const maxBytes = devLogMaxBytes(env);
   if (supportPath) {
@@ -991,13 +1062,12 @@ export function devLog(titleOrContext, body = '', extraContext, env = process.en
   const rawPath = devLogRawFilePath(env);
   noteRawSeparation(env, supportPath, rawPath);
   if (!rawPath || (supportPath && sameSupportLogFile(rawPath, supportPath))) return;
-  const rawSerialized = `${JSON.stringify(rawEntry)}\n`;
   if (process.platform === 'win32' || windowsRawWriterOverride) {
-    enqueueRawWrite(rawPath, rawSerialized, maxBytes, supportPath);
+    enqueueRawWrite(rawPath, buildRawSerialized, preambleHash, maxBytes, supportPath);
     return;
   }
   try {
-    writeEntry(rawPath, rawSerialized, true, maxBytes, supportPath);
+    writeRawEntry(rawPath, buildRawSerialized, preambleHash, maxBytes, supportPath);
   } catch (err) {
     syncWarningFlags();
     warnOnce(writeWarning, `[Bridge][dev] Failed to write dev log to ${rawPath}: ${err?.message || err}`);
