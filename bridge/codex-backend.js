@@ -1,6 +1,7 @@
 import os from 'node:os';
 import path from 'node:path';
-import { readFileSync } from 'node:fs';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { strictActionSchemaFor, strictPlanSchema } from './agy-client.js';
 import { createAgentProcessScope, PAUSE_ABORT_REASON, runAgentProcess } from './agent-process.js';
 
 const AUTH_FAILURE = /\b(?:not logged in|authentication (?:failed|required)|unauthorized|invalid api key|incorrect api key|missing api key|401\s+unauthorized)\b/i;
@@ -12,6 +13,32 @@ const DISABLED_FEATURES = [
   'browser_use', 'computer_use', 'multi_agent', 'multi_agent_v2', 'skill_search', 'skill_mcp_dependency_install',
 ];
 const rejectedApiKeys = new Map();
+let outputSchemaCounter = 0;
+
+function decodeCodexActionText(text) {
+  let parsed;
+  try { parsed = JSON.parse(text); } catch { return text; }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return text;
+  let decoded = false;
+  const decode = (action) => {
+    if (!action || typeof action !== 'object' || Array.isArray(action)) return;
+    for (const key of Object.keys(action)) {
+      if (action[key] === null) {
+        delete action[key];
+        decoded = true;
+      }
+    }
+    if (typeof action.args === 'string' && action.args.trim()) {
+      try {
+        action.args = JSON.parse(action.args);
+        decoded = true;
+      } catch {}
+    }
+  };
+  decode(parsed);
+  if (Array.isArray(parsed.actions)) parsed.actions.forEach(decode);
+  return decoded ? JSON.stringify(parsed) : text;
+}
 function advanceTomlState(line, state) {
   let activeQuote = state.multilineString;
   let arrayDepth = state.arrayDepth;
@@ -223,11 +250,18 @@ async function checkStatus({ cli }) {
     }
     const status = `${stdout}\n${stderr}`;
     if (code === 0 || (code === 1 && apiKey && /not logged in/i.test(status))) {
+      const hasFlag = (stdout, flag) => new RegExp(`^\\s+--${flag}(?=\\s|$)`, 'm').test(stdout);
+      const incompatible = {
+        installed: true, loggedIn: false, reason: 'incompatible',
+        error: 'Update Codex CLI to a version with --ignore-user-config, --ignore-rules, and --output-schema.',
+      };
       const help = await runAgentProcess(cli, ['exec', '--help'], { backend: 'codex', timeoutMs: 5_000 });
-      if (help.code !== 0 || !['ignore-user-config', 'ignore-rules'].every((flag) => (
-        new RegExp(`^\\s+--${flag}(?=\\s|$)`, 'm').test(help.stdout)
-      ))) {
-        return { installed: true, loggedIn: false, reason: 'incompatible', error: 'Update Codex CLI to a version with --ignore-user-config and --ignore-rules.' };
+      if (help.code !== 0 || !['ignore-user-config', 'ignore-rules', 'output-schema'].every((flag) => hasFlag(help.stdout, flag))) {
+        return incompatible;
+      }
+      const resumeHelp = await runAgentProcess(cli, ['exec', 'resume', '--help'], { backend: 'codex', timeoutMs: 5_000 });
+      if (resumeHelp.code !== 0 || !hasFlag(resumeHelp.stdout, 'output-schema')) {
+        return incompatible;
       }
       return { installed: true, loggedIn: true, ...(await readModelCatalog(cli, apiKey, authStore)) };
     }
@@ -282,7 +316,7 @@ function turnUsage(snapshot, previous) {
   return Object.keys(usage).length ? usage : undefined;
 }
 
-function createTransport({ cli, cwd, model, effort }) {
+function createTransport({ cli, cwd, model, effort, scope, mcpAllowedHosts }) {
   const authStore = resolveAuthStore(cli);
   const processScope = createAgentProcessScope(cli, cwd, 'codex');
   const apiKey = cli.env?.CODEX_API_KEY?.trim();
@@ -291,16 +325,37 @@ function createTransport({ cli, cwd, model, effort }) {
   ];
   if (model) baseArgs.push(`--model=${model}`);
   if (effort) baseArgs.push('-c', `model_reasoning_effort=${JSON.stringify(effort)}`);
+  let actionSchemaFile = null;
+  let planSchemaFile = null;
+  if (cwd) {
+    try {
+      const outputSchemaId = `${process.pid}-${++outputSchemaCounter}`;
+      actionSchemaFile = `codex-action-schema-${outputSchemaId}.json`;
+      planSchemaFile = `codex-plan-schema-${outputSchemaId}.json`;
+      writeFileSync(path.join(cwd, actionSchemaFile), JSON.stringify(strictActionSchemaFor(scope, mcpAllowedHosts)), 'utf8');
+      writeFileSync(path.join(cwd, planSchemaFile), JSON.stringify(strictPlanSchema()), 'utf8');
+    } catch {
+      for (const file of [actionSchemaFile, planSchemaFile]) {
+        if (file) {
+          try { rmSync(path.join(cwd, file), { force: true }); } catch {}
+        }
+      }
+      actionSchemaFile = null;
+      planSchemaFile = null;
+    }
+  }
   let threadId;
   let previousUsage;
   let pausedThread = false;
 
   return {
-    async request(prompt, { signal, onActivity, onReady, onPromptAccepted, imagePaths = [] } = {}) {
+    async request(prompt, { signal, onActivity, onReady, onPromptAccepted, imagePaths = [], planOnly = false } = {}) {
       const requestSignal = signal ? AbortSignal.any([processScope.signal, signal]) : processScope.signal;
       requestSignal.throwIfAborted();
       const args = [...baseArgs];
       if (threadId) args.push('resume', threadId);
+      const outputSchemaFile = planOnly ? planSchemaFile : actionSchemaFile;
+      if (outputSchemaFile) args.push('--output-schema', outputSchemaFile);
       for (const imagePath of imagePaths) {
         const relative = path.relative(cwd, imagePath);
         if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
@@ -375,7 +430,7 @@ function createTransport({ cli, cwd, model, effort }) {
         pausedThread = false;
         previousUsage = completed.usage;
         threadId = startedId;
-        return { text, usage, reasoning: reasoning.join('\n') || undefined };
+        return { text: planOnly ? text : decodeCodexActionText(text), usage, reasoning: reasoning.join('\n') || undefined };
       } catch (err) {
         if (err === PAUSE_ABORT_REASON) {
           if (!threadId && typeof startedId === 'string' && THREAD_ID.test(startedId)) threadId = startedId;
@@ -387,7 +442,13 @@ function createTransport({ cli, cwd, model, effort }) {
       }
     },
     close() {
-      return processScope.close(Object.assign(new Error('Codex transport is closed.'), { code: 'sessionEnded' }));
+      return processScope.close(Object.assign(new Error('Codex transport is closed.'), { code: 'sessionEnded' })).finally(() => {
+        for (const file of [actionSchemaFile, planSchemaFile]) {
+          if (file && cwd) {
+            try { rmSync(path.join(cwd, file), { force: true }); } catch {}
+          }
+        }
+      });
     },
   };
 }

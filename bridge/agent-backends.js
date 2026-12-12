@@ -79,7 +79,7 @@ export class CliSession extends AgentSession {
       this.prepareDirectory();
       this.viewsImages = imageAttachmentsAllowed(this.scope) && (this.attachments.length > 0 || this.screenToModel);
       const { model, effort } = this.modelSettings;
-      this.transport = this.adapter.createTransport({ cli: this.cli, cwd: this.dir, model, effort });
+      this.transport = this.adapter.createTransport({ cli: this.cli, cwd: this.dir, model, effort, scope: this.scope, mcpAllowedHosts: this.mcpAllowedHosts });
       this.dead = false;
     } catch (err) {
       await this.close();
@@ -87,7 +87,7 @@ export class CliSession extends AgentSession {
     }
   }
 
-  async sendTurn(parts, signal, onWritten, meta, imageInput, timing) {
+  async sendTurn(parts, signal, onWritten, meta, imageInput, timing, planOnly = false) {
     const controller = new AbortController();
     this.turnController = controller;
     const combined = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
@@ -122,7 +122,7 @@ export class CliSession extends AgentSession {
         onWritten?.();
       };
       this.turnRequest = transport.request(prompt, {
-        signal: combined, onActivity, onReady, onPromptAccepted: acceptPrompt, ...imageInput,
+        signal: combined, onActivity, onReady, onPromptAccepted: acceptPrompt, planOnly, ...imageInput,
       });
       const result = await this.turnRequest;
       acceptPrompt();
