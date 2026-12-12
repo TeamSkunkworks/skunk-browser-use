@@ -8,7 +8,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 import { fileURLToPath } from 'url';
 import { isAgyLoginFailure } from './agy-client.js';
 import { AgySessionError, cleanupStaleDirs, modelTurnCount, shouldReanchor, REANCHOR_TURN_LIMIT } from './agy-session.js';
-import { agentSupportsImages, createAgentSession, getAgentStatus, invalidateAgentStatus, resolveAgentBackend } from './agent-backends.js';
+import { agentSupportsImages, closeAgentStatusChecks, createAgentSession, getAgentStatus, invalidateAgentStatus, resolveAgentBackend } from './agent-backends.js';
 import { PAUSE_ABORT_REASON } from './agent-process.js';
 import { isDevMode, isDevRawMode, devLog, flushDevLog, supportErrorType } from './dev-log.js';
 import { runLocalAction } from './local-actions.js';
@@ -521,7 +521,12 @@ const server = http.createServer((req, res) => {
         agent: status,
         ...(status.backend === 'agy' ? { agy: status } : {}),
       }));
-    }).catch(() => {
+    }).catch((err) => {
+      if (err?.code === 'bridgeShuttingDown') {
+        res.writeHead(503, { 'Content-Type': 'text/plain' });
+        res.end('Bridge shutting down');
+        return;
+      }
       res.writeHead(500, { 'Content-Type': 'text/plain' });
       res.end('Status check failed');
     });
@@ -867,8 +872,10 @@ export async function closeAllSessions() {
   await Promise.all([...isolatedSessions.keys()].map((ws) => closeSession(ws, isolatedSessions)));
 }
 
-function shutdownBridge() {
-  closeAllSessions().catch((err) => {
+export function shutdownBridge() {
+  let exitCode = 0;
+  Promise.all([closeAllSessions(), closeAgentStatusChecks()]).catch((err) => {
+    exitCode = 1;
     console.error('[Bridge] shutdown failed:', err);
   }).finally(async () => {
     const flushed = await Promise.race([
@@ -885,7 +892,7 @@ function shutdownBridge() {
       }
     }
     if (server.listening) server.close();
-    process.exit(0);
+    process.exit(exitCode);
   });
 }
 

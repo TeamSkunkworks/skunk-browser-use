@@ -1,6 +1,7 @@
+import os from 'node:os';
 import { getAgyStatus, invalidateAgyStatusCache, STATUS_CACHE_TTL_MS } from './agy-client.js';
 import { AgentSession, AgySession, AgySessionError } from './agy-session.js';
-import { findAgentCli, PAUSE_ABORT_REASON } from './agent-process.js';
+import { createAgentProcessScope, findAgentCli, PAUSE_ABORT_REASON } from './agent-process.js';
 import { claudeBackend } from './claude-backend.js';
 import { codexBackend } from './codex-backend.js';
 import { grokBackend } from './grok-backend.js';
@@ -8,6 +9,8 @@ import { imageAttachmentsAllowed } from '../extension/agent/exec-scope.js';
 
 const externalBackends = { claude: claudeBackend, codex: codexBackend, grok: grokBackend };
 const statusCache = new Map();
+const activeStatusScopes = new Set();
+let statusShuttingDown = false;
 
 export function resolveAgentBackend(value, env = process.env) {
   const backend = value == null || value === '' ? env.AGENT_BACKEND?.trim() || 'agy' : value;
@@ -24,25 +27,41 @@ function missingCli(backend) {
 }
 
 export async function getAgentStatus(backend, { force = false } = {}) {
+  if (statusShuttingDown) {
+    throw Object.assign(new Error('Bridge is shutting down.'), { code: 'bridgeShuttingDown' });
+  }
   if (backend === 'agy') return { ...(await getAgyStatus({ force })), backend, supportsImages: true };
   const cached = statusCache.get(backend);
   if (cached?.pending || (!force && cached && Date.now() < cached.expiresAt)) return cached.promise;
   const adapter = externalBackends[backend];
   const cli = findAgentCli(backend);
+  const scope = createAgentProcessScope(cli, os.tmpdir(), backend);
+  activeStatusScopes.add(scope);
   const entry = { pending: true };
   entry.promise = (async () => {
     const base = { backend, supportsImages: adapter.supportsImages, availableModels: [], cliPath: cli?.path };
     try {
-      return { ...base, ...(await adapter.checkStatus({ cli })) };
+      return { ...base, ...(await adapter.checkStatus({ cli, signal: scope.signal, run: scope.run })) };
     } catch (err) {
       return { ...base, installed: true, loggedIn: false, reason: err.code === 'timeout' ? 'timeout' : 'exited', error: err.message };
     }
   })().finally(() => {
+    activeStatusScopes.delete(scope);
     entry.pending = false;
     entry.expiresAt = Date.now() + STATUS_CACHE_TTL_MS;
   });
   statusCache.set(backend, entry);
   return entry.promise;
+}
+
+export function isAgentStatusShuttingDown() {
+  return statusShuttingDown;
+}
+
+export async function closeAgentStatusChecks() {
+  statusShuttingDown = true;
+  const reason = new Error('Bridge is shutting down.');
+  await Promise.all([...activeStatusScopes].map((scope) => scope.close(reason)));
 }
 
 export function invalidateAgentStatus(backend) {

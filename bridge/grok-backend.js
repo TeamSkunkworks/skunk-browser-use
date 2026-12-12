@@ -349,11 +349,13 @@ export function createGrokBackend(protocol) {
   return {
     supportsImages: false,
     createTransport: (options) => createTransport(options, protocol),
-    async checkStatus({ cli }) {
+    async checkStatus({ cli, signal }) {
       if (!protocol) return { installed: Boolean(cli), loggedIn: false, reason: 'unsupported', error: UNSUPPORTED };
       const transport = createTransport({ cli }, protocol);
       try {
-        const availableModels = await transport.start({ signal: AbortSignal.timeout(STATUS_TIMEOUT_MS) });
+        const timeoutSignal = AbortSignal.timeout(STATUS_TIMEOUT_MS);
+        const startSignal = signal ? AbortSignal.any([timeoutSignal, signal]) : timeoutSignal;
+        const availableModels = await transport.start({ signal: startSignal });
         return { installed: true, loggedIn: true, availableModels };
       } catch (error) {
         const reason = error.name === 'TimeoutError' ? 'timeout'

@@ -110,7 +110,14 @@ export function createAgentProcessScope(cli, cwd, backend) {
           throw Object.assign(new Error('Previous CLI process has not exited.'), { code: 'previousProcessPending' });
         }
       }
-      return runAgentProcess(cli, args, { ...options, cwd, backend, pendingExits });
+      const signal = options?.signal ? AbortSignal.any([lifetime.signal, options.signal]) : lifetime.signal;
+      return runAgentProcess(options?.cli || cli, args, {
+        ...options,
+        cwd: options?.cwd ?? cwd,
+        backend,
+        signal,
+        pendingExits,
+      });
     },
     async close(reason) {
       lifetime.abort(reason);
