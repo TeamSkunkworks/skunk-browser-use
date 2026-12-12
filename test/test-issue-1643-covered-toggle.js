@@ -282,3 +282,15 @@ test('라벨 안의 중첩 인터랙티브 요소가 노출 영역을 덮으면 
   assert.equal(harness.clicks, 0);
   assert.equal(harness.el.checked, false);
 });
+
+test('정수 좌표를 포함하지 않는 소수점 영역만 노출되어도 중앙 좌표로 토글에 성공한다', async () => {
+  const harness = makeHarness({
+    wrapped: false,
+    inputRect: rectOf(20.1, 20, 20.9, 40),
+    labelRect: rectOf(20, 80, 220, 140),
+    overlayRect: [20, 80, 220, 140],
+  });
+  assert.deepEqual(await runToggle(harness, true), { ok: true, checked: true });
+  assert.equal(harness.clicks, 1);
+  assert.equal(harness.el.checked, true);
+});
