@@ -171,6 +171,30 @@ test('checkAgyStatus bounds large diagnostic output to a concise summary', async
   }
 });
 
+test('checkAgyStatus detects login hint even when it appears after outputLimit', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-status-late-hint-'));
+  const previousAgyPath = process.env.AGY_PATH;
+  try {
+    const fakeAgy = writeFakeAgyScript(dir, `
+      for (let i = 0; i < 40; i += 1) {
+        process.stderr.write('verbose-diagnostic-' + i + '-' + 'e'.repeat(300) + '\\n');
+      }
+      process.stderr.write('Please run agy login: not logged in\\n');
+      process.exit(1);
+    `);
+    process.env.AGY_PATH = fakeAgy;
+    const status = await checkAgyStatus({ timeoutMs: 10000, outputLimit: 4096 });
+    assert.equal(status.installed, true);
+    assert.equal(status.loggedIn, false);
+    assert.equal(status.reason, 'notLoggedIn');
+    assert.ok(status.error.includes('Please run agy login: not logged in'));
+  } finally {
+    if (previousAgyPath === undefined) delete process.env.AGY_PATH;
+    else process.env.AGY_PATH = previousAgyPath;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('AgySession enforces stream line limit, caps per-turn reasoning, and decodes split UTF-8', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-session-limit-'));
   try {

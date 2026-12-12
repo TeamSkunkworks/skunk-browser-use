@@ -506,6 +506,9 @@ export async function checkAgyStatus({ timeoutMs = AGY_STATUS_TIMEOUT_MS, output
   return new Promise((resolve) => {
     let output = '';
     let errorOutput = '';
+    let stdoutTail = '';
+    let stderrTail = '';
+    let loginHintSummary = '';
     const stdoutDecoder = new StringDecoder('utf8');
     const stderrDecoder = new StringDecoder('utf8');
     let child;
@@ -545,9 +548,32 @@ export async function checkAgyStatus({ timeoutMs = AGY_STATUS_TIMEOUT_MS, output
       settle(failedAgyStatus({ installed: true, reason: 'timeout', error }));
     }, timeoutMs);
 
+    const trackLoginHint = (tail, chunk) => {
+      if (!chunk) return tail;
+      const windowText = tail + chunk;
+      if (!loginHintSummary && LOGIN_HINT_PATTERN.test(windowText)) {
+        const matchedLine = stripAnsi(windowText)
+          .split('\n')
+          .map((item) => item.trim())
+          .find((item) => item && LOGIN_HINT_PATTERN.test(item));
+        if (matchedLine) {
+          loginHintSummary = clipText(matchedLine, AGY_STATUS_DETAIL_LENGTH);
+        }
+      }
+      return windowText.slice(-256);
+    };
+
     child.stdin?.on('error', () => {});
-    child.stdout.on('data', (d) => { output = appendBoundedText(output, stdoutDecoder.write(d), outputLimit); });
-    child.stderr.on('data', (d) => { errorOutput = appendBoundedText(errorOutput, stderrDecoder.write(d), outputLimit); });
+    child.stdout.on('data', (d) => {
+      const chunk = stdoutDecoder.write(d);
+      output = appendBoundedText(output, chunk, outputLimit);
+      stdoutTail = trackLoginHint(stdoutTail, chunk);
+    });
+    child.stderr.on('data', (d) => {
+      const chunk = stderrDecoder.write(d);
+      errorOutput = appendBoundedText(errorOutput, chunk, outputLimit);
+      stderrTail = trackLoginHint(stderrTail, chunk);
+    });
 
     child.on('error', (err) => {
       if (stopping) return;
@@ -560,8 +586,12 @@ export async function checkAgyStatus({ timeoutMs = AGY_STATUS_TIMEOUT_MS, output
 
     child.on('close', (code) => {
       if (settled || stopping) return;
-      output = appendBoundedText(output, stdoutDecoder.end(), outputLimit);
-      errorOutput = appendBoundedText(errorOutput, stderrDecoder.end(), outputLimit);
+      const stdoutEnd = stdoutDecoder.end();
+      const stderrEnd = stderrDecoder.end();
+      output = appendBoundedText(output, stdoutEnd, outputLimit);
+      errorOutput = appendBoundedText(errorOutput, stderrEnd, outputLimit);
+      stdoutTail = trackLoginHint(stdoutTail, stdoutEnd);
+      stderrTail = trackLoginHint(stderrTail, stderrEnd);
       const models = code === 0 ? parseAvailableModels(output) : [];
       if (models.length > 0) {
         cachedAvailableModels = models;
@@ -574,12 +604,12 @@ export async function checkAgyStatus({ timeoutMs = AGY_STATUS_TIMEOUT_MS, output
         });
       }
       const summary = firstOutputLine(errorOutput, output) || '출력이 없습니다';
-      if (LOGIN_HINT_PATTERN.test(`${errorOutput}\n${output}`)) {
+      if (loginHintSummary || LOGIN_HINT_PATTERN.test(`${errorOutput}\n${output}`)) {
         cachedAvailableModels = [];
         return settle(failedAgyStatus({
           installed: true,
           reason: 'notLoggedIn',
-          error: 'agy CLI에 로그인되어 있지 않습니다: ' + summary,
+          error: 'agy CLI에 로그인되어 있지 않습니다: ' + (loginHintSummary || summary),
         }));
       }
       if (code === 0) {
