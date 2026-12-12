@@ -263,6 +263,7 @@ async function summarizeRunUsage(lines, { since = -Infinity } = {}) {
       if (!query.attempts.has(key)) {
         query.attempts.set(key, {
           usage: event.usage,
+          usageUnit: event.usageUnit === 'per-turn' || event.usageUnit === 'cumulative' ? event.usageUnit : null,
           backend: typeof event.backend === 'string' && event.backend ? event.backend : null,
           model: typeof event.model === 'string' && event.model ? event.model : null,
           success: typeof event.data?.success === 'boolean' ? event.data.success : null,
@@ -276,7 +277,7 @@ async function summarizeRunUsage(lines, { since = -Infinity } = {}) {
   const runs = new Map();
   const newRun = () => ({
     queries: 0, succeeded: 0, done: false, doneQueries: 0, attempts: 0, unreportedAttempts: 0, incompleteQueries: 0,
-    maxStep: null, panel: null, backendUsage: new Map(), failedUsage: new Map(),
+    unverifiedUsage: false, maxStep: null, panel: null, backendUsage: new Map(), failedUsage: new Map(),
   });
   for (const [requestId, query] of queries) {
     if (query.ts < since) continue;
@@ -305,13 +306,18 @@ async function summarizeRunUsage(lines, { since = -Infinity } = {}) {
       }
       const group = run.backendUsage.get(key);
       group.attempts++;
+      const hasRawUsage = usageFields.some((field) => numeric(attempt.usage?.[field]));
+      const isPerTurn = attempt.usageUnit === 'per-turn';
+      if (hasRawUsage && !isPerTurn) run.unverifiedUsage = true;
       let reported = false;
-      for (const field of usageFields) {
-        const value = attempt.usage?.[field];
-        if (!numeric(value)) continue;
-        reported = true;
-        group.usage[field].sum += value;
-        group.usage[field].count++;
+      if (isPerTurn) {
+        for (const field of usageFields) {
+          const value = attempt.usage?.[field];
+          if (!numeric(value)) continue;
+          reported = true;
+          group.usage[field].sum += value;
+          group.usage[field].count++;
+        }
       }
       if (!reported) {
         run.unreportedAttempts++;
@@ -336,11 +342,13 @@ async function summarizeRunUsage(lines, { since = -Infinity } = {}) {
       failed.attempts++;
       if (!reported) failed.unreportedAttempts++;
       if (query.result?.success === true) failed.recoveredQueries.add(requestId);
-      for (const field of usageFields) {
-        const value = attempt.usage?.[field];
-        if (!numeric(value)) continue;
-        failed.usage[field].sum += value;
-        failed.usage[field].count++;
+      if (isPerTurn) {
+        for (const field of usageFields) {
+          const value = attempt.usage?.[field];
+          if (!numeric(value)) continue;
+          failed.usage[field].sum += value;
+          failed.usage[field].count++;
+        }
       }
     }
     if (incomplete) run.incompleteQueries++;
@@ -415,6 +423,9 @@ function formatRunUsage(runs) {
         }),
       ].join(' | '));
     }
+  }
+  if ([...runs.values()].some((run) => run.unverifiedUsage)) {
+    rows.push('경고: per-turn 단위가 아닌 시도(누적 또는 단위 미확인)가 포함된 실행이 있어 해당 시도의 토큰은 합계에서 제외했습니다.');
   }
   if (!runs.size) rows.push('집계할 실행 기록이 없습니다. 이 모드는 query.* 또는 run.end 이벤트가 있는 로그를 사용합니다.');
   return rows.join('\n');

@@ -430,12 +430,13 @@ test('run usage separates failed tokens by backend, model, phase and failure cod
   ].join('\n') + '\n');
 
   const output = execFileSync(process.execPath, [script, file, '--run-usage'], { encoding: 'utf8' });
-  assert.match(output, /^"run" \| codex \| gpt-5\.4 \| 6 \| 135 \(5\/6\)/m);
+  assert.match(output, /^"run" \| codex \| gpt-5\.4 \| 6 \| 132 \(4\/6\)/m);
   assert.match(output, /^"run" \| codex \| gpt-5\.4 \| action \| invalid_json \| 1 \| 1 \| 0 \| 20 \(1\/1\) \| 15 \(1\/1\) \| N\/A \| N\/A \| 2 \(1\/1\) \| 1 \(1\/1\) \| 20 \(1\/1\)$/m);
   assert.match(output, /^"run" \| codex \| gpt-5\.4 \| action \| action_not_allowed \| 1 \| 1 \| 1 \| N\/A/m);
   assert.match(output, /^"run" \| codex \| gpt-5\.4 \| correction \| action_not_allowed \| 1 \| 0 \| 0 \| 7 \(1\/1\) \| 7 \(1\/1\)/m);
   assert.match(output, /^"run" \| codex \| gpt-5\.4 \| correction \| unclassified \| 1 \| 0 \| 0 \| 5 \(1\/1\)/m);
-  assert.match(output, /^"run" \| codex \| gpt-5\.4 \| plan \| unclassified \| 1 \| 0 \| 0 \| 3 \(1\/1\) \| N\/A \| 1 \(1\/1\)/m);
+  assert.match(output, /^"run" \| codex \| gpt-5\.4 \| plan \| unclassified \| 1 \| 0 \| 1 \| N\/A \| N\/A \| N\/A/m);
+  assert.match(output, /경고: per-turn 단위가 아닌 시도/);
   assert.doesNotMatch(output, /SECRET_CODE/);
   assert.doesNotMatch(output, /PRIVATE_CONTENT/);
   assert.equal(fs.readFileSync(file, 'utf8').includes('SECRET_CODE'), false);
@@ -481,7 +482,8 @@ test('records agy backend in new support logs and keeps legacy lines without bac
 
   const output = execFileSync(process.execPath, [script, file, '--run-usage'], { encoding: 'utf8' });
   assert.match(output, /^"run" \| agy \| gemini-3-flash \| 1 \| 15 \(1\/1\)/m);
-  assert.match(output, /^"run" \| N\/A \| gemini-3-flash \| 1 \| 25 \(1\/1\)/m);
+  assert.match(output, /^"run" \| N\/A \| gemini-3-flash \| 1 \| N\/A \| N\/A/m);
+  assert.match(output, /경고: per-turn 단위가 아닌 시도/);
   assert.doesNotMatch(output, /PRIVATE_CONTENT/);
 });
 
@@ -657,4 +659,40 @@ test('warns when an excluded mismatched row resets cumulative differencing for a
   assert.equal(sinceSummary.groups.reuse.steps, 1);
   assert.equal(sinceSummary.groups.reuse.inputTokens.n, 0);
   assert.match(formatSummary(sinceSummary), /경고: 단위가 불일치하거나 확인되지 않은 구간의 토큰 열은 미확인\(N\/A\)으로 표시했습니다/);
+});
+
+test('run usage excludes cumulative and unknown-unit attempts and warns about them', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-run-usage-units-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'dev.jsonl');
+  const ts = new Date().toISOString();
+  const rows = [
+    { ts, runId: 'mix-run', step: 1, attempt: null, kind: 'query.start', requestId: 'q1', data: { phase: 'action' } },
+    {
+      ts, runId: 'mix-run', step: 1, attempt: 1, kind: 'query.attempt', requestId: 'q1',
+      backend: 'codex', model: 'gpt-5.4', usageUnit: 'per-turn', data: { revives: 0, success: true },
+      usage: { totalInputTokens: 40, totalTokens: 45 },
+    },
+    { ts, runId: 'mix-run', step: 1, attempt: null, kind: 'query.result', requestId: 'q1', data: { success: true } },
+    { ts, runId: 'mix-run', step: 2, attempt: null, kind: 'query.start', requestId: 'q2', data: { phase: 'action' } },
+    {
+      ts, runId: 'mix-run', step: 2, attempt: 1, kind: 'query.attempt', requestId: 'q2',
+      backend: 'codex', model: 'gpt-5.4', usageUnit: 'cumulative', data: { revives: 0, success: true },
+      usage: { totalInputTokens: 100, totalTokens: 110 },
+    },
+    { ts, runId: 'mix-run', step: 2, attempt: null, kind: 'query.result', requestId: 'q2', data: { success: true } },
+    { ts, runId: 'mix-run', step: 3, attempt: null, kind: 'query.start', requestId: 'q3', data: { phase: 'action' } },
+    {
+      ts, runId: 'mix-run', step: 3, attempt: 1, kind: 'query.attempt', requestId: 'q3',
+      backend: 'codex', model: 'gpt-5.4', data: { revives: 0, success: false, errorType: 'invalid_json' },
+      usage: { totalInputTokens: 200, totalTokens: 220 },
+    },
+    { ts, runId: 'mix-run', step: 3, attempt: null, kind: 'query.result', requestId: 'q3', data: { success: false } },
+  ];
+  fs.writeFileSync(file, rows.map((row) => JSON.stringify(row)).join('\n') + '\n');
+
+  const output = execFileSync(process.execPath, [script, file, '--run-usage'], { encoding: 'utf8' });
+  assert.match(output, /^"mix-run" \| codex \| gpt-5\.4 \| 3 \| 40 \(1\/3\) \| .* \| 45 \(1\/3\)$/m);
+  assert.match(output, /^"mix-run" \| codex \| gpt-5\.4 \| action \| invalid_json \| 1 \| 0 \| 1 \| N\/A \| N\/A \| N\/A \| N\/A \| N\/A \| N\/A \| N\/A$/m);
+  assert.match(output, /경고: per-turn 단위가 아닌 시도\(누적 또는 단위 미확인\)가 포함된 실행이 있어 해당 시도의 토큰은 합계에서 제외했습니다\./);
 });
