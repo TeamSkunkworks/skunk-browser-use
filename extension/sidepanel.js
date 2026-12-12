@@ -48,7 +48,7 @@ import { createSecretVault } from './secret-values.js';
 import { createSiteNoteSettings } from './site-note-settings.js';
 import { createRiskyHostSettings } from './risky-host-settings.js';
 import { createSecretSettings, loadSecretEntries } from './secret-settings.js';
-import { parseAllowedHosts } from './agent/risky-actions.js';
+import { parseAllowedHosts, resolveConfirmRiskyActions } from './agent/risky-actions.js';
 import { codexModelGuidance, renderDiagnosticRows, runConnectionDiagnostics } from './connection-diagnostics.js';
 import { RISKY_HOST_RULES_KEY, normalizeRiskyHostRules, riskyHostBlocksRunStart } from './risky-host-rules.js';
 import { AGENT_BACKENDS, AGENT_MODEL_SETTING_KEYS, agentCliName, agentCliPathEnv, agentSettingKey, normalizeAgentBackend } from './agent-backend.js';
@@ -253,7 +253,7 @@ const importReviewStatus = document.getElementById('importReviewStatus');
 const importSiteNotesTargets = document.getElementById('importSiteNotesTargets');
 const importEnableSchedules = document.getElementById('importEnableSchedules');
 
-let confirmRiskyActions = false;
+let confirmRiskyActions = true;
 let scheduledSaveFileNoticeShown = false;
 
 function renderConfirmRiskyActionsUI() {
@@ -953,7 +953,7 @@ async function init() {
   if (drawerModelScreenToggle) {
     drawerModelScreenToggle.checked = stored.modelScreenEnabled === true;
   }
-  confirmRiskyActions = stored.confirmRiskyActions === true;
+  confirmRiskyActions = resolveConfirmRiskyActions(stored.confirmRiskyActions);
   previewPlanBeforeRun = stored.previewPlanBeforeRun === true;
   renderConfirmRiskyActionsUI();
   if (drawerMaxStepsInput && stored.interactiveMaxSteps) {
@@ -1025,7 +1025,7 @@ async function init() {
       syncSaveFileFirstUseHint();
     }
     if (changes.confirmRiskyActions) {
-      confirmRiskyActions = changes.confirmRiskyActions.newValue === true;
+      confirmRiskyActions = resolveConfirmRiskyActions(changes.confirmRiskyActions.newValue);
     }
     if (changes.previewPlanBeforeRun) {
       previewPlanBeforeRun = changes.previewPlanBeforeRun.newValue === true;
@@ -1738,7 +1738,7 @@ async function executeAgentTurn(goal, turn, options, request) {
     if (options.attachments?.length && !imageAttachmentsAllowed(runScope)) {
       throw new Error(t('attach.scopeDenied'));
     }
-    const runConfirmRisky = storedRun.confirmRiskyActions === true;
+    const runConfirmRisky = resolveConfirmRiskyActions(storedRun.confirmRiskyActions);
     const runRiskyHostRules = normalizeRiskyHostRules(storedRun[RISKY_HOST_RULES_KEY]);
     const runPreviewPlan = !isScheduled && storedRun.previewPlanBeforeRun === true;
     loop = new AgentLoop({
@@ -1812,6 +1812,7 @@ async function executeAgentTurn(goal, turn, options, request) {
     const result = await runPromise;
     const reply = redactReply(describeRunResult(result));
     turn.replayPath = reply.ok && !resumed ? result.replayPath || null : null;
+    turn.structured = reply.structured ?? null;
     if (reply.metrics) turn.metrics = reply.metrics;
     const entry = separateRun || options?.isolateConversation ? null : { goal: runGoal, result: reply.text };
     if (entry) {
@@ -1876,6 +1877,7 @@ async function executeAgentTurn(goal, turn, options, request) {
       replayPath: turn.replayPath,
       effort: options.agent.effort,
       ...(resultSchema ? { resultSchema } : {}),
+      ...(turn.structured ? { structured: turn.structured } : {}),
     });
     const { thread: savedThread, historySaveFailed } = await saveTurnToHistory(turn, {
       goal,
@@ -1997,6 +1999,8 @@ async function saveTurnToHistory(turn, { goal, isScheduled, shortcutId, turnData
         metrics: turn.runMetrics,
         model: selectedModel(),
         effort: selectedEffort(),
+        ...(turn.structured ? { structured: turn.structured } : {}),
+        ...(turn.resumeFrom?.resultSchema ? { resultSchema: turn.resumeFrom.resultSchema } : {}),
       }),
     });
     if (thread && !separateThread && historyContext.generation === chatGeneration) historyThreadId = thread.id;
@@ -2438,6 +2442,7 @@ function createAssistantTurn(forceScroll = true) {
     gifBlob: null,
     gifPreview: '',
     answerText: '',
+    structured: null,
     extractLoop: null,
     replayPath: null,
     startedAt: Date.now(),
@@ -2942,6 +2947,7 @@ function renderDoneNotice(turn, notice, message) {
 
 function renderInThreadDone(message, turn, followups, structured, notice) {
   message = secretVault.redact(message);
+  if (structured !== undefined) turn.structured = structured;
   if (turn.doneCard) {
     if (message && message !== DONE_FALLBACK_MESSAGE && message !== t('turn.doneFallback')) {
       renderAnswer(turn.doneCard, message);

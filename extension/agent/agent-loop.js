@@ -551,20 +551,36 @@ function sameActivation(expected, current) {
     && expected.every((value, index) => value === current[index]));
 }
 
+function doneObjectText(value) {
+  try {
+    return JSON.stringify(value) || '';
+  } catch {
+    return '';
+  }
+}
+
 function extractDoneAnswer(action, resultSchema) {
   const candidates = [action?.message, action?.answer, action?.text, action?.result];
   if (!resultSchema) {
-    const raw = candidates.find(Boolean);
-    return typeof raw === 'string' ? raw.trim() : '';
+    const text = candidates.find((raw) => typeof raw === 'string' && raw.trim());
+    if (text) return text.trim();
+    const object = candidates.find((raw) => raw !== null && typeof raw === 'object');
+    return object ? doneObjectText(object) : '';
   }
   for (const raw of candidates) {
     if (typeof raw === 'string' && raw.trim()) return raw.trim();
     if (raw !== null && typeof raw === 'object') {
-      const text = JSON.stringify(raw);
+      const text = doneObjectText(raw);
       if (text) return text;
     }
   }
   return '';
+}
+
+function runResultText(value, fallback) {
+  if (typeof value === 'string' && value) return value;
+  if (value !== null && typeof value === 'object') return doneObjectText(value) || fallback;
+  return fallback;
 }
 
 export function describeRunResult(result) {
@@ -573,7 +589,7 @@ export function describeRunResult(result) {
     return {
       ok: true,
       outcome: 'done',
-      text: result.message || '목표를 성공적으로 완수했습니다.',
+      text: runResultText(result.message, '목표를 성공적으로 완수했습니다.'),
       ...(result.notice ? { notice: result.notice } : {}),
       ...(result.structured !== undefined ? { structured: result.structured } : {}),
       metrics,
@@ -582,7 +598,7 @@ export function describeRunResult(result) {
   return {
     ok: false,
     outcome: result?.outcome || 'error',
-    text: result?.reason || '작업이 중단되었습니다.',
+    text: runResultText(result?.reason, '작업이 중단되었습니다.'),
     metrics,
   };
 }
@@ -2147,7 +2163,7 @@ export class AgentLoop {
 
         if (actionType === 'done') {
           let answer = extractDoneAnswer(bridgeResponse.action, this.resultSchema)
-            || bridgeResponse.action.reason
+            || (typeof bridgeResponse.action.reason === 'string' ? bridgeResponse.action.reason : '')
             || '목표를 성공적으로 완수했습니다.';
           let followups = bridgeResponse.action.followups;
           let thought = modelReason;
@@ -3477,7 +3493,10 @@ export class AgentLoop {
   }
 
   validateDoneAnswer(rawAction, fallbackAnswer) {
-    const rawText = extractDoneAnswer(rawAction, this.resultSchema) || rawAction?.reason || fallbackAnswer;
+    const reason = typeof rawAction?.reason === 'string' ? rawAction.reason : '';
+    const rawText = extractDoneAnswer(rawAction, this.resultSchema)
+      || reason
+      || (typeof fallbackAnswer === 'string' ? fallbackAnswer : '');
     const answer = this.secretVault.redact(rawText);
     const checked = this.validateDoneText(rawText, answer);
     return {
