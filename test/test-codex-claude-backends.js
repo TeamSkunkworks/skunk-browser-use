@@ -11,6 +11,7 @@ import { claudeBackend } from '../bridge/claude-backend.js';
 import { codexBackend } from '../bridge/codex-backend.js';
 import { cleanupError, cliGroupCleanup, spawnCliProcess } from '../bridge/cli-process-group.js';
 import { CliSession } from '../bridge/agent-backends.js';
+import { extractAndValidateAction, strictActionSchemaFor, strictPlanSchema } from '../bridge/agy-client.js';
 import { MODEL_SCREEN_MAX_BYTES, MODEL_SCREEN_MAX_FRAMES_PER_RUN } from '../extension/agent/screen-capture.js';
 
 const THREAD_ID = '019b3308-6e30-7a75-b489-287a5c045ef5';
@@ -146,6 +147,155 @@ test('Codex streams the final message and reasoning, resumes explicitly, and dif
   await assert.rejects(transport.request('After close'), { code: 'sessionEnded' });
 });
 
+test('Codex sends a strict action schema on new and resumed turns and decodes stringified call_tool args', async (t) => {
+  const dir = await mkdtemp(path.join(cwd, 'test-codex-schema-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const cli = fakeCli([
+    codexTurn(JSON.stringify({
+      action: 'call_tool', tool: 'lookup', args: JSON.stringify({ sku: 'B2' }), ref: null, message: null,
+    }), { input_tokens: 10, output_tokens: 2 }),
+    codexTurn(JSON.stringify({
+      action: 'batch',
+      actions: [
+        { action: 'click', ref: 2, text: null },
+        { action: 'wait', timeoutMs: 5, args: JSON.stringify({ x: 1 }) },
+      ],
+    }), { input_tokens: 20, output_tokens: 4 }),
+  ]);
+  const transport = codexBackend.createTransport({ cli, cwd: dir, scope: 'browser' });
+  const first = await transport.request('First');
+  assert.deepEqual(JSON.parse(first.text), { action: 'call_tool', tool: 'lookup', args: { sku: 'B2' } });
+  assert.equal(extractAndValidateAction(first.text, 'browser').args.sku, 'B2');
+  const actionSchemaFile = valueAfter(cli.calls[0].args, '--output-schema');
+  assert.match(actionSchemaFile, /^codex-action-schema-\d+-\d+\.json$/);
+  const schema = JSON.parse(await readFile(path.join(dir, actionSchemaFile), 'utf8'));
+  assert.equal(schema.additionalProperties, false);
+  assert.deepEqual(schema.required, Object.keys(schema.properties));
+  assert.equal(schema.properties.action.type, 'string');
+  assert.ok(!schema.properties.action.enum.includes('plan'));
+  assert.deepEqual(schema.properties.ref.type, ['integer', 'null']);
+  assert.deepEqual(schema.properties.args.type, ['string', 'null']);
+  assert.ok(schema.properties.option.anyOf.some((item) => item.type === 'null'));
+  assert.equal(schema.properties.goalSummary, undefined);
+  const batchItems = schema.properties.actions.items;
+  assert.equal(batchItems.additionalProperties, false);
+  assert.deepEqual(batchItems.required, Object.keys(batchItems.properties));
+  assert.ok(!batchItems.properties.action.enum.includes('plan'));
+  assert.ok(!batchItems.properties.action.enum.includes('done'));
+
+  const second = await transport.request('Continue');
+  assert.deepEqual(JSON.parse(second.text), {
+    action: 'batch',
+    actions: [
+      { action: 'click', ref: 2 },
+      { action: 'wait', timeoutMs: 5, args: { x: 1 } },
+    ],
+  });
+  const resumed = cli.calls[1].args;
+  assert.equal(valueAfter(resumed, 'resume'), THREAD_ID);
+  assert.ok(resumed.indexOf('--output-schema') > resumed.indexOf(THREAD_ID));
+  assert.equal(valueAfter(resumed, '--output-schema'), actionSchemaFile);
+  await transport.close();
+});
+
+test('strict Codex schemas require every property for all scopes and MCP allowlists', () => {
+  const assertStrictObject = (node) => {
+    if (!node || typeof node !== 'object') return;
+    if (node.type === 'object' && node.properties) {
+      assert.equal(node.additionalProperties, false);
+      assert.deepEqual([...node.required].sort(), Object.keys(node.properties).sort());
+    }
+    for (const value of Object.values(node)) {
+      if (Array.isArray(value)) value.forEach(assertStrictObject);
+      else assertStrictObject(value);
+    }
+  };
+  for (const scope of ['read-only', 'browser', 'local-read', 'full']) {
+    const schema = strictActionSchemaFor(scope);
+    assertStrictObject(schema);
+    assert.ok(!schema.properties.action.enum.includes('plan'));
+    for (const [name, property] of Object.entries(schema.properties)) {
+      if (name === 'action') assert.equal(property.type, 'string');
+      else if (property.anyOf) assert.ok(property.anyOf.some((item) => item.type === 'null'), `${scope}.${name}`);
+      else assert.ok(Array.isArray(property.type) && property.type.includes('null'), `${scope}.${name}`);
+    }
+  }
+  assert.ok(!strictActionSchemaFor('read-only').properties.action.enum.includes('click'));
+  assert.equal(strictActionSchemaFor('browser').properties.content, undefined);
+  assert.deepEqual(strictActionSchemaFor('full').properties.command.type, ['string', 'null']);
+  const mcp = strictActionSchemaFor('browser', ['example.com']);
+  assertStrictObject(mcp);
+  assert.equal(mcp.properties.args, undefined);
+  assert.match(mcp.properties.url.anyOf[0].pattern, /^\^/);
+  assert.deepEqual(mcp.properties.format.enum, ['tsv', 'json', null]);
+  assert.deepEqual(strictPlanSchema().required, ['action', 'goalSummary', 'expectedHosts', 'estimatedSteps', 'reason']);
+  assert.deepEqual(strictPlanSchema().properties.action.enum, ['plan']);
+});
+
+test('Codex sessions send the plan schema for planning turns and the action schema afterwards and still reject a plan in an execution turn', async (t) => {
+  const planText = JSON.stringify({
+    action: 'plan', goalSummary: 'Open example.com', expectedHosts: ['example.com'], estimatedSteps: 2, reason: 'Need the page',
+  });
+  const cli = fakeCli([
+    codexTurn(planText),
+    codexTurn(planText),
+    codexTurn(JSON.stringify({ action: 'done', message: 'Finished', reason: null })),
+  ]);
+  const session = new CliSession({
+    backend: 'codex', scope: 'read-only', goal: 'Open example.com',
+  }, codexBackend, cli);
+  t.after(() => session.close());
+  await session.start();
+  const page = { url: 'https://example.com/', title: 'Example', history: [], step: 0 };
+  const planned = await session.ask({ ...page, planOnly: true }, undefined);
+  assert.equal(planned.action.action, 'plan');
+  assert.equal(planned.action.goalSummary, 'Open example.com');
+  const planSchemaFile = valueAfter(cli.calls[0].args, '--output-schema');
+  assert.match(planSchemaFile, /^codex-plan-schema-\d+-\d+\.json$/);
+  const planSchema = JSON.parse(await readFile(path.join(cli.calls[0].options.cwd, planSchemaFile), 'utf8'));
+  assert.deepEqual(planSchema.properties.action.enum, ['plan']);
+  assert.deepEqual(planSchema.required, ['action', 'goalSummary', 'expectedHosts', 'estimatedSteps', 'reason']);
+
+  const executed = await session.ask({ ...page, step: 1 }, undefined);
+  assert.equal(executed.attempt, 2);
+  assert.equal(executed.action.action, 'done');
+  const actionSchemaFile = valueAfter(cli.calls[1].args, '--output-schema');
+  assert.match(actionSchemaFile, /^codex-action-schema-\d+-\d+\.json$/);
+  assert.notEqual(actionSchemaFile, planSchemaFile);
+  assert.equal(valueAfter(cli.calls[1].args, 'resume'), THREAD_ID);
+  assert.equal(valueAfter(cli.calls[2].args, '--output-schema'), actionSchemaFile);
+  const actionSchema = JSON.parse(await readFile(path.join(cli.calls[1].options.cwd, actionSchemaFile), 'utf8'));
+  assert.ok(actionSchema.properties.action.enum.includes('done'));
+  assert.ok(!actionSchema.properties.action.enum.includes('plan'));
+  assert.ok(!actionSchema.properties.action.enum.includes('click'));
+});
+
+test('Codex status requires --output-schema on both new and resumed exec help', async () => {
+  const withoutSchema = { stdout: 'Options:\n      --ignore-user-config\n      --ignore-rules\n' };
+  const resumeMissing = fakeCli([
+    { stderr: 'Logged in using ChatGPT\n' },
+    codexExecHelp,
+    withoutSchema,
+  ]);
+  assert.deepEqual(await codexBackend.checkStatus({ cli: resumeMissing }), {
+    installed: true, loggedIn: false, reason: 'incompatible',
+    error: 'Update Codex CLI to a version with --ignore-user-config, --ignore-rules, and --output-schema.',
+  });
+  assert.deepEqual(resumeMissing.calls.map(({ args }) => args), [
+    ['-c', 'cli_auth_credentials_store="file"', 'login', 'status'],
+    ['exec', '--help'],
+    ['exec', 'resume', '--help'],
+  ]);
+  const execMissing = fakeCli([
+    { stderr: 'Logged in using ChatGPT\n' },
+    withoutSchema,
+  ]);
+  const status = await codexBackend.checkStatus({ cli: execMissing });
+  assert.equal(status.reason, 'incompatible');
+  assert.match(status.error, /--output-schema/);
+  assert.equal(execMissing.calls.length, 2);
+});
+
 test('Codex and Claude preserve input usage and report confirmed uncached input separately', async () => {
   const codex = codexBackend.createTransport({
     cli: fakeCli([codexTurn('Codex', {
@@ -233,6 +383,7 @@ test('Codex status and isolated execution use the selected auth store and keyrin
     const cli = fakeCli([
       { stderr: `Logged in using ${account}` },
       codexExecHelp,
+      codexResumeHelp,
       codexCatalogProbe(),
       codexTurn(account, { input_tokens: 1, output_tokens: 1 }),
     ], {
@@ -254,13 +405,13 @@ test('Codex status and isolated execution use the selected auth store and keyrin
       XDG_RUNTIME_DIR: runtimeDir,
     };
     assert.deepEqual(cli.calls[0].args, ['-c', authStore, 'login', 'status']);
-    assert.ok(cli.calls[2].args.includes(authStore));
     assert.ok(cli.calls[3].args.includes(authStore));
+    assert.ok(cli.calls[4].args.includes(authStore));
     assert.deepEqual(cli.calls[0].options.env, expectedEnv);
-    assert.deepEqual(cli.calls[2].options.env, {
+    assert.deepEqual(cli.calls[3].options.env, {
       ...expectedEnv, CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED: '1',
     });
-    assert.deepEqual(cli.calls[3].options.env, expectedEnv);
+    assert.deepEqual(cli.calls[4].options.env, expectedEnv);
   }
 });
 
@@ -963,7 +1114,8 @@ function codexCatalogProbe({
   };
 }
 
-const codexExecHelp = { stdout: 'Options:\n      --ignore-user-config\n      --ignore-rules\n' };
+const codexExecHelp = { stdout: 'Options:\n      --ignore-user-config\n      --ignore-rules\n      --output-schema <FILE>\n' };
+const codexResumeHelp = { stdout: 'Options:\n      --ignore-user-config\n      --ignore-rules\n      --output-schema <FILE>\n' };
 
 test('authenticated old CLI builds require an upgrade before model discovery or execution', async () => {
   const codex = fakeCli([
@@ -992,6 +1144,7 @@ test('Codex discovers visible model slugs, their efforts, and the single catalog
   const cli = fakeCli([
     { stderr: 'Logged in using ChatGPT' },
     codexExecHelp,
+    codexResumeHelp,
     codexCatalogProbe({ pages: [
       {
         data: [codexModel('other', ['minimal', 'medium']), codexModel('hidden-model', ['high'], { hidden: true })],
@@ -1020,7 +1173,7 @@ test('Codex discovers visible model slugs, their efforts, and the single catalog
       'no-effort': [],
     },
   });
-  const probe = cli.calls[2];
+  const probe = cli.calls[3];
   const messages = probe.input.trim().split('\n').map(JSON.parse);
   assert.deepEqual(messages.map(({ method }) => method), ['initialize', 'initialized', 'config/read', 'model/list', 'model/list']);
   assert.deepEqual(messages.slice(2).map(({ id, params }) => [id, params]), [
@@ -1032,9 +1185,10 @@ test('Codex discovers visible model slugs, their efforts, and the single catalog
   const transport = codexBackend.createTransport({ cli, cwd });
   await transport.request('First turn');
   await transport.close();
-  const defaultArgs = cli.calls[3].args;
+  const defaultArgs = cli.calls[4].args;
+  const withoutOutputSchema = (args) => args.filter((arg, index) => arg !== '--output-schema' && args[index - 1] !== '--output-schema');
   assert.ok(defaultArgs.every((arg) => !arg.startsWith('--model') && !arg.startsWith('model_reasoning_effort=')));
-  const execOverrides = defaultArgs.slice(7);
+  const execOverrides = withoutOutputSchema(defaultArgs).slice(7);
   assert.deepEqual(probe.args.slice(4, 4 + execOverrides.length), execOverrides);
   const probeOverrides = probe.args.slice(4).filter((arg) => arg !== '-c');
   for (const arg of [
@@ -1047,7 +1201,8 @@ test('Codex discovers visible model slugs, their efforts, and the single catalog
   });
   await explicit.request('Selected turn');
   await explicit.close();
-  assert.deepEqual(cli.calls[4].args, [...defaultArgs, '--model=gpt-default', '-c', 'model_reasoning_effort="xhigh"']);
+  assert.deepEqual(withoutOutputSchema(cli.calls[5].args), [...withoutOutputSchema(defaultArgs), '--model=gpt-default', '-c', 'model_reasoning_effort="xhigh"']);
+  assert.match(valueAfter(cli.calls[5].args, '--output-schema'), /^codex-action-schema-\d+-\d+\.json$/);
 });
 
 test('Codex leaves execution on CLI defaults when the catalog is unavailable, ambiguous, or not comparable', async () => {
@@ -1067,21 +1222,21 @@ test('Codex leaves execution on CLI defaults when the catalog is unavailable, am
     ['configuration', codexCatalogProbe({ layers: [{ name: { type: 'user', profile: 'work' }, config: {} }] })],
     ['configuration', codexCatalogProbe({ layers: [{ name: { type: 'project' }, config: { model: 'project-model' } }] })],
   ]) {
-    const cli = fakeCli([{ stderr: 'Logged in using ChatGPT' }, codexExecHelp, probe]);
+    const cli = fakeCli([{ stderr: 'Logged in using ChatGPT' }, codexExecHelp, codexResumeHelp, probe]);
     assert.deepEqual(await codexBackend.checkStatus({ cli }), {
       installed: true, loggedIn: true, availableModels: [], modelCatalogReason: reason,
     });
-    if (reason === 'configuration') assert.ok(!cli.calls[2].input.includes('model/list'));
+    if (reason === 'configuration') assert.ok(!cli.calls[3].input.includes('model/list'));
   }
   const cli = fakeCli([
-    { stderr: 'Logged in using ChatGPT' }, codexExecHelp, codexCatalogProbe({ error: { code: -32601 } }),
+    { stderr: 'Logged in using ChatGPT' }, codexExecHelp, codexResumeHelp, codexCatalogProbe({ error: { code: -32601 } }),
     codexTurn('Default', { input_tokens: 5, output_tokens: 2 }),
   ]);
   assert.equal((await codexBackend.checkStatus({ cli })).modelCatalogReason, 'unavailable');
   const transport = codexBackend.createTransport({ cli, cwd });
   await transport.request('First turn');
   await transport.close();
-  assert.ok(cli.calls[3].args.every((arg) => !arg.startsWith('--model') && !arg.startsWith('model_reasoning_effort=')));
+  assert.ok(cli.calls[4].args.every((arg) => !arg.startsWith('--model') && !arg.startsWith('model_reasoning_effort=')));
 });
 
 test('Codex and Claude status distinguish authentication, execution errors, and missing binaries', async () => {
@@ -1094,6 +1249,7 @@ test('Codex and Claude status distinguish authentication, execution errors, and 
     { code: 1, stderr: 'Not logged in\n' },
     { stderr: 'Logged in using ChatGPT\n' },
     codexExecHelp,
+    codexResumeHelp,
     codexCatalogProbe(),
     { code: 1, stderr: 'Error checking login status: keyring unavailable\n' },
   ], { AGY_BRIDGE_TOKEN: 'fake-bridge-token' });
@@ -1106,19 +1262,22 @@ test('Codex and Claude status distinguish authentication, execution errors, and 
   const codexKey = fakeCli([
     loggedOut,
     codexExecHelp,
+    codexResumeHelp,
     { code: 1, events: [{ type: 'turn.failed', error: { message: '401 Unauthorized: Incorrect API key provided' } }] },
     loggedOut,
     { stderr: 'Logged in using ChatGPT\n' },
     loggedOut,
     codexExecHelp,
+    codexResumeHelp,
     { stderr: 'Logged in using ChatGPT\n' },
     codexExecHelp,
+    codexResumeHelp,
     codexCatalogProbe(),
   ], { CODEX_API_KEY: 'fake-key' });
   assert.deepEqual(await codexBackend.checkStatus({ cli: codexKey }), {
     installed: true, loggedIn: true, availableModels: [], modelCatalogReason: 'configuration',
   });
-  assert.equal(codexKey.calls.length, 2);
+  assert.equal(codexKey.calls.length, 3);
   const transport = codexBackend.createTransport({ cli: codexKey, cwd });
   await assert.rejects(transport.request('Check credentials'), { code: 'notLoggedIn' });
   assert.equal((await codexBackend.checkStatus({ cli: codexKey })).reason, 'notLoggedIn');
