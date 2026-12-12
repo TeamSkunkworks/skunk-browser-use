@@ -145,7 +145,6 @@ function findUncoveredPoint(rect, center, centerOutOfView, testPoint, view, poin
       const rounded = Math.round(v);
       if (rounded >= start && rounded < start + len && !list.includes(rounded)) list.push(rounded);
     }
-    if (list.length === 0) list.push(start + len / 2);
   }
   collect(left, w, xs);
   collect(topY, h, ys);
@@ -166,6 +165,12 @@ function findUncoveredPoint(rect, center, centerOutOfView, testPoint, view, poin
   for (const y of ys) {
     for (const x of xs) {
       const found = tryPoint(x, y);
+      if (found) return found;
+    }
+  }
+  for (const fy of [0.5, 0.25, 0.75, 0.1, 0.9]) {
+    for (const fx of [0.5, 0.25, 0.75, 0.1, 0.9]) {
+      const found = tryPoint(left + w * fx, topY + h * fy);
       if (found) return found;
     }
   }

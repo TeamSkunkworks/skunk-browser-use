@@ -294,3 +294,15 @@ test('정수 좌표를 포함하지 않는 소수점 영역만 노출되어도 �
   assert.equal(harness.clicks, 1);
   assert.equal(harness.el.checked, true);
 });
+
+test('정수 후보가 가려지고 소수점 영역만 노출되어도 소수점 샘플로 토글에 성공한다', async () => {
+  const harness = makeHarness({
+    wrapped: false,
+    inputRect: rectOf(20.1, 20, 21.1, 40),
+    labelRect: rectOf(20.8, 80, 220, 140),
+    overlayRect: [20.8, 20, 220, 140],
+  });
+  assert.deepEqual(await runToggle(harness, true), { ok: true, checked: true });
+  assert.equal(harness.clicks, 1);
+  assert.equal(harness.el.checked, true);
+});
