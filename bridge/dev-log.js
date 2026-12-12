@@ -149,13 +149,20 @@ const SUPPORT_TOP_LEVEL_KEYS = new Set([
 ]);
 
 const VERSION_KEYS = new Set(['bridge', 'contract', 'extensionSource', 'node']);
+const SUPPORT_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+
+function isValidSupportTimestamp(value) {
+  if (typeof value !== 'string' || !SUPPORT_TIMESTAMP.test(value)) return false;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) && new Date(parsed).toISOString() === value;
+}
 
 function entryContainsRawBody(entry) {
   if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return true;
   for (const key of Object.keys(entry)) {
     if (!SUPPORT_TOP_LEVEL_KEYS.has(key)) return true;
   }
-  if (entry.ts !== undefined && typeof entry.ts !== 'string') return true;
+  if (entry.ts !== undefined && !isValidSupportTimestamp(entry.ts)) return true;
   if (entry.runId !== undefined && entry.runId !== null && (typeof entry.runId !== 'string' || supportId(entry.runId) !== entry.runId)) return true;
   if (entry.step !== undefined && entry.step !== null && !Number.isInteger(entry.step)) return true;
   if (entry.attempt !== undefined && entry.attempt !== null && !Number.isInteger(entry.attempt)) return true;

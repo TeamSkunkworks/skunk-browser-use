@@ -1559,6 +1559,10 @@ test('default dev command writes the support log to a path separate from the leg
 test('support log is separated when a secret hides in top-level or unknown fields', async () => {
   const base = { ts: '2026-01-01T00:00:00.000Z', runId: 'old-run', step: 1, attempt: 1, kind: 'error' };
   const cases = [
+    { ts: SECRET, kind: 'error' },
+    { ...base, ts: '2026-01-01T00:00:00Z' },
+    { ...base, ts: '2026-02-31T00:00:00.000Z' },
+    { ...base, ts: 'not-a-timestamp' },
     { ...base, model: `model with ${SECRET}` },
     { ...base, runId: `run with ${SECRET}` },
     { ...base, requestId: `req with ${SECRET}` },
