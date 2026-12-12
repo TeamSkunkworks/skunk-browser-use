@@ -206,8 +206,8 @@ export function formatSummary(summary) {
   }
   lines.push(`새 세션: ${summary.freshSteps}/${summary.steps} 스텝, 지연 합 ${summary.freshMs}/${summary.totalMs}ms (${summary.totalMs ? (100 * summary.freshMs / summary.totalMs).toFixed(1) : 'N/A'}%)`, `재앵커링 원인: ${JSON.stringify(summary.causes)}`, `제외 스텝: ${summary.excluded}, 잘못된 JSON 줄: ${summary.malformed}`, '원인은 직전 액션과 관측된 세션 턴 수로 추정합니다. 출처 변경은 기존 로그의 메타데이터만으로 확정할 수 없습니다.');
   lines.push(summary.usageMode === 'cumulative'
-    ? '토큰: #452 이전 누적 usage를 턴 증가분으로 환산했습니다. 사고 토큰은 reasoning 기록도 usage도 없는 턴을 직전 누적값과 같다고 봅니다.'
-    : '토큰: 턴 증가분으로 기록된 값입니다(#452 이후 기록). #452 이전 기록이면 --cumulative-usage를 붙이세요.');
+    ? '토큰: usageUnit이 cumulative인 누적 usage를 턴 증가분으로 환산했습니다. 사고 토큰은 reasoning 기록도 usage도 없는 턴을 직전 누적값과 같다고 보며, usageUnit이 없는 기존 로그는 단위를 확인할 수 없어 N/A로 처리합니다.'
+    : '토큰: usageUnit이 per-turn인 턴 증가분으로 기록된 값입니다. cumulative 단위 로그는 --cumulative-usage를 붙이세요(usageUnit이 없는 기존 로그는 N/A로 처리).');
   if (summary.mixedUsage || summary.unverifiedUsage) {
     lines.push('경고: 단위가 불일치하거나 확인되지 않은 구간의 토큰 열은 미확인(N/A)으로 표시했습니다.');
   }
