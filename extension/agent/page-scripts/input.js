@@ -1,6 +1,6 @@
 import { labelHelpersSource, SECRET_INPUT_ATTRIBUTE, secretFieldIdentity } from '../dom-snapshot.js';
 import { createInteractionScope } from '../interaction-scope.js';
-import { findRefSource, highlightSource, sanitizeRef } from './shared.js';
+import { findRefSource, frameOffsetSource, highlightSource, hitTestSource, sanitizeRef } from './shared.js';
 export function buildFocusAndSelectScript(ref, append = false, preTypeToken = '') {
   const cleanRef = sanitizeRef(ref);
   const preTypeTokenJson = JSON.stringify(preTypeToken || '');
@@ -168,8 +168,83 @@ export function buildFormInputScript(ref, text, option, checked) {
   return `(() => {
     ${findRefSource(cleanRef)}
     ${labelHelpersSource()}
+    ${frameOffsetSource()}
+    ${hitTestSource()}
     const el = findRef();
     if (!el) return { ok: false, reason: 'not_found' };
+    const formToggleDoc = el.ownerDocument || document;
+    let formToggleFrames = null;
+    function formToggleAncestorsClear(x, y) {
+      if (!formToggleFrames) formToggleFrames = ignoreError(() => frameOffsetOf(formToggleDoc).frames, []);
+      let px = x;
+      let py = y;
+      for (const step of formToggleFrames) {
+        px = step.x + px * step.scaleX;
+        py = step.y + py * step.scaleY;
+        const stepView = step.doc && step.doc.defaultView;
+        if (stepView && typeof stepView.innerWidth === 'number' && typeof stepView.innerHeight === 'number' && (px < 0 || py < 0 || px >= stepView.innerWidth || py >= stepView.innerHeight)) return false;
+        if (step.doc && typeof step.doc.elementFromPoint === 'function' && !hitOwns(deepFromPoint(step.doc, px, py), step.frame)) return false;
+      }
+      return true;
+    }
+    function formToggleLabelHit(x, y, label) {
+      const hit = deepFromPoint(formToggleDoc, x, y);
+      if (!hitOwns(hit, label)) return false;
+      for (let node = hit; node && node !== label; node = node.assignedSlot || node.parentElement || node.getRootNode?.()?.host) {
+        if (node === el) break;
+        let interactive = false;
+        try { interactive = Boolean(node.matches?.('a[href], area[href], audio[controls], button, details, embed, iframe, img[usemap], input, label, object[usemap], select, summary, textarea, video[controls]')); } catch { interactive = false; }
+        if (interactive) return false;
+      }
+      return true;
+    }
+    function formToggleRectOf(node) {
+      let rect;
+      try { rect = node.getBoundingClientRect(); } catch { return null; }
+      if (!rect) return null;
+      const left = typeof rect.left === 'number' ? rect.left : rect.x;
+      const top = typeof rect.top === 'number' ? rect.top : rect.y;
+      const right = typeof rect.right === 'number' ? rect.right : (typeof rect.width === 'number' && typeof left === 'number' ? left + rect.width : undefined);
+      const bottom = typeof rect.bottom === 'number' ? rect.bottom : (typeof rect.height === 'number' && typeof top === 'number' ? top + rect.height : undefined);
+      if (typeof left !== 'number' || typeof top !== 'number' || typeof right !== 'number' || typeof bottom !== 'number') return null;
+      return { left, top, right, bottom };
+    }
+    function formToggleBoxOperable(rect, testAt) {
+      const view = formToggleDoc.defaultView;
+      const left = Math.max(rect.left, 0);
+      const top = Math.max(rect.top, 0);
+      const right = view && typeof view.innerWidth === 'number' ? Math.min(rect.right, view.innerWidth) : rect.right;
+      const bottom = view && typeof view.innerHeight === 'number' ? Math.min(rect.bottom, view.innerHeight) : rect.bottom;
+      if (!(right > left) || !(bottom > top)) return false;
+      for (const fy of [0.5, 0.25, 0.75, 0.1, 0.9]) {
+        for (const fx of [0.5, 0.25, 0.75, 0.1, 0.9]) {
+          const x = left + (right - left) * fx;
+          const y = top + (bottom - top) * fy;
+          if (testAt(x, y) && formToggleAncestorsClear(x, y)) return true;
+        }
+      }
+      return false;
+    }
+    function formToggleOperable() {
+      if (formToggleDoc.visibilityState === 'hidden') return true;
+      if (typeof formToggleDoc.elementFromPoint !== 'function' || typeof el.getBoundingClientRect !== 'function') return true;
+      const rect = formToggleRectOf(el);
+      if (!rect) return true;
+      if (formToggleBoxOperable(rect, (x, y) => hitOwns(deepFromPoint(formToggleDoc, x, y), el))) return true;
+      const labels = [];
+      try { for (const label of Array.from(el.labels || [])) { if (label && !labels.includes(label)) labels.push(label); } } catch { labels.length = 0; }
+      try {
+        const wrapped = typeof el.closest === 'function' ? el.closest('label') : null;
+        if (wrapped && !labels.includes(wrapped)) labels.push(wrapped);
+      } catch {}
+      for (const label of labels) {
+        if (!label || typeof label.getBoundingClientRect !== 'function') continue;
+        const box = formToggleRectOf(label);
+        if (!box) continue;
+        if (formToggleBoxOperable(box, (x, y) => formToggleLabelHit(x, y, label))) return true;
+      }
+      return false;
+    }
     const createInteractionScope = ${createInteractionScope.toString()};
     let blocked = createInteractionScope()(el);
     if (blocked) return { ok: false, reason: 'interaction_blocked', detail: blocked };
@@ -191,6 +266,7 @@ export function buildFormInputScript(ref, text, option, checked) {
     if (type === 'checkbox' || type === 'radio') {
       if (typeof checked !== 'boolean') return { ok: false, reason: 'needs_checked' };
       if (el.checked === checked) return { ok: true, checked: !!el.checked };
+      if (!formToggleOperable()) return { ok: false, reason: 'covered' };
       el.click();
       return nextFrame().then(nextFrame).then(() => (
         el.checked === checked ? { ok: true, checked: !!el.checked } : { ok: false, reason: 'not_applied' }
