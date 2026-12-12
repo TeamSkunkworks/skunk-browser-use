@@ -7,6 +7,7 @@ import { codexBackend } from '../bridge/codex-backend.js';
 import { AgySession, shouldReanchor } from '../bridge/agy-session.js';
 import { buildObservation } from '../bridge/agy-client.js';
 import { AgentLoop, describeRunResult, isScheduledRiskAllowed, PAGE_UNCONTROLLABLE, PAGE_UNREADABLE } from '../extension/agent/agent-loop.js';
+import { formatRunResult } from '../extension/mcp-panel.js';
 import { createSecretVault } from '../extension/secret-values.js';
 
 
@@ -3676,6 +3677,65 @@ test('structured done correction is discarded when the document changes during t
   assert.deepEqual(bridge.queries.map(({ step }) => step), [1, 1, 1]);
   assert.equal(loop.totalTokens, 30);
   assert.equal(result.metrics.totalTokens, 30);
+});
+
+async function runFreeformDone(action, { secretValues } = {}) {
+  const tabId = 499;
+  setupMockChrome([{ id: tabId, url: 'https://example.com/form', title: 'Form' }]);
+  if (secretValues) await chrome.storage.local.set({ secretValues });
+  const bridge = new MockBridgeClient([action]);
+  const loop = new AgentLoop({ cdpController: new MockCdpController() });
+  const result = await loop.start({
+    goal: '자유형 답변 확인',
+    targetTabId: tabId,
+    bridgeClient: bridge,
+  });
+  return result;
+}
+
+function assertPanelAndMcpText(result, expectedText) {
+  const described = describeRunResult(result);
+  assert.equal(typeof described.text, 'string');
+  assert.equal(described.text, expectedText);
+  const mcpResult = formatRunResult(described);
+  assert.equal(typeof mcpResult.text, 'string');
+  assert.equal(mcpResult.text, expectedText);
+}
+
+test('freeform done with an object message and no reason returns a string through panel and MCP results', async () => {
+  const result = await runFreeformDone({ action: 'done', message: { title: '뉴스', count: 2 } });
+
+  assert.equal(result.success, true);
+  assert.equal(typeof result.message, 'string');
+  assert.deepEqual(JSON.parse(result.message), { title: '뉴스', count: 2 });
+  assertPanelAndMcpText(result, result.message);
+});
+
+test('freeform done prefers a string candidate behind an object message through panel and MCP results', async () => {
+  const result = await runFreeformDone({
+    action: 'done',
+    message: { title: '뉴스' },
+    answer: '뒤에 둔 문자열 답변',
+  });
+
+  assert.equal(result.success, true);
+  assert.equal(result.message, '뒤에 둔 문자열 답변');
+  assertPanelAndMcpText(result, '뒤에 둔 문자열 답변');
+});
+
+test('freeform done with an object message masks secrets in keys and values before panel and MCP results', async () => {
+  const secret = 'super-secret-123';
+  const result = await runFreeformDone({
+    action: 'done',
+    message: { [secret]: 'key super-secret-123', title: '뉴스' },
+  }, { secretValues: [{ name: 'API_KEY', value: secret, domains: [] }] });
+
+  assert.equal(result.success, true);
+  assert.equal(typeof result.message, 'string');
+  assert.ok(!result.message.includes(secret));
+  assert.deepEqual(JSON.parse(result.message), { '{{secret:API_KEY}}': 'key {{secret:API_KEY}}', title: '뉴스' });
+  assertPanelAndMcpText(result, result.message);
+  assert.ok(!JSON.stringify(formatRunResult(describeRunResult(result))).includes(secret));
 });
 
 test('risky action review details redact registered values and sensitive URL parts', async () => {
