@@ -382,18 +382,24 @@ export async function handleMcpRpc(message, { callTool, onProgress } = {}) {
     if (token !== undefined && typeof token !== 'string' && !(typeof token === 'number' && Number.isFinite(token))) {
       return rpcError(id, -32602, 'progressToken must be a string or finite number');
     }
-    let lastProgress = -Infinity;
+    let nextProgress = 0;
+    let lastStep;
+    let lastStatusText;
     try {
       const outcome = await callTool(name, validated.args, {
         onProgress: token !== undefined && typeof onProgress === 'function'
           ? (status) => {
-            const progress = Number(status.step);
-            if (!Number.isFinite(progress) || progress <= lastProgress) return;
-            lastProgress = progress;
+            const step = Number(status?.step);
+            if (!Number.isFinite(step)) return;
+            if (step === lastStep && status.statusText === lastStatusText) return;
+            lastStep = step;
+            lastStatusText = status.statusText;
+            const progress = nextProgress;
+            nextProgress += 1;
             onProgress({
               jsonrpc: '2.0',
               method: 'notifications/progress',
-              params: { progressToken: token, progress, message: status.statusText },
+              params: { progressToken: token, progress, message: status.statusText, _meta: { step } },
             });
           }
           : undefined,

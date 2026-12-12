@@ -56,6 +56,10 @@ export function parseAllowedHosts(text) {
   return hosts;
 }
 
+export function resolveConfirmRiskyActions(value) {
+  return value !== false;
+}
+
 export function normalizeAllowedHosts(input) {
   const items = Array.isArray(input)
     ? input
