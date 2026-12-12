@@ -140,6 +140,7 @@ const SUPPORT_TOP_LEVEL_KEYS = new Set([
   'effort',
   'scope',
   'usage',
+  'usageUnit',
   'timings',
   'tokens',
   'streamed',
@@ -188,6 +189,7 @@ function entryContainsRawBody(entry) {
     if (entry.usage?.incomplete === true) usage.incomplete = true;
     if (!Object.keys(usage).length || !sameSupportData(entry.usage, usage)) return true;
   }
+  if (entry.usageUnit !== undefined && entry.usageUnit !== 'per-turn' && entry.usageUnit !== 'cumulative') return true;
   if (entry.timings !== undefined) {
     const timings = supportNumbers(entry.timings, TIMING_FIELDS);
     if (!timings || !sameSupportData(entry.timings, timings)) return true;
@@ -579,8 +581,10 @@ function supportEntry(base, context, body) {
   if (usage) {
     if (context.usage?.incomplete === true) usage.incomplete = true;
     entry.usage = usage;
+    entry.usageUnit = 'per-turn';
   } else if (context.usage?.incomplete === true) {
     entry.usage = { incomplete: true };
+    entry.usageUnit = 'per-turn';
   }
   const timings = supportNumbers(context.timings, TIMING_FIELDS);
   if (timings) entry.timings = timings;

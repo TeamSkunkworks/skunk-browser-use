@@ -483,3 +483,28 @@ test('records agy backend in new support logs and keeps legacy lines without bac
   assert.match(output, /^"run" \| N\/A \| gemini-3-flash \| 1 \| 25 \(1\/1\)/m);
   assert.doesNotMatch(output, /PRIVATE_CONTENT/);
 });
+
+test('marks mixed cumulative/legacy and per-turn usage sections as unverified while keeping latency stats', async () => {
+  const lines = [
+    event(1, 'stdin.preamble', 0, { runId: 'legacy-run' }),
+    event(1, 'stdin.observation', 1, { runId: 'legacy-run' }),
+    action(1, 2, 'click', { runId: 'legacy-run', usage: { inputTokens: 1000, thinkingTokens: 100 } }),
+    event(1, 'stdin.preamble', 10, { runId: 'new-run' }),
+    event(1, 'stdin.observation', 11, { runId: 'new-run' }),
+    action(1, 13, 'click', { runId: 'new-run', usageUnit: 'per-turn', usage: { inputTokens: 300, thinkingTokens: 30 } }),
+  ];
+
+  const perTurn = await summarize(lines);
+  assert.equal(perTurn.mixedUsage, true);
+  assert.equal(perTurn.groups.first.steps, 2);
+  assert.equal(perTurn.groups.first.elapsedMs.n, 2);
+  assert.equal(perTurn.groups.first.inputTokens.n, 1);
+  assert.equal(perTurn.groups.first.inputTokens.median, 300);
+  assert.match(formatSummary(perTurn), /경고: 누적\(또는 구형\) 로그와 턴별 로그가 섞여 있어/);
+
+  const cumulative = await summarize(lines, { cumulativeUsage: true });
+  assert.equal(cumulative.mixedUsage, true);
+  assert.equal(cumulative.groups.first.elapsedMs.n, 2);
+  assert.equal(cumulative.groups.first.inputTokens.n, 1);
+  assert.equal(cumulative.groups.first.inputTokens.median, 1000);
+});

@@ -104,6 +104,7 @@ export async function summarize(lines, { since = -Infinity, cumulativeUsage = fa
       step.tokens = event.usage?.thinkingTokens ?? step.reasoningTokens;
       step.backend = typeof event.backend === 'string' && event.backend ? event.backend : null;
       step.model = typeof event.model === 'string' && event.model ? event.model : null;
+      step.usageUnit = event.usageUnit === 'per-turn' || event.usageUnit === 'cumulative' ? event.usageUnit : null;
     }
   }
   const rows = [];
@@ -125,7 +126,7 @@ export async function summarize(lines, { since = -Infinity, cumulativeUsage = fa
         if (step.action && step.action !== 'done' && step.attempt === 1 && !step.retried && numeric(elapsedMs)) {
           rows.push({
             type, cause, time: step.time, elapsedMs, sessionMs: step.sessionMs, modelMs: step.modelMs,
-            backend: step.backend, model: step.model, ...step.turn,
+            backend: step.backend, model: step.model, usageUnit: step.usageUnit ?? null, ...step.turn,
           });
         } else excluded++;
       }
@@ -134,6 +135,15 @@ export async function summarize(lines, { since = -Infinity, cumulativeUsage = fa
       previous = step;
     }
     if (conversation) carriedTurns.set(conversation, turns);
+  }
+  const units = new Set(rows.filter((row) => tokenKeys.some((key) => numeric(row[key]))).map((row) => row.usageUnit ?? null));
+  const mixedUsage = units.size > 1;
+  if (mixedUsage) {
+    for (const row of rows) {
+      const mismatch = cumulativeUsage ? row.usageUnit === 'per-turn' : row.usageUnit !== 'per-turn';
+      if (!mismatch) continue;
+      for (const key of tokenKeys) row[key] = null;
+    }
   }
   const groups = Object.fromEntries(['first', 'reanchor', 'reuse'].map((type) => {
     const selected = rows.filter((row) => row.type === type);
@@ -161,7 +171,7 @@ export async function summarize(lines, { since = -Infinity, cumulativeUsage = fa
   const medianGapMs = reanchorMedian === null || reuseMedian === null ? null : reanchorMedian - reuseMedian;
   const times = rows.map((row) => row.time);
   const period = times.length ? { start: new Date(Math.min(...times)).toISOString(), end: new Date(Math.max(...times)).toISOString() } : null;
-  return { groups, backendGroups, causes, excluded, malformed, totalMs, freshMs, freshSteps: fresh.length, steps: rows.length, period, medianGapMs, usageMode: cumulativeUsage ? 'cumulative' : 'per-turn' };
+  return { groups, backendGroups, causes, excluded, malformed, totalMs, freshMs, freshSteps: fresh.length, steps: rows.length, period, medianGapMs, usageMode: cumulativeUsage ? 'cumulative' : 'per-turn', mixedUsage };
 }
 
 export function formatSummary(summary) {
@@ -183,6 +193,9 @@ export function formatSummary(summary) {
   lines.push(summary.usageMode === 'cumulative'
     ? '토큰: #452 이전 누적 usage를 턴 증가분으로 환산했습니다. 사고 토큰은 reasoning 기록도 usage도 없는 턴을 직전 누적값과 같다고 봅니다.'
     : '토큰: 턴 증가분으로 기록된 값입니다(#452 이후 기록). #452 이전 기록이면 --cumulative-usage를 붙이세요.');
+  if (summary.mixedUsage) {
+    lines.push('경고: 누적(또는 구형) 로그와 턴별 로그가 섞여 있어 단위가 불일치하는 구간의 토큰 열은 미확인(N/A)으로 표시했습니다.');
+  }
   lines.push('토큰 통계는 백엔드와 모델별로 나눕니다. 이전 로그처럼 해당 정보가 없으면 N/A로 묶습니다.');
   lines.push(summary.medianGapMs === null
     ? '재측정 판단: 표본 부족 (재앵커링과 재사용 표본이 모두 필요합니다).'
