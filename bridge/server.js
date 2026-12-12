@@ -1328,6 +1328,16 @@ wss.on('connection', (ws) => {
       }
 
       if (msg.type === 'end_run') {
+        devLog('run ended', '', {
+          kind: 'run.end',
+          runId: msg.runId,
+          ...(Number.isInteger(msg.step) && msg.step >= 0 ? { step: msg.step } : {}),
+          data: {
+            ...(typeof msg.outcome === 'string' ? { outcome: msg.outcome } : {}),
+            ...(Number.isInteger(msg.steps) && msg.steps >= 0 ? { steps: msg.steps } : {}),
+          },
+          toConsole: false,
+        });
         await closeRunSession(ws, msg.runId);
         forgetRunImages(ws, msg.runId);
         forgetClientRun(ws, msg.runId);

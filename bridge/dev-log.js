@@ -371,6 +371,16 @@ function supportAction(value, depth = 0) {
   return out;
 }
 
+const RUN_END_OUTCOMES = new Set(['done', 'stopped', 'needs_confirm', 'error', 'paused_steps', 'paused_time', 'paused_budget', 'paused_read_chunks', 'paused_stall']);
+
+function supportRunEndData(data) {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return undefined;
+  const out = {};
+  if (typeof data.outcome === 'string' && RUN_END_OUTCOMES.has(data.outcome)) out.outcome = data.outcome;
+  if (Number.isInteger(data.steps) && data.steps >= 0 && data.steps <= 100000) out.steps = data.steps;
+  return Object.keys(out).length ? out : undefined;
+}
+
 function supportQueryData(kind, data) {
   if (!data || typeof data !== 'object' || Array.isArray(data)) return undefined;
   const out = {};
@@ -422,6 +432,9 @@ function supportEntry(base, context, body) {
     if (data) entry.data = data;
   } else if (entry.kind === 'query.start' || entry.kind === 'query.attempt' || entry.kind === 'query.result') {
     const data = supportQueryData(entry.kind, context.data);
+    if (data) entry.data = data;
+  } else if (entry.kind === 'run.end') {
+    const data = supportRunEndData(context.data);
     if (data) entry.data = data;
   } else if (entry.kind === 'error' || entry.kind === 'rejected') {
     entry.errorType = resolveErrorType(context, body);
