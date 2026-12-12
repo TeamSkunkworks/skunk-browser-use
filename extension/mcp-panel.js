@@ -229,6 +229,7 @@ export function formatHistoryThread(thread, { cursor, maxLength } = {}) {
       label: turn.label || '',
       result: turn.result || '',
       ...(structured ? { structured } : {}),
+      hasResultSchema: Boolean(turn.resultSchema),
       stepCount: Number(turn.stepCount) || 0,
       steps: (Array.isArray(turn.steps) ? turn.steps : []).map((step) => ({
         step: step.step,
