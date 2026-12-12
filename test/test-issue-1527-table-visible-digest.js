@@ -162,3 +162,25 @@ test('rowSpan and colSpan changes still invalidate cursor', () => {
   const secondPage = formatExtractedTable(secondRaw, { maxRows: 1, cursor });
   assert.match(secondPage.detail, /^stale:/);
 });
+
+test('rendered empty string on cache hit invalidates cursor without falling back to textContent', () => {
+  const rows = [
+    makeRow([makeCell('TH', { textContent: 'Item', innerText: 'Item' }), makeCell('TH', { textContent: 'Note', innerText: 'Note' })]),
+    makeRow([makeCell('TD', { textContent: 'Apple', innerText: 'Apple' }), makeCell('TD', { textContent: 'Secret', innerText: 'Secret' })]),
+    makeRow([makeCell('TD', { textContent: 'Pear', innerText: 'Pear' }), makeCell('TD', { textContent: 'Visible', innerText: 'Visible' })]),
+  ];
+  const context = makeTableContext(rows);
+
+  const firstRaw = context.run({ start: 0, maxRows: 1 });
+  const firstPage = formatExtractedTable(firstRaw, { maxRows: 1 });
+  const cursor = cursorFrom(firstPage.detail);
+  assert.ok(cursor);
+
+  rows[1].cells[1].innerText = '';
+
+  const secondRaw = context.run({ start: 1, maxRows: 1 });
+  assert.notEqual(secondRaw.paging.digest, firstRaw.paging.digest);
+  const secondPage = formatExtractedTable(secondRaw, { maxRows: 1, cursor });
+  assert.match(secondPage.detail, /^stale:/);
+  assert.equal(secondPage.download, undefined);
+});
