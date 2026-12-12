@@ -618,6 +618,14 @@ function createHistoryViewHarness(store, { confirmExport = () => true, confirmSa
     createElement(tagName) {
       return new FakeElement(tagName, doc);
     },
+    createTextNode(text) {
+      const node = new FakeElement('#text', doc);
+      node.textContent = String(text);
+      return node;
+    },
+    createDocumentFragment() {
+      return new FakeElement('#document-fragment', doc);
+    },
     getElementById() {
       return null;
     },
@@ -925,6 +933,72 @@ test('createHistoryView warns before saving a scaffold that stops at a step', as
     assert.equal(harness.downloads.length, 1);
     assert.match(harness.downloads[0].text, /Replay step 1에서 멈춥니다\(role: button, name: 상세 보기\)/);
     harness.view.close();
+  }, {
+    [HISTORY_INDEX_VERSION_KEY]: HISTORY_INDEX_VERSION,
+    [HISTORY_INDEX_KEY]: [summarizeThread(thread)],
+    [threadStorageKey(thread.id)]: thread,
+  });
+});
+
+test('history detail keeps the schema failure badge and passed validation in turn metadata', async (context) => {
+  setLocale('ko');
+  context.after(() => setLocale('ko'));
+  const now = Date.now();
+  const schema = { fields: { title: { type: 'string', required: true } } };
+  const baseTurn = {
+    startedAt: now - 2000,
+    endedAt: now - 1000,
+    durationMs: 1000,
+    outcome: 'done',
+    stepCount: 1,
+    steps: [],
+    resultSchema: schema,
+  };
+  const thread = {
+    id: 'schema-thread',
+    goal: '스키마 점검',
+    createdAt: now - 2000,
+    updatedAt: now,
+    turns: [
+      {
+        ...baseTurn,
+        goal: '검증 실패 점검',
+        result: '{"title":456}',
+        structured: {
+          ok: false,
+          reason: '필드 "title"의 타입은 string이어야 합니다.',
+          errors: ['필드 "title"의 타입은 string이어야 합니다.'],
+        },
+      },
+      {
+        ...baseTurn,
+        goal: '검증 통과 점검',
+        startedAt: now - 1000,
+        endedAt: now,
+        result: '{"title":"ok"}',
+        structured: { ok: true },
+      },
+    ],
+  };
+  await withStorage(async (store) => {
+    const harness = createHistoryViewHarness(store);
+    try {
+      await harness.view.open();
+      const openButton = harness.listView.querySelector('.history-open');
+      assert.ok(openButton);
+      await openButton.onclick();
+
+      const badges = harness.detailView.querySelectorAll('.turn-schema-error');
+      assert.equal(badges.length, 1);
+      assert.equal(badges[0].textContent, '형식 검증 실패: 필드 "title"의 타입은 string이어야 합니다.');
+      assert.equal(badges[0].getAttribute('role'), 'status');
+
+      const metas = harness.detailView.querySelectorAll('.history-turn-meta');
+      assert.equal(metas.length, 2);
+      assert.match(metas[1].children[1].textContent, /형식 검증: 통과/);
+    } finally {
+      harness.view.close();
+    }
   }, {
     [HISTORY_INDEX_VERSION_KEY]: HISTORY_INDEX_VERSION,
     [HISTORY_INDEX_KEY]: [summarizeThread(thread)],

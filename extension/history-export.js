@@ -63,6 +63,18 @@ function metricTable(rows) {
   ].join('\n');
 }
 
+function schemaValidationLine(turn) {
+  if (turn.structured?.ok === false) {
+    const reason = typeof turn.structured.reason === 'string'
+      ? turn.structured.reason.replace(/\s+/g, ' ').trim()
+      : '';
+    return `- ${t('turn.schemaValidationFailed')}${reason ? `: ${reason}` : ''}`;
+  }
+  if (turn.structured?.ok === true) return `- ${label('schemaValidation')}: ${label('schemaValidationPassed')}`;
+  if (turn.resultSchema) return `- ${label('schemaValidation')}: ${label('notRecorded')}`;
+  return `- ${label('schemaValidation')}: ${label('schemaValidationNone')}`;
+}
+
 function turnMarkdown(turn, index, nested = false) {
   const heading = nested ? '#####' : '###';
   const section = `${heading}#`;
@@ -74,6 +86,7 @@ function turnMarkdown(turn, index, nested = false) {
     `- ${label('ended')}: ${timestamp(turn.endedAt)}`,
     `- ${label('duration')}: ${turn.durationMs} ms`,
     `- ${label('result')}: ${exportOutcome(turn.outcome)}`,
+    schemaValidationLine(turn),
     `- ${label('stepCount')}: ${turn.stepCount}`,
     `- ${label('masked')}: ${yesNo(turn.masked)}`,
     `${section} ${label('answer')}`, block(turn.result),

@@ -1812,6 +1812,7 @@ async function executeAgentTurn(goal, turn, options, request) {
     const result = await runPromise;
     const reply = redactReply(describeRunResult(result));
     turn.replayPath = reply.ok && !resumed ? result.replayPath || null : null;
+    turn.structured = reply.structured ?? null;
     if (reply.metrics) turn.metrics = reply.metrics;
     const entry = separateRun || options?.isolateConversation ? null : { goal: runGoal, result: reply.text };
     if (entry) {
@@ -1876,6 +1877,7 @@ async function executeAgentTurn(goal, turn, options, request) {
       replayPath: turn.replayPath,
       effort: options.agent.effort,
       ...(resultSchema ? { resultSchema } : {}),
+      ...(turn.structured ? { structured: turn.structured } : {}),
     });
     const { thread: savedThread, historySaveFailed } = await saveTurnToHistory(turn, {
       goal,
@@ -1997,6 +1999,8 @@ async function saveTurnToHistory(turn, { goal, isScheduled, shortcutId, turnData
         metrics: turn.runMetrics,
         model: selectedModel(),
         effort: selectedEffort(),
+        ...(turn.structured ? { structured: turn.structured } : {}),
+        ...(turn.resumeFrom?.resultSchema ? { resultSchema: turn.resumeFrom.resultSchema } : {}),
       }),
     });
     if (thread && !separateThread && historyContext.generation === chatGeneration) historyThreadId = thread.id;
@@ -2438,6 +2442,7 @@ function createAssistantTurn(forceScroll = true) {
     gifBlob: null,
     gifPreview: '',
     answerText: '',
+    structured: null,
     extractLoop: null,
     replayPath: null,
     startedAt: Date.now(),
@@ -2942,6 +2947,7 @@ function renderDoneNotice(turn, notice, message) {
 
 function renderInThreadDone(message, turn, followups, structured, notice) {
   message = secretVault.redact(message);
+  if (structured !== undefined) turn.structured = structured;
   if (turn.doneCard) {
     if (message && message !== DONE_FALLBACK_MESSAGE && message !== t('turn.doneFallback')) {
       renderAnswer(turn.doneCard, message);
