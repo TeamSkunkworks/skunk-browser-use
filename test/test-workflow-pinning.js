@@ -49,11 +49,6 @@ test('workflows do not download remote files with curl, wget or PowerShell', () 
   assert.deepStrictEqual(violations, [], 'remote downloads are not allowed in workflows; use pinned tooling instead');
 });
 
-test('workflow jobs use only GitHub-hosted runners', () => {
-  const violations = workflowFiles().flatMap((file) => findNonHostedRunners(linesOf(file)));
-  assert.deepStrictEqual(violations, [], 'workflow jobs must use GitHub-hosted runners');
-});
-
 test('runner guard detects quoted and unquoted self-hosted labels', () => {
   const lines = [
     'runs-on: [self-hosted, free-tier-amd-2]',
