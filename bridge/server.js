@@ -1562,6 +1562,26 @@ wss.on('connection', (ws) => {
           }
           if (paused && slot.get(ws) && !slot.get(ws).dead) {
             markRunPaused(ws, msg.runId || '');
+            const pausedSession = slot.get(ws);
+            if (!pausedSession.onDiscardedUsage) {
+              pausedSession.onDiscardedUsage = (lateUsage, lateRunId) => {
+                const targetRunId = lateRunId || msg.runId || '';
+                console.log(summarizeTurnMetrics(null, lateUsage, { queueMs: 0, sessionMs: 0, modelMs: 0 }));
+                devLog('late usage recorded', '', {
+                  kind: 'usage.late',
+                  runId: targetRunId,
+                  usage: lateUsage,
+                  toConsole: false,
+                });
+                if (ws.readyState === WebSocket.OPEN) {
+                  ws.send(JSON.stringify({
+                    type: 'late_usage',
+                    runId: targetRunId,
+                    usage: lateUsage,
+                  }));
+                }
+              };
+            }
           } else {
             unmarkRunPaused(ws, msg.runId || '');
             await closeSession(ws, slot, Boolean(msg.conversationId));

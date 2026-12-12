@@ -791,6 +791,7 @@ export class AgySession extends AgentSession {
     this.reasoningChunks = [];
     this.waiters = [];
     this.discardedResults = 0;
+    this.discardedUsageQueue = [];
   }
 
   get transportIdentity() {
@@ -1031,6 +1032,11 @@ export class AgySession extends AgentSession {
       const reasoning = this.reasoningChunks.splice(0).join('\n').trim();
       if (this.discardedResults > 0) {
         this.discardedResults -= 1;
+        const usage = this.readTurnUsage(event);
+        const entry = this.discardedUsageQueue.shift();
+        if (usage) {
+          this.onDiscardedUsage?.(usage, entry?.runId ?? this.runId);
+        }
       } else {
         const waiter = this.dead
           ? this.waiters.find((pending) => !pending.drainedResult)
@@ -1053,9 +1059,11 @@ export class AgySession extends AgentSession {
 
   rejectWaiters(err) {
     this.discardedResults = 0;
+    this.discardedUsageQueue = [];
     const pending = this.waiters.splice(0);
     for (const waiter of pending) waiter.reject(err, false);
     this.discardedResults = 0;
+    this.discardedUsageQueue = [];
   }
 
   waitForResult(signal) {
@@ -1091,7 +1099,10 @@ export class AgySession extends AgentSession {
           if (signal && onAbort) signal.removeEventListener('abort', onAbort);
           const idx = this.waiters.indexOf(waiter);
           if (idx !== -1) this.waiters.splice(idx, 1);
-          if (discard) this.discardedResults += 1;
+          if (discard) {
+            this.discardedResults += 1;
+            this.discardedUsageQueue.push({ runId: this.runId });
+          }
           reject(err);
         },
       };
