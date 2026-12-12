@@ -20,6 +20,7 @@ export function buildFocusAndSelectScript(ref, append = false, preTypeToken = ''
     el.focus();
     blocked = createInteractionScope()(el);
     if (blocked) return { ok: false, reason: 'interaction_blocked', detail: blocked };
+    if (el.readOnly || el.getAttribute?.('aria-readonly') === 'true' || controlDisabled(el)) return { ok: false, reason: 'not_editable' };
     if (el.getRootNode().activeElement !== el) return { ok: false, reason: 'not_focusable' };
     const previousValue = 'value' in el ? String(el.value || '') : (el.textContent || '');
     const previousEditorText = ${append === true} && el.isContentEditable ? el.innerText : undefined;
@@ -105,8 +106,9 @@ function shownValueSource(secretInput) {
 function setTextValueSource(secretMarker) {
   return `${shownValueSource(secretMarker)}
     ${expectedStoredValueSource()}
+    ${controlDisabled.toString()}
     function setElementTextValue(el, text) {
-      if (el.readOnly || el.getAttribute?.('aria-readonly') === 'true' || el.matches(':disabled')) return false;
+      if (el.readOnly || el.getAttribute?.('aria-readonly') === 'true' || controlDisabled(el)) return false;
       if (!el.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, composed: true, cancelable: true, data: text, inputType: text ? 'insertText' : 'deleteContentBackward' }))) return false;
       if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
         text = el.maxLength >= 0 ? clipText(text, el.maxLength) : text;

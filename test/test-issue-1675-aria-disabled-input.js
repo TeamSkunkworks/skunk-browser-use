@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildFocusAndSelectScript, buildFormInputScript } from '../extension/agent/page-scripts/input.js';
+import { buildCommitValueScript, buildFocusAndSelectScript, buildFormInputScript } from '../extension/agent/page-scripts/input.js';
 import { buildFindSearchScript } from '../extension/agent/page-scripts/read.js';
 
 function makeNode({ tagName = 'INPUT', attrs = {}, parentElement = null, type = 'text', value = '' } = {}) {
@@ -19,6 +19,9 @@ function makeNode({ tagName = 'INPUT', attrs = {}, parentElement = null, type = 
     parentElement,
     getAttribute(name) {
       return attrMap.has(name) ? attrMap.get(name) : null;
+    },
+    hasAttribute(name) {
+      return attrMap.has(name);
     },
     matches() {
       return false;
@@ -40,6 +43,7 @@ function makeNode({ tagName = 'INPUT', attrs = {}, parentElement = null, type = 
   const doc = {
     activeElement: null,
     defaultView: { getSelection: () => null, getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }) },
+    createElement: () => ({ value: '', type: '', setAttribute() {} }),
     querySelector: () => node,
     querySelectorAll: () => [],
   };
@@ -69,6 +73,27 @@ test('조상 aria-disabled=true 그룹 안의 입력칸은 focus/type 준비 단
   const result = runScript(buildFocusAndSelectScript('1'), { doc, node });
   assert.deepEqual(result, { ok: false, reason: 'not_editable' });
   assert.equal(node.focused, false);
+});
+
+test('focus 핸들러가 조상에 aria-disabled=true를 설정하면 type 준비 단계에서 not_editable로 거부된다', () => {
+  let disabled = false;
+  const group = makeNode({ tagName: 'DIV' }).node;
+  group.getAttribute = (name) => (disabled && name === 'aria-disabled' ? 'true' : null);
+  const { node, doc } = makeNode({ tagName: 'INPUT', parentElement: group });
+  node.focus = () => {
+    disabled = true;
+    doc.activeElement = node;
+  };
+  const result = runScript(buildFocusAndSelectScript('1'), { doc, node });
+  assert.deepEqual(result, { ok: false, reason: 'not_editable' });
+});
+
+test('조상 aria-disabled=true 그룹 안의 입력칸은 직접 대입 경로에서도 not_editable로 거부된다', async () => {
+  const group = makeNode({ tagName: 'DIV', attrs: { 'aria-disabled': 'true' } }).node;
+  const { node, doc } = makeNode({ tagName: 'INPUT', parentElement: group, value: 'before' });
+  const result = await runScript(buildCommitValueScript('1', 'after'), { doc, node });
+  assert.deepEqual(result, { ok: false, reason: 'not_editable' });
+  assert.equal(node.value, 'before');
 });
 
 test('조상 aria-disabled=true 그룹 안의 입력칸·select·checkbox는 form_input에서 not_editable로 거부된다', async () => {
