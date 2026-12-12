@@ -97,7 +97,7 @@
           <textarea id="promptInput" class="composer-input" rows="1" aria-autocomplete="list" aria-describedby="slashPopupStatus" placeholder="무엇이든 시켜보세요  ·  / 로 단축키" data-i18n-placeholder="composer.promptPlaceholder"></textarea>
         </div>
         <div id="slashPopupStatus" class="sr-only" role="status" data-i18n="slash.listClosed">저장된 단축키 목록 닫힘</div>
-        <div class="allowed-hosts-row hidden" id="allowedHostsRow">
+        <div class="allowed-hosts-row" id="allowedHostsRow">
           <label class="sr-only" for="allowedHostsInput" data-i18n="hosts.label">이번 실행 허용 호스트</label>
           <input type="text" id="allowedHostsInput" data-i18n-placeholder="hosts.placeholder" class="allowed-hosts-input" placeholder="이번 실행 허용 호스트 (선택, 예: example.com)" autocomplete="off" spellcheck="false">
         </div>
@@ -151,7 +151,7 @@
 
       <p class="dock-note">
         <svg class="i" width="12" height="12" viewBox="0 0 24 24" aria-hidden="true"><path d="M13 3L5.5 13H11l-1 8 7.5-10H12z"/></svg>
-        <span id="dockNoteText" data-i18n="dock.note">확인 없이 바로 실행됩니다</span>
+        <span id="dockNoteText" data-i18n="dock.confirm">위험 동작 전 확인이 켜져 있습니다</span>
       </p>
     </footer>
 
@@ -320,7 +320,7 @@
                 <label class="row-label" for="drawerConfirmRiskyActionsToggle" data-i18n="risk.setting">위험 동작 전 확인</label>
                 <span class="row-hint" data-i18n="risk.hint">새 출처 이동, 결제·신원 입력, 결제·삭제·발송·전송 클릭, 파일 업로드, 기존 탭 닫기 전에 확인합니다</span>
               </div>
-              <input type="checkbox" id="drawerConfirmRiskyActionsToggle" class="switch" role="switch">
+              <input type="checkbox" id="drawerConfirmRiskyActionsToggle" class="switch" role="switch" checked>
             </div>
             <div class="row">
               <div class="row-text">
