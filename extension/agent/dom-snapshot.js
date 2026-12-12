@@ -1588,7 +1588,35 @@ export function controlDisabled(el) {
   try {
     if (typeof el.matches === 'function' && el.matches(':disabled')) return true;
   } catch {}
-  return Boolean(el.disabled) || (typeof el.getAttribute === 'function' && el.getAttribute('aria-disabled') === 'true');
+  if (Boolean(el.disabled)) return true;
+  const seen = new Set();
+  for (let node = el; node && !seen.has(node);) {
+    seen.add(node);
+    let value = null;
+    try {
+      value = typeof node.getAttribute === 'function' ? node.getAttribute('aria-disabled') : null;
+    } catch {}
+    if (value === 'true') return true;
+    if (value === 'false') return false;
+    try {
+      node = node.assignedSlot
+        || node.parentElement
+        || (node.parentNode && typeof node.parentNode.getAttribute === 'function' ? node.parentNode : null)
+        || node.getRootNode?.()?.host
+        || node.parentNode?.host
+        || null;
+    } catch {
+      break;
+    }
+  }
+  try {
+    if (typeof el.closest === 'function') {
+      const nearest = el.closest('[aria-disabled]');
+      if (nearest) return typeof nearest.getAttribute === 'function' && nearest.getAttribute('aria-disabled') === 'true';
+      return Boolean(el.closest('[aria-disabled="true"]'));
+    }
+  } catch {}
+  return false;
 }
 
 export function iconAltTextOf(el, ancestorClipOf) {
