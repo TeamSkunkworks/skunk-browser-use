@@ -375,7 +375,7 @@ test('file-only body downloads follow read cursors without sending body text to 
   });
 
   assert.equal(result.success, true);
-  assert.equal(cdp.savedDownloads.length, 1);
+  assert.equal(cdp.savedDownloads.length, 1, JSON.stringify(bridge.queries[2].lastResults[0]));
   assert.equal(cdp.savedDownloads[0].content, body);
   assert.equal(cdp.executedActions.filter(({ type }) => type === 'read').length, Math.ceil(body.length / pageSize));
   assert.match(bridge.queries[1].lastResults[0].detail, /characters=33 pages=5 complete=true partial=false saved=true/);
@@ -493,6 +493,40 @@ test('file-only exports still refuse when any secret value is registered', async
   assert.equal(cdp.savedDownloads.length, 0);
   assert.equal(bridge.queries[1].lastResults.some(({ detail }) => String(detail || '').includes(secret)), false);
   assert.doesNotMatch(JSON.stringify(bridge.queries), /private-export-secret-1485/);
+});
+
+test('save_download rejects cached extraction when document id changes at the same URL (#1526)', async () => {
+  const tabId = 1526;
+  setupMockChrome([{ id: tabId, url: 'https://example.com/report', title: 'Report' }]);
+  const cdp = new MockCdpController();
+  let currentDocId = 'doc-1';
+  cdp.savedDownloads = [];
+  cdp.readMainDocument = async () => ({ id: currentDocId, url: 'https://example.com/report' });
+  cdp.readText = async () => ({
+    ok: true,
+    detail: 'source=page offset=0 length=11 end\nhello world',
+    download: { text: 'hello world', nextCursor: '', exact: true },
+  });
+  cdp.saveDownload = async (_tabId, params) => {
+    cdp.savedDownloads.push(params);
+    currentDocId = 'doc-2';
+    return { ok: true, detail: 'completed' };
+  };
+  const bridge = new MockBridgeClient([
+    { action: 'read', reason: 'Read report body' },
+    { action: 'save_download', source: 'read', format: 'md', filename: 'same-doc.md', reason: 'Save from same document' },
+    { action: 'save_download', source: 'read', format: 'md', filename: 'new-doc.md', reason: 'Save after document reload' },
+    { action: 'done', message: 'Finished' },
+  ]);
+  await new AgentLoop({ cdpController: cdp }).start({
+    goal: 'Read and save report',
+    targetTabId: tabId,
+    bridgeClient: bridge,
+  });
+
+  assert.equal(cdp.savedDownloads.length, 1, JSON.stringify(bridge.queries[2]?.lastResults));
+  assert.equal(cdp.savedDownloads[0].filename, 'same-doc.md');
+  assert.match(bridge.queries[3].lastResults[0].detail, /no_source_result|page changed since extraction/);
 });
 
 test('read results can be recalled after session re-anchoring without rereading pages', async () => {
