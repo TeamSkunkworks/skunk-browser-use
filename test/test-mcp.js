@@ -32,6 +32,7 @@ import {
 } from '../bridge/mcp-protocol.js';
 import {
   formatHistoryList,
+  formatHistoryThread,
   formatRunResult,
   formatShortcutList,
   formatObservation,
@@ -487,6 +488,189 @@ test('panel MCP handler stays inside the narrow tools and browser scope', async 
   assert.equal(Object.hasOwn(observation, 'screenshot'), false);
   assert.equal(JSON.stringify(observation).includes('secret'), false);
   assert.equal(JSON.stringify(observation).includes('raw-image'), false);
+});
+
+test('history detail pages through a full thread within the cap without changing it', () => {
+  const thread = {
+    id: 'h_123_full',
+    goal: '꽉 찬 기록',
+    scheduled: false,
+    turns: Array.from({ length: 20 }, (_, t) => ({
+      goal: `목표 ${t}`,
+      startedAt: 1000 + t,
+      endedAt: 2000 + t,
+      outcome: 'done',
+      label: '',
+      result: `결과 ${t} ${'r'.repeat(3900)}`,
+      stepCount: 100,
+      steps: Array.from({ length: 100 }, (_, s) => ({
+        step: s + 1,
+        action: `행동 ${t}-${s} ${'a'.repeat(280)}`,
+        reason: `이유 ${t}-${s} ${'b'.repeat(580)}`,
+        status: 'done',
+      })),
+    })),
+  };
+  const snapshot = JSON.stringify(thread);
+  const freeze = (value) => {
+    if (value && typeof value === 'object') {
+      for (const child of Object.values(value)) freeze(child);
+      Object.freeze(value);
+    }
+    return value;
+  };
+  freeze(thread);
+
+  const first = formatHistoryThread(thread);
+  assert.ok(JSON.stringify(first).length <= 8000);
+  assert.equal(first.pagination.totalTurns, 20);
+  assert.equal(first.pagination.totalSteps, 2000);
+  assert.equal(first.pagination.truncated, true);
+  assert.ok(first.pagination.nextCursor);
+  assert.ok(first.pagination.remainingSteps > 0);
+  assert.ok(first.pagination.remainingTurns > 0);
+
+  const collected = [];
+  const coveredTurns = new Set();
+  let cursor;
+  let pages = 0;
+  do {
+    const page = formatHistoryThread(thread, { cursor, maxLength: 20000 });
+    assert.ok(page);
+    pages += 1;
+    assert.ok(JSON.stringify(page).length <= 20000);
+    assert.equal(page.pagination.totalTurns, 20);
+    assert.equal(page.pagination.totalSteps, 2000);
+    assert.equal(page.pagination.truncated, Boolean(page.pagination.nextCursor));
+    for (let t = page.pagination.startTurn; t < page.pagination.endTurn; t += 1) coveredTurns.add(t);
+    for (const turn of page.turns) {
+      for (const step of turn.steps) collected.push(step.action);
+    }
+    cursor = page.pagination.nextCursor;
+    assert.ok(pages < 500);
+  } while (cursor);
+  assert.ok(pages > 1);
+  assert.equal(coveredTurns.size, 20);
+  const expected = thread.turns.flatMap((turn) => turn.steps.map((step) => step.action));
+  assert.deepEqual(collected, expected);
+  assert.equal(JSON.stringify(thread), snapshot);
+});
+
+test('history detail keeps zero-step turns and splits a turn across pages', async () => {
+  const step = (name) => ({ step: name, action: `${name} ${'a'.repeat(300)}`, reason: `${name} ${'b'.repeat(600)}`, status: 'done' });
+  const thread = {
+    id: 'h_456_detail',
+    goal: '세부 확인',
+    scheduled: false,
+    turns: [
+      { goal: '빈 턴 앞', startedAt: 1, endedAt: 2, outcome: 'done', label: '', result: `빈 앞 ${'r'.repeat(900)}`, stepCount: 0, steps: [] },
+      { goal: '본 턴', startedAt: 3, endedAt: 4, outcome: 'done', label: '', result: '본 결과', stepCount: 3, steps: [step('s1'), step('s2'), step('s3')] },
+      { goal: '빈 턴 뒤', startedAt: 5, endedAt: 6, outcome: 'done', label: '', result: `빈 뒤 ${'r'.repeat(900)}`, stepCount: 0, steps: [] },
+      { goal: '마지막 턴', startedAt: 7, endedAt: 8, outcome: 'done', label: '', result: '마지막 결과', stepCount: 2, steps: [step('s4'), step('s5')] },
+    ],
+  };
+  const snapshot = JSON.stringify(thread);
+  const collected = [];
+  const seenTurnStarts = new Set();
+  let cursor;
+  let pages = 0;
+  do {
+    const page = formatHistoryThread(thread, { cursor, maxLength: 2000 });
+    assert.ok(page);
+    pages += 1;
+    assert.ok(JSON.stringify(page).length <= 2000, JSON.stringify(page).length);
+    assert.equal(page.pagination.clipped, false);
+    assert.equal(page.pagination.returnedSteps, page.pagination.endStep - page.pagination.startStep);
+    for (const turn of page.turns) {
+      seenTurnStarts.add(turn.startedAt);
+      collected.push(...turn.steps.map((item) => item.action));
+    }
+    cursor = page.pagination.nextCursor;
+    assert.ok(pages < 20);
+  } while (cursor);
+  assert.ok(pages > 1);
+  assert.deepEqual(collected, [step('s1').action, step('s2').action, step('s3').action, step('s4').action, step('s5').action]);
+  assert.deepEqual([...seenTurnStarts].sort((a, b) => a - b), [1, 3, 5, 7]);
+  assert.equal(JSON.stringify(thread), snapshot);
+
+  const handler = await handleMcpPanelRequest({ tool: 'get_run_history', args: { threadId: 'h_456_detail', maxLength: 2000 } }, {
+    notify() {},
+    getThread: async () => thread,
+    listHistory: async () => [],
+  });
+  assert.equal(handler.ok, true);
+  assert.ok(handler.result.pagination.nextCursor);
+  assert.equal(JSON.stringify(thread), snapshot);
+});
+
+test('history detail rejects malformed and stale cursors', async () => {
+  const thread = {
+    id: 'h_789_stale',
+    goal: '커서 확인',
+    scheduled: false,
+    turns: [{
+      goal: '턴', startedAt: 1, endedAt: 2, outcome: 'done', label: '', result: '결과', stepCount: 2,
+      steps: [
+        { step: 1, action: `첫째 ${'a'.repeat(300)}`, reason: `이유 1 ${'b'.repeat(600)}`, status: 'done' },
+        { step: 2, action: `둘째 ${'a'.repeat(300)}`, reason: `이유 2 ${'b'.repeat(600)}`, status: 'done' },
+      ],
+    }],
+  };
+  assert.equal(formatHistoryThread(thread, { cursor: 'bogus' }), null);
+  assert.equal(formatHistoryThread(thread, { cursor: '0.1.zzzzzzzz' }), null);
+  assert.equal(formatHistoryThread(thread, { cursor: '9.0.abcdef12' }), null);
+
+  const first = formatHistoryThread(thread, { maxLength: 1000 });
+  assert.equal(first.pagination.clipped, true);
+  assert.ok(JSON.stringify(first).length <= 1000);
+  const cursor = first.pagination.nextCursor;
+  assert.ok(cursor);
+  const changed = structuredClone(thread);
+  changed.turns[0].steps[0].reason = '바뀐 이유';
+  assert.equal(formatHistoryThread(changed, { cursor }), null);
+
+  const refused = await handleMcpPanelRequest({ tool: 'get_run_history', args: { threadId: 'h_789_stale', cursor: 'bogus' } }, {
+    notify() {},
+    getThread: async () => thread,
+    listHistory: async () => [],
+  });
+  assert.equal(refused.ok, false);
+  assert.match(refused.error, /cursor/);
+});
+
+test('MCP history detail arguments validate cursor, maxLength, and list limit separately', async () => {
+  const schema = MCP_TOOLS.find((tool) => tool.name === 'get_run_history').inputSchema.properties;
+  assert.equal(schema.limit.minimum, 1);
+  assert.equal(schema.limit.maximum, 20);
+  assert.match(schema.limit.description, /목록/);
+  assert.match(schema.limit.description, /상세/);
+  assert.equal(schema.maxLength.minimum, 1000);
+  assert.equal(schema.maxLength.maximum, 20000);
+  assert.ok(schema.cursor);
+
+  assert.deepEqual(validateToolArguments('get_run_history', { cursor: null, maxLength: null }), { ok: true, args: {} });
+  assert.deepEqual(
+    validateToolArguments('get_run_history', { threadId: 'h_1_abc', cursor: '0.1.abcdef12', maxLength: 8000 }),
+    { ok: true, args: { threadId: 'h_1_abc', cursor: '0.1.abcdef12', maxLength: 8000 } },
+  );
+  assert.equal(validateToolArguments('get_run_history', { cursor: 'bogus' }).ok, false);
+  assert.equal(validateToolArguments('get_run_history', { cursor: 12 }).ok, false);
+  assert.equal(validateToolArguments('get_run_history', { maxLength: 999 }).ok, false);
+  assert.equal(validateToolArguments('get_run_history', { maxLength: 20001 }).ok, false);
+  assert.equal(validateToolArguments('get_run_history', { maxLength: 8000.5 }).ok, false);
+
+  let forwarded;
+  const response = await handleMcpRpc({
+    jsonrpc: '2.0', id: 1, method: 'tools/call',
+    params: { name: 'get_run_history', arguments: { threadId: 'h_1_abc', cursor: '0.1.abcdef12', maxLength: 8000 } },
+  }, {
+    callTool: async (name, args) => {
+      forwarded = [name, args];
+      return { ok: true, result: { turns: [] } };
+    },
+  });
+  assert.equal(response.result.isError, false);
+  assert.deepEqual(forwarded, ['get_run_history', { threadId: 'h_1_abc', cursor: '0.1.abcdef12', maxLength: 8000 }]);
 });
 
 test('panel run results carry a machine-readable outcome through the actual conversion', () => {
