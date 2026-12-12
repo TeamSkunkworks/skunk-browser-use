@@ -1,6 +1,6 @@
 import { normalizeMcpAllowedHosts } from '../extension/mcp-policy.js';
 import { validateResultSchema } from '../extension/agent/result-schema.js';
-import { HISTORY_LIMIT_DEFAULT, HISTORY_LIMIT_MAX, rpcError } from '../extension/mcp-shared.js';
+import { HISTORY_DETAIL_MAX_LENGTH_DEFAULT, HISTORY_DETAIL_MAX_LENGTH_MAX, HISTORY_DETAIL_MAX_LENGTH_MIN, HISTORY_LIMIT_DEFAULT, HISTORY_LIMIT_MAX, rpcError } from '../extension/mcp-shared.js';
 
 export const MCP_PROTOCOL_VERSIONS = Object.freeze(['2024-11-05', '2025-03-26', '2025-06-18']);
 export const MCP_SERVER_NAME = 'agy-browser-use';
@@ -71,13 +71,15 @@ export const MCP_TOOLS = Object.freeze([
   },
   {
     name: 'get_run_history',
-    description: '사이드 패널에 저장된 실행 기록을 조회합니다. 실행을 시작하지 않고 실행 잠금을 잡지 않습니다. 저장된 값은 이미 마스킹된 기록입니다.',
+    description: '사이드 패널에 저장된 실행 기록을 조회합니다. 실행을 시작하지 않고 실행 잠금을 잡지 않습니다. 저장된 값은 이미 마스킹된 기록입니다. threadId로 연 상세는 한 번에 일부만 돌려주며 pagination.nextCursor를 cursor로 넘겨 나머지를 이어서 읽습니다.',
     inputSchema: {
       type: 'object',
       properties: {
         query: { type: 'string', description: '목표 텍스트 검색어. 비우면 최근 기록입니다.' },
         threadId: { type: 'string', description: '한 대화의 id. 있으면 query보다 우선합니다.' },
-        limit: { type: 'integer', minimum: 1, maximum: HISTORY_LIMIT_MAX, description: `목록 개수. 1에서 ${HISTORY_LIMIT_MAX}, 기본 ${HISTORY_LIMIT_DEFAULT}.` },
+        limit: { type: 'integer', minimum: 1, maximum: HISTORY_LIMIT_MAX, description: `목록에서 돌려줄 대화 개수. 1에서 ${HISTORY_LIMIT_MAX}, 기본 ${HISTORY_LIMIT_DEFAULT}. 상세 조회에서는 무시합니다.` },
+        cursor: { type: 'string', description: '상세 조회 이어 읽기 커서. 앞 응답 pagination.nextCursor를 그대로 넣습니다. 없으면 첫 페이지입니다. threadId가 있을 때만 적용합니다.' },
+        maxLength: { type: 'integer', minimum: HISTORY_DETAIL_MAX_LENGTH_MIN, maximum: HISTORY_DETAIL_MAX_LENGTH_MAX, description: `상세 응답 한 페이지의 최대 글자 수. ${HISTORY_DETAIL_MAX_LENGTH_MIN}에서 ${HISTORY_DETAIL_MAX_LENGTH_MAX}, 기본 ${HISTORY_DETAIL_MAX_LENGTH_DEFAULT}. threadId가 있을 때만 적용합니다.` },
       },
       additionalProperties: false,
     },
@@ -203,6 +205,25 @@ export function validateToolArguments(name, args) {
         return { ok: false, error: `limit는 1에서 ${HISTORY_LIMIT_MAX} 사이의 정수여야 합니다.` };
       }
       next.limit = limit;
+    }
+    if (args.cursor != null) {
+      if (typeof args.cursor !== 'string') {
+        return { ok: false, error: 'cursor 형식이 올바르지 않습니다.' };
+      }
+      const cursor = args.cursor.trim();
+      if (cursor) {
+        if (!/^\d{1,10}\.\d{1,10}\.[0-9a-f]{8}$/.test(cursor)) {
+          return { ok: false, error: 'cursor 형식이 올바르지 않습니다.' };
+        }
+        next.cursor = cursor;
+      }
+    }
+    if (args.maxLength != null) {
+      const maxLength = args.maxLength;
+      if (!Number.isInteger(maxLength) || maxLength < HISTORY_DETAIL_MAX_LENGTH_MIN || maxLength > HISTORY_DETAIL_MAX_LENGTH_MAX) {
+        return { ok: false, error: `maxLength는 ${HISTORY_DETAIL_MAX_LENGTH_MIN}에서 ${HISTORY_DETAIL_MAX_LENGTH_MAX} 사이의 정수여야 합니다.` };
+      }
+      next.maxLength = maxLength;
     }
     return { ok: true, args: next };
   }

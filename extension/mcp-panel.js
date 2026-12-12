@@ -1,8 +1,8 @@
 import { formatObservationLines } from './agent/dom-snapshot.js';
-import { clipAppendEllipsis, publicPageUrl } from './agent/page-tools.js';
+import { clampInt, clipAppendEllipsis, publicPageUrl, textDigest } from './agent/page-tools.js';
 import { t } from './i18n.js';
 import { searchThreads } from './run-history.js';
-import { historyLimit } from './mcp-shared.js';
+import { HISTORY_DETAIL_MAX_LENGTH_DEFAULT, HISTORY_DETAIL_MAX_LENGTH_MAX, HISTORY_DETAIL_MAX_LENGTH_MIN, historyLimit } from './mcp-shared.js';
 import { DEFAULT_EXEC_SCOPE } from './agent/exec-scope.js';
 import { normalizeMcpAllowedHosts } from './mcp-policy.js';
 import { validateResultSchema } from './agent/result-schema.js';
@@ -195,29 +195,157 @@ export function formatHistoryList(entries, { query = '', limit } = {}) {
   };
 }
 
-export function formatHistoryThread(thread) {
+function parseHistoryCursor(cursor) {
+  if (cursor == null || cursor === '') return { turnIndex: 0, stepIndex: 0, digest: '' };
+  const parsed = /^(\d{1,10})\.(\d{1,10})\.([0-9a-f]{8})$/.exec(String(cursor).trim());
+  if (!parsed) return null;
+  const turnIndex = Number(parsed[1]);
+  const stepIndex = Number(parsed[2]);
+  if (!Number.isSafeInteger(turnIndex) || !Number.isSafeInteger(stepIndex)) return null;
+  return { turnIndex, stepIndex, digest: parsed[3] };
+}
+
+export function formatHistoryThread(thread, { cursor, maxLength } = {}) {
   if (!thread) return null;
   const turns = Array.isArray(thread.turns) ? thread.turns : [];
-  return {
-    id: thread.id || '',
-    goal: thread.goal || '',
-    scheduled: Boolean(thread.scheduled),
-    turns: turns.map((turn) => ({
-      goal: turn.goal || '',
-      startedAt: Number(turn.startedAt) || 0,
-      endedAt: Number(turn.endedAt) || 0,
-      outcome: turn.outcome || '',
-      label: turn.label || '',
-      result: turn.result || '',
-      stepCount: Number(turn.stepCount) || 0,
-      steps: (Array.isArray(turn.steps) ? turn.steps : []).map((step) => ({
-        step: step.step,
-        action: step.action || '',
-        reason: step.reason || '',
-        status: step.status || '',
-      })),
+  const normalizedTurns = turns.map((turn) => ({
+    goal: turn.goal || '',
+    startedAt: Number(turn.startedAt) || 0,
+    endedAt: Number(turn.endedAt) || 0,
+    outcome: turn.outcome || '',
+    label: turn.label || '',
+    result: turn.result || '',
+    stepCount: Number(turn.stepCount) || 0,
+    steps: (Array.isArray(turn.steps) ? turn.steps : []).map((step) => ({
+      step: step.step,
+      action: step.action || '',
+      reason: step.reason || '',
+      status: step.status || '',
     })),
+  }));
+  const parsed = parseHistoryCursor(cursor);
+  if (!parsed) return null;
+  const digest = textDigest(JSON.stringify(normalizedTurns));
+  if (parsed.digest && parsed.digest !== digest) return null;
+  const totalTurns = normalizedTurns.length;
+  const stepOffsets = [0];
+  for (const turn of normalizedTurns) stepOffsets.push(stepOffsets.at(-1) + turn.steps.length);
+  const totalSteps = stepOffsets.at(-1);
+  if (parsed.turnIndex > totalTurns) return null;
+  if (parsed.turnIndex === totalTurns) {
+    if (parsed.stepIndex !== 0) return null;
+  } else {
+    const startTurn = normalizedTurns[parsed.turnIndex];
+    if (parsed.stepIndex > startTurn.steps.length) return null;
+    if (parsed.stepIndex === startTurn.steps.length && startTurn.steps.length > 0) return null;
+  }
+  const budget = clampInt(maxLength, HISTORY_DETAIL_MAX_LENGTH_MIN, HISTORY_DETAIL_MAX_LENGTH_MAX, HISTORY_DETAIL_MAX_LENGTH_DEFAULT);
+  const serializedLength = (value) => JSON.stringify(value, null, 2).length;
+  const buildResult = (pageTurns, next) => {
+    const startStep = stepOffsets[parsed.turnIndex] + parsed.stepIndex;
+    const endStep = next ? stepOffsets[next.turnIndex] + next.stepIndex : totalSteps;
+    const endTurn = !pageTurns.length ? parsed.turnIndex : next ? (next.stepIndex > 0 ? next.turnIndex + 1 : next.turnIndex) : totalTurns;
+    return {
+      id: thread.id || '',
+      goal: thread.goal || '',
+      scheduled: Boolean(thread.scheduled),
+      turns: pageTurns,
+      pagination: {
+        totalTurns,
+        totalSteps,
+        startTurn: parsed.turnIndex,
+        endTurn,
+        startStep,
+        endStep,
+        returnedSteps: endStep - startStep,
+        remainingTurns: next ? totalTurns - next.turnIndex : 0,
+        remainingSteps: totalSteps - endStep,
+        nextCursor: next ? `${next.turnIndex}.${next.stepIndex}.${digest}` : null,
+        truncated: Boolean(next),
+        clipped: false,
+      },
+    };
   };
+  const pageTurns = [];
+  let next = null;
+  let finished = false;
+  for (let turnIndex = parsed.turnIndex; turnIndex < totalTurns && !finished; turnIndex += 1) {
+    const turn = normalizedTurns[turnIndex];
+    const firstStep = turnIndex === parsed.turnIndex ? parsed.stepIndex : 0;
+    const pageTurn = { ...turn, steps: [] };
+    pageTurns.push(pageTurn);
+    if (firstStep >= turn.steps.length) {
+      const candidateNext = turnIndex + 1 < totalTurns ? { turnIndex: turnIndex + 1, stepIndex: 0 } : null;
+      if (pageTurns.length > 1 && serializedLength(buildResult(pageTurns, candidateNext)) > budget) {
+        pageTurns.pop();
+        next = { turnIndex, stepIndex: 0 };
+        finished = true;
+      } else {
+        next = candidateNext;
+        finished = !next;
+      }
+      continue;
+    }
+    for (let stepIndex = firstStep; stepIndex < turn.steps.length; stepIndex += 1) {
+      pageTurn.steps.push(turn.steps[stepIndex]);
+      const candidateNext = stepIndex + 1 < turn.steps.length
+        ? { turnIndex, stepIndex: stepIndex + 1 }
+        : turnIndex + 1 < totalTurns ? { turnIndex: turnIndex + 1, stepIndex: 0 } : null;
+      if (serializedLength(buildResult(pageTurns, candidateNext)) <= budget) {
+        next = candidateNext;
+        continue;
+      }
+      pageTurn.steps.pop();
+      if (pageTurns.length > 1 || pageTurn.steps.length > 0) {
+        if (!pageTurn.steps.length) pageTurns.pop();
+        next = { turnIndex, stepIndex: firstStep + pageTurn.steps.length };
+        finished = true;
+        break;
+      }
+      pageTurn.steps.push(turn.steps[stepIndex]);
+      next = candidateNext;
+      finished = true;
+      break;
+    }
+  }
+  let result = buildResult(pageTurns, next);
+  while (serializedLength(result) > budget) {
+    const pageStepCount = pageTurns.reduce((sum, pageTurn) => sum + pageTurn.steps.length, 0);
+    if (pageStepCount > 1) {
+      const pageTurnIndex = pageTurns.findLastIndex((pageTurn) => pageTurn.steps.length > 0);
+      const turnIndex = parsed.turnIndex + pageTurnIndex;
+      const firstStep = turnIndex === parsed.turnIndex ? parsed.stepIndex : 0;
+      const poppedStepIndex = firstStep + pageTurns[pageTurnIndex].steps.length - 1;
+      pageTurns[pageTurnIndex].steps.pop();
+      pageTurns.length = pageTurns[pageTurnIndex].steps.length ? pageTurns.length : pageTurnIndex;
+      next = { turnIndex, stepIndex: poppedStepIndex };
+    } else if (pageStepCount === 0 && pageTurns.length > 1) {
+      next = { turnIndex: parsed.turnIndex + pageTurns.length - 1, stepIndex: 0 };
+      pageTurns.pop();
+    } else {
+      break;
+    }
+    result = buildResult(pageTurns, next);
+  }
+  let textClipped = false;
+  while (serializedLength(result) > budget) {
+    const overflow = serializedLength(result) - budget;
+    const fields = [[result, 'goal', 2]];
+    for (const pageTurn of result.turns) {
+      fields.push([pageTurn, 'result', 0], [pageTurn, 'goal', 1]);
+      for (const step of pageTurn.steps) fields.push([step, 'reason', 3], [step, 'action', 4]);
+    }
+    const target = fields
+      .filter(([owner, key]) => String(owner[key] || '').length > 1)
+      .sort((a, b) => a[2] - b[2] || String(b[0][b[1]]).length - String(a[0][a[1]]).length)[0];
+    if (!target) break;
+    const [owner, key] = target;
+    const value = String(owner[key]);
+    owner[key] = clipAppendEllipsis(value, Math.max(0, value.length - overflow - 1));
+    textClipped = true;
+  }
+  result.pagination.clipped = textClipped;
+  return result;
 }
 
 export function formatObservation(snapshot) {
@@ -299,7 +427,9 @@ export async function handleMcpPanelRequest(msg, deps) {
     if (args.threadId) {
       const thread = await deps.getThread(args.threadId);
       if (!thread) return { ok: false, error: t('mcp.error.threadNotFound') };
-      return { ok: true, result: formatHistoryThread(thread) };
+      const result = formatHistoryThread(thread, args);
+      if (!result) return { ok: false, error: t('mcp.error.invalidHistoryCursor') };
+      return { ok: true, result };
     }
     const entries = await deps.listHistory();
     return { ok: true, result: formatHistoryList(entries, args) };
