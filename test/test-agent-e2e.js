@@ -3422,6 +3422,132 @@ for (const race of ['snapshot', 'screenshot', 'same-url screenshot']) {
   });
 }
 
+for (const stage of ['snapshot', 'screenshot']) {
+  test(`document changes during ${stage} more than three times then stabilizes without stopping`, async () => {
+    const tabId = 499;
+    const startUrl = 'https://example.com/billing';
+    setupMockChrome([{ id: tabId, url: startUrl, title: 'Billing' }]);
+    const cdp = new MockCdpController();
+    const bridge = new MockBridgeClient([{ action: 'done', message: '완료' }]);
+    let document = { id: 'initial', url: startUrl };
+    let snapshots = 0;
+    let captures = 0;
+    cdp.readMainDocument = async () => document;
+    cdp.takeSnapshot = async () => {
+      snapshots++;
+      if (stage === 'snapshot' && snapshots <= 4) {
+        document = { id: `replacement-${snapshots}`, url: `${startUrl}?step=${snapshots}` };
+      }
+      return { url: document.url, visibleText: document.id, interactiveElements: [] };
+    };
+    cdp.captureModelShot = async () => {
+      captures++;
+      if (stage === 'screenshot' && captures <= 4) {
+        document = { id: `replacement-${captures}`, url: `${startUrl}?step=${captures}` };
+        return 'QUJD';
+      }
+      return 'REVG';
+    };
+    cdp.getModelShotInfo = () => null;
+    const loop = new AgentLoop({ cdpController: cdp });
+    loop.stableDocumentPollMs = 10;
+    loop.stableDocumentWaitMs = 1000;
+    const result = await loop.start({ goal: '청구서 확인', targetTabId: tabId, bridgeClient: bridge, scope: 'local-read', screenToModel: true });
+    assert.equal(result.success, true);
+    assert.equal(snapshots, 5);
+    assert.equal(bridge.queries.length, 1);
+    assert.equal(bridge.queries[0].snapshotText, 'replacement-4');
+    assert.equal(bridge.queries[0].screenshot?.data, 'REVG');
+  });
+}
+
+test('document that never stabilizes during observation still stops after three discards', async () => {
+  const tabId = 499;
+  const url = 'https://example.com/billing';
+  setupMockChrome([{ id: tabId, url, title: 'Billing' }]);
+  const cdp = new MockCdpController();
+  const bridge = new MockBridgeClient([{ action: 'done', message: '완료' }]);
+  let reads = 0;
+  let snapshots = 0;
+  cdp.readMainDocument = async () => ({ id: `document-${++reads}`, url });
+  cdp.takeSnapshot = async () => {
+    snapshots++;
+    return { url, visibleText: 'unstable', interactiveElements: [] };
+  };
+  const loop = new AgentLoop({ cdpController: cdp });
+  loop.stableDocumentPollMs = 5;
+  loop.stableDocumentWaitMs = 60;
+  await assert.rejects(
+    loop.start({ goal: '청구서 확인', targetTabId: tabId, bridgeClient: bridge }),
+    /관찰 중 문서가 계속 바뀌어 작업을 중지했습니다\./,
+  );
+  assert.equal(snapshots, 3);
+  assert.equal(bridge.queries.length, 0);
+});
+
+test('document that changes during every snapshot then stabilizes still stops after ten stabilized discards', async () => {
+  const tabId = 499;
+  const url = 'https://example.com/billing';
+  setupMockChrome([{ id: tabId, url, title: 'Billing' }]);
+  const cdp = new MockCdpController();
+  const bridge = new MockBridgeClient([{ action: 'done', message: '완료' }]);
+  let document = { id: 'initial', url };
+  let snapshots = 0;
+  cdp.readMainDocument = async () => document;
+  cdp.takeSnapshot = async () => {
+    snapshots++;
+    document = { id: `replacement-${snapshots}`, url };
+    return { url, visibleText: document.id, interactiveElements: [] };
+  };
+  const loop = new AgentLoop({ cdpController: cdp });
+  loop.stableDocumentPollMs = 5;
+  loop.stableDocumentWaitMs = 1000;
+  await assert.rejects(
+    loop.start({ goal: '청구서 확인', targetTabId: tabId, bridgeClient: bridge }),
+    /관찰 중 문서가 계속 바뀌어 작업을 중지했습니다\./,
+  );
+  assert.equal(snapshots, 10);
+  assert.equal(bridge.queries.length, 0);
+});
+
+test('document that changes during every screenshot stops when stabilized and unstable discards alternate', async () => {
+  const tabId = 499;
+  const url = 'https://example.com/billing';
+  setupMockChrome([{ id: tabId, url, title: 'Billing' }]);
+  const cdp = new MockCdpController();
+  const bridge = new MockBridgeClient([{ action: 'done', message: '완료' }]);
+  let document = { id: 'initial', url };
+  let snapshots = 0;
+  let captures = 0;
+  let waits = 0;
+  cdp.readMainDocument = async () => document;
+  cdp.takeSnapshot = async () => {
+    snapshots++;
+    return { url: document.url, visibleText: document.id, interactiveElements: [] };
+  };
+  cdp.captureModelShot = async () => {
+    captures++;
+    if (captures <= 12) {
+      document = { id: `replacement-${captures}`, url };
+      return 'QUJD';
+    }
+    return 'REVG';
+  };
+  cdp.getModelShotInfo = () => null;
+  const loop = new AgentLoop({ cdpController: cdp });
+  loop.waitForStableObservationDocument = async () => {
+    waits++;
+    return waits % 2 === 1 ? document : null;
+  };
+  await assert.rejects(
+    loop.start({ goal: '청구서 확인', targetTabId: tabId, bridgeClient: bridge, scope: 'local-read', screenToModel: true }),
+    /관찰 중 문서가 계속 바뀌어 작업을 중지했습니다\./,
+  );
+  assert.equal(snapshots, 6);
+  assert.equal(captures, 6);
+  assert.equal(bridge.queries.length, 0);
+});
+
 for (const replacement of ['form submission', 'reload during model query', 'reload before done response', 'reload during action policy check', 'reload during batch action policy check']) {
   test(`same-URL ${replacement} discards pending input and observes the replacement`, async () => {
     const tabId = 499;

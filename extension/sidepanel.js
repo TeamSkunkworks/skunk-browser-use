@@ -23,7 +23,7 @@ import { assignGifObjectUrl, revokeGifObjectUrl, revokeGifUrlsUnder } from './gi
 import { createSubmitGate, evaluateSubmitPrerequisites } from './submit-gate.js';
 import { slashQuery } from './slash-query.js';
 import { parseShortcutTemplate, resolveShortcutPrompt, resolveShortcutReplayPath, shortcutReplayInputs } from './shortcut-template.js';
-import { formatBatchRefusalReason, prepareBatchRuns, runBatchSequentially, summarizeBatchOutcome } from './shortcut-batch.js';
+import { createBatchTabTracker, formatBatchRefusalReason, prepareBatchRuns, runBatchSequentially, summarizeBatchOutcome } from './shortcut-batch.js';
 import { headerTabId } from './header-tab.js';
 import { containsSecretReference, createScheduledRunner, notifyInteractiveRunFinished, notifyScheduledRunFinished } from './scheduled-runner.js';
 import { watchTextExpression } from './scheduled-watch.js';
@@ -1563,6 +1563,7 @@ async function validateSubmitPrerequisites(goal, options, request) {
     options?.onRefused?.('no_tab');
     return false;
   }
+  options.onTargetTabResolved?.(options.targetTabId);
 
   if (options.mcpGoal) {
     const tab = await chrome.tabs.get(options.targetTabId).catch(() => null);
@@ -3659,11 +3660,14 @@ async function runBatchShortcut(item, rows, options = {}) {
   }
   const batchId = `b_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   const batchState = { cancelled: false };
-  const targetTabId = boundTabId || currentTab?.id;
+  const batchTabTracker = createBatchTabTracker({
+    onCurrentTabRemoved: () => {
+      batchState.cancelled = true;
+      if (runActive) stopAgentExecution(currentAgentLoop);
+    },
+  });
   const onBatchTabRemoved = (tabId) => {
-    if (tabId !== targetTabId && tabId !== selectedTargetTabId) return;
-    batchState.cancelled = true;
-    if (runActive) stopAgentExecution(currentAgentLoop);
+    batchTabTracker.handleTabRemoved(tabId);
   };
   let batchStartedAt = 0;
   let batchOutcome = null;
@@ -3717,54 +3721,59 @@ async function runBatchShortcut(item, rows, options = {}) {
           let reply = null;
           let savedThread = null;
           let refusedReason = null;
-          const started = await handleUserSubmit(row.prompt, {
-            note: t('slash.batchRowNote', { command: item.command, row: row.index, total: rows.length }),
-            allowedHosts,
-            ...(item.resultSchema ? { resultSchema: item.resultSchema } : {}),
-            forceNewThread: true,
-            isolateConversation: true,
-            clearViewOnStart: !rowStarted,
-            beforeBatchRowStart: async () => {
-              if (batchState.cancelled) return false;
-              if (batchThread) {
-                batchRows[i].status = 'running';
-                if (!await saveBatch(true, 'stopped')) return false;
-              }
-              return !batchState.cancelled;
-            },
-            batchMeta: {
-              batchId,
-              parentThreadId: batchThread?.id ?? null,
-              rowIndex: row.index,
-              totalRows: rows.length,
-              input: secretVault.redact(row.input),
-            },
-            onComplete: (info) => { reply = info; },
-            onRefused: (reason) => { refusedReason = reason; },
-            onSaved: (thread) => { savedThread = thread; },
-            onStarted: () => { rowStarted = true; },
-          });
-          if (!started) {
+          try {
+            const started = await handleUserSubmit(row.prompt, {
+              note: t('slash.batchRowNote', { command: item.command, row: row.index, total: rows.length }),
+              allowedHosts,
+              ...(item.resultSchema ? { resultSchema: item.resultSchema } : {}),
+              forceNewThread: true,
+              isolateConversation: true,
+              clearViewOnStart: !rowStarted,
+              beforeBatchRowStart: async () => {
+                if (batchState.cancelled) return false;
+                if (batchThread) {
+                  batchRows[i].status = 'running';
+                  if (!await saveBatch(true, 'stopped')) return false;
+                }
+                return !batchState.cancelled;
+              },
+              batchMeta: {
+                batchId,
+                parentThreadId: batchThread?.id ?? null,
+                rowIndex: row.index,
+                totalRows: rows.length,
+                input: secretVault.redact(row.input),
+              },
+              onComplete: (info) => { reply = info; },
+              onRefused: (reason) => { refusedReason = reason; },
+              onSaved: (thread) => { savedThread = thread; },
+              onStarted: () => { rowStarted = true; },
+              onTargetTabResolved: (tabId) => batchTabTracker.setCurrentTabId(tabId),
+            });
+            if (!started) {
+              return {
+                ok: false,
+                outcome: refusedReason === 'stopped' ? 'stopped' : 'error',
+                text: formatBatchRefusalReason(refusedReason, agentCliName(effectiveAgentBackend())),
+                threadId: null,
+                abortBatch: true,
+              };
+            }
+            const savedTurn = savedThread?.turns?.at(-1);
+            const tokenTotals = savedTurn?.metrics?.totals;
+            const hasTokens = Boolean(tokenTotals?.tokenReports) && Number.isFinite(tokenTotals.totalTokens);
             return {
-              ok: false,
-              outcome: refusedReason === 'stopped' ? 'stopped' : 'error',
-              text: formatBatchRefusalReason(refusedReason, agentCliName(effectiveAgentBackend())),
-              threadId: null,
-              abortBatch: true,
+              ok: Boolean(reply?.ok),
+              outcome: reply?.ok ? 'done' : (reply?.outcome || 'error'),
+              text: reply?.text || '',
+              stepCount: savedTurn?.stepCount || 0,
+              totalTokens: hasTokens ? tokenTotals.totalTokens : 0,
+              hasTokens,
+              threadId: savedThread?.id ?? null,
             };
+          } finally {
+            batchTabTracker.clearCurrentTabId();
           }
-          const savedTurn = savedThread?.turns?.at(-1);
-          const tokenTotals = savedTurn?.metrics?.totals;
-          const hasTokens = Boolean(tokenTotals?.tokenReports) && Number.isFinite(tokenTotals.totalTokens);
-          return {
-            ok: Boolean(reply?.ok),
-            outcome: reply?.ok ? 'done' : (reply?.outcome || 'error'),
-            text: reply?.text || '',
-            stepCount: savedTurn?.stepCount || 0,
-            totalTokens: hasTokens ? tokenTotals.totalTokens : 0,
-            hasTokens,
-            threadId: savedThread?.id ?? null,
-          };
         },
       }));
     } finally {

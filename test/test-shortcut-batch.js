@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { afterEach, test } from 'node:test';
 import { setLocale, t } from '../extension/i18n.js';
 import {
   MAX_BATCH_ROWS,
+  createBatchTabTracker,
   formatBatchRefusalReason,
   parseBatchRows,
   prepareBatchRuns,
@@ -266,6 +268,128 @@ test('runBatchSequentially distinguishes user stop from refusal on first or last
   assert.deepEqual(stoppedAfterDone.results.map((r) => r.status), ['done', 'cancelled', 'cancelled']);
   assert.equal(stoppedAfterDone.results[0].outcome, 'done');
   assert.equal(summarizeBatchOutcome(stoppedAfterDone.results, stoppedAfterDone.stopReason), 'stopped');
+});
+
+test('createBatchTabTracker only fires for the tracked tab until the row clears it', () => {
+  let removals = 0;
+  const tracker = createBatchTabTracker({ onCurrentTabRemoved: () => { removals += 1; } });
+
+  assert.equal(tracker.handleTabRemoved(42), false);
+  tracker.setCurrentTabId(42);
+  assert.equal(tracker.currentTabId, 42);
+  assert.equal(tracker.handleTabRemoved(999), false);
+  assert.equal(removals, 0);
+  tracker.clearCurrentTabId();
+  assert.equal(tracker.currentTabId, null);
+  assert.equal(tracker.handleTabRemoved(42), false);
+  assert.equal(removals, 0);
+
+  tracker.setCurrentTabId(42);
+  assert.equal(tracker.handleTabRemoved(42), true);
+  assert.equal(removals, 1);
+  assert.equal(tracker.currentTabId, null);
+  assert.equal(tracker.handleTabRemoved(42), false);
+  assert.equal(removals, 1);
+
+  tracker.setCurrentTabId(null);
+  assert.equal(tracker.currentTabId, null);
+  tracker.setCurrentTabId(0);
+  assert.equal(tracker.currentTabId, null);
+});
+
+test('runBatchSequentially skips remaining rows when the selected tab of the current row closes', async () => {
+  let cancelled = false;
+  let removals = 0;
+  const tracker = createBatchTabTracker({
+    onCurrentTabRemoved: () => {
+      removals += 1;
+      cancelled = true;
+    },
+  });
+  const ran = [];
+
+  const { results, cancelled: batchCancelled, stopReason } = await runBatchSequentially({
+    rows: [
+      { index: 1, input: 'a', prompt: 'run a' },
+      { index: 2, input: 'b', prompt: 'run b' },
+      { index: 3, input: 'c', prompt: 'run c' },
+    ],
+    isCancelled: () => cancelled,
+    runRow: async (row) => {
+      ran.push(row.input);
+      tracker.setCurrentTabId(42);
+      try {
+        assert.equal(tracker.handleTabRemoved(42), true);
+        return { ok: false, outcome: 'error', text: 'tab closed', threadId: 't1' };
+      } finally {
+        tracker.clearCurrentTabId();
+      }
+    },
+  });
+
+  assert.deepEqual(ran, ['a']);
+  assert.equal(removals, 1);
+  assert.equal(batchCancelled, true);
+  assert.equal(stopReason, 'user');
+  assert.deepEqual(results.map((r) => r.status), ['error', 'cancelled', 'cancelled']);
+  assert.equal(summarizeBatchOutcome(results, stopReason), 'stopped');
+});
+
+test('runBatchSequentially continues after unrelated tab removal and after the previous row tab closes', async () => {
+  let cancelled = false;
+  let removals = 0;
+  const tracker = createBatchTabTracker({
+    onCurrentTabRemoved: () => {
+      removals += 1;
+      cancelled = true;
+    },
+  });
+  const ran = [];
+
+  const { results, cancelled: batchCancelled, stopReason } = await runBatchSequentially({
+    rows: [
+      { index: 1, input: 'a', prompt: 'run a' },
+      { index: 2, input: 'b', prompt: 'run b' },
+    ],
+    isCancelled: () => cancelled,
+    onRowFinish: (row, i) => {
+      if (i === 0) assert.equal(tracker.handleTabRemoved(42), false);
+    },
+    runRow: async (row) => {
+      ran.push(row.input);
+      tracker.setCurrentTabId(row.index === 1 ? 42 : 7);
+      try {
+        assert.equal(tracker.handleTabRemoved(999), false);
+        if (row.index === 2) assert.equal(tracker.handleTabRemoved(42), false);
+        return { ok: true, outcome: 'done', text: `ok ${row.input}`, threadId: `t${row.index}` };
+      } finally {
+        tracker.clearCurrentTabId();
+      }
+    },
+  });
+
+  assert.deepEqual(ran, ['a', 'b']);
+  assert.equal(removals, 0);
+  assert.equal(batchCancelled, false);
+  assert.equal(stopReason, null);
+  assert.deepEqual(results.map((r) => r.status), ['done', 'done']);
+  assert.equal(summarizeBatchOutcome(results, stopReason), 'done');
+});
+
+test('sidepanel tracks the resolved tab of the current batch row instead of the UI selection', () => {
+  const source = readFileSync(new URL('../extension/sidepanel.js', import.meta.url), 'utf8');
+  assert.match(source, /options\.onTargetTabResolved\?\.\(options\.targetTabId\)/);
+
+  const start = source.indexOf('async function runBatchShortcut');
+  const end = source.indexOf('function openSlashFill', start);
+  assert.notEqual(start, -1);
+  assert.notEqual(end, -1);
+  const batchSource = source.slice(start, end);
+  assert.match(batchSource, /createBatchTabTracker\(\{/);
+  assert.match(batchSource, /onTargetTabResolved: \(tabId\) => batchTabTracker\.setCurrentTabId\(tabId\)/);
+  assert.match(batchSource, /batchTabTracker\.clearCurrentTabId\(\)/);
+  assert.equal(batchSource.includes('selectedTargetTabId'), false);
+  assert.equal(batchSource.includes('boundTabId || currentTab'), false);
 });
 
 test('RunHistoryStore.recordBatch stores parent summary and stays compatible with search and export', async () => {
