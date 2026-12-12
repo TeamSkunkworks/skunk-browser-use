@@ -50,6 +50,7 @@ export function createHistoryView({
   confirmExport = (message) => globalThis.confirm(message),
   confirmClear = (message) => globalThis.confirm(message),
   confirmSaveScript = (message) => globalThis.confirm(message),
+  onDrawerToggle = () => {},
   doc = document,
 }) {
   const {
@@ -544,6 +545,7 @@ export function createHistoryView({
     }
     refreshExportActions();
     syncBackgroundInert(drawer);
+    onDrawerToggle();
     if (threadId) {
       listThreadId = null;
       batchReturn = null;
@@ -570,6 +572,7 @@ export function createHistoryView({
     renderSeq += 1;
     detailSeq += 1;
     syncBackgroundInert(drawer);
+    onDrawerToggle();
     focusFirstAvailable(drawerOpener, opener);
     drawerOpener = null;
   }

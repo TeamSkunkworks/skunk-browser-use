@@ -1012,6 +1012,30 @@ kbd {
   color: var(--text-3);
 }
 
+.confirmation-pending-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0 16px 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--warn-line);
+  border-radius: 12px;
+  background-color: var(--warn-tint);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.confirmation-pending-text {
+  margin: 0;
+  font-weight: 600;
+}
+
+.confirmation-pending-banner .btn {
+  margin-left: auto;
+}
+
 .turn-tools {
   margin-left: -6px;
   display: flex;

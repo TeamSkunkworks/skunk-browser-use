@@ -15,7 +15,7 @@ import { GOAL_CHAR_LIMIT, HISTORY_INDEX_KEY, HISTORY_SETTING_KEYS, MASKED_INPUT,
 import { bindHistoryLimitInput } from './history-limit-settings.js';
 import { createHistoryView } from './history-view.js';
 import { renderHistorySummary } from './history-summary.js';
-import { focusFirstAvailable, syncBackgroundInert, trapTabFocus } from './drawer-focus.js';
+import { findOpenDrawer, focusFirstAvailable, syncBackgroundInert, syncConfirmationPendingBanner, trapTabFocus } from './drawer-focus.js';
 import { isNearChatBottom, shouldAutoScrollChat, shouldReleaseChatFocusHold, shouldShowChatJumpButton } from './chat-scroll.js';
 import { encodeGifInWorker } from './agent/gif-worker-client.js';
 import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, rasterizeGifFrames } from './agent/gif-frames.js';
@@ -657,6 +657,7 @@ const historyView = createHistoryView({
     resizePromptInput();
     promptInput.focus();
   },
+  onDrawerToggle: () => renderConfirmationPendingBanner(),
 });
 
 function connectionStates() {
@@ -861,6 +862,7 @@ function renderLocale() {
   siteNoteSettings.refresh();
   riskyHostSettings.refresh();
   historyView.refresh();
+  renderConfirmationPendingBanner();
   if (composerRetry) setAttachmentHint('');
   renderAttachmentStrip();
   closeTabPicker();
@@ -3026,6 +3028,30 @@ function restoreConfirmationFocus(target) {
   promptInput.focus();
 }
 
+let pendingConfirmation = null;
+
+function renderConfirmationPendingBanner() {
+  syncConfirmationPendingBanner(
+    [...document.querySelectorAll('[data-confirmation-pending-banner]')].map((root) => ({
+      root,
+      text: root.querySelector('[data-confirmation-pending-text]'),
+      button: root.querySelector('[data-confirmation-pending-jump]'),
+    })),
+    pendingConfirmation
+      ? { text: t(pendingConfirmation.textKey), onJump: jumpToPendingConfirmation }
+      : null,
+  );
+}
+
+function jumpToPendingConfirmation() {
+  const pending = pendingConfirmation;
+  if (!pending) return;
+  if (!settingsDrawer.classList.contains('hidden')) closeSettingsDrawer();
+  if (historyView.isOpen()) historyView.close();
+  scrollChatToBottom(true);
+  focusFirstAvailable(pending.safeButton);
+}
+
 function promptUserPlanConfirmation(turn, plan) {
   setTurnStatus(turn, t('plan.waiting'));
   const goalText = secretVault.redact(plan.goalSummary || t('plan.unknown'));
@@ -3063,7 +3089,11 @@ function promptUserPlanConfirmation(turn, plan) {
   linkConfirmationCardDescription(card);
   turn.cardsContainer.appendChild(card);
   scrollChatToBottom(true);
-  card.querySelector('[data-decision="stop"]')?.focus();
+  const safeButton = card.querySelector('[data-decision="stop"]');
+  const pending = { textKey: 'plan.waiting', safeButton };
+  pendingConfirmation = pending;
+  renderConfirmationPendingBanner();
+  if (!findOpenDrawer(settingsDrawer.parentElement)) safeButton?.focus();
 
   const buttons = Array.from(card.querySelectorAll('button[data-decision]'));
   const statusEl = card.querySelector('.confirm-card-status');
@@ -3079,6 +3109,8 @@ function promptUserPlanConfirmation(turn, plan) {
       if (settled) return;
       settled = true;
       stopNotice();
+      if (pendingConfirmation === pending) pendingConfirmation = null;
+      renderConfirmationPendingBanner();
       plan?.signal?.removeEventListener('abort', onAbort);
       if (decision === 'paused') {
         card.remove();
@@ -3180,7 +3212,11 @@ function promptUserRiskyConfirmation(turn, info) {
   linkConfirmationCardDescription(card);
   turn.cardsContainer.appendChild(card);
   scrollChatToBottom(true);
-  (card.querySelector('[data-decision="skip"]') || card.querySelector('[data-decision="stop"]'))?.focus();
+  const safeButton = card.querySelector('[data-decision="skip"]') || card.querySelector('[data-decision="stop"]');
+  const pending = { textKey: 'risk.waiting', safeButton };
+  pendingConfirmation = pending;
+  renderConfirmationPendingBanner();
+  if (!findOpenDrawer(settingsDrawer.parentElement)) safeButton?.focus();
 
   const buttons = Array.from(card.querySelectorAll('button[data-decision]'));
   const statusEl = card.querySelector('.confirm-card-status');
@@ -3211,6 +3247,8 @@ function promptUserRiskyConfirmation(turn, info) {
       if (settled) return;
       settled = true;
       stopNotice();
+      if (pendingConfirmation === pending) pendingConfirmation = null;
+      renderConfirmationPendingBanner();
       info?.signal?.removeEventListener('abort', onAbort);
       if (decision === 'paused') {
         card.remove();
@@ -4036,6 +4074,7 @@ function openSettingsDrawer({ trigger = btnOpenSettings, watchResult } = {}) {
   if (settingsDrawer.classList.contains('hidden')) settingsOpener = trigger;
   settingsDrawer.classList.remove('hidden');
   syncBackgroundInert(settingsDrawer);
+  renderConfirmationPendingBanner();
   renderShortcutsList(undefined, watchResult);
   refreshHistorySummary();
   btnCloseSettings.focus();
@@ -4058,6 +4097,7 @@ async function openShortcutForm({ prompt, replayPath = null, resultSchema = null
 function closeSettingsDrawer() {
   settingsDrawer.classList.add('hidden');
   syncBackgroundInert(settingsDrawer);
+  renderConfirmationPendingBanner();
   focusFirstAvailable(settingsOpener, btnOpenSettings);
   settingsOpener = null;
 }
