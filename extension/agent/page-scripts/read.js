@@ -17,6 +17,33 @@ export function buildFindScript(query, storedSecretValues = []) {
       if (typeof el.checkVisibility !== 'function') return true;
       try { return el.checkVisibility({ visibilityProperty: true, checkVisibilityCSS: true, checkOpacity: true }); } catch (e) { return true; }
     }
+    function isToggleInput(el) {
+      if (!el || String(el.tagName || '').toUpperCase() !== 'INPUT') return false;
+      const type = String(attrOf(el, 'type') || el.type || '').toLowerCase();
+      return type === 'checkbox' || type === 'radio';
+    }
+    function visibleLabelOf(el) {
+      if (!isToggleInput(el) || !el.labels) return null;
+      let labels = [];
+      try { labels = Array.from(el.labels); } catch (e) { return null; }
+      for (const label of labels) {
+        if (!label || label.nodeType !== 1 || insideClosedDetails(label)) continue;
+        if (!textHolderVisible(label)) continue;
+        const rect = ignoreError(() => elementRectOf(label), null);
+        if (rect && hasLayoutBox(label, rect)) return label;
+      }
+      return null;
+    }
+    function toggleControlForLabelText(holder) {
+      for (let node = holder; node; node = parentOrHost(node)) {
+        if (String(node.tagName || '').toUpperCase() === 'LABEL') {
+          const control = node.control || null;
+          return isToggleInput(control) && visibleLabelOf(control) ? control : null;
+        }
+        if (ignoreError(() => typeof node.matches === 'function' && node.matches(${JSON.stringify(INTERACTIVE_QUERY)}), false)) return null;
+      }
+      return null;
+    }
     function collectTextHolders(root, texts) {
       const doc = root.ownerDocument || document;
       if (!doc || typeof doc.createTreeWalker !== 'function') return;
@@ -55,7 +82,8 @@ export function buildFindScript(query, storedSecretValues = []) {
       if (!ignoreError(() => el.matches(${JSON.stringify(INTERACTIVE_QUERY)}), false)) return false;
       const layoutEl = imageMapHostOf(el) || el;
       if (insideClosedDetails(layoutEl) || (layoutEl !== el && el.hasAttribute?.('hidden'))) return false;
-      return hasLayoutBox(layoutEl, elementRectOf(el));
+      if (hasLayoutBox(layoutEl, elementRectOf(el))) return true;
+      return Boolean(visibleLabelOf(el));
     }
     function computedNameOf(el, embeddedValues = true) {
       if (!listable(el)) return '';
@@ -125,14 +153,22 @@ export function buildFindScript(query, storedSecretValues = []) {
     for (const el of acc) {
       const layoutEl = imageMapHostOf(el) || el;
       if (layoutEl !== el && el.hasAttribute?.('hidden')) continue;
-      if (!insideClosedDetails(el) && textHolderVisible(layoutEl) && blobOf(el).includes(needle)) matches.push(el);
+      if (String(el.tagName || '').toUpperCase() === 'LABEL') {
+        const control = el.control || null;
+        if (isToggleInput(control) && visibleLabelOf(control)) continue;
+      }
+      if (!insideClosedDetails(el) && (textHolderVisible(layoutEl) || visibleLabelOf(el)) && blobOf(el).includes(needle)) matches.push(el);
     }
     const matched = new Set(matches);
     const labels = new Map();
     for (const { holder, slot, text } of texts) {
       if (!textHolderVisible(holder)) continue;
       const slotted = slot ? closestControlOrSelf(slot) : null;
-      const target = slotted && slotted !== slot ? slotted : closestControlOrSelf(holder);
+      let target = slotted && slotted !== slot ? slotted : closestControlOrSelf(holder);
+      if (!listable(target)) {
+        const proxy = toggleControlForLabelText(holder);
+        if (proxy) target = proxy;
+      }
       if (matched.has(target)) continue;
       matched.add(target);
       matches.push(target);
@@ -155,9 +191,10 @@ export function buildFindScript(query, storedSecretValues = []) {
     const leaves = pool.filter((el) => !containers.has(el));
     const el = leaves[0] || pool[0];
     const host = imageMapHostOf(el);
-    ignoreError(() => { (host || el).scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); });
+    const proxyLabel = !host && isToggleInput(el) && !hasLayoutBox(el, elementRectOf(el)) ? visibleLabelOf(el) : null;
+    ignoreError(() => { (host || proxyLabel || el).scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); });
     const interactive = listable(el);
-    const blocked = interactive && (host ? (blockedBy(host) !== '' || blockedBy(el) === 'inert') : blockedBy(el) !== '');
+    const blocked = interactive && (host ? (blockedBy(host) !== '' || blockedBy(el) === 'inert') : proxyLabel ? (blockedBy(proxyLabel) !== '' || blockedBy(el) === 'inert') : blockedBy(el) !== '');
     const listed = interactive && !blocked;
     if (listed) el.setAttribute('data-agy-found', '1');
     function isEditableValue(node) {

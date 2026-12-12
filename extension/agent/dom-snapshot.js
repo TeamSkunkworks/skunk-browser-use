@@ -2197,19 +2197,44 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       };
       let omittedBlocked = 0;
 
+      function toggleTypeOf(el) {
+        if (!el || String(el.tagName || '').toUpperCase() !== 'INPUT') return '';
+        const type = String((typeof el.getAttribute === 'function' && el.getAttribute('type')) || el.type || '').toLowerCase();
+        return type === 'checkbox' || type === 'radio' ? type : '';
+      }
+
+      function visibleLabelOf(el) {
+        if (!toggleTypeOf(el) || !el.labels) return null;
+        let labels = [];
+        try {
+          labels = Array.from(el.labels);
+        } catch {
+          return null;
+        }
+        for (const label of labels) {
+          if (!label || label.nodeType !== 1 || insideClosedDetails(label)) continue;
+          let rect = null;
+          try {
+            rect = label.getBoundingClientRect();
+          } catch {
+            continue;
+          }
+          if (rect && hasLayoutBox(label, rect)) return label;
+        }
+        return null;
+      }
+
       function consider(el, offsetX, offsetY, outerClip, scaleX = 1, scaleY = 1) {
         if (!el || el.nodeType !== 1 || seen.has(el) || insideClosedDetails(el)) return;
         seen.add(el);
         const areaHost = el.tagName === 'AREA' ? imageMapHostOf(el) : null;
-        const layoutEl = areaHost || el;
-        let rect;
-        try {
-          const raw = areaHost ? areaRectOf(el, areaHost) : el.getBoundingClientRect();
+        let layoutEl = areaHost || el;
+        function scaledRectOf(raw) {
           const rawTop = raw.top != null ? raw.top : (raw.y || 0);
           const rawLeft = raw.left != null ? raw.left : (raw.x || 0);
           const rawRight = raw.right != null ? raw.right : rawLeft + (raw.width || 0);
           const rawBottom = raw.bottom != null ? raw.bottom : rawTop + (raw.height || 0);
-          rect = {
+          return {
             x: (raw.x || 0) * scaleX + offsetX,
             y: (raw.y || 0) * scaleY + offsetY,
             width: (raw.width || 0) * scaleX,
@@ -2219,14 +2244,37 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
             bottom: rawBottom * scaleY + offsetY,
             right: rawRight * scaleX + offsetX,
           };
+        }
+        let rect;
+        try {
+          rect = scaledRectOf(areaHost ? areaRectOf(el, areaHost) : el.getBoundingClientRect());
         } catch {
           return;
         }
         const fileInput = el.tagName === 'INPUT' && el.type === 'file';
         const areaHidden = Boolean(areaHost && typeof el.hasAttribute === 'function' && el.hasAttribute('hidden'));
-        const laidOut = !areaHidden && hasLayoutBox(layoutEl, rect);
+        let laidOut = !areaHidden && hasLayoutBox(layoutEl, rect);
+        let proxyLabel = null;
+        if (!laidOut && !fileInput && !areaHost) {
+          proxyLabel = visibleLabelOf(el);
+          if (proxyLabel) {
+            let labelRect = null;
+            try {
+              labelRect = scaledRectOf(proxyLabel.getBoundingClientRect());
+            } catch {
+              proxyLabel = null;
+            }
+            if (proxyLabel && labelRect && hasLayoutBox(proxyLabel, labelRect)) {
+              layoutEl = proxyLabel;
+              rect = labelRect;
+              laidOut = true;
+            } else {
+              proxyLabel = null;
+            }
+          }
+        }
         if (!fileInput && !laidOut) return;
-        if (blockedBy(layoutEl) || (areaHost && blockedBy(el) === 'inert')) {
+        if (blockedBy(layoutEl) || ((areaHost || proxyLabel) && blockedBy(el) === 'inert')) {
           omittedBlocked += 1;
           return;
         }
