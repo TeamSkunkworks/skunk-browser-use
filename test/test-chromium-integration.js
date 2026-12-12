@@ -487,6 +487,15 @@ setTimeout(() => {
 <input id="linked" data-agy-ref="11" type="checkbox" style="width:0;height:0;padding:0;border:0;margin:0"><label for="linked" style="display:inline-block;padding:8px 16px">알림 동의</label>
 <label style="display:none"><input id="hidden-label" data-agy-ref="12" type="checkbox" style="width:0;height:0;padding:0;border:0;margin:0"><span>숨긴 라벨</span></label>
 </body></html>`,
+  '/hidden-toggle-labels': `<html><body>
+<label style="display:block;width:320px;padding:8px 16px"><input id="wrapped" type="checkbox" style="display:none"><span>약관 동의</span> <a id="terms-link" href="#terms" onclick="event.preventDefault();document.body.dataset.termsLink='1'">이용약관</a></label>
+<input id="linked" type="radio" name="plan" value="free" style="width:0;height:0;margin:0">
+<label for="linked" style="display:block;width:320px;padding:8px 16px">알림 동의</label>
+<input id="locked" type="checkbox" checked disabled style="display:none">
+<label for="locked" style="display:block;width:320px;padding:8px 16px">잠긴 항목</label>
+<label style="display:none"><input id="hidden-label-toggle" type="checkbox" style="display:none"><span>숨긴 라벨</span></label>
+<input id="bare" type="checkbox" style="display:none">
+</body></html>`,
   '/painted-child-click': `<html><body style="margin:24px">
 <a id="icon-link" data-agy-ref="20" href="#icon" style="position:relative;display:block;width:0;height:0" onclick="event.preventDefault();document.body.dataset.icon='1'"><span style="position:absolute;left:-10px;top:-10px;width:24px;height:24px"></span></a>
 <button id="vis-btn" data-agy-ref="21" style="visibility:hidden;width:80px;height:32px;margin-top:32px" onclick="document.body.dataset.btn='1'"><span style="visibility:visible;display:inline-block;width:40px;height:20px">자식</span></button>
@@ -4465,6 +4474,75 @@ run('크기가 0인 input이라도 보이는 라벨이 있으면 라벨을 눌�
 
     assert.deepEqual(await ctl.click(TAB_ID, { ref: '12' }), { ok: false, reason: 'not_visible' });
     assert.equal(await page.locator('#hidden-label').isChecked(), false);
+  }),
+);
+
+run('숨긴 체크박스·라디오는 보이는 라벨을 조작점으로 관찰에 올라오고 라벨 클릭과 form_input으로 조작된다', () =>
+  withController('/hidden-toggle-labels', async ({ page, ctl }) => {
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const rows = formatObservationLines(snapshot.interactiveElements);
+    assert.match(rows, /checkbox "약관 동의 이용약관"/, rows);
+    assert.match(rows, /radio "알림 동의"/, rows);
+    assert.match(rows, /checkbox "잠긴 항목" disabled,checked/, rows);
+    assert.match(rows, /link "이용약관"/, rows);
+    assert.doesNotMatch(rows, /숨긴 라벨/, rows);
+    const byId = Object.fromEntries(snapshot.interactiveElements.map((el) => [el.id, el]));
+    assert.ok(byId.wrapped.rect.width > 100 && byId.wrapped.rect.height > 10, JSON.stringify(byId.wrapped.rect));
+    assert.equal(byId['hidden-label-toggle'], undefined);
+    assert.equal(byId.bare, undefined);
+
+    const refs = await readRefs(page);
+    const linkClick = await ctl.click(TAB_ID, { ref: refs['terms-link'] });
+    assert.equal(linkClick.ok, true, JSON.stringify(linkClick));
+    assert.equal(await page.evaluate(() => document.body.dataset.termsLink), '1');
+    assert.equal(await page.locator('#wrapped').isChecked(), false, '라벨 안의 링크를 눌러 체크박스가 바뀌었다');
+
+    const filled = await ctl.formInput(TAB_ID, { ref: refs.wrapped, checked: true });
+    assert.equal(filled.ok, true, JSON.stringify(filled));
+    assert.equal(await page.locator('#wrapped').isChecked(), true);
+
+    const linkedClick = await ctl.click(TAB_ID, { ref: refs.linked });
+    assert.equal(linkedClick.ok, true, JSON.stringify(linkedClick));
+    assert.equal(await page.locator('#linked').isChecked(), true);
+
+    const wrappedClick = await ctl.click(TAB_ID, { ref: refs.wrapped });
+    assert.equal(wrappedClick.ok, true, JSON.stringify(wrappedClick));
+    assert.equal(await page.locator('#wrapped').isChecked(), false, '감싼 라벨을 다시 눌러도 체크가 풀리지 않았다');
+
+    const after = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const afterRows = formatObservationLines(after.interactiveElements);
+    assert.match(afterRows, /radio "알림 동의"[^\n]*checked/, afterRows);
+    assert.doesNotMatch(afterRows, /checkbox "약관 동의 이용약관"[^\n]*checked/, afterRows);
+  }),
+);
+
+run('find는 숨긴 토글을 보이는 라벨 텍스트로 찾고 라벨 안의 링크 텍스트로는 링크를 찾으며 숨긴 라벨은 찾지 않는다', () =>
+  withController('/hidden-toggle-labels', async ({ page, ctl }) => {
+    await ctl.takeSnapshot(TAB_ID, { vision: false });
+
+    const linkedFound = await ctl.find(TAB_ID, { query: '알림 동의' });
+    assert.equal(linkedFound.ok, true, JSON.stringify(linkedFound));
+    assert.match(linkedFound.detail, /listed in the next observation/);
+    let after = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    assert.deepEqual(after.interactiveElements.filter((el) => el.found).map((el) => el.id), ['linked']);
+    const clicked = await ctl.click(TAB_ID, { ref: after.interactiveElements.find((el) => el.found).ref });
+    assert.equal(clicked.ok, true, JSON.stringify(clicked));
+    assert.equal(await page.locator('#linked').isChecked(), true);
+
+    const linkFound = await ctl.find(TAB_ID, { query: '이용약관' });
+    assert.equal(linkFound.ok, true, JSON.stringify(linkFound));
+    assert.match(linkFound.detail, /listed in the next observation/);
+    after = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    assert.deepEqual(after.interactiveElements.filter((el) => el.found).map((el) => el.id), ['terms-link']);
+
+    const wrappedFound = await ctl.find(TAB_ID, { query: '약관 동의' });
+    assert.equal(wrappedFound.ok, true, JSON.stringify(wrappedFound));
+    assert.match(wrappedFound.detail, /listed in the next observation/);
+    after = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    assert.deepEqual(after.interactiveElements.filter((el) => el.found).map((el) => el.id), ['wrapped']);
+
+    assert.deepEqual(await ctl.find(TAB_ID, { query: '숨긴 라벨' }), { ok: false, reason: 'not_found' });
+    assert.equal(await page.locator('#hidden-label-toggle').isChecked(), false);
   }),
 );
 

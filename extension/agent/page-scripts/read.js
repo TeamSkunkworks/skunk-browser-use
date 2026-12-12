@@ -17,6 +17,35 @@ export function buildFindScript(query, storedSecretValues = []) {
       if (typeof el.checkVisibility !== 'function') return true;
       try { return el.checkVisibility({ visibilityProperty: true, checkVisibilityCSS: true, checkOpacity: true }); } catch (e) { return true; }
     }
+    function isToggleInput(el) {
+      if (!el || String(el.tagName || '').toUpperCase() !== 'INPUT') return false;
+      const type = String(attrOf(el, 'type') || el.type || '').toLowerCase();
+      return type === 'checkbox' || type === 'radio';
+    }
+    function visibleLabelsOf(el) {
+      if (!isToggleInput(el) || !el.labels) return [];
+      let labels = [];
+      try { labels = Array.from(el.labels); } catch (e) { return []; }
+      return labels.filter((label) => {
+        if (!label || label.nodeType !== 1 || insideClosedDetails(label)) return false;
+        if (!textHolderVisible(label)) return false;
+        const rect = ignoreError(() => elementRectOf(label), null);
+        return Boolean(rect && hasLayoutBox(label, rect));
+      });
+    }
+    function visibleLabelOf(el) {
+      return visibleLabelsOf(el)[0] || null;
+    }
+    function toggleControlForLabelText(holder) {
+      for (let node = holder; node; node = parentOrHost(node)) {
+        if (String(node.tagName || '').toUpperCase() === 'LABEL') {
+          const control = node.control || null;
+          return isToggleInput(control) && visibleLabelOf(control) ? control : null;
+        }
+        if (ignoreError(() => typeof node.matches === 'function' && node.matches(${JSON.stringify(INTERACTIVE_QUERY)}), false)) return null;
+      }
+      return null;
+    }
     function collectTextHolders(root, texts) {
       const doc = root.ownerDocument || document;
       if (!doc || typeof doc.createTreeWalker !== 'function') return;
@@ -55,10 +84,17 @@ export function buildFindScript(query, storedSecretValues = []) {
       if (!ignoreError(() => el.matches(${JSON.stringify(INTERACTIVE_QUERY)}), false)) return false;
       const layoutEl = imageMapHostOf(el) || el;
       if (insideClosedDetails(layoutEl) || (layoutEl !== el && el.hasAttribute?.('hidden'))) return false;
-      return hasLayoutBox(layoutEl, elementRectOf(el));
+      if (hasLayoutBox(layoutEl, elementRectOf(el))) return true;
+      return Boolean(visibleLabelOf(el));
+    }
+    function isFileInput(el) {
+      return Boolean(el && el.tagName === 'INPUT' && String(el.type || attrOf(el, 'type') || '').toLowerCase() === 'file');
+    }
+    function listableOrFileInput(el) {
+      return listable(el) || (isFileInput(el) && !insideClosedDetails(el));
     }
     function computedNameOf(el, embeddedValues = true) {
-      if (!listable(el)) return '';
+      if (!listable(el) && !isFileInput(el)) return '';
       return ignoreError(() => accessibleName(el, attrOf(el, 'aria-label'), embeddedValues), '');
     }
     function isSensitive(el) {
@@ -89,6 +125,7 @@ export function buildFindScript(query, storedSecretValues = []) {
         attrOf(el, 'alt'),
         computedNameOf(el),
       ];
+      if (isFileInput(el)) base.push(attrOf(el, 'name'), el.id || attrOf(el, 'id'));
       if (isSensitive(el)) {
         if (!includeValue) return base;
         const rawText = clean(el.innerText || el.textContent || '');
@@ -103,11 +140,44 @@ export function buildFindScript(query, storedSecretValues = []) {
       return fieldsOf(el, { includeValue: false }).join(' ').replace(/\\s+/g, ' ').toLowerCase();
     }
     const blockedBy = (${createInteractionScope.toString()})();
+    function unblockedVisibleLabelOf(el) {
+      const labels = visibleLabelsOf(el);
+      return labels.find((label) => blockedBy(label) === '') || labels[0] || null;
+    }
     ${refOfSource()}
     function parentOrHost(node) {
       if (node.parentElement) return node.parentElement;
       const root = node.getRootNode && node.getRootNode();
       return root && root.host ? root.host : null;
+    }
+    function insideVisibleLabelOf(candidate, toggle) {
+      for (const label of visibleLabelsOf(toggle)) {
+        for (let node = parentOrHost(candidate); node; node = parentOrHost(node)) {
+          if (node === label) return true;
+        }
+      }
+      return false;
+    }
+    function associatedFileInput(node) {
+      for (let current = node; current; current = parentOrHost(current)) {
+        if (String(current.tagName || '').toUpperCase() !== 'LABEL') continue;
+        if (current.control) return isFileInput(current.control) ? current.control : null;
+        const forId = attrOf(current, 'for') || attrOf(current, 'htmlFor') || current.htmlFor || '';
+        let byId = null;
+        if (forId) {
+          const root = typeof current.getRootNode === 'function' ? ignoreError(() => current.getRootNode(), null) : null;
+          if (root && typeof root.getElementById === 'function') byId = ignoreError(() => root.getElementById(forId), null);
+          if (!byId && typeof document.getElementById === 'function') byId = ignoreError(() => document.getElementById(forId), null);
+        }
+        if (isFileInput(byId)) return byId;
+        if (typeof current.querySelectorAll === 'function') {
+          const inputs = ignoreError(() => Array.from(current.querySelectorAll('input')), []);
+          const found = (inputs || []).find((candidate) => isFileInput(candidate));
+          if (found) return found;
+        }
+        return null;
+      }
+      return null;
     }
     function closestControlOrSelf(el) {
       for (let node = el; node; node = parentOrHost(node)) {
@@ -125,21 +195,32 @@ export function buildFindScript(query, storedSecretValues = []) {
     for (const el of acc) {
       const layoutEl = imageMapHostOf(el) || el;
       if (layoutEl !== el && el.hasAttribute?.('hidden')) continue;
-      if (!insideClosedDetails(el) && textHolderVisible(layoutEl) && blobOf(el).includes(needle)) matches.push(el);
+      if (String(el.tagName || '').toUpperCase() === 'LABEL') {
+        const control = el.control || null;
+        if (isToggleInput(control) && visibleLabelOf(control)) continue;
+      }
+      if (!insideClosedDetails(el) && (textHolderVisible(layoutEl) || visibleLabelOf(el) || isFileInput(el)) && blobOf(el).includes(needle)) matches.push(el);
     }
     const matched = new Set(matches);
+    const textMatched = new Set();
     const labels = new Map();
     for (const { holder, slot, text } of texts) {
       if (!textHolderVisible(holder)) continue;
       const slotted = slot ? closestControlOrSelf(slot) : null;
-      const target = slotted && slotted !== slot ? slotted : closestControlOrSelf(holder);
+      const fileTarget = associatedFileInput(holder);
+      let target = slotted && slotted !== slot ? slotted : (fileTarget || closestControlOrSelf(holder));
+      if (!fileTarget && !listable(target)) {
+        const proxy = toggleControlForLabelText(holder);
+        if (proxy) target = proxy;
+      }
+      textMatched.add(target);
       if (matched.has(target)) continue;
       matched.add(target);
       matches.push(target);
       labels.set(target, text);
     }
     if (!matches.length) return { ok: false, reason: 'not_found' };
-    const actionable = matches.filter((el) => listable(el));
+    const actionable = matches.filter((el) => listableOrFileInput(el));
     const scoped = actionable.length ? actionable : matches;
     function isExactMatch(el) {
       return [labels.get(el), ...fieldsOf(el, { includeValue: false })].some((field) => clean(field).toLowerCase() === needle);
@@ -147,7 +228,9 @@ export function buildFindScript(query, storedSecretValues = []) {
     const exact = scoped.filter(isExactMatch);
     const preferred = exact.length ? exact : scoped;
     const withRef = preferred.filter((el) => refOf(el));
-    const pool = withRef.length ? withRef : preferred;
+    let pool = withRef.length ? withRef : preferred;
+    const poolWithoutLabelToggles = pool.filter((el) => !isToggleInput(el) || !pool.some((other) => other !== el && listable(other) && (textMatched.has(other) || blobOf(other).includes(needle)) && insideVisibleLabelOf(other, el)));
+    if (poolWithoutLabelToggles.length) pool = poolWithoutLabelToggles;
     const containers = new Set();
     for (const el of pool) {
       for (let node = parentOrHost(el); node && !containers.has(node); node = parentOrHost(node)) containers.add(node);
@@ -155,9 +238,10 @@ export function buildFindScript(query, storedSecretValues = []) {
     const leaves = pool.filter((el) => !containers.has(el));
     const el = leaves[0] || pool[0];
     const host = imageMapHostOf(el);
-    ignoreError(() => { (host || el).scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); });
-    const interactive = listable(el);
-    const blocked = interactive && (host ? (blockedBy(host) !== '' || blockedBy(el) === 'inert') : blockedBy(el) !== '');
+    const proxyLabel = !host && isToggleInput(el) && !hasLayoutBox(el, elementRectOf(el)) ? unblockedVisibleLabelOf(el) : null;
+    ignoreError(() => { (host || proxyLabel || el).scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); });
+    const interactive = listableOrFileInput(el);
+    const blocked = interactive && (host ? (blockedBy(host) !== '' || blockedBy(el) === 'inert') : proxyLabel ? (blockedBy(proxyLabel) !== '' || blockedBy(el) === 'inert') : blockedBy(el) !== '');
     const listed = interactive && !blocked;
     if (listed) el.setAttribute('data-agy-found', '1');
     function isEditableValue(node) {

@@ -1859,6 +1859,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
     const blockedBy = createInteractionScope();
     const MAX_VISIBLE = 80;
     const MAX_OFFSCREEN = 20;
+    const MAX_HIDDEN_FILE = 20;
 
     function landmarkOf(el) {
       try {
@@ -2225,19 +2226,42 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       };
       let omittedBlocked = 0;
 
+      function toggleTypeOf(el) {
+        if (!el || String(el.tagName || '').toUpperCase() !== 'INPUT') return '';
+        const type = String((typeof el.getAttribute === 'function' && el.getAttribute('type')) || el.type || '').toLowerCase();
+        return type === 'checkbox' || type === 'radio' ? type : '';
+      }
+
+      function visibleLabelsOf(el) {
+        if (!toggleTypeOf(el) || !el.labels) return [];
+        let labels = [];
+        try {
+          labels = Array.from(el.labels);
+        } catch {
+          return [];
+        }
+        return labels.filter((label) => {
+          if (!label || label.nodeType !== 1 || insideClosedDetails(label)) return false;
+          try {
+            const rect = label.getBoundingClientRect();
+            return Boolean(rect && hasLayoutBox(label, rect));
+          } catch {
+            return false;
+          }
+        });
+      }
+
       function consider(el, offsetX, offsetY, outerClip, scaleX = 1, scaleY = 1) {
         if (!el || el.nodeType !== 1 || seen.has(el) || insideClosedDetails(el)) return;
         seen.add(el);
         const areaHost = el.tagName === 'AREA' ? imageMapHostOf(el) : null;
-        const layoutEl = areaHost || el;
-        let rect;
-        try {
-          const raw = areaHost ? areaRectOf(el, areaHost) : el.getBoundingClientRect();
+        let layoutEl = areaHost || el;
+        function scaledRectOf(raw) {
           const rawTop = raw.top != null ? raw.top : (raw.y || 0);
           const rawLeft = raw.left != null ? raw.left : (raw.x || 0);
           const rawRight = raw.right != null ? raw.right : rawLeft + (raw.width || 0);
           const rawBottom = raw.bottom != null ? raw.bottom : rawTop + (raw.height || 0);
-          rect = {
+          return {
             x: (raw.x || 0) * scaleX + offsetX,
             y: (raw.y || 0) * scaleY + offsetY,
             width: (raw.width || 0) * scaleX,
@@ -2247,14 +2271,43 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
             bottom: rawBottom * scaleY + offsetY,
             right: rawRight * scaleX + offsetX,
           };
+        }
+        let rect;
+        try {
+          rect = scaledRectOf(areaHost ? areaRectOf(el, areaHost) : el.getBoundingClientRect());
         } catch {
           return;
         }
         const fileInput = el.tagName === 'INPUT' && el.type === 'file';
         const areaHidden = Boolean(areaHost && typeof el.hasAttribute === 'function' && el.hasAttribute('hidden'));
-        const laidOut = !areaHidden && hasLayoutBox(layoutEl, rect);
-        if (!fileInput && !laidOut) return;
-        if (blockedBy(layoutEl) || (areaHost && blockedBy(el) === 'inert')) {
+        let laidOut = !areaHidden && hasLayoutBox(layoutEl, rect);
+        let proxyLabel = null;
+        let sawBlockedLabel = false;
+        if (!laidOut && !fileInput && !areaHost) {
+          for (const candidateLabel of visibleLabelsOf(el)) {
+            if (blockedBy(candidateLabel)) {
+              sawBlockedLabel = true;
+              continue;
+            }
+            let labelRect = null;
+            try {
+              labelRect = scaledRectOf(candidateLabel.getBoundingClientRect());
+            } catch {
+              continue;
+            }
+            if (!labelRect || !hasLayoutBox(candidateLabel, labelRect)) continue;
+            proxyLabel = candidateLabel;
+            layoutEl = proxyLabel;
+            rect = labelRect;
+            laidOut = true;
+            break;
+          }
+        }
+        if (!fileInput && !laidOut) {
+          if (sawBlockedLabel) omittedBlocked += 1;
+          return;
+        }
+        if (blockedBy(layoutEl) || ((areaHost || proxyLabel) && blockedBy(el) === 'inert')) {
           omittedBlocked += 1;
           return;
         }
@@ -2374,15 +2427,17 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       const hiddenAll = candidates.filter((item) => item.hidden).sort(byOrder);
       const visibleShown = visibleAll.filter((item, index) => item.found || index < MAX_VISIBLE).sort(byOrder);
       const offscreenShown = offscreenAll.filter((item, index) => item.found || index < MAX_OFFSCREEN).sort(byOrder);
+      const hiddenShown = hiddenAll.filter((item, index) => item.found || index < MAX_HIDDEN_FILE);
       const offscreenCounts = { above: 0, below: 0, left: 0, right: 0, clipped: 0, collapsed: 0 };
       for (const item of offscreenAll) offscreenCounts[item.direction] += 1;
 
       return {
-        collected: visibleShown.concat(offscreenShown, hiddenAll),
+        collected: visibleShown.concat(offscreenShown, hiddenShown),
         crossOriginFrames,
         documentSources: [...documentSources.values()],
         omittedBlocked,
         omittedVisible: visibleAll.length - visibleShown.length,
+        omittedHiddenFile: hiddenAll.length - hiddenShown.length,
         offscreenCounts,
         thSortStates: thSortValues.join(','),
       };
@@ -2437,7 +2492,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       return assigned;
     }
 
-    const { collected, crossOriginFrames, documentSources, omittedVisible, omittedBlocked, offscreenCounts, thSortStates } = collectInteractiveElements();
+    const { collected, crossOriginFrames, documentSources, omittedVisible, omittedHiddenFile, omittedBlocked, offscreenCounts, thSortStates } = collectInteractiveElements();
     const refs = assignRefs(collected);
     if (!refs) return { refBlocksRequired: REF_BASES.length + 1 };
     const interactiveList = [];
@@ -2505,6 +2560,9 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
     }
     if (omittedVisible > 0) {
       notes.push(omittedVisible + ' visible interactive elements were omitted from this observation. Use find with the element\'s text to reach it.');
+    }
+    if (omittedHiddenFile > 0) {
+      notes.push(omittedHiddenFile + ' hidden file inputs were omitted from this observation. Use find with the file input\'s name or its associated label text to reach it.');
     }
     for (const [direction, phrase] of offscreenNotes) {
       if (offscreenCounts[direction] > 0) notes.push(offscreenCounts[direction] + ' interactive elements are ' + phrase);
