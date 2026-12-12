@@ -179,7 +179,7 @@ export function createScheduledDispatcher({
               handleMissingResponse();
             }, timeoutMs);
           }
-          unsubscribe = subscribe(finish);
+          unsubscribe = subscribe(finish, dispatchedItem);
           try {
             send(finish, dispatchedItem);
           } catch {
@@ -198,11 +198,14 @@ export function createScheduledDispatcher({
   function dispatchToPort(port, item) {
     return dispatchRequest(item, port, (_finish, dispatchedItem) => {
       port.postMessage({ type: 'TRIGGER_SCHEDULED_RUN', shortcut: dispatchedItem });
-    }, (finish) => {
+    }, (finish, dispatchedItem) => {
       const onMsg = (msg) => {
         if (msg?.type === 'SCHEDULED_RUN_RESPONSE'
           && msg.shortcutId === item.id
-          && (item.occurrenceTimestamp == null || msg.occurrenceTimestamp === item.occurrenceTimestamp)) {
+          && (item.occurrenceTimestamp == null || msg.occurrenceTimestamp === item.occurrenceTimestamp)
+          && (!Number.isSafeInteger(dispatchedItem?.attempts)
+            || !Number.isSafeInteger(msg.attempts)
+            || msg.attempts === dispatchedItem.attempts)) {
           finish(Boolean(msg.accepted));
         }
       };

@@ -149,7 +149,8 @@ if (chrome.runtime?.onConnect) {
       const tabId = match ? Number(match[1]) : null;
       const ownedTabs = new Set();
       const scheduledRuns = new Map();
-      panelPorts.set(port, { tabId, ownedTabs, scheduledRuns, ready: false });
+      const refusedScheduledRuns = new Set();
+      panelPorts.set(port, { tabId, ownedTabs, scheduledRuns, refusedScheduledRuns, ready: false });
       if (tabId && pendingPromptFocus.delete(tabId)) port.postMessage({ type: 'FOCUS_PROMPT' });
       port.onMessage?.addListener((message) => {
         const panel = panelPorts.get(port);
@@ -162,7 +163,9 @@ if (chrome.runtime?.onConnect) {
             occurrenceTimestamp: message.occurrenceTimestamp,
             title: message.title,
           };
-          panel.scheduledRuns.set(scheduledOccurrenceKey(item), item);
+          const key = scheduledOccurrenceKey(item);
+          panel.refusedScheduledRuns.delete(key);
+          panel.scheduledRuns.set(key, item);
           return;
         }
         if (message?.type === 'SCHEDULED_RUN_SETTLED' && panel) {
@@ -183,6 +186,7 @@ if (chrome.runtime?.onConnect) {
               ...(Number.isSafeInteger(message.attempts) ? { attempts: message.attempts } : {}),
             };
             const key = scheduledOccurrenceKey(item);
+            panel.refusedScheduledRuns.add(key);
             const existing = pendingScheduledRefusals.get(key);
             pendingScheduledRefusals.set(key, {
               item,
@@ -242,7 +246,8 @@ if (chrome.runtime?.onConnect) {
           activePanelTabs.delete(tabId);
         }
         const interruptScheduledRuns = async () => {
-          for (const item of panel?.scheduledRuns.values() || []) {
+          for (const [key, item] of panel?.scheduledRuns.entries() || []) {
+            if (panel.refusedScheduledRuns?.has(key)) continue;
             try {
               const record = await scheduler.interruptScheduledOccurrence(item);
               if (record) await notifier.notifyInterrupted(record);

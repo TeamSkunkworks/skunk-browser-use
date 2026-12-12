@@ -1406,3 +1406,173 @@ test('refusal storage failure on connected port retries and recovers without sta
   const records = local.get('scheduledRunRecords');
   assert.equal(records[0]?.status, 'refused');
 });
+
+test('dispatcher ignores stale refusal responses from an earlier attempt', async () => {
+  let attempt = 0;
+  let refusedCalls = 0;
+  let acceptedCalls = 0;
+  const listeners = new Set();
+  const port = {
+    postMessage(msg) {
+      if (msg.type === 'TRIGGER_SCHEDULED_RUN') {
+        const currentAttempt = msg.shortcut.attempts;
+        if (currentAttempt === 2) {
+          setTimeout(() => {
+            for (const listener of listeners) {
+              listener({
+                type: 'SCHEDULED_RUN_RESPONSE',
+                shortcutId: msg.shortcut.id,
+                occurrenceTimestamp: msg.shortcut.occurrenceTimestamp,
+                attempts: 1,
+                accepted: false,
+              });
+            }
+          }, 5);
+          setTimeout(() => {
+            for (const listener of listeners) {
+              listener({
+                type: 'SCHEDULED_RUN_RESPONSE',
+                shortcutId: msg.shortcut.id,
+                occurrenceTimestamp: msg.shortcut.occurrenceTimestamp,
+                attempts: 2,
+                accepted: true,
+              });
+            }
+          }, 20);
+        }
+      }
+    },
+    onMessage: {
+      addListener: (fn) => listeners.add(fn),
+      removeListener: (fn) => listeners.delete(fn),
+    },
+    onDisconnect: {
+      addListener: () => {},
+      removeListener: () => {},
+    },
+  };
+
+  const dispatcher = createScheduledDispatcher({
+    onDispatching: async () => ({ attempts: ++attempt }),
+    onAccepted: async () => { acceptedCalls += 1; },
+    onRefused: async () => { refusedCalls += 1; },
+  });
+  dispatcher.addPanel(port);
+
+  attempt = 1;
+  const accepted = await dispatcher.dispatch({
+    id: 'stale-attempt-dispatch',
+    occurrenceTimestamp: 1700000000000,
+    title: '이전 시도 응답 무시',
+    prompt: '테스트',
+  });
+
+  assert.equal(accepted, true);
+  assert.equal(acceptedCalls, 1);
+  assert.equal(refusedCalls, 0);
+});
+
+test('disconnect after refusal storage failure does not interrupt before reconnect retry', async (t) => {
+  const previous = globalThis.chrome;
+  t.after(() => { globalThis.chrome = previous; });
+
+  const local = new Map();
+  let onConnect = null;
+  let failNextRefusalWrite = false;
+  globalThis.chrome = {
+    storage: {
+      local: {
+        get: async (keys) => {
+          const out = {};
+          const list = Array.isArray(keys) ? keys : [keys];
+          for (const k of list) out[k] = local.get(k);
+          return out;
+        },
+        set: async (obj) => {
+          if (failNextRefusalWrite && Array.isArray(obj.scheduledRunRecords)
+            && obj.scheduledRunRecords.some((r) => r.status === 'refused')) {
+            failNextRefusalWrite = false;
+            throw new Error('temporary write failure');
+          }
+          for (const [k, v] of Object.entries(obj)) local.set(k, v);
+        },
+      },
+    },
+    alarms: { create: () => {}, onAlarm: { addListener: () => {} } },
+    notifications: { create: async () => {}, onClicked: { addListener: () => {} } },
+    contextMenus: { create: () => {}, removeAll: (cb) => cb?.(), onClicked: { addListener: () => {} } },
+    debugger: { onDetach: { addListener: () => {} }, getTargets: async () => [] },
+    tabs: { onRemoved: { addListener: () => {} }, onUpdated: { addListener: () => {} } },
+    windows: { onRemoved: { addListener: () => {} } },
+    runtime: {
+      getContexts: async () => [{ contextType: 'SIDE_PANEL', tabId: 1 }],
+      onInstalled: { addListener: () => {} },
+      onStartup: { addListener: () => {} },
+      onConnect: { addListener: (listener) => { onConnect = listener; } },
+      onMessage: { addListener: () => {} },
+    },
+  };
+
+  const savedAt = new Date(Date.now() - 60_000);
+  const dueAt = new Date(Date.now() + 120_000);
+  const pad = (n) => String(n).padStart(2, '0');
+  const dueDate = `${dueAt.getFullYear()}-${pad(dueAt.getMonth() + 1)}-${pad(dueAt.getDate())}`;
+  const dueTime = `${pad(dueAt.getHours())}:${pad(dueAt.getMinutes())}`;
+  const manager = new SchedulerManager();
+  await manager.saveShortcut({
+    id: 'once-refusal-disconnect',
+    command: '/once-refusal-disconnect',
+    title: '거절 저장 실패 후 연결 해제',
+    prompt: '한 번 실행',
+    schedule: { enabled: true, type: 'once', date: dueDate, time: dueTime },
+  }, savedAt);
+  const [dueItem] = await manager.checkDueSchedules(dueAt);
+  await manager.beginScheduledOccurrence(dueItem);
+
+  await import('../extension/background.js?test=refusal-fail-disconnect');
+  await flush();
+
+  let bgPortOnMessage = null;
+  let bgPortOnDisconnect = null;
+  let activePort = null;
+  const tracker = createScheduledRunPortTracker({
+    postMessage: (msg) => activePort?.postMessage(msg),
+    refusalRetryDelayMs: 50,
+  });
+
+  const makeBgPort = () => ({
+    name: 'agy-sidepanel-1',
+    postMessage: (message) => {
+      if (message?.type === 'SCHEDULED_RUN_REFUSAL_ACK') {
+        tracker.acknowledgeRefusal(message);
+      } else if (message?.type === 'SCHEDULED_RUN_REFUSAL_FAILED') {
+        tracker.retryRefusal(message);
+      }
+    },
+    onMessage: { addListener: (listener) => { bgPortOnMessage = listener; } },
+    onDisconnect: { addListener: (listener) => { bgPortOnDisconnect = listener; } },
+  });
+
+  activePort = { postMessage: (message) => bgPortOnMessage?.(message) };
+  onConnect(makeBgPort());
+
+  failNextRefusalWrite = true;
+  const tracked = tracker.announce(dueItem);
+  tracker.respond(dueItem, { accepted: false }, tracked);
+  await flush();
+
+  bgPortOnDisconnect?.();
+  await flush();
+
+  let records = local.get('scheduledRunRecords');
+  assert.equal(records[0]?.status, 'dispatching');
+
+  onConnect(makeBgPort());
+  tracker.syncOnConnect(activePort);
+  await flush();
+
+  records = local.get('scheduledRunRecords');
+  assert.equal(records[0]?.status, 'refused');
+  assert.equal(tracker.hasPendingRefusal(dueItem.id, dueItem.occurrenceTimestamp), false);
+  assert.equal(tracker.hasActive(dueItem.id, dueItem.occurrenceTimestamp), false);
+});
