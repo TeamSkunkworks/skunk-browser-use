@@ -5229,6 +5229,9 @@ function setupBackgroundCommunication() {
         if (message?.type === 'SCHEDULED_RUN_REFUSAL_ACK') {
           scheduledRunTracker.acknowledgeRefusal(message);
         }
+        if (message?.type === 'SCHEDULED_RUN_REFUSAL_FAILED') {
+          scheduledRunTracker.retryRefusal(message);
+        }
         if (message?.type === 'OPEN_SCHEDULED_HISTORY') openScheduledHistory(message);
         if (message?.type === 'OPEN_SCHEDULED_WATCH') {
           if (historyView.isOpen()) historyView.close();

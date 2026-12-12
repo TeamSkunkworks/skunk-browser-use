@@ -684,6 +684,7 @@ export class SchedulerManager {
       if (index < 0) records.push(record);
       else records[index] = record;
       await storage.set({ [SCHEDULED_RUNS_KEY]: boundedScheduledRunRecords(records) });
+      item.attempts = record.attempts;
       return true;
     });
   }
@@ -728,7 +729,11 @@ export class SchedulerManager {
   }
 
   markScheduledOccurrenceRefused(item) {
-    return this.mutateScheduledOccurrence(item, (record) => record.status === 'dispatching' ? 'refused' : null);
+    return this.mutateScheduledOccurrence(item, (record) => {
+      if (record.status !== 'dispatching') return null;
+      if (Number.isSafeInteger(item?.attempts) && record.attempts !== item.attempts) return null;
+      return 'refused';
+    });
   }
 
   markScheduledOccurrenceAccepted(item, now = new Date()) {

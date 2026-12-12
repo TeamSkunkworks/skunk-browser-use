@@ -180,6 +180,7 @@ if (chrome.runtime?.onConnect) {
             const item = {
               id: message.shortcutId,
               occurrenceTimestamp: message.occurrenceTimestamp,
+              ...(Number.isSafeInteger(message.attempts) ? { attempts: message.attempts } : {}),
             };
             const key = scheduledOccurrenceKey(item);
             const existing = pendingScheduledRefusals.get(key);
@@ -193,10 +194,19 @@ if (chrome.runtime?.onConnect) {
                   type: 'SCHEDULED_RUN_REFUSAL_ACK',
                   shortcutId: item.id,
                   occurrenceTimestamp: item.occurrenceTimestamp,
+                  ...(Number.isSafeInteger(item.attempts) ? { attempts: item.attempts } : {}),
                 });
               } catch {}
             }, (err) => {
               console.warn('[Scheduler] Failed to mark scheduled run refused:', err?.message || err);
+              try {
+                port.postMessage({
+                  type: 'SCHEDULED_RUN_REFUSAL_FAILED',
+                  shortcutId: item.id,
+                  occurrenceTimestamp: item.occurrenceTimestamp,
+                  ...(Number.isSafeInteger(item.attempts) ? { attempts: item.attempts } : {}),
+                });
+              } catch {}
             }).finally(() => {
               const current = pendingScheduledRefusals.get(key);
               if (!current) return;
