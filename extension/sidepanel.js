@@ -25,7 +25,7 @@ import { slashQuery } from './slash-query.js';
 import { parseShortcutTemplate, resolveShortcutPrompt, resolveShortcutReplayPath, shortcutReplayInputs } from './shortcut-template.js';
 import { createBatchTabTracker, formatBatchRefusalReason, prepareBatchRuns, runBatchSequentially, summarizeBatchOutcome } from './shortcut-batch.js';
 import { headerTabId } from './header-tab.js';
-import { containsSecretReference, createScheduledRunner, notifyInteractiveRunFinished, notifyScheduledRunFinished } from './scheduled-runner.js';
+import { containsSecretReference, createScheduledRunner, createScheduledRunPortTracker, notifyInteractiveRunFinished, notifyScheduledRunFinished } from './scheduled-runner.js';
 import { watchTextExpression } from './scheduled-watch.js';
 import { icon } from './ui-icons.js';
 import { createStatusVerifier } from './status-verifier.js';
@@ -461,26 +461,17 @@ const mcpRuns = createMcpRunController({
   onStop: (loop) => stopAgentExecution(loop),
 });
 bridgeClient.onMcpDisconnect = () => mcpRuns.cancel();
-const activeScheduledRuns = new Map();
 let bgPort = null;
+const scheduledRunTracker = createScheduledRunPortTracker({
+  postMessage: (message) => bgPort?.postMessage(message),
+});
 
-function settleScheduledRun({ id, occurrenceTimestamp }) {
-  if (!activeScheduledRuns.delete(`${id}\u0000${occurrenceTimestamp}`)) return;
-  try {
-    bgPort?.postMessage({ type: 'SCHEDULED_RUN_SETTLED', shortcutId: id, occurrenceTimestamp });
-  } catch {}
+function settleScheduledRun(item) {
+  scheduledRunTracker.settle(item);
 }
 
 function announceScheduledRun(item) {
-  const { id, occurrenceTimestamp } = item;
-  const key = `${id}\u0000${occurrenceTimestamp}`;
-  if (!Number.isSafeInteger(occurrenceTimestamp) || activeScheduledRuns.has(key)) return false;
-  const run = { shortcutId: id, occurrenceTimestamp, title: item.title || item.command };
-  activeScheduledRuns.set(key, run);
-  try {
-    bgPort?.postMessage({ type: 'SCHEDULED_RUN_ACTIVE', ...run });
-  } catch {}
-  return true;
+  return scheduledRunTracker.announce(item);
 }
 
 const scheduledRunner = createScheduledRunner({
@@ -5232,16 +5223,11 @@ function setupBackgroundCommunication() {
         if (message?.type === 'TRIGGER_SCHEDULED_RUN' && message.shortcut) {
           const tracked = announceScheduledRun(message.shortcut);
           scheduledRunner.run(message.shortcut, (resp) => {
-            try {
-              bgPort?.postMessage({
-                type: 'SCHEDULED_RUN_RESPONSE',
-                shortcutId: message.shortcut.id,
-                occurrenceTimestamp: message.shortcut.occurrenceTimestamp,
-                ...resp,
-              });
-            } catch {}
-            if (tracked && !resp.accepted) settleScheduledRun(message.shortcut);
+            scheduledRunTracker.respond(message.shortcut, resp, tracked);
           }, boundTabId || currentTab?.id);
+        }
+        if (message?.type === 'SCHEDULED_RUN_REFUSAL_ACK') {
+          scheduledRunTracker.acknowledgeRefusal(message);
         }
         if (message?.type === 'OPEN_SCHEDULED_HISTORY') openScheduledHistory(message);
         if (message?.type === 'OPEN_SCHEDULED_WATCH') {
@@ -5253,9 +5239,7 @@ function setupBackgroundCommunication() {
         bgPort = null;
         setTimeout(connectBackgroundPort, 1000);
       });
-      for (const run of activeScheduledRuns.values()) {
-        bgPort.postMessage({ type: 'SCHEDULED_RUN_ACTIVE', ...run });
-      }
+      scheduledRunTracker.syncOnConnect(bgPort);
       try {
         bgPort.postMessage({ type: 'SCHEDULED_HISTORY_READY' });
       } catch {}

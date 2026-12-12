@@ -9,6 +9,7 @@ import {
   containsSecretReference,
   createScheduledDispatcher,
   createScheduledRunner,
+  createScheduledRunPortTracker,
   saveScheduledRunResult,
   scheduledResultFilename,
 } from '../extension/scheduled-runner.js';
@@ -1043,4 +1044,172 @@ test('reconnected panel refusal is not overwritten by recovery before storage wr
   const retryDue = await manager.checkDueSchedules(new Date(dueAt.getTime() + 1000));
   assert.equal(retryDue.length, 1);
   assert.equal(retryDue[0].id, 'once-refusal-race');
+});
+
+test('refusal before worker reconnect is resent on reconnect and settled only after ack', async (t) => {
+  const previous = globalThis.chrome;
+  const previousSetTimeout = globalThis.setTimeout;
+  const local = new Map();
+  const sessionData = new Map();
+  let onConnect = null;
+  let delayNextRefusalWrite = false;
+  let releaseRefusalWrite = null;
+  const notifications = [];
+
+  t.after(() => {
+    globalThis.chrome = previous;
+    globalThis.setTimeout = previousSetTimeout;
+  });
+
+  globalThis.chrome = {
+    storage: {
+      local: {
+        async get(keys) {
+          const list = Array.isArray(keys) ? keys : [keys];
+          const out = {};
+          for (const key of list) {
+            if (local.has(key)) out[key] = structuredClone(local.get(key));
+          }
+          return out;
+        },
+        async set(values) {
+          if (delayNextRefusalWrite && Array.isArray(values?.scheduledRunRecords)
+            && values.scheduledRunRecords.some((record) => record.status === 'refused')) {
+            delayNextRefusalWrite = false;
+            await new Promise((resolve) => { releaseRefusalWrite = resolve; });
+          }
+          for (const [key, value] of Object.entries(values)) {
+            local.set(key, structuredClone(value));
+          }
+        },
+      },
+      session: {
+        async get(keys) {
+          const list = Array.isArray(keys) ? keys : [keys];
+          const out = {};
+          for (const key of list) {
+            if (sessionData.has(key)) out[key] = structuredClone(sessionData.get(key));
+          }
+          return out;
+        },
+        async set(values) {
+          for (const [key, value] of Object.entries(values)) {
+            sessionData.set(key, structuredClone(value));
+          }
+        },
+      },
+    },
+    alarms: {
+      create: async () => {},
+      clear: async () => {},
+      onAlarm: { addListener: () => {} },
+    },
+    sidePanel: {
+      setOptions: async () => {},
+      open: async () => {},
+    },
+    contextMenus: {
+      removeAll: () => {},
+      create: () => {},
+      onClicked: { addListener: () => {} },
+    },
+    action: { onClicked: { addListener: () => {} } },
+    commands: { onCommand: { addListener: () => {} } },
+    tabs: {
+      onRemoved: { addListener: () => {} },
+      query: async () => [],
+    },
+    notifications: {
+      create: async (_id, options) => { notifications.push(options?.title); },
+    },
+    runtime: {
+      id: 'ext-id',
+      getURL: (path) => `chrome-extension://ext-id/${path}`,
+      getContexts: async () => [{ contextType: 'SIDE_PANEL', tabId: 1 }],
+      onInstalled: { addListener: () => {} },
+      onStartup: { addListener: () => {} },
+      onConnect: { addListener: (listener) => { onConnect = listener; } },
+      onMessage: { addListener: () => {} },
+    },
+  };
+
+  const savedAt = new Date(Date.now() - 60_000);
+  const dueAt = new Date(Date.now() + 120_000);
+  const pad = (n) => String(n).padStart(2, '0');
+  const dueDate = `${dueAt.getFullYear()}-${pad(dueAt.getMonth() + 1)}-${pad(dueAt.getDate())}`;
+  const dueTime = `${pad(dueAt.getHours())}:${pad(dueAt.getMinutes())}`;
+  const manager = new SchedulerManager();
+  await manager.saveShortcut({
+    id: 'once-refusal-before-reconnect',
+    command: '/once-reconnect',
+    title: '한 번 예약 재연결 전 거절',
+    prompt: '한 번 실행',
+    schedule: {
+      enabled: true,
+      type: 'once',
+      date: dueDate,
+      time: dueTime,
+    },
+  }, savedAt);
+  const [dueItem] = await manager.checkDueSchedules(dueAt);
+  await manager.beginScheduledOccurrence(dueItem);
+
+  let currentPort = null;
+  const tracker = createScheduledRunPortTracker({
+    postMessage: (message) => currentPort?.postMessage(message),
+  });
+
+  const tracked = tracker.announce(dueItem);
+  assert.equal(tracked, true);
+
+  currentPort = null;
+  tracker.respond(dueItem, { accepted: false, reason: 'busy' }, tracked);
+  assert.equal(tracker.hasActive(dueItem.id, dueItem.occurrenceTimestamp), true);
+  assert.equal(tracker.hasPendingRefusal(dueItem.id, dueItem.occurrenceTimestamp), true);
+
+  await import('../extension/background.js?test=refusal-before-reconnect');
+  await flush();
+
+  const sentToBackground = [];
+  let bgPortOnMessage = null;
+  const bgPort = {
+    name: 'agy-sidepanel-1',
+    postMessage: (message) => {
+      if (message?.type === 'SCHEDULED_RUN_REFUSAL_ACK') {
+        tracker.acknowledgeRefusal(message);
+      }
+    },
+    onMessage: { addListener: (listener) => { bgPortOnMessage = listener; } },
+    onDisconnect: { addListener: () => {} },
+  };
+  currentPort = {
+    postMessage: (message) => {
+      sentToBackground.push(message);
+      bgPortOnMessage?.(message);
+    },
+  };
+
+  delayNextRefusalWrite = true;
+  onConnect(bgPort);
+  tracker.syncOnConnect(currentPort);
+  currentPort.postMessage({ type: 'SCHEDULED_HISTORY_READY' });
+  await flush();
+
+  assert.equal(tracker.hasActive(dueItem.id, dueItem.occurrenceTimestamp), true);
+  assert.equal(tracker.hasPendingRefusal(dueItem.id, dueItem.occurrenceTimestamp), true);
+
+  releaseRefusalWrite();
+  await flush();
+
+  assert.equal(tracker.hasActive(dueItem.id, dueItem.occurrenceTimestamp), false);
+  assert.equal(tracker.hasPendingRefusal(dueItem.id, dueItem.occurrenceTimestamp), false);
+  assert.equal(sentToBackground.some((m) => m.type === 'SCHEDULED_RUN_SETTLED'), true);
+
+  const records = local.get('scheduledRunRecords');
+  assert.equal(records[0]?.status, 'refused');
+  assert.deepEqual(notifications, []);
+
+  const retryDue = await manager.checkDueSchedules(new Date(dueAt.getTime() + 1000));
+  assert.equal(retryDue.length, 1);
+  assert.equal(retryDue[0].id, 'once-refusal-before-reconnect');
 });

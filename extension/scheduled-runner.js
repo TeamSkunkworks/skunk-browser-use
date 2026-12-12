@@ -541,6 +541,69 @@ export function createScheduledRunner({
 }
 
 
+export function createScheduledRunPortTracker({ postMessage } = {}) {
+  const activeRuns = new Map();
+  const pendingRefusals = new Map();
+  const keyOf = (id, occurrenceTimestamp) => `${id}\u0000${occurrenceTimestamp}`;
+  const send = (message) => {
+    try {
+      postMessage?.(message);
+    } catch {}
+  };
+
+  const settle = ({ id, occurrenceTimestamp }) => {
+    const key = keyOf(id, occurrenceTimestamp);
+    pendingRefusals.delete(key);
+    if (!activeRuns.delete(key)) return false;
+    send({ type: 'SCHEDULED_RUN_SETTLED', shortcutId: id, occurrenceTimestamp });
+    return true;
+  };
+
+  return {
+    announce(item) {
+      const { id, occurrenceTimestamp } = item;
+      const key = keyOf(id, occurrenceTimestamp);
+      if (!Number.isSafeInteger(occurrenceTimestamp) || activeRuns.has(key)) return false;
+      const run = { shortcutId: id, occurrenceTimestamp, title: item.title || item.command };
+      activeRuns.set(key, run);
+      send({ type: 'SCHEDULED_RUN_ACTIVE', ...run });
+      return true;
+    },
+    settle,
+    respond(item, resp, tracked) {
+      const message = {
+        type: 'SCHEDULED_RUN_RESPONSE',
+        shortcutId: item.id,
+        occurrenceTimestamp: item.occurrenceTimestamp,
+        ...resp,
+      };
+      if (tracked && !resp?.accepted) {
+        pendingRefusals.set(keyOf(item.id, item.occurrenceTimestamp), message);
+      }
+      send(message);
+    },
+    acknowledgeRefusal({ shortcutId, occurrenceTimestamp }) {
+      const key = keyOf(shortcutId, occurrenceTimestamp);
+      if (!pendingRefusals.has(key)) return false;
+      return settle({ id: shortcutId, occurrenceTimestamp });
+    },
+    syncOnConnect(port) {
+      for (const run of activeRuns.values()) {
+        port.postMessage({ type: 'SCHEDULED_RUN_ACTIVE', ...run });
+      }
+      for (const refusal of pendingRefusals.values()) {
+        port.postMessage(refusal);
+      }
+    },
+    hasActive(id, occurrenceTimestamp) {
+      return activeRuns.has(keyOf(id, occurrenceTimestamp));
+    },
+    hasPendingRefusal(id, occurrenceTimestamp) {
+      return pendingRefusals.has(keyOf(id, occurrenceTimestamp));
+    },
+  };
+}
+
 export function notifyScheduledRunFinished({ shortcutId, title, outcome, threadId = null, tabId = null, notifyOnChangeOnly = false, comparisonStatus = 'unavailable', watchReason, historyNotice, watchCheck }) {
   const runtime = globalThis.chrome?.runtime;
   if (!runtime?.sendMessage) return;

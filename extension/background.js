@@ -187,7 +187,15 @@ if (chrome.runtime?.onConnect) {
               item,
               count: (existing?.count || 0) + 1,
             });
-            scheduler.markScheduledOccurrenceRefused(item).catch((err) => {
+            scheduler.markScheduledOccurrenceRefused(item).then(() => {
+              try {
+                port.postMessage({
+                  type: 'SCHEDULED_RUN_REFUSAL_ACK',
+                  shortcutId: item.id,
+                  occurrenceTimestamp: item.occurrenceTimestamp,
+                });
+              } catch {}
+            }, (err) => {
               console.warn('[Scheduler] Failed to mark scheduled run refused:', err?.message || err);
             }).finally(() => {
               const current = pendingScheduledRefusals.get(key);
