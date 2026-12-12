@@ -14,7 +14,7 @@ import { pickDefaultModel } from '../extension/model-options.js';
 import { formatResultSchemaInstruction } from '../extension/agent/result-schema.js';
 import { latinSkeletonStrings, latinSkeletons } from '../extension/agent/confusables.js';
 import { mcpGoalActionTypeError } from '../extension/mcp-policy.js';
-import { spawnCliProcess, stopCliGroup } from './cli-process-group.js';
+import { cleanupError, cliGroupCleanup, spawnCliProcess } from './cli-process-group.js';
 
 const ALLOWED_ACTIONS = new Set([
   'snapshot',
@@ -432,11 +432,17 @@ export const STATUS_STALE_MAX_MS = 10 * 60 * 1000;
 
 let statusCache = null;
 let statusInflight = null;
+let agyStatusShuttingDown = false;
+let agyStatusController = new AbortController();
+const activeAgyStatusCleanups = new Set();
 
 export function resetAgyStatusCache() {
   statusCache = null;
   statusInflight = null;
   cachedAvailableModels = [];
+  agyStatusShuttingDown = false;
+  agyStatusController = new AbortController();
+  activeAgyStatusCleanups.clear();
 }
 
 export function invalidateAgyStatusCache() {
@@ -448,12 +454,17 @@ export function isAgyLoginFailure(text) {
 }
 
 function refreshAgyStatus(now, force = false) {
+  if (agyStatusShuttingDown) {
+    return Promise.reject(Object.assign(new Error('Bridge is shutting down.'), { code: 'bridgeShuttingDown' }));
+  }
   if (statusInflight && !force) return statusInflight;
   const previous = statusInflight;
-  const check = previous ? previous.catch(() => {}).then(() => checkAgyStatus()) : checkAgyStatus();
+  const check = previous
+    ? previous.catch(() => {}).then(() => checkAgyStatus())
+    : checkAgyStatus();
   const pending = check.then((value) => {
     if (statusInflight === pending) {
-      statusCache = { value, at: now() };
+      if (!agyStatusShuttingDown) statusCache = { value, at: now() };
       statusInflight = null;
     }
     return value;
@@ -466,6 +477,9 @@ function refreshAgyStatus(now, force = false) {
 }
 
 export async function getAgyStatus({ force = false, now = Date.now } = {}) {
+  if (agyStatusShuttingDown) {
+    throw Object.assign(new Error('Bridge is shutting down.'), { code: 'bridgeShuttingDown' });
+  }
   if (!force && statusCache) {
     const age = now() - statusCache.at;
     if (age < STATUS_CACHE_TTL_MS) return statusCache.value;
@@ -475,6 +489,18 @@ export async function getAgyStatus({ force = false, now = Date.now } = {}) {
     }
   }
   return refreshAgyStatus(now, force);
+}
+
+export async function closeAgyStatusChecks() {
+  agyStatusShuttingDown = true;
+  if (!agyStatusController.signal.aborted) {
+    agyStatusController.abort(new Error('Bridge is shutting down.'));
+  }
+  const tasks = [...activeAgyStatusCleanups];
+  if (statusInflight) tasks.push(statusInflight.catch(() => {}));
+  const results = await Promise.allSettled(tasks);
+  const failed = results.find((result) => result.status === 'rejected');
+  if (failed) throw failed.reason;
 }
 
 function firstOutputLine(...texts) {
@@ -492,8 +518,21 @@ function failedAgyStatus({ installed, reason, error }) {
   return { installed, loggedIn: false, error, reason, availableModels: [] };
 }
 
-export async function checkAgyStatus({ timeoutMs = AGY_STATUS_TIMEOUT_MS } = {}) {
+export async function checkAgyStatus({ timeoutMs = AGY_STATUS_TIMEOUT_MS, signal } = {}) {
   const agyPath = findAgyPath();
+  const combinedSignal = signal
+    ? AbortSignal.any([agyStatusController.signal, signal])
+    : agyStatusController.signal;
+  if (combinedSignal.aborted) {
+    return {
+      ...failedAgyStatus({
+        installed: true,
+        reason: 'exited',
+        error: 'agy 상태 확인이 중단되었습니다.',
+      }),
+      agyPath,
+    };
+  }
 
   return new Promise((resolve) => {
     let output = '';
@@ -504,12 +543,49 @@ export async function checkAgyStatus({ timeoutMs = AGY_STATUS_TIMEOUT_MS } = {})
     let timer;
     let settled = false;
     let stopping = false;
+    let cleanupPromise = null;
+
+    const cleanupChild = () => {
+      if (cleanupPromise) return cleanupPromise;
+      const runCleanup = (async () => {
+        try {
+          child.stdin?.end();
+          const stopped = await (cliGroupCleanup.stop(child) ?? killProcessTree(child));
+          if (stopped === false) throw cleanupError();
+        } finally {
+          child.stdout?.destroy();
+          child.stderr?.destroy();
+        }
+      })();
+      cleanupPromise = runCleanup;
+      activeAgyStatusCleanups.add(runCleanup);
+      runCleanup.then(
+        () => {
+          activeAgyStatusCleanups.delete(runCleanup);
+        },
+        () => {},
+      );
+      return runCleanup;
+    };
 
     const settle = (status) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      combinedSignal.removeEventListener('abort', onAbort);
       resolve({ ...status, agyPath });
+    };
+
+    const onAbort = async () => {
+      stopping = true;
+      try {
+        await cleanupChild();
+      } catch {}
+      settle(failedAgyStatus({
+        installed: true,
+        reason: 'exited',
+        error: 'agy 상태 확인이 중단되었습니다.',
+      }));
     };
 
     try {
@@ -522,17 +598,15 @@ export async function checkAgyStatus({ timeoutMs = AGY_STATUS_TIMEOUT_MS } = {})
       }));
     }
 
+    combinedSignal.addEventListener('abort', onAbort, { once: true });
+
     timer = setTimeout(async () => {
       stopping = true;
       let error = 'agy 상태 확인 시간 초과 (응답이 없어 로그인 여부를 알 수 없습니다)';
       try {
-        child.stdin?.end();
-        await (stopCliGroup(child) ?? killProcessTree(child));
+        await cleanupChild();
       } catch {
         error += ' — CLI 프로세스 종료를 확인하지 못했습니다.';
-      } finally {
-        child.stdout.destroy();
-        child.stderr.destroy();
       }
       settle(failedAgyStatus({ installed: true, reason: 'timeout', error }));
     }, timeoutMs);
@@ -552,6 +626,16 @@ export async function checkAgyStatus({ timeoutMs = AGY_STATUS_TIMEOUT_MS } = {})
 
     child.on('close', (code) => {
       if (settled || stopping) return;
+      const groupStop = cliGroupCleanup.stop(child);
+      if (groupStop) {
+        activeAgyStatusCleanups.add(groupStop);
+        groupStop.then(
+          () => {
+            activeAgyStatusCleanups.delete(groupStop);
+          },
+          () => {},
+        );
+      }
       output += stdoutDecoder.end();
       errorOutput += stderrDecoder.end();
       const models = code === 0 ? parseAvailableModels(output) : [];

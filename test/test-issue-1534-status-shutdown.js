@@ -316,3 +316,108 @@ test('closeAgentStatusChecks waits for process group cleanup of later sequential
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('closeAgentStatusChecks cancels in-flight agy status diagnostic and waits for cleanup', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'issue-1534-agy-'));
+  const pidFile = path.join(dir, 'pids.json');
+  const workerPath = path.join(dir, 'worker.mjs');
+  fs.writeFileSync(workerPath, [
+    "import { spawn } from 'node:child_process';",
+    "import fs from 'node:fs';",
+    `const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });`,
+    `fs.writeFileSync(${JSON.stringify(pidFile)}, JSON.stringify({ parentPid: process.pid, childPid: child.pid }));`,
+    'setInterval(() => {}, 1000);',
+  ].join('\n'));
+  const cliPath = process.platform === 'win32'
+    ? path.join(dir, 'agy.cmd')
+    : path.join(dir, 'agy');
+  if (process.platform === 'win32') {
+    fs.writeFileSync(cliPath, `@echo off\r\n"${process.execPath}" "${workerPath}" %*\r\n`);
+  } else {
+    fs.writeFileSync(cliPath, `#!/bin/sh\nexec "${process.execPath}" "${workerPath}" "$@"\n`);
+    fs.chmodSync(cliPath, 0o755);
+  }
+  try {
+    const script = `
+      import assert from 'node:assert/strict';
+      import fs from 'node:fs';
+      import { closeAgentStatusChecks, getAgentStatus } from ${JSON.stringify(new URL('../bridge/agent-backends.js', import.meta.url).href)};
+
+      function isPidAlive(pid) {
+        try {
+          process.kill(pid, 0);
+          return true;
+        } catch (err) {
+          return err?.code === 'EPERM';
+        }
+      }
+
+      const statusPromise = getAgentStatus('agy', { force: true });
+      const deadline = Date.now() + 5000;
+      let pids;
+      while (Date.now() < deadline) {
+        if (fs.existsSync(${JSON.stringify(pidFile)})) {
+          const content = fs.readFileSync(${JSON.stringify(pidFile)}, 'utf8').trim();
+          if (content) {
+            pids = JSON.parse(content);
+            break;
+          }
+        }
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      assert.ok(pids, 'agy status CLI did not start');
+      await closeAgentStatusChecks();
+      const status = await statusPromise;
+      assert.equal(status.loggedIn, false);
+      assert.equal(isPidAlive(pids.parentPid), false);
+      assert.equal(isPidAlive(pids.childPid), false);
+    `;
+    const child = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+      encoding: 'utf8',
+      timeout: 10000,
+      env: { ...process.env, AGY_PATH: cliPath },
+    });
+    assert.ifError(child.error);
+    assert.equal(child.status, 0, child.stderr);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('closeAgentStatusChecks preserves pre-shutdown cleanup failure and enforces shutdown deadline', async () => {
+  const preShutdownScript = `
+    import assert from 'node:assert/strict';
+    import { closeAgentStatusChecks, getAgentStatus } from ${JSON.stringify(new URL('../bridge/agent-backends.js', import.meta.url).href)};
+    import { grokBackend } from ${JSON.stringify(new URL('../bridge/grok-backend.js', import.meta.url).href)};
+    import { cleanupError } from ${JSON.stringify(new URL('../bridge/cli-process-group.js', import.meta.url).href)};
+
+    grokBackend.checkStatus = async () => {
+      throw cleanupError(new Error('grok cleanup failed before shutdown'));
+    };
+    const status = await getAgentStatus('grok', { force: true });
+    assert.equal(status.loggedIn, false);
+    await assert.rejects(() => closeAgentStatusChecks(), { code: 'cliCleanupFailed' });
+  `;
+  const preShutdownChild = spawnSync(process.execPath, ['--input-type=module', '-e', preShutdownScript], {
+    encoding: 'utf8',
+    timeout: 5000,
+  });
+  assert.ifError(preShutdownChild.error);
+  assert.equal(preShutdownChild.status, 0, preShutdownChild.stderr);
+
+  const deadlineScript = `
+    import assert from 'node:assert/strict';
+    import { closeAgentStatusChecks, getAgentStatus } from ${JSON.stringify(new URL('../bridge/agent-backends.js', import.meta.url).href)};
+    import { grokBackend } from ${JSON.stringify(new URL('../bridge/grok-backend.js', import.meta.url).href)};
+
+    grokBackend.checkStatus = () => new Promise(() => {});
+    void getAgentStatus('grok', { force: true });
+    await assert.rejects(() => closeAgentStatusChecks({ timeoutMs: 80 }), { code: 'cliCleanupFailed' });
+  `;
+  const deadlineChild = spawnSync(process.execPath, ['--input-type=module', '-e', deadlineScript], {
+    encoding: 'utf8',
+    timeout: 5000,
+  });
+  assert.ifError(deadlineChild.error);
+  assert.equal(deadlineChild.status, 0, deadlineChild.stderr);
+});

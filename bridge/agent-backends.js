@@ -1,7 +1,8 @@
 import os from 'node:os';
-import { getAgyStatus, invalidateAgyStatusCache, STATUS_CACHE_TTL_MS } from './agy-client.js';
+import { closeAgyStatusChecks, getAgyStatus, invalidateAgyStatusCache, STATUS_CACHE_TTL_MS } from './agy-client.js';
 import { AgentSession, AgySession, AgySessionError } from './agy-session.js';
 import { createAgentProcessScope, findAgentCli, PAUSE_ABORT_REASON } from './agent-process.js';
+import { cleanupError } from './cli-process-group.js';
 import { claudeBackend } from './claude-backend.js';
 import { codexBackend } from './codex-backend.js';
 import { grokBackend } from './grok-backend.js';
@@ -10,6 +11,7 @@ import { imageAttachmentsAllowed } from '../extension/agent/exec-scope.js';
 const externalBackends = { claude: claudeBackend, codex: codexBackend, grok: grokBackend };
 const statusCache = new Map();
 const activeStatusChecks = new Set();
+const STATUS_SHUTDOWN_TIMEOUT_MS = 5000;
 let statusShuttingDown = false;
 
 export function resolveAgentBackend(value, env = process.env) {
@@ -43,7 +45,7 @@ export async function getAgentStatus(backend, { force = false } = {}) {
     try {
       return { ...base, ...(await adapter.checkStatus({ cli, signal: scope.signal, run: scope.run })) };
     } catch (err) {
-      if (statusShuttingDown) cleanupError = err;
+      if (err?.code === 'cliCleanupFailed' || statusShuttingDown) cleanupError = err;
       return { ...base, installed: true, loggedIn: false, reason: err.code === 'timeout' ? 'timeout' : 'exited', error: err.message };
     }
   })().finally(() => {
@@ -73,12 +75,26 @@ export function isAgentStatusShuttingDown() {
   return statusShuttingDown;
 }
 
-export async function closeAgentStatusChecks() {
+function waitWithDeadline(promise, timeoutMs) {
+  let timer;
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(cleanupError()), timeoutMs);
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+export async function closeAgentStatusChecks({ timeoutMs = STATUS_SHUTDOWN_TIMEOUT_MS } = {}) {
   statusShuttingDown = true;
   const reason = new Error('Bridge is shutting down.');
-  const results = await Promise.allSettled(
-    [...activeStatusChecks].flatMap((check) => [check.scope.close(reason), check.done]),
-  );
+  const results = await Promise.allSettled([
+    waitWithDeadline(closeAgyStatusChecks(), timeoutMs),
+    ...[...activeStatusChecks].flatMap((check) => [
+      waitWithDeadline(check.scope.close(reason), timeoutMs),
+      waitWithDeadline(check.done, timeoutMs),
+    ]),
+  ]);
   const failed = results.find((result) => result.status === 'rejected');
   if (failed) throw failed.reason;
 }

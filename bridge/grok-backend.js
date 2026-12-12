@@ -4,7 +4,7 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { killProcessTree } from './agy-client.js';
 import { PAUSE_ABORT_REASON } from './agent-process.js';
-import { stopCliGroup } from './cli-process-group.js';
+import { cleanupError, cliGroupCleanup } from './cli-process-group.js';
 
 const STATUS_TIMEOUT_MS = 15_000;
 const LOGIN_HINT = 'Sign in with `grok login` or set `XAI_API_KEY` for the bridge.';
@@ -280,12 +280,23 @@ function createTransport({ cli, cwd: sessionRoot, model, effort }, protocol) {
 
   async function release() {
     lines?.close();
-    if (child) {
-      child.stdin.destroy();
-      await (stopCliGroup(child) ?? killProcessTree(child, 'SIGKILL'));
-      await exited;
+    try {
+      if (child) {
+        child.stdin.destroy();
+        const stopped = await (cliGroupCleanup.stop(child) ?? killProcessTree(child, 'SIGKILL'));
+        if (stopped === false) throw cleanupError();
+        let timer;
+        const closed = await Promise.race([
+          exited.then(() => true),
+          new Promise((resolve) => {
+            timer = setTimeout(() => resolve(false), 1500);
+          }),
+        ]).finally(() => clearTimeout(timer));
+        if (!closed) throw cleanupError();
+      }
+    } finally {
+      if (root) await rm(root, { recursive: true, force: true }).catch(() => {});
     }
-    if (root) await rm(root, { recursive: true, force: true });
   }
 
   function start({ signal } = {}) {
@@ -363,7 +374,11 @@ export function createGrokBackend(protocol) {
             : ['notInstalled', 'ENOENT', 'EACCES'].includes(error.code) ? 'notInstalled' : 'exited';
         return { installed: reason !== 'notInstalled', loggedIn: false, reason, error: error.message };
       } finally {
-        await transport.close();
+        try {
+          await transport.close();
+        } catch (err) {
+          throw err?.code === 'cliCleanupFailed' ? err : cleanupError(err);
+        }
       }
     },
   };
