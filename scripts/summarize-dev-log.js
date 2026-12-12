@@ -309,7 +309,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     }
     if (args.length > 1 || args.some((arg) => arg.startsWith('--'))) throw new Error('Usage: npm run measure:log -- [path] [--since ISO-date] [--cumulative-usage | --run-usage] [--skip-rotated]');
     if (runUsage && cumulativeUsage) throw new Error('--run-usage cannot be combined with --cumulative-usage');
-    const files = await logFiles(args[0] || process.env.AGY_BRIDGE_DEV_LOG || 'bridge/dev.log.jsonl', { skipRotated });
+    const files = await logFiles(args[0] || process.env.AGY_BRIDGE_DEV_LOG || 'bridge/dev.support.jsonl', { skipRotated });
     const lines = logLines(files);
     const output = runUsage
       ? formatRunUsage(await summarizeRunUsage(lines, { since }))

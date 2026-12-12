@@ -52,6 +52,8 @@ const KNOWN_ERROR_TYPES = new Set([
 const seenPreambles = new Map();
 const preambleGenerations = new Map();
 const verifiedRawInodes = new Set();
+const supportPathDecisions = new Map();
+const supportSeparationWarnedPaths = new Set();
 let restrictOverride = null;
 let ownerSidOverride = null;
 let ownerUidOverride = null;
@@ -100,6 +102,107 @@ function defaultRawSibling(supportPath) {
   return supportPath.toLowerCase().endsWith('.jsonl')
     ? `${supportPath.slice(0, -'.jsonl'.length)}.raw.jsonl`
     : `${supportPath}.raw.jsonl`;
+}
+
+const SUPPORT_DATA_FIELDS = {
+  action: new Set(['action', ...ACTION_INT_FIELDS, ...ACTION_BOOL_FIELDS, 'actions', 'direction', 'format', 'modifiers', 'source', 'url']),
+  'query.start': new Set(['phase']),
+  'query.attempt': new Set(['revives', 'success']),
+  'query.result': new Set(['done', 'success']),
+};
+
+export function effectiveDevLogFilePath(env = process.env) {
+  return resolveSupportLogPath(devLogFilePath(env));
+}
+
+function defaultSupportSibling(supportPath) {
+  return supportPath.toLowerCase().endsWith('.jsonl')
+    ? `${supportPath.slice(0, -'.jsonl'.length)}.support.jsonl`
+    : `${supportPath}.support.jsonl`;
+}
+
+function supportActionDataContainsRawBody(value, depth = 0) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return true;
+  if (depth > 3) return true;
+  for (const [key, item] of Object.entries(value)) {
+    if (!SUPPORT_DATA_FIELDS.action.has(key)) return true;
+    if (key === 'url' && (typeof item !== 'string' || supportOrigin(item) !== item)) return true;
+    if (key === 'direction' && !['down', 'up', 'left', 'right'].includes(item)) return true;
+    if (key === 'format' && !['csv', 'tsv', 'json', 'md'].includes(item)) return true;
+    if (key === 'source' && item !== 'extract_table' && item !== 'read') return true;
+    if (key === 'modifiers' && (!Array.isArray(item) || item.some((modifier) => !MODIFIER_NAMES.has(String(modifier).toLowerCase().trim())))) return true;
+    if (key === 'actions' && (!Array.isArray(item) || item.some((action) => supportActionDataContainsRawBody(action, depth + 1)))) return true;
+  }
+  return false;
+}
+
+function entryContainsRawBody(entry) {
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return false;
+  if ('text' in entry || 'hash' in entry || 'omitted' in entry) return true;
+  if (entry.data === undefined) return false;
+  const allowed = SUPPORT_DATA_FIELDS[entry.kind];
+  if (!allowed) return true;
+  if (!entry.data || typeof entry.data !== 'object' || Array.isArray(entry.data)) return true;
+  if (entry.kind === 'action') return supportActionDataContainsRawBody(entry.data);
+  return Object.keys(entry.data).some((key) => !allowed.has(key));
+}
+
+function fileContainsRawBody(filePath) {
+  let text;
+  try {
+    if (!fs.statSync(filePath).isFile()) return false;
+    text = fs.readFileSync(filePath, 'utf8');
+  } catch {
+    return false;
+  }
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    let entry;
+    try {
+      entry = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (entryContainsRawBody(entry)) return true;
+  }
+  return false;
+}
+
+function supportFileContainsRawBody(supportPath) {
+  return fileContainsRawBody(supportPath) || fileContainsRawBody(`${supportPath}.1`);
+}
+
+function supportPathFingerprint(supportPath) {
+  return `${fileIdentity(supportPath) || ''}\0${fileIdentity(`${supportPath}.1`) || ''}`;
+}
+
+function warnSupportSeparation(supportPath, effective) {
+  const key = foldPath(supportPath);
+  if (supportSeparationWarnedPaths.has(key)) return;
+  supportSeparationWarnedPaths.add(key);
+  console.warn(effective
+    ? `[Bridge][dev] Support log path ${supportPath} already contains raw-format entries. Writing support entries to ${effective} instead and leaving the existing file unchanged.`
+    : `[Bridge][dev] Support log path ${supportPath} already contains raw-format entries. Skipping support log writes and leaving the existing file unchanged.`);
+}
+
+function resolveSupportLogPath(supportPath) {
+  if (!supportPath) return '';
+  const key = foldPath(supportPath);
+  const fingerprint = supportPathFingerprint(supportPath);
+  const cached = supportPathDecisions.get(key);
+  if (cached && cached.fingerprint === fingerprint) return cached.effective;
+  let effective = supportPath;
+  let clean = false;
+  for (let attempt = 0; attempt < 4 && !clean; attempt += 1) {
+    if (supportFileContainsRawBody(effective)) {
+      effective = attempt < 3 ? defaultSupportSibling(effective) : '';
+    } else {
+      clean = true;
+    }
+  }
+  supportPathDecisions.set(key, { effective, fingerprint });
+  if (!clean || effective !== supportPath) warnSupportSeparation(supportPath, effective);
+  return effective;
 }
 
 function rotateDevLogIfNeeded(resolvedPath, incomingBytes, maxBytes, restrict, supportPath, ensure = ensureOwnerOnly) {
@@ -206,6 +309,8 @@ export function resetDevLog() {
   seenPreambles.clear();
   preambleGenerations.clear();
   verifiedRawInodes.clear();
+  supportPathDecisions.clear();
+  supportSeparationWarnedPaths.clear();
   writeWarningLogged = false;
   permissionWarningLogged = false;
   rawPathWarned = false;
@@ -1007,8 +1112,9 @@ export function devLog(titleOrContext, body = '', extraContext, env = process.en
     console.log(consoleText ? `[Bridge][dev] ${title}\n${consoleText}` : `[Bridge][dev] ${title}`);
   }
 
-  const supportPath = devLogFilePath(env);
-  if (!supportPath && !devLogRawFilePath(env)) return;
+  const configuredSupportPath = devLogFilePath(env);
+  if (!configuredSupportPath && !devLogRawFilePath(env)) return;
+  const supportPath = resolveSupportLogPath(configuredSupportPath);
 
   const kind = context.kind || inferKind(title);
   const base = {
@@ -1060,14 +1166,14 @@ export function devLog(titleOrContext, body = '', extraContext, env = process.en
     }
   }
   const rawPath = devLogRawFilePath(env);
-  noteRawSeparation(env, supportPath, rawPath);
-  if (!rawPath || (supportPath && sameSupportLogFile(rawPath, supportPath))) return;
+  noteRawSeparation(env, configuredSupportPath, rawPath);
+  if (!rawPath || (configuredSupportPath && sameSupportLogFile(rawPath, configuredSupportPath)) || (supportPath && sameSupportLogFile(rawPath, supportPath))) return;
   if (process.platform === 'win32' || windowsRawWriterOverride) {
-    enqueueRawWrite(rawPath, buildRawSerialized, preambleHash, maxBytes, supportPath);
+    enqueueRawWrite(rawPath, buildRawSerialized, preambleHash, maxBytes, supportPath || configuredSupportPath);
     return;
   }
   try {
-    writeRawEntry(rawPath, buildRawSerialized, preambleHash, maxBytes, supportPath);
+    writeRawEntry(rawPath, buildRawSerialized, preambleHash, maxBytes, supportPath || configuredSupportPath);
   } catch (err) {
     syncWarningFlags();
     warnOnce(writeWarning, `[Bridge][dev] Failed to write dev log to ${rawPath}: ${err?.message || err}`);

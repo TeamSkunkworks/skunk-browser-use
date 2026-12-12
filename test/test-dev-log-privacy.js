@@ -10,6 +10,7 @@ import {
   classifySupportError,
   devLog,
   devLogRawFilePath,
+  effectiveDevLogFilePath,
   flushDevLog,
   isDevRawMode,
   resetDevLog,
@@ -33,6 +34,12 @@ function rawSibling(support) {
   return support.toLowerCase().endsWith('.jsonl')
     ? `${support.slice(0, -'.jsonl'.length)}.raw.jsonl`
     : `${support}.raw.jsonl`;
+}
+
+function supportSibling(support) {
+  return support.toLowerCase().endsWith('.jsonl')
+    ? `${support.slice(0, -'.jsonl'.length)}.support.jsonl`
+    : `${support}.support.jsonl`;
 }
 
 function trySymlink(target, linkPath, type) {
@@ -1285,4 +1292,146 @@ test('a support-only preamble does not count as preserved in the raw log', async
     resetDevLog();
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('support log is separated from a legacy raw file and its rotation', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-legacy-'));
+  const logPath = path.join(dir, 'dev.log.jsonl');
+  const separated = supportSibling(logPath);
+  const oldSecret = 'OLD_RAW_SECRET_9917';
+  const legacyMain = [
+    JSON.stringify({ ts: '2026-01-01T00:00:00.000Z', runId: 'old-run', step: 1, attempt: 1, kind: 'stdin.observation', text: `${oldSecret}-observation` }),
+    JSON.stringify({ ts: '2026-01-01T00:00:01.000Z', runId: 'old-run', step: 1, attempt: 1, kind: 'action', data: { action: 'type', text: `${oldSecret}-action` } }),
+    JSON.stringify({ ts: '2026-01-01T00:00:02.000Z', runId: 'old-run', step: 2, attempt: 1, kind: 'action', data: { action: 'navigate', url: `https://example.com/${oldSecret}-path?view=full` } }),
+  ].join('\n') + '\n';
+  const legacyRotated = `${JSON.stringify({ ts: '2026-01-01T00:00:00.000Z', runId: 'old-run', step: 1, attempt: 1, kind: 'reasoning', text: `${oldSecret}-rotated` })}\n`;
+  fs.writeFileSync(logPath, legacyMain);
+  fs.writeFileSync(`${logPath}.1`, legacyRotated);
+  const env = {
+    AGY_BRIDGE_DEV: '1',
+    AGY_BRIDGE_DEV_LOG: logPath,
+    AGY_BRIDGE_DEV_LOG_MAX_BYTES: '400',
+  };
+  const warnings = [];
+  const original = console.warn;
+  console.warn = (...args) => warnings.push(args.join(' '));
+  resetDevLog();
+  try {
+    assert.equal(effectiveDevLogFilePath(env), separated);
+    for (let step = 1; step <= 4; step += 1) {
+      devLog({ kind: 'stdin.goal', step, runId: 'run', toConsole: false }, `${SECRET}-new-${'x'.repeat(180)}`, undefined, env);
+    }
+    await flushDevLog();
+    assert.equal(fileText(logPath), legacyMain);
+    assert.equal(fileText(`${logPath}.1`), legacyRotated);
+    assert.equal(fileText(separated).includes(oldSecret), false);
+    assert.equal(fileText(separated).includes(SECRET), false);
+    assert.equal(fs.existsSync(`${separated}.1`), true);
+    assert.equal(fileText(`${separated}.1`).includes(oldSecret), false);
+    assert.equal(fileText(`${separated}.1`).includes(SECRET), false);
+    assert.ok(lines(separated).length > 0);
+    assert.ok(lines(separated).every((entry) => entry.versions && !('text' in entry)));
+    assert.match(warnings.join('\n'), /already contains raw-format entries/);
+    assert.match(warnings.join('\n'), /leaving the existing file unchanged/);
+  } finally {
+    console.warn = original;
+    resetDevLog();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('support log is separated from a legacy action body without a text field', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-legacy-action-'));
+  const logPath = path.join(dir, 'dev.log.jsonl');
+  const separated = supportSibling(logPath);
+  const oldSecret = 'OLD_ACTION_SECRET_9917';
+  const legacyMain = `${JSON.stringify({ ts: '2026-01-01T00:00:00.000Z', runId: 'old-run', step: 1, attempt: 1, kind: 'action', data: { action: 'navigate', url: `https://example.com/${oldSecret}/report?view=full` } })}\n`;
+  fs.writeFileSync(logPath, legacyMain);
+  const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_LOG: logPath };
+  resetDevLog();
+  try {
+    devLog({ kind: 'stdin.goal', step: 1, runId: 'run', toConsole: false }, SECRET, undefined, env);
+    await flushDevLog();
+    assert.equal(fileText(logPath), legacyMain);
+    assert.equal(fileText(separated).includes(oldSecret), false);
+    assert.equal(fileText(separated).includes(SECRET), false);
+    assert.equal(lines(separated).length, 1);
+  } finally {
+    resetDevLog();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('support log is separated from a legacy batch action body', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-legacy-batch-'));
+  const logPath = path.join(dir, 'dev.log.jsonl');
+  const separated = supportSibling(logPath);
+  const oldSecret = 'OLD_BATCH_SECRET_9917';
+  const legacyMain = `${JSON.stringify({ ts: '2026-01-01T00:00:00.000Z', runId: 'old-run', step: 1, attempt: 1, kind: 'action', data: { action: 'batch', actions: [{ action: 'type', text: oldSecret }] } })}\n`;
+  fs.writeFileSync(logPath, legacyMain);
+  const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_LOG: logPath };
+  resetDevLog();
+  try {
+    devLog({ kind: 'stdin.goal', step: 1, runId: 'run', toConsole: false }, SECRET, undefined, env);
+    await flushDevLog();
+    assert.equal(fileText(logPath), legacyMain);
+    assert.equal(fileText(separated).includes(oldSecret), false);
+    assert.equal(lines(separated).length, 1);
+  } finally {
+    resetDevLog();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('support log is separated when only the rotated file contains raw entries', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-legacy-rotation-'));
+  const logPath = path.join(dir, 'dev.log.jsonl');
+  const separated = supportSibling(logPath);
+  const oldSecret = 'OLD_ROTATED_SECRET_9917';
+  const cleanMain = `${JSON.stringify({ ts: '2026-01-01T00:00:00.000Z', runId: 'run', step: 1, attempt: 1, kind: 'stdin.goal', versions: { bridge: 'abc' } })}\n`;
+  const legacyRotated = `${JSON.stringify({ ts: '2026-01-01T00:00:00.000Z', runId: 'old-run', step: 1, attempt: 1, kind: 'stdin.observation', text: oldSecret })}\n`;
+  fs.writeFileSync(logPath, cleanMain);
+  fs.writeFileSync(`${logPath}.1`, legacyRotated);
+  const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_LOG: logPath };
+  resetDevLog();
+  try {
+    devLog({ kind: 'stdin.goal', step: 2, runId: 'run', toConsole: false }, SECRET, undefined, env);
+    await flushDevLog();
+    assert.equal(fileText(logPath), cleanMain);
+    assert.equal(fileText(`${logPath}.1`), legacyRotated);
+    assert.equal(fileText(separated).includes(oldSecret), false);
+    assert.equal(lines(separated).length, 1);
+  } finally {
+    resetDevLog();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('support log keeps appending to a clean support file', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-clean-'));
+  const logPath = path.join(dir, 'dev.jsonl');
+  const cleanLine = `${JSON.stringify({ ts: '2026-01-01T00:00:00.000Z', runId: 'run', step: 1, attempt: 1, kind: 'action', versions: { bridge: 'abc' }, data: { action: 'click', ref: 3 } })}\n`;
+  fs.writeFileSync(logPath, cleanLine);
+  const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_LOG: logPath };
+  resetDevLog();
+  try {
+    assert.equal(effectiveDevLogFilePath(env), logPath);
+    devLog({ kind: 'stdin.goal', step: 2, runId: 'run', toConsole: false }, SECRET, undefined, env);
+    await flushDevLog();
+    const entries = lines(logPath);
+    assert.equal(entries.length, 2);
+    assert.equal(entries[0].data.ref, 3);
+    assert.equal(entries[1].kind, 'stdin.goal');
+    assert.equal(fileText(logPath).includes(SECRET), false);
+    assert.equal(fs.existsSync(supportSibling(logPath)), false);
+  } finally {
+    resetDevLog();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('default dev command writes the support log to a path separate from the legacy log', () => {
+  const envText = fs.readFileSync(new URL('../bridge/dev.env', import.meta.url), 'utf8');
+  assert.match(envText, /^AGY_BRIDGE_DEV_LOG=bridge\/dev\.support\.jsonl$/m);
+  assert.doesNotMatch(envText, /^AGY_BRIDGE_DEV_LOG=bridge\/dev\.log\.jsonl$/m);
 });
