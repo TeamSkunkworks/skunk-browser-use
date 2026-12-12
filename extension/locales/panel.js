@@ -45,6 +45,7 @@ export const messages = {
     "plan.waiting": "계획 승인 대기 중",
     "plan.running": "작업 진행 중",
     "plan.unknown": "(알 수 없음)",
+    "confirm.jumpToCard": "확인 카드로 이동",
 
     "topbar.connecting": "브리지에 연결 중",
     "topbar.newChat": "새 대화",
@@ -690,6 +691,7 @@ export const messages = {
     "plan.waiting": "Waiting for plan approval",
     "plan.running": "Task in progress",
     "plan.unknown": "(unknown)",
+    "confirm.jumpToCard": "Go to confirmation card",
     "risk.scheduleAllowed": "Risky actions allowed",
 
     "topbar.connecting": "Connecting to bridge",
