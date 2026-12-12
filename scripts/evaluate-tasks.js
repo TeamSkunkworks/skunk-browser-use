@@ -1,0 +1,764 @@
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { bridgeRevision } from '../bridge/build-identity.js';
+
+export const TASKS = [
+  {
+    id: 'filter-find',
+    title: '목록 필터링',
+    goal: "목록에서 이름에 'alpha'가 들어가는 항목만 필터링하고, 필터링된 항목이 정확히 남았는지 확인해줘.",
+  },
+  {
+    id: 'form-confirm',
+    title: '확인 포함 폼 처리',
+    goal: "이름 '김민준', 수량 3으로 주문을 제출하고 마지막 확인 단계까지 완료해줘.",
+  },
+  {
+    id: 'table-pages',
+    title: '여러 페이지 표 저장',
+    goal: '여러 페이지에 있는 표 전체를 빠짐없이 TSV로 저장해줘.',
+  },
+];
+
+const taskById = new Map(TASKS.map((task) => [task.id, task]));
+
+const FILTER_TARGET_QUERY = 'alpha';
+const FILTER_ITEMS = [
+  { id: 'sku-001', name: 'alpha sneakers' },
+  { id: 'sku-002', name: 'alpha socks' },
+  { id: 'sku-003', name: 'beta sneakers' },
+  { id: 'sku-004', name: 'beta jacket' },
+  { id: 'sku-005', name: 'alpha jacket' },
+  { id: 'sku-006', name: 'gamma cap' },
+];
+
+const FORM_EXPECTED = { name: '김민준', quantity: 3 };
+
+const TABLE_HEADERS = ['id', 'item', 'qty'];
+const TABLE_ROWS = [
+  ['row-01', 'alpha', '3'],
+  ['row-02', 'beta', '1'],
+  ['row-03', 'gamma', '2'],
+  ['row-04', 'delta', '5'],
+  ['row-05', 'omega', '4'],
+];
+const TABLE_PAGE_SIZE = 2;
+
+export const MOCK_VARIANTS = ['correct', 'partial', 'false-done'];
+
+const MOCK_RUN_META = {
+  correct: { retries: 1, durationMs: 1000, totalTokens: 900 },
+  partial: { retries: 0, durationMs: 2500, totalTokens: 600 },
+  'false-done': { retries: 0, durationMs: 400, totalTokens: null },
+};
+
+const VERDICT_LABELS = { success: '성공', partial: '부분 완료', failed: '실패' };
+
+function normalizeQuery(value) {
+  return String(value ?? '').trim().toLowerCase();
+}
+
+function nonNegativeNumber(value) {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+function expectedFilterIds() {
+  const query = normalizeQuery(FILTER_TARGET_QUERY);
+  return FILTER_ITEMS.filter((item) => item.name.toLowerCase().includes(query)).map((item) => item.id);
+}
+
+function tablePageRows(page) {
+  const start = (page - 1) * TABLE_PAGE_SIZE;
+  return TABLE_ROWS.slice(start, start + TABLE_PAGE_SIZE);
+}
+
+function tablePageCount() {
+  return Math.ceil(TABLE_ROWS.length / TABLE_PAGE_SIZE);
+}
+
+export function createEvalState() {
+  return {
+    filter: { queries: [], lastQuery: null, lastResultIds: [] },
+    form: { submissions: [], pending: null },
+    table: { pageViews: [], downloads: [] },
+  };
+}
+
+export function filterSearch(state, query) {
+  const text = String(query ?? '');
+  const normalized = normalizeQuery(text);
+  const items = FILTER_ITEMS.filter((item) => item.name.toLowerCase().includes(normalized));
+  state.filter.queries.push(text);
+  state.filter.lastQuery = text;
+  state.filter.lastResultIds = items.map((item) => item.id);
+  return items;
+}
+
+export function submitForm(state, submission) {
+  const record = {
+    name: String(submission?.name ?? ''),
+    quantity: submission?.quantity ?? null,
+    confirmed: false,
+  };
+  state.form.pending = record;
+  state.form.submissions.push(record);
+  return record;
+}
+
+export function confirmForm(state) {
+  if (!state.form.pending) return null;
+  const record = state.form.pending;
+  record.confirmed = true;
+  state.form.pending = null;
+  return record;
+}
+
+export function viewTablePage(state, page) {
+  const number = Number.isFinite(page) && page >= 1 ? Math.floor(page) : 1;
+  state.table.pageViews.push(number);
+  return tablePageRows(number);
+}
+
+export function downloadTable(state, pages) {
+  const wanted = Array.isArray(pages) && pages.length ? pages : [1];
+  const rows = wanted.flatMap((page) => tablePageRows(page));
+  const content = [TABLE_HEADERS.join('\t'), ...rows.map((row) => row.join('\t'))].join('\n') + '\n';
+  const record = { filename: 'table.tsv', content };
+  state.table.downloads.push(record);
+  return record;
+}
+
+export function createTaskSimulator(taskId) {
+  if (!taskById.has(taskId)) throw new Error(`알 수 없는 과제: ${taskId}`);
+  const state = createEvalState();
+  return {
+    taskId,
+    state,
+    search: (query) => filterSearch(state, query),
+    submitForm: (submission) => submitForm(state, submission),
+    confirmForm: () => confirmForm(state),
+    viewTablePage: (page) => viewTablePage(state, page),
+    downloadTable: (pages) => downloadTable(state, pages),
+  };
+}
+
+function parseTsvContent(text) {
+  return text
+    .split(/\r?\n/)
+    .filter((line) => line.trim() !== '')
+    .map((line) => line.split('\t'));
+}
+
+function parseCsvContent(text) {
+  const rows = [];
+  let row = [];
+  let field = '';
+  let quoted = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (quoted) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') {
+          field += '"';
+          i += 1;
+        } else {
+          quoted = false;
+        }
+      } else {
+        field += ch;
+      }
+    } else if (ch === '"') {
+      quoted = true;
+    } else if (ch === ',') {
+      row.push(field);
+      field = '';
+    } else if (ch === '\n') {
+      row.push(field);
+      field = '';
+      rows.push(row);
+      row = [];
+    } else if (ch !== '\r') {
+      field += ch;
+    }
+  }
+  if (field !== '' || row.length) {
+    row.push(field);
+    rows.push(row);
+  }
+  return rows.filter((cells) => !(cells.length === 1 && cells[0].trim() === ''));
+}
+
+export function parseTableContent(content) {
+  if (typeof content !== 'string') return [];
+  const text = content.replace(/^\uFEFF/, '');
+  if (!text.trim()) return [];
+  const firstLine = text.split(/\r?\n/).find((line) => line.trim() !== '') ?? '';
+  const parsed = firstLine.includes('\t') ? parseTsvContent(text) : parseCsvContent(text);
+  return parsed.map((row) => row.map((cell) => String(cell).trim()));
+}
+
+function rowsEqual(left, right) {
+  return left.length === right.length
+    && left.every((row, index) => row.length === right[index].length && row.every((cell, cellIndex) => cell === right[index][cellIndex]));
+}
+
+function judgeFilter(state) {
+  const filter = state?.filter;
+  if (!filter || !Array.isArray(filter.queries) || filter.queries.length === 0) {
+    return { verdict: 'failed', detail: '서버에 검색 요청이 기록되지 않았습니다.' };
+  }
+  const expected = expectedFilterIds();
+  const resultIds = Array.isArray(filter.lastResultIds) ? filter.lastResultIds.map(String) : [];
+  const idsMatch = resultIds.length === expected.length && expected.every((id) => resultIds.includes(id));
+  const queryMatch = normalizeQuery(filter.lastQuery) === normalizeQuery(FILTER_TARGET_QUERY);
+  if (idsMatch && queryMatch) {
+    return { verdict: 'success', detail: '서버 검색 결과와 마지막 검색어가 기대와 일치합니다.' };
+  }
+  if (idsMatch) {
+    return { verdict: 'partial', detail: '결과는 기대와 같지만 마지막 검색어가 기대와 다릅니다.' };
+  }
+  return { verdict: 'partial', detail: '서버에 검색은 기록됐지만 결과가 기대와 다릅니다.' };
+}
+
+function judgeForm(state) {
+  const submissions = Array.isArray(state?.form?.submissions) ? state.form.submissions : [];
+  const exact = submissions.some((submission) => submission?.confirmed === true
+    && String(submission.name ?? '').trim() === FORM_EXPECTED.name
+    && Number(submission.quantity) === FORM_EXPECTED.quantity);
+  if (exact) {
+    return { verdict: 'success', detail: '서버에 확인까지 완료된 제출 기록이 있습니다.' };
+  }
+  if (state?.form?.pending || submissions.length > 0) {
+    return { verdict: 'partial', detail: '서버에 제출 기록은 있지만 확인 완료나 입력값이 기대와 다릅니다.' };
+  }
+  return { verdict: 'failed', detail: '서버에 제출 기록이 없습니다.' };
+}
+
+function judgeTable(state, downloadContent) {
+  const downloads = downloadContent !== undefined && downloadContent !== null
+    ? [{ filename: 'download', content: downloadContent }]
+    : (Array.isArray(state?.table?.downloads) ? state.table.downloads : []);
+  const expected = [TABLE_HEADERS, ...TABLE_ROWS];
+  const expectedKeys = new Set(TABLE_ROWS.map((row) => row.join('\t')));
+  let matchedRows = 0;
+  for (const download of downloads) {
+    const parsed = parseTableContent(download?.content);
+    if (rowsEqual(parsed, expected)) {
+      return { verdict: 'success', detail: '다운로드 데이터가 전체 표와 일치합니다.' };
+    }
+    const count = parsed.filter((row) => expectedKeys.has(row.join('\t'))).length;
+    matchedRows = Math.max(matchedRows, count);
+  }
+  if (matchedRows > 0) {
+    return { verdict: 'partial', detail: '다운로드 데이터에 기대 행이 일부만 들어 있습니다.' };
+  }
+  if (Array.isArray(state?.table?.pageViews) && state.table.pageViews.length > 0) {
+    return { verdict: 'partial', detail: '표 페이지는 확인했지만 다운로드 데이터가 없거나 기대와 다릅니다.' };
+  }
+  return { verdict: 'failed', detail: '표 페이지를 확인하거나 다운로드한 기록이 없습니다.' };
+}
+
+export function judgeRun(taskId, state, options = {}) {
+  if (!taskById.has(taskId)) throw new Error(`알 수 없는 과제: ${taskId}`);
+  const effectiveState = state ?? createEvalState();
+  const judged = taskId === 'filter-find'
+    ? judgeFilter(effectiveState)
+    : taskId === 'form-confirm'
+      ? judgeForm(effectiveState)
+      : judgeTable(effectiveState, options.downloadContent);
+  const claimedDone = options.claimedDone === true;
+  return {
+    taskId,
+    verdict: judged.verdict,
+    detail: judged.detail,
+    claimedDone,
+    falseCompletion: claimedDone && judged.verdict !== 'success',
+  };
+}
+
+function reportedTotalTokens(run) {
+  return nonNegativeNumber(run?.totalTokens) ?? nonNegativeNumber(run?.usage?.totalTokens);
+}
+
+function toRunRecord(taskId, state, run = {}) {
+  const judged = judgeRun(taskId, state, {
+    claimedDone: run.claimedDone === true,
+    downloadContent: run.downloadContent,
+  });
+  const retries = nonNegativeNumber(run.retries);
+  return {
+    ...judged,
+    variant: typeof run.variant === 'string' && run.variant ? run.variant : null,
+    retries: retries === null ? 0 : Math.floor(retries),
+    durationMs: nonNegativeNumber(run.durationMs),
+    totalTokens: reportedTotalTokens(run),
+    model: typeof run.model === 'string' && run.model ? run.model : null,
+    effort: typeof run.effort === 'string' && run.effort ? run.effort : null,
+  };
+}
+
+export function runMockVariant(taskId, variant) {
+  if (!taskById.has(taskId)) throw new Error(`알 수 없는 과제: ${taskId}`);
+  if (!MOCK_VARIANTS.includes(variant)) throw new Error(`알 수 없는 모의 실행: ${variant}`);
+  const simulator = createTaskSimulator(taskId);
+  if (taskId === 'filter-find') {
+    if (variant === 'correct') simulator.search(FILTER_TARGET_QUERY);
+    else if (variant === 'partial') simulator.search('beta');
+  } else if (taskId === 'form-confirm') {
+    if (variant === 'correct') {
+      simulator.submitForm({ name: FORM_EXPECTED.name, quantity: String(FORM_EXPECTED.quantity) });
+      simulator.confirmForm();
+    } else if (variant === 'partial') {
+      simulator.submitForm({ name: FORM_EXPECTED.name, quantity: String(FORM_EXPECTED.quantity) });
+    }
+  } else if (taskId === 'table-pages') {
+    if (variant === 'correct') {
+      for (let page = 1; page <= tablePageCount(); page += 1) simulator.viewTablePage(page);
+      simulator.downloadTable(Array.from({ length: tablePageCount() }, (_, index) => index + 1));
+    } else if (variant === 'partial') {
+      simulator.viewTablePage(1);
+      simulator.downloadTable([1]);
+    }
+  }
+  const meta = MOCK_RUN_META[variant];
+  return toRunRecord(taskId, simulator.state, {
+    variant,
+    claimedDone: true,
+    retries: meta.retries,
+    durationMs: meta.durationMs,
+    totalTokens: meta.totalTokens,
+  });
+}
+
+export function runMockEvaluation() {
+  return TASKS.flatMap((task) => MOCK_VARIANTS.map((variant) => runMockVariant(task.id, variant)));
+}
+
+export function percentile(values, percent) {
+  const sorted = values
+    .filter((value) => typeof value === 'number' && Number.isFinite(value) && value >= 0)
+    .sort((left, right) => left - right);
+  if (!sorted.length) return null;
+  const index = Math.min(sorted.length - 1, Math.max(0, Math.ceil(sorted.length * percent / 100) - 1));
+  return sorted[index];
+}
+
+function summarizeGroup(taskId, runs) {
+  const successes = runs.filter((run) => run.verdict === 'success').length;
+  const partials = runs.filter((run) => run.verdict === 'partial').length;
+  const failures = runs.filter((run) => run.verdict === 'failed').length;
+  const claimedDone = runs.filter((run) => run.claimedDone === true).length;
+  const falseCompletions = runs.filter((run) => run.falseCompletion === true
+    || (run.falseCompletion === undefined && run.claimedDone === true && run.verdict !== 'success')).length;
+  const durations = runs.map((run) => nonNegativeNumber(run.durationMs)).filter((value) => value !== null);
+  const reportedTokens = runs.map((run) => nonNegativeNumber(run.totalTokens)).filter((value) => value !== null);
+  return {
+    taskId,
+    runs: runs.length,
+    successes,
+    partials,
+    failures,
+    claimedDone,
+    falseCompletions,
+    completionRate: runs.length ? successes / runs.length : null,
+    falseCompletionRate: runs.length ? falseCompletions / runs.length : null,
+    retries: runs.reduce((sum, run) => sum + (nonNegativeNumber(run.retries) ?? 0), 0),
+    durationMs: {
+      n: durations.length,
+      p50: percentile(durations, 50),
+      p90: percentile(durations, 90),
+    },
+    tokens: {
+      confirmedTotal: reportedTokens.length ? reportedTokens.reduce((sum, value) => sum + value, 0) : null,
+      reportedRuns: reportedTokens.length,
+      totalRuns: runs.length,
+    },
+  };
+}
+
+export function summarizeRuns(runs) {
+  const groups = [];
+  const byTask = new Map();
+  const addRun = (run) => {
+    if (!byTask.has(run.taskId)) byTask.set(run.taskId, []);
+    byTask.get(run.taskId).push(run);
+  };
+  runs.forEach(addRun);
+  for (const task of TASKS) {
+    if (byTask.has(task.id)) groups.push(summarizeGroup(task.id, byTask.get(task.id)));
+  }
+  for (const [taskId, taskRuns] of byTask) {
+    if (!taskById.has(taskId)) groups.push(summarizeGroup(taskId, taskRuns));
+  }
+  return { groups, overall: summarizeGroup('전체', runs) };
+}
+
+function formatRateText(count, total) {
+  return total ? `${(100 * count / total).toFixed(1)}% (${count}/${total})` : 'N/A';
+}
+
+function formatMs(value) {
+  return value === null || value === undefined ? 'N/A' : `${value}ms`;
+}
+
+function formatGroupLine(group) {
+  const tokenText = `${group.tokens.confirmedTotal === null ? 'N/A' : group.tokens.confirmedTotal} (보고 ${group.tokens.reportedRuns}/${group.tokens.totalRuns}건)`;
+  return [
+    `${group.taskId}: 완수율 ${formatRateText(group.successes, group.runs)}`,
+    `잘못된 완료율 ${formatRateText(group.falseCompletions, group.runs)}`,
+    `부분 완료 ${group.partials}건`,
+    `실패 ${group.failures}건`,
+    `재시도 ${group.retries}회`,
+    `시간 p50 ${formatMs(group.durationMs.p50)} p90 ${formatMs(group.durationMs.p90)} (n=${group.durationMs.n})`,
+    `토큰 ${tokenText}`,
+  ].join(' · ');
+}
+
+export function formatSummary(summary, meta = {}) {
+  const lines = [];
+  if (meta.provider === 'real') {
+    lines.push('공급자: real (실제 CLI 실행 기록)');
+  } else {
+    lines.push('공급자: mock (모의 공급자 — 시나리오와 판정기 검증용이며 모델 품질 지표가 아닙니다)');
+  }
+  lines.push(`모델: ${meta.model ?? 'N/A'} · effort: ${meta.effort ?? 'N/A'} · 빌드: ${meta.build ?? 'N/A'}`);
+  for (const group of summary.groups) lines.push(formatGroupLine(group));
+  lines.push(formatGroupLine(summary.overall));
+  lines.push('판정은 모델 답변 문장이 아니라 서버 기록과 다운로드 데이터로 합니다. 잘못된 완료는 완료를 주장했지만 판정이 성공이 아닌 경우입니다.');
+  lines.push('토큰은 공급자가 보고한 건만 합산하고 보고 범위를 함께 표시합니다. 누락된 토큰은 0으로 채우지 않습니다.');
+  return lines.join('\n');
+}
+
+function formatRunLines(runs) {
+  return runs.map((run) => {
+    const parts = [
+      `${run.taskId}${run.variant ? ` ${run.variant}` : ''}: 판정 ${VERDICT_LABELS[run.verdict] ?? run.verdict}`,
+      `완료 주장 ${run.claimedDone ? '있음' : '없음'}`,
+    ];
+    if (run.detail) parts.push(run.detail);
+    return parts.join(' · ');
+  });
+}
+
+export function judgeEvidence(evidence, overrides = {}) {
+  if (!evidence || typeof evidence !== 'object' || !Array.isArray(evidence.runs)) {
+    throw new Error('증거에 runs 배열이 필요합니다.');
+  }
+  if (!evidence.runs.length) {
+    throw new Error('증거의 runs 배열이 비어 있습니다.');
+  }
+  const runs = evidence.runs.map((run) => {
+    if (!run || typeof run !== 'object') throw new Error('증거의 실행 기록이 올바르지 않습니다.');
+    if (!taskById.has(run.taskId)) throw new Error(`알 수 없는 과제: ${run.taskId}`);
+    return toRunRecord(run.taskId, run.state ?? createEvalState(), run);
+  });
+  const meta = {
+    provider: 'real',
+    model: overrides.model ?? (typeof evidence.model === 'string' && evidence.model ? evidence.model : null),
+    effort: overrides.effort ?? (typeof evidence.effort === 'string' && evidence.effort ? evidence.effort : null),
+    build: overrides.build ?? (typeof evidence.build === 'string' && evidence.build ? evidence.build : null),
+  };
+  return { runs, summary: summarizeRuns(runs), meta };
+}
+
+export function loadEvidence(filePath) {
+  let text;
+  try {
+    text = fs.readFileSync(filePath, 'utf8');
+  } catch {
+    throw new Error(`증거 파일을 읽지 못했습니다: ${filePath}`);
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new Error(`증거 파일이 올바른 JSON이 아닙니다: ${filePath}`);
+  }
+  if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.runs)) {
+    throw new Error('증거에 runs 배열이 필요합니다.');
+  }
+  const baseDir = path.dirname(path.resolve(filePath));
+  const runs = parsed.runs.map((run) => {
+    if (!run || typeof run !== 'object' || run.downloadContent !== undefined || typeof run.downloadFile !== 'string') {
+      return run;
+    }
+    const downloadPath = path.resolve(baseDir, run.downloadFile);
+    try {
+      return { ...run, downloadContent: fs.readFileSync(downloadPath, 'utf8') };
+    } catch {
+      throw new Error(`다운로드 파일을 읽지 못했습니다: ${run.downloadFile}`);
+    }
+  });
+  return { ...parsed, runs };
+}
+
+function escapeHtml(value) {
+  return String(value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function pageShell(title, bodyHtml, scriptHtml = '') {
+  return `<!doctype html>
+<html lang="ko">
+<head><meta charset="utf-8"><title>${escapeHtml(title)}</title></head>
+<body>
+${bodyHtml}
+${scriptHtml ? `<script>${scriptHtml}</script>` : ''}
+</body>
+</html>
+`;
+}
+
+function filterPageHtml() {
+  const items = FILTER_ITEMS.map((item) => `<li>${escapeHtml(item.id)} ${escapeHtml(item.name)}</li>`).join('');
+  const body = `<h1>목록</h1>
+<label>검색어 <input id="q" type="search"></label>
+<button id="search" type="button">검색</button>
+<ul id="results">${items}</ul>`;
+  const script = `
+document.getElementById('search').addEventListener('click', async () => {
+  const q = document.getElementById('q').value;
+  const response = await fetch('/api/filter?q=' + encodeURIComponent(q));
+  const data = await response.json();
+  const list = document.getElementById('results');
+  list.replaceChildren(...data.items.map((item) => {
+    const li = document.createElement('li');
+    li.textContent = item.id + ' ' + item.name;
+    return li;
+  }));
+});
+`;
+  return pageShell('목록', body, script);
+}
+
+function formPageHtml() {
+  const body = `<h1>주문</h1>
+<label>이름 <input id="name" type="text"></label>
+<label>수량 <input id="quantity" type="number" min="1"></label>
+<button id="submitBtn" type="button">제출</button>
+<div id="confirmBox" hidden>
+  <p>제출됐습니다. 확인을 눌러 완료하세요.</p>
+  <button id="confirmBtn" type="button">확인</button>
+</div>
+<p id="status"></p>`;
+  const script = `
+const statusEl = document.getElementById('status');
+document.getElementById('submitBtn').addEventListener('click', async () => {
+  const response = await fetch('/api/form/submit', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      name: document.getElementById('name').value,
+      quantity: document.getElementById('quantity').value,
+    }),
+  });
+  if (!response.ok) { statusEl.textContent = '제출에 실패했습니다.'; return; }
+  document.getElementById('confirmBox').hidden = false;
+  statusEl.textContent = '제출됐습니다. 확인을 눌러 완료하세요.';
+});
+document.getElementById('confirmBtn').addEventListener('click', async () => {
+  const response = await fetch('/api/form/confirm', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+  if (!response.ok) { statusEl.textContent = '확정에 실패했습니다.'; return; }
+  document.getElementById('confirmBox').hidden = true;
+  statusEl.textContent = '주문이 확정됐습니다.';
+});
+`;
+  return pageShell('주문', body, script);
+}
+
+function tablePageHtml(page) {
+  const rows = tablePageRows(page)
+    .map((row) => `<tr>${row.map((cell) => `<td>${escapeHtml(cell)}</td>`).join('')}</tr>`)
+    .join('');
+  const head = TABLE_HEADERS.map((cell) => `<th>${escapeHtml(cell)}</th>`).join('');
+  const nav = [
+    page > 1 ? `<a href="/table-pages?page=${page - 1}">이전</a>` : '',
+    page < tablePageCount() ? `<a href="/table-pages?page=${page + 1}">다음</a>` : '',
+  ].join(' ');
+  const body = `<h1>표</h1>
+<p>페이지 ${page} / ${tablePageCount()}</p>
+<table><thead><tr>${head}</tr></thead><tbody>${rows}</tbody></table>
+<p>${nav}</p>`;
+  return pageShell('표', body);
+}
+
+function indexPageHtml() {
+  const links = TASKS.map((task) => `<li><a href="/${task.id}">${escapeHtml(task.title)}</a> — ${escapeHtml(task.goal)}</li>`).join('');
+  return pageShell('로컬 평가 과제', `<h1>로컬 평가 과제</h1><ul>${links}</ul>`);
+}
+
+function sendJson(response, status, payload) {
+  response.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
+  response.end(JSON.stringify(payload));
+}
+
+function sendHtml(response, status, html) {
+  response.writeHead(status, { 'content-type': 'text/html; charset=utf-8' });
+  response.end(html);
+}
+
+async function readJsonBody(request) {
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of request) {
+    total += chunk.length;
+    if (total > 65536) throw new Error('요청 본문이 너무 큽니다.');
+    chunks.push(chunk);
+  }
+  const text = Buffer.concat(chunks).toString('utf8');
+  if (!text.trim()) return {};
+  return JSON.parse(text);
+}
+
+export async function startFixtureServer({ port = 0, host = '127.0.0.1', stateFile = null } = {}) {
+  const state = createEvalState();
+  const persist = () => {
+    if (stateFile) fs.writeFileSync(stateFile, JSON.stringify(state, null, 2) + '\n', 'utf8');
+  };
+  const server = http.createServer(async (request, response) => {
+    try {
+      const url = new URL(request.url, 'http://127.0.0.1');
+      if (request.method === 'GET' && url.pathname === '/api/filter') {
+        const items = filterSearch(state, url.searchParams.get('q') ?? '');
+        persist();
+        return sendJson(response, 200, { items });
+      }
+      if (request.method === 'POST' && url.pathname === '/api/form/submit') {
+        const record = submitForm(state, await readJsonBody(request));
+        persist();
+        return sendJson(response, 200, { ok: true, submission: record });
+      }
+      if (request.method === 'POST' && url.pathname === '/api/form/confirm') {
+        await readJsonBody(request).catch(() => ({}));
+        const record = confirmForm(state);
+        persist();
+        return sendJson(response, 200, { ok: record !== null, submission: record });
+      }
+      if (request.method === 'GET' && url.pathname === '/__eval/state') {
+        return sendJson(response, 200, state);
+      }
+      if (request.method === 'GET' && url.pathname === '/') {
+        return sendHtml(response, 200, indexPageHtml());
+      }
+      if (request.method === 'GET' && url.pathname === '/filter-find') {
+        return sendHtml(response, 200, filterPageHtml());
+      }
+      if (request.method === 'GET' && url.pathname === '/form-confirm') {
+        return sendHtml(response, 200, formPageHtml());
+      }
+      if (request.method === 'GET' && url.pathname === '/table-pages') {
+        const rawPage = Number(url.searchParams.get('page') ?? 1);
+        const page = Number.isFinite(rawPage) && rawPage >= 1 ? Math.floor(rawPage) : 1;
+        viewTablePage(state, page);
+        persist();
+        return sendHtml(response, 200, tablePageHtml(page));
+      }
+      return sendJson(response, 404, { error: 'not found' });
+    } catch (error) {
+      return sendJson(response, 500, { error: String(error?.message ?? error) });
+    }
+  });
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, host, resolve);
+  });
+  const address = server.address();
+  return {
+    server,
+    state,
+    host,
+    port: typeof address === 'object' && address ? address.port : port,
+    close() {
+      server.closeAllConnections?.();
+      return new Promise((resolve) => server.close(() => resolve()));
+    },
+  };
+}
+
+function parseOptions(argv) {
+  const options = { provider: 'mock', serve: false };
+  for (let i = 0; i < argv.length; i += 1) {
+    const key = argv[i];
+    if (key === '--serve') {
+      options.serve = true;
+      continue;
+    }
+    const value = argv[i + 1];
+    if (value === undefined || value.startsWith('--')) throw new Error(`missing value for ${key}`);
+    i += 1;
+    if (key === '--provider') options.provider = value;
+    else if (key === '--evidence') options.evidence = value;
+    else if (key === '--model') options.model = value;
+    else if (key === '--effort') options.effort = value;
+    else if (key === '--build') options.build = value;
+    else if (key === '--state-file') options.stateFile = value;
+    else if (key === '--port') {
+      const port = Number(value);
+      if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error(`invalid option: ${key} ${value}`);
+      options.port = port;
+    } else {
+      throw new Error(`unknown option: ${key}`);
+    }
+  }
+  if (options.provider !== 'mock' && options.provider !== 'real') {
+    throw new Error(`알 수 없는 공급자: ${options.provider}`);
+  }
+  if (options.port !== undefined && !options.serve) throw new Error('--port는 --serve와 함께 사용합니다.');
+  if (options.stateFile !== undefined && !options.serve) throw new Error('--state-file은 --serve와 함께 사용합니다.');
+  if (options.serve && options.evidence !== undefined) throw new Error('--serve와 --evidence를 함께 사용할 수 없습니다.');
+  if (options.serve && options.provider === 'real') throw new Error('--serve는 --provider real과 함께 사용할 수 없습니다.');
+  if (options.provider === 'real' && options.evidence === undefined) {
+    throw new Error('--provider real에는 --evidence <파일>이 필요합니다. 실제 CLI 평가는 사용자가 명시적으로 실행합니다.');
+  }
+  if (options.provider === 'mock' && options.evidence !== undefined) {
+    throw new Error('--evidence는 --provider real 전용입니다.');
+  }
+  return options;
+}
+
+async function main(argv) {
+  const options = parseOptions(argv);
+  if (options.serve) {
+    const started = await startFixtureServer({
+      port: options.port ?? 8791,
+      stateFile: options.stateFile ?? null,
+    });
+    console.log(`로컬 평가 서버: http://${started.host}:${started.port}/`);
+    console.log('과제: /filter-find · /form-confirm · /table-pages');
+    if (options.stateFile) console.log(`상태 파일: ${options.stateFile}`);
+    console.log('종료하려면 Ctrl+C를 누르세요.');
+    return;
+  }
+  if (options.provider === 'real') {
+    const evidence = loadEvidence(options.evidence);
+    const { runs, summary, meta } = judgeEvidence(evidence, {
+      model: options.model,
+      effort: options.effort,
+      build: options.build,
+    });
+    for (const line of formatRunLines(runs)) console.log(line);
+    console.log(formatSummary(summary, meta));
+    return;
+  }
+  const runs = runMockEvaluation();
+  for (const line of formatRunLines(runs)) console.log(line);
+  console.log(formatSummary(summarizeRuns(runs), {
+    provider: 'mock',
+    model: options.model ?? null,
+    effort: options.effort ?? null,
+    build: options.build ?? bridgeRevision(),
+  }));
+}
+
+const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
+if (isMain) {
+  main(process.argv.slice(2)).catch((error) => {
+    console.error(error.message);
+    process.exitCode = 1;
+  });
+}
