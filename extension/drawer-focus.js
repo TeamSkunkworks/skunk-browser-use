@@ -14,11 +14,31 @@ function focusableIn(root) {
   return [...root.querySelectorAll(FOCUSABLE_SELECTOR)].filter((element) => element.getClientRects().length > 0);
 }
 
+export function findOpenDrawer(root) {
+  if (!root?.children) return null;
+  return [...root.children].find(isOpenDrawer) ?? null;
+}
+
 export function syncBackgroundInert(drawer) {
   const app = drawer.parentElement;
-  const anyOpen = [...app.children].some(isOpenDrawer);
+  const anyOpen = Boolean(findOpenDrawer(app));
   for (const child of app.children) {
     child.inert = anyOpen && !isOpenDrawer(child);
+  }
+}
+
+export function syncConfirmationPendingBanner(banners, pending) {
+  for (const banner of banners) {
+    if (!banner?.root) continue;
+    if (!pending) {
+      banner.root.classList.add('hidden');
+      if (banner.text) banner.text.textContent = '';
+      if (banner.button) banner.button.onclick = null;
+      continue;
+    }
+    banner.root.classList.remove('hidden');
+    if (banner.text) banner.text.textContent = pending.text;
+    if (banner.button) banner.button.onclick = pending.onJump;
   }
 }
 
