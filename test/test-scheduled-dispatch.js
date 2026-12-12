@@ -1690,3 +1690,51 @@ test('stale refusal ack during newer attempt does not clear active tracking or c
   assert.equal(records[0]?.status, 'accepted');
   assert.equal(records[0]?.attempts, item2.attempts);
 });
+
+test('refusal arriving after disconnect interruption restores the once schedule and becomes refused', async (t) => {
+  const previous = globalThis.chrome;
+  t.after(() => { globalThis.chrome = previous; });
+  const local = new Map();
+  globalThis.chrome = {
+    storage: {
+      local: {
+        get: async (keys) => {
+          const out = {};
+          for (const k of Array.isArray(keys) ? keys : [keys]) out[k] = local.get(k);
+          return out;
+        },
+        set: async (obj) => { for (const [k, v] of Object.entries(obj)) local.set(k, v); },
+      },
+    },
+    alarms: { create: () => {}, onAlarm: { addListener: () => {} } },
+  };
+  const savedAt = new Date(Date.now() - 60_000);
+  const dueAt = new Date(Date.now() + 120_000);
+  const pad = (n) => String(n).padStart(2, '0');
+  const manager = new SchedulerManager();
+  await manager.saveShortcut({
+    id: 'once-late-refusal',
+    command: '/once-late-refusal',
+    title: '연결 해제 뒤 도착한 거절',
+    prompt: '한 번 실행',
+    schedule: {
+      enabled: true,
+      type: 'once',
+      date: `${dueAt.getFullYear()}-${pad(dueAt.getMonth() + 1)}-${pad(dueAt.getDate())}`,
+      time: `${pad(dueAt.getHours())}:${pad(dueAt.getMinutes())}`,
+    },
+  }, savedAt);
+  const [dueItem] = await manager.checkDueSchedules(dueAt);
+  await manager.beginScheduledOccurrence(dueItem);
+
+  await manager.interruptScheduledOccurrence(dueItem);
+  assert.equal(local.get('scheduledRunRecords')[0].status, 'interrupted');
+  assert.equal(local.get('savedShortcuts')[0].schedule.enabled, false);
+
+  const refused = await manager.markScheduledOccurrenceRefused(dueItem);
+  assert.equal(refused?.status, 'refused');
+  assert.equal(local.get('scheduledRunRecords')[0].status, 'refused');
+  assert.equal(local.get('savedShortcuts')[0].schedule.enabled, true);
+  assert.equal(local.get('savedShortcuts')[0].schedule.lastRunTimestamp, undefined);
+  assert.equal(await manager.beginScheduledOccurrence({ ...dueItem, attempts: undefined }), true);
+});

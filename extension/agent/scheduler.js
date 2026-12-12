@@ -714,15 +714,39 @@ export class SchedulerManager {
       const status = transition(current);
       if (!status) return null;
       const record = { ...current, status, updatedAt: Date.now() };
-      records[index] = record;
-      const changes = { [SCHEDULED_RUNS_KEY]: boundedScheduledRunRecords(records) };
-      if (Number.isSafeInteger(cursorTimestamp) && cursorTimestamp > 0) {
-        const shortcuts = (data.savedShortcuts || []).map((shortcut) => ({
-          ...shortcut,
-          ...(shortcut.schedule ? { schedule: { ...shortcut.schedule } } : {}),
-        }));
-        if (advanceScheduledCursor(shortcuts, record, cursorTimestamp)) changes.savedShortcuts = shortcuts;
+      const cloneShortcuts = () => (data.savedShortcuts || []).map((shortcut) => ({
+        ...shortcut,
+        ...(shortcut.schedule ? { schedule: { ...shortcut.schedule } } : {}),
+      }));
+      const changes = {};
+      if (status === 'refused' && current.status === 'interrupted' && current.cursorRestore) {
+        const shortcuts = cloneShortcuts();
+        const shortcut = shortcuts.find((entry) => entry.id === current.id);
+        if (shortcut?.schedule) {
+          const { lastRunTimestamp, enabled } = current.cursorRestore;
+          if (lastRunTimestamp == null) delete shortcut.schedule.lastRunTimestamp;
+          else shortcut.schedule.lastRunTimestamp = lastRunTimestamp;
+          shortcut.schedule.enabled = enabled;
+          changes.savedShortcuts = shortcuts;
+        }
+        delete record.cursorRestore;
       }
+      if (Number.isSafeInteger(cursorTimestamp) && cursorTimestamp > 0) {
+        const shortcuts = cloneShortcuts();
+        const before = shortcuts.find((entry) => entry.id === record.id)?.schedule;
+        const restore = before && current.status === 'dispatching' && status === 'interrupted'
+          ? {
+            lastRunTimestamp: Number.isFinite(before.lastRunTimestamp) ? before.lastRunTimestamp : null,
+            enabled: before.enabled,
+          }
+          : null;
+        if (advanceScheduledCursor(shortcuts, record, cursorTimestamp)) {
+          changes.savedShortcuts = shortcuts;
+          if (restore) record.cursorRestore = restore;
+        }
+      }
+      records[index] = record;
+      changes[SCHEDULED_RUNS_KEY] = boundedScheduledRunRecords(records);
       await storage.set(changes);
       return record;
     });
@@ -730,8 +754,9 @@ export class SchedulerManager {
 
   markScheduledOccurrenceRefused(item) {
     return this.mutateScheduledOccurrence(item, (record) => {
-      if (record.status !== 'dispatching') return null;
+      if (record.status !== 'dispatching' && record.status !== 'interrupted') return null;
       if (Number.isSafeInteger(item?.attempts) && record.attempts !== item.attempts) return null;
+      if (record.status === 'interrupted' && !record.cursorRestore) return null;
       return 'refused';
     });
   }
