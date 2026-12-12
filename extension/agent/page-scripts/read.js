@@ -22,17 +22,19 @@ export function buildFindScript(query, storedSecretValues = []) {
       const type = String(attrOf(el, 'type') || el.type || '').toLowerCase();
       return type === 'checkbox' || type === 'radio';
     }
-    function visibleLabelOf(el) {
-      if (!isToggleInput(el) || !el.labels) return null;
+    function visibleLabelsOf(el) {
+      if (!isToggleInput(el) || !el.labels) return [];
       let labels = [];
-      try { labels = Array.from(el.labels); } catch (e) { return null; }
-      for (const label of labels) {
-        if (!label || label.nodeType !== 1 || insideClosedDetails(label)) continue;
-        if (!textHolderVisible(label)) continue;
+      try { labels = Array.from(el.labels); } catch (e) { return []; }
+      return labels.filter((label) => {
+        if (!label || label.nodeType !== 1 || insideClosedDetails(label)) return false;
+        if (!textHolderVisible(label)) return false;
         const rect = ignoreError(() => elementRectOf(label), null);
-        if (rect && hasLayoutBox(label, rect)) return label;
-      }
-      return null;
+        return Boolean(rect && hasLayoutBox(label, rect));
+      });
+    }
+    function visibleLabelOf(el) {
+      return visibleLabelsOf(el)[0] || null;
     }
     function toggleControlForLabelText(holder) {
       for (let node = holder; node; node = parentOrHost(node)) {
@@ -131,11 +133,23 @@ export function buildFindScript(query, storedSecretValues = []) {
       return fieldsOf(el, { includeValue: false }).join(' ').replace(/\\s+/g, ' ').toLowerCase();
     }
     const blockedBy = (${createInteractionScope.toString()})();
+    function unblockedVisibleLabelOf(el) {
+      const labels = visibleLabelsOf(el);
+      return labels.find((label) => blockedBy(label) === '') || labels[0] || null;
+    }
     ${refOfSource()}
     function parentOrHost(node) {
       if (node.parentElement) return node.parentElement;
       const root = node.getRootNode && node.getRootNode();
       return root && root.host ? root.host : null;
+    }
+    function insideVisibleLabelOf(candidate, toggle) {
+      for (const label of visibleLabelsOf(toggle)) {
+        for (let node = parentOrHost(candidate); node; node = parentOrHost(node)) {
+          if (node === label) return true;
+        }
+      }
+      return false;
     }
     function closestControlOrSelf(el) {
       for (let node = el; node; node = parentOrHost(node)) {
@@ -160,6 +174,7 @@ export function buildFindScript(query, storedSecretValues = []) {
       if (!insideClosedDetails(el) && (textHolderVisible(layoutEl) || visibleLabelOf(el)) && blobOf(el).includes(needle)) matches.push(el);
     }
     const matched = new Set(matches);
+    const textMatched = new Set();
     const labels = new Map();
     for (const { holder, slot, text } of texts) {
       if (!textHolderVisible(holder)) continue;
@@ -169,6 +184,7 @@ export function buildFindScript(query, storedSecretValues = []) {
         const proxy = toggleControlForLabelText(holder);
         if (proxy) target = proxy;
       }
+      textMatched.add(target);
       if (matched.has(target)) continue;
       matched.add(target);
       matches.push(target);
@@ -183,7 +199,9 @@ export function buildFindScript(query, storedSecretValues = []) {
     const exact = scoped.filter(isExactMatch);
     const preferred = exact.length ? exact : scoped;
     const withRef = preferred.filter((el) => refOf(el));
-    const pool = withRef.length ? withRef : preferred;
+    let pool = withRef.length ? withRef : preferred;
+    const poolWithoutLabelToggles = pool.filter((el) => !isToggleInput(el) || !pool.some((other) => other !== el && listable(other) && (textMatched.has(other) || blobOf(other).includes(needle)) && insideVisibleLabelOf(other, el)));
+    if (poolWithoutLabelToggles.length) pool = poolWithoutLabelToggles;
     const containers = new Set();
     for (const el of pool) {
       for (let node = parentOrHost(el); node && !containers.has(node); node = parentOrHost(node)) containers.add(node);
@@ -191,7 +209,7 @@ export function buildFindScript(query, storedSecretValues = []) {
     const leaves = pool.filter((el) => !containers.has(el));
     const el = leaves[0] || pool[0];
     const host = imageMapHostOf(el);
-    const proxyLabel = !host && isToggleInput(el) && !hasLayoutBox(el, elementRectOf(el)) ? visibleLabelOf(el) : null;
+    const proxyLabel = !host && isToggleInput(el) && !hasLayoutBox(el, elementRectOf(el)) ? unblockedVisibleLabelOf(el) : null;
     ignoreError(() => { (host || proxyLabel || el).scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); });
     const interactive = listable(el);
     const blocked = interactive && (host ? (blockedBy(host) !== '' || blockedBy(el) === 'inert') : proxyLabel ? (blockedBy(proxyLabel) !== '' || blockedBy(el) === 'inert') : blockedBy(el) !== '');

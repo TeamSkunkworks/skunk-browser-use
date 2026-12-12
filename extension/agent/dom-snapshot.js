@@ -2203,25 +2203,23 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         return type === 'checkbox' || type === 'radio' ? type : '';
       }
 
-      function visibleLabelOf(el) {
-        if (!toggleTypeOf(el) || !el.labels) return null;
+      function visibleLabelsOf(el) {
+        if (!toggleTypeOf(el) || !el.labels) return [];
         let labels = [];
         try {
           labels = Array.from(el.labels);
         } catch {
-          return null;
+          return [];
         }
-        for (const label of labels) {
-          if (!label || label.nodeType !== 1 || insideClosedDetails(label)) continue;
-          let rect = null;
+        return labels.filter((label) => {
+          if (!label || label.nodeType !== 1 || insideClosedDetails(label)) return false;
           try {
-            rect = label.getBoundingClientRect();
+            const rect = label.getBoundingClientRect();
+            return Boolean(rect && hasLayoutBox(label, rect));
           } catch {
-            continue;
+            return false;
           }
-          if (rect && hasLayoutBox(label, rect)) return label;
-        }
-        return null;
+        });
       }
 
       function consider(el, offsetX, offsetY, outerClip, scaleX = 1, scaleY = 1) {
@@ -2255,25 +2253,31 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         const areaHidden = Boolean(areaHost && typeof el.hasAttribute === 'function' && el.hasAttribute('hidden'));
         let laidOut = !areaHidden && hasLayoutBox(layoutEl, rect);
         let proxyLabel = null;
+        let sawBlockedLabel = false;
         if (!laidOut && !fileInput && !areaHost) {
-          proxyLabel = visibleLabelOf(el);
-          if (proxyLabel) {
+          for (const candidateLabel of visibleLabelsOf(el)) {
+            if (blockedBy(candidateLabel)) {
+              sawBlockedLabel = true;
+              continue;
+            }
             let labelRect = null;
             try {
-              labelRect = scaledRectOf(proxyLabel.getBoundingClientRect());
+              labelRect = scaledRectOf(candidateLabel.getBoundingClientRect());
             } catch {
-              proxyLabel = null;
+              continue;
             }
-            if (proxyLabel && labelRect && hasLayoutBox(proxyLabel, labelRect)) {
-              layoutEl = proxyLabel;
-              rect = labelRect;
-              laidOut = true;
-            } else {
-              proxyLabel = null;
-            }
+            if (!labelRect || !hasLayoutBox(candidateLabel, labelRect)) continue;
+            proxyLabel = candidateLabel;
+            layoutEl = proxyLabel;
+            rect = labelRect;
+            laidOut = true;
+            break;
           }
         }
-        if (!fileInput && !laidOut) return;
+        if (!fileInput && !laidOut) {
+          if (sawBlockedLabel) omittedBlocked += 1;
+          return;
+        }
         if (blockedBy(layoutEl) || ((areaHost || proxyLabel) && blockedBy(el) === 'inert')) {
           omittedBlocked += 1;
           return;

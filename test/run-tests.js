@@ -9661,8 +9661,21 @@ function testHiddenToggleWithVisibleLabel() {
   hiddenInput.parentElement = hiddenLabel;
   const bareInput = fakeEl('INPUT', 'bare', { rect: rectAt(0, 0, 0, 0), visible: false, attrs: { type: 'radio' }, type: 'radio' });
   bareInput.labels = [];
-  const allNodes = [termsInput, termsLink, newsInput, planInput, lockedInput, hiddenInput, bareInput, termsLabel, newsLabel, planLabel, lockedLabel, hiddenLabel];
-  const interactiveNodes = [termsInput, termsLink, newsInput, planInput, lockedInput, hiddenInput, bareInput];
+  const multiInert = fakeEl('DIV', 'multi-inert', { attrs: { inert: '' } });
+  const blockedMultiLabel = fakeEl('LABEL', 'multi-blocked-label', { text: '막힌 동의', rect: rectAt(10, 170) });
+  const multiLabel = fakeEl('LABEL', 'multi-label', { text: '멀티 동의', rect: rectAt(10, 210) });
+  const multiInput = fakeEl('INPUT', 'multi', { rect: rectAt(0, 0, 0, 0), visible: false, attrs: { type: 'checkbox' }, type: 'checkbox', checked: true });
+  blockedMultiLabel.control = multiInput;
+  multiLabel.control = multiInput;
+  multiInput.labels = [blockedMultiLabel, multiLabel];
+  blockedMultiLabel.parentElement = multiInert;
+  const allBlockedLabel = fakeEl('LABEL', 'all-blocked-label', { text: '전부 막힌 동의', rect: rectAt(10, 250) });
+  const allBlockedInput = fakeEl('INPUT', 'all-blocked', { rect: rectAt(0, 0, 0, 0), visible: false, attrs: { type: 'checkbox' }, type: 'checkbox' });
+  allBlockedLabel.control = allBlockedInput;
+  allBlockedInput.labels = [allBlockedLabel];
+  allBlockedLabel.parentElement = multiInert;
+  const allNodes = [termsInput, termsLink, newsInput, planInput, lockedInput, hiddenInput, bareInput, multiInput, allBlockedInput, termsLabel, newsLabel, planLabel, lockedLabel, hiddenLabel, blockedMultiLabel, multiLabel, allBlockedLabel, multiInert];
+  const interactiveNodes = [termsInput, termsLink, newsInput, planInput, lockedInput, hiddenInput, bareInput, multiInput, allBlockedInput];
   const doc = {
     title: 'Hidden toggles',
     body: { textContent: '약관 동의 이용약관 알림 동의 무료 요금제 잠긴 항목 숨긴 라벨' },
@@ -9697,6 +9710,10 @@ function testHiddenToggleWithVisibleLabel() {
   assert.strictEqual(byId.locked.state, 'disabled,checked');
   assert.strictEqual(byId.hiddenToggle, undefined, 'a hidden label must not list its control');
   assert.strictEqual(byId.bare, undefined, 'a hidden toggle without a label must not be listed');
+  assert.ok(byId.multi, formatObservationLines(snap.interactiveElements));
+  assert.deepStrictEqual(byId.multi.rect, { x: 10, y: 210, width: 200, height: 24, centerX: 110, centerY: 222 }, 'the unblocked second label supplies the listed position');
+  assert.strictEqual(byId.allBlocked, undefined, 'a toggle whose only label is blocked must not be listed');
+  assert.match(snap.overflowNote, /1 controls blocked by inert content/, snap.overflowNote);
   assert.strictEqual(byId['terms-link'].role, 'link');
   assert.strictEqual(byId['terms-link'].href, '/terms');
   assert.strictEqual(byId['terms-link'].text, '이용약관');
@@ -9738,6 +9755,34 @@ function testHiddenToggleWithVisibleLabel() {
   assert.deepStrictEqual(runFindScript('이용약관', [nestedLabel]), { ok: true, listed: true, blocked: false, text: '이용약관' });
   assert.strictEqual(nestedLink.getAttribute('data-agy-found'), '1', 'a link inside the label stays the target');
   assert.strictEqual(nestedInput.getAttribute('data-agy-found'), null, 'the link text must not be retargeted to the checkbox');
+
+  const partialInput = findElement('input', { type: 'checkbox', id: 'partial-terms', 'data-agy-ref': '2' }, { visible: false, value: 'on' });
+  const partialLink = findElement('a', { href: '/terms', 'data-agy-ref': '3' }, { innerText: '이용약관', ownText: '이용약관' });
+  const partialSpan = findElement('span', {}, { innerText: '동의합니다', ownText: '동의합니다' });
+  const partialLabel = findElement('label', {}, { innerText: '이용약관 동의합니다', children: [partialInput, partialLink, partialSpan] });
+  partialLabel.control = partialInput;
+  partialInput.labels = [partialLabel];
+  assert.deepStrictEqual(runFindScript('이용약', [partialLabel]), { ok: true, listed: true, blocked: false, text: '이용약관' });
+  assert.strictEqual(partialLink.getAttribute('data-agy-found'), '1', 'a partial match inside a nested link tags the link');
+  assert.strictEqual(partialInput.getAttribute('data-agy-found'), null, 'a partial link match must not tag the checkbox');
+  assert.strictEqual(partialLink.scrolled, true);
+  assert.strictEqual(partialInput.scrolled, false);
+
+  const multiBlockedSpan = findElement('span', {}, { innerText: '막힌 동의', ownText: '막힌 동의' });
+  const multiBlockedLabel = findElement('label', {}, { innerText: '막힌 동의', children: [multiBlockedSpan] });
+  const multiGoodSpan = findElement('span', {}, { innerText: '멀티 동의', ownText: '멀티 동의' });
+  const multiGoodLabel = findElement('label', {}, { innerText: '멀티 동의', children: [multiGoodSpan] });
+  const multiFindInput = findElement('input', { type: 'checkbox', id: 'multi-find', 'data-agy-ref': '4' }, { visible: false, value: 'on' });
+  multiBlockedLabel.control = multiFindInput;
+  multiGoodLabel.control = multiFindInput;
+  multiFindInput.labels = [multiBlockedLabel, multiGoodLabel];
+  const multiInertWrap = findElement('div', { inert: '' }, { children: [multiBlockedLabel] });
+  const multiRoot = findElement('main', {}, { children: [multiInertWrap, multiGoodLabel, multiFindInput] });
+  const multiHit = runFindScript('멀티 동의', [multiRoot]);
+  assert.deepStrictEqual({ ok: multiHit.ok, listed: multiHit.listed, blocked: multiHit.blocked }, { ok: true, listed: true, blocked: false }, JSON.stringify(multiHit));
+  assert.strictEqual(multiFindInput.getAttribute('data-agy-found'), '1', 'find tags the control through the unblocked label');
+  assert.strictEqual(multiGoodLabel.scrolled, true, 'find scrolls the unblocked label');
+  assert.strictEqual(multiBlockedLabel.scrolled, false);
 
   const hiddenFindInput = findElement('input', { type: 'checkbox', id: 'hidden-find' }, { visible: false, value: 'on' });
   const hiddenFindSpan = findElement('span', {}, { innerText: '숨긴 라벨', ownText: '숨긴 라벨', visible: false });
