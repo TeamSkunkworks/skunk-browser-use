@@ -1,0 +1,149 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { buildFocusAndSelectScript, buildFormInputScript } from '../extension/agent/page-scripts/input.js';
+import { buildFindSearchScript } from '../extension/agent/page-scripts/read.js';
+
+function makeNode({ tagName = 'INPUT', attrs = {}, parentElement = null, type = 'text', value = '' } = {}) {
+  const attrMap = new Map(Object.entries(attrs));
+  let focused = false;
+  const node = {
+    nodeType: 1,
+    tagName,
+    type,
+    value,
+    checked: false,
+    disabled: false,
+    readOnly: false,
+    isContentEditable: false,
+    style: {},
+    parentElement,
+    getAttribute(name) {
+      return attrMap.has(name) ? attrMap.get(name) : null;
+    },
+    matches() {
+      return false;
+    },
+    getRootNode() {
+      return doc;
+    },
+    scrollIntoView() {},
+    focus() {
+      focused = true;
+      doc.activeElement = node;
+    },
+    select() {},
+    get focused() {
+      return focused;
+    },
+    ownerDocument: null,
+  };
+  const doc = {
+    activeElement: null,
+    defaultView: { getSelection: () => null, getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }) },
+    querySelector: () => node,
+    querySelectorAll: () => [],
+  };
+  node.ownerDocument = doc;
+  return { node, doc };
+}
+
+function runScript(script, { doc, node }) {
+  const fn = new Function(
+    'document',
+    'window',
+    'getComputedStyle',
+    'requestAnimationFrame',
+    `return ${script};`,
+  );
+  return fn(
+    doc,
+    { location: { href: 'https://example.com/' }, getComputedStyle: doc.defaultView.getComputedStyle },
+    doc.defaultView.getComputedStyle,
+    (cb) => setTimeout(cb, 0),
+  );
+}
+
+test('조상 aria-disabled=true 그룹 안의 입력칸은 focus/type 준비 단계에서 not_editable로 거부된다', () => {
+  const group = makeNode({ tagName: 'DIV', attrs: { 'aria-disabled': 'true' } }).node;
+  const { node, doc } = makeNode({ tagName: 'INPUT', parentElement: group });
+  const result = runScript(buildFocusAndSelectScript('1'), { doc, node });
+  assert.deepEqual(result, { ok: false, reason: 'not_editable' });
+  assert.equal(node.focused, false);
+});
+
+test('조상 aria-disabled=true 그룹 안의 입력칸·select·checkbox는 form_input에서 not_editable로 거부된다', async () => {
+  const group = makeNode({ tagName: 'DIV', attrs: { 'aria-disabled': 'true' } }).node;
+
+  const input = makeNode({ tagName: 'INPUT', parentElement: group });
+  assert.deepEqual(await runScript(buildFormInputScript('1', 'abc'), input), { ok: false, reason: 'not_editable' });
+
+  const select = makeNode({ tagName: 'SELECT', parentElement: group });
+  assert.deepEqual(await runScript(buildFormInputScript('1', '', 'opt1'), select), { ok: false, reason: 'not_editable' });
+
+  const checkbox = makeNode({ tagName: 'INPUT', attrs: { type: 'checkbox' }, type: 'checkbox', parentElement: group });
+  assert.deepEqual(await runScript(buildFormInputScript('1', '', null, true), checkbox), { ok: false, reason: 'not_editable' });
+});
+
+test('안쪽 aria-disabled=false가 바깥 그룹 aria-disabled=true보다 우선한다', async () => {
+  const outer = makeNode({ tagName: 'DIV', attrs: { 'aria-disabled': 'true' } }).node;
+  const inner = makeNode({ tagName: 'DIV', attrs: { 'aria-disabled': 'false' }, parentElement: outer }).node;
+  const { node, doc } = makeNode({ tagName: 'INPUT', parentElement: inner });
+
+  const focusResult = runScript(buildFocusAndSelectScript('1'), { doc, node });
+  assert.equal(focusResult.ok, true);
+  assert.equal(node.focused, true);
+
+  const formResult = await runScript(buildFormInputScript('1', 'hello'), { doc, node });
+  assert.deepEqual(formResult, { ok: true, editable: true });
+});
+
+test('검색 후보 탐색은 조상 aria-disabled=true를 거르고 안쪽 aria-disabled=false는 허용한다', () => {
+  const outer = makeNode({ tagName: 'DIV', attrs: { 'aria-disabled': 'true' } }).node;
+  const disabledSearch = makeNode({
+    tagName: 'INPUT',
+    type: 'search',
+    attrs: { type: 'search', 'aria-label': '검색', 'data-agy-ref': 'e1' },
+    parentElement: outer,
+  }).node;
+  const disabledToggle = makeNode({
+    tagName: 'BUTTON',
+    attrs: { 'aria-label': '검색 열기', 'data-agy-ref': 'e2' },
+    parentElement: outer,
+  }).node;
+  const inner = makeNode({ tagName: 'DIV', attrs: { 'aria-disabled': 'false' }, parentElement: outer }).node;
+  const enabledSearch = makeNode({
+    tagName: 'INPUT',
+    type: 'search',
+    attrs: { type: 'search', 'aria-label': '활성 검색', 'data-agy-ref': 'e3' },
+    parentElement: inner,
+  }).node;
+  const enabledToggle = makeNode({
+    tagName: 'BUTTON',
+    attrs: { 'aria-label': '활성 검색 열기', 'data-agy-ref': 'e4' },
+    parentElement: inner,
+  }).node;
+
+  const elements = [disabledSearch, disabledToggle, enabledSearch, enabledToggle];
+  for (const el of elements) {
+    el.getBoundingClientRect = () => ({ left: 0, top: 0, width: 100, height: 30, right: 100, bottom: 30 });
+    el.getClientRects = () => [el.getBoundingClientRect()];
+    el.closest = () => null;
+    el.innerText = el.getAttribute('aria-label') || '';
+    el.textContent = el.innerText;
+  }
+
+  const doc = {
+    body: {},
+    documentElement: {},
+    defaultView: {
+      getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+    },
+    querySelectorAll() {
+      return [disabledSearch, disabledToggle, enabledSearch, enabledToggle];
+    },
+  };
+
+  const result = runScript(buildFindSearchScript(), { doc, node: enabledSearch });
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.fields.map((f) => f.label), ['활성 검색']);
+});
