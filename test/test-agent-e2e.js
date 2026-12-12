@@ -4570,6 +4570,94 @@ test('Scenarios 45-48: pause, resume with userNote, stop while paused, and error
   console.log('OK Scenario 48 passed: Real query failures surface even if pause is requested.');
 });
 
+test('pause during a late panel shot after a successful response discards click and done until resume (#1640)', { timeout: 3000 }, async () => {
+  async function startLateCaptureRun(tabId, responses) {
+    setupMockChrome([{ id: tabId, url: 'https://shop.example.com/late-shot', title: 'Late Shot' }]);
+    const cdp = new MockCdpController();
+    const logs = [];
+    const pauseStates = [];
+    let enterPaused;
+    const paused = new Promise((resolve) => { enterPaused = resolve; });
+    const loop = new AgentLoop({
+      cdpController: cdp,
+      onStepLog: (entry) => logs.push(entry),
+      onPauseStateChange: (state) => {
+        pauseStates.push(state);
+        if (state === 'paused') enterPaused();
+      },
+    });
+    let captures = 0;
+    cdp.capturePanelShot = async () => {
+      captures += 1;
+      if (captures > 1) return '';
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      assert.strictEqual(loop.pause(), true);
+      return 'late-frame';
+    };
+    const bridge = {
+      queries: [],
+      async queryAction(params) {
+        this.queries.push(params);
+        return responses.shift() || { success: true, action: { action: 'done', message: 'No more actions' } };
+      },
+      stop() {},
+    };
+    const run = loop.start({
+      goal: '늦은 캡처 일시정지 확인',
+      targetTabId: tabId,
+      bridgeClient: bridge,
+      vision: true,
+    });
+    return { cdp, logs, pauseStates, loop, paused, bridge, run };
+  }
+
+  const clickRun = await startLateCaptureRun(1640, [
+    { success: true, action: { action: 'click', ref: 1, reason: '버려야 할 클릭' }, usage: { totalTokens: 10 } },
+    { success: true, action: { action: 'click', ref: 1, reason: '재개 후 클릭' }, usage: { totalTokens: 10 } },
+    { success: true, action: { action: 'done', message: '클릭 후 완료' }, usage: { totalTokens: 10 } },
+  ]);
+  await clickRun.paused;
+  assert.strictEqual(clickRun.loop.isPaused, true);
+  assert.strictEqual(clickRun.bridge.queries.length, 1);
+  assert.strictEqual(clickRun.cdp.executedActions.filter(({ type }) => type === 'click').length, 0);
+  assert.strictEqual(clickRun.logs.some(({ action }) => action === 'done'), false);
+  assert.deepStrictEqual(clickRun.pauseStates, ['pausing', 'paused']);
+  assert.strictEqual(clickRun.loop.resume(), true);
+  const clickResult = await clickRun.run;
+  assert.strictEqual(clickResult.success, true);
+  assert.strictEqual(clickRun.bridge.queries.length, 3);
+  assert.deepStrictEqual(clickRun.cdp.executedActions.filter(({ type }) => type === 'click').map(({ ref }) => ref), [1]);
+  assert.strictEqual(clickRun.loop.totalTokens, 30);
+  assert.strictEqual(clickResult.metrics.totalTokens, 30);
+  assert.strictEqual(clickResult.metrics.tokenReports, 2);
+  assert.deepStrictEqual(clickRun.pauseStates, ['pausing', 'paused', 'none']);
+
+  const doneRun = await startLateCaptureRun(1641, [
+    { success: true, action: { action: 'done', message: '버려야 할 완료' }, usage: { totalTokens: 10 } },
+    { success: true, action: { action: 'done', message: '재개 후 완료' }, usage: { totalTokens: 20 } },
+  ]);
+  let doneSettled = false;
+  doneRun.run.then(() => { doneSettled = true; });
+  await doneRun.paused;
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.strictEqual(doneRun.loop.isPaused, true);
+  assert.strictEqual(doneSettled, false);
+  assert.strictEqual(doneRun.bridge.queries.length, 1);
+  assert.strictEqual(doneRun.logs.filter(({ action }) => action === 'done').length, 0);
+  assert.deepStrictEqual(doneRun.pauseStates, ['pausing', 'paused']);
+  assert.strictEqual(doneRun.loop.resume(), true);
+  const doneResult = await doneRun.run;
+  assert.strictEqual(doneResult.success, true);
+  assert.strictEqual(doneResult.message, '재개 후 완료');
+  assert.strictEqual(doneRun.bridge.queries.length, 2);
+  assert.strictEqual(doneRun.logs.filter(({ action }) => action === 'done').length, 1);
+  assert.strictEqual(doneRun.logs.find(({ action }) => action === 'done')?.message, '재개 후 완료');
+  assert.strictEqual(doneRun.loop.totalTokens, 30);
+  assert.strictEqual(doneResult.metrics.totalTokens, 30);
+  assert.strictEqual(doneResult.metrics.tokenReports, 1);
+  assert.deepStrictEqual(doneRun.pauseStates, ['pausing', 'paused', 'none']);
+});
+
 test('pause time does not count toward maxDurationMs', async () => {
   setupMockChrome([{ id: 716, url: 'https://pause.example.com/', title: 'Pause' }]);
   const cdp = new MockCdpController();

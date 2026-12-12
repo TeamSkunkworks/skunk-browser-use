@@ -2117,6 +2117,17 @@ export class AgentLoop {
           return this.failStepQuery(snapshot, bridgeResponse.error || '행동 결정 실패', bridgeResponse.budgetExhausted);
         }
 
+        if (this.pauseRequested) {
+          this.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
+          await this.enterPause();
+          if (this.isStopped) break;
+          if (unavailable && !await this.confirmUnmeteredContinuation(unavailable)) {
+            if (this.isStopped) break;
+            return this.failStepQuery(snapshot, unavailable);
+          }
+          continue;
+        }
+
         if (unavailable && rawBridgeResponse.action?.action?.toLowerCase() !== 'done') {
           if (!await this.confirmUnmeteredContinuation(unavailable)) {
             if (this.isStopped) break;
@@ -2206,6 +2217,10 @@ export class AgentLoop {
               if (retried.thought) thought = [thought, retried.thought].filter(Boolean).join('\n');
             }
           }
+          if (this.pauseRequested) {
+            this.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
+            continue;
+          }
           await this.withRunTimeLimit(() => (debuggerRelease = this.releaseDebugger()));
           await this.withRunTimeLimit(() => this.closeUnactivatedOwnedTabs());
           const leftNotice = await this.withRunTimeLimit(() => this.openedTabsLeftNotice());
@@ -2273,6 +2288,11 @@ export class AgentLoop {
           continue;
         }
 
+        if (this.pauseRequested) {
+          this.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
+          continue;
+        }
+
         if (actionType === 'batch') {
           this.replayRecordingInvalid = true;
           const batchResult = await this.runBatch(snapshot, action, modelReason, document);
@@ -2305,6 +2325,10 @@ export class AgentLoop {
         }
         if (document && !await this.observationDocumentMatches(document)) {
           this.cdpController.clearModelShot?.(this.targetTabId);
+          this.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
+          continue;
+        }
+        if (this.pauseRequested) {
           this.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
           continue;
         }
