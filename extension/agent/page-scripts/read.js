@@ -227,8 +227,9 @@ export function buildFindScript(query, storedSecretValues = []) {
     }
     const exact = scoped.filter(isExactMatch);
     const preferred = exact.length ? exact : scoped;
+    const unlistedHiddenFiles = preferred.filter((node) => isFileInput(node) && !refOf(node) && blockedBy(node) === '');
     const withRef = preferred.filter((el) => refOf(el));
-    let pool = withRef.length ? withRef : preferred;
+    let pool = unlistedHiddenFiles.length ? unlistedHiddenFiles : withRef.length ? withRef : preferred;
     const poolWithoutLabelToggles = pool.filter((el) => !isToggleInput(el) || !pool.some((other) => other !== el && listable(other) && (textMatched.has(other) || blobOf(other).includes(needle)) && insideVisibleLabelOf(other, el)));
     if (poolWithoutLabelToggles.length) pool = poolWithoutLabelToggles;
     const containers = new Set();
@@ -243,7 +244,14 @@ export function buildFindScript(query, storedSecretValues = []) {
     const interactive = listableOrFileInput(el);
     const blocked = interactive && (host ? (blockedBy(host) !== '' || blockedBy(el) === 'inert') : proxyLabel ? (blockedBy(proxyLabel) !== '' || blockedBy(el) === 'inert') : blockedBy(el) !== '');
     const listed = interactive && !blocked;
-    if (listed) el.setAttribute('data-agy-found', '1');
+    if (listed) {
+      el.setAttribute('data-agy-found', '1');
+      if (isFileInput(el)) {
+        for (const node of preferred) {
+          if (isFileInput(node) && blockedBy(node) === '') node.setAttribute('data-agy-found', '1');
+        }
+      }
+    }
     function isEditableValue(node) {
       if (!node || node.nodeType !== 1) return false;
       const tag = String(node.tagName || '').toUpperCase();
