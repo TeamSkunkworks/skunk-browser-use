@@ -486,3 +486,61 @@ test('closeAgentStatusChecks preserves pre-shutdown cleanup failure and enforces
   assert.ifError(deadlineChild.error);
   assert.equal(deadlineChild.status, 0, deadlineChild.stderr);
 });
+
+test('closeAgentStatusChecks kills orphaned Claude status children on Windows', { skip: process.platform !== 'win32' }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'issue-1534-claude-orphan-'));
+  const pidFile = path.join(dir, 'child-pid.txt');
+  const workerPath = path.join(dir, 'worker.mjs');
+  fs.writeFileSync(workerPath, [
+    "import { spawn } from 'node:child_process';",
+    "import fs from 'node:fs';",
+    "const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', env: { ...process.env, NODE_OPTIONS: '' } });",
+    `fs.writeFileSync(${JSON.stringify(pidFile)}, String(child.pid));`,
+    'process.exit(0);',
+  ].join('\n'));
+
+  try {
+    const script = `
+      import assert from 'node:assert/strict';
+      import { spawn } from 'node:child_process';
+      import fs from 'node:fs';
+      import os from 'node:os';
+      import { createAgentProcessScope } from ${JSON.stringify(new URL('../bridge/agent-process.js', import.meta.url).href)};
+
+      function isPidAlive(pid) {
+        try {
+          process.kill(pid, 0);
+          return true;
+        } catch (err) {
+          return err?.code === 'EPERM';
+        }
+      }
+
+      const scope = createAgentProcessScope({
+        spawn: (_args, opts) => spawn(process.execPath, [${JSON.stringify(workerPath)}], opts),
+        env: process.env,
+      }, os.tmpdir(), 'claude');
+      await scope.run(['auth', 'status']);
+      await scope.waitForExits();
+      const childPid = Number(fs.readFileSync(${JSON.stringify(pidFile)}, 'utf8').trim());
+      assert.ok(Number.isInteger(childPid) && childPid > 0, 'claude child did not start');
+      await scope.close();
+      assert.equal(isPidAlive(childPid), false);
+    `;
+    const child = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+      encoding: 'utf8',
+      timeout: 15000,
+      env: { ...process.env, NODE_OPTIONS: '' },
+    });
+    assert.equal(child.error, undefined, `${child.stdout}\n${child.stderr}`);
+    assert.equal(child.status, 0, child.stderr);
+  } finally {
+    if (fs.existsSync(pidFile)) {
+      const childPid = Number(fs.readFileSync(pidFile, 'utf8').trim());
+      if (Number.isInteger(childPid) && childPid > 0) {
+        try { process.kill(childPid, 'SIGKILL'); } catch {}
+      }
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

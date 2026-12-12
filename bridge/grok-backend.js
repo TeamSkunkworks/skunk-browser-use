@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
-import { killProcessTree } from './agy-client.js';
+import { killProcessTree, killWindowsProcessDescendants } from './agy-client.js';
 import { PAUSE_ABORT_REASON } from './agent-process.js';
 import { cleanupError, cliGroupCleanup } from './cli-process-group.js';
 
@@ -116,6 +116,7 @@ async function prepareGrok(root, sourceEnv) {
 
 function createTransport({ cli, cwd: sessionRoot, model, effort }, protocol) {
   let child;
+  let spawnedAt = 0;
   let lines;
   let root;
   let exited;
@@ -247,6 +248,7 @@ function createTransport({ cli, cwd: sessionRoot, model, effort }, protocol) {
     if (model) args.push('--model', model);
     if (effort) args.push('--effort', effort);
     args.push('stdio');
+    spawnedAt = Date.now();
     child = cli.spawn(args, { cwd, env });
     lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
     lines.on('line', onLine);
@@ -284,7 +286,11 @@ function createTransport({ cli, cwd: sessionRoot, model, effort }, protocol) {
     try {
       if (child) {
         child.stdin.destroy();
-        const stopped = await (cliGroupCleanup.stop(child) ?? killProcessTree(child, 'SIGKILL'));
+        const stopped = await (
+          cliGroupCleanup.stop(child)
+          ?? killProcessTree(child, 'SIGKILL')
+          ?? (process.platform === 'win32' && killWindowsProcessDescendants(child.pid, spawnedAt))
+        );
         if (stopped === false) throw cleanupError();
         let timer;
         const closed = await Promise.race([

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
-import { killProcessTree } from './agy-client.js';
+import { killProcessTree, killWindowsProcessDescendants } from './agy-client.js';
 import { cleanupError, cliGroupCleanup, spawnCliProcess } from './cli-process-group.js';
 
 const WINDOWS = process.platform === 'win32';
@@ -142,6 +142,7 @@ export function createAgentProcessScope(cli, cwd, backend) {
 export function runAgentProcess(cli, args, { cwd, backend, signal, input, onLine, keepStdinOpen, timeoutMs, pendingExits } = {}) {
   return new Promise((resolve, reject) => {
     signal?.throwIfAborted();
+    const spawnedAt = Date.now();
     const proc = cli.spawn(args, { cwd, env: childEnvironment(cli.env, backend) });
     let settled = false;
     let stdout = '';
@@ -155,7 +156,11 @@ export function runAgentProcess(cli, args, { cwd, backend, signal, input, onLine
     let rejectExit;
     function reapGroup() {
       if (terminating) return;
-      const cleanup = cliGroupCleanup.stop(proc);
+      const cleanup = cliGroupCleanup.stop(proc) ?? (WINDOWS
+        ? killWindowsProcessDescendants(proc.pid, spawnedAt).then((stopped) => {
+          if (!stopped) throw cleanupError();
+        })
+        : undefined);
       if (!cleanup) return;
       terminating = true;
       termination = cleanup;
@@ -165,11 +170,15 @@ export function runAgentProcess(cli, args, { cwd, backend, signal, input, onLine
       if (terminating) return;
       terminating = true;
       groupExit = cliGroupCleanup.stop(proc);
+      const fallback = () => killProcessTree(proc)
+        ?? (WINDOWS ? killWindowsProcessDescendants(proc.pid, spawnedAt).then((stopped) => {
+          if (!stopped) throw cleanupError();
+        }) : undefined);
       termination = groupExit ? groupExit.finally(() => {
         proc.stdin.destroy();
         proc.stdout.destroy();
         proc.stderr.destroy();
-      }) : killProcessTree(proc);
+      }) : fallback();
       termination?.catch((error) => rejectExit?.(error));
     }
     const exit = pendingExits && new Promise((resolveExit, reject) => {
