@@ -1441,25 +1441,6 @@ export class AgentLoop {
     }
   }
 
-  recordLateUsage(usage) {
-    if (!usage || typeof usage !== 'object') return;
-    const tokens = this.queryTokenTotal({ usage });
-    const stepMetric = this.stepMetric
-      || this.stepMetrics[this.stepMetrics.length - 1]
-      || createStepMetric(this.currentStep || 1);
-    accumulateBridgeMetrics(stepMetric, { usage });
-    if (!stepMetric.usage && tokens === null) return;
-    if (!this.stepMetrics.includes(stepMetric)) {
-      this.stepMetrics.push(stepMetric);
-    }
-    if (tokens !== null) {
-      this.totalTokens += tokens;
-    }
-    this.emitMetrics();
-    if (this.finalMetricsRef) {
-      Object.assign(this.finalMetricsRef, this.runMetrics());
-    }
-  }
   clearRetainedReadResults(notice = false) {
     this.retainedReadResults = [];
     this.retainedReadResultChars = 0;
@@ -1573,16 +1554,27 @@ export class AgentLoop {
     }
   }
 
-  recordLateUsage(usage) {
+  recordLateUsage(usage, step = null) {
     if (!usage || typeof usage !== 'object') return;
     const tokens = this.queryTokenTotal({ usage });
-    const stepMetric = this.stepMetric
-      || this.stepMetrics[this.stepMetrics.length - 1]
-      || createStepMetric(this.currentStep || 1);
+    let stepMetric = null;
+    if (Number.isInteger(step) && step > 0) {
+      if (this.stepMetric?.step === step) {
+        stepMetric = this.stepMetric;
+      } else {
+        stepMetric = this.stepMetrics.find((metric) => metric?.step === step) || createStepMetric(step);
+      }
+    } else {
+      stepMetric = this.stepMetric
+        || this.stepMetrics[this.stepMetrics.length - 1]
+        || createStepMetric(this.currentStep || 1);
+    }
     accumulateBridgeMetrics(stepMetric, { usage });
     if (!stepMetric.usage && tokens === null) return;
     if (!this.stepMetrics.includes(stepMetric)) {
-      this.stepMetrics.push(stepMetric);
+      const insertAt = this.stepMetrics.findIndex((metric) => Number.isInteger(metric?.step) && metric.step > stepMetric.step);
+      if (insertAt === -1) this.stepMetrics.push(stepMetric);
+      else this.stepMetrics.splice(insertAt, 0, stepMetric);
     }
     if (tokens !== null) {
       this.totalTokens += tokens;

@@ -110,11 +110,16 @@ test('devLog serializes usage for usage.late in both support and raw logs', asyn
     assert.equal(supportEntries.at(-1)?.kind, 'usage.late');
     assert.deepEqual(supportEntries.at(-1)?.usage, { inputTokens: 12, outputTokens: 28, totalTokens: 40 });
 
-    const deadline = Date.now() + 2000;
-    while (!fs.existsSync(rawPath) && Date.now() < deadline) {
+    const deadline = Date.now() + 5000;
+    let rawText = '';
+    while (Date.now() < deadline) {
+      try {
+        rawText = fs.readFileSync(rawPath, 'utf8').trim();
+        if (rawText) break;
+      } catch {}
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
-    const rawEntries = fs.readFileSync(rawPath, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+    const rawEntries = rawText.split('\n').map((line) => JSON.parse(line));
     assert.equal(rawEntries.at(-1)?.kind, 'usage.late');
     assert.deepEqual(rawEntries.at(-1)?.usage, { inputTokens: 12, outputTokens: 28, totalTokens: 40 });
   } finally {
@@ -122,7 +127,9 @@ test('devLog serializes usage for usage.late in both support and raw logs', asyn
       if (v === undefined) delete process.env[k];
       else process.env[k] = v;
     }
-    fs.rmSync(dir, { recursive: true, force: true });
+    try {
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    } catch {}
   }
 });
 
@@ -177,4 +184,63 @@ test('AgentLoop.recordLateUsage updates stepMetrics, totalTokens, finalMetricsRe
   assert.equal(loop.finalMetricsRef.totalTokens, 140);
   assert.equal(emitted.length, 1);
   assert.equal(emitted[0].totals.totalTokens, 140);
+});
+
+test('aborted sendTurn invokes pre-registered onDiscardedUsage even when discarded result arrives before stdin write finishes', async () => {
+  const session = new AgySession({ runId: 'run-delayed' });
+  session.dead = false;
+  let finishWrite = null;
+  session.proc = {
+    stdin: {
+      destroyed: false,
+      write(_line, cb) {
+        finishWrite = cb;
+      },
+    },
+  };
+  const lateUsages = [];
+  session.onDiscardedUsage = (usage, runId, step) => {
+    lateUsages.push({ usage, runId, step });
+  };
+
+  const pauseCtrl = new AbortController();
+  const pausedPromise = session.sendTurn(
+    [{ kind: 'message', text: 'paused' }],
+    pauseCtrl.signal,
+    null,
+    { runId: 'run-delayed', step: 3 },
+  );
+  pauseCtrl.abort('pause');
+
+  session.consumeLine(resultLine(45, { type: 'click', index: 5 }));
+  assert.equal(lateUsages.length, 1);
+  assert.equal(lateUsages[0].usage.totalTokens, 45);
+  assert.equal(lateUsages[0].runId, 'run-delayed');
+  assert.equal(lateUsages[0].step, 3);
+
+  finishWrite?.();
+  await assert.rejects(pausedPromise, { code: 'AGY_SESSION_ABORTED' });
+});
+
+test('AgentLoop.recordLateUsage attributes late usage to original step even when next step is active', () => {
+  const emitted = [];
+  const loop = new AgentLoop({
+    onMetrics: (metrics) => emitted.push(metrics),
+  });
+  const step1 = { step: 1, usage: { totalTokens: 100 }, queueMs: 0, sessionMs: 0, modelMs: 0, toolMs: 0 };
+  const step2 = { step: 2, usage: { totalTokens: 20 }, queueMs: 0, sessionMs: 0, modelMs: 0, toolMs: 0 };
+  loop.currentStep = 2;
+  loop.totalTokens = 120;
+  loop.stepMetric = step2;
+  loop.stepMetrics = [step1, step2];
+  loop.finalMetricsRef = {};
+
+  loop.recordLateUsage({ totalTokens: 40 }, 1);
+
+  assert.equal(loop.totalTokens, 160);
+  assert.equal(step1.usage.totalTokens, 140);
+  assert.equal(step2.usage.totalTokens, 20);
+  assert.equal(loop.finalMetricsRef.totalTokens, 160);
+  assert.equal(emitted.length, 1);
+  assert.equal(emitted[0].totals.totalTokens, 160);
 });

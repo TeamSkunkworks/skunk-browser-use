@@ -1035,7 +1035,7 @@ export class AgySession extends AgentSession {
         const usage = this.readTurnUsage(event);
         const entry = this.discardedUsageQueue.shift();
         if (usage) {
-          this.onDiscardedUsage?.(usage, entry?.runId ?? this.runId);
+          this.onDiscardedUsage?.(usage, entry?.runId ?? this.runId, entry?.step ?? null);
         }
       } else {
         const waiter = this.dead
@@ -1066,7 +1066,7 @@ export class AgySession extends AgentSession {
     this.discardedUsageQueue = [];
   }
 
-  waitForResult(signal) {
+  waitForResult(signal, meta = null) {
     return new Promise((resolve, reject) => {
       if (signal?.aborted) {
         reject(new AgySessionError('Operation aborted by user', 'AGY_SESSION_ABORTED'));
@@ -1101,7 +1101,10 @@ export class AgySession extends AgentSession {
           if (idx !== -1) this.waiters.splice(idx, 1);
           if (discard) {
             this.discardedResults += 1;
-            this.discardedUsageQueue.push({ runId: this.runId });
+            this.discardedUsageQueue.push({
+              runId: meta?.runId ?? this.runId,
+              step: Number.isInteger(meta?.step) ? meta.step : null,
+            });
           }
           reject(err);
         },
@@ -1118,7 +1121,7 @@ export class AgySession extends AgentSession {
   async sendTurn(parts, signal, onWritten, meta) {
     if (this.dead) throw new AgySessionError(this.endedMessage());
     const proc = this.proc;
-    const pending = this.waitForResult(signal);
+    const pending = this.waitForResult(signal, meta);
     let abandoned = false;
     pending.catch(() => {
       abandoned = true;

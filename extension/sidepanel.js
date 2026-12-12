@@ -1047,7 +1047,7 @@ async function init() {
   bridgeClient.onAgentAuthFailure = (backend) => statusVerifier.markLoginRequired(backend, agentState);
   bridgeClient.onLateUsage = (msg) => {
     const targetLoop = msg?.runId ? runsById.get(msg.runId) : null;
-    if (targetLoop) targetLoop.recordLateUsage(msg.usage);
+    if (targetLoop) targetLoop.recordLateUsage(msg.usage, msg.step);
   };
 
   setupEventListeners();

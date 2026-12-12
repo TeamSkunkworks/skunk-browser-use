@@ -1059,6 +1059,7 @@ async function askSessionAttempts(ws, msg, signal, totals) {
       ? (started?.initAt ? Math.max(0, started.initAt - sessionStartedAt) : 0)
       : (started?.initWaitMs || 0);
     try {
+      attachDiscardedUsageHandler(ws, session);
       const carried = { usage: totals.usage, modelMs: totals.modelMs, reportedTokens: totals.reportedTokens };
       const result = await session.ask(msg, signal, { sessionMs: () => totals.sessionMs + startupWaitMs(), carried, revives });
       return { ...result, timings: { sessionMs: totals.sessionMs + startupWaitMs(), ...result.timings } };
@@ -1082,6 +1083,30 @@ async function askSessionAttempts(ws, msg, signal, totals) {
       console.log(`[Bridge] Reviving ${backend} session (${revives}/2): ${err?.message || 'session error'}`);
     }
   }
+}
+
+function attachDiscardedUsageHandler(ws, session) {
+  if (!session || session.onDiscardedUsage) return;
+  session.onDiscardedUsage = (lateUsage, lateRunId, lateStep) => {
+    const targetRunId = lateRunId || session.runId || '';
+    const targetStep = Number.isInteger(lateStep) && lateStep > 0 ? lateStep : null;
+    console.log(summarizeTurnMetrics(targetStep, lateUsage, { queueMs: 0, sessionMs: 0, modelMs: 0 }));
+    devLog('late usage recorded', '', {
+      kind: 'usage.late',
+      runId: targetRunId,
+      step: targetStep,
+      usage: lateUsage,
+      toConsole: false,
+    });
+    if (ws && ws.readyState === WebSocket.OPEN && typeof ws.send === 'function') {
+      ws.send(JSON.stringify({
+        type: 'late_usage',
+        runId: targetRunId,
+        step: targetStep,
+        usage: lateUsage,
+      }));
+    }
+  };
 }
 
 export async function askSession(ws, msg, signal) {
@@ -1562,26 +1587,6 @@ wss.on('connection', (ws) => {
           }
           if (paused && slot.get(ws) && !slot.get(ws).dead) {
             markRunPaused(ws, msg.runId || '');
-            const pausedSession = slot.get(ws);
-            if (!pausedSession.onDiscardedUsage) {
-              pausedSession.onDiscardedUsage = (lateUsage, lateRunId) => {
-                const targetRunId = lateRunId || msg.runId || '';
-                console.log(summarizeTurnMetrics(null, lateUsage, { queueMs: 0, sessionMs: 0, modelMs: 0 }));
-                devLog('late usage recorded', '', {
-                  kind: 'usage.late',
-                  runId: targetRunId,
-                  usage: lateUsage,
-                  toConsole: false,
-                });
-                if (ws.readyState === WebSocket.OPEN) {
-                  ws.send(JSON.stringify({
-                    type: 'late_usage',
-                    runId: targetRunId,
-                    usage: lateUsage,
-                  }));
-                }
-              };
-            }
           } else {
             unmarkRunPaused(ws, msg.runId || '');
             await closeSession(ws, slot, Boolean(msg.conversationId));
