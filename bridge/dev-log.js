@@ -1225,6 +1225,9 @@ export function devLog(titleOrContext, body = '', extraContext, env = process.en
       for (const key of ['model', 'effort', 'scope', 'usage', 'timings']) {
         if (context[key] !== undefined) rawEntry[key] = context[key];
       }
+      if (rawEntry.usage && typeof rawEntry.usage === 'object') {
+        rawEntry.usageUnit = 'per-turn';
+      }
     }
     if (context.tokens !== undefined) rawEntry.tokens = context.tokens;
     if (context.streamed !== undefined) rawEntry.streamed = context.streamed;

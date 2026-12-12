@@ -29,11 +29,16 @@ function turnDelta(now, before) {
 function addTurnUsage(ordered, cumulativeUsage) {
   const expectedUnit = cumulativeUsage ? 'cumulative' : 'per-turn';
   let previous = null;
+  let unitMismatchBefore = false;
   for (const step of ordered) {
-    if (step.preamble) previous = Object.fromEntries(tokenKeys.map((key) => [key, 0]));
+    if (step.preamble) {
+      previous = Object.fromEntries(tokenKeys.map((key) => [key, 0]));
+      unitMismatchBefore = false;
+    }
     if (step.usageUnit !== expectedUnit) {
       step.turn = Object.fromEntries(tokenKeys.map((key) => [key, null]));
       previous = null;
+      if (cumulativeUsage && step.hasRawUsage) unitMismatchBefore = true;
       continue;
     }
     if (!cumulativeUsage) {
@@ -43,12 +48,14 @@ function addTurnUsage(ordered, cumulativeUsage) {
       ]));
       continue;
     }
+    if (unitMismatchBefore) step.affectedByUnitMismatch = true;
     const total = step.retried ? null : step.usage ? Object.fromEntries(tokenKeys.map((key) => [
       key,
       key === 'tokens' ? step.usage.thinkingTokens : step.usage[key],
     ])) : step.reasoning ? { tokens: step.reasoningTokens } : null;
     step.turn = Object.fromEntries(tokenKeys.map((key) => [key, total ? turnDelta(total[key], previous?.[key]) : null]));
     previous = total;
+    unitMismatchBefore = false;
   }
 }
 
@@ -137,7 +144,8 @@ export async function summarize(lines, { since = -Infinity, cumulativeUsage = fa
         if (step.action && step.action !== 'done' && step.attempt === 1 && !step.retried && numeric(elapsedMs)) {
           rows.push({
             type, cause, time: step.time, elapsedMs, sessionMs: step.sessionMs, modelMs: step.modelMs,
-            backend: step.backend, model: step.model, usageUnit: step.usageUnit ?? null, hasRawUsage: Boolean(step.hasRawUsage), ...step.turn,
+            backend: step.backend, model: step.model, usageUnit: step.usageUnit ?? null, hasRawUsage: Boolean(step.hasRawUsage),
+            affectedByUnitMismatch: Boolean(step.affectedByUnitMismatch), ...step.turn,
           });
         } else excluded++;
       }
@@ -151,7 +159,7 @@ export async function summarize(lines, { since = -Infinity, cumulativeUsage = fa
   const usageRows = rows.filter((row) => row.hasRawUsage);
   const units = new Set(usageRows.map((row) => row.usageUnit ?? null));
   const mixedUsage = units.size > 1;
-  const unverifiedUsage = usageRows.some((row) => row.usageUnit !== expectedUnit);
+  const unverifiedUsage = usageRows.some((row) => row.usageUnit !== expectedUnit || row.affectedByUnitMismatch);
   const groups = Object.fromEntries(['first', 'reanchor', 'reuse'].map((type) => {
     const selected = rows.filter((row) => row.type === type);
     return [type, { steps: selected.length, ...Object.fromEntries(['elapsedMs', 'sessionMs', 'modelMs', 'tokens', 'inputTokens', 'cacheReadTokens'].map((key) => [key, statistics(selected.map((row) => row[key]))])) }];

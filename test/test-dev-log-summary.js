@@ -589,3 +589,72 @@ test('marks legacy logs without usageUnit as unverified across rotated files', a
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('records usageUnit in raw dev logs so measure:log summarizes them as per-turn', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-raw-unit-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const supportFile = path.join(dir, 'dev.jsonl');
+  const rawFile = path.join(dir, 'dev.raw.jsonl');
+  const env = {
+    AGY_BRIDGE_DEV: '1',
+    AGY_BRIDGE_DEV_RAW: '1',
+    AGY_BRIDGE_DEV_LOG: supportFile,
+    AGY_BRIDGE_DEV_RAW_LOG: rawFile,
+  };
+  devLog('agy stdin (preamble)', 'p', { runId: 'raw-run', step: 1, attempt: 1, toConsole: false }, env);
+  devLog('agy stdin (observation)', 'o', { runId: 'raw-run', step: 1, attempt: 1, toConsole: false }, env);
+  devLog('agy action (step 1, attempt 1)', '', {
+    runId: 'raw-run', step: 1, attempt: 1, backend: 'agy', model: 'gemini-3-flash',
+    data: { action: 'click' },
+    timings: { sessionMs: 10, modelMs: 20 },
+    usage: { inputTokens: 250, thinkingTokens: 40, totalTokens: 290 },
+    toConsole: false,
+  }, env);
+  await flushDevLog();
+
+  const rawEntries = fs.readFileSync(rawFile, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+  const rawAction = rawEntries.find((entry) => entry.kind === 'action');
+  assert.equal(rawAction.usageUnit, 'per-turn');
+
+  const summary = await summarize(logLines([rawFile]));
+  assert.equal(summary.unverifiedUsage, false);
+  assert.equal(summary.mixedUsage, false);
+  assert.equal(summary.groups.first.inputTokens.n, 1);
+  assert.equal(summary.groups.first.inputTokens.median, 250);
+});
+
+test('warns when an excluded mismatched row resets cumulative differencing for a later included row', async () => {
+  const retriedLines = [
+    event(1, 'stdin.preamble', 0),
+    event(1, 'stdin.observation', 1),
+    action(1, 2, 'click', { usageUnit: 'cumulative', usage: { inputTokens: 1000 } }),
+    event(2, 'stdin.observation', 3),
+    event(2, 'stdin.retry', 4),
+    action(2, 5, 'click', { attempt: 2, usageUnit: 'per-turn', usage: { inputTokens: 300 } }),
+    event(3, 'stdin.observation', 6),
+    action(3, 7, 'click', { usageUnit: 'cumulative', usage: { inputTokens: 1500 } }),
+  ];
+
+  const retriedSummary = await summarize(retriedLines, { cumulativeUsage: true });
+  assert.equal(retriedSummary.unverifiedUsage, true);
+  assert.equal(retriedSummary.groups.first.inputTokens.n, 1);
+  assert.equal(retriedSummary.groups.reuse.steps, 1);
+  assert.equal(retriedSummary.groups.reuse.inputTokens.n, 0);
+  assert.match(formatSummary(retriedSummary), /경고: 단위가 불일치하거나 확인되지 않은 구간의 토큰 열은 미확인\(N\/A\)으로 표시했습니다/);
+
+  const sinceLines = [
+    event(1, 'stdin.preamble', 0),
+    event(1, 'stdin.observation', 1),
+    action(1, 2, 'click', { usageUnit: 'cumulative', usage: { inputTokens: 1000 } }),
+    event(2, 'stdin.observation', 3),
+    action(2, 4, 'click', { usageUnit: 'per-turn', usage: { inputTokens: 300 } }),
+    event(3, 'stdin.observation', 10),
+    action(3, 11, 'click', { usageUnit: 'cumulative', usage: { inputTokens: 1500 } }),
+  ];
+
+  const sinceSummary = await summarize(sinceLines, { since: Date.UTC(2026, 9, 18, 0, 0, 10), cumulativeUsage: true });
+  assert.equal(sinceSummary.unverifiedUsage, true);
+  assert.equal(sinceSummary.groups.reuse.steps, 1);
+  assert.equal(sinceSummary.groups.reuse.inputTokens.n, 0);
+  assert.match(formatSummary(sinceSummary), /경고: 단위가 불일치하거나 확인되지 않은 구간의 토큰 열은 미확인\(N\/A\)으로 표시했습니다/);
+});
