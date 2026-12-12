@@ -1468,6 +1468,7 @@ wss.on('connection', (ws) => {
           const result = await askSession(ws, {
             ...msg,
             requestId,
+            queryId: id,
             siteTools: restriction ? undefined : msg.siteTools,
             screenshot: screenshot.images[0] ?? null,
             mcpAllowedHosts: restriction?.allowedHosts,

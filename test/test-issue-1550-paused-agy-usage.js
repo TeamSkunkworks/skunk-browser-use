@@ -272,3 +272,67 @@ test('AgentLoop.recordLateUsage updates tracked query response so pauseAfterQuer
   assert.equal(loop.queryTokenTotal(query.response), 55);
   assert.equal(loop.totalTokens, 55);
 });
+
+test('AgySession.ask preserves client queryId separately from server requestId for late_usage', async () => {
+  const session = new AgySession({ runId: 'run_client_id' });
+  session.proc = { exitCode: null, stdin: { writable: true } };
+  session.writeMessage = () => Promise.resolve();
+
+  let confirmCalls = 0;
+  const loop = new AgentLoop({
+    maxTokens: 1000,
+    onConfirmUnmetered: async () => {
+      confirmCalls += 1;
+      return false;
+    },
+  });
+  loop.currentStep = 2;
+  loop.stepMetric = { step: 2, usage: null, queueMs: 0, sessionMs: 0, modelMs: 0, toolMs: 0 };
+  loop.stepMetrics = [loop.stepMetric];
+
+  const query = loop.trackQueryAbort(new AbortController().signal);
+  query.options.onSent('ws_req_42');
+  query.options.onAbortedResult({ usage: { inputTokens: 10, incomplete: true } });
+
+  let forwardedPayload = null;
+  const client = new BridgeClient();
+  client.onLateUsage = (payload) => {
+    forwardedPayload = payload;
+    loop.recordLateUsage(payload.usage, payload.step, payload.queryId);
+  };
+
+  session.onDiscardedUsage = (usage, runId, step, queryId) => {
+    client.onLateUsage({
+      type: 'late_usage',
+      runId,
+      step,
+      queryId,
+      usage,
+    });
+  };
+
+  const ac = new AbortController();
+  const askPromise = session.ask(
+    {
+      id: 'ws_req_42',
+      requestId: 'server_uuid_99',
+      step: 2,
+      runId: 'run_client_id',
+      url: 'https://example.com',
+      goal: 'test',
+    },
+    ac.signal,
+  );
+  await new Promise((r) => setTimeout(r, 0));
+  ac.abort('paused');
+  await assert.rejects(askPromise, { code: 'AGY_SESSION_ABORTED' });
+
+  session.consumeLine(resultLine(45, { type: 'done', message: 'ok' }));
+
+  assert.equal(forwardedPayload?.queryId, 'ws_req_42');
+  assert.equal(forwardedPayload?.step, 2);
+  const unavailable = await loop.pauseAfterQuery(null, query);
+  assert.equal(unavailable, '');
+  assert.equal(confirmCalls, 0);
+  assert.equal(loop.queryTokenTotal(query.response), 45);
+});

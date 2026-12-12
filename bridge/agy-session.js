@@ -701,7 +701,12 @@ export class AgentSession {
       };
       try {
         let turn;
-        const meta = { step: params?.step, attempt: attempt + 1, requestId: params?.requestId };
+        const meta = {
+          step: params?.step,
+          attempt: attempt + 1,
+          requestId: params?.requestId,
+          queryId: params?.queryId || params?.id,
+        };
         const planOnly = params?.planOnly === true;
         if (!lastError) turn = await this.turn(params, signal, meta);
         else if (this.observedProc && this.observedProc === this.transportIdentity) turn = await this.retry(lastError.message, signal, meta, { planOnly });
@@ -1104,7 +1109,7 @@ export class AgySession extends AgentSession {
             this.discardedUsageQueue.push({
               runId: meta?.runId ?? this.runId,
               step: Number.isInteger(meta?.step) ? meta.step : null,
-              queryId: typeof meta?.requestId === 'string' && meta.requestId ? meta.requestId : null,
+              queryId: typeof meta?.queryId === 'string' && meta.queryId ? meta.queryId : null,
             });
           }
           reject(err);
