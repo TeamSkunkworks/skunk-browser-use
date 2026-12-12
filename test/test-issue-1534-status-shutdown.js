@@ -4,6 +4,7 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { PassThrough } from 'node:stream';
 import test from 'node:test';
 
@@ -313,6 +314,70 @@ test('closeAgentStatusChecks waits for process group cleanup of later sequential
     assert.ifError(child.error);
     assert.equal(child.status, 0, child.stderr);
   } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('closeAgentStatusChecks kills orphaned AGY status children on Windows', { skip: process.platform !== 'win32' }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'issue-1534-agy-orphan-'));
+  const pidFile = path.join(dir, 'child-pid.txt');
+  const workerPath = path.join(dir, 'worker.mjs');
+  fs.writeFileSync(workerPath, [
+    "import { spawn } from 'node:child_process';",
+    "import fs from 'node:fs';",
+    `const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });`,
+    `fs.writeFileSync(${JSON.stringify(pidFile)}, String(child.pid));`,
+    'process.exit(0);',
+  ].join('\n'));
+
+  try {
+    const script = `
+      import assert from 'node:assert/strict';
+      import fs from 'node:fs';
+      import { closeAgentStatusChecks, getAgentStatus } from ${JSON.stringify(new URL('../bridge/agent-backends.js', import.meta.url).href)};
+
+      function isPidAlive(pid) {
+        try {
+          process.kill(pid, 0);
+          return true;
+        } catch (err) {
+          return err?.code === 'EPERM';
+        }
+      }
+
+      process.env.NODE_OPTIONS = ${JSON.stringify(`--import=${pathToFileURL(workerPath).href}`)};
+      const status = await getAgentStatus('agy', { force: true });
+      assert.equal(status.loggedIn, false);
+      const deadline = Date.now() + 5000;
+      let childPid;
+      while (Date.now() < deadline) {
+        if (fs.existsSync(${JSON.stringify(pidFile)})) {
+          const text = fs.readFileSync(${JSON.stringify(pidFile)}, 'utf8').trim();
+          if (text) {
+            childPid = Number(text);
+            break;
+          }
+        }
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      assert.ok(Number.isInteger(childPid) && childPid > 0, 'agy child did not start');
+      await closeAgentStatusChecks();
+      assert.equal(isPidAlive(childPid), false);
+    `;
+    const child = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+      encoding: 'utf8',
+      timeout: 10000,
+      env: { ...process.env, AGY_PATH: process.execPath, NODE_OPTIONS: '' },
+    });
+    assert.equal(child.error, undefined, `${child.stdout}\n${child.stderr}`);
+    assert.equal(child.status, 0, child.stderr);
+  } finally {
+    if (fs.existsSync(pidFile)) {
+      const childPid = Number(fs.readFileSync(pidFile, 'utf8').trim());
+      if (Number.isInteger(childPid) && childPid > 0) {
+        try { process.kill(childPid, 'SIGKILL'); } catch {}
+      }
+    }
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

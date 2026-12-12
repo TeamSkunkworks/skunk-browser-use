@@ -345,6 +345,48 @@ export function killManagedProcessTree(pid) {
   return taskkillConfirmed(pid);
 }
 
+const PROCESS_TREE_INFRASTRUCTURE_NAMES = new Set(['conhost.exe', 'openconsole.exe']);
+const CREATED_BEFORE_SPAWN_TOLERANCE_MS = 1000;
+
+function processTreeDescendants(processes, rootPid, spawnedAt) {
+  const byParent = new Map();
+  for (const proc of processes) {
+    const children = byParent.get(proc.parentPid) ?? [];
+    children.push(proc);
+    byParent.set(proc.parentPid, children);
+  }
+
+  const descendants = [];
+  const seen = new Set([rootPid]);
+  const queue = [rootPid];
+  for (let cursor = 0; cursor < queue.length; cursor += 1) {
+    for (const proc of byParent.get(queue[cursor]) ?? []) {
+      if (seen.has(proc.pid)) continue;
+      if (Number.isFinite(spawnedAt)) {
+        const createdAt = Date.parse(proc.creationDate);
+        if (Number.isFinite(createdAt) && createdAt < spawnedAt - CREATED_BEFORE_SPAWN_TOLERANCE_MS) continue;
+      }
+      seen.add(proc.pid);
+      descendants.push(proc);
+      queue.push(proc.pid);
+    }
+  }
+  return descendants;
+}
+
+export async function killWindowsProcessDescendants(rootPid, spawnedAt) {
+  if (process.platform !== 'win32' || !isValidPid(rootPid)) return false;
+
+  const processes = await listWindowsProcesses();
+  if (!processes || processes.some((proc) => proc.pid === rootPid)) return false;
+  const targets = processTreeDescendants(processes, rootPid, spawnedAt)
+    .filter((proc) => !PROCESS_TREE_INFRASTRUCTURE_NAMES.has(proc.name.toLowerCase()));
+  if (targets.length === 0) return true;
+
+  const kills = await Promise.all(targets.map((proc) => killManagedProcessTree(proc.pid)));
+  return kills.every(Boolean);
+}
+
 export function killProcessTree(proc, signal) {
   if (!proc) return;
   const pid = typeof proc === 'number' ? proc : proc.pid;
@@ -534,6 +576,7 @@ export async function checkAgyStatus({ timeoutMs = AGY_STATUS_TIMEOUT_MS, signal
     };
   }
 
+  const spawnedAt = Date.now();
   return new Promise((resolve) => {
     let output = '';
     let errorOutput = '';
@@ -551,7 +594,9 @@ export async function checkAgyStatus({ timeoutMs = AGY_STATUS_TIMEOUT_MS, signal
       const runCleanup = (async () => {
         try {
           child.stdin?.end();
-          const stopped = await (cliGroupCleanup.stop(child) ?? killProcessTree(child));
+          const stopped = await (process.platform === 'win32'
+            ? killProcessTree(child)
+            : cliGroupCleanup.stop(child) ?? killProcessTree(child));
           if (stopped === false) throw cleanupError();
           let closeTimer;
           const closed = await Promise.race([
@@ -561,6 +606,9 @@ export async function checkAgyStatus({ timeoutMs = AGY_STATUS_TIMEOUT_MS, signal
             }),
           ]).finally(() => clearTimeout(closeTimer));
           if (!closed) throw cleanupError();
+          if (process.platform === 'win32' && !await killWindowsProcessDescendants(child.pid, spawnedAt)) {
+            throw cleanupError();
+          }
         } finally {
           child.stdout?.destroy();
           child.stderr?.destroy();
@@ -640,7 +688,11 @@ export async function checkAgyStatus({ timeoutMs = AGY_STATUS_TIMEOUT_MS, signal
 
     child.on('close', (code) => {
       if (settled || stopping) return;
-      const groupStop = cliGroupCleanup.stop(child);
+      const groupStop = process.platform === 'win32'
+        ? killWindowsProcessDescendants(child.pid, spawnedAt).then((stopped) => {
+          if (!stopped) throw cleanupError();
+        })
+        : cliGroupCleanup.stop(child);
       if (groupStop) {
         activeAgyStatusCleanups.add(groupStop);
         groupStop.then(
