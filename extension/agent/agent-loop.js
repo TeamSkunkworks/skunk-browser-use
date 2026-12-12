@@ -2012,14 +2012,12 @@ export class AgentLoop {
           this.cdpController.clearModelShot?.(this.targetTabId);
           const stableDocument = await this.waitForStableObservationDocument();
           if (this.isStopped) break;
+          discardedObservations = previousDiscardedObservations;
+          stabilizedDiscardedObservations = previousStabilizedDiscardedObservations;
           if (!this.pauseRequested) {
             if (stableDocument) {
-              stabilizedDiscardedObservations = previousStabilizedDiscardedObservations + 1;
-              if (stabilizedDiscardedObservations >= MAX_STABLE_DISCARDED_OBSERVATIONS) throw new Error('관찰 중 문서가 계속 바뀌어 작업을 중지했습니다.');
-            } else {
-              discardedObservations = previousDiscardedObservations + 1;
-              if (discardedObservations >= 3) throw new Error('관찰 중 문서가 계속 바뀌어 작업을 중지했습니다.');
-            }
+              if (++stabilizedDiscardedObservations >= MAX_STABLE_DISCARDED_OBSERVATIONS) throw new Error('관찰 중 문서가 계속 바뀌어 작업을 중지했습니다.');
+            } else if (++discardedObservations >= 3) throw new Error('관찰 중 문서가 계속 바뀌어 작업을 중지했습니다.');
           }
           this.restoreStepState(stepBackup);
           continue;

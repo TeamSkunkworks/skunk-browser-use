@@ -3510,6 +3510,44 @@ test('document that changes during every snapshot then stabilizes still stops af
   assert.equal(bridge.queries.length, 0);
 });
 
+test('document that changes during every screenshot stops when stabilized and unstable discards alternate', async () => {
+  const tabId = 499;
+  const url = 'https://example.com/billing';
+  setupMockChrome([{ id: tabId, url, title: 'Billing' }]);
+  const cdp = new MockCdpController();
+  const bridge = new MockBridgeClient([{ action: 'done', message: '완료' }]);
+  let document = { id: 'initial', url };
+  let snapshots = 0;
+  let captures = 0;
+  let waits = 0;
+  cdp.readMainDocument = async () => document;
+  cdp.takeSnapshot = async () => {
+    snapshots++;
+    return { url: document.url, visibleText: document.id, interactiveElements: [] };
+  };
+  cdp.captureModelShot = async () => {
+    captures++;
+    if (captures <= 12) {
+      document = { id: `replacement-${captures}`, url };
+      return 'QUJD';
+    }
+    return 'REVG';
+  };
+  cdp.getModelShotInfo = () => null;
+  const loop = new AgentLoop({ cdpController: cdp });
+  loop.waitForStableObservationDocument = async () => {
+    waits++;
+    return waits % 2 === 1 ? document : null;
+  };
+  await assert.rejects(
+    loop.start({ goal: '청구서 확인', targetTabId: tabId, bridgeClient: bridge, scope: 'local-read', screenToModel: true }),
+    /관찰 중 문서가 계속 바뀌어 작업을 중지했습니다\./,
+  );
+  assert.equal(snapshots, 6);
+  assert.equal(captures, 6);
+  assert.equal(bridge.queries.length, 0);
+});
+
 for (const replacement of ['form submission', 'reload during model query', 'reload before done response', 'reload during action policy check', 'reload during batch action policy check']) {
   test(`same-URL ${replacement} discards pending input and observes the replacement`, async () => {
     const tabId = 499;
