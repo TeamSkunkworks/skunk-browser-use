@@ -490,6 +490,81 @@ test('panel MCP handler stays inside the narrow tools and browser scope', async 
   assert.equal(JSON.stringify(observation).includes('raw-image'), false);
 });
 
+test('observe_current_tab distinguishes output truncation from partial observation', async () => {
+  const shortPartial = formatObservation({
+    url: 'https://example.com/page?token=page-secret',
+    title: 'Example',
+    visibleText: '짧은 본문',
+    interactiveElements: [],
+    observationIncomplete: true,
+    unreadFrames: ['https://frame.example/embed?token=frame-secret', 'about:blank #1'],
+  });
+  assert.equal(shortPartial.truncated, false);
+  assert.equal(shortPartial.observationIncomplete, true);
+  assert.equal(shortPartial.unreadFrameCount, 2);
+  assert.equal(shortPartial.url, 'https://example.com/page');
+  assert.equal(JSON.stringify(shortPartial).includes('page-secret'), false);
+  assert.equal(JSON.stringify(shortPartial).includes('frame-secret'), false);
+  assert.equal(JSON.stringify(shortPartial).includes('frame.example'), false);
+
+  const unreadOnly = formatObservation({
+    visibleText: '짧은 본문',
+    interactiveElements: [],
+    unreadFrames: ['https://frame.example/embed'],
+  });
+  assert.equal(unreadOnly.truncated, false);
+  assert.equal(unreadOnly.observationIncomplete, true);
+  assert.equal(unreadOnly.unreadFrameCount, 1);
+
+  const longComplete = formatObservation({
+    visibleText: 'a'.repeat(4001),
+    interactiveElements: [],
+  });
+  assert.equal(longComplete.truncated, true);
+  assert.equal(longComplete.observationIncomplete, false);
+  assert.equal(longComplete.unreadFrameCount, 0);
+
+  const both = formatObservation({
+    visibleText: 'a'.repeat(4001),
+    interactiveElements: [],
+    observationIncomplete: true,
+    unreadFrames: ['https://frame.example/embed'],
+  });
+  assert.equal(both.truncated, true);
+  assert.equal(both.observationIncomplete, true);
+  assert.equal(both.unreadFrameCount, 1);
+
+  const complete = formatObservation({
+    visibleText: '짧은 본문',
+    interactiveElements: [],
+    unreadFrames: ['', null],
+  });
+  assert.equal(complete.truncated, false);
+  assert.equal(complete.observationIncomplete, false);
+  assert.equal(complete.unreadFrameCount, 0);
+  assert.equal(formatObservation(null).observationIncomplete, false);
+  assert.equal(formatObservation(null).unreadFrameCount, 0);
+
+  const handled = await handleMcpPanelRequest({ tool: 'observe_current_tab', args: {} }, {
+    notify() {},
+    tryLock: () => () => {},
+    observeTab: async () => ({
+      url: 'https://example.com/page?token=page-secret',
+      visibleText: '본문',
+      interactiveElements: [],
+      observationIncomplete: true,
+      unreadFrames: ['https://frame.example/embed?token=frame-secret'],
+    }),
+  });
+  assert.equal(handled.ok, true);
+  assert.equal(handled.result.truncated, false);
+  assert.equal(handled.result.observationIncomplete, true);
+  assert.equal(handled.result.unreadFrameCount, 1);
+  assert.equal(JSON.stringify(handled.result).includes('frame-secret'), false);
+  assert.match(MCP_TOOLS.find((tool) => tool.name === 'observe_current_tab').description, /observationIncomplete/);
+  assert.match(MCP_TOOLS.find((tool) => tool.name === 'observe_current_tab').description, /unreadFrameCount/);
+});
+
 test('history detail pages through a full thread within the cap without changing it', () => {
   const thread = {
     id: 'h_123_full',
