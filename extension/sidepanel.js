@@ -11,7 +11,7 @@ import { LIMIT_OUTCOME } from './agent/limit-outcomes.js';
 import { MASKED_REPLAY_VALUE, buildReplayScript, normalizeReplayPath, replayInputSlots, replayScriptStoppedStep } from './agent/replay.js';
 import { describeTokenSuffix, formatDuration } from './agent/run-metrics.js';
 import { buildMetricsHeader, fillMetricsRows } from './metrics-table.js';
-import { GOAL_CHAR_LIMIT, HISTORY_INDEX_KEY, HISTORY_SETTING_KEYS, MASKED_INPUT, RunHistoryStore, buildTurnRecord, normalizeHistorySettings } from './run-history.js';
+import { GOAL_CHAR_LIMIT, HISTORY_INDEX_KEY, HISTORY_SETTING_KEYS, MASKED_INPUT, RunHistoryStore, buildTurnRecord, createHistoryEnabledTracker, normalizeHistorySettings } from './run-history.js';
 import { bindHistoryLimitInput } from './history-limit-settings.js';
 import { createHistoryView } from './history-view.js';
 import { renderHistorySummary } from './history-summary.js';
@@ -54,6 +54,7 @@ import { RISKY_HOST_RULES_KEY, normalizeRiskyHostRules, riskyHostBlocksRunStart 
 import { AGENT_BACKENDS, AGENT_MODEL_SETTING_KEYS, agentCliName, agentCliPathEnv, agentSettingKey, normalizeAgentBackend } from './agent-backend.js';
 let previewPlanBeforeRun = false;
 let activeBatch = null;
+const historyEnabledTracker = createHistoryEnabledTracker();
 
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 
@@ -991,6 +992,9 @@ async function init() {
       if (drawerModelScreenToggle) drawerModelScreenToggle.checked = changes.modelScreenEnabled.newValue === true;
       preparedStandby = false;
     }
+    if (changes.historyEnabled && drawerHistoryToggle) {
+      drawerHistoryToggle.checked = historyEnabledTracker.observe(normalizeHistorySettings({ historyEnabled: changes.historyEnabled.newValue }).enabled);
+    }
     if (changes.historyMaskInputs) drawerHistoryMaskToggle.checked = changes.historyMaskInputs.newValue !== false;
     const modelChanges = AGENT_MODEL_SETTING_KEYS.filter((key) => changes[key] && agentModelSettings[key] !== changes[key].newValue);
     for (const key of modelChanges) agentModelSettings[key] = changes[key].newValue;
@@ -1046,9 +1050,12 @@ async function init() {
 }
 
 async function loadHistorySettings({ prune = true } = {}) {
+  const observedSeqBeforeLoad = historyEnabledTracker.observedSeq;
   const stored = await chrome.storage.local.get(HISTORY_SETTING_KEYS);
   const settings = normalizeHistorySettings(stored);
-  drawerHistoryToggle.checked = settings.enabled;
+  if (historyEnabledTracker.observedSeq === observedSeqBeforeLoad) {
+    drawerHistoryToggle.checked = historyEnabledTracker.observe(settings.enabled);
+  }
   drawerHistoryMaskToggle.checked = settings.maskInputs;
   drawerHistoryMaxEntriesInput.value = stored.historyMaxEntries ? settings.maxEntries : '';
   drawerHistoryMaxDaysInput.value = stored.historyMaxDays ? settings.maxDays : '';
@@ -5072,7 +5079,29 @@ function setupSettingsDrawerListeners() {
 
 
   drawerHistoryToggle.onchange = async () => {
-    await chrome.storage.local.set({ historyEnabled: drawerHistoryToggle.checked });
+    const nextEnabled = drawerHistoryToggle.checked;
+    const observedSeqBeforeSave = historyEnabledTracker.observedSeq;
+    try {
+      await chrome.storage.local.set({ historyEnabled: nextEnabled });
+    } catch {
+      try {
+        const observedSeqBeforeGet = historyEnabledTracker.observedSeq;
+        const stored = await chrome.storage.local.get(['historyEnabled']);
+        drawerHistoryToggle.checked = historyEnabledTracker.resolveAfterFailedSave({
+          sinceSeq: observedSeqBeforeGet,
+          fetchedEnabled: normalizeHistorySettings(stored).enabled,
+          fallbackEnabled: !nextEnabled,
+        });
+        if (historyEnabledTracker.observedSeq === observedSeqBeforeGet) {
+          historyEnabledTracker.observe(drawerHistoryToggle.checked);
+        }
+      } catch {
+        drawerHistoryToggle.checked = historyEnabledTracker.resolveAfterFailedSave({
+          sinceSeq: observedSeqBeforeSave,
+          fallbackEnabled: !nextEnabled,
+        });
+      }
+    }
   };
   drawerHistoryMaskToggle.onchange = async () => {
     await chrome.storage.local.set({ historyMaskInputs: drawerHistoryMaskToggle.checked });

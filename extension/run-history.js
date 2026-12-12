@@ -57,6 +57,29 @@ export function normalizeHistorySettings(stored = {}) {
   };
 }
 
+export function createHistoryEnabledTracker() {
+  let observedEnabled;
+  let observedSeq = 0;
+  return {
+    get observedEnabled() {
+      return observedEnabled;
+    },
+    get observedSeq() {
+      return observedSeq;
+    },
+    observe(enabled) {
+      observedEnabled = Boolean(enabled);
+      observedSeq += 1;
+      return observedEnabled;
+    },
+    resolveAfterFailedSave({ sinceSeq, fetchedEnabled, fallbackEnabled }) {
+      if (observedSeq !== sinceSeq && observedEnabled !== undefined) return observedEnabled;
+      if (fetchedEnabled !== undefined) return fetchedEnabled;
+      return Boolean(fallbackEnabled);
+    },
+  };
+}
+
 export function maskInputAction(action) {
   const text = String(action ?? '');
   const match = INPUT_ACTION_PATTERN.exec(text);
