@@ -91,9 +91,36 @@ test('focus 핸들러가 조상에 aria-disabled=true를 설정하면 type 준�
 test('조상 aria-disabled=true 그룹 안의 입력칸은 직접 대입 경로에서도 not_editable로 거부된다', async () => {
   const group = makeNode({ tagName: 'DIV', attrs: { 'aria-disabled': 'true' } }).node;
   const { node, doc } = makeNode({ tagName: 'INPUT', parentElement: group, value: 'before' });
-  const result = await runScript(buildCommitValueScript('1', 'after'), { doc, node });
-  assert.deepEqual(result, { ok: false, reason: 'not_editable' });
-  assert.equal(node.value, 'before');
+  const origInputEvent = globalThis.InputEvent;
+  globalThis.InputEvent = class { constructor(type, init) { this.type = type; Object.assign(this, init); } };
+  try {
+    const result = await runScript(buildCommitValueScript('1', 'after'), { doc, node });
+    assert.deepEqual(result, { ok: false, reason: 'not_editable' });
+    assert.equal(node.value, 'before');
+  } finally {
+    globalThis.InputEvent = origInputEvent;
+  }
+});
+
+test('직접 대입 경로에서 beforeinput 핸들러가 조상을 aria-disabled=true로 바꾸면 not_editable로 거부된다', async () => {
+  let disabled = false;
+  const group = makeNode({ tagName: 'DIV' }).node;
+  group.getAttribute = (name) => (disabled && name === 'aria-disabled' ? 'true' : null);
+  const { node, doc } = makeNode({ tagName: 'INPUT', parentElement: group, value: 'before' });
+  const origDispatch = node.dispatchEvent?.bind(node);
+  node.dispatchEvent = (event) => {
+    if (event.type === 'beforeinput') disabled = true;
+    return origDispatch ? origDispatch(event) : true;
+  };
+  const origInputEvent = globalThis.InputEvent;
+  globalThis.InputEvent = class { constructor(type, init) { this.type = type; Object.assign(this, init); } };
+  try {
+    const result = await runScript(buildCommitValueScript('1', 'after'), { doc, node });
+    assert.deepEqual(result, { ok: false, reason: 'not_editable' });
+    assert.equal(node.value, 'before');
+  } finally {
+    globalThis.InputEvent = origInputEvent;
+  }
 });
 
 test('조상 aria-disabled=true 그룹 안의 입력칸·select·checkbox는 form_input에서 not_editable로 거부된다', async () => {

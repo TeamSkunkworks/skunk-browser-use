@@ -110,6 +110,7 @@ function setTextValueSource(secretMarker) {
     function setElementTextValue(el, text) {
       if (el.readOnly || el.getAttribute?.('aria-readonly') === 'true' || controlDisabled(el)) return false;
       if (!el.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, composed: true, cancelable: true, data: text, inputType: text ? 'insertText' : 'deleteContentBackward' }))) return false;
+      if (el.readOnly || el.getAttribute?.('aria-readonly') === 'true' || controlDisabled(el)) return false;
       if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
         text = el.maxLength >= 0 ? clipText(text, el.maxLength) : text;
         const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
