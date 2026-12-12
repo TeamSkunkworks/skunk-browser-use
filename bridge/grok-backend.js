@@ -280,6 +280,7 @@ function createTransport({ cli, cwd: sessionRoot, model, effort }, protocol) {
 
   async function release() {
     lines?.close();
+    let processError = null;
     try {
       if (child) {
         child.stdin.destroy();
@@ -294,9 +295,24 @@ function createTransport({ cli, cwd: sessionRoot, model, effort }, protocol) {
         ]).finally(() => clearTimeout(timer));
         if (!closed) throw cleanupError();
       }
-    } finally {
-      if (root) await rm(root, { recursive: true, force: true }).catch(() => {});
+    } catch (error) {
+      processError = error;
     }
+
+    let rmError = null;
+    if (root) {
+      try {
+        await rm(root, { recursive: true, force: true });
+      } catch (error) {
+        rmError = error;
+      }
+    }
+
+    if (processError && rmError) {
+      throw new AggregateError([processError, rmError], `${processError.message}; ${rmError.message}`);
+    }
+    if (processError) throw processError;
+    if (rmError) throw rmError;
   }
 
   function start({ signal } = {}) {

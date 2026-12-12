@@ -540,6 +540,7 @@ export async function checkAgyStatus({ timeoutMs = AGY_STATUS_TIMEOUT_MS, signal
     const stdoutDecoder = new StringDecoder('utf8');
     const stderrDecoder = new StringDecoder('utf8');
     let child;
+    let childExited;
     let timer;
     let settled = false;
     let stopping = false;
@@ -552,6 +553,14 @@ export async function checkAgyStatus({ timeoutMs = AGY_STATUS_TIMEOUT_MS, signal
           child.stdin?.end();
           const stopped = await (cliGroupCleanup.stop(child) ?? killProcessTree(child));
           if (stopped === false) throw cleanupError();
+          let closeTimer;
+          const closed = await Promise.race([
+            childExited.then(() => true),
+            new Promise((resolveClose) => {
+              closeTimer = setTimeout(() => resolveClose(false), 1500);
+            }),
+          ]).finally(() => clearTimeout(closeTimer));
+          if (!closed) throw cleanupError();
         } finally {
           child.stdout?.destroy();
           child.stderr?.destroy();
@@ -597,6 +606,11 @@ export async function checkAgyStatus({ timeoutMs = AGY_STATUS_TIMEOUT_MS, signal
         error: 'agy CLI가 설치되어 있지 않습니다: ' + err.message,
       }));
     }
+
+    childExited = new Promise((resolveExit) => {
+      child.once('close', resolveExit);
+      child.once('error', resolveExit);
+    });
 
     combinedSignal.addEventListener('abort', onAbort, { once: true });
 
