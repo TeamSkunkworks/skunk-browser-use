@@ -325,7 +325,7 @@ test('closeAgentStatusChecks kills orphaned AGY status children on Windows', { s
   fs.writeFileSync(workerPath, [
     "import { spawn } from 'node:child_process';",
     "import fs from 'node:fs';",
-    `const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });`,
+    `const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', env: { ...process.env, NODE_OPTIONS: '' } });`,
     `fs.writeFileSync(${JSON.stringify(pidFile)}, String(child.pid));`,
     'process.exit(0);',
   ].join('\n'));
