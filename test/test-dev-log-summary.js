@@ -616,12 +616,15 @@ test('labels legacy and phase-unknown samples as estimates without mixing their 
   assert.doesNotMatch(output, /PRIVATE_CONTENT|unknown-phase|missing-observation/);
 });
 
-test('uses plan usage as the cumulative baseline but excludes it from action token statistics', async () => {
+test('uses retried plan usage as the cumulative baseline but excludes it from action token statistics', async () => {
   const result = await summarize([
     event(1, 'query.start', 0, { requestId: 'plan', data: { phase: 'plan' } }),
     event(1, 'stdin.preamble', 0, { requestId: 'plan' }),
     event(1, 'stdin.observation', 0, { requestId: 'plan' }),
-    action(1, 1, 'plan', { requestId: 'plan', usageUnit: 'cumulative', usage: { inputTokens: 1000 } }),
+    event(1, 'query.attempt', 1, { requestId: 'plan', attempt: 1, data: { revives: 0, success: false } }),
+    event(1, 'query.attempt', 2, { requestId: 'plan', attempt: 2, data: { revives: 0, success: true } }),
+    action(1, 2, 'plan', { requestId: 'plan', attempt: 2, usageUnit: 'cumulative', usage: { inputTokens: 1000 } }),
+    event(1, 'query.result', 2, { requestId: 'plan', data: { success: true } }),
     event(1, 'query.start', 61, { requestId: 'action', data: { phase: 'action' } }),
     event(1, 'stdin.observation', 61, { requestId: 'action' }),
     action(1, 62, 'click', { requestId: 'action', usageUnit: 'cumulative', usage: { inputTokens: 1300 } }),

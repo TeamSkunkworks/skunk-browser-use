@@ -49,7 +49,7 @@ function addTurnUsage(ordered, cumulativeUsage) {
       continue;
     }
     if (unitMismatchBefore) step.affectedByUnitMismatch = true;
-    const total = step.retried ? null : step.usage ? Object.fromEntries(tokenKeys.map((key) => [
+    const total = step.retried && step.phase !== 'plan' ? null : step.usage ? Object.fromEntries(tokenKeys.map((key) => [
       key,
       key === 'tokens' ? step.usage.thinkingTokens : step.usage[key],
     ])) : step.reasoning ? { tokens: step.reasoningTokens } : null;
