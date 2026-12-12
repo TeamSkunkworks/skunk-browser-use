@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -42,18 +43,41 @@ test('closeAgentStatusChecks cancels in-flight status diagnostics and blocks new
 });
 
 test('shutdownBridge exits with non-zero code when diagnostic cleanup fails', async () => {
-  const originalExit = process.exit;
-  let exitedWith = null;
-  process.exit = (code) => {
-    exitedWith = code;
-  };
-  try {
+  const script = `
+    import { EventEmitter } from 'node:events';
+    import { PassThrough } from 'node:stream';
+    import { getAgentStatus } from ${JSON.stringify(new URL('../bridge/agent-backends.js', import.meta.url).href)};
+    import { claudeBackend } from ${JSON.stringify(new URL('../bridge/claude-backend.js', import.meta.url).href)};
+    import { cliGroupCleanup } from ${JSON.stringify(new URL('../bridge/cli-process-group.js', import.meta.url).href)};
+    import { shutdownBridge } from ${JSON.stringify(new URL('../bridge/server.js', import.meta.url).href)};
+
+    cliGroupCleanup.stop = () => Promise.reject(new Error('diagnostic cleanup failed'));
+    claudeBackend.checkStatus = async ({ run }) => {
+      const cli = {
+        env: {},
+        spawn() {
+          const proc = new EventEmitter();
+          proc.stdin = new PassThrough();
+          proc.stdout = new PassThrough();
+          proc.stderr = new PassThrough();
+          proc.kill = () => true;
+          queueMicrotask(() => proc.emit('close', 0, null));
+          return proc;
+        },
+      };
+      await run(['--version'], { cli });
+      return { installed: true, loggedIn: true };
+    };
+    await getAgentStatus('claude', { force: true });
     shutdownBridge();
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    assert.equal(exitedWith, 0);
-  } finally {
-    process.exit = originalExit;
-  }
+  `;
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+    encoding: 'utf8',
+    timeout: 5000,
+  });
+  assert.ifError(child.error);
+  assert.equal(child.status, 1, child.stderr);
+  assert.match(child.stderr, /diagnostic cleanup failed/);
 });
 
 test('createAgentProcessScope.waitForExits rejects without looping when cleanup fails', async () => {
