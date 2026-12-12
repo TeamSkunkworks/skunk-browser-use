@@ -104,12 +104,17 @@ function defaultRawSibling(supportPath) {
     : `${supportPath}.raw.jsonl`;
 }
 
-const SUPPORT_DATA_FIELDS = {
-  action: new Set(['action', ...ACTION_INT_FIELDS, ...ACTION_BOOL_FIELDS, 'actions', 'direction', 'format', 'modifiers', 'source', 'url']),
-  'query.start': new Set(['phase']),
-  'query.attempt': new Set(['revives', 'success']),
-  'query.result': new Set(['done', 'success']),
-};
+function sameSupportData(value, sanitized) {
+  if (Array.isArray(value) || Array.isArray(sanitized)) {
+    return Array.isArray(value) && Array.isArray(sanitized)
+      && value.length === sanitized.length
+      && value.every((item, index) => sameSupportData(item, sanitized[index]));
+  }
+  if (!value || !sanitized || typeof value !== 'object' || typeof sanitized !== 'object') return Object.is(value, sanitized);
+  const keys = Object.keys(value);
+  return keys.length === Object.keys(sanitized).length
+    && keys.every((key) => Object.hasOwn(sanitized, key) && sameSupportData(value[key], sanitized[key]));
+}
 
 export function effectiveDevLogFilePath(env = process.env) {
   return resolveSupportLogPath(devLogFilePath(env));
@@ -121,30 +126,17 @@ function defaultSupportSibling(supportPath) {
     : `${supportPath}.support.jsonl`;
 }
 
-function supportActionDataContainsRawBody(value, depth = 0) {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return true;
-  if (depth > 3) return true;
-  for (const [key, item] of Object.entries(value)) {
-    if (!SUPPORT_DATA_FIELDS.action.has(key)) return true;
-    if (key === 'url' && (typeof item !== 'string' || supportOrigin(item) !== item)) return true;
-    if (key === 'direction' && !['down', 'up', 'left', 'right'].includes(item)) return true;
-    if (key === 'format' && !['csv', 'tsv', 'json', 'md'].includes(item)) return true;
-    if (key === 'source' && item !== 'extract_table' && item !== 'read') return true;
-    if (key === 'modifiers' && (!Array.isArray(item) || item.some((modifier) => !MODIFIER_NAMES.has(String(modifier).toLowerCase().trim())))) return true;
-    if (key === 'actions' && (!Array.isArray(item) || item.some((action) => supportActionDataContainsRawBody(action, depth + 1)))) return true;
-  }
-  return false;
-}
-
 function entryContainsRawBody(entry) {
   if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return false;
   if ('text' in entry || 'hash' in entry || 'omitted' in entry) return true;
   if (entry.data === undefined) return false;
-  const allowed = SUPPORT_DATA_FIELDS[entry.kind];
-  if (!allowed) return true;
   if (!entry.data || typeof entry.data !== 'object' || Array.isArray(entry.data)) return true;
-  if (entry.kind === 'action') return supportActionDataContainsRawBody(entry.data);
-  return Object.keys(entry.data).some((key) => !allowed.has(key));
+  let sanitized;
+  if (entry.kind === 'action') sanitized = supportAction(entry.data);
+  else if (entry.kind === 'query.start' || entry.kind === 'query.attempt' || entry.kind === 'query.result') sanitized = supportQueryData(entry.kind, entry.data);
+  else if (entry.kind === 'run.end') sanitized = supportRunEndData(entry.data);
+  else return true;
+  return !sanitized || !sameSupportData(entry.data, sanitized);
 }
 
 function fileContainsRawBody(filePath) {

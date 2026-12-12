@@ -1477,6 +1477,79 @@ test('support log keeps appending to a clean support file', async () => {
   }
 });
 
+test('support log keeps appending to a clean file with query and run-end records', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-clean-records-'));
+  const logPath = path.join(dir, 'dev.jsonl');
+  const seeded = [
+    { ts: '2026-01-01T00:00:00.000Z', runId: 'run', step: 1, attempt: 1, kind: 'query.start', data: { phase: 'plan' } },
+    { ts: '2026-01-01T00:00:01.000Z', runId: 'run', step: 1, attempt: 1, kind: 'query.attempt', data: { success: false, errorType: 'plan_invalid', revives: 0, phase: 'plan' } },
+    { ts: '2026-01-01T00:00:02.000Z', runId: 'run', step: 1, attempt: 1, kind: 'query.result', data: { done: true, success: true } },
+    { ts: '2026-01-01T00:00:03.000Z', runId: 'run', step: 1, attempt: 1, kind: 'run.end', data: { steps: 2, outcome: 'done' } },
+    { ts: '2026-01-01T00:00:04.000Z', runId: 'run', step: 1, attempt: 1, kind: 'action', data: { action: 'scroll', direction: 'down', modifiers: ['shift'] } },
+    { ts: '2026-01-01T00:00:05.000Z', runId: 'run', step: 1, attempt: 1, kind: 'action', data: { action: 'batch', actions: [{ action: 'type', ref: 4 }] } },
+  ];
+  fs.writeFileSync(logPath, `${seeded.map((entry) => JSON.stringify(entry)).join('\n')}\n`);
+  const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_LOG: logPath };
+  resetDevLog();
+  try {
+    assert.equal(effectiveDevLogFilePath(env), logPath);
+    devLog({ kind: 'run.end', runId: 'run', step: 2, data: { outcome: 'stopped', steps: 2 }, toConsole: false }, SECRET, undefined, env);
+    await flushDevLog();
+    const entries = lines(logPath);
+    assert.equal(entries.length, seeded.length + 1);
+    assert.deepEqual(entries.at(-1).data, { outcome: 'stopped', steps: 2 });
+    assert.equal(fileText(logPath).includes(SECRET), false);
+    assert.equal(fs.existsSync(supportSibling(logPath)), false);
+  } finally {
+    resetDevLog();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('support log is separated when a secret hides in an allowed field value', async () => {
+  const cases = [
+    ['action', { action: 'type', ref: SECRET }],
+    ['action', { action: SECRET }],
+    ['action', { action: 'type', press_enter: SECRET }],
+    ['action', { action: 'batch', actions: [{ action: 'type', ref: SECRET }] }],
+    ['query.start', { phase: SECRET }],
+    ['query.attempt', { phase: SECRET, revives: 0, success: true }],
+    ['query.attempt', { phase: 'plan', revives: SECRET, success: false }],
+    ['query.attempt', { revives: 0, success: SECRET }],
+    ['query.attempt', { revives: 0, success: false, errorType: SECRET }],
+    ['query.result', { success: SECRET }],
+    ['run.end', { outcome: SECRET, steps: 2 }],
+    ['run.end', { outcome: 'done', steps: SECRET }],
+    ['run.end', { outcome: 'done', steps: -1 }],
+  ];
+  const warnings = [];
+  const original = console.warn;
+  console.warn = (...args) => warnings.push(args.join(' '));
+  try {
+    for (const [index, [kind, data]] of cases.entries()) {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), `dev-log-hidden-secret-${index}-`));
+      const logPath = path.join(dir, 'dev.jsonl');
+      const seeded = `${JSON.stringify({ ts: '2026-01-01T00:00:00.000Z', runId: 'old-run', step: 1, attempt: 1, kind, data })}\n`;
+      fs.writeFileSync(logPath, seeded);
+      const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_LOG: logPath };
+      resetDevLog();
+      try {
+        assert.equal(effectiveDevLogFilePath(env), supportSibling(logPath), `${kind} ${JSON.stringify(data)}`);
+        devLog({ kind: 'stdin.goal', step: 2, runId: 'run', toConsole: false }, SECRET, undefined, env);
+        await flushDevLog();
+        assert.equal(fileText(logPath), seeded);
+        assert.equal(fileText(supportSibling(logPath)).includes(SECRET), false);
+        assert.equal(lines(supportSibling(logPath)).length, 1);
+      } finally {
+        resetDevLog();
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  } finally {
+    console.warn = original;
+  }
+});
+
 test('default dev command writes the support log to a path separate from the legacy log', () => {
   const envText = fs.readFileSync(new URL('../bridge/dev.env', import.meta.url), 'utf8');
   assert.match(envText, /^AGY_BRIDGE_DEV_LOG=bridge\/dev\.support\.jsonl$/m);
