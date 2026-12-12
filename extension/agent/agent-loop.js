@@ -1440,6 +1440,26 @@ export class AgentLoop {
       Object.assign(this.finalMetricsRef, this.runMetrics());
     }
   }
+
+  recordLateUsage(usage) {
+    if (!usage || typeof usage !== 'object') return;
+    const tokens = this.queryTokenTotal({ usage });
+    const stepMetric = this.stepMetric
+      || this.stepMetrics[this.stepMetrics.length - 1]
+      || createStepMetric(this.currentStep || 1);
+    accumulateBridgeMetrics(stepMetric, { usage });
+    if (!stepMetric.usage && tokens === null) return;
+    if (!this.stepMetrics.includes(stepMetric)) {
+      this.stepMetrics.push(stepMetric);
+    }
+    if (tokens !== null) {
+      this.totalTokens += tokens;
+    }
+    this.emitMetrics();
+    if (this.finalMetricsRef) {
+      Object.assign(this.finalMetricsRef, this.runMetrics());
+    }
+  }
   clearRetainedReadResults(notice = false) {
     this.retainedReadResults = [];
     this.retainedReadResultChars = 0;
@@ -1547,6 +1567,26 @@ export class AgentLoop {
       this.stepMetrics.push(stepMetric);
     }
     this.totalTokens += tokens ?? 0;
+    this.emitMetrics();
+    if (this.finalMetricsRef) {
+      Object.assign(this.finalMetricsRef, this.runMetrics());
+    }
+  }
+
+  recordLateUsage(usage) {
+    if (!usage || typeof usage !== 'object') return;
+    const tokens = this.queryTokenTotal({ usage });
+    const stepMetric = this.stepMetric
+      || this.stepMetrics[this.stepMetrics.length - 1]
+      || createStepMetric(this.currentStep || 1);
+    accumulateBridgeMetrics(stepMetric, { usage });
+    if (!stepMetric.usage && tokens === null) return;
+    if (!this.stepMetrics.includes(stepMetric)) {
+      this.stepMetrics.push(stepMetric);
+    }
+    if (tokens !== null) {
+      this.totalTokens += tokens;
+    }
     this.emitMetrics();
     if (this.finalMetricsRef) {
       Object.assign(this.finalMetricsRef, this.runMetrics());

@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
 import { AgySession } from '../bridge/agy-session.js';
+import { devLog } from '../bridge/dev-log.js';
+import { BridgeClient } from '../extension/bridge-client.js';
+import { AgentLoop } from '../extension/agent/agent-loop.js';
 
 function createMockSession(runId = 'run-1') {
   const session = new AgySession({ runId });
@@ -75,4 +81,100 @@ test('paused agy query resolves abort immediately without late usage and attribu
   assert.equal(lateUsages.length, 1);
   assert.equal(lateUsages[0].usage.totalTokens, 40);
   assert.equal(lateUsages[0].runId, 'run-orig');
+});
+
+test('devLog serializes usage for usage.late in both support and raw logs', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'devlog-late-usage-'));
+  const supportPath = path.join(dir, 'dev.support.jsonl');
+  const rawPath = path.join(dir, 'dev.raw.jsonl');
+  const prevEnv = {
+    AGY_BRIDGE_DEV: process.env.AGY_BRIDGE_DEV,
+    AGY_BRIDGE_DEV_RAW: process.env.AGY_BRIDGE_DEV_RAW,
+    AGY_BRIDGE_DEV_LOG: process.env.AGY_BRIDGE_DEV_LOG,
+    AGY_BRIDGE_DEV_RAW_LOG: process.env.AGY_BRIDGE_DEV_RAW_LOG,
+  };
+  process.env.AGY_BRIDGE_DEV = '1';
+  process.env.AGY_BRIDGE_DEV_RAW = '1';
+  process.env.AGY_BRIDGE_DEV_LOG = supportPath;
+  process.env.AGY_BRIDGE_DEV_RAW_LOG = rawPath;
+
+  try {
+    devLog('late usage recorded', '', {
+      kind: 'usage.late',
+      runId: 'run-late-1',
+      usage: { inputTokens: 12, outputTokens: 28, totalTokens: 40 },
+      toConsole: false,
+    });
+
+    const supportEntries = fs.readFileSync(supportPath, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+    assert.equal(supportEntries.at(-1)?.kind, 'usage.late');
+    assert.deepEqual(supportEntries.at(-1)?.usage, { inputTokens: 12, outputTokens: 28, totalTokens: 40 });
+
+    const deadline = Date.now() + 2000;
+    while (!fs.existsSync(rawPath) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    const rawEntries = fs.readFileSync(rawPath, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+    assert.equal(rawEntries.at(-1)?.kind, 'usage.late');
+    assert.deepEqual(rawEntries.at(-1)?.usage, { inputTokens: 12, outputTokens: 28, totalTokens: 40 });
+  } finally {
+    for (const [k, v] of Object.entries(prevEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('BridgeClient forwards late_usage messages to onLateUsage', async () => {
+  const OriginalWebSocket = globalThis.WebSocket;
+  let createdSocket = null;
+  globalThis.WebSocket = class MockWebSocket {
+    constructor() {
+      createdSocket = this;
+      this.readyState = 1;
+      queueMicrotask(() => this.onopen?.());
+    }
+    close() {}
+  };
+
+  try {
+    const client = new BridgeClient();
+    const received = [];
+    client.onLateUsage = (msg) => received.push(msg);
+    await client.connect();
+    createdSocket.onmessage({
+      data: JSON.stringify({
+        type: 'late_usage',
+        runId: 'run-orig',
+        usage: { totalTokens: 40 },
+      }),
+    });
+    assert.deepEqual(received, [{
+      type: 'late_usage',
+      runId: 'run-orig',
+      usage: { totalTokens: 40 },
+    }]);
+  } finally {
+    globalThis.WebSocket = OriginalWebSocket;
+  }
+});
+
+test('AgentLoop.recordLateUsage updates stepMetrics, totalTokens, finalMetricsRef, and emits metrics', () => {
+  const emitted = [];
+  const loop = new AgentLoop({
+    onMetrics: (metrics) => emitted.push(metrics),
+  });
+  loop.currentStep = 1;
+  loop.totalTokens = 100;
+  loop.stepMetrics = [{ step: 1, usage: { totalTokens: 100 }, queueMs: 0, sessionMs: 0, modelMs: 0, toolMs: 0 }];
+  loop.finalMetricsRef = {};
+
+  loop.recordLateUsage({ totalTokens: 40 });
+
+  assert.equal(loop.totalTokens, 140);
+  assert.equal(loop.stepMetrics[0].usage.totalTokens, 140);
+  assert.equal(loop.finalMetricsRef.totalTokens, 140);
+  assert.equal(emitted.length, 1);
+  assert.equal(emitted[0].totals.totalTokens, 140);
 });

@@ -441,6 +441,7 @@ function setRadioValue(name, value) {
 const cdpController = new CdpController();
 const scheduler = new SchedulerManager();
 const bridgeClient = new BridgeClient({ statusTimeoutMs: 22000 });
+const runsById = new Map();
 bridgeClient.onMcpRequest = (msg, socket) => {
   handleIncomingMcp(msg, socket).catch((err) => {
     bridgeClient.replyMcp({ id: msg?.id, ok: false, error: secretVault.redact(err?.message || t('panel.requestFailed')) }, socket);
@@ -1044,6 +1045,10 @@ async function init() {
 
   bridgeClient.onStatusChange = handleBridgeStatus;
   bridgeClient.onAgentAuthFailure = (backend) => statusVerifier.markLoginRequired(backend, agentState);
+  bridgeClient.onLateUsage = (msg) => {
+    const targetLoop = msg?.runId ? runsById.get(msg.runId) : null;
+    if (targetLoop) targetLoop.recordLateUsage(msg.usage);
+  };
 
   setupEventListeners();
   setupBackgroundCommunication();
@@ -1811,6 +1816,13 @@ async function executeAgentTurn(goal, turn, options, request) {
       resultSchema,
       onExecutionStarted: options?.onExecutionStarted,
     });
+    if (loop.runId) {
+      runsById.set(loop.runId, loop);
+      if (runsById.size > 32) {
+        const oldestKey = runsById.keys().next().value;
+        runsById.delete(oldestKey);
+      }
+    }
     const result = await runPromise;
     const reply = redactReply(describeRunResult(result));
     turn.replayPath = reply.ok && !resumed ? result.replayPath || null : null;
