@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
 import { test } from 'node:test';
 import { WebSocket } from 'ws';
 import { CliSession, createAgentSession, resolveAgentBackend } from '../bridge/agent-backends.js';
 import { AgySession } from '../bridge/agy-session.js';
+import { flushDevLog, resetDevLog } from '../bridge/dev-log.js';
 import { findAgentCli, runAgentProcess } from '../bridge/agent-process.js';
 import { closeAllSessions, resetSessionFactory, setSessionFactory, startBridge } from '../bridge/server.js';
 import { validateStructuredAnswer } from '../extension/agent/result-schema.js';
@@ -96,6 +98,56 @@ test('an alternative CLI uses common scope validation, retry and per-turn usage'
     assert.doesNotMatch(prompts[3], /You are a browser automation agent/);
   } finally {
     await session.close();
+  }
+});
+
+test('a retried attempt logs the query id, phase and allowlisted failure code', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-attempt-'));
+  const logPath = path.join(dir, 'dev.jsonl');
+  const previous = Object.fromEntries(['AGY_BRIDGE_DEV', 'AGY_BRIDGE_DEV_LOG', 'AGY_BRIDGE_DEV_RAW'].map((key) => [key, process.env[key]]));
+  process.env.AGY_BRIDGE_DEV = '1';
+  process.env.AGY_BRIDGE_DEV_LOG = logPath;
+  delete process.env.AGY_BRIDGE_DEV_RAW;
+  resetDevLog();
+  t.mock.method(console, 'log', () => {});
+  const responses = [
+    { text: 'not json SECRET_VALUE_9917', usage: { inputTokens: 11, totalTokens: 11 } },
+    { text: '{"action":"click","ref":1}', usage: { inputTokens: 22, totalTokens: 22 } },
+  ];
+  const session = new CliSession({ backend: 'codex', runId: 'run-1' }, {
+    createTransport: () => ({
+      async request() {
+        return responses.shift();
+      },
+      async close() {},
+    }),
+  }, {});
+  try {
+    await session.start();
+    const result = await session.ask({ ...page, requestId: 'req-attempt-1', resultSchemaError: 'bad schema' });
+    assert.equal(result.attempt, 2);
+    await session.close();
+    await flushDevLog();
+
+    const text = fs.readFileSync(logPath, 'utf8');
+    assert.equal(text.includes('SECRET_VALUE_9917'), false);
+    const events = text.trim().split(/\n/).filter(Boolean).map((line) => JSON.parse(line));
+    const attempts = events.filter((event) => event.kind === 'query.attempt');
+    assert.equal(attempts.length, 2);
+    assert.deepEqual(attempts.map((event) => event.requestId), ['req-attempt-1', 'req-attempt-1']);
+    assert.deepEqual(attempts[0].data, { phase: 'correction', revives: 0, success: false, errorType: 'invalid_json' });
+    assert.deepEqual(attempts[1].data, { phase: 'correction', revives: 0, success: true });
+    const rejected = events.find((event) => event.kind === 'rejected');
+    assert.equal(rejected.requestId, 'req-attempt-1');
+    assert.equal(rejected.errorType, 'invalid_json');
+  } finally {
+    await session.close().catch(() => {});
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    resetDevLog();
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
