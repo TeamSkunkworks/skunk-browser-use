@@ -27,9 +27,20 @@ function turnDelta(now, before) {
 }
 
 function addTurnUsage(ordered, cumulativeUsage) {
+  const expectedUnit = cumulativeUsage ? 'cumulative' : 'per-turn';
   let previous = null;
+  let unitMismatchBefore = false;
   for (const step of ordered) {
-    if (step.preamble) previous = Object.fromEntries(tokenKeys.map((key) => [key, 0]));
+    if (step.preamble) {
+      previous = Object.fromEntries(tokenKeys.map((key) => [key, 0]));
+      unitMismatchBefore = false;
+    }
+    if (step.usageUnit !== expectedUnit) {
+      step.turn = Object.fromEntries(tokenKeys.map((key) => [key, null]));
+      previous = null;
+      if (cumulativeUsage && step.hasRawUsage) unitMismatchBefore = true;
+      continue;
+    }
     if (!cumulativeUsage) {
       step.turn = Object.fromEntries(tokenKeys.map((key) => [
         key,
@@ -37,12 +48,14 @@ function addTurnUsage(ordered, cumulativeUsage) {
       ]));
       continue;
     }
+    if (unitMismatchBefore) step.affectedByUnitMismatch = true;
     const total = step.retried ? null : step.usage ? Object.fromEntries(tokenKeys.map((key) => [
       key,
       key === 'tokens' ? step.usage.thinkingTokens : step.usage[key],
     ])) : step.reasoning ? { tokens: step.reasoningTokens } : null;
     step.turn = Object.fromEntries(tokenKeys.map((key) => [key, total ? turnDelta(total[key], previous?.[key]) : null]));
     previous = total;
+    unitMismatchBefore = false;
   }
 }
 
@@ -104,6 +117,12 @@ export async function summarize(lines, { since = -Infinity, cumulativeUsage = fa
       step.tokens = event.usage?.thinkingTokens ?? step.reasoningTokens;
       step.backend = typeof event.backend === 'string' && event.backend ? event.backend : null;
       step.model = typeof event.model === 'string' && event.model ? event.model : null;
+      step.usageUnit = event.usageUnit === 'per-turn' || event.usageUnit === 'cumulative' ? event.usageUnit : null;
+      step.hasRawUsage = Boolean(
+        (step.usage && tokenKeys.some((key) => numeric(step.usage[key === 'tokens' ? 'thinkingTokens' : key])))
+        || numeric(step.tokens)
+        || numeric(step.reasoningTokens),
+      );
     }
   }
   const rows = [];
@@ -125,7 +144,8 @@ export async function summarize(lines, { since = -Infinity, cumulativeUsage = fa
         if (step.action && step.action !== 'done' && step.attempt === 1 && !step.retried && numeric(elapsedMs)) {
           rows.push({
             type, cause, time: step.time, elapsedMs, sessionMs: step.sessionMs, modelMs: step.modelMs,
-            backend: step.backend, model: step.model, ...step.turn,
+            backend: step.backend, model: step.model, usageUnit: step.usageUnit ?? null, hasRawUsage: Boolean(step.hasRawUsage),
+            affectedByUnitMismatch: Boolean(step.affectedByUnitMismatch), ...step.turn,
           });
         } else excluded++;
       }
@@ -135,6 +155,11 @@ export async function summarize(lines, { since = -Infinity, cumulativeUsage = fa
     }
     if (conversation) carriedTurns.set(conversation, turns);
   }
+  const expectedUnit = cumulativeUsage ? 'cumulative' : 'per-turn';
+  const usageRows = rows.filter((row) => row.hasRawUsage);
+  const units = new Set(usageRows.map((row) => row.usageUnit ?? null));
+  const mixedUsage = units.size > 1;
+  const unverifiedUsage = usageRows.some((row) => row.usageUnit !== expectedUnit || row.affectedByUnitMismatch);
   const groups = Object.fromEntries(['first', 'reanchor', 'reuse'].map((type) => {
     const selected = rows.filter((row) => row.type === type);
     return [type, { steps: selected.length, ...Object.fromEntries(['elapsedMs', 'sessionMs', 'modelMs', 'tokens', 'inputTokens', 'cacheReadTokens'].map((key) => [key, statistics(selected.map((row) => row[key]))])) }];
@@ -161,7 +186,7 @@ export async function summarize(lines, { since = -Infinity, cumulativeUsage = fa
   const medianGapMs = reanchorMedian === null || reuseMedian === null ? null : reanchorMedian - reuseMedian;
   const times = rows.map((row) => row.time);
   const period = times.length ? { start: new Date(Math.min(...times)).toISOString(), end: new Date(Math.max(...times)).toISOString() } : null;
-  return { groups, backendGroups, causes, excluded, malformed, totalMs, freshMs, freshSteps: fresh.length, steps: rows.length, period, medianGapMs, usageMode: cumulativeUsage ? 'cumulative' : 'per-turn' };
+  return { groups, backendGroups, causes, excluded, malformed, totalMs, freshMs, freshSteps: fresh.length, steps: rows.length, period, medianGapMs, usageMode: cumulativeUsage ? 'cumulative' : 'per-turn', mixedUsage, unverifiedUsage };
 }
 
 export function formatSummary(summary) {
@@ -181,8 +206,11 @@ export function formatSummary(summary) {
   }
   lines.push(`새 세션: ${summary.freshSteps}/${summary.steps} 스텝, 지연 합 ${summary.freshMs}/${summary.totalMs}ms (${summary.totalMs ? (100 * summary.freshMs / summary.totalMs).toFixed(1) : 'N/A'}%)`, `재앵커링 원인: ${JSON.stringify(summary.causes)}`, `제외 스텝: ${summary.excluded}, 잘못된 JSON 줄: ${summary.malformed}`, '원인은 직전 액션과 관측된 세션 턴 수로 추정합니다. 출처 변경은 기존 로그의 메타데이터만으로 확정할 수 없습니다.');
   lines.push(summary.usageMode === 'cumulative'
-    ? '토큰: #452 이전 누적 usage를 턴 증가분으로 환산했습니다. 사고 토큰은 reasoning 기록도 usage도 없는 턴을 직전 누적값과 같다고 봅니다.'
-    : '토큰: 턴 증가분으로 기록된 값입니다(#452 이후 기록). #452 이전 기록이면 --cumulative-usage를 붙이세요.');
+    ? '토큰: usageUnit이 cumulative인 누적 usage를 턴 증가분으로 환산했습니다. 사고 토큰은 reasoning 기록도 usage도 없는 턴을 직전 누적값과 같다고 보며, usageUnit이 없는 기존 로그는 단위를 확인할 수 없어 N/A로 처리합니다.'
+    : '토큰: usageUnit이 per-turn인 턴 증가분으로 기록된 값입니다. cumulative 단위 로그는 --cumulative-usage를 붙이세요(usageUnit이 없는 기존 로그는 N/A로 처리).');
+  if (summary.mixedUsage || summary.unverifiedUsage) {
+    lines.push('경고: 단위가 불일치하거나 확인되지 않은 구간의 토큰 열은 미확인(N/A)으로 표시했습니다.');
+  }
   lines.push('토큰 통계는 백엔드와 모델별로 나눕니다. 이전 로그처럼 해당 정보가 없으면 N/A로 묶습니다.');
   lines.push(summary.medianGapMs === null
     ? '재측정 판단: 표본 부족 (재앵커링과 재사용 표본이 모두 필요합니다).'
@@ -235,6 +263,7 @@ async function summarizeRunUsage(lines, { since = -Infinity } = {}) {
       if (!query.attempts.has(key)) {
         query.attempts.set(key, {
           usage: event.usage,
+          usageUnit: event.usageUnit === 'per-turn' || event.usageUnit === 'cumulative' ? event.usageUnit : null,
           backend: typeof event.backend === 'string' && event.backend ? event.backend : null,
           model: typeof event.model === 'string' && event.model ? event.model : null,
           success: typeof event.data?.success === 'boolean' ? event.data.success : null,
@@ -248,7 +277,7 @@ async function summarizeRunUsage(lines, { since = -Infinity } = {}) {
   const runs = new Map();
   const newRun = () => ({
     queries: 0, succeeded: 0, done: false, doneQueries: 0, attempts: 0, unreportedAttempts: 0, incompleteQueries: 0,
-    maxStep: null, panel: null, backendUsage: new Map(), failedUsage: new Map(),
+    unverifiedUsage: false, maxStep: null, panel: null, backendUsage: new Map(), failedUsage: new Map(),
   });
   for (const [requestId, query] of queries) {
     if (query.ts < since) continue;
@@ -277,13 +306,18 @@ async function summarizeRunUsage(lines, { since = -Infinity } = {}) {
       }
       const group = run.backendUsage.get(key);
       group.attempts++;
+      const hasRawUsage = usageFields.some((field) => numeric(attempt.usage?.[field]));
+      const isPerTurn = attempt.usageUnit === 'per-turn';
+      if (hasRawUsage && !isPerTurn) run.unverifiedUsage = true;
       let reported = false;
-      for (const field of usageFields) {
-        const value = attempt.usage?.[field];
-        if (!numeric(value)) continue;
-        reported = true;
-        group.usage[field].sum += value;
-        group.usage[field].count++;
+      if (isPerTurn) {
+        for (const field of usageFields) {
+          const value = attempt.usage?.[field];
+          if (!numeric(value)) continue;
+          reported = true;
+          group.usage[field].sum += value;
+          group.usage[field].count++;
+        }
       }
       if (!reported) {
         run.unreportedAttempts++;
@@ -308,11 +342,13 @@ async function summarizeRunUsage(lines, { since = -Infinity } = {}) {
       failed.attempts++;
       if (!reported) failed.unreportedAttempts++;
       if (query.result?.success === true) failed.recoveredQueries.add(requestId);
-      for (const field of usageFields) {
-        const value = attempt.usage?.[field];
-        if (!numeric(value)) continue;
-        failed.usage[field].sum += value;
-        failed.usage[field].count++;
+      if (isPerTurn) {
+        for (const field of usageFields) {
+          const value = attempt.usage?.[field];
+          if (!numeric(value)) continue;
+          failed.usage[field].sum += value;
+          failed.usage[field].count++;
+        }
       }
     }
     if (incomplete) run.incompleteQueries++;
@@ -387,6 +423,9 @@ function formatRunUsage(runs) {
         }),
       ].join(' | '));
     }
+  }
+  if ([...runs.values()].some((run) => run.unverifiedUsage)) {
+    rows.push('경고: per-turn 단위가 아닌 시도(누적 또는 단위 미확인)가 포함된 실행이 있어 해당 시도의 토큰은 합계에서 제외했습니다.');
   }
   if (!runs.size) rows.push('집계할 실행 기록이 없습니다. 이 모드는 query.* 또는 run.end 이벤트가 있는 로그를 사용합니다.');
   return rows.join('\n');

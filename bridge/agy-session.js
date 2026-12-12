@@ -120,6 +120,11 @@ export function addUsage(a, b) {
   }
   if (!totalsTrusted) {
     delete sum.totalTokens;
+    const leftTotal = Number.isFinite(a.minimumTotalTokens) ? a.minimumTotalTokens : a.totalTokens;
+    const rightTotal = Number.isFinite(b.minimumTotalTokens) ? b.minimumTotalTokens : b.totalTokens;
+    if (Number.isFinite(leftTotal) || Number.isFinite(rightTotal)) {
+      sum.minimumTotalTokens = (Number.isFinite(leftTotal) ? leftTotal : 0) + (Number.isFinite(rightTotal) ? rightTotal : 0);
+    }
     sum.incomplete = true;
   }
   return sum;
@@ -701,7 +706,12 @@ export class AgentSession {
       };
       try {
         let turn;
-        const meta = { step: params?.step, attempt: attempt + 1, requestId: params?.requestId };
+        const meta = {
+          step: params?.step,
+          attempt: attempt + 1,
+          requestId: params?.requestId,
+          queryId: params?.queryId || params?.id,
+        };
         const planOnly = params?.planOnly === true;
         if (!lastError) turn = await this.turn(params, signal, meta);
         else if (this.observedProc && this.observedProc === this.transportIdentity) turn = await this.retry(lastError.message, signal, meta, { planOnly });
@@ -791,6 +801,7 @@ export class AgySession extends AgentSession {
     this.reasoningChunks = [];
     this.waiters = [];
     this.discardedResults = 0;
+    this.discardedUsageQueue = [];
   }
 
   get transportIdentity() {
@@ -1031,6 +1042,11 @@ export class AgySession extends AgentSession {
       const reasoning = this.reasoningChunks.splice(0).join('\n').trim();
       if (this.discardedResults > 0) {
         this.discardedResults -= 1;
+        const usage = this.readTurnUsage(event);
+        const entry = this.discardedUsageQueue.shift();
+        if (usage) {
+          this.onDiscardedUsage?.(usage, entry?.runId ?? this.runId, entry?.step ?? null, entry?.queryId ?? null);
+        }
       } else {
         const waiter = this.dead
           ? this.waiters.find((pending) => !pending.drainedResult)
@@ -1053,12 +1069,14 @@ export class AgySession extends AgentSession {
 
   rejectWaiters(err) {
     this.discardedResults = 0;
+    this.discardedUsageQueue = [];
     const pending = this.waiters.splice(0);
     for (const waiter of pending) waiter.reject(err, false);
     this.discardedResults = 0;
+    this.discardedUsageQueue = [];
   }
 
-  waitForResult(signal) {
+  waitForResult(signal, meta = null) {
     return new Promise((resolve, reject) => {
       if (signal?.aborted) {
         reject(new AgySessionError('Operation aborted by user', 'AGY_SESSION_ABORTED'));
@@ -1091,7 +1109,14 @@ export class AgySession extends AgentSession {
           if (signal && onAbort) signal.removeEventListener('abort', onAbort);
           const idx = this.waiters.indexOf(waiter);
           if (idx !== -1) this.waiters.splice(idx, 1);
-          if (discard) this.discardedResults += 1;
+          if (discard) {
+            this.discardedResults += 1;
+            this.discardedUsageQueue.push({
+              runId: meta?.runId ?? this.runId,
+              step: Number.isInteger(meta?.step) ? meta.step : null,
+              queryId: typeof meta?.queryId === 'string' && meta.queryId ? meta.queryId : null,
+            });
+          }
           reject(err);
         },
       };
@@ -1107,7 +1132,7 @@ export class AgySession extends AgentSession {
   async sendTurn(parts, signal, onWritten, meta) {
     if (this.dead) throw new AgySessionError(this.endedMessage());
     const proc = this.proc;
-    const pending = this.waitForResult(signal);
+    const pending = this.waitForResult(signal, meta);
     let abandoned = false;
     pending.catch(() => {
       abandoned = true;

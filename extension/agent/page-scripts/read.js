@@ -1,4 +1,4 @@
-import { composePageTextSource, INTERACTIVE_QUERY, labelHelpersSource, pageModalHelpersSource, stripPrivateUse } from '../dom-snapshot.js';
+import { composePageTextSource, controlDisabled, INTERACTIVE_QUERY, labelHelpersSource, pageModalHelpersSource, stripPrivateUse } from '../dom-snapshot.js';
 import { createInteractionScope } from '../interaction-scope.js';
 import { ignoreErrorSource } from '../ignore-error.js';
 import { clampInt, clipText, textHelpersSource } from '../page-tools.js';
@@ -820,6 +820,7 @@ export function buildFindSearchScript() {
   return `(() => {
     ${ignoreErrorSource()}
     ${labelHelpersSource()}
+    ${controlDisabled.toString()}
     function clean(value) {
       return String(value || '').replace(/\\s+/g, ' ').trim();
     }
@@ -841,7 +842,7 @@ export function buildFindSearchScript() {
     function isField(el) {
       const tag = String(el.tagName || '').toUpperCase();
       const role = ((el.getAttribute && el.getAttribute('role')) || '').toLowerCase();
-      if (el.matches?.(':disabled') || el.getAttribute('aria-disabled') === 'true' ||
+      if (controlDisabled(el) ||
           el.readOnly || el.getAttribute('aria-readonly') === 'true') return false;
       if (tag !== 'INPUT' && tag !== 'TEXTAREA') return role === 'searchbox' && el.isContentEditable;
       const type = (el.type || el.getAttribute('type') || 'text').toLowerCase();
@@ -981,7 +982,7 @@ export function buildFindSearchScript() {
       const type = tag === 'INPUT' ? (el.type || el.getAttribute('type') || '').toLowerCase() : '';
       const inputButton = type === 'button' || type === 'submit';
       if (toggles.length < 5 && (tag === 'BUTTON' || role === 'button' || inputButton) && searchCandidateShown(el) &&
-          !el.matches?.(':disabled') && el.getAttribute('aria-disabled') !== 'true' &&
+          !controlDisabled(el) &&
           el.getAttribute('aria-expanded') !== 'true') {
         const label = labelOf(el, inputButton ? clean(el.value ?? el.getAttribute('value')) : '');
         if (/search|검색|찾기/i.test(label || text)) toggles.push({ ref: refOf(el), text: label || text });

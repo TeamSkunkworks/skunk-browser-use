@@ -1,5 +1,5 @@
 import { areaLayoutHelpersSource, controlDisabled } from '../dom-snapshot.js';
-import { findRefSource, frameOffsetSource, highlightSource, hitTestSource, sanitizeRef } from './shared.js';
+import { findRefSource, findUncoveredPointSource, frameOffsetSource, highlightSource, hitTestSource, sanitizeRef } from './shared.js';
 export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled = false, settled = false } = {}) {
   const cleanRef = sanitizeRef(ref);
   const disabledGuard = rejectDisabled
@@ -11,6 +11,7 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
     ${findRefSource(cleanRef)}
     ${highlightSource('#8b5cf6', '0 0 12px rgba(139, 92, 246, 0.7)', 700)}
     ${frameOffsetSource()}
+    ${findUncoveredPointSource()}
     let el = findRef();
     if (!el) return { ok: false, reason: 'not_found' };
     ${disabledGuard}
@@ -103,92 +104,6 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
       if (!ancestor.ok) return { localHit: hit, localOk: true, ok: false, outOfView: ancestor.outOfView };
       return { localHit: hit, localOk: true, ok: true, outOfView: false };
     }
-    function findUncoveredPoint(rect, center, centerOutOfView, testPoint) {
-      const hasView = view && typeof view.innerWidth === 'number' && typeof view.innerHeight === 'number';
-      const left = hasView ? Math.max(rect.x, 0) : rect.x;
-      const right = hasView ? Math.min(rect.x + rect.width, view.innerWidth) : rect.x + rect.width;
-      const topY = hasView ? Math.max(rect.y, 0) : rect.y;
-      const bottomY = hasView ? Math.min(rect.y + rect.height, view.innerHeight) : rect.y + rect.height;
-      const w = right - left;
-      const h = bottomY - topY;
-      if (w <= 0 || h <= 0) return { point: null, outOfView: true };
-      const xs = [];
-      const ys = [];
-      function collect(start, len, list) {
-        const edge = Math.min(1, len / 4);
-        const pad = Math.min(3, len / 4);
-        const raw = [
-          start + len * 0.5,
-          start + len * 0.25,
-          start + len * 0.75,
-          start + len * 0.1,
-          start + len * 0.9,
-          start + pad,
-          start + len - pad,
-          start + edge,
-          start + len - edge,
-          Math.ceil(start),
-          Math.floor(start + len - 1e-6),
-        ];
-        for (const v of raw) {
-          const rounded = Math.round(v);
-          if (rounded >= start && rounded < start + len && !list.includes(rounded)) list.push(rounded);
-        }
-        if (list.length === 0) list.push(Math.round(start + len / 2));
-      }
-      collect(left, w, xs);
-      collect(topY, h, ys);
-      let anyInView = !centerOutOfView && !pointOutsideViews(center);
-      const seen = new Set();
-      function tryPoint(x, y) {
-        if (x === center.x && y === center.y) return null;
-        const key = x + ',' + y;
-        if (seen.has(key)) return null;
-        seen.add(key);
-        const pt = { x, y };
-        const hitResult = testPoint(pt);
-        if (hitResult.ok) return { point: pt, outOfView: false };
-        if (!hitResult.outOfView && !pointOutsideViews(pt)) anyInView = true;
-        return null;
-      }
-      for (const y of ys) {
-        for (const x of xs) {
-          const found = tryPoint(x, y);
-          if (found) return found;
-        }
-      }
-      const maxScanProbes = 240;
-      let scanProbes = 0;
-      function scanPoint(x, y) {
-        if ((x === center.x && y === center.y) || seen.has(x + ',' + y)) return null;
-        scanProbes++;
-        return tryPoint(x, y);
-      }
-      const stepY = Math.max(2, Math.ceil(h / 80));
-      const stepX = Math.max(2, Math.ceil(w / 80));
-      const scanXs = xs.slice(0, 3);
-      const scanYs = ys.slice(0, 3);
-      const scanStartX = Math.ceil(left);
-      const scanStartY = Math.ceil(topY);
-      const maxCols = Math.max(scanXs.length, scanYs.length);
-      for (let i = 0; i < maxCols && scanProbes < maxScanProbes; i++) {
-        if (i < scanXs.length) {
-          const x = scanXs[i];
-          for (let y = scanStartY; y < bottomY && scanProbes < maxScanProbes; y += stepY) {
-            const found = scanPoint(x, y);
-            if (found) return found;
-          }
-        }
-        if (i < scanYs.length && scanProbes < maxScanProbes) {
-          const y = scanYs[i];
-          for (let x = scanStartX; x < right && scanProbes < maxScanProbes; x += stepX) {
-            const found = scanPoint(x, y);
-            if (found) return found;
-          }
-        }
-      }
-      return { point: null, outOfView: !anyInView };
-    }
     function labelHitAt(point, label) {
       const p = localHitPoint(point);
       const hit = deepFromPoint(el.ownerDocument, p.x, p.y);
@@ -213,7 +128,7 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
         const hit = labelHitAt(labelAim, label);
         if (!hit.ok) {
           if (hit.interactive) {
-            const { point } = findUncoveredPoint(box, labelAim, false, (point) => labelHitAt(point, label));
+            const { point } = findUncoveredPoint(box, labelAim, false, (point) => labelHitAt(point, label), view, pointOutsideViews);
             if (point) return { ok: true, point };
           }
           if (hit.outOfView && !${scroll}) return { ok: false, reason: 'out_of_view' };
@@ -259,7 +174,7 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
           || ['button', 'link', 'checkbox', 'radio', 'switch', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'option'].includes(role)
         ));
         const uncoveredResult = allowUncovered
-          ? findUncoveredPoint(rect, aim, hitOutOfView, hitsTargetAt)
+          ? findUncoveredPoint(rect, aim, hitOutOfView, hitsTargetAt, view, pointOutsideViews)
           : { point: null, outOfView: hitOutOfView || pointOutsideViews(aim) };
         if (uncoveredResult.point) {
           aim = uncoveredResult.point;
@@ -283,6 +198,7 @@ export function buildHoverScript(ref) {
     ${findRefSource(cleanRef)}
     ${highlightSource('#8b5cf6', '', 600)}
     ${frameOffsetSource()}
+    ${findUncoveredPointSource()}
     ${hitTestSource()}
     const el = findRef();
     if (!el) return { ok: false, reason: 'not_found' };

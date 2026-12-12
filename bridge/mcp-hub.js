@@ -67,7 +67,7 @@ export function forgetMcpPanel(ws) {
   for (const [id, req] of pending) {
     if (req.panel !== ws) continue;
     removePending(id, req);
-    req.resolve({ ok: false, error: MCP_PANEL_CLOSED_ERROR });
+    if (!req.timedOut) req.resolve({ ok: false, error: MCP_PANEL_CLOSED_ERROR });
   }
 }
 
@@ -106,8 +106,12 @@ export function dispatchMcpTool(name, args, { onProgress } = {}) {
   return new Promise((resolve) => {
     const req = { resolve, panel: ws, name, onProgress, runId: null };
     req.timer = setTimeout(() => {
-      removePending(id, req);
-      if (execution) send(ws, { type: 'mcp_timeout', id });
+      if (execution) {
+        req.timedOut = true;
+        send(ws, { type: 'mcp_timeout', id });
+      } else {
+        removePending(id, req);
+      }
       resolve({ ok: false, error: MCP_TIMEOUT_ERROR });
     }, timeoutMs);
     pending.set(id, req);
@@ -123,6 +127,7 @@ export function completeMcpResult(msg, ws) {
   const req = pending.get(msg.id);
   if (!req || req.panel !== ws) return false;
   removePending(msg.id, req);
+  if (req.timedOut) return true;
   if (msg.ok === true) {
     const result = req.name === 'get_run_status' ? safeRunStatus(msg.result) : (msg.result ?? null);
     req.resolve(req.name === 'get_run_status' && !result

@@ -62,7 +62,10 @@ async function readyScheduledRuns() {
     const contexts = await chrome.runtime.getContexts({ contextTypes: ['SIDE_PANEL'] });
     const panels = [...panelPorts.values()];
     if (contexts.length !== panels.length || panels.some((panel) => !panel.ready)) return null;
-    return panels.flatMap((panel) => [...panel.scheduledRuns.values()]);
+    return [
+      ...panels.flatMap((panel) => [...panel.scheduledRuns.values()]),
+      ...[...pendingScheduledRefusals.values()].map((entry) => entry.item),
+    ];
   } catch {
     return null;
   }
@@ -70,6 +73,7 @@ async function readyScheduledRuns() {
 
 const activePanelTabs = new Set();
 const panelPorts = new Map();
+const pendingScheduledRefusals = new Map();
 const pendingPromptFocus = new Set();
 const pendingContextGoals = new Map();
 const TOGGLE_PANEL_COMMAND = 'toggle-side-panel';
@@ -145,7 +149,8 @@ if (chrome.runtime?.onConnect) {
       const tabId = match ? Number(match[1]) : null;
       const ownedTabs = new Set();
       const scheduledRuns = new Map();
-      panelPorts.set(port, { tabId, ownedTabs, scheduledRuns, ready: false });
+      const refusedScheduledRuns = new Map();
+      panelPorts.set(port, { tabId, ownedTabs, scheduledRuns, refusedScheduledRuns, ready: false });
       if (tabId && pendingPromptFocus.delete(tabId)) port.postMessage({ type: 'FOCUS_PROMPT' });
       port.onMessage?.addListener((message) => {
         const panel = panelPorts.get(port);
@@ -157,15 +162,80 @@ if (chrome.runtime?.onConnect) {
             id: message.shortcutId,
             occurrenceTimestamp: message.occurrenceTimestamp,
             title: message.title,
+            ...(Number.isSafeInteger(message.attempts) ? { attempts: message.attempts } : {}),
           };
-          panel.scheduledRuns.set(scheduledOccurrenceKey(item), item);
+          const key = scheduledOccurrenceKey(item);
+          panel.refusedScheduledRuns.delete(key);
+          panel.scheduledRuns.set(key, item);
           return;
         }
         if (message?.type === 'SCHEDULED_RUN_SETTLED' && panel) {
-          panel.scheduledRuns.delete(scheduledOccurrenceKey({
+          const key = scheduledOccurrenceKey({
             id: message.shortcutId,
             occurrenceTimestamp: message.occurrenceTimestamp,
-          }));
+          });
+          const active = panel.scheduledRuns.get(key);
+          if (active
+            && Number.isSafeInteger(active.attempts)
+            && Number.isSafeInteger(message.attempts)
+            && active.attempts !== message.attempts) {
+            return;
+          }
+          panel.scheduledRuns.delete(key);
+          return;
+        }
+        if (message?.type === 'SCHEDULED_RUN_RESPONSE'
+          && panel
+          && typeof message.shortcutId === 'string'
+          && Number.isSafeInteger(message.occurrenceTimestamp)) {
+          if (!message.accepted) {
+            const item = {
+              id: message.shortcutId,
+              occurrenceTimestamp: message.occurrenceTimestamp,
+              ...(Number.isSafeInteger(message.attempts) ? { attempts: message.attempts } : {}),
+            };
+            const key = scheduledOccurrenceKey(item);
+            const active = panel.scheduledRuns.get(key);
+            const isStaleRefusal = Boolean(
+              active
+              && Number.isSafeInteger(active.attempts)
+              && Number.isSafeInteger(item.attempts)
+              && active.attempts !== item.attempts,
+            );
+            if (!isStaleRefusal) {
+              panel.refusedScheduledRuns.set(key, Number.isSafeInteger(item.attempts) ? item.attempts : null);
+            }
+            const existing = pendingScheduledRefusals.get(key);
+            pendingScheduledRefusals.set(key, {
+              item,
+              count: (existing?.count || 0) + 1,
+            });
+            scheduler.markScheduledOccurrenceRefused(item).then(() => {
+              try {
+                port.postMessage({
+                  type: 'SCHEDULED_RUN_REFUSAL_ACK',
+                  shortcutId: item.id,
+                  occurrenceTimestamp: item.occurrenceTimestamp,
+                  ...(Number.isSafeInteger(item.attempts) ? { attempts: item.attempts } : {}),
+                });
+              } catch {}
+            }, (err) => {
+              console.warn('[Scheduler] Failed to mark scheduled run refused:', err?.message || err);
+              try {
+                port.postMessage({
+                  type: 'SCHEDULED_RUN_REFUSAL_FAILED',
+                  shortcutId: item.id,
+                  occurrenceTimestamp: item.occurrenceTimestamp,
+                  ...(Number.isSafeInteger(item.attempts) ? { attempts: item.attempts } : {}),
+                });
+              } catch {}
+            }).finally(() => {
+              const current = pendingScheduledRefusals.get(key);
+              if (!current) return;
+              if (current.count <= 1) pendingScheduledRefusals.delete(key);
+              else current.count -= 1;
+            });
+          }
           return;
         }
         if (message?.type === 'SCHEDULED_HISTORY_READY') {
@@ -194,7 +264,15 @@ if (chrome.runtime?.onConnect) {
           activePanelTabs.delete(tabId);
         }
         const interruptScheduledRuns = async () => {
-          for (const item of panel?.scheduledRuns.values() || []) {
+          for (const [key, item] of panel?.scheduledRuns.entries() || []) {
+            if (panel.refusedScheduledRuns?.has(key)) {
+              const refusedAttempt = panel.refusedScheduledRuns.get(key);
+              if (!Number.isSafeInteger(refusedAttempt)
+                || !Number.isSafeInteger(item.attempts)
+                || refusedAttempt === item.attempts) {
+                continue;
+              }
+            }
             try {
               const record = await scheduler.interruptScheduledOccurrence(item);
               if (record) await notifier.notifyInterrupted(record);

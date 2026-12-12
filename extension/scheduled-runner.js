@@ -135,14 +135,16 @@ export function createScheduledDispatcher({
       let timer = null;
       let unsubscribe = () => {};
 
+      let dispatchedItem = item;
+
       const finish = (accepted, uncertain = false) => {
         if (responded) return;
         responded = true;
         clearTimeout(timer);
         unsubscribe();
         Promise.resolve().then(() => {
-          if (accepted) return onAccepted(item, port);
-          return uncertain ? onUncertain(item, port) : onRefused(item, port);
+          if (accepted) return onAccepted(dispatchedItem, port);
+          return uncertain ? onUncertain(dispatchedItem, port) : onRefused(dispatchedItem, port);
         }).then(() => {
           pendingIds.delete(pendingId);
           resolve(uncertain ? null : accepted);
@@ -153,7 +155,7 @@ export function createScheduledDispatcher({
       };
 
       const handleMissingResponse = () => {
-        if (!responded && connectedPanels.has(port) && isActive(item, port)) {
+        if (!responded && connectedPanels.has(port) && isActive(dispatchedItem, port)) {
           resolve(null);
           return;
         }
@@ -162,10 +164,14 @@ export function createScheduledDispatcher({
 
       const start = async () => {
         try {
-          if (await onDispatching(item, port) === false) {
+          const dispatchMeta = await onDispatching(item, port);
+          if (dispatchMeta === false) {
             pendingIds.delete(pendingId);
             resolve(null);
             return;
+          }
+          if (dispatchMeta && typeof dispatchMeta === 'object') {
+            dispatchedItem = { ...item, ...dispatchMeta };
           }
           if (timeoutMs > 0) {
             timer = setTimeout(() => {
@@ -173,9 +179,9 @@ export function createScheduledDispatcher({
               handleMissingResponse();
             }, timeoutMs);
           }
-          unsubscribe = subscribe(finish);
+          unsubscribe = subscribe(finish, dispatchedItem);
           try {
-            send(finish);
+            send(finish, dispatchedItem);
           } catch {
             handleMissingResponse();
           }
@@ -190,13 +196,16 @@ export function createScheduledDispatcher({
   }
 
   function dispatchToPort(port, item) {
-    return dispatchRequest(item, port, () => {
-      port.postMessage({ type: 'TRIGGER_SCHEDULED_RUN', shortcut: item });
-    }, (finish) => {
+    return dispatchRequest(item, port, (_finish, dispatchedItem) => {
+      port.postMessage({ type: 'TRIGGER_SCHEDULED_RUN', shortcut: dispatchedItem });
+    }, (finish, dispatchedItem) => {
       const onMsg = (msg) => {
         if (msg?.type === 'SCHEDULED_RUN_RESPONSE'
           && msg.shortcutId === item.id
-          && (item.occurrenceTimestamp == null || msg.occurrenceTimestamp === item.occurrenceTimestamp)) {
+          && (item.occurrenceTimestamp == null || msg.occurrenceTimestamp === item.occurrenceTimestamp)
+          && (!Number.isSafeInteger(dispatchedItem?.attempts)
+            || !Number.isSafeInteger(msg.attempts)
+            || msg.attempts === dispatchedItem.attempts)) {
           finish(Boolean(msg.accepted));
         }
       };
@@ -540,6 +549,126 @@ export function createScheduledRunner({
   };
 }
 
+
+export function createScheduledRunPortTracker({ postMessage, refusalRetryDelayMs = 1000 } = {}) {
+  const activeRuns = new Map();
+  const pendingRefusals = new Map();
+  const retryTimers = new Map();
+  const keyOf = (id, occurrenceTimestamp) => `${id}\u0000${occurrenceTimestamp}`;
+  const send = (message) => {
+    try {
+      postMessage?.(message);
+    } catch {}
+  };
+
+  const clearRetryTimer = (key) => {
+    const timer = retryTimers.get(key);
+    if (!timer) return;
+    clearTimeout(timer);
+    retryTimers.delete(key);
+  };
+
+  const isSameAttempt = (left, right) => (
+    !Number.isSafeInteger(left)
+    || !Number.isSafeInteger(right)
+    || left === right
+  );
+
+  const settle = ({ id, occurrenceTimestamp, attempts }) => {
+    const key = keyOf(id, occurrenceTimestamp);
+    const pending = pendingRefusals.get(key);
+    if (pending && isSameAttempt(pending.attempts, attempts)) {
+      clearRetryTimer(key);
+      pendingRefusals.delete(key);
+    }
+    const active = activeRuns.get(key);
+    if (!active || !isSameAttempt(active.attempts, attempts)) return false;
+    activeRuns.delete(key);
+    send({
+      type: 'SCHEDULED_RUN_SETTLED',
+      shortcutId: id,
+      occurrenceTimestamp,
+      ...(Number.isSafeInteger(active.attempts) ? { attempts: active.attempts } : {}),
+    });
+    return true;
+  };
+
+  return {
+    announce(item) {
+      const { id, occurrenceTimestamp, attempts } = item;
+      const key = keyOf(id, occurrenceTimestamp);
+      if (!Number.isSafeInteger(occurrenceTimestamp)) return false;
+      const existing = activeRuns.get(key);
+      if (existing && isSameAttempt(existing.attempts, attempts)) return false;
+      const run = {
+        shortcutId: id,
+        occurrenceTimestamp,
+        title: item.title || item.command,
+        ...(Number.isSafeInteger(attempts) ? { attempts } : {}),
+      };
+      activeRuns.set(key, run);
+      send({ type: 'SCHEDULED_RUN_ACTIVE', ...run });
+      return true;
+    },
+    settle,
+    respond(item, resp, tracked) {
+      const message = {
+        type: 'SCHEDULED_RUN_RESPONSE',
+        shortcutId: item.id,
+        occurrenceTimestamp: item.occurrenceTimestamp,
+        ...(Number.isSafeInteger(item.attempts) ? { attempts: item.attempts } : {}),
+        ...resp,
+      };
+      if (tracked && !resp?.accepted) {
+        pendingRefusals.set(keyOf(item.id, item.occurrenceTimestamp), message);
+      }
+      send(message);
+    },
+    acknowledgeRefusal({ shortcutId, occurrenceTimestamp, attempts }) {
+      const key = keyOf(shortcutId, occurrenceTimestamp);
+      const pending = pendingRefusals.get(key);
+      if (!pending) return false;
+      if (!isSameAttempt(pending.attempts, attempts)) {
+        return false;
+      }
+      clearRetryTimer(key);
+      pendingRefusals.delete(key);
+      return settle({ id: shortcutId, occurrenceTimestamp, attempts: pending.attempts });
+    },
+    retryRefusal({ shortcutId, occurrenceTimestamp, attempts }) {
+      const key = keyOf(shortcutId, occurrenceTimestamp);
+      const pending = pendingRefusals.get(key);
+      if (!pending) return false;
+      if (Number.isSafeInteger(pending.attempts)
+        && Number.isSafeInteger(attempts)
+        && pending.attempts !== attempts) {
+        return false;
+      }
+      if (retryTimers.has(key)) return true;
+      const timer = setTimeout(() => {
+        retryTimers.delete(key);
+        const current = pendingRefusals.get(key);
+        if (current) send(current);
+      }, refusalRetryDelayMs);
+      retryTimers.set(key, timer);
+      return true;
+    },
+    syncOnConnect(port) {
+      for (const run of activeRuns.values()) {
+        port.postMessage({ type: 'SCHEDULED_RUN_ACTIVE', ...run });
+      }
+      for (const refusal of pendingRefusals.values()) {
+        port.postMessage(refusal);
+      }
+    },
+    hasActive(id, occurrenceTimestamp) {
+      return activeRuns.has(keyOf(id, occurrenceTimestamp));
+    },
+    hasPendingRefusal(id, occurrenceTimestamp) {
+      return pendingRefusals.has(keyOf(id, occurrenceTimestamp));
+    },
+  };
+}
 
 export function notifyScheduledRunFinished({ shortcutId, title, outcome, threadId = null, tabId = null, notifyOnChangeOnly = false, comparisonStatus = 'unavailable', watchReason, historyNotice, watchCheck }) {
   const runtime = globalThis.chrome?.runtime;
