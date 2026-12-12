@@ -1357,6 +1357,7 @@ export class AgentLoop {
     if (maxSteps !== undefined) this.maxSteps = maxSteps != null ? maxSteps : (this.isScheduled ? 30 : 50);
     if (maxDurationMs !== undefined) this.maxDurationMs = maxDurationMs != null ? maxDurationMs : (this.isScheduled ? 300000 : 900000);
     let executionStarted = false;
+    let finalOutcome = 'error';
     try {
       await onStarted?.();
       if (!this.isStopped) await options.onExecutionStarted?.();
@@ -1371,13 +1372,22 @@ export class AgentLoop {
       const reply = this.secretVault.redact({ ...result, executionStarted, metrics: this.runMetrics() });
       this.finalMetricsRef = reply.metrics;
       if (!result.success) reply.outcome = result.outcome || 'error';
+      finalOutcome = result.success ? 'done' : reply.outcome;
       if (!executionStarted) await this.discardUnstartedScheduledTab(options.targetTabId);
       return reply;
     } catch (error) {
+      finalOutcome = this.isStopped ? (this.stopOutcome || 'stopped') : (typeof error?.outcome === 'string' && error.outcome ? error.outcome : 'error');
       this.safeStatus = this.isStopped ? 'stopped' : 'error';
       if (!executionStarted) await this.discardUnstartedScheduledTab(options.targetTabId);
       throw error;
     } finally {
+      try {
+        options.bridgeClient?.endRun?.(this.runId, {
+          outcome: finalOutcome,
+          step: this.currentStep,
+          steps: Math.max(0, (this.currentStep || 0) - (this.stepOffset || 0)),
+        });
+      } catch {}
       controller.abort();
       if (this.cdpController.runAssertActive === assertActive) this.cdpController.runAssertActive = undefined;
       this.isRunning = false;
@@ -2400,7 +2410,6 @@ export class AgentLoop {
       }
       abortController.abort();
       void (debuggerRelease ?? this.releaseDebugger());
-      bridgeClient?.endRun?.(this.runId);
       this.isRunning = false;
     }
   }

@@ -52,6 +52,8 @@ const KNOWN_ERROR_TYPES = new Set([
 const seenPreambles = new Map();
 const preambleGenerations = new Map();
 const verifiedRawInodes = new Set();
+const supportPathDecisions = new Map();
+const supportSeparationWarnedPaths = new Set();
 let restrictOverride = null;
 let ownerSidOverride = null;
 let ownerUidOverride = null;
@@ -100,6 +102,99 @@ function defaultRawSibling(supportPath) {
   return supportPath.toLowerCase().endsWith('.jsonl')
     ? `${supportPath.slice(0, -'.jsonl'.length)}.raw.jsonl`
     : `${supportPath}.raw.jsonl`;
+}
+
+function sameSupportData(value, sanitized) {
+  if (Array.isArray(value) || Array.isArray(sanitized)) {
+    return Array.isArray(value) && Array.isArray(sanitized)
+      && value.length === sanitized.length
+      && value.every((item, index) => sameSupportData(item, sanitized[index]));
+  }
+  if (!value || !sanitized || typeof value !== 'object' || typeof sanitized !== 'object') return Object.is(value, sanitized);
+  const keys = Object.keys(value);
+  return keys.length === Object.keys(sanitized).length
+    && keys.every((key) => Object.hasOwn(sanitized, key) && sameSupportData(value[key], sanitized[key]));
+}
+
+export function effectiveDevLogFilePath(env = process.env) {
+  return resolveSupportLogPath(devLogFilePath(env));
+}
+
+function defaultSupportSibling(supportPath) {
+  return supportPath.toLowerCase().endsWith('.jsonl')
+    ? `${supportPath.slice(0, -'.jsonl'.length)}.support.jsonl`
+    : `${supportPath}.support.jsonl`;
+}
+
+function entryContainsRawBody(entry) {
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return false;
+  if ('text' in entry || 'hash' in entry || 'omitted' in entry) return true;
+  if (entry.data === undefined) return false;
+  if (!entry.data || typeof entry.data !== 'object' || Array.isArray(entry.data)) return true;
+  let sanitized;
+  if (entry.kind === 'action') sanitized = supportAction(entry.data);
+  else if (entry.kind === 'query.start' || entry.kind === 'query.attempt' || entry.kind === 'query.result') sanitized = supportQueryData(entry.kind, entry.data);
+  else if (entry.kind === 'run.end') sanitized = supportRunEndData(entry.data);
+  else return true;
+  return !sanitized || !sameSupportData(entry.data, sanitized);
+}
+
+function fileContainsRawBody(filePath) {
+  let text;
+  try {
+    if (!fs.statSync(filePath).isFile()) return false;
+    text = fs.readFileSync(filePath, 'utf8');
+  } catch {
+    return false;
+  }
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    let entry;
+    try {
+      entry = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (entryContainsRawBody(entry)) return true;
+  }
+  return false;
+}
+
+function supportFileContainsRawBody(supportPath) {
+  return fileContainsRawBody(supportPath) || fileContainsRawBody(`${supportPath}.1`);
+}
+
+function supportPathFingerprint(supportPath) {
+  return `${fileIdentity(supportPath) || ''}\0${fileIdentity(`${supportPath}.1`) || ''}`;
+}
+
+function warnSupportSeparation(supportPath, effective) {
+  const key = foldPath(supportPath);
+  if (supportSeparationWarnedPaths.has(key)) return;
+  supportSeparationWarnedPaths.add(key);
+  console.warn(effective
+    ? `[Bridge][dev] Support log path ${supportPath} already contains raw-format entries. Writing support entries to ${effective} instead and leaving the existing file unchanged.`
+    : `[Bridge][dev] Support log path ${supportPath} already contains raw-format entries. Skipping support log writes and leaving the existing file unchanged.`);
+}
+
+function resolveSupportLogPath(supportPath) {
+  if (!supportPath) return '';
+  const key = foldPath(supportPath);
+  const fingerprint = supportPathFingerprint(supportPath);
+  const cached = supportPathDecisions.get(key);
+  if (cached && cached.fingerprint === fingerprint) return cached.effective;
+  let effective = supportPath;
+  let clean = false;
+  for (let attempt = 0; attempt < 4 && !clean; attempt += 1) {
+    if (supportFileContainsRawBody(effective)) {
+      effective = attempt < 3 ? defaultSupportSibling(effective) : '';
+    } else {
+      clean = true;
+    }
+  }
+  supportPathDecisions.set(key, { effective, fingerprint });
+  if (!clean || effective !== supportPath) warnSupportSeparation(supportPath, effective);
+  return effective;
 }
 
 function rotateDevLogIfNeeded(resolvedPath, incomingBytes, maxBytes, restrict, supportPath, ensure = ensureOwnerOnly) {
@@ -206,6 +301,8 @@ export function resetDevLog() {
   seenPreambles.clear();
   preambleGenerations.clear();
   verifiedRawInodes.clear();
+  supportPathDecisions.clear();
+  supportSeparationWarnedPaths.clear();
   writeWarningLogged = false;
   permissionWarningLogged = false;
   rawPathWarned = false;
@@ -255,7 +352,7 @@ function safeType(value) {
   return SAFE_TYPE.test(text) ? text : '';
 }
 
-function knownErrorType(value) {
+export function knownErrorType(value) {
   const text = safeType(value);
   return KNOWN_ERROR_TYPES.has(text) ? text : '';
 }
@@ -371,13 +468,28 @@ function supportAction(value, depth = 0) {
   return out;
 }
 
+const RUN_END_OUTCOMES = new Set(['done', 'stopped', 'needs_confirm', 'error', 'paused_steps', 'paused_time', 'paused_budget', 'paused_read_chunks', 'paused_stall']);
+
+function supportRunEndData(data) {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return undefined;
+  const out = {};
+  if (typeof data.outcome === 'string' && RUN_END_OUTCOMES.has(data.outcome)) out.outcome = data.outcome;
+  if (Number.isInteger(data.steps) && data.steps >= 0 && data.steps <= 100000) out.steps = data.steps;
+  return Object.keys(out).length ? out : undefined;
+}
+
 function supportQueryData(kind, data) {
   if (!data || typeof data !== 'object' || Array.isArray(data)) return undefined;
   const out = {};
   if (kind === 'query.start' && ['plan', 'action', 'correction'].includes(data.phase)) out.phase = data.phase;
   if (kind === 'query.attempt') {
+    if (['plan', 'action', 'correction'].includes(data.phase)) out.phase = data.phase;
     if (Number.isInteger(data.revives) && data.revives >= 0 && data.revives < 1000) out.revives = data.revives;
     if (typeof data.success === 'boolean') out.success = data.success;
+    if (data.success === false) {
+      const errorType = knownErrorType(data.errorType) || (data.errorType === 'unclassified' ? 'unclassified' : '');
+      if (errorType) out.errorType = errorType;
+    }
   }
   if (kind === 'query.result') {
     if (typeof data.success === 'boolean') out.success = data.success;
@@ -417,6 +529,9 @@ function supportEntry(base, context, body) {
     if (data) entry.data = data;
   } else if (entry.kind === 'query.start' || entry.kind === 'query.attempt' || entry.kind === 'query.result') {
     const data = supportQueryData(entry.kind, context.data);
+    if (data) entry.data = data;
+  } else if (entry.kind === 'run.end') {
+    const data = supportRunEndData(context.data);
     if (data) entry.data = data;
   } else if (entry.kind === 'error' || entry.kind === 'rejected') {
     entry.errorType = resolveErrorType(context, body);
@@ -1007,8 +1122,9 @@ export function devLog(titleOrContext, body = '', extraContext, env = process.en
     console.log(consoleText ? `[Bridge][dev] ${title}\n${consoleText}` : `[Bridge][dev] ${title}`);
   }
 
-  const supportPath = devLogFilePath(env);
-  if (!supportPath && !devLogRawFilePath(env)) return;
+  const configuredSupportPath = devLogFilePath(env);
+  if (!configuredSupportPath && !devLogRawFilePath(env)) return;
+  const supportPath = resolveSupportLogPath(configuredSupportPath);
 
   const kind = context.kind || inferKind(title);
   const base = {
@@ -1060,14 +1176,14 @@ export function devLog(titleOrContext, body = '', extraContext, env = process.en
     }
   }
   const rawPath = devLogRawFilePath(env);
-  noteRawSeparation(env, supportPath, rawPath);
-  if (!rawPath || (supportPath && sameSupportLogFile(rawPath, supportPath))) return;
+  noteRawSeparation(env, configuredSupportPath, rawPath);
+  if (!rawPath || (configuredSupportPath && sameSupportLogFile(rawPath, configuredSupportPath)) || (supportPath && sameSupportLogFile(rawPath, supportPath))) return;
   if (process.platform === 'win32' || windowsRawWriterOverride) {
-    enqueueRawWrite(rawPath, buildRawSerialized, preambleHash, maxBytes, supportPath);
+    enqueueRawWrite(rawPath, buildRawSerialized, preambleHash, maxBytes, supportPath || configuredSupportPath);
     return;
   }
   try {
-    writeRawEntry(rawPath, buildRawSerialized, preambleHash, maxBytes, supportPath);
+    writeRawEntry(rawPath, buildRawSerialized, preambleHash, maxBytes, supportPath || configuredSupportPath);
   } catch (err) {
     syncWarningFlags();
     warnOnce(writeWarning, `[Bridge][dev] Failed to write dev log to ${rawPath}: ${err?.message || err}`);
