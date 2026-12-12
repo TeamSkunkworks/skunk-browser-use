@@ -72,6 +72,30 @@ test('대기 배너는 두 서랍 모두에 대기 문구와 카드 이동 버�
   }
 });
 
+test('대기 배너는 숨김을 먼저 풀고 문구를 넣어 스크린 리더가 새로 읽는다', () => {
+  const order = [];
+  const classes = new Set(['hidden']);
+  let textValue = '';
+  const banner = {
+    root: {
+      classList: {
+        add: (name) => classes.add(name),
+        remove: (name) => { order.push('show'); classes.delete(name); },
+        contains: (name) => classes.has(name),
+      },
+    },
+    text: {
+      get textContent() { return textValue; },
+      set textContent(value) { order.push(value); textValue = value; },
+    },
+    button: { onclick: null },
+  };
+  syncConfirmationPendingBanner([banner], { text: '계획 승인 대기 중', onJump: () => {} });
+  assert.deepEqual(order, ['show', '계획 승인 대기 중']);
+  assert.equal(banner.text.textContent, '계획 승인 대기 중');
+  assert.equal(banner.root.classList.contains('hidden'), false);
+});
+
 test('설정·기록 서랍 본문 앞 배너는 화면과 스크린 리더에 대기 사실을 알린다', () => {
   assert.equal(html.match(/data-confirmation-pending-banner/g).length, 2);
   assert.equal(html.match(/data-confirmation-pending-text/g).length, 2);

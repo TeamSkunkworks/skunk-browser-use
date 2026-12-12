@@ -36,8 +36,8 @@ export function syncConfirmationPendingBanner(banners, pending) {
       if (banner.button) banner.button.onclick = null;
       continue;
     }
-    if (banner.text) banner.text.textContent = pending.text;
     banner.root.classList.remove('hidden');
+    if (banner.text) banner.text.textContent = pending.text;
     if (banner.button) banner.button.onclick = pending.onJump;
   }
 }
