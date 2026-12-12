@@ -26,7 +26,7 @@ import { encodeGif } from '../extension/agent/gif-encoder.js';
 import { encodeGifInWorker } from '../extension/agent/gif-worker-client.js';
 import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, GIF_MAX_WIDTH, gifBitmapOptions, gifFrameSize, jpegFrameSize, jpegPixelSize, rasterizeGifFrames } from '../extension/agent/gif-frames.js';
 import { revokeGifObjectUrl, assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/gif-object-url.js';
-import { maskSensitiveText, maskSensitivePlainText, sensitiveFieldFlags, sensitiveValueFlags, labelHelpersSource, getSnapshotScript, composePageText, formatObservationLine, formatObservationLines, MAX_FRAME_PROBES, unreadFramesNote, frameLabelHelpersSource, frameTextBlock, SRCDOC_FRAME_LABEL } from '../extension/agent/dom-snapshot.js';
+import { maskSensitiveText, maskSensitivePlainText, sensitiveFieldFlags, sensitiveValueFlags, labelHelpersSource, getSnapshotScript, composePageText, controlDisabled, formatObservationLine, formatObservationLines, MAX_FRAME_PROBES, unreadFramesNote, frameLabelHelpersSource, frameTextBlock, SRCDOC_FRAME_LABEL } from '../extension/agent/dom-snapshot.js';
 import { clampInt, sliceRead, sliceTable, textDigest, formatSearchDetail, formatToolsDetail, publicPageUrl, clipText, capTextOnce, capTextWithin, textHelpersSource, serializePageValue, countPdfPages, sanitizeDownloadFilename, sanitizePdfFilename, MAX_DOWNLOAD_BYTES } from '../extension/agent/page-tools.js';
 import { createSecretVault } from '../extension/secret-values.js';
 import { formatExtractedTable, redactFrameLabel } from '../extension/agent/cdp-controller.js';
@@ -9539,6 +9539,38 @@ function testFindTagsMatchForNextObservation() {
   console.log('OK find tags a control for the next observation and assigns no ref.');
 }
 
+function testFindTagsHiddenFileInput() {
+  console.log('\n[TEST] find tags a hidden file input by name or associated label for the next observation...');
+  const byName = findElement('input', { type: 'file', name: 'resume-file', id: 'resume-input' }, { visible: false });
+  const mainByName = findElement('main', {}, { children: [byName] });
+  assert.deepStrictEqual(runFindScript('resume-file', [mainByName]), { ok: true, listed: true, blocked: false, text: 'resume-file' });
+  assert.strictEqual(byName.getAttribute('data-agy-found'), '1');
+  assert.strictEqual(byName.scrolled, true);
+
+  const labelledFile = findElement('input', { type: 'file', id: 'cv-file', name: 'cv' }, { visible: false });
+  const labelText = findElement('span', {}, { innerText: '이력서 첨부', ownText: '이력서 첨부' });
+  const label = findElement('label', { for: 'cv-file' }, { children: [labelText, labelledFile] });
+  const mainLabelled = findElement('main', {}, { children: [label] });
+  assert.deepStrictEqual(runFindScript('이력서 첨부', [mainLabelled]), { ok: true, listed: true, blocked: false, text: '이력서 첨부' });
+  assert.strictEqual(labelledFile.getAttribute('data-agy-found'), '1');
+  assert.strictEqual(label.getAttribute('data-agy-found'), null);
+
+  const wrappedFile = findElement('input', { type: 'file', name: 'photo' }, { visible: false });
+  const wrapText = findElement('span', {}, { innerText: '사진 첨부', ownText: '사진 첨부' });
+  const wrapLabel = findElement('label', {}, { children: [wrapText, wrappedFile] });
+  const wrapMain = findElement('main', {}, { children: [wrapLabel] });
+  assert.deepStrictEqual(runFindScript('사진 첨부', [wrapMain]), { ok: true, listed: true, blocked: false, text: '사진 첨부' });
+  assert.strictEqual(wrappedFile.getAttribute('data-agy-found'), '1');
+
+  const refText = findElement('span', { id: 'cert-label' }, { innerText: '증명서 첨부', ownText: '증명서 첨부' });
+  const certFile = findElement('input', { type: 'file', name: 'cert', 'aria-labelledby': 'cert-label' }, { visible: false });
+  const certMain = findElement('main', {}, { children: [refText, certFile] });
+  assert.deepStrictEqual(runFindScript('증명서 첨부', [certMain]), { ok: true, listed: true, blocked: false, text: '증명서 첨부' });
+  assert.strictEqual(certFile.getAttribute('data-agy-found'), '1');
+  assert.strictEqual(refText.getAttribute('data-agy-found'), null);
+  console.log('OK find tags a hidden file input by its name, its label, its wrapping label, and its aria-labelledby text.');
+}
+
 function testFindPrefersExactMatch() {
   console.log('\n[TEST 11d] find prefers exact normalized matches before partial matches...');
   const partialLink = findElement('a', { href: '#', 'data-agy-ref': '1' }, { innerText: 'Contact us for pricing' });
@@ -9937,6 +9969,91 @@ function testHiddenFileInputIsNotOffscreen() {
   assert.doesNotMatch(formatObservationLine(laidOut), /\(hidden\)/);
   assert.ok(offscreenSnap.overflowNote.includes('1 interactive elements are above the fold.'), offscreenSnap.overflowNote);
   console.log('OK a hidden file input is marked (hidden) and does not consume an off-screen slot.');
+}
+
+function testHiddenFileInputsAreCappedInObservation() {
+  console.log('\n[TEST] hidden file inputs are capped in the observation while a visible button stays listed...');
+  const rectAt = (x, y, width = 40, height = 16) => ({ x, y, width, height, top: y, left: x, bottom: y + height, right: x + width });
+  const control = (text, rect) => ({
+    nodeType: 1,
+    tagName: 'BUTTON',
+    id: '',
+    value: '',
+    textContent: text,
+    title: '',
+    hasAttribute: () => false,
+    getAttribute: () => null,
+    getBoundingClientRect: () => rect,
+    checkVisibility: () => true,
+    setAttribute: () => {},
+    removeAttribute: () => {},
+    closest: () => null,
+  });
+  const fileInput = (index, found) => {
+    const id = `file-${index}`;
+    return {
+      nodeType: 1,
+      tagName: 'INPUT',
+      id,
+      type: 'file',
+      value: '',
+      textContent: '',
+      title: '',
+      hasAttribute: (name) => name === 'type' || name === 'id' || name === 'name' || (name === 'data-agy-found' && found),
+      getAttribute: (name) => {
+        if (name === 'type') return 'file';
+        if (name === 'id') return id;
+        if (name === 'name') return `upload-${index}`;
+        if (name === 'data-agy-found') return found ? '1' : null;
+        return null;
+      },
+      getBoundingClientRect: () => rectAt(0, 0, 0, 0),
+      checkVisibility: () => false,
+      setAttribute: () => {},
+      removeAttribute: () => {},
+      closest: () => null,
+    };
+  };
+  const snapshotFor = (hiddenCount, foundIndex = -1) => {
+    const button = control('보이는 버튼', rectAt(10, 10, 80, 20));
+    const files = Array.from({ length: hiddenCount }, (_, index) => fileInput(index, index === foundIndex));
+    const doc = {
+      title: 'Hidden file cap',
+      body: { textContent: 'hidden file cap' },
+      querySelector: () => null,
+      querySelectorAll: (sel) => {
+        const query = String(sel);
+        if (query.includes('data-agy-ref') || query.includes('iframe')) return [];
+        return [button, ...files];
+      },
+    };
+    const win = {
+      location: { href: 'https://example.com/hidden-file-cap', pathname: '/hidden-file-cap', search: '' },
+      innerHeight: 800,
+      innerWidth: 1280,
+      getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+    };
+    return new Function('window', 'document', `return ${getSnapshotScript()}`)(win, doc);
+  };
+
+  const many = snapshotFor(50, 25);
+  const manyLines = formatObservationLines(many.interactiveElements);
+  assert.ok(manyLines.includes('button "보이는 버튼"'), manyLines);
+  const manyHidden = many.interactiveElements.filter((el) => el.type === 'file');
+  assert.strictEqual(manyHidden.length, 21, manyLines);
+  assert.ok(manyHidden.some((el) => el.id === 'file-25' && el.found), 'a find-tagged hidden file input is listed past the cap');
+  assert.ok(!manyHidden.some((el) => el.id === 'file-20'), 'the 21st untagged hidden file input is omitted');
+  assert.ok(many.overflowNote.includes('29 hidden file inputs were omitted from this observation. Use find with the file input\'s name or its associated label text to reach it.'), many.overflowNote);
+
+  const plain = snapshotFor(50);
+  const fewer = snapshotFor(30);
+  assert.strictEqual(plain.interactiveElements.filter((el) => el.type === 'file').length, 20);
+  assert.strictEqual(plain.interactiveElements.length, 21, 'one visible button plus the hidden file cap');
+  assert.strictEqual(fewer.interactiveElements.length, plain.interactiveElements.length, 'the observation size does not grow in proportion to the hidden input count');
+  assert.ok(plain.overflowNote.includes('30 hidden file inputs were omitted'), plain.overflowNote);
+  assert.ok(fewer.overflowNote.includes('10 hidden file inputs were omitted'), fewer.overflowNote);
+  assert.ok(formatObservationLines(plain.interactiveElements).includes('button "보이는 버튼"'));
+  console.log('OK hidden file inputs are capped with an omitted count, a find-tagged one is kept past the cap, and the visible button stays listed.');
 }
 
 function querySnapshotNodes(nodes, sel) {
@@ -10683,11 +10800,38 @@ function testDisabledControlObservationAndClick() {
   const inherited = button('pay', 'Pay now', { matchesDisabled: true });
   const aria = button('aria', 'Blocked', { attrs: { 'aria-disabled': 'true' } });
   const enabled = button('ok', 'Enabled');
+  const ariaNode = (value, parentElement = null) => ({
+    disabled: false,
+    getAttribute: (name) => (name === 'aria-disabled' ? value : null),
+    matches: () => false,
+    parentElement,
+  });
+  assert.equal(controlDisabled(ariaNode(null, ariaNode('true'))), true);
+  assert.equal(controlDisabled(ariaNode(null, ariaNode('false', ariaNode('true')))), false);
+  assert.equal(controlDisabled(ariaNode('false', ariaNode('true'))), false);
+  assert.equal(controlDisabled(ariaNode('true', ariaNode('false'))), true);
+  assert.equal(controlDisabled(ariaNode(null, ariaNode(null))), false);
+  assert.equal(controlDisabled({
+    disabled: false,
+    getAttribute: () => null,
+    matches: () => false,
+    closest: (selector) => (selector === '[aria-disabled="true"]' ? ariaNode('true') : null),
+  }), true);
+  const ariaGroup = button('aria-group', '', { attrs: { 'aria-disabled': 'true' } });
+  ariaGroup.parentElement = null;
+  const grouped = button('grouped', 'Grouped blocked');
+  grouped.parentElement = ariaGroup;
+  const exempt = button('exempt', 'Grouped exempt', { attrs: { 'aria-disabled': 'false' } });
+  exempt.parentElement = ariaGroup;
+  const reEnabledGroup = button('re-enabled-group', '', { attrs: { 'aria-disabled': 'false' } });
+  reEnabledGroup.parentElement = ariaGroup;
+  const nestedExempt = button('nested-exempt', 'Nested exempt');
+  nestedExempt.parentElement = reEnabledGroup;
   const doc = {
     title: 'Pay',
     activeElement: null,
     body: { innerText: 'Pay', textContent: 'Pay' },
-    querySelectorAll: (sel) => (String(sel).includes('data-agy-ref') ? [] : [inherited, aria, enabled]),
+    querySelectorAll: (sel) => (String(sel).includes('data-agy-ref') ? [] : [inherited, aria, enabled, grouped, exempt, nestedExempt]),
     querySelector: () => null,
   };
   const win = {
@@ -10701,9 +10845,15 @@ function testDisabledControlObservationAndClick() {
   assert.ok(byId.pay.state.includes('disabled'), byId.pay.state);
   assert.ok(byId.aria.state.includes('disabled'), byId.aria.state);
   assert.ok(!byId.ok.state.includes('disabled'), byId.ok.state);
+  assert.ok(byId.grouped.state.includes('disabled'), byId.grouped.state);
+  assert.ok(!byId.exempt.state.includes('disabled'), byId.exempt.state);
+  assert.ok(!byId['nested-exempt'].state.includes('disabled'), byId['nested-exempt'].state);
   const rows = formatObservationLines(snap.interactiveElements);
   assert.match(rows, /button "Pay now"[^\n]*disabled/);
   assert.match(rows, /button "Blocked"[^\n]*disabled/);
+  assert.match(rows, /button "Grouped blocked"[^\n]*disabled/);
+  assert.doesNotMatch(rows, /button "Grouped exempt"[^\n]*disabled/);
+  assert.doesNotMatch(rows, /button "Nested exempt"[^\n]*disabled/);
   assert.doesNotMatch(rows, /button "Enabled"[^\n]*disabled/);
 
   const fingerprintOf = (matchesDisabled) => {
@@ -10736,6 +10886,7 @@ function testDisabledControlObservationAndClick() {
       style: {},
       tagName: 'BUTTON',
       disabled: extra.disabled === true,
+      parentElement: extra.parentElement || null,
       scrolled: false,
       getAttribute(name) {
         if (name === 'data-agy-ref') return '4';
@@ -10776,10 +10927,17 @@ function testDisabledControlObservationAndClick() {
   const allowed = runClick({ matchesDisabled: true });
   assert.strictEqual(allowed.hit.ok, true, 'drag resolution must still measure a disabled control');
   assert.strictEqual(allowed.hit.x, 110);
+  const groupedRefused = runClick({ parentElement: ariaNode('true') }, { rejectDisabled: true });
+  assert.deepStrictEqual(groupedRefused.hit, { ok: false, reason: 'disabled' });
+  assert.strictEqual(groupedRefused.el.scrolled, false, 'a refused grouped click must not scroll');
   const enabledClick = runClick({}, { rejectDisabled: true });
   assert.strictEqual(enabledClick.hit.ok, true, JSON.stringify(enabledClick.hit));
   assert.strictEqual(enabledClick.hit.x, 110);
   assert.strictEqual(enabledClick.hit.y, 205);
+  const exemptParent = clickDoc({ ariaDisabled: 'true' }).el;
+  const exemptClick = runClick({ ariaDisabled: 'false', parentElement: exemptParent }, { rejectDisabled: true });
+  assert.strictEqual(exemptClick.hit.ok, true, JSON.stringify(exemptClick.hit));
+  assert.strictEqual(exemptClick.hit.x, 110);
   console.log('OK Inherited disabled controls are labeled and ref clicks fail closed.');
 }
 
@@ -26231,6 +26389,7 @@ const TEST_SUITES = [
     testFindPrefersInnerRef,
     testFindMatchesTextNodesInAnyElement,
     testFindTagsMatchForNextObservation,
+    testFindTagsHiddenFileInput,
     testFindPrefersExactMatch,
     testHiddenToggleWithVisibleLabel,
     testFormatObservationLine,
@@ -26238,6 +26397,7 @@ const TEST_SUITES = [
     testFormatObservationLinesGroupsRegions,
     testSnapshotFoldDirections,
     testHiddenFileInputIsNotOffscreen,
+    testHiddenFileInputsAreCappedInObservation,
     testSlottedCollapsedPanelIsRegisteredBeforeClipping,
     testFrameContextInheritsParentClip,
     testFoundMarkIsListedPastTheCap,

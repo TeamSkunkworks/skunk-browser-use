@@ -402,10 +402,15 @@ setTimeout(() => {
   <button id="pay" type="button" onclick="document.body.dataset.clicked='pay'">Pay now</button>
   <button id="go" type="button" onclick="document.body.dataset.clicked='go'">Continue</button>
 </fieldset>
+<div id="aria-group" role="toolbar" aria-disabled="true">
+  <button id="aria-group-pay" type="button" onclick="document.body.dataset.clicked='aria-group-pay'">Grouped blocked</button>
+  <button id="aria-group-exempt" type="button" aria-disabled="false" onclick="document.body.dataset.clicked='aria-group-exempt'">Grouped exempt</button>
+</div>
 <button id="locked" type="button" disabled onclick="document.body.dataset.clicked='locked'">Locked</button>
 <button id="aria" type="button" aria-disabled="true" onclick="document.body.dataset.clicked='aria'">Blocked</button>
 <button id="ok" type="button" onclick="document.body.dataset.clicked='ok'">Enabled</button>
 <button id="unlock" type="button" onclick="document.getElementById('pay-group').disabled=false">Unlock group</button>
+<button id="aria-unlock" type="button" onclick="document.getElementById('aria-group').removeAttribute('aria-disabled')">Unlock aria group</button>
 </body></html>`,
   '/controlled-choice': `<html><body>
 <label><input id="agree" type="checkbox"> 약관 동의</label>
@@ -4847,6 +4852,44 @@ run('비활성 컨트롤은 관찰에 disabled로 보이고 클릭은 실패로 
     const paid = await ctl.click(TAB_ID, { ref: byId('pay', after).ref });
     assert.equal(paid.ok, true, JSON.stringify(paid));
     assert.equal(await page.evaluate(() => document.body.dataset.clicked), 'pay');
+  }),
+);
+
+run('조상의 aria-disabled는 하위 컨트롤을 막고 그룹을 활성화하면 새 상태를 반영한다', () =>
+  withController('/disabled-click', async ({ page, ctl }) => {
+    const before = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const byId = (id, snapshot = before) => snapshot.interactiveElements.find((el) => el.id === id);
+    const rows = formatObservationLines(before.interactiveElements);
+    assert.match(byId('aria-group-pay').state, /disabled/, byId('aria-group-pay').state);
+    assert.match(rows, /button "Grouped blocked"[^\n]*disabled/, rows);
+    assert.doesNotMatch(byId('aria-group-exempt').state, /disabled/, byId('aria-group-exempt').state);
+    assert.doesNotMatch(byId('ok').state, /disabled/, byId('ok').state);
+    assert.equal(await page.locator('#aria-group-pay').evaluate((el) => el.disabled), false);
+    assert.equal(await page.locator('#aria-group-pay').evaluate((el) => el.getAttribute('aria-disabled')), null);
+
+    const blocked = await ctl.click(TAB_ID, { ref: byId('aria-group-pay').ref });
+    assert.deepEqual(
+      { ok: blocked.ok, reason: blocked.reason },
+      { ok: false, reason: 'disabled' },
+      JSON.stringify(blocked),
+    );
+    assert.deepEqual(await page.evaluate(() => document.body.dataset.clicked || ''), '');
+
+    const exempt = await ctl.click(TAB_ID, { ref: byId('aria-group-exempt').ref });
+    assert.equal(exempt.ok, true, JSON.stringify(exempt));
+    assert.equal(await page.evaluate(() => document.body.dataset.clicked), 'aria-group-exempt');
+    const separate = await ctl.click(TAB_ID, { ref: byId('ok').ref });
+    assert.equal(separate.ok, true, JSON.stringify(separate));
+    assert.equal(await page.evaluate(() => document.body.dataset.clicked), 'ok');
+
+    const unlocked = await ctl.click(TAB_ID, { ref: byId('aria-unlock').ref });
+    assert.equal(unlocked.ok, true, JSON.stringify(unlocked));
+    const after = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    assert.doesNotMatch(byId('aria-group-pay', after).state, /disabled/, byId('aria-group-pay', after).state);
+    assert.notEqual(pageSignature(after), pageSignature(before), 'aria-disabled 그룹 활성화가 캐시된 관찰에 반영되지 않음');
+    const paid = await ctl.click(TAB_ID, { ref: byId('aria-group-pay', after).ref });
+    assert.equal(paid.ok, true, JSON.stringify(paid));
+    assert.equal(await page.evaluate(() => document.body.dataset.clicked), 'aria-group-pay');
   }),
 );
 

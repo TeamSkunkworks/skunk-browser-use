@@ -87,8 +87,14 @@ export function buildFindScript(query, storedSecretValues = []) {
       if (hasLayoutBox(layoutEl, elementRectOf(el))) return true;
       return Boolean(visibleLabelOf(el));
     }
+    function isFileInput(el) {
+      return Boolean(el && el.tagName === 'INPUT' && String(el.type || attrOf(el, 'type') || '').toLowerCase() === 'file');
+    }
+    function listableOrFileInput(el) {
+      return listable(el) || (isFileInput(el) && !insideClosedDetails(el));
+    }
     function computedNameOf(el, embeddedValues = true) {
-      if (!listable(el)) return '';
+      if (!listable(el) && !isFileInput(el)) return '';
       return ignoreError(() => accessibleName(el, attrOf(el, 'aria-label'), embeddedValues), '');
     }
     function isSensitive(el) {
@@ -119,6 +125,7 @@ export function buildFindScript(query, storedSecretValues = []) {
         attrOf(el, 'alt'),
         computedNameOf(el),
       ];
+      if (isFileInput(el)) base.push(attrOf(el, 'name'), el.id || attrOf(el, 'id'));
       if (isSensitive(el)) {
         if (!includeValue) return base;
         const rawText = clean(el.innerText || el.textContent || '');
@@ -151,6 +158,27 @@ export function buildFindScript(query, storedSecretValues = []) {
       }
       return false;
     }
+    function associatedFileInput(node) {
+      for (let current = node; current; current = parentOrHost(current)) {
+        if (String(current.tagName || '').toUpperCase() !== 'LABEL') continue;
+        if (current.control) return isFileInput(current.control) ? current.control : null;
+        const forId = attrOf(current, 'for') || attrOf(current, 'htmlFor') || current.htmlFor || '';
+        let byId = null;
+        if (forId) {
+          const root = typeof current.getRootNode === 'function' ? ignoreError(() => current.getRootNode(), null) : null;
+          if (root && typeof root.getElementById === 'function') byId = ignoreError(() => root.getElementById(forId), null);
+          if (!byId && typeof document.getElementById === 'function') byId = ignoreError(() => document.getElementById(forId), null);
+        }
+        if (isFileInput(byId)) return byId;
+        if (typeof current.querySelectorAll === 'function') {
+          const inputs = ignoreError(() => Array.from(current.querySelectorAll('input')), []);
+          const found = (inputs || []).find((candidate) => isFileInput(candidate));
+          if (found) return found;
+        }
+        return null;
+      }
+      return null;
+    }
     function closestControlOrSelf(el) {
       for (let node = el; node; node = parentOrHost(node)) {
         if (refOf(node) && !insideClosedDetails(node) && textHolderVisible(imageMapHostOf(node) || node)) return node;
@@ -171,7 +199,7 @@ export function buildFindScript(query, storedSecretValues = []) {
         const control = el.control || null;
         if (isToggleInput(control) && visibleLabelOf(control)) continue;
       }
-      if (!insideClosedDetails(el) && (textHolderVisible(layoutEl) || visibleLabelOf(el)) && blobOf(el).includes(needle)) matches.push(el);
+      if (!insideClosedDetails(el) && (textHolderVisible(layoutEl) || visibleLabelOf(el) || isFileInput(el)) && blobOf(el).includes(needle)) matches.push(el);
     }
     const matched = new Set(matches);
     const textMatched = new Set();
@@ -179,8 +207,9 @@ export function buildFindScript(query, storedSecretValues = []) {
     for (const { holder, slot, text } of texts) {
       if (!textHolderVisible(holder)) continue;
       const slotted = slot ? closestControlOrSelf(slot) : null;
-      let target = slotted && slotted !== slot ? slotted : closestControlOrSelf(holder);
-      if (!listable(target)) {
+      const fileTarget = associatedFileInput(holder);
+      let target = slotted && slotted !== slot ? slotted : (fileTarget || closestControlOrSelf(holder));
+      if (!fileTarget && !listable(target)) {
         const proxy = toggleControlForLabelText(holder);
         if (proxy) target = proxy;
       }
@@ -191,7 +220,7 @@ export function buildFindScript(query, storedSecretValues = []) {
       labels.set(target, text);
     }
     if (!matches.length) return { ok: false, reason: 'not_found' };
-    const actionable = matches.filter((el) => listable(el));
+    const actionable = matches.filter((el) => listableOrFileInput(el));
     const scoped = actionable.length ? actionable : matches;
     function isExactMatch(el) {
       return [labels.get(el), ...fieldsOf(el, { includeValue: false })].some((field) => clean(field).toLowerCase() === needle);
@@ -211,7 +240,7 @@ export function buildFindScript(query, storedSecretValues = []) {
     const host = imageMapHostOf(el);
     const proxyLabel = !host && isToggleInput(el) && !hasLayoutBox(el, elementRectOf(el)) ? unblockedVisibleLabelOf(el) : null;
     ignoreError(() => { (host || proxyLabel || el).scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); });
-    const interactive = listable(el);
+    const interactive = listableOrFileInput(el);
     const blocked = interactive && (host ? (blockedBy(host) !== '' || blockedBy(el) === 'inert') : proxyLabel ? (blockedBy(proxyLabel) !== '' || blockedBy(el) === 'inert') : blockedBy(el) !== '');
     const listed = interactive && !blocked;
     if (listed) el.setAttribute('data-agy-found', '1');
