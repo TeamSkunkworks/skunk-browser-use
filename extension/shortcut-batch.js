@@ -59,6 +59,27 @@ export function summarizeBatchOutcome(rows, stopReason = null) {
   return 'error';
 }
 
+export function createBatchTabTracker({ onCurrentTabRemoved } = {}) {
+  let currentTabId = null;
+  return {
+    setCurrentTabId(tabId) {
+      currentTabId = Number.isInteger(tabId) && tabId > 0 ? tabId : null;
+    },
+    clearCurrentTabId() {
+      currentTabId = null;
+    },
+    handleTabRemoved(tabId) {
+      if (currentTabId === null || tabId !== currentTabId) return false;
+      currentTabId = null;
+      onCurrentTabRemoved?.();
+      return true;
+    },
+    get currentTabId() {
+      return currentTabId;
+    },
+  };
+}
+
 export async function runBatchSequentially({
   rows,
   runRow,
