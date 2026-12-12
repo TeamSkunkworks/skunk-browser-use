@@ -4,7 +4,8 @@ import { accumulateBridgeMetrics, applyBridgeMetrics, createStepMetric, describe
 import { buildTurnRecord, summarizeThread } from '../extension/run-history.js';
 import { setLocale } from '../extension/i18n.js';
 import { BridgeClient } from '../extension/bridge-client.js';
-import { AgentLoop } from '../extension/agent/agent-loop.js';
+import { AgentLoop, describeRunResult } from '../extension/agent/agent-loop.js';
+import { formatRunResult } from '../extension/mcp-panel.js';
 
 test('partial usage survives retries, totals and history without manufacturing token counts', () => {
   const first = createStepMetric(1);
@@ -881,11 +882,106 @@ test('late aborted structured retry without usage updates finalMetrics and onMet
   loop.stop();
   const result = await runPromise;
   assert.equal(result.metrics.totalTokens, 10);
-  assert.equal(result.metrics.tokenUsageStatus, 'complete');
+  assert.equal(result.metrics.tokenUsageStatus, 'partial');
+  const mcpResult = formatRunResult(describeRunResult(result));
+  assert.equal(mcpResult.totalTokens, 10);
+  assert.equal(mcpResult.tokenUsageStatus, 'partial');
 
   reportAbortedRetry({ id: 'req_late_missing', success: false, error: 'aborted' });
   assert.equal(result.metrics.totalTokens, 10);
   assert.equal(result.metrics.tokenUsageStatus, 'partial');
   assert.equal(emittedTotals.at(-1).tokenUsageStatus, 'partial');
+  assert.equal(mcpResult.tokenUsageStatus, 'partial');
+});
+
+test('late aborted structured retry with usage updates partial MCP result to complete', async (t) => {
+  const previousChrome = globalThis.chrome;
+  t.after(() => { globalThis.chrome = previousChrome; });
+  const tab = { id: 1, windowId: 1, url: 'https://example.com', title: 'Example', active: true };
+  globalThis.chrome = {
+    tabs: { get: async () => tab, query: async () => [tab], update: async () => tab },
+  };
+
+  let callCount = 0;
+  let reportAbortedRetry;
+  let retryStarted;
+  const retryReady = new Promise((resolve) => { retryStarted = resolve; });
+  const emittedTotals = [];
+  const loop = new AgentLoop({
+    cdpController: {
+      async takeSnapshot() {
+        return { url: tab.url, title: tab.title, visibleText: 'Hello', interactiveElements: [] };
+      },
+    },
+    onMetrics: ({ totals }) => emittedTotals.push(totals),
+  });
+
+  const runPromise = loop.start({
+    goal: 'Aborted retry with late usage',
+    targetTabId: tab.id,
+    vision: false,
+    resultSchema: { fields: { answer: { type: 'string', required: true } } },
+    bridgeClient: {
+      queryAction(_params, { signal, onAbortedResult, onSent }) {
+        onSent?.();
+        callCount += 1;
+        if (callCount === 1) {
+          return Promise.resolve({
+            success: true,
+            action: { action: 'done', message: 'invalid' },
+            usage: { totalTokens: 10 },
+          });
+        }
+        reportAbortedRetry = onAbortedResult;
+        retryStarted();
+        return new Promise((_resolve, reject) => {
+          signal.addEventListener('abort', () => {
+            reject(Object.assign(new Error('stopped'), { aborted: true, outcome: 'stopped' }));
+          }, { once: true });
+        });
+      },
+    },
+  });
+
+  await retryReady;
+  loop.stop();
+  const result = await runPromise;
+  assert.equal(result.metrics.totalTokens, 10);
+  assert.equal(result.metrics.tokenUsageStatus, 'partial');
+  const mcpResult = formatRunResult(describeRunResult(result));
+  assert.equal(mcpResult.totalTokens, 10);
+  assert.equal(mcpResult.tokenUsageStatus, 'partial');
+
+  reportAbortedRetry({ id: 'req_late_usage', success: false, usage: { totalTokens: 5 } });
+  assert.equal(result.metrics.totalTokens, 15);
+  assert.equal(result.metrics.tokenUsageStatus, 'complete');
+  assert.equal(tokenUsageStatus(result.metrics), 'complete');
+  assert.equal(emittedTotals.at(-1).tokenUsageStatus, 'complete');
+});
+
+test('metricsTableRows marks incomplete step token cells with floored + suffix', () => {
+  const missingStep = createStepMetric(1);
+  applyBridgeMetrics(missingStep, { usage: { totalTokens: 10 } });
+  accumulateBridgeMetrics(missingStep, { success: false });
+  const missingTable = metricsTableRows({ steps: [missingStep], totals: summarizeRunMetrics([missingStep]) });
+  assert.equal(missingTable.body[0][8], '10+');
+  assert.equal(missingTable.foot[8], '10+');
+
+  const flooredMissingStep = createStepMetric(1);
+  applyBridgeMetrics(flooredMissingStep, { usage: { totalTokens: 1550 } });
+  accumulateBridgeMetrics(flooredMissingStep, { success: false });
+  const flooredMissingTable = metricsTableRows({
+    steps: [flooredMissingStep],
+    totals: summarizeRunMetrics([flooredMissingStep]),
+  });
+  assert.equal(flooredMissingTable.body[0][8], '1.5k+');
+  assert.equal(flooredMissingTable.foot[8], '1.5k+');
+
+  const pendingStep = createStepMetric(1);
+  applyBridgeMetrics(pendingStep, { usage: { totalTokens: 1550 } });
+  pendingStep.pendingTokenQueries = 1;
+  const pendingTable = metricsTableRows({ steps: [pendingStep], totals: summarizeRunMetrics([pendingStep]) });
+  assert.equal(pendingTable.body[0][8], '1.5k+');
+  assert.equal(pendingTable.foot[8], '1.5k+');
 });
 

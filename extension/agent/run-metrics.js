@@ -26,7 +26,12 @@ export function createStepMetric(step) {
     settleMs: 0,
     usage: null,
     tokenTotalMissing: false,
+    pendingTokenQueries: 0,
   };
+}
+
+function hasIncompleteStepTokens(metric) {
+  return Boolean(metric?.tokenTotalMissing || (Number.isFinite(metric?.pendingTokenQueries) && metric.pendingTokenQueries > 0));
 }
 
 function normalizeBridgeUsage(response) {
@@ -95,7 +100,7 @@ export function summarizeRunMetrics(steps, durationMs = 0) {
   for (const key of TIMING_KEYS) totals[key] = 0;
   for (const metric of list) {
     for (const key of TIMING_KEYS) totals[key] += finiteOr(metric[key]);
-    if (metric.tokenTotalMissing) totals.tokenTotalIncomplete = true;
+    if (hasIncompleteStepTokens(metric)) totals.tokenTotalIncomplete = true;
     if (!metric.usage) continue;
     totals.tokenReports += 1;
     if (Number.isFinite(metric.usage.totalTokens)) totals.tokenTotalReports += 1;
@@ -188,7 +193,11 @@ export function metricsTableRows(metrics) {
       formatSeconds(metric.modelMs),
       formatSeconds(metric.actionMs),
       formatSeconds(metric.settleMs),
-      Number.isFinite(metric.usage?.totalTokens) ? formatTokenCount(metric.usage.totalTokens) : '–',
+      Number.isFinite(metric.usage?.totalTokens)
+        ? hasIncompleteStepTokens(metric)
+          ? `${formatMinimumTokenCount(metric.usage.totalTokens)}+`
+          : formatTokenCount(metric.usage.totalTokens)
+        : '–',
     ]),
     foot: [
       t('metrics.total'),
