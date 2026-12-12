@@ -7,7 +7,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { summarize, statistics, formatSummary, logFiles, logLines } from '../scripts/summarize-dev-log.js';
 import { REANCHOR_TURN_LIMIT } from '../bridge/agy-session.js';
-import { devLog, flushDevLog, resetDevLog } from '../bridge/dev-log.js';
+import { devLog, flushDevLog, resetDevLog, setDevLogWindowsRawWriterForTests } from '../bridge/dev-log.js';
 
 const script = fileURLToPath(new URL('../scripts/summarize-dev-log.js', import.meta.url));
 
@@ -271,13 +271,16 @@ test('dev log forgets the oldest preamble once its cache is full, so a repeat is
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-preamble-'));
   const logPath = path.join(dir, 'dev.jsonl');
   const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_RAW: '1', AGY_BRIDGE_DEV_RAW_LOG: logPath };
-  const cacheFillEnv = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_LOG: path.join(dir, 'support.jsonl') };
   const lastEntry = () => JSON.parse(fs.readFileSync(logPath, 'utf8').trim().split(String.fromCharCode(10)).at(-1));
   resetDevLog();
+  setDevLogWindowsRawWriterForTests(async (file, serialized) => {
+    if (serialized) fs.appendFileSync(file, serialized);
+  });
   try {
     devLog({ kind: 'stdin.preamble', runId: 'run', toConsole: false }, 'preamble-0', undefined, env);
     for (let index = 1; index <= 500; index += 1) {
-      devLog({ kind: 'stdin.preamble', runId: 'run', toConsole: false }, `preamble-${index}`, undefined, cacheFillEnv);
+      devLog({ kind: 'stdin.preamble', runId: 'run', toConsole: false }, `preamble-${index}`, undefined, env);
+      if (index % 16 === 0) await flushDevLog();
     }
     devLog({ kind: 'stdin.preamble', runId: 'run', toConsole: false }, 'preamble-0', undefined, env);
     await flushDevLog();
@@ -286,6 +289,7 @@ test('dev log forgets the oldest preamble once its cache is full, so a repeat is
     await flushDevLog();
     assert.equal(lastEntry().omitted, true);
   } finally {
+    resetDevLog();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

@@ -1147,3 +1147,189 @@ test('a stalled raw writer drops queued lines past 32 and warns', async () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('preamble body is written again after the raw log rotates and stays out of the support log', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-preamble-rotate-'));
+  const supportPath = path.join(dir, 'dev.jsonl');
+  const rawPath = rawSibling(supportPath);
+  const env = {
+    AGY_BRIDGE_DEV: '1',
+    AGY_BRIDGE_DEV_LOG: supportPath,
+    AGY_BRIDGE_DEV_RAW: '1',
+    AGY_BRIDGE_DEV_RAW_LOG: rawPath,
+    AGY_BRIDGE_DEV_LOG_MAX_BYTES: '700',
+  };
+  const markerText = `PREAMBLE_BODY_${'p'.repeat(150)}`;
+  let step = 0;
+  const filler = async () => {
+    step += 1;
+    devLog({ kind: 'stdin.goal', step, runId: 'run', toConsole: false }, 'x'.repeat(200), undefined, env);
+    await flushDevLog();
+  };
+  const fillUntil = async (condition) => {
+    for (let count = 0; condition(); count += 1) {
+      assert.ok(count < 20);
+      await filler();
+    }
+  };
+  const preamble = async () => {
+    devLog({ kind: 'stdin.preamble', runId: 'run', toConsole: false }, markerText, undefined, env);
+    await flushDevLog();
+    return lines(rawPath).filter((entry) => entry.kind === 'stdin.preamble').at(-1);
+  };
+  resetDevLog();
+  if (process.platform === 'win32') {
+    setDevLogWindowsRawWriterForTests(async (file, serialized) => {
+      if (serialized) fs.appendFileSync(file, serialized);
+    });
+  }
+  try {
+    const first = await preamble();
+    assert.equal(first.text, markerText);
+    assert.equal(first.omitted, undefined);
+    const repeated = await preamble();
+    assert.equal(repeated.omitted, true);
+    assert.equal(repeated.text, undefined);
+
+    await fillUntil(() => fileText(rawPath).includes(markerText));
+    assert.equal(fileText(`${rawPath}.1`).includes(markerText), true);
+    const afterRotation = await preamble();
+    assert.equal(afterRotation.text, markerText);
+    assert.equal(afterRotation.omitted, undefined);
+
+    await fillUntil(() => fileText(`${rawPath}.1`).includes(markerText));
+    const afterTwoRotations = await preamble();
+    assert.equal(afterTwoRotations.text, markerText);
+    assert.equal(afterTwoRotations.omitted, undefined);
+    assert.equal(fileText(supportPath).includes(markerText), false);
+  } finally {
+    resetDevLog();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('preamble body is written again when the queued raw writer rejects the first write', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-preamble-reject-'));
+  const supportPath = path.join(dir, 'dev.jsonl');
+  const rawPath = path.join(dir, 'raw.jsonl');
+  const env = {
+    AGY_BRIDGE_DEV: '1',
+    AGY_BRIDGE_DEV_LOG: supportPath,
+    AGY_BRIDGE_DEV_RAW: '1',
+    AGY_BRIDGE_DEV_RAW_LOG: rawPath,
+  };
+  const markerText = 'REJECTED_PREAMBLE_BODY';
+  const warnings = [];
+  const original = console.warn;
+  console.warn = (...args) => warnings.push(args.join(' '));
+  let rejected = false;
+  resetDevLog();
+  setDevLogWindowsRawWriterForTests(async (file, serialized) => {
+    if (!rejected) {
+      rejected = true;
+      throw new Error('raw writer rejected');
+    }
+    if (serialized) fs.appendFileSync(file, serialized);
+  });
+  try {
+    const preamble = async () => {
+      devLog({ kind: 'stdin.preamble', runId: 'run', toConsole: false }, markerText, undefined, env);
+      await flushDevLog();
+      if (!fs.existsSync(rawPath)) return undefined;
+      return lines(rawPath).filter((entry) => entry.kind === 'stdin.preamble').at(-1);
+    };
+    await preamble();
+    assert.equal(fileText(rawPath).includes(markerText), false);
+    assert.match(warnings.join('\n'), /raw writer rejected/);
+
+    const retried = await preamble();
+    assert.equal(retried.text, markerText);
+    assert.equal(retried.omitted, undefined);
+
+    const repeated = await preamble();
+    assert.equal(repeated.omitted, true);
+    assert.equal(repeated.text, undefined);
+    assert.equal(fileText(supportPath).includes(markerText), false);
+  } finally {
+    console.warn = original;
+    resetDevLog();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('preamble body is written again when its queued raw write is dropped', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-preamble-drop-'));
+  const rawPath = path.join(dir, 'raw.jsonl');
+  const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_RAW: '1', AGY_BRIDGE_DEV_RAW_LOG: rawPath };
+  const markerText = 'DROPPED_PREAMBLE_BODY';
+  let release = () => {};
+  const gate = new Promise((resolve) => { release = resolve; });
+  const warnings = [];
+  const original = console.warn;
+  console.warn = (...args) => warnings.push(args.join(' '));
+  resetDevLog();
+  setDevLogWindowsRawWriterForTests(async (file, serialized) => {
+    await gate;
+    if (serialized) fs.appendFileSync(file, serialized);
+  });
+  try {
+    for (let step = 1; step <= 32; step += 1) {
+      devLog({ kind: 'stdin.goal', step, toConsole: false }, `filler-${step}`, undefined, env);
+    }
+    devLog({ kind: 'stdin.preamble', toConsole: false }, markerText, undefined, env);
+    assert.match(warnings.join('\n'), /dev log write queue is full/);
+    release();
+    await flushDevLog();
+    assert.equal(fileText(rawPath).includes(markerText), false);
+
+    devLog({ kind: 'stdin.preamble', toConsole: false }, markerText, undefined, env);
+    await flushDevLog();
+    const written = lines(rawPath).filter((entry) => entry.kind === 'stdin.preamble').at(-1);
+    assert.equal(written.text, markerText);
+    assert.equal(written.omitted, undefined);
+
+    devLog({ kind: 'stdin.preamble', toConsole: false }, markerText, undefined, env);
+    await flushDevLog();
+    const repeated = lines(rawPath).filter((entry) => entry.kind === 'stdin.preamble').at(-1);
+    assert.equal(repeated.omitted, true);
+    assert.equal(repeated.text, undefined);
+  } finally {
+    release();
+    await flushDevLog();
+    console.warn = original;
+    resetDevLog();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a support-only preamble does not count as preserved in the raw log', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-preamble-support-'));
+  const supportPath = path.join(dir, 'dev.jsonl');
+  const rawPath = rawSibling(supportPath);
+  const supportEnv = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_LOG: supportPath };
+  const rawEnv = { ...supportEnv, AGY_BRIDGE_DEV_RAW: '1', AGY_BRIDGE_DEV_RAW_LOG: rawPath };
+  const markerText = 'SUPPORT_ONLY_PREAMBLE_BODY';
+  resetDevLog();
+  try {
+    devLog({ kind: 'stdin.preamble', runId: 'run', toConsole: false }, markerText, undefined, supportEnv);
+    await flushDevLog();
+    assert.equal(fileText(supportPath).includes(markerText), false);
+    assert.equal(fs.existsSync(rawPath), false);
+
+    devLog({ kind: 'stdin.preamble', runId: 'run', toConsole: false }, markerText, undefined, rawEnv);
+    await flushDevLog();
+    const written = lines(rawPath).filter((entry) => entry.kind === 'stdin.preamble').at(-1);
+    assert.equal(written.text, markerText);
+    assert.equal(written.omitted, undefined);
+
+    devLog({ kind: 'stdin.preamble', runId: 'run', toConsole: false }, markerText, undefined, rawEnv);
+    await flushDevLog();
+    const repeated = lines(rawPath).filter((entry) => entry.kind === 'stdin.preamble').at(-1);
+    assert.equal(repeated.omitted, true);
+    assert.equal(repeated.text, undefined);
+    assert.equal(fileText(supportPath).includes(markerText), false);
+  } finally {
+    resetDevLog();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -86,7 +86,7 @@ export const MCP_TOOLS = Object.freeze([
   },
   {
     name: 'observe_current_tab',
-    description: '현재 탭의 주소, 제목, 본문, 요소를 읽습니다. 클릭·입력·이동은 하지 않습니다. 실행 중이면 거절되고, 화면 캡처는 반환하지 않습니다.',
+    description: '현재 탭의 주소, 제목, 본문, 요소를 읽습니다. 클릭·입력·이동은 하지 않습니다. 실행 중이면 거절되고, 화면 캡처는 반환하지 않습니다. `truncated`는 출력이 상한에 걸린 경우만 뜻하고, 페이지를 부분적으로만 읽었는지는 `observationIncomplete`와 읽지 못한 프레임 수 `unreadFrameCount`로 확인합니다.',
     inputSchema: {
       type: 'object',
       properties: {},
@@ -382,18 +382,24 @@ export async function handleMcpRpc(message, { callTool, onProgress } = {}) {
     if (token !== undefined && typeof token !== 'string' && !(typeof token === 'number' && Number.isFinite(token))) {
       return rpcError(id, -32602, 'progressToken must be a string or finite number');
     }
-    let lastProgress = -Infinity;
+    let nextProgress = 0;
+    let lastStep;
+    let lastStatusText;
     try {
       const outcome = await callTool(name, validated.args, {
         onProgress: token !== undefined && typeof onProgress === 'function'
           ? (status) => {
-            const progress = Number(status.step);
-            if (!Number.isFinite(progress) || progress <= lastProgress) return;
-            lastProgress = progress;
+            const step = Number(status?.step);
+            if (!Number.isFinite(step)) return;
+            if (step === lastStep && status.statusText === lastStatusText) return;
+            lastStep = step;
+            lastStatusText = status.statusText;
+            const progress = nextProgress;
+            nextProgress += 1;
             onProgress({
               jsonrpc: '2.0',
               method: 'notifications/progress',
-              params: { progressToken: token, progress, message: status.statusText },
+              params: { progressToken: token, progress, message: status.statusText, _meta: { step } },
             });
           }
           : undefined,
