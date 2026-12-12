@@ -568,21 +568,44 @@ export function createScheduledRunPortTracker({ postMessage, refusalRetryDelayMs
     retryTimers.delete(key);
   };
 
-  const settle = ({ id, occurrenceTimestamp }) => {
+  const isSameAttempt = (left, right) => (
+    !Number.isSafeInteger(left)
+    || !Number.isSafeInteger(right)
+    || left === right
+  );
+
+  const settle = ({ id, occurrenceTimestamp, attempts }) => {
     const key = keyOf(id, occurrenceTimestamp);
-    clearRetryTimer(key);
-    pendingRefusals.delete(key);
-    if (!activeRuns.delete(key)) return false;
-    send({ type: 'SCHEDULED_RUN_SETTLED', shortcutId: id, occurrenceTimestamp });
+    const pending = pendingRefusals.get(key);
+    if (pending && isSameAttempt(pending.attempts, attempts)) {
+      clearRetryTimer(key);
+      pendingRefusals.delete(key);
+    }
+    const active = activeRuns.get(key);
+    if (!active || !isSameAttempt(active.attempts, attempts)) return false;
+    activeRuns.delete(key);
+    send({
+      type: 'SCHEDULED_RUN_SETTLED',
+      shortcutId: id,
+      occurrenceTimestamp,
+      ...(Number.isSafeInteger(active.attempts) ? { attempts: active.attempts } : {}),
+    });
     return true;
   };
 
   return {
     announce(item) {
-      const { id, occurrenceTimestamp } = item;
+      const { id, occurrenceTimestamp, attempts } = item;
       const key = keyOf(id, occurrenceTimestamp);
-      if (!Number.isSafeInteger(occurrenceTimestamp) || activeRuns.has(key)) return false;
-      const run = { shortcutId: id, occurrenceTimestamp, title: item.title || item.command };
+      if (!Number.isSafeInteger(occurrenceTimestamp)) return false;
+      const existing = activeRuns.get(key);
+      if (existing && isSameAttempt(existing.attempts, attempts)) return false;
+      const run = {
+        shortcutId: id,
+        occurrenceTimestamp,
+        title: item.title || item.command,
+        ...(Number.isSafeInteger(attempts) ? { attempts } : {}),
+      };
       activeRuns.set(key, run);
       send({ type: 'SCHEDULED_RUN_ACTIVE', ...run });
       return true;
@@ -605,12 +628,12 @@ export function createScheduledRunPortTracker({ postMessage, refusalRetryDelayMs
       const key = keyOf(shortcutId, occurrenceTimestamp);
       const pending = pendingRefusals.get(key);
       if (!pending) return false;
-      if (Number.isSafeInteger(pending.attempts)
-        && Number.isSafeInteger(attempts)
-        && pending.attempts !== attempts) {
+      if (!isSameAttempt(pending.attempts, attempts)) {
         return false;
       }
-      return settle({ id: shortcutId, occurrenceTimestamp });
+      clearRetryTimer(key);
+      pendingRefusals.delete(key);
+      return settle({ id: shortcutId, occurrenceTimestamp, attempts: pending.attempts });
     },
     retryRefusal({ shortcutId, occurrenceTimestamp, attempts }) {
       const key = keyOf(shortcutId, occurrenceTimestamp);

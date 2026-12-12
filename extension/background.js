@@ -149,7 +149,7 @@ if (chrome.runtime?.onConnect) {
       const tabId = match ? Number(match[1]) : null;
       const ownedTabs = new Set();
       const scheduledRuns = new Map();
-      const refusedScheduledRuns = new Set();
+      const refusedScheduledRuns = new Map();
       panelPorts.set(port, { tabId, ownedTabs, scheduledRuns, refusedScheduledRuns, ready: false });
       if (tabId && pendingPromptFocus.delete(tabId)) port.postMessage({ type: 'FOCUS_PROMPT' });
       port.onMessage?.addListener((message) => {
@@ -162,6 +162,7 @@ if (chrome.runtime?.onConnect) {
             id: message.shortcutId,
             occurrenceTimestamp: message.occurrenceTimestamp,
             title: message.title,
+            ...(Number.isSafeInteger(message.attempts) ? { attempts: message.attempts } : {}),
           };
           const key = scheduledOccurrenceKey(item);
           panel.refusedScheduledRuns.delete(key);
@@ -169,10 +170,18 @@ if (chrome.runtime?.onConnect) {
           return;
         }
         if (message?.type === 'SCHEDULED_RUN_SETTLED' && panel) {
-          panel.scheduledRuns.delete(scheduledOccurrenceKey({
+          const key = scheduledOccurrenceKey({
             id: message.shortcutId,
             occurrenceTimestamp: message.occurrenceTimestamp,
-          }));
+          });
+          const active = panel.scheduledRuns.get(key);
+          if (active
+            && Number.isSafeInteger(active.attempts)
+            && Number.isSafeInteger(message.attempts)
+            && active.attempts !== message.attempts) {
+            return;
+          }
+          panel.scheduledRuns.delete(key);
           return;
         }
         if (message?.type === 'SCHEDULED_RUN_RESPONSE'
@@ -186,7 +195,16 @@ if (chrome.runtime?.onConnect) {
               ...(Number.isSafeInteger(message.attempts) ? { attempts: message.attempts } : {}),
             };
             const key = scheduledOccurrenceKey(item);
-            panel.refusedScheduledRuns.add(key);
+            const active = panel.scheduledRuns.get(key);
+            const isStaleRefusal = Boolean(
+              active
+              && Number.isSafeInteger(active.attempts)
+              && Number.isSafeInteger(item.attempts)
+              && active.attempts !== item.attempts,
+            );
+            if (!isStaleRefusal) {
+              panel.refusedScheduledRuns.set(key, Number.isSafeInteger(item.attempts) ? item.attempts : null);
+            }
             const existing = pendingScheduledRefusals.get(key);
             pendingScheduledRefusals.set(key, {
               item,
@@ -247,7 +265,14 @@ if (chrome.runtime?.onConnect) {
         }
         const interruptScheduledRuns = async () => {
           for (const [key, item] of panel?.scheduledRuns.entries() || []) {
-            if (panel.refusedScheduledRuns?.has(key)) continue;
+            if (panel.refusedScheduledRuns?.has(key)) {
+              const refusedAttempt = panel.refusedScheduledRuns.get(key);
+              if (!Number.isSafeInteger(refusedAttempt)
+                || !Number.isSafeInteger(item.attempts)
+                || refusedAttempt === item.attempts) {
+                continue;
+              }
+            }
             try {
               const record = await scheduler.interruptScheduledOccurrence(item);
               if (record) await notifier.notifyInterrupted(record);
