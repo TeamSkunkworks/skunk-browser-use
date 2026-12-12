@@ -1329,7 +1329,7 @@ run('지표 표의 토큰 상세는 갱신되어도 펼친 상태와 최신 값�
     });
     assert.deepStrictEqual(result, {
       sameBodyDetails: true, bodyOpen: true, bodySummary: '2.5k',
-      bodyBreakdown: '입력: 2000', footOpen: true, footSummary: '2.5k',
+      bodyBreakdown: '입력: 2000', footOpen: true, footSummary: '2.5k+',
     });
   }));
 
