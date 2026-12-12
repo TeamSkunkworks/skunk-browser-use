@@ -713,6 +713,51 @@ test('history detail rejects malformed and stale cursors', async () => {
   assert.match(refused.error, /cursor/);
 });
 
+test('history detail distinguishes unrecorded schema validation from missing schema without exposing raw resultSchema', () => {
+  const thread = {
+    id: 'h_1681',
+    goal: '스키마 구분 테스트',
+    scheduled: false,
+    turns: [
+      {
+        goal: '레거시 스키마 턴',
+        startedAt: 1000,
+        endedAt: 1500,
+        outcome: 'done',
+        label: '완료',
+        result: 'ok',
+        resultSchema: { fields: { title: { type: 'string', required: true } } },
+        stepCount: 0,
+        steps: [],
+      },
+      {
+        goal: '스키마 없는 턴',
+        startedAt: 2000,
+        endedAt: 2500,
+        outcome: 'done',
+        label: '완료',
+        result: 'ok',
+        stepCount: 0,
+        steps: [],
+      },
+    ],
+  };
+
+  const detail = formatHistoryThread(thread);
+  assert.equal(detail.turns.length, 2);
+
+  const [legacyTurn, plainTurn] = detail.turns;
+  assert.equal(legacyTurn.hasResultSchema, true);
+  assert.equal('structured' in legacyTurn, false);
+  assert.equal('resultSchema' in legacyTurn, false);
+
+  assert.equal(plainTurn.hasResultSchema, false);
+  assert.equal('structured' in plainTurn, false);
+  assert.equal('resultSchema' in plainTurn, false);
+
+  assert.notEqual(legacyTurn.hasResultSchema, plainTurn.hasResultSchema);
+});
+
 test('MCP history detail arguments validate cursor, maxLength, and list limit separately', async () => {
   const schema = MCP_TOOLS.find((tool) => tool.name === 'get_run_history').inputSchema.properties;
   assert.equal(schema.limit.minimum, 1);
