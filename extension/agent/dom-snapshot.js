@@ -1831,6 +1831,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
     const blockedBy = createInteractionScope();
     const MAX_VISIBLE = 80;
     const MAX_OFFSCREEN = 20;
+    const MAX_HIDDEN_FILE = 20;
 
     function landmarkOf(el) {
       try {
@@ -2346,15 +2347,17 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       const hiddenAll = candidates.filter((item) => item.hidden).sort(byOrder);
       const visibleShown = visibleAll.filter((item, index) => item.found || index < MAX_VISIBLE).sort(byOrder);
       const offscreenShown = offscreenAll.filter((item, index) => item.found || index < MAX_OFFSCREEN).sort(byOrder);
+      const hiddenShown = hiddenAll.filter((item, index) => item.found || index < MAX_HIDDEN_FILE);
       const offscreenCounts = { above: 0, below: 0, left: 0, right: 0, clipped: 0, collapsed: 0 };
       for (const item of offscreenAll) offscreenCounts[item.direction] += 1;
 
       return {
-        collected: visibleShown.concat(offscreenShown, hiddenAll),
+        collected: visibleShown.concat(offscreenShown, hiddenShown),
         crossOriginFrames,
         documentSources: [...documentSources.values()],
         omittedBlocked,
         omittedVisible: visibleAll.length - visibleShown.length,
+        omittedHiddenFile: hiddenAll.length - hiddenShown.length,
         offscreenCounts,
         thSortStates: thSortValues.join(','),
       };
@@ -2409,7 +2412,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       return assigned;
     }
 
-    const { collected, crossOriginFrames, documentSources, omittedVisible, omittedBlocked, offscreenCounts, thSortStates } = collectInteractiveElements();
+    const { collected, crossOriginFrames, documentSources, omittedVisible, omittedHiddenFile, omittedBlocked, offscreenCounts, thSortStates } = collectInteractiveElements();
     const refs = assignRefs(collected);
     if (!refs) return { refBlocksRequired: REF_BASES.length + 1 };
     const interactiveList = [];
@@ -2477,6 +2480,9 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
     }
     if (omittedVisible > 0) {
       notes.push(omittedVisible + ' visible interactive elements were omitted from this observation. Use find with the element\'s text to reach it.');
+    }
+    if (omittedHiddenFile > 0) {
+      notes.push(omittedHiddenFile + ' hidden file inputs were omitted from this observation. Use find with the file input\'s name or its associated label text to reach it.');
     }
     for (const [direction, phrase] of offscreenNotes) {
       if (offscreenCounts[direction] > 0) notes.push(offscreenCounts[direction] + ' interactive elements are ' + phrase);
