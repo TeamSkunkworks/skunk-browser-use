@@ -4658,6 +4658,107 @@ test('pause during a late panel shot after a successful response discards click 
   assert.deepStrictEqual(doneRun.pauseStates, ['pausing', 'paused', 'none']);
 });
 
+test('pause during post-completion cleanup pauses before finalizing done (#1682)', { timeout: 3000 }, async () => {
+  setupMockChrome([{ id: 1682, url: 'https://shop.example.com/cleanup', title: 'Cleanup' }]);
+  const cleanupCdp = new MockCdpController();
+  const cleanupLogs = [];
+  const cleanupPauseStates = [];
+  let cleanupPausedResolve;
+  const cleanupPaused = new Promise((resolve) => { cleanupPausedResolve = resolve; });
+  let cleanupQueries = 0;
+  let releaseCalls = 0;
+  const cleanupLoop = new AgentLoop({
+    cdpController: cleanupCdp,
+    onStepLog: (entry) => cleanupLogs.push(entry),
+    onPauseStateChange: (state) => {
+      cleanupPauseStates.push(state);
+      if (state === 'paused') cleanupPausedResolve();
+    },
+  });
+  const origRelease = cleanupLoop.releaseDebugger.bind(cleanupLoop);
+  cleanupLoop.releaseDebugger = async () => {
+    releaseCalls += 1;
+    if (releaseCalls === 1) {
+      assert.strictEqual(cleanupLoop.pause(), true);
+    }
+    return origRelease();
+  };
+  const cleanupBridge = {
+    async queryAction() {
+      cleanupQueries += 1;
+      return {
+        success: true,
+        action: { action: 'done', message: cleanupQueries === 1 ? '정리 중 일시정지' : '재개 후 최종 완료' },
+      };
+    },
+    stop() {},
+  };
+  const cleanupRun = cleanupLoop.start({
+    goal: '완료 정리 구간 일시정지 확인',
+    targetTabId: 1682,
+    bridgeClient: cleanupBridge,
+  });
+  await cleanupPaused;
+  assert.strictEqual(cleanupLoop.isPaused, true);
+  assert.strictEqual(cleanupLogs.filter(({ action }) => action === 'done').length, 0);
+  assert.deepStrictEqual(cleanupPauseStates, ['pausing', 'paused']);
+  assert.strictEqual(cleanupLoop.resume(), true);
+  const cleanupResult = await cleanupRun;
+  assert.strictEqual(cleanupResult.success, true);
+  assert.strictEqual(cleanupResult.message, '재개 후 최종 완료');
+  assert.strictEqual(cleanupLogs.filter(({ action }) => action === 'done').length, 1);
+  assert.deepStrictEqual(cleanupPauseStates, ['pausing', 'paused', 'none']);
+});
+
+test('pause during pre-completion structured retry gate pauses before finalizing done (#1682)', { timeout: 3000 }, async () => {
+
+  setupMockChrome([{ id: 1684, url: 'https://shop.example.com/schema', title: 'Schema' }]);
+  const schemaCdp = new MockCdpController();
+  const schemaLogs = [];
+  const schemaPauseStates = [];
+  let schemaPausedResolve;
+  const schemaPaused = new Promise((resolve) => { schemaPausedResolve = resolve; });
+  let schemaQueries = 0;
+  const schemaLoop = new AgentLoop({
+    cdpController: schemaCdp,
+    onStepLog: (entry) => schemaLogs.push(entry),
+    onPauseStateChange: (state) => {
+      schemaPauseStates.push(state);
+      if (state === 'paused') schemaPausedResolve();
+    },
+  });
+  const schemaBridge = {
+    async queryAction() {
+      schemaQueries += 1;
+      if (schemaQueries === 1) {
+        return { success: true, action: { action: 'done', message: '누락된 구조화 응답' } };
+      }
+      if (schemaQueries === 2) {
+        assert.strictEqual(schemaLoop.pause(), true);
+        return { success: true, action: { action: 'done', message: '{"ok":true}' } };
+      }
+      return { success: true, action: { action: 'done', message: '{"ok":true}' } };
+    },
+    stop() {},
+  };
+  const schemaRun = schemaLoop.start({
+    goal: '구조화 재시도 일시정지 확인',
+    targetTabId: 1684,
+    bridgeClient: schemaBridge,
+    resultSchema: { fields: { ok: { type: 'boolean', required: true } } },
+  });
+  await schemaPaused;
+  assert.strictEqual(schemaLoop.isPaused, true);
+  assert.strictEqual(schemaLogs.filter(({ action }) => action === 'done').length, 0);
+  assert.deepStrictEqual(schemaPauseStates, ['pausing', 'paused']);
+  assert.strictEqual(schemaLoop.resume(), true);
+  const schemaResult = await schemaRun;
+  assert.strictEqual(schemaResult.success, true);
+  assert.strictEqual(schemaResult.structured.ok, true);
+  assert.strictEqual(schemaLogs.filter(({ action }) => action === 'done').length, 1);
+  assert.deepStrictEqual(schemaPauseStates, ['pausing', 'paused', 'none']);
+});
+
 test('pause time does not count toward maxDurationMs', async () => {
   setupMockChrome([{ id: 716, url: 'https://pause.example.com/', title: 'Pause' }]);
   const cdp = new MockCdpController();

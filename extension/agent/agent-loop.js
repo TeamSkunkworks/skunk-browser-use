@@ -2234,6 +2234,10 @@ export class AgentLoop {
           await this.withRunTimeLimit(() => (debuggerRelease = this.releaseDebugger()));
           await this.withRunTimeLimit(() => this.closeUnactivatedOwnedTabs());
           const leftNotice = await this.withRunTimeLimit(() => this.openedTabsLeftNotice());
+          if (this.pauseRequested) {
+            this.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
+            continue;
+          }
           const schemaNotice = leftNotice && this.resultSchema ? leftNotice : '';
           const finalAnswer = leftNotice && !this.resultSchema ? `${answer}\n\n${leftNotice}` : answer;
           this.onStepLog({
