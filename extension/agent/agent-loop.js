@@ -1413,10 +1413,10 @@ export class AgentLoop {
   restoreStepState(backup, { lastResults, attachments, userNote } = {}) {
     this.currentStep = backup.currentStep;
     const restoredStepMetric = this.stepMetric;
-    const preservedMetrics = this.stepMetrics.slice(backup.stepMetricsLen).filter((metric) => metric?.usage && metric !== restoredStepMetric);
+    const preservedMetrics = this.stepMetrics.slice(backup.stepMetricsLen).filter((metric) => (metric?.usage || metric?.tokenTotalMissing) && metric !== restoredStepMetric);
     this.stepMetrics.length = backup.stepMetricsLen;
     if (restoredStepMetric?.step === backup.currentStep + 1) {
-      if (restoredStepMetric.usage && !this.stepMetrics.includes(restoredStepMetric)) this.stepMetrics.push(restoredStepMetric);
+      if ((restoredStepMetric.usage || restoredStepMetric.tokenTotalMissing) && !this.stepMetrics.includes(restoredStepMetric)) this.stepMetrics.push(restoredStepMetric);
       this.restoredStepMetric = restoredStepMetric;
     } else {
       this.stepMetrics.push(...preservedMetrics);
@@ -1535,13 +1535,14 @@ export class AgentLoop {
   }
 
   recordAbortedQueryMetrics(stepMetric, msg) {
+    if (!stepMetric || !msg || typeof msg !== 'object') return;
     const tokens = this.queryTokenTotal(msg);
-    if (!stepMetric || (!msg?.usage && tokens === null)) return;
+    const hasUsage = Boolean(msg.usage && typeof msg.usage === 'object') || tokens !== null;
     const queryId = typeof msg.id === 'string' && msg.id ? msg.id : '';
     if (queryId && this.recordedAbortedQueryIds.has(queryId)) return;
-    if (!queryId && stepMetric.usage) return;
+    if (!queryId && (hasUsage ? stepMetric.usage : stepMetric.tokenTotalMissing)) return;
     accumulateBridgeMetrics(stepMetric, msg);
-    if (!stepMetric.usage && tokens === null) return;
+    if (!stepMetric.usage && tokens === null && !stepMetric.tokenTotalMissing) return;
     if (queryId) this.recordedAbortedQueryIds.add(queryId);
     if (!this.stepMetrics.includes(stepMetric)) {
       this.stepMetrics.push(stepMetric);
@@ -3669,11 +3670,7 @@ export class AgentLoop {
       }
     }
 
-    const tokens = this.queryTokenTotal(bridgeResponse);
-    const responseWithTokens = tokens !== null && !Number.isFinite(bridgeResponse?.usage?.totalTokens)
-      ? { ...bridgeResponse, usage: { ...(bridgeResponse?.usage || {}), totalTokens: tokens } }
-      : bridgeResponse;
-    accumulateBridgeMetrics(activeStepMetric, responseWithTokens);
+    accumulateBridgeMetrics(activeStepMetric, bridgeResponse);
     this.emitMetrics();
     this.assertRunTimeRemaining();
     if (this.isStopped) return;

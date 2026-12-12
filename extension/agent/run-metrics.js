@@ -29,18 +29,34 @@ export function createStepMetric(step) {
   };
 }
 
+function normalizeBridgeUsage(response) {
+  const rawUsage = response?.usage;
+  const hasUsage = Boolean(rawUsage && typeof rawUsage === 'object');
+  const usage = hasUsage ? { ...rawUsage } : {};
+  if (!Number.isFinite(usage.totalTokens)) {
+    const alias = hasUsage ? rawUsage.total_tokens : response?.tokens;
+    if (Number.isSafeInteger(alias) && alias >= 0) {
+      usage.totalTokens = alias;
+    }
+  }
+  const supported = {};
+  addUsage(supported, usage);
+  const hasCompleteTotal = Number.isFinite(supported.totalTokens) && !rawUsage?.incomplete;
+  return {
+    usage: Object.keys(supported).length ? supported : null,
+    tokenTotalMissing: !hasCompleteTotal,
+  };
+}
+
 export function applyBridgeMetrics(metric, response) {
   const timings = response?.timings || {};
   metric.queueMs = finiteOr(timings.queueMs);
   metric.sessionMs = finiteOr(timings.sessionMs);
   metric.modelMs = finiteOr(timings.modelMs);
-  const usage = response?.usage;
-  metric.tokenTotalMissing = !Number.isFinite(usage?.totalTokens);
-  if (usage && typeof usage === 'object') {
-    const supported = {};
-    addUsage(supported, usage);
-    metric.usage = Object.keys(supported).length ? supported : null;
-  }
+  const normalized = normalizeBridgeUsage(response);
+  metric.tokenTotalMissing = normalized.tokenTotalMissing;
+  if (normalized.usage) metric.usage = normalized.usage;
+  else if (response?.usage && typeof response.usage === 'object') metric.usage = null;
 }
 
 export function accumulateBridgeMetrics(metric, response) {
@@ -49,15 +65,11 @@ export function accumulateBridgeMetrics(metric, response) {
   metric.queueMs += finiteOr(timings?.queueMs);
   metric.sessionMs += finiteOr(timings?.sessionMs);
   metric.modelMs += finiteOr(timings?.modelMs);
-  const usage = response?.usage;
-  if (!Number.isFinite(usage?.totalTokens)) metric.tokenTotalMissing = true;
-  if (!usage || typeof usage !== 'object') return;
-  for (const key of USAGE_KEYS) {
-    const value = usage[key];
-    if (!Number.isFinite(value)) continue;
-    const total = metric.usage ||= {};
-    total[key] = (total[key] ?? 0) + value;
-  }
+  const normalized = normalizeBridgeUsage(response);
+  if (normalized.tokenTotalMissing) metric.tokenTotalMissing = true;
+  if (!normalized.usage) return;
+  const total = metric.usage ||= {};
+  addUsage(total, normalized.usage);
 }
 
 const TOKEN_USAGE_STATUSES = new Set(['unreported', 'partial', 'zero', 'complete']);

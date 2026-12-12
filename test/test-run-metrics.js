@@ -723,3 +723,169 @@ test('incomplete usage without cache totals pauses as budget_unavailable while p
   assert.equal(table.foot.at(-1), '–');
 });
 
+test('applyBridgeMetrics and accumulateBridgeMetrics normalize tokens, total_tokens, and incomplete usage', () => {
+  const bareStep = createStepMetric(1);
+  applyBridgeMetrics(bareStep, { tokens: 5 });
+  assert.equal(bareStep.usage?.totalTokens, 5);
+  assert.equal(bareStep.tokenTotalMissing, false);
+
+  const snakeStep = createStepMetric(2);
+  accumulateBridgeMetrics(snakeStep, { usage: { total_tokens: 8 } });
+  assert.equal(snakeStep.usage?.totalTokens, 8);
+  assert.equal(snakeStep.tokenTotalMissing, false);
+
+  const incompleteStep = createStepMetric(3);
+  accumulateBridgeMetrics(incompleteStep, { usage: { inputTokens: 4, totalTokens: 6, incomplete: true } });
+  assert.equal(incompleteStep.tokenTotalMissing, true);
+  assert.equal(summarizeRunMetrics([bareStep, snakeStep, incompleteStep]).tokenUsageStatus, 'partial');
+});
+
+test('AgentLoop normalizes bare tokens and total_tokens across standard runs and structured retries', async (t) => {
+  const previousChrome = globalThis.chrome;
+  t.after(() => { globalThis.chrome = previousChrome; });
+  const tab = { id: 1, windowId: 1, url: 'https://example.com', title: 'Example', active: true };
+  globalThis.chrome = {
+    tabs: { get: async () => tab, query: async () => [tab], update: async () => tab },
+  };
+
+  const bareLoop = new AgentLoop({
+    cdpController: {
+      async takeSnapshot() {
+        return { url: tab.url, title: tab.title, visibleText: 'Hello', interactiveElements: [] };
+      },
+    },
+  });
+  const bareResult = await bareLoop.start({
+    goal: 'Bare tokens run',
+    targetTabId: tab.id,
+    vision: false,
+    bridgeClient: {
+      async queryAction() {
+        return { success: true, action: { action: 'done', message: 'Done' }, tokens: 5 };
+      },
+    },
+  });
+  assert.equal(bareResult.success, true);
+  assert.equal(bareResult.metrics.totalTokens, 5);
+  assert.equal(bareResult.metrics.tokenUsageStatus, 'complete');
+
+  let callCount = 0;
+  const retryLoop = new AgentLoop({
+    cdpController: {
+      async takeSnapshot() {
+        return { url: tab.url, title: tab.title, visibleText: 'Hello', interactiveElements: [] };
+      },
+    },
+  });
+  const retryResult = await retryLoop.start({
+    goal: 'Structured retry alias run',
+    targetTabId: tab.id,
+    vision: false,
+    resultSchema: { fields: { answer: { type: 'string', required: true } } },
+    bridgeClient: {
+      async queryAction() {
+        callCount += 1;
+        if (callCount === 1) {
+          return {
+            success: true,
+            action: { action: 'done', message: 'invalid' },
+            usage: { totalTokens: 10 },
+          };
+        }
+        return {
+          success: true,
+          action: { action: 'done', data: { answer: 'ok' } },
+          usage: { total_tokens: 5 },
+        };
+      },
+    },
+  });
+  assert.equal(retryResult.success, true);
+  assert.equal(retryResult.metrics.totalTokens, 15);
+  assert.equal(retryResult.metrics.tokenUsageStatus, 'complete');
+});
+
+test('recordAbortedQueryMetrics marks missing usage from an aborted retry as partial without duplicating timings', () => {
+  const loop = new AgentLoop({ onMetrics() {} });
+  const step = createStepMetric(1);
+  applyBridgeMetrics(step, {
+    timings: { queueMs: 2, sessionMs: 3, modelMs: 4 },
+    usage: { totalTokens: 10 },
+  });
+  loop.stepMetrics = [step];
+  loop.totalTokens = 10;
+  const finalMetrics = { ...loop.runMetrics() };
+  loop.finalMetricsRef = finalMetrics;
+
+  const missingRetry = { id: 'req_retry_missing', timings: { modelMs: 3 }, success: false };
+  loop.recordAbortedQueryMetrics(step, missingRetry);
+  loop.recordAbortedQueryMetrics(step, { ...missingRetry });
+
+  assert.equal(step.tokenTotalMissing, true);
+  assert.equal(step.modelMs, 7);
+  assert.equal(loop.runMetrics().tokenUsageStatus, 'partial');
+  assert.equal(finalMetrics.tokenUsageStatus, 'partial');
+  assert.equal(finalMetrics.totalTokens, 10);
+});
+
+test('late aborted structured retry without usage updates finalMetrics and onMetrics to partial', async (t) => {
+  const previousChrome = globalThis.chrome;
+  t.after(() => { globalThis.chrome = previousChrome; });
+  const tab = { id: 1, windowId: 1, url: 'https://example.com', title: 'Example', active: true };
+  globalThis.chrome = {
+    tabs: { get: async () => tab, query: async () => [tab], update: async () => tab },
+  };
+
+  let callCount = 0;
+  let reportAbortedRetry;
+  let retryStarted;
+  const retryReady = new Promise((resolve) => { retryStarted = resolve; });
+  const emittedTotals = [];
+  const loop = new AgentLoop({
+    cdpController: {
+      async takeSnapshot() {
+        return { url: tab.url, title: tab.title, visibleText: 'Hello', interactiveElements: [] };
+      },
+    },
+    onMetrics: ({ totals }) => emittedTotals.push(totals),
+  });
+
+  const runPromise = loop.start({
+    goal: 'Aborted retry missing usage',
+    targetTabId: tab.id,
+    vision: false,
+    resultSchema: { fields: { answer: { type: 'string', required: true } } },
+    bridgeClient: {
+      queryAction(_params, { signal, onAbortedResult, onSent }) {
+        onSent?.();
+        callCount += 1;
+        if (callCount === 1) {
+          return Promise.resolve({
+            success: true,
+            action: { action: 'done', message: 'invalid' },
+            usage: { totalTokens: 10 },
+          });
+        }
+        reportAbortedRetry = onAbortedResult;
+        retryStarted();
+        return new Promise((_resolve, reject) => {
+          signal.addEventListener('abort', () => {
+            reject(Object.assign(new Error('stopped'), { aborted: true, outcome: 'stopped' }));
+          }, { once: true });
+        });
+      },
+    },
+  });
+
+  await retryReady;
+  loop.stop();
+  const result = await runPromise;
+  assert.equal(result.metrics.totalTokens, 10);
+  assert.equal(result.metrics.tokenUsageStatus, 'complete');
+
+  reportAbortedRetry({ id: 'req_late_missing', success: false, error: 'aborted' });
+  assert.equal(result.metrics.totalTokens, 10);
+  assert.equal(result.metrics.tokenUsageStatus, 'partial');
+  assert.equal(emittedTotals.at(-1).tokenUsageStatus, 'partial');
+});
+
