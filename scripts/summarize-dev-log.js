@@ -345,13 +345,13 @@ function formatRunUsage(runs) {
     `브리지 done 수락률: ${rate([...runs.values()].filter((run) => run.done).length, runs.size)}`,
     '모델이 done을 반환해 브리지가 수락한 실행의 비율입니다. 패널이 실행을 끝냈다는 뜻도 아니고 브라우저 실제 결과를 검증한 성공도 아닙니다.',
     `패널 최종 상태: 완료 ${panelCounts['완료']}건, 중지 ${panelCounts['중지']}건, 상한 ${panelCounts['상한']}건, 확인 필요 ${panelCounts['확인 필요']}건, 실패 ${panelCounts['실패']}건, 미확인 ${panelCounts['미확인']}건`,
-    '패널 완료도 브라우저 실제 결과를 검증한 성공으로 표시하지 않습니다. 종료 신호(run.end)를 받지 못한 실행은 미확인으로 둡니다.',
+    '패널 완료도 브라우저 실제 결과를 검증한 성공으로 표시하지 않습니다. 종료 신호(run.end)를 받지 못한 실행은 미확인으로 둡니다. 단계 수는 패널이 종료 신호와 함께 보낸 값만 표시하고, 그 값이 없는 실행은 N/A로 둡니다.',
     'runId | 브리지 done 수락 | 패널 최종 상태 | 단계 수 | 종료 시각 | 질의 성공률 | 시도 | 사용량 미보고 시도 | 집계 불완전 질의',
   ];
   for (const [runId, run] of runs) {
     const outcome = run.panel?.outcome || null;
     const panelLabel = outcome ? `${panelOutcomeCategory(run)}(${outcome})` : panelOutcomeCategory(run);
-    const steps = run.panel?.steps ?? run.panel?.step ?? run.maxStep;
+    const steps = run.panel?.steps ?? null;
     rows.push([
       JSON.stringify(runId),
       run.done ? (run.doneQueries > 1 ? `예 (${run.doneQueries}건)` : '예') : '아니요',

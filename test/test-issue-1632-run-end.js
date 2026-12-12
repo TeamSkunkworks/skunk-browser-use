@@ -68,8 +68,33 @@ test('run usage separates bridge done acceptance from the panel final outcome', 
   assert.match(output, /^"limit" \| 아니요 \| 상한\(paused_steps\) \| 1 \|/m);
   assert.match(output, /^"no-query" \| 아니요 \| 확인 필요\(needs_confirm\) \| 0 \| 2026-10-18T00:00:03\.000Z \| N\/A \| 0 \| 0 \| 0$/m);
   assert.match(output, /^"failure" \| 아니요 \| 실패\(error\) \| 1 \|/m);
-  assert.match(output, /^"disconnected" \| 예 \| 미확인 \| 1 \| N\/A \| 100\.0% \(1\/1\)/m);
+  assert.match(output, /^"disconnected" \| 예 \| 미확인 \| N\/A \| N\/A \| 100\.0% \(1\/1\)/m);
   assert.doesNotMatch(output, new RegExp(SECRET));
+});
+
+test('run usage shows N/A for the step count when the panel did not report it', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-run-end-steps-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'dev.jsonl');
+  const lines = [
+    query('resumed-disconnected', 'disconnected-q', 'query.start', 0, { phase: 'action' }, 42),
+    attempt('resumed-disconnected', 'disconnected-q', 1, 42),
+    query('resumed-disconnected', 'disconnected-q', 'query.result', 2, { success: true, done: false }, 42),
+    query('resumed-legacy', 'legacy-q', 'query.start', 0, { phase: 'action' }, 42),
+    attempt('resumed-legacy', 'legacy-q', 1, 42),
+    query('resumed-legacy', 'legacy-q', 'query.result', 2, { success: true, done: true }, 42),
+    runEnd('resumed-legacy', 5, { outcome: 'done', step: 42 }),
+    query('resumed-panel', 'panel-q', 'query.start', 0, { phase: 'action' }, 42),
+    attempt('resumed-panel', 'panel-q', 1, 42),
+    query('resumed-panel', 'panel-q', 'query.result', 2, { success: true, done: true }, 42),
+    runEnd('resumed-panel', 6, { outcome: 'done', steps: 2, step: 42 }),
+  ];
+  fs.writeFileSync(file, lines.join('\n') + '\n');
+  const output = execFileSync(process.execPath, [script, file, '--run-usage'], { encoding: 'utf8' });
+  assert.match(output, /^"resumed-disconnected" \| 아니요 \| 미확인 \| N\/A \| N\/A \| 100\.0% \(1\/1\)/m);
+  assert.match(output, /^"resumed-legacy" \| 예 \| 완료\(done\) \| N\/A \| 2026-10-18T00:00:05\.000Z \|/m);
+  assert.match(output, /^"resumed-panel" \| 예 \| 완료\(done\) \| 2 \| 2026-10-18T00:00:06\.000Z \|/m);
+  assert.doesNotMatch(output, /\| 42 \|/);
 });
 
 test('run.end events do not change the first-attempt latency table', async () => {
