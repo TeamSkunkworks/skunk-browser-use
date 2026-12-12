@@ -529,6 +529,86 @@ test('save_download rejects cached extraction when document id changes at the sa
   assert.match(bridge.queries[3].lastResults[0].detail, /no_source_result|page changed since extraction/);
 });
 
+test('batch save_download rejects cached extraction when document id changes at the same URL (#1526)', async () => {
+  const tabId = 15261;
+  setupMockChrome([{ id: tabId, url: 'https://example.com/report', title: 'Report' }]);
+  const cdp = new MockCdpController();
+  let currentDocId = 'doc-1';
+  cdp.savedDownloads = [];
+  cdp.readMainDocument = async () => ({ id: currentDocId, url: 'https://example.com/report' });
+  cdp.readText = async () => {
+    currentDocId = 'doc-2';
+    return {
+      ok: true,
+      detail: 'source=page offset=0 length=11 end\nhello world',
+      download: { text: 'hello world', nextCursor: '', exact: true },
+    };
+  };
+  cdp.saveDownload = async (_tabId, params) => {
+    cdp.savedDownloads.push(params);
+    return { ok: true, detail: 'completed' };
+  };
+  const bridge = new MockBridgeClient([
+    { action: 'read', reason: 'Read report body' },
+    {
+      action: 'batch',
+      actions: [
+        { action: 'save_download', source: 'read', format: 'md', filename: 'stale-batch.md', reason: 'Save after document reload' },
+      ],
+      reason: 'Save in batch after document reload',
+    },
+    { action: 'done', message: 'Finished' },
+  ]);
+  await new AgentLoop({ cdpController: cdp }).start({
+    goal: 'Read and save report in batch',
+    targetTabId: tabId,
+    bridgeClient: bridge,
+  });
+
+  assert.equal(cdp.savedDownloads.length, 0, JSON.stringify(bridge.queries[2]?.lastResults));
+  assert.match(bridge.queries[2].lastResults[0].detail, /no_source_result|page changed since extraction/);
+});
+
+test('save_download rejects cached extraction from batch read when document id changes at the same URL (#1526)', async () => {
+  const tabId = 15262;
+  setupMockChrome([{ id: tabId, url: 'https://example.com/report', title: 'Report' }]);
+  const cdp = new MockCdpController();
+  let currentDocId = 'doc-1';
+  cdp.savedDownloads = [];
+  cdp.readMainDocument = async () => ({ id: currentDocId, url: 'https://example.com/report' });
+  cdp.readText = async () => {
+    currentDocId = 'doc-2';
+    return {
+      ok: true,
+      detail: 'source=page offset=0 length=11 end\nhello world',
+      download: { text: 'hello world', nextCursor: '', exact: true },
+    };
+  };
+  cdp.saveDownload = async (_tabId, params) => {
+    cdp.savedDownloads.push(params);
+    return { ok: true, detail: 'completed' };
+  };
+  const bridge = new MockBridgeClient([
+    {
+      action: 'batch',
+      actions: [
+        { action: 'read', reason: 'Read report body in batch' },
+      ],
+      reason: 'Read in batch',
+    },
+    { action: 'save_download', source: 'read', format: 'md', filename: 'stale-after-batch-read.md', reason: 'Save after document reload' },
+    { action: 'done', message: 'Finished' },
+  ]);
+  await new AgentLoop({ cdpController: cdp }).start({
+    goal: 'Batch read and save report',
+    targetTabId: tabId,
+    bridgeClient: bridge,
+  });
+
+  assert.equal(cdp.savedDownloads.length, 0, JSON.stringify(bridge.queries[2]?.lastResults));
+  assert.match(bridge.queries[2].lastResults[0].detail, /no_source_result|page changed since extraction/);
+});
+
 test('read results can be recalled after session re-anchoring without rereading pages', async () => {
   const tabId = 1397;
   const secret = 'private-read-secret-1397';
