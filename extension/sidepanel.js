@@ -239,6 +239,7 @@ const schedFormError = document.getElementById('schedFormError');
 const btnCancelShortcut = document.getElementById('btnCancelShortcut');
 const btnCreateShortcut = document.getElementById('btnCreateShortcut');
 let editingShortcutId = null;
+let editingDisabledSchedule = null;
 const btnExportSettings = document.getElementById('btnExportSettings');
 const btnImportSettings = document.getElementById('btnImportSettings');
 const settingsImportInput = document.getElementById('settingsImportInput');
@@ -4245,6 +4246,7 @@ function syncShortcutFormMode() {
 
 function resetShortcutForm() {
   editingShortcutId = null;
+  editingDisabledSchedule = null;
   formReplay = null;
   schedCmd.value = '';
   schedTitle.value = '';
@@ -4277,6 +4279,7 @@ function resetShortcutForm() {
 
 function startEditShortcut(item) {
   editingShortcutId = item.id;
+  editingDisabledSchedule = item.schedule && !item.schedule.enabled ? { ...item.schedule } : null;
   formReplay = item.replayPath ? { prompt: String(item.prompt || '').trim(), replayPath: item.replayPath } : null;
   schedCmd.value = item.command || '';
   schedTitle.value = item.title || '';
@@ -4428,7 +4431,9 @@ async function handleCreateShortcut() {
     showFormError(t('sched.err.dayOfMonth'));
     return;
   }
-  const built = buildScheduleFromForm(sType);
+  const built = sType === 'none' && editingShortcutId && editingDisabledSchedule
+    ? { schedule: { ...editingDisabledSchedule, enabled: false } }
+    : buildScheduleFromForm(sType);
   if (built.error) {
     showFormError(built.error);
     return;
