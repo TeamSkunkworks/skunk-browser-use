@@ -257,6 +257,7 @@ export function buildFormInputScript(ref, text, option, checked) {
     const text = ${textJson};
     const option = ${optionJson};
     const checked = ${checkedJson};
+    if (controlDisabled(el)) return { ok: false, reason: 'not_editable' };
     ignoreError(() => { el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); });
     ignoreError(() => el.focus());
     blocked = createInteractionScope()(el);

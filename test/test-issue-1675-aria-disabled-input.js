@@ -76,12 +76,38 @@ test('조상 aria-disabled=true 그룹 안의 입력칸·select·checkbox는 for
 
   const input = makeNode({ tagName: 'INPUT', parentElement: group });
   assert.deepEqual(await runScript(buildFormInputScript('1', 'abc'), input), { ok: false, reason: 'not_editable' });
+  assert.equal(input.node.focused, false);
 
   const select = makeNode({ tagName: 'SELECT', parentElement: group });
   assert.deepEqual(await runScript(buildFormInputScript('1', '', 'opt1'), select), { ok: false, reason: 'not_editable' });
+  assert.equal(select.node.focused, false);
 
   const checkbox = makeNode({ tagName: 'INPUT', attrs: { type: 'checkbox' }, type: 'checkbox', parentElement: group });
   assert.deepEqual(await runScript(buildFormInputScript('1', '', null, true), checkbox), { ok: false, reason: 'not_editable' });
+  assert.equal(checkbox.node.focused, false);
+});
+
+test('aria-disabled=true 입력칸은 focus 핸들러가 속성을 지우더라도 포커스·스크롤 전에 거부된다', async () => {
+  let focusCount = 0;
+  let scrollCount = 0;
+  const { node, doc } = makeNode({ tagName: 'INPUT', attrs: { 'aria-disabled': 'true' } });
+  const baseGetAttribute = node.getAttribute.bind(node);
+  let removed = false;
+  node.getAttribute = (name) => (removed && name === 'aria-disabled' ? null : baseGetAttribute(name));
+  node.scrollIntoView = () => {
+    scrollCount += 1;
+  };
+  node.focus = () => {
+    focusCount += 1;
+    removed = true;
+    doc.activeElement = node;
+  };
+
+  const result = await runScript(buildFormInputScript('1', 'abc'), { doc, node });
+  assert.deepEqual(result, { ok: false, reason: 'not_editable' });
+  assert.equal(focusCount, 0);
+  assert.equal(scrollCount, 0);
+  assert.equal(node.focused, false);
 });
 
 test('안쪽 aria-disabled=false가 바깥 그룹 aria-disabled=true보다 우선한다', async () => {
