@@ -49,7 +49,7 @@ function addTurnUsage(ordered, cumulativeUsage) {
       continue;
     }
     if (unitMismatchBefore) step.affectedByUnitMismatch = true;
-    const total = step.retried ? null : step.usage ? Object.fromEntries(tokenKeys.map((key) => [
+    const total = step.retried && step.phase !== 'plan' ? null : step.usage ? Object.fromEntries(tokenKeys.map((key) => [
       key,
       key === 'tokens' ? step.usage.thinkingTokens : step.usage[key],
     ])) : step.reasoning ? { tokens: step.reasoningTokens } : null;
@@ -83,20 +83,40 @@ export async function* logLines(files) {
 export async function summarize(lines, { since = -Infinity, cumulativeUsage = false } = {}) {
   const runs = new Map();
   const conversations = new Map();
+  const activeRequests = new Map();
   let malformed = 0;
   for await (const line of lines) {
     if (!line.trim()) continue;
     let event;
     try { event = JSON.parse(line); } catch { malformed++; continue; }
     if (!event || typeof event.runId !== 'string' || !Number.isInteger(event.step) || event.step < 1) continue;
-    if (queryKinds.has(event.kind) || event.kind === 'run.end') continue;
+    if (event.kind === 'run.end') continue;
+    const recordedRequestId = typeof event.requestId === 'string' && event.requestId ? event.requestId : null;
+    if (queryKinds.has(event.kind) && !recordedRequestId) continue;
     const time = Date.parse(event.ts);
     if (!Number.isFinite(time)) continue;
+    if (event.kind === 'query.start') {
+      if (!activeRequests.has(event.runId)) activeRequests.set(event.runId, new Map());
+      const activeSteps = activeRequests.get(event.runId);
+      if (!activeSteps.has(event.step)) activeSteps.set(event.step, new Set());
+      activeSteps.get(event.step).add(recordedRequestId);
+    }
+    const active = activeRequests.get(event.runId)?.get(event.step);
+    const requestId = recordedRequestId ?? (active?.size === 1 ? active.values().next().value : null);
+    if (event.kind === 'query.result') active?.delete(recordedRequestId);
     if (!runs.has(event.runId)) runs.set(event.runId, new Map());
     if (typeof event.conversationId === 'string' && event.conversationId) conversations.set(event.runId, event.conversationId);
     const steps = runs.get(event.runId);
-    if (!steps.has(event.step)) steps.set(event.step, { step: event.step, preamble: false, retried: false });
-    const step = steps.get(event.step);
+    const key = requestId ? `request:${requestId}` : `legacy:${event.step}`;
+    if (!steps.has(key)) steps.set(key, { step: event.step, order: steps.size, requestId, phase: null, inferredRequest: false, preamble: false, retried: false });
+    const step = steps.get(key);
+    if (!recordedRequestId) step.inferredRequest = true;
+    if (event.kind === 'query.start' && queryPhases.has(event.data?.phase)) step.phase = event.data.phase;
+    if (event.kind === 'query.attempt') {
+      step.attempts ??= new Set();
+      step.attempts.add(`${event.data?.revives}:${event.attempt}`);
+      if (event.data?.success === false || event.data?.revives > 0) step.retried = true;
+    }
     if (event.kind === 'stdin.preamble') step.preamble = true;
     if (event.kind === 'stdin.goal') step.goal = true;
     if (event.kind === 'stdin.retry') step.retries = (step.retries || 0) + 1;
@@ -127,30 +147,37 @@ export async function summarize(lines, { since = -Infinity, cumulativeUsage = fa
   }
   const rows = [];
   let excluded = 0;
+  const otherQueries = { plan: 0, correction: 0 };
   const carriedTurns = new Map();
   for (const [runId, steps] of runs) {
-    const ordered = [...steps.values()].sort((a, b) => a.step - b.step);
+    const ordered = [...steps.values()].sort((a, b) => a.step - b.step || a.order - b.order);
     addTurnUsage(ordered, cumulativeUsage);
     const conversation = conversations.get(runId);
     let turns = ordered[0]?.goal && conversation ? (carriedTurns.get(conversation) ?? null) : null;
+    let sessionSeen = false;
     let previous;
     for (const step of ordered) {
-      const consecutive = !previous || previous.step === step.step - 1;
+      const consecutive = !previous || previous.step === step.step || previous.step === step.step - 1;
       if (!consecutive) turns = null;
-      const type = step.preamble ? (step.step === 1 ? 'first' : 'reanchor') : 'reuse';
+      const type = step.preamble ? (step.step === 1 && !sessionSeen ? 'first' : 'reanchor') : 'reuse';
       const cause = type !== 'reanchor' ? null : turns >= REANCHOR_TURN_LIMIT ? 'turn-limit (inferred)' : consecutive && navigation.has(previous?.action) ? `previous:${previous.action} (inferred)` : 'origin-change/other (unknown)';
       const elapsedMs = step.time - step.observation;
       if (step.time >= since) {
-        if (step.action && step.action !== 'done' && step.attempt === 1 && !step.retried && numeric(elapsedMs)) {
+        if (step.phase === 'plan' || step.phase === 'correction') otherQueries[step.phase]++;
+        else if (step.action && step.action !== 'done' && step.attempt === 1 && !step.retried && numeric(elapsedMs)) {
           rows.push({
-            type, cause, time: step.time, elapsedMs, sessionMs: step.sessionMs, modelMs: step.modelMs,
+            type, cause, measurement: step.requestId && !step.inferredRequest && step.phase === 'action' ? 'request' : 'estimated',
+            time: step.time, elapsedMs, sessionMs: step.sessionMs, modelMs: step.modelMs,
             backend: step.backend, model: step.model, usageUnit: step.usageUnit ?? null, hasRawUsage: Boolean(step.hasRawUsage),
             affectedByUnitMismatch: Boolean(step.affectedByUnitMismatch), ...step.turn,
           });
         } else excluded++;
       }
-      if (step.preamble) turns = 0;
-      if (turns !== null) turns += estimatedModelTurns(step);
+      if (step.preamble) {
+        turns = 0;
+        sessionSeen = true;
+      }
+      if (turns !== null) turns += Math.max(estimatedModelTurns(step), step.attempts?.size || 0);
       previous = step;
     }
     if (conversation) carriedTurns.set(conversation, turns);
@@ -160,51 +187,70 @@ export async function summarize(lines, { since = -Infinity, cumulativeUsage = fa
   const units = new Set(usageRows.map((row) => row.usageUnit ?? null));
   const mixedUsage = units.size > 1;
   const unverifiedUsage = usageRows.some((row) => row.usageUnit !== expectedUnit || row.affectedByUnitMismatch);
-  const groups = Object.fromEntries(['first', 'reanchor', 'reuse'].map((type) => {
-    const selected = rows.filter((row) => row.type === type);
-    return [type, { steps: selected.length, ...Object.fromEntries(['elapsedMs', 'sessionMs', 'modelMs', 'tokens', 'inputTokens', 'cacheReadTokens'].map((key) => [key, statistics(selected.map((row) => row[key]))])) }];
+  const groupRows = (selectedRows) => Object.fromEntries(['first', 'reanchor', 'reuse'].map((type) => {
+    const selected = selectedRows.filter((row) => row.type === type);
+    return [type, {
+      steps: selected.length, estimatedSteps: selected.filter((row) => row.measurement === 'estimated').length,
+      ...Object.fromEntries(['elapsedMs', 'sessionMs', 'modelMs', 'tokens', 'inputTokens', 'cacheReadTokens'].map((key) => [key, statistics(selected.map((row) => row[key]))])),
+    }];
+  }));
+  const groups = groupRows(rows);
+  const measurementGroups = Object.fromEntries(['request', 'estimated'].map((measurement) => {
+    const selected = rows.filter((row) => row.measurement === measurement);
+    return [measurement, selected.length === rows.length ? groups : groupRows(selected)];
   }));
   const groupedUsage = new Map();
   for (const row of rows) {
-    const key = JSON.stringify([row.backend, row.model, row.type]);
-    if (!groupedUsage.has(key)) groupedUsage.set(key, { backend: row.backend, model: row.model, type: row.type, rows: [] });
+    const key = JSON.stringify([row.backend, row.model, row.type, row.measurement]);
+    if (!groupedUsage.has(key)) groupedUsage.set(key, { backend: row.backend, model: row.model, type: row.type, measurement: row.measurement, rows: [] });
     groupedUsage.get(key).rows.push(row);
   }
   const backendGroups = [...groupedUsage.values()]
-    .map(({ backend, model, type, rows: selected }) => ({
-      backend, model, type, steps: selected.length,
+    .map(({ backend, model, type, measurement, rows: selected }) => ({
+      backend, model, type, measurement, steps: selected.length,
       ...Object.fromEntries(usageMetricKeys.map((key) => [key, statistics(selected.map((row) => row[key]))])),
     }))
-    .sort((a, b) => `${a.backend ?? ''}\0${a.model ?? ''}\0${a.type}`.localeCompare(`${b.backend ?? ''}\0${b.model ?? ''}\0${b.type}`));
+    .sort((a, b) => `${a.backend ?? ''}\0${a.model ?? ''}\0${a.type}\0${a.measurement}`.localeCompare(`${b.backend ?? ''}\0${b.model ?? ''}\0${b.type}\0${b.measurement}`));
   const causes = {};
   for (const row of rows) if (row.cause) causes[row.cause] = (causes[row.cause] || 0) + 1;
   const totalMs = rows.reduce((sum, row) => sum + row.elapsedMs, 0);
   const fresh = rows.filter((row) => row.type !== 'reuse');
   const freshMs = fresh.reduce((sum, row) => sum + row.elapsedMs, 0);
-  const reanchorMedian = groups.reanchor.elapsedMs.median;
-  const reuseMedian = groups.reuse.elapsedMs.median;
+  const estimatedSteps = rows.filter((row) => row.measurement === 'estimated').length;
+  const comparisonMeasurement = rows.length > estimatedSteps ? 'request' : 'estimated';
+  const comparison = measurementGroups[comparisonMeasurement];
+  const reanchorMedian = comparison.reanchor.elapsedMs.median;
+  const reuseMedian = comparison.reuse.elapsedMs.median;
   const medianGapMs = reanchorMedian === null || reuseMedian === null ? null : reanchorMedian - reuseMedian;
   const times = rows.map((row) => row.time);
   const period = times.length ? { start: new Date(Math.min(...times)).toISOString(), end: new Date(Math.max(...times)).toISOString() } : null;
-  return { groups, backendGroups, causes, excluded, malformed, totalMs, freshMs, freshSteps: fresh.length, steps: rows.length, period, medianGapMs, usageMode: cumulativeUsage ? 'cumulative' : 'per-turn', mixedUsage, unverifiedUsage };
+  return { groups, measurementGroups, backendGroups, causes, excluded, otherQueries, malformed, totalMs, freshMs, freshSteps: fresh.length, steps: rows.length, estimatedSteps, period, medianGapMs, comparisonMeasurement, usageMode: cumulativeUsage ? 'cumulative' : 'per-turn', mixedUsage, unverifiedUsage };
 }
 
 export function formatSummary(summary) {
   const lines = [
-    '첫 시도 성공, done 제외. 시간 단위 ms. 각 지표: n / 중앙값 / p90 / 평균',
-    '종류\t스텝\t관찰→액션\tsessionMs\tmodelMs',
+    '액션 질의의 첫 시도 성공, done 제외. 계획·결과 보정 질의는 세션 문맥만 반영합니다. 시간 단위 ms. 각 지표: n / 중앙값 / p90 / 평균',
+    '종류\t스텝\t관찰→액션\tsessionMs\tmodelMs\t집계 근거',
   ];
   const format = (s) => [s.n, s.median, s.p90, s.mean].map((v) => v === null ? 'N/A' : Number(v.toFixed(1))).join(' / ');
   lines.unshift(`측정 기간(집계 대상 액션, UTC): ${summary.period ? `${summary.period.start} ~ ${summary.period.end}` : 'N/A'}`);
-  for (const [type, group] of Object.entries(summary.groups)) lines.push([type, group.steps, ...['elapsedMs', 'sessionMs', 'modelMs'].map((key) => format(group[key]))].join('\t'));
-  lines.push('백엔드·모델별 토큰 (각 지표: n / 중앙값 / p90 / 평균)', '백엔드\t모델\t종류\t스텝\t미캐시 입력\t캐시 읽기\t캐시 쓰기\t전체 입력\t출력\t사고\t전체 토큰');
+  const measurementLabel = (measurement) => measurement === 'request' ? 'requestId·action 단계 확인' : '추정 (요청 ID 또는 단계 미확인)';
+  for (const [measurement, groups] of Object.entries(summary.measurementGroups)) {
+    if (!Object.values(groups).some((group) => group.steps) && summary.steps) continue;
+    for (const [type, group] of Object.entries(groups)) {
+      lines.push([type, group.steps, ...['elapsedMs', 'sessionMs', 'modelMs'].map((key) => format(group[key])), measurementLabel(measurement)].join('\t'));
+    }
+  }
+  lines.push('백엔드·모델별 토큰 (각 지표: n / 중앙값 / p90 / 평균)', '백엔드\t모델\t종류\t스텝\t미캐시 입력\t캐시 읽기\t캐시 쓰기\t전체 입력\t출력\t사고\t전체 토큰\t집계 근거');
   for (const group of summary.backendGroups) {
     lines.push([
       group.backend ?? 'N/A', group.model ?? 'N/A', group.type, group.steps,
-      ...usageMetricKeys.map((key) => format(group[key])),
+      ...usageMetricKeys.map((key) => format(group[key])), measurementLabel(group.measurement),
     ].join('\t'));
   }
   lines.push(`새 세션: ${summary.freshSteps}/${summary.steps} 스텝, 지연 합 ${summary.freshMs}/${summary.totalMs}ms (${summary.totalMs ? (100 * summary.freshMs / summary.totalMs).toFixed(1) : 'N/A'}%)`, `재앵커링 원인: ${JSON.stringify(summary.causes)}`, `제외 스텝: ${summary.excluded}, 잘못된 JSON 줄: ${summary.malformed}`, '원인은 직전 액션과 관측된 세션 턴 수로 추정합니다. 출처 변경은 기존 로그의 메타데이터만으로 확정할 수 없습니다.');
+  lines.push(`요청·단계 확인 표본: ${summary.steps - summary.estimatedSteps}, 추정 표본: ${summary.estimatedSteps}. 위 지연 합계에는 추정 표본도 포함합니다.`, `액션 통계에서 분리한 응답: 계획 ${summary.otherQueries.plan}, 결과 보정 ${summary.otherQueries.correction}.`);
+  if (summary.estimatedSteps) lines.push('요청 ID가 없는 기록은 같은 runId·step의 진행 중인 질의가 하나일 때만 그 질의에 연결하고 추정으로 표시합니다. 연결할 질의가 없으면 기존 runId·step 묶음을 추정 표본으로 쓰며, 단계가 없는 기록은 계획·액션을 구분할 수 없습니다. 추정 표본은 확인된 액션 표본과 표를 나누고 중앙값 비교에도 섞지 않습니다.');
   lines.push(summary.usageMode === 'cumulative'
     ? '토큰: usageUnit이 cumulative인 누적 usage를 턴 증가분으로 환산했습니다. 사고 토큰은 reasoning 기록도 usage도 없는 턴을 직전 누적값과 같다고 보며, usageUnit이 없는 기존 로그는 단위를 확인할 수 없어 N/A로 처리합니다.'
     : '토큰: usageUnit이 per-turn인 턴 증가분으로 기록된 값입니다. cumulative 단위 로그는 --cumulative-usage를 붙이세요(usageUnit이 없는 기존 로그는 N/A로 처리).');
@@ -212,6 +258,7 @@ export function formatSummary(summary) {
     lines.push('경고: 단위가 불일치하거나 확인되지 않은 구간의 토큰 열은 미확인(N/A)으로 표시했습니다.');
   }
   lines.push('토큰 통계는 백엔드와 모델별로 나눕니다. 이전 로그처럼 해당 정보가 없으면 N/A로 묶습니다.');
+  lines.push(`중앙값 비교 근거: ${measurementLabel(summary.comparisonMeasurement)}`);
   lines.push(summary.medianGapMs === null
     ? '재측정 판단: 표본 부족 (재앵커링과 재사용 표본이 모두 필요합니다).'
     : `재앵커링−재사용 중앙값 차이: ${summary.medianGapMs.toFixed(1)}ms, 20초 기준 ${summary.medianGapMs >= 20000 ? '이상' : '미만'}. 버전과 설정이 같은 최신 로그인지 확인한 뒤 비교하세요.`);
