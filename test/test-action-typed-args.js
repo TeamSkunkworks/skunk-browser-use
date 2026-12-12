@@ -154,6 +154,13 @@ test('the first complete action is found in prose, fences, nested brackets and s
   assert.deepEqual(messages, ['hi', 'hi', 'hi', 'hi', '```hi```']);
 });
 
+test('done with an object message and no reason does not copy the object into reason', () => {
+  const action = extractAndValidateAction(JSON.stringify({ action: 'done', message: { title: '뉴스' } }));
+  assert.deepEqual(action.message, { title: '뉴스' });
+  assert.equal(typeof action.reason, 'string');
+  assert.equal(action.reason, 'Perform done');
+});
+
 
 test('unclosed JSON candidates are bounded', () => {
   assert.throws(() => extractAndValidateAction('['.repeat(100000)));

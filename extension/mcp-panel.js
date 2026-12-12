@@ -383,13 +383,23 @@ export function formatObservation(snapshot) {
   };
 }
 
+function runResultText(value) {
+  if (typeof value === 'string') return value;
+  if (!value) return '';
+  try {
+    return JSON.stringify(value) || '';
+  } catch {
+    return '';
+  }
+}
+
 export function formatRunResult(reply) {
   const metrics = reply?.metrics || {};
   const ok = Boolean(reply?.ok);
   const result = {
     ok,
     outcome: typeof reply?.outcome === 'string' && reply.outcome ? reply.outcome : ok ? 'done' : 'error',
-    text: reply?.text || '',
+    text: runResultText(reply?.text),
     steps: Number(metrics.steps) || 0,
     durationMs: Number(metrics.durationMs) || 0,
     totalTokens: Number(metrics.totalTokens) || 0,
