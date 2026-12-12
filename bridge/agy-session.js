@@ -1035,7 +1035,7 @@ export class AgySession extends AgentSession {
         const usage = this.readTurnUsage(event);
         const entry = this.discardedUsageQueue.shift();
         if (usage) {
-          this.onDiscardedUsage?.(usage, entry?.runId ?? this.runId, entry?.step ?? null);
+          this.onDiscardedUsage?.(usage, entry?.runId ?? this.runId, entry?.step ?? null, entry?.queryId ?? null);
         }
       } else {
         const waiter = this.dead
@@ -1104,6 +1104,7 @@ export class AgySession extends AgentSession {
             this.discardedUsageQueue.push({
               runId: meta?.runId ?? this.runId,
               step: Number.isInteger(meta?.step) ? meta.step : null,
+              queryId: typeof meta?.requestId === 'string' && meta.requestId ? meta.requestId : null,
             });
           }
           reject(err);

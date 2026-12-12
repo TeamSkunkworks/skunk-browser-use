@@ -1087,14 +1087,16 @@ async function askSessionAttempts(ws, msg, signal, totals) {
 
 function attachDiscardedUsageHandler(ws, session) {
   if (!session || session.onDiscardedUsage) return;
-  session.onDiscardedUsage = (lateUsage, lateRunId, lateStep) => {
+  session.onDiscardedUsage = (lateUsage, lateRunId, lateStep, lateQueryId) => {
     const targetRunId = lateRunId || session.runId || '';
     const targetStep = Number.isInteger(lateStep) && lateStep > 0 ? lateStep : null;
+    const targetQueryId = typeof lateQueryId === 'string' && lateQueryId ? lateQueryId : null;
     console.log(summarizeTurnMetrics(targetStep, lateUsage, { queueMs: 0, sessionMs: 0, modelMs: 0 }));
     devLog('late usage recorded', '', {
       kind: 'usage.late',
       runId: targetRunId,
       step: targetStep,
+      queryId: targetQueryId,
       usage: lateUsage,
       toConsole: false,
     });
@@ -1103,6 +1105,7 @@ function attachDiscardedUsageHandler(ws, session) {
         type: 'late_usage',
         runId: targetRunId,
         step: targetStep,
+        queryId: targetQueryId,
         usage: lateUsage,
       }));
     }

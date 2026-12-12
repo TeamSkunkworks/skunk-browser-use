@@ -370,7 +370,7 @@ export class BridgeClient {
           id,
           ...buildQueryActionPayload(params),
         }));
-        onSent?.();
+        onSent?.(id);
       } catch (err) {
         finish(reject, err);
       }

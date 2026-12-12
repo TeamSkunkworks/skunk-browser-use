@@ -244,3 +244,31 @@ test('AgentLoop.recordLateUsage attributes late usage to original step even when
   assert.equal(emitted.length, 1);
   assert.equal(emitted[0].totals.totalTokens, 160);
 });
+
+test('AgentLoop.recordLateUsage updates tracked query response so pauseAfterQuery resumes without unmetered prompt', async () => {
+  let confirmCalls = 0;
+  const loop = new AgentLoop({
+    maxTokens: 1000,
+    onConfirmUnmetered: async () => {
+      confirmCalls += 1;
+      return false;
+    },
+  });
+  loop.currentStep = 2;
+  loop.stepMetric = { step: 2, usage: null, queueMs: 0, sessionMs: 0, modelMs: 0, toolMs: 0 };
+  loop.stepMetrics = [loop.stepMetric];
+
+  const query = loop.trackQueryAbort(new AbortController().signal);
+  query.options.onSent('req_late_1');
+  query.options.onAbortedResult({ usage: { inputTokens: 10, incomplete: true } });
+
+  loop.enterPause = async () => {
+    loop.recordLateUsage({ totalTokens: 55 }, 2, 'req_late_1');
+  };
+
+  const unavailable = await loop.pauseAfterQuery(null, query);
+  assert.equal(unavailable, '');
+  assert.equal(confirmCalls, 0);
+  assert.equal(loop.queryTokenTotal(query.response), 55);
+  assert.equal(loop.totalTokens, 55);
+});
