@@ -46,6 +46,9 @@ class RunStoppedError extends Error {
   }
 }
 
+const MAX_STABLE_DISCARDED_OBSERVATIONS = 10;
+const STABLE_DOCUMENT_POLLS = 10;
+
 const READ_ONLY_SCOPE_ERROR = '읽기 전용 범위에서는 이 동작을 실행할 수 없습니다.';
 const READ_RESULT_ACTIONS = new Set(['read', 'extract_table', 'get_read_result']);
 
@@ -730,6 +733,8 @@ export class AgentLoop {
     this.riskyState = createRiskyState({ allowedHosts: this.allowedHosts });
     this.initialOriginRecorded = false;
     this.panelShotWaitMs = panelShotWaitMs;
+    this.stableDocumentWaitMs = 5000;
+    this.stableDocumentPollMs = 50;
     this.runAttachments = [];
     this.attachmentConnectionGeneration = null;
 
@@ -1080,6 +1085,30 @@ export class AgentLoop {
   async observationDocumentMatches(document) {
     const current = await this.observationDocument();
     return current?.id === document.id && originKeyOf(current.url) === originKeyOf(document.url);
+  }
+
+  async waitForStableObservationDocument() {
+    if (typeof this.cdpController.readMainDocument !== 'function') return null;
+    const signal = this.abortController?.signal;
+    const deadline = Date.now() + this.stableDocumentWaitMs;
+    let previous = await this.observationDocument();
+    let consecutive = previous?.id ? 1 : 0;
+    while (Date.now() < deadline) {
+      if (this.isStopped || this.pauseRequested) return null;
+      this.assertRunTimeRemaining(signal);
+      await new Promise((resolve) => setTimeout(resolve, this.stableDocumentPollMs));
+      if (this.isStopped || this.pauseRequested) return null;
+      this.assertRunTimeRemaining(signal);
+      const current = await this.observationDocument();
+      if (current?.id && current.id === previous?.id && originKeyOf(current.url) === originKeyOf(previous.url)) {
+        consecutive += 1;
+        if (consecutive >= STABLE_DOCUMENT_POLLS) return current;
+      } else {
+        previous = current;
+        consecutive = current?.id ? 1 : 0;
+      }
+    }
+    return null;
   }
 
   async deferDebugger(tabId) {
@@ -1642,6 +1671,7 @@ export class AgentLoop {
     this.replayInputValues = [];
     this.replayRecordingInvalid = Boolean(resume);
     let discardedObservations = 0;
+    let stabilizedDiscardedObservations = 0;
     let debuggerRelease;
     try {
       if (this.isScheduled && this.closeTabsOnSuccess) {
@@ -1802,12 +1832,20 @@ export class AgentLoop {
         this.assertRunTimeRemaining();
         if (!documentMatches) {
           this.cdpController.clearModelShot?.(this.targetTabId);
-          if (++discardedObservations >= 3) throw new Error('관찰 중 문서가 계속 바뀌어 작업을 중지했습니다.');
+          const stableDocument = await this.waitForStableObservationDocument();
+          if (this.isStopped) break;
+          if (!this.pauseRequested) {
+            if (stableDocument) {
+              if (++stabilizedDiscardedObservations >= MAX_STABLE_DISCARDED_OBSERVATIONS) throw new Error('관찰 중 문서가 계속 바뀌어 작업을 중지했습니다.');
+            } else if (++discardedObservations >= 3) throw new Error('관찰 중 문서가 계속 바뀌어 작업을 중지했습니다.');
+          }
           this.restoreStepState(stepBackup);
           continue;
         }
         const previousDiscardedObservations = discardedObservations;
         discardedObservations = 0;
+        const previousStabilizedDiscardedObservations = stabilizedDiscardedObservations;
+        stabilizedDiscardedObservations = 0;
 
         snapshot = this.secretVault.redact(snapshot);
         const observedScopeError = this.goalTabError({ id: this.targetTabId, url: snapshot.url });
@@ -1972,11 +2010,21 @@ export class AgentLoop {
         });
         if (document && !(await this.observationDocumentMatches(document))) {
           this.cdpController.clearModelShot?.(this.targetTabId);
-          discardedObservations = previousDiscardedObservations + 1;
-          if (discardedObservations >= 3) throw new Error('관찰 중 문서가 계속 바뀌어 작업을 중지했습니다.');
+          const stableDocument = await this.waitForStableObservationDocument();
+          if (this.isStopped) break;
+          if (!this.pauseRequested) {
+            if (stableDocument) {
+              stabilizedDiscardedObservations = previousStabilizedDiscardedObservations + 1;
+              if (stabilizedDiscardedObservations >= MAX_STABLE_DISCARDED_OBSERVATIONS) throw new Error('관찰 중 문서가 계속 바뀌어 작업을 중지했습니다.');
+            } else {
+              discardedObservations = previousDiscardedObservations + 1;
+              if (discardedObservations >= 3) throw new Error('관찰 중 문서가 계속 바뀌어 작업을 중지했습니다.');
+            }
+          }
           this.restoreStepState(stepBackup);
           continue;
         }
+        stabilizedDiscardedObservations = 0;
         if (this.isStopped) break;
         if (this.pauseRequested) {
           this.restoreStepState(stepBackup);
