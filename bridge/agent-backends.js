@@ -57,11 +57,14 @@ export async function getAgentStatus(backend, { force = false } = {}) {
     }),
   };
   activeStatusChecks.add(check);
-  Promise.allSettled([check.done, scope.waitForExits()]).then(([doneResult, exitResult]) => {
-    if (doneResult.status === 'fulfilled' && exitResult.status === 'fulfilled') {
-      activeStatusChecks.delete(check);
-    }
-  });
+  check.done
+    .finally(() => scope.waitForExits())
+    .then(
+      () => {
+        activeStatusChecks.delete(check);
+      },
+      () => {},
+    );
   statusCache.set(backend, entry);
   return entry.promise;
 }

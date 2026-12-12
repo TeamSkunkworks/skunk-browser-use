@@ -10,7 +10,6 @@ import test from 'node:test';
 import { closeAgentStatusChecks, getAgentStatus, isAgentStatusShuttingDown } from '../bridge/agent-backends.js';
 import { createAgentProcessScope } from '../bridge/agent-process.js';
 import { cliGroupCleanup } from '../bridge/cli-process-group.js';
-import { shutdownBridge } from '../bridge/server.js';
 
 function isPidAlive(pid) {
   try {
@@ -244,6 +243,72 @@ test('closeAgentStatusChecks waits for in-flight grok transport cleanup', { skip
       encoding: 'utf8',
       timeout: 10000,
       env: { ...process.env, GROK_PATH: cliPath },
+    });
+    assert.ifError(child.error);
+    assert.equal(child.status, 0, child.stderr);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('closeAgentStatusChecks waits for process group cleanup of later sequential status commands', { skip: process.platform === 'win32' }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'issue-1534-seq-'));
+  const pidFile = path.join(dir, 'child-pid.txt');
+  const workerPath = path.join(dir, 'worker.mjs');
+  fs.writeFileSync(
+    workerPath,
+    `
+      import { spawn } from 'node:child_process';
+      import fs from 'node:fs';
+
+      if (process.argv[2] === 'auth' && process.argv[3] === 'status') {
+        console.log(JSON.stringify({ loggedIn: true, email: 'test@example.com' }));
+        process.exit(0);
+      }
+
+      const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+        stdio: 'ignore',
+      });
+      fs.writeFileSync(${JSON.stringify(pidFile)}, String(child.pid));
+      console.log('2.1.169 (Claude Code)');
+      process.exit(0);
+    `,
+  );
+  const cliPath = process.platform === 'win32'
+    ? path.join(dir, 'claude.cmd')
+    : path.join(dir, 'claude');
+  if (process.platform === 'win32') {
+    fs.writeFileSync(cliPath, `@echo off\r\n"${process.execPath}" "${workerPath}" %*\r\n`);
+  } else {
+    fs.writeFileSync(cliPath, `#!/bin/sh\nexec "${process.execPath}" "${workerPath}" "$@"\n`);
+    fs.chmodSync(cliPath, 0o755);
+  }
+  try {
+    const script = `
+      import assert from 'node:assert/strict';
+      import fs from 'node:fs';
+      import { closeAgentStatusChecks, getAgentStatus } from ${JSON.stringify(new URL('../bridge/agent-backends.js', import.meta.url).href)};
+
+      function isPidAlive(pid) {
+        try {
+          process.kill(pid, 0);
+          return true;
+        } catch (err) {
+          return err?.code === 'EPERM';
+        }
+      }
+
+      const status = await getAgentStatus('claude', { force: true });
+      assert.equal(status.loggedIn, true, JSON.stringify(status));
+      const childPid = Number(fs.readFileSync(${JSON.stringify(pidFile)}, 'utf8').trim());
+      assert.ok(Number.isInteger(childPid) && childPid > 0);
+      await closeAgentStatusChecks();
+      assert.equal(isPidAlive(childPid), false);
+    `;
+    const child = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+      encoding: 'utf8',
+      timeout: 10000,
+      env: { ...process.env, CLAUDE_PATH: cliPath, PATH: `${dir}${path.delimiter}${process.env.PATH || ''}` },
     });
     assert.ifError(child.error);
     assert.equal(child.status, 0, child.stderr);
