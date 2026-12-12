@@ -1,0 +1,291 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import {
+  appendBoundedText,
+  createBoundedLineReader,
+  createReasoningBuffer,
+  REASONING_TURN_LIMIT,
+  STREAM_LINE_LIMIT,
+} from '../bridge/cli-output-limits.js';
+import { runAgentProcess } from '../bridge/agent-process.js';
+import { checkAgyStatus } from '../bridge/agy-client.js';
+import { AgySession } from '../bridge/agy-session.js';
+import { codexBackend } from '../bridge/codex-backend.js';
+import { claudeBackend } from '../bridge/claude-backend.js';
+
+function makeNodeCli(scriptBody) {
+  return {
+    path: process.execPath,
+    env: process.env,
+    spawn(args, options = {}) {
+      return spawn(process.execPath, ['-e', scriptBody, '--', ...args], {
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true,
+        ...options,
+      });
+    },
+  };
+}
+
+function writeFakeAgyScript(dir, nodeCode) {
+  const jsPath = path.join(dir, 'fake-agy.mjs');
+  fs.writeFileSync(jsPath, nodeCode, 'utf8');
+  if (process.platform === 'win32') {
+    const cmdPath = path.join(dir, 'fake-agy.cmd');
+    fs.writeFileSync(cmdPath, `@echo off\r\n"${process.execPath}" "${jsPath}" %*\r\n`, 'utf8');
+    return cmdPath;
+  }
+  const shPath = path.join(dir, 'fake-agy.sh');
+  fs.writeFileSync(shPath, `#!/bin/sh\nexec "${process.execPath}" "${jsPath}" "$@"\n`, { mode: 0o755 });
+  return shPath;
+}
+
+test('createBoundedLineReader decodes split UTF-8 and CRLF chunks and enforces line limit', () => {
+  const lines = [];
+  let exceeded = 0;
+  const reader = createBoundedLineReader({
+    maxLineLength: 64,
+    onLine: (line) => lines.push(line),
+    onLimitExceeded: () => { exceeded += 1; },
+  });
+
+  const payload = Buffer.from('{"text":"안녕하세요🚀"}\r\n{"text":"두번째"}\n', 'utf8');
+  for (let i = 0; i < payload.length; i += 2) {
+    reader.push(payload.subarray(i, i + 2));
+  }
+  reader.end();
+
+  assert.equal(exceeded, 0);
+  assert.deepEqual(lines, ['{"text":"안녕하세요🚀"}', '{"text":"두번째"}']);
+
+  const limitedLines = [];
+  let limitedExceeded = 0;
+  const limitedReader = createBoundedLineReader({
+    maxLineLength: 16,
+    onLine: (line) => limitedLines.push(line),
+    onLimitExceeded: () => { limitedExceeded += 1; },
+  });
+  limitedReader.push(Buffer.from('a'.repeat(10), 'utf8'));
+  limitedReader.push(Buffer.from('b'.repeat(10), 'utf8'));
+  limitedReader.push(Buffer.from('\n{"ok":true}\n', 'utf8'));
+  limitedReader.end();
+
+  assert.equal(limitedExceeded, 1);
+  assert.deepEqual(limitedLines, []);
+});
+
+test('createReasoningBuffer and appendBoundedText cap accumulated text', () => {
+  const buffer = createReasoningBuffer(20);
+  buffer.push('first-thought');
+  buffer.push('second-thought');
+  buffer.push('third-thought');
+  const flushed = buffer.flush();
+  assert.ok(flushed.length <= 20);
+  assert.ok(flushed.startsWith('first-thought\n'));
+  assert.equal(buffer.flush(), '');
+
+  let text = '';
+  for (let i = 0; i < 10; i += 1) {
+    text = appendBoundedText(text, '1234567890', 25);
+  }
+  assert.equal(text.length, 25);
+});
+
+test('runAgentProcess fails on oversized stream line and preserves split UTF-8 records', async () => {
+  const splitUtf8Cli = makeNodeCli(`
+    const chunks = [
+      Buffer.from('{"text":"한글', 'utf8'),
+      Buffer.from('테스트', 'utf8'),
+    ];
+    const emoji = Buffer.from('🚀"}\\n', 'utf8');
+    process.stdout.write(chunks[0]);
+    setTimeout(() => {
+      process.stdout.write(Buffer.concat([chunks[1], emoji.subarray(0, 2)]));
+      setTimeout(() => {
+        process.stdout.write(emoji.subarray(2));
+      }, 10);
+    }, 10);
+  `);
+  const received = [];
+  const okResult = await runAgentProcess(splitUtf8Cli, [], {
+    input: '',
+    onLine: (line) => received.push(line),
+  });
+  assert.equal(okResult.code, 0);
+  assert.deepEqual(received, ['{"text":"한글테스트🚀"}']);
+
+  const oversizedCli = makeNodeCli(`
+    process.stdout.write('x'.repeat(2048));
+    setTimeout(() => process.exit(0), 5000);
+  `);
+  await assert.rejects(
+    () => runAgentProcess(oversizedCli, [], {
+      input: '',
+      maxLineLength: 512,
+      onLine: () => {},
+    }),
+    (err) => err?.code === 'lineLimitExceeded',
+  );
+
+  const noisyStderrCli = makeNodeCli(`
+    for (let i = 0; i < 200; i += 1) {
+      process.stderr.write('diagnostic-line-' + i + '-' + 'z'.repeat(100) + '\\n');
+    }
+    process.exit(1);
+  `);
+  const noisyResult = await runAgentProcess(noisyStderrCli, [], {
+    input: '',
+    onLine: () => {},
+  });
+  assert.equal(noisyResult.code, 1);
+  assert.ok(noisyResult.stderr.length <= 4096);
+});
+
+test('checkAgyStatus bounds large diagnostic output to a concise summary', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-status-limit-'));
+  const previousAgyPath = process.env.AGY_PATH;
+  try {
+    const fakeAgy = writeFakeAgyScript(dir, `
+      process.stderr.write('Please run agy login: not logged in\\n');
+      for (let i = 0; i < 400; i += 1) {
+        process.stderr.write('verbose-diagnostic-' + i + '-' + 'e'.repeat(500) + '\\n');
+        process.stdout.write('verbose-stdout-' + i + '-' + 'o'.repeat(500) + '\\n');
+      }
+      process.exit(1);
+    `);
+    process.env.AGY_PATH = fakeAgy;
+    const status = await checkAgyStatus({ timeoutMs: 10000, outputLimit: 4096 });
+    assert.equal(status.installed, true);
+    assert.equal(status.loggedIn, false);
+    assert.equal(status.reason, 'notLoggedIn');
+    assert.ok(status.error.includes('Please run agy login: not logged in'));
+    assert.ok(status.error.length < 400);
+  } finally {
+    if (previousAgyPath === undefined) delete process.env.AGY_PATH;
+    else process.env.AGY_PATH = previousAgyPath;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('AgySession enforces stream line limit, caps per-turn reasoning, and decodes split UTF-8', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-session-limit-'));
+  try {
+    const okAgy = writeFakeAgyScript(dir, `
+      process.stdin.setEncoding('utf8');
+      let buf = '';
+      process.stdin.on('data', (chunk) => {
+        buf += chunk;
+        if (!buf.includes('\\n')) return;
+        buf = '';
+        for (let i = 0; i < 40; i += 1) {
+          process.stdout.write(JSON.stringify({ event: 'thought', text: 'step-' + i + '-' + 'r'.repeat(60) }) + '\\n');
+        }
+        const resultBuf = Buffer.from(JSON.stringify({ event: 'result', result: { text: '완료🎉' } }) + '\\n', 'utf8');
+        process.stdout.write(resultBuf.subarray(0, 35));
+        setTimeout(() => process.stdout.write(resultBuf.subarray(35)), 10);
+      });
+    `);
+    const session = new AgySession({
+      agyPath: okAgy,
+      maxLineLength: STREAM_LINE_LIMIT,
+      maxReasoningLength: 256,
+    });
+    await session.start();
+    try {
+      const result = await session.sendTurn([{ kind: 'message', text: 'hello' }]);
+      assert.equal(result.result.text, '완료🎉');
+      assert.ok(result.reasoning.length <= 256);
+    } finally {
+      await session.close();
+    }
+
+    const hugeLineAgy = writeFakeAgyScript(dir, `
+      process.stdin.setEncoding('utf8');
+      process.stdin.on('data', () => {
+        process.stdout.write('{"event":"result","pad":"' + 'x'.repeat(2048) + '"}\\n');
+      });
+    `);
+    const limitedSession = new AgySession({
+      agyPath: hugeLineAgy,
+      maxLineLength: 256,
+    });
+    await limitedSession.start();
+    try {
+      await assert.rejects(
+        () => limitedSession.sendTurn([{ kind: 'message', text: 'hello' }]),
+        (err) => err?.code === 'AGY_STREAM_LINE_LIMIT',
+      );
+    } finally {
+      await limitedSession.close();
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('codexBackend and claudeBackend cap per-turn reasoning accumulation', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'backend-reasoning-limit-'));
+  try {
+    const codexCli = makeNodeCli(`
+      process.stdin.resume();
+      process.stdin.on('end', () => {
+        console.log(JSON.stringify({ type: 'thread.started', thread_id: '11111111-1111-4111-8111-111111111111' }));
+        console.log(JSON.stringify({ type: 'turn.started' }));
+        for (let i = 0; i < 80; i += 1) {
+          console.log(JSON.stringify({ type: 'item.completed', item: { type: 'reasoning', text: 'c'.repeat(2000) } }));
+        }
+        console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: '정상응답' } }));
+        console.log(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 10, output_tokens: 5 } }));
+      });
+    `);
+    const codexTransport = codexBackend.createTransport({ cli: codexCli, cwd: dir });
+    try {
+      const response = await codexTransport.request('test', { planOnly: true });
+      assert.equal(response.text, '정상응답');
+      assert.equal(response.reasoning.length, REASONING_TURN_LIMIT);
+    } finally {
+      await codexTransport.close();
+    }
+
+    const claudeCli = makeNodeCli(`
+      process.stdin.resume();
+      process.stdin.on('end', () => {
+        console.log(JSON.stringify({
+          type: 'system',
+          subtype: 'init',
+          session_id: '22222222-2222-4222-8222-222222222222',
+          tools: [],
+          mcp_servers: [],
+        }));
+        for (let i = 0; i < 80; i += 1) {
+          console.log(JSON.stringify({
+            type: 'assistant',
+            message: { content: [{ type: 'thinking', thinking: 't'.repeat(2000) }] },
+          }));
+        }
+        console.log(JSON.stringify({
+          type: 'result',
+          subtype: 'success',
+          is_error: false,
+          session_id: '22222222-2222-4222-8222-222222222222',
+          result: '정상응답',
+          usage: { input_tokens: 10, output_tokens: 5 },
+        }));
+      });
+    `);
+    const claudeTransport = claudeBackend.createTransport({ cli: claudeCli, cwd: dir });
+    try {
+      const response = await claudeTransport.request('test');
+      assert.equal(response.text, '정상응답');
+      assert.equal(response.reasoning.length, REASONING_TURN_LIMIT);
+    } finally {
+      await claudeTransport.close();
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -15,6 +15,7 @@ import { formatResultSchemaInstruction } from '../extension/agent/result-schema.
 import { latinSkeletonStrings, latinSkeletons } from '../extension/agent/confusables.js';
 import { mcpGoalActionTypeError } from '../extension/mcp-policy.js';
 import { spawnCliProcess, stopCliGroup } from './cli-process-group.js';
+import { appendBoundedText, STATUS_DIAGNOSTIC_LIMIT } from './cli-output-limits.js';
 
 const ALLOWED_ACTIONS = new Set([
   'snapshot',
@@ -499,7 +500,7 @@ function failedAgyStatus({ installed, reason, error }) {
   return { installed, loggedIn: false, error, reason, availableModels: [] };
 }
 
-export async function checkAgyStatus({ timeoutMs = AGY_STATUS_TIMEOUT_MS } = {}) {
+export async function checkAgyStatus({ timeoutMs = AGY_STATUS_TIMEOUT_MS, outputLimit = STATUS_DIAGNOSTIC_LIMIT } = {}) {
   const agyPath = findAgyPath();
 
   return new Promise((resolve) => {
@@ -545,8 +546,8 @@ export async function checkAgyStatus({ timeoutMs = AGY_STATUS_TIMEOUT_MS } = {})
     }, timeoutMs);
 
     child.stdin?.on('error', () => {});
-    child.stdout.on('data', (d) => { output += stdoutDecoder.write(d); });
-    child.stderr.on('data', (d) => { errorOutput += stderrDecoder.write(d); });
+    child.stdout.on('data', (d) => { output = appendBoundedText(output, stdoutDecoder.write(d), outputLimit); });
+    child.stderr.on('data', (d) => { errorOutput = appendBoundedText(errorOutput, stderrDecoder.write(d), outputLimit); });
 
     child.on('error', (err) => {
       if (stopping) return;
@@ -559,8 +560,8 @@ export async function checkAgyStatus({ timeoutMs = AGY_STATUS_TIMEOUT_MS } = {})
 
     child.on('close', (code) => {
       if (settled || stopping) return;
-      output += stdoutDecoder.end();
-      errorOutput += stderrDecoder.end();
+      output = appendBoundedText(output, stdoutDecoder.end(), outputLimit);
+      errorOutput = appendBoundedText(errorOutput, stderrDecoder.end(), outputLimit);
       const models = code === 0 ? parseAvailableModels(output) : [];
       if (models.length > 0) {
         cachedAvailableModels = models;
