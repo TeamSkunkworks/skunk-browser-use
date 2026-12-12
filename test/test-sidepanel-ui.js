@@ -4423,7 +4423,7 @@ run('언어: 저장된 uiLocale이 en이면 패널을 영어로 그린다', () =
     assert.strictEqual(await page.getAttribute('#promptInput', 'placeholder'), 'Ask for anything  ·  / for shortcuts');
     assert.strictEqual(await page.getAttribute('#btnOpenSettings', 'aria-label'), 'Settings');
     assert.strictEqual(await page.inputValue('#drawerLocaleSelect'), 'en');
-    assert.strictEqual(await page.textContent('#dockNoteText'), 'Runs immediately without confirmation');
+    assert.strictEqual(await page.textContent('#dockNoteText'), 'Confirmation before risky actions is enabled');
     assert.match(await page.getAttribute('#allowedHostsInput', 'placeholder'), /Allowed hosts/);
     await submitGoal(page, GOAL);
     await waitForText(page, '.turn-answer code', 'console.log(42);');
