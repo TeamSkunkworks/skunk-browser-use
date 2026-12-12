@@ -12,31 +12,83 @@ import { createAgentProcessScope } from '../bridge/agent-process.js';
 import { cliGroupCleanup } from '../bridge/cli-process-group.js';
 import { shutdownBridge } from '../bridge/server.js';
 
-function withTempCli(name, body) {
+function isPidAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
+async function waitForFile(filePath, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (fs.existsSync(filePath)) {
+      const content = fs.readFileSync(filePath, 'utf8').trim();
+      if (content) return JSON.parse(content);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  throw new Error(`Timed out waiting for ${filePath}`);
+}
+
+function withTempCodexCli(body) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'issue-1534-'));
-  const file = path.join(dir, process.platform === 'win32' ? `${name}.exe` : name);
-  fs.writeFileSync(file, '');
-  fs.chmodSync(file, 0o755);
-  return body(file, () => fs.rmSync(dir, { recursive: true, force: true }));
+  const pidFile = path.join(dir, 'pids.json');
+  const workerSource = [
+    "import { spawn } from 'node:child_process';",
+    "import fs from 'node:fs';",
+    `const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });`,
+    `fs.writeFileSync(${JSON.stringify(pidFile)}, JSON.stringify({ parentPid: process.pid, childPid: child.pid }));`,
+    'setInterval(() => {}, 1000);',
+  ].join('\n');
+  let cliPath;
+  if (process.platform === 'win32') {
+    const entryDir = path.join(dir, 'node_modules', '@openai', 'codex', 'bin');
+    fs.mkdirSync(entryDir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'node_modules', '@openai', 'codex', 'package.json'), '{"type":"module"}');
+    fs.writeFileSync(path.join(entryDir, 'codex.js'), workerSource);
+    cliPath = path.join(dir, 'codex.cmd');
+    fs.writeFileSync(cliPath, '@echo off\r\n');
+  } else {
+    const workerPath = path.join(dir, 'worker.mjs');
+    fs.writeFileSync(workerPath, workerSource);
+    cliPath = path.join(dir, 'codex');
+    fs.writeFileSync(cliPath, `#!/bin/sh\nexec "${process.execPath}" "${workerPath}" "$@"\n`);
+    fs.chmodSync(cliPath, 0o755);
+  }
+  return body({ cliPath, pidFile }, () => fs.rmSync(dir, { recursive: true, force: true }));
 }
 
 test('closeAgentStatusChecks cancels in-flight status diagnostics and blocks new ones', async () => {
-  const prevClaudePath = process.env.CLAUDE_PATH;
-  await withTempCli('claude', async (cliPath, cleanup) => {
-    process.env.CLAUDE_PATH = cliPath;
+  const prevCodexPath = process.env.CODEX_PATH;
+  await withTempCodexCli(async ({ cliPath, pidFile }, cleanup) => {
+    process.env.CODEX_PATH = cliPath;
+    let pids = null;
     try {
-      const pending = getAgentStatus('claude', { force: true });
+      const pending = getAgentStatus('codex', { force: true });
+      pids = await waitForFile(pidFile);
+      assert.equal(isPidAlive(pids.parentPid), true);
+      assert.equal(isPidAlive(pids.childPid), true);
       await closeAgentStatusChecks();
       assert.equal(isAgentStatusShuttingDown(), true);
+      assert.equal(isPidAlive(pids.parentPid), false);
+      assert.equal(isPidAlive(pids.childPid), false);
       const result = await pending;
       assert.equal(result.loggedIn, false);
       await assert.rejects(
-        () => getAgentStatus('claude', { force: true }),
+        () => getAgentStatus('codex', { force: true }),
         { code: 'bridgeShuttingDown' },
       );
     } finally {
-      if (prevClaudePath === undefined) delete process.env.CLAUDE_PATH;
-      else process.env.CLAUDE_PATH = prevClaudePath;
+      if (pids) {
+        for (const pid of [pids.childPid, pids.parentPid]) {
+          try { process.kill(pid, 'SIGKILL'); } catch {}
+        }
+      }
+      if (prevCodexPath === undefined) delete process.env.CODEX_PATH;
+      else process.env.CODEX_PATH = prevCodexPath;
       cleanup();
     }
   });
@@ -104,4 +156,31 @@ test('createAgentProcessScope.waitForExits rejects without looping when cleanup 
   } finally {
     cliGroupCleanup.stop = originalStop;
   }
+});
+
+test('shutdownBridge waits for all sessions and exits non-zero when session close fails', async () => {
+  const script = `
+    import { sessions, shutdownBridge } from ${JSON.stringify(new URL('../bridge/server.js', import.meta.url).href)};
+
+    let secondClosed = false;
+    sessions.set({}, {
+      close: () => Promise.reject(new Error('session cleanup failed')),
+    });
+    sessions.set({}, {
+      close: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        secondClosed = true;
+        console.log('SECOND_SESSION_CLOSED');
+      },
+    });
+    shutdownBridge();
+  `;
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+    encoding: 'utf8',
+    timeout: 5000,
+  });
+  assert.ifError(child.error);
+  assert.equal(child.status, 1, child.stderr);
+  assert.match(child.stdout, /SECOND_SESSION_CLOSED/);
+  assert.match(child.stderr, /session cleanup failed/);
 });

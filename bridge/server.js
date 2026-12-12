@@ -658,7 +658,7 @@ function clearStandbyTimer(ws) {
   standbyTimers.delete(ws);
 }
 
-export async function closeStandbySession(ws) {
+export async function closeStandbySession(ws, { rethrow = false } = {}) {
   clearStandbyTimer(ws);
   const standby = standbySessions.get(ws);
   if (!standby) return;
@@ -668,12 +668,17 @@ export async function closeStandbySession(ws) {
     await standby.close();
   } catch (err) {
     console.warn('[Bridge] Failed to close standby session:', err.message);
+    if (rethrow) throw err;
   }
 }
 
-export async function closeAllStandbySessions() {
+export async function closeAllStandbySessions({ rethrow = false } = {}) {
   const allWs = [...new Set([...standbySessions.keys(), ...standbyTimers.keys()])];
-  await Promise.all(allWs.map((ws) => closeStandbySession(ws)));
+  const results = await Promise.allSettled(allWs.map((ws) => closeStandbySession(ws, { rethrow })));
+  if (rethrow) {
+    const failed = results.find((result) => result.status === 'rejected');
+    if (failed) throw failed.reason;
+  }
 }
 
 function isLiveSession(session) {
@@ -843,15 +848,27 @@ export function rememberSession(ws, session, slot = sessions) {
   return session;
 }
 
-export async function closeSession(ws, slot = sessions, closeStandby = slot === sessions) {
+export async function closeSession(ws, slot = sessions, closeStandby = slot === sessions, { rethrow = false } = {}) {
   clearIdleClose(ws, slot);
-  if (closeStandby) await closeStandbySession(ws);
-  const session = slot.get(ws);
-  if (!session) return;
-  slot.delete(ws);
-  try { await session.close(); } catch (err) {
-    console.warn('[Bridge] Failed to close session:', err.message);
+  let firstError = null;
+  if (closeStandby) {
+    try {
+      await closeStandbySession(ws, { rethrow });
+    } catch (err) {
+      firstError = err;
+    }
   }
+  const session = slot.get(ws);
+  if (session) {
+    slot.delete(ws);
+    try {
+      await session.close();
+    } catch (err) {
+      console.warn('[Bridge] Failed to close session:', err.message);
+      if (rethrow && !firstError) firstError = err;
+    }
+  }
+  if (rethrow && firstError) throw firstError;
 }
 
 export async function closeRunSession(ws, runId) {
@@ -865,16 +882,22 @@ export async function closeRunSession(ws, runId) {
   }
 }
 
-export async function closeAllSessions() {
+export async function closeAllSessions({ rethrow = false } = {}) {
   for (const ws of [...activeQueries.keys()]) abortQueries(ws);
-  await closeAllStandbySessions();
-  await Promise.all([...sessions.keys()].map((ws) => closeSession(ws)));
-  await Promise.all([...isolatedSessions.keys()].map((ws) => closeSession(ws, isolatedSessions)));
+  const results = await Promise.allSettled([
+    closeAllStandbySessions({ rethrow }),
+    ...[...sessions.keys()].map((ws) => closeSession(ws, sessions, true, { rethrow })),
+    ...[...isolatedSessions.keys()].map((ws) => closeSession(ws, isolatedSessions, false, { rethrow })),
+  ]);
+  if (rethrow) {
+    const failed = results.find((result) => result.status === 'rejected');
+    if (failed) throw failed.reason;
+  }
 }
 
 export function shutdownBridge() {
   let exitCode = 0;
-  Promise.allSettled([closeAllSessions(), closeAgentStatusChecks()]).then((results) => {
+  Promise.allSettled([closeAllSessions({ rethrow: true }), closeAgentStatusChecks()]).then((results) => {
     for (const result of results) {
       if (result.status === 'rejected') {
         exitCode = 1;
