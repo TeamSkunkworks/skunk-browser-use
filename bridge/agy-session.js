@@ -197,6 +197,7 @@ export function logRejected(meta, reason, raw, runId) {
     kind: 'rejected',
     step: meta?.step,
     attempt: meta?.attempt,
+    requestId: meta?.requestId,
     runId: runId || meta?.runId,
     data: { reason, raw },
   });
@@ -679,10 +680,11 @@ export class AgentSession {
     if (signal?.aborted) throw spent(new AgySessionError('Operation aborted by user', 'AGY_SESSION_ABORTED'));
     if (budgetExhausted()) throw spent(Object.assign(new Error('토큰 예산에 도달했습니다.'), { budgetExhausted: true }));
     let lastError = null;
+    const phase = params?.planOnly === true ? 'plan' : params?.resultSchemaError ? 'correction' : 'action';
     this.observedProc = null;
     for (let attempt = 0; attempt < 3; attempt++) {
       if (signal?.aborted) throw spent(new AgySessionError('Operation aborted by user', 'AGY_SESSION_ABORTED'));
-      const logAttempt = (usage, success) => {
+      const logAttempt = (usage, success, err) => {
         if (!params?.requestId) return;
         devLog('query attempt', '', {
           kind: 'query.attempt',
@@ -692,14 +694,14 @@ export class AgentSession {
           attempt: attempt + 1,
           backend: this.backend,
           model: this.modelSettings.model || null,
-          data: { revives, success },
+          data: { revives, success, phase, ...(success ? {} : { errorType: supportErrorType(err) }) },
           usage: usage ?? null,
           toConsole: false,
         });
       };
       try {
         let turn;
-        const meta = { step: params?.step, attempt: attempt + 1 };
+        const meta = { step: params?.step, attempt: attempt + 1, requestId: params?.requestId };
         const planOnly = params?.planOnly === true;
         if (!lastError) turn = await this.turn(params, signal, meta);
         else if (this.observedProc && this.observedProc === this.transportIdentity) turn = await this.retry(lastError.message, signal, meta, { planOnly });
@@ -731,7 +733,7 @@ export class AgentSession {
           timings,
         };
       } catch (err) {
-        logAttempt(err.usage, false);
+        logAttempt(err.usage, false, err);
         usage = addUsage(usage, err.usage);
         const tokens = err.usage?.totalTokens;
         if (Number.isSafeInteger(tokens) && tokens >= 0) reportedTokens += tokens;
