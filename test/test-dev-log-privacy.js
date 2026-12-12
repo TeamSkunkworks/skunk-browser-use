@@ -279,7 +279,7 @@ test('support query attempts keep only the query id, phase and an allowlisted fa
   }
 });
 
-test('CLI reasoning logs distinguish omitted token counts from explicit zero without exposing text in support logs', async (t) => {
+test('CLI prompt and reasoning logs preserve request IDs and token presence without exposing support text', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-reasoning-'));
   const logPath = path.join(dir, 'dev.jsonl');
   const env = {
@@ -311,12 +311,26 @@ test('CLI reasoning logs distinguish omitted token counts from explicit zero wit
   try {
     await session.start();
     for (let step = 1; step <= 5; step++) {
-      await session.exchange([], undefined, undefined, { step, attempt: 1 });
+      const parts = [{ kind: 'observation', text: `${SECRET}-${step}` }];
+      if (step === 1) parts.unshift({ kind: 'preamble', text: SECRET });
+      if (step === 2) parts.unshift({ kind: 'goal', text: SECRET });
+      if (step === 3) parts.push({ kind: 'retry', text: SECRET });
+      await session.exchange(parts, undefined, undefined, { step, attempt: 1, requestId: `request-${step}` });
     }
     await flushDevLog();
 
-    const support = lines(logPath).filter((entry) => entry.kind === 'reasoning');
+    const supportEvents = lines(logPath);
+    const prompts = supportEvents.filter((entry) => entry.kind.startsWith('stdin.'));
+    assert.deepEqual(prompts.map(({ step, kind, requestId }) => [step, kind, requestId]), [
+      [1, 'stdin.preamble', 'request-1'], [1, 'stdin.observation', 'request-1'],
+      [2, 'stdin.goal', 'request-2'], [2, 'stdin.observation', 'request-2'],
+      [3, 'stdin.observation', 'request-3'], [3, 'stdin.retry', 'request-3'],
+      [4, 'stdin.observation', 'request-4'], [5, 'stdin.observation', 'request-5'],
+    ]);
+    assert.doesNotMatch(JSON.stringify(prompts), new RegExp(SECRET));
+    const support = supportEvents.filter((entry) => entry.kind === 'reasoning');
     assert.deepEqual(support.map(({ step }) => step), [1, 2, 3]);
+    assert.deepEqual(support.map(({ requestId }) => requestId), ['request-1', 'request-2', 'request-3']);
     assert.equal('tokens' in support[0], false);
     assert.equal(support[1].tokens, 0);
     assert.equal(support[2].tokens, 9);
@@ -324,8 +338,12 @@ test('CLI reasoning logs distinguish omitted token counts from explicit zero wit
     assert.doesNotMatch(JSON.stringify(support), new RegExp(SECRET));
     assert.ok(support.every((entry) => !('text' in entry)));
 
-    const raw = lines(env.AGY_BRIDGE_DEV_RAW_LOG).filter((entry) => entry.kind === 'reasoning');
+    const rawEvents = lines(env.AGY_BRIDGE_DEV_RAW_LOG);
+    const rawPrompts = rawEvents.filter((entry) => entry.kind.startsWith('stdin.'));
+    assert.deepEqual(rawPrompts.map(({ requestId }) => requestId), prompts.map(({ requestId }) => requestId));
+    const raw = rawEvents.filter((entry) => entry.kind === 'reasoning');
     assert.deepEqual(raw.map(({ text }) => text), [SECRET, SECRET, '']);
+    assert.deepEqual(raw.map(({ requestId }) => requestId), ['request-1', 'request-2', 'request-3']);
     assert.equal('tokens' in raw[0], false);
     assert.equal(raw[1].tokens, 0);
     assert.equal(raw[2].tokens, 9);

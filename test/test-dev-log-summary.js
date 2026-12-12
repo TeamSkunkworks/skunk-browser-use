@@ -442,6 +442,196 @@ test('run usage separates failed tokens by backend, model, phase and failure cod
   assert.equal(fs.readFileSync(file, 'utf8').includes('SECRET_CODE'), false);
 });
 
+test('measures the first action after a 60 second plan approval wait as a reused session', async () => {
+  const query = (requestId, kind, seconds, extra = {}) => event(1, kind, seconds, { requestId, ...extra });
+  const result = await summarize([
+    query('plan', 'query.start', 0, { data: { phase: 'plan' } }),
+    query('plan', 'stdin.preamble', 0),
+    query('plan', 'stdin.observation', 0),
+    query('plan', 'action', 1, { data: { action: 'plan' }, usageUnit: 'per-turn', usage: { thinkingTokens: 900 } }),
+    query('plan', 'query.result', 1, { data: { success: true } }),
+    query('action', 'query.start', 61, { data: { phase: 'action' } }),
+    query('action', 'stdin.observation', 61),
+    action(1, 62, 'click', { requestId: 'action', usageUnit: 'per-turn', usage: { thinkingTokens: 10 } }),
+    query('action', 'query.result', 62, { data: { success: true } }),
+  ]);
+  assert.equal(result.steps, 1);
+  assert.equal(result.groups.first.steps, 0);
+  assert.equal(result.groups.reuse.elapsedMs.median, 1000);
+  assert.equal(result.groups.reuse.tokens.median, 10);
+  assert.equal(result.freshSteps, 0);
+  assert.equal(result.estimatedSteps, 0);
+  assert.equal(result.otherQueries.plan, 1);
+  assert.equal(result.totalMs, 1000);
+  assert.doesNotMatch(formatSummary(result), /PRIVATE_CONTENT|61000|62000/);
+});
+
+test('infers legacy untagged prompts only within their active query and labels the CLI sample as estimated', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-plan-latency-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'dev.jsonl');
+  const lines = [
+    event(1, 'query.start', 0, { requestId: 'plan', data: { phase: 'plan' } }),
+    event(1, 'stdin.preamble', 0),
+    event(1, 'stdin.observation', 0),
+    event(1, 'rejected', 1, { requestId: 'plan' }),
+    event(1, 'stdin.retry', 1, { attempt: 2 }),
+    action(1, 2, 'plan', { requestId: 'plan', attempt: 2 }),
+    event(1, 'query.result', 2, { requestId: 'plan', data: { success: true } }),
+    event(1, 'query.start', 62, { requestId: 'action', data: { phase: 'action' } }),
+    event(1, 'stdin.observation', 62),
+    event(1, 'reasoning', 63, { tokens: 12 }),
+    action(1, 63, 'click', { requestId: 'action', usageUnit: 'per-turn' }),
+    event(1, 'query.result', 63, { requestId: 'action', data: { success: true } }),
+  ];
+  fs.writeFileSync(`${file}.1`, lines.slice(0, 8).join('\n') + '\n');
+  fs.writeFileSync(file, lines.slice(8).join('\n') + '\n');
+  const result = await summarize(logLines(await logFiles(file)));
+  assert.equal(result.steps, 1);
+  assert.equal(result.groups.reuse.elapsedMs.median, 1000);
+  assert.equal(result.groups.reuse.tokens.median, 12);
+  assert.equal(result.freshSteps, 0);
+  assert.equal(result.estimatedSteps, 1);
+  assert.equal(result.otherQueries.plan, 1);
+  assert.equal(result.excluded, 0);
+  const output = execFileSync(process.execPath, [script, file], { encoding: 'utf8' });
+  assert.match(output, /reuse\t1\t1 \/ 1000 \/ 1000 \/ 1000.*추정/);
+  assert.match(output, /요청·단계 확인 표본: 0, 추정 표본: 1/);
+  assert.doesNotMatch(output, /PRIVATE_CONTENT|62000|63000/);
+});
+
+test('does not infer a request for untagged observations when same-step queries overlap', async () => {
+  const result = await summarize([
+    event(1, 'query.start', 0, { requestId: 'a', data: { phase: 'action' } }),
+    event(1, 'query.start', 1, { requestId: 'b', data: { phase: 'action' } }),
+    event(1, 'stdin.observation', 2),
+    action(1, 3, 'click', { requestId: 'a' }),
+    action(1, 4, 'click', { requestId: 'b' }),
+  ]);
+  assert.equal(result.steps, 0);
+  assert.equal(result.excluded, 2);
+});
+
+test('keeps plan retries separate from the first action attempt and counts them toward session turns', async () => {
+  const query = (requestId, kind, seconds, extra = {}) => event(1, kind, seconds, { requestId, conversationId: 'conv', ...extra });
+  const lines = [
+    query('plan', 'query.start', 0, { data: { phase: 'plan' } }),
+    query('plan', 'stdin.preamble', 0),
+    query('plan', 'stdin.observation', 0),
+    query('plan', 'query.attempt', 1, { data: { revives: 0, success: false } }),
+    query('plan', 'rejected', 1),
+    query('plan', 'stdin.retry', 1, { attempt: 2 }),
+    query('plan', 'query.attempt', 2, { attempt: 2, data: { revives: 0, success: true } }),
+    query('plan', 'action', 2, { attempt: 2, data: { action: 'plan' } }),
+    query('action', 'query.start', 62, { data: { phase: 'action' } }),
+    query('action', 'stdin.observation', 62),
+    action(1, 63, 'click', { requestId: 'action', conversationId: 'conv' }),
+  ];
+  for (let step = 2; step <= REANCHOR_TURN_LIMIT - 2; step++) {
+    const requestId = `action-${step}`;
+    lines.push(
+      event(step, 'query.start', 63 + step * 2, { requestId, data: { phase: 'action' } }),
+      event(step, 'stdin.observation', 63 + step * 2, { requestId }),
+      action(step, 64 + step * 2, 'click', { requestId }),
+    );
+  }
+  const step = REANCHOR_TURN_LIMIT - 1;
+  lines.push(
+    event(step, 'query.start', 90, { requestId: 'reanchor', data: { phase: 'action' } }),
+    event(step, 'stdin.preamble', 90, { requestId: 'reanchor' }),
+    event(step, 'stdin.observation', 90, { requestId: 'reanchor' }),
+    action(step, 91, 'click', { requestId: 'reanchor' }),
+  );
+  const result = await summarize(lines, { since: Date.UTC(2026, 9, 18, 0, 1, 2) });
+  assert.equal(result.steps, REANCHOR_TURN_LIMIT - 1);
+  assert.equal(result.excluded, 0);
+  assert.equal(result.groups.reuse.elapsedMs.median, 1000);
+  assert.equal(result.groups.reanchor.steps, 1);
+  assert.equal(result.causes['turn-limit (inferred)'], 1);
+});
+
+test('correlates distinct same-step requests and separates correction responses', async () => {
+  const result = await summarize([
+    event(1, 'query.start', 0, { requestId: 'first', data: { phase: 'action' } }),
+    event(1, 'stdin.preamble', 0, { requestId: 'first' }),
+    event(1, 'stdin.observation', 0, { requestId: 'first' }),
+    action(1, 1, 'navigate', { requestId: 'first' }),
+    event(1, 'query.start', 3, { requestId: 'correction', data: { phase: 'correction' } }),
+    event(1, 'stdin.observation', 3, { requestId: 'correction' }),
+    action(1, 20, 'click', { requestId: 'correction' }),
+    event(1, 'query.start', 21, { requestId: 'second', data: { phase: 'action' } }),
+    event(1, 'stdin.preamble', 21, { requestId: 'second' }),
+    event(1, 'stdin.observation', 21, { requestId: 'second' }),
+    action(1, 23, 'click', { requestId: 'second' }),
+  ]);
+  assert.equal(result.steps, 2);
+  assert.equal(result.groups.first.elapsedMs.median, 1000);
+  assert.equal(result.groups.reanchor.elapsedMs.median, 2000);
+  assert.equal(result.totalMs, 3000);
+  assert.equal(result.otherQueries.correction, 1);
+  assert.equal(result.estimatedSteps, 0);
+});
+
+test('does not pair observations or retry flags across requests sharing a step', async () => {
+  const result = await summarize([
+    event(1, 'query.start', 0, { requestId: 'retried', data: { phase: 'action' } }),
+    event(1, 'stdin.observation', 0, { requestId: 'retried' }),
+    event(1, 'query.attempt', 1, { requestId: 'retried', data: { revives: 0, success: false } }),
+    action(1, 2, 'click', { requestId: 'retried', attempt: 2 }),
+    event(1, 'query.start', 10, { requestId: 'missing', data: { phase: 'action' } }),
+    action(1, 11, 'click', { requestId: 'missing' }),
+    event(1, 'query.start', 20, { requestId: 'success', data: { phase: 'action' } }),
+    event(1, 'stdin.observation', 20, { requestId: 'success' }),
+    action(1, 21, 'click', { requestId: 'success' }),
+  ]);
+  assert.equal(result.steps, 1);
+  assert.equal(result.excluded, 2);
+  assert.equal(result.groups.reuse.elapsedMs.median, 1000);
+});
+
+test('labels legacy and phase-unknown samples as estimates without mixing their comparison with identified actions', async () => {
+  const result = await summarize([
+    event(1, 'stdin.observation', 0),
+    action(1, 30, 'click', { backend: 'agy', model: 'model' }),
+    event(1, 'query.start', 40, { requestId: 'precise', data: { phase: 'action' } }),
+    event(1, 'stdin.observation', 40, { requestId: 'precise' }),
+    action(1, 41, 'click', { requestId: 'precise', backend: 'agy', model: 'model' }),
+    event(2, 'stdin.observation', 42, { requestId: 'unknown-phase' }),
+    action(2, 50, 'click', { requestId: 'unknown-phase' }),
+    event(3, 'stdin.observation', 51),
+    action(3, 52, 'click', { requestId: 'missing-observation' }),
+  ]);
+  assert.equal(result.steps, 3);
+  assert.equal(result.estimatedSteps, 2);
+  assert.equal(result.groups.reuse.estimatedSteps, 2);
+  assert.equal(result.measurementGroups.request.reuse.elapsedMs.median, 1000);
+  assert.equal(result.measurementGroups.estimated.reuse.elapsedMs.median, 19000);
+  assert.equal(result.comparisonMeasurement, 'request');
+  assert.equal(result.medianGapMs, null);
+  assert.equal(result.backendGroups.filter((group) => group.backend === 'agy').length, 2);
+  const output = formatSummary(result);
+  assert.match(output, /reuse\t1\t1 \/ 1000 \/ 1000 \/ 1000.*requestId·action 단계 확인/);
+  assert.match(output, /reuse\t2\t2 \/ 19000 \/ 30000 \/ 19000.*추정/);
+  assert.match(output, /요청·단계 확인 표본: 1, 추정 표본: 2/);
+  assert.doesNotMatch(output, /PRIVATE_CONTENT|unknown-phase|missing-observation/);
+});
+
+test('uses plan usage as the cumulative baseline but excludes it from action token statistics', async () => {
+  const result = await summarize([
+    event(1, 'query.start', 0, { requestId: 'plan', data: { phase: 'plan' } }),
+    event(1, 'stdin.preamble', 0, { requestId: 'plan' }),
+    event(1, 'stdin.observation', 0, { requestId: 'plan' }),
+    action(1, 1, 'plan', { requestId: 'plan', usageUnit: 'cumulative', usage: { inputTokens: 1000 } }),
+    event(1, 'query.start', 61, { requestId: 'action', data: { phase: 'action' } }),
+    event(1, 'stdin.observation', 61, { requestId: 'action' }),
+    action(1, 62, 'click', { requestId: 'action', usageUnit: 'cumulative', usage: { inputTokens: 1300 } }),
+  ], { cumulativeUsage: true });
+  assert.equal(result.steps, 1);
+  assert.equal(result.groups.reuse.inputTokens.median, 300);
+  assert.equal(result.groups.first.inputTokens.n, 0);
+  assert.equal(result.unverifiedUsage, false);
+});
+
 test('query accounting events do not change the first-attempt latency table', async () => {
   const legacy = [event(1, 'stdin.observation', 0), action(1, 2)];
   const accounting = event(1, 'query.attempt', 1, { requestId: 'second-query', attempt: 2 });

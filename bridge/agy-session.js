@@ -170,6 +170,7 @@ function logReasoning(reasoning, usage, meta, runId, backend) {
     kind: 'reasoning',
     step: meta?.step,
     attempt: meta?.attempt,
+    requestId: meta?.requestId,
     runId,
     tokens,
   };
@@ -437,6 +438,7 @@ export class AgentSession {
         kind: `stdin.${part.kind}`,
         step: meta?.step,
         attempt: meta?.attempt,
+        requestId: meta?.requestId,
         runId: this.runId,
         conversationId: this.conversationId,
       });
