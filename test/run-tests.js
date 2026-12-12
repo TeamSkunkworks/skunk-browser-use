@@ -18491,7 +18491,8 @@ function testRunMetricsFormatting() {
   assert.strictEqual(formatSeconds(0), '–');
   assert.strictEqual(formatSeconds(40), '<0.1s');
   assert.strictEqual(formatSeconds(4200), '4.2s');
-  assert.strictEqual(describeTokenSuffix(totals), '40k 토큰');
+  assert.strictEqual(totals.tokenUsageStatus, 'partial');
+  assert.strictEqual(describeTokenSuffix(totals), '40k 토큰 이상');
   assert.strictEqual(describeTokenSuffix(summarizeRunMetrics([b], 1)), '');
   assert.strictEqual(describeTokenSuffix(null), '');
   console.log('OK Run metrics totals and formatting verified.');
@@ -20247,7 +20248,7 @@ function testRunHistorySearchAndFormatting() {
     totals: { snapshotMs: 1200, tokenReports: 1, totalTokens: 1500 },
   });
   assert.deepStrictEqual(rows.body, [['1', '1.2s', '–', '–', '–', '–', '–', '–', '1.5k'], ['2', '–', '–', '–', '–', '–', '–', '–', '–']]);
-  assert.deepStrictEqual(rows.foot, ['합계', '1.2s', '–', '–', '–', '–', '–', '–', '1.5k']);
+  assert.deepStrictEqual(rows.foot, ['합계', '1.2s', '–', '–', '–', '–', '–', '–', '1.5k+']);
   assert.deepStrictEqual(metricsTableRows(null).body, []);
   const breakdown = metricsTableRows({
     steps: [{ usage: { inputTokens: 1000, outputTokens: 20, thinkingTokens: 3489, cacheReadTokens: 500 } }, { usage: null }],
@@ -20295,7 +20296,7 @@ function testRunHistorySearchAndFormatting() {
   assert.strictEqual(tokenCell(tbody.children[0]).textContent, '1.5k');
   assert.strictEqual(tokenCell(tbody.children[1]).children.length, 0);
   assert.strictEqual(tokenCell(tbody.children[1]).textContent, '–');
-  assert.strictEqual(tokenCell(tfoot.children[0]).textContent, '1.5k');
+  assert.strictEqual(tokenCell(tfoot.children[0]).textContent, '1.5k+');
   assert.ok(tbody.children.every((row) => row.children.every((cell) => cell.tagName === 'TD')));
   assert.deepStrictEqual(cellsOf(tbody.children[0]).slice(0, 8), ['1', '1.2s', '–', '–', '–', '–', '–', '–']);
   assert.deepStrictEqual(cellsOf(tfoot.children[0]).slice(0, 8), ['합계', '1.2s', '–', '–', '–', '–', '–', '–']);

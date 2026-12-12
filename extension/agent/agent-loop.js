@@ -1413,10 +1413,10 @@ export class AgentLoop {
   restoreStepState(backup, { lastResults, attachments, userNote } = {}) {
     this.currentStep = backup.currentStep;
     const restoredStepMetric = this.stepMetric;
-    const preservedMetrics = this.stepMetrics.slice(backup.stepMetricsLen).filter((metric) => metric?.usage && metric !== restoredStepMetric);
+    const preservedMetrics = this.stepMetrics.slice(backup.stepMetricsLen).filter((metric) => (metric?.usage || metric?.tokenTotalMissing || metric?.pendingTokenQueries > 0) && metric !== restoredStepMetric);
     this.stepMetrics.length = backup.stepMetricsLen;
     if (restoredStepMetric?.step === backup.currentStep + 1) {
-      if (restoredStepMetric.usage && !this.stepMetrics.includes(restoredStepMetric)) this.stepMetrics.push(restoredStepMetric);
+      if ((restoredStepMetric.usage || restoredStepMetric.tokenTotalMissing || restoredStepMetric.pendingTokenQueries > 0) && !this.stepMetrics.includes(restoredStepMetric)) this.stepMetrics.push(restoredStepMetric);
       this.restoredStepMetric = restoredStepMetric;
     } else {
       this.stepMetrics.push(...preservedMetrics);
@@ -1436,9 +1436,7 @@ export class AgentLoop {
     if (attachments?.length) this.pendingAttachments = attachments;
     if (userNote) this.pendingUserNote = userNote;
     this.emitMetrics();
-    if (this.finalMetricsRef) {
-      Object.assign(this.finalMetricsRef, this.runMetrics());
-    }
+    this.syncFinalMetrics();
   }
   clearRetainedReadResults(notice = false) {
     this.retainedReadResults = [];
@@ -1469,24 +1467,47 @@ export class AgentLoop {
     return summarizeRunMetrics(this.stepMetrics, durationMs);
   }
 
+  syncFinalMetrics() {
+    if (!this.finalMetricsRef) return;
+    const next = this.runMetrics();
+    if (!next.tokenTotalIncomplete) delete this.finalMetricsRef.tokenTotalIncomplete;
+    Object.assign(this.finalMetricsRef, next);
+  }
+
   emitMetrics() {
     this.onMetrics({ steps: this.stepMetrics, totals: this.runMetrics() });
   }
 
   trackQueryAbort(signal, onSent) {
     const stepMetric = this.stepMetric;
+    let pending = false;
+    let settled = false;
+    const settle = () => {
+      if (settled) return;
+      settled = true;
+      if (pending && stepMetric) {
+        pending = false;
+        stepMetric.pendingTokenQueries = Math.max(0, (stepMetric.pendingTokenQueries || 0) - 1);
+      }
+    };
     const query = {
       sent: false,
       response: undefined,
       step: this.currentStep,
+      settle,
       options: {
         signal,
         onSent: () => {
           query.sent = true;
+          if (!settled && !pending && stepMetric) {
+            pending = true;
+            stepMetric.pendingTokenQueries = (stepMetric.pendingTokenQueries || 0) + 1;
+          }
           onSent?.();
         },
         onAbortedResult: (msg) => {
           query.response = msg;
+          if (msg && typeof msg === 'object') settle();
           this.recordAbortedQueryMetrics(stepMetric, msg);
         },
       },
@@ -1535,22 +1556,21 @@ export class AgentLoop {
   }
 
   recordAbortedQueryMetrics(stepMetric, msg) {
+    if (!stepMetric || !msg || typeof msg !== 'object') return;
     const tokens = this.queryTokenTotal(msg);
-    if (!stepMetric || (!msg?.usage && tokens === null)) return;
+    const hasUsage = Boolean(msg.usage && typeof msg.usage === 'object') || tokens !== null;
     const queryId = typeof msg.id === 'string' && msg.id ? msg.id : '';
     if (queryId && this.recordedAbortedQueryIds.has(queryId)) return;
-    if (!queryId && stepMetric.usage) return;
+    if (!queryId && (hasUsage ? stepMetric.usage : stepMetric.tokenTotalMissing)) return;
     accumulateBridgeMetrics(stepMetric, msg);
-    if (!stepMetric.usage && tokens === null) return;
+    if (!stepMetric.usage && tokens === null && !stepMetric.tokenTotalMissing) return;
     if (queryId) this.recordedAbortedQueryIds.add(queryId);
     if (!this.stepMetrics.includes(stepMetric)) {
       this.stepMetrics.push(stepMetric);
     }
     this.totalTokens += tokens ?? 0;
     this.emitMetrics();
-    if (this.finalMetricsRef) {
-      Object.assign(this.finalMetricsRef, this.runMetrics());
-    }
+    this.syncFinalMetrics();
   }
 
   async timeAction(field, run) {
@@ -2111,7 +2131,10 @@ export class AgentLoop {
         }
         const bridgeResponse = this.secretVault.redact(rawBridgeResponse);
         this.stepMetric.queryMs += replayAction ? 0 : Date.now() - queryStartedAt;
-        if (!replayAction) accumulateBridgeMetrics(this.stepMetric, bridgeResponse);
+        if (!replayAction) {
+          accumulateBridgeMetrics(this.stepMetric, bridgeResponse);
+          query.settle();
+        }
         this.emitMetrics();
         await this.waitPanelShot(shotPromise);
 
@@ -3569,7 +3592,10 @@ export class AgentLoop {
     if (this.stepMetric) {
       this.stepMetric.queryMs += Date.now() - queryStartedAt;
       accumulateBridgeMetrics(this.stepMetric, retryResponse);
+      query.settle();
       this.emitMetrics();
+    } else {
+      query.settle();
     }
     this.recordQueryTokens(retryResponse, snapshot);
     if (this.isStopped) return { stopped: true };
@@ -3675,11 +3701,8 @@ export class AgentLoop {
       }
     }
 
-    const tokens = this.queryTokenTotal(bridgeResponse);
     accumulateBridgeMetrics(activeStepMetric, bridgeResponse);
-    if (tokens !== null && bridgeResponse.usage?.totalTokens == null) {
-      accumulateBridgeMetrics(activeStepMetric, { usage: { totalTokens: tokens } });
-    }
+    query.settle();
     this.emitMetrics();
     this.assertRunTimeRemaining();
     if (this.isStopped) return;
