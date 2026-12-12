@@ -43,6 +43,7 @@ import {
   resolveShortcut,
 } from '../extension/mcp-panel.js';
 import { describeRunResult } from '../extension/agent/agent-loop.js';
+import { applyBridgeMetrics, createStepMetric, summarizeRunMetrics } from '../extension/agent/run-metrics.js';
 import { wsAuth } from './test-helpers.js';
 import { USER_IMAGE_MAX_BYTES, USER_IMAGE_MAX_COUNT } from '../extension/user-images.js';
 import { createSecretVault } from '../extension/secret-values.js';
@@ -749,7 +750,7 @@ test('MCP history detail arguments validate cursor, maxLength, and list limit se
 });
 
 test('panel run results carry a machine-readable outcome through the actual conversion', () => {
-  const metrics = { steps: 3, durationMs: 1200, totalTokens: 42 };
+  const metrics = { steps: 3, durationMs: 1200, totalTokens: 42, tokenReports: 3, tokenTotalReports: 3, tokenUsageStatus: 'complete' };
   const completed = formatRunResult(describeRunResult({
     success: true,
     message: '목표를 마쳤습니다.',
@@ -763,6 +764,9 @@ test('panel run results carry a machine-readable outcome through the actual conv
     steps: 3,
     durationMs: 1200,
     totalTokens: 42,
+    tokenUsageStatus: 'complete',
+    tokenReports: 3,
+    tokenTotalReports: 3,
     structured: { ok: true, value: { title: '뉴스' } },
   });
 
@@ -810,6 +814,51 @@ test('panel run results carry a machine-readable outcome through the actual conv
   assert.equal(formatRunResult({ ok: false, text: '실패' }).outcome, 'error');
   assert.equal(formatRunResult(undefined).outcome, 'error');
   assert.equal(formatRunResult({ ok: false, outcome: 'needs_confirm', text: '확인 필요' }).outcome, 'needs_confirm');
+});
+
+test('panel run results distinguish unreported, partial, explicit zero and complete token usage', () => {
+  const stepWith = (stepNumber, usage) => {
+    const step = createStepMetric(stepNumber);
+    if (usage) applyBridgeMetrics(step, { usage });
+    return step;
+  };
+  const formatWithSteps = (steps) => formatRunResult(describeRunResult({
+    success: true,
+    message: '완료',
+    metrics: summarizeRunMetrics(steps),
+  }));
+
+  const unreported = formatWithSteps([stepWith(1), stepWith(2)]);
+  assert.equal(unreported.totalTokens, 0);
+  assert.equal(unreported.tokenUsageStatus, 'unreported');
+  assert.equal(unreported.tokenReports, 0);
+  assert.equal(unreported.tokenTotalReports, 0);
+
+  const partial = formatWithSteps([stepWith(1, { totalTokens: 30 }), stepWith(2)]);
+  assert.equal(partial.totalTokens, 30);
+  assert.equal(partial.tokenUsageStatus, 'partial');
+  assert.equal(partial.tokenReports, 1);
+  assert.equal(partial.tokenTotalReports, 1);
+  assert.equal(partial.steps, 2);
+
+  const partialWithoutTotal = formatWithSteps([stepWith(1, { inputTokens: 5 }), stepWith(2, { totalTokens: 7 })]);
+  assert.equal(partialWithoutTotal.totalTokens, 7);
+  assert.equal(partialWithoutTotal.tokenUsageStatus, 'partial');
+  assert.equal(partialWithoutTotal.tokenReports, 2);
+  assert.equal(partialWithoutTotal.tokenTotalReports, 1);
+
+  const zero = formatWithSteps([stepWith(1, { totalTokens: 0 }), stepWith(2, { totalTokens: 0 })]);
+  assert.equal(zero.totalTokens, 0);
+  assert.equal(zero.tokenUsageStatus, 'zero');
+  assert.equal(zero.tokenTotalReports, 2);
+
+  const complete = formatWithSteps([stepWith(1, { totalTokens: 10 }), stepWith(2, { totalTokens: 5 })]);
+  assert.equal(complete.totalTokens, 15);
+  assert.equal(complete.tokenUsageStatus, 'complete');
+  assert.equal(complete.tokenTotalReports, 2);
+
+  assert.equal(formatRunResult({ ok: true, text: '완료' }).tokenUsageStatus, 'unreported');
+  assert.equal(formatRunResult(undefined).tokenUsageStatus, 'unreported');
 });
 
 test('object done messages stay strings through panel and MCP run results', () => {

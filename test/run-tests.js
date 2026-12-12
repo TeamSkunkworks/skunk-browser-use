@@ -18471,7 +18471,8 @@ function testRunMetricsFormatting() {
   assert.strictEqual(formatSeconds(0), '–');
   assert.strictEqual(formatSeconds(40), '<0.1s');
   assert.strictEqual(formatSeconds(4200), '4.2s');
-  assert.strictEqual(describeTokenSuffix(totals), '40k 토큰');
+  assert.strictEqual(totals.tokenUsageStatus, 'partial');
+  assert.strictEqual(describeTokenSuffix(totals), '40k 토큰 이상');
   assert.strictEqual(describeTokenSuffix(summarizeRunMetrics([b], 1)), '');
   assert.strictEqual(describeTokenSuffix(null), '');
   console.log('OK Run metrics totals and formatting verified.');

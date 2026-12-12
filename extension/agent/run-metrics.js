@@ -57,16 +57,29 @@ export function accumulateBridgeMetrics(metric, response) {
   }
 }
 
+const TOKEN_USAGE_STATUSES = new Set(['unreported', 'partial', 'zero', 'complete']);
+
+export function tokenUsageStatus(metrics) {
+  if (TOKEN_USAGE_STATUSES.has(metrics?.tokenUsageStatus)) return metrics.tokenUsageStatus;
+  if (!Number.isFinite(metrics?.totalTokens)) return 'unreported';
+  const reports = metrics.tokenTotalReports ?? metrics.tokenReports;
+  if (Number.isFinite(reports) && reports === 0) return 'unreported';
+  if (Number.isFinite(reports) && Number.isFinite(metrics.steps) && metrics.steps > 0 && reports < metrics.steps) return 'partial';
+  return metrics.totalTokens === 0 ? 'zero' : 'complete';
+}
+
 export function summarizeRunMetrics(steps, durationMs = 0) {
   const list = Array.isArray(steps) ? steps : [];
-  const totals = { steps: list.length, durationMs: finiteOr(durationMs), tokenReports: 0 };
+  const totals = { steps: list.length, durationMs: finiteOr(durationMs), tokenReports: 0, tokenTotalReports: 0 };
   for (const key of TIMING_KEYS) totals[key] = 0;
   for (const metric of list) {
     for (const key of TIMING_KEYS) totals[key] += finiteOr(metric[key]);
     if (!metric.usage) continue;
     totals.tokenReports += 1;
+    if (Number.isFinite(metric.usage.totalTokens)) totals.tokenTotalReports += 1;
     addUsage(totals, metric.usage);
   }
+  totals.tokenUsageStatus = tokenUsageStatus(totals);
   return totals;
 }
 
@@ -88,7 +101,9 @@ export function formatSeconds(ms) {
 
 export function describeTokenSuffix(metrics) {
   if (!metrics?.tokenReports || !Number.isFinite(metrics.totalTokens)) return '';
-  return `${formatTokenCount(metrics.totalTokens)} 토큰`;
+  return tokenUsageStatus(metrics) === 'partial'
+    ? `${formatTokenCount(metrics.totalTokens)} 토큰 이상`
+    : `${formatTokenCount(metrics.totalTokens)} 토큰`;
 }
 
 export function formatDuration(ms) {
@@ -154,7 +169,9 @@ export function metricsTableRows(metrics) {
       formatSeconds(totals.modelMs),
       formatSeconds(totals.actionMs),
       formatSeconds(totals.settleMs),
-      totals.tokenReports && Number.isFinite(totals.totalTokens) ? formatTokenCount(totals.totalTokens) : '–',
+      totals.tokenReports && Number.isFinite(totals.totalTokens)
+        ? `${formatTokenCount(totals.totalTokens)}${tokenUsageStatus(totals) === 'partial' ? '+' : ''}`
+        : '–',
     ],
   };
 }

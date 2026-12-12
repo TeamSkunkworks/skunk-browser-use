@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { accumulateBridgeMetrics, applyBridgeMetrics, createStepMetric, metricsTableRows, summarizeRunMetrics } from '../extension/agent/run-metrics.js';
+import { accumulateBridgeMetrics, applyBridgeMetrics, createStepMetric, describeTokenSuffix, metricsTableRows, summarizeRunMetrics, tokenUsageStatus } from '../extension/agent/run-metrics.js';
 import { buildTurnRecord, summarizeThread } from '../extension/run-history.js';
 import { setLocale } from '../extension/i18n.js';
 import { BridgeClient } from '../extension/bridge-client.js';
@@ -25,7 +25,7 @@ test('partial usage survives retries, totals and history without manufacturing t
   assert.deepEqual(table.tokenBreakdowns, [breakdown, '']);
   assert.equal(table.totalTokenBreakdown, breakdown);
   assert.deepEqual(table.body.map((row) => row.at(-1)), ['39', '–']);
-  assert.equal(table.foot.at(-1), '39');
+  assert.equal(table.foot.at(-1), '39+');
 
   const record = buildTurnRecord({ metrics });
   assert.ok(!('thinkingTokens' in record.metrics.steps[0].usage));
@@ -47,6 +47,60 @@ test('a real zero is shown and counted, but a missing total remains unavailable'
   metrics.totals = summarizeRunMetrics([step]);
   assert.equal(metricsTableRows(metrics).foot.at(-1), '0');
   assert.equal(summarizeThread({ turns: [{ metrics }] }).lastTurnTokens, 0);
+});
+
+test('token usage status distinguishes unreported, partial, explicit zero and complete runs', () => {
+  const stepWith = (stepNumber, usage) => {
+    const step = createStepMetric(stepNumber);
+    if (usage) applyBridgeMetrics(step, { usage });
+    return step;
+  };
+  const unreportedSteps = [stepWith(1), stepWith(2)];
+  const unreported = summarizeRunMetrics(unreportedSteps);
+  assert.equal(unreported.tokenUsageStatus, 'unreported');
+  assert.equal(unreported.tokenReports, 0);
+  assert.equal(unreported.tokenTotalReports, 0);
+  assert.equal(unreported.totalTokens, undefined);
+  assert.equal(describeTokenSuffix(unreported), '');
+  assert.equal(metricsTableRows({ steps: unreportedSteps, totals: unreported }).foot.at(-1), '–');
+
+  const partialSteps = [stepWith(1, { totalTokens: 10 }), stepWith(2)];
+  const partial = summarizeRunMetrics(partialSteps);
+  assert.equal(partial.tokenUsageStatus, 'partial');
+  assert.equal(partial.tokenReports, 1);
+  assert.equal(partial.tokenTotalReports, 1);
+  assert.equal(partial.totalTokens, 10);
+  assert.equal(describeTokenSuffix(partial), '10 토큰 이상');
+  assert.equal(metricsTableRows({ steps: partialSteps, totals: partial }).foot.at(-1), '10+');
+
+  const partialWithoutTotalSteps = [stepWith(1, { inputTokens: 5, outputTokens: 2 }), stepWith(2, { totalTokens: 7 })];
+  const partialWithoutTotal = summarizeRunMetrics(partialWithoutTotalSteps);
+  assert.equal(partialWithoutTotal.tokenUsageStatus, 'partial');
+  assert.equal(partialWithoutTotal.tokenReports, 2);
+  assert.equal(partialWithoutTotal.tokenTotalReports, 1);
+  assert.equal(partialWithoutTotal.totalTokens, 7);
+  assert.equal(describeTokenSuffix(partialWithoutTotal), '7 토큰 이상');
+
+  const zeroSteps = [stepWith(1, { totalTokens: 0 }), stepWith(2, { totalTokens: 0 })];
+  const zero = summarizeRunMetrics(zeroSteps);
+  assert.equal(zero.tokenUsageStatus, 'zero');
+  assert.equal(zero.tokenTotalReports, 2);
+  assert.equal(zero.totalTokens, 0);
+  assert.equal(describeTokenSuffix(zero), '0 토큰');
+  assert.equal(metricsTableRows({ steps: zeroSteps, totals: zero }).foot.at(-1), '0');
+
+  const completeSteps = [stepWith(1, { totalTokens: 10 }), stepWith(2, { totalTokens: 5 })];
+  const complete = summarizeRunMetrics(completeSteps);
+  assert.equal(complete.tokenUsageStatus, 'complete');
+  assert.equal(complete.tokenTotalReports, 2);
+  assert.equal(complete.totalTokens, 15);
+  assert.equal(describeTokenSuffix(complete), '15 토큰');
+  assert.equal(metricsTableRows({ steps: completeSteps, totals: complete }).foot.at(-1), '15');
+
+  assert.equal(tokenUsageStatus({ steps: 2, tokenReports: 1, totalTokens: 9 }), 'partial');
+  assert.equal(tokenUsageStatus({ steps: 2, tokenReports: 2, totalTokens: 0 }), 'zero');
+  assert.equal(tokenUsageStatus({ steps: 2, tokenReports: 0 }), 'unreported');
+  assert.equal(tokenUsageStatus(null), 'unreported');
 });
 
 test('step and total token details distinguish legacy input from confirmed uncached input', () => {

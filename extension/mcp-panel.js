@@ -6,6 +6,7 @@ import { HISTORY_DETAIL_MAX_LENGTH_DEFAULT, HISTORY_DETAIL_MAX_LENGTH_MAX, HISTO
 import { DEFAULT_EXEC_SCOPE } from './agent/exec-scope.js';
 import { normalizeMcpAllowedHosts } from './mcp-policy.js';
 import { validateResultSchema } from './agent/result-schema.js';
+import { tokenUsageStatus } from './agent/run-metrics.js';
 import { parseShortcutTemplate } from './shortcut-template.js';
 
 export const MCP_TOOL_NAMES = Object.freeze(['list_shortcuts', 'run_shortcut', 'run_goal', 'cancel_run', 'get_run_status', 'get_run_history', 'observe_current_tab']);
@@ -407,6 +408,9 @@ export function formatRunResult(reply) {
     steps: Number(metrics.steps) || 0,
     durationMs: Number(metrics.durationMs) || 0,
     totalTokens: Number(metrics.totalTokens) || 0,
+    tokenUsageStatus: tokenUsageStatus(metrics),
+    tokenReports: Number(metrics.tokenReports) || 0,
+    tokenTotalReports: Number.isFinite(metrics.tokenTotalReports) ? metrics.tokenTotalReports : Number(metrics.tokenReports) || 0,
   };
   if (reply?.structured !== undefined) {
     result.structured = reply.structured;
