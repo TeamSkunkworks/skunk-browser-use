@@ -198,6 +198,7 @@ const riskyHostSubdomains = document.getElementById('riskyHostSubdomains');
 const riskyHostFormError = document.getElementById('riskyHostFormError');
 const btnSaveRiskyHost = document.getElementById('btnSaveRiskyHost');
 const btnClearRiskyHost = document.getElementById('btnClearRiskyHost');
+const schedFormTitle = document.getElementById('schedFormTitle');
 const schedCmd = document.getElementById('schedCmd');
 const schedTitle = document.getElementById('schedTitle');
 const schedPrompt = document.getElementById('schedPrompt');
@@ -235,7 +236,9 @@ const schedWatchThreshold = document.getElementById('schedWatchThreshold');
 const schedWatchInterval = document.getElementById('schedWatchInterval');
 const schedTokenHint = document.getElementById('schedTokenHint');
 const schedFormError = document.getElementById('schedFormError');
+const btnCancelShortcut = document.getElementById('btnCancelShortcut');
 const btnCreateShortcut = document.getElementById('btnCreateShortcut');
+let editingShortcutId = null;
 const btnExportSettings = document.getElementById('btnExportSettings');
 const btnImportSettings = document.getElementById('btnImportSettings');
 const settingsImportInput = document.getElementById('settingsImportInput');
@@ -853,6 +856,7 @@ function renderLocale() {
   secretSettings.refresh();
   siteNoteSettings.refresh();
   riskyHostSettings.refresh();
+  syncShortcutFormMode();
   historyView.refresh();
   renderConfirmationPendingBanner();
   if (composerRetry) setAttachmentHint('');
@@ -4086,6 +4090,7 @@ function openSettingsDrawer({ trigger = btnOpenSettings, watchResult } = {}) {
 async function openShortcutForm({ prompt, replayPath = null, resultSchema = null, trigger = btnOpenSettings } = {}) {
   if (historyView.isOpen()) historyView.close();
   openSettingsDrawer({ trigger });
+  resetShortcutForm();
   const goal = String(prompt || '');
   formReplay = replayPath ? { prompt: goal.trim(), replayPath } : null;
   if (schedPrompt) schedPrompt.value = goal;
@@ -4164,11 +4169,17 @@ async function renderShortcutsList(focusScheduleId, watchResult) {
         ${item.schedule ? '<p class="form-error hidden" role="alert"></p>' : ''}
       </div>
       ${item.schedule ? `<input type="checkbox" class="switch" role="switch" aria-label="${escapeHtml(toggleLabel)}" title="${escapeHtml(toggleLabel)}"${scheduled ? ' checked' : ''}>` : ''}
+      <button type="button" class="btn btn-secondary btn-sm btn-edit" aria-label="${escapeHtml(t('slash.editAria', { command: item.command }))}">${escapeHtml(t('slash.edit'))}</button>
       <button type="button" class="icon-btn btn-del" aria-label="${escapeHtml(t('slash.deleteAria', { command: item.command }))}" title="${t('common.delete')}">${icon('trash', 16)}</button>
     `;
 
+    row.querySelector('.btn-edit').onclick = () => {
+      startEditShortcut(item);
+    };
+
     row.querySelector('.btn-del').onclick = async () => {
       await scheduler.deleteShortcut(item.id);
+      if (editingShortcutId === item.id) resetShortcutForm();
       renderShortcutsList();
     };
 
@@ -4223,6 +4234,81 @@ async function renderShortcutsList(focusScheduleId, watchResult) {
       };
     }
   }
+}
+
+function syncShortcutFormMode() {
+  const editing = Boolean(editingShortcutId);
+  if (schedFormTitle) schedFormTitle.textContent = t(editing ? 'settings.editShortcut' : 'settings.newShortcut');
+  if (btnCreateShortcut) btnCreateShortcut.textContent = t(editing ? 'sched.saveEdit' : 'sched.create');
+  if (btnCancelShortcut) btnCancelShortcut.classList.toggle('hidden', !editing);
+}
+
+function resetShortcutForm() {
+  editingShortcutId = null;
+  formReplay = null;
+  schedCmd.value = '';
+  schedTitle.value = '';
+  schedPrompt.value = '';
+  if (schedResultSchema) schedResultSchema.value = '';
+  if (schedMaxTokens) schedMaxTokens.value = '';
+  if (schedCloseTabs) schedCloseTabs.checked = false;
+  if (schedNotifyChanges) schedNotifyChanges.checked = false;
+  if (schedSaveFile) schedSaveFile.checked = false;
+  schedWatchUrl.value = '';
+  schedWatchPhrase.value = '';
+  schedWatchSelector.value = '';
+  schedWatchCondition.value = '';
+  schedWatchThreshold.value = '';
+  schedWatchInterval.value = '';
+  setRadioValue('schedWatchMode', 'notify');
+  if (schedAllowRisky) schedAllowRisky.checked = false;
+  schedDate.value = '';
+  schedTime.value = '09:00';
+  setRadioValue('schedDayOfWeek', '1');
+  schedDayOfMonth.value = '1';
+  schedIntervalHours.value = '';
+  schedWindowStart.value = '09:00';
+  schedWindowEnd.value = '18:00';
+  setRadioValue('schedType', 'none');
+  showFormError('');
+  toggleSchedFields();
+  syncShortcutFormMode();
+}
+
+function startEditShortcut(item) {
+  editingShortcutId = item.id;
+  formReplay = item.replayPath ? { prompt: String(item.prompt || '').trim(), replayPath: item.replayPath } : null;
+  schedCmd.value = item.command || '';
+  schedTitle.value = item.title || '';
+  schedPrompt.value = item.prompt || '';
+  if (schedResultSchema) schedResultSchema.value = item.resultSchema ? JSON.stringify(item.resultSchema, null, 2) : '';
+  const schedule = item.schedule;
+  const sType = schedule?.enabled ? (schedule.type || 'daily') : 'none';
+  setRadioValue('schedType', sType);
+  schedDate.value = schedule?.date || '';
+  schedTime.value = schedule?.time || '09:00';
+  setRadioValue('schedDayOfWeek', String(schedule?.dayOfWeek ?? 1));
+  schedDayOfMonth.value = String(schedule?.dayOfMonth ?? 1);
+  schedIntervalHours.value = schedule?.intervalHours != null ? String(schedule.intervalHours) : '';
+  schedWindowStart.value = schedule?.startTime || '09:00';
+  schedWindowEnd.value = schedule?.endTime || '18:00';
+  schedWatchUrl.value = schedule?.url || '';
+  schedWatchPhrase.value = schedule?.phrase || '';
+  schedWatchSelector.value = schedule?.selector || '';
+  schedWatchCondition.value = schedule?.condition?.kind || '';
+  schedWatchThreshold.value = schedule?.condition?.value != null ? String(schedule.condition.value) : '';
+  schedWatchInterval.value = schedule?.intervalMinutes != null ? String(schedule.intervalMinutes) : '';
+  setRadioValue('schedWatchMode', schedule?.mode || 'notify');
+  if (schedMaxTokens) schedMaxTokens.value = item.maxTokens != null ? String(item.maxTokens) : '';
+  if (schedCloseTabs) schedCloseTabs.checked = item.closeTabsOnSuccess === true;
+  if (schedNotifyChanges) schedNotifyChanges.checked = item.notifyOnChangeOnly === true;
+  if (schedSaveFile) schedSaveFile.checked = item.saveOnComplete === true;
+  if (schedAllowRisky) schedAllowRisky.checked = item.allowRisky === true;
+  showFormError('');
+  toggleSchedFields();
+  syncShortcutFormMode();
+  schedFormTitle?.scrollIntoView?.({ block: 'nearest' });
+  schedPrompt.focus();
 }
 
 function showFormError(message) {
@@ -4351,6 +4437,7 @@ async function handleCreateShortcut() {
 
   try {
     await scheduler.saveShortcut({
+      ...(editingShortcutId ? { id: editingShortcutId } : {}),
       command: cmd.startsWith('/') ? cmd : '/' + cmd,
       title: title || cmd,
       prompt,
@@ -4378,28 +4465,7 @@ async function handleCreateShortcut() {
     scheduledSaveFileNoticeShown = true;
     await chrome.storage.local.set({ scheduledSaveFileNoticeShown: true });
   }
-  formReplay = null;
-
-  schedCmd.value = '';
-  schedTitle.value = '';
-  schedPrompt.value = '';
-  if (schedResultSchema) schedResultSchema.value = '';
-  if (schedMaxTokens) schedMaxTokens.value = '';
-  if (schedCloseTabs) schedCloseTabs.checked = false;
-  if (schedNotifyChanges) schedNotifyChanges.checked = false;
-  if (schedSaveFile) schedSaveFile.checked = false;
-  schedWatchUrl.value = '';
-  schedWatchPhrase.value = '';
-  schedWatchSelector.value = '';
-  schedWatchCondition.value = '';
-  schedWatchThreshold.value = '';
-  schedWatchInterval.value = '';
-  setRadioValue('schedWatchMode', 'notify');
-  if (schedAllowRisky) schedAllowRisky.checked = false;
-  schedDate.value = '';
-  schedIntervalHours.value = '';
-  setRadioValue('schedType', 'none');
-  toggleSchedFields();
+  resetShortcutForm();
   renderShortcutsList();
 }
 
@@ -5203,6 +5269,7 @@ function setupSettingsDrawerListeners() {
   schedWatchField.addEventListener('change', toggleSchedFields);
   schedSaveFile?.addEventListener('change', syncSaveFileFirstUseHint);
   btnCreateShortcut.onclick = handleCreateShortcut;
+  if (btnCancelShortcut) btnCancelShortcut.onclick = resetShortcutForm;
   btnExportSettings.onclick = handleExportSettings;
   btnImportSettings.onclick = () => settingsImportInput.click();
   settingsImportInput.onchange = handleImportSettingsFile;
