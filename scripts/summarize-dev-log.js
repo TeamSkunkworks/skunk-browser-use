@@ -3,6 +3,7 @@ import { stat } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 import { REANCHOR_TURN_LIMIT } from '../bridge/agy-session.js';
+import { knownErrorType } from '../bridge/dev-log.js';
 
 const navigation = new Set(['switch_tab', 'new_tab', 'close_tab', 'history', 'navigate']);
 const numeric = (value) => typeof value === 'number' && Number.isFinite(value) && value >= 0;
@@ -191,7 +192,9 @@ export function formatSummary(summary) {
 
 const queryKinds = new Set(['query.start', 'query.attempt', 'query.result']);
 const runEndOutcomes = new Set(['done', 'stopped', 'needs_confirm', 'error', 'paused_steps', 'paused_time', 'paused_budget', 'paused_read_chunks', 'paused_stall']);
+const queryPhases = new Set(['plan', 'action', 'correction']);
 const usageFields = ['totalInputTokens', 'uncachedInputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'outputTokens', 'thinkingTokens', 'totalTokens'];
+const attemptErrorType = (event) => knownErrorType(event.data?.errorType) || knownErrorType(event.errorType) || 'unclassified';
 
 async function summarizeRunUsage(lines, { since = -Infinity } = {}) {
   const queries = new Map();
@@ -218,13 +221,15 @@ async function summarizeRunUsage(lines, { since = -Infinity } = {}) {
     const ts = Date.parse(event.ts);
     if (!Number.isFinite(ts)) continue;
     if (!queries.has(event.requestId)) {
-      queries.set(event.requestId, { runId: event.runId, ts, started: false, attempts: new Map(), result: null, step: null });
+      queries.set(event.requestId, { runId: event.runId, ts, started: false, phase: null, attempts: new Map(), result: null, step: null });
     }
     const query = queries.get(event.requestId);
     query.ts = Math.min(query.ts, ts);
     if (Number.isInteger(event.step) && event.step >= 1) query.step = Math.max(query.step ?? 0, event.step);
-    if (event.kind === 'query.start') query.started = true;
-    else if (event.kind === 'query.result') query.result ??= event.data;
+    if (event.kind === 'query.start') {
+      query.started = true;
+      if (queryPhases.has(event.data?.phase)) query.phase ??= event.data.phase;
+    } else if (event.kind === 'query.result') query.result ??= event.data;
     else {
       const key = `${event.data?.revives}:${event.attempt}`;
       if (!query.attempts.has(key)) {
@@ -232,6 +237,9 @@ async function summarizeRunUsage(lines, { since = -Infinity } = {}) {
           usage: event.usage,
           backend: typeof event.backend === 'string' && event.backend ? event.backend : null,
           model: typeof event.model === 'string' && event.model ? event.model : null,
+          success: typeof event.data?.success === 'boolean' ? event.data.success : null,
+          phase: queryPhases.has(event.data?.phase) ? event.data.phase : null,
+          errorType: attemptErrorType(event),
         });
       }
     }
@@ -240,9 +248,9 @@ async function summarizeRunUsage(lines, { since = -Infinity } = {}) {
   const runs = new Map();
   const newRun = () => ({
     queries: 0, succeeded: 0, done: false, doneQueries: 0, attempts: 0, unreportedAttempts: 0, incompleteQueries: 0,
-    maxStep: null, panel: null, backendUsage: new Map(),
+    maxStep: null, panel: null, backendUsage: new Map(), failedUsage: new Map(),
   });
-  for (const query of queries.values()) {
+  for (const [requestId, query] of queries) {
     if (query.ts < since) continue;
     if (!runs.has(query.runId)) runs.set(query.runId, newRun());
     const run = runs.get(query.runId);
@@ -280,6 +288,31 @@ async function summarizeRunUsage(lines, { since = -Infinity } = {}) {
       if (!reported) {
         run.unreportedAttempts++;
         incomplete = true;
+      }
+      if (attempt.success !== false) continue;
+      const phase = attempt.phase ?? query.phase ?? null;
+      const failedKey = JSON.stringify([attempt.backend, attempt.model, phase, attempt.errorType]);
+      if (!run.failedUsage.has(failedKey)) {
+        run.failedUsage.set(failedKey, {
+          backend: attempt.backend,
+          model: attempt.model,
+          phase,
+          errorType: attempt.errorType,
+          attempts: 0,
+          unreportedAttempts: 0,
+          recoveredQueries: new Set(),
+          usage: Object.fromEntries(usageFields.map((field) => [field, { sum: 0, count: 0 }])),
+        });
+      }
+      const failed = run.failedUsage.get(failedKey);
+      failed.attempts++;
+      if (!reported) failed.unreportedAttempts++;
+      if (query.result?.success === true) failed.recoveredQueries.add(requestId);
+      for (const field of usageFields) {
+        const value = attempt.usage?.[field];
+        if (!numeric(value)) continue;
+        failed.usage[field].sum += value;
+        failed.usage[field].count++;
       }
     }
     if (incomplete) run.incompleteQueries++;
@@ -334,6 +367,20 @@ function formatRunUsage(runs) {
     for (const group of run.backendUsage.values()) {
       rows.push([
         JSON.stringify(runId), group.backend ?? 'N/A', group.model ?? 'N/A', group.attempts,
+        ...usageFields.map((field) => {
+          const { sum, count } = group.usage[field];
+          return count ? `${sum} (${count}/${group.attempts})` : 'N/A';
+        }),
+      ].join(' | '));
+    }
+  }
+  rows.push('백엔드·모델·단계별 실패 시도 토큰 (위 전체 합계에 이미 포함된 값입니다. 다시 더하지 마세요)', '재시도로 회복한 질의는 실패 코드별로 셉니다. 같은 질의가 코드가 다른 실패를 거쳐 성공하면 여러 행에 나타날 수 있습니다.', 'runId | 백엔드 | 모델 | 단계 | 실패 코드 | 실패 시도 | 재시도로 회복한 질의 | 사용량 미보고 실패 시도 | 전체 입력 | 미캐시 입력 | 캐시 읽기 | 캐시 쓰기 | 출력 | 사고 | 전체 토큰');
+  for (const [runId, run] of runs) {
+    const failedGroups = [...run.failedUsage.values()].sort((a, b) => `${a.backend ?? ''}\0${a.model ?? ''}\0${a.phase ?? ''}\0${a.errorType}`.localeCompare(`${b.backend ?? ''}\0${b.model ?? ''}\0${b.phase ?? ''}\0${b.errorType}`));
+    for (const group of failedGroups) {
+      rows.push([
+        JSON.stringify(runId), group.backend ?? 'N/A', group.model ?? 'N/A', group.phase ?? 'N/A', group.errorType, group.attempts,
+        group.recoveredQueries.size, group.unreportedAttempts,
         ...usageFields.map((field) => {
           const { sum, count } = group.usage[field];
           return count ? `${sum} (${count}/${group.attempts})` : 'N/A';
