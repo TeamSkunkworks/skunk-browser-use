@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { CliSession } from '../bridge/agent-backends.js';
 import { addUsage } from '../bridge/agy-session.js';
-import { applyBridgeMetrics, createStepMetric, metricsTableRows } from '../extension/agent/run-metrics.js';
+import { applyBridgeMetrics, createStepMetric, metricsTableRows, summarizeRunMetrics } from '../extension/agent/run-metrics.js';
+import { formatRunResult } from '../extension/mcp-panel.js';
 import { isolateTempDir } from './test-helpers.js';
 
 const firstAttempt = {
@@ -138,5 +139,47 @@ test('a retried CLI turn preserves extended usage in the final result and step m
     assert.equal(rows.totalTokenBreakdown, rows.tokenBreakdowns[0]);
   } finally {
     await session.close();
+  }
+});
+
+test('retry usage retains observed totals through the bridge and MCP without trusting the budget total', async () => {
+  isolateTempDir();
+  for (const attempts of [
+    [{ totalTokens: 10 }, null],
+    [null, { totalTokens: 10 }],
+    [{ totalTokens: 0 }, null],
+    [{ totalTokens: 10 }, null, { totalTokens: 5 }],
+    [null, null],
+  ]) {
+    const responses = attempts.map((usage, index) => ({
+      text: index === attempts.length - 1
+        ? '{"action":"right_click","ref":2}'
+        : '{"action":"shell","command":"echo test"}',
+      usage,
+    }));
+    const session = new CliSession({ backend: 'codex', goal: 'Select the product' }, {
+      createTransport: () => ({
+        async request() { return responses.shift(); },
+        async close() {},
+      }),
+    }, {});
+    try {
+      await session.start();
+      const result = await session.ask({ url: 'https://example.test/', snapshotText: 'A product page', history: [], step: 1 });
+      const reported = attempts.filter((usage) => usage !== null);
+      const minimum = reported.reduce((sum, usage) => sum + usage.totalTokens, 0);
+      assert.equal(result.usage.incomplete, true);
+      assert.equal(Object.hasOwn(result.usage, 'totalTokens'), false);
+      assert.equal(result.usage.minimumTotalTokens, reported.length ? minimum : undefined);
+      const metric = createStepMetric(1);
+      applyBridgeMetrics(metric, result);
+      const totals = summarizeRunMetrics([metric]);
+      const mcp = formatRunResult({ ok: true, metrics: totals });
+      assert.equal(mcp.totalTokens, minimum);
+      assert.equal(mcp.tokenUsageStatus, reported.length ? 'partial' : 'unreported');
+      assert.equal(mcp.tokenTotalReports, reported.length ? 1 : 0);
+    } finally {
+      await session.close();
+    }
   }
 });

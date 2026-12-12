@@ -100,7 +100,7 @@ const MCP_INSTRUCTIONS = [
   'Only list_shortcuts, run_shortcut, run_goal, cancel_run, get_run_status, get_run_history, and observe_current_tab are available.',
   'list_shortcuts and prompts/list return command, title, and placeholder names only. Prompt bodies and placeholder defaults are not exported. prompts.listChanged is false; list again after shortcut changes.',
   'Runs use browser scope, appear in the panel, and only one run may be active. Goals without allowedHosts stay in the current tab.',
-  'For run_goal and run_shortcut, the top-level ok reports whether the run completed; check outcome for the machine-readable termination reason (done, stopped, paused_steps, paused_budget, paused_time, paused_read_chunks, paused_stall, needs_confirm, or error) and structured.ok for resultSchema validation.',
+  'For run_goal and run_shortcut, the top-level ok reports whether the run completed; check outcome for the machine-readable termination reason (done, stopped, paused_steps, paused_budget, paused_time, paused_read_chunks, paused_stall, needs_confirm, or error) and structured.ok for resultSchema validation. Check tokenUsageStatus before treating totalTokens as the full cost: unreported means usage was not reported and totalTokens 0 is only a placeholder, partial means totalTokens is the observed minimum from tokenTotalReports of steps, zero means every step explicitly reported 0, and complete means every step reported its total.',
   'Shell, file read, and file write tools are not exposed.',
   '사이드 패널이 열려 있어야 합니다. 단축어 목록은 본문 없이 조회하고, 실행은 run_shortcut으로 브라우저 범위에 고정됩니다. 한 번에 하나만 실행됩니다.',
 ].join(' ');
