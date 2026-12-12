@@ -133,6 +133,25 @@ function extractThreadDomains(turns) {
   return [...domains];
 }
 
+export function sanitizeStructuredResult(structured) {
+  if (!structured || typeof structured !== 'object') return null;
+  if (structured.ok === true) return { ok: true };
+  if (structured.ok !== false) return null;
+  const reason = clipSnippet(structured.reason, LIMITS.reason);
+  const errors = Array.isArray(structured.errors)
+    ? structured.errors
+      .filter((error) => typeof error === 'string')
+      .slice(0, 20)
+      .map((error) => clipSnippet(error, LIMITS.reason))
+      .filter(Boolean)
+    : [];
+  return {
+    ok: false,
+    ...(reason ? { reason } : {}),
+    ...(errors.length ? { errors } : {}),
+  };
+}
+
 export function buildTurnRecord({
   goal,
   startedAt,
@@ -148,6 +167,7 @@ export function buildTurnRecord({
   effort,
   maskInputs = true,
   resultSchema = null,
+  structured = null,
   replayPath = null,
 }) {
   const logged = Array.isArray(steps) ? steps : [];
@@ -175,6 +195,7 @@ export function buildTurnRecord({
     if (hosts.size >= MAX_INDEX_DOMAINS) break;
   }
   const safeReplayPath = outcome === 'done' ? normalizeReplayPath(replayPath) : null;
+  const safeStructured = resultSchema && outcome === 'done' ? sanitizeStructuredResult(structured) : null;
   return {
     goal: clipSnippet(goal, LIMITS.goal),
     startedAt: Number(startedAt) || 0,
@@ -192,6 +213,7 @@ export function buildTurnRecord({
     masked: Boolean(maskInputs),
     ...(safeReplayPath ? { replayPath: safeReplayPath } : {}),
     ...(resultSchema ? { resultSchema: structuredClone(resultSchema) } : {}),
+    ...(safeStructured ? { structured: safeStructured } : {}),
   };
 }
 
