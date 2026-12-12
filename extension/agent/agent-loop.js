@@ -1200,18 +1200,30 @@ export class AgentLoop {
     }
   }
 
-  queryTokenTotal(response) {
+  queryTokenAccounting(response) {
     const usage = response?.usage;
-    const tokens = usage?.totalTokens ?? usage?.total_tokens ?? (usage == null ? response?.tokens : undefined);
-    return Number.isSafeInteger(tokens) && tokens >= 0 && !usage?.incomplete ? tokens : null;
+    const exact = usage?.totalTokens ?? usage?.total_tokens ?? (usage == null ? response?.tokens : undefined);
+    if (Number.isSafeInteger(exact) && exact >= 0 && !usage?.incomplete) {
+      return { confirmed: exact, complete: true };
+    }
+    const minimum = usage?.minimumTotalTokens;
+    if (Number.isSafeInteger(minimum) && minimum >= 0) {
+      return { confirmed: minimum, complete: false };
+    }
+    return { confirmed: null, complete: false };
+  }
+
+  queryTokenTotal(response) {
+    const { confirmed, complete } = this.queryTokenAccounting(response);
+    return complete ? confirmed : null;
   }
 
   recordQueryTokens(response, snapshot) {
-    const tokens = this.queryTokenTotal(response);
-    if (tokens !== null) {
-      this.totalTokens += tokens;
-      return '';
+    const { confirmed, complete } = this.queryTokenAccounting(response);
+    if (confirmed !== null) {
+      this.totalTokens += confirmed;
     }
+    if (complete) return '';
     return response?.success ? this.reportUnavailableQueryTokens(response, snapshot) : '';
   }
 
@@ -1564,18 +1576,18 @@ export class AgentLoop {
 
   recordAbortedQueryMetrics(stepMetric, msg) {
     if (!stepMetric || !msg || typeof msg !== 'object') return;
-    const tokens = this.queryTokenTotal(msg);
-    const hasUsage = Boolean(msg.usage && typeof msg.usage === 'object') || tokens !== null;
+    const { confirmed } = this.queryTokenAccounting(msg);
+    const hasUsage = Boolean(msg.usage && typeof msg.usage === 'object') || confirmed !== null;
     const queryId = typeof msg.id === 'string' && msg.id ? msg.id : '';
     if (queryId && this.recordedAbortedQueryIds.has(queryId)) return;
     if (!queryId && (hasUsage ? stepMetric.usage : stepMetric.tokenTotalMissing)) return;
     accumulateBridgeMetrics(stepMetric, msg);
-    if (!stepMetric.usage && tokens === null && !stepMetric.tokenTotalMissing) return;
+    if (!stepMetric.usage && confirmed === null && !stepMetric.tokenTotalMissing) return;
     if (queryId) this.recordedAbortedQueryIds.add(queryId);
     if (!this.stepMetrics.includes(stepMetric)) {
       this.stepMetrics.push(stepMetric);
     }
-    this.totalTokens += tokens ?? 0;
+    this.totalTokens += confirmed ?? 0;
     this.emitMetrics();
     this.syncFinalMetrics();
   }
@@ -1591,7 +1603,7 @@ export class AgentLoop {
         trackedQuery.response = { ...previousResponse, usage };
       }
     }
-    const tokens = this.queryTokenTotal({ usage });
+    const { confirmed } = this.queryTokenAccounting({ usage });
     let stepMetric = null;
     if (Number.isInteger(step) && step > 0) {
       if (this.stepMetric?.step === step) {
@@ -1605,14 +1617,14 @@ export class AgentLoop {
         || createStepMetric(this.currentStep || 1);
     }
     accumulateBridgeMetrics(stepMetric, { usage });
-    if (!stepMetric.usage && tokens === null) return;
+    if (!stepMetric.usage && confirmed === null) return;
     if (!this.stepMetrics.includes(stepMetric)) {
       const insertAt = this.stepMetrics.findIndex((metric) => Number.isInteger(metric?.step) && metric.step > stepMetric.step);
       if (insertAt === -1) this.stepMetrics.push(stepMetric);
       else this.stepMetrics.splice(insertAt, 0, stepMetric);
     }
-    if (tokens !== null) {
-      this.totalTokens += tokens;
+    if (confirmed !== null) {
+      this.totalTokens += confirmed;
     }
     this.emitMetrics();
     if (this.finalMetricsRef) {
