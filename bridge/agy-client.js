@@ -474,6 +474,7 @@ export const STATUS_STALE_MAX_MS = 10 * 60 * 1000;
 
 let statusCache = null;
 let statusInflight = null;
+let statusQueued = null;
 let agyStatusShuttingDown = false;
 let agyStatusController = new AbortController();
 const activeAgyStatusCleanups = new Set();
@@ -481,6 +482,7 @@ const activeAgyStatusCleanups = new Set();
 export function resetAgyStatusCache() {
   statusCache = null;
   statusInflight = null;
+  statusQueued = null;
   cachedAvailableModels = [];
   agyStatusShuttingDown = false;
   agyStatusController = new AbortController();
@@ -499,11 +501,13 @@ function refreshAgyStatus(now, force = false) {
   if (agyStatusShuttingDown) {
     return Promise.reject(Object.assign(new Error('Bridge is shutting down.'), { code: 'bridgeShuttingDown' }));
   }
+  if (statusQueued) return statusQueued;
   if (statusInflight && !force) return statusInflight;
   const previous = statusInflight;
-  const check = previous
-    ? previous.catch(() => {}).then(() => checkAgyStatus())
-    : checkAgyStatus();
+  const check = previous ? previous.catch(() => {}).then(() => {
+    if (statusQueued === pending) statusQueued = null;
+    return checkAgyStatus();
+  }) : checkAgyStatus();
   const pending = check.then((value) => {
     if (statusInflight === pending) {
       if (!agyStatusShuttingDown) statusCache = { value, at: now() };
@@ -515,6 +519,7 @@ function refreshAgyStatus(now, force = false) {
     throw err;
   });
   statusInflight = pending;
+  if (previous) statusQueued = pending;
   return pending;
 }
 
