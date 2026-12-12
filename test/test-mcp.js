@@ -737,6 +737,24 @@ test('panel run results carry a machine-readable outcome through the actual conv
   assert.equal(formatRunResult({ ok: false, outcome: 'needs_confirm', text: '확인 필요' }).outcome, 'needs_confirm');
 });
 
+test('object done messages stay strings through panel and MCP run results', () => {
+  const described = describeRunResult({ success: true, message: { title: '뉴스', count: 2 } });
+  assert.equal(typeof described.text, 'string');
+  assert.deepEqual(JSON.parse(described.text), { title: '뉴스', count: 2 });
+
+  const formatted = formatRunResult(described);
+  assert.equal(typeof formatted.text, 'string');
+  assert.equal(formatted.text, described.text);
+
+  const direct = formatRunResult({ ok: true, text: { title: '뉴스' } });
+  assert.equal(typeof direct.text, 'string');
+  assert.deepEqual(JSON.parse(direct.text), { title: '뉴스' });
+
+  const failed = formatRunResult(describeRunResult({ success: false, reason: { detail: '실패' } }));
+  assert.equal(typeof failed.text, 'string');
+  assert.deepEqual(JSON.parse(failed.text), { detail: '실패' });
+});
+
 test('list_shortcuts returns names without prompt bodies and does not take the run lock', async () => {
   const secret = 'office-floor-code-8841';
   const vault = createSecretVault([{ name: 'floor', value: secret, domains: [] }]);
