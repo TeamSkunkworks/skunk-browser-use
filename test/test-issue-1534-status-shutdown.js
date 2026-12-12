@@ -7,6 +7,8 @@ import { PassThrough } from 'node:stream';
 import test from 'node:test';
 
 import { closeAgentStatusChecks, getAgentStatus, isAgentStatusShuttingDown } from '../bridge/agent-backends.js';
+import { createAgentProcessScope } from '../bridge/agent-process.js';
+import { cliGroupCleanup } from '../bridge/cli-process-group.js';
 import { shutdownBridge } from '../bridge/server.js';
 
 function withTempCli(name, body) {
@@ -51,5 +53,31 @@ test('shutdownBridge exits with non-zero code when diagnostic cleanup fails', as
     assert.equal(exitedWith, 0);
   } finally {
     process.exit = originalExit;
+  }
+});
+
+test('createAgentProcessScope.waitForExits rejects without looping when cleanup fails', async () => {
+  const originalStop = cliGroupCleanup.stop;
+  const cleanupFailure = new Error('group cleanup failed');
+  cliGroupCleanup.stop = () => Promise.reject(cleanupFailure);
+  try {
+    const fakeCli = {
+      env: {},
+      spawn() {
+        const proc = new EventEmitter();
+        proc.stdin = new PassThrough();
+        proc.stdout = new PassThrough();
+        proc.stderr = new PassThrough();
+        proc.kill = () => true;
+        queueMicrotask(() => proc.emit('close', 0, null));
+        return proc;
+      },
+    };
+    const scope = createAgentProcessScope(fakeCli, os.tmpdir(), 'claude');
+    await scope.run(['--version']);
+    await assert.rejects(() => scope.waitForExits(), (err) => err === cleanupFailure);
+    await assert.rejects(() => scope.close(new Error('shutdown')), (err) => err === cleanupFailure);
+  } finally {
+    cliGroupCleanup.stop = originalStop;
   }
 });

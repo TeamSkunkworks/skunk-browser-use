@@ -48,9 +48,10 @@ export async function getAgentStatus(backend, { force = false } = {}) {
   })().finally(() => {
     entry.pending = false;
     entry.expiresAt = Date.now() + STATUS_CACHE_TTL_MS;
-    scope.waitForExits().finally(() => {
-      activeStatusScopes.delete(scope);
-    });
+    scope.waitForExits().then(
+      () => activeStatusScopes.delete(scope),
+      () => {},
+    );
   });
   statusCache.set(backend, entry);
   return entry.promise;

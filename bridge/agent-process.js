@@ -125,9 +125,16 @@ export function createAgentProcessScope(cli, cwd, backend) {
       if (!await waitForProcessExits(pendingExits)) throw cleanupError();
     },
     async waitForExits() {
-      while (pendingExits.size) {
-        await Promise.allSettled([...pendingExits]);
+      const seen = new Set();
+      let failed = null;
+      while (true) {
+        const pending = [...pendingExits].filter((exit) => !seen.has(exit));
+        if (!pending.length) break;
+        for (const exit of pending) seen.add(exit);
+        const results = await Promise.allSettled(pending);
+        if (!failed) failed = results.find((result) => result.status === 'rejected') || null;
       }
+      if (failed) throw failed.reason;
     },
   };
 }
