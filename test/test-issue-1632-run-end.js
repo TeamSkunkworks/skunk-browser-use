@@ -1,0 +1,263 @@
+import { execFileSync } from 'node:child_process';
+import { once } from 'node:events';
+import { fileURLToPath } from 'node:url';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { WebSocket } from 'ws';
+import { devLog, flushDevLog, resetDevLog } from '../bridge/dev-log.js';
+import { closeAllSessions, startBridge } from '../bridge/server.js';
+import { formatSummary, summarize } from '../scripts/summarize-dev-log.js';
+import { AgentLoop } from '../extension/agent/agent-loop.js';
+import { wsAuth } from './test-helpers.js';
+
+const script = fileURLToPath(new URL('../scripts/summarize-dev-log.js', import.meta.url));
+const SECRET = 'SECRET_VALUE_1632';
+const ts = (seconds) => new Date(Date.UTC(2026, 9, 18, 0, 0, seconds)).toISOString();
+const line = (event) => JSON.stringify({ text: SECRET, ...event });
+const query = (runId, requestId, kind, seconds, data, step = 1) => line({
+  ts: ts(seconds), runId, requestId, kind, step, attempt: 1, ...(data ? { data } : {}),
+});
+const attempt = (runId, requestId, seconds, step = 1) => line({
+  ts: ts(seconds), runId, requestId, kind: 'query.attempt', step, attempt: 1,
+  backend: 'codex', model: 'gpt-5.4',
+  usage: { totalTokens: 10, totalInputTokens: 10, inputTokens: 10, cacheWriteTokens: 0, outputTokens: 0, thinkingTokens: 0 },
+  data: { revives: 0, success: true },
+});
+const runEnd = (runId, seconds, { outcome, steps, step }) => line({
+  ts: ts(seconds), runId, kind: 'run.end', step, data: { outcome, steps },
+});
+
+test('run usage separates bridge done acceptance from the panel final outcome', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-run-end-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'dev.jsonl');
+  const lines = [
+    query('normal', 'normal-q', 'query.start', 0, { phase: 'action' }, 2),
+    attempt('normal', 'normal-q', 1, 2),
+    query('normal', 'normal-q', 'query.result', 2, { success: true, done: true }, 2),
+    runEnd('normal', 10, { outcome: 'done', steps: 2, step: 2 }),
+    query('correction-stopped', 'first-done', 'query.start', 0, { phase: 'action' }, 3),
+    attempt('correction-stopped', 'first-done', 1, 3),
+    query('correction-stopped', 'first-done', 'query.result', 2, { success: true, done: true }, 3),
+    query('correction-stopped', 'correction-q', 'query.start', 5, { phase: 'correction' }, 3),
+    attempt('correction-stopped', 'correction-q', 6, 3),
+    query('correction-stopped', 'correction-q', 'query.result', 7, { success: false }, 3),
+    runEnd('correction-stopped', 8, { outcome: 'stopped', steps: 3, step: 3 }),
+    query('limit', 'limit-q', 'query.start', 0, { phase: 'action' }, 1),
+    attempt('limit', 'limit-q', 1, 1),
+    query('limit', 'limit-q', 'query.result', 2, { success: true, done: false }, 1),
+    runEnd('limit', 4, { outcome: 'paused_steps', steps: 1, step: 1 }),
+    runEnd('no-query', 3, { outcome: 'needs_confirm', steps: 0, step: 0 }),
+    query('failure', 'failure-q', 'query.start', 0, { phase: 'action' }, 1),
+    query('failure', 'failure-q', 'query.result', 1, { success: false }, 1),
+    runEnd('failure', 2, { outcome: 'error', steps: 1, step: 1 }),
+    query('disconnected', 'disconnected-q', 'query.start', 0, { phase: 'action' }, 1),
+    attempt('disconnected', 'disconnected-q', 1, 1),
+    query('disconnected', 'disconnected-q', 'query.result', 2, { success: true, done: true }, 1),
+  ];
+  fs.writeFileSync(file, lines.join('\n') + '\n');
+  const output = execFileSync(process.execPath, [script, file, '--run-usage'], { encoding: 'utf8' });
+  assert.match(output, /브리지 done 수락률: 50\.0% \(3\/6\)/);
+  assert.match(output, /패널 최종 상태: 완료 1건, 중지 1건, 상한 1건, 확인 필요 1건, 실패 1건, 미확인 1건/);
+  assert.match(output, /브라우저 실제 결과를 검증한 성공도 아닙니다/);
+  assert.match(output, /^"normal" \| 예 \| 완료\(done\) \| 2 \| 2026-10-18T00:00:10\.000Z \| 100\.0% \(1\/1\)/m);
+  assert.match(output, /^"correction-stopped" \| 예 \| 중지\(stopped\) \| 3 \| 2026-10-18T00:00:08\.000Z \| 50\.0% \(1\/2\)/m);
+  assert.match(output, /^"limit" \| 아니요 \| 상한\(paused_steps\) \| 1 \|/m);
+  assert.match(output, /^"no-query" \| 아니요 \| 확인 필요\(needs_confirm\) \| 0 \| 2026-10-18T00:00:03\.000Z \| N\/A \| 0 \| 0 \| 0$/m);
+  assert.match(output, /^"failure" \| 아니요 \| 실패\(error\) \| 1 \|/m);
+  assert.match(output, /^"disconnected" \| 예 \| 미확인 \| 1 \| N\/A \| 100\.0% \(1\/1\)/m);
+  assert.doesNotMatch(output, new RegExp(SECRET));
+});
+
+test('run.end events do not change the first-attempt latency table', async () => {
+  const base = [
+    line({ ts: ts(0), runId: 'run', step: 1, kind: 'stdin.observation', attempt: 1 }),
+    line({ ts: ts(2), runId: 'run', step: 1, kind: 'action', attempt: 1, data: { action: 'click' } }),
+  ];
+  const before = await summarize(base);
+  const after = await summarize([...base, runEnd('run', 5, { outcome: 'done', steps: 1, step: 1 })]);
+  assert.equal(formatSummary(after), formatSummary(before));
+});
+
+test('support log records run.end outcome and steps without raw text', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-run-end-support-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'dev.jsonl');
+  const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_LOG: file };
+  resetDevLog();
+  try {
+    devLog({ kind: 'run.end', runId: 'run-1632', step: 2, data: { outcome: 'done', steps: 2, reason: SECRET, text: SECRET }, toConsole: false }, SECRET, undefined, env);
+    devLog({ kind: 'run.end', runId: 'run-bad', step: 1, data: { outcome: SECRET, steps: '3', extra: SECRET }, toConsole: false }, SECRET, undefined, env);
+    await flushDevLog();
+    const text = fs.readFileSync(file, 'utf8');
+    assert.doesNotMatch(text, new RegExp(SECRET));
+    const events = text.trim().split('\n').map((entry) => JSON.parse(entry));
+    assert.equal(events[0].kind, 'run.end');
+    assert.equal(events[0].runId, 'run-1632');
+    assert.ok(Number.isFinite(Date.parse(events[0].ts)));
+    assert.deepEqual(events[0].data, { outcome: 'done', steps: 2 });
+    assert.equal(events[1].data, undefined);
+  } finally {
+    resetDevLog();
+  }
+});
+
+const fakeCdp = {
+  async beginSession() { return 'token'; },
+  async endSession() {},
+  async takeSnapshot() {
+    return { url: 'https://example.com', title: 'Ex', visibleText: 'hi', interactiveElements: [] };
+  },
+  async waitForSettle() {},
+};
+
+function withChrome(fn) {
+  const previous = globalThis.chrome;
+  const store = {};
+  globalThis.chrome = {
+    storage: {
+      local: {
+        async get(keys) {
+          return Object.fromEntries([keys].flat().filter((key) => key in store).map((key) => [key, structuredClone(store[key])]));
+        },
+        async set(items) { Object.assign(store, structuredClone(items)); },
+        async remove(keys) { for (const key of [keys].flat()) delete store[key]; },
+        async clear() { for (const key of Object.keys(store)) delete store[key]; },
+      },
+    },
+    tabs: {
+      get: async (id) => ({ id, url: 'https://example.com', title: 'Ex' }),
+      query: async () => [{ id: 1, url: 'https://example.com', active: true }],
+    },
+    tabGroups: {
+      get: async () => ({ id: 1 }),
+      update: async () => {},
+    },
+  };
+  return Promise.resolve()
+    .then(fn)
+    .finally(() => { globalThis.chrome = previous; });
+}
+
+test('agent loop reports the panel outcome to the bridge on done, correction stop, stop without queries, and failure', async () => {
+  await withChrome(async () => {
+    const ended = [];
+    let queries = 0;
+    const doneLoop = new AgentLoop({ cdpController: fakeCdp, onStepLog() {}, onStatusChange() {} });
+    const doneResult = await doneLoop.start({
+      goal: 'finish', targetTabId: 1, runId: 'run-done-1632',
+      bridgeClient: {
+        endRun(runId, info) { ended.push({ runId, ...info }); },
+        async queryAction() { queries++; return { success: true, action: { action: 'done', message: 'ok' } }; },
+      },
+    });
+    assert.equal(doneResult.success, true);
+    assert.equal(queries, 1);
+    assert.deepEqual(ended, [{ runId: 'run-done-1632', outcome: 'done', step: 1, steps: 1 }]);
+
+    let correctionLoop;
+    let correctionQueries = 0;
+    const correctionEnded = [];
+    const correctionClient = {
+      endRun(runId, info) { correctionEnded.push({ runId, ...info }); },
+      async queryAction() {
+        correctionQueries++;
+        if (correctionQueries === 1) return { success: true, action: { action: 'done', message: { title: 123 } } };
+        correctionLoop.stop();
+        return { success: true, action: { action: 'done', message: '{"title":"ok"}' } };
+      },
+    };
+    correctionLoop = new AgentLoop({ cdpController: fakeCdp, onStepLog() {}, onStatusChange() {} });
+    const correctionResult = await correctionLoop.start({
+      goal: 'Extract title', targetTabId: 1, runId: 'run-correction-1632',
+      resultSchema: { fields: { title: { type: 'string', required: true } } },
+      bridgeClient: correctionClient,
+    });
+    assert.equal(correctionQueries, 2);
+    assert.equal(correctionResult.success, false);
+    assert.equal(correctionResult.outcome, 'stopped');
+    assert.deepEqual(correctionEnded, [{ runId: 'run-correction-1632', outcome: 'stopped', step: 1, steps: 1 }]);
+
+    let stoppedQueries = 0;
+    const stoppedEnded = [];
+    const stoppedLoop = new AgentLoop({ cdpController: fakeCdp, onStepLog() {}, onStatusChange() {} });
+    const stoppedResult = await stoppedLoop.start({
+      goal: 'stopped before execution', targetTabId: 1, runId: 'run-stopped-1632',
+      onStarted: () => stoppedLoop.stop(),
+      bridgeClient: {
+        endRun(runId, info) { stoppedEnded.push({ runId, ...info }); },
+        async queryAction() { stoppedQueries++; return { success: true, action: { action: 'done', message: 'ok' } }; },
+      },
+    });
+    assert.equal(stoppedQueries, 0);
+    assert.equal(stoppedResult.success, false);
+    assert.equal(stoppedResult.outcome, 'stopped');
+    assert.deepEqual(stoppedEnded, [{ runId: 'run-stopped-1632', outcome: 'stopped', step: 0, steps: 0 }]);
+
+    const failureEnded = [];
+    const failureLoop = new AgentLoop({ cdpController: fakeCdp, onStepLog() {}, onStatusChange() {} });
+    const failureResult = await failureLoop.start({
+      goal: 'fail', targetTabId: 1, runId: 'run-failure-1632',
+      bridgeClient: {
+        endRun(runId, info) { failureEnded.push({ runId, ...info }); },
+        async queryAction() { return { success: false, error: 'boom' }; },
+      },
+    });
+    assert.equal(failureResult.success, false);
+    assert.equal(failureResult.outcome, 'error');
+    assert.deepEqual(failureEnded, [{ runId: 'run-failure-1632', outcome: 'error', step: 1, steps: 1 }]);
+  });
+});
+
+test('bridge records run.end from end_run and drops raw fields', { timeout: 10000 }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-run-end-bridge-'));
+  const file = path.join(dir, 'dev.jsonl');
+  const previous = {
+    AGY_BRIDGE_DEV: process.env.AGY_BRIDGE_DEV,
+    AGY_BRIDGE_DEV_LOG: process.env.AGY_BRIDGE_DEV_LOG,
+    AGY_BRIDGE_DEV_RAW: process.env.AGY_BRIDGE_DEV_RAW,
+  };
+  process.env.AGY_BRIDGE_DEV = '1';
+  process.env.AGY_BRIDGE_DEV_LOG = file;
+  delete process.env.AGY_BRIDGE_DEV_RAW;
+  resetDevLog();
+  const readRunEnds = () => {
+    if (!fs.existsSync(file)) return [];
+    return fs.readFileSync(file, 'utf8').split('\n').filter(Boolean)
+      .map((entry) => JSON.parse(entry)).filter((entry) => entry.kind === 'run.end');
+  };
+  let bridge;
+  let ws;
+  t.after(async () => {
+    ws?.terminate();
+    await closeAllSessions();
+    if (bridge) await new Promise((resolve) => bridge.server.close(resolve));
+    resetDevLog();
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  bridge = await startBridge(0);
+  ws = new WebSocket(`ws://127.0.0.1:${bridge.port}/`, wsAuth(bridge.token));
+  await once(ws, 'open');
+  ws.send(JSON.stringify({ type: 'end_run', runId: 'bridge-run', outcome: 'stopped', step: 3, steps: 3, reason: SECRET, text: SECRET }));
+  ws.send(JSON.stringify({ type: 'end_run', runId: 'legacy-run' }));
+  let ends = [];
+  for (let attempt = 0; attempt < 200 && ends.length < 2; attempt++) {
+    ends = readRunEnds();
+    if (ends.length < 2) await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.equal(ends.length, 2);
+  const stopped = ends.find((entry) => entry.runId === 'bridge-run');
+  assert.equal(stopped.step, 3);
+  assert.deepEqual(stopped.data, { outcome: 'stopped', steps: 3 });
+  assert.ok(Number.isFinite(Date.parse(stopped.ts)));
+  const legacy = ends.find((entry) => entry.runId === 'legacy-run');
+  assert.equal(legacy.data, undefined);
+  assert.doesNotMatch(fs.readFileSync(file, 'utf8'), new RegExp(SECRET));
+});

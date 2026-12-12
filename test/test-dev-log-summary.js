@@ -365,11 +365,12 @@ test('run usage sums reported attempts by backend and model without filling miss
 
   await flushDevLog();
   const output = execFileSync(process.execPath, [script, file, '--run-usage'], { encoding: 'utf8' });
-  assert.match(output, /50\.0% \(1\/2\)/);
-  assert.match(output, /^"run" \| 예 \| 75\.0% \(3\/4\) \| 6 \| 1 \| 1$/m);
+  assert.match(output, /브리지 done 수락률: 50\.0% \(1\/2\)/);
+  assert.match(output, /패널 최종 상태: 완료 0건, 중지 0건, 상한 0건, 확인 필요 0건, 실패 0건, 미확인 2건/);
+  assert.match(output, /^"run" \| 예 \| 미확인 \| 1 \| N\/A \| 75\.0% \(3\/4\) \| 6 \| 1 \| 1$/m);
   assert.match(output, /^"run" \| codex \| gpt-5\.4 \| 5 \| 110 \(4\/5\) \| 45 \(3\/5\)/m);
   assert.match(output, /^"run" \| claude \| sonnet \| 1 \| 40 \(1\/1\) \| 40 \(1\/1\)/m);
-  assert.match(output, /^"other" \| 아니요 \| 0\.0% \(0\/1\) \| 0 \| 0 \| 1$/m);
+  assert.match(output, /^"other" \| 아니요 \| 미확인 \| 1 \| N\/A \| 0\.0% \(0\/1\) \| 0 \| 0 \| 1$/m);
   assert.doesNotMatch(output, /PRIVATE_CONTENT/);
 });
 
