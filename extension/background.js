@@ -168,6 +168,20 @@ if (chrome.runtime?.onConnect) {
           }));
           return;
         }
+        if (message?.type === 'SCHEDULED_RUN_RESPONSE'
+          && panel
+          && typeof message.shortcutId === 'string'
+          && Number.isSafeInteger(message.occurrenceTimestamp)) {
+          if (!message.accepted) {
+            scheduler.markScheduledOccurrenceRefused({
+              id: message.shortcutId,
+              occurrenceTimestamp: message.occurrenceTimestamp,
+            }).catch((err) => {
+              console.warn('[Scheduler] Failed to mark scheduled run refused:', err?.message || err);
+            });
+          }
+          return;
+        }
         if (message?.type === 'SCHEDULED_HISTORY_READY') {
           const panel = panelPorts.get(port);
           if (panel) panel.ready = true;

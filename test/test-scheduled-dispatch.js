@@ -820,3 +820,68 @@ test('saveScheduledRunResult saves completed runs as history Markdown and skips 
     }), false);
   }
 });
+
+test('refusal after worker restart keeps one-time schedule retryable, while lost panel interrupts it', async (t) => {
+  const previous = globalThis.chrome;
+  const storage = new Map();
+  globalThis.chrome = {
+    storage: {
+      local: {
+        async get(keys) {
+          const list = Array.isArray(keys) ? keys : [keys];
+          const out = {};
+          for (const key of list) {
+            if (storage.has(key)) out[key] = structuredClone(storage.get(key));
+          }
+          return out;
+        },
+        async set(values) {
+          for (const [key, value] of Object.entries(values)) {
+            storage.set(key, structuredClone(value));
+          }
+        },
+      },
+    },
+  };
+  t.after(() => { globalThis.chrome = previous; });
+
+  const savedAt = new Date(2026, 3, 1, 8, 0, 0, 0);
+  const now = new Date(2026, 3, 1, 9, 0, 0, 0);
+  const dueAt = now.getTime();
+  const manager = new SchedulerManager();
+  await manager.saveShortcut({
+    id: 'once-refusal-after-restart',
+    command: '/once',
+    title: '한 번 예약',
+    prompt: '한 번 실행',
+    schedule: {
+      enabled: true,
+      type: 'once',
+      date: '2026-04-01',
+      time: '09:00',
+    },
+  }, savedAt);
+
+  const [dueItem] = await manager.checkDueSchedules(now);
+  assert.equal(dueItem.id, 'once-refusal-after-restart');
+
+  await manager.beginScheduledOccurrence(dueItem);
+  await manager.markScheduledOccurrenceRefused({
+    id: dueItem.id,
+    occurrenceTimestamp: dueItem.occurrenceTimestamp,
+  });
+
+  const refusedRuns = storage.get('scheduledRunRecords');
+  assert.equal(refusedRuns[0]?.status, 'refused');
+
+  const retryDue = await manager.checkDueSchedules(new Date(dueAt + 1000));
+  assert.equal(retryDue.length, 1);
+
+  await manager.beginScheduledOccurrence(retryDue[0]);
+  const interrupted = await manager.recoverScheduledRuns([]);
+  assert.equal(interrupted.length, 1);
+  assert.equal(interrupted[0].status, 'interrupted');
+
+  const afterInterruptDue = await manager.checkDueSchedules(new Date(dueAt + 2000));
+  assert.equal(afterInterruptDue.length, 0);
+});
