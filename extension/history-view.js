@@ -255,7 +255,12 @@ export function createHistoryView({
     const meta = element(doc, 'div', 'history-turn-meta');
     meta.appendChild(outcomePill(doc, turn.outcome, turn.outcome === 'done' ? '' : turn.label));
     const tokens = describeTokenSuffix(turn.metrics?.totals);
-    const parts = [t('history.stepCount', { count: turn.stepCount }), formatDuration(turn.durationMs), tokens, turn.model].filter(Boolean);
+    const validationPart = turn.structured?.ok === true
+      ? `${t('history.markdown.schemaValidation')}: ${t('history.markdown.schemaValidationPassed')}`
+      : turn.structured?.ok !== false && turn.resultSchema
+        ? `${t('history.markdown.schemaValidation')}: ${t('history.markdown.notRecorded')}`
+        : '';
+    const parts = [t('history.stepCount', { count: turn.stepCount }), formatDuration(turn.durationMs), tokens, validationPart, turn.model].filter(Boolean);
     meta.appendChild(element(doc, 'span', 'history-meta', parts.join(' · ')));
     section.appendChild(meta);
     const replayPath = turn.outcome === 'done' ? normalizeReplayPath(turn.replayPath) : null;
@@ -285,6 +290,12 @@ export function createHistoryView({
       };
       actions.appendChild(script);
       section.appendChild(actions);
+    }
+    if (turn.structured?.ok === false) {
+      const reason = typeof turn.structured.reason === 'string' ? turn.structured.reason : '';
+      const badge = element(doc, 'div', 'turn-schema-error', reason ? `${t('turn.schemaValidationFailed')}: ${reason}` : t('turn.schemaValidationFailed'));
+      badge.setAttribute('role', 'status');
+      section.appendChild(badge);
     }
     if (turn.result) {
       if (turn.outcome === 'done') {

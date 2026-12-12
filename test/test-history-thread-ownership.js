@@ -103,7 +103,7 @@ async function withPanel(hooks, callback) {
 
       async start(query) {
         if (hooks.onLoop) await hooks.onLoop(query.goal);
-        return { ok: true, text: `${query.goal} 답변` };
+        return hooks.result ?? { ok: true, text: `${query.goal} 답변` };
       }
     },
     describeRunResult: (result) => result,
@@ -394,6 +394,26 @@ test('a new chat save does not join an in-flight save from the previous chat', a
     assert.deepEqual(goals(await store.get(newId)), ['새 질문']);
     assert.deepEqual(goals(await store.get(oldId)), ['이전 질문']);
     assert.equal(context.historyThreadId, newId);
+  });
+});
+
+test('schema validation failure from the run result is saved on the history turn', async () => {
+  const reason = '필드 "title"의 타입은 string이어야 합니다.';
+  await withPanel({
+    result: {
+      ok: true,
+      text: '{"title":456}',
+      structured: { ok: false, reason, errors: [reason], value: { title: 456 } },
+    },
+  }, async ({ store, run }) => {
+    await run('스키마 점검', { resultSchema: { fields: { title: { type: 'string', required: true } } } });
+
+    const [summary] = await store.list();
+    assert.ok(summary);
+    const thread = await store.get(summary.id);
+    assert.equal(thread.turns[0].result, '{"title":456}');
+    assert.deepEqual(thread.turns[0].resultSchema, { fields: { title: { type: 'string', required: true } } });
+    assert.deepEqual(thread.turns[0].structured, { ok: false, reason, errors: [reason] });
   });
 });
 
