@@ -1559,7 +1559,8 @@ test('MCP progress requires a token and stays owned by its pending panel request
   assert.equal(forwardMcpProgress({ id, status: { ...status, step: Infinity } }, ws), false);
   assert.equal(forwardMcpProgress({ id, status: { ...status, goal: 'private goal' } }, ws), true);
   assert.deepEqual(progress, [{
-    jsonrpc: '2.0', method: 'notifications/progress', params: { progressToken: 0, progress: 2, message: 'running' },
+    jsonrpc: '2.0', method: 'notifications/progress',
+    params: { progressToken: 0, progress: 0, message: 'running', _meta: { step: 2 } },
   }]);
   completeMcpResult({ id, ok: true, result: { outcome: 'done' } }, ws);
   assert.equal((await result).result.isError, false);
@@ -1880,6 +1881,38 @@ test('MCP progress values increase strictly, so repeated panel updates are not f
   assert.deepEqual(progress, [0, 1]);
   completeMcpResult({ id, ok: true, result: { outcome: 'done' } }, ws);
   assert.equal((await result).result.isError, false);
+});
+
+test('MCP progress forwards pause and resume at the same step with strictly increasing values', async () => {
+  resetMcpHub();
+  const ws = { readyState: 1, send(text) { this.request = JSON.parse(text); } };
+  noteMcpPanel(ws, { active: true });
+  const progress = [];
+  const result = handleMcpRpc({
+    jsonrpc: '2.0', id: 10, method: 'tools/call',
+    params: { name: 'run_goal', arguments: { goal: 'read' }, _meta: { progressToken: 'p' } },
+  }, { callTool: dispatchMcpTool, onProgress: (message) => progress.push(message) });
+  const id = ws.request.id;
+  const send = (step, statusText) => forwardMcpProgress({
+    id, status: { running: true, runId: 'run-10', step, statusText, startedAt: 10 },
+  }, ws);
+  send(1, 'running');
+  send(1, 'running');
+  send(1, 'paused');
+  send(1, 'paused');
+  send(1, 'running');
+  send(2, 'running');
+  assert.deepEqual(progress.map((message) => message.params.progress), [0, 1, 2, 3]);
+  assert.deepEqual(progress.map((message) => message.params.message), ['running', 'paused', 'running', 'running']);
+  assert.deepEqual(progress.map((message) => message.params._meta.step), [1, 1, 1, 2]);
+  for (let index = 1; index < progress.length; index += 1) {
+    assert.ok(progress[index].params.progress > progress[index - 1].params.progress);
+  }
+  completeMcpResult({ id, ok: true, result: { outcome: 'done' } }, ws);
+  const response = await result;
+  assert.equal(response.result.isError, false);
+  assert.equal(JSON.parse(response.result.content[0].text).outcome, 'done');
+  resetMcpHub();
 });
 
 test('stdio framing rejects oversized newline JSON without forwarding to HTTP and recovers on next frame', async () => {
