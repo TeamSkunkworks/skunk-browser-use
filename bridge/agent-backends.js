@@ -46,9 +46,11 @@ export async function getAgentStatus(backend, { force = false } = {}) {
       return { ...base, installed: true, loggedIn: false, reason: err.code === 'timeout' ? 'timeout' : 'exited', error: err.message };
     }
   })().finally(() => {
-    activeStatusScopes.delete(scope);
     entry.pending = false;
     entry.expiresAt = Date.now() + STATUS_CACHE_TTL_MS;
+    scope.waitForExits().finally(() => {
+      activeStatusScopes.delete(scope);
+    });
   });
   statusCache.set(backend, entry);
   return entry.promise;
@@ -61,7 +63,9 @@ export function isAgentStatusShuttingDown() {
 export async function closeAgentStatusChecks() {
   statusShuttingDown = true;
   const reason = new Error('Bridge is shutting down.');
-  await Promise.all([...activeStatusScopes].map((scope) => scope.close(reason)));
+  const results = await Promise.allSettled([...activeStatusScopes].map((scope) => scope.close(reason)));
+  const failed = results.find((result) => result.status === 'rejected');
+  if (failed) throw failed.reason;
 }
 
 export function invalidateAgentStatus(backend) {

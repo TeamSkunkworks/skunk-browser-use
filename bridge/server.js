@@ -874,9 +874,13 @@ export async function closeAllSessions() {
 
 export function shutdownBridge() {
   let exitCode = 0;
-  Promise.all([closeAllSessions(), closeAgentStatusChecks()]).catch((err) => {
-    exitCode = 1;
-    console.error('[Bridge] shutdown failed:', err);
+  Promise.allSettled([closeAllSessions(), closeAgentStatusChecks()]).then((results) => {
+    for (const result of results) {
+      if (result.status === 'rejected') {
+        exitCode = 1;
+        console.error('[Bridge] shutdown failed:', result.reason);
+      }
+    }
   }).finally(async () => {
     const flushed = await Promise.race([
       flushDevLog().then(() => true),
