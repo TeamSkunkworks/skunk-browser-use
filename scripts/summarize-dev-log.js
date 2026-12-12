@@ -3,6 +3,7 @@ import { stat } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 import { REANCHOR_TURN_LIMIT } from '../bridge/agy-session.js';
+import { knownErrorType } from '../bridge/dev-log.js';
 
 const navigation = new Set(['switch_tab', 'new_tab', 'close_tab', 'history', 'navigate']);
 const numeric = (value) => typeof value === 'number' && Number.isFinite(value) && value >= 0;
@@ -75,7 +76,7 @@ export async function summarize(lines, { since = -Infinity, cumulativeUsage = fa
     let event;
     try { event = JSON.parse(line); } catch { malformed++; continue; }
     if (!event || typeof event.runId !== 'string' || !Number.isInteger(event.step) || event.step < 1) continue;
-    if (queryKinds.has(event.kind)) continue;
+    if (queryKinds.has(event.kind) || event.kind === 'run.end') continue;
     const time = Date.parse(event.ts);
     if (!Number.isFinite(time)) continue;
     if (!runs.has(event.runId)) runs.set(event.runId, new Map());
@@ -190,23 +191,45 @@ export function formatSummary(summary) {
 }
 
 const queryKinds = new Set(['query.start', 'query.attempt', 'query.result']);
+const runEndOutcomes = new Set(['done', 'stopped', 'needs_confirm', 'error', 'paused_steps', 'paused_time', 'paused_budget', 'paused_read_chunks', 'paused_stall']);
+const queryPhases = new Set(['plan', 'action', 'correction']);
 const usageFields = ['totalInputTokens', 'uncachedInputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'outputTokens', 'thinkingTokens', 'totalTokens'];
+const attemptErrorType = (event) => knownErrorType(event.data?.errorType) || knownErrorType(event.errorType) || 'unclassified';
 
 async function summarizeRunUsage(lines, { since = -Infinity } = {}) {
   const queries = new Map();
+  const runEnds = new Map();
   for await (const line of lines) {
     let event;
     try { event = JSON.parse(line); } catch { continue; }
+    if (event?.kind === 'run.end') {
+      if (typeof event.runId !== 'string' || !event.runId) continue;
+      const endedAtMs = Date.parse(event.ts);
+      if (!Number.isFinite(endedAtMs)) continue;
+      const current = runEnds.get(event.runId);
+      if (!current || endedAtMs >= current.endedAtMs) {
+        runEnds.set(event.runId, {
+          endedAtMs,
+          outcome: runEndOutcomes.has(event.data?.outcome) ? event.data.outcome : null,
+          steps: Number.isInteger(event.data?.steps) && event.data.steps >= 0 ? event.data.steps : null,
+          step: Number.isInteger(event.step) && event.step >= 0 ? event.step : null,
+        });
+      }
+      continue;
+    }
     if (!queryKinds.has(event?.kind) || !event.runId || !event.requestId) continue;
     const ts = Date.parse(event.ts);
     if (!Number.isFinite(ts)) continue;
     if (!queries.has(event.requestId)) {
-      queries.set(event.requestId, { runId: event.runId, ts, started: false, attempts: new Map(), result: null });
+      queries.set(event.requestId, { runId: event.runId, ts, started: false, phase: null, attempts: new Map(), result: null, step: null });
     }
     const query = queries.get(event.requestId);
     query.ts = Math.min(query.ts, ts);
-    if (event.kind === 'query.start') query.started = true;
-    else if (event.kind === 'query.result') query.result ??= event.data;
+    if (Number.isInteger(event.step) && event.step >= 1) query.step = Math.max(query.step ?? 0, event.step);
+    if (event.kind === 'query.start') {
+      query.started = true;
+      if (queryPhases.has(event.data?.phase)) query.phase ??= event.data.phase;
+    } else if (event.kind === 'query.result') query.result ??= event.data;
     else {
       const key = `${event.data?.revives}:${event.attempt}`;
       if (!query.attempts.has(key)) {
@@ -214,25 +237,31 @@ async function summarizeRunUsage(lines, { since = -Infinity } = {}) {
           usage: event.usage,
           backend: typeof event.backend === 'string' && event.backend ? event.backend : null,
           model: typeof event.model === 'string' && event.model ? event.model : null,
+          success: typeof event.data?.success === 'boolean' ? event.data.success : null,
+          phase: queryPhases.has(event.data?.phase) ? event.data.phase : null,
+          errorType: attemptErrorType(event),
         });
       }
     }
   }
 
   const runs = new Map();
-  for (const query of queries.values()) {
+  const newRun = () => ({
+    queries: 0, succeeded: 0, done: false, doneQueries: 0, attempts: 0, unreportedAttempts: 0, incompleteQueries: 0,
+    maxStep: null, panel: null, backendUsage: new Map(), failedUsage: new Map(),
+  });
+  for (const [requestId, query] of queries) {
     if (query.ts < since) continue;
-    if (!runs.has(query.runId)) {
-      runs.set(query.runId, {
-        queries: 0, succeeded: 0, done: false, attempts: 0, unreportedAttempts: 0, incompleteQueries: 0,
-        backendUsage: new Map(),
-      });
-    }
+    if (!runs.has(query.runId)) runs.set(query.runId, newRun());
     const run = runs.get(query.runId);
     run.queries++;
+    if (query.step !== null) run.maxStep = Math.max(run.maxStep ?? 0, query.step);
     if (query.result?.success === true) {
       run.succeeded++;
-      run.done ||= query.result.done === true;
+      if (query.result.done === true) {
+        run.done = true;
+        run.doneQueries++;
+      }
     }
     run.attempts += query.attempts.size;
     let incomplete = !query.started || !query.result || !query.attempts.size;
@@ -260,21 +289,76 @@ async function summarizeRunUsage(lines, { since = -Infinity } = {}) {
         run.unreportedAttempts++;
         incomplete = true;
       }
+      if (attempt.success !== false) continue;
+      const phase = attempt.phase ?? query.phase ?? null;
+      const failedKey = JSON.stringify([attempt.backend, attempt.model, phase, attempt.errorType]);
+      if (!run.failedUsage.has(failedKey)) {
+        run.failedUsage.set(failedKey, {
+          backend: attempt.backend,
+          model: attempt.model,
+          phase,
+          errorType: attempt.errorType,
+          attempts: 0,
+          unreportedAttempts: 0,
+          recoveredQueries: new Set(),
+          usage: Object.fromEntries(usageFields.map((field) => [field, { sum: 0, count: 0 }])),
+        });
+      }
+      const failed = run.failedUsage.get(failedKey);
+      failed.attempts++;
+      if (!reported) failed.unreportedAttempts++;
+      if (query.result?.success === true) failed.recoveredQueries.add(requestId);
+      for (const field of usageFields) {
+        const value = attempt.usage?.[field];
+        if (!numeric(value)) continue;
+        failed.usage[field].sum += value;
+        failed.usage[field].count++;
+      }
     }
     if (incomplete) run.incompleteQueries++;
+  }
+  for (const [runId, panel] of runEnds) {
+    if (!runs.has(runId)) {
+      if (panel.endedAtMs < since) continue;
+      runs.set(runId, newRun());
+    }
+    runs.get(runId).panel = panel;
   }
   return runs;
 }
 
+function panelOutcomeCategory(run) {
+  const outcome = run.panel?.outcome || null;
+  if (outcome === 'done') return '완료';
+  if (outcome === 'stopped') return '중지';
+  if (outcome === 'needs_confirm') return '확인 필요';
+  if (outcome === 'error') return '실패';
+  if (outcome?.startsWith('paused_')) return '상한';
+  return '미확인';
+}
+
 function formatRunUsage(runs) {
   const rate = (n, total) => total ? `${(100 * n / total).toFixed(1)}% (${n}/${total})` : 'N/A';
+  const panelCounts = { '완료': 0, '중지': 0, '상한': 0, '확인 필요': 0, '실패': 0, '미확인': 0 };
+  for (const run of runs.values()) panelCounts[panelOutcomeCategory(run)]++;
   const rows = [
-    `실행 완료율 (브리지에서 done 수락): ${rate([...runs.values()].filter((run) => run.done).length, runs.size)}`,
-    'runId | 완료 | 질의 성공률 | 시도 | 사용량 미보고 시도 | 집계 불완전 질의',
+    `브리지 done 수락률: ${rate([...runs.values()].filter((run) => run.done).length, runs.size)}`,
+    '모델이 done을 반환해 브리지가 수락한 실행의 비율입니다. 패널이 실행을 끝냈다는 뜻도 아니고 브라우저 실제 결과를 검증한 성공도 아닙니다.',
+    `패널 최종 상태: 완료 ${panelCounts['완료']}건, 중지 ${panelCounts['중지']}건, 상한 ${panelCounts['상한']}건, 확인 필요 ${panelCounts['확인 필요']}건, 실패 ${panelCounts['실패']}건, 미확인 ${panelCounts['미확인']}건`,
+    '패널 완료도 브라우저 실제 결과를 검증한 성공으로 표시하지 않습니다. 종료 신호(run.end)를 받지 못한 실행은 미확인으로 둡니다. 단계 수는 패널이 종료 신호와 함께 보낸 값만 표시하고, 그 값이 없는 실행은 N/A로 둡니다.',
+    'runId | 브리지 done 수락 | 패널 최종 상태 | 단계 수 | 종료 시각 | 질의 성공률 | 시도 | 사용량 미보고 시도 | 집계 불완전 질의',
   ];
   for (const [runId, run] of runs) {
+    const outcome = run.panel?.outcome || null;
+    const panelLabel = outcome ? `${panelOutcomeCategory(run)}(${outcome})` : panelOutcomeCategory(run);
+    const steps = run.panel?.steps ?? null;
     rows.push([
-      JSON.stringify(runId), run.done ? '예' : '아니요', rate(run.succeeded, run.queries), run.attempts,
+      JSON.stringify(runId),
+      run.done ? (run.doneQueries > 1 ? `예 (${run.doneQueries}건)` : '예') : '아니요',
+      panelLabel,
+      steps ?? 'N/A',
+      run.panel ? new Date(run.panel.endedAtMs).toISOString() : 'N/A',
+      rate(run.succeeded, run.queries), run.attempts,
       run.unreportedAttempts, run.incompleteQueries,
     ].join(' | '));
   }
@@ -290,7 +374,21 @@ function formatRunUsage(runs) {
       ].join(' | '));
     }
   }
-  if (!runs.size) rows.push('집계할 질의 기록이 없습니다. 이 모드는 query.* 이벤트가 있는 로그를 사용합니다.');
+  rows.push('백엔드·모델·단계별 실패 시도 토큰 (위 전체 합계에 이미 포함된 값입니다. 다시 더하지 마세요)', '재시도로 회복한 질의는 실패 코드별로 셉니다. 같은 질의가 코드가 다른 실패를 거쳐 성공하면 여러 행에 나타날 수 있습니다.', 'runId | 백엔드 | 모델 | 단계 | 실패 코드 | 실패 시도 | 재시도로 회복한 질의 | 사용량 미보고 실패 시도 | 전체 입력 | 미캐시 입력 | 캐시 읽기 | 캐시 쓰기 | 출력 | 사고 | 전체 토큰');
+  for (const [runId, run] of runs) {
+    const failedGroups = [...run.failedUsage.values()].sort((a, b) => `${a.backend ?? ''}\0${a.model ?? ''}\0${a.phase ?? ''}\0${a.errorType}`.localeCompare(`${b.backend ?? ''}\0${b.model ?? ''}\0${b.phase ?? ''}\0${b.errorType}`));
+    for (const group of failedGroups) {
+      rows.push([
+        JSON.stringify(runId), group.backend ?? 'N/A', group.model ?? 'N/A', group.phase ?? 'N/A', group.errorType, group.attempts,
+        group.recoveredQueries.size, group.unreportedAttempts,
+        ...usageFields.map((field) => {
+          const { sum, count } = group.usage[field];
+          return count ? `${sum} (${count}/${group.attempts})` : 'N/A';
+        }),
+      ].join(' | '));
+    }
+  }
+  if (!runs.size) rows.push('집계할 실행 기록이 없습니다. 이 모드는 query.* 또는 run.end 이벤트가 있는 로그를 사용합니다.');
   return rows.join('\n');
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

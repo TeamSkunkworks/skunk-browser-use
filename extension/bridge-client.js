@@ -438,9 +438,17 @@ export class BridgeClient {
     this.failQueries(Object.assign(new Error('작업이 중지되었습니다.'), { outcome: 'stopped' }));
   }
 
-  endRun(runId) {
+  endRun(runId, { outcome, step, steps } = {}) {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      try { this.ws.send(JSON.stringify({ type: 'end_run', runId })); } catch {}
+      try {
+        this.ws.send(JSON.stringify({
+          type: 'end_run',
+          runId,
+          ...(typeof outcome === 'string' && /^[a-z_]{1,40}$/.test(outcome) ? { outcome } : {}),
+          ...(Number.isInteger(step) && step >= 0 ? { step } : {}),
+          ...(Number.isInteger(steps) && steps >= 0 ? { steps } : {}),
+        }));
+      } catch {}
     }
   }
   pauseRun(runId) {

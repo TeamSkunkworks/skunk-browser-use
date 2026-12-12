@@ -742,6 +742,84 @@ export function actionSchemaFor(scope, mcpAllowedHosts) {
 
 export const ACTION_SCHEMA = actionSchemaFor('browser');
 
+function strictValueSchema(schema) {
+  if (!schema || typeof schema !== 'object') return schema;
+  if (Array.isArray(schema.anyOf)) {
+    return { ...schema, anyOf: schema.anyOf.map((item) => strictValueSchema(item)) };
+  }
+  if (schema.type === 'object') {
+    const properties = {};
+    for (const [name, property] of Object.entries(schema.properties || {})) {
+      properties[name] = strictPropertySchema(name, property);
+    }
+    return {
+      ...schema,
+      properties,
+      required: Object.keys(properties),
+      additionalProperties: false,
+    };
+  }
+  if (schema.type === 'array' && schema.items) {
+    return { ...schema, items: strictValueSchema(schema.items) };
+  }
+  return { ...schema };
+}
+
+function strictPropertySchema(name, schema) {
+  if (name === 'args' && schema.type === 'object') {
+    return { type: ['string', 'null'], description: 'call_tool arguments encoded as a JSON string' };
+  }
+  if (name === 'action') return { ...schema };
+  if (Array.isArray(schema.anyOf)) {
+    return { ...schema, anyOf: [...schema.anyOf.map((item) => strictValueSchema(item)), { type: 'null' }] };
+  }
+  if (schema.type === 'object') {
+    return { anyOf: [strictValueSchema(schema), { type: 'null' }] };
+  }
+  if (schema.type === 'array') {
+    return {
+      ...schema,
+      type: ['array', 'null'],
+      ...(schema.items ? { items: strictValueSchema(schema.items) } : {}),
+    };
+  }
+  if (typeof schema.pattern === 'string') {
+    return { anyOf: [{ type: 'string', pattern: schema.pattern }, { type: 'null' }] };
+  }
+  return {
+    ...schema,
+    type: [schema.type, 'null'],
+    ...(schema.enum ? { enum: [...schema.enum, null] } : {}),
+  };
+}
+
+export function strictActionSchemaFor(scope, mcpAllowedHosts) {
+  const schema = actionSchemaFor(scope, mcpAllowedHosts);
+  delete schema.properties.goalSummary;
+  delete schema.properties.expectedHosts;
+  delete schema.properties.estimatedSteps;
+  schema.properties.action = {
+    ...schema.properties.action,
+    enum: schema.properties.action.enum.filter((action) => action !== 'plan'),
+  };
+  return strictValueSchema(schema);
+}
+
+export function strictPlanSchema() {
+  return {
+    type: 'object',
+    properties: {
+      action: { type: 'string', enum: ['plan'] },
+      goalSummary: { type: 'string', minLength: 1 },
+      expectedHosts: { type: 'array', items: { type: 'string' } },
+      estimatedSteps: { type: 'integer' },
+      reason: { type: 'string' },
+    },
+    required: ['action', 'goalSummary', 'expectedHosts', 'estimatedSteps', 'reason'],
+    additionalProperties: false,
+  };
+}
+
 export const BRIDGE_AGENT_NAME = 'agy-bridge';
 
 export function bridgeAgentDefinition({ viewImages = false } = {}) {
