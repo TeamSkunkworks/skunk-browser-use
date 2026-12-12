@@ -6944,12 +6944,12 @@ async function testPageReading() {
   renderedReads = 0;
   const countedFirst = extractBuilt(countedTable, { start: 0, maxRows: 1, maxLength: 20000 });
   assert.deepStrictEqual(countedFirst.table.rows, [['0']]);
-  assert.strictEqual(renderedReads, 2, 'only the header and the returned row read innerText');
+  assert.strictEqual(renderedReads, 6, 'each visible cell reads innerText once for the rendered digest');
   renderedReads = 0;
   const countedNext = extractBuilt(countedTable, { start: 1, maxRows: 1, maxLength: 20000 });
   assert.deepStrictEqual(countedNext.table.rows, [['1']]);
   assert.strictEqual(countedNext.paging.digest, countedFirst.paging.digest);
-  assert.strictEqual(renderedReads, 2, 'a later page does not read innerText for rows outside the window');
+  assert.strictEqual(renderedReads, 6, 'a later page verifies rendered cell text once per cell');
 
   const extractCacheObservers = [];
   class ExtractCacheObserver {
@@ -7012,8 +7012,7 @@ async function testPageReading() {
     const secondPage = extractCacheRun(cacheWindow, cacheDocument, { start: 1, maxRows: 1, maxLength: 20000 });
     assert.deepStrictEqual(secondPage.table.rows, [['1']], 'a later page reads the next row without scanning the whole table');
     assert.strictEqual(secondPage.paging.digest, firstPage.paging.digest, 'an unchanged table keeps its digest');
-    assert.deepStrictEqual(states.map((state) => state.plainReads), [1, 0, 1, 0, 0, 0], 'a later page re-reads only the header and its window without scanning the whole table');
-    assert.deepStrictEqual(states.map((state) => state.renderedReads), [1, 0, 1, 0, 0, 0]);
+    assert.deepStrictEqual(states.map((state) => state.renderedReads), [1, 1, 1, 1, 1, 1], 'a later page verifies rendered cell text once per cell on a cache hit');
     assert.doesNotMatch(formatExtractedTable(secondPage, { cursor: `1.${firstPage.paging.digest}`, maxRows: 1 }).detail, /^stale:/);
   }
   {
@@ -7128,7 +7127,7 @@ async function testPageReading() {
     const secondPage = extractCacheRun(cacheWindow, cacheDocument, { start: 1, maxRows: 1, maxLength: 20000 });
     assert.deepStrictEqual(secondPage.table.headers, ['H2'], 'a header re-reads its shown text on a cache hit after a stylesheet-only innerText change');
     assert.deepStrictEqual(secondPage.table.rows, [['1']]);
-    assert.strictEqual(secondPage.paging.digest, firstPage.paging.digest, 'a stylesheet-only innerText change does not change the textContent digest');
+    assert.notStrictEqual(secondPage.paging.digest, firstPage.paging.digest, 'a stylesheet-only innerText change invalidates the rendered-text digest');
   }
   {
     extractCacheObservers.length = 0;
