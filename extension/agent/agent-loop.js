@@ -3670,10 +3670,10 @@ export class AgentLoop {
     }
 
     const tokens = this.queryTokenTotal(bridgeResponse);
-    accumulateBridgeMetrics(activeStepMetric, bridgeResponse);
-    if (tokens !== null && bridgeResponse.usage?.totalTokens == null) {
-      accumulateBridgeMetrics(activeStepMetric, { usage: { totalTokens: tokens } });
-    }
+    const responseWithTokens = tokens !== null && !Number.isFinite(bridgeResponse?.usage?.totalTokens)
+      ? { ...bridgeResponse, usage: { ...(bridgeResponse?.usage || {}), totalTokens: tokens } }
+      : bridgeResponse;
+    accumulateBridgeMetrics(activeStepMetric, responseWithTokens);
     this.emitMetrics();
     this.assertRunTimeRemaining();
     if (this.isStopped) return;

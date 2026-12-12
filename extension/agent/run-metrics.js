@@ -25,6 +25,7 @@ export function createStepMetric(step) {
     actionMs: 0,
     settleMs: 0,
     usage: null,
+    tokenTotalMissing: false,
   };
 }
 
@@ -34,6 +35,7 @@ export function applyBridgeMetrics(metric, response) {
   metric.sessionMs = finiteOr(timings.sessionMs);
   metric.modelMs = finiteOr(timings.modelMs);
   const usage = response?.usage;
+  metric.tokenTotalMissing = !Number.isFinite(usage?.totalTokens);
   if (usage && typeof usage === 'object') {
     const supported = {};
     addUsage(supported, usage);
@@ -48,6 +50,7 @@ export function accumulateBridgeMetrics(metric, response) {
   metric.sessionMs += finiteOr(timings?.sessionMs);
   metric.modelMs += finiteOr(timings?.modelMs);
   const usage = response?.usage;
+  if (!Number.isFinite(usage?.totalTokens)) metric.tokenTotalMissing = true;
   if (!usage || typeof usage !== 'object') return;
   for (const key of USAGE_KEYS) {
     const value = usage[key];
@@ -64,6 +67,7 @@ export function tokenUsageStatus(metrics) {
   if (!Number.isFinite(metrics.totalTokens)) return 'unreported';
   if (Number.isFinite(metrics.tokenTotalReports)) {
     if (metrics.tokenTotalReports <= 0) return 'unreported';
+    if (metrics.tokenTotalIncomplete) return 'partial';
     if (!Number.isFinite(metrics.steps) || metrics.steps <= 0) return 'partial';
     if (metrics.tokenTotalReports < metrics.steps) return 'partial';
     return metrics.totalTokens === 0 ? 'zero' : 'complete';
@@ -79,6 +83,7 @@ export function summarizeRunMetrics(steps, durationMs = 0) {
   for (const key of TIMING_KEYS) totals[key] = 0;
   for (const metric of list) {
     for (const key of TIMING_KEYS) totals[key] += finiteOr(metric[key]);
+    if (metric.tokenTotalMissing) totals.tokenTotalIncomplete = true;
     if (!metric.usage) continue;
     totals.tokenReports += 1;
     if (Number.isFinite(metric.usage.totalTokens)) totals.tokenTotalReports += 1;
@@ -97,6 +102,14 @@ export function formatTokenCount(count) {
   return `${(n / 1000000).toFixed(1)}M`;
 }
 
+function formatMinimumTokenCount(count) {
+  const n = Math.max(0, Math.floor(finiteOr(count)));
+  if (n < 1000) return String(n);
+  if (n < 10000) return `${(Math.floor(n / 100) / 10).toFixed(1)}k`;
+  if (n < 1000000) return `${Math.floor(n / 1000)}k`;
+  return `${(Math.floor(n / 100000) / 10).toFixed(1)}M`;
+}
+
 export function formatSeconds(ms) {
   const value = finiteOr(ms);
   if (value <= 0) return '–';
@@ -107,7 +120,7 @@ export function formatSeconds(ms) {
 export function describeTokenSuffix(metrics) {
   if (!metrics?.tokenReports || !Number.isFinite(metrics.totalTokens)) return '';
   return tokenUsageStatus(metrics) === 'partial'
-    ? `${formatTokenCount(metrics.totalTokens)} 토큰 이상`
+    ? `${formatMinimumTokenCount(metrics.totalTokens)} 토큰 이상`
     : `${formatTokenCount(metrics.totalTokens)} 토큰`;
 }
 
@@ -175,7 +188,9 @@ export function metricsTableRows(metrics) {
       formatSeconds(totals.actionMs),
       formatSeconds(totals.settleMs),
       totals.tokenReports && Number.isFinite(totals.totalTokens)
-        ? `${formatTokenCount(totals.totalTokens)}${tokenUsageStatus(totals) === 'partial' ? '+' : ''}`
+        ? tokenUsageStatus(totals) === 'partial'
+          ? `${formatMinimumTokenCount(totals.totalTokens)}+`
+          : formatTokenCount(totals.totalTokens)
         : '–',
     ],
   };

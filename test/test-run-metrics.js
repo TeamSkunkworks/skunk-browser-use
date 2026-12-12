@@ -45,7 +45,7 @@ test('a real zero is shown and counted, but a missing total remains unavailable'
 
   accumulateBridgeMetrics(step, { usage: { totalTokens: 0 } });
   metrics.totals = summarizeRunMetrics([step]);
-  assert.equal(metricsTableRows(metrics).foot.at(-1), '0');
+  assert.equal(metricsTableRows(metrics).foot.at(-1), '0+');
   assert.equal(summarizeThread({ turns: [{ metrics }] }).lastTurnTokens, 0);
 });
 
@@ -108,6 +108,38 @@ test('token usage status distinguishes unreported, partial, explicit zero and co
   assert.equal(tokenUsageStatus({ tokenUsageStatus: 'complete', totalTokens: 9 }), 'complete');
   assert.equal(tokenUsageStatus({ steps: 2, tokenReports: 0 }), 'unreported');
   assert.equal(tokenUsageStatus(null), 'unreported');
+});
+
+test('retry missing usage within a step marks run as partial', () => {
+  const step1 = createStepMetric(1);
+  accumulateBridgeMetrics(step1, { usage: { totalTokens: 10 } });
+  accumulateBridgeMetrics(step1, {});
+  const step2 = createStepMetric(2);
+  accumulateBridgeMetrics(step2, { usage: { totalTokens: 5 } });
+  const partialAfterRetry = summarizeRunMetrics([step1, step2]);
+  assert.equal(partialAfterRetry.tokenUsageStatus, 'partial');
+  assert.equal(partialAfterRetry.totalTokens, 15);
+
+  const zeroStep = createStepMetric(1);
+  accumulateBridgeMetrics(zeroStep, { usage: { totalTokens: 0 } });
+  accumulateBridgeMetrics(zeroStep, { usage: { inputTokens: 5 } });
+  const partialAfterZeroRetry = summarizeRunMetrics([zeroStep]);
+  assert.equal(partialAfterZeroRetry.tokenUsageStatus, 'partial');
+  assert.equal(partialAfterZeroRetry.totalTokens, 0);
+});
+
+test('partial minimum token display floors instead of rounding up', () => {
+  const cases = [
+    [1550, '1.5k 토큰 이상', '1.5k+'],
+    [9999, '9.9k 토큰 이상', '9.9k+'],
+    [999999, '999k 토큰 이상', '999k+'],
+    [1299999, '1.2M 토큰 이상', '1.2M+'],
+  ];
+  for (const [totalTokens, expectedSuffix, expectedCell] of cases) {
+    const totals = { steps: 2, tokenReports: 1, tokenTotalReports: 1, totalTokens, tokenUsageStatus: 'partial' };
+    assert.equal(describeTokenSuffix(totals), expectedSuffix);
+    assert.equal(metricsTableRows({ steps: [], totals }).foot.at(-1), expectedCell);
+  }
 });
 
 test('step and total token details distinguish legacy input from confirmed uncached input', () => {
