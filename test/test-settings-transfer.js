@@ -8,6 +8,7 @@ import {
   buildSettingsExport,
   parseSettingsFile,
 } from '../extension/settings-transfer.js';
+import { createHistoryEnabledTracker } from '../extension/run-history.js';
 
 const exportedAt = new Date(Date.UTC(2026, 10, 10, 1, 2, 3));
 
@@ -187,14 +188,51 @@ test('riskyHostRules is never exported and an imported riskyHostRules entry is i
   assert.equal(Object.hasOwn(parsed.settings, 'riskyHostRules'), false);
 });
 
-test('sidepanel syncs historyEnabled across panels via normalizeHistorySettings and reverts failed saves', () => {
+test('sidepanel syncs historyEnabled across panels via normalizeHistorySettings and tracks the latest value', () => {
   const source = fs.readFileSync(path.resolve('extension/sidepanel.js'), 'utf8');
   assert.match(
     source,
-    /if\s*\(changes\.historyEnabled\s*&&\s*drawerHistoryToggle\)\s*\{\s*drawerHistoryToggle\.checked\s*=\s*normalizeHistorySettings\(\{\s*historyEnabled:\s*changes\.historyEnabled\.newValue\s*\}\)\.enabled;\s*\}/,
+    /if\s*\(changes\.historyEnabled\s*&&\s*drawerHistoryToggle\)\s*\{\s*drawerHistoryToggle\.checked\s*=\s*historyEnabledTracker\.observe\(normalizeHistorySettings\(\{\s*historyEnabled:\s*changes\.historyEnabled\.newValue\s*\}\)\.enabled\);\s*\}/,
   );
   assert.match(
     source,
-    /drawerHistoryToggle\.onchange\s*=\s*async\s*\(\)\s*=>\s*\{\s*const\s+nextEnabled\s*=\s*drawerHistoryToggle\.checked;\s*try\s*\{\s*await\s+chrome\.storage\.local\.set\(\{\s*historyEnabled:\s*nextEnabled\s*\}\);\s*\}\s*catch\s*\{\s*try\s*\{\s*const\s+stored\s*=\s*await\s+chrome\.storage\.local\.get\(\['historyEnabled'\]\);\s*drawerHistoryToggle\.checked\s*=\s*normalizeHistorySettings\(stored\)\.enabled;\s*\}\s*catch\s*\{\s*drawerHistoryToggle\.checked\s*=\s*!nextEnabled;\s*\}\s*\}\s*\};/,
+    /async\s+function\s+loadHistorySettings.*?const\s+observedSeqBeforeLoad\s*=\s*historyEnabledTracker\.observedSeq;.*?if\s*\(historyEnabledTracker\.observedSeq\s*===\s*observedSeqBeforeLoad\)\s*\{\s*drawerHistoryToggle\.checked\s*=\s*historyEnabledTracker\.observe\(settings\.enabled\);\s*\}/s,
   );
+  assert.match(
+    source,
+    /drawerHistoryToggle\.onchange\s*=\s*async\s*\(\)\s*=>\s*\{\s*const\s+nextEnabled\s*=\s*drawerHistoryToggle\.checked;\s*const\s+observedSeqBeforeSave\s*=\s*historyEnabledTracker\.observedSeq;\s*try\s*\{\s*await\s+chrome\.storage\.local\.set\(\{\s*historyEnabled:\s*nextEnabled\s*\}\);\s*\}\s*catch\s*\{\s*try\s*\{\s*const\s+observedSeqBeforeGet\s*=\s*historyEnabledTracker\.observedSeq;\s*const\s+stored\s*=\s*await\s+chrome\.storage\.local\.get\(\['historyEnabled'\]\);\s*drawerHistoryToggle\.checked\s*=\s*historyEnabledTracker\.resolveAfterFailedSave\(\{\s*sinceSeq:\s*observedSeqBeforeGet,\s*fetchedEnabled:\s*normalizeHistorySettings\(stored\)\.enabled,\s*fallbackEnabled:\s*!nextEnabled,\s*\}\);\s*if\s*\(historyEnabledTracker\.observedSeq\s*===\s*observedSeqBeforeGet\)\s*\{\s*historyEnabledTracker\.observe\(drawerHistoryToggle\.checked\);\s*\}\s*\}\s*catch\s*\{\s*drawerHistoryToggle\.checked\s*=\s*historyEnabledTracker\.resolveAfterFailedSave\(\{\s*sinceSeq:\s*observedSeqBeforeSave,\s*fallbackEnabled:\s*!nextEnabled,\s*\}\);\s*\}\s*\}\s*\};/,
+  );
+});
+
+test('historyEnabled tracker keeps the latest onChanged value when set and re-read both fail', () => {
+  const tracker = createHistoryEnabledTracker();
+  tracker.observe(false);
+  const nextEnabled = true;
+  const observedSeqBeforeSave = tracker.observedSeq;
+  tracker.observe(true);
+  assert.equal(tracker.resolveAfterFailedSave({ sinceSeq: observedSeqBeforeSave, fallbackEnabled: !nextEnabled }), true);
+});
+
+test('historyEnabled tracker falls back to the previous value when set and re-read fail without a concurrent change', () => {
+  const tracker = createHistoryEnabledTracker();
+  tracker.observe(false);
+  const nextEnabled = true;
+  const observedSeqBeforeSave = tracker.observedSeq;
+  assert.equal(tracker.resolveAfterFailedSave({ sinceSeq: observedSeqBeforeSave, fallbackEnabled: !nextEnabled }), false);
+});
+
+test('historyEnabled tracker does not let a stale re-read overwrite a newer onChanged value', () => {
+  const tracker = createHistoryEnabledTracker();
+  tracker.observe(false);
+  const observedSeqBeforeGet = tracker.observedSeq;
+  tracker.observe(true);
+  assert.equal(tracker.resolveAfterFailedSave({ sinceSeq: observedSeqBeforeGet, fetchedEnabled: false, fallbackEnabled: false }), true);
+});
+
+test('historyEnabled tracker uses the re-read value when no onChanged arrives during the failed save', () => {
+  const tracker = createHistoryEnabledTracker();
+  tracker.observe(true);
+  const observedSeqBeforeGet = tracker.observedSeq;
+  assert.equal(tracker.resolveAfterFailedSave({ sinceSeq: observedSeqBeforeGet, fetchedEnabled: false, fallbackEnabled: false }), false);
+  assert.equal(tracker.resolveAfterFailedSave({ sinceSeq: observedSeqBeforeGet, fetchedEnabled: true, fallbackEnabled: false }), true);
 });
