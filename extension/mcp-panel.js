@@ -1,7 +1,7 @@
 import { formatObservationLines } from './agent/dom-snapshot.js';
 import { clampInt, clipAppendEllipsis, publicPageUrl, textDigest } from './agent/page-tools.js';
 import { t } from './i18n.js';
-import { searchThreads } from './run-history.js';
+import { sanitizeStructuredResult, searchThreads } from './run-history.js';
 import { HISTORY_DETAIL_MAX_LENGTH_DEFAULT, HISTORY_DETAIL_MAX_LENGTH_MAX, HISTORY_DETAIL_MAX_LENGTH_MIN, historyLimit } from './mcp-shared.js';
 import { DEFAULT_EXEC_SCOPE } from './agent/exec-scope.js';
 import { normalizeMcpAllowedHosts } from './mcp-policy.js';
@@ -205,24 +205,39 @@ function parseHistoryCursor(cursor) {
   return { turnIndex, stepIndex, digest: parsed[3] };
 }
 
+function formatStructuredResult(structured) {
+  const safe = sanitizeStructuredResult(structured);
+  if (!safe) return null;
+  if (safe.ok) return { ok: true };
+  return {
+    ok: false,
+    ...(safe.reason ? { reason: clipAppendEllipsis(safe.reason, 240) } : {}),
+    ...(safe.errors?.length ? { errors: safe.errors.slice(0, 5).map((error) => clipAppendEllipsis(error, 240)) } : {}),
+  };
+}
+
 export function formatHistoryThread(thread, { cursor, maxLength } = {}) {
   if (!thread) return null;
   const turns = Array.isArray(thread.turns) ? thread.turns : [];
-  const normalizedTurns = turns.map((turn) => ({
-    goal: turn.goal || '',
-    startedAt: Number(turn.startedAt) || 0,
-    endedAt: Number(turn.endedAt) || 0,
-    outcome: turn.outcome || '',
-    label: turn.label || '',
-    result: turn.result || '',
-    stepCount: Number(turn.stepCount) || 0,
-    steps: (Array.isArray(turn.steps) ? turn.steps : []).map((step) => ({
-      step: step.step,
-      action: step.action || '',
-      reason: step.reason || '',
-      status: step.status || '',
-    })),
-  }));
+  const normalizedTurns = turns.map((turn) => {
+    const structured = formatStructuredResult(turn.structured);
+    return {
+      goal: turn.goal || '',
+      startedAt: Number(turn.startedAt) || 0,
+      endedAt: Number(turn.endedAt) || 0,
+      outcome: turn.outcome || '',
+      label: turn.label || '',
+      result: turn.result || '',
+      ...(structured ? { structured } : {}),
+      stepCount: Number(turn.stepCount) || 0,
+      steps: (Array.isArray(turn.steps) ? turn.steps : []).map((step) => ({
+        step: step.step,
+        action: step.action || '',
+        reason: step.reason || '',
+        status: step.status || '',
+      })),
+    };
+  });
   const parsed = parseHistoryCursor(cursor);
   if (!parsed) return null;
   const digest = textDigest(JSON.stringify(normalizedTurns));
@@ -333,6 +348,8 @@ export function formatHistoryThread(thread, { cursor, maxLength } = {}) {
     const fields = [[result, 'goal', 2]];
     for (const pageTurn of result.turns) {
       fields.push([pageTurn, 'result', 0], [pageTurn, 'goal', 1]);
+      if (pageTurn.structured?.reason) fields.push([pageTurn.structured, 'reason', 0]);
+      pageTurn.structured?.errors?.forEach((error, index) => fields.push([pageTurn.structured.errors, index, 0]));
       for (const step of pageTurn.steps) fields.push([step, 'reason', 3], [step, 'action', 4]);
     }
     const target = fields
@@ -366,13 +383,23 @@ export function formatObservation(snapshot) {
   };
 }
 
+function runResultText(value) {
+  if (typeof value === 'string') return value;
+  if (!value) return '';
+  try {
+    return JSON.stringify(value) || '';
+  } catch {
+    return '';
+  }
+}
+
 export function formatRunResult(reply) {
   const metrics = reply?.metrics || {};
   const ok = Boolean(reply?.ok);
   const result = {
     ok,
     outcome: typeof reply?.outcome === 'string' && reply.outcome ? reply.outcome : ok ? 'done' : 'error',
-    text: reply?.text || '',
+    text: runResultText(reply?.text),
     steps: Number(metrics.steps) || 0,
     durationMs: Number(metrics.durationMs) || 0,
     totalTokens: Number(metrics.totalTokens) || 0,

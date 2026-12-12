@@ -1137,7 +1137,7 @@ function normalizeAction(parsed, scope = 'browser') {
   requireActionArgs(parsed, actionName);
 
   if (!parsed.reason) {
-    parsed.reason = parsed.message || `Perform ${actionName}`;
+    parsed.reason = typeof parsed.message === 'string' && parsed.message ? parsed.message : `Perform ${actionName}`;
   }
 
   return parsed;
