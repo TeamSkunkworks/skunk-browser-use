@@ -120,6 +120,11 @@ export function addUsage(a, b) {
   }
   if (!totalsTrusted) {
     delete sum.totalTokens;
+    const leftTotal = Number.isFinite(a.minimumTotalTokens) ? a.minimumTotalTokens : a.totalTokens;
+    const rightTotal = Number.isFinite(b.minimumTotalTokens) ? b.minimumTotalTokens : b.totalTokens;
+    if (Number.isFinite(leftTotal) || Number.isFinite(rightTotal)) {
+      sum.minimumTotalTokens = (Number.isFinite(leftTotal) ? leftTotal : 0) + (Number.isFinite(rightTotal) ? rightTotal : 0);
+    }
     sum.incomplete = true;
   }
   return sum;

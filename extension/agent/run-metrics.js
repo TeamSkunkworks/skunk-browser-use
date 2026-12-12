@@ -44,6 +44,9 @@ function normalizeBridgeUsage(response) {
       usage.totalTokens = alias;
     }
   }
+  if (!Number.isFinite(usage.totalTokens) && Number.isFinite(usage.minimumTotalTokens)) {
+    usage.totalTokens = usage.minimumTotalTokens;
+  }
   const supported = {};
   addUsage(supported, usage);
   const hasCompleteTotal = Number.isFinite(supported.totalTokens) && !rawUsage?.incomplete;
