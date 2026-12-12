@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { CliSession } from '../bridge/agent-backends.js';
+import { logRejected } from '../bridge/agy-session.js';
 import { MESSAGE_CONTRACT_ID } from '../bridge/build-identity.js';
 import {
   classifySupportError,
@@ -220,6 +221,52 @@ test('default dev log keeps latency, tokens, error type, and version, and drops 
     assert.deepEqual(logged, ['[Bridge][dev] agy action', '[Bridge][dev] agy rejected', '[Bridge][dev] visible']);
   } finally {
     console.log = original;
+    fs.rmSync(dir, { recursive: true, force: true });
+    resetDevLog();
+  }
+});
+
+test('support query attempts keep only the query id, phase and an allowlisted failure code', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-attempt-support-'));
+  const logPath = path.join(dir, 'dev.jsonl');
+  const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_LOG: logPath };
+  const previous = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
+  Object.assign(process.env, env);
+  resetDevLog();
+  try {
+    const attempt = (data, usage = { totalTokens: 9 }) => devLog('fixture', SECRET, {
+      requestId: 'query-1', kind: 'query.attempt', data, step: 2, attempt: 1, runId: 'run-1',
+      backend: 'codex', model: 'gpt-5.4', usage, toConsole: false,
+    }, env);
+    attempt({ revives: 0, success: false, phase: 'plan', errorType: 'plan_invalid', reason: SECRET, raw: SECRET });
+    attempt({ revives: 1, success: false, phase: 'bogus', errorType: SECRET });
+    attempt({ revives: 2, success: true, phase: 'action', errorType: 'invalid_json' });
+    logRejected(
+      { step: 2, attempt: 1, requestId: 'query-1' },
+      `No JSON object found in response: ${SECRET}`,
+      SECRET,
+      'run-1',
+    );
+    await flushDevLog();
+
+    const text = fileText(logPath);
+    assert.equal(text.includes(SECRET), false);
+    const events = lines(logPath);
+    const attempts = events.filter((event) => event.kind === 'query.attempt');
+    assert.deepEqual(attempts.map((event) => event.requestId), ['query-1', 'query-1', 'query-1']);
+    assert.deepEqual(attempts.map((event) => event.step), [2, 2, 2]);
+    assert.deepEqual(attempts[0].data, { phase: 'plan', revives: 0, success: false, errorType: 'plan_invalid' });
+    assert.deepEqual(attempts[1].data, { revives: 1, success: false });
+    assert.deepEqual(attempts[2].data, { phase: 'action', revives: 2, success: true });
+    const rejected = events.find((event) => event.kind === 'rejected');
+    assert.equal(rejected.requestId, 'query-1');
+    assert.equal(rejected.errorType, 'invalid_json');
+    assert.equal(rejected.data, undefined);
+  } finally {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
     fs.rmSync(dir, { recursive: true, force: true });
     resetDevLog();
   }

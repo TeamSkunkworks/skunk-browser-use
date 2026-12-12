@@ -209,7 +209,7 @@ function safeType(value) {
   return SAFE_TYPE.test(text) ? text : '';
 }
 
-function knownErrorType(value) {
+export function knownErrorType(value) {
   const text = safeType(value);
   return KNOWN_ERROR_TYPES.has(text) ? text : '';
 }
@@ -330,8 +330,13 @@ function supportQueryData(kind, data) {
   const out = {};
   if (kind === 'query.start' && ['plan', 'action', 'correction'].includes(data.phase)) out.phase = data.phase;
   if (kind === 'query.attempt') {
+    if (['plan', 'action', 'correction'].includes(data.phase)) out.phase = data.phase;
     if (Number.isInteger(data.revives) && data.revives >= 0 && data.revives < 1000) out.revives = data.revives;
     if (typeof data.success === 'boolean') out.success = data.success;
+    if (data.success === false) {
+      const errorType = knownErrorType(data.errorType) || (data.errorType === 'unclassified' ? 'unclassified' : '');
+      if (errorType) out.errorType = errorType;
+    }
   }
   if (kind === 'query.result') {
     if (typeof data.success === 'boolean') out.success = data.success;

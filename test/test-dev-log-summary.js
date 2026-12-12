@@ -368,9 +368,71 @@ test('run usage sums reported attempts by backend and model without filling miss
   assert.match(output, /50\.0% \(1\/2\)/);
   assert.match(output, /^"run" \| 예 \| 75\.0% \(3\/4\) \| 6 \| 1 \| 1$/m);
   assert.match(output, /^"run" \| codex \| gpt-5\.4 \| 5 \| 110 \(4\/5\) \| 45 \(3\/5\)/m);
+  assert.match(output, /^"run" \| codex \| gpt-5\.4 \| action \| unclassified \| 3 \| 0 \| 1 \| 50 \(2\/3\) \| 15 \(1\/3\) \| N\/A \| 0 \(2\/3\) \| 0 \(2\/3\) \| 0 \(2\/3\) \| 50 \(2\/3\)$/m);
+  assert.match(output, /위 전체 합계에 이미 포함된 값입니다/);
   assert.match(output, /^"run" \| claude \| sonnet \| 1 \| 40 \(1\/1\) \| 40 \(1\/1\)/m);
   assert.match(output, /^"other" \| 아니요 \| 0\.0% \(0\/1\) \| 0 \| 0 \| 1$/m);
   assert.doesNotMatch(output, /PRIVATE_CONTENT/);
+});
+
+test('run usage separates failed tokens by backend, model, phase and failure code', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-failed-usage-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'dev.jsonl');
+  const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_LOG: file };
+  const write = (requestId, kind, data, extra = {}) => devLog('fixture', 'PRIVATE_CONTENT', {
+    requestId, kind, data, step: 1, runId: 'run', toConsole: false, ...extra,
+  }, env);
+  const attempt = (requestId, number, phase, success, errorType, usage) => write(
+    requestId, 'query.attempt', {
+      revives: 0, success, phase, ...(errorType ? { errorType } : {}),
+    },
+    { attempt: number, backend: 'codex', model: 'gpt-5.4', usage },
+  );
+
+  write('recovered', 'query.start', { phase: 'action' });
+  attempt('recovered', 1, 'action', false, 'invalid_json', {
+    totalTokens: 20, totalInputTokens: 20, uncachedInputTokens: 15, outputTokens: 2, thinkingTokens: 1,
+  });
+  attempt('recovered', 2, 'action', false, 'action_not_allowed', null);
+  attempt('recovered', 3, 'action', true, null, {
+    totalTokens: 100, totalInputTokens: 100, uncachedInputTokens: 60, outputTokens: 10, thinkingTokens: 5,
+  });
+  write('recovered', 'query.result', { success: true });
+  write('failed', 'query.start', { phase: 'correction' });
+  attempt('failed', 1, 'correction', false, 'action_not_allowed', {
+    totalTokens: 7, totalInputTokens: 7, uncachedInputTokens: 7,
+  });
+  attempt('failed', 2, 'correction', false, 'SECRET_CODE', {
+    totalTokens: 5, totalInputTokens: 5,
+  });
+  write('failed', 'query.result', { success: false });
+
+  await flushDevLog();
+  fs.appendFileSync(file, [
+    JSON.stringify({
+      ts: new Date().toISOString(), runId: 'run', step: 1, attempt: null, kind: 'query.start', requestId: 'legacy', data: { phase: 'plan' },
+    }),
+    JSON.stringify({
+      ts: new Date().toISOString(), runId: 'run', step: 1, attempt: 1, kind: 'query.attempt', requestId: 'legacy',
+      backend: 'codex', model: 'gpt-5.4', data: { revives: 0, success: false },
+      usage: { totalTokens: 3, totalInputTokens: 3, cacheReadTokens: 1 },
+    }),
+    JSON.stringify({
+      ts: new Date().toISOString(), runId: 'run', step: 1, attempt: null, kind: 'query.result', requestId: 'legacy', data: { success: false },
+    }),
+  ].join('\n') + '\n');
+
+  const output = execFileSync(process.execPath, [script, file, '--run-usage'], { encoding: 'utf8' });
+  assert.match(output, /^"run" \| codex \| gpt-5\.4 \| 6 \| 135 \(5\/6\)/m);
+  assert.match(output, /^"run" \| codex \| gpt-5\.4 \| action \| invalid_json \| 1 \| 1 \| 0 \| 20 \(1\/1\) \| 15 \(1\/1\) \| N\/A \| N\/A \| 2 \(1\/1\) \| 1 \(1\/1\) \| 20 \(1\/1\)$/m);
+  assert.match(output, /^"run" \| codex \| gpt-5\.4 \| action \| action_not_allowed \| 1 \| 1 \| 1 \| N\/A/m);
+  assert.match(output, /^"run" \| codex \| gpt-5\.4 \| correction \| action_not_allowed \| 1 \| 0 \| 0 \| 7 \(1\/1\) \| 7 \(1\/1\)/m);
+  assert.match(output, /^"run" \| codex \| gpt-5\.4 \| correction \| unclassified \| 1 \| 0 \| 0 \| 5 \(1\/1\)/m);
+  assert.match(output, /^"run" \| codex \| gpt-5\.4 \| plan \| unclassified \| 1 \| 0 \| 0 \| 3 \(1\/1\) \| N\/A \| 1 \(1\/1\)/m);
+  assert.doesNotMatch(output, /SECRET_CODE/);
+  assert.doesNotMatch(output, /PRIVATE_CONTENT/);
+  assert.equal(fs.readFileSync(file, 'utf8').includes('SECRET_CODE'), false);
 });
 
 test('query accounting events do not change the first-attempt latency table', async () => {
