@@ -146,4 +146,15 @@ test('검색 후보 탐색은 조상 aria-disabled=true를 거르고 안쪽 aria
   const result = runScript(buildFindSearchScript(), { doc, node: enabledSearch });
   assert.equal(result.ok, true);
   assert.deepEqual(result.fields.map((f) => f.label), ['활성 검색']);
+
+  const toggleDoc = {
+    ...doc,
+    querySelectorAll() {
+      return [disabledSearch, disabledToggle, enabledToggle];
+    },
+  };
+  const toggleResult = runScript(buildFindSearchScript(), { doc: toggleDoc, node: enabledToggle });
+  assert.equal(toggleResult.ok, true);
+  assert.deepEqual(toggleResult.fields, []);
+  assert.deepEqual(toggleResult.toggles.map((t) => t.text), ['활성 검색 열기']);
 });
