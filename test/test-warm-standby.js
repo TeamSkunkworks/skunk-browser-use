@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import { armIdleClose, closeSession, armStandbySession, claimStandbySession, closeAllStandbySessions, standbySessions, setSessionFactory, resetSessionFactory } from '../bridge/server.js';
 import { createSecretVault } from '../extension/secret-values.js';
+import { resolveConfirmRiskyActions } from '../extension/agent/risky-actions.js';
 
 test('standby renews its idle deadline and isolates connections', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -150,7 +151,10 @@ test('scheduled and MCP runs keep manual conversation and history separate', asy
     DEFAULT_EXEC_SCOPE: 'default',
     execScope: 'manual',
     RISKY_HOST_RULES_KEY: 'riskyHostRules',
+    resolveConfirmRiskyActions,
     normalizeRiskyHostRules: () => [],
+    normalizeExecScope: (scope) => scope ?? 'default',
+    isCurrentBridgeSettings: () => true,
     positiveTokenBudget: noop,
     drawerVisionToggle: null,
     drawerHistoryMaskToggle: null,
@@ -171,6 +175,8 @@ test('scheduled and MCP runs keep manual conversation and history separate', asy
     currentAgentLoop: null,
     runActive: false,
     preparedStandby: false,
+    bridgeSettingsDeferred: false,
+    applyBridgeSettings: noop,
     submitGate: { leave: noop },
     renderInThreadDone: (text, turn) => Object.assign(turn, { outcome: 'done', answerText: text }),
     renderInThreadError: (message) => assert.fail(message),

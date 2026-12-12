@@ -2792,10 +2792,12 @@ run('교차 사이트 iframe의 alert를 dialog 액션으로 닫으면 부모 �
       return Array.from(ctl.childSessions.values()).some((child) => child.type === 'iframe');
     }), '교차 사이트 iframe의 CDP 세션이 연결되지 않음');
 
-    const opened = await extensionPage.evaluate((point) => {
+    const opened = await extensionPage.evaluate(async () => {
       const { ctl, tabId } = globalThis.__extWorkerTest;
-      return ctl.click(tabId, point);
-    }, center(alertBox));
+      const snap = await ctl.takeSnapshot(tabId, { vision: false });
+      const btn = snap.interactiveElements.find((el) => el.text === '경고');
+      return btn ? ctl.click(tabId, { ref: btn.ref, frameId: btn.frameId, sessionId: btn.sessionId }) : { ok: false, error: 'missing btn' };
+    });
     assert.equal(opened.ok, true, JSON.stringify(opened));
     await waitUntil(() => extensionPage.evaluate(() => globalThis.__extWorkerTest.ctl.hasBlockingDialog()),
       '교차 사이트 iframe의 alert가 열리지 않음');
@@ -5715,7 +5717,7 @@ run('wait url + text: URL은 본문에서, 텍스트는 iframe에서 찾을 수 
     const conditions = { url: '/wait-scopes', text: 'Payment approved' };
     assert.equal((await ctl.waitFor(TAB_ID, conditions)).ok, true);
     assert.deepEqual(await ctl.waitFor(TAB_ID, { ...conditions, url: '/other', timeoutMs: 400 }), { ok: false, reason: 'timeout' });
-    assert.deepEqual(await ctl.waitFor(TAB_ID, { ...conditions, state: 'hidden', timeoutMs: 400 }), { ok: false, reason: 'timeout' });
+    assert.deepEqual(await ctl.waitFor(TAB_ID, { ...conditions, state: 'hidden', timeoutMs: 1000 }), { ok: false, reason: 'timeout' });
   }),
 );
 

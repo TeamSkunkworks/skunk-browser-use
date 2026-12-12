@@ -21187,6 +21187,7 @@ async function testExternalFramePreReadCapStillCachesSnapshot() {
     return {};
   };
   ctl.frameContext = async () => ({ x: 0, y: 0 });
+  ctl.childFrameHostVisible = async () => true;
   ctl.evaluate = async (target, expression, options = {}) => {
     if (expression.includes('const request =')) return { ok: true, tools: [] };
     if (options.contextId) {
@@ -21253,6 +21254,7 @@ async function testExternalFramePreReadPartialUnreadableDoesNotCacheSnapshot() {
     return {};
   };
   ctl.frameContext = async () => ({ x: 0, y: 0 });
+  ctl.childFrameHostVisible = async () => true;
   ctl.evaluate = async (target, expression, options = {}) => {
     if (expression.includes('const request =')) return { ok: true, tools: [] };
     if (options.contextId) {
@@ -21707,6 +21709,7 @@ async function testChildFrameResolutionBudgetAndOrder() {
     const ctl = new CdpController();
     const stats = { active: 0, peak: 0 };
     ctl.frameContext = async () => ({ x: 0, y: 0 });
+  ctl.childFrameHostVisible = async () => true;
     ctl.sendCommand = async (target, method, params = {}) => {
       if (method === 'Page.getFrameTree') return frameTreeOf(ids);
       if (method === 'Page.createIsolatedWorld') {
@@ -21851,6 +21854,7 @@ async function testNestedFrameInChildSession() {
     return { ok: true, text: nested ? marker : '', source: 'page' };
   };
   ctl.frameContext = async () => ({ x: 0, y: 0 });
+  ctl.childFrameHostVisible = async () => true;
   ctl.readDomSnapshot = async (scope) => {
     assert.notEqual(scope.contextId, 2, 'parent snapshot already collects the same-origin controls');
     return scope.target.sessionId
@@ -22231,6 +22235,7 @@ async function testWaitHiddenReportsUnreadChildFrames() {
       if (target.sessionId === failSessionId) throw new Error('execution context destroyed');
       return { present: target.sessionId === visibleInSessionId };
     };
+    ctl.childFrameHostVisible = async () => true;
     return ctl;
   };
 
@@ -22301,6 +22306,7 @@ async function testWaitHiddenTimesOutStalledChildFrame() {
       }
       return { present: false };
     };
+    ctl.childFrameHostVisible = async () => true;
     return ctl;
   };
 
@@ -22373,6 +22379,7 @@ async function testEmptyBlankFramesDoNotConsumeBlankCap() {
       if (expression.includes('isNonEmptyFrameDoc')) return Boolean(cfg?.nonEmpty);
       return { present: Boolean(cfg?.hasTarget), text: cfg?.text || '' };
     };
+    ctl.childFrameHostVisible = async () => true;
     return { ctl, getIsolatedWorldCalls: () => isolatedWorldCalls };
   };
 
@@ -22653,6 +22660,7 @@ async function testCollectChildFramesReportsBeyondCapBlankFrames() {
     ctl.withSession = async (_tabId, fn) => fn({ tabId: 1 });
     ctl.childSessions = new Map();
     ctl.frameContext = async () => ({ x: 0, y: 0 });
+  ctl.childFrameHostVisible = async () => true;
     const crossFrames = Array.from({ length: crossCount }, (_, index) => ({
       id: `cross-${index}`,
       url: `https://cross-${index}.test/`,
@@ -22774,6 +22782,7 @@ async function testCollectChildFramesTransientBlankProbeFailure() {
   ctl.withSession = async (_tabId, fn) => fn({ tabId: 1 });
   ctl.childSessions = new Map();
   ctl.frameContext = async () => ({ x: 0, y: 0 });
+  ctl.childFrameHostVisible = async () => true;
   ctl.sendCommand = async (_target, method, params) => {
     if (method === 'Page.getFrameTree') {
       return {

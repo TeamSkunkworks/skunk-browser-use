@@ -48,6 +48,7 @@ function loadReconnect() {
     setBridgeIndicator() {},
     setAgyBadge() {},
     setConnectionState() {},
+    diagResult: { classList: { add() {}, remove() {} } },
     announcePanel() {},
     verifyAgentStatus() { calls.verify += 1; },
     t: (key) => key,
