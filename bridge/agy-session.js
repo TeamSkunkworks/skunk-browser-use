@@ -631,7 +631,7 @@ export class AgentSession {
         if (!written) this.modelTurns = (this.modelTurns || 0) + 1;
         written = true;
         onWritten?.();
-      }, meta, imageInput, timing);
+      }, meta, imageInput, timing, planOnly);
       completed = true;
       usage = this.readTurnUsage(event);
       const reasoning = event?.reasoning || '';
