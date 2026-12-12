@@ -26,7 +26,7 @@ import { encodeGif } from '../extension/agent/gif-encoder.js';
 import { encodeGifInWorker } from '../extension/agent/gif-worker-client.js';
 import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, GIF_MAX_WIDTH, gifBitmapOptions, gifFrameSize, jpegFrameSize, jpegPixelSize, rasterizeGifFrames } from '../extension/agent/gif-frames.js';
 import { revokeGifObjectUrl, assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/gif-object-url.js';
-import { maskSensitiveText, maskSensitivePlainText, sensitiveFieldFlags, sensitiveValueFlags, labelHelpersSource, getSnapshotScript, composePageText, formatObservationLine, formatObservationLines, MAX_FRAME_PROBES, unreadFramesNote, frameLabelHelpersSource, frameTextBlock, SRCDOC_FRAME_LABEL } from '../extension/agent/dom-snapshot.js';
+import { maskSensitiveText, maskSensitivePlainText, sensitiveFieldFlags, sensitiveValueFlags, labelHelpersSource, getSnapshotScript, composePageText, controlDisabled, formatObservationLine, formatObservationLines, MAX_FRAME_PROBES, unreadFramesNote, frameLabelHelpersSource, frameTextBlock, SRCDOC_FRAME_LABEL } from '../extension/agent/dom-snapshot.js';
 import { clampInt, sliceRead, sliceTable, textDigest, formatSearchDetail, formatToolsDetail, publicPageUrl, clipText, capTextOnce, capTextWithin, textHelpersSource, serializePageValue, countPdfPages, sanitizeDownloadFilename, sanitizePdfFilename, MAX_DOWNLOAD_BYTES } from '../extension/agent/page-tools.js';
 import { createSecretVault } from '../extension/secret-values.js';
 import { formatExtractedTable, redactFrameLabel } from '../extension/agent/cdp-controller.js';
@@ -10603,11 +10603,38 @@ function testDisabledControlObservationAndClick() {
   const inherited = button('pay', 'Pay now', { matchesDisabled: true });
   const aria = button('aria', 'Blocked', { attrs: { 'aria-disabled': 'true' } });
   const enabled = button('ok', 'Enabled');
+  const ariaNode = (value, parentElement = null) => ({
+    disabled: false,
+    getAttribute: (name) => (name === 'aria-disabled' ? value : null),
+    matches: () => false,
+    parentElement,
+  });
+  assert.equal(controlDisabled(ariaNode(null, ariaNode('true'))), true);
+  assert.equal(controlDisabled(ariaNode(null, ariaNode('false', ariaNode('true')))), false);
+  assert.equal(controlDisabled(ariaNode('false', ariaNode('true'))), false);
+  assert.equal(controlDisabled(ariaNode('true', ariaNode('false'))), true);
+  assert.equal(controlDisabled(ariaNode(null, ariaNode(null))), false);
+  assert.equal(controlDisabled({
+    disabled: false,
+    getAttribute: () => null,
+    matches: () => false,
+    closest: (selector) => (selector === '[aria-disabled="true"]' ? ariaNode('true') : null),
+  }), true);
+  const ariaGroup = button('aria-group', '', { attrs: { 'aria-disabled': 'true' } });
+  ariaGroup.parentElement = null;
+  const grouped = button('grouped', 'Grouped blocked');
+  grouped.parentElement = ariaGroup;
+  const exempt = button('exempt', 'Grouped exempt', { attrs: { 'aria-disabled': 'false' } });
+  exempt.parentElement = ariaGroup;
+  const reEnabledGroup = button('re-enabled-group', '', { attrs: { 'aria-disabled': 'false' } });
+  reEnabledGroup.parentElement = ariaGroup;
+  const nestedExempt = button('nested-exempt', 'Nested exempt');
+  nestedExempt.parentElement = reEnabledGroup;
   const doc = {
     title: 'Pay',
     activeElement: null,
     body: { innerText: 'Pay', textContent: 'Pay' },
-    querySelectorAll: (sel) => (String(sel).includes('data-agy-ref') ? [] : [inherited, aria, enabled]),
+    querySelectorAll: (sel) => (String(sel).includes('data-agy-ref') ? [] : [inherited, aria, enabled, grouped, exempt, nestedExempt]),
     querySelector: () => null,
   };
   const win = {
@@ -10621,9 +10648,15 @@ function testDisabledControlObservationAndClick() {
   assert.ok(byId.pay.state.includes('disabled'), byId.pay.state);
   assert.ok(byId.aria.state.includes('disabled'), byId.aria.state);
   assert.ok(!byId.ok.state.includes('disabled'), byId.ok.state);
+  assert.ok(byId.grouped.state.includes('disabled'), byId.grouped.state);
+  assert.ok(!byId.exempt.state.includes('disabled'), byId.exempt.state);
+  assert.ok(!byId['nested-exempt'].state.includes('disabled'), byId['nested-exempt'].state);
   const rows = formatObservationLines(snap.interactiveElements);
   assert.match(rows, /button "Pay now"[^\n]*disabled/);
   assert.match(rows, /button "Blocked"[^\n]*disabled/);
+  assert.match(rows, /button "Grouped blocked"[^\n]*disabled/);
+  assert.doesNotMatch(rows, /button "Grouped exempt"[^\n]*disabled/);
+  assert.doesNotMatch(rows, /button "Nested exempt"[^\n]*disabled/);
   assert.doesNotMatch(rows, /button "Enabled"[^\n]*disabled/);
 
   const fingerprintOf = (matchesDisabled) => {
@@ -10656,6 +10689,7 @@ function testDisabledControlObservationAndClick() {
       style: {},
       tagName: 'BUTTON',
       disabled: extra.disabled === true,
+      parentElement: extra.parentElement || null,
       scrolled: false,
       getAttribute(name) {
         if (name === 'data-agy-ref') return '4';
@@ -10696,10 +10730,17 @@ function testDisabledControlObservationAndClick() {
   const allowed = runClick({ matchesDisabled: true });
   assert.strictEqual(allowed.hit.ok, true, 'drag resolution must still measure a disabled control');
   assert.strictEqual(allowed.hit.x, 110);
+  const groupedRefused = runClick({ parentElement: ariaNode('true') }, { rejectDisabled: true });
+  assert.deepStrictEqual(groupedRefused.hit, { ok: false, reason: 'disabled' });
+  assert.strictEqual(groupedRefused.el.scrolled, false, 'a refused grouped click must not scroll');
   const enabledClick = runClick({}, { rejectDisabled: true });
   assert.strictEqual(enabledClick.hit.ok, true, JSON.stringify(enabledClick.hit));
   assert.strictEqual(enabledClick.hit.x, 110);
   assert.strictEqual(enabledClick.hit.y, 205);
+  const exemptParent = clickDoc({ ariaDisabled: 'true' }).el;
+  const exemptClick = runClick({ ariaDisabled: 'false', parentElement: exemptParent }, { rejectDisabled: true });
+  assert.strictEqual(exemptClick.hit.ok, true, JSON.stringify(exemptClick.hit));
+  assert.strictEqual(exemptClick.hit.x, 110);
   console.log('OK Inherited disabled controls are labeled and ref clicks fail closed.');
 }
 
