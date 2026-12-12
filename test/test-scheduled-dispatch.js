@@ -9,6 +9,7 @@ import {
   containsSecretReference,
   createScheduledDispatcher,
   createScheduledRunner,
+  createScheduledRunPortTracker,
   saveScheduledRunResult,
   scheduledResultFilename,
 } from '../extension/scheduled-runner.js';
@@ -819,4 +820,921 @@ test('saveScheduledRunResult saves completed runs as history Markdown and skips 
       downloadBlob: () => { throw new Error('secret run must not download'); },
     }), false);
   }
+});
+
+test('refusal after worker restart keeps one-time schedule retryable, while lost panel interrupts it', async (t) => {
+  const previous = globalThis.chrome;
+  const storage = new Map();
+  globalThis.chrome = {
+    storage: {
+      local: {
+        async get(keys) {
+          const list = Array.isArray(keys) ? keys : [keys];
+          const out = {};
+          for (const key of list) {
+            if (storage.has(key)) out[key] = structuredClone(storage.get(key));
+          }
+          return out;
+        },
+        async set(values) {
+          for (const [key, value] of Object.entries(values)) {
+            storage.set(key, structuredClone(value));
+          }
+        },
+      },
+    },
+  };
+  t.after(() => { globalThis.chrome = previous; });
+
+  const savedAt = new Date(2026, 3, 1, 8, 0, 0, 0);
+  const now = new Date(2026, 3, 1, 9, 0, 0, 0);
+  const dueAt = now.getTime();
+  const manager = new SchedulerManager();
+  await manager.saveShortcut({
+    id: 'once-refusal-after-restart',
+    command: '/once',
+    title: '한 번 예약',
+    prompt: '한 번 실행',
+    schedule: {
+      enabled: true,
+      type: 'once',
+      date: '2026-04-01',
+      time: '09:00',
+    },
+  }, savedAt);
+
+  const [dueItem] = await manager.checkDueSchedules(now);
+  assert.equal(dueItem.id, 'once-refusal-after-restart');
+
+  await manager.beginScheduledOccurrence(dueItem);
+  await manager.markScheduledOccurrenceRefused({
+    id: dueItem.id,
+    occurrenceTimestamp: dueItem.occurrenceTimestamp,
+  });
+
+  const refusedRuns = storage.get('scheduledRunRecords');
+  assert.equal(refusedRuns[0]?.status, 'refused');
+
+  const retryDue = await manager.checkDueSchedules(new Date(dueAt + 1000));
+  assert.equal(retryDue.length, 1);
+
+  await manager.beginScheduledOccurrence(retryDue[0]);
+  const interrupted = await manager.recoverScheduledRuns([]);
+  assert.equal(interrupted.length, 1);
+  assert.equal(interrupted[0].status, 'interrupted');
+
+  const afterInterruptDue = await manager.checkDueSchedules(new Date(dueAt + 2000));
+  assert.equal(afterInterruptDue.length, 0);
+});
+
+test('reconnected panel refusal is not overwritten by recovery before storage write completes', async (t) => {
+  const previous = globalThis.chrome;
+  const previousSetTimeout = globalThis.setTimeout;
+  const local = new Map();
+  const sessionData = new Map();
+  let onConnect = null;
+  let onMessage = null;
+  let delayNextRefusalWrite = false;
+  let releaseRefusalWrite = null;
+  const notifications = [];
+
+  t.after(() => {
+    globalThis.chrome = previous;
+    globalThis.setTimeout = previousSetTimeout;
+  });
+
+  globalThis.chrome = {
+    storage: {
+      local: {
+        async get(keys) {
+          const list = Array.isArray(keys) ? keys : [keys];
+          const out = {};
+          for (const key of list) {
+            if (local.has(key)) out[key] = structuredClone(local.get(key));
+          }
+          return out;
+        },
+        async set(values) {
+          if (delayNextRefusalWrite && Array.isArray(values?.scheduledRunRecords)
+            && values.scheduledRunRecords.some((record) => record.status === 'refused')) {
+            delayNextRefusalWrite = false;
+            await new Promise((resolve) => { releaseRefusalWrite = resolve; });
+          }
+          for (const [key, value] of Object.entries(values)) {
+            local.set(key, structuredClone(value));
+          }
+        },
+      },
+      session: {
+        async get(keys) {
+          const list = Array.isArray(keys) ? keys : [keys];
+          const out = {};
+          for (const key of list) {
+            if (sessionData.has(key)) out[key] = structuredClone(sessionData.get(key));
+          }
+          return out;
+        },
+        async set(values) {
+          for (const [key, value] of Object.entries(values)) {
+            sessionData.set(key, structuredClone(value));
+          }
+        },
+      },
+    },
+    alarms: {
+      create: async () => {},
+      clear: async () => {},
+      onAlarm: { addListener: () => {} },
+    },
+    sidePanel: {
+      setOptions: async () => {},
+      open: async () => {},
+    },
+    contextMenus: {
+      removeAll: () => {},
+      create: () => {},
+      onClicked: { addListener: () => {} },
+    },
+    action: { onClicked: { addListener: () => {} } },
+    commands: { onCommand: { addListener: () => {} } },
+    tabs: {
+      onRemoved: { addListener: () => {} },
+      query: async () => [],
+    },
+    notifications: {
+      create: async (_id, options) => { notifications.push(options?.title); },
+    },
+    runtime: {
+      id: 'ext-id',
+      getURL: (path) => `chrome-extension://ext-id/${path}`,
+      getContexts: async () => [{ contextType: 'SIDE_PANEL', tabId: 1 }],
+      onInstalled: { addListener: () => {} },
+      onStartup: { addListener: () => {} },
+      onConnect: { addListener: (listener) => { onConnect = listener; } },
+      onMessage: { addListener: (listener) => { onMessage = listener; } },
+    },
+  };
+
+  const savedAt = new Date(Date.now() - 60_000);
+  const dueAt = new Date(Date.now() + 120_000);
+  const pad = (n) => String(n).padStart(2, '0');
+  const dueDate = `${dueAt.getFullYear()}-${pad(dueAt.getMonth() + 1)}-${pad(dueAt.getDate())}`;
+  const dueTime = `${pad(dueAt.getHours())}:${pad(dueAt.getMinutes())}`;
+  const manager = new SchedulerManager();
+  await manager.saveShortcut({
+    id: 'once-refusal-race',
+    command: '/once-race',
+    title: '한 번 예약 경합',
+    prompt: '한 번 실행',
+    schedule: {
+      enabled: true,
+      type: 'once',
+      date: dueDate,
+      time: dueTime,
+    },
+  }, savedAt);
+  const [dueItem] = await manager.checkDueSchedules(dueAt);
+  await manager.beginScheduledOccurrence(dueItem);
+
+  await import('../extension/background.js?test=refusal-recovery-race');
+  await flush();
+
+  let portOnMessage = null;
+  const port = {
+    name: 'agy-sidepanel-1',
+    postMessage: () => {},
+    onMessage: { addListener: (listener) => { portOnMessage = listener; } },
+    onDisconnect: { addListener: () => {} },
+  };
+  onConnect(port);
+  portOnMessage({
+    type: 'SCHEDULED_RUN_ACTIVE',
+    shortcutId: dueItem.id,
+    occurrenceTimestamp: dueItem.occurrenceTimestamp,
+    title: dueItem.title,
+  });
+  portOnMessage({ type: 'SCHEDULED_HISTORY_READY' });
+  await flush();
+
+  delayNextRefusalWrite = true;
+  portOnMessage({
+    type: 'SCHEDULED_RUN_RESPONSE',
+    shortcutId: dueItem.id,
+    occurrenceTimestamp: dueItem.occurrenceTimestamp,
+    accepted: false,
+  });
+  await flush();
+
+  portOnMessage({
+    type: 'SCHEDULED_RUN_SETTLED',
+    shortcutId: dueItem.id,
+    occurrenceTimestamp: dueItem.occurrenceTimestamp,
+  });
+  const checkPromise = new Promise((resolve) => onMessage({ type: 'CHECK_SCHEDULES_NOW' }, {}, resolve));
+  await flush();
+
+  releaseRefusalWrite();
+  await checkPromise;
+  await flush();
+
+  const records = local.get('scheduledRunRecords');
+  assert.equal(records[0]?.status, 'refused');
+  assert.deepEqual(notifications, []);
+
+  const retryDue = await manager.checkDueSchedules(new Date(dueAt.getTime() + 1000));
+  assert.equal(retryDue.length, 1);
+  assert.equal(retryDue[0].id, 'once-refusal-race');
+});
+
+test('refusal before worker reconnect is resent on reconnect and settled only after ack', async (t) => {
+  const previous = globalThis.chrome;
+  const previousSetTimeout = globalThis.setTimeout;
+  const local = new Map();
+  const sessionData = new Map();
+  let onConnect = null;
+  let delayNextRefusalWrite = false;
+  let releaseRefusalWrite = null;
+  const notifications = [];
+
+  t.after(() => {
+    globalThis.chrome = previous;
+    globalThis.setTimeout = previousSetTimeout;
+  });
+
+  globalThis.chrome = {
+    storage: {
+      local: {
+        async get(keys) {
+          const list = Array.isArray(keys) ? keys : [keys];
+          const out = {};
+          for (const key of list) {
+            if (local.has(key)) out[key] = structuredClone(local.get(key));
+          }
+          return out;
+        },
+        async set(values) {
+          if (delayNextRefusalWrite && Array.isArray(values?.scheduledRunRecords)
+            && values.scheduledRunRecords.some((record) => record.status === 'refused')) {
+            delayNextRefusalWrite = false;
+            await new Promise((resolve) => { releaseRefusalWrite = resolve; });
+          }
+          for (const [key, value] of Object.entries(values)) {
+            local.set(key, structuredClone(value));
+          }
+        },
+      },
+      session: {
+        async get(keys) {
+          const list = Array.isArray(keys) ? keys : [keys];
+          const out = {};
+          for (const key of list) {
+            if (sessionData.has(key)) out[key] = structuredClone(sessionData.get(key));
+          }
+          return out;
+        },
+        async set(values) {
+          for (const [key, value] of Object.entries(values)) {
+            sessionData.set(key, structuredClone(value));
+          }
+        },
+      },
+    },
+    alarms: {
+      create: async () => {},
+      clear: async () => {},
+      onAlarm: { addListener: () => {} },
+    },
+    sidePanel: {
+      setOptions: async () => {},
+      open: async () => {},
+    },
+    contextMenus: {
+      removeAll: () => {},
+      create: () => {},
+      onClicked: { addListener: () => {} },
+    },
+    action: { onClicked: { addListener: () => {} } },
+    commands: { onCommand: { addListener: () => {} } },
+    tabs: {
+      onRemoved: { addListener: () => {} },
+      query: async () => [],
+    },
+    notifications: {
+      create: async (_id, options) => { notifications.push(options?.title); },
+    },
+    runtime: {
+      id: 'ext-id',
+      getURL: (path) => `chrome-extension://ext-id/${path}`,
+      getContexts: async () => [{ contextType: 'SIDE_PANEL', tabId: 1 }],
+      onInstalled: { addListener: () => {} },
+      onStartup: { addListener: () => {} },
+      onConnect: { addListener: (listener) => { onConnect = listener; } },
+      onMessage: { addListener: () => {} },
+    },
+  };
+
+  const savedAt = new Date(Date.now() - 60_000);
+  const dueAt = new Date(Date.now() + 120_000);
+  const pad = (n) => String(n).padStart(2, '0');
+  const dueDate = `${dueAt.getFullYear()}-${pad(dueAt.getMonth() + 1)}-${pad(dueAt.getDate())}`;
+  const dueTime = `${pad(dueAt.getHours())}:${pad(dueAt.getMinutes())}`;
+  const manager = new SchedulerManager();
+  await manager.saveShortcut({
+    id: 'once-refusal-before-reconnect',
+    command: '/once-reconnect',
+    title: '한 번 예약 재연결 전 거절',
+    prompt: '한 번 실행',
+    schedule: {
+      enabled: true,
+      type: 'once',
+      date: dueDate,
+      time: dueTime,
+    },
+  }, savedAt);
+  const [dueItem] = await manager.checkDueSchedules(dueAt);
+  await manager.beginScheduledOccurrence(dueItem);
+
+  let currentPort = null;
+  const tracker = createScheduledRunPortTracker({
+    postMessage: (message) => currentPort?.postMessage(message),
+  });
+
+  const tracked = tracker.announce(dueItem);
+  assert.equal(tracked, true);
+
+  currentPort = null;
+  tracker.respond(dueItem, { accepted: false, reason: 'busy' }, tracked);
+  assert.equal(tracker.hasActive(dueItem.id, dueItem.occurrenceTimestamp), true);
+  assert.equal(tracker.hasPendingRefusal(dueItem.id, dueItem.occurrenceTimestamp), true);
+
+  await import('../extension/background.js?test=refusal-before-reconnect');
+  await flush();
+
+  const sentToBackground = [];
+  let bgPortOnMessage = null;
+  const bgPort = {
+    name: 'agy-sidepanel-1',
+    postMessage: (message) => {
+      if (message?.type === 'SCHEDULED_RUN_REFUSAL_ACK') {
+        tracker.acknowledgeRefusal(message);
+      }
+    },
+    onMessage: { addListener: (listener) => { bgPortOnMessage = listener; } },
+    onDisconnect: { addListener: () => {} },
+  };
+  currentPort = {
+    postMessage: (message) => {
+      sentToBackground.push(message);
+      bgPortOnMessage?.(message);
+    },
+  };
+
+  delayNextRefusalWrite = true;
+  onConnect(bgPort);
+  tracker.syncOnConnect(currentPort);
+  currentPort.postMessage({ type: 'SCHEDULED_HISTORY_READY' });
+  await flush();
+
+  assert.equal(tracker.hasActive(dueItem.id, dueItem.occurrenceTimestamp), true);
+  assert.equal(tracker.hasPendingRefusal(dueItem.id, dueItem.occurrenceTimestamp), true);
+
+  releaseRefusalWrite();
+  await flush();
+
+  assert.equal(tracker.hasActive(dueItem.id, dueItem.occurrenceTimestamp), false);
+  assert.equal(tracker.hasPendingRefusal(dueItem.id, dueItem.occurrenceTimestamp), false);
+  assert.equal(sentToBackground.some((m) => m.type === 'SCHEDULED_RUN_SETTLED'), true);
+
+  const records = local.get('scheduledRunRecords');
+  assert.equal(records[0]?.status, 'refused');
+  assert.deepEqual(notifications, []);
+
+  const retryDue = await manager.checkDueSchedules(new Date(dueAt.getTime() + 1000));
+  assert.equal(retryDue.length, 1);
+  assert.equal(retryDue[0].id, 'once-refusal-before-reconnect');
+});
+
+test('stale refusal resent after ack loss does not overwrite a newer dispatching attempt', async (t) => {
+  const previous = globalThis.chrome;
+  t.after(() => { globalThis.chrome = previous; });
+
+  const local = new Map();
+  let onConnect = null;
+  globalThis.chrome = {
+    storage: {
+      local: {
+        get: async (keys) => {
+          const list = Array.isArray(keys) ? keys : [keys];
+          return Object.fromEntries(list.map((k) => [k, local.get(k)]));
+        },
+        set: async (obj) => {
+          for (const [k, v] of Object.entries(obj)) local.set(k, v);
+        },
+      },
+    },
+    alarms: { create: () => {}, onAlarm: { addListener: () => {} } },
+    notifications: { create: async () => {}, onClicked: { addListener: () => {} } },
+    contextMenus: { create: () => {}, removeAll: (cb) => cb?.(), onClicked: { addListener: () => {} } },
+    debugger: { onDetach: { addListener: () => {} }, getTargets: async () => [] },
+    tabs: { onRemoved: { addListener: () => {} }, onUpdated: { addListener: () => {} } },
+    windows: { onRemoved: { addListener: () => {} } },
+    runtime: {
+      getContexts: async () => [{ contextType: 'SIDE_PANEL', tabId: 1 }],
+      onInstalled: { addListener: () => {} },
+      onStartup: { addListener: () => {} },
+      onConnect: { addListener: (listener) => { onConnect = listener; } },
+      onMessage: { addListener: () => {} },
+    },
+  };
+
+  const savedAt = new Date(Date.now() - 60_000);
+  const dueAt = new Date(Date.now() + 120_000);
+  const pad = (n) => String(n).padStart(2, '0');
+  const dueDate = `${dueAt.getFullYear()}-${pad(dueAt.getMonth() + 1)}-${pad(dueAt.getDate())}`;
+  const dueTime = `${pad(dueAt.getHours())}:${pad(dueAt.getMinutes())}`;
+  const manager = new SchedulerManager();
+  await manager.saveShortcut({
+    id: 'once-stale-refusal',
+    command: '/once-stale',
+    title: '이전 시도 거절',
+    prompt: '한 번 실행',
+    schedule: { enabled: true, type: 'once', date: dueDate, time: dueTime },
+  }, savedAt);
+  const [dueItem] = await manager.checkDueSchedules(dueAt);
+
+  await manager.beginScheduledOccurrence(dueItem);
+  const itemAttempt1 = { ...dueItem };
+
+  let portA = null;
+  const trackerA = createScheduledRunPortTracker({
+    postMessage: (msg) => portA?.postMessage(msg),
+  });
+  trackerA.announce(itemAttempt1);
+  trackerA.respond(itemAttempt1, { accepted: false }, true);
+
+  await manager.markScheduledOccurrenceRefused(itemAttempt1);
+  await manager.beginScheduledOccurrence(dueItem);
+  assert.equal(dueItem.attempts, 2);
+
+  await import('../extension/background.js?test=stale-refusal-attempt');
+  await flush();
+
+  let bgPortOnMessage = null;
+  const bgPort = {
+    name: 'agy-sidepanel-1',
+    postMessage: (message) => {
+      if (message?.type === 'SCHEDULED_RUN_REFUSAL_ACK') {
+        trackerA.acknowledgeRefusal(message);
+      }
+    },
+    onMessage: { addListener: (listener) => { bgPortOnMessage = listener; } },
+    onDisconnect: { addListener: () => {} },
+  };
+  portA = { postMessage: (message) => bgPortOnMessage?.(message) };
+
+  onConnect(bgPort);
+  trackerA.syncOnConnect(portA);
+  await flush();
+
+  const records = local.get('scheduledRunRecords');
+  assert.equal(records[0]?.status, 'dispatching');
+  assert.equal(records[0]?.attempts, 2);
+  assert.equal(trackerA.hasPendingRefusal(dueItem.id, dueItem.occurrenceTimestamp), false);
+  assert.equal(trackerA.hasActive(dueItem.id, dueItem.occurrenceTimestamp), false);
+});
+
+test('refusal storage failure on connected port retries and recovers without stalling', async (t) => {
+  const previous = globalThis.chrome;
+  t.after(() => { globalThis.chrome = previous; });
+
+  const local = new Map();
+  let failNextRefusalWrite = false;
+  let onConnect = null;
+  globalThis.chrome = {
+    storage: {
+      local: {
+        get: async (keys) => {
+          const list = Array.isArray(keys) ? keys : [keys];
+          return Object.fromEntries(list.map((k) => [k, local.get(k)]));
+        },
+        set: async (obj) => {
+          if (failNextRefusalWrite && Array.isArray(obj?.scheduledRunRecords)) {
+            failNextRefusalWrite = false;
+            throw new Error('temporary storage failure');
+          }
+          for (const [k, v] of Object.entries(obj)) local.set(k, v);
+        },
+      },
+    },
+    alarms: { create: () => {}, onAlarm: { addListener: () => {} } },
+    notifications: { create: async () => {}, onClicked: { addListener: () => {} } },
+    contextMenus: { create: () => {}, removeAll: (cb) => cb?.(), onClicked: { addListener: () => {} } },
+    debugger: { onDetach: { addListener: () => {} }, getTargets: async () => [] },
+    tabs: { onRemoved: { addListener: () => {} }, onUpdated: { addListener: () => {} } },
+    windows: { onRemoved: { addListener: () => {} } },
+    runtime: {
+      getContexts: async () => [{ contextType: 'SIDE_PANEL', tabId: 1 }],
+      onInstalled: { addListener: () => {} },
+      onStartup: { addListener: () => {} },
+      onConnect: { addListener: (listener) => { onConnect = listener; } },
+      onMessage: { addListener: () => {} },
+    },
+  };
+
+  const savedAt = new Date(Date.now() - 60_000);
+  const dueAt = new Date(Date.now() + 120_000);
+  const pad = (n) => String(n).padStart(2, '0');
+  const dueDate = `${dueAt.getFullYear()}-${pad(dueAt.getMonth() + 1)}-${pad(dueAt.getDate())}`;
+  const dueTime = `${pad(dueAt.getHours())}:${pad(dueAt.getMinutes())}`;
+  const manager = new SchedulerManager();
+  await manager.saveShortcut({
+    id: 'once-refusal-retry',
+    command: '/once-retry',
+    title: '거절 저장 재시도',
+    prompt: '한 번 실행',
+    schedule: { enabled: true, type: 'once', date: dueDate, time: dueTime },
+  }, savedAt);
+  const [dueItem] = await manager.checkDueSchedules(dueAt);
+  await manager.beginScheduledOccurrence(dueItem);
+  const dispatchedItem = { ...dueItem };
+
+  await import('../extension/background.js?test=refusal-storage-retry');
+  await flush();
+
+  let bgPortOnMessage = null;
+  let currentPort = null;
+  const receivedFromBg = [];
+  const sentToBg = [];
+  const tracker = createScheduledRunPortTracker({
+    postMessage: (msg) => currentPort?.postMessage(msg),
+    refusalRetryDelayMs: 10,
+  });
+
+  const bgPort = {
+    name: 'agy-sidepanel-1',
+    postMessage: (message) => {
+      receivedFromBg.push(message);
+      if (message?.type === 'SCHEDULED_RUN_REFUSAL_ACK') {
+        tracker.acknowledgeRefusal(message);
+      } else if (message?.type === 'SCHEDULED_RUN_REFUSAL_FAILED') {
+        tracker.retryRefusal(message);
+      }
+    },
+    onMessage: { addListener: (listener) => { bgPortOnMessage = listener; } },
+    onDisconnect: { addListener: () => {} },
+  };
+  currentPort = {
+    postMessage: (message) => {
+      sentToBg.push(message);
+      bgPortOnMessage?.(message);
+    },
+  };
+
+  onConnect(bgPort);
+  failNextRefusalWrite = true;
+  const tracked = tracker.announce(dispatchedItem);
+  tracker.respond(dispatchedItem, { accepted: false }, tracked);
+
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  await flush();
+
+  assert.equal(receivedFromBg.some((m) => m.type === 'SCHEDULED_RUN_REFUSAL_FAILED'), true);
+  assert.equal(receivedFromBg.some((m) => m.type === 'SCHEDULED_RUN_REFUSAL_ACK'), true);
+  assert.equal(sentToBg.some((m) => m.type === 'SCHEDULED_RUN_SETTLED'), true);
+  assert.equal(tracker.hasPendingRefusal(dueItem.id, dueItem.occurrenceTimestamp), false);
+  assert.equal(tracker.hasActive(dueItem.id, dueItem.occurrenceTimestamp), false);
+  const records = local.get('scheduledRunRecords');
+  assert.equal(records[0]?.status, 'refused');
+});
+
+test('dispatcher ignores stale refusal responses from an earlier attempt', async () => {
+  let attempt = 0;
+  let refusedCalls = 0;
+  let acceptedCalls = 0;
+  const listeners = new Set();
+  const port = {
+    postMessage(msg) {
+      if (msg.type === 'TRIGGER_SCHEDULED_RUN') {
+        const currentAttempt = msg.shortcut.attempts;
+        if (currentAttempt === 2) {
+          setTimeout(() => {
+            for (const listener of listeners) {
+              listener({
+                type: 'SCHEDULED_RUN_RESPONSE',
+                shortcutId: msg.shortcut.id,
+                occurrenceTimestamp: msg.shortcut.occurrenceTimestamp,
+                attempts: 1,
+                accepted: false,
+              });
+            }
+          }, 5);
+          setTimeout(() => {
+            for (const listener of listeners) {
+              listener({
+                type: 'SCHEDULED_RUN_RESPONSE',
+                shortcutId: msg.shortcut.id,
+                occurrenceTimestamp: msg.shortcut.occurrenceTimestamp,
+                attempts: 2,
+                accepted: true,
+              });
+            }
+          }, 20);
+        }
+      }
+    },
+    onMessage: {
+      addListener: (fn) => listeners.add(fn),
+      removeListener: (fn) => listeners.delete(fn),
+    },
+    onDisconnect: {
+      addListener: () => {},
+      removeListener: () => {},
+    },
+  };
+
+  const dispatcher = createScheduledDispatcher({
+    onDispatching: async () => ({ attempts: ++attempt }),
+    onAccepted: async () => { acceptedCalls += 1; },
+    onRefused: async () => { refusedCalls += 1; },
+  });
+  dispatcher.addPanel(port);
+
+  attempt = 1;
+  const accepted = await dispatcher.dispatch({
+    id: 'stale-attempt-dispatch',
+    occurrenceTimestamp: 1700000000000,
+    title: '이전 시도 응답 무시',
+    prompt: '테스트',
+  });
+
+  assert.equal(accepted, true);
+  assert.equal(acceptedCalls, 1);
+  assert.equal(refusedCalls, 0);
+});
+
+test('disconnect after refusal storage failure does not interrupt before reconnect retry', async (t) => {
+  const previous = globalThis.chrome;
+  t.after(() => { globalThis.chrome = previous; });
+
+  const local = new Map();
+  let onConnect = null;
+  let failNextRefusalWrite = false;
+  globalThis.chrome = {
+    storage: {
+      local: {
+        get: async (keys) => {
+          const out = {};
+          const list = Array.isArray(keys) ? keys : [keys];
+          for (const k of list) out[k] = local.get(k);
+          return out;
+        },
+        set: async (obj) => {
+          if (failNextRefusalWrite && Array.isArray(obj.scheduledRunRecords)
+            && obj.scheduledRunRecords.some((r) => r.status === 'refused')) {
+            failNextRefusalWrite = false;
+            throw new Error('temporary write failure');
+          }
+          for (const [k, v] of Object.entries(obj)) local.set(k, v);
+        },
+      },
+    },
+    alarms: { create: () => {}, onAlarm: { addListener: () => {} } },
+    notifications: { create: async () => {}, onClicked: { addListener: () => {} } },
+    contextMenus: { create: () => {}, removeAll: (cb) => cb?.(), onClicked: { addListener: () => {} } },
+    debugger: { onDetach: { addListener: () => {} }, getTargets: async () => [] },
+    tabs: { onRemoved: { addListener: () => {} }, onUpdated: { addListener: () => {} } },
+    windows: { onRemoved: { addListener: () => {} } },
+    runtime: {
+      getContexts: async () => [{ contextType: 'SIDE_PANEL', tabId: 1 }],
+      onInstalled: { addListener: () => {} },
+      onStartup: { addListener: () => {} },
+      onConnect: { addListener: (listener) => { onConnect = listener; } },
+      onMessage: { addListener: () => {} },
+    },
+  };
+
+  const savedAt = new Date(Date.now() - 60_000);
+  const dueAt = new Date(Date.now() + 120_000);
+  const pad = (n) => String(n).padStart(2, '0');
+  const dueDate = `${dueAt.getFullYear()}-${pad(dueAt.getMonth() + 1)}-${pad(dueAt.getDate())}`;
+  const dueTime = `${pad(dueAt.getHours())}:${pad(dueAt.getMinutes())}`;
+  const manager = new SchedulerManager();
+  await manager.saveShortcut({
+    id: 'once-refusal-disconnect',
+    command: '/once-refusal-disconnect',
+    title: '거절 저장 실패 후 연결 해제',
+    prompt: '한 번 실행',
+    schedule: { enabled: true, type: 'once', date: dueDate, time: dueTime },
+  }, savedAt);
+  const [dueItem] = await manager.checkDueSchedules(dueAt);
+  await manager.beginScheduledOccurrence(dueItem);
+
+  await import('../extension/background.js?test=refusal-fail-disconnect');
+  await flush();
+
+  let bgPortOnMessage = null;
+  let bgPortOnDisconnect = null;
+  let activePort = null;
+  const tracker = createScheduledRunPortTracker({
+    postMessage: (msg) => activePort?.postMessage(msg),
+    refusalRetryDelayMs: 50,
+  });
+
+  const makeBgPort = () => ({
+    name: 'agy-sidepanel-1',
+    postMessage: (message) => {
+      if (message?.type === 'SCHEDULED_RUN_REFUSAL_ACK') {
+        tracker.acknowledgeRefusal(message);
+      } else if (message?.type === 'SCHEDULED_RUN_REFUSAL_FAILED') {
+        tracker.retryRefusal(message);
+      }
+    },
+    onMessage: { addListener: (listener) => { bgPortOnMessage = listener; } },
+    onDisconnect: { addListener: (listener) => { bgPortOnDisconnect = listener; } },
+  });
+
+  activePort = { postMessage: (message) => bgPortOnMessage?.(message) };
+  onConnect(makeBgPort());
+
+  failNextRefusalWrite = true;
+  const tracked = tracker.announce(dueItem);
+  tracker.respond(dueItem, { accepted: false }, tracked);
+  await flush();
+
+  bgPortOnDisconnect?.();
+  await flush();
+
+  let records = local.get('scheduledRunRecords');
+  assert.equal(records[0]?.status, 'dispatching');
+
+  onConnect(makeBgPort());
+  tracker.syncOnConnect(activePort);
+  await flush();
+
+  records = local.get('scheduledRunRecords');
+  assert.equal(records[0]?.status, 'refused');
+  assert.equal(tracker.hasPendingRefusal(dueItem.id, dueItem.occurrenceTimestamp), false);
+  assert.equal(tracker.hasActive(dueItem.id, dueItem.occurrenceTimestamp), false);
+});
+
+test('stale refusal ack during newer attempt does not clear active tracking or cause recovery interruption', async (t) => {
+  const previous = globalThis.chrome;
+  t.after(() => { globalThis.chrome = previous; });
+
+  const local = new Map();
+  let onConnect = null;
+  let onMessage = null;
+  let failNextRefusalWrite = false;
+  globalThis.chrome = {
+    storage: {
+      local: {
+        get: async (keys) => {
+          const out = {};
+          const list = Array.isArray(keys) ? keys : [keys];
+          for (const k of list) out[k] = local.get(k);
+          return out;
+        },
+        set: async (obj) => {
+          if (failNextRefusalWrite && Array.isArray(obj.scheduledRunRecords)
+            && obj.scheduledRunRecords.some((r) => r.status === 'refused')) {
+            failNextRefusalWrite = false;
+            throw new Error('temporary write failure');
+          }
+          for (const [k, v] of Object.entries(obj)) local.set(k, v);
+        },
+      },
+    },
+    alarms: { create: () => {}, onAlarm: { addListener: () => {} } },
+    notifications: { create: async () => {}, onClicked: { addListener: () => {} } },
+    contextMenus: { create: () => {}, removeAll: (cb) => cb?.(), onClicked: { addListener: () => {} } },
+    debugger: { onDetach: { addListener: () => {} }, getTargets: async () => [] },
+    tabs: { onRemoved: { addListener: () => {} }, onUpdated: { addListener: () => {} } },
+    windows: { onRemoved: { addListener: () => {} } },
+    runtime: {
+      getContexts: async () => [{ contextType: 'SIDE_PANEL', tabId: 1 }],
+      onInstalled: { addListener: () => {} },
+      onStartup: { addListener: () => {} },
+      onConnect: { addListener: (listener) => { onConnect = listener; } },
+      onMessage: { addListener: (listener) => { onMessage = listener; } },
+    },
+  };
+
+  const savedAt = new Date(Date.now() - 60_000);
+  const dueAt = new Date(Date.now() + 120_000);
+  const pad = (n) => String(n).padStart(2, '0');
+  const dueDate = `${dueAt.getFullYear()}-${pad(dueAt.getMonth() + 1)}-${pad(dueAt.getDate())}`;
+  const dueTime = `${pad(dueAt.getHours())}:${pad(dueAt.getMinutes())}`;
+  const manager = new SchedulerManager();
+  await manager.saveShortcut({
+    id: 'once-stale-ack-race',
+    command: '/once-stale-ack-race',
+    title: '이전 시도 ACK 경합',
+    prompt: '한 번 실행',
+    schedule: { enabled: true, type: 'once', date: dueDate, time: dueTime },
+  }, savedAt);
+  const [dueItem] = await manager.checkDueSchedules(dueAt);
+  const item1 = { ...dueItem };
+  await manager.beginScheduledOccurrence(item1);
+
+  await import('../extension/background.js?test=stale-refusal-ack-race');
+  await flush();
+
+  let bgPortOnMessage = null;
+  const sentToBg = [];
+  const tracker = createScheduledRunPortTracker({
+    postMessage: (msg) => {
+      sentToBg.push(msg);
+      bgPortOnMessage?.(msg);
+    },
+    refusalRetryDelayMs: 20,
+  });
+
+  onConnect({
+    name: 'agy-sidepanel-1',
+    postMessage: (message) => {
+      if (message?.type === 'SCHEDULED_RUN_REFUSAL_ACK') {
+        tracker.acknowledgeRefusal(message);
+      } else if (message?.type === 'SCHEDULED_RUN_REFUSAL_FAILED') {
+        tracker.retryRefusal(message);
+      }
+    },
+    onMessage: { addListener: (listener) => { bgPortOnMessage = listener; } },
+    onDisconnect: { addListener: () => {} },
+  });
+
+  failNextRefusalWrite = true;
+  const tracked1 = tracker.announce(item1);
+  assert.equal(tracked1, true);
+  tracker.respond(item1, { accepted: false }, tracked1);
+  await flush();
+
+  await manager.markScheduledOccurrenceRefused(item1);
+  const item2 = { ...dueItem };
+  await manager.beginScheduledOccurrence(item2);
+  const tracked2 = tracker.announce(item2);
+  assert.equal(tracked2, true);
+  await manager.markScheduledOccurrenceAccepted(item2);
+  await manager.markScheduledOccurrenceStarted(item2);
+
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  await flush();
+
+  assert.equal(tracker.hasPendingRefusal(dueItem.id, dueItem.occurrenceTimestamp), false);
+  assert.equal(tracker.hasActive(dueItem.id, dueItem.occurrenceTimestamp), true);
+  assert.equal(sentToBg.some((m) => m.type === 'SCHEDULED_RUN_SETTLED'), false);
+
+  onMessage?.({ type: 'CHECK_SCHEDULES_NOW' }, {}, () => {});
+  await flush();
+
+  const records = local.get('scheduledRunRecords');
+  assert.equal(records[0]?.status, 'accepted');
+  assert.equal(records[0]?.attempts, item2.attempts);
+});
+
+test('refusal arriving after disconnect interruption restores the once schedule and becomes refused', async (t) => {
+  const previous = globalThis.chrome;
+  t.after(() => { globalThis.chrome = previous; });
+  const local = new Map();
+  globalThis.chrome = {
+    storage: {
+      local: {
+        get: async (keys) => {
+          const out = {};
+          for (const k of Array.isArray(keys) ? keys : [keys]) out[k] = local.get(k);
+          return out;
+        },
+        set: async (obj) => { for (const [k, v] of Object.entries(obj)) local.set(k, v); },
+      },
+    },
+    alarms: { create: () => {}, onAlarm: { addListener: () => {} } },
+  };
+  const savedAt = new Date(Date.now() - 60_000);
+  const dueAt = new Date(Date.now() + 120_000);
+  const pad = (n) => String(n).padStart(2, '0');
+  const manager = new SchedulerManager();
+  await manager.saveShortcut({
+    id: 'once-late-refusal',
+    command: '/once-late-refusal',
+    title: '연결 해제 뒤 도착한 거절',
+    prompt: '한 번 실행',
+    schedule: {
+      enabled: true,
+      type: 'once',
+      date: `${dueAt.getFullYear()}-${pad(dueAt.getMonth() + 1)}-${pad(dueAt.getDate())}`,
+      time: `${pad(dueAt.getHours())}:${pad(dueAt.getMinutes())}`,
+    },
+  }, savedAt);
+  const [dueItem] = await manager.checkDueSchedules(dueAt);
+  await manager.beginScheduledOccurrence(dueItem);
+
+  await manager.interruptScheduledOccurrence(dueItem);
+  assert.equal(local.get('scheduledRunRecords')[0].status, 'interrupted');
+  assert.equal(local.get('savedShortcuts')[0].schedule.enabled, false);
+
+  const refused = await manager.markScheduledOccurrenceRefused(dueItem);
+  assert.equal(refused?.status, 'refused');
+  assert.equal(local.get('scheduledRunRecords')[0].status, 'refused');
+  assert.equal(local.get('savedShortcuts')[0].schedule.enabled, true);
+  assert.equal(local.get('savedShortcuts')[0].schedule.lastRunTimestamp, undefined);
+  assert.equal(await manager.beginScheduledOccurrence({ ...dueItem, attempts: undefined }), true);
 });
