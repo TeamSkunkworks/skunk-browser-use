@@ -2488,7 +2488,7 @@ export class AgentLoop {
       let failed = false;
       let failReason = '';
       try {
-        outcome = await this.timeAction('actionMs', () => this.executeAction(sub, targetElement, riskyDecision.enterDestination, riskyDecision.riskyApproval));
+        outcome = await this.timeAction('actionMs', () => this.executeAction(sub, targetElement, riskyDecision.enterDestination, riskyDecision.riskyApproval, document));
         if (outcome?.approvalStale) {
           this.skipRiskyAction(snapshot, sub, CHANGED_REVIEW_SKIP);
           if (i < total - 1) this.recordBatchInterruption(snapshot, `Stopped after ${i + 1}/${total} actions: approved action changed. Remaining actions were not run.`);
@@ -3116,7 +3116,7 @@ export class AgentLoop {
     return Boolean(currentUrl && urlsEqualIgnoreHash(url, currentUrl));
   }
 
-  storeDownloadSource(source, action, tabId, result, url = null) {
+  storeDownloadSource(source, action, tabId, result, url = null, documentId = null) {
     const chunk = result?.ok && !(this.secretVault?.entries?.length > 0)
       ? parseDownloadChunk(source, result.download)
       : null;
@@ -3132,6 +3132,7 @@ export class AgentLoop {
       && prev?.nextCursor === cursor
       && prev.tabId === (tabId ?? null)
       && prev.ref === ref
+      && prev.documentId === (documentId ?? null)
       && urlsEqualIgnoreHash(prev.url, url);
     const data = continues
       ? appendDownloadChunk(source, prev, chunk)
@@ -3141,6 +3142,7 @@ export class AgentLoop {
       ref,
       tabId: tabId ?? null,
       url: url ?? null,
+      documentId: documentId ?? null,
       storedAt: continues ? prev.storedAt : Date.now(),
     };
     this.downloadSourceInvalidated[source] = false;
@@ -3266,7 +3268,7 @@ export class AgentLoop {
         }
         if (!chunk.exact) return failure('incomplete_source', true);
 
-        this.storeDownloadSource(source, { ref, cursor }, tabId, result, sourceUrl);
+        this.storeDownloadSource(source, { ref, cursor }, tabId, result, sourceUrl, sourceDocument?.id ?? null);
         const data = this.lastDownloadSources[source];
         if (!data) return failure('incomplete_source', true);
         if (data.oversized) return failure('size_limit_exceeded', true);
@@ -3367,7 +3369,7 @@ export class AgentLoop {
       this.lastDownloadSources[source] = null;
       return { ok: false, reason: 'no_source_result', detail: 'page changed since extraction, extract again' };
     }
-    if (document && !await this.downloadSourcePageMatches(tabId, data.url, document)) {
+    if (document && (!await this.downloadSourcePageMatches(tabId, data.url, document) || (data.documentId != null && data.documentId !== document.id))) {
       this.lastDownloadSources[source] = null;
       return { ok: false, reason: 'no_source_result', detail: 'page changed since extraction, extract again' };
     }
@@ -4090,7 +4092,7 @@ export class AgentLoop {
             : {}),
         });
         this.assertRunTimeRemaining(signal);
-        this.storeDownloadSource('read', action, sourceTabId, result, sourceUrl);
+        this.storeDownloadSource('read', action, sourceTabId, result, sourceUrl, document?.id ?? null);
         return result;
       }
 
@@ -4110,7 +4112,7 @@ export class AgentLoop {
             : {}),
         });
         this.assertRunTimeRemaining(signal);
-        this.storeDownloadSource('extract_table', action, sourceTabId, result, sourceUrl);
+        this.storeDownloadSource('extract_table', action, sourceTabId, result, sourceUrl, document?.id ?? null);
         return result;
       }
 
