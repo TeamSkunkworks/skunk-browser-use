@@ -10,7 +10,7 @@ export function buildFocusAndSelectScript(ref, append = false, preTypeToken = ''
     ${secretFieldIdentity.toString()}
     const el = findRef();
     if (!el) return { ok: false, reason: 'not_found' };
-    if (el.readOnly || el.matches(':disabled')) return { ok: false, reason: 'not_editable' };
+    if (el.readOnly || el.getAttribute?.('aria-readonly') === 'true' || el.matches(':disabled')) return { ok: false, reason: 'not_editable' };
     const createInteractionScope = ${createInteractionScope.toString()};
     let blocked = createInteractionScope()(el);
     if (blocked) return { ok: false, reason: 'interaction_blocked', detail: blocked };
@@ -105,7 +105,7 @@ function setTextValueSource(secretMarker) {
   return `${shownValueSource(secretMarker)}
     ${expectedStoredValueSource()}
     function setElementTextValue(el, text) {
-      if (el.readOnly || el.matches(':disabled')) return false;
+      if (el.readOnly || el.getAttribute?.('aria-readonly') === 'true' || el.matches(':disabled')) return false;
       if (!el.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, composed: true, cancelable: true, data: text, inputType: text ? 'insertText' : 'deleteContentBackward' }))) return false;
       if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
         text = el.maxLength >= 0 ? clipText(text, el.maxLength) : text;
@@ -282,7 +282,7 @@ export function buildFormInputScript(ref, text, option, checked) {
       });
     }
     if (el.isContentEditable || el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
-      if (el.readOnly || el.matches(':disabled')) return { ok: false, reason: 'not_editable' };
+      if (el.readOnly || el.getAttribute?.('aria-readonly') === 'true' || el.matches(':disabled')) return { ok: false, reason: 'not_editable' };
       return { ok: true, editable: true };
     }
     return { ok: false, reason: 'not_editable' };
