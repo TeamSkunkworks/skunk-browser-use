@@ -410,7 +410,7 @@ export function formatRunResult(reply) {
     totalTokens: Number(metrics.totalTokens) || 0,
     tokenUsageStatus: tokenUsageStatus(metrics),
     tokenReports: Number(metrics.tokenReports) || 0,
-    tokenTotalReports: Number.isFinite(metrics.tokenTotalReports) ? metrics.tokenTotalReports : Number(metrics.tokenReports) || 0,
+    tokenTotalReports: Number.isFinite(metrics.tokenTotalReports) ? metrics.tokenTotalReports : 0,
   };
   if (reply?.structured !== undefined) {
     result.structured = reply.structured;

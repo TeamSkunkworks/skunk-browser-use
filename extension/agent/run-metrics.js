@@ -60,12 +60,17 @@ export function accumulateBridgeMetrics(metric, response) {
 const TOKEN_USAGE_STATUSES = new Set(['unreported', 'partial', 'zero', 'complete']);
 
 export function tokenUsageStatus(metrics) {
-  if (TOKEN_USAGE_STATUSES.has(metrics?.tokenUsageStatus)) return metrics.tokenUsageStatus;
-  if (!Number.isFinite(metrics?.totalTokens)) return 'unreported';
-  const reports = metrics.tokenTotalReports ?? metrics.tokenReports;
-  if (Number.isFinite(reports) && reports === 0) return 'unreported';
-  if (Number.isFinite(reports) && Number.isFinite(metrics.steps) && metrics.steps > 0 && reports < metrics.steps) return 'partial';
-  return metrics.totalTokens === 0 ? 'zero' : 'complete';
+  if (!metrics || typeof metrics !== 'object') return 'unreported';
+  if (!Number.isFinite(metrics.totalTokens)) return 'unreported';
+  if (Number.isFinite(metrics.tokenTotalReports)) {
+    if (metrics.tokenTotalReports <= 0) return 'unreported';
+    if (!Number.isFinite(metrics.steps) || metrics.steps <= 0) return 'partial';
+    if (metrics.tokenTotalReports < metrics.steps) return 'partial';
+    return metrics.totalTokens === 0 ? 'zero' : 'complete';
+  }
+  if (Number.isFinite(metrics.tokenReports) && metrics.tokenReports <= 0) return 'unreported';
+  if (TOKEN_USAGE_STATUSES.has(metrics.tokenUsageStatus)) return metrics.tokenUsageStatus;
+  return 'partial';
 }
 
 export function summarizeRunMetrics(steps, durationMs = 0) {

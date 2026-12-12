@@ -98,7 +98,14 @@ test('token usage status distinguishes unreported, partial, explicit zero and co
   assert.equal(metricsTableRows({ steps: completeSteps, totals: complete }).foot.at(-1), '15');
 
   assert.equal(tokenUsageStatus({ steps: 2, tokenReports: 1, totalTokens: 9 }), 'partial');
-  assert.equal(tokenUsageStatus({ steps: 2, tokenReports: 2, totalTokens: 0 }), 'zero');
+  assert.equal(tokenUsageStatus({ steps: 2, tokenReports: 2, totalTokens: 7 }), 'partial');
+  assert.equal(tokenUsageStatus({ steps: 2, tokenReports: 2, totalTokens: 0 }), 'partial');
+  assert.equal(tokenUsageStatus({ totalTokens: 7 }), 'partial');
+  assert.equal(tokenUsageStatus({ totalTokens: 0 }), 'partial');
+  assert.equal(tokenUsageStatus({ steps: 0, tokenTotalReports: 1, totalTokens: 7 }), 'partial');
+  assert.equal(tokenUsageStatus({ steps: 2, tokenTotalReports: 1, totalTokens: 9, tokenUsageStatus: 'complete' }), 'partial');
+  assert.equal(tokenUsageStatus({ steps: 2, tokenTotalReports: 0, totalTokens: 9, tokenUsageStatus: 'complete' }), 'unreported');
+  assert.equal(tokenUsageStatus({ tokenUsageStatus: 'complete', totalTokens: 9 }), 'complete');
   assert.equal(tokenUsageStatus({ steps: 2, tokenReports: 0 }), 'unreported');
   assert.equal(tokenUsageStatus(null), 'unreported');
 });

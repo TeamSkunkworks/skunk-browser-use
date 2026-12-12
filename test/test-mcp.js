@@ -859,6 +859,15 @@ test('panel run results distinguish unreported, partial, explicit zero and compl
 
   assert.equal(formatRunResult({ ok: true, text: '완료' }).tokenUsageStatus, 'unreported');
   assert.equal(formatRunResult(undefined).tokenUsageStatus, 'unreported');
+
+  const legacyPartial = formatRunResult({ ok: true, text: '완료', metrics: { steps: 2, tokenReports: 2, totalTokens: 7 } });
+  assert.equal(legacyPartial.tokenUsageStatus, 'partial');
+  assert.equal(legacyPartial.tokenReports, 2);
+  assert.equal(legacyPartial.tokenTotalReports, 0);
+
+  const inconsistentStatus = formatRunResult({ ok: true, text: '완료', metrics: { steps: 2, tokenTotalReports: 1, totalTokens: 9, tokenUsageStatus: 'complete' } });
+  assert.equal(inconsistentStatus.tokenUsageStatus, 'partial');
+  assert.equal(inconsistentStatus.tokenTotalReports, 1);
 });
 
 test('object done messages stay strings through panel and MCP run results', () => {
