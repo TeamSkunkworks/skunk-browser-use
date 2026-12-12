@@ -9630,6 +9630,203 @@ function testFindPrefersExactMatch() {
   console.log('OK find prefers exact normalized matches and falls back to partial matches.');
 }
 
+function testHiddenToggleWithVisibleLabel() {
+  console.log('\n[TEST] a hidden checkbox or radio with a visible label is listed at the label and find tags the control...');
+  const rectAt = (x, y, width = 200, height = 24) => ({ x, y, width, height, top: y, left: x, bottom: y + height, right: x + width });
+  const fakeEl = (tag, id, { text = '', rect, visible = true, attrs = {}, type = '', checked = false, disabled = false } = {}) => {
+    const store = { ...attrs };
+    const node = {
+      nodeType: 1,
+      tagName: tag,
+      id,
+      type,
+      checked,
+      disabled,
+      value: type ? 'on' : '',
+      textContent: text,
+      innerText: text,
+      title: '',
+      parentElement: null,
+      assignedSlot: null,
+      shadowRoot: null,
+      childNodes: [],
+      children: [],
+      getAttribute: (name) => (Object.prototype.hasOwnProperty.call(store, name) ? store[name] : null),
+      hasAttribute: (name) => Object.prototype.hasOwnProperty.call(store, name),
+      setAttribute: (name, value) => { store[name] = String(value); },
+      removeAttribute: (name) => { delete store[name]; },
+      getBoundingClientRect: () => rect,
+      checkVisibility: () => visible,
+      closest: () => null,
+      contains: (other) => other === node,
+      matches: (selector) => selector === ':disabled' && disabled,
+      querySelectorAll: () => [],
+      querySelector: () => null,
+      getRootNode: () => ({ host: null }),
+    };
+    return node;
+  };
+  const termsLabel = fakeEl('LABEL', 'terms-label', { text: '약관 동의 이용약관', rect: rectAt(10, 10) });
+  const termsInput = fakeEl('INPUT', 'terms', { rect: rectAt(0, 0, 0, 0), visible: false, attrs: { type: 'checkbox' }, type: 'checkbox', checked: true });
+  termsLabel.control = termsInput;
+  termsInput.labels = [termsLabel];
+  termsInput.parentElement = termsLabel;
+  const termsLink = fakeEl('A', 'terms-link', { text: '이용약관', rect: rectAt(120, 12, 60, 16), attrs: { href: '/terms' } });
+  termsLink.childNodes = [{ nodeType: 3, textContent: '이용약관' }];
+  termsLink.parentElement = termsLabel;
+  const newsLabel = fakeEl('LABEL', 'news-label', { text: '알림 동의', rect: rectAt(10, 50) });
+  const newsInput = fakeEl('INPUT', 'news', { rect: rectAt(0, 0, 0, 0), visible: false, attrs: { type: 'checkbox' }, type: 'checkbox', disabled: true });
+  newsLabel.control = newsInput;
+  newsInput.labels = [newsLabel];
+  const planLabel = fakeEl('LABEL', 'plan-label', { text: '무료 요금제', rect: rectAt(10, 90) });
+  const planInput = fakeEl('INPUT', 'plan', { rect: rectAt(0, 0, 0, 0), visible: false, attrs: { type: 'radio' }, type: 'radio', checked: true });
+  planLabel.control = planInput;
+  planInput.labels = [planLabel];
+  const lockedLabel = fakeEl('LABEL', 'locked-label', { text: '잠긴 항목', rect: rectAt(10, 130) });
+  const lockedInput = fakeEl('INPUT', 'locked', { rect: rectAt(0, 0, 0, 0), visible: false, attrs: { type: 'checkbox' }, type: 'checkbox', checked: true, disabled: true });
+  lockedLabel.control = lockedInput;
+  lockedInput.labels = [lockedLabel];
+  const hiddenLabel = fakeEl('LABEL', 'hidden-label', { text: '숨긴 라벨', rect: rectAt(0, 0, 0, 0), visible: false });
+  const hiddenInput = fakeEl('INPUT', 'hidden-toggle', { rect: rectAt(0, 0, 0, 0), visible: false, attrs: { type: 'checkbox' }, type: 'checkbox' });
+  hiddenLabel.control = hiddenInput;
+  hiddenInput.labels = [hiddenLabel];
+  hiddenInput.parentElement = hiddenLabel;
+  const bareInput = fakeEl('INPUT', 'bare', { rect: rectAt(0, 0, 0, 0), visible: false, attrs: { type: 'radio' }, type: 'radio' });
+  bareInput.labels = [];
+  const multiInert = fakeEl('DIV', 'multi-inert', { attrs: { inert: '' } });
+  const blockedMultiLabel = fakeEl('LABEL', 'multi-blocked-label', { text: '막힌 동의', rect: rectAt(10, 170) });
+  const multiLabel = fakeEl('LABEL', 'multi-label', { text: '멀티 동의', rect: rectAt(10, 210) });
+  const multiInput = fakeEl('INPUT', 'multi', { rect: rectAt(0, 0, 0, 0), visible: false, attrs: { type: 'checkbox' }, type: 'checkbox', checked: true });
+  blockedMultiLabel.control = multiInput;
+  multiLabel.control = multiInput;
+  multiInput.labels = [blockedMultiLabel, multiLabel];
+  blockedMultiLabel.parentElement = multiInert;
+  const allBlockedLabel = fakeEl('LABEL', 'all-blocked-label', { text: '전부 막힌 동의', rect: rectAt(10, 250) });
+  const allBlockedInput = fakeEl('INPUT', 'all-blocked', { rect: rectAt(0, 0, 0, 0), visible: false, attrs: { type: 'checkbox' }, type: 'checkbox' });
+  allBlockedLabel.control = allBlockedInput;
+  allBlockedInput.labels = [allBlockedLabel];
+  allBlockedLabel.parentElement = multiInert;
+  const allNodes = [termsInput, termsLink, newsInput, planInput, lockedInput, hiddenInput, bareInput, multiInput, allBlockedInput, termsLabel, newsLabel, planLabel, lockedLabel, hiddenLabel, blockedMultiLabel, multiLabel, allBlockedLabel, multiInert];
+  const interactiveNodes = [termsInput, termsLink, newsInput, planInput, lockedInput, hiddenInput, bareInput, multiInput, allBlockedInput];
+  const doc = {
+    title: 'Hidden toggles',
+    body: { textContent: '약관 동의 이용약관 알림 동의 무료 요금제 잠긴 항목 숨긴 라벨' },
+    getElementById: () => null,
+    querySelector: () => null,
+    querySelectorAll: (sel) => {
+      const query = String(sel);
+      if (query.includes('data-agy-ref') || query.includes('data-agy-found') || query.includes('iframe') || query.includes('[role="alert"]') || query.startsWith('dialog') || query === '[aria-expanded="false"][aria-controls]' || query === 'th[aria-sort]' || query.startsWith('main,')) return [];
+      if (query === '*') return allNodes;
+      return interactiveNodes;
+    },
+  };
+  const win = {
+    location: { href: 'https://example.com/toggles', pathname: '/toggles', search: '' },
+    innerHeight: 800,
+    innerWidth: 1280,
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1', position: 'static', overflow: 'visible' }),
+  };
+  const snap = new Function('window', 'document', `return ${getSnapshotScript()}`)(win, doc);
+  const byId = Object.fromEntries(snap.interactiveElements.map((el) => [el.id, el]));
+  assert.ok(byId.terms, formatObservationLines(snap.interactiveElements));
+  assert.strictEqual(byId.terms.role, 'checkbox');
+  assert.strictEqual(byId.terms.ariaLabel, '약관 동의 이용약관');
+  assert.ok(byId.terms.state.includes('checked'), byId.terms.state);
+  assert.ok(!byId.terms.state.includes('disabled'), byId.terms.state);
+  assert.ok(byId.terms.ref, 'the hidden checkbox gets a ref at its label');
+  assert.deepStrictEqual(byId.terms.rect, { x: 10, y: 10, width: 200, height: 24, centerX: 110, centerY: 22 });
+  assert.ok(byId.news.state.includes('disabled'), byId.news.state);
+  assert.ok(!byId.news.state.includes('checked'), byId.news.state);
+  assert.strictEqual(byId.plan.role, 'radio');
+  assert.ok(byId.plan.state.includes('checked'), byId.plan.state);
+  assert.strictEqual(byId.locked.state, 'disabled,checked');
+  assert.strictEqual(byId.hiddenToggle, undefined, 'a hidden label must not list its control');
+  assert.strictEqual(byId.bare, undefined, 'a hidden toggle without a label must not be listed');
+  assert.ok(byId.multi, formatObservationLines(snap.interactiveElements));
+  assert.deepStrictEqual(byId.multi.rect, { x: 10, y: 210, width: 200, height: 24, centerX: 110, centerY: 222 }, 'the unblocked second label supplies the listed position');
+  assert.strictEqual(byId.allBlocked, undefined, 'a toggle whose only label is blocked must not be listed');
+  assert.match(snap.overflowNote, /1 controls blocked by inert content/, snap.overflowNote);
+  assert.strictEqual(byId['terms-link'].role, 'link');
+  assert.strictEqual(byId['terms-link'].href, '/terms');
+  assert.strictEqual(byId['terms-link'].text, '이용약관');
+  const rows = formatObservationLines(snap.interactiveElements);
+  assert.match(rows, /checkbox "약관 동의 이용약관"[^\n]*checked/, rows);
+  assert.match(rows, /radio "무료 요금제"[^\n]*checked/, rows);
+  assert.match(rows, /checkbox "잠긴 항목" disabled,checked/, rows);
+  assert.doesNotMatch(rows, /숨긴 라벨/, rows);
+
+  const wrappedInput = findElement('input', { type: 'checkbox', id: 'terms' }, { visible: false, value: 'on' });
+  wrappedInput.checked = true;
+  const wrappedSpan = findElement('span', {}, { innerText: '이용약관에 동의합니다', ownText: '이용약관에 동의합니다' });
+  const wrappedLabel = findElement('label', { for: 'terms' }, { innerText: '이용약관에 동의합니다', children: [wrappedInput, wrappedSpan] });
+  wrappedLabel.control = wrappedInput;
+  wrappedInput.labels = [wrappedLabel];
+  assert.deepStrictEqual(runFindScript('이용약관', [wrappedLabel]), { ok: true, listed: true, blocked: false, text: '이용약관에 동의합니다' });
+  assert.strictEqual(wrappedInput.getAttribute('data-agy-found'), '1', 'find tags the hidden control behind the visible label');
+  assert.strictEqual(wrappedLabel.scrolled, true, 'find scrolls the visible label');
+  assert.strictEqual(wrappedInput.scrolled, false);
+
+  const linkedInput = findElement('input', { type: 'radio', id: 'plan' }, { visible: false, value: 'free' });
+  linkedInput.checked = true;
+  const linkedSpan = findElement('span', {}, { innerText: '무료 요금제', ownText: '무료 요금제' });
+  const linkedLabel = findElement('label', { for: 'plan' }, { innerText: '무료 요금제', children: [linkedSpan] });
+  linkedLabel.control = linkedInput;
+  linkedInput.labels = [linkedLabel];
+  const linkedRoot = findElement('main', {}, { children: [linkedInput, linkedLabel] });
+  const linkedHit = runFindScript('무료 요금제', [linkedRoot]);
+  assert.strictEqual(linkedHit.listed, true, JSON.stringify(linkedHit));
+  assert.strictEqual(linkedInput.getAttribute('data-agy-found'), '1', 'a for label resolves to its radio');
+  assert.strictEqual(linkedLabel.scrolled, true);
+
+  const nestedInput = findElement('input', { type: 'checkbox', id: 'nested' }, { visible: false, value: 'on' });
+  const nestedLink = findElement('a', { href: '/terms', 'data-agy-ref': '3' }, { innerText: '이용약관', ownText: '이용약관' });
+  const nestedSpan = findElement('span', {}, { innerText: '동의합니다', ownText: '동의합니다' });
+  const nestedLabel = findElement('label', {}, { innerText: '이용약관 동의합니다', children: [nestedInput, nestedLink, nestedSpan] });
+  nestedLabel.control = nestedInput;
+  nestedInput.labels = [nestedLabel];
+  assert.deepStrictEqual(runFindScript('이용약관', [nestedLabel]), { ok: true, listed: true, blocked: false, text: '이용약관' });
+  assert.strictEqual(nestedLink.getAttribute('data-agy-found'), '1', 'a link inside the label stays the target');
+  assert.strictEqual(nestedInput.getAttribute('data-agy-found'), null, 'the link text must not be retargeted to the checkbox');
+
+  const partialInput = findElement('input', { type: 'checkbox', id: 'partial-terms', 'data-agy-ref': '2' }, { visible: false, value: 'on' });
+  const partialLink = findElement('a', { href: '/terms', 'data-agy-ref': '3' }, { innerText: '이용약관', ownText: '이용약관' });
+  const partialSpan = findElement('span', {}, { innerText: '동의합니다', ownText: '동의합니다' });
+  const partialLabel = findElement('label', {}, { innerText: '이용약관 동의합니다', children: [partialInput, partialLink, partialSpan] });
+  partialLabel.control = partialInput;
+  partialInput.labels = [partialLabel];
+  assert.deepStrictEqual(runFindScript('이용약', [partialLabel]), { ok: true, listed: true, blocked: false, text: '이용약관' });
+  assert.strictEqual(partialLink.getAttribute('data-agy-found'), '1', 'a partial match inside a nested link tags the link');
+  assert.strictEqual(partialInput.getAttribute('data-agy-found'), null, 'a partial link match must not tag the checkbox');
+  assert.strictEqual(partialLink.scrolled, true);
+  assert.strictEqual(partialInput.scrolled, false);
+
+  const multiBlockedSpan = findElement('span', {}, { innerText: '막힌 동의', ownText: '막힌 동의' });
+  const multiBlockedLabel = findElement('label', {}, { innerText: '막힌 동의', children: [multiBlockedSpan] });
+  const multiGoodSpan = findElement('span', {}, { innerText: '멀티 동의', ownText: '멀티 동의' });
+  const multiGoodLabel = findElement('label', {}, { innerText: '멀티 동의', children: [multiGoodSpan] });
+  const multiFindInput = findElement('input', { type: 'checkbox', id: 'multi-find', 'data-agy-ref': '4' }, { visible: false, value: 'on' });
+  multiBlockedLabel.control = multiFindInput;
+  multiGoodLabel.control = multiFindInput;
+  multiFindInput.labels = [multiBlockedLabel, multiGoodLabel];
+  const multiInertWrap = findElement('div', { inert: '' }, { children: [multiBlockedLabel] });
+  const multiRoot = findElement('main', {}, { children: [multiInertWrap, multiGoodLabel, multiFindInput] });
+  const multiHit = runFindScript('멀티 동의', [multiRoot]);
+  assert.deepStrictEqual({ ok: multiHit.ok, listed: multiHit.listed, blocked: multiHit.blocked }, { ok: true, listed: true, blocked: false }, JSON.stringify(multiHit));
+  assert.strictEqual(multiFindInput.getAttribute('data-agy-found'), '1', 'find tags the control through the unblocked label');
+  assert.strictEqual(multiGoodLabel.scrolled, true, 'find scrolls the unblocked label');
+  assert.strictEqual(multiBlockedLabel.scrolled, false);
+
+  const hiddenFindInput = findElement('input', { type: 'checkbox', id: 'hidden-find' }, { visible: false, value: 'on' });
+  const hiddenFindSpan = findElement('span', {}, { innerText: '숨긴 라벨', ownText: '숨긴 라벨', visible: false });
+  const hiddenFindLabel = findElement('label', {}, { innerText: '숨긴 라벨', visible: false, children: [hiddenFindInput, hiddenFindSpan] });
+  hiddenFindLabel.control = hiddenFindInput;
+  hiddenFindInput.labels = [hiddenFindLabel];
+  assert.deepStrictEqual(runFindScript('숨긴 라벨', [hiddenFindLabel]), { ok: false, reason: 'not_found' });
+  assert.strictEqual(hiddenFindInput.getAttribute('data-agy-found'), null);
+
+  console.log('OK hidden toggles are listed and found through their visible labels, and a hidden label is never forced.');
+}
+
 function testSnapshotFoldDirections() {
   console.log('\n[TEST 10b] off-screen controls are labelled by direction and counted in full...');
   const rectAt = (x, y) => ({ x, y, width: 40, height: 16, top: y, left: x, bottom: y + 16, right: x + 40 });
@@ -26194,6 +26391,7 @@ const TEST_SUITES = [
     testFindTagsMatchForNextObservation,
     testFindTagsHiddenFileInput,
     testFindPrefersExactMatch,
+    testHiddenToggleWithVisibleLabel,
     testFormatObservationLine,
     testOptionLabelLineBreaksDoNotSplitObservation,
     testFormatObservationLinesGroupsRegions,
