@@ -114,6 +114,98 @@ export function hitTestSource() {
   return [deepFromPoint, hitOwns].map((fn) => fn.toString()).join('\n');
 }
 
+function findUncoveredPoint(rect, center, centerOutOfView, testPoint, view, pointOutsideViews) {
+  const hasView = view && typeof view.innerWidth === 'number' && typeof view.innerHeight === 'number';
+  const left = hasView ? Math.max(rect.x, 0) : rect.x;
+  const right = hasView ? Math.min(rect.x + rect.width, view.innerWidth) : rect.x + rect.width;
+  const topY = hasView ? Math.max(rect.y, 0) : rect.y;
+  const bottomY = hasView ? Math.min(rect.y + rect.height, view.innerHeight) : rect.y + rect.height;
+  const w = right - left;
+  const h = bottomY - topY;
+  if (w <= 0 || h <= 0) return { point: null, outOfView: true };
+  const xs = [];
+  const ys = [];
+  function collect(start, len, list) {
+    const edge = Math.min(1, len / 4);
+    const pad = Math.min(3, len / 4);
+    const raw = [
+      start + len * 0.5,
+      start + len * 0.25,
+      start + len * 0.75,
+      start + len * 0.1,
+      start + len * 0.9,
+      start + pad,
+      start + len - pad,
+      start + edge,
+      start + len - edge,
+      Math.ceil(start),
+      Math.floor(start + len - 1e-6),
+    ];
+    for (const v of raw) {
+      const rounded = Math.round(v);
+      if (rounded >= start && rounded < start + len && !list.includes(rounded)) list.push(rounded);
+    }
+    if (list.length === 0) list.push(Math.round(start + len / 2));
+  }
+  collect(left, w, xs);
+  collect(topY, h, ys);
+  const isOutside = typeof pointOutsideViews === 'function' ? pointOutsideViews : () => false;
+  let anyInView = Boolean(center && !centerOutOfView && !isOutside(center));
+  const seen = new Set();
+  function tryPoint(x, y) {
+    if (center && x === center.x && y === center.y) return null;
+    const key = x + ',' + y;
+    if (seen.has(key)) return null;
+    seen.add(key);
+    const pt = { x, y };
+    const hitResult = testPoint(pt);
+    if (hitResult.ok) return { point: pt, outOfView: false };
+    if (!hitResult.outOfView && !isOutside(pt)) anyInView = true;
+    return null;
+  }
+  for (const y of ys) {
+    for (const x of xs) {
+      const found = tryPoint(x, y);
+      if (found) return found;
+    }
+  }
+  const maxScanProbes = 240;
+  let scanProbes = 0;
+  function scanPoint(x, y) {
+    if ((center && x === center.x && y === center.y) || seen.has(x + ',' + y)) return null;
+    scanProbes++;
+    return tryPoint(x, y);
+  }
+  const stepY = Math.max(2, Math.ceil(h / 80));
+  const stepX = Math.max(2, Math.ceil(w / 80));
+  const scanXs = xs.slice(0, 3);
+  const scanYs = ys.slice(0, 3);
+  const scanStartX = Math.ceil(left);
+  const scanStartY = Math.ceil(topY);
+  const maxCols = Math.max(scanXs.length, scanYs.length);
+  for (let i = 0; i < maxCols && scanProbes < maxScanProbes; i++) {
+    if (i < scanXs.length) {
+      const x = scanXs[i];
+      for (let y = scanStartY; y < bottomY && scanProbes < maxScanProbes; y += stepY) {
+        const found = scanPoint(x, y);
+        if (found) return found;
+      }
+    }
+    if (i < scanYs.length && scanProbes < maxScanProbes) {
+      const y = scanYs[i];
+      for (let x = scanStartX; x < right && scanProbes < maxScanProbes; x += stepX) {
+        const found = scanPoint(x, y);
+        if (found) return found;
+      }
+    }
+  }
+  return { point: null, outOfView: !anyInView };
+}
+
+export function findUncoveredPointSource() {
+  return findUncoveredPoint.toString();
+}
+
 function outsideViewport(view, point) {
   return point.x < 0 || point.y < 0 || point.x >= view.innerWidth || point.y >= view.innerHeight;
 }

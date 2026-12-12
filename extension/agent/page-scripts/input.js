@@ -1,6 +1,6 @@
 import { labelHelpersSource, SECRET_INPUT_ATTRIBUTE, secretFieldIdentity } from '../dom-snapshot.js';
 import { createInteractionScope } from '../interaction-scope.js';
-import { findRefSource, frameOffsetSource, highlightSource, hitTestSource, sanitizeRef } from './shared.js';
+import { findRefSource, findUncoveredPointSource, frameOffsetSource, highlightSource, hitTestSource, sanitizeRef } from './shared.js';
 export function buildFocusAndSelectScript(ref, append = false, preTypeToken = '') {
   const cleanRef = sanitizeRef(ref);
   const preTypeTokenJson = JSON.stringify(preTypeToken || '');
@@ -170,6 +170,7 @@ export function buildFormInputScript(ref, text, option, checked) {
     ${labelHelpersSource()}
     ${frameOffsetSource()}
     ${hitTestSource()}
+    ${findUncoveredPointSource()}
     const el = findRef();
     if (!el) return { ok: false, reason: 'not_found' };
     const formToggleDoc = el.ownerDocument || document;
@@ -210,20 +211,23 @@ export function buildFormInputScript(ref, text, option, checked) {
       return { left, top, right, bottom };
     }
     function formToggleBoxOperable(rect, testAt) {
-      const view = formToggleDoc.defaultView;
-      const left = Math.max(rect.left, 0);
-      const top = Math.max(rect.top, 0);
-      const right = view && typeof view.innerWidth === 'number' ? Math.min(rect.right, view.innerWidth) : rect.right;
-      const bottom = view && typeof view.innerHeight === 'number' ? Math.min(rect.bottom, view.innerHeight) : rect.bottom;
-      if (!(right > left) || !(bottom > top)) return false;
-      for (const fy of [0.5, 0.25, 0.75, 0.1, 0.9]) {
-        for (const fx of [0.5, 0.25, 0.75, 0.1, 0.9]) {
-          const x = left + (right - left) * fx;
-          const y = top + (bottom - top) * fy;
-          if (testAt(x, y) && formToggleAncestorsClear(x, y)) return true;
-        }
-      }
-      return false;
+      const box = {
+        x: rect.left,
+        y: rect.top,
+        width: rect.right - rect.left,
+        height: rect.bottom - rect.top,
+      };
+      const result = findUncoveredPoint(
+        box,
+        null,
+        false,
+        (pt) => ({
+          ok: testAt(pt.x, pt.y) && formToggleAncestorsClear(pt.x, pt.y),
+          outOfView: false,
+        }),
+        formToggleDoc.defaultView
+      );
+      return Boolean(result.point);
     }
     function formToggleOperable() {
       if (formToggleDoc.visibilityState === 'hidden') return true;

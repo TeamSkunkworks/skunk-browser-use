@@ -206,3 +206,79 @@ test('컨트롤러도 가려진 토글의 covered를 그대로 전하고 보이�
     assert.equal(harness.el.checked, overlayRect === null);
   }
 });
+
+test('격자 사이에 1px 노출 구간만 남아도 클릭 경로와 동일하게 찾아 성공한다', async () => {
+  const harness = makeHarness({
+    wrapped: false,
+    inputRect: rectOf(20, 20, 40, 40),
+    labelRect: rectOf(20, 80, 220, 140),
+    overlayRect: [21, 20, 220, 140],
+  });
+  assert.deepEqual(await runToggle(harness, true), { ok: true, checked: true });
+  assert.equal(harness.clicks, 1);
+  assert.equal(harness.el.checked, true);
+});
+
+test('프레임 조상 문서의 오버레이가 토글을 가리면 covered로 실패한다', async () => {
+  const harness = makeHarness();
+  const parentDoc = {
+    defaultView: {
+      innerWidth: 1000,
+      innerHeight: 800,
+      frameElement: null,
+      getComputedStyle: () => ({ borderLeftWidth: '0px', borderTopWidth: '0px', paddingLeft: '0px', paddingTop: '0px' }),
+    },
+    querySelectorAll: () => [],
+  };
+  const parentOverlay = {
+    tagName: 'DIV',
+    parentElement: null,
+    ownerDocument: parentDoc,
+    contains: (other) => other === parentOverlay,
+  };
+  const frameEl = {
+    tagName: 'IFRAME',
+    parentElement: null,
+    ownerDocument: parentDoc,
+    clientLeft: 0,
+    clientTop: 0,
+    clientWidth: 400,
+    clientHeight: 400,
+    getBoundingClientRect: () => rectOf(100, 100, 500, 500),
+    contains: (other) => other === frameEl,
+  };
+  parentDoc.elementFromPoint = () => parentOverlay;
+  harness.doc.defaultView.frameElement = frameEl;
+
+  assert.deepEqual(await runToggle(harness, true), { ok: false, reason: 'covered' });
+  assert.equal(harness.clicks, 0);
+  assert.equal(harness.el.checked, false);
+});
+
+test('라벨 안의 중첩 인터랙티브 요소가 노출 영역을 덮으면 covered로 실패한다', async () => {
+  const harness = makeHarness({
+    wrapped: false,
+    inputRect: rectOf(20, 20, 36, 36),
+    labelRect: rectOf(20, 80, 220, 140),
+    overlayRect: [20, 20, 36, 36],
+  });
+  const label = harness.el.labels[0];
+  const button = {
+    tagName: 'BUTTON',
+    parentElement: label,
+    ownerDocument: harness.doc,
+    getBoundingClientRect: () => rectOf(20, 80, 220, 140),
+    contains: (other) => other === button,
+    matches: (selector) => typeof selector === 'string' && selector.includes('button'),
+    getRootNode: () => harness.doc,
+  };
+  const baseFromPoint = harness.doc.elementFromPoint;
+  harness.doc.elementFromPoint = (x, y) => {
+    if (x >= 20 && x < 220 && y >= 80 && y < 140) return button;
+    return baseFromPoint(x, y);
+  };
+
+  assert.deepEqual(await runToggle(harness, true), { ok: false, reason: 'covered' });
+  assert.equal(harness.clicks, 0);
+  assert.equal(harness.el.checked, false);
+});
