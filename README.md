@@ -357,7 +357,7 @@ MCP 목표와 단축어는 패널에서 직접 나눈 대화를 참고하지 않
 | `run_goal` | 저장하지 않은 `goal`(500자 이하)을 현재 탭에서 실행합니다. 선택 인자는 양의 정수 `maxSteps`·`maxTokens`, 호스트 목록 `allowedHosts`, 결과 스키마 `resultSchema`입니다. 목표를 패널에 먼저 표시하고, 이미 실행 중이면 거절합니다. |
 | `cancel_run` | 진행 중인 MCP 실행만 패널의 중지와 같은 방식으로 끝냅니다. 선택 인자 `runId`가 현재 실행과 다르거나 MCP 실행이 없으면 `not_running`을 반환합니다. |
 | `get_run_status` | 진행 중인 MCP 실행을 맡은 패널에서 `{ running, runId, step, statusText, startedAt }`만 반환합니다. MCP 실행이 없으면 활성 패널의 수동·예약 실행도 표시합니다. 페이지 본문·주소·쿼리·목표는 포함하지 않습니다. |
-| `get_run_history` | 저장된 실행 기록을 조회합니다. `query`로 찾고, `threadId`로 한 대화를 엽니다. 실행 잠금을 잡지 않습니다. |
+| `get_run_history` | 저장된 실행 기록을 조회합니다. `query`로 찾고 목록 개수는 `limit`으로 정합니다. `threadId`로 한 대화를 열면 상세는 `maxLength`만큼만 돌려주고 `cursor`로 이어서 읽습니다. 실행 잠금을 잡지 않습니다. |
 | `observe_current_tab` | 현재 탭의 주소·제목·본문·요소를 읽습니다. 클릭·입력·이동은 하지 않습니다. 실행 중이면 거절됩니다. |
 
 - `list_shortcuts`와 `prompts/list`는 저장된 단축어의 명령, 제목, 자리표시자 이름, 기본값이 있는지만 돌려줍니다. 프롬프트 본문과 기본값은 넣지 않고, 제목·명령·자리표시자 이름에 들어 있는 등록된 비밀 값은 `{{secret:이름}}`으로 가립니다. 실행은 하지 않고 실행 잠금도 잡지 않습니다. `prompts/get`은 본문 대신 `run_shortcut`을 그 command로 호출하라는 안내만 돌려주며, 클라이언트가 넣은 인자 값은 응답에 다시 실지 않습니다. 단축어가 바뀌어도 `notifications/prompts/list_changed`는 보내지 않습니다(`prompts.listChanged`는 false). 목록이 오래되었다면 `list_shortcuts` 또는 `prompts/list`를 다시 호출하세요. 프롬프트 이름은 선행 `/`를 뺀 명령이고, 명령이 200자를 넘는 단축어는 목록에서 빠지며 `omitted`로 개수만 알립니다.
@@ -375,7 +375,8 @@ MCP 목표와 단축어는 패널에서 직접 나눈 대화를 참고하지 않
 - stdio는 브리지 연결을 최대 5초 기다립니다. HTTP 요청을 시작한 시점부터 목표·단축어 실행은 최대 16분 5초, 그 외 요청은 최대 35초 안에 응답이 끝나야 합니다. 제한을 넘기면 원래 요청 ID로 시간 초과 오류를 반환하고 연결을 닫습니다. 표준 입력이 닫힌 뒤에도 진행 중인 요청에는 같은 제한을 적용합니다.
 - stdio와 HTTP `/mcp` 모두 잘못된 JSON에는 JSON-RPC 파싱 오류(`code: -32700`, `id: null`)로 응답합니다.
 - stdio와 HTTP `/mcp`는 JSON을 읽었더라도 `jsonrpc`가 `"2.0"`이 아니거나 `method`가 문자열이 아니면 요청 ID 유무와 관계없이 `-32600` 오류(`id: null`)로 응답합니다. 형식이 올바른 알림에는 JSON-RPC 응답을 보내지 않습니다.
-- 인자가 없는 조회·취소 도구는 기존 클라이언트의 `arguments: null`을 빈 인자로 처리합니다. 실행 기록의 `query`·`threadId`·`limit`도 `null`이면 생략한 것으로 봅니다. 목표·단축어 실행에는 각각 `goal`·`command`가 필요합니다.
+- `get_run_history`의 `limit`은 목록 조회에서 돌려줄 대화 개수입니다(기본 10, 최대 20). `threadId`를 넣은 상세 조회에서는 무시합니다. 상세는 한 번에 최대 `maxLength`자(기본 8000자, 최대 20000자)까지만 돌려줍니다. 응답의 `pagination`에는 전체 턴·스텝 수, 이번에 읽은 턴·스텝 범위(`startTurn`·`endTurn`·`startStep`·`endStep`), 남은 턴·스텝 수, 다음 커서 `nextCursor`가 들어 있습니다. 작은 `maxLength`를 줘서 턴 본문이나 스텝 글을 줄여야 하면 `pagination.clipped`를 `true`로 표시합니다. 나머지를 읽으려면 같은 `threadId`로 `cursor`에 `nextCursor`를 넣어 다시 호출하세요. 그 사이에 기록이 바뀌면 커서를 거부하므로, 커서 없이 처음부터 다시 읽으면 됩니다. 목록 검색과 상세 읽기는 대화 기록이나 실행 상태를 바꾸지 않습니다.
+- 인자가 없는 조회·취소 도구는 기존 클라이언트의 `arguments: null`을 빈 인자로 처리합니다. 실행 기록의 `query`·`threadId`·`limit`·`cursor`·`maxLength`도 `null`이면 생략한 것으로 봅니다. 목표·단축어 실행에는 각각 `goal`·`command`가 필요합니다.
 
 ### 목표 결과 JSON 스키마 (`resultSchema`)
 
