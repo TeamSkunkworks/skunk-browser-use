@@ -885,3 +885,162 @@ test('refusal after worker restart keeps one-time schedule retryable, while lost
   const afterInterruptDue = await manager.checkDueSchedules(new Date(dueAt + 2000));
   assert.equal(afterInterruptDue.length, 0);
 });
+
+test('reconnected panel refusal is not overwritten by recovery before storage write completes', async (t) => {
+  const previous = globalThis.chrome;
+  const previousSetTimeout = globalThis.setTimeout;
+  const local = new Map();
+  const sessionData = new Map();
+  let onConnect = null;
+  let onMessage = null;
+  let delayNextRefusalWrite = false;
+  let releaseRefusalWrite = null;
+  const notifications = [];
+
+  t.after(() => {
+    globalThis.chrome = previous;
+    globalThis.setTimeout = previousSetTimeout;
+  });
+
+  globalThis.chrome = {
+    storage: {
+      local: {
+        async get(keys) {
+          const list = Array.isArray(keys) ? keys : [keys];
+          const out = {};
+          for (const key of list) {
+            if (local.has(key)) out[key] = structuredClone(local.get(key));
+          }
+          return out;
+        },
+        async set(values) {
+          if (delayNextRefusalWrite && Array.isArray(values?.scheduledRunRecords)
+            && values.scheduledRunRecords.some((record) => record.status === 'refused')) {
+            delayNextRefusalWrite = false;
+            await new Promise((resolve) => { releaseRefusalWrite = resolve; });
+          }
+          for (const [key, value] of Object.entries(values)) {
+            local.set(key, structuredClone(value));
+          }
+        },
+      },
+      session: {
+        async get(keys) {
+          const list = Array.isArray(keys) ? keys : [keys];
+          const out = {};
+          for (const key of list) {
+            if (sessionData.has(key)) out[key] = structuredClone(sessionData.get(key));
+          }
+          return out;
+        },
+        async set(values) {
+          for (const [key, value] of Object.entries(values)) {
+            sessionData.set(key, structuredClone(value));
+          }
+        },
+      },
+    },
+    alarms: {
+      create: async () => {},
+      clear: async () => {},
+      onAlarm: { addListener: () => {} },
+    },
+    sidePanel: {
+      setOptions: async () => {},
+      open: async () => {},
+    },
+    contextMenus: {
+      removeAll: () => {},
+      create: () => {},
+      onClicked: { addListener: () => {} },
+    },
+    action: { onClicked: { addListener: () => {} } },
+    commands: { onCommand: { addListener: () => {} } },
+    tabs: {
+      onRemoved: { addListener: () => {} },
+      query: async () => [],
+    },
+    notifications: {
+      create: async (_id, options) => { notifications.push(options?.title); },
+    },
+    runtime: {
+      id: 'ext-id',
+      getURL: (path) => `chrome-extension://ext-id/${path}`,
+      getContexts: async () => [{ contextType: 'SIDE_PANEL', tabId: 1 }],
+      onInstalled: { addListener: () => {} },
+      onStartup: { addListener: () => {} },
+      onConnect: { addListener: (listener) => { onConnect = listener; } },
+      onMessage: { addListener: (listener) => { onMessage = listener; } },
+    },
+  };
+
+  const savedAt = new Date(Date.now() - 60_000);
+  const dueAt = new Date(Date.now() + 120_000);
+  const pad = (n) => String(n).padStart(2, '0');
+  const dueDate = `${dueAt.getFullYear()}-${pad(dueAt.getMonth() + 1)}-${pad(dueAt.getDate())}`;
+  const dueTime = `${pad(dueAt.getHours())}:${pad(dueAt.getMinutes())}`;
+  const manager = new SchedulerManager();
+  await manager.saveShortcut({
+    id: 'once-refusal-race',
+    command: '/once-race',
+    title: '한 번 예약 경합',
+    prompt: '한 번 실행',
+    schedule: {
+      enabled: true,
+      type: 'once',
+      date: dueDate,
+      time: dueTime,
+    },
+  }, savedAt);
+  const [dueItem] = await manager.checkDueSchedules(dueAt);
+  await manager.beginScheduledOccurrence(dueItem);
+
+  await import('../extension/background.js?test=refusal-recovery-race');
+  await flush();
+
+  let portOnMessage = null;
+  const port = {
+    name: 'agy-sidepanel-1',
+    postMessage: () => {},
+    onMessage: { addListener: (listener) => { portOnMessage = listener; } },
+    onDisconnect: { addListener: () => {} },
+  };
+  onConnect(port);
+  portOnMessage({
+    type: 'SCHEDULED_RUN_ACTIVE',
+    shortcutId: dueItem.id,
+    occurrenceTimestamp: dueItem.occurrenceTimestamp,
+    title: dueItem.title,
+  });
+  portOnMessage({ type: 'SCHEDULED_HISTORY_READY' });
+  await flush();
+
+  delayNextRefusalWrite = true;
+  portOnMessage({
+    type: 'SCHEDULED_RUN_RESPONSE',
+    shortcutId: dueItem.id,
+    occurrenceTimestamp: dueItem.occurrenceTimestamp,
+    accepted: false,
+  });
+  await flush();
+
+  portOnMessage({
+    type: 'SCHEDULED_RUN_SETTLED',
+    shortcutId: dueItem.id,
+    occurrenceTimestamp: dueItem.occurrenceTimestamp,
+  });
+  const checkPromise = new Promise((resolve) => onMessage({ type: 'CHECK_SCHEDULES_NOW' }, {}, resolve));
+  await flush();
+
+  releaseRefusalWrite();
+  await checkPromise;
+  await flush();
+
+  const records = local.get('scheduledRunRecords');
+  assert.equal(records[0]?.status, 'refused');
+  assert.deepEqual(notifications, []);
+
+  const retryDue = await manager.checkDueSchedules(new Date(dueAt.getTime() + 1000));
+  assert.equal(retryDue.length, 1);
+  assert.equal(retryDue[0].id, 'once-refusal-race');
+});

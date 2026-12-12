@@ -62,7 +62,10 @@ async function readyScheduledRuns() {
     const contexts = await chrome.runtime.getContexts({ contextTypes: ['SIDE_PANEL'] });
     const panels = [...panelPorts.values()];
     if (contexts.length !== panels.length || panels.some((panel) => !panel.ready)) return null;
-    return panels.flatMap((panel) => [...panel.scheduledRuns.values()]);
+    return [
+      ...panels.flatMap((panel) => [...panel.scheduledRuns.values()]),
+      ...[...pendingScheduledRefusals.values()].map((entry) => entry.item),
+    ];
   } catch {
     return null;
   }
@@ -70,6 +73,7 @@ async function readyScheduledRuns() {
 
 const activePanelTabs = new Set();
 const panelPorts = new Map();
+const pendingScheduledRefusals = new Map();
 const pendingPromptFocus = new Set();
 const pendingContextGoals = new Map();
 const TOGGLE_PANEL_COMMAND = 'toggle-side-panel';
@@ -173,11 +177,23 @@ if (chrome.runtime?.onConnect) {
           && typeof message.shortcutId === 'string'
           && Number.isSafeInteger(message.occurrenceTimestamp)) {
           if (!message.accepted) {
-            scheduler.markScheduledOccurrenceRefused({
+            const item = {
               id: message.shortcutId,
               occurrenceTimestamp: message.occurrenceTimestamp,
-            }).catch((err) => {
+            };
+            const key = scheduledOccurrenceKey(item);
+            const existing = pendingScheduledRefusals.get(key);
+            pendingScheduledRefusals.set(key, {
+              item,
+              count: (existing?.count || 0) + 1,
+            });
+            scheduler.markScheduledOccurrenceRefused(item).catch((err) => {
               console.warn('[Scheduler] Failed to mark scheduled run refused:', err?.message || err);
+            }).finally(() => {
+              const current = pendingScheduledRefusals.get(key);
+              if (!current) return;
+              if (current.count <= 1) pendingScheduledRefusals.delete(key);
+              else current.count -= 1;
             });
           }
           return;

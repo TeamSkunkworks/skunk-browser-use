@@ -5232,7 +5232,6 @@ function setupBackgroundCommunication() {
         if (message?.type === 'TRIGGER_SCHEDULED_RUN' && message.shortcut) {
           const tracked = announceScheduledRun(message.shortcut);
           scheduledRunner.run(message.shortcut, (resp) => {
-            if (tracked && !resp.accepted) settleScheduledRun(message.shortcut);
             try {
               bgPort?.postMessage({
                 type: 'SCHEDULED_RUN_RESPONSE',
@@ -5241,6 +5240,7 @@ function setupBackgroundCommunication() {
                 ...resp,
               });
             } catch {}
+            if (tracked && !resp.accepted) settleScheduledRun(message.shortcut);
           }, boundTabId || currentTab?.id);
         }
         if (message?.type === 'OPEN_SCHEDULED_HISTORY') openScheduledHistory(message);
