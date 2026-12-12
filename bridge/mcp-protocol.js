@@ -86,7 +86,7 @@ export const MCP_TOOLS = Object.freeze([
   },
   {
     name: 'observe_current_tab',
-    description: '현재 탭의 주소, 제목, 본문, 요소를 읽습니다. 클릭·입력·이동은 하지 않습니다. 실행 중이면 거절되고, 화면 캡처는 반환하지 않습니다.',
+    description: '현재 탭의 주소, 제목, 본문, 요소를 읽습니다. 클릭·입력·이동은 하지 않습니다. 실행 중이면 거절되고, 화면 캡처는 반환하지 않습니다. `truncated`는 출력이 상한에 걸린 경우만 뜻하고, 페이지를 부분적으로만 읽었는지는 `observationIncomplete`와 읽지 못한 프레임 수 `unreadFrameCount`로 확인합니다.',
     inputSchema: {
       type: 'object',
       properties: {},

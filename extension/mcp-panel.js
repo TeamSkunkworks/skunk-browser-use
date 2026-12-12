@@ -369,6 +369,8 @@ export function formatObservation(snapshot) {
   const lines = formatObservationLines(snapshot?.interactiveElements || []).split('\n').filter(Boolean);
   const text = String(snapshot?.visibleText || '');
   const elements = lines.slice(0, ELEMENT_LIMIT).join('\n');
+  const unreadFrameCount = Array.isArray(snapshot?.unreadFrames) ? snapshot.unreadFrames.filter(Boolean).length : 0;
+  const observationIncomplete = Boolean(snapshot?.observationIncomplete) || unreadFrameCount > 0;
   return {
     url: publicPageUrl(snapshot?.url || ''),
     title: clipAppendEllipsis(snapshot?.title || '', 300),
@@ -376,6 +378,8 @@ export function formatObservation(snapshot) {
     elements,
     elementCount: lines.length,
     truncated: lines.length > ELEMENT_LIMIT || text.length > TEXT_LIMIT,
+    observationIncomplete,
+    unreadFrameCount,
     overflowNote: snapshot?.overflowNote ? clipAppendEllipsis(snapshot.overflowNote, 500) : '',
     dialog: snapshot?.dialogMessage
       ? { type: snapshot.dialogType || 'alert', message: clipAppendEllipsis(snapshot.dialogMessage, 500) }
