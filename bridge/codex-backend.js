@@ -3,6 +3,7 @@ import path from 'node:path';
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { strictActionSchemaFor, strictPlanSchema } from './agy-client.js';
 import { createAgentProcessScope, PAUSE_ABORT_REASON, runAgentProcess } from './agent-process.js';
+import { createReasoningBuffer } from './cli-output-limits.js';
 
 const AUTH_FAILURE = /\b(?:not logged in|authentication (?:failed|required)|unauthorized|invalid api key|incorrect api key|missing api key|401\s+unauthorized)\b/i;
 const MISSING_THREAD = /no (?:saved )?(?:session|thread) found|(?:session|thread|rollout path) not found/i;
@@ -366,7 +367,7 @@ function createTransport({ cli, cwd, model, effort, scope, mcpAllowedHosts }) {
         if (relative.includes(',')) throw new Error('Codex image paths cannot contain commas.');
         args.push('--image', relative);
       }
-      const reasoning = [];
+      const reasoning = createReasoningBuffer();
       let text = '';
       let startedId;
       let completed;
@@ -432,7 +433,7 @@ function createTransport({ cli, cwd, model, effort, scope, mcpAllowedHosts }) {
         pausedThread = false;
         previousUsage = completed.usage;
         threadId = startedId;
-        return { text: planOnly ? text : decodeCodexActionText(text), usage, reasoning: reasoning.join('\n') || undefined };
+        return { text: planOnly ? text : decodeCodexActionText(text), usage, reasoning: reasoning.flush() || undefined };
       } catch (err) {
         if (err === PAUSE_ABORT_REASON) {
           if (!threadId && typeof startedId === 'string' && THREAD_ID.test(startedId)) threadId = startedId;

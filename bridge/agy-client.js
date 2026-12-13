@@ -15,6 +15,12 @@ import { formatResultSchemaInstruction } from '../extension/agent/result-schema.
 import { latinSkeletonStrings, latinSkeletons } from '../extension/agent/confusables.js';
 import { mcpGoalActionTypeError } from '../extension/mcp-policy.js';
 import { cleanupError, cliGroupCleanup, spawnCliProcess } from './cli-process-group.js';
+import {
+  appendBoundedText,
+  STATUS_DIAGNOSTIC_LIMIT,
+  STATUS_MODEL_LINE_LIMIT,
+  STATUS_MODELS_LIMIT,
+} from './cli-output-limits.js';
 
 const ALLOWED_ACTIONS = new Set([
   'snapshot',
@@ -456,13 +462,18 @@ export function resolveModelAndEffort(models, requested, effort) {
   return { model, effort: splitModelEffort(model).effort || wanted };
 }
 
+function parseAvailableModelLine(line) {
+  const trimmed = line.trim();
+  if (!trimmed || trimmed.startsWith('Fetching')) return null;
+  const [modelId] = trimmed.split(/\s+/);
+  return modelId && modelId.length > 2 && modelId.includes('-') ? modelId : null;
+}
+
 export function parseAvailableModels(output) {
   const models = [];
   for (const line of (output || '').split('\n')) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith('Fetching')) continue;
-    const [modelId] = trimmed.split(/\s+/);
-    if (modelId && modelId.length > 2 && modelId.includes('-')) {
+    const modelId = parseAvailableModelLine(line);
+    if (modelId) {
       models.push(modelId);
     }
   }
@@ -565,7 +576,13 @@ function failedAgyStatus({ installed, reason, error }) {
   return { installed, loggedIn: false, error, reason, availableModels: [] };
 }
 
-export async function checkAgyStatus({ timeoutMs = AGY_STATUS_TIMEOUT_MS, signal } = {}) {
+export async function checkAgyStatus({
+  timeoutMs = AGY_STATUS_TIMEOUT_MS,
+  outputLimit = STATUS_DIAGNOSTIC_LIMIT,
+  maxModels = STATUS_MODELS_LIMIT,
+  maxModelLineLength = STATUS_MODEL_LINE_LIMIT,
+  signal,
+} = {}) {
   const agyPath = findAgyPath();
   const combinedSignal = signal
     ? AbortSignal.any([agyStatusController.signal, signal])
@@ -585,6 +602,13 @@ export async function checkAgyStatus({ timeoutMs = AGY_STATUS_TIMEOUT_MS, signal
   return new Promise((resolve) => {
     let output = '';
     let errorOutput = '';
+    let stdoutTail = '';
+    let stderrTail = '';
+    let loginHintSummary = '';
+    const collectedModels = [];
+    let modelsOverflow = false;
+    let stdoutLine = '';
+    let discardStdoutLine = false;
     const stdoutDecoder = new StringDecoder('utf8');
     const stderrDecoder = new StringDecoder('utf8');
     let child;
@@ -678,9 +702,76 @@ export async function checkAgyStatus({ timeoutMs = AGY_STATUS_TIMEOUT_MS, signal
       settle(failedAgyStatus({ installed: true, reason: 'timeout', error }));
     }, timeoutMs);
 
+    const trackLoginHint = (tail, chunk) => {
+      if (!chunk) return tail;
+      const windowText = tail + chunk;
+      if (!loginHintSummary && LOGIN_HINT_PATTERN.test(windowText)) {
+        const matchedLine = stripAnsi(windowText)
+          .split('\n')
+          .map((item) => item.trim())
+          .find((item) => item && LOGIN_HINT_PATTERN.test(item));
+        if (matchedLine) {
+          loginHintSummary = clipText(matchedLine, AGY_STATUS_DETAIL_LENGTH);
+        }
+      }
+      return windowText.slice(-256);
+    };
+
+    const collectModelLine = (line) => {
+      if (modelsOverflow) return;
+      const modelId = parseAvailableModelLine(line);
+      if (!modelId) return;
+      if (collectedModels.length >= maxModels) {
+        modelsOverflow = true;
+        return;
+      }
+      collectedModels.push(modelId);
+    };
+
+    const consumeStdoutModels = (chunk, flush = false) => {
+      if (modelsOverflow) return;
+      let start = 0;
+      if (chunk) {
+        let newlineIndex = chunk.indexOf('\n', start);
+        while (newlineIndex !== -1) {
+          const segment = chunk.slice(start, newlineIndex);
+          if (!discardStdoutLine && stdoutLine.length + segment.length <= maxModelLineLength) {
+            collectModelLine(stdoutLine + segment);
+          }
+          stdoutLine = '';
+          discardStdoutLine = false;
+          start = newlineIndex + 1;
+          if (modelsOverflow) return;
+          newlineIndex = chunk.indexOf('\n', start);
+        }
+        const rest = chunk.slice(start);
+        if (!discardStdoutLine) {
+          if (stdoutLine.length + rest.length > maxModelLineLength) {
+            stdoutLine = '';
+            discardStdoutLine = true;
+          } else {
+            stdoutLine += rest;
+          }
+        }
+      }
+      if (flush && !discardStdoutLine && stdoutLine) {
+        collectModelLine(stdoutLine);
+        stdoutLine = '';
+      }
+    };
+
     child.stdin?.on('error', () => {});
-    child.stdout.on('data', (d) => { output += stdoutDecoder.write(d); });
-    child.stderr.on('data', (d) => { errorOutput += stderrDecoder.write(d); });
+    child.stdout.on('data', (d) => {
+      const chunk = stdoutDecoder.write(d);
+      output = appendBoundedText(output, chunk, outputLimit);
+      stdoutTail = trackLoginHint(stdoutTail, chunk);
+      consumeStdoutModels(chunk);
+    });
+    child.stderr.on('data', (d) => {
+      const chunk = stderrDecoder.write(d);
+      errorOutput = appendBoundedText(errorOutput, chunk, outputLimit);
+      stderrTail = trackLoginHint(stderrTail, chunk);
+    });
 
     child.on('error', (err) => {
       if (stopping) return;
@@ -707,9 +798,22 @@ export async function checkAgyStatus({ timeoutMs = AGY_STATUS_TIMEOUT_MS, signal
           () => {},
         );
       }
-      output += stdoutDecoder.end();
-      errorOutput += stderrDecoder.end();
-      const models = code === 0 ? parseAvailableModels(output) : [];
+      const stdoutEnd = stdoutDecoder.end();
+      const stderrEnd = stderrDecoder.end();
+      output = appendBoundedText(output, stdoutEnd, outputLimit);
+      errorOutput = appendBoundedText(errorOutput, stderrEnd, outputLimit);
+      stdoutTail = trackLoginHint(stdoutTail, stdoutEnd);
+      stderrTail = trackLoginHint(stderrTail, stderrEnd);
+      consumeStdoutModels(stdoutEnd, true);
+      if (code === 0 && modelsOverflow) {
+        cachedAvailableModels = [];
+        return settle(failedAgyStatus({
+          installed: true,
+          reason: 'noModels',
+          error: `agy 모델 목록이 상한(${maxModels}개)을 초과해 파싱을 중단했습니다.`,
+        }));
+      }
+      const models = code === 0 ? collectedModels : [];
       if (models.length > 0) {
         cachedAvailableModels = models;
         return settle({
@@ -721,12 +825,12 @@ export async function checkAgyStatus({ timeoutMs = AGY_STATUS_TIMEOUT_MS, signal
         });
       }
       const summary = firstOutputLine(errorOutput, output) || '출력이 없습니다';
-      if (LOGIN_HINT_PATTERN.test(`${errorOutput}\n${output}`)) {
+      if (loginHintSummary || LOGIN_HINT_PATTERN.test(`${errorOutput}\n${output}`)) {
         cachedAvailableModels = [];
         return settle(failedAgyStatus({
           installed: true,
           reason: 'notLoggedIn',
-          error: 'agy CLI에 로그인되어 있지 않습니다: ' + summary,
+          error: 'agy CLI에 로그인되어 있지 않습니다: ' + (loginHintSummary || summary),
         }));
       }
       if (code === 0) {
