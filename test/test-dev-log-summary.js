@@ -238,6 +238,11 @@ test('dev log moves the file to one previous generation once it passes its byte 
   const logPath = path.join(dir, 'dev.jsonl');
   const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_RAW: '1', AGY_BRIDGE_DEV_RAW_LOG: logPath, AGY_BRIDGE_DEV_LOG_MAX_BYTES: '700' };
   resetDevLog();
+  if (process.platform === 'win32') {
+    setDevLogWindowsRawWriterForTests(async (file, serialized) => {
+      if (serialized) fs.appendFileSync(file, serialized);
+    });
+  }
   try {
     for (let step = 1; step <= 6; step += 1) {
       devLog({ kind: 'action', step, runId: 'run', toConsole: false }, 'x'.repeat(200), undefined, env);
@@ -248,6 +253,7 @@ test('dev log moves the file to one previous generation once it passes its byte 
     assert.ok(fs.statSync(`${logPath}.1`).size <= 700);
     assert.match(fs.readFileSync(logPath, 'utf8'), /"step":6/);
   } finally {
+    resetDevLog();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -257,6 +263,11 @@ test('dev log keeps the entry when rotation fails', async () => {
   const logPath = path.join(dir, 'dev.jsonl');
   const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_RAW: '1', AGY_BRIDGE_DEV_RAW_LOG: logPath, AGY_BRIDGE_DEV_LOG_MAX_BYTES: '1' };
   resetDevLog();
+  if (process.platform === 'win32') {
+    setDevLogWindowsRawWriterForTests(async (file, serialized) => {
+      if (serialized) fs.appendFileSync(file, serialized);
+    });
+  }
   try {
     devLog({ kind: 'action', toConsole: false }, 'existing', undefined, { ...env, AGY_BRIDGE_DEV_LOG_MAX_BYTES: '10000' });
     fs.mkdirSync(`${logPath}.1`);
@@ -264,6 +275,7 @@ test('dev log keeps the entry when rotation fails', async () => {
     await flushDevLog();
     assert.match(fs.readFileSync(logPath, 'utf8'), /retained/);
   } finally {
+    resetDevLog();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -787,7 +799,16 @@ test('marks legacy logs without usageUnit as unverified across rotated files', a
 
 test('records usageUnit in raw dev logs so measure:log summarizes them as per-turn', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-raw-unit-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  resetDevLog();
+  if (process.platform === 'win32') {
+    setDevLogWindowsRawWriterForTests(async (file, serialized) => {
+      if (serialized) fs.appendFileSync(file, serialized);
+    });
+  }
+  t.after(() => {
+    resetDevLog();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
   const supportFile = path.join(dir, 'dev.jsonl');
   const rawFile = path.join(dir, 'dev.raw.jsonl');
   const env = {

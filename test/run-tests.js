@@ -1,4 +1,4 @@
-import { before, describe, mock, test } from 'node:test';
+import { after, before, describe, mock, test } from 'node:test';
 import { EventEmitter } from 'node:events';
 import { syncBuiltinESMExports } from 'node:module';
 import { PassThrough } from 'node:stream';
@@ -13,7 +13,6 @@ import { format as formatLog, parseEnv } from 'util';
 import WebSocket from 'ws';
 
 import http from 'http';
-import { startBridge, summarizeTurnMetrics, isAllowedHost, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, armIdleClose, sessions, wss, installBridgeShutdown, extractWsToken, isAllowedExtensionOrigin, getAllowedExtensionOrigins, setSessionFactory, resetSessionFactory, askSession, armStandbySession, closeStandbySession, standbySessions, STANDBY_IDLE_LIMIT_MS } from '../bridge/server.js';
 import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, invalidateAgyStatusCache, isAgyLoginFailure, STATUS_CACHE_TTL_MS, STATUS_STALE_MAX_MS, cachedAvailableModels, extractAndValidateAction, actionSchemaFor, buildObservation, buildSessionPreamble, logFailureLines, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy, killProcessTree, stripAnsi, pageIdentities, isShorterElementDelta, hasUntrustedFenceMarker, untrustedFenceMarkerCount } from '../bridge/agy-client.js';
 import { latinSkeletonStrings, latinSkeletons } from '../extension/agent/confusables.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from '../extension/agent/ignore-error.js';
@@ -44,18 +43,100 @@ import { HISTORY_INDEX_KEY, HISTORY_INDEX_VERSION, HISTORY_INDEX_VERSION_KEY, LE
 import { BridgeClient, buildQueryActionPayload } from '../extension/bridge-client.js';
 import { USER_IMAGE_MAX_BYTES, USER_IMAGE_MAX_COUNT, base64ByteLength, isUserImageType, normalizeUserImages, userImageFileNames } from '../extension/user-images.js';
 import { USER_INSTRUCTIONS_LIMIT, USER_NOTE_LIMIT, instructionsForRun, normalizeUserInstructions, normalizeUserNote } from '../extension/user-instructions.js';
-import { armRunImagesIdle, forgetRunImages, rememberRunImages, runImagesFor } from '../bridge/server.js';
 import { createSubmitGate, evaluateSubmitPrerequisites } from '../extension/submit-gate.js';
 import { slashQuery } from '../extension/slash-query.js';
 import { parseShortcutTemplate, resolveShortcutPrompt, shortcutPromptError } from '../extension/shortcut-template.js';
 import { headerTabId } from '../extension/header-tab.js';
 import { AgySession, AgySessionError, addUsage, shouldReanchor, REANCHOR_TURN_LIMIT, RESULT_SILENCE_LIMIT_MS, formatRawResponse, isProcessAlive, isolateHomeEnabled } from '../bridge/agy-session.js';
-import { isDevMode, isDevRawMode, printableText, devLogFilePath, devLogRawFilePath, flushDevLog, resetDevLog } from '../bridge/dev-log.js';
+import { isDevMode, isDevRawMode, printableText, devLogFilePath, devLogRawFilePath, flushDevLog, resetDevLog, setDevLogWindowsRawWriterForTests } from '../bridge/dev-log.js';
 import { createScheduledDispatcher, createScheduledRunner } from '../extension/scheduled-runner.js';
 import { createStatusVerifier } from '../extension/status-verifier.js';
 import { baseModelId, baseModelIds, nearestEffort, pickDefaultModel, resolveSelectedModel, supportedEfforts } from '../extension/model-options.js';
 import { readAgyVersion, resolveModelAndEffort, splitModelEffort } from '../bridge/agy-client.js';
 import { ensureMockAgy, isolateTempDir, wsAuth } from './test-helpers.js';
+
+const SYSTEM_TMPDIR = os.tmpdir();
+const WINDOWS_PS_LOCK_FILE = path.join(SYSTEM_TMPDIR, 'agy-win-ps-test.lock');
+
+function isLockOwnerAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
+async function acquireWindowsPsLock() {
+  if (process.platform !== 'win32') return () => {};
+  let released = false;
+  while (true) {
+    try {
+      fs.writeFileSync(WINDOWS_PS_LOCK_FILE, String(process.pid), { flag: 'wx' });
+      break;
+    } catch (err) {
+      if (err?.code !== 'EEXIST') throw err;
+      try {
+        const owner = Number(fs.readFileSync(WINDOWS_PS_LOCK_FILE, 'utf8').trim());
+        if (owner && !isLockOwnerAlive(owner)) {
+          fs.rmSync(WINDOWS_PS_LOCK_FILE, { force: true });
+          continue;
+        }
+        const stat = fs.statSync(WINDOWS_PS_LOCK_FILE);
+        if (Date.now() - stat.mtimeMs > 180000) {
+          fs.rmSync(WINDOWS_PS_LOCK_FILE, { force: true });
+          continue;
+        }
+      } catch {}
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+  }
+  const release = () => {
+    if (released) return;
+    released = true;
+    process.off('exit', release);
+    try {
+      if (Number(fs.readFileSync(WINDOWS_PS_LOCK_FILE, 'utf8').trim()) === process.pid) {
+        fs.rmSync(WINDOWS_PS_LOCK_FILE, { force: true });
+      }
+    } catch {}
+  };
+  process.once('exit', release);
+  return release;
+}
+
+process.env.AGY_BRIDGE_TOKEN ||= `agy-test-token-${process.pid}`;
+const { startBridge, summarizeTurnMetrics, isAllowedHost, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, armIdleClose, sessions, wss, installBridgeShutdown, extractWsToken, isAllowedExtensionOrigin, getAllowedExtensionOrigins, setSessionFactory, resetSessionFactory, askSession, armStandbySession, closeStandbySession, standbySessions, STANDBY_IDLE_LIMIT_MS, armRunImagesIdle, forgetRunImages, rememberRunImages, runImagesFor } = await import('../bridge/server.js');
+
+async function withSecretTokenLock(tokenFile, fn) {
+  const normalized = process.platform === 'win32' ? path.resolve(tokenFile).toLowerCase() : path.resolve(tokenFile);
+  const lockKey = createHash('sha256').update(normalized).digest('hex').slice(0, 16);
+  const lockDir = path.join(SYSTEM_TMPDIR, `agy-secret-token-lock-${lockKey}`);
+  const deadline = Date.now() + 30000;
+  while (true) {
+    try {
+      fs.mkdirSync(lockDir);
+      break;
+    } catch (err) {
+      if (err?.code !== 'EEXIST') throw err;
+      try {
+        const stat = fs.statSync(lockDir);
+        if (Date.now() - stat.mtimeMs > 30000) {
+          fs.rmSync(lockDir, { recursive: true, force: true });
+          continue;
+        }
+      } catch {}
+      if (Date.now() >= deadline) throw new Error(`Timed out waiting for lock ${lockDir}`);
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+  }
+  try {
+    return await fn();
+  } finally {
+    fs.rmSync(lockDir, { recursive: true, force: true });
+  }
+}
 
 isolateTempDir();
 
@@ -15540,6 +15621,11 @@ async function testBridgeDevLogging() {
 async function testBridgeDevLogJsonlFile() {
   console.log('\n[TEST] Bridge dev log file writes structured JSONL events and handles deduplication...');
   resetDevLog();
+  if (process.platform === 'win32') {
+    setDevLogWindowsRawWriterForTests(async (file, serialized) => {
+      if (serialized) fs.appendFileSync(file, serialized);
+    });
+  }
   const tempLogPath = path.join(os.tmpdir(), `agy-dev-test-${Date.now()}-${Math.random().toString(36).slice(2)}.jsonl`);
   try {
     await withDevLog(undefined, tempLogPath, async () => {
@@ -16471,91 +16557,86 @@ async function testScheduledRunOnlyExecutedOnceWithMultiplePanels() {
 async function testGetOrCreateSharedToken() {
   console.log('\n[TEST] getOrCreateSharedToken handles env, saved token, fallback generation, and fs errors...');
   const tokenFilePath = path.join(__dirname, '..', 'bridge', 'secret.token');
-  const origEnvToken = process.env.AGY_BRIDGE_TOKEN;
-  let origFileExists = false;
-  let origFileContent = null;
+  await withSecretTokenLock(tokenFilePath, async () => {
+    const origEnvToken = process.env.AGY_BRIDGE_TOKEN;
+    let origFileExists = false;
+    let origFileContent = null;
 
-  if (fs.existsSync(tokenFilePath)) {
-    origFileExists = true;
-    origFileContent = fs.readFileSync(tokenFilePath, 'utf8');
-  }
-
-  try {
-    // 1. Returns process.env.AGY_BRIDGE_TOKEN when set (with trimming)
-    process.env.AGY_BRIDGE_TOKEN = '  custom-env-token-12345678  ';
-    assert.strictEqual(getOrCreateSharedToken(), 'custom-env-token-12345678');
-
-    delete process.env.AGY_BRIDGE_TOKEN;
-
-    // 2. Returns saved token from file if valid (length >= 16)
-    const validSavedToken = 'agy-saved-secret-token-12345678';
-    fs.writeFileSync(tokenFilePath, validSavedToken, 'utf8');
-    assert.strictEqual(getOrCreateSharedToken(), validSavedToken);
-
-    // 3. Generates new token if saved token is too short (< 16 chars)
-    fs.writeFileSync(tokenFilePath, 'short-token', 'utf8');
-    const generated1 = getOrCreateSharedToken();
-    assert.ok(generated1.startsWith('agy-'));
-    assert.ok(generated1.length >= 16);
-    assert.strictEqual(fs.readFileSync(tokenFilePath, 'utf8').trim(), generated1);
-
-    // 4. Generates new token if secret.token file does not exist
     if (fs.existsSync(tokenFilePath)) {
-      fs.unlinkSync(tokenFilePath);
+      origFileExists = true;
+      origFileContent = fs.readFileSync(tokenFilePath, 'utf8');
     }
-    const generated2 = getOrCreateSharedToken();
-    assert.ok(generated2.startsWith('agy-'));
-    assert.ok(generated2.length >= 16);
-    assert.strictEqual(fs.readFileSync(tokenFilePath, 'utf8').trim(), generated2);
-
-    // 5. Handles readFileSync throwing an error gracefully and falls back to generation
-    const origReadFileSync = fs.readFileSync;
-    fs.readFileSync = (...args) => {
-      if (typeof args[0] === 'string' && args[0].endsWith('secret.token')) {
-        throw new Error('Disk read error');
-      }
-      return origReadFileSync(...args);
-    };
 
     try {
-      const generatedFromReadError = getOrCreateSharedToken();
-      assert.ok(generatedFromReadError.startsWith('agy-'));
-    } finally {
-      fs.readFileSync = origReadFileSync;
-    }
+      process.env.AGY_BRIDGE_TOKEN = '  custom-env-token-12345678  ';
+      assert.strictEqual(getOrCreateSharedToken(), 'custom-env-token-12345678');
 
-    // 6. Handles writeFileSync throwing an error gracefully when persisting token
-    if (fs.existsSync(tokenFilePath)) {
-      fs.unlinkSync(tokenFilePath);
-    }
-    const origWriteFileSync = fs.writeFileSync;
-    fs.writeFileSync = (...args) => {
-      if (typeof args[0] === 'string' && args[0].endsWith('secret.token')) {
-        throw new Error('Disk write error');
-      }
-      return origWriteFileSync(...args);
-    };
-
-    try {
-      const generatedFromWriteError = getOrCreateSharedToken();
-      assert.ok(generatedFromWriteError.startsWith('agy-'));
-    } finally {
-      fs.writeFileSync = origWriteFileSync;
-    }
-  } finally {
-    // Clean up / restore original state
-    if (origEnvToken !== undefined) {
-      process.env.AGY_BRIDGE_TOKEN = origEnvToken;
-    } else {
       delete process.env.AGY_BRIDGE_TOKEN;
-    }
 
-    if (origFileExists) {
-      fs.writeFileSync(tokenFilePath, origFileContent, 'utf8');
-    } else if (fs.existsSync(tokenFilePath)) {
-      fs.unlinkSync(tokenFilePath);
+      const validSavedToken = 'agy-saved-secret-token-12345678';
+      fs.writeFileSync(tokenFilePath, validSavedToken, 'utf8');
+      assert.strictEqual(getOrCreateSharedToken(), validSavedToken);
+
+      fs.writeFileSync(tokenFilePath, 'short-token', 'utf8');
+      const generated1 = getOrCreateSharedToken();
+      assert.ok(generated1.startsWith('agy-'));
+      assert.ok(generated1.length >= 16);
+      assert.strictEqual(fs.readFileSync(tokenFilePath, 'utf8').trim(), generated1);
+
+      if (fs.existsSync(tokenFilePath)) {
+        fs.unlinkSync(tokenFilePath);
+      }
+      const generated2 = getOrCreateSharedToken();
+      assert.ok(generated2.startsWith('agy-'));
+      assert.ok(generated2.length >= 16);
+      assert.strictEqual(fs.readFileSync(tokenFilePath, 'utf8').trim(), generated2);
+
+      const origReadFileSync = fs.readFileSync;
+      fs.readFileSync = (...args) => {
+        if (typeof args[0] === 'string' && args[0].endsWith('secret.token')) {
+          throw new Error('Disk read error');
+        }
+        return origReadFileSync(...args);
+      };
+
+      try {
+        const generatedFromReadError = getOrCreateSharedToken();
+        assert.ok(generatedFromReadError.startsWith('agy-'));
+      } finally {
+        fs.readFileSync = origReadFileSync;
+      }
+
+      if (fs.existsSync(tokenFilePath)) {
+        fs.unlinkSync(tokenFilePath);
+      }
+      const origWriteFileSync = fs.writeFileSync;
+      fs.writeFileSync = (...args) => {
+        if (typeof args[0] === 'string' && args[0].endsWith('secret.token')) {
+          throw new Error('Disk write error');
+        }
+        return origWriteFileSync(...args);
+      };
+
+      try {
+        const generatedFromWriteError = getOrCreateSharedToken();
+        assert.ok(generatedFromWriteError.startsWith('agy-'));
+      } finally {
+        fs.writeFileSync = origWriteFileSync;
+      }
+    } finally {
+      if (origEnvToken !== undefined) {
+        process.env.AGY_BRIDGE_TOKEN = origEnvToken;
+      } else {
+        delete process.env.AGY_BRIDGE_TOKEN;
+      }
+
+      if (origFileExists) {
+        fs.writeFileSync(tokenFilePath, origFileContent, 'utf8');
+      } else if (fs.existsSync(tokenFilePath)) {
+        fs.unlinkSync(tokenFilePath);
+      }
     }
-  }
+  });
   console.log('OK getOrCreateSharedToken tested for env override, saved token, fallback generation, and fs errors.');
 }
 
@@ -22473,26 +22554,33 @@ async function testWaitHiddenTimesOutStalledChildFrame() {
     return ctl;
   };
 
-  const stalledCtl = createStalledController();
-  const startedAt = Date.now();
-  const hiddenResult = await stalledCtl.waitFor(1, { text: 'TARGET', state: 'hidden', timeoutMs: 5000 });
-  const elapsed = Date.now() - startedAt;
-  assert.deepStrictEqual(hiddenResult, {
-    ok: true,
-    unreadFrames: ['https://frame-1.example/page'],
-    detail: 'hidden (읽은 프레임 기준)\n[읽지 못한 프레임: https://frame-1.example/page]',
-  });
-  assert.ok(elapsed >= FRAME_READ_TIMEOUT_MS - 100 && elapsed < 3500, `expected elapsed near ${FRAME_READ_TIMEOUT_MS}ms, got ${elapsed}ms`);
-
-  const deadlineCtl = createStalledController({ respectDeadline: true });
-  const shortDeadlineStart = Date.now();
-  const shortDeadlineResult = await deadlineCtl.waitFor(1, { text: 'TARGET', state: 'hidden', timeoutMs: 300 });
-  const shortElapsed = Date.now() - shortDeadlineStart;
-  assert.deepStrictEqual(shortDeadlineResult, { ok: false, reason: 'timeout' });
-  assert.ok(shortElapsed < FRAME_READ_TIMEOUT_MS, `expected overall deadline < ${FRAME_READ_TIMEOUT_MS}ms, got ${shortElapsed}ms`);
-
-  const visibleResult = await deadlineCtl.waitFor(1, { text: 'TARGET', timeoutMs: 1800 });
-  assert.deepStrictEqual(visibleResult, { ok: false, reason: 'timeout' });
+  await Promise.all([
+    (async () => {
+      const stalledCtl = createStalledController();
+      const startedAt = Date.now();
+      const hiddenResult = await stalledCtl.waitFor(1, { text: 'TARGET', state: 'hidden', timeoutMs: 5000 });
+      const elapsed = Date.now() - startedAt;
+      assert.deepStrictEqual(hiddenResult, {
+        ok: true,
+        unreadFrames: ['https://frame-1.example/page'],
+        detail: 'hidden (읽은 프레임 기준)\n[읽지 못한 프레임: https://frame-1.example/page]',
+      });
+      assert.ok(elapsed >= FRAME_READ_TIMEOUT_MS - 100 && elapsed < 3500, `expected elapsed near ${FRAME_READ_TIMEOUT_MS}ms, got ${elapsed}ms`);
+    })(),
+    (async () => {
+      const deadlineCtl = createStalledController({ respectDeadline: true });
+      const shortDeadlineStart = Date.now();
+      const shortDeadlineResult = await deadlineCtl.waitFor(1, { text: 'TARGET', state: 'hidden', timeoutMs: 300 });
+      const shortElapsed = Date.now() - shortDeadlineStart;
+      assert.deepStrictEqual(shortDeadlineResult, { ok: false, reason: 'timeout' });
+      assert.ok(shortElapsed < FRAME_READ_TIMEOUT_MS, `expected overall deadline < ${FRAME_READ_TIMEOUT_MS}ms, got ${shortElapsed}ms`);
+    })(),
+    (async () => {
+      const visibleCtl = createStalledController({ respectDeadline: true });
+      const visibleResult = await visibleCtl.waitFor(1, { text: 'TARGET', timeoutMs: 1800 });
+      assert.deepStrictEqual(visibleResult, { ok: false, reason: 'timeout' });
+    })(),
+  ]);
 
   console.log('OK wait hidden times out stalled child frame per-frame and preserves overall wait deadline.');
 }
@@ -26728,13 +26816,31 @@ const TEST_SUITES = [
   ]],
 ];
 
+const WINDOWS_PS_SUITES = new Set([
+  'Models and bridge validation',
+  'Bridge lifecycle, sessions and standby',
+  'Dialogs, debugger detach and session silence',
+  'Reanchor, observation deltas, usage and dev logs',
+  'Attachments, preambles and action normalization',
+  'Run metrics, scheduled guards and upload security',
+  'Origin checks, tab groups and bridge concurrency',
+]);
+
 before(() => {
   ensureMockAgy();
-
 });
 
 for (const [suiteName, tests] of TEST_SUITES) {
   describe(suiteName, () => {
+    if (WINDOWS_PS_SUITES.has(suiteName)) {
+      let releaseWindowsPsLock = () => {};
+      before(async () => {
+        releaseWindowsPsLock = await acquireWindowsPsLock();
+      });
+      after(() => {
+        releaseWindowsPsLock();
+      });
+    }
     for (const fn of tests) {
       test(fn.name, () => fn());
     }

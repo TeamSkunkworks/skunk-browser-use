@@ -3,16 +3,77 @@ import { once } from 'node:events';
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
-import { test } from 'node:test';
+import { after, before, test } from 'node:test';
 import { WebSocket } from 'ws';
 import { CliSession, createAgentSession, resolveAgentBackend } from '../bridge/agent-backends.js';
 import { AgySession } from '../bridge/agy-session.js';
 import { flushDevLog, resetDevLog } from '../bridge/dev-log.js';
 import { findAgentCli, runAgentProcess } from '../bridge/agent-process.js';
-import { closeAllSessions, resetSessionFactory, setSessionFactory, startBridge } from '../bridge/server.js';
 import { validateStructuredAnswer } from '../extension/agent/result-schema.js';
 import { buildQueryActionPayload } from '../extension/bridge-client.js';
 import { isolateTempDir, wsAuth } from './test-helpers.js';
+
+const SYSTEM_TMPDIR = os.tmpdir();
+const WINDOWS_PS_LOCK_FILE = path.join(SYSTEM_TMPDIR, 'agy-win-ps-test.lock');
+
+function isLockOwnerAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
+async function acquireWindowsPsLock() {
+  if (process.platform !== 'win32') return () => {};
+  let released = false;
+  while (true) {
+    try {
+      fs.writeFileSync(WINDOWS_PS_LOCK_FILE, String(process.pid), { flag: 'wx' });
+      break;
+    } catch (err) {
+      if (err?.code !== 'EEXIST') throw err;
+      try {
+        const owner = Number(fs.readFileSync(WINDOWS_PS_LOCK_FILE, 'utf8').trim());
+        if (owner && !isLockOwnerAlive(owner)) {
+          fs.rmSync(WINDOWS_PS_LOCK_FILE, { force: true });
+          continue;
+        }
+        const stat = fs.statSync(WINDOWS_PS_LOCK_FILE);
+        if (Date.now() - stat.mtimeMs > 180000) {
+          fs.rmSync(WINDOWS_PS_LOCK_FILE, { force: true });
+          continue;
+        }
+      } catch {}
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+  }
+  const release = () => {
+    if (released) return;
+    released = true;
+    process.off('exit', release);
+    try {
+      if (Number(fs.readFileSync(WINDOWS_PS_LOCK_FILE, 'utf8').trim()) === process.pid) {
+        fs.rmSync(WINDOWS_PS_LOCK_FILE, { force: true });
+      }
+    } catch {}
+  };
+  process.once('exit', release);
+  return release;
+}
+
+let releaseWindowsPsLock = () => {};
+before(async () => {
+  releaseWindowsPsLock = await acquireWindowsPsLock();
+});
+after(() => {
+  releaseWindowsPsLock();
+});
+
+process.env.AGY_BRIDGE_TOKEN ||= `agy-test-token-${process.pid}`;
+const { closeAllSessions, resetSessionFactory, setSessionFactory, startBridge } = await import('../bridge/server.js');
 
 const page = { url: 'https://example.test/', snapshotText: 'A product page', history: [], step: 1 };
 const PREVIOUS_CLI_PENDING_MESSAGE = '이전 CLI 프로세스가 아직 종료되지 않아 현재 단계를 보류했습니다. 해당 프로세스가 종료된 뒤 \'계속\'을 누르면 같은 단계부터 다시 시도합니다.';
@@ -284,7 +345,7 @@ test('stopping an alternative CLI cancels its request and cleans the session wor
   assert.equal(fs.existsSync(dir), false);
 });
 
-test('the bridge pins the active CLI and keeps a paused session only if it can resume safely', { timeout: 5000 }, async (t) => {
+test('the bridge pins the active CLI and keeps a paused session only if it can resume safely', { timeout: 15000 }, async (t) => {
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
   const env = { ...process.env };

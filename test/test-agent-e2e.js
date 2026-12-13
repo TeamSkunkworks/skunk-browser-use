@@ -1,7 +1,9 @@
-import { test } from 'node:test';
+import { after, before, describe, test } from 'node:test';
 import assert from 'assert';
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
 import os from 'node:os';
+import path from 'node:path';
 import { PAUSE_ABORT_REASON } from '../bridge/agent-process.js';
 import { codexBackend } from '../bridge/codex-backend.js';
 import { AgySession, shouldReanchor } from '../bridge/agy-session.js';
@@ -9,6 +11,57 @@ import { buildObservation } from '../bridge/agy-client.js';
 import { AgentLoop, describeRunResult, isScheduledRiskAllowed, PAGE_UNCONTROLLABLE, PAGE_UNREADABLE } from '../extension/agent/agent-loop.js';
 import { formatRunResult } from '../extension/mcp-panel.js';
 import { createSecretVault } from '../extension/secret-values.js';
+
+const SYSTEM_TMPDIR = os.tmpdir();
+const WINDOWS_PS_LOCK_FILE = path.join(SYSTEM_TMPDIR, 'agy-win-ps-test.lock');
+
+function isLockOwnerAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
+async function acquireWindowsPsLock() {
+  if (process.platform !== 'win32') return () => {};
+  let released = false;
+  while (true) {
+    try {
+      fs.writeFileSync(WINDOWS_PS_LOCK_FILE, String(process.pid), { flag: 'wx' });
+      break;
+    } catch (err) {
+      if (err?.code !== 'EEXIST') throw err;
+      try {
+        const owner = Number(fs.readFileSync(WINDOWS_PS_LOCK_FILE, 'utf8').trim());
+        if (owner && !isLockOwnerAlive(owner)) {
+          fs.rmSync(WINDOWS_PS_LOCK_FILE, { force: true });
+          continue;
+        }
+        const stat = fs.statSync(WINDOWS_PS_LOCK_FILE);
+        if (Date.now() - stat.mtimeMs > 180000) {
+          fs.rmSync(WINDOWS_PS_LOCK_FILE, { force: true });
+          continue;
+        }
+      } catch {}
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+  }
+  const release = () => {
+    if (released) return;
+    released = true;
+    process.off('exit', release);
+    try {
+      if (Number(fs.readFileSync(WINDOWS_PS_LOCK_FILE, 'utf8').trim()) === process.pid) {
+        fs.rmSync(WINDOWS_PS_LOCK_FILE, { force: true });
+      }
+    } catch {}
+  };
+  process.once('exit', release);
+  return release;
+}
 
 
 // Mock CDP Controller to track attach/detach lifecycle and actions
@@ -2278,7 +2331,18 @@ test('Scenarios 29-30 & Budget: token budget enforces limits while preserving do
   console.log('OK Scenario 29-30 passed: done survives the token budget and other actions stop');
 });
 
-test('CLI token budget distinguishes absent, partial, and zero usage on successful turns', { timeout: 10_000 }, async () => {
+describe('Codex CLI token budget', () => {
+  let releaseWindowsPsLock = () => {};
+
+  before(async () => {
+    releaseWindowsPsLock = await acquireWindowsPsLock();
+  });
+
+  after(() => {
+    releaseWindowsPsLock();
+  });
+
+test('CLI token budget distinguishes absent, partial, and zero usage on successful turns', { timeout: 30_000 }, async () => {
   for (const [usage, isScheduled, done, expectedWarning] of [
     [undefined, true, false, /사용량을 보고하지 않았습니다/],
     [{ input_tokens: 5 }, true, false, /일부만 보고했습니다/],
@@ -2380,7 +2444,7 @@ test('scheduled runs stop when agy reports input and output tokens without think
 });
 
 for (const completedBeforePause of [0, 1]) {
-  test(`a resumed Codex turn that exhausts the token budget cannot click (${completedBeforePause} completed before pause)`, { timeout: 10_000 }, async () => {
+  test(`a resumed Codex turn that exhausts the token budget cannot click (${completedBeforePause} completed before pause)`, { timeout: 20_000 }, async () => {
     const url = 'https://store.example.com/items';
     setupMockChrome([{ id: 128, url, title: 'Store' }]);
     const cdp = new MockCdpController();
@@ -2441,6 +2505,7 @@ for (const completedBeforePause of [0, 1]) {
     }
   });
 }
+});
 
 test('History & Scenarios 31-35: navigation history, restricted pages, snapshot retry and resumed runs', async () => {
   console.log('[History] Missing navigation history returns a regular action failure');
