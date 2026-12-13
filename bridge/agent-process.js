@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
-import { killProcessTree } from './agy-client.js';
+import { killProcessTree, killWindowsProcessDescendants } from './agy-client.js';
 import { cleanupError, cliGroupCleanup, spawnCliProcess } from './cli-process-group.js';
 
 const WINDOWS = process.platform === 'win32';
@@ -110,12 +110,31 @@ export function createAgentProcessScope(cli, cwd, backend) {
           throw Object.assign(new Error('Previous CLI process has not exited.'), { code: 'previousProcessPending' });
         }
       }
-      return runAgentProcess(cli, args, { ...options, cwd, backend, pendingExits });
+      const signal = options?.signal ? AbortSignal.any([lifetime.signal, options.signal]) : lifetime.signal;
+      return runAgentProcess(options?.cli || cli, args, {
+        ...options,
+        cwd: options?.cwd ?? cwd,
+        backend,
+        signal,
+        pendingExits,
+      });
     },
     async close(reason) {
       lifetime.abort(reason);
       if (!pendingExits.size) return;
       if (!await waitForProcessExits(pendingExits)) throw cleanupError();
+    },
+    async waitForExits() {
+      const seen = new Set();
+      let failed = null;
+      while (true) {
+        const pending = [...pendingExits].filter((exit) => !seen.has(exit));
+        if (!pending.length) break;
+        for (const exit of pending) seen.add(exit);
+        const results = await Promise.allSettled(pending);
+        if (!failed) failed = results.find((result) => result.status === 'rejected') || null;
+      }
+      if (failed) throw failed.reason;
     },
   };
 }
@@ -123,6 +142,7 @@ export function createAgentProcessScope(cli, cwd, backend) {
 export function runAgentProcess(cli, args, { cwd, backend, signal, input, onLine, keepStdinOpen, timeoutMs, pendingExits } = {}) {
   return new Promise((resolve, reject) => {
     signal?.throwIfAborted();
+    const spawnedAt = Date.now();
     const proc = cli.spawn(args, { cwd, env: childEnvironment(cli.env, backend) });
     let settled = false;
     let stdout = '';
@@ -136,7 +156,11 @@ export function runAgentProcess(cli, args, { cwd, backend, signal, input, onLine
     let rejectExit;
     function reapGroup() {
       if (terminating) return;
-      const cleanup = cliGroupCleanup.stop(proc);
+      const cleanup = cliGroupCleanup.stop(proc) ?? (WINDOWS
+        ? killWindowsProcessDescendants(proc.pid, spawnedAt).then((stopped) => {
+          if (!stopped) throw cleanupError();
+        })
+        : undefined);
       if (!cleanup) return;
       terminating = true;
       termination = cleanup;
@@ -146,11 +170,18 @@ export function runAgentProcess(cli, args, { cwd, backend, signal, input, onLine
       if (terminating) return;
       terminating = true;
       groupExit = cliGroupCleanup.stop(proc);
+      const fallback = async () => {
+        const stopped = await killProcessTree(proc);
+        if (stopped === false) throw cleanupError();
+        if (WINDOWS && !await killWindowsProcessDescendants(proc.pid, spawnedAt)) {
+          throw cleanupError();
+        }
+      };
       termination = groupExit ? groupExit.finally(() => {
         proc.stdin.destroy();
         proc.stdout.destroy();
         proc.stderr.destroy();
-      }) : killProcessTree(proc);
+      }) : fallback();
       termination?.catch((error) => rejectExit?.(error));
     }
     const exit = pendingExits && new Promise((resolveExit, reject) => {
