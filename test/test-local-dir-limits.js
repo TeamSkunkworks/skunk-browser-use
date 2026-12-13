@@ -41,9 +41,9 @@ test('list_dir keeps the count and directories-first order of the first 200 entr
 
 test('already-aborted list_dir throws before stat', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'list-dir-aborted-'));
-  const target = path.join(dir, 'target.txt');
-  fs.writeFileSync(target, 'x');
-  fs.symlinkSync(target, path.join(dir, 'link.txt'));
+  const target = path.join(dir, 'target');
+  fs.mkdirSync(target);
+  fs.symlinkSync(target, path.join(dir, 'link'), process.platform === 'win32' ? 'junction' : undefined);
   const controller = new AbortController();
   controller.abort();
   const original = fs.promises.stat;
@@ -68,13 +68,13 @@ test('list_dir abort does not start stats beyond the in-flight window', async ()
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'list-dir-abort-'));
   const dir = path.join(root, 'links');
   fs.mkdirSync(dir);
-  const target = path.join(root, 'target.txt');
-  fs.writeFileSync(target, 'x');
+  const target = path.join(root, 'target');
+  fs.mkdirSync(target);
   const linkCount = 40;
   const links = new Set();
   for (let index = 0; index < linkCount; index += 1) {
     const link = path.join(dir, `link-${String(index).padStart(2, '0')}`);
-    fs.symlinkSync(target, link);
+    fs.symlinkSync(target, link, process.platform === 'win32' ? 'junction' : undefined);
     links.add(pathKey(link));
   }
   const controller = new AbortController();

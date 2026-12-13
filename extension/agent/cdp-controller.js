@@ -3037,6 +3037,19 @@ export class CdpController {
         job.complete = job.failed || !job.inner?.refBlocksRequired;
       }), commandOptions.deadline);
       if (!result.completed) {
+        let progressed = false;
+        for (const job of ready) {
+          if (job.complete) continue;
+          job.failed = true;
+          job.complete = true;
+          progressed = true;
+        }
+        const remaining = pending.filter((job) => !job.complete);
+        if (progressed && remaining.length && !commandOptions.signal?.aborted) {
+          commandOptions.deadline = Date.now() + FRAME_READ_TIMEOUT_MS;
+          pending = remaining;
+          continue;
+        }
         commandOptions.deadline = Math.min(commandOptions.deadline, Date.now());
         for (const job of jobs) {
           if (job.complete) continue;

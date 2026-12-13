@@ -35,7 +35,7 @@ concurrency:
 
 jobs:
   docs:
-    runs-on: ubuntu-24.04
+    runs-on: free-tier-amd-2
     timeout-minutes: 10
     steps:
       - name: Checkout repository

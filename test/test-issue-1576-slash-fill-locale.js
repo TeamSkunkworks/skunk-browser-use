@@ -172,6 +172,7 @@ function setup() {
     renderAttachmentStrip() {},
     closeTabPicker() {},
     renderShortcutsList() {},
+    renderConfirmationPendingBanner() {},
     refreshHistorySummary() {},
     refreshActiveTab() {},
     resizePromptInput() {},

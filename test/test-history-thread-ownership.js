@@ -7,6 +7,7 @@ import {
   HISTORY_INDEX_VERSION_KEY,
   RunHistoryStore,
 } from '../extension/run-history.js';
+import { resolveConfirmRiskyActions } from '../extension/agent/risky-actions.js';
 
 const source = fs.readFileSync(new URL('../extension/sidepanel.js', import.meta.url), 'utf8');
 const turnStart = source.indexOf('async function executeAgentTurn(');
@@ -90,6 +91,7 @@ async function withPanel(hooks, callback) {
     cdpController: {},
     DEFAULT_EXEC_SCOPE: 'default',
     RISKY_HOST_RULES_KEY: 'riskyHostRules',
+    resolveConfirmRiskyActions,
     normalizeRiskyHostRules: () => [],
     normalizeExecScope: (scope) => scope ?? 'default',
     positiveTokenBudget: noop,
