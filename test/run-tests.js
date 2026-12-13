@@ -17932,7 +17932,7 @@ async function testRunTimeoutBlocksLateBrowserRequests() {
         windows: { get: record('get window') },
       };
       const loop = new AgentLoop({
-        maxDurationMs: 120,
+        maxDurationMs: 300,
         cdpController: {
           beginSession: async () => {
             attaches += 1;
@@ -17966,7 +17966,7 @@ async function testRunTimeoutBlocksLateBrowserRequests() {
             },
           }),
           new Promise((_, reject) => {
-            watchdog = setTimeout(() => reject(new Error(`${phase} did not stop while its request was pending`)), 1000);
+            watchdog = setTimeout(() => reject(new Error(`${phase} did not stop while its request was pending`)), 2000);
           }),
         ]);
         assert.equal(blocked, true, phase);

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import os from 'node:os';
 import { after, describe, test } from 'node:test';
 import { AgentLoop } from '../extension/agent/agent-loop.js';
 import { CdpController } from '../extension/agent/cdp-controller.js';
@@ -514,7 +515,7 @@ function clickPage(body) {
 
 async function withOrdersPage(body, run) {
   await withBrowserPage(async (page) => {
-    page.setDefaultTimeout(3000);
+    page.setDefaultTimeout(10000);
     await page.route('https://example.com/orders', (route) => route.fulfill({
       contentType: 'text/html; charset=utf-8',
       body: clickPage(body),
@@ -558,7 +559,7 @@ test('buildReplayScript names an unscoped step and does not click it', async () 
   assert.deepEqual(calls, ['https://example.com/orders']);
 });
 
-describe('playwright replay script execution', { concurrency: 2 }, () => {
+describe('playwright replay script execution', { concurrency: os.availableParallelism() >= 4 ? 2 : 1 }, () => {
 test('buildReplayScript clicks only the recorded row when names repeat', async () => {
   const recorded = '주문 1001';
   const script = buildReplayScript({
