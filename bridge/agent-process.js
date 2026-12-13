@@ -10,7 +10,7 @@ const OUTPUT_LIMIT = 1024 * 1024;
 const STDERR_LIMIT = 4096;
 
 export const PAUSE_ABORT_REASON = new Error('Browser query paused');
-const EXIT_TIMEOUT_MS = 5_000;
+const EXIT_TIMEOUT_MS = WINDOWS ? 15_000 : 5_000;
 
 const PROCESS_ENV = new Set([
   'PATH', 'PATHEXT', 'HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME',
