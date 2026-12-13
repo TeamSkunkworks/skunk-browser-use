@@ -4542,6 +4542,9 @@ async function handleCreateShortcut() {
   } finally {
     savingShortcut = false;
     syncShortcutFormMode();
+    if (!settingsDrawer.classList.contains('hidden') && !settingsDrawer.contains(document.activeElement)) {
+      btnCreateShortcut?.focus();
+    }
   }
   if (saved) {
     resetShortcutForm();
