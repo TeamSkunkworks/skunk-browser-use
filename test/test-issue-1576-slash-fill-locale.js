@@ -173,6 +173,7 @@ function setup() {
     closeTabPicker() {},
     renderShortcutsList() {},
     renderConfirmationPendingBanner() {},
+    syncShortcutFormMode() {},
     refreshHistorySummary() {},
     refreshActiveTab() {},
     resizePromptInput() {},
