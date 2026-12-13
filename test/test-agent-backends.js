@@ -11,58 +11,7 @@ import { flushDevLog, resetDevLog } from '../bridge/dev-log.js';
 import { findAgentCli, runAgentProcess } from '../bridge/agent-process.js';
 import { validateStructuredAnswer } from '../extension/agent/result-schema.js';
 import { buildQueryActionPayload } from '../extension/bridge-client.js';
-import { isolateTempDir, wsAuth } from './test-helpers.js';
-
-const SYSTEM_TMPDIR = os.tmpdir();
-const WINDOWS_PS_LOCK_FILE = path.join(SYSTEM_TMPDIR, 'agy-win-ps-test.lock');
-
-function isLockOwnerAlive(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return err?.code === 'EPERM';
-  }
-}
-
-async function acquireWindowsPsLock() {
-  if (process.platform !== 'win32') return () => {};
-  let released = false;
-  while (true) {
-    try {
-      fs.writeFileSync(WINDOWS_PS_LOCK_FILE, String(process.pid), { flag: 'wx' });
-      break;
-    } catch (err) {
-      if (err?.code !== 'EEXIST') throw err;
-      try {
-        const owner = Number(fs.readFileSync(WINDOWS_PS_LOCK_FILE, 'utf8').trim());
-        if (owner && !isLockOwnerAlive(owner)) {
-          fs.rmSync(WINDOWS_PS_LOCK_FILE, { force: true });
-          continue;
-        }
-        const stat = fs.statSync(WINDOWS_PS_LOCK_FILE);
-        if (Date.now() - stat.mtimeMs > 180000) {
-          fs.rmSync(WINDOWS_PS_LOCK_FILE, { force: true });
-          continue;
-        }
-      } catch {}
-      await new Promise((resolve) => setTimeout(resolve, 25));
-    }
-  }
-  const release = () => {
-    if (released) return;
-    released = true;
-    process.off('exit', release);
-    try {
-      if (Number(fs.readFileSync(WINDOWS_PS_LOCK_FILE, 'utf8').trim()) === process.pid) {
-        fs.rmSync(WINDOWS_PS_LOCK_FILE, { force: true });
-      }
-    } catch {}
-  };
-  process.once('exit', release);
-  return release;
-}
+import { acquireWindowsPsLock, isolateTempDir, wsAuth } from './test-helpers.js';
 
 let releaseWindowsPsLock = () => {};
 before(async () => {
@@ -407,7 +356,7 @@ test('the bridge pins the active CLI and keeps a paused session only if it can r
     assert.equal(unavailable.installed, true);
     assert.equal(unavailable.loggedIn, false);
     assert.equal(unavailable.reason, 'exited');
-    assert.ok(unavailable.error);
+    assert.match(unavailable.error, /Grok ACP process exited/);
 
     const query = { type: 'query_action', runId: 'r', conversationId: 'c', goal: 'show the page', ...page };
     assert.equal((await reply(ws, { ...query, id: 'q1' })).success, true);

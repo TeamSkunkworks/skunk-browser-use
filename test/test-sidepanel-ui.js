@@ -404,7 +404,7 @@ async function waitForThreadId(page) {
     if (id) return id;
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
-  return null;
+  throw new Error(`Timed out after ${WAIT_MS}ms waiting for thread id`);
 }
 
 async function triggerScheduledRun(page, shortcut) {
@@ -3146,6 +3146,7 @@ run('단축키: 설정에서 저장하면 목록과 슬래시 메뉴에 나타�
     await page.click('#btnCreateShortcut');
     await waitForText(page, '.shortcut-cmd', '/daily');
     assert.strictEqual(await page.inputValue('#schedCmd'), '');
+    assert.strictEqual(await page.evaluate(() => document.activeElement.id), 'btnCreateShortcut');
 
     await page.keyboard.press('Escape');
     assert.strictEqual(await isHidden(page, 'settingsDrawer'), true);

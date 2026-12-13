@@ -1,6 +1,5 @@
 import { after, before, describe, test } from 'node:test';
 import assert from 'assert';
-import { createHash } from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -14,61 +13,11 @@ import { DRIVE_TYPE_UNCONFIRMED_ERROR, POSIX_FS_UNCONFIRMED_ERROR, REMOTE_SHARE_
 import { AgentLoop } from '../extension/agent/agent-loop.js';
 import { BridgeClient } from '../extension/bridge-client.js';
 import { EXEC_SCOPES, IMAGE_ATTACHMENT_SCOPE_MESSAGE, imageAttachmentsAllowed, isWiderScope, localActionsFor, normalizeExecScope } from '../extension/agent/exec-scope.js';
-import { ensureMockAgy, isolateTempDir, wsAuth } from './test-helpers.js';
+import { acquireWindowsPsLock, ensureMockAgy, isolateTempDir, withSecretTokenLock, wsAuth } from './test-helpers.js';
 
-const SYSTEM_TMPDIR = os.tmpdir();
-const WINDOWS_PS_LOCK_FILE = path.join(SYSTEM_TMPDIR, 'agy-win-ps-test.lock');
 const sharedDriveTypeOf = createDriveTypeLookup();
 process.env.AGY_BRIDGE_TOKEN ||= `agy-test-token-${process.pid}`;
 const { armIdleClose, armRunImagesIdle, closeAllSessions, forgetClientRunImages, getAllowedExtensionOrigins, armStandbySession, claimStandbySession, forgetRunImages, rememberRunImages, resetSessionFactory, runImagesFor, sessions, setSessionFactory, startBridge, wss } = await import('../bridge/server.js');
-
-function isLockOwnerAlive(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return err?.code === 'EPERM';
-  }
-}
-
-async function acquireWindowsPsLock() {
-  if (process.platform !== 'win32') return () => {};
-  let released = false;
-  while (true) {
-    try {
-      fs.writeFileSync(WINDOWS_PS_LOCK_FILE, String(process.pid), { flag: 'wx' });
-      break;
-    } catch (err) {
-      if (err?.code !== 'EEXIST') throw err;
-      try {
-        const owner = Number(fs.readFileSync(WINDOWS_PS_LOCK_FILE, 'utf8').trim());
-        if (owner && !isLockOwnerAlive(owner)) {
-          fs.rmSync(WINDOWS_PS_LOCK_FILE, { force: true });
-          continue;
-        }
-        const stat = fs.statSync(WINDOWS_PS_LOCK_FILE);
-        if (Date.now() - stat.mtimeMs > 180000) {
-          fs.rmSync(WINDOWS_PS_LOCK_FILE, { force: true });
-          continue;
-        }
-      } catch {}
-      await new Promise((resolve) => setTimeout(resolve, 25));
-    }
-  }
-  const release = () => {
-    if (released) return;
-    released = true;
-    process.off('exit', release);
-    try {
-      if (Number(fs.readFileSync(WINDOWS_PS_LOCK_FILE, 'utf8').trim()) === process.pid) {
-        fs.rmSync(WINDOWS_PS_LOCK_FILE, { force: true });
-      }
-    } catch {}
-  };
-  process.once('exit', release);
-  return release;
-}
 
 let releaseWindowsPsLock = () => {};
 before(async () => {
@@ -88,35 +37,6 @@ async function mapLimit(items, limit, fn) {
     }
   }));
   return results;
-}
-
-async function withSecretTokenLock(tokenFile, fn) {
-  const normalized = process.platform === 'win32' ? path.resolve(tokenFile).toLowerCase() : path.resolve(tokenFile);
-  const lockKey = createHash('sha256').update(normalized).digest('hex').slice(0, 16);
-  const lockDir = path.join(SYSTEM_TMPDIR, `agy-secret-token-lock-${lockKey}`);
-  const deadline = Date.now() + 30000;
-  while (true) {
-    try {
-      fs.mkdirSync(lockDir);
-      break;
-    } catch (err) {
-      if (err?.code !== 'EEXIST') throw err;
-      try {
-        const stat = fs.statSync(lockDir);
-        if (Date.now() - stat.mtimeMs > 30000) {
-          fs.rmSync(lockDir, { recursive: true, force: true });
-          continue;
-        }
-      } catch {}
-      if (Date.now() >= deadline) throw new Error(`Timed out waiting for lock ${lockDir}`);
-      await new Promise((resolve) => setTimeout(resolve, 25));
-    }
-  }
-  try {
-    return await fn();
-  } finally {
-    fs.rmSync(lockDir, { recursive: true, force: true });
-  }
 }
 
 describe('shell local action isolation', { concurrency: 1 }, () => {

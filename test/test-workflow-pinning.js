@@ -27,10 +27,18 @@ function findRemoteDownloads(lines) {
   return lines.flatMap(({ location, text }) => (REMOTE_DOWNLOAD.test(text) ? [`${location}: ${text.trim()}`] : []));
 }
 
-function findNonHostedRunners(lines) {
+const ALLOWED_RUNNERS = new Set([
+  'ubuntu-latest',
+  'free-tier-amd-2',
+  '[self-hosted, Windows, X64]',
+]);
+
+function findDisallowedRunners(lines) {
   return lines.flatMap(({ location, text }) => {
-    const match = text.match(/^\s*(?:runs-on|"runs-on"|'runs-on')\s*:\s*(.*)$/);
-    if (!match || /^(?:ubuntu|windows|macos)-(?:latest|\d+(?:\.\d+)?)\s*(?:#.*)?$/.test(match[1])) return [];
+    const match = text.match(/^\s*(?:runs-on|"runs-on"|'runs-on')\s*:\s*([^#]+?)\s*(?:#.*)?$/);
+    if (!match) return [];
+    const runner = match[1].trim();
+    if (ALLOWED_RUNNERS.has(runner)) return [];
     return [`${location}: ${text.trim()}`];
   });
 }
@@ -49,14 +57,21 @@ test('workflows do not download remote files with curl, wget or PowerShell', () 
   assert.deepStrictEqual(violations, [], 'remote downloads are not allowed in workflows; use pinned tooling instead');
 });
 
-test('runner guard detects quoted and unquoted self-hosted labels', () => {
+test('workflows only use allowed runners', () => {
+  const violations = workflowFiles().flatMap((file) => findDisallowedRunners(linesOf(file)));
+  assert.deepStrictEqual(violations, [], 'workflows must only use allowlisted runners');
+});
+
+test('runner guard detects disallowed runner labels', () => {
   const lines = [
     'runs-on: [self-hosted, free-tier-amd-2]',
     '"runs-on": self-hosted',
-    "'runs-on': self-hosted",
-    'runs-on: ubuntu-24.04',
+    "'runs-on': free-tier-amd-22",
+    'runs-on: ubuntu-latest',
+    'runs-on: free-tier-amd-2',
+    'runs-on: [self-hosted, Windows, X64]',
   ].map((text, index) => ({ location: `sample.yml:${index + 1}`, text }));
-  assert.deepStrictEqual(findNonHostedRunners(lines), lines.slice(0, 3).map(({ location, text }) => `${location}: ${text}`));
+  assert.deepStrictEqual(findDisallowedRunners(lines), lines.slice(0, 3).map(({ location, text }) => `${location}: ${text}`));
 });
 
 test('remote download guard reports curl and PowerShell downloaders', () => {

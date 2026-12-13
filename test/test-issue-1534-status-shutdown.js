@@ -11,57 +11,7 @@ import test, { after, before, describe } from 'node:test';
 import { closeAgentStatusChecks, getAgentStatus, isAgentStatusShuttingDown } from '../bridge/agent-backends.js';
 import { createAgentProcessScope } from '../bridge/agent-process.js';
 import { cliGroupCleanup } from '../bridge/cli-process-group.js';
-
-const SYSTEM_TMPDIR = os.tmpdir();
-const WINDOWS_PS_LOCK_FILE = path.join(SYSTEM_TMPDIR, 'agy-win-ps-test.lock');
-
-function isLockOwnerAlive(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return err?.code === 'EPERM';
-  }
-}
-
-async function acquireWindowsPsLock() {
-  if (process.platform !== 'win32') return () => {};
-  let released = false;
-  while (true) {
-    try {
-      fs.writeFileSync(WINDOWS_PS_LOCK_FILE, String(process.pid), { flag: 'wx' });
-      break;
-    } catch (err) {
-      if (err?.code !== 'EEXIST') throw err;
-      try {
-        const owner = Number(fs.readFileSync(WINDOWS_PS_LOCK_FILE, 'utf8').trim());
-        if (owner && !isLockOwnerAlive(owner)) {
-          fs.rmSync(WINDOWS_PS_LOCK_FILE, { force: true });
-          continue;
-        }
-        const stat = fs.statSync(WINDOWS_PS_LOCK_FILE);
-        if (Date.now() - stat.mtimeMs > 180000) {
-          fs.rmSync(WINDOWS_PS_LOCK_FILE, { force: true });
-          continue;
-        }
-      } catch {}
-      await new Promise((resolve) => setTimeout(resolve, 25));
-    }
-  }
-  const release = () => {
-    if (released) return;
-    released = true;
-    process.off('exit', release);
-    try {
-      if (Number(fs.readFileSync(WINDOWS_PS_LOCK_FILE, 'utf8').trim()) === process.pid) {
-        fs.rmSync(WINDOWS_PS_LOCK_FILE, { force: true });
-      }
-    } catch {}
-  };
-  process.once('exit', release);
-  return release;
-}
+import { acquireWindowsPsLock } from './test-helpers.js';
 
 let releaseWindowsPsLock = () => {};
 before(async () => {

@@ -482,16 +482,22 @@ let sharedBrowserPromise;
 
 async function getSharedBrowser() {
   if (!sharedBrowserPromise) {
-    sharedBrowserPromise = import('playwright').then(({ chromium }) => chromium.launch({ headless: true }));
+    sharedBrowserPromise = import('playwright')
+      .then(({ chromium }) => chromium.launch({ headless: true }))
+      .catch((err) => {
+        sharedBrowserPromise = null;
+        throw err;
+      });
   }
   return sharedBrowserPromise;
 }
 
 after(async () => {
-  if (!sharedBrowserPromise) return;
-  const browser = await sharedBrowserPromise;
+  const pending = sharedBrowserPromise;
   sharedBrowserPromise = null;
-  await browser.close();
+  if (!pending) return;
+  const browser = await pending.catch(() => null);
+  if (browser) await browser.close().catch(() => {});
 });
 
 async function withBrowserPage(run) {
