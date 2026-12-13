@@ -1,4 +1,5 @@
 import { createAgentProcessScope, runAgentProcess } from './agent-process.js';
+import { createReasoningBuffer } from './cli-output-limits.js';
 
 const AUTH_FAILURE = /\b(?:not logged in|please (?:run )?\/?login|authentication (?:failed|required)|invalid api key|failed to authenticate|unauthorized|oauth token (?:has )?expired)\b/i;
 const MISSING_SESSION = /no (?:saved )?(?:conversation|session) found|(?:conversation|session) not found/i;
@@ -117,7 +118,7 @@ function createTransport({ cli, cwd, model, effort }) {
         promptAccepted = true;
         onPromptAccepted?.();
       };
-      const reasoning = [];
+      const reasoning = createReasoningBuffer();
       const { code, stderr } = await processScope.run(args, {
         signal: requestSignal, input,
         onLine(line) {
@@ -191,7 +192,7 @@ function createTransport({ cli, cwd, model, effort }) {
         text: typeof result.result === 'string' ? result.result : '',
         structuredOutput: result.structured_output && typeof result.structured_output === 'object' ? result.structured_output : undefined,
         usage,
-        reasoning: reasoning.join('\n') || undefined,
+        reasoning: reasoning.flush() || undefined,
       };
     },
     close() {

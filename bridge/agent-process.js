@@ -1,9 +1,9 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createInterface } from 'node:readline';
 import { killProcessTree, killWindowsProcessDescendants } from './agy-client.js';
 import { cleanupError, cliGroupCleanup, spawnCliProcess } from './cli-process-group.js';
+import { createBoundedLineReader, STREAM_LINE_LIMIT } from './cli-output-limits.js';
 
 const WINDOWS = process.platform === 'win32';
 const OUTPUT_LIMIT = 1024 * 1024;
@@ -139,7 +139,7 @@ export function createAgentProcessScope(cli, cwd, backend) {
   };
 }
 
-export function runAgentProcess(cli, args, { cwd, backend, signal, input, onLine, keepStdinOpen, timeoutMs, pendingExits } = {}) {
+export function runAgentProcess(cli, args, { cwd, backend, signal, input, onLine, keepStdinOpen, timeoutMs, pendingExits, maxLineLength = STREAM_LINE_LIMIT } = {}) {
   return new Promise((resolve, reject) => {
     signal?.throwIfAborted();
     const spawnedAt = Date.now();
@@ -147,7 +147,6 @@ export function runAgentProcess(cli, args, { cwd, backend, signal, input, onLine
     let settled = false;
     let stdout = '';
     let stderr = '';
-    let lines;
     let stdinError;
     let pausing = false;
     let terminating = false;
@@ -200,7 +199,6 @@ export function runAgentProcess(cli, args, { cwd, backend, signal, input, onLine
       settled = true;
       clearTimeout(timer);
       signal?.removeEventListener('abort', abort);
-      lines?.close();
       if (error) {
         if (!closed) stop();
         if (groupExit) termination.then(() => reject(error), reject);
@@ -240,10 +238,21 @@ export function runAgentProcess(cli, args, { cwd, backend, signal, input, onLine
       stderr = (stderr + text).slice(-STDERR_LIMIT);
     });
     if (onLine) {
-      lines = createInterface({ input: proc.stdout, crlfDelay: Infinity });
-      lines.on('line', (line) => {
-        if (settled) return;
-        try { onLine(line, proc.stdin); } catch (err) { finish(err); }
+      const lineReader = createBoundedLineReader({
+        maxLineLength,
+        onLine(line) {
+          if (settled) return;
+          try { onLine(line, proc.stdin); } catch (err) { finish(err); }
+        },
+        onLimitExceeded() {
+          finish(Object.assign(new Error('CLI stream record exceeded the line limit'), { code: 'lineLimitExceeded' }));
+        },
+      });
+      proc.stdout.on('data', (chunk) => {
+        if (!settled) lineReader.push(chunk);
+      });
+      proc.stdout.on('end', () => {
+        if (!settled) lineReader.end();
       });
     } else {
       proc.stdout.setEncoding('utf8').on('data', (text) => {
