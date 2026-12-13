@@ -92,4 +92,6 @@ test('통합 테스트는 하한 실행 파일을 해석하고 열린 브라우�
   assert.match(integration, /resolveChromium125Executable\(process\.env\)/);
   assert.match(integration, /expectedChromiumMajor/);
   assert.match(integration, /assertChromiumVersion\(version, options\.expectedChromiumMajor\)/);
+  assert.match(integration, /const version = context\.browser\(\)\?\.version\(\) \|\| '';/);
+  assert.doesNotMatch(integration, /\.browser\(\)\?\.version\s*\|\|/);
 });

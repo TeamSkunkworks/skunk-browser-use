@@ -6920,7 +6920,7 @@ async function withExtensionController(initialPath, scenario, options = {}) {
       ],
     });
     if (options.expectedChromiumMajor) {
-      const version = context.browser()?.version || '';
+      const version = context.browser()?.version() || '';
       assertChromiumVersion(version, options.expectedChromiumMajor);
       console.log(`Chromium ${options.expectedChromiumMajor} 실행 브라우저 버전: ${version}`);
     }
