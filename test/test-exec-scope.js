@@ -152,7 +152,7 @@ test('aborting a shell after its parent exits rejects without waiting for inheri
 
 test('shell timeout flushes incomplete UTF-8 output', async () => {
   const script = "process.stdout.write(Buffer.from([0xe2,0x82]));setTimeout(()=>{},10000)";
-  const result = await runLocalAction({ action: 'shell', command: nodeCommand(script), timeoutMs: 1000 }, { scope: 'full' });
+  const result = await runLocalAction({ action: 'shell', command: nodeCommand(script), timeoutMs: 3000 }, { scope: 'full' });
   assert.match(result, /stdout:\n�/);
 });
 
