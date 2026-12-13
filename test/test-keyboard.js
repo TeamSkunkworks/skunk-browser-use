@@ -1,8 +1,27 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { after, before, describe, test } from 'node:test';
 import { chromium } from 'playwright';
 import { dispatchKeyPress, keyDescriptor } from '../extension/agent/cdp-controller.js';
 
+let browser;
+before(async () => {
+  browser = await chromium.launch({ headless: true });
+});
+after(async () => {
+  await browser?.close();
+});
+
+async function withPage(scenario) {
+  const context = await browser.newContext();
+  try {
+    const page = await context.newPage();
+    await scenario(page);
+  } finally {
+    await context.close();
+  }
+}
+
+describe('keyboard', { concurrency: true }, () => {
 test('Shift changes shortcut keys without enabling text input', () => {
   for (let shortcut = 0; shortcut < 8; shortcut++) {
     for (const [raw, shifted, code, vk] of [
@@ -38,9 +57,7 @@ test('Shift changes shortcut keys without enabling text input', () => {
 });
 
 test('Chromium receives shifted shortcut e.key without inserting text', async () => {
-  const browser = await chromium.launch({ headless: true });
-  try {
-    const page = await browser.newPage();
+  await withPage(async (page) => {
     await page.setContent('<input id="editor">');
     await page.evaluate(() => {
       window.keyEvents = [];
@@ -76,15 +93,11 @@ test('Chromium receives shifted shortcut e.key without inserting text', async ()
         assert.equal(await page.locator('#editor').inputValue(), shortcut ? '' : expectedKey);
       }
     }
-  } finally {
-    await browser.close();
-  }
+  });
 });
 
 test('Chromium receives punctuation code and keyCode for Ctrl shortcuts', async () => {
-  const browser = await chromium.launch({ headless: true });
-  try {
-    const page = await browser.newPage();
+  await withPage(async (page) => {
     await page.setContent('<input id="editor">');
     await page.evaluate(() => {
       window.keyEvents = [];
@@ -120,7 +133,6 @@ test('Chromium receives punctuation code and keyCode for Ctrl shortcuts', async 
       }]);
       assert.equal(await page.locator('#editor').inputValue(), '');
     }
-  } finally {
-    await browser.close();
-  }
+  });
+});
 });

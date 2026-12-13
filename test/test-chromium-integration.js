@@ -1,4 +1,5 @@
-import { after, before, test } from 'node:test';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { after, before, describe, test } from 'node:test';
 import assert from 'assert';
 import crypto from 'crypto';
 import fs from 'fs';
@@ -939,6 +940,8 @@ function startServer() {
   return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server)));
 }
 
+const chromeStore = new AsyncLocalStorage();
+
 function installChromeDebuggerShim(session, context = null) {
   const listeners = new Set();
   const rejected = [];
@@ -946,33 +949,8 @@ function installChromeDebuggerShim(session, context = null) {
   const tabCreatedListeners = new Set();
   const tabRemovedListeners = new Set();
   let nextTabId = TAB_ID + 1;
-  const attachSessionEvents = (tabId, targetSession) => {
-    const emit = targetSession.emit.bind(targetSession);
-    targetSession.emit = (method, ...args) => {
-      if (typeof method === 'string' && method.includes('.') && tabs.get(tabId)?.attached) {
-        for (const listener of listeners) listener({ tabId }, method, args[0]);
-      }
-      return emit(method, ...args);
-    };
-  };
-  attachSessionEvents(TAB_ID, session);
-  if (context) {
-    context.on('page', async (popupPage) => {
-      popupPage.on('dialog', () => {});
-      const popupSession = await context.newCDPSession(popupPage).catch(() => null);
-      if (!popupSession) return;
-      const popupTabId = nextTabId++;
-      tabs.set(popupTabId, { id: popupTabId, openerTabId: TAB_ID, session: popupSession, attached: false, page: popupPage });
-      attachSessionEvents(popupTabId, popupSession);
-      popupPage.on('close', () => {
-        tabs.delete(popupTabId);
-        for (const listener of tabRemovedListeners) listener(popupTabId);
-      });
-      for (const listener of tabCreatedListeners) listener({ id: popupTabId, openerTabId: TAB_ID });
-    });
-  }
   const runtime = { lastError: undefined };
-  globalThis.chrome = {
+  const chromeObj = {
     runtime,
     tabs: {
       query: async () => [...tabs.values()].map(({ id, openerTabId }) => ({ id, openerTabId })),
@@ -1010,12 +988,12 @@ function installChromeDebuggerShim(session, context = null) {
           return;
         }
         entry.session.send(method, params).then(
-          (result) => callback(result),
+          (result) => chromeStore.run(chromeObj, () => callback(result)),
           (error) => {
             rejected.push({ method, params, message: error.message });
             runtime.lastError = { message: error.message };
             try {
-              callback();
+              chromeStore.run(chromeObj, () => callback());
             } finally {
               runtime.lastError = undefined;
             }
@@ -1029,7 +1007,34 @@ function installChromeDebuggerShim(session, context = null) {
       onDetach: { addListener() {}, removeListener() {} },
     },
   };
-  return rejected;
+  const attachSessionEvents = (tabId, targetSession) => {
+    const emit = targetSession.emit.bind(targetSession);
+    targetSession.emit = (method, ...args) => {
+      if (typeof method === 'string' && method.includes('.') && tabs.get(tabId)?.attached) {
+        chromeStore.run(chromeObj, () => {
+          for (const listener of listeners) listener({ tabId }, method, args[0]);
+        });
+      }
+      return emit(method, ...args);
+    };
+  };
+  attachSessionEvents(TAB_ID, session);
+  if (context) {
+    context.on('page', (popupPage) => chromeStore.run(chromeObj, async () => {
+      popupPage.on('dialog', () => {});
+      const popupSession = await context.newCDPSession(popupPage).catch(() => null);
+      if (!popupSession) return;
+      const popupTabId = nextTabId++;
+      tabs.set(popupTabId, { id: popupTabId, openerTabId: TAB_ID, session: popupSession, attached: false, page: popupPage });
+      attachSessionEvents(popupTabId, popupSession);
+      popupPage.on('close', () => chromeStore.run(chromeObj, () => {
+        tabs.delete(popupTabId);
+        for (const listener of tabRemovedListeners) listener(popupTabId);
+      }));
+      for (const listener of tabCreatedListeners) listener({ id: popupTabId, openerTabId: TAB_ID });
+    }));
+  }
+  return { chrome: chromeObj, rejected };
 }
 
 async function waitUntil(predicate, message) {
@@ -1040,11 +1045,36 @@ async function waitUntil(predicate, message) {
   }
 }
 
+const INTEGRATION_CONCURRENCY = os.availableParallelism() >= 4 ? 2 : 1;
+
 let server;
 let base;
 let browser;
+let originalChrome;
 
 before(async () => {
+  originalChrome = globalThis.chrome;
+  globalThis.chrome = new Proxy({}, {
+    get(_target, prop) {
+      return chromeStore.getStore()?.[prop];
+    },
+    set(_target, prop, value) {
+      const store = chromeStore.getStore();
+      if (!store) return false;
+      store[prop] = value;
+      return true;
+    },
+    has(_target, prop) {
+      return prop in (chromeStore.getStore() || {});
+    },
+    ownKeys() {
+      return Reflect.ownKeys(chromeStore.getStore() || {});
+    },
+    getOwnPropertyDescriptor(_target, prop) {
+      const store = chromeStore.getStore();
+      return store ? Reflect.getOwnPropertyDescriptor(store, prop) : undefined;
+    },
+  });
   server = await startServer();
   base = `http://127.0.0.1:${server.address().port}`;
   browser = await chromium.launch({ headless: true, args: ['--enable-features=WebMCP'] });
@@ -1054,6 +1084,7 @@ after(async () => {
   try {
     await browser?.close();
   } finally {
+    globalThis.chrome = originalChrome;
     server?.closeAllConnections();
     server?.close();
   }
@@ -1061,25 +1092,40 @@ after(async () => {
 
 async function withController(path, scenario, contextOptions) {
   const context = await browser.newContext(contextOptions);
-  const page = await context.newPage();
-  page.on('dialog', () => {});
-  const session = await context.newCDPSession(page);
-  installChromeDebuggerShim(session, context);
-  const ctl = new CdpController();
-  ctl.commandTimeoutMs = COMMAND_TIMEOUT_MS;
   try {
-    await ctl.beginSession(TAB_ID);
-    await page.goto(base + path);
-    await scenario({ page, ctl, session });
+    const page = await context.newPage();
+    page.on('dialog', () => {});
+    const session = await context.newCDPSession(page);
+    const { chrome: chromeShim } = installChromeDebuggerShim(session, context);
+    await chromeStore.run(chromeShim, async () => {
+      const ctl = new CdpController();
+      ctl.commandTimeoutMs = COMMAND_TIMEOUT_MS;
+      try {
+        await ctl.beginSession(TAB_ID);
+        await page.goto(base + path);
+        await scenario({ page, ctl, session });
+      } finally {
+        await ctl.endSession().catch(() => {});
+      }
+    });
   } finally {
-    await ctl.endSession().catch(() => {});
-    await context.close();
+    await context.close().catch(() => {});
   }
 }
 
+const parallelTests = [];
+const serialTests = [];
+
+const SERIAL_REQUIRED = /timeoutMs:\s*(?:[1-5]\d\d|\d{1,2})\b|withExtensionController|assertDebuggerAccess|assertPdfViewerObservation/;
+
 function run(name, scenario) {
   if (process.env.TEST_NAME_FILTER && !new RegExp(process.env.TEST_NAME_FILTER).test(name)) return;
-  return test(name, scenario);
+  (SERIAL_REQUIRED.test(String(scenario)) ? serialTests : parallelTests).push({ name, scenario });
+}
+
+function runSerial(name, scenario) {
+  if (process.env.TEST_NAME_FILTER && !new RegExp(process.env.TEST_NAME_FILTER).test(name)) return;
+  serialTests.push({ name, scenario });
 }
 
 async function assertDebuggerAccess(httpUrl) {
@@ -1100,27 +1146,36 @@ async function assertDebuggerAccess(httpUrl) {
     if (!worker) worker = await context.waitForEvent('serviceworker', { timeout: 15000 });
     const probe = async (url) => {
       const tab = await chrome.tabs.create({ url, active: false });
-      await new Promise((resolve) => {
-        let settled = false;
-        const finish = () => {
-          if (settled) return;
-          settled = true;
-          try { chrome.tabs.onUpdated.removeListener(onUpdated); } catch {}
-          resolve();
-        };
-        const onUpdated = (tabId, info) => {
-          if (tabId === tab.id && info.status === 'complete') finish();
-        };
-        chrome.tabs.onUpdated.addListener(onUpdated);
-        setTimeout(finish, 5000);
-      });
-      const current = await chrome.tabs.get(tab.id);
       try {
-        await chrome.debugger.attach({ tabId: tab.id }, '1.3');
-        try { await chrome.debugger.detach({ tabId: tab.id }); } catch {}
-        return { ok: true, message: '', url: current.url || url };
-      } catch (error) {
-        return { ok: false, message: String(error && error.message ? error.message : error), url: current.url || url };
+        await new Promise((resolve) => {
+          let settled = false;
+          let timer;
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            try { chrome.tabs.onUpdated.removeListener(onUpdated); } catch {}
+            resolve();
+          };
+          const onUpdated = (tabId, info) => {
+            if (tabId === tab.id && info.status === 'complete') finish();
+          };
+          chrome.tabs.onUpdated.addListener(onUpdated);
+          chrome.tabs.get(tab.id).then((current) => {
+            if (current?.status === 'complete') finish();
+          }).catch(() => {});
+          timer = setTimeout(finish, 5000);
+        });
+        const current = await chrome.tabs.get(tab.id);
+        try {
+          await chrome.debugger.attach({ tabId: tab.id }, '1.3');
+          try { await chrome.debugger.detach({ tabId: tab.id }); } catch {}
+          return { ok: true, message: '', url: current.url || url };
+        } catch (error) {
+          return { ok: false, message: String(error && error.message ? error.message : error), url: current.url || url };
+        }
+      } finally {
+        await chrome.tabs.remove(tab.id).catch(() => {});
       }
     };
     const open = await worker.evaluate(probe, httpUrl);
@@ -1220,9 +1275,11 @@ async function assertPdfViewerObservation(pdfUrl) {
       const tab = await chrome.tabs.create({ url, active: true });
       await new Promise((resolve) => {
         let settled = false;
+        let timer;
         const finish = () => {
           if (settled) return;
           settled = true;
+          clearTimeout(timer);
           try { chrome.tabs.onUpdated.removeListener(onUpdated); } catch {}
           resolve();
         };
@@ -1233,7 +1290,7 @@ async function assertPdfViewerObservation(pdfUrl) {
         chrome.tabs.get(tab.id).then((current) => {
           if (current?.status === 'complete') finish();
         }).catch(() => {});
-        setTimeout(finish, 5000);
+        timer = setTimeout(finish, 5000);
       });
       const ctl = new CdpController();
       try {
@@ -1594,7 +1651,7 @@ for (const [event, action, variant] of [
     }));
 }
 
-run('MCP blocks a delayed document redirect to a disallowed host', () =>
+runSerial('MCP blocks a delayed document redirect to a disallowed host', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await page.setContent('<a id="link" href="/mcp-delayed-redirect">Continue</a>');
     const snapshot = await ctl.takeSnapshot(TAB_ID);
@@ -1605,7 +1662,7 @@ run('MCP blocks a delayed document redirect to a disallowed host', () =>
     assert.match(request.failure()?.errorText, /ERR_BLOCKED_BY_CLIENT/);
   }));
 
-run('MCP blocks popup targets and stopImmediatePropagation popup bypasses before reaching disallowed redirects', () =>
+runSerial('MCP blocks popup targets and stopImmediatePropagation popup bypasses before reaching disallowed redirects', () =>
   withController('/quiet', async ({ page, ctl }) => {
     const outsideRequests = [];
     page.context().on('request', (request) => {
@@ -2621,7 +2678,7 @@ run('표의 행과 빈 셀 위치가 관찰과 read에 보존된다', () =>
   }),
 );
 
-run(`waitForSettle: 정적 페이지는 ${SETTLE_BUDGET_MS}ms 안에 안정화된다`, () =>
+runSerial(`waitForSettle: 정적 페이지는 ${SETTLE_BUDGET_MS}ms 안에 안정화된다`, () =>
   withController('/quiet', async ({ ctl }) => {
     const started = Date.now();
     await ctl.waitForSettle(TAB_ID);
@@ -2672,7 +2729,7 @@ for (const visibility of ['visible', 'hidden']) {
   }
 }
 
-run('백그라운드 탭: waitForSettle이 DOM 변화 뒤 조용해지면 반환하고 감시자를 남기지 않는다', () =>
+runSerial('백그라운드 탭: waitForSettle이 DOM 변화 뒤 조용해지면 반환하고 감시자를 남기지 않는다', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await setDocumentVisibility(page, 'hidden');
     const started = Date.now();
@@ -2687,7 +2744,7 @@ run('백그라운드 탭: waitForSettle이 DOM 변화 뒤 조용해지면 반환
   }),
 );
 
-run('백그라운드 탭: 주기적 DOM 변화가 있어도 반복 한도 뒤 안정화된다', () =>
+runSerial('백그라운드 탭: 주기적 DOM 변화가 있어도 반복 한도 뒤 안정화된다', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await setDocumentVisibility(page, 'hidden');
     await page.evaluate(() => {
@@ -2856,7 +2913,7 @@ run('ref 기반 click·type이 blur 대화상자를 만나도 명령 시간 초�
   }),
 );
 
-run('window.open 팝업의 alert가 열려도 부모 evaluate가 시간 초과 없이 대화상자 오류로 끝나고 dialog 액션으로 닫힌다', () =>
+runSerial('window.open 팝업의 alert가 열려도 부모 evaluate가 시간 초과 없이 대화상자 오류로 끝나고 dialog 액션으로 닫힌다', () =>
   withController('/popup-dialog-opener', async ({ page, ctl }) => {
     await page.evaluate(() => { window.open('/popup', 'pay', 'width=420,height=320'); });
     await waitUntil(() => Boolean(ctl.pendingDialog), '팝업 대화상자가 열리지 않음');
@@ -6434,7 +6491,7 @@ for (const [label, path] of [
   ['롱폴링 루프가', '/longpoll'],
   ['주기적 DOM 변화(ticker)가', '/ticker'],
 ]) {
-  run(`waitForSettle: ${label} 있어도 ${SETTLE_BUDGET_MS}ms 안에 반환한다`, () =>
+  runSerial(`waitForSettle: ${label} 있어도 ${SETTLE_BUDGET_MS}ms 안에 반환한다`, () =>
     withController(path, async ({ page, ctl }) => {
       await page.waitForTimeout(300);
       for (let i = 0; i < SETTLE_RUNS; i++) {
@@ -6447,7 +6504,7 @@ for (const [label, path] of [
   );
 }
 
-run('waitForSettle: 장기 요청·주기적 DOM 변화 속에서도 클릭으로 시작된 요청은 기다린다', () =>
+runSerial('waitForSettle: 장기 요청·주기적 DOM 변화 속에서도 클릭으로 시작된 요청은 기다린다', () =>
   withController('/busy', async ({ page, ctl }) => {
     await page.waitForTimeout(300);
     const box = await page.locator('#b').boundingBox();
@@ -6462,7 +6519,7 @@ run('waitForSettle: 장기 요청·주기적 DOM 변화 속에서도 클릭으�
   }),
 );
 
-run('waitForSettle: 주기적 DOM 변화가 있어도 클릭 뒤 새로 붙는 요소는 기다린다', () =>
+runSerial('waitForSettle: 주기적 DOM 변화가 있어도 클릭 뒤 새로 붙는 요소는 기다린다', () =>
   withController('/delayed', async ({ page, ctl }) => {
     await page.waitForTimeout(300);
     const box = await page.locator('#b').boundingBox();
@@ -6487,7 +6544,7 @@ run('scroll: scroll-behavior smooth 페이지에서도 스크롤 직후 스냅�
   }),
 );
 
-run('앵커 클릭: smooth 스크롤이 끝날 때까지 waitForSettle이 기다리고 목적지에 도달한다', () =>
+runSerial('앵커 클릭: smooth 스크롤이 끝날 때까지 waitForSettle이 기다리고 목적지에 도달한다', () =>
   withController('/smooth-scroll', async ({ page, ctl }) => {
     await page.waitForTimeout(300);
     const box = await page.locator('#jump').boundingBox();
@@ -6545,7 +6602,7 @@ run('console: 미처리 예외는 "Uncaught"가 아니라 실제 메시지를 �
     await page.evaluate(() => {
       setTimeout(() => { throw 'plain string thrown'; }, 0);
     });
-    await page.waitForTimeout(300);
+    await waitUntil(() => ctl.consoleLogs.length >= 2, '미처리 예외 2건이 기록되지 않음');
     const texts = ctl.consoleLogs.map((row) => row.text);
     assert.ok(texts.some((text) => text.startsWith('Error: uncaught thing')), JSON.stringify(ctl.consoleLogs));
     assert.ok(texts.includes('plain string thrown'), JSON.stringify(ctl.consoleLogs));
@@ -6768,7 +6825,7 @@ run('console: 메인 세션에서 늦게 도착한 이전 문서의 콘솔 로�
   }),
 );
 
-run('console: 메인 프레임 이동 뒤 이전 OOPIF의 콘솔 로그와 예외를 버린다', async () => {
+runSerial('console: 메인 프레임 이동 뒤 이전 OOPIF의 콘솔 로그와 예외를 버린다', async () => {
   const extensionPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../extension').replaceAll('\\', '/');
   const userDataDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'agy-oopif-console-'));
   let context;
@@ -6852,7 +6909,10 @@ run('console: 메인 프레임 이동 뒤 이전 OOPIF의 콘솔 로그와 예�
 run('network: 연결에 실패한 요청은 시작 줄에 URL을 남기고 오류 사유로 갱신되며 중복 줄이 생기지 않는다', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await page.evaluate(() => fetch('http://127.0.0.1:1/api/orders').catch(() => {}));
-    await page.waitForTimeout(300);
+    await waitUntil(
+      () => ctl.networkLogs.some((row) => row.url.includes('/api/orders') && row.status === 'net::ERR_UNSAFE_PORT'),
+      '연결 실패 네트워크 로그가 기록되지 않음',
+    );
     assert.deepStrictEqual(ctl.networkLogs.filter((row) => row.url.includes('/api/orders')), [
       { method: 'GET', url: 'http://127.0.0.1:1/api/orders', status: 'net::ERR_UNSAFE_PORT', sourceOrigin: new URL(page.url()).origin },
     ], JSON.stringify(ctl.networkLogs));
@@ -7081,16 +7141,21 @@ run('oopif: 교차 사이트 iframe이 이미지를 반복 로드해도 부모 w
 
 run('beginSession: 브라우저가 거부하는 CDP 명령을 보내지 않는다', async () => {
   const context = await browser.newContext();
-  const page = await context.newPage();
-  const rejected = installChromeDebuggerShim(await context.newCDPSession(page));
-  const ctl = new CdpController();
-  ctl.commandTimeoutMs = COMMAND_TIMEOUT_MS;
   try {
-    await ctl.beginSession(TAB_ID);
-    assert.deepStrictEqual(rejected, [], `거부된 CDP 명령: ${JSON.stringify(rejected)}`);
+    const page = await context.newPage();
+    const { chrome: chromeShim, rejected } = installChromeDebuggerShim(await context.newCDPSession(page));
+    await chromeStore.run(chromeShim, async () => {
+      const ctl = new CdpController();
+      ctl.commandTimeoutMs = COMMAND_TIMEOUT_MS;
+      try {
+        await ctl.beginSession(TAB_ID);
+        assert.deepStrictEqual(rejected, [], `거부된 CDP 명령: ${JSON.stringify(rejected)}`);
+      } finally {
+        await ctl.endSession().catch(() => {});
+      }
+    });
   } finally {
-    await ctl.endSession().catch(() => {});
-    await context.close();
+    await context.close().catch(() => {});
   }
 });
 
@@ -7156,7 +7221,7 @@ run('실행이 끝나면 교차 출처 iframe에 남은 data-agy-ref도 지운�
   }),
 );
 
-run('실행이 끝날 때 멈춘 페이지가 있어도 디버거 분리가 명령 시간 초과까지 기다리지 않는다', () =>
+runSerial('실행이 끝날 때 멈춘 페이지가 있어도 디버거 분리가 명령 시간 초과까지 기다리지 않는다', () =>
   withController('/agent-refs', async ({ page, ctl }) => {
     await ctl.takeSnapshot(TAB_ID, { vision: false });
     await page.evaluate(() => setTimeout(() => { while (true) {} }, 0));
@@ -7177,7 +7242,7 @@ run('다운로드: 클릭으로 받은 파일이 completed로 추적되고 관�
   }),
 );
 
-run('save_pdf: 현재 페이지를 PDF로 저장하고 결과 및 다운로드 목록에 반영된다', () =>
+runSerial('save_pdf: 현재 페이지를 PDF로 저장하고 결과 및 다운로드 목록에 반영된다', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await page.setContent('<h1>Page 1</h1><div style="page-break-before: always">Page 2</div>');
     const downloadClicks = [];
@@ -7358,11 +7423,11 @@ run('drag: toRef 스크롤 뒤에도 ref가 보이면 옮겨진 시작점에서 
   }),
 );
 
-run('drag: 숨김 탭에서 늦은 mouseMoved 응답을 기다리지 않고 마우스 드래그를 완료한다', () =>
+runSerial('drag: 숨김 탭에서 늦은 mouseMoved 응답을 기다리지 않고 마우스 드래그를 완료한다', () =>
   assertDelayedHiddenDrag('/mouse-drag', () => window.__events, 'mouse drag only', 'mouseup'),
 );
 
-run('drag: 숨김 탭에서 늦은 mouseMoved 응답에도 HTML5 drop을 완료한다', () =>
+runSerial('drag: 숨김 탭에서 늦은 mouseMoved 응답에도 HTML5 drop을 완료한다', () =>
   assertDelayedHiddenDrag('/html5-drag', () => document.body.dataset.dropped, 'html5 drag dispatched', 'card'),
 );
 
@@ -10495,3 +10560,15 @@ run('scroll { ref }가 끝에 닿지 않은 안쪽 스크롤러는 그대로 안
     assert.equal(await page.evaluate(() => window.scrollY), 500);
   }),
 );
+
+if (parallelTests.length) {
+  describe('chromium integration', { concurrency: INTEGRATION_CONCURRENCY }, () => {
+    for (const { name, scenario } of parallelTests) test(name, scenario);
+  });
+}
+
+if (serialTests.length) {
+  describe('chromium integration (serial)', { concurrency: 1 }, () => {
+    for (const { name, scenario } of serialTests) test(name, scenario);
+  });
+}

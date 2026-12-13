@@ -1,8 +1,9 @@
-import { after, before, test } from 'node:test';
+import { after, before, describe, test } from 'node:test';
 import assert from 'assert';
 import fs from 'fs';
 import http from 'http';
 import net from 'net';
+import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { chromium } from 'playwright';
@@ -33,6 +34,7 @@ const TARGET_HTML = `<!doctype html><html lang="ko"><head><meta charset="utf-8">
 <body><main><h1 id="headline">안녕하세요</h1><button id="go" type="button">확인</button></main></body></html>`;
 
 function startServer() {
+  const fileCache = new Map();
   const server = http.createServer((req, res) => {
     const { pathname } = new URL(req.url, 'http://localhost');
     if (pathname === '/target') {
@@ -40,27 +42,51 @@ function startServer() {
       res.end(TARGET_HTML);
       return;
     }
-    const filePath = path.resolve(EXTENSION_DIR, `.${decodeURIComponent(pathname)}`);
-    if (!filePath.startsWith(EXTENSION_DIR + path.sep) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+    let cached = fileCache.get(pathname);
+    if (cached === undefined) {
+      const filePath = path.resolve(EXTENSION_DIR, `.${decodeURIComponent(pathname)}`);
+      if (!filePath.startsWith(EXTENSION_DIR + path.sep) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+        cached = null;
+      } else {
+        cached = {
+          contentType: MIME[path.extname(filePath)] || 'application/octet-stream',
+          body: fs.readFileSync(filePath),
+        };
+      }
+      fileCache.set(pathname, cached);
+    }
+    if (!cached) {
       res.writeHead(404);
       res.end();
       return;
     }
-    res.writeHead(200, { 'content-type': MIME[path.extname(filePath)] || 'application/octet-stream' });
-    fs.createReadStream(filePath).pipe(res);
+    res.writeHead(200, { 'content-type': cached.contentType });
+    res.end(cached.body);
   });
   return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server)));
 }
 
-function getFreePort() {
-  return new Promise((resolve, reject) => {
-    const probe = net.createServer();
-    probe.on('error', reject);
-    probe.listen(0, '127.0.0.1', () => {
-      const { port } = probe.address();
-      probe.close(() => resolve(port));
-    });
-  });
+const usedPorts = new Set();
+
+async function getFreePort() {
+  const held = [];
+  try {
+    for (let attempt = 0; attempt < 32; attempt += 1) {
+      const probe = net.createServer();
+      const port = await new Promise((resolve, reject) => {
+        probe.on('error', reject);
+        probe.listen(0, '127.0.0.1', () => resolve(probe.address().port));
+      });
+      held.push(probe);
+      if (!usedPorts.has(port)) {
+        usedPorts.add(port);
+        return port;
+      }
+    }
+    throw new Error('Unable to allocate a unique free port');
+  } finally {
+    await Promise.all(held.map((probe) => new Promise((resolve) => probe.close(resolve))));
+  }
 }
 
 function installChromeStub({ tab, storage, contextGoal }) {
@@ -266,47 +292,63 @@ let server;
 let base;
 let browser;
 
-async function openSidepanel({ storage = {}, bridge = null, bridgePort = null, contextGoal = null, stallToken = false, controlClock = false }, scenario) {
-  const port = bridgePort ?? (await getFreePort());
-  const context = await browser.newContext();
-  const target = await context.newPage();
-  await target.goto(`${base}/target`);
-  const cdp = await context.newCDPSession(target);
+const UI_TEST_CONCURRENCY = os.availableParallelism() >= 4 ? 2 : 1;
 
-  const sidepanel = await context.newPage();
-  if (controlClock) await sidepanel.clock.install();
-  await sidepanel.exposeFunction('__agyCdpSend', (method, params) => cdp.send(method, params));
-  await sidepanel.addInitScript(installChromeStub, {
-    tab: { id: TAB_ID, index: 0, windowId: 1, active: true, url: `${base}/target`, title: '대상 페이지', favIconUrl: '' },
-    contextGoal,
-    storage: {
-      bridgePort: port,
-      bridgeToken: BRIDGE_TOKEN,
-      historyEnabled: true,
-      ...storage,
-    },
-  });
-  if (bridge) {
-    await sidepanel.routeWebSocket(`ws://127.0.0.1:${port}/`, bridge);
-    await sidepanel.route(`http://127.0.0.1:${port}/token`, (route) => {
-      if (stallToken) return;
-      return route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        headers: { 'access-control-allow-origin': '*' },
-        body: JSON.stringify({ token: BRIDGE_TOKEN }),
-      });
-    });
-  }
-  const errors = [];
-  sidepanel.on('pageerror', (err) => errors.push(err.message));
-  await sidepanel.goto(`${base}/sidepanel.html?tabId=${TAB_ID}`);
+async function openSidepanel({ storage = {}, bridge = null, bridgePort = null, contextGoal = null, stallToken = false, controlClock = false }, scenario) {
+  const [port, context] = await Promise.all([
+    bridgePort ?? getFreePort(),
+    browser.newContext(),
+  ]);
+  let cdp;
   try {
+    if (controlClock) await context.clock.install();
+    const setupTarget = async () => {
+      const target = await context.newPage();
+      const [, session] = await Promise.all([
+        target.goto(`${base}/target`),
+        context.newCDPSession(target),
+      ]);
+      return session;
+    };
+    const setupSidepanel = async () => {
+      const sidepanel = await context.newPage();
+      await sidepanel.addInitScript(installChromeStub, {
+        tab: { id: TAB_ID, index: 0, windowId: 1, active: true, url: `${base}/target`, title: '대상 페이지', favIconUrl: '' },
+        contextGoal,
+        storage: {
+          bridgePort: port,
+          bridgeToken: BRIDGE_TOKEN,
+          historyEnabled: true,
+          ...storage,
+        },
+      });
+      if (bridge) {
+        await Promise.all([
+          sidepanel.routeWebSocket(`ws://127.0.0.1:${port}/`, bridge),
+          sidepanel.route(`http://127.0.0.1:${port}/token`, (route) => {
+            if (stallToken) return;
+            return route.fulfill({
+              status: 200,
+              contentType: 'application/json',
+              headers: { 'access-control-allow-origin': '*' },
+              body: JSON.stringify({ token: BRIDGE_TOKEN }),
+            });
+          }),
+        ]);
+      }
+      return sidepanel;
+    };
+    let sidepanel;
+    [cdp, sidepanel] = await Promise.all([setupTarget(), setupSidepanel()]);
+    await sidepanel.exposeFunction('__agyCdpSend', (method, params) => cdp.send(method, params));
+    const errors = [];
+    sidepanel.on('pageerror', (err) => errors.push(err.message));
+    await sidepanel.goto(`${base}/sidepanel.html?tabId=${TAB_ID}`);
     await scenario(sidepanel);
     assert.deepStrictEqual(errors, [], '사이드패널 페이지에서 처리되지 않은 예외가 발생했습니다');
   } finally {
-    await cdp.detach().catch(() => {});
-    await context.close();
+    await cdp?.detach().catch(() => {});
+    await context.close().catch(() => {});
   }
 }
 
@@ -510,9 +552,13 @@ after(async () => {
   }
 });
 
+const uiTests = [];
+const serialUiTests = [];
+const SERIAL_UI_REQUIRED = /clipboard-read|clipboard-write/;
+
 function run(name, scenario) {
   if (process.env.UI_TEST_FILTER && !name.includes(process.env.UI_TEST_FILTER)) return;
-  return test(name, scenario);
+  (SERIAL_UI_REQUIRED.test(String(scenario)) ? serialUiTests : uiTests).push({ name, scenario });
 }
 
 run('에이전트 백엔드: 자동 선택은 CLI 기본 모델을 쓰고 진행 중인 실행은 백엔드를 유지한다', () => {
@@ -5896,4 +5942,16 @@ run('설정 백업: Esc·취소·적용·잘못된 파일 후에도 설정 서�
     await page.waitForFunction(() => document.activeElement?.id === 'btnImportSettings', null, { timeout: WAIT_MS });
   }),
 );
+
+if (uiTests.length) {
+  describe('sidepanel ui', { concurrency: UI_TEST_CONCURRENCY }, () => {
+    for (const { name, scenario } of uiTests) test(name, scenario);
+  });
+}
+
+if (serialUiTests.length) {
+  describe('sidepanel ui (serial)', { concurrency: 1 }, () => {
+    for (const { name, scenario } of serialUiTests) test(name, scenario);
+  });
+}
 

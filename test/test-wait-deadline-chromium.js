@@ -1,17 +1,42 @@
 import assert from 'node:assert/strict';
-import test, { before, after } from 'node:test';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import test, { before, after, describe } from 'node:test';
 import { chromium } from 'playwright';
 import { CdpController } from '../extension/agent/cdp-controller.js';
 
+const chromeStore = new AsyncLocalStorage();
 let browser;
+let originalChrome;
+
 before(async () => {
+  originalChrome = globalThis.chrome;
+  globalThis.chrome = new Proxy({}, {
+    get(_target, prop) {
+      return chromeStore.getStore()?.[prop];
+    },
+    set(_target, prop, value) {
+      const store = chromeStore.getStore();
+      if (!store) return false;
+      store[prop] = value;
+      return true;
+    },
+    has(_target, prop) {
+      return prop in (chromeStore.getStore() || {});
+    },
+  });
   browser = await chromium.launch({ headless: true, channel: process.env.PLAYWRIGHT_CHANNEL, timeout: 15000 });
 });
-after(async () => { await browser?.close(); }, { timeout: 60000 });
+
+after(async () => {
+  try {
+    await browser?.close();
+  } finally {
+    globalThis.chrome = originalChrome;
+  }
+}, { timeout: 60000 });
 
 async function withController(t, scenario) {
   const context = await browser.newContext();
-  const original = globalThis.chrome;
   try {
     const page = await context.newPage();
     await page.setContent('<button data-agy-ref="1">Ready</button>');
@@ -19,24 +44,32 @@ async function withController(t, scenario) {
     await session.send('Runtime.enable');
     const calls = [];
     const runtime = {};
-    globalThis.chrome = {
+    const chromeShim = {
       runtime,
       debugger: {
         sendCommand(target, method, params, callback) {
           calls.push({ target, method, params });
-          session.send(method, params).then(callback, (error) => {
-            runtime.lastError = { message: error.message };
-            try { callback(); } finally { delete runtime.lastError; }
-          });
+          session.send(method, params).then(
+            (result) => chromeStore.run(chromeShim, () => callback(result)),
+            (error) => {
+              runtime.lastError = { message: error.message };
+              try {
+                chromeStore.run(chromeShim, () => callback());
+              } finally {
+                delete runtime.lastError;
+              }
+            },
+          );
         },
       },
     };
-    const ctl = new CdpController();
-    ctl.session = { tabId: 1, target: { tabId: 1 } };
-    await scenario({ ctl, page, session, calls });
+    await chromeStore.run(chromeShim, async () => {
+      const ctl = new CdpController();
+      ctl.session = { tabId: 1, target: { tabId: 1 } };
+      await scenario({ ctl, page, session, calls });
+    });
   } finally {
     await context.close();
-    globalThis.chrome = original;
   }
 }
 
@@ -56,6 +89,7 @@ async function blockMainThread(session, duration) {
   return { finished };
 }
 
+describe('wait deadline chromium busy', { concurrency: 2 }, () => {
 for (const scenario of [
   { phase: 'scope', args: { text: 'never-appears-xyz' }, duration: 15000, commandTimeoutMs: 60000 },
   { phase: 'probe', args: { ref: 999 }, duration: 6000, commandTimeoutMs: 3000 },
@@ -91,6 +125,7 @@ for (const scenario of [
     });
   });
 }
+});
 
 test('Chromium wait preserves visible, hidden, ref, url and dynamically attached frame behavior', { timeout: 15000 }, async (t) => {
   await withController(t, async ({ ctl, page }) => {
