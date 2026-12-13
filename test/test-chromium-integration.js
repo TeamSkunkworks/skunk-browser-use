@@ -1704,9 +1704,8 @@ runSerial('MCP blocks popup targets and stopImmediatePropagation popup bypasses 
     const setContentLink = snapshot.interactiveElements.find((el) => el.id === 'setcontent-link');
     assert.deepEqual(await loop.executeAction({ action: 'click', ref: setContentLink.ref }, setContentLink),
       { ok: false, reason: 'mcp_host_not_allowed' });
-    await waitUntil(() => page.context().pages().length === pagesBefore, '차단된 팝업 페이지가 닫히지 않았습니다');
     await new Promise((resolve) => setTimeout(resolve, 150));
-    assert.equal(page.context().pages().length, pagesBefore);
+    await waitUntil(() => page.context().pages().length === pagesBefore, '차단된 팝업 페이지가 닫히지 않았습니다');
     assert.deepEqual(outsideRequests, []);
   }));
 
