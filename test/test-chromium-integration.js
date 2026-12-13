@@ -2676,6 +2676,30 @@ run('read(ref)는 shadow DOM 표의 빈 열과 행을 보존한다', () =>
   }),
 );
 
+run('read(ref)는 shadow DOM에서 명시적 행이 없는 table-cell도 구분한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent('<div id="report" role="button" aria-label="표 읽기" tabindex="0"></div>');
+    await page.locator('#report').evaluate((host) => {
+      host.attachShadow({ mode: 'open' }).innerHTML = `<style>span { display: table-cell }</style>
+        <span></span>
+        <span><div>A</div><div>B</div></span>
+        <span></span>
+        <span style="display:none">omitted</span>
+        <span style="visibility:hidden">hidden</span>
+        <span>C</span>
+        <span></span>
+        <div>다음 내용</div>
+        <span>D</span><span style="opacity:0">transparent</span><span>E</span>`;
+    });
+    const snapshot = await ctl.takeSnapshot(TAB_ID);
+    const report = snapshot.interactiveElements.find((element) => element.id === 'report');
+    assert.ok(report);
+    const result = await ctl.readText(TAB_ID, { ref: report.ref });
+    assert.equal(result.ok, true);
+    assert.equal(result.download.text, '\tA B\t\t\tC\t\n다음 내용\nD\t\tE');
+  }),
+);
+
 run('표의 행과 빈 셀 위치가 관찰과 read에 보존된다', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await page.setContent(`<main><table>

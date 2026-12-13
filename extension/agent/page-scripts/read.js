@@ -300,27 +300,32 @@ export function buildReadTextScript(ref, storedSecretValues = []) {
       const sensitive = isSensitiveValue(flags) || hasInheritedSensitiveAncestor(el);
       const needsTraversal = tag === 'DETAILS' || Boolean(el.shadowRoot) || Array.from(el.querySelectorAll?.('*') || [])
         .some((node) => node.tagName === 'DETAILS' || node.shadowRoot || isSensitiveValueControl(node));
-      function collectText(node, shown, append, appendRow) {
+      function cellText(node, shown, style) {
+        let text = '';
+        collectText(node, shown, (part) => { text += part; }, (row) => { text += ' ' + row + ' '; }, style);
+        return text.replace(/\\s+/g, ' ').trim();
+      }
+      function collectText(node, shown, append, appendRow, computedStyle) {
         if (node.nodeType === 3) {
           if (shown) append(node.textContent || '');
           return;
         }
         if (node.nodeType !== 1 || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/i.test(node.tagName || '')) return;
         if (node !== el && (/^(SELECT|DATALIST|OPTION|INPUT)$/i.test(node.tagName || '') || isSensitiveValueControl(node))) return;
-        const style = getComputedStyle(node);
+        const style = computedStyle || getComputedStyle(node);
         if (hiddenStyle(style) || style.opacity === '0') return;
         const visible = style.visibility === 'visible';
         if (node.tagName === 'BR') {
           if (visible) append('\\n');
           return;
         }
+        const children = visibleChildNodesOf(node);
         if (style.display === 'table-row' && style.visibility !== 'collapse') {
           const cells = [];
-          for (const child of visibleChildNodesOf(node)) {
-            if (child.nodeType !== 1 || getComputedStyle(child).display !== 'table-cell') continue;
-            let text = '';
-            collectText(child, visible, (part) => { text += part; }, (row) => { text += ' ' + row + ' '; });
-            cells.push(text.replace(/\\s+/g, ' ').trim());
+          for (const child of children) {
+            if (child.nodeType !== 1) continue;
+            const childStyle = getComputedStyle(child);
+            if (childStyle.display === 'table-cell') cells.push(cellText(child, visible, childStyle));
           }
           if (cells.length) {
             appendRow(cells.join('\\t'));
@@ -329,7 +334,21 @@ export function buildReadTextScript(ref, storedSecretValues = []) {
         }
         const block = visible && !['inline', 'contents', 'inline-block', 'table-cell'].includes(style.display);
         if (block) append('\\n');
-        for (const child of visibleChildNodesOf(node)) collectText(child, visible, append, appendRow);
+        let cells;
+        for (const child of children) {
+          const childStyle = child.nodeType === 1 ? getComputedStyle(child) : undefined;
+          if (childStyle?.display === 'table-cell') {
+            (cells ??= []).push(cellText(child, visible, childStyle));
+            continue;
+          }
+          if (cells) {
+            if (childStyle?.display === 'none' || child.nodeType === 8 || (child.nodeType === 3 && !child.textContent.trim())) continue;
+            appendRow(cells.join('\\t'));
+            cells = undefined;
+          }
+          collectText(child, visible, append, appendRow, childStyle);
+        }
+        if (cells) appendRow(cells.join('\\t'));
         if (block) append('\\n');
       }
       function shadowAwareText() {
