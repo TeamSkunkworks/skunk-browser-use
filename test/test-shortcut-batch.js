@@ -134,6 +134,21 @@ test('runBatchSequentially runs one row at a time and continues on failure', asy
   assert.equal(summarizeBatchOutcome(results), 'error');
 });
 
+test('runBatchSequentially keeps the partial token status reported for a row', async () => {
+  const { results } = await runBatchSequentially({
+    rows: [{ index: 1, input: 'a', prompt: 'run a' }],
+    runRow: async () => ({
+      ok: true, outcome: 'done', text: 'ok a', threadId: 't1',
+      totalTokens: 300, hasTokens: true, tokenUsageStatus: 'partial',
+    }),
+  });
+  assert.equal(results[0].totalTokens, 300);
+  assert.equal(results[0].tokenUsageStatus, 'partial');
+  const summary = summarizeThread({ batch: { rows: results } });
+  assert.equal(summary.tokenUsageStatus, 'partial');
+  assert.equal(summary.lastTurnTokenUsageStatus, 'partial');
+});
+
 test('runBatchSequentially stops remaining rows when cancelled', async () => {
   let stopRequested = false;
   const ran = [];
@@ -1045,6 +1060,52 @@ test('RunHistoryStore.prune protects activeBatchId children when maxEntries is l
     await store.prune(6000);
     const remaining = await Promise.all(childIds.map((id) => store.get(id)));
     assert.ok(remaining.filter(Boolean).length < childIds.length);
+  } finally {
+    globalThis.chrome = prevChrome;
+  }
+});
+
+test('a batch child turn with partial token reporting marks the parent row and summary as partial', async () => {
+  const prevChrome = globalThis.chrome;
+  globalThis.chrome = createMockChromeStorage();
+  try {
+    const store = new RunHistoryStore();
+    const batchId = 'b_partial_tokens';
+    await store.withActiveBatch(batchId, async () => {
+      await store.recordBatch({
+        batchId,
+        inProgress: true,
+        goal: 'batch',
+        totalRows: 1,
+        rows: [{ index: 1, input: 'first', status: 'running', outcome: 'stopped' }],
+        outcome: 'stopped',
+        now: 1,
+      });
+      await store.recordTurn({
+        batchMeta: { batchId, parentThreadId: batchId, rowIndex: 1 },
+        turn: {
+          goal: 'first',
+          startedAt: 2,
+          endedAt: 3,
+          outcome: 'done',
+          result: 'saved answer',
+          steps: [],
+          metrics: {
+            steps: [],
+            totals: { steps: 2, tokenReports: 1, tokenTotalReports: 1, totalTokens: 300, tokenUsageStatus: 'partial' },
+          },
+        },
+        now: 3,
+      });
+    });
+    const parent = await store.get(batchId);
+    assert.equal(parent.batch.rows[0].totalTokens, 300);
+    assert.equal(parent.batch.rows[0].tokenUsageStatus, 'partial');
+    const summary = summarizeThread(parent);
+    assert.equal(summary.totalTokens, 300);
+    assert.equal(summary.tokenUsageStatus, 'partial');
+    assert.equal(summary.lastTurnTokens, 300);
+    assert.equal(summary.lastTurnTokenUsageStatus, 'partial');
   } finally {
     globalThis.chrome = prevChrome;
   }

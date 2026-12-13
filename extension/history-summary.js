@@ -6,7 +6,7 @@ const DAY_MS = 86400000;
 export function summarizeHistoryPeriod(entries, days, now = Date.now()) {
   const groups = ['all', 'interactive', 'scheduled'].map((key) => ({
     label: t(`history.group.${key}`), count: 0, outcomes: { done: 0, error: 0, stopped: 0, paused: 0, needs_confirm: 0 },
-    totalTokens: 0, tokenSamples: [],
+    totalTokens: 0, tokenSamples: [], tokenUsageStatus: 'unreported', hasPartialTokens: false, allZeroTokens: true,
   }));
   for (const entry of entries) {
     if (entry.outcome === 'running') continue;
@@ -18,14 +18,19 @@ export function summarizeHistoryPeriod(entries, days, now = Date.now()) {
       if (entry.hasTokens) {
         group.totalTokens += entry.totalTokens;
         group.tokenSamples.push(entry.totalTokens);
+        if (entry.tokenUsageStatus !== 'zero') group.allZeroTokens = false;
+        if (entry.tokenUsageStatus !== 'zero' && entry.tokenUsageStatus !== 'complete') group.hasPartialTokens = true;
       }
     }
   }
-  return groups.map(({ tokenSamples, ...group }) => {
+  return groups.map(({ tokenSamples, hasPartialTokens, allZeroTokens, ...group }) => {
     tokenSamples.sort((a, b) => a - b);
     const middle = Math.floor(tokenSamples.length / 2);
     return {
       ...group,
+      tokenUsageStatus: tokenSamples.length
+        ? hasPartialTokens ? 'partial' : allZeroTokens ? 'zero' : 'complete'
+        : 'unreported',
       tokenCount: tokenSamples.length,
       medianTokens: tokenSamples.length
         ? (tokenSamples[middle] + tokenSamples[Math.floor((tokenSamples.length - 1) / 2)]) / 2
@@ -63,8 +68,9 @@ export function renderHistorySummary(container, entries, settings, now = Date.no
       title.scope = 'row';
       const outcomes = Object.keys(OUTCOME_LABELS).map((key) =>
         `${outcomeLabel(key)} ${group.count ? number(group.outcomes[key] / group.count * 100) + '%' : '—'}`);
+      const minimum = group.tokenUsageStatus === 'partial' ? '+' : '';
       const tokens = group.tokenCount
-        ? `${number(group.totalTokens)} / ${number(group.medianTokens)}` : '— / —';
+        ? `${number(group.totalTokens)}${minimum} / ${number(group.medianTokens)}${minimum}` : '— / —';
       row.append(title, node('td', outcomes.join(' · ')), node('td', t('history.summary.tokensReported', { tokens, reported: group.tokenCount, count: group.count })));
       body.append(row);
     }

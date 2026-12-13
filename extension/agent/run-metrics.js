@@ -122,7 +122,7 @@ export function formatTokenCount(count) {
   return `${(n / 1000000).toFixed(1)}M`;
 }
 
-function formatMinimumTokenCount(count) {
+export function formatMinimumTokenCount(count) {
   const n = Math.max(0, Math.floor(finiteOr(count)));
   if (n < 1000) return String(n);
   if (n < 10000) return `${(Math.floor(n / 100) / 10).toFixed(1)}k`;

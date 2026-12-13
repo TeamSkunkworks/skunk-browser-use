@@ -4,7 +4,7 @@ import { runConnectionDiagnostics } from '../extension/connection-diagnostics.js
 import { BridgeClient } from '../extension/bridge-client.js';
 import { createStatusVerifier } from '../extension/status-verifier.js';
 import { setLocale, t } from '../extension/i18n.js';
-import { formatTokenCount } from '../extension/agent/run-metrics.js';
+import { formatMinimumTokenCount, formatTokenCount } from '../extension/agent/run-metrics.js';
 import { summarizeThread } from '../extension/run-history.js';
 import { extensionRevision, MESSAGE_CONTRACT_ID } from '../extension/build-identity.js';
 
@@ -48,7 +48,10 @@ function readyStatus(extra = {}) {
 }
 
 function runEntry(extra = {}) {
-  return { hasTokens: true, scheduled: false, outcome: 'done', updatedAt: 1, totalTokens: 0, ...extra };
+  return {
+    hasTokens: true, scheduled: false, outcome: 'done', updatedAt: 1, totalTokens: 0,
+    tokenUsageStatus: 'complete', lastTurnTokenUsageStatus: 'complete', ...extra,
+  };
 }
 
 function collectDiagnostics(overrides = {}) {
@@ -527,6 +530,71 @@ test('compares the budget against the last turn of the latest manual run, not th
   assert.ok(rows.usage.value.includes(formatTokenCount(25000)));
 });
 
+test('shows partial usage and last-turn tokens as floored minimums in diagnostics', async () => {
+  assert.equal(formatMinimumTokenCount(1550), '1.5k');
+  const rows = byKey(await run({
+    tokenBudget: 10000,
+    historyStore: historyStore({
+      entries: [runEntry({
+        totalTokens: 1550,
+        lastTurnTokens: 1550,
+        tokenUsageStatus: 'partial',
+        lastTurnTokenUsageStatus: 'partial',
+        outcome: 'done',
+      })],
+    }),
+  }));
+  assert.equal(rows.usage.state, 'ok');
+  assert.equal(rows.usage.value, t('diag.usage.valueMinimum', {
+    tokens: formatMinimumTokenCount(1550), outcome: t('outcome.done'),
+  }));
+  assert.equal(rows.budget.state, 'ok');
+  assert.equal(rows.budget.value, t('diag.budget.usedMinimum', {
+    used: formatMinimumTokenCount(1550), budget: formatTokenCount(10000),
+  }));
+  assert.ok(!rows.usage.value.includes(formatTokenCount(1550)));
+  assert.ok(!rows.budget.value.includes(formatTokenCount(1550)));
+});
+
+test('a partial last turn uses only the last-turn status for the budget row', async () => {
+  const rows = byKey(await run({
+    tokenBudget: 10000,
+    historyStore: historyStore({
+      entries: [runEntry({
+        totalTokens: 25000,
+        lastTurnTokens: 9000,
+        tokenUsageStatus: 'complete',
+        lastTurnTokenUsageStatus: 'partial',
+        outcome: 'error',
+      })],
+    }),
+  }));
+  assert.equal(rows.usage.value, t('diag.usage.value', {
+    tokens: formatTokenCount(25000), outcome: t('outcome.error'),
+  }));
+  assert.equal(rows.budget.state, 'warn');
+  assert.equal(rows.budget.value, t('diag.budget.usedMinimum', {
+    used: formatMinimumTokenCount(9000), budget: formatTokenCount(10000),
+  }));
+});
+
+test('legacy entries without token statuses are shown as minimums in diagnostics', async () => {
+  const legacy = {
+    hasTokens: true, scheduled: false, outcome: 'done', updatedAt: 1,
+    totalTokens: 1550, lastTurnTokens: 1550,
+  };
+  const rows = byKey(await run({
+    tokenBudget: 10000,
+    historyStore: historyStore({ entries: [legacy] }),
+  }));
+  assert.equal(rows.usage.value, t('diag.usage.valueMinimum', {
+    tokens: formatMinimumTokenCount(1550), outcome: t('outcome.done'),
+  }));
+  assert.equal(rows.budget.value, t('diag.budget.usedMinimum', {
+    used: formatMinimumTokenCount(1550), budget: formatTokenCount(10000),
+  }));
+});
+
 test('skips the budget when the latest manual run has no last-turn tokens', async () => {
   const rows = byKey(await run({
     tokenBudget: 10000,
@@ -536,7 +604,7 @@ test('skips the budget when the latest manual run has no last-turn tokens', asyn
 });
 
 test('compares stopped batch usage against the last executed row, even when it reports no tokens', async () => {
-  const reported = { index: 1, input: 'a', status: 'done', totalTokens: 9000, hasTokens: true };
+  const reported = { index: 1, input: 'a', status: 'done', totalTokens: 9000, hasTokens: true, tokenUsageStatus: 'complete' };
   const stopped = { index: 2, input: 'b', status: 'stopped', totalTokens: 0, hasTokens: false };
   const cancelled = [3, 4].map((index) => ({ index, input: 'c', status: 'cancelled', totalTokens: 0, hasTokens: false }));
   const tokenBudget = 10000;

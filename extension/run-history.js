@@ -2,11 +2,12 @@ import { clipSnippet, clipText, publicPageUrl } from './agent/page-tools.js';
 import { getLocale, t } from './i18n.js';
 import { summarizeBatchOutcome } from './shortcut-batch.js';
 import { normalizeReplayPath } from './agent/replay.js';
+import { tokenUsageStatus } from './agent/run-metrics.js';
 
 export const LEGACY_HISTORY_KEY = 'runHistory';
 export const HISTORY_INDEX_KEY = 'runHistoryIndex';
 export const HISTORY_INDEX_VERSION_KEY = 'runHistoryIndexVersion';
-export const HISTORY_INDEX_VERSION = 8;
+export const HISTORY_INDEX_VERSION = 9;
 export const threadStorageKey = (id) => `runHistory:${id}`;
 export const HISTORY_SETTING_KEYS = ['historyEnabled', 'historyMaskInputs', 'historyMaxEntries', 'historyMaxDays'];
 export const DEFAULT_HISTORY_SETTINGS = Object.freeze({ enabled: true, maskInputs: true, maxEntries: 100, maxDays: 30 });
@@ -42,6 +43,17 @@ function boundedInt(value, fallback, cap) {
 
 function sum(items, pick) {
   return items.reduce((total, item) => total + (Number(pick(item)) || 0), 0);
+}
+
+function aggregateTokenUsageStatus(statuses, hasMissingTokens) {
+  if (!statuses.length) return 'unreported';
+  if (hasMissingTokens || statuses.some((status) => status !== 'complete' && status !== 'zero')) return 'partial';
+  return statuses.every((status) => status === 'zero') ? 'zero' : 'complete';
+}
+
+function batchRowTokenUsageStatus(row) {
+  if (!row?.hasTokens) return 'unreported';
+  return ['complete', 'zero', 'partial'].includes(row.tokenUsageStatus) ? row.tokenUsageStatus : 'partial';
 }
 
 function isQuotaError(err) {
@@ -301,6 +313,10 @@ export function summarizeThread(thread) {
     const updatedAt = Number(thread.updatedAt) || startedAt;
     const tokenRows = rows.filter((row) => row?.hasTokens);
     const lastRow = rows.findLast((row) => !['cancelled', 'running', 'interrupted'].includes(row.status));
+    const tokenUsageStatusForBatch = aggregateTokenUsageStatus(
+      tokenRows.map(batchRowTokenUsageStatus),
+      rows.some((row) => !row?.hasTokens && row?.status !== 'cancelled'),
+    );
     return {
       id: thread.id || '',
       goal,
@@ -315,7 +331,9 @@ export function summarizeThread(thread) {
       durationMs: Math.max(0, updatedAt - startedAt),
       totalTokens: sum(tokenRows, (row) => row.totalTokens),
       hasTokens: tokenRows.length > 0,
+      tokenUsageStatus: tokenUsageStatusForBatch,
       lastTurnTokens: lastRow?.hasTokens ? Number(lastRow.totalTokens) || 0 : null,
+      lastTurnTokenUsageStatus: batchRowTokenUsageStatus(lastRow),
       result: clipText(rows.map((row) => `#${row.index} ${row.input}: ${row.result || row.status}`).join('\n'), SEARCH_RESULT_CHARS),
       domains: [],
       searchText: rows.map((row) => clipText(row.input, SEARCH_TURN_CHARS)).join('\n').toLowerCase(),
@@ -329,6 +347,11 @@ export function summarizeThread(thread) {
   const resultTurn = [...turns].reverse().find((turn) => typeof turn?.result === 'string' && turn.result.trim()) || last;
   const hasTotalTokens = (turn) => turn.metrics?.totals?.tokenReports && Number.isFinite(turn.metrics.totals.totalTokens);
   const tokenTurns = turns.filter(hasTotalTokens);
+  const turnTokenUsageStatus = (turn) => hasTotalTokens(turn) ? tokenUsageStatus(turn.metrics.totals) : 'unreported';
+  const totalTokenUsageStatus = aggregateTokenUsageStatus(
+    tokenTurns.map(turnTokenUsageStatus),
+    turns.length !== tokenTurns.length,
+  );
   const goal = thread?.goal || turns[0]?.goal || '';
   return {
     id: thread?.id || '',
@@ -344,7 +367,9 @@ export function summarizeThread(thread) {
     durationMs: sum(turns, (turn) => turn.durationMs),
     totalTokens: sum(tokenTurns, (turn) => turn.metrics.totals.totalTokens),
     hasTokens: tokenTurns.length > 0,
+    tokenUsageStatus: totalTokenUsageStatus,
     lastTurnTokens: hasTotalTokens(last) ? last.metrics.totals.totalTokens : null,
+    lastTurnTokenUsageStatus: turnTokenUsageStatus(last),
     result: clipText(resultTurn?.result, SEARCH_RESULT_CHARS),
     domains: extractThreadDomains(turns),
     searchText: [...new Set(turns.filter((turn) => turn.goal !== goal).map((turn) => clipText(turn.goal, SEARCH_TURN_CHARS)))].join('\n').toLowerCase(),
@@ -836,6 +861,7 @@ export class RunHistoryStore {
           stepCount: record.stepCount,
           totalTokens: hasTokens ? totals.totalTokens : 0,
           hasTokens,
+          tokenUsageStatus: hasTokens ? tokenUsageStatus(totals) : 'unreported',
           threadId: thread.id,
         });
         if (row.status === 'stopped' || (parent.batch.rows.length === parent.batch.totalRows
@@ -889,6 +915,7 @@ export class RunHistoryStore {
       stepCount: Number(row.stepCount) || 0,
       totalTokens: row.hasTokens ? (Number(row.totalTokens) || 0) : 0,
       hasTokens: Boolean(row.hasTokens),
+      tokenUsageStatus: row.hasTokens ? batchRowTokenUsageStatus(row) : 'unreported',
       threadId: row.threadId || null,
     }));
     await this.ensureMigrated();
@@ -905,6 +932,8 @@ export class RunHistoryStore {
           ...row,
           totalTokens: Number(childSummary.totalTokens) || 0,
           hasTokens: true,
+          tokenUsageStatus: ['complete', 'zero', 'partial'].includes(childSummary.tokenUsageStatus)
+            ? childSummary.tokenUsageStatus : 'partial',
         };
       });
       const known = Boolean(threadId && index.some((entry) => entry.id === threadId));

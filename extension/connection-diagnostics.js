@@ -1,6 +1,6 @@
 import { t } from './i18n.js';
 import { extensionRevision, MESSAGE_CONTRACT_ID } from './build-identity.js';
-import { formatTokenCount } from './agent/run-metrics.js';
+import { formatMinimumTokenCount, formatTokenCount } from './agent/run-metrics.js';
 import { outcomeLabel } from './run-history.js';
 import { agentCliName, agentCliPathEnv } from './agent-backend.js';
 
@@ -108,13 +108,18 @@ async function readRuns(historyStore) {
   }
 }
 
+function isMinimumTokenStatus(status) {
+  return status !== 'complete' && status !== 'zero';
+}
+
 function usageRow({ status, latest }) {
   if (status === 'off') return row('usage', 'skip', t('diag.usage.historyOff'));
   if (status === 'error') return row('usage', 'fail', t('diag.usage.readFailed'), t('diag.usage.readFailedGuidance'));
   if (!latest) return row('usage', 'skip', t('diag.usage.noRun'));
   if (!latest.hasTokens) return row('usage', 'skip', t('diag.usage.noTokens'));
-  return row('usage', 'ok', t('diag.usage.value', {
-    tokens: formatTokenCount(latest.totalTokens),
+  const minimum = isMinimumTokenStatus(latest.tokenUsageStatus);
+  return row('usage', 'ok', t(minimum ? 'diag.usage.valueMinimum' : 'diag.usage.value', {
+    tokens: minimum ? formatMinimumTokenCount(latest.totalTokens) : formatTokenCount(latest.totalTokens),
     outcome: outcomeLabel(latest.outcome),
   }));
 }
@@ -127,7 +132,11 @@ function budgetRow({ status, manual }, tokenBudget) {
   if (!Number.isFinite(used)) {
     return row('budget', 'skip', t('diag.budget.noUsage', { budget: formatTokenCount(tokenBudget) }));
   }
-  const value = t('diag.budget.used', { used: formatTokenCount(used), budget: formatTokenCount(tokenBudget) });
+  const minimum = isMinimumTokenStatus(manual.lastTurnTokenUsageStatus);
+  const value = t(minimum ? 'diag.budget.usedMinimum' : 'diag.budget.used', {
+    used: minimum ? formatMinimumTokenCount(used) : formatTokenCount(used),
+    budget: formatTokenCount(tokenBudget),
+  });
   if (used >= tokenBudget) return row('budget', 'warn', value, t('diag.budget.atLimitGuidance'));
   if (used >= tokenBudget * BUDGET_WARN_RATIO) return row('budget', 'warn', value, t('diag.budget.nearGuidance'));
   return row('budget', 'ok', value);

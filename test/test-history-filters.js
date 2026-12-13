@@ -75,6 +75,120 @@ test('summarizeThread keeps the last turn tokens next to the thread total', () =
   assert.equal(batch.lastTurnTokens, 300);
 });
 
+test('summarizeThread propagates partial token reporting to thread and last-turn totals', () => {
+  const turn = (totalTokens, tokenUsageStatus) => ({
+    outcome: 'done',
+    steps: [],
+    metrics: {
+      totals: {
+        steps: tokenUsageStatus === 'partial' ? 2 : 1,
+        tokenReports: 1, tokenTotalReports: 1, totalTokens, tokenUsageStatus,
+      },
+    },
+  });
+
+  const partialLast = summarizeThread({
+    id: 'p1',
+    turns: [turn(6000, 'complete'), turn(4000, 'partial')],
+  });
+  assert.equal(partialLast.totalTokens, 10000);
+  assert.equal(partialLast.tokenUsageStatus, 'partial');
+  assert.equal(partialLast.lastTurnTokens, 4000);
+  assert.equal(partialLast.lastTurnTokenUsageStatus, 'partial');
+
+  const complete = summarizeThread({ id: 'p2', turns: [turn(6000, 'complete'), turn(4000, 'complete')] });
+  assert.equal(complete.tokenUsageStatus, 'complete');
+  assert.equal(complete.lastTurnTokenUsageStatus, 'complete');
+
+  const zero = summarizeThread({ id: 'p3', turns: [turn(0, 'zero'), turn(0, 'zero')] });
+  assert.equal(zero.totalTokens, 0);
+  assert.equal(zero.tokenUsageStatus, 'zero');
+  assert.equal(zero.lastTurnTokenUsageStatus, 'zero');
+
+  const missingEarlier = summarizeThread({
+    id: 'p4',
+    turns: [{ outcome: 'done', steps: [] }, turn(4000, 'complete')],
+  });
+  assert.equal(missingEarlier.totalTokens, 4000);
+  assert.equal(missingEarlier.tokenUsageStatus, 'partial');
+  assert.equal(missingEarlier.lastTurnTokenUsageStatus, 'complete');
+
+  const legacy = summarizeThread({
+    id: 'p5',
+    turns: [{ outcome: 'done', steps: [], metrics: { totals: { tokenReports: 1, totalTokens: 100 } } }],
+  });
+  assert.equal(legacy.tokenUsageStatus, 'partial');
+  assert.equal(legacy.lastTurnTokenUsageStatus, 'partial');
+
+  const unreported = summarizeThread({ id: 'p6', turns: [{ outcome: 'done', steps: [] }] });
+  assert.equal(unreported.hasTokens, false);
+  assert.equal(unreported.tokenUsageStatus, 'unreported');
+  assert.equal(unreported.lastTurnTokenUsageStatus, 'unreported');
+
+  const batchRow = (totalTokens, tokenUsageStatus, status = 'done') => ({
+    index: 1, input: 'a', status, totalTokens, hasTokens: true, tokenUsageStatus,
+  });
+  const batchPartial = summarizeThread({
+    id: 'p7',
+    batch: { rows: [batchRow(500, 'complete'), batchRow(300, 'partial')] },
+  });
+  assert.equal(batchPartial.totalTokens, 800);
+  assert.equal(batchPartial.tokenUsageStatus, 'partial');
+  assert.equal(batchPartial.lastTurnTokens, 300);
+  assert.equal(batchPartial.lastTurnTokenUsageStatus, 'partial');
+
+  const batchMissing = summarizeThread({
+    id: 'p8',
+    batch: {
+      rows: [
+        batchRow(500, 'complete'),
+        { index: 2, input: 'b', status: 'done', totalTokens: 0, hasTokens: false },
+        { index: 3, input: 'c', status: 'cancelled', totalTokens: 0, hasTokens: false },
+      ],
+    },
+  });
+  assert.equal(batchMissing.tokenUsageStatus, 'partial');
+
+  const batchCancelledOnly = summarizeThread({
+    id: 'p9',
+    batch: {
+      rows: [
+        batchRow(500, 'complete'),
+        { index: 2, input: 'b', status: 'cancelled', totalTokens: 0, hasTokens: false },
+      ],
+    },
+  });
+  assert.equal(batchCancelledOnly.tokenUsageStatus, 'complete');
+  assert.equal(batchCancelledOnly.lastTurnTokenUsageStatus, 'complete');
+});
+
+test('recordBatch copies partial token status from a child summary into the batch row', () => withStorage(
+  async (store) => {
+    const parent = await store.recordBatch({
+      goal: 'batch',
+      totalRows: 1,
+      rows: [{ index: 1, input: 'a', status: 'done', outcome: 'done', result: 'ok', threadId: 'child1' }],
+      outcome: 'done',
+      now: 5000,
+    });
+    assert.equal(parent.batch.rows[0].totalTokens, 700);
+    assert.equal(parent.batch.rows[0].tokenUsageStatus, 'partial');
+    const summary = (await store.list()).find((entry) => entry.id === parent.id);
+    assert.equal(summary.totalTokens, 700);
+    assert.equal(summary.tokenUsageStatus, 'partial');
+    assert.equal(summary.lastTurnTokens, 700);
+    assert.equal(summary.lastTurnTokenUsageStatus, 'partial');
+  },
+  {
+    [HISTORY_INDEX_VERSION_KEY]: HISTORY_INDEX_VERSION,
+    [HISTORY_INDEX_KEY]: [{
+      id: 'child1', goal: 'a', startedAt: 1000, updatedAt: 2000, outcome: 'done',
+      totalTokens: 700, hasTokens: true, tokenUsageStatus: 'partial',
+      lastTurnTokens: 700, lastTurnTokenUsageStatus: 'partial',
+    }],
+  },
+));
+
 test('summarizeThread stores 80-char result head and up to 8 navigation hosts', () => {
   const longResult = `${'r'.repeat(79)}😀tail_hidden`;
   const navSteps = Array.from({ length: 10 }, (_, i) => ({
