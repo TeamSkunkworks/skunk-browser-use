@@ -1,19 +1,21 @@
 import { createAgentProcessScope, runAgentProcess } from './agent-process.js';
+import { createReasoningBuffer } from './cli-output-limits.js';
 
 const AUTH_FAILURE = /\b(?:not logged in|please (?:run )?\/?login|authentication (?:failed|required)|invalid api key|failed to authenticate|unauthorized|oauth token (?:has )?expired)\b/i;
 const MISSING_SESSION = /no (?:saved )?(?:conversation|session) found|(?:conversation|session) not found/i;
 const SESSION_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
-async function checkStatus({ cli }) {
+async function checkStatus({ cli, signal, run }) {
   if (!cli) {
     return { installed: false, loggedIn: false, reason: 'notInstalled', error: 'Install Claude Code CLI or set CLAUDE_PATH.' };
   }
+  const exec = run || ((args, opts) => runAgentProcess(cli, args, { ...opts, backend: 'claude' }));
   try {
-    const { code, stdout, stderr } = await runAgentProcess(cli, ['auth', 'status'], { backend: 'claude', timeoutMs: 10_000 });
+    const { code, stdout, stderr } = await exec(['auth', 'status'], { signal, timeoutMs: 10_000 });
     let status;
     try { status = JSON.parse(stdout); } catch {}
     if (code === 0 && status?.loggedIn === true) {
-      const version = await runAgentProcess(cli, ['--version'], { backend: 'claude', timeoutMs: 5_000 });
+      const version = await exec(['--version'], { signal, timeoutMs: 5_000 });
       const match = /^(\d+)\.(\d+)\.(\d+)(?=\s|$)/.exec(version.stdout.trim());
       if (version.code === 0 && match) {
         const [, major, minor, patch] = match.map(Number);
@@ -116,7 +118,7 @@ function createTransport({ cli, cwd, model, effort }) {
         promptAccepted = true;
         onPromptAccepted?.();
       };
-      const reasoning = [];
+      const reasoning = createReasoningBuffer();
       const { code, stderr } = await processScope.run(args, {
         signal: requestSignal, input,
         onLine(line) {
@@ -190,7 +192,7 @@ function createTransport({ cli, cwd, model, effort }) {
         text: typeof result.result === 'string' ? result.result : '',
         structuredOutput: result.structured_output && typeof result.structured_output === 'object' ? result.structured_output : undefined,
         usage,
-        reasoning: reasoning.join('\n') || undefined,
+        reasoning: reasoning.flush() || undefined,
       };
     },
     close() {

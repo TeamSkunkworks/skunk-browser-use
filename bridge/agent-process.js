@@ -1,9 +1,9 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createInterface } from 'node:readline';
-import { killProcessTree } from './agy-client.js';
+import { killProcessTree, killWindowsProcessDescendants } from './agy-client.js';
 import { cleanupError, cliGroupCleanup, spawnCliProcess } from './cli-process-group.js';
+import { createBoundedLineReader, STREAM_LINE_LIMIT } from './cli-output-limits.js';
 
 const WINDOWS = process.platform === 'win32';
 const OUTPUT_LIMIT = 1024 * 1024;
@@ -110,24 +110,43 @@ export function createAgentProcessScope(cli, cwd, backend) {
           throw Object.assign(new Error('Previous CLI process has not exited.'), { code: 'previousProcessPending' });
         }
       }
-      return runAgentProcess(cli, args, { ...options, cwd, backend, pendingExits });
+      const signal = options?.signal ? AbortSignal.any([lifetime.signal, options.signal]) : lifetime.signal;
+      return runAgentProcess(options?.cli || cli, args, {
+        ...options,
+        cwd: options?.cwd ?? cwd,
+        backend,
+        signal,
+        pendingExits,
+      });
     },
     async close(reason) {
       lifetime.abort(reason);
       if (!pendingExits.size) return;
       if (!await waitForProcessExits(pendingExits)) throw cleanupError();
     },
+    async waitForExits() {
+      const seen = new Set();
+      let failed = null;
+      while (true) {
+        const pending = [...pendingExits].filter((exit) => !seen.has(exit));
+        if (!pending.length) break;
+        for (const exit of pending) seen.add(exit);
+        const results = await Promise.allSettled(pending);
+        if (!failed) failed = results.find((result) => result.status === 'rejected') || null;
+      }
+      if (failed) throw failed.reason;
+    },
   };
 }
 
-export function runAgentProcess(cli, args, { cwd, backend, signal, input, onLine, keepStdinOpen, timeoutMs, pendingExits } = {}) {
+export function runAgentProcess(cli, args, { cwd, backend, signal, input, onLine, keepStdinOpen, timeoutMs, pendingExits, maxLineLength = STREAM_LINE_LIMIT } = {}) {
   return new Promise((resolve, reject) => {
     signal?.throwIfAborted();
+    const spawnedAt = Date.now();
     const proc = cli.spawn(args, { cwd, env: childEnvironment(cli.env, backend) });
     let settled = false;
     let stdout = '';
     let stderr = '';
-    let lines;
     let stdinError;
     let pausing = false;
     let terminating = false;
@@ -136,7 +155,11 @@ export function runAgentProcess(cli, args, { cwd, backend, signal, input, onLine
     let rejectExit;
     function reapGroup() {
       if (terminating) return;
-      const cleanup = cliGroupCleanup.stop(proc);
+      const cleanup = cliGroupCleanup.stop(proc) ?? (WINDOWS
+        ? killWindowsProcessDescendants(proc.pid, spawnedAt).then((stopped) => {
+          if (!stopped) throw cleanupError();
+        })
+        : undefined);
       if (!cleanup) return;
       terminating = true;
       termination = cleanup;
@@ -146,11 +169,18 @@ export function runAgentProcess(cli, args, { cwd, backend, signal, input, onLine
       if (terminating) return;
       terminating = true;
       groupExit = cliGroupCleanup.stop(proc);
+      const fallback = async () => {
+        const stopped = await killProcessTree(proc);
+        if (stopped === false) throw cleanupError();
+        if (WINDOWS && !await killWindowsProcessDescendants(proc.pid, spawnedAt)) {
+          throw cleanupError();
+        }
+      };
       termination = groupExit ? groupExit.finally(() => {
         proc.stdin.destroy();
         proc.stdout.destroy();
         proc.stderr.destroy();
-      }) : killProcessTree(proc);
+      }) : fallback();
       termination?.catch((error) => rejectExit?.(error));
     }
     const exit = pendingExits && new Promise((resolveExit, reject) => {
@@ -169,7 +199,6 @@ export function runAgentProcess(cli, args, { cwd, backend, signal, input, onLine
       settled = true;
       clearTimeout(timer);
       signal?.removeEventListener('abort', abort);
-      lines?.close();
       if (error) {
         if (!closed) stop();
         if (groupExit) termination.then(() => reject(error), reject);
@@ -209,10 +238,21 @@ export function runAgentProcess(cli, args, { cwd, backend, signal, input, onLine
       stderr = (stderr + text).slice(-STDERR_LIMIT);
     });
     if (onLine) {
-      lines = createInterface({ input: proc.stdout, crlfDelay: Infinity });
-      lines.on('line', (line) => {
-        if (settled) return;
-        try { onLine(line, proc.stdin); } catch (err) { finish(err); }
+      const lineReader = createBoundedLineReader({
+        maxLineLength,
+        onLine(line) {
+          if (settled) return;
+          try { onLine(line, proc.stdin); } catch (err) { finish(err); }
+        },
+        onLimitExceeded() {
+          finish(Object.assign(new Error('CLI stream record exceeded the line limit'), { code: 'lineLimitExceeded' }));
+        },
+      });
+      proc.stdout.on('data', (chunk) => {
+        if (!settled) lineReader.push(chunk);
+      });
+      proc.stdout.on('end', () => {
+        if (!settled) lineReader.end();
       });
     } else {
       proc.stdout.setEncoding('utf8').on('data', (text) => {

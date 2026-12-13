@@ -43,6 +43,7 @@ import {
   resolveShortcut,
 } from '../extension/mcp-panel.js';
 import { describeRunResult } from '../extension/agent/agent-loop.js';
+import { applyBridgeMetrics, createStepMetric, summarizeRunMetrics } from '../extension/agent/run-metrics.js';
 import { wsAuth } from './test-helpers.js';
 import { USER_IMAGE_MAX_BYTES, USER_IMAGE_MAX_COUNT } from '../extension/user-images.js';
 import { createSecretVault } from '../extension/secret-values.js';
@@ -713,6 +714,51 @@ test('history detail rejects malformed and stale cursors', async () => {
   assert.match(refused.error, /cursor/);
 });
 
+test('history detail distinguishes unrecorded schema validation from missing schema without exposing raw resultSchema', () => {
+  const thread = {
+    id: 'h_1681',
+    goal: '스키마 구분 테스트',
+    scheduled: false,
+    turns: [
+      {
+        goal: '레거시 스키마 턴',
+        startedAt: 1000,
+        endedAt: 1500,
+        outcome: 'done',
+        label: '완료',
+        result: 'ok',
+        resultSchema: { fields: { title: { type: 'string', required: true } } },
+        stepCount: 0,
+        steps: [],
+      },
+      {
+        goal: '스키마 없는 턴',
+        startedAt: 2000,
+        endedAt: 2500,
+        outcome: 'done',
+        label: '완료',
+        result: 'ok',
+        stepCount: 0,
+        steps: [],
+      },
+    ],
+  };
+
+  const detail = formatHistoryThread(thread);
+  assert.equal(detail.turns.length, 2);
+
+  const [legacyTurn, plainTurn] = detail.turns;
+  assert.equal(legacyTurn.hasResultSchema, true);
+  assert.equal('structured' in legacyTurn, false);
+  assert.equal('resultSchema' in legacyTurn, false);
+
+  assert.equal(plainTurn.hasResultSchema, false);
+  assert.equal('structured' in plainTurn, false);
+  assert.equal('resultSchema' in plainTurn, false);
+
+  assert.notEqual(legacyTurn.hasResultSchema, plainTurn.hasResultSchema);
+});
+
 test('MCP history detail arguments validate cursor, maxLength, and list limit separately', async () => {
   const schema = MCP_TOOLS.find((tool) => tool.name === 'get_run_history').inputSchema.properties;
   assert.equal(schema.limit.minimum, 1);
@@ -749,7 +795,7 @@ test('MCP history detail arguments validate cursor, maxLength, and list limit se
 });
 
 test('panel run results carry a machine-readable outcome through the actual conversion', () => {
-  const metrics = { steps: 3, durationMs: 1200, totalTokens: 42 };
+  const metrics = { steps: 3, durationMs: 1200, totalTokens: 42, tokenReports: 3, tokenTotalReports: 3, tokenUsageStatus: 'complete' };
   const completed = formatRunResult(describeRunResult({
     success: true,
     message: '목표를 마쳤습니다.',
@@ -763,6 +809,9 @@ test('panel run results carry a machine-readable outcome through the actual conv
     steps: 3,
     durationMs: 1200,
     totalTokens: 42,
+    tokenUsageStatus: 'complete',
+    tokenReports: 3,
+    tokenTotalReports: 3,
     structured: { ok: true, value: { title: '뉴스' } },
   });
 
@@ -810,6 +859,60 @@ test('panel run results carry a machine-readable outcome through the actual conv
   assert.equal(formatRunResult({ ok: false, text: '실패' }).outcome, 'error');
   assert.equal(formatRunResult(undefined).outcome, 'error');
   assert.equal(formatRunResult({ ok: false, outcome: 'needs_confirm', text: '확인 필요' }).outcome, 'needs_confirm');
+});
+
+test('panel run results distinguish unreported, partial, explicit zero and complete token usage', () => {
+  const stepWith = (stepNumber, usage) => {
+    const step = createStepMetric(stepNumber);
+    if (usage) applyBridgeMetrics(step, { usage });
+    return step;
+  };
+  const formatWithSteps = (steps) => formatRunResult(describeRunResult({
+    success: true,
+    message: '완료',
+    metrics: summarizeRunMetrics(steps),
+  }));
+
+  const unreported = formatWithSteps([stepWith(1), stepWith(2)]);
+  assert.equal(unreported.totalTokens, 0);
+  assert.equal(unreported.tokenUsageStatus, 'unreported');
+  assert.equal(unreported.tokenReports, 0);
+  assert.equal(unreported.tokenTotalReports, 0);
+
+  const partial = formatWithSteps([stepWith(1, { totalTokens: 30 }), stepWith(2)]);
+  assert.equal(partial.totalTokens, 30);
+  assert.equal(partial.tokenUsageStatus, 'partial');
+  assert.equal(partial.tokenReports, 1);
+  assert.equal(partial.tokenTotalReports, 1);
+  assert.equal(partial.steps, 2);
+
+  const partialWithoutTotal = formatWithSteps([stepWith(1, { inputTokens: 5 }), stepWith(2, { totalTokens: 7 })]);
+  assert.equal(partialWithoutTotal.totalTokens, 7);
+  assert.equal(partialWithoutTotal.tokenUsageStatus, 'partial');
+  assert.equal(partialWithoutTotal.tokenReports, 2);
+  assert.equal(partialWithoutTotal.tokenTotalReports, 1);
+
+  const zero = formatWithSteps([stepWith(1, { totalTokens: 0 }), stepWith(2, { totalTokens: 0 })]);
+  assert.equal(zero.totalTokens, 0);
+  assert.equal(zero.tokenUsageStatus, 'zero');
+  assert.equal(zero.tokenTotalReports, 2);
+
+  const complete = formatWithSteps([stepWith(1, { totalTokens: 10 }), stepWith(2, { totalTokens: 5 })]);
+  assert.equal(complete.totalTokens, 15);
+  assert.equal(complete.tokenUsageStatus, 'complete');
+  assert.equal(complete.tokenTotalReports, 2);
+
+  assert.equal(formatRunResult({ ok: true, text: '완료' }).tokenUsageStatus, 'unreported');
+  assert.equal(formatRunResult(undefined).tokenUsageStatus, 'unreported');
+
+  const legacyPartial = formatRunResult({ ok: true, text: '완료', metrics: { steps: 2, tokenReports: 2, totalTokens: 7 } });
+  assert.equal(legacyPartial.tokenUsageStatus, 'partial');
+  assert.equal(legacyPartial.tokenReports, 2);
+  assert.equal(legacyPartial.tokenTotalReports, 0);
+
+  const inconsistentStatus = formatRunResult({ ok: true, text: '완료', metrics: { steps: 2, tokenTotalReports: 1, totalTokens: 9, tokenUsageStatus: 'complete' } });
+  assert.equal(inconsistentStatus.tokenUsageStatus, 'partial');
+  assert.equal(inconsistentStatus.tokenTotalReports, 1);
 });
 
 test('object done messages stay strings through panel and MCP run results', () => {
@@ -1457,6 +1560,7 @@ test('only expired execution requests send a timeout to their owning panel', asy
       const request = ws.sent.at(-1);
       assert.equal((await outcome).error, MCP_TIMEOUT_ERROR);
       assert.deepEqual(ws.sent.at(-1), { type: 'mcp_timeout', id: request.id });
+      completeMcpResult({ id: request.id, ok: false, error: 'stopped' }, ws);
     }
     const read = dispatchMcpTool('get_run_history', {});
     const request = ws.sent.at(-1);
@@ -2135,6 +2239,48 @@ test('stdio framing discards body when headers before Content-Length exceed the 
   }
 });
 
+test('timed-out MCP execution keeps run lock across two panels until panel confirms stop', async (t) => {
+  resetMcpHub();
+  setMcpTimeouts({ run_goal: 20 });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const makePanel = () => ({
+    readyState: 1,
+    sent: [],
+    send(raw) {
+      this.sent.push(JSON.parse(raw));
+    },
+  });
+  const ws1 = makePanel();
+  const ws2 = makePanel();
+  noteMcpPanel(ws1, { active: true });
+  noteMcpPanel(ws2, { active: false });
+  try {
+    const first = dispatchMcpTool('run_goal', { goal: 'slow' });
+    const firstId = ws1.sent[0].id;
+    t.mock.timers.tick(20);
+    const firstResult = await first;
+    assert.equal(firstResult.ok, false);
+    assert.equal(firstResult.error, MCP_TIMEOUT_ERROR);
+    assert.deepEqual(ws1.sent[1], { type: 'mcp_timeout', id: firstId });
+
+    const blocked = await dispatchMcpTool('run_goal', { goal: 'second' });
+    assert.equal(blocked.ok, false);
+    assert.match(blocked.error, /진행 중/);
+    assert.equal(ws2.sent.length, 0);
+
+    assert.equal(completeMcpResult({ id: firstId, ok: false, error: '중지됨' }, ws1), true);
+
+    const second = dispatchMcpTool('run_goal', { goal: 'second' });
+    const secondReq = ws1.sent.find((m) => m.type === 'mcp_request' && m.id !== firstId);
+    assert.ok(secondReq);
+    assert.equal(completeMcpResult({ id: secondReq.id, ok: true, result: { outcome: 'done' } }, ws1), true);
+    assert.deepEqual(await second, { ok: true, result: { outcome: 'done' } });
+  } finally {
+    t.mock.timers.reset();
+    resetMcpHub();
+  }
+});
+
 test('stdio framing discards body when the Content-Length line itself exceeds the limit', async () => {
   const rejectedBody = JSON.stringify({ jsonrpc: '2.0', id: 99, method: 'ping' });
   const ok = JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'ping' });
@@ -2166,5 +2312,47 @@ test('stdio framing discards body when the Content-Length line itself exceeds th
       { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Header too large' } },
       { jsonrpc: '2.0', id: 7, result: {} },
     ]);
+  }
+});
+
+test('timed-out MCP execution keeps run lock across two panels until panel confirms stop', async (t) => {
+  resetMcpHub();
+  setMcpTimeouts({ run_goal: 20 });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const makePanel = () => ({
+    readyState: 1,
+    sent: [],
+    send(raw) {
+      this.sent.push(JSON.parse(raw));
+    },
+  });
+  const ws1 = makePanel();
+  const ws2 = makePanel();
+  noteMcpPanel(ws1, { active: true });
+  noteMcpPanel(ws2, { active: false });
+  try {
+    const first = dispatchMcpTool('run_goal', { goal: 'slow' });
+    const firstId = ws1.sent[0].id;
+    t.mock.timers.tick(20);
+    const firstResult = await first;
+    assert.equal(firstResult.ok, false);
+    assert.equal(firstResult.error, MCP_TIMEOUT_ERROR);
+    assert.deepEqual(ws1.sent[1], { type: 'mcp_timeout', id: firstId });
+
+    const blocked = await dispatchMcpTool('run_goal', { goal: 'second' });
+    assert.equal(blocked.ok, false);
+    assert.match(blocked.error, /진행 중/);
+    assert.equal(ws2.sent.length, 0);
+
+    assert.equal(completeMcpResult({ id: firstId, ok: false, error: '중지됨' }, ws1), true);
+
+    const second = dispatchMcpTool('run_goal', { goal: 'second' });
+    const secondReq = ws1.sent.find((m) => m.type === 'mcp_request' && m.id !== firstId);
+    assert.ok(secondReq);
+    assert.equal(completeMcpResult({ id: secondReq.id, ok: true, result: { outcome: 'done' } }, ws1), true);
+    assert.deepEqual(await second, { ok: true, result: { outcome: 'done' } });
+  } finally {
+    t.mock.timers.reset();
+    resetMcpHub();
   }
 });

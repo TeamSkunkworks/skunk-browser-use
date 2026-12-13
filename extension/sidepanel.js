@@ -15,7 +15,7 @@ import { GOAL_CHAR_LIMIT, HISTORY_INDEX_KEY, HISTORY_SETTING_KEYS, MASKED_INPUT,
 import { bindHistoryLimitInput } from './history-limit-settings.js';
 import { createHistoryView } from './history-view.js';
 import { renderHistorySummary } from './history-summary.js';
-import { focusFirstAvailable, syncBackgroundInert, trapTabFocus } from './drawer-focus.js';
+import { findOpenDrawer, focusFirstAvailable, syncBackgroundInert, syncConfirmationPendingBanner, trapTabFocus } from './drawer-focus.js';
 import { isNearChatBottom, shouldAutoScrollChat, shouldReleaseChatFocusHold, shouldShowChatJumpButton } from './chat-scroll.js';
 import { encodeGifInWorker } from './agent/gif-worker-client.js';
 import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, rasterizeGifFrames } from './agent/gif-frames.js';
@@ -25,7 +25,7 @@ import { slashQuery } from './slash-query.js';
 import { parseShortcutTemplate, resolveShortcutPrompt, resolveShortcutReplayPath, shortcutReplayInputs } from './shortcut-template.js';
 import { createBatchTabTracker, formatBatchRefusalReason, prepareBatchRuns, runBatchSequentially, summarizeBatchOutcome } from './shortcut-batch.js';
 import { headerTabId } from './header-tab.js';
-import { containsSecretReference, createScheduledRunner, notifyInteractiveRunFinished, notifyScheduledRunFinished } from './scheduled-runner.js';
+import { containsSecretReference, createScheduledRunner, createScheduledRunPortTracker, notifyInteractiveRunFinished, notifyScheduledRunFinished } from './scheduled-runner.js';
 import { watchTextExpression } from './scheduled-watch.js';
 import { icon } from './ui-icons.js';
 import { createStatusVerifier } from './status-verifier.js';
@@ -198,6 +198,7 @@ const riskyHostSubdomains = document.getElementById('riskyHostSubdomains');
 const riskyHostFormError = document.getElementById('riskyHostFormError');
 const btnSaveRiskyHost = document.getElementById('btnSaveRiskyHost');
 const btnClearRiskyHost = document.getElementById('btnClearRiskyHost');
+const schedFormTitle = document.getElementById('schedFormTitle');
 const schedCmd = document.getElementById('schedCmd');
 const schedTitle = document.getElementById('schedTitle');
 const schedPrompt = document.getElementById('schedPrompt');
@@ -235,7 +236,11 @@ const schedWatchThreshold = document.getElementById('schedWatchThreshold');
 const schedWatchInterval = document.getElementById('schedWatchInterval');
 const schedTokenHint = document.getElementById('schedTokenHint');
 const schedFormError = document.getElementById('schedFormError');
+const btnCancelShortcut = document.getElementById('btnCancelShortcut');
 const btnCreateShortcut = document.getElementById('btnCreateShortcut');
+let editingShortcutId = null;
+let editingScheduleState = null;
+let savingShortcut = false;
 const btnExportSettings = document.getElementById('btnExportSettings');
 const btnImportSettings = document.getElementById('btnImportSettings');
 const settingsImportInput = document.getElementById('settingsImportInput');
@@ -441,6 +446,7 @@ function setRadioValue(name, value) {
 const cdpController = new CdpController();
 const scheduler = new SchedulerManager();
 const bridgeClient = new BridgeClient({ statusTimeoutMs: 22000 });
+const runsById = new Map();
 bridgeClient.onMcpRequest = (msg, socket) => {
   handleIncomingMcp(msg, socket).catch((err) => {
     bridgeClient.replyMcp({ id: msg?.id, ok: false, error: secretVault.redact(err?.message || t('panel.requestFailed')) }, socket);
@@ -461,26 +467,17 @@ const mcpRuns = createMcpRunController({
   onStop: (loop) => stopAgentExecution(loop),
 });
 bridgeClient.onMcpDisconnect = () => mcpRuns.cancel();
-const activeScheduledRuns = new Map();
 let bgPort = null;
+const scheduledRunTracker = createScheduledRunPortTracker({
+  postMessage: (message) => bgPort?.postMessage(message),
+});
 
-function settleScheduledRun({ id, occurrenceTimestamp }) {
-  if (!activeScheduledRuns.delete(`${id}\u0000${occurrenceTimestamp}`)) return;
-  try {
-    bgPort?.postMessage({ type: 'SCHEDULED_RUN_SETTLED', shortcutId: id, occurrenceTimestamp });
-  } catch {}
+function settleScheduledRun(item) {
+  scheduledRunTracker.settle(item);
 }
 
 function announceScheduledRun(item) {
-  const { id, occurrenceTimestamp } = item;
-  const key = `${id}\u0000${occurrenceTimestamp}`;
-  if (!Number.isSafeInteger(occurrenceTimestamp) || activeScheduledRuns.has(key)) return false;
-  const run = { shortcutId: id, occurrenceTimestamp, title: item.title || item.command };
-  activeScheduledRuns.set(key, run);
-  try {
-    bgPort?.postMessage({ type: 'SCHEDULED_RUN_ACTIVE', ...run });
-  } catch {}
-  return true;
+  return scheduledRunTracker.announce(item);
 }
 
 const scheduledRunner = createScheduledRunner({
@@ -657,6 +654,7 @@ const historyView = createHistoryView({
     resizePromptInput();
     promptInput.focus();
   },
+  onDrawerToggle: () => renderConfirmationPendingBanner(),
 });
 
 function connectionStates() {
@@ -860,7 +858,9 @@ function renderLocale() {
   secretSettings.refresh();
   siteNoteSettings.refresh();
   riskyHostSettings.refresh();
+  syncShortcutFormMode();
   historyView.refresh();
+  renderConfirmationPendingBanner();
   if (composerRetry) setAttachmentHint('');
   renderAttachmentStrip();
   closeTabPicker();
@@ -1042,6 +1042,10 @@ async function init() {
 
   bridgeClient.onStatusChange = handleBridgeStatus;
   bridgeClient.onAgentAuthFailure = (backend) => statusVerifier.markLoginRequired(backend, agentState);
+  bridgeClient.onLateUsage = (msg) => {
+    const targetLoop = msg?.runId ? runsById.get(msg.runId) : null;
+    if (targetLoop) targetLoop.recordLateUsage(msg.usage, msg.step, msg.queryId);
+  };
 
   setupEventListeners();
   setupBackgroundCommunication();
@@ -1809,6 +1813,13 @@ async function executeAgentTurn(goal, turn, options, request) {
       resultSchema,
       onExecutionStarted: options?.onExecutionStarted,
     });
+    if (loop.runId) {
+      runsById.set(loop.runId, loop);
+      if (runsById.size > 32) {
+        const oldestKey = runsById.keys().next().value;
+        runsById.delete(oldestKey);
+      }
+    }
     const result = await runPromise;
     const reply = redactReply(describeRunResult(result));
     turn.replayPath = reply.ok && !resumed ? result.replayPath || null : null;
@@ -3026,6 +3037,30 @@ function restoreConfirmationFocus(target) {
   promptInput.focus();
 }
 
+let pendingConfirmation = null;
+
+function renderConfirmationPendingBanner() {
+  syncConfirmationPendingBanner(
+    [...document.querySelectorAll('[data-confirmation-pending-banner]')].map((root) => ({
+      root,
+      text: root.querySelector('[data-confirmation-pending-text]'),
+      button: root.querySelector('[data-confirmation-pending-jump]'),
+    })),
+    pendingConfirmation
+      ? { text: t(pendingConfirmation.textKey), onJump: jumpToPendingConfirmation }
+      : null,
+  );
+}
+
+function jumpToPendingConfirmation() {
+  const pending = pendingConfirmation;
+  if (!pending) return;
+  if (!settingsDrawer.classList.contains('hidden')) closeSettingsDrawer();
+  if (historyView.isOpen()) historyView.close();
+  scrollChatToBottom(true);
+  focusFirstAvailable(pending.safeButton);
+}
+
 function promptUserPlanConfirmation(turn, plan) {
   setTurnStatus(turn, t('plan.waiting'));
   const goalText = secretVault.redact(plan.goalSummary || t('plan.unknown'));
@@ -3063,7 +3098,11 @@ function promptUserPlanConfirmation(turn, plan) {
   linkConfirmationCardDescription(card);
   turn.cardsContainer.appendChild(card);
   scrollChatToBottom(true);
-  card.querySelector('[data-decision="stop"]')?.focus();
+  const safeButton = card.querySelector('[data-decision="stop"]');
+  const pending = { textKey: 'plan.waiting', safeButton };
+  pendingConfirmation = pending;
+  renderConfirmationPendingBanner();
+  if (!findOpenDrawer(settingsDrawer.parentElement)) safeButton?.focus();
 
   const buttons = Array.from(card.querySelectorAll('button[data-decision]'));
   const statusEl = card.querySelector('.confirm-card-status');
@@ -3079,6 +3118,8 @@ function promptUserPlanConfirmation(turn, plan) {
       if (settled) return;
       settled = true;
       stopNotice();
+      if (pendingConfirmation === pending) pendingConfirmation = null;
+      renderConfirmationPendingBanner();
       plan?.signal?.removeEventListener('abort', onAbort);
       if (decision === 'paused') {
         card.remove();
@@ -3180,7 +3221,11 @@ function promptUserRiskyConfirmation(turn, info) {
   linkConfirmationCardDescription(card);
   turn.cardsContainer.appendChild(card);
   scrollChatToBottom(true);
-  (card.querySelector('[data-decision="skip"]') || card.querySelector('[data-decision="stop"]'))?.focus();
+  const safeButton = card.querySelector('[data-decision="skip"]') || card.querySelector('[data-decision="stop"]');
+  const pending = { textKey: 'risk.waiting', safeButton };
+  pendingConfirmation = pending;
+  renderConfirmationPendingBanner();
+  if (!findOpenDrawer(settingsDrawer.parentElement)) safeButton?.focus();
 
   const buttons = Array.from(card.querySelectorAll('button[data-decision]'));
   const statusEl = card.querySelector('.confirm-card-status');
@@ -3211,6 +3256,8 @@ function promptUserRiskyConfirmation(turn, info) {
       if (settled) return;
       settled = true;
       stopNotice();
+      if (pendingConfirmation === pending) pendingConfirmation = null;
+      renderConfirmationPendingBanner();
       info?.signal?.removeEventListener('abort', onAbort);
       if (decision === 'paused') {
         card.remove();
@@ -4036,14 +4083,17 @@ function openSettingsDrawer({ trigger = btnOpenSettings, watchResult } = {}) {
   if (settingsDrawer.classList.contains('hidden')) settingsOpener = trigger;
   settingsDrawer.classList.remove('hidden');
   syncBackgroundInert(settingsDrawer);
+  renderConfirmationPendingBanner();
   renderShortcutsList(undefined, watchResult);
   refreshHistorySummary();
   btnCloseSettings.focus();
 }
 
 async function openShortcutForm({ prompt, replayPath = null, resultSchema = null, trigger = btnOpenSettings } = {}) {
+  if (savingShortcut) return;
   if (historyView.isOpen()) historyView.close();
   openSettingsDrawer({ trigger });
+  resetShortcutForm();
   const goal = String(prompt || '');
   formReplay = replayPath ? { prompt: goal.trim(), replayPath } : null;
   if (schedPrompt) schedPrompt.value = goal;
@@ -4058,6 +4108,7 @@ async function openShortcutForm({ prompt, replayPath = null, resultSchema = null
 function closeSettingsDrawer() {
   settingsDrawer.classList.add('hidden');
   syncBackgroundInert(settingsDrawer);
+  renderConfirmationPendingBanner();
   focusFirstAvailable(settingsOpener, btnOpenSettings);
   settingsOpener = null;
 }
@@ -4107,8 +4158,10 @@ async function renderShortcutsList(focusScheduleId, watchResult) {
   for (const item of list) {
     const row = document.createElement('li');
     row.className = 'shortcut';
+    row.dataset.shortcutId = item.id;
     row.title = item.prompt || '';
     const scheduled = Boolean(item.schedule?.enabled);
+    const isEditing = editingShortcutId === item.id;
     const toggleLabel = t('slash.scheduleAria', { command: item.command });
 
     row.innerHTML = `
@@ -4120,12 +4173,20 @@ async function renderShortcutsList(focusScheduleId, watchResult) {
         <span class="shortcut-sched">${scheduled ? icon('clock', 12) : ''}${escapeHtml(describeShortcutMeta(item))}</span>
         ${item.schedule ? '<p class="form-error hidden" role="alert"></p>' : ''}
       </div>
-      ${item.schedule ? `<input type="checkbox" class="switch" role="switch" aria-label="${escapeHtml(toggleLabel)}" title="${escapeHtml(toggleLabel)}"${scheduled ? ' checked' : ''}>` : ''}
-      <button type="button" class="icon-btn btn-del" aria-label="${escapeHtml(t('slash.deleteAria', { command: item.command }))}" title="${t('common.delete')}">${icon('trash', 16)}</button>
+      ${item.schedule ? `<input type="checkbox" class="switch" role="switch" aria-label="${escapeHtml(toggleLabel)}" title="${escapeHtml(toggleLabel)}"${scheduled ? ' checked' : ''}${isEditing ? ' disabled' : ''}>` : ''}
+      <button type="button" class="btn btn-secondary btn-sm btn-edit" aria-label="${escapeHtml(t('slash.editAria', { command: item.command }))}"${savingShortcut ? ' disabled' : ''}>${escapeHtml(t('slash.edit'))}</button>
+      <button type="button" class="icon-btn btn-del" aria-label="${escapeHtml(t('slash.deleteAria', { command: item.command }))}" title="${t('common.delete')}"${savingShortcut ? ' disabled' : ''}>${icon('trash', 16)}</button>
     `;
 
+    row.querySelector('.btn-edit').onclick = () => {
+      if (savingShortcut) return;
+      startEditShortcut(item);
+    };
+
     row.querySelector('.btn-del').onclick = async () => {
+      if (savingShortcut) return;
       await scheduler.deleteShortcut(item.id);
+      if (editingShortcutId === item.id) resetShortcutForm();
       renderShortcutsList();
     };
 
@@ -4164,6 +4225,7 @@ async function renderShortcutsList(focusScheduleId, watchResult) {
     if (toggle) {
       if (item.id === focusScheduleId) toggle.focus();
       toggle.onchange = async () => {
+        if (savingShortcut || editingShortcutId === item.id) return;
         const enabled = toggle.checked;
         toggle.disabled = true;
         try {
@@ -4180,6 +4242,110 @@ async function renderShortcutsList(focusScheduleId, watchResult) {
       };
     }
   }
+}
+
+function syncShortcutFormMode() {
+  const editing = Boolean(editingShortcutId);
+  if (schedFormTitle) schedFormTitle.textContent = t(editing ? 'settings.editShortcut' : 'settings.newShortcut');
+  if (btnCreateShortcut) {
+    btnCreateShortcut.textContent = t(editing ? 'sched.saveEdit' : 'sched.create');
+    btnCreateShortcut.disabled = savingShortcut;
+  }
+  if (btnCancelShortcut) {
+    btnCancelShortcut.classList.toggle('hidden', !editing);
+    btnCancelShortcut.disabled = savingShortcut;
+  }
+  if (savedShortcutsList) {
+    for (const row of savedShortcutsList.querySelectorAll('.shortcut[data-shortcut-id]')) {
+      const toggle = row.querySelector('input.switch');
+      if (toggle) toggle.disabled = savingShortcut || row.dataset.shortcutId === editingShortcutId;
+      const editBtn = row.querySelector('.btn-edit');
+      if (editBtn) editBtn.disabled = savingShortcut;
+      const delBtn = row.querySelector('.btn-del');
+      if (delBtn) delBtn.disabled = savingShortcut;
+    }
+  }
+}
+
+function resetShortcutForm() {
+  if (savingShortcut) return;
+  editingShortcutId = null;
+  editingScheduleState = null;
+  formReplay = null;
+  schedCmd.value = '';
+  schedTitle.value = '';
+  schedPrompt.value = '';
+  if (schedResultSchema) schedResultSchema.value = '';
+  if (schedMaxTokens) schedMaxTokens.value = '';
+  if (schedCloseTabs) schedCloseTabs.checked = false;
+  if (schedNotifyChanges) schedNotifyChanges.checked = false;
+  if (schedSaveFile) schedSaveFile.checked = false;
+  schedWatchUrl.value = '';
+  schedWatchPhrase.value = '';
+  schedWatchSelector.value = '';
+  schedWatchCondition.value = '';
+  schedWatchThreshold.value = '';
+  schedWatchInterval.value = '';
+  setRadioValue('schedWatchMode', 'notify');
+  if (schedAllowRisky) schedAllowRisky.checked = false;
+  schedDate.value = '';
+  schedTime.value = '09:00';
+  setRadioValue('schedDayOfWeek', '1');
+  schedDayOfMonth.value = '1';
+  schedIntervalHours.value = '';
+  schedWindowStart.value = '09:00';
+  schedWindowEnd.value = '18:00';
+  setRadioValue('schedType', 'none');
+  showFormError('');
+  toggleSchedFields();
+  syncShortcutFormMode();
+}
+
+function startEditShortcut(item) {
+  if (savingShortcut) return;
+  editingShortcutId = item.id;
+  editingScheduleState = item.schedule
+    ? {
+        schedule: { ...item.schedule },
+        maxTokens: item.maxTokens ?? null,
+        closeTabsOnSuccess: item.closeTabsOnSuccess === true,
+        notifyOnChangeOnly: item.notifyOnChangeOnly === true,
+        saveOnComplete: item.saveOnComplete === true,
+        allowRisky: item.allowRisky === true,
+      }
+    : null;
+  formReplay = item.replayPath ? { prompt: String(item.prompt || '').trim(), replayPath: item.replayPath } : null;
+  schedCmd.value = item.command || '';
+  schedTitle.value = item.title || '';
+  schedPrompt.value = item.prompt || '';
+  if (schedResultSchema) schedResultSchema.value = item.resultSchema ? JSON.stringify(item.resultSchema, null, 2) : '';
+  const schedule = item.schedule;
+  const sType = schedule?.enabled ? (schedule.type || 'daily') : 'none';
+  setRadioValue('schedType', sType);
+  schedDate.value = schedule?.date || '';
+  schedTime.value = schedule?.time || '09:00';
+  setRadioValue('schedDayOfWeek', String(schedule?.dayOfWeek ?? 1));
+  schedDayOfMonth.value = String(schedule?.dayOfMonth ?? 1);
+  schedIntervalHours.value = schedule?.intervalHours != null ? String(schedule.intervalHours) : '';
+  schedWindowStart.value = schedule?.startTime || '09:00';
+  schedWindowEnd.value = schedule?.endTime || '18:00';
+  schedWatchUrl.value = schedule?.url || '';
+  schedWatchPhrase.value = schedule?.phrase || '';
+  schedWatchSelector.value = schedule?.selector || '';
+  schedWatchCondition.value = schedule?.condition?.kind || '';
+  schedWatchThreshold.value = schedule?.condition?.value != null ? String(schedule.condition.value) : '';
+  schedWatchInterval.value = schedule?.intervalMinutes != null ? String(schedule.intervalMinutes) : '';
+  setRadioValue('schedWatchMode', schedule?.mode || 'notify');
+  if (schedMaxTokens) schedMaxTokens.value = item.maxTokens != null ? String(item.maxTokens) : '';
+  if (schedCloseTabs) schedCloseTabs.checked = item.closeTabsOnSuccess === true;
+  if (schedNotifyChanges) schedNotifyChanges.checked = item.notifyOnChangeOnly === true;
+  if (schedSaveFile) schedSaveFile.checked = item.saveOnComplete === true;
+  if (schedAllowRisky) schedAllowRisky.checked = item.allowRisky === true;
+  showFormError('');
+  toggleSchedFields();
+  syncShortcutFormMode();
+  schedFormTitle?.scrollIntoView?.({ block: 'nearest' });
+  schedPrompt.focus();
 }
 
 function showFormError(message) {
@@ -4270,94 +4436,117 @@ function buildScheduleFromForm(sType) {
 }
 
 async function handleCreateShortcut() {
+  if (savingShortcut) return;
+  const targetShortcutId = editingShortcutId;
+  const targetScheduleState = editingScheduleState;
+  const targetReplay = formReplay;
   const cmd = schedCmd.value.trim();
-  await refreshSecretVault();
-  const title = secretVault.redact(schedTitle.value.trim());
-  const prompt = secretVault.redact(schedPrompt.value.trim());
-  const parsedSchema = parseResultSchemaInput(schedResultSchema?.value || '');
-  if (!parsedSchema.ok) {
-    showFormError(parsedSchema.error);
-    return;
-  }
-  const resultSchema = parsedSchema.schema;
-  const replayPath = !resultSchema && formReplay && formReplay.prompt === prompt ? formReplay.replayPath : null;
+  const rawTitle = schedTitle.value.trim();
+  const rawPrompt = schedPrompt.value.trim();
+  const rawResultSchema = schedResultSchema?.value || '';
   const sType = radioValue('schedType') || 'none';
   const scheduled = sType !== 'none';
   const runsGoal = schedRunsGoal(sType);
-  const maxTokens = runsGoal ? positiveTokenBudget(schedMaxTokens?.value) : null;
-  const closeTabsOnSuccess = runsGoal && schedCloseTabs?.checked === true;
-  const notifyOnChangeOnly = scheduled && sType !== 'watch' && schedNotifyChanges?.checked === true;
-  const saveOnComplete = runsGoal && schedSaveFile?.checked === true;
-  const allowRisky = runsGoal && confirmRiskyActions && schedAllowRisky?.checked === true;
+  const preserveSchedule = sType === 'none' && Boolean(targetShortcutId && targetScheduleState);
+  const formMaxTokens = schedMaxTokens?.value;
+  const formCloseTabs = schedCloseTabs?.checked === true;
+  const formNotifyChanges = schedNotifyChanges?.checked === true;
+  const formSaveFile = schedSaveFile?.checked === true;
+  const formAllowRisky = schedAllowRisky?.checked === true;
   const dayOfMonth = sType === 'monthly' ? Number(schedDayOfMonth.value) : 1;
+  const built = preserveSchedule
+    ? { schedule: { ...targetScheduleState.schedule, enabled: false } }
+    : buildScheduleFromForm(sType);
 
-  if (!cmd || !prompt) {
-    showFormError(t('sched.err.required'));
-    return;
-  }
-  if (sType === 'monthly' && (!Number.isInteger(dayOfMonth) || dayOfMonth < 1 || dayOfMonth > 31)) {
-    showFormError(t('sched.err.dayOfMonth'));
-    return;
-  }
-  const built = buildScheduleFromForm(sType);
-  if (built.error) {
-    showFormError(built.error);
-    return;
-  }
-  showFormError('');
-
+  savingShortcut = true;
+  syncShortcutFormMode();
+  let saved = false;
   try {
-    await scheduler.saveShortcut({
-      command: cmd.startsWith('/') ? cmd : '/' + cmd,
-      title: title || cmd,
-      prompt,
-      resultSchema,
-      replayPath,
-      maxTokens,
-      closeTabsOnSuccess,
-      notifyOnChangeOnly,
-      saveOnComplete,
-      allowRisky,
-      schedule: built.schedule,
-    });
-  } catch (error) {
-    if (error instanceof DuplicateShortcutError) {
-      showFormError(t('sched.err.duplicate'));
+    await refreshSecretVault();
+    const title = secretVault.redact(rawTitle);
+    const prompt = secretVault.redact(rawPrompt);
+    const parsedSchema = parseResultSchemaInput(rawResultSchema);
+    if (!parsedSchema.ok) {
+      showFormError(parsedSchema.error);
       return;
     }
-    if (error instanceof RangeError) {
-      showFormError(error.message);
-      return;
-    }
-    throw error;
-  }
-  if (saveOnComplete && !scheduledSaveFileNoticeShown) {
-    scheduledSaveFileNoticeShown = true;
-    await chrome.storage.local.set({ scheduledSaveFileNoticeShown: true });
-  }
-  formReplay = null;
+    const resultSchema = parsedSchema.schema;
+    const replayPath = !resultSchema && targetReplay && targetReplay.prompt === prompt ? targetReplay.replayPath : null;
+    const maxTokens = preserveSchedule ? targetScheduleState.maxTokens
+      : runsGoal ? positiveTokenBudget(formMaxTokens) : null;
+    const closeTabsOnSuccess = preserveSchedule ? targetScheduleState.closeTabsOnSuccess
+      : runsGoal && formCloseTabs;
+    const notifyOnChangeOnly = preserveSchedule ? targetScheduleState.notifyOnChangeOnly
+      : scheduled && sType !== 'watch' && formNotifyChanges;
+    const saveOnComplete = preserveSchedule ? targetScheduleState.saveOnComplete
+      : runsGoal && formSaveFile;
 
-  schedCmd.value = '';
-  schedTitle.value = '';
-  schedPrompt.value = '';
-  if (schedResultSchema) schedResultSchema.value = '';
-  if (schedMaxTokens) schedMaxTokens.value = '';
-  if (schedCloseTabs) schedCloseTabs.checked = false;
-  if (schedNotifyChanges) schedNotifyChanges.checked = false;
-  if (schedSaveFile) schedSaveFile.checked = false;
-  schedWatchUrl.value = '';
-  schedWatchPhrase.value = '';
-  schedWatchSelector.value = '';
-  schedWatchCondition.value = '';
-  schedWatchThreshold.value = '';
-  schedWatchInterval.value = '';
-  setRadioValue('schedWatchMode', 'notify');
-  if (schedAllowRisky) schedAllowRisky.checked = false;
-  schedDate.value = '';
-  schedIntervalHours.value = '';
-  setRadioValue('schedType', 'none');
-  toggleSchedFields();
-  renderShortcutsList();
+    if (!cmd || !prompt) {
+      showFormError(t('sched.err.required'));
+      return;
+    }
+    if (sType === 'monthly' && (!Number.isInteger(dayOfMonth) || dayOfMonth < 1 || dayOfMonth > 31)) {
+      showFormError(t('sched.err.dayOfMonth'));
+      return;
+    }
+    if (built.error) {
+      showFormError(built.error);
+      return;
+    }
+    showFormError('');
+
+    try {
+      await scheduler.withShortcutLock(async () => {
+        const storedRisky = await chrome.storage.local.get('confirmRiskyActions');
+        const latestConfirmRisky = resolveConfirmRiskyActions(
+          storedRisky.confirmRiskyActions ?? confirmRiskyActions,
+        );
+        const latestEditingShortcut = preserveSchedule
+          ? (await scheduler.readShortcutsBody()).find((item) => item.id === targetShortcutId) || null
+          : null;
+        const allowRisky = preserveSchedule
+          ? latestConfirmRisky && latestEditingShortcut?.allowRisky === true
+          : runsGoal && latestConfirmRisky && formAllowRisky;
+
+        await scheduler.saveShortcutBody({
+          ...(targetShortcutId ? { id: targetShortcutId } : {}),
+          command: cmd.startsWith('/') ? cmd : '/' + cmd,
+          title: title || cmd,
+          prompt,
+          resultSchema,
+          replayPath,
+          maxTokens,
+          closeTabsOnSuccess,
+          notifyOnChangeOnly,
+          saveOnComplete,
+          allowRisky,
+          schedule: built.schedule,
+        });
+      });
+    } catch (error) {
+      if (error instanceof DuplicateShortcutError) {
+        showFormError(t('sched.err.duplicate'));
+        return;
+      }
+      if (error instanceof RangeError) {
+        showFormError(error.message);
+        return;
+      }
+      throw error;
+    }
+    if (!preserveSchedule && saveOnComplete && !scheduledSaveFileNoticeShown) {
+      scheduledSaveFileNoticeShown = true;
+      await chrome.storage.local.set({ scheduledSaveFileNoticeShown: true });
+    }
+    saved = true;
+  } finally {
+    savingShortcut = false;
+    syncShortcutFormMode();
+  }
+  if (saved) {
+    resetShortcutForm();
+    renderShortcutsList();
+  }
 }
 
 function schedRunsGoal(type) {
@@ -5160,6 +5349,7 @@ function setupSettingsDrawerListeners() {
   schedWatchField.addEventListener('change', toggleSchedFields);
   schedSaveFile?.addEventListener('change', syncSaveFileFirstUseHint);
   btnCreateShortcut.onclick = handleCreateShortcut;
+  if (btnCancelShortcut) btnCancelShortcut.onclick = resetShortcutForm;
   btnExportSettings.onclick = handleExportSettings;
   btnImportSettings.onclick = () => settingsImportInput.click();
   settingsImportInput.onchange = handleImportSettingsFile;
@@ -5192,16 +5382,14 @@ function setupBackgroundCommunication() {
         if (message?.type === 'TRIGGER_SCHEDULED_RUN' && message.shortcut) {
           const tracked = announceScheduledRun(message.shortcut);
           scheduledRunner.run(message.shortcut, (resp) => {
-            if (tracked && !resp.accepted) settleScheduledRun(message.shortcut);
-            try {
-              bgPort?.postMessage({
-                type: 'SCHEDULED_RUN_RESPONSE',
-                shortcutId: message.shortcut.id,
-                occurrenceTimestamp: message.shortcut.occurrenceTimestamp,
-                ...resp,
-              });
-            } catch {}
+            scheduledRunTracker.respond(message.shortcut, resp, tracked);
           }, boundTabId || currentTab?.id);
+        }
+        if (message?.type === 'SCHEDULED_RUN_REFUSAL_ACK') {
+          scheduledRunTracker.acknowledgeRefusal(message);
+        }
+        if (message?.type === 'SCHEDULED_RUN_REFUSAL_FAILED') {
+          scheduledRunTracker.retryRefusal(message);
         }
         if (message?.type === 'OPEN_SCHEDULED_HISTORY') openScheduledHistory(message);
         if (message?.type === 'OPEN_SCHEDULED_WATCH') {
@@ -5213,9 +5401,7 @@ function setupBackgroundCommunication() {
         bgPort = null;
         setTimeout(connectBackgroundPort, 1000);
       });
-      for (const run of activeScheduledRuns.values()) {
-        bgPort.postMessage({ type: 'SCHEDULED_RUN_ACTIVE', ...run });
-      }
+      scheduledRunTracker.syncOnConnect(bgPort);
       try {
         bgPort.postMessage({ type: 'SCHEDULED_HISTORY_READY' });
       } catch {}

@@ -164,6 +164,11 @@
         <button type="button" class="btn btn-secondary btn-sm history-clear" id="btnClearHistory" data-i18n="common.clearAll">전체 삭제</button>
       </header>
 
+      <div class="confirmation-pending-banner hidden" data-confirmation-pending-banner>
+        <p class="confirmation-pending-text" role="status" aria-live="polite" aria-atomic="true" data-confirmation-pending-text></p>
+        <button type="button" class="btn btn-primary btn-sm" data-confirmation-pending-jump data-i18n="confirm.jumpToCard">확인 카드로 이동</button>
+      </div>
+
       <div class="settings-body">
         <div id="historyListView" class="history-list-view">
           <p class="history-note hidden" id="historyOpenNotice" role="status"></p>
@@ -208,6 +213,11 @@
         </button>
         <h2 class="settings-title" id="settingsTitle" data-i18n="common.settings">설정</h2>
       </header>
+
+      <div class="confirmation-pending-banner hidden" data-confirmation-pending-banner>
+        <p class="confirmation-pending-text" role="status" aria-live="polite" aria-atomic="true" data-confirmation-pending-text></p>
+        <button type="button" class="btn btn-primary btn-sm" data-confirmation-pending-jump data-i18n="confirm.jumpToCard">확인 카드로 이동</button>
+      </div>
 
       <div class="settings-body">
         <section class="settings-section">
@@ -552,7 +562,7 @@
           <ul class="card shortcut-list" id="savedShortcutsList"></ul>
 
           <div class="card shortcut-form">
-            <h4 class="form-title" data-i18n="settings.newShortcut">새 단축키</h4>
+            <h4 class="form-title" id="schedFormTitle" data-i18n="settings.newShortcut">새 단축키</h4>
             <div class="form-grid">
               <div class="form-field">
                 <label for="schedCmd" data-i18n="settings.schedCmd">단축어</label>
@@ -694,7 +704,10 @@
               </div>
             </div>
             <p class="form-error hidden" id="schedFormError" role="alert"></p>
-            <button type="button" id="btnCreateShortcut" class="btn btn-primary btn-block btn-lg" data-i18n="sched.create">단축키 등록</button>
+            <div class="form-grid">
+              <button type="button" id="btnCancelShortcut" class="btn btn-secondary btn-lg hidden" data-i18n="settings.cancelEdit">편집 취소</button>
+              <button type="button" id="btnCreateShortcut" class="btn btn-primary btn-block btn-lg" data-i18n="sched.create">단축키 등록</button>
+            </div>
           </div>
         </section>
 

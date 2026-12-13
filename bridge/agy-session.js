@@ -27,6 +27,7 @@ import {
   spawnAgy,
 } from './agy-client.js';
 import { stopCliGroup } from './cli-process-group.js';
+import { createBoundedLineReader, createReasoningBuffer, REASONING_TURN_LIMIT, STREAM_LINE_LIMIT } from './cli-output-limits.js';
 import { devLog, supportErrorType } from './dev-log.js';
 import {
   diffElementLines,
@@ -44,13 +45,6 @@ import { normalizeSiteNotePayload } from '../extension/site-notes.js';
 const STDERR_LIMIT = 4096;
 const STDERR_MESSAGE_LIMIT = 500;
 export const RESULT_SILENCE_LIMIT_MS = 240000;
-
-function lineBreakAt(buffer, from) {
-  const start = from > 0 ? from : 0;
-  const lf = buffer.indexOf('\n', start);
-  if (lf === -1) return -1;
-  return lf > start && buffer[lf - 1] === '\r' ? lf - 1 : lf;
-}
 
 export class AgySessionError extends Error {
   constructor(message, code = 'AGY_SESSION_ENDED') {
@@ -120,6 +114,11 @@ export function addUsage(a, b) {
   }
   if (!totalsTrusted) {
     delete sum.totalTokens;
+    const leftTotal = Number.isFinite(a.minimumTotalTokens) ? a.minimumTotalTokens : a.totalTokens;
+    const rightTotal = Number.isFinite(b.minimumTotalTokens) ? b.minimumTotalTokens : b.totalTokens;
+    if (Number.isFinite(leftTotal) || Number.isFinite(rightTotal)) {
+      sum.minimumTotalTokens = (Number.isFinite(leftTotal) ? leftTotal : 0) + (Number.isFinite(rightTotal) ? rightTotal : 0);
+    }
     sum.incomplete = true;
   }
   return sum;
@@ -165,6 +164,7 @@ function logReasoning(reasoning, usage, meta, runId, backend) {
     kind: 'reasoning',
     step: meta?.step,
     attempt: meta?.attempt,
+    requestId: meta?.requestId,
     runId,
     tokens,
   };
@@ -432,6 +432,7 @@ export class AgentSession {
         kind: `stdin.${part.kind}`,
         step: meta?.step,
         attempt: meta?.attempt,
+        requestId: meta?.requestId,
         runId: this.runId,
         conversationId: this.conversationId,
       });
@@ -701,7 +702,12 @@ export class AgentSession {
       };
       try {
         let turn;
-        const meta = { step: params?.step, attempt: attempt + 1, requestId: params?.requestId };
+        const meta = {
+          step: params?.step,
+          attempt: attempt + 1,
+          requestId: params?.requestId,
+          queryId: params?.queryId || params?.id,
+        };
         const planOnly = params?.planOnly === true;
         if (!lastError) turn = await this.turn(params, signal, meta);
         else if (this.observedProc && this.observedProc === this.transportIdentity) turn = await this.retry(lastError.message, signal, meta, { planOnly });
@@ -774,23 +780,30 @@ export class AgentSession {
 export class AgySession extends AgentSession {
   #exitedProc;
   #closing;
+  #lineLimitStop;
 
   constructor(options = {}) {
     super({ ...options, backend: 'agy' });
-    const { agyPath, isolateHome = isolateHomeEnabled() } = options;
+    const {
+      agyPath,
+      isolateHome = isolateHomeEnabled(),
+      maxLineLength = STREAM_LINE_LIMIT,
+      maxReasoningLength = REASONING_TURN_LIMIT,
+    } = options;
     this.agyPath = agyPath || findAgyPath();
     this.isolateHome = Boolean(isolateHome);
+    this.maxLineLength = maxLineLength;
+    this.maxReasoningLength = maxReasoningLength;
     this.cumulativeUsage = null;
     this.usageFieldGaps = null;
     this.proc = null;
-    this.parts = [];
-    this.pendingCr = false;
-    this.stdoutDecoder = new StringDecoder('utf8');
+    this.lineReader = this.#createLineReader();
     this.stderrDecoder = new StringDecoder('utf8');
     this.stderrTail = '';
-    this.reasoningChunks = [];
+    this.reasoningBuffer = createReasoningBuffer(this.maxReasoningLength);
     this.waiters = [];
     this.discardedResults = 0;
+    this.discardedUsageQueue = [];
   }
 
   get transportIdentity() {
@@ -821,9 +834,26 @@ export class AgySession extends AgentSession {
       if (proc) {
         try { proc.stdin?.end(); } catch (err) { console.error('Failed to end proc stdin:', err); }
       }
-      const groupExit = stopCliGroup(proc ?? this.#exitedProc);
+      const targetProc = proc ?? this.#exitedProc;
+      const groupExit = this.#lineLimitStop ?? stopCliGroup(targetProc);
       if (groupExit) {
-        await groupExit;
+        const stopped = await groupExit;
+        if (stopped === false) {
+          throw new Error('Failed to stop agy CLI process tree.');
+        }
+        if (this.#lineLimitStop && targetProc && typeof targetProc.once === 'function' && targetProc.exitCode === null && targetProc.signalCode == null) {
+          await new Promise((resolve) => {
+            const timer = setTimeout(() => onDone(), 3000);
+            const onDone = () => {
+              clearTimeout(timer);
+              targetProc.off('exit', onDone);
+              targetProc.off('close', onDone);
+              resolve();
+            };
+            targetProc.once('exit', onDone);
+            targetProc.once('close', onDone);
+          });
+        }
       } else if (proc) {
         killProcessTree(proc);
         if (typeof proc.once === 'function' && proc.exitCode === null && proc.signalCode == null) {
@@ -844,6 +874,7 @@ export class AgySession extends AgentSession {
       proc?.stdout?.destroy();
       proc?.stderr?.destroy();
       this.#exitedProc = null;
+      this.#lineLimitStop = null;
       await super.close();
     }
   }
@@ -869,12 +900,10 @@ export class AgySession extends AgentSession {
       this.prepareDirectory();
       this.writeAgentDefinition();
       this.dead = false;
-      this.parts = [];
-      this.pendingCr = false;
-      this.stdoutDecoder = new StringDecoder('utf8');
+      this.lineReader = this.#createLineReader();
       this.stderrDecoder = new StringDecoder('utf8');
       this.stderrTail = '';
-      this.reasoningChunks = [];
+      this.reasoningBuffer = createReasoningBuffer(this.maxReasoningLength);
       this.initAt = 0;
       this.cumulativeUsage = null;
       this.usageFieldGaps = null;
@@ -891,7 +920,7 @@ export class AgySession extends AgentSession {
         this.rejectWaiters(this.withStderr(new AgySessionError(err.message)));
       });
       proc.stdout.on('data', (data) => {
-        if (this.proc === proc) this.onData(this.decodeChunk(this.stdoutDecoder, data));
+        if (this.proc === proc) this.onData(data);
       });
       proc.stderr.on('data', (data) => {
         if (this.proc === proc) this.onStderr(data);
@@ -908,12 +937,7 @@ export class AgySession extends AgentSession {
         if (this.proc !== proc) return;
         this.dead = true;
         this.onStderr(this.stderrDecoder.end());
-        this.onData(this.stdoutDecoder.end());
-        if (this.parts.length > 0) {
-          this.consumeLine(this.parts.join(''));
-          this.parts = [];
-        }
-        this.pendingCr = false;
+        this.lineReader.end();
         this.#exitedProc = proc;
         this.proc = null;
         while (this.waiters[0]?.drainedResult) {
@@ -987,40 +1011,37 @@ export class AgySession extends AgentSession {
     });
   }
 
-  onData(data) {
-    if (!data) return;
-    let incoming = data;
-    if (this.pendingCr) {
-      this.pendingCr = false;
-      if (incoming[0] === '\n') {
-        this.consumeLine(this.parts.length === 0 ? '' : this.parts.join(''));
-        this.parts = [];
-        incoming = incoming.slice(1);
-        if (!incoming) return;
-      } else {
-        this.parts.push('\r');
+  #createLineReader() {
+    return createBoundedLineReader({
+      maxLineLength: this.maxLineLength,
+      onLine: (line) => this.consumeLine(line),
+      onLimitExceeded: () => this.#failLineLimit(),
+    });
+  }
+
+  #failLineLimit() {
+    const proc = this.proc;
+    this.proc = null;
+    this.dead = true;
+    this.reasoningBuffer.clear();
+    if (proc) {
+      this.#exitedProc = proc;
+      try { proc.stdin?.destroy(); } catch {}
+      try { proc.stdout?.destroy(); } catch {}
+      try { proc.stderr?.destroy(); } catch {}
+      const stop = stopCliGroup(proc) ?? killProcessTree(proc);
+      if (stop) {
+        const stopPromise = Promise.resolve(stop);
+        stopPromise.catch(() => {});
+        this.#lineLimitStop = stopPromise;
       }
     }
-    let start = 0;
-    let idx = lineBreakAt(incoming, start);
-    while (idx !== -1) {
-      const piece = incoming.slice(start, idx);
-      const line = this.parts.length === 0 ? piece : this.parts.join('') + piece;
-      this.parts = [];
-      this.consumeLine(line);
-      start = idx + (incoming[idx] === '\r' ? 2 : 1);
-      if (start >= incoming.length) return;
-      idx = lineBreakAt(incoming, start);
-    }
-    const tail = incoming.slice(start);
-    if (!tail) return;
-    if (tail.endsWith('\r')) {
-      const head = tail.slice(0, -1);
-      if (head) this.parts.push(head);
-      this.pendingCr = true;
-    } else {
-      this.parts.push(tail);
-    }
+    this.rejectWaiters(this.withStderr(new AgySessionError('agy stream record exceeded the line limit', 'AGY_STREAM_LINE_LIMIT')));
+  }
+
+  onData(data) {
+    if (!data) return;
+    this.lineReader.push(data);
   }
 
   consumeLine(line) {
@@ -1028,9 +1049,14 @@ export class AgySession extends AgentSession {
     if (event) this.noteActivity();
     if (event?.event === 'init' && !this.initAt) this.initAt = Date.now();
     if (event?.event === 'result') {
-      const reasoning = this.reasoningChunks.splice(0).join('\n').trim();
+      const reasoning = this.reasoningBuffer.flush();
       if (this.discardedResults > 0) {
         this.discardedResults -= 1;
+        const usage = this.readTurnUsage(event);
+        const entry = this.discardedUsageQueue.shift();
+        if (usage) {
+          this.onDiscardedUsage?.(usage, entry?.runId ?? this.runId, entry?.step ?? null, entry?.queryId ?? null);
+        }
       } else {
         const waiter = this.dead
           ? this.waiters.find((pending) => !pending.drainedResult)
@@ -1042,7 +1068,7 @@ export class AgySession extends AgentSession {
       }
     } else {
       const reasoning = reasoningFromStreamEvent(event);
-      if (reasoning) this.reasoningChunks.push(reasoning);
+      if (reasoning) this.reasoningBuffer.push(reasoning);
     }
   }
 
@@ -1053,12 +1079,14 @@ export class AgySession extends AgentSession {
 
   rejectWaiters(err) {
     this.discardedResults = 0;
+    this.discardedUsageQueue = [];
     const pending = this.waiters.splice(0);
     for (const waiter of pending) waiter.reject(err, false);
     this.discardedResults = 0;
+    this.discardedUsageQueue = [];
   }
 
-  waitForResult(signal) {
+  waitForResult(signal, meta = null) {
     return new Promise((resolve, reject) => {
       if (signal?.aborted) {
         reject(new AgySessionError('Operation aborted by user', 'AGY_SESSION_ABORTED'));
@@ -1091,7 +1119,14 @@ export class AgySession extends AgentSession {
           if (signal && onAbort) signal.removeEventListener('abort', onAbort);
           const idx = this.waiters.indexOf(waiter);
           if (idx !== -1) this.waiters.splice(idx, 1);
-          if (discard) this.discardedResults += 1;
+          if (discard) {
+            this.discardedResults += 1;
+            this.discardedUsageQueue.push({
+              runId: meta?.runId ?? this.runId,
+              step: Number.isInteger(meta?.step) ? meta.step : null,
+              queryId: typeof meta?.queryId === 'string' && meta.queryId ? meta.queryId : null,
+            });
+          }
           reject(err);
         },
       };
@@ -1107,7 +1142,7 @@ export class AgySession extends AgentSession {
   async sendTurn(parts, signal, onWritten, meta) {
     if (this.dead) throw new AgySessionError(this.endedMessage());
     const proc = this.proc;
-    const pending = this.waitForResult(signal);
+    const pending = this.waitForResult(signal, meta);
     let abandoned = false;
     pending.catch(() => {
       abandoned = true;

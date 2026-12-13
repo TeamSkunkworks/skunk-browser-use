@@ -1,4 +1,4 @@
-import { composePageTextSource, INTERACTIVE_QUERY, labelHelpersSource, pageModalHelpersSource, stripPrivateUse } from '../dom-snapshot.js';
+import { composePageTextSource, controlDisabled, INTERACTIVE_QUERY, labelHelpersSource, pageModalHelpersSource, stripPrivateUse } from '../dom-snapshot.js';
 import { createInteractionScope } from '../interaction-scope.js';
 import { ignoreErrorSource } from '../ignore-error.js';
 import { clampInt, clipText, textHelpersSource } from '../page-tools.js';
@@ -227,8 +227,9 @@ export function buildFindScript(query, storedSecretValues = []) {
     }
     const exact = scoped.filter(isExactMatch);
     const preferred = exact.length ? exact : scoped;
+    const unlistedHiddenFiles = preferred.filter((node) => isFileInput(node) && !refOf(node) && blockedBy(node) === '');
     const withRef = preferred.filter((el) => refOf(el));
-    let pool = withRef.length ? withRef : preferred;
+    let pool = unlistedHiddenFiles.length ? unlistedHiddenFiles : withRef.length ? withRef : preferred;
     const poolWithoutLabelToggles = pool.filter((el) => !isToggleInput(el) || !pool.some((other) => other !== el && listable(other) && (textMatched.has(other) || blobOf(other).includes(needle)) && insideVisibleLabelOf(other, el)));
     if (poolWithoutLabelToggles.length) pool = poolWithoutLabelToggles;
     const containers = new Set();
@@ -243,7 +244,14 @@ export function buildFindScript(query, storedSecretValues = []) {
     const interactive = listableOrFileInput(el);
     const blocked = interactive && (host ? (blockedBy(host) !== '' || blockedBy(el) === 'inert') : proxyLabel ? (blockedBy(proxyLabel) !== '' || blockedBy(el) === 'inert') : blockedBy(el) !== '');
     const listed = interactive && !blocked;
-    if (listed) el.setAttribute('data-agy-found', '1');
+    if (listed) {
+      el.setAttribute('data-agy-found', '1');
+      if (isFileInput(el)) {
+        for (const node of preferred) {
+          if (isFileInput(node) && blockedBy(node) === '') node.setAttribute('data-agy-found', '1');
+        }
+      }
+    }
     function isEditableValue(node) {
       if (!node || node.nodeType !== 1) return false;
       const tag = String(node.tagName || '').toUpperCase();
@@ -563,7 +571,7 @@ export function buildExtractTableScript(ref, options = {}) {
       const shownTexts = new Map();
       const shownOf = (entry) => {
         if (!entry) return null;
-        if (!entry.node) return entry;
+        if (!entry.node || entry.rendered) return entry;
         let shown = shownTexts.get(entry);
         if (!shown) {
           const rendered = cellText(entry.node, true);
@@ -642,9 +650,28 @@ export function buildExtractTableScript(ref, options = {}) {
       }
       return { ok: true, source, table, paging: { offset: START, total: bodyCount, digest } };
     };
+    const renderedMatchesCache = (entryCache) => {
+      const seen = new Set();
+      const checkSnap = (snap) => {
+        for (let c = 0; c < snap.length; c += 1) {
+          const entry = snap[c];
+          if (!entry || !entry.node || seen.has(entry)) continue;
+          seen.add(entry);
+          const rendered = cellText(entry.node, true);
+          if (rendered.text !== entry.text || rendered.clipped !== entry.clipped) return false;
+        }
+        return true;
+      };
+      if (!entryCache.headerSnaps.every(checkSnap)) return false;
+      return entryCache.bodySnaps.every((snap) => checkSnap(snap.cells));
+    };
     if (cacheHit) {
       let visibilityMatches = false;
-      try { visibilityMatches = cacheHit.visibilityKey != null && cacheHit.visibilityKey === visibilityKeyOf(); } catch (e) { visibilityMatches = false; }
+      try {
+        visibilityMatches = cacheHit.visibilityKey != null
+          && cacheHit.visibilityKey === visibilityKeyOf()
+          && renderedMatchesCache(cacheHit);
+      } catch (e) { visibilityMatches = false; }
       if (!visibilityMatches) cacheHit = null;
     }
     if (cacheHit) {
@@ -710,8 +737,8 @@ export function buildExtractTableScript(ref, options = {}) {
         const rowSpan = Math.min(rawRowSpan, visible.length - r);
         if (colSpan < rawColSpan) columnsBounded = true;
         if (colSpan < 1 || rowSpan < 1) continue;
-        const keyed = cellText(cell, false);
-        const entry = { id: r + ':' + col, text: keyed.text, clipped: false, node: cell, rendered: false };
+        const keyed = cellText(cell, true);
+        const entry = { id: r + ':' + col, text: keyed.text, clipped: keyed.clipped, node: cell, rendered: true };
         cachePlacements += 1;
         mix(entry.id);
         mix(rowSpan);
@@ -812,6 +839,7 @@ export function buildFindSearchScript() {
   return `(() => {
     ${ignoreErrorSource()}
     ${labelHelpersSource()}
+    ${controlDisabled.toString()}
     function clean(value) {
       return String(value || '').replace(/\\s+/g, ' ').trim();
     }
@@ -833,7 +861,7 @@ export function buildFindSearchScript() {
     function isField(el) {
       const tag = String(el.tagName || '').toUpperCase();
       const role = ((el.getAttribute && el.getAttribute('role')) || '').toLowerCase();
-      if (el.matches?.(':disabled') || el.getAttribute('aria-disabled') === 'true' ||
+      if (controlDisabled(el) ||
           el.readOnly || el.getAttribute('aria-readonly') === 'true') return false;
       if (tag !== 'INPUT' && tag !== 'TEXTAREA') return role === 'searchbox' && el.isContentEditable;
       const type = (el.type || el.getAttribute('type') || 'text').toLowerCase();
@@ -973,7 +1001,7 @@ export function buildFindSearchScript() {
       const type = tag === 'INPUT' ? (el.type || el.getAttribute('type') || '').toLowerCase() : '';
       const inputButton = type === 'button' || type === 'submit';
       if (toggles.length < 5 && (tag === 'BUTTON' || role === 'button' || inputButton) && searchCandidateShown(el) &&
-          !el.matches?.(':disabled') && el.getAttribute('aria-disabled') !== 'true' &&
+          !controlDisabled(el) &&
           el.getAttribute('aria-expanded') !== 'true') {
         const label = labelOf(el, inputButton ? clean(el.value ?? el.getAttribute('value')) : '');
         if (/search|검색|찾기/i.test(label || text)) toggles.push({ ref: refOf(el), text: label || text });

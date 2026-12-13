@@ -11,6 +11,7 @@ import {
   classifySupportError,
   devLog,
   devLogRawFilePath,
+  effectiveDevLogFilePath,
   flushDevLog,
   isDevRawMode,
   resetDevLog,
@@ -34,6 +35,12 @@ function rawSibling(support) {
   return support.toLowerCase().endsWith('.jsonl')
     ? `${support.slice(0, -'.jsonl'.length)}.raw.jsonl`
     : `${support}.raw.jsonl`;
+}
+
+function supportSibling(support) {
+  return support.toLowerCase().endsWith('.jsonl')
+    ? `${support.slice(0, -'.jsonl'.length)}.support.jsonl`
+    : `${support}.support.jsonl`;
 }
 
 function trySymlink(target, linkPath, type) {
@@ -272,7 +279,7 @@ test('support query attempts keep only the query id, phase and an allowlisted fa
   }
 });
 
-test('CLI reasoning logs distinguish omitted token counts from explicit zero without exposing text in support logs', async (t) => {
+test('CLI prompt and reasoning logs preserve request IDs and token presence without exposing support text', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-reasoning-'));
   const logPath = path.join(dir, 'dev.jsonl');
   const env = {
@@ -304,12 +311,26 @@ test('CLI reasoning logs distinguish omitted token counts from explicit zero wit
   try {
     await session.start();
     for (let step = 1; step <= 5; step++) {
-      await session.exchange([], undefined, undefined, { step, attempt: 1 });
+      const parts = [{ kind: 'observation', text: `${SECRET}-${step}` }];
+      if (step === 1) parts.unshift({ kind: 'preamble', text: SECRET });
+      if (step === 2) parts.unshift({ kind: 'goal', text: SECRET });
+      if (step === 3) parts.push({ kind: 'retry', text: SECRET });
+      await session.exchange(parts, undefined, undefined, { step, attempt: 1, requestId: `request-${step}` });
     }
     await flushDevLog();
 
-    const support = lines(logPath).filter((entry) => entry.kind === 'reasoning');
+    const supportEvents = lines(logPath);
+    const prompts = supportEvents.filter((entry) => entry.kind.startsWith('stdin.'));
+    assert.deepEqual(prompts.map(({ step, kind, requestId }) => [step, kind, requestId]), [
+      [1, 'stdin.preamble', 'request-1'], [1, 'stdin.observation', 'request-1'],
+      [2, 'stdin.goal', 'request-2'], [2, 'stdin.observation', 'request-2'],
+      [3, 'stdin.observation', 'request-3'], [3, 'stdin.retry', 'request-3'],
+      [4, 'stdin.observation', 'request-4'], [5, 'stdin.observation', 'request-5'],
+    ]);
+    assert.doesNotMatch(JSON.stringify(prompts), new RegExp(SECRET));
+    const support = supportEvents.filter((entry) => entry.kind === 'reasoning');
     assert.deepEqual(support.map(({ step }) => step), [1, 2, 3]);
+    assert.deepEqual(support.map(({ requestId }) => requestId), ['request-1', 'request-2', 'request-3']);
     assert.equal('tokens' in support[0], false);
     assert.equal(support[1].tokens, 0);
     assert.equal(support[2].tokens, 9);
@@ -317,8 +338,12 @@ test('CLI reasoning logs distinguish omitted token counts from explicit zero wit
     assert.doesNotMatch(JSON.stringify(support), new RegExp(SECRET));
     assert.ok(support.every((entry) => !('text' in entry)));
 
-    const raw = lines(env.AGY_BRIDGE_DEV_RAW_LOG).filter((entry) => entry.kind === 'reasoning');
+    const rawEvents = lines(env.AGY_BRIDGE_DEV_RAW_LOG);
+    const rawPrompts = rawEvents.filter((entry) => entry.kind.startsWith('stdin.'));
+    assert.deepEqual(rawPrompts.map(({ requestId }) => requestId), prompts.map(({ requestId }) => requestId));
+    const raw = rawEvents.filter((entry) => entry.kind === 'reasoning');
     assert.deepEqual(raw.map(({ text }) => text), [SECRET, SECRET, '']);
+    assert.deepEqual(raw.map(({ requestId }) => requestId), ['request-1', 'request-2', 'request-3']);
     assert.equal('tokens' in raw[0], false);
     assert.equal(raw[1].tokens, 0);
     assert.equal(raw[2].tokens, 9);
@@ -507,7 +532,7 @@ test('raw log path does not collide with the support log rotation', async () => 
   };
   resetDevLog();
   try {
-    fs.writeFileSync(support, 'safe-support-marker\n');
+    fs.writeFileSync(support, `${JSON.stringify({ ts: '2026-01-01T00:00:00.000Z', runId: 'safe-support-marker', step: 0, attempt: 0, kind: 'error' })}\n`);
     devLog({ kind: 'stdin.goal', step: 1, runId: 'run', toConsole: false }, SECRET, undefined, env);
     await flushDevLog();
     assert.match(fileText(rotatedSupport), /safe-support-marker/);
@@ -1331,5 +1356,297 @@ test('a support-only preamble does not count as preserved in the raw log', async
   } finally {
     resetDevLog();
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('support log is separated from a legacy raw file and its rotation', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-legacy-'));
+  const logPath = path.join(dir, 'dev.log.jsonl');
+  const separated = supportSibling(logPath);
+  const oldSecret = 'OLD_RAW_SECRET_9917';
+  const legacyMain = [
+    JSON.stringify({ ts: '2026-01-01T00:00:00.000Z', runId: 'old-run', step: 1, attempt: 1, kind: 'stdin.observation', text: `${oldSecret}-observation` }),
+    JSON.stringify({ ts: '2026-01-01T00:00:01.000Z', runId: 'old-run', step: 1, attempt: 1, kind: 'action', data: { action: 'type', text: `${oldSecret}-action` } }),
+    JSON.stringify({ ts: '2026-01-01T00:00:02.000Z', runId: 'old-run', step: 2, attempt: 1, kind: 'action', data: { action: 'navigate', url: `https://example.com/${oldSecret}-path?view=full` } }),
+  ].join('\n') + '\n';
+  const legacyRotated = `${JSON.stringify({ ts: '2026-01-01T00:00:00.000Z', runId: 'old-run', step: 1, attempt: 1, kind: 'reasoning', text: `${oldSecret}-rotated` })}\n`;
+  fs.writeFileSync(logPath, legacyMain);
+  fs.writeFileSync(`${logPath}.1`, legacyRotated);
+  const env = {
+    AGY_BRIDGE_DEV: '1',
+    AGY_BRIDGE_DEV_LOG: logPath,
+    AGY_BRIDGE_DEV_LOG_MAX_BYTES: '400',
+  };
+  const warnings = [];
+  const original = console.warn;
+  console.warn = (...args) => warnings.push(args.join(' '));
+  resetDevLog();
+  try {
+    assert.equal(effectiveDevLogFilePath(env), separated);
+    for (let step = 1; step <= 4; step += 1) {
+      devLog({ kind: 'stdin.goal', step, runId: 'run', toConsole: false }, `${SECRET}-new-${'x'.repeat(180)}`, undefined, env);
+    }
+    await flushDevLog();
+    assert.equal(fileText(logPath), legacyMain);
+    assert.equal(fileText(`${logPath}.1`), legacyRotated);
+    assert.equal(fileText(separated).includes(oldSecret), false);
+    assert.equal(fileText(separated).includes(SECRET), false);
+    assert.equal(fs.existsSync(`${separated}.1`), true);
+    assert.equal(fileText(`${separated}.1`).includes(oldSecret), false);
+    assert.equal(fileText(`${separated}.1`).includes(SECRET), false);
+    assert.ok(lines(separated).length > 0);
+    assert.ok(lines(separated).every((entry) => entry.versions && !('text' in entry)));
+    assert.match(warnings.join('\n'), /already contains raw-format entries/);
+    assert.match(warnings.join('\n'), /leaving the existing file unchanged/);
+  } finally {
+    console.warn = original;
+    resetDevLog();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('support log is separated from a legacy action body without a text field', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-legacy-action-'));
+  const logPath = path.join(dir, 'dev.log.jsonl');
+  const separated = supportSibling(logPath);
+  const oldSecret = 'OLD_ACTION_SECRET_9917';
+  const legacyMain = `${JSON.stringify({ ts: '2026-01-01T00:00:00.000Z', runId: 'old-run', step: 1, attempt: 1, kind: 'action', data: { action: 'navigate', url: `https://example.com/${oldSecret}/report?view=full` } })}\n`;
+  fs.writeFileSync(logPath, legacyMain);
+  const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_LOG: logPath };
+  resetDevLog();
+  try {
+    devLog({ kind: 'stdin.goal', step: 1, runId: 'run', toConsole: false }, SECRET, undefined, env);
+    await flushDevLog();
+    assert.equal(fileText(logPath), legacyMain);
+    assert.equal(fileText(separated).includes(oldSecret), false);
+    assert.equal(fileText(separated).includes(SECRET), false);
+    assert.equal(lines(separated).length, 1);
+  } finally {
+    resetDevLog();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('support log is separated from a legacy batch action body', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-legacy-batch-'));
+  const logPath = path.join(dir, 'dev.log.jsonl');
+  const separated = supportSibling(logPath);
+  const oldSecret = 'OLD_BATCH_SECRET_9917';
+  const legacyMain = `${JSON.stringify({ ts: '2026-01-01T00:00:00.000Z', runId: 'old-run', step: 1, attempt: 1, kind: 'action', data: { action: 'batch', actions: [{ action: 'type', text: oldSecret }] } })}\n`;
+  fs.writeFileSync(logPath, legacyMain);
+  const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_LOG: logPath };
+  resetDevLog();
+  try {
+    devLog({ kind: 'stdin.goal', step: 1, runId: 'run', toConsole: false }, SECRET, undefined, env);
+    await flushDevLog();
+    assert.equal(fileText(logPath), legacyMain);
+    assert.equal(fileText(separated).includes(oldSecret), false);
+    assert.equal(lines(separated).length, 1);
+  } finally {
+    resetDevLog();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('support log is separated when only the rotated file contains raw entries', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-legacy-rotation-'));
+  const logPath = path.join(dir, 'dev.log.jsonl');
+  const separated = supportSibling(logPath);
+  const oldSecret = 'OLD_ROTATED_SECRET_9917';
+  const cleanMain = `${JSON.stringify({ ts: '2026-01-01T00:00:00.000Z', runId: 'run', step: 1, attempt: 1, kind: 'stdin.goal', versions: { bridge: 'abc' } })}\n`;
+  const legacyRotated = `${JSON.stringify({ ts: '2026-01-01T00:00:00.000Z', runId: 'old-run', step: 1, attempt: 1, kind: 'stdin.observation', text: oldSecret })}\n`;
+  fs.writeFileSync(logPath, cleanMain);
+  fs.writeFileSync(`${logPath}.1`, legacyRotated);
+  const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_LOG: logPath };
+  resetDevLog();
+  try {
+    devLog({ kind: 'stdin.goal', step: 2, runId: 'run', toConsole: false }, SECRET, undefined, env);
+    await flushDevLog();
+    assert.equal(fileText(logPath), cleanMain);
+    assert.equal(fileText(`${logPath}.1`), legacyRotated);
+    assert.equal(fileText(separated).includes(oldSecret), false);
+    assert.equal(lines(separated).length, 1);
+  } finally {
+    resetDevLog();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('support log keeps appending to a clean support file', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-clean-'));
+  const logPath = path.join(dir, 'dev.jsonl');
+  const cleanLine = `${JSON.stringify({ ts: '2026-01-01T00:00:00.000Z', runId: 'run', step: 1, attempt: 1, kind: 'action', versions: { bridge: 'abc' }, data: { action: 'click', ref: 3 } })}\n`;
+  fs.writeFileSync(logPath, cleanLine);
+  const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_LOG: logPath };
+  resetDevLog();
+  try {
+    assert.equal(effectiveDevLogFilePath(env), logPath);
+    devLog({ kind: 'stdin.goal', step: 2, runId: 'run', toConsole: false }, SECRET, undefined, env);
+    await flushDevLog();
+    const entries = lines(logPath);
+    assert.equal(entries.length, 2);
+    assert.equal(entries[0].data.ref, 3);
+    assert.equal(entries[1].kind, 'stdin.goal');
+    assert.equal(fileText(logPath).includes(SECRET), false);
+    assert.equal(fs.existsSync(supportSibling(logPath)), false);
+  } finally {
+    resetDevLog();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('support log keeps appending to a clean file with query and run-end records', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-clean-records-'));
+  const logPath = path.join(dir, 'dev.jsonl');
+  const seeded = [
+    { ts: '2026-01-01T00:00:00.000Z', runId: 'run', step: 1, attempt: 1, kind: 'query.start', data: { phase: 'plan' } },
+    { ts: '2026-01-01T00:00:01.000Z', runId: 'run', step: 1, attempt: 1, kind: 'query.attempt', data: { success: false, errorType: 'plan_invalid', revives: 0, phase: 'plan' } },
+    { ts: '2026-01-01T00:00:02.000Z', runId: 'run', step: 1, attempt: 1, kind: 'query.result', data: { done: true, success: true } },
+    { ts: '2026-01-01T00:00:03.000Z', runId: 'run', step: 1, attempt: 1, kind: 'run.end', data: { steps: 2, outcome: 'done' } },
+    { ts: '2026-01-01T00:00:04.000Z', runId: 'run', step: 1, attempt: 1, kind: 'action', data: { action: 'scroll', direction: 'down', modifiers: ['shift'] } },
+    { ts: '2026-01-01T00:00:05.000Z', runId: 'run', step: 1, attempt: 1, kind: 'action', data: { action: 'batch', actions: [{ action: 'type', ref: 4 }] } },
+  ];
+  fs.writeFileSync(logPath, `${seeded.map((entry) => JSON.stringify(entry)).join('\n')}\n`);
+  const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_LOG: logPath };
+  resetDevLog();
+  try {
+    assert.equal(effectiveDevLogFilePath(env), logPath);
+    devLog({ kind: 'run.end', runId: 'run', step: 2, data: { outcome: 'stopped', steps: 2 }, toConsole: false }, SECRET, undefined, env);
+    await flushDevLog();
+    const entries = lines(logPath);
+    assert.equal(entries.length, seeded.length + 1);
+    assert.deepEqual(entries.at(-1).data, { outcome: 'stopped', steps: 2 });
+    assert.equal(fileText(logPath).includes(SECRET), false);
+    assert.equal(fs.existsSync(supportSibling(logPath)), false);
+  } finally {
+    resetDevLog();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('support log is separated when a secret hides in an allowed field value', async () => {
+  const cases = [
+    ['action', { action: 'type', ref: SECRET }],
+    ['action', { action: SECRET }],
+    ['action', { action: 'type', press_enter: SECRET }],
+    ['action', { action: 'batch', actions: [{ action: 'type', ref: SECRET }] }],
+    ['query.start', { phase: SECRET }],
+    ['query.attempt', { phase: SECRET, revives: 0, success: true }],
+    ['query.attempt', { phase: 'plan', revives: SECRET, success: false }],
+    ['query.attempt', { revives: 0, success: SECRET }],
+    ['query.attempt', { revives: 0, success: false, errorType: SECRET }],
+    ['query.result', { success: SECRET }],
+    ['run.end', { outcome: SECRET, steps: 2 }],
+    ['run.end', { outcome: 'done', steps: SECRET }],
+    ['run.end', { outcome: 'done', steps: -1 }],
+  ];
+  const warnings = [];
+  const original = console.warn;
+  console.warn = (...args) => warnings.push(args.join(' '));
+  try {
+    for (const [index, [kind, data]] of cases.entries()) {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), `dev-log-hidden-secret-${index}-`));
+      const logPath = path.join(dir, 'dev.jsonl');
+      const seeded = `${JSON.stringify({ ts: '2026-01-01T00:00:00.000Z', runId: 'old-run', step: 1, attempt: 1, kind, data })}\n`;
+      fs.writeFileSync(logPath, seeded);
+      const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_LOG: logPath };
+      resetDevLog();
+      try {
+        assert.equal(effectiveDevLogFilePath(env), supportSibling(logPath), `${kind} ${JSON.stringify(data)}`);
+        devLog({ kind: 'stdin.goal', step: 2, runId: 'run', toConsole: false }, SECRET, undefined, env);
+        await flushDevLog();
+        assert.equal(fileText(logPath), seeded);
+        assert.equal(fileText(supportSibling(logPath)).includes(SECRET), false);
+        assert.equal(lines(supportSibling(logPath)).length, 1);
+      } finally {
+        resetDevLog();
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  } finally {
+    console.warn = original;
+  }
+});
+
+test('default dev command writes the support log to a path separate from the legacy log', () => {
+  const envText = fs.readFileSync(new URL('../bridge/dev.env', import.meta.url), 'utf8');
+  assert.match(envText, /^AGY_BRIDGE_DEV_LOG=bridge\/dev\.support\.jsonl$/m);
+  assert.doesNotMatch(envText, /^AGY_BRIDGE_DEV_LOG=bridge\/dev\.log\.jsonl$/m);
+});
+
+test('support log is separated when a secret hides in top-level or unknown fields', async () => {
+  const base = { ts: '2026-01-01T00:00:00.000Z', runId: 'old-run', step: 1, attempt: 1, kind: 'error' };
+  const cases = [
+    { ts: SECRET, kind: 'error' },
+    { ...base, ts: '2026-01-01T00:00:00Z' },
+    { ...base, ts: '2026-02-31T00:00:00.000Z' },
+    { ...base, ts: 'not-a-timestamp' },
+    { ...base, model: `model with ${SECRET}` },
+    { ...base, runId: `run with ${SECRET}` },
+    { ...base, requestId: `req with ${SECRET}` },
+    { ...base, backend: `backend with ${SECRET}` },
+    { ...base, errorType: SECRET },
+    { ...base, versions: { bridge: `bridge with ${SECRET}` } },
+    { ...base, usage: { inputTokens: 1, extra: SECRET } },
+    { ...base, extraField: SECRET },
+  ];
+  const warnings = [];
+  const original = console.warn;
+  console.warn = (...args) => warnings.push(args.join(' '));
+  try {
+    for (const [index, entry] of cases.entries()) {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), `dev-log-top-secret-${index}-`));
+      const logPath = path.join(dir, 'dev.jsonl');
+      const seeded = `${JSON.stringify(entry)}\n`;
+      fs.writeFileSync(logPath, seeded);
+      const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_LOG: logPath };
+      resetDevLog();
+      try {
+        assert.equal(effectiveDevLogFilePath(env), supportSibling(logPath), seeded);
+        devLog({ kind: 'stdin.goal', step: 2, runId: 'run', toConsole: false }, SECRET, undefined, env);
+        await flushDevLog();
+        assert.equal(fileText(logPath), seeded);
+        assert.equal(fileText(supportSibling(logPath)).includes(SECRET), false);
+        assert.equal(lines(supportSibling(logPath)).length, 1);
+      } finally {
+        resetDevLog();
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  } finally {
+    console.warn = original;
+  }
+});
+
+test('support log is separated when existing file has malformed, BOM-prefixed, or string JSON lines', async () => {
+  const cases = [
+    `{"ts":"2026-01-01T00:00:00.000Z","text":"${SECRET}\n`,
+    `\uFEFF{"ts":"2026-01-01T00:00:00.000Z","runId":"old-run","step":1,"attempt":1,"kind":"error"}\n`,
+    `${JSON.stringify(SECRET)}\n`,
+  ];
+  const warnings = [];
+  const original = console.warn;
+  console.warn = (...args) => warnings.push(args.join(' '));
+  try {
+    for (const [index, seeded] of cases.entries()) {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), `dev-log-malformed-${index}-`));
+      const logPath = path.join(dir, 'dev.jsonl');
+      fs.writeFileSync(logPath, seeded);
+      const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_LOG: logPath };
+      resetDevLog();
+      try {
+        assert.equal(effectiveDevLogFilePath(env), supportSibling(logPath), `case ${index}`);
+        devLog({ kind: 'stdin.goal', step: 2, runId: 'run', toConsole: false }, SECRET, undefined, env);
+        await flushDevLog();
+        assert.equal(fileText(logPath), seeded);
+        assert.equal(fileText(supportSibling(logPath)).includes(SECRET), false);
+        assert.equal(lines(supportSibling(logPath)).length, 1);
+      } finally {
+        resetDevLog();
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  } finally {
+    console.warn = original;
   }
 });
