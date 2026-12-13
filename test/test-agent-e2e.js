@@ -375,7 +375,7 @@ test('file-only body downloads follow read cursors without sending body text to 
   });
 
   assert.equal(result.success, true);
-  assert.equal(cdp.savedDownloads.length, 1, JSON.stringify(bridge.queries[2].lastResults[0]));
+  assert.equal(cdp.savedDownloads.length, 1, JSON.stringify(bridge.queries[1]?.lastResults?.[0]));
   assert.equal(cdp.savedDownloads[0].content, body);
   assert.equal(cdp.executedActions.filter(({ type }) => type === 'read').length, Math.ceil(body.length / pageSize));
   assert.match(bridge.queries[1].lastResults[0].detail, /characters=33 pages=5 complete=true partial=false saved=true/);

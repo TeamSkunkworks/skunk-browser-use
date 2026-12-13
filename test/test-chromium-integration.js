@@ -4399,10 +4399,10 @@ run('form_input: 비활성화되거나 클릭을 막은 체크박스는 성공�
     await ctl.takeSnapshot(TAB_ID, { vision: false });
     const refs = await readRefs(page);
 
-    for (const id of ['locked', 'blocked']) {
+    for (const [id, expectedReason] of [['locked', 'not_editable'], ['blocked', 'not_applied']]) {
       const result = await ctl.formInput(TAB_ID, { ref: refs[id], checked: true });
       assert.equal(result.ok, false, `${id}: ${JSON.stringify(result)}`);
-      assert.equal(result.reason, 'not_applied', `${id}: ${JSON.stringify(result)}`);
+      assert.equal(result.reason, expectedReason, `${id}: ${JSON.stringify(result)}`);
       assert.equal(await page.locator(`#${id}`).isChecked(), false, `${id}: DOM이 바뀌었다`);
     }
     assert.deepEqual(await readControlledState(page), { agree: false, news: false, plan: 'free', name: '' });

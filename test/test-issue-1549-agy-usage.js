@@ -84,6 +84,7 @@ test('a reported total is kept and unreported details are not summed as a comple
     outputTokens: 2,
     thinkingTokens: 1,
     cacheReadTokens: 0,
+    minimumTotalTokens: 13,
     incomplete: true,
   });
 });

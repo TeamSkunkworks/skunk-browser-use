@@ -1271,7 +1271,7 @@ run('실행 지표는 마지막 전송 상태를 보관하고 열린 로그의 �
     assert.strictEqual(await page.evaluate(() => window.__metricsRow === document.querySelector('.turn-logs tbody tr')), true);
     assert.strictEqual(await page.locator('.turn-logs tbody tr').first().locator('td').nth(1).textContent(), '2.0s');
     assert.deepStrictEqual(await page.locator('.turn-logs tfoot td:not(:last-child)').allTextContents(), ['합계', '5.0s', '–', '–', '–', '–', '–', '–']);
-    assert.strictEqual(await page.locator('.turn-logs tfoot td:last-child summary').textContent(), '20+');
+    assert.strictEqual(await page.locator('.turn-logs tfoot td:last-child').textContent(), '20+');
     await page.evaluate(() => document.querySelector('.tool-logs').click());
     await page.evaluate(() => {
       window.__metricsLoop.stepMetrics[0].snapshotMs = 9000;
@@ -1289,7 +1289,7 @@ run('실행 지표는 마지막 전송 상태를 보관하고 열린 로그의 �
     await page.evaluate(() => window.__metricsLoop.emitMetrics());
     assert.strictEqual(await status.textContent(), settled.replace('20 토큰 이상', '90 토큰 이상'));
     assert.strictEqual(await page.locator('.turn-live-status').textContent(), await status.textContent());
-    assert.strictEqual(await page.locator('.turn-logs tfoot td:last-child summary').textContent(), '90+');
+    assert.strictEqual(await page.locator('.turn-logs tfoot td:last-child').textContent(), '90+');
   }));
 
 run('200단계 지표 갱신은 새 본문 행만 생성하고 수정과 초기화를 반영한다', () =>

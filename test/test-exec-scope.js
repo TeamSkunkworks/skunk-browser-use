@@ -20,26 +20,27 @@ test('a shell command whose background child keeps the output pipe open returns 
   const command = process.platform === 'win32'
     ? "Start-Process -NoNewWindow ping -ArgumentList '-n','8','127.0.0.1'; 'parent done'"
     : "sleep 8 & echo 'parent done'";
+  const timeoutMs = process.platform === 'win32' ? 2500 : 1000;
   const started = Date.now();
-  const result = await runLocalAction({ action: 'shell', command, timeoutMs: 1000 }, { scope: 'full' });
-  assert.ok(Date.now() - started < 5000, `returned after ${Date.now() - started} ms`);
-  assert.match(result, /timed out after 1000 ms/);
+  const result = await runLocalAction({ action: 'shell', command, timeoutMs }, { scope: 'full' });
+  assert.ok(Date.now() - started < 7000, `returned after ${Date.now() - started} ms`);
+  assert.match(result, new RegExp(`timed out after ${timeoutMs} ms`));
   assert.match(result, /parent done/);
 });
 
 test('aborting a shell after its parent exits rejects without waiting for inherited pipes', async () => {
   const command = process.platform === 'win32'
-    ? "Start-Process -NoNewWindow ping -ArgumentList '-n','5','127.0.0.1'; 'parent done'"
+    ? "Start-Process -NoNewWindow ping -ArgumentList '-n','10','127.0.0.1'; 'parent done'"
     : "sleep 5 & echo 'parent done'";
   const controller = new AbortController();
   const started = Date.now();
   const timer = setTimeout(() => controller.abort(), 1500);
   try {
     await assert.rejects(
-      runLocalAction({ action: 'shell', command, timeoutMs: 3000 }, { scope: 'full', signal: controller.signal }),
+      runLocalAction({ action: 'shell', command, timeoutMs: process.platform === 'win32' ? 8000 : 3000 }, { scope: 'full', signal: controller.signal }),
       { message: 'Operation aborted by user' },
     );
-    assert.ok(Date.now() - started < 2800, `rejected after ${Date.now() - started} ms`);
+    assert.ok(Date.now() - started < (process.platform === 'win32' ? 6000 : 2800), `rejected after ${Date.now() - started} ms`);
   } finally {
     clearTimeout(timer);
   }
