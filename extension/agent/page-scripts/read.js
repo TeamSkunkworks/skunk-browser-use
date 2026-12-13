@@ -300,19 +300,54 @@ export function buildReadTextScript(ref, storedSecretValues = []) {
       const sensitive = isSensitiveValue(flags) || hasInheritedSensitiveAncestor(el);
       const needsTraversal = tag === 'DETAILS' || Boolean(el.shadowRoot) || Array.from(el.querySelectorAll?.('*') || [])
         .some((node) => node.tagName === 'DETAILS' || node.shadowRoot || isSensitiveValueControl(node));
-      function shadowAwareText(node, parentShown = true) {
-        if (node.nodeType === 3) return parentShown ? (node.textContent || '') : '';
-        if (node.nodeType !== 1 || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/i.test(node.tagName || '')) return '';
-        if (node !== el && (/^(SELECT|DATALIST|OPTION|INPUT)$/i.test(node.tagName || '') || isSensitiveValueControl(node))) return '';
+      function collectText(node, shown, append, appendRow) {
+        if (node.nodeType === 3) {
+          if (shown) append(node.textContent || '');
+          return;
+        }
+        if (node.nodeType !== 1 || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/i.test(node.tagName || '')) return;
+        if (node !== el && (/^(SELECT|DATALIST|OPTION|INPUT)$/i.test(node.tagName || '') || isSensitiveValueControl(node))) return;
         const style = getComputedStyle(node);
-        if (hiddenStyle(style) || style.opacity === '0') return '';
-        const shown = style.visibility === 'visible';
-        if (node.tagName === 'BR') return shown ? '\\n' : '';
-        const isTableCell = shown && style.display === 'table-cell';
-        const block = shown && !isTableCell && !['inline', 'contents', 'inline-block'].includes(style.display);
-        const content = Array.from(visibleChildNodesOf(node), (child) => shadowAwareText(child, shown)).join('');
-        if (isTableCell) return content.replace(/\\s+/g, ' ').trim() + (node.nextElementSibling ? '\\t' : '');
-        return (block ? '\\n' : '') + content + (block ? '\\n' : '');
+        if (hiddenStyle(style) || style.opacity === '0') return;
+        const visible = style.visibility === 'visible';
+        if (node.tagName === 'BR') {
+          if (visible) append('\\n');
+          return;
+        }
+        if (style.display === 'table-row' && style.visibility !== 'collapse') {
+          const cells = [];
+          for (const child of visibleChildNodesOf(node)) {
+            if (child.nodeType !== 1 || getComputedStyle(child).display !== 'table-cell') continue;
+            let text = '';
+            collectText(child, visible, (part) => { text += part; }, (row) => { text += ' ' + row + ' '; });
+            cells.push(text.replace(/\\s+/g, ' ').trim());
+          }
+          if (cells.length) {
+            appendRow(cells.join('\\t'));
+            return;
+          }
+        }
+        const block = visible && !['inline', 'contents', 'inline-block', 'table-cell'].includes(style.display);
+        if (block) append('\\n');
+        for (const child of visibleChildNodesOf(node)) collectText(child, visible, append, appendRow);
+        if (block) append('\\n');
+      }
+      function shadowAwareText() {
+        const lines = [];
+        let text = '';
+        const flush = () => {
+          for (const line of text.split('\\n')) {
+            const normalized = line.replace(/[^\\S\\t]+/g, ' ').replace(/^ +| +$/g, '');
+            if (normalized.trim()) lines.push(normalized);
+          }
+          text = '';
+        };
+        collectText(el, true, (part) => { text += part; }, (row) => {
+          flush();
+          lines.push(row);
+        });
+        flush();
+        return lines.join('\\n');
       }
       function selectText(selectEl, keepRaw = false) {
         if (!selectEl.selectedOptions) {
@@ -340,7 +375,7 @@ export function buildReadTextScript(ref, storedSecretValues = []) {
         : nativeFieldValue
           ? (el.value == null ? '' : el.value)
           : (needsTraversal
-            ? shadowAwareText(el).split('\\n').map((line) => line.replace(/[^\\S\\t]+/g, ' ').replace(/^ +| +$/g, '')).filter((line) => line.trim().length > 0).join('\\n')
+            ? shadowAwareText()
             : (el.innerText || el.textContent || '')));
       if (sensitive) {
         return { ok: true, text: text ? ('(filled, ' + text.length + ' chars)') : '', source: 'ref ${cleanRef}', generatedMask: true, fieldValue: fieldValue };

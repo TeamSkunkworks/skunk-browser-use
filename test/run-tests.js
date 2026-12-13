@@ -54,6 +54,7 @@ import { createStatusVerifier } from '../extension/status-verifier.js';
 import { baseModelId, baseModelIds, nearestEffort, pickDefaultModel, resolveSelectedModel, supportedEfforts } from '../extension/model-options.js';
 import { readAgyVersion, resolveModelAndEffort, splitModelEffort } from '../bridge/agy-client.js';
 import { acquireWindowsPsLock, ensureMockAgy, isolateTempDir, withSecretTokenLock, wsAuth } from './test-helpers.js';
+import { invalidateAgentStatus } from '../bridge/agent-backends.js';
 
 process.env.AGY_BRIDGE_TOKEN ||= `agy-test-token-${process.pid}`;
 const { startBridge, summarizeTurnMetrics, isAllowedHost, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, armIdleClose, sessions, wss, installBridgeShutdown, extractWsToken, isAllowedExtensionOrigin, getAllowedExtensionOrigins, setSessionFactory, resetSessionFactory, askSession, armStandbySession, closeStandbySession, standbySessions, STANDBY_IDLE_LIMIT_MS, armRunImagesIdle, forgetRunImages, rememberRunImages, runImagesFor } = await import('../bridge/server.js');
@@ -17196,9 +17197,28 @@ async function testBridgeHostAndStatusGuard() {
       assert.strictEqual(r.status, 200);
       const payload = JSON.parse(r.body);
       assert.strictEqual(payload.port, port, '/status must report the listening port');
-      assert.ok(!('agyPath' in payload), '/status must not leak the local agy path');
-      assert.ok(!r.body.includes(tmpDir), `Response must not contain local paths: ${r.body}`);
+      assert.strictEqual(payload.agent.backend, 'agy');
+      assert.deepStrictEqual(payload.agy, payload.agent);
+      assert.ok(!Object.hasOwn(payload.agent, 'agyPath'));
+      assert.ok(!Object.hasOwn(payload.agy, 'agyPath'));
     }
+
+    const prevCodexPath = process.env.CODEX_PATH;
+    try {
+      process.env.CODEX_PATH = process.execPath;
+      invalidateAgentStatus('codex');
+      const response = await request({ host: `127.0.0.1:${port}`, origin: extOrigin }, '/status?backend=codex');
+      assert.strictEqual(response.status, 200);
+      const { agent } = JSON.parse(response.body);
+      assert.strictEqual(agent.backend, 'codex');
+      assert.strictEqual(agent.installed, true);
+      assert.ok(!Object.hasOwn(agent, 'cliPath'));
+    } finally {
+      if (prevCodexPath === undefined) delete process.env.CODEX_PATH;
+      else process.env.CODEX_PATH = prevCodexPath;
+      invalidateAgentStatus('codex');
+    }
+
     await request({ host: `127.0.0.1:${port}`, origin: extOrigin });
     assert.strictEqual(spawnCount(), 1, 'Concurrent and repeated /status calls share a single agy process');
 

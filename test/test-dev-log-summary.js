@@ -263,13 +263,9 @@ test('dev log keeps the entry when rotation fails', async () => {
   const logPath = path.join(dir, 'dev.jsonl');
   const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_RAW: '1', AGY_BRIDGE_DEV_RAW_LOG: logPath, AGY_BRIDGE_DEV_LOG_MAX_BYTES: '1' };
   resetDevLog();
-  if (process.platform === 'win32') {
-    setDevLogWindowsRawWriterForTests(async (file, serialized) => {
-      if (serialized) fs.appendFileSync(file, serialized);
-    });
-  }
   try {
     devLog({ kind: 'action', toConsole: false }, 'existing', undefined, { ...env, AGY_BRIDGE_DEV_LOG_MAX_BYTES: '10000' });
+    await flushDevLog();
     fs.mkdirSync(`${logPath}.1`);
     devLog({ kind: 'action', toConsole: false }, 'retained', undefined, env);
     await flushDevLog();

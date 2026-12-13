@@ -121,16 +121,9 @@ jobs:
           EOF
 
       - name: Install Playwright system dependencies
-        env:
-          PLAYWRIGHT_VERSION: ${{ steps.playwright.outputs.version }}
         run: |
-          mkdir -p "$HOME/.cache"
-          STAMP="$HOME/.cache/playwright-chromium-deps-${PLAYWRIGHT_VERSION}"
-          if [ ! -f "$STAMP" ] || ! command -v xvfb-run >/dev/null 2>&1; then
-            if ! node ./node_modules/playwright/cli.js install-deps --dry-run chromium; then
-              sudo env "PATH=$PATH" node ./node_modules/playwright/cli.js install-deps chromium
-            fi
-            touch "$STAMP"
+          if ! node ./node_modules/playwright/cli.js install-deps --dry-run chromium; then
+            node ./node_modules/playwright/cli.js install-deps chromium
           fi
 
       - name: Install Playwright Chromium

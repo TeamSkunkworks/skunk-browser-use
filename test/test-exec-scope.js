@@ -15,7 +15,6 @@ import { BridgeClient } from '../extension/bridge-client.js';
 import { EXEC_SCOPES, IMAGE_ATTACHMENT_SCOPE_MESSAGE, imageAttachmentsAllowed, isWiderScope, localActionsFor, normalizeExecScope } from '../extension/agent/exec-scope.js';
 import { acquireWindowsPsLock, ensureMockAgy, isolateTempDir, withSecretTokenLock, wsAuth } from './test-helpers.js';
 
-const sharedDriveTypeOf = createDriveTypeLookup();
 process.env.AGY_BRIDGE_TOKEN ||= `agy-test-token-${process.pid}`;
 const { armIdleClose, armRunImagesIdle, closeAllSessions, forgetClientRunImages, getAllowedExtensionOrigins, armStandbySession, claimStandbySession, forgetRunImages, rememberRunImages, resetSessionFactory, runImagesFor, sessions, setSessionFactory, startBridge, wss } = await import('../bridge/server.js');
 
@@ -364,7 +363,7 @@ async function testBridgeAgentTurnsOffBuiltInTools() {
 async function testLocalActionExecutor() {
   console.log('\n[TEST] local actions run only inside their scope and report results...');
   const dir = tempDir();
-  const localReadOptions = { scope: 'local-read', driveTypeOf: sharedDriveTypeOf };
+  const localReadOptions = { scope: 'local-read', driveTypeOf: createDriveTypeLookup() };
   try {
     const info = await runLocalAction({ action: 'system_info' }, localReadOptions);
     assert.match(info, /^OS: /m);
@@ -633,9 +632,9 @@ async function testListDirMarksDirectoryLinks() {
     fs.mkdirSync(target);
     fs.writeFileSync(path.join(dir, 'file.txt'), 'x');
     fs.symlinkSync(target, path.join(dir, 'junc'), 'junction');
-    const listing = await runLocalAction({ action: 'list_dir', path: dir }, { scope: 'local-read', driveTypeOf: sharedDriveTypeOf });
+    const listing = await runLocalAction({ action: 'list_dir', path: dir }, { scope: 'local-read', driveTypeOf: createDriveTypeLookup() });
     assert.deepStrictEqual(listing.split('\n').slice(1), ['junc/', 'target/', 'file.txt']);
-    await assert.rejects(runLocalAction({ action: 'read_file', path: path.join(dir, 'junc') }, { scope: 'local-read', driveTypeOf: sharedDriveTypeOf }), /path is not a file/);
+    await assert.rejects(runLocalAction({ action: 'read_file', path: path.join(dir, 'junc') }, { scope: 'local-read', driveTypeOf: createDriveTypeLookup() }), /path is not a file/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -817,7 +816,7 @@ async function testListDirKeepsLocaleOrderWithFoldersFirst() {
   try {
     fs.mkdirSync(path.join(dir, 'Zeta'));
     for (const name of ['Banana.txt', 'apple.txt', 'cherry.txt']) fs.writeFileSync(path.join(dir, name), 'x');
-    const listing = await runLocalAction({ action: 'list_dir', path: dir }, { scope: 'local-read', driveTypeOf: sharedDriveTypeOf });
+    const listing = await runLocalAction({ action: 'list_dir', path: dir }, { scope: 'local-read', driveTypeOf: createDriveTypeLookup() });
     assert.deepStrictEqual(listing.split('\n').slice(1), ['Zeta/', 'apple.txt', 'Banana.txt', 'cherry.txt']);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -946,7 +945,7 @@ async function testAgentLoopRunsLocalReadBatch() {
     loop.bridgeClient = {
       runLocalAction: async (action, scope) => {
         calls.push({ action, scope });
-        const reply = await runLocalAction(action, { scope, driveTypeOf: sharedDriveTypeOf });
+        const reply = await runLocalAction(action, { scope, driveTypeOf: createDriveTypeLookup() });
         return { success: true, detail: reply };
       },
     };
@@ -971,7 +970,7 @@ async function testAgentLoopRunsLocalReadBatch() {
 
 test('batch file cursors cover every byte shown in UTF-8 and CP949 chunks', async () => {
   const dir = tempDir();
-  const driveTypeOf = sharedDriveTypeOf;
+  const driveTypeOf = createDriveTypeLookup();
   try {
     const files = Array.from({ length: 10 }, (_, index) => {
       const encoding = index % 2 === 0 ? 'utf-8' : 'euc-kr';
@@ -1062,7 +1061,7 @@ async function testLocalFailureRecovery() {
   console.log('\n[TEST] local failures keep their reasons and only identical retries stop the run...');
   const previousChrome = globalThis.chrome;
   const dir = tempDir();
-  const driveTypeOf = sharedDriveTypeOf;
+  const driveTypeOf = createDriveTypeLookup();
   const tab = { id: 302, url: 'https://example.com/local' };
   globalThis.chrome = { tabs: { get: async () => tab, query: async () => [tab] } };
   try {
@@ -1669,7 +1668,7 @@ async function testSecretTokenFileIsProtected() {
         files.push(['extended path', `\\\\?\\${resolved}`]);
         files.push(['ADS', `${resolved}::$DATA`]);
       }
-      const driveTypeOf = sharedDriveTypeOf;
+      const driveTypeOf = createDriveTypeLookup();
       const other = path.join(temp, 'other.txt');
       assert.strictEqual(
         await runLocalAction({ action: 'write_file', path: other, content: 'ordinary' }, { scope: 'full', driveTypeOf }),

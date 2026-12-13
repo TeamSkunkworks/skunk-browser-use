@@ -513,7 +513,10 @@ const server = http.createServer((req, res) => {
     }
     Promise.resolve().then(() => getAgentStatus(resolveAgentBackend(url.searchParams.get('backend')))).then((status) => {
       const publicStatus = status && typeof status === 'object' ? { ...status } : status;
-      if (publicStatus && typeof publicStatus === 'object') delete publicStatus.agyPath;
+      if (publicStatus && typeof publicStatus === 'object') {
+        delete publicStatus.agyPath;
+        delete publicStatus.cliPath;
+      }
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({
         bridge: 'running',

@@ -23,72 +23,57 @@ function isLockOwnerAlive(pid) {
   }
 }
 
-function readLockOwner(ownerFile) {
+function removeLockEntry(remove, target) {
   try {
-    return JSON.parse(fs.readFileSync(ownerFile, 'utf8'));
-  } catch {
-    return null;
+    remove(target);
+  } catch (err) {
+    if (!['ENOENT', 'ENOTEMPTY', 'EEXIST', 'EBUSY', 'EPERM', 'EACCES'].includes(err.code)) throw err;
   }
 }
 
-async function acquireDirectoryLock(lockDir, { timeoutMs = 60000, staleMs = 120000, heartbeatMs = 10000, pollMs = 25 } = {}) {
-  const ownerFile = path.join(lockDir, 'owner.json');
-  const token = `${process.pid}-${Date.now()}-${randomBytes(6).toString('hex')}`;
-  const deadline = Date.now() + timeoutMs;
-  let released = false;
-
-  while (true) {
-    try {
-      fs.mkdirSync(lockDir);
-      fs.writeFileSync(ownerFile, JSON.stringify({ pid: process.pid, token }));
-      break;
-    } catch (err) {
-      if (err?.code !== 'EEXIST') throw err;
-      let owner = null;
+async function acquireDirectoryLock(lockDir, { timeoutMs, pollMs = 25 }) {
+  const owner = `${process.pid}-${randomBytes(8).toString('hex')}`;
+  const candidate = fs.mkdtempSync(`${lockDir}.pending-`);
+  const deadline = performance.now() + timeoutMs;
+  try {
+    fs.writeFileSync(path.join(candidate, owner), '');
+    for (;;) {
       try {
-        owner = readLockOwner(ownerFile);
-        const stat = fs.statSync(lockDir);
-        const ownerDead = owner?.pid && !isLockOwnerAlive(owner.pid);
-        const stale = Date.now() - stat.mtimeMs > staleMs;
-        if (ownerDead || stale) {
-          const currentOwner = readLockOwner(ownerFile);
-          if (!owner?.token || !currentOwner?.token || currentOwner.token === owner.token) {
-            const staleDir = `${lockDir}.stale-${token}`;
-            try {
-              fs.renameSync(lockDir, staleDir);
-              fs.rmSync(staleDir, { recursive: true, force: true });
-            } catch {}
-            continue;
-          }
-        }
-      } catch {}
-      if (Date.now() >= deadline) {
-        const ownerDesc = owner?.pid ? `pid ${owner.pid}` : 'unknown owner';
-        throw new Error(`Timed out after ${timeoutMs}ms waiting for lock ${lockDir} (held by ${ownerDesc})`);
+        fs.renameSync(candidate, lockDir);
+        break;
+      } catch (err) {
+        if (!['EEXIST', 'ENOTEMPTY', 'EPERM', 'EACCES', 'EBUSY'].includes(err.code)) throw err;
       }
-      await new Promise((resolve) => setTimeout(resolve, pollMs));
+
+      let entries;
+      try {
+        entries = fs.readdirSync(lockDir);
+      } catch (err) {
+        if (err.code !== 'ENOENT') throw err;
+      }
+      const entry = entries?.[0];
+      const pid = Number(entry?.match(/^(\d+)-[a-f0-9]{16}$/)?.[1]);
+      if (pid && !isLockOwnerAlive(pid)) {
+        removeLockEntry(fs.unlinkSync, path.join(lockDir, entry));
+        removeLockEntry(fs.rmdirSync, lockDir);
+      } else if (entries?.length === 0) {
+        removeLockEntry(fs.rmdirSync, lockDir);
+      }
+
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) {
+        throw new Error(`Timed out after ${timeoutMs}ms waiting for lock ${lockDir} (held by ${pid ? `pid ${pid}` : 'unknown owner'})`);
+      }
+      await new Promise((resolve) => setTimeout(resolve, Math.min(pollMs, remaining)));
     }
+  } finally {
+    fs.rmSync(candidate, { recursive: true, force: true });
   }
 
-  const heartbeat = setInterval(() => {
-    try {
-      const now = new Date();
-      fs.utimesSync(lockDir, now, now);
-    } catch {}
-  }, heartbeatMs);
-  heartbeat.unref?.();
-
   const release = () => {
-    if (released) return;
-    released = true;
-    clearInterval(heartbeat);
     process.off('exit', release);
-    try {
-      const currentOwner = readLockOwner(ownerFile);
-      if (currentOwner?.token === token) {
-        fs.rmSync(lockDir, { recursive: true, force: true });
-      }
-    } catch {}
+    removeLockEntry(fs.unlinkSync, path.join(lockDir, owner));
+    removeLockEntry(fs.rmdirSync, lockDir);
   };
   process.once('exit', release);
   return release;
@@ -98,9 +83,7 @@ export async function acquireWindowsPsLock(options = {}) {
   if (process.platform !== 'win32') return () => {};
   const lockDir = path.join(SYSTEM_TMPDIR, `agy-win-ps-test-lock-${WORKTREE_LOCK_KEY}`);
   return acquireDirectoryLock(lockDir, {
-    timeoutMs: 240000,
-    staleMs: 120000,
-    heartbeatMs: 15000,
+    timeoutMs: 600000,
     ...options,
   });
 }
@@ -111,8 +94,6 @@ export async function withSecretTokenLock(tokenFile, fn, options = {}) {
   const lockDir = path.join(SYSTEM_TMPDIR, `agy-secret-token-lock-${lockKey}`);
   const release = await acquireDirectoryLock(lockDir, {
     timeoutMs: 120000,
-    staleMs: 60000,
-    heartbeatMs: 10000,
     ...options,
   });
   try {

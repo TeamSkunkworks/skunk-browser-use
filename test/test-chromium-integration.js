@@ -2657,6 +2657,26 @@ run('open shadow 본문과 슬롯은 관찰과 read에 한 번씩 포함되고 �
   }),
 );
 
+run('read(ref)는 shadow DOM 표의 빈 열과 행을 보존한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent('<div id="report" role="button" aria-label="표 읽기" tabindex="0"></div>');
+    await page.locator('#report').evaluate((host) => {
+      host.attachShadow({ mode: 'open' }).innerHTML = `<table>
+        <tr><td></td><td><div>A</div><div>B</div></td><td style="visibility:hidden">hidden</td><td>C</td><td></td></tr>
+        <tr><td></td><td></td><td></td><td></td><td></td></tr>
+        <tr><td></td></tr>
+        <tr><td style="display:none">omitted</td><td>D</td><td style="opacity:0">transparent</td><td>E</td></tr>
+      </table>`;
+    });
+    const snapshot = await ctl.takeSnapshot(TAB_ID);
+    const report = snapshot.interactiveElements.find((element) => element.id === 'report');
+    assert.ok(report);
+    const result = await ctl.readText(TAB_ID, { ref: report.ref });
+    assert.equal(result.ok, true);
+    assert.equal(result.download.text, '\tA B\t\tC\t\n\t\t\t\t\n\nD\t\tE');
+  }),
+);
+
 run('표의 행과 빈 셀 위치가 관찰과 read에 보존된다', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await page.setContent(`<main><table>
@@ -6920,7 +6940,7 @@ run('network: 연결에 실패한 요청은 시작 줄에 URL을 남기고 오�
   }),
 );
 
-run('network: 소유 프레임을 알 수 없는 WebSocket은 일반 로그에 남고 열린 연결은 대기를 막지 않는다', () =>
+runSerial('network: 소유 프레임을 알 수 없는 WebSocket은 일반 로그에 남고 열린 연결은 대기를 막지 않는다', () =>
   withController('/quiet', async ({ page, ctl }) => {
     const wsBase = base.replace(/^http:/, 'ws:');
     await page.evaluate(async (origin) => {
@@ -6996,7 +7016,7 @@ async function withExtensionController(initialPath, scenario, options = {}) {
   }
 }
 
-run('worker: 전용 워커의 console.error와 fetch가 consoleDetail·networkDetail에 기록되고 쿼리 비밀은 가려지며 settle을 막지 않는다', () =>
+runSerial('worker: 전용 워커의 console.error와 fetch가 consoleDetail·networkDetail에 기록되고 쿼리 비밀은 가려지며 settle을 막지 않는다', () =>
   withExtensionController('/quiet', async ({ page, extensionPage }) => {
     await page.evaluate((origin) => {
       const code = `

@@ -35,7 +35,7 @@ const ALLOWED_RUNNERS = new Set([
 
 function findDisallowedRunners(lines) {
   return lines.flatMap(({ location, text }) => {
-    const match = text.match(/^\s*(?:runs-on|"runs-on"|'runs-on')\s*:\s*([^#]+?)\s*(?:#.*)?$/);
+    const match = text.match(/^\s*(?:runs-on|"runs-on"|'runs-on')\s*:\s*([^#]*?)\s*(?:#.*)?$/);
     if (!match) return [];
     const runner = match[1].trim();
     if (ALLOWED_RUNNERS.has(runner)) return [];
@@ -72,6 +72,14 @@ test('runner guard detects disallowed runner labels', () => {
     'runs-on: [self-hosted, Windows, X64]',
   ].map((text, index) => ({ location: `sample.yml:${index + 1}`, text }));
   assert.deepStrictEqual(findDisallowedRunners(lines), lines.slice(0, 3).map(({ location, text }) => `${location}: ${text}`));
+});
+
+test('runner guard rejects block syntax rather than skipping its labels', () => {
+  const lines = ['    runs-on: # runner labels', '      - self-hosted'].map((text, index) => ({
+    location: `sample.yml:${index + 1}`,
+    text,
+  }));
+  assert.deepStrictEqual(findDisallowedRunners(lines), ['sample.yml:1: runs-on: # runner labels']);
 });
 
 test('remote download guard reports curl and PowerShell downloaders', () => {

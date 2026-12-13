@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import os from 'node:os';
 import test, { before, after, describe } from 'node:test';
 import { chromium } from 'playwright';
 import { CdpController } from '../extension/agent/cdp-controller.js';
@@ -90,7 +89,7 @@ async function blockMainThread(session, duration) {
   return { finished };
 }
 
-describe('wait deadline chromium busy', { concurrency: os.availableParallelism() >= 4 ? 2 : 1 }, () => {
+describe('wait deadline chromium busy', { concurrency: 1 }, () => {
 for (const scenario of [
   { phase: 'scope', args: { text: 'never-appears-xyz' }, duration: 15000, commandTimeoutMs: 60000 },
   { phase: 'probe', args: { ref: 999 }, duration: 6000, commandTimeoutMs: 3000 },

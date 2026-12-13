@@ -1,13 +1,48 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { withSecretTokenLock } from './test-helpers.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const TEST_DIR = path.join(ROOT, 'test');
+
+test('token lock bounds waits on a live owner and recovers a dead owner without overlap', { timeout: 10000 }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-lock-'));
+  const token = path.join(dir, 'secret.token');
+  const moduleUrl = new URL('./test-helpers.js', import.meta.url).href;
+  const child = spawn(process.execPath, ['--input-type=module', '-e', `
+    import { withSecretTokenLock } from ${JSON.stringify(moduleUrl)};
+    await withSecretTokenLock(process.argv[1], () => {
+      process.send('locked');
+      return new Promise(() => setInterval(() => {}, 1000));
+    });
+  `, token], { stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
+  const finished = once(child, 'exit');
+  try {
+    assert.equal((await Promise.race([once(child, 'message'), finished]))[0], 'locked');
+    await assert.rejects(withSecretTokenLock(token, () => assert.fail('overlapping lock'), { timeoutMs: 80 }),
+      /Timed out after 80ms .*held by pid/);
+    child.kill('SIGKILL');
+    await finished;
+    let active = false;
+    const enter = () => withSecretTokenLock(token, async () => {
+      assert.equal(active, false);
+      active = true;
+      await new Promise((resolve) => setImmediate(resolve));
+      active = false;
+    }, { timeoutMs: 2000 });
+    await Promise.all([enter(), enter(), enter()]);
+  } finally {
+    child.kill('SIGKILL');
+    await finished;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test('every test file in test/ is registered in package.json test scripts', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
