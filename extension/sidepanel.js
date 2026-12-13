@@ -4090,6 +4090,7 @@ function openSettingsDrawer({ trigger = btnOpenSettings, watchResult } = {}) {
 }
 
 async function openShortcutForm({ prompt, replayPath = null, resultSchema = null, trigger = btnOpenSettings } = {}) {
+  if (savingShortcut) return;
   if (historyView.isOpen()) historyView.close();
   openSettingsDrawer({ trigger });
   resetShortcutForm();
@@ -4471,13 +4472,6 @@ async function handleCreateShortcut() {
     }
     const resultSchema = parsedSchema.schema;
     const replayPath = !resultSchema && targetReplay && targetReplay.prompt === prompt ? targetReplay.replayPath : null;
-    const storedRisky = await chrome.storage.local.get('confirmRiskyActions');
-    const latestConfirmRisky = resolveConfirmRiskyActions(
-      storedRisky.confirmRiskyActions ?? confirmRiskyActions,
-    );
-    const latestEditingShortcut = preserveSchedule
-      ? (await scheduler.getShortcuts()).find((item) => item.id === targetShortcutId) || null
-      : null;
     const maxTokens = preserveSchedule ? targetScheduleState.maxTokens
       : runsGoal ? positiveTokenBudget(formMaxTokens) : null;
     const closeTabsOnSuccess = preserveSchedule ? targetScheduleState.closeTabsOnSuccess
@@ -4486,9 +4480,6 @@ async function handleCreateShortcut() {
       : scheduled && sType !== 'watch' && formNotifyChanges;
     const saveOnComplete = preserveSchedule ? targetScheduleState.saveOnComplete
       : runsGoal && formSaveFile;
-    const allowRisky = preserveSchedule
-      ? latestConfirmRisky && latestEditingShortcut?.allowRisky === true
-      : runsGoal && latestConfirmRisky && formAllowRisky;
 
     if (!cmd || !prompt) {
       showFormError(t('sched.err.required'));
@@ -4505,19 +4496,32 @@ async function handleCreateShortcut() {
     showFormError('');
 
     try {
-      await scheduler.saveShortcut({
-        ...(targetShortcutId ? { id: targetShortcutId } : {}),
-        command: cmd.startsWith('/') ? cmd : '/' + cmd,
-        title: title || cmd,
-        prompt,
-        resultSchema,
-        replayPath,
-        maxTokens,
-        closeTabsOnSuccess,
-        notifyOnChangeOnly,
-        saveOnComplete,
-        allowRisky,
-        schedule: built.schedule,
+      await scheduler.withShortcutLock(async () => {
+        const storedRisky = await chrome.storage.local.get('confirmRiskyActions');
+        const latestConfirmRisky = resolveConfirmRiskyActions(
+          storedRisky.confirmRiskyActions ?? confirmRiskyActions,
+        );
+        const latestEditingShortcut = preserveSchedule
+          ? (await scheduler.readShortcutsBody()).find((item) => item.id === targetShortcutId) || null
+          : null;
+        const allowRisky = preserveSchedule
+          ? latestConfirmRisky && latestEditingShortcut?.allowRisky === true
+          : runsGoal && latestConfirmRisky && formAllowRisky;
+
+        await scheduler.saveShortcutBody({
+          ...(targetShortcutId ? { id: targetShortcutId } : {}),
+          command: cmd.startsWith('/') ? cmd : '/' + cmd,
+          title: title || cmd,
+          prompt,
+          resultSchema,
+          replayPath,
+          maxTokens,
+          closeTabsOnSuccess,
+          notifyOnChangeOnly,
+          saveOnComplete,
+          allowRisky,
+          schedule: built.schedule,
+        });
       });
     } catch (error) {
       if (error instanceof DuplicateShortcutError) {

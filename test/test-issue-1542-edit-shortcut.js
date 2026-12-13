@@ -58,6 +58,8 @@ test('sidepanel exposes shortcut edit and cancel controls wired to existing shor
   assert.match(js, /toggle\.disabled = savingShortcut \|\| row\.dataset\.shortcutId === editingShortcutId/);
   assert.match(js, /if \(savingShortcut \|\| editingShortcutId === item\.id\) return;/);
   assert.match(js, /if \(savingShortcut\) return;/);
+  assert.match(js, /async function openShortcutForm\([\s\S]*?if \(savingShortcut\) return;/);
+  assert.match(js, /await scheduler\.withShortcutLock\(async \(\) => \{[\s\S]*?chrome\.storage\.local\.get\('confirmRiskyActions'\)[\s\S]*?scheduler\.readShortcutsBody\(\)[\s\S]*?scheduler\.saveShortcutBody\(/);
 });
 
 test('editing an existing shortcut preserves id, createdAt, and scheduled run record links', async () => {
@@ -199,6 +201,49 @@ test('editing a shortcut to another existing command still throws DuplicateShort
       }, now),
       DuplicateShortcutError,
     );
+  } finally {
+    globalThis.chrome = prevChrome;
+  }
+});
+
+test('withShortcutLock prevents restoring allowRisky when setConfirmRiskyActions(false) runs concurrently', async () => {
+  const prevChrome = globalThis.chrome;
+  const mem = createMemoryStorage({ confirmRiskyActions: true });
+  globalThis.chrome = mem.api;
+
+  try {
+    const scheduler = new SchedulerManager();
+    const now = new Date(2026, 4, 10, 8, 0, 0, 0);
+    await scheduler.saveShortcut({
+      command: '/risky-check',
+      title: '위험 작업 확인',
+      prompt: '목표',
+      allowRisky: true,
+      schedule: { enabled: false, type: 'daily', time: '09:00' },
+    }, now);
+
+    const [created] = await scheduler.getShortcuts(now);
+    assert.equal(created.allowRisky, true);
+
+    const disablePromise = scheduler.setConfirmRiskyActions(false);
+    const savePromise = scheduler.withShortcutLock(async () => {
+      const stored = await globalThis.chrome.storage.local.get('confirmRiskyActions');
+      const latestConfirmRisky = stored.confirmRiskyActions !== false;
+      const latest = (await scheduler.readShortcutsBody(now)).find((item) => item.id === created.id);
+      await scheduler.saveShortcutBody({
+        id: created.id,
+        command: created.command,
+        title: '수정된 제목',
+        prompt: created.prompt,
+        allowRisky: latestConfirmRisky && latest?.allowRisky === true,
+        schedule: created.schedule,
+      }, now);
+    });
+
+    await Promise.all([disablePromise, savePromise]);
+    const [updated] = await scheduler.getShortcuts(now);
+    assert.equal(updated.title, '수정된 제목');
+    assert.equal(updated.allowRisky, undefined);
   } finally {
     globalThis.chrome = prevChrome;
   }
