@@ -262,80 +262,200 @@ function firstLine(text) {
   return String(text ?? '').trim().split(/\r?\n/).map((line) => line.trim()).find(Boolean) ?? '';
 }
 
-export function listWindowsProcesses() {
-  if (process.platform !== 'win32') return Promise.resolve(null);
-  return new Promise((resolve) => {
-    let output = '';
-    let stderrOutput = '';
-    let overflowed = false;
-    let finished = false;
-    const finish = (value) => {
-      if (finished) return;
-      finished = true;
-      resolve(value);
-    };
-    const fail = (reason) => {
-      if (finished) return;
-      const stderrLine = firstLine(stderrOutput);
-      const detail = [reason, stderrLine].filter(Boolean).join(': ');
-      console.warn(`[Bridge] Windows process listing failed${detail ? `: ${detail}` : ''}`);
-      finish(null);
-    };
-    let child;
-    try {
-      child = spawn(powershellPath(), [
-        '-NoProfile',
-        '-NonInteractive',
-        '-Command',
-        'Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CreationDate | ForEach-Object { "$($_.ProcessId)`t$($_.ParentProcessId)`t$($_.Name)`t$($_.CreationDate.ToString(\'o\'))" }',
-      ], {
-        windowsHide: true,
-        stdio: ['ignore', 'pipe', 'pipe'],
-        timeout: WINDOWS_PROCESS_LIST_TIMEOUT_MS,
-      });
-    } catch (err) {
-      fail(err?.message || String(err));
+const WINDOWS_PROCESS_LIST_SENTINEL = '__AGY_WIN32_PROCESS_END__';
+const WINDOWS_PROCESS_WORKER_IDLE_MS = 15000;
+const WINDOWS_PROCESS_LIST_COMMAND = [
+  'while (($line = [Console]::In.ReadLine()) -ne $null) {',
+  '  Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CreationDate | ForEach-Object { "$($_.ProcessId)`t$($_.ParentProcessId)`t$($_.Name)`t$($_.CreationDate.ToString(\'o\'))" };',
+  `  [Console]::Out.WriteLine('${WINDOWS_PROCESS_LIST_SENTINEL}')`,
+  '}',
+].join(' ');
+
+let windowsProcessWorker = null;
+let windowsProcessInflight = null;
+let windowsProcessExitHookRegistered = false;
+
+function parseWindowsProcessLines(output) {
+  const processes = [];
+  for (const line of output.split(/\r?\n/)) {
+    const [pidText, parentPidText, name, creationDate] = line.split('\t');
+    const pid = Number(pidText);
+    const parentPid = Number(parentPidText);
+    if (!isValidPid(pid) || !Number.isInteger(parentPid) || parentPid < 0 || !name || !creationDate) continue;
+    processes.push({ pid, parentPid, name, creationDate });
+  }
+  return processes.length > 0 ? processes : null;
+}
+
+function disposeWindowsProcessWorker(worker, kill = false) {
+  if (!worker) return;
+  clearTimeout(worker.idleTimer);
+  worker.idleTimer = null;
+  if (windowsProcessWorker === worker) windowsProcessWorker = null;
+  if (kill) {
+    try { worker.child.kill(); } catch {}
+  } else {
+    try { worker.child.stdin?.end?.(); } catch {}
+  }
+}
+
+function ensureWindowsProcessWorker() {
+  if (windowsProcessWorker && !windowsProcessWorker.closed) return windowsProcessWorker;
+  let child;
+  try {
+    child = spawn(powershellPath(), [
+      '-NoProfile',
+      '-NonInteractive',
+      '-Command',
+      WINDOWS_PROCESS_LIST_COMMAND,
+    ], {
+      windowsHide: true,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+  } catch (err) {
+    console.warn(`[Bridge] Windows process listing failed: ${err?.message || String(err)}`);
+    return null;
+  }
+  if (!windowsProcessExitHookRegistered) {
+    windowsProcessExitHookRegistered = true;
+    process.once('exit', () => disposeWindowsProcessWorker(windowsProcessWorker, true));
+  }
+  const setWorkerRef = (ref) => {
+    const fn = ref ? 'ref' : 'unref';
+    child[fn]?.();
+    child.stdin?.[fn]?.();
+    child.stdout?.[fn]?.();
+    child.stderr?.[fn]?.();
+  };
+  setWorkerRef(false);
+  child.stdin?.on?.('error', () => {});
+  const worker = {
+    child,
+    closed: false,
+    idleTimer: null,
+    active: null,
+    setRef: setWorkerRef,
+  };
+  const failActive = (reason) => {
+    const req = worker.active;
+    if (!req) return;
+    worker.active = null;
+    clearTimeout(req.timer);
+    worker.setRef(false);
+    const stderrLine = firstLine(req.stderrOutput);
+    const detail = [reason, stderrLine].filter(Boolean).join(': ');
+    console.warn(`[Bridge] Windows process listing failed${detail ? `: ${detail}` : ''}`);
+    req.resolve(null);
+  };
+  const armIdle = () => {
+    worker.setRef(false);
+    clearTimeout(worker.idleTimer);
+    worker.idleTimer = setTimeout(() => {
+      if (!worker.active) disposeWindowsProcessWorker(worker, false);
+    }, WINDOWS_PROCESS_WORKER_IDLE_MS);
+    worker.idleTimer.unref?.();
+  };
+  child.stdout?.setEncoding?.('utf8');
+  child.stdout?.on('data', (chunk) => {
+    const req = worker.active;
+    if (!req || req.overflowed) return;
+    const incoming = String(chunk);
+    if (Buffer.byteLength(req.output) + Buffer.byteLength(incoming) > WINDOWS_PROCESS_LIST_MAX_BYTES) {
+      req.overflowed = true;
+      req.output = '';
+      disposeWindowsProcessWorker(worker, true);
+      failActive(`output exceeded ${WINDOWS_PROCESS_LIST_MAX_BYTES}`);
       return;
     }
-    child.stdout?.setEncoding?.('utf8');
-    child.stdout?.on('data', (chunk) => {
-      if (overflowed) return;
-      const incoming = String(chunk);
-      if (Buffer.byteLength(output) + Buffer.byteLength(incoming) > WINDOWS_PROCESS_LIST_MAX_BYTES) {
-        overflowed = true;
-        output = '';
-        try { child.kill(); } catch {}
-        return;
-      }
-      output += incoming;
-    });
-    child.stderr?.setEncoding?.('utf8');
-    child.stderr?.on('data', (chunk) => {
-      if (stderrOutput.length >= 4096) return;
-      stderrOutput += String(chunk).slice(0, 4096 - stderrOutput.length);
-    });
-    child.on('error', (err) => fail(err?.message || String(err)));
-    child.on('close', (code, signal) => {
-      if (overflowed) {
-        fail(`output exceeded ${WINDOWS_PROCESS_LIST_MAX_BYTES}`);
-        return;
-      }
-      if (code !== 0) {
-        const terminated = signal ? ` (${signal})` : '';
-        fail(`PowerShell exited with code ${code ?? 'unknown'}${terminated}`);
-        return;
-      }
-      const processes = [];
-      for (const line of output.split(/\r?\n/)) {
-        const [pidText, parentPidText, name, creationDate] = line.split('\t');
-        const pid = Number(pidText);
-        const parentPid = Number(parentPidText);
-        if (!isValidPid(pid) || !Number.isInteger(parentPid) || parentPid < 0 || !name || !creationDate) continue;
-        processes.push({ pid, parentPid, name, creationDate });
-      }
-      finish(processes.length > 0 ? processes : null);
-    });
+    req.output += incoming;
+    const sentinelIndex = req.output.indexOf(WINDOWS_PROCESS_LIST_SENTINEL);
+    if (sentinelIndex !== -1) {
+      const payload = req.output.slice(0, sentinelIndex);
+      worker.active = null;
+      clearTimeout(req.timer);
+      armIdle();
+      req.resolve(parseWindowsProcessLines(payload));
+    }
   });
+  child.stderr?.setEncoding?.('utf8');
+  child.stderr?.on('data', (chunk) => {
+    const req = worker.active;
+    if (!req || req.stderrOutput.length >= 4096) return;
+    req.stderrOutput += String(chunk).slice(0, 4096 - req.stderrOutput.length);
+  });
+  child.on('error', (err) => {
+    worker.closed = true;
+    disposeWindowsProcessWorker(worker, false);
+    failActive(err?.message || String(err));
+  });
+  child.on('close', (code, signal) => {
+    worker.closed = true;
+    disposeWindowsProcessWorker(worker, false);
+    const req = worker.active;
+    if (!req) return;
+    if (req.overflowed) {
+      failActive(`output exceeded ${WINDOWS_PROCESS_LIST_MAX_BYTES}`);
+      return;
+    }
+    if (code !== 0) {
+      const terminated = signal ? ` (${signal})` : '';
+      failActive(`PowerShell exited with code ${code ?? 'unknown'}${terminated}`);
+      return;
+    }
+    worker.active = null;
+    clearTimeout(req.timer);
+    req.resolve(parseWindowsProcessLines(req.output));
+  });
+  windowsProcessWorker = worker;
+  return worker;
+}
+
+export function listWindowsProcesses() {
+  if (process.platform !== 'win32') return Promise.resolve(null);
+  if (windowsProcessInflight) return windowsProcessInflight;
+  const run = new Promise((resolve) => {
+    const worker = ensureWindowsProcessWorker();
+    if (!worker) {
+      resolve(null);
+      return;
+    }
+    clearTimeout(worker.idleTimer);
+    const req = {
+      output: '',
+      stderrOutput: '',
+      overflowed: false,
+      timer: null,
+      resolve,
+    };
+    worker.active = req;
+    worker.setRef(true);
+    req.timer = setTimeout(() => {
+      if (worker.active !== req) return;
+      worker.active = null;
+      worker.setRef(false);
+      disposeWindowsProcessWorker(worker, true);
+      const stderrLine = firstLine(req.stderrOutput);
+      const detail = ['PowerShell exited with code unknown (SIGTERM)', stderrLine].filter(Boolean).join(': ');
+      console.warn(`[Bridge] Windows process listing failed${detail ? `: ${detail}` : ''}`);
+      resolve(null);
+    }, WINDOWS_PROCESS_LIST_TIMEOUT_MS);
+    try {
+      worker.child.stdin?.write?.('list\n');
+    } catch (err) {
+      if (worker.active === req) {
+        worker.active = null;
+        clearTimeout(req.timer);
+        worker.setRef(false);
+        disposeWindowsProcessWorker(worker, true);
+        console.warn(`[Bridge] Windows process listing failed: ${err?.message || String(err)}`);
+        resolve(null);
+      }
+    }
+  }).finally(() => {
+    if (windowsProcessInflight === run) windowsProcessInflight = null;
+  });
+  windowsProcessInflight = run;
+  return run;
 }
 
 export function killManagedProcessTree(pid) {
