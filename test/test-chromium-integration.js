@@ -2754,6 +2754,7 @@ run('대화상자(confirm·alert·prompt)가 떠도 click과 스냅샷이 즉시
 run('사이트 격리 iframe의 본문을 관찰하고 관찰한 버튼을 클릭한다 (#1293)', () => {
   const executablePath = resolveChromium125Executable(process.env);
   return withExtensionController('/iframe-cross-host', async ({ page, extensionPage }) => {
+    await page.reload();
     const button = page.frameLocator('iframe').locator('#pay');
     await button.evaluate((el) => el.addEventListener('click', () => { el.textContent = '결제 완료'; }));
     await page.bringToFront();

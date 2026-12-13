@@ -1476,6 +1476,13 @@ export class CdpController {
               autoAttach: true,
               waitForDebuggerOnStart: false,
               flatten: true,
+              filter: [
+                { type: 'iframe', exclude: false },
+                { type: 'page', exclude: false },
+                { type: 'worker', exclude: false },
+                { type: 'service_worker', exclude: false },
+                { exclude: true },
+              ],
             }).catch(logIgnored);
           }
           return;
@@ -1552,6 +1559,13 @@ export class CdpController {
       autoAttach: true,
       waitForDebuggerOnStart: false,
       flatten: true,
+      filter: [
+        { type: 'iframe', exclude: false },
+        { type: 'page', exclude: false },
+        { type: 'worker', exclude: false },
+        { type: 'service_worker', exclude: false },
+        { exclude: true },
+      ],
     }).catch(logIgnored);
     return token;
   }
