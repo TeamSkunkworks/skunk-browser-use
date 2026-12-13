@@ -118,6 +118,7 @@ function installChromeStub({ tab, storage, contextGoal }) {
   window.__agyCreatedTabs = [];
   window.__agyRemovedTabs = [];
   window.__agyCdpTabs = [];
+  window.__agyCdpDetachCount = 0;
   window.__agyScheduleResponses = [];
   window.chrome = {
     storage: {
@@ -179,7 +180,7 @@ function installChromeStub({ tab, storage, contextGoal }) {
     },
     debugger: {
       attach: async () => {},
-      detach: async () => {},
+      detach: async () => { window.__agyCdpDetachCount += 1; },
       sendCommand(target, method, params, callback) {
         window.__agyCdpTabs.push(target.tabId);
         window.__agyCdpSend(method, params || {}).then(
@@ -2665,15 +2666,20 @@ run('상한 도달: 이어서 계속할 때 기본 탭이 아닌 실행 탭을 �
     await submitGoal(page, GOAL);
     await waitForText(page, '.continue-target', '다른 작업 탭 · other.example.test');
     await waitForText(page, '#contextHost', '127.0.0.1');
-    await page.evaluate(() => { window.__agyCdpTabs = []; });
+    const detachesBefore = await page.evaluate(() => {
+      window.__agyCdpTabs = [];
+      return window.__agyCdpDetachCount;
+    });
     await page.click('.btn-continue-turn');
     await waitForCount(page, '.btn-continue-turn', 2);
     await waitForCount(page, '.agent-turn.is-running', 0);
+    await page.waitForFunction((n) => window.__agyCdpDetachCount > n, detachesBefore, { timeout: WAIT_MS });
     assert.deepStrictEqual(await page.evaluate(() => [...new Set(window.__agyCdpTabs)]), [2]);
 
     await page.evaluate(() => {
       window.__agyCreatedTabs.shift();
       window.__agyCdpTabs = [];
+  window.__agyCdpDetachCount = 0;
     });
     const card = page.locator('.turn-error').last();
     await card.locator('.btn-continue-turn').click();
