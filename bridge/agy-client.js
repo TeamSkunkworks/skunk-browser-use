@@ -15,7 +15,12 @@ import { formatResultSchemaInstruction } from '../extension/agent/result-schema.
 import { latinSkeletonStrings, latinSkeletons } from '../extension/agent/confusables.js';
 import { mcpGoalActionTypeError } from '../extension/mcp-policy.js';
 import { spawnCliProcess, stopCliGroup } from './cli-process-group.js';
-import { appendBoundedText, STATUS_DIAGNOSTIC_LIMIT } from './cli-output-limits.js';
+import {
+  appendBoundedText,
+  STATUS_DIAGNOSTIC_LIMIT,
+  STATUS_MODEL_LINE_LIMIT,
+  STATUS_MODELS_LIMIT,
+} from './cli-output-limits.js';
 
 const ALLOWED_ACTIONS = new Set([
   'snapshot',
@@ -415,13 +420,18 @@ export function resolveModelAndEffort(models, requested, effort) {
   return { model, effort: splitModelEffort(model).effort || wanted };
 }
 
+function parseAvailableModelLine(line) {
+  const trimmed = line.trim();
+  if (!trimmed || trimmed.startsWith('Fetching')) return null;
+  const [modelId] = trimmed.split(/\s+/);
+  return modelId && modelId.length > 2 && modelId.includes('-') ? modelId : null;
+}
+
 export function parseAvailableModels(output) {
   const models = [];
   for (const line of (output || '').split('\n')) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith('Fetching')) continue;
-    const [modelId] = trimmed.split(/\s+/);
-    if (modelId && modelId.length > 2 && modelId.includes('-')) {
+    const modelId = parseAvailableModelLine(line);
+    if (modelId) {
       models.push(modelId);
     }
   }
@@ -500,7 +510,12 @@ function failedAgyStatus({ installed, reason, error }) {
   return { installed, loggedIn: false, error, reason, availableModels: [] };
 }
 
-export async function checkAgyStatus({ timeoutMs = AGY_STATUS_TIMEOUT_MS, outputLimit = STATUS_DIAGNOSTIC_LIMIT } = {}) {
+export async function checkAgyStatus({
+  timeoutMs = AGY_STATUS_TIMEOUT_MS,
+  outputLimit = STATUS_DIAGNOSTIC_LIMIT,
+  maxModels = STATUS_MODELS_LIMIT,
+  maxModelLineLength = STATUS_MODEL_LINE_LIMIT,
+} = {}) {
   const agyPath = findAgyPath();
 
   return new Promise((resolve) => {
@@ -509,6 +524,9 @@ export async function checkAgyStatus({ timeoutMs = AGY_STATUS_TIMEOUT_MS, output
     let stdoutTail = '';
     let stderrTail = '';
     let loginHintSummary = '';
+    const collectedModels = [];
+    let stdoutLine = '';
+    let discardStdoutLine = false;
     const stdoutDecoder = new StringDecoder('utf8');
     const stderrDecoder = new StringDecoder('utf8');
     let child;
@@ -563,11 +581,52 @@ export async function checkAgyStatus({ timeoutMs = AGY_STATUS_TIMEOUT_MS, output
       return windowText.slice(-256);
     };
 
+    const collectModelLine = (line) => {
+      if (collectedModels.length >= maxModels) return;
+      const modelId = parseAvailableModelLine(line);
+      if (modelId) {
+        collectedModels.push(modelId);
+      }
+    };
+
+    const consumeStdoutModels = (chunk, flush = false) => {
+      if (collectedModels.length >= maxModels) return;
+      let start = 0;
+      if (chunk) {
+        let newlineIndex = chunk.indexOf('\n', start);
+        while (newlineIndex !== -1) {
+          const segment = chunk.slice(start, newlineIndex);
+          if (!discardStdoutLine && stdoutLine.length + segment.length <= maxModelLineLength) {
+            collectModelLine(stdoutLine + segment);
+          }
+          stdoutLine = '';
+          discardStdoutLine = false;
+          start = newlineIndex + 1;
+          if (collectedModels.length >= maxModels) return;
+          newlineIndex = chunk.indexOf('\n', start);
+        }
+        const rest = chunk.slice(start);
+        if (!discardStdoutLine) {
+          if (stdoutLine.length + rest.length > maxModelLineLength) {
+            stdoutLine = '';
+            discardStdoutLine = true;
+          } else {
+            stdoutLine += rest;
+          }
+        }
+      }
+      if (flush && !discardStdoutLine && stdoutLine) {
+        collectModelLine(stdoutLine);
+        stdoutLine = '';
+      }
+    };
+
     child.stdin?.on('error', () => {});
     child.stdout.on('data', (d) => {
       const chunk = stdoutDecoder.write(d);
       output = appendBoundedText(output, chunk, outputLimit);
       stdoutTail = trackLoginHint(stdoutTail, chunk);
+      consumeStdoutModels(chunk);
     });
     child.stderr.on('data', (d) => {
       const chunk = stderrDecoder.write(d);
@@ -592,7 +651,8 @@ export async function checkAgyStatus({ timeoutMs = AGY_STATUS_TIMEOUT_MS, output
       errorOutput = appendBoundedText(errorOutput, stderrEnd, outputLimit);
       stdoutTail = trackLoginHint(stdoutTail, stdoutEnd);
       stderrTail = trackLoginHint(stderrTail, stderrEnd);
-      const models = code === 0 ? parseAvailableModels(output) : [];
+      consumeStdoutModels(stdoutEnd, true);
+      const models = code === 0 ? collectedModels : [];
       if (models.length > 0) {
         cachedAvailableModels = models;
         return settle({

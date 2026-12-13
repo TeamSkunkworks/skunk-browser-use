@@ -3,6 +3,8 @@ import { StringDecoder } from 'node:string_decoder';
 export const STREAM_LINE_LIMIT = 1024 * 1024;
 export const REASONING_TURN_LIMIT = 64 * 1024;
 export const STATUS_DIAGNOSTIC_LIMIT = 64 * 1024;
+export const STATUS_MODELS_LIMIT = 512;
+export const STATUS_MODEL_LINE_LIMIT = 4096;
 
 export function appendBoundedText(current, chunk, limit) {
   if (!chunk || limit <= 0 || current.length >= limit) return current;

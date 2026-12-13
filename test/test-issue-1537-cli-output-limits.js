@@ -195,6 +195,37 @@ test('checkAgyStatus detects login hint even when it appears after outputLimit',
   }
 });
 
+test('checkAgyStatus parses complete model records past outputLimit under bounded model limits', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-status-models-'));
+  const previousAgyPath = process.env.AGY_PATH;
+  try {
+    const fakeAgy = writeFakeAgyScript(dir, `
+      for (let i = 0; i < 40; i += 1) {
+        process.stdout.write('Fetching models progress ' + i + ' ' + 'p'.repeat(200) + '\\n');
+      }
+      process.stdout.write('gemini-2.5-pro\\n');
+      process.stdout.write('oversized-model-' + 'x'.repeat(600) + '\\n');
+      process.stdout.write('claude-sonnet-4-5\\n');
+      process.stdout.write('gpt-5-mini\\n');
+      process.exit(0);
+    `);
+    process.env.AGY_PATH = fakeAgy;
+    const status = await checkAgyStatus({
+      timeoutMs: 10000,
+      outputLimit: 512,
+      maxModels: 2,
+      maxModelLineLength: 128,
+    });
+    assert.equal(status.installed, true);
+    assert.equal(status.loggedIn, true);
+    assert.deepEqual(status.availableModels, ['gemini-2.5-pro', 'claude-sonnet-4-5']);
+  } finally {
+    if (previousAgyPath === undefined) delete process.env.AGY_PATH;
+    else process.env.AGY_PATH = previousAgyPath;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('AgySession enforces stream line limit, caps per-turn reasoning, and decodes split UTF-8', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-session-limit-'));
   try {
