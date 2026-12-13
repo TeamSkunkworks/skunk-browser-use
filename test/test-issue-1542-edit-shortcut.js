@@ -44,18 +44,20 @@ test('sidepanel exposes shortcut edit and cancel controls wired to existing shor
 
   assert.match(js, /class="btn btn-secondary btn-sm btn-edit"/);
   assert.match(js, /startEditShortcut\(item\)/);
-  assert.match(js, /\.\.\.\(editingShortcutId \? \{ id: editingShortcutId \} : \{\}\)/);
+  assert.match(js, /\.\.\.\(targetShortcutId \? \{ id: targetShortcutId \} : \{\}\)/);
   assert.match(js, /btnCancelShortcut\.onclick = resetShortcutForm/);
   assert.match(js, /if \(editingShortcutId === item\.id\) resetShortcutForm\(\)/);
   assert.match(js, /editingScheduleState = item\.schedule/);
-  assert.match(js, /const preserveSchedule = sType === 'none' && Boolean\(editingShortcutId && editingScheduleState\)/);
-  assert.match(js, /preserveSchedule \? editingScheduleState\.maxTokens/);
-  assert.match(js, /preserveSchedule \? editingScheduleState\.closeTabsOnSuccess/);
-  assert.match(js, /preserveSchedule \? editingScheduleState\.notifyOnChangeOnly/);
-  assert.match(js, /preserveSchedule \? editingScheduleState\.saveOnComplete/);
+  assert.match(js, /const targetShortcutId = editingShortcutId;/);
+  assert.match(js, /const preserveSchedule = sType === 'none' && Boolean\(targetShortcutId && targetScheduleState\)/);
+  assert.match(js, /preserveSchedule \? targetScheduleState\.maxTokens/);
+  assert.match(js, /preserveSchedule \? targetScheduleState\.closeTabsOnSuccess/);
+  assert.match(js, /preserveSchedule \? targetScheduleState\.notifyOnChangeOnly/);
+  assert.match(js, /preserveSchedule \? targetScheduleState\.saveOnComplete/);
   assert.match(js, /latestConfirmRisky && latestEditingShortcut\?\.allowRisky === true/);
-  assert.match(js, /toggle\.disabled = row\.dataset\.shortcutId === editingShortcutId/);
-  assert.match(js, /if \(editingShortcutId === item\.id\) return;/);
+  assert.match(js, /toggle\.disabled = savingShortcut \|\| row\.dataset\.shortcutId === editingShortcutId/);
+  assert.match(js, /if \(savingShortcut \|\| editingShortcutId === item\.id\) return;/);
+  assert.match(js, /if \(savingShortcut\) return;/);
 });
 
 test('editing an existing shortcut preserves id, createdAt, and scheduled run record links', async () => {

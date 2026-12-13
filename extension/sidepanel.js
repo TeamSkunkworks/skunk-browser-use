@@ -240,6 +240,7 @@ const btnCancelShortcut = document.getElementById('btnCancelShortcut');
 const btnCreateShortcut = document.getElementById('btnCreateShortcut');
 let editingShortcutId = null;
 let editingScheduleState = null;
+let savingShortcut = false;
 const btnExportSettings = document.getElementById('btnExportSettings');
 const btnImportSettings = document.getElementById('btnImportSettings');
 const settingsImportInput = document.getElementById('settingsImportInput');
@@ -4172,15 +4173,17 @@ async function renderShortcutsList(focusScheduleId, watchResult) {
         ${item.schedule ? '<p class="form-error hidden" role="alert"></p>' : ''}
       </div>
       ${item.schedule ? `<input type="checkbox" class="switch" role="switch" aria-label="${escapeHtml(toggleLabel)}" title="${escapeHtml(toggleLabel)}"${scheduled ? ' checked' : ''}${isEditing ? ' disabled' : ''}>` : ''}
-      <button type="button" class="btn btn-secondary btn-sm btn-edit" aria-label="${escapeHtml(t('slash.editAria', { command: item.command }))}">${escapeHtml(t('slash.edit'))}</button>
-      <button type="button" class="icon-btn btn-del" aria-label="${escapeHtml(t('slash.deleteAria', { command: item.command }))}" title="${t('common.delete')}">${icon('trash', 16)}</button>
+      <button type="button" class="btn btn-secondary btn-sm btn-edit" aria-label="${escapeHtml(t('slash.editAria', { command: item.command }))}"${savingShortcut ? ' disabled' : ''}>${escapeHtml(t('slash.edit'))}</button>
+      <button type="button" class="icon-btn btn-del" aria-label="${escapeHtml(t('slash.deleteAria', { command: item.command }))}" title="${t('common.delete')}"${savingShortcut ? ' disabled' : ''}>${icon('trash', 16)}</button>
     `;
 
     row.querySelector('.btn-edit').onclick = () => {
+      if (savingShortcut) return;
       startEditShortcut(item);
     };
 
     row.querySelector('.btn-del').onclick = async () => {
+      if (savingShortcut) return;
       await scheduler.deleteShortcut(item.id);
       if (editingShortcutId === item.id) resetShortcutForm();
       renderShortcutsList();
@@ -4221,7 +4224,7 @@ async function renderShortcutsList(focusScheduleId, watchResult) {
     if (toggle) {
       if (item.id === focusScheduleId) toggle.focus();
       toggle.onchange = async () => {
-        if (editingShortcutId === item.id) return;
+        if (savingShortcut || editingShortcutId === item.id) return;
         const enabled = toggle.checked;
         toggle.disabled = true;
         try {
@@ -4243,17 +4246,28 @@ async function renderShortcutsList(focusScheduleId, watchResult) {
 function syncShortcutFormMode() {
   const editing = Boolean(editingShortcutId);
   if (schedFormTitle) schedFormTitle.textContent = t(editing ? 'settings.editShortcut' : 'settings.newShortcut');
-  if (btnCreateShortcut) btnCreateShortcut.textContent = t(editing ? 'sched.saveEdit' : 'sched.create');
-  if (btnCancelShortcut) btnCancelShortcut.classList.toggle('hidden', !editing);
+  if (btnCreateShortcut) {
+    btnCreateShortcut.textContent = t(editing ? 'sched.saveEdit' : 'sched.create');
+    btnCreateShortcut.disabled = savingShortcut;
+  }
+  if (btnCancelShortcut) {
+    btnCancelShortcut.classList.toggle('hidden', !editing);
+    btnCancelShortcut.disabled = savingShortcut;
+  }
   if (savedShortcutsList) {
     for (const row of savedShortcutsList.querySelectorAll('.shortcut[data-shortcut-id]')) {
       const toggle = row.querySelector('input.switch');
-      if (toggle) toggle.disabled = row.dataset.shortcutId === editingShortcutId;
+      if (toggle) toggle.disabled = savingShortcut || row.dataset.shortcutId === editingShortcutId;
+      const editBtn = row.querySelector('.btn-edit');
+      if (editBtn) editBtn.disabled = savingShortcut;
+      const delBtn = row.querySelector('.btn-del');
+      if (delBtn) delBtn.disabled = savingShortcut;
     }
   }
 }
 
 function resetShortcutForm() {
+  if (savingShortcut) return;
   editingShortcutId = null;
   editingScheduleState = null;
   formReplay = null;
@@ -4287,6 +4301,7 @@ function resetShortcutForm() {
 }
 
 function startEditShortcut(item) {
+  if (savingShortcut) return;
   editingShortcutId = item.id;
   editingScheduleState = item.schedule
     ? {
@@ -4420,90 +4435,114 @@ function buildScheduleFromForm(sType) {
 }
 
 async function handleCreateShortcut() {
+  if (savingShortcut) return;
+  const targetShortcutId = editingShortcutId;
+  const targetScheduleState = editingScheduleState;
+  const targetReplay = formReplay;
   const cmd = schedCmd.value.trim();
-  await refreshSecretVault();
-  const title = secretVault.redact(schedTitle.value.trim());
-  const prompt = secretVault.redact(schedPrompt.value.trim());
-  const parsedSchema = parseResultSchemaInput(schedResultSchema?.value || '');
-  if (!parsedSchema.ok) {
-    showFormError(parsedSchema.error);
-    return;
-  }
-  const resultSchema = parsedSchema.schema;
-  const replayPath = !resultSchema && formReplay && formReplay.prompt === prompt ? formReplay.replayPath : null;
+  const rawTitle = schedTitle.value.trim();
+  const rawPrompt = schedPrompt.value.trim();
+  const rawResultSchema = schedResultSchema?.value || '';
   const sType = radioValue('schedType') || 'none';
   const scheduled = sType !== 'none';
   const runsGoal = schedRunsGoal(sType);
-  const preserveSchedule = sType === 'none' && Boolean(editingShortcutId && editingScheduleState);
-  const storedRisky = await chrome.storage.local.get('confirmRiskyActions');
-  const latestConfirmRisky = resolveConfirmRiskyActions(
-    storedRisky.confirmRiskyActions ?? confirmRiskyActions,
-  );
-  const latestEditingShortcut = preserveSchedule
-    ? (await scheduler.getShortcuts()).find((item) => item.id === editingShortcutId) || null
-    : null;
-  const maxTokens = preserveSchedule ? editingScheduleState.maxTokens
-    : runsGoal ? positiveTokenBudget(schedMaxTokens?.value) : null;
-  const closeTabsOnSuccess = preserveSchedule ? editingScheduleState.closeTabsOnSuccess
-    : runsGoal && schedCloseTabs?.checked === true;
-  const notifyOnChangeOnly = preserveSchedule ? editingScheduleState.notifyOnChangeOnly
-    : scheduled && sType !== 'watch' && schedNotifyChanges?.checked === true;
-  const saveOnComplete = preserveSchedule ? editingScheduleState.saveOnComplete
-    : runsGoal && schedSaveFile?.checked === true;
-  const allowRisky = preserveSchedule
-    ? latestConfirmRisky && latestEditingShortcut?.allowRisky === true
-    : runsGoal && latestConfirmRisky && schedAllowRisky?.checked === true;
+  const preserveSchedule = sType === 'none' && Boolean(targetShortcutId && targetScheduleState);
+  const formMaxTokens = schedMaxTokens?.value;
+  const formCloseTabs = schedCloseTabs?.checked === true;
+  const formNotifyChanges = schedNotifyChanges?.checked === true;
+  const formSaveFile = schedSaveFile?.checked === true;
+  const formAllowRisky = schedAllowRisky?.checked === true;
   const dayOfMonth = sType === 'monthly' ? Number(schedDayOfMonth.value) : 1;
-
-  if (!cmd || !prompt) {
-    showFormError(t('sched.err.required'));
-    return;
-  }
-  if (sType === 'monthly' && (!Number.isInteger(dayOfMonth) || dayOfMonth < 1 || dayOfMonth > 31)) {
-    showFormError(t('sched.err.dayOfMonth'));
-    return;
-  }
   const built = preserveSchedule
-    ? { schedule: { ...editingScheduleState.schedule, enabled: false } }
+    ? { schedule: { ...targetScheduleState.schedule, enabled: false } }
     : buildScheduleFromForm(sType);
-  if (built.error) {
-    showFormError(built.error);
-    return;
-  }
-  showFormError('');
 
+  savingShortcut = true;
+  syncShortcutFormMode();
+  let saved = false;
   try {
-    await scheduler.saveShortcut({
-      ...(editingShortcutId ? { id: editingShortcutId } : {}),
-      command: cmd.startsWith('/') ? cmd : '/' + cmd,
-      title: title || cmd,
-      prompt,
-      resultSchema,
-      replayPath,
-      maxTokens,
-      closeTabsOnSuccess,
-      notifyOnChangeOnly,
-      saveOnComplete,
-      allowRisky,
-      schedule: built.schedule,
-    });
-  } catch (error) {
-    if (error instanceof DuplicateShortcutError) {
-      showFormError(t('sched.err.duplicate'));
+    await refreshSecretVault();
+    const title = secretVault.redact(rawTitle);
+    const prompt = secretVault.redact(rawPrompt);
+    const parsedSchema = parseResultSchemaInput(rawResultSchema);
+    if (!parsedSchema.ok) {
+      showFormError(parsedSchema.error);
       return;
     }
-    if (error instanceof RangeError) {
-      showFormError(error.message);
+    const resultSchema = parsedSchema.schema;
+    const replayPath = !resultSchema && targetReplay && targetReplay.prompt === prompt ? targetReplay.replayPath : null;
+    const storedRisky = await chrome.storage.local.get('confirmRiskyActions');
+    const latestConfirmRisky = resolveConfirmRiskyActions(
+      storedRisky.confirmRiskyActions ?? confirmRiskyActions,
+    );
+    const latestEditingShortcut = preserveSchedule
+      ? (await scheduler.getShortcuts()).find((item) => item.id === targetShortcutId) || null
+      : null;
+    const maxTokens = preserveSchedule ? targetScheduleState.maxTokens
+      : runsGoal ? positiveTokenBudget(formMaxTokens) : null;
+    const closeTabsOnSuccess = preserveSchedule ? targetScheduleState.closeTabsOnSuccess
+      : runsGoal && formCloseTabs;
+    const notifyOnChangeOnly = preserveSchedule ? targetScheduleState.notifyOnChangeOnly
+      : scheduled && sType !== 'watch' && formNotifyChanges;
+    const saveOnComplete = preserveSchedule ? targetScheduleState.saveOnComplete
+      : runsGoal && formSaveFile;
+    const allowRisky = preserveSchedule
+      ? latestConfirmRisky && latestEditingShortcut?.allowRisky === true
+      : runsGoal && latestConfirmRisky && formAllowRisky;
+
+    if (!cmd || !prompt) {
+      showFormError(t('sched.err.required'));
       return;
     }
-    throw error;
+    if (sType === 'monthly' && (!Number.isInteger(dayOfMonth) || dayOfMonth < 1 || dayOfMonth > 31)) {
+      showFormError(t('sched.err.dayOfMonth'));
+      return;
+    }
+    if (built.error) {
+      showFormError(built.error);
+      return;
+    }
+    showFormError('');
+
+    try {
+      await scheduler.saveShortcut({
+        ...(targetShortcutId ? { id: targetShortcutId } : {}),
+        command: cmd.startsWith('/') ? cmd : '/' + cmd,
+        title: title || cmd,
+        prompt,
+        resultSchema,
+        replayPath,
+        maxTokens,
+        closeTabsOnSuccess,
+        notifyOnChangeOnly,
+        saveOnComplete,
+        allowRisky,
+        schedule: built.schedule,
+      });
+    } catch (error) {
+      if (error instanceof DuplicateShortcutError) {
+        showFormError(t('sched.err.duplicate'));
+        return;
+      }
+      if (error instanceof RangeError) {
+        showFormError(error.message);
+        return;
+      }
+      throw error;
+    }
+    if (!preserveSchedule && saveOnComplete && !scheduledSaveFileNoticeShown) {
+      scheduledSaveFileNoticeShown = true;
+      await chrome.storage.local.set({ scheduledSaveFileNoticeShown: true });
+    }
+    saved = true;
+  } finally {
+    savingShortcut = false;
+    syncShortcutFormMode();
   }
-  if (!preserveSchedule && saveOnComplete && !scheduledSaveFileNoticeShown) {
-    scheduledSaveFileNoticeShown = true;
-    await chrome.storage.local.set({ scheduledSaveFileNoticeShown: true });
+  if (saved) {
+    resetShortcutForm();
+    renderShortcutsList();
   }
-  resetShortcutForm();
-  renderShortcutsList();
 }
 
 function schedRunsGoal(type) {
