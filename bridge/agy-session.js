@@ -780,6 +780,7 @@ export class AgentSession {
 export class AgySession extends AgentSession {
   #exitedProc;
   #closing;
+  #lineLimitStop;
 
   constructor(options = {}) {
     super({ ...options, backend: 'agy' });
@@ -833,9 +834,26 @@ export class AgySession extends AgentSession {
       if (proc) {
         try { proc.stdin?.end(); } catch (err) { console.error('Failed to end proc stdin:', err); }
       }
-      const groupExit = stopCliGroup(proc ?? this.#exitedProc);
+      const targetProc = proc ?? this.#exitedProc;
+      const groupExit = this.#lineLimitStop ?? stopCliGroup(targetProc);
       if (groupExit) {
-        await groupExit;
+        const stopped = await groupExit;
+        if (stopped === false) {
+          throw new Error('Failed to stop agy CLI process tree.');
+        }
+        if (this.#lineLimitStop && targetProc && typeof targetProc.once === 'function' && targetProc.exitCode === null && targetProc.signalCode == null) {
+          await new Promise((resolve) => {
+            const timer = setTimeout(() => onDone(), 3000);
+            const onDone = () => {
+              clearTimeout(timer);
+              targetProc.off('exit', onDone);
+              targetProc.off('close', onDone);
+              resolve();
+            };
+            targetProc.once('exit', onDone);
+            targetProc.once('close', onDone);
+          });
+        }
       } else if (proc) {
         killProcessTree(proc);
         if (typeof proc.once === 'function' && proc.exitCode === null && proc.signalCode == null) {
@@ -856,6 +874,7 @@ export class AgySession extends AgentSession {
       proc?.stdout?.destroy();
       proc?.stderr?.destroy();
       this.#exitedProc = null;
+      this.#lineLimitStop = null;
       await super.close();
     }
   }
@@ -1011,7 +1030,11 @@ export class AgySession extends AgentSession {
       try { proc.stdout?.destroy(); } catch {}
       try { proc.stderr?.destroy(); } catch {}
       const stop = stopCliGroup(proc) ?? killProcessTree(proc);
-      Promise.resolve(stop).catch(() => {});
+      if (stop) {
+        const stopPromise = Promise.resolve(stop);
+        stopPromise.catch(() => {});
+        this.#lineLimitStop = stopPromise;
+      }
     }
     this.rejectWaiters(this.withStderr(new AgySessionError('agy stream record exceeded the line limit', 'AGY_STREAM_LINE_LIMIT')));
   }

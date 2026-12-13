@@ -606,6 +606,7 @@ export async function checkAgyStatus({
     let stderrTail = '';
     let loginHintSummary = '';
     const collectedModels = [];
+    let modelsOverflow = false;
     let stdoutLine = '';
     let discardStdoutLine = false;
     const stdoutDecoder = new StringDecoder('utf8');
@@ -717,15 +718,18 @@ export async function checkAgyStatus({
     };
 
     const collectModelLine = (line) => {
-      if (collectedModels.length >= maxModels) return;
+      if (modelsOverflow) return;
       const modelId = parseAvailableModelLine(line);
-      if (modelId) {
-        collectedModels.push(modelId);
+      if (!modelId) return;
+      if (collectedModels.length >= maxModels) {
+        modelsOverflow = true;
+        return;
       }
+      collectedModels.push(modelId);
     };
 
     const consumeStdoutModels = (chunk, flush = false) => {
-      if (collectedModels.length >= maxModels) return;
+      if (modelsOverflow) return;
       let start = 0;
       if (chunk) {
         let newlineIndex = chunk.indexOf('\n', start);
@@ -737,7 +741,7 @@ export async function checkAgyStatus({
           stdoutLine = '';
           discardStdoutLine = false;
           start = newlineIndex + 1;
-          if (collectedModels.length >= maxModels) return;
+          if (modelsOverflow) return;
           newlineIndex = chunk.indexOf('\n', start);
         }
         const rest = chunk.slice(start);
@@ -801,6 +805,14 @@ export async function checkAgyStatus({
       stdoutTail = trackLoginHint(stdoutTail, stdoutEnd);
       stderrTail = trackLoginHint(stderrTail, stderrEnd);
       consumeStdoutModels(stdoutEnd, true);
+      if (code === 0 && modelsOverflow) {
+        cachedAvailableModels = [];
+        return settle(failedAgyStatus({
+          installed: true,
+          reason: 'noModels',
+          error: `agy 모델 목록이 상한(${maxModels}개)을 초과해 파싱을 중단했습니다.`,
+        }));
+      }
       const models = code === 0 ? collectedModels : [];
       if (models.length > 0) {
         cachedAvailableModels = models;

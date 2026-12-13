@@ -213,12 +213,23 @@ test('checkAgyStatus parses complete model records past outputLimit under bounde
     const status = await checkAgyStatus({
       timeoutMs: 10000,
       outputLimit: 512,
-      maxModels: 2,
+      maxModels: 3,
       maxModelLineLength: 128,
     });
     assert.equal(status.installed, true);
     assert.equal(status.loggedIn, true);
-    assert.deepEqual(status.availableModels, ['gemini-2.5-pro', 'claude-sonnet-4-5']);
+    assert.deepEqual(status.availableModels, ['gemini-2.5-pro', 'claude-sonnet-4-5', 'gpt-5-mini']);
+
+    const overflowStatus = await checkAgyStatus({
+      timeoutMs: 10000,
+      outputLimit: 512,
+      maxModels: 2,
+      maxModelLineLength: 128,
+    });
+    assert.equal(overflowStatus.installed, true);
+    assert.equal(overflowStatus.loggedIn, false);
+    assert.equal(overflowStatus.reason, 'noModels');
+    assert.deepEqual(overflowStatus.availableModels, []);
   } finally {
     if (previousAgyPath === undefined) delete process.env.AGY_PATH;
     else process.env.AGY_PATH = previousAgyPath;
