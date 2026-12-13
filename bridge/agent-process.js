@@ -170,10 +170,13 @@ export function runAgentProcess(cli, args, { cwd, backend, signal, input, onLine
       if (terminating) return;
       terminating = true;
       groupExit = cliGroupCleanup.stop(proc);
-      const fallback = () => killProcessTree(proc)
-        ?? (WINDOWS ? killWindowsProcessDescendants(proc.pid, spawnedAt).then((stopped) => {
-          if (!stopped) throw cleanupError();
-        }) : undefined);
+      const fallback = async () => {
+        const stopped = await killProcessTree(proc);
+        if (stopped === false) throw cleanupError();
+        if (WINDOWS && !await killWindowsProcessDescendants(proc.pid, spawnedAt)) {
+          throw cleanupError();
+        }
+      };
       termination = groupExit ? groupExit.finally(() => {
         proc.stdin.destroy();
         proc.stdout.destroy();

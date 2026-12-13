@@ -544,3 +544,145 @@ test('closeAgentStatusChecks kills orphaned Claude status children on Windows', 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('createAgentProcessScope propagates Windows tree kill failure and cleans up remaining descendants', { skip: process.platform !== 'win32' }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'issue-1534-win-tree-fail-'));
+  const pidFile = path.join(dir, 'child-pid.txt');
+  const workerPath = path.join(dir, 'worker.mjs');
+  fs.writeFileSync(workerPath, [
+    "import { spawn } from 'node:child_process';",
+    "import fs from 'node:fs';",
+    "const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', env: { ...process.env, NODE_OPTIONS: '' } });",
+    `fs.writeFileSync(${JSON.stringify(pidFile)}, String(child.pid));`,
+    'setInterval(() => {}, 1000);',
+  ].join('\n'));
+
+  const agyClientUrl = new URL('../bridge/agy-client.js', import.meta.url).href;
+  const agentProcessUrl = new URL('../bridge/agent-process.js', import.meta.url).href;
+
+  try {
+    const falseResultScript = `
+      import assert from 'node:assert/strict';
+      import { EventEmitter } from 'node:events';
+      import { registerHooks } from 'node:module';
+      import os from 'node:os';
+      import { PassThrough } from 'node:stream';
+
+      registerHooks({
+        load(url, context, nextLoad) {
+          if (url === ${JSON.stringify(agyClientUrl)}) {
+            return {
+              format: 'module',
+              shortCircuit: true,
+              source: 'export function killProcessTree(proc) { queueMicrotask(() => proc.emit("close", 1)); return Promise.resolve(false); } export async function killWindowsProcessDescendants() { return true; }',
+            };
+          }
+          return nextLoad(url, context);
+        },
+      });
+
+      const { createAgentProcessScope } = await import(${JSON.stringify(agentProcessUrl)});
+      const scope = createAgentProcessScope({
+        spawn() {
+          const proc = new EventEmitter();
+          proc.pid = 999999;
+          proc.stdin = new PassThrough();
+          proc.stdout = new PassThrough();
+          proc.stderr = new PassThrough();
+          proc.kill = () => true;
+          return proc;
+        },
+        env: process.env,
+      }, os.tmpdir(), 'claude');
+
+      const runPromise = scope.run(['auth', 'status']);
+      const runRejection = assert.rejects(() => runPromise);
+      await assert.rejects(() => scope.close(), { code: 'cliCleanupFailed' });
+      await runRejection;
+    `;
+    const falseResultChild = spawnSync(process.execPath, ['--input-type=module', '-e', falseResultScript], {
+      encoding: 'utf8',
+      timeout: 10000,
+      env: { ...process.env, NODE_OPTIONS: '' },
+    });
+    assert.equal(falseResultChild.error, undefined, `${falseResultChild.stdout}\n${falseResultChild.stderr}`);
+    assert.equal(falseResultChild.status, 0, falseResultChild.stderr);
+
+    const parentOnlyScript = `
+      import assert from 'node:assert/strict';
+      import { spawn } from 'node:child_process';
+      import fs from 'node:fs';
+      import { registerHooks } from 'node:module';
+      import os from 'node:os';
+
+      registerHooks({
+        load(url, context, nextLoad) {
+          if (url === ${JSON.stringify(agyClientUrl)}) {
+            return {
+              format: 'module',
+              shortCircuit: true,
+              source: \`
+                import { killWindowsProcessDescendants, waitForProcessGone } from \${JSON.stringify(${JSON.stringify(agyClientUrl)} + '?real=1')};
+                export { killWindowsProcessDescendants };
+                export function killProcessTree(proc) {
+                  try { proc.kill(); } catch {}
+                  return waitForProcessGone(proc.pid);
+                }
+              \`,
+            };
+          }
+          return nextLoad(url, context);
+        },
+      });
+
+      function isPidAlive(pid) {
+        try {
+          process.kill(pid, 0);
+          return true;
+        } catch (err) {
+          return err?.code === 'EPERM';
+        }
+      }
+
+      const { createAgentProcessScope } = await import(${JSON.stringify(agentProcessUrl)});
+      const scope = createAgentProcessScope({
+        spawn: (_args, opts) => spawn(process.execPath, [${JSON.stringify(workerPath)}], opts),
+        env: process.env,
+      }, os.tmpdir(), 'claude');
+
+      const runPromise = scope.run(['auth', 'status']);
+      const deadline = Date.now() + 5000;
+      let childPid;
+      while (Date.now() < deadline) {
+        if (fs.existsSync(${JSON.stringify(pidFile)})) {
+          const text = fs.readFileSync(${JSON.stringify(pidFile)}, 'utf8').trim();
+          if (text) {
+            childPid = Number(text);
+            break;
+          }
+        }
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      assert.ok(Number.isInteger(childPid) && childPid > 0, 'child did not start');
+      const runRejection = assert.rejects(() => runPromise);
+      await scope.close();
+      await runRejection;
+      assert.equal(isPidAlive(childPid), false);
+    `;
+    const parentOnlyChild = spawnSync(process.execPath, ['--input-type=module', '-e', parentOnlyScript], {
+      encoding: 'utf8',
+      timeout: 15000,
+      env: { ...process.env, NODE_OPTIONS: '' },
+    });
+    assert.equal(parentOnlyChild.error, undefined, `${parentOnlyChild.stdout}\n${parentOnlyChild.stderr}`);
+    assert.equal(parentOnlyChild.status, 0, parentOnlyChild.stderr);
+  } finally {
+    if (fs.existsSync(pidFile)) {
+      const childPid = Number(fs.readFileSync(pidFile, 'utf8').trim());
+      if (Number.isInteger(childPid) && childPid > 0) {
+        try { process.kill(childPid, 'SIGKILL'); } catch {}
+      }
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

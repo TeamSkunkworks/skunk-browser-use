@@ -300,6 +300,9 @@ function createTransport({ cli, cwd: sessionRoot, model, effort }, protocol) {
           }),
         ]).finally(() => clearTimeout(timer));
         if (!closed) throw cleanupError();
+        if (process.platform === 'win32' && !await killWindowsProcessDescendants(child.pid, spawnedAt)) {
+          throw cleanupError();
+        }
       }
     } catch (error) {
       processError = error;
