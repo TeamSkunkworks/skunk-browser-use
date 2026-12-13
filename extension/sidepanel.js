@@ -239,7 +239,7 @@ const schedFormError = document.getElementById('schedFormError');
 const btnCancelShortcut = document.getElementById('btnCancelShortcut');
 const btnCreateShortcut = document.getElementById('btnCreateShortcut');
 let editingShortcutId = null;
-let editingDisabledState = null;
+let editingScheduleState = null;
 const btnExportSettings = document.getElementById('btnExportSettings');
 const btnImportSettings = document.getElementById('btnImportSettings');
 const settingsImportInput = document.getElementById('settingsImportInput');
@@ -4255,7 +4255,7 @@ function syncShortcutFormMode() {
 
 function resetShortcutForm() {
   editingShortcutId = null;
-  editingDisabledState = null;
+  editingScheduleState = null;
   formReplay = null;
   schedCmd.value = '';
   schedTitle.value = '';
@@ -4288,7 +4288,7 @@ function resetShortcutForm() {
 
 function startEditShortcut(item) {
   editingShortcutId = item.id;
-  editingDisabledState = item.schedule && !item.schedule.enabled
+  editingScheduleState = item.schedule
     ? {
         schedule: { ...item.schedule },
         maxTokens: item.maxTokens ?? null,
@@ -4434,17 +4434,25 @@ async function handleCreateShortcut() {
   const sType = radioValue('schedType') || 'none';
   const scheduled = sType !== 'none';
   const runsGoal = schedRunsGoal(sType);
-  const preserveDisabled = sType === 'none' && Boolean(editingShortcutId && editingDisabledState);
-  const maxTokens = preserveDisabled ? editingDisabledState.maxTokens
+  const preserveSchedule = sType === 'none' && Boolean(editingShortcutId && editingScheduleState);
+  const storedRisky = await chrome.storage.local.get('confirmRiskyActions');
+  const latestConfirmRisky = resolveConfirmRiskyActions(
+    storedRisky.confirmRiskyActions ?? confirmRiskyActions,
+  );
+  const latestEditingShortcut = preserveSchedule
+    ? (await scheduler.getShortcuts()).find((item) => item.id === editingShortcutId) || null
+    : null;
+  const maxTokens = preserveSchedule ? editingScheduleState.maxTokens
     : runsGoal ? positiveTokenBudget(schedMaxTokens?.value) : null;
-  const closeTabsOnSuccess = preserveDisabled ? editingDisabledState.closeTabsOnSuccess
+  const closeTabsOnSuccess = preserveSchedule ? editingScheduleState.closeTabsOnSuccess
     : runsGoal && schedCloseTabs?.checked === true;
-  const notifyOnChangeOnly = preserveDisabled ? editingDisabledState.notifyOnChangeOnly
+  const notifyOnChangeOnly = preserveSchedule ? editingScheduleState.notifyOnChangeOnly
     : scheduled && sType !== 'watch' && schedNotifyChanges?.checked === true;
-  const saveOnComplete = preserveDisabled ? editingDisabledState.saveOnComplete
+  const saveOnComplete = preserveSchedule ? editingScheduleState.saveOnComplete
     : runsGoal && schedSaveFile?.checked === true;
-  const allowRisky = preserveDisabled ? editingDisabledState.allowRisky
-    : runsGoal && confirmRiskyActions && schedAllowRisky?.checked === true;
+  const allowRisky = preserveSchedule
+    ? latestConfirmRisky && latestEditingShortcut?.allowRisky === true
+    : runsGoal && latestConfirmRisky && schedAllowRisky?.checked === true;
   const dayOfMonth = sType === 'monthly' ? Number(schedDayOfMonth.value) : 1;
 
   if (!cmd || !prompt) {
@@ -4455,8 +4463,8 @@ async function handleCreateShortcut() {
     showFormError(t('sched.err.dayOfMonth'));
     return;
   }
-  const built = preserveDisabled
-    ? { schedule: { ...editingDisabledState.schedule, enabled: false } }
+  const built = preserveSchedule
+    ? { schedule: { ...editingScheduleState.schedule, enabled: false } }
     : buildScheduleFromForm(sType);
   if (built.error) {
     showFormError(built.error);
@@ -4490,7 +4498,7 @@ async function handleCreateShortcut() {
     }
     throw error;
   }
-  if (!preserveDisabled && saveOnComplete && !scheduledSaveFileNoticeShown) {
+  if (!preserveSchedule && saveOnComplete && !scheduledSaveFileNoticeShown) {
     scheduledSaveFileNoticeShown = true;
     await chrome.storage.local.set({ scheduledSaveFileNoticeShown: true });
   }
