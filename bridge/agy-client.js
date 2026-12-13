@@ -14,7 +14,7 @@ import { pickDefaultModel } from '../extension/model-options.js';
 import { formatResultSchemaInstruction } from '../extension/agent/result-schema.js';
 import { latinSkeletonStrings, latinSkeletons } from '../extension/agent/confusables.js';
 import { mcpGoalActionTypeError } from '../extension/mcp-policy.js';
-import { spawnCliProcess, stopCliGroup } from './cli-process-group.js';
+import { cleanupError, cliGroupCleanup, spawnCliProcess } from './cli-process-group.js';
 import {
   appendBoundedText,
   STATUS_DIAGNOSTIC_LIMIT,
@@ -351,6 +351,48 @@ export function killManagedProcessTree(pid) {
   return taskkillConfirmed(pid);
 }
 
+const PROCESS_TREE_INFRASTRUCTURE_NAMES = new Set(['conhost.exe', 'openconsole.exe']);
+const CREATED_BEFORE_SPAWN_TOLERANCE_MS = 1000;
+
+function processTreeDescendants(processes, rootPid, spawnedAt) {
+  const byParent = new Map();
+  for (const proc of processes) {
+    const children = byParent.get(proc.parentPid) ?? [];
+    children.push(proc);
+    byParent.set(proc.parentPid, children);
+  }
+
+  const descendants = [];
+  const seen = new Set([rootPid]);
+  const queue = [rootPid];
+  for (let cursor = 0; cursor < queue.length; cursor += 1) {
+    for (const proc of byParent.get(queue[cursor]) ?? []) {
+      if (seen.has(proc.pid)) continue;
+      if (Number.isFinite(spawnedAt)) {
+        const createdAt = Date.parse(proc.creationDate);
+        if (Number.isFinite(createdAt) && createdAt < spawnedAt - CREATED_BEFORE_SPAWN_TOLERANCE_MS) continue;
+      }
+      seen.add(proc.pid);
+      descendants.push(proc);
+      queue.push(proc.pid);
+    }
+  }
+  return descendants;
+}
+
+export async function killWindowsProcessDescendants(rootPid, spawnedAt) {
+  if (process.platform !== 'win32' || !isValidPid(rootPid)) return false;
+
+  const processes = await listWindowsProcesses();
+  if (!processes || processes.some((proc) => proc.pid === rootPid)) return false;
+  const targets = processTreeDescendants(processes, rootPid, spawnedAt)
+    .filter((proc) => !PROCESS_TREE_INFRASTRUCTURE_NAMES.has(proc.name.toLowerCase()));
+  if (targets.length === 0) return true;
+
+  const kills = await Promise.all(targets.map((proc) => killManagedProcessTree(proc.pid)));
+  return kills.every(Boolean);
+}
+
 export function killProcessTree(proc, signal) {
   if (!proc) return;
   const pid = typeof proc === 'number' ? proc : proc.pid;
@@ -444,12 +486,18 @@ export const STATUS_STALE_MAX_MS = 10 * 60 * 1000;
 let statusCache = null;
 let statusInflight = null;
 let statusQueued = null;
+let agyStatusShuttingDown = false;
+let agyStatusController = new AbortController();
+const activeAgyStatusCleanups = new Set();
 
 export function resetAgyStatusCache() {
   statusCache = null;
   statusInflight = null;
   statusQueued = null;
   cachedAvailableModels = [];
+  agyStatusShuttingDown = false;
+  agyStatusController = new AbortController();
+  activeAgyStatusCleanups.clear();
 }
 
 export function invalidateAgyStatusCache() {
@@ -461,6 +509,9 @@ export function isAgyLoginFailure(text) {
 }
 
 function refreshAgyStatus(now, force = false) {
+  if (agyStatusShuttingDown) {
+    return Promise.reject(Object.assign(new Error('Bridge is shutting down.'), { code: 'bridgeShuttingDown' }));
+  }
   if (statusQueued) return statusQueued;
   if (statusInflight && !force) return statusInflight;
   const previous = statusInflight;
@@ -470,7 +521,7 @@ function refreshAgyStatus(now, force = false) {
   }) : checkAgyStatus();
   const pending = check.then((value) => {
     if (statusInflight === pending) {
-      statusCache = { value, at: now() };
+      if (!agyStatusShuttingDown) statusCache = { value, at: now() };
       statusInflight = null;
     }
     return value;
@@ -484,6 +535,9 @@ function refreshAgyStatus(now, force = false) {
 }
 
 export async function getAgyStatus({ force = false, now = Date.now } = {}) {
+  if (agyStatusShuttingDown) {
+    throw Object.assign(new Error('Bridge is shutting down.'), { code: 'bridgeShuttingDown' });
+  }
   if (!force && statusCache) {
     const age = now() - statusCache.at;
     if (age < STATUS_CACHE_TTL_MS) return statusCache.value;
@@ -493,6 +547,18 @@ export async function getAgyStatus({ force = false, now = Date.now } = {}) {
     }
   }
   return refreshAgyStatus(now, force);
+}
+
+export async function closeAgyStatusChecks() {
+  agyStatusShuttingDown = true;
+  if (!agyStatusController.signal.aborted) {
+    agyStatusController.abort(new Error('Bridge is shutting down.'));
+  }
+  const tasks = [...activeAgyStatusCleanups];
+  if (statusInflight) tasks.push(statusInflight.catch(() => {}));
+  const results = await Promise.allSettled(tasks);
+  const failed = results.find((result) => result.status === 'rejected');
+  if (failed) throw failed.reason;
 }
 
 function firstOutputLine(...texts) {
@@ -515,9 +581,24 @@ export async function checkAgyStatus({
   outputLimit = STATUS_DIAGNOSTIC_LIMIT,
   maxModels = STATUS_MODELS_LIMIT,
   maxModelLineLength = STATUS_MODEL_LINE_LIMIT,
+  signal,
 } = {}) {
   const agyPath = findAgyPath();
+  const combinedSignal = signal
+    ? AbortSignal.any([agyStatusController.signal, signal])
+    : agyStatusController.signal;
+  if (combinedSignal.aborted) {
+    return {
+      ...failedAgyStatus({
+        installed: true,
+        reason: 'exited',
+        error: 'agy 상태 확인이 중단되었습니다.',
+      }),
+      agyPath,
+    };
+  }
 
+  const spawnedAt = Date.now();
   return new Promise((resolve) => {
     let output = '';
     let errorOutput = '';
@@ -530,15 +611,66 @@ export async function checkAgyStatus({
     const stdoutDecoder = new StringDecoder('utf8');
     const stderrDecoder = new StringDecoder('utf8');
     let child;
+    let childExited;
     let timer;
     let settled = false;
     let stopping = false;
+    let cleanupPromise = null;
+
+    const cleanupChild = () => {
+      if (cleanupPromise) return cleanupPromise;
+      const runCleanup = (async () => {
+        try {
+          child.stdin?.end();
+          const stopped = await (process.platform === 'win32'
+            ? killProcessTree(child)
+            : cliGroupCleanup.stop(child) ?? killProcessTree(child));
+          if (stopped === false) throw cleanupError();
+          let closeTimer;
+          const closed = await Promise.race([
+            childExited.then(() => true),
+            new Promise((resolveClose) => {
+              closeTimer = setTimeout(() => resolveClose(false), 1500);
+            }),
+          ]).finally(() => clearTimeout(closeTimer));
+          if (!closed) throw cleanupError();
+          if (process.platform === 'win32' && !await killWindowsProcessDescendants(child.pid, spawnedAt)) {
+            throw cleanupError();
+          }
+        } finally {
+          child.stdout?.destroy();
+          child.stderr?.destroy();
+        }
+      })();
+      cleanupPromise = runCleanup;
+      activeAgyStatusCleanups.add(runCleanup);
+      runCleanup.then(
+        () => {
+          activeAgyStatusCleanups.delete(runCleanup);
+        },
+        () => {},
+      );
+      return runCleanup;
+    };
 
     const settle = (status) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      combinedSignal.removeEventListener('abort', onAbort);
       resolve({ ...status, agyPath });
+    };
+
+    const onAbort = async () => {
+      stopping = true;
+      try {
+        await cleanupChild();
+      } catch {}
+      settle(failedAgyStatus({
+        installed: true,
+        reason: 'exited',
+        error: 'agy 상태 확인이 중단되었습니다.',
+      }));
     };
 
     try {
@@ -551,17 +683,20 @@ export async function checkAgyStatus({
       }));
     }
 
+    childExited = new Promise((resolveExit) => {
+      child.once('close', resolveExit);
+      child.once('error', resolveExit);
+    });
+
+    combinedSignal.addEventListener('abort', onAbort, { once: true });
+
     timer = setTimeout(async () => {
       stopping = true;
       let error = 'agy 상태 확인 시간 초과 (응답이 없어 로그인 여부를 알 수 없습니다)';
       try {
-        child.stdin?.end();
-        await (stopCliGroup(child) ?? killProcessTree(child));
+        await cleanupChild();
       } catch {
         error += ' — CLI 프로세스 종료를 확인하지 못했습니다.';
-      } finally {
-        child.stdout.destroy();
-        child.stderr.destroy();
       }
       settle(failedAgyStatus({ installed: true, reason: 'timeout', error }));
     }, timeoutMs);
@@ -645,6 +780,20 @@ export async function checkAgyStatus({
 
     child.on('close', (code) => {
       if (settled || stopping) return;
+      const groupStop = process.platform === 'win32'
+        ? killWindowsProcessDescendants(child.pid, spawnedAt).then((stopped) => {
+          if (!stopped) throw cleanupError();
+        })
+        : cliGroupCleanup.stop(child);
+      if (groupStop) {
+        activeAgyStatusCleanups.add(groupStop);
+        groupStop.then(
+          () => {
+            activeAgyStatusCleanups.delete(groupStop);
+          },
+          () => {},
+        );
+      }
       const stdoutEnd = stdoutDecoder.end();
       const stderrEnd = stderrDecoder.end();
       output = appendBoundedText(output, stdoutEnd, outputLimit);

@@ -5,7 +5,7 @@ import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { StringDecoder } from 'string_decoder';
-import { killManagedProcessTree, killProcessTree, listWindowsProcesses, waitForProcessGone } from './agy-client.js';
+import { killProcessTree, killWindowsProcessDescendants, waitForProcessGone } from './agy-client.js';
 import { clampInt, clipText } from '../extension/agent/page-tools.js';
 import { localActionsFor, normalizeExecScope } from '../extension/agent/exec-scope.js';
 import { assertLocalLookupPath, createDriveTypeLookup, createPosixMountLookup, linkPointsToRemoteShare, posixPathAccess, remoteDriveLetterSet } from './remote-share.js';
@@ -473,34 +473,6 @@ async function shellInvocation(command) {
   return { file: '/bin/sh', args: ['-c', command], cleanup: () => Promise.resolve() };
 }
 
-const SHELL_INFRASTRUCTURE_NAMES = new Set(['conhost.exe', 'openconsole.exe']);
-const CREATED_BEFORE_SPAWN_TOLERANCE_MS = 1000;
-
-function shellDescendants(processes, rootPid, spawnedAt) {
-  const byParent = new Map();
-  for (const proc of processes) {
-    const siblings = byParent.get(proc.parentPid) ?? [];
-    siblings.push(proc);
-    byParent.set(proc.parentPid, siblings);
-  }
-  const descendants = [];
-  const seen = new Set([rootPid]);
-  const queue = [rootPid];
-  while (queue.length > 0) {
-    const parentPid = queue.shift();
-    for (const proc of byParent.get(parentPid) ?? []) {
-      if (seen.has(proc.pid)) continue;
-      if (Number.isFinite(spawnedAt)) {
-        const createdAt = Date.parse(proc.creationDate);
-        if (Number.isFinite(createdAt) && createdAt < spawnedAt - CREATED_BEFORE_SPAWN_TOLERANCE_MS) continue;
-      }
-      seen.add(proc.pid);
-      descendants.push(proc);
-      queue.push(proc.pid);
-    }
-  }
-  return descendants;
-}
 
 async function killShell(child, spawnedAt) {
   if (process.platform !== 'win32') {
@@ -515,15 +487,7 @@ async function killShell(child, spawnedAt) {
   if (!Number.isInteger(rootPid) || rootPid <= 0) return false;
   const parentExited = child.exitCode != null || child.signalCode != null;
   const parentConfirmed = parentExited ? true : await killProcessTree(child) === true;
-  const processes = await listWindowsProcesses();
-  if (!processes) return false;
-  if (processes.some((proc) => proc.pid === rootPid)) return false;
-  const targets = shellDescendants(processes, rootPid, spawnedAt)
-    .filter((proc) => !SHELL_INFRASTRUCTURE_NAMES.has(proc.name.toLowerCase()));
-  if (targets.length > 0) {
-    const kills = await Promise.all(targets.map((proc) => killManagedProcessTree(proc.pid)));
-    if (!kills.every(Boolean)) return false;
-  }
+  if (!await killWindowsProcessDescendants(rootPid, spawnedAt)) return false;
   if (!parentExited && !parentConfirmed) return waitForProcessGone(rootPid);
   return true;
 }

@@ -2,9 +2,9 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
-import { killProcessTree } from './agy-client.js';
+import { killProcessTree, killWindowsProcessDescendants } from './agy-client.js';
 import { PAUSE_ABORT_REASON } from './agent-process.js';
-import { stopCliGroup } from './cli-process-group.js';
+import { cleanupError, cliGroupCleanup } from './cli-process-group.js';
 
 const STATUS_TIMEOUT_MS = 15_000;
 const LOGIN_HINT = 'Sign in with `grok login` or set `XAI_API_KEY` for the bridge.';
@@ -116,6 +116,7 @@ async function prepareGrok(root, sourceEnv) {
 
 function createTransport({ cli, cwd: sessionRoot, model, effort }, protocol) {
   let child;
+  let spawnedAt = 0;
   let lines;
   let root;
   let exited;
@@ -247,6 +248,7 @@ function createTransport({ cli, cwd: sessionRoot, model, effort }, protocol) {
     if (model) args.push('--model', model);
     if (effort) args.push('--effort', effort);
     args.push('stdio');
+    spawnedAt = Date.now();
     child = cli.spawn(args, { cwd, env });
     lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
     lines.on('line', onLine);
@@ -280,12 +282,46 @@ function createTransport({ cli, cwd: sessionRoot, model, effort }, protocol) {
 
   async function release() {
     lines?.close();
-    if (child) {
-      child.stdin.destroy();
-      await (stopCliGroup(child) ?? killProcessTree(child, 'SIGKILL'));
-      await exited;
+    let processError = null;
+    try {
+      if (child) {
+        child.stdin.destroy();
+        const stopped = await (
+          cliGroupCleanup.stop(child)
+          ?? killProcessTree(child, 'SIGKILL')
+          ?? (process.platform === 'win32' && killWindowsProcessDescendants(child.pid, spawnedAt))
+        );
+        if (stopped === false) throw cleanupError();
+        let timer;
+        const closed = await Promise.race([
+          exited.then(() => true),
+          new Promise((resolve) => {
+            timer = setTimeout(() => resolve(false), 1500);
+          }),
+        ]).finally(() => clearTimeout(timer));
+        if (!closed) throw cleanupError();
+        if (process.platform === 'win32' && !await killWindowsProcessDescendants(child.pid, spawnedAt)) {
+          throw cleanupError();
+        }
+      }
+    } catch (error) {
+      processError = error;
     }
-    if (root) await rm(root, { recursive: true, force: true });
+
+    let rmError = null;
+    if (root) {
+      try {
+        await rm(root, { recursive: true, force: true });
+      } catch (error) {
+        rmError = error;
+      }
+    }
+
+    if (processError && rmError) {
+      throw new AggregateError([processError, rmError], `${processError.message}; ${rmError.message}`);
+    }
+    if (processError) throw processError;
+    if (rmError) throw rmError;
   }
 
   function start({ signal } = {}) {
@@ -349,11 +385,13 @@ export function createGrokBackend(protocol) {
   return {
     supportsImages: false,
     createTransport: (options) => createTransport(options, protocol),
-    async checkStatus({ cli }) {
+    async checkStatus({ cli, signal }) {
       if (!protocol) return { installed: Boolean(cli), loggedIn: false, reason: 'unsupported', error: UNSUPPORTED };
       const transport = createTransport({ cli }, protocol);
       try {
-        const availableModels = await transport.start({ signal: AbortSignal.timeout(STATUS_TIMEOUT_MS) });
+        const timeoutSignal = AbortSignal.timeout(STATUS_TIMEOUT_MS);
+        const startSignal = signal ? AbortSignal.any([timeoutSignal, signal]) : timeoutSignal;
+        const availableModels = await transport.start({ signal: startSignal });
         return { installed: true, loggedIn: true, availableModels };
       } catch (error) {
         const reason = error.name === 'TimeoutError' ? 'timeout'
@@ -361,7 +399,11 @@ export function createGrokBackend(protocol) {
             : ['notInstalled', 'ENOENT', 'EACCES'].includes(error.code) ? 'notInstalled' : 'exited';
         return { installed: reason !== 'notInstalled', loggedIn: false, reason, error: error.message };
       } finally {
-        await transport.close();
+        try {
+          await transport.close();
+        } catch (err) {
+          throw err?.code === 'cliCleanupFailed' ? err : cleanupError(err);
+        }
       }
     },
   };

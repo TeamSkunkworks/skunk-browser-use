@@ -159,7 +159,7 @@ function addCatalogPage(models, data) {
   return true;
 }
 
-async function readModelCatalog(cli, apiKey, authStore) {
+async function readModelCatalog(cli, apiKey, authStore, { signal, run } = {}) {
   const fallback = (modelCatalogReason) => ({ availableModels: [], modelCatalogReason });
   if (apiKey) return fallback('configuration');
 
@@ -176,14 +176,15 @@ async function readModelCatalog(cli, apiKey, authStore) {
   let expectedId = 0;
   let catalog;
   try {
-    const { code } = await runAgentProcess(probeCli, [
+    const exec = run || ((args, opts) => runAgentProcess(probeCli, args, { ...opts, backend: 'codex' }));
+    const { code } = await exec([
       'app-server', '--listen', 'stdio://', '--strict-config', ...isolationArgs(authStore),
       '-c', 'sandbox_mode="read-only"', '-c', 'model_provider="openai"', '-c', 'analytics.enabled=false',
       '-c', 'features.remote_control=false', '-c', 'notify=[]', '-c', 'allow_login_shell=false',
       '-c', 'features.login_shell_package_path=false', '-c', 'features.mcp_lazy_stdio_startup=true',
       '-c', 'features.code_mode=false', '-c', 'features.code_mode_host=false',
     ], {
-      backend: 'codex', cwd: os.tmpdir(), keepStdinOpen: true, timeoutMs: 5_000,
+      cli: probeCli, cwd: os.tmpdir(), keepStdinOpen: true, signal, timeoutMs: 5_000,
       input: rpcLine({
         id: 0, method: 'initialize', params: { clientInfo: { name: 'agy_browser_use', version: '1.0.0' } },
       }),
@@ -237,14 +238,15 @@ async function readModelCatalog(cli, apiKey, authStore) {
   return fallback('unavailable');
 }
 
-async function checkStatus({ cli }) {
+async function checkStatus({ cli, signal, run }) {
   if (!cli) {
     return { installed: false, loggedIn: false, reason: 'notInstalled', error: 'Install Codex CLI or set CODEX_PATH.' };
   }
+  const exec = run || ((args, opts) => runAgentProcess(cli, args, { ...opts, backend: 'codex' }));
   try {
     const authStore = resolveAuthStore(cli);
     const authStoreOverride = `cli_auth_credentials_store=${JSON.stringify(authStore)}`;
-    const { code, stdout, stderr } = await runAgentProcess(cli, ['-c', authStoreOverride, 'login', 'status'], { backend: 'codex', timeoutMs: 10_000 });
+    const { code, stdout, stderr } = await exec(['-c', authStoreOverride, 'login', 'status'], { signal, timeoutMs: 10_000 });
     const apiKey = cli.env?.CODEX_API_KEY?.trim();
     if (apiKey && rejectedApiKeys.get(cli.path) === apiKey) {
       return { installed: true, loggedIn: false, reason: 'notLoggedIn', error: 'Codex rejected CODEX_API_KEY. Replace or unset it.' };
@@ -256,15 +258,15 @@ async function checkStatus({ cli }) {
         installed: true, loggedIn: false, reason: 'incompatible',
         error: 'Update Codex CLI to a version with --ignore-user-config, --ignore-rules, and --output-schema.',
       };
-      const help = await runAgentProcess(cli, ['exec', '--help'], { backend: 'codex', timeoutMs: 5_000 });
+      const help = await exec(['exec', '--help'], { signal, timeoutMs: 5_000 });
       if (help.code !== 0 || !['ignore-user-config', 'ignore-rules', 'output-schema'].every((flag) => hasFlag(help.stdout, flag))) {
         return incompatible;
       }
-      const resumeHelp = await runAgentProcess(cli, ['exec', 'resume', '--help'], { backend: 'codex', timeoutMs: 5_000 });
+      const resumeHelp = await exec(['exec', 'resume', '--help'], { signal, timeoutMs: 5_000 });
       if (resumeHelp.code !== 0 || !hasFlag(resumeHelp.stdout, 'output-schema')) {
         return incompatible;
       }
-      return { installed: true, loggedIn: true, ...(await readModelCatalog(cli, apiKey, authStore)) };
+      return { installed: true, loggedIn: true, ...(await readModelCatalog(cli, apiKey, authStore, { signal, run })) };
     }
     if (AUTH_FAILURE.test(status)) {
       return { installed: true, loggedIn: false, reason: 'notLoggedIn', error: 'Run codex login or set CODEX_API_KEY.' };
