@@ -6742,7 +6742,7 @@ run('logs: history.back()으로 이전 문서로 돌아가면 bfcache 복원 여
     await Promise.all([
       mainFrameNavigated,
       page.waitForURL(`${base}/log-document-a`),
-      page.evaluate(() => history.back()),
+      page.evaluate(() => { setTimeout(() => history.back(), 0); }),
     ]);
 
     const restoredFromBfcache = await page.evaluate(() => window.__bfcacheRestored === true);
