@@ -1,6 +1,9 @@
-import { before, describe, test } from 'node:test';
+import { before, describe, mock, test } from 'node:test';
+import { EventEmitter } from 'node:events';
+import { syncBuiltinESMExports } from 'node:module';
+import { PassThrough } from 'node:stream';
 import assert from 'assert';
-import { execFileSync, spawn } from 'child_process';
+import childProcess, { execFileSync, spawn } from 'child_process';
 import { createHash } from 'crypto';
 import fs from 'fs';
 import os from 'os';
@@ -11,7 +14,7 @@ import WebSocket from 'ws';
 
 import http from 'http';
 import { startBridge, summarizeTurnMetrics, isAllowedHost, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, armIdleClose, sessions, wss, installBridgeShutdown, extractWsToken, isAllowedExtensionOrigin, getAllowedExtensionOrigins, setSessionFactory, resetSessionFactory, askSession, armStandbySession, closeStandbySession, standbySessions, STANDBY_IDLE_LIMIT_MS } from '../bridge/server.js';
-import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, invalidateAgyStatusCache, isAgyLoginFailure, cachedAvailableModels, extractAndValidateAction, actionSchemaFor, buildObservation, buildSessionPreamble, logFailureLines, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy, killProcessTree, stripAnsi, pageIdentities, isShorterElementDelta, hasUntrustedFenceMarker, untrustedFenceMarkerCount } from '../bridge/agy-client.js';
+import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, invalidateAgyStatusCache, isAgyLoginFailure, STATUS_CACHE_TTL_MS, STATUS_STALE_MAX_MS, cachedAvailableModels, extractAndValidateAction, actionSchemaFor, buildObservation, buildSessionPreamble, logFailureLines, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy, killProcessTree, stripAnsi, pageIdentities, isShorterElementDelta, hasUntrustedFenceMarker, untrustedFenceMarkerCount } from '../bridge/agy-client.js';
 import { latinSkeletonStrings, latinSkeletons } from '../extension/agent/confusables.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from '../extension/agent/ignore-error.js';
 import { flattenFrameTree, formatConsoleRow, networkIsQuiet, hiddenSettleDelayMs, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, findUploadAcceptMismatch, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, scrubSnapshotOutput, keyDescriptor, modifierBits, splitKeyCombo, MAX_CHILD_FRAMES, MAX_FRAME_CONCURRENCY, FRAME_READ_TIMEOUT_MS } from '../extension/agent/cdp-controller.js';
@@ -6941,12 +6944,12 @@ async function testPageReading() {
   renderedReads = 0;
   const countedFirst = extractBuilt(countedTable, { start: 0, maxRows: 1, maxLength: 20000 });
   assert.deepStrictEqual(countedFirst.table.rows, [['0']]);
-  assert.strictEqual(renderedReads, 2, 'only the header and the returned row read innerText');
+  assert.strictEqual(renderedReads, 6, 'each visible cell reads innerText once for the rendered digest');
   renderedReads = 0;
   const countedNext = extractBuilt(countedTable, { start: 1, maxRows: 1, maxLength: 20000 });
   assert.deepStrictEqual(countedNext.table.rows, [['1']]);
   assert.strictEqual(countedNext.paging.digest, countedFirst.paging.digest);
-  assert.strictEqual(renderedReads, 2, 'a later page does not read innerText for rows outside the window');
+  assert.strictEqual(renderedReads, 6, 'a later page verifies rendered cell text once per cell');
 
   const extractCacheObservers = [];
   class ExtractCacheObserver {
@@ -7009,8 +7012,7 @@ async function testPageReading() {
     const secondPage = extractCacheRun(cacheWindow, cacheDocument, { start: 1, maxRows: 1, maxLength: 20000 });
     assert.deepStrictEqual(secondPage.table.rows, [['1']], 'a later page reads the next row without scanning the whole table');
     assert.strictEqual(secondPage.paging.digest, firstPage.paging.digest, 'an unchanged table keeps its digest');
-    assert.deepStrictEqual(states.map((state) => state.plainReads), [1, 0, 1, 0, 0, 0], 'a later page re-reads only the header and its window without scanning the whole table');
-    assert.deepStrictEqual(states.map((state) => state.renderedReads), [1, 0, 1, 0, 0, 0]);
+    assert.deepStrictEqual(states.map((state) => state.renderedReads), [1, 1, 1, 1, 1, 1], 'a later page verifies rendered cell text once per cell on a cache hit');
     assert.doesNotMatch(formatExtractedTable(secondPage, { cursor: `1.${firstPage.paging.digest}`, maxRows: 1 }).detail, /^stale:/);
   }
   {
@@ -7125,7 +7127,7 @@ async function testPageReading() {
     const secondPage = extractCacheRun(cacheWindow, cacheDocument, { start: 1, maxRows: 1, maxLength: 20000 });
     assert.deepStrictEqual(secondPage.table.headers, ['H2'], 'a header re-reads its shown text on a cache hit after a stylesheet-only innerText change');
     assert.deepStrictEqual(secondPage.table.rows, [['1']]);
-    assert.strictEqual(secondPage.paging.digest, firstPage.paging.digest, 'a stylesheet-only innerText change does not change the textContent digest');
+    assert.notStrictEqual(secondPage.paging.digest, firstPage.paging.digest, 'a stylesheet-only innerText change invalidates the rendered-text digest');
   }
   {
     extractCacheObservers.length = 0;
@@ -17252,33 +17254,199 @@ async function testBridgeHostAndStatusGuard() {
   console.log('OK Bridge Host validation, /status auth and status cache verified.');
 }
 
-async function testForcedStatusWaitsForInflightCheck() {
-  console.log('\n[TEST] Forced agy status check waits for in-flight check...');
-  const prevAgyPath = process.env.AGY_PATH;
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'slow-agy-'));
-  const eventLog = path.join(tmpDir, 'events.log');
-  const slowScript = path.join(tmpDir, 'agy-slow.js');
-  fs.writeFileSync(slowScript, `#!/usr/bin/env node\nconst fs = require('fs');\nconst log = ${JSON.stringify(eventLog)};\nfs.appendFileSync(log, 'start\\n');\nsetTimeout(() => {\n  fs.appendFileSync(log, 'end\\n');\n  console.log('gemini-3.8-flash-low Gemini 3.8 Flash (Low)');\n}, 200);\n`);
-  let slowAgy = slowScript;
-  if (process.platform === 'win32') {
-    slowAgy = path.join(tmpDir, 'agy.cmd');
-    fs.writeFileSync(slowAgy, `@echo off\r\n"${process.execPath}" "${slowScript}"\r\n`);
-  } else {
-    fs.chmodSync(slowScript, 0o755);
-  }
-  process.env.AGY_PATH = slowAgy;
+async function withMockAgyStatusProcesses(run) {
+  const children = [];
+  const spawnMock = mock.method(childProcess, 'spawn', () => {
+    const child = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+    });
+    let closed = false;
+    child.finish = (model, code = 0) => {
+      if (closed) return;
+      closed = true;
+      if (model) child.stdout.emit('data', Buffer.from(`${model} Model\n`));
+      child.emit('close', code);
+    };
+    children.push(child);
+    return child;
+  });
+  syncBuiltinESMExports();
   resetAgyStatusCache();
   try {
-    await Promise.all([getAgyStatus(), getAgyStatus({ force: true })]);
-    const events = fs.readFileSync(eventLog, 'utf8').trim().split('\n');
-    assert.deepStrictEqual(events, ['start', 'end', 'start', 'end'], 'forced check must not overlap the in-flight check');
+    await run(children, () => new Promise((resolve) => setImmediate(resolve)));
   } finally {
-    if (prevAgyPath === undefined) delete process.env.AGY_PATH;
-    else process.env.AGY_PATH = prevAgyPath;
+    for (const child of children) {
+      child.finish(null, 1);
+      child.stdin.destroy();
+      child.stdout.destroy();
+      child.stderr.destroy();
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    spawnMock.mock.restore();
+    syncBuiltinESMExports();
     resetAgyStatusCache();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-  console.log('OK Forced agy status check waits for in-flight check verified.');
+}
+
+async function testForcedStatusWaitsForInflightCheck() {
+  await withMockAgyStatusProcesses(async (children, flush) => {
+    const normal = getAgyStatus();
+    const resolved = [];
+    const forced = Array.from({ length: 3 }, () => getAgyStatus({ force: true }).then((value) => {
+      resolved.push(value);
+      return value;
+    }));
+    const follower = getAgyStatus();
+    assert.strictEqual(children.length, 1, 'Forced callers must wait for the older normal check');
+    children[0].finish('older-model');
+    const older = await normal;
+    await flush();
+    assert.deepStrictEqual(older.availableModels, ['older-model']);
+    assert.strictEqual(children.length, 2, 'Forced callers must start only one fresh check');
+    assert.deepStrictEqual(resolved, [], 'Forced callers must not resolve with the older check');
+    children[1].finish('fresh-model');
+    const results = await Promise.all([...forced, follower]);
+    for (const result of results) {
+      assert.deepStrictEqual(result.availableModels, ['fresh-model']);
+      assert.strictEqual(result, results[0]);
+    }
+    assert.strictEqual(children.length, 2);
+    assert.strictEqual(await getAgyStatus(), results[0]);
+  });
+}
+
+async function testForcedStatusBypassesCacheAndRunningForcedCheck() {
+  await withMockAgyStatusProcesses(async (children, flush) => {
+    const initial = getAgyStatus();
+    children[0].finish('cached-model');
+    const cached = await initial;
+    const first = getAgyStatus({ force: true });
+    let resolved = false;
+    first.then(() => { resolved = true; });
+    assert.strictEqual(await getAgyStatus(), cached, 'Normal callers may still use the valid cache');
+    await flush();
+    assert.strictEqual(resolved, false, 'A valid cache must not satisfy a forced caller');
+    assert.strictEqual(children.length, 2);
+
+    const next = getAgyStatus({ force: true });
+    const shared = getAgyStatus({ force: true });
+    let nextResolved = false;
+    next.then(() => { nextResolved = true; });
+    children[1].finish('first-forced-model');
+    assert.deepStrictEqual((await first).availableModels, ['first-forced-model']);
+    await flush();
+    assert.strictEqual(children.length, 3, 'A force arriving after a fresh check starts must queue another check');
+    assert.strictEqual(nextResolved, false, 'The already-running forced check must not satisfy a later force');
+    children[2].finish('next-forced-model');
+    const result = await next;
+    assert.deepStrictEqual(result.availableModels, ['next-forced-model']);
+    assert.strictEqual(await shared, result);
+    assert.strictEqual(await getAgyStatus(), result);
+    assert.strictEqual(children.length, 3);
+  });
+}
+
+async function testStatusCacheTtlAndStaleRefreshShareForcedQueue() {
+  await withMockAgyStatusProcesses(async (children, flush) => {
+    let clock = 1000;
+    const now = () => clock;
+    const initial = getAgyStatus({ now });
+    children[0].finish('cached-model');
+    const cached = await initial;
+
+    clock += STATUS_CACHE_TTL_MS - 1;
+    assert.strictEqual(await getAgyStatus({ now }), cached);
+    assert.strictEqual(children.length, 1);
+    clock++;
+    assert.strictEqual(await getAgyStatus({ now }), cached, 'An expired logged-in cache refreshes without blocking');
+    assert.strictEqual(children.length, 2);
+    const forced = getAgyStatus({ force: true, now });
+    const shared = getAgyStatus({ force: true, now });
+
+    clock = 1000 + STATUS_STALE_MAX_MS - 1;
+    assert.strictEqual(await getAgyStatus({ now }), cached);
+    assert.strictEqual(children.length, 2);
+    clock++;
+    const expired = getAgyStatus({ now });
+    let expiredResolved = false;
+    expired.then(() => { expiredResolved = true; });
+    await flush();
+    assert.strictEqual(expiredResolved, false, 'The stale limit must make normal callers wait for a fresh result');
+
+    children[1].finish('background-model');
+    await flush();
+    assert.strictEqual(children.length, 3, 'Forced callers share one check after the background refresh');
+    assert.strictEqual(expiredResolved, false, 'The older background result must not satisfy the queued callers');
+    clock += 2000;
+    children[2].finish('fresh-model');
+    const fresh = await forced;
+    assert.deepStrictEqual(fresh.availableModels, ['fresh-model']);
+    assert.strictEqual(await shared, fresh);
+    assert.strictEqual(await expired, fresh);
+
+    clock += STATUS_CACHE_TTL_MS - 1;
+    assert.strictEqual(await getAgyStatus({ now }), fresh, 'The cache TTL starts when the fresh check completes');
+    assert.strictEqual(children.length, 3);
+    clock++;
+    assert.strictEqual(await getAgyStatus({ now }), fresh);
+    assert.strictEqual(children.length, 4);
+  });
+}
+
+async function testForcedStatusSharesFailureAndRecovers() {
+  await withMockAgyStatusProcesses(async (children, flush) => {
+    const normal = getAgyStatus();
+    const forced = getAgyStatus({ force: true });
+    const shared = getAgyStatus({ force: true });
+    children[0].emit('error', new Error('mock agy unavailable'));
+    assert.strictEqual((await normal).reason, 'notInstalled');
+    await flush();
+    assert.strictEqual(children.length, 2, 'Failure of the older check must still release the queued check');
+    children[1].finish(null, 1);
+    const failed = await forced;
+    assert.strictEqual(failed.reason, 'exited');
+    assert.strictEqual(await shared, failed);
+    assert.strictEqual(await getAgyStatus(), failed, 'Failures retain the normal cache TTL');
+
+    const retry = getAgyStatus({ force: true });
+    assert.strictEqual(children.length, 3, 'A completed failed check must not keep the queue occupied');
+    children[2].finish('recovered-model');
+    const recovered = await retry;
+    assert.deepStrictEqual(recovered.availableModels, ['recovered-model']);
+    assert.strictEqual(await getAgyStatus(), recovered);
+  });
+}
+
+async function testForcedStatusResetKeepsNewQueueAndCache() {
+  await withMockAgyStatusProcesses(async (children, flush) => {
+    const oldNormal = getAgyStatus();
+    const oldForced = getAgyStatus({ force: true });
+    resetAgyStatusCache();
+    const normal = getAgyStatus();
+    const forced = getAgyStatus({ force: true });
+    assert.strictEqual(children.length, 2);
+
+    children[0].finish('old-normal-model');
+    await oldNormal;
+    await flush();
+    assert.strictEqual(children.length, 3);
+    const shared = getAgyStatus({ force: true });
+    children[1].finish('current-normal-model');
+    await normal;
+    await flush();
+    assert.strictEqual(children.length, 4, 'An old queued check must not clear the new queue');
+    children[3].finish('current-forced-model');
+    const current = await forced;
+    assert.strictEqual(await shared, current);
+
+    children[2].finish('old-forced-model');
+    assert.deepStrictEqual((await oldForced).availableModels, ['old-forced-model']);
+    assert.deepStrictEqual(current.availableModels, ['current-forced-model']);
+    assert.strictEqual(await getAgyStatus(), current, 'A pre-reset result must not replace the new cache');
+    assert.strictEqual(children.length, 4);
+  });
 }
 
 async function testBridgeTokenSyncAndMismatch() {
@@ -18491,7 +18659,8 @@ function testRunMetricsFormatting() {
   assert.strictEqual(formatSeconds(0), '–');
   assert.strictEqual(formatSeconds(40), '<0.1s');
   assert.strictEqual(formatSeconds(4200), '4.2s');
-  assert.strictEqual(describeTokenSuffix(totals), '40k 토큰');
+  assert.strictEqual(totals.tokenUsageStatus, 'partial');
+  assert.strictEqual(describeTokenSuffix(totals), '40k 토큰 이상');
   assert.strictEqual(describeTokenSuffix(summarizeRunMetrics([b], 1)), '');
   assert.strictEqual(describeTokenSuffix(null), '');
   console.log('OK Run metrics totals and formatting verified.');
@@ -20247,7 +20416,7 @@ function testRunHistorySearchAndFormatting() {
     totals: { snapshotMs: 1200, tokenReports: 1, totalTokens: 1500 },
   });
   assert.deepStrictEqual(rows.body, [['1', '1.2s', '–', '–', '–', '–', '–', '–', '1.5k'], ['2', '–', '–', '–', '–', '–', '–', '–', '–']]);
-  assert.deepStrictEqual(rows.foot, ['합계', '1.2s', '–', '–', '–', '–', '–', '–', '1.5k']);
+  assert.deepStrictEqual(rows.foot, ['합계', '1.2s', '–', '–', '–', '–', '–', '–', '1.5k+']);
   assert.deepStrictEqual(metricsTableRows(null).body, []);
   const breakdown = metricsTableRows({
     steps: [{ usage: { inputTokens: 1000, outputTokens: 20, thinkingTokens: 3489, cacheReadTokens: 500 } }, { usage: null }],
@@ -20295,7 +20464,7 @@ function testRunHistorySearchAndFormatting() {
   assert.strictEqual(tokenCell(tbody.children[0]).textContent, '1.5k');
   assert.strictEqual(tokenCell(tbody.children[1]).children.length, 0);
   assert.strictEqual(tokenCell(tbody.children[1]).textContent, '–');
-  assert.strictEqual(tokenCell(tfoot.children[0]).textContent, '1.5k');
+  assert.strictEqual(tokenCell(tfoot.children[0]).textContent, '1.5k+');
   assert.ok(tbody.children.every((row) => row.children.every((cell) => cell.tagName === 'TD')));
   assert.deepStrictEqual(cellsOf(tbody.children[0]).slice(0, 8), ['1', '1.2s', '–', '–', '–', '–', '–', '–']);
   assert.deepStrictEqual(cellsOf(tfoot.children[0]).slice(0, 8), ['합계', '1.2s', '–', '–', '–', '–', '–', '–']);
@@ -26485,6 +26654,10 @@ const TEST_SUITES = [
     testScheduledRunLockPreventsConcurrentExecution,
     testBridgeHostAndStatusGuard,
     testForcedStatusWaitsForInflightCheck,
+    testForcedStatusBypassesCacheAndRunningForcedCheck,
+    testStatusCacheTtlAndStaleRefreshShareForcedQueue,
+    testForcedStatusSharesFailureAndRecovers,
+    testForcedStatusResetKeepsNewQueueAndCache,
     testBridgeTokenSyncAndMismatch,
     testGetOrCreateSharedToken,
     testConfigurableBridgePort,

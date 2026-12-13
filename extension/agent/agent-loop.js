@@ -803,6 +803,7 @@ export class AgentLoop {
     this.panelShotPending = false;
     this.stepMetrics = [];
     this.recordedAbortedQueryIds = new Set();
+    this.trackedQueriesById = new Map();
     this.stepMetric = null;
     this.restoredStepMetric = null;
     this.runStartedAt = 0;
@@ -1199,18 +1200,30 @@ export class AgentLoop {
     }
   }
 
-  queryTokenTotal(response) {
+  queryTokenAccounting(response) {
     const usage = response?.usage;
-    const tokens = usage?.totalTokens ?? usage?.total_tokens ?? (usage == null ? response?.tokens : undefined);
-    return Number.isSafeInteger(tokens) && tokens >= 0 && !usage?.incomplete ? tokens : null;
+    const exact = usage?.totalTokens ?? usage?.total_tokens ?? (usage == null ? response?.tokens : undefined);
+    if (Number.isSafeInteger(exact) && exact >= 0 && !usage?.incomplete) {
+      return { confirmed: exact, complete: true };
+    }
+    const minimum = usage?.minimumTotalTokens;
+    if (Number.isSafeInteger(minimum) && minimum >= 0) {
+      return { confirmed: minimum, complete: false };
+    }
+    return { confirmed: null, complete: false };
+  }
+
+  queryTokenTotal(response) {
+    const { confirmed, complete } = this.queryTokenAccounting(response);
+    return complete ? confirmed : null;
   }
 
   recordQueryTokens(response, snapshot) {
-    const tokens = this.queryTokenTotal(response);
-    if (tokens !== null) {
-      this.totalTokens += tokens;
-      return '';
+    const { confirmed, complete } = this.queryTokenAccounting(response);
+    if (confirmed !== null) {
+      this.totalTokens += confirmed;
     }
+    if (complete) return '';
     return response?.success ? this.reportUnavailableQueryTokens(response, snapshot) : '';
   }
 
@@ -1413,10 +1426,10 @@ export class AgentLoop {
   restoreStepState(backup, { lastResults, attachments, userNote } = {}) {
     this.currentStep = backup.currentStep;
     const restoredStepMetric = this.stepMetric;
-    const preservedMetrics = this.stepMetrics.slice(backup.stepMetricsLen).filter((metric) => metric?.usage && metric !== restoredStepMetric);
+    const preservedMetrics = this.stepMetrics.slice(backup.stepMetricsLen).filter((metric) => (metric?.usage || metric?.tokenTotalMissing || metric?.pendingTokenQueries > 0) && metric !== restoredStepMetric);
     this.stepMetrics.length = backup.stepMetricsLen;
     if (restoredStepMetric?.step === backup.currentStep + 1) {
-      if (restoredStepMetric.usage && !this.stepMetrics.includes(restoredStepMetric)) this.stepMetrics.push(restoredStepMetric);
+      if ((restoredStepMetric.usage || restoredStepMetric.tokenTotalMissing || restoredStepMetric.pendingTokenQueries > 0) && !this.stepMetrics.includes(restoredStepMetric)) this.stepMetrics.push(restoredStepMetric);
       this.restoredStepMetric = restoredStepMetric;
     } else {
       this.stepMetrics.push(...preservedMetrics);
@@ -1436,10 +1449,9 @@ export class AgentLoop {
     if (attachments?.length) this.pendingAttachments = attachments;
     if (userNote) this.pendingUserNote = userNote;
     this.emitMetrics();
-    if (this.finalMetricsRef) {
-      Object.assign(this.finalMetricsRef, this.runMetrics());
-    }
+    this.syncFinalMetrics();
   }
+
   clearRetainedReadResults(notice = false) {
     this.retainedReadResults = [];
     this.retainedReadResultChars = 0;
@@ -1469,24 +1481,52 @@ export class AgentLoop {
     return summarizeRunMetrics(this.stepMetrics, durationMs);
   }
 
+  syncFinalMetrics() {
+    if (!this.finalMetricsRef) return;
+    const next = this.runMetrics();
+    if (!next.tokenTotalIncomplete) delete this.finalMetricsRef.tokenTotalIncomplete;
+    Object.assign(this.finalMetricsRef, next);
+  }
+
   emitMetrics() {
     this.onMetrics({ steps: this.stepMetrics, totals: this.runMetrics() });
   }
 
   trackQueryAbort(signal, onSent) {
     const stepMetric = this.stepMetric;
+    let pending = false;
+    let settled = false;
+    const settle = () => {
+      if (settled) return;
+      settled = true;
+      if (pending && stepMetric) {
+        pending = false;
+        stepMetric.pendingTokenQueries = Math.max(0, (stepMetric.pendingTokenQueries || 0) - 1);
+      }
+    };
     const query = {
+      id: '',
       sent: false,
       response: undefined,
       step: this.currentStep,
+      settle,
       options: {
         signal,
-        onSent: () => {
+        onSent: (queryId = '') => {
           query.sent = true;
-          onSent?.();
+          if (typeof queryId === 'string' && queryId) {
+            query.id = queryId;
+            this.trackedQueriesById.set(queryId, query);
+          }
+          if (!settled && !pending && stepMetric) {
+            pending = true;
+            stepMetric.pendingTokenQueries = (stepMetric.pendingTokenQueries || 0) + 1;
+          }
+          onSent?.(queryId);
         },
         onAbortedResult: (msg) => {
           query.response = msg;
+          if (msg && typeof msg === 'object') settle();
           this.recordAbortedQueryMetrics(stepMetric, msg);
         },
       },
@@ -1514,11 +1554,11 @@ export class AgentLoop {
     }
     const response = await bridgeClient.queryAction(queryParams, {
       ...options,
-      onSent: () => {
+      onSent: (queryId) => {
         if (tracksConnection && attachmentsToSend?.length) {
           this.attachmentConnectionGeneration = connectionGeneration;
         }
-        options.onSent?.();
+        options.onSent?.(queryId);
       },
     });
     if (!response?.attachmentsMissing || forceAttachments || !this.runAttachments.length) {
@@ -1535,18 +1575,57 @@ export class AgentLoop {
   }
 
   recordAbortedQueryMetrics(stepMetric, msg) {
-    const tokens = this.queryTokenTotal(msg);
-    if (!stepMetric || (!msg?.usage && tokens === null)) return;
+    if (!stepMetric || !msg || typeof msg !== 'object') return;
+    const { confirmed } = this.queryTokenAccounting(msg);
+    const hasUsage = Boolean(msg.usage && typeof msg.usage === 'object') || confirmed !== null;
     const queryId = typeof msg.id === 'string' && msg.id ? msg.id : '';
     if (queryId && this.recordedAbortedQueryIds.has(queryId)) return;
-    if (!queryId && stepMetric.usage) return;
+    if (!queryId && (hasUsage ? stepMetric.usage : stepMetric.tokenTotalMissing)) return;
     accumulateBridgeMetrics(stepMetric, msg);
-    if (!stepMetric.usage && tokens === null) return;
+    if (!stepMetric.usage && confirmed === null && !stepMetric.tokenTotalMissing) return;
     if (queryId) this.recordedAbortedQueryIds.add(queryId);
     if (!this.stepMetrics.includes(stepMetric)) {
       this.stepMetrics.push(stepMetric);
     }
-    this.totalTokens += tokens ?? 0;
+    this.totalTokens += confirmed ?? 0;
+    this.emitMetrics();
+    this.syncFinalMetrics();
+  }
+
+  recordLateUsage(usage, step = null, queryId = null) {
+    if (!usage || typeof usage !== 'object') return;
+    if (typeof queryId === 'string' && queryId) {
+      const trackedQuery = this.trackedQueriesById.get(queryId);
+      if (trackedQuery) {
+        const previousResponse = trackedQuery.response && typeof trackedQuery.response === 'object'
+          ? trackedQuery.response
+          : {};
+        trackedQuery.response = { ...previousResponse, usage };
+      }
+    }
+    const { confirmed } = this.queryTokenAccounting({ usage });
+    let stepMetric = null;
+    if (Number.isInteger(step) && step > 0) {
+      if (this.stepMetric?.step === step) {
+        stepMetric = this.stepMetric;
+      } else {
+        stepMetric = this.stepMetrics.find((metric) => metric?.step === step) || createStepMetric(step);
+      }
+    } else {
+      stepMetric = this.stepMetric
+        || this.stepMetrics[this.stepMetrics.length - 1]
+        || createStepMetric(this.currentStep || 1);
+    }
+    accumulateBridgeMetrics(stepMetric, { usage });
+    if (!stepMetric.usage && confirmed === null) return;
+    if (!this.stepMetrics.includes(stepMetric)) {
+      const insertAt = this.stepMetrics.findIndex((metric) => Number.isInteger(metric?.step) && metric.step > stepMetric.step);
+      if (insertAt === -1) this.stepMetrics.push(stepMetric);
+      else this.stepMetrics.splice(insertAt, 0, stepMetric);
+    }
+    if (confirmed !== null) {
+      this.totalTokens += confirmed;
+    }
     this.emitMetrics();
     if (this.finalMetricsRef) {
       Object.assign(this.finalMetricsRef, this.runMetrics());
@@ -2122,7 +2201,10 @@ export class AgentLoop {
         }
         const bridgeResponse = this.secretVault.redact(rawBridgeResponse);
         this.stepMetric.queryMs += replayAction ? 0 : Date.now() - queryStartedAt;
-        if (!replayAction) accumulateBridgeMetrics(this.stepMetric, bridgeResponse);
+        if (!replayAction) {
+          accumulateBridgeMetrics(this.stepMetric, bridgeResponse);
+          query.settle();
+        }
         this.emitMetrics();
         await this.waitPanelShot(shotPromise);
 
@@ -2499,7 +2581,7 @@ export class AgentLoop {
       let failed = false;
       let failReason = '';
       try {
-        outcome = await this.timeAction('actionMs', () => this.executeAction(sub, targetElement, riskyDecision.enterDestination, riskyDecision.riskyApproval));
+        outcome = await this.timeAction('actionMs', () => this.executeAction(sub, targetElement, riskyDecision.enterDestination, riskyDecision.riskyApproval, document));
         if (outcome?.approvalStale) {
           this.skipRiskyAction(snapshot, sub, CHANGED_REVIEW_SKIP);
           if (i < total - 1) this.recordBatchInterruption(snapshot, `Stopped after ${i + 1}/${total} actions: approved action changed. Remaining actions were not run.`);
@@ -3127,7 +3209,7 @@ export class AgentLoop {
     return Boolean(currentUrl && urlsEqualIgnoreHash(url, currentUrl));
   }
 
-  storeDownloadSource(source, action, tabId, result, url = null) {
+  storeDownloadSource(source, action, tabId, result, url = null, documentId = null) {
     const chunk = result?.ok && !(this.secretVault?.entries?.length > 0)
       ? parseDownloadChunk(source, result.download)
       : null;
@@ -3143,6 +3225,7 @@ export class AgentLoop {
       && prev?.nextCursor === cursor
       && prev.tabId === (tabId ?? null)
       && prev.ref === ref
+      && prev.documentId === (documentId ?? null)
       && urlsEqualIgnoreHash(prev.url, url);
     const data = continues
       ? appendDownloadChunk(source, prev, chunk)
@@ -3152,6 +3235,7 @@ export class AgentLoop {
       ref,
       tabId: tabId ?? null,
       url: url ?? null,
+      documentId: documentId ?? null,
       storedAt: continues ? prev.storedAt : Date.now(),
     };
     this.downloadSourceInvalidated[source] = false;
@@ -3277,7 +3361,7 @@ export class AgentLoop {
         }
         if (!chunk.exact) return failure('incomplete_source', true);
 
-        this.storeDownloadSource(source, { ref, cursor }, tabId, result, sourceUrl);
+        this.storeDownloadSource(source, { ref, cursor }, tabId, result, sourceUrl, sourceDocument?.id ?? null);
         const data = this.lastDownloadSources[source];
         if (!data) return failure('incomplete_source', true);
         if (data.oversized) return failure('size_limit_exceeded', true);
@@ -3378,7 +3462,7 @@ export class AgentLoop {
       this.lastDownloadSources[source] = null;
       return { ok: false, reason: 'no_source_result', detail: 'page changed since extraction, extract again' };
     }
-    if (document && !await this.downloadSourcePageMatches(tabId, data.url, document)) {
+    if (document && (!await this.downloadSourcePageMatches(tabId, data.url, document) || (data.documentId != null && data.documentId !== document.id))) {
       this.lastDownloadSources[source] = null;
       return { ok: false, reason: 'no_source_result', detail: 'page changed since extraction, extract again' };
     }
@@ -3578,7 +3662,10 @@ export class AgentLoop {
     if (this.stepMetric) {
       this.stepMetric.queryMs += Date.now() - queryStartedAt;
       accumulateBridgeMetrics(this.stepMetric, retryResponse);
+      query.settle();
       this.emitMetrics();
+    } else {
+      query.settle();
     }
     this.recordQueryTokens(retryResponse, snapshot);
     if (this.isStopped) return { stopped: true };
@@ -3684,11 +3771,8 @@ export class AgentLoop {
       }
     }
 
-    const tokens = this.queryTokenTotal(bridgeResponse);
     accumulateBridgeMetrics(activeStepMetric, bridgeResponse);
-    if (tokens !== null && bridgeResponse.usage?.totalTokens == null) {
-      accumulateBridgeMetrics(activeStepMetric, { usage: { totalTokens: tokens } });
-    }
+    query.settle();
     this.emitMetrics();
     this.assertRunTimeRemaining();
     if (this.isStopped) return;
@@ -4101,7 +4185,7 @@ export class AgentLoop {
             : {}),
         });
         this.assertRunTimeRemaining(signal);
-        this.storeDownloadSource('read', action, sourceTabId, result, sourceUrl);
+        this.storeDownloadSource('read', action, sourceTabId, result, sourceUrl, document?.id ?? null);
         return result;
       }
 
@@ -4121,7 +4205,7 @@ export class AgentLoop {
             : {}),
         });
         this.assertRunTimeRemaining(signal);
-        this.storeDownloadSource('extract_table', action, sourceTabId, result, sourceUrl);
+        this.storeDownloadSource('extract_table', action, sourceTabId, result, sourceUrl, document?.id ?? null);
         return result;
       }
 

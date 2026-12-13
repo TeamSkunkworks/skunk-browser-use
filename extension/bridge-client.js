@@ -68,14 +68,16 @@ export function buildQueryActionPayload(params) {
 }
 
 const FORCE_STATUS_TIMEOUT_MS = 35000;
+const DEFAULT_CONNECT_TIMEOUT_MS = 5000;
 
 export class BridgeClient {
-  constructor({ host = '127.0.0.1', port = 8765, token = '', queryTimeoutMs = 390000, statusTimeoutMs = 17000 } = {}) {
+  constructor({ host = '127.0.0.1', port = 8765, token = '', queryTimeoutMs = 390000, statusTimeoutMs = 17000, connectTimeoutMs = DEFAULT_CONNECT_TIMEOUT_MS } = {}) {
     this.host = host;
     this.port = port;
     this.token = token;
     this.queryTimeoutMs = queryTimeoutMs;
     this.statusTimeoutMs = statusTimeoutMs;
+    this.connectTimeoutMs = connectTimeoutMs;
     this.ws = null;
     this.wsEndpoint = '';
     this.finishConnect = null;
@@ -84,6 +86,7 @@ export class BridgeClient {
     this.onStatusChange = null;
     this.onMcpRequest = null;
     this.onMcpDisconnect = null;
+    this.onLateUsage = null;
     this.panelState = null;
     this.isConnected = false;
     this.endpointRevision = 0;
@@ -146,10 +149,16 @@ export class BridgeClient {
       rejectConnect = reject;
     });
     this.connectPromise = promise;
+    let connectTimeout = null;
     const finish = (ok, value) => {
       if (settled) return;
       settled = true;
+      if (connectTimeout) {
+        clearTimeout(connectTimeout);
+        connectTimeout = null;
+      }
       if (this.connectPromise === promise) this.connectPromise = null;
+      if (this.finishConnect === finish) this.finishConnect = null;
       if (ok) resolveConnect(value);
       else rejectConnect(value);
     };
@@ -169,6 +178,17 @@ export class BridgeClient {
     }
 
     const socket = this.ws;
+    if (this.connectTimeoutMs > 0) {
+      connectTimeout = setTimeout(() => {
+        if (this.ws === socket) this.ws = null;
+        socket.onopen = null;
+        socket.onerror = null;
+        socket.onclose = null;
+        socket.onmessage = null;
+        try { socket.close(); } catch {}
+        finish(false, new Error('브리지 서버 연결 시간 초과 (127.0.0.1:' + this.port + ' 실행 여부와 토큰을 확인하세요)'));
+      }, this.connectTimeoutMs);
+    }
     socket.onopen = () => {
       if (this.ws !== socket) return;
       this.isConnected = true;
@@ -238,6 +258,8 @@ export class BridgeClient {
         if (handler?.kind === 'status') handler.resolve(msg);
       } else if ((msg.type === 'mcp_request' || msg.type === 'mcp_timeout') && msg.id) {
         this.onMcpRequest?.(msg, socket);
+      } else if (msg.type === 'late_usage' && msg.usage) {
+        this.onLateUsage?.(msg);
       }
     };
     return promise;
@@ -348,7 +370,7 @@ export class BridgeClient {
           id,
           ...buildQueryActionPayload(params),
         }));
-        onSent?.();
+        onSent?.(id);
       } catch (err) {
         finish(reject, err);
       }

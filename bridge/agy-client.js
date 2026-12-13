@@ -432,10 +432,12 @@ export const STATUS_STALE_MAX_MS = 10 * 60 * 1000;
 
 let statusCache = null;
 let statusInflight = null;
+let statusQueued = null;
 
 export function resetAgyStatusCache() {
   statusCache = null;
   statusInflight = null;
+  statusQueued = null;
   cachedAvailableModels = [];
 }
 
@@ -448,9 +450,13 @@ export function isAgyLoginFailure(text) {
 }
 
 function refreshAgyStatus(now, force = false) {
+  if (statusQueued) return statusQueued;
   if (statusInflight && !force) return statusInflight;
   const previous = statusInflight;
-  const check = previous ? previous.catch(() => {}).then(() => checkAgyStatus()) : checkAgyStatus();
+  const check = previous ? previous.catch(() => {}).then(() => {
+    if (statusQueued === pending) statusQueued = null;
+    return checkAgyStatus();
+  }) : checkAgyStatus();
   const pending = check.then((value) => {
     if (statusInflight === pending) {
       statusCache = { value, at: now() };
@@ -462,6 +468,7 @@ function refreshAgyStatus(now, force = false) {
     throw err;
   });
   statusInflight = pending;
+  if (previous) statusQueued = pending;
   return pending;
 }
 
