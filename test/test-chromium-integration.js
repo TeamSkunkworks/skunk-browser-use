@@ -1037,8 +1037,8 @@ function installChromeDebuggerShim(session, context = null) {
   return { chrome: chromeObj, rejected };
 }
 
-async function waitUntil(predicate, message) {
-  const deadline = Date.now() + COMMAND_TIMEOUT_MS;
+async function waitUntil(predicate, message, timeoutMs = COMMAND_TIMEOUT_MS) {
+  const deadline = Date.now() + timeoutMs;
   while (!(await predicate())) {
     if (Date.now() > deadline) throw new Error(message);
     await new Promise((resolve) => setTimeout(resolve, 50));
