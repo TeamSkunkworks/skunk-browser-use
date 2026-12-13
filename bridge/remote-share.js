@@ -577,7 +577,7 @@ async function posixTargetError(link, parent, mounts, depth, seen) {
     const rawErr = await posixComponentsError(rawTarget, mounts, depth, seen);
     if (rawErr) return rawErr;
   }
-  if (seen.has(resolved)) return null;
+  if (seen.has(resolved)) return POSIX_FS_UNCONFIRMED_ERROR;
   seen.add(resolved);
   return posixComponentsError(resolved, mounts, depth, seen);
 }

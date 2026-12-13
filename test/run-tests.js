@@ -17148,7 +17148,7 @@ async function testBridgeHostAndStatusGuard() {
   if (process.platform === 'win32') {
     fs.writeFileSync(countingAgy, `@echo off\r\necho x>>"${counterFile}"\r\necho gemini-3.8-flash-low Gemini 3.8 Flash (Low)\r\n`);
   } else {
-    fs.writeFileSync(countingAgy, `#!/usr/bin/env node\nrequire('fs').appendFileSync(${JSON.stringify(counterFile)}, 'x\\n');\nconsole.log('gemini-3.8-flash-low Gemini 3.8 Flash (Low)');\n`);
+    fs.writeFileSync(countingAgy, `#!/bin/sh\nprintf 'x\\n' >> ${JSON.stringify(counterFile)}\nprintf 'gemini-3.8-flash-low Gemini 3.8 Flash (Low)\\n'\n`);
     fs.chmodSync(countingAgy, 0o755);
   }
   process.env.AGY_PATH = countingAgy;
@@ -17197,7 +17197,7 @@ async function testBridgeHostAndStatusGuard() {
       const payload = JSON.parse(r.body);
       assert.strictEqual(payload.port, port, '/status must report the listening port');
       assert.ok(!('agyPath' in payload), '/status must not leak the local agy path');
-      assert.ok(!r.body.includes(tmpDir), 'Response must not contain local paths');
+      assert.ok(!r.body.includes(tmpDir), `Response must not contain local paths: ${r.body}`);
     }
     await request({ host: `127.0.0.1:${port}`, origin: extOrigin });
     assert.strictEqual(spawnCount(), 1, 'Concurrent and repeated /status calls share a single agy process');

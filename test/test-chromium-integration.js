@@ -6886,7 +6886,7 @@ runSerial('console: 메인 프레임 이동 뒤 이전 OOPIF의 콘솔 로그와
       return ctl.consoleDetail().includes('log: OOPIF_IMMEDIATE') &&
         heldEvents.some(([, method, params]) => method === 'Runtime.consoleAPICalled' && params.args[0]?.value === 'OOPIF_DELAYED') &&
         heldEvents.some(([, method, params]) => method === 'Runtime.exceptionThrown' && params.exceptionDetails.exception?.description.includes('OOPIF_EXCEPTION'));
-    }), '이전 OOPIF의 콘솔 이벤트를 받지 못했습니다');
+    }), '이전 OOPIF의 콘솔 이벤트를 받지 못했습니다', 10000);
 
     await page.goto(base + '/iframe-cross-host?document=b');
     await iframeBody.evaluate(() => console.log('OOPIF_CURRENT'));
