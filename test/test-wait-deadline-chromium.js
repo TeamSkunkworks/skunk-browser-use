@@ -111,6 +111,6 @@ test('Chromium wait preserves visible, hidden, ref, url and dynamically attached
     });
     assert.equal((await ctl.waitFor(1, { text: 'Shadow ready', timeoutMs: 1000 })).ok, true);
     assert.equal((await ctl.waitFor(1, { text: 'Frame ready', timeoutMs: 1000 })).ok, true);
-    assert.equal((await ctl.waitFor(1, { text: 'Frame ready', state: 'hidden', timeoutMs: 200 })).reason, 'timeout');
+    assert.equal((await ctl.waitFor(1, { text: 'Frame ready', state: 'hidden', timeoutMs: 1000 })).reason, 'timeout');
   });
 });

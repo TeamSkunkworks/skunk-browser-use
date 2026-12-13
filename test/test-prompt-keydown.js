@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { slashQuery } from '../extension/slash-query.js';
 import { createSubmitGate, evaluateSubmitPrerequisites } from '../extension/submit-gate.js';
+import { resolveConfirmRiskyActions } from '../extension/agent/risky-actions.js';
 
 const source = readFileSync(new URL('../extension/sidepanel.js', import.meta.url), 'utf8');
 function makeElement(id) {
@@ -279,6 +280,7 @@ function submitFixture() {
     newConversationId: () => 'next-chat',
     t: (key) => key,
     positiveTokenBudget: () => undefined,
+    resolveConfirmRiskyActions,
     normalizeRiskyHostRules: () => [],
     normalizeExecScope: (scope) => scope ?? 'default',
     imageAttachmentsAllowed: () => true,

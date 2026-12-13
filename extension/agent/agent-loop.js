@@ -1952,7 +1952,18 @@ export class AgentLoop {
         const previousStabilizedDiscardedObservations = stabilizedDiscardedObservations;
         stabilizedDiscardedObservations = 0;
 
+        const rawElements = Array.isArray(snapshot?.interactiveElements) ? snapshot.interactiveElements : null;
         snapshot = this.secretVault.redact(snapshot);
+        if (rawElements && Array.isArray(snapshot?.interactiveElements)) {
+          snapshot = {
+            ...snapshot,
+            interactiveElements: snapshot.interactiveElements.map((el, index) => {
+              const raw = rawElements[index];
+              if (!raw || !el || typeof el !== 'object') return el;
+              return { ...el, ref: raw.ref, frameId: raw.frameId, sessionId: raw.sessionId };
+            }),
+          };
+        }
         const observedScopeError = this.goalTabError({ id: this.targetTabId, url: snapshot.url });
         if (observedScopeError) throw new Error(observedScopeError);
         if (this.mcpGoal && this.mcpAllowedHosts.length) {

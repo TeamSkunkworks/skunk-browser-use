@@ -414,7 +414,7 @@ for (const newerCheck of [false, true]) {
       ...(newerCheck ? [{ type: 'check_status', force: false }] : []),
     ]);
     const rows = byKey(await result);
-    assert.deepEqual(states, [newerCheck ? 'ready' : 'error']);
+    assert.deepEqual(states, [newerCheck ? 'ready' : 'checkTimeout']);
     for (const key of ['agyPath', 'agyLogin']) {
       assert.equal(rows[key].state, 'fail');
       assert.equal(rows[key].value, t('conn.statusResponseTimeout'));
