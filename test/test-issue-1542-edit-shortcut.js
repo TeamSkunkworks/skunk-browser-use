@@ -47,6 +47,15 @@ test('sidepanel exposes shortcut edit and cancel controls wired to existing shor
   assert.match(js, /\.\.\.\(editingShortcutId \? \{ id: editingShortcutId \} : \{\}\)/);
   assert.match(js, /btnCancelShortcut\.onclick = resetShortcutForm/);
   assert.match(js, /if \(editingShortcutId === item\.id\) resetShortcutForm\(\)/);
+  assert.match(js, /editingDisabledState/);
+  assert.match(js, /const preserveDisabled = sType === 'none' && Boolean\(editingShortcutId && editingDisabledState\)/);
+  assert.match(js, /preserveDisabled \? editingDisabledState\.maxTokens/);
+  assert.match(js, /preserveDisabled \? editingDisabledState\.closeTabsOnSuccess/);
+  assert.match(js, /preserveDisabled \? editingDisabledState\.notifyOnChangeOnly/);
+  assert.match(js, /preserveDisabled \? editingDisabledState\.saveOnComplete/);
+  assert.match(js, /preserveDisabled \? editingDisabledState\.allowRisky/);
+  assert.match(js, /toggle\.disabled = row\.dataset\.shortcutId === editingShortcutId/);
+  assert.match(js, /if \(editingShortcutId === item\.id\) return;/);
 });
 
 test('editing an existing shortcut preserves id, createdAt, and scheduled run record links', async () => {
