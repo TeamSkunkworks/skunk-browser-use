@@ -148,6 +148,7 @@ test('workflow contract names the checks GitHub emits for this repo', () => {
     { name: 'lint', workflow: 'CI', workflowPath: '.github/workflows/ci.yml' },
     { name: 'test (24)', workflow: 'CI', workflowPath: '.github/workflows/ci.yml' },
     { name: 'test-windows', workflow: 'CI', workflowPath: '.github/workflows/ci.yml' },
+    { name: 'chromium-125', workflow: 'CI', workflowPath: '.github/workflows/ci.yml' },
   ]);
   assert.deepStrictEqual(plan.docsChecks, [{ name: 'docs', workflow: 'Docs', workflowPath: '.github/workflows/docs.yml' }]);
 });
@@ -176,10 +177,10 @@ test('diverged path filters refuse to choose required checks', () => {
 test('required checks follow changed paths, including renames', () => {
   const plan = contract();
   assert.deepStrictEqual(requiredChecks(['README.md'], plan).checks.map((check) => check.name), ['docs']);
-  assert.deepStrictEqual(requiredChecks(['bridge/server.js'], plan).checks.map((check) => check.name), ['lint', 'test (24)', 'test-windows']);
-  assert.deepStrictEqual(requiredChecks(['package.json', 'CHANGELOG.md'], plan).checks.map((check) => check.name), ['lint', 'test (24)', 'test-windows', 'docs']);
+  assert.deepStrictEqual(requiredChecks(['bridge/server.js'], plan).checks.map((check) => check.name), ['lint', 'test (24)', 'test-windows', 'chromium-125']);
+  assert.deepStrictEqual(requiredChecks(['package.json', 'CHANGELOG.md'], plan).checks.map((check) => check.name), ['lint', 'test (24)', 'test-windows', 'chromium-125', 'docs']);
   const renamed = requiredChecks([{ filename: 'bridge/README.md', previousFilename: 'README.md' }], plan);
-  assert.deepStrictEqual(renamed.checks.map((check) => check.name), ['lint', 'test (24)', 'test-windows', 'docs']);
+  assert.deepStrictEqual(renamed.checks.map((check) => check.name), ['lint', 'test (24)', 'test-windows', 'chromium-125', 'docs']);
   assert.equal(requiredChecks([], plan).code, 'no-files');
   assert.equal(requiredChecks(['../secret'], plan).code, 'unclassifiable');
 });
@@ -204,7 +205,7 @@ test('empty steps from the jobs API are a zero-step failure', () => {
     headSha: FAILED_SHA,
     currentHeadSha: FAILED_SHA,
     required: contract().ciChecks.concat(contract().docsChecks),
-    jobs: ['lint', 'test (24)', 'test-windows'].map((name) => job({
+    jobs: ['lint', 'test (24)', 'test-windows', 'chromium-125'].map((name) => job({
       name,
       workflow: 'CI',
       headSha: FAILED_SHA,
@@ -218,10 +219,10 @@ test('empty steps from the jobs API are a zero-step failure', () => {
       conclusion: 'failure',
       steps: 0,
     })]),
-    checkRunCount: 4,
+    checkRunCount: 5,
   });
   assert.equal(decision.ok, false);
-  assert.deepStrictEqual(decision.blockers.map((blocker) => blocker.code), ['zero-step', 'zero-step', 'zero-step', 'zero-step']);
+  assert.deepStrictEqual(decision.blockers.map((blocker) => blocker.code), ['zero-step', 'zero-step', 'zero-step', 'zero-step', 'zero-step']);
   assert.match(decision.blockers[0].message, /성공한 단계 없이/);
   assert.match(decision.blockers[0].message, /결제 실패 또는 지출 한도/);
 });

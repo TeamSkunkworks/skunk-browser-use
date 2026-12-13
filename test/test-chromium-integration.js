@@ -16,6 +16,7 @@ import { bytesFromBase64, jpegPixelSize } from '../extension/agent/gif-frames.js
 import { PAGE_FINGERPRINT_SCRIPT, pageSignature, stallSignature } from '../extension/agent/page-fingerprint.js';
 import { classifyRiskyAction, createRiskyState, isSamePointTarget } from '../extension/agent/risky-actions.js';
 import { MODEL_SCREEN_MAX_SIDE } from '../extension/agent/screen-capture.js';
+import { assertChromiumVersion, minimumChromiumMajor, resolveChromium125Executable } from '../scripts/check-chromium-125.js';
 
 const TAB_ID = 1;
 
@@ -2750,8 +2751,9 @@ run('대화상자(confirm·alert·prompt)가 떠도 click과 스냅샷이 즉시
   }),
 );
 
-run('사이트 격리 iframe의 본문을 관찰하고 관찰한 버튼을 클릭한다 (#1293)', () =>
-  withExtensionController('/iframe-cross-host', async ({ page, extensionPage }) => {
+run('사이트 격리 iframe의 본문을 관찰하고 관찰한 버튼을 클릭한다 (#1293)', () => {
+  const executablePath = resolveChromium125Executable(process.env);
+  return withExtensionController('/iframe-cross-host', async ({ page, extensionPage }) => {
     const button = page.frameLocator('iframe').locator('#pay');
     await button.evaluate((el) => el.addEventListener('click', () => { el.textContent = '결제 완료'; }));
     await page.bringToFront();
@@ -2771,8 +2773,12 @@ run('사이트 격리 iframe의 본문을 관찰하고 관찰한 버튼을 클�
     assert.ok(result.sessionId, '교차 사이트 iframe의 버튼에 자식 세션이 없음');
     assert.equal(result.clicked?.ok, true, JSON.stringify(result.clicked));
     assert.equal(await button.textContent(), '결제 완료');
-  }, { args: ['--site-per-process'], executablePath: process.env.CHROMIUM_125_EXECUTABLE }),
-);
+  }, {
+    args: ['--site-per-process'],
+    executablePath,
+    expectedChromiumMajor: executablePath ? minimumChromiumMajor() : undefined,
+  });
+});
 
 run('교차 사이트 iframe의 alert를 dialog 액션으로 닫으면 부모 페이지 클릭을 이어갈 수 있다', () =>
   withExtensionController('/quiet', async ({ page, extensionPage }) => {
@@ -6913,6 +6919,11 @@ async function withExtensionController(initialPath, scenario, options = {}) {
         ...(options.args || []),
       ],
     });
+    if (options.expectedChromiumMajor) {
+      const version = context.browser()?.version || '';
+      assertChromiumVersion(version, options.expectedChromiumMajor);
+      console.log(`Chromium ${options.expectedChromiumMajor} 실행 브라우저 버전: ${version}`);
+    }
     const [page] = context.pages();
     await page.goto(base + initialPath);
     const [worker] = context.serviceWorkers();
