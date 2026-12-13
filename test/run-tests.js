@@ -11436,7 +11436,7 @@ async function testAgySessionLongLineScanIsLinear() {
   const chunk = 64 * 1024;
   const unit = 'x'.repeat(chunk);
   const feed = (bytes) => {
-    const session = new AgySession({ goal: 'scan' });
+    const session = new AgySession({ goal: 'scan', maxLineLength: 10 * 1024 * 1024 });
     const started = performance.now();
     for (let i = 0; i < bytes; i += chunk) session.onData(unit);
     return { session, ms: performance.now() - started };
@@ -11444,7 +11444,7 @@ async function testAgySessionLongLineScanIsLinear() {
   feed(2 * 1024 * 1024);
   const small = Math.min(feed(2 * 1024 * 1024).ms, feed(2 * 1024 * 1024).ms);
   const largeRun = feed(8 * 1024 * 1024);
-  assert.strictEqual(largeRun.session.parts.length, (8 * 1024 * 1024) / chunk);
+  assert.strictEqual(largeRun.session.lineReader.exceeded, false);
   assert.ok(
     largeRun.ms < small * 8 + 40,
     `long-line scan grew superlinearly: 2MB ${small.toFixed(1)}ms, 8MB ${largeRun.ms.toFixed(1)}ms`,
@@ -11453,23 +11453,17 @@ async function testAgySessionLongLineScanIsLinear() {
   const split = new AgySession({ goal: 'scan' });
   const waiting = split.waitForResult();
   split.onData('{"event":"result","result":{"status":"SUCCESS","response":"ok"}}\r');
-  assert.strictEqual(split.pendingCr, true);
   split.onData('\n');
   const event = await waiting;
   assert.strictEqual(event.result.response, 'ok');
-  assert.deepStrictEqual(split.parts, []);
-  assert.strictEqual(split.pendingCr, false);
 
   const bareCr = new AgySession({ goal: 'scan' });
   const bareLines = [];
   bareCr.consumeLine = (line) => bareLines.push(line);
   bareCr.onData('foo\r');
-  assert.strictEqual(bareCr.pendingCr, true);
-  assert.deepStrictEqual(bareCr.parts, ['foo']);
+  assert.deepStrictEqual(bareLines, []);
   bareCr.onData('bar\n');
   assert.deepStrictEqual(bareLines, ['foo\rbar']);
-  assert.deepStrictEqual(bareCr.parts, []);
-  assert.strictEqual(bareCr.pendingCr, false);
 
   const partial = new AgySession({ goal: 'scan' });
   const partialWait = partial.waitForResult();
