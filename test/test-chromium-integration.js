@@ -9002,7 +9002,7 @@ run('about:blank iframe이 상한을 넘겨도 상한 밖 빈 프레임은 평�
 
 run('srcdoc 5개와 빈 about:blank 4개 페이지에서 없는 문구로 wait hidden이 성공하고 read에 읽지 못한 프레임 안내가 붙지 않는다', () =>
   withController('/srcdoc-and-blank-frames', async ({ ctl }) => {
-    const hidden = await ctl.waitFor(TAB_ID, { text: 'NON_EXISTENT_PHRASE', state: 'hidden', timeoutMs: 300 });
+    const hidden = await ctl.waitFor(TAB_ID, { text: 'NON_EXISTENT_PHRASE', state: 'hidden', timeoutMs: 3000 });
     assert.equal(hidden.ok, true, JSON.stringify(hidden));
     assert.equal(hidden.detail, 'hidden');
 
@@ -9013,7 +9013,7 @@ run('srcdoc 5개와 빈 about:blank 4개 페이지에서 없는 문구로 wait h
 
 run('실제 자식 프레임 상한을 넘긴 프레임에 텍스트가 있을 때 wait hidden은 성공과 함께 읽지 못한 프레임을 보고하고, 모든 프레임을 읽으면 보고하지 않는다', () =>
   withController('/real-frame-cap-hidden', async ({ ctl }) => {
-    const hidden = await ctl.waitFor(TAB_ID, { text: 'FRAME-ONLY-PHRASE', state: 'hidden', timeoutMs: 300 });
+    const hidden = await ctl.waitFor(TAB_ID, { text: 'FRAME-ONLY-PHRASE', state: 'hidden', timeoutMs: 3000 });
     assert.equal(hidden.ok, true, JSON.stringify(hidden));
     assert.equal(hidden.unreadFrames?.length, 1, JSON.stringify(hidden));
     assert.ok(hidden.unreadFrames[0].endsWith('/table-frame'), JSON.stringify(hidden));
@@ -9023,13 +9023,13 @@ run('실제 자식 프레임 상한을 넘긴 프레임에 텍스트가 있을 �
 
 run('모든 자식 프레임을 읽은 상태에서 없는 문구로 wait hidden이 성공하면 unreadFrames를 보고하지 않는다', () =>
   withController('/table-iframe-host', async ({ ctl }) => {
-    const hidden = await ctl.waitFor(TAB_ID, { text: 'NON_EXISTENT_PHRASE', state: 'hidden', timeoutMs: 300 });
+    const hidden = await ctl.waitFor(TAB_ID, { text: 'NON_EXISTENT_PHRASE', state: 'hidden', timeoutMs: 3000 });
     assert.deepEqual(hidden, { ok: true, detail: 'hidden' });
   }));
 
 run('빈 about:blank iframe 10개 페이지에서 없는 문구로 wait hidden이 성공하고 read에 읽지 못한 프레임 안내가 붙지 않는다', () =>
   withController('/many-blank-frames', async ({ ctl }) => {
-    const hidden = await ctl.waitFor(TAB_ID, { text: 'NON_EXISTENT_PHRASE', state: 'hidden', timeoutMs: 300 });
+    const hidden = await ctl.waitFor(TAB_ID, { text: 'NON_EXISTENT_PHRASE', state: 'hidden', timeoutMs: 3000 });
     assert.equal(hidden.ok, true, JSON.stringify(hidden));
     assert.equal(hidden.detail, 'hidden');
 

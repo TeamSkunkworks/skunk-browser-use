@@ -352,7 +352,12 @@ function settleBeforeDeadline(task, deadline) {
   return Promise.race([
     Promise.resolve(task).then((value) => ({ completed: true, value })),
     new Promise((resolve) => {
-      timer = setTimeout(() => resolve({ completed: false }), Math.max(0, deadline - Date.now()));
+      const check = () => {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) resolve({ completed: false });
+        else timer = setTimeout(check, remaining);
+      };
+      check();
     }),
   ]).finally(() => clearTimeout(timer));
 }
