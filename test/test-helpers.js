@@ -53,7 +53,11 @@ async function acquireDirectoryLock(lockDir, { timeoutMs = 60000, staleMs = 1200
         if (ownerDead || stale) {
           const currentOwner = readLockOwner(ownerFile);
           if (!owner?.token || !currentOwner?.token || currentOwner.token === owner.token) {
-            fs.rmSync(lockDir, { recursive: true, force: true });
+            const staleDir = `${lockDir}.stale-${token}`;
+            try {
+              fs.renameSync(lockDir, staleDir);
+              fs.rmSync(staleDir, { recursive: true, force: true });
+            } catch {}
             continue;
           }
         }
@@ -94,8 +98,8 @@ export async function acquireWindowsPsLock(options = {}) {
   if (process.platform !== 'win32') return () => {};
   const lockDir = path.join(SYSTEM_TMPDIR, `agy-win-ps-test-lock-${WORKTREE_LOCK_KEY}`);
   return acquireDirectoryLock(lockDir, {
-    timeoutMs: 120000,
-    staleMs: 180000,
+    timeoutMs: 240000,
+    staleMs: 120000,
     heartbeatMs: 15000,
     ...options,
   });
@@ -106,8 +110,8 @@ export async function withSecretTokenLock(tokenFile, fn, options = {}) {
   const lockKey = createHash('sha256').update(normalized).digest('hex').slice(0, 16);
   const lockDir = path.join(SYSTEM_TMPDIR, `agy-secret-token-lock-${lockKey}`);
   const release = await acquireDirectoryLock(lockDir, {
-    timeoutMs: 60000,
-    staleMs: 120000,
+    timeoutMs: 120000,
+    staleMs: 60000,
     heartbeatMs: 10000,
     ...options,
   });

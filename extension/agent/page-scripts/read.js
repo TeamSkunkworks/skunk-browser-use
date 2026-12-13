@@ -311,7 +311,7 @@ export function buildReadTextScript(ref, storedSecretValues = []) {
         const isTableCell = shown && style.display === 'table-cell';
         const block = shown && !isTableCell && !['inline', 'contents', 'inline-block'].includes(style.display);
         const content = Array.from(visibleChildNodesOf(node), (child) => shadowAwareText(child, shown)).join('');
-        if (isTableCell) return content + (node.nextElementSibling ? '\\t' : '');
+        if (isTableCell) return content.replace(/\\s+/g, ' ').trim() + (node.nextElementSibling ? '\\t' : '');
         return (block ? '\\n' : '') + content + (block ? '\\n' : '');
       }
       function selectText(selectEl, keepRaw = false) {
@@ -340,7 +340,7 @@ export function buildReadTextScript(ref, storedSecretValues = []) {
         : nativeFieldValue
           ? (el.value == null ? '' : el.value)
           : (needsTraversal
-            ? shadowAwareText(el).split('\\n').map((line) => line.replace(/[^\\S\\t]+/g, ' ').trim()).filter(Boolean).join('\\n')
+            ? shadowAwareText(el).split('\\n').map((line) => line.replace(/[^\\S\\t]+/g, ' ').replace(/^ +| +$/g, '')).filter((line) => line.trim().length > 0).join('\\n')
             : (el.innerText || el.textContent || '')));
       if (sensitive) {
         return { ok: true, text: text ? ('(filled, ' + text.length + ' chars)') : '', source: 'ref ${cleanRef}', generatedMask: true, fieldValue: fieldValue };
