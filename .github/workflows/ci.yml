@@ -47,10 +47,9 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
-          cache: 'npm'
 
       - name: Install dependencies
-        run: npm ci
+        run: npm ci --prefer-offline --no-audit --no-fund
 
       - name: Audit production dependencies
         run: npm audit --omit=dev
@@ -59,12 +58,12 @@ jobs:
         continue-on-error: true
         run: npm audit
 
-      - name: Lint JavaScript
-        run: npm run lint
-
-      - name: Verify lint suppressions are not stale
+      - name: Lint JavaScript and verify suppressions
+        env:
+          REPO_ID: ${{ github.repository_id }}
         run: |
-          npx eslint --prune-suppressions bridge extension scripts test
+          mkdir -p "$HOME/.cache"
+          npm run lint -- --prune-suppressions --cache --cache-location "$HOME/.cache/eslint-${REPO_ID}" --cache-strategy content
           git diff --exit-code eslint-suppressions.json
 
       - name: Verify lint regression
@@ -74,6 +73,7 @@ jobs:
         run: node scripts/check-test-registry.js
 
   test:
+    needs: lint
     runs-on: free-tier-amd-2
     timeout-minutes: 60
     strategy:
@@ -91,36 +91,61 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ matrix.node-version }}
-          cache: 'npm'
 
       - name: Install dependencies
-        run: npm ci
+        run: npm ci --prefer-offline --no-audit --no-fund
 
-      - name: Get Playwright version
+      - name: Prepare Playwright Chromium
         id: playwright
-        run: node -p "'version=' + require('playwright/package.json').version" >> "$GITHUB_OUTPUT"
-
-      - name: Restore Playwright Chromium cache
-        id: playwright-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-chromium-${{ runner.os }}-${{ steps.playwright.outputs.version }}
+        run: |
+          node --input-type=commonjs - <<'EOF'
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const { chromium } = require('playwright');
+          const pwPkg = require.resolve('playwright/package.json');
+          const version = require(pwPkg).version;
+          const exe = chromium.executablePath();
+          const chromDir = path.dirname(path.dirname(exe));
+          const cacheDir = path.dirname(chromDir);
+          let ready = false;
+          try {
+            const coreDir = path.dirname(require.resolve('playwright-core/package.json', { paths: [path.dirname(pwPkg)] }));
+            const browsers = JSON.parse(fs.readFileSync(path.join(coreDir, 'browsers.json'), 'utf8')).browsers;
+            const shellRev = browsers.find((b) => b.name === 'chromium-headless-shell')?.revision;
+            ready = fs.existsSync(exe)
+              && fs.existsSync(path.join(chromDir, 'INSTALLATION_COMPLETE'))
+              && Boolean(shellRev)
+              && fs.existsSync(path.join(cacheDir, 'chromium_headless_shell-' + shellRev, 'INSTALLATION_COMPLETE'));
+          } catch {}
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `version=${version}\nchrome-path=${exe}\nready=${ready}\n`);
+          EOF
 
       - name: Install Playwright system dependencies
-        run: sudo env "PATH=$PATH" npx playwright install-deps chromium
+        env:
+          PLAYWRIGHT_VERSION: ${{ steps.playwright.outputs.version }}
+        run: |
+          mkdir -p "$HOME/.cache"
+          STAMP="$HOME/.cache/playwright-chromium-deps-${PLAYWRIGHT_VERSION}"
+          if [ ! -f "$STAMP" ] || ! command -v xvfb-run >/dev/null 2>&1; then
+            if ! node ./node_modules/playwright/cli.js install-deps --dry-run chromium; then
+              sudo env "PATH=$PATH" node ./node_modules/playwright/cli.js install-deps chromium
+            fi
+            touch "$STAMP"
+          fi
 
       - name: Install Playwright Chromium
-        if: steps.playwright-cache.outputs.cache-hit != 'true'
-        run: npx playwright install chromium
+        if: steps.playwright.outputs.ready != 'true'
+        run: node ./node_modules/playwright/cli.js install chromium
 
       - name: Run tests
         id: unit-tests
         continue-on-error: true
+        env:
+          CHROME_PATH: ${{ steps.playwright.outputs.chrome-path }}
         run: |
           set -o pipefail
           mkdir -p "${{ runner.temp }}/test-logs"
-          CHROME_PATH="$(node -p "require('playwright').chromium.executablePath()")" npm test 2>&1 | tee "${{ runner.temp }}/test-logs/unit-tests.log"
+          npm test 2>&1 | tee "${{ runner.temp }}/test-logs/unit-tests.log"
 
       - name: Run Chromium integration tests
         id: chromium-tests
@@ -160,35 +185,47 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
-          cache: 'npm'
 
       - name: Install dependencies
-        run: npm ci
+        run: npm ci --prefer-offline --no-audit --no-fund
 
-      - name: Get Playwright version
+      - name: Prepare Playwright Chromium
         id: playwright
         run: |
-          node -p "'version=' + require('playwright/package.json').version" >> $env:GITHUB_OUTPUT
-          "cache-path=$(Join-Path $env:LOCALAPPDATA 'ms-playwright')" >> $env:GITHUB_OUTPUT
-
-      - name: Restore Playwright Chromium cache
-        id: playwright-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ steps.playwright.outputs.cache-path }}
-          key: playwright-chromium-${{ runner.os }}-${{ steps.playwright.outputs.version }}
+          @'
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const { chromium } = require('playwright');
+          const pwPkg = require.resolve('playwright/package.json');
+          const exe = chromium.executablePath();
+          const chromDir = path.dirname(path.dirname(exe));
+          const cacheDir = path.dirname(chromDir);
+          let ready = false;
+          try {
+            const coreDir = path.dirname(require.resolve('playwright-core/package.json', { paths: [path.dirname(pwPkg)] }));
+            const browsers = JSON.parse(fs.readFileSync(path.join(coreDir, 'browsers.json'), 'utf8')).browsers;
+            const shellRev = browsers.find((b) => b.name === 'chromium-headless-shell')?.revision;
+            ready = fs.existsSync(exe)
+              && fs.existsSync(path.join(chromDir, 'INSTALLATION_COMPLETE'))
+              && Boolean(shellRev)
+              && fs.existsSync(path.join(cacheDir, 'chromium_headless_shell-' + shellRev, 'INSTALLATION_COMPLETE'));
+          } catch {}
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `chrome-path=${exe}\nready=${ready}\n`);
+          '@ | node --input-type=commonjs -
+          exit $LASTEXITCODE
 
       - name: Install Playwright Chromium
-        if: steps.playwright-cache.outputs.cache-hit != 'true'
-        run: npx playwright install chromium
+        if: steps.playwright.outputs.ready != 'true'
+        run: node ./node_modules/playwright/cli.js install chromium
 
       - name: Run tests
         id: unit-tests
         continue-on-error: true
+        env:
+          CHROME_PATH: ${{ steps.playwright.outputs.chrome-path }}
         run: |
           $logDir = Join-Path $env:RUNNER_TEMP 'test-logs'
           New-Item -ItemType Directory -Force -Path $logDir | Out-Null
-          $env:CHROME_PATH = node -p "require('playwright').chromium.executablePath()"
           npm test 2>&1 | Tee-Object -FilePath (Join-Path $logDir 'unit-tests.log')
           exit $LASTEXITCODE
 
