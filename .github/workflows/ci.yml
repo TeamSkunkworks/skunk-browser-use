@@ -219,7 +219,8 @@ jobs:
         run: |
           $logDir = Join-Path $env:RUNNER_TEMP 'test-logs'
           New-Item -ItemType Directory -Force -Path $logDir | Out-Null
-          npm test 2>&1 | Tee-Object -FilePath (Join-Path $logDir 'unit-tests.log')
+          $testArgs = (Get-Content package.json -Raw | ConvertFrom-Json).scripts.test -split ' ' | Where-Object { $_ -ne 'node' -and $_ -notlike '--test-concurrency=*' }
+          node --test-concurrency=1 @testArgs 2>&1 | Tee-Object -FilePath (Join-Path $logDir 'unit-tests.log')
           exit $LASTEXITCODE
 
       - name: Run Chromium integration tests
@@ -228,7 +229,8 @@ jobs:
         run: |
           $logDir = Join-Path $env:RUNNER_TEMP 'test-logs'
           New-Item -ItemType Directory -Force -Path $logDir | Out-Null
-          npm run test:chromium 2>&1 | Tee-Object -FilePath (Join-Path $logDir 'chromium-tests.log')
+          $testArgs = (Get-Content package.json -Raw | ConvertFrom-Json).scripts.'test:chromium' -split ' ' | Where-Object { $_ -ne 'node' -and $_ -notlike '--test-concurrency=*' }
+          node --test-concurrency=1 @testArgs 2>&1 | Tee-Object -FilePath (Join-Path $logDir 'chromium-tests.log')
           exit $LASTEXITCODE
 
       - name: Verify test suites
