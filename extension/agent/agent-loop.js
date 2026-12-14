@@ -29,10 +29,12 @@ import { SITE_NOTES_KEY, normalizeSiteNotes, siteNoteForUrl } from '../site-note
 import { mcpGoalActionError, mcpGoalHostAllowed, mcpGoalSourceAllowed, normalizeMcpAllowedHosts } from '../mcp-policy.js';
 import { LIMIT_OUTCOME } from './limit-outcomes.js';
 import { normalizeResultSchema, parseResultJson, validateResultAgainstSchema, validateStructuredAnswer } from './result-schema.js';
+import { applyUnchangedStallStep, extractDoneAnswer, invalidUrlReason, isScheduledRiskAllowed, MISSING_TAB, nextRepeatState, normalizeUrl, pageControlFailureReason, PAGE_UNCONTROLLABLE, PAGE_UNREADABLE } from './agent-loop-utils.js';
 const MCP_POINT_ACTIONS = new Set(['click', 'click_at', 'double_click', 'right_click', 'drag', 'hover']);
 const MCP_CLICK_ACTIONS = new Set(['click', 'click_at', 'double_click', 'right_click']);
 
 export { pageSignature, stallSignature };
+export { describeRunResult, isScheduledRiskAllowed, nextRepeatState, normalizeUrl, pageControlFailureReason, PAGE_UNCONTROLLABLE, PAGE_UNREADABLE } from './agent-loop-utils.js';
 
 class RunTimeLimitError extends Error {
   constructor() {
@@ -51,15 +53,6 @@ const STABLE_DOCUMENT_POLLS = 10;
 
 const READ_ONLY_SCOPE_ERROR = '읽기 전용 범위에서는 이 동작을 실행할 수 없습니다.';
 const READ_RESULT_ACTIONS = new Set(['read', 'extract_table', 'get_read_result']);
-
-const SCHEDULED_ALLOWED_RISK_KINDS = new Set([
-  'new_origin', 'history_navigation', 'javascript', 'site_tool', 'drag',
-  'dialog', 'press_key', 'press_enter', 'upload', 'close_tab',
-]);
-
-export function isScheduledRiskAllowed(kind) {
-  return SCHEDULED_ALLOWED_RISK_KINDS.has(kind);
-}
 
 const CHANGED_POINT_SKIP = Object.freeze({
   skipReason: '실행 직전에 클릭 대상을 다시 확인하지 못했거나 대상이 바뀌어 이번 동작을 실행하지 않았습니다. 이 동작을 다시 시도하지 말고 새 스냅샷에서 대상을 다시 확인하세요.',
@@ -181,25 +174,6 @@ async function createRiskyActionApproval(action, tabId, targetUrl, vault) {
   return null;
 }
 
-const STALL_EXEMPT = new Set([
-  'scroll',
-  'hover',
-  'list_tabs',
-  'read_console',
-  'read_network',
-  'snapshot',
-  'find',
-  'read',
-  'extract_table',
-  'wait',
-  'find_search',
-  'list_tools',
-  'get_read_result',
-  'read_file',
-  'list_dir',
-  'system_info',
-]);
-
 const READ_ONLY_ACTIONS = new Set([
   'find',
   'find_search',
@@ -247,8 +221,6 @@ const BATCH_TYPING_QUIET_MS = 50;
 const MAX_CONSECUTIVE_BLOCKED_ACTIONS = 3;
 const NO_OWNED_TAB_REASON = '예약 실행이 소유한 대체 탭이 없어 작업을 중단했습니다.';
 
-export const PAGE_UNCONTROLLABLE = '이 페이지에서는 조작할 수 없습니다';
-export const PAGE_UNREADABLE = '페이지를 읽지 못했습니다';
 export const FAILURE_REASON_CAP = 300;
 
 const SAFE_RUN_STATUS = Object.freeze({ running: 'running', thinking: 'running', pausing: 'running', paused: 'paused', done: 'completed', error: 'error' });
@@ -258,10 +230,6 @@ function capFailureText(text) {
   if (value.length <= FAILURE_REASON_CAP) return value;
   return clipText(value, FAILURE_REASON_CAP);
 }
-
-const UNCONTROLLABLE_URL = /^(?:chrome(?:-untrusted|-extension|-error)?|edge|devtools|view-source|brave|opera|vivaldi):/i;
-const DEBUGGER_DENIED = /cannot access (?:a |an )?[\w-]+:\/\/|cannot attach to this target|cannot access contents of (?:the )?(?:url|page)|extensions gallery cannot be scripted/i;
-const MISSING_TAB = /찾을 수 없습니다|Tab not found|No tab/i;
 
 const OBSERVE_RECOVERY_ACTIONS = new Set(['history', 'switch_tab', 'list_tabs', 'navigate', 'new_tab', 'close_tab']);
 const UNCONTROLLABLE_NOTE = 'This page cannot be controlled. Leave it with history { go: "back" }, switch_tab, list_tabs, navigate, new_tab, close_tab, or done. Do not click, type, or snapshot.';
@@ -348,15 +316,6 @@ function failureDetail(outcome) {
   return undefined;
 }
 
-export function pageControlFailureReason(url, error) {
-  const message = String(error?.message || error || '');
-  if (MISSING_TAB.test(message)) return message;
-  if (UNCONTROLLABLE_URL.test(String(url || '').trim()) || DEBUGGER_DENIED.test(message)) {
-    return PAGE_UNCONTROLLABLE;
-  }
-  return PAGE_UNREADABLE;
-}
-
 function observeControlNote(reason, mcpAllowedHosts) {
   if (mcpAllowedHosts && (reason === PAGE_UNCONTROLLABLE || reason === PAGE_UNREADABLE)) {
     return mcpAllowedHosts.length
@@ -373,63 +332,6 @@ function resultCallKey(action) {
   if (actionType === 'javascript') return JSON.stringify(action.code || action.script || action.text || '');
   if (actionType === 'call_tool') return JSON.stringify([action.tool || action.text || '', action.args ?? null]);
   return JSON.stringify([action.command ?? null, action.cwd ?? null]);
-}
-
-function applyUnchangedStallStep({ exactChanged, actionKey, unchangedStreak, seenActionKeys }) {
-  const seen = Array.isArray(seenActionKeys) ? seenActionKeys : [];
-  const revisited = seen.includes(actionKey);
-  if (exactChanged && seen.length > 0 && !revisited) {
-    return {
-      unchangedStreak: 1,
-      seenActionKeys: [...seen, actionKey],
-      resetStreak: true,
-    };
-  }
-  return {
-    unchangedStreak: unchangedStreak + 1,
-    seenActionKeys: revisited ? seen : [...seen, actionKey],
-    resetStreak: false,
-  };
-}
-
-export function nextRepeatState(state, signature, exactSignature = signature) {
-  const previousSignature = state?.previousSignature || '';
-  const previousExactSignature = state?.previousExactSignature || previousSignature;
-  const lastActionType = state?.lastActionType || '';
-  const lastActionRef = state?.lastActionRef || '';
-  const lastActionYielded = Boolean(state?.lastActionYielded);
-  const actionKey = `${lastActionType} ${lastActionRef}`;
-  const exactChanged = Boolean(previousExactSignature && exactSignature !== previousExactSignature);
-  let streakAction = state?.streakAction || '';
-  let unchangedStreak = state?.unchangedStreak || 0;
-  let seenActionKeys = Array.isArray(state?.seenActionKeys) ? state.seenActionKeys : [];
-  let repeatNote = '';
-  if (previousSignature && signature === previousSignature && lastActionType && !STALL_EXEMPT.has(lastActionType) && !lastActionYielded) {
-    const step = applyUnchangedStallStep({ exactChanged, actionKey, unchangedStreak, seenActionKeys });
-    streakAction = step.resetStreak || unchangedStreak === 0 || streakAction === actionKey ? actionKey : '';
-    unchangedStreak = step.unchangedStreak;
-    seenActionKeys = step.seenActionKeys;
-    if (unchangedStreak >= 2) {
-      const ref = lastActionRef ? ` ref ${lastActionRef}` : '';
-      repeatNote = streakAction
-        ? `The last action (${lastActionType}${ref}) did not change the page. It was repeated ${unchangedStreak} times. Choose a different action such as scroll, find, click_at, another ref, or done.`
-        : `The last ${unchangedStreak} actions did not change the page. Choose a different action such as scroll, find, click_at, another ref, or done.`;
-    }
-  } else if (!previousSignature || signature !== previousSignature) {
-    unchangedStreak = 0;
-    streakAction = '';
-    seenActionKeys = [];
-  }
-  return {
-    previousSignature: signature,
-    previousExactSignature: exactSignature,
-    lastActionType,
-    lastActionRef,
-    streakAction,
-    seenActionKeys,
-    unchangedStreak,
-    repeatNote,
-  };
 }
 
 function urlsEqualIgnoreHash(a, b) {
@@ -551,58 +453,6 @@ function sameActivation(expected, current) {
     && expected.every((value, index) => value === current[index]));
 }
 
-function doneObjectText(value) {
-  try {
-    return JSON.stringify(value) || '';
-  } catch {
-    return '';
-  }
-}
-
-function extractDoneAnswer(action, resultSchema) {
-  const candidates = [action?.message, action?.answer, action?.text, action?.result];
-  if (!resultSchema) {
-    const text = candidates.find((raw) => typeof raw === 'string' && raw.trim());
-    if (text) return text.trim();
-    const object = candidates.find((raw) => raw !== null && typeof raw === 'object');
-    return object ? doneObjectText(object) : '';
-  }
-  for (const raw of candidates) {
-    if (typeof raw === 'string' && raw.trim()) return raw.trim();
-    if (raw !== null && typeof raw === 'object') {
-      const text = doneObjectText(raw);
-      if (text) return text;
-    }
-  }
-  return '';
-}
-
-function runResultText(value, fallback) {
-  if (typeof value === 'string' && value) return value;
-  if (value !== null && typeof value === 'object') return doneObjectText(value) || fallback;
-  return fallback;
-}
-
-export function describeRunResult(result) {
-  const metrics = result?.metrics || null;
-  if (result?.success) {
-    return {
-      ok: true,
-      outcome: 'done',
-      text: runResultText(result.message, '목표를 성공적으로 완수했습니다.'),
-      ...(result.notice ? { notice: result.notice } : {}),
-      ...(result.structured !== undefined ? { structured: result.structured } : {}),
-      metrics,
-    };
-  }
-  return {
-    ok: false,
-    outcome: result?.outcome || 'error',
-    text: runResultText(result?.reason, '작업이 중단되었습니다.'),
-    metrics,
-  };
-}
-
 function continuationGoal(goal) {
   return `${goal}\n\n직전 실행이 한도에 도달해 중단됐습니다. 진행 내역이 있으면 Recent step results를 참고해 이어서 목표를 끝까지 완료하세요. 이전 실행에서 본 ref는 무효이니 현재 관찰의 ref만 사용하세요.`;
 }
@@ -615,86 +465,6 @@ function historyRetryGoal(goal, step) {
 function isTypingAction(action) {
   const actionType = action?.action?.toLowerCase();
   return actionType === 'form_input' || (actionType === 'type' && !action.press_enter);
-}
-
-const ALLOWED_SCHEMES = new Set(['http:', 'https:', 'chrome:', 'about:', 'file:']);
-
-function invalidUrlReason(rawUrl) {
-  const match = typeof rawUrl === 'string' && rawUrl.trim().match(/^([a-zA-Z][a-zA-Z0-9+.-]*):(.*)$/);
-  const scheme = match && match[1].toLowerCase() + ':';
-  return scheme && !/^\d+(?:[\/?#]|$)/.test(match[2]) && !ALLOWED_SCHEMES.has(scheme)
-    ? `url scheme ${scheme} is not allowed`
-    : 'bad_url';
-}
-
-function isLoopback(host) {
-  const h = host.toLowerCase().replace(/^\[|\]$/g, '');
-  return h === 'localhost' || h === '127.0.0.1' || h === '::1' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h);
-}
-
-function hasValidHost(hostname, { allowSingleLabel = false } = {}) {
-  if (!hostname) return false;
-  if (isLoopback(hostname)) return true;
-  if (/^(\d{1,3}\.){3}\d{1,3}$/.test(hostname)) {
-    const parts = hostname.split('.').map(Number);
-    return parts.every((p) => p >= 0 && p <= 255);
-  }
-  if (hostname.startsWith('[') && hostname.endsWith(']')) {
-    return true;
-  }
-  if (hostname.includes('.')) {
-    return !hostname.startsWith('.') && !hostname.endsWith('.') && !hostname.includes('..');
-  }
-  return Boolean(allowSingleLabel && /^[a-zA-Z0-9](?:[a-zA-Z0-9_-]*[a-zA-Z0-9])?$/.test(hostname));
-}
-
-export function normalizeUrl(rawUrl) {
-  if (typeof rawUrl !== 'string') return null;
-  const trimmed = rawUrl.trim();
-  if (!trimmed) return null;
-
-  let target = trimmed;
-  let hasExplicitHttp = false;
-  if (target.startsWith('//')) {
-    if (target.startsWith('///')) return null;
-    let realHost;
-    try {
-      realHost = new URL(`https:${target}`).hostname;
-    } catch {
-      return null;
-    }
-    if (!realHost) return null;
-    target = (isLoopback(realHost) ? 'http:' : 'https:') + target;
-  } else {
-    const schemeMatch = target.match(/^([a-zA-Z][a-zA-Z0-9+.-]*):(.*)$/);
-    if (schemeMatch && !/^\d+(?:[\/?#]|$)/.test(schemeMatch[2])) {
-      const scheme = schemeMatch[1].toLowerCase() + ':';
-      if (!ALLOWED_SCHEMES.has(scheme)) return null;
-      if (scheme === 'http:' || scheme === 'https:') {
-        hasExplicitHttp = true;
-      }
-    } else {
-      if (/^[\\\/#?]/.test(target)) return null;
-
-      const hostPart = target.startsWith('[')
-        ? (target.slice(0, target.indexOf(']') + 1) || '')
-        : target.split(/[:\/?#\\]/)[0];
-      if (!hostPart) return null;
-
-      target = (isLoopback(hostPart) ? 'http://' : 'https://') + target;
-    }
-  }
-
-  try {
-    const parsed = new URL(target);
-    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-      if (parsed.username || parsed.password) return null;
-      if (!hasValidHost(parsed.hostname, { allowSingleLabel: hasExplicitHttp })) return null;
-    }
-    return parsed.href;
-  } catch {
-    return null;
-  }
 }
 
 export class AgentLoop {

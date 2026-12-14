@@ -1,0 +1,234 @@
+export function isAbsolutePath(file) {
+  const value = normalizeUploadPath(file);
+  return /^[A-Za-z]:[\\/]/.test(value) || value.startsWith('\\\\') || value.startsWith('/');
+}
+
+export function normalizeUploadPath(file) {
+  const value = String(file || '').trim();
+  const quote = value[0];
+  return value.length >= 2 && (quote === '"' || quote === "'") && value.endsWith(quote)
+    ? value.slice(1, -1)
+    : value;
+}
+
+const UPLOAD_MIME_BY_EXTENSION = {
+  pdf: ['application/pdf'],
+  txt: ['text/plain'],
+  csv: ['text/csv', 'application/vnd.ms-excel'],
+  html: ['text/html'],
+  htm: ['text/html'],
+  css: ['text/css'],
+  js: ['text/javascript'],
+  json: ['application/json'],
+  xml: ['application/xml'],
+  zip: ['application/zip'],
+  doc: ['application/msword'],
+  docx: ['application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
+  xls: ['application/vnd.ms-excel'],
+  xlsx: ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
+  ppt: ['application/vnd.ms-powerpoint'],
+  pptx: ['application/vnd.openxmlformats-officedocument.presentationml.presentation'],
+  png: ['image/png'],
+  jpg: ['image/jpeg'],
+  jpeg: ['image/jpeg'],
+  gif: ['image/gif'],
+  webp: ['image/webp'],
+  bmp: ['image/bmp'],
+  svg: ['image/svg+xml'],
+  mp3: ['audio/mpeg'],
+  wav: ['audio/wav'],
+  ogg: ['audio/ogg', 'video/ogg', 'application/ogg'],
+  mp4: ['video/mp4', 'audio/mp4', 'application/mp4'],
+  webm: ['video/webm', 'audio/webm'],
+  mov: ['video/quicktime'],
+};
+
+export function uploadAcceptTokens(accept) {
+  return String(accept || '')
+    .split(',')
+    .map((token) => token.trim().toLowerCase())
+    .filter((token) => /^\.[^\s/]+$/.test(token) || /^[^\s/*]+\/(\*|[^\s/*]+)$/.test(token) || token === '*/*');
+}
+
+export function findUploadAcceptMismatch(files, accept) {
+  const tokens = uploadAcceptTokens(accept);
+  if (!tokens.length || tokens.includes('*/*')) return '';
+  for (const rawFile of files) {
+    const file = normalizeUploadPath(rawFile);
+    const name = (file.split(/[\\/]/).pop() || '').toLowerCase();
+    const dot = name.lastIndexOf('.');
+    const ext = dot > 0 ? name.slice(dot + 1) : '';
+    const mimes = Object.hasOwn(UPLOAD_MIME_BY_EXTENSION, ext) ? UPLOAD_MIME_BY_EXTENSION[ext] : undefined;
+    let matched = false;
+    let undecidable = false;
+    for (const token of tokens) {
+      if (token.startsWith('.')) {
+        if (name.endsWith(token)) matched = true;
+      } else if (token.endsWith('/*')) {
+        if (!mimes) undecidable = true;
+        else if (mimes.some((mime) => mime.startsWith(token.slice(0, -1)))) matched = true;
+      } else if (token.includes('/')) {
+        if (!mimes) undecidable = true;
+        else if (mimes.includes(token)) matched = true;
+      }
+    }
+    if (!matched && !undecidable) return file;
+  }
+  return '';
+}
+
+function normalizePathForCheck(p) {
+  return String(p || '').replace(/\\/g, '/').toLowerCase().trim();
+}
+
+const PATH_WORD_CHAR = /[\p{L}\p{N}_~@%+\-]/u;
+const KOREAN_PARTICLE_AT_START = /^(?:으로는|에서는|에게는|한테는|부터는|까지는|하고|이나|이랑|에는|로는|만을|라도|으로|에서|에게|한테|부터|까지|처럼|보다|랑|나|를|을|은|는|이|가|와|과|도|로|에|의|만)(?=[\s.,;:!?)\]"'”’]|$)/u;
+const PATH_SENTENCE_END_AFTER_DOTS = /^\.+(?:\s|$|[)\]"'”’,;:!?])/;
+
+function pathContinuesBefore(text, index) {
+  const ch = text[index - 1];
+  if (!ch) return false;
+  if (ch === '/' || ch === '.') return true;
+  if (ch === ':') return /(?:^|[^a-z0-9])[a-z]:$/.test(text.slice(0, index));
+  return PATH_WORD_CHAR.test(ch);
+}
+
+function pathContinuesAfter(text, index) {
+  if (index >= text.length) return false;
+  const ch = text[index];
+  if (ch === '/') return true;
+  if (ch === '.') return !PATH_SENTENCE_END_AFTER_DOTS.test(text.slice(index));
+  if (!PATH_WORD_CHAR.test(ch)) return false;
+  return !KOREAN_PARTICLE_AT_START.test(text.slice(index));
+}
+
+function contextMentionsPath(normContext, normFile) {
+  let from = 0;
+  while (from < normContext.length) {
+    const index = normContext.indexOf(normFile, from);
+    if (index < 0) return false;
+    if (!pathContinuesBefore(normContext, index) && !pathContinuesAfter(normContext, index + normFile.length)) return true;
+    from = index + 1;
+  }
+  return false;
+}
+
+export function isUploadPathAllowed(filePath, { allowedContext = '' } = {}) {
+  const normFile = normalizePathForCheck(normalizeUploadPath(filePath));
+  if (!normFile) return false;
+  if (allowedContext) {
+    const normContext = normalizePathForCheck(allowedContext);
+    if (contextMentionsPath(normContext, normFile)) return true;
+  }
+  return false;
+}
+
+export function storedSecretScrubber(secretEntries, boundShortValues = true, digitRunShort = false) {
+  if (!Array.isArray(secretEntries) || !secretEntries.length) return (text) => text;
+  const values = new Set(
+    secretEntries
+      .map((entry) => (typeof entry === 'string' ? entry : entry?.value))
+      .filter((val) => typeof val === 'string' && val.length > 0),
+  );
+  if (!values.size) return (text) => text;
+  const maskPrefix = /^\(filled, \d+ chars\)/;
+  const escape = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const wordChar = (char) => Boolean(char) && /[\p{L}\p{M}\p{N}_]/u.test(char);
+  const tokenSecrets = [];
+  const alternatives = [];
+  const fieldLiterals = [];
+  for (const value of [...values].sort((a, b) => b.length - a.length)) {
+    const literal = escape(value);
+    if (boundShortValues && maskPrefix.test(value)) {
+      tokenSecrets.push(literal);
+      continue;
+    }
+    fieldLiterals.push(literal);
+    if (!boundShortValues || value.length >= 8) {
+      alternatives.push(literal);
+      continue;
+    }
+    if (digitRunShort && /^\p{Nd}+$/u.test(value)) {
+      alternatives.push(`(?<!\\p{Nd})${literal}(?!\\p{Nd})`);
+      continue;
+    }
+    const chars = [...value];
+    const left = wordChar(chars[0]) ? '(?<![\\p{L}\\p{M}\\p{N}_])' : '';
+    const right = wordChar(chars.at(-1)) ? '(?![\\p{L}\\p{M}\\p{N}_])' : '';
+    alternatives.push(`${left}${literal}${right}`);
+  }
+  const maskGroup = boundShortValues ? [`(${maskPrefix.source.slice(1)})`] : [];
+  const pattern = new RegExp([...tokenSecrets, ...maskGroup, ...alternatives].join('|'), 'gu');
+  const fieldPattern = new RegExp([...tokenSecrets, ...maskGroup, ...fieldLiterals].join('|'), 'gu');
+  const hasStoredValue = (text, minLength = 1) => {
+    for (const value of values) {
+      if (value.length >= minLength && text.includes(value)) return true;
+    }
+    return false;
+  };
+  const hiddenMask = boundShortValues && hasStoredValue('•••') ? '' : '•••';
+  const apply = (active) => (text, { generatedMask = false } = {}) => typeof text === 'string'
+    ? text.replace(active, (match, existingMask) => {
+      if (boundShortValues && existingMask) return hasStoredValue(match, generatedMask && match === text ? 2 : 1) ? hiddenMask : match;
+      let length = String(match.length);
+      while (boundShortValues && values.has(`(filled, ${length} chars)`)) length = `0${length}`;
+      const mask = `(filled, ${length} chars)`;
+      return boundShortValues && hasStoredValue(mask) ? hiddenMask : mask;
+    })
+    : text;
+  const scrubBounded = apply(pattern);
+  const scrubField = apply(fieldPattern);
+  return (text, options = {}) => (options.fieldValue ? scrubField : scrubBounded)(text, options);
+}
+
+export function scrubSecretText(text, secretEntries = [], options = {}) {
+  return storedSecretScrubber(secretEntries, true, true)(text, options);
+}
+
+export function scrubSnapshotOutput(snapshot, secretEntries = [], isolated = false) {
+  if (!snapshot || typeof snapshot !== 'object' || !Array.isArray(secretEntries) || !secretEntries.length) return snapshot;
+  const scrub = storedSecretScrubber(secretEntries);
+  const scrubContext = (context) => {
+    if (typeof context === 'string') return scrub(context);
+    if (context && typeof context === 'object' && typeof context.text === 'string') {
+      const scrubbed = { ...context, text: scrub(context.text) };
+      for (const key of ['head', 'tail', 'idText']) {
+        if (typeof context[key] === 'string' && scrub(context[key]) !== context[key]) delete scrubbed[key];
+      }
+      return scrubbed;
+    }
+    return context;
+  };
+  const interactiveElements = Array.isArray(snapshot.interactiveElements)
+    ? snapshot.interactiveElements.map((item) => {
+      if (!item || typeof item !== 'object') return item;
+      const isolatedField = isolated && (item.tag === 'input' || item.tag === 'textarea');
+      const editableField = item.tag === 'input'
+        || item.tag === 'textarea'
+        || item.role === 'textbox'
+        || item.role === 'searchbox';
+      const { isSecret, isPassword, isPayment, isIdentity } = item.flags || {};
+      const generatedMask = isolatedField && Boolean(isSecret || isPassword || isPayment || isIdentity);
+      const scrubField = (text, asValue) => scrub(text, { generatedMask, fieldValue: asValue });
+      return {
+        ...item,
+        ...(typeof item.text === 'string' ? { text: scrubField(item.text, editableField) } : {}),
+        ...(typeof item.value === 'string' ? { value: scrubField(item.value, true) } : {}),
+        ...(typeof item.ariaLabel === 'string' ? { ariaLabel: scrub(item.ariaLabel) } : {}),
+        ...(typeof item.placeholder === 'string' ? { placeholder: scrub(item.placeholder) } : {}),
+        ...(typeof item.title === 'string' ? { title: scrub(item.title) } : {}),
+        ...(typeof item.alt === 'string' ? { alt: scrub(item.alt) } : {}),
+        ...(typeof item.iconAlt === 'string' ? { iconAlt: scrub(item.iconAlt) } : {}),
+        ...(item.context !== undefined ? { context: scrubContext(item.context) } : {}),
+        ...(Array.isArray(item.options) ? { options: item.options.map((opt) => (typeof opt === 'string' ? scrub(opt) : opt)) } : {}),
+      };
+    })
+    : snapshot.interactiveElements;
+  return {
+    ...snapshot,
+    ...(typeof snapshot.title === 'string' ? { title: scrub(snapshot.title) } : {}),
+    ...(typeof snapshot.visibleText === 'string' ? { visibleText: scrub(snapshot.visibleText) } : {}),
+    ...(typeof snapshot.overflowNote === 'string' ? { overflowNote: scrub(snapshot.overflowNote) } : {}),
+    interactiveElements,
+  };
+}
