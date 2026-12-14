@@ -2716,6 +2716,22 @@ run('read(ref)는 행 없는 table-cell 사이의 숨김 형제와 display:conte
   }),
 );
 
+run('read(ref)는 명시적 table-row 안의 display:contents 래퍼 아래 table-cell도 같은 행으로 읽는다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent('<div id="report" role="button" aria-label="표 읽기" tabindex="0"></div>');
+    await page.locator('#report').evaluate((host) => {
+      host.attachShadow({ mode: 'open' }).innerHTML = `<style>.row { display: table-row } span { display: table-cell }</style>
+        <div class="row"><span>A</span><div style="display:contents"><span>B</span></div></div>`;
+    });
+    const snapshot = await ctl.takeSnapshot(TAB_ID);
+    const report = snapshot.interactiveElements.find((element) => element.id === 'report');
+    assert.ok(report);
+    const result = await ctl.readText(TAB_ID, { ref: report.ref });
+    assert.equal(result.ok, true);
+    assert.equal(result.download.text, 'A\tB');
+  }),
+);
+
 run('표의 행과 빈 셀 위치가 관찰과 read에 보존된다', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await page.setContent(`<main><table>

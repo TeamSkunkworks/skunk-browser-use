@@ -322,11 +322,18 @@ export function buildReadTextScript(ref, storedSecretValues = []) {
         const children = visibleChildNodesOf(node);
         if (style.display === 'table-row' && style.visibility !== 'collapse') {
           const cells = [];
-          for (const child of children) {
-            if (child.nodeType !== 1) continue;
-            const childStyle = getComputedStyle(child);
-            if (childStyle.display === 'table-cell') cells.push(cellText(child, visible, childStyle));
-          }
+          const collectRowCells = (nodes) => {
+            for (const child of nodes) {
+              if (child.nodeType !== 1) continue;
+              const childStyle = getComputedStyle(child);
+              if (childStyle.display === 'table-cell') {
+                cells.push(cellText(child, visible, childStyle));
+              } else if (childStyle.display === 'contents' && !hiddenStyle(childStyle) && childStyle.opacity !== '0') {
+                collectRowCells(visibleChildNodesOf(child));
+              }
+            }
+          };
+          collectRowCells(children);
           if (cells.length) {
             appendRow(cells.join('\\t'));
             return;

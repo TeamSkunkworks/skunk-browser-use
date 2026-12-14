@@ -413,50 +413,81 @@ function ensureWindowsProcessWorker() {
   return worker;
 }
 
-export function listWindowsProcesses() {
+export function listWindowsProcesses(timeoutMs = WINDOWS_PROCESS_LIST_TIMEOUT_MS) {
   if (process.platform !== 'win32') return Promise.resolve(null);
-  const execute = () => new Promise((resolve) => {
-    const worker = ensureWindowsProcessWorker();
-    if (!worker) {
-      resolve(null);
-      return;
-    }
-    clearTimeout(worker.idleTimer);
-    const req = {
-      output: '',
-      stderrOutput: '',
-      overflowed: false,
-      timer: null,
-      resolve,
+  const budgetMs = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : WINDOWS_PROCESS_LIST_TIMEOUT_MS;
+  const deadline = Date.now() + budgetMs;
+  return new Promise((resolve) => {
+    let settled = false;
+    let cancelled = false;
+    let queueTimer = null;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(queueTimer);
+      resolve(value);
     };
-    worker.active = req;
-    worker.setRef(true);
-    req.timer = setTimeout(() => {
-      if (worker.active !== req) return;
-      worker.active = null;
-      worker.setRef(false);
-      disposeWindowsProcessWorker(worker, true);
-      const stderrLine = firstLine(req.stderrOutput);
-      const detail = ['PowerShell exited with code unknown (SIGTERM)', stderrLine].filter(Boolean).join(': ');
-      console.warn(`[Bridge] Windows process listing failed${detail ? `: ${detail}` : ''}`);
-      resolve(null);
-    }, WINDOWS_PROCESS_LIST_TIMEOUT_MS);
-    try {
-      worker.child.stdin?.write?.('list\n');
-    } catch (err) {
-      if (worker.active === req) {
+    queueTimer = setTimeout(() => {
+      cancelled = true;
+      console.warn('[Bridge] Windows process listing failed: timed out waiting for process listing');
+      finish(null);
+    }, budgetMs);
+    const execute = () => new Promise((done) => {
+      clearTimeout(queueTimer);
+      const remaining = deadline - Date.now();
+      if (cancelled || settled || remaining <= 0) {
+        if (!settled) {
+          console.warn('[Bridge] Windows process listing failed: timed out waiting for process listing');
+          finish(null);
+        }
+        done();
+        return;
+      }
+      const worker = ensureWindowsProcessWorker();
+      if (!worker) {
+        finish(null);
+        done();
+        return;
+      }
+      clearTimeout(worker.idleTimer);
+      const req = {
+        output: '',
+        stderrOutput: '',
+        overflowed: false,
+        timer: null,
+        resolve: (value) => {
+          finish(value);
+          done();
+        },
+      };
+      worker.active = req;
+      worker.setRef(true);
+      req.timer = setTimeout(() => {
+        if (worker.active !== req) return;
         worker.active = null;
-        clearTimeout(req.timer);
         worker.setRef(false);
         disposeWindowsProcessWorker(worker, true);
-        console.warn(`[Bridge] Windows process listing failed: ${err?.message || String(err)}`);
-        resolve(null);
+        const stderrLine = firstLine(req.stderrOutput);
+        const detail = ['PowerShell exited with code unknown (SIGTERM)', stderrLine].filter(Boolean).join(': ');
+        console.warn(`[Bridge] Windows process listing failed${detail ? `: ${detail}` : ''}`);
+        req.resolve(null);
+      }, remaining);
+      try {
+        worker.child.stdin?.write?.('list\n');
+      } catch (err) {
+        if (worker.active === req) {
+          worker.active = null;
+          clearTimeout(req.timer);
+          worker.setRef(false);
+          disposeWindowsProcessWorker(worker, true);
+          console.warn(`[Bridge] Windows process listing failed: ${err?.message || String(err)}`);
+          req.resolve(null);
+        }
       }
-    }
+    });
+    const turn = windowsProcessQueue.then(execute, execute);
+    windowsProcessQueue = turn.then(() => {}, () => {});
   });
-  const run = windowsProcessQueue.then(execute, execute);
-  windowsProcessQueue = run.then(() => {}, () => {});
-  return run;
 }
 
 export function killManagedProcessTree(pid) {

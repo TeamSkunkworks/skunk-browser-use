@@ -3,6 +3,7 @@ import childProcess from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { syncBuiltinESMExports } from 'node:module';
 import { test } from 'node:test';
+import { listWindowsProcesses } from '../bridge/agy-client.js';
 import { runLocalAction } from '../bridge/local-actions.js';
 
 const PARENT_PID = 4242;
@@ -384,6 +385,43 @@ test('Windows process listing fails closed when PowerShell exits 0 without compl
   assert.ok(warnings.some((message) => (
     message.includes('Windows process listing failed') && message.includes('before completing process listing')
   )));
+});
+
+test('Windows process listing bounds queued requests by total deadline without dispatching expired ones', async (t) => {
+  if (process.platform !== 'win32') {
+    t.skip();
+    return;
+  }
+  let spawnCount = 0;
+  const warnings = [];
+  t.mock.method(console, 'warn', (message) => { warnings.push(String(message)); });
+  const spawn = t.mock.method(childProcess, 'spawn', (_file, args) => {
+    const argsText = (args ?? []).join(' ');
+    assert.ok(argsText.includes('Win32_Process'));
+    spawnCount += 1;
+    const proc = fakeProc(7778);
+    const timer = setTimeout(() => {
+      const text = `${PARENT_PID}\t${UNRELATED_PID}\tpowershell.exe\t${new Date().toISOString()}\n__AGY_WIN32_PROCESS_END__\n`;
+      proc.stdout.emit('data', Buffer.from(text, 'utf8'));
+      proc.emit('close', 0, null);
+    }, 150);
+    proc.kill = () => clearTimeout(timer);
+    return proc;
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    spawn.mock.restore();
+    syncBuiltinESMExports();
+  });
+  const started = Date.now();
+  const first = listWindowsProcesses(1000);
+  const second = listWindowsProcesses(40);
+  assert.equal(await second, null);
+  assert.ok(Date.now() - started < 130, `expired queued request took ${Date.now() - started}ms`);
+  assert.ok(warnings.some((message) => message.includes('Windows process listing failed')));
+  const firstResult = await first;
+  assert.ok(Array.isArray(firstResult) && firstResult.length === 1);
+  assert.equal(spawnCount, 1);
 });
 
 test('Windows cleanup refuses to kill children when the root pid has been reused', async (t) => {
