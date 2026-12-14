@@ -996,15 +996,17 @@ describe('observation masking on real Chrome', () => {
       <button id="action">Save</button>
       <boundary-widget id="widget">Run custom action</boundary-widget>
       <div style="position:fixed;left:40px;top:50px;width:60px;height:45px;overflow:hidden">
-        <iframe id="child" style="display:block;border:0;margin:5px;width:100px;height:80px" srcdoc="<p>Child page</p>"></iframe>
+        <iframe id="child" style="display:block;border:0;margin:5px;width:100px;height:80px" srcdoc="<p>API key: frameValue123</p>"></iframe>
       </div>
       <script>customElements.define('boundary-widget', class extends HTMLElement {});</script>
-    `, 'Boolean(customElements.get("boundary-widget"))');
+    `, 'Boolean(customElements.get("boundary-widget") && document.getElementById("child").contentDocument?.body?.textContent)');
 
     const snapshot = await evaluate(getSnapshotScript({
       customRoleSource: 'new WeakMap([[document.getElementById("widget"), "button"]])',
     }));
     assert.match(snapshot.visibleText, /Snapshot content/);
+    assert.match(snapshot.visibleText, /\[frame about:srcdoc\]\nAPI key: \(filled, 13 chars\)/);
+    assert.doesNotMatch(snapshot.visibleText, /frameValue123/);
     assert.strictEqual(snapshot.interactiveElements.find(({ id }) => id === 'widget')?.role, 'button');
 
     const frame = await evaluate(`(${getFrameContextScript()}).call(document.getElementById('child'))`);
