@@ -20,6 +20,9 @@ import {
   setMcpTimeouts,
 } from '../bridge/mcp-hub.js';
 import { postRpc, runMcpStdio, STDIO_BODY_LIMIT, STDIO_HEADER_LIMIT, takeStdioMessages } from '../bridge/mcp.js';
+import { grokBackend } from '../bridge/grok-backend.js';
+import { BridgeClient } from '../extension/bridge-client.js';
+import { MESSAGE_CONTRACT_ID } from '../extension/build-constants.js';
 
 process.env.AGY_BRIDGE_TOKEN ||= `agy-test-token-${process.pid}`;
 const { closeAllSessions, loadSharedToken, resetSessionFactory, restrictTokenFile, setSessionFactory, startBridge, WS_MAX_PAYLOAD_BYTES, wss } = await import('../bridge/server.js');
@@ -1469,6 +1472,27 @@ test('stdio forwards the negotiated protocol version on every follow-up HTTP req
       ['notifications/initialized', negotiated],
       ['ping', negotiated],
     ]);
+  }
+});
+
+test('the extension receives the shared message contract in bridge status replies', async (t) => {
+  t.mock.method(grokBackend, 'checkStatus', async () => ({ installed: true, loggedIn: true }));
+  const bridge = await startBridge(0, '127.0.0.1');
+  const client = new BridgeClient({ port: bridge.port, token: bridge.token, statusTimeoutMs: 2000 });
+  t.after(async () => {
+    client.resetSocket();
+    await new Promise((resolve) => bridge.server.close(resolve));
+  });
+
+  const ready = await client.checkStatus({ backend: 'grok' });
+  assert.equal(ready.loggedIn, true);
+  const invalid = await client.checkStatus({ backend: 'unknown' });
+  assert.equal(invalid.loggedIn, false);
+  assert.equal(invalid.reason, 'exited');
+
+  for (const reply of [ready, invalid]) {
+    assert.match(reply.messageContract, /^bridge-messages-[1-9]\d*$/);
+    assert.equal(reply.messageContract, MESSAGE_CONTRACT_ID);
   }
 });
 

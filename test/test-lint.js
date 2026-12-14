@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { ESLint } from 'eslint';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MAX_ESLINT_SUPPRESSIONS = 16;
@@ -31,6 +32,7 @@ test('lint rejects unimported files with syntax errors or unused bindings and pr
       mkdirSync(path.join(directory, subdir));
       writeFileSync(path.join(directory, subdir, 'ok.js'), 'export {};\n');
     }
+    copyFileSync(path.join(root, 'extension', 'build-constants.js'), path.join(directory, 'extension', 'build-constants.js'));
 
     const syntaxErrorFile = path.join(directory, 'scripts', 'syntax-error.js');
     const unusedBindingFile = path.join(directory, 'scripts', 'unused-binding.js');
@@ -69,5 +71,33 @@ test('lint rejects unimported files with syntax errors or unused bindings and pr
     });
   } finally {
     rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('lint rejects cross-layer and Node imports outside the shared module boundary', async () => {
+  const eslint = new ESLint({ cwd: root });
+  const cases = [
+    ['extension/module.js', "import '../bridge/server.js';", 'no-restricted-imports'],
+    ['extension/agent/module.js', "export * from '../../bridge/mcp.js';", 'no-restricted-imports'],
+    ['extension/module.js', "import 'node:fs';", 'no-restricted-imports'],
+    ['extension/agent/module.js', "await import('../../bridge/server.js');", 'no-restricted-syntax'],
+    ['extension/module.js', 'await import(`node:fs`);', 'no-restricted-syntax'],
+    ['extension/build-identity.js', "import 'node:fs';", 'no-restricted-imports'],
+    ['extension/build-identity.js', "await import('node:child_process');", 'no-restricted-syntax'],
+    ['extension/build-identity.js', "await import('../bridge/server.js');", 'no-restricted-syntax'],
+    ['extension/build-identity.js', "await import('node:fs');"],
+    ['extension/agent/module.js', "import './page-tools.js';"],
+    ['bridge/module.js', "import '../extension/sidepanel.js';", 'no-restricted-imports'],
+    ['bridge/module.js', "export * from '../extension/background.js';", 'no-restricted-imports'],
+    ['bridge/subdir/module.js', "import '../../extension/agent/agent-loop.js';", 'no-restricted-imports'],
+    ['bridge/subdir/module.js', 'await import(`../../extension/agent/cdp-controller.js`);', 'no-restricted-syntax'],
+    ['bridge/subdir/module.js', "import '../../extension/agent/exec-scope.js';"],
+    ['bridge/module.js', "await import('../extension/mcp-shared.js');"],
+    ['bridge/module.js', "import 'node:fs';"],
+  ];
+
+  for (const [filePath, source, rule] of cases) {
+    const [result] = await eslint.lintText(source, { filePath });
+    assert.deepEqual(result.messages.map(({ ruleId }) => ruleId), rule ? [rule] : [], `${filePath}: ${source}`);
   }
 });

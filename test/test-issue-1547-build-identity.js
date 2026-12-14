@@ -181,9 +181,9 @@ test('BRIDGE_SHARED_SOURCES lists every extension file the bridge loads', () => 
     .map(([, spec]) => path.posix.normalize(path.posix.join(path.posix.dirname(rel), spec)));
   const found = new Set();
   const visited = new Set();
-  const queue = fs.readdirSync(path.join(root, 'bridge'))
-    .filter((name) => name.endsWith('.js'))
-    .map((name) => `bridge/${name}`);
+  const queue = fs.readdirSync(path.join(root, 'bridge'), { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile() && entry.name.endsWith('.js'))
+    .map((entry) => path.relative(root, path.join(entry.parentPath, entry.name)).split(path.sep).join('/'));
   while (queue.length) {
     const rel = queue.pop();
     if (visited.has(rel)) continue;
@@ -195,6 +195,8 @@ test('BRIDGE_SHARED_SOURCES lists every extension file the bridge loads', () => 
     }
   }
   assert.deepEqual([...BRIDGE_SHARED_SOURCES].sort(), [...found].sort());
+  const packaged = new Set(EXTENSION_SOURCES);
+  assert.deepEqual([...found].filter((name) => !packaged.has(name)), [], 'shared sources must also ship with the extension');
 });
 
 test('bridgeRevision stays at the revision captured when the module loaded', () => {
