@@ -44,6 +44,7 @@ function installWindowsSpawn(t) {
   let killCode = 0;
   let killEffect = () => {};
   let listingFails = false;
+  let listingTruncated = false;
   let parentExited = true;
   let lastShell = null;
   let extraRows = [];
@@ -69,6 +70,7 @@ function installWindowsSpawn(t) {
       alive.add(row.pid);
     }
     listingFails = false;
+    listingTruncated = false;
     parentExited = !parentAlive;
     lastShell = null;
     extraRows = [];
@@ -116,9 +118,10 @@ function installWindowsSpawn(t) {
         }
         const now = Date.now();
         const rows = [...ROWS, ...extraRows];
-        const text = rows.filter((row) => alive.has(row.pid))
+        const body = rows.filter((row) => alive.has(row.pid))
           .map((row) => `${row.pid}\t${row.parentPid}\t${row.name}\t${new Date(now + row.offsetMs).toISOString()}`)
           .join('\n') + '\n';
+        const text = listingTruncated ? body : `${body}__AGY_WIN32_PROCESS_END__\n`;
         proc.stdout.emit('data', Buffer.from(text, 'utf8'));
         proc.emit('close', 0, null);
       });
@@ -159,6 +162,7 @@ function installWindowsSpawn(t) {
     remove(pid) { alive.delete(pid); },
     setKillEffect(effect) { killEffect = effect; },
     setListingFails(value) { listingFails = value; },
+    setListingTruncated(value) { listingTruncated = Boolean(value); },
     addListingRow(row) {
       extraRows.push(row);
       alive.add(row.pid);
@@ -356,6 +360,29 @@ test('Windows process listing failures include the failure reason in diagnostic 
   await assertUnconfirmed(stopped);
   assert.ok(warnings.some((message) => (
     message.includes('Windows process listing failed') && message.includes('PowerShell exited with code 1')
+  )));
+});
+
+test('Windows process listing fails closed when PowerShell exits 0 without completion marker', async (t) => {
+  if (process.platform !== 'win32') {
+    t.skip();
+    return;
+  }
+  const fake = installWindowsSpawn(t);
+  const warnings = [];
+  t.mock.method(console, 'warn', (message) => { warnings.push(String(message)); });
+  fake.reset({ parentAlive: false });
+  fake.setListingTruncated(true);
+  const controller = new AbortController();
+  const stopped = runLocalAction(
+    { action: 'shell', command: 'ping', timeoutMs: 30000 },
+    { scope: 'full', signal: controller.signal },
+  );
+  await fake.spawned;
+  controller.abort();
+  await assertUnconfirmed(stopped);
+  assert.ok(warnings.some((message) => (
+    message.includes('Windows process listing failed') && message.includes('before completing process listing')
   )));
 });
 

@@ -305,7 +305,7 @@ export function buildReadTextScript(ref, storedSecretValues = []) {
         collectText(node, shown, (part) => { text += part; }, (row) => { text += ' ' + row + ' '; }, style);
         return text.replace(/\\s+/g, ' ').trim();
       }
-      function collectText(node, shown, append, appendRow, computedStyle) {
+      function collectText(node, shown, append, appendRow, computedStyle, appendCell, flushCells) {
         if (node.nodeType === 3) {
           if (shown) append(node.textContent || '');
           return;
@@ -333,39 +333,58 @@ export function buildReadTextScript(ref, storedSecretValues = []) {
           }
         }
         const block = visible && !['inline', 'contents', 'inline-block', 'table-cell'].includes(style.display);
-        if (block) append('\\n');
-        let cells;
+        if (block) {
+          flushCells?.();
+          append('\\n');
+        }
         for (const child of children) {
           const childStyle = child.nodeType === 1 ? getComputedStyle(child) : undefined;
-          if (childStyle?.display === 'table-cell') {
-            (cells ??= []).push(cellText(child, visible, childStyle));
+          if (appendCell && childStyle?.display === 'table-cell') {
+            appendCell(cellText(child, visible, childStyle));
             continue;
           }
-          if (cells) {
-            if (childStyle?.display === 'none' || child.nodeType === 8 || (child.nodeType === 3 && !child.textContent.trim())) continue;
-            appendRow(cells.join('\\t'));
-            cells = undefined;
-          }
-          collectText(child, visible, append, appendRow, childStyle);
+          collectText(child, visible, append, appendRow, childStyle, appendCell, flushCells);
         }
-        if (cells) appendRow(cells.join('\\t'));
-        if (block) append('\\n');
+        if (block) {
+          flushCells?.();
+          append('\\n');
+        }
       }
       function shadowAwareText() {
         const lines = [];
         let text = '';
+        let cells = null;
+        const flushCells = () => {
+          if (!cells) return;
+          lines.push(cells.join('\\t'));
+          cells = null;
+        };
         const flush = () => {
           for (const line of text.split('\\n')) {
             const normalized = line.replace(/[^\\S\\t]+/g, ' ').replace(/^ +| +$/g, '');
-            if (normalized.trim()) lines.push(normalized);
+            if (normalized.trim()) {
+              flushCells();
+              lines.push(normalized);
+            }
           }
           text = '';
         };
-        collectText(el, true, (part) => { text += part; }, (row) => {
+        const appendText = (part) => {
+          if (cells && part.trim()) flushCells();
+          text += part;
+        };
+        const appendRow = (row) => {
           flush();
+          flushCells();
           lines.push(row);
-        });
+        };
+        const appendCell = (cell) => {
+          flush();
+          (cells ??= []).push(cell);
+        };
+        collectText(el, true, appendText, appendRow, undefined, appendCell, flushCells);
         flush();
+        flushCells();
         return lines.join('\\n');
       }
       function selectText(selectEl, keepRaw = false) {

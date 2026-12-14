@@ -266,13 +266,18 @@ const WINDOWS_PROCESS_LIST_SENTINEL = '__AGY_WIN32_PROCESS_END__';
 const WINDOWS_PROCESS_WORKER_IDLE_MS = 15000;
 const WINDOWS_PROCESS_LIST_COMMAND = [
   'while (($line = [Console]::In.ReadLine()) -ne $null) {',
-  '  Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CreationDate | ForEach-Object { "$($_.ProcessId)`t$($_.ParentProcessId)`t$($_.Name)`t$($_.CreationDate.ToString(\'o\'))" };',
-  `  [Console]::Out.WriteLine('${WINDOWS_PROCESS_LIST_SENTINEL}')`,
+  '  try {',
+  '    Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CreationDate -ErrorAction Stop | ForEach-Object { "$($_.ProcessId)`t$($_.ParentProcessId)`t$($_.Name)`t$($_.CreationDate.ToString(\'o\'))" };',
+  `    [Console]::Out.WriteLine('${WINDOWS_PROCESS_LIST_SENTINEL}')`,
+  '  } catch {',
+  '    [Console]::Error.WriteLine($_.Exception.Message);',
+  '    exit 1',
+  '  }',
   '}',
 ].join(' ');
 
 let windowsProcessWorker = null;
-let windowsProcessInflight = null;
+let windowsProcessQueue = Promise.resolve();
 let windowsProcessExitHookRegistered = false;
 
 function parseWindowsProcessLines(output) {
@@ -402,9 +407,7 @@ function ensureWindowsProcessWorker() {
       failActive(`PowerShell exited with code ${code ?? 'unknown'}${terminated}`);
       return;
     }
-    worker.active = null;
-    clearTimeout(req.timer);
-    req.resolve(parseWindowsProcessLines(req.output));
+    failActive('PowerShell exited before completing process listing');
   });
   windowsProcessWorker = worker;
   return worker;
@@ -412,8 +415,7 @@ function ensureWindowsProcessWorker() {
 
 export function listWindowsProcesses() {
   if (process.platform !== 'win32') return Promise.resolve(null);
-  if (windowsProcessInflight) return windowsProcessInflight;
-  const run = new Promise((resolve) => {
+  const execute = () => new Promise((resolve) => {
     const worker = ensureWindowsProcessWorker();
     if (!worker) {
       resolve(null);
@@ -451,10 +453,9 @@ export function listWindowsProcesses() {
         resolve(null);
       }
     }
-  }).finally(() => {
-    if (windowsProcessInflight === run) windowsProcessInflight = null;
   });
-  windowsProcessInflight = run;
+  const run = windowsProcessQueue.then(execute, execute);
+  windowsProcessQueue = run.then(() => {}, () => {});
   return run;
 }
 
