@@ -93,6 +93,8 @@ test('lint rejects cross-layer and Node imports outside the shared module bounda
     ['bridge/subdir/module.js', 'await import(`../../extension/agent/cdp-controller.js`);', 'no-restricted-syntax'],
     ['bridge/subdir/module.js', "import '../../extension/agent/exec-scope.js';"],
     ['bridge/module.js', "await import('../extension/mcp-shared.js');"],
+    ['bridge/module.js', "await import('../extension/agent/exec-scope.js');"],
+    ['bridge/module.js', 'await import(`../extension/locales/panel.js`);'],
     ['bridge/module.js', "import 'node:fs';"],
   ];
 

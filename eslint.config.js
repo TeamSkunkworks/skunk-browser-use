@@ -18,7 +18,7 @@ const bridgeExtension = {
 
 function restrictDynamicImports(...patterns) {
   return ['error', ...patterns.map(({ regex, message }) => {
-    const match = `/${regex.replaceAll('/', '\\x2f')}/`;
+    const match = `/${regex.replaceAll('\\/', '\\x2f').replaceAll('/', '\\x2f')}/`;
     return {
       selector: `ImportExpression:matches([source.value=${match}], [source.type="TemplateLiteral"][source.expressions.length=0][source.quasis.0.value.cooked=${match}])`,
       message,
