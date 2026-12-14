@@ -6,7 +6,8 @@ import os from 'os';
 import path from 'path';
 import WebSocket from 'ws';
 import { CdpController } from '../extension/agent/cdp-controller.js';
-import { formatObservationLine, formatObservationLines, frameTextBlock, redactSensitiveBodyText, sensitiveFieldFlags } from '../extension/agent/dom-snapshot.js';
+import { customRolePagePrelude, formatObservationLine, formatObservationLines, frameTextBlock, getFrameContextScript, getSnapshotScript, redactSensitiveBodyText, sensitiveFieldFlags } from '../extension/agent/dom-snapshot.js';
+import { textHelpersSource } from '../extension/agent/page-tools.js';
 import { buildObservation, pageIdentities } from '../bridge/agy-client.js';
 
 const FORM = `<label for="user">Email</label><input id="user" type="email">
@@ -987,6 +988,52 @@ describe('observation masking on real Chrome', () => {
     if (fs.existsSync(chrome.profile)) {
       try { fs.rmSync(chrome.profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch {}
     }
+  });
+
+  test('serialized snapshot, frame, role and text helpers run in the page without module scope', async () => {
+    const { evaluate } = await openPage(client, `
+      <p>Snapshot content</p>
+      <button id="action">Save</button>
+      <boundary-widget id="widget">Run custom action</boundary-widget>
+      <div style="position:fixed;left:40px;top:50px;width:60px;height:45px;overflow:hidden">
+        <iframe id="child" style="display:block;border:0;margin:5px;width:100px;height:80px" srcdoc="<p>Child page</p>"></iframe>
+      </div>
+      <script>customElements.define('boundary-widget', class extends HTMLElement {});</script>
+    `, 'Boolean(customElements.get("boundary-widget"))');
+
+    const snapshot = await evaluate(getSnapshotScript({
+      customRoleSource: 'new WeakMap([[document.getElementById("widget"), "button"]])',
+    }));
+    assert.match(snapshot.visibleText, /Snapshot content/);
+    assert.strictEqual(snapshot.interactiveElements.find(({ id }) => id === 'widget')?.role, 'button');
+
+    const frame = await evaluate(`(${getFrameContextScript()}).call(document.getElementById('child'))`);
+    assert.deepStrictEqual(frame, {
+      x: 45, y: 55, scaleX: 1, scaleY: 1,
+      clip: { left: 45, right: 100, top: 55, bottom: 95, collapsed: false },
+    });
+
+    const gridRoles = await evaluate(`(() => {
+      ${customRolePagePrelude()}
+      const widget = document.getElementById('widget');
+      const roles = new WeakMap([[widget, 'gridcell']]);
+      const before = interactiveCustomRole(widget, roles);
+      widget.setAttribute('aria-selected', 'true');
+      return [before, interactiveCustomRole(widget, roles)];
+    })()`);
+    assert.deepStrictEqual(gridRoles, ['', 'gridcell']);
+
+    const text = await evaluate(`(() => {
+      ${textHelpersSource()}
+      const value = { nodes: document.querySelectorAll('#action'), count: 2n };
+      value.self = value;
+      return [serializePageValue(value), capText('🙂🙂', 3), capTextWithin('🙂🙂', 1)];
+    })()`);
+    assert.deepStrictEqual(text, [
+      '{"nodes":[{"tag":"button","id":"action","text":"Save"}],"count":"2","self":"[Circular]"}',
+      '🙂\n[truncated: showing 2 of 4 chars]',
+      '…',
+    ]);
   });
 
   for (const fn of [

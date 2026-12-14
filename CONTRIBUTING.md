@@ -22,7 +22,38 @@
 - 머지는 README의 "CI 및 머지 절차"를 따릅니다. PR 체크아웃 밖에서 신뢰하는 `main`의 검사기를 임시 파일로 내려받아 `node`로 직접 실행합니다. 워크플로, 검사기, merge 진입점 또는 CI가 실행하는 npm 스크립트가 바뀌면 차이를 검토한 뒤 같은 명령에 `--bootstrap <baseSHA>:<headSHA>`를 전달합니다. 바뀐 CI 스크립트로 실행한 검사는 bootstrap에서도 인정하지 않습니다. PR HEAD 검사기는 실행하지 않습니다. base에 검사기가 없는 최초 설치는 자동 머지하지 않고 저장소 관리자가 README의 최초 설치 절차를 따릅니다.
 - 비공개 저장소의 현재 플랜은 브랜치 보호로 필수 검사를 강제할 수 없습니다. 마지막 base·CI 작업 조회와 GitHub 머지 요청은 원자적이지 않습니다. 조회 직후 base가 바뀌거나 같은 HEAD에서 CI 재실행이 시작되면, `--match-head-commit`은 HEAD만 고정하므로 새 base에 머지되거나 이전 CI 성공으로 머지될 수 있습니다. 이 경합까지 막으려면 GitHub가 머지 시점에 필수 검사를 강제하거나 merge queue에서 검사해야 합니다. GitHub 웹의 Merge 버튼이나 `gh pr merge`를 직접 호출하면 검사도 건너뛸 수 있습니다. README의 최초 설치 절차 외에는 이 경로를 사용하지 마세요. PR 본문에는 실행한 로컬 명령과 결과를 적습니다.
 - `bridge/`와 `extension/`의 코드에는 TODO를 제외한 설명 주석을 달지 않습니다. `test/test-comment-policy.js`가 이를 검사합니다.
-- 브리지·확장 프로그램 사이에서 주고받는 메시지 형태가 바뀌면 `extension/build-constants.js`의 `MESSAGE_CONTRACT_ID`를 올립니다. 기존 메시지와 호환되는 내부 수정에서는 바꾸지 않습니다.
+
+## 모듈 분리 기준
+
+파일을 나누더라도 아래 진입 경로와 기존 호출자가 사용하는 export를 유지합니다. 내부 구현은 새 모듈로 옮겨도 됩니다.
+
+| 진입점 | 실행 경로 | 유지할 export |
+| --- | --- | --- |
+| [bridge/server.js](bridge/server.js) | `npm start`, `npm run bridge`, `npm run dev`. 로컬 HTTP·WebSocket 서버를 시작합니다. | 서버: `startBridge`, `shutdownBridge`, `installBridgeShutdown`, `wss`, `WS_MAX_PAYLOAD_BYTES` |
+| [bridge/mcp.js](bridge/mcp.js) | `npm run mcp`. stdio MCP 요청을 브리지의 `/mcp`로 전달합니다. | `runMcpStdio`, `postRpc`, `takeStdioMessages`, `STDIO_BODY_LIMIT`, `STDIO_HEADER_LIMIT` |
+| [extension/background.js](extension/background.js) | [manifest.json](extension/manifest.json)이 지정한 MV3 서비스 워커입니다. | 없음. Chrome 이벤트 핸들러와 사이드 패널 간 런타임 메시지 계약은 유지합니다. |
+| [extension/sidepanel.js](extension/sidepanel.js) | [sidepanel.html](extension/sidepanel.html)이 모듈 스크립트로 불러옵니다. | 없음. 패널 초기화와 브리지 연결은 이 진입점에서 시작합니다. |
+
+`bridge/server.js`에서 기존 호출자가 가져다 쓰는 나머지 export도 분리 전후 동일하게 유지합니다.
+
+- 인증·요청 검사: `loadSharedToken`, `getOrCreateSharedToken`, `restrictTokenFile`, `DEFAULT_EXTENSION_ID`, `AUTH_SUBPROTOCOL`, `AUTH_TOKEN_PREFIX`, `getAllowedExtensionOrigins`, `isAllowedExtensionOrigin`, `tokensMatch`, `maskToken`, `extractWsToken`, `isAllowedHost`, `extractHttpToken`
+- 실행 세션: `sessions`, `SESSION_IDLE_LIMIT_MS`, `armIdleClose`, `rememberSession`, `closeSession`, `closeRunSession`, `closeAllSessions`, `setSessionFactory`, `resetSessionFactory`, `askSession`, `summarizeTurnMetrics`
+- 대기 세션: `standbySessions`, `STANDBY_IDLE_LIMIT_MS`, `armStandbySession`, `claimStandbySession`, `closeStandbySession`, `closeAllStandbySessions`
+- 실행 이미지: `rememberRunImages`, `armRunImagesIdle`, `runImagesFor`, `forgetRunImages`, `forgetClientRunImages`
+
+### import와 직렬화 경계
+
+- ESLint는 동적 `import()`의 인수가 문자열 리터럴이거나 `${…}` 보간이 없는 템플릿 리터럴일 때만 아래 경계를 검사합니다. 변수나 문자열 결합으로 만든 경로는 검사하지 않으므로 동적 import 경로는 리터럴로 작성합니다.
+- MV3 패키지 루트는 `extension/`입니다. 확장 모듈에서 `bridge/`나 `node:*`를 import하지 않습니다. 예외는 [extension/build-identity.js](extension/build-identity.js)의 Node 테스트 경로에서만 실행하는 `node:fs`, `node:path`, `node:url`, `node:crypto` 동적 import입니다.
+- 브리지는 UI, 서비스 워커, 에이전트 루프, CDP 컨트롤러를 import하지 않습니다. `extension/`에서 가져올 수 있는 모듈은 [BRIDGE_SHARED_SOURCES](extension/build-constants.js)에 등록한 공유 모듈로 한정합니다. 현재 `dom-snapshot.js`, `page-tools.js`, `i18n.js`처럼 페이지·UI용 코드와 공유 함수가 한 파일에 있는 경우에도 브리지에서 브라우저 API가 필요한 함수를 호출하지 않습니다. 분리할 때는 브라우저 런타임에 의존하지 않는 공유 모듈만 이 목록에 남깁니다.
+- 확장 파일을 옮기거나 추가·삭제하면 `EXTENSION_SOURCES`를 갱신합니다. 브리지가 가져오는 공유 모듈이나 그 하위 의존성이 바뀌면 `BRIDGE_SHARED_SOURCES`도 함께 갱신합니다. 새 하위 디렉터리에 브리지 모듈을 두면 [bridge/build-identity.js](bridge/build-identity.js)의 브리지 해시 수집 범위도 확인합니다. 현재는 `bridge/` 바로 아래의 JS만 수집합니다.
+- [dom-snapshot.js](extension/agent/dom-snapshot.js)의 `getSnapshotScript`, `getFrameContextScript`, `customRolePagePrelude`와 [page-tools.js](extension/agent/page-tools.js)의 `textHelpersSource`가 만든 문자열은 페이지에서 실행합니다. `.toString()`으로 옮긴 함수가 모듈의 import나 클로저에 기대지 않도록, 필요한 함수와 값도 주입 코드에 넣습니다.
+- 브리지와 확장 프로그램 사이의 메시지 계약에 호환되지 않는 변경을 하면 [extension/build-constants.js](extension/build-constants.js)의 `MESSAGE_CONTRACT_ID`(`bridge-messages-N`)를 올립니다. 예를 들어 메시지 `type`을 바꾸거나 필수 필드를 추가하는 변경이 해당합니다. 기존 메시지와 호환되는 내부 수정과 파일 이동에서는 바꾸지 않습니다. 브리지는 상태 응답의 `messageContract`로 버전을 알리고 확장 프로그램은 연결 진단에서 비교합니다.
+
+### 이번 마일스톤에서 나누지 않는 파일
+
+- [test/run-tests.js](test/run-tests.js): 기준선 26,739줄의 통합 테스트 파일입니다.
+- [extension/markdown-entities.js](extension/markdown-entities.js): 기준선 2,127줄의 정적 HTML 엔티티 매핑 테이블입니다.
 
 ## 라이선스
 
