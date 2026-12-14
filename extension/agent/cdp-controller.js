@@ -1,8 +1,11 @@
+import { formatConsoleRow, formatExtractedTable, formatNetworkRow, normalizeExtractTableFormat, tableCursor } from './cdp-formatters.js';
+import { dispatchKeyPress, isKnownKeyName, keyDescriptor, MODIFIER_BITS, modifierBits, modifierNames, splitKeyCombo } from './cdp-key-utils.js';
+import { findUploadAcceptMismatch, isAbsolutePath, isUploadPathAllowed, normalizeUploadPath, scrubSecretText, scrubSnapshotOutput, storedSecretScrubber, uploadAcceptTokens } from './cdp-upload-utils.js';
 import { CLIPPED_ELEMENTS_NOTE, COLLAPSED_ELEMENTS_NOTE, collectCustomElements, controlDisabled, CUSTOM_GRID_ROLES, CUSTOM_INTERACTIVE_ROLES, customRoleCountExpression, customRolePagePrelude, describedCustomRole, formatUnreadFrameLabels, FRAME_TEXT_LIMIT, frameTextBlock, getFrameContextScript, getSnapshotScript, INTERACTIVE_QUERY, isNonEmptyFrameDoc, labelHelpersSource, MAX_FRAME_PROBES, PDF_VIEWER_NOTE, pageModalHelpersSource, redactFrameLabel, redactSensitiveBodyText, SRCDOC_FRAME_LABEL, uncheckedBlankFramesNote, unreadFramesNote, viewportGapOf } from './dom-snapshot.js';
 import { bytesFromBase64, jpegPixelSize } from './gif-frames.js';
 import { ignoreError, ignoreErrorAsync } from './ignore-error.js';
 import { getPageFingerprintScript, PAGE_FINGERPRINT_SCRIPT } from './page-fingerprint.js';
-import { ACTION_RESULT_CAP, capTextOnce, clampInt, clipText, countPdfPages, DIALOG_MESSAGE_CAP, DOWNLOAD_MIME_TYPES, formatSearchDetail, formatToolsDetail, MAX_DOWNLOAD_BYTES, MAX_PDF_BYTES, redactNetUrl, sanitizeDownloadFilename, sanitizePdfFilename, saveBlobToFile, sliceRead, sliceTable, utf8ByteLength } from './page-tools.js';
+import { ACTION_RESULT_CAP, capTextOnce, clampInt, clipText, countPdfPages, DIALOG_MESSAGE_CAP, DOWNLOAD_MIME_TYPES, formatSearchDetail, formatToolsDetail, MAX_DOWNLOAD_BYTES, MAX_PDF_BYTES, redactNetUrl, sanitizeDownloadFilename, sanitizePdfFilename, saveBlobToFile, sliceRead, utf8ByteLength } from './page-tools.js';
 import { MODEL_SCREEN_JPEG_QUALITY, MODEL_SCREEN_MAX_SIDE, modelScreenFrameFits } from './screen-capture.js';
 import { createSecretVault, isSecretAllowedForUrl } from '../secret-values.js';
 import { mcpGoalHostAllowed } from '../mcp-policy.js';
@@ -17,6 +20,9 @@ import { buildSettleScript, buildSettleWatchScript, buildSettleReadScript, build
 import { dropAimSource, findRefSource, frameOffsetSource, hitTestSource, sanitizeRef } from './page-scripts/shared.js';
 
 export { PAGE_FINGERPRINT_SCRIPT, redactFrameLabel, redactNetUrl };
+export { formatConsoleRow, formatExtractedTable, formatNetworkRow };
+export { dispatchKeyPress, keyDescriptor, modifierBits, splitKeyCombo };
+export { findUploadAcceptMismatch, isAbsolutePath, isUploadPathAllowed, scrubSecretText, scrubSnapshotOutput };
 export {
   buildResolveAndClickScript,
   buildFocusAndSelectScript,
@@ -97,22 +103,6 @@ function valueFailure(result, fallbackReason) {
   return { ok: false, reason, ...(reason === 'value_rejected' && result.value !== undefined ? { value: result.value } : {}) };
 }
 
-const MODIFIER_BITS = new Map([
-  ['alt', 1], ['option', 1],
-  ['ctrl', 2], ['control', 2],
-  ['meta', 4], ['cmd', 4], ['command', 4], ['win', 4],
-  ['shift', 8],
-]);
-
-function modifierNames(modifiers) {
-  const names = Array.isArray(modifiers) ? modifiers : String(modifiers || '').split('+');
-  return names.map((name) => String(name || '').toLowerCase().trim()).filter(Boolean);
-}
-
-export function modifierBits(modifiers) {
-  return modifierNames(modifiers).reduce((mod, name) => mod | (MODIFIER_BITS.get(name) || 0), 0);
-}
-
 const DIALOG_EXEMPT_METHODS = new Set(['Page.handleJavaScriptDialog', 'Target.getTargetInfo']);
 
 const LONG_LIVED_REQUEST_TYPES = new Set(['EventSource', 'WebSocket', 'Ping']);
@@ -173,112 +163,6 @@ export const MAX_FRAME_CONCURRENCY = 4;
 export const CUSTOM_ROLE_ELEMENT_LIMIT = 16;
 export const FRAME_READ_TIMEOUT_MS = 1500;
 const FRAME_REF_BLOCK = 1000;
-
-const FUNCTION_KEYS = Object.fromEntries(Array.from({ length: 12 }, (_, index) => {
-  const name = `F${index + 1}`;
-  return [name.toLowerCase(), { key: name, code: name, vk: 112 + index }];
-}));
-
-const NAMED_KEYS = {
-  ...FUNCTION_KEYS,
-  enter: { key: 'Enter', code: 'Enter', vk: 13, text: '\r' },
-  tab: { key: 'Tab', code: 'Tab', vk: 9 },
-  escape: { key: 'Escape', code: 'Escape', vk: 27 },
-  esc: { key: 'Escape', code: 'Escape', vk: 27 },
-  backspace: { key: 'Backspace', code: 'Backspace', vk: 8 },
-  arrowdown: { key: 'ArrowDown', code: 'ArrowDown', vk: 40 },
-  arrowup: { key: 'ArrowUp', code: 'ArrowUp', vk: 38 },
-  arrowleft: { key: 'ArrowLeft', code: 'ArrowLeft', vk: 37 },
-  arrowright: { key: 'ArrowRight', code: 'ArrowRight', vk: 39 },
-  pagedown: { key: 'PageDown', code: 'PageDown', vk: 34 },
-  pageup: { key: 'PageUp', code: 'PageUp', vk: 33 },
-  home: { key: 'Home', code: 'Home', vk: 36 },
-  end: { key: 'End', code: 'End', vk: 35 },
-  delete: { key: 'Delete', code: 'Delete', vk: 46 },
-  del: { key: 'Delete', code: 'Delete', vk: 46 },
-  insert: { key: 'Insert', code: 'Insert', vk: 45 },
-  contextmenu: { key: 'ContextMenu', code: 'ContextMenu', vk: 93 },
-  space: { key: ' ', code: 'Space', vk: 32, text: ' ' },
-};
-
-const US_SYMBOL_KEYS = Object.fromEntries([
-  ['1', '!', 'Digit1', 49],
-  ['2', '@', 'Digit2', 50],
-  ['3', '#', 'Digit3', 51],
-  ['4', '$', 'Digit4', 52],
-  ['5', '%', 'Digit5', 53],
-  ['6', '^', 'Digit6', 54],
-  ['7', '&', 'Digit7', 55],
-  ['8', '*', 'Digit8', 56],
-  ['9', '(', 'Digit9', 57],
-  ['0', ')', 'Digit0', 48],
-  [';', ':', 'Semicolon', 186],
-  ['=', '+', 'Equal', 187],
-  [',', '<', 'Comma', 188],
-  ['-', '_', 'Minus', 189],
-  ['.', '>', 'Period', 190],
-  ['/', '?', 'Slash', 191],
-  ['`', '~', 'Backquote', 192],
-  ['[', '{', 'BracketLeft', 219],
-  ['\\', '|', 'Backslash', 220],
-  [']', '}', 'BracketRight', 221],
-  ["'", '"', 'Quote', 222],
-].flatMap(([unshifted, shifted, code, vk]) => [
-  [unshifted, { shifted, code, vk }],
-  [shifted, { shifted, code, vk }],
-]));
-
-function namedKey(name) {
-  const lower = String(name ?? '').toLowerCase().trim();
-  return Object.hasOwn(NAMED_KEYS, lower) ? NAMED_KEYS[lower] : null;
-}
-
-function isKnownKeyName(name) {
-  return name.length === 1 || Boolean(namedKey(name));
-}
-
-export function splitKeyCombo(name) {
-  const raw = String(name ?? '');
-  if (raw.length <= 1 || !raw.includes('+')) return { key: raw, modifiers: [] };
-  const plusKey = raw.endsWith('++');
-  const parts = (plusKey ? raw.slice(0, -2) : raw).split('+').map((part) => part.trim());
-  return { key: plusKey ? '+' : parts.pop(), modifiers: parts };
-}
-
-export function keyDescriptor(name, modifiers = 0) {
-  const raw = String(name ?? '');
-  const named = namedKey(raw) || (raw === ' ' ? NAMED_KEYS.space : null);
-  const shortcut = (modifiers & (1 | 2 | 4)) !== 0;
-  if (named) {
-    return { key: named.key, code: named.code, windowsVirtualKeyCode: named.vk, text: shortcut ? undefined : named.text };
-  }
-  if (raw.length === 1) {
-    const upper = raw.toUpperCase();
-    const shifted = (modifiers & 8) !== 0;
-    let key = raw;
-    let code = '';
-    let vk = 0;
-    if (/[a-z]/i.test(raw)) {
-      code = `Key${upper}`;
-      vk = upper.charCodeAt(0);
-      if (shifted) key = upper;
-    } else if (Object.hasOwn(US_SYMBOL_KEYS, raw)) {
-      const symbol = US_SYMBOL_KEYS[raw];
-      code = symbol.code;
-      vk = symbol.vk;
-      if (shifted) key = symbol.shifted;
-    }
-    return { key, code, windowsVirtualKeyCode: vk, text: shortcut ? undefined : key };
-  }
-  return { key: raw, code: raw, windowsVirtualKeyCode: 0, text: undefined };
-}
-
-export async function dispatchKeyPress(send, name, modifiers = 0) {
-  const { key, code, windowsVirtualKeyCode, text } = keyDescriptor(name, modifiers);
-  const base = { key, code, windowsVirtualKeyCode, modifiers };
-  await send({ ...base, type: text ? 'keyDown' : 'rawKeyDown', ...(text ? { text } : {}) });
-  await send({ ...base, type: 'keyUp' });
-}
 
 export function flattenFrameTree(frameTree) {
   const out = [];
@@ -391,11 +275,6 @@ function createCommandLimiter(limit) {
   };
 }
 
-export function formatConsoleRow(row) {
-  const level = String(row?.level || 'log').replace(/[\r\n]+/g, ' ');
-  const text = String(row?.text || '').replace(/[\r\n]+/g, ' ');
-  return `${level}: ${text}`;
-}
 function webOriginOf(value) {
   if (typeof value !== 'string' || !value) return '';
   try {
@@ -563,216 +442,6 @@ function formatConsoleStack(stackTrace, budget, redact) {
   return shown.join(' ');
 }
 
-export function formatNetworkRow(row) {
-  const parts = [row.method, row.status, row.url];
-  if (row.redirectTo) parts.push(`→ ${row.redirectTo}`);
-  if (row.error) parts.push(row.error);
-  if (row.closed) parts.push('(closed)');
-  return parts.filter((part) => part !== '' && part != null).join(' ');
-}
-
-function tableCursor(cursor) {
-  if (!cursor) return { start: 0, digest: '' };
-  const parsed = /^(\d+)\.([0-9a-f]{8})$/.exec(String(cursor).trim());
-  if (!parsed) return { invalid: true };
-  return { start: Number(parsed[1]), digest: parsed[2] };
-}
-
-function normalizeExtractTableFormat(format) {
-  const kind = typeof format === 'string' ? format.trim().toLowerCase() : (format || 'tsv');
-  if (!kind) return 'tsv';
-  if (kind === 'csv' || kind === 'md') return 'tsv';
-  if (kind === 'tsv' || kind === 'json') return kind;
-  return null;
-}
-
-export function formatExtractedTable(raw, { format = 'tsv', maxRows, maxLength, cursor } = {}) {
-  const kind = normalizeExtractTableFormat(format);
-  if (!kind) return { ok: false, reason: 'bad_format' };
-  const parsed = tableCursor(cursor);
-  if (parsed.invalid) return { ok: false, reason: 'invalid_cursor' };
-  if (!raw?.ok) return { ok: false, reason: raw?.reason || 'not_found' };
-  const pageRows = clampInt(maxRows, 1, 1000, 1000);
-  const pageLength = clampInt(maxLength, 200, 20000, 8000);
-  const paging = raw.paging;
-  if (!paging || parsed.start > paging.total || (parsed.digest && parsed.digest !== paging.digest)) {
-    return { ok: true, detail: 'stale: the table changed since the previous page. Call extract_table again with no cursor.' };
-  }
-  const sliced = sliceTable(raw.table, { maxRows: pageRows, maxLength: pageLength, format: kind });
-  if (sliced.tooWide) {
-    const again = parsed.start ? ' and the same cursor' : '';
-    const hint = sliced.minLength <= 20000 ? `Call extract_table again with maxLength ${sliced.minLength} or more${again}.` : 'The headers and first row exceed the 20000-character page limit, so this table cannot be paged.';
-    return { ok: true, detail: `too_wide: the headers and first row need at least ${sliced.minLength} characters but maxLength is ${sliced.budget}. ${hint}` };
-  }
-  const offset = parsed.start + sliced.offset;
-  const end = offset + sliced.count;
-  const truncated = sliced.count > 0 && end < paging.total;
-  const range = sliced.count
-    ? `rows=${offset + 1}-${end} of ${paging.total}`
-    : `rows=0 of ${paging.total}`;
-  const coverage = raw.table?.coverage;
-  const declared = coverage?.declaredRows ?? null;
-  const unknownTotal = coverage?.unknownTotal === true;
-  const renderedOnly = Boolean(coverage?.renderedOnly) || unknownTotal;
-  const pageIndices = coverage ? coverage.rowIndices.slice(sliced.offset, sliced.offset + sliced.count).filter((index) => index != null) : [];
-  const rowindex = pageIndices.length
-    ? ` rowindex=${pageIndices.reduce((min, index) => Math.min(min, index), Infinity)}-${pageIndices.reduce((max, index) => Math.max(max, index), 0)}`
-    : '';
-  const declaredText = declared != null ? ` declared_rows=${declared}` : '';
-  const declaredColumnsText = coverage?.declaredColumns != null ? ` declared_columns=${coverage.declaredColumns}` : '';
-  const warning = coverage?.missingColumns
-    ? (coverage.missingRows ? 'rendered_rows_and_columns_only' : 'rendered_columns_only')
-    : 'rendered_rows_only';
-  const coverageText = renderedOnly ? ` coverage=rendered_only warning=${warning}` : '';
-  const unknownText = unknownTotal ? ' total=unconfirmed' : '';
-  const nextCursor = truncated ? `${end}.${paging.digest}` : '';
-  const tail = nextCursor ? `cursor=${nextCursor}` : (renderedOnly ? 'rendered_only' : 'end');
-  const cellClip = sliced.clipped || raw.table?.bounded ? ' clipped=cells' : '';
-  const columnClip = raw.table?.columnsBounded ? ' clipped=columns' : '';
-  const hasHeaders = Array.isArray(raw.table?.headers);
-  const headersToken = hasHeaders ? '' : ' headers=none';
-  const clipped = Boolean(sliced.clipped || raw.table?.bounded || raw.table?.columnsBounded);
-  const frameUrl = raw.frame ? redactFrameLabel(raw.frame.url) : '';
-  const source = raw.frame ? (frameUrl ? `frame ${frameUrl}` : 'frame') : raw.source;
-  return {
-    ok: true,
-    detail: `source=${source} format=${kind} ${range}${declaredText}${rowindex}${declaredColumnsText}${coverageText}${unknownText}${cellClip}${columnClip}${headersToken} ${tail}\n${sliced.content}`,
-    download: {
-      format: kind,
-      exact: !renderedOnly && !clipped,
-      hasHeaders,
-      rowCount: sliced.count,
-      body: sliced.content,
-      nextCursor,
-    },
-  };
-}
-
-export function isAbsolutePath(file) {
-  const value = normalizeUploadPath(file);
-  return /^[A-Za-z]:[\\/]/.test(value) || value.startsWith('\\\\') || value.startsWith('/');
-}
-
-function normalizeUploadPath(file) {
-  const value = String(file || '').trim();
-  const quote = value[0];
-  return value.length >= 2 && (quote === '"' || quote === "'") && value.endsWith(quote)
-    ? value.slice(1, -1)
-    : value;
-}
-
-const UPLOAD_MIME_BY_EXTENSION = {
-  pdf: ['application/pdf'],
-  txt: ['text/plain'],
-  csv: ['text/csv', 'application/vnd.ms-excel'],
-  html: ['text/html'],
-  htm: ['text/html'],
-  css: ['text/css'],
-  js: ['text/javascript'],
-  json: ['application/json'],
-  xml: ['application/xml'],
-  zip: ['application/zip'],
-  doc: ['application/msword'],
-  docx: ['application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
-  xls: ['application/vnd.ms-excel'],
-  xlsx: ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
-  ppt: ['application/vnd.ms-powerpoint'],
-  pptx: ['application/vnd.openxmlformats-officedocument.presentationml.presentation'],
-  png: ['image/png'],
-  jpg: ['image/jpeg'],
-  jpeg: ['image/jpeg'],
-  gif: ['image/gif'],
-  webp: ['image/webp'],
-  bmp: ['image/bmp'],
-  svg: ['image/svg+xml'],
-  mp3: ['audio/mpeg'],
-  wav: ['audio/wav'],
-  ogg: ['audio/ogg', 'video/ogg', 'application/ogg'],
-  mp4: ['video/mp4', 'audio/mp4', 'application/mp4'],
-  webm: ['video/webm', 'audio/webm'],
-  mov: ['video/quicktime'],
-};
-
-function uploadAcceptTokens(accept) {
-  return String(accept || '')
-    .split(',')
-    .map((token) => token.trim().toLowerCase())
-    .filter((token) => /^\.[^\s/]+$/.test(token) || /^[^\s/*]+\/(\*|[^\s/*]+)$/.test(token) || token === '*/*');
-}
-
-export function findUploadAcceptMismatch(files, accept) {
-  const tokens = uploadAcceptTokens(accept);
-  if (!tokens.length || tokens.includes('*/*')) return '';
-  for (const rawFile of files) {
-    const file = normalizeUploadPath(rawFile);
-    const name = (file.split(/[\\/]/).pop() || '').toLowerCase();
-    const dot = name.lastIndexOf('.');
-    const ext = dot > 0 ? name.slice(dot + 1) : '';
-    const mimes = Object.hasOwn(UPLOAD_MIME_BY_EXTENSION, ext) ? UPLOAD_MIME_BY_EXTENSION[ext] : undefined;
-    let matched = false;
-    let undecidable = false;
-    for (const token of tokens) {
-      if (token.startsWith('.')) {
-        if (name.endsWith(token)) matched = true;
-      } else if (token.endsWith('/*')) {
-        if (!mimes) undecidable = true;
-        else if (mimes.some((mime) => mime.startsWith(token.slice(0, -1)))) matched = true;
-      } else if (token.includes('/')) {
-        if (!mimes) undecidable = true;
-        else if (mimes.includes(token)) matched = true;
-      }
-    }
-    if (!matched && !undecidable) return file;
-  }
-  return '';
-}
-
-function normalizePathForCheck(p) {
-  return String(p || '').replace(/\\/g, '/').toLowerCase().trim();
-}
-
-const PATH_WORD_CHAR = /[\p{L}\p{N}_~@%+\-]/u;
-const KOREAN_PARTICLE_AT_START = /^(?:으로는|에서는|에게는|한테는|부터는|까지는|하고|이나|이랑|에는|로는|만을|라도|으로|에서|에게|한테|부터|까지|처럼|보다|랑|나|를|을|은|는|이|가|와|과|도|로|에|의|만)(?=[\s.,;:!?)\]"'”’]|$)/u;
-const PATH_SENTENCE_END_AFTER_DOTS = /^\.+(?:\s|$|[)\]"'”’,;:!?])/;
-
-function pathContinuesBefore(text, index) {
-  const ch = text[index - 1];
-  if (!ch) return false;
-  if (ch === '/' || ch === '.') return true;
-  if (ch === ':') return /(?:^|[^a-z0-9])[a-z]:$/.test(text.slice(0, index));
-  return PATH_WORD_CHAR.test(ch);
-}
-
-function pathContinuesAfter(text, index) {
-  if (index >= text.length) return false;
-  const ch = text[index];
-  if (ch === '/') return true;
-  if (ch === '.') return !PATH_SENTENCE_END_AFTER_DOTS.test(text.slice(index));
-  if (!PATH_WORD_CHAR.test(ch)) return false;
-  return !KOREAN_PARTICLE_AT_START.test(text.slice(index));
-}
-
-function contextMentionsPath(normContext, normFile) {
-  let from = 0;
-  while (from < normContext.length) {
-    const index = normContext.indexOf(normFile, from);
-    if (index < 0) return false;
-    if (!pathContinuesBefore(normContext, index) && !pathContinuesAfter(normContext, index + normFile.length)) return true;
-    from = index + 1;
-  }
-  return false;
-}
-
-export function isUploadPathAllowed(filePath, { allowedContext = '' } = {}) {
-  const normFile = normalizePathForCheck(normalizeUploadPath(filePath));
-  if (!normFile) return false;
-  if (allowedContext) {
-    const normContext = normalizePathForCheck(allowedContext);
-    if (contextMentionsPath(normContext, normFile)) return true;
-  }
-  return false;
-}
-
 function uploadPathBasename(filePath) {
   const trimmed = String(filePath || '').replace(/[\\/]+$/, '');
   const parts = trimmed.split(/[\\/]/);
@@ -806,116 +475,6 @@ async function uploadFilesReadable(files) {
     }
   }
   return true;
-}
-
-function storedSecretScrubber(secretEntries, boundShortValues = true, digitRunShort = false) {
-  if (!Array.isArray(secretEntries) || !secretEntries.length) return (text) => text;
-  const values = new Set(
-    secretEntries
-      .map((entry) => (typeof entry === 'string' ? entry : entry?.value))
-      .filter((val) => typeof val === 'string' && val.length > 0),
-  );
-  if (!values.size) return (text) => text;
-  const maskPrefix = /^\(filled, \d+ chars\)/;
-  const escape = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const wordChar = (char) => Boolean(char) && /[\p{L}\p{M}\p{N}_]/u.test(char);
-  const tokenSecrets = [];
-  const alternatives = [];
-  const fieldLiterals = [];
-  for (const value of [...values].sort((a, b) => b.length - a.length)) {
-    const literal = escape(value);
-    if (boundShortValues && maskPrefix.test(value)) {
-      tokenSecrets.push(literal);
-      continue;
-    }
-    fieldLiterals.push(literal);
-    if (!boundShortValues || value.length >= 8) {
-      alternatives.push(literal);
-      continue;
-    }
-    if (digitRunShort && /^\p{Nd}+$/u.test(value)) {
-      alternatives.push(`(?<!\\p{Nd})${literal}(?!\\p{Nd})`);
-      continue;
-    }
-    const chars = [...value];
-    const left = wordChar(chars[0]) ? '(?<![\\p{L}\\p{M}\\p{N}_])' : '';
-    const right = wordChar(chars.at(-1)) ? '(?![\\p{L}\\p{M}\\p{N}_])' : '';
-    alternatives.push(`${left}${literal}${right}`);
-  }
-  const maskGroup = boundShortValues ? [`(${maskPrefix.source.slice(1)})`] : [];
-  const pattern = new RegExp([...tokenSecrets, ...maskGroup, ...alternatives].join('|'), 'gu');
-  const fieldPattern = new RegExp([...tokenSecrets, ...maskGroup, ...fieldLiterals].join('|'), 'gu');
-  const hasStoredValue = (text, minLength = 1) => {
-    for (const value of values) {
-      if (value.length >= minLength && text.includes(value)) return true;
-    }
-    return false;
-  };
-  const hiddenMask = boundShortValues && hasStoredValue('•••') ? '' : '•••';
-  const apply = (active) => (text, { generatedMask = false } = {}) => typeof text === 'string'
-    ? text.replace(active, (match, existingMask) => {
-      if (boundShortValues && existingMask) return hasStoredValue(match, generatedMask && match === text ? 2 : 1) ? hiddenMask : match;
-      let length = String(match.length);
-      while (boundShortValues && values.has(`(filled, ${length} chars)`)) length = `0${length}`;
-      const mask = `(filled, ${length} chars)`;
-      return boundShortValues && hasStoredValue(mask) ? hiddenMask : mask;
-    })
-    : text;
-  const scrubBounded = apply(pattern);
-  const scrubField = apply(fieldPattern);
-  return (text, options = {}) => (options.fieldValue ? scrubField : scrubBounded)(text, options);
-}
-
-export function scrubSecretText(text, secretEntries = [], options = {}) {
-  return storedSecretScrubber(secretEntries, true, true)(text, options);
-}
-
-export function scrubSnapshotOutput(snapshot, secretEntries = [], isolated = false) {
-  if (!snapshot || typeof snapshot !== 'object' || !Array.isArray(secretEntries) || !secretEntries.length) return snapshot;
-  const scrub = storedSecretScrubber(secretEntries);
-  const scrubContext = (context) => {
-    if (typeof context === 'string') return scrub(context);
-    if (context && typeof context === 'object' && typeof context.text === 'string') {
-      const scrubbed = { ...context, text: scrub(context.text) };
-      for (const key of ['head', 'tail', 'idText']) {
-        if (typeof context[key] === 'string' && scrub(context[key]) !== context[key]) delete scrubbed[key];
-      }
-      return scrubbed;
-    }
-    return context;
-  };
-  const interactiveElements = Array.isArray(snapshot.interactiveElements)
-    ? snapshot.interactiveElements.map((item) => {
-      if (!item || typeof item !== 'object') return item;
-      const isolatedField = isolated && (item.tag === 'input' || item.tag === 'textarea');
-      const editableField = item.tag === 'input'
-        || item.tag === 'textarea'
-        || item.role === 'textbox'
-        || item.role === 'searchbox';
-      const { isSecret, isPassword, isPayment, isIdentity } = item.flags || {};
-      const generatedMask = isolatedField && Boolean(isSecret || isPassword || isPayment || isIdentity);
-      const scrubField = (text, asValue) => scrub(text, { generatedMask, fieldValue: asValue });
-      return {
-        ...item,
-        ...(typeof item.text === 'string' ? { text: scrubField(item.text, editableField) } : {}),
-        ...(typeof item.value === 'string' ? { value: scrubField(item.value, true) } : {}),
-        ...(typeof item.ariaLabel === 'string' ? { ariaLabel: scrub(item.ariaLabel) } : {}),
-        ...(typeof item.placeholder === 'string' ? { placeholder: scrub(item.placeholder) } : {}),
-        ...(typeof item.title === 'string' ? { title: scrub(item.title) } : {}),
-        ...(typeof item.alt === 'string' ? { alt: scrub(item.alt) } : {}),
-        ...(typeof item.iconAlt === 'string' ? { iconAlt: scrub(item.iconAlt) } : {}),
-        ...(item.context !== undefined ? { context: scrubContext(item.context) } : {}),
-        ...(Array.isArray(item.options) ? { options: item.options.map((opt) => (typeof opt === 'string' ? scrub(opt) : opt)) } : {}),
-      };
-    })
-    : snapshot.interactiveElements;
-  return {
-    ...snapshot,
-    ...(typeof snapshot.title === 'string' ? { title: scrub(snapshot.title) } : {}),
-    ...(typeof snapshot.visibleText === 'string' ? { visibleText: scrub(snapshot.visibleText) } : {}),
-    ...(typeof snapshot.overflowNote === 'string' ? { overflowNote: scrub(snapshot.overflowNote) } : {}),
-    interactiveElements,
-  };
 }
 
 const targetGuards = new WeakMap();

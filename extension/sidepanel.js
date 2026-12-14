@@ -8,7 +8,7 @@ import { DuplicateShortcutError, isExpiredOnceSchedule, SchedulerManager, positi
 import { AgentLoop, describeRunResult } from './agent/agent-loop.js';
 import { parseResultSchemaInput } from './agent/result-schema.js';
 import { LIMIT_OUTCOME } from './agent/limit-outcomes.js';
-import { MASKED_REPLAY_VALUE, buildReplayScript, normalizeReplayPath, replayInputSlots, replayScriptStoppedStep } from './agent/replay.js';
+import { MASKED_REPLAY_VALUE, buildReplayScript, replayInputSlots, replayScriptStoppedStep } from './agent/replay.js';
 import { describeTokenSuffix, formatDuration } from './agent/run-metrics.js';
 import { buildMetricsHeader, fillMetricsRows } from './metrics-table.js';
 import { GOAL_CHAR_LIMIT, HISTORY_INDEX_KEY, HISTORY_SETTING_KEYS, MASKED_INPUT, RunHistoryStore, buildTurnRecord, createHistoryEnabledTracker, normalizeHistorySettings } from './run-history.js';
@@ -27,6 +27,7 @@ import { createBatchTabTracker, formatBatchRefusalReason, prepareBatchRuns, runB
 import { headerTabId } from './header-tab.js';
 import { containsSecretReference, createScheduledRunner, createScheduledRunPortTracker, notifyInteractiveRunFinished, notifyScheduledRunFinished } from './scheduled-runner.js';
 import { watchTextExpression } from './scheduled-watch.js';
+import { clockToMinutes, isValidBridgePort, schedRunsGoal, withSlash } from './schedule-form-utils.js';
 import { icon } from './ui-icons.js';
 import { createStatusVerifier } from './status-verifier.js';
 import { renderMarkdown } from './markdown.js';
@@ -42,6 +43,7 @@ import {
   EXPORTED_SETTING_KEYS, buildSettingsExport, parseSettingsFile, saveSettingsImport,
   ScheduleImportReviewStaleError, SettingsImportReviewStaleError, shouldEnableImportedSchedule,
 } from './settings-transfer.js';
+import { describeImportedReplayPath, importedSettingLabel, importedSettingValue } from './settings-transfer-format.js';
 import { clipSnippet } from './agent/page-tools.js';
 import { SITE_NOTES_KEY, countDroppedSiteNotes, countReplacedSiteNotes, mergeSiteNotes, normalizeSiteNotes } from './site-notes.js';
 import { createSecretVault } from './secret-values.js';
@@ -51,7 +53,7 @@ import { createSecretSettings, loadSecretEntries } from './secret-settings.js';
 import { parseAllowedHosts, resolveConfirmRiskyActions } from './agent/risky-actions.js';
 import { codexModelGuidance, renderDiagnosticRows, runConnectionDiagnostics } from './connection-diagnostics.js';
 import { RISKY_HOST_RULES_KEY, normalizeRiskyHostRules, riskyHostBlocksRunStart } from './risky-host-rules.js';
-import { AGENT_BACKENDS, AGENT_MODEL_SETTING_KEYS, agentCliName, agentCliPathEnv, agentSettingKey, normalizeAgentBackend } from './agent-backend.js';
+import { AGENT_MODEL_SETTING_KEYS, agentCliName, agentCliPathEnv, agentSettingKey, normalizeAgentBackend } from './agent-backend.js';
 let previewPlanBeforeRun = false;
 let activeBatch = null;
 const historyEnabledTracker = createHistoryEnabledTracker();
@@ -4353,11 +4355,6 @@ function showFormError(message) {
   schedFormError.classList.toggle('hidden', !message);
 }
 
-function clockToMinutes(value) {
-  const [hours, minutes] = value.split(':').map(Number);
-  return hours * 60 + minutes;
-}
-
 function buildScheduleFromForm(sType) {
   if (sType === 'once') {
     const date = schedDate.value;
@@ -4446,7 +4443,7 @@ async function handleCreateShortcut() {
   const rawResultSchema = schedResultSchema?.value || '';
   const sType = radioValue('schedType') || 'none';
   const scheduled = sType !== 'none';
-  const runsGoal = schedRunsGoal(sType);
+  const runsGoal = schedRunsGoal(sType, sType === 'watch' ? radioValue('schedWatchMode') : '');
   const preserveSchedule = sType === 'none' && Boolean(targetShortcutId && targetScheduleState);
   const formMaxTokens = schedMaxTokens?.value;
   const formCloseTabs = schedCloseTabs?.checked === true;
@@ -4552,13 +4549,10 @@ async function handleCreateShortcut() {
   }
 }
 
-function schedRunsGoal(type) {
-  return type !== 'none' && !(type === 'watch' && radioValue('schedWatchMode') !== 'run');
-}
-
 function syncSaveFileFirstUseHint() {
   if (!schedSaveFileFirstUseHint) return;
-  const runsGoal = schedRunsGoal(radioValue('schedType') || 'none');
+  const type = radioValue('schedType') || 'none';
+  const runsGoal = schedRunsGoal(type, type === 'watch' ? radioValue('schedWatchMode') : '');
   schedSaveFileFirstUseHint.classList.toggle('hidden', !runsGoal || !schedSaveFile?.checked || scheduledSaveFileNoticeShown);
 }
 
@@ -4571,7 +4565,7 @@ function toggleSchedFields() {
   schedIntervalField.classList.toggle('hidden', type !== 'interval');
   schedWindowField.classList.toggle('hidden', type !== 'interval');
   schedTokenHint.classList.toggle('hidden', type !== 'interval');
-  const runsGoal = schedRunsGoal(type);
+  const runsGoal = schedRunsGoal(type, type === 'watch' ? radioValue('schedWatchMode') : '');
   if (schedMaxTokensField) schedMaxTokensField.classList.toggle('hidden', !runsGoal);
   if (schedCloseTabsField) schedCloseTabsField.classList.toggle('hidden', !runsGoal);
   if (schedNotifyChangesField) schedNotifyChangesField.classList.toggle('hidden', type === 'none' || type === 'watch');
@@ -4660,10 +4654,6 @@ async function handleScopeChange(e) {
   if (promptInput.value.trim().length > 0) maybePrepareSession();
 }
 
-function withSlash(command) {
-  return command.startsWith('/') ? command : '/' + command;
-}
-
 function showSettingsTransferMessage(message, isError = false) {
   settingsTransferError.textContent = isError ? message : '';
   settingsTransferError.classList.toggle('hidden', !isError);
@@ -4711,48 +4701,6 @@ async function readStoredSiteNotes() {
 async function previewHistoryDeletions(settings) {
   const stored = await chrome.storage.local.get(HISTORY_SETTING_KEYS);
   return runHistoryStore.previewPrune(normalizeHistorySettings({ ...stored, ...settings }));
-}
-
-function importedSettingLabel(key) {
-  const labels = {
-    agentBackend: 'settings.backend',
-    execScope: 'composer.scope',
-    uiLocale: 'settings.language',
-    sendKey: 'settings.sendKey',
-    historyEnabled: 'settings.historyEnabled',
-    historyMaskInputs: 'settings.historyMask',
-    historyMaxEntries: 'settings.historyMaxEntries',
-    historyMaxDays: 'settings.historyMaxDays',
-  };
-  if (labels[key]) return t(labels[key]);
-  for (const backend of AGENT_BACKENDS) {
-    if (key === agentSettingKey(backend, 'preferredModel')) {
-      return t('backup.settingModel', { backend: agentCliName(backend) });
-    }
-    if (key === agentSettingKey(backend, 'preferredEffort')) {
-      return t('backup.settingEffort', { backend: agentCliName(backend) });
-    }
-  }
-  return key;
-}
-
-function importedSettingValue(key, value) {
-  if (key === 'agentBackend') return value ? agentCliName(value) : t('settings.backendAuto');
-  if (key === 'execScope') {
-    const scopeKey = value === 'read-only' ? 'readOnly' : value === 'local-read' ? 'localRead' : value;
-    return t(`scope.${scopeKey}`);
-  }
-  if (key === 'uiLocale') return t(`settings.language.${value}`);
-  if (key === 'sendKey') return t(value === 'mod-enter' ? 'backup.valueModEnter' : 'backup.valueEnter');
-  if (key === 'historyEnabled' || key === 'historyMaskInputs') {
-    return t(value ? 'backup.valueOn' : 'backup.valueOff');
-  }
-  if (key.startsWith('preferredEffort')) {
-    const localized = t(`effort.${value}`);
-    return localized === `effort.${value}` ? String(value) : localized;
-  }
-  if (typeof value === 'number') return value.toLocaleString(numberLocale());
-  return String(value);
 }
 
 function renderImportedSettings(settings) {
@@ -4804,17 +4752,6 @@ function appendReviewDisclosure(parent, label, value) {
   content.textContent = value;
   disclosure.append(summary, content);
   parent.append(disclosure);
-}
-
-function describeImportedReplayPath(path) {
-  const replayPath = normalizeReplayPath(path);
-  if (!replayPath) return '';
-  return replayPath.steps.map((step, index) => {
-    const action = step.action.action === 'navigate'
-      ? `${t('backup.replayNavigate')}: ${step.action.url}`
-      : `${step.action.action} · ${step.target.role} · ${step.target.name}${step.target.href ? ` · ${step.target.href}` : ''}`;
-    return `${index + 1}. ${step.before.url} → ${action} → ${step.after.url}`;
-  }).join('\n');
 }
 
 function renderShortcutReviewDetails(parent, item, index, scheduleStates) {
@@ -5144,10 +5081,6 @@ function setupPromptListeners() {
       hideSlashPopup();
     }
   });
-}
-
-function isValidBridgePort(port) {
-  return Number.isInteger(port) && port >= 1024 && port <= 65535;
 }
 
 function setDrawerPortError(invalid) {
