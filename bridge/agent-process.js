@@ -155,7 +155,7 @@ export function runAgentProcess(cli, args, { cwd, backend, signal, input, onLine
     let rejectExit;
     function reapGroup() {
       if (terminating) return;
-      const cleanup = cliGroupCleanup.stop(proc) ?? (WINDOWS
+      const cleanup = cliGroupCleanup.stop(proc) ?? (WINDOWS && proc.pid
         ? killWindowsProcessDescendants(proc.pid, spawnedAt).then((stopped) => {
           if (!stopped) throw cleanupError();
         })
@@ -172,7 +172,7 @@ export function runAgentProcess(cli, args, { cwd, backend, signal, input, onLine
       const fallback = async () => {
         const stopped = await killProcessTree(proc);
         if (stopped === false) throw cleanupError();
-        if (WINDOWS && !await killWindowsProcessDescendants(proc.pid, spawnedAt)) {
+        if (WINDOWS && proc.pid && !await killWindowsProcessDescendants(proc.pid, spawnedAt)) {
           throw cleanupError();
         }
       };

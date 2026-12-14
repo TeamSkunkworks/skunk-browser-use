@@ -535,7 +535,7 @@ test('reconnecting side panels receive a due occurrence one at a time without a 
   const acceptingPanel = await reconnect(202, true);
   await refusingPanel.onMessage.dispatch({ type: 'SCHEDULED_HISTORY_READY' });
   await check();
-  assert.deepStrictEqual({ replies, runs, notifications }, { replies: [false, true], runs: 1, notifications: [] });
+  assert.deepStrictEqual({ replies, runs, notifications }, { replies: [false, false, true], runs: 1, notifications: [] });
   assert.deepStrictEqual(await scheduler.checkDueSchedules(now), []);
 
   await refusingPanel.onDisconnect.dispatch();

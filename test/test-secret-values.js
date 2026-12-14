@@ -32,10 +32,11 @@ test('console masks secrets before clipping messages, trace text and stack field
   const controller = new CdpController();
   controller.secretVault = createSecretVault(PW_ON_LOGIN);
   const emit = (type, value, callFrames) => log({ tabId: 1 }, 'Runtime.consoleAPICalled', {
-    type, args: [{ type: 'string', value }], stackTrace: { callFrames },
+    type, executionContextId: 1, args: [{ type: 'string', value }], stackTrace: { callFrames },
   });
   try {
     await controller.beginSession(1);
+    log({ tabId: 1 }, 'Runtime.executionContextCreated', { context: { id: 1, origin: LOGIN } });
     const prefix = 'x'.repeat(494);
     emit('log', prefix + SECRET);
     const tracePrefix = 'y'.repeat(273);

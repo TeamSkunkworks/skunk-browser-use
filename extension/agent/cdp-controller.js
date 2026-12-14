@@ -352,7 +352,12 @@ function settleBeforeDeadline(task, deadline) {
   return Promise.race([
     Promise.resolve(task).then((value) => ({ completed: true, value })),
     new Promise((resolve) => {
-      timer = setTimeout(() => resolve({ completed: false }), Math.max(0, deadline - Date.now()));
+      const check = () => {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) resolve({ completed: false });
+        else timer = setTimeout(check, remaining);
+      };
+      check();
     }),
   ]).finally(() => clearTimeout(timer));
 }
@@ -3010,9 +3015,11 @@ export class CdpController {
       const parent = jobsByFrameId.get(frameParents.get(job.meta.frameId));
       if (parent && parent !== job && parent.meta.sessionId === job.meta.sessionId) job.parent = parent;
     }
+    const totalDeadline = Date.now() + FRAME_READ_TIMEOUT_MS * 2;
+    let batchDeadline = Math.min(commandOptions.deadline, totalDeadline);
     let pending = jobs;
     while (pending.length) {
-      if (commandOptions.signal?.aborted || Date.now() >= commandOptions.deadline) {
+      if (commandOptions.signal?.aborted || Date.now() >= batchDeadline) {
         for (const job of jobs) {
           if (job.complete) continue;
           job.failed = true;
@@ -3028,16 +3035,31 @@ export class CdpController {
         }
         break;
       }
+      const batchCommandOptions = { ...commandOptions, deadline: batchDeadline };
       for (const job of ready) {
+        job.scope = { ...job.scope, commandOptions: batchCommandOptions };
         const needed = job.inner?.refBlocksRequired || 1;
         while (job.refBases.length < needed) job.refBases.push(this.frameRefBase(target.tabId, job.meta, job.refBases.length));
       }
       const result = await settleBeforeDeadline(runLimited(ready, MAX_FRAME_CONCURRENCY, async (job) => {
         await this.readSnapshotFrame(target, job);
         job.complete = job.failed || !job.inner?.refBlocksRequired;
-      }), commandOptions.deadline);
+      }), batchDeadline);
       if (!result.completed) {
-        commandOptions.deadline = Math.min(commandOptions.deadline, Date.now());
+        batchCommandOptions.deadline = Math.min(batchCommandOptions.deadline, Date.now());
+        let progressed = false;
+        for (const job of ready) {
+          if (job.complete) continue;
+          job.failed = true;
+          job.complete = true;
+          progressed = true;
+        }
+        const remaining = pending.filter((job) => !job.complete);
+        if (progressed && remaining.length && !commandOptions.signal?.aborted && Date.now() < totalDeadline) {
+          batchDeadline = Math.min(Date.now() + FRAME_READ_TIMEOUT_MS, totalDeadline);
+          pending = remaining;
+          continue;
+        }
         for (const job of jobs) {
           if (job.complete) continue;
           job.failed = true;

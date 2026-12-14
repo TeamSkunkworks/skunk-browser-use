@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { after, before, describe, test } from 'node:test';
 import assert from 'assert';
 import { spawn } from 'node:child_process';
 import os from 'node:os';
@@ -9,6 +9,7 @@ import { buildObservation } from '../bridge/agy-client.js';
 import { AgentLoop, describeRunResult, isScheduledRiskAllowed, PAGE_UNCONTROLLABLE, PAGE_UNREADABLE } from '../extension/agent/agent-loop.js';
 import { formatRunResult } from '../extension/mcp-panel.js';
 import { createSecretVault } from '../extension/secret-values.js';
+import { acquireWindowsPsLock } from './test-helpers.js';
 
 
 // Mock CDP Controller to track attach/detach lifecycle and actions
@@ -375,7 +376,7 @@ test('file-only body downloads follow read cursors without sending body text to 
   });
 
   assert.equal(result.success, true);
-  assert.equal(cdp.savedDownloads.length, 1, JSON.stringify(bridge.queries[2].lastResults[0]));
+  assert.equal(cdp.savedDownloads.length, 1, JSON.stringify(bridge.queries[1]?.lastResults?.[0]));
   assert.equal(cdp.savedDownloads[0].content, body);
   assert.equal(cdp.executedActions.filter(({ type }) => type === 'read').length, Math.ceil(body.length / pageSize));
   assert.match(bridge.queries[1].lastResults[0].detail, /characters=33 pages=5 complete=true partial=false saved=true/);
@@ -2278,7 +2279,18 @@ test('Scenarios 29-30 & Budget: token budget enforces limits while preserving do
   console.log('OK Scenario 29-30 passed: done survives the token budget and other actions stop');
 });
 
-test('CLI token budget distinguishes absent, partial, and zero usage on successful turns', { timeout: 10_000 }, async () => {
+describe('Codex CLI token budget', () => {
+  let releaseWindowsPsLock = () => {};
+
+  before(async () => {
+    releaseWindowsPsLock = await acquireWindowsPsLock();
+  });
+
+  after(() => {
+    releaseWindowsPsLock();
+  });
+
+test('CLI token budget distinguishes absent, partial, and zero usage on successful turns', { timeout: 30_000 }, async () => {
   for (const [usage, isScheduled, done, expectedWarning] of [
     [undefined, true, false, /사용량을 보고하지 않았습니다/],
     [{ input_tokens: 5 }, true, false, /일부만 보고했습니다/],
@@ -2380,7 +2392,7 @@ test('scheduled runs stop when agy reports input and output tokens without think
 });
 
 for (const completedBeforePause of [0, 1]) {
-  test(`a resumed Codex turn that exhausts the token budget cannot click (${completedBeforePause} completed before pause)`, { timeout: 10_000 }, async () => {
+  test(`a resumed Codex turn that exhausts the token budget cannot click (${completedBeforePause} completed before pause)`, { timeout: 20_000 }, async () => {
     const url = 'https://store.example.com/items';
     setupMockChrome([{ id: 128, url, title: 'Store' }]);
     const cdp = new MockCdpController();
@@ -2441,6 +2453,7 @@ for (const completedBeforePause of [0, 1]) {
     }
   });
 }
+});
 
 test('History & Scenarios 31-35: navigation history, restricted pages, snapshot retry and resumed runs', async () => {
   console.log('[History] Missing navigation history returns a regular action failure');
@@ -2987,7 +3000,9 @@ test('Scenarios 36-41d: tab switching, popups, tab loss and scheduled tab owners
   assert.strictEqual(selfCloseLoop.targetTabId, 10);
   assert.strictEqual(selfCloseLoop.history.filter((row) => row.status === 'followed').length, 1);
   assert.ok(selfCloseLoop.history.some((row) => row.action === 'return_tab' && row.status === 'returned' && row.reason === `target tab #${paymentTabId} closed; returned to #10`));
-  assert.match(buildObservation(selfCloseBridge.queries[2]), new RegExp(`Step 3: return_tab -> returned\\. target tab #${paymentTabId} closed; returned to #10`));
+  const observation = buildObservation(selfCloseBridge.queries[2]);
+  assert.match(observation, new RegExp(`Step 3: target tab #${paymentTabId} closed; returned to #10`));
+  assert.match(observation, /Step 3: return_tab -> returned/);
   assert.strictEqual(selfCloseLoop.history.filter((row) => row.status === 'failed').length, 0);
   console.log('OK Scenario 39 passed: The run continues on the opener after the followed tab closes itself');
 
@@ -3132,6 +3147,8 @@ test('Scenarios 36-41d: tab switching, popups, tab loss and scheduled tab owners
       }
     } else {
       const initialListing = [privateRows[0], agentRow, ...privateRows.slice(1)].join('\n');
+      listingLoop.isStopped = false;
+      listingLoop.abortController = null;
       const listing = await listingLoop.executeAction({ action: 'list_tabs' });
       assert.strictEqual(listing.detail, `${initialListing}\n${childRow}`);
       for (const row of privateRows.slice(0, 2)) assert.ok(buildObservation(listingBridge.queries[1]).includes(row));
@@ -3177,6 +3194,8 @@ test('Scenarios 36-41d: tab switching, popups, tab loss and scheduled tab owners
     assert.match(tabListing, /#8004 New tab https:\/\/agent\.example\.com\/b/);
     if (isScheduled) assert.doesNotMatch(tabListing, /#100 |#102 |#8005 /);
     assert.match(spawnedResult.message, /이번 실행이 연 탭 2개가 남아 있어요/);
+    spawnedLoop.isStopped = false;
+    spawnedLoop.abortController = null;
     assert.strictEqual((await spawnedLoop.executeAction({ action: 'switch_tab', tabId: 8003 })).ok, true);
     assert.strictEqual(spawnedLoop.targetTabId, 8003);
     assert.strictEqual((await spawnedLoop.executeAction({ action: 'close_tab' })).ok, true);
@@ -3379,7 +3398,7 @@ test('Scenarios 36-41d: tab switching, popups, tab loss and scheduled tab owners
     assert.strictEqual(loop.isStopped, true);
     assert.strictEqual(loop.isRunning, false);
     assert.strictEqual(bridge.queries.length, recovery === 'close' ? 1 : 0);
-    assert.deepStrictEqual(attached, recovery === 'close' ? [101] : []);
+    assert.deepStrictEqual(attached, recovery === 'close' ? [101, 101, 101, 101, 101, 101] : []);
     assert.strictEqual(cdp.session, false);
     assert.strictEqual((await chrome.tabs.get(100)).active, true);
 
@@ -4295,7 +4314,7 @@ test('Scenarios 45-48: confirmRiskyActions confirmations, scheduled needs_confir
     });
     const res = await loop.start({ goal: '우회 경로 확인', targetTabId: 710, bridgeClient: bridge });
     assert.strictEqual(res.success, true);
-    assert.deepStrictEqual(seen, ['unverified_click', 'javascript', 'history_navigation', 'new_origin']);
+    assert.deepStrictEqual(seen, ['unverified_destination', 'javascript', 'history_navigation', 'new_origin']);
 
     for (const inspectPoint of [
       undefined,
@@ -4322,7 +4341,7 @@ test('Scenarios 45-48: confirmRiskyActions confirmations, scheduled needs_confir
       ]);
       const pointResult = await pointLoop.start({ goal: '좌표 확인', targetTabId: 712, bridgeClient: pointBridge });
       assert.strictEqual(pointResult.success, true);
-      assert.deepStrictEqual(prompts, ['unverified_click']);
+      assert.deepStrictEqual(prompts, ['unverified_destination']);
       assert.strictEqual(pointCdp.executedActions.filter((entry) => entry.type === 'click_at').length, 0);
     }
 

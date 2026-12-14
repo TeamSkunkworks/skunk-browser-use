@@ -1,15 +1,33 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import os from 'node:os';
+import { after, before, describe, test } from 'node:test';
 import { chromium } from 'playwright';
 import { CdpController } from '../extension/agent/cdp-controller.js';
 import { buildScrollRefScript, buildSmartScrollScript } from '../extension/agent/page-scripts/scroll.js';
 import { AgentLoop } from '../extension/agent/agent-loop.js';
 import { extractAndValidateAction } from '../bridge/agy-client.js';
 
-test('smart scroll follows shadow roots, slots, and edge containers', async () => {
-  const browser = await chromium.launch({ headless: true });
+let browser;
+before(async () => {
+  browser = await chromium.launch({ headless: true });
+});
+after(async () => {
+  await browser?.close();
+});
+
+async function withPage(options, scenario) {
+  const context = await browser.newContext(options);
   try {
-    const page = await browser.newPage({ viewport: { width: 800, height: 600 } });
+    const page = await context.newPage();
+    await scenario(page);
+  } finally {
+    await context.close();
+  }
+}
+
+describe('smart scroll', { concurrency: Math.min(5, Math.max(2, os.availableParallelism())) }, () => {
+test('smart scroll follows shadow roots, slots, and edge containers', async () => {
+  await withPage({ viewport: { width: 800, height: 600 } }, async (page) => {
     const run = (deltaY) => page.evaluate((script) => eval(script), buildSmartScrollScript(0, deltaY));
 
     await page.setContent('<style>html,body{margin:0;height:100%;overflow:hidden}</style><div id="host"></div>');
@@ -57,15 +75,11 @@ test('smart scroll follows shadow roots, slots, and edge containers', async () =
     await page.setContent('<div style="height:2000px">Scrollable page</div>');
     assert.deepEqual(await run(300), { ok: true, target: 'window', moved: true });
     assert.equal(await page.evaluate(() => window.scrollY), 300);
-  } finally {
-    await browser.close();
-  }
+  });
 });
 
 test('ref scroll preserves requested distances and reports movement at boundaries', async () => {
-  const browser = await chromium.launch({ headless: true });
-  try {
-    const page = await browser.newPage({ viewport: { width: 800, height: 600 } });
+  await withPage({ viewport: { width: 800, height: 600 } }, async (page) => {
     const run = (dx, dy, ref = 1) => page.evaluate((script) => eval(script), buildScrollRefScript(ref, dx, dy));
     await page.setContent('<style>html{scroll-behavior:smooth}body{margin:0;width:2000px;height:3000px}button{position:absolute;top:1000px;left:1000px}</style><button data-agy-ref="1">Target</button>');
     assert.deepEqual(await run(0, 300), { ok: true, target: 'window', moved: true });
@@ -101,28 +115,20 @@ test('ref scroll preserves requested distances and reports movement at boundarie
     await page.evaluate(() => document.getElementById('outer').setAttribute('data-agy-ref', '2'));
     assert.deepEqual(await run(0, -300, 2), { ok: true, target: 'ref', moved: true });
     assert.deepEqual(await position(), [400, 0, 300]);
-  } finally {
-    await browser.close();
-  }
+  });
 });
 
 test('ref scroll moves the iframe viewport without moving the parent viewport', async () => {
-  const browser = await chromium.launch({ headless: true });
-  try {
-    const page = await browser.newPage();
+  await withPage({}, async (page) => {
     await page.setContent('<!doctype html><body style="height:3000px"><iframe srcdoc="<!doctype html><body style=height:2000px><button data-agy-ref=1>Target</button>"></iframe>');
     await page.frameLocator('iframe').getByRole('button').waitFor();
     assert.deepEqual(await page.evaluate(buildScrollRefScript(1, 0, 300)), { ok: true, target: 'window', moved: true });
     assert.deepEqual(await page.evaluate(() => [scrollY, document.querySelector('iframe').contentWindow.scrollY]), [0, 300]);
-  } finally {
-    await browser.close();
-  }
+  });
 });
 
 test('smart and ref scroll use visual left and right in an RTL scroller', async () => {
-  const browser = await chromium.launch({ headless: true });
-  try {
-    const page = await browser.newPage({ viewport: { width: 800, height: 600 } });
+  await withPage({ viewport: { width: 800, height: 600 } }, async (page) => {
     for (const [build, target] of [
       [(dx) => buildSmartScrollScript(dx, 0), 'container'],
       [(dx) => buildScrollRefScript(1, dx, 0), 'ref'],
@@ -139,15 +145,11 @@ test('smart and ref scroll use visual left and right in an RTL scroller', async 
     assert.deepEqual(await run(-200), { ok: true, target: 'window', moved: true });
     assert.deepEqual(await run(100), { ok: true, target: 'window', moved: true });
     assert.deepEqual(await page.evaluate(() => [scrollX, document.getElementById('box').scrollLeft]), [-100, 0]);
-  } finally {
-    await browser.close();
-  }
+  });
 });
 
 test('scroll actions preserve zero, default omitted or null amounts, and reject invalid amounts', async () => {
-  const browser = await chromium.launch({ headless: true });
-  try {
-    const page = await browser.newPage({ viewport: { width: 800, height: 600 } });
+  await withPage({ viewport: { width: 800, height: 600 } }, async (page) => {
     await page.setContent('<style>body{margin:0;width:4000px;height:4000px}</style><div data-agy-ref="1">Target</div>');
     const controller = new CdpController();
     controller.withSession = async (_tabId, run) => run({});
@@ -177,7 +179,6 @@ test('scroll actions preserve zero, default omitted or null amounts, and reject 
       assert.deepEqual(await loop.dispatchAction({ action: 'scroll', amount }), { ok: false, reason: 'bad_amount' });
       assert.equal(await page.evaluate(() => scrollY), 300);
     }
-  } finally {
-    await browser.close();
-  }
+  });
+});
 });

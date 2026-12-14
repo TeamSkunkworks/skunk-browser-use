@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { AgySession } from '../bridge/agy-session.js';
-import { devLog } from '../bridge/dev-log.js';
+import { devLog, flushDevLog, resetDevLog, setDevLogWindowsRawWriterForTests } from '../bridge/dev-log.js';
 import { BridgeClient } from '../extension/bridge-client.js';
 import { AgentLoop } from '../extension/agent/agent-loop.js';
 
@@ -98,6 +98,11 @@ test('devLog serializes usage for usage.late in both support and raw logs', asyn
   process.env.AGY_BRIDGE_DEV_LOG = supportPath;
   process.env.AGY_BRIDGE_DEV_RAW_LOG = rawPath;
 
+  if (process.platform === 'win32') {
+    setDevLogWindowsRawWriterForTests(async (file, serialized) => {
+      fs.appendFileSync(file, serialized);
+    });
+  }
   try {
     devLog('late usage recorded', '', {
       kind: 'usage.late',
@@ -105,6 +110,7 @@ test('devLog serializes usage for usage.late in both support and raw logs', asyn
       usage: { inputTokens: 12, outputTokens: 28, totalTokens: 40 },
       toConsole: false,
     });
+    await flushDevLog();
 
     const supportEntries = fs.readFileSync(supportPath, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
     assert.equal(supportEntries.at(-1)?.kind, 'usage.late');
@@ -123,6 +129,9 @@ test('devLog serializes usage for usage.late in both support and raw logs', asyn
     assert.equal(rawEntries.at(-1)?.kind, 'usage.late');
     assert.deepEqual(rawEntries.at(-1)?.usage, { inputTokens: 12, outputTokens: 28, totalTokens: 40 });
   } finally {
+    await flushDevLog();
+    setDevLogWindowsRawWriterForTests(null);
+    resetDevLog();
     for (const [k, v] of Object.entries(prevEnv)) {
       if (v === undefined) delete process.env[k];
       else process.env[k] = v;

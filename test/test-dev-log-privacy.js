@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { test } from 'node:test';
+import { after, before, test } from 'node:test';
 import { CliSession } from '../bridge/agent-backends.js';
 import { logRejected } from '../bridge/agy-session.js';
 import { MESSAGE_CONTRACT_ID } from '../bridge/build-identity.js';
@@ -21,6 +21,15 @@ import {
   setDevLogOwnerUidForTests,
   supportErrorType,
 } from '../bridge/dev-log.js';
+import { acquireWindowsPsLock } from './test-helpers.js';
+
+let releaseWindowsPsLock = () => {};
+before(async () => {
+  releaseWindowsPsLock = await acquireWindowsPsLock();
+});
+after(() => {
+  releaseWindowsPsLock();
+});
 
 const SECRET = 'SECRET_VALUE_9917';
 
@@ -308,6 +317,11 @@ test('CLI prompt and reasoning logs preserve request IDs and token presence with
   t.mock.method(console, 'log', () => {});
   Object.assign(process.env, env);
   resetDevLog();
+  if (process.platform === 'win32') {
+    setDevLogWindowsRawWriterForTests(async (file, serialized) => {
+      if (serialized) fs.appendFileSync(file, serialized);
+    });
+  }
   try {
     await session.start();
     for (let step = 1; step <= 5; step++) {
@@ -365,6 +379,11 @@ test('raw log keeps the full navigation URL while the support log keeps only the
   const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_LOG: logPath, AGY_BRIDGE_DEV_RAW: '1' };
   const data = { action: 'navigate', url: 'https://example.com/customers/customer-fixture-42?view=full#report' };
   resetDevLog();
+  if (process.platform === 'win32') {
+    setDevLogWindowsRawWriterForTests(async (file, serialized) => {
+      if (serialized) fs.appendFileSync(file, serialized);
+    });
+  }
   try {
     devLog({ kind: 'action', data, toConsole: false }, '', undefined, env);
     await flushDevLog();
@@ -1335,6 +1354,11 @@ test('a support-only preamble does not count as preserved in the raw log', async
   const rawEnv = { ...supportEnv, AGY_BRIDGE_DEV_RAW: '1', AGY_BRIDGE_DEV_RAW_LOG: rawPath };
   const markerText = 'SUPPORT_ONLY_PREAMBLE_BODY';
   resetDevLog();
+  if (process.platform === 'win32') {
+    setDevLogWindowsRawWriterForTests(async (file, serialized) => {
+      if (serialized) fs.appendFileSync(file, serialized);
+    });
+  }
   try {
     devLog({ kind: 'stdin.preamble', runId: 'run', toConsole: false }, markerText, undefined, supportEnv);
     await flushDevLog();

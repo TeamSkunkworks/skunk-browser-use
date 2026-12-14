@@ -5,8 +5,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { modelScreenAllowed, modelScreenFrameFits, shouldSendModelFrame, MODEL_SCREEN_MAX_BYTES, MODEL_SCREEN_MAX_FRAMES_PER_RUN, MODEL_SCREEN_MAX_SIDE } from '../extension/agent/screen-capture.js';
 import { CdpController } from '../extension/agent/cdp-controller.js';
-import { armStandbySession, claimStandbySession, setSessionFactory, resetSessionFactory } from '../bridge/server.js';
 import { AgySession } from '../bridge/agy-session.js';
+
+process.env.AGY_BRIDGE_TOKEN ||= `agy-test-token-${process.pid}`;
+const { armStandbySession, claimStandbySession, setSessionFactory, resetSessionFactory } = await import('../bridge/server.js');
 
 test('model screen capture needs an opt-in toggle, an image-capable scope and an unscheduled run', () => {
   assert.equal(modelScreenAllowed({ enabled: false, scope: 'full', isScheduled: false }), false);

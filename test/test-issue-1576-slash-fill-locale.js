@@ -172,6 +172,8 @@ function setup() {
     renderAttachmentStrip() {},
     closeTabPicker() {},
     renderShortcutsList() {},
+    syncShortcutFormMode() {},
+    renderConfirmationPendingBanner() {},
     refreshHistorySummary() {},
     refreshActiveTab() {},
     resizePromptInput() {},

@@ -289,7 +289,7 @@ function createTransport({ cli, cwd: sessionRoot, model, effort }, protocol) {
         const stopped = await (
           cliGroupCleanup.stop(child)
           ?? killProcessTree(child, 'SIGKILL')
-          ?? (process.platform === 'win32' && killWindowsProcessDescendants(child.pid, spawnedAt))
+          ?? (process.platform === 'win32' && child.pid ? killWindowsProcessDescendants(child.pid, spawnedAt) : undefined)
         );
         if (stopped === false) throw cleanupError();
         let timer;
@@ -300,7 +300,7 @@ function createTransport({ cli, cwd: sessionRoot, model, effort }, protocol) {
           }),
         ]).finally(() => clearTimeout(timer));
         if (!closed) throw cleanupError();
-        if (process.platform === 'win32' && !await killWindowsProcessDescendants(child.pid, spawnedAt)) {
+        if (process.platform === 'win32' && child.pid && !await killWindowsProcessDescendants(child.pid, spawnedAt)) {
           throw cleanupError();
         }
       }

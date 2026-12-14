@@ -168,15 +168,18 @@ for (const outcome of ['failure', 'timeout', 'ref retry']) {
     const outerUrl = 'https://frame.example/';
     const childUrl = `${outerUrl}child`;
     const marker = 'Same-origin child text';
-    ctl.eachChildFrame = async (_target, _options, visit) => ({
-      visited: 2,
-      unread: [],
-      frameParents: new Map([['outer', 'top'], ['child', 'outer']]),
-      results: [
-        { value: await visit({ target: { ...target, sessionId } }, { ownerFrameId: 'outer', sessionId, url: outerUrl }) },
-        { value: await visit({ target: { ...target, sessionId }, contextId: 2 }, { frameId: 'child', sessionId, url: childUrl }) },
-      ],
-    });
+    ctl.eachChildFrame = async (_target, _options, visit) => {
+      const [outerValue, childValue] = await Promise.all([
+        visit({ target: { ...target, sessionId } }, { ownerFrameId: 'outer', sessionId, url: outerUrl }),
+        visit({ target: { ...target, sessionId }, contextId: 2 }, { frameId: 'child', sessionId, url: childUrl }),
+      ]);
+      return {
+        visited: 2,
+        unread: [],
+        frameParents: new Map([['outer', 'top'], ['child', 'outer']]),
+        results: [{ value: outerValue }, { value: childValue }],
+      };
+    };
     ctl.frameContext = async () => ({ x: 0, y: 0 });
     ctl.evaluate = async (_target, expression, { contextId }) => expression === 'Boolean(window.frameElement)' && contextId === 2;
     ctl.readDomSnapshot = async (scope, { refBase, refBases }) => {

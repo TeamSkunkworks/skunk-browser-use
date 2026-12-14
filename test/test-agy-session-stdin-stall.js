@@ -5,7 +5,9 @@ import { syncBuiltinESMExports } from 'node:module';
 import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 import { AgySession } from '../bridge/agy-session.js';
-import { askSession, closeSession, resetSessionFactory, setSessionFactory } from '../bridge/server.js';
+
+process.env.AGY_BRIDGE_TOKEN ||= `agy-test-token-${process.pid}`;
+const { askSession, closeSession, resetSessionFactory, setSessionFactory } = await import('../bridge/server.js');
 
 const LARGE_PARTS = [{ kind: 'message', text: 'x'.repeat(256 * 1024) }];
 const META = { step: 1, attempt: 1 };

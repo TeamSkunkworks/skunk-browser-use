@@ -300,16 +300,99 @@ export function buildReadTextScript(ref, storedSecretValues = []) {
       const sensitive = isSensitiveValue(flags) || hasInheritedSensitiveAncestor(el);
       const needsTraversal = tag === 'DETAILS' || Boolean(el.shadowRoot) || Array.from(el.querySelectorAll?.('*') || [])
         .some((node) => node.tagName === 'DETAILS' || node.shadowRoot || isSensitiveValueControl(node));
-      function shadowAwareText(node, parentShown = true) {
-        if (node.nodeType === 3) return parentShown ? (node.textContent || '') : '';
-        if (node.nodeType !== 1 || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/i.test(node.tagName || '')) return '';
-        if (node !== el && (/^(SELECT|DATALIST|OPTION|INPUT)$/i.test(node.tagName || '') || isSensitiveValueControl(node))) return '';
-        const style = getComputedStyle(node);
-        if (hiddenStyle(style) || style.opacity === '0') return '';
-        const shown = style.visibility === 'visible';
-        if (node.tagName === 'BR') return shown ? '\\n' : '';
-        const block = shown && !['inline', 'contents', 'inline-block'].includes(style.display);
-        return (block ? '\\n' : '') + Array.from(visibleChildNodesOf(node), (child) => shadowAwareText(child, shown)).join('') + (block ? '\\n' : '');
+      function cellText(node, shown, style) {
+        let text = '';
+        collectText(node, shown, (part) => { text += part; }, (row) => { text += ' ' + row + ' '; }, style);
+        return text.replace(/\\s+/g, ' ').trim();
+      }
+      function collectText(node, shown, append, appendRow, computedStyle, appendCell, flushCells) {
+        if (node.nodeType === 3) {
+          if (shown) append(node.textContent || '');
+          return;
+        }
+        if (node.nodeType !== 1 || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/i.test(node.tagName || '')) return;
+        if (node !== el && (/^(SELECT|DATALIST|OPTION|INPUT)$/i.test(node.tagName || '') || isSensitiveValueControl(node))) return;
+        const style = computedStyle || getComputedStyle(node);
+        if (hiddenStyle(style) || style.opacity === '0') return;
+        const visible = style.visibility === 'visible';
+        if (node.tagName === 'BR') {
+          if (visible) append('\\n');
+          return;
+        }
+        const children = visibleChildNodesOf(node);
+        if (style.display === 'table-row' && style.visibility !== 'collapse') {
+          const cells = [];
+          const collectRowCells = (nodes) => {
+            for (const child of nodes) {
+              if (child.nodeType !== 1) continue;
+              const childStyle = getComputedStyle(child);
+              if (childStyle.display === 'table-cell') {
+                cells.push(cellText(child, visible, childStyle));
+              } else if (childStyle.display === 'contents' && !hiddenStyle(childStyle) && childStyle.opacity !== '0') {
+                collectRowCells(visibleChildNodesOf(child));
+              }
+            }
+          };
+          collectRowCells(children);
+          if (cells.length) {
+            appendRow(cells.join('\\t'));
+            return;
+          }
+        }
+        const block = visible && !['inline', 'contents', 'inline-block', 'table-cell'].includes(style.display);
+        if (block) {
+          flushCells?.();
+          append('\\n');
+        }
+        for (const child of children) {
+          const childStyle = child.nodeType === 1 ? getComputedStyle(child) : undefined;
+          if (appendCell && childStyle?.display === 'table-cell') {
+            appendCell(cellText(child, visible, childStyle));
+            continue;
+          }
+          collectText(child, visible, append, appendRow, childStyle, appendCell, flushCells);
+        }
+        if (block) {
+          flushCells?.();
+          append('\\n');
+        }
+      }
+      function shadowAwareText() {
+        const lines = [];
+        let text = '';
+        let cells = null;
+        const flushCells = () => {
+          if (!cells) return;
+          lines.push(cells.join('\\t'));
+          cells = null;
+        };
+        const flush = () => {
+          for (const line of text.split('\\n')) {
+            const normalized = line.replace(/[^\\S\\t]+/g, ' ').replace(/^ +| +$/g, '');
+            if (normalized.trim()) {
+              flushCells();
+              lines.push(normalized);
+            }
+          }
+          text = '';
+        };
+        const appendText = (part) => {
+          if (cells && part.trim()) flushCells();
+          text += part;
+        };
+        const appendRow = (row) => {
+          flush();
+          flushCells();
+          lines.push(row);
+        };
+        const appendCell = (cell) => {
+          flush();
+          (cells ??= []).push(cell);
+        };
+        collectText(el, true, appendText, appendRow, undefined, appendCell, flushCells);
+        flush();
+        flushCells();
+        return lines.join('\\n');
       }
       function selectText(selectEl, keepRaw = false) {
         if (!selectEl.selectedOptions) {
@@ -337,7 +420,7 @@ export function buildReadTextScript(ref, storedSecretValues = []) {
         : nativeFieldValue
           ? (el.value == null ? '' : el.value)
           : (needsTraversal
-            ? shadowAwareText(el).split('\\n').map((line) => line.replace(/\\s+/g, ' ').trim()).filter(Boolean).join('\\n')
+            ? shadowAwareText()
             : (el.innerText || el.textContent || '')));
       if (sensitive) {
         return { ok: true, text: text ? ('(filled, ' + text.length + ' chars)') : '', source: 'ref ${cleanRef}', generatedMask: true, fieldValue: fieldValue };

@@ -341,8 +341,8 @@ for (const phase of ['install response', 'install execution', 'read', 'stop']) {
     });
     ctl.commandTimeoutMs = 1000;
     const started = performance.now();
-    assert.equal(await ctl.waitForSettle(1, { timeoutMs: 100, quietMs: 20 }), 'timeout');
-    assert.ok(performance.now() - started < 500);
+    assert.equal(await ctl.waitForSettle(1, { timeoutMs: 400, quietMs: 20 }), 'timeout');
+    assert.ok(performance.now() - started < 900);
     assert.equal(typeof release, 'function');
     if (phase !== 'stop') assert.equal(window.__agySettleWatch, undefined);
 

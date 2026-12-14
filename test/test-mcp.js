@@ -7,7 +7,6 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import WebSocket from 'ws';
-import { closeAllSessions, loadSharedToken, resetSessionFactory, restrictTokenFile, setSessionFactory, startBridge, WS_MAX_PAYLOAD_BYTES, wss } from '../bridge/server.js';
 import {
   completeMcpResult,
   dispatchMcpTool,
@@ -21,6 +20,9 @@ import {
   setMcpTimeouts,
 } from '../bridge/mcp-hub.js';
 import { postRpc, runMcpStdio, STDIO_BODY_LIMIT, STDIO_HEADER_LIMIT, takeStdioMessages } from '../bridge/mcp.js';
+
+process.env.AGY_BRIDGE_TOKEN ||= `agy-test-token-${process.pid}`;
+const { closeAllSessions, loadSharedToken, resetSessionFactory, restrictTokenFile, setSessionFactory, startBridge, WS_MAX_PAYLOAD_BYTES, wss } = await import('../bridge/server.js');
 import {
   DENIED_MCP_TOOLS,
   handleMcpRpc,

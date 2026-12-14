@@ -1,40 +1,82 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import os from 'node:os';
+import { after, before, describe, test } from 'node:test';
 import { chromium } from 'playwright';
 import { CdpController, CUSTOM_ROLE_ELEMENT_LIMIT } from '../extension/agent/cdp-controller.js';
 import { formatObservationLines } from '../extension/agent/dom-snapshot.js';
 
+const chromeStore = new AsyncLocalStorage();
+let browser;
+let originalChrome;
+
+before(async () => {
+  originalChrome = globalThis.chrome;
+  globalThis.chrome = new Proxy({}, {
+    get(_target, prop) {
+      return chromeStore.getStore()?.[prop];
+    },
+    set(_target, prop, value) {
+      const store = chromeStore.getStore();
+      if (!store) return false;
+      store[prop] = value;
+      return true;
+    },
+    has(_target, prop) {
+      return prop in (chromeStore.getStore() || {});
+    },
+  });
+  browser = await chromium.launch({ headless: true });
+});
+
+after(async () => {
+  try {
+    await browser?.close();
+  } finally {
+    globalThis.chrome = originalChrome;
+  }
+});
+
 async function withController(scenario) {
-  const browser = await chromium.launch({ headless: true });
-  const previousChrome = globalThis.chrome;
   const runtime = { lastError: undefined };
   const calls = [];
+  const context = await browser.newContext();
   let ctl;
   try {
-    const context = await browser.newContext();
     const page = await context.newPage();
     const session = await context.newCDPSession(page);
-    globalThis.chrome = {
+    const chromeShim = {
       runtime,
       debugger: {
         attach: async () => {},
         detach: async () => {},
         sendCommand(target, method, params, callback) {
           calls.push({ target, method, params });
-          session.send(method, params).then(callback, (error) => {
-            runtime.lastError = { message: error.message };
-            try { callback(); } finally { runtime.lastError = undefined; }
-          });
+          session.send(method, params).then(
+            (result) => chromeStore.run(chromeShim, () => callback(result)),
+            (error) => {
+              runtime.lastError = { message: error.message };
+              try {
+                chromeStore.run(chromeShim, () => callback());
+              } finally {
+                runtime.lastError = undefined;
+              }
+            },
+          );
         },
       },
     };
-    ctl = new CdpController();
-    await ctl.beginSession(1);
-    await scenario({ page, ctl, calls });
+    await chromeStore.run(chromeShim, async () => {
+      ctl = new CdpController();
+      await ctl.beginSession(1);
+      try {
+        await scenario({ page, ctl, calls });
+      } finally {
+        await ctl.endSession();
+      }
+    });
   } finally {
-    await ctl?.endSession();
-    globalThis.chrome = previousChrome;
-    await browser.close();
+    await context.close();
   }
 }
 
@@ -54,6 +96,7 @@ function byId(snapshot, id) {
   return snapshot.interactiveElements.find((element) => element.id === id);
 }
 
+describe('element internals', { concurrency: Math.min(4, Math.max(2, os.availableParallelism())) }, () => {
 test('generated text contributes to button names in rendered order', async () => {
   await withController(async ({ page, ctl }) => {
     await page.setContent(`<style>
@@ -231,4 +274,5 @@ test('observation lists rowheader and cell rows, pressed states, escaped names, 
     assert.doesNotMatch(snapshot.visibleText, /OPACITY_ZERO_TEXT/);
     assert.doesNotMatch(snapshot.visibleText, /HIDDEN_WORD_RECT|HIDDEN_WORD_INSET|Clipped/);
   });
+});
 });

@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -16,6 +16,15 @@ import { checkAgyStatus } from '../bridge/agy-client.js';
 import { AgySession } from '../bridge/agy-session.js';
 import { codexBackend } from '../bridge/codex-backend.js';
 import { claudeBackend } from '../bridge/claude-backend.js';
+import { acquireWindowsPsLock } from './test-helpers.js';
+
+let releaseWindowsPsLock = () => {};
+before(async () => {
+  releaseWindowsPsLock = await acquireWindowsPsLock();
+});
+after(() => {
+  releaseWindowsPsLock();
+});
 
 function makeNodeCli(scriptBody) {
   return {
@@ -111,36 +120,36 @@ test('runAgentProcess fails on oversized stream line and preserves split UTF-8 r
     }, 10);
   `);
   const received = [];
-  const okResult = await runAgentProcess(splitUtf8Cli, [], {
-    input: '',
-    onLine: (line) => received.push(line),
-  });
-  assert.equal(okResult.code, 0);
-  assert.deepEqual(received, ['{"text":"한글테스트🚀"}']);
-
   const oversizedCli = makeNodeCli(`
     process.stdout.write('x'.repeat(2048));
     setTimeout(() => process.exit(0), 5000);
   `);
-  await assert.rejects(
-    () => runAgentProcess(oversizedCli, [], {
-      input: '',
-      maxLineLength: 512,
-      onLine: () => {},
-    }),
-    (err) => err?.code === 'lineLimitExceeded',
-  );
-
   const noisyStderrCli = makeNodeCli(`
     for (let i = 0; i < 200; i += 1) {
       process.stderr.write('diagnostic-line-' + i + '-' + 'z'.repeat(100) + '\\n');
     }
     process.exit(1);
   `);
-  const noisyResult = await runAgentProcess(noisyStderrCli, [], {
-    input: '',
-    onLine: () => {},
-  });
+  const [okResult, , noisyResult] = await Promise.all([
+    runAgentProcess(splitUtf8Cli, [], {
+      input: '',
+      onLine: (line) => received.push(line),
+    }),
+    assert.rejects(
+      () => runAgentProcess(oversizedCli, [], {
+        input: '',
+        maxLineLength: 512,
+        onLine: () => {},
+      }),
+      (err) => err?.code === 'lineLimitExceeded',
+    ),
+    runAgentProcess(noisyStderrCli, [], {
+      input: '',
+      onLine: () => {},
+    }),
+  ]);
+  assert.equal(okResult.code, 0);
+  assert.deepEqual(received, ['{"text":"한글테스트🚀"}']);
   assert.equal(noisyResult.code, 1);
   assert.ok(noisyResult.stderr.length <= 4096);
 });
@@ -210,22 +219,24 @@ test('checkAgyStatus parses complete model records past outputLimit under bounde
       process.exit(0);
     `);
     process.env.AGY_PATH = fakeAgy;
-    const status = await checkAgyStatus({
-      timeoutMs: 10000,
-      outputLimit: 512,
-      maxModels: 3,
-      maxModelLineLength: 128,
-    });
+    const [status, overflowStatus] = await Promise.all([
+      checkAgyStatus({
+        timeoutMs: 10000,
+        outputLimit: 512,
+        maxModels: 3,
+        maxModelLineLength: 128,
+      }),
+      checkAgyStatus({
+        timeoutMs: 10000,
+        outputLimit: 512,
+        maxModels: 2,
+        maxModelLineLength: 128,
+      }),
+    ]);
     assert.equal(status.installed, true);
     assert.equal(status.loggedIn, true);
     assert.deepEqual(status.availableModels, ['gemini-2.5-pro', 'claude-sonnet-4-5', 'gpt-5-mini']);
 
-    const overflowStatus = await checkAgyStatus({
-      timeoutMs: 10000,
-      outputLimit: 512,
-      maxModels: 2,
-      maxModelLineLength: 128,
-    });
     assert.equal(overflowStatus.installed, true);
     assert.equal(overflowStatus.loggedIn, false);
     assert.equal(overflowStatus.reason, 'noModels');
@@ -238,9 +249,10 @@ test('checkAgyStatus parses complete model records past outputLimit under bounde
 });
 
 test('AgySession enforces stream line limit, caps per-turn reasoning, and decodes split UTF-8', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-session-limit-'));
+  const okDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-session-limit-ok-'));
+  const hugeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-session-limit-huge-'));
   try {
-    const okAgy = writeFakeAgyScript(dir, `
+    const okAgy = writeFakeAgyScript(okDir, `
       process.stdin.setEncoding('utf8');
       let buf = '';
       process.stdin.on('data', (chunk) => {
@@ -255,41 +267,51 @@ test('AgySession enforces stream line limit, caps per-turn reasoning, and decode
         setTimeout(() => process.stdout.write(resultBuf.subarray(35)), 10);
       });
     `);
-    const session = new AgySession({
-      agyPath: okAgy,
-      maxLineLength: STREAM_LINE_LIMIT,
-      maxReasoningLength: 256,
-    });
-    await session.start();
-    try {
-      const result = await session.sendTurn([{ kind: 'message', text: 'hello' }]);
-      assert.equal(result.result.text, '완료🎉');
-      assert.ok(result.reasoning.length <= 256);
-    } finally {
-      await session.close();
-    }
-
-    const hugeLineAgy = writeFakeAgyScript(dir, `
+    const hugeLineAgy = writeFakeAgyScript(hugeDir, `
       process.stdin.setEncoding('utf8');
       process.stdin.on('data', () => {
         process.stdout.write('{"event":"result","pad":"' + 'x'.repeat(2048) + '"}\\n');
       });
     `);
-    const limitedSession = new AgySession({
-      agyPath: hugeLineAgy,
-      maxLineLength: 256,
-    });
-    await limitedSession.start();
-    try {
-      await assert.rejects(
-        () => limitedSession.sendTurn([{ kind: 'message', text: 'hello' }]),
-        (err) => err?.code === 'AGY_STREAM_LINE_LIMIT',
-      );
-    } finally {
-      await limitedSession.close();
+    const runOkSession = async () => {
+      const session = new AgySession({
+        agyPath: okAgy,
+        maxLineLength: STREAM_LINE_LIMIT,
+        maxReasoningLength: 256,
+      });
+      await session.start();
+      try {
+        const result = await session.sendTurn([{ kind: 'message', text: 'hello' }]);
+        assert.equal(result.result.text, '완료🎉');
+        assert.ok(result.reasoning.length <= 256);
+      } finally {
+        await session.close();
+      }
+    };
+    const runHugeLineSession = async () => {
+      const limitedSession = new AgySession({
+        agyPath: hugeLineAgy,
+        maxLineLength: 256,
+      });
+      await limitedSession.start();
+      try {
+        await assert.rejects(
+          () => limitedSession.sendTurn([{ kind: 'message', text: 'hello' }]),
+          (err) => err?.code === 'AGY_STREAM_LINE_LIMIT',
+        );
+      } finally {
+        await limitedSession.close();
+      }
+    };
+    if (process.platform === 'win32') {
+      await runOkSession();
+      await runHugeLineSession();
+    } else {
+      await Promise.all([runOkSession(), runHugeLineSession()]);
     }
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(okDir, { recursive: true, force: true });
+    fs.rmSync(hugeDir, { recursive: true, force: true });
   }
 });
 

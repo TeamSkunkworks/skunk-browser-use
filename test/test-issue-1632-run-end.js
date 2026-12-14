@@ -8,10 +8,12 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { WebSocket } from 'ws';
 import { devLog, flushDevLog, resetDevLog } from '../bridge/dev-log.js';
-import { closeAllSessions, startBridge } from '../bridge/server.js';
 import { formatSummary, summarize } from '../scripts/summarize-dev-log.js';
 import { AgentLoop } from '../extension/agent/agent-loop.js';
 import { wsAuth } from './test-helpers.js';
+
+process.env.AGY_BRIDGE_TOKEN ||= `agy-test-token-${process.pid}`;
+const { closeAllSessions, startBridge } = await import('../bridge/server.js');
 
 const script = fileURLToPath(new URL('../scripts/summarize-dev-log.js', import.meta.url));
 const SECRET = 'SECRET_VALUE_1632';
