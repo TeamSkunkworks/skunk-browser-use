@@ -567,7 +567,29 @@ export async function runMcpStdio({
   });
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
+function isMainModule() {
+  if (!process.argv[1]) return false;
+  const currentPath = fileURLToPath(import.meta.url);
+  let modulePath = currentPath;
+  try {
+    modulePath = fs.realpathSync(currentPath);
+  } catch {
+    modulePath = currentPath;
+  }
+  let entryPath;
+  try {
+    entryPath = fs.realpathSync(process.argv[1]);
+  } catch {
+    entryPath = path.resolve(process.argv[1]);
+  }
+  const normalize = (filePath) => {
+    const resolved = path.resolve(filePath);
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  };
+  return normalize(entryPath) === normalize(modulePath);
+}
+
+if (isMainModule()) {
   const token = loadToken();
   if (!token) fail('공유 토큰이 비어 있습니다.');
   runMcpStdio({ token }).catch((err) => fail(err.message));

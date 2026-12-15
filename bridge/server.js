@@ -1,3 +1,4 @@
+import fs from 'fs';
 import http from 'http';
 import path from 'path';
 import crypto from 'crypto';
@@ -941,7 +942,29 @@ export function startBridge(port = PORT, host = HOST) {
   });
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
+function isMainModule() {
+  if (!process.argv[1]) return false;
+  const currentPath = fileURLToPath(import.meta.url);
+  let modulePath = currentPath;
+  try {
+    modulePath = fs.realpathSync(currentPath);
+  } catch {
+    modulePath = currentPath;
+  }
+  let entryPath;
+  try {
+    entryPath = fs.realpathSync(process.argv[1]);
+  } catch {
+    entryPath = path.resolve(process.argv[1]);
+  }
+  const normalize = (filePath) => {
+    const resolved = path.resolve(filePath);
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  };
+  return normalize(entryPath) === normalize(modulePath);
+}
+
+if (isMainModule()) {
   startBridge().catch((err) => {
     console.error('Failed to start bridge:', err);
     process.exit(1);
