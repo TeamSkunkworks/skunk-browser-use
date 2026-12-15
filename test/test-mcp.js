@@ -2456,8 +2456,9 @@ test('stdio MCP starts when launched through a symlink entry', { timeout: 10000 
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   let stdout = '';
+  let stderr = '';
   child.stdout.on('data', (chunk) => { stdout += chunk.toString('utf8'); });
-  child.stderr.on('data', () => {});
+  child.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
   try {
     child.stdin.write(`${JSON.stringify({
       jsonrpc: '2.0',
@@ -2469,7 +2470,8 @@ test('stdio MCP starts when launched through a symlink entry', { timeout: 10000 
     while (!stdout.includes('\n') && child.exitCode === null && Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
-    assert.equal(child.exitCode, null);
+    assert.equal(child.exitCode, null, `stdout: ${stdout}\nstderr: ${stderr}`);
+    assert.ok(stdout.includes('\n'), `stdout: ${stdout}\nstderr: ${stderr}`);
     const response = JSON.parse(stdout.split('\n')[0]);
     assert.equal(response.id, 1);
     assert.equal(response.result.serverInfo.name, 'agy-browser-use');
@@ -2497,15 +2499,16 @@ test('bridge server starts when launched through a symlink entry', { timeout: 10
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   let output = '';
+  let stderr = '';
   child.stdout.on('data', (chunk) => { output += chunk.toString('utf8'); });
-  child.stderr.on('data', () => {});
+  child.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
   try {
     const deadline = Date.now() + 8000;
     while (!/Listening on:/.test(output) && child.exitCode === null && Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
-    assert.equal(child.exitCode, null);
-    assert.ok(/Listening on: ws:\/\/127\.0\.0\.1:\d+/.test(output));
+    assert.equal(child.exitCode, null, `stdout: ${output}\nstderr: ${stderr}`);
+    assert.ok(/Listening on: ws:\/\/127\.0\.0\.1:\d+/.test(output), `stdout: ${output}\nstderr: ${stderr}`);
   } finally {
     child.kill();
     await waitForChildExit(child);
