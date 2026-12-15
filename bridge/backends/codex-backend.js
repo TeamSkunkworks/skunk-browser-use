@@ -349,6 +349,7 @@ function createTransport({ cli, cwd, model, effort, scope, mcpAllowedHosts }) {
   }
   let threadId;
   let previousUsage;
+  let usageGap = false;
   let pausedThread = false;
 
   return {
@@ -431,7 +432,16 @@ function createTransport({ cli, cwd, model, effort, scope, mcpAllowedHosts }) {
           throw new Error('Codex did not report usable token usage after resuming a paused turn.');
         }
         pausedThread = false;
-        previousUsage = completed.usage;
+        if (completed.usage) {
+          if (usageGap && usage) {
+            usage.incomplete = true;
+            if (usage.totalTokens !== undefined) usage.minimumTotalTokens = usage.totalTokens;
+          }
+          usageGap = false;
+          previousUsage = completed.usage;
+        } else if (previousUsage) {
+          usageGap = true;
+        }
         threadId = startedId;
         return { text: planOnly ? text : decodeCodexActionText(text), usage, reasoning: reasoning.flush() || undefined };
       } catch (err) {
@@ -440,6 +450,7 @@ function createTransport({ cli, cwd, model, effort, scope, mcpAllowedHosts }) {
           pausedThread = Boolean(threadId);
         } else if (err.code !== 'previousProcessPending') {
           previousUsage = undefined;
+          usageGap = false;
         }
         throw err;
       }
