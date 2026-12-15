@@ -253,6 +253,14 @@ export class CdpSessionManager {
     targetGuards.get(target)?.();
   }
 
+  invalidateSnapshot() {}
+
+  retainSameOriginStoredSecrets() {}
+
+  async enableMcpNavigation() {}
+
+  async clearRefs() {}
+
   resetSessionState() {
     this.storedSecretsByTab = new Map();
     this.pendingDialogs = new Map();
@@ -989,7 +997,7 @@ export class CdpSessionManager {
     } catch (err) {
       this.forgetPopupTab(popupTabId);
       if (attachedByUs) await ignoreErrorAsync(() => chrome.debugger.detach(target));
-      console.warn('[cdp-controller] popup Page.enable failed:', err?.message || err);
+      console.warn('[cdp-session-manager] popup Page.enable failed:', err?.message || err);
     }
   }
 

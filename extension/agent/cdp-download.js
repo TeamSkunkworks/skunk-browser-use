@@ -81,7 +81,7 @@ export async function savePdf(controller, tabId, { landscape, printBackground, f
         closePdfStream(controller, target, stream);
       }
       signal?.throwIfAborted();
-      controller.assertTargetActive(target);
+      controller.assertTargetActive?.(target);
       if (!byteLength) return { ok: false, reason: 'pdf_failed' };
 
       let targetUrl = '';
@@ -100,7 +100,7 @@ export async function savePdf(controller, tabId, { landscape, printBackground, f
       }
 
       signal?.throwIfAborted();
-      controller.assertTargetActive(target);
+      controller.assertTargetActive?.(target);
       const pages = countPdfPages(chunks.join(''));
       const bytes = new Uint8Array(byteLength);
       let offset = 0;

@@ -280,7 +280,7 @@ export class CdpController extends CdpSessionManager {
 
   invalidateSnapshot(tabId) {
     if (tabId !== undefined) {
-      for (const key of this.frameRefSlots.keys()) {
+      for (const key of this.frameRefSlots?.keys() || []) {
         if (key.startsWith(`${tabId}:`)) this.frameRefSlots.delete(key);
       }
     }
