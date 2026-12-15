@@ -52,7 +52,7 @@ test('followups schema description requires user-voice requests', () => {
   assert.match(schemaLine, /지워줘/);
   assert.match(schemaLine, /확인해줘/);
   assert.match(schemaLine, /Delete the artifacts from the other runs too/);
-  assert.match(schemaLine, /sends it verbatim as the next user message/);
+  assert.match(schemaLine, /puts it verbatim into the prompt input/);
 });
 
 test('done followups rules require user-voice requests in both rule sets', () => {
@@ -68,6 +68,6 @@ test('done followups rules require user-voice requests in both rule sets', () =>
     assert.match(line, /지워줘/);
     assert.match(line, /확인해줘/);
     assert.match(line, /Delete the artifacts from the other runs too/);
-    assert.match(line, /sends it verbatim as the next user message/);
+    assert.match(line, /puts it verbatim into the prompt input/);
   }
 });
