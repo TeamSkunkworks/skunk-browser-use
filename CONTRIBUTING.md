@@ -18,7 +18,7 @@
   - `npm test`
   - 크롬 통합 테스트가 영향을 받으면 `npm run test:chromium`
   - 마크다운만 바꾼 경우 `node scripts/check-docs.js`
-  - 보안 워크플로(`.github/workflows/security.yml`)가 코드와 의존성 파일 변경 시 TruffleHog 시크릿 스캔과 OSV-Scanner 의존성 검사를 실행합니다. `npm run lint`는 `eval`, 비리터럴 `child_process.exec()` 등 `eslint-plugin-security` 규칙도 함께 검사합니다.
+  - 보안 워크플로(`.github/workflows/security.yml`)는 모든 PR과 `main` 푸시에서 TruffleHog 시크릿 스캔과 OSV-Scanner 의존성 검사를 실행합니다. 두 검사는 필수 검사가 아니므로 실패해도 `scripts/merge-pr.js`는 머지를 막지 않습니다. `npm run lint`는 `eval`, 비리터럴 `child_process.exec()` 등 `eslint-plugin-security` 규칙도 함께 검사합니다.
 - `.github/workflows/ci.yml`의 `paths`에 있는 파일이 바뀌면 `lint`, `test (24)`, `test-windows`가 통과해야 머지합니다. 그 경로 밖 파일만 바뀌면 이 세 검사는 시작되지 않고 `docs`가 필수 검사입니다. 둘 다 바뀌면 네 검사가 모두 통과해야 합니다. 검사가 없으면 머지하지 않습니다. 단계를 실행하지 않은 0단계 실패, 마지막 실행의 대기·취소, 워크플로 정의나 CI가 실행하는 npm 스크립트가 base와 다른 경우, 검사기나 `package.json`의 merge 진입점이 base와 다른 경우, 머지 직전 재조회에서 HEAD나 base 커밋 변경을 확인한 경우에도 일반 명령은 머지하지 않습니다. 필요한 검사는 base 커밋의 워크플로로 정합니다. 표시 이름이 같은 다른 워크플로 파일은 검사로 보지 않습니다.
 - 머지는 README의 "CI 및 머지 절차"를 따릅니다. PR 체크아웃 밖에서 신뢰하는 `main`의 검사기를 임시 파일로 내려받아 `node`로 직접 실행합니다. 워크플로, 검사기, merge 진입점 또는 CI가 실행하는 npm 스크립트가 바뀌면 차이를 검토한 뒤 같은 명령에 `--bootstrap <baseSHA>:<headSHA>`를 전달합니다. 바뀐 CI 스크립트로 실행한 검사는 bootstrap에서도 인정하지 않습니다. PR HEAD 검사기는 실행하지 않습니다. base에 검사기가 없는 최초 설치는 자동 머지하지 않고 저장소 관리자가 README의 최초 설치 절차를 따릅니다.
 - 비공개 저장소의 현재 플랜은 브랜치 보호로 필수 검사를 강제할 수 없습니다. 마지막 base·CI 작업 조회와 GitHub 머지 요청은 원자적이지 않습니다. 조회 직후 base가 바뀌거나 같은 HEAD에서 CI 재실행이 시작되면, `--match-head-commit`은 HEAD만 고정하므로 새 base에 머지되거나 이전 CI 성공으로 머지될 수 있습니다. 이 경합까지 막으려면 GitHub가 머지 시점에 필수 검사를 강제하거나 merge queue에서 검사해야 합니다. GitHub 웹의 Merge 버튼이나 `gh pr merge`를 직접 호출하면 검사도 건너뛸 수 있습니다. README의 최초 설치 절차 외에는 이 경로를 사용하지 마세요. PR 본문에는 실행한 로컬 명령과 결과를 적습니다.
