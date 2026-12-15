@@ -8,7 +8,7 @@ import { StringDecoder } from 'string_decoder';
 import { killProcessTree, killWindowsProcessDescendants, waitForProcessGone } from '../backends/agy-client.js';
 import { clampInt, clipText } from '../../extension/agent/page-tools.js';
 import { localActionsFor, normalizeExecScope } from '../../extension/shared/exec-scope.js';
-import { assertLocalLookupPath, createDriveTypeLookup, createPosixMountLookup, linkPointsToRemoteShare, posixPathAccess, remoteDriveLetterSet } from './remote-share.js';
+import { assertLocalLookupPath, createDriveTypeLookup, createPosixMountLookup, driveLetterAccess, linkPointsToRemoteShare, posixPathAccess } from './remote-share.js';
 
 const SECRET_TOKEN_FILE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'secret.token');
 const SECRET_TOKEN_DIR = path.dirname(SECRET_TOKEN_FILE);
@@ -69,13 +69,19 @@ async function driveLines(lookup) {
     }
   }
   const roots = Array.from({ length: DRIVE_LETTER_COUNT }, (_, index) => `${String.fromCharCode(DRIVE_LETTER_START + index)}:\\`);
-  const remoteLetters = lookup ? await remoteDriveLetterSet(lookup.driveTypeOf) : null;
-  if (lookup && remoteLetters == null) return ['  not queried; drive type unknown'];
+  const driveTypeOf = lookup ? (lookup.driveTypeOf || createDriveTypeLookup()) : null;
   const lines = [];
   for (const root of roots) {
-    if (remoteLetters?.has(root[0]?.toUpperCase())) {
-      lines.push(`  ${root} remote share, not queried`);
-      continue;
+    if (driveTypeOf) {
+      const access = await driveLetterAccess(root[0], driveTypeOf);
+      if (access === 'remote') {
+        lines.push(`  ${root} remote share, not queried`);
+        continue;
+      }
+      if (access !== 'local') {
+        lines.push(`  ${root} not queried; drive type unknown`);
+        continue;
+      }
     }
     try {
       const stats = await fs.promises.statfs(root);

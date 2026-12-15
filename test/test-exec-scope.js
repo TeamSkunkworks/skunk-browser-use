@@ -2206,6 +2206,11 @@ async function testSystemInfoSkipsDrivesWhenTypeUnknown() {
   try {
     assert.equal(await remoteDriveLetterSet(undefined, async () => { throw timeout; }), null);
     assert.equal(await remoteDriveLetterSet(async () => null), null);
+    assert.equal(await remoteDriveLetterSet(async () => undefined), null);
+    assert.equal(await remoteDriveLetterSet(async () => 0), null);
+    assert.equal(await remoteDriveLetterSet(async () => 7), null);
+    assert.equal(await remoteDriveLetterSet(undefined, async () => new Map([['C', 0]])), null);
+    assert.deepStrictEqual([...await remoteDriveLetterSet(undefined, async () => new Map([['C', 3], ['Z', 4]]))], ['Z']);
     const failed = await runLocalAction(
       { action: 'system_info' },
       { scope: 'local-read', driveTypeOf: async () => { throw timeout; } },
@@ -2220,6 +2225,22 @@ async function testSystemInfoSkipsDrivesWhenTypeUnknown() {
     );
     assert.match(unknown, /not queried; drive type unknown/);
     assert.equal(calls.length, 0, calls.join('\n'));
+    const zero = await runLocalAction(
+      { action: 'system_info' },
+      { scope: 'local-read', driveTypeOf: async () => 0 },
+    );
+    assert.match(zero, /not queried; drive type unknown/);
+    assert.doesNotMatch(zero, /remote share, not queried/);
+    assert.equal(calls.length, 0, calls.join('\n'));
+    const mixed = await runLocalAction(
+      { action: 'system_info' },
+      { scope: 'local-read', driveTypeOf: async (letter) => (String(letter).toUpperCase() === 'Z' ? 4 : String(letter).toUpperCase() === 'Y' ? 0 : 3) },
+    );
+    assert.match(mixed, /Y:\\ not queried; drive type unknown/);
+    assert.match(mixed, /Z:\\ remote share, not queried/);
+    assert.equal(calls.includes('Y:\\'), false, calls.join('\n'));
+    assert.equal(calls.includes('Z:\\'), false, calls.join('\n'));
+    assert.equal(calls.includes('C:\\'), true, calls.join('\n'));
   } finally {
     fs.promises.statfs = original;
   }
