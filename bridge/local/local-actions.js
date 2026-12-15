@@ -38,6 +38,8 @@ const NON_TEXT_RATIO_LIMIT = 0.1;
 const CP949_NOTE = '[decoded as CP949]';
 const CP949_EVIDENCE = /[\u1100-\u11FF\u3040-\u31FF\u3400-\u9FFF\uA960-\uA97F\uAC00-\uD7FF\uF900-\uFAFF\uFE30-\uFE6F\uFF01-\uFF9F]/;
 const BINARY_ERROR = 'file looks binary; read_file reads text only';
+const ENCODING_CACHE_LIMIT = 128;
+const encodingCache = new Map();
 const UTF8_STRICT_DECODER = new TextDecoder('utf-8', { fatal: true });
 const UTF8_DECODER = new TextDecoder('utf-8');
 const CP949_DECODER = new TextDecoder('euc-kr');
@@ -267,27 +269,55 @@ function parseCursor(rawCursor) {
   throw new Error('cursor must be a non-negative integer');
 }
 
-async function detectFileEncoding(handle, headBytes, fileSize) {
+function isCleanText(nonTextCount, textLength) {
+  return textLength === 0 || nonTextCount / textLength <= NON_TEXT_RATIO_LIMIT;
+}
+
+function cacheFileEncoding(key, value) {
+  encodingCache.delete(key);
+  encodingCache.set(key, value);
+  while (encodingCache.size > ENCODING_CACHE_LIMIT) {
+    encodingCache.delete(encodingCache.keys().next().value);
+  }
+}
+
+async function scanFileEncoding(handle, headBytes, fileSize) {
   const bom = bomEncoding(headBytes);
   if (bom) {
     return { encoding: bom.encoding, bomLength: bom.mark.length };
   }
+  if (headBytes.includes(0)) throw new Error(BINARY_ERROR);
   const utf8Decoder = new TextDecoder('utf-8', { fatal: true });
+  const utf8LossyDecoder = new TextDecoder('utf-8');
   const cp949Decoder = new TextDecoder('euc-kr');
   let utf8Valid = true;
-  let hasNul = false;
-  let textLength = 0;
-  let nonTextCount = 0;
-  let replacementCount = 0;
+  let cp949TextLength = 0;
+  let cp949NonTextCount = 0;
+  let cp949ReplacementCount = 0;
+  let utf8TextLength = 0;
+  let utf8NonTextCount = 0;
+  let headCp949TextLength = 0;
+  let headCp949NonTextCount = 0;
+  let headUtf8TextLength = 0;
+  let headUtf8NonTextCount = 0;
   let hasCp949Evidence = false;
-  const account = (bytes, text) => {
-    if (bytes?.includes(0)) hasNul = true;
-    textLength += text.length;
-    nonTextCount += text.match(NON_TEXT_CHARS)?.length ?? 0;
-    replacementCount += text.match(/\uFFFD/g)?.length ?? 0;
-    if (!hasCp949Evidence && CP949_EVIDENCE.test(text)) hasCp949Evidence = true;
+  const account = (cp949Text, utf8Text, inHead) => {
+    const cp949NonText = cp949Text.match(NON_TEXT_CHARS)?.length ?? 0;
+    const utf8NonText = utf8Text.match(NON_TEXT_CHARS)?.length ?? 0;
+    cp949TextLength += cp949Text.length;
+    cp949NonTextCount += cp949NonText;
+    cp949ReplacementCount += cp949Text.match(/\uFFFD/g)?.length ?? 0;
+    utf8TextLength += utf8Text.length;
+    utf8NonTextCount += utf8NonText;
+    if (!hasCp949Evidence && CP949_EVIDENCE.test(cp949Text)) hasCp949Evidence = true;
+    if (inHead) {
+      headCp949TextLength += cp949Text.length;
+      headCp949NonTextCount += cp949NonText;
+      headUtf8TextLength += utf8Text.length;
+      headUtf8NonTextCount += utf8NonText;
+    }
   };
-  const scan = (bytes) => {
+  const scan = (bytes, inHead) => {
     if (utf8Valid) {
       try {
         utf8Decoder.decode(bytes, { stream: true });
@@ -295,16 +325,20 @@ async function detectFileEncoding(handle, headBytes, fileSize) {
         utf8Valid = false;
       }
     }
-    account(bytes, cp949Decoder.decode(bytes, { stream: true }));
+    account(
+      cp949Decoder.decode(bytes, { stream: true }),
+      utf8LossyDecoder.decode(bytes, { stream: true }),
+      inHead,
+    );
   };
-  scan(headBytes);
+  scan(headBytes, true);
   let offset = headBytes.length;
   while (offset < fileSize) {
     const readLength = Math.min(fileSize - offset, READ_BYTES_LIMIT);
     const buffer = Buffer.alloc(readLength);
     const { bytesRead } = await handle.read(buffer, 0, readLength, offset);
     if (bytesRead === 0) break;
-    scan(buffer.subarray(0, bytesRead));
+    scan(buffer.subarray(0, bytesRead), false);
     offset += bytesRead;
   }
   if (utf8Valid) {
@@ -314,14 +348,34 @@ async function detectFileEncoding(handle, headBytes, fileSize) {
       utf8Valid = false;
     }
   }
-  account(null, cp949Decoder.decode());
-  if (hasNul) throw new Error(BINARY_ERROR);
+  account(cp949Decoder.decode(), utf8LossyDecoder.decode(), headBytes.length >= fileSize);
   if (utf8Valid) return { encoding: 'utf-8', bomLength: 0 };
-  if (textLength > 0 && nonTextCount / textLength > NON_TEXT_RATIO_LIMIT) throw new Error(BINARY_ERROR);
-  if (hasCp949Evidence || replacementCount === 0) {
+  if (isCleanText(cp949NonTextCount, cp949TextLength) && (hasCp949Evidence || cp949ReplacementCount === 0)) {
     return { encoding: 'euc-kr', bomLength: 0, note: CP949_NOTE };
   }
+  if (isCleanText(utf8NonTextCount, utf8TextLength)) return { encoding: 'utf-8', bomLength: 0 };
+  if (!isCleanText(headCp949NonTextCount, headCp949TextLength) && !isCleanText(headUtf8NonTextCount, headUtf8TextLength)) {
+    throw new Error(BINARY_ERROR);
+  }
   return { encoding: 'utf-8', bomLength: 0 };
+}
+
+async function detectFileEncoding(file, handle, headBytes, stats) {
+  const key = JSON.stringify([path.resolve(file), stats.size, stats.mtimeMs]);
+  const cached = encodingCache.get(key);
+  if (cached) {
+    if (cached.binary) throw new Error(BINARY_ERROR);
+    return cached;
+  }
+  let detected;
+  try {
+    detected = await scanFileEncoding(handle, headBytes, stats.size);
+  } catch (err) {
+    if (err?.message === BINARY_ERROR) cacheFileEncoding(key, { binary: true });
+    throw err;
+  }
+  cacheFileEncoding(key, detected);
+  return detected;
 }
 
 function bytesConsumedFor(chunk, body, text, encoding, isEof) {
@@ -416,7 +470,7 @@ async function readFile(action, lookup) {
     const headBuffer = Buffer.alloc(headLength);
     const { bytesRead: headRead } = await handle.read(headBuffer, 0, headLength, 0);
     const headBytes = headBuffer.subarray(0, headRead);
-    const detected = await detectFileEncoding(handle, headBytes, stats.size);
+    const detected = await detectFileEncoding(file, handle, headBytes, stats);
     encoding = detected.encoding;
     bomLength = detected.bomLength;
     note = detected.note;

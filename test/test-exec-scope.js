@@ -459,9 +459,14 @@ async function testLocalActionExecutor() {
     let lateCursor = 0;
     let lateRead = '';
     let lateSawCp949 = false;
+    let lateFirstChunk = true;
     while (true) {
       const chunk = await runLocalAction({ action: 'read_file', path: lateCp949File, cursor: lateCursor, maxLength: 20000 }, localReadOptions);
       if (chunk === '(empty file)') break;
+      if (lateFirstChunk) {
+        assert.ok(chunk.endsWith('\n[decoded as CP949]'), chunk.slice(-40));
+        lateFirstChunk = false;
+      }
       let body = chunk;
       if (body.endsWith('\n[decoded as CP949]')) {
         lateSawCp949 = true;
@@ -494,6 +499,14 @@ async function testLocalActionExecutor() {
     const feff16Part2 = await runLocalAction({ action: 'read_file', path: feff16File, cursor: 10 }, localReadOptions);
     assert.strictEqual(feff16Part2, '\uFEFFbbbb');
     assert.strictEqual(feff16Part1.split('\n[truncated:')[0] + feff16Part2, 'aaaa\uFEFFbbbb');
+
+    const feff16BeFile = path.join(dir, 'mid-feff-utf16be.txt');
+    fs.writeFileSync(feff16BeFile, Buffer.concat([Buffer.from([0xfe, 0xff]), Buffer.from('aaaa\uFEFFbbbb', 'utf16le').swap16()]));
+    const feff16BePart1 = await runLocalAction({ action: 'read_file', path: feff16BeFile, maxLength: 4 }, localReadOptions);
+    assert.strictEqual(feff16BePart1, 'aaaa\n[truncated: 20 bytes total, next cursor 10]');
+    const feff16BePart2 = await runLocalAction({ action: 'read_file', path: feff16BeFile, cursor: 10 }, localReadOptions);
+    assert.strictEqual(feff16BePart2, '\uFEFFbbbb');
+    assert.strictEqual(feff16BePart1.split('\n[truncated:')[0] + feff16BePart2, 'aaaa\uFEFFbbbb');
 
     const astralPart2 = await readText('astral.txt', { cursor: 7999 });
     assert.strictEqual(astralPart2, '😀tail');
@@ -532,6 +545,39 @@ async function testLocalActionExecutor() {
     const expectedDirect = new TextDecoder('utf-8').decode(fs.readFileSync(invalidByteFile));
     assert.strictEqual(invalidRead, expectedDirect);
     assert.strictEqual(invalidRead.length, 400008);
+
+    const damagedUtf8File = path.join(dir, 'damaged-utf8.txt');
+    const damagedUtf8Bytes = Buffer.concat([Buffer.from('한'.repeat(100000)), Buffer.from([0xff]), Buffer.from('a'.repeat(1000))]);
+    fs.writeFileSync(damagedUtf8File, damagedUtf8Bytes);
+    let damagedCursor = 0;
+    let damagedRead = '';
+    let damagedSawCp949 = false;
+    while (true) {
+      const chunk = await runLocalAction({ action: 'read_file', path: damagedUtf8File, cursor: damagedCursor, maxLength: 20000 }, localReadOptions);
+      if (chunk === '(empty file)') break;
+      let body = chunk;
+      if (body.endsWith('\n[decoded as CP949]')) {
+        damagedSawCp949 = true;
+        body = body.slice(0, body.length - '\n[decoded as CP949]'.length);
+      }
+      const match = body.match(/\n\[truncated: \d+ bytes total, next cursor (\d+)\]$/);
+      if (match) {
+        damagedRead += body.slice(0, match.index);
+        damagedCursor = Number(match[1]);
+      } else {
+        damagedRead += body;
+        break;
+      }
+    }
+    assert.strictEqual(damagedRead, new TextDecoder('utf-8').decode(damagedUtf8Bytes));
+    assert.strictEqual(damagedSawCp949, false);
+
+    const lateNulFile = path.join(dir, 'late-nul.txt');
+    fs.writeFileSync(lateNulFile, Buffer.concat([Buffer.alloc(300000, 0x61), Buffer.from([0]), Buffer.alloc(1000, 0x62)]));
+    assert.strictEqual(
+      await runLocalAction({ action: 'read_file', path: lateNulFile, maxLength: 100 }, localReadOptions),
+      `${'a'.repeat(100)}\n[truncated: 301001 bytes total, next cursor 100]`,
+    );
 
     await assert.rejects(
       runLocalAction({ action: 'write_file', path: path.join(dir, 'x.txt'), content: 'x' }, { scope: 'local-read' }),
