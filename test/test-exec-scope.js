@@ -579,6 +579,35 @@ async function testLocalActionExecutor() {
       `${'a'.repeat(100)}\n[truncated: 301001 bytes total, next cursor 100]`,
     );
 
+    const binaryFrontFile = path.join(dir, 'binary-front.dat');
+    const binaryFront = Buffer.alloc(256 * 1024);
+    let binarySeed = 0x12345678;
+    for (let index = 0; index < binaryFront.length; index += 1) {
+      binarySeed = (binarySeed * 1664525 + 1013904223) >>> 0;
+      binaryFront[index] = 1 + ((binarySeed >>> 24) % 255);
+    }
+    fs.writeFileSync(binaryFrontFile, Buffer.concat([binaryFront, Buffer.alloc(3 * 1024 * 1024, 0x61)]));
+    await assert.rejects(
+      runLocalAction({ action: 'read_file', path: binaryFrontFile, maxLength: 100 }, localReadOptions),
+      /looks binary/,
+    );
+
+    const cacheStaleFile = path.join(dir, 'cache-stale.txt');
+    const fixedTime = new Date(1700000000000);
+    fs.writeFileSync(cacheStaleFile, Buffer.concat([Buffer.from('c7d1'.repeat(100), 'hex'), Buffer.alloc(101, 0x61)]));
+    fs.utimesSync(cacheStaleFile, fixedTime, fixedTime);
+    assert.strictEqual(
+      await runLocalAction({ action: 'read_file', path: cacheStaleFile, maxLength: 10 }, localReadOptions),
+      `${'한'.repeat(10)}\n[truncated: 301 bytes total, next cursor 20]\n[decoded as CP949]`,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    fs.writeFileSync(cacheStaleFile, Buffer.concat([Buffer.from([0xff]), Buffer.from('한'.repeat(100))]));
+    fs.utimesSync(cacheStaleFile, fixedTime, fixedTime);
+    assert.strictEqual(
+      await runLocalAction({ action: 'read_file', path: cacheStaleFile, maxLength: 10 }, localReadOptions),
+      `\uFFFD${'한'.repeat(9)}\n[truncated: 301 bytes total, next cursor 28]`,
+    );
+
     await assert.rejects(
       runLocalAction({ action: 'write_file', path: path.join(dir, 'x.txt'), content: 'x' }, { scope: 'local-read' }),
       /not allowed in the "local-read" scope/,
