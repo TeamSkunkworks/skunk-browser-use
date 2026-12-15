@@ -454,6 +454,47 @@ async function testLocalActionExecutor() {
     assert.strictEqual(cpPart2, ' 주문번호 1234\n배송지: 서울특별시 강남구\n[decoded as CP949]');
     assert.strictEqual(cpPart1.split('\n[truncated:')[0] + cpPart2.split('\n[decoded as CP949]')[0], sample);
 
+    const lateCp949File = path.join(dir, 'late-cp949.txt');
+    fs.writeFileSync(lateCp949File, Buffer.concat([Buffer.from('a'.repeat(300000)), fs.readFileSync(path.join(dir, 'cp949.txt'))]));
+    let lateCursor = 0;
+    let lateRead = '';
+    let lateSawCp949 = false;
+    while (true) {
+      const chunk = await runLocalAction({ action: 'read_file', path: lateCp949File, cursor: lateCursor, maxLength: 20000 }, localReadOptions);
+      if (chunk === '(empty file)') break;
+      let body = chunk;
+      if (body.endsWith('\n[decoded as CP949]')) {
+        lateSawCp949 = true;
+        body = body.slice(0, body.length - '\n[decoded as CP949]'.length);
+      }
+      const truncated = body.match(/\n\[truncated: \d+ bytes total, next cursor (\d+)\]$/);
+      if (truncated) {
+        lateRead += body.slice(0, truncated.index);
+        lateCursor = Number(truncated[1]);
+      } else {
+        lateRead += body;
+        break;
+      }
+    }
+    assert.strictEqual(lateRead, `${'a'.repeat(300000)}${sample}`);
+    assert.strictEqual(lateSawCp949, true);
+
+    const feffFile = path.join(dir, 'mid-feff.txt');
+    fs.writeFileSync(feffFile, 'aaaa\uFEFFbbbb', 'utf8');
+    const feffPart1 = await runLocalAction({ action: 'read_file', path: feffFile, maxLength: 4 }, localReadOptions);
+    assert.strictEqual(feffPart1, 'aaaa\n[truncated: 11 bytes total, next cursor 4]');
+    const feffPart2 = await runLocalAction({ action: 'read_file', path: feffFile, cursor: 4 }, localReadOptions);
+    assert.strictEqual(feffPart2, '\uFEFFbbbb');
+    assert.strictEqual(feffPart1.split('\n[truncated:')[0] + feffPart2, 'aaaa\uFEFFbbbb');
+
+    const feff16File = path.join(dir, 'mid-feff-utf16le.txt');
+    fs.writeFileSync(feff16File, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('aaaa\uFEFFbbbb', 'utf16le')]));
+    const feff16Part1 = await runLocalAction({ action: 'read_file', path: feff16File, maxLength: 4 }, localReadOptions);
+    assert.strictEqual(feff16Part1, 'aaaa\n[truncated: 20 bytes total, next cursor 10]');
+    const feff16Part2 = await runLocalAction({ action: 'read_file', path: feff16File, cursor: 10 }, localReadOptions);
+    assert.strictEqual(feff16Part2, '\uFEFFbbbb');
+    assert.strictEqual(feff16Part1.split('\n[truncated:')[0] + feff16Part2, 'aaaa\uFEFFbbbb');
+
     const astralPart2 = await readText('astral.txt', { cursor: 7999 });
     assert.strictEqual(astralPart2, '😀tail');
     const splitTail = await readText('split.txt', { cursor: 262143 });

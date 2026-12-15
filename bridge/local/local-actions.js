@@ -36,6 +36,7 @@ const TEXT_BOMS = [
 const NON_TEXT_CHARS = /[\u0001-\u0008\u000e-\u001f\u007f-\u009f\ufffd]/g;
 const NON_TEXT_RATIO_LIMIT = 0.1;
 const CP949_NOTE = '[decoded as CP949]';
+const CP949_EVIDENCE = /[\u1100-\u11FF\u3040-\u31FF\u3400-\u9FFF\uA960-\uA97F\uAC00-\uD7FF\uF900-\uFAFF\uFE30-\uFE6F\uFF01-\uFF9F]/;
 const BINARY_ERROR = 'file looks binary; read_file reads text only';
 const UTF8_STRICT_DECODER = new TextDecoder('utf-8', { fatal: true });
 const UTF8_DECODER = new TextDecoder('utf-8');
@@ -266,19 +267,61 @@ function parseCursor(rawCursor) {
   throw new Error('cursor must be a non-negative integer');
 }
 
-function detectFileEncoding(bytes, truncated) {
-  const bom = bomEncoding(bytes);
+async function detectFileEncoding(handle, headBytes, fileSize) {
+  const bom = bomEncoding(headBytes);
   if (bom) {
     return { encoding: bom.encoding, bomLength: bom.mark.length };
   }
-  if (bytes.includes(0)) throw new Error(BINARY_ERROR);
-  try {
-    new TextDecoder('utf-8', { fatal: true }).decode(bytes, { stream: truncated });
-    return { encoding: 'utf-8', bomLength: 0 };
-  } catch {}
-  const text = new TextDecoder('euc-kr').decode(bytes, { stream: truncated });
-  if (looksBinary(text)) throw new Error(BINARY_ERROR);
-  return { encoding: 'euc-kr', bomLength: 0, note: CP949_NOTE };
+  const utf8Decoder = new TextDecoder('utf-8', { fatal: true });
+  const cp949Decoder = new TextDecoder('euc-kr');
+  let utf8Valid = true;
+  let hasNul = false;
+  let textLength = 0;
+  let nonTextCount = 0;
+  let replacementCount = 0;
+  let hasCp949Evidence = false;
+  const account = (bytes, text) => {
+    if (bytes?.includes(0)) hasNul = true;
+    textLength += text.length;
+    nonTextCount += text.match(NON_TEXT_CHARS)?.length ?? 0;
+    replacementCount += text.match(/\uFFFD/g)?.length ?? 0;
+    if (!hasCp949Evidence && CP949_EVIDENCE.test(text)) hasCp949Evidence = true;
+  };
+  const scan = (bytes) => {
+    if (utf8Valid) {
+      try {
+        utf8Decoder.decode(bytes, { stream: true });
+      } catch {
+        utf8Valid = false;
+      }
+    }
+    account(bytes, cp949Decoder.decode(bytes, { stream: true }));
+  };
+  scan(headBytes);
+  let offset = headBytes.length;
+  while (offset < fileSize) {
+    const readLength = Math.min(fileSize - offset, READ_BYTES_LIMIT);
+    const buffer = Buffer.alloc(readLength);
+    const { bytesRead } = await handle.read(buffer, 0, readLength, offset);
+    if (bytesRead === 0) break;
+    scan(buffer.subarray(0, bytesRead));
+    offset += bytesRead;
+  }
+  if (utf8Valid) {
+    try {
+      utf8Decoder.decode();
+    } catch {
+      utf8Valid = false;
+    }
+  }
+  account(null, cp949Decoder.decode());
+  if (hasNul) throw new Error(BINARY_ERROR);
+  if (utf8Valid) return { encoding: 'utf-8', bomLength: 0 };
+  if (textLength > 0 && nonTextCount / textLength > NON_TEXT_RATIO_LIMIT) throw new Error(BINARY_ERROR);
+  if (hasCp949Evidence || replacementCount === 0) {
+    return { encoding: 'euc-kr', bomLength: 0, note: CP949_NOTE };
+  }
+  return { encoding: 'utf-8', bomLength: 0 };
 }
 
 function bytesConsumedFor(chunk, body, text, encoding, isEof) {
@@ -344,9 +387,9 @@ function decodeChunk(chunk, encoding, stream) {
   if (chunk.length === 0) return '';
   if (encoding === 'utf-16le' || encoding === 'utf-16be') {
     const evenLength = chunk.length - (chunk.length % 2);
-    return new TextDecoder(encoding).decode(chunk.subarray(0, evenLength), { stream });
+    return new TextDecoder(encoding, { ignoreBOM: true }).decode(chunk.subarray(0, evenLength), { stream });
   }
-  return new TextDecoder(encoding).decode(chunk, { stream });
+  return new TextDecoder(encoding, { ignoreBOM: true }).decode(chunk, { stream });
 }
 
 async function readFile(action, lookup) {
@@ -373,8 +416,7 @@ async function readFile(action, lookup) {
     const headBuffer = Buffer.alloc(headLength);
     const { bytesRead: headRead } = await handle.read(headBuffer, 0, headLength, 0);
     const headBytes = headBuffer.subarray(0, headRead);
-    const headTruncated = stats.size > headBytes.length;
-    const detected = detectFileEncoding(headBytes, headTruncated);
+    const detected = await detectFileEncoding(handle, headBytes, stats.size);
     encoding = detected.encoding;
     bomLength = detected.bomLength;
     note = detected.note;
