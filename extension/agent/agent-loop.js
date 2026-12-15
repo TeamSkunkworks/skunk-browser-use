@@ -1,7 +1,10 @@
+import { AgentActionGuard, CHANGED_REVIEW_SKIP } from './agent-action-guard.js';
+import { AgentDownload } from './agent-download.js';
+import { AgentTabManager } from './agent-tab-manager.js';
 import { formatConsoleRow, formatNetworkRow, isUploadPathAllowed } from './cdp-controller.js';
 import { ignoreErrorAsync } from './ignore-error.js';
 import { hashText, pageSignature, stallSignature } from './page-fingerprint.js';
-import { clipSnippet, clipText, formatDownloadContent, MAX_DOWNLOAD_BYTES, parseExtractedTableBody, publicPageUrl, utf8ByteLength } from './page-tools.js';
+import { clipSnippet, clipText, publicPageUrl } from './page-tools.js';
 import { accumulateBridgeMetrics, createStepMetric, summarizeRunMetrics } from './run-metrics.js';
 import { LOCAL_ACTIONS, READ_ONLY_ACTIONS as READ_ONLY_SCOPE_ACTIONS, normalizeExecScope } from './exec-scope.js';
 import { modelScreenAllowed, modelScreenFrameFits, shouldSendModelFrame } from './screen-capture.js';
@@ -10,103 +13,22 @@ import { createSecretVault } from '../secret-values.js';
 import { READ_RESULT_ARCHIVE_LIMITS } from './read-result-limits.js';
 import { agentCliName } from '../agent-backend.js';
 import { t } from '../i18n.js';
-import {
-  classifyRiskyAction,
-  createRiskyState,
-  crossOriginDestinationUrls,
-  hostDisplayOf,
-  isActivationKeyPress,
-  isSamePointTarget,
-  isSpaceKeyPress,
-  markRiskyAllowed,
-  normalizeAllowedHosts,
-  originKeyOf,
-  recordInitialOrigin,
-} from './risky-actions.js';
-import { matchRiskyHostRule, normalizeRiskyHostRules, riskyAllowCoversAction, riskyDestinationRestriction, riskyHostnameOf, riskyHostRuleForAction } from '../risky-host-rules.js';
+import { originKeyOf } from './risky-actions.js';
+import { riskyHostnameOf } from '../risky-host-rules.js';
 import { normalizeUserNote } from '../user-instructions.js';
 import { SITE_NOTES_KEY, normalizeSiteNotes, siteNoteForUrl } from '../site-notes.js';
-import { mcpGoalActionError, mcpGoalHostAllowed, mcpGoalSourceAllowed, normalizeMcpAllowedHosts } from '../mcp-policy.js';
+import { mcpGoalSourceAllowed, normalizeMcpAllowedHosts } from '../mcp-policy.js';
 import { LIMIT_OUTCOME } from './limit-outcomes.js';
 import { normalizeResultSchema, parseResultJson, validateResultAgainstSchema, validateStructuredAnswer } from './result-schema.js';
-import { applyUnchangedStallStep, extractDoneAnswer, invalidUrlReason, isScheduledRiskAllowed, MISSING_TAB, nextRepeatState, normalizeUrl, pageControlFailureReason, PAGE_UNCONTROLLABLE, PAGE_UNREADABLE } from './agent-loop-utils.js';
-const MCP_POINT_ACTIONS = new Set(['click', 'click_at', 'double_click', 'right_click', 'drag', 'hover']);
-const MCP_CLICK_ACTIONS = new Set(['click', 'click_at', 'double_click', 'right_click']);
-
+import { applyUnchangedStallStep, extractDoneAnswer, invalidUrlReason, MISSING_TAB, nextRepeatState, normalizeUrl, pageControlFailureReason, PAGE_UNCONTROLLABLE, PAGE_UNREADABLE, redactUrlsInText, RunStoppedError, RunTimeLimitError, urlsEqualIgnoreHash } from './agent-loop-utils.js';
 export { pageSignature, stallSignature };
 export { describeRunResult, isScheduledRiskAllowed, nextRepeatState, normalizeUrl, pageControlFailureReason, PAGE_UNCONTROLLABLE, PAGE_UNREADABLE } from './agent-loop-utils.js';
-
-class RunTimeLimitError extends Error {
-  constructor() {
-    super('최대 실행 시간을 초과했습니다.');
-  }
-}
-
-class RunStoppedError extends Error {
-  constructor() {
-    super('작업이 중지되었습니다.');
-  }
-}
 
 const MAX_STABLE_DISCARDED_OBSERVATIONS = 10;
 const STABLE_DOCUMENT_POLLS = 10;
 
 const READ_ONLY_SCOPE_ERROR = '읽기 전용 범위에서는 이 동작을 실행할 수 없습니다.';
 const READ_RESULT_ACTIONS = new Set(['read', 'extract_table', 'get_read_result']);
-
-const CHANGED_POINT_SKIP = Object.freeze({
-  skipReason: '실행 직전에 클릭 대상을 다시 확인하지 못했거나 대상이 바뀌어 이번 동작을 실행하지 않았습니다. 이 동작을 다시 시도하지 말고 새 스냅샷에서 대상을 다시 확인하세요.',
-  stepReason: '실행 직전에 클릭 대상을 다시 확인하지 못했거나 대상이 바뀌어 실행하지 않았습니다.',
-});
-const CHANGED_FOCUS_SKIP = Object.freeze({
-  skipReason: '실행 직전에 포커스된 요소의 목적지를 다시 확인하지 못했거나 목적지가 바뀌어 이번 키 입력을 실행하지 않았습니다. 이 키 입력을 다시 시도하지 말고 새 스냅샷에서 포커스된 요소를 다시 확인하세요.',
-  stepReason: '실행 직전에 포커스된 요소의 목적지를 다시 확인하지 못했거나 목적지가 바뀌어 실행하지 않았습니다.',
-});
-
-const CHANGED_REVIEW_SKIP = Object.freeze({
-  skipReason: '승인 뒤 실행 대상이나 내용이 바뀌어 실행하지 않았습니다.',
-  stepReason: '승인 뒤 실행 대상이나 내용이 바뀌어 실행을 취소했습니다. 현재 화면을 다시 확인한 뒤 필요하면 다시 승인해 주세요.',
-});
-
-
-const USER_SKIP = Object.freeze({
-  skipReason: '사용자가 이번 동작을 건너뛰었습니다. 이 동작을 다시 시도하지 말고 다른 방법을 찾거나 사용자에게 안내하세요.',
-  stepReason: '사용자 확인에서 이번 동작을 건너뛰었습니다.',
-});
-const DESTINATION_BLOCK_RISK = Object.freeze({ actionLabel: '차단 목적지로의 이동' });
-const UNVERIFIED_DESTINATION_RULE = Object.freeze({ mode: 'confirm' });
-
-function hostRuleConfirmRisk(actionType, url) {
-  return {
-    kind: 'host_rule_confirm',
-    action: actionType,
-    actionLabel: '항상 확인 목적지로의 이동',
-    targetHost: hostDisplayOf(url),
-    hostname: riskyHostnameOf(url),
-    detail: publicPageUrl(url),
-  };
-}
-
-function unverifiedDestinationRisk(actionType, detail) {
-  return {
-    kind: 'unverified_destination',
-    action: actionType,
-    actionLabel: '목적지를 확인하지 못한 동작',
-    targetHost: '목적지 미확인',
-    detail,
-  };
-}
-
-const URL_OR_QUERY_HOST_IN_TEXT = /(?:\b(?:[a-z][a-z\d+.-]*:\/\/[^\s"'`<>()[\]{}]*|(?:localhost|(?:[a-z\d](?:[a-z\d-]*[a-z\d])?\.)+[a-z\d](?:[a-z\d-]*[a-z\d])?)(?::\d+)?(?:\/[^\s"'`<>()[\]{}?#]*)?[?#][^\s"'`<>()[\]{}]*)|(?<![^\s"'`<>()[\]{}])\/[^\s"'`<>()[\]{}?#]+[?#][^\s"'`<>()[\]{}]*)/gi;
-
-function redactUrlsInText(value) {
-  if (typeof value !== 'string') return value;
-  return value.replace(URL_OR_QUERY_HOST_IN_TEXT, (match) => {
-    const trimmed = match.replace(/[.,;:!?]+$/, '');
-    const suffix = match.slice(trimmed.length);
-    return `${publicPageUrl(trimmed)}${suffix}`;
-  });
-}
 
 function redactStructuredValue(vault, value) {
   if (Array.isArray(value)) return value.map((item) => redactStructuredValue(vault, item));
@@ -115,63 +37,6 @@ function redactStructuredValue(vault, value) {
   const text = JSON.stringify(value);
   const masked = vault.redact(text);
   return masked === text ? value : masked;
-}
-
-function redactRiskReviewValue(vault, value) {
-  if (Array.isArray(value)) return value.map((item) => redactRiskReviewValue(vault, item));
-  if (value && typeof value === 'object') {
-    return Object.fromEntries(Object.entries(value).map(([key, item]) => [
-      redactUrlsInText(vault.redact(key)),
-      redactRiskReviewValue(vault, item),
-    ]));
-  }
-  return typeof value === 'string' ? redactUrlsInText(vault.redact(value)) : value;
-}
-
-async function riskyActionApprovalSignature(action, tabId, targetUrl) {
-  const actionType = action?.action?.toLowerCase() || '';
-  const url = String(targetUrl ?? '');
-  try {
-    let input;
-    if (actionType === 'javascript') {
-      input = [actionType, tabId, url, String(action.code || action.script || action.text || '')];
-    } else if (actionType === 'call_tool') {
-      input = [
-        actionType,
-        tabId,
-        url,
-        String(action.tool || action.text || ''),
-        Object.hasOwn(action, 'args'),
-        action.args,
-      ];
-    } else {
-      return null;
-    }
-    const bytes = new TextEncoder().encode(JSON.stringify(input));
-    const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes);
-    return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
-  } catch {
-    return null;
-  }
-}
-
-async function createRiskyActionApproval(action, tabId, targetUrl, vault) {
-  const actionType = action?.action?.toLowerCase() || '';
-  const signature = await riskyActionApprovalSignature(action, tabId, targetUrl);
-  if (!signature) return null;
-  if (actionType === 'javascript') {
-    return { actionType, tabId, signature, code: String(action.code || action.script || action.text || '') };
-  }
-  if (actionType === 'call_tool') {
-    return {
-      actionType,
-      tabId,
-      signature,
-      tool: String(action.tool || action.text || ''),
-      args: vault.redact(action.args),
-    };
-  }
-  return null;
 }
 
 const READ_ONLY_ACTIONS = new Set([
@@ -190,37 +55,14 @@ const READ_ONLY_ACTIONS = new Set([
   'get_read_result',
 ]);
 
-const BLOCK_STREAK_KEEPING_ACTIONS = new Set([...READ_ONLY_ACTIONS, 'scroll', 'wait']);
-
 const RESULT_ACTIONS = new Set([
   'javascript',
   'call_tool',
   'shell',
 ]);
 
-const DOWNLOAD_INVALIDATING_ACTIONS = new Set([
-  'click',
-  'double_click',
-  'right_click',
-  'click_at',
-  'drag',
-  'type',
-  'form_input',
-  'press_key',
-  'upload',
-  'hover',
-  'scroll',
-  'javascript',
-  'dialog',
-  'call_tool',
-]);
-
 const DEFAULT_MAX_READ_CHUNKS = 24;
-const AGENT_TAB_GROUP_TITLE = 'agy-browser-use';
 const BATCH_TYPING_QUIET_MS = 50;
-const MAX_CONSECUTIVE_BLOCKED_ACTIONS = 3;
-const NO_OWNED_TAB_REASON = '예약 실행이 소유한 대체 탭이 없어 작업을 중단했습니다.';
-
 export const FAILURE_REASON_CAP = 300;
 
 const SAFE_RUN_STATUS = Object.freeze({ running: 'running', thinking: 'running', pausing: 'running', paused: 'paused', done: 'completed', error: 'error' });
@@ -334,87 +176,6 @@ function resultCallKey(action) {
   return JSON.stringify([action.command ?? null, action.cwd ?? null]);
 }
 
-function urlsEqualIgnoreHash(a, b) {
-  if (!a || !b) return false;
-  try {
-    const urlA = new URL(a);
-    const urlB = new URL(b);
-    urlA.hash = '';
-    urlB.hash = '';
-    return urlA.href === urlB.href;
-  } catch {
-    return String(a).split('#')[0] === String(b).split('#')[0];
-  }
-}
-
-function isSavableDownload(data) {
-  return Boolean(data?.fromStart && data.exact && !data.nextCursor && !data.oversized);
-}
-
-function rowsBytes(rows) {
-  let bytes = 0;
-  for (const row of rows) {
-    for (const cell of row) bytes += utf8ByteLength(cell) + 1;
-  }
-  return bytes;
-}
-
-function parseDownloadChunk(source, download) {
-  if (!download) return null;
-  const nextCursor = String(download.nextCursor || '');
-  const exact = Boolean(download.exact);
-  if (source === 'read') {
-    const text = String(download.text ?? '');
-    return { text, size: utf8ByteLength(text), exact, nextCursor };
-  }
-  const body = parseExtractedTableBody(download.body, {
-    format: download.format,
-    hasHeaders: download.hasHeaders !== false,
-    rowCount: download.rowCount,
-  });
-  if (!body) return null;
-  const size = rowsBytes(body.headers ? [body.headers, ...body.rows] : body.rows);
-  return { ...body, size, exact, nextCursor };
-}
-
-function downloadCursorOffset(cursor) {
-  const value = String(cursor ?? '').trim();
-  if (!value) return 0;
-  const match = /^(\d+)\.([0-9a-f]{8})$/.exec(value);
-  if (!match) return null;
-  const offset = Number(match[1]);
-  return Number.isSafeInteger(offset) ? offset : null;
-}
-
-function dropOversizedContent(source, data) {
-  if (!data.oversized && data.size <= MAX_DOWNLOAD_BYTES) return data;
-  const emptied = source === 'read' ? { text: '' } : { headers: null, rows: [] };
-  return { ...data, ...emptied, oversized: true };
-}
-
-function appendDownloadChunk(source, prev, chunk) {
-  const merged = { ...prev, exact: prev.exact && chunk.exact, nextCursor: chunk.nextCursor };
-  if (prev.oversized) return merged;
-  if (source === 'read') {
-    return dropOversizedContent(source, { ...merged, text: prev.text + chunk.text, size: prev.size + chunk.size });
-  }
-  for (const row of chunk.rows) prev.rows.push(row);
-  return dropOversizedContent(source, { ...merged, size: prev.size + rowsBytes(chunk.rows) });
-}
-
-function incompleteSourceDetail(source, data) {
-  if (!data.exact) {
-    if (source === 'read') {
-      return 'incomplete source: read could not cover all frames. Retry read from the start or use ref to read a specific element, then save.';
-    }
-    return 'incomplete source: extract_table was clipped or rendered_only, so it cannot be saved exactly. Narrow the target with ref (and/or raise maxRows up to 1000 / maxLength up to 20000) and extract again from the start, then save.';
-  }
-  if (!data.fromStart) {
-    return `incomplete source: the stored ${source} pages do not start from the beginning. Run ${source} again without cursor, continue with cursor until the result ends, then save.`;
-  }
-  return `incomplete source: ${source} has more pages. Continue ${source} with its last cursor until the result ends (no cursor), then save.`;
-}
-
 function pageLogs(snapshot) {
   const consoleText = Array.isArray(snapshot?.consoleLogs)
     ? snapshot.consoleLogs.map(formatConsoleRow).join('\n')
@@ -423,34 +184,6 @@ function pageLogs(snapshot) {
     ? snapshot.networkLogs.map(formatNetworkRow).join('\n')
     : String(snapshot?.networkText || '');
   return { consoleText, networkText };
-}
-
-function documentUrlOf(source, fallback = '') {
-  return String(source?.sourceOrigin || source?.origin || source?.sourceUrl || source?.url || fallback || '');
-}
-
-function mcpActionDestinationError(action, element, allowedHosts) {
-  const type = action?.action?.toLowerCase();
-  if (MCP_CLICK_ACTIONS.has(type)) {
-    if (element?.opensNewTab) return 'mcp_host_not_allowed';
-    const hasHref = element?.hasHref === true || Boolean(element?.href);
-    const resolvedHref = element?.resolvedHref;
-    if ((hasHref && (typeof resolvedHref !== 'string' || !resolvedHref))
-      || (resolvedHref && !mcpGoalHostAllowed(resolvedHref, allowedHosts))) return 'mcp_host_not_allowed';
-    const formAction = element?.resolvedFormAction;
-    if (formAction === null || (formAction && !mcpGoalHostAllowed(formAction, allowedHosts))) return 'mcp_host_not_allowed';
-  }
-  if (type === 'type' && action?.press_enter) {
-    if (element?.enterOpensNewTab || element?.opensNewTab) return 'mcp_host_not_allowed';
-    const destination = element?.enterFormAction;
-    if (typeof destination !== 'string' || (destination && !mcpGoalHostAllowed(destination, allowedHosts))) return 'mcp_host_not_allowed';
-  }
-  return '';
-}
-
-function sameActivation(expected, current) {
-  return Boolean(expected && current && expected.length === current.length
-    && expected.every((value, index) => value === current[index]));
 }
 
 function continuationGoal(goal) {
@@ -508,16 +241,9 @@ export class AgentLoop {
     this.maxUnchangedSteps = maxUnchangedSteps != null ? maxUnchangedSteps : 6;
     this.maxReadChunks = maxReadChunks != null ? maxReadChunks : DEFAULT_MAX_READ_CHUNKS;
     this.maxTokens = maxTokens != null ? maxTokens : null;
-    this.confirmRiskyActions = confirmRiskyActions === true;
-    this.allowRisky = allowRisky === true;
-    this.allowedHosts = normalizeAllowedHosts(allowedHosts);
-    this.riskyHostRules = normalizeRiskyHostRules(riskyHostRules);
-    this.onConfirmRisky = typeof onConfirmRisky === 'function' ? onConfirmRisky : null;
     this.previewPlanBeforeRun = previewPlanBeforeRun === true;
     this.onConfirmPlan = typeof onConfirmPlan === 'function' ? onConfirmPlan : null;
     this.planApproved = false;
-    this.riskyState = createRiskyState({ allowedHosts: this.allowedHosts });
-    this.initialOriginRecorded = false;
     this.panelShotWaitMs = panelShotWaitMs;
     this.stableDocumentWaitMs = 5000;
     this.stableDocumentPollMs = 50;
@@ -538,23 +264,12 @@ export class AgentLoop {
     this.currentStep = 0;
     this.stepOffset = 0;
     this.history = [];
-    this.agentGroupId = null;
-    this.openedTabIds = new Set();
-    this.closeTabsOnSuccess = false;
-    this.userActivatedTabIds = new Set();
-    this.detachScheduledActivation = () => {};
-    this.targetTabId = null;
-    this.targetWindowId = null;
-    this.returnTabIds = [];
     this.actionStartedAt = 0;
-    this.knownTabIds = new Set();
-    this.preExistingTabIds = new Set();
     this.threadContext = [];
     this.repeatState = null;
     this.observeFailures = { key: '', count: 0 };
     this.observeFailureReason = '';
     this.consecutiveFailures = { key: '', count: 0 };
-    this.blockedStreak = 0;
     this.consecutiveUnchangedSignatures = 0;
     this.consecutiveReadChunks = 0;
     this.lastSignature = '';
@@ -567,7 +282,46 @@ export class AgentLoop {
     this.unretainedReadResultCount = 0;
     this.retainedReadResultsCleared = false;
     this.nextReadResultId = 1;
-    this.clearDownloadSources();
+    const runtime = {
+      getSignal: () => this.abortController?.signal,
+      assertRunTimeRemaining: (signal) => this.assertRunTimeRemaining(signal),
+      withRunTimeLimit: (run, options) => this.withRunTimeLimit(run, options),
+      stop: (reason, outcome) => this.stop(reason, outcome),
+    };
+    this.tabs = new AgentTabManager({
+      ...runtime,
+      isScheduled: () => this.isScheduled,
+      goalHosts: () => this.mcpGoal ? this.mcpAllowedHosts : null,
+      deferDebugger: (tabId) => this.deferDebugger(tabId),
+      onTargetChanged: () => this.downloads.clearDownloadSources(),
+      recordTabEvent: (event) => {
+        const entry = { step: this.currentStep, ...event };
+        this.history.push(entry);
+        return entry;
+      },
+    });
+    const browserAction = {
+      ...runtime,
+      tabs: this.tabs,
+      getCdpController: () => this.cdpController,
+      getSecretVault: () => this.secretVault,
+    };
+    this.downloads = new AgentDownload({
+      ...browserAction,
+      refreshSecretVault: () => this.refreshSecretVault(),
+    });
+    this.actionGuard = new AgentActionGuard({
+      ...browserAction,
+      getStep: () => this.currentStep,
+      isStopped: () => this.isStopped,
+      getStopReason: () => this.stopReason,
+      pauseRequested: () => this.pauseRequested,
+      withTurnApproval: (confirm) => this.withTurnApproval(confirm),
+      recordSkippedAction: (snapshot, action, reason) => this.recordSkippedAction(snapshot, action, reason),
+      onStepLog: (event) => this.onStepLog(event),
+      onStatusChange: (event) => this.onStatusChange(event),
+      elementByRef: (ref) => this.elementByRef(ref),
+    }, { confirmRiskyActions, allowRisky, allowedHosts, riskyHostRules, onConfirmRisky });
     this.totalTokens = 0;
     this.panelShotTimeouts = 0;
     this.panelShotPending = false;
@@ -580,158 +334,12 @@ export class AgentLoop {
     this.safeStatus = 'idle';
   }
 
-  async ensureAgentTabGroup(tabId) {
-    if (typeof chrome === 'undefined' || !chrome.tabGroups || !chrome.tabs) {
-      return null;
-    }
-
-    const signal = this.abortController?.signal;
-    try {
-      this.assertRunTimeRemaining(signal);
-      const tab = await chrome.tabs.get(tabId);
-      if (chrome.windows?.get && Number.isInteger(tab.windowId)) {
-        this.assertRunTimeRemaining(signal);
-        const window = await chrome.windows.get(tab.windowId);
-        if (window.type === 'popup') return null;
-      }
-      if (this.agentGroupId !== null) {
-        this.assertRunTimeRemaining(signal);
-        try {
-          const group = await chrome.tabGroups.get(this.agentGroupId);
-          this.assertRunTimeRemaining(signal);
-          if (!Number.isInteger(tab.windowId) || !Number.isInteger(group.windowId) || tab.windowId === group.windowId) {
-            await chrome.tabs.group({ tabIds: [tabId], groupId: this.agentGroupId });
-            this.assertRunTimeRemaining(signal);
-            return this.agentGroupId;
-          }
-        } catch {
-          this.assertRunTimeRemaining(signal);
-          this.agentGroupId = null;
-        }
-      }
-
-      this.assertRunTimeRemaining(signal);
-      let groupId = await this.findAgentTabGroupId(tab.windowId);
-      this.assertRunTimeRemaining(signal);
-      if (groupId !== null) {
-        await chrome.tabs.group({ tabIds: [tabId], groupId });
-      } else {
-        groupId = await chrome.tabs.group({ tabIds: [tabId], createProperties: { windowId: tab.windowId } });
-        this.assertRunTimeRemaining(signal);
-        await chrome.tabGroups.update(groupId, {
-          title: AGENT_TAB_GROUP_TITLE,
-          color: 'purple',
-        });
-      }
-      this.assertRunTimeRemaining(signal);
-      this.agentGroupId = groupId;
-      return groupId;
-    } catch (e) {
-      this.assertRunTimeRemaining(signal);
-      console.warn('Tab group creation note:', e.message);
-      return null;
-    }
+  get targetTabId() {
+    return this.tabs.targetTabId;
   }
 
-  async findAgentTabGroupId(windowId) {
-    if (!Number.isInteger(windowId)) return null;
-    const groups = await chrome.tabGroups.query({ windowId, title: AGENT_TAB_GROUP_TITLE });
-    return groups[0]?.id ?? null;
-  }
-
-  async createTabNearTab(tabId, url) {
-    const signal = this.abortController?.signal;
-    this.assertRunTimeRemaining(signal);
-    const target = await ignoreErrorAsync(() => chrome.tabs.get(tabId), null);
-    this.assertRunTimeRemaining(signal);
-    if (target && !(await this.isPopupWindow(target.windowId))) {
-      this.assertRunTimeRemaining(signal);
-      return chrome.tabs.create({ url, active: !this.isScheduled, openerTabId: tabId, windowId: target.windowId });
-    }
-    this.assertRunTimeRemaining(signal);
-    const opener = target ? await ignoreErrorAsync(() => chrome.tabs.get(target.openerTabId), null) : null;
-    this.assertRunTimeRemaining(signal);
-    if (opener && !(await this.isPopupWindow(opener.windowId))) {
-      this.assertRunTimeRemaining(signal);
-      return chrome.tabs.create({ url, active: !this.isScheduled, openerTabId: opener.id, windowId: opener.windowId });
-    }
-    this.assertRunTimeRemaining(signal);
-    const lastFocused = await ignoreErrorAsync(() => chrome.windows.getLastFocused({ windowTypes: ['normal'] }), null);
-    this.assertRunTimeRemaining(signal);
-    return chrome.tabs.create({ url, active: !this.isScheduled, windowId: lastFocused?.id });
-  }
-
-  async isPopupWindow(windowId) {
-    if (!Number.isInteger(windowId)) return false;
-    const window = await ignoreErrorAsync(() => chrome.windows.get(windowId), null);
-    return window?.type === 'popup';
-  }
-
-  async activeTabInWindow(windowId) {
-    const signal = this.abortController?.signal;
-    this.assertRunTimeRemaining(signal);
-    const inWindow = Number.isInteger(windowId) ? await ignoreErrorAsync(() => chrome.tabs.query({ windowId }), []) : [];
-    this.assertRunTimeRemaining(signal);
-    const tabs = inWindow.length ? inWindow : await ignoreErrorAsync(() => chrome.tabs.query({ currentWindow: true }), []);
-    return tabs.find((item) => item.active) || tabs[0] || null;
-  }
-
-  async openedTabsLeftNotice() {
-    if (typeof chrome === 'undefined' || !chrome.tabs?.get) return '';
-    const signal = this.abortController?.signal;
-    let count = 0;
-    for (const tabId of this.openedTabIds) {
-      this.assertRunTimeRemaining(signal);
-      if (await ignoreErrorAsync(() => chrome.tabs.get(tabId), null)) count += 1;
-    }
-    return count > 0 ? `이번 실행이 연 탭 ${count}개가 남아 있어요.` : '';
-  }
-
-  watchScheduledTabActivation() {
-    const listener = (info) => {
-      const tabId = info?.tabId;
-      if (Number.isInteger(tabId)) this.userActivatedTabIds.add(tabId);
-    };
-    const target = globalThis.chrome?.tabs?.onActivated;
-    if (typeof target?.addListener === 'function') target.addListener(listener);
-    return () => {
-      if (typeof target?.removeListener === 'function') target.removeListener(listener);
-    };
-  }
-
-  async noteActiveOwnedTabs() {
-    const ids = [];
-    if (Number.isInteger(this.scheduledTabId)) ids.push(this.scheduledTabId);
-    for (const id of this.openedTabIds) ids.push(id);
-    for (const id of ids) {
-      const tab = await this.withRunTimeLimit(() => ignoreErrorAsync(() => chrome.tabs.get(id), null));
-      if (tab?.active) this.userActivatedTabIds.add(id);
-    }
-  }
-
-  async closeUnactivatedOwnedTabs() {
-    if (!this.closeTabsOnSuccess || !this.isScheduled) return;
-    const signal = this.abortController?.signal;
-    const ids = new Set();
-    if (Number.isInteger(this.scheduledTabId)) ids.add(this.scheduledTabId);
-    for (const id of this.openedTabIds) ids.add(id);
-    const closing = [];
-    for (const id of ids) {
-      if (this.userActivatedTabIds.has(id)) continue;
-      this.assertRunTimeRemaining(signal);
-      const tab = await ignoreErrorAsync(() => chrome.tabs.get(id), null);
-      if (!tab || tab.active) continue;
-      closing.push(id);
-    }
-    if (closing.length === 0 || typeof chrome === 'undefined' || !chrome.tabs?.remove) return;
-    this.assertRunTimeRemaining(signal);
-    await ignoreErrorAsync(() => chrome.tabs.remove(closing));
-  }
-
-  async discardUnstartedScheduledTab(tabId) {
-    if (!this.isScheduled || !Number.isInteger(tabId)) return;
-    if (typeof chrome === 'undefined' || !chrome.tabs?.remove) return;
-    await ignoreErrorAsync(() => chrome.tabs.remove(tabId));
+  set targetTabId(tabId) {
+    this.tabs.targetTabId = tabId;
   }
 
   pause() {
@@ -831,7 +439,7 @@ export class AgentLoop {
     if (typeof this.cdpController.beginSession === 'function') {
       const token = await this.cdpController.beginSession(tabId, {
         assertActive,
-        dialogScopeError: this.mcpGoal ? (source) => this.goalTabError(source) : undefined,
+        dialogScopeError: this.mcpGoal ? (source) => this.tabs.goalTabError(source) : undefined,
       });
       try {
         assertActive();
@@ -1156,12 +764,12 @@ export class AgentLoop {
       this.finalMetricsRef = reply.metrics;
       if (!result.success) reply.outcome = result.outcome || 'error';
       finalOutcome = result.success ? 'done' : reply.outcome;
-      if (!executionStarted) await this.discardUnstartedScheduledTab(options.targetTabId);
+      if (!executionStarted) await this.tabs.discardUnstartedScheduledTab(options.targetTabId);
       return reply;
     } catch (error) {
       finalOutcome = this.isStopped ? (this.stopOutcome || 'stopped') : (typeof error?.outcome === 'string' && error.outcome ? error.outcome : 'error');
       this.safeStatus = this.isStopped ? 'stopped' : 'error';
-      if (!executionStarted) await this.discardUnstartedScheduledTab(options.targetTabId);
+      if (!executionStarted) await this.tabs.discardUnstartedScheduledTab(options.targetTabId);
       throw error;
     } finally {
       try {
@@ -1469,20 +1077,10 @@ export class AgentLoop {
     if (maxUnchangedSteps !== undefined) this.maxUnchangedSteps = maxUnchangedSteps != null ? maxUnchangedSteps : 6;
     if (maxReadChunks !== undefined) this.maxReadChunks = maxReadChunks != null ? maxReadChunks : DEFAULT_MAX_READ_CHUNKS;
     if (maxTokens !== undefined) this.maxTokens = maxTokens;
-    if (closeTabsOnSuccess !== undefined) this.closeTabsOnSuccess = closeTabsOnSuccess === true;
-    if (confirmRiskyActions !== undefined) this.confirmRiskyActions = confirmRiskyActions === true;
-    if (allowRisky !== undefined) this.allowRisky = allowRisky === true;
-    if (allowedHosts !== undefined) this.allowedHosts = mcpGoal ? [] : normalizeAllowedHosts(allowedHosts);
-    if (riskyHostRules !== undefined) this.riskyHostRules = normalizeRiskyHostRules(riskyHostRules);
-    if (onConfirmRisky !== undefined) this.onConfirmRisky = typeof onConfirmRisky === 'function' ? onConfirmRisky : null;
+    this.actionGuard.reset({ confirmRiskyActions, allowRisky, allowedHosts, riskyHostRules, onConfirmRisky, mcpGoal, resume, confirmedOrigins });
     if (previewPlanBeforeRun !== undefined) this.previewPlanBeforeRun = previewPlanBeforeRun === true;
     if (onConfirmPlan !== undefined) this.onConfirmPlan = typeof onConfirmPlan === 'function' ? onConfirmPlan : null;
     this.planApproved = Boolean(resume && !resume.historyRetry);
-    this.riskyState = createRiskyState({
-      allowedHosts: this.allowedHosts,
-      confirmedOrigins: resume ? (confirmedOrigins ?? resume?.confirmedOrigins ?? []) : confirmedOrigins,
-    });
-    this.initialOriginRecorded = Boolean(resume && !resume.historyRetry);
     this.lastObservedOrigin = resume && !resume.historyRetry ? '' : null;
     this.goal = resume?.historyRetry
       ? historyRetryGoal(goal, resume.step)
@@ -1490,14 +1088,7 @@ export class AgentLoop {
     this.runAttachments = mcpGoal ? [] : Array.isArray(attachments) ? attachments : [];
     this.pendingAttachments = this.runAttachments;
     this.attachmentConnectionGeneration = null;
-    this.targetTabId = targetTabId;
-    this.initialTabId = targetTabId;
-    this.scheduledTabId = this.isScheduled ? targetTabId : null;
-    this.openedTabIds.clear();
-    this.returnTabIds = [];
-    this.userActivatedTabIds = new Set();
-    this.detachScheduledActivation();
-    this.detachScheduledActivation = () => {};
+    this.tabs.reset(targetTabId, closeTabsOnSuccess);
     this.bridgeClient = bridgeClient;
     this.backend = backend;
     this.model = model;
@@ -1521,12 +1112,10 @@ export class AgentLoop {
     this.stepMetrics = [];
     this.stepMetric = null;
     this.restoredStepMetric = null;
-    this.knownTabIds = new Set();
     this.repeatState = null;
     this.observeFailures = { key: '', count: 0 };
     this.observeFailureReason = '';
     this.consecutiveFailures = { key: '', count: 0 };
-    this.blockedStreak = 0;
     this.consecutiveUnchangedSignatures = 0;
     this.consecutiveReadChunks = 0;
     this.lastSignature = '';
@@ -1536,7 +1125,7 @@ export class AgentLoop {
     this.lastResultByAction = {};
     this.clearRetainedReadResults();
     this.nextReadResultId = 1;
-    this.clearDownloadSources();
+    this.downloads.clearDownloadSources();
     this.totalTokens = 0;
     this.lastElements = [];
     this.activeReplay = resume || this.resultSchema ? null : normalizeReplayPath(replayPath);
@@ -1549,11 +1138,8 @@ export class AgentLoop {
     let stabilizedDiscardedObservations = 0;
     let debuggerRelease;
     try {
-      if (this.isScheduled && this.closeTabsOnSuccess) {
-        this.detachScheduledActivation = this.watchScheduledTabActivation();
-        await this.noteActiveOwnedTabs();
-      }
-      await this.rememberOpenTabs();
+      if (this.tabs.tracksScheduledActivation) await this.tabs.startWatchingActivation();
+      await this.tabs.rememberOpenTabs();
       this.onStatusChange({ status: 'running', text: '작업 진행 중' });
       if (this.activeReplay?.steps.some(({ action }) => this.actionScopeError(action))) {
         this.activeReplay = null;
@@ -1625,29 +1211,29 @@ export class AgentLoop {
           if (e instanceof RunTimeLimitError) throw e;
           this.assertRunTimeRemaining(abortController.signal);
           const closedTabId = this.targetTabId;
-          tab = await this.withRunTimeLimit(() => this.returnToLiveTab(closedTabId), { keepCompletedResult: true });
+          tab = await this.withRunTimeLimit(() => this.tabs.returnToLiveTab(closedTabId), { keepCompletedResult: true });
           if (this.isStopped) break;
           if (!tab) throw new Error('대상 탭을 찾을 수 없습니다: ' + e.message);
         }
-        this.targetWindowId = tab.windowId;
-        const tabScopeError = this.goalTabError(tab);
+        this.tabs.targetWindowId = tab.windowId;
+        const tabScopeError = this.tabs.goalTabError(tab);
         if (tabScopeError) throw new Error(tabScopeError);
 
         if (this.isStopped) break;
         this.assertRunTimeRemaining();
-        const protectObservation = this.confirmRiskyActions || this.riskyHostRules.some((rule) => rule.mode !== 'allow');
+        const protectObservation = this.actionGuard.protectsObservation;
         const tabUrl = tab.url;
         const candidate = await this.observationDocument();
         const document = candidate?.id ? candidate : null;
         if (this.isStopped) break;
         if (protectObservation && !document) throw new Error('관찰할 문서를 확인하지 못했습니다.');
         const observationUrl = document?.url || tabUrl;
-        const documentScopeError = this.goalTabError({ id: this.targetTabId, url: observationUrl });
+        const documentScopeError = this.tabs.goalTabError({ id: this.targetTabId, url: observationUrl });
         if (documentScopeError) throw new Error(documentScopeError);
         this.lastObservedOrigin ??= originKeyOf(tabUrl);
         const observedOrigin = originKeyOf(observationUrl);
         if (observedOrigin !== this.lastObservedOrigin) {
-          const decision = await this.enforceRiskyAction({ url: '' }, { action: 'observe_origin', url: observationUrl });
+          const decision = await this.actionGuard.enforceRiskyAction({ url: '' }, { action: 'observe_origin', url: observationUrl });
           if (decision.status === 'paused') {
             this.restoreStepState(stepBackup);
             continue;
@@ -1734,7 +1320,7 @@ export class AgentLoop {
             }),
           };
         }
-        const observedScopeError = this.goalTabError({ id: this.targetTabId, url: snapshot.url });
+        const observedScopeError = this.tabs.goalTabError({ id: this.targetTabId, url: snapshot.url });
         if (observedScopeError) throw new Error(observedScopeError);
         if (this.mcpGoal && this.mcpAllowedHosts.length) {
           snapshot = { ...snapshot };
@@ -1746,10 +1332,7 @@ export class AgentLoop {
           const host = riskyHostnameOf(snapshot.url);
           if (host) this.observedHosts.add(host);
         }
-        if (!this.initialOriginRecorded) {
-          recordInitialOrigin(this.riskyState, observationUrl || snapshot.url);
-          this.initialOriginRecorded = true;
-        }
+        this.actionGuard.recordInitialOrigin(observationUrl || snapshot.url);
 
         const exactSignature = pageSignature(snapshot);
         const signature = stallSignature(snapshot);
@@ -2095,8 +1678,8 @@ export class AgentLoop {
             continue;
           }
           await this.withRunTimeLimit(() => (debuggerRelease = this.releaseDebugger()));
-          await this.withRunTimeLimit(() => this.closeUnactivatedOwnedTabs());
-          const leftNotice = await this.withRunTimeLimit(() => this.openedTabsLeftNotice());
+          await this.withRunTimeLimit(() => this.tabs.closeUnactivatedOwnedTabs());
+          const leftNotice = await this.withRunTimeLimit(() => this.tabs.openedTabsLeftNotice());
           if (this.pauseRequested) {
             this.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
             continue;
@@ -2186,7 +1769,7 @@ export class AgentLoop {
           continue;
         }
 
-        const riskyDecision = await this.enforceRiskyAction(snapshot, action, targetElement);
+        const riskyDecision = await this.actionGuard.enforceRiskyAction(snapshot, action, targetElement);
         if (riskyDecision.status === 'paused') {
           this.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
           continue;
@@ -2215,7 +1798,7 @@ export class AgentLoop {
         try {
           const outcome = await this.timeAction('actionMs', () => this.executeAction(action, targetElement, riskyDecision.enterDestination, riskyDecision.riskyApproval, document));
           if (outcome?.approvalStale) {
-            this.skipRiskyAction(snapshot, action, CHANGED_REVIEW_SKIP);
+            this.actionGuard.skipRiskyAction(snapshot, action, CHANGED_REVIEW_SKIP);
             continue;
           }
 
@@ -2265,8 +1848,7 @@ export class AgentLoop {
       if (!(error instanceof RunTimeLimitError)) throw error;
       return this.stopForRunTimeLimit();
     } finally {
-      this.detachScheduledActivation();
-      this.detachScheduledActivation = () => {};
+      this.tabs.stopWatchingActivation();
       this.pauseRequested = false;
       this.isPaused = false;
       this.queryAbortController = null;
@@ -2300,7 +1882,7 @@ export class AgentLoop {
 
   async runBatch(snapshot, action, modelReason, document) {
     const subActions = Array.isArray(action?.actions) ? action.actions : [];
-    const scopeError = this.actionScopeError(action) || this.goalActionError(action);
+    const scopeError = this.actionScopeError(action) || this.actionGuard.goalActionError(action);
     if (scopeError) {
       const failure = this.recordFailure(snapshot, action, scopeError);
       return failure?.aborted ? failure : { ok: false };
@@ -2319,7 +1901,7 @@ export class AgentLoop {
         targetElement = snapshot.interactiveElements.find((el) => String(el.ref) === String(sub.ref)) || null;
       }
       const subSnapshot = batchCurrentUrl === (snapshot?.url || '') ? snapshot : { ...snapshot, url: batchCurrentUrl };
-      const riskyDecision = await this.enforceRiskyAction(subSnapshot, sub, targetElement);
+      const riskyDecision = await this.actionGuard.enforceRiskyAction(subSnapshot, sub, targetElement);
       if (riskyDecision.status === 'paused') {
         if (i === 0) return { paused: true };
         this.recordBatchInterruption(snapshot, `Paused after ${i}/${total} actions. Remaining actions were not run.`);
@@ -2353,7 +1935,7 @@ export class AgentLoop {
       try {
         outcome = await this.timeAction('actionMs', () => this.executeAction(sub, targetElement, riskyDecision.enterDestination, riskyDecision.riskyApproval, document));
         if (outcome?.approvalStale) {
-          this.skipRiskyAction(snapshot, sub, CHANGED_REVIEW_SKIP);
+          this.actionGuard.skipRiskyAction(snapshot, sub, CHANGED_REVIEW_SKIP);
           if (i < total - 1) this.recordBatchInterruption(snapshot, `Stopped after ${i + 1}/${total} actions: approved action changed. Remaining actions were not run.`);
           return { ok: false };
         }
@@ -2398,7 +1980,7 @@ export class AgentLoop {
         } else {
           let currentUrl = null;
           if (typeof chrome !== 'undefined' && chrome.tabs?.get && this.targetTabId) {
-            currentUrl = await this.currentTabUrl(this.targetTabId);
+            currentUrl = await this.tabs.currentTabUrl(this.targetTabId);
           }
           if (currentUrl) batchCurrentUrl = currentUrl;
           if (currentUrl && !urlsEqualIgnoreHash(snapshot?.url, currentUrl)) {
@@ -2471,10 +2053,17 @@ export class AgentLoop {
     }));
   }
 
+  recordSkippedAction(snapshot, action, reason) {
+    this.consecutiveFailures = { key: '', count: 0 };
+    this.replayRecordingInvalid = true;
+    this.activeReplay = null;
+    this.recordHistory(snapshot, action, 'skipped', reason);
+  }
+
   recordSuccess(snapshot, action, modelReason, outcome) {
     this.consecutiveFailures = { key: '', count: 0 };
     const actionType = action?.action?.toLowerCase() || '';
-    if (!BLOCK_STREAK_KEEPING_ACTIONS.has(actionType)) this.blockedStreak = 0;
+    this.actionGuard.noteActionResult(actionType, READ_ONLY_ACTIONS.has(actionType));
     const yielded = this.yieldsNewResult(action, outcome?.detail);
     if (outcome?.detail) {
       this.lastResults.push({
@@ -2522,7 +2111,7 @@ export class AgentLoop {
     this.activeReplay = null;
     this.replayRecordingInvalid = true;
     const actionType = action?.action?.toLowerCase() || '';
-    if (!BLOCK_STREAK_KEEPING_ACTIONS.has(actionType)) this.blockedStreak = 0;
+    this.actionGuard.noteActionResult(actionType, READ_ONLY_ACTIONS.has(actionType));
     if (detail) this.lastResults.push({ action: actionType, detail: typeof detail === 'string' ? detail : JSON.stringify(detail) });
     const actionKey = LOCAL_ACTIONS.includes(actionType)
       ? JSON.stringify([actionType, action.path, action.command, action.cwd, String(reason || '').split('\n')[0]])
@@ -2587,732 +2176,13 @@ export class AgentLoop {
       if (!skipSettle && typeof this.cdpController.waitForSettle === 'function') {
         await this.withRunTimeLimit(() => ignoreErrorAsync(() => this.cdpController.waitForSettle(this.targetTabId, { since: this.actionStartedAt, quietMs })));
       }
-      if (actionType !== 'list_tabs') await this.withRunTimeLimit(() => this.maybeFollowOpenedTab(snapshotBefore));
+      if (actionType !== 'list_tabs') await this.withRunTimeLimit(() => this.tabs.maybeFollowOpenedTab(snapshotBefore));
       if (this.mcpGoal && !this.isStopped) {
         const tab = await this.withRunTimeLimit(() => chrome.tabs.get(this.targetTabId));
-        const reason = this.goalTabError(tab);
+        const reason = this.tabs.goalTabError(tab);
         if (reason) throw new Error(reason);
       }
     });
-  }
-
-  async rememberOpenTabs() {
-    this.knownTabIds = new Set();
-    this.preExistingTabIds = new Set();
-    if (typeof chrome !== 'undefined' && chrome.tabs?.query) {
-      const tabs = await this.withRunTimeLimit(() => ignoreErrorAsync(() => chrome.tabs.query({}), []));
-      for (const tab of tabs) {
-        this.knownTabIds.add(tab.id);
-        if (!this.isScheduled || tab.id !== this.scheduledTabId) {
-          this.preExistingTabIds.add(tab.id);
-        }
-      }
-    }
-    if (!this.isScheduled && Number.isInteger(this.targetTabId)) {
-      this.preExistingTabIds.add(this.targetTabId);
-    }
-  }
-
-  formatStepActionLabel(action) {
-    const actionType = action?.action?.toLowerCase() || '';
-    return `${actionType} ${action?.ref ? `[Ref ${action.ref}]` : ''} ${action?.text ? `"${action.text}"` : ''} ${action?.go || ''} ${action?.tool || ''} ${action?.url ? action.url : ''}`.replace(/\s+/g, ' ').trim();
-  }
-
-  async enforceRiskyAction(snapshot, action, targetElement) {
-    this.assertRunTimeRemaining();
-    const actionType = action?.action?.toLowerCase() || '';
-    if (!this.confirmRiskyActions && !this.riskyHostRules.some((rule) => rule.mode !== 'allow')) {
-      return { status: 'allow' };
-    }
-    let closingTab = null;
-    if (actionType === 'close_tab' && typeof chrome !== 'undefined' && chrome.tabs?.get) {
-      const closingId = Number(action.tabId) || this.targetTabId;
-      if (closingId) {
-        closingTab = await this.withRunTimeLimit(() => ignoreErrorAsync(() => chrome.tabs.get(closingId), null));
-      }
-    }
-    let inspectedElement = null;
-    const needsPointInspect = (actionType === 'click_at' || actionType === 'click' || actionType === 'double_click' || actionType === 'right_click' || actionType === 'drag')
-      && (action?.ref === undefined || action?.ref === null || action?.ref === '')
-      && action?.x != null
-      && action?.y != null;
-    if (needsPointInspect && typeof this.cdpController?.inspectPoint === 'function') {
-      inspectedElement = await this.withRunTimeLimit(() => ignoreErrorAsync(() => this.cdpController.inspectPoint(this.targetTabId, { x: action.x, y: action.y }), null));
-    }
-    let actionElement = targetElement;
-    if (this.mcpGoal && this.mcpAllowedHosts.length && action?.ref !== undefined && action?.ref !== null
-      && action.ref !== '' && typeof this.cdpController?.inspectRefDestination === 'function') {
-      const currentTarget = await this.withRunTimeLimit(() => ignoreErrorAsync(
-        () => this.cdpController.inspectRefDestination(this.targetTabId, {
-          ref: action.ref, frameId: targetElement?.frameId, sessionId: targetElement?.sessionId,
-        }),
-        null,
-      ));
-      actionElement = currentTarget?.sourceOrigin || currentTarget?.origin
-        ? { ...targetElement, ...currentTarget, frameId: targetElement?.frameId, sessionId: targetElement?.sessionId }
-        : null;
-    }
-    let focusedDocument = null;
-    if (actionType === 'press_key') {
-      focusedDocument = await this.withRunTimeLimit(() => ignoreErrorAsync(() => this.cdpController?.focusedDocumentSource?.(this.targetTabId), null)) ?? null;
-    }
-    let focusedKey = null;
-    let focusedDestination = null;
-    const submitsAfterTyping = actionType === 'type' && Boolean(action.press_enter);
-    const enterDestination = submitsAfterTyping ? actionElement?.enterFormAction ?? null : undefined;
-    const allowed = typeof enterDestination === 'string' ? { status: 'allow', enterDestination } : { status: 'allow' };
-    if (isActivationKeyPress(action)) {
-      focusedKey = isSpaceKeyPress(action) ? 'Space' : 'Enter';
-      focusedDestination = await this.withRunTimeLimit(() => ignoreErrorAsync(() => this.cdpController?.focusedKeyDestination?.(this.targetTabId, { key: focusedKey }), null)) ?? null;
-      if (focusedDestination === null) {
-        this.onStepLog({
-          step: this.currentStep,
-          url: snapshot?.url || '',
-          action: this.formatStepActionLabel(action),
-          reason: '포커스된 요소를 읽지 못해 이 키 입력의 목적지를 확인하지 못했습니다.',
-          badge: 'auto',
-          status: '목적지 미확인',
-        });
-      }
-    }
-    const pageUrl = actionType === 'observe_origin' ? action.url : documentUrlOf(inspectedElement || actionElement || focusedDocument, snapshot?.url || '');
-    const currentUrl = actionType === 'observe_origin' ? snapshot?.url || '' : pageUrl;
-    this.assertRunTimeRemaining();
-    const classified = classifyRiskyAction({
-      action,
-      targetElement: actionElement,
-      inspectedElement,
-      currentUrl,
-      state: this.riskyState,
-      preExistingTabIds: this.preExistingTabIds,
-      openedTabIds: this.openedTabIds,
-      scheduledTabId: this.scheduledTabId,
-      targetTabId: this.targetTabId,
-      closingTab,
-      secretCount: this.secretVault.entries.length,
-      normalizeUrl,
-    });
-    const destinationUrls = crossOriginDestinationUrls(action, {
-      targetElement: actionElement,
-      inspectedElement,
-      currentUrl,
-      normalizeUrl,
-      focusedDestination,
-    });
-    const destinationRestriction = riskyDestinationRestriction(this.riskyHostRules, destinationUrls);
-    const destinationHost = destinationRestriction
-      ? hostDisplayOf(destinationUrls.find((url) => matchRiskyHostRule(this.riskyHostRules, riskyHostnameOf(url)) === destinationRestriction))
-      : '';
-    if (!classified && destinationRestriction?.mode === 'block') {
-      return this.blockRiskyAction(snapshot, pageUrl, action, DESTINATION_BLOCK_RISK, destinationRestriction, destinationHost);
-    }
-    const confirmDestination = destinationRestriction?.mode === 'confirm'
-      ? destinationUrls.find((url) => matchRiskyHostRule(this.riskyHostRules, riskyHostnameOf(url))?.mode === 'confirm')
-      : null;
-    const knownRisk = classified ?? (confirmDestination ? hostRuleConfirmRisk(actionType, confirmDestination) : null);
-    const knownRule = knownRisk ? riskyHostRuleForAction(this.riskyHostRules, knownRisk, pageUrl, destinationRestriction) : null;
-    const unverifiedDestination = knownRule?.mode !== 'block' && (
-      (focusedKey !== null && focusedDestination === null)
-      || enterDestination === null
-      || (needsPointInspect && actionType !== 'drag' && !inspectedElement)
-    );
-    const risky = unverifiedDestination ? unverifiedDestinationRisk(actionType, focusedKey || '') : knownRisk;
-    if (!risky) return { status: 'allow' };
-    const rule = unverifiedDestination ? UNVERIFIED_DESTINATION_RULE : knownRule;
-    const destinationDecides = Boolean(destinationRestriction) && rule === destinationRestriction;
-    const submitDestination = enterDestination || focusedDestination;
-    const shownRisk = destinationDecides ? { ...risky, targetHost: destinationHost }
-      : (!unverifiedDestination && submitDestination ? { ...risky, targetHost: hostDisplayOf(submitDestination) } : risky);
-    if (rule?.mode === 'block') return this.blockRiskyAction(snapshot, pageUrl, action, risky, rule, destinationDecides ? destinationHost : '');
-
-    if (rule?.mode !== 'confirm' && !this.confirmRiskyActions) return allowed;
-    if (!this.isScheduled && rule?.mode === 'allow' && riskyAllowCoversAction(risky, pageUrl, destinationUrls)) {
-      if (await this.pointTargetChanged(action, needsPointInspect, inspectedElement)) {
-        return this.skipRiskyAction(snapshot, action, CHANGED_POINT_SKIP);
-      }
-      if (await this.focusTargetChanged(focusedKey, focusedDestination)) {
-        return this.skipRiskyAction(snapshot, action, CHANGED_FOCUS_SKIP);
-      }
-      return allowed;
-    }
-    if (rule?.mode !== 'confirm' && this.isScheduled && this.allowRisky && isScheduledRiskAllowed(risky.kind)) {
-      return allowed;
-    }
-    const formattedAction = this.formatStepActionLabel(action);
-    if (this.isScheduled || !this.onConfirmRisky) {
-      const reason = `안전 모드가 켜져 있어 확인이 필요한 동작(${risky.actionLabel} · ${shownRisk.targetHost})에서 실행을 멈췄습니다.`;
-      this.onStepLog({
-        step: this.currentStep,
-        url: snapshot?.url || '',
-        action: formattedAction,
-        reason,
-        badge: 'blocked',
-        status: '확인 필요',
-      });
-      this.onStatusChange({ status: 'error', text: reason });
-      this.stop(reason);
-      return { status: 'needs_confirm', reason };
-    }
-    if (this.pauseRequested) return { status: 'paused' };
-    const riskyApproval = risky.reviewDetails
-      ? await createRiskyActionApproval(action, this.targetTabId, pageUrl, this.secretVault)
-      : null;
-
-    this.assertRunTimeRemaining();
-    const confirmController = new AbortController();
-    const { signal } = confirmController;
-    this.turnAbortController = confirmController;
-    const waitStartedAt = Date.now();
-    let decision;
-    try {
-      decision = await new Promise((resolve) => {
-        let settled = false;
-        const finish = (value) => {
-          if (settled) return;
-          settled = true;
-          signal.removeEventListener('abort', onAbort);
-          resolve(value);
-        };
-        const onAbort = () => finish(signal.reason === 'paused' ? 'paused' : 'stop');
-        if (this.isStopped) {
-          finish('stop');
-          return;
-        }
-        signal.addEventListener('abort', onAbort, { once: true });
-        const confirmationRisk = redactRiskReviewValue(this.secretVault, shownRisk);
-        Promise.resolve(this.onConfirmRisky({ ...confirmationRisk, step: this.currentStep, signal }))
-          .then(finish, () => finish('stop'));
-      });
-    } finally {
-      this.turnAbortController = null;
-      if (this.runStartedAt) this.runStartedAt += Math.max(0, Date.now() - waitStartedAt);
-    }
-    if (!this.isStopped && (decision === 'paused' || this.pauseRequested)) return { status: 'paused' };
-    if (this.isStopped || decision === 'stop') {
-      const stopReason = '사용자가 실행을 중지했습니다.';
-      if (!this.isStopped) {
-        this.onStepLog({
-          step: this.currentStep,
-          url: snapshot?.url || '',
-          action: formattedAction,
-          reason: stopReason,
-          badge: 'blocked',
-          status: '중지됨',
-        });
-        this.onStatusChange({ status: 'stopped', text: stopReason });
-        this.stop(stopReason);
-      }
-      return { status: 'stop', reason: this.stopReason || stopReason };
-    }
-    if (decision === 'skip') {
-      return this.skipRiskyAction(snapshot, action, USER_SKIP);
-    }
-    if (decision === 'allow') {
-      const pointChanged = await this.pointTargetChanged(action, needsPointInspect, inspectedElement);
-      const focusChanged = !pointChanged && !this.pauseRequested && !this.isStopped
-        && await this.focusTargetChanged(focusedKey, focusedDestination);
-      if (this.isStopped) return { status: 'stop', reason: this.stopReason || '사용자가 실행을 중지했습니다.' };
-      if (this.pauseRequested) return { status: 'paused' };
-      if (risky.reviewDetails && (!riskyApproval || !await this.riskyActionApprovalIsCurrent(riskyApproval, action))) {
-        return this.skipRiskyAction(snapshot, action, CHANGED_REVIEW_SKIP);
-      }
-
-      if (pointChanged) return this.skipRiskyAction(snapshot, action, CHANGED_POINT_SKIP);
-      if (focusChanged || enterDestination === null) return this.skipRiskyAction(snapshot, action, CHANGED_FOCUS_SKIP);
-      markRiskyAllowed(this.riskyState, risky);
-      this.onStatusChange({ status: 'running', text: '작업 진행 중' });
-      return riskyApproval ? { ...allowed, riskyApproval } : allowed;
-    }
-    const stopReason = '사용자가 실행을 중지했습니다.';
-    this.stop(stopReason);
-    return { status: 'stop', reason: stopReason };
-  }
-
-  async riskyActionApprovalIsCurrent(approval, action, tabId = this.targetTabId) {
-    if (!approval || approval.tabId !== tabId || typeof approval.signature !== 'string' || !approval.signature) return false;
-    const currentUrl = await this.currentTabUrl(tabId);
-    const signature = await riskyActionApprovalSignature(action, tabId, currentUrl);
-    return signature === approval.signature;
-  }
-
-  async pointTargetChanged(action, needsPointInspect, inspectedElement) {
-    if (!needsPointInspect) return false;
-    this.assertRunTimeRemaining();
-    const current = await this.withRunTimeLimit(() => ignoreErrorAsync(() => this.cdpController?.inspectPoint?.(this.targetTabId, { x: action.x, y: action.y }), null));
-    return !isSamePointTarget(inspectedElement, current);
-  }
-
-  async focusTargetChanged(key, before) {
-    if (key === null) return false;
-    this.assertRunTimeRemaining();
-    const current = await this.withRunTimeLimit(() => ignoreErrorAsync(() => this.cdpController?.focusedKeyDestination?.(this.targetTabId, { key }), null));
-    return before === null || current !== before;
-  }
-
-  skipRiskyAction(snapshot, action, { skipReason, stepReason }) {
-    this.consecutiveFailures = { key: '', count: 0 };
-    this.blockedStreak = 0;
-    this.replayRecordingInvalid = true;
-    this.activeReplay = null;
-    this.recordHistory(snapshot, action, 'skipped', skipReason);
-    this.onStepLog({
-      step: this.currentStep,
-      url: snapshot?.url || '',
-      action: this.formatStepActionLabel(action),
-      reason: stepReason,
-      badge: 'auto',
-      status: '건너뜀',
-    });
-    this.onStatusChange({ status: 'running', text: `Step ${this.currentStep} 건너뜀` });
-    return { status: 'skip' };
-  }
-
-  blockRiskyAction(snapshot, pageUrl, action, risky, rule, destinationHost = '') {
-    const subject = destinationHost ? `${risky.actionLabel}(목적지 ${destinationHost})` : risky.actionLabel;
-    const reason = `호스트 차단 규칙(${rule.host})에 걸려 ${subject} 동작을 실행하지 않았습니다. 이 동작을 다시 시도하지 말고 다른 방법을 찾거나 사용자에게 안내하세요.`;
-    if (action?.action?.toLowerCase() !== 'observe_origin') {
-      this.consecutiveFailures = { key: '', count: 0 };
-      this.replayRecordingInvalid = true;
-      this.activeReplay = null;
-      this.blockedStreak += 1;
-      this.recordHistory(snapshot, action, 'skipped', reason);
-    }
-    const capped = this.blockedStreak >= MAX_CONSECUTIVE_BLOCKED_ACTIONS;
-    const stepReason = capped ? `호스트 차단 규칙(${rule.host})에 걸린 동작이 ${MAX_CONSECUTIVE_BLOCKED_ACTIONS}회 연속 시도되어 작업을 종료합니다: ${subject}` : reason;
-    this.onStepLog({
-      step: this.currentStep,
-      url: pageUrl,
-      action: this.formatStepActionLabel(action),
-      reason: stepReason,
-      badge: 'blocked',
-      status: capped ? '실패로 종료' : '차단됨',
-    });
-    if (capped) {
-      this.onStatusChange({ status: 'error', text: stepReason });
-      this.stop(stepReason, 'error');
-      return { status: 'stop', reason: stepReason };
-    }
-    this.onStatusChange({ status: 'running', text: `Step ${this.currentStep} 차단됨` });
-    return { status: 'blocked', reason };
-  }
-
-  async maybeFollowOpenedTab(snapshotBefore) {
-    if (this.mcpGoal && !this.mcpAllowedHosts.length) return;
-    if (typeof chrome === 'undefined' || !chrome.tabs?.query) return;
-    const signal = this.abortController?.signal;
-    this.assertRunTimeRemaining(signal);
-    let tabs = [];
-    try {
-      tabs = await chrome.tabs.query({});
-    } catch {
-      return;
-    }
-    this.assertRunTimeRemaining(signal);
-    const spawned = tabs.filter((tab) => tab.openerTabId === this.targetTabId && !this.knownTabIds.has(tab.id));
-    let tab = spawned[spawned.length - 1];
-    if (tab && (!tab.url || tab.url === 'about:blank')) {
-      await new Promise((resolve) => setTimeout(resolve, 400));
-      this.assertRunTimeRemaining(signal);
-      try {
-        tab = await chrome.tabs.get(tab.id);
-      } catch {
-        tab = null;
-      }
-    }
-    this.assertRunTimeRemaining(signal);
-    for (const item of tabs) this.knownTabIds.add(item.id);
-    if (spawned.length === 0) return;
-    for (const opened of spawned) {
-      this.openedTabIds.add(opened.id);
-      this.history.push({
-        step: this.currentStep,
-        action: 'new_tab',
-        url: publicPageUrl(opened.url),
-        status: 'success',
-        reason: `페이지가 새 탭을 열었습니다 (${publicPageUrl(opened.url)}). 이전 페이지: ${publicPageUrl(snapshotBefore?.url)}`,
-      });
-    }
-    if (!tab) return;
-    const scopeError = this.goalTabError(tab, true);
-    if (scopeError) throw new Error(scopeError);
-    const followedEntry = this.history[this.history.length - 1];
-    this.moveTargetTab(tab);
-    if (!this.isScheduled) await ignoreErrorAsync(() => chrome.tabs.update(tab.id, { active: true }));
-    this.assertRunTimeRemaining(signal);
-    await this.deferDebugger(tab.id);
-    this.assertRunTimeRemaining(signal);
-    await this.ensureAgentTabGroup(tab.id);
-    this.assertRunTimeRemaining(signal);
-    followedEntry.url = publicPageUrl(tab.url);
-    followedEntry.status = 'followed';
-    followedEntry.reason = `페이지가 연 새 탭을 따라갔습니다 (${publicPageUrl(tab.url)}). 이전 페이지: ${publicPageUrl(snapshotBefore?.url)}`;
-  }
-
-  clearDownloadSources({ pageMayHaveChanged = false } = {}) {
-    const prev = this.lastDownloadSources || {};
-    const prevInvalidated = this.downloadSourceInvalidated || {};
-    this.downloadSourceInvalidated = {
-      extract_table: pageMayHaveChanged ? Boolean(prev.extract_table || prevInvalidated.extract_table) : false,
-      read: pageMayHaveChanged ? Boolean(prev.read || prevInvalidated.read) : false,
-    };
-    this.lastDownloadSources = { extract_table: null, read: null };
-    this.lastDownloadSourceKind = '';
-  }
-
-  async currentTabUrl(tabId) {
-    if (typeof chrome === 'undefined' || !chrome.tabs?.get || !tabId) return null;
-    const tab = await this.withRunTimeLimit(() => ignoreErrorAsync(() => chrome.tabs.get(tabId), null));
-    return tab?.url || null;
-  }
-  async downloadSourcePageMatches(tabId, url, document) {
-    if (this.targetTabId !== tabId) return false;
-    if (typeof this.cdpController.readMainDocument === 'function') {
-      if (!document?.id) return false;
-      try {
-        const current = await this.cdpController.readMainDocument(tabId);
-        return Boolean(current?.id === document.id && urlsEqualIgnoreHash(url, current.url));
-      } catch {
-        return false;
-      }
-    }
-    const currentUrl = await this.currentTabUrl(tabId);
-    return Boolean(currentUrl && urlsEqualIgnoreHash(url, currentUrl));
-  }
-
-  storeDownloadSource(source, action, tabId, result, url = null, documentId = null) {
-    const chunk = result?.ok && !(this.secretVault?.entries?.length > 0)
-      ? parseDownloadChunk(source, result.download)
-      : null;
-    if (!chunk) {
-      this.lastDownloadSources[source] = null;
-      this.downloadSourceInvalidated[source] = false;
-      return;
-    }
-    const ref = String(action?.ref || '');
-    const cursor = String(action?.cursor || '').trim();
-    const prev = this.lastDownloadSources[source];
-    const continues = Boolean(cursor)
-      && prev?.nextCursor === cursor
-      && prev.tabId === (tabId ?? null)
-      && prev.ref === ref
-      && prev.documentId === (documentId ?? null)
-      && urlsEqualIgnoreHash(prev.url, url);
-    const data = continues
-      ? appendDownloadChunk(source, prev, chunk)
-      : dropOversizedContent(source, { ...chunk, fromStart: !cursor });
-    this.lastDownloadSources[source] = {
-      ...data,
-      ref,
-      tabId: tabId ?? null,
-      url: url ?? null,
-      documentId: documentId ?? null,
-      storedAt: continues ? prev.storedAt : Date.now(),
-    };
-    this.downloadSourceInvalidated[source] = false;
-    if (isSavableDownload(data)) this.lastDownloadSourceKind = source;
-  }
-
-  availableDownloadSource() {
-    const last = this.lastDownloadSourceKind;
-    if (last && isSavableDownload(this.lastDownloadSources?.[last])) return last;
-    return ['extract_table', 'read'].find((source) => isSavableDownload(this.lastDownloadSources?.[source])) ?? '';
-  }
-
-  availableDownloadSourceStoredAt() {
-    const source = this.availableDownloadSource();
-    return source ? this.lastDownloadSources[source].storedAt : null;
-  }
-
-  async extractAndSaveDownload(tabId, { source, format, filename, ref, maxRows, maxLength, frameId, sessionId, document } = {}) {
-    const signal = this.abortController?.signal;
-    let pageCount = 0;
-    let rowCount = 0;
-    let characterCount = 0;
-    let extractionComplete = false;
-    const clearSource = () => {
-      this.lastDownloadSources[source] = null;
-      if (this.lastDownloadSourceKind === source) this.lastDownloadSourceKind = '';
-      this.downloadSourceInvalidated[source] = false;
-    };
-    const countLabel = () => source === 'extract_table' ? `rows=${rowCount}` : `characters=${characterCount}`;
-    const countFields = () => source === 'extract_table' ? { rowCount } : { characterCount };
-    const failure = (reason, partial = pageCount > 0) => {
-      const code = typeof reason === 'string' && /^[a-z][a-z0-9_]*$/i.test(reason) ? reason : 'extraction_failed';
-      return {
-        ok: false,
-        reason: code,
-        ...countFields(),
-        pageCount,
-        complete: false,
-        partial,
-        detail: `${countLabel()} pages=${pageCount} complete=false partial=${partial} error=${code}`,
-      };
-    };
-
-    clearSource();
-    try {
-      this.assertRunTimeRemaining(signal);
-      const sourceUrl = await this.currentTabUrl(tabId);
-      this.assertRunTimeRemaining(signal);
-      if (!sourceUrl) return failure('tab_closed', false);
-
-      let sourceDocument = document || null;
-      if (typeof this.cdpController.readMainDocument === 'function') {
-        let currentDocument;
-        try {
-          currentDocument = await this.cdpController.readMainDocument(tabId);
-        } catch {
-          currentDocument = null;
-        }
-        if (!currentDocument?.id
-          || (sourceDocument && sourceDocument.id !== currentDocument.id)
-          || !urlsEqualIgnoreHash(sourceUrl, currentDocument.url)
-          || (sourceDocument && !urlsEqualIgnoreHash(sourceDocument.url, currentDocument.url))) {
-          return failure('no_source_result', false);
-        }
-        sourceDocument = currentDocument;
-      } else if (sourceDocument && !urlsEqualIgnoreHash(sourceUrl, sourceDocument.url)) {
-        return failure('no_source_result', false);
-      }
-
-      let cursor = '';
-      while (true) {
-        this.assertRunTimeRemaining(signal);
-        await this.refreshSecretVault();
-        if (this.secretVault.entries.length) return failure('secret_values_registered');
-        if (!await this.downloadSourcePageMatches(tabId, sourceUrl, sourceDocument)) return failure('no_source_result');
-
-        let result;
-        try {
-          result = source === 'read'
-            ? await this.cdpController.readText(tabId, {
-              ref,
-              cursor,
-              maxLength: maxLength === undefined || maxLength === null ? 20000 : maxLength,
-              frameId,
-              sessionId,
-            })
-            : await this.cdpController.extractTable(tabId, {
-              ref,
-              cursor,
-              maxRows: maxRows === undefined || maxRows === null ? 1000 : maxRows,
-              maxLength: maxLength === undefined || maxLength === null ? 20000 : maxLength,
-              format: 'tsv',
-              frameId,
-              sessionId,
-            });
-        } catch (error) {
-          if (error instanceof RunTimeLimitError || error instanceof RunStoppedError) throw error;
-          return failure('extraction_failed');
-        }
-
-        this.assertRunTimeRemaining(signal);
-        await this.refreshSecretVault();
-        if (this.secretVault.entries.length) return failure('secret_values_registered');
-        if (!await this.downloadSourcePageMatches(tabId, sourceUrl, sourceDocument)) return failure('no_source_result');
-        if (!result?.ok) return failure(result?.reason || 'extraction_failed');
-
-        const chunk = parseDownloadChunk(source, result.download);
-        if (!chunk) return failure('incomplete_source');
-        pageCount += 1;
-        if (source === 'extract_table') {
-          const reportedRows = result.download?.rowCount;
-          if (!Number.isSafeInteger(reportedRows) || reportedRows !== chunk.rows.length) return failure('incomplete_source', true);
-          rowCount += chunk.rows.length;
-        } else {
-          characterCount += chunk.text.length;
-        }
-
-        const currentOffset = downloadCursorOffset(cursor);
-        const nextOffset = downloadCursorOffset(chunk.nextCursor);
-        const advance = source === 'extract_table' ? chunk.rows.length : chunk.text.length;
-        if (currentOffset === null || (chunk.nextCursor && (nextOffset === null || nextOffset <= currentOffset || nextOffset !== currentOffset + advance))) {
-          return failure('invalid_cursor', true);
-        }
-        if (!chunk.exact) return failure('incomplete_source', true);
-
-        this.storeDownloadSource(source, { ref, cursor }, tabId, result, sourceUrl, sourceDocument?.id ?? null);
-        const data = this.lastDownloadSources[source];
-        if (!data) return failure('incomplete_source', true);
-        if (data.oversized) return failure('size_limit_exceeded', true);
-        if (!data.exact || !data.fromStart) return failure('incomplete_source', true);
-
-        if (chunk.nextCursor) {
-          if (data.nextCursor !== chunk.nextCursor) return failure('invalid_cursor', true);
-          cursor = chunk.nextCursor;
-          continue;
-        }
-        if (data.nextCursor || !isSavableDownload(data)) return failure('incomplete_source', true);
-        break;
-      }
-
-      await this.refreshSecretVault();
-      if (this.secretVault.entries.length) return failure('secret_values_registered');
-      if (!await this.downloadSourcePageMatches(tabId, sourceUrl, sourceDocument)) return failure('no_source_result');
-      if (!isSavableDownload(this.lastDownloadSources[source])) return failure('incomplete_source', true);
-
-      extractionComplete = true;
-      const saved = await this.saveDownloadFromSource(tabId, {
-        source,
-        format,
-        filename,
-        document: sourceDocument,
-      });
-      const metadata = `${countLabel()} pages=${pageCount} complete=true partial=false`;
-      if (!saved?.ok) {
-        const code = typeof saved?.reason === 'string' && /^[a-z][a-z0-9_]*$/i.test(saved.reason) ? saved.reason : 'download_failed';
-        return {
-          ...saved,
-          ok: false,
-          reason: code,
-          ...countFields(),
-          pageCount,
-          complete: true,
-          partial: false,
-          detail: `${metadata} saved=false error=${code}`,
-        };
-      }
-      return {
-        ...saved,
-        ...countFields(),
-        pageCount,
-        complete: true,
-        partial: false,
-        detail: `${metadata} saved=true`,
-      };
-    } finally {
-      if (!extractionComplete) clearSource();
-    }
-  }
-
-  async saveDownloadFromSource(tabId, {
-    source: rawSource,
-    format: rawFormat,
-    filename,
-    all = false,
-    ref,
-    cursor,
-    maxRows,
-    maxLength,
-    frameId,
-    sessionId,
-    document,
-  } = {}) {
-    const signal = this.abortController?.signal;
-    if (this.secretVault.entries.length) return { ok: false, reason: 'secret_values_registered' };
-    const source = String(rawSource || '').trim().toLowerCase();
-    if (source !== 'extract_table' && source !== 'read') return { ok: false, reason: 'bad_args' };
-    const format = String(rawFormat || '').trim().toLowerCase();
-    if (!['csv', 'tsv', 'json', 'md'].includes(format)) return { ok: false, reason: 'bad_format' };
-    if (all) {
-      if (String(cursor || '').trim()) return { ok: false, reason: 'bad_args' };
-      return this.extractAndSaveDownload(tabId, {
-        source,
-        format,
-        filename,
-        ref,
-        maxRows,
-        maxLength,
-        frameId,
-        sessionId,
-        document,
-      });
-    }
-    const data = this.lastDownloadSources?.[source];
-    if (!data) {
-      if (this.downloadSourceInvalidated?.[source]) {
-        return { ok: false, reason: 'no_source_result', detail: 'page may have changed since extraction, extract again' };
-      }
-      return { ok: false, reason: 'no_source_result' };
-    }
-    const currentUrl = await this.currentTabUrl(tabId);
-    this.assertRunTimeRemaining(signal);
-    if (!currentUrl) return { ok: false, reason: 'tab_closed' };
-    if (data.tabId !== (tabId ?? null) || !urlsEqualIgnoreHash(data.url, currentUrl)) {
-      this.lastDownloadSources[source] = null;
-      return { ok: false, reason: 'no_source_result', detail: 'page changed since extraction, extract again' };
-    }
-    if (document && (!await this.downloadSourcePageMatches(tabId, data.url, document) || (data.documentId != null && data.documentId !== document.id))) {
-      this.lastDownloadSources[source] = null;
-      return { ok: false, reason: 'no_source_result', detail: 'page changed since extraction, extract again' };
-    }
-    if (data.oversized) return { ok: false, reason: 'size_limit_exceeded' };
-    if (!isSavableDownload(data)) {
-      return { ok: false, reason: 'incomplete_source', detail: incompleteSourceDetail(source, data) };
-    }
-    const content = formatDownloadContent(source, data, format);
-    if (content == null) return { ok: false, reason: 'bad_format' };
-    if (utf8ByteLength(content) > MAX_DOWNLOAD_BYTES) return { ok: false, reason: 'size_limit_exceeded' };
-    return this.cdpController.saveDownload(tabId, {
-      content,
-      format,
-      filename,
-      signal,
-    });
-  }
-
-  moveTargetTab(tab) {
-    if (this.targetTabId && this.targetTabId !== tab.id) {
-      this.returnTabIds = this.returnTabIds.filter((id) => id !== tab.id);
-      this.returnTabIds.push(this.targetTabId);
-    }
-    this.targetTabId = tab.id;
-    this.targetWindowId = tab.windowId;
-    this.clearDownloadSources();
-  }
-
-  ownsScheduledTab(tabId) {
-    return tabId === this.scheduledTabId || this.openedTabIds.has(tabId);
-  }
-
-  async returnToLiveTab(closedTabId) {
-    const signal = this.abortController?.signal;
-    const tab = await this.findReturnTab();
-    this.assertRunTimeRemaining(signal);
-    if (!tab?.id) {
-      if (this.isScheduled) this.stop(NO_OWNED_TAB_REASON, 'error');
-      return null;
-    }
-    this.targetTabId = tab.id;
-    this.targetWindowId = tab.windowId;
-    this.clearDownloadSources();
-    await this.deferDebugger(tab.id);
-    this.assertRunTimeRemaining(signal);
-    await this.ensureAgentTabGroup(tab.id);
-    this.assertRunTimeRemaining(signal);
-    this.history.push({
-      step: this.currentStep,
-      action: 'return_tab',
-      url: publicPageUrl(tab.url),
-      status: 'returned',
-      reason: `target tab #${closedTabId} closed; returned to #${tab.id}`,
-    });
-    return tab;
-  }
-
-  async findReturnTab() {
-    if (this.mcpGoal && !this.mcpAllowedHosts.length) return null;
-    const signal = this.abortController?.signal;
-    while (this.returnTabIds.length) {
-      const id = this.returnTabIds.pop();
-      if (this.isScheduled && !this.ownsScheduledTab(id)) continue;
-      this.assertRunTimeRemaining(signal);
-      const tab = await ignoreErrorAsync(() => chrome.tabs.get(id), null);
-      this.assertRunTimeRemaining(signal);
-      if (this.mcpGoal && (!this.ownsGoalTab(id) || !tab || this.goalTabError(tab))) continue;
-      if (tab) return tab;
-    }
-    if (this.mcpGoal) return null;
-    if (this.isScheduled) {
-      for (const id of [this.scheduledTabId, ...this.openedTabIds]) {
-        this.assertRunTimeRemaining(signal);
-        const tab = await ignoreErrorAsync(() => chrome.tabs.get(id), null);
-        this.assertRunTimeRemaining(signal);
-        if (tab) return tab;
-      }
-      return null;
-    }
-    return this.activeTabInWindow(this.targetWindowId);
   }
 
   elementByRef(ref) {
@@ -3616,17 +2486,6 @@ export class AgentLoop {
     }
   }
 
-  ownsGoalTab(tabId) {
-    return tabId === this.initialTabId || this.openedTabIds.has(tabId);
-  }
-
-  goalTabError(tab, opened = false) {
-    if (!this.mcpGoal) return '';
-    if ((!opened && !this.ownsGoalTab(tab?.id)) || (!this.mcpAllowedHosts.length && tab?.id !== this.initialTabId)) return 'mcp_tab_not_allowed';
-    if (!this.mcpAllowedHosts.length) return '';
-    return mcpGoalHostAllowed(tab?.pendingUrl || tab?.url, this.mcpAllowedHosts) ? '' : 'mcp_host_not_allowed';
-  }
-
   filterMcpSnapshotSources(snapshot) {
     const textParts = Array.isArray(snapshot?.visibleTextParts)
       ? snapshot.visibleTextParts
@@ -3664,149 +2523,16 @@ export class AgentLoop {
       : '';
   }
 
-  goalActionError(action) {
-    if (!this.mcpGoal) return '';
-    const reason = mcpGoalActionError(action, { allowedHosts: this.mcpAllowedHosts });
-    if (reason) return reason;
-    const type = action?.action?.toLowerCase();
-    if (type === 'batch') {
-      for (const sub of Array.isArray(action.actions) ? action.actions : []) {
-        const reason = this.goalActionError(sub);
-        if (reason) return reason;
-      }
+  async withTurnApproval(confirm) {
+    const controller = new AbortController();
+    this.turnAbortController = controller;
+    const waitStartedAt = Date.now();
+    try {
+      return await confirm(controller.signal);
+    } finally {
+      this.turnAbortController = null;
+      if (this.runStartedAt) this.runStartedAt += Math.max(0, Date.now() - waitStartedAt);
     }
-    if ((type === 'switch_tab' || type === 'close_tab') && !this.ownsGoalTab(Number(action.tabId) || this.targetTabId)) return 'mcp_tab_not_allowed';
-    return '';
-  }
-  async goalDocumentError(source, fallbackUrl) {
-    this.assertRunTimeRemaining();
-    if (!this.mcpAllowedHosts.length) return '';
-    let current = source;
-    if (source?.frameId || source?.sessionId) {
-      if (typeof this.cdpController?.frameDocumentSource !== 'function') return 'mcp_host_not_allowed';
-      current = await this.withRunTimeLimit(() => ignoreErrorAsync(
-        () => this.cdpController.frameDocumentSource(this.targetTabId, { frameId: source.frameId, sessionId: source.sessionId }),
-        null,
-      ));
-      if (!current) return 'mcp_host_not_allowed';
-      const expectedOrigin = source.sourceOrigin || source.origin;
-      if (expectedOrigin && expectedOrigin !== current.origin) return 'mcp_host_not_allowed';
-    }
-    if (!current || !(current.sourceUrl || current.sourceOrigin || current.url || current.origin)) current = { url: fallbackUrl };
-    return mcpGoalSourceAllowed(current, this.mcpAllowedHosts) ? '' : 'mcp_host_not_allowed';
-  }
-  async inspectGoalKeyTarget(action) {
-    const key = isSpaceKeyPress(action) ? 'Space' : 'Enter';
-    return await this.withRunTimeLimit(() => ignoreErrorAsync(
-      () => this.cdpController?.focusedKeyTarget?.(this.targetTabId, { key }),
-      null,
-    )) ?? null;
-  }
-
-  goalKeyTargetError(action, focused) {
-    if (!focused?.source) return 'mcp_host_not_allowed';
-    if (!isActivationKeyPress(action)) return '';
-    if (focused.opensNewTab) return 'mcp_host_not_allowed';
-    const destination = focused.destination;
-    return typeof destination === 'string'
-      && (!destination || mcpGoalHostAllowed(destination, this.mcpAllowedHosts))
-      ? ''
-      : 'mcp_host_not_allowed';
-  }
-
-  async guardGoalAction(action, targetElement, execution) {
-    const reason = this.goalActionError(action);
-    if (reason || !this.mcpGoal) return reason;
-    const signal = this.abortController?.signal;
-    this.assertRunTimeRemaining(signal);
-    const tab = await chrome.tabs.get(this.targetTabId);
-    this.assertRunTimeRemaining(signal);
-    const tabReason = this.goalTabError(tab);
-    if (tabReason) return tabReason;
-    const type = action?.action?.toLowerCase();
-    if (type === 'switch_tab' || type === 'close_tab') {
-      const next = await chrome.tabs.get(Number(action.tabId) || this.targetTabId);
-      return this.goalTabError(next);
-    }
-    if (!this.mcpAllowedHosts.length) return '';
-    const fallbackUrl = tab.pendingUrl || tab.url;
-    const hasRef = action?.ref !== undefined && action?.ref !== null && action.ref !== '';
-    let target = null;
-    if (type === 'click_at') {
-      if (action?.x == null || action?.y == null) return 'mcp_host_not_allowed';
-      target = await this.withRunTimeLimit(() => ignoreErrorAsync(
-        () => this.cdpController?.inspectPoint?.(this.targetTabId, { x: action.x, y: action.y }),
-        null,
-      ));
-      if (!target) return 'mcp_host_not_allowed';
-    } else if (type === 'press_key') {
-      const focused = await this.inspectGoalKeyTarget(action);
-      const focusError = this.goalKeyTargetError(action, focused);
-      if (focusError) return focusError;
-      target = focused.source;
-      if (execution && isActivationKeyPress(action)) {
-        execution.activation = [target.origin, target.url, target.frameId, target.sessionId, focused.destination];
-      }
-    } else if (hasRef) {
-      if (!targetElement) return 'mcp_host_not_allowed';
-      if (typeof this.cdpController?.inspectRefDestination !== 'function') return 'mcp_host_not_allowed';
-      const currentTarget = await this.withRunTimeLimit(() => ignoreErrorAsync(
-        () => this.cdpController.inspectRefDestination(this.targetTabId, {
-          ref: action.ref, frameId: targetElement.frameId, sessionId: targetElement.sessionId,
-        }),
-        null,
-      ));
-      if (!currentTarget) return 'mcp_host_not_allowed';
-      if (!mcpGoalSourceAllowed(currentTarget.sourceOrigin, this.mcpAllowedHosts)) return 'mcp_host_not_allowed';
-      const expectedOrigin = targetElement.sourceOrigin || targetElement.origin;
-      if (expectedOrigin && expectedOrigin !== currentTarget.sourceOrigin) return 'mcp_host_not_allowed';
-      target = { ...targetElement, ...currentTarget, frameId: targetElement.frameId, sessionId: targetElement.sessionId };
-    } else if (MCP_POINT_ACTIONS.has(type)) {
-      if (action?.x == null || action?.y == null) return 'mcp_host_not_allowed';
-      target = await this.withRunTimeLimit(() => ignoreErrorAsync(
-        () => this.cdpController?.inspectPoint?.(this.targetTabId, { x: action.x, y: action.y }),
-        null,
-      ));
-      if (!target) return 'mcp_host_not_allowed';
-    } else if (type === 'dialog') {
-      const dialogUrl = this.cdpController?.pendingDialog?.url;
-      if (!dialogUrl) return 'mcp_host_not_allowed';
-      target = { url: dialogUrl, sessionId: this.cdpController?.pendingDialog?.sessionId };
-    } else {
-      target = { url: fallbackUrl };
-    }
-    const sourceError = await this.goalDocumentError(target, fallbackUrl);
-    if (sourceError) return sourceError;
-    const destinationError = mcpActionDestinationError(action, target, this.mcpAllowedHosts);
-    if (destinationError) return destinationError;
-    if (execution && hasRef) {
-      execution.sourceOrigin = target.sourceOrigin || '';
-    }
-    if (execution && MCP_CLICK_ACTIONS.has(type)) {
-      execution.activation = [
-        target.sourceOrigin, target.frameId, target.sessionId, target.resolvedHref, target.resolvedFormAction, Boolean(target.opensNewTab),
-      ];
-    }
-    if (execution && type === 'type' && action.press_enter) {
-      if (execution.enterDestination !== undefined && execution.enterDestination !== target.enterFormAction) {
-        return 'submit_destination_changed';
-      }
-      execution.enterDestination = target.enterFormAction;
-      execution.activation = [target.sourceOrigin, target.enterFormAction];
-    }
-    if (type === 'drag') {
-      let destination = null;
-      if (action?.toRef !== undefined && action?.toRef !== null && action.toRef !== '') {
-        destination = this.elementByRef(action.toRef);
-      } else if (action?.toX != null && action?.toY != null) {
-        destination = await this.withRunTimeLimit(() => ignoreErrorAsync(
-          () => this.cdpController?.inspectPoint?.(this.targetTabId, { x: action.toX, y: action.toY }),
-          null,
-        ));
-      }
-      if (!destination || await this.goalDocumentError(destination, fallbackUrl)) return 'mcp_host_not_allowed';
-    }
-    return '';
   }
 
   async dispatchAction(action, targetElement, enterDestination, riskyApproval = null, document = null) {
@@ -3815,7 +2541,7 @@ export class AgentLoop {
     if (actionScopeError) return { ok: false, reason: actionScopeError };
     const execution = { enterDestination };
     if (this.mcpGoal) {
-      const scopeError = await this.guardGoalAction(action, targetElement, execution);
+      const scopeError = await this.actionGuard.guardGoalAction(action, targetElement, execution);
       if (scopeError) return { ok: false, reason: scopeError };
       if (this.isStopped) return { ok: false, reason: 'stopped' };
     }
@@ -3828,59 +2554,26 @@ export class AgentLoop {
       sessionId: targetElement?.sessionId,
     };
 
-    if (riskyApproval && !await this.riskyActionApprovalIsCurrent(riskyApproval, action, tabId)) {
+    if (riskyApproval && !await this.actionGuard.riskyActionApprovalIsCurrent(riskyApproval, action, tabId)) {
       return { ok: false, approvalStale: true };
     }
 
     try {
       const dispatch = () => this.dispatchActionSwitch(action, targetElement, actionType, tabId, frame, execution, riskyApproval, document);
-      if (this.mcpGoal && this.mcpAllowedHosts.length && (MCP_CLICK_ACTIONS.has(actionType)
-        || actionType === 'press_key' || actionType === 'type' || actionType === 'form_input')) {
+      if (this.actionGuard.usesMcpActivationPolicy(actionType)) {
         return await this.cdpController.withMcpActivationPolicy(tabId, this.mcpAllowedHosts, dispatch);
       }
       return await dispatch();
     } finally {
-      if (DOWNLOAD_INVALIDATING_ACTIONS.has(actionType)) {
-        this.clearDownloadSources({ pageMayHaveChanged: true });
-      }
+      this.downloads.invalidateAfterAction(actionType);
     }
   }
 
   async dispatchActionSwitch(action, targetElement, actionType, tabId, frame, { enterDestination, activation, sourceOrigin }, riskyApproval = null, document = null) {
     const signal = this.abortController?.signal;
-    const goalInputGuard = this.mcpGoal && this.mcpAllowedHosts.length
-      ? {
-        sourceAllowed: (url) => mcpGoalSourceAllowed(url, this.mcpAllowedHosts),
-        expectedOrigin: sourceOrigin || targetElement?.sourceOrigin || targetElement?.origin || '',
-      }
-      : {};
-    const resolveGoalPoint = this.mcpGoal && this.mcpAllowedHosts.length && MCP_CLICK_ACTIONS.has(actionType)
-      ? async (point) => {
-        const fresh = {};
-        const reason = await this.guardGoalAction(action, targetElement, fresh);
-        return reason || !sameActivation(activation, fresh.activation)
-          ? { ok: false, reason: reason || 'mcp_host_not_allowed' }
-          : { ok: true, ...point };
-      }
-      : undefined;
-    const validateGoalKey = this.mcpGoal && this.mcpAllowedHosts.length
-      ? async () => {
-        const tab = await chrome.tabs.get(tabId);
-        const tabReason = this.goalTabError(tab);
-        if (tabReason) return { ok: false, reason: tabReason };
-        const focused = await this.inspectGoalKeyTarget(action);
-        const focusError = this.goalKeyTargetError(action, focused);
-        if (focusError) return { ok: false, reason: focusError };
-        const sourceError = await this.goalDocumentError(focused.source, tab.pendingUrl || tab.url);
-        if (sourceError) return { ok: false, reason: sourceError };
-        const { origin, url, frameId, sessionId } = focused.source;
-        if (isActivationKeyPress(action)
-          && !sameActivation(activation, [origin, url, frameId, sessionId, focused.destination])) {
-          return { ok: false, reason: 'mcp_host_not_allowed' };
-        }
-        return { ok: true, sessionId: focused.source.sessionId || '' };
-      }
-      : undefined;
+    const goalGuards = this.mcpGoal && this.mcpAllowedHosts.length
+      ? this.actionGuard.goalDispatchOptions(action, targetElement, actionType, tabId, { activation, sourceOrigin })
+      : null;
 
     switch (actionType) {
       case 'snapshot':
@@ -3894,13 +2587,13 @@ export class AgentLoop {
       }
 
       case 'click':
-        return this.cdpController.click(tabId, { ref: action.ref, x: action.x, y: action.y, modifiers: action.modifiers, resolvePoint: resolveGoalPoint, ...frame });
+        return this.cdpController.click(tabId, { ref: action.ref, x: action.x, y: action.y, modifiers: action.modifiers, resolvePoint: goalGuards?.resolveGoalPoint, ...frame });
 
       case 'double_click':
-        return this.cdpController.doubleClick(tabId, { ref: action.ref, x: action.x, y: action.y, modifiers: action.modifiers, resolvePoint: resolveGoalPoint, ...frame });
+        return this.cdpController.doubleClick(tabId, { ref: action.ref, x: action.x, y: action.y, modifiers: action.modifiers, resolvePoint: goalGuards?.resolveGoalPoint, ...frame });
 
       case 'right_click':
-        return this.cdpController.rightClick(tabId, { ref: action.ref, x: action.x, y: action.y, modifiers: action.modifiers, resolvePoint: resolveGoalPoint, ...frame });
+        return this.cdpController.rightClick(tabId, { ref: action.ref, x: action.x, y: action.y, modifiers: action.modifiers, resolvePoint: goalGuards?.resolveGoalPoint, ...frame });
 
       case 'drag': {
         const toElement = this.elementByRef(action.toRef);
@@ -3918,7 +2611,7 @@ export class AgentLoop {
       }
 
       case 'click_at':
-        return this.cdpController.clickAt(tabId, { x: action.x, y: action.y, resolvePoint: resolveGoalPoint });
+        return this.cdpController.clickAt(tabId, { x: action.x, y: action.y, resolvePoint: goalGuards?.resolveGoalPoint });
 
       case 'javascript':
         if (this.secretVault.entries.length) return { ok: false, reason: 'secret_values_registered' };
@@ -3943,7 +2636,7 @@ export class AgentLoop {
 
       case 'read': {
         const sourceTabId = tabId;
-        const sourceUrl = await this.currentTabUrl(sourceTabId);
+        const sourceUrl = await this.tabs.currentTabUrl(sourceTabId);
         this.assertRunTimeRemaining(signal);
         const result = await this.cdpController.readText(sourceTabId, {
           ref: action.ref,
@@ -3955,13 +2648,13 @@ export class AgentLoop {
             : {}),
         });
         this.assertRunTimeRemaining(signal);
-        this.storeDownloadSource('read', action, sourceTabId, result, sourceUrl, document?.id ?? null);
+        this.downloads.storeDownloadSource('read', action, sourceTabId, result, sourceUrl, document?.id ?? null);
         return result;
       }
 
       case 'extract_table': {
         const sourceTabId = tabId;
-        const sourceUrl = await this.currentTabUrl(sourceTabId);
+        const sourceUrl = await this.tabs.currentTabUrl(sourceTabId);
         this.assertRunTimeRemaining(signal);
         const result = await this.cdpController.extractTable(sourceTabId, {
           ref: action.ref,
@@ -3975,7 +2668,7 @@ export class AgentLoop {
             : {}),
         });
         this.assertRunTimeRemaining(signal);
-        this.storeDownloadSource('extract_table', action, sourceTabId, result, sourceUrl, document?.id ?? null);
+        this.downloads.storeDownloadSource('extract_table', action, sourceTabId, result, sourceUrl, document?.id ?? null);
         return result;
       }
 
@@ -4020,7 +2713,7 @@ export class AgentLoop {
         });
 
       case 'save_download':
-        return this.saveDownloadFromSource(tabId, {
+        return this.downloads.saveDownloadFromSource(tabId, {
           source: action.source,
           format: action.format,
           filename: action.filename,
@@ -4046,7 +2739,7 @@ export class AgentLoop {
             if (!String(error?.message || error).includes('Cannot find a next page in history')) throw error;
             return { ok: false, reason: 'no_history' };
           }
-          this.clearDownloadSources();
+          this.downloads.clearDownloadSources();
           return { ok: true, detail: 'back' };
         }
         if (go === 'forward') {
@@ -4057,12 +2750,12 @@ export class AgentLoop {
             if (!String(error?.message || error).includes('Cannot find a next page in history')) throw error;
             return { ok: false, reason: 'no_history' };
           }
-          this.clearDownloadSources();
+          this.downloads.clearDownloadSources();
           return { ok: true, detail: 'forward' };
         }
         if (go !== 'reload' || !chrome.tabs.reload) return { ok: false, reason: go === 'reload' ? 'tabs_unavailable' : 'bad_history' };
         await chrome.tabs.reload(tabId);
-        this.clearDownloadSources();
+        this.downloads.clearDownloadSources();
         return { ok: true, detail: 'reload' };
       }
 
@@ -4072,7 +2765,7 @@ export class AgentLoop {
           text: this.secretVault.redact(action.text),
           option: this.secretVault.redact(action.option),
           checked: action.checked,
-          ...goalInputGuard,
+          ...goalGuards?.goalInputGuard,
           ...frame,
         });
 
@@ -4119,18 +2812,13 @@ export class AgentLoop {
         return this.cdpController.type(tabId, {
           ref: action.ref,
           ...(activation && action.press_enter ? {
-            beforeEnter: async () => {
-              const focused = await this.inspectGoalKeyTarget({ action: 'press_key', key: 'Enter' });
-              if (focused?.opensNewTab) return { ok: false, reason: 'mcp_host_not_allowed' };
-              return sameActivation(activation, [focused?.source?.origin, focused?.destination])
-                ? { ok: true } : { ok: false, reason: 'submit_destination_changed' };
-            },
+            beforeEnter: () => this.actionGuard.checkGoalEnter(activation),
           } : {}),
           text: this.secretVault.redact(action.text),
           press_enter: Boolean(action.press_enter),
           ...(enterDestination !== undefined ? { enterDestination } : {}),
           append: action.append === true,
-          ...goalInputGuard,
+          ...goalGuards?.goalInputGuard,
           ...frame,
         });
 
@@ -4144,44 +2832,13 @@ export class AgentLoop {
 
       case 'press_key':
         if (!String(action.key || '').trim()) return { ok: false, reason: 'bad_args' };
-        return this.cdpController.pressKey(tabId, { key: action.key, modifiers: action.modifiers, beforeInput: validateGoalKey });
+        return this.cdpController.pressKey(tabId, { key: action.key, modifiers: action.modifiers, beforeInput: goalGuards?.validateGoalKey });
 
-      case 'list_tabs': {
-        if (typeof chrome === 'undefined' || !chrome.tabs?.query) return { ok: false, reason: 'tabs_unavailable' };
-        const tabs = await chrome.tabs.query({});
-        this.assertRunTimeRemaining(signal);
-        const windows = chrome.windows?.getAll ? await chrome.windows.getAll() : [];
-        const popupWindowIds = new Set(windows.filter((window) => window.type === 'popup').map((window) => window.id));
-        const visibleTabs = this.mcpGoal
-          ? tabs.filter((tab) => this.ownsGoalTab(tab.id) && !this.goalTabError(tab))
-          : this.isScheduled ? tabs.filter((tab) => this.ownsScheduledTab(tab.id)) : tabs;
-        const detail = visibleTabs.map((tab) => {
-          const popup = popupWindowIds.has(tab.windowId)
-            ? ` (popup${Number.isInteger(tab.openerTabId) ? `, opener #${tab.openerTabId}` : ''})`
-            : '';
-          return `#${tab.id}${popup} ${tab.title || ''} ${publicPageUrl(tab.url || '')}`;
-        }).join('\n');
-        return { ok: true, detail: detail || 'no tabs' };
-      }
+      case 'list_tabs':
+        return this.tabs.listTabs();
 
-      case 'switch_tab': {
-        const nextId = Number(action.tabId);
-        if (!nextId || typeof chrome === 'undefined' || !chrome.tabs?.update) return { ok: false, reason: 'tab_not_found' };
-        if (this.isScheduled && !this.ownsScheduledTab(nextId)) {
-          return { ok: false, reason: '예약 실행이 소유하지 않은 탭으로 전환할 수 없습니다.' };
-        }
-        const tab = this.isScheduled ? await chrome.tabs.get(nextId) : await chrome.tabs.update(nextId, { active: true });
-        this.assertRunTimeRemaining(signal);
-        if (!this.isScheduled && chrome.windows?.update && Number.isInteger(tab.windowId)) {
-          await chrome.windows.update(tab.windowId, { focused: true });
-        }
-        this.assertRunTimeRemaining(signal);
-        this.moveTargetTab(tab);
-        await this.deferDebugger(nextId);
-        this.assertRunTimeRemaining(signal);
-        await this.ensureAgentTabGroup(nextId);
-        return { ok: true, detail: `switched to tab ${nextId}` };
-      }
+      case 'switch_tab':
+        return this.tabs.switchTab(action.tabId);
 
       case 'navigate':
       case 'new_tab': {
@@ -4205,59 +2862,14 @@ export class AgentLoop {
             return { ok: false, reason: 'tabs_unavailable' };
           }
           await chrome.tabs.update(tabId, { url: dest });
-          this.clearDownloadSources();
+          this.downloads.clearDownloadSources();
           return { ok: true };
         }
-        if (typeof chrome === 'undefined' || !chrome.tabs?.create) {
-          return { ok: false, reason: 'tabs_unavailable' };
-        }
-        const created = await this.createTabNearTab(tabId, dest);
-        this.assertRunTimeRemaining(signal);
-        const createdScopeError = this.goalTabError(created, true);
-        if (createdScopeError) return { ok: false, reason: createdScopeError };
-        this.moveTargetTab(created);
-        this.openedTabIds.add(created.id);
-        await this.deferDebugger(created.id);
-        this.assertRunTimeRemaining(signal);
-        await this.ensureAgentTabGroup(created.id);
-        return { ok: true, detail: `opened ${dest}` };
+        return this.tabs.openTab(tabId, dest);
       }
 
-      case 'close_tab': {
-        const requestedTabId = action.tabId == null || String(action.tabId).trim() === '' ? null : Number(action.tabId);
-        if (requestedTabId !== null && !(Number.isSafeInteger(requestedTabId) && requestedTabId > 0)) {
-          return { ok: false, reason: 'bad_tab_id' };
-        }
-        const id = requestedTabId ?? tabId;
-        if (typeof chrome === 'undefined' || !chrome.tabs?.remove) return { ok: false, reason: 'tabs_unavailable' };
-        if (this.isScheduled && !this.ownsScheduledTab(id)) {
-          return { ok: false, reason: '예약 실행이 소유하지 않은 탭을 닫을 수 없습니다.' };
-        }
-        const closing = await ignoreErrorAsync(() => chrome.tabs.get(id), null);
-        this.assertRunTimeRemaining(signal);
-        await chrome.tabs.remove(id);
-        if (id === this.targetTabId) {
-          this.assertRunTimeRemaining(signal);
-          const next = this.isScheduled || this.mcpGoal
-            ? await this.findReturnTab()
-            : await this.activeTabInWindow(closing?.windowId);
-          this.assertRunTimeRemaining(signal);
-          if (!next?.id) {
-            if (this.isScheduled) this.stop(NO_OWNED_TAB_REASON, 'error');
-            return { ok: false, reason: this.isScheduled ? NO_OWNED_TAB_REASON : 'no_tab' };
-          }
-          if (!this.isScheduled) await ignoreErrorAsync(() => chrome.tabs.update(next.id, { active: true }));
-          this.assertRunTimeRemaining(signal);
-          this.targetTabId = next.id;
-          this.targetWindowId = next.windowId;
-          this.clearDownloadSources();
-          await this.deferDebugger(next.id);
-          this.assertRunTimeRemaining(signal);
-          if (!this.isScheduled) await this.ensureAgentTabGroup(next.id);
-          return { ok: true, detail: `closed ${id}; switched to ${next.id}` };
-        }
-        return { ok: true, detail: `closed ${id}` };
-      }
+      case 'close_tab':
+        return this.tabs.closeTab(tabId, action.tabId);
 
       case 'hover':
         return this.cdpController.hover(tabId, { ref: action.ref, ...frame });

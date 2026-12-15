@@ -1609,12 +1609,12 @@ for (const kind of ['link', 'submit']) {
 
 function restrictedGoalLoop(page, ctl) {
   chrome.tabs.get = async (id) => ({ id, url: page.url() });
-  return Object.assign(new AgentLoop({ cdpController: ctl }), {
+  const loop = Object.assign(new AgentLoop({ cdpController: ctl }), {
     mcpGoal: true,
     mcpAllowedHosts: [new URL(page.url()).hostname],
-    initialTabId: TAB_ID,
-    targetTabId: TAB_ID,
   });
+  loop.tabs.reset(TAB_ID);
+  return loop;
 }
 
 for (const [event, action, variant] of [
@@ -1873,8 +1873,8 @@ run('MCP Space rechecks the submit destination between keydown and keyup', () =>
 run('MCP type rechecks the form and default submitter after input with risk confirmation off', () =>
   withController('/quiet', async ({ page, ctl }) => {
     const loop = restrictedGoalLoop(page, ctl);
-    loop.confirmRiskyActions = false;
-    loop.riskyHostRules = [];
+    loop.actionGuard.confirmRiskyActions = false;
+    loop.actionGuard.riskyHostRules = [];
     const target = { sourceOrigin: new URL(page.url()).origin };
     for (const changed of ['action', 'formaction', 'implicit-action', null]) {
       await page.setContent(`
@@ -1897,7 +1897,7 @@ run('MCP type rechecks the form and default submitter after input with risk conf
         });
       }, changed);
       const action = { action: 'type', ref: 1, text: 'sample', press_enter: true };
-      const decision = await loop.enforceRiskyAction({ url: page.url() }, action, target);
+      const decision = await loop.actionGuard.enforceRiskyAction({ url: page.url() }, action, target);
       const result = await loop.executeAction(action, target, decision.enterDestination);
       if (changed) assert.deepEqual(result, { ok: false, reason: 'submit_destination_changed' }, changed);
       else assert.equal(result.ok, true);
@@ -1939,9 +1939,8 @@ run('MCP ref clicks use native DOM attributes in an OOPIF', () =>
       const loop = Object.assign(new AgentLoop({ cdpController: ctl }), {
         mcpGoal: true,
         mcpAllowedHosts: [new URL(snapshot.url).hostname, new URL(link.sourceOrigin).hostname],
-        initialTabId: tabId,
-        targetTabId: tabId,
       });
+      loop.tabs.reset(tabId);
       return loop.executeAction({ action: 'click', ref: link.ref }, link);
     });
     const link = iframe.locator('#destination');

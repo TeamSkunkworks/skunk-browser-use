@@ -2010,8 +2010,8 @@ test('AgentLoop times out before the 400 ms blank-tab wait ends', { timeout: 200
   assert.equal(blankLookups.mock.callCount(), 0);
   assert.equal(activate.mock.callCount(), 0);
   assert.equal(loop.targetTabId, tab.id);
-  assert.equal(loop.openedTabIds.has(blank.id), false);
-  assert.equal(loop.knownTabIds.has(blank.id), false);
+  assert.equal(loop.tabs.openedTabIds.has(blank.id), false);
+  assert.equal(loop.tabs.knownTabIds.has(blank.id), false);
 });
 
 test('AgentLoop does not query the model after observation exhausts the time limit', async (t) => {
@@ -3180,7 +3180,7 @@ test('Scenarios 36-41d: tab switching, popups, tab loss and scheduled tab owners
     const spawnedResult = await spawnedLoop.start({ goal: '새 탭 확인', targetTabId: 101, bridgeClient: spawnedBridge });
     assert.strictEqual(spawnedResult.success, true);
     assert.strictEqual(spawnedLoop.targetTabId, 8004);
-    assert.deepStrictEqual([...spawnedLoop.openedTabIds], [8003, 8004]);
+    assert.deepStrictEqual([...spawnedLoop.tabs.openedTabIds], [8003, 8004]);
     const openedHistory = spawnedLoop.history.filter((row) => row.action === 'new_tab');
     assert.deepStrictEqual(openedHistory.map((row) => row.url), [
       'https://agent.example.com/a',
@@ -3201,7 +3201,7 @@ test('Scenarios 36-41d: tab switching, popups, tab loss and scheduled tab owners
     assert.strictEqual((await spawnedLoop.executeAction({ action: 'close_tab' })).ok, true);
     await assert.rejects(chrome.tabs.get(8003), /Tab not found/);
     assert.strictEqual(spawnedLoop.targetTabId, isScheduled ? 8004 : 100);
-    assert.strictEqual(await spawnedLoop.openedTabsLeftNotice(), '이번 실행이 연 탭 1개가 남아 있어요.');
+    assert.strictEqual(await spawnedLoop.tabs.openedTabsLeftNotice(), '이번 실행이 연 탭 1개가 남아 있어요.');
     if (isScheduled) assert.strictEqual((await chrome.tabs.get(8004)).active, false);
   }
   console.log('OK Multi-tab ownership passed: Every spawned tab is listed, counted, switchable and closable');
@@ -3731,8 +3731,8 @@ for (const replacement of ['form submission', 'reload during model query', 'relo
       },
     });
     if (replacement === 'reload during action policy check' || replacement === 'reload during batch action policy check') {
-      const enforceRiskyAction = loop.enforceRiskyAction.bind(loop);
-      loop.enforceRiskyAction = async (...args) => {
+      const enforceRiskyAction = loop.actionGuard.enforceRiskyAction.bind(loop.actionGuard);
+      loop.actionGuard.enforceRiskyAction = async (...args) => {
         const decision = await enforceRiskyAction(...args);
         documentId = 'replacement';
         return decision;
@@ -3893,7 +3893,7 @@ test('risky action review details redact registered values and sensitive URL par
   });
   loop.secretVault = createSecretVault([{ name: 'access_token', value: 'registered-secret', domains: [] }]);
   loop.targetTabId = 480;
-  await loop.enforceRiskyAction({ url }, action, null);
+  await loop.actionGuard.enforceRiskyAction({ url }, action, null);
 
   assert.equal(reviewDetails.targetSource, 'https://shop.example.com');
   assert.deepEqual(reviewDetails.args, {
@@ -3920,7 +3920,7 @@ test('risky JavaScript confirmation summaries redact sensitive URL parts', async
     },
   });
   loop.targetTabId = 482;
-  await loop.enforceRiskyAction({ url }, action, null);
+  await loop.actionGuard.enforceRiskyAction({ url }, action, null);
 
   assert.equal(confirmationInfo.detail, 'fetch("https://service.example/callback")');
   assert.equal(confirmationInfo.reviewDetails.script, 'fetch("https://service.example/callback")');
@@ -4187,7 +4187,7 @@ test('Scenarios 45-48: confirmRiskyActions confirmations, scheduled needs_confir
         confirmRiskyActions: true,
         allowRisky: true,
       });
-      const result = await loop.enforceRiskyAction({ url: 'https://shop.example.com/' }, action, null);
+      const result = await loop.actionGuard.enforceRiskyAction({ url: 'https://shop.example.com/' }, action, null);
       assert.strictEqual(result.status, 'needs_confirm', action.action);
       assert.deepStrictEqual(cdp.executedActions, []);
     }

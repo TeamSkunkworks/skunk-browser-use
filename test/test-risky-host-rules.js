@@ -31,7 +31,7 @@ function loopWith(options = {}) {
 }
 
 function enforce(loop, url, action, targetElement = null) {
-  return loop.enforceRiskyAction(snapshotAt(url), action, targetElement);
+  return loop.actionGuard.enforceRiskyAction(snapshotAt(url), action, targetElement);
 }
 function mockPointHit(controller, hit, node = {}, frameId = '') {
   controller.scopeFor = async (target, { sessionId } = {}) => ({
@@ -772,7 +772,7 @@ test('a block rule on the destination holds even when the destination origin was
   const loops = [
     ['confirmed origin', () => {
       const loop = loopWith({ riskyHostRules: blockRules });
-      loop.riskyState = createRiskyState({ confirmedOrigins: ['https://pay.example.com'] });
+      loop.actionGuard.riskyState = createRiskyState({ confirmedOrigins: ['https://pay.example.com'] });
       return loop;
     }],
     ['allowed host', () => loopWith({ riskyHostRules: blockRules, allowedHosts: ['pay.example.com'] })],
@@ -801,7 +801,7 @@ test('an allow rule on a confirmed destination does not skip the card for a risk
       return 'skip';
     },
   });
-  loop.riskyState = createRiskyState({ confirmedOrigins: ['https://pay.example.com'] });
+  loop.actionGuard.riskyState = createRiskyState({ confirmedOrigins: ['https://pay.example.com'] });
   const res = await enforce(loop, SHOP_URL, { action: 'click', ref: 2 }, { ref: 2, tag: 'a', text: '결제하기', flags: {}, resolvedHref: 'https://pay.example.com/checkout' });
   assert.equal(res.status, 'skip');
   assert.deepEqual(prompts, ['risky_click']);
@@ -816,7 +816,7 @@ test('a confirm rule on a confirmed destination asks before a risky click on the
       return 'allow';
     },
   });
-  loop.riskyState = createRiskyState({ confirmedOrigins: ['https://pay.example.com'] });
+  loop.actionGuard.riskyState = createRiskyState({ confirmedOrigins: ['https://pay.example.com'] });
   assert.deepEqual(await enforce(loop, SHOP_URL, { action: 'click', ref: 2 }, { ref: 2, tag: 'a', text: '결제하기', flags: {}, resolvedHref: 'https://pay.example.com/checkout' }), { status: 'allow' });
   assert.deepEqual(prompts, ['risky_click']);
 });
@@ -826,7 +826,7 @@ const PAY_LINK = { ref: 2, tag: 'a', text: '이동', flags: {}, resolvedHref: PA
 
 function confirmedPayLoop(options = {}) {
   const loop = loopWith({ riskyHostRules: [{ host: 'pay.example.com', mode: 'confirm' }], ...options });
-  loop.riskyState = createRiskyState({ confirmedOrigins: ['https://pay.example.com'] });
+  loop.actionGuard.riskyState = createRiskyState({ confirmedOrigins: ['https://pay.example.com'] });
   return loop;
 }
 

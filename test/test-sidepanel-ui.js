@@ -2723,6 +2723,46 @@ run('이어서 하기: 원문 전체와 직전 진행 내역을 새 실행에 �
   });
 });
 
+run('이어서 하기: 허용 호스트와 승인한 출처를 넘겨 재개 실행에서 다시 확인하지 않는다', () => {
+  const steps = [];
+  const urls = {
+    1: 'https://allowed.example.com/',
+    2: 'https://blocked.example.com/',
+    3: 'https://other-allowed.example.com/',
+    4: 'https://blocked.example.com/',
+  };
+  return openSidepanel({
+    storage: { confirmRiskyActions: true, interactiveMaxSteps: 2 },
+    bridge: bridgeHandler((ws, msg) => {
+      steps.push(msg.step);
+      const url = urls[msg.step];
+      ws.send(JSON.stringify({
+        type: 'action_result',
+        id: msg.id,
+        success: true,
+        action: url ? { action: 'new_tab', url, reason: '새 출처로 이동' } : { action: 'done', message: '완료' },
+        usage: { totalTokens: 1 },
+      }));
+    }),
+  }, async (page) => {
+    await waitForReady(page);
+    await page.fill('#allowedHostsInput', '127.0.0.1, allowed.example.com, other-allowed.example.com');
+    await submitGoal(page, GOAL);
+    await page.waitForSelector('.confirm-card', { timeout: WAIT_MS });
+    await waitForText(page, '.confirm-card-host', 'blocked.example.com');
+    await page.click('.confirm-card [data-decision="allow"]');
+    await waitForText(page, '.turn-error-title', '스텝 상한 도달');
+    await page.waitForSelector('.btn-continue-turn', { timeout: WAIT_MS });
+    assert.strictEqual(await page.locator('.confirm-card').count(), 1);
+
+    await page.click('.btn-continue-turn');
+    await waitForCount(page, '.btn-continue-turn', 2);
+    await waitForCount(page, '.agent-turn.is-running', 0);
+    assert.deepStrictEqual(steps, [1, 2, 3, 4]);
+    assert.strictEqual(await page.locator('.confirm-card').count(), 1);
+  });
+});
+
 run('기록의 단계부터 수정해 다시 실행하면 현재 관찰과 단계 번호만 전달한다', () => {
   const received = [];
   return openSidepanel({ bridge: recordSnapshotsInto(received), storage: { interactiveMaxSteps: 2 } }, async (page) => {

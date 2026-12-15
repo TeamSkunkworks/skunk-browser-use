@@ -1839,8 +1839,8 @@ async function executeAgentTurn(goal, turn, options, request) {
       step: loop.currentStep,
       entry,
       targetTabId: loop.targetTabId,
-      allowedHosts: [...(loop.allowedHosts || [])],
-      confirmedOrigins: [...(loop.riskyState?.confirmedOrigins || [])],
+      allowedHosts: [...(loop.actionGuard?.allowedHosts || [])],
+      confirmedOrigins: [...(loop.actionGuard?.riskyState?.confirmedOrigins || [])],
       resultSchema,
     };
     if (reply.ok) {
@@ -2544,7 +2544,7 @@ let visibleExtractSaveTurn = null;
 
 function showExtractSaveTool(turn, loop) {
   turn.extractLoop = loop;
-  const visible = Boolean(loop?.availableDownloadSource());
+  const visible = Boolean(loop?.downloads?.availableDownloadSource());
   turn.tools.querySelector('.tool-save-extract').classList.toggle('hidden', !visible);
   visibleExtractSaveTurn = visible ? turn : null;
 }
@@ -2577,13 +2577,13 @@ function saveExtractMessage(result, storedAt) {
 
 async function saveExtractedResult(turn, button) {
   const loop = turn.extractLoop;
-  const source = loop?.availableDownloadSource();
+  const source = loop?.downloads?.availableDownloadSource();
   if (!source || runActive || currentAgentLoop?.isRunning) return;
-  const storedAt = loop.availableDownloadSourceStoredAt();
+  const storedAt = loop.downloads.availableDownloadSourceStoredAt();
   button.disabled = true;
   try {
     const result = await loop.refreshSecretVault()
-      .then(() => loop.saveDownloadFromSource(loop.targetTabId, {
+      .then(() => loop.downloads.saveDownloadFromSource(loop.targetTabId, {
         source,
         format: source === 'extract_table' ? 'csv' : 'md',
       }))
