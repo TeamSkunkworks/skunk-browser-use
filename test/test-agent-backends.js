@@ -1,14 +1,17 @@
 import assert from 'node:assert/strict';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
+import { createInterface } from 'node:readline';
+import { PassThrough } from 'node:stream';
 import { after, before, test } from 'node:test';
 import { WebSocket } from 'ws';
 import { CliSession, createAgentSession, resolveAgentBackend } from '../bridge/backends/agent-backends.js';
 import { AgySession } from '../bridge/backends/agy-session.js';
 import { flushDevLog, resetDevLog } from '../bridge/core/dev-log.js';
 import { findAgentCli, runAgentProcess } from '../bridge/backends/agent-process.js';
+import { grokBackend } from '../bridge/backends/grok-backend.js';
 import { validateStructuredAnswer } from '../extension/shared/result-schema.js';
 import { buildQueryActionPayload } from '../extension/connection/bridge-client.js';
 import { acquireWindowsPsLock, isolateTempDir, wsAuth } from './test-helpers.js';
@@ -40,6 +43,46 @@ function reply(ws, message) {
   });
 }
 
+function fakeGrokCli({ tools = [], exitBeforeInitialize = false } = {}) {
+  return {
+    env: {},
+    spawn() {
+      const proc = new EventEmitter();
+      proc.stdin = new PassThrough();
+      proc.stdout = new PassThrough();
+      proc.stderr = new PassThrough();
+      let killed = false;
+      const send = (message) => proc.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`);
+      const reader = createInterface({ input: proc.stdin, crlfDelay: Infinity });
+      proc.kill = () => {
+        if (killed) return false;
+        killed = true;
+        reader.close();
+        proc.stdout.end();
+        proc.stderr.end();
+        queueMicrotask(() => proc.emit('close', null));
+        return true;
+      };
+      reader.on('line', (line) => {
+        const frame = JSON.parse(line);
+        queueMicrotask(() => {
+          if (exitBeforeInitialize) {
+            proc.emit('close', 1);
+          } else if (frame.method === 'initialize') {
+            send({ id: frame.id, result: { protocolVersion: 1, authMethods: [{ id: 'cached_token' }] } });
+          } else if (frame.method === 'authenticate') {
+            send({ id: frame.id, result: {} });
+          } else if (frame.method === 'session/new') {
+            send({ method: 'session/update', params: { sessionId: 'grok-fixture-session', update: { sessionUpdate: 'available_commands_update', _meta: { tools } } } });
+            send({ id: frame.id, result: { sessionId: 'grok-fixture-session', models: { availableModels: [{ modelId: 'grok-build' }] } } });
+          }
+        });
+      });
+      return proc;
+    },
+  };
+}
+
 test('the unset default keeps agy; explicit settings override the bridge default', () => {
   assert.equal(resolveAgentBackend(undefined, {}), 'agy');
   const defaultSession = createAgentSession(resolveAgentBackend(undefined, {}), {});
@@ -58,6 +101,26 @@ test('an explicit executable receives multiline UTF-8 prompts over stdin and ret
   const { code } = await runAgentProcess(cli, ['-e', echo], { input: prompt, onLine: (line) => lines.push(JSON.parse(line)) });
   assert.equal(code, 0);
   assert.deepEqual(lines, [{ text: prompt }]);
+});
+
+test('default Grok status distinguishes supported, unsupported, and startup failure before initialize', { timeout: 5000 }, async () => {
+  assert.deepEqual(await grokBackend.checkStatus({ cli: fakeGrokCli({ tools: [] }) }), {
+    installed: true,
+    loggedIn: true,
+    availableModels: ['grok-build'],
+  });
+
+  const unsupported = await grokBackend.checkStatus({ cli: fakeGrokCli({ tools: ['run_terminal_command'] }) });
+  assert.equal(unsupported.installed, true);
+  assert.equal(unsupported.loggedIn, false);
+  assert.equal(unsupported.reason, 'unsupported');
+  assert.match(unsupported.error, /empty effective tool list/);
+
+  const startupFailure = await grokBackend.checkStatus({ cli: fakeGrokCli({ exitBeforeInitialize: true }) });
+  assert.equal(startupFailure.installed, true);
+  assert.equal(startupFailure.loggedIn, false);
+  assert.equal(startupFailure.reason, 'exited');
+  assert.match(startupFailure.error, /Grok ACP process exited \(1\)/);
 });
 
 test('an alternative CLI uses common scope validation, retry and per-turn usage', async (t) => {
@@ -302,7 +365,6 @@ test('the bridge pins the active CLI and keeps a paused session only if it can r
   process.env.AGENT_BACKEND = 'claude';
   process.env.CLAUDE_PATH = path.join(scratch, 'missing-claude');
   process.env.CODEX_PATH = path.join(scratch, 'missing-codex');
-  process.env.GROK_PATH = process.execPath;
   const bridge = await startBridge(0);
   const ws = new WebSocket(`ws://127.0.0.1:${bridge.port}/`, wsAuth(bridge.token));
   const launched = [];
@@ -352,11 +414,6 @@ test('the bridge pins the active CLI and keeps a paused session only if it can r
     const explicit = await reply(ws, { type: 'check_status', id: 's2', backend: 'codex' });
     assert.equal(explicit.backend, 'codex');
     assert.match(explicit.error, /CODEX_PATH/);
-    const unavailable = await reply(ws, { type: 'check_status', id: 'grok-status', backend: 'grok' });
-    assert.equal(unavailable.installed, true);
-    assert.equal(unavailable.loggedIn, false);
-    assert.equal(unavailable.reason, 'exited');
-    assert.match(unavailable.error, /Grok ACP process exited/);
 
     const query = { type: 'query_action', runId: 'r', conversationId: 'c', goal: 'show the page', ...page };
     assert.equal((await reply(ws, { ...query, id: 'q1' })).success, true);
