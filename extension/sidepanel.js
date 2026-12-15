@@ -1839,8 +1839,8 @@ async function executeAgentTurn(goal, turn, options, request) {
       step: loop.currentStep,
       entry,
       targetTabId: loop.targetTabId,
-      allowedHosts: [...(loop.actionGuard.allowedHosts || [])],
-      confirmedOrigins: [...(loop.actionGuard.riskyState?.confirmedOrigins || [])],
+      allowedHosts: [...(loop.actionGuard?.allowedHosts || [])],
+      confirmedOrigins: [...(loop.actionGuard?.riskyState?.confirmedOrigins || [])],
       resultSchema,
     };
     if (reply.ok) {

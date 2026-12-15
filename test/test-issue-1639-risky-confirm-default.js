@@ -52,8 +52,8 @@ test('continue run copies allowed hosts and confirmed origins from actionGuard i
   const source = readFileSync(new URL('../extension/sidepanel.js', import.meta.url), 'utf8');
   const resumeFrom = source.match(/turn\.resumeFrom = \{[\s\S]*?\};/);
   assert.ok(resumeFrom, 'turn.resumeFrom block missing');
-  assert.match(resumeFrom[0], /allowedHosts: \[\.\.\.\(loop\.actionGuard\.allowedHosts \|\| \[\]\)\]/);
-  assert.match(resumeFrom[0], /confirmedOrigins: \[\.\.\.\(loop\.actionGuard\.riskyState\?\.confirmedOrigins \|\| \[\]\)\]/);
+  assert.match(resumeFrom[0], /allowedHosts: \[\.\.\.\(loop\.actionGuard\?\.allowedHosts \|\| \[\]\)\]/);
+  assert.match(resumeFrom[0], /confirmedOrigins: \[\.\.\.\(loop\.actionGuard\?\.riskyState\?\.confirmedOrigins \|\| \[\]\)\]/);
   assert.doesNotMatch(resumeFrom[0], /loop\.(allowedHosts|riskyState)\b/);
   assert.match(source, /allowedHosts: turn\.resumeFrom\.allowedHosts/);
   assert.match(source, /confirmedOrigins: turn\.resumeFrom\.confirmedOrigins/);
