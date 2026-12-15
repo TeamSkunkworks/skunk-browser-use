@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { buildObservation, buildSessionPreamble } from '../bridge/agy-client.js';
+import { buildObservation, buildSessionPreamble } from '../bridge/backends/agy-client.js';
 
 test('observations quote fence markers with a full word of Cherokee or Lisu lookalikes', () => {
   for (const [marker, label] of [

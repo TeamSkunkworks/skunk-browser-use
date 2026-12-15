@@ -6,13 +6,13 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import WebSocket from 'ws';
 
-import { checkAgyStatus, resetAgyStatusCache, ACTION_SCHEMA, BRIDGE_AGENT_NAME, actionSchemaFor, batchActionsFor, buildObservation, buildSessionPreamble, bridgeAgentDefinition, extractAndValidateAction, formatLastActionResult } from '../bridge/agy-client.js';
-import { AgySession } from '../bridge/agy-session.js';
-import { runLocalAction } from '../bridge/local-actions.js';
-import { DRIVE_TYPE_UNCONFIRMED_ERROR, POSIX_FS_UNCONFIRMED_ERROR, REMOTE_SHARE_ERROR, createDriveTypeLookup, isDirectRemoteShare, linkPointsToRemoteShare, parsePosixMountOutput, parseProcMounts, posixPathError, readDriveType, remoteDriveLetterSet, remoteShareError } from '../bridge/remote-share.js';
-import { AgentLoop } from '../extension/agent/agent-loop.js';
-import { BridgeClient } from '../extension/bridge-client.js';
-import { EXEC_SCOPES, IMAGE_ATTACHMENT_SCOPE_MESSAGE, imageAttachmentsAllowed, isWiderScope, localActionsFor, normalizeExecScope } from '../extension/agent/exec-scope.js';
+import { checkAgyStatus, resetAgyStatusCache, ACTION_SCHEMA, BRIDGE_AGENT_NAME, actionSchemaFor, batchActionsFor, buildObservation, buildSessionPreamble, bridgeAgentDefinition, extractAndValidateAction, formatLastActionResult } from '../bridge/backends/agy-client.js';
+import { AgySession } from '../bridge/backends/agy-session.js';
+import { runLocalAction } from '../bridge/local/local-actions.js';
+import { DRIVE_TYPE_UNCONFIRMED_ERROR, POSIX_FS_UNCONFIRMED_ERROR, REMOTE_SHARE_ERROR, createDriveTypeLookup, isDirectRemoteShare, linkPointsToRemoteShare, parsePosixMountOutput, parseProcMounts, posixPathError, readDriveType, remoteDriveLetterSet, remoteShareError } from '../bridge/local/remote-share.js';
+import { AgentLoop } from '../extension/agent/loop/agent-loop.js';
+import { BridgeClient } from '../extension/connection/bridge-client.js';
+import { EXEC_SCOPES, IMAGE_ATTACHMENT_SCOPE_MESSAGE, imageAttachmentsAllowed, isWiderScope, localActionsFor, normalizeExecScope } from '../extension/shared/exec-scope.js';
 import { acquireWindowsPsLock, ensureMockAgy, isolateTempDir, withSecretTokenLock, wsAuth } from './test-helpers.js';
 
 process.env.AGY_BRIDGE_TOKEN ||= `agy-test-token-${process.pid}`;

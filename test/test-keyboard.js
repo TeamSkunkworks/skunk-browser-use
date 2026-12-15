@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
 import { chromium } from 'playwright';
-import { dispatchKeyPress, keyDescriptor } from '../extension/agent/cdp-controller.js';
+import { dispatchKeyPress, keyDescriptor } from '../extension/agent/cdp/cdp-controller.js';
 
 let browser;
 before(async () => {

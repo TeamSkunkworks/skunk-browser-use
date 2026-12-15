@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { CliSession } from '../bridge/agent-backends.js';
-import { PAUSE_ABORT_REASON } from '../bridge/agent-process.js';
-import { AgySession } from '../bridge/agy-session.js';
-import { modelTurnCount, REANCHOR_TURN_LIMIT, shouldReanchor } from '../bridge/agy-session.js';
+import { CliSession } from '../bridge/backends/agent-backends.js';
+import { PAUSE_ABORT_REASON } from '../bridge/backends/agent-process.js';
+import { AgySession } from '../bridge/backends/agy-session.js';
+import { modelTurnCount, REANCHOR_TURN_LIMIT, shouldReanchor } from '../bridge/backends/agy-session.js';
 import { estimatedModelTurns, summarize } from '../scripts/summarize-dev-log.js';
 
 function cliSession(request) {

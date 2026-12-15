@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { AgySession, modelTurnCount, REANCHOR_TURN_LIMIT, shouldReanchor } from '../bridge/agy-session.js';
+import { AgySession, modelTurnCount, REANCHOR_TURN_LIMIT, shouldReanchor } from '../bridge/backends/agy-session.js';
 
 function scriptedAgySession(responses, { failWrites = [] } = {}) {
   const written = [];

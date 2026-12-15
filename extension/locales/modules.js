@@ -1,4 +1,4 @@
-import { LIMIT_OUTCOME } from '../agent/limit-outcomes.js';
+import { LIMIT_OUTCOME } from '../shared/limit-outcomes.js';
 
 export const messages = {
   ko: {

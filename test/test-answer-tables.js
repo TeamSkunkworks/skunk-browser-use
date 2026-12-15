@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { serializeAnswerTables } from '../extension/answer-tables.js';
-import { renderMarkdown } from '../extension/markdown.js';
+import { serializeAnswerTables } from '../extension/shared/answer-tables.js';
+import { renderMarkdown } from '../extension/ui/markdown.js';
 
 const cell = (innerText) => ({ innerText });
 const serialize = (rows, delimiter) => serializeAnswerTables({

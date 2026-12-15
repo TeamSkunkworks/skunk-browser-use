@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { AgentLoop } from '../extension/agent/agent-loop.js';
+import { AgentLoop } from '../extension/agent/loop/agent-loop.js';
 import { captureReplayStep, normalizeReplayPath, replayGuard, buildReplayScript } from '../extension/agent/replay.js';
-import { buildSettingsExport } from '../extension/settings-transfer.js';
-import { SchedulerManager } from '../extension/agent/scheduler.js';
-import { buildTurnRecord } from '../extension/run-history.js';
+import { buildSettingsExport } from '../extension/settings/settings-transfer.js';
+import { SchedulerManager } from '../extension/schedule/scheduler.js';
+import { buildTurnRecord } from '../extension/history/run-history.js';
 
 const token = 's3cret';
 const ordinaryUrl = 'https://app.example/inbox';

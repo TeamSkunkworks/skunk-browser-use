@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import os from 'node:os';
 import { after, before, describe, test } from 'node:test';
 import { chromium } from 'playwright';
-import { CdpController } from '../extension/agent/cdp-controller.js';
+import { CdpController } from '../extension/agent/cdp/cdp-controller.js';
 import { buildScrollRefScript, buildSmartScrollScript } from '../extension/agent/page-scripts/scroll.js';
-import { AgentLoop } from '../extension/agent/agent-loop.js';
-import { extractAndValidateAction } from '../bridge/agy-client.js';
+import { AgentLoop } from '../extension/agent/loop/agent-loop.js';
+import { extractAndValidateAction } from '../bridge/backends/agy-client.js';
 
 let browser;
 before(async () => {

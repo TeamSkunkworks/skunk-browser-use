@@ -3,10 +3,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { AgySession } from '../bridge/agy-session.js';
-import { devLog, flushDevLog, resetDevLog, setDevLogWindowsRawWriterForTests } from '../bridge/dev-log.js';
-import { BridgeClient } from '../extension/bridge-client.js';
-import { AgentLoop } from '../extension/agent/agent-loop.js';
+import { AgySession } from '../bridge/backends/agy-session.js';
+import { devLog, flushDevLog, resetDevLog, setDevLogWindowsRawWriterForTests } from '../bridge/core/dev-log.js';
+import { BridgeClient } from '../extension/connection/bridge-client.js';
+import { AgentLoop } from '../extension/agent/loop/agent-loop.js';
 
 function createMockSession(runId = 'run-1') {
   const session = new AgySession({ runId });

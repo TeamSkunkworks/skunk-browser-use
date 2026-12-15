@@ -18,10 +18,10 @@ import {
   resetMcpHub,
   selectMcpPanel,
   setMcpTimeouts,
-} from '../bridge/mcp-hub.js';
+} from '../bridge/mcp/mcp-hub.js';
 import { postRpc, runMcpStdio, STDIO_BODY_LIMIT, STDIO_HEADER_LIMIT, takeStdioMessages } from '../bridge/mcp.js';
-import { grokBackend } from '../bridge/grok-backend.js';
-import { BridgeClient } from '../extension/bridge-client.js';
+import { grokBackend } from '../bridge/backends/grok-backend.js';
+import { BridgeClient } from '../extension/connection/bridge-client.js';
 import { MESSAGE_CONTRACT_ID } from '../extension/build-constants.js';
 
 process.env.AGY_BRIDGE_TOKEN ||= `agy-test-token-${process.pid}`;
@@ -34,7 +34,7 @@ import {
   MCP_TOOLS,
   negotiateProtocolVersion,
   validateToolArguments,
-} from '../bridge/mcp-protocol.js';
+} from '../bridge/mcp/mcp-protocol.js';
 import {
   formatHistoryList,
   formatHistoryThread,
@@ -46,13 +46,13 @@ import {
   MCP_TOOL_NAMES as PANEL_TOOL_NAMES,
   missingShortcutMessage,
   resolveShortcut,
-} from '../extension/mcp-panel.js';
-import { describeRunResult } from '../extension/agent/agent-loop.js';
+} from '../extension/mcp/mcp-panel.js';
+import { describeRunResult } from '../extension/agent/loop/agent-loop.js';
 import { applyBridgeMetrics, createStepMetric, summarizeRunMetrics } from '../extension/agent/run-metrics.js';
 import { wsAuth } from './test-helpers.js';
-import { USER_IMAGE_MAX_BYTES, USER_IMAGE_MAX_COUNT } from '../extension/user-images.js';
-import { createSecretVault } from '../extension/secret-values.js';
-import { MODEL_SCREEN_MAX_BYTES } from '../extension/agent/screen-capture.js';
+import { USER_IMAGE_MAX_BYTES, USER_IMAGE_MAX_COUNT } from '../extension/settings/user-images.js';
+import { createSecretVault } from '../extension/settings/secret-values.js';
+import { MODEL_SCREEN_MAX_BYTES } from '../extension/agent/media/screen-capture.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -2384,7 +2384,7 @@ test('timed-out MCP execution keeps run lock across two panels until panel confi
 });
 
 test('bridge/auth exports match server re-exports and classify loopback addresses', async () => {
-  const auth = await import('../bridge/auth.js');
+  const auth = await import('../bridge/core/auth.js');
   const server = await import('../bridge/server.js');
   const sharedExports = [
     'AUTH_SUBPROTOCOL',
@@ -2402,7 +2402,7 @@ test('bridge/auth exports match server re-exports and classify loopback addresse
     'tokensMatch',
   ];
   for (const name of sharedExports) {
-    assert.equal(server[name], auth[name], `server.${name} must re-export bridge/auth.js`);
+    assert.equal(server[name], auth[name], `server.${name} must re-export bridge/core/auth.js`);
   }
   assert.equal(auth.isLoopbackAddress('127.0.0.1'), true);
   assert.equal(auth.isLoopbackAddress('::1'), true);

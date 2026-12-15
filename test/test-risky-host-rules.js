@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { runInNewContext } from 'node:vm';
-import { AgentLoop } from '../extension/agent/agent-loop.js';
-import { CdpController } from '../extension/agent/cdp-controller.js';
-import { labelHelpersSource } from '../extension/agent/dom-snapshot.js';
+import { AgentLoop } from '../extension/agent/loop/agent-loop.js';
+import { CdpController } from '../extension/agent/cdp/cdp-controller.js';
+import { labelHelpersSource } from '../extension/agent/snapshot/dom-snapshot.js';
 import { createRiskyState } from '../extension/agent/risky-actions.js';
 import {
   RISKY_HOST_RULES_MAX,
@@ -14,7 +14,7 @@ import {
   riskyHostBlocksRunStart,
   riskyHostRuleForAction,
   riskyHostnameOf,
-} from '../extension/risky-host-rules.js';
+} from '../extension/settings/risky-host-rules.js';
 
 const SHOP_URL = 'https://shop.example.com/cart';
 const PAY_BUTTON = { ref: 2, tag: 'button', text: '결제하기', flags: {} };

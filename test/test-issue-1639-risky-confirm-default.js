@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { AgentLoop } from '../extension/agent/agent-loop.js';
+import { AgentLoop } from '../extension/agent/loop/agent-loop.js';
 import { resolveConfirmRiskyActions } from '../extension/agent/risky-actions.js';
 
 const SHOP_URL = 'https://shop.example.com/cart';

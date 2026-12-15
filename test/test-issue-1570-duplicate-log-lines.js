@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { buildObservation } from '../bridge/agy-client.js';
-import { AgySession } from '../bridge/agy-session.js';
+import { buildObservation } from '../bridge/backends/agy-client.js';
+import { AgySession } from '../bridge/backends/agy-session.js';
 
 const consoleLines = [
   'log: fixture console alpha',

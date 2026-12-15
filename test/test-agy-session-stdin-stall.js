@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events';
 import { syncBuiltinESMExports } from 'node:module';
 import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
-import { AgySession } from '../bridge/agy-session.js';
+import { AgySession } from '../bridge/backends/agy-session.js';
 
 process.env.AGY_BRIDGE_TOKEN ||= `agy-test-token-${process.pid}`;
 const { askSession, closeSession, resetSessionFactory, setSessionFactory } = await import('../bridge/server.js');

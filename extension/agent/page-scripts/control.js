@@ -1,5 +1,5 @@
-import { clearAgyRefs, composePageTextSource, pageModalHelpersSource } from '../dom-snapshot.js';
-import { ignoreErrorSource } from '../ignore-error.js';
+import { clearAgyRefs, composePageTextSource, pageModalHelpersSource } from '../snapshot/dom-snapshot.js';
+import { ignoreErrorSource } from '../../shared/ignore-error.js';
 import { ACTION_RESULT_CAP, clipText, pageTextCapInline, textHelpersSource } from '../page-tools.js';
 import { elementShownSource, findRefSource, sanitizeRef } from './shared.js';
 export function buildWaitProbeScript({ ref, text, url, state } = {}) {

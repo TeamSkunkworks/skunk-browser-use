@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import test, { before, after, describe } from 'node:test';
 import { chromium } from 'playwright';
-import { CdpController } from '../extension/agent/cdp-controller.js';
+import { CdpController } from '../extension/agent/cdp/cdp-controller.js';
 
 const chromeStore = new AsyncLocalStorage();
 let browser;

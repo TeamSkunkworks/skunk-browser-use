@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { afterEach, test } from 'node:test';
-import { setLocale, t } from '../extension/i18n.js';
+import { setLocale, t } from '../extension/shared/i18n.js';
 import {
   MAX_BATCH_ROWS,
   createBatchTabTracker,
@@ -10,7 +10,7 @@ import {
   prepareBatchRuns,
   runBatchSequentially,
   summarizeBatchOutcome,
-} from '../extension/shortcut-batch.js';
+} from '../extension/schedule/shortcut-batch.js';
 import {
   HISTORY_INDEX_KEY,
   HISTORY_INDEX_VERSION,
@@ -21,9 +21,9 @@ import {
   searchThreads,
   summarizeThread,
   threadStorageKey,
-} from '../extension/run-history.js';
-import { formatHistoryExport } from '../extension/history-export.js';
-import { summarizeHistoryPeriod } from '../extension/history-summary.js';
+} from '../extension/history/run-history.js';
+import { formatHistoryExport } from '../extension/history/history-export.js';
+import { summarizeHistoryPeriod } from '../extension/history/history-summary.js';
 
 afterEach(() => setLocale('ko'));
 

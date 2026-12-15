@@ -13,10 +13,10 @@ import { format as formatLog, parseEnv } from 'util';
 import WebSocket from 'ws';
 
 import http from 'http';
-import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, invalidateAgyStatusCache, isAgyLoginFailure, STATUS_CACHE_TTL_MS, STATUS_STALE_MAX_MS, cachedAvailableModels, extractAndValidateAction, actionSchemaFor, buildObservation, buildSessionPreamble, logFailureLines, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy, killProcessTree, stripAnsi, pageIdentities, isShorterElementDelta, hasUntrustedFenceMarker, untrustedFenceMarkerCount } from '../bridge/agy-client.js';
-import { latinSkeletonStrings, latinSkeletons } from '../extension/agent/confusables.js';
-import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from '../extension/agent/ignore-error.js';
-import { flattenFrameTree, formatConsoleRow, networkIsQuiet, hiddenSettleDelayMs, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, findUploadAcceptMismatch, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, scrubSnapshotOutput, keyDescriptor, modifierBits, splitKeyCombo, MAX_CHILD_FRAMES, MAX_FRAME_CONCURRENCY, FRAME_READ_TIMEOUT_MS } from '../extension/agent/cdp-controller.js';
+import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, invalidateAgyStatusCache, isAgyLoginFailure, STATUS_CACHE_TTL_MS, STATUS_STALE_MAX_MS, cachedAvailableModels, extractAndValidateAction, actionSchemaFor, buildObservation, buildSessionPreamble, logFailureLines, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy, killProcessTree, stripAnsi, pageIdentities, isShorterElementDelta, hasUntrustedFenceMarker, untrustedFenceMarkerCount } from '../bridge/backends/agy-client.js';
+import { latinSkeletonStrings, latinSkeletons } from '../extension/shared/confusables.js';
+import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from '../extension/shared/ignore-error.js';
+import { flattenFrameTree, formatConsoleRow, networkIsQuiet, hiddenSettleDelayMs, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, findUploadAcceptMismatch, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, scrubSnapshotOutput, keyDescriptor, modifierBits, splitKeyCombo, MAX_CHILD_FRAMES, MAX_FRAME_CONCURRENCY, FRAME_READ_TIMEOUT_MS } from '../extension/agent/cdp/cdp-controller.js';
 import { buildHoverScript, buildResolveAndClickScript } from '../extension/agent/page-scripts/click.js';
 import { buildFocusAndSelectScript, buildFormInputScript, buildReadValueScript, buildTypedTextCheckScript } from '../extension/agent/page-scripts/input.js';
 import { buildExtractTableScript, buildFindScript, buildFindSearchScript, buildReadTextScript } from '../extension/agent/page-scripts/read.js';
@@ -24,37 +24,37 @@ import { buildPageScript, buildSiteToolScript, buildWaitProbeScript } from '../e
 import { buildDropTargetScript, buildFileInputScript } from '../extension/agent/page-scripts/upload.js';
 import { buildScrollRefScript, buildSmartScrollScript } from '../extension/agent/page-scripts/scroll.js';
 import { buildSettleScript } from '../extension/agent/page-scripts/settle.js';
-import { encodeGif } from '../extension/agent/gif-encoder.js';
-import { encodeGifInWorker } from '../extension/agent/gif-worker-client.js';
-import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, GIF_MAX_WIDTH, gifBitmapOptions, gifFrameSize, jpegFrameSize, jpegPixelSize, rasterizeGifFrames } from '../extension/agent/gif-frames.js';
-import { revokeGifObjectUrl, assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/gif-object-url.js';
-import { maskSensitiveText, maskSensitivePlainText, sensitiveFieldFlags, sensitiveValueFlags, labelHelpersSource, getSnapshotScript, composePageText, controlDisabled, formatObservationLine, formatObservationLines, MAX_FRAME_PROBES, unreadFramesNote, frameLabelHelpersSource, frameTextBlock, SRCDOC_FRAME_LABEL } from '../extension/agent/dom-snapshot.js';
+import { encodeGif } from '../extension/agent/media/gif-encoder.js';
+import { encodeGifInWorker } from '../extension/agent/media/gif-worker-client.js';
+import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, GIF_MAX_WIDTH, gifBitmapOptions, gifFrameSize, jpegFrameSize, jpegPixelSize, rasterizeGifFrames } from '../extension/agent/media/gif-frames.js';
+import { revokeGifObjectUrl, assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/ui/gif-object-url.js';
+import { maskSensitiveText, maskSensitivePlainText, sensitiveFieldFlags, sensitiveValueFlags, labelHelpersSource, getSnapshotScript, composePageText, controlDisabled, formatObservationLine, formatObservationLines, MAX_FRAME_PROBES, unreadFramesNote, frameLabelHelpersSource, frameTextBlock, SRCDOC_FRAME_LABEL } from '../extension/agent/snapshot/dom-snapshot.js';
 import { clampInt, sliceRead, sliceTable, textDigest, formatSearchDetail, formatToolsDetail, publicPageUrl, clipText, capTextOnce, capTextWithin, textHelpersSource, serializePageValue, countPdfPages, sanitizeDownloadFilename, sanitizePdfFilename, MAX_DOWNLOAD_BYTES } from '../extension/agent/page-tools.js';
-import { createSecretVault } from '../extension/secret-values.js';
-import { formatExtractedTable, redactFrameLabel } from '../extension/agent/cdp-controller.js';
-import { DuplicateShortcutError, SchedulerManager, positiveTokenBudget } from '../extension/agent/scheduler.js';
-import { AgentLoop, nextRepeatState, describeRunResult, normalizeUrl, pageSignature, stallSignature, pageControlFailureReason, PAGE_UNCONTROLLABLE, PAGE_UNREADABLE, FAILURE_REASON_CAP } from '../extension/agent/agent-loop.js';
-import { formatResultSchemaInstruction, parseResultJson, parseResultSchemaInput, validateResultSchema, validateStructuredAnswer } from '../extension/agent/result-schema.js';
-import { MODEL_SCREEN_MAX_BYTES, MODEL_SCREEN_MAX_FRAMES_PER_RUN } from '../extension/agent/screen-capture.js';
-import { getPageFingerprintScript, pageChangeKey, controlKey, hashText } from '../extension/agent/page-fingerprint.js';
+import { createSecretVault } from '../extension/settings/secret-values.js';
+import { formatExtractedTable, redactFrameLabel } from '../extension/agent/cdp/cdp-controller.js';
+import { DuplicateShortcutError, SchedulerManager, positiveTokenBudget } from '../extension/schedule/scheduler.js';
+import { AgentLoop, nextRepeatState, describeRunResult, normalizeUrl, pageSignature, stallSignature, pageControlFailureReason, PAGE_UNCONTROLLABLE, PAGE_UNREADABLE, FAILURE_REASON_CAP } from '../extension/agent/loop/agent-loop.js';
+import { formatResultSchemaInstruction, parseResultJson, parseResultSchemaInput, validateResultSchema, validateStructuredAnswer } from '../extension/shared/result-schema.js';
+import { MODEL_SCREEN_MAX_BYTES, MODEL_SCREEN_MAX_FRAMES_PER_RUN } from '../extension/agent/media/screen-capture.js';
+import { getPageFingerprintScript, pageChangeKey, controlKey, hashText } from '../extension/agent/snapshot/page-fingerprint.js';
 import { createStepMetric, applyBridgeMetrics, summarizeRunMetrics, formatTokenCount, formatSeconds, describeTokenSuffix, formatDuration, metricsTableRows } from '../extension/agent/run-metrics.js';
-import { buildMetricsTable } from '../extension/metrics-table.js';
-import { HISTORY_INDEX_KEY, HISTORY_INDEX_VERSION, HISTORY_INDEX_VERSION_KEY, LEGACY_HISTORY_KEY, RunHistoryStore, buildTurnRecord, formatDateTime, maskInputAction, normalizeHistorySettings, pruneThreads, scrubValues, searchThreads, summarizeThread } from '../extension/run-history.js';
-import { BridgeClient, buildQueryActionPayload } from '../extension/bridge-client.js';
-import { USER_IMAGE_MAX_BYTES, USER_IMAGE_MAX_COUNT, base64ByteLength, isUserImageType, normalizeUserImages, userImageFileNames } from '../extension/user-images.js';
-import { USER_INSTRUCTIONS_LIMIT, USER_NOTE_LIMIT, instructionsForRun, normalizeUserInstructions, normalizeUserNote } from '../extension/user-instructions.js';
-import { createSubmitGate, evaluateSubmitPrerequisites } from '../extension/submit-gate.js';
-import { slashQuery } from '../extension/slash-query.js';
-import { parseShortcutTemplate, resolveShortcutPrompt, shortcutPromptError } from '../extension/shortcut-template.js';
-import { headerTabId } from '../extension/header-tab.js';
-import { AgySession, AgySessionError, addUsage, shouldReanchor, REANCHOR_TURN_LIMIT, RESULT_SILENCE_LIMIT_MS, formatRawResponse, isProcessAlive, isolateHomeEnabled } from '../bridge/agy-session.js';
-import { isDevMode, isDevRawMode, printableText, devLogFilePath, devLogRawFilePath, flushDevLog, resetDevLog, setDevLogWindowsRawWriterForTests } from '../bridge/dev-log.js';
-import { createScheduledDispatcher, createScheduledRunner } from '../extension/scheduled-runner.js';
-import { createStatusVerifier } from '../extension/status-verifier.js';
-import { baseModelId, baseModelIds, nearestEffort, pickDefaultModel, resolveSelectedModel, supportedEfforts } from '../extension/model-options.js';
-import { readAgyVersion, resolveModelAndEffort, splitModelEffort } from '../bridge/agy-client.js';
+import { buildMetricsTable } from '../extension/history/metrics-table.js';
+import { HISTORY_INDEX_KEY, HISTORY_INDEX_VERSION, HISTORY_INDEX_VERSION_KEY, LEGACY_HISTORY_KEY, RunHistoryStore, buildTurnRecord, formatDateTime, maskInputAction, normalizeHistorySettings, pruneThreads, scrubValues, searchThreads, summarizeThread } from '../extension/history/run-history.js';
+import { BridgeClient, buildQueryActionPayload } from '../extension/connection/bridge-client.js';
+import { USER_IMAGE_MAX_BYTES, USER_IMAGE_MAX_COUNT, base64ByteLength, isUserImageType, normalizeUserImages, userImageFileNames } from '../extension/settings/user-images.js';
+import { USER_INSTRUCTIONS_LIMIT, USER_NOTE_LIMIT, instructionsForRun, normalizeUserInstructions, normalizeUserNote } from '../extension/settings/user-instructions.js';
+import { createSubmitGate, evaluateSubmitPrerequisites } from '../extension/ui/submit-gate.js';
+import { slashQuery } from '../extension/ui/slash-query.js';
+import { parseShortcutTemplate, resolveShortcutPrompt, shortcutPromptError } from '../extension/schedule/shortcut-template.js';
+import { headerTabId } from '../extension/ui/header-tab.js';
+import { AgySession, AgySessionError, addUsage, shouldReanchor, REANCHOR_TURN_LIMIT, RESULT_SILENCE_LIMIT_MS, formatRawResponse, isProcessAlive, isolateHomeEnabled } from '../bridge/backends/agy-session.js';
+import { isDevMode, isDevRawMode, printableText, devLogFilePath, devLogRawFilePath, flushDevLog, resetDevLog, setDevLogWindowsRawWriterForTests } from '../bridge/core/dev-log.js';
+import { createScheduledDispatcher, createScheduledRunner } from '../extension/schedule/scheduled-runner.js';
+import { createStatusVerifier } from '../extension/connection/status-verifier.js';
+import { baseModelId, baseModelIds, nearestEffort, pickDefaultModel, resolveSelectedModel, supportedEfforts } from '../extension/shared/model-options.js';
+import { readAgyVersion, resolveModelAndEffort, splitModelEffort } from '../bridge/backends/agy-client.js';
 import { acquireWindowsPsLock, ensureMockAgy, isolateTempDir, withSecretTokenLock, wsAuth } from './test-helpers.js';
-import { invalidateAgentStatus } from '../bridge/agent-backends.js';
+import { invalidateAgentStatus } from '../bridge/backends/agent-backends.js';
 
 process.env.AGY_BRIDGE_TOKEN ||= `agy-test-token-${process.pid}`;
 const { startBridge, summarizeTurnMetrics, isAllowedHost, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, armIdleClose, sessions, wss, installBridgeShutdown, extractWsToken, isAllowedExtensionOrigin, getAllowedExtensionOrigins, setSessionFactory, resetSessionFactory, askSession, armStandbySession, closeStandbySession, standbySessions, STANDBY_IDLE_LIMIT_MS, armRunImagesIdle, forgetRunImages, rememberRunImages, runImagesFor } = await import('../bridge/server.js');
@@ -5980,7 +5980,7 @@ async function testGifWorkerEncodesOffThread() {
   const previousSelf = globalThis.self;
   globalThis.self = scope;
   try {
-    await import('../extension/agent/gif-worker.js');
+    await import('../extension/agent/media/gif-worker.js');
     const frames = [gifTestFrame(8, 8, 'gradient', 4), gifTestFrame(8, 8, 'noise', 5)];
     const expected = encodeGif(frames, { delayCs: 12 });
 
@@ -11793,14 +11793,14 @@ async function testSessionPathRemains() {
   assert.ok(args.includes('stream-json'));
   assert.ok(!args.includes('-p'), 'the session must not use the one-shot prompt argument');
   assert.ok(args.includes('--json-schema'));
-  const client = await import('../bridge/agy-client.js');
+  const client = await import('../bridge/backends/agy-client.js');
   assert.strictEqual(client.queryNextAction, undefined);
   assert.strictEqual(typeof client.buildObservation, 'function');
   assert.strictEqual(typeof client.extractAndValidateAction, 'function');
   console.log('OK Queries still go through the persistent session, not a one-shot pty spawn.');
 }
 async function testFailedSessionStartCleansResources() {
-  const { activeSessionDirs, retryPendingCleanup } = await import('../bridge/agy-session.js');
+  const { activeSessionDirs, retryPendingCleanup } = await import('../bridge/backends/agy-session.js');
   for (const stage of ['writeAttachments', 'writeAgentDefinition', 'args', 'spawnEnv', 'spawnedAt', 'spawnError']) {
     const session = new AgySession({ goal: 'failed startup', agyPath: process.execPath });
     const failure = new Error(`startup failure: ${stage}`);
@@ -17543,7 +17543,7 @@ async function testBridgeDisconnectStatusAndScheduledRunGuard() {
 
 async function testActiveSessionDirsAreNotCleanedUp() {
   console.log('\n[TEST] Active session directories are preserved across new sessions and cleanup...');
-  const { activeSessionDirs, cleanupStaleDirs, isProcessAlive } = await import('../bridge/agy-session.js');
+  const { activeSessionDirs, cleanupStaleDirs, isProcessAlive } = await import('../bridge/backends/agy-session.js');
 
   const s1 = new AgySession({ goal: 's1' });
   await s1.start();
@@ -17582,7 +17582,7 @@ async function testActiveSessionDirsAreNotCleanedUp() {
 
 async function testCleanupDirFailureAndRetry() {
   console.log('\n[TEST] cleanupDir tracks failed deletions and retries them...');
-  const { cleanupDir, retryPendingCleanup } = await import('../bridge/agy-session.js');
+  const { cleanupDir, retryPendingCleanup } = await import('../bridge/backends/agy-session.js');
 
   assert.strictEqual(cleanupDir(''), false, 'Empty path returns false');
 

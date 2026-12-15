@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { getPageFingerprintScript } from '../extension/agent/page-fingerprint.js';
+import { getPageFingerprintScript } from '../extension/agent/snapshot/page-fingerprint.js';
 
 function makeSelect({ multiple = false, value = '', selected = [] } = {}) {
   return {

@@ -29,8 +29,18 @@ function readNamed(dir, names) {
   });
 }
 
-function bridgeNames() {
-  return fs.readdirSync(BRIDGE_DIR).filter((name) => name.endsWith('.js')).sort();
+function bridgeNames(dir = BRIDGE_DIR, prefix = '') {
+  const names = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name.startsWith('.')) continue;
+    const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) {
+      names.push(...bridgeNames(path.join(dir, entry.name), rel));
+    } else if (entry.isFile() && entry.name.endsWith('.js')) {
+      names.push(rel);
+    }
+  }
+  return prefix ? names : names.sort();
 }
 
 function runningEntries() {

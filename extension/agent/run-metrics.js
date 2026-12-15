@@ -1,4 +1,4 @@
-import { t } from '../i18n.js';
+import { t } from '../shared/i18n.js';
 
 const USAGE_KEYS = ['inputTokens', 'uncachedInputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'totalInputTokens', 'outputTokens', 'thinkingTokens', 'totalTokens'];
 const TIMING_KEYS = ['snapshotMs', 'captureWaitMs', 'queryMs', 'queueMs', 'sessionMs', 'modelMs', 'actionMs', 'settleMs'];

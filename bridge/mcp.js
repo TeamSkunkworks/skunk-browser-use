@@ -2,9 +2,9 @@ import fs from 'fs';
 import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { MCP_READ_TIMEOUT_MS, MCP_RUN_TIMEOUT_MS } from './mcp-hub.js';
-import { isRpcMessageObject, isRpcRequest } from './mcp-protocol.js';
-import { rpcError } from '../extension/mcp-shared.js';
+import { MCP_READ_TIMEOUT_MS, MCP_RUN_TIMEOUT_MS } from './mcp/mcp-hub.js';
+import { isRpcMessageObject, isRpcRequest } from './mcp/mcp-protocol.js';
+import { rpcError } from '../extension/mcp/mcp-shared.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const TOKEN_FILE = path.join(__dirname, 'secret.token');

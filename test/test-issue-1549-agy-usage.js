@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { AgySession, addUsage, normalizeUsage } from '../bridge/agy-session.js';
+import { AgySession, addUsage, normalizeUsage } from '../bridge/backends/agy-session.js';
 
 const DETAIL_KEYS = ['inputTokens', 'outputTokens', 'thinkingTokens', 'cacheReadTokens'];
 

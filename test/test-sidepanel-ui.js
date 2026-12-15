@@ -7,10 +7,10 @@ import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { chromium } from 'playwright';
-import { USER_IMAGE_MAX_BYTES } from '../extension/user-images.js';
-import { buildContextMenuGoal, SELECTION_MENU_ID, SUMMARY_MENU_ID } from '../extension/context-menu-goal.js';
-import { GOAL_CHAR_LIMIT } from '../extension/run-history.js';
-import { GIF_MAX_FRAMES } from '../extension/agent/gif-frames.js';
+import { USER_IMAGE_MAX_BYTES } from '../extension/settings/user-images.js';
+import { buildContextMenuGoal, SELECTION_MENU_ID, SUMMARY_MENU_ID } from '../extension/ui/context-menu-goal.js';
+import { GOAL_CHAR_LIMIT } from '../extension/history/run-history.js';
+import { GIF_MAX_FRAMES } from '../extension/agent/media/gif-frames.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const EXTENSION_DIR = path.resolve(__dirname, '..', 'extension');
@@ -409,7 +409,7 @@ async function waitForThreadId(page) {
 
 async function triggerScheduledRun(page, shortcut) {
   await page.evaluate(async (raw) => {
-    const { SchedulerManager } = await import('./agent/scheduler.js');
+    const { SchedulerManager } = await import('./schedule/scheduler.js');
     const now = new Date();
     const occurrenceTimestamp = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0).getTime();
     const stored = {
@@ -1178,7 +1178,7 @@ for (const reducedMotion of ['reduce', 'no-preference']) {
       await page.emulateMedia({ reducedMotion });
       await waitForReady(page);
       await page.evaluate(async (frameCount) => {
-        const { AgentLoop } = await import('./agent/agent-loop.js');
+        const { AgentLoop } = await import('./agent/loop/agent-loop.js');
         AgentLoop.prototype.start = async function () {
           const canvas = document.createElement('canvas');
           canvas.width = canvas.height = 16;
@@ -1286,7 +1286,7 @@ run('실행 지표는 마지막 전송 상태를 보관하고 열린 로그의 �
   openSidepanel({ bridge: answerWith('지표 확인 완료') }, async (page) => {
     await waitForReady(page);
     await page.evaluate(async () => {
-      const { AgentLoop } = await import('./agent/agent-loop.js');
+      const { AgentLoop } = await import('./agent/loop/agent-loop.js');
       const { createStepMetric } = await import('./agent/run-metrics.js');
       AgentLoop.prototype.start = async function () {
         this.onStepLog({ step: 1, action: 'snapshot', reason: '지표 확인' });
@@ -1342,7 +1342,7 @@ run('실행 지표는 마지막 전송 상태를 보관하고 열린 로그의 �
 run('200단계 지표 갱신은 새 본문 행만 생성하고 수정과 초기화를 반영한다', () =>
   openSidepanel({}, async (page) => {
     const result = await page.evaluate(async () => {
-      const { fillMetricsRows } = await import('./metrics-table.js');
+      const { fillMetricsRows } = await import('./history/metrics-table.js');
       const tbody = document.createElement('tbody');
       const tfoot = document.createElement('tfoot');
       const metrics = { steps: [], totals: {} };
@@ -1382,7 +1382,7 @@ run('200단계 지표 갱신은 새 본문 행만 생성하고 수정과 초기�
 run('지표 표의 토큰 상세는 갱신되어도 펼친 상태와 최신 값을 유지한다', () =>
   openSidepanel({}, async (page) => {
     const result = await page.evaluate(async () => {
-      const { fillMetricsRows } = await import('./metrics-table.js');
+      const { fillMetricsRows } = await import('./history/metrics-table.js');
       const tbody = document.createElement('tbody');
       const tfoot = document.createElement('tfoot');
       const metrics = {
@@ -1596,7 +1596,7 @@ run('답변 표 내보내기: 표 없는 답변과 갱신으로 사라진 표는
     await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: base });
     await waitForReady(page);
     await page.evaluate(async () => {
-      const { AgentLoop } = await import('./agent/agent-loop.js');
+      const { AgentLoop } = await import('./agent/loop/agent-loop.js');
       const start = AgentLoop.prototype.start;
       AgentLoop.prototype.start = function (...args) {
         window.__tableLoop = this;
@@ -1636,7 +1636,7 @@ run('답변 표 내보내기: 표 없는 답변과 갱신으로 사라진 표는
 run('코드 요소가 없는 복사 버튼은 비활성화하고 빈 코드 요소는 복사한다', () =>
   openSidepanel({}, async (page) => {
     const result = await page.evaluate(async () => {
-      const { bindCodeCopyButtons } = await import('./copy-feedback.js');
+      const { bindCodeCopyButtons } = await import('./ui/copy-feedback.js');
       const copied = [];
       Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
         writeText: async (text) => copied.push(text),
@@ -1664,7 +1664,7 @@ run('코드 요소가 없는 복사 버튼은 비활성화하고 빈 코드 요�
 run('기록 내보내기는 검색·상세 범위와 저장된 가림을 유지하고 취소를 존중한다', () =>
   openSidepanel({}, async (page) => {
     await page.evaluate(async () => {
-      const { RunHistoryStore } = await import('./run-history.js');
+      const { RunHistoryStore } = await import('./history/run-history.js');
       const store = new RunHistoryStore();
       const now = Date.now();
       const first = await store.recordTurn({ scheduled: true, turn: {
@@ -1743,7 +1743,7 @@ run('기록 내보내기는 검색·상세 범위와 저장된 가림을 유지�
 run('기록 상세는 저장된 재생 경로와 결과 스키마로 단축어와 스크립트를 다시 만든다', () =>
   openSidepanel({}, async (page) => {
     const recorded = await page.evaluate(async () => {
-      const { RunHistoryStore } = await import('./run-history.js');
+      const { RunHistoryStore } = await import('./history/run-history.js');
       const resultSchema = { fields: { title: { type: 'string', required: true } } };
       const replayPath = {
         version: 1,
@@ -1780,7 +1780,7 @@ run('기록 상세는 저장된 재생 경로와 결과 스키마로 단축어�
     await page.fill('#schedCmd', 'from-history');
     await page.click('#btnCreateShortcut');
     const shortcut = await page.evaluate(async () => {
-      const { SchedulerManager } = await import('./agent/scheduler.js');
+      const { SchedulerManager } = await import('./schedule/scheduler.js');
       return (await new SchedulerManager().getShortcuts()).find((item) => item.command === '/from-history');
     });
     assert.deepStrictEqual(shortcut.resultSchema, recorded.resultSchema);
@@ -1790,7 +1790,7 @@ run('열린 기록 서랍은 보관 기간이 지난 기록을 내려받지 않�
   openSidepanel({ storage: { historyMaxDays: 1 } }, async (page) => {
     await page.clock.install();
     const ids = await page.evaluate(async () => {
-      const { RunHistoryStore } = await import('./run-history.js');
+      const { RunHistoryStore } = await import('./history/run-history.js');
       const store = new RunHistoryStore();
       const now = Date.now();
       const save = async (goal, updatedAt) => (await store.recordTurn({
@@ -1821,7 +1821,7 @@ run('열린 기록 서랍은 보관 기간이 지난 기록을 내려받지 않�
     await waitForText(page, '#historyList', '보관할 기록');
 
     const stored = await page.evaluate(async ({ expired, detail, fresh }) => {
-      const { HISTORY_INDEX_KEY, threadStorageKey } = await import('./run-history.js');
+      const { HISTORY_INDEX_KEY, threadStorageKey } = await import('./history/run-history.js');
       const data = await chrome.storage.local.get([HISTORY_INDEX_KEY, ...[expired, detail, fresh].map(threadStorageKey)]);
       return {
         index: data[HISTORY_INDEX_KEY].map(({ id }) => id),
@@ -1836,7 +1836,7 @@ run('열린 기록 서랍은 보관 기간이 지난 기록을 내려받지 않�
 run('기록 목록은 결과·도메인 검색과 결과·기간 필터를 적용하고 내보내기도 같은 필터를 따른다', () =>
   openSidepanel({ storage: { historyMaxDays: 90 } }, async (page) => {
     const tenDaysDate = await page.evaluate(async () => {
-      const { RunHistoryStore } = await import('./run-history.js');
+      const { RunHistoryStore } = await import('./history/run-history.js');
       const store = new RunHistoryStore();
       const now = Date.now();
       const day = 86400000;
@@ -1940,7 +1940,7 @@ run('열린 기록 상세에 저장된 새 턴을 반영하고 삭제 시 목록
     await waitForText(page, '.turn-answer', '첫 번째 답변');
     await waitForThreadId(page);
     await page.evaluate(async () => {
-      const { threadStorageKey, HISTORY_INDEX_KEY } = await import('./run-history.js');
+      const { threadStorageKey, HISTORY_INDEX_KEY } = await import('./history/run-history.js');
       const data = await chrome.storage.local.get(null);
       const key = threadStorageKey(data[HISTORY_INDEX_KEY][0].id);
       const thread = data[key];
@@ -1967,7 +1967,7 @@ run('열린 기록 상세에 저장된 새 턴을 반영하고 삭제 시 목록
     assert.ok(scrollTop > 0);
 
     await page.evaluate(async () => {
-      const { HISTORY_INDEX_KEY, threadStorageKey } = await import('./run-history.js');
+      const { HISTORY_INDEX_KEY, threadStorageKey } = await import('./history/run-history.js');
       const data = await chrome.storage.local.get(null);
       const key = Object.keys(data).find((key) => key.startsWith('runHistory:'));
       const thread = data[key];
@@ -2002,7 +2002,7 @@ run('열린 기록 상세에 저장된 새 턴을 반영하고 삭제 시 목록
 
     assert.strictEqual(await page.locator('#historyDetailView .history-turn').count(), 2);
     await page.evaluate(async () => {
-      const { HISTORY_INDEX_KEY, threadStorageKey } = await import('./run-history.js');
+      const { HISTORY_INDEX_KEY, threadStorageKey } = await import('./history/run-history.js');
       const { [HISTORY_INDEX_KEY]: index } = await chrome.storage.local.get(HISTORY_INDEX_KEY);
       await chrome.storage.local.remove(threadStorageKey(index[0].id));
       await chrome.storage.local.set({ [HISTORY_INDEX_KEY]: [] });
@@ -2148,7 +2148,7 @@ run('예약 비교: 바뀔 때만 알림 옵션과 기록의 변경 줄을 표�
     assert.strictEqual(await page.isChecked('#schedNotifyChanges'), false);
     await page.click('#btnCloseSettings');
     await page.evaluate(async () => {
-      const { RunHistoryStore } = await import('./run-history.js');
+      const { RunHistoryStore } = await import('./history/run-history.js');
       const store = new RunHistoryStore();
       const { savedShortcuts } = await chrome.storage.local.get('savedShortcuts');
       const shortcut = savedShortcuts[0];
@@ -2227,7 +2227,7 @@ run('기록 상세 코드 블록은 아이콘과 복사 피드백을 제공한�
 run('상태 확인 예외는 배지를 갱신하고 오래된 실패는 최신 성공을 덮지 않는다', () =>
   openSidepanel({}, async (page) => {
     const result = await page.evaluate(async () => {
-      const { createStatusVerifier } = await import('./status-verifier.js');
+      const { createStatusVerifier } = await import('./connection/status-verifier.js');
       const badges = [];
       const states = [];
       const pending = [];
@@ -2495,7 +2495,7 @@ run('예약 알림으로 기록을 열 때 설정을 닫고 정확한 회차를 
     assert.strictEqual(await isHidden(page, 'settingsDrawer'), true);
     assert.strictEqual(await page.getAttribute('#historyDrawer', 'inert'), null);
     await page.evaluate(async () => {
-      const { RunHistoryStore } = await import('./run-history.js');
+      const { RunHistoryStore } = await import('./history/run-history.js');
       await new RunHistoryStore().remove(window.__scheduledFinish.threadId);
       window.__agyPortObjects[0].onMessage.emit({
         type: 'OPEN_SCHEDULED_HISTORY', threadId: window.__scheduledFinish.threadId, historyNotice: 'missing',
@@ -2528,7 +2528,7 @@ run('예약 실행이 상한에 도달하면 오류로 기록하고 오류 알�
   openSidepanel({ bridge: snapshotForever(), storage: { confirmRiskyActions: false } }, async (page) => {
     await waitForReady(page);
     await page.evaluate(async () => {
-      const { createScheduledNotifications } = await import('./scheduled-notifications.js');
+      const { createScheduledNotifications } = await import('./schedule/scheduled-notifications.js');
       const notifications = createScheduledNotifications({
         chromeApi: {
           ...chrome,
@@ -2546,7 +2546,7 @@ run('예약 실행이 상한에 도달하면 오류로 기록하고 오류 알�
     await triggerScheduledRun(page, { id: 'budget-notification', title: '예약 이름', prompt: '예약 작업', maxTokens: 1 });
     await page.waitForFunction(() => window.__scheduledNotification, null, { timeout: WAIT_MS });
     const result = await page.evaluate(async () => {
-      const { RunHistoryStore } = await import('./run-history.js');
+      const { RunHistoryStore } = await import('./history/run-history.js');
       const thread = await new RunHistoryStore().get(window.__scheduledFinish.threadId);
       return {
         outcome: thread?.turns[0].outcome,
@@ -2958,7 +2958,7 @@ run('중지 후 예외: 사용자가 중지한 뒤 연결이 끊겨도 실패 �
     assert.strictEqual(await page.getAttribute('.turn-error', 'role'), 'status');
     const threadId = await waitForThreadId(page);
     const saved = await page.evaluate(async (id) => {
-      const { RunHistoryStore } = await import('./run-history.js');
+      const { RunHistoryStore } = await import('./history/run-history.js');
       const thread = await new RunHistoryStore().get(id);
       return thread?.turns[0]?.outcome;
     }, threadId);
@@ -5849,7 +5849,7 @@ run('설정 백업: 미리보기 도중 실행 기록이 늘면 최신 삭제 �
   openSidepanel({ bridge: answerWith('완료'), storage: { historyMaxEntries: 10 } }, async (page) => {
     await waitForReady(page);
     await page.evaluate(async () => {
-      const { RunHistoryStore } = await import('./run-history.js');
+      const { RunHistoryStore } = await import('./history/run-history.js');
       const store = new RunHistoryStore();
       const now = Date.now();
       for (const [index, goal] of ['첫 기록', '둘째 기록'].entries()) {
@@ -5874,7 +5874,7 @@ run('설정 백업: 미리보기 도중 실행 기록이 늘면 최신 삭제 �
     await review.waitFor();
     await waitForText(page, '#importHistoryImpact', '실행 기록 1개가 삭제됩니다');
     await page.evaluate(async () => {
-      const { RunHistoryStore } = await import('./run-history.js');
+      const { RunHistoryStore } = await import('./history/run-history.js');
       const now = Date.now() + 10000;
       await new RunHistoryStore().recordTurn({
         now,
@@ -5887,7 +5887,7 @@ run('설정 백업: 미리보기 도중 실행 기록이 늘면 최신 삭제 �
     await review.getByRole('button', { name: '가져오기', exact: true }).click();
     await waitForText(page, '#settingsTransferStatus', '설정 1개와 단축키 0개를 가져왔습니다');
     const remaining = await page.evaluate(async () => {
-      const { RunHistoryStore } = await import('./run-history.js');
+      const { RunHistoryStore } = await import('./history/run-history.js');
       const store = new RunHistoryStore();
       await store.prune();
       return (await store.list()).map(({ goal }) => goal);

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createContext, runInContext } from 'node:vm';
-import { CdpController } from '../extension/agent/cdp-controller.js';
+import { CdpController } from '../extension/agent/cdp/cdp-controller.js';
 
 test('hidden settle scans for late shadow roots only when the DOM and network can settle', async () => {
   let scans = 0;

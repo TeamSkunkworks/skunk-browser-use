@@ -4,8 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
-import { CliSession } from '../bridge/agent-backends.js';
-import { logRejected } from '../bridge/agy-session.js';
+import { CliSession } from '../bridge/backends/agent-backends.js';
+import { logRejected } from '../bridge/backends/agy-session.js';
 import { MESSAGE_CONTRACT_ID } from '../bridge/build-identity.js';
 import {
   classifySupportError,
@@ -20,7 +20,7 @@ import {
   setDevLogOwnerSidForTests,
   setDevLogOwnerUidForTests,
   supportErrorType,
-} from '../bridge/dev-log.js';
+} from '../bridge/core/dev-log.js';
 import { acquireWindowsPsLock } from './test-helpers.js';
 
 let releaseWindowsPsLock = () => {};

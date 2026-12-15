@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { runLocalAction } from '../bridge/local-actions.js';
+import { runLocalAction } from '../bridge/local/local-actions.js';
 
 const LIST_ENTRY_LIMIT = 200;
 const LIST_CLASSIFY_CONCURRENCY = 8;

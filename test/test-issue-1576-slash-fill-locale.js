@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { messages as panelMessages } from '../extension/locales/panel.js';
-import { parseShortcutTemplate } from '../extension/shortcut-template.js';
+import { parseShortcutTemplate } from '../extension/schedule/shortcut-template.js';
 
 const source = readFileSync(new URL('../extension/sidepanel.js', import.meta.url), 'utf8');
 

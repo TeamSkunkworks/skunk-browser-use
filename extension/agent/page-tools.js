@@ -1,5 +1,5 @@
-import { ignoreError } from './ignore-error.js';
-import { serializeTableRows } from '../answer-tables.js';
+import { ignoreError } from '../shared/ignore-error.js';
+import { serializeTableRows } from '../shared/answer-tables.js';
 
 export function textDigest(text) {
   let hash = 2166136261;

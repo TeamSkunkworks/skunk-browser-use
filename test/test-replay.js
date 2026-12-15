@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import os from 'node:os';
 import { after, describe, test } from 'node:test';
-import { AgentLoop } from '../extension/agent/agent-loop.js';
-import { CdpController } from '../extension/agent/cdp-controller.js';
+import { AgentLoop } from '../extension/agent/loop/agent-loop.js';
+import { CdpController } from '../extension/agent/cdp/cdp-controller.js';
 import { buildReplayScript, captureReplayStep, normalizeReplayPath, replayGuard, replayIdentity, replayInputSlots, replayScriptStoppedStep, resolveReplayAction } from '../extension/agent/replay.js';
-import { MODEL_SCREEN_MAX_FRAMES_PER_RUN } from '../extension/agent/screen-capture.js';
-import { SchedulerManager } from '../extension/agent/scheduler.js';
-import { createScheduledRunner } from '../extension/scheduled-runner.js';
+import { MODEL_SCREEN_MAX_FRAMES_PER_RUN } from '../extension/agent/media/screen-capture.js';
+import { SchedulerManager } from '../extension/schedule/scheduler.js';
+import { createScheduledRunner } from '../extension/schedule/scheduled-runner.js';
 
 function harness({ ref = 1, duplicate = false, changed = false, fail = false, input = false, echoLabel = false, blank = false, finalObservation } = {}) {
   let completed = false;
@@ -811,7 +811,7 @@ test('buildReplayScript does not click the only button when several groups share
 });
 
 test('row context is clipped on a token boundary and records an adjacent word', async () => {
-  const { getSnapshotScript } = await import('../extension/agent/dom-snapshot.js');
+  const { getSnapshotScript } = await import('../extension/agent/snapshot/dom-snapshot.js');
   const long = '주문 1001 김철수 서울특별시 강남구 테헤란로 123 배송준비중';
   await withBrowserPage(async (page) => {
     await page.setContent(`<table><tr><td>${long}</td><td><button type="button">상세 보기</button></td></tr><tr><td>주문 2002</td><td><button type="button">상세 보기</button></td></tr></table>`);
@@ -972,7 +972,7 @@ test('buildReplayScript counts only the group scope at the recorded depth', asyn
 });
 
 test('group context keeps a name longer than 30 characters intact', async () => {
-  const { getSnapshotScript } = await import('../extension/agent/dom-snapshot.js');
+  const { getSnapshotScript } = await import('../extension/agent/snapshot/dom-snapshot.js');
   const longName = '아주 긴 그룹 이름 결제 수단 선택 영역 문구입니다 추가 설명';
   await withBrowserPage(async (page) => {
     await page.setContent(`
@@ -998,7 +998,7 @@ test('group context keeps a name longer than 30 characters intact', async () => 
 });
 
 test('fieldset group context prefers aria-labelledby and aria-label over legend', async () => {
-  const { getSnapshotScript } = await import('../extension/agent/dom-snapshot.js');
+  const { getSnapshotScript } = await import('../extension/agent/snapshot/dom-snapshot.js');
   const body = `
     <form>
       <fieldset aria-label="배송 정보">
@@ -1054,7 +1054,7 @@ test('buildReplayScript does not search by a clipped group name', async () => {
 });
 
 test('group context is clipped below the saved region limit', async () => {
-  const { getSnapshotScript } = await import('../extension/agent/dom-snapshot.js');
+  const { getSnapshotScript } = await import('../extension/agent/snapshot/dom-snapshot.js');
   await withBrowserPage(async (page) => {
     await page.setContent(`
       <div role="dialog" aria-label="${'나'.repeat(40)}">
@@ -1079,7 +1079,7 @@ test('group context is clipped below the saved region limit', async () => {
 });
 
 test('row context records the word before the text when the button comes first', async () => {
-  const { getSnapshotScript } = await import('../extension/agent/dom-snapshot.js');
+  const { getSnapshotScript } = await import('../extension/agent/snapshot/dom-snapshot.js');
   await withBrowserPage(async (page) => {
     await page.setContent(`
       <ul>
@@ -1149,7 +1149,7 @@ test('buildReplayScript drops masked head and tail tokens instead of discarding 
 });
 
 test('row context with a first token longer than 30 characters is recorded as clipped and not clicked', async () => {
-  const { getSnapshotScript } = await import('../extension/agent/dom-snapshot.js');
+  const { getSnapshotScript } = await import('../extension/agent/snapshot/dom-snapshot.js');
   await withBrowserPage(async (page) => {
     await page.setContent(`<ul><li>${'가'.repeat(40)} <button type="button">상세 보기</button></li><li>${'나'.repeat(40)} <button type="button">상세 보기</button></li></ul>`);
     const snapshot = await page.evaluate((source) => eval(source), getSnapshotScript());
@@ -1193,7 +1193,7 @@ test('saved replay matches a legacy context without scaffold-only fields', async
 });
 
 test('row and group contexts record nested scope depth', async () => {
-  const { getSnapshotScript } = await import('../extension/agent/dom-snapshot.js');
+  const { getSnapshotScript } = await import('../extension/agent/snapshot/dom-snapshot.js');
   await withBrowserPage(async (page) => {
     await page.setContent(`<article><button type="button">상세 보기</button><ul><li>주문 1001 <button type="button">상세 보기</button></li></ul></article>`);
     let snapshot = await page.evaluate((source) => eval(source), getSnapshotScript());

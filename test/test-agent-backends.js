@@ -5,12 +5,12 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { after, before, test } from 'node:test';
 import { WebSocket } from 'ws';
-import { CliSession, createAgentSession, resolveAgentBackend } from '../bridge/agent-backends.js';
-import { AgySession } from '../bridge/agy-session.js';
-import { flushDevLog, resetDevLog } from '../bridge/dev-log.js';
-import { findAgentCli, runAgentProcess } from '../bridge/agent-process.js';
-import { validateStructuredAnswer } from '../extension/agent/result-schema.js';
-import { buildQueryActionPayload } from '../extension/bridge-client.js';
+import { CliSession, createAgentSession, resolveAgentBackend } from '../bridge/backends/agent-backends.js';
+import { AgySession } from '../bridge/backends/agy-session.js';
+import { flushDevLog, resetDevLog } from '../bridge/core/dev-log.js';
+import { findAgentCli, runAgentProcess } from '../bridge/backends/agent-process.js';
+import { validateStructuredAnswer } from '../extension/shared/result-schema.js';
+import { buildQueryActionPayload } from '../extension/connection/bridge-client.js';
 import { acquireWindowsPsLock, isolateTempDir, wsAuth } from './test-helpers.js';
 
 let releaseWindowsPsLock = () => {};

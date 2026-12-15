@@ -1,0 +1,174 @@
+import { ignoreErrorAsync } from '../../shared/ignore-error.js';
+import { clampInt, countPdfPages, DOWNLOAD_MIME_TYPES, MAX_DOWNLOAD_BYTES, MAX_PDF_BYTES, redactNetUrl, sanitizeDownloadFilename, sanitizePdfFilename, saveBlobToFile, utf8ByteLength } from '../page-tools.js';
+
+function addDownload(downloads, entry) {
+  downloads.push(entry);
+  if (downloads.length > 20) downloads.shift();
+}
+
+function formatDownloadRow(row) {
+  return [row.state, row.filename, row.url].filter(Boolean).join(' ');
+}
+
+export function formatDownloadDetail(downloads) {
+  if (!downloads?.length) return '';
+  return downloads.slice(-10).map(formatDownloadRow).join('\n');
+}
+
+export function recordDownloadEvent(downloads, method, params) {
+  if (method === 'Page.downloadWillBegin') {
+    addDownload(downloads, {
+      guid: params?.guid || '',
+      filename: params?.suggestedFilename || 'download',
+      url: redactNetUrl(params?.url || ''),
+      state: 'inProgress',
+    });
+    return;
+  }
+  const row = downloads.findLast((item) => item.guid === params?.guid);
+  if (row) {
+    row.state = params?.state || row.state;
+    row.received = params?.receivedBytes;
+    row.total = params?.totalBytes;
+  }
+}
+
+function closePdfStream(controller, target, stream) {
+  void ignoreErrorAsync(() => controller.sendCommand(
+    target, 'IO.close', { handle: stream }, undefined, { allowDuringDialog: true },
+  ));
+}
+
+export function closeLatePdfStream(controller, target, method, params, result) {
+  if (method === 'Page.printToPDF' && params.transferMode === 'ReturnAsStream'
+      && typeof result?.stream === 'string' && result.stream) {
+    closePdfStream(controller, target, result.stream);
+  }
+}
+
+export async function savePdf(controller, tabId, { landscape, printBackground, filename, maxBytes, signal } = {}) {
+  return controller.withSession(tabId, async (target) => {
+    try {
+      signal?.throwIfAborted();
+      const printParams = { transferMode: 'ReturnAsStream' };
+      if (landscape !== undefined) printParams.landscape = Boolean(landscape);
+      if (printBackground !== undefined) printParams.printBackground = Boolean(printBackground);
+
+      const { stream } = await controller.sendCommand(target, 'Page.printToPDF', printParams, undefined, { signal }) ?? {};
+      if (typeof stream !== 'string' || !stream) return { ok: false, reason: 'pdf_failed' };
+
+      const byteLimit = clampInt(maxBytes, 1, MAX_PDF_BYTES, MAX_PDF_BYTES);
+      const chunks = [];
+      let byteLength = 0;
+      try {
+        while (true) {
+          const size = Math.min(64 * 1024, byteLimit - byteLength + 1);
+          const { data, base64Encoded, eof } = await controller.sendCommand(
+            target, 'IO.read', { handle: stream, size }, undefined, { signal },
+          );
+          if (typeof data !== 'string' || (!data && !eof)) return { ok: false, reason: 'pdf_failed' };
+          const padding = base64Encoded ? (data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0) : 0;
+          const sizeInBytes = base64Encoded ? Math.floor(data.length * 3 / 4) - padding : data.length;
+          if (sizeInBytes > byteLimit - byteLength) return { ok: false, reason: 'size_limit_exceeded' };
+          if (data) {
+            const chunk = base64Encoded ? atob(data) : data;
+            chunks.push(chunk);
+            byteLength += chunk.length;
+          }
+          if (eof) break;
+        }
+      } finally {
+        closePdfStream(controller, target, stream);
+      }
+      signal?.throwIfAborted();
+      controller.assertTargetActive?.(target);
+      if (!byteLength) return { ok: false, reason: 'pdf_failed' };
+
+      let targetUrl = '';
+      let targetTitle = '';
+      if (typeof chrome !== 'undefined' && chrome.tabs?.get && Number.isInteger(tabId)) {
+        const tab = await ignoreErrorAsync(() => chrome.tabs.get(tabId), null);
+        if (tab) {
+          targetUrl = tab.url || '';
+          targetTitle = tab.title || '';
+        }
+      }
+      if (!targetUrl) {
+        const info = await ignoreErrorAsync(() => controller.sendCommand(target, 'Target.getTargetInfo', {}), null);
+        targetUrl = info?.targetInfo?.url || '';
+        targetTitle = info?.targetInfo?.title || targetTitle;
+      }
+
+      signal?.throwIfAborted();
+      controller.assertTargetActive?.(target);
+      const pages = countPdfPages(chunks.join(''));
+      const bytes = new Uint8Array(byteLength);
+      let offset = 0;
+      for (const chunk of chunks) {
+        for (let i = 0; i < chunk.length; i += 1) bytes[offset++] = chunk.charCodeAt(i);
+      }
+      const safeName = sanitizePdfFilename(filename, targetTitle);
+      const blob = new Blob([bytes], { type: 'application/pdf' });
+      if (!saveBlobToFile(blob, safeName)) return { ok: false, reason: 'download_failed' };
+
+      const redactedUrl = redactNetUrl(targetUrl);
+      const pageText = pages === 1 ? '1 page' : `${pages} pages`;
+      const downloadEntry = {
+        guid: `pdf-${Date.now()}`,
+        filename: `${safeName} (${pageText})`,
+        url: redactedUrl,
+        state: 'unconfirmed',
+        received: 0,
+        total: byteLength,
+      };
+      addDownload(controller.downloads, downloadEntry);
+
+      const detail = formatDownloadRow(downloadEntry);
+      return { ok: true, detail };
+    } catch (err) {
+      if (err?.isDialogOpened) throw err;
+      return { ok: false, reason: err?.message || 'pdf_failed' };
+    }
+  });
+}
+
+export async function saveDownload(controller, tabId, { content, format, filename, maxBytes, signal } = {}) {
+  const assertActive = controller.runAssertActive;
+  const fmt = String(format || '').trim().toLowerCase();
+  const mimeType = DOWNLOAD_MIME_TYPES[fmt];
+  if (!mimeType) return { ok: false, reason: 'bad_format' };
+  if (typeof content !== 'string') return { ok: false, reason: 'no_source_result' };
+  const payload = fmt === 'csv' ? `\uFEFF${content}` : content;
+  const byteLength = utf8ByteLength(payload);
+  const byteLimit = clampInt(maxBytes, 1, MAX_DOWNLOAD_BYTES, MAX_DOWNLOAD_BYTES);
+  if (byteLength > byteLimit) {
+    return { ok: false, reason: 'size_limit_exceeded' };
+  }
+  let targetUrl = '';
+  let targetTitle = '';
+  if (typeof chrome !== 'undefined' && chrome.tabs?.get && Number.isInteger(tabId)) {
+    const tab = await ignoreErrorAsync(() => chrome.tabs.get(tabId), null);
+    if (tab) {
+      targetUrl = tab.url || '';
+      targetTitle = tab.title || '';
+    }
+  }
+  signal?.throwIfAborted();
+  assertActive?.();
+  const safeName = sanitizeDownloadFilename(filename, fmt, targetTitle);
+  const blob = typeof Blob !== 'undefined'
+    ? new Blob([payload], { type: mimeType })
+    : (typeof Buffer !== 'undefined' ? Buffer.from(payload, 'utf8') : payload);
+  if (!saveBlobToFile(blob, safeName)) return { ok: false, reason: 'download_failed' };
+  const downloadEntry = {
+    guid: `download-${Date.now()}`,
+    filename: safeName,
+    url: redactNetUrl(targetUrl),
+    state: 'unconfirmed',
+    received: 0,
+    total: byteLength,
+  };
+  addDownload(controller.downloads, downloadEntry);
+  const detail = formatDownloadRow(downloadEntry);
+  return { ok: true, detail };
+}

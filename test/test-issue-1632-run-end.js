@@ -7,9 +7,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { WebSocket } from 'ws';
-import { devLog, flushDevLog, resetDevLog } from '../bridge/dev-log.js';
+import { devLog, flushDevLog, resetDevLog } from '../bridge/core/dev-log.js';
 import { formatSummary, summarize } from '../scripts/summarize-dev-log.js';
-import { AgentLoop } from '../extension/agent/agent-loop.js';
+import { AgentLoop } from '../extension/agent/loop/agent-loop.js';
 import { wsAuth } from './test-helpers.js';
 
 process.env.AGY_BRIDGE_TOKEN ||= `agy-test-token-${process.pid}`;

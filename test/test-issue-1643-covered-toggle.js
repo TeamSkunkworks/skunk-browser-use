@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { CdpController } from '../extension/agent/cdp-controller.js';
+import { CdpController } from '../extension/agent/cdp/cdp-controller.js';
 import { buildFormInputScript } from '../extension/agent/page-scripts/input.js';
 
 class FakeEvent {

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import fs from 'node:fs';
 import vm from 'node:vm';
-import { createSecretVault } from '../extension/secret-values.js';
+import { createSecretVault } from '../extension/settings/secret-values.js';
 import { resolveConfirmRiskyActions } from '../extension/agent/risky-actions.js';
 
 process.env.AGY_BRIDGE_TOKEN ||= `agy-test-token-${process.pid}`;
@@ -255,7 +255,7 @@ test('idle and standby timers do not retain the event loop', async (t) => {
 });
 
 test('bridge/session-registry shares session, standby, and image cache state with server re-exports', async () => {
-  const registry = await import('../bridge/session-registry.js');
+  const registry = await import('../bridge/core/session-registry.js');
   const server = await import('../bridge/server.js');
   const sharedExports = [
     'SESSION_IDLE_LIMIT_MS',
@@ -282,7 +282,7 @@ test('bridge/session-registry shares session, standby, and image cache state wit
     'summarizeTurnMetrics',
   ];
   for (const name of sharedExports) {
-    assert.equal(server[name], registry[name], `server.${name} must re-export bridge/session-registry.js`);
+    assert.equal(server[name], registry[name], `server.${name} must re-export bridge/core/session-registry.js`);
   }
   const ws = {};
   const image = { name: 'a.png', mimeType: 'image/png', data: 'AAAA' };

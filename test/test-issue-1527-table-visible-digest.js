@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { formatExtractedTable } from '../extension/agent/cdp-controller.js';
+import { formatExtractedTable } from '../extension/agent/cdp/cdp-controller.js';
 import { buildExtractTableScript } from '../extension/agent/page-scripts/read.js';
 
 function makeCell(tag, { textContent, innerText, colSpan = 1, rowSpan = 1 }) {

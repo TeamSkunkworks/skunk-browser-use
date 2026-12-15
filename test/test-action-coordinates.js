@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { extractAndValidateAction } from '../bridge/agy-client.js';
-import { CdpController } from '../extension/agent/cdp-controller.js';
+import { extractAndValidateAction } from '../bridge/backends/agy-client.js';
+import { CdpController } from '../extension/agent/cdp/cdp-controller.js';
 
 test('coordinate validation rejects malformed structured, text and batch actions', () => {
   const actions = [

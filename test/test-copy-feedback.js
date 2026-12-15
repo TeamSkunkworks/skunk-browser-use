@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { mock, test } from 'node:test';
-import { copyWithFeedback } from '../extension/copy-feedback.js';
-import { setLocale } from '../extension/i18n.js';
-import { icon } from '../extension/ui-icons.js';
+import { copyWithFeedback } from '../extension/ui/copy-feedback.js';
+import { setLocale } from '../extension/shared/i18n.js';
+import { icon } from '../extension/ui/ui-icons.js';
 
 test('복사 결과를 공용 상태 영역에 알리고 버튼 이름과 타이머를 유지한다', async () => {
   const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');

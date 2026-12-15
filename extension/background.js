@@ -1,9 +1,9 @@
-import { createScheduledWatchTabRegistry } from './scheduled-watch-tabs.js';
-import { SchedulerManager } from './agent/scheduler.js';
-import { createScheduledDispatcher, createScheduledRunner, runDueScheduleItems } from './scheduled-runner.js';
-import { createScheduledNotifications } from './scheduled-notifications.js';
-import { watchTextExpression, watchTimeoutError } from './scheduled-watch.js';
-import { buildContextMenuGoal, SELECTION_MENU_ID, SUMMARY_MENU_ID } from './context-menu-goal.js';
+import { createScheduledWatchTabRegistry } from './schedule/scheduled-watch-tabs.js';
+import { SchedulerManager } from './schedule/scheduler.js';
+import { createScheduledDispatcher, createScheduledRunner, runDueScheduleItems } from './schedule/scheduled-runner.js';
+import { createScheduledNotifications } from './schedule/scheduled-notifications.js';
+import { watchTextExpression, watchTimeoutError } from './schedule/scheduled-watch.js';
+import { buildContextMenuGoal, SELECTION_MENU_ID, SUMMARY_MENU_ID } from './ui/context-menu-goal.js';
 
 const scheduler = new SchedulerManager();
 const ALARM_NAME = 'agy-schedule-check';

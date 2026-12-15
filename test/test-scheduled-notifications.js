@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createScheduledNotifications, interactiveNotificationDecision, INTERACTIVE_NOTIFY_MIN_DURATION_MS } from '../extension/scheduled-notifications.js';
+import { createScheduledNotifications, interactiveNotificationDecision, INTERACTIVE_NOTIFY_MIN_DURATION_MS } from '../extension/schedule/scheduled-notifications.js';
 
 function fakeChrome(storedSetting) {
   const store = storedSetting === undefined ? {} : { scheduledNotificationsEnabled: storedSetting };

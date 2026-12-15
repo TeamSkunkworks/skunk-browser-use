@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { actionSchemaFor, extractAndValidateAction } from '../bridge/agy-client.js';
+import { actionSchemaFor, extractAndValidateAction } from '../bridge/backends/agy-client.js';
 import { test } from 'node:test';
 
 test('press_enter accepts only boolean values in every action input format', () => {

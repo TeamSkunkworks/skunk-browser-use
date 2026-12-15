@@ -6,9 +6,9 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
-import { PAUSE_ABORT_REASON } from '../bridge/agent-process.js';
-import { spawnCliProcess, stopCliGroup } from '../bridge/cli-process-group.js';
-import { createGrokBackend, grokBackend } from '../bridge/grok-backend.js';
+import { PAUSE_ABORT_REASON } from '../bridge/backends/agent-process.js';
+import { spawnCliProcess, stopCliGroup } from '../bridge/backends/cli-process-group.js';
+import { createGrokBackend, grokBackend } from '../bridge/backends/grok-backend.js';
 
 const SESSION = 'grok-session-1';
 const withRpc = (message) => ({ jsonrpc: '2.0', ...message });

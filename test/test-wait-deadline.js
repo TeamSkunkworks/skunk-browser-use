@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { getEventListeners } from 'node:events';
 import { runInNewContext } from 'node:vm';
-import { CdpController } from '../extension/agent/cdp-controller.js';
+import { CdpController } from '../extension/agent/cdp/cdp-controller.js';
 
 const tree = { frameTree: { frame: { id: 'main', url: 'https://example.com' }, childFrames: [{ frame: { id: 'child', url: 'https://example.com/child' } }] } };
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));

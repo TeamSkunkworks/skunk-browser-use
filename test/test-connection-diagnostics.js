@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { runConnectionDiagnostics } from '../extension/connection-diagnostics.js';
-import { BridgeClient } from '../extension/bridge-client.js';
-import { createStatusVerifier } from '../extension/status-verifier.js';
-import { setLocale, t } from '../extension/i18n.js';
+import { runConnectionDiagnostics } from '../extension/connection/connection-diagnostics.js';
+import { BridgeClient } from '../extension/connection/bridge-client.js';
+import { createStatusVerifier } from '../extension/connection/status-verifier.js';
+import { setLocale, t } from '../extension/shared/i18n.js';
 import { formatTokenCount } from '../extension/agent/run-metrics.js';
-import { summarizeThread } from '../extension/run-history.js';
+import { summarizeThread } from '../extension/history/run-history.js';
 import { extensionRevision, MESSAGE_CONTRACT_ID } from '../extension/build-identity.js';
 
 const LOCAL_TOKEN = 'local-token-value';

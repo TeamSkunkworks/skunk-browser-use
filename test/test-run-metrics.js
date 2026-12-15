@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { accumulateBridgeMetrics, applyBridgeMetrics, createStepMetric, describeTokenSuffix, metricsTableRows, summarizeRunMetrics, tokenUsageStatus } from '../extension/agent/run-metrics.js';
-import { buildTurnRecord, summarizeThread } from '../extension/run-history.js';
-import { setLocale } from '../extension/i18n.js';
-import { BridgeClient } from '../extension/bridge-client.js';
-import { AgentLoop, describeRunResult } from '../extension/agent/agent-loop.js';
-import { formatRunResult } from '../extension/mcp-panel.js';
+import { buildTurnRecord, summarizeThread } from '../extension/history/run-history.js';
+import { setLocale } from '../extension/shared/i18n.js';
+import { BridgeClient } from '../extension/connection/bridge-client.js';
+import { AgentLoop, describeRunResult } from '../extension/agent/loop/agent-loop.js';
+import { formatRunResult } from '../extension/mcp/mcp-panel.js';
 
 test('partial usage survives retries, totals and history without manufacturing token counts', () => {
   const first = createStepMetric(1);
@@ -438,7 +438,7 @@ test('aborted plan preview usage is recorded after restoring its step', async ()
 });
 
 test('late aborted query metrics sync into final reply metrics and saved run history', async (t) => {
-  const { RunHistoryStore } = await import('../extension/run-history.js');
+  const { RunHistoryStore } = await import('../extension/history/run-history.js');
   const data = {};
   let delayNextSettingsRead = false;
   const storage = {

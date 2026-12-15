@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { SchedulerManager } from '../extension/agent/scheduler.js';
-import { AgentLoop } from '../extension/agent/agent-loop.js';
-import { formatHistoryExport } from '../extension/history-export.js';
-import { createSecretVault } from '../extension/secret-values.js';
-import { watchDigest } from '../extension/scheduled-watch.js';
+import { SchedulerManager } from '../extension/schedule/scheduler.js';
+import { AgentLoop } from '../extension/agent/loop/agent-loop.js';
+import { formatHistoryExport } from '../extension/history/history-export.js';
+import { createSecretVault } from '../extension/settings/secret-values.js';
+import { watchDigest } from '../extension/schedule/scheduled-watch.js';
 import {
   containsSecretReference,
   createScheduledDispatcher,
@@ -12,7 +12,7 @@ import {
   createScheduledRunPortTracker,
   saveScheduledRunResult,
   scheduledResultFilename,
-} from '../extension/scheduled-runner.js';
+} from '../extension/schedule/scheduled-runner.js';
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 

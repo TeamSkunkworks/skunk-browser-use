@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { CHAT_BOTTOM_THRESHOLD_PX, isNearChatBottom, shouldAutoScrollChat, shouldReleaseChatFocusHold, shouldShowChatJumpButton } from '../extension/chat-scroll.js';
+import { CHAT_BOTTOM_THRESHOLD_PX, isNearChatBottom, shouldAutoScrollChat, shouldReleaseChatFocusHold, shouldShowChatJumpButton } from '../extension/ui/chat-scroll.js';
 import { messages } from '../extension/locales/panel.js';
 
 const source = readFileSync(new URL('../extension/sidepanel.js', import.meta.url), 'utf8');
-const mcpSource = readFileSync(new URL('../extension/sidepanel-mcp.js', import.meta.url), 'utf8');
+const mcpSource = readFileSync(new URL('../extension/mcp/sidepanel-mcp.js', import.meta.url), 'utf8');
 const html = readFileSync(new URL('../extension/sidepanel.html', import.meta.url), 'utf8');
 const css = readFileSync(new URL('../extension/sidepanel.css', import.meta.url), 'utf8');
 
@@ -81,7 +81,7 @@ test('스텝과 완료 결과는 조건부로 이동하고 직접 보낸 새 턴
 });
 
 test('스크롤 위치와 메시지 포커스를 함께 보고 맨 아래로 버튼을 표시한다', () => {
-  assert.match(source, /import \{ isNearChatBottom, shouldAutoScrollChat, shouldReleaseChatFocusHold, shouldShowChatJumpButton \} from '\.\/chat-scroll\.js'/);
+  assert.match(source, /import \{ isNearChatBottom, shouldAutoScrollChat, shouldReleaseChatFocusHold, shouldShowChatJumpButton \} from '\.\/ui\/chat-scroll\.js'/);
   assert.match(source, /chatViewport\.addEventListener\('scroll',/);
   assert.match(source, /chatFollowingBottom = isNearChatBottom\(chatViewport\)/);
   assert.match(source, /messageStream\.contains\(active\)/);

@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { chromium } from 'playwright';
-import { CdpController } from '../extension/agent/cdp-controller.js';
-import { extractAndValidateAction } from '../bridge/agy-client.js';
-import { createSecretVault } from '../extension/secret-values.js';
+import { CdpController } from '../extension/agent/cdp/cdp-controller.js';
+import { extractAndValidateAction } from '../bridge/backends/agy-client.js';
+import { createSecretVault } from '../extension/settings/secret-values.js';
 
 test('form_input replaces multiple selections atomically and reports every selected value', async () => {
   const browser = await chromium.launch({ headless: true });

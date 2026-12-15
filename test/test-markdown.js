@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'assert';
-import { renderMarkdown, parseMarkdown, safeHref } from '../extension/markdown.js';
-import { setLocale } from '../extension/i18n.js';
+import { renderMarkdown, parseMarkdown, safeHref } from '../extension/ui/markdown.js';
+import { setLocale } from '../extension/shared/i18n.js';
 
 const VOID_TAGS = new Set(['br', 'hr']);
 

@@ -1,5 +1,5 @@
-import { controlDisabled, labelHelpersSource, SECRET_INPUT_ATTRIBUTE, secretFieldIdentity } from '../dom-snapshot.js';
-import { createInteractionScope } from '../interaction-scope.js';
+import { controlDisabled, labelHelpersSource, SECRET_INPUT_ATTRIBUTE, secretFieldIdentity } from '../snapshot/dom-snapshot.js';
+import { createInteractionScope } from '../snapshot/interaction-scope.js';
 import { findRefSource, findUncoveredPointSource, frameOffsetSource, highlightSource, hitTestSource, sanitizeRef } from './shared.js';
 export function buildFocusAndSelectScript(ref, append = false, preTypeToken = '') {
   const cleanRef = sanitizeRef(ref);

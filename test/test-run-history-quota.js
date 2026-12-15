@@ -1,8 +1,8 @@
 import { buildReplayScript } from '../extension/agent/replay.js';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { RunHistoryStore, HISTORY_INDEX_KEY, HISTORY_INDEX_VERSION_KEY, HISTORY_INDEX_VERSION, LEGACY_HISTORY_KEY, summarizeThread, threadStorageKey } from '../extension/run-history.js';
-import { bindHistoryLimitInput } from '../extension/history-limit-settings.js';
+import { RunHistoryStore, HISTORY_INDEX_KEY, HISTORY_INDEX_VERSION_KEY, HISTORY_INDEX_VERSION, LEGACY_HISTORY_KEY, summarizeThread, threadStorageKey } from '../extension/history/run-history.js';
+import { bindHistoryLimitInput } from '../extension/history/history-limit-settings.js';
 
 function thread(id, updatedAt) {
   return { id, goal: id, createdAt: updatedAt, updatedAt, turns: [{ goal: id, result: 'x'.repeat(3000), steps: [], outcome: 'done' }] };

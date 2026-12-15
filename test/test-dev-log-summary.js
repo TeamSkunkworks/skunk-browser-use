@@ -6,8 +6,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { summarize, statistics, formatSummary, logFiles, logLines } from '../scripts/summarize-dev-log.js';
-import { REANCHOR_TURN_LIMIT } from '../bridge/agy-session.js';
-import { devLog, flushDevLog, resetDevLog, setDevLogWindowsRawWriterForTests } from '../bridge/dev-log.js';
+import { REANCHOR_TURN_LIMIT } from '../bridge/backends/agy-session.js';
+import { devLog, flushDevLog, resetDevLog, setDevLogWindowsRawWriterForTests } from '../bridge/core/dev-log.js';
 
 const script = fileURLToPath(new URL('../scripts/summarize-dev-log.js', import.meta.url));
 
