@@ -2,7 +2,7 @@ import globals from 'globals';
 import { BRIDGE_SHARED_SOURCES } from './extension/build-constants.js';
 
 const relative = String.raw`^(?:\.\.?/)+`;
-const parentRelative = String.raw`^(?:\.\./)+`;
+const parentRelative = String.raw`^(?:(?:\./)*\.\./)+(?:\./)*`;
 const sharedSources = BRIDGE_SHARED_SOURCES.map((name) => RegExp.escape(name)).join('|');
 const extensionBridge = {
   regex: `${relative}bridge(?:/|$)`,
@@ -71,7 +71,7 @@ export default [
     },
   },
   {
-    files: ['extension/{connection,history,mcp,schedule,settings,ui}/**/*.js'],
+    files: ['extension/{connection,history,locales,mcp,schedule,settings,ui}/**/*.js'],
     rules: restrictImports(extensionBridge, extensionNode, extensionEntrypoints),
   },
   {
