@@ -17,6 +17,7 @@ const WATCH_MIN_INTERVAL_MINUTES = 15;
 const WATCH_MODES = ['notify', 'run'];
 const WATCH_SELECTOR_MAX = 200;
 const WATCH_CONDITION_KINDS = ['lte', 'gte', 'absent'];
+const SUPPORTED_SCHEDULE_TYPES = Object.freeze(['once', 'interval', 'daily', 'weekly', 'monthly', 'watch']);
 const SCHEDULED_RUNS_KEY = 'scheduledRunRecords';
 const SCHEDULED_RUNS_LIMIT = 500;
 const SCHEDULED_RUN_STATUSES = new Set(['dispatching', 'accepted', 'started', 'completed', 'failed', 'stopped', 'interrupted', 'refused']);
@@ -179,6 +180,9 @@ export function watchStateChanged(sched, previous) {
 }
 
 function validateSchedule(sched, previous, now) {
+  if (sched?.enabled && !isSupportedScheduleType(sched.type)) {
+    throw new RangeError('지원하지 않는 예약 유형이라 켜둘 수 없습니다.');
+  }
   if (sched?.type === 'once') {
     const occurrence = onceOccurrence(sched);
     if (!occurrence) throw new RangeError('한 번 예약의 날짜와 시각을 확인해 주세요.');
@@ -394,6 +398,10 @@ function uniqueCommand(command, list) {
   return `${base}-${n}`;
 }
 
+export function isSupportedScheduleType(type) {
+  return SUPPORTED_SCHEDULE_TYPES.includes(type);
+}
+
 export function isExpiredOnceSchedule(schedule, now = new Date()) {
   if (schedule?.type !== 'once') return false;
   const occurrence = onceOccurrence(schedule);
@@ -405,6 +413,7 @@ function importedSchedule(schedule, now) {
   const imported = { ...schedule };
   delete imported.lastRunKey;
   delete imported.lastRunTimestamp;
+  if (!isSupportedScheduleType(imported.type)) imported.enabled = false;
   if (imported.type === 'once' && imported.enabled && isExpiredOnceSchedule(imported, now)) {
     imported.enabled = false;
   }
