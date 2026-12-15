@@ -5,11 +5,12 @@ import { CHAT_BOTTOM_THRESHOLD_PX, isNearChatBottom, shouldAutoScrollChat, shoul
 import { messages } from '../extension/locales/panel.js';
 
 const source = readFileSync(new URL('../extension/sidepanel.js', import.meta.url), 'utf8');
+const mcpSource = readFileSync(new URL('../extension/sidepanel-mcp.js', import.meta.url), 'utf8');
 const html = readFileSync(new URL('../extension/sidepanel.html', import.meta.url), 'utf8');
 const css = readFileSync(new URL('../extension/sidepanel.css', import.meta.url), 'utf8');
 
-function functionBody(name) {
-  const match = source.match(new RegExp(`function ${name}\\([^)]*\\) \\{[\\s\\S]*?\\n\\}`));
+function functionBody(name, fileSource = source, indent = '') {
+  const match = fileSource.match(new RegExp(`function ${name}\\([^)]*\\) \\{[\\s\\S]*?\\n${indent}\\}`));
   assert.ok(match, `${name} missing`);
   return match[0];
 }
@@ -64,7 +65,7 @@ test('스텝과 완료 결과는 조건부로 이동하고 직접 보낸 새 턴
   assert.match(functionBody('handleStepLog'), /scrollChatToBottom\(\);/);
   assert.match(functionBody('renderInThreadDone'), /scrollChatToBottom\(\);/);
   assert.match(functionBody('renderInThreadError'), /scrollChatToBottom\(\);/);
-  assert.match(functionBody('appendMcpNotice'), /scrollChatToBottom\(\);/);
+  assert.match(functionBody('appendMcpNotice', mcpSource, '  '), /scrollChatToBottom\(\);/);
   assert.match(functionBody('appendUserMessage'), /scrollChatToBottom\(forceScroll\);/);
   assert.match(functionBody('createAssistantTurn'), /scrollChatToBottom\(forceScroll\);/);
   assert.match(functionBody('promptUserPlanConfirmation'), /scrollChatToBottom\(true\);/);
