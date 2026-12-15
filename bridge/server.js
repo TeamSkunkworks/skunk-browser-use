@@ -1,34 +1,117 @@
 import http from 'http';
-import fs from 'fs';
-import os from 'os';
 import path from 'path';
 import crypto from 'crypto';
-import { spawnSync } from 'child_process';
 import { WebSocketServer, WebSocket } from 'ws';
 import { fileURLToPath } from 'url';
 import { isAgyLoginFailure } from './agy-client.js';
-import { AgySessionError, cleanupStaleDirs, modelTurnCount, shouldReanchor, REANCHOR_TURN_LIMIT } from './agy-session.js';
-import { agentSupportsImages, closeAgentStatusChecks, createAgentSession, getAgentStatus, invalidateAgentStatus, resolveAgentBackend } from './agent-backends.js';
+import { cleanupStaleDirs, modelTurnCount, shouldReanchor, REANCHOR_TURN_LIMIT } from './agy-session.js';
+import { agentSupportsImages, closeAgentStatusChecks, getAgentStatus, invalidateAgentStatus, resolveAgentBackend } from './agent-backends.js';
 import { PAUSE_ABORT_REASON } from './agent-process.js';
 import { isDevMode, isDevRawMode, devLog, flushDevLog, supportErrorType } from './dev-log.js';
 import { runLocalAction } from './local-actions.js';
 import { IMAGE_ATTACHMENT_SCOPE_MESSAGE, imageAttachmentsAllowed, isWiderScope, normalizeExecScope } from '../extension/agent/exec-scope.js';
 import { publicPageUrl } from '../extension/agent/page-tools.js';
 import { normalizeUserImages } from '../extension/user-images.js';
-import { normalizeUserInstructions } from '../extension/user-instructions.js';
 import { modelScreenFrameFits } from '../extension/agent/screen-capture.js';
 import { pickDefaultModel } from '../extension/model-options.js';
 import { handleMcpRpc, incomingQueryScope, MCP_PROTOCOL_VERSIONS } from './mcp-protocol.js';
 import { MCP_GOAL_ERRORS, mcpGoalActionError, normalizeMcpAllowedHosts } from '../extension/mcp-policy.js';
 import { completeMcpResult, dispatchMcpTool, forgetMcpPanel, forwardMcpProgress, noteMcpPanel } from './mcp-hub.js';
 import { bridgeRevision, bridgeSourceRevision, extensionSourceRevision, MESSAGE_CONTRACT_ID } from './build-identity.js';
+import {
+  AUTH_SUBPROTOCOL,
+  AUTH_TOKEN_PREFIX,
+  DEFAULT_EXTENSION_ID,
+  SHARED_TOKEN,
+  extractHttpToken,
+  extractWsToken,
+  getAllowedExtensionOrigins,
+  getOrCreateSharedToken,
+  isAllowedExtensionOrigin,
+  isAllowedHost,
+  isLoopbackAddress,
+  loadSharedToken,
+  maskToken,
+  restrictTokenFile,
+  tokensMatch,
+} from './auth.js';
+import {
+  SESSION_IDLE_LIMIT_MS,
+  STANDBY_IDLE_LIMIT_MS,
+  abortQueries,
+  armIdleClose,
+  armQueryDeadline,
+  armRunImagesIdle,
+  armStandbySession,
+  askSession,
+  canReuseSession,
+  claimStandbySession,
+  clearIdleClose,
+  closeAllSessions,
+  closeAllStandbySessions,
+  closeRunSession,
+  closeSession,
+  closeStandbySession,
+  enqueueMessage,
+  forgetClientRunImages,
+  forgetRunImages,
+  isolatedSessions,
+  markRunPaused,
+  rememberRunImages,
+  rememberSession,
+  resetSessionFactory,
+  runImagesExpired,
+  runImagesFor,
+  sessionSlot,
+  sessions,
+  setSessionFactory,
+  standbySessions,
+  summarizeTurnMetrics,
+  trackQuery,
+  unmarkRunPaused,
+  untrackQuery,
+} from './session-registry.js';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+export {
+  AUTH_SUBPROTOCOL,
+  AUTH_TOKEN_PREFIX,
+  DEFAULT_EXTENSION_ID,
+  extractHttpToken,
+  extractWsToken,
+  getAllowedExtensionOrigins,
+  getOrCreateSharedToken,
+  isAllowedExtensionOrigin,
+  isAllowedHost,
+  loadSharedToken,
+  maskToken,
+  restrictTokenFile,
+  tokensMatch,
+  SESSION_IDLE_LIMIT_MS,
+  STANDBY_IDLE_LIMIT_MS,
+  armIdleClose,
+  armRunImagesIdle,
+  armStandbySession,
+  askSession,
+  claimStandbySession,
+  closeAllSessions,
+  closeAllStandbySessions,
+  closeRunSession,
+  closeSession,
+  closeStandbySession,
+  forgetClientRunImages,
+  forgetRunImages,
+  rememberRunImages,
+  rememberSession,
+  resetSessionFactory,
+  runImagesFor,
+  sessions,
+  setSessionFactory,
+  standbySessions,
+  summarizeTurnMetrics,
+};
 
 const HOST = process.env.AGY_BRIDGE_HOST || '127.0.0.1';
 const PORT = parseInt(process.env.AGY_BRIDGE_PORT || '8765', 10);
-const TOKEN_FILE = path.join(__dirname, 'secret.token');
 
 function bridgeIdentityFields() {
   return {
@@ -37,219 +120,6 @@ function bridgeIdentityFields() {
     extensionSourceRevision: extensionSourceRevision(),
     messageContract: MESSAGE_CONTRACT_ID,
   };
-}
-
-function runIcacls(args) {
-  const result = spawnSync('icacls', args, { encoding: 'utf8', windowsHide: true });
-  if (result.error || result.status !== 0) {
-    throw new Error((result.stderr || result.stdout || result.error?.message || 'icacls failed').trim());
-  }
-  return result.stdout || '';
-}
-
-function parseIcaclsEntries(stdout, file) {
-  const entries = [];
-  const fileKey = file.toLowerCase();
-  const quotedKey = `"${file}"`.toLowerCase();
-  for (const line of stdout.split(/\r?\n/)) {
-    let text = line.trim();
-    if (!text) continue;
-    const lower = text.toLowerCase();
-    if (lower.startsWith(quotedKey)) text = text.slice(quotedKey.length).trim();
-    else if (lower.startsWith(fileKey)) text = text.slice(file.length).trim();
-    const match = text.match(/^(.*):((?:\([^)]+\))+)$/);
-    if (!match) continue;
-    entries.push({
-      principal: match[1].trim(),
-      inherited: match[2].includes('(I)'),
-    });
-  }
-  return entries;
-}
-
-function principalTail(principal) {
-  const parts = principal.split('\\');
-  return parts[parts.length - 1];
-}
-
-function principalsMatch(left, right) {
-  return left.localeCompare(right, undefined, { sensitivity: 'accent' }) === 0;
-}
-
-function isSystemPrincipal(principal) {
-  return principalsMatch(principalTail(principal), 'SYSTEM') || principalsMatch(principal, 'S-1-5-18');
-}
-
-function isCurrentUserPrincipal(principal, username, whoamiName) {
-  if (whoamiName && principalsMatch(principal, whoamiName)) return true;
-  return principalsMatch(principalTail(principal), username);
-}
-
-function isAllowedTokenPrincipal(principal, username, whoamiName) {
-  return isSystemPrincipal(principal) || isCurrentUserPrincipal(principal, username, whoamiName);
-}
-
-function currentWindowsUser() {
-  const username = os.userInfo().username;
-  const result = spawnSync('whoami', [], { encoding: 'utf8', windowsHide: true });
-  const whoamiName = result.status === 0 ? (result.stdout || '').trim() : '';
-  return { username, whoamiName };
-}
-
-function windowsTokenAclIsRestricted(file, username, whoamiName) {
-  const entries = parseIcaclsEntries(runIcacls([file]), file);
-  if (entries.length === 0) return false;
-  if (entries.some((entry) => entry.inherited)) return false;
-  if (entries.some((entry) => !isAllowedTokenPrincipal(entry.principal, username, whoamiName))) return false;
-  if (!entries.some((entry) => isCurrentUserPrincipal(entry.principal, username, whoamiName))) return false;
-  if (!entries.some((entry) => isSystemPrincipal(entry.principal))) return false;
-  return true;
-}
-
-function restrictWindowsTokenFile(file) {
-  const { username, whoamiName } = currentWindowsUser();
-  const grantUser = whoamiName || username;
-  runIcacls([file, '/inheritance:r']);
-  const extras = [...new Set(
-    parseIcaclsEntries(runIcacls([file]), file)
-      .map((entry) => entry.principal)
-      .filter((principal) => !isAllowedTokenPrincipal(principal, username, whoamiName)),
-  )];
-  if (extras.length > 0) {
-    runIcacls([file, ...extras.flatMap((principal) => ['/remove', principal])]);
-  }
-  runIcacls([file, '/grant:r', `${grantUser}:F`, '/grant:r', 'SYSTEM:F']);
-  if (!windowsTokenAclIsRestricted(file, username, whoamiName)) {
-    throw new Error('token file ACL still grants another principal');
-  }
-  return true;
-}
-
-export function loadSharedToken(file, options = {}) {
-  const restrict = options.restrict || restrictTokenFile;
-  try {
-    if (fs.existsSync(file)) {
-      const saved = fs.readFileSync(file, 'utf8').trim();
-      if (saved.length >= 16) {
-        let secured = false;
-        try {
-          secured = restrict(file) === true;
-        } catch {
-          secured = false;
-        }
-        if (!secured) {
-          console.warn('Could not secure bridge/secret.token. Recovery: remove extra ACEs or delete the file and restart.');
-          return 'agy-' + crypto.randomBytes(24).toString('hex');
-        }
-        return saved;
-      }
-    }
-  } catch (err) {
-    console.warn('Could not read saved secret.token file:', err.message);
-  }
-
-  const token = 'agy-' + crypto.randomBytes(24).toString('hex');
-  try {
-    fs.writeFileSync(file, token, { encoding: 'utf8', mode: 0o600 });
-  } catch (err) {
-    console.warn('Could not persist secret.token file:', err.message);
-    return token;
-  }
-  let secured = false;
-  try {
-    secured = restrict(file) === true;
-  } catch {
-    secured = false;
-  }
-  if (!secured) {
-    try {
-      if (fs.readFileSync(file, 'utf8') === token) fs.unlinkSync(file);
-    } catch {
-    }
-    console.warn('Could not secure bridge/secret.token. Recovery: remove extra ACEs or delete the file and restart.');
-    return 'agy-' + crypto.randomBytes(24).toString('hex');
-  }
-  return token;
-}
-
-export function getOrCreateSharedToken() {
-  if (process.env.AGY_BRIDGE_TOKEN) {
-    return process.env.AGY_BRIDGE_TOKEN.trim();
-  }
-  return loadSharedToken(TOKEN_FILE);
-}
-
-export function restrictTokenFile(file) {
-  try {
-    if (process.platform !== 'win32') {
-      if ((fs.statSync(file).mode & 0o077) !== 0) fs.chmodSync(file, 0o600);
-      return (fs.statSync(file).mode & 0o077) === 0;
-    }
-    return restrictWindowsTokenFile(file);
-  } catch (err) {
-    console.warn('Could not restrict secret.token permissions:', err.message);
-    return false;
-  }
-}
-
-const SHARED_TOKEN = getOrCreateSharedToken();
-
-export const DEFAULT_EXTENSION_ID = 'nefibgmnajbbgfafiohbgiekcdfocaci';
-export const AUTH_SUBPROTOCOL = 'agy-bridge';
-export const AUTH_TOKEN_PREFIX = 'agy-auth.';
-
-export function getAllowedExtensionOrigins() {
-  const configured = (process.env.AGY_EXTENSION_ID || '')
-    .split(',')
-    .map((id) => id.trim())
-    .filter(Boolean);
-  const ids = configured.length ? configured : [DEFAULT_EXTENSION_ID];
-  return ids.map((id) => `chrome-extension://${id}`);
-}
-
-export function isAllowedExtensionOrigin(origin) {
-  if (!origin) return false;
-  return getAllowedExtensionOrigins().includes(origin);
-}
-
-export function tokensMatch(provided, expected = SHARED_TOKEN) {
-  if (typeof provided !== 'string' || typeof expected !== 'string' || !provided) return false;
-  const a = crypto.createHash('sha256').update(provided).digest();
-  const b = crypto.createHash('sha256').update(expected).digest();
-  return crypto.timingSafeEqual(a, b);
-}
-
-export function maskToken(token) {
-  if (!token) return '(none)';
-  return `${String(token).slice(0, 4)}${'*'.repeat(8)}`;
-}
-
-export function extractWsToken(req) {
-  const header = req.headers['x-bridge-token'];
-  if (typeof header === 'string' && header) return header;
-  const protocols = String(req.headers['sec-websocket-protocol'] || '')
-    .split(',')
-    .map((p) => p.trim());
-  for (const proto of protocols) {
-    if (proto.startsWith(AUTH_TOKEN_PREFIX)) {
-      return Buffer.from(proto.slice(AUTH_TOKEN_PREFIX.length), 'base64url').toString('utf8');
-    }
-  }
-  return '';
-}
-
-export function isAllowedHost(hostHeader, port) {
-  if (typeof hostHeader !== 'string' || !hostHeader) return false;
-  const host = hostHeader.toLowerCase();
-  return ['127.0.0.1', 'localhost', '[::1]'].some((name) => host === `${name}:${port}`);
-}
-
-export function extractHttpToken(req) {
-  const header = req.headers['x-bridge-token'];
-  if (typeof header === 'string' && header) return header;
-  const auth = req.headers.authorization;
-  if (typeof auth === 'string' && /^Bearer\s+/i.test(auth)) return auth.replace(/^Bearer\s+/i, '');
-  return '';
 }
 
 const clientRuns = new WeakMap();
@@ -277,37 +147,6 @@ function goalRestriction(ws, msg) {
 function validateGoalAction(action, restriction, currentUrl) {
   const reason = mcpGoalActionError(action, { allowedHosts: restriction.allowedHosts, currentUrl });
   if (reason) throw new Error(MCP_GOAL_ERRORS[reason]);
-}
-
-const pausedRuns = new WeakMap();
-
-function runIsPaused(ws, runId) {
-  return Boolean(pausedRuns.get(ws)?.has(runId || ''));
-}
-
-function markRunPaused(ws, runId) {
-  let runs = pausedRuns.get(ws);
-  if (!runs) {
-    runs = new Set();
-    pausedRuns.set(ws, runs);
-  }
-  const key = runId || '';
-  runs.add(key);
-  clearIdleClose(ws, sessions);
-  clearIdleClose(ws, isolatedSessions);
-  if (key) clearRunImagesIdle(ws, key);
-}
-
-function unmarkRunPaused(ws, runId) {
-  const runs = pausedRuns.get(ws);
-  if (!runs) return;
-  if (runId) runs.delete(runId);
-  else runs.clear();
-  if (runs.size === 0) pausedRuns.delete(ws);
-}
-
-function isClientPaused(ws) {
-  return Boolean(pausedRuns.get(ws)?.size);
 }
 
 function registerClientRun(ws, runId, scope, backend) {
@@ -470,10 +309,8 @@ async function handleMcpHttp(req, res) {
   mcpJson(res, 200, response);
 }
 
-
 const server = http.createServer((req, res) => {
-  const remoteAddr = req.socket.remoteAddress;
-  if (remoteAddr !== '127.0.0.1' && remoteAddr !== '::1' && remoteAddr !== '::ffff:127.0.0.1') {
+  if (!isLoopbackAddress(req.socket.remoteAddress)) {
     res.writeHead(403, { 'Content-Type': 'text/plain' });
     return res.end('Forbidden: Only 127.0.0.1 allowed');
   }
@@ -557,17 +394,6 @@ export const wss = new WebSocketServer({
   handleProtocols: (protocols) => (protocols.has(AUTH_SUBPROTOCOL) ? AUTH_SUBPROTOCOL : false),
 });
 
-const messageQueues = new WeakMap();
-
-function enqueueMessage(ws, handler) {
-  const prevPromise = messageQueues.get(ws) || Promise.resolve();
-  const nextPromise = prevPromise
-    .then(() => handler())
-    .catch((err) => console.error('[Bridge] message queue error:', err));
-  messageQueues.set(ws, nextPromise);
-  return nextPromise;
-}
-
 function guardMessageHandler(handler) {
   return (raw) => {
     try {
@@ -576,328 +402,6 @@ function guardMessageHandler(handler) {
       console.error('[Bridge] Unexpected error while handling a message:', err);
     }
   };
-}
-
-const activeQueries = new Map();
-
-function trackQuery(ws, ctrl) {
-  let ctrls = activeQueries.get(ws);
-  if (!ctrls) {
-    ctrls = new Set();
-    activeQueries.set(ws, ctrls);
-  }
-  ctrls.add(ctrl);
-}
-
-function untrackQuery(ws, ctrl) {
-  if (ctrl?.deadlineTimer) {
-    clearTimeout(ctrl.deadlineTimer);
-    ctrl.deadlineTimer = null;
-  }
-  const ctrls = activeQueries.get(ws);
-  if (!ctrls) return;
-  ctrls.delete(ctrl);
-  if (ctrls.size === 0) activeQueries.delete(ws);
-}
-
-function abortQueries(ws, { queryId = '', runId = '', reason = undefined } = {}) {
-  const ctrls = activeQueries.get(ws);
-  if (!ctrls) return;
-  for (const ctrl of [...ctrls]) {
-    if (queryId && ctrl.queryId !== queryId) continue;
-    if (runId && ctrl.runId !== runId) continue;
-    ctrls.delete(ctrl);
-    if (ctrl.deadlineTimer) {
-      clearTimeout(ctrl.deadlineTimer);
-      ctrl.deadlineTimer = null;
-    }
-    try { ctrl.abort(reason); } catch (err) {
-      console.warn('[Bridge] Failed to abort query:', err.message);
-    }
-  }
-  if (ctrls.size === 0) activeQueries.delete(ws);
-}
-
-function armQueryDeadline(ctrl, deadlineAt) {
-  const deadline = Number(deadlineAt);
-  if (!Number.isFinite(deadline) || deadline <= 0) return;
-  ctrl.runDeadlineAt = deadline;
-  const delay = deadline - Date.now();
-  if (delay <= 0) {
-    try { ctrl.abort(); } catch {}
-    return;
-  }
-  if (delay > 2147483647) return;
-  ctrl.deadlineTimer = setTimeout(() => {
-    ctrl.deadlineTimer = null;
-    try { ctrl.abort(); } catch {}
-  }, delay);
-  ctrl.deadlineTimer.unref?.();
-}
-export const sessions = new Map();
-const isolatedSessions = new Map();
-export const STANDBY_IDLE_LIMIT_MS = 60000;
-export const standbySessions = new Map();
-const standbyTimers = new Map();
-const standbyMetrics = { claimed: 0, unused: 0 };
-
-function recordStandbyOutcome(outcome) {
-  standbyMetrics[outcome] += 1;
-  const total = standbyMetrics.claimed + standbyMetrics.unused;
-  console.log(`[Bridge] Standby: claimed=${standbyMetrics.claimed} (${(100 * standbyMetrics.claimed / total).toFixed(1)}%), unused=${standbyMetrics.unused} (${(100 * standbyMetrics.unused / total).toFixed(1)}%), pending=${standbySessions.size}`);
-}
-
-function refreshStandbyTimer(ws) {
-  clearStandbyTimer(ws);
-  const timer = setTimeout(() => {
-    closeStandbySession(ws).catch(() => {});
-  }, STANDBY_IDLE_LIMIT_MS);
-  timer.unref();
-  standbyTimers.set(ws, timer);
-}
-
-function clearStandbyTimer(ws) {
-  const timer = standbyTimers.get(ws);
-  if (!timer) return;
-  clearTimeout(timer);
-  standbyTimers.delete(ws);
-}
-
-export async function closeStandbySession(ws, { rethrow = false } = {}) {
-  clearStandbyTimer(ws);
-  const standby = standbySessions.get(ws);
-  if (!standby) return;
-  standbySessions.delete(ws);
-  recordStandbyOutcome('unused');
-  try {
-    await standby.close();
-  } catch (err) {
-    console.warn('[Bridge] Failed to close standby session:', err.message);
-    if (rethrow) throw err;
-  }
-}
-
-export async function closeAllStandbySessions({ rethrow = false } = {}) {
-  const allWs = [...new Set([...standbySessions.keys(), ...standbyTimers.keys()])];
-  const results = await Promise.allSettled(allWs.map((ws) => closeStandbySession(ws, { rethrow })));
-  if (rethrow) {
-    const failed = results.find((result) => result.status === 'rejected');
-    if (failed) throw failed.reason;
-  }
-}
-
-function isLiveSession(session) {
-  return typeof session.isLive === 'function'
-    ? session.isLive()
-    : !session.dead && Boolean(session.proc) && session.proc.exitCode == null && !session.proc.killed;
-}
-
-function canReuseSession(ws, session, msg) {
-  if (!msg?.conversationId || session.conversationId !== msg.conversationId) return false;
-  if (!isLiveSession(session) || (session.backend || 'agy') !== resolveAgentBackend(msg.backend)) return false;
-  const defaultEffort = session.backend && session.backend !== 'agy' ? undefined : 'low';
-  return session.scope === normalizeExecScope(msg.scope)
-    && (session.model || '') === (msg.model || '')
-    && (session.effort || defaultEffort) === (msg.effort || defaultEffort)
-    && normalizeUserInstructions(session.userInstructions) === normalizeUserInstructions(msg?.userInstructions)
-    && !session.viewsImages
-    && runImagesFor(ws, msg.runId).length === 0
-    && !msg.screenToModel;
-}
-
-export function armStandbySession(ws, options) {
-  if (resolveAgentBackend(options?.backend) !== 'agy') {
-    closeStandbySession(ws).catch(() => {});
-    return null;
-  }
-  const existing = standbySessions.get(ws);
-  if (existing && isLiveSession(existing)) {
-    const scope = normalizeExecScope(options?.scope);
-    const model = options?.model || '';
-    const effort = options?.effort || 'low';
-    const matches = existing.scope === scope
-      && existing.conversationId === (options?.conversationId || '')
-      && (!existing.model || existing.model === model)
-      && (!existing.effort || existing.effort === effort)
-      && (!existing.runId || !options?.runId || existing.runId === options.runId)
-      && Boolean(existing.screenToModel) === Boolean(options?.screenToModel);
-    if (matches) {
-      existing.userInstructions = normalizeUserInstructions(options?.userInstructions);
-      if (options?.runId) existing.runId = options.runId;
-      if (options?.goal) existing.goal = options.goal;
-      if (options?.threadContext) existing.threadContext = options.threadContext;
-      if (options?.reanchored) existing.reanchored = true;
-      refreshStandbyTimer(ws);
-      return existing;
-    }
-  }
-
-  closeStandbySession(ws).catch(() => {});
-
-  const standby = createSession({
-    backend: 'agy',
-    model: options?.model,
-    effort: options?.effort,
-    scope: options?.scope,
-    goal: options?.goal || '',
-    threadContext: options?.threadContext || [],
-    runId: options?.runId || '',
-    conversationId: options?.conversationId || '',
-    attachments: options?.runId ? runImagesFor(ws, options.runId) : [],
-    screenToModel: Boolean(options?.screenToModel),
-    userInstructions: options?.userInstructions,
-  }, {
-    reanchored: Boolean(options?.reanchored),
-  });
-
-  standbySessions.set(ws, standby);
-  refreshStandbyTimer(ws);
-
-  standby.start().catch((err) => {
-    console.warn('[Bridge] Standby session startup failed:', err.message);
-    if (standbySessions.get(ws) === standby) closeStandbySession(ws).catch(() => {});
-  });
-  return standby;
-}
-
-export function claimStandbySession(ws, msg, opts) {
-  if (resolveAgentBackend(msg?.backend) !== 'agy') return null;
-  const standby = standbySessions.get(ws);
-  if (!standby) return null;
-  if ((standby.conversationId || '') !== (msg?.conversationId || '')) return null;
-
-  clearStandbyTimer(ws);
-  standbySessions.delete(ws);
-
-  const scope = normalizeExecScope(msg?.scope);
-  const model = msg?.model || '';
-  const effort = msg?.effort || 'low';
-
-  const matchesScope = standby.scope === scope;
-  const matchesModel = !standby.model || standby.model === model;
-  const matchesEffort = !standby.effort || standby.effort === effort;
-  const matchesRun = !standby.runId || !msg?.runId || standby.runId === msg.runId;
-  const isAlive = isLiveSession(standby);
-  const wantsScreen = imageAttachmentsAllowed(scope) && Boolean(msg?.screenToModel);
-  const wantsViewer = imageAttachmentsAllowed(scope) && (runImagesFor(ws, msg?.runId).length > 0 || wantsScreen);
-  const matchesViewer = Boolean(standby.viewsImages) === wantsViewer;
-  const matchesScreen = Boolean(standby.screenToModel) === wantsScreen;
-
-  if (!matchesScope || !matchesModel || !matchesEffort || !matchesRun || !isAlive || !matchesViewer || !matchesScreen) {
-    recordStandbyOutcome('unused');
-    standby.close().catch(() => {});
-    return null;
-  }
-
-  if (msg?.runId) {
-    standby.runId = msg.runId;
-    standby.attachments = runImagesFor(ws, msg.runId);
-    if (standby.attachments.length > 0 && typeof standby.writeAttachments === 'function') {
-      standby.writeAttachments();
-    }
-  }
-  if (msg?.goal) standby.goal = msg.goal;
-  if (msg?.threadContext) standby.threadContext = msg.threadContext;
-  if (opts?.reanchored) standby.reanchored = true;
-  if (msg?.conversationId) standby.conversationId = msg.conversationId;
-  standby.userInstructions = normalizeUserInstructions(msg?.userInstructions);
-
-  recordStandbyOutcome('claimed');
-  return standby;
-}
-
-export const SESSION_IDLE_LIMIT_MS = 300000;
-const idleCloseTimers = new Map();
-const isolatedIdleCloseTimers = new Map();
-
-function sessionSlot(ws, msg) {
-  const active = sessions.get(ws);
-  if (msg?.conversationId) {
-    if (active && !active.conversationId) {
-      clearIdleClose(ws);
-      sessions.delete(ws);
-      isolatedSessions.set(ws, active);
-      armIdleClose(ws, SESSION_IDLE_LIMIT_MS, isolatedSessions);
-    }
-    return sessions;
-  }
-  return active?.conversationId || isolatedSessions.has(ws) ? isolatedSessions : sessions;
-}
-
-function timerStore(slot) {
-  return slot === isolatedSessions ? isolatedIdleCloseTimers : idleCloseTimers;
-}
-
-function clearIdleClose(ws, slot = sessions) {
-  const timers = timerStore(slot);
-  const timer = timers.get(ws);
-  if (!timer) return;
-  clearTimeout(timer);
-  timers.delete(ws);
-}
-
-export function armIdleClose(ws, limitMs = SESSION_IDLE_LIMIT_MS, slot = sessions) {
-  clearIdleClose(ws, slot);
-  if (isClientPaused(ws)) return;
-  const timers = timerStore(slot);
-  const timer = setTimeout(() => {
-    timers.delete(ws);
-    enqueueMessage(ws, () => closeSession(ws, slot, Boolean(slot.get(ws)?.conversationId)));
-  }, limitMs);
-  timer.unref();
-  timers.set(ws, timer);
-}
-
-export function rememberSession(ws, session, slot = sessions) {
-  slot.set(ws, session);
-  return session;
-}
-
-export async function closeSession(ws, slot = sessions, closeStandby = slot === sessions, { rethrow = false } = {}) {
-  clearIdleClose(ws, slot);
-  let firstError = null;
-  if (closeStandby) {
-    try {
-      await closeStandbySession(ws, { rethrow });
-    } catch (err) {
-      firstError = err;
-    }
-  }
-  const session = slot.get(ws);
-  if (session) {
-    slot.delete(ws);
-    try {
-      await session.close();
-    } catch (err) {
-      console.warn('[Bridge] Failed to close session:', err.message);
-      if (rethrow && !firstError) firstError = err;
-    }
-  }
-  if (rethrow && firstError) throw firstError;
-}
-
-export async function closeRunSession(ws, runId) {
-  const standby = standbySessions.get(ws);
-  if (standby && standby.runId === runId) {
-    await closeStandbySession(ws);
-  }
-  for (const slot of [sessions, isolatedSessions]) {
-    const session = slot.get(ws);
-    if (session?.runId === runId && !session.conversationId) await closeSession(ws, slot, false);
-  }
-}
-
-export async function closeAllSessions({ rethrow = false } = {}) {
-  for (const ws of [...activeQueries.keys()]) abortQueries(ws);
-  const results = await Promise.allSettled([
-    closeAllStandbySessions({ rethrow }),
-    ...[...sessions.keys()].map((ws) => closeSession(ws, sessions, true, { rethrow })),
-    ...[...isolatedSessions.keys()].map((ws) => closeSession(ws, isolatedSessions, false, { rethrow })),
-  ]);
-  if (rethrow) {
-    const failed = results.find((result) => result.status === 'rejected');
-    if (failed) throw failed.reason;
-  }
 }
 
 export function shutdownBridge() {
@@ -938,257 +442,8 @@ export function installBridgeShutdown() {
 
 installBridgeShutdown();
 
-const runImages = new WeakMap();
-const runImageIdleTimers = new WeakMap();
-
-function runScopedMap(storage, ws, create = false) {
-  if (!ws || (typeof ws !== 'object' && typeof ws !== 'function')) return null;
-  let entries = storage.get(ws);
-  if (!entries && create) {
-    entries = new Map();
-    storage.set(ws, entries);
-  }
-  return entries || null;
-}
-
-function clearRunImagesIdle(ws, runId) {
-  const timers = runScopedMap(runImageIdleTimers, ws);
-  const timer = timers?.get(runId);
-  if (!timer) return;
-  clearTimeout(timer);
-  timers.delete(runId);
-  if (timers.size === 0) runImageIdleTimers.delete(ws);
-}
-
-export function rememberRunImages(ws, runId, images) {
-  if (!runId?.trim?.() || !ws) return;
-  clearRunImagesIdle(ws, runId);
-  if (images.length > 0) {
-    runScopedMap(runImages, ws, true).set(runId, { images, expired: false });
-  }
-}
-
-export function armRunImagesIdle(ws, runId, limitMs = SESSION_IDLE_LIMIT_MS) {
-  clearRunImagesIdle(ws, runId);
-  const entry = runScopedMap(runImages, ws)?.get(runId);
-  if (!entry?.images.length || runIsPaused(ws, runId)) return;
-  const timers = runScopedMap(runImageIdleTimers, ws, true);
-  const timer = setTimeout(() => {
-    if (timers.get(runId) !== timer) return;
-    timers.delete(runId);
-    if (timers.size === 0) runImageIdleTimers.delete(ws);
-    const current = runScopedMap(runImages, ws)?.get(runId);
-    if (!current) return;
-    console.log(`[Bridge] Dropped images of run ${runId} after ${limitMs}ms idle`);
-    current.images = [];
-    current.expired = true;
-  }, limitMs);
-  timer.unref();
-  timers.set(runId, timer);
-}
-
-export function runImagesFor(ws, runId) {
-  return runScopedMap(runImages, ws)?.get(runId)?.images || [];
-}
-
-function runImagesExpired(ws, runId) {
-  return runScopedMap(runImages, ws)?.get(runId)?.expired === true;
-}
-
-export function forgetRunImages(ws, runId) {
-  clearRunImagesIdle(ws, runId);
-  const entries = runScopedMap(runImages, ws);
-  entries?.delete(runId);
-  if (entries?.size === 0) runImages.delete(ws);
-}
-
-export function forgetClientRunImages(ws) {
-  const entries = runScopedMap(runImages, ws);
-  if (!entries) return;
-  for (const runId of entries.keys()) clearRunImagesIdle(ws, runId);
-  runImages.delete(ws);
-  runImageIdleTimers.delete(ws);
-}
-
-const defaultSessionFactory = (msg, opts) => createAgentSession(resolveAgentBackend(msg.backend), {
-  model: msg.model,
-  effort: msg.effort,
-  goal: msg.goal,
-  threadContext: msg.threadContext,
-  runId: msg.runId,
-  conversationId: msg.conversationId,
-  scope: msg.scope,
-  mcpAllowedHosts: msg.mcpAllowedHosts,
-  screenToModel: Boolean(msg.screenToModel),
-  userInstructions: msg.userInstructions,
-  attachments: msg.attachments || [],
-  revived: Boolean(opts?.revived),
-  reanchored: Boolean(opts?.reanchored),
-});
-
-let sessionFactory = defaultSessionFactory;
-
-export function setSessionFactory(factory) {
-  sessionFactory = factory;
-}
-
-export function resetSessionFactory() {
-  sessionFactory = defaultSessionFactory;
-}
-
-function createSession(msg, opts) {
-  return sessionFactory(msg, opts);
-}
-
-async function askSessionAttempts(ws, msg, signal, totals) {
-  const backend = resolveAgentBackend(msg.backend);
-  const slot = sessionSlot(ws, msg);
-  let revives = 0;
-  while (true) {
-    let session = slot.get(ws);
-    const sessionStartedAt = Date.now();
-    let started = null;
-    let fromStandby = false;
-    const continues = Boolean(session) && (session.backend || 'agy') === backend
-      && session.mcpAllowedHosts === msg.mcpAllowedHosts
-      && (session.runId === msg.runId || (!msg.mcpAllowedHosts && canReuseSession(ws, session, msg)));
-    if (!continues) {
-      const standby = revives === 0 && !msg.mcpAllowedHosts ? claimStandbySession(ws, msg) : null;
-      if (session) {
-        await session.close().catch((err) => console.warn('[Bridge] Failed to close session:', err.message));
-        slot.delete(ws);
-      }
-      if (standby) {
-        session = standby;
-        rememberSession(ws, session, slot);
-        started = session;
-        fromStandby = true;
-      } else {
-        session = createSession({ ...msg, attachments: runImagesFor(ws, msg.runId) }, { revived: revives > 0 });
-        await session.start();
-        rememberSession(ws, session, slot);
-        started = session;
-        totals.sessionMs += Date.now() - sessionStartedAt;
-      }
-    } else if (shouldReanchor(session, msg)) {
-      const reason = modelTurnCount(session) >= REANCHOR_TURN_LIMIT ? 'turns' : 'url';
-      console.log(`[Bridge] Re-anchoring ${backend} session (${reason})`);
-      const reanchored = session.runId === msg.runId;
-      const standby = msg.mcpAllowedHosts ? null : claimStandbySession(ws, msg, { reanchored });
-      if (session) {
-        await session.close().catch((err) => console.warn('[Bridge] Failed to close session:', err.message));
-        slot.delete(ws);
-      }
-      if (standby) {
-        session = standby;
-        rememberSession(ws, session, slot);
-        started = session;
-        fromStandby = true;
-      } else {
-        session = createSession({ ...msg, attachments: runImagesFor(ws, msg.runId) }, { reanchored });
-        await session.start();
-        rememberSession(ws, session, slot);
-        started = session;
-        totals.sessionMs += Date.now() - sessionStartedAt;
-      }
-    } else if (session.runId !== msg.runId) {
-      session.beginRun(msg);
-    }
-    const startupWaitMs = () => fromStandby
-      ? (started?.initAt ? Math.max(0, started.initAt - sessionStartedAt) : 0)
-      : (started?.initWaitMs || 0);
-    try {
-      attachDiscardedUsageHandler(ws, session);
-      const carried = { usage: totals.usage, modelMs: totals.modelMs, reportedTokens: totals.reportedTokens };
-      const result = await session.ask(msg, signal, { sessionMs: () => totals.sessionMs + startupWaitMs(), carried, revives });
-      return { ...result, timings: { sessionMs: totals.sessionMs + startupWaitMs(), ...result.timings } };
-    } catch (err) {
-      totals.sessionMs += startupWaitMs() + (err.startupMs || 0);
-      totals.usage = err.usage || null;
-      totals.reportedTokens = err.reportedTokens || 0;
-      totals.modelMs = err.modelMs || 0;
-      const recoverable = !err.budgetExhausted && err instanceof AgySessionError && err.code === 'AGY_SESSION_ENDED';
-      const paused = Boolean(signal?.aborted && signal.reason === PAUSE_ABORT_REASON);
-      if ((paused || err?.code === 'AGENT_PREVIOUS_PROCESS_PENDING') && session && !session.dead) {
-        throw err;
-      }
-      if (signal?.aborted || !recoverable) {
-        await closeSession(ws, slot, Boolean(msg.conversationId));
-        throw err;
-      }
-      revives += 1;
-      await closeSession(ws, slot, Boolean(msg.conversationId));
-      if (revives > 2) throw err;
-      console.log(`[Bridge] Reviving ${backend} session (${revives}/2): ${err?.message || 'session error'}`);
-    }
-  }
-}
-
-function attachDiscardedUsageHandler(ws, session) {
-  if (!session || session.onDiscardedUsage) return;
-  session.onDiscardedUsage = (lateUsage, lateRunId, lateStep, lateQueryId) => {
-    const targetRunId = lateRunId || session.runId || '';
-    const targetStep = Number.isInteger(lateStep) && lateStep > 0 ? lateStep : null;
-    const targetQueryId = typeof lateQueryId === 'string' && lateQueryId ? lateQueryId : null;
-    console.log(summarizeTurnMetrics(targetStep, lateUsage, { queueMs: 0, sessionMs: 0, modelMs: 0 }));
-    devLog('late usage recorded', '', {
-      kind: 'usage.late',
-      runId: targetRunId,
-      step: targetStep,
-      queryId: targetQueryId,
-      usage: lateUsage,
-      toConsole: false,
-    });
-    if (ws && ws.readyState === WebSocket.OPEN && typeof ws.send === 'function') {
-      ws.send(JSON.stringify({
-        type: 'late_usage',
-        runId: targetRunId,
-        step: targetStep,
-        queryId: targetQueryId,
-        usage: lateUsage,
-      }));
-    }
-  };
-}
-
-export async function askSession(ws, msg, signal) {
-  const totals = { usage: null, modelMs: 0, sessionMs: 0, reportedTokens: 0 };
-  try {
-    return await askSessionAttempts(ws, msg, signal, totals);
-  } catch (err) {
-    err.usage = totals.usage;
-    err.timings = { sessionMs: totals.sessionMs, modelMs: totals.modelMs };
-    throw err;
-  }
-}
-
-function formatBridgeMs(ms) {
-  return ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${ms}ms`;
-}
-
-export function summarizeTurnMetrics(step, usage, timings) {
-  const t = timings || {};
-  const parts = [
-    `queue ${formatBridgeMs(t.queueMs || 0)}`,
-    `session ${formatBridgeMs(t.sessionMs || 0)}`,
-    `model ${formatBridgeMs(t.modelMs || 0)}`,
-  ];
-  if (usage) {
-    const input = Number.isFinite(usage.inputTokens) ? ` in ${usage.inputTokens}` : '';
-    const cache = Number.isFinite(usage.cacheReadTokens) ? ` (cache ${usage.cacheReadTokens})` : '';
-    const output = Number.isFinite(usage.outputTokens) ? ` out ${usage.outputTokens}` : '';
-    const thinking = Number.isFinite(usage.thinkingTokens) ? ` think ${usage.thinkingTokens}` : '';
-    const total = Number.isFinite(usage.totalTokens) ? ` total ${usage.totalTokens}` : '';
-    parts.push(`tokens${input}${cache}${output}${thinking}${total}`);
-  } else {
-    parts.push('tokens n/a');
-  }
-  return `[Bridge] Step ${step}: ${parts.join(' · ')}`;
-}
-
 server.on('upgrade', (req, socket, head) => {
-  const remoteAddr = socket.remoteAddress;
-  if (remoteAddr !== '127.0.0.1' && remoteAddr !== '::1' && remoteAddr !== '::ffff:127.0.0.1') {
+  if (!isLoopbackAddress(socket.remoteAddress)) {
     socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
     socket.destroy();
     return;
