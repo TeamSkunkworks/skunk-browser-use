@@ -16,7 +16,7 @@ function loopWith(options = {}) {
 }
 
 function enforce(loop, url, action, targetElement = null) {
-  return loop.enforceRiskyAction(snapshotAt(url), action, targetElement);
+  return loop.actionGuard.enforceRiskyAction(snapshotAt(url), action, targetElement);
 }
 
 test('resolveConfirmRiskyActions defaults to on unless the stored value is explicitly false', () => {

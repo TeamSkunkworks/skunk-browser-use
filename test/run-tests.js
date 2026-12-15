@@ -17919,8 +17919,8 @@ async function testRunTimeoutBlocksLateBrowserRequests() {
       }
       assert.deepEqual(requests, [], phase);
       assert.equal(loop.targetTabId, tab.id, phase);
-      assert.equal(loop.openedTabIds.has(spawned.id), false, phase);
-      assert.equal(loop.knownTabIds.has(spawned.id), false, phase);
+      assert.equal(loop.tabs.openedTabIds.has(spawned.id), false, phase);
+      assert.equal(loop.tabs.knownTabIds.has(spawned.id), false, phase);
     }
   } finally {
     globalThis.chrome = previousChrome;
@@ -19345,31 +19345,31 @@ async function testAgentTabGroupReusesWindowGroup() {
 
   try {
     const first = new AgentLoop({});
-    assert.strictEqual(await first.ensureAgentTabGroup(1), 100);
+    assert.strictEqual(await first.tabs.ensureAgentTabGroup(1), 100);
     assert.deepStrictEqual(
       groups.map(({ id, windowId, title, color }) => ({ id, windowId, title, color })),
       [{ id: 100, windowId: 7, title: 'agy-browser-use', color: 'purple' }],
     );
 
     const second = new AgentLoop({});
-    assert.strictEqual(await second.ensureAgentTabGroup(2), 100, 'A new run in the same window reuses the window group');
+    assert.strictEqual(await second.tabs.ensureAgentTabGroup(2), 100, 'A new run in the same window reuses the window group');
     assert.strictEqual(groups.length, 1, 'No second agy-browser-use group is created for the same window');
     assert.deepStrictEqual(groupCalls.at(-1), { tabIds: [2], groupId: 100 });
 
     const otherWindow = new AgentLoop({});
-    assert.strictEqual(await otherWindow.ensureAgentTabGroup(3), 101, 'Each window gets its own group');
+    assert.strictEqual(await otherWindow.tabs.ensureAgentTabGroup(3), 101, 'Each window gets its own group');
     assert.strictEqual(groups.length, 2);
     assert.strictEqual(groups[1].windowId, 8);
 
     groups.splice(0, 1);
-    assert.strictEqual(await first.ensureAgentTabGroup(1), 102, 'A removed cached group is replaced by the window group lookup');
+    assert.strictEqual(await first.tabs.ensureAgentTabGroup(1), 102, 'A removed cached group is replaced by the window group lookup');
     assert.strictEqual(groups.filter((item) => item.windowId === 7).length, 1);
 
     const notice = new AgentLoop({});
-    assert.strictEqual(await notice.openedTabsLeftNotice(), '');
-    notice.openedTabIds.add(2);
-    notice.openedTabIds.add(50);
-    assert.strictEqual(await notice.openedTabsLeftNotice(), '이번 실행이 연 탭 1개가 남아 있어요.');
+    assert.strictEqual(await notice.tabs.openedTabsLeftNotice(), '');
+    notice.tabs.openedTabIds.add(2);
+    notice.tabs.openedTabIds.add(50);
+    assert.strictEqual(await notice.tabs.openedTabsLeftNotice(), '이번 실행이 연 탭 1개가 남아 있어요.');
   } finally {
     globalThis.chrome = previousChrome;
   }
@@ -19469,7 +19469,7 @@ async function testAgentTabActionsStayInTargetWindow() {
   const loopOn = (tabId, windowId) => {
     const loop = new AgentLoop({});
     loop.targetTabId = tabId;
-    loop.targetWindowId = windowId;
+    loop.tabs.targetWindowId = windowId;
     loop.ensureDebugger = async () => {};
     return loop;
   };
@@ -19478,17 +19478,17 @@ async function testAgentTabActionsStayInTargetWindow() {
   try {
     let state = world();
     globalThis.chrome = state.chrome;
-    assert.strictEqual(await loopOn(11, 8).ensureAgentTabGroup(11), 500);
+    assert.strictEqual(await loopOn(11, 8).tabs.ensureAgentTabGroup(11), 500);
     assert.strictEqual(state.tabs.get(11).windowId, 8, 'A new group is created in the window of the tab, not the panel window');
     assert.deepStrictEqual(state.groups.map((group) => group.windowId), [8]);
 
     state = world();
     globalThis.chrome = state.chrome;
     const crossWindowRun = loopOn(21, 7);
-    await crossWindowRun.ensureAgentTabGroup(21);
+    await crossWindowRun.tabs.ensureAgentTabGroup(21);
     assert.deepStrictEqual(await crossWindowRun.executeAction({ action: 'switch_tab', tabId: 12 }, null), { ok: true, detail: 'switched to tab 12' });
     assert.strictEqual(state.tabs.get(12).windowId, 8, 'switch_tab does not pull a tab from another window into the panel window');
-    assert.strictEqual(crossWindowRun.targetWindowId, 8);
+    assert.strictEqual(crossWindowRun.tabs.targetWindowId, 8);
     await crossWindowRun.executeAction({ action: 'switch_tab', tabId: 31 }, null);
     assert.strictEqual(state.tabs.get(31).windowId, 9, 'switch_tab does not move a popup tab');
 
@@ -19499,7 +19499,7 @@ async function testAgentTabActionsStayInTargetWindow() {
     const opened = newestTabWithUrl(state, 'https://c.example.com/');
     assert.strictEqual(opened.windowId, 8);
     assert.strictEqual(opened.openerTabId, 11);
-    assert.strictEqual(newTabInWindow.targetWindowId, 8);
+    assert.strictEqual(newTabInWindow.tabs.targetWindowId, 8);
     assert.deepStrictEqual(state.groups.map((group) => group.windowId), [8], 'The new tab joins the group of its window');
 
     state = world();
@@ -19528,12 +19528,12 @@ async function testAgentTabActionsStayInTargetWindow() {
     const closeRun = loopOn(12, 8);
     assert.deepStrictEqual(await closeRun.executeAction({ action: 'close_tab', tabId: 12 }, null), { ok: true, detail: 'closed 12; switched to 11' });
     assert.strictEqual(closeRun.targetTabId, 11);
-    assert.strictEqual(closeRun.targetWindowId, 8, 'The tab that replaces a closed target comes from the closed tab window');
+    assert.strictEqual(closeRun.tabs.targetWindowId, 8, 'The tab that replaces a closed target comes from the closed tab window');
 
     state = world();
     globalThis.chrome = state.chrome;
     const inactiveNextRun = loopOn(12, 8);
-    await inactiveNextRun.ensureAgentTabGroup(12);
+    await inactiveNextRun.tabs.ensureAgentTabGroup(12);
     state.tabs.get(11).active = false;
     state.tabs.get(12).active = true;
     const groupedTabIds = [];
@@ -19551,7 +19551,7 @@ async function testAgentTabActionsStayInTargetWindow() {
     globalThis.chrome = state.chrome;
     const scheduledCloseRun = loopOn(12, 8);
     scheduledCloseRun.isScheduled = true;
-    scheduledCloseRun.scheduledTabId = 12;
+    scheduledCloseRun.tabs.scheduledTabId = 12;
     state.tabs.get(11).active = false;
     state.tabs.get(21).active = true;
     const attachedTabs = [];
@@ -19573,11 +19573,11 @@ async function testAgentTabActionsStayInTargetWindow() {
         globalThis.chrome = state.chrome;
         const run = loopOn(12, 8);
         run.isScheduled = true;
-        run.scheduledTabId = candidate === 'scheduled' ? 31 : 12;
-        run.openedTabIds.add(12);
-        run.openedTabIds.add(999);
-        if (candidate === 'opened') run.openedTabIds.add(31);
-        run.returnTabIds = [31, 999, 11, 21];
+        run.tabs.scheduledTabId = candidate === 'scheduled' ? 31 : 12;
+        run.tabs.openedTabIds.add(12);
+        run.tabs.openedTabIds.add(999);
+        if (candidate === 'opened') run.tabs.openedTabIds.add(31);
+        run.tabs.returnTabIds = [31, 999, 11, 21];
         const attached = [];
         const grouped = [];
         run.ensureDebugger = async (id) => attached.push(id);
@@ -19591,7 +19591,7 @@ async function testAgentTabActionsStayInTargetWindow() {
           assert.strictEqual(result.ok, candidate !== 'none');
         } else {
           state.tabs.delete(12);
-          const result = await run.returnToLiveTab(12);
+          const result = await run.tabs.returnToLiveTab(12);
           assert.strictEqual(result?.id ?? null, candidate === 'none' ? null : 31);
         }
         assert.strictEqual(run.targetTabId, candidate === 'none' ? 12 : 31);
@@ -19600,7 +19600,7 @@ async function testAgentTabActionsStayInTargetWindow() {
         assert.ok(grouped.every((id) => id === 31));
         assert.strictEqual(state.tabs.get(11).active, true);
         assert.strictEqual(state.tabs.get(21).active, true);
-        if (candidate !== 'none') assert.strictEqual(run.targetWindowId, 9);
+        if (candidate !== 'none') assert.strictEqual(run.tabs.targetWindowId, 9);
       }
     }
 
@@ -19609,7 +19609,7 @@ async function testAgentTabActionsStayInTargetWindow() {
       globalThis.chrome = state.chrome;
       const run = loopOn(12, 8);
       run.isScheduled = true;
-      run.scheduledTabId = 12;
+      run.tabs.scheduledTabId = 12;
       run.ensureDebugger = async () => assert.fail('A user tab must not receive a debugger');
       const result = await run.executeAction({ action, tabId: 11 }, null);
       assert.strictEqual(result.ok, false);
@@ -19623,24 +19623,24 @@ async function testAgentTabActionsStayInTargetWindow() {
       globalThis.chrome = state.chrome;
       const run = loopOn(12, 8);
       run.isScheduled = true;
-      run.scheduledTabId = 12;
-      run.openedTabIds.add(31);
+      run.tabs.scheduledTabId = 12;
+      run.tabs.openedTabIds.add(31);
       if (recovery === 'close') {
         assert.strictEqual((await run.executeAction({ action: 'close_tab' }, null)).ok, true);
       } else {
         state.tabs.delete(12);
-        assert.strictEqual((await run.returnToLiveTab(12)).id, 31);
+        assert.strictEqual((await run.tabs.returnToLiveTab(12)).id, 31);
       }
       assert.strictEqual(run.targetTabId, 31, 'Owned tabs outside the return stack remain eligible');
-      assert.strictEqual(run.targetWindowId, 9);
+      assert.strictEqual(run.tabs.targetWindowId, 9);
     }
 
     state = world();
     globalThis.chrome = state.chrome;
     const selfClosed = loopOn(12, 8);
-    selfClosed.moveTargetTab(state.tabs.get(12));
+    selfClosed.tabs.moveTargetTab(state.tabs.get(12));
     state.tabs.delete(12);
-    const returned = await selfClosed.returnToLiveTab(12);
+    const returned = await selfClosed.tabs.returnToLiveTab(12);
     assert.strictEqual(returned.id, 11, 'A vanished target falls back to a tab in its own window');
     assert.strictEqual(selfClosed.targetTabId, 11);
 
@@ -19648,7 +19648,7 @@ async function testAgentTabActionsStayInTargetWindow() {
     globalThis.chrome = state.chrome;
     const lastTabInWindow = loopOn(41, 10);
     assert.deepStrictEqual(await lastTabInWindow.executeAction({ action: 'close_tab', tabId: 41 }, null), { ok: true, detail: 'closed 41; switched to 21' });
-    assert.strictEqual(lastTabInWindow.targetWindowId, 7, 'When the window of the closed tab has no tab left, the current window is used as before');
+    assert.strictEqual(lastTabInWindow.tabs.targetWindowId, 7, 'When the window of the closed tab has no tab left, the current window is used as before');
   } finally {
     globalThis.chrome = previousChrome;
   }
@@ -19679,16 +19679,16 @@ async function testAgentTabGroupFollowsTabWindow() {
   globalThis.chrome = state.chrome;
   try {
     const run = new AgentLoop({});
-    const panelGroupId = await run.ensureAgentTabGroup(21);
-    const otherWindowGroupId = await run.ensureAgentTabGroup(11);
+    const panelGroupId = await run.tabs.ensureAgentTabGroup(21);
+    const otherWindowGroupId = await run.tabs.ensureAgentTabGroup(11);
     assert.notStrictEqual(otherWindowGroupId, panelGroupId, 'A tab in another window gets its own group');
     assert.strictEqual(state.groups.find((item) => item.id === otherWindowGroupId).windowId, 8);
-    assert.strictEqual(await run.ensureAgentTabGroup(12), otherWindowGroupId, 'The second tab in the other window joins that window group');
-    assert.strictEqual(await run.ensureAgentTabGroup(13), otherWindowGroupId, 'Later tabs in the other window keep joining that window group');
+    assert.strictEqual(await run.tabs.ensureAgentTabGroup(12), otherWindowGroupId, 'The second tab in the other window joins that window group');
+    assert.strictEqual(await run.tabs.ensureAgentTabGroup(13), otherWindowGroupId, 'Later tabs in the other window keep joining that window group');
     assert.deepStrictEqual(groupCalls.at(-1), { tabIds: [13], groupId: otherWindowGroupId });
     assert.strictEqual(state.groups.length, 2, 'Only one agent group is created per window');
-    assert.strictEqual(await run.ensureAgentTabGroup(21), panelGroupId, 'Returning to the panel window reuses its group');
-    assert.strictEqual(await run.ensureAgentTabGroup(12), otherWindowGroupId, 'Returning to the other window reuses its group');
+    assert.strictEqual(await run.tabs.ensureAgentTabGroup(21), panelGroupId, 'Returning to the panel window reuses its group');
+    assert.strictEqual(await run.tabs.ensureAgentTabGroup(12), otherWindowGroupId, 'Returning to the other window reuses its group');
     assert.strictEqual(state.groups.length, 2);
   } finally {
     globalThis.chrome = previousChrome;
@@ -20587,7 +20587,7 @@ async function testAgentLoopNavigateNormalize() {
       return { id: 99, ...props };
     };
     loop.ensureDebugger = async () => {};
-    loop.ensureAgentTabGroup = async () => {};
+    loop.tabs.ensureAgentTabGroup = async () => {};
 
     const res3 = await loop.executeAction({ action: 'new_tab', url: 'naver.com' }, null);
     assert.strictEqual(res3.ok, true);
@@ -23734,9 +23734,9 @@ async function testSaveDownloadAction() {
       { ok: false, reason: 'secret_values_registered' },
     );
     await loop.dispatchAction({ action: 'extract_table' }, null);
-    assert.strictEqual(loop.lastDownloadSources.extract_table, null);
+    assert.strictEqual(loop.downloads.lastDownloadSources.extract_table, null);
     await loop.dispatchAction({ action: 'read' }, null);
-    assert.strictEqual(loop.lastDownloadSources.read, null);
+    assert.strictEqual(loop.downloads.lastDownloadSources.read, null);
     loop.secretVault = createSecretVault([]);
     assert.deepEqual(
       await loop.dispatchAction({ action: 'save_download', source: 'extract_table', format: 'csv' }, null),
@@ -24009,7 +24009,7 @@ async function testSaveDownloadAction() {
       reason: 'no_source_result',
       detail: 'page changed since extraction, extract again',
     });
-    assert.strictEqual(urlCheckLoop.lastDownloadSources.extract_table, null);
+    assert.strictEqual(urlCheckLoop.downloads.lastDownloadSources.extract_table, null);
 
     currentTabUrl = 'https://example.com/table?token=abc';
     await urlCheckLoop.dispatchAction({ action: 'extract_table' }, null);
@@ -24020,7 +24020,7 @@ async function testSaveDownloadAction() {
       reason: 'no_source_result',
       detail: 'page changed since extraction, extract again',
     });
-    assert.strictEqual(urlCheckLoop.lastDownloadSources.extract_table, null);
+    assert.strictEqual(urlCheckLoop.downloads.lastDownloadSources.extract_table, null);
 
     currentTabUrl = null;
     const nullUrlLoop = new AgentLoop({
@@ -24040,7 +24040,7 @@ async function testSaveDownloadAction() {
     const nullUrlSave = await nullUrlLoop.dispatchAction({ action: 'save_download', source: 'extract_table', format: 'csv' }, null);
     assert.strictEqual(nullUrlSave.ok, false);
     assert.strictEqual(nullUrlSave.reason, 'tab_closed');
-    assert.strictEqual(nullUrlLoop.lastDownloadSources.extract_table.exact, true);
+    assert.strictEqual(nullUrlLoop.downloads.lastDownloadSources.extract_table.exact, true);
 
     const redirectDuringReadLoop = new AgentLoop({
       cdpController: {
@@ -24066,21 +24066,21 @@ async function testSaveDownloadAction() {
     redirectDuringReadLoop.targetTabId = currentTabId;
     currentTabUrl = 'https://example.com/before-redirect';
     await redirectDuringReadLoop.dispatchAction({ action: 'extract_table' }, null);
-    assert.strictEqual(redirectDuringReadLoop.lastDownloadSources.extract_table.url, 'https://example.com/before-redirect');
+    assert.strictEqual(redirectDuringReadLoop.downloads.lastDownloadSources.extract_table.url, 'https://example.com/before-redirect');
     assert.deepEqual(
       await redirectDuringReadLoop.dispatchAction({ action: 'save_download', source: 'extract_table', format: 'csv' }, null),
       { ok: false, reason: 'no_source_result', detail: 'page changed since extraction, extract again' },
     );
-    assert.strictEqual(redirectDuringReadLoop.lastDownloadSources.extract_table, null);
+    assert.strictEqual(redirectDuringReadLoop.downloads.lastDownloadSources.extract_table, null);
 
     currentTabUrl = 'https://example.com/before-read-redirect';
     await redirectDuringReadLoop.dispatchAction({ action: 'read' }, null);
-    assert.strictEqual(redirectDuringReadLoop.lastDownloadSources.read.url, 'https://example.com/before-read-redirect');
+    assert.strictEqual(redirectDuringReadLoop.downloads.lastDownloadSources.read.url, 'https://example.com/before-read-redirect');
     assert.deepEqual(
       await redirectDuringReadLoop.dispatchAction({ action: 'save_download', source: 'read', format: 'md' }, null),
       { ok: false, reason: 'no_source_result', detail: 'page changed since extraction, extract again' },
     );
-    assert.strictEqual(redirectDuringReadLoop.lastDownloadSources.read, null);
+    assert.strictEqual(redirectDuringReadLoop.downloads.lastDownloadSources.read, null);
 
     const chainText = Array.from({ length: 40 }, (_, i) => `line ${i} ${'x'.repeat(30)}`).join('\n');
     const chainRows = Array.from({ length: 7 }, (_, i) => [`r${i}`, `v${i}`]);
@@ -24236,7 +24236,7 @@ async function testSaveDownloadAction() {
     const staleTablePage = await staleTableLoop.dispatchAction({ action: 'extract_table', maxRows: 3, cursor: cursorOf(staleTableFirst) }, null);
     chainTable.rows = chainRows;
     assert.match(staleTablePage.detail, /^stale:/);
-    assert.strictEqual(staleTableLoop.lastDownloadSources.extract_table, null);
+    assert.strictEqual(staleTableLoop.downloads.lastDownloadSources.extract_table, null);
     assert.deepEqual(
       await staleTableLoop.dispatchAction({ action: 'save_download', source: 'extract_table', format: 'csv' }, null),
       { ok: false, reason: 'no_source_result' },
@@ -24248,7 +24248,7 @@ async function testSaveDownloadAction() {
     const staleReadPage = await staleReadLoop.dispatchAction({ action: 'read', maxLength: 200, cursor: cursorOf(staleReadFirst) }, null);
     chainRead.text = chainText;
     assert.match(staleReadPage.detail, /^stale:/);
-    assert.strictEqual(staleReadLoop.lastDownloadSources.read, null);
+    assert.strictEqual(staleReadLoop.downloads.lastDownloadSources.read, null);
     assert.deepEqual(
       await staleReadLoop.dispatchAction({ action: 'save_download', source: 'read', format: 'md' }, null),
       { ok: false, reason: 'no_source_result' },
@@ -24269,13 +24269,13 @@ async function testSaveDownloadAction() {
     });
     growingLoop.targetTabId = 42;
     await growingLoop.dispatchAction({ action: 'read' }, null);
-    assert.strictEqual(growingLoop.lastDownloadSources.read.oversized, undefined);
+    assert.strictEqual(growingLoop.downloads.lastDownloadSources.read.oversized, undefined);
     await growingLoop.dispatchAction({ action: 'read', cursor: 'c1' }, null);
-    assert.strictEqual(growingLoop.lastDownloadSources.read.oversized, true);
-    assert.strictEqual(growingLoop.lastDownloadSources.read.text, '');
+    assert.strictEqual(growingLoop.downloads.lastDownloadSources.read.oversized, true);
+    assert.strictEqual(growingLoop.downloads.lastDownloadSources.read.text, '');
     await growingLoop.dispatchAction({ action: 'read', cursor: 'c2' }, null);
-    assert.strictEqual(growingLoop.lastDownloadSources.read.text, '');
-    assert.strictEqual(growingLoop.availableDownloadSource(), '');
+    assert.strictEqual(growingLoop.downloads.lastDownloadSources.read.text, '');
+    assert.strictEqual(growingLoop.downloads.availableDownloadSource(), '');
     assert.deepEqual(
       await growingLoop.dispatchAction({ action: 'save_download', source: 'read', format: 'md' }, null),
       { ok: false, reason: 'size_limit_exceeded' },
@@ -24296,8 +24296,8 @@ async function testSaveDownloadAction() {
       await stampLoop.dispatchAction({ action: 'read' }, null);
       nowMs = 5000;
       await stampLoop.dispatchAction({ action: 'read', cursor: 'n1' }, null);
-      assert.strictEqual(stampLoop.availableDownloadSource(), 'read');
-      assert.strictEqual(stampLoop.availableDownloadSourceStoredAt(), 1000);
+      assert.strictEqual(stampLoop.downloads.availableDownloadSource(), 'read');
+      assert.strictEqual(stampLoop.downloads.availableDownloadSourceStoredAt(), 1000);
     } finally {
       Date.now = realNow;
     }
@@ -24341,8 +24341,8 @@ async function testSaveDownloadAction() {
     assert.strictEqual(readOnlyTextSave.ok, true);
 
     await domChangeLoop.dispatchAction({ action: 'click', ref: 'e1' }, null);
-    assert.strictEqual(domChangeLoop.lastDownloadSources.extract_table, null);
-    assert.strictEqual(domChangeLoop.lastDownloadSources.read, null);
+    assert.strictEqual(domChangeLoop.downloads.lastDownloadSources.extract_table, null);
+    assert.strictEqual(domChangeLoop.downloads.lastDownloadSources.read, null);
     assert.deepEqual(
       await domChangeLoop.dispatchAction({ action: 'save_download', source: 'extract_table', format: 'csv' }, null),
       { ok: false, reason: 'no_source_result', detail: 'page may have changed since extraction, extract again' },
@@ -24395,13 +24395,13 @@ async function testSaveDownloadAction() {
       },
     });
     panelLoop.targetTabId = 42;
-    assert.strictEqual(panelLoop.availableDownloadSource(), '');
+    assert.strictEqual(panelLoop.downloads.availableDownloadSource(), '');
     await panelLoop.dispatchAction({ action: 'read' }, null);
-    assert.strictEqual(panelLoop.availableDownloadSource(), 'read');
+    assert.strictEqual(panelLoop.downloads.availableDownloadSource(), 'read');
     await panelLoop.dispatchAction({ action: 'extract_table' }, null);
-    assert.strictEqual(panelLoop.availableDownloadSource(), 'extract_table');
+    assert.strictEqual(panelLoop.downloads.availableDownloadSource(), 'extract_table');
 
-    const panelCsv = await panelLoop.saveDownloadFromSource(42, { source: 'extract_table', format: 'csv' });
+    const panelCsv = await panelLoop.downloads.saveDownloadFromSource(42, { source: 'extract_table', format: 'csv' });
     const actionCsv = await panelLoop.dispatchAction({ action: 'save_download', source: 'extract_table', format: 'csv' }, null);
     assert.strictEqual(panelCsv.ok, true);
     assert.strictEqual(actionCsv.ok, true);
@@ -24410,19 +24410,19 @@ async function testSaveDownloadAction() {
     assert.strictEqual(panelCsvCalls[0].format, 'csv');
 
     assert.deepEqual(
-      await panelLoop.saveDownloadFromSource(42, { source: 'read', format: 'xlsx' }),
+      await panelLoop.downloads.saveDownloadFromSource(42, { source: 'read', format: 'xlsx' }),
       { ok: false, reason: 'bad_format' },
     );
     assert.deepEqual(
-      await panelLoop.saveDownloadFromSource(43, { source: 'extract_table', format: 'csv' }),
+      await panelLoop.downloads.saveDownloadFromSource(43, { source: 'extract_table', format: 'csv' }),
       { ok: false, reason: 'no_source_result', detail: 'page changed since extraction, extract again' },
     );
-    assert.strictEqual(panelLoop.availableDownloadSource(), 'read');
-    assert.strictEqual((await panelLoop.saveDownloadFromSource(42, { source: 'read', format: 'md' })).ok, true);
+    assert.strictEqual(panelLoop.downloads.availableDownloadSource(), 'read');
+    assert.strictEqual((await panelLoop.downloads.saveDownloadFromSource(42, { source: 'read', format: 'md' })).ok, true);
 
     panelLoop.secretVault = createSecretVault([{ name: 'pw', value: 'super-secret', domains: ['example.com'] }]);
     assert.deepEqual(
-      await panelLoop.saveDownloadFromSource(42, { source: 'read', format: 'md' }),
+      await panelLoop.downloads.saveDownloadFromSource(42, { source: 'read', format: 'md' }),
       { ok: false, reason: 'secret_values_registered' },
     );
     panelLoop.secretVault = createSecretVault([]);
@@ -24443,11 +24443,11 @@ async function testSaveDownloadAction() {
     });
     readLastLoop.targetTabId = 42;
     await readLastLoop.dispatchAction({ action: 'extract_table' }, null);
-    assert.strictEqual(readLastLoop.availableDownloadSource(), 'extract_table');
+    assert.strictEqual(readLastLoop.downloads.availableDownloadSource(), 'extract_table');
     const beforeRead = Date.now();
     await readLastLoop.dispatchAction({ action: 'read' }, null);
-    assert.strictEqual(readLastLoop.availableDownloadSource(), 'read');
-    assert.ok(readLastLoop.availableDownloadSourceStoredAt() >= beforeRead);
+    assert.strictEqual(readLastLoop.downloads.availableDownloadSource(), 'read');
+    assert.ok(readLastLoop.downloads.availableDownloadSourceStoredAt() >= beforeRead);
 
     const incompleteLoop = new AgentLoop({
       cdpController: {
@@ -24463,8 +24463,8 @@ async function testSaveDownloadAction() {
     });
     incompleteLoop.targetTabId = 42;
     await incompleteLoop.dispatchAction({ action: 'read' }, null);
-    assert.strictEqual(incompleteLoop.availableDownloadSource(), '');
-    assert.strictEqual((await incompleteLoop.saveDownloadFromSource(42, { source: 'read', format: 'md' })).reason, 'incomplete_source');
+    assert.strictEqual(incompleteLoop.downloads.availableDownloadSource(), '');
+    assert.strictEqual((await incompleteLoop.downloads.saveDownloadFromSource(42, { source: 'read', format: 'md' })).reason, 'incomplete_source');
 
     for (const [secondRead, secondReadResult] of [
       [{ action: 'read' }, { ok: false, reason: 'download_failed' }],
@@ -24488,10 +24488,10 @@ async function testSaveDownloadAction() {
       await fallbackLoop.dispatchAction({ action: 'extract_table' }, null);
       nextRead = { ok: true, detail: 'source=page offset=0 length=5 end\nhello', download: { exact: true, text: 'hello' } };
       await fallbackLoop.dispatchAction({ action: 'read' }, null);
-      assert.strictEqual(fallbackLoop.availableDownloadSource(), 'read');
+      assert.strictEqual(fallbackLoop.downloads.availableDownloadSource(), 'read');
       nextRead = secondReadResult;
       await fallbackLoop.dispatchAction(secondRead, null);
-      assert.strictEqual(fallbackLoop.availableDownloadSource(), 'extract_table');
+      assert.strictEqual(fallbackLoop.downloads.availableDownloadSource(), 'extract_table');
     }
   } finally {
     globalThis.chrome = previousChrome;
@@ -25470,8 +25470,9 @@ async function testWebSocketNetworkLogs() {
     ]) listener(source, `Network.${method}`, params);
 
     const loop = Object.assign(new AgentLoop({ cdpController: ctl }), {
-      mcpGoal: true, mcpAllowedHosts: ['example.com'], targetTabId: 102, initialTabId: 102,
+      mcpGoal: true, mcpAllowedHosts: ['example.com'],
     });
+    loop.tabs.reset(102);
     chrome.tabs = { get: async () => ({ id: 102, url: 'https://example.com/' }) };
     assert.deepStrictEqual(await loop.executeAction({ action: 'read_network' }), {
       ok: true, detail: 'GET https://example.com/data',
@@ -25755,7 +25756,7 @@ async function testAgentLoopResultSchemaRetryAndSecrets() {
       onStepLog: (entry) => okStepLogs.push(entry),
       onStatusChange: () => {},
     });
-    loopSuccessAfterRetry.openedTabsLeftNotice = async () => '이번 실행이 연 탭 1개가 남아 있어요.';
+    loopSuccessAfterRetry.tabs.openedTabsLeftNotice = async () => '이번 실행이 연 탭 1개가 남아 있어요.';
     const okResult = await loopSuccessAfterRetry.start({
       goal: 'Extract title and count',
       targetTabId: 1,
@@ -25849,7 +25850,7 @@ async function testAgentLoopResultSchemaRetryAndSecrets() {
       onStatusChange: () => {},
       onMetrics: (metrics) => { latestMetrics = metrics; },
     });
-    loopStillInvalid.openedTabsLeftNotice = async () => '이번 실행이 연 탭 1개가 남아 있어요.';
+    loopStillInvalid.tabs.openedTabsLeftNotice = async () => '이번 실행이 연 탭 1개가 남아 있어요.';
     const failResult = await loopStillInvalid.start({
       goal: 'Extract title and count',
       targetTabId: 1,
@@ -25900,7 +25901,7 @@ async function testAgentLoopResultSchemaRetryAndSecrets() {
       onStepLog: (entry) => plainStepLogs.push(entry),
       onStatusChange: () => {},
     });
-    loopWithoutSchema.openedTabsLeftNotice = async () => '이번 실행이 연 탭 1개가 남아 있어요.';
+    loopWithoutSchema.tabs.openedTabsLeftNotice = async () => '이번 실행이 연 탭 1개가 남아 있어요.';
     const plainResult = await loopWithoutSchema.start({
       goal: 'Plain run',
       targetTabId: 1,

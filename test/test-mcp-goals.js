@@ -117,7 +117,8 @@ function dialogFixture(t, allowedHosts = []) {
       callback({});
     },
   };
-  Object.assign(loop, { cdpController: cdp, mcpGoal: true, mcpAllowedHosts: allowedHosts, initialTabId: 1, targetTabId: 1 });
+  Object.assign(loop, { cdpController: cdp, mcpGoal: true, mcpAllowedHosts: allowedHosts });
+  loop.tabs.reset(1);
   return {
     loop, cdp, answers,
     open(target, url, message) {
@@ -636,9 +637,8 @@ test('allowlisted MCP find_search rechecks the live child-frame URL after naviga
     cdpController: cdp,
     mcpGoal: true,
     mcpAllowedHosts: ['example.com'],
-    initialTabId: 1,
-    targetTabId: 1,
   });
+  h.loop.tabs.reset(1);
 
   const result = await h.loop.dispatchAction({ action: 'find_search' }, null);
 
@@ -725,11 +725,10 @@ test('allowlisted MCP goals permit Enter in a focused cross-origin frame', async
   Object.assign(h.loop, {
     mcpGoal: true,
     mcpAllowedHosts: ['example.com', 'pay.example'],
-    initialTabId: 1,
-    targetTabId: 1,
   });
+  h.loop.tabs.reset(1);
 
-  assert.equal(await h.loop.guardGoalAction({ action: 'press_key', key: 'Enter' }, null), '');
+  assert.equal(await h.loop.actionGuard.guardGoalAction({ action: 'press_key', key: 'Enter' }, null), '');
 });
 
 test('MCP actions use browser-resolved destinations from <base> and current frame origin', async (t) => {
@@ -854,7 +853,8 @@ test('MCP coordinate clicks reject a closed shadow target that cannot be inspect
 });
 test('MCP click_at uses its coordinate target and rechecks it after hover despite an extra ref', async (t) => {
   const h = harness(t);
-  Object.assign(h.loop, { mcpGoal: true, mcpAllowedHosts: ['example.com'], initialTabId: 1, targetTabId: 1 });
+  Object.assign(h.loop, { mcpGoal: true, mcpAllowedHosts: ['example.com'] });
+  h.loop.tabs.reset(1);
   let pointReads = 0;
   let refReads = 0;
   h.cdp.inspectPoint = async () => {
@@ -884,7 +884,8 @@ test('MCP click_at uses its coordinate target and rechecks it after hover despit
 
 test('MCP coordinate clicks recheck the current frame source after hover', async (t) => {
   const h = harness(t);
-  Object.assign(h.loop, { mcpGoal: true, mcpAllowedHosts: ['example.com'], initialTabId: 1, targetTabId: 1 });
+  Object.assign(h.loop, { mcpGoal: true, mcpAllowedHosts: ['example.com'] });
+  h.loop.tabs.reset(1);
   const allowedSource = { url: 'https://example.com/start', origin: 'https://example.com' };
   const outsideSource = { url: 'https://outside.test/private', origin: 'https://outside.test' };
   const target = {
@@ -909,7 +910,8 @@ test('MCP coordinate clicks recheck the current frame source after hover', async
 
 test('MCP press_key ignores an extra ref and binds source, destination, and input to a fresh focus target', async (t) => {
   const h = harness(t);
-  Object.assign(h.loop, { mcpGoal: true, mcpAllowedHosts: ['example.com'], initialTabId: 1, targetTabId: 1 });
+  Object.assign(h.loop, { mcpGoal: true, mcpAllowedHosts: ['example.com'] });
+  h.loop.tabs.reset(1);
   const allowedSource = {
     url: 'https://example.com/start', origin: 'https://example.com',
     frameId: 'allowed-frame', sessionId: 'allowed-session',
@@ -1067,9 +1069,8 @@ test('MCP plain type and form_input run inside activation policy and reject orig
       cdpController: cdp,
       mcpGoal: true,
       mcpAllowedHosts: ['example.com'],
-      initialTabId: 1,
-      targetTabId: 1,
     });
+    h.loop.tabs.reset(1);
 
     const result = await h.loop.executeAction(action, {
       ref: 1,
@@ -1106,9 +1107,8 @@ test('MCP actions reject popup targets (_blank / formtarget) in links, buttons, 
     Object.assign(h.loop, {
       mcpGoal: true,
       mcpAllowedHosts: ['example.com'],
-      initialTabId: 1,
-      targetTabId: 1,
     });
+    h.loop.tabs.reset(1);
     if (scenario.element) h.currentTargets.set('1', scenario.element);
     if (scenario.point) h.pointTargets.set('50,60', scenario.point);
     if (scenario.focused) h.cdp.focusedKeyTarget = async () => scenario.focused;

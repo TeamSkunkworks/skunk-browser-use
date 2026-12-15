@@ -1,3 +1,5 @@
+import { publicPageUrl } from './page-tools.js';
+
 const SCHEDULED_ALLOWED_RISK_KINDS = new Set([
   'new_origin', 'history_navigation', 'javascript', 'site_tool', 'drag',
   'dialog', 'press_key', 'press_enter', 'upload', 'close_tab',
@@ -229,4 +231,40 @@ export function normalizeUrl(rawUrl) {
   } catch {
     return null;
   }
+}
+
+export class RunTimeLimitError extends Error {
+  constructor() {
+    super('최대 실행 시간을 초과했습니다.');
+  }
+}
+
+export class RunStoppedError extends Error {
+  constructor() {
+    super('작업이 중지되었습니다.');
+  }
+}
+
+export function urlsEqualIgnoreHash(a, b) {
+  if (!a || !b) return false;
+  try {
+    const urlA = new URL(a);
+    const urlB = new URL(b);
+    urlA.hash = '';
+    urlB.hash = '';
+    return urlA.href === urlB.href;
+  } catch {
+    return String(a).split('#')[0] === String(b).split('#')[0];
+  }
+}
+
+const URL_OR_QUERY_HOST_IN_TEXT = /(?:\b(?:[a-z][a-z\d+.-]*:\/\/[^\s"'`<>()[\]{}]*|(?:localhost|(?:[a-z\d](?:[a-z\d-]*[a-z\d])?\.)+[a-z\d](?:[a-z\d-]*[a-z\d])?)(?::\d+)?(?:\/[^\s"'`<>()[\]{}?#]*)?[?#][^\s"'`<>()[\]{}]*)|(?<![^\s"'`<>()[\]{}])\/[^\s"'`<>()[\]{}?#]+[?#][^\s"'`<>()[\]{}]*)/gi;
+
+export function redactUrlsInText(value) {
+  if (typeof value !== 'string') return value;
+  return value.replace(URL_OR_QUERY_HOST_IN_TEXT, (match) => {
+    const trimmed = match.replace(/[.,;:!?]+$/, '');
+    const suffix = match.slice(trimmed.length);
+    return `${publicPageUrl(trimmed)}${suffix}`;
+  });
 }
