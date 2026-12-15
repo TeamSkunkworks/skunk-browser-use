@@ -1,4 +1,4 @@
-import { ignoreErrorSource } from '../ignore-error.js';
+import { ignoreErrorSource } from '../../shared/ignore-error.js';
 export function sanitizeRef(ref) {
   if (ref === null || ref === undefined) {
     throw new Error('Element ref cannot be null or undefined');

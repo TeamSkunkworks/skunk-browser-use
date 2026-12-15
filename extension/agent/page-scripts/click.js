@@ -1,4 +1,4 @@
-import { areaLayoutHelpersSource, controlDisabled } from '../dom-snapshot.js';
+import { areaLayoutHelpersSource, controlDisabled } from '../snapshot/dom-snapshot.js';
 import { findRefSource, findUncoveredPointSource, frameOffsetSource, highlightSource, hitTestSource, sanitizeRef } from './shared.js';
 export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled = false, settled = false } = {}) {
   const cleanRef = sanitizeRef(ref);

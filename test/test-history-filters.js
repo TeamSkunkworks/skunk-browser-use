@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { AgentLoop } from '../extension/agent/agent-loop.js';
-import { formatHistoryExport } from '../extension/history-export.js';
-import { createHistoryView } from '../extension/history-view.js';
-import { setLocale, t } from '../extension/i18n.js';
-import { createSecretVault } from '../extension/secret-values.js';
+import { AgentLoop } from '../extension/agent/loop/agent-loop.js';
+import { formatHistoryExport } from '../extension/history/history-export.js';
+import { createHistoryView } from '../extension/history/history-view.js';
+import { setLocale, t } from '../extension/shared/i18n.js';
+import { createSecretVault } from '../extension/settings/secret-values.js';
 import {
   HISTORY_INDEX_KEY,
   HISTORY_INDEX_VERSION,
@@ -16,7 +16,7 @@ import {
   searchThreads,
   summarizeThread,
   threadStorageKey,
-} from '../extension/run-history.js';
+} from '../extension/history/run-history.js';
 
 function withStorage(fn, seed = {}) {
   const previous = globalThis.chrome;

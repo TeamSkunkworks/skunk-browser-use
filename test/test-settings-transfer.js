@@ -7,8 +7,8 @@ import {
   SETTINGS_FILE_VERSION,
   buildSettingsExport,
   parseSettingsFile,
-} from '../extension/settings-transfer.js';
-import { createHistoryEnabledTracker } from '../extension/run-history.js';
+} from '../extension/settings/settings-transfer.js';
+import { createHistoryEnabledTracker } from '../extension/history/run-history.js';
 
 const exportedAt = new Date(Date.UTC(2026, 10, 10, 1, 2, 3));
 

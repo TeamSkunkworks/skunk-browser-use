@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { CdpController, MAX_FRAME_CONCURRENCY } from '../extension/agent/cdp-controller.js';
+import { CdpController, MAX_FRAME_CONCURRENCY } from '../extension/agent/cdp/cdp-controller.js';
 import { DIALOG_MESSAGE_CAP } from '../extension/agent/page-tools.js';
-import { buildObservation } from '../bridge/agy-client.js';
-import { AgentLoop } from '../extension/agent/agent-loop.js';
+import { buildObservation } from '../bridge/backends/agy-client.js';
+import { AgentLoop } from '../extension/agent/loop/agent-loop.js';
 
 test('key destination is unknown when a closed shadow root holds focus or cannot be read', async () => {
   const controller = new CdpController();

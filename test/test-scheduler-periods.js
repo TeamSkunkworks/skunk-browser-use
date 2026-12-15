@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { DuplicateShortcutError, isExpiredOnceSchedule, SchedulerManager } from '../extension/agent/scheduler.js';
-import { evaluateWatchCondition, readWatchedSnapshot, watchTextExpression } from '../extension/scheduled-watch.js';
+import { DuplicateShortcutError, isExpiredOnceSchedule, SchedulerManager } from '../extension/schedule/scheduler.js';
+import { evaluateWatchCondition, readWatchedSnapshot, watchTextExpression } from '../extension/schedule/scheduled-watch.js';
 
 class MemoryLocalStorage {
   constructor() {

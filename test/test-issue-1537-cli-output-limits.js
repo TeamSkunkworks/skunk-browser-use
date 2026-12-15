@@ -10,12 +10,12 @@ import {
   createReasoningBuffer,
   REASONING_TURN_LIMIT,
   STREAM_LINE_LIMIT,
-} from '../bridge/cli-output-limits.js';
-import { runAgentProcess } from '../bridge/agent-process.js';
-import { checkAgyStatus } from '../bridge/agy-client.js';
-import { AgySession } from '../bridge/agy-session.js';
-import { codexBackend } from '../bridge/codex-backend.js';
-import { claudeBackend } from '../bridge/claude-backend.js';
+} from '../bridge/backends/cli-output-limits.js';
+import { runAgentProcess } from '../bridge/backends/agent-process.js';
+import { checkAgyStatus } from '../bridge/backends/agy-client.js';
+import { AgySession } from '../bridge/backends/agy-session.js';
+import { codexBackend } from '../bridge/backends/codex-backend.js';
+import { claudeBackend } from '../bridge/backends/claude-backend.js';
 import { acquireWindowsPsLock } from './test-helpers.js';
 
 let releaseWindowsPsLock = () => {};

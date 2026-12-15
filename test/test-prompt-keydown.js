@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { slashQuery } from '../extension/slash-query.js';
-import { createSubmitGate, evaluateSubmitPrerequisites } from '../extension/submit-gate.js';
+import { slashQuery } from '../extension/ui/slash-query.js';
+import { createSubmitGate, evaluateSubmitPrerequisites } from '../extension/ui/submit-gate.js';
 import { resolveConfirmRiskyActions } from '../extension/agent/risky-actions.js';
 
 const source = readFileSync(new URL('../extension/sidepanel.js', import.meta.url), 'utf8');

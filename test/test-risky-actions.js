@@ -11,8 +11,8 @@ import {
   originKeyOf,
   parseAllowedHosts,
 } from '../extension/agent/risky-actions.js';
-import { normalizeUrl } from '../extension/agent/agent-loop.js';
-import { clickNameSkeletons, latinSkeletons, mixesLatinWithCyrillicOrGreek } from '../extension/agent/confusables.js';
+import { normalizeUrl } from '../extension/agent/loop/agent-loop.js';
+import { clickNameSkeletons, latinSkeletons, mixesLatinWithCyrillicOrGreek } from '../extension/shared/confusables.js';
 
 test('parseAllowedHosts splits, lowercases, punycodes, and rejects non-hostnames', () => {
   assert.deepEqual(parseAllowedHosts('Example.COM, shop.test localhost'), ['example.com', 'shop.test', 'localhost']);

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { AgySession } from '../bridge/agy-session.js';
+import { AgySession } from '../bridge/backends/agy-session.js';
 import {
   actionFromResultEvent,
   buildObservation,
@@ -9,9 +9,9 @@ import {
   extractAndValidateAction,
   extractAndValidatePlan,
   planFromResultEvent,
-} from '../bridge/agy-client.js';
-import { AgentLoop } from '../extension/agent/agent-loop.js';
-import { buildQueryActionPayload } from '../extension/bridge-client.js';
+} from '../bridge/backends/agy-client.js';
+import { AgentLoop } from '../extension/agent/loop/agent-loop.js';
+import { buildQueryActionPayload } from '../extension/connection/bridge-client.js';
 
 const PLAN_JSON = {
   action: 'plan',

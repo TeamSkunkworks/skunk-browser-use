@@ -3,20 +3,20 @@ import path from 'path';
 import crypto from 'crypto';
 import { WebSocketServer, WebSocket } from 'ws';
 import { fileURLToPath } from 'url';
-import { isAgyLoginFailure } from './agy-client.js';
-import { cleanupStaleDirs, modelTurnCount, shouldReanchor, REANCHOR_TURN_LIMIT } from './agy-session.js';
-import { agentSupportsImages, closeAgentStatusChecks, getAgentStatus, invalidateAgentStatus, resolveAgentBackend } from './agent-backends.js';
-import { PAUSE_ABORT_REASON } from './agent-process.js';
-import { isDevMode, isDevRawMode, devLog, flushDevLog, supportErrorType } from './dev-log.js';
-import { runLocalAction } from './local-actions.js';
-import { IMAGE_ATTACHMENT_SCOPE_MESSAGE, imageAttachmentsAllowed, isWiderScope, normalizeExecScope } from '../extension/agent/exec-scope.js';
+import { isAgyLoginFailure } from './backends/agy-client.js';
+import { cleanupStaleDirs, modelTurnCount, shouldReanchor, REANCHOR_TURN_LIMIT } from './backends/agy-session.js';
+import { agentSupportsImages, closeAgentStatusChecks, getAgentStatus, invalidateAgentStatus, resolveAgentBackend } from './backends/agent-backends.js';
+import { PAUSE_ABORT_REASON } from './backends/agent-process.js';
+import { isDevMode, isDevRawMode, devLog, flushDevLog, supportErrorType } from './core/dev-log.js';
+import { runLocalAction } from './local/local-actions.js';
+import { IMAGE_ATTACHMENT_SCOPE_MESSAGE, imageAttachmentsAllowed, isWiderScope, normalizeExecScope } from '../extension/shared/exec-scope.js';
 import { publicPageUrl } from '../extension/agent/page-tools.js';
-import { normalizeUserImages } from '../extension/user-images.js';
-import { modelScreenFrameFits } from '../extension/agent/screen-capture.js';
-import { pickDefaultModel } from '../extension/model-options.js';
-import { handleMcpRpc, incomingQueryScope, MCP_PROTOCOL_VERSIONS } from './mcp-protocol.js';
-import { MCP_GOAL_ERRORS, mcpGoalActionError, normalizeMcpAllowedHosts } from '../extension/mcp-policy.js';
-import { completeMcpResult, dispatchMcpTool, forgetMcpPanel, forwardMcpProgress, noteMcpPanel } from './mcp-hub.js';
+import { normalizeUserImages } from '../extension/settings/user-images.js';
+import { modelScreenFrameFits } from '../extension/agent/media/screen-capture.js';
+import { pickDefaultModel } from '../extension/shared/model-options.js';
+import { handleMcpRpc, incomingQueryScope, MCP_PROTOCOL_VERSIONS } from './mcp/mcp-protocol.js';
+import { MCP_GOAL_ERRORS, mcpGoalActionError, normalizeMcpAllowedHosts } from '../extension/mcp/mcp-policy.js';
+import { completeMcpResult, dispatchMcpTool, forgetMcpPanel, forwardMcpProgress, noteMcpPanel } from './mcp/mcp-hub.js';
 import { bridgeRevision, bridgeSourceRevision, extensionSourceRevision, MESSAGE_CONTRACT_ID } from './build-identity.js';
 import {
   AUTH_SUBPROTOCOL,
@@ -34,7 +34,7 @@ import {
   maskToken,
   restrictTokenFile,
   tokensMatch,
-} from './auth.js';
+} from './core/auth.js';
 import {
   SESSION_IDLE_LIMIT_MS,
   STANDBY_IDLE_LIMIT_MS,
@@ -70,7 +70,7 @@ import {
   trackQuery,
   unmarkRunPaused,
   untrackQuery,
-} from './session-registry.js';
+} from './core/session-registry.js';
 
 export {
   AUTH_SUBPROTOCOL,

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { BridgeClient } from '../extension/bridge-client.js';
+import { BridgeClient } from '../extension/connection/bridge-client.js';
 
 test('connect times out when socket emits no events, rejects all waiters, and ignores late events', async (context) => {
   const sockets = [];

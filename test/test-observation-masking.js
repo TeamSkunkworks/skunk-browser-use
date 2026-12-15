@@ -5,10 +5,10 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import WebSocket from 'ws';
-import { CdpController } from '../extension/agent/cdp-controller.js';
-import { customRolePagePrelude, formatObservationLine, formatObservationLines, frameTextBlock, getFrameContextScript, getSnapshotScript, redactSensitiveBodyText, sensitiveFieldFlags } from '../extension/agent/dom-snapshot.js';
+import { CdpController } from '../extension/agent/cdp/cdp-controller.js';
+import { customRolePagePrelude, formatObservationLine, formatObservationLines, frameTextBlock, getFrameContextScript, getSnapshotScript, redactSensitiveBodyText, sensitiveFieldFlags } from '../extension/agent/snapshot/dom-snapshot.js';
 import { textHelpersSource } from '../extension/agent/page-tools.js';
-import { buildObservation, pageIdentities } from '../bridge/agy-client.js';
+import { buildObservation, pageIdentities } from '../bridge/backends/agy-client.js';
 
 const FORM = `<label for="user">Email</label><input id="user" type="email">
 <label for="pw">Password</label><input id="pw" type="password">

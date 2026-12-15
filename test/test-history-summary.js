@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { summarizeHistoryPeriod } from '../extension/history-summary.js';
+import { summarizeHistoryPeriod } from '../extension/history/history-summary.js';
 
 const now = Date.UTC(2026, 10, 6, 12);
 const day = 86400000;

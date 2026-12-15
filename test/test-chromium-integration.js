@@ -8,15 +8,15 @@ import os from 'os';
 import path from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { chromium } from 'playwright';
-import { CdpController, FRAME_READ_TIMEOUT_MS, MAX_CHILD_FRAMES, scrubSnapshotOutput } from '../extension/agent/cdp-controller.js';
-import { pageIdentities } from '../bridge/agy-client.js';
-import { createSecretVault } from '../extension/secret-values.js';
-import { CONTEXT_ROW_TEXT_LIMIT, formatObservationLine, formatObservationLines, getSnapshotScript, MAX_FRAME_PROBES, MAX_FRAME_TEXTS } from '../extension/agent/dom-snapshot.js';
-import { AgentLoop, pageControlFailureReason, PAGE_UNCONTROLLABLE } from '../extension/agent/agent-loop.js';
-import { bytesFromBase64, jpegPixelSize } from '../extension/agent/gif-frames.js';
-import { PAGE_FINGERPRINT_SCRIPT, pageSignature, stallSignature } from '../extension/agent/page-fingerprint.js';
+import { CdpController, FRAME_READ_TIMEOUT_MS, MAX_CHILD_FRAMES, scrubSnapshotOutput } from '../extension/agent/cdp/cdp-controller.js';
+import { pageIdentities } from '../bridge/backends/agy-client.js';
+import { createSecretVault } from '../extension/settings/secret-values.js';
+import { CONTEXT_ROW_TEXT_LIMIT, formatObservationLine, formatObservationLines, getSnapshotScript, MAX_FRAME_PROBES, MAX_FRAME_TEXTS } from '../extension/agent/snapshot/dom-snapshot.js';
+import { AgentLoop, pageControlFailureReason, PAGE_UNCONTROLLABLE } from '../extension/agent/loop/agent-loop.js';
+import { bytesFromBase64, jpegPixelSize } from '../extension/agent/media/gif-frames.js';
+import { PAGE_FINGERPRINT_SCRIPT, pageSignature, stallSignature } from '../extension/agent/snapshot/page-fingerprint.js';
 import { classifyRiskyAction, createRiskyState, isSamePointTarget } from '../extension/agent/risky-actions.js';
-import { MODEL_SCREEN_MAX_SIDE } from '../extension/agent/screen-capture.js';
+import { MODEL_SCREEN_MAX_SIDE } from '../extension/agent/media/screen-capture.js';
 
 const TAB_ID = 1;
 
@@ -1186,8 +1186,8 @@ async function assertDebuggerAccess(httpUrl) {
     const extensionPage = await context.newPage();
     await extensionPage.goto(new URL('sidepanel.html', worker.url()).href);
     const localResult = await extensionPage.evaluate(async (url) => {
-      const { AgentLoop } = await import('./agent/agent-loop.js');
-      const { CdpController } = await import('./agent/cdp-controller.js');
+      const { AgentLoop } = await import('./agent/loop/agent-loop.js');
+      const { CdpController } = await import('./agent/cdp/cdp-controller.js');
       const ctl = new CdpController();
       const loop = new AgentLoop({ cdpController: ctl });
       const initial = await chrome.tabs.create({ url: 'about:blank' });
@@ -1271,7 +1271,7 @@ async function assertPdfViewerObservation(pdfUrl) {
     const extensionPage = await context.newPage();
     await extensionPage.goto(new URL('sidepanel.html', worker.url()).href);
     const observed = await extensionPage.evaluate(async (url) => {
-      const { CdpController } = await import('./agent/cdp-controller.js');
+      const { CdpController } = await import('./agent/cdp/cdp-controller.js');
       const tab = await chrome.tabs.create({ url, active: true });
       await new Promise((resolve) => {
         let settled = false;
@@ -1931,7 +1931,7 @@ run('MCP ref clicks use native DOM attributes in an OOPIF', () =>
       return [...ctl.childSessions.values()].some((child) => child.type === 'iframe');
     }), '교차 사이트 iframe의 CDP 세션이 연결되지 않음');
     const execute = () => extensionPage.evaluate(async () => {
-      const { AgentLoop } = await import('./agent/agent-loop.js');
+      const { AgentLoop } = await import('./agent/loop/agent-loop.js');
       const { ctl, tabId } = globalThis.__extWorkerTest;
       const snapshot = await ctl.takeSnapshot(tabId, { vision: false });
       const link = snapshot.interactiveElements.find((el) => el.id === 'destination');
@@ -2935,7 +2935,7 @@ run('교차 사이트 iframe의 alert를 dialog 액션으로 닫으면 부모 �
       '교차 사이트 iframe의 alert가 열리지 않음');
 
     const { dialog, blocked, ack, clicked } = await extensionPage.evaluate(async (point) => {
-      const { AgentLoop } = await import('./agent/agent-loop.js');
+      const { AgentLoop } = await import('./agent/loop/agent-loop.js');
       const { ctl, tabId } = globalThis.__extWorkerTest;
       const loop = new AgentLoop({ cdpController: ctl });
       loop.targetTabId = tabId;
@@ -6921,7 +6921,7 @@ runSerial('console: 메인 프레임 이동 뒤 이전 OOPIF의 콘솔 로그와
     const extensionPage = await context.newPage();
     await extensionPage.goto(new URL('sidepanel.html', extensionWorker.url()).href);
     await extensionPage.evaluate(async (url) => {
-      const { CdpController } = await import('./agent/cdp-controller.js');
+      const { CdpController } = await import('./agent/cdp/cdp-controller.js');
       const tab = (await chrome.tabs.query({})).find((item) => item.url === url);
       const ctl = new CdpController();
       await ctl.beginSession(tab.id);
@@ -7057,7 +7057,7 @@ async function withExtensionController(initialPath, scenario, options = {}) {
     const extensionPage = await context.newPage();
     await extensionPage.goto(new URL('sidepanel.html', extensionWorker.url()).href);
     await extensionPage.evaluate(async (url) => {
-      const { CdpController } = await import('./agent/cdp-controller.js');
+      const { CdpController } = await import('./agent/cdp/cdp-controller.js');
       const tab = (await chrome.tabs.query({})).find((item) => item.url === url);
       const ctl = new CdpController();
       await ctl.beginSession(tab.id);

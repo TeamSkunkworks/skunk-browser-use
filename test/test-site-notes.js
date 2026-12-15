@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { buildSessionPreamble, buildObservation } from '../bridge/agy-client.js';
-import { AgySession } from '../bridge/agy-session.js';
-import { AgentLoop } from '../extension/agent/agent-loop.js';
-import { buildQueryActionPayload } from '../extension/bridge-client.js';
-import { buildSettingsExport, parseSettingsFile } from '../extension/settings-transfer.js';
+import { buildSessionPreamble, buildObservation } from '../bridge/backends/agy-client.js';
+import { AgySession } from '../bridge/backends/agy-session.js';
+import { AgentLoop } from '../extension/agent/loop/agent-loop.js';
+import { buildQueryActionPayload } from '../extension/connection/bridge-client.js';
+import { buildSettingsExport, parseSettingsFile } from '../extension/settings/settings-transfer.js';
 import {
   SITE_NOTES_MAX_ENTRIES,
   SITE_NOTE_LIMIT,
@@ -16,7 +16,7 @@ import {
   normalizeSiteNotes,
   siteNoteForUrl,
   withSiteNotesLock,
-} from '../extension/site-notes.js';
+} from '../extension/settings/site-notes.js';
 
 test('siteNotes storage normalization enforces 30 entries, 400 chars, exact lowercased host, and drops empty/invalid entries', () => {
   assert.strictEqual(normalizeSiteHost('  Shop.EXAMPLE.com  '), 'shop.example.com');

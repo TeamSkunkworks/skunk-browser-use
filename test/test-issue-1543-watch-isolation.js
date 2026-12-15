@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { createScheduledRunner, runDueScheduleItems } from '../extension/scheduled-runner.js';
-import { readWatchedSnapshot } from '../extension/scheduled-watch.js';
+import { createScheduledRunner, runDueScheduleItems } from '../extension/schedule/scheduled-runner.js';
+import { readWatchedSnapshot } from '../extension/schedule/scheduled-watch.js';
 
 test('a hung watch read does not block another schedule and cannot be accepted twice', async () => {
   const removed = [];

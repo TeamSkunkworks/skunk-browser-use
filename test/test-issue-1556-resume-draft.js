@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { decideResumeDraft } from '../extension/resume-draft.js';
+import { decideResumeDraft } from '../extension/ui/resume-draft.js';
 
 test('pre-pause draft is kept and not sent when resume has no edit', () => {
   const decision = decideResumeDraft('next request', 'next request');
@@ -53,7 +53,7 @@ test('an empty composer and empty snapshot resume with no note', () => {
 
 test('continue, keyboard resume, and no-guidance resume use decideResumeDraft', () => {
   const source = readFileSync(new URL('../extension/sidepanel.js', import.meta.url), 'utf8');
-  assert.match(source, /import \{ decideResumeDraft \} from '\.\/resume-draft\.js'/);
+  assert.match(source, /import \{ decideResumeDraft \} from '\.\/ui\/resume-draft\.js'/);
   const resume = source.match(/function resumeCurrentExecution\(\) \{[\s\S]*?\n\}/);
   assert.ok(resume, 'resumeCurrentExecution missing');
   assert.match(resume[0], /decideResumeDraft\(/);

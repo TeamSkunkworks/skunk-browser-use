@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { extractAndValidateAction } from '../bridge/agy-client.js';
-import { AgentLoop } from '../extension/agent/agent-loop.js';
+import { extractAndValidateAction } from '../bridge/backends/agy-client.js';
+import { AgentLoop } from '../extension/agent/loop/agent-loop.js';
 
 async function runDoneAndFindEntry(actionJson) {
   const tab = { id: 1, windowId: 1, url: 'https://example.com/task', title: 'Task' };

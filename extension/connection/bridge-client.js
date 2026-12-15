@@ -1,0 +1,527 @@
+import { normalizeUserInstructions, normalizeUserNote } from '../settings/user-instructions.js';
+import { normalizeSiteNotePayload } from '../settings/site-notes.js';
+import { agentCliName } from '../shared/agent-backend.js';
+import { t } from '../shared/i18n.js';
+
+const QUERY_ACTION_FIELDS = [
+  'goal',
+  'url',
+  'title',
+  'snapshotText',
+  'overflowNote',
+  'dialogMessage',
+  'dialogType',
+  'interactiveElements',
+  'step',
+  'history',
+  'threadContext',
+  'backend',
+  'model',
+  'effort',
+  'scope',
+  'runId',
+  'conversationId',
+  'consoleText',
+  'networkText',
+  'downloadText',
+  'repeatNote',
+  'controlNote',
+  'siteTools',
+  'lastResults',
+  'readResultArchive',
+  'attachments',
+  'attachmentsExpected',
+  'screenToModel',
+  'screenshot',
+  'mcp',
+  'mcpGoal',
+  'allowedHosts',
+  'userInstructions',
+  'siteNote',
+  'userNote',
+  'planOnly',
+  'remainingTokenBudget',
+  'resultSchema',
+  'resultSchemaError',
+];
+
+const QUERY_ACTION_HISTORY_LIMIT = 8;
+
+export function buildQueryActionPayload(params) {
+  const payload = {};
+  for (const key of QUERY_ACTION_FIELDS) {
+    if (params[key] !== undefined) payload[key] = params[key];
+  }
+  if (Array.isArray(payload.history)) {
+    payload.history = payload.history.slice(-QUERY_ACTION_HISTORY_LIMIT);
+  }
+  const userInstructions = normalizeUserInstructions(payload.userInstructions);
+  if (userInstructions) payload.userInstructions = userInstructions;
+  else delete payload.userInstructions;
+  const siteNote = normalizeSiteNotePayload(payload.siteNote);
+  if (siteNote) payload.siteNote = siteNote;
+  else delete payload.siteNote;
+  const userNote = normalizeUserNote(payload.userNote);
+  if (userNote) payload.userNote = userNote;
+  else delete payload.userNote;
+  return payload;
+}
+
+const FORCE_STATUS_TIMEOUT_MS = 35000;
+const DEFAULT_CONNECT_TIMEOUT_MS = 5000;
+
+export class BridgeClient {
+  constructor({ host = '127.0.0.1', port = 8765, token = '', queryTimeoutMs = 390000, statusTimeoutMs = 17000, connectTimeoutMs = DEFAULT_CONNECT_TIMEOUT_MS } = {}) {
+    this.host = host;
+    this.port = port;
+    this.token = token;
+    this.queryTimeoutMs = queryTimeoutMs;
+    this.statusTimeoutMs = statusTimeoutMs;
+    this.connectTimeoutMs = connectTimeoutMs;
+    this.ws = null;
+    this.wsEndpoint = '';
+    this.finishConnect = null;
+    this.pendingRequests = new Map();
+    this.abortedQueries = new Map();
+    this.onStatusChange = null;
+    this.onMcpRequest = null;
+    this.onMcpDisconnect = null;
+    this.onLateUsage = null;
+    this.panelState = null;
+    this.isConnected = false;
+    this.endpointRevision = 0;
+    this.connectionGeneration = 0;
+  }
+
+  setToken(token) {
+    if (this.token === token) return;
+    this.token = token;
+    this.resetSocket(true);
+  }
+
+  setPort(port) {
+    const next = Number(port) || 8765;
+    if (this.port === next) return;
+    this.port = next;
+    this.resetSocket(true);
+  }
+
+  endpointKey() {
+    return JSON.stringify([this.host, this.port, this.token]);
+  }
+
+  resetSocket(endpointChanged = false) {
+    if (endpointChanged) this.endpointRevision += 1;
+    this.isConnected = false;
+    this.finishConnect?.(false, new Error('브리지 연결이 재설정되었습니다.'));
+    this.finishConnect = null;
+    if (this.ws) {
+      this.ws.onopen = null;
+      this.ws.onerror = null;
+      this.ws.onclose = null;
+      this.ws.onmessage = null;
+      try { this.ws.close(); } catch {}
+      this.ws = null;
+      this.onMcpDisconnect?.();
+      const pending = [...this.pendingRequests.values()];
+      this.pendingRequests.clear();
+      this.abortedQueries.clear();
+      for (const handler of pending) {
+        handler.reject(new Error('브리지 연결이 재설정되었습니다.'));
+      }
+    }
+    if (endpointChanged) this.onStatusChange?.(false, true);
+  }
+
+  connect() {
+    if (this.ws && this.wsEndpoint !== this.endpointKey()) this.resetSocket(true);
+    if (this.isConnected && this.ws?.readyState === WebSocket.OPEN) {
+      return Promise.resolve(true);
+    }
+    if (this.connectPromise) return this.connectPromise;
+    if (this.ws) this.resetSocket();
+
+    let settled = false;
+    let resolveConnect;
+    let rejectConnect;
+    const promise = new Promise((resolve, reject) => {
+      resolveConnect = resolve;
+      rejectConnect = reject;
+    });
+    this.connectPromise = promise;
+    let connectTimeout = null;
+    const finish = (ok, value) => {
+      if (settled) return;
+      settled = true;
+      if (connectTimeout) {
+        clearTimeout(connectTimeout);
+        connectTimeout = null;
+      }
+      if (this.connectPromise === promise) this.connectPromise = null;
+      if (this.finishConnect === finish) this.finishConnect = null;
+      if (ok) resolveConnect(value);
+      else rejectConnect(value);
+    };
+    this.finishConnect = finish;
+
+    const url = `ws://${this.host}:${this.port}/`;
+    const encodedToken = btoa(String.fromCharCode(...new TextEncoder().encode(this.token)))
+      .replace(/\+/g, '-')
+      .replace(/\//g, '_')
+      .replace(/=+$/, '');
+    try {
+      this.ws = new WebSocket(url, ['agy-bridge', `agy-auth.${encodedToken}`]);
+      this.wsEndpoint = this.endpointKey();
+    } catch (err) {
+      finish(false, new Error('WebSocket 생성 실패: ' + err.message));
+      return promise;
+    }
+
+    const socket = this.ws;
+    if (this.connectTimeoutMs > 0) {
+      connectTimeout = setTimeout(() => {
+        if (this.ws === socket) this.ws = null;
+        socket.onopen = null;
+        socket.onerror = null;
+        socket.onclose = null;
+        socket.onmessage = null;
+        try { socket.close(); } catch {}
+        finish(false, new Error('브리지 서버 연결 시간 초과 (127.0.0.1:' + this.port + ' 실행 여부와 토큰을 확인하세요)'));
+      }, this.connectTimeoutMs);
+    }
+    socket.onopen = () => {
+      if (this.ws !== socket) return;
+      this.isConnected = true;
+      this.connectionGeneration += 1;
+      this.sendPanelState();
+      if (this.onStatusChange) this.onStatusChange(true);
+      finish(true, true);
+    };
+
+    socket.onerror = () => {
+      if (this.ws !== socket) return;
+      finish(false, new Error('브리지 서버 연결 실패 (127.0.0.1:' + this.port + ' 실행 여부와 토큰을 확인하세요)'));
+    };
+
+    socket.onclose = () => {
+      if (this.ws !== socket) return;
+      this.isConnected = false;
+      this.onMcpDisconnect?.();
+      if (this.onStatusChange) this.onStatusChange(false);
+      finish(false, new Error('브리지 서버 연결 실패 (127.0.0.1:' + this.port + ' 실행 여부와 토큰을 확인하세요)'));
+      const pending = [...this.pendingRequests.values()];
+      this.pendingRequests.clear();
+      this.abortedQueries.clear();
+      for (const handler of pending) {
+        handler.reject(new Error('브리지 연결이 끊어졌습니다.'));
+      }
+    };
+
+    socket.onmessage = (event) => {
+      if (this.ws !== socket) return;
+      let msg;
+      try {
+        msg = JSON.parse(event.data);
+      } catch {
+        return;
+      }
+
+      if (msg.type === 'action_result' && msg.id) {
+        if (msg.success === false && msg.authFailedBackend) this.onAgentAuthFailure?.(msg.authFailedBackend);
+        const handler = this.pendingRequests.get(msg.id);
+        if (handler) {
+          handler.resolve(msg);
+        } else {
+          const onAbortedResult = this.abortedQueries.get(msg.id);
+          if (onAbortedResult) {
+            this.abortedQueries.delete(msg.id);
+            onAbortedResult(msg);
+          }
+        }
+      } else if (msg.type === 'local_result' && msg.id) {
+        const handler = this.pendingRequests.get(msg.id);
+        if (handler) handler.resolve(msg);
+      } else if (msg.type === 'error' || msg.type === 'stopped') {
+        if (msg.id) this.abortedQueries.delete(msg.id);
+        const handler = msg.id ? this.pendingRequests.get(msg.id) : null;
+        const error = Object.assign(
+          new Error(msg.error || (msg.type === 'stopped' ? '작업이 중지되었습니다.' : '브리지 오류')),
+          { outcome: msg.type },
+        );
+        if (handler) {
+          handler.reject(error);
+        } else if (!msg.id) {
+          this.failQueries(error);
+        }
+      } else if (msg.type === 'status_result' && msg.id) {
+        const handler = this.pendingRequests.get(msg.id);
+        if (handler?.kind === 'status') handler.resolve(msg);
+      } else if ((msg.type === 'mcp_request' || msg.type === 'mcp_timeout') && msg.id) {
+        this.onMcpRequest?.(msg, socket);
+      } else if (msg.type === 'late_usage' && msg.usage) {
+        this.onLateUsage?.(msg);
+      }
+    };
+    return promise;
+  }
+
+  async checkStatus({ force = false, backend } = {}) {
+    const revision = this.endpointRevision;
+    if (!this.isConnected) {
+      await this.connect();
+    }
+    if (revision !== this.endpointRevision || !this.isConnected) {
+      throw new Error('브리지 연결이 재설정되었습니다.');
+    }
+
+    const id = 'status_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
+
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const finish = (fn, value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeout);
+        this.pendingRequests.delete(id);
+        fn(value);
+      };
+
+      const timeout = setTimeout(() => {
+        finish(reject, Object.assign(new Error(t('conn.statusResponseTimeout')), { code: 'status_timeout' }));
+      }, force ? Math.max(this.statusTimeoutMs, FORCE_STATUS_TIMEOUT_MS) : this.statusTimeoutMs);
+
+      this.pendingRequests.set(id, {
+        kind: 'status',
+        resolve: (data) => finish(resolve, data),
+        reject: (err) => finish(reject, err),
+      });
+
+      try {
+        this.ws.send(JSON.stringify({ type: 'check_status', id, force, backend }));
+      } catch (err) {
+        finish(reject, err);
+      }
+    });
+  }
+
+  async queryAction(params, { signal, onAbortedResult, onSent } = {}) {
+    const abortedError = () => Object.assign(new Error('질의가 취소되었습니다.'), {
+      name: 'AbortError',
+      aborted: true,
+      reason: signal?.reason,
+    });
+    if (signal?.aborted) {
+      throw abortedError();
+    }
+    if (!this.isConnected) {
+      await this.connect();
+    }
+    if (signal?.aborted) {
+      throw abortedError();
+    }
+
+    const id = 'req_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
+
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      let onAbort = null;
+      const finish = (fn, value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeout);
+        if (signal && onAbort) signal.removeEventListener('abort', onAbort);
+        this.pendingRequests.delete(id);
+        fn(value);
+      };
+      const timeout = setTimeout(() => {
+        try {
+          if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+            this.ws.send(JSON.stringify({ type: 'stop' }));
+          }
+        } catch {}
+        finish(reject, new Error(t('run.queryTimeout', { cli: agentCliName(params?.backend) })));
+      }, this.queryTimeoutMs);
+
+      if (signal) {
+        onAbort = () => {
+          if (settled) return;
+          if (typeof onAbortedResult === 'function') {
+            this.abortedQueries.set(id, onAbortedResult);
+          }
+          if (signal.reason !== 'stopped' && this.ws && this.ws.readyState === WebSocket.OPEN) {
+            try {
+              this.ws.send(JSON.stringify({ type: 'abort_query', queryId: id, runId: params?.runId }));
+            } catch {}
+          }
+          finish(reject, abortedError());
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+
+      this.pendingRequests.set(id, {
+        kind: 'query',
+        resolve: (data) => finish(resolve, data),
+        reject: (err) => finish(reject, err),
+      });
+
+      try {
+        this.ws.send(JSON.stringify({
+          type: 'query_action',
+          id,
+          ...buildQueryActionPayload(params),
+        }));
+        onSent?.(id);
+      } catch (err) {
+        finish(reject, err);
+      }
+    });
+  }
+
+  async runLocalAction(action, scope, runId, { signal, runDeadlineAt } = {}) {
+    const abortedError = () => Object.assign(new Error('로컬 실행이 취소되었습니다.'), {
+      name: 'AbortError',
+      aborted: true,
+      reason: signal?.reason,
+    });
+    if (signal?.aborted) {
+      throw abortedError();
+    }
+    if (!this.isConnected) {
+      await this.connect();
+    }
+    if (signal?.aborted) {
+      throw abortedError();
+    }
+
+    const id = 'local_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
+
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      let onAbort = null;
+      const finish = (fn, value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeout);
+        if (signal && onAbort) signal.removeEventListener('abort', onAbort);
+        this.pendingRequests.delete(id);
+        fn(value);
+      };
+      const timeout = setTimeout(() => {
+        finish(reject, new Error('로컬 실행 응답이 제한 시간 안에 오지 않았습니다.'));
+      }, this.queryTimeoutMs);
+
+      if (signal) {
+        onAbort = () => {
+          if (settled) return;
+          if (signal.reason !== 'stopped' && this.ws && this.ws.readyState === WebSocket.OPEN) {
+            try {
+              this.ws.send(JSON.stringify({ type: 'abort_local', queryId: id, runId }));
+            } catch {}
+          }
+          finish(reject, abortedError());
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+
+      this.pendingRequests.set(id, {
+        kind: 'local',
+        resolve: (data) => finish(resolve, data),
+        reject: (err) => finish(reject, err),
+      });
+
+      try {
+        this.ws.send(JSON.stringify({
+          type: 'local_action',
+          id,
+          scope,
+          runId,
+          action,
+          ...(Number.isFinite(runDeadlineAt) ? { runDeadlineAt } : {}),
+        }));
+      } catch (err) {
+        finish(reject, err);
+      }
+    });
+  }
+
+  failQueries(err) {
+    for (const [id, handler] of [...this.pendingRequests.entries()]) {
+      if (handler.kind !== 'query' && handler.kind !== 'local') continue;
+      this.pendingRequests.delete(id);
+      handler.reject(err);
+    }
+  }
+
+  stop() {
+    const id = 'stop_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      try { this.ws.send(JSON.stringify({ type: 'stop', id })); } catch {}
+    }
+    this.failQueries(Object.assign(new Error('작업이 중지되었습니다.'), { outcome: 'stopped' }));
+  }
+
+  endRun(runId, { outcome, step, steps } = {}) {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      try {
+        this.ws.send(JSON.stringify({
+          type: 'end_run',
+          runId,
+          ...(typeof outcome === 'string' && /^[a-z_]{1,40}$/.test(outcome) ? { outcome } : {}),
+          ...(Number.isInteger(step) && step >= 0 ? { step } : {}),
+          ...(Number.isInteger(steps) && steps >= 0 ? { steps } : {}),
+        }));
+      } catch {}
+    }
+  }
+  pauseRun(runId) {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      try { this.ws.send(JSON.stringify({ type: 'pause_run', runId })); } catch {}
+    }
+  }
+  endConversation(conversationId) {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      try { this.ws.send(JSON.stringify({ type: 'end_conversation', conversationId })); } catch {}
+    }
+  }
+  prepareSession({ backend, model, effort, scope, conversationId, url, screenToModel, userInstructions } = {}) {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      try {
+        this.ws.send(JSON.stringify({
+          type: 'prepare_session',
+          backend,
+          model,
+          effort,
+          scope,
+          conversationId,
+          url,
+          screenToModel,
+          userInstructions: normalizeUserInstructions(userInstructions),
+        }));
+      } catch {}
+    }
+  }
+  send(message, socket = this.ws) {
+    if (!socket || socket !== this.ws || socket.readyState !== WebSocket.OPEN) return false;
+    try {
+      socket.send(JSON.stringify(message));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  announcePanel(state = {}) {
+    this.panelState = {
+      tabId: Number.isInteger(state.tabId) && state.tabId > 0 ? state.tabId : null,
+      active: state.active === true,
+    };
+    this.sendPanelState();
+  }
+  sendPanelState() {
+    if (!this.panelState) return false;
+    return this.send({ type: 'panel_state', ...this.panelState });
+  }
+  replyMcp({ id, ok, result, error }, socket) {
+    return this.send({ type: 'mcp_result', id, ok: ok === true, result, error }, socket);
+  }
+
+}

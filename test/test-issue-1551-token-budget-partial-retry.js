@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { CliSession } from '../bridge/agent-backends.js';
-import { AgentLoop } from '../extension/agent/agent-loop.js';
+import { CliSession } from '../bridge/backends/agent-backends.js';
+import { AgentLoop } from '../extension/agent/loop/agent-loop.js';
 import { createStepMetric } from '../extension/agent/run-metrics.js';
 import { isolateTempDir } from './test-helpers.js';
 

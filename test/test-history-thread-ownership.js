@@ -6,7 +6,7 @@ import {
   HISTORY_INDEX_VERSION,
   HISTORY_INDEX_VERSION_KEY,
   RunHistoryStore,
-} from '../extension/run-history.js';
+} from '../extension/history/run-history.js';
 import { resolveConfirmRiskyActions } from '../extension/agent/risky-actions.js';
 
 const source = fs.readFileSync(new URL('../extension/sidepanel.js', import.meta.url), 'utf8');

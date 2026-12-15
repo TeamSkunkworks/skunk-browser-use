@@ -1,6 +1,6 @@
-import { composePageTextSource, controlDisabled, INTERACTIVE_QUERY, labelHelpersSource, pageModalHelpersSource, stripPrivateUse } from '../dom-snapshot.js';
-import { createInteractionScope } from '../interaction-scope.js';
-import { ignoreErrorSource } from '../ignore-error.js';
+import { composePageTextSource, controlDisabled, INTERACTIVE_QUERY, labelHelpersSource, pageModalHelpersSource, stripPrivateUse } from '../snapshot/dom-snapshot.js';
+import { createInteractionScope } from '../snapshot/interaction-scope.js';
+import { ignoreErrorSource } from '../../shared/ignore-error.js';
 import { clampInt, clipText, textHelpersSource } from '../page-tools.js';
 import { elementShownSource, findRefSource, refOfSource, sanitizeRef } from './shared.js';
 export function buildFindScript(query, storedSecretValues = []) {

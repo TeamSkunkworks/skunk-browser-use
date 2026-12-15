@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { findOpenDrawer, syncConfirmationPendingBanner } from '../extension/drawer-focus.js';
+import { findOpenDrawer, syncConfirmationPendingBanner } from '../extension/ui/drawer-focus.js';
 import { messages } from '../extension/locales/panel.js';
 
 const source = readFileSync(new URL('../extension/sidepanel.js', import.meta.url), 'utf8');
 const html = readFileSync(new URL('../extension/sidepanel.html', import.meta.url), 'utf8');
 const css = readFileSync(new URL('../extension/sidepanel.css', import.meta.url), 'utf8');
-const historyViewSource = readFileSync(new URL('../extension/history-view.js', import.meta.url), 'utf8');
+const historyViewSource = readFileSync(new URL('../extension/history/history-view.js', import.meta.url), 'utf8');
 
 function functionBody(name) {
   const match = source.match(new RegExp(`function ${name}\\([^)]*\\) \\{[\\s\\S]*?\\n\\}`));

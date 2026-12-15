@@ -3,8 +3,8 @@ import childProcess from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { syncBuiltinESMExports } from 'node:module';
 import { test } from 'node:test';
-import { listWindowsProcesses } from '../bridge/agy-client.js';
-import { runLocalAction } from '../bridge/local-actions.js';
+import { listWindowsProcesses } from '../bridge/backends/agy-client.js';
+import { runLocalAction } from '../bridge/local/local-actions.js';
 
 const PARENT_PID = 4242;
 const CHILD_PID = 5252;

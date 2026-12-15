@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { runInNewContext } from 'node:vm';
 import { test } from 'node:test';
-import { createScheduledRunner } from '../extension/scheduled-runner.js';
-import { readWatchedDigest, watchDigest, watchTextExpression } from '../extension/scheduled-watch.js';
-import { createScheduledWatchTabRegistry } from '../extension/scheduled-watch-tabs.js';
-import { buildSettingsExport } from '../extension/settings-transfer.js';
+import { createScheduledRunner } from '../extension/schedule/scheduled-runner.js';
+import { readWatchedDigest, watchDigest, watchTextExpression } from '../extension/schedule/scheduled-watch.js';
+import { createScheduledWatchTabRegistry } from '../extension/schedule/scheduled-watch-tabs.js';
+import { buildSettingsExport } from '../extension/settings/settings-transfer.js';
 
 const flush = async () => {
   for (let i = 0; i < 10; i += 1) await new Promise((resolve) => setImmediate(resolve));

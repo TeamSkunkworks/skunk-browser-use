@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { AgentLoop } from '../extension/agent/agent-loop.js';
-import { CdpController } from '../extension/agent/cdp-controller.js';
-import { actionSchemaFor, buildObservation, buildSessionPreamble } from '../bridge/agy-client.js';
-import { normalizeMcpAllowedHosts } from '../extension/mcp-policy.js';
-import { createMcpRunController, handleMcpPanelRequest } from '../extension/mcp-panel.js';
+import { AgentLoop } from '../extension/agent/loop/agent-loop.js';
+import { CdpController } from '../extension/agent/cdp/cdp-controller.js';
+import { actionSchemaFor, buildObservation, buildSessionPreamble } from '../bridge/backends/agy-client.js';
+import { normalizeMcpAllowedHosts } from '../extension/mcp/mcp-policy.js';
+import { createMcpRunController, handleMcpPanelRequest } from '../extension/mcp/mcp-panel.js';
 
 function deferred() {
   let resolve;

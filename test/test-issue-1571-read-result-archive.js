@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { AgySession } from '../bridge/agy-session.js';
-import { buildObservation } from '../bridge/agy-client.js';
-import { buildQueryActionPayload } from '../extension/bridge-client.js';
+import { AgySession } from '../bridge/backends/agy-session.js';
+import { buildObservation } from '../bridge/backends/agy-client.js';
+import { buildQueryActionPayload } from '../extension/connection/bridge-client.js';
 
 function archiveOf(count, extra = {}) {
   return {

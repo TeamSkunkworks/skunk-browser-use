@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { SchedulerManager } from '../extension/agent/scheduler.js';
+import { SchedulerManager } from '../extension/schedule/scheduler.js';
 import {
   hasStaleImportedScheduleReview, saveSettingsImport, shouldEnableImportedSchedule,
   ScheduleImportReviewStaleError, SettingsImportReviewStaleError,
-} from '../extension/settings-transfer.js';
-import { parseShortcutTemplate, resolveShortcutPrompt, resolveShortcutReplayPath, shortcutPromptError, shortcutReplayInputs } from '../extension/shortcut-template.js';
+} from '../extension/settings/settings-transfer.js';
+import { parseShortcutTemplate, resolveShortcutPrompt, resolveShortcutReplayPath, shortcutPromptError, shortcutReplayInputs } from '../extension/schedule/shortcut-template.js';
 
 class MemoryLocalStorage {
   constructor() {

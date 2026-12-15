@@ -8,9 +8,9 @@ import { pathToFileURL } from 'node:url';
 import { PassThrough } from 'node:stream';
 import test, { after, before, describe } from 'node:test';
 
-import { closeAgentStatusChecks, getAgentStatus, isAgentStatusShuttingDown } from '../bridge/agent-backends.js';
-import { createAgentProcessScope } from '../bridge/agent-process.js';
-import { cliGroupCleanup } from '../bridge/cli-process-group.js';
+import { closeAgentStatusChecks, getAgentStatus, isAgentStatusShuttingDown } from '../bridge/backends/agent-backends.js';
+import { createAgentProcessScope } from '../bridge/backends/agent-process.js';
+import { cliGroupCleanup } from '../bridge/backends/cli-process-group.js';
 import { acquireWindowsPsLock } from './test-helpers.js';
 
 let releaseWindowsPsLock = () => {};
@@ -151,9 +151,9 @@ test('shutdownBridge exits with non-zero code when diagnostic cleanup fails', as
   const script = `
     import { EventEmitter } from 'node:events';
     import { PassThrough } from 'node:stream';
-    import { getAgentStatus } from ${JSON.stringify(new URL('../bridge/agent-backends.js', import.meta.url).href)};
-    import { claudeBackend } from ${JSON.stringify(new URL('../bridge/claude-backend.js', import.meta.url).href)};
-    import { cliGroupCleanup } from ${JSON.stringify(new URL('../bridge/cli-process-group.js', import.meta.url).href)};
+    import { getAgentStatus } from ${JSON.stringify(new URL('../bridge/backends/agent-backends.js', import.meta.url).href)};
+    import { claudeBackend } from ${JSON.stringify(new URL('../bridge/backends/claude-backend.js', import.meta.url).href)};
+    import { cliGroupCleanup } from ${JSON.stringify(new URL('../bridge/backends/cli-process-group.js', import.meta.url).href)};
     import { shutdownBridge } from ${JSON.stringify(new URL('../bridge/server.js', import.meta.url).href)};
 
     cliGroupCleanup.stop = () => Promise.reject(new Error('diagnostic cleanup failed'));
@@ -230,7 +230,7 @@ test('closeAgentStatusChecks waits for in-flight grok transport cleanup', { skip
     const script = `
       import assert from 'node:assert/strict';
       import fs from 'node:fs';
-      import { closeAgentStatusChecks, getAgentStatus } from ${JSON.stringify(new URL('../bridge/agent-backends.js', import.meta.url).href)};
+      import { closeAgentStatusChecks, getAgentStatus } from ${JSON.stringify(new URL('../bridge/backends/agent-backends.js', import.meta.url).href)};
 
       function isPidAlive(pid) {
         try {
@@ -308,7 +308,7 @@ test('closeAgentStatusChecks waits for process group cleanup of later sequential
     const script = `
       import assert from 'node:assert/strict';
       import fs from 'node:fs';
-      import { closeAgentStatusChecks, getAgentStatus } from ${JSON.stringify(new URL('../bridge/agent-backends.js', import.meta.url).href)};
+      import { closeAgentStatusChecks, getAgentStatus } from ${JSON.stringify(new URL('../bridge/backends/agent-backends.js', import.meta.url).href)};
 
       function isPidAlive(pid) {
         try {
@@ -353,7 +353,7 @@ test('closeAgentStatusChecks kills orphaned AGY status children on Windows', { s
     const script = `
       import assert from 'node:assert/strict';
       import fs from 'node:fs';
-      import { closeAgentStatusChecks, getAgentStatus } from ${JSON.stringify(new URL('../bridge/agent-backends.js', import.meta.url).href)};
+      import { closeAgentStatusChecks, getAgentStatus } from ${JSON.stringify(new URL('../bridge/backends/agent-backends.js', import.meta.url).href)};
 
       function isPidAlive(pid) {
         try {
@@ -424,7 +424,7 @@ test('closeAgentStatusChecks cancels in-flight agy status diagnostic and waits f
     const script = `
       import assert from 'node:assert/strict';
       import fs from 'node:fs';
-      import { closeAgentStatusChecks, getAgentStatus } from ${JSON.stringify(new URL('../bridge/agent-backends.js', import.meta.url).href)};
+      import { closeAgentStatusChecks, getAgentStatus } from ${JSON.stringify(new URL('../bridge/backends/agent-backends.js', import.meta.url).href)};
 
       function isPidAlive(pid) {
         try {
@@ -469,9 +469,9 @@ test('closeAgentStatusChecks cancels in-flight agy status diagnostic and waits f
 test('closeAgentStatusChecks preserves pre-shutdown cleanup failure and enforces shutdown deadline', async () => {
   const preShutdownScript = `
     import assert from 'node:assert/strict';
-    import { closeAgentStatusChecks, getAgentStatus } from ${JSON.stringify(new URL('../bridge/agent-backends.js', import.meta.url).href)};
-    import { grokBackend } from ${JSON.stringify(new URL('../bridge/grok-backend.js', import.meta.url).href)};
-    import { cleanupError } from ${JSON.stringify(new URL('../bridge/cli-process-group.js', import.meta.url).href)};
+    import { closeAgentStatusChecks, getAgentStatus } from ${JSON.stringify(new URL('../bridge/backends/agent-backends.js', import.meta.url).href)};
+    import { grokBackend } from ${JSON.stringify(new URL('../bridge/backends/grok-backend.js', import.meta.url).href)};
+    import { cleanupError } from ${JSON.stringify(new URL('../bridge/backends/cli-process-group.js', import.meta.url).href)};
 
     grokBackend.checkStatus = async () => {
       throw cleanupError(new Error('grok cleanup failed before shutdown'));
@@ -482,8 +482,8 @@ test('closeAgentStatusChecks preserves pre-shutdown cleanup failure and enforces
   `;
   const deadlineScript = `
     import assert from 'node:assert/strict';
-    import { closeAgentStatusChecks, getAgentStatus } from ${JSON.stringify(new URL('../bridge/agent-backends.js', import.meta.url).href)};
-    import { grokBackend } from ${JSON.stringify(new URL('../bridge/grok-backend.js', import.meta.url).href)};
+    import { closeAgentStatusChecks, getAgentStatus } from ${JSON.stringify(new URL('../bridge/backends/agent-backends.js', import.meta.url).href)};
+    import { grokBackend } from ${JSON.stringify(new URL('../bridge/backends/grok-backend.js', import.meta.url).href)};
 
     grokBackend.checkStatus = () => new Promise(() => {});
     void getAgentStatus('grok', { force: true });
@@ -517,7 +517,7 @@ test('closeAgentStatusChecks kills orphaned Claude status children on Windows', 
       import { spawn } from 'node:child_process';
       import fs from 'node:fs';
       import os from 'node:os';
-      import { createAgentProcessScope } from ${JSON.stringify(new URL('../bridge/agent-process.js', import.meta.url).href)};
+      import { createAgentProcessScope } from ${JSON.stringify(new URL('../bridge/backends/agent-process.js', import.meta.url).href)};
 
       function isPidAlive(pid) {
         try {
@@ -568,8 +568,8 @@ test('createAgentProcessScope propagates Windows tree kill failure and cleans up
     'setInterval(() => {}, 1000);',
   ].join('\n'));
 
-  const agyClientUrl = new URL('../bridge/agy-client.js', import.meta.url).href;
-  const agentProcessUrl = new URL('../bridge/agent-process.js', import.meta.url).href;
+  const agyClientUrl = new URL('../bridge/backends/agy-client.js', import.meta.url).href;
+  const agentProcessUrl = new URL('../bridge/backends/agent-process.js', import.meta.url).href;
 
   try {
     const falseResultScript = `

@@ -1,4 +1,4 @@
-import { ignoreErrorSource } from '../ignore-error.js';
+import { ignoreErrorSource } from '../../shared/ignore-error.js';
 
 const SETTLE_REPEAT_LIMIT = 3;
 function settleObserverSource() {

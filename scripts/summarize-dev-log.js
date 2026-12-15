@@ -2,8 +2,8 @@ import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
-import { REANCHOR_TURN_LIMIT } from '../bridge/agy-session.js';
-import { knownErrorType } from '../bridge/dev-log.js';
+import { REANCHOR_TURN_LIMIT } from '../bridge/backends/agy-session.js';
+import { knownErrorType } from '../bridge/core/dev-log.js';
 
 const navigation = new Set(['switch_tab', 'new_tab', 'close_tab', 'history', 'navigate']);
 const numeric = (value) => typeof value === 'number' && Number.isFinite(value) && value >= 0;

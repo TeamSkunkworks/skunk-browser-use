@@ -2,13 +2,13 @@ import { after, before, describe, test } from 'node:test';
 import assert from 'assert';
 import { spawn } from 'node:child_process';
 import os from 'node:os';
-import { PAUSE_ABORT_REASON } from '../bridge/agent-process.js';
-import { codexBackend } from '../bridge/codex-backend.js';
-import { AgySession, shouldReanchor } from '../bridge/agy-session.js';
-import { buildObservation } from '../bridge/agy-client.js';
-import { AgentLoop, describeRunResult, isScheduledRiskAllowed, PAGE_UNCONTROLLABLE, PAGE_UNREADABLE } from '../extension/agent/agent-loop.js';
-import { formatRunResult } from '../extension/mcp-panel.js';
-import { createSecretVault } from '../extension/secret-values.js';
+import { PAUSE_ABORT_REASON } from '../bridge/backends/agent-process.js';
+import { codexBackend } from '../bridge/backends/codex-backend.js';
+import { AgySession, shouldReanchor } from '../bridge/backends/agy-session.js';
+import { buildObservation } from '../bridge/backends/agy-client.js';
+import { AgentLoop, describeRunResult, isScheduledRiskAllowed, PAGE_UNCONTROLLABLE, PAGE_UNREADABLE } from '../extension/agent/loop/agent-loop.js';
+import { formatRunResult } from '../extension/mcp/mcp-panel.js';
+import { createSecretVault } from '../extension/settings/secret-values.js';
 import { acquireWindowsPsLock } from './test-helpers.js';
 
 

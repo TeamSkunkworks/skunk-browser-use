@@ -3,8 +3,8 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import os from 'node:os';
 import { after, before, describe, test } from 'node:test';
 import { chromium } from 'playwright';
-import { CdpController, CUSTOM_ROLE_ELEMENT_LIMIT } from '../extension/agent/cdp-controller.js';
-import { formatObservationLines } from '../extension/agent/dom-snapshot.js';
+import { CdpController, CUSTOM_ROLE_ELEMENT_LIMIT } from '../extension/agent/cdp/cdp-controller.js';
+import { formatObservationLines } from '../extension/agent/snapshot/dom-snapshot.js';
 
 const chromeStore = new AsyncLocalStorage();
 let browser;

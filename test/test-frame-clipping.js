@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { CdpController } from '../extension/agent/cdp-controller.js';
-import { AgentLoop } from '../extension/agent/agent-loop.js';
+import { CdpController } from '../extension/agent/cdp/cdp-controller.js';
+import { AgentLoop } from '../extension/agent/loop/agent-loop.js';
 
 test('frame owner script context preserves transformed geometry without fallback', async () => {
   const ctl = new CdpController();

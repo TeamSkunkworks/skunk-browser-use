@@ -2,6 +2,7 @@ import globals from 'globals';
 import { BRIDGE_SHARED_SOURCES } from './extension/build-constants.js';
 
 const relative = String.raw`^(?:\.\.?/)+`;
+const parentRelative = String.raw`^(?:\.\./)+`;
 const sharedSources = BRIDGE_SHARED_SOURCES.map((name) => RegExp.escape(name)).join('|');
 const extensionBridge = {
   regex: `${relative}bridge(?:/|$)`,
@@ -10,6 +11,18 @@ const extensionBridge = {
 const extensionNode = {
   regex: '^node:',
   message: 'Chrome MV3 extensions cannot import Node.js built-ins.',
+};
+const extensionEntrypoints = {
+  regex: `${parentRelative}(?:background|sidepanel)\\.js$`,
+  message: 'Extension modules cannot import background.js or sidepanel.js entrypoints.',
+};
+const agentLayer = {
+  regex: `${parentRelative}(?:connection|history|schedule|ui)(?:/|$)`,
+  message: 'extension/agent/ modules cannot import from connection/, history/, schedule/, or ui/.',
+};
+const sharedLayer = {
+  regex: `${parentRelative}(?:agent|connection|history|mcp|schedule|settings|ui)(?:/|$)`,
+  message: 'extension/shared/ modules can only import from shared/ or locales/.',
 };
 const bridgeExtension = {
   regex: `${relative}extension(?:$|/(?!(?:${sharedSources})$))`,
@@ -56,6 +69,18 @@ export default [
         regex: '^node:(?!(?:crypto|fs|path|url)$)',
       }),
     },
+  },
+  {
+    files: ['extension/{connection,history,mcp,schedule,settings,ui}/**/*.js'],
+    rules: restrictImports(extensionBridge, extensionNode, extensionEntrypoints),
+  },
+  {
+    files: ['extension/agent/**/*.js'],
+    rules: restrictImports(extensionBridge, extensionNode, extensionEntrypoints, agentLayer),
+  },
+  {
+    files: ['extension/shared/**/*.js'],
+    rules: restrictImports(extensionBridge, extensionNode, extensionEntrypoints, sharedLayer),
   },
   {
     files: ['bridge/**/*.js'],

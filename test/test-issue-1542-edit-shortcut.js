@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { DuplicateShortcutError, SchedulerManager } from '../extension/agent/scheduler.js';
+import { DuplicateShortcutError, SchedulerManager } from '../extension/schedule/scheduler.js';
 
 function createMemoryStorage(initial = {}) {
   const store = { ...initial };
