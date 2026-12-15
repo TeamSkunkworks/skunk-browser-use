@@ -1,4 +1,5 @@
 import globals from 'globals';
+import security from 'eslint-plugin-security';
 import { BRIDGE_SHARED_SOURCES } from './extension/build-constants.js';
 
 const relative = String.raw`^(?:\.\.?/)+`;
@@ -52,9 +53,33 @@ export default [
     languageOptions: {
       globals: { ...globals.browser, ...globals.node, chrome: 'readonly' },
     },
+    plugins: {
+      security,
+    },
     rules: {
       'no-unused-vars': 'error',
       'no-undef': 'error',
+      'security/detect-bidi-characters': 'error',
+      'security/detect-buffer-noassert': 'error',
+      'security/detect-child-process': 'error',
+      'security/detect-disable-mustache-escape': 'error',
+      'security/detect-eval-with-expression': 'error',
+      'security/detect-invisible-characters': 'error',
+      'security/detect-new-buffer': 'error',
+      'security/detect-no-csrf-before-method-override': 'error',
+      'security/detect-non-literal-fs-filename': 'off',
+      'security/detect-non-literal-regexp': 'warn',
+      'security/detect-non-literal-require': 'error',
+      'security/detect-object-injection': 'off',
+      'security/detect-possible-timing-attacks': 'warn',
+      'security/detect-pseudoRandomBytes': 'error',
+      'security/detect-unsafe-regex': 'warn',
+    },
+  },
+  {
+    files: ['test/**/*.js'],
+    rules: {
+      'security/detect-eval-with-expression': 'off',
     },
   },
   {
