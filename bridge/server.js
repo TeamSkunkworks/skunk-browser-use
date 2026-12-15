@@ -1,13 +1,12 @@
 import http from 'http';
-import path from 'path';
 import crypto from 'crypto';
 import { WebSocketServer, WebSocket } from 'ws';
-import { fileURLToPath } from 'url';
 import { isAgyLoginFailure } from './backends/agy-client.js';
 import { cleanupStaleDirs, modelTurnCount, shouldReanchor, REANCHOR_TURN_LIMIT } from './backends/agy-session.js';
 import { agentSupportsImages, closeAgentStatusChecks, getAgentStatus, invalidateAgentStatus, resolveAgentBackend } from './backends/agent-backends.js';
 import { PAUSE_ABORT_REASON } from './backends/agent-process.js';
 import { isDevMode, isDevRawMode, devLog, flushDevLog, supportErrorType } from './core/dev-log.js';
+import { isMainModule } from './core/main-module.js';
 import { runLocalAction } from './local/local-actions.js';
 import { IMAGE_ATTACHMENT_SCOPE_MESSAGE, imageAttachmentsAllowed, isWiderScope, normalizeExecScope } from '../extension/shared/exec-scope.js';
 import { publicPageUrl } from '../extension/agent/page-tools.js';
@@ -941,7 +940,7 @@ export function startBridge(port = PORT, host = HOST) {
   });
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
+if (isMainModule(import.meta.url)) {
   startBridge().catch((err) => {
     console.error('Failed to start bridge:', err);
     process.exit(1);

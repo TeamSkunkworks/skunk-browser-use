@@ -2412,3 +2412,106 @@ test('bridge/auth exports match server re-exports and classify loopback addresse
   assert.equal(auth.extractHttpToken({ headers: { authorization: 'Bearer test-token' } }), 'test-token');
   assert.equal(auth.extractHttpToken({ headers: { 'x-bridge-token': 'header-token', authorization: 'Bearer ignored' } }), 'header-token');
 });
+
+function createEntryLink(target) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'entry-link-'));
+  const linkPath = path.join(dir, path.basename(target));
+  try {
+    fs.symlinkSync(target, linkPath, 'file');
+    return { dir, entryPath: linkPath };
+  } catch (err) {
+    if (err.code !== 'EPERM' && err.code !== 'EACCES') throw err;
+  }
+  const dirLink = path.join(dir, 'entry-dir-link');
+  fs.symlinkSync(path.dirname(target), dirLink, 'junction');
+  return { dir, entryPath: path.join(dirLink, path.basename(target)) };
+}
+
+async function waitForChildExit(child) {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  await new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL');
+      resolve();
+    }, 3000);
+    child.once('exit', () => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+}
+
+test('stdio MCP starts when launched through a symlink entry', { timeout: 10000 }, async () => {
+  resetMcpHub();
+  const bridge = await startBridge(0);
+  const { dir, entryPath } = createEntryLink(path.join(ROOT, 'bridge', 'mcp.js'));
+  const child = spawn(process.execPath, [entryPath], {
+    cwd: ROOT,
+    env: {
+      ...process.env,
+      AGY_BRIDGE_HOST: '127.0.0.1',
+      AGY_BRIDGE_PORT: String(bridge.port),
+      AGY_BRIDGE_TOKEN: bridge.token,
+    },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  let stdout = '';
+  let stderr = '';
+  child.stdout.on('data', (chunk) => { stdout += chunk.toString('utf8'); });
+  child.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
+  try {
+    child.stdin.write(`${JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'test', version: '0' } },
+    })}\n`);
+    const deadline = Date.now() + 8000;
+    while (!stdout.includes('\n') && child.exitCode === null && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.equal(child.exitCode, null, `stdout: ${stdout}\nstderr: ${stderr}`);
+    assert.ok(stdout.includes('\n'), `stdout: ${stdout}\nstderr: ${stderr}`);
+    const response = JSON.parse(stdout.split('\n')[0]);
+    assert.equal(response.id, 1);
+    assert.equal(response.result.serverInfo.name, 'agy-browser-use');
+    assert.equal(typeof response.result.protocolVersion, 'string');
+    assert.equal(stdout.includes(bridge.token), false);
+  } finally {
+    child.kill();
+    await waitForChildExit(child);
+    fs.rmSync(dir, { recursive: true, force: true });
+    resetMcpHub();
+    for (const client of wss.clients) client.close();
+    await new Promise((resolve) => bridge.server.close(resolve));
+  }
+});
+
+test('bridge server starts when launched through a symlink entry', { timeout: 10000 }, async () => {
+  const { dir, entryPath } = createEntryLink(path.join(ROOT, 'bridge', 'server.js'));
+  const child = spawn(process.execPath, [entryPath], {
+    cwd: ROOT,
+    env: {
+      ...process.env,
+      AGY_BRIDGE_HOST: '127.0.0.1',
+      AGY_BRIDGE_PORT: '0',
+    },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  let output = '';
+  let stderr = '';
+  child.stdout.on('data', (chunk) => { output += chunk.toString('utf8'); });
+  child.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
+  try {
+    const deadline = Date.now() + 8000;
+    while (!/Listening on:/.test(output) && child.exitCode === null && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.equal(child.exitCode, null, `stdout: ${output}\nstderr: ${stderr}`);
+    assert.ok(/Listening on: ws:\/\/127\.0\.0\.1:\d+/.test(output), `stdout: ${output}\nstderr: ${stderr}`);
+  } finally {
+    child.kill();
+    await waitForChildExit(child);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

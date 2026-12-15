@@ -2,6 +2,7 @@ import fs from 'fs';
 import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { isMainModule } from './core/main-module.js';
 import { MCP_READ_TIMEOUT_MS, MCP_RUN_TIMEOUT_MS } from './mcp/mcp-hub.js';
 import { isRpcMessageObject, isRpcRequest } from './mcp/mcp-protocol.js';
 import { rpcError } from '../extension/mcp/mcp-shared.js';
@@ -567,7 +568,7 @@ export async function runMcpStdio({
   });
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
+if (isMainModule(import.meta.url)) {
   const token = loadToken();
   if (!token) fail('공유 토큰이 비어 있습니다.');
   runMcpStdio({ token }).catch((err) => fail(err.message));
