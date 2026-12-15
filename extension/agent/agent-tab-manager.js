@@ -33,6 +33,7 @@ export class AgentTabManager {
     this.userActivatedTabIds = new Set();
     this.stopWatchingActivation();
     this.knownTabIds = new Set();
+    this.preExistingTabIds = new Set();
   }
 
   get tracksScheduledActivation() {

@@ -39,6 +39,26 @@ test('sidepanel applies the same default at startup, on storage changes, and for
   assert.match(source, /onConfirmRisky: isScheduled \? null : \(info\) => promptUserRiskyConfirmation\(turn, info\)/);
 });
 
+test('AgentLoop stores allowed hosts and confirmed origins on actionGuard', () => {
+  const loop = loopWith({ allowedHosts: ['shop.example.com'], confirmRiskyActions: true });
+  loop.actionGuard.reset({ allowedHosts: ['shop.example.com'], confirmedOrigins: ['https://pay.example.com'] });
+  assert.deepEqual(loop.actionGuard.allowedHosts, ['shop.example.com']);
+  assert.deepEqual([...loop.actionGuard.riskyState.confirmedOrigins], ['https://pay.example.com']);
+  assert.equal(loop.allowedHosts, undefined);
+  assert.equal(loop.riskyState, undefined);
+});
+
+test('continue run copies allowed hosts and confirmed origins from actionGuard into resumeFrom', () => {
+  const source = readFileSync(new URL('../extension/sidepanel.js', import.meta.url), 'utf8');
+  const resumeFrom = source.match(/turn\.resumeFrom = \{[\s\S]*?\};/);
+  assert.ok(resumeFrom, 'turn.resumeFrom block missing');
+  assert.match(resumeFrom[0], /allowedHosts: \[\.\.\.\(loop\.actionGuard\.allowedHosts \|\| \[\]\)\]/);
+  assert.match(resumeFrom[0], /confirmedOrigins: \[\.\.\.\(loop\.actionGuard\.riskyState\?\.confirmedOrigins \|\| \[\]\)\]/);
+  assert.doesNotMatch(resumeFrom[0], /loop\.(allowedHosts|riskyState)\b/);
+  assert.match(source, /allowedHosts: turn\.resumeFrom\.allowedHosts/);
+  assert.match(source, /confirmedOrigins: turn\.resumeFrom\.confirmedOrigins/);
+});
+
 test('a profile with no stored setting asks before a risky click on the panel confirmation path', async () => {
   const prompts = [];
   const loop = loopWith({
