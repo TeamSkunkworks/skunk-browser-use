@@ -253,3 +253,41 @@ test('idle and standby timers do not retain the event loop', async (t) => {
     resetSessionFactory();
   }
 });
+
+test('bridge/session-registry shares session, standby, and image cache state with server re-exports', async () => {
+  const registry = await import('../bridge/session-registry.js');
+  const server = await import('../bridge/server.js');
+  const sharedExports = [
+    'SESSION_IDLE_LIMIT_MS',
+    'STANDBY_IDLE_LIMIT_MS',
+    'armIdleClose',
+    'armRunImagesIdle',
+    'armStandbySession',
+    'askSession',
+    'claimStandbySession',
+    'closeAllSessions',
+    'closeAllStandbySessions',
+    'closeRunSession',
+    'closeSession',
+    'closeStandbySession',
+    'forgetClientRunImages',
+    'forgetRunImages',
+    'rememberRunImages',
+    'rememberSession',
+    'resetSessionFactory',
+    'runImagesFor',
+    'sessions',
+    'setSessionFactory',
+    'standbySessions',
+    'summarizeTurnMetrics',
+  ];
+  for (const name of sharedExports) {
+    assert.equal(server[name], registry[name], `server.${name} must re-export bridge/session-registry.js`);
+  }
+  const ws = {};
+  const image = { name: 'a.png', mimeType: 'image/png', data: 'AAAA' };
+  registry.rememberRunImages(ws, 'run-1', [image]);
+  assert.deepEqual(server.runImagesFor(ws, 'run-1'), [image]);
+  server.forgetRunImages(ws, 'run-1');
+  assert.deepEqual(registry.runImagesFor(ws, 'run-1'), []);
+});

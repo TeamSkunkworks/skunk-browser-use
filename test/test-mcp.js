@@ -2382,3 +2382,33 @@ test('timed-out MCP execution keeps run lock across two panels until panel confi
     resetMcpHub();
   }
 });
+
+test('bridge/auth exports match server re-exports and classify loopback addresses', async () => {
+  const auth = await import('../bridge/auth.js');
+  const server = await import('../bridge/server.js');
+  const sharedExports = [
+    'AUTH_SUBPROTOCOL',
+    'AUTH_TOKEN_PREFIX',
+    'DEFAULT_EXTENSION_ID',
+    'extractHttpToken',
+    'extractWsToken',
+    'getAllowedExtensionOrigins',
+    'getOrCreateSharedToken',
+    'isAllowedExtensionOrigin',
+    'isAllowedHost',
+    'loadSharedToken',
+    'maskToken',
+    'restrictTokenFile',
+    'tokensMatch',
+  ];
+  for (const name of sharedExports) {
+    assert.equal(server[name], auth[name], `server.${name} must re-export bridge/auth.js`);
+  }
+  assert.equal(auth.isLoopbackAddress('127.0.0.1'), true);
+  assert.equal(auth.isLoopbackAddress('::1'), true);
+  assert.equal(auth.isLoopbackAddress('::ffff:127.0.0.1'), true);
+  assert.equal(auth.isLoopbackAddress('192.168.0.1'), false);
+  assert.equal(auth.isLoopbackAddress(''), false);
+  assert.equal(auth.extractHttpToken({ headers: { authorization: 'Bearer test-token' } }), 'test-token');
+  assert.equal(auth.extractHttpToken({ headers: { 'x-bridge-token': 'header-token', authorization: 'Bearer ignored' } }), 'header-token');
+});
