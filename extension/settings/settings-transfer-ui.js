@@ -1,6 +1,6 @@
 import { isWiderScope } from '../shared/exec-scope.js';
 import { clipSnippet } from '../agent/page-tools.js';
-import { isExpiredOnceSchedule, positiveTokenBudget } from '../schedule/scheduler.js';
+import { isExpiredOnceSchedule, isSupportedScheduleType, positiveTokenBudget } from '../schedule/scheduler.js';
 import { focusFirstAvailable } from '../ui/drawer-focus.js';
 import { numberLocale, t } from '../shared/i18n.js';
 import { HISTORY_SETTING_KEYS, normalizeHistorySettings } from '../history/run-history.js';
@@ -227,13 +227,15 @@ export function createSettingsTransferUi({
         : '';
       for (const { index, item, element } of scheduleStates) {
         element.hidden = !shortcutInputs[index].checked;
-        element.textContent = item.schedule.enabled
-          ? isExpiredOnceSchedule(item.schedule, now)
-            ? t('backup.scheduleExpired')
-            : importEnableSchedules.checked && shortcutInputs[index].checked
-              ? t('backup.scheduleWillEnable')
-              : t('backup.scheduleDefaultOff')
-          : t('backup.scheduleFileOff');
+        element.textContent = !isSupportedScheduleType(item.schedule.type)
+          ? t('backup.scheduleUnsupported')
+          : item.schedule.enabled
+            ? isExpiredOnceSchedule(item.schedule, now)
+              ? t('backup.scheduleExpired')
+              : importEnableSchedules.checked && shortcutInputs[index].checked
+                ? t('backup.scheduleWillEnable')
+                : t('backup.scheduleDefaultOff')
+            : t('backup.scheduleFileOff');
       }
     };
     const updateSiteNotesSummary = () => {

@@ -242,6 +242,55 @@ test('an imported unsupported schedule is saved disabled and cannot be turned on
   }
 });
 
+test('a stored enabled schedule with an unsupported type is disabled on read and persisted', async () => {
+  const previousChrome = globalThis.chrome;
+  const store = {
+    savedShortcuts: [
+      { id: 'sc_future', command: '/future', title: '/future', prompt: 'run', schedule: { enabled: true, type: 'hourly', intervalMinutes: 30 }, createdAt: 1 },
+      { id: 'sc_daily', command: '/daily', title: '/daily', prompt: 'run', schedule: { enabled: true, type: 'daily', time: '09:00' }, createdAt: 2 },
+    ],
+  };
+  globalThis.chrome = {
+    storage: {
+      local: {
+        async get(keys) {
+          const out = {};
+          for (const key of [keys].flat()) {
+            if (key in store) out[key] = structuredClone(store[key]);
+          }
+          return out;
+        },
+        async set(items) {
+          Object.assign(store, structuredClone(items));
+        },
+      },
+    },
+  };
+  try {
+    const scheduler = new SchedulerManager();
+    const shortcuts = await scheduler.getShortcuts();
+    const future = shortcuts.find((item) => item.command === '/future');
+    const daily = shortcuts.find((item) => item.command === '/daily');
+    assert.equal(future.schedule.type, 'hourly');
+    assert.equal(future.schedule.enabled, false);
+    assert.equal(daily.schedule.enabled, true);
+    assert.equal(store.savedShortcuts.find((item) => item.command === '/future').schedule.enabled, false);
+  } finally {
+    globalThis.chrome = previousChrome;
+  }
+});
+
+test('import review shows the unsupported reason instead of the file-off reason', () => {
+  const uiSource = fs.readFileSync(path.resolve('extension/settings/settings-transfer-ui.js'), 'utf8');
+  assert.match(uiSource, /!isSupportedScheduleType\(item\.schedule\.type\)[\s\S]*?t\('backup\.scheduleUnsupported'\)/);
+  assert.ok(uiSource.indexOf("t('backup.scheduleUnsupported')") < uiSource.indexOf("t('backup.scheduleFileOff')"));
+});
+
+test('schedule description shows unsupported instead of no-repeat for an unknown type', () => {
+  const source = fs.readFileSync(path.resolve('extension/sidepanel.js'), 'utf8');
+  assert.match(source, /if \(!schedule\) return t\('sched\.desc\.none'\);\s*if \(!isSupportedScheduleType\(schedule\.type\)\) return t\('sched\.desc\.unsupported'\);/);
+});
+
 test('confirmRiskyActions is exported but never imported', () => {
   for (const value of [true, false]) {
     const exported = buildSettingsExport({ confirmRiskyActions: value }, [], exportedAt);

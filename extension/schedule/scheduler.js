@@ -499,6 +499,10 @@ export class SchedulerManager {
     let migrated = false;
     for (const item of shortcuts) {
       if (item.schedule && migrateRunRecord(item.schedule, now)) migrated = true;
+      if (item.schedule?.enabled && !isSupportedScheduleType(item.schedule.type)) {
+        item.schedule.enabled = false;
+        migrated = true;
+      }
       if (Object.prototype.hasOwnProperty.call(item, 'replayPath')) {
         const replayPath = normalizeReplayPath(item.replayPath);
         if (JSON.stringify(replayPath) !== JSON.stringify(item.replayPath) || !replayPath) {
