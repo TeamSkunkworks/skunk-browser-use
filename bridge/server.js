@@ -625,8 +625,10 @@ wss.on('connection', (ws) => {
     }
 
     if (msg.type === 'panel_state') {
-      noteMcpPanel(ws, msg);
-      return ws.send(JSON.stringify({ type: 'panel_state_ok' }));
+      if (noteMcpPanel(ws, msg)) {
+        ws.send(JSON.stringify({ type: 'panel_state_ok' }));
+      }
+      return;
     }
 
     if (msg.type === 'mcp_result') {

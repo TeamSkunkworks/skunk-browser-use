@@ -66,7 +66,7 @@ export const MCP_TOOLS = Object.freeze([
   },
   {
     name: 'get_run_status',
-    description: '현재 실행 상태만 조회합니다. 페이지 내용이나 목표를 반환하지 않고 실행 잠금을 잡지 않습니다.',
+    description: '현재 실행 상태만 조회합니다. 페이지 내용이나 목표를 반환하지 않고 실행 잠금을 잡지 않습니다. 시간 초과된 이전 실행의 종료 확인을 기다리는 중이면 `stopPending: true`가 함께 반환됩니다.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
   {
