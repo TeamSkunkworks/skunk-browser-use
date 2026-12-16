@@ -2752,6 +2752,13 @@ test('cancel_run handles stop failure, non-response, stopped, and not_running du
     t.mock.timers.tick(20);
     assert.deepEqual(await first, { ok: false, error: MCP_TIMEOUT_ERROR });
 
+    const cancelInvalid = dispatchMcpTool('cancel_run', { runId: '   ' });
+    completeMcpResult({ id: ws1.sent.at(-1).id, ok: false, error: '유효하지 않은 runId입니다.' }, ws1);
+    assert.deepEqual(await cancelInvalid, { ok: false, error: '유효하지 않은 runId입니다.' });
+    assert.equal(ws1.terminated, false);
+    assert.deepEqual(await dispatchMcpTool('run_goal', { goal: 'after-invalid-cancel' }), { ok: false, error: MCP_RUN_STOP_PENDING_ERROR });
+    assert.equal(ws2.sent.length, 0);
+
     const cancelStopped = dispatchMcpTool('cancel_run', {});
     completeMcpResult({ id: ws1.sent.at(-1).id, ok: true, result: { status: 'stopped' } }, ws1);
     assert.deepEqual(await cancelStopped, { ok: true, result: { status: 'stopped' } });
@@ -2763,11 +2770,16 @@ test('cancel_run handles stop failure, non-response, stopped, and not_running du
     completeMcpResult({ id: ws1.sent.at(-1).id, ok: true, result: { status: 'not_running' } }, ws1);
     assert.deepEqual(await cancelNotRunning, { ok: true, result: { status: 'not_running' } });
     assert.equal(ws1.terminated, false);
+    assert.deepEqual(await dispatchMcpTool('run_goal', { goal: 'still-pending' }), { ok: false, error: MCP_RUN_STOP_PENDING_ERROR });
+    assert.equal(ws2.sent.length, 0);
+
+    t.mock.timers.tick(500);
+    assert.equal(ws1.terminated, true);
 
     const next = dispatchMcpTool('run_goal', { goal: 'fresh' });
-    const nextReq = ws1.sent.at(-1);
-    assert.equal(nextReq.tool, 'run_goal');
-    completeMcpResult({ id: nextReq.id, ok: true, result: { outcome: 'done' } }, ws1);
+    const nextReq = ws2.sent[0];
+    assert.equal(nextReq?.tool, 'run_goal');
+    completeMcpResult({ id: nextReq.id, ok: true, result: { outcome: 'done' } }, ws2);
     assert.deepEqual(await next, { ok: true, result: { outcome: 'done' } });
   } finally {
     t.mock.timers.reset();

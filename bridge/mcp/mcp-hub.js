@@ -158,6 +158,11 @@ export function dispatchMcpTool(name, args, { onProgress } = {}) {
   });
 }
 
+function hasInvalidCancelRunId(args) {
+  return args?.runId !== undefined
+    && (typeof args.runId !== 'string' || !args.runId.trim() || args.runId.length > 100);
+}
+
 export function completeMcpResult(msg, ws) {
   if (!msg || typeof msg.id !== 'string' || !ws) return false;
   const req = pending.get(msg.id);
@@ -175,14 +180,10 @@ export function completeMcpResult(msg, ws) {
       }
       return true;
     }
-    if (req.name === 'cancel_run' && activeRun?.timedOut && activeRun.panel === ws
-      && msg.result?.status === 'not_running'
-      && (req.args?.runId === undefined || (activeRun.runId && req.args.runId === activeRun.runId))) {
-      removePending(activeRun.id, activeRun);
-    }
     req.resolve({ ok: true, result: msg.result ?? null });
   } else {
-    if (req.name === 'cancel_run' && activeRun?.timedOut && activeRun.panel === ws) {
+    if (req.name === 'cancel_run' && activeRun?.timedOut && activeRun.panel === ws
+      && !hasInvalidCancelRunId(req.args)) {
       isolateMcpPanel(ws);
     }
     req.resolve({ ok: false, error: String(msg.error || '요청이 거절되었습니다.') });
