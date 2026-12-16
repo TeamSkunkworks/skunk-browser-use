@@ -322,6 +322,14 @@ async function scanFileEncoding(handle, headBytes, fileSize) {
     }
   }
   if (utf8Valid) return { encoding: 'utf-8', bomLength: 0 };
+  const headCp949 = new TextDecoder('euc-kr').decode(headBytes);
+  const headUtf8 = new TextDecoder('utf-8').decode(headBytes);
+  if (
+    !isCleanText(headCp949.match(NON_TEXT_CHARS)?.length ?? 0, headCp949.length) &&
+    !isCleanText(headUtf8.match(NON_TEXT_CHARS)?.length ?? 0, headUtf8.length)
+  ) {
+    throw new Error(BINARY_ERROR);
+  }
   const utf8LossyDecoder = new TextDecoder('utf-8');
   const cp949Decoder = new TextDecoder('euc-kr');
   let cp949TextLength = 0;
@@ -329,52 +337,43 @@ async function scanFileEncoding(handle, headBytes, fileSize) {
   let cp949ReplacementCount = 0;
   let utf8TextLength = 0;
   let utf8NonTextCount = 0;
-  let headCp949TextLength = 0;
-  let headCp949NonTextCount = 0;
-  let headUtf8TextLength = 0;
-  let headUtf8NonTextCount = 0;
+  let utf8ReplacementCount = 0;
   let hasCp949Evidence = false;
-  const account = (cp949Text, utf8Text, inHead) => {
-    const cp949NonText = cp949Text.match(NON_TEXT_CHARS)?.length ?? 0;
-    const utf8NonText = utf8Text.match(NON_TEXT_CHARS)?.length ?? 0;
+  const account = (cp949Text, utf8Text) => {
     cp949TextLength += cp949Text.length;
-    cp949NonTextCount += cp949NonText;
+    cp949NonTextCount += cp949Text.match(NON_TEXT_CHARS)?.length ?? 0;
     cp949ReplacementCount += cp949Text.match(REPLACEMENT_CHARS)?.length ?? 0;
     utf8TextLength += utf8Text.length;
-    utf8NonTextCount += utf8NonText;
+    utf8NonTextCount += utf8Text.match(NON_TEXT_CHARS)?.length ?? 0;
+    utf8ReplacementCount += utf8Text.match(REPLACEMENT_CHARS)?.length ?? 0;
     if (!hasCp949Evidence && CP949_EVIDENCE.test(cp949Text)) hasCp949Evidence = true;
-    if (inHead) {
-      headCp949TextLength += cp949Text.length;
-      headCp949NonTextCount += cp949NonText;
-      headUtf8TextLength += utf8Text.length;
-      headUtf8NonTextCount += utf8NonText;
-    }
   };
-  const scan = (bytes, inHead) => {
+  const scan = (bytes) => {
     account(
       cp949Decoder.decode(bytes, { stream: true }),
       utf8LossyDecoder.decode(bytes, { stream: true }),
-      inHead,
     );
   };
-  scan(headBytes, true);
+  scan(headBytes);
   offset = headBytes.length;
   while (offset < fileSize) {
     const readLength = Math.min(fileSize - offset, READ_BYTES_LIMIT);
     const buffer = Buffer.alloc(readLength);
     const { bytesRead } = await handle.read(buffer, 0, readLength, offset);
     if (bytesRead === 0) break;
-    scan(buffer.subarray(0, bytesRead), false);
+    scan(buffer.subarray(0, bytesRead));
     offset += bytesRead;
   }
-  account(cp949Decoder.decode(), utf8LossyDecoder.decode(), headBytes.length >= fileSize);
-  if (!isCleanText(headCp949NonTextCount, headCp949TextLength) && !isCleanText(headUtf8NonTextCount, headUtf8TextLength)) {
-    throw new Error(BINARY_ERROR);
-  }
-  if (isCleanText(cp949NonTextCount, cp949TextLength) && (hasCp949Evidence || cp949ReplacementCount === 0)) {
+  account(cp949Decoder.decode(), utf8LossyDecoder.decode());
+  const cp949Clean = isCleanText(cp949NonTextCount, cp949TextLength);
+  const utf8Clean = isCleanText(utf8NonTextCount, utf8TextLength);
+  if (
+    cp949Clean &&
+    (hasCp949Evidence || cp949ReplacementCount === 0) &&
+    (!utf8Clean || cp949ReplacementCount < utf8ReplacementCount)
+  ) {
     return { encoding: 'euc-kr', bomLength: 0, note: CP949_NOTE };
   }
-  if (isCleanText(utf8NonTextCount, utf8TextLength)) return { encoding: 'utf-8', bomLength: 0 };
   return { encoding: 'utf-8', bomLength: 0 };
 }
 

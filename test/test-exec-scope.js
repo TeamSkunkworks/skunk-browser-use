@@ -572,6 +572,32 @@ async function testLocalActionExecutor() {
     assert.strictEqual(damagedRead, new TextDecoder('utf-8').decode(damagedUtf8Bytes));
     assert.strictEqual(damagedSawCp949, false);
 
+    const damagedLatinUtf8File = path.join(dir, 'damaged-latin-utf8.txt');
+    const damagedLatinUtf8Bytes = Buffer.concat([Buffer.from('café résumé naïve façade '.repeat(12000)), Buffer.from([0xff])]);
+    fs.writeFileSync(damagedLatinUtf8File, damagedLatinUtf8Bytes);
+    let damagedLatinCursor = 0;
+    let damagedLatinRead = '';
+    let damagedLatinSawCp949 = false;
+    while (true) {
+      const chunk = await runLocalAction({ action: 'read_file', path: damagedLatinUtf8File, cursor: damagedLatinCursor, maxLength: 20000 }, localReadOptions);
+      if (chunk === '(empty file)') break;
+      let body = chunk;
+      if (body.endsWith('\n[decoded as CP949]')) {
+        damagedLatinSawCp949 = true;
+        body = body.slice(0, body.length - '\n[decoded as CP949]'.length);
+      }
+      const match = body.match(/\n\[truncated: \d+ bytes total, next cursor (\d+)\]$/);
+      if (match) {
+        damagedLatinRead += body.slice(0, match.index);
+        damagedLatinCursor = Number(match[1]);
+      } else {
+        damagedLatinRead += body;
+        break;
+      }
+    }
+    assert.strictEqual(damagedLatinRead, new TextDecoder('utf-8').decode(damagedLatinUtf8Bytes));
+    assert.strictEqual(damagedLatinSawCp949, false);
+
     const lateNulFile = path.join(dir, 'late-nul.txt');
     fs.writeFileSync(lateNulFile, Buffer.concat([Buffer.alloc(300000, 0x61), Buffer.from([0]), Buffer.alloc(1000, 0x62)]));
     assert.strictEqual(
