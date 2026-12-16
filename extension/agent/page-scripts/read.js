@@ -787,7 +787,14 @@ export function buildExtractTableScript(ref, options = {}) {
         digest: cacheHit.digest,
       });
     }
+    let groupEnd = 0;
     visible.forEach((row, r) => {
+      if (r >= groupEnd) {
+        const group = rowGroupOf(row);
+        groupEnd = r + 1;
+        while (groupEnd < visible.length && rowGroupOf(visible[groupEnd]) === group) groupEnd += 1;
+      }
+      const groupRemaining = Math.max(1, groupEnd - r);
       const cells = cellsOf(row).filter((cell) => !hiddenStyle(styleOf(cell)));
       const isHeader = cells.length > 0 && cells.every(isHeaderCell);
       const asHeader = headerOpen && isHeader;
@@ -810,14 +817,8 @@ export function buildExtractTableScript(ref, options = {}) {
         }
         let rawColSpan = spanCount(cell, 'colSpan', 'aria-colspan');
         let rawRowSpan = spanCount(cell, 'rowSpan', 'aria-rowspan');
-        if (rawRowSpan === 0) {
-          const group = rowGroupOf(row);
-          let end = r + 1;
-          while (end < visible.length && rowGroupOf(visible[end]) === group) end += 1;
-          rawRowSpan = Math.max(1, end - r);
-        }
         const colSpan = Math.min(rawColSpan, MAX_COLUMNS - col);
-        const rowSpan = Math.min(rawRowSpan, visible.length - r);
+        const rowSpan = rawRowSpan === 0 ? groupRemaining : Math.min(rawRowSpan, groupRemaining);
         if (colSpan < rawColSpan) columnsBounded = true;
         if (colSpan < 1 || rowSpan < 1) continue;
         const keyed = cellText(cell, true);

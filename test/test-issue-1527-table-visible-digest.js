@@ -14,12 +14,12 @@ function makeCell(tag, { textContent, innerText, colSpan = 1, rowSpan = 1 }) {
   };
 }
 
-function makeRow(cells) {
+function makeRow(cells, group = null) {
   return {
     tagName: 'TR',
     cells,
     getAttribute: () => null,
-    closest: () => null,
+    closest: (selector) => (group && String(selector).includes('tbody') ? group : null),
   };
 }
 
@@ -183,4 +183,72 @@ test('rendered empty string on cache hit invalidates cursor without falling back
   const secondPage = formatExtractedTable(secondRaw, { maxRows: 1, cursor });
   assert.match(secondPage.detail, /^stale:/);
   assert.equal(secondPage.download, undefined);
+});
+
+test('positive rowSpan overflowing a tbody does not shift columns in the next tbody', () => {
+  const thead = { tagName: 'THEAD' };
+  const tbody1 = { tagName: 'TBODY' };
+  const tbody2 = { tagName: 'TBODY' };
+  const rows = [
+    makeRow([
+      makeCell('TH', { textContent: 'Group', innerText: 'Group', rowSpan: 3 }),
+      makeCell('TH', { textContent: 'Item', innerText: 'Item' }),
+    ], thead),
+    makeRow([
+      makeCell('TD', { textContent: 'A', innerText: 'A', rowSpan: 4 }),
+      makeCell('TD', { textContent: 'Apple', innerText: 'Apple' }),
+    ], tbody1),
+    makeRow([
+      makeCell('TD', { textContent: 'Apricot', innerText: 'Apricot', rowSpan: 3 }),
+    ], tbody1),
+    makeRow([
+      makeCell('TD', { textContent: 'B', innerText: 'B' }),
+      makeCell('TD', { textContent: 'Banana', innerText: 'Banana' }),
+    ], tbody2),
+  ];
+  const context = makeTableContext(rows);
+
+  const raw = context.run();
+  assert.deepEqual(raw.table.headers, ['Group', 'Item']);
+  assert.deepEqual(raw.table.rows, [
+    ['A', 'Apple'],
+    ['A', 'Apricot'],
+    ['B', 'Banana'],
+  ]);
+});
+
+test('rowSpan 0 and paged extraction stay bounded to each tbody section', () => {
+  const thead = { tagName: 'THEAD' };
+  const tbody1 = { tagName: 'TBODY' };
+  const tbody2 = { tagName: 'TBODY' };
+  const rows = [
+    makeRow([
+      makeCell('TH', { textContent: 'Category', innerText: 'Category' }),
+      makeCell('TH', { textContent: 'Name', innerText: 'Name' }),
+    ], thead),
+    makeRow([
+      makeCell('TD', { textContent: 'Fruit', innerText: 'Fruit', rowSpan: 0 }),
+      makeCell('TD', { textContent: 'Apple', innerText: 'Apple' }),
+    ], tbody1),
+    makeRow([
+      makeCell('TD', { textContent: 'Pear', innerText: 'Pear', rowSpan: 5 }),
+    ], tbody1),
+    makeRow([
+      makeCell('TD', { textContent: 'Grain', innerText: 'Grain' }),
+      makeCell('TD', { textContent: 'Rice', innerText: 'Rice' }),
+    ], tbody2),
+  ];
+  const context = makeTableContext(rows);
+
+  const firstRaw = context.run({ start: 0, maxRows: 2 });
+  const firstPage = formatExtractedTable(firstRaw, { maxRows: 2 });
+  const cursor = cursorFrom(firstPage.detail);
+  assert.ok(cursor);
+  assert.equal(firstPage.download.body, 'Category\tName\nFruit\tApple\nFruit\tPear');
+
+  const secondRaw = context.run({ start: 2, maxRows: 2 });
+  assert.equal(secondRaw.paging.digest, firstRaw.paging.digest);
+  const secondPage = formatExtractedTable(secondRaw, { maxRows: 2, cursor });
+  assert.doesNotMatch(secondPage.detail, /^stale:/);
+  assert.equal(secondPage.download.body, 'Category\tName\nGrain\tRice');
 });
