@@ -605,6 +605,17 @@ async function testLocalActionExecutor() {
     assert.strictEqual(cp949PairLatinRead, new TextDecoder('utf-8').decode(cp949PairLatinBytes));
     assert.strictEqual(cp949PairLatinRead.includes('[decoded as CP949]'), false);
 
+    const heavyTailLatinFile = path.join(dir, 'heavy-tail-latin-utf8.txt');
+    fs.writeFileSync(heavyTailLatinFile, Buffer.concat([Buffer.from('café '.repeat(80000)), Buffer.alloc(50000, 0xa9)]));
+    const heavyTailLatinRead = await runLocalAction({ action: 'read_file', path: heavyTailLatinFile, maxLength: 100 }, localReadOptions);
+    assert.strictEqual(heavyTailLatinRead, `${'café '.repeat(20)}\n[truncated: 530000 bytes total, next cursor 120]`);
+    assert.strictEqual(heavyTailLatinRead.includes('[decoded as CP949]'), false);
+
+    const cp949C2OverlapFile = path.join(dir, 'cp949-c2-overlap.txt');
+    fs.writeFileSync(cp949C2OverlapFile, Buffer.from(`${'c2a5c2a6c2aac2b0c2afc2bcc2be'.repeat(800)}b0a1`, 'hex'));
+    const cp949C2OverlapRead = await runLocalAction({ action: 'read_file', path: cp949C2OverlapFile, maxLength: 20000 }, localReadOptions);
+    assert.strictEqual(cp949C2OverlapRead, `${'짜짝짧째짱쩌쩐'.repeat(800)}가\n[decoded as CP949]`);
+
     const lateNulFile = path.join(dir, 'late-nul.txt');
     fs.writeFileSync(lateNulFile, Buffer.concat([Buffer.alloc(300000, 0x61), Buffer.from([0]), Buffer.alloc(1000, 0x62)]));
     assert.strictEqual(
