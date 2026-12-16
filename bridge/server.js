@@ -21,7 +21,7 @@ import {
   AUTH_SUBPROTOCOL,
   AUTH_TOKEN_PREFIX,
   DEFAULT_EXTENSION_ID,
-  SHARED_TOKEN,
+  ensureSharedToken,
   extractHttpToken,
   extractWsToken,
   getAllowedExtensionOrigins,
@@ -339,7 +339,7 @@ const server = http.createServer((req, res) => {
       return res.end('Forbidden');
     }
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    return res.end(JSON.stringify({ token: SHARED_TOKEN }));
+    return res.end(JSON.stringify({ token: ensureSharedToken() }));
   }
 
   if (url.pathname === '/status') {
@@ -924,18 +924,19 @@ export function startBridge(port = PORT, host = HOST) {
     server.once('error', onListenError);
     server.listen(port, host, () => {
       server.off('error', onListenError);
+      const token = ensureSharedToken();
       const boundPort = server.address().port;
       console.log(`=================================================`);
       console.log(`agy-browser-use Bridge Server`);
       console.log(`Listening on: ws://${host}:${boundPort}`);
-      console.log(`Shared Token: ${maskToken(SHARED_TOKEN)} (full value in bridge/secret.token)`);
+      console.log(`Shared Token: ${maskToken(token)} (full value in bridge/secret.token)`);
       if (isDevMode()) {
         console.log(isDevRawMode()
           ? 'Dev mode: recording prompts, reasoning, and actions (page content included; owner-only raw log)'
           : 'Dev mode: support log only (latency, tokens, error type, version; page content omitted)');
       }
       console.log(`=================================================`);
-      resolve({ server, port: boundPort, host, token: SHARED_TOKEN });
+      resolve({ server, port: boundPort, host, token });
     });
   });
 }

@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import os from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 import WebSocket from 'ws';
+import { withSecretTokenLock } from './test-helpers.js';
 import {
   completeMcpResult,
   dispatchMcpTool,
@@ -2744,4 +2747,162 @@ test('bridge server starts when launched through a symlink entry', { timeout: 10
     await waitForChildExit(child);
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+function sha256Hex(value) {
+  return crypto.createHash('sha256').update(value).digest('hex');
+}
+
+function pickFreePort() {
+  return new Promise((resolve, reject) => {
+    const probe = net.createServer();
+    probe.unref();
+    probe.once('error', reject);
+    probe.listen(0, '127.0.0.1', () => {
+      const { port } = probe.address();
+      probe.close((err) => (err ? reject(err) : resolve(port)));
+    });
+  });
+}
+
+test('loadSharedToken does not overwrite a token file created concurrently by another process', { timeout: 15000 }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-race-'));
+  const file = path.join(dir, 'secret.token');
+  const authUrl = pathToFileURL(path.join(ROOT, 'bridge', 'core', 'auth.js')).href;
+  const workerCode = [
+    `import crypto from 'node:crypto';`,
+    `import { loadSharedToken } from ${JSON.stringify(authUrl)};`,
+    `const value = loadSharedToken(process.env.TARGET_TOKEN_FILE);`,
+    `process.stdout.write(crypto.createHash('sha256').update(value).digest('hex'));`,
+  ].join('\n');
+
+  const runWorker = () => new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', workerCode], {
+      cwd: ROOT,
+      env: { ...process.env, TARGET_TOKEN_FILE: file },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk) => { stdout += chunk.toString('utf8'); });
+    child.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
+    child.once('error', reject);
+    child.once('exit', (code) => resolve({ code, stdout: stdout.trim(), stderr }));
+  });
+
+  try {
+    const results = await Promise.all([runWorker(), runWorker(), runWorker(), runWorker()]);
+    const saved = fs.readFileSync(file, 'utf8').trim();
+    assert.ok(/^agy-[0-9a-f]{48}$/.test(saved));
+    const expectedDigest = sha256Hex(saved);
+
+    for (const result of results) {
+      assert.equal(result.code, 0, result.stderr);
+      assert.equal(result.stdout, expectedDigest);
+      assert.equal(result.stdout.includes(saved), false);
+      assert.equal(result.stderr.includes(saved), false);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('concurrent first-run bridge startup preserves the shared token for stdio MCP', { timeout: 20000 }, async () => {
+  const tokenFile = path.join(ROOT, 'bridge', 'secret.token');
+  await withSecretTokenLock(tokenFile, async () => {
+    const hadOriginal = fs.existsSync(tokenFile);
+    const originalToken = hadOriginal ? fs.readFileSync(tokenFile) : null;
+    if (hadOriginal) fs.unlinkSync(tokenFile);
+
+    const port = await pickFreePort();
+    const baseEnv = { ...process.env, AGY_BRIDGE_HOST: '127.0.0.1', AGY_BRIDGE_PORT: String(port) };
+    delete baseEnv.AGY_BRIDGE_TOKEN;
+
+    const launchBridge = () => {
+      const child = spawn(process.execPath, [path.join(ROOT, 'bridge', 'server.js')], {
+        cwd: ROOT,
+        env: baseEnv,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      const state = { child, stdout: '', stderr: '' };
+      child.stdout.on('data', (chunk) => { state.stdout += chunk.toString('utf8'); });
+      child.stderr.on('data', (chunk) => { state.stderr += chunk.toString('utf8'); });
+      return state;
+    };
+
+    const bridges = [launchBridge(), launchBridge()];
+    let mcpChild = null;
+    try {
+      const deadline = Date.now() + 12000;
+      const listeningLine = `Listening on: ws://127.0.0.1:${port}`;
+      const isListening = (b) => b.stdout.includes(listeningLine) && b.child.exitCode === null;
+      while (Date.now() < deadline) {
+        const winner = bridges.find(isListening);
+        const loser = bridges.find((b) => b !== winner && b.child.exitCode !== null);
+        if (winner && loser) break;
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+
+      const winner = bridges.find(isListening);
+      const loser = bridges.find((b) => b !== winner && b.child.exitCode !== null);
+      assert.ok(winner, 'expected one bridge process to bind the port');
+      assert.ok(loser, 'expected the competing bridge process to exit on port conflict');
+      assert.notEqual(loser.child.exitCode, 0);
+      assert.match(loser.stderr, /EADDRINUSE|already in use/i);
+
+      assert.equal(fs.existsSync(tokenFile), true);
+      const savedToken = fs.readFileSync(tokenFile, 'utf8').trim();
+      assert.ok(/^agy-[0-9a-f]{48}$/.test(savedToken));
+
+      for (const b of bridges) {
+        assert.equal(b.stdout.includes(savedToken), false);
+        assert.equal(b.stderr.includes(savedToken), false);
+      }
+
+      mcpChild = spawn(process.execPath, [path.join(ROOT, 'bridge', 'mcp.js')], {
+        cwd: ROOT,
+        env: baseEnv,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+      let mcpStdout = '';
+      let mcpStderr = '';
+      mcpChild.stdout.on('data', (chunk) => { mcpStdout += chunk.toString('utf8'); });
+      mcpChild.stderr.on('data', (chunk) => { mcpStderr += chunk.toString('utf8'); });
+
+      mcpChild.stdin.write(`${JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'race-test', version: '0' } },
+      })}\n`);
+
+      const mcpDeadline = Date.now() + 8000;
+      while (!mcpStdout.includes('\n') && mcpChild.exitCode === null && Date.now() < mcpDeadline) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+
+      assert.equal(mcpChild.exitCode, null, `MCP exited early: ${mcpStderr.replaceAll(savedToken, '[redacted]')}`);
+      assert.ok(mcpStdout.includes('\n'), `MCP produced no response: ${mcpStderr.replaceAll(savedToken, '[redacted]')}`);
+      const response = JSON.parse(mcpStdout.split('\n')[0]);
+      assert.equal(response.id, 1);
+      assert.equal(response.error, undefined);
+      assert.equal(response.result.serverInfo.name, 'agy-browser-use');
+      assert.equal(mcpStdout.includes(savedToken), false);
+      assert.equal(mcpStderr.includes(savedToken), false);
+    } finally {
+      if (mcpChild) {
+        mcpChild.kill();
+        await waitForChildExit(mcpChild);
+      }
+      for (const b of bridges) {
+        b.child.kill();
+        await waitForChildExit(b.child);
+      }
+      if (hadOriginal) {
+        fs.writeFileSync(tokenFile, originalToken);
+      } else if (fs.existsSync(tokenFile)) {
+        fs.unlinkSync(tokenFile);
+      }
+    }
+  });
 });

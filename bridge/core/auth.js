@@ -80,7 +80,10 @@ function windowsTokenAclIsRestricted(file, username, whoamiName) {
 function restrictWindowsTokenFile(file) {
   const { username, whoamiName } = currentWindowsUser();
   const grantUser = whoamiName || username;
-  runIcacls([file, '/inheritance:r']);
+  if (windowsTokenAclIsRestricted(file, username, whoamiName)) {
+    return true;
+  }
+  runIcacls([file, '/inheritance:r', '/grant:r', `${grantUser}:F`, '/grant:r', 'SYSTEM:F']);
   const extras = [...new Set(
     parseIcaclsEntries(runIcacls([file]), file)
       .map((entry) => entry.principal)
@@ -89,58 +92,121 @@ function restrictWindowsTokenFile(file) {
   if (extras.length > 0) {
     runIcacls([file, ...extras.flatMap((principal) => ['/remove', principal])]);
   }
-  runIcacls([file, '/grant:r', `${grantUser}:F`, '/grant:r', 'SYSTEM:F']);
   if (!windowsTokenAclIsRestricted(file, username, whoamiName)) {
     throw new Error('token file ACL still grants another principal');
   }
   return true;
 }
 
-export function loadSharedToken(file, options = {}) {
-  const restrict = options.restrict || restrictTokenFile;
+const TOKEN_RETRY_ATTEMPTS = 20;
+const TOKEN_RETRY_DELAY_MS = 25;
+const RETRYABLE_READ_ERRORS = new Set(['EACCES', 'EBUSY', 'EPERM']);
+const SLEEP_BUFFER = new Int32Array(new SharedArrayBuffer(4));
+
+function sleepSync(ms) {
+  Atomics.wait(SLEEP_BUFFER, 0, 0, ms);
+}
+
+function generateToken() {
+  return 'agy-' + crypto.randomBytes(24).toString('hex');
+}
+
+function secureTokenFile(file, restrict) {
   try {
-    if (fs.existsSync(file)) {
+    return restrict(file) === true;
+  } catch {
+    return false;
+  }
+}
+
+function warnUnsecuredToken() {
+  console.warn('Could not secure bridge/secret.token. Recovery: remove extra ACEs or delete the file and restart.');
+}
+
+function readTokenFile(file, { retryEmpty = false } = {}) {
+  const maxAttempts = retryEmpty ? TOKEN_RETRY_ATTEMPTS : 1;
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    try {
       const saved = fs.readFileSync(file, 'utf8').trim();
       if (saved.length >= 16) {
-        let secured = false;
-        try {
-          secured = restrict(file) === true;
-        } catch {
-          secured = false;
-        }
-        if (!secured) {
-          console.warn('Could not secure bridge/secret.token. Recovery: remove extra ACEs or delete the file and restart.');
-          return 'agy-' + crypto.randomBytes(24).toString('hex');
-        }
-        return saved;
+        return { state: 'valid', token: saved };
       }
+      if (saved.length > 0) {
+        return { state: 'short' };
+      }
+      if (attempt + 1 < maxAttempts) {
+        sleepSync(TOKEN_RETRY_DELAY_MS);
+        continue;
+      }
+      return { state: 'short' };
+    } catch (err) {
+      if (err?.code === 'ENOENT') {
+        return { state: 'missing' };
+      }
+      if (retryEmpty && RETRYABLE_READ_ERRORS.has(err?.code) && attempt + 1 < maxAttempts) {
+        sleepSync(TOKEN_RETRY_DELAY_MS);
+        continue;
+      }
+      console.warn('Could not read saved secret.token file:', err.message);
+      return { state: 'error' };
     }
-  } catch (err) {
-    console.warn('Could not read saved secret.token file:', err.message);
   }
+  return { state: 'short' };
+}
 
-  const token = 'agy-' + crypto.randomBytes(24).toString('hex');
-  try {
-    fs.writeFileSync(file, token, { encoding: 'utf8', mode: 0o600 });
-  } catch (err) {
-    console.warn('Could not persist secret.token file:', err.message);
-    return token;
-  }
-  let secured = false;
-  try {
-    secured = restrict(file) === true;
-  } catch {
-    secured = false;
-  }
-  if (!secured) {
+function finalizeNewToken(file, token, restrict) {
+  if (!secureTokenFile(file, restrict)) {
     try {
       if (tokensMatch(fs.readFileSync(file, 'utf8'), token)) fs.unlinkSync(file);
     } catch {
     }
-    console.warn('Could not secure bridge/secret.token. Recovery: remove extra ACEs or delete the file and restart.');
-    return 'agy-' + crypto.randomBytes(24).toString('hex');
+    warnUnsecuredToken();
+    return generateToken();
   }
   return token;
+}
+
+export function loadSharedToken(file, options = {}) {
+  const restrict = options.restrict || restrictTokenFile;
+  const existing = readTokenFile(file, { retryEmpty: true });
+
+  if (existing.state === 'valid') {
+    if (!secureTokenFile(file, restrict)) {
+      warnUnsecuredToken();
+      return generateToken();
+    }
+    return existing.token;
+  }
+
+  const token = generateToken();
+  if (existing.state === 'short') {
+    try {
+      fs.writeFileSync(file, token, { encoding: 'utf8', mode: 0o600 });
+    } catch (err) {
+      console.warn('Could not persist secret.token file:', err.message);
+      return token;
+    }
+    return finalizeNewToken(file, token, restrict);
+  }
+
+  try {
+    fs.writeFileSync(file, token, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+  } catch (err) {
+    if (err?.code === 'EEXIST') {
+      const raced = readTokenFile(file, { retryEmpty: true });
+      if (raced.state === 'valid') {
+        if (!secureTokenFile(file, restrict)) {
+          warnUnsecuredToken();
+          return generateToken();
+        }
+        return raced.token;
+      }
+      return token;
+    }
+    console.warn('Could not persist secret.token file:', err.message);
+    return token;
+  }
+  return finalizeNewToken(file, token, restrict);
 }
 
 export function getOrCreateSharedToken() {
@@ -163,7 +229,14 @@ export function restrictTokenFile(file) {
   }
 }
 
-export const SHARED_TOKEN = getOrCreateSharedToken();
+let activeSharedToken = null;
+
+export function ensureSharedToken() {
+  if (!activeSharedToken) {
+    activeSharedToken = getOrCreateSharedToken();
+  }
+  return activeSharedToken;
+}
 
 export const DEFAULT_EXTENSION_ID = 'nefibgmnajbbgfafiohbgiekcdfocaci';
 export const AUTH_SUBPROTOCOL = 'agy-bridge';
@@ -183,7 +256,7 @@ export function isAllowedExtensionOrigin(origin) {
   return getAllowedExtensionOrigins().includes(origin);
 }
 
-export function tokensMatch(provided, expected = SHARED_TOKEN) {
+export function tokensMatch(provided, expected = ensureSharedToken()) {
   if (typeof provided !== 'string' || typeof expected !== 'string' || !provided) return false;
   const a = crypto.createHash('sha256').update(provided).digest();
   const b = crypto.createHash('sha256').update(expected).digest();
