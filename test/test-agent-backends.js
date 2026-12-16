@@ -264,6 +264,102 @@ for (const [backend, failure, expected] of [
   });
 }
 
+for (const [failure, expected] of [
+  ['abort', { code: 'AGY_SESSION_ABORTED', startupMs: 40, modelMs: 0 }],
+  ['exited', { code: 'AGENT_REQUEST_FAILED', startupMs: 40, modelMs: 0 }],
+  ['timeout', { code: 'AGY_SESSION_TIMEOUT', startupMs: 40, modelMs: 0 }],
+  ['afterStart', { code: 'AGENT_REQUEST_FAILED', startupMs: 0, modelMs: 25 }],
+]) {
+  test(`grok separates transport.start startup time from model time on ${failure}`, async (t) => {
+    isolateTempDir();
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    const caller = new AbortController();
+    const session = new CliSession({ backend: 'grok', goal: 'Select the product' }, {
+      createTransport: () => ({
+        async start({ signal }) {
+          if (failure === 'afterStart') {
+            now += 15;
+            return;
+          }
+          now += 40;
+          if (failure === 'abort') {
+            caller.abort();
+            signal.throwIfAborted();
+          }
+          throw Object.assign(new Error('Grok startup failed'), { code: failure });
+        },
+        async request() {
+          now += 25;
+          throw Object.assign(new Error('Grok request failed'), { code: 'exited' });
+        },
+        async close() {},
+      }),
+    }, {});
+    try {
+      await session.start();
+      await assert.rejects(session.ask(page, caller.signal), expected);
+      assert.equal(session.initWaitMs, failure === 'afterStart' ? 15 : 0);
+      assert.equal(session.isLive(), false);
+    } finally {
+      await session.close();
+    }
+  });
+}
+
+test('the bridge reports grok transport.start abort and failure delays in sessionMs instead of modelMs', { timeout: 5000 }, async (t) => {
+  isolateTempDir();
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const bridge = await startBridge(0);
+  const ws = new WebSocket(`ws://127.0.0.1:${bridge.port}/`, wsAuth(bridge.token));
+  const startupEntered = Promise.withResolvers();
+  setSessionFactory((msg) => new CliSession(msg, {
+    createTransport: () => ({
+      async start({ signal }) {
+        if (msg.runId === 'grok-start-abort') {
+          await new Promise((_, reject) => {
+            signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+            startupEntered.resolve();
+          });
+        }
+        now += 320;
+        throw new Error('Grok ACP init failed');
+      },
+      async request() {
+        assert.fail('transport.request should not run when transport.start fails');
+      },
+      async close() {},
+    }),
+  }, {}));
+  try {
+    await once(ws, 'open');
+    const abortedQuery = reply(ws, {
+      type: 'query_action', id: 'q-abort', runId: 'grok-start-abort', conversationId: 'c-grok-1', backend: 'grok', goal: 'Open page', ...page,
+    });
+    await startupEntered.promise;
+    now += 4000;
+    ws.send(JSON.stringify({ type: 'abort_query', queryId: 'q-abort', runId: 'grok-start-abort' }));
+    const aborted = await abortedQuery;
+    assert.equal(aborted.success, false);
+    assert.equal(aborted.paused, true);
+    assert.equal(aborted.timings.sessionMs, 4000);
+    assert.equal(aborted.timings.modelMs, 0);
+
+    const failed = await reply(ws, {
+      type: 'query_action', id: 'q-fail', runId: 'grok-start-fail', conversationId: 'c-grok-2', backend: 'grok', goal: 'Open page', ...page,
+    });
+    assert.equal(failed.success, false);
+    assert.equal(failed.timings.sessionMs, 320);
+    assert.equal(failed.timings.modelMs, 0);
+  } finally {
+    ws.terminate();
+    await closeAllSessions();
+    await new Promise((resolve) => bridge.server.close(resolve));
+    resetSessionFactory();
+  }
+});
+
 test('stopping an alternative CLI cancels its request and cleans the session workspace', { timeout: 5000 }, async () => {
   const caller = new AbortController();
   let onRequest;
