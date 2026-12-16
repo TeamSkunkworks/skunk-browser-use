@@ -598,6 +598,13 @@ async function testLocalActionExecutor() {
     assert.strictEqual(damagedLatinRead, new TextDecoder('utf-8').decode(damagedLatinUtf8Bytes));
     assert.strictEqual(damagedLatinSawCp949, false);
 
+    const cp949PairLatinFile = path.join(dir, 'cp949-pair-latin-utf8.txt');
+    const cp949PairLatinBytes = Buffer.concat([Buffer.from('café '.repeat(1000)), Buffer.from([0xa9, 0xa9])]);
+    fs.writeFileSync(cp949PairLatinFile, cp949PairLatinBytes);
+    const cp949PairLatinRead = await runLocalAction({ action: 'read_file', path: cp949PairLatinFile, maxLength: 20000 }, localReadOptions);
+    assert.strictEqual(cp949PairLatinRead, new TextDecoder('utf-8').decode(cp949PairLatinBytes));
+    assert.strictEqual(cp949PairLatinRead.includes('[decoded as CP949]'), false);
+
     const lateNulFile = path.join(dir, 'late-nul.txt');
     fs.writeFileSync(lateNulFile, Buffer.concat([Buffer.alloc(300000, 0x61), Buffer.from([0]), Buffer.alloc(1000, 0x62)]));
     assert.strictEqual(

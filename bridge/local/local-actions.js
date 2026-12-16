@@ -37,6 +37,7 @@ const NON_TEXT_CHARS = /[\u0001-\u0008\u000e-\u001f\u007f-\u009f\ufffd]/g;
 const NON_TEXT_RATIO_LIMIT = 0.1;
 const CP949_NOTE = '[decoded as CP949]';
 const CP949_EVIDENCE = /[\u1100-\u11FF\u3040-\u31FF\u3400-\u9FFF\uA960-\uA97F\uAC00-\uD7FF\uF900-\uFAFF\uFE30-\uFE6F\uFF01-\uFF9F]/;
+const UTF8_NON_ASCII_CHARS = /[\u0080-\ufffc\ufffe-\uffff]/g;
 const REPLACEMENT_CHARS = /\uFFFD/g;
 const BINARY_ERROR = 'file looks binary; read_file reads text only';
 const ENCODING_CACHE_LIMIT = 128;
@@ -338,6 +339,7 @@ async function scanFileEncoding(handle, headBytes, fileSize) {
   let utf8TextLength = 0;
   let utf8NonTextCount = 0;
   let utf8ReplacementCount = 0;
+  let utf8ValidNonAsciiCount = 0;
   let hasCp949Evidence = false;
   const account = (cp949Text, utf8Text) => {
     cp949TextLength += cp949Text.length;
@@ -346,6 +348,7 @@ async function scanFileEncoding(handle, headBytes, fileSize) {
     utf8TextLength += utf8Text.length;
     utf8NonTextCount += utf8Text.match(NON_TEXT_CHARS)?.length ?? 0;
     utf8ReplacementCount += utf8Text.match(REPLACEMENT_CHARS)?.length ?? 0;
+    utf8ValidNonAsciiCount += utf8Text.match(UTF8_NON_ASCII_CHARS)?.length ?? 0;
     if (!hasCp949Evidence && CP949_EVIDENCE.test(cp949Text)) hasCp949Evidence = true;
   };
   const scan = (bytes) => {
@@ -370,7 +373,7 @@ async function scanFileEncoding(handle, headBytes, fileSize) {
   if (
     cp949Clean &&
     (hasCp949Evidence || cp949ReplacementCount === 0) &&
-    (!utf8Clean || cp949ReplacementCount < utf8ReplacementCount)
+    (!utf8Clean || (cp949ReplacementCount < utf8ReplacementCount && utf8ValidNonAsciiCount < utf8ReplacementCount))
   ) {
     return { encoding: 'euc-kr', bomLength: 0, note: CP949_NOTE };
   }
