@@ -1,18 +1,6 @@
 name: Docs
 
 on:
-  push:
-    branches: [main]
-    paths-ignore:
-      - 'bridge/**'
-      - 'extension/**'
-      - 'scripts/**'
-      - 'test/**'
-      - 'eslint.config.js'
-      - 'eslint-suppressions.json'
-      - 'package.json'
-      - 'package-lock.json'
-      - '.github/workflows/ci.yml'
   pull_request:
     branches: [main]
     paths-ignore:
