@@ -752,8 +752,8 @@ export class RunHistoryStore {
     return fallbackOrphan ? [fallbackOrphan] : [];
   }
 
-  async writeThread(thread, others, settings, now, previousSummary = null, child = null) {
-    const protectedBatchId = thread?.batchMeta?.batchId || this.activeBatchId || null;
+  async writeThread(thread, others, settings, now, previousSummary = null, child = null, previousChildSummary = null) {
+    const protectedBatchId = thread?.batchMeta?.batchId || child?.batchMeta?.batchId || this.activeBatchId || null;
     const incoming = child ? [summarizeThread(thread), summarizeThread(child)] : [summarizeThread(thread)];
     const activeBatchIds = await this.activeBatchIds();
     let kept = pruneThreads([...incoming, ...others], settings, now, { protectedBatchId, activeBatchIds });
@@ -779,6 +779,7 @@ export class RunHistoryStore {
       } catch (err) {
         const remaining = kept.filter((entry) => entry.id !== thread.id && entry.id !== child?.id);
         if (previousSummary) remaining.push(previousSummary);
+        if (previousChildSummary) remaining.push(previousChildSummary);
         remaining.sort((a, b) => b.updatedAt - a.updatedAt);
         const victims = isQuotaError(err)
           ? await this.selectQuotaVictims(kept, thread.id, protectedBatchId, activeBatchIds) : [];
@@ -869,6 +870,30 @@ export class RunHistoryStore {
         if (!target) return null;
         target.metrics = cloneTurnMetrics(metrics);
         thread.updatedAt = now;
+        const parentSummary = index.find((entry) => entry?.isBatch && (
+          (thread.batchMeta?.parentThreadId && entry.id === thread.batchMeta.parentThreadId)
+          || (Array.isArray(entry.batchChildIds) && entry.batchChildIds.includes(thread.id))
+          || (thread.batchMeta?.batchId && entry.id === thread.batchMeta.batchId)
+        ));
+        if (parentSummary) {
+          const parent = await this.readThread(parentSummary.id);
+          const row = parent?.batch?.rows?.find((item) => item.threadId === thread.id);
+          if (row) {
+            const childSummary = summarizeThread(thread);
+            row.hasTokens = Boolean(childSummary.hasTokens);
+            row.totalTokens = row.hasTokens ? (Number(childSummary.totalTokens) || 0) : 0;
+            await this.writeThread(
+              parent,
+              index.filter((entry) => entry.id !== parent.id && entry.id !== thread.id),
+              settings,
+              now,
+              parentSummary,
+              thread,
+              summary,
+            );
+            return thread;
+          }
+        }
         await this.writeThread(thread, index.filter((entry) => entry.id !== thread.id), settings, now, summary);
         return thread;
       });
@@ -898,7 +923,7 @@ export class RunHistoryStore {
       const index = await this.readIndex();
       const indexById = new Map(index.map((entry) => [entry.id, entry]));
       const resolvedRows = clippedRows.map((row) => {
-        if (row.hasTokens || !row.threadId) return row;
+        if (!row.threadId) return row;
         const childSummary = indexById.get(row.threadId);
         if (!childSummary?.hasTokens) return row;
         return {
