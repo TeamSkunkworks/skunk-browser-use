@@ -12935,6 +12935,132 @@ async function testAgyPathIgnoresDirectoriesAndCwdFiles() {
   console.log('OK agy discovery ignores directories and implicit working-directory files.');
 }
 
+async function testRelativeAgyPathAndPathEntryResolveToAbsoluteForStatusAndFirstTurn() {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agy-rel-path-')));
+  const bridgeDir = path.join(root, 'bridge-cwd');
+  const binDir = path.join(bridgeDir, 'bin');
+  const otherDir = path.join(root, 'other-cwd');
+  const fakeHome = path.join(root, 'home');
+  const fakeLocal = path.join(root, 'local');
+  const logFile = path.join(root, 'invocations.jsonl');
+  const scriptPath = path.join(root, 'fake-agy.js');
+  const fixtureName = process.platform === 'win32' ? 'agy.cmd' : 'agy';
+  const fixturePath = path.join(binDir, fixtureName);
+  const previousCwd = process.cwd();
+  const previousHome = os.homedir;
+  const previousAgyPath = process.env.AGY_PATH;
+  const previousPath = process.env.PATH;
+  const previousLocalAppData = process.env.LOCALAPPDATA;
+  fs.mkdirSync(binDir, { recursive: true });
+  fs.mkdirSync(otherDir, { recursive: true });
+  fs.mkdirSync(fakeHome, { recursive: true });
+  fs.mkdirSync(fakeLocal, { recursive: true });
+  fs.writeFileSync(scriptPath, `
+const fs = require('fs');
+const readline = require('readline');
+const logFile = ${JSON.stringify(logFile)};
+const args = process.argv.slice(2);
+if (args[0] === 'models') {
+  fs.appendFileSync(logFile, JSON.stringify({ mode: 'models', cwd: process.cwd() }) + '\\n');
+  process.stdout.write('gemini-3-flash   Gemini 3 Flash\\n');
+  process.exit(0);
+}
+fs.appendFileSync(logFile, JSON.stringify({ mode: 'session', cwd: process.cwd() }) + '\\n');
+process.stdout.write(JSON.stringify({ event: 'init' }) + '\\n');
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  process.stdout.write(JSON.stringify({
+    event: 'result',
+    result: { status: 'SUCCESS', structured_output: { action: 'done', message: 'ok' } },
+  }) + '\\n');
+});
+rl.on('close', () => process.exit(0));
+`);
+  if (process.platform === 'win32') {
+    fs.writeFileSync(fixturePath, `@echo off\r\n"${process.execPath}" "${scriptPath}" %*\r\n`);
+  } else {
+    fs.writeFileSync(fixturePath, `#!/bin/sh\nexec "${process.execPath}" "${scriptPath}" "$@"\n`);
+    fs.chmodSync(fixturePath, 0o755);
+  }
+  const cases = [
+    {
+      name: 'relative AGY_PATH',
+      configure() {
+        process.env.AGY_PATH = path.join('.', 'bin', fixtureName);
+        process.env.PATH = previousPath || '';
+      },
+    },
+    {
+      name: 'relative PATH entry',
+      configure() {
+        process.env.AGY_PATH = '';
+        process.env.PATH = `${path.join('.', 'bin')}${path.delimiter}${previousPath || ''}`;
+      },
+    },
+  ];
+  try {
+    for (const scenario of cases) {
+      os.homedir = () => fakeHome;
+      process.env.LOCALAPPDATA = fakeLocal;
+      process.chdir(bridgeDir);
+      fs.rmSync(logFile, { force: true });
+      scenario.configure();
+      const resolved = findAgyPath();
+      assert.strictEqual(path.isAbsolute(resolved), true, `${scenario.name} must resolve to an absolute path`);
+      assert.strictEqual(resolved, fixturePath, `${scenario.name} must resolve to the fixture executable`);
+      const status = await checkAgyStatus({ timeoutMs: 10000 });
+      assert.strictEqual(status.installed, true, `${scenario.name} status check must detect installation`);
+      assert.strictEqual(status.loggedIn, true, `${scenario.name} status check must succeed`);
+      assert.strictEqual(status.agyPath, fixturePath, `${scenario.name} status check must report the absolute fixture path`);
+      const session = new AgySession({ goal: 'Verify relative CLI path', scope: 'browser' });
+      assert.strictEqual(session.agyPath, fixturePath, `${scenario.name} session must use the same absolute fixture path`);
+      process.chdir(otherDir);
+      assert.strictEqual(session.agyPath, fixturePath, `${scenario.name} session path must not change after chdir`);
+      try {
+        await session.start();
+        const reply = await session.ask({
+          url: 'https://example.test/',
+          title: 'Example',
+          snapshotText: 'Hello',
+          history: [],
+          step: 1,
+        });
+        assert.strictEqual(reply.action.action, 'done', `${scenario.name} first turn must succeed`);
+        assert.strictEqual(reply.action.message, 'ok', `${scenario.name} first turn must receive fixture reply`);
+      } finally {
+        process.chdir(previousCwd);
+        os.homedir = previousHome;
+        if (previousLocalAppData === undefined) delete process.env.LOCALAPPDATA;
+        else process.env.LOCALAPPDATA = previousLocalAppData;
+        await session.close();
+      }
+      const entries = fs.readFileSync(logFile, 'utf8')
+        .trim()
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => JSON.parse(line));
+      assert.strictEqual(entries.length, 2, `${scenario.name} must invoke the same fixture for status and session`);
+      assert.strictEqual(entries[0].mode, 'models');
+      assert.strictEqual(entries[1].mode, 'session');
+      assert.notStrictEqual(entries[1].cwd, bridgeDir, `${scenario.name} session must run in its own working directory`);
+    }
+  } finally {
+    process.chdir(previousCwd);
+    os.homedir = previousHome;
+    if (previousAgyPath === undefined) delete process.env.AGY_PATH;
+    else process.env.AGY_PATH = previousAgyPath;
+    if (previousPath === undefined) delete process.env.PATH;
+    else process.env.PATH = previousPath;
+    if (previousLocalAppData === undefined) delete process.env.LOCALAPPDATA;
+    else process.env.LOCALAPPDATA = previousLocalAppData;
+    try {
+      fs.rmSync(root, { recursive: true, force: true });
+    } catch {}
+  }
+  console.log('OK relative AGY_PATH and PATH entries resolve to the same absolute executable for status and first turn.');
+}
+
 async function testWindowsCmdShimSpawn() {
   console.log('\n[TEST] A Windows agy.cmd shim spawns without a raw shell...');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-cmd-'));
@@ -26540,6 +26666,7 @@ const TEST_SUITES = [
     testFailedSessionStartCleansResources,
     testSessionCloseWaitsForExitAndCleansTempDir,
     testAgyPathIgnoresDirectoriesAndCwdFiles,
+    testRelativeAgyPathAndPathEntryResolveToAbsoluteForStatusAndFirstTurn,
     testWindowsCmdShimSpawn,
     testWindowsCmdShimProcessTreeTermination,
     testProcessTreeKillDoesNotBlockTheEventLoop,
