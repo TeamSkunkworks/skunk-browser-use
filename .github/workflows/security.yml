@@ -16,7 +16,7 @@ concurrency:
 jobs:
   trufflehog:
     name: Secret scan (TruffleHog)
-    runs-on: ubuntu-latest
+    runs-on: free-tier-amd-2
     timeout-minutes: 10
     steps:
       - name: Checkout repository
@@ -35,7 +35,7 @@ jobs:
 
   osv-scanner:
     name: Dependency scan (OSV-Scanner)
-    runs-on: ubuntu-latest
+    runs-on: free-tier-amd-2
     timeout-minutes: 10
     steps:
       - name: Checkout repository
