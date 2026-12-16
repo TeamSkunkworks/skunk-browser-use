@@ -1250,7 +1250,7 @@ export class CdpController extends CdpSessionManager {
     }
   }
 
-  async collectChildFrames(target, snapshot, frameRoles) {
+  async collectChildFrames(target, snapshot, frameRoles, { deadline } = {}) {
     if (!Array.isArray(snapshot.visibleTextParts)) {
       snapshot.visibleTextParts = [{
         url: snapshot.url,
@@ -1258,8 +1258,11 @@ export class CdpController extends CdpSessionManager {
         documentSources: Array.isArray(snapshot.documentSources) ? snapshot.documentSources : [],
       }];
     }
+    const frameDeadline = deadline === undefined
+      ? Date.now() + FRAME_READ_TIMEOUT_MS
+      : Math.min(deadline, Date.now() + FRAME_READ_TIMEOUT_MS);
     const commandOptions = {
-      deadline: Date.now() + FRAME_READ_TIMEOUT_MS,
+      deadline: frameDeadline,
       commandLimiter: createCommandLimiter(MAX_FRAME_CONCURRENCY),
     };
     const { visited, unread: rawUnread, uncertainBlankCount = 0, hasReadFailure, results, frameParents = new Map(), frameTreeUnavailable, capSkipped = [] } = await this.eachChildFrame(target, {
@@ -1295,7 +1298,9 @@ export class CdpController extends CdpSessionManager {
       const parent = jobsByFrameId.get(frameParents.get(job.meta.frameId));
       if (parent && parent !== job && parent.meta.sessionId === job.meta.sessionId) job.parent = parent;
     }
-    const totalDeadline = Date.now() + FRAME_READ_TIMEOUT_MS * 2;
+    const totalDeadline = deadline === undefined
+      ? Date.now() + FRAME_READ_TIMEOUT_MS * 2
+      : Math.min(deadline, Date.now() + FRAME_READ_TIMEOUT_MS * 2);
     let batchDeadline = Math.min(commandOptions.deadline, totalDeadline);
     let pending = jobs;
     while (pending.length) {
@@ -1508,9 +1513,12 @@ export class CdpController extends CdpSessionManager {
     }
 
     const started = Date.now();
+    const snapshotTimeoutMs = this.snapshotTimeoutMs ?? this.commandTimeoutMs;
+    const deadline = started + snapshotTimeoutMs;
+    const commandOptions = { deadline };
     let siteToolNames = [];
     if (discoverSiteTools) {
-      const siteTools = await this.evaluate(target, buildSiteToolScript('list'), { timeoutMs: 2000 }).catch((error) => {
+      const siteTools = await this.evaluate(target, buildSiteToolScript('list'), { timeoutMs: 2000, deadline }).catch((error) => {
         console.debug('Site tool discovery failed:', error?.message || error);
         return null;
       });
@@ -1519,14 +1527,14 @@ export class CdpController extends CdpSessionManager {
       }
       if (siteTools?.ok) siteToolNames = siteTools.tools.map((tool) => tool.name).slice(0, 12);
     }
-    const scoped = await this.scopeFor(target);
+    const scoped = { ...(await this.scopeFor(target, commandOptions)), commandOptions };
     let fingerprint = '';
     let pageUrl = '';
     let discovery = null;
     const frameRoles = new Map();
     try {
       const script = PAGE_FINGERPRINT_EXTERNAL_SCRIPT;
-      const page = await this.evaluateScoped(target, {}, script, scoped);
+      const page = await this.evaluateScoped(target, commandOptions, script, scoped, commandOptions);
       pageUrl = page?.url || '';
       const pageFp = page?.fingerprint;
       const frameFp = [...(this.frameSessionsFor(target)?.values() || [])]
@@ -1541,6 +1549,7 @@ export class CdpController extends CdpSessionManager {
         const { visited, unread = [], capSkipped = [], hasReadFailure } = await this.eachChildFrame(target, {
           concurrency: 1,
           timeoutMs: FRAME_READ_TIMEOUT_MS,
+          deadline: Math.min(deadline, Date.now() + FRAME_READ_TIMEOUT_MS),
           filter: (frameUrl, sessionId) => (sessionId && readableFrameUrl(frameUrl))
             || shouldReadChildFrame(frameUrl, page.url, externalFrameUrls),
         }, async (scope, meta) => {
@@ -1574,7 +1583,8 @@ export class CdpController extends CdpSessionManager {
       }
       fingerprint = complete && !this.temporaryFrameSessions.has(target)
         ? JSON.stringify([tabId, pageFp, frameFp, keys, discovery?.signature || '']) : '';
-    } catch {
+    } catch (err) {
+      if (err?.isDialogOpened || err?.isCommandTimeout || err?.isDeadlineExceeded || err?.isAborted) throw err;
       fingerprint = '';
       discovery = null;
     }
@@ -1595,8 +1605,8 @@ export class CdpController extends CdpSessionManager {
     try {
       snapshot = await this.readDomSnapshot(scoped, { stableRefs: true, frameUrl: pageUrl }, discovery) || {};
     } catch (err) {
-      if (!scoped.contextId || err?.isDialogOpened || err?.isCommandTimeout || err?.isAborted || !isContextLostError(err)) throw err;
-      Object.assign(scoped, await this.scopeFor(target));
+      if (!scoped.contextId || err?.isDialogOpened || err?.isCommandTimeout || err?.isDeadlineExceeded || err?.isAborted || !isContextLostError(err)) throw err;
+      Object.assign(scoped, await this.scopeFor(target, commandOptions), { commandOptions });
       snapshot = await this.readDomSnapshot(scoped, { stableRefs: true }) || {};
     }
     snapshot.interactiveElements = snapshot.interactiveElements || [];
@@ -1606,7 +1616,7 @@ export class CdpController extends CdpSessionManager {
       snapshot.observationIncomplete = true;
       snapshot.overflowNote = [snapshot.overflowNote, PDF_VIEWER_NOTE].filter(Boolean).join('\n');
     } else {
-      await this.collectChildFrames(target, snapshot, frameRoles).catch((err) => {
+      await this.collectChildFrames(target, snapshot, frameRoles, { deadline }).catch((err) => {
         logIgnored(err);
         snapshot.frameReadIncomplete = true;
         snapshot.documentSourcesComplete = false;
@@ -1719,7 +1729,7 @@ export class CdpController extends CdpSessionManager {
       if (!world?.executionContextId) throw new Error('missing isolated world context');
       return { target: scopedTarget, contextId: world.executionContextId, local };
     } catch (err) {
-      if (err?.isDialogOpened || err?.isDeadlineExceeded || err?.isAborted || !allowMainWorld || (sessionId && frameId)) throw err;
+      if (err?.isDialogOpened || err?.isCommandTimeout || err?.isDeadlineExceeded || err?.isAborted || !allowMainWorld || (sessionId && frameId)) throw err;
       console.warn('Isolated world unavailable, using main world:', err?.message || err);
       return { target, contextId: undefined, local: false };
     }
@@ -1772,6 +1782,7 @@ export class CdpController extends CdpSessionManager {
         !scoped.contextId
         || err?.isDialogOpened
         || err?.isCommandTimeout
+        || err?.isDeadlineExceeded
         || err?.isAborted
         || !isContextLostError(err)
       ) {
