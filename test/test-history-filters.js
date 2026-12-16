@@ -692,12 +692,14 @@ function createHistoryViewHarness(store, { confirmExport = () => true, confirmSa
 
   return {
     view,
+    doc,
     search,
     outcomeFilter,
     periodFilter,
     dateFrom,
     dateTo,
     listView,
+    list,
     detailView,
     downloads,
     async flushDownloads() {
@@ -1003,5 +1005,99 @@ test('history detail keeps the schema failure badge and passed validation in tur
     [HISTORY_INDEX_VERSION_KEY]: HISTORY_INDEX_VERSION,
     [HISTORY_INDEX_KEY]: [summarizeThread(thread)],
     [threadStorageKey(thread.id)]: thread,
+  });
+});
+
+test('createHistoryView keeps focus on the same delete button across storage refreshes and falls back only when removed', async (context) => {
+  setLocale('ko');
+  context.after(() => setLocale('ko'));
+  const now = Date.now();
+  const makeThread = (id, goal, updatedAt) => ({
+    id,
+    goal,
+    createdAt: updatedAt - 1000,
+    updatedAt,
+    turns: [{
+      goal,
+      startedAt: updatedAt - 1000,
+      endedAt: updatedAt,
+      durationMs: 1000,
+      outcome: 'done',
+      result: `${goal} 결과`,
+      stepCount: 1,
+      steps: [],
+    }],
+  });
+  const first = makeThread('first', '첫 번째 기록', now - 1000);
+  const second = makeThread('second', '두 번째 기록', now - 2000);
+  const third = makeThread('third', '세 번째 기록', now - 3000);
+  const added = makeThread('added', '다른 패널 추가 기록', now);
+
+  await withStorage(async (store, data) => {
+    const storageListeners = [];
+    globalThis.chrome.storage.onChanged = {
+      addListener(listener) {
+        storageListeners.push(listener);
+      },
+    };
+    const triggerHistoryChange = async () => {
+      for (const listener of storageListeners) {
+        listener({ [HISTORY_INDEX_KEY]: { newValue: data[HISTORY_INDEX_KEY] } }, 'local');
+      }
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    };
+
+    const harness = createHistoryViewHarness(store);
+    try {
+      await harness.view.open();
+
+      const deleteSecond = harness.list.querySelectorAll('.history-delete')
+        .find((btn) => btn.dataset.threadId === second.id);
+      assert.ok(deleteSecond);
+      deleteSecond.focus();
+      assert.equal(harness.doc.activeElement, deleteSecond);
+
+      data[threadStorageKey(added.id)] = added;
+      data[HISTORY_INDEX_KEY] = [added, first, second, third].map(summarizeThread);
+      await triggerHistoryChange();
+
+      const refreshedDeleteSecond = harness.list.querySelectorAll('.history-delete')
+        .find((btn) => btn.dataset.threadId === second.id);
+      assert.ok(refreshedDeleteSecond);
+      assert.notEqual(refreshedDeleteSecond, deleteSecond);
+      assert.equal(harness.doc.activeElement, refreshedDeleteSecond);
+
+      const openFirst = harness.list.querySelectorAll('.history-open')
+        .find((btn) => btn.dataset.threadId === first.id);
+      openFirst.focus();
+      await triggerHistoryChange();
+      assert.equal(harness.doc.activeElement.classList.contains('history-open'), true);
+      assert.equal(harness.doc.activeElement.dataset.threadId, first.id);
+
+      const currentDeleteSecond = harness.list.querySelectorAll('.history-delete')
+        .find((btn) => btn.dataset.threadId === second.id);
+      currentDeleteSecond.focus();
+      delete data[threadStorageKey(second.id)];
+      data[HISTORY_INDEX_KEY] = [added, first, third].map(summarizeThread);
+      await triggerHistoryChange();
+
+      assert.equal(harness.doc.activeElement.classList.contains('history-open'), true);
+      assert.equal(harness.doc.activeElement.dataset.threadId, third.id);
+
+      const deleteThird = harness.list.querySelectorAll('.history-delete')
+        .find((btn) => btn.dataset.threadId === third.id);
+      deleteThird.focus();
+      delete data[threadStorageKey(third.id)];
+      data[HISTORY_INDEX_KEY] = [added, first].map(summarizeThread);
+      await triggerHistoryChange();
+
+      assert.equal(harness.doc.activeElement, harness.search);
+    } finally {
+      harness.view.close();
+    }
+  }, {
+    [HISTORY_INDEX_VERSION_KEY]: HISTORY_INDEX_VERSION,
+    [HISTORY_INDEX_KEY]: [first, second, third].map(summarizeThread),
+    ...Object.fromEntries([first, second, third].map((entry) => [threadStorageKey(entry.id), entry])),
   });
 });
