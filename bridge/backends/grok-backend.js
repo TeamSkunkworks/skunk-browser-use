@@ -7,6 +7,7 @@ import { PAUSE_ABORT_REASON } from './agent-process.js';
 import { cleanupError, cliGroupCleanup } from './cli-process-group.js';
 
 const STATUS_TIMEOUT_MS = 15_000;
+const CLOSE_TIMEOUT_MS = 1_500;
 const LOGIN_HINT = 'Sign in with `grok login` or set `XAI_API_KEY` for the bridge.';
 const UNSUPPORTED = 'Grok is disabled: the bridge has not verified a CLI release that confirms an empty model tool registry before the first prompt and provides a turn-completion notification guaranteed to follow all tool events. Select another provider.';
 const DENIED_TOOL_CLASSES = ['bash', 'read', 'edit', 'grep', 'mcp', 'webfetch', 'websearch'];
@@ -114,7 +115,8 @@ async function prepareGrok(root, sourceEnv) {
   return { cwd, env, profile, hasApiKey };
 }
 
-function createTransport({ cli, cwd: sessionRoot, model, effort }, protocol) {
+function createTransport({ cli, cwd: sessionRoot, model, effort, closeTimeoutMs }, protocol) {
+  const closeWaitMs = closeTimeoutMs ?? protocol?.closeTimeoutMs ?? CLOSE_TIMEOUT_MS;
   let child;
   let spawnedAt = 0;
   let lines;
@@ -253,13 +255,21 @@ function createTransport({ cli, cwd: sessionRoot, model, effort }, protocol) {
     lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
     lines.on('line', onLine);
     child.stderr.resume();
-    child.on('error', end);
-    child.stdin.on('error', (error) => end(grokError(`Grok stdin closed: ${error.message}`, 'sessionEnded')));
+    let resolveExited;
     exited = new Promise((resolve) => {
-      child.once('close', (code) => {
-        end(grokError(`Grok ACP process exited (${code ?? 'signal'})`, 'sessionEnded'));
-        resolve();
-      });
+      resolveExited = resolve;
+    });
+    child.on('error', (error) => {
+      end(error);
+      if (!child.pid) resolveExited();
+    });
+    child.stdin.on('error', (error) => end(grokError(`Grok stdin closed: ${error.message}`, 'sessionEnded')));
+    child.once('exit', (code, signal) => {
+      end(grokError(`Grok ACP process exited (${code ?? signal ?? 'signal'})`, 'sessionEnded'));
+    });
+    child.once('close', (code, signal) => {
+      end(grokError(`Grok ACP process exited (${code ?? signal ?? 'signal'})`, 'sessionEnded'));
+      resolveExited();
     });
 
     const init = await requestRpc('initialize', { protocolVersion: 1, clientCapabilities: {} }, signal);
@@ -285,7 +295,7 @@ function createTransport({ cli, cwd: sessionRoot, model, effort }, protocol) {
     let processError = null;
     try {
       if (child) {
-        child.stdin.destroy();
+        child.stdin?.destroy();
         const stopped = await (
           cliGroupCleanup.stop(child)
           ?? killProcessTree(child, 'SIGKILL')
@@ -296,16 +306,19 @@ function createTransport({ cli, cwd: sessionRoot, model, effort }, protocol) {
         const closed = await Promise.race([
           exited.then(() => true),
           new Promise((resolve) => {
-            timer = setTimeout(() => resolve(false), 1500);
+            timer = setTimeout(() => resolve(false), closeWaitMs);
           }),
         ]).finally(() => clearTimeout(timer));
-        if (!closed) throw cleanupError();
-        if (process.platform === 'win32' && child.pid && !await killWindowsProcessDescendants(child.pid, spawnedAt)) {
-          throw cleanupError();
-        }
+        const descendantsCleaned = process.platform !== 'win32' || !child.pid
+          || await killWindowsProcessDescendants(child.pid, spawnedAt);
+        if (!closed || !descendantsCleaned) throw cleanupError();
       }
     } catch (error) {
       processError = error;
+    } finally {
+      child?.stdin?.destroy();
+      child?.stdout?.destroy();
+      child?.stderr?.destroy();
     }
 
     let rmError = null;

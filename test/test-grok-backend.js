@@ -24,7 +24,7 @@ const verifiedBackend = createGrokBackend({
     frame.params?.sessionId === sessionId && frame.params?.requestId === requestId,
 });
 
-async function fixture(t, { apiKey, authMethods, authError, effectiveTools = [], availableCommandTools, exitBeforeInitialize = false, onPrompt, onCancel, stallPromptWrite = false } = {}) {
+async function fixture(t, { apiKey, authMethods, authError, effectiveTools = [], availableCommandTools, exitBeforeInitialize = false, keepPipesOpenOnExit = false, onPrompt, onCancel, stallPromptWrite = false } = {}) {
   const home = await mkdtemp(path.join(os.tmpdir(), 'grok-user-'));
   t.after(() => rm(home, { recursive: true, force: true }));
   const launches = [];
@@ -50,7 +50,7 @@ async function fixture(t, { apiKey, authMethods, authError, effectiveTools = [],
       proc.stdout = new PassThrough();
       proc.stderr = new PassThrough();
       const frames = [];
-      const launch = { args, options, frames, killed: false };
+      const launch = { args, options, frames, killed: false, proc };
       launches.push(launch);
       const reader = createInterface({ input: proc.stdin, crlfDelay: Infinity });
       const emit = (...messages) => proc.stdout.write(messages.map((message) => `${JSON.stringify(withRpc(message))}\r\n`).join(''));
@@ -59,6 +59,10 @@ async function fixture(t, { apiKey, authMethods, authError, effectiveTools = [],
         if (exited) return;
         exited = true;
         reader.close();
+        if (keepPipesOpenOnExit) {
+          queueMicrotask(() => proc.emit('exit', code, null));
+          return;
+        }
         proc.stdout.end();
         proc.stderr.end();
         queueMicrotask(() => proc.emit('close', code));
@@ -112,7 +116,7 @@ async function fixture(t, { apiKey, authMethods, authError, effectiveTools = [],
               } });
               break;
             case 'session/prompt':
-              onPrompt({ emit, frame, frames });
+              onPrompt({ emit, frame, frames, exit });
               break;
             case 'session/cancel':
               onCancel?.({ emit, frame });
@@ -520,4 +524,67 @@ test('Grok reports per-prompt usage on RPC errors without treating the failed tu
   const transport = verifiedBackend.createTransport({ cli });
   t.after(() => transport.close());
   await assert.rejects(transport.request('prompt'), { message: /Inference interrupted/, usage: { inputTokens: 25, outputTokens: 0 } });
+});
+
+test('Grok checkStatus bounds cleanup and releases owned resources when pipes stay open after exit', { timeout: 5000 }, async (t) => {
+  const fastCloseBackend = createGrokBackend({
+    supportsCli: () => true,
+    effectiveTools: (session) => session.testEffectiveTools,
+    closeTimeoutMs: 80,
+  });
+
+  const { cli: stuckOnExitCli, launches: exitLaunches } = await fixture(t, {
+    exitBeforeInitialize: true,
+    keepPipesOpenOnExit: true,
+  });
+  await assert.rejects(fastCloseBackend.checkStatus({ cli: stuckOnExitCli }), { code: 'cliCleanupFailed' });
+  assert.equal(exitLaunches[0].proc.stdin.destroyed, true);
+  assert.equal(exitLaunches[0].proc.stdout.destroyed, true);
+  assert.equal(exitLaunches[0].proc.stderr.destroyed, true);
+  await assert.rejects(readdir(exitLaunches[0].options.env.GROK_HOME), { code: 'ENOENT' });
+
+  const { cli: stuckOnCloseCli, launches: closeLaunches } = await fixture(t, {
+    keepPipesOpenOnExit: true,
+  });
+  await assert.rejects(fastCloseBackend.checkStatus({ cli: stuckOnCloseCli }), { code: 'cliCleanupFailed' });
+  assert.equal(closeLaunches[0].killed, true);
+  assert.equal(closeLaunches[0].proc.stdin.destroyed, true);
+  assert.equal(closeLaunches[0].proc.stdout.destroyed, true);
+  assert.equal(closeLaunches[0].proc.stderr.destroyed, true);
+  await assert.rejects(readdir(closeLaunches[0].options.env.GROK_HOME), { code: 'ENOENT' });
+
+  const { cli: healthyCli } = await fixture(t);
+  assert.deepEqual(await fastCloseBackend.checkStatus({ cli: healthyCli }), {
+    installed: true,
+    loggedIn: true,
+    availableModels: ['grok-build'],
+  });
+});
+
+test('Grok fails an in-flight prompt when the process exits with open pipes and lets a new transport run', { timeout: 5000 }, async (t) => {
+  const { cli: stuckCli, launches } = await fixture(t, {
+    keepPipesOpenOnExit: true,
+    onPrompt({ exit }) {
+      exit(1);
+    },
+  });
+  const transport = verifiedBackend.createTransport({ cli: stuckCli, closeTimeoutMs: 80 });
+  await assert.rejects(transport.request('prompt'), {
+    code: 'sessionEnded',
+    message: /Grok ACP process exited \(1\)/,
+  });
+  await assert.rejects(transport.close(), { code: 'cliCleanupFailed' });
+  assert.equal(launches[0].proc.stdin.destroyed, true);
+  assert.equal(launches[0].proc.stdout.destroyed, true);
+  assert.equal(launches[0].proc.stderr.destroyed, true);
+  await assert.rejects(readdir(launches[0].options.env.GROK_HOME), { code: 'ENOENT' });
+
+  const { cli: healthyCli } = await fixture(t, {
+    onPrompt({ emit, frame }) {
+      emit(chunk('recovered'), { id: frame.id, result: { stopReason: 'end_turn' } }, complete(frame.id));
+    },
+  });
+  const next = verifiedBackend.createTransport({ cli: healthyCli });
+  t.after(() => next.close());
+  assert.deepEqual(await next.request('retry'), { text: 'recovered' });
 });
