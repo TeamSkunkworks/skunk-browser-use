@@ -13,6 +13,8 @@ import {
   forwardMcpProgress,
   MCP_NO_PANEL_ERROR,
   MCP_PANEL_CLOSED_ERROR,
+  MCP_RUN_IN_PROGRESS_ERROR,
+  MCP_RUN_STOP_PENDING_ERROR,
   MCP_TIMEOUT_ERROR,
   noteMcpPanel,
   resetMcpHub,
@@ -2497,13 +2499,18 @@ test('stdio framing discards body when headers before Content-Length exceed the 
 
 test('timed-out MCP execution keeps run lock across two panels until panel confirms stop', async (t) => {
   resetMcpHub();
-  setMcpTimeouts({ run_goal: 20 });
+  setMcpTimeouts({ run_goal: 20, run_stop: 100 });
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const makePanel = () => ({
     readyState: 1,
     sent: [],
+    terminated: false,
     send(raw) {
       this.sent.push(JSON.parse(raw));
+    },
+    terminate() {
+      this.terminated = true;
+      this.readyState = 3;
     },
   });
   const ws1 = makePanel();
@@ -2513,6 +2520,10 @@ test('timed-out MCP execution keeps run lock across two panels until panel confi
   try {
     const first = dispatchMcpTool('run_goal', { goal: 'slow' });
     const firstId = ws1.sent[0].id;
+    const busyRunning = await dispatchMcpTool('run_goal', { goal: 'concurrent' });
+    assert.equal(busyRunning.ok, false);
+    assert.equal(busyRunning.error, MCP_RUN_IN_PROGRESS_ERROR);
+
     t.mock.timers.tick(20);
     const firstResult = await first;
     assert.equal(firstResult.ok, false);
@@ -2521,13 +2532,32 @@ test('timed-out MCP execution keeps run lock across two panels until panel confi
 
     const blocked = await dispatchMcpTool('run_goal', { goal: 'second' });
     assert.equal(blocked.ok, false);
-    assert.match(blocked.error, /진행 중/);
+    assert.equal(blocked.error, MCP_RUN_STOP_PENDING_ERROR);
+    assert.notEqual(blocked.error, MCP_RUN_IN_PROGRESS_ERROR);
     assert.equal(ws2.sent.length, 0);
 
+    const statusPending = dispatchMcpTool('get_run_status', {});
+    const statusReq = ws1.sent.at(-1);
+    assert.equal(statusReq.tool, 'get_run_status');
+    completeMcpResult({
+      id: statusReq.id,
+      ok: true,
+      result: { running: true, runId: 'slow-1', step: 1, statusText: 'running', startedAt: 10 },
+    }, ws1);
+    assert.deepEqual(await statusPending, {
+      ok: true,
+      result: { running: true, runId: 'slow-1', step: 1, statusText: 'running', startedAt: 10, stopPending: true },
+    });
+    assert.equal(forwardMcpProgress({
+      id: firstId,
+      status: { running: true, runId: 'slow-1', step: 2, statusText: 'running', startedAt: 10 },
+    }, ws1), false);
+
     assert.equal(completeMcpResult({ id: firstId, ok: false, error: '중지됨' }, ws1), true);
+    assert.equal(ws1.terminated, false);
 
     const second = dispatchMcpTool('run_goal', { goal: 'second' });
-    const secondReq = ws1.sent.find((m) => m.type === 'mcp_request' && m.id !== firstId);
+    const secondReq = ws1.sent.find((m) => m.type === 'mcp_request' && m.tool === 'run_goal' && m.id !== firstId);
     assert.ok(secondReq);
     assert.equal(completeMcpResult({ id: secondReq.id, ok: true, result: { outcome: 'done' } }, ws1), true);
     assert.deepEqual(await second, { ok: true, result: { outcome: 'done' } });
@@ -2571,15 +2601,20 @@ test('stdio framing discards body when the Content-Length line itself exceeds th
   }
 });
 
-test('timed-out MCP execution keeps run lock across two panels until panel confirms stop', async (t) => {
+test('unresponsive timed-out panel is isolated after stop grace period before allowing another panel to run', async (t) => {
   resetMcpHub();
-  setMcpTimeouts({ run_goal: 20 });
+  setMcpTimeouts({ run_goal: 20, run_stop: 50 });
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const makePanel = () => ({
     readyState: 1,
     sent: [],
+    terminated: false,
     send(raw) {
       this.sent.push(JSON.parse(raw));
+    },
+    terminate() {
+      this.terminated = true;
+      this.readyState = 3;
     },
   });
   const ws1 = makePanel();
@@ -2587,29 +2622,206 @@ test('timed-out MCP execution keeps run lock across two panels until panel confi
   noteMcpPanel(ws1, { active: true });
   noteMcpPanel(ws2, { active: false });
   try {
-    const first = dispatchMcpTool('run_goal', { goal: 'slow' });
+    const first = dispatchMcpTool('run_goal', { goal: 'hang' });
     const firstId = ws1.sent[0].id;
     t.mock.timers.tick(20);
-    const firstResult = await first;
-    assert.equal(firstResult.ok, false);
-    assert.equal(firstResult.error, MCP_TIMEOUT_ERROR);
+    assert.deepEqual(await first, { ok: false, error: MCP_TIMEOUT_ERROR });
     assert.deepEqual(ws1.sent[1], { type: 'mcp_timeout', id: firstId });
 
-    const blocked = await dispatchMcpTool('run_goal', { goal: 'second' });
-    assert.equal(blocked.ok, false);
-    assert.match(blocked.error, /진행 중/);
+    noteMcpPanel(ws1, { active: false });
+    noteMcpPanel(ws2, { active: true });
+    t.mock.timers.tick(49);
+    const stillBlocked = await dispatchMcpTool('run_goal', { goal: 'next' });
+    assert.deepEqual(stillBlocked, { ok: false, error: MCP_RUN_STOP_PENDING_ERROR });
+    assert.equal(ws1.terminated, false);
     assert.equal(ws2.sent.length, 0);
 
-    assert.equal(completeMcpResult({ id: firstId, ok: false, error: '중지됨' }, ws1), true);
+    t.mock.timers.tick(1);
+    assert.equal(ws1.terminated, true);
+    assert.equal(noteMcpPanel(ws1, { active: true }), null);
+    assert.equal(completeMcpResult({ id: firstId, ok: false, error: 'late' }, ws1), false);
 
-    const second = dispatchMcpTool('run_goal', { goal: 'second' });
-    const secondReq = ws1.sent.find((m) => m.type === 'mcp_request' && m.id !== firstId);
-    assert.ok(secondReq);
-    assert.equal(completeMcpResult({ id: secondReq.id, ok: true, result: { outcome: 'done' } }, ws1), true);
+    const second = dispatchMcpTool('run_goal', { goal: 'next' });
+    const secondReq = ws2.sent[0];
+    assert.equal(secondReq?.tool, 'run_goal');
+    assert.equal(completeMcpResult({ id: secondReq.id, ok: true, result: { outcome: 'done' } }, ws2), true);
     assert.deepEqual(await second, { ok: true, result: { outcome: 'done' } });
   } finally {
     t.mock.timers.reset();
     resetMcpHub();
+  }
+});
+
+test('timed-out execution isolates panel immediately when stop signal cannot be sent', async (t) => {
+  resetMcpHub();
+  setMcpTimeouts({ run_goal: 20, run_stop: 500 });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let failSend = false;
+  const ws1 = {
+    readyState: 1,
+    sent: [],
+    closed: false,
+    send(raw) {
+      if (failSend) throw new Error('broken socket');
+      this.sent.push(JSON.parse(raw));
+    },
+    close() {
+      this.closed = true;
+      this.readyState = 3;
+    },
+  };
+  const ws2 = {
+    readyState: 1,
+    sent: [],
+    send(raw) {
+      this.sent.push(JSON.parse(raw));
+    },
+  };
+  noteMcpPanel(ws1, { active: true });
+  noteMcpPanel(ws2, { active: false });
+  try {
+    const first = dispatchMcpTool('run_goal', { goal: 'hang' });
+    failSend = true;
+    t.mock.timers.tick(20);
+    assert.deepEqual(await first, { ok: false, error: MCP_TIMEOUT_ERROR });
+    assert.equal(ws1.closed, true);
+
+    const second = dispatchMcpTool('run_goal', { goal: 'recovered' });
+    assert.equal(ws2.sent[0]?.tool, 'run_goal');
+    completeMcpResult({ id: ws2.sent[0].id, ok: true, result: { outcome: 'done' } }, ws2);
+    assert.deepEqual(await second, { ok: true, result: { outcome: 'done' } });
+  } finally {
+    t.mock.timers.reset();
+    resetMcpHub();
+  }
+});
+
+test('cancel_run handles stop failure, non-response, stopped, and not_running during stop-pending', async (t) => {
+  const makePanel = () => ({
+    readyState: 1,
+    sent: [],
+    terminated: false,
+    send(raw) {
+      this.sent.push(JSON.parse(raw));
+    },
+    terminate() {
+      this.terminated = true;
+      this.readyState = 3;
+    },
+  });
+
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    for (const mode of ['error', 'timeout']) {
+      resetMcpHub();
+      setMcpTimeouts({ run_goal: 20, run_stop: 500, cancel_run: 30 });
+      const ws1 = makePanel();
+      const ws2 = makePanel();
+      noteMcpPanel(ws1, { active: true });
+      noteMcpPanel(ws2, { active: false });
+
+      const first = dispatchMcpTool('run_goal', { goal: 'hang' });
+      t.mock.timers.tick(20);
+      assert.deepEqual(await first, { ok: false, error: MCP_TIMEOUT_ERROR });
+
+      const cancel = dispatchMcpTool('cancel_run', {});
+      const cancelReq = ws1.sent.at(-1);
+      assert.equal(cancelReq.tool, 'cancel_run');
+      if (mode === 'error') {
+        completeMcpResult({ id: cancelReq.id, ok: false, error: '중지 실패' }, ws1);
+        assert.deepEqual(await cancel, { ok: false, error: '중지 실패' });
+      } else {
+        t.mock.timers.tick(30);
+        assert.deepEqual(await cancel, { ok: false, error: MCP_TIMEOUT_ERROR });
+      }
+      assert.equal(ws1.terminated, true);
+
+      const second = dispatchMcpTool('run_goal', { goal: 'recovered' });
+      assert.equal(ws2.sent[0]?.tool, 'run_goal');
+      completeMcpResult({ id: ws2.sent[0].id, ok: true, result: { outcome: 'done' } }, ws2);
+      assert.deepEqual(await second, { ok: true, result: { outcome: 'done' } });
+    }
+
+    resetMcpHub();
+    setMcpTimeouts({ run_goal: 20, run_stop: 500, cancel_run: 30 });
+    const ws1 = makePanel();
+    const ws2 = makePanel();
+    noteMcpPanel(ws1, { active: true });
+    noteMcpPanel(ws2, { active: false });
+    const first = dispatchMcpTool('run_goal', { goal: 'hang' });
+    t.mock.timers.tick(20);
+    assert.deepEqual(await first, { ok: false, error: MCP_TIMEOUT_ERROR });
+
+    const cancelStopped = dispatchMcpTool('cancel_run', {});
+    completeMcpResult({ id: ws1.sent.at(-1).id, ok: true, result: { status: 'stopped' } }, ws1);
+    assert.deepEqual(await cancelStopped, { ok: true, result: { status: 'stopped' } });
+    assert.equal(ws1.terminated, false);
+    assert.deepEqual(await dispatchMcpTool('run_goal', { goal: 'too-soon' }), { ok: false, error: MCP_RUN_STOP_PENDING_ERROR });
+    assert.equal(ws2.sent.length, 0);
+
+    const cancelNotRunning = dispatchMcpTool('cancel_run', {});
+    completeMcpResult({ id: ws1.sent.at(-1).id, ok: true, result: { status: 'not_running' } }, ws1);
+    assert.deepEqual(await cancelNotRunning, { ok: true, result: { status: 'not_running' } });
+    assert.equal(ws1.terminated, false);
+
+    const next = dispatchMcpTool('run_goal', { goal: 'fresh' });
+    const nextReq = ws1.sent.at(-1);
+    assert.equal(nextReq.tool, 'run_goal');
+    completeMcpResult({ id: nextReq.id, ok: true, result: { outcome: 'done' } }, ws1);
+    assert.deepEqual(await next, { ok: true, result: { outcome: 'done' } });
+  } finally {
+    t.mock.timers.reset();
+    resetMcpHub();
+  }
+});
+
+test('bridge terminates an unresponsive timed-out panel socket before routing new runs to another panel', async () => {
+  resetMcpHub();
+  setMcpTimeouts({ run_goal: 40, run_stop: 60 });
+  const bridge = await startBridge(0);
+  const panel1 = await openPanel(bridge.port, bridge.token, { tabId: 1, active: true });
+  const panel2 = await openPanel(bridge.port, bridge.token, { tabId: 2, active: false });
+  const panel1Closed = new Promise((resolve) => panel1.once('close', resolve));
+  const panel2Requests = [];
+  panel2.on('message', (raw) => {
+    const msg = JSON.parse(raw.toString());
+    if (msg.type !== 'mcp_request') return;
+    panel2Requests.push(msg);
+    panel2.send(JSON.stringify({ type: 'mcp_result', id: msg.id, ok: true, result: { outcome: 'done' } }));
+  });
+  try {
+    const timed = await postMcp(bridge.port, {
+      jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'run_goal', arguments: { goal: 'stuck' } },
+    }, { token: bridge.token });
+    assert.equal(timed.json.result.isError, true);
+    assert.equal(timed.json.result.content[0].text, MCP_TIMEOUT_ERROR);
+
+    const ack2 = onceMessage(panel2, 'panel_state_ok');
+    panel2.send(JSON.stringify({ type: 'panel_state', tabId: 2, active: true }));
+    await ack2;
+
+    const pending = await postMcp(bridge.port, {
+      jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'run_goal', arguments: { goal: 'blocked' } },
+    }, { token: bridge.token });
+    assert.equal(pending.json.result.isError, true);
+    assert.equal(pending.json.result.content[0].text, MCP_RUN_STOP_PENDING_ERROR);
+    assert.equal(panel2Requests.length, 0);
+
+    await panel1Closed;
+
+    const recovered = await postMcp(bridge.port, {
+      jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'run_goal', arguments: { goal: 'recovered' } },
+    }, { token: bridge.token });
+    assert.equal(recovered.json.result.isError, false);
+    assert.deepEqual(JSON.parse(recovered.json.result.content[0].text), { outcome: 'done' });
+    assert.equal(panel2Requests.length, 1);
+  } finally {
+    setMcpTimeouts();
+    resetMcpHub();
+    panel1.close();
+    panel2.close();
+    for (const client of wss.clients) client.close();
+    await new Promise((resolve) => bridge.server.close(resolve));
   }
 });
 
