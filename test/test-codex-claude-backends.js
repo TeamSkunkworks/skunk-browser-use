@@ -441,6 +441,38 @@ test('Codex maps stream auth errors and counts the full snapshot when there is n
   assert.equal((await transport.request('Fourth')).usage, undefined);
 });
 
+test('Codex keeps the cumulative baseline across an unreported turn and marks the recovered increase as a minimum', async () => {
+  const cli = fakeCli([
+    codexTurn('First', {
+      input_tokens: 100, cached_input_tokens: 24, cache_write_input_tokens: 30, output_tokens: 30, reasoning_output_tokens: 4,
+    }),
+    codexTurn('Second'),
+    codexTurn('Third', {
+      input_tokens: 250, cached_input_tokens: 85, cache_write_input_tokens: 50, output_tokens: 50, reasoning_output_tokens: 9,
+    }),
+    codexTurn('Fourth', {
+      input_tokens: 300, cached_input_tokens: 100, cache_write_input_tokens: 60, output_tokens: 65, reasoning_output_tokens: 12,
+    }),
+  ]);
+  const transport = codexBackend.createTransport({ cli, cwd });
+  assert.deepEqual((await transport.request('First')).usage, {
+    inputTokens: 100, uncachedInputTokens: 46, outputTokens: 30, thinkingTokens: 4,
+    cacheReadTokens: 24, cacheWriteTokens: 30, totalInputTokens: 100, totalTokens: 130,
+  });
+  assert.equal((await transport.request('Second')).usage, undefined);
+  assert.deepEqual((await transport.request('Third')).usage, {
+    inputTokens: 150, uncachedInputTokens: 69, outputTokens: 20, thinkingTokens: 5,
+    cacheReadTokens: 61, cacheWriteTokens: 20, totalInputTokens: 150, totalTokens: 170,
+    minimumTotalTokens: 170, incomplete: true,
+  });
+  assert.deepEqual((await transport.request('Fourth')).usage, {
+    inputTokens: 50, uncachedInputTokens: 25, outputTokens: 15, thinkingTokens: 3,
+    cacheReadTokens: 15, cacheWriteTokens: 10, totalInputTokens: 50, totalTokens: 65,
+  });
+  assert.equal(valueAfter(cli.calls[2].args, 'resume'), THREAD_ID);
+  await transport.close();
+});
+
 test('Codex displays completed warning items and resumes the successful thread', async (t) => {
   const warn = t.mock.method(console, 'warn', () => {});
   const message = 'model rerouted: gpt-5.4 -> gpt-5.3 (Capacity)';
