@@ -209,16 +209,20 @@ export async function readDriveType(letter, loadTypes = loadDriveTypes) {
   return createDriveTypeLookup(loadTypes)(letter);
 }
 
-async function driveLetterAccess(letter, driveTypeOf) {
+function driveTypeAccess(type) {
+  if (type === DRIVE_REMOTE) return 'remote';
+  if (CONFIRMED_LOCAL_DRIVE.has(type)) return 'local';
+  return 'unknown';
+}
+
+export async function driveLetterAccess(letter, driveTypeOf) {
   let type;
   try {
     type = await driveTypeOf(letter);
   } catch {
     return 'unknown';
   }
-  if (type === DRIVE_REMOTE) return 'remote';
-  if (CONFIRMED_LOCAL_DRIVE.has(type)) return 'local';
-  return 'unknown';
+  return driveTypeAccess(type);
 }
 
 export async function remoteShareError(target, driveTypeOf = readDriveType) {
@@ -238,9 +242,9 @@ export async function remoteDriveLetterSet(driveTypeOf, loadTypes = loadDriveTyp
       const letters = new Set();
       for (let code = 65; code <= 90; code += 1) {
         const letter = String.fromCharCode(code);
-        const type = await driveTypeOf(letter);
-        if (type == null) return null;
-        if (type === DRIVE_REMOTE) letters.add(letter);
+        const access = await driveLetterAccess(letter, driveTypeOf);
+        if (access === 'unknown') return null;
+        if (access === 'remote') letters.add(letter);
       }
       return letters;
     }
@@ -248,7 +252,9 @@ export async function remoteDriveLetterSet(driveTypeOf, loadTypes = loadDriveTyp
     if (types == null) return null;
     const letters = new Set();
     for (const [letter, type] of types) {
-      if (type === DRIVE_REMOTE) letters.add(letter);
+      const access = driveTypeAccess(type);
+      if (access === 'unknown') return null;
+      if (access === 'remote') letters.add(letter);
     }
     return letters;
   } catch {
