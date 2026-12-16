@@ -185,6 +185,7 @@ export function createHistoryView({
     const open = element(doc, 'button', 'history-open');
     open.type = 'button';
     open.dataset.threadId = summary.id;
+    open.dataset.rowAction = 'open';
     open.onclick = () => showDetail(summary.id, { listEntry: true });
 
     const head = element(doc, 'span', 'history-head');
@@ -202,14 +203,29 @@ export function createHistoryView({
     if (summary.isBatch) metaLine.prepend(element(doc, 'span', 'history-tag', t('history.batchTag', { count: summary.batchTotal })));
 
     open.append(head, metaLine);
-    item.append(
-      open,
-      iconButton(doc, 'trash', t('history.deleteEntry', { goal: summary.goal }), async () => {
-        if (!(await deleteHistory(() => store.remove(summary.id)))) return;
-        await renderList();
-      }),
-    );
+    const remove = iconButton(doc, 'trash', t('history.deleteEntry', { goal: summary.goal }), async () => {
+      if (!(await deleteHistory(() => store.remove(summary.id)))) return;
+      await renderList();
+    });
+    remove.classList.add('history-delete');
+    remove.dataset.threadId = summary.id;
+    remove.dataset.rowAction = 'delete';
+    item.append(open, remove);
     return item;
+  }
+
+  function captureFocusedListControl() {
+    const active = doc.activeElement;
+    if (!list.contains(active)) return null;
+    const button = active.closest?.('button') || active;
+    const threadId = button?.dataset?.threadId ?? null;
+    const row = button?.closest?.('.history-item') ?? null;
+    const index = row ? [...list.querySelectorAll('.history-item')].indexOf(row) : -1;
+    return {
+      threadId,
+      action: button?.dataset?.rowAction || 'open',
+      index,
+    };
   }
 
   async function renderList() {
@@ -218,8 +234,7 @@ export function createHistoryView({
     const all = searchThreads(await retainedIndex(), '');
     if (seq !== renderSeq) return;
     const threads = searchThreads(all, search.value, currentFilters());
-    const active = doc.activeElement;
-    const focusedRow = list.contains(active) ? active.dataset.threadId : null;
+    const focused = captureFocusedListControl();
     list.replaceChildren();
     listExports.querySelectorAll('button').forEach((button) => { button.disabled = !threads.length; });
     if (!threads.length) {
@@ -227,16 +242,21 @@ export function createHistoryView({
         ? t('history.emptyDateInvalid')
         : all.length ? t('history.emptySearch') : t('history.emptyAll');
       list.appendChild(element(doc, 'li', 'shortcut-empty', emptyText));
-      if (focusedRow !== null) search.focus();
+      if (focused !== null) search.focus();
       return;
     }
     for (const thread of threads) list.appendChild(buildListItem(thread));
-    if (focusedRow !== null) focusListEntry(focusedRow);
+    if (focused !== null) focusListEntry(focused.threadId, { action: focused.action, fallbackIndex: focused.index });
   }
 
-  function focusListEntry(id) {
-    const entry = [...list.querySelectorAll('.history-open')].find((button) => button.dataset.threadId === id);
-    focusFirstAvailable(entry, search);
+  function focusListEntry(id, { action = 'open', fallbackIndex = -1 } = {}) {
+    const selector = action === 'delete' ? '.history-delete' : '.history-open';
+    const entry = id
+      ? [...list.querySelectorAll(selector)].find((button) => button.dataset.threadId === id)
+      : null;
+    const fallbackItem = fallbackIndex >= 0 ? list.querySelectorAll('.history-item')[fallbackIndex] : null;
+    const fallback = fallbackItem?.querySelector('.history-open') ?? null;
+    focusFirstAvailable(entry, fallback, search);
   }
 
   function buildFold(label, content, key) {
