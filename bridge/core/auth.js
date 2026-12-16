@@ -134,7 +134,7 @@ export function loadSharedToken(file, options = {}) {
   }
   if (!secured) {
     try {
-      if (fs.readFileSync(file, 'utf8') === token) fs.unlinkSync(file);
+      if (tokensMatch(fs.readFileSync(file, 'utf8'), token)) fs.unlinkSync(file);
     } catch {
     }
     console.warn('Could not secure bridge/secret.token. Recovery: remove extra ACEs or delete the file and restart.');
