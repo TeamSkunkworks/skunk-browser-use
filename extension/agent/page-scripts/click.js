@@ -95,24 +95,49 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
       }
       return { ok: true, outOfView: false };
     }
+    const interactiveSelector = 'a[href], area[href], audio[controls], button, details, embed, iframe, img[usemap], input, label, object[usemap], select, summary, textarea, video[controls], [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="tab"], [role="checkbox"], [role="radio"], [role="switch"], [role="option"], [role="combobox"], [role="textbox"], [role="searchbox"], [role="slider"], [role="spinbutton"], [role="treeitem"], [onclick], [contenteditable="true"], [contenteditable=""], [contenteditable="plaintext-only"], [tabindex]:not([tabindex^="-"]):not(h1,h2,h3,h4,h5,h6,p,blockquote,pre), [data-agy-ref]';
+    function hasAttr(node, name) {
+      return ignoreError(() => Boolean(node.hasAttribute ? node.hasAttribute(name) : node.getAttribute?.(name) != null), false);
+    }
+    function isInteractiveNode(node) {
+      if (!node) return false;
+      if (ignoreError(() => Boolean(node.matches?.(interactiveSelector)), false)) return true;
+      const tag = (node.tagName || '').toUpperCase();
+      if (['BUTTON', 'INPUT', 'SELECT', 'TEXTAREA', 'SUMMARY', 'DETAILS', 'LABEL', 'IFRAME', 'EMBED'].includes(tag)) return true;
+      if ((tag === 'A' || tag === 'AREA') && hasAttr(node, 'href')) return true;
+      if (hasAttr(node, 'data-agy-ref')) return true;
+      const role = (ignoreError(() => node.getAttribute?.('role'), '') || '').trim().toLowerCase().split(/\\s+/)[0];
+      return ['button', 'link', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'tab', 'checkbox', 'radio', 'switch', 'option', 'combobox', 'textbox', 'searchbox', 'slider', 'spinbutton', 'treeitem'].includes(role);
+    }
+    function hasNestedInteractive(hit, root, ignore) {
+      let node = hit;
+      for (let i = 0; node && node !== root && i < 64; i++) {
+        if (node === ignore) break;
+        if (isInteractiveNode(node)) return true;
+        const next = node.assignedSlot || node.parentElement || node.getRootNode?.()?.host;
+        if (!next || next === node) break;
+        node = next;
+      }
+      return false;
+    }
     function hitsTargetAt(point) {
       const p = localHitPoint(point);
       const hit = deepFromPoint(el.ownerDocument, p.x, p.y);
       const localOk = host ? hit === el : hitOwns(hit, el) || slottedHitOwns(hit, el, p);
-      if (!localOk) return { localHit: hit, localOk: false, ok: false, outOfView: false };
+      if (!localOk) return { localHit: hit, localOk: false, ok: false, outOfView: false, interactive: false };
+      if (!host && hasNestedInteractive(hit, el, (el.tagName || '').toUpperCase() === 'LABEL' ? el.control : null)) {
+        return { localHit: hit, localOk: false, ok: false, outOfView: false, interactive: true };
+      }
       const ancestor = ancestorsClearAt(p);
-      if (!ancestor.ok) return { localHit: hit, localOk: true, ok: false, outOfView: ancestor.outOfView };
-      return { localHit: hit, localOk: true, ok: true, outOfView: false };
+      if (!ancestor.ok) return { localHit: hit, localOk: true, ok: false, outOfView: ancestor.outOfView, interactive: false };
+      return { localHit: hit, localOk: true, ok: true, outOfView: false, interactive: false };
     }
     function labelHitAt(point, label) {
       const p = localHitPoint(point);
       const hit = deepFromPoint(el.ownerDocument, p.x, p.y);
       if (!hitOwns(hit, label)) return { ok: false, outOfView: false };
-      for (let node = hit; node && node !== label; node = node.assignedSlot || node.parentElement || node.getRootNode?.()?.host) {
-        if (node === el) break;
-        if (node.matches?.('a[href], area[href], audio[controls], button, details, embed, iframe, img[usemap], input, label, object[usemap], select, summary, textarea, video[controls]')) {
-          return { ok: false, outOfView: false, interactive: true };
-        }
+      if (hasNestedInteractive(hit, label, el)) {
+        return { ok: false, outOfView: false, interactive: true };
       }
       return ancestorsClearAt(p);
     }
@@ -137,7 +162,7 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
       }
       return { ok: true, point: labelAim };
     }
-    const { localHit, localOk, ok: hitTarget, outOfView: hitOutOfView } = hitsTargetAt(aim);
+    const { localHit, localOk, ok: hitTarget, outOfView: hitOutOfView, interactive: hitInteractive } = hitsTargetAt(aim);
     if (!hitTarget && (!targetVisible || coverable)) {
       if (targetVisible && hitOutOfView && !${scroll}) return { ok: false, reason: 'out_of_view' };
       const tag = (el.tagName || '').toUpperCase();
@@ -167,7 +192,8 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
         if (!targetVisible) return labelResult || { ok: false, reason: 'not_visible' };
         if (labelResult && labelResult.reason !== 'covered') return labelResult;
         const allowUncovered = host || (!positionDependent && (
-          tag === 'BUTTON'
+          hitInteractive
+          || tag === 'BUTTON'
           || (tag === 'A' && el.hasAttribute('href'))
           || tag === 'SUMMARY'
           || (tag === 'INPUT' && ['button', 'submit', 'reset', 'checkbox', 'radio'].includes(type))
