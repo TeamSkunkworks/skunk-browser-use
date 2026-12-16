@@ -492,11 +492,17 @@ export async function runMcpStdio({
       if (!answered && !active?.cancelled && expectsResponse(message)) {
         answered = true;
         const invalidHeader = err?.code === 'ERR_INVALID_CHAR' || err?.code === 'ERR_HTTP_INVALID_HEADER_VALUE';
-        write(rpcError(message.id, -32000, invalidHeader ? INVALID_HEADER_MESSAGE : '브리지 요청을 처리하지 못했습니다.'));
+        try {
+          write(rpcError(message.id, -32000, invalidHeader ? INVALID_HEADER_MESSAGE : '브리지 요청을 처리하지 못했습니다.'));
+        } catch {
+        }
       }
       const detail = `${err?.message || err}`;
-      const secret = typeof token === 'string' ? token : '';
-      process.stderr.write(`${secret && detail.includes(secret) ? detail.split(secret).join('***') : detail}\n`);
+      const secret = typeof token === 'string' && token.length >= 8 ? token : '';
+      try {
+        process.stderr.write(`${secret && detail.includes(secret) ? detail.split(secret).join('***') : detail}\n`);
+      } catch {
+      }
     });
     inflight.add(task);
     task.finally(() => {
