@@ -1,18 +1,6 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'bridge/**'
-      - 'extension/**'
-      - 'scripts/**'
-      - 'test/**'
-      - 'eslint.config.js'
-      - 'eslint-suppressions.json'
-      - 'package.json'
-      - 'package-lock.json'
-      - '.github/workflows/ci.yml'
   pull_request:
     branches: [main]
     paths:
