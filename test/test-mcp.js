@@ -193,6 +193,199 @@ test('stdio returns timeout errors and drains stdin when the HTTP bridge stalls'
   await Promise.all(closed.values());
 });
 
+test('postRpc answers a request with an error when a header value cannot be sent', async () => {
+  const secret = 'do-not-print-this-token';
+  const badToken = await postRpc(`bad\n${secret}`, { jsonrpc: '2.0', id: 'bad-token-1', method: 'ping' });
+  assert.equal(badToken.id, 'bad-token-1');
+  assert.equal(badToken.error.code, -32000);
+  assert.match(badToken.error.message, /토큰/);
+  assert.equal(JSON.stringify(badToken).includes(secret), false);
+  assert.equal(await postRpc(`bad\n${secret}`, { jsonrpc: '2.0', method: 'notifications/initialized' }), null);
+  const badVersion = await postRpc('good-token', { jsonrpc: '2.0', id: 12, method: 'ping' }, () => {}, { protocolVersion: `v1\n${secret}` });
+  assert.equal(badVersion.id, 12);
+  assert.equal(badVersion.error.code, -32000);
+  assert.equal(JSON.stringify(badVersion).includes(secret), false);
+});
+
+test('postRpc answers a request with an error when the HTTP response body is empty', async () => {
+  const bridge = http.createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end();
+  });
+  await new Promise((resolve) => bridge.listen(0, '127.0.0.1', resolve));
+  const previousPort = process.env.AGY_BRIDGE_PORT;
+  process.env.AGY_BRIDGE_PORT = String(bridge.address().port);
+  try {
+    const response = await postRpc('token', { jsonrpc: '2.0', id: 13, method: 'ping' });
+    assert.deepEqual(response, {
+      jsonrpc: '2.0',
+      id: 13,
+      error: { code: -32000, message: '브리지 응답이 비어 있습니다.' },
+    });
+    assert.equal(await postRpc('token', { jsonrpc: '2.0', method: 'notifications/initialized' }), null);
+  } finally {
+    if (previousPort === undefined) delete process.env.AGY_BRIDGE_PORT;
+    else process.env.AGY_BRIDGE_PORT = previousPort;
+    bridge.closeAllConnections();
+    bridge.close();
+  }
+});
+
+test('postRpc answers a request with an error when the HTTP request cannot be created', async () => {
+  const previousHost = process.env.AGY_BRIDGE_HOST;
+  process.env.AGY_BRIDGE_HOST = 'bad\nhost';
+  try {
+    const response = await postRpc('token', { jsonrpc: '2.0', id: 71, method: 'ping' });
+    assert.deepEqual(response, {
+      jsonrpc: '2.0',
+      id: 71,
+      error: { code: -32000, message: '브리지 요청을 만들지 못했습니다. 브리지 주소와 토큰 설정을 확인하세요.' },
+    });
+    assert.equal(await postRpc('token', { jsonrpc: '2.0', method: 'notifications/initialized' }), null);
+  } finally {
+    if (previousHost === undefined) delete process.env.AGY_BRIDGE_HOST;
+    else process.env.AGY_BRIDGE_HOST = previousHost;
+  }
+});
+
+test('stdio MCP answers a request once when the token cannot be sent as a header', async () => {
+  const secret = 'stdio-do-not-print-this-token';
+  const previousPort = process.env.AGY_BRIDGE_PORT;
+  process.env.AGY_BRIDGE_PORT = '1';
+  const writes = [];
+  try {
+    await runMcpStdio({
+      input: (async function* () {
+        yield `${JSON.stringify({ jsonrpc: '2.0', id: 31, method: 'ping' })}\n${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`;
+      })(),
+      token: `bad\n${secret}`,
+      write: (message) => writes.push(message),
+    });
+  } finally {
+    if (previousPort === undefined) delete process.env.AGY_BRIDGE_PORT;
+    else process.env.AGY_BRIDGE_PORT = previousPort;
+  }
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].id, 31);
+  assert.equal(writes[0].error.code, -32000);
+  assert.match(writes[0].error.message, /토큰/);
+  assert.equal(JSON.stringify(writes).includes(secret), false);
+});
+
+test('stdio MCP answers a request once when the post step throws', async () => {
+  const secret = 'throw-do-not-print-this-token';
+  const writes = [];
+  const stderr = [];
+  const originalWrite = process.stderr.write;
+  process.stderr.write = (chunk) => {
+    stderr.push(String(chunk));
+    return true;
+  };
+  try {
+    await runMcpStdio({
+      input: (async function* () {
+        yield `${JSON.stringify({ jsonrpc: '2.0', id: 41, method: 'ping' })}\n${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`;
+      })(),
+      token: secret,
+      post: async () => {
+        throw new Error(`boom ${secret}`);
+      },
+      write: (message) => writes.push(message),
+    });
+  } finally {
+    process.stderr.write = originalWrite;
+  }
+  assert.deepEqual(writes, [{
+    jsonrpc: '2.0',
+    id: 41,
+    error: { code: -32000, message: '브리지 요청을 처리하지 못했습니다.' },
+  }]);
+  assert.equal(stderr.join('').includes(secret), false);
+  assert.match(stderr.join(''), /boom \*\*\*/);
+});
+
+test('stdio MCP still logs to stderr when answering a failed request throws', async () => {
+  const secret = 'write-throws-do-not-print-this-token';
+  const writes = [];
+  const stderr = [];
+  const originalWrite = process.stderr.write;
+  process.stderr.write = (chunk) => {
+    stderr.push(String(chunk));
+    return true;
+  };
+  try {
+    await runMcpStdio({
+      input: (async function* () {
+        yield `${JSON.stringify({ jsonrpc: '2.0', id: 72, method: 'ping' })}\n`;
+      })(),
+      token: secret,
+      post: async () => {
+        throw new Error(`boom ${secret}`);
+      },
+      write: (message) => {
+        writes.push(message);
+        throw new Error('EPIPE broken pipe');
+      },
+    });
+  } finally {
+    process.stderr.write = originalWrite;
+  }
+  assert.deepEqual(writes, [{
+    jsonrpc: '2.0',
+    id: 72,
+    error: { code: -32000, message: '브리지 요청을 처리하지 못했습니다.' },
+  }]);
+  assert.equal(stderr.join('').includes(secret), false);
+  assert.match(stderr.join(''), /boom \*\*\*/);
+});
+
+test('stdio MCP keeps the stderr detail readable when the token is too short to mask', async () => {
+  const writes = [];
+  const stderr = [];
+  const originalWrite = process.stderr.write;
+  process.stderr.write = (chunk) => {
+    stderr.push(String(chunk));
+    return true;
+  };
+  try {
+    await runMcpStdio({
+      input: (async function* () {
+        yield `${JSON.stringify({ jsonrpc: '2.0', id: 73, method: 'ping' })}\n`;
+      })(),
+      token: 't',
+      post: async () => {
+        throw new Error('timeout occurred');
+      },
+      write: (message) => writes.push(message),
+    });
+  } finally {
+    process.stderr.write = originalWrite;
+  }
+  assert.deepEqual(writes, [{
+    jsonrpc: '2.0',
+    id: 73,
+    error: { code: -32000, message: '브리지 요청을 처리하지 못했습니다.' },
+  }]);
+  assert.match(stderr.join(''), /timeout occurred/);
+});
+
+test('stdio MCP answers a request once when the post step returns no response', async () => {
+  const writes = [];
+  await runMcpStdio({
+    input: (async function* () {
+      yield `${JSON.stringify({ jsonrpc: '2.0', id: 51, method: 'ping' })}\n${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`;
+    })(),
+    token: 't',
+    post: async () => null,
+    write: (message) => writes.push(message),
+  });
+  assert.deepEqual(writes, [{
+    jsonrpc: '2.0',
+    id: 51,
+    error: { code: -32000, message: '브리지 응답이 비어 있습니다.' },
+  }]);
+});
+
 test('stdio MCP sends no response or progress for a request the client cancelled', async () => {
   const writes = [];
   let release;
@@ -217,6 +410,43 @@ test('stdio MCP sends no response or progress for a request the client cancelled
     write: (message) => writes.push(message),
   });
   assert.deepEqual(writes, [{ jsonrpc: '2.0', id: 4, result: {} }]);
+});
+
+test('stdio MCP sends no response for a cancelled request when the post step throws', async () => {
+  const writes = [];
+  const stderr = [];
+  const originalWrite = process.stderr.write;
+  process.stderr.write = (chunk) => {
+    stderr.push(String(chunk));
+    return true;
+  };
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const frame = (message) => Buffer.from(`${JSON.stringify(message)}\n`);
+  try {
+    await runMcpStdio({
+      input: (async function* () {
+        yield frame({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'get_run_status', arguments: {} } });
+        yield frame({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 5 } });
+        yield frame({ jsonrpc: '2.0', id: 6, method: 'ping' });
+        release();
+      })(),
+      token: 't',
+      post: async (message) => {
+        if (message.method === 'notifications/cancelled') return null;
+        if (message.id === 5) {
+          await gate;
+          throw new Error('boom after cancel');
+        }
+        return { jsonrpc: '2.0', id: message.id, result: {} };
+      },
+      write: (message) => writes.push(message),
+    });
+  } finally {
+    process.stderr.write = originalWrite;
+  }
+  assert.deepEqual(writes, [{ jsonrpc: '2.0', id: 6, result: {} }]);
+  assert.match(stderr.join(''), /boom after cancel/);
 });
 
 test('the bridge WebSocket limit fits all attachments, a screenshot, and message overhead', () => {
