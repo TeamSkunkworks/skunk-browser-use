@@ -6,7 +6,7 @@ import { normalizeReplayPath } from '../agent/replay.js';
 import { normalizeResultSchema } from '../shared/result-schema.js';
 import { SITE_NOTES_KEY, mergeSiteNotes, normalizeSiteNotes, withSiteNotesLock } from './site-notes.js';
 import { AGENT_BACKENDS, AGENT_MODEL_SETTING_KEYS } from '../shared/agent-backend.js';
-import { isExpiredOnceSchedule } from '../schedule/scheduler.js';
+import { isExpiredOnceSchedule, isSupportedScheduleType } from '../schedule/scheduler.js';
 
 export const SETTINGS_FILE_FORMAT = 'agy-browser-use-settings';
 export const SETTINGS_FILE_VERSION = 1;
@@ -28,7 +28,7 @@ export class ScheduleImportReviewStaleError extends Error {
 }
 
 export function shouldEnableImportedSchedule(schedule, enableSchedules, now = new Date()) {
-  return enableSchedules && schedule?.enabled === true && !isExpiredOnceSchedule(schedule, now);
+  return enableSchedules && schedule?.enabled === true && isSupportedScheduleType(schedule.type) && !isExpiredOnceSchedule(schedule, now);
 }
 
 export function hasStaleImportedScheduleReview(sourceShortcuts, selectedIndexes, reviewedShortcuts, enableSchedules, now = new Date()) {
@@ -133,6 +133,10 @@ function parseShortcutEntry(entry, index) {
     if (key === 'resultSchema') {
       const schema = normalizeResultSchema(entry.resultSchema);
       if (schema) shortcut.resultSchema = schema;
+    } else if (key === 'schedule') {
+      shortcut.schedule = isSupportedScheduleType(entry.schedule?.type)
+        ? entry.schedule
+        : { ...entry.schedule, enabled: false };
     } else {
       shortcut[key] = entry[key];
     }

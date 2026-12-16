@@ -4,7 +4,7 @@ import { bindCodeCopyButtons, copyWithFeedback } from './ui/copy-feedback.js';
 import { serializeAnswerTables } from './shared/answer-tables.js';
 import { BridgeClient } from './connection/bridge-client.js';
 import { CdpController } from './agent/cdp/cdp-controller.js';
-import { DuplicateShortcutError, SchedulerManager, positiveTokenBudget } from './schedule/scheduler.js';
+import { DuplicateShortcutError, SchedulerManager, isSupportedScheduleType, positiveTokenBudget } from './schedule/scheduler.js';
 import { AgentLoop, describeRunResult } from './agent/loop/agent-loop.js';
 import { parseResultSchemaInput } from './shared/result-schema.js';
 import { LIMIT_OUTCOME } from './shared/limit-outcomes.js';
@@ -3490,6 +3490,7 @@ function describeSchedule(schedule) {
     return t('sched.desc.once', { date: schedule.date, time: schedule.time, state });
   }
   if (!schedule) return t('sched.desc.none');
+  if (!isSupportedScheduleType(schedule.type)) return t('sched.desc.unsupported');
   if (schedule.type === 'daily') return t('sched.desc.daily', { time: schedule.time });
   if (schedule.type === 'weekly') return t('sched.desc.weekly', { day: t(`day.${WEEKDAY_KEYS[schedule.dayOfWeek ?? 1]}`), time: schedule.time });
   if (schedule.type === 'monthly') return t('sched.desc.monthly', { day: schedule.dayOfMonth || 1, time: schedule.time });

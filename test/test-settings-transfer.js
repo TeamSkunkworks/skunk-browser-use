@@ -7,7 +7,9 @@ import {
   SETTINGS_FILE_VERSION,
   buildSettingsExport,
   parseSettingsFile,
+  shouldEnableImportedSchedule,
 } from '../extension/settings/settings-transfer.js';
+import { SchedulerManager } from '../extension/schedule/scheduler.js';
 import { createHistoryEnabledTracker } from '../extension/history/run-history.js';
 
 const exportedAt = new Date(Date.UTC(2026, 10, 10, 1, 2, 3));
@@ -151,6 +153,142 @@ test('parse rejects a shortcut without a prompt and names its position', () => {
     shortcuts: [{ command: '/ok', prompt: 'run' }, { command: '/broken' }],
   });
   assert.throws(() => parseSettingsFile(text), /단축어 2번/);
+});
+
+test('parse imports a shortcut with an unsupported schedule type as disabled and keeps the other shortcuts', () => {
+  const text = JSON.stringify({
+    format: SETTINGS_FILE_FORMAT,
+    version: SETTINGS_FILE_VERSION,
+    shortcuts: [
+      { command: '/future', prompt: 'run', schedule: { enabled: true, type: 'hourly', intervalMinutes: 30 } },
+      { command: '/daily', prompt: 'run', schedule: { enabled: true, type: 'daily', time: '09:00' } },
+      { command: '/plain', prompt: 'run' },
+    ],
+  });
+  assert.deepEqual(parseSettingsFile(text).shortcuts, [
+    { command: '/future', prompt: 'run', schedule: { enabled: false, type: 'hourly', intervalMinutes: 30 } },
+    { command: '/daily', prompt: 'run', schedule: { enabled: true, type: 'daily', time: '09:00' } },
+    { command: '/plain', prompt: 'run' },
+  ]);
+});
+
+test('parse disables a schedule whose type is missing or not a known type', () => {
+  const text = JSON.stringify({
+    format: SETTINGS_FILE_FORMAT,
+    version: SETTINGS_FILE_VERSION,
+    shortcuts: [
+      { command: '/missing', prompt: 'run', schedule: { enabled: true, time: '09:00' } },
+      { command: '/cron', prompt: 'run', schedule: { enabled: true, type: 'cron', expression: '0 9 * * *' } },
+      { command: '/numeric', prompt: 'run', schedule: { enabled: true, type: 42 } },
+    ],
+  });
+  assert.deepEqual(parseSettingsFile(text).shortcuts.map((item) => item.schedule.enabled), [false, false, false]);
+});
+
+test('shouldEnableImportedSchedule never enables an unsupported schedule type', () => {
+  assert.equal(shouldEnableImportedSchedule({ enabled: true, type: 'hourly' }, true), false);
+  assert.equal(shouldEnableImportedSchedule({ enabled: true }, true), false);
+  assert.equal(shouldEnableImportedSchedule(undefined, true), false);
+  assert.equal(shouldEnableImportedSchedule({ enabled: false, type: 'daily', time: '09:00' }, true), false);
+  assert.equal(shouldEnableImportedSchedule({ enabled: true, type: 'daily', time: '09:00' }, false), false);
+  for (const schedule of [
+    { enabled: true, type: 'daily', time: '09:00' },
+    { enabled: true, type: 'weekly', time: '09:00', dayOfWeek: 1 },
+    { enabled: true, type: 'monthly', time: '09:00', dayOfMonth: 1 },
+    { enabled: true, type: 'interval', intervalHours: 2, startTime: '09:00', endTime: '18:00' },
+    { enabled: true, type: 'watch', url: 'https://example.com', intervalMinutes: 30, mode: 'notify' },
+    { enabled: true, type: 'once', date: '2030-01-01', time: '09:00' },
+  ]) {
+    assert.equal(shouldEnableImportedSchedule(schedule, true), true);
+  }
+});
+
+test('an imported unsupported schedule is saved disabled and cannot be turned on', async () => {
+  const previousChrome = globalThis.chrome;
+  const store = {};
+  globalThis.chrome = {
+    storage: {
+      local: {
+        async get(keys) {
+          const out = {};
+          for (const key of [keys].flat()) {
+            if (key in store) out[key] = structuredClone(store[key]);
+          }
+          return out;
+        },
+        async set(items) {
+          Object.assign(store, structuredClone(items));
+        },
+      },
+    },
+  };
+  try {
+    const scheduler = new SchedulerManager();
+    const imported = await scheduler.importShortcuts([
+      { command: '/future', prompt: 'run', schedule: { enabled: true, type: 'hourly', intervalMinutes: 30 } },
+      { command: '/daily', prompt: 'run', schedule: { enabled: true, type: 'daily', time: '09:00' } },
+      { command: '/plain', prompt: 'run' },
+    ], new Date(2030, 0, 1, 8, 0, 0, 0));
+    const future = imported.find((item) => item.command === '/future');
+    const daily = imported.find((item) => item.command === '/daily');
+    assert.equal(future.schedule.type, 'hourly');
+    assert.equal(future.schedule.enabled, false);
+    assert.equal(daily.schedule.enabled, true);
+    await assert.rejects(scheduler.setScheduleEnabled(future.id, true), /지원하지 않는 예약 유형/);
+    const [savedFuture] = (await scheduler.getShortcuts()).filter((item) => item.command === '/future');
+    assert.equal(savedFuture.schedule.enabled, false);
+  } finally {
+    globalThis.chrome = previousChrome;
+  }
+});
+
+test('a stored enabled schedule with an unsupported type is disabled on read and persisted', async () => {
+  const previousChrome = globalThis.chrome;
+  const store = {
+    savedShortcuts: [
+      { id: 'sc_future', command: '/future', title: '/future', prompt: 'run', schedule: { enabled: true, type: 'hourly', intervalMinutes: 30 }, createdAt: 1 },
+      { id: 'sc_daily', command: '/daily', title: '/daily', prompt: 'run', schedule: { enabled: true, type: 'daily', time: '09:00' }, createdAt: 2 },
+    ],
+  };
+  globalThis.chrome = {
+    storage: {
+      local: {
+        async get(keys) {
+          const out = {};
+          for (const key of [keys].flat()) {
+            if (key in store) out[key] = structuredClone(store[key]);
+          }
+          return out;
+        },
+        async set(items) {
+          Object.assign(store, structuredClone(items));
+        },
+      },
+    },
+  };
+  try {
+    const scheduler = new SchedulerManager();
+    const shortcuts = await scheduler.getShortcuts();
+    const future = shortcuts.find((item) => item.command === '/future');
+    const daily = shortcuts.find((item) => item.command === '/daily');
+    assert.equal(future.schedule.type, 'hourly');
+    assert.equal(future.schedule.enabled, false);
+    assert.equal(daily.schedule.enabled, true);
+    assert.equal(store.savedShortcuts.find((item) => item.command === '/future').schedule.enabled, false);
+  } finally {
+    globalThis.chrome = previousChrome;
+  }
+});
+
+test('import review shows the unsupported reason instead of the file-off reason', () => {
+  const uiSource = fs.readFileSync(path.resolve('extension/settings/settings-transfer-ui.js'), 'utf8');
+  assert.match(uiSource, /!isSupportedScheduleType\(item\.schedule\.type\)[\s\S]*?t\('backup\.scheduleUnsupported'\)/);
+  assert.ok(uiSource.indexOf("t('backup.scheduleUnsupported')") < uiSource.indexOf("t('backup.scheduleFileOff')"));
+});
+
+test('schedule description shows unsupported instead of no-repeat for an unknown type', () => {
+  const source = fs.readFileSync(path.resolve('extension/sidepanel.js'), 'utf8');
+  assert.match(source, /if \(!schedule\) return t\('sched\.desc\.none'\);\s*if \(!isSupportedScheduleType\(schedule\.type\)\) return t\('sched\.desc\.unsupported'\);/);
 });
 
 test('confirmRiskyActions is exported but never imported', () => {
