@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { CdpController } from '../extension/agent/cdp/cdp-controller.js';
+import { buildResolveAndClickScript } from '../extension/agent/page-scripts/click.js';
 import { buildFormInputScript } from '../extension/agent/page-scripts/input.js';
 
 class FakeEvent {
@@ -305,4 +306,123 @@ test('정수 후보가 가려지고 소수점 영역만 노출되어도 소수�
   assert.deepEqual(await runToggle(harness, true), { ok: true, checked: true });
   assert.equal(harness.clicks, 1);
   assert.equal(harness.el.checked, true);
+});
+
+function makeNestedInteractiveRowHarness({
+  rowRect = rectOf(0, 0, 300, 40),
+  buttonRect = rectOf(120, 5, 180, 35),
+  buttonTag = 'button',
+  buttonRole = '',
+  withButtonChild = false,
+} = {}) {
+  const log = [];
+  const doc = {
+    defaultView: { innerWidth: 800, innerHeight: 600 },
+    visibilityState: 'visible',
+  };
+
+  function makeNode(tag, rect, parent, attrs = {}) {
+    const node = {
+      tagName: tag.toUpperCase(),
+      style: {},
+      parentElement: parent,
+      ownerDocument: doc,
+      getBoundingClientRect: () => rect,
+      contains: (other) => chainIncludes(node, other),
+      hasAttribute: (name) => Object.prototype.hasOwnProperty.call(attrs, name),
+      getAttribute: (name) => (Object.prototype.hasOwnProperty.call(attrs, name) ? attrs[name] : null),
+      matches: (selector) => {
+        if (typeof selector !== 'string') return false;
+        const lower = tag.toLowerCase();
+        if (lower === 'button' && selector.includes('button')) return true;
+        if (attrs.role && selector.includes(`[role="${attrs.role}"]`)) return true;
+        if (attrs['data-agy-ref'] && selector.includes('[data-agy-ref]')) return true;
+        return false;
+      },
+      getRootNode: () => doc,
+      scrollIntoView: () => {},
+      focus: () => {},
+    };
+    return node;
+  }
+
+  const body = makeNode('body', rectOf(0, 0, 800, 600), null);
+  const row = makeNode('div', rowRect, body, { role: 'row', 'aria-selected': 'false', 'data-agy-ref': '1' });
+  const buttonAttrs = { 'data-agy-ref': '2' };
+  if (buttonRole) buttonAttrs.role = buttonRole;
+  const button = makeNode(buttonTag, buttonRect, row, buttonAttrs);
+  const buttonChild = withButtonChild ? makeNode('span', buttonRect, button) : null;
+
+  const layers = [buttonChild, button, row, body].filter(Boolean);
+  doc.elementFromPoint = (x, y) => {
+    for (const node of layers) {
+      const rect = node.getBoundingClientRect();
+      if (x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom) return node;
+    }
+    return null;
+  };
+  doc.querySelector = (selector) => {
+    if (selector === '[data-agy-ref="1"]') return row;
+    if (selector === '[data-agy-ref="2"]') return button;
+    return null;
+  };
+  doc.querySelectorAll = (selector) => (selector === '*' ? layers : []);
+
+  function clickByRef(ref) {
+    const result = runScript(doc, buildResolveAndClickScript(ref));
+    if (!result.ok) return result;
+    const hit = doc.elementFromPoint(result.x, result.y);
+    if (chainIncludes(button, hit)) log.push('button');
+    else if (chainIncludes(row, hit)) log.push('row');
+    return result;
+  }
+
+  return { doc, row, button, log, clickByRef };
+}
+
+test('클릭 가능한 행 가운데에 별도 버튼이 있으면 행 ref는 버튼 대신 행 표면을 클릭한다', () => {
+  const harness = makeNestedInteractiveRowHarness();
+  const rowResult = harness.clickByRef(1);
+  assert.equal(rowResult.ok, true);
+  assert.equal(harness.doc.elementFromPoint(rowResult.x, rowResult.y), harness.row);
+  assert.deepEqual(harness.log, ['row']);
+
+  const buttonResult = harness.clickByRef(2);
+  assert.equal(buttonResult.ok, true);
+  assert.equal(harness.doc.elementFromPoint(buttonResult.x, buttonResult.y), harness.button);
+  assert.deepEqual(harness.log, ['row', 'button']);
+});
+
+test('행 안의 버튼 내부 span이 중앙에 있어도 행 ref는 버튼을 실행하지 않고 행 표면을 선택한다', () => {
+  const harness = makeNestedInteractiveRowHarness({ withButtonChild: true });
+  const rowResult = harness.clickByRef(1);
+  assert.equal(rowResult.ok, true);
+  assert.equal(harness.doc.elementFromPoint(rowResult.x, rowResult.y), harness.row);
+  assert.deepEqual(harness.log, ['row']);
+});
+
+test('행 전체가 안쪽 버튼으로 가려지면 행 ref는 covered를 반환하고 버튼을 실행하지 않는다', () => {
+  const harness = makeNestedInteractiveRowHarness({
+    rowRect: rectOf(0, 0, 120, 40),
+    buttonRect: rectOf(0, 0, 120, 40),
+  });
+  const rowResult = harness.clickByRef(1);
+  assert.equal(rowResult.ok, false);
+  assert.equal(rowResult.reason, 'covered');
+  assert.deepEqual(harness.log, []);
+
+  const buttonResult = harness.clickByRef(2);
+  assert.equal(buttonResult.ok, true);
+  assert.deepEqual(harness.log, ['button']);
+});
+
+test('행 가운데에 role=button 요소가 있어도 행 ref는 그 요소를 피해 행 표면을 클릭한다', () => {
+  const harness = makeNestedInteractiveRowHarness({
+    buttonTag: 'div',
+    buttonRole: 'button',
+  });
+  const rowResult = harness.clickByRef(1);
+  assert.equal(rowResult.ok, true);
+  assert.equal(harness.doc.elementFromPoint(rowResult.x, rowResult.y), harness.row);
+  assert.deepEqual(harness.log, ['row']);
 });
