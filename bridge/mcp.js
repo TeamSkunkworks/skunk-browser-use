@@ -33,7 +33,6 @@ function bridgePort() {
 function loadToken() {
   const fromEnv = process.env.AGY_BRIDGE_TOKEN;
   if (typeof fromEnv === 'string' && fromEnv.trim()) return fromEnv.trim();
-  // 브리지가 파일을 막 만든 순간일 수 있으므로 빈 파일은 잠깐 기다렸다 다시 읽는다.
   const saved = readSharedToken(TOKEN_FILE);
   if (saved.state === 'valid') return saved.token;
   if (saved.state === 'missing') {

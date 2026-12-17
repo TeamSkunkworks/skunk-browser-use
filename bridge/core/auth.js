@@ -105,7 +105,6 @@ const TOKEN_LOCK_WAIT_MS = 1500;
 const TOKEN_LOCK_STALE_MS = 5000;
 const TOKEN_LOCK_POLL_MS = 10;
 const RETRYABLE_READ_ERRORS = new Set(['EACCES', 'EBUSY', 'EPERM']);
-// 하드 링크를 만들 수 없는 파일 시스템(FAT/exFAT, 일부 SMB 마운트)에서 나오는 오류.
 const LINK_UNSUPPORTED_ERRORS = new Set(['EPERM', 'EACCES', 'ENOSYS', 'ENOTSUP', 'EOPNOTSUPP', 'EMLINK', 'EXDEV', 'EINVAL']);
 const SLEEP_BUFFER = new Int32Array(new SharedArrayBuffer(4));
 
@@ -148,8 +147,6 @@ function removeFileQuietly(file) {
   }
 }
 
-// 토큰 파일은 한 번에 완성된 내용으로만 보여야 한다. 다른 프로세스가 파일을 만드는 중인지
-// 구분할 수 있도록 잠깐 기다렸다 읽고, 계속 비어 있으면 크래시가 남긴 찌꺼기로 본다.
 export function readSharedToken(file, { retry = true } = {}) {
   const maxAttempts = retry ? TOKEN_RETRY_ATTEMPTS : 1;
   let pendingError = null;
@@ -199,29 +196,7 @@ function tempTokenPath(file) {
   return `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
 }
 
-// 완성된 내용을 같은 디렉터리의 임시 파일에 쓰고 하드 링크로 게시한다. 링크는 대상이 없을 때만
-// 성공하므로 다른 프로세스는 쓰다 만 파일을 볼 수 없고, 경합에서 지면 그때 존재하던 값을 읽는다.
-function publishTokenFile(file, token) {
-  const tmp = tempTokenPath(file);
-  try {
-    fs.writeFileSync(tmp, token, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
-    try {
-      fs.linkSync(tmp, file);
-      return 'created';
-    } catch (err) {
-      if (err?.code === 'EEXIST') return 'exists';
-      if (!LINK_UNSUPPORTED_ERRORS.has(err?.code)) {
-        console.warn('Could not persist secret.token file:', err.message);
-        return 'failed';
-      }
-    }
-  } catch (err) {
-    console.warn('Could not persist secret.token file:', err.message);
-    return 'failed';
-  } finally {
-    removeFileQuietly(tmp);
-  }
-  // 하드 링크가 안 되는 파일 시스템에서는 임시 파일을 쓸 수 없으므로 배타 생성으로 대신한다.
+function createTokenFileExclusively(file, token) {
   try {
     fs.writeFileSync(file, token, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
     return 'created';
@@ -230,6 +205,30 @@ function publishTokenFile(file, token) {
     console.warn('Could not persist secret.token file:', err.message);
     return 'failed';
   }
+}
+
+function publishTokenFile(file, token) {
+  const tmp = tempTokenPath(file);
+  let linked;
+  try {
+    fs.writeFileSync(tmp, token, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    try {
+      fs.linkSync(tmp, file);
+      linked = 'created';
+    } catch (err) {
+      if (err?.code === 'EEXIST') linked = 'exists';
+      else if (!LINK_UNSUPPORTED_ERRORS.has(err?.code)) {
+        console.warn('Could not persist secret.token file:', err.message);
+        linked = 'failed';
+      }
+    }
+  } catch (err) {
+    console.warn('Could not persist secret.token file:', err.message);
+    return 'failed';
+  } finally {
+    removeFileQuietly(tmp);
+  }
+  return linked ?? createTokenFileExclusively(file, token);
 }
 
 function isStaleTokenLock(lockPath) {
@@ -266,7 +265,6 @@ function acquireTokenLock(file) {
   }
 }
 
-// 복구 잠금을 잡은 프로세스만 내용을 통째로 바꾼다. 다른 프로세스는 잠금이 풀린 뒤 남은 값을 쓴다.
 function replaceTokenFile(file, token) {
   const tmp = tempTokenPath(file);
   try {
@@ -279,8 +277,6 @@ function replaceTokenFile(file, token) {
     fs.renameSync(tmp, file);
     return true;
   } catch {
-    // Windows에서 다른 프로세스가 파일을 열고 있으면 rename이 실패한다. 잠금을 잡고 있으므로
-    // 지우고 새로 게시한다.
     removeFileQuietly(file);
     try {
       fs.linkSync(tmp, file);
