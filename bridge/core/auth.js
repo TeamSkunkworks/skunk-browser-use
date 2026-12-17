@@ -148,24 +148,32 @@ function removeFileQuietly(file) {
   }
 }
 
-export function readSharedToken(file, { retry = true } = {}) {
+export function readSharedToken(file, { retry = true, retryMissing = false } = {}) {
   const maxAttempts = retry ? TOKEN_RETRY_ATTEMPTS : 1;
   let pendingError = null;
+  let wasMissing = false;
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     try {
       const saved = fs.readFileSync(file, 'utf8').trim();
       if (saved.length >= TOKEN_MIN_LENGTH) return { state: 'valid', token: saved };
       pendingError = null;
+      wasMissing = false;
     } catch (err) {
-      if (err?.code === 'ENOENT') return { state: 'missing' };
-      if (!RETRYABLE_READ_ERRORS.has(err?.code)) {
+      if (err?.code === 'ENOENT') {
+        if (!retryMissing) return { state: 'missing' };
+        pendingError = null;
+        wasMissing = true;
+      } else if (!RETRYABLE_READ_ERRORS.has(err?.code)) {
         console.warn('Could not read saved secret.token file:', err.message);
         return { state: 'error' };
+      } else {
+        pendingError = err;
+        wasMissing = false;
       }
-      pendingError = err;
     }
     if (attempt + 1 < maxAttempts) sleepSync(TOKEN_RETRY_DELAY_MS);
   }
+  if (wasMissing) return { state: 'missing' };
   if (pendingError) {
     console.warn('Could not read saved secret.token file:', pendingError.message);
     return { state: 'error' };
@@ -261,6 +269,16 @@ function createTokenFileExclusively(file, token, restrict) {
   }
 }
 
+function createTokenFileExclusivelyLocked(file, token, restrict) {
+  const lock = acquireTokenLock(file);
+  if (!lock.release) return lock.busy ? 'exists' : 'failed';
+  try {
+    return createTokenFileExclusively(file, token, restrict);
+  } finally {
+    lock.release();
+  }
+}
+
 function publishTokenFile(file, token, restrict) {
   removeStaleTokenTemps(file);
   const temp = createRestrictedTokenTemp(file, token, restrict);
@@ -278,7 +296,7 @@ function publishTokenFile(file, token, restrict) {
   } finally {
     removeFileQuietly(temp.path);
   }
-  return linked ?? createTokenFileExclusively(file, token, restrict);
+  return linked ?? createTokenFileExclusivelyLocked(file, token, restrict);
 }
 
 function replaceTokenFile(file, token, restrict) {
@@ -351,7 +369,12 @@ function acquireTokenLock(file) {
     const created = createTokenLock(lockPath);
     if (created === 'created') return { release: () => removeFileQuietly(lockPath) };
     if (created === 'failed') return { failed: true };
-    if (tokenLockIsAbandoned(lockPath)) removeFileQuietly(lockPath);
+    if (tokenLockIsAbandoned(lockPath)) {
+      removeFileQuietly(lockPath);
+      const retried = createTokenLock(lockPath);
+      if (retried === 'created') return { release: () => removeFileQuietly(lockPath) };
+      if (retried === 'failed') return { failed: true };
+    }
     if (Date.now() >= deadline) return { busy: true };
     sleepSync(TOKEN_LOCK_POLL_MS);
   }

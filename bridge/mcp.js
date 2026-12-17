@@ -33,7 +33,7 @@ function bridgePort() {
 function loadToken() {
   const fromEnv = process.env.AGY_BRIDGE_TOKEN;
   if (typeof fromEnv === 'string' && fromEnv.trim()) return fromEnv.trim();
-  const saved = readSharedToken(TOKEN_FILE);
+  const saved = readSharedToken(TOKEN_FILE, { retryMissing: true });
   if (saved.state === 'valid') return saved.token;
   if (saved.state === 'missing') {
     fail('공유 토큰을 읽지 못했습니다. 브리지를 먼저 실행하거나 AGY_BRIDGE_TOKEN을 설정하세요.');
