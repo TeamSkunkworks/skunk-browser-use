@@ -4,6 +4,49 @@ import { t } from '../shared/i18n.js';
 import { formatRunResult, handleMcpPanelRequest, mcpNotice, mcpRefusalText } from './mcp-panel.js';
 import { resolveShortcutPrompt } from '../schedule/shortcut-template.js';
 
+function redactHistoryRecord(record, vault) {
+  if (!record || typeof record !== 'object' || Array.isArray(record)) return vault.redact(record);
+  const { id, ...rest } = record;
+  return {
+    ...(typeof id === 'string' ? { id } : {}),
+    ...vault.redact(rest),
+  };
+}
+
+function redactHistoryResult(result, vault) {
+  if (!result || typeof result !== 'object' || Array.isArray(result)) return vault.redact(result);
+  if (Array.isArray(result.threads)) {
+    const { threads, ...rest } = result;
+    return {
+      ...vault.redact(rest),
+      threads: threads.map((thread) => redactHistoryRecord(thread, vault)),
+    };
+  }
+  const { id, pagination, ...rest } = result;
+  return {
+    ...(typeof id === 'string' ? { id } : {}),
+    ...vault.redact(rest),
+    ...(pagination && typeof pagination === 'object' && !Array.isArray(pagination) ? {
+      pagination: {
+        ...vault.redact(pagination),
+        ...(typeof pagination.nextCursor === 'string' ? { nextCursor: pagination.nextCursor } : {}),
+      },
+    } : {}),
+  };
+}
+
+function redactMcpOutcome(tool, outcome, vault) {
+  if (tool === 'get_run_status' || tool === 'cancel_run') return outcome;
+  if (tool === 'get_run_history' && outcome?.ok && outcome.result) {
+    const { result, ...rest } = outcome;
+    return {
+      ...vault.redact(rest),
+      result: redactHistoryResult(result, vault),
+    };
+  }
+  return vault.redact(outcome);
+}
+
 export function createSidepanelMcp({
   elements,
   bridgeClient,
@@ -102,8 +145,12 @@ export function createSidepanelMcp({
         redact: (value) => getSecretVault().redact(value),
         getRunStatus: () => mcpRuns.getStatus(getCurrentAgentLoop()),
         cancelRun: (runId) => mcpRuns.cancel(runId),
-        listHistory: async () => getSecretVault().redact(await runHistoryStore.list()),
-        getThread: async (id) => getSecretVault().redact(await runHistoryStore.get(id)),
+        listHistory: async () => {
+          const entries = await runHistoryStore.list();
+          const vault = getSecretVault();
+          return Array.isArray(entries) ? entries.map((entry) => redactHistoryRecord(entry, vault)) : vault.redact(entries);
+        },
+        getThread: async (id) => redactHistoryRecord(await runHistoryStore.get(id), getSecretVault()),
         tryLock: tryMcpLock,
         observeTab: async () => {
           await refreshActiveTab();
@@ -122,7 +169,7 @@ export function createSidepanelMcp({
         }, run),
       });
       if (run?.running) mcpRuns.complete(run, false);
-      bridgeClient.replyMcp({ id: msg.id, ...(control ? outcome : getSecretVault().redact(outcome)) }, socket);
+      bridgeClient.replyMcp({ id: msg.id, ...redactMcpOutcome(msg.tool, outcome, getSecretVault()) }, socket);
     } catch (error) {
       if (run) mcpRuns.complete(run, false);
       bridgeClient.replyMcp({ id: msg.id, ok: false, error: getSecretVault().redact(error?.message || t('run.failed')) }, socket);

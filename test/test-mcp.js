@@ -54,6 +54,7 @@ import { applyBridgeMetrics, createStepMetric, summarizeRunMetrics } from '../ex
 import { wsAuth } from './test-helpers.js';
 import { USER_IMAGE_MAX_BYTES, USER_IMAGE_MAX_COUNT } from '../extension/settings/user-images.js';
 import { createSecretVault } from '../extension/settings/secret-values.js';
+import { createSidepanelMcp } from '../extension/mcp/sidepanel-mcp.js';
 import { MODEL_SCREEN_MAX_BYTES } from '../extension/agent/media/screen-capture.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -2938,6 +2939,175 @@ test('stdio MCP starts when launched through a symlink entry', { timeout: 10000 
     resetMcpHub();
     for (const client of wss.clients) client.close();
     await new Promise((resolve) => bridge.server.close(resolve));
+  }
+});
+
+test('get_run_history preserves thread id and nextCursor when short secrets collide while redacting body text', async (t) => {
+  const previousDocument = globalThis.document;
+  globalThis.document = {
+    createElement: () => ({ className: '', textContent: '' }),
+  };
+  t.after(() => {
+    globalThis.document = previousDocument;
+  });
+
+  const threadId = 'h_1710000000000_abc123';
+  const bodySecret = 'topsecret-99';
+  const idPartSecret = '1710';
+  const idSuffixSecret = 'abc';
+  const cursorPrefixSecret = '0.1';
+  const padding = 'p'.repeat(260);
+  const rawThread = {
+    id: threadId,
+    goal: `Goal ${idPartSecret} ${idSuffixSecret} ${bodySecret}`,
+    scheduled: false,
+    updatedAt: 1710000000000,
+    outcome: 'done',
+    label: `Label ${bodySecret}`,
+    turnCount: 1,
+    stepCount: 3,
+    durationMs: 500,
+    turns: [
+      {
+        goal: `Turn goal ${idPartSecret} ${cursorPrefixSecret} ${bodySecret}`,
+        startedAt: 1710000000000,
+        endedAt: 1710000000500,
+        outcome: 'done',
+        label: `Turn label ${bodySecret}`,
+        result: `Result ${cursorPrefixSecret} ${bodySecret}`,
+        stepCount: 3,
+        steps: [
+          { step: 1, action: `click ${idSuffixSecret}`, reason: `step1 ${idPartSecret} ${padding}`, status: 'ok' },
+          { step: 2, action: `type ${bodySecret}`, reason: `step2 ${cursorPrefixSecret} ${padding}`, status: 'ok' },
+          { step: 3, action: `done ${idPartSecret}`, reason: `step3 ${idSuffixSecret} ${bodySecret} ${padding}`, status: 'ok' },
+        ],
+      },
+    ],
+  };
+
+  let vault = createSecretVault([
+    { name: 'idPart', value: idPartSecret, domains: [] },
+    { name: 'idSuffix', value: idSuffixSecret, domains: [] },
+    { name: 'cursorPrefix', value: cursorPrefixSecret, domains: [] },
+    { name: 'body', value: bodySecret, domains: [] },
+  ]);
+
+  const replies = [];
+  const cdpController = { secretVault: vault };
+  const sidepanelMcp = createSidepanelMcp({
+    elements: {
+      welcomeHero: { classList: { add() {} } },
+      messageStream: { appendChild() {} },
+    },
+    bridgeClient: {
+      replyMcp: (payload) => replies.push(payload),
+    },
+    cdpController,
+    scheduler: { getShortcuts: () => [] },
+    runHistoryStore: {
+      list: async () => [structuredClone({
+        id: rawThread.id,
+        goal: rawThread.goal,
+        scheduled: rawThread.scheduled,
+        updatedAt: rawThread.updatedAt,
+        outcome: rawThread.outcome,
+        label: rawThread.label,
+        turnCount: rawThread.turnCount,
+        stepCount: rawThread.stepCount,
+        durationMs: rawThread.durationMs,
+        result: rawThread.turns[0].result,
+        searchText: rawThread.turns[0].goal.toLowerCase(),
+        domains: [],
+      })],
+      get: async (id) => (id === threadId ? structuredClone(rawThread) : null),
+    },
+    submitGate: { tryEnter: () => true, leave() {} },
+    mcpRuns: {
+      reserve: () => null,
+      complete() {},
+      release() {},
+      cancelRequest() {},
+      getStatus: () => ({}),
+      cancel: () => ({}),
+    },
+    getSecretVault: () => vault,
+    refreshSecretVault: async () => {},
+    isExecutionBusy: () => false,
+    getCurrentAgentLoop: () => null,
+    getCurrentTab: () => null,
+    refreshActiveTab: async () => {},
+    effectiveAgentBackend: () => 'agy',
+    handleUserSubmit: async () => false,
+    scrollChatToBottom() {},
+  });
+
+  const callHistory = async (id, args) => {
+    const validated = validateToolArguments('get_run_history', args);
+    assert.equal(validated.ok, true, validated.error);
+    await sidepanelMcp.handleIncomingMcp({ id, tool: 'get_run_history', args: validated.args }, null);
+    return replies.at(-1);
+  };
+
+  const listReply = await callHistory('req-list', {});
+  assert.equal(listReply.ok, true);
+  assert.equal(listReply.result.count, 1);
+  assert.equal(listReply.result.threads[0].id, threadId);
+  assert.equal(listReply.result.threads[0].goal, 'Goal {{secret:idPart}} {{secret:idSuffix}} {{secret:body}}');
+  assert.equal(listReply.result.threads[0].label, 'Label {{secret:body}}');
+
+  const secretSearchReply = await callHistory('req-search', { query: bodySecret });
+  assert.equal(secretSearchReply.ok, true);
+  assert.equal(secretSearchReply.result.count, 0);
+
+  const probePage = await callHistory('req-probe', { threadId: listReply.result.threads[0].id, maxLength: 1000 });
+  assert.equal(probePage.ok, true);
+  assert.equal(probePage.result.id, threadId);
+  assert.equal(probePage.result.pagination.truncated, true);
+  const digestSlice = probePage.result.pagination.nextCursor.split('.')[2].slice(0, 4);
+
+  vault = createSecretVault([
+    { name: 'idPart', value: idPartSecret, domains: [] },
+    { name: 'idSuffix', value: idSuffixSecret, domains: [] },
+    { name: 'cursorPrefix', value: cursorPrefixSecret, domains: [] },
+    { name: 'cursorDigest', value: digestSlice, domains: [] },
+    { name: 'body', value: bodySecret, domains: [] },
+  ]);
+
+  const collectBodyTexts = (res) => [
+    res.goal,
+    ...res.turns.flatMap((turn) => [
+      turn.goal,
+      turn.label,
+      turn.result,
+      ...turn.steps.flatMap((step) => [step.action, step.reason]),
+    ]),
+  ].join('\n');
+
+  const page1 = await callHistory('req-page-1', { threadId: listReply.result.threads[0].id, maxLength: 1000 });
+  assert.equal(page1.ok, true);
+  assert.equal(page1.result.id, threadId);
+  assert.equal(page1.result.pagination.truncated, true);
+  assert.ok(page1.result.pagination.nextCursor.startsWith(`${cursorPrefixSecret}.`));
+  assert.ok(page1.result.pagination.nextCursor.includes(digestSlice));
+  assert.equal(page1.result.goal.includes(idPartSecret), false);
+  assert.equal(page1.result.goal.includes(idSuffixSecret), false);
+  assert.equal(page1.result.goal.includes(bodySecret), false);
+  const page1Body = collectBodyTexts(page1.result);
+  for (const secret of [idPartSecret, idSuffixSecret, cursorPrefixSecret, bodySecret]) {
+    assert.equal(page1Body.includes(secret), false, `page 1 leaked ${secret}`);
+  }
+
+  const page2 = await callHistory('req-page-2', {
+    threadId: page1.result.id,
+    cursor: page1.result.pagination.nextCursor,
+    maxLength: 1000,
+  });
+  assert.equal(page2.ok, true);
+  assert.equal(page2.result.id, threadId);
+  assert.ok(page2.result.turns[0].steps.length > 0);
+  const page2Body = collectBodyTexts(page2.result);
+  for (const secret of [idPartSecret, idSuffixSecret, cursorPrefixSecret, bodySecret]) {
+    assert.equal(page2Body.includes(secret), false, `page 2 leaked ${secret}`);
   }
 });
 
