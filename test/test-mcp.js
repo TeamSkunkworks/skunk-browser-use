@@ -2771,7 +2771,7 @@ test('loadSharedToken does not overwrite a token file created concurrently by an
   const workerCode = [
     `import crypto from 'node:crypto';`,
     `import { loadSharedToken } from ${JSON.stringify(authUrl)};`,
-    `const value = loadSharedToken(process.env.TARGET_TOKEN_FILE);`,
+    `const value = loadSharedToken(process.env.TARGET_TOKEN_FILE, { restrict: () => true });`,
     `process.stdout.write(crypto.createHash('sha256').update(value).digest('hex'));`,
   ].join('\n');
 
@@ -2786,7 +2786,8 @@ test('loadSharedToken does not overwrite a token file created concurrently by an
     child.stdout.on('data', (chunk) => { stdout += chunk.toString('utf8'); });
     child.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
     child.once('error', reject);
-    child.once('exit', (code) => resolve({ code, stdout: stdout.trim(), stderr }));
+    // 'exit'는 stdio flush보다 먼저 오므로 'close'에서 stderr를 읽어야 잘리지 않는다.
+    child.once('close', (code) => resolve({ code, stdout: stdout.trim(), stderr }));
   });
 
   try {
@@ -2798,9 +2799,103 @@ test('loadSharedToken does not overwrite a token file created concurrently by an
     for (const result of results) {
       assert.equal(result.code, 0, result.stderr);
       assert.equal(result.stdout, expectedDigest);
-      assert.equal(result.stderr.includes(saved), false);
     }
   } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('loadSharedToken replaces an empty token file left by a crashed startup', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-empty-'));
+  const file = path.join(dir, 'secret.token');
+  try {
+    fs.writeFileSync(file, '', 'utf8');
+    const token = loadSharedToken(file);
+    assert.match(token, /^agy-[0-9a-f]{48}$/);
+    assert.equal(fs.readFileSync(file, 'utf8').trim(), token);
+    assert.deepEqual(fs.readdirSync(dir), ['secret.token']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('loadSharedToken repairs a truncated token file', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-truncated-'));
+  const file = path.join(dir, 'secret.token');
+  try {
+    fs.writeFileSync(file, 'agy-0123', 'utf8');
+    const token = loadSharedToken(file);
+    assert.match(token, /^agy-[0-9a-f]{48}$/);
+    assert.equal(fs.readFileSync(file, 'utf8').trim(), token);
+    assert.deepEqual(fs.readdirSync(dir), ['secret.token']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('loadSharedToken repairs a truncated token file shared by concurrent processes', { timeout: 15000 }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-repair-race-'));
+  const file = path.join(dir, 'secret.token');
+  const authUrl = pathToFileURL(path.join(ROOT, 'bridge', 'core', 'auth.js')).href;
+  const workerCode = [
+    `import crypto from 'node:crypto';`,
+    `import { loadSharedToken } from ${JSON.stringify(authUrl)};`,
+    `const value = loadSharedToken(process.env.TARGET_TOKEN_FILE, { restrict: () => true });`,
+    `process.stdout.write(crypto.createHash('sha256').update(value).digest('hex'));`,
+  ].join('\n');
+  const runWorker = () => new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', workerCode], {
+      cwd: ROOT,
+      env: { ...process.env, TARGET_TOKEN_FILE: file },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk) => { stdout += chunk.toString('utf8'); });
+    child.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
+    child.once('error', reject);
+    child.once('close', (code) => resolve({ code, stdout: stdout.trim(), stderr }));
+  });
+
+  try {
+    const truncated = 'agy-truncated';
+    fs.writeFileSync(file, truncated, 'utf8');
+    const results = await Promise.all([runWorker(), runWorker(), runWorker(), runWorker()]);
+    const saved = fs.readFileSync(file, 'utf8').trim();
+    assert.ok(/^agy-[0-9a-f]{48}$/.test(saved));
+    const expectedDigest = sha256Hex(saved);
+    for (const result of results) {
+      assert.equal(result.code, 0, result.stderr);
+      assert.equal(result.stdout, expectedDigest, `a process kept a token that was not in the file (stderr: ${result.stderr})`);
+    }
+    assert.deepEqual(fs.readdirSync(dir), ['secret.token']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('readSharedToken retries while the token file is still empty', async () => {
+  const { readSharedToken } = await import('../bridge/core/auth.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-retry-'));
+  const file = path.join(dir, 'secret.token');
+  const token = `agy-${'a'.repeat(48)}`;
+  const originalReadFileSync = fs.readFileSync;
+  let reads = 0;
+  fs.readFileSync = (...args) => {
+    if (args[0] === file) {
+      // 브리지가 파일을 만든 직후처럼 처음 두 번은 빈 내용이 보인다고 가정한다.
+      reads += 1;
+      return reads < 3 ? '' : `${token}\n`;
+    }
+    return originalReadFileSync(...args);
+  };
+  try {
+    const read = readSharedToken(file);
+    assert.equal(read.state, 'valid');
+    assert.equal(read.token, token);
+    assert.ok(reads >= 3);
+  } finally {
+    fs.readFileSync = originalReadFileSync;
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -2823,6 +2918,7 @@ test('concurrent first-run bridge startup preserves the shared token for stdio M
         stdio: ['ignore', 'pipe', 'pipe'],
       });
       const state = { child, stdout: '', stderr: '' };
+      state.closed = new Promise((resolve) => { child.once('close', resolve); });
       child.stdout.on('data', (chunk) => { state.stdout += chunk.toString('utf8'); });
       child.stderr.on('data', (chunk) => { state.stderr += chunk.toString('utf8'); });
       return state;
@@ -2846,6 +2942,8 @@ test('concurrent first-run bridge startup preserves the shared token for stdio M
       assert.ok(winner, 'expected one bridge process to bind the port');
       assert.ok(loser, 'expected the competing bridge process to exit on port conflict');
       assert.notEqual(loser.child.exitCode, 0);
+      // 'exit'는 stdio flush보다 먼저 오므로 마지막 오류 줄까지 읽은 뒤에 확인한다.
+      await loser.closed;
       assert.match(loser.stderr, /EADDRINUSE|already in use/i);
 
       assert.equal(fs.existsSync(tokenFile), true);

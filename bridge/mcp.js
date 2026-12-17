@@ -3,6 +3,7 @@ import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { isMainModule } from './core/main-module.js';
+import { readSharedToken } from './core/auth.js';
 import { MCP_READ_TIMEOUT_MS, MCP_RUN_TIMEOUT_MS } from './mcp/mcp-hub.js';
 import { isRpcMessageObject, isRpcRequest } from './mcp/mcp-protocol.js';
 import { rpcError } from '../extension/mcp/mcp-shared.js';
@@ -32,10 +33,14 @@ function bridgePort() {
 function loadToken() {
   const fromEnv = process.env.AGY_BRIDGE_TOKEN;
   if (typeof fromEnv === 'string' && fromEnv.trim()) return fromEnv.trim();
-  try {
-    return fs.readFileSync(TOKEN_FILE, 'utf8').trim();
-  } catch (err) {
-    fail(`공유 토큰을 읽지 못했습니다. 브리지를 먼저 실행하거나 AGY_BRIDGE_TOKEN을 설정하세요. (${err.message})`);
+  // 브리지가 파일을 막 만든 순간일 수 있으므로 빈 파일은 잠깐 기다렸다 다시 읽는다.
+  const saved = readSharedToken(TOKEN_FILE);
+  if (saved.state === 'valid') return saved.token;
+  if (saved.state === 'missing') {
+    fail('공유 토큰을 읽지 못했습니다. 브리지를 먼저 실행하거나 AGY_BRIDGE_TOKEN을 설정하세요.');
+  }
+  if (saved.state === 'error') {
+    fail('공유 토큰 파일을 읽지 못했습니다. bridge/secret.token 권한과 내용을 확인하세요.');
   }
   return '';
 }

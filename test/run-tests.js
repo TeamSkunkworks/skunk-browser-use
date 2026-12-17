@@ -16532,7 +16532,8 @@ async function testGetOrCreateSharedToken() {
       }
       const origWriteFileSync = fs.writeFileSync;
       fs.writeFileSync = (...args) => {
-        if (typeof args[0] === 'string' && args[0].endsWith('secret.token')) {
+        // 토큰 파일은 임시 파일에 썼다가 게시하므로 그 경로까지 막아야 쓰기 실패를 재현한다.
+        if (typeof args[0] === 'string' && args[0].includes('secret.token')) {
           throw new Error('Disk write error');
         }
         return origWriteFileSync(...args);

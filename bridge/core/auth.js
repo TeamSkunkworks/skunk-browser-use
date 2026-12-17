@@ -100,7 +100,13 @@ function restrictWindowsTokenFile(file) {
 
 const TOKEN_RETRY_ATTEMPTS = 20;
 const TOKEN_RETRY_DELAY_MS = 25;
+const TOKEN_MIN_LENGTH = 16;
+const TOKEN_LOCK_WAIT_MS = 1500;
+const TOKEN_LOCK_STALE_MS = 5000;
+const TOKEN_LOCK_POLL_MS = 10;
 const RETRYABLE_READ_ERRORS = new Set(['EACCES', 'EBUSY', 'EPERM']);
+// 하드 링크를 만들 수 없는 파일 시스템(FAT/exFAT, 일부 SMB 마운트)에서 나오는 오류.
+const LINK_UNSUPPORTED_ERRORS = new Set(['EPERM', 'EACCES', 'ENOSYS', 'ENOTSUP', 'EOPNOTSUPP', 'EMLINK', 'EXDEV', 'EINVAL']);
 const SLEEP_BUFFER = new Int32Array(new SharedArrayBuffer(4));
 
 function sleepSync(ms) {
@@ -123,38 +129,64 @@ function warnUnsecuredToken() {
   console.warn('Could not secure bridge/secret.token. Recovery: remove extra ACEs or delete the file and restart.');
 }
 
-function readTokenFile(file, { retryEmpty = false } = {}) {
-  const maxAttempts = retryEmpty ? TOKEN_RETRY_ATTEMPTS : 1;
+function warnUnpersistedToken() {
+  console.warn('Could not write bridge/secret.token. The bridge keeps an in-memory token; MCP clients that read the file will not authenticate until the file can be written and the bridge restarts.');
+}
+
+function warnUnreadableToken() {
+  console.warn('Could not read bridge/secret.token. The bridge keeps an in-memory token; MCP clients that read the file will not authenticate until the file can be read and the bridge restarts.');
+}
+
+function warnUnrepairedToken() {
+  console.warn('bridge/secret.token held no usable token and another process kept it busy. Recovery: delete the file and restart the bridge.');
+}
+
+function removeFileQuietly(file) {
+  try {
+    fs.unlinkSync(file);
+  } catch {
+  }
+}
+
+// 토큰 파일은 한 번에 완성된 내용으로만 보여야 한다. 다른 프로세스가 파일을 만드는 중인지
+// 구분할 수 있도록 잠깐 기다렸다 읽고, 계속 비어 있으면 크래시가 남긴 찌꺼기로 본다.
+export function readSharedToken(file, { retry = true } = {}) {
+  const maxAttempts = retry ? TOKEN_RETRY_ATTEMPTS : 1;
+  let pendingError = null;
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     try {
       const saved = fs.readFileSync(file, 'utf8').trim();
-      if (saved.length >= 16) {
-        return { state: 'valid', token: saved };
-      }
-      if (attempt + 1 < maxAttempts) {
-        sleepSync(TOKEN_RETRY_DELAY_MS);
-        continue;
-      }
-      return { state: 'short' };
+      if (saved.length >= TOKEN_MIN_LENGTH) return { state: 'valid', token: saved };
+      pendingError = null;
     } catch (err) {
-      if (err?.code === 'ENOENT') {
-        return { state: 'missing' };
+      if (err?.code === 'ENOENT') return { state: 'missing' };
+      if (!RETRYABLE_READ_ERRORS.has(err?.code)) {
+        console.warn('Could not read saved secret.token file:', err.message);
+        return { state: 'error' };
       }
-      if (retryEmpty && RETRYABLE_READ_ERRORS.has(err?.code) && attempt + 1 < maxAttempts) {
-        sleepSync(TOKEN_RETRY_DELAY_MS);
-        continue;
-      }
-      console.warn('Could not read saved secret.token file:', err.message);
-      return { state: 'error' };
+      pendingError = err;
     }
+    if (attempt + 1 < maxAttempts) sleepSync(TOKEN_RETRY_DELAY_MS);
+  }
+  if (pendingError) {
+    console.warn('Could not read saved secret.token file:', pendingError.message);
+    return { state: 'error' };
   }
   return { state: 'short' };
+}
+
+function useExistingToken(file, token, restrict) {
+  if (!secureTokenFile(file, restrict)) {
+    warnUnsecuredToken();
+    return generateToken();
+  }
+  return token;
 }
 
 function finalizeNewToken(file, token, restrict) {
   if (!secureTokenFile(file, restrict)) {
     try {
-      if (tokensMatch(fs.readFileSync(file, 'utf8'), token)) fs.unlinkSync(file);
+      if (tokensMatch(fs.readFileSync(file, 'utf8').trim(), token)) fs.unlinkSync(file);
     } catch {
     }
     warnUnsecuredToken();
@@ -163,70 +195,149 @@ function finalizeNewToken(file, token, restrict) {
   return token;
 }
 
+function tempTokenPath(file) {
+  return `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+}
+
+// 완성된 내용을 같은 디렉터리의 임시 파일에 쓰고 하드 링크로 게시한다. 링크는 대상이 없을 때만
+// 성공하므로 다른 프로세스는 쓰다 만 파일을 볼 수 없고, 경합에서 지면 그때 존재하던 값을 읽는다.
+function publishTokenFile(file, token) {
+  const tmp = tempTokenPath(file);
+  try {
+    fs.writeFileSync(tmp, token, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    try {
+      fs.linkSync(tmp, file);
+      return 'created';
+    } catch (err) {
+      if (err?.code === 'EEXIST') return 'exists';
+      if (!LINK_UNSUPPORTED_ERRORS.has(err?.code)) {
+        console.warn('Could not persist secret.token file:', err.message);
+        return 'failed';
+      }
+    }
+  } catch (err) {
+    console.warn('Could not persist secret.token file:', err.message);
+    return 'failed';
+  } finally {
+    removeFileQuietly(tmp);
+  }
+  // 하드 링크가 안 되는 파일 시스템에서는 임시 파일을 쓸 수 없으므로 배타 생성으로 대신한다.
+  try {
+    fs.writeFileSync(file, token, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    return 'created';
+  } catch (err) {
+    if (err?.code === 'EEXIST') return 'exists';
+    console.warn('Could not persist secret.token file:', err.message);
+    return 'failed';
+  }
+}
+
+function isStaleTokenLock(lockPath) {
+  try {
+    return Date.now() - fs.statSync(lockPath).mtimeMs > TOKEN_LOCK_STALE_MS;
+  } catch {
+    return true;
+  }
+}
+
+function acquireTokenLock(file) {
+  const lockPath = `${file}.lock`;
+  const deadline = Date.now() + TOKEN_LOCK_WAIT_MS;
+  for (;;) {
+    let created = false;
+    try {
+      const fd = fs.openSync(lockPath, 'wx');
+      try {
+        fs.writeSync(fd, String(process.pid));
+      } finally {
+        fs.closeSync(fd);
+      }
+      created = true;
+    } catch (err) {
+      if (err?.code !== 'EEXIST') {
+        console.warn('Could not lock secret.token for repair:', err.message);
+        return { failed: true };
+      }
+    }
+    if (created) return { release: () => removeFileQuietly(lockPath) };
+    if (isStaleTokenLock(lockPath)) removeFileQuietly(lockPath);
+    if (Date.now() >= deadline) return { busy: true };
+    sleepSync(TOKEN_LOCK_POLL_MS);
+  }
+}
+
+// 복구 잠금을 잡은 프로세스만 내용을 통째로 바꾼다. 다른 프로세스는 잠금이 풀린 뒤 남은 값을 쓴다.
+function replaceTokenFile(file, token) {
+  const tmp = tempTokenPath(file);
+  try {
+    fs.writeFileSync(tmp, token, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+  } catch (err) {
+    console.warn('Could not persist secret.token file:', err.message);
+    return false;
+  }
+  try {
+    fs.renameSync(tmp, file);
+    return true;
+  } catch {
+    // Windows에서 다른 프로세스가 파일을 열고 있으면 rename이 실패한다. 잠금을 잡고 있으므로
+    // 지우고 새로 게시한다.
+    removeFileQuietly(file);
+    try {
+      fs.linkSync(tmp, file);
+      return true;
+    } catch (err) {
+      console.warn('Could not persist secret.token file:', err.message);
+      return false;
+    }
+  } finally {
+    removeFileQuietly(tmp);
+  }
+}
+
+function adoptOrRepairTokenFile(file, token, restrict) {
+  const raced = readSharedToken(file, { retry: false });
+  if (raced.state === 'valid') return useExistingToken(file, raced.token, restrict);
+
+  const lock = acquireTokenLock(file);
+  if (!lock.release) {
+    const settled = readSharedToken(file);
+    if (settled.state === 'valid') return useExistingToken(file, settled.token, restrict);
+    if (lock.busy) warnUnrepairedToken();
+    else warnUnpersistedToken();
+    return token;
+  }
+  try {
+    const current = readSharedToken(file, { retry: false });
+    if (current.state === 'valid') return useExistingToken(file, current.token, restrict);
+    if (current.state === 'error') {
+      warnUnreadableToken();
+      return token;
+    }
+    if (!replaceTokenFile(file, token)) return token;
+    return finalizeNewToken(file, token, restrict);
+  } finally {
+    lock.release();
+  }
+}
+
 export function loadSharedToken(file, options = {}) {
   const restrict = options.restrict || restrictTokenFile;
-  const existing = readTokenFile(file, { retryEmpty: true });
+  const existing = readSharedToken(file);
 
-  if (existing.state === 'valid') {
-    if (!secureTokenFile(file, restrict)) {
-      warnUnsecuredToken();
-      return generateToken();
-    }
-    return existing.token;
+  if (existing.state === 'valid') return useExistingToken(file, existing.token, restrict);
+  if (existing.state === 'error') {
+    warnUnreadableToken();
+    return generateToken();
   }
 
   const token = generateToken();
-  if (existing.state === 'short') {
-    try {
-      fs.writeFileSync(file, token, { encoding: 'utf8', mode: 0o600 });
-    } catch (err) {
-      console.warn('Could not persist secret.token file:', err.message);
-      return token;
-    }
-    const afterWrite = readTokenFile(file, { retryEmpty: true });
-    if (afterWrite.state === 'valid' && !tokensMatch(afterWrite.token, token)) {
-      if (!secureTokenFile(file, restrict)) {
-        warnUnsecuredToken();
-        return generateToken();
-      }
-      return afterWrite.token;
-    }
-    return finalizeNewToken(file, token, restrict);
+  const published = publishTokenFile(file, token);
+  if (published === 'created') return finalizeNewToken(file, token, restrict);
+  if (published === 'failed') {
+    warnUnpersistedToken();
+    return token;
   }
-
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    try {
-      fs.writeFileSync(file, token, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
-      return finalizeNewToken(file, token, restrict);
-    } catch (err) {
-      if (err?.code !== 'EEXIST') {
-        console.warn('Could not persist secret.token file:', err.message);
-        return token;
-      }
-      const raced = readTokenFile(file, { retryEmpty: true });
-      if (raced.state === 'valid') {
-        if (!secureTokenFile(file, restrict)) {
-          warnUnsecuredToken();
-          return generateToken();
-        }
-        return raced.token;
-      }
-      if (raced.state === 'missing' && attempt + 1 < 3) {
-        continue;
-      }
-      console.warn('secret.token file existed during creation but did not contain a valid token.');
-      const fallback = readTokenFile(file, { retryEmpty: true });
-      if (fallback.state === 'valid') {
-        if (!secureTokenFile(file, restrict)) {
-          warnUnsecuredToken();
-          return generateToken();
-        }
-        return fallback.token;
-      }
-      return token;
-    }
-  }
-  return token;
+  return adoptOrRepairTokenFile(file, token, restrict);
 }
 
 export function getOrCreateSharedToken() {
