@@ -303,17 +303,32 @@ function replaceTokenFile(file, token, restrict) {
   const temp = createRestrictedTokenTemp(file, token, restrict);
   if (temp.status !== 'ready') return temp.status;
   try {
-    fs.renameSync(temp.path, file);
-    return 'created';
-  } catch {
-    removeFileQuietly(file);
     try {
       fs.linkSync(temp.path, file);
       return 'created';
     } catch (err) {
-      if (err?.code === 'EEXIST') return 'exists';
-      console.warn('Could not persist secret.token file:', err.message);
-      return 'failed';
+      if (err?.code === 'EEXIST') {
+        if (readSharedToken(file, { retry: false }).state === 'valid') return 'exists';
+      } else if (!LINK_UNSUPPORTED_ERRORS.has(err?.code)) {
+        console.warn('Could not persist secret.token file:', err.message);
+        return 'failed';
+      }
+    }
+
+    try {
+      fs.renameSync(temp.path, file);
+      return 'created';
+    } catch {
+      if (readSharedToken(file, { retry: false }).state === 'valid') return 'exists';
+      removeFileQuietly(file);
+      try {
+        fs.linkSync(temp.path, file);
+        return 'created';
+      } catch (err) {
+        if (err?.code === 'EEXIST') return 'exists';
+        console.warn('Could not persist secret.token file:', err.message);
+        return 'failed';
+      }
     }
   } finally {
     removeFileQuietly(temp.path);

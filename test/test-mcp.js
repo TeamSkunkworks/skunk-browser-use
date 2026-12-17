@@ -2997,6 +2997,105 @@ test('readSharedToken retries while the token file is still empty', async () => 
   }
 });
 
+test('loadSharedToken does not overwrite a valid token published before replaceTokenFile', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-replace-race-'));
+  const file = path.join(dir, 'secret.token');
+  const publishedByOther = `agy-${'c'.repeat(48)}`;
+  const originalLinkSync = fs.linkSync;
+  const originalRenameSync = fs.renameSync;
+  let linkCalls = 0;
+  let renamed = false;
+  fs.linkSync = (source, target) => {
+    linkCalls += 1;
+    if (linkCalls === 1) {
+      fs.writeFileSync(target, 'agy-truncated', 'utf8');
+      const err = new Error('file exists');
+      err.code = 'EEXIST';
+      throw err;
+    }
+    if (linkCalls === 2) {
+      fs.writeFileSync(target, publishedByOther, 'utf8');
+      const err = new Error('file exists');
+      err.code = 'EEXIST';
+      throw err;
+    }
+    return originalLinkSync(source, target);
+  };
+  fs.renameSync = () => {
+    renamed = true;
+    throw new Error('renameSync should not be called');
+  };
+  try {
+    const token = loadSharedToken(file, { restrict: () => true });
+    assert.equal(token, publishedByOther);
+    assert.equal(renamed, false);
+    assert.equal(fs.readFileSync(file, 'utf8').trim(), publishedByOther);
+  } finally {
+    fs.linkSync = originalLinkSync;
+    fs.renameSync = originalRenameSync;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('readSharedToken with retryMissing retries when token file is temporarily missing', async () => {
+  const { readSharedToken } = await import('../bridge/core/auth.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-retry-missing-'));
+  const file = path.join(dir, 'secret.token');
+  const token = `agy-${'d'.repeat(48)}`;
+  const originalReadFileSync = fs.readFileSync;
+  let reads = 0;
+  fs.readFileSync = (...args) => {
+    if (args[0] === file) {
+      reads += 1;
+      if (reads < 3) {
+        const err = new Error('ENOENT');
+        err.code = 'ENOENT';
+        throw err;
+      }
+      return `${token}\n`;
+    }
+    return originalReadFileSync(...args);
+  };
+  try {
+    const read = readSharedToken(file, { retryMissing: true });
+    assert.equal(read.state, 'valid');
+    assert.equal(read.token, token);
+    assert.ok(reads >= 3);
+  } finally {
+    fs.readFileSync = originalReadFileSync;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('loadSharedToken acquires lock for fallback publish when hard links are unsupported', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-fallback-lock-'));
+  const file = path.join(dir, 'secret.token');
+  const lockPath = `${file}.lock`;
+  const originalLinkSync = fs.linkSync;
+  const originalWriteFileSync = fs.writeFileSync;
+  let lockCreated = false;
+  fs.linkSync = () => {
+    const err = new Error('operation not permitted');
+    err.code = 'EPERM';
+    throw err;
+  };
+  fs.writeFileSync = (target, ...rest) => {
+    if (target === lockPath) lockCreated = true;
+    return originalWriteFileSync(target, ...rest);
+  };
+  try {
+    const token = loadSharedToken(file, { restrict: () => true });
+    assert.match(token, /^agy-[0-9a-f]{48}$/);
+    assert.equal(lockCreated, true);
+    assert.equal(fs.readFileSync(file, 'utf8').trim(), token);
+    assert.deepEqual(fs.readdirSync(dir), ['secret.token']);
+  } finally {
+    fs.linkSync = originalLinkSync;
+    fs.writeFileSync = originalWriteFileSync;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('concurrent first-run bridge startup preserves the shared token for stdio MCP', { timeout: 20000 }, async () => {
   const tokenFile = path.join(ROOT, 'bridge', 'secret.token');
   await withSecretTokenLock(tokenFile, async () => {
