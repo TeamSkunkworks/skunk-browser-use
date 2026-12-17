@@ -616,6 +616,17 @@ async function testLocalActionExecutor() {
     const cp949C2OverlapRead = await runLocalAction({ action: 'read_file', path: cp949C2OverlapFile, maxLength: 20000 }, localReadOptions);
     assert.strictEqual(cp949C2OverlapRead, `${'짜짝짧째짱쩌쩐'.repeat(800)}가\n[decoded as CP949]`);
 
+    for (const [name, hex, expected] of [
+      ['cp949-c3-cheoldocheong.txt', 'c3b6b5b5c3bb', '철도청'],
+      ['cp949-c3-cheongjusicheong.txt', 'c3bbc1d6bdc3c3bb', '청주시청'],
+      ['cp949-c3-chaetingbang.txt', 'c3a4c6c3b9e6', '채팅방'],
+    ]) {
+      const sampleFile = path.join(dir, name);
+      fs.writeFileSync(sampleFile, Buffer.from(hex, 'hex'));
+      const sampleRead = await runLocalAction({ action: 'read_file', path: sampleFile }, localReadOptions);
+      assert.strictEqual(sampleRead, `${expected}\n[decoded as CP949]`);
+    }
+
     const lateNulFile = path.join(dir, 'late-nul.txt');
     fs.writeFileSync(lateNulFile, Buffer.concat([Buffer.alloc(300000, 0x61), Buffer.from([0]), Buffer.alloc(1000, 0x62)]));
     assert.strictEqual(
