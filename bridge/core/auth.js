@@ -131,9 +131,6 @@ function readTokenFile(file, { retryEmpty = false } = {}) {
       if (saved.length >= 16) {
         return { state: 'valid', token: saved };
       }
-      if (saved.length > 0) {
-        return { state: 'short' };
-      }
       if (attempt + 1 < maxAttempts) {
         sleepSync(TOKEN_RETRY_DELAY_MS);
         continue;
@@ -186,13 +183,26 @@ export function loadSharedToken(file, options = {}) {
       console.warn('Could not persist secret.token file:', err.message);
       return token;
     }
+    const afterWrite = readTokenFile(file, { retryEmpty: true });
+    if (afterWrite.state === 'valid' && !tokensMatch(afterWrite.token, token)) {
+      if (!secureTokenFile(file, restrict)) {
+        warnUnsecuredToken();
+        return generateToken();
+      }
+      return afterWrite.token;
+    }
     return finalizeNewToken(file, token, restrict);
   }
 
-  try {
-    fs.writeFileSync(file, token, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
-  } catch (err) {
-    if (err?.code === 'EEXIST') {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      fs.writeFileSync(file, token, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+      return finalizeNewToken(file, token, restrict);
+    } catch (err) {
+      if (err?.code !== 'EEXIST') {
+        console.warn('Could not persist secret.token file:', err.message);
+        return token;
+      }
       const raced = readTokenFile(file, { retryEmpty: true });
       if (raced.state === 'valid') {
         if (!secureTokenFile(file, restrict)) {
@@ -201,12 +211,22 @@ export function loadSharedToken(file, options = {}) {
         }
         return raced.token;
       }
+      if (raced.state === 'missing' && attempt + 1 < 3) {
+        continue;
+      }
+      console.warn('secret.token file existed during creation but did not contain a valid token.');
+      const fallback = readTokenFile(file, { retryEmpty: true });
+      if (fallback.state === 'valid') {
+        if (!secureTokenFile(file, restrict)) {
+          warnUnsecuredToken();
+          return generateToken();
+        }
+        return fallback.token;
+      }
       return token;
     }
-    console.warn('Could not persist secret.token file:', err.message);
-    return token;
   }
-  return finalizeNewToken(file, token, restrict);
+  return token;
 }
 
 export function getOrCreateSharedToken() {

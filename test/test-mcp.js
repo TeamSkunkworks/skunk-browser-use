@@ -9,7 +9,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 import WebSocket from 'ws';
-import { withSecretTokenLock } from './test-helpers.js';
+import { withSecretTokenLock, wsAuth } from './test-helpers.js';
 import {
   completeMcpResult,
   dispatchMcpTool,
@@ -52,7 +52,6 @@ import {
 } from '../extension/mcp/mcp-panel.js';
 import { describeRunResult } from '../extension/agent/loop/agent-loop.js';
 import { applyBridgeMetrics, createStepMetric, summarizeRunMetrics } from '../extension/agent/run-metrics.js';
-import { wsAuth } from './test-helpers.js';
 import { USER_IMAGE_MAX_BYTES, USER_IMAGE_MAX_COUNT } from '../extension/settings/user-images.js';
 import { createSecretVault } from '../extension/settings/secret-values.js';
 import { MODEL_SCREEN_MAX_BYTES } from '../extension/agent/media/screen-capture.js';
@@ -2799,7 +2798,6 @@ test('loadSharedToken does not overwrite a token file created concurrently by an
     for (const result of results) {
       assert.equal(result.code, 0, result.stderr);
       assert.equal(result.stdout, expectedDigest);
-      assert.equal(result.stdout.includes(saved), false);
       assert.equal(result.stderr.includes(saved), false);
     }
   } finally {
