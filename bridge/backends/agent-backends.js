@@ -193,7 +193,7 @@ export class CliSession extends AgentSession {
       const startupFailed = Boolean(transport.start && !this.initAt);
       if (requestedAt !== undefined && !timing.readyAt && !waitingForExit) {
         timing.failedStartupAt = requestedAt;
-      } else if (startupFailed) {
+      } else if (startupFailed && !waitingForExit) {
         timing.failedStartupAt = this.spawnedAt;
       }
       this.dead = (!paused && !waitingForExit) || startupFailed;
