@@ -613,9 +613,8 @@ test('loadSharedToken does not return a new token whose file could not be secure
     assert.equal(fs.existsSync(file), false);
     const loaded = loadSharedToken(file, { restrict: () => false });
     assert.match(loaded, /^agy-[0-9a-f]{48}$/);
-    if (fs.existsSync(file)) {
-      assert.equal(fs.readFileSync(file, 'utf8').includes(loaded), false);
-    }
+    assert.equal(fs.existsSync(file), false);
+    assert.deepEqual(fs.readdirSync(dir), []);
     const warning = warnings.join('\n');
     assert.match(warning, /bridge\/secret\.token/);
     assert.match(warning, /remove extra ACEs or delete the file and restart/i);
@@ -2868,6 +2867,104 @@ test('loadSharedToken repairs a truncated token file shared by concurrent proces
       assert.equal(result.code, 0, result.stderr);
       assert.equal(result.stdout, expectedDigest, `a process kept a token that was not in the file (stderr: ${result.stderr})`);
     }
+    assert.deepEqual(fs.readdirSync(dir), ['secret.token']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('loadSharedToken restricts the token temp file before the token is written', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-temp-order-'));
+  const file = path.join(dir, 'secret.token');
+  const restrictedContents = [];
+  const restrict = (target) => {
+    if (target.endsWith('.tmp')) restrictedContents.push(fs.readFileSync(target, 'utf8'));
+    return true;
+  };
+  try {
+    const token = loadSharedToken(file, { restrict });
+    assert.deepEqual(restrictedContents, ['']);
+    assert.equal(fs.readFileSync(file, 'utf8').trim(), token);
+    assert.deepEqual(fs.readdirSync(dir), ['secret.token']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('loadSharedToken restricts the temp file ACL before the token is written', { skip: process.platform !== 'win32' }, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-temp-acl-'));
+  const file = path.join(dir, 'secret.token');
+  const observed = [];
+  const restrict = (target) => {
+    if (!target.endsWith('.tmp')) return restrictTokenFile(target);
+    const content = fs.readFileSync(target, 'utf8');
+    const ok = restrictTokenFile(target);
+    observed.push({ content, ok, ...windowsAclEntries(target) });
+    return ok;
+  };
+  try {
+    const token = loadSharedToken(file, { restrict });
+    const username = os.userInfo().username.toLowerCase();
+    assert.equal(observed.length, 1);
+    assert.equal(observed[0].content, '');
+    assert.equal(observed[0].ok, true);
+    assert.doesNotMatch(observed[0].acl, /\(I\)/);
+    assert.ok(observed[0].principals.every((principal) => {
+      const tail = principal.split('\\').pop().toLowerCase();
+      return tail === username || tail === 'system';
+    }));
+    assert.equal(fs.readFileSync(file, 'utf8').trim(), token);
+    assert.deepEqual(fs.readdirSync(dir), ['secret.token']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('loadSharedToken adopts the token another process publishes while a repair is retried', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-repair-adopt-'));
+  const file = path.join(dir, 'secret.token');
+  const publishedByOther = `agy-${'b'.repeat(48)}`;
+  const originalRenameSync = fs.renameSync;
+  const originalLinkSync = fs.linkSync;
+  let linkCalls = 0;
+  fs.renameSync = () => {
+    const err = new Error('destination is busy');
+    err.code = 'EBUSY';
+    throw err;
+  };
+  fs.linkSync = (source, target) => {
+    linkCalls += 1;
+    if (linkCalls > 1) {
+      fs.writeFileSync(target, publishedByOther);
+      const err = new Error('file exists');
+      err.code = 'EEXIST';
+      throw err;
+    }
+    return originalLinkSync(source, target);
+  };
+  try {
+    fs.writeFileSync(file, 'agy-truncated', 'utf8');
+    const token = loadSharedToken(file, { restrict: () => true });
+    assert.equal(token, publishedByOther);
+    assert.equal(fs.readFileSync(file, 'utf8').trim(), publishedByOther);
+    assert.deepEqual(fs.readdirSync(dir), ['secret.token']);
+  } finally {
+    fs.renameSync = originalRenameSync;
+    fs.linkSync = originalLinkSync;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('loadSharedToken reclaims a repair lock left by a dead process', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-lock-orphan-'));
+  const file = path.join(dir, 'secret.token');
+  const dead = spawnSync(process.execPath, ['-e', 'process.exit(0)']);
+  try {
+    fs.writeFileSync(file, 'agy-truncated', 'utf8');
+    fs.writeFileSync(`${file}.lock`, JSON.stringify({ host: os.hostname(), pid: dead.pid }));
+    const token = loadSharedToken(file, { restrict: () => true });
+    assert.match(token, /^agy-[0-9a-f]{48}$/);
+    assert.equal(fs.readFileSync(file, 'utf8').trim(), token);
     assert.deepEqual(fs.readdirSync(dir), ['secret.token']);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

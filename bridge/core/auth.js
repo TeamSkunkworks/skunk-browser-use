@@ -101,9 +101,10 @@ function restrictWindowsTokenFile(file) {
 const TOKEN_RETRY_ATTEMPTS = 20;
 const TOKEN_RETRY_DELAY_MS = 25;
 const TOKEN_MIN_LENGTH = 16;
-const TOKEN_LOCK_WAIT_MS = 1500;
+const TOKEN_LOCK_WAIT_MS = 5000;
 const TOKEN_LOCK_STALE_MS = 5000;
 const TOKEN_LOCK_POLL_MS = 10;
+const TOKEN_TEMP_STALE_MS = 10 * 60 * 1000;
 const RETRYABLE_READ_ERRORS = new Set(['EACCES', 'EBUSY', 'EPERM']);
 const LINK_UNSUPPORTED_ERRORS = new Set(['EPERM', 'EACCES', 'ENOSYS', 'ENOTSUP', 'EOPNOTSUPP', 'EMLINK', 'EXDEV', 'EINVAL']);
 const SLEEP_BUFFER = new Int32Array(new SharedArrayBuffer(4));
@@ -196,39 +197,109 @@ function tempTokenPath(file) {
   return `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
 }
 
-function createTokenFileExclusively(file, token) {
+function removeStaleTokenTemps(file) {
+  const dir = path.dirname(file);
+  const prefix = `${path.basename(file)}.`;
+  let names;
   try {
-    fs.writeFileSync(file, token, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
-    return 'created';
+    names = fs.readdirSync(dir);
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    if (!name.startsWith(prefix) || !name.endsWith('.tmp')) continue;
+    const target = path.join(dir, name);
+    try {
+      if (Date.now() - fs.statSync(target).mtimeMs < TOKEN_TEMP_STALE_MS) continue;
+      fs.unlinkSync(target);
+    } catch {
+    }
+  }
+}
+
+function createRestrictedTokenTemp(file, token, restrict) {
+  const tmp = tempTokenPath(file);
+  try {
+    fs.writeFileSync(tmp, '', { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+  } catch (err) {
+    console.warn('Could not persist secret.token file:', err.message);
+    return { status: 'failed' };
+  }
+  if (!secureTokenFile(tmp, restrict)) {
+    removeFileQuietly(tmp);
+    return { status: 'unsecured' };
+  }
+  try {
+    fs.writeFileSync(tmp, token, { encoding: 'utf8', mode: 0o600 });
+  } catch (err) {
+    removeFileQuietly(tmp);
+    console.warn('Could not persist secret.token file:', err.message);
+    return { status: 'failed' };
+  }
+  return { status: 'ready', path: tmp };
+}
+
+function createTokenFileExclusively(file, token, restrict) {
+  try {
+    fs.writeFileSync(file, '', { encoding: 'utf8', mode: 0o600, flag: 'wx' });
   } catch (err) {
     if (err?.code === 'EEXIST') return 'exists';
     console.warn('Could not persist secret.token file:', err.message);
     return 'failed';
   }
-}
-
-function publishTokenFile(file, token) {
-  const tmp = tempTokenPath(file);
-  let linked;
+  if (!secureTokenFile(file, restrict)) {
+    removeFileQuietly(file);
+    return 'unsecured';
+  }
   try {
-    fs.writeFileSync(tmp, token, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
-    try {
-      fs.linkSync(tmp, file);
-      linked = 'created';
-    } catch (err) {
-      if (err?.code === 'EEXIST') linked = 'exists';
-      else if (!LINK_UNSUPPORTED_ERRORS.has(err?.code)) {
-        console.warn('Could not persist secret.token file:', err.message);
-        linked = 'failed';
-      }
-    }
+    fs.writeFileSync(file, token, { encoding: 'utf8', mode: 0o600 });
+    return 'created';
   } catch (err) {
+    removeFileQuietly(file);
     console.warn('Could not persist secret.token file:', err.message);
     return 'failed';
-  } finally {
-    removeFileQuietly(tmp);
   }
-  return linked ?? createTokenFileExclusively(file, token);
+}
+
+function publishTokenFile(file, token, restrict) {
+  removeStaleTokenTemps(file);
+  const temp = createRestrictedTokenTemp(file, token, restrict);
+  if (temp.status !== 'ready') return temp.status;
+  let linked;
+  try {
+    fs.linkSync(temp.path, file);
+    linked = 'created';
+  } catch (err) {
+    if (err?.code === 'EEXIST') linked = 'exists';
+    else if (!LINK_UNSUPPORTED_ERRORS.has(err?.code)) {
+      console.warn('Could not persist secret.token file:', err.message);
+      linked = 'failed';
+    }
+  } finally {
+    removeFileQuietly(temp.path);
+  }
+  return linked ?? createTokenFileExclusively(file, token, restrict);
+}
+
+function replaceTokenFile(file, token, restrict) {
+  const temp = createRestrictedTokenTemp(file, token, restrict);
+  if (temp.status !== 'ready') return temp.status;
+  try {
+    fs.renameSync(temp.path, file);
+    return 'created';
+  } catch {
+    removeFileQuietly(file);
+    try {
+      fs.linkSync(temp.path, file);
+      return 'created';
+    } catch (err) {
+      if (err?.code === 'EEXIST') return 'exists';
+      console.warn('Could not persist secret.token file:', err.message);
+      return 'failed';
+    }
+  } finally {
+    removeFileQuietly(temp.path);
+  }
 }
 
 function isStaleTokenLock(lockPath) {
@@ -239,54 +310,50 @@ function isStaleTokenLock(lockPath) {
   }
 }
 
+function createTokenLock(lockPath) {
+  try {
+    fs.writeFileSync(lockPath, JSON.stringify({ host: os.hostname(), pid: process.pid }), { encoding: 'utf8', flag: 'wx' });
+    return 'created';
+  } catch (err) {
+    if (err?.code === 'EEXIST') return 'exists';
+    console.warn('Could not lock secret.token for repair:', err.message);
+    return 'failed';
+  }
+}
+
+function readTokenLockOwner(lockPath) {
+  try {
+    const owner = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+    return { host: String(owner?.host ?? ''), pid: Number(owner?.pid) };
+  } catch {
+    return null;
+  }
+}
+
+function tokenLockIsAbandoned(lockPath) {
+  const owner = readTokenLockOwner(lockPath);
+  if (!owner || owner.host !== os.hostname() || !Number.isInteger(owner.pid) || owner.pid <= 0) {
+    return isStaleTokenLock(lockPath);
+  }
+  if (owner.pid === process.pid) return true;
+  try {
+    process.kill(owner.pid, 0);
+    return false;
+  } catch (err) {
+    return err?.code !== 'EPERM';
+  }
+}
+
 function acquireTokenLock(file) {
   const lockPath = `${file}.lock`;
   const deadline = Date.now() + TOKEN_LOCK_WAIT_MS;
   for (;;) {
-    let created = false;
-    try {
-      const fd = fs.openSync(lockPath, 'wx');
-      try {
-        fs.writeSync(fd, String(process.pid));
-      } finally {
-        fs.closeSync(fd);
-      }
-      created = true;
-    } catch (err) {
-      if (err?.code !== 'EEXIST') {
-        console.warn('Could not lock secret.token for repair:', err.message);
-        return { failed: true };
-      }
-    }
-    if (created) return { release: () => removeFileQuietly(lockPath) };
-    if (isStaleTokenLock(lockPath)) removeFileQuietly(lockPath);
+    const created = createTokenLock(lockPath);
+    if (created === 'created') return { release: () => removeFileQuietly(lockPath) };
+    if (created === 'failed') return { failed: true };
+    if (tokenLockIsAbandoned(lockPath)) removeFileQuietly(lockPath);
     if (Date.now() >= deadline) return { busy: true };
     sleepSync(TOKEN_LOCK_POLL_MS);
-  }
-}
-
-function replaceTokenFile(file, token) {
-  const tmp = tempTokenPath(file);
-  try {
-    fs.writeFileSync(tmp, token, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
-  } catch (err) {
-    console.warn('Could not persist secret.token file:', err.message);
-    return false;
-  }
-  try {
-    fs.renameSync(tmp, file);
-    return true;
-  } catch {
-    removeFileQuietly(file);
-    try {
-      fs.linkSync(tmp, file);
-      return true;
-    } catch (err) {
-      console.warn('Could not persist secret.token file:', err.message);
-      return false;
-    }
-  } finally {
-    removeFileQuietly(tmp);
   }
 }
 
@@ -309,8 +376,16 @@ function adoptOrRepairTokenFile(file, token, restrict) {
       warnUnreadableToken();
       return token;
     }
-    if (!replaceTokenFile(file, token)) return token;
-    return finalizeNewToken(file, token, restrict);
+    const replaced = replaceTokenFile(file, token, restrict);
+    if (replaced === 'created') return finalizeNewToken(file, token, restrict);
+    if (replaced === 'unsecured') {
+      warnUnsecuredToken();
+      return token;
+    }
+    const after = readSharedToken(file);
+    if (after.state === 'valid') return useExistingToken(file, after.token, restrict);
+    warnUnpersistedToken();
+    return token;
   } finally {
     lock.release();
   }
@@ -327,8 +402,12 @@ export function loadSharedToken(file, options = {}) {
   }
 
   const token = generateToken();
-  const published = publishTokenFile(file, token);
+  const published = publishTokenFile(file, token, restrict);
   if (published === 'created') return finalizeNewToken(file, token, restrict);
+  if (published === 'unsecured') {
+    warnUnsecuredToken();
+    return token;
+  }
   if (published === 'failed') {
     warnUnpersistedToken();
     return token;
