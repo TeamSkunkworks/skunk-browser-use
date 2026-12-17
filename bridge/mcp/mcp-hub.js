@@ -1,16 +1,21 @@
 export const MCP_RUN_TIMEOUT_MS = 16 * 60 * 1000;
 export const MCP_READ_TIMEOUT_MS = 30 * 1000;
+export const MCP_RUN_STOP_TIMEOUT_MS = 30 * 1000;
 export const MCP_NO_PANEL_ERROR = '사이드 패널이 열려 있지 않습니다. 확장 프로그램 사이드 패널을 연 뒤 다시 요청하세요.';
 export const MCP_PANEL_CLOSED_ERROR = '사이드 패널 연결이 끊어졌습니다.';
 export const MCP_TIMEOUT_ERROR = '패널이 제한 시간 안에 응답하지 않았습니다.';
+export const MCP_RUN_IN_PROGRESS_ERROR = '이미 MCP 실행이 진행 중입니다.';
+export const MCP_RUN_STOP_PENDING_ERROR = '이전 MCP 실행이 시간 초과되어 종료 확인을 기다리고 있습니다.';
 
 const panels = new Map();
 const pending = new Map();
+let isolatedPanels = new WeakSet();
 let activeRun = null;
 let timeouts = {
   list_shortcuts: MCP_READ_TIMEOUT_MS,
   run_shortcut: MCP_RUN_TIMEOUT_MS,
   run_goal: MCP_RUN_TIMEOUT_MS,
+  run_stop: MCP_RUN_STOP_TIMEOUT_MS,
   cancel_run: MCP_READ_TIMEOUT_MS,
   get_run_status: MCP_READ_TIMEOUT_MS,
   get_run_history: MCP_READ_TIMEOUT_MS,
@@ -31,6 +36,7 @@ export function setMcpTimeouts(next) {
     list_shortcuts: MCP_READ_TIMEOUT_MS,
     run_shortcut: MCP_RUN_TIMEOUT_MS,
     run_goal: MCP_RUN_TIMEOUT_MS,
+    run_stop: MCP_RUN_STOP_TIMEOUT_MS,
     cancel_run: MCP_READ_TIMEOUT_MS,
     get_run_status: MCP_READ_TIMEOUT_MS,
     get_run_history: MCP_READ_TIMEOUT_MS,
@@ -44,12 +50,13 @@ export function resetMcpHub() {
   pending.clear();
   activeRun = null;
   panels.clear();
+  isolatedPanels = new WeakSet();
   setMcpTimeouts();
   nextId = 0;
 }
 
 export function noteMcpPanel(ws, state = {}) {
-  if (!ws) return null;
+  if (!ws || isolatedPanels.has(ws)) return null;
   const prev = panels.get(ws);
   const tabId = Number.isInteger(state.tabId) && state.tabId > 0 ? state.tabId : (prev?.tabId ?? null);
   const entry = {
@@ -69,6 +76,19 @@ export function forgetMcpPanel(ws) {
     removePending(id, req);
     if (!req.timedOut) req.resolve({ ok: false, error: MCP_PANEL_CLOSED_ERROR });
   }
+}
+
+function isolateMcpPanel(ws) {
+  if (!ws) return;
+  isolatedPanels.add(ws);
+  forgetMcpPanel(ws);
+  try {
+    if (typeof ws.terminate === 'function') {
+      ws.terminate();
+    } else if (typeof ws.close === 'function') {
+      ws.close();
+    }
+  } catch {}
 }
 
 function removePending(id, req) {
@@ -91,7 +111,10 @@ export function dispatchMcpTool(name, args, { onProgress } = {}) {
   const execution = name === 'run_goal' || name === 'run_shortcut';
   const control = name === 'get_run_status' || name === 'cancel_run';
   if (execution && activeRun) {
-    return Promise.resolve({ ok: false, error: '이미 MCP 실행이 진행 중입니다.' });
+    return Promise.resolve({
+      ok: false,
+      error: activeRun.timedOut ? MCP_RUN_STOP_PENDING_ERROR : MCP_RUN_IN_PROGRESS_ERROR,
+    });
   }
   const owner = control ? activeRun : null;
   const ws = owner ? owner.panel : selectMcpPanel([...panels.values()])?.ws;
@@ -104,22 +127,40 @@ export function dispatchMcpTool(name, args, { onProgress } = {}) {
   const id = `mcp_${Date.now().toString(36)}_${nextId}`;
   const timeoutMs = timeouts[name] || MCP_READ_TIMEOUT_MS;
   return new Promise((resolve) => {
-    const req = { resolve, panel: ws, name, onProgress, runId: null };
+    const req = { id, resolve, panel: ws, name, args, onProgress, runId: null, timedOut: false };
     req.timer = setTimeout(() => {
       if (execution) {
         req.timedOut = true;
-        send(ws, { type: 'mcp_timeout', id });
+        if (send(ws, { type: 'mcp_timeout', id })) {
+          const stopTimeoutMs = timeouts.run_stop || MCP_RUN_STOP_TIMEOUT_MS;
+          req.timer = setTimeout(() => {
+            if (pending.get(id) === req) isolateMcpPanel(ws);
+          }, stopTimeoutMs);
+        } else {
+          isolateMcpPanel(ws);
+        }
       } else {
+        const shouldIsolate = name === 'cancel_run' && activeRun?.timedOut && activeRun.panel === ws;
         removePending(id, req);
+        if (shouldIsolate) isolateMcpPanel(ws);
       }
       resolve({ ok: false, error: MCP_TIMEOUT_ERROR });
     }, timeoutMs);
     pending.set(id, req);
     if (execution) activeRun = req;
     if (!send(ws, { type: 'mcp_request', id, tool: name, args })) {
-      forgetMcpPanel(ws);
+      if (activeRun?.timedOut && activeRun.panel === ws) {
+        isolateMcpPanel(ws);
+      } else {
+        forgetMcpPanel(ws);
+      }
     }
   });
+}
+
+function hasInvalidCancelRunId(args) {
+  return args?.runId !== undefined
+    && (typeof args.runId !== 'string' || !args.runId.trim() || args.runId.length > 100);
 }
 
 export function completeMcpResult(msg, ws) {
@@ -129,11 +170,24 @@ export function completeMcpResult(msg, ws) {
   removePending(msg.id, req);
   if (req.timedOut) return true;
   if (msg.ok === true) {
-    const result = req.name === 'get_run_status' ? safeRunStatus(msg.result) : (msg.result ?? null);
-    req.resolve(req.name === 'get_run_status' && !result
-      ? { ok: false, error: 'Invalid run status' }
-      : { ok: true, result });
-  } else req.resolve({ ok: false, error: String(msg.error || '요청이 거절되었습니다.') });
+    if (req.name === 'get_run_status') {
+      const status = safeRunStatus(msg.result);
+      if (!status) {
+        req.resolve({ ok: false, error: 'Invalid run status' });
+      } else {
+        const stopPending = Boolean(activeRun?.timedOut && activeRun.panel === ws);
+        req.resolve({ ok: true, result: stopPending ? { ...status, stopPending: true } : status });
+      }
+      return true;
+    }
+    req.resolve({ ok: true, result: msg.result ?? null });
+  } else {
+    if (req.name === 'cancel_run' && activeRun?.timedOut && activeRun.panel === ws
+      && !hasInvalidCancelRunId(req.args)) {
+      isolateMcpPanel(ws);
+    }
+    req.resolve({ ok: false, error: String(msg.error || '요청이 거절되었습니다.') });
+  }
   return true;
 }
 
@@ -157,7 +211,7 @@ function safeRunStatus(status) {
 export function forwardMcpProgress(msg, ws) {
   if (!msg || typeof msg.id !== 'string' || !ws) return false;
   const req = pending.get(msg.id);
-  if (!req || req.panel !== ws) return false;
+  if (!req || req.panel !== ws || req.timedOut) return false;
   const status = safeRunStatus(msg.status);
   if (!status) return false;
   if (req === activeRun && status.runId) {
