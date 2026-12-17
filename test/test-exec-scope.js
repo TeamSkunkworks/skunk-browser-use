@@ -454,33 +454,38 @@ async function testLocalActionExecutor() {
     assert.strictEqual(cpPart2, ' 주문번호 1234\n배송지: 서울특별시 강남구\n[decoded as CP949]');
     assert.strictEqual(cpPart1.split('\n[truncated:')[0] + cpPart2.split('\n[decoded as CP949]')[0], sample);
 
+    const readAllPages = async (filePath, { expectFirstCp949 = false } = {}) => {
+      let cursor = 0;
+      let text = '';
+      let sawCp949 = false;
+      let firstChunk = true;
+      while (true) {
+        const chunk = await runLocalAction({ action: 'read_file', path: filePath, cursor, maxLength: 20000 }, localReadOptions);
+        if (chunk === '(empty file)') break;
+        if (firstChunk) {
+          if (expectFirstCp949) assert.ok(chunk.endsWith('\n[decoded as CP949]'), chunk.slice(-40));
+          firstChunk = false;
+        }
+        let body = chunk;
+        if (body.endsWith('\n[decoded as CP949]')) {
+          sawCp949 = true;
+          body = body.slice(0, body.length - '\n[decoded as CP949]'.length);
+        }
+        const match = body.match(/\n\[truncated: \d+ bytes total, next cursor (\d+)\]$/);
+        if (match) {
+          text += body.slice(0, match.index);
+          cursor = Number(match[1]);
+        } else {
+          text += body;
+          break;
+        }
+      }
+      return { text, sawCp949 };
+    };
+
     const lateCp949File = path.join(dir, 'late-cp949.txt');
     fs.writeFileSync(lateCp949File, Buffer.concat([Buffer.from('a'.repeat(300000)), fs.readFileSync(path.join(dir, 'cp949.txt'))]));
-    let lateCursor = 0;
-    let lateRead = '';
-    let lateSawCp949 = false;
-    let lateFirstChunk = true;
-    while (true) {
-      const chunk = await runLocalAction({ action: 'read_file', path: lateCp949File, cursor: lateCursor, maxLength: 20000 }, localReadOptions);
-      if (chunk === '(empty file)') break;
-      if (lateFirstChunk) {
-        assert.ok(chunk.endsWith('\n[decoded as CP949]'), chunk.slice(-40));
-        lateFirstChunk = false;
-      }
-      let body = chunk;
-      if (body.endsWith('\n[decoded as CP949]')) {
-        lateSawCp949 = true;
-        body = body.slice(0, body.length - '\n[decoded as CP949]'.length);
-      }
-      const truncated = body.match(/\n\[truncated: \d+ bytes total, next cursor (\d+)\]$/);
-      if (truncated) {
-        lateRead += body.slice(0, truncated.index);
-        lateCursor = Number(truncated[1]);
-      } else {
-        lateRead += body;
-        break;
-      }
-    }
+    const { text: lateRead, sawCp949: lateSawCp949 } = await readAllPages(lateCp949File, { expectFirstCp949: true });
     assert.strictEqual(lateRead, `${'a'.repeat(300000)}${sample}`);
     assert.strictEqual(lateSawCp949, true);
 
@@ -549,52 +554,14 @@ async function testLocalActionExecutor() {
     const damagedUtf8File = path.join(dir, 'damaged-utf8.txt');
     const damagedUtf8Bytes = Buffer.concat([Buffer.from('한'.repeat(100000)), Buffer.from([0xff]), Buffer.from('a'.repeat(1000))]);
     fs.writeFileSync(damagedUtf8File, damagedUtf8Bytes);
-    let damagedCursor = 0;
-    let damagedRead = '';
-    let damagedSawCp949 = false;
-    while (true) {
-      const chunk = await runLocalAction({ action: 'read_file', path: damagedUtf8File, cursor: damagedCursor, maxLength: 20000 }, localReadOptions);
-      if (chunk === '(empty file)') break;
-      let body = chunk;
-      if (body.endsWith('\n[decoded as CP949]')) {
-        damagedSawCp949 = true;
-        body = body.slice(0, body.length - '\n[decoded as CP949]'.length);
-      }
-      const match = body.match(/\n\[truncated: \d+ bytes total, next cursor (\d+)\]$/);
-      if (match) {
-        damagedRead += body.slice(0, match.index);
-        damagedCursor = Number(match[1]);
-      } else {
-        damagedRead += body;
-        break;
-      }
-    }
+    const { text: damagedRead, sawCp949: damagedSawCp949 } = await readAllPages(damagedUtf8File);
     assert.strictEqual(damagedRead, new TextDecoder('utf-8').decode(damagedUtf8Bytes));
     assert.strictEqual(damagedSawCp949, false);
 
     const damagedLatinUtf8File = path.join(dir, 'damaged-latin-utf8.txt');
     const damagedLatinUtf8Bytes = Buffer.concat([Buffer.from('café résumé naïve façade '.repeat(12000)), Buffer.from([0xff])]);
     fs.writeFileSync(damagedLatinUtf8File, damagedLatinUtf8Bytes);
-    let damagedLatinCursor = 0;
-    let damagedLatinRead = '';
-    let damagedLatinSawCp949 = false;
-    while (true) {
-      const chunk = await runLocalAction({ action: 'read_file', path: damagedLatinUtf8File, cursor: damagedLatinCursor, maxLength: 20000 }, localReadOptions);
-      if (chunk === '(empty file)') break;
-      let body = chunk;
-      if (body.endsWith('\n[decoded as CP949]')) {
-        damagedLatinSawCp949 = true;
-        body = body.slice(0, body.length - '\n[decoded as CP949]'.length);
-      }
-      const match = body.match(/\n\[truncated: \d+ bytes total, next cursor (\d+)\]$/);
-      if (match) {
-        damagedLatinRead += body.slice(0, match.index);
-        damagedLatinCursor = Number(match[1]);
-      } else {
-        damagedLatinRead += body;
-        break;
-      }
-    }
+    const { text: damagedLatinRead, sawCp949: damagedLatinSawCp949 } = await readAllPages(damagedLatinUtf8File);
     assert.strictEqual(damagedLatinRead, new TextDecoder('utf-8').decode(damagedLatinUtf8Bytes));
     assert.strictEqual(damagedLatinSawCp949, false);
 
