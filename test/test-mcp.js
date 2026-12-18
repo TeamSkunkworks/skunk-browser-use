@@ -2971,6 +2971,24 @@ test('loadSharedToken reclaims a repair lock left by a dead process', () => {
   }
 });
 
+test('loadSharedToken reclaims a stale repair lock without owner info', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-lock-stale-'));
+  const file = path.join(dir, 'secret.token');
+  const lockPath = `${file}.lock`;
+  try {
+    fs.writeFileSync(file, 'agy-truncated', 'utf8');
+    fs.writeFileSync(lockPath, '');
+    const past = new Date(Date.now() - 6000);
+    fs.utimesSync(lockPath, past, past);
+    const token = loadSharedToken(file, { restrict: () => true });
+    assert.match(token, /^agy-[0-9a-f]{48}$/);
+    assert.equal(fs.readFileSync(file, 'utf8').trim(), token);
+    assert.deepEqual(fs.readdirSync(dir), ['secret.token']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('readSharedToken retries while the token file is still empty', async () => {
   const { readSharedToken } = await import('../bridge/core/auth.js');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-retry-'));
