@@ -1272,11 +1272,11 @@ function hoistArgsFields(action) {
 }
 
 const JSON_CANDIDATE_LIMIT = 200;
-const JSON_ARRAY_START = /\[\s*(?:[{"'[\]\d+,-]|(?:true|false|null)\b)/y;
+const OBJECT_ARRAY_START = /\[\s*\{/y;
 
-function startsJsonArray(text, start) {
-  JSON_ARRAY_START.lastIndex = start;
-  return JSON_ARRAY_START.test(text);
+function startsObjectArray(text, start) {
+  OBJECT_ARRAY_START.lastIndex = start;
+  return OBJECT_ARRAY_START.test(text);
 }
 
 function spanContains(outer, inner) {
@@ -1315,7 +1315,7 @@ function balancedJsonSpans(text) {
     if (stack.length === 0) continue;
     const start = stack.pop();
     const closer = text[start] === '{' ? '}' : ']';
-    if (char !== closer || (char === ']' && !startsJsonArray(text, start))) continue;
+    if (char !== closer || (char === ']' && !startsObjectArray(text, start))) continue;
     spans.push([start, i + 1]);
   }
   spans.sort((left, right) => left[0] - right[0] || right[1] - left[1]);
@@ -1326,7 +1326,7 @@ function legacyJsonSpan(text) {
   const firstBrace = text.indexOf('{');
   let bracket = text.indexOf('[');
   while (bracket !== -1 && (firstBrace === -1 || bracket < firstBrace)) {
-    if (startsJsonArray(text, bracket)) {
+    if (startsObjectArray(text, bracket)) {
       return trimmedSpan(text, bracket, text.lastIndexOf(']') + 1);
     }
     bracket = text.indexOf('[', bracket + 1);
@@ -1336,8 +1336,10 @@ function legacyJsonSpan(text) {
 }
 
 function* jsonCandidates(text) {
-  for (const match of text.matchAll(/```(?:json)?\s*([\s\S]*?)\s*```/gid)) {
-    const span = trimmedSpan(text, match.indices[1][0], match.indices[1][1]);
+  for (const match of text.matchAll(/```(json\b)?\s*([\s\S]*?)\s*```/gid)) {
+    const [start, end] = match.indices[2];
+    if (!match[1] && text[start] !== '{' && !startsObjectArray(text, start)) continue;
+    const span = trimmedSpan(text, start, end);
     if (span) yield span;
   }
   for (const [start, end] of balancedJsonSpans(text)) {
@@ -1389,16 +1391,23 @@ function extractValidated(rawOutput, normalize) {
 
   let responseText = typeof rawOutput === 'string' ? rawOutput : String(rawOutput || '');
 
+  let decoded;
   try {
-    const agyJson = JSON.parse(rawOutput);
-    if (agyJson && agyJson.structured_output && typeof agyJson.structured_output === 'object') {
-      return normalize(agyJson.structured_output);
-    }
-    if (agyJson && typeof agyJson.response === 'string') {
-      responseText = agyJson.response;
-    }
+    decoded = JSON.parse(responseText);
   } catch {
   }
+  if (decoded?.structured_output && typeof decoded.structured_output === 'object') {
+    return normalize(decoded.structured_output);
+  }
+  if (typeof decoded?.response === 'string') {
+    responseText = decoded.response;
+    try {
+      decoded = JSON.parse(responseText);
+    } catch {
+      decoded = undefined;
+    }
+  }
+  if (decoded !== undefined) return normalize(decoded);
 
   let firstFailure = null;
   const rejected = [];

@@ -11380,7 +11380,28 @@ function testExtractAndValidateActionEdgeCases() {
     message: /^JSON parsing failed: .* -> \[\{/s,
   });
 
+  const malformedObject = '{ action: "click" }';
+  const bracketProse = [
+    '- [ ] Review this',
+    'See reference [1].',
+    'Updated [2026-12-18].',
+    '```\n[1] Reference notes\n```',
+  ];
+  for (const prose of bracketProse) {
+    assert.throws(() => extractAndValidateAction(prose), /^Error: No JSON object found in response:/);
+    assert.throws(() => extractAndValidateAction(`${prose}\n${malformedObject}`), {
+      message: /^JSON parsing failed: .* -> \{ action: "click" \}/s,
+    });
+  }
+  assert.throws(() => extractAndValidateAction(`\`\`\`\n[1] Reference notes\n${malformedObject}\n\`\`\``), {
+    message: /^JSON parsing failed: .* -> \{ action: "click" \}/s,
+  });
+  assert.throws(() => extractAndValidateAction('```json\n[2026-12-18]\n```'), /JSON parsing failed/);
+
   const actions = [{ action: 'click', ref: 1 }, { action: 'click', ref: 2 }];
+  const fencedArray = extractAndValidateAction(`\`\`\`\n${JSON.stringify(actions)}\n\`\`\``);
+  assert.strictEqual(fencedArray.action, 'batch');
+  assert.deepStrictEqual(fencedArray.actions.map(({ action, ref }) => ({ action, ref })), actions);
   const recovered = extractAndValidateAction(`${koreanMarkdown}\n${malformedArray}\n${JSON.stringify(actions)}`);
   assert.strictEqual(recovered.action, 'batch');
   assert.deepStrictEqual(recovered.actions.map(({ action, ref }) => ({ action, ref })), actions);
@@ -11398,9 +11419,9 @@ function testExtractAndValidateActionEdgeCases() {
   const normalizedCase = extractAndValidateAction(JSON.stringify({ action: '  CLICK  ', ref: 1 }));
   assert.strictEqual(normalizedCase.action, 'click');
 
-  assert.throws(() => {
-    extractAndValidateAction(JSON.stringify([123]));
-  }, /non-object/);
+  for (const input of ['[123]', '123', 'null', '"text"', '{"response":"[123]"}', '```json\n[123]\n```']) {
+    assert.throws(() => extractAndValidateAction(input), /non-object/);
+  }
 
   assert.throws(() => {
     extractAndValidateAction(JSON.stringify({ action: 123 }));
