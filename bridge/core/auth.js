@@ -144,7 +144,6 @@ export function readSharedToken(file, { retry = true, retryMissing = false } = {
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     try {
       const saved = fs.readFileSync(file, 'utf8').trim();
-      // Older bridges could leave a partially written generated token at this path.
       if (saved.length >= TOKEN_MIN_LENGTH && !/^agy-[0-9a-f]{12,47}$/.test(saved)) {
         return { state: 'valid', token: saved };
       }
@@ -237,7 +236,6 @@ function publishTokenFile(file, restrict, state) {
     const latest = readTokenForUpdate(file, false);
     if (latest.state === 'valid') return useExistingToken(file, latest.token, restrict);
 
-    // Both publication paths hold the lock. Never remove the destination to work around rename errors.
     try {
       fs.renameSync(temp, file);
     } catch (err) {
@@ -268,7 +266,6 @@ export function loadSharedToken(file, options = {}) {
     }
     const raced = readTokenForUpdate(file, false);
     if (raced.state === 'valid') return useExistingToken(file, raced.token, restrict);
-    // A stale observation cannot authorize unlinking: another owner may have acquired the path.
     if (Date.now() >= deadline) {
       throw new Error(`Timed out waiting for shared token lock ${lockPath}. Remove it only after ensuring no bridge is starting.`);
     }
