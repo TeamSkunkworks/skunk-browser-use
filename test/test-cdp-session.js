@@ -966,3 +966,191 @@ test('blockingDialogFields and buildObservationPrompt cap long dialog messages w
   const scopedFields = controller.blockingDialogFields({ tabId: 10 });
   assert.deepStrictEqual(scopedFields, { blockingDialog: { reason: 'outside scope' }, dialogMessage: '', dialogType: '' });
 });
+
+test('scopeFor propagates CDP command timeout instead of falling back to the main world', async () => {
+  const controller = new CdpController();
+  const calls = [];
+  controller.sendCommand = async (_target, method) => {
+    calls.push(method);
+    const err = new Error(`CDP 응답 시간 초과: ${method}`);
+    err.isCommandTimeout = true;
+    throw err;
+  };
+
+  await assert.rejects(
+    () => controller.scopeFor({ tabId: 1 }),
+    (err) => err?.isCommandTimeout === true && /Page\.getFrameTree/.test(err.message),
+  );
+  assert.deepEqual(calls, ['Page.getFrameTree']);
+
+  calls.length = 0;
+  controller.sendCommand = async (_target, method) => {
+    calls.push(method);
+    if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'main' } } };
+    const err = new Error(`CDP 응답 시간 초과: ${method}`);
+    err.isCommandTimeout = true;
+    throw err;
+  };
+
+  await assert.rejects(
+    () => controller.scopeFor({ tabId: 1 }),
+    (err) => err?.isCommandTimeout === true && /Page\.createIsolatedWorld/.test(err.message),
+  );
+  assert.deepEqual(calls, ['Page.getFrameTree', 'Page.createIsolatedWorld']);
+});
+
+test('captureSnapshot shares one deadline across scope, fingerprint, and DOM snapshot and stops immediately on timeout', async () => {
+  const target = { tabId: 7 };
+
+  const scopeTimeoutController = new CdpController();
+  const scopeCalls = [];
+  scopeTimeoutController.sendCommand = async (_target, method, _params, _timeoutMs, options) => {
+    scopeCalls.push({ method, deadline: options?.deadline });
+    if (method === 'Page.getFrameTree') {
+      const err = new Error('CDP 응답 시간 초과: Page.getFrameTree');
+      err.isCommandTimeout = true;
+      throw err;
+    }
+    return {};
+  };
+  await assert.rejects(
+    () => scopeTimeoutController.captureSnapshot(7, target, false),
+    (err) => err?.isCommandTimeout === true && /Page\.getFrameTree/.test(err.message),
+  );
+  assert.deepEqual(scopeCalls.map((call) => call.method), ['Page.getFrameTree']);
+  assert.ok(Number.isFinite(scopeCalls[0].deadline));
+
+  const fingerprintTimeoutController = new CdpController();
+  const fingerprintCalls = [];
+  fingerprintTimeoutController.sendCommand = async (_target, method, _params, _timeoutMs, options) => {
+    fingerprintCalls.push({ method, deadline: options?.deadline });
+    if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'main' } } };
+    if (method === 'Page.createIsolatedWorld') return { executionContextId: 11 };
+    if (method === 'Runtime.evaluate') {
+      const err = new Error('CDP 응답 시간 초과: Runtime.evaluate');
+      err.isCommandTimeout = true;
+      throw err;
+    }
+    return {};
+  };
+  await assert.rejects(
+    () => fingerprintTimeoutController.captureSnapshot(7, target, false),
+    (err) => err?.isCommandTimeout === true && /Runtime\.evaluate/.test(err.message),
+  );
+  assert.deepEqual(fingerprintCalls.map((call) => call.method), [
+    'Page.getFrameTree',
+    'Page.createIsolatedWorld',
+    'Runtime.evaluate',
+  ]);
+  const sharedDeadline = fingerprintCalls[0].deadline;
+  assert.ok(Number.isFinite(sharedDeadline));
+  assert.ok(fingerprintCalls.every((call) => call.deadline === sharedDeadline));
+
+  const domSnapshotController = new CdpController();
+  const snapshotCalls = [];
+  let evalIndex = 0;
+  domSnapshotController.sendCommand = async (_target, method, _params, _timeoutMs, options) => {
+    snapshotCalls.push({ method, deadline: options?.deadline });
+    if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'main', url: 'https://example.com/' } } };
+    if (method === 'Page.createIsolatedWorld') return { executionContextId: 12 };
+    if (method === 'Runtime.evaluate') {
+      evalIndex += 1;
+      if (evalIndex === 1) return { result: { value: { url: 'https://example.com/', fingerprint: 'fp-1' } } };
+      if (evalIndex === 2) return { result: { value: 0 } };
+      return {
+        result: {
+          value: {
+            url: 'https://example.com/',
+            title: 'Example',
+            visibleText: 'Hello',
+            interactiveElements: [],
+            crossOriginFrames: [],
+            viewport: { width: 800, height: 600 },
+          },
+        },
+      };
+    }
+    return {};
+  };
+  const snap = await domSnapshotController.captureSnapshot(7, target, false);
+  assert.equal(snap.url, 'https://example.com/');
+  const mainDeadlines = snapshotCalls.slice(0, 5).map((call) => call.deadline);
+  assert.ok(Number.isFinite(mainDeadlines[0]));
+  assert.ok(mainDeadlines.every((value) => value === mainDeadlines[0]));
+});
+
+test('AgentLoop skips automatic observePage retry after a CDP command timeout while still retrying transient failures', async (t) => {
+  const previousChrome = globalThis.chrome;
+  const tab = { id: 1, windowId: 1, url: 'https://example.com/', title: 'Example', active: true };
+  globalThis.chrome = {
+    tabs: {
+      get: async () => tab,
+      query: async () => [tab],
+      update: async () => tab,
+    },
+    storage: {
+      local: {
+        get: async () => ({}),
+      },
+    },
+  };
+  t.after(() => { globalThis.chrome = previousChrome; });
+
+  let timeoutObservations = 0;
+  const timeoutLoop = new AgentLoop({
+    cdpController: {
+      async takeSnapshot() {
+        timeoutObservations += 1;
+        const err = new Error('CDP 응답 시간 초과: Runtime.evaluate');
+        err.isCommandTimeout = true;
+        throw err;
+      },
+    },
+    maxSteps: 1,
+  });
+  const timeoutResult = await timeoutLoop.start({
+    goal: 'Inspect page',
+    targetTabId: 1,
+    bridgeClient: {
+      async queryAction() {
+        return {
+          success: true,
+          action: { action: 'done', message: 'stopped after unreadable page', reason: 'done' },
+        };
+      },
+    },
+  });
+  assert.equal(timeoutResult.success, true);
+  assert.equal(timeoutObservations, 1);
+
+  let transientObservations = 0;
+  const transientLoop = new AgentLoop({
+    cdpController: {
+      async takeSnapshot() {
+        transientObservations += 1;
+        if (transientObservations === 1) throw new Error('Execution context was destroyed');
+        return {
+          url: 'https://example.com/',
+          title: 'Example',
+          visibleText: 'Recovered',
+          interactiveElements: [],
+        };
+      },
+    },
+    maxSteps: 1,
+  });
+  const transientResult = await transientLoop.start({
+    goal: 'Inspect page',
+    targetTabId: 1,
+    bridgeClient: {
+      async queryAction() {
+        return {
+          success: true,
+          action: { action: 'done', message: 'recovered', reason: 'done' },
+        };
+      },
+    },
+  });
+  assert.equal(transientResult.success, true);
+  assert.equal(transientObservations, 2);
+});

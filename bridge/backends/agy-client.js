@@ -97,10 +97,12 @@ function resolveAgyOnPath(pathEnv) {
   const win = process.platform === 'win32';
   const sep = win ? ';' : ':';
   const names = win ? ['agy.exe', 'agy.cmd', 'agy.bat', 'agy'] : ['agy', 'agy.cmd', 'agy.bat', 'agy.exe'];
-  for (const dir of String(pathEnv || '').split(sep)) {
+  for (const rawDir of String(pathEnv || '').split(sep)) {
+    const dir = win ? rawDir.trim().replace(/^"(.*)"$/, '$1') : rawDir;
     if (!dir) continue;
+    const base = path.resolve(dir);
     for (const name of names) {
-      const full = path.join(dir, name);
+      const full = path.join(base, name);
       if (isFile(full)) return full;
     }
   }
@@ -108,12 +110,13 @@ function resolveAgyOnPath(pathEnv) {
 }
 
 export function findAgyPath(env = process.env) {
-  if (env.AGY_PATH && isFile(env.AGY_PATH)) {
-    return env.AGY_PATH;
+  if (env.AGY_PATH) {
+    const configured = path.resolve(env.AGY_PATH);
+    if (isFile(configured)) return configured;
   }
 
   const localAppData = env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
-  const winCandidate = path.join(localAppData, 'agy', 'bin', 'agy.exe');
+  const winCandidate = path.resolve(localAppData, 'agy', 'bin', 'agy.exe');
   if (isFile(winCandidate)) {
     return winCandidate;
   }
@@ -125,10 +128,10 @@ export function findAgyPath(env = process.env) {
   ];
 
   for (const cand of candidates) {
-    if (isFile(cand)) return cand;
+    if (isFile(cand)) return path.resolve(cand);
   }
 
-  return resolveAgyOnPath(env.PATH) || 'agy';
+  return resolveAgyOnPath(env.PATH || env.Path) || 'agy';
 }
 
 function percentToken(parts) {

@@ -1256,7 +1256,7 @@ export class AgentLoop {
           } catch (first) {
             if (first instanceof RunTimeLimitError) throw first;
             this.assertRunTimeRemaining();
-            if (this.isStopped || pageControlFailureReason(observationUrl, first) !== PAGE_UNREADABLE) throw first;
+            if (this.isStopped || first?.isCommandTimeout || first?.isDeadlineExceeded || pageControlFailureReason(observationUrl, first) !== PAGE_UNREADABLE) throw first;
             console.debug('snapshot failed, retrying once:', first?.message || first);
             snapshot = await this.observePage();
           }

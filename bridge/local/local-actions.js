@@ -36,7 +36,12 @@ const TEXT_BOMS = [
 const NON_TEXT_CHARS = /[\u0001-\u0008\u000e-\u001f\u007f-\u009f\ufffd]/g;
 const NON_TEXT_RATIO_LIMIT = 0.1;
 const CP949_NOTE = '[decoded as CP949]';
+const CP949_EVIDENCE = /[\u1100-\u11FF\u3040-\u31FF\u3400-\u9FFF\uA960-\uA97F\uAC00-\uD7FF\uF900-\uFAFF\uFE30-\uFE6F\uFF01-\uFF9F]/g;
+const UTF8_LATIN_CHARS = /[\u00C0-\u00FF]/g;
+const REPLACEMENT_CHARS = /\uFFFD/g;
 const BINARY_ERROR = 'file looks binary; read_file reads text only';
+const ENCODING_CACHE_LIMIT = 128;
+const encodingCache = new Map();
 const UTF8_STRICT_DECODER = new TextDecoder('utf-8', { fatal: true });
 const UTF8_DECODER = new TextDecoder('utf-8');
 const CP949_DECODER = new TextDecoder('euc-kr');
@@ -272,19 +277,125 @@ function parseCursor(rawCursor) {
   throw new Error('cursor must be a non-negative integer');
 }
 
-function detectFileEncoding(bytes, truncated) {
-  const bom = bomEncoding(bytes);
+function isCleanText(nonTextCount, textLength) {
+  return textLength === 0 || nonTextCount / textLength <= NON_TEXT_RATIO_LIMIT;
+}
+
+function cacheFileEncoding(key, value) {
+  encodingCache.delete(key);
+  encodingCache.set(key, value);
+  while (encodingCache.size > ENCODING_CACHE_LIMIT) {
+    encodingCache.delete(encodingCache.keys().next().value);
+  }
+}
+
+async function forEachFileChunk(handle, headBytes, fileSize, onChunk, shouldContinue = () => true) {
+  onChunk(headBytes);
+  let offset = headBytes.length;
+  if (offset >= fileSize || !shouldContinue()) return;
+  const buffer = Buffer.alloc(Math.min(fileSize - offset, READ_BYTES_LIMIT));
+  while (offset < fileSize && shouldContinue()) {
+    const readLength = Math.min(fileSize - offset, buffer.length);
+    const { bytesRead } = await handle.read(buffer, 0, readLength, offset);
+    if (bytesRead === 0) break;
+    onChunk(buffer.subarray(0, bytesRead));
+    offset += bytesRead;
+  }
+}
+
+async function scanFileEncoding(handle, headBytes, fileSize) {
+  const bom = bomEncoding(headBytes);
   if (bom) {
     return { encoding: bom.encoding, bomLength: bom.mark.length };
   }
-  if (bytes.includes(0)) throw new Error(BINARY_ERROR);
+  if (headBytes.includes(0)) throw new Error(BINARY_ERROR);
+  const utf8Decoder = new TextDecoder('utf-8', { fatal: true });
+  let utf8Valid = true;
+  await forEachFileChunk(
+    handle,
+    headBytes,
+    fileSize,
+    (bytes) => {
+      try {
+        utf8Decoder.decode(bytes, { stream: true });
+      } catch {
+        utf8Valid = false;
+      }
+    },
+    () => utf8Valid,
+  );
+  if (utf8Valid) {
+    try {
+      utf8Decoder.decode();
+    } catch {
+      utf8Valid = false;
+    }
+  }
+  if (utf8Valid) return { encoding: 'utf-8', bomLength: 0 };
+  const headCp949 = new TextDecoder('euc-kr').decode(headBytes);
+  const headUtf8 = new TextDecoder('utf-8').decode(headBytes);
+  if (
+    !isCleanText(headCp949.match(NON_TEXT_CHARS)?.length ?? 0, headCp949.length) &&
+    !isCleanText(headUtf8.match(NON_TEXT_CHARS)?.length ?? 0, headUtf8.length)
+  ) {
+    throw new Error(BINARY_ERROR);
+  }
+  const utf8LossyDecoder = new TextDecoder('utf-8');
+  const cp949Decoder = new TextDecoder('euc-kr');
+  let cp949TextLength = 0;
+  let cp949NonTextCount = 0;
+  let cp949ReplacementCount = 0;
+  let utf8TextLength = 0;
+  let utf8NonTextCount = 0;
+  let utf8ReplacementCount = 0;
+  let utf8LatinCount = 0;
+  let cp949EvidenceCount = 0;
+  const account = (cp949Text, utf8Text) => {
+    cp949TextLength += cp949Text.length;
+    cp949NonTextCount += cp949Text.match(NON_TEXT_CHARS)?.length ?? 0;
+    cp949ReplacementCount += cp949Text.match(REPLACEMENT_CHARS)?.length ?? 0;
+    cp949EvidenceCount += cp949Text.match(CP949_EVIDENCE)?.length ?? 0;
+    utf8TextLength += utf8Text.length;
+    utf8NonTextCount += utf8Text.match(NON_TEXT_CHARS)?.length ?? 0;
+    utf8ReplacementCount += utf8Text.match(REPLACEMENT_CHARS)?.length ?? 0;
+    utf8LatinCount += utf8Text.match(UTF8_LATIN_CHARS)?.length ?? 0;
+  };
+  await forEachFileChunk(handle, headBytes, fileSize, (bytes) => {
+    account(
+      cp949Decoder.decode(bytes, { stream: true }),
+      utf8LossyDecoder.decode(bytes, { stream: true }),
+    );
+  });
+  account(cp949Decoder.decode(), utf8LossyDecoder.decode());
+  const cp949Clean = isCleanText(cp949NonTextCount, cp949TextLength);
+  const utf8Clean = isCleanText(utf8NonTextCount, utf8TextLength);
+  const cp949LooksPlausible = cp949Clean && (cp949EvidenceCount > 0 || cp949ReplacementCount === 0);
+  const utf8LooksWorse = !utf8Clean || cp949ReplacementCount < utf8ReplacementCount;
+  const notLatinText = utf8LatinCount === 0 || cp949EvidenceCount > utf8LatinCount;
+  if (cp949LooksPlausible && utf8LooksWorse && notLatinText) {
+    return { encoding: 'euc-kr', bomLength: 0, note: CP949_NOTE };
+  }
+  return { encoding: 'utf-8', bomLength: 0 };
+}
+
+async function detectFileEncoding(file, handle, headBytes, stats) {
+  const key = JSON.stringify([path.resolve(file), stats.size, stats.mtimeMs, stats.ctimeMs, stats.dev, stats.ino]);
+  const cached = encodingCache.get(key);
+  if (cached) {
+    encodingCache.delete(key);
+    encodingCache.set(key, cached);
+    if (cached.binary) throw new Error(BINARY_ERROR);
+    return cached;
+  }
+  let detected;
   try {
-    new TextDecoder('utf-8', { fatal: true }).decode(bytes, { stream: truncated });
-    return { encoding: 'utf-8', bomLength: 0 };
-  } catch {}
-  const text = new TextDecoder('euc-kr').decode(bytes, { stream: truncated });
-  if (looksBinary(text)) throw new Error(BINARY_ERROR);
-  return { encoding: 'euc-kr', bomLength: 0, note: CP949_NOTE };
+    detected = await scanFileEncoding(handle, headBytes, stats.size);
+  } catch (err) {
+    if (err?.message === BINARY_ERROR) cacheFileEncoding(key, { binary: true });
+    throw err;
+  }
+  cacheFileEncoding(key, detected);
+  return detected;
 }
 
 function bytesConsumedFor(chunk, body, text, encoding, isEof) {
@@ -350,9 +461,9 @@ function decodeChunk(chunk, encoding, stream) {
   if (chunk.length === 0) return '';
   if (encoding === 'utf-16le' || encoding === 'utf-16be') {
     const evenLength = chunk.length - (chunk.length % 2);
-    return new TextDecoder(encoding).decode(chunk.subarray(0, evenLength), { stream });
+    return new TextDecoder(encoding, { ignoreBOM: true }).decode(chunk.subarray(0, evenLength), { stream });
   }
-  return new TextDecoder(encoding).decode(chunk, { stream });
+  return new TextDecoder(encoding, { ignoreBOM: true }).decode(chunk, { stream });
 }
 
 async function readFile(action, lookup) {
@@ -379,8 +490,7 @@ async function readFile(action, lookup) {
     const headBuffer = Buffer.alloc(headLength);
     const { bytesRead: headRead } = await handle.read(headBuffer, 0, headLength, 0);
     const headBytes = headBuffer.subarray(0, headRead);
-    const headTruncated = stats.size > headBytes.length;
-    const detected = detectFileEncoding(headBytes, headTruncated);
+    const detected = await detectFileEncoding(file, handle, headBytes, stats);
     encoding = detected.encoding;
     bomLength = detected.bomLength;
     note = detected.note;

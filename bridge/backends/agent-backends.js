@@ -190,10 +190,13 @@ export class CliSession extends AgentSession {
     } catch (err) {
       const paused = combined.reason === PAUSE_ABORT_REASON && err === PAUSE_ABORT_REASON;
       const waitingForExit = !combined.aborted && err.code === 'previousProcessPending';
+      const startupFailed = Boolean(transport.start && !this.initAt);
       if (requestedAt !== undefined && !timing.readyAt && !waitingForExit) {
         timing.failedStartupAt = requestedAt;
+      } else if (startupFailed && !waitingForExit) {
+        timing.failedStartupAt = this.spawnedAt;
       }
-      this.dead = (!paused && !waitingForExit) || Boolean(transport.start && !this.initAt);
+      this.dead = (!paused && !waitingForExit) || startupFailed;
       let error;
       if (signal?.aborted) error = new AgySessionError('Operation aborted by user', 'AGY_SESSION_ABORTED');
       else if (controller.signal.aborted) error = controller.signal.reason;

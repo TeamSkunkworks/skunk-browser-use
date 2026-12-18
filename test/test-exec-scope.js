@@ -454,6 +454,65 @@ async function testLocalActionExecutor() {
     assert.strictEqual(cpPart2, ' 주문번호 1234\n배송지: 서울특별시 강남구\n[decoded as CP949]');
     assert.strictEqual(cpPart1.split('\n[truncated:')[0] + cpPart2.split('\n[decoded as CP949]')[0], sample);
 
+    const readAllPages = async (filePath, { expectFirstCp949 = false } = {}) => {
+      let cursor = 0;
+      let text = '';
+      let sawCp949 = false;
+      let firstChunk = true;
+      while (true) {
+        const chunk = await runLocalAction({ action: 'read_file', path: filePath, cursor, maxLength: 20000 }, localReadOptions);
+        if (chunk === '(empty file)') break;
+        if (firstChunk) {
+          if (expectFirstCp949) assert.ok(chunk.endsWith('\n[decoded as CP949]'), chunk.slice(-40));
+          firstChunk = false;
+        }
+        let body = chunk;
+        if (body.endsWith('\n[decoded as CP949]')) {
+          sawCp949 = true;
+          body = body.slice(0, body.length - '\n[decoded as CP949]'.length);
+        }
+        const match = body.match(/\n\[truncated: \d+ bytes total, next cursor (\d+)\]$/);
+        if (match) {
+          text += body.slice(0, match.index);
+          cursor = Number(match[1]);
+        } else {
+          text += body;
+          break;
+        }
+      }
+      return { text, sawCp949 };
+    };
+
+    const lateCp949File = path.join(dir, 'late-cp949.txt');
+    fs.writeFileSync(lateCp949File, Buffer.concat([Buffer.from('a'.repeat(300000)), fs.readFileSync(path.join(dir, 'cp949.txt'))]));
+    const { text: lateRead, sawCp949: lateSawCp949 } = await readAllPages(lateCp949File, { expectFirstCp949: true });
+    assert.strictEqual(lateRead, `${'a'.repeat(300000)}${sample}`);
+    assert.strictEqual(lateSawCp949, true);
+
+    const feffFile = path.join(dir, 'mid-feff.txt');
+    fs.writeFileSync(feffFile, 'aaaa\uFEFFbbbb', 'utf8');
+    const feffPart1 = await runLocalAction({ action: 'read_file', path: feffFile, maxLength: 4 }, localReadOptions);
+    assert.strictEqual(feffPart1, 'aaaa\n[truncated: 11 bytes total, next cursor 4]');
+    const feffPart2 = await runLocalAction({ action: 'read_file', path: feffFile, cursor: 4 }, localReadOptions);
+    assert.strictEqual(feffPart2, '\uFEFFbbbb');
+    assert.strictEqual(feffPart1.split('\n[truncated:')[0] + feffPart2, 'aaaa\uFEFFbbbb');
+
+    const feff16File = path.join(dir, 'mid-feff-utf16le.txt');
+    fs.writeFileSync(feff16File, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('aaaa\uFEFFbbbb', 'utf16le')]));
+    const feff16Part1 = await runLocalAction({ action: 'read_file', path: feff16File, maxLength: 4 }, localReadOptions);
+    assert.strictEqual(feff16Part1, 'aaaa\n[truncated: 20 bytes total, next cursor 10]');
+    const feff16Part2 = await runLocalAction({ action: 'read_file', path: feff16File, cursor: 10 }, localReadOptions);
+    assert.strictEqual(feff16Part2, '\uFEFFbbbb');
+    assert.strictEqual(feff16Part1.split('\n[truncated:')[0] + feff16Part2, 'aaaa\uFEFFbbbb');
+
+    const feff16BeFile = path.join(dir, 'mid-feff-utf16be.txt');
+    fs.writeFileSync(feff16BeFile, Buffer.concat([Buffer.from([0xfe, 0xff]), Buffer.from('aaaa\uFEFFbbbb', 'utf16le').swap16()]));
+    const feff16BePart1 = await runLocalAction({ action: 'read_file', path: feff16BeFile, maxLength: 4 }, localReadOptions);
+    assert.strictEqual(feff16BePart1, 'aaaa\n[truncated: 20 bytes total, next cursor 10]');
+    const feff16BePart2 = await runLocalAction({ action: 'read_file', path: feff16BeFile, cursor: 10 }, localReadOptions);
+    assert.strictEqual(feff16BePart2, '\uFEFFbbbb');
+    assert.strictEqual(feff16BePart1.split('\n[truncated:')[0] + feff16BePart2, 'aaaa\uFEFFbbbb');
+
     const astralPart2 = await readText('astral.txt', { cursor: 7999 });
     assert.strictEqual(astralPart2, '😀tail');
     const splitTail = await readText('split.txt', { cursor: 262143 });
@@ -491,6 +550,85 @@ async function testLocalActionExecutor() {
     const expectedDirect = new TextDecoder('utf-8').decode(fs.readFileSync(invalidByteFile));
     assert.strictEqual(invalidRead, expectedDirect);
     assert.strictEqual(invalidRead.length, 400008);
+
+    const damagedUtf8File = path.join(dir, 'damaged-utf8.txt');
+    const damagedUtf8Bytes = Buffer.concat([Buffer.from('한'.repeat(100000)), Buffer.from([0xff]), Buffer.from('a'.repeat(1000))]);
+    fs.writeFileSync(damagedUtf8File, damagedUtf8Bytes);
+    const { text: damagedRead, sawCp949: damagedSawCp949 } = await readAllPages(damagedUtf8File);
+    assert.strictEqual(damagedRead, new TextDecoder('utf-8').decode(damagedUtf8Bytes));
+    assert.strictEqual(damagedSawCp949, false);
+
+    const damagedLatinUtf8File = path.join(dir, 'damaged-latin-utf8.txt');
+    const damagedLatinUtf8Bytes = Buffer.concat([Buffer.from('café résumé naïve façade '.repeat(12000)), Buffer.from([0xff])]);
+    fs.writeFileSync(damagedLatinUtf8File, damagedLatinUtf8Bytes);
+    const { text: damagedLatinRead, sawCp949: damagedLatinSawCp949 } = await readAllPages(damagedLatinUtf8File);
+    assert.strictEqual(damagedLatinRead, new TextDecoder('utf-8').decode(damagedLatinUtf8Bytes));
+    assert.strictEqual(damagedLatinSawCp949, false);
+
+    const cp949PairLatinFile = path.join(dir, 'cp949-pair-latin-utf8.txt');
+    const cp949PairLatinBytes = Buffer.concat([Buffer.from('café '.repeat(1000)), Buffer.from([0xa9, 0xa9])]);
+    fs.writeFileSync(cp949PairLatinFile, cp949PairLatinBytes);
+    const cp949PairLatinRead = await runLocalAction({ action: 'read_file', path: cp949PairLatinFile, maxLength: 20000 }, localReadOptions);
+    assert.strictEqual(cp949PairLatinRead, new TextDecoder('utf-8').decode(cp949PairLatinBytes));
+    assert.strictEqual(cp949PairLatinRead.includes('[decoded as CP949]'), false);
+
+    const heavyTailLatinFile = path.join(dir, 'heavy-tail-latin-utf8.txt');
+    fs.writeFileSync(heavyTailLatinFile, Buffer.concat([Buffer.from('café '.repeat(80000)), Buffer.alloc(50000, 0xa9)]));
+    const heavyTailLatinRead = await runLocalAction({ action: 'read_file', path: heavyTailLatinFile, maxLength: 100 }, localReadOptions);
+    assert.strictEqual(heavyTailLatinRead, `${'café '.repeat(20)}\n[truncated: 530000 bytes total, next cursor 120]`);
+    assert.strictEqual(heavyTailLatinRead.includes('[decoded as CP949]'), false);
+
+    const cp949C2OverlapFile = path.join(dir, 'cp949-c2-overlap.txt');
+    fs.writeFileSync(cp949C2OverlapFile, Buffer.from(`${'c2a5c2a6c2aac2b0c2afc2bcc2be'.repeat(800)}b0a1`, 'hex'));
+    const cp949C2OverlapRead = await runLocalAction({ action: 'read_file', path: cp949C2OverlapFile, maxLength: 20000 }, localReadOptions);
+    assert.strictEqual(cp949C2OverlapRead, `${'짜짝짧째짱쩌쩐'.repeat(800)}가\n[decoded as CP949]`);
+
+    for (const [name, hex, expected] of [
+      ['cp949-c3-cheoldocheong.txt', 'c3b6b5b5c3bb', '철도청'],
+      ['cp949-c3-cheongjusicheong.txt', 'c3bbc1d6bdc3c3bb', '청주시청'],
+      ['cp949-c3-chaetingbang.txt', 'c3a4c6c3b9e6', '채팅방'],
+    ]) {
+      const sampleFile = path.join(dir, name);
+      fs.writeFileSync(sampleFile, Buffer.from(hex, 'hex'));
+      const sampleRead = await runLocalAction({ action: 'read_file', path: sampleFile }, localReadOptions);
+      assert.strictEqual(sampleRead, `${expected}\n[decoded as CP949]`);
+    }
+
+    const lateNulFile = path.join(dir, 'late-nul.txt');
+    fs.writeFileSync(lateNulFile, Buffer.concat([Buffer.alloc(300000, 0x61), Buffer.from([0]), Buffer.alloc(1000, 0x62)]));
+    assert.strictEqual(
+      await runLocalAction({ action: 'read_file', path: lateNulFile, maxLength: 100 }, localReadOptions),
+      `${'a'.repeat(100)}\n[truncated: 301001 bytes total, next cursor 100]`,
+    );
+
+    const binaryFrontFile = path.join(dir, 'binary-front.dat');
+    const binaryFront = Buffer.alloc(256 * 1024);
+    let binarySeed = 0x12345678;
+    for (let index = 0; index < binaryFront.length; index += 1) {
+      binarySeed = (binarySeed * 1664525 + 1013904223) >>> 0;
+      binaryFront[index] = 1 + ((binarySeed >>> 24) % 255);
+    }
+    fs.writeFileSync(binaryFrontFile, Buffer.concat([binaryFront, Buffer.alloc(3 * 1024 * 1024, 0x61)]));
+    await assert.rejects(
+      runLocalAction({ action: 'read_file', path: binaryFrontFile, maxLength: 100 }, localReadOptions),
+      /looks binary/,
+    );
+
+    const cacheStaleFile = path.join(dir, 'cache-stale.txt');
+    const fixedTime = new Date(1700000000000);
+    fs.writeFileSync(cacheStaleFile, Buffer.concat([Buffer.from('c7d1'.repeat(100), 'hex'), Buffer.alloc(101, 0x61)]));
+    fs.utimesSync(cacheStaleFile, fixedTime, fixedTime);
+    assert.strictEqual(
+      await runLocalAction({ action: 'read_file', path: cacheStaleFile, maxLength: 10 }, localReadOptions),
+      `${'한'.repeat(10)}\n[truncated: 301 bytes total, next cursor 20]\n[decoded as CP949]`,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    fs.writeFileSync(cacheStaleFile, Buffer.concat([Buffer.from([0xff]), Buffer.from('한'.repeat(100))]));
+    fs.utimesSync(cacheStaleFile, fixedTime, fixedTime);
+    assert.strictEqual(
+      await runLocalAction({ action: 'read_file', path: cacheStaleFile, maxLength: 10 }, localReadOptions),
+      `\uFFFD${'한'.repeat(9)}\n[truncated: 301 bytes total, next cursor 28]`,
+    );
 
     await assert.rejects(
       runLocalAction({ action: 'write_file', path: path.join(dir, 'x.txt'), content: 'x' }, { scope: 'local-read' }),

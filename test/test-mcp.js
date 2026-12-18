@@ -17,6 +17,8 @@ import {
   forwardMcpProgress,
   MCP_NO_PANEL_ERROR,
   MCP_PANEL_CLOSED_ERROR,
+  MCP_RUN_IN_PROGRESS_ERROR,
+  MCP_RUN_STOP_PENDING_ERROR,
   MCP_TIMEOUT_ERROR,
   noteMcpPanel,
   resetMcpHub,
@@ -52,9 +54,11 @@ import {
   resolveShortcut,
 } from '../extension/mcp/mcp-panel.js';
 import { describeRunResult } from '../extension/agent/loop/agent-loop.js';
+import { RunHistoryStore } from '../extension/history/run-history.js';
 import { applyBridgeMetrics, createStepMetric, summarizeRunMetrics } from '../extension/agent/run-metrics.js';
 import { USER_IMAGE_MAX_BYTES, USER_IMAGE_MAX_COUNT } from '../extension/settings/user-images.js';
 import { createSecretVault } from '../extension/settings/secret-values.js';
+import { createSidepanelMcp } from '../extension/mcp/sidepanel-mcp.js';
 import { MODEL_SCREEN_MAX_BYTES } from '../extension/agent/media/screen-capture.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -850,10 +854,108 @@ test('history detail pages through a full thread within the cap without changing
   assert.equal(JSON.stringify(thread), snapshot);
 });
 
+test('history list opens a saved batch and detail pages through its masked rows', async () => {
+  const backing = {};
+  const storage = {
+    get: async (keys) => Object.fromEntries([keys].flat().filter((key) => Object.hasOwn(backing, key))
+      .map((key) => [key, structuredClone(backing[key])])),
+    set: async (items) => Object.assign(backing, structuredClone(items)),
+  };
+  const store = new class extends RunHistoryStore {
+    get storage() { return storage; }
+  }();
+  const batch = {
+    batchId: 'b_1710000000000_batch',
+    goal: 'Batch lookup',
+    command: '/lookup',
+    outcome: 'error',
+    totalRows: 3,
+    now: 1710000000000,
+    rows: [
+      {
+        index: 1, input: '{{secret:first}}', status: 'done', outcome: 'done',
+        result: `Masked response ${'x'.repeat(1250)}`, stepCount: 3, hasTokens: true, totalTokens: 42,
+        threadId: 'h_1710000000001_child',
+      },
+      {
+        index: 2, input: '{{secret:second}}', status: 'error', outcome: 'error',
+        result: `No match ${'x'.repeat(220)}`, stepCount: 1, hasTokens: false, totalTokens: 0, threadId: null,
+      },
+      {
+        index: 3, input: '{{secret:third}}', status: 'cancelled', outcome: 'stopped',
+        result: `Not run ${'y'.repeat(220)}`, stepCount: 0, hasTokens: false, totalTokens: 0, threadId: null,
+      },
+    ],
+  };
+  await store.recordBatch(batch);
+
+  const call = (args) => handleMcpPanelRequest({ tool: 'get_run_history', args }, {
+    listHistory: () => store.list(),
+    getThread: (id) => store.get(id),
+  });
+  const list = await call({});
+  assert.equal(list.ok, true);
+  assert.equal(list.result.count, 1);
+  const threadId = list.result.threads[0].id;
+  assert.equal(threadId, batch.batchId);
+
+  const detail = await call({ threadId });
+  assert.equal(detail.ok, true);
+  assert.equal(detail.result.id, threadId);
+  assert.equal(detail.result.goal, batch.goal);
+  assert.deepEqual(detail.result.batch, {
+    command: batch.command, outcome: batch.outcome, totalRows: 3, inProgress: false, rows: batch.rows,
+  });
+  assert.equal(detail.result.pagination.nextCursor, null);
+  const saved = await store.get(threadId);
+  assert.deepEqual(formatHistoryThread({ ...saved, id: 'h_1710000000000_batch' }).batch, detail.result.batch);
+
+  const maxLength = 1000;
+  const collected = [];
+  let cursor;
+  let firstCursor;
+  do {
+    const page = await call({ threadId, cursor, maxLength });
+    assert.equal(page.ok, true);
+    assert.ok(JSON.stringify(page.result, null, 2).length <= maxLength);
+    const { pagination } = page.result;
+    assert.equal(pagination.startRow, collected.length);
+    assert.ok(page.result.batch.rows.length > 0);
+    collected.push(...page.result.batch.rows);
+    assert.equal(pagination.endRow, collected.length);
+    assert.equal(pagination.remainingRows, batch.rows.length - collected.length);
+    assert.equal(pagination.truncated, Boolean(pagination.nextCursor));
+    if (!cursor) {
+      assert.equal(pagination.clipped, true);
+      firstCursor = pagination.nextCursor;
+      assert.ok(firstCursor);
+    }
+    cursor = pagination.nextCursor;
+  } while (cursor);
+  assert.deepEqual(collected.slice(1), batch.rows.slice(1));
+  assert.deepEqual({ ...collected[0], result: batch.rows[0].result }, batch.rows[0]);
+  assert.match(collected[0].result, /^Masked response .*…$/);
+
+  const digest = firstCursor.split('.')[2];
+  for (const invalid of ['bad-cursor', `1.1.${digest}`, `3.0.${digest}`]) {
+    const refused = await call({ threadId, cursor: invalid });
+    assert.equal(refused.ok, false);
+    assert.match(refused.error, /cursor/);
+  }
+
+  await store.recordBatch({
+    ...batch, threadId, now: batch.now + 1, rows: batch.rows.map((row) =>
+      row.index === 3 ? { ...row, result: 'Updated saved result' } : row),
+  });
+  const stale = await call({ threadId, cursor: firstCursor });
+  assert.equal(stale.ok, false);
+  assert.match(stale.error, /cursor/);
+});
+
 test('history detail keeps zero-step turns and splits a turn across pages', async () => {
   const step = (name) => ({ step: name, action: `${name} ${'a'.repeat(300)}`, reason: `${name} ${'b'.repeat(600)}`, status: 'done' });
   const thread = {
-    id: 'h_456_detail',
+    id: 'b_456_detail',
     goal: '세부 확인',
     scheduled: false,
     turns: [
@@ -887,7 +989,7 @@ test('history detail keeps zero-step turns and splits a turn across pages', asyn
   assert.deepEqual([...seenTurnStarts].sort((a, b) => a - b), [1, 3, 5, 7]);
   assert.equal(JSON.stringify(thread), snapshot);
 
-  const handler = await handleMcpPanelRequest({ tool: 'get_run_history', args: { threadId: 'h_456_detail', maxLength: 2000 } }, {
+  const handler = await handleMcpPanelRequest({ tool: 'get_run_history', args: { threadId: thread.id, maxLength: 2000 } }, {
     notify() {},
     getThread: async () => thread,
     listHistory: async () => [],
@@ -975,6 +1077,23 @@ test('history detail distinguishes unrecorded schema validation from missing sch
   assert.equal('resultSchema' in plainTurn, false);
 
   assert.notEqual(legacyTurn.hasResultSchema, plainTurn.hasResultSchema);
+});
+
+test('MCP history detail accepts batch and regular thread IDs but rejects malformed IDs', () => {
+  for (const threadId of ['b_1710000000000_abc123', 'h_1710000000000_abc123']) {
+    assert.deepEqual(
+      validateToolArguments('get_run_history', { threadId }),
+      { ok: true, args: { threadId } },
+    );
+  }
+
+  for (const threadId of ['x_1710000000000_abc123', 'b_now_abc123', 'b_1710000000000_', 'b_1710000000000_abc-123']) {
+    assert.deepEqual(
+      validateToolArguments('get_run_history', { threadId }),
+      { ok: false, error: 'threadId 형식이 올바르지 않습니다.' },
+      threadId,
+    );
+  }
 });
 
 test('MCP history detail arguments validate cursor, maxLength, and list limit separately', async () => {
@@ -2480,13 +2599,18 @@ test('stdio framing discards body when headers before Content-Length exceed the 
 
 test('timed-out MCP execution keeps run lock across two panels until panel confirms stop', async (t) => {
   resetMcpHub();
-  setMcpTimeouts({ run_goal: 20 });
+  setMcpTimeouts({ run_goal: 20, run_stop: 100 });
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const makePanel = () => ({
     readyState: 1,
     sent: [],
+    terminated: false,
     send(raw) {
       this.sent.push(JSON.parse(raw));
+    },
+    terminate() {
+      this.terminated = true;
+      this.readyState = 3;
     },
   });
   const ws1 = makePanel();
@@ -2496,6 +2620,10 @@ test('timed-out MCP execution keeps run lock across two panels until panel confi
   try {
     const first = dispatchMcpTool('run_goal', { goal: 'slow' });
     const firstId = ws1.sent[0].id;
+    const busyRunning = await dispatchMcpTool('run_goal', { goal: 'concurrent' });
+    assert.equal(busyRunning.ok, false);
+    assert.equal(busyRunning.error, MCP_RUN_IN_PROGRESS_ERROR);
+
     t.mock.timers.tick(20);
     const firstResult = await first;
     assert.equal(firstResult.ok, false);
@@ -2504,13 +2632,32 @@ test('timed-out MCP execution keeps run lock across two panels until panel confi
 
     const blocked = await dispatchMcpTool('run_goal', { goal: 'second' });
     assert.equal(blocked.ok, false);
-    assert.match(blocked.error, /진행 중/);
+    assert.equal(blocked.error, MCP_RUN_STOP_PENDING_ERROR);
+    assert.notEqual(blocked.error, MCP_RUN_IN_PROGRESS_ERROR);
     assert.equal(ws2.sent.length, 0);
 
+    const statusPending = dispatchMcpTool('get_run_status', {});
+    const statusReq = ws1.sent.at(-1);
+    assert.equal(statusReq.tool, 'get_run_status');
+    completeMcpResult({
+      id: statusReq.id,
+      ok: true,
+      result: { running: true, runId: 'slow-1', step: 1, statusText: 'running', startedAt: 10 },
+    }, ws1);
+    assert.deepEqual(await statusPending, {
+      ok: true,
+      result: { running: true, runId: 'slow-1', step: 1, statusText: 'running', startedAt: 10, stopPending: true },
+    });
+    assert.equal(forwardMcpProgress({
+      id: firstId,
+      status: { running: true, runId: 'slow-1', step: 2, statusText: 'running', startedAt: 10 },
+    }, ws1), false);
+
     assert.equal(completeMcpResult({ id: firstId, ok: false, error: '중지됨' }, ws1), true);
+    assert.equal(ws1.terminated, false);
 
     const second = dispatchMcpTool('run_goal', { goal: 'second' });
-    const secondReq = ws1.sent.find((m) => m.type === 'mcp_request' && m.id !== firstId);
+    const secondReq = ws1.sent.find((m) => m.type === 'mcp_request' && m.tool === 'run_goal' && m.id !== firstId);
     assert.ok(secondReq);
     assert.equal(completeMcpResult({ id: secondReq.id, ok: true, result: { outcome: 'done' } }, ws1), true);
     assert.deepEqual(await second, { ok: true, result: { outcome: 'done' } });
@@ -2554,15 +2701,20 @@ test('stdio framing discards body when the Content-Length line itself exceeds th
   }
 });
 
-test('timed-out MCP execution keeps run lock across two panels until panel confirms stop', async (t) => {
+test('unresponsive timed-out panel is isolated after stop grace period before allowing another panel to run', async (t) => {
   resetMcpHub();
-  setMcpTimeouts({ run_goal: 20 });
+  setMcpTimeouts({ run_goal: 20, run_stop: 50 });
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const makePanel = () => ({
     readyState: 1,
     sent: [],
+    terminated: false,
     send(raw) {
       this.sent.push(JSON.parse(raw));
+    },
+    terminate() {
+      this.terminated = true;
+      this.readyState = 3;
     },
   });
   const ws1 = makePanel();
@@ -2570,29 +2722,218 @@ test('timed-out MCP execution keeps run lock across two panels until panel confi
   noteMcpPanel(ws1, { active: true });
   noteMcpPanel(ws2, { active: false });
   try {
-    const first = dispatchMcpTool('run_goal', { goal: 'slow' });
+    const first = dispatchMcpTool('run_goal', { goal: 'hang' });
     const firstId = ws1.sent[0].id;
     t.mock.timers.tick(20);
-    const firstResult = await first;
-    assert.equal(firstResult.ok, false);
-    assert.equal(firstResult.error, MCP_TIMEOUT_ERROR);
+    assert.deepEqual(await first, { ok: false, error: MCP_TIMEOUT_ERROR });
     assert.deepEqual(ws1.sent[1], { type: 'mcp_timeout', id: firstId });
 
-    const blocked = await dispatchMcpTool('run_goal', { goal: 'second' });
-    assert.equal(blocked.ok, false);
-    assert.match(blocked.error, /진행 중/);
+    noteMcpPanel(ws1, { active: false });
+    noteMcpPanel(ws2, { active: true });
+    t.mock.timers.tick(49);
+    const stillBlocked = await dispatchMcpTool('run_goal', { goal: 'next' });
+    assert.deepEqual(stillBlocked, { ok: false, error: MCP_RUN_STOP_PENDING_ERROR });
+    assert.equal(ws1.terminated, false);
     assert.equal(ws2.sent.length, 0);
 
-    assert.equal(completeMcpResult({ id: firstId, ok: false, error: '중지됨' }, ws1), true);
+    t.mock.timers.tick(1);
+    assert.equal(ws1.terminated, true);
+    assert.equal(noteMcpPanel(ws1, { active: true }), null);
+    assert.equal(completeMcpResult({ id: firstId, ok: false, error: 'late' }, ws1), false);
 
-    const second = dispatchMcpTool('run_goal', { goal: 'second' });
-    const secondReq = ws1.sent.find((m) => m.type === 'mcp_request' && m.id !== firstId);
-    assert.ok(secondReq);
-    assert.equal(completeMcpResult({ id: secondReq.id, ok: true, result: { outcome: 'done' } }, ws1), true);
+    const second = dispatchMcpTool('run_goal', { goal: 'next' });
+    const secondReq = ws2.sent[0];
+    assert.equal(secondReq?.tool, 'run_goal');
+    assert.equal(completeMcpResult({ id: secondReq.id, ok: true, result: { outcome: 'done' } }, ws2), true);
     assert.deepEqual(await second, { ok: true, result: { outcome: 'done' } });
   } finally {
     t.mock.timers.reset();
     resetMcpHub();
+  }
+});
+
+test('timed-out execution isolates panel immediately when stop signal cannot be sent', async (t) => {
+  resetMcpHub();
+  setMcpTimeouts({ run_goal: 20, run_stop: 500 });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let failSend = false;
+  const ws1 = {
+    readyState: 1,
+    sent: [],
+    closed: false,
+    send(raw) {
+      if (failSend) throw new Error('broken socket');
+      this.sent.push(JSON.parse(raw));
+    },
+    close() {
+      this.closed = true;
+      this.readyState = 3;
+    },
+  };
+  const ws2 = {
+    readyState: 1,
+    sent: [],
+    send(raw) {
+      this.sent.push(JSON.parse(raw));
+    },
+  };
+  noteMcpPanel(ws1, { active: true });
+  noteMcpPanel(ws2, { active: false });
+  try {
+    const first = dispatchMcpTool('run_goal', { goal: 'hang' });
+    failSend = true;
+    t.mock.timers.tick(20);
+    assert.deepEqual(await first, { ok: false, error: MCP_TIMEOUT_ERROR });
+    assert.equal(ws1.closed, true);
+
+    const second = dispatchMcpTool('run_goal', { goal: 'recovered' });
+    assert.equal(ws2.sent[0]?.tool, 'run_goal');
+    completeMcpResult({ id: ws2.sent[0].id, ok: true, result: { outcome: 'done' } }, ws2);
+    assert.deepEqual(await second, { ok: true, result: { outcome: 'done' } });
+  } finally {
+    t.mock.timers.reset();
+    resetMcpHub();
+  }
+});
+
+test('cancel_run handles stop failure, non-response, stopped, and not_running during stop-pending', async (t) => {
+  const makePanel = () => ({
+    readyState: 1,
+    sent: [],
+    terminated: false,
+    send(raw) {
+      this.sent.push(JSON.parse(raw));
+    },
+    terminate() {
+      this.terminated = true;
+      this.readyState = 3;
+    },
+  });
+
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    for (const mode of ['error', 'timeout']) {
+      resetMcpHub();
+      setMcpTimeouts({ run_goal: 20, run_stop: 500, cancel_run: 30 });
+      const ws1 = makePanel();
+      const ws2 = makePanel();
+      noteMcpPanel(ws1, { active: true });
+      noteMcpPanel(ws2, { active: false });
+
+      const first = dispatchMcpTool('run_goal', { goal: 'hang' });
+      t.mock.timers.tick(20);
+      assert.deepEqual(await first, { ok: false, error: MCP_TIMEOUT_ERROR });
+
+      const cancel = dispatchMcpTool('cancel_run', {});
+      const cancelReq = ws1.sent.at(-1);
+      assert.equal(cancelReq.tool, 'cancel_run');
+      if (mode === 'error') {
+        completeMcpResult({ id: cancelReq.id, ok: false, error: '중지 실패' }, ws1);
+        assert.deepEqual(await cancel, { ok: false, error: '중지 실패' });
+      } else {
+        t.mock.timers.tick(30);
+        assert.deepEqual(await cancel, { ok: false, error: MCP_TIMEOUT_ERROR });
+      }
+      assert.equal(ws1.terminated, true);
+
+      const second = dispatchMcpTool('run_goal', { goal: 'recovered' });
+      assert.equal(ws2.sent[0]?.tool, 'run_goal');
+      completeMcpResult({ id: ws2.sent[0].id, ok: true, result: { outcome: 'done' } }, ws2);
+      assert.deepEqual(await second, { ok: true, result: { outcome: 'done' } });
+    }
+
+    resetMcpHub();
+    setMcpTimeouts({ run_goal: 20, run_stop: 500, cancel_run: 30 });
+    const ws1 = makePanel();
+    const ws2 = makePanel();
+    noteMcpPanel(ws1, { active: true });
+    noteMcpPanel(ws2, { active: false });
+    const first = dispatchMcpTool('run_goal', { goal: 'hang' });
+    t.mock.timers.tick(20);
+    assert.deepEqual(await first, { ok: false, error: MCP_TIMEOUT_ERROR });
+
+    const cancelInvalid = dispatchMcpTool('cancel_run', { runId: '   ' });
+    completeMcpResult({ id: ws1.sent.at(-1).id, ok: false, error: '유효하지 않은 runId입니다.' }, ws1);
+    assert.deepEqual(await cancelInvalid, { ok: false, error: '유효하지 않은 runId입니다.' });
+    assert.equal(ws1.terminated, false);
+    assert.deepEqual(await dispatchMcpTool('run_goal', { goal: 'after-invalid-cancel' }), { ok: false, error: MCP_RUN_STOP_PENDING_ERROR });
+    assert.equal(ws2.sent.length, 0);
+
+    const cancelStopped = dispatchMcpTool('cancel_run', {});
+    completeMcpResult({ id: ws1.sent.at(-1).id, ok: true, result: { status: 'stopped' } }, ws1);
+    assert.deepEqual(await cancelStopped, { ok: true, result: { status: 'stopped' } });
+    assert.equal(ws1.terminated, false);
+    assert.deepEqual(await dispatchMcpTool('run_goal', { goal: 'too-soon' }), { ok: false, error: MCP_RUN_STOP_PENDING_ERROR });
+    assert.equal(ws2.sent.length, 0);
+
+    const cancelNotRunning = dispatchMcpTool('cancel_run', {});
+    completeMcpResult({ id: ws1.sent.at(-1).id, ok: true, result: { status: 'not_running' } }, ws1);
+    assert.deepEqual(await cancelNotRunning, { ok: true, result: { status: 'not_running' } });
+    assert.equal(ws1.terminated, false);
+    assert.deepEqual(await dispatchMcpTool('run_goal', { goal: 'still-pending' }), { ok: false, error: MCP_RUN_STOP_PENDING_ERROR });
+    assert.equal(ws2.sent.length, 0);
+
+    t.mock.timers.tick(500);
+    assert.equal(ws1.terminated, true);
+
+    const next = dispatchMcpTool('run_goal', { goal: 'fresh' });
+    const nextReq = ws2.sent[0];
+    assert.equal(nextReq?.tool, 'run_goal');
+    completeMcpResult({ id: nextReq.id, ok: true, result: { outcome: 'done' } }, ws2);
+    assert.deepEqual(await next, { ok: true, result: { outcome: 'done' } });
+  } finally {
+    t.mock.timers.reset();
+    resetMcpHub();
+  }
+});
+
+test('bridge terminates an unresponsive timed-out panel socket before routing new runs to another panel', async () => {
+  resetMcpHub();
+  setMcpTimeouts({ run_goal: 40, run_stop: 60 });
+  const bridge = await startBridge(0);
+  const panel1 = await openPanel(bridge.port, bridge.token, { tabId: 1, active: true });
+  const panel2 = await openPanel(bridge.port, bridge.token, { tabId: 2, active: false });
+  const panel1Closed = new Promise((resolve) => panel1.once('close', resolve));
+  const panel2Requests = [];
+  panel2.on('message', (raw) => {
+    const msg = JSON.parse(raw.toString());
+    if (msg.type !== 'mcp_request') return;
+    panel2Requests.push(msg);
+    panel2.send(JSON.stringify({ type: 'mcp_result', id: msg.id, ok: true, result: { outcome: 'done' } }));
+  });
+  try {
+    const timed = await postMcp(bridge.port, {
+      jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'run_goal', arguments: { goal: 'stuck' } },
+    }, { token: bridge.token });
+    assert.equal(timed.json.result.isError, true);
+    assert.equal(timed.json.result.content[0].text, MCP_TIMEOUT_ERROR);
+
+    const ack2 = onceMessage(panel2, 'panel_state_ok');
+    panel2.send(JSON.stringify({ type: 'panel_state', tabId: 2, active: true }));
+    await ack2;
+
+    const pending = await postMcp(bridge.port, {
+      jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'run_goal', arguments: { goal: 'blocked' } },
+    }, { token: bridge.token });
+    assert.equal(pending.json.result.isError, true);
+    assert.equal(pending.json.result.content[0].text, MCP_RUN_STOP_PENDING_ERROR);
+    assert.equal(panel2Requests.length, 0);
+
+    await panel1Closed;
+
+    const recovered = await postMcp(bridge.port, {
+      jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'run_goal', arguments: { goal: 'recovered' } },
+    }, { token: bridge.token });
+    assert.equal(recovered.json.result.isError, false);
+    assert.deepEqual(JSON.parse(recovered.json.result.content[0].text), { outcome: 'done' });
+    assert.equal(panel2Requests.length, 1);
+  } finally {
+    setMcpTimeouts();
+    resetMcpHub();
+    panel1.close();
+    panel2.close();
+    for (const client of wss.clients) client.close();
+    await new Promise((resolve) => bridge.server.close(resolve));
   }
 });
 
@@ -2697,6 +3038,175 @@ test('stdio MCP starts when launched through a symlink entry', { timeout: 10000 
     resetMcpHub();
     for (const client of wss.clients) client.close();
     await new Promise((resolve) => bridge.server.close(resolve));
+  }
+});
+
+test('get_run_history preserves thread id and nextCursor when short secrets collide while redacting body text', async (t) => {
+  const previousDocument = globalThis.document;
+  globalThis.document = {
+    createElement: () => ({ className: '', textContent: '' }),
+  };
+  t.after(() => {
+    globalThis.document = previousDocument;
+  });
+
+  const threadId = 'h_1710000000000_abc123';
+  const bodySecret = 'topsecret-99';
+  const idPartSecret = '1710';
+  const idSuffixSecret = 'abc';
+  const cursorPrefixSecret = '0.1';
+  const padding = 'p'.repeat(260);
+  const rawThread = {
+    id: threadId,
+    goal: `Goal ${idPartSecret} ${idSuffixSecret} ${bodySecret}`,
+    scheduled: false,
+    updatedAt: 1710000000000,
+    outcome: 'done',
+    label: `Label ${bodySecret}`,
+    turnCount: 1,
+    stepCount: 3,
+    durationMs: 500,
+    turns: [
+      {
+        goal: `Turn goal ${idPartSecret} ${cursorPrefixSecret} ${bodySecret}`,
+        startedAt: 1710000000000,
+        endedAt: 1710000000500,
+        outcome: 'done',
+        label: `Turn label ${bodySecret}`,
+        result: `Result ${cursorPrefixSecret} ${bodySecret}`,
+        stepCount: 3,
+        steps: [
+          { step: 1, action: `click ${idSuffixSecret}`, reason: `step1 ${idPartSecret} ${padding}`, status: 'ok' },
+          { step: 2, action: `type ${bodySecret}`, reason: `step2 ${cursorPrefixSecret} ${padding}`, status: 'ok' },
+          { step: 3, action: `done ${idPartSecret}`, reason: `step3 ${idSuffixSecret} ${bodySecret} ${padding}`, status: 'ok' },
+        ],
+      },
+    ],
+  };
+
+  let vault = createSecretVault([
+    { name: 'idPart', value: idPartSecret, domains: [] },
+    { name: 'idSuffix', value: idSuffixSecret, domains: [] },
+    { name: 'cursorPrefix', value: cursorPrefixSecret, domains: [] },
+    { name: 'body', value: bodySecret, domains: [] },
+  ]);
+
+  const replies = [];
+  const cdpController = { secretVault: vault };
+  const sidepanelMcp = createSidepanelMcp({
+    elements: {
+      welcomeHero: { classList: { add() {} } },
+      messageStream: { appendChild() {} },
+    },
+    bridgeClient: {
+      replyMcp: (payload) => replies.push(payload),
+    },
+    cdpController,
+    scheduler: { getShortcuts: () => [] },
+    runHistoryStore: {
+      list: async () => [structuredClone({
+        id: rawThread.id,
+        goal: rawThread.goal,
+        scheduled: rawThread.scheduled,
+        updatedAt: rawThread.updatedAt,
+        outcome: rawThread.outcome,
+        label: rawThread.label,
+        turnCount: rawThread.turnCount,
+        stepCount: rawThread.stepCount,
+        durationMs: rawThread.durationMs,
+        result: rawThread.turns[0].result,
+        searchText: rawThread.turns[0].goal.toLowerCase(),
+        domains: [],
+      })],
+      get: async (id) => (id === threadId ? structuredClone(rawThread) : null),
+    },
+    submitGate: { tryEnter: () => true, leave() {} },
+    mcpRuns: {
+      reserve: () => null,
+      complete() {},
+      release() {},
+      cancelRequest() {},
+      getStatus: () => ({}),
+      cancel: () => ({}),
+    },
+    getSecretVault: () => vault,
+    refreshSecretVault: async () => {},
+    isExecutionBusy: () => false,
+    getCurrentAgentLoop: () => null,
+    getCurrentTab: () => null,
+    refreshActiveTab: async () => {},
+    effectiveAgentBackend: () => 'agy',
+    handleUserSubmit: async () => false,
+    scrollChatToBottom() {},
+  });
+
+  const callHistory = async (id, args) => {
+    const validated = validateToolArguments('get_run_history', args);
+    assert.equal(validated.ok, true, validated.error);
+    await sidepanelMcp.handleIncomingMcp({ id, tool: 'get_run_history', args: validated.args }, null);
+    return replies.at(-1);
+  };
+
+  const listReply = await callHistory('req-list', {});
+  assert.equal(listReply.ok, true);
+  assert.equal(listReply.result.count, 1);
+  assert.equal(listReply.result.threads[0].id, threadId);
+  assert.equal(listReply.result.threads[0].goal, 'Goal {{secret:idPart}} {{secret:idSuffix}} {{secret:body}}');
+  assert.equal(listReply.result.threads[0].label, 'Label {{secret:body}}');
+
+  const secretSearchReply = await callHistory('req-search', { query: bodySecret });
+  assert.equal(secretSearchReply.ok, true);
+  assert.equal(secretSearchReply.result.count, 0);
+
+  const probePage = await callHistory('req-probe', { threadId: listReply.result.threads[0].id, maxLength: 1000 });
+  assert.equal(probePage.ok, true);
+  assert.equal(probePage.result.id, threadId);
+  assert.equal(probePage.result.pagination.truncated, true);
+  const digestSlice = probePage.result.pagination.nextCursor.split('.')[2].slice(0, 4);
+
+  vault = createSecretVault([
+    { name: 'idPart', value: idPartSecret, domains: [] },
+    { name: 'idSuffix', value: idSuffixSecret, domains: [] },
+    { name: 'cursorPrefix', value: cursorPrefixSecret, domains: [] },
+    { name: 'cursorDigest', value: digestSlice, domains: [] },
+    { name: 'body', value: bodySecret, domains: [] },
+  ]);
+
+  const collectBodyTexts = (res) => [
+    res.goal,
+    ...res.turns.flatMap((turn) => [
+      turn.goal,
+      turn.label,
+      turn.result,
+      ...turn.steps.flatMap((step) => [step.action, step.reason]),
+    ]),
+  ].join('\n');
+
+  const page1 = await callHistory('req-page-1', { threadId: listReply.result.threads[0].id, maxLength: 1000 });
+  assert.equal(page1.ok, true);
+  assert.equal(page1.result.id, threadId);
+  assert.equal(page1.result.pagination.truncated, true);
+  assert.ok(page1.result.pagination.nextCursor.startsWith(`${cursorPrefixSecret}.`));
+  assert.ok(page1.result.pagination.nextCursor.includes(digestSlice));
+  assert.equal(page1.result.goal.includes(idPartSecret), false);
+  assert.equal(page1.result.goal.includes(idSuffixSecret), false);
+  assert.equal(page1.result.goal.includes(bodySecret), false);
+  const page1Body = collectBodyTexts(page1.result);
+  for (const secret of [idPartSecret, idSuffixSecret, cursorPrefixSecret, bodySecret]) {
+    assert.equal(page1Body.includes(secret), false, `page 1 leaked ${secret}`);
+  }
+
+  const page2 = await callHistory('req-page-2', {
+    threadId: page1.result.id,
+    cursor: page1.result.pagination.nextCursor,
+    maxLength: 1000,
+  });
+  assert.equal(page2.ok, true);
+  assert.equal(page2.result.id, threadId);
+  assert.ok(page2.result.turns[0].steps.length > 0);
+  const page2Body = collectBodyTexts(page2.result);
+  for (const secret of [idPartSecret, idSuffixSecret, cursorPrefixSecret, bodySecret]) {
+    assert.equal(page2Body.includes(secret), false, `page 2 leaked ${secret}`);
   }
 });
 
