@@ -19995,34 +19995,46 @@ async function testQueryActionSendsOnlyBridgeFieldsAndRecentHistory() {
 async function testStatusCheckDoesNotBlockBehindRunningQuery() {
   console.log('\n[TEST] Status check resolves immediately while a query is running on the bridge...');
   const bridge = await startBridge(0);
-  const { port } = bridge;
-  const client = new BridgeClient({ host: '127.0.0.1', port, token: bridge.token });
+  const client = new BridgeClient({
+    host: '127.0.0.1', port: bridge.port, token: bridge.token, queryTimeoutMs: 30000,
+  });
+  const queryStarted = Promise.withResolvers();
+  const releaseQuery = Promise.withResolvers();
 
-  await client.connect();
-  const serverWs = [...wss.clients].at(-1);
+  try {
+    await client.connect();
+    const serverWs = [...wss.clients].at(-1);
+    const runId = 'run-slow-query';
+    rememberSession(serverWs, {
+      runId,
+      backend: 'agy',
+      async ask() {
+        queryStarted.resolve();
+        await releaseQuery.promise;
+        return { action: { action: 'done' }, attempt: 1 };
+      },
+      async close() {},
+    });
 
-  let releaseQuery;
-  const slowSession = {
-    runId: 'run-slow-query',
-    async start() {},
-    async ask() {
-      await new Promise((resolve) => { releaseQuery = resolve; });
-      return { action: { action: 'done' }, attempt: 1 };
-    },
-    async close() {},
-  };
-  rememberSession(serverWs, slowSession);
+    const query = client.queryAction({ runId, backend: 'agy', step: 1, goal: 'test', url: 'https://example.com' });
+    await Promise.race([
+      queryStarted.promise,
+      query.then((result) => assert.fail(`Query finished before the mock session started: ${result.error ?? 'no error'}`)),
+    ]);
 
-  const queryPromise = client.queryAction({ runId: 'run-slow-query', step: 1, goal: 'test', url: 'https://example.com' });
+    const status = await client.checkStatus({ backend: 'agy' });
+    assert.strictEqual(typeof status.installed, 'boolean');
 
-  const status = await client.checkStatus();
-  assert.strictEqual(typeof status.installed, 'boolean');
-
-  releaseQuery();
-  await queryPromise;
-
-  client.ws?.close();
-  bridge.server.close();
+    releaseQuery.resolve();
+    const result = await query;
+    assert.strictEqual(result.success, true, result.error);
+  } finally {
+    releaseQuery.resolve();
+    client.ws?.close();
+    await new Promise((resolve, reject) => {
+      bridge.server.close((error) => error ? reject(error) : resolve());
+    });
+  }
   console.log('OK Status check resolves without waiting behind in-flight query.');
 }
 
