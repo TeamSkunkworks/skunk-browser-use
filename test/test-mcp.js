@@ -997,6 +997,23 @@ test('history detail distinguishes unrecorded schema validation from missing sch
   assert.notEqual(legacyTurn.hasResultSchema, plainTurn.hasResultSchema);
 });
 
+test('MCP history detail accepts batch and regular thread IDs but rejects malformed IDs', () => {
+  for (const threadId of ['b_1710000000000_abc123', 'h_1710000000000_abc123']) {
+    assert.deepEqual(
+      validateToolArguments('get_run_history', { threadId }),
+      { ok: true, args: { threadId } },
+    );
+  }
+
+  for (const threadId of ['x_1710000000000_abc123', 'b_now_abc123', 'b_1710000000000_', 'b_1710000000000_abc-123']) {
+    assert.deepEqual(
+      validateToolArguments('get_run_history', { threadId }),
+      { ok: false, error: 'threadId 형식이 올바르지 않습니다.' },
+      threadId,
+    );
+  }
+});
+
 test('MCP history detail arguments validate cursor, maxLength, and list limit separately', async () => {
   const schema = MCP_TOOLS.find((tool) => tool.name === 'get_run_history').inputSchema.properties;
   assert.equal(schema.limit.minimum, 1);
