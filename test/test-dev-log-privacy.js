@@ -119,6 +119,7 @@ function assertOwnerOnly(file) {
 
 test('support error types do not echo the message', () => {
   assert.equal(classifySupportError(`No JSON object found in response: ${SECRET}`), 'invalid_json');
+  assert.equal(classifySupportError(`JSON parsing failed: ${SECRET}`), 'invalid_json');
   assert.equal(classifySupportError('Action "fly" is not allowed. Allowed actions are: click'), 'action_not_allowed');
   assert.equal(classifySupportError('Failed to get valid action from agy after 3 attempts. Last error: password'), 'invalid_action');
   assert.equal(classifySupportError(SECRET), '');
