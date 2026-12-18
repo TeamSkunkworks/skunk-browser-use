@@ -19,7 +19,7 @@ export const DENIED_MCP_TOOLS = Object.freeze([
 const COMMAND_MAX = 200;
 const QUERY_MAX = 200;
 const THREAD_ID_MAX = 80;
-const THREAD_ID_PATTERN = /^h_\d+_[a-z0-9]+$/;
+const THREAD_ID_PATTERN = /^[bh]_\d+_[a-z0-9]+$/;
 
 export const MCP_TOOLS = Object.freeze([
   {
