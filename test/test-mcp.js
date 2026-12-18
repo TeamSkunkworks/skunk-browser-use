@@ -50,6 +50,7 @@ import {
   resolveShortcut,
 } from '../extension/mcp/mcp-panel.js';
 import { describeRunResult } from '../extension/agent/loop/agent-loop.js';
+import { RunHistoryStore } from '../extension/history/run-history.js';
 import { applyBridgeMetrics, createStepMetric, summarizeRunMetrics } from '../extension/agent/run-metrics.js';
 import { wsAuth } from './test-helpers.js';
 import { USER_IMAGE_MAX_BYTES, USER_IMAGE_MAX_COUNT } from '../extension/settings/user-images.js';
@@ -870,10 +871,108 @@ test('history detail pages through a full thread within the cap without changing
   assert.equal(JSON.stringify(thread), snapshot);
 });
 
+test('history list opens a saved batch and detail pages through its masked rows', async () => {
+  const backing = {};
+  const storage = {
+    get: async (keys) => Object.fromEntries([keys].flat().filter((key) => Object.hasOwn(backing, key))
+      .map((key) => [key, structuredClone(backing[key])])),
+    set: async (items) => Object.assign(backing, structuredClone(items)),
+  };
+  const store = new class extends RunHistoryStore {
+    get storage() { return storage; }
+  }();
+  const batch = {
+    batchId: 'b_1710000000000_batch',
+    goal: 'Batch lookup',
+    command: '/lookup',
+    outcome: 'error',
+    totalRows: 3,
+    now: 1710000000000,
+    rows: [
+      {
+        index: 1, input: '{{secret:first}}', status: 'done', outcome: 'done',
+        result: `Masked response ${'x'.repeat(1250)}`, stepCount: 3, hasTokens: true, totalTokens: 42,
+        threadId: 'h_1710000000001_child',
+      },
+      {
+        index: 2, input: '{{secret:second}}', status: 'error', outcome: 'error',
+        result: `No match ${'x'.repeat(220)}`, stepCount: 1, hasTokens: false, totalTokens: 0, threadId: null,
+      },
+      {
+        index: 3, input: '{{secret:third}}', status: 'cancelled', outcome: 'stopped',
+        result: `Not run ${'y'.repeat(220)}`, stepCount: 0, hasTokens: false, totalTokens: 0, threadId: null,
+      },
+    ],
+  };
+  await store.recordBatch(batch);
+
+  const call = (args) => handleMcpPanelRequest({ tool: 'get_run_history', args }, {
+    listHistory: () => store.list(),
+    getThread: (id) => store.get(id),
+  });
+  const list = await call({});
+  assert.equal(list.ok, true);
+  assert.equal(list.result.count, 1);
+  const threadId = list.result.threads[0].id;
+  assert.equal(threadId, batch.batchId);
+
+  const detail = await call({ threadId });
+  assert.equal(detail.ok, true);
+  assert.equal(detail.result.id, threadId);
+  assert.equal(detail.result.goal, batch.goal);
+  assert.deepEqual(detail.result.batch, {
+    command: batch.command, outcome: batch.outcome, totalRows: 3, inProgress: false, rows: batch.rows,
+  });
+  assert.equal(detail.result.pagination.nextCursor, null);
+  const saved = await store.get(threadId);
+  assert.deepEqual(formatHistoryThread({ ...saved, id: 'h_1710000000000_batch' }).batch, detail.result.batch);
+
+  const maxLength = 1000;
+  const collected = [];
+  let cursor;
+  let firstCursor;
+  do {
+    const page = await call({ threadId, cursor, maxLength });
+    assert.equal(page.ok, true);
+    assert.ok(JSON.stringify(page.result, null, 2).length <= maxLength);
+    const { pagination } = page.result;
+    assert.equal(pagination.startRow, collected.length);
+    assert.ok(page.result.batch.rows.length > 0);
+    collected.push(...page.result.batch.rows);
+    assert.equal(pagination.endRow, collected.length);
+    assert.equal(pagination.remainingRows, batch.rows.length - collected.length);
+    assert.equal(pagination.truncated, Boolean(pagination.nextCursor));
+    if (!cursor) {
+      assert.equal(pagination.clipped, true);
+      firstCursor = pagination.nextCursor;
+      assert.ok(firstCursor);
+    }
+    cursor = pagination.nextCursor;
+  } while (cursor);
+  assert.deepEqual(collected.slice(1), batch.rows.slice(1));
+  assert.deepEqual({ ...collected[0], result: batch.rows[0].result }, batch.rows[0]);
+  assert.match(collected[0].result, /^Masked response .*…$/);
+
+  const digest = firstCursor.split('.')[2];
+  for (const invalid of ['bad-cursor', `1.1.${digest}`, `3.0.${digest}`]) {
+    const refused = await call({ threadId, cursor: invalid });
+    assert.equal(refused.ok, false);
+    assert.match(refused.error, /cursor/);
+  }
+
+  await store.recordBatch({
+    ...batch, threadId, now: batch.now + 1, rows: batch.rows.map((row) =>
+      row.index === 3 ? { ...row, result: 'Updated saved result' } : row),
+  });
+  const stale = await call({ threadId, cursor: firstCursor });
+  assert.equal(stale.ok, false);
+  assert.match(stale.error, /cursor/);
+});
+
 test('history detail keeps zero-step turns and splits a turn across pages', async () => {
   const step = (name) => ({ step: name, action: `${name} ${'a'.repeat(300)}`, reason: `${name} ${'b'.repeat(600)}`, status: 'done' });
   const thread = {
-    id: 'h_456_detail',
+    id: 'b_456_detail',
     goal: '세부 확인',
     scheduled: false,
     turns: [
@@ -907,7 +1006,7 @@ test('history detail keeps zero-step turns and splits a turn across pages', asyn
   assert.deepEqual([...seenTurnStarts].sort((a, b) => a - b), [1, 3, 5, 7]);
   assert.equal(JSON.stringify(thread), snapshot);
 
-  const handler = await handleMcpPanelRequest({ tool: 'get_run_history', args: { threadId: 'h_456_detail', maxLength: 2000 } }, {
+  const handler = await handleMcpPanelRequest({ tool: 'get_run_history', args: { threadId: thread.id, maxLength: 2000 } }, {
     notify() {},
     getThread: async () => thread,
     listHistory: async () => [],

@@ -217,8 +217,93 @@ function formatStructuredResult(structured) {
   };
 }
 
+function formatHistoryBatch(thread, cursor, maxLength) {
+  const parsed = parseHistoryCursor(cursor);
+  if (!parsed || parsed.stepIndex !== 0) return null;
+  const startRow = parsed.turnIndex;
+  const saved = thread.batch;
+  const savedRows = Array.isArray(saved.rows) ? saved.rows : [];
+  const totalRows = savedRows.length;
+  if (parsed.digest && (startRow === 0 || startRow >= totalRows)) return null;
+
+  const rows = savedRows.map((row) => ({
+    index: Number(row.index) || 0,
+    input: row.input || '',
+    status: row.status || '',
+    outcome: row.outcome || '',
+    result: row.result || '',
+    stepCount: Number(row.stepCount) || 0,
+    totalTokens: Number(row.totalTokens) || 0,
+    hasTokens: Boolean(row.hasTokens),
+    threadId: row.threadId || null,
+  }));
+  const result = {
+    id: thread.id || '',
+    goal: thread.goal || '',
+    scheduled: Boolean(thread.scheduled),
+    batch: {
+      command: saved.command || '',
+      totalRows: Number(saved.totalRows) || totalRows,
+      outcome: saved.outcome || '',
+      inProgress: Boolean(saved.inProgress),
+      rows,
+    },
+  };
+  const digest = textDigest(JSON.stringify(result));
+  if (parsed.digest && parsed.digest !== digest) return null;
+
+  const budget = clampInt(maxLength, HISTORY_DETAIL_MAX_LENGTH_MIN, HISTORY_DETAIL_MAX_LENGTH_MAX, HISTORY_DETAIL_MAX_LENGTH_DEFAULT);
+  const pageRows = [];
+  result.batch.rows = pageRows;
+  const setEndRow = (endRow) => {
+    const remainingRows = totalRows - endRow;
+    result.pagination = {
+      totalRows,
+      startRow,
+      endRow,
+      returnedRows: endRow - startRow,
+      remainingRows,
+      nextCursor: remainingRows ? `${endRow}.0.${digest}` : null,
+      truncated: remainingRows > 0,
+      clipped: false,
+    };
+  };
+  const serializedLength = () => JSON.stringify(result, null, 2).length;
+  setEndRow(startRow);
+  for (let index = startRow; index < totalRows; index += 1) {
+    pageRows.push(rows[index]);
+    setEndRow(index + 1);
+    if (serializedLength() <= budget) continue;
+    if (pageRows.length > 1) {
+      pageRows.pop();
+      setEndRow(index);
+    }
+    break;
+  }
+
+  let overflow = serializedLength() - budget;
+  if (overflow > 0) {
+    result.pagination.clipped = true;
+    const row = pageRows[0];
+    const fields = [[result, 'goal'], [result.batch, 'command'], [result.batch, 'outcome']];
+    if (row) {
+      fields.unshift([row, 'result'], [row, 'input']);
+      fields.push([row, 'status'], [row, 'outcome'], [row, 'threadId']);
+    }
+    for (const [owner, key] of fields) {
+      while (overflow > 0 && owner[key]?.length > 1) {
+        owner[key] = clipAppendEllipsis(owner[key], Math.max(0, owner[key].length - overflow - 1));
+        overflow = serializedLength() - budget;
+      }
+      if (overflow <= 0) break;
+    }
+  }
+  return result;
+}
+
 export function formatHistoryThread(thread, { cursor, maxLength } = {}) {
   if (!thread) return null;
+  if (thread.batch) return formatHistoryBatch(thread, cursor, maxLength);
   const turns = Array.isArray(thread.turns) ? thread.turns : [];
   const normalizedTurns = turns.map((turn) => {
     const structured = formatStructuredResult(turn.structured);
