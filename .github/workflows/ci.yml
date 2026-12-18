@@ -62,7 +62,7 @@ jobs:
 
   test:
     needs: lint
-    runs-on: ubuntu-latest
+    runs-on: free-tier-amd-2
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -108,10 +108,11 @@ jobs:
           fs.appendFileSync(process.env.GITHUB_OUTPUT, `version=${version}\nchrome-path=${exe}\nready=${ready}\n`);
           EOF
 
-      - name: Install Playwright system dependencies
+      - name: Check preinstalled Playwright system dependencies
         run: |
           if ! node ./node_modules/playwright/cli.js install-deps --dry-run chromium; then
-            node ./node_modules/playwright/cli.js install-deps chromium
+            echo "::error::Chromium system dependencies must be preinstalled on the self-hosted Linux runner by its administrator."
+            exit 1
           fi
 
       - name: Install Playwright Chromium
