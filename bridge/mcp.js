@@ -1,15 +1,11 @@
 import fs from 'fs';
 import http from 'http';
-import path from 'path';
-import { fileURLToPath } from 'url';
 import { isMainModule } from './core/main-module.js';
-import { readSharedToken } from './core/auth.js';
+import { getSharedTokenFile, readSharedToken } from './core/auth.js';
 import { MCP_READ_TIMEOUT_MS, MCP_RUN_TIMEOUT_MS } from './mcp/mcp-hub.js';
 import { isRpcMessageObject, isRpcRequest } from './mcp/mcp-protocol.js';
 import { rpcError } from '../extension/mcp/mcp-shared.js';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const TOKEN_FILE = path.join(__dirname, 'secret.token');
 const CONNECT_TIMEOUT_MS = 5000;
 export const STDIO_BODY_LIMIT = 65536;
 export const STDIO_HEADER_LIMIT = 8192;
@@ -33,13 +29,14 @@ function bridgePort() {
 function loadToken() {
   const fromEnv = process.env.AGY_BRIDGE_TOKEN;
   if (typeof fromEnv === 'string' && fromEnv.trim()) return fromEnv.trim();
-  const saved = readSharedToken(TOKEN_FILE, { retryMissing: true });
+  const file = getSharedTokenFile();
+  const saved = readSharedToken(file, { retryMissing: true });
   if (saved.state === 'valid') return saved.token;
   if (saved.state === 'missing') {
     fail('공유 토큰을 읽지 못했습니다. 브리지를 먼저 실행하거나 AGY_BRIDGE_TOKEN을 설정하세요.');
   }
   if (saved.state === 'error') {
-    fail('공유 토큰 파일을 읽지 못했습니다. bridge/secret.token 권한과 내용을 확인하세요.');
+    fail(`공유 토큰 파일을 읽지 못했습니다. ${file} 권한과 내용을 확인하세요.`);
   }
   return '';
 }
@@ -627,6 +624,6 @@ export async function runMcpStdio({
 
 if (isMainModule(import.meta.url)) {
   const token = loadToken();
-  if (!token) fail('공유 토큰이 비어 있습니다.');
+  if (!token) fail('공유 토큰이 비어 있거나 불완전합니다.');
   runMcpStdio({ token }).catch((err) => fail(err.message));
 }

@@ -53,7 +53,7 @@ import { createScheduledDispatcher, createScheduledRunner } from '../extension/s
 import { createStatusVerifier } from '../extension/connection/status-verifier.js';
 import { baseModelId, baseModelIds, nearestEffort, pickDefaultModel, resolveSelectedModel, supportedEfforts } from '../extension/shared/model-options.js';
 import { readAgyVersion, resolveModelAndEffort, splitModelEffort } from '../bridge/backends/agy-client.js';
-import { acquireWindowsPsLock, ensureMockAgy, isolateTempDir, withSecretTokenLock, wsAuth } from './test-helpers.js';
+import { acquireWindowsPsLock, ensureMockAgy, isolateTempDir, wsAuth } from './test-helpers.js';
 import { invalidateAgentStatus } from '../bridge/backends/agent-backends.js';
 
 process.env.AGY_BRIDGE_TOKEN ||= `agy-test-token-${process.pid}`;
@@ -16475,91 +16475,64 @@ async function testScheduledRunOnlyExecutedOnceWithMultiplePanels() {
   console.log('OK Scheduled run is dispatched to exactly one panel even when multiple panels are open.');
 }
 
-async function testGetOrCreateSharedToken() {
-  console.log('\n[TEST] getOrCreateSharedToken handles env, saved token, fallback generation, and fs errors...');
-  const tokenFilePath = path.join(__dirname, '..', 'bridge', 'secret.token');
-  await withSecretTokenLock(tokenFilePath, async () => {
-    const origEnvToken = process.env.AGY_BRIDGE_TOKEN;
-    let origFileExists = false;
-    let origFileContent = null;
+function testGetOrCreateSharedToken() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-token-'));
+  const tokenFilePath = path.join(dir, 'secret.token');
+  const origEnvToken = process.env.AGY_BRIDGE_TOKEN;
+  const origTokenFile = process.env.AGY_BRIDGE_TOKEN_FILE;
+  try {
+    process.env.AGY_BRIDGE_TOKEN_FILE = tokenFilePath;
+    process.env.AGY_BRIDGE_TOKEN = '  custom-env-token-12345678  ';
+    assert.strictEqual(getOrCreateSharedToken(), 'custom-env-token-12345678');
 
-    if (fs.existsSync(tokenFilePath)) {
-      origFileExists = true;
-      origFileContent = fs.readFileSync(tokenFilePath, 'utf8');
-    }
+    delete process.env.AGY_BRIDGE_TOKEN;
 
+    const validSavedToken = 'agy-saved-secret-token-12345678';
+    fs.writeFileSync(tokenFilePath, validSavedToken, 'utf8');
+    assert.strictEqual(getOrCreateSharedToken(), validSavedToken);
+
+    fs.writeFileSync(tokenFilePath, 'short-token', 'utf8');
+    const repaired = getOrCreateSharedToken();
+    assert.match(repaired, /^agy-[0-9a-f]{48}$/);
+    assert.strictEqual(fs.readFileSync(tokenFilePath, 'utf8'), repaired);
+
+    fs.unlinkSync(tokenFilePath);
+    const generated = getOrCreateSharedToken();
+    assert.match(generated, /^agy-[0-9a-f]{48}$/);
+    assert.strictEqual(fs.readFileSync(tokenFilePath, 'utf8'), generated);
+
+    const origReadFileSync = fs.readFileSync;
+    fs.readFileSync = (...args) => {
+      if (args[0] === tokenFilePath) throw new Error('Disk read error');
+      return origReadFileSync(...args);
+    };
     try {
-      process.env.AGY_BRIDGE_TOKEN = '  custom-env-token-12345678  ';
-      assert.strictEqual(getOrCreateSharedToken(), 'custom-env-token-12345678');
-
-      delete process.env.AGY_BRIDGE_TOKEN;
-
-      const validSavedToken = 'agy-saved-secret-token-12345678';
-      fs.writeFileSync(tokenFilePath, validSavedToken, 'utf8');
-      assert.strictEqual(getOrCreateSharedToken(), validSavedToken);
-
-      fs.writeFileSync(tokenFilePath, 'short-token', 'utf8');
-      const generated1 = getOrCreateSharedToken();
-      assert.ok(generated1.startsWith('agy-'));
-      assert.ok(generated1.length >= 16);
-      assert.strictEqual(fs.readFileSync(tokenFilePath, 'utf8').trim(), generated1);
-
-      if (fs.existsSync(tokenFilePath)) {
-        fs.unlinkSync(tokenFilePath);
-      }
-      const generated2 = getOrCreateSharedToken();
-      assert.ok(generated2.startsWith('agy-'));
-      assert.ok(generated2.length >= 16);
-      assert.strictEqual(fs.readFileSync(tokenFilePath, 'utf8').trim(), generated2);
-
-      const origReadFileSync = fs.readFileSync;
-      fs.readFileSync = (...args) => {
-        if (typeof args[0] === 'string' && args[0].endsWith('secret.token')) {
-          throw new Error('Disk read error');
-        }
-        return origReadFileSync(...args);
-      };
-
-      try {
-        const generatedFromReadError = getOrCreateSharedToken();
-        assert.ok(generatedFromReadError.startsWith('agy-'));
-      } finally {
-        fs.readFileSync = origReadFileSync;
-      }
-
-      if (fs.existsSync(tokenFilePath)) {
-        fs.unlinkSync(tokenFilePath);
-      }
-      const origWriteFileSync = fs.writeFileSync;
-      fs.writeFileSync = (...args) => {
-        // 토큰 파일은 임시 파일에 썼다가 게시하므로 그 경로까지 막아야 쓰기 실패를 재현한다.
-        if (typeof args[0] === 'string' && args[0].includes('secret.token')) {
-          throw new Error('Disk write error');
-        }
-        return origWriteFileSync(...args);
-      };
-
-      try {
-        const generatedFromWriteError = getOrCreateSharedToken();
-        assert.ok(generatedFromWriteError.startsWith('agy-'));
-      } finally {
-        fs.writeFileSync = origWriteFileSync;
-      }
+      assert.throws(() => getOrCreateSharedToken(), /Could not read shared token file/);
     } finally {
-      if (origEnvToken !== undefined) {
-        process.env.AGY_BRIDGE_TOKEN = origEnvToken;
-      } else {
-        delete process.env.AGY_BRIDGE_TOKEN;
-      }
-
-      if (origFileExists) {
-        fs.writeFileSync(tokenFilePath, origFileContent, 'utf8');
-      } else if (fs.existsSync(tokenFilePath)) {
-        fs.unlinkSync(tokenFilePath);
-      }
+      fs.readFileSync = origReadFileSync;
     }
-  });
-  console.log('OK getOrCreateSharedToken tested for env override, saved token, fallback generation, and fs errors.');
+
+    fs.unlinkSync(tokenFilePath);
+    const origWriteFileSync = fs.writeFileSync;
+    fs.writeFileSync = (...args) => {
+      if (typeof args[0] === 'string' && args[0].startsWith(`${tokenFilePath}.`) && args[0].endsWith('.tmp')) {
+        throw new Error('Disk write error');
+      }
+      return origWriteFileSync(...args);
+    };
+    try {
+      assert.throws(() => getOrCreateSharedToken(), /Could not persist shared token file/);
+      assert.deepStrictEqual(fs.readdirSync(dir), []);
+    } finally {
+      fs.writeFileSync = origWriteFileSync;
+    }
+  } finally {
+    if (origEnvToken === undefined) delete process.env.AGY_BRIDGE_TOKEN;
+    else process.env.AGY_BRIDGE_TOKEN = origEnvToken;
+    if (origTokenFile === undefined) delete process.env.AGY_BRIDGE_TOKEN_FILE;
+    else process.env.AGY_BRIDGE_TOKEN_FILE = origTokenFile;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 async function testScheduledRunLockPreventsConcurrentExecution() {

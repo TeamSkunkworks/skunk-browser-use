@@ -29,6 +29,7 @@ import {
   isAllowedExtensionOrigin,
   isAllowedHost,
   isLoopbackAddress,
+  getSharedTokenFile,
   loadSharedToken,
   maskToken,
   restrictTokenFile,
@@ -924,12 +925,19 @@ export function startBridge(port = PORT, host = HOST) {
     server.once('error', onListenError);
     server.listen(port, host, () => {
       server.off('error', onListenError);
-      const token = ensureSharedToken();
+      let token;
+      try {
+        token = ensureSharedToken();
+      } catch (err) {
+        server.close(() => reject(err));
+        return;
+      }
       const boundPort = server.address().port;
       console.log(`=================================================`);
       console.log(`agy-browser-use Bridge Server`);
       console.log(`Listening on: ws://${host}:${boundPort}`);
-      console.log(`Shared Token: ${maskToken(token)} (full value in bridge/secret.token)`);
+      const tokenLocation = process.env.AGY_BRIDGE_TOKEN?.trim() ? 'AGY_BRIDGE_TOKEN' : getSharedTokenFile();
+      console.log(`Shared Token: ${maskToken(token)} (full value in ${tokenLocation})`);
       if (isDevMode()) {
         console.log(isDevRawMode()
           ? 'Dev mode: recording prompts, reasoning, and actions (page content included; owner-only raw log)'
