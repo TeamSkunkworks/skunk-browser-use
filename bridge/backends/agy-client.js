@@ -1272,6 +1272,12 @@ function hoistArgsFields(action) {
 }
 
 const JSON_CANDIDATE_LIMIT = 200;
+const JSON_ARRAY_START = /\[\s*(?:[{"'[\]\d+,-]|(?:true|false|null)\b)/y;
+
+function startsJsonArray(text, start) {
+  JSON_ARRAY_START.lastIndex = start;
+  return JSON_ARRAY_START.test(text);
+}
 
 function spanContains(outer, inner) {
   return inner.start >= outer.start && inner.end <= outer.end;
@@ -1309,7 +1315,7 @@ function balancedJsonSpans(text) {
     if (stack.length === 0) continue;
     const start = stack.pop();
     const closer = text[start] === '{' ? '}' : ']';
-    if (char !== closer) continue;
+    if (char !== closer || (char === ']' && !startsJsonArray(text, start))) continue;
     spans.push([start, i + 1]);
   }
   spans.sort((left, right) => left[0] - right[0] || right[1] - left[1]);
@@ -1317,24 +1323,16 @@ function balancedJsonSpans(text) {
 }
 
 function legacyJsonSpan(text) {
-  const trimmed = text.trim();
-  const trimStart = text.length - text.trimStart().length;
-  if ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
-    return trimmedSpan(text, trimStart, trimStart + trimmed.length);
-  }
   const firstBrace = text.indexOf('{');
-  const firstBracket = text.indexOf('[');
-  let start = -1;
-  let end = -1;
-  if (firstBracket !== -1 && (firstBrace === -1 || firstBracket < firstBrace)) {
-    start = firstBracket;
-    end = text.lastIndexOf(']');
-  } else if (firstBrace !== -1) {
-    start = firstBrace;
-    end = text.lastIndexOf('}');
+  let bracket = text.indexOf('[');
+  while (bracket !== -1 && (firstBrace === -1 || bracket < firstBrace)) {
+    if (startsJsonArray(text, bracket)) {
+      return trimmedSpan(text, bracket, text.lastIndexOf(']') + 1);
+    }
+    bracket = text.indexOf('[', bracket + 1);
   }
-  if (start === -1 || end <= start) return null;
-  return trimmedSpan(text, start, end + 1);
+  if (firstBrace === -1) return null;
+  return trimmedSpan(text, firstBrace, text.lastIndexOf('}') + 1);
 }
 
 function* jsonCandidates(text) {

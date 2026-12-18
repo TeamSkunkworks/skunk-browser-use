@@ -11365,9 +11365,30 @@ function testExtractAndValidateActionEdgeCases() {
     extractAndValidateAction('Plain text without any json brackets or braces');
   }, /No JSON object found in response/);
 
+  const label = '[코스닥상장사 수산INT]';
+  const koreanMarkdown = `## 기업 정보\n- ${label} 공시 요약`;
+  for (const input of [label, koreanMarkdown, JSON.stringify({ response: koreanMarkdown })]) {
+    assert.throws(() => extractAndValidateAction(input), { message: /^No JSON object found in response:/ });
+  }
+
   assert.throws(() => {
     extractAndValidateAction('```json\n{ action: "click" }\n```');
   }, /JSON parsing failed/);
+
+  const malformedArray = '[{ action: "click", "ref": 1 }]';
+  assert.throws(() => extractAndValidateAction(`${koreanMarkdown}\n${malformedArray}`), {
+    message: /^JSON parsing failed: .* -> \[\{/s,
+  });
+
+  const actions = [{ action: 'click', ref: 1 }, { action: 'click', ref: 2 }];
+  const recovered = extractAndValidateAction(`${koreanMarkdown}\n${malformedArray}\n${JSON.stringify(actions)}`);
+  assert.strictEqual(recovered.action, 'batch');
+  assert.deepStrictEqual(recovered.actions.map(({ action, ref }) => ({ action, ref })), actions);
+
+  assert.strictEqual(
+    extractAndValidateAction(`${koreanMarkdown}\n크기 5" 기준: {"action":"done","message":"완료"}`).message,
+    '완료',
+  );
 
   assert.strictEqual(extractAndValidateAction(JSON.stringify({ action: 'done', answer: 'Ans' })).message, 'Ans');
   assert.strictEqual(extractAndValidateAction(JSON.stringify({ action: 'done', text: 'Txt' })).message, 'Txt');
