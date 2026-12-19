@@ -3530,6 +3530,36 @@ test('getSharedTokenFile rejects relative AGY_BRIDGE_TOKEN_FILE paths', () => {
   }
 });
 
+test('getSharedTokenFile rejects drive-less root AGY_BRIDGE_TOKEN_FILE paths on Windows', {
+  skip: process.platform !== 'win32',
+}, () => {
+  const original = process.env.AGY_BRIDGE_TOKEN_FILE;
+  try {
+    process.env.AGY_BRIDGE_TOKEN_FILE = '\\shared\\secret.token';
+    assert.throws(() => getSharedTokenFile(), /AGY_BRIDGE_TOKEN_FILE must be an absolute path/);
+    process.env.AGY_BRIDGE_TOKEN_FILE = '/shared/secret.token';
+    assert.throws(() => getSharedTokenFile(), /AGY_BRIDGE_TOKEN_FILE must be an absolute path/);
+  } finally {
+    if (original === undefined) delete process.env.AGY_BRIDGE_TOKEN_FILE;
+    else process.env.AGY_BRIDGE_TOKEN_FILE = original;
+  }
+});
+
+test('getSharedTokenFile accepts drive-qualified and UNC AGY_BRIDGE_TOKEN_FILE paths on Windows', {
+  skip: process.platform !== 'win32',
+}, () => {
+  const original = process.env.AGY_BRIDGE_TOKEN_FILE;
+  try {
+    process.env.AGY_BRIDGE_TOKEN_FILE = 'C:\\shared\\secret.token';
+    assert.equal(getSharedTokenFile(), 'C:\\shared\\secret.token');
+    process.env.AGY_BRIDGE_TOKEN_FILE = '\\\\server\\share\\secret.token';
+    assert.equal(getSharedTokenFile(), '\\\\server\\share\\secret.token');
+  } finally {
+    if (original === undefined) delete process.env.AGY_BRIDGE_TOKEN_FILE;
+    else process.env.AGY_BRIDGE_TOKEN_FILE = original;
+  }
+});
+
 test('readSharedToken retries while the token file is still empty', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-retry-'));
   const file = path.join(dir, 'secret.token');

@@ -7,10 +7,17 @@ import { fileURLToPath } from 'url';
 
 const DEFAULT_TOKEN_FILE = fileURLToPath(new URL('../secret.token', import.meta.url));
 
+function isAbsoluteTokenPath(targetPath) {
+  if (process.platform === 'win32') {
+    return /^[a-zA-Z]:[\\/]/.test(targetPath) || /^\\\\[^\\/]+[\\/][^\\/]+/.test(targetPath);
+  }
+  return path.isAbsolute(targetPath);
+}
+
 export function getSharedTokenFile() {
   const configured = process.env.AGY_BRIDGE_TOKEN_FILE?.trim();
   if (!configured) return DEFAULT_TOKEN_FILE;
-  if (!path.isAbsolute(configured)) {
+  if (!isAbsoluteTokenPath(configured)) {
     throw new Error(`AGY_BRIDGE_TOKEN_FILE must be an absolute path (got "${configured}").`);
   }
   return path.normalize(configured);
