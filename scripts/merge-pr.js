@@ -899,9 +899,50 @@ function gateInputChanges(client, baseSha, headSha) {
   return inputs;
 }
 
-function workflowChanged(check, gate, inputs, ciScriptsChanged) {
-  if (check.workflowPath === CI_WORKFLOW) return gate.base.ci !== gate.head.ci || ciScriptsChanged || inputs.length > 0;
-  return false;
+function splitWorkflow(yaml) {
+  const normalized = normalizeSource(yaml);
+  const lines = normalized.split('\n');
+  const start = lines.findIndex((line) => line === 'jobs:');
+  if (start === -1) return null;
+  return {
+    header: lines.slice(0, start).join('\n'),
+    jobs: parseJobs(normalized),
+  };
+}
+
+function changedCiCheckNames(baseCi, headCi) {
+  if (baseCi === headCi) return new Set();
+  if (baseCi == null || headCi == null) return null;
+  try {
+    const base = splitWorkflow(baseCi);
+    const head = splitWorkflow(headCi);
+    if (!base || !head || base.header !== head.header) return null;
+    const baseById = new Map(base.jobs.map((job) => [job.id, job]));
+    const headById = new Map(head.jobs.map((job) => [job.id, job]));
+    if (baseById.size !== headById.size) return null;
+    for (const id of baseById.keys()) {
+      if (!headById.has(id)) return null;
+    }
+    const changed = new Set();
+    for (const [id, baseJob] of baseById) {
+      const headJob = headById.get(id);
+      if (baseJob.lines.join('\n') === headJob.lines.join('\n')) continue;
+      if (id === 'changes') return null;
+      for (const name of expandJob(baseJob)) changed.add(name);
+      for (const name of expandJob(headJob)) changed.add(name);
+    }
+    return changed;
+  } catch {
+    return null;
+  }
+}
+
+function workflowChanged(check, gate, inputs, ciScriptsChanged, changedCiNames) {
+  if (check.workflowPath !== CI_WORKFLOW) return false;
+  if (ciScriptsChanged || inputs.some((filename) => filename !== CI_WORKFLOW)) return true;
+  if (gate.base.ci === gate.head.ci) return false;
+  if (!changedCiNames) return true;
+  return changedCiNames.has(check.name);
 }
 
 function gateIntegrityDiff(gate, inputs, ciScripts, number, baseSha, headSha) {
@@ -997,7 +1038,8 @@ function loadGateDecision(client, options, headSha, baseSha) {
   const required = requiredChecks(client.files(options.number), contract);
   if (!required.ok) return { blockers: [{ code: required.code, message: required.message }], checks: [], waived: [] };
   const waive = tokenMatches && diffs.length > 0;
-  const changed = (check) => workflowChanged(check, gate, inputs, ciScripts.length > 0);
+  const changedCiNames = waive ? changedCiCheckNames(gate.base.ci, gate.head.ci) : null;
+  const changed = (check) => workflowChanged(check, gate, inputs, ciScripts.length > 0, changedCiNames);
   const waived = waive ? required.checks.filter(changed) : [];
   const checks = waive ? required.checks.filter((check) => !changed(check)) : required.checks;
   if (checks.length === 0) {

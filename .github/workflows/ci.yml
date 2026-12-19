@@ -33,6 +33,7 @@ jobs:
         run: |
           code=false
           docs=false
+          merge_base="$(git merge-base "$BASE_SHA" "$HEAD_SHA")"
           while IFS= read -r -d '' file; do
             case "$file" in
               bridge/*|extension/*|scripts/*|test/*|eslint.config.js|eslint-suppressions.json|package.json|package-lock.json|.github/workflows/ci.yml)
@@ -42,7 +43,7 @@ jobs:
                 docs=true
                 ;;
             esac
-          done < <(git -c core.quotepath=false diff --name-only -z --no-renames "$BASE_SHA" "$HEAD_SHA")
+          done < <(git -c core.quotepath=false diff --name-only -z --no-renames "$merge_base" "$HEAD_SHA")
           {
             echo "code=$code"
             echo "docs=$docs"

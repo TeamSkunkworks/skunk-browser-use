@@ -1566,6 +1566,53 @@ test('a workflow update can merge only through reviewed bootstrap and still requ
   const reviewed = runMerge(['1501', '--bootstrap', `${BASE}:${SHA}`], { client: blocked.client, io: capture().io });
   assert.equal(reviewed.blockers[0]?.code, 'no-unchanged-checks');
   assert.deepEqual(blocked.calls, []);
+
+  const workflow = '.github/workflows/ci.yml';
+  const expectedUnchanged = allChecks.filter((check) => check.name !== 'lint');
+  for (const [changedJob, expected] of [[job({ name: 'docs' }), true], [job({ name: 'docs', steps: 0 }), false]]) {
+    const { calls, client } = gateClient({
+      files: () => [workflow, 'README.md'],
+      gateChanges: treeGateChanges([treeFile(workflow)], [treeFile(workflow, SHA)]),
+      file: (filePath, ref) => filePath === workflow && ref === SHA
+        ? readRepo(filePath).replace('npm run lint', 'node --version')
+        : readRepo(filePath),
+      jobs: (_sha, checks) => {
+        assert.deepEqual(checks, expectedUnchanged);
+        return expectedUnchanged.map((check, index) => (
+          check.name === 'docs'
+            ? { ...changedJob, id: index + 1 }
+            : job({ name: check.name, workflow: 'CI', id: index + 1, conclusion: 'success', steps: 4, runId: 1 })
+        ));
+      },
+      checkRunCount: () => expectedUnchanged.length,
+    });
+    const { lines, io } = capture();
+    const result = runMerge(['1501', '--bootstrap', `${BASE}:${SHA}`], { client, io });
+    assert.equal(result.merged, expected);
+    assert.deepEqual(calls, expected ? [{ number: 1501, sha: SHA }] : []);
+    if (expected) assert.match(lines.log.join('\n'), /결과로 보지 않습니다: lint/);
+    else assert.equal(result.blockers[0]?.code, 'zero-step');
+  }
+
+  for (const [label, transform] of [
+    ['header', (yaml) => yaml.replace('contents: read', 'contents: write')],
+    ['changes job', (yaml) => yaml.replace('echo "docs=$docs"', 'echo "docs=false"')],
+  ]) {
+    const { calls, client } = gateClient({
+      files: () => [workflow, 'README.md'],
+      gateChanges: treeGateChanges([treeFile(workflow)], [treeFile(workflow, SHA)]),
+      file: (filePath, ref) => filePath === workflow && ref === SHA
+        ? transform(readRepo(filePath))
+        : readRepo(filePath),
+      jobs: () => {
+        throw new Error(`${label} 변경 시 잡을 조회하면 안 됩니다.`);
+      },
+    });
+    const result = runMerge(['1501', '--bootstrap', `${BASE}:${SHA}`], { client, io: capture().io });
+    assert.equal(result.ok, false, label);
+    assert.equal(result.blockers[0]?.code, 'no-unchanged-checks', label);
+    assert.deepEqual(calls, [], label);
+  }
 });
 
 test('bootstrap refuses when every required workflow is changed', () => {
@@ -1575,7 +1622,7 @@ test('bootstrap refuses when every required workflow is changed', () => {
     file: (filePath, ref) => {
       const source = installFile(filePath, ref);
       if (filePath === '.github/workflows/ci.yml' && ref === SHA) {
-        const changed = source.replace('timeout-minutes: 10', 'timeout-minutes: 11');
+        const changed = source.replace(/timeout-minutes: \d+/g, 'timeout-minutes: 11');
         assert.notEqual(changed, source);
         return changed;
       }
@@ -1597,7 +1644,7 @@ test('bootstrap refuses when every required workflow is changed', () => {
   assert.deepStrictEqual(calls, []);
 });
 
-test('bootstrap refuses when ci.yml changes even if the base commit changes during merge', () => {
+test('bootstrap does not merge when only the base commit changes', () => {
   const nextBase = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
   let seen = 0;
   const { calls, client } = gateClient({
@@ -1627,6 +1674,12 @@ test('bootstrap refuses when ci.yml changes even if the base commit changes duri
   const result = runMerge(['12', '--bootstrap', `${BASE}:${SHA}`], { client, io: capture().io });
   assert.equal(result.ok, false);
   assert.equal(result.merged, false);
-  assert.equal(result.blockers[0].code, 'no-unchanged-checks');
+  assert.equal(result.blockers[0].code, 'base-changed');
   assert.deepStrictEqual(calls, []);
+});
+
+test('ci.yml changes job diffs from merge-base instead of base tree', () => {
+  const ci = readRepo('.github/workflows/ci.yml');
+  assert.match(ci, /merge_base="\$\(git merge-base "\$BASE_SHA" "\$HEAD_SHA"\)"/);
+  assert.match(ci, /diff --name-only -z --no-renames "\$merge_base" "\$HEAD_SHA"/);
 });
