@@ -352,7 +352,13 @@ const server = http.createServer((req, res) => {
   }
   res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, x-bridge-token');
 
-  const url = new URL(req.url, `http://${req.headers.host}`);
+  let url;
+  try {
+    url = new URL(req.url, `http://${req.headers.host}`);
+  } catch {
+    res.writeHead(400, { 'Content-Type': 'text/plain' });
+    return res.end('Bad Request: Invalid URL');
+  }
 
   if (url.pathname === '/health') {
     res.writeHead(200, { 'Content-Type': 'application/json' });
