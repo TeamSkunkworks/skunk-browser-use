@@ -641,11 +641,13 @@ export const STATUS_STALE_MAX_MS = 10 * 60 * 1000;
 let statusCache = null;
 let statusInflight = null;
 let statusQueued = null;
+let statusGeneration = 0;
 let agyStatusShuttingDown = false;
 let agyStatusController = new AbortController();
 const activeAgyStatusCleanups = new Set();
 
 export function resetAgyStatusCache() {
+  statusGeneration += 1;
   statusCache = null;
   statusInflight = null;
   statusQueued = null;
@@ -656,7 +658,11 @@ export function resetAgyStatusCache() {
 }
 
 export function invalidateAgyStatusCache() {
+  statusGeneration += 1;
   statusCache = null;
+  statusInflight = null;
+  statusQueued = null;
+  cachedAvailableModels = [];
 }
 
 export function isAgyLoginFailure(text) {
@@ -669,13 +675,14 @@ function refreshAgyStatus(now, force = false) {
   }
   if (statusQueued) return statusQueued;
   if (statusInflight && !force) return statusInflight;
+  const generation = statusGeneration;
   const previous = statusInflight;
   const check = previous ? previous.catch(() => {}).then(() => {
     if (statusQueued === pending) statusQueued = null;
-    return checkAgyStatus();
-  }) : checkAgyStatus();
+    return runAgyStatusCheck({}, generation);
+  }) : runAgyStatusCheck({}, generation);
   const pending = check.then((value) => {
-    if (statusInflight === pending) {
+    if (statusInflight === pending && statusGeneration === generation) {
       if (!agyStatusShuttingDown) statusCache = { value, at: now() };
       statusInflight = null;
     }
@@ -731,13 +738,17 @@ function failedAgyStatus({ installed, reason, error }) {
   return { installed, loggedIn: false, error, reason, availableModels: [] };
 }
 
-export async function checkAgyStatus({
+export async function checkAgyStatus(options = {}) {
+  return runAgyStatusCheck(options, statusGeneration);
+}
+
+async function runAgyStatusCheck({
   timeoutMs = AGY_STATUS_TIMEOUT_MS,
   outputLimit = STATUS_DIAGNOSTIC_LIMIT,
   maxModels = STATUS_MODELS_LIMIT,
   maxModelLineLength = STATUS_MODEL_LINE_LIMIT,
   signal,
-} = {}) {
+} = {}, generation = statusGeneration) {
   const agyPath = findAgyPath();
   const combinedSignal = signal
     ? AbortSignal.any([agyStatusController.signal, signal])
@@ -961,7 +972,7 @@ export async function checkAgyStatus({
       stderrTail = trackLoginHint(stderrTail, stderrEnd);
       consumeStdoutModels(stdoutEnd, true);
       if (code === 0 && modelsOverflow) {
-        cachedAvailableModels = [];
+        if (statusGeneration === generation) cachedAvailableModels = [];
         return settle(failedAgyStatus({
           installed: true,
           reason: 'noModels',
@@ -970,7 +981,7 @@ export async function checkAgyStatus({
       }
       const models = code === 0 ? collectedModels : [];
       if (models.length > 0) {
-        cachedAvailableModels = models;
+        if (statusGeneration === generation) cachedAvailableModels = models;
         return settle({
           installed: true,
           loggedIn: true,
@@ -981,7 +992,7 @@ export async function checkAgyStatus({
       }
       const summary = firstOutputLine(errorOutput, output) || '출력이 없습니다';
       if (loginHintSummary || LOGIN_HINT_PATTERN.test(`${errorOutput}\n${output}`)) {
-        cachedAvailableModels = [];
+        if (statusGeneration === generation) cachedAvailableModels = [];
         return settle(failedAgyStatus({
           installed: true,
           reason: 'notLoggedIn',

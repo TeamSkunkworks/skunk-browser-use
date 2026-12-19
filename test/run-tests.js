@@ -17606,6 +17606,43 @@ async function testForcedStatusResetKeepsNewQueueAndCache() {
   });
 }
 
+async function testInvalidatedStatusIgnoresStaleInflightProbe() {
+  await withMockAgyStatusProcesses(async (children, flush) => {
+    const initial = getAgyStatus();
+    children[0].finish('initial-model');
+    assert.deepStrictEqual((await initial).availableModels, ['initial-model']);
+    assert.deepStrictEqual(cachedAvailableModels, ['initial-model']);
+
+    const staleNormal = getAgyStatus({ force: true });
+    const staleQueued = getAgyStatus({ force: true });
+    assert.strictEqual(children.length, 2);
+
+    invalidateAgyStatusCache();
+    assert.deepStrictEqual(cachedAvailableModels, []);
+
+    children[1].finish('stale-model');
+    assert.deepStrictEqual((await staleNormal).availableModels, ['stale-model']);
+    await flush();
+    assert.deepStrictEqual(cachedAvailableModels, []);
+    assert.strictEqual(children.length, 3);
+
+    const fresh = getAgyStatus();
+    assert.strictEqual(children.length, 4);
+
+    children[2].finish('stale-queued-model');
+    assert.deepStrictEqual((await staleQueued).availableModels, ['stale-queued-model']);
+    assert.deepStrictEqual(cachedAvailableModels, []);
+
+    children[3].finish('fresh-model');
+    const freshResult = await fresh;
+    assert.strictEqual(freshResult.loggedIn, true);
+    assert.deepStrictEqual(freshResult.availableModels, ['fresh-model']);
+    assert.deepStrictEqual(cachedAvailableModels, ['fresh-model']);
+    assert.strictEqual(await getAgyStatus(), freshResult);
+    assert.strictEqual(children.length, 4);
+  });
+}
+
 async function testBridgeTokenSyncAndMismatch() {
   console.log('\n[TEST] Bridge token sync on mismatch and recovery...');
   const bridge = await startBridge(0);
@@ -26862,6 +26899,7 @@ const TEST_SUITES = [
     testStatusCacheTtlAndStaleRefreshShareForcedQueue,
     testForcedStatusSharesFailureAndRecovers,
     testForcedStatusResetKeepsNewQueueAndCache,
+    testInvalidatedStatusIgnoresStaleInflightProbe,
     testBridgeTokenSyncAndMismatch,
     testGetOrCreateSharedToken,
     testConfigurableBridgePort,
