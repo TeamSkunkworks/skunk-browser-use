@@ -3,16 +3,6 @@ name: CI
 on:
   pull_request:
     branches: [main]
-    paths:
-      - 'bridge/**'
-      - 'extension/**'
-      - 'scripts/**'
-      - 'test/**'
-      - 'eslint.config.js'
-      - 'eslint-suppressions.json'
-      - 'package.json'
-      - 'package-lock.json'
-      - '.github/workflows/ci.yml'
 
 permissions:
   contents: read
@@ -22,7 +12,105 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  changes:
+    runs-on: free-tier-amd-2
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+      docs: ${{ steps.filter.outputs.docs }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Detect changed paths
+        id: filter
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          code=false
+          docs=false
+          merge_base="$(git merge-base "$BASE_SHA" "$HEAD_SHA")"
+          while IFS= read -r -d '' file; do
+            case "$file" in
+              bridge/*|extension/*|scripts/*|test/*|eslint.config.js|eslint-suppressions.json|package.json|package-lock.json|.github/workflows/ci.yml)
+                code=true
+                ;;
+              *)
+                docs=true
+                ;;
+            esac
+          done < <(git -c core.quotepath=false diff --name-only -z --no-renames "$merge_base" "$HEAD_SHA")
+          {
+            echo "code=$code"
+            echo "docs=$docs"
+          } >> "$GITHUB_OUTPUT"
+
+  docs:
+    needs: changes
+    if: needs.changes.outputs.docs == 'true'
+    runs-on: free-tier-amd-2
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      - name: Check markdown links and fences
+        run: node scripts/check-docs.js
+
+      - name: Check docs workflow contracts
+        run: node --test test/test-check-docs.js test/test-workflow-pinning.js test/test-merge-pr.js
+
+  security:
+    runs-on: free-tier-amd-2
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Scan for leaked secrets
+        id: trufflehog
+        continue-on-error: true
+        uses: trufflesecurity/trufflehog@4ef51f69ca6347aaa76a5e64a87eac9c0c909f71 # v3.100.1
+        with:
+          base: ${{ github.event.pull_request.base.sha }}
+          head: ${{ github.event.pull_request.head.sha }}
+          version: 3.100.1
+          extra_args: --results=verified,unknown
+
+      - name: Scan dependencies with OSV-Scanner
+        id: osv-scanner
+        if: ${{ !cancelled() }}
+        uses: google/osv-scanner-action/osv-scanner-action@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1
+        with:
+          scan-args: |-
+            --recursive
+            ./
+
+      - name: Verify security scans
+        if: ${{ !cancelled() }}
+        run: |
+          if [ "${{ steps.trufflehog.outcome }}" != "success" ] || [ "${{ steps.osv-scanner.outcome }}" != "success" ]; then
+            echo "Security scan failed (trufflehog=${{ steps.trufflehog.outcome }}, osv-scanner=${{ steps.osv-scanner.outcome }})" >&2
+            exit 1
+          fi
+
   lint:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: free-tier-amd-2
     timeout-minutes: 10
     steps:
@@ -61,7 +149,8 @@ jobs:
         run: node scripts/check-test-registry.js
 
   test:
-    needs: lint
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: free-tier-amd-2
     timeout-minutes: 60
     strategy:
@@ -155,6 +244,8 @@ jobs:
           if-no-files-found: ignore
 
   test-windows:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: [self-hosted, Windows, X64]
     timeout-minutes: 60
     steps:

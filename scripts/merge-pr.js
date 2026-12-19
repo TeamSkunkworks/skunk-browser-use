@@ -4,7 +4,6 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
 const CI_WORKFLOW = '.github/workflows/ci.yml';
-const DOCS_WORKFLOW = '.github/workflows/docs.yml';
 const REPO_NAME = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const SHA = /^[0-9a-f]{40}$/;
 const BILLING_NOTE = '결제 실패 또는 지출 한도로 작업이 시작되지 않았습니다.';
@@ -277,11 +276,20 @@ export function isClassifiable(file) {
   return file.split('/').every((part) => part.length > 0 && part !== '.' && part !== '..');
 }
 
-function pathLists(yaml, key) {
-  const text = yaml.endsWith('\n') ? yaml : `${yaml}\n`;
-  const re = new RegExp(`^ {4}${key}:\\r?\\n((?: {6}- '[^']+'\\r?\\n)+)`, 'gm');
-  const prefix = "      - '";
-  return [...text.matchAll(re)].map((match) => match[1].trimEnd().split(/\r?\n/).map((line) => line.slice(prefix.length, -1)));
+function codePathPatterns(ciYaml) {
+  const match = ciYaml.match(/^\s*case "\$file" in\r?\n\s*([^\r\n]+)\)\r?\n\s*code=true\b/m);
+  if (!match) throw new Error('changes 작업의 경로 필터를 읽지 못했습니다.');
+  const patterns = match[1].split('|').map((part) => part.trim()).filter(Boolean);
+  if (patterns.length === 0) throw new Error('CI 경로 필터가 비어 있습니다.');
+  return patterns.map((pattern) => (pattern.endsWith('/*') ? `${pattern.slice(0, -1)}**` : pattern));
+}
+
+function jobCondition(lines) {
+  for (const line of lines) {
+    const match = line.match(/^    if:\s*(.*)$/);
+    if (match) return scalar(match[1]);
+  }
+  return null;
 }
 
 function workflowName(yaml) {
@@ -389,24 +397,39 @@ export function jobCheckNames(yaml) {
   return names;
 }
 
-function sameList(left, right) {
-  return left.length === right.length && left.every((item, index) => item === right[index]);
-}
-
-export function workflowContract(ciYaml, docsYaml) {
-  const ciPaths = pathLists(ciYaml, 'paths');
-  const docsIgnores = pathLists(docsYaml, 'paths-ignore');
-  if (ciPaths.length !== 2 || docsIgnores.length !== 2) throw new Error('push와 pull_request의 경로 필터를 둘 다 읽지 못했습니다.');
-  if (!sameList(ciPaths[0], ciPaths[1]) || !sameList(docsIgnores[0], docsIgnores[1]) || !sameList(ciPaths[0], docsIgnores[0])) {
-    throw new Error('CI paths와 Docs paths-ignore가 같지 않습니다.');
-  }
-  if (ciPaths[0].length === 0) throw new Error('CI 경로 필터가 비어 있습니다.');
+export function workflowContract(ciYaml) {
   const ciName = workflowName(ciYaml);
-  const docsName = workflowName(docsYaml);
+  const ciPaths = codePathPatterns(ciYaml);
+  const alwaysChecks = [];
+  const ciChecks = [];
+  const docsChecks = [];
+  const seen = new Set();
+  for (const job of parseJobs(ciYaml)) {
+    const names = expandJob(job);
+    for (const name of names) {
+      if (seen.has(name)) throw new Error('검사 이름이 중복됩니다.');
+      seen.add(name);
+    }
+    const condition = jobCondition(job.lines);
+    const entries = names.map((name) => ({ name, workflow: ciName, workflowPath: CI_WORKFLOW }));
+    if (condition === null) {
+      alwaysChecks.push(...entries);
+    } else if (condition === "needs.changes.outputs.code == 'true'") {
+      ciChecks.push(...entries);
+    } else if (condition === "needs.changes.outputs.docs == 'true'") {
+      docsChecks.push(...entries);
+    } else {
+      throw new Error(`${job.id} 작업의 조건식을 읽지 못했습니다: ${condition}`);
+    }
+  }
+  if (ciChecks.length === 0 || docsChecks.length === 0) {
+    throw new Error('CI와 docs 필수 검사를 모두 읽지 못했습니다.');
+  }
   return {
-    ciPaths: ciPaths[0],
-    ciChecks: jobCheckNames(ciYaml).map((name) => ({ name, workflow: ciName, workflowPath: CI_WORKFLOW })),
-    docsChecks: jobCheckNames(docsYaml).map((name) => ({ name, workflow: docsName, workflowPath: DOCS_WORKFLOW })),
+    ciPaths,
+    alwaysChecks,
+    ciChecks,
+    docsChecks,
   };
 }
 
@@ -440,6 +463,7 @@ export function requiredChecks(files, contract) {
     else docs = true;
   }
   const checks = [];
+  if (Array.isArray(contract.alwaysChecks)) checks.push(...contract.alwaysChecks);
   if (ci) checks.push(...contract.ciChecks);
   if (docs) checks.push(...contract.docsChecks);
   if (checks.length === 0) {
@@ -523,7 +547,6 @@ function trustedWorkflowPath(check) {
     return check.workflowPath;
   }
   if (check && check.workflow === 'CI') return CI_WORKFLOW;
-  if (check && check.workflow === 'Docs') return DOCS_WORKFLOW;
   return '';
 }
 
@@ -866,34 +889,68 @@ function changedCiScripts(gate) {
 }
 
 function gateInputChanges(client, baseSha, headSha) {
-  const ci = [];
-  const docs = [];
+  const inputs = [];
   for (const { filename, markdown, product } of client.gateChanges(baseSha, headSha)) {
     if (product) continue;
     const executionPath = /^(?:\.github|bridge|extension|scripts|test|node_modules)(?:\/|$)/i.test(filename);
     if (markdown && !executionPath) continue;
-    ci.push(filename);
-    if (filename !== CI_WORKFLOW) docs.push(filename);
+    inputs.push(filename);
   }
-  return { ci, docs };
+  return inputs;
 }
 
-function workflowChanged(check, gate, inputs, ciScriptsChanged) {
-  if (check.workflowPath === CI_WORKFLOW) return gate.base.ci !== gate.head.ci || ciScriptsChanged || inputs.ci.length > 0;
-  if (check.workflowPath === DOCS_WORKFLOW) return gate.base.docs !== gate.head.docs || inputs.docs.length > 0;
-  return false;
+function splitWorkflow(yaml) {
+  const normalized = normalizeSource(yaml);
+  const lines = normalized.split('\n');
+  const start = lines.findIndex((line) => line === 'jobs:');
+  if (start === -1) return null;
+  return {
+    header: lines.slice(0, start).join('\n'),
+    jobs: parseJobs(normalized),
+  };
+}
+
+function changedCiCheckNames(baseCi, headCi) {
+  if (baseCi === headCi) return new Set();
+  if (baseCi == null || headCi == null) return null;
+  try {
+    const base = splitWorkflow(baseCi);
+    const head = splitWorkflow(headCi);
+    if (!base || !head || base.header !== head.header) return null;
+    const baseById = new Map(base.jobs.map((job) => [job.id, job]));
+    const headById = new Map(head.jobs.map((job) => [job.id, job]));
+    if (baseById.size !== headById.size) return null;
+    for (const id of baseById.keys()) {
+      if (!headById.has(id)) return null;
+    }
+    const changed = new Set();
+    for (const [id, baseJob] of baseById) {
+      const headJob = headById.get(id);
+      if (baseJob.lines.join('\n') === headJob.lines.join('\n')) continue;
+      if (id === 'changes') return null;
+      for (const name of expandJob(baseJob)) changed.add(name);
+      for (const name of expandJob(headJob)) changed.add(name);
+    }
+    return changed;
+  } catch {
+    return null;
+  }
+}
+
+function workflowChanged(check, gate, inputs, ciScriptsChanged, changedCiNames) {
+  if (check.workflowPath !== CI_WORKFLOW) return false;
+  if (ciScriptsChanged || inputs.some((filename) => filename !== CI_WORKFLOW)) return true;
+  if (gate.base.ci === gate.head.ci) return false;
+  if (!changedCiNames) return true;
+  return changedCiNames.has(check.name);
 }
 
 function gateIntegrityDiff(gate, inputs, ciScripts, number, baseSha, headSha) {
   const diffs = [];
-  const workflowNames = [];
-  if (gate.base.ci !== gate.head.ci) workflowNames.push('ci.yml');
-  if (gate.base.docs !== gate.head.docs) workflowNames.push('docs.yml');
-  if (workflowNames.length > 0) {
-    const listed = workflowNames.length === 2 ? `${workflowNames[0]} 또는 ${workflowNames[1]}` : workflowNames[0];
+  if (gate.base.ci !== gate.head.ci) {
     diffs.push({
       code: 'workflow-changed',
-      message: `${listed}이 base와 다릅니다. 바뀐 워크플로로 필수 검사를 정할 수 없으므로 머지하지 않습니다. ${reviewHint(number, baseSha, headSha)}`,
+      message: `ci.yml이 base와 다릅니다. 바뀐 워크플로로 필수 검사를 정할 수 없으므로 머지하지 않습니다. ${reviewHint(number, baseSha, headSha)}`,
     });
   }
   if (ciScripts.length > 0) {
@@ -902,9 +959,9 @@ function gateIntegrityDiff(gate, inputs, ciScripts, number, baseSha, headSha) {
       message: `CI에서 실행하는 package.json 스크립트가 base와 다릅니다: ${ciScripts.join(', ')}. 해당 CI 결과는 인정하지 않습니다. ${reviewHint(number, baseSha, headSha)}`,
     });
   }
-  if (inputs.ci.length > 0) {
-    const paths = inputs.ci.slice(0, 5);
-    const remaining = inputs.ci.length - paths.length;
+  if (inputs.length > 0) {
+    const paths = inputs.slice(0, 5);
+    const remaining = inputs.length - paths.length;
     const listed = paths.map((filename) => JSON.stringify(filename)).join(', ');
     diffs.push({
       code: 'ci-inputs-changed',
@@ -930,13 +987,11 @@ function loadGateFiles(client, baseSha, headSha, baseScript) {
   return {
     base: {
       ci: client.file(CI_WORKFLOW, baseSha),
-      docs: client.file(DOCS_WORKFLOW, baseSha),
       script: baseScript,
       scripts: packageScripts(client.file(PACKAGE_JSON, baseSha)),
     },
     head: {
       ci: readOptionalFile(client, CI_WORKFLOW, headSha),
-      docs: readOptionalFile(client, DOCS_WORKFLOW, headSha),
       script: readOptionalFile(client, MERGE_SCRIPT, headSha),
       scripts: packageScripts(readOptionalFile(client, PACKAGE_JSON, headSha)),
     },
@@ -979,11 +1034,12 @@ function loadGateDecision(client, options, headSha, baseSha) {
     };
   }
   if (!tokenMatches && diffs.length > 0) return { blockers: diffs, checks: [], waived: [] };
-  const contract = workflowContract(gate.base.ci, gate.base.docs);
+  const contract = workflowContract(gate.base.ci);
   const required = requiredChecks(client.files(options.number), contract);
   if (!required.ok) return { blockers: [{ code: required.code, message: required.message }], checks: [], waived: [] };
   const waive = tokenMatches && diffs.length > 0;
-  const changed = (check) => workflowChanged(check, gate, inputs, ciScripts.length > 0);
+  const changedCiNames = waive ? changedCiCheckNames(gate.base.ci, gate.head.ci) : null;
+  const changed = (check) => workflowChanged(check, gate, inputs, ciScripts.length > 0, changedCiNames);
   const waived = waive ? required.checks.filter(changed) : [];
   const checks = waive ? required.checks.filter((check) => !changed(check)) : required.checks;
   if (checks.length === 0) {
