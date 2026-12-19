@@ -162,7 +162,7 @@ function selectActiveModalNodes(doc, modals, styleOf = styleFor(doc)) {
         const saved = [];
         try {
           const sheet = new Ctor();
-          sheet.replaceSync('dialog:modal { pointer-events: all !important; } dialog:modal::backdrop { pointer-events: all !important; display: block !important; visibility: visible !important; position: fixed !important; inset: 0 !important; }');
+          sheet.replaceSync('dialog:modal { pointer-events: all !important; } dialog:modal::backdrop { pointer-events: all !important; display: block !important; visibility: visible !important; position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important; min-width: 100vw !important; min-height: 100vh !important; max-width: none !important; max-height: none !important; margin: 0 !important; transform: none !important; clip-path: none !important; clip: auto !important; }');
           const roots = new Set([doc]);
           for (const modal of nativeModals) {
             const root = typeof modal.getRootNode === 'function' ? modal.getRootNode() : null;
@@ -211,7 +211,7 @@ export function pageModalHelpersSource() {
   return pageModalHelpers.map((fn) => fn.toString()).join('\n');
 }
 
-export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } = {}) {
+export function composePageText(doc, { limit = Infinity, liveLimit = Infinity, modals: providedModals = null } = {}) {
   const liveQuery = '[role="alert"], [role="status"], [role="alertdialog"], [role="dialog"], [aria-live]:not([aria-live="off"]), dialog[open]';
   const mainQuery = 'main, article, [role="main"]';
   const seen = new Set();
@@ -244,6 +244,8 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } 
     return false;
   }
 
+  const hasProvidedModals = Array.isArray(providedModals);
+
   function locate() {
     if (!styled) {
       let regions = [];
@@ -252,8 +254,10 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } 
       try { regions = Array.from(doc.querySelectorAll(liveQuery)).filter((node) => !isInert(node)); } catch {}
       try { main = doc.querySelector(mainQuery); } catch {}
       if (main && isInert(main)) main = null;
-      try { modals = Array.from(doc.querySelectorAll('dialog, [aria-modal="true"]')).filter(isModalDialog); } catch { modals = regions.filter(isModalDialog); }
-      return { regions, main, modals: selectActiveModals(modals) };
+      if (!hasProvidedModals) {
+        try { modals = Array.from(doc.querySelectorAll('dialog, [aria-modal="true"]')).filter(isModalDialog); } catch { modals = regions.filter(isModalDialog); }
+      }
+      return { regions, main, modals: hasProvidedModals ? providedModals : selectActiveModals(modals) };
     }
     if (!hasShadowRoot(doc.body)) {
       let regions = [];
@@ -262,7 +266,7 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } 
         regions = Array.from(doc.querySelectorAll(liveQuery)).filter(isReachable);
         main = Array.from(doc.querySelectorAll(mainQuery)).find(isReachable) || null;
       } catch {}
-      return { regions, main, modals: activeModalsIn(doc, styleOf) };
+      return { regions, main, modals: hasProvidedModals ? providedModals : activeModalsIn(doc, styleOf) };
     }
     const regions = [];
     const modals = [];
@@ -271,14 +275,14 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } 
       if (node.nodeType !== 1 || isHidden(node)) return;
       const inert = (inertAncestor || isInert(node)) && !isNativeModal(node);
       if (!inert) {
-        if (isModalDialog(node)) modals.push(node);
+        if (!hasProvidedModals && isModalDialog(node)) modals.push(node);
         if (node.matches(liveQuery)) regions.push(node);
         if (!main && node.matches(mainQuery)) main = node;
       }
       for (const child of childrenOf(node)) visit(child, inert);
     }
     try { visit(doc.body); } catch {}
-    return { regions, main, modals: selectActiveModals(modals) };
+    return { regions, main, modals: hasProvidedModals ? providedModals : selectActiveModals(modals) };
   }
 
   function stripPrivateUse(str) {
