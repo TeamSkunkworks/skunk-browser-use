@@ -289,11 +289,12 @@ test('Codex status requires --output-schema on both new and resumed exec help', 
   const execMissing = fakeCli([
     { stderr: 'Logged in using ChatGPT\n' },
     withoutSchema,
+    codexResumeHelp,
   ]);
   const status = await codexBackend.checkStatus({ cli: execMissing });
   assert.equal(status.reason, 'incompatible');
   assert.match(status.error, /--output-schema/);
-  assert.equal(execMissing.calls.length, 2);
+  assert.equal(execMissing.calls.length, 3);
 });
 
 test('Codex and Claude preserve input usage and report confirmed uncached input separately', async () => {
@@ -1279,11 +1280,15 @@ test('Codex and Claude status distinguish authentication, execution errors, and 
 
   const codex = fakeCli([
     { code: 1, stderr: 'Not logged in\n' },
+    codexExecHelp,
+    codexResumeHelp,
     { stderr: 'Logged in using ChatGPT\n' },
     codexExecHelp,
     codexResumeHelp,
     codexCatalogProbe(),
     { code: 1, stderr: 'Error checking login status: keyring unavailable\n' },
+    codexExecHelp,
+    codexResumeHelp,
   ], { AGY_BRIDGE_TOKEN: 'fake-bridge-token' });
   assert.equal((await codexBackend.checkStatus({ cli: codex })).reason, 'notLoggedIn');
   assert.equal((await codexBackend.checkStatus({ cli: codex })).loggedIn, true);
@@ -1297,7 +1302,11 @@ test('Codex and Claude status distinguish authentication, execution errors, and 
     codexResumeHelp,
     { code: 1, events: [{ type: 'turn.failed', error: { message: '401 Unauthorized: Incorrect API key provided' } }] },
     loggedOut,
+    codexExecHelp,
+    codexResumeHelp,
     { stderr: 'Logged in using ChatGPT\n' },
+    codexExecHelp,
+    codexResumeHelp,
     loggedOut,
     codexExecHelp,
     codexResumeHelp,
@@ -1339,4 +1348,97 @@ test('Codex and Claude status distinguish authentication, execution errors, and 
   assert.ok(claude.calls.every(({ options }) => !Object.hasOwn(options.env, 'AGY_BRIDGE_TOKEN')));
   assert.ok(claude.calls.every(({ options }) =>
     !Object.hasOwn(options.env, 'DBUS_SESSION_BUS_ADDRESS') && !Object.hasOwn(options.env, 'XDG_RUNTIME_DIR')));
+});
+
+test('Codex checkStatus runs required checks in parallel within a shared deadline and preserves confirmed login when model catalog is slow or skipped', async (t) => {
+  const cli = fakeCli([]);
+  let now = 1_000;
+  t.mock.method(Date, 'now', () => now);
+
+  const runParallelBudgeted = (durations, responses) => {
+    const calls = [];
+    const run = async (args, opts) => {
+      const idx = calls.length;
+      const startedAt = now;
+      calls.push({ args, timeoutMs: opts.timeoutMs, startedAt, signal: opts.signal });
+      await Promise.resolve();
+      const finishedAt = startedAt + (durations[idx] ?? 0);
+      if (finishedAt > now) now = finishedAt;
+      const response = responses[idx];
+      if (response instanceof Error) throw response;
+      return response;
+    };
+    return { calls, run };
+  };
+
+  const reviewerScenario = runParallelBudgeted(
+    [9_000, 3_000, 2_000, 4_000 + 2_000],
+    [
+      { code: 0, stdout: '', stderr: 'Logged in using ChatGPT\n' },
+      { code: 0, stdout: codexExecHelp.stdout, stderr: '' },
+      { code: 0, stdout: codexResumeHelp.stdout, stderr: '' },
+      Object.assign(new Error('CLI response timed out'), { code: 'timeout' }),
+    ],
+  );
+  assert.deepEqual(await codexBackend.checkStatus({ cli, run: reviewerScenario.run }), {
+    installed: true,
+    loggedIn: true,
+    availableModels: [],
+    modelCatalogReason: 'unavailable',
+  });
+  assert.deepEqual(reviewerScenario.calls.map(({ timeoutMs }) => timeoutMs), [10_000, 5_000, 5_000, 4_000]);
+  assert.deepEqual(reviewerScenario.calls.slice(0, 3).map(({ startedAt }) => startedAt), [1_000, 1_000, 1_000]);
+  assert.equal(now - 1_000, 15_000);
+
+  now = 1_000;
+  const maxRequiredLimits = runParallelBudgeted(
+    [10_000, 5_000, 5_000, 2_000],
+    [
+      { code: 0, stdout: '', stderr: 'Logged in using ChatGPT\n' },
+      { code: 0, stdout: codexExecHelp.stdout, stderr: '' },
+      { code: 0, stdout: codexResumeHelp.stdout, stderr: '' },
+      { code: 1, stdout: '', stderr: '' },
+    ],
+  );
+  assert.deepEqual(await codexBackend.checkStatus({ cli, run: maxRequiredLimits.run }), {
+    installed: true,
+    loggedIn: true,
+    availableModels: [],
+    modelCatalogReason: 'unavailable',
+  });
+  assert.deepEqual(maxRequiredLimits.calls.map(({ timeoutMs }) => timeoutMs), [10_000, 5_000, 5_000, 3_000]);
+  assert.equal(now - 1_000, 12_000);
+
+  now = 1_000;
+  const exhaustedBeforeCatalog = runParallelBudgeted(
+    [10_000, 4_000, 2_000],
+    [
+      { code: 0, stdout: '', stderr: 'Logged in using ChatGPT\n' },
+      { code: 0, stdout: codexExecHelp.stdout, stderr: '' },
+      { code: 0, stdout: codexResumeHelp.stdout, stderr: '' },
+    ],
+  );
+  assert.deepEqual(await codexBackend.checkStatus({ cli, run: exhaustedBeforeCatalog.run, timeoutMs: 12_000 }), {
+    installed: true,
+    loggedIn: true,
+    availableModels: [],
+    modelCatalogReason: 'unavailable',
+  });
+  assert.equal(exhaustedBeforeCatalog.calls.length, 3);
+
+  now = 1_000;
+  const loginTimedOut = runParallelBudgeted(
+    [10_000, 5_000, 5_000],
+    [
+      Object.assign(new Error('CLI response timed out'), { code: 'timeout' }),
+      { code: 0, stdout: codexExecHelp.stdout, stderr: '' },
+      { code: 0, stdout: codexResumeHelp.stdout, stderr: '' },
+    ],
+  );
+  const timedOut = await codexBackend.checkStatus({ cli, run: loginTimedOut.run });
+  assert.equal(timedOut.installed, true);
+  assert.equal(timedOut.loggedIn, false);
+  assert.equal(timedOut.reason, 'timeout');
+  assert.equal(loginTimedOut.calls[1].signal.aborted, true);
+  assert.equal(loginTimedOut.calls[2].signal.aborted, true);
 });

@@ -3,11 +3,16 @@ import path from 'node:path';
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { strictActionSchemaFor, strictPlanSchema } from './agy-client.js';
 import { createAgentProcessScope, PAUSE_ABORT_REASON, runAgentProcess } from './agent-process.js';
+import { CLI_GROUP_STOP_TIMEOUT_MS } from './cli-process-group.js';
 import { createReasoningBuffer } from './cli-output-limits.js';
 
 const AUTH_FAILURE = /\b(?:not logged in|authentication (?:failed|required)|unauthorized|invalid api key|incorrect api key|missing api key|401\s+unauthorized)\b/i;
 const MISSING_THREAD = /no (?:saved )?(?:session|thread) found|(?:session|thread|rollout path) not found/i;
 const THREAD_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const STATUS_TIMEOUT_MS = 15_000;
+const STATUS_LOGIN_TIMEOUT_MS = 10_000;
+const STATUS_HELP_TIMEOUT_MS = 5_000;
+const STATUS_CATALOG_TIMEOUT_MS = 5_000;
 const AUTH_STORES = new Set(['file', 'keyring', 'auto', 'ephemeral']);
 const DISABLED_FEATURES = [
   'shell_tool', 'unified_exec', 'shell_snapshot', 'apps', 'plugins', 'hooks', 'view_image',
@@ -159,9 +164,22 @@ function addCatalogPage(models, data) {
   return true;
 }
 
-async function readModelCatalog(cli, apiKey, authStore, { signal, run } = {}) {
+function remainingTimeoutMs(deadlineAt, maxMs) {
+  const remaining = deadlineAt - Date.now();
+  return remaining <= 0 ? 0 : Math.min(maxMs, remaining);
+}
+
+function statusTimeoutError() {
+  return Object.assign(new Error('CLI response timed out'), { code: 'timeout' });
+}
+
+async function readModelCatalog(cli, apiKey, authStore, { signal, run, deadlineAt } = {}) {
   const fallback = (modelCatalogReason) => ({ availableModels: [], modelCatalogReason });
   if (apiKey) return fallback('configuration');
+  const timeoutMs = deadlineAt === undefined
+    ? STATUS_CATALOG_TIMEOUT_MS
+    : remainingTimeoutMs(deadlineAt, STATUS_CATALOG_TIMEOUT_MS);
+  if (timeoutMs <= 0) return fallback('unavailable');
 
   const probeCli = {
     env: cli.env,
@@ -184,7 +202,7 @@ async function readModelCatalog(cli, apiKey, authStore, { signal, run } = {}) {
       '-c', 'features.login_shell_package_path=false', '-c', 'features.mcp_lazy_stdio_startup=true',
       '-c', 'features.code_mode=false', '-c', 'features.code_mode_host=false',
     ], {
-      cli: probeCli, cwd: os.tmpdir(), keepStdinOpen: true, signal, timeoutMs: 5_000,
+      cli: probeCli, cwd: os.tmpdir(), keepStdinOpen: true, signal, timeoutMs,
       input: rpcLine({
         id: 0, method: 'initialize', params: { clientInfo: { name: 'agy_browser_use', version: '1.0.0' } },
       }),
@@ -238,41 +256,76 @@ async function readModelCatalog(cli, apiKey, authStore, { signal, run } = {}) {
   return fallback('unavailable');
 }
 
-async function checkStatus({ cli, signal, run }) {
+async function checkStatus({ cli, signal, run, timeoutMs = STATUS_TIMEOUT_MS }) {
   if (!cli) {
     return { installed: false, loggedIn: false, reason: 'notInstalled', error: 'Install Codex CLI or set CODEX_PATH.' };
   }
+  const deadlineAt = Date.now() + Math.max(0, timeoutMs - CLI_GROUP_STOP_TIMEOUT_MS);
   const exec = run || ((args, opts) => runAgentProcess(cli, args, { ...opts, backend: 'codex' }));
+  const probeController = new AbortController();
+  const probeSignal = signal ? AbortSignal.any([signal, probeController.signal]) : probeController.signal;
+  const runStep = (args, maxMs) => {
+    const stepTimeoutMs = remainingTimeoutMs(deadlineAt, maxMs);
+    if (stepTimeoutMs <= 0) return Promise.reject(statusTimeoutError());
+    return exec(args, { signal: probeSignal, timeoutMs: stepTimeoutMs });
+  };
+  const toOutcome = (promise) => promise.then(
+    (value) => ({ status: 'fulfilled', value }),
+    (reason) => ({ status: 'rejected', reason }),
+  );
+  let helpPromise;
+  let resumeHelpPromise;
+  const stopHelp = async () => {
+    probeController.abort();
+    await Promise.all([helpPromise, resumeHelpPromise].filter(Boolean));
+  };
   try {
     const authStore = resolveAuthStore(cli);
     const authStoreOverride = `cli_auth_credentials_store=${JSON.stringify(authStore)}`;
-    const { code, stdout, stderr } = await exec(['-c', authStoreOverride, 'login', 'status'], { signal, timeoutMs: 10_000 });
+    const loginPromise = toOutcome(runStep(['-c', authStoreOverride, 'login', 'status'], STATUS_LOGIN_TIMEOUT_MS));
+    helpPromise = toOutcome(runStep(['exec', '--help'], STATUS_HELP_TIMEOUT_MS));
+    resumeHelpPromise = toOutcome(runStep(['exec', 'resume', '--help'], STATUS_HELP_TIMEOUT_MS));
+    const loginOutcome = await loginPromise;
+    if (loginOutcome.status === 'rejected') {
+      await stopHelp();
+      throw loginOutcome.reason;
+    }
+    const { code, stdout, stderr } = loginOutcome.value;
     const apiKey = cli.env?.CODEX_API_KEY?.trim();
     if (apiKey && rejectedApiKeys.get(cli.path) === apiKey) {
+      await stopHelp();
       return { installed: true, loggedIn: false, reason: 'notLoggedIn', error: 'Codex rejected CODEX_API_KEY. Replace or unset it.' };
     }
     const status = `${stdout}\n${stderr}`;
     if (code === 0 || (code === 1 && apiKey && /not logged in/i.test(status))) {
-      const hasFlag = (stdout, flag) => new RegExp(`^\\s+--${flag}(?=\\s|$)`, 'm').test(stdout);
+      const hasFlag = (helpStdout, flag) => new RegExp(`^\\s+--${flag}(?=\\s|$)`, 'm').test(helpStdout);
       const incompatible = {
         installed: true, loggedIn: false, reason: 'incompatible',
         error: 'Update Codex CLI to a version with --ignore-user-config, --ignore-rules, and --output-schema.',
       };
-      const help = await exec(['exec', '--help'], { signal, timeoutMs: 5_000 });
-      if (help.code !== 0 || !['ignore-user-config', 'ignore-rules', 'output-schema'].every((flag) => hasFlag(help.stdout, flag))) {
+      const helpOutcome = await helpPromise;
+      if (helpOutcome.status === 'rejected') {
+        await stopHelp();
+        throw helpOutcome.reason;
+      }
+      if (helpOutcome.value.code !== 0 || !['ignore-user-config', 'ignore-rules', 'output-schema'].every((flag) => hasFlag(helpOutcome.value.stdout, flag))) {
+        await stopHelp();
         return incompatible;
       }
-      const resumeHelp = await exec(['exec', 'resume', '--help'], { signal, timeoutMs: 5_000 });
-      if (resumeHelp.code !== 0 || !hasFlag(resumeHelp.stdout, 'output-schema')) {
+      const resumeHelpOutcome = await resumeHelpPromise;
+      if (resumeHelpOutcome.status === 'rejected') throw resumeHelpOutcome.reason;
+      if (resumeHelpOutcome.value.code !== 0 || !hasFlag(resumeHelpOutcome.value.stdout, 'output-schema')) {
         return incompatible;
       }
-      return { installed: true, loggedIn: true, ...(await readModelCatalog(cli, apiKey, authStore, { signal, run })) };
+      return { installed: true, loggedIn: true, ...(await readModelCatalog(cli, apiKey, authStore, { signal, run, deadlineAt })) };
     }
+    await stopHelp();
     if (AUTH_FAILURE.test(status)) {
       return { installed: true, loggedIn: false, reason: 'notLoggedIn', error: 'Run codex login or set CODEX_API_KEY.' };
     }
     return { installed: true, loggedIn: false, reason: 'exited', error: 'Codex login status could not be determined.' };
   } catch (err) {
+    await stopHelp();
     const missing = err.code === 'ENOENT';
     return {
       installed: !missing,
