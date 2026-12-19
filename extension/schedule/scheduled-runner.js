@@ -74,7 +74,10 @@ export async function runDueScheduleItems(dueList, {
   dispatchItem,
   inflightWatches,
   onDispatchError = (item, err) => {
-    console.warn(`[ScheduledDispatcher] Failed to dispatch scheduled run (${item?.id}):`, err?.message || err);
+    console.warn(
+      `[ScheduledDispatcher] Failed to dispatch scheduled run (${item?.id}, occurrenceTimestamp=${item?.occurrenceTimestamp}):`,
+      err?.message || err,
+    );
   },
 }) {
   const started = [];

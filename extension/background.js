@@ -673,7 +673,10 @@ async function checkSchedules() {
       }),
       dispatchItem: dispatchDueSchedule,
       onDispatchError: (item, err) => {
-        console.warn(`[Background] Schedule dispatch error (${item?.id}):`, err?.message || err);
+        console.warn(
+          `[Background] Schedule dispatch error (${item?.id}, occurrenceTimestamp=${item?.occurrenceTimestamp}):`,
+          err?.message || err,
+        );
       },
     });
   } catch (err) {
