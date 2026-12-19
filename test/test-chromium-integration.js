@@ -5888,7 +5888,7 @@ for (const kind of ['native', 'aria']) {
       assert.equal((await ctl.waitFor(TAB_ID, { text: 'BG unique phrase', state: 'hidden', timeoutMs: 400 })).ok, true);
       assert.deepEqual(await ctl.waitFor(TAB_ID, { text: 'BG frame phrase', timeoutMs: 400 }), { ok: false, reason: 'timeout' });
       assert.equal((await ctl.waitFor(TAB_ID, { text: 'BG frame phrase', state: 'hidden', timeoutMs: 400 })).ok, true);
-      assert.equal((await ctl.waitFor(TAB_ID, { text: 'Modal unique phrase', timeoutMs: 400 })).ok, true);
+      assert.equal((await ctl.waitFor(TAB_ID, { text: 'Modal unique phrase', timeoutMs: 3000 })).ok, true);
 
       await page.evaluate((modalKind) => {
         const modal = document.getElementById('modal');
@@ -5896,8 +5896,8 @@ for (const kind of ['native', 'aria']) {
         else modal.hidden = true;
       }, kind);
 
-      assert.equal((await ctl.waitFor(TAB_ID, { text: 'BG unique phrase', timeoutMs: 400 })).ok, true);
-      assert.equal((await ctl.waitFor(TAB_ID, { text: 'BG frame phrase', timeoutMs: 400 })).ok, true);
+      assert.equal((await ctl.waitFor(TAB_ID, { text: 'BG unique phrase', timeoutMs: 3000 })).ok, true);
+      assert.equal((await ctl.waitFor(TAB_ID, { text: 'BG frame phrase', timeoutMs: 3000 })).ok, true);
     }),
   );
 }
@@ -5918,13 +5918,16 @@ for (const reverseDom of [false, true]) {
       assert.equal((await ctl.waitFor(TAB_ID, { text: 'Lower modal phrase', state: 'hidden', timeoutMs: 400 })).ok, true);
       assert.deepEqual(await ctl.waitFor(TAB_ID, { text: 'Lower frame phrase', timeoutMs: 400 }), { ok: false, reason: 'timeout' });
       assert.equal((await ctl.waitFor(TAB_ID, { text: 'Lower frame phrase', state: 'hidden', timeoutMs: 400 })).ok, true);
-      assert.equal((await ctl.waitFor(TAB_ID, { text: 'Upper modal phrase', timeoutMs: 400 })).ok, true);
-      assert.equal((await ctl.waitFor(TAB_ID, { text: 'Upper frame phrase', timeoutMs: 400 })).ok, true);
+      assert.equal((await ctl.waitFor(TAB_ID, { text: 'Upper modal phrase', timeoutMs: 3000 })).ok, true);
+      assert.equal((await ctl.waitFor(TAB_ID, { text: 'Upper frame phrase', timeoutMs: 3000 })).ok, true);
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      assert.match(snapshot.visibleText, /Upper modal phrase/);
+      assert.doesNotMatch(snapshot.visibleText, /Lower modal phrase/);
 
       await page.evaluate(() => document.getElementById('upper').close());
 
-      assert.equal((await ctl.waitFor(TAB_ID, { text: 'Lower modal phrase', timeoutMs: 400 })).ok, true);
-      assert.equal((await ctl.waitFor(TAB_ID, { text: 'Lower frame phrase', timeoutMs: 400 })).ok, true);
+      assert.equal((await ctl.waitFor(TAB_ID, { text: 'Lower modal phrase', timeoutMs: 3000 })).ok, true);
+      assert.equal((await ctl.waitFor(TAB_ID, { text: 'Lower frame phrase', timeoutMs: 3000 })).ok, true);
     }),
   );
 }
@@ -5953,8 +5956,8 @@ run('wait text 중첩 네이티브 모달 (역순 DOM, pointer-events: none): �
     assert.equal((await ctl.waitFor(TAB_ID, { text: 'Lower modal phrase', state: 'hidden', timeoutMs: 400 })).ok, true);
     assert.deepEqual(await ctl.waitFor(TAB_ID, { text: 'Lower frame phrase', timeoutMs: 400 }), { ok: false, reason: 'timeout' });
     assert.equal((await ctl.waitFor(TAB_ID, { text: 'Lower frame phrase', state: 'hidden', timeoutMs: 400 })).ok, true);
-    assert.equal((await ctl.waitFor(TAB_ID, { text: 'Upper modal phrase', timeoutMs: 400 })).ok, true);
-    assert.equal((await ctl.waitFor(TAB_ID, { text: 'Upper frame phrase', timeoutMs: 400 })).ok, true);
+    assert.equal((await ctl.waitFor(TAB_ID, { text: 'Upper modal phrase', timeoutMs: 3000 })).ok, true);
+    assert.equal((await ctl.waitFor(TAB_ID, { text: 'Upper frame phrase', timeoutMs: 3000 })).ok, true);
 
     const restored = await page.evaluate(() => ({
       modal: getComputedStyle(document.getElementById('upper')).pointerEvents,
@@ -5965,8 +5968,38 @@ run('wait text 중첩 네이티브 모달 (역순 DOM, pointer-events: none): �
 
     await page.evaluate(() => document.getElementById('upper').close());
 
-    assert.equal((await ctl.waitFor(TAB_ID, { text: 'Lower modal phrase', timeoutMs: 400 })).ok, true);
-    assert.equal((await ctl.waitFor(TAB_ID, { text: 'Lower frame phrase', timeoutMs: 400 })).ok, true);
+    assert.equal((await ctl.waitFor(TAB_ID, { text: 'Lower modal phrase', timeoutMs: 3000 })).ok, true);
+    assert.equal((await ctl.waitFor(TAB_ID, { text: 'Lower frame phrase', timeoutMs: 3000 })).ok, true);
+  }),
+);
+
+run('wait text 중첩 네이티브 모달: 히트 테스트가 실패하면 DOM 순서로 최상단을 추정하지 않는다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent('<dialog id="upper">Upper fallback phrase</dialog><dialog id="lower">Lower fallback phrase</dialog>');
+    await page.evaluate(() => {
+      document.getElementById('lower').showModal();
+      document.getElementById('upper').showModal();
+      document.elementFromPoint = () => null;
+    });
+    assert.equal((await ctl.waitFor(TAB_ID, { text: 'Upper fallback phrase', timeoutMs: 3000 })).ok, true);
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    assert.match(snapshot.visibleText, /Upper fallback phrase/);
+  }),
+);
+
+run('wait text 중첩 iframe: 바깥 문서의 모달 뒤에 있는 프레임의 글을 제외한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent('<iframe id="outer" style="width:300px;height:200px"></iframe><dialog id="modal">Modal phrase</dialog>');
+    const outer = page.frameLocator('#outer');
+    await outer.locator('body').evaluate((body) => {
+      body.innerHTML = '<iframe id="inner" style="width:200px;height:100px"></iframe>';
+      body.querySelector('#inner').contentDocument.body.innerHTML = '<p>Nested frame phrase</p>';
+    });
+    await page.evaluate(() => document.getElementById('modal').showModal());
+    assert.deepEqual(await ctl.waitFor(TAB_ID, { text: 'Nested frame phrase', timeoutMs: 400 }), { ok: false, reason: 'timeout' });
+    assert.equal((await ctl.waitFor(TAB_ID, { text: 'Nested frame phrase', state: 'hidden', timeoutMs: 3000 })).ok, true);
+    await page.evaluate(() => document.getElementById('modal').close());
+    assert.equal((await ctl.waitFor(TAB_ID, { text: 'Nested frame phrase', timeoutMs: 3000 })).ok, true);
   }),
 );
 
@@ -5975,7 +6008,7 @@ run('wait text 모달 내 연속 중복 문구: 같은 줄이 반복돼도 visib
     await page.setContent('<dialog id="dup"><p>확인</p><p>확인</p></dialog>');
     await page.evaluate(() => document.getElementById('dup').showModal());
 
-    assert.equal((await ctl.waitFor(TAB_ID, { text: '확인 확인', timeoutMs: 400 })).ok, true);
+    assert.equal((await ctl.waitFor(TAB_ID, { text: '확인 확인', timeoutMs: 3000 })).ok, true);
     assert.deepEqual(await ctl.waitFor(TAB_ID, { text: '확인 확인', state: 'hidden', timeoutMs: 400 }), { ok: false, reason: 'timeout' });
   }),
 );

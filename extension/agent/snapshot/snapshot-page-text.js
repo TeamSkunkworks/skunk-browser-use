@@ -111,7 +111,7 @@ function selectActiveModalNodes(doc, modals, styleOf = styleFor(doc)) {
   const nativeModals = modals.filter(nativeModalNode);
   if (nativeModals.length) {
     if (nativeModals.length === 1 || typeof doc?.elementFromPoint !== 'function') {
-      return [nativeModals[nativeModals.length - 1]];
+      return nativeModals;
     }
     const nativeSet = new Set(nativeModals);
     const modalAt = (x, y) => {
@@ -185,7 +185,7 @@ function selectActiveModalNodes(doc, modals, styleOf = styleFor(doc)) {
     }
     const hitModal = probeTopModal();
     if (hitModal) return [hitModal];
-    return [nativeModals[nativeModals.length - 1]];
+    return nativeModals;
   }
   return modals.some((modal) => backdropModalNode(doc, modal, styleOf)) ? modals : [];
 }
