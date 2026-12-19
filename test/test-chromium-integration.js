@@ -5902,6 +5902,33 @@ for (const kind of ['native', 'aria']) {
   );
 }
 
+for (const reverseDom of [false, true]) {
+  run(`wait text 중첩 네이티브 모달${reverseDom ? ' (역순 DOM)' : ''}: 최상단 모달의 본문·iframe만 표시로 판정하고 위 모달을 닫으면 아래 모달이 복원된다`, () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setViewportSize({ width: 800, height: 600 });
+      const lower = `<dialog id="lower"><p>Lower modal phrase</p><iframe srcdoc="<p>Lower frame phrase</p>" style="width:200px;height:100px"></iframe></dialog>`;
+      const upper = `<dialog id="upper"><p>Upper modal phrase</p><iframe srcdoc="<p>Upper frame phrase</p>" style="width:200px;height:100px"></iframe></dialog>`;
+      await page.setContent(reverseDom ? `${upper}${lower}` : `${lower}${upper}`);
+      await page.evaluate(() => {
+        document.getElementById('lower').showModal();
+        document.getElementById('upper').showModal();
+      });
+
+      assert.deepEqual(await ctl.waitFor(TAB_ID, { text: 'Lower modal phrase', timeoutMs: 400 }), { ok: false, reason: 'timeout' });
+      assert.equal((await ctl.waitFor(TAB_ID, { text: 'Lower modal phrase', state: 'hidden', timeoutMs: 400 })).ok, true);
+      assert.deepEqual(await ctl.waitFor(TAB_ID, { text: 'Lower frame phrase', timeoutMs: 400 }), { ok: false, reason: 'timeout' });
+      assert.equal((await ctl.waitFor(TAB_ID, { text: 'Lower frame phrase', state: 'hidden', timeoutMs: 400 })).ok, true);
+      assert.equal((await ctl.waitFor(TAB_ID, { text: 'Upper modal phrase', timeoutMs: 400 })).ok, true);
+      assert.equal((await ctl.waitFor(TAB_ID, { text: 'Upper frame phrase', timeoutMs: 400 })).ok, true);
+
+      await page.evaluate(() => document.getElementById('upper').close());
+
+      assert.equal((await ctl.waitFor(TAB_ID, { text: 'Lower modal phrase', timeoutMs: 400 })).ok, true);
+      assert.equal((await ctl.waitFor(TAB_ID, { text: 'Lower frame phrase', timeoutMs: 400 })).ok, true);
+    }),
+  );
+}
+
 run('wait text: 기다리는 도중 문서가 이동해도 새 문서의 글을 기다려 성공한다', () =>
   withController('/iframe-cross-host', async ({ ctl, page }) => {
     const pending = ctl.waitFor(TAB_ID, { text: 'Order complete', timeoutMs: 5000 });

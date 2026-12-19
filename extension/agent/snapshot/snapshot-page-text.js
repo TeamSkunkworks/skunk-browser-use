@@ -109,7 +109,43 @@ function backdropModalNode(doc, node, styleOf = styleFor(doc)) {
 
 function selectActiveModalNodes(doc, modals, styleOf = styleFor(doc)) {
   const nativeModals = modals.filter(nativeModalNode);
-  if (nativeModals.length) return nativeModals;
+  if (nativeModals.length) {
+    if (nativeModals.length === 1 || typeof doc?.elementFromPoint !== 'function') {
+      return [nativeModals[nativeModals.length - 1]];
+    }
+    const nativeSet = new Set(nativeModals);
+    const modalAt = (x, y) => {
+      let hit = doc.elementFromPoint(x, y);
+      let inner = hit?.shadowRoot?.elementFromPoint?.(x, y);
+      while (inner && inner !== hit) {
+        hit = inner;
+        inner = hit.shadowRoot?.elementFromPoint?.(x, y);
+      }
+      for (let cur = hit; cur; cur = parentNodeOf(cur)) {
+        if (nativeSet.has(cur)) return cur;
+      }
+      return null;
+    };
+    const view = doc.defaultView;
+    const width = doc.documentElement?.clientWidth ?? view?.visualViewport?.width ?? view?.innerWidth ?? 0;
+    const height = doc.documentElement?.clientHeight ?? view?.visualViewport?.height ?? view?.innerHeight ?? 0;
+    for (const modal of nativeModals) {
+      if (typeof modal.getBoundingClientRect !== 'function') continue;
+      const rect = modal.getBoundingClientRect();
+      if (!(rect.width > 0 && rect.height > 0)) continue;
+      const x = width > 0 ? Math.min(Math.max(rect.left + rect.width / 2, 0), width - 1) : rect.left + rect.width / 2;
+      const y = height > 0 ? Math.min(Math.max(rect.top + rect.height / 2, 0), height - 1) : rect.top + rect.height / 2;
+      const hitModal = modalAt(x, y);
+      if (hitModal && hitModal !== modal) return [hitModal];
+    }
+    if (width > 0 && height > 0) {
+      for (const [x, y] of [[0, 0], [width - 1, height - 1], [width / 2, height / 2]]) {
+        const hitModal = modalAt(x, y);
+        if (hitModal) return [hitModal];
+      }
+    }
+    return [nativeModals[nativeModals.length - 1]];
+  }
   return modals.some((modal) => backdropModalNode(doc, modal, styleOf)) ? modals : [];
 }
 
