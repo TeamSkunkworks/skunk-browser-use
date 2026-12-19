@@ -77,8 +77,23 @@ export function findUploadAcceptMismatch(files, accept) {
   return '';
 }
 
-function isWindowsPath(p) {
-  return /^[a-zA-Z]:[\\/]/.test(p) || p.startsWith('\\\\');
+function isWindowsRuntime() {
+  const nav = globalThis.navigator;
+  if (nav) {
+    const platform = String(nav.userAgentData?.platform || nav.platform || '');
+    if (platform) return /^win/i.test(platform);
+    const ua = String(nav.userAgent || '');
+    if (ua && !ua.startsWith('Node.js/')) return /windows/i.test(ua);
+  }
+  const proc = globalThis.process;
+  if (proc?.platform) return proc.platform === 'win32';
+  return false;
+}
+
+function isWindowsPath(p, { windowsRuntime = isWindowsRuntime() } = {}) {
+  return /^[a-zA-Z]:[\\/]/.test(p)
+    || p.startsWith('\\\\')
+    || (windowsRuntime && p.startsWith('//'));
 }
 
 function normalizePathForCheck(p, windows = isWindowsPath(String(p || '').trim())) {
@@ -118,9 +133,9 @@ function contextMentionsPath(normContext, normFile) {
   return false;
 }
 
-export function isUploadPathAllowed(filePath, { allowedContext = '' } = {}) {
+export function isUploadPathAllowed(filePath, { allowedContext = '', windowsRuntime } = {}) {
   const rawFile = normalizeUploadPath(filePath);
-  const windows = isWindowsPath(rawFile);
+  const windows = isWindowsPath(rawFile, windowsRuntime === undefined ? undefined : { windowsRuntime });
   const normFile = normalizePathForCheck(rawFile, windows);
   if (!normFile) return false;
   if (allowedContext) {

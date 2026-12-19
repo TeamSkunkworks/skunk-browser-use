@@ -17854,6 +17854,12 @@ async function testUploadPathRestrictionAndUntrustedObservationBoundary() {
   assert.strictEqual(isUploadPathAllowed('\\\\server\\share\\file.txt', { allowedContext: 'Upload //server/share/file.txt' }), true);
   assert.strictEqual(isUploadPathAllowed('\\\\server/share\\file.txt', { allowedContext: 'Upload //server/share/file.txt' }), true);
   assert.strictEqual(isUploadPathAllowed('\\\\server/share\\file.txt', { allowedContext: 'Upload \\\\server\\share\\file.txt' }), true);
+  assert.strictEqual(isUploadPathAllowed('//server/share/file.txt', { allowedContext: 'Upload \\\\server\\share\\file.txt', windowsRuntime: true }), true);
+  assert.strictEqual(isUploadPathAllowed('//server/share/file.txt', { allowedContext: 'Upload //server\\share\\file.txt', windowsRuntime: true }), true);
+  assert.strictEqual(isUploadPathAllowed('//server/a\\b', { allowedContext: 'Upload //server/a/b', windowsRuntime: true }), true);
+  assert.strictEqual(isUploadPathAllowed('//server/share/file.txt', { allowedContext: 'Upload \\\\server\\share\\file.txt', windowsRuntime: false }), false);
+  assert.strictEqual(isUploadPathAllowed('//server/share/file.txt', { allowedContext: 'Upload //server\\share\\file.txt', windowsRuntime: false }), false);
+  assert.strictEqual(isUploadPathAllowed('//server/a\\b', { allowedContext: 'Upload //server/a/b', windowsRuntime: false }), false);
 
   const cdpCaseCommands = [];
   const cdpCase = new CdpController();
