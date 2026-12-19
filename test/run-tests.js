@@ -17411,6 +17411,65 @@ async function testBridgeHostAndStatusGuard() {
   console.log('OK Bridge Host validation, /status auth and status cache verified.');
 }
 
+async function testBridgeInvalidHttpUrl() {
+  console.log('\n[TEST] Bridge HTTP handler rejects unparseable URL with 400 without dropping WS...');
+  const bridge = await startBridge(0);
+  const { port } = bridge;
+  const request = (pathname) => new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, path: pathname, headers: { host: `127.0.0.1:${port}` } }, (res) => {
+      let body = '';
+      res.on('data', (d) => { body += d; });
+      res.on('end', () => resolve({ status: res.statusCode, body }));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/`, wsAuth(bridge.token));
+  const waitForPong = () => new Promise((resolve, reject) => {
+    const onMessage = (raw) => {
+      const msg = JSON.parse(raw.toString());
+      if (msg.type === 'pong') {
+        cleanup();
+        resolve(msg);
+      }
+    };
+    const onError = (err) => { cleanup(); reject(err); };
+    const onClose = () => { cleanup(); reject(new Error('WebSocket closed unexpectedly')); };
+    const cleanup = () => {
+      ws.off('message', onMessage);
+      ws.off('error', onError);
+      ws.off('close', onClose);
+    };
+    ws.on('message', onMessage);
+    ws.on('error', onError);
+    ws.on('close', onClose);
+    ws.send(JSON.stringify({ type: 'ping' }));
+  });
+  try {
+    await new Promise((resolve, reject) => {
+      ws.once('open', resolve);
+      ws.once('error', reject);
+    });
+    await waitForPong();
+
+    const badReq = await request('//127.0.0.1:bad');
+    assert.strictEqual(badReq.status, 400);
+
+    const badBracketReq = await request('http://[invalid');
+    assert.strictEqual(badBracketReq.status, 400);
+
+    await waitForPong();
+
+    const health = await request('/health');
+    assert.strictEqual(health.status, 200);
+    assert.strictEqual(JSON.parse(health.body).status, 'ok');
+  } finally {
+    ws.close();
+    bridge.server.close();
+  }
+  console.log('OK Bridge returns 400 for unparseable HTTP URLs while keeping WS and subsequent requests healthy.');
+}
+
 async function withMockAgyStatusProcesses(run) {
   const children = [];
   const spawnMock = mock.method(childProcess, 'spawn', () => {
@@ -26903,6 +26962,7 @@ const TEST_SUITES = [
     testScheduledRunOnlyExecutedOnceWithMultiplePanels,
     testScheduledRunLockPreventsConcurrentExecution,
     testBridgeHostAndStatusGuard,
+    testBridgeInvalidHttpUrl,
     testForcedStatusWaitsForInflightCheck,
     testForcedStatusBypassesCacheAndRunningForcedCheck,
     testStatusCacheTtlAndStaleRefreshShareForcedQueue,
