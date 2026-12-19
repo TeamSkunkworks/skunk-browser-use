@@ -445,7 +445,7 @@ test('buildReplayScript emits an action scaffold with input parameters and no au
 });
 
 test('buildReplayScript rejects missing inputs before page actions and uses caller values', async () => {
-  const script = buildReplayScript(await record(true, 'never-store-secret'));
+  const script = buildReplayScript(await record('text', 'never-store-secret'));
   const { replayActions } = await import(`data:text/javascript;base64,${Buffer.from(script).toString('base64')}`);
   const calls = [];
   const page = {
@@ -463,7 +463,7 @@ test('buildReplayScript rejects missing inputs before page actions and uses call
   await replayActions(page, { input_1: 'manual-value' });
   assert.deepEqual(calls, [
     ['goto', 'https://example.com/task'],
-    ['fill', 'textbox', 'Password', 'manual-value'],
+    ['fill', 'textbox', 'Query', 'manual-value'],
   ]);
   assert.equal(script.includes('never-store-secret'), false);
   assert.equal(script.includes('manual-value'), false);
@@ -1307,4 +1307,45 @@ test('buildReplayScript replaces line separators in the stopped step header so t
   assert.match(header, /Replay step 1에서 멈춥니다\(role: but ton, name: 상세 보기\)\. 이후 단계는 포함되지 않았습니다\./);
   const { replayActions } = await import(`data:text/javascript;base64,${Buffer.from(script).toString('base64')}`);
   assert.equal(typeof replayActions, 'function');
+});
+
+test('cross-origin frame session elements are excluded from replay identity, capture, and resolution', () => {
+  const frameElement = { ref: 10, tag: 'button', role: 'button', text: 'Pay', sessionId: 'oopif-session-1' };
+  const topElement = { ref: 11, tag: 'button', role: 'button', text: 'Pay' };
+  assert.equal(replayIdentity(frameElement), null);
+  assert.ok(replayIdentity(topElement));
+  assert.equal(captureReplayStep({ url: 'https://example.com/pay', interactiveElements: [frameElement] }, { action: 'click', ref: 10 }, 0), null);
+  const topTarget = replayIdentity(topElement);
+  assert.equal(resolveReplayAction({ action: { action: 'click' }, target: topTarget }, { interactiveElements: [frameElement] }), null);
+});
+
+test('buildReplayScript stops at native password inputs before export and never leaks the secret', async () => {
+  const replayPath = await record(true, 'never-store-secret');
+  assert.deepEqual(replayScriptStoppedStep(replayPath), { step: 0, role: 'textbox', name: 'Password' });
+  const script = buildReplayScript(replayPath);
+  assert.ok(script);
+  assert.match(script.split('\n')[2], /Replay step 0에서 멈춥니다\(role: textbox, name: Password\)\. 이후 단계는 포함되지 않았습니다\./);
+  assert.equal(script.includes('getByRole'), false);
+  assert.equal(script.includes('.fill('), false);
+  assert.equal(script.includes('never-store-secret'), false);
+  assert.equal(script.includes('•••'), false);
+
+  const { replayActions } = await import(`data:text/javascript;base64,${Buffer.from(script).toString('base64')}`);
+  const calls = [];
+  const page = {
+    goto: async (url) => calls.push(['goto', url]),
+    getByRole: () => { throw new Error('must not query role for password input'); },
+  };
+  await assert.rejects(replayActions(page), /input_1.*missing or invalid/);
+  assert.deepEqual(calls, []);
+  await assert.rejects(replayActions(page, { input_1: 'manual-value' }), /Replay step 0 cannot be located unambiguously \(role: textbox, name: Password\)/);
+  assert.deepEqual(calls, [['goto', 'https://example.com/task']]);
+  assert.equal(script.includes('manual-value'), false);
+
+  const upperPasswordPath = {
+    version: 1,
+    steps: [replayStep({ action: 'type', inputSlot: 'input_1', append: false, press_enter: false }, { ...replayTarget('textbox', 'Password', null), type: 'PASSWORD' })],
+  };
+  assert.deepEqual(replayScriptStoppedStep(upperPasswordPath), { step: 0, role: 'textbox', name: 'Password' });
+  assert.equal(buildReplayScript(upperPasswordPath).includes('getByRole'), false);
 });

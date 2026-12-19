@@ -60,7 +60,7 @@ function cleanReplayRegion(region) {
 }
 
 export function replayIdentity(element) {
-  if (!element || element.frameId || element.framePath || element.flags?.disabled || element.disabled || String(element.state || '').split(/\s+/).includes('disabled')) return null;
+  if (!element || element.frameId || element.framePath || element.sessionId || element.flags?.disabled || element.disabled || String(element.state || '').split(/\s+/).includes('disabled')) return null;
   const role = element.role || element.tag || '';
   const name = element.ariaLabel || element.placeholder || element.text || element.name || '';
   if (!role || !name || name.length > 300 || MASKED_REPLAY_VALUE.test(name)) return null;
@@ -325,7 +325,7 @@ function replayLocator(target, index) {
   } catch {}
   const inner = exactRole(target.role, target.name);
   const unscoped = `throw new Error(${JSON.stringify(`Replay step ${index} cannot be located unambiguously (role: ${target.role}, name: ${target.name}).`)})`;
-  if (!parsed) return { stop: unscoped };
+  if (!parsed || String(target.type || '').toLowerCase() === 'password') return { stop: unscoped };
   if (context == null) return { expr: `page.${inner}` };
   const text = context && typeof context === 'object' && !Array.isArray(context) ? context.text : undefined;
   if (typeof text !== 'string' || text.trim() === '') return { stop: unscoped };
