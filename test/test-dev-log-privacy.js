@@ -119,6 +119,7 @@ function assertOwnerOnly(file) {
 
 test('support error types do not echo the message', () => {
   assert.equal(classifySupportError(`No JSON object found in response: ${SECRET}`), 'invalid_json');
+  assert.equal(classifySupportError(`JSON parsing failed: ${SECRET}`), 'invalid_json');
   assert.equal(classifySupportError('Action "fly" is not allowed. Allowed actions are: click'), 'action_not_allowed');
   assert.equal(classifySupportError('Failed to get valid action from agy after 3 attempts. Last error: password'), 'invalid_action');
   assert.equal(classifySupportError(SECRET), '');
@@ -257,12 +258,9 @@ test('support query attempts keep only the query id, phase and an allowlisted fa
     attempt({ revives: 0, success: false, phase: 'plan', errorType: 'plan_invalid', reason: SECRET, raw: SECRET });
     attempt({ revives: 1, success: false, phase: 'bogus', errorType: SECRET });
     attempt({ revives: 2, success: true, phase: 'action', errorType: 'invalid_json' });
-    logRejected(
-      { step: 2, attempt: 1, requestId: 'query-1' },
-      `No JSON object found in response: ${SECRET}`,
-      SECRET,
-      'run-1',
-    );
+    for (const reason of [`No JSON object found in response: ${SECRET}`, `JSON parsing failed: ${SECRET}`]) {
+      logRejected({ step: 2, attempt: 1, requestId: 'query-1' }, reason, SECRET, 'run-1');
+    }
     await flushDevLog();
 
     const text = fileText(logPath);
@@ -274,10 +272,11 @@ test('support query attempts keep only the query id, phase and an allowlisted fa
     assert.deepEqual(attempts[0].data, { phase: 'plan', revives: 0, success: false, errorType: 'plan_invalid' });
     assert.deepEqual(attempts[1].data, { revives: 1, success: false });
     assert.deepEqual(attempts[2].data, { phase: 'action', revives: 2, success: true });
-    const rejected = events.find((event) => event.kind === 'rejected');
-    assert.equal(rejected.requestId, 'query-1');
-    assert.equal(rejected.errorType, 'invalid_json');
-    assert.equal(rejected.data, undefined);
+    const rejected = events.filter((event) => event.kind === 'rejected');
+    assert.deepEqual(rejected.map(({ requestId, errorType, data }) => ({ requestId, errorType, data })), [
+      { requestId: 'query-1', errorType: 'invalid_json', data: undefined },
+      { requestId: 'query-1', errorType: 'invalid_json', data: undefined },
+    ]);
   } finally {
     for (const [key, value] of Object.entries(previous)) {
       if (value === undefined) delete process.env[key];

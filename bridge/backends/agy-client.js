@@ -1272,6 +1272,12 @@ function hoistArgsFields(action) {
 }
 
 const JSON_CANDIDATE_LIMIT = 200;
+const OBJECT_ARRAY_START = /\[\s*\{/y;
+
+function startsObjectArray(text, start) {
+  OBJECT_ARRAY_START.lastIndex = start;
+  return OBJECT_ARRAY_START.test(text);
+}
 
 function spanContains(outer, inner) {
   return inner.start >= outer.start && inner.end <= outer.end;
@@ -1309,7 +1315,7 @@ function balancedJsonSpans(text) {
     if (stack.length === 0) continue;
     const start = stack.pop();
     const closer = text[start] === '{' ? '}' : ']';
-    if (char !== closer) continue;
+    if (char !== closer || (char === ']' && !startsObjectArray(text, start))) continue;
     spans.push([start, i + 1]);
   }
   spans.sort((left, right) => left[0] - right[0] || right[1] - left[1]);
@@ -1317,29 +1323,23 @@ function balancedJsonSpans(text) {
 }
 
 function legacyJsonSpan(text) {
-  const trimmed = text.trim();
-  const trimStart = text.length - text.trimStart().length;
-  if ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
-    return trimmedSpan(text, trimStart, trimStart + trimmed.length);
-  }
   const firstBrace = text.indexOf('{');
-  const firstBracket = text.indexOf('[');
-  let start = -1;
-  let end = -1;
-  if (firstBracket !== -1 && (firstBrace === -1 || firstBracket < firstBrace)) {
-    start = firstBracket;
-    end = text.lastIndexOf(']');
-  } else if (firstBrace !== -1) {
-    start = firstBrace;
-    end = text.lastIndexOf('}');
+  let bracket = text.indexOf('[');
+  while (bracket !== -1 && (firstBrace === -1 || bracket < firstBrace)) {
+    if (startsObjectArray(text, bracket)) {
+      return trimmedSpan(text, bracket, text.lastIndexOf(']') + 1);
+    }
+    bracket = text.indexOf('[', bracket + 1);
   }
-  if (start === -1 || end <= start) return null;
-  return trimmedSpan(text, start, end + 1);
+  if (firstBrace === -1) return null;
+  return trimmedSpan(text, firstBrace, text.lastIndexOf('}') + 1);
 }
 
 function* jsonCandidates(text) {
-  for (const match of text.matchAll(/```(?:json)?\s*([\s\S]*?)\s*```/gid)) {
-    const span = trimmedSpan(text, match.indices[1][0], match.indices[1][1]);
+  for (const match of text.matchAll(/```(json\b)?\s*([\s\S]*?)\s*```/gid)) {
+    const [start, end] = match.indices[2];
+    if (!match[1] && text[start] !== '{' && !startsObjectArray(text, start)) continue;
+    const span = trimmedSpan(text, start, end);
     if (span) yield span;
   }
   for (const [start, end] of balancedJsonSpans(text)) {
@@ -1391,16 +1391,23 @@ function extractValidated(rawOutput, normalize) {
 
   let responseText = typeof rawOutput === 'string' ? rawOutput : String(rawOutput || '');
 
+  let decoded;
   try {
-    const agyJson = JSON.parse(rawOutput);
-    if (agyJson && agyJson.structured_output && typeof agyJson.structured_output === 'object') {
-      return normalize(agyJson.structured_output);
-    }
-    if (agyJson && typeof agyJson.response === 'string') {
-      responseText = agyJson.response;
-    }
+    decoded = JSON.parse(responseText);
   } catch {
   }
+  if (decoded?.structured_output && typeof decoded.structured_output === 'object') {
+    return normalize(decoded.structured_output);
+  }
+  if (typeof decoded?.response === 'string') {
+    responseText = decoded.response;
+    try {
+      decoded = JSON.parse(responseText);
+    } catch {
+      decoded = undefined;
+    }
+  }
+  if (decoded !== undefined) return normalize(decoded);
 
   let firstFailure = null;
   const rejected = [];

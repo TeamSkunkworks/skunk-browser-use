@@ -111,7 +111,7 @@ test('a parsed non-action does not hide a later action', () => {
   assert.equal(extractAndValidateAction(`I will pass ["ref"] and then: ${done}`).message, 'hi');
   assert.equal(extractAndValidateAction(`{"note":1} ${done}`).message, 'hi');
   assert.throws(() => extractAndValidateAction('{"note":1}'), /Missing "action" string field/);
-  assert.throws(() => extractAndValidateAction('Plan [1, 2] then: {"note":1}'), /Batch action 1 must be a JSON object/);
+  assert.throws(() => extractAndValidateAction('Plan [1, 2] then: {"note":1}'), /Missing "action" string field/);
 });
 
 test('a parsed batch that fails validation is not replaced by an inner action', () => {

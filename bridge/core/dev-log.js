@@ -430,7 +430,7 @@ export function classifySupportError(text) {
   if (EXACT_ERROR_TYPES.has(folded)) return EXACT_ERROR_TYPES.get(folded);
   if (/^failed to get valid action from [a-z0-9_-]+ after 3 attempts\b/i.test(line)) return 'invalid_action';
   if (/^no action in [a-z0-9_-]+ result$/i.test(line)) return 'no_action';
-  if (/^no json object found in response:/i.test(line)) return 'invalid_json';
+  if (/^(?:no json object found in response|json parsing failed):/i.test(line)) return 'invalid_json';
   if (/^action "[^"\n]{1,80}" is not allowed\b/i.test(line)) return 'action_not_allowed';
   if (/^action "[^"\n]{1,80}" needs\b/i.test(line)) return 'action_args';
   if (/^missing "action" string field\b/i.test(line)) return 'missing_action';
