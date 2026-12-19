@@ -49,9 +49,13 @@ export function buildWaitProbeScript({ ref, text, url, state } = {}) {
     function textOk() {
       if (!want.text) return true;
       const needle = normalizeText(want.text);
-      let bodyText = '';
-      try { bodyText = maskSensitivePlainText(safeBodyText(document.body)); } catch (e) { bodyText = ''; }
-      if (normalizeText(bodyText).includes(needle)) return true;
+      let hasModal = false;
+      try { hasModal = activeModalsIn(document).length > 0; } catch (e) { hasModal = false; }
+      if (!hasModal) {
+        let bodyText = '';
+        try { bodyText = maskSensitivePlainText(safeBodyText(document.body)); } catch (e) { bodyText = ''; }
+        if (normalizeText(bodyText).includes(needle)) return true;
+      }
       let composed = '';
       try { composed = composePageText(document); } catch (e) { composed = ''; }
       return normalizeText(composed).includes(needle);
@@ -76,7 +80,11 @@ export function buildFrameHostShownScript() {
   return `function () {
     ${elementShownSource(1)}
     ${pageModalHelpersSource()}
-    return shown(this) && !insideClosedDetails(this);
+    if (!shown(this) || insideClosedDetails(this)) return false;
+    const doc = this.ownerDocument;
+    if (!doc?.defaultView) return true;
+    const activeModals = activeModalsIn(doc, styleFor(doc));
+    return !activeModals.length || activeModals.some((modal) => insideNode(this, modal));
   }`;
 }
 

@@ -5872,6 +5872,36 @@ run('wait text: 나중에 붙는 shadow root와 같은 출처 iframe의 글도 �
   }),
 );
 
+for (const kind of ['native', 'aria']) {
+  run(`wait text 모달 ${kind}: 열린 모달 뒤의 배경 글과 배경 iframe 글은 숨김으로, 모달 글은 표시로 판정한다`, () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setViewportSize({ width: 800, height: 600 });
+      await page.setContent(`
+        <main><p>BG unique phrase</p></main>
+        <iframe srcdoc="<p>BG frame phrase</p>" style="width:200px;height:100px"></iframe>
+        ${kind === 'native'
+          ? '<dialog id="modal"><p>Modal unique phrase</p></dialog>'
+          : '<div id="modal" role="dialog" aria-modal="true" style="position:fixed;inset:0;background:white"><p>Modal unique phrase</p></div>'}`);
+      if (kind === 'native') await page.evaluate(() => document.getElementById('modal').showModal());
+
+      assert.deepEqual(await ctl.waitFor(TAB_ID, { text: 'BG unique phrase', timeoutMs: 400 }), { ok: false, reason: 'timeout' });
+      assert.equal((await ctl.waitFor(TAB_ID, { text: 'BG unique phrase', state: 'hidden', timeoutMs: 400 })).ok, true);
+      assert.deepEqual(await ctl.waitFor(TAB_ID, { text: 'BG frame phrase', timeoutMs: 400 }), { ok: false, reason: 'timeout' });
+      assert.equal((await ctl.waitFor(TAB_ID, { text: 'BG frame phrase', state: 'hidden', timeoutMs: 400 })).ok, true);
+      assert.equal((await ctl.waitFor(TAB_ID, { text: 'Modal unique phrase', timeoutMs: 400 })).ok, true);
+
+      await page.evaluate((modalKind) => {
+        const modal = document.getElementById('modal');
+        if (modalKind === 'native') modal.close();
+        else modal.hidden = true;
+      }, kind);
+
+      assert.equal((await ctl.waitFor(TAB_ID, { text: 'BG unique phrase', timeoutMs: 400 })).ok, true);
+      assert.equal((await ctl.waitFor(TAB_ID, { text: 'BG frame phrase', timeoutMs: 400 })).ok, true);
+    }),
+  );
+}
+
 run('wait text: 기다리는 도중 문서가 이동해도 새 문서의 글을 기다려 성공한다', () =>
   withController('/iframe-cross-host', async ({ ctl, page }) => {
     const pending = ctl.waitFor(TAB_ID, { text: 'Order complete', timeoutMs: 5000 });
