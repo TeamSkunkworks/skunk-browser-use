@@ -672,6 +672,9 @@ async function checkSchedules() {
         console.warn('[Background] Schedule check error:', err?.message);
       }),
       dispatchItem: dispatchDueSchedule,
+      onDispatchError: (item, err) => {
+        console.warn(`[Background] Schedule dispatch error (${item?.id}):`, err?.message || err);
+      },
     });
   } catch (err) {
     console.warn('[Background] Schedule check error:', err.message);

@@ -10,6 +10,7 @@ import {
   createScheduledDispatcher,
   createScheduledRunner,
   createScheduledRunPortTracker,
+  runDueScheduleItems,
   saveScheduledRunResult,
   scheduledResultFilename,
 } from '../extension/schedule/scheduled-runner.js';
@@ -1737,4 +1738,133 @@ test('refusal arriving after disconnect interruption restores the once schedule 
   assert.equal(local.get('savedShortcuts')[0].schedule.enabled, true);
   assert.equal(local.get('savedShortcuts')[0].schedule.lastRunTimestamp, undefined);
   assert.equal(await manager.beginScheduledOccurrence({ ...dueItem, attempts: undefined }), true);
+});
+
+test('a transient acceptance save failure on the first due occurrence does not block the second occurrence or auto-rerun the first', async (t) => {
+  const previous = globalThis.chrome;
+  let store = {};
+  let failFirstAccept = true;
+  globalThis.chrome = {
+    storage: {
+      local: {
+        get: async (keys) => Object.fromEntries(
+          [keys].flat().filter((key) => key in store).map((key) => [key, structuredClone(store[key])]),
+        ),
+        set: async (items) => {
+          const first = items.scheduledRunRecords?.find((record) => record.id === 'first');
+          if (failFirstAccept && first?.status === 'accepted') {
+            failFirstAccept = false;
+            throw new Error('transient quota exceeded');
+          }
+          store = { ...store, ...structuredClone(items) };
+        },
+      },
+    },
+  };
+  t.after(() => { globalThis.chrome = previous; });
+
+  const scheduler = new SchedulerManager();
+  const savedAt = new Date(2026, 10, 6, 8);
+  const now = new Date(2026, 10, 6, 9);
+  for (const id of ['first', 'second']) {
+    await scheduler.saveShortcut({
+      id,
+      command: `/${id}`,
+      prompt: id,
+      schedule: { enabled: true, type: 'daily', time: '09:00' },
+    }, savedAt);
+  }
+  const due = await scheduler.checkDueSchedules(now);
+  assert.equal(due.length, 2);
+
+  const dispatched = [];
+  const errors = [];
+  const dispatcher = createScheduledDispatcher({
+    onDispatching: (item) => scheduler.beginScheduledOccurrence(item),
+    onAccepted: (item) => scheduler.markScheduledOccurrenceAccepted(item, now),
+    onRefused: (item) => scheduler.markScheduledOccurrenceRefused(item),
+  });
+  dispatcher.addPanel(panel((message, reply) => {
+    dispatched.push(message.shortcut.id);
+    reply({ accepted: true });
+  }));
+
+  await runDueScheduleItems(due, {
+    inflightWatches: new Set(),
+    checkNotificationWatch: async () => {},
+    dispatchItem: (item) => dispatcher.dispatch(item),
+    onDispatchError: (item, err) => errors.push({ id: item.id, message: err.message }),
+  });
+
+  assert.deepEqual(dispatched, ['first', 'second']);
+  assert.deepEqual(errors, [{ id: 'first', message: 'transient quota exceeded' }]);
+
+  const records = new Map(store.scheduledRunRecords.map((record) => [record.id, record.status]));
+  assert.equal(records.get('first'), 'dispatching');
+  assert.equal(records.get('second'), 'accepted');
+
+  assert.equal(await dispatcher.dispatch(due[0]), false);
+  assert.deepEqual(dispatched, ['first', 'second']);
+});
+
+test('a transient begin save failure on the first due occurrence still dispatches the second occurrence', async (t) => {
+  const previous = globalThis.chrome;
+  let store = {};
+  let failFirstBegin = true;
+  globalThis.chrome = {
+    storage: {
+      local: {
+        get: async (keys) => Object.fromEntries(
+          [keys].flat().filter((key) => key in store).map((key) => [key, structuredClone(store[key])]),
+        ),
+        set: async (items) => {
+          const first = items.scheduledRunRecords?.find((record) => record.id === 'first');
+          if (failFirstBegin && first?.status === 'dispatching') {
+            failFirstBegin = false;
+            throw new Error('storage write failed');
+          }
+          store = { ...store, ...structuredClone(items) };
+        },
+      },
+    },
+  };
+  t.after(() => { globalThis.chrome = previous; });
+
+  const scheduler = new SchedulerManager();
+  const savedAt = new Date(2026, 10, 6, 8);
+  const now = new Date(2026, 10, 6, 9);
+  for (const id of ['first', 'second']) {
+    await scheduler.saveShortcut({
+      id,
+      command: `/${id}`,
+      prompt: id,
+      schedule: { enabled: true, type: 'daily', time: '09:00' },
+    }, savedAt);
+  }
+  const due = await scheduler.checkDueSchedules(now);
+  assert.equal(due.length, 2);
+
+  const dispatched = [];
+  const errors = [];
+  const dispatcher = createScheduledDispatcher({
+    onDispatching: (item) => scheduler.beginScheduledOccurrence(item),
+    onAccepted: (item) => scheduler.markScheduledOccurrenceAccepted(item, now),
+    onRefused: (item) => scheduler.markScheduledOccurrenceRefused(item),
+  });
+  dispatcher.addPanel(panel((message, reply) => {
+    dispatched.push(message.shortcut.id);
+    reply({ accepted: true });
+  }));
+
+  await runDueScheduleItems(due, {
+    inflightWatches: new Set(),
+    checkNotificationWatch: async () => {},
+    dispatchItem: (item) => dispatcher.dispatch(item),
+    onDispatchError: (item, err) => errors.push({ id: item.id, message: err.message }),
+  });
+
+  assert.deepEqual(dispatched, ['second']);
+  assert.deepEqual(errors, [{ id: 'first', message: 'storage write failed' }]);
+  assert.equal(store.scheduledRunRecords.find((record) => record.id === 'second')?.status, 'accepted');
+  assert.equal(store.scheduledRunRecords.find((record) => record.id === 'first'), undefined);
 });
