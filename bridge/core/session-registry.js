@@ -473,6 +473,21 @@ function createSession(msg, opts) {
   return sessionFactory(msg, opts);
 }
 
+function recordSessionMeta(totals, session) {
+  if (!session) return;
+  const settings = session.modelSettings;
+  const model = settings?.model || undefined;
+  const effort = settings?.effort;
+  const sessionBackend = session.backend;
+  if (sessionBackend || model !== undefined || effort !== undefined) {
+    totals.meta = {
+      ...(sessionBackend ? { backend: sessionBackend } : {}),
+      ...(model !== undefined ? { model } : {}),
+      ...(effort !== undefined ? { effort } : {}),
+    };
+  }
+}
+
 async function askSessionAttempts(ws, msg, signal, totals) {
   const backend = resolveAgentBackend(msg.backend);
   const slot = sessionSlot(ws, msg);
@@ -498,7 +513,12 @@ async function askSessionAttempts(ws, msg, signal, totals) {
         fromStandby = true;
       } else {
         session = createSession({ ...msg, attachments: runImagesFor(ws, msg.runId) }, { revived: revives > 0 });
-        await session.start();
+        try {
+          await session.start();
+        } catch (err) {
+          recordSessionMeta(totals, session);
+          throw err;
+        }
         rememberSession(ws, session, slot);
         started = session;
         totals.sessionMs += Date.now() - sessionStartedAt;
@@ -519,7 +539,12 @@ async function askSessionAttempts(ws, msg, signal, totals) {
         fromStandby = true;
       } else {
         session = createSession({ ...msg, attachments: runImagesFor(ws, msg.runId) }, { reanchored });
-        await session.start();
+        try {
+          await session.start();
+        } catch (err) {
+          recordSessionMeta(totals, session);
+          throw err;
+        }
         rememberSession(ws, session, slot);
         started = session;
         totals.sessionMs += Date.now() - sessionStartedAt;
@@ -540,19 +565,7 @@ async function askSessionAttempts(ws, msg, signal, totals) {
       totals.usage = err.usage || null;
       totals.reportedTokens = err.reportedTokens || 0;
       totals.modelMs = err.modelMs || 0;
-      if (session) {
-        const settings = session.modelSettings;
-        const model = settings?.model || undefined;
-        const effort = settings?.effort;
-        const sessionBackend = session.backend;
-        if (sessionBackend || model !== undefined || effort !== undefined) {
-          totals.meta = {
-            ...(sessionBackend ? { backend: sessionBackend } : {}),
-            ...(model !== undefined ? { model } : {}),
-            ...(effort !== undefined ? { effort } : {}),
-          };
-        }
-      }
+      recordSessionMeta(totals, session);
       const recoverable = !err.budgetExhausted && err instanceof AgySessionError && err.code === 'AGY_SESSION_ENDED';
       const paused = Boolean(signal?.aborted && signal.reason === PAUSE_ABORT_REASON);
       if ((paused || err?.code === 'AGENT_PREVIOUS_PROCESS_PENDING') && session && !session.dead) {

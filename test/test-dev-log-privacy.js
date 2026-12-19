@@ -1842,7 +1842,7 @@ test('server error and run.end events keep backend, model, and effort after fail
   }
 });
 
-test('server error and run.end events keep resolved modelSettings when first step fails or aborts', async (t) => {
+test('server error and run.end events keep resolved modelSettings when first step fails, aborts, or start fails', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-resolved-meta-'));
   const logPath = path.join(dir, 'dev.jsonl');
   const env = {
@@ -1863,11 +1863,15 @@ test('server error and run.end events keep resolved modelSettings when first ste
     runId,
     dead: false,
     get modelSettings() {
-      return runId === 'run-resolved-abort'
-        ? { model: 'gemini-2.5-flash-medium', effort: 'medium' }
-        : { model: 'gemini-2.5-pro-high', effort: 'high' };
+      if (runId === 'run-resolved-abort') return { model: 'gemini-2.5-flash-medium', effort: 'medium' };
+      if (runId === 'run-resolved-start-fail') return { model: 'gemini-2.5-pro-low', effort: 'high' };
+      return { model: 'gemini-2.5-pro-high', effort: 'high' };
     },
-    async start() {},
+    async start() {
+      if (runId === 'run-resolved-start-fail') {
+        throw new Error(`start boom ${SECRET}`);
+      }
+    },
     async close() {
       this.dead = true;
     },
@@ -1944,6 +1948,29 @@ test('server error and run.end events keep resolved modelSettings when first ste
       outcome: 'stopped',
     }));
 
+    const startFailResultPromise = waitActionResult('q-resolved-start-fail');
+    ws.send(JSON.stringify({
+      type: 'query_action',
+      id: 'q-resolved-start-fail',
+      runId: 'run-resolved-start-fail',
+      step: 1,
+      backend: 'agy',
+      model: 'default',
+      effort: 'low',
+      url: 'https://example.com',
+      goal: `goal ${SECRET}`,
+    }));
+    const startFailResult = await startFailResultPromise;
+    assert.equal(startFailResult.success, false);
+    assert.match(startFailResult.error, /^start boom /);
+    ws.send(JSON.stringify({
+      type: 'end_run',
+      runId: 'run-resolved-start-fail',
+      step: 1,
+      steps: 1,
+      outcome: 'error',
+    }));
+
     await new Promise((resolve) => setTimeout(resolve, 100));
     await flushDevLog();
 
@@ -1971,6 +1998,16 @@ test('server error and run.end events keep resolved modelSettings when first ste
     assert.equal(abortEnd.backend, 'agy');
     assert.equal(abortEnd.model, 'gemini-2.5-flash-medium');
     assert.equal(abortEnd.effort, 'medium');
+
+    const startFailError = events.find((event) => event.kind === 'error' && event.runId === 'run-resolved-start-fail');
+    assert.equal(startFailError.backend, 'agy');
+    assert.equal(startFailError.model, 'gemini-2.5-pro-low');
+    assert.equal(startFailError.effort, 'high');
+
+    const startFailEnd = events.find((event) => event.kind === 'run.end' && event.runId === 'run-resolved-start-fail');
+    assert.equal(startFailEnd.backend, 'agy');
+    assert.equal(startFailEnd.model, 'gemini-2.5-pro-low');
+    assert.equal(startFailEnd.effort, 'high');
   } finally {
     ws.close();
     await once(ws, 'close').catch(() => {});
