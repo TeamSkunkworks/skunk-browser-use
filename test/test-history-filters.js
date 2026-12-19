@@ -893,7 +893,7 @@ test('createHistoryView warns before saving a scaffold that stops at a step', as
   const now = Date.now();
   const guard = { url: 'https://example.com/task', digest: 'a'.repeat(64) };
   const target = (name, context) => ({ role: 'button', name, label: '', region: JSON.stringify(['', context]), type: '', href: '' });
-  const replayPath = { version: 1, steps: [
+  const replayPath = { version: 2, steps: [
     { before: guard, after: guard, action: { action: 'click' }, target: target('확인', null) },
     { before: guard, after: guard, action: { action: 'click' }, target: target('상세 보기', { kind: 'in', text: '' }) },
   ] };

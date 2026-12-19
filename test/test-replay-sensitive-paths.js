@@ -10,7 +10,7 @@ const token = 's3cret';
 const ordinaryUrl = 'https://app.example/inbox';
 const target = { role: 'link', name: 'Continue', label: '', region: '["",null]', type: '', href: ordinaryUrl };
 const guard = { url: ordinaryUrl, digest: 'a'.repeat(64) };
-const path = () => ({ version: 1, steps: [{ before: { ...guard }, after: { ...guard }, action: { action: 'click' }, target: { ...target } }] });
+const path = () => ({ version: 2, steps: [{ before: { ...guard }, after: { ...guard }, action: { action: 'click' }, target: { ...target } }] });
 
 for (const route of ['reset', 'reset-password', 'password/reset', 'forgot', 'forgot-password', 'password', 'set-password', 'confirm', 'confirmation', 'join', 'signup', 'sign-up', 'sign%20up', 'register', 'registration', 'unsubscribe', 'verify', 'invite', 'magic-link', 'oauth', '%72eset', 'reset%2Fnested', 'accept-invite', 'team-invite', 'email-verification', 'new-password', 'forgotten-password', 'change-password', 'team_INVITE', 'email.verification', 'account=confirm', 'accept%2Dinvite', 'forgot%20password', 'reset+password', 'accept+invite', 'reset~abc', 'reset:abc', 'u/3f9a8c7d6e5b4a3f2e1d0c9b', 'u/aB3dE5gH7jK9mN2pQ4sT6vW8xY0zABCD', 'accounts/aB3+dE5gH7jK9mN2pQ4sT6vW8xY0zABCDeF1==', 'accounts/aB3%2FdE5gH7jK9mN2pQ4sT6vW8xY0zABCDeF1==', 'search/100%']) {
   test(`sensitive route ${route} is excluded from capture, guards and all exported URL positions`, async () => {

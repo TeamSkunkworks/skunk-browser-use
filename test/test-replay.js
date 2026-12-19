@@ -237,7 +237,7 @@ test('replay validates every input slot before the first saved action', async ()
   const clickPath = await record();
   const inputPath = await record(true);
   const replayPath = normalizeReplayPath({
-    version: 1,
+    version: 2,
     steps: [...clickPath.steps, ...inputPath.steps],
   });
   assert.ok(replayPath);
@@ -391,7 +391,7 @@ test('shortcut edits invalidate a replay recorded for another goal', async () =>
 test('buildReplayScript returns null for missing or invalid paths', () => {
   assert.equal(buildReplayScript(null), null);
   assert.equal(buildReplayScript({ version: 999, steps: [] }), null);
-  assert.equal(buildReplayScript({ version: 1, steps: [] }), null);
+  assert.equal(buildReplayScript({ version: 2, steps: [] }), null);
 });
 
 test('buildReplayScript emits an action scaffold with input parameters and no automatic test', async () => {
@@ -405,7 +405,7 @@ test('buildReplayScript emits an action scaffold with input parameters and no au
   const guard = { url: 'https://example.com/start', digest: 'a'.repeat(64) };
   const target = (role, name) => ({ role, name, label: '', region: '["",null]', type: '', href: '' });
   const script = buildReplayScript({
-    version: 1,
+    version: 2,
     steps: [
       { before: guard, after: { url: 'https://example.com/next', digest: 'b'.repeat(64) }, action: { action: 'navigate', url: 'https://example.com/next' }, target: null },
       { before: { url: 'https://example.com/next', digest: 'b'.repeat(64) }, after: guard, action: { action: 'click' }, target: target('button', 'Submit') },
@@ -437,7 +437,7 @@ test('buildReplayScript emits an action scaffold with input parameters and no au
   await assert.rejects(replayActions(page, { input_1: 'provided' }), /input_2.*missing or invalid/);
   assert.deepEqual(calls, []);
 
-  const recordedInput = await record(true, 'never-store-secret');
+  const recordedInput = await record('text', 'never-store-secret');
   const recordedScript = buildReplayScript(recordedInput);
   assert.ok(recordedScript.includes('export async function replayActions(page, inputs = {}) {'));
   assert.equal(recordedScript.includes('never-store-secret'), false);
@@ -445,7 +445,7 @@ test('buildReplayScript emits an action scaffold with input parameters and no au
 });
 
 test('buildReplayScript rejects missing inputs before page actions and uses caller values', async () => {
-  const script = buildReplayScript(await record(true, 'never-store-secret'));
+  const script = buildReplayScript(await record('text', 'never-store-secret'));
   const { replayActions } = await import(`data:text/javascript;base64,${Buffer.from(script).toString('base64')}`);
   const calls = [];
   const page = {
@@ -463,7 +463,7 @@ test('buildReplayScript rejects missing inputs before page actions and uses call
   await replayActions(page, { input_1: 'manual-value' });
   assert.deepEqual(calls, [
     ['goto', 'https://example.com/task'],
-    ['fill', 'textbox', 'Password', 'manual-value'],
+    ['fill', 'textbox', 'Query', 'manual-value'],
   ]);
   assert.equal(script.includes('never-store-secret'), false);
   assert.equal(script.includes('manual-value'), false);
@@ -536,7 +536,7 @@ async function clickedButtonIds(page) {
 
 function replayScript(context) {
   return buildReplayScript({
-    version: 1,
+    version: 2,
     steps: [replayStep({ action: 'click' }, replayTarget('button', '상세 보기', context))],
   });
 }
@@ -547,7 +547,7 @@ async function loadReplay(script) {
 
 test('buildReplayScript names an unscoped step and does not click it', async () => {
   const script = buildReplayScript({
-    version: 1,
+    version: 2,
     steps: [replayStep({ action: 'click' }, replayTarget('button', '상세 보기', { kind: 'in', text: '' }))],
   });
   assert.match(script, /쿼리·해시/);
@@ -569,7 +569,7 @@ describe('playwright replay script execution', { concurrency: os.availableParall
 test('buildReplayScript clicks only the recorded row when names repeat', async () => {
   const recorded = '주문 1001';
   const script = buildReplayScript({
-    version: 1,
+    version: 2,
     steps: [replayStep({ action: 'click' }, replayTarget('button', '상세 보기', { kind: 'in', text: recorded, tail: '상세' }))],
   });
   assert.ok(script.includes('exact: true'));
@@ -600,7 +600,7 @@ test('buildReplayScript clicks only the recorded row when names repeat', async (
 
 test('buildReplayScript matches an unscoped name exactly', async () => {
   const script = buildReplayScript({
-    version: 1,
+    version: 2,
     steps: [replayStep({ action: 'click' }, replayTarget('button', '상세 보기', null))],
   });
   assert.match(script, /getByRole\("button", \{ name: "상세 보기", exact: true \}\)/);
@@ -642,7 +642,7 @@ test('buildReplayScript scopes a group by accessible name', async () => {
   ];
   await Promise.all(cases.map(async ([group, name, id]) => {
     const script = buildReplayScript({
-      version: 1,
+      version: 2,
       steps: [replayStep({ action: 'click' }, replayTarget('button', name, { kind: 'group', text: group }))],
     });
     assert.ok(script.includes(`getByRole('group', { name: ${JSON.stringify(group)}, exact: true })`));
@@ -691,7 +691,7 @@ test('buildReplayScript appends at the end like the agent and preserves replacem
       });
     }
   </script>`;
-  const { replayActions } = await loadReplay(buildReplayScript({ version: 1, steps }));
+  const { replayActions } = await loadReplay(buildReplayScript({ version: 2, steps }));
   await withOrdersPage(body, async (page) => {
     const readFields = () => page.locator('input, textarea').evaluateAll((fields) =>
       fields.map((field) => [field.value, field.dataset.enterValue ?? null]));
@@ -795,7 +795,7 @@ test('buildReplayScript does not click the only button when several rows share t
 
 test('buildReplayScript does not click the only button when several groups share the name', async () => {
   const script = buildReplayScript({
-    version: 1,
+    version: 2,
     steps: [replayStep({ action: 'click' }, replayTarget('button', '선택', { kind: 'group', text: '결제 수단' }))],
   });
   assert.match(script, /await scope_0\.count\(\)/);
@@ -944,12 +944,12 @@ test('buildReplayScript counts only the row scope at the recorded depth', async 
 
 test('buildReplayScript counts only the group scope at the recorded depth', async () => {
   const script = buildReplayScript({
-    version: 1,
+    version: 2,
     steps: [replayStep({ action: 'click' }, replayTarget('button', '선택', { kind: 'group', text: '결제 수단', depth: 2 }))],
   });
   const { replayActions } = await loadReplay(script);
   const outerScript = buildReplayScript({
-    version: 1,
+    version: 2,
     steps: [replayStep({ action: 'click' }, replayTarget('button', '선택', { kind: 'group', text: '결제 수단', depth: 1 }))],
   });
   const { replayActions: replayOuter } = await loadReplay(outerScript);
@@ -983,7 +983,7 @@ test('group context keeps a name longer than 30 characters intact', async () => 
     const context = snapshot.interactiveElements.find((item) => item.context?.text?.startsWith('아주 긴'))?.context;
     assert.deepEqual(context, { kind: 'group', text: longName, depth: 1 });
     const script = buildReplayScript({
-      version: 1,
+      version: 2,
       steps: [replayStep({ action: 'click' }, replayTarget('button', '선택', context))],
     });
     const { replayActions } = await loadReplay(script);
@@ -1026,7 +1026,7 @@ test('fieldset group context prefers aria-labelledby and aria-label over legend'
     assert.deepEqual(contextOfText('결제 수단'), { kind: 'group', text: '결제 수단', depth: 1 });
     await Promise.all([['선택', '배송 정보', 'recorded'], ['적용', '수령 방법', 'labelledby-btn']].map(async ([name, text, id]) => {
       const script = buildReplayScript({
-        version: 1,
+        version: 2,
         steps: [replayStep({ action: 'click' }, replayTarget('button', name, contextOfText(text)))],
       });
       const { replayActions } = await loadReplay(script);
@@ -1040,7 +1040,7 @@ test('fieldset group context prefers aria-labelledby and aria-label over legend'
 
 test('buildReplayScript does not search by a clipped group name', async () => {
   const script = buildReplayScript({
-    version: 1,
+    version: 2,
     steps: [replayStep({ action: 'click' }, replayTarget('button', '선택', { kind: 'group', text: '아주 긴 그룹 이름', clipped: true }))],
   });
   assert.match(script, /Replay step 0 cannot be located unambiguously \(role: button, name: 선택\)/);
@@ -1070,7 +1070,7 @@ test('group context is clipped below the saved region limit', async () => {
     const target = replayIdentity(element);
     assert.ok(target.region.length <= 1000);
     const script = buildReplayScript({
-      version: 1,
+      version: 2,
       steps: [replayStep({ action: 'click' }, target)],
     });
     assert.ok(script);
@@ -1274,7 +1274,7 @@ test('saved replay does not match a legacy fieldset legend context after the ari
 
 test('buildReplayScript names the stopped step at the top and exposes it for save warnings', () => {
   const path = {
-    version: 1,
+    version: 2,
     steps: [
       replayStep({ action: 'click' }, replayTarget('button', '확인', null)),
       replayStep({ action: 'click' }, replayTarget('button', '상세 보기', { kind: 'in', text: '' })),
@@ -1287,13 +1287,13 @@ test('buildReplayScript names the stopped step at the top and exposes it for sav
   assert.match(script.split('\n')[2], /Replay step 1에서 멈춥니다\(role: button, name: 상세 보기\)\. 이후 단계는 포함되지 않았습니다\./);
   assert.ok(script.includes('확인'));
   assert.equal(script.includes('다음 버튼'), false);
-  assert.equal(replayScriptStoppedStep({ version: 1, steps: [replayStep({ action: 'click' }, replayTarget('button', '확인', null))] }), null);
-  assert.equal(buildReplayScript({ version: 1, steps: [replayStep({ action: 'click' }, replayTarget('button', '확인', null))] }).includes('멈춥니다'), false);
+  assert.equal(replayScriptStoppedStep({ version: 2, steps: [replayStep({ action: 'click' }, replayTarget('button', '확인', null))] }), null);
+  assert.equal(buildReplayScript({ version: 2, steps: [replayStep({ action: 'click' }, replayTarget('button', '확인', null))] }).includes('멈춥니다'), false);
 });
 
 test('buildReplayScript replaces line separators in the stopped step header so the file imports', async () => {
   const path = {
-    version: 1,
+    version: 2,
     steps: [
       replayStep({ action: 'click' }, replayTarget('button', '확인', null)),
       replayStep({ action: 'click' }, replayTarget('but\u2028\u2029ton', '상세\u2028\u2029보기', { kind: 'in', text: '' })),
@@ -1307,4 +1307,115 @@ test('buildReplayScript replaces line separators in the stopped step header so t
   assert.match(header, /Replay step 1에서 멈춥니다\(role: but ton, name: 상세 보기\)\. 이후 단계는 포함되지 않았습니다\./);
   const { replayActions } = await import(`data:text/javascript;base64,${Buffer.from(script).toString('base64')}`);
   assert.equal(typeof replayActions, 'function');
+});
+
+test('cross-origin frame session elements are excluded from replay identity and stop script export with a warning', async () => {
+  const frameElement = { ref: 10, tag: 'button', role: 'button', text: 'Pay', sessionId: 'oopif-session-1' };
+  const topElement = { ref: 11, tag: 'button', role: 'button', text: 'Pay' };
+  assert.equal(replayIdentity(frameElement), null);
+  assert.ok(replayIdentity(topElement));
+  const captured = captureReplayStep({ url: 'https://example.com/pay', interactiveElements: [frameElement] }, { action: 'click', ref: 10 }, 0);
+  assert.ok(captured);
+  assert.equal(captured.target.frame, true);
+  assert.equal(captured.target.role, 'button');
+  assert.equal(captured.target.name, 'Pay');
+  const topTarget = replayIdentity(topElement);
+  assert.equal(resolveReplayAction({ action: { action: 'click' }, target: topTarget }, { interactiveElements: [frameElement] }), null);
+  assert.equal(resolveReplayAction(captured, { interactiveElements: [frameElement] }), null);
+  assert.equal(resolveReplayAction(captured, { interactiveElements: [topElement] }), null);
+
+  const framePath = { version: 2, steps: [replayStep(captured.action, captured.target)] };
+  assert.equal(normalizeReplayPath(framePath)?.steps[0].target.frame, true);
+  assert.equal(normalizeReplayPath({ version: 2, steps: [replayStep(captured.action, { ...captured.target, frame: 'yes' })] }), null);
+  assert.deepEqual(replayScriptStoppedStep(framePath), { step: 0, role: 'button', name: 'Pay' });
+  const script = buildReplayScript(framePath);
+  assert.ok(script);
+  assert.match(script.split('\n')[2], /Replay step 0에서 멈춥니다\(role: button, name: Pay\)\. 이후 단계는 포함되지 않았습니다\./);
+  assert.equal(script.includes('getByRole'), false);
+  assert.equal(script.includes('.click('), false);
+  const { replayActions } = await import(`data:text/javascript;base64,${Buffer.from(script).toString('base64')}`);
+  const calls = [];
+  const page = {
+    goto: async (url) => calls.push(['goto', url]),
+    getByRole: () => { throw new Error('must not query role for frame element'); },
+  };
+  await assert.rejects(replayActions(page), /Replay step 0 cannot be located unambiguously \(role: button, name: Pay\)/);
+  assert.deepEqual(calls, [['goto', 'https://example.com/orders']]);
+});
+
+test('buildReplayScript stops at native password inputs before export and only validates inputs before the stop', async () => {
+  const replayPath = await record(true, 'never-store-secret');
+  assert.deepEqual(replayScriptStoppedStep(replayPath), { step: 0, role: 'textbox', name: 'Password' });
+  const script = buildReplayScript(replayPath);
+  assert.ok(script);
+  assert.match(script.split('\n')[2], /Replay step 0에서 멈춥니다\(role: textbox, name: Password\)\. 이후 단계는 포함되지 않았습니다\./);
+  assert.equal(script.includes('getByRole'), false);
+  assert.equal(script.includes('.fill('), false);
+  assert.equal(script.includes('input_1'), false);
+  assert.equal(script.includes('never-store-secret'), false);
+  assert.equal(script.includes('•••'), false);
+
+  const { replayActions } = await import(`data:text/javascript;base64,${Buffer.from(script).toString('base64')}`);
+  const calls = [];
+  const page = {
+    goto: async (url) => calls.push(['goto', url]),
+    getByRole: () => { throw new Error('must not query role for password input'); },
+  };
+  await assert.rejects(replayActions(page), /Replay step 0 cannot be located unambiguously \(role: textbox, name: Password\)/);
+  assert.deepEqual(calls, [['goto', 'https://example.com/task']]);
+
+  const mixedPath = {
+    version: 2,
+    steps: [
+      replayStep({ action: 'type', inputSlot: 'input_1', append: false, press_enter: false }, { ...replayTarget('textbox', 'Email', null), type: 'text' }),
+      replayStep({ action: 'type', inputSlot: 'input_2', append: false, press_enter: false }, { ...replayTarget('textbox', 'Password', null), type: 'password' }),
+      replayStep({ action: 'type', inputSlot: 'input_3', append: false, press_enter: false }, { ...replayTarget('textbox', 'Code', null), type: 'text' }),
+    ],
+  };
+  const mixedScript = buildReplayScript(mixedPath);
+  assert.ok(mixedScript);
+  assert.equal(mixedScript.includes('input_1'), true);
+  assert.equal(mixedScript.includes('input_2'), false);
+  assert.equal(mixedScript.includes('input_3'), false);
+  const { replayActions: runMixed } = await import(`data:text/javascript;base64,${Buffer.from(mixedScript).toString('base64')}`);
+  const mixedCalls = [];
+  const mixedPage = {
+    goto: async (url) => mixedCalls.push(['goto', url]),
+    getByRole: (role, opts) => ({
+      fill: async (value) => mixedCalls.push(['fill', role, opts.name, value]),
+    }),
+  };
+  await assert.rejects(runMixed(mixedPage), /input_1.*missing or invalid/);
+  assert.deepEqual(mixedCalls, []);
+  await assert.rejects(runMixed(mixedPage, { input_1: 'user@example.com' }), /Replay step 1 cannot be located unambiguously \(role: textbox, name: Password\)/);
+  assert.deepEqual(mixedCalls, [
+    ['goto', 'https://example.com/orders'],
+    ['fill', 'textbox', 'Email', 'user@example.com'],
+  ]);
+
+  const upperPasswordPath = {
+    version: 2,
+    steps: [replayStep({ action: 'type', inputSlot: 'input_1', append: false, press_enter: false }, { ...replayTarget('textbox', 'Password', null), type: 'PASSWORD' })],
+  };
+  assert.deepEqual(replayScriptStoppedStep(upperPasswordPath), { step: 0, role: 'textbox', name: 'Password' });
+  assert.equal(buildReplayScript(upperPasswordPath).includes('getByRole'), false);
+
+  const legacyPath = {
+    version: 1,
+    steps: [replayStep({ action: 'click' }, replayTarget('button', 'Pay', null))],
+  };
+  assert.equal(normalizeReplayPath(legacyPath), null);
+  assert.equal(buildReplayScript(legacyPath), null);
+  assert.equal(replayScriptStoppedStep(legacyPath), null);
+});
+
+test('unnamed cross-origin frame elements still record a frame stop marker', () => {
+  const unnamed = { ref: 12, tag: 'input', role: 'textbox', sessionId: 'oopif-session-2' };
+  const captured = captureReplayStep({ url: 'https://example.com/pay', interactiveElements: [unnamed] }, { action: 'type', ref: 12, text: 'hello' }, 0);
+  assert.ok(captured);
+  assert.equal(captured.target.frame, true);
+  assert.equal(captured.target.name, 'frame');
+  const framePath = { version: 2, steps: [replayStep(captured.action, captured.target)] };
+  assert.equal(normalizeReplayPath(framePath)?.steps[0].target.frame, true);
+  assert.deepEqual(replayScriptStoppedStep(framePath), { step: 0, role: 'frame', name: 'frame' });
 });
