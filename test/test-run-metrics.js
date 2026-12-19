@@ -1187,3 +1187,85 @@ test('recordBatch preserves child metrics updated after row completion', async (
   assert.equal(list[0].lastTurnTokens, 160);
 });
 
+test('late token usage updates totals without changing recency order or retention baseline', async (ctx) => {
+  const prevChrome = globalThis.chrome;
+  ctx.after(() => { globalThis.chrome = prevChrome; });
+  globalThis.chrome = createMemoryStorage();
+  const store = new RunHistoryStore();
+  const baseNow = 1700000200000;
+  const dayMs = 86400000;
+  const tokenBudget = 1000;
+
+  const runA = await store.recordTurn({
+    turn: {
+      goal: 'run A',
+      startedAt: baseNow,
+      endedAt: baseNow + 1000,
+      outcome: 'done',
+      result: 'ok A',
+      stepCount: 1,
+      steps: [],
+      metrics: { steps: [], totals: { totalTokens: 100, tokenReports: 1, tokenTotalReports: 1, steps: 1 } },
+    },
+    now: baseNow + 1000,
+  });
+
+  const runB = await store.recordTurn({
+    turn: {
+      goal: 'run B',
+      startedAt: baseNow + 1500,
+      endedAt: baseNow + 2000,
+      outcome: 'done',
+      result: 'ok B',
+      stepCount: 1,
+      steps: [],
+      metrics: { steps: [], totals: { totalTokens: 300, tokenReports: 1, tokenTotalReports: 1, steps: 1 } },
+    },
+    now: baseNow + 2000,
+  });
+
+  await store.updateTurnMetrics(runA.id, baseNow, {
+    steps: [],
+    totals: { totalTokens: 250, tokenReports: 1, tokenTotalReports: 1, steps: 1 },
+  }, baseNow + 5000);
+
+  const savedA = await store.get(runA.id);
+  const savedB = await store.get(runB.id);
+  const afterLate = await store.list();
+  assert.deepEqual(afterLate.map((entry) => entry.id), [runB.id, runA.id]);
+  assert.equal(savedA.updatedAt, baseNow + 1000);
+  assert.equal(savedB.updatedAt, baseNow + 2000);
+  assert.equal(afterLate[1].updatedAt, baseNow + 1000);
+  assert.equal(afterLate[1].totalTokens, 250);
+  assert.equal(afterLate[1].lastTurnTokens, 250);
+
+  const diagAfterLate = await diagnoseBatchTokens(store, tokenBudget);
+  assert.ok(diagAfterLate.usage.value.includes('300'));
+  assert.ok(diagAfterLate.budget.value.includes('300'));
+
+  await globalThis.chrome.storage.local.set({ historyMaxDays: 1 });
+  await store.prune(baseNow + 1000 + dayMs + 1);
+  const afterPrune = await store.list();
+  assert.deepEqual(afterPrune.map((entry) => entry.id), [runB.id]);
+
+  const runC = await store.recordTurn({
+    turn: {
+      goal: 'run C',
+      startedAt: baseNow + 5500,
+      endedAt: baseNow + 6000,
+      outcome: 'done',
+      result: 'ok C',
+      stepCount: 1,
+      steps: [],
+      metrics: { steps: [], totals: { totalTokens: 500, tokenReports: 1, tokenTotalReports: 1, steps: 1 } },
+    },
+    now: baseNow + 6000,
+  });
+
+  const afterNewRun = await store.list();
+  assert.deepEqual(afterNewRun.map((entry) => entry.id), [runC.id, runB.id]);
+  const diagAfterNewRun = await diagnoseBatchTokens(store, tokenBudget);
+  assert.ok(diagAfterNewRun.usage.value.includes('500'));
+  assert.ok(diagAfterNewRun.budget.value.includes('500'));
+});
+

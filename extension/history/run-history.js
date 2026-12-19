@@ -869,7 +869,6 @@ export class RunHistoryStore {
         const target = thread.turns.find((item) => item.startedAt === startedAt);
         if (!target) return null;
         target.metrics = cloneTurnMetrics(metrics);
-        thread.updatedAt = now;
         const parentSummary = index.find((entry) => entry?.isBatch && (
           (thread.batchMeta?.parentThreadId && entry.id === thread.batchMeta.parentThreadId)
           || (Array.isArray(entry.batchChildIds) && entry.batchChildIds.includes(thread.id))
