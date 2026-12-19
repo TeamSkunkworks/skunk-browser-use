@@ -60,6 +60,8 @@ function cleanReplayRegion(region) {
   }
 }
 
+const FRAME_FALLBACK_TARGET = { role: 'frame', name: 'frame', label: '', region: '[]', type: '', href: '' };
+
 function isFrameElement(element) {
   return Boolean(element?.frameId || element?.framePath || element?.sessionId);
 }
@@ -169,7 +171,7 @@ export function captureReplayStep(snapshot, action, index) {
   if (!ELEMENT_ACTIONS.has(kind) || !action.ref || action.modifiers || action.x != null || action.y != null) return null;
   const element = snapshot.interactiveElements?.find((item) => String(item.ref) === String(action.ref));
   const frameElement = isFrameElement(element);
-  const baseTarget = frameElement ? buildReplayIdentity(element) : replayIdentity(element);
+  const baseTarget = frameElement ? buildReplayIdentity(element) || FRAME_FALLBACK_TARGET : replayIdentity(element);
   if (!baseTarget) return null;
   const target = frameElement ? { ...baseTarget, frame: true } : baseTarget;
   if (!frameElement && snapshot.interactiveElements.filter((item) => replayIdentityKey(replayIdentity(item)) === replayIdentityKey(target)).length !== 1) return null;

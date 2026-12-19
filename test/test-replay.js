@@ -1408,3 +1408,14 @@ test('buildReplayScript stops at native password inputs before export and only v
   assert.equal(buildReplayScript(legacyPath), null);
   assert.equal(replayScriptStoppedStep(legacyPath), null);
 });
+
+test('unnamed cross-origin frame elements still record a frame stop marker', () => {
+  const unnamed = { ref: 12, tag: 'input', role: 'textbox', sessionId: 'oopif-session-2' };
+  const captured = captureReplayStep({ url: 'https://example.com/pay', interactiveElements: [unnamed] }, { action: 'type', ref: 12, text: 'hello' }, 0);
+  assert.ok(captured);
+  assert.equal(captured.target.frame, true);
+  assert.equal(captured.target.name, 'frame');
+  const framePath = { version: 2, steps: [replayStep(captured.action, captured.target)] };
+  assert.equal(normalizeReplayPath(framePath)?.steps[0].target.frame, true);
+  assert.deepEqual(replayScriptStoppedStep(framePath), { step: 0, role: 'frame', name: 'frame' });
+});
