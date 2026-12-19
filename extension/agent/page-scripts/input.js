@@ -364,8 +364,8 @@ export function buildFormInputScript(ref, text, option, checked) {
         );
         if (!applied) return { ok: false, reason: 'not_applied' };
         return el.multiple
-          ? { ok: true, detail: 'values=' + JSON.stringify(current.map((item) => item.value)) }
-          : { ok: true, value: el.value };
+          ? { ok: true, detail: 'values=' + JSON.stringify(current.map((item) => maskedOptionPart(item.value, false))) }
+          : { ok: true, value: maskedOptionPart(el.value, false) };
       });
     }
     if (el.isContentEditable || el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {

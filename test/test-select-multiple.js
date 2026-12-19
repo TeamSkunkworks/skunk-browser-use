@@ -50,9 +50,21 @@ test('form_input replaces multiple selections atomically and reports every selec
       <option value="4111111111111111">Primary</option>
       <option value="4111111111111111">Backup</option>
     </select>
+    <label for="sensitive-single">Card number</label>
+    <select id="sensitive-single" autocomplete="cc-number">
+      <option value="4242424242424242">Personal</option>
+      <option value="sk_live_abc">Corporate</option>
+    </select>
+    <label for="sensitive-multi">Saved card numbers</label>
+    <select id="sensitive-multi" autocomplete="cc-number" multiple>
+      <option value="4242424242424242">Personal</option>
+      <option value="sk_live_abc">Corporate</option>
+      <option value="5500000000000004">Travel</option>
+    </select>
     <select id="tokens">
       <option value="4111111111111111">Token</option>
       <option value="5500000000000004">Token</option>
+      <option value="4242424242424242">Primary token</option>
     </select>
     <select id="printed">
       <option value="a">4111111111111111</option>
@@ -176,6 +188,36 @@ test('form_input replaces multiple selections atomically and reports every selec
         ],
       },
     });
+    const sensitiveSingleRef = snapshot.interactiveElements.find((item) => item.id === 'sensitive-single').ref;
+    const sensitiveMultiRef = snapshot.interactiveElements.find((item) => item.id === 'sensitive-multi').ref;
+    assert.deepEqual(await ctl.formInput(1, { ref: sensitiveSingleRef, option: 'Corporate' }), {
+      ok: true,
+      detail: `value=${filled(11)}`,
+    });
+    assert.equal(await page.locator('#sensitive-single').inputValue(), 'sk_live_abc');
+    assert.deepEqual(await ctl.formInput(1, { ref: sensitiveSingleRef, option: 'Personal' }), {
+      ok: true,
+      detail: `value=${filled(16)}`,
+    });
+    assert.equal(await page.locator('#sensitive-single').inputValue(), '4242424242424242');
+    assert.deepEqual(await ctl.formInput(1, { ref: sensitiveMultiRef, option: ['Corporate', 'Travel'] }), {
+      ok: true,
+      detail: `values=${JSON.stringify([filled(11), filled(16)])}`,
+    });
+    assert.deepEqual(
+      await page.locator('#sensitive-multi').evaluate((el) => Array.from(el.selectedOptions, (item) => item.value)),
+      ['sk_live_abc', '5500000000000004'],
+    );
+    assert.deepEqual(await ctl.formInput(1, { ref: tokensRef, option: 'Primary token' }), {
+      ok: true,
+      detail: `value=${filled(16)}`,
+    });
+    assert.equal(await page.locator('#tokens').inputValue(), '4242424242424242');
+    const afterSnapshot = await ctl.takeSnapshot(1, { vision: false });
+    const afterText = JSON.stringify(afterSnapshot);
+    assert.equal(afterText.includes('sk_live_abc'), false);
+    assert.equal(afterText.includes('4242424242424242'), false);
+    assert.equal(afterText.includes('5500000000000004'), false);
     const singleRef = snapshot.interactiveElements.find((item) => item.id === 'single').ref;
     for (const option of [[], ['A', 'B']]) {
       assert.equal((await ctl.formInput(1, { ref: singleRef, option })).reason, 'needs_multiple');
