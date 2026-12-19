@@ -1,9 +1,11 @@
 import { spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
+import { WebSocket } from 'ws';
 import { CliSession } from '../bridge/backends/agent-backends.js';
 import { logRejected } from '../bridge/backends/agy-session.js';
 import { MESSAGE_CONTRACT_ID } from '../bridge/build-identity.js';
@@ -21,7 +23,7 @@ import {
   setDevLogOwnerUidForTests,
   supportErrorType,
 } from '../bridge/core/dev-log.js';
-import { acquireWindowsPsLock } from './test-helpers.js';
+import { acquireWindowsPsLock, wsAuth } from './test-helpers.js';
 
 let releaseWindowsPsLock = () => {};
 before(async () => {
@@ -1671,5 +1673,352 @@ test('support log is separated when existing file has malformed, BOM-prefixed, o
     }
   } finally {
     console.warn = original;
+  }
+});
+
+test('rejected, query.attempt, and exhausted error events keep backend, model, and effort', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-metadata-'));
+  const logPath = path.join(dir, 'dev.jsonl');
+  const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_LOG: logPath, AGY_BRIDGE_DEV_RAW: '' };
+  const previous = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
+  const session = new CliSession({
+    backend: 'codex',
+    model: 'gpt-5.4',
+    effort: 'high',
+    runId: 'run-meta-1',
+  }, {
+    createTransport: () => ({
+      async request() {
+        return { raw: `not json ${SECRET}`, usage: { inputTokens: 2, totalTokens: 2 } };
+      },
+      async close() {},
+    }),
+  }, {});
+  t.mock.method(console, 'log', () => {});
+  Object.assign(process.env, env);
+  resetDevLog();
+  try {
+    logRejected(
+      { step: 1, attempt: 1, requestId: 'req-direct' },
+      `No JSON object found in response: ${SECRET}`,
+      SECRET,
+      'run-direct',
+      { backend: 'agy', model: 'gemini-2.5-pro', effort: 'low' },
+    );
+    await session.start();
+    await assert.rejects(
+      () => session.ask({ step: 2, requestId: 'req-ask', url: 'https://example.com' }),
+      /Failed to get valid action from codex after 3 attempts/,
+    );
+    await flushDevLog();
+
+    const text = fileText(logPath);
+    assert.equal(text.includes(SECRET), false);
+    const events = lines(logPath);
+
+    const directRejected = events.find((event) => event.kind === 'rejected' && event.requestId === 'req-direct');
+    assert.equal(directRejected.backend, 'agy');
+    assert.equal(directRejected.model, 'gemini-2.5-pro');
+    assert.equal(directRejected.effort, 'low');
+
+    const askRejected = events.filter((event) => event.kind === 'rejected' && event.requestId === 'req-ask');
+    assert.equal(askRejected.length, 3);
+    for (const event of askRejected) {
+      assert.equal(event.backend, 'codex');
+      assert.equal(event.model, 'gpt-5.4');
+      assert.equal(event.effort, 'high');
+    }
+
+    const attempts = events.filter((event) => event.kind === 'query.attempt' && event.requestId === 'req-ask');
+    assert.equal(attempts.length, 3);
+    for (const event of attempts) {
+      assert.equal(event.backend, 'codex');
+      assert.equal(event.model, 'gpt-5.4');
+      assert.equal(event.effort, 'high');
+    }
+
+    const errorEvent = events.find((event) => event.kind === 'error' && event.requestId === 'req-ask');
+    assert.equal(errorEvent.backend, 'codex');
+    assert.equal(errorEvent.model, 'gpt-5.4');
+    assert.equal(errorEvent.effort, 'high');
+  } finally {
+    await session.close();
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+    resetDevLog();
+  }
+});
+
+test('server error and run.end events keep backend, model, and effort after failure', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-server-meta-'));
+  const logPath = path.join(dir, 'dev.jsonl');
+  const env = {
+    AGY_BRIDGE_DEV: '1',
+    AGY_BRIDGE_DEV_LOG: logPath,
+    AGY_BRIDGE_DEV_RAW: '',
+    AGY_BRIDGE_TOKEN: `agy-meta-token-${process.pid}`,
+  };
+  const previous = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
+  Object.assign(process.env, env);
+  resetDevLog();
+  t.mock.method(console, 'log', () => {});
+  const { closeAllSessions, resetSessionFactory, setSessionFactory, startBridge } = await import('../bridge/server.js');
+  setSessionFactory(({ backend, model, effort, runId }) => ({
+    backend,
+    runId,
+    dead: false,
+    get modelSettings() {
+      return { model: model || 'resolved-model', effort: effort || 'medium' };
+    },
+    async start() {},
+    async close() {
+      this.dead = true;
+    },
+    async ask() {
+      throw new Error(`boom ${SECRET}`);
+    },
+  }));
+  const bridge = await startBridge(0, '127.0.0.1');
+  const ws = new WebSocket(`ws://127.0.0.1:${bridge.port}`, wsAuth(bridge.token));
+  try {
+    await once(ws, 'open');
+    const resultPromise = new Promise((resolve) => {
+      ws.on('message', (raw) => {
+        const msg = JSON.parse(raw.toString());
+        if (msg.type === 'action_result') resolve(msg);
+      });
+    });
+    ws.send(JSON.stringify({
+      type: 'query_action',
+      id: 'q-fail',
+      runId: 'run-server-fail',
+      step: 1,
+      backend: 'claude',
+      model: 'claude-sonnet-4',
+      effort: 'medium',
+      url: 'https://example.com',
+      goal: `goal ${SECRET}`,
+    }));
+    const actionResult = await resultPromise;
+    assert.equal(actionResult.success, false);
+    assert.match(actionResult.error, /^boom /);
+    ws.send(JSON.stringify({
+      type: 'end_run',
+      runId: 'run-server-fail',
+      step: 1,
+      steps: 1,
+      outcome: 'error',
+    }));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    await flushDevLog();
+
+    const text = fileText(logPath);
+    assert.equal(text.includes(SECRET), false);
+    const events = lines(logPath);
+    const errorEvent = events.find((event) => event.kind === 'error' && event.runId === 'run-server-fail');
+    assert.equal(errorEvent.backend, 'claude');
+    assert.equal(errorEvent.model, 'claude-sonnet-4');
+    assert.equal(errorEvent.effort, 'medium');
+
+    const runEndEvent = events.find((event) => event.kind === 'run.end' && event.runId === 'run-server-fail');
+    assert.equal(runEndEvent.backend, 'claude');
+    assert.equal(runEndEvent.model, 'claude-sonnet-4');
+    assert.equal(runEndEvent.effort, 'medium');
+  } finally {
+    ws.close();
+    await once(ws, 'close').catch(() => {});
+    await closeAllSessions();
+    resetSessionFactory();
+    bridge.server.close();
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+    resetDevLog();
+  }
+});
+
+test('server error and run.end events keep resolved modelSettings when first step fails, aborts, or start fails', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-resolved-meta-'));
+  const logPath = path.join(dir, 'dev.jsonl');
+  const env = {
+    AGY_BRIDGE_DEV: '1',
+    AGY_BRIDGE_DEV_LOG: logPath,
+    AGY_BRIDGE_DEV_RAW: '',
+    AGY_BRIDGE_TOKEN: `agy-resolved-meta-token-${process.pid}`,
+  };
+  const previous = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
+  Object.assign(process.env, env);
+  resetDevLog();
+  t.mock.method(console, 'log', () => {});
+  const { closeAllSessions, resetSessionFactory, setSessionFactory, startBridge } = await import('../bridge/server.js');
+  let markAbortReady = null;
+  const abortReady = new Promise((resolve) => { markAbortReady = resolve; });
+  setSessionFactory(({ backend, runId }) => ({
+    backend,
+    runId,
+    dead: false,
+    get modelSettings() {
+      if (runId === 'run-resolved-abort') return { model: 'gemini-2.5-flash-medium', effort: 'medium' };
+      if (runId === 'run-resolved-start-fail') return { model: 'gemini-2.5-pro-low', effort: 'high' };
+      return { model: 'gemini-2.5-pro-high', effort: 'high' };
+    },
+    async start() {
+      if (runId === 'run-resolved-start-fail') {
+        throw new Error(`start boom ${SECRET}`);
+      }
+    },
+    async close() {
+      this.dead = true;
+    },
+    async ask(_msg, signal) {
+      if (runId === 'run-resolved-abort') {
+        markAbortReady();
+        await new Promise((resolve, reject) => {
+          signal.addEventListener('abort', () => reject(new Error('Operation aborted by user')), { once: true });
+        });
+      }
+      throw new Error(`boom ${SECRET}`);
+    },
+  }));
+  const bridge = await startBridge(0, '127.0.0.1');
+  const ws = new WebSocket(`ws://127.0.0.1:${bridge.port}`, wsAuth(bridge.token));
+  try {
+    await once(ws, 'open');
+    const waitActionResult = (id) => new Promise((resolve) => {
+      const onMessage = (raw) => {
+        const msg = JSON.parse(raw.toString());
+        if (msg.type === 'action_result' && msg.id === id) {
+          ws.off('message', onMessage);
+          resolve(msg);
+        }
+      };
+      ws.on('message', onMessage);
+    });
+
+    const failResultPromise = waitActionResult('q-resolved-fail');
+    ws.send(JSON.stringify({
+      type: 'query_action',
+      id: 'q-resolved-fail',
+      runId: 'run-resolved-fail',
+      step: 1,
+      backend: 'agy',
+      model: 'default',
+      effort: 'low',
+      url: 'https://example.com',
+      goal: `goal ${SECRET}`,
+    }));
+    const failResult = await failResultPromise;
+    assert.equal(failResult.success, false);
+    assert.match(failResult.error, /^boom /);
+    ws.send(JSON.stringify({
+      type: 'end_run',
+      runId: 'run-resolved-fail',
+      step: 1,
+      steps: 1,
+      outcome: 'error',
+    }));
+
+    const abortResultPromise = waitActionResult('q-resolved-abort');
+    ws.send(JSON.stringify({
+      type: 'query_action',
+      id: 'q-resolved-abort',
+      runId: 'run-resolved-abort',
+      step: 1,
+      backend: 'agy',
+      model: 'default',
+      effort: 'low',
+      url: 'https://example.com',
+      goal: `goal ${SECRET}`,
+    }));
+    await abortReady;
+    ws.send(JSON.stringify({ type: 'stop', id: 'stop-resolved-abort' }));
+    const abortResult = await abortResultPromise;
+    assert.equal(abortResult.success, false);
+    assert.equal(abortResult.aborted, true);
+    ws.send(JSON.stringify({
+      type: 'end_run',
+      runId: 'run-resolved-abort',
+      step: 1,
+      steps: 1,
+      outcome: 'stopped',
+    }));
+
+    const startFailResultPromise = waitActionResult('q-resolved-start-fail');
+    ws.send(JSON.stringify({
+      type: 'query_action',
+      id: 'q-resolved-start-fail',
+      runId: 'run-resolved-start-fail',
+      step: 1,
+      backend: 'agy',
+      model: 'default',
+      effort: 'low',
+      url: 'https://example.com',
+      goal: `goal ${SECRET}`,
+    }));
+    const startFailResult = await startFailResultPromise;
+    assert.equal(startFailResult.success, false);
+    assert.match(startFailResult.error, /^start boom /);
+    ws.send(JSON.stringify({
+      type: 'end_run',
+      runId: 'run-resolved-start-fail',
+      step: 1,
+      steps: 1,
+      outcome: 'error',
+    }));
+
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    await flushDevLog();
+
+    const text = fileText(logPath);
+    assert.equal(text.includes(SECRET), false);
+    const events = lines(logPath);
+
+    const failError = events.find((event) => event.kind === 'error' && event.runId === 'run-resolved-fail');
+    assert.equal(failError.backend, 'agy');
+    assert.equal(failError.model, 'gemini-2.5-pro-high');
+    assert.equal(failError.effort, 'high');
+
+    const failEnd = events.find((event) => event.kind === 'run.end' && event.runId === 'run-resolved-fail');
+    assert.equal(failEnd.backend, 'agy');
+    assert.equal(failEnd.model, 'gemini-2.5-pro-high');
+    assert.equal(failEnd.effort, 'high');
+
+    const abortError = events.find((event) => event.kind === 'error' && event.runId === 'run-resolved-abort');
+    assert.equal(abortError.backend, 'agy');
+    assert.equal(abortError.model, 'gemini-2.5-flash-medium');
+    assert.equal(abortError.effort, 'medium');
+    assert.equal(abortError.aborted, true);
+
+    const abortEnd = events.find((event) => event.kind === 'run.end' && event.runId === 'run-resolved-abort');
+    assert.equal(abortEnd.backend, 'agy');
+    assert.equal(abortEnd.model, 'gemini-2.5-flash-medium');
+    assert.equal(abortEnd.effort, 'medium');
+
+    const startFailError = events.find((event) => event.kind === 'error' && event.runId === 'run-resolved-start-fail');
+    assert.equal(startFailError.backend, 'agy');
+    assert.equal(startFailError.model, 'gemini-2.5-pro-low');
+    assert.equal(startFailError.effort, 'high');
+
+    const startFailEnd = events.find((event) => event.kind === 'run.end' && event.runId === 'run-resolved-start-fail');
+    assert.equal(startFailEnd.backend, 'agy');
+    assert.equal(startFailEnd.model, 'gemini-2.5-pro-low');
+    assert.equal(startFailEnd.effort, 'high');
+  } finally {
+    ws.close();
+    await once(ws, 'close').catch(() => {});
+    await closeAllSessions();
+    resetSessionFactory();
+    bridge.server.close();
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+    resetDevLog();
   }
 });

@@ -148,15 +148,40 @@ function validateGoalAction(action, restriction, currentUrl) {
   if (reason) throw new Error(MCP_GOAL_ERRORS[reason]);
 }
 
-function registerClientRun(ws, runId, scope, backend) {
+function registerClientRun(ws, runId, scope, backend, model, effort) {
   if (typeof runId !== 'string' || !runId) return backend;
   let runs = clientRuns.get(ws);
   if (!runs) {
     runs = new Map();
     clientRuns.set(ws, runs);
   }
-  if (!runs.has(runId)) runs.set(runId, { scope: normalizeExecScope(scope), backend });
+  if (!runs.has(runId)) runs.set(runId, { scope: normalizeExecScope(scope), backend, model: model || '', effort });
   return runs.get(runId).backend;
+}
+
+function rememberClientRunModel(ws, runId, meta) {
+  const runInfo = clientRuns.get(ws)?.get(runId);
+  if (!runInfo || !meta) return;
+  if (meta.backend) runInfo.backend = meta.backend;
+  if (meta.model) runInfo.model = meta.model;
+  if (meta.effort !== undefined) runInfo.effort = meta.effort;
+}
+
+function runLogMeta(ws, runId, slot, msg, meta = null) {
+  const activeSession = slot?.get?.(ws);
+  const matchedSession = activeSession && (!runId || activeSession.runId === runId)
+    ? activeSession
+    : [sessions.get(ws), isolatedSessions.get(ws)].find((s) => s && (!runId || s.runId === runId));
+  const runInfo = clientRuns.get(ws)?.get(runId);
+  const backend = matchedSession?.backend ?? meta?.backend ?? msg?.backend ?? runInfo?.backend;
+  const settings = matchedSession?.modelSettings;
+  const model = settings?.model || meta?.model || runInfo?.model || msg?.model || (backend ? null : undefined);
+  const effort = settings?.effort ?? meta?.effort ?? runInfo?.effort ?? msg?.effort;
+  return {
+    ...(backend ? { backend } : {}),
+    ...(model !== undefined ? { model } : {}),
+    ...(effort !== undefined ? { effort } : {}),
+  };
 }
 
 function clientRunScope(ws, runId) {
@@ -535,7 +560,7 @@ wss.on('connection', (ws) => {
         const pinned = clientRuns.get(ws)?.get(msg.runId)?.backend;
         const backend = msg.backend == null || msg.backend === '' ? (pinned || resolveAgentBackend()) : resolveAgentBackend(msg.backend);
         if (pinned && pinned !== backend) throw new Error('Cannot change the agent backend of an active run.');
-        msg.backend = registerClientRun(ws, msg.runId, msg.scope, backend);
+        msg.backend = registerClientRun(ws, msg.runId, msg.scope, backend, msg.model, msg.effort);
       } catch (err) {
         console.log(`[Bridge] Step ${msg.step ?? '?'} rejected: ${err.message}`);
         if (ws.readyState === WebSocket.OPEN) {
@@ -651,9 +676,11 @@ wss.on('connection', (ws) => {
       }
 
       if (msg.type === 'end_run') {
+        const runMeta = runLogMeta(ws, msg.runId, null, msg);
         devLog('run ended', '', {
           kind: 'run.end',
           runId: msg.runId,
+          ...runMeta,
           ...(Number.isInteger(msg.step) && msg.step >= 0 ? { step: msg.step } : {}),
           data: {
             ...(typeof msg.outcome === 'string' ? { outcome: msg.outcome } : {}),
@@ -770,6 +797,7 @@ wss.on('connection', (ws) => {
           }, abortCtrl.signal);
           if (restriction) validateGoalAction(result.action, restriction, msg.url);
           const finished = result?.action?.action === 'done';
+          rememberClientRunModel(ws, msg.runId, runLogMeta(ws, msg.runId, slot, msg));
           if (finished) {
             forgetRunImages(ws, msg.runId);
           }
@@ -837,6 +865,8 @@ wss.on('connection', (ws) => {
           const authFailed = !aborted && (err?.code === 'AGENT_NOT_LOGGED_IN'
             || (msg.backend === 'agy' && isAgyLoginFailure(error)));
           const usage = err?.usage || null;
+          const errorMeta = runLogMeta(ws, msg.runId, slot, msg, err?.runLogMeta);
+          rememberClientRunModel(ws, msg.runId, errorMeta);
           devLog('query failed', '', { ...queryLog, kind: 'query.result', data: { success: false } });
           const timings = { queueMs, sessionMs: err?.timings?.sessionMs || 0, modelMs: err?.timings?.modelMs || 0 };
           if (aborted) {
@@ -846,6 +876,7 @@ wss.on('connection', (ws) => {
               step,
               runId: msg?.runId,
               requestId,
+              ...errorMeta,
               aborted: true,
               usage,
               timings,
@@ -863,6 +894,7 @@ wss.on('connection', (ws) => {
               step,
               runId: msg?.runId,
               requestId,
+              ...errorMeta,
               usage,
               timings,
               toConsole: false,

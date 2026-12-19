@@ -187,18 +187,24 @@ export function formatRawResponse(result) {
   return '';
 }
 
-export function logRejected(meta, reason, raw, runId) {
+export function logRejected(meta, reason, raw, runId, context) {
   const step = meta?.step ?? '?';
   const attempt = meta?.attempt ?? 1;
   const parts = [reason, raw]
     .filter((v) => v !== undefined && v !== null && String(v).trim() !== '')
     .map((v) => String(v));
+  const backend = context?.backend ?? meta?.backend;
+  const model = context?.model !== undefined ? context.model : meta?.model;
+  const effort = context?.effort !== undefined ? context.effort : meta?.effort;
   devLog(`agy rejected (step ${step}, attempt ${attempt})`, parts.join('\n'), {
     kind: 'rejected',
     step: meta?.step,
     attempt: meta?.attempt,
     requestId: meta?.requestId,
     runId: runId || meta?.runId,
+    ...(backend ? { backend } : {}),
+    ...(model !== undefined ? { model } : {}),
+    ...(effort !== undefined ? { effort } : {}),
     data: { reason, raw },
   });
 }
@@ -638,8 +644,13 @@ export class AgentSession {
       const reasoning = event?.reasoning || '';
       logReasoning(reasoning, usage, meta, this.runId, this.backend);
       const result = event?.result || {};
+      const rejectedContext = {
+        backend: this.backend,
+        model: this.modelSettings.model || null,
+        effort: this.modelSettings.effort,
+      };
       if (result.status && result.status !== 'SUCCESS' && !result.structured_output && !result.response) {
-        logRejected(meta, result.status, result.error, this.runId);
+        logRejected(meta, result.status, result.error, this.runId, rejectedContext);
         throw new Error(result.error || result.status);
       }
       let action;
@@ -648,12 +659,12 @@ export class AgentSession {
           ? planFromResultEvent(event)
           : actionFromResultEvent(event, this.scope);
       } catch (err) {
-        logRejected(meta, err?.message || String(err), formatRawResponse(result), this.runId);
+        logRejected(meta, err?.message || String(err), formatRawResponse(result), this.runId, rejectedContext);
         throw err;
       }
       if (!action) {
         const error = `No action in ${this.backend} result`;
-        logRejected(meta, error, formatRawResponse(result), this.runId);
+        logRejected(meta, error, formatRawResponse(result), this.runId, rejectedContext);
         throw new Error(error);
       }
       this.turns += 1;
@@ -695,6 +706,7 @@ export class AgentSession {
           attempt: attempt + 1,
           backend: this.backend,
           model: this.modelSettings.model || null,
+          effort: this.modelSettings.effort,
           data: { revives, success, phase, ...(success ? {} : { errorType: supportErrorType(err) }) },
           usage: usage ?? null,
           toConsole: false,
@@ -758,6 +770,9 @@ export class AgentSession {
       attempt: 3,
       requestId: params?.requestId,
       runId: this.runId,
+      backend: this.backend,
+      model: this.modelSettings.model || null,
+      effort: this.modelSettings.effort,
       usage,
       timings: { sessionMs: sessionMs() + startupMs, modelMs },
       toConsole: false,
