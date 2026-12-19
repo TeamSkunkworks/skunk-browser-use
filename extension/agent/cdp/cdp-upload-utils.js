@@ -77,8 +77,13 @@ export function findUploadAcceptMismatch(files, accept) {
   return '';
 }
 
-function normalizePathForCheck(p) {
-  return String(p || '').replace(/\\/g, '/').trim();
+function isWindowsPath(p) {
+  return /^[a-zA-Z]:[\\/]/.test(p) || p.startsWith('\\\\');
+}
+
+function normalizePathForCheck(p, windows = isWindowsPath(String(p || '').trim())) {
+  const value = String(p || '').trim();
+  return windows ? value.replace(/\\/g, '/') : value;
 }
 
 const PATH_WORD_CHAR = /[\p{L}\p{N}_~@%+\-]/u;
@@ -88,7 +93,7 @@ const PATH_SENTENCE_END_AFTER_DOTS = /^\.+(?:\s|$|[)\]"'”’,;:!?])/;
 function pathContinuesBefore(text, index) {
   const ch = text[index - 1];
   if (!ch) return false;
-  if (ch === '/' || ch === '.') return true;
+  if (ch === '/' || ch === '\\' || ch === '.') return true;
   if (ch === ':') return /(?:^|[^a-z0-9])[a-z]:$/i.test(text.slice(0, index));
   return PATH_WORD_CHAR.test(ch);
 }
@@ -96,7 +101,7 @@ function pathContinuesBefore(text, index) {
 function pathContinuesAfter(text, index) {
   if (index >= text.length) return false;
   const ch = text[index];
-  if (ch === '/') return true;
+  if (ch === '/' || ch === '\\') return true;
   if (ch === '.') return !PATH_SENTENCE_END_AFTER_DOTS.test(text.slice(index));
   if (!PATH_WORD_CHAR.test(ch)) return false;
   return !KOREAN_PARTICLE_AT_START.test(text.slice(index));
@@ -114,10 +119,12 @@ function contextMentionsPath(normContext, normFile) {
 }
 
 export function isUploadPathAllowed(filePath, { allowedContext = '' } = {}) {
-  const normFile = normalizePathForCheck(normalizeUploadPath(filePath));
+  const rawFile = normalizeUploadPath(filePath);
+  const windows = isWindowsPath(rawFile);
+  const normFile = normalizePathForCheck(rawFile, windows);
   if (!normFile) return false;
   if (allowedContext) {
-    const normContext = normalizePathForCheck(allowedContext);
+    const normContext = normalizePathForCheck(allowedContext, windows);
     if (contextMentionsPath(normContext, normFile)) return true;
   }
   return false;
