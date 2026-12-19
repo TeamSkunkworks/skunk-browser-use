@@ -73,6 +73,12 @@ export async function runDueScheduleItems(dueList, {
   checkNotificationWatch,
   dispatchItem,
   inflightWatches,
+  onDispatchError = (item, err) => {
+    console.warn(
+      `[ScheduledDispatcher] Failed to dispatch scheduled run (${item?.id}, occurrenceTimestamp=${item?.occurrenceTimestamp}):`,
+      err?.message || err,
+    );
+  },
 }) {
   const started = [];
   const claimed = [];
@@ -94,7 +100,16 @@ export async function runDueScheduleItems(dueList, {
   }
   for (const item of dueList) {
     if (isNotificationWatch(item)) continue;
-    await dispatchItem(item);
+    try {
+      await dispatchItem(item);
+    } catch (err) {
+      await Promise.resolve(onDispatchError(item, err)).catch((handlerErr) => {
+        console.warn(
+          `[ScheduledDispatcher] Failed to handle dispatch error (${item?.id}, occurrenceTimestamp=${item?.occurrenceTimestamp}):`,
+          handlerErr?.message || handlerErr,
+        );
+      });
+    }
   }
   return started;
 }
