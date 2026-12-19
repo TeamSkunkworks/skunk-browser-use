@@ -1904,3 +1904,118 @@ test('a failing onDispatchError handler does not stop later due occurrences', as
 
   assert.deepEqual(dispatched, ['second']);
 });
+
+test('recordScheduledOccurrenceError preserves started status and keeps it protected from pruning', async (t) => {
+  const previous = globalThis.chrome;
+  let store = {};
+  globalThis.chrome = {
+    storage: {
+      local: {
+        get: async (keys) => Object.fromEntries(
+          [keys].flat().filter((key) => key in store).map((key) => [key, structuredClone(store[key])]),
+        ),
+        set: async (items) => {
+          store = { ...store, ...structuredClone(items) };
+        },
+      },
+    },
+  };
+  t.after(() => { globalThis.chrome = previous; });
+
+  const scheduler = new SchedulerManager();
+  const savedAt = new Date(2026, 10, 6, 8);
+  const now = new Date(2026, 10, 6, 9);
+  await scheduler.saveShortcut({
+    id: 'first',
+    command: '/first',
+    prompt: 'first',
+    schedule: { enabled: true, type: 'daily', time: '09:00' },
+  }, savedAt);
+  const [due] = await scheduler.checkDueSchedules(now);
+  assert.equal(await scheduler.beginScheduledOccurrence(due), true);
+  await scheduler.markScheduledOccurrenceStarted(due, now);
+
+  store.scheduledRunRecords.push(...Array.from({ length: 505 }, (_, i) => ({
+    id: `old-${i}`,
+    occurrenceTimestamp: 1000 + i,
+    title: `old-${i}`,
+    status: 'completed',
+    attempts: 1,
+    updatedAt: 1000 + i,
+  })));
+
+  const updated = await scheduler.recordScheduledOccurrenceError(due, new Error('accept save failed'), now);
+  assert.equal(updated?.status, 'started');
+  assert.equal(updated?.error, 'accept save failed');
+  assert.equal(store.scheduledRunRecords.find((record) => record.id === 'first')?.status, 'started');
+
+  const finished = await scheduler.finishScheduledOccurrence(due, 'done', now);
+  assert.equal(finished?.status, 'completed');
+  assert.equal(store.scheduledRunRecords.find((record) => record.id === 'first')?.status, 'completed');
+});
+
+test('recordScheduledOccurrenceError saves cursorRestore for dispatching once schedule so refused retry restores it', async (t) => {
+  const previous = globalThis.chrome;
+  let store = {};
+  let failRefused = true;
+  globalThis.chrome = {
+    storage: {
+      local: {
+        get: async (keys) => Object.fromEntries(
+          [keys].flat().filter((key) => key in store).map((key) => [key, structuredClone(store[key])]),
+        ),
+        set: async (items) => {
+          const target = items.scheduledRunRecords?.find((record) => record.id === 'once-job');
+          if (failRefused && target?.status === 'refused') {
+            failRefused = false;
+            throw new Error('refused save failed');
+          }
+          store = { ...store, ...structuredClone(items) };
+        },
+      },
+    },
+  };
+  t.after(() => { globalThis.chrome = previous; });
+
+  const scheduler = new SchedulerManager();
+  const savedAt = new Date(2026, 10, 6, 8);
+  const now = new Date(2026, 10, 6, 9);
+  await scheduler.saveShortcut({
+    id: 'once-job',
+    command: '/once-job',
+    prompt: 'once',
+    schedule: { enabled: true, type: 'once', date: '2026-11-06', time: '09:00' },
+  }, savedAt);
+  const [due] = await scheduler.checkDueSchedules(now);
+
+  const dispatcher = createScheduledDispatcher({
+    onDispatching: (item) => scheduler.beginScheduledOccurrence(item),
+    onAccepted: (item) => scheduler.markScheduledOccurrenceAccepted(item, now),
+    onRefused: (item) => scheduler.markScheduledOccurrenceRefused(item),
+  });
+  dispatcher.addPanel(panel((_message, reply) => reply({ accepted: false })));
+
+  await runDueScheduleItems([due], {
+    inflightWatches: new Set(),
+    checkNotificationWatch: async () => {},
+    dispatchItem: (item) => dispatcher.dispatch(item),
+    onDispatchError: (item, err) => scheduler.recordScheduledOccurrenceError(item, err, now),
+  });
+
+  const interrupted = store.scheduledRunRecords.find((record) => record.id === 'once-job');
+  assert.equal(interrupted?.status, 'interrupted');
+  assert.equal(interrupted?.error, 'refused save failed');
+  assert.deepEqual(interrupted?.cursorRestore, { lastRunTimestamp: null, enabled: true });
+  const shortcutAfterError = store.savedShortcuts.find((shortcut) => shortcut.id === 'once-job');
+  assert.equal(shortcutAfterError?.schedule?.enabled, false);
+  assert.equal(shortcutAfterError?.schedule?.lastRunTimestamp, due.occurrenceTimestamp);
+
+  const retried = await scheduler.markScheduledOccurrenceRefused(due);
+  assert.equal(retried?.status, 'refused');
+  assert.equal(retried?.cursorRestore, undefined);
+  const shortcutAfterRefused = store.savedShortcuts.find((shortcut) => shortcut.id === 'once-job');
+  assert.equal(shortcutAfterRefused?.schedule?.enabled, true);
+  assert.equal('lastRunTimestamp' in (shortcutAfterRefused?.schedule ?? {}), false);
+  assert.equal((await scheduler.checkDueSchedules(now)).length, 1);
+  assert.equal(await scheduler.beginScheduledOccurrence(due), true);
+});

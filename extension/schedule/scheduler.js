@@ -832,7 +832,9 @@ export class SchedulerManager {
       } else {
         const current = records[index];
         if (['completed', 'failed', 'stopped'].includes(current.status)) return null;
-        const status = current.status === 'refused' ? 'failed' : 'interrupted';
+        const status = current.status === 'refused'
+          ? 'failed'
+          : (current.status === 'started' ? 'started' : 'interrupted');
         record = {
           ...current,
           status,
@@ -844,8 +846,16 @@ export class SchedulerManager {
             ...shortcut,
             ...(shortcut.schedule ? { schedule: { ...shortcut.schedule } } : {}),
           }));
+          const before = shortcuts.find((entry) => entry.id === record.id)?.schedule;
+          const restore = before && current.status === 'dispatching' && status === 'interrupted'
+            ? {
+              lastRunTimestamp: Number.isFinite(before.lastRunTimestamp) ? before.lastRunTimestamp : null,
+              enabled: before.enabled,
+            }
+            : null;
           if (advanceScheduledCursor(shortcuts, record, item.occurrenceTimestamp)) {
             changes.savedShortcuts = shortcuts;
+            if (restore) record.cursorRestore = restore;
           }
         }
         records[index] = record;
