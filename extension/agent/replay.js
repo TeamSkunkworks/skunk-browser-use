@@ -1,4 +1,5 @@
 const MAX_STEPS = 100;
+export const REPLAY_PATH_VERSION = 2;
 const ELEMENT_ACTIONS = new Set(['click', 'double_click', 'right_click', 'hover', 'type']);
 const SENSITIVE_URL_SEGMENT = /(?:^|[^a-z0-9])(?:reset(?:password)?|password(?:reset)?|forgot(?:password)?|setpassword|recover(?:y)?|verify|verification|confirm(?:ation)?|activate|activation|invite|invitation|join|signup|sign[^a-z0-9]up|register|registration|unsubscribe|magic[^a-z0-9]?link|token|auth|oauth|sso)(?:$|[^a-z0-9])/i;
 const OPAQUE_URL_SEGMENT = /^(?:[a-fA-F0-9]{24,}|[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}|(?=[A-Za-z0-9_+\/-]*[A-Za-z])(?=[A-Za-z0-9_+\/-]*\d)(?=[A-Za-z0-9_+\/=-]*[A-Z+\/=])[A-Za-z0-9_+\/-]{32,}={0,2})$/;
@@ -177,7 +178,7 @@ export function captureReplayStep(snapshot, action, index) {
 }
 
 export function normalizeReplayPath(path) {
-  if (!path || path.version !== 1 || !Array.isArray(path.steps) || !path.steps.length || path.steps.length > MAX_STEPS) return null;
+  if (!path || path.version !== REPLAY_PATH_VERSION || !Array.isArray(path.steps) || !path.steps.length || path.steps.length > MAX_STEPS) return null;
   const guard = (value) => typeof value?.url === 'string' && safeUrl(value.url) === value.url && /^[a-f0-9]{64}$/.test(value.digest) ? { url: value.url, digest: value.digest } : null;
   const steps = [];
   for (const step of path.steps) {
@@ -209,7 +210,7 @@ export function normalizeReplayPath(path) {
     if (kind === 'type' && !/^input_[1-9]\d*$/.test(inputSlot)) return null;
     steps.push({ before, after, action: { action: kind, ...(kind === 'type' ? { inputSlot, append: step.action.append === true, press_enter: step.action.press_enter === true } : {}) }, target });
   }
-  return { version: 1, steps };
+  return { version: REPLAY_PATH_VERSION, steps };
 }
 
 export function replayPathContainsInput(path, inputs) {

@@ -416,7 +416,7 @@ test('reviewed import remains successful when history pruning fails', async () =
 test('successful history retains only normalized replay paths and removes them with the thread', async () => {
   const guard = (digest) => ({ url: 'https://example.com/task', digest: digest.repeat(64) });
   const replayPath = {
-    version: 1,
+    version: 2,
     steps: [{
       before: guard('a'),
       after: guard('b'),

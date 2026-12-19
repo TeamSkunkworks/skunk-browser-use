@@ -8,7 +8,7 @@ import { clipSnippet, clipText, publicPageUrl } from '../page-tools.js';
 import { accumulateBridgeMetrics, createStepMetric, summarizeRunMetrics } from '../run-metrics.js';
 import { LOCAL_ACTIONS, READ_ONLY_ACTIONS as READ_ONLY_SCOPE_ACTIONS, normalizeExecScope } from '../../shared/exec-scope.js';
 import { modelScreenAllowed, modelScreenFrameFits, shouldSendModelFrame } from '../media/screen-capture.js';
-import { captureReplayStep, normalizeReplayPath, replayGuard, replayInputsComplete, replayPathContainsInput, resolveReplayAction, sameReplayGuard } from '../replay.js';
+import { captureReplayStep, normalizeReplayPath, REPLAY_PATH_VERSION, replayGuard, replayInputsComplete, replayPathContainsInput, resolveReplayAction, sameReplayGuard } from '../replay.js';
 import { createSecretVault } from '../../settings/secret-values.js';
 import { READ_RESULT_ARCHIVE_LIMITS } from '../../shared/read-result-limits.js';
 import { agentCliName } from '../../shared/agent-backend.js';
@@ -1702,7 +1702,7 @@ export class AgentLoop {
           });
           this.onStatusChange({ status: 'done', text: '목표 달성 완료' });
           this.stop();
-          let savedPath = !this.replayRecordingInvalid && !this.resultSchema ? normalizeReplayPath({ version: 1, steps: this.replaySteps }) : null;
+          let savedPath = !this.replayRecordingInvalid && !this.resultSchema ? normalizeReplayPath({ version: REPLAY_PATH_VERSION, steps: this.replaySteps }) : null;
           if (savedPath && (replayPathContainsInput(savedPath, this.replayInputValues)
             || (this.secretVault.entries.length && JSON.stringify(savedPath) !== JSON.stringify(this.secretVault.redact(savedPath))))) savedPath = null;
           return {

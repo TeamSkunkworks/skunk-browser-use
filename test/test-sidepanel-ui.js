@@ -1746,7 +1746,7 @@ run('기록 상세는 저장된 재생 경로와 결과 스키마로 단축어�
       const { RunHistoryStore } = await import('./history/run-history.js');
       const resultSchema = { fields: { title: { type: 'string', required: true } } };
       const replayPath = {
-        version: 1,
+        version: 2,
         steps: [{
           before: { url: 'https://example.com/task', digest: 'a'.repeat(64) },
           after: { url: 'https://example.com/task', digest: 'b'.repeat(64) },
@@ -5901,7 +5901,7 @@ run('설정 백업: 긴 목표·메모와 예약·재생 경로를 펼쳐 확인
     const longPrompt = '전체 목표를 확인합니다. '.repeat(16);
     const longNote = '사이트 메모 전문을 확인합니다. '.repeat(16);
     const replayPath = {
-      version: 1,
+      version: 2,
       steps: [{
         before: { url: 'https://example.com/', digest: 'a'.repeat(64) },
         after: { url: 'https://example.com/home', digest: 'b'.repeat(64) },

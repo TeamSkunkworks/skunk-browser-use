@@ -358,7 +358,7 @@ test('the notify-only watch check never submits a goal and rejects run-mode watc
 
 test('run mode submits the goal on change without replaying saved paths', async () => {
   const replayPath = {
-    version: 1,
+    version: 2,
     steps: [{
       before: { url: 'https://example.com/task', digest: '0'.repeat(64) },
       after: { url: 'https://example.com/task', digest: '0'.repeat(64) },
