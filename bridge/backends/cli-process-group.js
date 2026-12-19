@@ -4,6 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 const groups = new WeakMap();
 const GRACE_MS = 500;
 const FORCE_WAIT_MS = 1500;
+export const CLI_GROUP_STOP_TIMEOUT_MS = GRACE_MS + FORCE_WAIT_MS;
 
 function signalGroup(group, signal) {
   if (!group.pid) return false;

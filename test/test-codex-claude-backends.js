@@ -1360,7 +1360,7 @@ test('Codex checkStatus enforces a shared deadline and preserves confirmed login
   };
 
   const exhaustedBeforeCatalog = runBudgeted(
-    [8_000, 4_000, 3_000],
+    [8_000, 4_000, 1_000],
     [
       { code: 0, stdout: '', stderr: 'Logged in using ChatGPT\n' },
       { code: 0, stdout: codexExecHelp.stdout, stderr: '' },
@@ -1373,11 +1373,12 @@ test('Codex checkStatus enforces a shared deadline and preserves confirmed login
     availableModels: [],
     modelCatalogReason: 'unavailable',
   });
-  assert.deepEqual(exhaustedBeforeCatalog.calls.map(({ timeoutMs }) => timeoutMs), [10_000, 5_000, 3_000]);
+  assert.deepEqual(exhaustedBeforeCatalog.calls.map(({ timeoutMs }) => timeoutMs), [10_000, 5_000, 1_000]);
 
   now = 1_000;
+  const startCatalogTimeout = now;
   const catalogTimedOut = runBudgeted(
-    [8_000, 3_000, 2_000, 2_000],
+    [6_000, 3_000, 2_000, 2_000 + 2_000],
     [
       { code: 0, stdout: '', stderr: 'Logged in using ChatGPT\n' },
       { code: 0, stdout: codexExecHelp.stdout, stderr: '' },
@@ -1392,10 +1393,11 @@ test('Codex checkStatus enforces a shared deadline and preserves confirmed login
     modelCatalogReason: 'unavailable',
   });
   assert.deepEqual(catalogTimedOut.calls.map(({ timeoutMs }) => timeoutMs), [10_000, 5_000, 4_000, 2_000]);
+  assert.equal(now - startCatalogTimeout, 15_000);
 
   now = 1_000;
   const exhaustedBeforeResumeHelp = runBudgeted(
-    [10_000, 5_000],
+    [10_000, 3_000],
     [
       { code: 0, stdout: '', stderr: 'Logged in using ChatGPT\n' },
       { code: 0, stdout: codexExecHelp.stdout, stderr: '' },
@@ -1405,5 +1407,5 @@ test('Codex checkStatus enforces a shared deadline and preserves confirmed login
   assert.equal(timedOut.installed, true);
   assert.equal(timedOut.loggedIn, false);
   assert.equal(timedOut.reason, 'timeout');
-  assert.deepEqual(exhaustedBeforeResumeHelp.calls.map(({ timeoutMs }) => timeoutMs), [10_000, 5_000]);
+  assert.deepEqual(exhaustedBeforeResumeHelp.calls.map(({ timeoutMs }) => timeoutMs), [10_000, 3_000]);
 });

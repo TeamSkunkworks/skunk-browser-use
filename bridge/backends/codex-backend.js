@@ -3,6 +3,7 @@ import path from 'node:path';
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { strictActionSchemaFor, strictPlanSchema } from './agy-client.js';
 import { createAgentProcessScope, PAUSE_ABORT_REASON, runAgentProcess } from './agent-process.js';
+import { CLI_GROUP_STOP_TIMEOUT_MS } from './cli-process-group.js';
 import { createReasoningBuffer } from './cli-output-limits.js';
 
 const AUTH_FAILURE = /\b(?:not logged in|authentication (?:failed|required)|unauthorized|invalid api key|incorrect api key|missing api key|401\s+unauthorized)\b/i;
@@ -259,7 +260,7 @@ async function checkStatus({ cli, signal, run, timeoutMs = STATUS_TIMEOUT_MS }) 
   if (!cli) {
     return { installed: false, loggedIn: false, reason: 'notInstalled', error: 'Install Codex CLI or set CODEX_PATH.' };
   }
-  const deadlineAt = Date.now() + timeoutMs;
+  const deadlineAt = Date.now() + Math.max(0, timeoutMs - CLI_GROUP_STOP_TIMEOUT_MS);
   const exec = run || ((args, opts) => runAgentProcess(cli, args, { ...opts, backend: 'codex' }));
   const runStep = (args, maxMs) => {
     const stepTimeoutMs = remainingTimeoutMs(deadlineAt, maxMs);
