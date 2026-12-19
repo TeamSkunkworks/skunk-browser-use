@@ -8,8 +8,12 @@ import { fileURLToPath } from 'url';
 const DEFAULT_TOKEN_FILE = fileURLToPath(new URL('../secret.token', import.meta.url));
 
 export function getSharedTokenFile() {
-  const configured = process.env.AGY_BRIDGE_TOKEN_FILE;
-  return configured ? path.resolve(configured) : DEFAULT_TOKEN_FILE;
+  const configured = process.env.AGY_BRIDGE_TOKEN_FILE?.trim();
+  if (!configured) return DEFAULT_TOKEN_FILE;
+  if (!path.isAbsolute(configured)) {
+    throw new Error(`AGY_BRIDGE_TOKEN_FILE must be an absolute path (got "${configured}").`);
+  }
+  return path.normalize(configured);
 }
 
 function runIcacls(args) {
@@ -249,6 +253,20 @@ function publishTokenFile(file, restrict, state) {
   }
 }
 
+function formatLockOwner(lockPath) {
+  try {
+    const raw = fs.readFileSync(lockPath, 'utf8').trim();
+    if (!raw) return '';
+    const parsed = JSON.parse(raw);
+    const parts = [];
+    if (parsed?.host) parts.push(`host=${parsed.host}`);
+    if (parsed?.pid !== undefined && parsed?.pid !== null) parts.push(`pid=${parsed.pid}`);
+    return parts.length > 0 ? ` (owner: ${parts.join(', ')})` : '';
+  } catch {
+    return '';
+  }
+}
+
 export function loadSharedToken(file, options = {}) {
   const restrict = options.restrict || restrictTokenFile;
   const existing = readTokenForUpdate(file, true);
@@ -267,7 +285,8 @@ export function loadSharedToken(file, options = {}) {
     const raced = readTokenForUpdate(file, false);
     if (raced.state === 'valid') return useExistingToken(file, raced.token, restrict);
     if (Date.now() >= deadline) {
-      throw new Error(`Timed out waiting for shared token lock ${lockPath}. Remove it only after ensuring no bridge is starting.`);
+      const ownerInfo = formatLockOwner(lockPath);
+      throw new Error(`Timed out waiting for shared token lock ${lockPath}${ownerInfo}. Remove it only after ensuring no bridge is starting.`);
     }
     sleepSync(TOKEN_LOCK_POLL_MS);
   }

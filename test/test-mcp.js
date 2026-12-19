@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 import WebSocket from 'ws';
 import { wsAuth } from './test-helpers.js';
-import { readSharedToken } from '../bridge/core/auth.js';
+import { getSharedTokenFile, readSharedToken } from '../bridge/core/auth.js';
 import {
   completeMcpResult,
   dispatchMcpTool,
@@ -3499,6 +3499,34 @@ test('loadSharedToken fails without reclaiming a stale lock of unknown ownership
     assert.deepEqual(fs.readdirSync(dir).sort(), ['secret.token', 'secret.token.lock']);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('loadSharedToken includes owner host and pid in lock timeout error', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-lock-owner-'));
+  const file = path.join(dir, 'secret.token');
+  const lock = `${file}.lock`;
+  try {
+    fs.writeFileSync(lock, JSON.stringify({ host: 'dev-box', pid: 4242 }));
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => (now += 60_000));
+    assert.throws(
+      () => loadSharedToken(file, { restrict: () => true }),
+      /Timed out waiting for shared token lock .* \(owner: host=dev-box, pid=4242\)\./,
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('getSharedTokenFile rejects relative AGY_BRIDGE_TOKEN_FILE paths', () => {
+  const original = process.env.AGY_BRIDGE_TOKEN_FILE;
+  try {
+    process.env.AGY_BRIDGE_TOKEN_FILE = 'relative/secret.token';
+    assert.throws(() => getSharedTokenFile(), /AGY_BRIDGE_TOKEN_FILE must be an absolute path/);
+  } finally {
+    if (original === undefined) delete process.env.AGY_BRIDGE_TOKEN_FILE;
+    else process.env.AGY_BRIDGE_TOKEN_FILE = original;
   }
 });
 
