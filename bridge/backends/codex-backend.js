@@ -262,41 +262,70 @@ async function checkStatus({ cli, signal, run, timeoutMs = STATUS_TIMEOUT_MS }) 
   }
   const deadlineAt = Date.now() + Math.max(0, timeoutMs - CLI_GROUP_STOP_TIMEOUT_MS);
   const exec = run || ((args, opts) => runAgentProcess(cli, args, { ...opts, backend: 'codex' }));
+  const probeController = new AbortController();
+  const probeSignal = signal ? AbortSignal.any([signal, probeController.signal]) : probeController.signal;
   const runStep = (args, maxMs) => {
     const stepTimeoutMs = remainingTimeoutMs(deadlineAt, maxMs);
-    if (stepTimeoutMs <= 0) throw statusTimeoutError();
-    return exec(args, { signal, timeoutMs: stepTimeoutMs });
+    if (stepTimeoutMs <= 0) return Promise.reject(statusTimeoutError());
+    return exec(args, { signal: probeSignal, timeoutMs: stepTimeoutMs });
+  };
+  const toOutcome = (promise) => promise.then(
+    (value) => ({ status: 'fulfilled', value }),
+    (reason) => ({ status: 'rejected', reason }),
+  );
+  let helpPromise;
+  let resumeHelpPromise;
+  const stopHelp = async () => {
+    probeController.abort();
+    await Promise.all([helpPromise, resumeHelpPromise].filter(Boolean));
   };
   try {
     const authStore = resolveAuthStore(cli);
     const authStoreOverride = `cli_auth_credentials_store=${JSON.stringify(authStore)}`;
-    const { code, stdout, stderr } = await runStep(['-c', authStoreOverride, 'login', 'status'], STATUS_LOGIN_TIMEOUT_MS);
+    const loginPromise = toOutcome(runStep(['-c', authStoreOverride, 'login', 'status'], STATUS_LOGIN_TIMEOUT_MS));
+    helpPromise = toOutcome(runStep(['exec', '--help'], STATUS_HELP_TIMEOUT_MS));
+    resumeHelpPromise = toOutcome(runStep(['exec', 'resume', '--help'], STATUS_HELP_TIMEOUT_MS));
+    const loginOutcome = await loginPromise;
+    if (loginOutcome.status === 'rejected') {
+      await stopHelp();
+      throw loginOutcome.reason;
+    }
+    const { code, stdout, stderr } = loginOutcome.value;
     const apiKey = cli.env?.CODEX_API_KEY?.trim();
     if (apiKey && rejectedApiKeys.get(cli.path) === apiKey) {
+      await stopHelp();
       return { installed: true, loggedIn: false, reason: 'notLoggedIn', error: 'Codex rejected CODEX_API_KEY. Replace or unset it.' };
     }
     const status = `${stdout}\n${stderr}`;
     if (code === 0 || (code === 1 && apiKey && /not logged in/i.test(status))) {
-      const hasFlag = (stdout, flag) => new RegExp(`^\\s+--${flag}(?=\\s|$)`, 'm').test(stdout);
+      const hasFlag = (helpStdout, flag) => new RegExp(`^\\s+--${flag}(?=\\s|$)`, 'm').test(helpStdout);
       const incompatible = {
         installed: true, loggedIn: false, reason: 'incompatible',
         error: 'Update Codex CLI to a version with --ignore-user-config, --ignore-rules, and --output-schema.',
       };
-      const help = await runStep(['exec', '--help'], STATUS_HELP_TIMEOUT_MS);
-      if (help.code !== 0 || !['ignore-user-config', 'ignore-rules', 'output-schema'].every((flag) => hasFlag(help.stdout, flag))) {
+      const helpOutcome = await helpPromise;
+      if (helpOutcome.status === 'rejected') {
+        await stopHelp();
+        throw helpOutcome.reason;
+      }
+      if (helpOutcome.value.code !== 0 || !['ignore-user-config', 'ignore-rules', 'output-schema'].every((flag) => hasFlag(helpOutcome.value.stdout, flag))) {
+        await stopHelp();
         return incompatible;
       }
-      const resumeHelp = await runStep(['exec', 'resume', '--help'], STATUS_HELP_TIMEOUT_MS);
-      if (resumeHelp.code !== 0 || !hasFlag(resumeHelp.stdout, 'output-schema')) {
+      const resumeHelpOutcome = await resumeHelpPromise;
+      if (resumeHelpOutcome.status === 'rejected') throw resumeHelpOutcome.reason;
+      if (resumeHelpOutcome.value.code !== 0 || !hasFlag(resumeHelpOutcome.value.stdout, 'output-schema')) {
         return incompatible;
       }
       return { installed: true, loggedIn: true, ...(await readModelCatalog(cli, apiKey, authStore, { signal, run, deadlineAt })) };
     }
+    await stopHelp();
     if (AUTH_FAILURE.test(status)) {
       return { installed: true, loggedIn: false, reason: 'notLoggedIn', error: 'Run codex login or set CODEX_API_KEY.' };
     }
     return { installed: true, loggedIn: false, reason: 'exited', error: 'Codex login status could not be determined.' };
   } catch (err) {
+    await stopHelp();
     const missing = err.code === 'ENOENT';
     return {
       installed: !missing,
