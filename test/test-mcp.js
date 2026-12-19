@@ -1,12 +1,16 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import os from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 import WebSocket from 'ws';
+import { wsAuth } from './test-helpers.js';
+import { getSharedTokenFile, readSharedToken, TOKEN_LOCK_WAIT_MS, TOKEN_READY_WAIT_MS } from '../bridge/core/auth.js';
 import {
   completeMcpResult,
   dispatchMcpTool,
@@ -52,7 +56,6 @@ import {
 import { describeRunResult } from '../extension/agent/loop/agent-loop.js';
 import { RunHistoryStore } from '../extension/history/run-history.js';
 import { applyBridgeMetrics, createStepMetric, summarizeRunMetrics } from '../extension/agent/run-metrics.js';
-import { wsAuth } from './test-helpers.js';
 import { USER_IMAGE_MAX_BYTES, USER_IMAGE_MAX_COUNT } from '../extension/settings/user-images.js';
 import { createSecretVault } from '../extension/settings/secret-values.js';
 import { createSidepanelMcp } from '../extension/mcp/sidepanel-mcp.js';
@@ -580,50 +583,30 @@ test('loadSharedToken creates and restricts a missing Windows token file', { ski
   }
 });
 
-test('loadSharedToken does not use or overwrite a token file that cannot be secured', { skip: process.platform !== 'win32' }, () => {
+test('loadSharedToken rejects a token file that cannot be secured without overwriting it', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-acl-fail-'));
   const file = path.join(dir, 'secret.token');
   const token = 'agy-unverified-token-value';
-  fs.writeFileSync(file, token);
-  const before = fs.readFileSync(file);
-  const warnings = [];
-  const originalWarn = console.warn;
-  console.warn = (...args) => warnings.push(args.join(' '));
   try {
-    const loaded = loadSharedToken(file, { restrict: () => false });
-    assert.notEqual(loaded, token);
-    assert.match(loaded, /^agy-[0-9a-f]{48}$/);
-    assert.deepEqual(fs.readFileSync(file), before);
-    const warning = warnings.join('\n');
-    assert.match(warning, /bridge\/secret\.token/);
-    assert.match(warning, /remove extra ACEs or delete the file and restart/i);
-    assert.equal(warning.includes(token), false);
-    assert.equal(warning.includes(loaded), false);
+    fs.writeFileSync(file, token);
+    assert.throws(() => loadSharedToken(file, { restrict: () => false }), (err) => {
+      assert.match(err.message, /Could not secure shared token file .*secret\.token/);
+      assert.doesNotMatch(err.message, /agy-unverified-token-value/);
+      return true;
+    });
+    assert.equal(fs.readFileSync(file, 'utf8'), token);
   } finally {
-    console.warn = originalWarn;
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('loadSharedToken does not return a new token whose file could not be secured', () => {
+test('loadSharedToken fails before publishing a token whose permissions cannot be restricted', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-acl-new-fail-'));
   const file = path.join(dir, 'secret.token');
-  const warnings = [];
-  const originalWarn = console.warn;
-  console.warn = (...args) => warnings.push(args.join(' '));
   try {
-    assert.equal(fs.existsSync(file), false);
-    const loaded = loadSharedToken(file, { restrict: () => false });
-    assert.match(loaded, /^agy-[0-9a-f]{48}$/);
-    if (fs.existsSync(file)) {
-      assert.equal(fs.readFileSync(file, 'utf8').includes(loaded), false);
-    }
-    const warning = warnings.join('\n');
-    assert.match(warning, /bridge\/secret\.token/);
-    assert.match(warning, /remove extra ACEs or delete the file and restart/i);
-    assert.equal(warning.includes(loaded), false);
+    assert.throws(() => loadSharedToken(file, { restrict: () => false }), /Could not secure shared token file/);
+    assert.deepEqual(fs.readdirSync(dir), []);
   } finally {
-    console.warn = originalWarn;
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -3252,6 +3235,808 @@ test('bridge server starts when launched through a symlink entry', { timeout: 10
   } finally {
     child.kill();
     await waitForChildExit(child);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function sha256Hex(value) {
+  return crypto.createHash('sha256').update(value).digest('hex');
+}
+
+function pickFreePort() {
+  return new Promise((resolve, reject) => {
+    const probe = net.createServer();
+    probe.unref();
+    probe.once('error', reject);
+    probe.listen(0, '127.0.0.1', () => {
+      const { port } = probe.address();
+      probe.close((err) => (err ? reject(err) : resolve(port)));
+    });
+  });
+}
+
+test('loadSharedToken does not overwrite a token file created concurrently by another process', { timeout: 15000 }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-race-'));
+  const file = path.join(dir, 'secret.token');
+  const authUrl = pathToFileURL(path.join(ROOT, 'bridge', 'core', 'auth.js')).href;
+  const workerCode = [
+    `import crypto from 'node:crypto';`,
+    `import { loadSharedToken } from ${JSON.stringify(authUrl)};`,
+    `const value = loadSharedToken(process.env.TARGET_TOKEN_FILE, { restrict: () => true });`,
+    `process.stdout.write(crypto.createHash('sha256').update(value).digest('hex'));`,
+  ].join('\n');
+
+  const runWorker = () => new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', workerCode], {
+      cwd: ROOT,
+      env: { ...process.env, TARGET_TOKEN_FILE: file },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk) => { stdout += chunk.toString('utf8'); });
+    child.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
+    child.once('error', reject);
+    // 'exit'는 stdio flush보다 먼저 오므로 'close'에서 stderr를 읽어야 잘리지 않는다.
+    child.once('close', (code) => resolve({ code, stdout: stdout.trim(), stderr }));
+  });
+
+  try {
+    const results = await Promise.all([runWorker(), runWorker(), runWorker(), runWorker()]);
+    const saved = fs.readFileSync(file, 'utf8').trim();
+    assert.ok(/^agy-[0-9a-f]{48}$/.test(saved));
+    const expectedDigest = sha256Hex(saved);
+
+    for (const result of results) {
+      assert.equal(result.code, 0, result.stderr);
+      assert.equal(result.stdout, expectedDigest);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('loadSharedToken replaces an empty token file left by a crashed startup', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-empty-'));
+  const file = path.join(dir, 'secret.token');
+  try {
+    fs.writeFileSync(file, '', 'utf8');
+    const token = loadSharedToken(file);
+    assert.match(token, /^agy-[0-9a-f]{48}$/);
+    assert.equal(fs.readFileSync(file, 'utf8').trim(), token);
+    assert.deepEqual(fs.readdirSync(dir), ['secret.token']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a generated token prefix long enough to be a custom token is rejected and repaired', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-truncated-'));
+  const file = path.join(dir, 'secret.token');
+  const prefix = `agy-${'a'.repeat(32)}`;
+  try {
+    fs.writeFileSync(file, prefix, 'utf8');
+    assert.equal(readSharedToken(file, { retry: false }).state, 'short');
+    const token = loadSharedToken(file);
+    assert.match(token, /^agy-[0-9a-f]{48}$/);
+    assert.equal(fs.readFileSync(file, 'utf8').trim(), token);
+    assert.deepEqual(fs.readdirSync(dir), ['secret.token']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('loadSharedToken repairs a truncated token file shared by concurrent processes', { timeout: 15000 }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-repair-race-'));
+  const file = path.join(dir, 'secret.token');
+  const authUrl = pathToFileURL(path.join(ROOT, 'bridge', 'core', 'auth.js')).href;
+  const workerCode = [
+    `import crypto from 'node:crypto';`,
+    `import { loadSharedToken } from ${JSON.stringify(authUrl)};`,
+    `const value = loadSharedToken(process.env.TARGET_TOKEN_FILE, { restrict: () => true });`,
+    `process.stdout.write(crypto.createHash('sha256').update(value).digest('hex'));`,
+  ].join('\n');
+  const runWorker = () => new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', workerCode], {
+      cwd: ROOT,
+      env: { ...process.env, TARGET_TOKEN_FILE: file },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk) => { stdout += chunk.toString('utf8'); });
+    child.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
+    child.once('error', reject);
+    child.once('close', (code) => resolve({ code, stdout: stdout.trim(), stderr }));
+  });
+
+  try {
+    const truncated = 'agy-truncated';
+    fs.writeFileSync(file, truncated, 'utf8');
+    const results = await Promise.all([runWorker(), runWorker(), runWorker(), runWorker()]);
+    const saved = fs.readFileSync(file, 'utf8').trim();
+    assert.ok(/^agy-[0-9a-f]{48}$/.test(saved));
+    const expectedDigest = sha256Hex(saved);
+    for (const result of results) {
+      assert.equal(result.code, 0, result.stderr);
+      assert.equal(result.stdout, expectedDigest, `a process kept a token that was not in the file (stderr: ${result.stderr})`);
+    }
+    assert.deepEqual(fs.readdirSync(dir), ['secret.token']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('loadSharedToken restricts the token temp file before the token is written', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-temp-order-'));
+  const file = path.join(dir, 'secret.token');
+  const restrictedContents = [];
+  const restrict = (target) => {
+    if (target.endsWith('.tmp')) restrictedContents.push(fs.readFileSync(target, 'utf8'));
+    return true;
+  };
+  try {
+    const token = loadSharedToken(file, { restrict });
+    assert.deepEqual(restrictedContents, ['']);
+    assert.equal(fs.readFileSync(file, 'utf8').trim(), token);
+    assert.deepEqual(fs.readdirSync(dir), ['secret.token']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('loadSharedToken restricts the temp file ACL before the token is written', { skip: process.platform !== 'win32' }, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-temp-acl-'));
+  const file = path.join(dir, 'secret.token');
+  const observed = [];
+  const restrict = (target) => {
+    if (!target.endsWith('.tmp')) return restrictTokenFile(target);
+    const content = fs.readFileSync(target, 'utf8');
+    const ok = restrictTokenFile(target);
+    observed.push({ content, ok, ...windowsAclEntries(target) });
+    return ok;
+  };
+  try {
+    const token = loadSharedToken(file, { restrict });
+    const username = os.userInfo().username.toLowerCase();
+    assert.equal(observed.length, 1);
+    assert.equal(observed[0].content, '');
+    assert.equal(observed[0].ok, true);
+    assert.doesNotMatch(observed[0].acl, /\(I\)/);
+    assert.ok(observed[0].principals.every((principal) => {
+      const tail = principal.split('\\').pop().toLowerCase();
+      return tail === username || tail === 'system';
+    }));
+    assert.equal(fs.readFileSync(file, 'utf8').trim(), token);
+    assert.deepEqual(fs.readdirSync(dir), ['secret.token']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('loadSharedToken adopts a valid token that appears during a failed repair', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-repair-adopt-'));
+  const file = path.join(dir, 'secret.token');
+  const publishedByOther = `agy-${'b'.repeat(48)}`;
+  t.mock.method(fs, 'renameSync', () => {
+    fs.writeFileSync(file, publishedByOther);
+    throw Object.assign(new Error('destination is busy'), { code: 'EBUSY' });
+  });
+  try {
+    fs.writeFileSync(file, 'agy-truncated', 'utf8');
+    const token = loadSharedToken(file, { restrict: () => true });
+    assert.equal(token, publishedByOther);
+    assert.equal(fs.readFileSync(file, 'utf8'), publishedByOther);
+    assert.deepEqual(fs.readdirSync(dir), ['secret.token']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('loadSharedToken does not delete a new owner lock during a handoff', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-lock-handoff-'));
+  const file = path.join(dir, 'secret.token');
+  const lock = `${file}.lock`;
+  const dead = spawnSync(process.execPath, ['-e', 'process.exit(0)']);
+  const replacement = JSON.stringify({ host: os.hostname(), pid: process.pid });
+  const publishedByOwner = `agy-${'b'.repeat(48)}`;
+  const read = fs.readFileSync;
+  const write = fs.writeFileSync;
+  let contended = false;
+  let handedOff = false;
+  const handoff = () => {
+    if (handedOff) return;
+    fs.unlinkSync(lock);
+    write(lock, replacement);
+    handedOff = true;
+  };
+
+  try {
+    assert.equal(dead.status, 0);
+    write(file, 'agy-truncated');
+    write(lock, JSON.stringify({ host: os.hostname(), pid: dead.pid }));
+    t.mock.method(fs, 'readFileSync', (target, ...args) => {
+      const value = read(target, ...args);
+      if (target === lock) handoff();
+      return value;
+    });
+    t.mock.method(fs, 'writeFileSync', (target, ...args) => {
+      if (target !== lock) return write(target, ...args);
+      if (contended) {
+        handoff();
+        assert.equal(read(lock, 'utf8'), replacement);
+        write(file, publishedByOwner);
+      }
+      try {
+        return write(target, ...args);
+      } catch (err) {
+        if (err.code === 'EEXIST') contended = true;
+        throw err;
+      }
+    });
+    assert.equal(loadSharedToken(file, { restrict: () => true }), publishedByOwner);
+    assert.equal(read(file, 'utf8'), publishedByOwner);
+    assert.equal(read(lock, 'utf8'), replacement);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('loadSharedToken fails without reclaiming a stale lock of unknown ownership', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-lock-stale-'));
+  const file = path.join(dir, 'secret.token');
+  const lock = `${file}.lock`;
+  try {
+    fs.writeFileSync(file, 'agy-truncated');
+    fs.writeFileSync(lock, 'unreadable-owner');
+    const past = new Date(Date.now() - 60_000);
+    fs.utimesSync(lock, past, past);
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => (now += 60_000));
+    assert.throws(() => loadSharedToken(file, { restrict: () => true }), /Timed out waiting for shared token lock/);
+    assert.equal(fs.readFileSync(lock, 'utf8'), 'unreadable-owner');
+    assert.equal(fs.readFileSync(file, 'utf8'), 'agy-truncated');
+    assert.deepEqual(fs.readdirSync(dir).sort(), ['secret.token', 'secret.token.lock']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('loadSharedToken includes owner host and pid in lock timeout error', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-lock-owner-'));
+  const file = path.join(dir, 'secret.token');
+  const lock = `${file}.lock`;
+  try {
+    fs.writeFileSync(lock, JSON.stringify({ host: 'dev-box', pid: 4242 }));
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => (now += 60_000));
+    assert.throws(
+      () => loadSharedToken(file, { restrict: () => true }),
+      /Timed out waiting for shared token lock .* \(owner: host=dev-box, pid=4242\)\./,
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('getSharedTokenFile rejects relative AGY_BRIDGE_TOKEN_FILE paths', () => {
+  const original = process.env.AGY_BRIDGE_TOKEN_FILE;
+  try {
+    process.env.AGY_BRIDGE_TOKEN_FILE = 'relative/secret.token';
+    assert.throws(() => getSharedTokenFile(), /AGY_BRIDGE_TOKEN_FILE must be an absolute path/);
+  } finally {
+    if (original === undefined) delete process.env.AGY_BRIDGE_TOKEN_FILE;
+    else process.env.AGY_BRIDGE_TOKEN_FILE = original;
+  }
+});
+
+test('getSharedTokenFile rejects drive-less root AGY_BRIDGE_TOKEN_FILE paths on Windows', {
+  skip: process.platform !== 'win32',
+}, () => {
+  const original = process.env.AGY_BRIDGE_TOKEN_FILE;
+  try {
+    process.env.AGY_BRIDGE_TOKEN_FILE = '\\shared\\secret.token';
+    assert.throws(() => getSharedTokenFile(), /AGY_BRIDGE_TOKEN_FILE must be an absolute path/);
+    process.env.AGY_BRIDGE_TOKEN_FILE = '/shared/secret.token';
+    assert.throws(() => getSharedTokenFile(), /AGY_BRIDGE_TOKEN_FILE must be an absolute path/);
+  } finally {
+    if (original === undefined) delete process.env.AGY_BRIDGE_TOKEN_FILE;
+    else process.env.AGY_BRIDGE_TOKEN_FILE = original;
+  }
+});
+
+test('getSharedTokenFile accepts drive-qualified and UNC AGY_BRIDGE_TOKEN_FILE paths on Windows', {
+  skip: process.platform !== 'win32',
+}, () => {
+  const original = process.env.AGY_BRIDGE_TOKEN_FILE;
+  try {
+    process.env.AGY_BRIDGE_TOKEN_FILE = 'C:\\shared\\secret.token';
+    assert.equal(getSharedTokenFile(), 'C:\\shared\\secret.token');
+    process.env.AGY_BRIDGE_TOKEN_FILE = '\\\\server\\share\\secret.token';
+    assert.equal(getSharedTokenFile(), '\\\\server\\share\\secret.token');
+  } finally {
+    if (original === undefined) delete process.env.AGY_BRIDGE_TOKEN_FILE;
+    else process.env.AGY_BRIDGE_TOKEN_FILE = original;
+  }
+});
+
+test('readSharedToken retries while the token file is still empty', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-retry-'));
+  const file = path.join(dir, 'secret.token');
+  const token = `agy-${'a'.repeat(48)}`;
+  const originalReadFileSync = fs.readFileSync;
+  let reads = 0;
+  fs.readFileSync = (...args) => {
+    if (args[0] === file) {
+      // 브리지가 파일을 만든 직후처럼 처음 두 번은 빈 내용이 보인다고 가정한다.
+      reads += 1;
+      return reads < 3 ? '' : `${token}\n`;
+    }
+    return originalReadFileSync(...args);
+  };
+  try {
+    const read = readSharedToken(file);
+    assert.equal(read.state, 'valid');
+    assert.equal(read.token, token);
+    assert.ok(reads >= 3);
+  } finally {
+    fs.readFileSync = originalReadFileSync;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('loadSharedToken preserves the valid token that wins publication', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-replace-race-'));
+  const file = path.join(dir, 'secret.token');
+  const publishedByOther = `agy-${'c'.repeat(48)}`;
+  t.mock.method(fs, 'linkSync', (_source, target) => {
+    fs.writeFileSync(target, publishedByOther, { flag: 'wx' });
+    throw Object.assign(new Error('file exists'), { code: 'EEXIST' });
+  });
+  try {
+    assert.equal(loadSharedToken(file, { restrict: () => true }), publishedByOther);
+    assert.equal(fs.readFileSync(file, 'utf8'), publishedByOther);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('loadSharedToken preserves a restricted token once a reader has adopted it', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-published-'));
+  const file = path.join(dir, 'secret.token');
+  let adopted;
+  for (const publish of ['linkSync', 'renameSync']) {
+    const original = fs[publish];
+    t.mock.method(fs, publish, (source, target) => {
+      original(source, target);
+      adopted = loadSharedToken(file, { restrict: () => true });
+    });
+  }
+  try {
+    const token = loadSharedToken(file, { restrict: (target) => target !== file });
+    assert.equal(token, adopted);
+    assert.equal(fs.readFileSync(file, 'utf8'), adopted);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('readSharedToken with retryMissing retries when token file is temporarily missing', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-retry-missing-'));
+  const file = path.join(dir, 'secret.token');
+  const token = `agy-${'d'.repeat(48)}`;
+  const originalReadFileSync = fs.readFileSync;
+  let reads = 0;
+  fs.readFileSync = (...args) => {
+    if (args[0] === file) {
+      reads += 1;
+      if (reads < 3) {
+        const err = new Error('ENOENT');
+        err.code = 'ENOENT';
+        throw err;
+      }
+      return `${token}\n`;
+    }
+    return originalReadFileSync(...args);
+  };
+  try {
+    const read = readSharedToken(file, { retryMissing: true });
+    assert.equal(read.state, 'valid');
+    assert.equal(read.token, token);
+    assert.ok(reads >= 3);
+  } finally {
+    fs.readFileSync = originalReadFileSync;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('loadSharedToken publishes a complete staged token when hard links are unsupported', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-fallback-'));
+  const file = path.join(dir, 'secret.token');
+  const rename = fs.renameSync;
+  let beforePublish;
+  let staged;
+  t.mock.method(fs, 'linkSync', () => {
+    throw Object.assign(new Error('hard links are unsupported'), { code: 'ENOTSUP' });
+  });
+  t.mock.method(fs, 'renameSync', (source, target) => {
+    beforePublish = readSharedToken(file, { retry: false }).state;
+    staged = fs.readFileSync(source, 'utf8');
+    rename(source, target);
+  });
+  try {
+    const token = loadSharedToken(file, { restrict: () => true });
+    assert.equal(beforePublish, 'missing');
+    assert.match(staged, /^agy-[0-9a-f]{48}$/);
+    assert.equal(token, staged);
+    assert.equal(fs.readFileSync(file, 'utf8'), token);
+    assert.deepEqual(fs.readdirSync(dir), ['secret.token']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('loadSharedToken leaves the short file intact when links and rename-over-existing fail', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-repair-failed-'));
+  const file = path.join(dir, 'secret.token');
+  const rename = fs.renameSync;
+  t.mock.method(fs, 'linkSync', () => {
+    throw Object.assign(new Error('hard links are unsupported'), { code: 'ENOTSUP' });
+  });
+  t.mock.method(fs, 'renameSync', (source, target) => {
+    if (fs.existsSync(target)) throw Object.assign(new Error('destination exists'), { code: 'EEXIST' });
+    rename(source, target);
+  });
+  try {
+    fs.writeFileSync(file, 'agy-truncated');
+    assert.throws(() => loadSharedToken(file, { restrict: () => true }), /Could not persist shared token file/);
+    assert.equal(fs.readFileSync(file, 'utf8'), 'agy-truncated');
+    assert.deepEqual(fs.readdirSync(dir), ['secret.token']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('loadSharedToken never publishes a partially written staging file', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-partial-write-'));
+  const file = path.join(dir, 'secret.token');
+  const write = fs.writeFileSync;
+  let whileWriting;
+  t.mock.method(fs, 'writeFileSync', (target, value, ...options) => {
+    if (typeof value !== 'string' || !/^agy-[0-9a-f]{48}$/.test(value)) {
+      return write(target, value, ...options);
+    }
+    write(target, value.slice(0, 25), ...options);
+    whileWriting = readSharedToken(file, { retry: false }).state;
+    throw Object.assign(new Error('disk write failed'), { code: 'EIO' });
+  });
+  try {
+    assert.throws(() => loadSharedToken(file, { restrict: () => true }), /Could not persist shared token file/);
+    assert.equal(whileWriting, 'missing');
+    assert.deepEqual(fs.readdirSync(dir), []);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('the bridge entrypoint fails startup when the shared token cannot be persisted', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-start-failed-'));
+  try {
+    const env = {
+      ...process.env,
+      AGY_BRIDGE_HOST: '127.0.0.1',
+      AGY_BRIDGE_PORT: '0',
+      AGY_BRIDGE_TOKEN_FILE: path.join(dir, 'missing', 'secret.token'),
+    };
+    delete env.AGY_BRIDGE_TOKEN;
+    const child = spawnSync(process.execPath, [path.join(ROOT, 'bridge', 'server.js')], {
+      cwd: ROOT, env, encoding: 'utf8', timeout: 8000,
+    });
+    assert.ifError(child.error);
+    assert.equal(child.status, 1);
+    assert.match(child.stderr, /Failed to start bridge: Error: Could not lock shared token file/);
+    assert.doesNotMatch(child.stdout, /Listening on:/);
+    assert.deepEqual(fs.readdirSync(dir), []);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('concurrent first-run bridge startup preserves the shared token for stdio MCP', { timeout: 20000 }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-first-run-'));
+  const tokenFile = path.join(dir, 'secret.token');
+  const bridges = [];
+  let mcpChild = null;
+  try {
+    const port = await pickFreePort();
+    const baseEnv = {
+      ...process.env,
+      AGY_BRIDGE_HOST: '127.0.0.1',
+      AGY_BRIDGE_PORT: String(port),
+      AGY_BRIDGE_TOKEN_FILE: tokenFile,
+    };
+    delete baseEnv.AGY_BRIDGE_TOKEN;
+
+    const launchBridge = () => {
+      const child = spawn(process.execPath, [path.join(ROOT, 'bridge', 'server.js')], {
+        cwd: ROOT,
+        env: baseEnv,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      const state = { child, stdout: '', stderr: '' };
+      state.closed = new Promise((resolve) => { child.once('close', resolve); });
+      child.stdout.on('data', (chunk) => { state.stdout += chunk.toString('utf8'); });
+      child.stderr.on('data', (chunk) => { state.stderr += chunk.toString('utf8'); });
+      return state;
+    };
+
+    bridges.push(launchBridge());
+    bridges.push(launchBridge());
+    const deadline = Date.now() + 12000;
+    const listeningLine = `Listening on: ws://127.0.0.1:${port}`;
+    const isListening = (b) => b.stdout.includes(listeningLine) && b.child.exitCode === null;
+    while (Date.now() < deadline) {
+      const winner = bridges.find(isListening);
+      const loser = bridges.find((b) => b !== winner && b.child.exitCode !== null);
+      if (winner && loser) break;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+
+    const winner = bridges.find(isListening);
+    const loser = bridges.find((b) => b !== winner && b.child.exitCode !== null);
+    assert.ok(winner, 'expected one bridge process to bind the port');
+    assert.ok(loser, 'expected the competing bridge process to exit on port conflict');
+    assert.notEqual(loser.child.exitCode, 0);
+    // 'exit'는 stdio flush보다 먼저 오므로 마지막 오류 줄까지 읽은 뒤에 확인한다.
+    await loser.closed;
+    assert.match(loser.stderr, /EADDRINUSE|already in use/i);
+
+    const savedToken = fs.readFileSync(tokenFile, 'utf8').trim();
+    assert.match(savedToken, /^agy-[0-9a-f]{48}$/);
+
+    for (const b of bridges) {
+      assert.equal(b.stdout.includes(savedToken), false);
+      assert.equal(b.stderr.includes(savedToken), false);
+    }
+
+    mcpChild = spawn(process.execPath, [path.join(ROOT, 'bridge', 'mcp.js')], {
+      cwd: ROOT,
+      env: baseEnv,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    let mcpStdout = '';
+    let mcpStderr = '';
+    mcpChild.stdout.on('data', (chunk) => { mcpStdout += chunk.toString('utf8'); });
+    mcpChild.stderr.on('data', (chunk) => { mcpStderr += chunk.toString('utf8'); });
+
+    mcpChild.stdin.write(`${JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'race-test', version: '0' } },
+    })}\n`);
+
+    const mcpDeadline = Date.now() + 8000;
+    while (!mcpStdout.includes('\n') && mcpChild.exitCode === null && Date.now() < mcpDeadline) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+
+    assert.equal(mcpChild.exitCode, null, `MCP exited early: ${mcpStderr.replaceAll(savedToken, '[redacted]')}`);
+    assert.ok(mcpStdout.includes('\n'), `MCP produced no response: ${mcpStderr.replaceAll(savedToken, '[redacted]')}`);
+    const response = JSON.parse(mcpStdout.split('\n')[0]);
+    assert.equal(response.id, 1);
+    assert.equal(response.error, undefined);
+    assert.equal(response.result.serverInfo.name, 'agy-browser-use');
+    assert.equal(mcpStdout.includes(savedToken), false);
+    assert.equal(mcpStderr.includes(savedToken), false);
+  } finally {
+    if (mcpChild) {
+      mcpChild.kill();
+      await waitForChildExit(mcpChild);
+    }
+    for (const b of bridges) {
+      b.child.kill();
+      await waitForChildExit(b.child);
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('loadSharedToken only removes stale temp files matching the generated pattern', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-temp-cleanup-'));
+  const file = path.join(dir, 'secret.token');
+  const staleTemp = path.join(dir, 'secret.token.12345.deadbeef.tmp');
+  const backupTmp = path.join(dir, 'secret.token.backup.tmp');
+  const wrongHexTmp = path.join(dir, 'secret.token.12345.nothex.tmp');
+  const past = new Date(Date.now() - 15 * 60 * 1000);
+  try {
+    for (const target of [staleTemp, backupTmp, wrongHexTmp]) {
+      fs.writeFileSync(target, 'keep-or-clean', 'utf8');
+      fs.utimesSync(target, past, past);
+    }
+    const token = loadSharedToken(file, { restrict: () => true });
+    assert.match(token, /^agy-[0-9a-f]{48}$/);
+    assert.equal(fs.existsSync(staleTemp), false);
+    assert.equal(fs.readFileSync(backupTmp, 'utf8'), 'keep-or-clean');
+    assert.equal(fs.readFileSync(wrongHexTmp, 'utf8'), 'keep-or-clean');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('readSharedToken with maxWaitMs keeps waiting past the default retry window', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-wait-deadline-'));
+  const file = path.join(dir, 'secret.token');
+  const token = `agy-${'e'.repeat(48)}`;
+  const start = Date.now();
+  const originalReadFileSync = fs.readFileSync;
+  fs.readFileSync = (...args) => {
+    if (args[0] === file) {
+      if (Date.now() - start < 650) return 'agy-truncated';
+      return `${token}\n`;
+    }
+    return originalReadFileSync(...args);
+  };
+  try {
+    const read = readSharedToken(file, { retryMissing: true, maxWaitMs: 2000 });
+    assert.equal(read.state, 'valid');
+    assert.equal(read.token, token);
+    assert.ok(Date.now() - start >= 650);
+  } finally {
+    fs.readFileSync = originalReadFileSync;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('simultaneous bridge and stdio MCP startup recovers a truncated token file', { timeout: 20000 }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-simultaneous-mcp-'));
+  const tokenFile = path.join(dir, 'secret.token');
+  let bridgeChild = null;
+  let mcpChild = null;
+  try {
+    fs.writeFileSync(tokenFile, 'agy-truncated', 'utf8');
+    const port = await pickFreePort();
+    const env = {
+      ...process.env,
+      AGY_BRIDGE_HOST: '127.0.0.1',
+      AGY_BRIDGE_PORT: String(port),
+      AGY_BRIDGE_TOKEN_FILE: tokenFile,
+    };
+    delete env.AGY_BRIDGE_TOKEN;
+
+    bridgeChild = spawn(process.execPath, [path.join(ROOT, 'bridge', 'server.js')], {
+      cwd: ROOT,
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    mcpChild = spawn(process.execPath, [path.join(ROOT, 'bridge', 'mcp.js')], {
+      cwd: ROOT,
+      env,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+
+    let mcpStdout = '';
+    let mcpStderr = '';
+    let bridgeStderr = '';
+    bridgeChild.stderr.on('data', (chunk) => { bridgeStderr += chunk.toString('utf8'); });
+    mcpChild.stdout.on('data', (chunk) => { mcpStdout += chunk.toString('utf8'); });
+    mcpChild.stderr.on('data', (chunk) => { mcpStderr += chunk.toString('utf8'); });
+
+    mcpChild.stdin.write(`${JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'simultaneous-test', version: '0' } },
+    })}\n`);
+
+    const deadline = Date.now() + 12000;
+    while (!mcpStdout.includes('\n') && mcpChild.exitCode === null && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+
+    const savedToken = fs.readFileSync(tokenFile, 'utf8').trim();
+    assert.match(savedToken, /^agy-[0-9a-f]{48}$/);
+    assert.equal(mcpChild.exitCode, null, `MCP exited early: ${mcpStderr.replaceAll(savedToken, '[redacted]')} (bridge stderr: ${bridgeStderr.replaceAll(savedToken, '[redacted]')})`);
+    assert.ok(mcpStdout.includes('\n'), `MCP produced no response: ${mcpStderr.replaceAll(savedToken, '[redacted]')}`);
+    const response = JSON.parse(mcpStdout.split('\n')[0]);
+    assert.equal(response.id, 1);
+    assert.equal(response.error, undefined);
+    assert.equal(response.result.serverInfo.name, 'agy-browser-use');
+    assert.equal(mcpStdout.includes(savedToken), false);
+    assert.equal(mcpStderr.includes(savedToken), false);
+  } finally {
+    if (mcpChild) {
+      mcpChild.kill();
+      await waitForChildExit(mcpChild);
+    }
+    if (bridgeChild) {
+      bridgeChild.kill();
+      await waitForChildExit(bridgeChild);
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('simultaneous bridge and stdio MCP startup waits past TOKEN_LOCK_WAIT_MS when recovery publish is delayed', { timeout: 25000 }, async () => {
+  assert.ok(TOKEN_READY_WAIT_MS > TOKEN_LOCK_WAIT_MS);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-delayed-publish-mcp-'));
+  const tokenFile = path.join(dir, 'secret.token');
+  const lockFile = `${tokenFile}.lock`;
+  let bridgeChild = null;
+  let mcpChild = null;
+  let releaseTimer = null;
+  try {
+    fs.writeFileSync(tokenFile, 'agy-truncated', 'utf8');
+    fs.writeFileSync(lockFile, JSON.stringify({ host: os.hostname(), pid: process.pid }), 'utf8');
+    const port = await pickFreePort();
+    const env = {
+      ...process.env,
+      AGY_BRIDGE_HOST: '127.0.0.1',
+      AGY_BRIDGE_PORT: String(port),
+      AGY_BRIDGE_TOKEN_FILE: tokenFile,
+    };
+    delete env.AGY_BRIDGE_TOKEN;
+
+    bridgeChild = spawn(process.execPath, [path.join(ROOT, 'bridge', 'server.js')], {
+      cwd: ROOT,
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    mcpChild = spawn(process.execPath, [path.join(ROOT, 'bridge', 'mcp.js')], {
+      cwd: ROOT,
+      env,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+
+    let mcpStdout = '';
+    let mcpStderr = '';
+    let bridgeStderr = '';
+    bridgeChild.stderr.on('data', (chunk) => { bridgeStderr += chunk.toString('utf8'); });
+    mcpChild.stdout.on('data', (chunk) => { mcpStdout += chunk.toString('utf8'); });
+    mcpChild.stderr.on('data', (chunk) => { mcpStderr += chunk.toString('utf8'); });
+
+    mcpChild.stdin.write(`${JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'delayed-publish-test', version: '0' } },
+    })}\n`);
+
+    const start = Date.now();
+    releaseTimer = setTimeout(() => {
+      try {
+        fs.unlinkSync(lockFile);
+      } catch {
+      }
+    }, TOKEN_LOCK_WAIT_MS + 150);
+
+    const deadline = Date.now() + TOKEN_READY_WAIT_MS + 5000;
+    while (!mcpStdout.includes('\n') && mcpChild.exitCode === null && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+
+    const elapsedMs = Date.now() - start;
+    const savedToken = fs.readFileSync(tokenFile, 'utf8').trim();
+    assert.match(savedToken, /^agy-[0-9a-f]{48}$/);
+    assert.ok(elapsedMs >= TOKEN_LOCK_WAIT_MS + 150);
+    assert.equal(mcpChild.exitCode, null, `MCP exited early: ${mcpStderr.replaceAll(savedToken, '[redacted]')} (bridge stderr: ${bridgeStderr.replaceAll(savedToken, '[redacted]')})`);
+    assert.ok(mcpStdout.includes('\n'), `MCP produced no response: ${mcpStderr.replaceAll(savedToken, '[redacted]')}`);
+    const response = JSON.parse(mcpStdout.split('\n')[0]);
+    assert.equal(response.id, 1);
+    assert.equal(response.error, undefined);
+    assert.equal(response.result.serverInfo.name, 'agy-browser-use');
+    assert.equal(mcpStdout.includes(savedToken), false);
+    assert.equal(mcpStderr.includes(savedToken), false);
+  } finally {
+    if (releaseTimer) clearTimeout(releaseTimer);
+    if (mcpChild) {
+      mcpChild.kill();
+      await waitForChildExit(mcpChild);
+    }
+    if (bridgeChild) {
+      bridgeChild.kill();
+      await waitForChildExit(bridgeChild);
+    }
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

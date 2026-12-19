@@ -1,5 +1,6 @@
 node_modules/
 bridge/secret.token
+bridge/secret.token.*
 *.log
 *.jsonl
 .claude/
