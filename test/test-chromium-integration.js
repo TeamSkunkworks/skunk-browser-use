@@ -5929,6 +5929,16 @@ for (const reverseDom of [false, true]) {
   );
 }
 
+run('wait text 모달 내 연속 중복 문구: 같은 줄이 반복돼도 visible은 성공하고 hidden은 타임아웃된다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent('<dialog id="dup"><p>확인</p><p>확인</p></dialog>');
+    await page.evaluate(() => document.getElementById('dup').showModal());
+
+    assert.equal((await ctl.waitFor(TAB_ID, { text: '확인 확인', timeoutMs: 400 })).ok, true);
+    assert.deepEqual(await ctl.waitFor(TAB_ID, { text: '확인 확인', state: 'hidden', timeoutMs: 400 }), { ok: false, reason: 'timeout' });
+  }),
+);
+
 run('wait text: 기다리는 도중 문서가 이동해도 새 문서의 글을 기다려 성공한다', () =>
   withController('/iframe-cross-host', async ({ ctl, page }) => {
     const pending = ctl.waitFor(TAB_ID, { text: 'Order complete', timeoutMs: 5000 });

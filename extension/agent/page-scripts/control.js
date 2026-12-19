@@ -49,12 +49,18 @@ export function buildWaitProbeScript({ ref, text, url, state } = {}) {
     function textOk() {
       if (!want.text) return true;
       const needle = normalizeText(want.text);
-      let hasModal = false;
-      try { hasModal = activeModalsIn(document).length > 0; } catch (e) { hasModal = false; }
-      if (!hasModal) {
+      let activeModals = [];
+      try { activeModals = activeModalsIn(document); } catch (e) { activeModals = []; }
+      if (!activeModals.length) {
         let bodyText = '';
         try { bodyText = maskSensitivePlainText(safeBodyText(document.body)); } catch (e) { bodyText = ''; }
         if (normalizeText(bodyText).includes(needle)) return true;
+      } else {
+        for (const modal of activeModals) {
+          let modalText = '';
+          try { modalText = maskSensitivePlainText(safeBodyText(modal)); } catch (e) { modalText = ''; }
+          if (normalizeText(modalText).includes(needle)) return true;
+        }
       }
       let composed = '';
       try { composed = composePageText(document); } catch (e) { composed = ''; }
