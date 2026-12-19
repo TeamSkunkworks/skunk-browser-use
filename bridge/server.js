@@ -167,16 +167,16 @@ function rememberClientRunModel(ws, runId, meta) {
   if (meta.effort !== undefined) runInfo.effort = meta.effort;
 }
 
-function runLogMeta(ws, runId, slot, msg) {
+function runLogMeta(ws, runId, slot, msg, meta = null) {
   const activeSession = slot?.get?.(ws);
   const matchedSession = activeSession && (!runId || activeSession.runId === runId)
     ? activeSession
     : [sessions.get(ws), isolatedSessions.get(ws)].find((s) => s && (!runId || s.runId === runId));
   const runInfo = clientRuns.get(ws)?.get(runId);
-  const backend = matchedSession?.backend ?? msg?.backend ?? runInfo?.backend;
+  const backend = matchedSession?.backend ?? meta?.backend ?? msg?.backend ?? runInfo?.backend;
   const settings = matchedSession?.modelSettings;
-  const model = settings?.model || runInfo?.model || msg?.model || (backend ? null : undefined);
-  const effort = settings?.effort ?? runInfo?.effort ?? msg?.effort;
+  const model = settings?.model || meta?.model || runInfo?.model || msg?.model || (backend ? null : undefined);
+  const effort = settings?.effort ?? meta?.effort ?? runInfo?.effort ?? msg?.effort;
   return {
     ...(backend ? { backend } : {}),
     ...(model !== undefined ? { model } : {}),
@@ -865,7 +865,7 @@ wss.on('connection', (ws) => {
           const authFailed = !aborted && (err?.code === 'AGENT_NOT_LOGGED_IN'
             || (msg.backend === 'agy' && isAgyLoginFailure(error)));
           const usage = err?.usage || null;
-          const errorMeta = runLogMeta(ws, msg.runId, slot, msg);
+          const errorMeta = runLogMeta(ws, msg.runId, slot, msg, err?.runLogMeta);
           rememberClientRunModel(ws, msg.runId, errorMeta);
           devLog('query failed', '', { ...queryLog, kind: 'query.result', data: { success: false } });
           const timings = { queueMs, sessionMs: err?.timings?.sessionMs || 0, modelMs: err?.timings?.modelMs || 0 };

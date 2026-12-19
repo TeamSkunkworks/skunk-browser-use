@@ -1766,7 +1766,7 @@ test('server error and run.end events keep backend, model, and effort after fail
   resetDevLog();
   t.mock.method(console, 'log', () => {});
   const { closeAllSessions, resetSessionFactory, setSessionFactory, startBridge } = await import('../bridge/server.js');
-  setSessionFactory(async ({ backend, model, effort, runId }) => ({
+  setSessionFactory(({ backend, model, effort, runId }) => ({
     backend,
     runId,
     dead: false,
@@ -1804,6 +1804,7 @@ test('server error and run.end events keep backend, model, and effort after fail
     }));
     const actionResult = await resultPromise;
     assert.equal(actionResult.success, false);
+    assert.match(actionResult.error, /^boom /);
     ws.send(JSON.stringify({
       type: 'end_run',
       runId: 'run-server-fail',
@@ -1826,6 +1827,150 @@ test('server error and run.end events keep backend, model, and effort after fail
     assert.equal(runEndEvent.backend, 'claude');
     assert.equal(runEndEvent.model, 'claude-sonnet-4');
     assert.equal(runEndEvent.effort, 'medium');
+  } finally {
+    ws.close();
+    await once(ws, 'close').catch(() => {});
+    await closeAllSessions();
+    resetSessionFactory();
+    bridge.server.close();
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+    resetDevLog();
+  }
+});
+
+test('server error and run.end events keep resolved modelSettings when first step fails or aborts', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-resolved-meta-'));
+  const logPath = path.join(dir, 'dev.jsonl');
+  const env = {
+    AGY_BRIDGE_DEV: '1',
+    AGY_BRIDGE_DEV_LOG: logPath,
+    AGY_BRIDGE_DEV_RAW: '',
+    AGY_BRIDGE_TOKEN: `agy-resolved-meta-token-${process.pid}`,
+  };
+  const previous = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
+  Object.assign(process.env, env);
+  resetDevLog();
+  t.mock.method(console, 'log', () => {});
+  const { closeAllSessions, resetSessionFactory, setSessionFactory, startBridge } = await import('../bridge/server.js');
+  let markAbortReady = null;
+  const abortReady = new Promise((resolve) => { markAbortReady = resolve; });
+  setSessionFactory(({ backend, runId }) => ({
+    backend,
+    runId,
+    dead: false,
+    get modelSettings() {
+      return runId === 'run-resolved-abort'
+        ? { model: 'gemini-2.5-flash-medium', effort: 'medium' }
+        : { model: 'gemini-2.5-pro-high', effort: 'high' };
+    },
+    async start() {},
+    async close() {
+      this.dead = true;
+    },
+    async ask(_msg, signal) {
+      if (runId === 'run-resolved-abort') {
+        markAbortReady();
+        await new Promise((resolve, reject) => {
+          signal.addEventListener('abort', () => reject(new Error('Operation aborted by user')), { once: true });
+        });
+      }
+      throw new Error(`boom ${SECRET}`);
+    },
+  }));
+  const bridge = await startBridge(0, '127.0.0.1');
+  const ws = new WebSocket(`ws://127.0.0.1:${bridge.port}`, wsAuth(bridge.token));
+  try {
+    await once(ws, 'open');
+    const waitActionResult = (id) => new Promise((resolve) => {
+      const onMessage = (raw) => {
+        const msg = JSON.parse(raw.toString());
+        if (msg.type === 'action_result' && msg.id === id) {
+          ws.off('message', onMessage);
+          resolve(msg);
+        }
+      };
+      ws.on('message', onMessage);
+    });
+
+    const failResultPromise = waitActionResult('q-resolved-fail');
+    ws.send(JSON.stringify({
+      type: 'query_action',
+      id: 'q-resolved-fail',
+      runId: 'run-resolved-fail',
+      step: 1,
+      backend: 'agy',
+      model: 'default',
+      effort: 'low',
+      url: 'https://example.com',
+      goal: `goal ${SECRET}`,
+    }));
+    const failResult = await failResultPromise;
+    assert.equal(failResult.success, false);
+    assert.match(failResult.error, /^boom /);
+    ws.send(JSON.stringify({
+      type: 'end_run',
+      runId: 'run-resolved-fail',
+      step: 1,
+      steps: 1,
+      outcome: 'error',
+    }));
+
+    const abortResultPromise = waitActionResult('q-resolved-abort');
+    ws.send(JSON.stringify({
+      type: 'query_action',
+      id: 'q-resolved-abort',
+      runId: 'run-resolved-abort',
+      step: 1,
+      backend: 'agy',
+      model: 'default',
+      effort: 'low',
+      url: 'https://example.com',
+      goal: `goal ${SECRET}`,
+    }));
+    await abortReady;
+    ws.send(JSON.stringify({ type: 'stop', id: 'stop-resolved-abort' }));
+    const abortResult = await abortResultPromise;
+    assert.equal(abortResult.success, false);
+    assert.equal(abortResult.aborted, true);
+    ws.send(JSON.stringify({
+      type: 'end_run',
+      runId: 'run-resolved-abort',
+      step: 1,
+      steps: 1,
+      outcome: 'stopped',
+    }));
+
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    await flushDevLog();
+
+    const text = fileText(logPath);
+    assert.equal(text.includes(SECRET), false);
+    const events = lines(logPath);
+
+    const failError = events.find((event) => event.kind === 'error' && event.runId === 'run-resolved-fail');
+    assert.equal(failError.backend, 'agy');
+    assert.equal(failError.model, 'gemini-2.5-pro-high');
+    assert.equal(failError.effort, 'high');
+
+    const failEnd = events.find((event) => event.kind === 'run.end' && event.runId === 'run-resolved-fail');
+    assert.equal(failEnd.backend, 'agy');
+    assert.equal(failEnd.model, 'gemini-2.5-pro-high');
+    assert.equal(failEnd.effort, 'high');
+
+    const abortError = events.find((event) => event.kind === 'error' && event.runId === 'run-resolved-abort');
+    assert.equal(abortError.backend, 'agy');
+    assert.equal(abortError.model, 'gemini-2.5-flash-medium');
+    assert.equal(abortError.effort, 'medium');
+    assert.equal(abortError.aborted, true);
+
+    const abortEnd = events.find((event) => event.kind === 'run.end' && event.runId === 'run-resolved-abort');
+    assert.equal(abortEnd.backend, 'agy');
+    assert.equal(abortEnd.model, 'gemini-2.5-flash-medium');
+    assert.equal(abortEnd.effort, 'medium');
   } finally {
     ws.close();
     await once(ws, 'close').catch(() => {});
