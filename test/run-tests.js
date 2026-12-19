@@ -17846,6 +17846,20 @@ async function testUploadPathRestrictionAndUntrustedObservationBoundary() {
   assert.strictEqual(isUploadPathAllowed('/tmp/dir/report.pdf', { allowedContext: 'Upload /tmp/Dir/report.pdf' }), false);
   assert.strictEqual(isUploadPathAllowed('c:\\users\\admin\\report.pdf', { allowedContext: 'Upload C:\\Users\\Admin\\report.pdf' }), false);
   assert.strictEqual(isUploadPathAllowed('C:/Users/Admin/report.pdf', { allowedContext: 'Upload C:\\Users\\Admin\\report.pdf' }), true);
+  assert.strictEqual(isUploadPathAllowed('C:\\Users\\Admin\\report.pdf', { allowedContext: 'Upload C:/Users/Admin/report.pdf' }), true);
+  assert.strictEqual(isUploadPathAllowed('/tmp/a\\b', { allowedContext: 'Upload /tmp/a/b' }), false);
+  assert.strictEqual(isUploadPathAllowed('/tmp/a/b', { allowedContext: 'Upload /tmp/a\\b' }), false);
+  assert.strictEqual(isUploadPathAllowed('/tmp/a\\b', { allowedContext: 'Upload /tmp/a\\b' }), true);
+  assert.strictEqual(isUploadPathAllowed('/tmp/a\\b', { allowedContext: 'Upload /tmp/a\\b\\c' }), false);
+  assert.strictEqual(isUploadPathAllowed('\\\\server\\share\\file.txt', { allowedContext: 'Upload //server/share/file.txt' }), true);
+  assert.strictEqual(isUploadPathAllowed('\\\\server/share\\file.txt', { allowedContext: 'Upload //server/share/file.txt' }), true);
+  assert.strictEqual(isUploadPathAllowed('\\\\server/share\\file.txt', { allowedContext: 'Upload \\\\server\\share\\file.txt' }), true);
+  assert.strictEqual(isUploadPathAllowed('//server/share/file.txt', { allowedContext: 'Upload \\\\server\\share\\file.txt', windowsRuntime: true }), true);
+  assert.strictEqual(isUploadPathAllowed('//server/share/file.txt', { allowedContext: 'Upload //server\\share\\file.txt', windowsRuntime: true }), true);
+  assert.strictEqual(isUploadPathAllowed('//server/a\\b', { allowedContext: 'Upload //server/a/b', windowsRuntime: true }), true);
+  assert.strictEqual(isUploadPathAllowed('//server/share/file.txt', { allowedContext: 'Upload \\\\server\\share\\file.txt', windowsRuntime: false }), false);
+  assert.strictEqual(isUploadPathAllowed('//server/share/file.txt', { allowedContext: 'Upload //server\\share\\file.txt', windowsRuntime: false }), false);
+  assert.strictEqual(isUploadPathAllowed('//server/a\\b', { allowedContext: 'Upload //server/a/b', windowsRuntime: false }), false);
 
   const cdpCaseCommands = [];
   const cdpCase = new CdpController();
