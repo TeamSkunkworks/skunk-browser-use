@@ -1793,17 +1793,26 @@ test('a transient acceptance save failure on the first due occurrence does not b
     inflightWatches: new Set(),
     checkNotificationWatch: async () => {},
     dispatchItem: (item) => dispatcher.dispatch(item),
-    onDispatchError: (item, err) => errors.push({ id: item.id, message: err.message }),
+    onDispatchError: async (item, err) => {
+      errors.push({ id: item.id, message: err.message });
+      await scheduler.recordScheduledOccurrenceError(item, err, now);
+    },
   });
 
   assert.deepEqual(dispatched, ['first', 'second']);
   assert.deepEqual(errors, [{ id: 'first', message: 'transient quota exceeded' }]);
 
-  const records = new Map(store.scheduledRunRecords.map((record) => [record.id, record.status]));
-  assert.equal(records.get('first'), 'dispatching');
-  assert.equal(records.get('second'), 'accepted');
+  const records = new Map(store.scheduledRunRecords.map((record) => [record.id, record]));
+  assert.equal(records.get('first')?.status, 'interrupted');
+  assert.equal(records.get('first')?.error, 'transient quota exceeded');
+  assert.equal(records.get('second')?.status, 'accepted');
+  assert.equal(
+    store.savedShortcuts.find((shortcut) => shortcut.id === 'first')?.schedule?.lastRunTimestamp,
+    due[0].occurrenceTimestamp,
+  );
 
   assert.equal(await dispatcher.dispatch(due[0]), false);
+  assert.equal(await scheduler.beginScheduledOccurrence(due[0]), false);
   assert.deepEqual(dispatched, ['first', 'second']);
 });
 
@@ -1860,11 +1869,38 @@ test('a transient begin save failure on the first due occurrence still dispatche
     inflightWatches: new Set(),
     checkNotificationWatch: async () => {},
     dispatchItem: (item) => dispatcher.dispatch(item),
-    onDispatchError: (item, err) => errors.push({ id: item.id, message: err.message }),
+    onDispatchError: async (item, err) => {
+      errors.push({ id: item.id, message: err.message });
+      await scheduler.recordScheduledOccurrenceError(item, err, now);
+    },
   });
 
   assert.deepEqual(dispatched, ['second']);
   assert.deepEqual(errors, [{ id: 'first', message: 'storage write failed' }]);
   assert.equal(store.scheduledRunRecords.find((record) => record.id === 'second')?.status, 'accepted');
-  assert.equal(store.scheduledRunRecords.find((record) => record.id === 'first'), undefined);
+  assert.equal(store.scheduledRunRecords.find((record) => record.id === 'first')?.status, 'failed');
+  assert.equal(store.scheduledRunRecords.find((record) => record.id === 'first')?.error, 'storage write failed');
+  assert.equal(await scheduler.beginScheduledOccurrence(due[0]), false);
+});
+
+test('a failing onDispatchError handler does not stop later due occurrences', async () => {
+  const dispatched = [];
+  const due = [
+    { id: 'first', occurrenceTimestamp: 1000, schedule: { type: 'daily' } },
+    { id: 'second', occurrenceTimestamp: 1000, schedule: { type: 'daily' } },
+  ];
+
+  await runDueScheduleItems(due, {
+    inflightWatches: new Set(),
+    checkNotificationWatch: async () => {},
+    dispatchItem: async (item) => {
+      if (item.id === 'first') throw new Error('dispatch failed');
+      dispatched.push(item.id);
+    },
+    onDispatchError: async () => {
+      throw new Error('secondary storage failure');
+    },
+  });
+
+  assert.deepEqual(dispatched, ['second']);
 });

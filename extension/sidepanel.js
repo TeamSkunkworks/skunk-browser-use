@@ -4236,11 +4236,20 @@ async function renderShortcutsList(focusScheduleId, watchResult) {
     };
 
     savedShortcutsList.appendChild(row);
-    if (latestRuns.get(item.id)?.status === 'interrupted') {
+    const latestRun = latestRuns.get(item.id);
+    if (latestRun?.status === 'interrupted') {
       const notice = document.createElement('div');
       notice.className = 'shortcut-watch-detail';
       notice.setAttribute('role', 'status');
-      notice.textContent = t('sched.runInterrupted');
+      notice.textContent = latestRun.error
+        ? `${t('sched.runInterrupted')} (${latestRun.error})`
+        : t('sched.runInterrupted');
+      row.querySelector('.shortcut-main').append(notice);
+    } else if (latestRun?.status === 'failed' && latestRun.error) {
+      const notice = document.createElement('div');
+      notice.className = 'shortcut-watch-detail';
+      notice.setAttribute('role', 'status');
+      notice.textContent = `${t('sched.runFailed')} (${latestRun.error})`;
       row.querySelector('.shortcut-main').append(notice);
     }
     const toggle = row.querySelector('input');

@@ -804,6 +804,58 @@ export class SchedulerManager {
     ), item?.occurrenceTimestamp);
   }
 
+  async recordScheduledOccurrenceError(item, error, now = new Date()) {
+    const key = scheduledRunKey(item);
+    const storage = globalThis.chrome?.storage?.local;
+    if (!key || !storage) return null;
+    const message = String(error?.message || error || '').trim().slice(0, 500);
+    return this.withShortcutLock(async () => {
+      const data = await storage.get([SCHEDULED_RUNS_KEY, 'savedShortcuts']);
+      const records = scheduledRunRecords(data[SCHEDULED_RUNS_KEY]);
+      const index = records.findIndex((record) => scheduledRunKey(record) === key);
+      const updatedAt = toMillis(now);
+      const changes = {};
+      let record;
+      if (index < 0) {
+        record = {
+          id: item.id,
+          occurrenceTimestamp: item.occurrenceTimestamp,
+          title: item.title || item.command || item.id,
+          status: 'failed',
+          attempts: Number.isSafeInteger(item.attempts) ? item.attempts : 0,
+          shortcutCreatedAt: item.createdAt ?? null,
+          shortcutUpdatedAt: item.updatedAt ?? null,
+          updatedAt,
+          ...(message ? { error: message } : {}),
+        };
+        records.push(record);
+      } else {
+        const current = records[index];
+        if (['completed', 'failed', 'stopped'].includes(current.status)) return null;
+        const status = current.status === 'refused' ? 'failed' : 'interrupted';
+        record = {
+          ...current,
+          status,
+          updatedAt,
+          ...(message ? { error: message } : {}),
+        };
+        if (current.status === 'dispatching' || current.status === 'accepted') {
+          const shortcuts = (data.savedShortcuts || []).map((shortcut) => ({
+            ...shortcut,
+            ...(shortcut.schedule ? { schedule: { ...shortcut.schedule } } : {}),
+          }));
+          if (advanceScheduledCursor(shortcuts, record, item.occurrenceTimestamp)) {
+            changes.savedShortcuts = shortcuts;
+          }
+        }
+        records[index] = record;
+      }
+      changes[SCHEDULED_RUNS_KEY] = boundedScheduledRunRecords(records);
+      await storage.set(changes);
+      return record;
+    });
+  }
+
   async recoverScheduledRuns(activeRuns) {
     const activeRunKeys = new Set(activeRuns.map(scheduledRunKey).filter(Boolean));
     const storage = globalThis.chrome?.storage?.local;

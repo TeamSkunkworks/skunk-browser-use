@@ -103,7 +103,12 @@ export async function runDueScheduleItems(dueList, {
     try {
       await dispatchItem(item);
     } catch (err) {
-      onDispatchError(item, err);
+      await Promise.resolve(onDispatchError(item, err)).catch((handlerErr) => {
+        console.warn(
+          `[ScheduledDispatcher] Failed to handle dispatch error (${item?.id}, occurrenceTimestamp=${item?.occurrenceTimestamp}):`,
+          handlerErr?.message || handlerErr,
+        );
+      });
     }
   }
   return started;

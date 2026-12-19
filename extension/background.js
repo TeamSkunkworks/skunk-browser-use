@@ -672,11 +672,17 @@ async function checkSchedules() {
         console.warn('[Background] Schedule check error:', err?.message);
       }),
       dispatchItem: dispatchDueSchedule,
-      onDispatchError: (item, err) => {
+      onDispatchError: async (item, err) => {
         console.warn(
           `[Background] Schedule dispatch error (${item?.id}, occurrenceTimestamp=${item?.occurrenceTimestamp}):`,
           err?.message || err,
         );
+        await scheduler.recordScheduledOccurrenceError(item, err).catch((recordErr) => {
+          console.warn(
+            `[Background] Failed to record schedule dispatch error (${item?.id}, occurrenceTimestamp=${item?.occurrenceTimestamp}):`,
+            recordErr?.message || recordErr,
+          );
+        });
       },
     });
   } catch (err) {
