@@ -5929,6 +5929,47 @@ for (const reverseDom of [false, true]) {
   );
 }
 
+run('wait text 중첩 네이티브 모달 (역순 DOM, pointer-events: none): 히트 테스트가 위 모달을 빗겨가도 최상단 모달만 표시로 판정하고 스타일을 복원한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setViewportSize({ width: 800, height: 600 });
+    await page.setContent(`
+      <style>
+        #upper, #upper::backdrop { pointer-events: none; }
+        #upper button { pointer-events: auto; }
+      </style>
+      <dialog id="upper" style="margin:0;top:10px;left:10px">
+        <p>Upper modal phrase</p>
+        <button type="button" style="position:fixed;bottom:10px;right:10px">OK</button>
+        <iframe srcdoc="<p>Upper frame phrase</p>" style="width:200px;height:100px"></iframe>
+      </dialog>
+      <dialog id="lower"><p>Lower modal phrase</p><iframe srcdoc="<p>Lower frame phrase</p>" style="width:200px;height:100px"></iframe></dialog>
+    `);
+    await page.evaluate(() => {
+      document.getElementById('lower').showModal();
+      document.getElementById('upper').showModal();
+    });
+
+    assert.deepEqual(await ctl.waitFor(TAB_ID, { text: 'Lower modal phrase', timeoutMs: 400 }), { ok: false, reason: 'timeout' });
+    assert.equal((await ctl.waitFor(TAB_ID, { text: 'Lower modal phrase', state: 'hidden', timeoutMs: 400 })).ok, true);
+    assert.deepEqual(await ctl.waitFor(TAB_ID, { text: 'Lower frame phrase', timeoutMs: 400 }), { ok: false, reason: 'timeout' });
+    assert.equal((await ctl.waitFor(TAB_ID, { text: 'Lower frame phrase', state: 'hidden', timeoutMs: 400 })).ok, true);
+    assert.equal((await ctl.waitFor(TAB_ID, { text: 'Upper modal phrase', timeoutMs: 400 })).ok, true);
+    assert.equal((await ctl.waitFor(TAB_ID, { text: 'Upper frame phrase', timeoutMs: 400 })).ok, true);
+
+    const restored = await page.evaluate(() => ({
+      modal: getComputedStyle(document.getElementById('upper')).pointerEvents,
+      backdrop: getComputedStyle(document.getElementById('upper'), '::backdrop').pointerEvents,
+      sheetCount: document.adoptedStyleSheets.length,
+    }));
+    assert.deepEqual(restored, { modal: 'none', backdrop: 'none', sheetCount: 0 });
+
+    await page.evaluate(() => document.getElementById('upper').close());
+
+    assert.equal((await ctl.waitFor(TAB_ID, { text: 'Lower modal phrase', timeoutMs: 400 })).ok, true);
+    assert.equal((await ctl.waitFor(TAB_ID, { text: 'Lower frame phrase', timeoutMs: 400 })).ok, true);
+  }),
+);
+
 run('wait text 모달 내 연속 중복 문구: 같은 줄이 반복돼도 visible은 성공하고 hidden은 타임아웃된다', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await page.setContent('<dialog id="dup"><p>확인</p><p>확인</p></dialog>');

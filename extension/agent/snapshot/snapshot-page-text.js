@@ -129,21 +129,62 @@ function selectActiveModalNodes(doc, modals, styleOf = styleFor(doc)) {
     const view = doc.defaultView;
     const width = doc.documentElement?.clientWidth ?? view?.visualViewport?.width ?? view?.innerWidth ?? 0;
     const height = doc.documentElement?.clientHeight ?? view?.visualViewport?.height ?? view?.innerHeight ?? 0;
+    const hitPoints = [];
     for (const modal of nativeModals) {
       if (typeof modal.getBoundingClientRect !== 'function') continue;
       const rect = modal.getBoundingClientRect();
       if (!(rect.width > 0 && rect.height > 0)) continue;
       const x = width > 0 ? Math.min(Math.max(rect.left + rect.width / 2, 0), width - 1) : rect.left + rect.width / 2;
       const y = height > 0 ? Math.min(Math.max(rect.top + rect.height / 2, 0), height - 1) : rect.top + rect.height / 2;
-      const hitModal = modalAt(x, y);
-      if (hitModal && hitModal !== modal) return [hitModal];
+      hitPoints.push([x, y, modal]);
     }
-    if (width > 0 && height > 0) {
-      for (const [x, y] of [[0, 0], [width - 1, height - 1], [width / 2, height / 2]]) {
+    const fallbackPoints = width > 0 && height > 0 ? [[0, 0], [width - 1, height - 1], [width / 2, height / 2]] : [];
+    const probeTopModal = () => {
+      for (const [x, y, modal] of hitPoints) {
         const hitModal = modalAt(x, y);
-        if (hitModal) return [hitModal];
+        if (hitModal && hitModal !== modal) return hitModal;
+      }
+      for (const [x, y] of fallbackPoints) {
+        const hitModal = modalAt(x, y);
+        if (hitModal) return hitModal;
+      }
+      return null;
+    };
+    const needsBackdropOverride = Boolean(view) && nativeModals.some((modal) => {
+      if (styleOf(modal).pointerEvents === 'none') return true;
+      if (typeof view.getComputedStyle !== 'function') return false;
+      const backdrop = view.getComputedStyle(modal, '::backdrop');
+      return backdrop?.pointerEvents === 'none' || backdrop?.display === 'none' || backdrop?.visibility !== 'visible';
+    });
+    if (needsBackdropOverride) {
+      const Ctor = view?.CSSStyleSheet || globalThis.CSSStyleSheet;
+      if (typeof Ctor === 'function') {
+        const saved = [];
+        try {
+          const sheet = new Ctor();
+          sheet.replaceSync('dialog:modal { pointer-events: all !important; } dialog:modal::backdrop { pointer-events: all !important; display: block !important; visibility: visible !important; position: fixed !important; inset: 0 !important; }');
+          const roots = new Set([doc]);
+          for (const modal of nativeModals) {
+            const root = typeof modal.getRootNode === 'function' ? modal.getRootNode() : null;
+            if (root) roots.add(root);
+          }
+          for (const root of roots) {
+            if (!root.adoptedStyleSheets || typeof root.adoptedStyleSheets.length !== 'number') continue;
+            const prev = Array.from(root.adoptedStyleSheets);
+            saved.push([root, prev]);
+            root.adoptedStyleSheets = [...prev, sheet];
+          }
+          const hitModal = modalAt(0, 0) || probeTopModal();
+          if (hitModal) return [hitModal];
+        } catch {} finally {
+          for (const [root, prev] of saved) {
+            try { root.adoptedStyleSheets = prev; } catch {}
+          }
+        }
       }
     }
+    const hitModal = probeTopModal();
+    if (hitModal) return [hitModal];
     return [nativeModals[nativeModals.length - 1]];
   }
   return modals.some((modal) => backdropModalNode(doc, modal, styleOf)) ? modals : [];
