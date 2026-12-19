@@ -1,4 +1,4 @@
-import { composePageTextSource, controlDisabled, INTERACTIVE_QUERY, labelHelpersSource, pageModalHelpersSource, stripPrivateUse } from '../snapshot/dom-snapshot.js';
+import { composePageTextSource, controlDisabled, INTERACTIVE_QUERY, labelHelpersSource, MAX_HIDDEN_FILE, pageModalHelpersSource, stripPrivateUse } from '../snapshot/dom-snapshot.js';
 import { createInteractionScope } from '../snapshot/interaction-scope.js';
 import { ignoreErrorSource } from '../../shared/ignore-error.js';
 import { clampInt, clipText, textHelpersSource } from '../page-tools.js';
@@ -244,12 +244,21 @@ export function buildFindScript(query, storedSecretValues = []) {
     const interactive = listableOrFileInput(el);
     const blocked = interactive && (host ? (blockedBy(host) !== '' || blockedBy(el) === 'inert') : proxyLabel ? (blockedBy(proxyLabel) !== '' || blockedBy(el) === 'inert') : blockedBy(el) !== '');
     const listed = interactive && !blocked;
+    const MAX_FOUND_HIDDEN_FILES = ${MAX_HIDDEN_FILE};
+    let omittedFoundFiles = 0;
     if (listed) {
       el.setAttribute('data-agy-found', '1');
       if (isFileInput(el)) {
+        const fileMatches = [el];
+        const seen = new Set(fileMatches);
         for (const node of preferred) {
-          if (isFileInput(node) && blockedBy(node) === '') node.setAttribute('data-agy-found', '1');
+          if (seen.has(node) || !isFileInput(node) || blockedBy(node) !== '') continue;
+          seen.add(node);
+          fileMatches.push(node);
         }
+        const toTag = fileMatches.slice(0, MAX_FOUND_HIDDEN_FILES);
+        for (const node of toTag) node.setAttribute('data-agy-found', '1');
+        omittedFoundFiles = fileMatches.length - toTag.length;
       }
     }
     function isEditableValue(node) {
@@ -283,6 +292,7 @@ export function buildFindScript(query, storedSecretValues = []) {
     const fieldValue = Boolean((chosen && chosen.fieldValue) || valueMatched);
     const result = { ok: true, listed, blocked, text: fieldValue ? label : clipText(label, 80) };
     if (fieldValue) result.fieldValue = true;
+    if (omittedFoundFiles > 0) result.omitted = omittedFoundFiles;
     return result;
   })()`;
 }

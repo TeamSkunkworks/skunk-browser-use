@@ -22,6 +22,7 @@ export { composePageText, pageModalHelpersSource } from './snapshot-page-text.js
 export const PAGE_TEXT_LIMIT = 4000;
 export const LIVE_TEXT_LIMIT = 1000;
 export const CONTEXT_ROW_TEXT_LIMIT = 300;
+export const MAX_HIDDEN_FILE = 20;
 export const PDF_VIEWER_NOTE = "This tab shows a PDF in Chrome's viewer, and its text cannot be read from the page. Do not click viewer controls (print, download, save to Drive) unless the goal asks for them.";
 export const BACKGROUND_TAB_NOTE = 'This tab is in the background, so Chrome has paused its rendering. Lazy-loaded content (infinite lists, lazy images and sections) does not load while it stays hidden, so scrolling will not add new items here.';
 export const CLIPPED_ELEMENTS_NOTE = 'Some interactive elements are clipped by an ancestor. Scroll the containing area, or click a listed ref to scroll a scrollable area into view. Otherwise reveal the clipping ancestor; page scrolling alone may not reveal it.';
@@ -692,6 +693,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
   const PAGE_TEXT_LIMIT = ${PAGE_TEXT_LIMIT};
   const LIVE_TEXT_LIMIT = ${LIVE_TEXT_LIMIT};
   const CONTEXT_ROW_TEXT_LIMIT = ${CONTEXT_ROW_TEXT_LIMIT};
+  const MAX_HIDDEN_FILE = ${MAX_HIDDEN_FILE};
   const BACKGROUND_TAB_NOTE = ${JSON.stringify(BACKGROUND_TAB_NOTE)};
   const CLIPPED_ELEMENTS_NOTE = ${JSON.stringify(CLIPPED_ELEMENTS_NOTE)};
   const COLLAPSED_ELEMENTS_NOTE = ${JSON.stringify(COLLAPSED_ELEMENTS_NOTE)};
@@ -721,7 +723,6 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
     const blockedBy = createInteractionScope();
     const MAX_VISIBLE = 80;
     const MAX_OFFSCREEN = 20;
-    const MAX_HIDDEN_FILE = 20;
 
     function landmarkOf(el) {
       try {
@@ -1289,7 +1290,19 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       const hiddenAll = candidates.filter((item) => item.hidden).sort(byOrder);
       const visibleShown = visibleAll.filter((item, index) => item.found || index < MAX_VISIBLE).sort(byOrder);
       const offscreenShown = offscreenAll.filter((item, index) => item.found || index < MAX_OFFSCREEN).sort(byOrder);
-      const hiddenShown = hiddenAll.filter((item, index) => item.found || index < MAX_HIDDEN_FILE);
+      let foundHiddenFileShown = 0;
+      let omittedFoundHiddenFile = 0;
+      const hiddenShown = hiddenAll.filter((item, index) => {
+        if (item.found) {
+          if (foundHiddenFileShown < MAX_HIDDEN_FILE) {
+            foundHiddenFileShown += 1;
+            return true;
+          }
+          omittedFoundHiddenFile += 1;
+          return false;
+        }
+        return index < MAX_HIDDEN_FILE;
+      });
       const offscreenCounts = { above: 0, below: 0, left: 0, right: 0, clipped: 0, collapsed: 0 };
       for (const item of offscreenAll) offscreenCounts[item.direction] += 1;
 
@@ -1300,6 +1313,8 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         omittedBlocked,
         omittedVisible: visibleAll.length - visibleShown.length,
         omittedHiddenFile: hiddenAll.length - hiddenShown.length,
+        foundHiddenFileShown,
+        omittedFoundHiddenFile,
         offscreenCounts,
         thSortStates: thSortValues.join(','),
       };
@@ -1354,7 +1369,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       return assigned;
     }
 
-    const { collected, crossOriginFrames, documentSources, omittedVisible, omittedHiddenFile, omittedBlocked, offscreenCounts, thSortStates } = collectInteractiveElements();
+    const { collected, crossOriginFrames, documentSources, omittedVisible, omittedHiddenFile, foundHiddenFileShown, omittedFoundHiddenFile, omittedBlocked, offscreenCounts, thSortStates } = collectInteractiveElements();
     const refs = assignRefs(collected);
     if (!refs) return { refBlocksRequired: REF_BASES.length + 1 };
     const interactiveList = [];
@@ -1424,7 +1439,12 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       notes.push(omittedVisible + ' visible interactive elements were omitted from this observation. Use find with the element\'s text to reach it.');
     }
     if (omittedHiddenFile > 0) {
-      notes.push(omittedHiddenFile + ' hidden file inputs were omitted from this observation. Use find with the file input\'s name or its associated label text to reach it.');
+      if (omittedFoundHiddenFile > 0 || foundHiddenFileShown >= MAX_HIDDEN_FILE) {
+        const matchedSuffix = omittedFoundHiddenFile > 0 ? ' (including ' + omittedFoundHiddenFile + ' matching find)' : '';
+        notes.push(omittedHiddenFile + ' hidden file inputs were omitted from this observation' + matchedSuffix + '. Search more specifically using a unique label, id, accept filter, or nearby text.');
+      } else {
+        notes.push(omittedHiddenFile + ' hidden file inputs were omitted from this observation. Use find with the file input\'s name or its associated label text to reach it.');
+      }
     }
     for (const [direction, phrase] of offscreenNotes) {
       if (offscreenCounts[direction] > 0) notes.push(offscreenCounts[direction] + ' interactive elements are ' + phrase);

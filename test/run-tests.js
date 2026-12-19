@@ -9592,6 +9592,15 @@ function testFindTagsHiddenFileInput() {
   assert.strictEqual(dupLabelFile2.getAttribute('data-agy-found'), '1');
   assert.strictEqual(dupLabelFile1.getAttribute('data-agy-found'), '1');
   assert.strictEqual(dupLabelFile2.scrolled, true);
+
+  const manySameName = Array.from({ length: 150 }, (_, index) => (
+    findElement('input', { type: 'file', name: 'shared-file', id: `shared-${index}` }, { visible: false })
+  ));
+  const manySameMain = findElement('main', {}, { children: manySameName });
+  const manySameResult = runFindScript('shared-file', [manySameMain]);
+  assert.deepStrictEqual(manySameResult, { ok: true, listed: true, blocked: false, text: 'shared-file', omitted: 130 });
+  const taggedMany = manySameName.filter((node) => node.getAttribute('data-agy-found') === '1');
+  assert.strictEqual(taggedMany.length, 20, 'find caps data-agy-found tags on matching hidden file inputs');
   console.log('OK find tags a hidden file input by its name, its label, its wrapping label, and its aria-labelledby text.');
 }
 
@@ -10038,9 +10047,9 @@ function testHiddenFileInputsAreCappedInObservation() {
       closest: () => null,
     };
   };
-  const snapshotFor = (hiddenCount, foundIndex = -1) => {
+  const snapshotFor = (hiddenCount, foundIndex = -1, foundMatcher = (index) => index === foundIndex) => {
     const button = control('보이는 버튼', rectAt(10, 10, 80, 20));
-    const files = Array.from({ length: hiddenCount }, (_, index) => fileInput(index, index === foundIndex));
+    const files = Array.from({ length: hiddenCount }, (_, index) => fileInput(index, foundMatcher(index)));
     const doc = {
       title: 'Hidden file cap',
       body: { textContent: 'hidden file cap' },
@@ -10077,6 +10086,14 @@ function testHiddenFileInputsAreCappedInObservation() {
   assert.ok(plain.overflowNote.includes('30 hidden file inputs were omitted'), plain.overflowNote);
   assert.ok(fewer.overflowNote.includes('10 hidden file inputs were omitted'), fewer.overflowNote);
   assert.ok(formatObservationLines(plain.interactiveElements).includes('button "보이는 버튼"'));
+
+  const allFound = snapshotFor(150, -1, () => true);
+  assert.strictEqual(allFound.interactiveElements.filter((el) => el.type === 'file').length, 20);
+  assert.ok(allFound.overflowNote.includes('130 hidden file inputs were omitted from this observation (including 130 matching find). Search more specifically using a unique label, id, accept filter, or nearby text.'), allFound.overflowNote);
+
+  const cappedFound = snapshotFor(150, -1, (index) => index < 20);
+  assert.strictEqual(cappedFound.interactiveElements.filter((el) => el.type === 'file').length, 20);
+  assert.ok(cappedFound.overflowNote.includes('130 hidden file inputs were omitted from this observation. Search more specifically using a unique label, id, accept filter, or nearby text.'), cappedFound.overflowNote);
   console.log('OK hidden file inputs are capped with an omitted count, a find-tagged one is kept past the cap, and the visible button stays listed.');
 }
 
