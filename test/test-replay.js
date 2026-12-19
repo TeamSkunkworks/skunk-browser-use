@@ -437,7 +437,7 @@ test('buildReplayScript emits an action scaffold with input parameters and no au
   await assert.rejects(replayActions(page, { input_1: 'provided' }), /input_2.*missing or invalid/);
   assert.deepEqual(calls, []);
 
-  const recordedInput = await record(true, 'never-store-secret');
+  const recordedInput = await record('text', 'never-store-secret');
   const recordedScript = buildReplayScript(recordedInput);
   assert.ok(recordedScript.includes('export async function replayActions(page, inputs = {}) {'));
   assert.equal(recordedScript.includes('never-store-secret'), false);
@@ -1309,17 +1309,41 @@ test('buildReplayScript replaces line separators in the stopped step header so t
   assert.equal(typeof replayActions, 'function');
 });
 
-test('cross-origin frame session elements are excluded from replay identity, capture, and resolution', () => {
+test('cross-origin frame session elements are excluded from replay identity and stop script export with a warning', async () => {
   const frameElement = { ref: 10, tag: 'button', role: 'button', text: 'Pay', sessionId: 'oopif-session-1' };
   const topElement = { ref: 11, tag: 'button', role: 'button', text: 'Pay' };
   assert.equal(replayIdentity(frameElement), null);
   assert.ok(replayIdentity(topElement));
-  assert.equal(captureReplayStep({ url: 'https://example.com/pay', interactiveElements: [frameElement] }, { action: 'click', ref: 10 }, 0), null);
+  const captured = captureReplayStep({ url: 'https://example.com/pay', interactiveElements: [frameElement] }, { action: 'click', ref: 10 }, 0);
+  assert.ok(captured);
+  assert.equal(captured.target.frame, true);
+  assert.equal(captured.target.role, 'button');
+  assert.equal(captured.target.name, 'Pay');
   const topTarget = replayIdentity(topElement);
   assert.equal(resolveReplayAction({ action: { action: 'click' }, target: topTarget }, { interactiveElements: [frameElement] }), null);
+  assert.equal(resolveReplayAction(captured, { interactiveElements: [frameElement] }), null);
+  assert.equal(resolveReplayAction(captured, { interactiveElements: [topElement] }), null);
+
+  const framePath = { version: 1, steps: [replayStep(captured.action, captured.target)] };
+  assert.equal(normalizeReplayPath(framePath)?.steps[0].target.frame, true);
+  assert.equal(normalizeReplayPath({ version: 1, steps: [replayStep(captured.action, { ...captured.target, frame: 'yes' })] }), null);
+  assert.deepEqual(replayScriptStoppedStep(framePath), { step: 0, role: 'button', name: 'Pay' });
+  const script = buildReplayScript(framePath);
+  assert.ok(script);
+  assert.match(script.split('\n')[2], /Replay step 0에서 멈춥니다\(role: button, name: Pay\)\. 이후 단계는 포함되지 않았습니다\./);
+  assert.equal(script.includes('getByRole'), false);
+  assert.equal(script.includes('.click('), false);
+  const { replayActions } = await import(`data:text/javascript;base64,${Buffer.from(script).toString('base64')}`);
+  const calls = [];
+  const page = {
+    goto: async (url) => calls.push(['goto', url]),
+    getByRole: () => { throw new Error('must not query role for frame element'); },
+  };
+  await assert.rejects(replayActions(page), /Replay step 0 cannot be located unambiguously \(role: button, name: Pay\)/);
+  assert.deepEqual(calls, [['goto', 'https://example.com/orders']]);
 });
 
-test('buildReplayScript stops at native password inputs before export and never leaks the secret', async () => {
+test('buildReplayScript stops at native password inputs before export and only validates inputs before the stop', async () => {
   const replayPath = await record(true, 'never-store-secret');
   assert.deepEqual(replayScriptStoppedStep(replayPath), { step: 0, role: 'textbox', name: 'Password' });
   const script = buildReplayScript(replayPath);
@@ -1327,6 +1351,7 @@ test('buildReplayScript stops at native password inputs before export and never 
   assert.match(script.split('\n')[2], /Replay step 0에서 멈춥니다\(role: textbox, name: Password\)\. 이후 단계는 포함되지 않았습니다\./);
   assert.equal(script.includes('getByRole'), false);
   assert.equal(script.includes('.fill('), false);
+  assert.equal(script.includes('input_1'), false);
   assert.equal(script.includes('never-store-secret'), false);
   assert.equal(script.includes('•••'), false);
 
@@ -1336,11 +1361,37 @@ test('buildReplayScript stops at native password inputs before export and never 
     goto: async (url) => calls.push(['goto', url]),
     getByRole: () => { throw new Error('must not query role for password input'); },
   };
-  await assert.rejects(replayActions(page), /input_1.*missing or invalid/);
-  assert.deepEqual(calls, []);
-  await assert.rejects(replayActions(page, { input_1: 'manual-value' }), /Replay step 0 cannot be located unambiguously \(role: textbox, name: Password\)/);
+  await assert.rejects(replayActions(page), /Replay step 0 cannot be located unambiguously \(role: textbox, name: Password\)/);
   assert.deepEqual(calls, [['goto', 'https://example.com/task']]);
-  assert.equal(script.includes('manual-value'), false);
+
+  const mixedPath = {
+    version: 1,
+    steps: [
+      replayStep({ action: 'type', inputSlot: 'input_1', append: false, press_enter: false }, { ...replayTarget('textbox', 'Email', null), type: 'text' }),
+      replayStep({ action: 'type', inputSlot: 'input_2', append: false, press_enter: false }, { ...replayTarget('textbox', 'Password', null), type: 'password' }),
+      replayStep({ action: 'type', inputSlot: 'input_3', append: false, press_enter: false }, { ...replayTarget('textbox', 'Code', null), type: 'text' }),
+    ],
+  };
+  const mixedScript = buildReplayScript(mixedPath);
+  assert.ok(mixedScript);
+  assert.equal(mixedScript.includes('input_1'), true);
+  assert.equal(mixedScript.includes('input_2'), false);
+  assert.equal(mixedScript.includes('input_3'), false);
+  const { replayActions: runMixed } = await import(`data:text/javascript;base64,${Buffer.from(mixedScript).toString('base64')}`);
+  const mixedCalls = [];
+  const mixedPage = {
+    goto: async (url) => mixedCalls.push(['goto', url]),
+    getByRole: (role, opts) => ({
+      fill: async (value) => mixedCalls.push(['fill', role, opts.name, value]),
+    }),
+  };
+  await assert.rejects(runMixed(mixedPage), /input_1.*missing or invalid/);
+  assert.deepEqual(mixedCalls, []);
+  await assert.rejects(runMixed(mixedPage, { input_1: 'user@example.com' }), /Replay step 1 cannot be located unambiguously \(role: textbox, name: Password\)/);
+  assert.deepEqual(mixedCalls, [
+    ['goto', 'https://example.com/orders'],
+    ['fill', 'textbox', 'Email', 'user@example.com'],
+  ]);
 
   const upperPasswordPath = {
     version: 1,

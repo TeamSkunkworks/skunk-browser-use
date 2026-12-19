@@ -59,14 +59,23 @@ function cleanReplayRegion(region) {
   }
 }
 
-export function replayIdentity(element) {
-  if (!element || element.frameId || element.framePath || element.sessionId || element.flags?.disabled || element.disabled || String(element.state || '').split(/\s+/).includes('disabled')) return null;
+function isFrameElement(element) {
+  return Boolean(element?.frameId || element?.framePath || element?.sessionId);
+}
+
+function buildReplayIdentity(element) {
+  if (!element || element.flags?.disabled || element.disabled || String(element.state || '').split(/\s+/).includes('disabled')) return null;
   const role = element.role || element.tag || '';
   const name = element.ariaLabel || element.placeholder || element.text || element.name || '';
   if (!role || !name || name.length > 300 || MASKED_REPLAY_VALUE.test(name)) return null;
   const href = element.href ? safeUrl(element.href) : '';
   if (element.href && !href) return null;
   return { role, name, label: element.ariaLabel || '', region: JSON.stringify([element.region || '', cleanReplayContext(element.context || null)]), type: element.type || '', href };
+}
+
+export function replayIdentity(element) {
+  if (isFrameElement(element)) return null;
+  return buildReplayIdentity(element);
 }
 
 function isSensitiveUrlPart(part, checkSensitiveWords, ignoreCase = false) {
@@ -146,7 +155,7 @@ function targetStrings(target) {
     const parts = JSON.parse(region);
     return [...Object.values(fields), ...parts.flatMap((part) => part && typeof part === 'object' ? Object.values(part) : part)].filter((part) => typeof part === 'string');
   } catch {
-    return Object.values(target);
+    return Object.values(target).filter((part) => typeof part === 'string');
   }
 }
 
@@ -158,9 +167,11 @@ export function captureReplayStep(snapshot, action, index) {
   }
   if (!ELEMENT_ACTIONS.has(kind) || !action.ref || action.modifiers || action.x != null || action.y != null) return null;
   const element = snapshot.interactiveElements?.find((item) => String(item.ref) === String(action.ref));
-  const target = replayIdentity(element);
-  if (!target) return null;
-  if (snapshot.interactiveElements.filter((item) => replayIdentityKey(replayIdentity(item)) === replayIdentityKey(target)).length !== 1) return null;
+  const frameElement = isFrameElement(element);
+  const baseTarget = frameElement ? buildReplayIdentity(element) : replayIdentity(element);
+  if (!baseTarget) return null;
+  const target = frameElement ? { ...baseTarget, frame: true } : baseTarget;
+  if (!frameElement && snapshot.interactiveElements.filter((item) => replayIdentityKey(replayIdentity(item)) === replayIdentityKey(target)).length !== 1) return null;
   if (kind === 'type' && (typeof action.text !== 'string' || !action.text.trim() || MASKED_REPLAY_VALUE.test(action.text) || targetStrings(target).some((value) => value.includes(action.text)))) return null;
   return { action: { action: kind, ...(kind === 'type' ? { inputSlot: `input_${index + 1}`, append: action.append === true, press_enter: action.press_enter === true } : {}) }, target };
 }
@@ -188,6 +199,8 @@ export function normalizeReplayPath(path) {
       if (typeof value !== 'string' || value.length > 1000 || MASKED_REPLAY_VALUE.test(value)) return null;
       target[key] = value;
     }
+    if (step.target.frame != null && step.target.frame !== true) return null;
+    if (step.target.frame === true) target.frame = true;
     if (containsUnsafeUrlText(target.region, before.url) ||
         targetStrings(target).some((value) => containsUnsafeUrlText(value, before.url))) return null;
     if (!target.role || !target.name) return null;
@@ -220,6 +233,7 @@ export function replayInputsComplete(path, inputs) {
 
 export function resolveReplayAction(step, snapshot, inputs) {
   if (step.action.action === 'navigate') return { ...step.action };
+  if (step.target?.frame) return null;
   const targetKey = replayIdentityKey(step.target);
   const matches = (snapshot.interactiveElements || []).filter((element) => replayIdentityKey(replayIdentity(element)) === targetKey);
   if (matches.length !== 1) return null;
@@ -325,7 +339,7 @@ function replayLocator(target, index) {
   } catch {}
   const inner = exactRole(target.role, target.name);
   const unscoped = `throw new Error(${JSON.stringify(`Replay step ${index} cannot be located unambiguously (role: ${target.role}, name: ${target.name}).`)})`;
-  if (!parsed || String(target.type || '').toLowerCase() === 'password') return { stop: unscoped };
+  if (!parsed || target.frame || String(target.type || '').toLowerCase() === 'password') return { stop: unscoped };
   if (context == null) return { expr: `page.${inner}` };
   const text = context && typeof context === 'object' && !Array.isArray(context) ? context.text : undefined;
   if (typeof text !== 'string' || text.trim() === '') return { stop: unscoped };
@@ -379,7 +393,42 @@ async function appendReplayText(locator, text) {
 export function buildReplayScript(path) {
   const normalized = normalizeReplayPath(path);
   if (!normalized) return null;
-  const slots = replayInputSlots(normalized);
+  const actionBody = [];
+  const emittedSlots = new Set();
+  if (normalized.steps[0].action.action !== 'navigate') {
+    actionBody.push(`  await page.goto(${JSON.stringify(normalized.steps[0].before.url)});`);
+  }
+  let stoppedStep = null;
+  let hasAppend = false;
+  for (const [index, { action, target }] of normalized.steps.entries()) {
+    if (action.action === 'navigate') {
+      actionBody.push(`  await page.goto(${JSON.stringify(action.url)});`);
+      continue;
+    }
+    const located = replayLocator(target, index);
+    if (located.stop) {
+      stoppedStep = { step: index, role: target.role, name: target.name };
+      actionBody.push(`  ${located.stop};`);
+      break;
+    }
+    if (located.prelude) actionBody.push(...located.prelude);
+    const locator = located.expr;
+    if (action.action === 'type') {
+      emittedSlots.add(action.inputSlot);
+      if (action.append) {
+        hasAppend = true;
+        actionBody.push(`  await appendReplayText(${locator}, ${action.inputSlot});`);
+      } else {
+        actionBody.push(`  await ${locator}.fill(${action.inputSlot});`);
+      }
+      if (action.press_enter) actionBody.push(`  await ${locator}.press('Enter');`);
+      continue;
+    }
+    const call = SIMPLE_PLAYWRIGHT_CALLS[action.action];
+    if (!call) return null;
+    actionBody.push(`  await ${locator}.${call};`);
+  }
+  const slots = [...emittedSlots];
   const body = [];
   if (slots.length) {
     const maskedReplayValueSource = JSON.stringify(MASKED_REPLAY_VALUE.source).replaceAll('•', '\\u2022');
@@ -391,38 +440,7 @@ export function buildReplayScript(path) {
       body.push('  }');
     }
   }
-  if (normalized.steps[0].action.action !== 'navigate') {
-    body.push(`  await page.goto(${JSON.stringify(normalized.steps[0].before.url)});`);
-  }
-  let stoppedStep = null;
-  let hasAppend = false;
-  for (const [index, { action, target }] of normalized.steps.entries()) {
-    if (action.action === 'navigate') {
-      body.push(`  await page.goto(${JSON.stringify(action.url)});`);
-      continue;
-    }
-    const located = replayLocator(target, index);
-    if (located.stop) {
-      stoppedStep = { step: index, role: target.role, name: target.name };
-      body.push(`  ${located.stop};`);
-      break;
-    }
-    if (located.prelude) body.push(...located.prelude);
-    const locator = located.expr;
-    if (action.action === 'type') {
-      if (action.append) {
-        hasAppend = true;
-        body.push(`  await appendReplayText(${locator}, ${action.inputSlot});`);
-      } else {
-        body.push(`  await ${locator}.fill(${action.inputSlot});`);
-      }
-      if (action.press_enter) body.push(`  await ${locator}.press('Enter');`);
-      continue;
-    }
-    const call = SIMPLE_PLAYWRIGHT_CALLS[action.action];
-    if (!call) return null;
-    body.push(`  await ${locator}.${call};`);
-  }
+  body.push(...actionBody);
   const params = slots.length ? 'page, inputs = {}' : 'page';
   return [
     ...SCRIPT_LIMIT_NOTES.map((line) => '// ' + line),
