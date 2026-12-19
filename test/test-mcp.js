@@ -3841,3 +3841,118 @@ test('concurrent first-run bridge startup preserves the shared token for stdio M
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('loadSharedToken only removes stale temp files matching the generated pattern', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-temp-cleanup-'));
+  const file = path.join(dir, 'secret.token');
+  const staleTemp = path.join(dir, 'secret.token.12345.deadbeef.tmp');
+  const backupTmp = path.join(dir, 'secret.token.backup.tmp');
+  const wrongHexTmp = path.join(dir, 'secret.token.12345.nothex.tmp');
+  const past = new Date(Date.now() - 15 * 60 * 1000);
+  try {
+    for (const target of [staleTemp, backupTmp, wrongHexTmp]) {
+      fs.writeFileSync(target, 'keep-or-clean', 'utf8');
+      fs.utimesSync(target, past, past);
+    }
+    const token = loadSharedToken(file, { restrict: () => true });
+    assert.match(token, /^agy-[0-9a-f]{48}$/);
+    assert.equal(fs.existsSync(staleTemp), false);
+    assert.equal(fs.readFileSync(backupTmp, 'utf8'), 'keep-or-clean');
+    assert.equal(fs.readFileSync(wrongHexTmp, 'utf8'), 'keep-or-clean');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('readSharedToken with maxWaitMs keeps waiting past the default retry window', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-wait-deadline-'));
+  const file = path.join(dir, 'secret.token');
+  const token = `agy-${'e'.repeat(48)}`;
+  const start = Date.now();
+  const originalReadFileSync = fs.readFileSync;
+  fs.readFileSync = (...args) => {
+    if (args[0] === file) {
+      if (Date.now() - start < 650) return 'agy-truncated';
+      return `${token}\n`;
+    }
+    return originalReadFileSync(...args);
+  };
+  try {
+    const read = readSharedToken(file, { retryMissing: true, maxWaitMs: 2000 });
+    assert.equal(read.state, 'valid');
+    assert.equal(read.token, token);
+    assert.ok(Date.now() - start >= 650);
+  } finally {
+    fs.readFileSync = originalReadFileSync;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('simultaneous bridge and stdio MCP startup recovers a truncated token file', { timeout: 20000 }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-simultaneous-mcp-'));
+  const tokenFile = path.join(dir, 'secret.token');
+  let bridgeChild = null;
+  let mcpChild = null;
+  try {
+    fs.writeFileSync(tokenFile, 'agy-truncated', 'utf8');
+    const port = await pickFreePort();
+    const env = {
+      ...process.env,
+      AGY_BRIDGE_HOST: '127.0.0.1',
+      AGY_BRIDGE_PORT: String(port),
+      AGY_BRIDGE_TOKEN_FILE: tokenFile,
+    };
+    delete env.AGY_BRIDGE_TOKEN;
+
+    bridgeChild = spawn(process.execPath, [path.join(ROOT, 'bridge', 'server.js')], {
+      cwd: ROOT,
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    mcpChild = spawn(process.execPath, [path.join(ROOT, 'bridge', 'mcp.js')], {
+      cwd: ROOT,
+      env,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+
+    let mcpStdout = '';
+    let mcpStderr = '';
+    let bridgeStderr = '';
+    bridgeChild.stderr.on('data', (chunk) => { bridgeStderr += chunk.toString('utf8'); });
+    mcpChild.stdout.on('data', (chunk) => { mcpStdout += chunk.toString('utf8'); });
+    mcpChild.stderr.on('data', (chunk) => { mcpStderr += chunk.toString('utf8'); });
+
+    mcpChild.stdin.write(`${JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'simultaneous-test', version: '0' } },
+    })}\n`);
+
+    const deadline = Date.now() + 12000;
+    while (!mcpStdout.includes('\n') && mcpChild.exitCode === null && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+
+    const savedToken = fs.readFileSync(tokenFile, 'utf8').trim();
+    assert.match(savedToken, /^agy-[0-9a-f]{48}$/);
+    assert.equal(mcpChild.exitCode, null, `MCP exited early: ${mcpStderr.replaceAll(savedToken, '[redacted]')} (bridge stderr: ${bridgeStderr.replaceAll(savedToken, '[redacted]')})`);
+    assert.ok(mcpStdout.includes('\n'), `MCP produced no response: ${mcpStderr.replaceAll(savedToken, '[redacted]')}`);
+    const response = JSON.parse(mcpStdout.split('\n')[0]);
+    assert.equal(response.id, 1);
+    assert.equal(response.error, undefined);
+    assert.equal(response.result.serverInfo.name, 'agy-browser-use');
+    assert.equal(mcpStdout.includes(savedToken), false);
+    assert.equal(mcpStderr.includes(savedToken), false);
+  } finally {
+    if (mcpChild) {
+      mcpChild.kill();
+      await waitForChildExit(mcpChild);
+    }
+    if (bridgeChild) {
+      bridgeChild.kill();
+      await waitForChildExit(bridgeChild);
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

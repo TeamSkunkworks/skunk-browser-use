@@ -114,9 +114,10 @@ function restrictWindowsTokenFile(file) {
 const TOKEN_RETRY_ATTEMPTS = 20;
 const TOKEN_RETRY_DELAY_MS = 25;
 const TOKEN_MIN_LENGTH = 16;
-const TOKEN_LOCK_WAIT_MS = 5000;
+export const TOKEN_LOCK_WAIT_MS = 5000;
 const TOKEN_LOCK_POLL_MS = 10;
 const TOKEN_TEMP_STALE_MS = 10 * 60 * 1000;
+const TEMP_TOKEN_SUFFIX_RE = /^\d+\.[0-9a-f]{8}\.tmp$/;
 const RETRYABLE_READ_ERRORS = new Set(['EACCES', 'EBUSY', 'EPERM']);
 const LINK_UNSUPPORTED_ERRORS = new Set(['EPERM', 'EACCES', 'ENOSYS', 'ENOTSUP', 'EOPNOTSUPP', 'EMLINK', 'EXDEV', 'EINVAL']);
 const SLEEP_BUFFER = new Int32Array(new SharedArrayBuffer(4));
@@ -148,11 +149,13 @@ function removeFileQuietly(file) {
   }
 }
 
-export function readSharedToken(file, { retry = true, retryMissing = false } = {}) {
+export function readSharedToken(file, { retry = true, retryMissing = false, maxWaitMs = null } = {}) {
+  const useDeadline = retry && typeof maxWaitMs === 'number' && maxWaitMs > 0;
   const maxAttempts = retry ? TOKEN_RETRY_ATTEMPTS : 1;
+  const deadline = useDeadline ? Date.now() + maxWaitMs : 0;
   let pendingError = null;
   let wasMissing = false;
-  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+  for (let attempt = 0; useDeadline || attempt < maxAttempts; attempt += 1) {
     try {
       const saved = fs.readFileSync(file, 'utf8').trim();
       if (saved.length >= TOKEN_MIN_LENGTH && !/^agy-[0-9a-f]{12,47}$/.test(saved)) {
@@ -173,7 +176,13 @@ export function readSharedToken(file, { retry = true, retryMissing = false } = {
         wasMissing = false;
       }
     }
-    if (attempt + 1 < maxAttempts) sleepSync(TOKEN_RETRY_DELAY_MS);
+    if (useDeadline) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      sleepSync(Math.min(TOKEN_RETRY_DELAY_MS, remaining));
+    } else if (attempt + 1 < maxAttempts) {
+      sleepSync(TOKEN_RETRY_DELAY_MS);
+    }
   }
   if (wasMissing) return { state: 'missing' };
   if (pendingError) {
@@ -202,10 +211,12 @@ function removeStaleTokenTemps(file) {
     return;
   }
   for (const name of names) {
-    if (!name.startsWith(prefix) || !name.endsWith('.tmp')) continue;
+    if (!name.startsWith(prefix)) continue;
+    if (!TEMP_TOKEN_SUFFIX_RE.test(name.slice(prefix.length))) continue;
     const target = path.join(dir, name);
     try {
-      if (Date.now() - fs.statSync(target).mtimeMs < TOKEN_TEMP_STALE_MS) continue;
+      const stat = fs.lstatSync(target);
+      if (!stat.isFile() || Date.now() - stat.mtimeMs < TOKEN_TEMP_STALE_MS) continue;
       fs.unlinkSync(target);
     } catch {
     }
