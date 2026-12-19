@@ -32,17 +32,16 @@ function readRepo(name) {
 }
 
 function contract() {
-  return workflowContract(readRepo('.github/workflows/ci.yml'), readRepo('.github/workflows/docs.yml'));
+  return workflowContract(readRepo('.github/workflows/ci.yml'));
 }
 
 function workflowPathFor(workflow) {
   if (workflow === 'CI') return '.github/workflows/ci.yml';
-  if (workflow === 'Docs') return '.github/workflows/docs.yml';
   return '';
 }
 
 function job(fields = {}) {
-  const workflow = fields.workflow ?? 'Docs';
+  const workflow = fields.workflow ?? 'CI';
   return {
     id: 1,
     name: 'docs',
@@ -61,6 +60,17 @@ function job(fields = {}) {
   };
 }
 
+function passingJobs(names, offset = 0) {
+  return names.map((name, index) => job({
+    name,
+    workflow: 'CI',
+    id: offset + index + 1,
+    conclusion: 'success',
+    steps: 4,
+    runId: 1,
+  }));
+}
+
 function capture() {
   const lines = { log: [], error: [] };
   return {
@@ -75,6 +85,7 @@ function capture() {
 function gateClient(overrides = {}) {
   const calls = [];
   let pulls = 0;
+  const docsChecks = contract().alwaysChecks.concat(contract().docsChecks);
   const client = {
     pull: () => {
       pulls += 1;
@@ -83,8 +94,8 @@ function gateClient(overrides = {}) {
     files: () => [{ filename: 'README.md', previousFilename: null }],
     gateChanges: () => [],
     file: (filePath) => readRepo(filePath),
-    jobs: () => [job({ name: 'docs', workflow: 'Docs' })],
-    checkRunCount: () => 1,
+    jobs: () => passingJobs(docsChecks.map((check) => check.name)),
+    checkRunCount: () => docsChecks.length,
     annotations: () => [],
     merge: (number, sha) => {
       calls.push({ number, sha });
@@ -144,12 +155,16 @@ test('workflow contract names the checks GitHub emits for this repo', () => {
   assert.equal(matchesFilter('README.md', plan.ciPaths), false);
   assert.equal(matchesFilter('.github/workflows/ci.yml', plan.ciPaths), true);
   assert.equal(matchesFilter('.github/workflows/docs.yml', plan.ciPaths), false);
+  assert.deepStrictEqual(plan.alwaysChecks, [
+    { name: 'changes', workflow: 'CI', workflowPath: '.github/workflows/ci.yml' },
+    { name: 'security', workflow: 'CI', workflowPath: '.github/workflows/ci.yml' },
+  ]);
   assert.deepStrictEqual(plan.ciChecks, [
     { name: 'lint', workflow: 'CI', workflowPath: '.github/workflows/ci.yml' },
     { name: 'test (24)', workflow: 'CI', workflowPath: '.github/workflows/ci.yml' },
     { name: 'test-windows', workflow: 'CI', workflowPath: '.github/workflows/ci.yml' },
   ]);
-  assert.deepStrictEqual(plan.docsChecks, [{ name: 'docs', workflow: 'Docs', workflowPath: '.github/workflows/docs.yml' }]);
+  assert.deepStrictEqual(plan.docsChecks, [{ name: 'docs', workflow: 'CI', workflowPath: '.github/workflows/ci.yml' }]);
 });
 
 test('matrix job names stay in axis order and unknown matrix forms fail closed', () => {
@@ -167,19 +182,22 @@ test('matrix job names stay in axis order and unknown matrix forms fail closed',
   assert.throws(() => jobCheckNames(yaml.replace('node:', 'include:')), /include\/exclude/);
 });
 
-test('diverged path filters refuse to choose required checks', () => {
+test('invalid changes path filter or job condition refuses to choose required checks', () => {
   const ci = readRepo('.github/workflows/ci.yml');
-  const docs = readRepo('.github/workflows/docs.yml').replace('bridge/**', 'other/**');
-  assert.throws(() => workflowContract(ci, docs), /paths-ignore/);
+  assert.throws(() => workflowContract(ci.replace('case "$file" in', 'case "$other" in')), /경로 필터/);
+  assert.throws(
+    () => workflowContract(ci.replace("if: needs.changes.outputs.docs == 'true'", "if: always()")),
+    /조건식/,
+  );
 });
 
 test('required checks follow changed paths, including renames', () => {
   const plan = contract();
-  assert.deepStrictEqual(requiredChecks(['README.md'], plan).checks.map((check) => check.name), ['docs']);
-  assert.deepStrictEqual(requiredChecks(['bridge/server.js'], plan).checks.map((check) => check.name), ['lint', 'test (24)', 'test-windows']);
-  assert.deepStrictEqual(requiredChecks(['package.json', 'CHANGELOG.md'], plan).checks.map((check) => check.name), ['lint', 'test (24)', 'test-windows', 'docs']);
+  assert.deepStrictEqual(requiredChecks(['README.md'], plan).checks.map((check) => check.name), ['changes', 'security', 'docs']);
+  assert.deepStrictEqual(requiredChecks(['bridge/server.js'], plan).checks.map((check) => check.name), ['changes', 'security', 'lint', 'test (24)', 'test-windows']);
+  assert.deepStrictEqual(requiredChecks(['package.json', 'CHANGELOG.md'], plan).checks.map((check) => check.name), ['changes', 'security', 'lint', 'test (24)', 'test-windows', 'docs']);
   const renamed = requiredChecks([{ filename: 'bridge/README.md', previousFilename: 'README.md' }], plan);
-  assert.deepStrictEqual(renamed.checks.map((check) => check.name), ['lint', 'test (24)', 'test-windows', 'docs']);
+  assert.deepStrictEqual(renamed.checks.map((check) => check.name), ['changes', 'security', 'lint', 'test (24)', 'test-windows', 'docs']);
   assert.equal(requiredChecks([], plan).code, 'no-files');
   assert.equal(requiredChecks(['../secret'], plan).code, 'unclassifiable');
 });
@@ -203,31 +221,25 @@ test('empty steps from the jobs API are a zero-step failure', () => {
   const decision = evaluateMergeGate({
     headSha: FAILED_SHA,
     currentHeadSha: FAILED_SHA,
-    required: contract().ciChecks.concat(contract().docsChecks),
-    jobs: ['lint', 'test (24)', 'test-windows'].map((name) => job({
+    required: contract().alwaysChecks.concat(contract().ciChecks, contract().docsChecks),
+    jobs: ['changes', 'security', 'lint', 'test (24)', 'test-windows', 'docs'].map((name) => job({
       name,
       workflow: 'CI',
       headSha: FAILED_SHA,
       conclusion: 'failure',
       steps: 0,
       billingNote: '결제 실패 또는 지출 한도로 작업이 시작되지 않았습니다.',
-    })).concat([job({
-      name: 'docs',
-      workflow: 'Docs',
-      headSha: FAILED_SHA,
-      conclusion: 'failure',
-      steps: 0,
-    })]),
-    checkRunCount: 4,
+    })),
+    checkRunCount: 6,
   });
   assert.equal(decision.ok, false);
-  assert.deepStrictEqual(decision.blockers.map((blocker) => blocker.code), ['zero-step', 'zero-step', 'zero-step', 'zero-step']);
+  assert.deepStrictEqual(decision.blockers.map((blocker) => blocker.code), ['zero-step', 'zero-step', 'zero-step', 'zero-step', 'zero-step', 'zero-step']);
   assert.match(decision.blockers[0].message, /성공한 단계 없이/);
   assert.match(decision.blockers[0].message, /결제 실패 또는 지출 한도/);
 });
 
 test('completed successful jobs require at least one step that started and succeeded', () => {
-  const run = { path: '.github/workflows/docs.yml' };
+  const run = { path: '.github/workflows/ci.yml' };
   const skipped = { name: 'conditional', started_at: null, conclusion: 'skipped' };
   for (const [label, steps, code] of [
     ['missing steps', undefined, 'unverified-steps'],
@@ -246,7 +258,7 @@ test('completed successful jobs require at least one step that started and succe
 });
 
 test('missing, pending, cancelled, failed, unknown steps, and a changed HEAD stop the merge', () => {
-  const required = [{ name: 'docs', workflow: 'Docs' }];
+  const required = [{ name: 'docs', workflow: 'CI' }];
   const base = { headSha: SHA, currentHeadSha: SHA, required, checkRunCount: 1 };
   assert.equal(evaluateMergeGate({ ...base, jobs: [], checkRunCount: 0 }).blockers[0].code, 'no-checks');
   assert.equal(evaluateMergeGate({ ...base, jobs: [], checkRunCount: 2 }).blockers[0].code, 'unverified-steps');
@@ -261,7 +273,7 @@ test('missing, pending, cancelled, failed, unknown steps, and a changed HEAD sto
 });
 
 test('a newer attempt blocks even when an older attempt succeeded', () => {
-  const required = [{ name: 'docs', workflow: 'Docs' }];
+  const required = [{ name: 'docs', workflow: 'CI' }];
   const older = job({
     runId: 7,
     runCreatedAt: '2026-12-03T00:00:00Z',
@@ -326,7 +338,7 @@ test('a queued older run does not hide a newer successful run', () => {
   const decision = evaluateMergeGate({
     headSha: SHA,
     currentHeadSha: SHA,
-    required: [{ name: 'docs', workflow: 'Docs' }],
+    required: [{ name: 'docs', workflow: 'CI' }],
     jobs: [
       job({
         runId: 1,
@@ -355,7 +367,7 @@ test('run id breaks creation-time ties before attempt numbers', () => {
   const decision = evaluateMergeGate({
     headSha: SHA,
     currentHeadSha: SHA,
-    required: [{ name: 'docs', workflow: 'Docs' }],
+    required: [{ name: 'docs', workflow: 'CI' }],
     jobs: [
       job({
         runId: 10,
@@ -376,7 +388,7 @@ test('run id breaks creation-time ties before attempt numbers', () => {
 });
 
 test('an older run that finishes later does not override the newer run', () => {
-  const required = [{ name: 'docs', workflow: 'Docs' }];
+  const required = [{ name: 'docs', workflow: 'CI' }];
   const olderFailure = job({
     runId: 1,
     runCreatedAt: '2026-12-03T00:00:00Z',
@@ -429,7 +441,7 @@ test('a newer pending run blocks even when an older run succeeded', () => {
   const decision = evaluateMergeGate({
     headSha: SHA,
     currentHeadSha: SHA,
-    required: [{ name: 'docs', workflow: 'Docs' }],
+    required: [{ name: 'docs', workflow: 'CI' }],
     jobs: [
       job({
         runId: 1,
@@ -475,13 +487,14 @@ test('each workflow keeps its own latest run', () => {
     headSha: SHA,
     currentHeadSha: SHA,
     required: [
-      { name: 'lint', workflow: 'CI' },
-      { name: 'docs', workflow: 'Docs' },
+      { name: 'lint', workflow: 'CI', workflowPath: '.github/workflows/ci.yml' },
+      { name: 'docs', workflow: 'Docs', workflowPath: '.github/workflows/docs.yml' },
     ],
     jobs: [
       job({
         name: 'docs',
         workflow: 'Docs',
+        workflowPath: '.github/workflows/docs.yml',
         runId: 1,
         runCreatedAt: '2026-12-03T00:00:00Z',
         status: 'queued',
@@ -493,6 +506,7 @@ test('each workflow keeps its own latest run', () => {
       job({
         name: 'docs',
         workflow: 'Docs',
+        workflowPath: '.github/workflows/docs.yml',
         runId: 2,
         runCreatedAt: '2026-12-03T00:02:00Z',
         conclusion: 'success',
@@ -502,6 +516,7 @@ test('each workflow keeps its own latest run', () => {
       job({
         name: 'lint',
         workflow: 'CI',
+        workflowPath: '.github/workflows/ci.yml',
         runId: 3,
         runCreatedAt: '2026-12-03T00:04:00Z',
         conclusion: 'success',
@@ -518,7 +533,7 @@ test('a success from another workflow does not satisfy the required check', () =
   const decision = evaluateMergeGate({
     headSha: SHA,
     currentHeadSha: SHA,
-    required: [{ name: 'docs', workflow: 'Docs' }],
+    required: [{ name: 'docs', workflow: 'CI' }],
     jobs: [job({ name: 'docs', workflow: 'Other', steps: 3 })],
     checkRunCount: 1,
   });
@@ -528,7 +543,7 @@ test('a success from another workflow does not satisfy the required check', () =
 test('a same-named workflow file does not satisfy the trusted workflow', () => {
   const bypassDocs = job({
     name: 'docs',
-    workflow: 'Docs',
+    workflow: 'CI',
     workflowPath: '.github/workflows/bypass.yml',
     runId: 9,
     runCreatedAt: '2026-12-03T00:10:00Z',
@@ -539,7 +554,7 @@ test('a same-named workflow file does not satisfy the trusted workflow', () => {
   const onlyBypass = evaluateMergeGate({
     headSha: SHA,
     currentHeadSha: SHA,
-    required: [{ name: 'docs', workflow: 'Docs' }],
+    required: [{ name: 'docs', workflow: 'CI' }],
     jobs: [bypassDocs],
     checkRunCount: 1,
   });
@@ -549,11 +564,11 @@ test('a same-named workflow file does not satisfy the trusted workflow', () => {
   const trustedFailed = evaluateMergeGate({
     headSha: SHA,
     currentHeadSha: SHA,
-    required: [{ name: 'docs', workflow: 'Docs', workflowPath: '.github/workflows/docs.yml' }],
+    required: [{ name: 'docs', workflow: 'CI', workflowPath: '.github/workflows/ci.yml' }],
     jobs: [
       job({
         name: 'docs',
-        workflow: 'Docs',
+        workflow: 'CI',
         runId: 1,
         runCreatedAt: '2026-12-03T00:00:00Z',
         conclusion: 'failure',
@@ -721,8 +736,8 @@ test('createGhClient binds jobs to the workflow file, not the display name', () 
       return JSON.stringify({
         total_count: 2,
         workflow_runs: [
-          { id: 1, name: 'Docs', path: '.github/workflows/docs.yml', head_sha: SHA, created_at: '2026-12-03T00:00:00Z', run_attempt: 1, workflow_id: 10 },
-          { id: 2, name: 'Docs', path: '.github/workflows/bypass.yml', head_sha: SHA, created_at: '2026-12-03T00:10:00Z', run_attempt: 1, workflow_id: 99 },
+          { id: 1, name: 'CI', path: '.github/workflows/ci.yml', head_sha: SHA, created_at: '2026-12-03T00:00:00Z', run_attempt: 1, workflow_id: 10 },
+          { id: 2, name: 'CI', path: '.github/workflows/bypass.yml', head_sha: SHA, created_at: '2026-12-03T00:10:00Z', run_attempt: 1, workflow_id: 99 },
         ],
       });
     }
@@ -732,7 +747,7 @@ test('createGhClient binds jobs to the workflow file, not the display name', () 
         jobs: [{
           id: 11,
           name: 'docs',
-          workflow_name: 'Docs',
+          workflow_name: 'CI',
           head_sha: SHA,
           status: 'completed',
           conclusion: 'failure',
@@ -747,7 +762,7 @@ test('createGhClient binds jobs to the workflow file, not the display name', () 
         jobs: [{
           id: 22,
           name: 'docs',
-          workflow_name: 'Docs',
+          workflow_name: 'CI',
           head_sha: SHA,
           status: 'completed',
           conclusion: 'success',
@@ -774,7 +789,7 @@ test('createGhClient binds jobs to the workflow file, not the display name', () 
     if (url.includes('/actions/runs?')) {
       return JSON.stringify({
         total_count: 1,
-        workflow_runs: [{ id: 9, name: 'Docs', head_sha: SHA, created_at: '2026-12-03T00:00:00Z', run_attempt: 1 }],
+        workflow_runs: [{ id: 9, name: 'CI', head_sha: SHA, created_at: '2026-12-03T00:00:00Z', run_attempt: 1 }],
       });
     }
     throw new Error(url);
@@ -836,15 +851,16 @@ test('a matching bootstrap token cannot install a missing main or base checker',
 });
 
 test('runMerge refuses the zero-step PR shape and does not merge', () => {
+  const allChecks = contract().alwaysChecks.concat(contract().ciChecks, contract().docsChecks);
   const { calls, client } = gateClient({
     files: () => [{ filename: 'bridge/server.js' }, { filename: 'README.md' }],
-    jobs: () => contract().ciChecks.concat(contract().docsChecks).map((check, index) => job({
+    jobs: () => allChecks.map((check, index) => job({
       ...check,
       id: index + 1,
       conclusion: 'failure',
       steps: 0,
     })),
-    checkRunCount: () => 4,
+    checkRunCount: () => allChecks.length,
     annotations: () => [{
       message: 'The job was not started because recent account payments have failed or your spending limit needs to be increased.',
     }],
@@ -996,15 +1012,18 @@ test('runMerge does not merge when only the base commit changes', () => {
 });
 
 test('runMerge does not merge when required checks become pending or fail before merge', () => {
+  const docsNames = contract().alwaysChecks.concat(contract().docsChecks).map((check) => check.name);
   for (const [latest, code] of [
-    [job({ status: 'in_progress', conclusion: null }), 'pending'],
-    [job({ conclusion: 'failure' }), 'failed'],
+    [job({ name: 'docs', status: 'in_progress', conclusion: null }), 'pending'],
+    [job({ name: 'docs', conclusion: 'failure' }), 'failed'],
   ]) {
     let reads = 0;
     const { calls, client } = gateClient({
       jobs: () => {
         reads += 1;
-        return [reads === 1 ? job() : latest];
+        const base = passingJobs(docsNames);
+        if (reads === 1) return base;
+        return base.map((item) => (item.name === 'docs' ? latest : item));
       },
     });
     const result = runMerge(['12'], { client, io: capture().io });
@@ -1018,12 +1037,20 @@ test('runMerge does not merge when required checks become pending or fail before
 
 test('final job lookup rejects a same-HEAD rerun even if it still returns the previous success', () => {
   let reads = 0;
-  const previous = job();
+  const names = contract().alwaysChecks.concat(contract().docsChecks).map((check) => check.name);
+  const previous = passingJobs(names);
   const { calls, client } = gateClient({
     jobs: () => ++reads === 1
-      ? [previous]
-      : [previous, job({ id: 2, runAttempt: 2, status: 'queued', conclusion: null, steps: 0 })],
-    checkRunCount: () => reads,
+      ? previous
+      : [...previous, ...names.map((name, index) => job({
+        id: 20 + index,
+        name,
+        runAttempt: 2,
+        status: name === 'docs' ? 'queued' : 'completed',
+        conclusion: name === 'docs' ? null : 'success',
+        steps: name === 'docs' ? 0 : 4,
+      }))],
+    checkRunCount: () => previous.length * (reads > 1 ? 2 : 1),
   });
   const result = runMerge(['12'], { client, io: capture().io });
   assert.equal(result.blockers[0].code, 'pending');
@@ -1031,17 +1058,26 @@ test('final job lookup rejects a same-HEAD rerun even if it still returns the pr
 });
 
 test('runMerge requires jobs from the latest required workflow execution on both lookups', () => {
-  const docs = { id: 1, path: '.github/workflows/docs.yml', head_sha: SHA, created_at: '2026-12-03T00:00:00Z', run_attempt: 1 };
-  const newer = { ...docs, id: 2, created_at: '2026-12-03T00:05:00Z' };
-  const success = { id: 11, name: 'docs', head_sha: SHA, status: 'completed', conclusion: 'success', steps: [SUCCESSFUL_STEP], run_attempt: 1 };
+  const ciRun = { id: 1, path: '.github/workflows/ci.yml', head_sha: SHA, created_at: '2026-12-03T00:00:00Z', run_attempt: 1 };
+  const newer = { ...ciRun, id: 2, created_at: '2026-12-03T00:05:00Z' };
+  const docsNames = contract().alwaysChecks.concat(contract().docsChecks).map((check) => check.name);
+  const successJobs = docsNames.map((name, index) => ({
+    id: 11 + index,
+    name,
+    head_sha: SHA,
+    status: 'completed',
+    conclusion: 'success',
+    steps: [SUCCESSFUL_STEP],
+    run_attempt: 1,
+  }));
   const empty = { total_count: 0, jobs: [] };
   const cases = [
-    { name: 'empty latest run on first lookup', runs: [newer, docs], blockedAt: 1 },
-    { name: 'empty latest run on final lookup', runs: [docs, newer], blockedAt: 2 },
-    { name: 'rerun returns only the previous attempt', runs: [{ ...docs, run_attempt: 2 }], blockedAt: 2 },
-    { name: 'latest run returns jobs for a different HEAD', runs: [docs, newer], blockedAt: 2, latestJobs: [{ ...success, head_sha: OTHER }] },
-    { name: 'empty older run', runs: [newer, { ...docs, id: 3 }], latestJobs: [success] },
-    { name: 'empty unrelated workflow', runs: [docs, { ...newer, path: '.github/workflows/other.yml' }] },
+    { name: 'empty latest run on first lookup', runs: [newer, ciRun], blockedAt: 1 },
+    { name: 'empty latest run on final lookup', runs: [ciRun, newer], blockedAt: 2 },
+    { name: 'rerun returns only the previous attempt', runs: [{ ...ciRun, run_attempt: 2 }], blockedAt: 2 },
+    { name: 'latest run returns jobs for a different HEAD', runs: [ciRun, newer], blockedAt: 2, latestJobs: successJobs.map((item) => ({ ...item, head_sha: OTHER })) },
+    { name: 'empty older run', runs: [newer, { ...ciRun, id: 3 }], latestJobs: successJobs },
+    { name: 'empty unrelated workflow', runs: [ciRun, { ...newer, path: '.github/workflows/other.yml' }] },
   ];
   for (const { name, runs, blockedAt, latestJobs = [] } of cases) {
     let reads = 0;
@@ -1049,10 +1085,10 @@ test('runMerge requires jobs from the latest required workflow execution on both
       const url = args.at(-1);
       if (url.includes('/actions/runs?')) {
         reads += 1;
-        const workflowRuns = reads === 1 && blockedAt === 2 ? [docs] : runs;
+        const workflowRuns = reads === 1 && blockedAt === 2 ? [ciRun] : runs;
         return JSON.stringify({ total_count: workflowRuns.length, workflow_runs: workflowRuns });
       }
-      if (url.includes('/runs/1/jobs?')) return JSON.stringify({ total_count: 1, jobs: [success] });
+      if (url.includes('/runs/1/jobs?')) return JSON.stringify({ total_count: successJobs.length, jobs: successJobs });
       if (url.includes('/runs/2/jobs?')) return JSON.stringify({ total_count: latestJobs.length, jobs: latestJobs });
       if (url.includes('/runs/3/jobs?')) return JSON.stringify(empty);
       throw new Error(url);
@@ -1063,7 +1099,7 @@ test('runMerge requires jobs from the latest required workflow execution on both
     assert.equal(result.merged, !blockedAt, name);
     if (blockedAt) {
       assert.equal(result.blockers[0].code, 'fetch-failed', name);
-      assert.match(result.blockers[0].message, /docs\.yml의 최신 실행/, name);
+      assert.match(result.blockers[0].message, /ci\.yml의 최신 실행/, name);
     }
     assert.deepEqual(calls, blockedAt ? [] : [{ number: 12, sha: SHA }], name);
   }
@@ -1076,13 +1112,13 @@ test('a no-op workflow edit cannot satisfy the merge gate', () => {
       filePath: '.github/workflows/ci.yml',
       from: 'npm run lint',
       files: [{ filename: 'bridge/server.js' }],
-      checks: () => contract().ciChecks,
+      checks: () => contract().alwaysChecks.concat(contract().ciChecks),
     },
     {
-      filePath: '.github/workflows/docs.yml',
+      filePath: '.github/workflows/ci.yml',
       from: 'node scripts/check-docs.js',
       files: [{ filename: 'README.md' }],
-      checks: () => contract().docsChecks,
+      checks: () => contract().alwaysChecks.concat(contract().docsChecks),
     },
   ];
   for (const item of cases) {
@@ -1104,19 +1140,21 @@ test('a no-op workflow edit cannot satisfy the merge gate', () => {
       checkRunCount: () => item.checks().length,
     });
     const result = runMerge(['12'], { client, io: capture().io });
-    assert.equal(result.ok, false, item.filePath);
-    assert.equal(result.merged, false, item.filePath);
-    assert.equal(result.blockers[0].code, 'workflow-changed', item.filePath);
+    assert.equal(result.ok, false, item.from);
+    assert.equal(result.merged, false, item.from);
+    assert.equal(result.blockers[0].code, 'workflow-changed', item.from);
     assert.match(result.blockers[0].message, /base/);
-    assert.deepStrictEqual(calls, [], item.filePath);
-    assert.ok(refs.includes(`${BASE} ${item.filePath}`), item.filePath);
+    assert.deepStrictEqual(calls, [], item.from);
+    assert.ok(refs.includes(`${BASE} ${item.filePath}`), item.from);
   }
 });
 
 test('runMerge accepts the latest successful run while an older run is still queued', () => {
+  const docsNames = contract().alwaysChecks.concat(contract().docsChecks).map((check) => check.name);
   const { calls, client } = gateClient({
     jobs: () => [
       job({
+        name: 'docs',
         runId: 1,
         runCreatedAt: '2026-12-03T00:00:00Z',
         status: 'queued',
@@ -1125,13 +1163,14 @@ test('runMerge accepts the latest successful run while an older run is still que
         completedAt: '',
         id: 1,
       }),
-      job({
+      ...docsNames.map((name, index) => job({
+        name,
         runId: 2,
         runCreatedAt: '2026-12-03T00:05:00Z',
         conclusion: 'success',
         steps: 8,
-        id: 2,
-      }),
+        id: 2 + index,
+      })),
     ],
   });
   const result = runMerge(['12', '--dry-run'], { client, io: capture().io });
@@ -1152,18 +1191,20 @@ test('runMerge does not merge when the base commit is missing', () => {
 });
 
 test('runMerge does not accept a same-named workflow added beside the trusted file', () => {
+  const docsNames = contract().alwaysChecks.concat(contract().docsChecks).map((check) => check.name);
   const { calls, client } = gateClient({
     files: () => [{ filename: '.github/workflows/bypass.yml' }],
-    jobs: () => [job({
-      name: 'docs',
-      workflow: 'Docs',
+    jobs: () => docsNames.map((name, index) => job({
+      name,
+      workflow: 'CI',
       workflowPath: '.github/workflows/bypass.yml',
       conclusion: 'success',
       steps: 1,
+      id: 10 + index,
       runId: 9,
       runCreatedAt: '2026-12-03T00:10:00Z',
-    })],
-    checkRunCount: () => 1,
+    })),
+    checkRunCount: () => docsNames.length,
   });
   const result = runMerge(['12'], { client, io: capture().io });
   assert.equal(result.ok, false);
@@ -1174,28 +1215,19 @@ test('runMerge does not accept a same-named workflow added beside the trusted fi
   const passed = gateClient({
     files: () => [{ filename: '.github/workflows/bypass.yml' }],
     jobs: () => [
-      job({
-        name: 'docs',
-        workflow: 'Docs',
-        workflowPath: '.github/workflows/docs.yml',
-        conclusion: 'success',
-        steps: 8,
-        runId: 1,
-        runCreatedAt: '2026-12-03T00:00:00Z',
-        id: 1,
-      }),
-      job({
-        name: 'docs',
-        workflow: 'Docs',
+      ...passingJobs(docsNames),
+      ...docsNames.map((name, index) => job({
+        name,
+        workflow: 'CI',
         workflowPath: '.github/workflows/bypass.yml',
         conclusion: 'success',
         steps: 1,
         runId: 9,
         runCreatedAt: '2026-12-03T00:10:00Z',
-        id: 9,
-      }),
+        id: 20 + index,
+      })),
     ],
-    checkRunCount: () => 2,
+    checkRunCount: () => docsNames.length * 2,
   });
   const dry = runMerge(['12', '--dry-run'], { client: passed.client, io: capture().io });
   assert.equal(dry.ok, true);
@@ -1206,7 +1238,7 @@ test('merge docs bypass the worktree package lifecycle scripts', () => {
   const readme = readRepo('README.md');
   const contributing = readRepo('CONTRIBUTING.md');
   const changelog = readRepo('CHANGELOG.md');
-  const docs = readRepo('.github/workflows/docs.yml');
+  const ci = readRepo('.github/workflows/ci.yml');
   const pkg = JSON.parse(readRepo('package.json'));
   for (const text of [readme, contributing]) {
     assert.match(text, /main.*검사기/);
@@ -1230,12 +1262,12 @@ test('merge docs bypass the worktree package lifecycle scripts', () => {
   assert.match(contributing, /머지 직전 재조회에서 HEAD나 base 커밋 변경을 확인한 경우/);
   assert.match(changelog, /머지 직전 재조회에서 HEAD나 base 커밋 변경을 확인하면/);
   assert.match(readme, /파일 경로로 확인/);
-  assert.match(readme, /표시 이름이 `CI`나 `Docs`인 다른 파일/);
+  assert.match(readme, /표시 이름이 `CI`인 다른 파일/);
   assert.match(contributing, /표시 이름이 같은 다른 워크플로 파일/);
   assert.match(changelog, /표시 이름만 같은/);
   assert.equal(pkg.scripts.merge, undefined);
   assert.match(pkg.scripts.test, /test\/test-merge-pr\.js/);
-  assert.match(docs, /test\/test-merge-pr\.js/);
+  assert.match(ci, /test\/test-merge-pr\.js/);
   assert.match(readme, /--bootstrap "\$BASE_SHA:\$HEAD_SHA"/);
   assert.doesNotMatch(readme, /scripts\/bootstrap-merge-pr\.js/);
   assert.match(readme, /#### 최초 설치/);
@@ -1256,8 +1288,8 @@ function packageWithMerge() {
   return JSON.stringify(parsed);
 }
 
-function docsWithoutMergeTest() {
-  const current = readRepo('.github/workflows/docs.yml');
+function ciWithoutMergeTest() {
+  const current = readRepo('.github/workflows/ci.yml');
   const base = current.replace(' test/test-merge-pr.js', '');
   assert.notEqual(base, current);
   return base;
@@ -1365,9 +1397,9 @@ test('product code changes merge when required CI checks pass', () => {
     ),
     jobs: () => [
       ...passingCiJobs(),
-      job({ ...contract().docsChecks[0], id: 99, conclusion: 'success', steps: 3, runId: 2 }),
+      job({ ...contract().docsChecks[0], id: 99, conclusion: 'success', steps: 3, runId: 1 }),
     ],
-    checkRunCount: () => contract().ciChecks.length + contract().docsChecks.length,
+    checkRunCount: () => contract().alwaysChecks.length + contract().ciChecks.length + contract().docsChecks.length,
   });
   assert.equal(runMerge(['12'], { client: productAndDocs.client, io: capture().io }).merged, true);
   assert.deepEqual(productAndDocs.calls, [{ number: 12, sha: SHA }]);
@@ -1394,24 +1426,18 @@ test('uppercase product path variants cannot bypass CI with a green Docs job', (
 });
 
 function installFiles() {
-  return ['scripts/merge-pr.js', 'package.json', 'README.md', '.github/workflows/docs.yml', 'test/test-merge-pr.js'];
+  return ['scripts/merge-pr.js', 'package.json', 'README.md', '.github/workflows/ci.yml', 'test/test-merge-pr.js'];
 }
 
 function installFile(filePath, ref) {
   if (filePath === 'scripts/merge-pr.js' && ref === SHA) return 'export {};';
   if (filePath === 'package.json' && ref === BASE) return packageWithMerge();
-  if (filePath === '.github/workflows/docs.yml' && ref === BASE) return docsWithoutMergeTest();
+  if (filePath === '.github/workflows/ci.yml' && ref === BASE) return ciWithoutMergeTest();
   return readRepo(filePath);
 }
 
 function passingCiJobs() {
-  return contract().ciChecks.map((check, index) => job({
-    ...check,
-    id: index + 1,
-    conclusion: 'success',
-    steps: 4,
-    runId: 1,
-  }));
+  return passingJobs(contract().alwaysChecks.concat(contract().ciChecks).map((check) => check.name));
 }
 
 test('CI script changes cannot use green jobs as proof, including under bootstrap', () => {
@@ -1520,18 +1546,13 @@ test('bootstrap is rejected when the token or the diff does not need it', () => 
 });
 
 test('a workflow update can merge only through reviewed bootstrap and still requires unchanged checks', () => {
+  const allChecks = contract().alwaysChecks.concat(contract().ciChecks, contract().docsChecks);
   const blocked = gateClient({
     files: installFiles,
     gateChanges: treeGateChanges(installFiles().map((filename) => treeFile(filename)), installFiles().map((filename) => treeFile(filename, SHA))),
     file: installFile,
-    jobs: () => passingCiJobs().concat([job({
-      name: 'docs',
-      conclusion: 'success',
-      steps: 1,
-      runId: 9,
-      runCreatedAt: '2026-12-03T00:10:00Z',
-    })]),
-    checkRunCount: () => contract().ciChecks.length + 1,
+    jobs: () => passingJobs(allChecks.map((check) => check.name)),
+    checkRunCount: () => allChecks.length,
   });
   const refused = runMerge(['1501'], { client: blocked.client, io: capture().io });
   assert.equal(refused.ok, false);
@@ -1545,33 +1566,12 @@ test('a workflow update can merge only through reviewed bootstrap and still requ
   const reviewed = runMerge(['1501', '--bootstrap', `${BASE}:${SHA}`], { client: blocked.client, io: capture().io });
   assert.equal(reviewed.blockers[0]?.code, 'no-unchanged-checks');
   assert.deepEqual(blocked.calls, []);
-
-  const workflow = '.github/workflows/ci.yml';
-  for (const [docs, expected] of [[job(), true], [job({ steps: 0 }), false]]) {
-    const { calls, client } = gateClient({
-      files: () => [workflow, 'README.md'],
-      gateChanges: treeGateChanges([treeFile(workflow)], [treeFile(workflow, SHA)]),
-      file: (filePath, ref) => filePath === workflow && ref === SHA
-        ? readRepo(filePath).replace('npm run lint', 'node --version')
-        : readRepo(filePath),
-      jobs: (_sha, checks) => {
-        assert.deepEqual(checks, contract().docsChecks);
-        return [docs];
-      },
-    });
-    const { lines, io } = capture();
-    const result = runMerge(['1501', '--bootstrap', `${BASE}:${SHA}`], { client, io });
-    assert.equal(result.merged, expected);
-    assert.deepEqual(calls, expected ? [{ number: 1501, sha: SHA }] : []);
-    if (expected) assert.match(lines.log.join('\n'), /결과로 보지 않습니다: lint/);
-    else assert.equal(result.blockers[0]?.code, 'zero-step');
-  }
 });
 
 test('bootstrap refuses when every required workflow is changed', () => {
   let jobReads = 0;
   const { calls, client } = gateClient({
-    files: () => [...installFiles(), { filename: '.github/workflows/ci.yml' }],
+    files: () => [...installFiles()],
     file: (filePath, ref) => {
       const source = installFile(filePath, ref);
       if (filePath === '.github/workflows/ci.yml' && ref === SHA) {
@@ -1597,16 +1597,16 @@ test('bootstrap refuses when every required workflow is changed', () => {
   assert.deepStrictEqual(calls, []);
 });
 
-test('bootstrap does not merge when only the base commit changes', () => {
+test('bootstrap refuses when ci.yml changes even if the base commit changes during merge', () => {
   const nextBase = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
   let seen = 0;
   const { calls, client } = gateClient({
     files: () => [{ filename: 'README.md' }, { filename: 'scripts/merge-pr.js' }],
     jobs: () => passingCiJobs(),
-    checkRunCount: () => contract().ciChecks.length,
+    checkRunCount: () => contract().alwaysChecks.length + contract().ciChecks.length,
     file: (filePath, ref) => {
       const text = readRepo(filePath);
-      if (filePath === '.github/workflows/docs.yml' && ref === SHA) {
+      if (filePath === '.github/workflows/ci.yml' && ref === SHA) {
         return text.replace('node scripts/check-docs.js', 'node -e "process.exit(0)"');
       }
       return text;
@@ -1627,6 +1627,6 @@ test('bootstrap does not merge when only the base commit changes', () => {
   const result = runMerge(['12', '--bootstrap', `${BASE}:${SHA}`], { client, io: capture().io });
   assert.equal(result.ok, false);
   assert.equal(result.merged, false);
-  assert.equal(result.blockers[0].code, 'base-changed');
+  assert.equal(result.blockers[0].code, 'no-unchanged-checks');
   assert.deepStrictEqual(calls, []);
 });

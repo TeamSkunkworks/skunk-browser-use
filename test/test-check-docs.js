@@ -66,18 +66,25 @@ function quotedPathList(text, key) {
   return [...text.matchAll(re)].map((match) => match[1].trimEnd().split(/\r?\n/).map((line) => line.slice(prefix.length, -1)));
 }
 
-test('docs workflow ignores exactly the ci path filters', () => {
-  const ci = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'ci.yml'), 'utf8');
-  const docs = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'docs.yml'), 'utf8');
-  const ciLists = quotedPathList(ci, 'paths');
-  const docsLists = quotedPathList(docs, 'paths-ignore');
-  assert.equal(ciLists.length, 2);
-  assert.equal(docsLists.length, 2);
-  assert.deepStrictEqual(ciLists[1], ciLists[0]);
-  assert.ok(ciLists[0].includes('bridge/**'));
-  assert.ok(ciLists[0].includes('.github/workflows/ci.yml'));
-  assert.deepStrictEqual(docsLists[0], ciLists[0]);
-  assert.deepStrictEqual(docsLists[1], ciLists[0]);
-  assert.deepStrictEqual(quotedPathList(docs, 'paths'), []);
-  assert.match(docs, /^ {2}docs:\r?$/m);
+test('ci workflow consolidates docs and security with job-level path filters', () => {
+  const workflowDir = path.join(ROOT, '.github', 'workflows');
+  const ci = fs.readFileSync(path.join(workflowDir, 'ci.yml'), 'utf8');
+  assert.equal(fs.existsSync(path.join(workflowDir, 'docs.yml')), false);
+  assert.equal(fs.existsSync(path.join(workflowDir, 'security.yml')), false);
+  assert.deepStrictEqual(quotedPathList(ci, 'paths'), []);
+  assert.deepStrictEqual(quotedPathList(ci, 'paths-ignore'), []);
+  const filterMatch = ci.match(/^\s*case "\$file" in\r?\n\s*([^\r\n]+)\)\r?\n\s*code=true\b/m);
+  assert.ok(filterMatch);
+  const codePatterns = filterMatch[1].split('|').map((part) => part.trim());
+  assert.ok(codePatterns.includes('bridge/*'));
+  assert.ok(codePatterns.includes('.github/workflows/ci.yml'));
+  assert.match(ci, /git -c core\.quotepath=false diff --name-only -z --no-renames/);
+  assert.match(ci, /^ {2}changes:\r?$/m);
+  assert.match(ci, /^ {2}docs:\r?$/m);
+  assert.match(ci, /^ {2}security:\r?$/m);
+  assert.match(ci, /^ {2}lint:\r?$/m);
+  assert.match(ci, /^ {2}test:\r?$/m);
+  assert.match(ci, /^ {2}test-windows:\r?$/m);
+  assert.match(ci, /^ {4}if: needs\.changes\.outputs\.docs == 'true'\r?$/m);
+  assert.match(ci, /^ {4}if: needs\.changes\.outputs\.code == 'true'\r?$/m);
 });

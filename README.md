@@ -408,9 +408,9 @@ try {
 - HEAD의 `scripts/merge-pr.js`가 base 커밋과 다릅니다. 작업 트리의 검사기로 바로 머지하지 않습니다.
 - `package.json`의 merge 진입점이 base 커밋과 다릅니다. 바뀐 진입점으로 머지하지 않습니다.
 
-필요한 검사는 PR의 base 커밋에 있는 워크플로에서 읽습니다. `paths`에 걸린 파일이 바뀌면 `lint`, `test (24)`, `test-windows`이고, 그 밖 파일만 바뀌면 `docs`입니다. 둘 다 바뀌면 네 검사입니다. PR HEAD의 워크플로로 필수 검사를 줄이거나 바꾸지 않습니다. 표시 이름이 `CI`나 `Docs`인 다른 파일의 성공은 그 검사로 보지 않습니다. 실행이 `.github/workflows/ci.yml` 또는 `.github/workflows/docs.yml`에서 나왔는지 파일 경로로 확인합니다.
+필요한 검사는 PR의 base 커밋에 있는 `.github/workflows/ci.yml`에서 읽습니다. `changes`와 `security`는 항상 필수이며, `changes` 작업의 코드 경로 필터에 걸린 파일이 바뀌면 `lint`, `test (24)`, `test-windows`가, 그 밖 파일만 바뀌면 `docs`가 추가됩니다. 둘 다 바뀌면 여섯 검사가 모두 필수입니다. PR HEAD의 워크플로로 필수 검사를 줄이거나 바꾸지 않습니다. 표시 이름이 `CI`인 다른 파일의 성공은 그 검사로 보지 않습니다. 실행이 `.github/workflows/ci.yml`에서 나왔는지 파일 경로로 확인합니다.
 
-검사기는 base와 HEAD의 Git 파일 트리에서 파일 내용과 모드를 비교합니다. PR 변경 목록에 없는 차이도 확인하며, 파일 추가·삭제·이름 변경도 잡습니다. CI는 `.github/**`, `package.json` 전체(의존성·설치 훅 포함), `package-lock.json`, `npm-shrinkwrap.json`, `.npmrc`, 그리고 워크플로와 npm 명령이 직접 또는 간접으로 사용하는 저장소 파일을 신뢰 입력으로 봅니다. 실행 경로를 놓치지 않도록 변경 파일 중 문서로만 쓰는 일반 `.md` 파일만 제외합니다. `.github/`, `bridge/`, `extension/`, `scripts/`, `test/`, `node_modules/` 아래의 Markdown과 실행 가능 파일·심볼릭 링크는 이 예외에 속하지 않습니다. Docs도 같은 입력을 확인하되, 별도 워크플로인 `.github/workflows/ci.yml` 변경만으로 Docs 성공을 무효로 보지는 않습니다.
+검사기는 base와 HEAD의 Git 파일 트리에서 파일 내용과 모드를 비교합니다. PR 변경 목록에 없는 차이도 확인하며, 파일 추가·삭제·이름 변경도 잡습니다. CI는 `.github/**`, `package.json` 전체(의존성·설치 훅 포함), `package-lock.json`, `npm-shrinkwrap.json`, `.npmrc`, 그리고 워크플로와 npm 명령이 직접 또는 간접으로 사용하는 저장소 파일을 신뢰 입력으로 봅니다. 실행 경로를 놓치지 않도록 변경 파일 중 문서로만 쓰는 일반 `.md` 파일만 제외합니다. `.github/`, `bridge/`, `extension/`, `scripts/`, `test/`, `node_modules/` 아래의 Markdown과 실행 가능 파일·심볼릭 링크는 이 예외에 속하지 않습니다.
 
 신뢰 입력이 바뀌면 일반 명령은 머지하지 않습니다. 차이를 직접 검토하고 base·HEAD SHA를 확인한 뒤, 위 다운로드 절차는 그대로 두고 `node` 명령 끝에 아래 인자를 붙이세요. 검사기는 PR HEAD 파일을 비교용 데이터로만 읽고 실행하지 않습니다. `--bootstrap`을 써도 입력이 바뀐 검사의 성공은 인정하지 않으며, 입력이 그대로인 필수 검사가 하나 이상 남아 있고 그 검사들이 모두 통과해야 합니다. 남는 검사가 없다면 자동 머지를 중단하므로 저장소 관리자가 검토한 SHA에서 별도로 검증해야 합니다. 검토한 SHA와 조회한 SHA가 다르면 머지하지 않습니다.
 
@@ -429,11 +429,10 @@ try {
 
 머지 명령이 성공해도 GitHub에서 검사한 HEAD가 실제로 머지됐는지 확인한 뒤에만 완료를 알립니다. PR이 merge queue에 있거나 머지 완료를 확인하지 못하면 종료 코드 `1`을 반환합니다. 명령을 다시 실행하기 전에 GitHub에서 PR 상태를 확인하세요.
 
-호스티드 러너가 단계를 실행하려면 GitHub의 Billing & plans에서 결제 수단과 지출 한도를 복구해야 합니다. 복구 전에는 위 명령도 0단계 실패로 머지를 막습니다. 복구 뒤에는 코드와 문서가 함께 바뀐 PR과 main 푸시에서 `lint`, `test (24)`, `test-windows`, `docs`가 단계를 실행하고 통과하는지 확인하세요. 머지 후에는 필요한 워크플로의 main 푸시 실행을 확인합니다.
+호스티드 러너가 단계를 실행하려면 GitHub의 Billing & plans에서 결제 수단과 지출 한도를 복구해야 합니다. 복구 전에는 위 명령도 0단계 실패로 머지를 막습니다. 복구 뒤에는 코드와 문서가 함께 바뀐 PR에서 `changes`, `security`, `lint`, `test (24)`, `test-windows`, `docs`가 단계를 실행하고 통과하는지 확인하세요. 머지 후에는 `CI` 워크플로의 main 푸시 실행을 확인합니다.
 
 ```bash
 gh run list --branch main --workflow CI --event push --limit 5
-gh run list --branch main --workflow Docs --event push --limit 5
 ```
 
 ## 라이선스·기여·변경 이력
