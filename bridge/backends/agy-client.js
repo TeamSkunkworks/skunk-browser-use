@@ -679,6 +679,7 @@ function refreshAgyStatus(now, force = false) {
   const previous = statusInflight;
   const check = previous ? previous.catch(() => {}).then(() => {
     if (statusQueued === pending) statusQueued = null;
+    if (statusGeneration !== generation) return getAgyStatus({ now });
     return runAgyStatusCheck({}, generation);
   }) : runAgyStatusCheck({}, generation);
   const pending = check.then((value) => {

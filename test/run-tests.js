@@ -17588,21 +17588,19 @@ async function testForcedStatusResetKeepsNewQueueAndCache() {
     children[0].finish('old-normal-model');
     await oldNormal;
     await flush();
-    assert.strictEqual(children.length, 3);
+    assert.strictEqual(children.length, 2, 'An old queued check must not spawn a process after reset');
     const shared = getAgyStatus({ force: true });
     children[1].finish('current-normal-model');
     await normal;
     await flush();
-    assert.strictEqual(children.length, 4, 'An old queued check must not clear the new queue');
-    children[3].finish('current-forced-model');
+    assert.strictEqual(children.length, 3, 'An old queued check must not clear the new queue');
+    children[2].finish('current-forced-model');
     const current = await forced;
     assert.strictEqual(await shared, current);
-
-    children[2].finish('old-forced-model');
-    assert.deepStrictEqual((await oldForced).availableModels, ['old-forced-model']);
+    assert.strictEqual(await oldForced, current, 'An old queued check should share the new generation result');
     assert.deepStrictEqual(current.availableModels, ['current-forced-model']);
     assert.strictEqual(await getAgyStatus(), current, 'A pre-reset result must not replace the new cache');
-    assert.strictEqual(children.length, 4);
+    assert.strictEqual(children.length, 3);
   });
 }
 
@@ -17620,26 +17618,23 @@ async function testInvalidatedStatusIgnoresStaleInflightProbe() {
     invalidateAgyStatusCache();
     assert.deepStrictEqual(cachedAvailableModels, []);
 
+    const fresh = getAgyStatus();
+    assert.strictEqual(children.length, 3);
+
     children[1].finish('stale-model');
     assert.deepStrictEqual((await staleNormal).availableModels, ['stale-model']);
     await flush();
     assert.deepStrictEqual(cachedAvailableModels, []);
-    assert.strictEqual(children.length, 3);
+    assert.strictEqual(children.length, 3, 'Invalidated queued probe must not spawn a new agy process');
 
-    const fresh = getAgyStatus();
-    assert.strictEqual(children.length, 4);
-
-    children[2].finish('stale-queued-model');
-    assert.deepStrictEqual((await staleQueued).availableModels, ['stale-queued-model']);
-    assert.deepStrictEqual(cachedAvailableModels, []);
-
-    children[3].finish('fresh-model');
+    children[2].finish('fresh-model');
     const freshResult = await fresh;
     assert.strictEqual(freshResult.loggedIn, true);
     assert.deepStrictEqual(freshResult.availableModels, ['fresh-model']);
+    assert.strictEqual(await staleQueued, freshResult);
     assert.deepStrictEqual(cachedAvailableModels, ['fresh-model']);
     assert.strictEqual(await getAgyStatus(), freshResult);
-    assert.strictEqual(children.length, 4);
+    assert.strictEqual(children.length, 3);
   });
 }
 
