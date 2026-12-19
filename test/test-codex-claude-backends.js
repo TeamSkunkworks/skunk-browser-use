@@ -1340,3 +1340,70 @@ test('Codex and Claude status distinguish authentication, execution errors, and 
   assert.ok(claude.calls.every(({ options }) =>
     !Object.hasOwn(options.env, 'DBUS_SESSION_BUS_ADDRESS') && !Object.hasOwn(options.env, 'XDG_RUNTIME_DIR')));
 });
+
+test('Codex checkStatus enforces a shared deadline and preserves confirmed login when model catalog is slow or skipped', async (t) => {
+  const cli = fakeCli([]);
+  let now = 1_000;
+  t.mock.method(Date, 'now', () => now);
+
+  const runBudgeted = (durations, responses) => {
+    const calls = [];
+    const run = async (args, opts) => {
+      calls.push({ args, timeoutMs: opts.timeoutMs });
+      const idx = calls.length - 1;
+      now += durations[idx] ?? 0;
+      const response = responses[idx];
+      if (response instanceof Error) throw response;
+      return response;
+    };
+    return { calls, run };
+  };
+
+  const exhaustedBeforeCatalog = runBudgeted(
+    [8_000, 4_000, 3_000],
+    [
+      { code: 0, stdout: '', stderr: 'Logged in using ChatGPT\n' },
+      { code: 0, stdout: codexExecHelp.stdout, stderr: '' },
+      { code: 0, stdout: codexResumeHelp.stdout, stderr: '' },
+    ],
+  );
+  assert.deepEqual(await codexBackend.checkStatus({ cli, run: exhaustedBeforeCatalog.run }), {
+    installed: true,
+    loggedIn: true,
+    availableModels: [],
+    modelCatalogReason: 'unavailable',
+  });
+  assert.deepEqual(exhaustedBeforeCatalog.calls.map(({ timeoutMs }) => timeoutMs), [10_000, 5_000, 3_000]);
+
+  now = 1_000;
+  const catalogTimedOut = runBudgeted(
+    [8_000, 3_000, 2_000, 2_000],
+    [
+      { code: 0, stdout: '', stderr: 'Logged in using ChatGPT\n' },
+      { code: 0, stdout: codexExecHelp.stdout, stderr: '' },
+      { code: 0, stdout: codexResumeHelp.stdout, stderr: '' },
+      Object.assign(new Error('CLI response timed out'), { code: 'timeout' }),
+    ],
+  );
+  assert.deepEqual(await codexBackend.checkStatus({ cli, run: catalogTimedOut.run }), {
+    installed: true,
+    loggedIn: true,
+    availableModels: [],
+    modelCatalogReason: 'unavailable',
+  });
+  assert.deepEqual(catalogTimedOut.calls.map(({ timeoutMs }) => timeoutMs), [10_000, 5_000, 4_000, 2_000]);
+
+  now = 1_000;
+  const exhaustedBeforeResumeHelp = runBudgeted(
+    [10_000, 5_000],
+    [
+      { code: 0, stdout: '', stderr: 'Logged in using ChatGPT\n' },
+      { code: 0, stdout: codexExecHelp.stdout, stderr: '' },
+    ],
+  );
+  const timedOut = await codexBackend.checkStatus({ cli, run: exhaustedBeforeResumeHelp.run });
+  assert.equal(timedOut.installed, true);
+  assert.equal(timedOut.loggedIn, false);
+  assert.equal(timedOut.reason, 'timeout');
+  assert.deepEqual(exhaustedBeforeResumeHelp.calls.map(({ timeoutMs }) => timeoutMs), [10_000, 5_000]);
+});
