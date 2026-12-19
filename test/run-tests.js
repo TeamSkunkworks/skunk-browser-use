@@ -17867,6 +17867,32 @@ async function testUploadPathRestrictionAndUntrustedObservationBoundary() {
   assert.strictEqual(res.ok, false);
   assert.strictEqual(res.reason, 'path_not_allowed');
 
+  assert.strictEqual(isUploadPathAllowed('/tmp/report.pdf', { allowedContext: 'Upload /tmp/Report.pdf' }), false);
+  assert.strictEqual(isUploadPathAllowed('/tmp/Report.pdf', { allowedContext: 'Upload /tmp/Report.pdf' }), true);
+  assert.strictEqual(isUploadPathAllowed('/tmp/dir/report.pdf', { allowedContext: 'Upload /tmp/Dir/report.pdf' }), false);
+  assert.strictEqual(isUploadPathAllowed('c:\\users\\admin\\report.pdf', { allowedContext: 'Upload C:\\Users\\Admin\\report.pdf' }), false);
+  assert.strictEqual(isUploadPathAllowed('C:/Users/Admin/report.pdf', { allowedContext: 'Upload C:\\Users\\Admin\\report.pdf' }), true);
+
+  const cdpCaseCommands = [];
+  const cdpCase = new CdpController();
+  cdpCase.sendCommand = async (_target, method) => {
+    cdpCaseCommands.push(method);
+    return {};
+  };
+  const caseSingleRes = await cdpCase.upload(1, {
+    ref: 1,
+    path: '/tmp/report.pdf',
+    allowedContext: 'Upload /tmp/Report.pdf',
+  });
+  assert.deepStrictEqual(caseSingleRes, { ok: false, reason: 'path_not_allowed' });
+  const caseMultiRes = await cdpCase.upload(1, {
+    ref: 1,
+    files: ['/tmp/Report.pdf', '/tmp/report.pdf'],
+    allowedContext: 'Upload /tmp/Report.pdf',
+  });
+  assert.deepStrictEqual(caseMultiRes, { ok: false, reason: 'path_not_allowed' });
+  assert.deepStrictEqual(cdpCaseCommands, []);
+
   const obs = buildObservation({
     url: 'https://example.com',
     title: 'Test',

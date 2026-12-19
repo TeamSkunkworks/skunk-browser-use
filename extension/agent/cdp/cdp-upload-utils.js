@@ -78,7 +78,7 @@ export function findUploadAcceptMismatch(files, accept) {
 }
 
 function normalizePathForCheck(p) {
-  return String(p || '').replace(/\\/g, '/').toLowerCase().trim();
+  return String(p || '').replace(/\\/g, '/').trim();
 }
 
 const PATH_WORD_CHAR = /[\p{L}\p{N}_~@%+\-]/u;
@@ -89,7 +89,7 @@ function pathContinuesBefore(text, index) {
   const ch = text[index - 1];
   if (!ch) return false;
   if (ch === '/' || ch === '.') return true;
-  if (ch === ':') return /(?:^|[^a-z0-9])[a-z]:$/.test(text.slice(0, index));
+  if (ch === ':') return /(?:^|[^a-z0-9])[a-z]:$/i.test(text.slice(0, index));
   return PATH_WORD_CHAR.test(ch);
 }
 
