@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 import WebSocket from 'ws';
 import { wsAuth } from './test-helpers.js';
-import { getSharedTokenFile, readSharedToken } from '../bridge/core/auth.js';
+import { getSharedTokenFile, readSharedToken, TOKEN_LOCK_WAIT_MS, TOKEN_READY_WAIT_MS } from '../bridge/core/auth.js';
 import {
   completeMcpResult,
   dispatchMcpTool,
@@ -3945,6 +3945,90 @@ test('simultaneous bridge and stdio MCP startup recovers a truncated token file'
     assert.equal(mcpStdout.includes(savedToken), false);
     assert.equal(mcpStderr.includes(savedToken), false);
   } finally {
+    if (mcpChild) {
+      mcpChild.kill();
+      await waitForChildExit(mcpChild);
+    }
+    if (bridgeChild) {
+      bridgeChild.kill();
+      await waitForChildExit(bridgeChild);
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('simultaneous bridge and stdio MCP startup waits past TOKEN_LOCK_WAIT_MS when recovery publish is delayed', { timeout: 25000 }, async () => {
+  assert.ok(TOKEN_READY_WAIT_MS > TOKEN_LOCK_WAIT_MS);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-delayed-publish-mcp-'));
+  const tokenFile = path.join(dir, 'secret.token');
+  const lockFile = `${tokenFile}.lock`;
+  let bridgeChild = null;
+  let mcpChild = null;
+  let releaseTimer = null;
+  try {
+    fs.writeFileSync(tokenFile, 'agy-truncated', 'utf8');
+    fs.writeFileSync(lockFile, JSON.stringify({ host: os.hostname(), pid: process.pid }), 'utf8');
+    const port = await pickFreePort();
+    const env = {
+      ...process.env,
+      AGY_BRIDGE_HOST: '127.0.0.1',
+      AGY_BRIDGE_PORT: String(port),
+      AGY_BRIDGE_TOKEN_FILE: tokenFile,
+    };
+    delete env.AGY_BRIDGE_TOKEN;
+
+    bridgeChild = spawn(process.execPath, [path.join(ROOT, 'bridge', 'server.js')], {
+      cwd: ROOT,
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    mcpChild = spawn(process.execPath, [path.join(ROOT, 'bridge', 'mcp.js')], {
+      cwd: ROOT,
+      env,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+
+    let mcpStdout = '';
+    let mcpStderr = '';
+    let bridgeStderr = '';
+    bridgeChild.stderr.on('data', (chunk) => { bridgeStderr += chunk.toString('utf8'); });
+    mcpChild.stdout.on('data', (chunk) => { mcpStdout += chunk.toString('utf8'); });
+    mcpChild.stderr.on('data', (chunk) => { mcpStderr += chunk.toString('utf8'); });
+
+    mcpChild.stdin.write(`${JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'delayed-publish-test', version: '0' } },
+    })}\n`);
+
+    const start = Date.now();
+    releaseTimer = setTimeout(() => {
+      try {
+        fs.unlinkSync(lockFile);
+      } catch {
+      }
+    }, TOKEN_LOCK_WAIT_MS + 150);
+
+    const deadline = Date.now() + TOKEN_READY_WAIT_MS + 5000;
+    while (!mcpStdout.includes('\n') && mcpChild.exitCode === null && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+
+    const elapsedMs = Date.now() - start;
+    const savedToken = fs.readFileSync(tokenFile, 'utf8').trim();
+    assert.match(savedToken, /^agy-[0-9a-f]{48}$/);
+    assert.ok(elapsedMs >= TOKEN_LOCK_WAIT_MS + 150);
+    assert.equal(mcpChild.exitCode, null, `MCP exited early: ${mcpStderr.replaceAll(savedToken, '[redacted]')} (bridge stderr: ${bridgeStderr.replaceAll(savedToken, '[redacted]')})`);
+    assert.ok(mcpStdout.includes('\n'), `MCP produced no response: ${mcpStderr.replaceAll(savedToken, '[redacted]')}`);
+    const response = JSON.parse(mcpStdout.split('\n')[0]);
+    assert.equal(response.id, 1);
+    assert.equal(response.error, undefined);
+    assert.equal(response.result.serverInfo.name, 'agy-browser-use');
+    assert.equal(mcpStdout.includes(savedToken), false);
+    assert.equal(mcpStderr.includes(savedToken), false);
+  } finally {
+    if (releaseTimer) clearTimeout(releaseTimer);
     if (mcpChild) {
       mcpChild.kill();
       await waitForChildExit(mcpChild);

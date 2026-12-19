@@ -1,7 +1,7 @@
 import fs from 'fs';
 import http from 'http';
 import { isMainModule } from './core/main-module.js';
-import { getSharedTokenFile, readSharedToken, TOKEN_LOCK_WAIT_MS } from './core/auth.js';
+import { getSharedTokenFile, readSharedToken, TOKEN_READY_WAIT_MS } from './core/auth.js';
 import { MCP_READ_TIMEOUT_MS, MCP_RUN_TIMEOUT_MS } from './mcp/mcp-hub.js';
 import { isRpcMessageObject, isRpcRequest } from './mcp/mcp-protocol.js';
 import { rpcError } from '../extension/mcp/mcp-shared.js';
@@ -30,7 +30,7 @@ function loadToken() {
   const fromEnv = process.env.AGY_BRIDGE_TOKEN;
   if (typeof fromEnv === 'string' && fromEnv.trim()) return fromEnv.trim();
   const file = getSharedTokenFile();
-  const saved = readSharedToken(file, { retryMissing: true, maxWaitMs: TOKEN_LOCK_WAIT_MS });
+  const saved = readSharedToken(file, { retryMissing: true, maxWaitMs: TOKEN_READY_WAIT_MS });
   if (saved.state === 'valid') return saved.token;
   if (saved.state === 'missing') {
     fail('공유 토큰을 읽지 못했습니다. 브리지를 먼저 실행하거나 AGY_BRIDGE_TOKEN을 설정하세요.');
