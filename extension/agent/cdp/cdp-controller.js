@@ -1518,14 +1518,14 @@ export class CdpController extends CdpSessionManager {
     const commandOptions = { deadline };
     let siteToolNames = [];
     if (discoverSiteTools) {
-      const siteTools = await this.evaluate(target, buildSiteToolScript('list'), { timeoutMs: 2000, deadline }).catch((error) => {
+      const siteTools = await this.evaluate(target, buildSiteToolScript('names'), { timeoutMs: 2000, deadline }).catch((error) => {
         console.debug('Site tool discovery failed:', error?.message || error);
         return null;
       });
       if (siteTools?.reason && siteTools.reason !== 'no_site_tools') {
         console.debug('Site tool discovery failed:', siteTools.reason);
       }
-      if (siteTools?.ok) siteToolNames = siteTools.tools.map((tool) => tool.name).slice(0, 12);
+      if (siteTools?.ok) siteToolNames = siteTools.names;
     }
     const scoped = { ...(await this.scopeFor(target, commandOptions)), commandOptions };
     let fingerprint = '';

@@ -21537,11 +21537,35 @@ async function testExternalFrameFingerprintCoverage() {
   let snapshots = 0;
   let mode = 'complete';
   let value = 'initial';
+  const description = 'Available tool';
+  const schema = { type: 'object', properties: { n: { const: 'x'.repeat(256 * 1024) } } };
+  let definitionReads = 0;
+  const available = {
+    name: 'available',
+    get description() { definitionReads += 1; return description; },
+    get inputSchema() { definitionReads += 1; return schema; },
+  };
+  const numbered = Array.from({ length: 12 }, (_, i) => ({ name: `tool-${i}` }));
+  const tools = [null, available, { name: '' }, available, ...numbered];
+  const names = ['available', 'available', ...numbered.slice(0, 10).map(({ name }) => name)];
+  const document = {
+    modelContext: {
+      getTools: async () => tools,
+      executeTool: async (tool, args) => {
+        assert.strictEqual(tool, numbered[11]);
+        return { added: args.n };
+      },
+    },
+  };
+  const navigator = { modelContext: { tools: [{ name: 'fallback' }] } };
+  const evaluateTools = (expression) => new Function('document', 'navigator', `return ${expression}`)(document, navigator);
   ctl.evaluate = async (target, expression, options) => {
     if (expression.includes('const request =')) {
       assert.strictEqual(options.timeoutMs, 2000);
       if (mode === 'tool-timeout') throw new Error('site tools timed out');
-      return { ok: true, tools: [{ name: 'available' }] };
+      const response = JSON.parse(JSON.stringify(await evaluateTools(expression)));
+      assert.deepStrictEqual(response, { ok: true, names });
+      return response;
     }
     if (expression.includes('inPageSnapshot')) {
       snapshots += 1;
@@ -21568,9 +21592,10 @@ async function testExternalFrameFingerprintCoverage() {
     };
   };
   const target = { tabId: 1 };
-  await ctl.captureSnapshot(1, target);
-  await ctl.captureSnapshot(1, target);
+  assert.deepStrictEqual((await ctl.captureSnapshot(1, target)).siteTools, names);
+  assert.deepStrictEqual((await ctl.captureSnapshot(1, target)).siteTools, names);
   assert.equal(snapshots, 1, 'fully fingerprinted child frames permit cache hits');
+  assert.strictEqual(definitionReads, 0);
   mode = 'tool-timeout';
   const withoutTools = await ctl.captureSnapshot(1, target);
   assert.deepStrictEqual(withoutTools.siteTools, []);
@@ -21599,6 +21624,13 @@ async function testExternalFrameFingerprintCoverage() {
   ctl.resetSessionState();
   assert.equal(ctl.frameRefSlots.size, 0);
   assert.equal(ctl.frameRefBase(7, { frameId: 'new-frame' }), firstFrameBase);
+  assert.strictEqual(definitionReads, 0);
+  const listed = JSON.parse(JSON.stringify(await evaluateTools(buildSiteToolScript('list'))));
+  assert.strictEqual(listed.api, 'document.modelContext');
+  assert.deepStrictEqual(listed.tools.map(({ name }) => name), ['available', 'available', ...numbered.map(({ name }) => name)]);
+  assert.deepStrictEqual(listed.tools[0], { name: 'available', description, inputSchema: schema });
+  const called = await evaluateTools(buildSiteToolScript('call', 'tool-11', { n: 3 }));
+  assert.deepStrictEqual(called, { ok: true, detail: '{"added":3}' });
   console.log('OK External frame fingerprints cache complete reads and reject incomplete coverage.');
 }
 
@@ -21606,7 +21638,7 @@ async function testCustomRoleDiscoveryFailureStillSnapshots() {
   const ctl = new CdpController();
   let snapshots = 0;
   ctl.evaluate = async (target, expression) => {
-    if (expression.includes('const request =')) return { ok: true, tools: [] };
+    if (expression.includes('const request =')) return { ok: false, reason: 'no_site_tools' };
     if (expression.includes('inPageSnapshot')) {
       snapshots += 1;
       return { url: 'https://main.example/', interactiveElements: [], visibleText: 'page' };
@@ -21657,7 +21689,7 @@ async function testUnreadChildFrameDoesNotCacheSnapshot() {
   };
   ctl.frameContext = async () => (clippingUnknown ? { x: 0, y: 0, clippingUnknown: true } : { x: 0, y: 0 });
   ctl.evaluate = async (target, expression, options = {}) => {
-    if (expression.includes('const request =')) return { ok: true, tools: [] };
+    if (expression.includes('const request =')) return { ok: false, reason: 'no_site_tools' };
     if (expression.includes('inPageSnapshot')) {
       if (options.contextId) {
         frameReads += 1;
@@ -21792,7 +21824,7 @@ async function testExternalFramePreReadCapStillCachesSnapshot() {
   ctl.frameContext = async () => ({ x: 0, y: 0 });
   ctl.childFrameHostVisible = async () => true;
   ctl.evaluate = async (target, expression, options = {}) => {
-    if (expression.includes('const request =')) return { ok: true, tools: [] };
+    if (expression.includes('const request =')) return { ok: false, reason: 'no_site_tools' };
     if (options.contextId) {
       const index = options.contextId - 10;
       if (index === failingFrameIndex) throw new Error('frame read error');
@@ -21859,7 +21891,7 @@ async function testExternalFramePreReadPartialUnreadableDoesNotCacheSnapshot() {
   ctl.frameContext = async () => ({ x: 0, y: 0 });
   ctl.childFrameHostVisible = async () => true;
   ctl.evaluate = async (target, expression, options = {}) => {
-    if (expression.includes('const request =')) return { ok: true, tools: [] };
+    if (expression.includes('const request =')) return { ok: false, reason: 'no_site_tools' };
     if (options.contextId) {
       const index = options.contextId - 10;
       if (expression.includes('inPageSnapshot')) {
@@ -21931,7 +21963,7 @@ async function testUnreadFrameUrlQueryFragmentRedaction() {
   };
   ctl.frameContext = async () => (mode === 'clipping-unknown' ? { x: 0, y: 0, clippingUnknown: true } : { x: 0, y: 0 });
   ctl.evaluate = async (target, expression, options = {}) => {
-    if (expression.includes('const request =')) return { ok: true, tools: [] };
+    if (expression.includes('const request =')) return { ok: false, reason: 'no_site_tools' };
     if (expression.includes('inPageSnapshot')) {
       if (options.contextId === 10) {
         if (mode === 'job-failed') throw new Error('frame read error');
