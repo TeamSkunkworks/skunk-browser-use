@@ -1083,7 +1083,7 @@ async function testSensitiveDataMasking() {
       'an input value change must change the signature',
     );
     const stateAt = (state) => elements.map((el, i) => (i === 50 ? { ...el, state } : el));
-    for (const state of ['pressed', 'selected', 'checked', 'readonly', 'required', 'invalid', 'sort=ascending']) {
+    for (const state of ['pressed', 'selected', 'checked', 'mixed', 'readonly', 'required', 'invalid', 'sort=ascending']) {
       assert.notStrictEqual(
         pageSignature(snap(stateAt(state), bodyBefore)),
         pageSignature(snap(elements, bodyBefore)),
@@ -1102,6 +1102,8 @@ async function testSensitiveDataMasking() {
     );
     for (const [label, beforeItem, afterItem] of [
       ['placeholder', { tag: 'input', role: 'textbox', ariaLabel: 'Search', placeholder: 'old' }, { tag: 'input', role: 'textbox', ariaLabel: 'Search', placeholder: 'new' }],
+      ['accessible name', { ariaLabel: `${'a'.repeat(45)} old` }, { ariaLabel: `${'a'.repeat(45)} new` }],
+      ['option label', { tag: 'select', value: 'Open', options: ['Open', 'Closed'] }, { tag: 'select', value: 'Open', options: ['Open', 'Archived'] }],
       ['title', { tag: 'button', role: 'button', text: 'Save', title: 'Save draft' }, { tag: 'button', role: 'button', text: 'Save', title: 'Save and publish' }],
       ['alt', { tag: 'a', role: 'link', href: '/home', alt: 'Old logo' }, { tag: 'a', role: 'link', href: '/home', alt: 'New logo' }],
       ['invalid', { tag: 'input', role: 'textbox', ariaLabel: 'Email', state: '' }, { tag: 'input', role: 'textbox', ariaLabel: 'Email', state: 'invalid' }],
