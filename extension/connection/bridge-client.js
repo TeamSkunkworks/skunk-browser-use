@@ -543,7 +543,7 @@ export class BridgeClient {
   announcePanel(state = {}) {
     this.panelState = {
       tabId: Number.isInteger(state.tabId) && state.tabId > 0 ? state.tabId : null,
-      active: state.active === true,
+      focused: state.focused === true,
     };
     this.sendPanelState();
   }

@@ -186,14 +186,12 @@ test('shutdownBridge waits for all sessions and exits non-zero when session clos
   const script = `
     import { sessions, shutdownBridge } from ${JSON.stringify(new URL('../bridge/server.js', import.meta.url).href)};
 
-    let secondClosed = false;
     sessions.set({}, {
       close: () => Promise.reject(new Error('session cleanup failed')),
     });
     sessions.set({}, {
       close: async () => {
         await new Promise((resolve) => setTimeout(resolve, 30));
-        secondClosed = true;
         console.log('SECOND_SESSION_CLOSED');
       },
     });
@@ -204,6 +202,196 @@ test('shutdownBridge waits for all sessions and exits non-zero when session clos
   assert.equal(child.status, 1, child.stderr);
   assert.match(child.stdout, /SECOND_SESSION_CLOSED/);
   assert.match(child.stderr, /session cleanup failed/);
+});
+
+test('shutdownBridge closes idle HTTP keep-alive connections before the deadline', async () => {
+  const child = await runNodeScript(`
+    import { once } from 'node:events';
+    import { Agent, get } from 'node:http';
+    import { Server } from 'node:net';
+    import { shutdownBridge, startBridge } from './bridge/server.js';
+
+    const { server, port } = await startBridge(0);
+    server.keepAliveTimeout = 60000;
+    server.close = Server.prototype.close;
+    const agent = new Agent({ keepAlive: true });
+    const idle = once(agent, 'free');
+    get({ hostname: '127.0.0.1', port, path: '/health', agent }, (res) => res.resume());
+    await idle;
+    void shutdownBridge();
+  `, { timeout: 5000 });
+  assert.ifError(child.error);
+  assert.equal(child.status, 0, child.stderr);
+});
+
+const connectShutdownClient = `
+  import assert from 'node:assert/strict';
+  import { once } from 'node:events';
+  import { WebSocket } from 'ws';
+  import { sessions, setSessionFactory, shutdownBridge, startBridge, wss } from './bridge/server.js';
+  import { wsAuth } from './test/test-helpers.js';
+
+  const { server, port, token } = await startBridge(0);
+  const connected = once(wss, 'connection');
+  const client = new WebSocket('ws://127.0.0.1:' + port, wsAuth(token));
+  const closed = once(client, 'close');
+  await once(client, 'open');
+  const [peer] = await connected;
+  const query = (runId) => ({ type: 'query_action', id: runId, runId, backend: 'agy', scope: 'full', step: 1 });
+  const send = (message) => client.send(JSON.stringify(message));
+  const receive = (message) => peer.emit('message', Buffer.from(JSON.stringify(message)));
+`;
+
+test('shutdown blocks model starts while a previous session is closing and rejects a late MCP body', async () => {
+  const child = await runNodeScript(`${connectShutdownClient}
+    const { request } = await import('node:http');
+    let releaseClose;
+    const closing = new Promise((resolve) => { releaseClose = resolve; });
+    let markClosing;
+    const beganClosing = new Promise((resolve) => { markClosing = resolve; });
+    sessions.set(peer, {
+      runId: 'old',
+      close: async () => {
+        markClosing();
+        await closing;
+        console.log('PREVIOUS_SESSION_CLOSED');
+      },
+    });
+
+    let newSessions = 0;
+    setSessionFactory(() => {
+      newSessions++;
+      throw new Error('Unexpected session start');
+    });
+    send(query('replacement'));
+    await beganClosing;
+
+    const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
+    const parsed = once(server, 'request');
+    const http = request({
+      hostname: '127.0.0.1', port, path: '/mcp', method: 'POST',
+      headers: { Authorization: 'Bearer ' + token, 'Content-Length': Buffer.byteLength(body) },
+    });
+    const response = once(http, 'response');
+    http.write(body.slice(0, 1));
+    await parsed;
+    process.on('exit', () => assert.equal(newSessions, 0));
+
+    void shutdownBridge();
+    receive(query('late'));
+    http.end(body.slice(1));
+    const [res] = await response;
+    res.resume();
+    assert.equal(res.statusCode, 503);
+    assert.equal((await closed)[0], 1001);
+    releaseClose();
+  `, { timeout: 5000 });
+  assert.ifError(child.error);
+  assert.equal(child.status, 0, child.stderr);
+  assert.match(child.stdout, /PREVIOUS_SESSION_CLOSED/);
+});
+
+test('shutdown exits with code 1 when a running local shell cannot be cleaned up', async () => {
+  const child = await runNodeScript(`${connectShutdownClient}
+    import childProcess from 'node:child_process';
+    import { syncBuiltinESMExports } from 'node:module';
+    import { PassThrough } from 'node:stream';
+
+    setSessionFactory(() => ({
+      start: async () => {},
+      ask: async () => ({ action: { action: 'navigate' } }),
+      close: async () => {},
+    }));
+    const reply = once(client, 'message');
+    send(query('local'));
+    assert.equal(JSON.parse((await reply)[0]).success, true);
+
+    Object.defineProperty(process, 'platform', { value: 'linux' });
+    let markSpawned;
+    const spawned = new Promise((resolve) => { markSpawned = resolve; });
+    const pid = 4242;
+    childProcess.spawn = () => {
+      const shell = new PassThrough();
+      shell.pid = pid;
+      shell.stdout = new PassThrough();
+      shell.stderr = new PassThrough();
+      markSpawned();
+      return shell;
+    };
+    syncBuiltinESMExports();
+    const kill = process.kill;
+    process.kill = (target, signal) => {
+      if (target === -pid) throw Object.assign(new Error('operation not permitted'), { code: 'EPERM' });
+      return kill(target, signal);
+    };
+    send({
+      type: 'local_action', id: 'active', runId: 'local', scope: 'full',
+      action: { action: 'shell', command: 'sleep 30' },
+    });
+    await spawned;
+    void shutdownBridge();
+  `, { timeout: 5000 });
+  assert.ifError(child.error);
+  assert.equal(child.status, 1, child.stderr);
+  assert.match(child.stderr, /Local shell cleanup was not confirmed/);
+});
+
+test('shutdown waits for a running local shell and never starts queued or late shells', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'issue-1799-'));
+  const running = path.join(dir, 'running');
+  const unexpected = path.join(dir, 'unexpected');
+  const worker = path.join(dir, 'worker.cjs');
+  fs.writeFileSync(worker, `
+    require('node:fs').writeFileSync(process.argv[2], String(process.pid));
+    if (process.argv[3]) setInterval(() => {}, 1000);
+  `);
+  try {
+    const child = await runNodeScript(`${connectShutdownClient}
+      import fs from 'node:fs';
+      setSessionFactory(() => ({
+        start: async () => {},
+        ask: async () => ({ action: { action: 'navigate' } }),
+        close: async () => {},
+      }));
+      const reply = once(client, 'message');
+      send(query('local'));
+      assert.equal(JSON.parse((await reply)[0]).success, true);
+
+      const shell = (id, marker, keepRunning = false) => ({
+        type: 'local_action', id, runId: 'local', scope: 'full',
+        action: { action: 'shell', command: process.platform === 'win32'
+          ? '& ' + [process.execPath, ${JSON.stringify(worker)}, marker].map((arg) => "'" + arg.replaceAll("'", "''") + "'").join(' ') + (keepRunning ? ' wait' : '')
+          : 'exec ' + [process.execPath, ${JSON.stringify(worker)}, marker].map((arg) => "'" + arg.replaceAll("'", "'\\\\''") + "'").join(' ') + (keepRunning ? ' wait' : '') },
+      });
+      const marker = ${JSON.stringify(running)};
+      const blocked = ${JSON.stringify(unexpected)};
+      send(shell('active', marker, true));
+      while (!fs.existsSync(marker) || !fs.readFileSync(marker, 'utf8')) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      const pid = Number(fs.readFileSync(marker, 'utf8'));
+      process.on('exit', () => {
+        assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+        assert.equal(fs.existsSync(blocked), false);
+      });
+      receive(shell('queued', blocked));
+      void shutdownBridge();
+      receive(shell('late', blocked));
+      assert.equal((await closed)[0], 1001);
+      console.log('LOCAL_CLIENT_CLOSED');
+    `, { timeout: 12000 });
+    assert.ifError(child.error);
+    assert.equal(child.status, 0, child.stderr);
+    assert.match(child.stdout, /LOCAL_CLIENT_CLOSED/);
+  } finally {
+    if (fs.existsSync(running)) {
+      const pid = Number(fs.readFileSync(running, 'utf8'));
+      if (pid > 0) {
+        try { process.kill(pid, 'SIGKILL'); } catch {}
+      }
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('closeAgentStatusChecks waits for in-flight grok transport cleanup', { skip: process.platform === 'win32' }, async () => {

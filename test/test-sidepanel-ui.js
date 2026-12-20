@@ -1,5 +1,6 @@
 import { after, before, describe, test } from 'node:test';
 import assert from 'assert';
+import { EventEmitter, once } from 'node:events';
 import fs from 'fs';
 import http from 'http';
 import net from 'net';
@@ -152,6 +153,15 @@ function installChromeStub({ tab, storage, contextGoal }) {
       },
       sendMessage: async () => undefined,
       onMessage: event(),
+    },
+    windows: {
+      getCurrent: async ({ populate } = {}) => ({
+        id: window.__agyTab.windowId,
+        focused: window.__agyWindowFocused !== false,
+        ...(populate ? { tabs: [window.__agyTab, ...window.__agyCreatedTabs]
+          .filter((item) => item.windowId === window.__agyTab.windowId).map(clone) } : {}),
+      }),
+      onFocusChanged: event(),
     },
     tabs: {
       create: async (properties) => {
@@ -819,6 +829,32 @@ run('에이전트 백엔드: 상태 확인 중에도 준비한 이미지를 남�
     assert.strictEqual(messages[0].backend, 'claude');
     assert.strictEqual(messages[0].attachments.length, 2);
     assert.strictEqual(messages[0].attachments[0].mimeType, 'image/png');
+  });
+});
+
+run('MCP 목표: 탭 전환 없이 창 포커스만 바뀌어도 대상 패널을 다시 알린다', () => {
+  const panelStates = new EventEmitter();
+  const nextState = (focused) => once(panelStates, String(focused), { signal: AbortSignal.timeout(WAIT_MS) });
+  const initialFocus = nextState(true);
+  const bridge = bridgeHandler(() => {}, (_ws, msg) => {
+    if (msg.type === 'panel_state') panelStates.emit(String(msg.focused), msg);
+  });
+  return openSidepanel({ bridge }, async (page) => {
+    assert.strictEqual((await initialFocus)[0].tabId, TAB_ID);
+
+    const unfocused = nextState(false);
+    await page.evaluate(() => {
+      window.__agyWindowFocused = false;
+      chrome.windows.onFocusChanged.emit(window.__agyTab.windowId + 1);
+    });
+    assert.strictEqual((await unfocused)[0].tabId, null);
+
+    const refocused = nextState(true);
+    await page.evaluate(() => {
+      window.__agyWindowFocused = true;
+      chrome.windows.onFocusChanged.emit(window.__agyTab.windowId);
+    });
+    assert.strictEqual((await refocused)[0].tabId, TAB_ID);
   });
 });
 

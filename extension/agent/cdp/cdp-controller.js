@@ -1706,10 +1706,7 @@ export class CdpController extends CdpSessionManager {
     } finally {
       delete session.mcpActivationScopes;
       await Promise.all(scopes.map(async ({ target: scopeTarget, contextId }) => {
-        const owner = scopeTarget.sessionId
-          ? { tabId: scopeTarget.tabId, sessionId: scopeTarget.sessionId }
-          : { tabId: scopeTarget.tabId };
-        const response = await this.sendCommand(owner, 'Runtime.evaluate', {
+        const response = await this.sendCommand(scopeTarget, 'Runtime.evaluate', {
           expression: STOP_MCP_ACTIVATION_GUARD, contextId, returnByValue: true,
         }, this.commandTimeoutMs, { allowDuringDialog: true }).catch(logIgnored);
         if (response?.result?.value === true) blocked = true;
