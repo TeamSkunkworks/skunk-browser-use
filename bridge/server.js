@@ -14,6 +14,7 @@ import { normalizeUserImages } from '../extension/settings/user-images.js';
 import { modelScreenFrameFits } from '../extension/agent/media/screen-capture.js';
 import { pickDefaultModel } from '../extension/shared/model-options.js';
 import { supportActionExecution } from '../extension/shared/action-execution.js';
+import { supportPreQueryFailure } from '../extension/shared/pre-query-failure.js';
 import { handleMcpRpc, incomingQueryScope, MCP_PROTOCOL_VERSIONS } from './mcp/mcp-protocol.js';
 import { MCP_GOAL_ERRORS, mcpGoalActionError, normalizeMcpAllowedHosts } from '../extension/mcp/mcp-policy.js';
 import { completeMcpResult, dispatchMcpTool, forgetMcpPanel, forwardMcpProgress, noteMcpPanel } from './mcp/mcp-hub.js';
@@ -706,6 +707,7 @@ wss.on('connection', (ws) => {
 
       if (msg.type === 'end_run') {
         const runMeta = runLogMeta(ws, msg.runId, null, msg);
+        const preQueryFailure = msg.outcome === 'error' ? supportPreQueryFailure(msg.preQueryFailure) : undefined;
         devLog('run ended', '', {
           kind: 'run.end',
           runId: msg.runId,
@@ -714,6 +716,7 @@ wss.on('connection', (ws) => {
           data: {
             ...(typeof msg.outcome === 'string' ? { outcome: msg.outcome } : {}),
             ...(Number.isInteger(msg.steps) && msg.steps >= 0 ? { steps: msg.steps } : {}),
+            ...(preQueryFailure ? { preQueryFailure } : {}),
           },
           toConsole: false,
         });
