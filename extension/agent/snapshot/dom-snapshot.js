@@ -457,6 +457,12 @@ export function clearAgyRefs(root, seen, keep) {
   }
 }
 
+export function controlCheckedState(el) {
+  const ariaChecked = el.getAttribute('aria-checked');
+  if (el.indeterminate || ariaChecked === 'mixed') return 'mixed';
+  return el.checked || ariaChecked === 'true' ? 'checked' : '';
+}
+
 export function controlDisabled(el) {
   if (!el) return false;
   try {
@@ -682,6 +688,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
   ${composePageTextSource({ includeLabelHelpers: false })}
   ${frameTextHelpersSource()}
   const controlDisabled = ${controlDisabled.toString()};
+  const controlCheckedState = ${controlCheckedState.toString()};
   const iconAltTextOf = ${iconAltTextOf.toString()};
   const clearAgyRefs = ${clearAgyRefs.toString()};
   const viewportGapOf = ${viewportGapOf.toString()};
@@ -765,9 +772,8 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
     function controlState(el) {
       const bits = [];
       if (controlDisabled(el)) bits.push('disabled');
-      const ariaChecked = el.getAttribute('aria-checked');
-      if (el.checked || ariaChecked === 'true') bits.push('checked');
-      else if (ariaChecked === 'mixed') bits.push('mixed');
+      const checked = controlCheckedState(el);
+      if (checked) bits.push(checked);
       const ariaExpanded = el.getAttribute('aria-expanded');
       if (ariaExpanded === 'true') bits.push('expanded');
       else if (ariaExpanded === 'false') bits.push('collapsed');
