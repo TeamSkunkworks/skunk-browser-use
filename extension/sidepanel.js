@@ -1350,6 +1350,7 @@ async function runDiagnostics(force) {
   btnRunDiagnostics.disabled = true;
   btnRunDiagnosticsForce.disabled = true;
   try {
+    const { interactiveMaxTokens } = await chrome.storage.local.get('interactiveMaxTokens');
     const preference = agentBackendPreference;
     let revision = bridgeClient.endpointRevision;
     let socket = bridgeClient.ws;
@@ -1369,7 +1370,7 @@ async function runDiagnostics(force) {
       checkStatus: (options) => socket === bridgeClient.ws && bridgeClient.isConnected ? verifyAgentStatus(options) : undefined,
       backend: effectiveAgentBackend(),
       historyStore: runHistoryStore,
-      tokenBudget: positiveTokenBudget(drawerMaxTokensInput.value),
+      tokenBudget: positiveTokenBudget(interactiveMaxTokens),
       force,
     });
     if (preference !== agentBackendPreference || revision !== bridgeClient.endpointRevision) return;

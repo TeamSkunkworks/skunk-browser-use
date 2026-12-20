@@ -13,6 +13,7 @@ import { publicPageUrl } from '../extension/agent/page-tools.js';
 import { normalizeUserImages } from '../extension/settings/user-images.js';
 import { modelScreenFrameFits } from '../extension/agent/media/screen-capture.js';
 import { pickDefaultModel } from '../extension/shared/model-options.js';
+import { supportActionExecution } from '../extension/shared/action-execution.js';
 import { handleMcpRpc, incomingQueryScope, MCP_PROTOCOL_VERSIONS } from './mcp/mcp-protocol.js';
 import { MCP_GOAL_ERRORS, mcpGoalActionError, normalizeMcpAllowedHosts } from '../extension/mcp/mcp-policy.js';
 import { completeMcpResult, dispatchMcpTool, forgetMcpPanel, forwardMcpProgress, noteMcpPanel } from './mcp/mcp-hub.js';
@@ -537,8 +538,9 @@ wss.on('connection', (ws) => {
       return;
     }
     if (msg.type === 'abort_local') {
+      if (typeof msg.queryId !== 'string' || !msg.queryId) return;
       abortQueries(ws, {
-        queryId: msg.queryId || '',
+        queryId: msg.queryId,
         runId: msg.runId || '',
       });
       return;
@@ -682,6 +684,15 @@ wss.on('connection', (ws) => {
         return ws.send(JSON.stringify({ type: 'stopped', id: msg.id }));
       }
 
+      if (msg.type === 'action_execution') {
+        const query = clientRuns.get(ws)?.get(msg.runId)?.executionQuery;
+        if (query && query.requestId === msg.requestId) {
+          const data = supportActionExecution(msg.data);
+          if (data) devLog('action execution', '', { ...query, kind: 'action.execution', data });
+        }
+        return;
+      }
+
       if (msg.type === 'end_run') {
         const runMeta = runLogMeta(ws, msg.runId, null, msg);
         devLog('run ended', '', {
@@ -820,9 +831,14 @@ wss.on('connection', (ws) => {
           console.log(summarizeTurnMetrics(step, usage, timings));
 
           if (ws.readyState === WebSocket.OPEN) {
+            const runInfo = clientRuns.get(ws)?.get(msg.runId);
+            if (runInfo && phase === 'action' && Number.isSafeInteger(step) && step >= 1) {
+              runInfo.executionQuery = queryLog;
+            }
             ws.send(JSON.stringify({
               type: 'action_result',
               id,
+              requestId,
               success: true,
               action: result.action,
               attempt: result.attempt,

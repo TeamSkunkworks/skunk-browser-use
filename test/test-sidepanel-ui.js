@@ -3237,6 +3237,32 @@ run('연결 진단 강제 확인: 재연결 후 받은 결과를 CLI 재확인 �
   });
 });
 
+run('연결 진단: 잘못된 입력 대신 저장된 토큰 예산을 표시한다', () =>
+  openSidepanel({ bridge: snapshotForever(), storage: { uiLocale: 'ko', interactiveMaxTokens: 7 } }, async (page) => {
+    await waitForReady(page);
+    await page.click('#btnOpenSettings');
+    const tokens = page.locator('#drawerMaxTokensInput');
+    const diagnose = page.locator('#btnRunDiagnostics');
+    const budget = page.locator('#diagTableBody tr').filter({ hasText: '토큰 예산(현재 설정 기준)' });
+
+    for (const [value, expected] of [['1.5', 7], ['0', 7], ['13', 13], ['', null]]) {
+      await tokens.fill(value);
+      await tokens.press('Tab');
+      await page.waitForFunction(async (saved) => {
+        const { interactiveMaxTokens } = await chrome.storage.local.get('interactiveMaxTokens');
+        return (interactiveMaxTokens ?? null) === saved;
+      }, expected, { timeout: WAIT_MS });
+      await diagnose.click();
+      await page.waitForSelector('#btnRunDiagnostics:enabled', { timeout: WAIT_MS });
+      assert.equal(
+        await budget.locator('td').nth(1).textContent({ timeout: WAIT_MS }),
+        expected === null ? '제한 없음' : `설정 ${expected} 토큰 · 비교할 최근 수동 실행이 없어요`,
+        `입력값: ${JSON.stringify(value)}`,
+      );
+    }
+  }),
+);
+
 run('일반 연결: 연결하면 agy 상태 확인을 강제 없이 보낸다', async () => {
   const checks = [];
   await openSidepanel({ bridge: recordStatusChecks(checks) }, async (page) => {
