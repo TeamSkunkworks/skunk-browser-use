@@ -283,10 +283,14 @@ const runEndOutcomes = new Set(['done', 'stopped', 'needs_confirm', 'error', 'pa
 const queryPhases = new Set(['plan', 'action', 'correction']);
 const usageFields = ['totalInputTokens', 'uncachedInputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'outputTokens', 'thinkingTokens', 'totalTokens'];
 const attemptErrorType = (event) => knownErrorType(event.data?.errorType) || knownErrorType(event.errorType) || 'unclassified';
+const queryKey = (event) => JSON.stringify([event.runId, event.requestId]);
+const attemptKey = (event) => `${event.data?.revives}:${event.attempt}`;
+const hasUsage = (usage) => usageFields.some((field) => numeric(usage?.[field]));
 
 async function summarizeRunUsage(lines, { since = -Infinity } = {}) {
   const queries = new Map();
   const runEnds = new Map();
+  const lateReports = [];
   let malformed = 0;
   for await (const line of lines) {
     if (!line.trim()) continue;
@@ -307,13 +311,18 @@ async function summarizeRunUsage(lines, { since = -Infinity } = {}) {
       }
       continue;
     }
+    if (event?.kind === 'usage.late') {
+      lateReports.push(event);
+      continue;
+    }
     if (!queryKinds.has(event?.kind) || !event.runId || !event.requestId) continue;
     const ts = Date.parse(event.ts);
     if (!Number.isFinite(ts)) continue;
-    if (!queries.has(event.requestId)) {
-      queries.set(event.requestId, { runId: event.runId, ts, started: false, phase: null, attempts: new Map(), result: null, step: null });
+    const id = queryKey(event);
+    if (!queries.has(id)) {
+      queries.set(id, { runId: event.runId, ts, started: false, phase: null, attempts: new Map(), result: null, step: null });
     }
-    const query = queries.get(event.requestId);
+    const query = queries.get(id);
     query.ts = Math.min(query.ts, ts);
     if (Number.isInteger(event.step) && event.step >= 1) query.step = Math.max(query.step ?? 0, event.step);
     if (event.kind === 'query.start') {
@@ -321,7 +330,7 @@ async function summarizeRunUsage(lines, { since = -Infinity } = {}) {
       if (queryPhases.has(event.data?.phase)) query.phase ??= event.data.phase;
     } else if (event.kind === 'query.result') query.result ??= event.data;
     else {
-      const key = `${event.data?.revives}:${event.attempt}`;
+      const key = attemptKey(event);
       if (!query.attempts.has(key)) {
         query.attempts.set(key, {
           usage: event.usage,
@@ -333,6 +342,26 @@ async function summarizeRunUsage(lines, { since = -Infinity } = {}) {
           errorType: attemptErrorType(event),
         });
       }
+    }
+  }
+
+  let unmatchedLateReports = 0;
+  for (const event of lateReports) {
+    const revives = event.data?.revives;
+    const hasIdentity = typeof event.runId === 'string' && event.runId
+      && typeof event.requestId === 'string' && event.requestId
+      && Number.isInteger(event.attempt) && event.attempt > 0
+      && Number.isInteger(revives) && revives >= 0;
+    const attempt = hasIdentity ? queries.get(queryKey(event))?.attempts.get(attemptKey(event)) : null;
+    if (!attempt) {
+      const ts = Date.parse(event.ts);
+      if (Number.isFinite(ts) && ts >= since) unmatchedLateReports++;
+      continue;
+    }
+    if (event.usageUnit === 'per-turn' && hasUsage(event.usage)
+      && (attempt.usageUnit !== 'per-turn' || !hasUsage(attempt.usage))) {
+      attempt.usage = event.usage;
+      attempt.usageUnit = event.usageUnit;
     }
   }
 
@@ -368,7 +397,7 @@ async function summarizeRunUsage(lines, { since = -Infinity } = {}) {
       }
       const group = run.backendUsage.get(key);
       group.attempts++;
-      const hasRawUsage = usageFields.some((field) => numeric(attempt.usage?.[field]));
+      const hasRawUsage = hasUsage(attempt.usage);
       const isPerTurn = attempt.usageUnit === 'per-turn';
       if (hasRawUsage && !isPerTurn) run.unverifiedUsage = true;
       let reported = false;
@@ -422,7 +451,7 @@ async function summarizeRunUsage(lines, { since = -Infinity } = {}) {
     }
     runs.get(runId).panel = panel;
   }
-  return { runs, malformed };
+  return { runs, malformed, unmatchedLateReports };
 }
 
 function panelOutcomeCategory(run) {
@@ -435,7 +464,7 @@ function panelOutcomeCategory(run) {
   return '미확인';
 }
 
-function formatRunUsage({ runs, malformed }, { since = -Infinity } = {}) {
+function formatRunUsage({ runs, malformed, unmatchedLateReports }, { since = -Infinity } = {}) {
   const rate = (n, total) => total ? `${(100 * n / total).toFixed(1)}% (${n}/${total})` : 'N/A';
   const panelCounts = { '완료': 0, '중지': 0, '상한': 0, '확인 필요': 0, '실패': 0, '미확인': 0 };
   for (const run of runs.values()) panelCounts[panelOutcomeCategory(run)]++;
@@ -444,6 +473,7 @@ function formatRunUsage({ runs, malformed }, { since = -Infinity } = {}) {
     : `경고: 잘못된 JSON 줄 ${malformed}개를 건너뛰었습니다. 완수율과 토큰 합계는 읽을 수 있는 기록만 집계한 불완전한 결과입니다.`;
   const rows = [
     ...(malformed ? [malformedWarning] : []),
+    ...(unmatchedLateReports ? [`경고: 원래 시도를 찾지 못한 후행 사용량 기록 ${unmatchedLateReports}건은 합계에서 제외했습니다.`] : []),
     `브리지 done 수락률: ${rate([...runs.values()].filter((run) => run.done).length, runs.size)}`,
     '모델이 done을 반환해 브리지가 수락한 실행의 비율입니다. 패널이 실행을 끝냈다는 뜻도 아니고 브라우저 실제 결과를 검증한 성공도 아닙니다.',
     `패널 최종 상태: 완료 ${panelCounts['완료']}건, 중지 ${panelCounts['중지']}건, 상한 ${panelCounts['상한']}건, 확인 필요 ${panelCounts['확인 필요']}건, 실패 ${panelCounts['실패']}건, 미확인 ${panelCounts['미확인']}건`,

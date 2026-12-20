@@ -507,6 +507,56 @@ test('run usage separates failed tokens by backend, model, phase and failure cod
   assert.equal(fs.readFileSync(file, 'utf8').includes('SECRET_CODE'), false);
 });
 
+test('run usage reconciles late agy reports with the original paused attempts across rotated logs', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-late-attempt-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'dev.jsonl');
+  const row = (second, kind, requestId, extra) => ({
+    ts: `2026-01-01T12:00:${String(second).padStart(2, '0')}.000Z`,
+    runId: 'run', step: 2, kind, requestId, ...extra,
+  });
+  const usage = (totalTokens) => ({ usage: { totalTokens }, usageUnit: 'per-turn' });
+  const attempt = (second, requestId, revives, success, tokens) => row(second, 'query.attempt', requestId, {
+    backend: 'agy', model: 'gemini', attempt: 1, data: { revives, success, errorType: 'timeout' },
+    ...(tokens === undefined ? { usage: { incomplete: true }, usageUnit: 'per-turn' } : usage(tokens)),
+  });
+  const late = (second, requestId, revives, tokens, extra) => row(second, 'usage.late', requestId, {
+    attempt: 1, data: { revives }, ...usage(tokens), ...extra,
+  });
+  const write = (path, rows) => fs.writeFileSync(path, rows.map((entry) => JSON.stringify(entry)).join('\n') + '\n');
+
+  const afterEnd = late(9, 'paused', 1, 40);
+  write(`${file}.1`, [
+    row(1, 'query.start', 'paused', { data: { phase: 'action' } }),
+    attempt(2, 'paused', 0, false, 10),
+    afterEnd,
+    attempt(3, 'paused', 1, false),
+    row(4, 'query.result', 'paused', { data: { success: false } }),
+    row(5, 'run.end', undefined, { data: { outcome: 'paused_time', steps: 1 } }),
+  ]);
+  write(file, [
+    row(6, 'query.start', 'resumed', { data: { phase: 'action' } }),
+    attempt(7, 'resumed', 0, true, 30),
+    row(8, 'query.result', 'resumed', { data: { success: true, done: true } }),
+    row(8, 'run.end', undefined, { data: { outcome: 'done', steps: 2 } }),
+    afterEnd,
+    late(10, 'paused', 0, 500),
+    late(11, 'paused', 1, 500, { attempt: 2 }),
+    late(12, 'paused', 1, 500, { runId: 'other' }),
+    late(13, undefined, 1, 500),
+  ]);
+
+  const output = execFileSync(process.execPath, [script, file, '--run-usage'], { encoding: 'utf8' });
+  assert.match(output, /^"run" \| 예 \| 완료\(done\) \| 2 \| 2026-01-01T12:00:08.000Z \| 50.0% \(1\/2\) \| 3 \| 0 \| 0$/m);
+  assert.match(output, /^"run" \| agy \| gemini \| 3 \| (?:N\/A \| ){6}80 \(3\/3\)$/m);
+  assert.match(output, /^"run" \| agy \| gemini \| action \| timeout \| 2 \| 0 \| 0 \| (?:N\/A \| ){6}50 \(2\/2\)$/m);
+  assert.match(output, /원래 시도를 찾지 못한 후행 사용량 기록 3건/);
+  assert.doesNotMatch(output, /^"other" \|/m);
+
+  const recent = execFileSync(process.execPath, [script, file, '--run-usage', '--since', '2026-01-01T12:00:06Z'], { encoding: 'utf8' });
+  assert.match(recent, /^"run" \| agy \| gemini \| 1 \| (?:N\/A \| ){6}30 \(1\/1\)$/m);
+});
+
 test('measures the first action after a 60 second plan approval wait as a reused session', async () => {
   const query = (requestId, kind, seconds, extra = {}) => event(1, kind, seconds, { requestId, ...extra });
   const result = await summarize([

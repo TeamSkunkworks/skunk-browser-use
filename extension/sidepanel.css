@@ -397,6 +397,7 @@ kbd {
   color: var(--accent);
 }
 
+.turn-summary-icon[data-tone="incomplete"],
 .turn-summary-icon[data-tone="needs_confirm"] {
   color: var(--warn);
 }
@@ -2671,11 +2672,8 @@ textarea.field {
   color: var(--danger);
 }
 
-.history-outcome[data-tone="paused"] {
-  background-color: var(--warn-tint);
-  color: var(--warn);
-}
-
+.history-outcome[data-tone="incomplete"],
+.history-outcome[data-tone="paused"],
 .history-outcome[data-tone="needs_confirm"] {
   background-color: var(--warn-tint);
   color: var(--warn);

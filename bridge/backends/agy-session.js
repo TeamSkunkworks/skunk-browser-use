@@ -729,6 +729,7 @@ export class AgentSession {
           attempt: attempt + 1,
           requestId: params?.requestId,
           queryId: params?.queryId || params?.id,
+          revives,
         };
         const planOnly = params?.planOnly === true;
         if (!lastError) turn = await this.turn(params, signal, meta);
@@ -1086,7 +1087,7 @@ export class AgySession extends AgentSession {
         const usage = this.readTurnUsage(event);
         const entry = this.discardedUsageQueue.shift();
         if (usage) {
-          this.onDiscardedUsage?.(usage, entry?.runId ?? this.runId, entry?.step ?? null, entry?.queryId ?? null);
+          this.onDiscardedUsage?.(usage, entry?.runId ?? this.runId, entry?.step ?? null, entry?.queryId ?? null, entry);
         }
       } else {
         const waiter = this.dead
@@ -1156,6 +1157,9 @@ export class AgySession extends AgentSession {
               runId: meta?.runId ?? this.runId,
               step: Number.isInteger(meta?.step) ? meta.step : null,
               queryId: typeof meta?.queryId === 'string' && meta.queryId ? meta.queryId : null,
+              requestId: meta?.requestId,
+              attempt: meta?.attempt,
+              revives: meta?.revives,
             });
           }
           reject(err);

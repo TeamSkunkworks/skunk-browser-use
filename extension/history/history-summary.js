@@ -5,7 +5,7 @@ const DAY_MS = 86400000;
 
 export function summarizeHistoryPeriod(entries, days, now = Date.now()) {
   const groups = ['all', 'interactive', 'scheduled'].map((key) => ({
-    label: t(`history.group.${key}`), count: 0, outcomes: { done: 0, error: 0, stopped: 0, paused: 0, needs_confirm: 0 },
+    label: t(`history.group.${key}`), count: 0, outcomes: Object.fromEntries(Object.keys(OUTCOME_LABELS).map((outcome) => [outcome, 0])),
     totalTokens: 0, tokenSamples: [],
   }));
   for (const entry of entries) {

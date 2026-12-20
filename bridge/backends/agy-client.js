@@ -1032,6 +1032,7 @@ const ACTION_PROPERTIES = {
   direction: { type: 'string', enum: ['down', 'up', 'left', 'right'] },
   amount: { type: 'integer' },
   message: { type: 'string', description: 'User-facing answer, summary, or completion message when action is done' },
+  goalAchieved: { type: 'boolean', description: 'Required for done: true only if the entire user goal was achieved; false if blocked, unable to verify completion, or only partially completed' },
   followups: { type: 'array', maxItems: 3, items: { type: 'string' }, description: 'Optional next requests the user may want to ask, only when action is done. Write each one in the voice of the user as a direct first-person request the user would send to you, e.g. Korean "다른 실행의 아티팩트도 이어서 지워줘" or "계정 Actions storage 사용량을 다시 확인해줘", English "Delete the artifacts from the other runs too". Never write one as the assistant asking the user, such as "~할까요?" or "Would you like me to ...?", because clicking it puts it verbatim into the prompt input' },
   question: { type: 'string' },
   x: { type: 'integer' },
@@ -1779,6 +1780,8 @@ const READ_RESULT_RULE = `- get_read_result { id } returns one earlier read or e
 
 const READ_ONLY_RESULT_ACTIONS = new Set(READ_ONLY_ACTIONS);
 
+const DONE_GOAL_RULE = '- With done, set goalAchieved to true only if you fully achieved the user goal, including read-only answers. If you are blocked, could not verify completion, or only achieved part of the goal, set goalAchieved to false and explain what remains and why in done.message, in the user’s language.';
+
 function readOnlyActionRules() {
   const resultNames = BROWSER_RESULT_ACTIONS.filter((name) => READ_ONLY_RESULT_ACTIONS.has(name));
   const resultList = `${resultNames.slice(0, -1).join(', ')}, or ${resultNames.at(-1)}`;
@@ -1799,8 +1802,9 @@ ${READ_RESULT_RULE}
 - wait { text?, ref?, url?, state?, timeoutMs? } waits for the text or ref to be visible (or hidden when state is hidden). If url is given, the URL must also contain it. Use text or ref with state: 'hidden'. With only url, it waits for a URL match; with only timeoutMs, it waits that long. timeoutMs defaults to 5000 and is at most 15000.
 - find_search reports the search box, the control that reveals it, search links, and a URL template with {query}. It does not type or navigate.
 - list_tools lists WebMCP tools the page registered on document.modelContext or navigator.modelContext
-- done { message, followups? }
+- done { message, goalAchieved, followups? }
 Rules:
+${DONE_GOAL_RULE}
 - Reply with one action object per turn. When reading, answering questions, or summarizing, complete immediately with done and put the entire final answer or summary in done.message in the user's language. Never leave done.message empty. If there are follow-up requests worth asking next, add up to 3 short ones in done.followups in the user's language; omit it otherwise. Write each followup in the voice of the user as a direct first-person request the user would send to you, e.g. Korean "다른 실행의 아티팩트도 이어서 지워줘" or "계정 Actions storage 사용량을 다시 확인해줘", English "Delete the artifacts from the other runs too". Never write them as the assistant asking the user, such as "~할까요?" or "Would you like me to ...?", because clicking a followup puts it verbatim into the prompt input.
 - Keep going until the goal is done. Decide the next step yourself.
 - This run is read-only. Do not click, type, navigate, run javascript, upload files, answer dialogs, open or close tabs, or save PDFs.
@@ -1866,8 +1870,9 @@ ${mcp ? '' : `- list_tools lists WebMCP tools the page registered on document.mo
 - call_tool { tool, args? } calls one of those tools. If the page has none, keep using refs.
 `}- dialog { accept, text? } answers an open alert, confirm, or prompt. text is the prompt value.
 - batch { actions } runs up to 10 of ${batchActions.join(', ')} in order on the current page, e.g. fill a form and submit.${batchLocalNote} It stops early when the page navigates, a dialog opens, or an action fails.
-${localLines}- done { message, followups? }
+${localLines}- done { message, goalAchieved, followups? }
 Rules:
+${DONE_GOAL_RULE}
 - Reply with one action object per turn. That action may be a batch. When reading, answering questions, or summarizing, complete immediately with done and put the entire final answer or summary in done.message in the user's language. Never leave done.message empty. If there are follow-up requests worth asking next, add up to 3 short ones in done.followups in the user's language; omit it otherwise. Write each followup in the voice of the user as a direct first-person request the user would send to you, e.g. Korean "다른 실행의 아티팩트도 이어서 지워줘" or "계정 Actions storage 사용량을 다시 확인해줘", English "Delete the artifacts from the other runs too". Never write them as the assistant asking the user, such as "~할까요?" or "Would you like me to ...?", because clicking a followup puts it verbatim into the prompt input.
 - Keep going until the goal is done. Decide the next step yourself.
 ${mcp ? '' : '- You can open chrome:// pages with navigate or new_tab, but they cannot be read or controlled. You can also open about: pages, but they may not be readable or controllable. Extension and view-source URLs cannot be opened. You can open, read, and control local HTML using file:// URLs when Chrome permits file access; if access is denied, ask the user to enable Allow access to file URLs in the extension details. Do not retry a rejected URL scheme.\n'}- You may submit forms, press Enter, type passwords, pay, delete, ${mcp ? 'download, and send mail' : 'upload, download, send mail, and close tabs'} when the goal needs it.
@@ -2568,13 +2573,14 @@ ${fenceUntrusted(pageParts.join('\n'))}
     prompt += `\nPLAN ONLY MODE (DO NOT EXECUTE ANY BROWSER ACTION): Do not return a browser action yet. Reply with a JSON object containing only your execution plan: ${PLAN_RESPONSE_SHAPE}.\n`;
   } else {
     if (reuseResultSchema) {
-      prompt += '\nWhen you finish with done, use the same JSON result schema already given for this goal.\n';
+      prompt += '\nWhen you finish with done and goalAchieved is true, use the same JSON result schema already given for this goal.\n';
     } else if (resultSchema) {
       const schemaInstruction = formatResultSchemaInstruction(resultSchema, resultSchemaError, { fence: fenceUntrusted });
       if (schemaInstruction) prompt += `\nThis result schema replaces any earlier result schema.\n${schemaInstruction}\n`;
     } else if (dropResultSchema) {
       prompt += '\nNo result schema applies now. Ignore any earlier result schema when answering with done.\n';
     }
+    prompt += '\nWith done, set goalAchieved to true only if you fully achieved the user goal, including read-only answers. If you could not access the necessary page, could not verify completion, or only achieved part of the goal, set goalAchieved to false and explain what remains and why in message, in the user’s language. Do not use the result schema for that explanation.\n';
     prompt += `\nReply with the next action.\n`;
   }
   return prompt;

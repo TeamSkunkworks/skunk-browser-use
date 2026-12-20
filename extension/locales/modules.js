@@ -12,6 +12,7 @@ export const messages = {
     [`outcome.${LIMIT_OUTCOME.READ_CHUNKS}`]: '읽기 한도 도달',
     [`outcome.${LIMIT_OUTCOME.STALL}`]: '페이지 변화 없음',
     'outcome.needs_confirm': '확인 필요',
+    'outcome.incomplete': '미완료',
 
     'copyFeedback.failed': '복사 실패',
     'copyFeedback.done': '복사 완료',
@@ -226,6 +227,7 @@ export const messages = {
     [`outcome.${LIMIT_OUTCOME.READ_CHUNKS}`]: 'Read limit reached',
     [`outcome.${LIMIT_OUTCOME.STALL}`]: 'Page stopped changing',
     'outcome.needs_confirm': 'Needs confirmation',
+    'outcome.incomplete': 'Incomplete',
 
     'copyFeedback.failed': 'Copy failed',
     'copyFeedback.done': 'Copied',
