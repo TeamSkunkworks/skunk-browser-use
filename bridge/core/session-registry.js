@@ -585,7 +585,7 @@ async function askSessionAttempts(ws, msg, signal, totals) {
 
 function attachDiscardedUsageHandler(ws, session) {
   if (!session || session.onDiscardedUsage) return;
-  session.onDiscardedUsage = (lateUsage, lateRunId, lateStep, lateQueryId) => {
+  session.onDiscardedUsage = (lateUsage, lateRunId, lateStep, lateQueryId, origin) => {
     const targetRunId = lateRunId || session.runId || '';
     const targetStep = Number.isInteger(lateStep) && lateStep > 0 ? lateStep : null;
     const targetQueryId = typeof lateQueryId === 'string' && lateQueryId ? lateQueryId : null;
@@ -594,7 +594,9 @@ function attachDiscardedUsageHandler(ws, session) {
       kind: 'usage.late',
       runId: targetRunId,
       step: targetStep,
-      queryId: targetQueryId,
+      requestId: origin?.requestId,
+      attempt: origin?.attempt,
+      data: { revives: origin?.revives },
       usage: lateUsage,
       toConsole: false,
     });
