@@ -2661,16 +2661,17 @@ export class AgentLoop {
       return { ok: false, approvalStale: true };
     }
 
+    let result;
     try {
       const dispatch = () => this.pauseRequested
         ? { paused: true }
         : this.dispatchActionSwitch(action, targetElement, actionType, tabId, frame, execution, riskyApproval, document);
-      if (this.actionGuard.usesMcpActivationPolicy(actionType)) {
-        return await this.cdpController.withMcpActivationPolicy(tabId, this.mcpAllowedHosts, dispatch);
-      }
-      return await dispatch();
+      result = this.actionGuard.usesMcpActivationPolicy(actionType)
+        ? await this.cdpController.withMcpActivationPolicy(tabId, this.mcpAllowedHosts, dispatch)
+        : await dispatch();
+      return result;
     } finally {
-      this.downloads.invalidateAfterAction(actionType);
+      if (!result?.paused) this.downloads.invalidateAfterAction(actionType);
     }
   }
 

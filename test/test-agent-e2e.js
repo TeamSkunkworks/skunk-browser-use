@@ -585,6 +585,44 @@ test('file-only exports still refuse when any secret value is registered', async
   assert.doesNotMatch(JSON.stringify(bridge.queries), /private-export-secret-1485/);
 });
 
+test('save_download still uses the cached read after a pause immediately before dispatch', async () => {
+  const tabId = 1738;
+  setupMockChrome([{ id: tabId, url: 'https://store.example.com/items', title: 'Example Store' }]);
+  const cdp = new MockCdpController();
+  cdp.readText = async () => ({
+    ok: true,
+    detail: 'source=page offset=0 length=11 end\nhello world',
+    download: { text: 'hello world', nextCursor: '', exact: true },
+  });
+  const savedFilenames = [];
+  cdp.saveDownload = async (_tabId, { filename }) => {
+    savedFilenames.push(filename);
+    return { ok: true, detail: 'completed' };
+  };
+  const bridge = new MockBridgeClient([
+    { action: 'read', reason: 'Read the report' },
+    { action: 'click', ref: 2, reason: 'Open search' },
+    { action: 'save_download', source: 'read', format: 'md', filename: 'report.md', reason: 'Save the report' },
+    { action: 'done', message: 'Finished' },
+  ]);
+  const loop = new AgentLoop({
+    cdpController: cdp,
+    onPauseStateChange(state) {
+      if (state === 'paused') queueMicrotask(() => loop.resume());
+    },
+  });
+  const dispatchAction = loop.dispatchAction.bind(loop);
+  loop.dispatchAction = (action, ...args) => {
+    if (action.action === 'click') assert.equal(loop.pause(), true);
+    return dispatchAction(action, ...args);
+  };
+
+  await loop.start({ goal: 'Read and save the report', targetTabId: tabId, bridgeClient: bridge });
+
+  assert.equal(cdp.executedActions.some(({ type }) => type === 'click'), false);
+  assert.deepStrictEqual(savedFilenames, ['report.md'], JSON.stringify(bridge.queries[3]?.lastResults));
+});
+
 test('save_download rejects cached extraction when document id changes at the same URL (#1526)', async () => {
   const tabId = 1526;
   setupMockChrome([{ id: tabId, url: 'https://example.com/report', title: 'Report' }]);
