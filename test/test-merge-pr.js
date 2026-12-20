@@ -1370,6 +1370,71 @@ test('a truncated tree blocks even an otherwise green docs-only PR', () => {
   assert.deepEqual(calls, []);
 });
 
+test('security must pass on both lookups even for docs-only PRs', () => {
+  for (const failingLookup of [0, 1, 2]) {
+    let lookups = 0;
+    const { calls, client } = gateClient({
+      jobs: () => {
+        lookups += 1;
+        return passingJobs(['changes', 'security', 'docs']).map((entry) =>
+          entry.name === 'security' && lookups === failingLookup ? { ...entry, conclusion: 'failure' } : entry);
+      },
+    });
+    const result = runMerge(['12'], { client, io: capture().io });
+    assert.equal(result.merged, failingLookup === 0);
+    assert.equal(lookups, failingLookup === 1 ? 1 : 2);
+    if (failingLookup) assert.ok(result.blockers.some(({ code, check }) => code === 'failed' && check === 'security'));
+    assert.deepEqual(calls, failingLookup ? [] : [{ number: 12, sha: SHA }]);
+  }
+});
+
+test('bootstrap cannot waive an edited security job when other CI jobs remain trusted', () => {
+  const workflow = '.github/workflows/ci.yml';
+  const { calls, client } = gateClient({
+    files: () => [workflow],
+    gateChanges: treeGateChanges([treeFile(workflow)], [treeFile(workflow, SHA)]),
+    file: (filePath, ref) => filePath === workflow && ref === SHA
+      ? readRepo(filePath).replace('Scan dependencies with OSV-Scanner', 'Scan dependencies')
+      : readRepo(filePath),
+    jobs: () => assert.fail('신뢰할 수 없는 보안 검사 결과를 조회하면 안 됩니다.'),
+  });
+  assert.equal(runMerge(['12'], { client, io: capture().io }).blockers[0]?.code, 'workflow-changed');
+  const reviewed = runMerge(['12', '--bootstrap', `${BASE}:${SHA}`], { client, io: capture().io });
+  assert.equal(reviewed.blockers[0]?.code, 'security-check-changed');
+  assert.deepEqual(calls, []);
+});
+
+test('adding a separate security.yml cannot replace or waive the trusted security job', () => {
+  const legacy = '.github/workflows/security.yml';
+  const { calls, client } = gateClient({
+    files: () => [legacy],
+    gateChanges: treeGateChanges([], [treeFile(legacy, SHA)]),
+    jobs: () => assert.fail('신뢰 입력이 바뀌면 검사 결과를 조회하면 안 됩니다.'),
+  });
+  assert.equal(runMerge(['12'], { client, io: capture().io }).blockers[0]?.code, 'ci-inputs-changed');
+  const reviewed = runMerge(['12', '--bootstrap', `${BASE}:${SHA}`], { client, io: capture().io });
+  assert.equal(reviewed.blockers[0]?.code, 'no-unchanged-checks');
+  assert.deepEqual(calls, []);
+});
+
+test('a base without an unconditional integrated security job requires manual installation', () => {
+  const workflow = '.github/workflows/ci.yml';
+  for (const baseSecurity of ['', "  security:\n    if: needs.changes.outputs.code == 'true'\n"]) {
+    const { calls, client } = gateClient({
+      file: (filePath, ref) => filePath === workflow && ref === BASE
+        ? readRepo(filePath).replace(/^  security:\r?\n[\s\S]*?(?=^  lint:)/m, baseSecurity)
+        : readRepo(filePath),
+      jobs: () => assert.fail('base에 필수 보안 검사가 없으면 결과를 조회하면 안 됩니다.'),
+    });
+    for (const args of [[], ['--bootstrap', `${BASE}:${SHA}`]]) {
+      const result = runMerge(['12', ...args], { client, io: capture().io });
+      assert.equal(result.merged, false);
+      assert.match(result.blockers[0]?.message, /security.*최초 설치/);
+    }
+    assert.deepEqual(calls, []);
+  }
+});
+
 test('ordinary markdown remains eligible with a green Docs job', () => {
   const { calls, client } = gateClient({ gateChanges: treeGateChanges([treeFile('README.md')], [treeFile('README.md', SHA)]) });
   assert.equal(runMerge(['12'], { client, io: capture().io }).merged, true);
