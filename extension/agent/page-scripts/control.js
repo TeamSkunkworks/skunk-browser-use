@@ -49,11 +49,21 @@ export function buildWaitProbeScript({ ref, text, url, state } = {}) {
     function textOk() {
       if (!want.text) return true;
       const needle = normalizeText(want.text);
-      let bodyText = '';
-      try { bodyText = maskSensitivePlainText(safeBodyText(document.body)); } catch (e) { bodyText = ''; }
-      if (normalizeText(bodyText).includes(needle)) return true;
+      let activeModals = null;
+      try { activeModals = activeModalsIn(document); } catch (e) { activeModals = null; }
+      if (activeModals && !activeModals.length) {
+        let bodyText = '';
+        try { bodyText = maskSensitivePlainText(safeBodyText(document.body)); } catch (e) { bodyText = ''; }
+        if (normalizeText(bodyText).includes(needle)) return true;
+      } else if (activeModals?.length) {
+        for (const modal of activeModals) {
+          let modalText = '';
+          try { modalText = maskSensitivePlainText(safeBodyText(modal)); } catch (e) { modalText = ''; }
+          if (normalizeText(modalText).includes(needle)) return true;
+        }
+      }
       let composed = '';
-      try { composed = composePageText(document); } catch (e) { composed = ''; }
+      try { composed = composePageText(document, activeModals ? { modals: activeModals } : undefined); } catch (e) { composed = ''; }
       return normalizeText(composed).includes(needle);
     }
     ${elementShownSource(1)}
@@ -76,7 +86,11 @@ export function buildFrameHostShownScript() {
   return `function () {
     ${elementShownSource(1)}
     ${pageModalHelpersSource()}
-    return shown(this) && !insideClosedDetails(this);
+    if (!shown(this) || insideClosedDetails(this)) return false;
+    const doc = this.ownerDocument;
+    if (!doc?.defaultView) return true;
+    const activeModals = activeModalsIn(doc, styleFor(doc));
+    return !activeModals.length || activeModals.some((modal) => insideNode(this, modal));
   }`;
 }
 

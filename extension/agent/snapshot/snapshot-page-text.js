@@ -109,7 +109,85 @@ function backdropModalNode(doc, node, styleOf = styleFor(doc)) {
 
 function selectActiveModalNodes(doc, modals, styleOf = styleFor(doc)) {
   const nativeModals = modals.filter(nativeModalNode);
-  if (nativeModals.length) return nativeModals;
+  if (nativeModals.length) {
+    if (nativeModals.length === 1 || typeof doc?.elementFromPoint !== 'function') {
+      return nativeModals;
+    }
+    const nativeSet = new Set(nativeModals);
+    const modalAt = (x, y) => {
+      let hit = doc.elementFromPoint(x, y);
+      let inner = hit?.shadowRoot?.elementFromPoint?.(x, y);
+      while (inner && inner !== hit) {
+        hit = inner;
+        inner = hit.shadowRoot?.elementFromPoint?.(x, y);
+      }
+      for (let cur = hit; cur; cur = parentNodeOf(cur)) {
+        if (nativeSet.has(cur)) return cur;
+      }
+      return null;
+    };
+    const view = doc.defaultView;
+    const width = doc.documentElement?.clientWidth ?? view?.visualViewport?.width ?? view?.innerWidth ?? 0;
+    const height = doc.documentElement?.clientHeight ?? view?.visualViewport?.height ?? view?.innerHeight ?? 0;
+    const hitPoints = [];
+    for (const modal of nativeModals) {
+      if (typeof modal.getBoundingClientRect !== 'function') continue;
+      const rect = modal.getBoundingClientRect();
+      if (!(rect.width > 0 && rect.height > 0)) continue;
+      const x = width > 0 ? Math.min(Math.max(rect.left + rect.width / 2, 0), width - 1) : rect.left + rect.width / 2;
+      const y = height > 0 ? Math.min(Math.max(rect.top + rect.height / 2, 0), height - 1) : rect.top + rect.height / 2;
+      hitPoints.push([x, y, modal]);
+    }
+    const fallbackPoints = width > 0 && height > 0 ? [[0, 0], [width - 1, height - 1], [width / 2, height / 2]] : [];
+    const probeTopModal = () => {
+      for (const [x, y, modal] of hitPoints) {
+        const hitModal = modalAt(x, y);
+        if (hitModal && hitModal !== modal) return hitModal;
+      }
+      for (const [x, y] of fallbackPoints) {
+        const hitModal = modalAt(x, y);
+        if (hitModal) return hitModal;
+      }
+      return null;
+    };
+    const needsBackdropOverride = Boolean(view) && nativeModals.some((modal) => {
+      if (styleOf(modal).pointerEvents === 'none') return true;
+      if (typeof view.getComputedStyle !== 'function') return false;
+      const backdrop = view.getComputedStyle(modal, '::backdrop');
+      return backdrop?.pointerEvents === 'none' || backdrop?.display === 'none' || backdrop?.visibility !== 'visible';
+    });
+    if (needsBackdropOverride) {
+      const Ctor = view?.CSSStyleSheet || globalThis.CSSStyleSheet;
+      if (typeof Ctor === 'function') {
+        const saved = [];
+        try {
+          const sheet = new Ctor();
+          sheet.replaceSync('dialog:modal { pointer-events: all !important; } dialog:modal::backdrop { pointer-events: all !important; display: block !important; visibility: visible !important; position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important; min-width: 100vw !important; min-height: 100vh !important; max-width: none !important; max-height: none !important; margin: 0 !important; transform: none !important; clip-path: none !important; clip: auto !important; }');
+          const roots = new Set([doc]);
+          for (const modal of nativeModals) {
+            const root = typeof modal.getRootNode === 'function' ? modal.getRootNode() : null;
+            if (root) roots.add(root);
+          }
+          for (const root of roots) {
+            if (!root.adoptedStyleSheets || typeof root.adoptedStyleSheets.length !== 'number') return nativeModals;
+            const prev = Array.from(root.adoptedStyleSheets);
+            saved.push([root, prev]);
+            root.adoptedStyleSheets = [...prev, sheet];
+          }
+          const hitModal = modalAt(0, 0) || probeTopModal();
+          if (hitModal) return [hitModal];
+        } catch {} finally {
+          for (const [root, prev] of saved) {
+            try { root.adoptedStyleSheets = prev; } catch {}
+          }
+        }
+      }
+      return nativeModals;
+    }
+    const hitModal = probeTopModal();
+    if (hitModal) return [hitModal];
+    return nativeModals;
+  }
   return modals.some((modal) => backdropModalNode(doc, modal, styleOf)) ? modals : [];
 }
 
@@ -134,7 +212,7 @@ export function pageModalHelpersSource() {
   return pageModalHelpers.map((fn) => fn.toString()).join('\n');
 }
 
-export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } = {}) {
+export function composePageText(doc, { limit = Infinity, liveLimit = Infinity, modals: providedModals = null } = {}) {
   const liveQuery = '[role="alert"], [role="status"], [role="alertdialog"], [role="dialog"], [aria-live]:not([aria-live="off"]), dialog[open]';
   const mainQuery = 'main, article, [role="main"]';
   const seen = new Set();
@@ -167,6 +245,8 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } 
     return false;
   }
 
+  const hasProvidedModals = Array.isArray(providedModals);
+
   function locate() {
     if (!styled) {
       let regions = [];
@@ -175,8 +255,10 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } 
       try { regions = Array.from(doc.querySelectorAll(liveQuery)).filter((node) => !isInert(node)); } catch {}
       try { main = doc.querySelector(mainQuery); } catch {}
       if (main && isInert(main)) main = null;
-      try { modals = Array.from(doc.querySelectorAll('dialog, [aria-modal="true"]')).filter(isModalDialog); } catch { modals = regions.filter(isModalDialog); }
-      return { regions, main, modals: selectActiveModals(modals) };
+      if (!hasProvidedModals) {
+        try { modals = Array.from(doc.querySelectorAll('dialog, [aria-modal="true"]')).filter(isModalDialog); } catch { modals = regions.filter(isModalDialog); }
+      }
+      return { regions, main, modals: hasProvidedModals ? providedModals : selectActiveModals(modals) };
     }
     if (!hasShadowRoot(doc.body)) {
       let regions = [];
@@ -185,7 +267,7 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } 
         regions = Array.from(doc.querySelectorAll(liveQuery)).filter(isReachable);
         main = Array.from(doc.querySelectorAll(mainQuery)).find(isReachable) || null;
       } catch {}
-      return { regions, main, modals: activeModalsIn(doc, styleOf) };
+      return { regions, main, modals: hasProvidedModals ? providedModals : activeModalsIn(doc, styleOf) };
     }
     const regions = [];
     const modals = [];
@@ -194,14 +276,14 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } 
       if (node.nodeType !== 1 || isHidden(node)) return;
       const inert = (inertAncestor || isInert(node)) && !isNativeModal(node);
       if (!inert) {
-        if (isModalDialog(node)) modals.push(node);
+        if (!hasProvidedModals && isModalDialog(node)) modals.push(node);
         if (node.matches(liveQuery)) regions.push(node);
         if (!main && node.matches(mainQuery)) main = node;
       }
       for (const child of childrenOf(node)) visit(child, inert);
     }
     try { visit(doc.body); } catch {}
-    return { regions, main, modals: selectActiveModals(modals) };
+    return { regions, main, modals: hasProvidedModals ? providedModals : selectActiveModals(modals) };
   }
 
   function stripPrivateUse(str) {
