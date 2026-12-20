@@ -290,17 +290,12 @@ export function summarizeThread(thread) {
   if (thread?.batch) {
     const rows = Array.isArray(thread.batch.rows) ? thread.batch.rows : [];
     const totalRows = Number(thread.batch.totalRows) || rows.length;
-    const outcome = thread.batch.outcome
-      || (rows.some((row) => row.status === 'stopped' || row.status === 'cancelled')
-        ? 'stopped'
-        : rows.some((row) => row.status === 'error')
-          ? 'error'
-          : rows.length > 0 && rows.every((row) => row.status === 'done') ? 'done' : 'error');
+    const outcome = thread.batch.outcome || summarizeBatchOutcome(rows);
     const goal = thread.goal || thread.batch.command || '';
     const startedAt = Number(thread.createdAt) || 0;
     const updatedAt = Number(thread.updatedAt) || startedAt;
     const tokenRows = rows.filter((row) => row?.hasTokens);
-    const lastRow = rows.findLast((row) => !['cancelled', 'running', 'interrupted'].includes(row.status));
+    const lastRow = rows.findLast((row) => !['cancelled', 'running', 'interrupted', 'not_started'].includes(row.status));
     return {
       id: thread.id || '',
       goal,

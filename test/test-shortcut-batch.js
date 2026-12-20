@@ -206,7 +206,7 @@ test('runBatchSequentially aborts remaining rows when a row is refused with abor
   assert.equal(cancelled, true);
   assert.equal(stopReason, 'refused');
   assert.deepEqual(ran, ['a', 'b']);
-  assert.deepEqual(results.map((r) => r.status), ['done', 'error', 'cancelled']);
+  assert.deepEqual(results.map((r) => r.status), ['done', 'not_started', 'cancelled']);
   assert.equal(results[1].result, t('refuse.bridgeOffline'));
   assert.equal(results[2].outcome, 'stopped');
   assert.equal(results[2].threadId, null);
@@ -228,7 +228,7 @@ test('runBatchSequentially distinguishes user stop from refusal on first or last
     }),
   });
   assert.equal(firstRefusal.stopReason, 'refused');
-  assert.deepEqual(firstRefusal.results.map((r) => r.status), ['error', 'cancelled']);
+  assert.deepEqual(firstRefusal.results.map((r) => r.status), ['not_started', 'cancelled']);
   assert.equal(summarizeBatchOutcome(firstRefusal.results, firstRefusal.stopReason), 'error');
 
   const lastRefusal = await runBatchSequentially({
@@ -248,7 +248,7 @@ test('runBatchSequentially distinguishes user stop from refusal on first or last
     },
   });
   assert.equal(lastRefusal.stopReason, 'refused');
-  assert.deepEqual(lastRefusal.results.map((r) => r.status), ['done', 'error']);
+  assert.deepEqual(lastRefusal.results.map((r) => r.status), ['done', 'not_started']);
   assert.equal(summarizeBatchOutcome(lastRefusal.results, lastRefusal.stopReason), 'error');
 
   let stopPressed = false;
@@ -459,7 +459,7 @@ test('batch completion notifications use visibility and duration from before the
           resolveRowOutcome,
           async handleUserSubmit(_prompt, options) {
             if (!await options.beforeBatchRowStart()) return false;
-            options.onStarted();
+            options.onAccepted();
             now += durationMs;
             options.onComplete({ ok: true, text: 'done' });
             return true;
