@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { extractAndValidateAction } from '../bridge/backends/agy-client.js';
 import { CdpController } from '../extension/agent/cdp/cdp-controller.js';
+import { CANCEL_MCP_MOUSE_ACTIVATION, STOP_MCP_ACTIVATION_GUARD } from '../extension/agent/page-scripts/mcp-activation.js';
 
 test('coordinate validation rejects malformed structured, text and batch actions', () => {
   const actions = [
@@ -135,5 +136,73 @@ test('dispatchClick revalidates after hover and skips mouse press when the targe
   assert.deepEqual(calls.map(([, method, params]) => [method, params]), [
     ['Input.dispatchMouseEvent', { type: 'mouseMoved', x: 40, y: 50, modifiers: 0 }],
     ['validate', { x: 40, y: 50 }],
+  ]);
+});
+
+test('a denied post-press MCP click cancels activation in the main tab, child session and popup before release', async () => {
+  const controller = new CdpController();
+  const main = { tabId: 7 };
+  const child = { tabId: 7, sessionId: 'child' };
+  const popup = { tabId: 8 };
+  const frames = [
+    { owner: main, frameId: 'main', contextId: 11 },
+    { owner: child, frameId: 'child', contextId: 12 },
+    { owner: popup, frameId: 'popup', contextId: 13 },
+  ];
+  const events = [];
+  const armed = new Set();
+  controller.session = { tabId: main.tabId, target: main };
+  controller._boundEvent = () => {};
+  controller.childSessions.set(child.sessionId, { type: 'iframe', sessionId: child.sessionId });
+  controller.popupTabs.add(popup.tabId);
+  controller.sendCommand = async (owner, method, params) => {
+    switch (method) {
+      case 'Fetch.enable':
+        return {};
+      case 'Page.getFrameTree': {
+        const { frameId } = frames.find((frame) =>
+          frame.owner.tabId === owner.tabId && frame.owner.sessionId === owner.sessionId);
+        return { frameTree: { frame: { id: frameId } } };
+      }
+      case 'Page.createIsolatedWorld':
+        return { executionContextId: frames.find(({ frameId }) => frameId === params.frameId).contextId };
+      case 'Runtime.evaluate': {
+        if (params.expression === 'document.visibilityState') return { result: { value: 'hidden' } };
+        const { owner: expected } = frames.find(({ contextId }) => contextId === params.contextId);
+        assert.deepEqual(owner, expected);
+        if (params.expression === CANCEL_MCP_MOUSE_ACTIVATION) {
+          events.push(['cancel', owner, params.contextId]);
+          armed.add(params.contextId);
+        }
+        return { result: { value: params.expression !== STOP_MCP_ACTIVATION_GUARD } };
+      }
+      case 'Input.dispatchMouseEvent':
+        events.push([params.type, owner, params.buttons]);
+        if (params.type === 'mouseReleased') assert.equal(armed.size, frames.length);
+        return {};
+      default:
+        assert.fail(`Unexpected CDP command: ${method}`);
+    }
+  };
+
+  const denied = { ok: false, reason: 'mcp_host_not_allowed' };
+  const result = await controller.withMcpActivationPolicy(main.tabId, ['example.com'], () =>
+    controller.dispatchClick(main, 40, 50, {
+      guardRelease: true,
+      resolvePoint: async (point) => {
+        if (events.length) {
+          events.push(['deny']);
+          return denied;
+        }
+        return { ok: true, ...point };
+      },
+    }));
+
+  assert.deepEqual(result, denied);
+  assert.deepEqual(events, [
+    ['mousePressed', main, 1],
+    ['deny'],
+    ...frames.map(({ owner, contextId }) => ['cancel', owner, contextId]),
+    ['mouseReleased', main, 0],
   ]);
 });
