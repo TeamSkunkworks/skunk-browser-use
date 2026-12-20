@@ -8,6 +8,7 @@ import {
   RunHistoryStore,
 } from '../extension/history/run-history.js';
 import { resolveConfirmRiskyActions } from '../extension/agent/risky-actions.js';
+import { interactiveNotificationDecision } from '../extension/schedule/scheduled-notifications.js';
 
 const source = fs.readFileSync(new URL('../extension/sidepanel.js', import.meta.url), 'utf8');
 const turnStart = source.indexOf('async function executeAgentTurn(');
@@ -17,9 +18,12 @@ const helpersStart = source.indexOf('function releaseSubmit(', saveEnd);
 const helpersEnd = source.indexOf('async function handleUserSubmit(', helpersStart);
 const newChatStart = source.indexOf('function startNewChat(');
 const newChatEnd = source.indexOf('\n}', newChatStart) + 2;
+const notifyStart = source.indexOf('function notifyInteractiveRun(');
+const notifyEnd = source.indexOf('\n}', notifyStart) + 2;
 const panelSource = source.slice(turnStart, saveEnd)
   + source.slice(helpersStart, helpersEnd)
-  + source.slice(newChatStart, newChatEnd);
+  + source.slice(newChatStart, newChatEnd)
+  + source.slice(notifyStart, notifyEnd);
 
 function deferred() {
   let resolve;
@@ -123,7 +127,10 @@ async function withPanel(hooks, callback) {
       if (hooks.onVault) await hooks.onVault();
     },
     notifyScheduledRunFinished: noop,
-    notifyInteractiveRun: noop,
+    Date: { now: hooks.now ?? Date.now },
+    document: { visibilityState: 'visible' },
+    interactiveNotificationsEnabled: Boolean(hooks.onNotify),
+    notifyInteractiveRunFinished: hooks.onNotify ?? noop,
     containsSecretReference: () => false,
     buildTurnRecord: (turn) => turn,
     finishRunGif: async () => {},
@@ -140,7 +147,7 @@ async function withPanel(hooks, callback) {
   vm.runInContext(panelSource, context);
   const run = (goal, options = {}) => context.executeAgentTurn(
     goal,
-    { card: { classList: { remove() {} } }, saveNotice: { textContent: '', classList: { remove() {} } }, startedAt: Date.now() },
+    { card: { classList: { remove() {} } }, saveNotice: { textContent: '', classList: { remove() {} } }, startedAt: context.Date.now() },
     { agent: { supportsImages: false }, ...options },
     { conversationId: context.conversationId },
   );
@@ -162,6 +169,47 @@ async function untilEntered(runPromise, entered) {
     runPromise.then(() => 'finished', (err) => err),
   ]);
   assert.equal(status, 'entered');
+}
+
+for (const { name, durationMs, atCompletion, duringSave, expected } of [
+  { name: 'a short hidden run stays quiet when storage pushes it past 30 seconds', durationMs: 29_999, atCompletion: 'hidden', duringSave: 'hidden', expected: false },
+  { name: 'a visible run stays quiet when the panel hides during save', durationMs: 30_000, atCompletion: 'visible', duringSave: 'hidden', expected: false },
+  { name: 'a hidden run still notifies when the panel becomes visible during save', durationMs: 30_000, atCompletion: 'hidden', duringSave: 'visible', expected: true },
+]) {
+  test(name, async () => {
+    const startedAt = Date.now();
+    let now = startedAt;
+    const saving = deferred();
+    const releaseSave = deferred();
+    const notifications = [];
+    await withPanel({
+      now: () => now,
+      onLoop: () => { now += durationMs; },
+      onVault: () => { now += 1_000; },
+      onRecord: async () => {
+        saving.resolve();
+        await releaseSave.promise;
+      },
+      onNotify(details) {
+        if (interactiveNotificationDecision({ enabled: true, ...details })) notifications.push(details);
+      },
+    }, async ({ context, store, run }) => {
+      context.document.visibilityState = atCompletion;
+      const pending = run('알림 확인');
+      try {
+        await untilEntered(pending, saving);
+        context.document.visibilityState = duringSave;
+        now += 10_000;
+      } finally {
+        releaseSave.resolve();
+        await pending;
+      }
+
+      const [thread] = await store.list();
+      assert.equal((await store.get(thread.id)).turns[0].endedAt, startedAt + durationMs);
+      assert.deepEqual(notifications.map(({ threadId }) => threadId), expected ? [thread.id] : []);
+    });
+  });
 }
 
 test('delayed save keeps the previous chat separate from a new chat and its next turn', async () => {
