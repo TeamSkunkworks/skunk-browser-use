@@ -2866,6 +2866,7 @@ function handleStepLog(rawEntry, turn) {
       step: entry.step,
       action: entry.action,
       reason: entry.reason,
+      ...(entry.inputValue ? { inputValue: secretVault.redact(entry.inputValue) } : {}),
       badge: entry.badge,
       status: entry.status,
     });

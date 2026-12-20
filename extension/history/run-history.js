@@ -175,7 +175,10 @@ export function buildTurnRecord({
   const processed = logged.map((entry) => {
     if (!maskInputs) return { ...entry };
     const masked = maskInputAction(entry.action);
-    if (masked.value) values.add(masked.value);
+    if (masked.value) {
+      values.add(masked.value);
+      if (entry.inputValue) values.add(entry.inputValue);
+    }
     return { ...entry, action: masked.action };
   });
   const scrubList = [...values].sort((a, b) => b.length - a.length);
