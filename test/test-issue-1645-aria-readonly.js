@@ -141,6 +141,26 @@ test('aria-readonly=true여도 값 읽기는 그대로 된다', () => {
   assert.equal(runScript(input.doc, buildReadValueScript(1)), 'original');
 });
 
+test('Backspace로 비운 입력란이 사라지면 type은 성공으로 보고하지 않는다', async () => {
+  for (const removed of [false, true]) {
+    const harness = makeHarness({ tagName: 'INPUT', ariaReadonly: null, text: 'original' });
+    const controller = new CdpController();
+    const target = { tabId: 1 };
+    controller.withSession = async (_tabId, run) => run(target);
+    controller.scopeStrict = async () => ({ ok: true, scoped: { target } });
+    controller.evaluate = async (_target, script) => runScript(harness.doc, script);
+    controller.sendCommand = async (_target, method, params) => {
+      if (method !== 'Input.dispatchKeyEvent' || params.key !== 'Backspace' || params.type !== 'rawKeyDown') return;
+      harness.el.value = '';
+      if (removed) harness.doc.querySelector = () => null;
+    };
+
+    const result = await controller.type(1, { ref: 1, text: '' });
+    if (removed) assert.deepEqual(result, { ok: false, reason: 'not_cleared' });
+    else assert.equal(result.ok, true);
+  }
+});
+
 test('type은 aria-readonly=true인 편집기에 입력 명령을 보내지 않고, 표시를 제거하면 입력한다', async () => {
   const harness = makeHarness();
   const controller = new CdpController();
