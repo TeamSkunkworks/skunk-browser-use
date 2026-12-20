@@ -3105,20 +3105,6 @@ gpt-oss-120b-medium\tGPT-OSS 120B (Medium)`;
   assert.strictEqual(parseStreamLine(undefined), null);
   assert.strictEqual(parseStreamLine(123), null);
 
-  const deniedToken = await fetch(`http://127.0.0.1:${port}/token`, {
-    headers: { origin: 'https://evil.test' },
-  });
-  assert.strictEqual(deniedToken.status, 403, 'Web pages must not be able to read the bridge token');
-  const extensionToken = await fetch(`http://127.0.0.1:${port}/token`, {
-    headers: { origin: `chrome-extension://${DEFAULT_EXTENSION_ID}` },
-  });
-  assert.strictEqual(extensionToken.status, 200, 'The extension origin can read the token');
-  const noOriginToken = await fetch(`http://127.0.0.1:${port}/token`);
-  assert.strictEqual(noOriginToken.status, 403, 'Requests without Origin must not read the bridge token');
-  const foreignExtensionToken = await fetch(`http://127.0.0.1:${port}/token`, {
-    headers: { origin: 'chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' },
-  });
-  assert.strictEqual(foreignExtensionToken.status, 403, 'Other extensions must not read the bridge token');
   assert.ok(tokensMatch(token) && !tokensMatch('wrong-token') && !tokensMatch(''));
   assert.ok(!maskToken(token).includes(token));
   await new Promise((resolve) => {
@@ -17849,6 +17835,21 @@ async function testInvalidatedStatusIgnoresStaleInflightProbe() {
   });
 }
 
+async function testBridgeDoesNotIssueTokenOverHttp() {
+  const { server, port, token } = await startBridge(0);
+  try {
+    for (const origin of [undefined, 'https://example.test', `chrome-extension://${DEFAULT_EXTENSION_ID}`]) {
+      const response = await fetch(`http://127.0.0.1:${port}/token`, {
+        headers: origin ? { Origin: origin } : {},
+      });
+      assert.strictEqual(response.status, 404);
+      assert.ok(!(await response.text()).includes(token));
+    }
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+}
+
 async function testBridgeTokenSyncAndMismatch() {
   console.log('\n[TEST] Bridge token sync on mismatch and recovery...');
   const bridge = await startBridge(0);
@@ -17864,14 +17865,7 @@ async function testBridgeTokenSyncAndMismatch() {
   }
   assert.strictEqual(failed, true, 'Connecting with an outdated token fails');
 
-  const tokenRes = await fetch(`http://127.0.0.1:${port}/token`, {
-    headers: { origin: `chrome-extension://${DEFAULT_EXTENSION_ID}` },
-  });
-  assert.strictEqual(tokenRes.status, 200);
-  const data = await tokenRes.json();
-  assert.strictEqual(data.token, correctToken);
-
-  client.setToken(data.token);
+  client.setToken(correctToken);
   const ok = await client.connect();
   assert.strictEqual(ok, true, 'Connecting with refreshed token succeeds');
 
@@ -27155,6 +27149,7 @@ const TEST_SUITES = [
     testForcedStatusSharesFailureAndRecovers,
     testForcedStatusResetKeepsNewQueueAndCache,
     testInvalidatedStatusIgnoresStaleInflightProbe,
+    testBridgeDoesNotIssueTokenOverHttp,
     testBridgeTokenSyncAndMismatch,
     testGetOrCreateSharedToken,
     testConfigurableBridgePort,

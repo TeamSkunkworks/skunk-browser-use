@@ -3,6 +3,7 @@ import { effectiveTheme, normalizeThemePreference } from './ui/ui-theme.js';
 import { bindCodeCopyButtons, copyWithFeedback } from './ui/copy-feedback.js';
 import { serializeAnswerTables } from './shared/answer-tables.js';
 import { BridgeClient } from './connection/bridge-client.js';
+import { chooseBridgeTokenFile, readBridgeTokenFile } from './connection/bridge-token-file.js';
 import { CdpController } from './agent/cdp/cdp-controller.js';
 import { DuplicateShortcutError, SchedulerManager, isSupportedScheduleType, positiveTokenBudget } from './schedule/scheduler.js';
 import { AgentLoop, describeRunResult } from './agent/loop/agent-loop.js';
@@ -132,6 +133,8 @@ const drawerPortError = document.getElementById('drawerPortError');
 const btnSaveDrawerPort = document.getElementById('btnSaveDrawerPort');
 const drawerTokenInput = document.getElementById('drawerTokenInput');
 const btnSaveDrawerToken = document.getElementById('btnSaveDrawerToken');
+const btnChooseBridgeTokenFile = document.getElementById('btnChooseBridgeTokenFile');
+const bridgeTokenFileError = document.getElementById('bridgeTokenFileError');
 const btnRunDiagnostics = document.getElementById('btnRunDiagnostics');
 const btnRunDiagnosticsForce = document.getElementById('btnRunDiagnosticsForce');
 const diagResult = document.getElementById('diagResult');
@@ -1126,23 +1129,6 @@ async function refreshHistorySummary() {
 let reconnectTimer = null;
 let reconnectDelayMs = 5000;
 
-async function fetchBridgeToken() {
-  try {
-    const port = bridgeClient.port || 8765;
-    const resp = await fetch(`http://127.0.0.1:${port}/token`, {
-      signal: AbortSignal.timeout(5000),
-    });
-    if (resp.ok) {
-      const data = await resp.json();
-      return data.token || null;
-    }
-    if (resp.status === 401 || resp.status === 403) {
-      return { denied: true };
-    }
-  } catch {}
-  return null;
-}
-
 function resetAutoReconnect() {
   reconnectDelayMs = 5000;
   if (reconnectTimer) {
@@ -1159,18 +1145,7 @@ function scheduleAutoReconnect() {
       resetAutoReconnect();
       return;
     }
-    const revision = bridgeClient.endpointRevision;
     try {
-      const fetched = await fetchBridgeToken();
-      if (revision !== bridgeClient.endpointRevision) return;
-      if (typeof fetched === 'string' && fetched !== bridgeClient.token) {
-        bridgeClient.setToken(fetched);
-        bridgeSettings.bridgeToken = fetched;
-        if (drawerTokenInput) drawerTokenInput.value = fetched;
-        const updatedRevision = bridgeClient.endpointRevision;
-        await chrome.storage.local.set({ bridgeToken: fetched });
-        if (updatedRevision !== bridgeClient.endpointRevision) return;
-      }
       await connectBridge(true);
     } catch {}
 
@@ -1222,7 +1197,7 @@ async function connectBridgeOnce(silent, { skipStatus = false } = {}) {
 
   let tokenMismatch = false;
   const previousInput = drawerTokenInput.value;
-  const fetched = await fetchBridgeToken();
+  const fetched = await readBridgeTokenFile();
   if (revision !== bridgeClient.endpointRevision) return false;
   if (typeof fetched === 'string' && fetched !== bridgeClient.token) {
     bridgeClient.setToken(fetched);
@@ -1242,7 +1217,7 @@ async function connectBridgeOnce(silent, { skipStatus = false } = {}) {
       if (revision !== bridgeClient.endpointRevision) return false;
       tokenMismatch = true;
     }
-  } else if (typeof fetched === 'string' && fetched === bridgeClient.token) {
+  } else if (fetched?.denied || (typeof fetched === 'string' && fetched === bridgeClient.token)) {
     tokenMismatch = true;
   }
 
@@ -1364,7 +1339,7 @@ async function runDiagnostics(force) {
         }
         return false;
       },
-      fetchBridgeToken,
+      fetchBridgeToken: readBridgeTokenFile,
       extensionId: chrome.runtime.id,
       checkStatus: (options) => socket === bridgeClient.ws && bridgeClient.isConnected ? verifyAgentStatus(options) : undefined,
       backend: effectiveAgentBackend(),
@@ -4828,6 +4803,17 @@ function setupSettingsDrawerListeners() {
       await chrome.storage.local.set({ bridgePort: p });
     };
   }
+
+  btnChooseBridgeTokenFile.onclick = async () => {
+    bridgeTokenFileError.classList.add('hidden');
+    try {
+      await chooseBridgeTokenFile();
+    } catch (err) {
+      if (err?.name !== 'AbortError') bridgeTokenFileError.classList.remove('hidden');
+      return;
+    }
+    await connectBridge();
+  };
 
   btnSaveDrawerToken.onclick = async () => {
     const token = drawerTokenInput.value.trim();
