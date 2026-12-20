@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { REANCHOR_TURN_LIMIT } from '../bridge/backends/agy-session.js';
 import { devLogFilePath, effectiveDevLogFilePath, knownErrorType } from '../bridge/core/dev-log.js';
 import { supportActionExecution } from '../extension/shared/action-execution.js';
+import { supportPreQueryFailure } from '../extension/shared/pre-query-failure.js';
 
 const navigation = new Set(['switch_tab', 'new_tab', 'close_tab', 'history', 'navigate']);
 const numeric = (value) => typeof value === 'number' && Number.isFinite(value) && value >= 0;
@@ -307,6 +308,7 @@ async function summarizeRunUsage(lines, { since = -Infinity } = {}) {
         runEnds.set(event.runId, {
           endedAtMs,
           outcome: runEndOutcomes.has(event.data?.outcome) ? event.data.outcome : null,
+          preQueryFailure: event.data?.outcome === 'error' ? supportPreQueryFailure(event.data.preQueryFailure) : undefined,
           steps: Number.isInteger(event.data?.steps) && event.data.steps >= 0 ? event.data.steps : null,
           step: Number.isInteger(event.step) && event.step >= 0 ? event.step : null,
         });
@@ -382,6 +384,8 @@ async function summarizeRunUsage(lines, { since = -Infinity } = {}) {
     unverifiedUsage: false, maxStep: null, panel: null, backendUsage: new Map(), failedUsage: new Map(),
   });
   for (const [requestId, query] of queries) {
+    const panel = runEnds.get(query.runId);
+    if (panel?.preQueryFailure) delete panel.preQueryFailure;
     if (query.ts < since) continue;
     if (!runs.has(query.runId)) runs.set(query.runId, newRun());
     const run = runs.get(query.runId);
@@ -514,6 +518,14 @@ function formatRunUsage({ runs, malformed, unmatchedLateReports, executionCounts
       rate(run.succeeded, run.queries), run.attempts,
       run.unreportedAttempts, run.incompleteQueries,
     ].join(' | '));
+  }
+  const preparationFailures = [];
+  for (const [runId, run] of runs) {
+    const failure = run.panel?.preQueryFailure;
+    if (failure) preparationFailures.push(`${JSON.stringify(runId)} | ${failure.stage} | ${failure.code}`);
+  }
+  if (preparationFailures.length) {
+    rows.push('첫 모델 질의 전 실패', 'runId | 준비 단계 | 원인 코드', ...preparationFailures);
   }
   rows.push('백엔드·모델별 토큰 합계 (값 뒤 괄호는 보고 건수/시도 건수)', 'runId | 백엔드 | 모델 | 시도 | 전체 입력 | 미캐시 입력 | 캐시 읽기 | 캐시 쓰기 | 출력 | 사고 | 전체 토큰');
   for (const [runId, run] of runs) {
