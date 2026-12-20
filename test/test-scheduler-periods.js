@@ -54,6 +54,33 @@ const once = (date, time) => ({ enabled: true, type: 'once', date, time });
 
 const dueIds = async (scheduler, when) => (await scheduler.checkDueSchedules(when)).map((item) => item.id);
 
+for (const [scenario, change] of [
+  ['the user disables the schedule', (s, item) => s.saveShortcut(
+    shortcutFor(item.id, { ...item.schedule, enabled: false }), at(10, 9, 1),
+  )],
+  ['the user edits the schedule time', (s, item) => s.saveShortcut(
+    shortcutFor(item.id, { ...item.schedule, time: '10:00' }), at(10, 9, 1),
+  )],
+  ['a later run advances the cursor', (s, item) => s.markExecuted(item.id, at(10, 9, 1))],
+]) {
+  test(`a late refusal preserves the recurring schedule when ${scenario}`, () => withScheduler(async (s) => {
+    await s.saveShortcut(shortcutFor('daily', { enabled: true, type: 'daily', time: '09:00' }), at(10, 8));
+    const [due] = await s.checkDueSchedules(at(10, 9));
+    await s.beginScheduledOccurrence(due);
+    await s.interruptScheduledOccurrence(due);
+
+    const [interrupted] = await s.getShortcuts(at(10, 9));
+    await change(s, interrupted);
+    const [changed] = await s.getShortcuts(at(10, 9, 1));
+
+    await s.markScheduledOccurrenceRefused(due);
+
+    const [saved] = await s.getShortcuts(at(10, 9, 1));
+    assert.deepEqual(saved.schedule, changed.schedule);
+    assert.deepEqual(await dueIds(s, at(10, 9, 1)), []);
+  }));
+}
+
 test('change-only preference persists across create, partial update and import round trip', () => withScheduler(async (s) => {
   await s.saveShortcut(shortcutFor('change-only', { enabled: false }, { notifyOnChangeOnly: true }), at(10));
   let [saved] = await s.getShortcuts(at(10));
