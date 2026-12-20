@@ -111,6 +111,7 @@ test('devLog serializes usage for usage.late in both support and raw logs', asyn
       attempt: 2,
       data: { revives: 1, private: 'not for support logs' },
       usage: { inputTokens: 12, outputTokens: 28, totalTokens: 40 },
+      usageUnit: 'per-turn',
       toConsole: false,
     });
     await flushDevLog();
@@ -121,6 +122,7 @@ test('devLog serializes usage for usage.late in both support and raw logs', asyn
     assert.equal(supportEntries.at(-1)?.attempt, 2);
     assert.deepEqual(supportEntries.at(-1)?.data, { revives: 1 });
     assert.deepEqual(supportEntries.at(-1)?.usage, { inputTokens: 12, outputTokens: 28, totalTokens: 40 });
+    assert.equal(supportEntries.at(-1)?.usageUnit, 'per-turn');
 
     const deadline = Date.now() + 5000;
     let rawText = '';
@@ -137,6 +139,7 @@ test('devLog serializes usage for usage.late in both support and raw logs', asyn
     assert.equal(rawEntries.at(-1)?.attempt, 2);
     assert.equal(rawEntries.at(-1)?.data.revives, 1);
     assert.deepEqual(rawEntries.at(-1)?.usage, { inputTokens: 12, outputTokens: 28, totalTokens: 40 });
+    assert.equal(rawEntries.at(-1)?.usageUnit, 'per-turn');
   } finally {
     await flushDevLog();
     setDevLogWindowsRawWriterForTests(null);
