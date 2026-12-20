@@ -139,6 +139,47 @@ test('dispatchClick revalidates after hover and skips mouse press when the targe
   ]);
 });
 
+test('nested OOPIF ref clicks use the child session and never fall back to the main tab', async () => {
+  const controller = new CdpController();
+  const main = { tabId: 7 };
+  const child = { ...main, sessionId: 'oopif' };
+  const action = { ref: 1, frameId: 'inner', sessionId: child.sessionId };
+  const events = [];
+  let childFrames = [{ frame: { id: action.frameId } }];
+  controller.withSession = async (_tabId, work) => work(main);
+  controller.sendCommand = async (target, method, params) => {
+    assert.deepEqual(target, child);
+    switch (method) {
+      case 'Page.createIsolatedWorld':
+        assert.equal(params.frameId, action.frameId);
+        return { executionContextId: 11 };
+      case 'Page.getFrameTree':
+        return { frameTree: { frame: { id: 'oopif-root' }, childFrames } };
+      case 'Runtime.evaluate':
+        if (params.expression === 'document.visibilityState') return { result: { value: 'visible' } };
+        assert.equal(params.contextId, 11);
+        return { result: { value: { ok: true, x: 95, y: 65, frameOffsetApplied: true } } };
+      case 'Input.dispatchMouseEvent':
+        events.push([params.type, params.x, params.y]);
+        return {};
+      default:
+        assert.fail(`Unexpected CDP command: ${method}`);
+    }
+  };
+
+  assert.equal((await controller.click(main.tabId, action)).ok, true);
+  assert.deepEqual(events, [
+    ['mouseMoved', 95, 65],
+    ['mousePressed', 95, 65],
+    ['mouseReleased', 95, 65],
+  ]);
+
+  events.length = 0;
+  childFrames = [];
+  assert.deepEqual(await controller.click(main.tabId, action), { ok: false, reason: 'frame_coordinates_unavailable' });
+  assert.deepEqual(events, []);
+});
+
 test('a denied post-press MCP click cancels activation in the main tab, child session and popup before release', async () => {
   const controller = new CdpController();
   const main = { tabId: 7 };

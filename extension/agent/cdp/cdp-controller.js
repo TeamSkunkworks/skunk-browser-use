@@ -140,6 +140,14 @@ export function flattenFrameTree(frameTree) {
   return out;
 }
 
+function frameDepth(tree, frameId, depth = 0) {
+  if (tree?.frame?.id === frameId) return depth;
+  for (const child of tree?.childFrames || []) {
+    const found = frameDepth(child, frameId, depth + 1);
+    if (found !== undefined) return found;
+  }
+}
+
 export function networkIsQuiet({ inflight, lastEventAt, now, quietMs }) {
   if (inflight > 0) return false;
   return now - lastEventAt >= quietMs;
@@ -1801,11 +1809,17 @@ export class CdpController extends CdpSessionManager {
     const scopedResult = await this.scopeStrict(target, { sessionId, frameId });
     if (!scopedResult.ok) return scopedResult;
     const scoped = scopedResult.scoped;
+    let sessionFrameDepth;
     let hit;
     try {
+      if (sessionId && frameId) {
+        const { frameTree } = await this.sendCommand(scoped.target, 'Page.getFrameTree') || {};
+        sessionFrameDepth = frameDepth(frameTree, frameId);
+        if (sessionFrameDepth === undefined) return { ok: false, reason: 'frame_coordinates_unavailable' };
+      }
       hit = await this.evaluate(
         scoped.target,
-        buildResolveAndClickScript(ref, { scroll, rejectDisabled, settled }),
+        buildResolveAndClickScript(ref, { scroll, rejectDisabled, settled, sessionFrameDepth }),
         { userGesture: !settled, contextId: scoped.contextId },
       );
     } catch (err) {
@@ -1815,10 +1829,10 @@ export class CdpController extends CdpSessionManager {
       }
       throw err;
     }
-    if (!hit?.ok || typeof hit.x !== 'number') {
+    if (!hit?.ok || !Number.isFinite(hit.x) || !Number.isFinite(hit.y)) {
       return { ok: false, reason: hit?.reason || 'not_found' };
     }
-    if (scoped.local) {
+    if (scoped.local || sessionFrameDepth !== undefined) {
       return { ok: true, x: hit.x, y: hit.y, inputTarget: scoped.target };
     }
     const offset = frameId && !hit.frameOffsetApplied ? await this.frameOffset(target, frameId) : { x: 0, y: 0 };
