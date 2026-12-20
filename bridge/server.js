@@ -570,7 +570,7 @@ wss.on('connection', (ws) => {
         if (pinned && pinned !== backend) throw new Error('Cannot change the agent backend of an active run.');
         msg.backend = registerClientRun(ws, msg.runId, msg.scope, backend, msg.model, msg.effort);
       } catch (err) {
-        console.log(`[Bridge] Step ${msg.step ?? '?'} rejected: ${err.message}`);
+        console.log(`[Bridge] Step ${Number.isSafeInteger(msg.step) ? msg.step : '?'} rejected: ${supportErrorType(err)}`);
         if (ws.readyState === WebSocket.OPEN) {
           ws.send(JSON.stringify({
             type: 'action_result',
@@ -906,7 +906,8 @@ wss.on('connection', (ws) => {
               errorType: paused ? 'paused' : 'aborted',
             });
           } else {
-            console.log(`[Bridge] Step ${step ?? '?'} failed: ${error}`);
+            const errorType = supportErrorType(err);
+            console.log(`[Bridge] Step ${Number.isSafeInteger(step) ? step : '?'} failed: ${errorType} (request ${requestId})`);
             console.log(summarizeTurnMetrics(step, usage, timings));
             if (authFailed) {
               invalidateAgentStatus(msg.backend);
@@ -920,7 +921,7 @@ wss.on('connection', (ws) => {
               usage,
               timings,
               toConsole: false,
-              errorType: supportErrorType(err),
+              errorType,
             });
           }
           if (ws.readyState === WebSocket.OPEN) {

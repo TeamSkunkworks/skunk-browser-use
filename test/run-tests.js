@@ -11502,7 +11502,7 @@ function testExtractAndValidateActionEdgeCases() {
   const label = '[코스닥상장사 수산INT]';
   const koreanMarkdown = `## 기업 정보\n- ${label} 공시 요약`;
   for (const input of [label, koreanMarkdown, JSON.stringify({ response: koreanMarkdown })]) {
-    assert.throws(() => extractAndValidateAction(input), { message: /^No JSON object found in response:/ });
+    assert.throws(() => extractAndValidateAction(input), { message: 'No JSON object found in response' });
   }
 
   assert.throws(() => {
@@ -11511,7 +11511,7 @@ function testExtractAndValidateActionEdgeCases() {
 
   const malformedArray = '[{ action: "click", "ref": 1 }]';
   assert.throws(() => extractAndValidateAction(`${koreanMarkdown}\n${malformedArray}`), {
-    message: /^JSON parsing failed: .* -> \[\{/s,
+    message: 'JSON parsing failed',
   });
 
   const malformedObject = '{ action: "click" }';
@@ -11522,13 +11522,13 @@ function testExtractAndValidateActionEdgeCases() {
     '```\n[1] Reference notes\n```',
   ];
   for (const prose of bracketProse) {
-    assert.throws(() => extractAndValidateAction(prose), /^Error: No JSON object found in response:/);
+    assert.throws(() => extractAndValidateAction(prose), { message: 'No JSON object found in response' });
     assert.throws(() => extractAndValidateAction(`${prose}\n${malformedObject}`), {
-      message: /^JSON parsing failed: .* -> \{ action: "click" \}/s,
+      message: 'JSON parsing failed',
     });
   }
   assert.throws(() => extractAndValidateAction(`\`\`\`\n[1] Reference notes\n${malformedObject}\n\`\`\``), {
-    message: /^JSON parsing failed: .* -> \{ action: "click" \}/s,
+    message: 'JSON parsing failed',
   });
   assert.throws(() => extractAndValidateAction('```json\n[2026-12-18]\n```'), /JSON parsing failed/);
 
@@ -14426,7 +14426,7 @@ async function testSilentAgySessionIsNotRestarted() {
     assert.strictEqual(exited.value.action.action, 'done');
     assert.strictEqual(created.length, 2, 'An exited agy gets a fresh session');
     assert.ok(created[1].written[0].includes('The previous session ended. Continue the same goal.'));
-    assert.ok(exited.lines.some((line) => line === '[Bridge] Reviving agy session (1/2): agy session ended'));
+    assert.ok(exited.lines.some((line) => line === '[Bridge] Reviving agy session (1/2): agy_session_ended'));
     await closeSession(exitedWs);
   } finally {
     mock.timers.reset();
@@ -16067,7 +16067,7 @@ async function testBridgeQueryFailureAndReviveLogging() {
   assert.strictEqual(failCaptured.value.aborted, false);
   const failLine = failCaptured.lines.find((line) => line.includes('Step 1 failed'));
   assert.ok(failLine, 'Failed turn is logged with Step N failed');
-  assert.strictEqual(failLine, `[Bridge] Step 1 failed: ${failCaptured.value.error}`, 'Logged error reason matches action_result.error');
+  assert.match(failLine, /^\[Bridge\] Step 1 failed: unclassified \(request [a-f\d-]+\)$/);
 
   rememberSession(serverWs, {
     runId: 'run-fail-log',
@@ -16128,8 +16128,8 @@ async function testBridgeQueryFailureAndReviveLogging() {
   const reviveCaptured = await captureConsoleLog(() => query('q-revive-1', 3));
   assert.strictEqual(reviveCaptured.value.success, true);
   assert.strictEqual(reviveCaptured.value.action?.action, 'done');
-  assert.ok(reviveCaptured.lines.some((l) => l === '[Bridge] Reviving agy session (1/2): agy session ended'), 'Revive attempt 1 logged with reason');
-  assert.ok(reviveCaptured.lines.some((l) => l === '[Bridge] Reviving agy session (2/2): agy session ended: socket hung up'), 'Revive attempt 2 logged with reason');
+  assert.ok(reviveCaptured.lines.some((l) => l === '[Bridge] Reviving agy session (1/2): agy_session_ended'));
+  assert.ok(reviveCaptured.lines.some((l) => l === '[Bridge] Reviving agy session (2/2): agy_session_ended'));
   assert.ok(reviveCaptured.lines.some((l) => l.startsWith('[Bridge] Step 3:')), 'Succeeded step summary logged after revive');
 
   let endedSessions = 0;
@@ -16150,12 +16150,12 @@ async function testBridgeQueryFailureAndReviveLogging() {
   assert.strictEqual(maxReviveCaptured.value.success, false);
   assert.strictEqual(maxReviveCaptured.value.error, 'agy session ended');
   assert.strictEqual(endedSessions, 3, 'An exited agy is retried in two fresh sessions');
-  assert.ok(maxReviveCaptured.lines.some((l) => l === '[Bridge] Reviving agy session (1/2): agy session ended'));
-  assert.ok(maxReviveCaptured.lines.some((l) => l === '[Bridge] Reviving agy session (2/2): agy session ended'));
+  assert.ok(maxReviveCaptured.lines.some((l) => l === '[Bridge] Reviving agy session (1/2): agy_session_ended'));
+  assert.ok(maxReviveCaptured.lines.some((l) => l === '[Bridge] Reviving agy session (2/2): agy_session_ended'));
   assert.ok(!maxReviveCaptured.lines.some((l) => l.includes('(3/2)')), 'Does not exceed 2 revive attempts');
   const maxFailLine = maxReviveCaptured.lines.find((l) => l.includes('Step 4 failed'));
   assert.ok(maxFailLine);
-  assert.strictEqual(maxFailLine, `[Bridge] Step 4 failed: ${maxReviveCaptured.value.error}`);
+  assert.match(maxFailLine, /^\[Bridge\] Step 4 failed: agy_session_ended \(request [a-f\d-]+\)$/);
 
   let silentSessions = 0;
   setSessionFactory((msg) => {
@@ -16176,7 +16176,7 @@ async function testBridgeQueryFailureAndReviveLogging() {
   assert.strictEqual(silentCaptured.value.error, 'agy session timed out');
   assert.strictEqual(silentSessions, 1, 'A silent agy is not restarted with the same prompt');
   assert.ok(!silentCaptured.lines.some((l) => l.includes('Reviving')), 'A silence timeout logs no revive');
-  assert.ok(silentCaptured.lines.some((l) => l === '[Bridge] Step 5 failed: agy session timed out'));
+  assert.ok(silentCaptured.lines.some((l) => /^\[Bridge\] Step 5 failed: unclassified \(request [a-f\d-]+\)$/.test(l)));
 
   resetSessionFactory();
   ws.close();

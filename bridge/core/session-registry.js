@@ -2,7 +2,7 @@ import { WebSocket } from 'ws';
 import { AgySessionError, modelTurnCount, shouldReanchor, REANCHOR_TURN_LIMIT } from '../backends/agy-session.js';
 import { createAgentSession, resolveAgentBackend } from '../backends/agent-backends.js';
 import { PAUSE_ABORT_REASON } from '../backends/agent-process.js';
-import { devLog } from './dev-log.js';
+import { devLog, supportErrorType } from './dev-log.js';
 import { imageAttachmentsAllowed, normalizeExecScope } from '../../extension/shared/exec-scope.js';
 import { normalizeUserInstructions } from '../../extension/settings/user-instructions.js';
 
@@ -225,7 +225,7 @@ export function armStandbySession(ws, options) {
   refreshStandbyTimer(ws);
 
   standby.start().catch((err) => {
-    console.warn('[Bridge] Standby session startup failed:', err.message);
+    console.warn('[Bridge] Standby session startup failed:', supportErrorType(err));
     if (standbySessions.get(ws) === standby) closeStandbySession(ws).catch(() => {});
   });
   return standby;
@@ -578,7 +578,7 @@ async function askSessionAttempts(ws, msg, signal, totals) {
       revives += 1;
       await closeSession(ws, slot, Boolean(msg.conversationId));
       if (revives > 2) throw err;
-      console.log(`[Bridge] Reviving ${backend} session (${revives}/2): ${err?.message || 'session error'}`);
+      console.log(`[Bridge] Reviving ${backend} session (${revives}/2): ${supportErrorType(err)}`);
     }
   }
 }
