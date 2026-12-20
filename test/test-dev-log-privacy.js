@@ -164,6 +164,7 @@ test('default dev log keeps latency, tokens, error type, and version, and drops 
       model: 'resolved-model',
       effort: 'medium',
       scope: 'browser',
+      usageUnit: 'per-turn',
       usage: { inputTokens: 4, uncachedInputTokens: 2, outputTokens: 1, thinkingTokens: 9, cacheReadTokens: 1, cacheWriteTokens: 1, totalInputTokens: 4, totalTokens: 14 },
       timings: { sessionMs: 30, modelMs: 12 },
       data: {
@@ -186,6 +187,7 @@ test('default dev log keeps latency, tokens, error type, and version, and drops 
     }, env);
     devLog({ kind: 'error', step: 2, runId: `goal ${SECRET}`, toConsole: false, errorType: SECRET }, `page said ${SECRET}`, {
       usage: { totalTokens: 2 },
+      usageUnit: SECRET,
       timings: { modelMs: 5 },
     }, env);
     devLog('visible', SECRET, { kind: 'stdin.goal', step: 3, runId: 'run-1' }, env);
@@ -215,6 +217,7 @@ test('default dev log keeps latency, tokens, error type, and version, and drops 
     assert.equal(action.usage.cacheWriteTokens, 1);
     assert.equal(action.usage.totalInputTokens, 4);
     assert.equal(action.usage.totalTokens, 14);
+    assert.equal(action.usageUnit, 'per-turn');
     assert.equal(action.timings.modelMs, 12);
     assert.match(action.versions.bridge, /^[a-f0-9]{12}$/);
     assert.equal(action.versions.contract, MESSAGE_CONTRACT_ID);
@@ -235,6 +238,7 @@ test('default dev log keeps latency, tokens, error type, and version, and drops 
     assert.equal(error.errorType, 'unclassified');
     assert.equal(error.runId, null);
     assert.equal(error.usage.totalTokens, 2);
+    assert.equal(error.usageUnit, undefined);
     assert.equal(error.timings.modelMs, 5);
 
     assert.deepEqual(logged, ['[Bridge][dev] agy action', '[Bridge][dev] agy rejected', '[Bridge][dev] visible']);
@@ -1733,6 +1737,8 @@ test('rejected, query.attempt, and exhausted error events keep backend, model, a
     const attempts = events.filter((event) => event.kind === 'query.attempt' && event.requestId === 'req-ask');
     assert.equal(attempts.length, 3);
     for (const event of attempts) {
+      assert.equal(event.usage.totalTokens, 2);
+      assert.equal(event.usageUnit, 'per-turn');
       assert.equal(event.backend, 'codex');
       assert.equal(event.model, 'gpt-5.4');
       assert.equal(event.effort, 'high');
@@ -1742,6 +1748,8 @@ test('rejected, query.attempt, and exhausted error events keep backend, model, a
     assert.equal(errorEvent.backend, 'codex');
     assert.equal(errorEvent.model, 'gpt-5.4');
     assert.equal(errorEvent.effort, 'high');
+    assert.equal(errorEvent.usage.totalTokens, 6);
+    assert.equal(errorEvent.usageUnit, 'per-turn');
   } finally {
     await session.close();
     for (const [key, value] of Object.entries(previous)) {
@@ -2067,10 +2075,12 @@ test('server error and run.end events keep resolved modelSettings when first ste
       if (runId === 'run-resolved-abort') {
         markAbortReady();
         await new Promise((resolve, reject) => {
-          signal.addEventListener('abort', () => reject(new Error('Operation aborted by user')), { once: true });
+          signal.addEventListener('abort', () => reject(Object.assign(new Error('Operation aborted by user'), {
+            usage: { incomplete: true },
+          })), { once: true });
         });
       }
-      throw new Error(`boom ${SECRET}`);
+      throw Object.assign(new Error(`boom ${SECRET}`), { usage: { totalTokens: 20 } });
     },
   }));
   const bridge = await startBridge(0, '127.0.0.1');
@@ -2170,6 +2180,8 @@ test('server error and run.end events keep resolved modelSettings when first ste
     assert.equal(failError.backend, 'agy');
     assert.equal(failError.model, 'gemini-2.5-pro-high');
     assert.equal(failError.effort, 'high');
+    assert.equal(failError.usage.totalTokens, 20);
+    assert.equal(failError.usageUnit, 'per-turn');
 
     const failEnd = events.find((event) => event.kind === 'run.end' && event.runId === 'run-resolved-fail');
     assert.equal(failEnd.backend, 'agy');
@@ -2181,6 +2193,8 @@ test('server error and run.end events keep resolved modelSettings when first ste
     assert.equal(abortError.model, 'gemini-2.5-flash-medium');
     assert.equal(abortError.effort, 'medium');
     assert.equal(abortError.aborted, true);
+    assert.deepEqual(abortError.usage, { incomplete: true });
+    assert.equal(abortError.usageUnit, 'per-turn');
 
     const abortEnd = events.find((event) => event.kind === 'run.end' && event.runId === 'run-resolved-abort');
     assert.equal(abortEnd.backend, 'agy');
@@ -2191,6 +2205,8 @@ test('server error and run.end events keep resolved modelSettings when first ste
     assert.equal(startFailError.backend, 'agy');
     assert.equal(startFailError.model, 'gemini-2.5-pro-low');
     assert.equal(startFailError.effort, 'high');
+    assert.equal(startFailError.usage, undefined);
+    assert.equal(startFailError.usageUnit, undefined);
 
     const startFailEnd = events.find((event) => event.kind === 'run.end' && event.runId === 'run-resolved-start-fail');
     assert.equal(startFailEnd.backend, 'agy');

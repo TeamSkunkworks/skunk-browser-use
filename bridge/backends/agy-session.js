@@ -721,6 +721,7 @@ export class AgentSession {
           effort: this.modelSettings.effort,
           data: { revives, success, phase, ...(success ? {} : { errorType: supportErrorType(err) }) },
           usage: usage ?? null,
+          usageUnit: 'per-turn',
           toConsole: false,
         });
       };
@@ -755,6 +756,7 @@ export class AgentSession {
           effort: settings.effort,
           scope: this.scope,
           usage: totalUsage,
+          usageUnit: 'per-turn',
           timings,
         });
         return {
@@ -789,6 +791,7 @@ export class AgentSession {
       model: this.modelSettings.model || null,
       effort: this.modelSettings.effort,
       usage,
+      usageUnit: 'per-turn',
       timings: { sessionMs: sessionMs() + startupMs, modelMs },
       toConsole: false,
       errorType,
