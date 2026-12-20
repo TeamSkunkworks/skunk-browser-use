@@ -60,17 +60,23 @@ export function buildFocusAndSelectScript(ref, append = false, preTypeToken = ''
   })()`;
 }
 
-export function buildInputFocusCheckScript(ref) {
+export function buildInputFocusCheckScript(ref, returnElement = false) {
   return `(() => {
     ${findRefSource(sanitizeRef(ref))}
     const el = findRef();
     const changed = { ok: false, reason: 'input_focus_changed' };
-    if (!el || !el.ownerDocument.hasFocus()) return changed;
+    if (!el) return changed;
     let node = el;
     while (node) {
       const root = node.getRootNode();
       if (root.activeElement !== node) return changed;
-      node = root.host;
+      const view = root.defaultView;
+      if (view && view.parent !== view) {
+        node = view.frameElement;
+        if (!node) return ${returnElement ? 'el' : '{ ok: false, checkFrameFocus: true }'};
+      } else {
+        node = root.host;
+      }
     }
     return { ok: true };
   })()`;

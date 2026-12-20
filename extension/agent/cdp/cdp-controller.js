@@ -3043,7 +3043,28 @@ export class CdpController extends CdpSessionManager {
 
   async verifyScopedInputFocus(scoped, verified, ref) {
     try {
-      return await this.evaluate(scoped.target, this.guardDocumentExpression(buildInputFocusCheckScript(ref), verified), { contextId: scoped.contextId });
+      const { target, contextId } = scoped;
+      const result = await this.evaluate(target, this.guardDocumentExpression(buildInputFocusCheckScript(ref), verified), { contextId });
+      if (!result.checkFrameFocus) return result;
+
+      const changed = { ok: false, reason: 'input_focus_changed' };
+      const focused = await this.focusedElementScope({ tabId: target.tabId });
+      if (!focused) return changed;
+      const objectGroup = focused.objectGroup;
+      try {
+        if (focused.target.sessionId !== target.sessionId || !focused.node.backendNodeId) return changed;
+        const requested = await this.sendCommand(target, 'Runtime.evaluate', {
+          expression: this.guardDocumentExpression(buildInputFocusCheckScript(ref, true), verified),
+          contextId,
+          objectGroup,
+          returnByValue: false,
+        });
+        if (requested?.exceptionDetails || requested?.result?.subtype !== 'node' || !requested.result.objectId) return changed;
+        const { node } = await this.sendCommand(target, 'DOM.describeNode', { objectId: requested.result.objectId });
+        return node?.backendNodeId === focused.node.backendNodeId ? { ok: true } : changed;
+      } finally {
+        await ignoreErrorAsync(() => this.sendCommand(focused.target, 'Runtime.releaseObjectGroup', { objectGroup }));
+      }
     } catch (err) {
       if (isContextLostError(err)) return { ok: false, reason: 'context_destroyed' };
       throw err;
