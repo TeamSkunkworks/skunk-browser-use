@@ -1,5 +1,5 @@
 import { WebSocket } from 'ws';
-import { AgySessionError, modelTurnCount, shouldReanchor, REANCHOR_TURN_LIMIT } from '../backends/agy-session.js';
+import { AgySessionError, shouldReanchor, REANCHOR_TURN_LIMIT } from '../backends/agy-session.js';
 import { createAgentSession, resolveAgentBackend } from '../backends/agent-backends.js';
 import { PAUSE_ABORT_REASON } from '../backends/agent-process.js';
 import { devLog, supportErrorType } from './dev-log.js';
@@ -548,7 +548,7 @@ async function askSessionAttempts(ws, msg, signal, totals) {
         totals.sessionMs += Date.now() - sessionStartedAt;
       }
     } else if (shouldReanchor(session, msg)) {
-      const reason = modelTurnCount(session) >= REANCHOR_TURN_LIMIT ? 'turns' : 'url';
+      const reason = session.turns >= REANCHOR_TURN_LIMIT ? 'turns' : 'url';
       console.log(`[Bridge] Re-anchoring ${backend} session (${reason})`);
       const reanchored = session.runId === msg.runId;
       if (session) await closeSession(ws, slot, false);

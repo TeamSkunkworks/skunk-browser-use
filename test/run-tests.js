@@ -14432,7 +14432,7 @@ async function testSilentAgySessionIsNotRestarted() {
 }
 
 function testShouldReanchorUnit() {
-  console.log('\n[TEST] shouldReanchor keeps same-origin changes and re-anchors on origin change, navigation actions, or turn limit...');
+  console.log('\n[TEST] shouldReanchor keeps same-origin navigation and re-anchors on origin change, tab changes, or turn limit...');
   assert.strictEqual(REANCHOR_TURN_LIMIT, 10);
 
   const fresh = new AgySession({ goal: 'test' });
@@ -14447,21 +14447,24 @@ function testShouldReanchorUnit() {
   assert.strictEqual(shouldReanchor(oneTurn, { url: 'https://example.com/search?q=1' }), false);
   assert.strictEqual(shouldReanchor(oneTurn, { url: 'https://example.com/item/42' }), false);
   assert.strictEqual(shouldReanchor(oneTurn, { url: 'https://example.com/item/42', history: [{ action: 'click' }] }), false);
-  assert.strictEqual(shouldReanchor(oneTurn, { url: 'https://example.com/item/42', history: [{ action: 'navigate' }] }), true);
+  assert.strictEqual(shouldReanchor(oneTurn, { url: 'https://example.com/item/42', history: [{ action: 'navigate' }] }), false);
   assert.strictEqual(shouldReanchor(oneTurn, { url: 'https://example.com/item/42', history: [{ action: 'new_tab' }] }), true);
-  assert.strictEqual(shouldReanchor(oneTurn, { url: 'https://example.com/search?q=2', history: [{ action: 'history' }] }), true);
+  assert.strictEqual(shouldReanchor(oneTurn, { url: 'https://example.com/search?q=2', history: [{ action: 'history' }] }), false);
+  assert.strictEqual(shouldReanchor(oneTurn, { url: 'https://other.com/item/42', history: [{ action: 'navigate' }] }), true);
+  assert.strictEqual(shouldReanchor(oneTurn, { url: 'https://other.com/item/42', history: [{ action: 'history' }] }), true);
   assert.strictEqual(shouldReanchor(oneTurn, { url: 'https://other.com/item/42' }), true);
 
   const limitReached = new AgySession({ goal: 'test' });
-  limitReached.modelTurns = REANCHOR_TURN_LIMIT - 1;
+  limitReached.turns = REANCHOR_TURN_LIMIT - 1;
+  limitReached.modelTurns = REANCHOR_TURN_LIMIT;
   limitReached.lastUrl = 'https://example.com/search?q=1#results';
   assert.strictEqual(shouldReanchor(limitReached, { url: 'https://example.com/search?q=1' }), false);
-  limitReached.modelTurns = REANCHOR_TURN_LIMIT;
+  limitReached.turns = REANCHOR_TURN_LIMIT;
   assert.strictEqual(shouldReanchor(limitReached, { url: 'https://example.com/search?q=1#results' }), true);
   assert.strictEqual(shouldReanchor(limitReached, { url: 'https://example.com/search?q=1' }), true);
 
   const overLimit = new AgySession({ goal: 'test' });
-  overLimit.modelTurns = REANCHOR_TURN_LIMIT + 1;
+  overLimit.turns = REANCHOR_TURN_LIMIT + 1;
   overLimit.lastUrl = 'https://example.com/search?q=1';
   assert.strictEqual(shouldReanchor(overLimit, { url: 'https://example.com/search?q=1' }), true);
 

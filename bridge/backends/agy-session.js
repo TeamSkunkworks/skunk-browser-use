@@ -221,7 +221,7 @@ export function logRejected(meta, reason, raw, runId, context) {
 
 export const REANCHOR_TURN_LIMIT = 10;
 export const PAGE_REUSE_LIMIT = 2;
-export const NAVIGATE_ACTIONS = new Set(['navigate', 'new_tab', 'history', 'switch_tab', 'close_tab']);
+const TAB_CHANGE_ACTIONS = new Set(['new_tab', 'switch_tab', 'close_tab']);
 
 function stripHash(url) {
   if (!url || typeof url !== 'string') return '';
@@ -256,9 +256,8 @@ export function modelTurnCount(session) {
 }
 
 export function shouldReanchor(session, msg) {
-  const turns = modelTurnCount(session);
-  if (!session || turns < 1) return false;
-  if (turns >= REANCHOR_TURN_LIMIT) return true;
+  if (session?.turns >= REANCHOR_TURN_LIMIT) return true;
+  if (modelTurnCount(session) < 1) return false;
   const msgUrl = stripHash(msg?.url);
   const sessionUrl = stripHash(session?.lastUrl);
   if (!msgUrl || !sessionUrl || msgUrl === sessionUrl) return false;
@@ -268,7 +267,7 @@ export function shouldReanchor(session, msg) {
     return true;
   }
   const action = lastHistoryAction(msg?.history);
-  return NAVIGATE_ACTIONS.has(action);
+  return TAB_CHANGE_ACTIONS.has(action);
 }
 
 export function isProcessAlive(pid) {

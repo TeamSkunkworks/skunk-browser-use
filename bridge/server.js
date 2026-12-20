@@ -1,7 +1,7 @@
 import http from 'http';
 import crypto from 'crypto';
 import { WebSocketServer, WebSocket } from 'ws';
-import { AgySessionError, cleanupStaleDirs, modelTurnCount, shouldReanchor, REANCHOR_TURN_LIMIT } from './backends/agy-session.js';
+import { AgySessionError, cleanupStaleDirs, shouldReanchor, REANCHOR_TURN_LIMIT } from './backends/agy-session.js';
 import { agentSupportsImages, closeAgentStatusChecks, getAgentStatus, invalidateAgentStatus, resolveAgentBackend } from './backends/agent-backends.js';
 import { PAUSE_ABORT_REASON } from './backends/agent-process.js';
 import { isDevMode, isDevRawMode, devLog, flushDevLog, supportErrorType } from './core/dev-log.js';
@@ -929,7 +929,7 @@ wss.on('connection', (ws) => {
             if (!finished
               && !restriction
               && (!standbySessions.get(ws)?.conversationId || msg.conversationId === standbySessions.get(ws)?.conversationId)
-              && activeSession && modelTurnCount(activeSession) >= REANCHOR_TURN_LIMIT - 1) {
+              && activeSession?.turns >= REANCHOR_TURN_LIMIT - 1) {
               armStandbySession(ws, {
                 backend: msg.backend,
                 model: msg.model,
