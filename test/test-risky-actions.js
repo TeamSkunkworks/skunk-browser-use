@@ -588,8 +588,13 @@ test('links resolve against the document base before the origin check', () => {
 });
 
 test('a confirmed point is stale when the element under it changes', () => {
-  const before = { tag: 'button', role: '', ariaLabel: '', text: '결제하기', name: '', placeholder: '', resolvedHref: '' };
+  const before = { activationBackendNodeId: 42, frameId: 'frame', sessionId: 'session', tag: 'button', text: '결제하기' };
   assert.equal(isSamePointTarget(before, { ...before }), true);
+  assert.equal(isSamePointTarget(before, { ...before, activationBackendNodeId: 43 }), false);
+  assert.equal(isSamePointTarget(before, { ...before, frameId: 'new-frame' }), false);
+  assert.equal(isSamePointTarget(before, { ...before, sessionId: 'new-session' }), false);
+  const unidentified = { ...before, activationBackendNodeId: undefined };
+  assert.equal(isSamePointTarget(unidentified, { ...unidentified }), false);
   assert.equal(isSamePointTarget(before, { ...before, text: '취소' }), false);
   assert.equal(isSamePointTarget(before, { ...before, resolvedHref: 'https://pay.example.net/' }), false);
   assert.equal(isSamePointTarget(before, null), false);
@@ -605,7 +610,7 @@ test('form destinations are classified for ref and coordinate clicks', () => {
     state,
     normalizeUrl,
   });
-  const submit = { tag: 'button', text: 'Continue', resolvedFormAction: 'https://other.example.com/submit' };
+  const submit = { activationBackendNodeId: 42, tag: 'button', text: 'Continue', resolvedFormAction: 'https://other.example.com/submit' };
   for (const coordinate of [false, true]) {
     assert.equal(classify(submit, coordinate)?.kind, 'new_origin');
     assert.equal(classify({ ...submit, text: '결제하기' }, coordinate)?.kind, 'risky_click');
