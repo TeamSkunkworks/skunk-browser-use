@@ -1016,19 +1016,20 @@ test('selects the bridge-separated support log and its rotation when AGY_BRIDGE_
   const cliEnv = { ...process.env, AGY_BRIDGE_DEV_LOG: rawPath };
   const auto = spawnSync(process.execPath, [script, '--run-usage'], { env: cliEnv, encoding: 'utf8' });
   assert.equal(auto.status, 0, auto.stderr);
-  assert.match(auto.stdout, new RegExp(`읽은 파일: ${`${supportPath}.1`.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}, ${supportPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+  const [notice, readFiles] = auto.stdout.split(/\r?\n/);
+  assert.ok(notice.startsWith('안내:'));
+  assert.equal(readFiles, `읽은 파일: ${supportPath}.1, ${supportPath}`);
   assert.match(auto.stdout, /"new-support-run"/);
   assert.doesNotMatch(auto.stdout, /"legacy-raw-run"/);
   assert.doesNotMatch(auto.stdout, new RegExp(secret));
 
   const skipped = spawnSync(process.execPath, [script, '--run-usage', '--skip-rotated'], { env: cliEnv, encoding: 'utf8' });
   assert.equal(skipped.status, 0, skipped.stderr);
-  assert.match(skipped.stdout, new RegExp(`읽은 파일: ${supportPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
-  assert.doesNotMatch(skipped.stdout, new RegExp(`${`${supportPath}.1`.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+  assert.equal(skipped.stdout.split(/\r?\n/)[1], `읽은 파일: ${supportPath}`);
 
   const explicit = spawnSync(process.execPath, [script, rawPath, '--run-usage'], { env: cliEnv, encoding: 'utf8' });
   assert.equal(explicit.status, 0, explicit.stderr);
-  assert.match(explicit.stdout, new RegExp(`읽은 파일: ${rawPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+  assert.equal(explicit.stdout.split(/\r?\n/)[0], `읽은 파일: ${rawPath}`);
   assert.match(explicit.stdout, /"legacy-raw-run"/);
   assert.doesNotMatch(explicit.stdout, /"new-support-run"/);
 });
@@ -1055,6 +1056,7 @@ test('does not fall back to a raw log when the separated support log is missing 
   });
   assert.equal(missing.status, 1);
   assert.match(missing.stderr, /이전 원문 파일로 대신 집계하지 않습니다/);
+  assert.match(missing.stderr, /경로를 직접 지정하세요/);
   assert.doesNotMatch(missing.stdout, /legacy-raw-run/);
 
   for (const suffix of ['.support.jsonl', '.support.support.jsonl', '.support.support.support.jsonl']) {
@@ -1066,5 +1068,6 @@ test('does not fall back to a raw log when the separated support log is missing 
   });
   assert.equal(exhausted.status, 1);
   assert.match(exhausted.stderr, /집계할 지원 로그 파일을 찾지 못했습니다/);
+  assert.match(exhausted.stderr, /경로를 직접 지정하세요/);
   assert.doesNotMatch(exhausted.stdout, /legacy-raw-run/);
 });

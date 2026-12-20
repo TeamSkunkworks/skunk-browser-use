@@ -1407,7 +1407,8 @@ test('support log is separated from a legacy raw file and its rotation', async (
   console.warn = (...args) => warnings.push(args.join(' '));
   resetDevLog();
   try {
-    assert.equal(effectiveDevLogFilePath(env), separated);
+    assert.equal(effectiveDevLogFilePath(env, { warn: false }), separated);
+    assert.deepEqual(warnings, []);
     for (let step = 1; step <= 4; step += 1) {
       devLog({ kind: 'stdin.goal', step, runId: 'run', toConsole: false }, `${SECRET}-new-${'x'.repeat(180)}`, undefined, env);
     }
@@ -1421,7 +1422,7 @@ test('support log is separated from a legacy raw file and its rotation', async (
     assert.equal(fileText(`${separated}.1`).includes(SECRET), false);
     assert.ok(lines(separated).length > 0);
     assert.ok(lines(separated).every((entry) => entry.versions && !('text' in entry)));
-    assert.match(warnings.join('\n'), /already contains raw-format entries/);
+    assert.equal(warnings.filter((warning) => warning.includes('already contains raw-format entries')).length, 1);
     assert.match(warnings.join('\n'), /leaving the existing file unchanged/);
   } finally {
     console.warn = original;

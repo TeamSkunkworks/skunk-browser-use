@@ -78,7 +78,7 @@ export async function resolveDefaultLogFiles({ env = process.env, skipRotated = 
   const configured = devLogFilePath(env) || 'bridge/dev.support.jsonl';
   const resolved = effectiveDevLogFilePath({ ...env, AGY_BRIDGE_DEV_LOG: configured }, { warn: false });
   if (!resolved) {
-    throw new Error(`설정한 지원 로그 경로(${configured})와 대체 후보 파일에 원문 형식 기록이 있어 집계할 지원 로그 파일을 찾지 못했습니다.`);
+    throw new Error(`설정한 지원 로그 경로(${configured})와 대체 후보 파일에 원문 형식 기록이 있어 집계할 지원 로그 파일을 찾지 못했습니다. 특정 파일을 읽으려면 경로를 직접 지정하세요.`);
   }
   if (resolved !== configured && !(await isFile(resolved))) {
     throw new Error(`설정한 경로(${configured})에 원문 형식 기록이 있어 새 지원 로그 경로(${resolved})를 확인했지만 파일을 찾지 못했습니다. 이전 원문 파일로 대신 집계하지 않습니다. 특정 파일을 읽으려면 경로를 직접 지정하세요.`);
@@ -516,13 +516,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       ? { configured: args[0], resolved: args[0], switched: false, files: await logFiles(args[0], { skipRotated }) }
       : await resolveDefaultLogFiles({ env: process.env, skipRotated });
     const { files } = selection;
+    if (selection.switched) {
+      console.log(`안내: 설정 경로(${selection.configured})에 원문 형식 기록이 있어 새 지원 로그(${selection.resolved})를 선택했습니다.`);
+    }
     const lines = logLines(files);
     const output = runUsage
       ? formatRunUsage(await summarizeRunUsage(lines, { since }), { since })
       : formatSummary(await summarize(lines, { since, cumulativeUsage }));
-    if (selection.switched) {
-      console.log(`안내: 설정 경로(${selection.configured})에 원문 형식 기록이 있어 새 지원 로그(${selection.resolved})를 선택했습니다.`);
-    }
     console.log(`읽은 파일: ${files.join(', ')}`);
     console.log(output);
   } catch (error) {
