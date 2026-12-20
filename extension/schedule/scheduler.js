@@ -177,7 +177,7 @@ export function watchStateChanged(sched, previous) {
     JSON.stringify(sched.condition ?? null) !== JSON.stringify(previous.condition ?? null) ||
     sched.intervalMinutes !== previous.intervalMinutes ||
     sched.mode !== previous.mode ||
-    (sched.watchGeneration ?? 0) !== (previous.watchGeneration ?? 0);
+    (sched.watchGeneration ?? null) !== (previous.watchGeneration ?? null);
 }
 
 function validateSchedule(sched, previous, now) {

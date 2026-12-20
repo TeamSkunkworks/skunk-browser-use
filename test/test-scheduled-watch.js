@@ -770,3 +770,27 @@ test('a notify watch check stops when saving its digest is rejected due to a new
   assert.equal(await runner.checkNotifyWatch(shortcut), false);
   assert.deepEqual(finished, ['stopped']);
 });
+
+test('an undetermined condition watch stops when saving its digest is rejected', async () => {
+  const shortcut = watchShortcut({
+    watchGeneration: 'gen-1',
+    phrase: 'price',
+    condition: { kind: 'lte', value: 100 },
+  }, { lastDigest: digestOf('price: 200') });
+  const finished = [];
+  const notifications = [];
+  const runner = watchRunner({
+    readWatchedText: async () => watchPage('price: unavailable'),
+    saveWatchDigest: async () => false,
+    reloadStoredShortcut: async () => shortcut,
+    notifyWatchResult: async (payload) => {
+      notifications.push(payload);
+      return true;
+    },
+    onFinished: (_shortcut, outcome) => finished.push(outcome),
+  });
+  assert.equal(await runner.checkNotifyWatch(shortcut), false);
+  assert.equal(notifications.length, 1);
+  assert.equal(notifications[0].outcome, 'error');
+  assert.deepEqual(finished, ['stopped']);
+});

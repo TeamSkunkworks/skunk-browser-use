@@ -695,3 +695,32 @@ test('deleting and recreating a watch with the same ID and due time rejects old 
   const [saved] = await s.getShortcuts(now);
   assert.equal(saved.lastDigest, 'new baseline');
 }));
+
+test('importing a watch discards watchGeneration and assigns a fresh generation', () => withScheduler(async (s) => {
+  const now = at(10, 9);
+  await s.saveShortcut(shortcutFor('w', watchSchedule()), now);
+  const [existing] = await s.checkDueSchedules(now);
+  assert.ok(existing.schedule.watchGeneration);
+
+  const importedSchedule = { ...existing.schedule, watchGeneration: 'imported-stale-gen' };
+  const list = await s.importShortcuts([shortcutFor('w', importedSchedule)], at(10, 9, 5));
+  const imported = list.at(-1);
+
+  assert.notEqual(imported.id, existing.id);
+  assert.ok(imported.schedule.watchGeneration);
+  assert.notEqual(imported.schedule.watchGeneration, 'imported-stale-gen');
+  assert.notEqual(imported.schedule.watchGeneration, existing.schedule.watchGeneration);
+  assert.equal(await s.saveWatchDigest(imported.id, 'stale digest', importedSchedule), false);
+  assert.equal(await s.markWatchExecuted({ ...imported, schedule: importedSchedule }, at(10, 9, 6)), false);
+  assert.equal(await s.saveWatchDigest(imported.id, 'fresh digest', imported.schedule), true);
+}));
+
+test('a slow watch check that crosses into the next interval still completes its due occurrence', () => withScheduler(async (s) => {
+  await s.saveShortcut(shortcutFor('w', watchSchedule({ intervalMinutes: 30 })), at(10, 9, 0));
+  const [due] = await s.checkDueSchedules(at(10, 9, 0));
+
+  const completedAt = at(10, 10, 15);
+  assert.equal(await s.markWatchExecuted(due, completedAt), true);
+  const [saved] = await s.getShortcuts(completedAt);
+  assert.equal(saved.schedule.lastRunTimestamp, completedAt.getTime());
+}));
