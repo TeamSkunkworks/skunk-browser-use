@@ -769,7 +769,7 @@ export class CdpController extends CdpSessionManager {
           if (skipBlankVisit) return { skipped: true };
           if (probeOnly) return { ok: false, unread: labelOf(cand), transient: false, capSkipped: true };
         }
-        const value = await visit(scope, meta, commandOptions);
+        const value = await visit(scope, meta, commandOptions, frameParents);
         return { ok: true, value, scope, meta, isBlank };
       };
       try {
@@ -3177,15 +3177,7 @@ export class CdpController extends CdpSessionManager {
 
   async isFrameInActiveModal(target, frameId, frameParents, commandOptions = {}) {
     if (!frameId) return false;
-    const chain = [];
-    const seen = new Set();
-    let current = frameId;
-    while (current && !seen.has(current) && frameParents?.get(current)) {
-      seen.add(current);
-      chain.push(current);
-      current = frameParents.get(current);
-    }
-    if (!chain.length) chain.push(frameId);
+    const chain = this.frameHostChain(frameId, frameParents);
     const topFrameId = chain[chain.length - 1];
     for (const id of chain) {
       let owner;
@@ -3207,10 +3199,9 @@ export class CdpController extends CdpSessionManager {
             const doc = this.ownerDocument;
             if (!doc?.defaultView) return false;
             const styleOf = styleFor(doc);
-            if (!reachableNode(doc, this, styleOf)) return false;
-            if (!requireModal) return true;
+            if (!reachableNode(doc, this, styleOf) || styleOf(this).visibility === 'hidden') return false;
             const activeModals = activeModalsIn(doc, styleOf);
-            return activeModals.some((modal) => insideNode(this, modal));
+            return (!requireModal && activeModals.length === 0) || activeModals.some((modal) => insideNode(this, modal));
           }`,
           arguments: [{ value: id === topFrameId }],
           returnByValue: true,
@@ -3637,8 +3628,8 @@ export class CdpController extends CdpSessionManager {
     let found = null;
     let fallback = null;
     let fallbackRank = fallbackChecks.length;
-    const { unread = [], uncertainBlankCount = 0, frameTreeUnavailable } = await this.eachChildFrame(target, { filter: readableFrameUrl, concurrency: 1, timeoutMs: FRAME_READ_TIMEOUT_MS }, async (scope, meta) => {
-      const result = await this.evaluateFrameSource(scope, meta, build, sourceAllowed);
+    const { unread = [], uncertainBlankCount = 0, frameTreeUnavailable } = await this.eachChildFrame(target, { filter: readableFrameUrl, concurrency: 1, timeoutMs: FRAME_READ_TIMEOUT_MS }, async (scope, meta, _commandOptions, frameParents) => {
+      const result = await this.evaluateFrameSource(scope, { ...meta, frameParents }, build, sourceAllowed);
       const accepted = accept(result);
       const rank = accepted ? -1 : fallbackChecks.findIndex((check, index) => index < fallbackRank && check(result));
       if (!accepted && rank === -1) return false;

@@ -442,14 +442,30 @@ export function buildExtractTableScript(ref, options = {}) {
   const cellCap = clampInt(options.maxCellChars, 1, 20000, 20000);
   const rowCap = clampInt(options.maxRows, 1, 1000, 1000);
   const pageBudget = clampInt(options.maxLength, 200, 20000, 8000);
-  const locate = ref
+  const locateRef = ref
     ? `${findRefSource(cleanRef)}
       const hit = findRef();
       if (!hit) return { ok: false, reason: 'not_found' };
       const el = hit.closest ? hit.closest(TABLE_SELECTOR) : null;
-      if (!el || !tableEligible(el)) return { ok: false, reason: 'no_table' };
+      if (!el) return { ok: false, reason: 'no_table' };
+      const tableDoc = el.ownerDocument;`
+    : 'const tableDoc = document;';
+  const locate = ref
+    ? `if (!tableEligible(el)) return { ok: false, reason: 'no_table' };
+      for (let doc = tableDoc; doc.defaultView?.frameElement;) {
+        const host = doc.defaultView.frameElement;
+        doc = host.ownerDocument;
+        const hostStyle = styleFor(doc);
+        if (!reachableNode(doc, host, hostStyle) || hostStyle(host).visibility === 'hidden') {
+          return { ok: false, reason: 'no_table' };
+        }
+        const modals = activeModalsIn(doc, hostStyle);
+        if (modals.length && !modals.some((modal) => insideNode(host, modal))) {
+          return { ok: false, reason: 'no_table' };
+        }
+      }
       const source = 'ref ${cleanRef}';`
-    : `const el = collectTables(document).find(pickable) || null;
+    : `const el = collectTables(tableDoc).find(pickable) || null;
       if (!el) return { ok: false, reason: 'no_table', hasActiveModal: activeModals.length > 0 };
       const source = 'page';`;
   return `(() => {
@@ -465,13 +481,14 @@ export function buildExtractTableScript(ref, options = {}) {
     ${pageModalHelpersSource()}
     ${textHelpersSource()}
     ${stripPrivateUse.toString()}
-    const styleOf = styleFor(document);
-    const activeModals = activeModalsIn(document, styleOf);
+    ${locateRef}
+    const styleOf = styleFor(tableDoc);
+    const activeModals = activeModalsIn(tableDoc, styleOf);
     const isPresentational = (node) => ['presentation', 'none'].includes(node.getAttribute('role'));
     const isHiddenNode = (node) => hiddenStyle(styleOf(node)) || (typeof node.checkVisibility === 'function' && !node.checkVisibility());
     const tableEligible = (node) => {
       if (isPresentational(node) || isHiddenNode(node) || styleOf(node).visibility === 'hidden') return false;
-      if (!reachableNode(document, node, styleOf)) return false;
+      if (!reachableNode(tableDoc, node, styleOf)) return false;
       return activeModals.length === 0 || activeModals.some((modal) => insideNode(node, modal));
     };
     const isTableElement = (node) => node.tagName === 'TABLE' || /^(table|grid|treegrid)$/.test(node.getAttribute?.('role') || '');
@@ -495,13 +512,13 @@ export function buildExtractTableScript(ref, options = {}) {
     let cacheBodySnaps = null;
     let cachePlacements = 0;
     try {
-      if (typeof window !== 'undefined' && typeof MutationObserver === 'function' && window && document.documentElement) {
+      if (typeof window !== 'undefined' && typeof MutationObserver === 'function' && window && tableDoc.documentElement) {
         const cacheStoreKey = Symbol.for('agy.extractTableCache');
         cacheStore = window[cacheStoreKey] || (window[cacheStoreKey] = { byTable: new WeakMap() });
         cacheHeaderSnaps = [];
         cacheBodySnaps = [];
         const existingCache = cacheStore.byTable.get(el);
-        if (existingCache && !existingCache.dirty && existingCache.doc === document && existingCache.cellCap === MAX_CELL_CHARS) cacheHit = existingCache;
+        if (existingCache && !existingCache.dirty && existingCache.doc === tableDoc && existingCache.cellCap === MAX_CELL_CHARS) cacheHit = existingCache;
       }
     } catch (e) { cacheStore = null; cacheHit = null; cacheHeaderSnaps = null; cacheBodySnaps = null; }
     let columnsBounded = false;
@@ -630,9 +647,9 @@ export function buildExtractTableScript(ref, options = {}) {
         });
         entry.observer = observer;
         const observeOptions = { subtree: true, childList: true, attributes: true, characterData: true };
-        observer.observe(document.documentElement, observeOptions);
+        observer.observe(tableDoc.documentElement, observeOptions);
         const rootNode = typeof el.getRootNode === 'function' ? el.getRootNode() : null;
-        if (rootNode && rootNode !== document) observer.observe(rootNode, observeOptions);
+        if (rootNode && rootNode !== tableDoc) observer.observe(rootNode, observeOptions);
         for (const shadowRoot of shadowRootsInside(el)) observer.observe(shadowRoot, observeOptions);
         cacheStore.byTable.set(el, entry);
         armCacheExpiry(entry);
@@ -884,7 +901,7 @@ export function buildExtractTableScript(ref, options = {}) {
     const digest = (hash >>> 0).toString(16).padStart(8, '0');
     const hasRowIndices = indices.some((index) => index != null);
     rememberTableCache({
-      doc: document,
+      doc: tableDoc,
       cellCap: MAX_CELL_CHARS,
       dirty: false,
       observer: null,
