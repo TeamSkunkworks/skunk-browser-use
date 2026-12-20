@@ -428,8 +428,13 @@ async function testVisibleInputInsideBoxlessWrappersOnRealChrome(client) {
     <div style="opacity: 0">
       <div style="display: contents"><input aria-label="Hidden nickname"></div>
     </div>
-    <script>document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<slot></slot>';</script>
-  `, "Boolean(document.getElementById('host')?.shadowRoot)");
+    <div style="display: contents; visibility: hidden"><input aria-label="Hidden visibility"></div>
+    <div style="opacity: 0"><div id="hidden-shadow-host"></div></div>
+    <script>
+      document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<slot></slot>';
+      document.getElementById('hidden-shadow-host').attachShadow({ mode: 'open' }).innerHTML = '<div style="display: contents"><input aria-label="Hidden shadow input"></div>';
+    </script>
+  `, "Boolean(document.getElementById('host')?.shadowRoot && document.getElementById('hidden-shadow-host')?.shadowRoot)");
   const snapshot = await controller.takeSnapshot(1, { vision: false });
   const elements = observedElements(snapshot);
 
@@ -437,8 +442,10 @@ async function testVisibleInputInsideBoxlessWrappersOnRealChrome(client) {
     assert.ok(elements.includes(`textbox "${name}"`), elements);
     assert.equal((await evaluate(buildFindScript(name))).listed, true, name);
   }
-  assert.ok(!elements.includes('Hidden nickname'), elements);
-  assert.equal((await evaluate(buildFindScript('Hidden nickname'))).ok, false);
+  for (const name of ['Hidden nickname', 'Hidden visibility', 'Hidden shadow input']) {
+    assert.ok(!elements.includes(name), elements);
+    assert.equal((await evaluate(buildFindScript(name))).ok, false, name);
+  }
 }
 
 async function testNonControlsKeepTheirTextOnRealChrome(client) {
