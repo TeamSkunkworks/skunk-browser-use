@@ -272,7 +272,7 @@ function submitFixture() {
     applyUserInstructionsToScheduled: false,
     threadTurns: [],
     preparedStandby: false,
-    historyThreadId: null,
+    chatHistory: {},
     mcpRuns: { cancel: () => ({ status: 'not_running' }) },
     chrome: {
       tabs: {
@@ -522,7 +522,10 @@ test('batch saves a started row when the result omits the execution flag', async
       return { ok: true, text: 'done' };
     }
   };
-  fixture.saveTurnToHistory = async () => ({ thread: { id: 'saved-row' } });
+  fixture.saveTurnToHistory = async (_turn, { prepareTurn }) => ({
+    thread: { id: 'saved-row' },
+    turnData: await prepareTurn(),
+  });
 
   assert.equal(await fixture.handleUserSubmit('batch row', {
     batchMeta: { index: 1 },

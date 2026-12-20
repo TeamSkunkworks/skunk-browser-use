@@ -210,7 +210,7 @@ function createPanelRunHarness(source, overrides = {}) {
   const context = vm.createContext({
     conversationId: 'manual-session',
     threadTurns: [],
-    historyThreadId: null,
+    chatHistory: {},
     chatGeneration: 0,
     activeSubmit: null,
     bridgeClient: { endConversation: (id) => closedConversations.push(id) },

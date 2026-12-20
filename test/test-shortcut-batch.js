@@ -430,7 +430,7 @@ test('batch completion notifications use visibility and duration from before the
           activeBatch: null,
           runActive: false,
           currentAgentLoop: null,
-          historyThreadId: null,
+          chatHistory: {},
           pendingBatchViewReset: false,
           Date,
           document,
@@ -508,7 +508,7 @@ test('batch rows continue without saving when history is turned off, but stop on
           activeBatch: null,
           runActive: false,
           currentAgentLoop: null,
-          historyThreadId: null,
+          chatHistory: {},
           pendingBatchViewReset: false,
           document: { visibilityState: 'visible' },
           chrome,
@@ -530,7 +530,7 @@ test('batch rows continue without saving when history is turned off, but stop on
             if (!await options.beforeBatchRowStart()) return false;
             const { rowIndex } = options.batchMeta;
             startedRows.push(rowIndex);
-            options.onStarted();
+            options.onAccepted();
             if (rowIndex === 1 && scenario === 'history disabled') {
               historyBeforeDisable = await chrome.storage.local.get(null);
               await chrome.storage.local.set({ historyEnabled: false });
