@@ -106,6 +106,56 @@ test('OOPIF console logs use session-scoped execution-context origins and omit u
   ]);
 });
 
+test('recent downloads track attached popups without accepting events from other tabs', async (t) => {
+  const previousChrome = globalThis.chrome;
+  const popupAttach = Promise.withResolvers();
+  let emit;
+  let detach;
+  globalThis.chrome = {
+    runtime: {},
+    debugger: {
+      attach: ({ tabId }) => tabId === 2 ? popupAttach.promise : Promise.resolve(),
+      detach: async () => {},
+      sendCommand: (_target, _method, _params, callback) => callback({}),
+      onEvent: { addListener: (listener) => { emit = listener; }, removeListener() {} },
+      onDetach: { addListener: (listener) => { detach = listener; }, removeListener() {} },
+    },
+  };
+  const controller = new CdpController();
+  t.after(async () => {
+    await controller.endSession();
+    globalThis.chrome = previousChrome;
+  });
+  await controller.beginSession(1);
+
+  const popup = { tabId: 2 };
+  const unrelated = { tabId: 3 };
+  const download = {
+    guid: 'popup-file',
+    suggestedFilename: 'report.pdf',
+    url: 'https://popup.example/report?token=secret',
+  };
+  const attaching = controller.attachPopupTab(popup.tabId, 1, controller.session);
+  emit(popup, 'Page.downloadWillBegin', { ...download, guid: 'before-attach' });
+  popupAttach.resolve();
+  await attaching;
+  emit(popup, 'Page.downloadProgress', { guid: 'before-attach', state: 'completed' });
+  emit(unrelated, 'Page.downloadWillBegin', { ...download, guid: 'unrelated-file' });
+  assert.equal(controller.downloadDetail(), '');
+
+  emit(popup, 'Page.downloadWillBegin', download);
+  emit(popup, 'Page.downloadProgress', { guid: download.guid, state: 'inProgress', receivedBytes: 5, totalBytes: 10 });
+  emit(unrelated, 'Page.downloadProgress', { guid: download.guid, state: 'canceled' });
+  assert.equal(controller.downloadDetail(), 'inProgress report.pdf https://popup.example/report');
+  assert.equal(controller.downloads[0].received, 5);
+
+  emit(popup, 'Page.downloadProgress', { guid: download.guid, state: 'completed', receivedBytes: 10, totalBytes: 10 });
+  detach(popup);
+  emit(popup, 'Page.downloadProgress', { guid: download.guid, state: 'canceled' });
+  assert.equal(controller.downloadDetail(), 'completed report.pdf https://popup.example/report');
+  assert.equal(controller.downloads[0].received, 10);
+});
+
 test('unattributed OOPIF WebSockets remain in ordinary logs but not MCP observations', async (t) => {
   const previousChrome = globalThis.chrome;
   const eventListeners = new Set();
