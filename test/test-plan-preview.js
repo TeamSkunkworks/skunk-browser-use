@@ -57,14 +57,10 @@ function planEvent(result) {
 }
 
 function stubSession(event) {
-  const session = Object.create(AgySession.prototype);
-  session.scope = 'browser';
-  session.cumulativeUsage = null;
-  session.runId = 'run-plan';
-  session.turns = 0;
+  const session = new AgySession({ scope: 'browser', runId: 'run-plan', agyPath: 'agy' });
+  session.dead = false;
   session.initAt = Date.now();
-  session.writeMessage = async () => {};
-  session.waitForResult = async () => event;
+  session.writeMessage = async () => session.consumeLine(JSON.stringify(event));
   return session;
 }
 
