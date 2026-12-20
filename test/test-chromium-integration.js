@@ -1951,6 +1951,47 @@ run('MCP ref clicks use native DOM attributes in an OOPIF', () =>
     assert.equal(await link.getAttribute('data-clicked'), 'yes');
   }, { args: ['--site-per-process'] }));
 
+run('nested OOPIF ref click leaves the top-level button untouched', () =>
+  withExtensionController('/iframe-cross-host', async ({ page, extensionPage }) => {
+    const outer = page.frameLocator('#f');
+    await page.locator('#f').evaluate((frame) => {
+      frame.style.cssText += ';position:absolute;left:300px;top:100px;border:0';
+      document.body.insertAdjacentHTML('beforeend',
+        '<button id="decoy" style="position:absolute;left:70px;top:40px;width:60px;height:30px">Decoy</button>');
+      const decoy = document.querySelector('#decoy');
+      decoy.addEventListener('click', () => { decoy.dataset.clicked = 'yes'; });
+    });
+    await outer.locator('body').evaluate((body) => {
+      body.innerHTML = '<iframe id="inner" src="/quiet" style="position:absolute;left:70px;top:40px;width:200px;height:100px;border:0"></iframe>';
+    });
+    const inner = outer.frameLocator('#inner');
+    await inner.locator('body').evaluate((body) => {
+      body.innerHTML = '<button id="nested-button" style="position:absolute;left:0;top:0;width:60px;height:30px">Nested button</button>';
+      const button = body.querySelector('#nested-button');
+      button.addEventListener('click', () => { button.dataset.clicks = Number(button.dataset.clicks || 0) + 1; });
+    });
+    await page.bringToFront();
+    const results = await extensionPage.evaluate(async () => {
+      const { ctl, tabId } = globalThis.__extWorkerTest;
+      const readDomSnapshot = ctl.readDomSnapshot;
+      ctl.readDomSnapshot = function (scope, ...args) {
+        if (scope.target.sessionId && !scope.contextId) throw new Error('OOPIF root snapshot unavailable');
+        return readDomSnapshot.call(this, scope, ...args);
+      };
+      const snapshot = await ctl.takeSnapshot(tabId).finally(() => { delete ctl.readDomSnapshot; });
+      const button = snapshot.interactiveElements.find((element) => element.id === 'nested-button');
+      if (!button?.frameId || !button.sessionId) throw new Error('Expected both IDs on a nested OOPIF ref');
+      return [
+        await ctl.click(tabId, { ...button, frameId: 'unknown-frame' }),
+        await ctl.click(tabId, button),
+      ];
+    });
+    assert.equal(results[0].ok, false);
+    assert.equal(results[1].ok, true, JSON.stringify(results[1]));
+    assert.equal(await inner.locator('#nested-button').getAttribute('data-clicks'), '1');
+    assert.equal(await page.locator('#decoy').getAttribute('data-clicked'), null);
+  }, { args: ['--site-per-process'] }));
+
 run('MCP Enter blocks external and unresolvable SVG XLink destinations', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await page.setContent(`<svg xmlns:xlink="http://www.w3.org/1999/xlink">
