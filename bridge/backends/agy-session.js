@@ -781,21 +781,6 @@ export class AgentSession {
     }
     const errorType = supportErrorType(lastError);
     const finalError = `Failed to get valid action from ${this.backend} after 3 attempts. Last error: ${errorType}`;
-    devLog(`step failed (step ${params?.step ?? '?'})`, finalError, {
-      kind: 'error',
-      step: params?.step,
-      attempt: 3,
-      requestId: params?.requestId,
-      runId: this.runId,
-      backend: this.backend,
-      model: this.modelSettings.model || null,
-      effort: this.modelSettings.effort,
-      usage,
-      usageUnit: 'per-turn',
-      timings: { sessionMs: sessionMs() + startupMs, modelMs },
-      toConsole: false,
-      errorType,
-    });
     const error = Object.assign(new Error(finalError), { errorType });
     if (lastError?.upstreamError) {
       if (lastError.code) error.code = lastError.code;

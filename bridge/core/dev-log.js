@@ -21,6 +21,12 @@ const ACTION_BOOL_FIELDS = ['press_enter', 'append', 'accept', 'checked'];
 const USAGE_FIELDS = ['inputTokens', 'uncachedInputTokens', 'outputTokens', 'thinkingTokens', 'cacheReadTokens', 'cacheWriteTokens', 'totalInputTokens', 'totalTokens'];
 const USAGE_UNITS = new Set(['per-turn', 'cumulative']);
 const TIMING_FIELDS = ['queueMs', 'sessionMs', 'modelMs', 'startupMs'];
+const REJECTED_JSON_CHAR_LIMIT = 64 * 1024;
+const REJECTED_JSON_KEYS = [
+  'action', 'actions', 'args', 'reason', 'message', 'text', 'note', 'error', 'code',
+  'ref', 'url', 'goal', 'goalSummary', 'goalAchieved', 'expectedHosts', 'expectedHost',
+  'estimatedSteps', 'followups', 'response', 'structured_output',
+];
 const EXACT_ERROR_TYPES = new Map([
   ['operation aborted by user', 'aborted'],
   ['작업이 중지되었습니다.', 'aborted'],
@@ -204,6 +210,7 @@ function entryContainsRawBody(entry) {
   else if (entry.kind === 'query.start' || entry.kind === 'query.attempt' || entry.kind === 'query.result' || entry.kind === 'usage.late') sanitized = supportQueryData(entry.kind, entry.data);
   else if (entry.kind === 'run.end') sanitized = supportRunEndData(entry.data);
   else if (entry.kind === 'action.execution') sanitized = supportActionExecution(entry.data);
+  else if (entry.kind === 'rejected') sanitized = supportRejectedData(entry.data);
   else return true;
   return !sanitized || !sameSupportData(entry.data, sanitized);
 }
@@ -545,7 +552,9 @@ const RUN_END_OUTCOMES = new Set(['done', 'incomplete', 'stopped', 'needs_confir
 
 function supportRunEndData(data) {
   if (!data || typeof data !== 'object' || Array.isArray(data)) return undefined;
+  if (data.connectionLost === true) return { connectionLost: true };
   const out = {};
+  if (Number.isSafeInteger(data.endedAt) && data.endedAt > 0 && data.endedAt <= 8.64e15) out.endedAt = data.endedAt;
   if (typeof data.outcome === 'string' && RUN_END_OUTCOMES.has(data.outcome)) out.outcome = data.outcome;
   if (Number.isInteger(data.steps) && data.steps >= 0 && data.steps <= 100000) out.steps = data.steps;
   if (out.outcome === 'error') {
@@ -575,6 +584,40 @@ function supportQueryData(kind, data) {
     if (typeof data.done === 'boolean') out.done = data.done;
   }
   return Object.keys(out).length ? out : undefined;
+}
+
+function rejectedResponseData(raw) {
+  if (typeof raw !== 'string') return undefined;
+  const data = { responseChars: raw.length, hasCodeFence: raw.includes('```') };
+  if (raw.length > REJECTED_JSON_CHAR_LIMIT) return data;
+
+  const candidates = [raw];
+  if (data.hasCodeFence) {
+    const fenced = /```(?:json\b)?([\s\S]*?)```/i.exec(raw);
+    if (fenced) candidates.push(fenced[1]);
+  }
+  for (const candidate of candidates) {
+    let parsed;
+    try {
+      parsed = JSON.parse(candidate);
+    } catch {
+      continue;
+    }
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      data.jsonKeys = REJECTED_JSON_KEYS.filter((key) => Object.hasOwn(parsed, key));
+    }
+    break;
+  }
+  return data;
+}
+
+function supportRejectedData(data) {
+  if (!Number.isSafeInteger(data.responseChars) || data.responseChars < 0 || typeof data.hasCodeFence !== 'boolean') return undefined;
+  const out = { responseChars: data.responseChars, hasCodeFence: data.hasCodeFence };
+  if (Array.isArray(data.jsonKeys) && data.jsonKeys.length <= REJECTED_JSON_KEYS.length) {
+    out.jsonKeys = REJECTED_JSON_KEYS.filter((key) => data.jsonKeys.includes(key));
+  }
+  return out;
 }
 
 function copyLabel(entry, key, value) {
@@ -617,6 +660,10 @@ function supportEntry(base, context, body, usageUnit) {
     if (data) entry.data = data;
   } else if (entry.kind === 'error' || entry.kind === 'rejected') {
     entry.errorType = resolveErrorType(context, body);
+    if (entry.kind === 'rejected') {
+      const data = rejectedResponseData(context.data?.raw);
+      if (data) entry.data = data;
+    }
   }
   return entry;
 }
@@ -1233,10 +1280,11 @@ export function devLog(titleOrContext, body = '', extraContext, env = process.en
       rawEntry.length = rawText.length;
       if (omitted) rawEntry.omitted = true;
       else rawEntry.text = text;
-    } else if (context.data == null) {
+    } else if (kind !== 'run.end' && context.data == null) {
       rawEntry.text = text;
     }
-    if (context.data !== undefined) rawEntry.data = context.data;
+    const rawData = kind === 'run.end' ? supportRunEndData(context.data) : context.data;
+    if (rawData !== undefined) rawEntry.data = rawData;
     if (kind === 'action' || kind === 'error' || kind === 'query.attempt' || kind === 'usage.late') {
       for (const key of ['model', 'effort', 'scope', 'usage', 'timings']) {
         if (context[key] !== undefined) rawEntry[key] = context[key];
