@@ -399,8 +399,8 @@ export function jobCheckNames(yaml) {
 }
 
 export function workflowContract(ciYaml) {
-  const missingSecurity = () => new Error(`base 커밋의 ci.yml에 항상 실행되는 security 검사가 없습니다. ${MANUAL_INSTALL}`);
-  if (!ciYaml) throw missingSecurity();
+  const createMissingSecurityError = () => new Error(`base 커밋의 ci.yml에 항상 실행되는 security 검사가 없습니다. ${MANUAL_INSTALL}`);
+  if (!ciYaml) throw createMissingSecurityError();
   const ciName = workflowName(ciYaml);
   const ciPaths = codePathPatterns(ciYaml);
   const alwaysChecks = [];
@@ -425,7 +425,7 @@ export function workflowContract(ciYaml) {
       throw new Error(`${job.id} 작업의 조건식을 읽지 못했습니다: ${condition}`);
     }
   }
-  if (!alwaysChecks.some((check) => check.name === SECURITY_CHECK)) throw missingSecurity();
+  if (!alwaysChecks.some((check) => check.name === SECURITY_CHECK)) throw createMissingSecurityError();
   if (ciChecks.length === 0 || docsChecks.length === 0) {
     throw new Error('CI와 docs 필수 검사를 모두 읽지 못했습니다.');
   }

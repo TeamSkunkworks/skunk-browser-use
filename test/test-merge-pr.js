@@ -1371,20 +1371,30 @@ test('a truncated tree blocks even an otherwise green docs-only PR', () => {
 });
 
 test('security must pass on both lookups even for docs-only PRs', () => {
-  for (const failingLookup of [0, 1, 2]) {
+  const cases = [
+    { failAt: null, expectedLookups: 2, merged: true },
+    { failAt: 1, expectedLookups: 1, merged: false },
+    { failAt: 2, expectedLookups: 2, merged: false },
+  ];
+  for (const { failAt, expectedLookups, merged } of cases) {
     let lookups = 0;
     const { calls, client } = gateClient({
       jobs: () => {
         lookups += 1;
         return passingJobs(['changes', 'security', 'docs']).map((entry) =>
-          entry.name === 'security' && lookups === failingLookup ? { ...entry, conclusion: 'failure' } : entry);
+          entry.name === 'security' && lookups === failAt ? { ...entry, conclusion: 'failure' } : entry);
       },
     });
     const result = runMerge(['12'], { client, io: capture().io });
-    assert.equal(result.merged, failingLookup === 0);
-    assert.equal(lookups, failingLookup === 1 ? 1 : 2);
-    if (failingLookup) assert.ok(result.blockers.some(({ code, check }) => code === 'failed' && check === 'security'));
-    assert.deepEqual(calls, failingLookup ? [] : [{ number: 12, sha: SHA }]);
+    assert.equal(result.merged, merged);
+    assert.equal(lookups, expectedLookups);
+    if (failAt === null) {
+      assert.deepEqual(result.blockers, []);
+      assert.deepEqual(calls, [{ number: 12, sha: SHA }]);
+    } else {
+      assert.ok(result.blockers.some(({ code, check }) => code === 'failed' && check === 'security'));
+      assert.deepEqual(calls, []);
+    }
   }
 });
 
@@ -1433,6 +1443,22 @@ test('a base without an unconditional integrated security job requires manual in
     }
     assert.deepEqual(calls, []);
   }
+});
+
+test('a base security job with a renamed display name requires manual installation', () => {
+  const workflow = '.github/workflows/ci.yml';
+  const { calls, client } = gateClient({
+    file: (filePath, ref) => filePath === workflow && ref === BASE
+      ? readRepo(filePath).replace(/^  security:\r?\n/m, '  security:\n    name: Security scan\n')
+      : readRepo(filePath),
+    jobs: () => assert.fail('security 표시 이름이 다르면 검사 결과를 조회하면 안 됩니다.'),
+  });
+  for (const args of [[], ['--bootstrap', `${BASE}:${SHA}`]]) {
+    const result = runMerge(['12', ...args], { client, io: capture().io });
+    assert.equal(result.merged, false);
+    assert.match(result.blockers[0]?.message, /security.*최초 설치/);
+  }
+  assert.deepEqual(calls, []);
 });
 
 test('ordinary markdown remains eligible with a green Docs job', () => {
