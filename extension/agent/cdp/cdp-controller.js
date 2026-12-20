@@ -1186,8 +1186,14 @@ export class CdpController extends CdpSessionManager {
     return this.evaluate(scope.target, expression, { ...options, ...(scope.commandOptions || {}) });
   }
 
-  async frameUrlForScope(scope) {
-    return await ignoreErrorAsync(() => this.frameEvaluate(scope, 'location.href', { contextId: scope.contextId }), '') || '';
+  async frameUrlForScope(scope, options = {}) {
+    try {
+      return await this.frameEvaluate(scope, 'location.href', { ...options, contextId: scope.contextId }) || '';
+    } catch (err) {
+      if ((options.deadline !== undefined || options.signal)
+        && (err?.isDeadlineExceeded || err?.isCommandTimeout || err?.isAborted || err?.isDialogOpened)) throw err;
+      return '';
+    }
   }
 
   async readDomSnapshot(scope, options, known = null) {
@@ -1740,10 +1746,10 @@ export class CdpController extends CdpSessionManager {
     }
   }
 
-  async sourceGuardedExpression(scope, build, sourceAllowed) {
+  async sourceGuardedExpression(scope, build, sourceAllowed, options) {
     if (!sourceAllowed) return build(scope);
     if (!scope.contextId) return null;
-    const url = await this.frameUrlForScope(scope);
+    const url = await this.frameUrlForScope(scope, options);
     if (!url || !await sourceAllowed(url)) return null;
     const expression = await build(scope, url);
     return expression && `(() => location.href === ${JSON.stringify(url)} && self.origin === location.origin
@@ -1756,7 +1762,7 @@ export class CdpController extends CdpSessionManager {
       const fresh = await this.scopeFor(scope.target, { ...options, ...(scope.commandOptions || {}), frameId: meta.ownerFrameId || meta.frameId, allowMainWorld: false });
       scope = scope.commandOptions ? { ...fresh, commandOptions: scope.commandOptions } : fresh;
     }
-    const expression = await this.sourceGuardedExpression(scope, (current, url) => build(current, meta, url), sourceAllowed);
+    const expression = await this.sourceGuardedExpression(scope, (current, url) => build(current, meta, url), sourceAllowed, options);
     return expression ? this.frameEvaluate(scope, expression, { ...options, contextId: scope.contextId }) : null;
   }
 
@@ -1764,7 +1770,7 @@ export class CdpController extends CdpSessionManager {
     const build = typeof expression === 'function' ? expression : () => expression;
     const { sourceAllowed, ...evaluateOptions } = options;
     const evaluateIn = async (scope) => {
-      const guarded = await this.sourceGuardedExpression(scope, build, sourceAllowed);
+      const guarded = await this.sourceGuardedExpression(scope, build, sourceAllowed, evaluateOptions);
       return guarded ? this.evaluate(scope.target, guarded, { ...evaluateOptions, contextId: scope.contextId })
         : { ok: false, reason: 'mcp_host_not_allowed' };
     };
@@ -3487,15 +3493,17 @@ export class CdpController extends CdpSessionManager {
             this.evaluateScoped(target, commandOptions, urlExpression, urlScope, { ...commandOptions, sourceAllowed }),
             aborted,
           ]);
+          if (signal?.aborted) return { ok: false, reason: 'aborted' };
+          if (Date.now() >= deadline) return { ok: false, reason: 'timeout' };
           if (urlProbe?.reason === 'mcp_host_not_allowed') return urlProbe;
           const urlMatched = !urlScope || urlProbe?.matched;
           const probe = urlMatched ? await Promise.race([
             this.evaluateScoped(target, scopeOptions, expression, scoped, { ...commandOptions, sourceAllowed }),
             aborted,
           ]) : null;
-          if (probe?.reason === 'mcp_host_not_allowed') return probe;
           if (signal?.aborted) return { ok: false, reason: 'aborted' };
           if (Date.now() >= deadline) return { ok: false, reason: 'timeout' };
+          if (probe?.reason === 'mcp_host_not_allowed') return probe;
           if (checkChildText && (!waitUrl || probe?.urlMatched)) {
             const childResult = probe?.present ? { present: false, unread: [] } : await this.textInChildFrames(target, text, commandOptions, sourceAllowed);
             if (signal?.aborted) return { ok: false, reason: 'aborted' };
