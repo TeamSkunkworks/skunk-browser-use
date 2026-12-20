@@ -430,12 +430,12 @@ for (const phase of ['install response', 'install execution', 'read', 'stop']) {
     if (phase !== 'stop') assert.equal(window.__agySettleWatch, undefined);
 
     nextInstalled = Promise.withResolvers();
+    const previousWatch = window.__agySettleWatch;
     const next = ctl.waitForSettle(1, { timeoutMs: 500, quietMs: 20 });
-    const nextWatch = window.__agySettleWatch;
     const activeWatch = await nextInstalled.promise;
     release();
     assert.equal(window.__agySettleWatch, activeWatch);
-    assert.notEqual(activeWatch, nextWatch);
+    assert.notEqual(activeWatch, previousWatch);
     assert.equal(await next, 'quiet');
     assert.equal(window.__agySettleWatch, undefined);
   });
