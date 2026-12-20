@@ -153,6 +153,7 @@ function formatRetryFailureReason(actionType, reason) {
 
 function failureDetail(outcome) {
   if (outcome?.detail) return outcome.detail;
+  if (outcome?.downloadState === 'failed') return 'download=failed';
   if (outcome?.reason === 'value_rejected' && typeof outcome.value === 'string') {
     return `value_rejected: the field holds ${JSON.stringify(outcome.value)}`;
   }
@@ -2205,7 +2206,7 @@ export class AgentLoop {
       action: `${actionType} ${action.ref ? `[Ref ${action.ref}]` : ''} ${action.text ? `"${action.text}"` : ''} ${action.go || ''} ${action.tool || ''} ${action.url ? action.url : ''}`.replace(/\s+/g, ' ').trim(),
       reason: modelReason || action.reason,
       badge: 'auto',
-      status: actionType === 'save_download' && outcome?.downloadState !== 'completed'
+      status: (actionType === 'save_pdf' || actionType === 'save_download') && outcome?.downloadState !== 'completed'
         ? '다운로드 요청 · 완료 미확인'
         : '자동 실행 성공',
       screenshot: snapshot.screenshot,
@@ -2841,7 +2842,7 @@ export class AgentLoop {
         });
 
       case 'save_pdf':
-        if (this.secretVault.entries.length) return { ok: false, reason: 'secret_values_registered' };
+        if (this.secretVault.entries.length) return { ok: false, reason: 'secret_values_registered', downloadState: 'failed' };
         return this.cdpController.savePdf(tabId, {
           landscape: action.landscape,
           printBackground: action.printBackground,

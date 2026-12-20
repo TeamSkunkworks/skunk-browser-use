@@ -5,9 +5,10 @@ import os from 'node:os';
 import { PAUSE_ABORT_REASON } from '../bridge/backends/agent-process.js';
 import { codexBackend } from '../bridge/backends/codex-backend.js';
 import { AgySession, shouldReanchor } from '../bridge/backends/agy-session.js';
-import { buildObservation } from '../bridge/backends/agy-client.js';
+import { buildObservation, buildSessionPreamble } from '../bridge/backends/agy-client.js';
 import { saveDownload } from '../extension/agent/cdp/cdp-download.js';
 import { AgentLoop, describeRunResult, isScheduledRiskAllowed, PAGE_UNCONTROLLABLE, PAGE_UNREADABLE } from '../extension/agent/loop/agent-loop.js';
+import { formatHistoryExport } from '../extension/history/history-export.js';
 import { formatRunResult } from '../extension/mcp/mcp-panel.js';
 import { createSecretVault } from '../extension/settings/secret-values.js';
 import { acquireWindowsPsLock } from './test-helpers.js';
@@ -124,7 +125,7 @@ class MockCdpController {
     return this.withDebugger(tabId, async () => {
       this.executedActions.push({ type: 'save_pdf', ...params });
       const filename = params?.filename || 'page.pdf';
-      return { ok: true, detail: `completed ${filename} (1 page)` };
+      return { ok: true, downloadState: 'unconfirmed', detail: `unconfirmed ${filename} (1 page)` };
     });
   }
 
@@ -516,6 +517,50 @@ async function checkFileOnlyBodyDownload(downloadState) {
 for (const state of ['completed', 'unconfirmed', 'failed']) {
   test(`file-only body downloads keep extraction separate from ${state} download status`, () => checkFileOnlyBodyDownload(state));
 }
+
+for (const [state, status, badge] of [
+  ['unconfirmed', '다운로드 요청 · 완료 미확인', 'auto'],
+  ['completed', '자동 실행 성공', 'auto'],
+  ['failed', '재시도', 'blocked'],
+]) {
+  test(`save_pdf reports ${state} to the model and step log`, async () => {
+    const cdp = new MockCdpController();
+    const detail = state === 'failed' ? 'download=failed' : `${state} page.pdf (1 page)`;
+    if (state !== 'unconfirmed') {
+      cdp.savePdf = async () => state === 'failed'
+        ? { ok: false, reason: 'download_failed', downloadState: 'failed' }
+        : { ok: true, downloadState: 'completed', detail };
+    }
+    const bridge = new MockBridgeClient([
+      { action: 'save_pdf', filename: 'page.pdf' },
+      { action: 'done', message: 'Finished' },
+    ]);
+    const steps = [];
+    await new AgentLoop({ cdpController: cdp, onStepLog: (step) => steps.push(step) }).start({
+      goal: 'Download a PDF of the current page',
+      targetTabId: 42,
+      bridgeClient: bridge,
+    });
+
+    assert.deepEqual(bridge.queries[1].lastResults.map(({ action, detail }) => ({ action, detail })), [
+      { action: 'save_pdf', detail },
+    ]);
+    const step = steps.find(({ action }) => action === 'save_pdf');
+    assert.equal(step?.status, status);
+    assert.equal(step?.badge, badge);
+    if (state === 'unconfirmed') {
+      const markdown = formatHistoryExport([{ turns: [{ steps: [step] }] }], 'markdown');
+      assert.match(markdown, /다운로드 요청 · 완료 미확인|Download requested · completion unconfirmed/);
+    }
+  });
+}
+
+test('browser preamble distinguishes download requests from completed PDF and data files', () => {
+  const preamble = buildSessionPreamble({ goal: 'Download a file' });
+  assert.match(preamble, /save_pdf .* requests a browser download/);
+  assert.match(preamble, /For both save_pdf and save_download, an unconfirmed download result/);
+  assert.match(preamble, /Only say the file was saved if the download is confirmed completed/);
+});
 
 test('file-only exports reject clipped tables and document changes without exposing partial rows', async () => {
   const clippedTabId = 1483;
