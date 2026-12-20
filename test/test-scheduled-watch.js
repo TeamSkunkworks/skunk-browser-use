@@ -733,3 +733,40 @@ test('settings export leaves out the watch digest and run marker', () => {
   assert.equal('lastDigest' in exported.shortcuts[0], false);
   assert.equal('watchRun' in exported.shortcuts[0], false);
 });
+
+test('a slow read across disable and re-enable with the same options discards the stale check', async () => {
+  const shortcut = watchShortcut({ watchGeneration: 1 }, { lastDigest: digestOf() });
+  let stored = shortcut;
+  const saved = [];
+  const finished = [];
+  const tabs = fakeTabs('https://example.com/news');
+  await withRuntime(async (sent) => {
+    const runner = watchRunner({
+      saved,
+      tabs,
+      readWatchedText: async () => {
+        stored = watchShortcut({ watchGeneration: 3 }, { lastDigest: undefined });
+        return watchPage('header\nprice: 20');
+      },
+      reloadStoredShortcut: async () => stored,
+      onFinished: (_shortcut, outcome) => finished.push(outcome),
+    });
+    assert.equal(await runner.checkNotifyWatch(shortcut), false);
+    assert.deepEqual(saved, []);
+    assert.deepEqual(sent, []);
+    assert.deepEqual(tabs.removed, [7]);
+    assert.deepEqual(finished, ['stopped']);
+  });
+});
+
+test('a notify watch check stops when saving its digest is rejected due to a newer activation', async () => {
+  const shortcut = watchShortcut({ watchGeneration: 1 }, { lastDigest: undefined });
+  const finished = [];
+  const runner = watchRunner({
+    saveWatchDigest: async () => false,
+    reloadStoredShortcut: async () => shortcut,
+    onFinished: (_shortcut, outcome) => finished.push(outcome),
+  });
+  assert.equal(await runner.checkNotifyWatch(shortcut), false);
+  assert.deepEqual(finished, ['stopped']);
+});

@@ -2195,3 +2195,115 @@ test('recovery retry keeps active watch tab and check state, and preserves tabs 
   assert.equal(openTabs.has(202), false);
   assert.equal(openTabs.has(301), true);
 });
+
+test('background watch check does not notify or overwrite baseline and timestamp after disable and re-enable with the same options', async (t) => {
+  const previous = globalThis.chrome;
+  t.after(() => { globalThis.chrome = previous; });
+  const now = Date.now();
+  const initialLastRun = now - 30 * 60000;
+  const oldDigest = watchDigest('header\nprice: 10', 'price');
+  const localData = new Map([
+    ['savedShortcuts', [{
+      id: 'watch-toggle',
+      command: '/watch-toggle',
+      title: '가격 감시',
+      prompt: '가격을 확인해 줘',
+      createdAt: now - 60 * 60000,
+      updatedAt: now - 60 * 60000,
+      lastDigest: oldDigest,
+      schedule: {
+        enabled: true,
+        type: 'watch',
+        url: 'https://example.com/news',
+        phrase: 'price',
+        intervalMinutes: 30,
+        mode: 'notify',
+        lastRunTimestamp: initialLastRun,
+      },
+    }]],
+  ]);
+  const sessionData = new Map();
+  const notifications = [];
+  let onMessage = null;
+  let releaseRead;
+  let readStarted;
+  const readStartedPromise = new Promise((resolve) => { readStarted = resolve; });
+  const readGate = new Promise((resolve) => { releaseRead = resolve; });
+  const makeStorage = (map) => ({
+    get: async (keys) => {
+      const out = {};
+      for (const key of Array.isArray(keys) ? keys : [keys]) {
+        if (map.has(key)) out[key] = structuredClone(map.get(key));
+      }
+      return out;
+    },
+    set: async (items) => {
+      for (const [key, value] of Object.entries(items)) map.set(key, structuredClone(value));
+    },
+    remove: async (keys) => {
+      for (const key of Array.isArray(keys) ? keys : [keys]) map.delete(key);
+    },
+  });
+  globalThis.chrome = {
+    storage: {
+      local: makeStorage(localData),
+      session: makeStorage(sessionData),
+    },
+    notifications: {
+      create: async (_id, options) => {
+        notifications.push(options);
+      },
+      clear: async () => true,
+      onClicked: { addListener: () => {} },
+      onClosed: { addListener: () => {} },
+    },
+    runtime: {
+      getContexts: async () => [],
+      getURL: (path) => `chrome-extension://test/${path}`,
+      onMessage: { addListener: (listener) => { onMessage = listener; } },
+      sendMessage: async () => {},
+    },
+    tabs: {
+      query: async () => [],
+      create: async () => ({ id: 901, url: 'chrome-extension://test/scheduled-watch-tab.html' }),
+      update: async (_tabId, { url }) => ({ id: 901, status: 'complete', url }),
+      get: async () => ({ id: 901, status: 'complete', url: 'https://example.com/news' }),
+      remove: async () => {},
+    },
+    debugger: {
+      attach: (_target, _version, cb) => cb(),
+      detach: (_target, cb) => cb(),
+      sendCommand: (_target, _method, _params, cb) => {
+        readStarted();
+        readGate.then(() => {
+          cb({ result: { value: { url: 'https://example.com/news', text: 'header\nprice: 20' } } });
+        });
+      },
+    },
+  };
+
+  await import('../extension/background.js?test=watch-generation-toggle');
+  await flush();
+
+  const checkPromise = new Promise((resolve) => {
+    onMessage({ type: 'CHECK_SCHEDULES_NOW' }, {}, resolve);
+  });
+  await readStartedPromise;
+
+  const scheduler = new SchedulerManager();
+  await scheduler.setScheduleEnabled('watch-toggle', false, new Date(now + 1000));
+  await scheduler.setScheduleEnabled('watch-toggle', true, new Date(now + 2000));
+  const [reEnabled] = await scheduler.getShortcuts(new Date(now + 2000));
+  const resetTimestamp = reEnabled.schedule.lastRunTimestamp;
+
+  releaseRead();
+  await checkPromise;
+  await flush();
+  await flush();
+
+  const [after] = await scheduler.getShortcuts(new Date(now + 3000));
+  assert.deepEqual(notifications, []);
+  assert.equal(after.lastDigest, undefined);
+  assert.equal(after.schedule.lastRunTimestamp, resetTimestamp);
+  assert.equal(after.schedule.watchGeneration, reEnabled.schedule.watchGeneration);
+});

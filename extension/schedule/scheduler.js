@@ -176,7 +176,8 @@ export function watchStateChanged(sched, previous) {
     (sched.selector ?? '') !== (previous.selector ?? '') ||
     JSON.stringify(sched.condition ?? null) !== JSON.stringify(previous.condition ?? null) ||
     sched.intervalMinutes !== previous.intervalMinutes ||
-    sched.mode !== previous.mode;
+    sched.mode !== previous.mode ||
+    (sched.watchGeneration ?? 0) !== (previous.watchGeneration ?? 0);
 }
 
 function validateSchedule(sched, previous, now) {
@@ -319,6 +320,9 @@ function upsertShortcut(list, shortcut, now) {
     if (shortcut.schedule.lastRunTimestamp == null && existing.schedule.lastRunTimestamp != null) {
       shortcut.schedule.lastRunTimestamp = existing.schedule.lastRunTimestamp;
     }
+    if (shortcut.schedule.watchGeneration == null && existing.schedule.watchGeneration != null) {
+      shortcut.schedule.watchGeneration = existing.schedule.watchGeneration;
+    }
   }
   if (shortcut.schedule) migrateRunRecord(shortcut.schedule, now);
 
@@ -345,6 +349,12 @@ function upsertShortcut(list, shortcut, now) {
     }
   }
   const watchReset = sched != null && watchStateChanged(sched, previousSchedule);
+  if (watchReset && previousSchedule != null && (sched.type === 'watch' || previousSchedule.type === 'watch')) {
+    const previousGeneration = Number.isSafeInteger(previousSchedule.watchGeneration) && previousSchedule.watchGeneration > 0
+      ? previousSchedule.watchGeneration
+      : 0;
+    sched.watchGeneration = previousGeneration + 1;
+  }
   if (watchReset && sched.type === 'watch' && sched.enabled === true) {
     sched.lastRunTimestamp = toMillis(now) - sched.intervalMinutes * MINUTE_MS;
   }
@@ -413,6 +423,7 @@ function importedSchedule(schedule, now) {
   const imported = { ...schedule };
   delete imported.lastRunKey;
   delete imported.lastRunTimestamp;
+  delete imported.watchGeneration;
   if (!isSupportedScheduleType(imported.type)) imported.enabled = false;
   if (imported.type === 'once' && imported.enabled && isExpiredOnceSchedule(imported, now)) {
     imported.enabled = false;
@@ -663,6 +674,22 @@ export class SchedulerManager {
     if (typeof chrome !== 'undefined' && chrome.storage?.local) {
       await chrome.storage.local.set({ savedShortcuts: list });
     }
+  }
+
+  async markWatchExecuted(shortcutId, watch, now = new Date()) {
+    return this.withShortcutLock(() => this.markWatchExecutedBody(shortcutId, watch, now));
+  }
+
+  async markWatchExecutedBody(shortcutId, watch, now = new Date()) {
+    const list = await this.readShortcutsBody(now);
+    const item = list.find((s) => s.id === shortcutId);
+    if (!item || watchStateChanged(item.schedule ?? {}, watch)) return false;
+
+    item.schedule.lastRunTimestamp = toMillis(now);
+    if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+      await chrome.storage.local.set({ savedShortcuts: list });
+    }
+    return true;
   }
 
   async getScheduledRunRecords() {
