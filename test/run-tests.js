@@ -16328,7 +16328,7 @@ async function testTokenBudgetStoredAndPassedToScheduledRun() {
       command: '/budget',
       title: 'Budget',
       prompt: 'Check the total',
-      maxTokens: 12000.9,
+      maxTokens: 12000,
       schedule: { enabled: true, type: 'daily', time: '09:00' },
     }, savedAt);
 
@@ -16345,6 +16345,16 @@ async function testTokenBudgetStoredAndPassedToScheduledRun() {
     assert.strictEqual(kept[0].prompt, 'Check the total again');
     assert.strictEqual(kept[0].maxTokens, 12000);
 
+    for (const maxTokens of [0, -2, 1.5, 'not a number']) {
+      await assert.rejects(scheduler.saveShortcut({
+        id: 'sc_budget',
+        command: '/budget',
+        prompt: 'Invalid update',
+        maxTokens,
+      }, savedAt), RangeError);
+      assert.deepStrictEqual(await scheduler.getShortcuts(), kept);
+    }
+
     await scheduler.saveShortcut({
       id: 'sc_budget',
       command: '/budget',
@@ -16355,15 +16365,14 @@ async function testTokenBudgetStoredAndPassedToScheduledRun() {
     const cleared = await scheduler.getShortcuts();
     assert.strictEqual(Object.hasOwn(cleared[0], 'maxTokens'), false);
 
-    await scheduler.saveShortcut({
+    await assert.rejects(scheduler.saveShortcut({
       id: 'sc_zero',
       command: '/zero',
-      prompt: 'No cap',
+      prompt: 'Invalid cap',
       maxTokens: 0,
       schedule: { enabled: false },
-    }, savedAt);
-    const zero = (await scheduler.getShortcuts()).find((item) => item.id === 'sc_zero');
-    assert.strictEqual(Object.hasOwn(zero, 'maxTokens'), false);
+    }, savedAt), RangeError);
+    assert.strictEqual((await scheduler.getShortcuts()).some((item) => item.id === 'sc_zero'), false);
 
     const calls = [];
     const runner = createScheduledRunner({
