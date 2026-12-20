@@ -653,6 +653,7 @@ test('interactive waiting notification opens the panel without a history thread'
     durationMs: 0,
     tabId: 42,
     threadId: 'live-thread',
+    confirmationId: 'live-confirmation',
     goal: 'do not leak',
     title: 'do not leak',
   }), true);
@@ -662,8 +663,85 @@ test('interactive waiting notification opens the panel without a history thread'
   await notifier.onNotificationClicked(chromeApi.created[0].id);
   assert.deepEqual(posted, [{
     tabId: 42,
-    message: { type: 'OPEN_SCHEDULED_HISTORY', threadId: null, view: 'chat' },
+    message: { type: 'OPEN_SCHEDULED_HISTORY', threadId: null, view: 'chat', confirmationId: 'live-confirmation' },
   }]);
+});
+
+test('resolving a confirmation while Chrome is still creating its notification clears only that card', async () => {
+  const chromeApi = interactiveChrome();
+  const notifier = makeNotifier(chromeApi);
+  const waiting = { waiting: true, panelVisible: false, tabId: 42 };
+  await notifier.notifyInteractiveResult({ ...waiting, confirmationId: 'other-card' });
+  await notifier.notifyResult({ outcome: 'done', tabId: 42, threadId: 'history' });
+
+  const create = chromeApi.notifications.create;
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  chromeApi.notifications.create = async (id, options) => {
+    started.resolve(id);
+    await release.promise;
+    return create(id, options);
+  };
+
+  const publishing = notifier.notifyInteractiveResult({ ...waiting, confirmationId: 'resolved-card' });
+  const resolvedId = await started.promise;
+  const clearing = notifier.clearConfirmation('resolved-card');
+  release.resolve();
+  assert.equal(await publishing, true);
+  assert.equal(await clearing, true);
+  assert.deepEqual(chromeApi.cleared, [resolvedId]);
+  assert.deepEqual(Object.keys(chromeApi.store.scheduledNotificationState.clickTargets),
+    chromeApi.created.slice(0, 2).map(({ id }) => id));
+  assert.equal(await notifier.onNotificationClicked(resolvedId), false);
+});
+
+test('resolving a confirmation before the panel is ready drops its queued navigation', async () => {
+  const chromeApi = interactiveChrome();
+  const notifier = makeNotifier(chromeApi);
+  await notifier.notifyInteractiveResult({ waiting: true, panelVisible: false, tabId: 42, confirmationId: 'card' });
+  const [{ id }] = chromeApi.created;
+  assert.equal(await notifier.onNotificationClicked(id), true);
+  assert.equal(await notifier.clearConfirmation('card'), true);
+  const ready = makeNotifier(chromeApi, {
+    postToReadyPanels: () => assert.fail('should not navigate to the resolved card'),
+  });
+  assert.equal(await ready.onPanelReady(42), false);
+  assert.deepEqual(chromeApi.cleared, [id]);
+});
+
+test('overflow clears evicted Chrome notifications without breaking the remaining destinations', async () => {
+  const chromeApi = interactiveChrome();
+  const posted = [];
+  const notifier = makeNotifier(chromeApi, {
+    now: () => 1000,
+    postToReadyPanels: (tabId, message) => {
+      posted.push({ tabId, message });
+      return true;
+    },
+  });
+  const older = { id: 'older', occurrenceTimestamp: 1000 };
+  await notifier.notifyPending(older);
+  await notifier.notifyResult({ outcome: 'done', tabId: 42, threadId: 'evicted' });
+  for (let i = 0; i < 47; i++) {
+    await notifier.notifyResult({ outcome: 'done', tabId: 42, threadId: `history-${i}` });
+  }
+  await notifier.notifyResult({ outcome: 'done', tabId: 42, threadId: 'kept' });
+  await notifier.notifyPending({ id: 'newer', occurrenceTimestamp: 1000 });
+  await notifier.notifyInteractiveResult({ waiting: true, panelVisible: false, tabId: 42, confirmationId: 'card' });
+
+  const ids = chromeApi.created.map(({ id }) => id);
+  assert.deepEqual(chromeApi.cleared, ids.slice(0, 2));
+  assert.deepEqual(Object.keys(chromeApi.store.scheduledNotificationState.clickTargets), ids.slice(2));
+  assert.equal(await notifier.notifyPending(older), false);
+  assert.equal(await notifier.clearPending(older.id, older.occurrenceTimestamp), true);
+  assert.deepEqual(chromeApi.cleared, ids.slice(0, 2));
+
+  for (const id of ids.slice(-3)) assert.equal(await notifier.onNotificationClicked(id), true);
+  assert.deepEqual(posted, [
+    { tabId: 42, message: { type: 'OPEN_SCHEDULED_HISTORY', threadId: 'kept', historyNotice: 'missing' } },
+    { tabId: 42, message: { type: 'OPEN_SCHEDULED_HISTORY', threadId: null, view: 'shortcuts' } },
+    { tabId: 42, message: { type: 'OPEN_SCHEDULED_HISTORY', threadId: null, view: 'chat', confirmationId: 'card' } },
+  ]);
 });
 
 test('prunePending clears removed occurrence notification and click target while keeping other pending and same-tab result notifications', async () => {

@@ -85,11 +85,11 @@ function parseNotificationId(id) {
   return { tabId: tabId > 0 ? tabId : null };
 }
 
-function keepNewest(record, limit) {
+function oldestBeyondLimit(record, limit) {
   const entries = Object.entries(record);
-  if (entries.length <= limit) return record;
-  entries.sort(([, a], [, b]) => (b.createdAt || 0) - (a.createdAt || 0));
-  return Object.fromEntries(entries.slice(0, limit));
+  if (entries.length <= limit) return [];
+  entries.reverse().sort(([, a], [, b]) => (b.createdAt || 0) - (a.createdAt || 0));
+  return entries.slice(limit).map(([id]) => id);
 }
 
 export function createScheduledNotifications({
@@ -124,8 +124,13 @@ export function createScheduledNotifications({
       const { fromSession, ...state } = await readState();
       const result = await change(state);
       if (result === false) return false;
-      state.clickTargets = keepNewest(state.clickTargets, CLICK_TARGET_LIMIT);
-      state.navigations = keepNewest(state.navigations, NAVIGATION_LIMIT);
+      for (const id of oldestBeyondLimit(state.clickTargets, CLICK_TARGET_LIMIT)) {
+        await clearNotification(id);
+        removeClickTarget(state, id);
+      }
+      for (const id of oldestBeyondLimit(state.navigations, NAVIGATION_LIMIT)) {
+        delete state.navigations[id];
+      }
       const session = chromeApi.storage.session;
       try {
         await chromeApi.storage.local.set({ [STATE_KEY]: state });
@@ -185,6 +190,13 @@ export function createScheduledNotifications({
     } catch {}
   }
 
+  function removeClickTarget(state, id) {
+    delete state.clickTargets[id];
+    for (const entry of Object.values(state.pending)) {
+      if (entry?.notificationId === id) entry.notificationId = null;
+    }
+  }
+
   function deliverNavigation(tabId) {
     return mutate((state) => {
       const navigation = state.navigations[tabId];
@@ -194,6 +206,7 @@ export function createScheduledNotifications({
         : { type: 'OPEN_SCHEDULED_HISTORY', threadId: navigation.threadId };
       if (navigation.view) message.view = navigation.view;
       if (navigation.historyNotice) message.historyNotice = navigation.historyNotice;
+      if (navigation.confirmationId) message.confirmationId = navigation.confirmationId;
       const delivered = postToReadyPanels(tabId, message);
       if (delivered) delete state.navigations[tabId];
       return delivered;
@@ -301,24 +314,48 @@ export function createScheduledNotifications({
 
   async function notifyInteractiveResult(message) {
     try {
-      const decision = interactiveNotificationDecision({
-        enabled: await isInteractiveEnabled(),
-        panelVisible: message?.panelVisible,
-        durationMs: message?.durationMs,
-        outcome: message?.outcome,
-        waiting: message?.waiting === true,
+      return await mutate(async (state) => {
+        const decision = interactiveNotificationDecision({
+          enabled: await isInteractiveEnabled(),
+          panelVisible: message?.panelVisible,
+          durationMs: message?.durationMs,
+          outcome: message?.outcome,
+          waiting: message?.waiting === true,
+        });
+        if (!decision) return false;
+        const confirmationId = decision.waiting ? message.confirmationId : null;
+        if (decision.waiting && (typeof confirmationId !== 'string' || !confirmationId)) return false;
+        const tabId = positiveInteger(message.tabId) ?? (await activeTabId());
+        const id = notificationIdFor(tabId);
+        const threadId = decision.waiting ? null : threadIdOf(message.threadId);
+        const body = decision.waiting ? INTERACTIVE_WAITING_BODY : INTERACTIVE_BODY;
+        await show(id, INTERACTIVE_RESULT_TITLES.get(decision.outcome), body);
+        state.clickTargets[id] = { threadId, view: decision.view, confirmationId, createdAt: now() };
+        return true;
       });
-      if (!decision) return false;
-      const title = INTERACTIVE_RESULT_TITLES.get(decision.outcome);
-      if (!title) return false;
-      const tabId = positiveInteger(message?.tabId) ?? (await activeTabId());
-      const threadId = decision.waiting ? null : threadIdOf(message?.threadId);
-      const body = decision.waiting ? INTERACTIVE_WAITING_BODY : INTERACTIVE_BODY;
-      return await publishResult({ title, body, tabId, threadId, view: decision.view });
     } catch (err) {
       console.warn('[Notifications] Interactive notification failed:', err?.message);
       return false;
     }
+  }
+
+  function clearConfirmation(confirmationId) {
+    if (typeof confirmationId !== 'string' || !confirmationId) return Promise.resolve(false);
+    return mutate(async (state) => {
+      let changed = false;
+      for (const [id, target] of Object.entries(state.clickTargets)) {
+        if (target.confirmationId !== confirmationId) continue;
+        await clearNotification(id);
+        delete state.clickTargets[id];
+        changed = true;
+      }
+      for (const [tabId, target] of Object.entries(state.navigations)) {
+        if (target.confirmationId !== confirmationId) continue;
+        delete state.navigations[tabId];
+        changed = true;
+      }
+      return changed;
+    });
   }
 
   async function onNotificationClicked(notificationId) {
@@ -330,10 +367,7 @@ export function createScheduledNotifications({
       : openSidePanel(parsed.tabId).catch(() => false);
     const target = await mutate((state) => {
       const found = state.clickTargets[notificationId] ?? null;
-      delete state.clickTargets[notificationId];
-      for (const entry of Object.values(state.pending)) {
-        if (entry?.notificationId === notificationId) entry.notificationId = null;
-      }
+      removeClickTarget(state, notificationId);
       return found;
     });
     await clearNotification(notificationId);
@@ -379,6 +413,7 @@ export function createScheduledNotifications({
     notifyResult,
     notifyInterrupted,
     notifyInteractiveResult,
+    clearConfirmation,
     onNotificationClicked,
     onPanelReady,
     onTabRemoved,

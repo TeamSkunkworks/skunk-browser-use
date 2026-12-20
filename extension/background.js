@@ -799,6 +799,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (sender?.id === chrome.runtime.id) notifier.notifyInteractiveResult(message);
     return;
   }
+  if (message.type === 'CLEAR_INTERACTIVE_CONFIRMATION') {
+    if (sender?.id === chrome.runtime.id) notifier.clearConfirmation(message.confirmationId).catch(() => {});
+    return;
+  }
   if (message.type === 'PING') {
     sendResponse({ status: 'PONG' });
     return true;
