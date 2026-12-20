@@ -116,8 +116,8 @@ function sameSupportData(value, sanitized) {
     && keys.every((key) => Object.hasOwn(sanitized, key) && sameSupportData(value[key], sanitized[key]));
 }
 
-export function effectiveDevLogFilePath(env = process.env) {
-  return resolveSupportLogPath(devLogFilePath(env));
+export function effectiveDevLogFilePath(env = process.env, { warn = true } = {}) {
+  return resolveSupportLogPath(devLogFilePath(env), { warn });
 }
 
 function defaultSupportSibling(supportPath) {
@@ -242,7 +242,7 @@ function warnSupportSeparation(supportPath, effective) {
     : `[Bridge][dev] Support log path ${supportPath} already contains raw-format entries. Skipping support log writes and leaving the existing file unchanged.`);
 }
 
-function resolveSupportLogPath(supportPath) {
+function resolveSupportLogPath(supportPath, { warn = true } = {}) {
   if (!supportPath) return '';
   const key = foldPath(supportPath);
   const fingerprint = supportPathFingerprint(supportPath);
@@ -258,7 +258,7 @@ function resolveSupportLogPath(supportPath) {
     }
   }
   supportPathDecisions.set(key, { effective, fingerprint });
-  if (!clean || effective !== supportPath) warnSupportSeparation(supportPath, effective);
+  if (warn && (!clean || effective !== supportPath)) warnSupportSeparation(supportPath, effective);
   return effective;
 }
 
