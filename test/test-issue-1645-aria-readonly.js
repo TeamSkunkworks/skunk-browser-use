@@ -29,12 +29,14 @@ function makeHarness({ tagName = 'DIV', ariaReadonly = 'true', text = '요약 �
   const events = [];
   const doc = {
     activeElement: null,
+    hasFocus: () => true,
     defaultView: { getSelection: () => null, getComputedStyle: () => ({}) },
     querySelector: () => el,
     querySelectorAll: () => [],
     createRange: () => ({ selectNodeContents() {} }),
     createElement: () => ({ type: '', value: '' }),
   };
+  doc.defaultView.parent = doc.defaultView;
   const el = {
     nodeType: 1,
     tagName,
@@ -70,12 +72,14 @@ function makeHarness({ tagName = 'DIV', ariaReadonly = 'true', text = '요약 �
   return { el, doc, effects, events, attrs };
 }
 
-function runScript(doc, script) {
-  return new Function('document', 'requestAnimationFrame', 'InputEvent', 'Event', `return ${script}`)(
+function runScript(doc, script, location) {
+  return new Function('document', 'requestAnimationFrame', 'InputEvent', 'Event', 'location', 'self', `return ${script}`)(
     doc,
     (cb) => setTimeout(cb, 0),
     FakeInputEvent,
     FakeEvent,
+    location,
+    location,
   );
 }
 
@@ -189,3 +193,106 @@ test('type은 aria-readonly=true인 편집기에 입력 명령을 보내지 않�
   assert.deepEqual(commands, [['Input.insertText', { text: '새 내용' }]]);
   assert.equal(harness.el.textContent, '새 내용');
 });
+
+for (const focusChange of ['End', 'select', 'iframe', 'cross-origin iframe', null, 'cross-origin focused']) {
+  test(`비활성 창에서 입력 직전 포커스 확인: ${focusChange ?? '포커스 유지'}`, async () => {
+    const { doc, el } = makeHarness({ tagName: 'INPUT', ariaReadonly: null, text: 'original' });
+    doc.hasFocus = () => false;
+    const neighbor = { value: 'untouched' };
+    const siblingInput = { value: 'untouched' };
+    const siblingFrame = { tagName: 'IFRAME', contentDocument: { activeElement: siblingInput } };
+    const parentDoc = { querySelectorAll: () => [] };
+    const frame = { ownerDocument: parentDoc, getRootNode: () => parentDoc };
+    const crossOrigin = focusChange?.startsWith('cross-origin');
+    if (focusChange === 'iframe' || crossOrigin) {
+      parentDoc.activeElement = frame;
+      doc.defaultView.parent = {};
+      if (!crossOrigin) doc.defaultView.frameElement = frame;
+    }
+    el.select = () => { doc.activeElement = neighbor; };
+    const controller = new CdpController();
+    const target = { tabId: 1 };
+    controller.withSession = async (_tabId, run) => run(target);
+    controller.scopeStrict = async () => ({ ok: true, scoped: { target } });
+    controller.evaluate = async (_target, script) => runScript(doc, script);
+    if (crossOrigin) {
+      controller.focusedElementScope = async () => ({
+        target, objectGroup: 'focused', node: { backendNodeId: parentDoc.activeElement === frame ? 1 : 2 },
+      });
+    }
+    controller.sendCommand = async (_target, method, params) => {
+      if (method === 'Input.dispatchKeyEvent' && params.key === 'End' && params.type === 'rawKeyDown') {
+        if (focusChange === 'End') doc.activeElement = neighbor;
+        if (focusChange === 'iframe' || focusChange === 'cross-origin iframe') parentDoc.activeElement = siblingFrame;
+      }
+      if (method === 'Runtime.evaluate' && runScript(doc, params.expression) === el) {
+        return { result: { subtype: 'node', objectId: 'requested' } };
+      }
+      if (method === 'DOM.describeNode' && params.objectId === 'requested') return { node: { backendNodeId: 1 } };
+      if (method === 'Input.insertText') {
+        const recipient = doc.defaultView.parent === doc.defaultView || parentDoc.activeElement === frame
+          ? doc.activeElement
+          : parentDoc.activeElement.contentDocument.activeElement;
+        recipient.value += params.text;
+      }
+    };
+
+    const result = await controller.type(1, { ref: 1, text: ' appended', append: focusChange !== 'select' });
+    assert.equal(neighbor.value, 'untouched');
+    assert.equal(siblingInput.value, 'untouched');
+    if (focusChange && focusChange !== 'cross-origin focused') {
+      assert.deepEqual(result, { ok: false, reason: 'input_focus_changed' });
+      assert.equal(el.value, 'original');
+    } else {
+      assert.equal(result.ok, true, JSON.stringify(result));
+      assert.equal(el.value, 'original appended');
+    }
+  });
+}
+
+test('cross-origin 프레임 URL이 입력 직전에 바뀌면 MCP 출처 차단 사유를 반환한다', async () => {
+  const { doc } = makeHarness({ tagName: 'INPUT', ariaReadonly: null, text: 'original' });
+  doc.defaultView.parent = {};
+  const controller = new CdpController();
+  const target = { tabId: 1 };
+  const location = new URL('https://frame.example/original');
+  controller.withSession = async (_tabId, run) => run(target);
+  controller.scopeStrict = async () => ({ ok: true, scoped: { target, contextId: 1 } });
+  controller.evaluate = async (_target, script) => runScript(doc, script, location);
+  controller.focusedElementScope = async () => ({
+    target, objectGroup: 'focused', node: { backendNodeId: 1 },
+  });
+  let remoteResult;
+  controller.sendCommand = async (_target, method, params) => {
+    if (method === 'Runtime.evaluate') {
+      location.pathname = '/changed';
+      remoteResult = runScript(doc, params.expression, location);
+      return { result: { type: 'object', objectId: 'requested' } };
+    }
+    if (method === 'Runtime.getProperties') {
+      assert.equal(params.objectId, 'requested');
+      return {
+        result: Object.entries(remoteResult).map(([name, value]) => ({ name, value: { type: typeof value, value } })),
+      };
+    }
+    if (method !== 'Runtime.releaseObjectGroup') assert.fail(`Unexpected CDP command: ${method}`);
+  };
+
+  const result = await controller.type(1, { ref: 1, text: 'new', expectedOrigin: location.origin });
+  assert.deepEqual(result, { ok: false, reason: 'mcp_host_not_allowed' });
+});
+
+for (const emptyResult of [null, undefined]) {
+  test(`입력 직전 포커스 확인 결과가 ${emptyResult}이면 입력하지 않는다`, async () => {
+    const { doc } = makeHarness({ tagName: 'INPUT', ariaReadonly: null, text: 'original' });
+    const controller = new CdpController();
+    const target = { tabId: 1 };
+    controller.withSession = async (_tabId, run) => run(target);
+    controller.scopeStrict = async () => ({ ok: true, scoped: { target } });
+    controller.evaluate = async (_target, script, { userGesture }) => userGesture ? runScript(doc, script) : emptyResult;
+    controller.sendCommand = async (_target, method) => assert.fail(`Unexpected CDP command: ${method}`);
+
+    const result = await controller.type(1, { ref: 1, text: 'new' });
+    assert.deepEqual(result, { ok: false, reason: 'input_focus_changed' });
+  });
+}

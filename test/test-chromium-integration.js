@@ -4059,6 +4059,29 @@ run('type과 form_input은 maxlength를 지키고 잘린 실제 값을 보고한
   }),
 );
 
+run('#1775: End가 옆 입력칸으로 포커스를 옮기면 덧붙이지 않는다', () =>
+  withController('/rich-editor', async ({ page, ctl }) => {
+    await page.setContent('<form><input id="source" value="기존"><input id="neighbor" value="유지"></form>');
+    await page.locator('#source').evaluate((input) => {
+      input.addEventListener('keydown', (event) => {
+        if (event.key === 'End') input.form.elements.namedItem('neighbor').focus();
+      }, { once: true });
+    });
+    await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const { source } = await readRefs(page);
+    const args = { ref: source, text: ' 추가', append: true };
+
+    assert.deepEqual(await ctl.type(TAB_ID, args), { ok: false, reason: 'input_focus_changed' });
+    assert.equal(await page.locator('#neighbor').inputValue(), '유지');
+    assert.equal(await page.locator('#source').inputValue(), '기존');
+
+    const result = await ctl.type(TAB_ID, args);
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.equal(await page.locator('#source').inputValue(), '기존 추가');
+    assert.equal(await page.locator('#neighbor').inputValue(), '유지');
+  }),
+);
+
 run('type은 기존 글 뒤에 덧붙이고 교체·비우기에서 사라진 글자 수를 보고한다', () =>
   withController('/rich-editor', async ({ page, ctl }) => {
     await page.setContent(`<input id="input" value="기존"><textarea id="area">기존 메모</textarea><div id="ce" contenteditable="true"><p>인사</p><blockquote>인용문</blockquote><p>서명</p></div>`);

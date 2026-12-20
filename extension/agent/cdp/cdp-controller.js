@@ -12,7 +12,7 @@ import { MODEL_SCREEN_JPEG_QUALITY, MODEL_SCREEN_MAX_SIDE, modelScreenFrameFits 
 import { isSecretAllowedForUrl } from '../../settings/secret-values.js';
 import { buildMcpActivationGuard, CANCEL_MCP_MOUSE_ACTIVATION, STOP_MCP_ACTIVATION_GUARD } from '../page-scripts/mcp-activation.js';
 import { buildResolveAndClickScript, buildHoverScript } from '../page-scripts/click.js';
-import { buildFocusAndSelectScript, buildCommitValueScript, buildFormInputScript, buildReadValueScript, buildSettledReadValueScript, buildTypedTextCheckScript, normalizeInputTextForTag } from '../page-scripts/input.js';
+import { buildFocusAndSelectScript, buildInputFocusCheckScript, buildCommitValueScript, buildFormInputScript, buildReadValueScript, buildSettledReadValueScript, buildTypedTextCheckScript, normalizeInputTextForTag } from '../page-scripts/input.js';
 import { buildFindScript, buildReadTextScript, buildExtractTableScript, buildFindSearchScript } from '../page-scripts/read.js';
 import { buildWaitProbeScript, buildFrameHostShownScript, buildSiteToolScript, buildPageScript, buildClearRefsScript } from '../page-scripts/control.js';
 import { buildFileInputScript, buildDropTargetScript } from '../page-scripts/upload.js';
@@ -3069,14 +3069,47 @@ export class CdpController extends CdpSessionManager {
       : { ok: false, reason: 'mcp_host_not_allowed' })()`;
   }
 
-  async verifyScopedInputActive(scoped, verified) {
-    if (!verified?.url) return true;
-    const ok = await ignoreErrorAsync(() => this.evaluate(
-      scoped.target,
-      `location.href === ${JSON.stringify(verified.url)} && self.origin === location.origin && document.activeElement?.tagName !== 'IFRAME' && document.activeElement?.tagName !== 'FRAME'`,
-      { contextId: scoped.contextId },
-    ), false);
-    return ok === true;
+  async verifyScopedInputFocus(rootTarget, scoped, verified, ref) {
+    try {
+      const { target, contextId } = scoped;
+      const result = await this.evaluate(target, this.guardDocumentExpression(buildInputFocusCheckScript(ref), verified), { contextId });
+      const changed = { ok: false, reason: 'input_focus_changed' };
+      if (!result?.checkFrameFocus) return result ?? changed;
+
+      const focused = await this.focusedElementScope(rootTarget);
+      if (!focused) return changed;
+      const objectGroup = focused.objectGroup;
+      try {
+        if (focused.target.sessionId !== target.sessionId || !focused.node.backendNodeId) return changed;
+        const requested = await this.sendCommand(target, 'Runtime.evaluate', {
+          expression: this.guardDocumentExpression(buildInputFocusCheckScript(ref, true), verified),
+          contextId,
+          objectGroup,
+          returnByValue: false,
+        });
+        const remote = requested?.result;
+        if (requested?.exceptionDetails || !remote?.objectId) return changed;
+        if (remote.subtype !== 'node') {
+          if (verified?.url && remote.type === 'object' && !remote.subtype) {
+            const properties = await this.sendCommand(target, 'Runtime.getProperties', {
+              objectId: remote.objectId,
+              ownProperties: true,
+            });
+            const ok = properties?.result?.find(({ name }) => name === 'ok')?.value?.value;
+            const reason = properties?.result?.find(({ name }) => name === 'reason')?.value?.value;
+            if (ok === false && typeof reason === 'string') return { ok, reason };
+          }
+          return changed;
+        }
+        const { node } = await this.sendCommand(target, 'DOM.describeNode', { objectId: remote.objectId });
+        return node?.backendNodeId === focused.node.backendNodeId ? { ok: true } : changed;
+      } finally {
+        await ignoreErrorAsync(() => this.sendCommand(focused.target, 'Runtime.releaseObjectGroup', { objectGroup }));
+      }
+    } catch (err) {
+      if (isContextLostError(err)) return { ok: false, reason: 'context_destroyed' };
+      throw err;
+    }
   }
 
   async formInput(tabId, { ref, text, option, checked, frameId, sessionId, sourceAllowed, expectedOrigin }) {
@@ -3104,7 +3137,7 @@ export class CdpController extends CdpSessionManager {
       }
       if (result?.editable) {
         if (typeof text !== 'string') return { ok: false, reason: 'needs_text' };
-        return this.typeInScope(scoped, { ref, text, sourceAllowed, expectedOrigin, verifiedSource: verified });
+        return this.typeInScope(target, scoped, { ref, text, sourceAllowed, expectedOrigin, verifiedSource: verified });
       }
       if (result?.ok) return { ok: true, detail: result.detail ?? (result.value != null ? `value=${result.value}` : `checked=${result.checked}`) };
       return { ok: false, reason: result?.reason || 'not_editable', ...(result?.detail ? { detail: result.detail } : {}) };
@@ -3755,7 +3788,7 @@ export class CdpController extends CdpSessionManager {
       const verified = await this.verifyScopedSource(scoped, { sourceAllowed, expectedOrigin });
       if (!verified.ok) return { ok: false, reason: verified.reason };
       ({ text } = await this.resolveSecretInput(scoped, { text }));
-      return this.typeInScope(scoped, {
+      return this.typeInScope(target, scoped, {
         ref, text, append, pressEnter: press_enter, enterDestination, beforeEnter, sourceAllowed, expectedOrigin, verifiedSource: verified,
       });
     });
@@ -3866,7 +3899,7 @@ export class CdpController extends CdpSessionManager {
     }
   }
 
-  async typeInScope(scoped, { ref, text, append = false, pressEnter = false, enterDestination, beforeEnter, sourceAllowed, expectedOrigin, verifiedSource }) {
+  async typeInScope(rootTarget, scoped, { ref, text, append = false, pressEnter = false, enterDestination, beforeEnter, sourceAllowed, expectedOrigin, verifiedSource }) {
     const verified = verifiedSource || await this.verifyScopedSource(scoped, { sourceAllowed, expectedOrigin });
     if (!verified.ok) return { ok: false, reason: verified.reason };
     const preTypeToken = text ? crypto.randomUUID() : '';
@@ -3896,7 +3929,8 @@ export class CdpController extends CdpSessionManager {
     if (text === '' && append !== true) {
       let deleted = false;
       if (focused?.previousValue && !focused.directValue) {
-        if (!await this.verifyScopedInputActive(scoped, verified)) return { ok: false, reason: 'mcp_host_not_allowed' };
+        const ready = await this.verifyScopedInputFocus(rootTarget, scoped, verified, ref);
+        if (!ready?.ok) return ready;
         await dispatchKeyPress((params) => this.sendCommand(scoped.target, 'Input.dispatchKeyEvent', params), 'Backspace');
         const settled = await ignoreErrorAsync(() => this.evaluate(scoped.target, buildSettledReadValueScript(ref), { contextId: scoped.contextId }), null);
         deleted = settled === '';
@@ -3920,10 +3954,13 @@ export class CdpController extends CdpSessionManager {
         if (secretMarker) this.rememberStoredSecrets(storedSecrets, secretMarker, committed?.storedSecretValues, committed?.secretIdentity || focused?.secretIdentity, scoped.secretDomains, scoped.secretEntryHost, scoped.secretEntryOrigin);
         if (!committed?.ok) return valueFailure(committed, 'not_applied');
       } else {
-        if (!await this.verifyScopedInputActive(scoped, verified)) return { ok: false, reason: 'mcp_host_not_allowed' };
         if (append === true && !focused?.richText) {
+          const ready = await this.verifyScopedInputFocus(rootTarget, scoped, verified, ref);
+          if (!ready?.ok) return ready;
           await dispatchKeyPress((params) => this.sendCommand(scoped.target, 'Input.dispatchKeyEvent', params), 'End');
         }
+        const ready = await this.verifyScopedInputFocus(rootTarget, scoped, verified, ref);
+        if (!ready?.ok) return ready;
         await this.sendCommand(scoped.target, 'Input.insertText', { text });
         if (secretMarker) {
           const normalizedExpectedText = normalizeInputTextForTag(focused?.tagName, expectedText);
