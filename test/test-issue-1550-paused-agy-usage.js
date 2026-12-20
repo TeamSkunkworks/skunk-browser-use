@@ -107,6 +107,9 @@ test('devLog serializes usage for usage.late in both support and raw logs', asyn
     devLog('late usage recorded', '', {
       kind: 'usage.late',
       runId: 'run-late-1',
+      requestId: 'server_uuid_99',
+      attempt: 2,
+      data: { revives: 1, private: 'not for support logs' },
       usage: { inputTokens: 12, outputTokens: 28, totalTokens: 40 },
       toConsole: false,
     });
@@ -114,6 +117,9 @@ test('devLog serializes usage for usage.late in both support and raw logs', asyn
 
     const supportEntries = fs.readFileSync(supportPath, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
     assert.equal(supportEntries.at(-1)?.kind, 'usage.late');
+    assert.equal(supportEntries.at(-1)?.requestId, 'server_uuid_99');
+    assert.equal(supportEntries.at(-1)?.attempt, 2);
+    assert.deepEqual(supportEntries.at(-1)?.data, { revives: 1 });
     assert.deepEqual(supportEntries.at(-1)?.usage, { inputTokens: 12, outputTokens: 28, totalTokens: 40 });
 
     const deadline = Date.now() + 5000;
@@ -127,6 +133,9 @@ test('devLog serializes usage for usage.late in both support and raw logs', asyn
     }
     const rawEntries = rawText.split('\n').map((line) => JSON.parse(line));
     assert.equal(rawEntries.at(-1)?.kind, 'usage.late');
+    assert.equal(rawEntries.at(-1)?.requestId, 'server_uuid_99');
+    assert.equal(rawEntries.at(-1)?.attempt, 2);
+    assert.equal(rawEntries.at(-1)?.data.revives, 1);
     assert.deepEqual(rawEntries.at(-1)?.usage, { inputTokens: 12, outputTokens: 28, totalTokens: 40 });
   } finally {
     await flushDevLog();
@@ -310,7 +319,9 @@ test('AgySession.ask preserves client queryId separately from server requestId f
     loop.recordLateUsage(payload.usage, payload.step, payload.queryId);
   };
 
-  session.onDiscardedUsage = (usage, runId, step, queryId) => {
+  let discardedOrigin;
+  session.onDiscardedUsage = (usage, runId, step, queryId, origin) => {
+    discardedOrigin = origin;
     client.onLateUsage({
       type: 'late_usage',
       runId,
@@ -331,6 +342,7 @@ test('AgySession.ask preserves client queryId separately from server requestId f
       goal: 'test',
     },
     ac.signal,
+    { revives: 1 },
   );
   await new Promise((r) => setTimeout(r, 0));
   ac.abort('paused');
@@ -340,6 +352,9 @@ test('AgySession.ask preserves client queryId separately from server requestId f
 
   assert.equal(forwardedPayload?.queryId, 'ws_req_42');
   assert.equal(forwardedPayload?.step, 2);
+  assert.equal(discardedOrigin?.requestId, 'server_uuid_99');
+  assert.equal(discardedOrigin?.attempt, 1);
+  assert.equal(discardedOrigin?.revives, 1);
   const unavailable = await loop.pauseAfterQuery(null, query);
   assert.equal(unavailable, '');
   assert.equal(confirmCalls, 0);
