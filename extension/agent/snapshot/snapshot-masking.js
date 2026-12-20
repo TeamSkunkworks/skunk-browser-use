@@ -43,10 +43,10 @@ export function hasLayoutBox(el, rect) {
     if (!formControl) return true;
     for (let parent = parentNodeOf(el); parent; parent = parentNodeOf(parent)) {
       const style = computedStyleOf(parent);
-      if (style && hiddenStyle(style)) return false;
       if (style?.display === 'contents' || (!style?.display && parent.tagName === 'SLOT')) continue;
+      if (style && hiddenStyle(style)) return false;
       if (typeof parent.checkVisibility === 'function') {
-        return parent.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+        return parent.checkVisibility({ checkOpacity: true, checkVisibilityCSS: false });
       }
       if (style?.opacity === '0') return false;
     }

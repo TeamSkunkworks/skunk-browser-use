@@ -429,6 +429,10 @@ async function testVisibleInputInsideBoxlessWrappersOnRealChrome(client) {
       <div style="display: contents"><input aria-label="Hidden nickname"></div>
     </div>
     <div style="display: contents; visibility: hidden"><input aria-label="Hidden visibility"></div>
+    <div style="display: contents; content-visibility: hidden"><input aria-label="Shown contents cv"></div>
+    <div style="content-visibility: hidden"><div style="display: contents"><input aria-label="Hidden boxed cv"></div></div>
+    <div style="visibility: hidden"><input style="visibility: visible" aria-label="Shown visibility override"></div>
+    <div style="visibility: hidden"><input aria-label="Hidden boxed visibility"></div>
     <div style="opacity: 0"><div id="hidden-shadow-host"></div></div>
     <script>
       document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<slot></slot>';
@@ -438,11 +442,11 @@ async function testVisibleInputInsideBoxlessWrappersOnRealChrome(client) {
   const snapshot = await controller.takeSnapshot(1, { vision: false });
   const elements = observedElements(snapshot);
 
-  for (const name of ['Wrapped email', 'Slotted phone']) {
+  for (const name of ['Wrapped email', 'Slotted phone', 'Shown contents cv', 'Shown visibility override']) {
     assert.ok(elements.includes(`textbox "${name}"`), elements);
     assert.equal((await evaluate(buildFindScript(name))).listed, true, name);
   }
-  for (const name of ['Hidden nickname', 'Hidden visibility', 'Hidden shadow input']) {
+  for (const name of ['Hidden nickname', 'Hidden visibility', 'Hidden shadow input', 'Hidden boxed cv', 'Hidden boxed visibility']) {
     assert.ok(!elements.includes(name), elements);
     assert.equal((await evaluate(buildFindScript(name))).ok, false, name);
   }

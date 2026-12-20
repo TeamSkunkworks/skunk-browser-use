@@ -9544,6 +9544,7 @@ function testFindTagsMatchForNextObservation() {
 }
 
 function testVisibleInputInsideBoxlessWrappers() {
+  console.log('\n[TEST] visible inputs inside boxless wrappers are observed and found...');
   const styles = new WeakMap();
   const makeStyle = (overrides = {}) => ({
     display: 'block',
@@ -9648,6 +9649,32 @@ function testVisibleInputInsideBoxlessWrappers() {
   agreeCheckbox.labels = [hiddenLabel];
   assert.strictEqual(runSnapshot([agreeCheckbox]).interactiveElements.length, 0);
   assert.strictEqual(runFind('약관 동의', [hiddenLabel, agreeCheckbox]).ok, false);
+
+  const contentsCvInput = makeEl('input', { 'aria-label': '보이는컨텐츠입력' });
+  const contentsCvWrapper = makeEl('div', {}, { visible: false, style: { display: 'contents', contentVisibility: 'hidden' }, children: [contentsCvInput] });
+  const contentsCvContainer = makeEl('div', {}, { children: [contentsCvWrapper] });
+  assert.strictEqual(runSnapshot([contentsCvInput]).interactiveElements.length, 1);
+  assert.strictEqual(runFind('보이는컨텐츠입력', [contentsCvContainer]).listed, true);
+
+  const boxedCvInput = makeEl('input', { 'aria-label': '숨긴박스입력' });
+  const boxedCvContents = makeEl('div', {}, { visible: false, style: { display: 'contents' }, children: [boxedCvInput] });
+  const boxedCvParent = makeEl('div', {}, { style: { contentVisibility: 'hidden' }, children: [boxedCvContents] });
+  assert.strictEqual(runSnapshot([boxedCvInput]).interactiveElements.length, 0);
+  assert.strictEqual(runFind('숨긴박스입력', [boxedCvParent]).listed, false);
+
+  const overrideInput = makeEl('input', { 'aria-label': '되돌린입력' });
+  const overrideParent = makeEl('div', {}, { visible: false, style: { visibility: 'hidden' }, children: [overrideInput] });
+  overrideParent.checkVisibility = ({ checkVisibilityCSS } = {}) => !checkVisibilityCSS;
+  assert.strictEqual(runSnapshot([overrideInput]).interactiveElements.length, 1);
+  assert.strictEqual(runFind('되돌린입력', [overrideParent]).listed, true);
+
+  const inheritedInput = makeEl('input', { 'aria-label': '숨긴가시성입력' });
+  inheritedInput.checkVisibility = ({ checkVisibilityCSS } = {}) => !checkVisibilityCSS;
+  const inheritedParent = makeEl('div', {}, { visible: false, style: { visibility: 'hidden' }, children: [inheritedInput] });
+  inheritedParent.checkVisibility = ({ checkVisibilityCSS } = {}) => !checkVisibilityCSS;
+  assert.strictEqual(runSnapshot([inheritedInput]).interactiveElements.length, 0);
+  assert.strictEqual(runFind('숨긴가시성입력', [inheritedParent]).ok, false);
+  console.log('OK visible inputs inside boxless wrappers are observed and found.');
 }
 
 function testFindTagsHiddenFileInput() {
