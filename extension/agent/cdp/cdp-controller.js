@@ -1921,8 +1921,9 @@ export class CdpController extends CdpSessionManager {
     };
     const release = (x, y) => this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1, buttons: 0 });
     let buttonDown = false;
-    const cancel = async (html5) => {
-      if (html5) await this.sendCommand(target, 'Input.cancelDragging', {}).catch(logIgnored);
+    let html5 = false;
+    const cancel = async (isHtml5) => {
+      if (isHtml5) await this.sendCommand(target, 'Input.cancelDragging', {}).catch(logIgnored);
       if (buttonDown) {
         buttonDown = false;
         await release(lastX, lastY).catch(logIgnored);
@@ -1954,7 +1955,7 @@ export class CdpController extends CdpSessionManager {
         await new Promise((resolve) => setTimeout(resolve, 25));
       }
       const intercept = this.dragIntercept;
-      const html5 = intercept?.sessionId === (target.sessionId || '') && Boolean(intercept.data);
+      html5 = intercept?.sessionId === (target.sessionId || '') && Boolean(intercept.data);
       if (resolveEnd) {
         for (let attempt = 0; ; attempt += 1) {
           const fresh = await resolveEnd({ x: endX, y: endY });
@@ -1988,7 +1989,7 @@ export class CdpController extends CdpSessionManager {
       const mode = html5 ? 'html5 drag dispatched' : 'mouse drag only';
       return { ok: true, detail: `dragged to ${endX},${endY} (${mode})` };
     } catch (error) {
-      if (buttonDown) await release(lastX, lastY).catch(logIgnored);
+      await cancel(html5);
       throw error;
     } finally {
       await this.sendCommand(target, 'Input.setInterceptDrags', { enabled: false }).catch(logIgnored);

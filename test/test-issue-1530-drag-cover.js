@@ -212,3 +212,52 @@ test('non-html5 toRef drag releases button and returns failure when destination 
   assert.equal(released.length, 1);
   assert.equal(released[0].params.buttons, 0);
 });
+
+test('toRef html5 drag cancels dragging and releases button when resolveEnd throws', async () => {
+  const { ctl, calls } = html5DragController();
+  const resolveError = new Error('dialog opened during resolveEnd');
+  let endChecks = 0;
+  ctl.resolveRefPoint = async (_target, { ref }) => {
+    if (ref === 'e1') return { ok: true, x: 20, y: 30 };
+    endChecks += 1;
+    if (endChecks === 1) return { ok: true, x: 200, y: 100 };
+    throw resolveError;
+  };
+
+  await assert.rejects(() => ctl.drag(1, { ref: 'e1', toRef: 'e2' }), (err) => err === resolveError);
+
+  assert.equal(dragEvents(calls).length, 0);
+  assert.equal(calls.filter((call) => call.method === 'Input.cancelDragging').length, 1);
+  const released = mouseEvents(calls, 'mouseReleased');
+  assert.equal(released.length, 1);
+  assert.equal(released[0].params.buttons, 0);
+  const interceptCalls = calls.filter((call) => call.method === 'Input.setInterceptDrags');
+  assert.equal(interceptCalls.at(-1)?.params?.enabled, false);
+});
+
+test('toRef html5 drag preserves the original error when cancelDragging also fails', async () => {
+  const { ctl, calls } = html5DragController();
+  const baseSend = ctl.sendCommand;
+  ctl.sendCommand = async (target, method, params) => {
+    if (method === 'Input.cancelDragging') {
+      calls.push({ method, params });
+      throw new Error('cancel failed');
+    }
+    return baseSend(target, method, params);
+  };
+  const resolveError = new Error('timeout during resolveEnd');
+  let endChecks = 0;
+  ctl.resolveRefPoint = async (_target, { ref }) => {
+    if (ref === 'e1') return { ok: true, x: 20, y: 30 };
+    endChecks += 1;
+    if (endChecks === 1) return { ok: true, x: 200, y: 100 };
+    throw resolveError;
+  };
+
+  await assert.rejects(() => ctl.drag(1, { ref: 'e1', toRef: 'e2' }), (err) => err === resolveError);
+
+  assert.equal(calls.filter((call) => call.method === 'Input.cancelDragging').length, 1);
+  const released = mouseEvents(calls, 'mouseReleased');
+  assert.equal(released.length, 1);
+  assert.equal(released[0].params.buttons, 0);
+});
