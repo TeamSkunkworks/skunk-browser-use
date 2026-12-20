@@ -1,4 +1,4 @@
-import { ancestorClippingHelpersSource, controlDisabled, customRolePagePrelude, iconAltTextOf } from './dom-snapshot.js';
+import { ancestorClippingHelpersSource, controlCheckedState, controlDisabled, customRolePagePrelude, iconAltTextOf, labelHelpersSource } from './dom-snapshot.js';
 import { createInteractionScope } from './interaction-scope.js';
 
 export const PAGE_CHANGE_CONTROL_LIMIT = 3000;
@@ -42,6 +42,7 @@ export function controlKey(control) {
     label,
     text,
     value,
+    JSON.stringify([item.ariaLabel || '', item.options || null, item.optionCount ?? null]),
     item.placeholder || '',
     item.alt || '',
     item.iconAlt || '',
@@ -106,7 +107,7 @@ function controlFromObservation(el) {
     href: item.href || '',
     expanded: item.expanded || (stateHas(item.state, 'expanded') ? 'true' : ''),
     disabled: Boolean(item.disabled) || stateHas(item.state, 'disabled'),
-    checked: Boolean(item.checked) || stateHas(item.state, 'checked'),
+    checked: stateHas(item.state, 'mixed') ? 'mixed' : Boolean(item.checked) || stateHas(item.state, 'checked'),
     pressed: stateHas(item.state, 'pressed'),
     selected: stateHas(item.state, 'selected'),
     readonly: stateHas(item.state, 'readonly'),
@@ -116,7 +117,10 @@ function controlFromObservation(el) {
     shown,
     top: rect.y != null ? rect.y : rect.top,
     left: rect.x != null ? rect.x : rect.left,
-    label: item.ariaLabel || item.placeholder || item.text || item.name || '',
+    label: item.placeholder || item.text || item.name || '',
+    ariaLabel: item.ariaLabel || '',
+    options: item.options,
+    optionCount: item.optionCount,
     text: item.text || '',
     value: item.value || '',
     placeholder: item.placeholder || '',
@@ -183,6 +187,8 @@ export function getPageFingerprintScript({ externalFrames = false } = {}) {
   const controlKey = ${controlKey.toString()};
   const pageChangeKey = ${pageChangeKey.toString()};
   const controlDisabled = ${controlDisabled.toString()};
+  const controlCheckedState = ${controlCheckedState.toString()};
+  ${labelHelpersSource()}
   const iconAltTextOf = ${iconAltTextOf.toString()};
   ${ancestorClippingHelpersSource()}
   const styles = new WeakMap();
@@ -280,13 +286,15 @@ export function getPageFingerprintScript({ externalFrames = false } = {}) {
       }
       clipKeys.push(JSON.stringify(clipKey));
       const shown = r.width >= 1 && r.height >= 1 && !blockedBy(el);
+      const tag = String(el.tagName || '').toLowerCase();
+      const ariaLabel = el.getAttribute('aria-label') || '';
       controls.push({
-        tag: String(el.tagName || '').toLowerCase(),
+        tag,
         role: el.getAttribute('role') || '',
         href: el.getAttribute('href') || '',
         expanded: el.getAttribute('aria-expanded') || '',
         disabled: controlDisabled(el),
-        checked: Boolean(el.checked) || el.getAttribute('aria-checked') || '',
+        checked: controlCheckedState(el),
         pressed: el.getAttribute('aria-pressed') === 'true',
         selected: Boolean(el.selected) || el.getAttribute('aria-selected') === 'true',
         readonly: Boolean(el.readOnly) || el.getAttribute('aria-readonly') === 'true',
@@ -297,8 +305,11 @@ export function getPageFingerprintScript({ externalFrames = false } = {}) {
         shown,
         top: r.top,
         left: r.left,
-        label: String(el.getAttribute('aria-label') || el.value || ''),
+        ariaLabel: el.getAttribute('aria-labelledby') ? accessibleName(el, ariaLabel, true) || ariaLabel : ariaLabel,
         value: fingerprintControlValue(el),
+        options: tag === 'select' && el.options
+          ? Array.from(el.options, (option) => [option.label || option.text || option.value || '', option.selected])
+          : undefined,
         placeholder: el.getAttribute('placeholder') || '',
         alt: el.getAttribute('alt') || '',
         iconAlt: iconAltTextOf(el, ancestorClipOf),

@@ -5087,6 +5087,42 @@ run('스냅샷 캐시: placeholder만 바뀌어도 캐시 대신 새 관찰을 �
   }),
 );
 
+run('스냅샷 캐시와 스톨 판정: 본문과 좌표가 같아도 이름, 옵션 표시명, 혼합 체크 상태가 바뀌면 갱신한다 (#1784)', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    const prefix = 'a'.repeat(45);
+    await page.setContent(`
+      <span id="first" hidden>${prefix} old</span><span id="second" hidden>${prefix} new</span>
+      <button id="save" aria-labelledby="first">Save</button>
+      <select id="status" style="width:150px"><option value="open">Open</option><option value="closed">Closed</option></select>
+      <button id="aria-check" role="checkbox" aria-checked="false">All</button>
+      <input id="native-check" type="checkbox" checked>
+    `);
+    const snapshot = () => ctl.takeSnapshot(TAB_ID, { vision: false });
+    const element = (observation, id) => observation.interactiveElements.find((item) => item.id === id);
+    for (const [id, field, beforeValue, afterValue, mutate] of [
+      ['save', 'ariaLabel', `${prefix} old`, `${prefix} new`, (el) => el.setAttribute('aria-labelledby', 'second')],
+      ['status', 'options', ['Open', 'Closed'], ['Open', 'Archived'], (el) => { el.options[1].label = 'Archived'; }],
+      ['status', 'value', 'Open', 'Active', (el) => { el.options[0].label = 'Active'; }],
+      ['aria-check', 'state', '', 'mixed', (el) => el.setAttribute('aria-checked', 'mixed')],
+      ['native-check', 'state', 'checked', 'mixed', (el) => { el.indeterminate = true; }],
+    ]) {
+      const before = await snapshot();
+      const fingerprint = ctl.cachedFingerprint;
+      assert.ok(fingerprint);
+      assert.deepEqual(element(before, id)[field], beforeValue);
+      await page.locator(`#${id}`).evaluate(mutate);
+      const after = await snapshot();
+      assert.equal(after.visibleText, before.visibleText);
+      assert.deepEqual(element(after, id).rect, element(before, id).rect);
+      assert.deepEqual(element(after, id)[field], afterValue);
+      assert.notEqual(ctl.cachedFingerprint, fingerprint);
+      assert.notEqual(pageSignature(after), pageSignature(before));
+      assert.notEqual(stallSignature(after), stallSignature(before));
+      assert.strictEqual((await snapshot()).interactiveElements, after.interactiveElements);
+    }
+  }),
+);
+
 run('스톨 판정: title·alt 단독 변화와 일반 th aria-sort 변화를 감지하고 th는 관찰에 추가하지 않는다', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await page.setContent(`

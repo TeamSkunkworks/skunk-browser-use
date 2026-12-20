@@ -134,6 +134,46 @@ for (const phase of ['frame tree', 'isolated world', 'probe', 'child tree', 'chi
   });
 }
 
+for (const frame of ['main', 'child']) {
+  for (const reason of ['timeout', 'aborted']) {
+    test(`MCP wait returns ${reason} while reading the ${frame} frame URL`, { timeout: 1000 }, async (t) => {
+      const lookup = Promise.withResolvers();
+      const checked = [];
+      const mainUrl = 'https://example.com';
+      const { ctl, calls } = harness(t, (call) => {
+        if (call.params.expression !== 'location.href') return reply(call);
+        if (call.params.contextId === (frame === 'main' ? 1 : 2)) {
+          lookup.resolve(call);
+        } else {
+          call.callback({ result: { value: mainUrl } });
+        }
+      });
+      const abort = new AbortController();
+      const pending = ctl.waitFor(1, {
+        text: 'missing',
+        timeoutMs: reason === 'timeout' ? 200 : 15000,
+        signal: abort.signal,
+        sourceAllowed: (url) => {
+          checked.push(url);
+          return new URL(url).origin === mainUrl;
+        },
+      });
+      const blocked = await lookup.promise;
+      if (reason === 'aborted') abort.abort();
+      assert.deepEqual(await pending, { ok: false, reason });
+      assert.equal(ctl._dialogWaiters.size, 0);
+
+      const sent = calls.length;
+      const policyChecks = checked.length;
+      const lateUrl = reason === 'aborted' ? mainUrl : 'https://outside.test';
+      blocked.callback({ result: { value: lateUrl } });
+      await sleep(0);
+      assert.equal(calls.length, sent, 'late URL must not trigger another command');
+      assert.equal(checked.length, policyChecks, 'late URL must not reach the host policy');
+    });
+  }
+}
+
 test('wait polling stops without sending a probe at the deadline', { timeout: 2000 }, async (t) => {
   const { ctl, calls } = harness(t, reply);
   assert.deepEqual(await ctl.waitFor(1, { ref: 1, timeoutMs: 200 }), { ok: false, reason: 'timeout' });
