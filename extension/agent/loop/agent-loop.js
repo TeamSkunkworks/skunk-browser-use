@@ -1834,9 +1834,10 @@ export class AgentLoop {
           continue;
         }
 
+        const { connectionGeneration } = rawBridgeResponse;
         if (actionType === 'batch') {
           this.replayRecordingInvalid = true;
-          const batchResult = await this.runBatch(snapshot, action, modelReason, document, { skip, reportResult });
+          const batchResult = await this.runBatch(snapshot, action, modelReason, document, { skip, reportResult, connectionGeneration });
           if (batchResult?.aborted) {
             this.stop();
             return batchResult.outcome
@@ -1886,7 +1887,7 @@ export class AgentLoop {
         this.assertRunTimeRemaining();
 
         try {
-          const outcome = await this.executeStepAction(action, targetElement, riskyDecision, document, reportResult);
+          const outcome = await this.executeStepAction(action, targetElement, riskyDecision, document, reportResult, connectionGeneration);
           if (outcome?.paused) {
             skip('paused');
             this.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
@@ -1975,10 +1976,10 @@ export class AgentLoop {
     return { success: false, outcome: LIMIT_OUTCOME.TIME, reason };
   }
 
-  async executeStepAction(action, target, decision, document, reportResult, batchIndex) {
+  async executeStepAction(action, target, decision, document, reportResult, connectionGeneration, batchIndex) {
     let outcome;
     try {
-      outcome = await this.timeAction('actionMs', () => this.executeAction(action, target, decision.enterDestination, decision.riskyApproval, document));
+      outcome = await this.timeAction('actionMs', () => this.executeAction(action, target, decision.enterDestination, decision.riskyApproval, document, connectionGeneration));
     } catch (error) {
       reportResult?.(error instanceof RunTimeLimitError ? 'time_limit' : this.isStopped ? 'aborted' : 'action_failed', batchIndex);
       throw error;
@@ -1991,7 +1992,7 @@ export class AgentLoop {
     return outcome;
   }
 
-  async runBatch(snapshot, action, modelReason, document, { skip, reportResult } = {}) {
+  async runBatch(snapshot, action, modelReason, document, { skip, reportResult, connectionGeneration } = {}) {
     const subActions = Array.isArray(action?.actions) ? action.actions : [];
     const scopeError = this.actionScopeError(action) || this.actionGuard.goalActionError(action);
     if (scopeError) {
@@ -2054,7 +2055,7 @@ export class AgentLoop {
       let failed = false;
       let failReason = '';
       try {
-        outcome = await this.executeStepAction(sub, targetElement, riskyDecision, document, reportResult, i);
+        outcome = await this.executeStepAction(sub, targetElement, riskyDecision, document, reportResult, connectionGeneration, i);
         if (outcome?.paused) return pauseBatch(i);
         if (outcome?.approvalStale) {
           this.actionGuard.skipRiskyAction(snapshot, sub, CHANGED_REVIEW_SKIP);
@@ -2605,13 +2606,13 @@ export class AgentLoop {
     this.onStatusChange({ status: 'stopped', text: reason });
   }
 
-  async executeAction(action, targetElement, enterDestination, riskyApproval = null, document = null) {
+  async executeAction(action, targetElement, enterDestination, riskyApproval = null, document = null, connectionGeneration) {
     if (this.needsPlanApproval) {
       throw new Error('실행 전 계획 승인이 필요합니다.');
     }
     try {
       const result = await this.withRunTimeLimit(
-        () => this.dispatchAction(action, targetElement, enterDestination, riskyApproval, document),
+        () => this.dispatchAction(action, targetElement, enterDestination, riskyApproval, document, connectionGeneration),
         { keepCompletedResult: true },
       );
       return this.secretVault.redact(result);
@@ -2671,11 +2672,11 @@ export class AgentLoop {
     }
   }
 
-  async dispatchAction(action, targetElement, enterDestination, riskyApproval = null, document = null) {
+  async dispatchAction(action, targetElement, enterDestination, riskyApproval = null, document = null, connectionGeneration) {
     const signal = this.abortController?.signal;
     const actionScopeError = this.actionScopeError(action);
     if (actionScopeError) return { ok: false, reason: actionScopeError };
-    const execution = { enterDestination };
+    const execution = { enterDestination, connectionGeneration };
     if (this.mcpGoal) {
       const scopeError = await this.actionGuard.guardGoalAction(action, targetElement, execution);
       if (scopeError) return { ok: false, reason: scopeError };
@@ -2708,7 +2709,7 @@ export class AgentLoop {
     }
   }
 
-  async dispatchActionSwitch(action, targetElement, actionType, tabId, frame, { enterDestination, activation, sourceOrigin }, riskyApproval = null, document = null) {
+  async dispatchActionSwitch(action, targetElement, actionType, tabId, frame, { enterDestination, activation, sourceOrigin, connectionGeneration }, riskyApproval = null, document = null) {
     const signal = this.abortController?.signal;
     const goalGuards = this.mcpGoal && this.mcpAllowedHosts.length
       ? this.actionGuard.goalDispatchOptions(action, targetElement, actionType, tabId, { activation, sourceOrigin })
@@ -3018,14 +3019,14 @@ export class AgentLoop {
       case 'read_file':
       case 'write_file':
       case 'shell':
-        return this.runLocalAction(action);
+        return this.runLocalAction(action, connectionGeneration);
 
       default:
         throw new Error('지원되지 않는 행동 타입: ' + actionType);
     }
   }
 
-  async runLocalAction(action) {
+  async runLocalAction(action, connectionGeneration) {
     if (this.mcpGoal) return { ok: false, reason: 'mcp_action_not_allowed' };
     const { action: name, path, content, command, cwd, maxLength, timeoutMs, cursor } = action;
     const payload = this.secretVault.redact({ path, content, command, cwd, maxLength, timeoutMs, cursor });
@@ -3039,6 +3040,7 @@ export class AgentLoop {
       {
         signal: this.abortController?.signal,
         runDeadlineAt: Number.isFinite(remaining) ? Date.now() + remaining : undefined,
+        connectionGeneration,
       },
     );
     if (!reply.success) throw new Error(reply.error || 'local_action_failed');
