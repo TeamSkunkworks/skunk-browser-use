@@ -1903,8 +1903,12 @@ test('failed model turns expose diagnostics only in explicit raw logs', async (t
           const result = JSON.parse(message);
           assert.equal(result.type, 'action_result');
           assert.equal(result.success, false);
-          if (id !== 'revive') assert.ok(!result.error.includes(SECRET));
-          if (id === 'login') assert.equal(result.authFailedBackend, 'agy');
+          assert.ok(!result.error.includes(SECRET));
+          if (id === 'revive') assert.equal(result.error, 'CLI 세션이 종료되었습니다.');
+          if (id === 'login') {
+            assert.equal(result.error, 'CLI에 다시 로그인해 주세요.');
+            assert.equal(result.authFailedBackend, 'agy');
+          }
           assert.ok(stdout.slice(start).some((line) => line.startsWith(`[Bridge] Step 1 failed: ${code} (request `)));
         }
         await flushDevLog();
