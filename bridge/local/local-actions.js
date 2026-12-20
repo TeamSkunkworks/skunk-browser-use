@@ -1,4 +1,4 @@
-import { spawn } from 'child_process';
+import { execFile, spawn } from 'child_process';
 import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
@@ -593,6 +593,19 @@ async function shellInvocation(command) {
 }
 
 
+function confirmNoLiveGroupMembers(pgid) {
+  return new Promise((resolve) => {
+    execFile('ps', ['-A', '-o', 'pgid=', '-o', 'state='], { timeout: 1000 }, (err, stdout) => {
+      if (err) return resolve(false);
+      const hasLiveMember = stdout.trim().split('\n').some((row) => {
+        const [group, state] = row.trim().split(/\s+/);
+        return Number(group) === pgid && !state?.startsWith('Z');
+      });
+      resolve(!hasLiveMember);
+    });
+  });
+}
+
 async function killShell(child, spawnedAt) {
   if (process.platform !== 'win32') {
     try {
@@ -607,7 +620,7 @@ async function killShell(child, spawnedAt) {
       } catch (err) {
         return err?.code === 'ESRCH';
       }
-      if (performance.now() >= deadline) return false;
+      if (performance.now() >= deadline) return confirmNoLiveGroupMembers(child.pid);
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
   }

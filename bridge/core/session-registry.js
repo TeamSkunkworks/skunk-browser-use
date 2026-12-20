@@ -385,7 +385,7 @@ export async function closeAllSessions({ rethrow = false } = {}) {
 
 export async function drainSessionWork() {
   shutdownCloses = new Set(closingSessions);
-  for (const ws of activeQueries.keys()) abortQueries(ws);
+  for (const ws of [...activeQueries.keys()]) abortQueries(ws);
   while (queuedWork.size) await Promise.all(queuedWork);
   await closeAllSessions();
   const results = await Promise.allSettled(shutdownCloses);

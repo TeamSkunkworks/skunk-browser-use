@@ -490,6 +490,7 @@ export async function shutdownBridge() {
       if (err && err.code !== 'ERR_SERVER_NOT_RUNNING') reject(err);
       else resolve();
     });
+    server.closeIdleConnections?.();
   });
   const wsClosed = new Promise((resolve, reject) => {
     wss.close((err) => err ? reject(err) : resolve());

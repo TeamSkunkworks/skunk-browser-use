@@ -498,6 +498,45 @@ test('Windows cleanup failure includes captured output on stop and timeout', asy
   });
 });
 
+for (const survivingMember of [false, true]) {
+  test(`non-Windows shell abort ${survivingMember ? 'fails with a surviving group member' : 'succeeds with only a zombie leader'}`, async (t) => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+    Object.defineProperty(process, 'platform', { ...platform, value: 'linux' });
+    const shell = fakeProc(PARENT_PID);
+    let markSpawned;
+    const spawned = new Promise((resolve) => { markSpawned = resolve; });
+    t.mock.method(childProcess, 'spawn', () => {
+      markSpawned();
+      return shell;
+    });
+    t.mock.method(childProcess, 'execFile', (_file, _args, _options, callback) => {
+      const member = survivingMember ? `${PARENT_PID} S\n` : '';
+      queueMicrotask(() => callback(null, `${PARENT_PID} Z\n${UNRELATED_PID} S\n${member}`));
+    });
+    const originalKill = process.kill;
+    t.mock.method(process, 'kill', (pid, signal) => {
+      if (pid === -PARENT_PID) return true;
+      return originalKill.call(process, pid, signal);
+    });
+    syncBuiltinESMExports();
+    t.after(() => {
+      Object.defineProperty(process, 'platform', platform);
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    });
+
+    const controller = new AbortController();
+    const pending = runLocalAction({ action: 'shell', command: 'sleep 30' }, {
+      scope: 'full', signal: controller.signal,
+    });
+    await spawned;
+    controller.abort();
+    await assert.rejects(pending, survivingMember
+      ? { code: 'localCleanupFailed' }
+      : { message: 'Operation aborted by user' });
+  });
+}
+
 test('non-Windows stop and timeout still signal the process group', async (t) => {
   if (process.platform === 'win32') {
     t.skip();

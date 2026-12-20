@@ -204,6 +204,26 @@ test('shutdownBridge waits for all sessions and exits non-zero when session clos
   assert.match(child.stderr, /session cleanup failed/);
 });
 
+test('shutdownBridge closes idle HTTP keep-alive connections before the deadline', async () => {
+  const child = await runNodeScript(`
+    import { once } from 'node:events';
+    import { Agent, get } from 'node:http';
+    import { Server } from 'node:net';
+    import { shutdownBridge, startBridge } from './bridge/server.js';
+
+    const { server, port } = await startBridge(0);
+    server.keepAliveTimeout = 60000;
+    server.close = Server.prototype.close;
+    const agent = new Agent({ keepAlive: true });
+    const idle = once(agent, 'free');
+    get({ hostname: '127.0.0.1', port, path: '/health', agent }, (res) => res.resume());
+    await idle;
+    void shutdownBridge();
+  `, { timeout: 5000 });
+  assert.ifError(child.error);
+  assert.equal(child.status, 0, child.stderr);
+});
+
 const connectShutdownClient = `
   import assert from 'node:assert/strict';
   import { once } from 'node:events';
@@ -269,6 +289,51 @@ test('shutdown blocks model starts while a previous session is closing and rejec
   assert.ifError(child.error);
   assert.equal(child.status, 0, child.stderr);
   assert.match(child.stdout, /PREVIOUS_SESSION_CLOSED/);
+});
+
+test('shutdown exits with code 1 when a running local shell cannot be cleaned up', async () => {
+  const child = await runNodeScript(`${connectShutdownClient}
+    import childProcess from 'node:child_process';
+    import { syncBuiltinESMExports } from 'node:module';
+    import { PassThrough } from 'node:stream';
+
+    setSessionFactory(() => ({
+      start: async () => {},
+      ask: async () => ({ action: { action: 'navigate' } }),
+      close: async () => {},
+    }));
+    const reply = once(client, 'message');
+    send(query('local'));
+    assert.equal(JSON.parse((await reply)[0]).success, true);
+
+    Object.defineProperty(process, 'platform', { value: 'linux' });
+    let markSpawned;
+    const spawned = new Promise((resolve) => { markSpawned = resolve; });
+    const pid = 4242;
+    childProcess.spawn = () => {
+      const shell = new PassThrough();
+      shell.pid = pid;
+      shell.stdout = new PassThrough();
+      shell.stderr = new PassThrough();
+      markSpawned();
+      return shell;
+    };
+    syncBuiltinESMExports();
+    const kill = process.kill;
+    process.kill = (target, signal) => {
+      if (target === -pid) throw Object.assign(new Error('operation not permitted'), { code: 'EPERM' });
+      return kill(target, signal);
+    };
+    send({
+      type: 'local_action', id: 'active', runId: 'local', scope: 'full',
+      action: { action: 'shell', command: 'sleep 30' },
+    });
+    await spawned;
+    void shutdownBridge();
+  `, { timeout: 5000 });
+  assert.ifError(child.error);
+  assert.equal(child.status, 1, child.stderr);
+  assert.match(child.stderr, /Local shell cleanup was not confirmed/);
 });
 
 test('shutdown waits for a running local shell and never starts queued or late shells', async () => {
