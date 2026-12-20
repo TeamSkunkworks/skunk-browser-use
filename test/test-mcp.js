@@ -58,7 +58,7 @@ import { RunHistoryStore } from '../extension/history/run-history.js';
 import { applyBridgeMetrics, createStepMetric, summarizeRunMetrics } from '../extension/agent/run-metrics.js';
 import { USER_IMAGE_MAX_BYTES, USER_IMAGE_MAX_COUNT } from '../extension/settings/user-images.js';
 import { createSecretVault } from '../extension/settings/secret-values.js';
-import { createSidepanelMcp } from '../extension/mcp/sidepanel-mcp.js';
+import { createSidepanelMcp, getFocusedMcpTabId } from '../extension/mcp/sidepanel-mcp.js';
 import { MODEL_SCREEN_MAX_BYTES } from '../extension/agent/media/screen-capture.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -129,7 +129,7 @@ function onceMessage(ws, type) {
 async function openPanel(port, token, { tabId = 1, active = true } = {}) {
   const ws = await openSocket(port, token);
   const ack = onceMessage(ws, 'panel_state_ok');
-  ws.send(JSON.stringify({ type: 'panel_state', tabId, active }));
+  ws.send(JSON.stringify({ type: 'panel_state', tabId, focused: active }));
   await ack;
   return ws;
 }
@@ -1448,12 +1448,108 @@ test('the bridge lists shortcuts from the panel without prompt bodies', async ()
   }
 });
 
+test('MCP observes and starts on the focused window tab without a tab switch', async (t) => {
+  const previousDocument = globalThis.document;
+  globalThis.document = { createElement: () => ({}) };
+  t.after(() => { globalThis.document = previousDocument; });
+  resetMcpHub();
+  let focusedWindow = 1;
+  const snapshots = [];
+  const executions = [];
+  const vault = createSecretVault([]);
+  const makePanel = (windowId, tabId) => {
+    const windows = { getCurrent: async () => ({
+      focused: focusedWindow === windowId,
+      tabs: [{ id: tabId, active: true }],
+    }) };
+    const getFocusedTabId = () => getFocusedMcpTabId(windows);
+    const ws = { send: (raw) => panel.handleIncomingMcp(JSON.parse(raw), ws), readyState: 1 };
+    const panel = createSidepanelMcp({
+      elements: { messageStream: { appendChild() {} } },
+      bridgeClient: { replyMcp: (msg) => completeMcpResult(msg, ws) },
+      cdpController: {
+        takeSnapshot: async (id) => {
+          snapshots.push(id);
+          return { title: `Tab ${id}` };
+        },
+      },
+      scheduler: { getShortcuts: () => [{ command: '/read', prompt: 'read' }] },
+      submitGate: { tryEnter: () => true, leave() {} },
+      mcpRuns: {
+        reserve: () => ({}),
+        complete() {},
+        release() {},
+      },
+      getSecretVault: () => vault,
+      refreshSecretVault: async () => {},
+      isExecutionBusy: () => false,
+      getFocusedTabId,
+      handleUserSubmit: async (_goal, options) => {
+        executions.push(options.mcpTargetTabId);
+        options.onComplete({ ok: true, text: 'done' });
+        return true;
+      },
+      scrollChatToBottom() {},
+    });
+    return {
+      async announce() {
+        const id = await getFocusedTabId();
+        noteMcpPanel(ws, { tabId: id, focused: Boolean(id) });
+      },
+    };
+  };
+  const first = makePanel(1, 11);
+  const second = makePanel(2, 22);
+  try {
+    await first.announce();
+    await second.announce();
+    assert.equal((await dispatchMcpTool('observe_current_tab', {})).result.title, 'Tab 11');
+
+    focusedWindow = 2;
+    assert.equal((await dispatchMcpTool('observe_current_tab', {})).ok, false);
+    assert.equal((await dispatchMcpTool('run_goal', { goal: 'read' })).ok, false);
+
+    await second.announce();
+    assert.equal((await dispatchMcpTool('observe_current_tab', {})).ok, false);
+    await first.announce();
+    assert.equal((await dispatchMcpTool('observe_current_tab', {})).result.title, 'Tab 22');
+    assert.equal((await dispatchMcpTool('run_goal', { goal: 'read' })).ok, true);
+    assert.equal((await dispatchMcpTool('run_shortcut', { command: '/read' })).ok, true);
+
+    focusedWindow = null;
+    await first.announce();
+    await second.announce();
+    assert.equal((await dispatchMcpTool('run_goal', { goal: 'read' })).ok, false);
+    assert.deepEqual(snapshots, [11, 22]);
+    assert.deepEqual(executions, [22, 22]);
+  } finally {
+    resetMcpHub();
+  }
+});
+
+test('MCP does not target an inactive bound tab or guess when Chrome cannot identify the active tab', async () => {
+  const getTabId = (tabs, boundTabId) => getFocusedMcpTabId({
+    getCurrent: async () => ({ focused: true, tabs }),
+  }, boundTabId);
+  const active = { id: 22, active: true };
+  const inactive = { id: 21, active: false };
+  assert.equal(await getTabId([active, inactive], 22), 22);
+  assert.equal(await getTabId([active, inactive], 21), null);
+  assert.equal(await getTabId([inactive]), null);
+  assert.equal(await getTabId([active, { id: 23, active: true }]), null);
+  assert.equal(await getFocusedMcpTabId({
+    getCurrent: async () => { throw new Error('No current window'); },
+  }), null);
+});
+
 test('the bridge routes MCP calls to the active panel and keeps browser scope', async () => {
   resetMcpHub();
-  const hidden = { ws: { id: 'hidden' }, active: false, seenAt: 20 };
-  const active = { ws: { id: 'active' }, active: true, seenAt: 10 };
-  assert.equal(selectMcpPanel([hidden, active]).ws.id, 'active');
-  assert.equal(selectMcpPanel([hidden]).ws.id, 'hidden');
+  const hidden = { ws: { id: 'hidden' }, tabId: 2, focused: false };
+  const focusedPanel = { ws: { id: 'focused' }, tabId: 1, focused: true };
+  assert.equal(selectMcpPanel([focusedPanel, hidden]), focusedPanel);
+  assert.equal(selectMcpPanel([hidden]), null);
+  assert.equal(selectMcpPanel([hidden, { ...focusedPanel, tabId: null }]), null);
+  assert.equal(selectMcpPanel([focusedPanel, { ...hidden, focused: true }]), null);
   assert.equal(selectMcpPanel([]), null);
 
   const bridge = await startBridge(0);
@@ -1549,7 +1645,7 @@ test('the bridge routes MCP calls to the active panel and keeps browser scope', 
     const stolenMsg = await stolenRequest;
     const quietAck = onceMessage(quiet, 'panel_state_ok');
     quiet.send(JSON.stringify({ type: 'mcp_result', id: stolenMsg.id, ok: true, result: { stolen: true } }));
-    quiet.send(JSON.stringify({ type: 'panel_state', tabId: 2, active: false }));
+    quiet.send(JSON.stringify({ type: 'panel_state', tabId: 2, focused: false }));
     await quietAck;
     focused.send(JSON.stringify({ type: 'mcp_result', id: stolenMsg.id, ok: true, result: { threads: [], count: 1 } }));
     const stolenBody = await stolen;
@@ -1891,7 +1987,7 @@ test('stdio MCP proxies initialize to the running bridge', async () => {
 test('a direct hub result is ignored when the id is unknown', () => {
   resetMcpHub();
   const ws = { readyState: 1, sent: [], send(text) { this.sent.push(JSON.parse(text)); } };
-  noteMcpPanel(ws, { tabId: 4, active: true });
+  noteMcpPanel(ws, { tabId: 4, focused: true });
   assert.equal(completeMcpResult({ id: 'missing', ok: true, result: {} }), false);
   const pending = dispatchMcpTool('get_run_history', { query: '뉴스' });
   assert.equal(ws.sent[0].tool, 'get_run_history');
@@ -1910,8 +2006,8 @@ test('only expired execution requests send a timeout to their owning panel', asy
   setMcpTimeouts({ run_goal: 20, run_shortcut: 20, get_run_history: 20 });
   const ws = { readyState: 1, sent: [], send(text) { this.sent.push(JSON.parse(text)); } };
   const other = { readyState: 1, sent: [], send(text) { this.sent.push(JSON.parse(text)); } };
-  noteMcpPanel(other, { active: false });
-  noteMcpPanel(ws, { active: true });
+  noteMcpPanel(other, { tabId: 2, focused: false });
+  noteMcpPanel(ws, { tabId: 1, focused: true });
   try {
     for (const name of ['run_goal', 'run_shortcut']) {
       const outcome = dispatchMcpTool(name, {});
@@ -2083,7 +2179,7 @@ test('MCP progress requires a token and stays owned by its pending panel request
   resetMcpHub();
   const ws = { readyState: 1, send(text) { this.request = JSON.parse(text); } };
   const other = { readyState: 1, send() {} };
-  noteMcpPanel(ws, { active: true });
+  noteMcpPanel(ws, { tabId: 1, focused: true });
   const progress = [];
   const status = { running: true, runId: 'run-1', step: 2, statusText: 'running', startedAt: 10 };
   const result = handleMcpRpc({
@@ -2243,12 +2339,18 @@ test('HTTP run status and cancellation follow the owning panel across focus chan
     assert.equal(complete, false);
     assert.equal(events[0].params.progressToken, 'live');
     const ownerAck = onceMessage(panel, 'panel_state_ok');
-    panel.send(JSON.stringify({ type: 'panel_state', tabId: 1, active: false }));
+    panel.send(JSON.stringify({ type: 'panel_state', tabId: 1, focused: false }));
     await ownerAck;
     const otherAck = onceMessage(other, 'panel_state_ok');
-    other.send(JSON.stringify({ type: 'panel_state', tabId: 2, active: true }));
+    other.send(JSON.stringify({ type: 'panel_state', tabId: 2, focused: true }));
     await otherAck;
     assert.match((await dispatchMcpTool('run_shortcut', { command: '/other' })).error, /진행 중/);
+    const observationRequest = onceMessage(other, 'mcp_request');
+    const observation = dispatchMcpTool('observe_current_tab', {});
+    const observationMsg = await observationRequest;
+    assert.equal(observationMsg.tool, 'observe_current_tab');
+    other.send(JSON.stringify({ type: 'mcp_result', id: observationMsg.id, ok: true, result: { title: 'Other window' } }));
+    assert.equal((await observation).result.title, 'Other window');
     const status = await postMcp(bridge.port, {
       jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'get_run_status', arguments: {} },
     }, { token: bridge.token });
@@ -2292,7 +2394,7 @@ test('HTTP run status and cancellation follow the owning panel across focus chan
     const recovered = await openPanel(bridge.port, bridge.token, { tabId: 2, active: true });
     const recoveredAck = onceMessage(recovered, 'panel_state_ok');
     recovered.send(JSON.stringify({ type: 'mcp_result', id: nextId, ok: true, result: { stale: true } }));
-    recovered.send(JSON.stringify({ type: 'panel_state', tabId: 2, active: true }));
+    recovered.send(JSON.stringify({ type: 'panel_state', tabId: 2, focused: true }));
     await recoveredAck;
     const freshRequest = onceMessage(recovered, 'mcp_request');
     const fresh = dispatchMcpTool('run_goal', { goal: 'fresh' });
@@ -2371,7 +2473,7 @@ test('stdio parses fragmented SSE and forwards only requested progress before co
 test('status responses discard private fields and reject unsafe status text', async () => {
   resetMcpHub();
   const ws = { readyState: 1, send(text) { this.request = JSON.parse(text); } };
-  noteMcpPanel(ws, { active: true });
+  noteMcpPanel(ws, { tabId: 1, focused: true });
   const status = { running: false, runId: null, step: 0, statusText: 'idle', startedAt: null };
   try {
     const pending = dispatchMcpTool('get_run_status', {});
@@ -2405,7 +2507,7 @@ test('MCP negotiates the latest supported protocol version for versions it does 
 test('MCP progress values increase strictly, so repeated panel updates are not forwarded', async () => {
   resetMcpHub();
   const ws = { readyState: 1, send(text) { this.request = JSON.parse(text); } };
-  noteMcpPanel(ws, { active: true });
+  noteMcpPanel(ws, { tabId: 1, focused: true });
   const progress = [];
   const result = handleMcpRpc({
     jsonrpc: '2.0', id: 9, method: 'tools/call',
@@ -2423,7 +2525,7 @@ test('MCP progress values increase strictly, so repeated panel updates are not f
 test('MCP progress forwards pause and resume at the same step with strictly increasing values', async () => {
   resetMcpHub();
   const ws = { readyState: 1, send(text) { this.request = JSON.parse(text); } };
-  noteMcpPanel(ws, { active: true });
+  noteMcpPanel(ws, { tabId: 1, focused: true });
   const progress = [];
   const result = handleMcpRpc({
     jsonrpc: '2.0', id: 10, method: 'tools/call',
@@ -2615,8 +2717,8 @@ test('timed-out MCP execution keeps run lock across two panels until panel confi
   });
   const ws1 = makePanel();
   const ws2 = makePanel();
-  noteMcpPanel(ws1, { active: true });
-  noteMcpPanel(ws2, { active: false });
+  noteMcpPanel(ws1, { tabId: 1, focused: true });
+  noteMcpPanel(ws2, { tabId: 2, focused: false });
   try {
     const first = dispatchMcpTool('run_goal', { goal: 'slow' });
     const firstId = ws1.sent[0].id;
@@ -2719,8 +2821,8 @@ test('unresponsive timed-out panel is isolated after stop grace period before al
   });
   const ws1 = makePanel();
   const ws2 = makePanel();
-  noteMcpPanel(ws1, { active: true });
-  noteMcpPanel(ws2, { active: false });
+  noteMcpPanel(ws1, { tabId: 1, focused: true });
+  noteMcpPanel(ws2, { tabId: 2, focused: false });
   try {
     const first = dispatchMcpTool('run_goal', { goal: 'hang' });
     const firstId = ws1.sent[0].id;
@@ -2728,8 +2830,8 @@ test('unresponsive timed-out panel is isolated after stop grace period before al
     assert.deepEqual(await first, { ok: false, error: MCP_TIMEOUT_ERROR });
     assert.deepEqual(ws1.sent[1], { type: 'mcp_timeout', id: firstId });
 
-    noteMcpPanel(ws1, { active: false });
-    noteMcpPanel(ws2, { active: true });
+    noteMcpPanel(ws1, { tabId: 1, focused: false });
+    noteMcpPanel(ws2, { tabId: 2, focused: true });
     t.mock.timers.tick(49);
     const stillBlocked = await dispatchMcpTool('run_goal', { goal: 'next' });
     assert.deepEqual(stillBlocked, { ok: false, error: MCP_RUN_STOP_PENDING_ERROR });
@@ -2738,7 +2840,7 @@ test('unresponsive timed-out panel is isolated after stop grace period before al
 
     t.mock.timers.tick(1);
     assert.equal(ws1.terminated, true);
-    assert.equal(noteMcpPanel(ws1, { active: true }), null);
+    assert.equal(noteMcpPanel(ws1, { tabId: 1, focused: true }), null);
     assert.equal(completeMcpResult({ id: firstId, ok: false, error: 'late' }, ws1), false);
 
     const second = dispatchMcpTool('run_goal', { goal: 'next' });
@@ -2777,8 +2879,8 @@ test('timed-out execution isolates panel immediately when stop signal cannot be 
       this.sent.push(JSON.parse(raw));
     },
   };
-  noteMcpPanel(ws1, { active: true });
-  noteMcpPanel(ws2, { active: false });
+  noteMcpPanel(ws1, { tabId: 1, focused: true });
+  noteMcpPanel(ws2, { tabId: 2, focused: false });
   try {
     const first = dispatchMcpTool('run_goal', { goal: 'hang' });
     failSend = true;
@@ -2786,6 +2888,7 @@ test('timed-out execution isolates panel immediately when stop signal cannot be 
     assert.deepEqual(await first, { ok: false, error: MCP_TIMEOUT_ERROR });
     assert.equal(ws1.closed, true);
 
+    noteMcpPanel(ws2, { tabId: 2, focused: true });
     const second = dispatchMcpTool('run_goal', { goal: 'recovered' });
     assert.equal(ws2.sent[0]?.tool, 'run_goal');
     completeMcpResult({ id: ws2.sent[0].id, ok: true, result: { outcome: 'done' } }, ws2);
@@ -2817,8 +2920,8 @@ test('cancel_run handles stop failure, non-response, stopped, and not_running du
       setMcpTimeouts({ run_goal: 20, run_stop: 500, cancel_run: 30 });
       const ws1 = makePanel();
       const ws2 = makePanel();
-      noteMcpPanel(ws1, { active: true });
-      noteMcpPanel(ws2, { active: false });
+      noteMcpPanel(ws1, { tabId: 1, focused: true });
+      noteMcpPanel(ws2, { tabId: 2, focused: false });
 
       const first = dispatchMcpTool('run_goal', { goal: 'hang' });
       t.mock.timers.tick(20);
@@ -2836,6 +2939,7 @@ test('cancel_run handles stop failure, non-response, stopped, and not_running du
       }
       assert.equal(ws1.terminated, true);
 
+      noteMcpPanel(ws2, { tabId: 2, focused: true });
       const second = dispatchMcpTool('run_goal', { goal: 'recovered' });
       assert.equal(ws2.sent[0]?.tool, 'run_goal');
       completeMcpResult({ id: ws2.sent[0].id, ok: true, result: { outcome: 'done' } }, ws2);
@@ -2846,8 +2950,8 @@ test('cancel_run handles stop failure, non-response, stopped, and not_running du
     setMcpTimeouts({ run_goal: 20, run_stop: 500, cancel_run: 30 });
     const ws1 = makePanel();
     const ws2 = makePanel();
-    noteMcpPanel(ws1, { active: true });
-    noteMcpPanel(ws2, { active: false });
+    noteMcpPanel(ws1, { tabId: 1, focused: true });
+    noteMcpPanel(ws2, { tabId: 2, focused: false });
     const first = dispatchMcpTool('run_goal', { goal: 'hang' });
     t.mock.timers.tick(20);
     assert.deepEqual(await first, { ok: false, error: MCP_TIMEOUT_ERROR });
@@ -2876,6 +2980,7 @@ test('cancel_run handles stop failure, non-response, stopped, and not_running du
     t.mock.timers.tick(500);
     assert.equal(ws1.terminated, true);
 
+    noteMcpPanel(ws2, { tabId: 2, focused: true });
     const next = dispatchMcpTool('run_goal', { goal: 'fresh' });
     const nextReq = ws2.sent[0];
     assert.equal(nextReq?.tool, 'run_goal');
@@ -2909,7 +3014,7 @@ test('bridge terminates an unresponsive timed-out panel socket before routing ne
     assert.equal(timed.json.result.content[0].text, MCP_TIMEOUT_ERROR);
 
     const ack2 = onceMessage(panel2, 'panel_state_ok');
-    panel2.send(JSON.stringify({ type: 'panel_state', tabId: 2, active: true }));
+    panel2.send(JSON.stringify({ type: 'panel_state', tabId: 2, focused: true }));
     await ack2;
 
     const pending = await postMcp(bridge.port, {
@@ -3133,8 +3238,7 @@ test('get_run_history preserves thread id and nextCursor when short secrets coll
     refreshSecretVault: async () => {},
     isExecutionBusy: () => false,
     getCurrentAgentLoop: () => null,
-    getCurrentTab: () => null,
-    refreshActiveTab: async () => {},
+    getFocusedTabId: async () => 1,
     effectiveAgentBackend: () => 'agy',
     handleUserSubmit: async () => false,
     scrollChatToBottom() {},

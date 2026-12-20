@@ -41,7 +41,7 @@ import { createMcpRunController } from './mcp/mcp-panel.js';
 import { USER_INSTRUCTIONS_LIMIT, instructionsForRun } from './settings/user-instructions.js';
 import { EXPORTED_SETTING_KEYS, buildSettingsExport } from './settings/settings-transfer.js';
 import { createSettingsTransferUi } from './settings/settings-transfer-ui.js';
-import { createSidepanelMcp } from './mcp/sidepanel-mcp.js';
+import { createSidepanelMcp, getFocusedMcpTabId } from './mcp/sidepanel-mcp.js';
 import { createSecretVault } from './settings/secret-values.js';
 import { createSiteNoteSettings } from './settings/site-note-settings.js';
 import { createRiskyHostSettings } from './settings/risky-host-settings.js';
@@ -645,8 +645,7 @@ const sidepanelMcp = createSidepanelMcp({
   refreshSecretVault,
   isExecutionBusy: () => Boolean(activeSubmit || runActive || currentAgentLoop?.isRunning),
   getCurrentAgentLoop: () => currentAgentLoop,
-  getCurrentTab: () => currentTab,
-  refreshActiveTab,
+  getFocusedTabId,
   effectiveAgentBackend,
   handleUserSubmit,
   scrollChatToBottom,
@@ -2135,7 +2134,7 @@ async function handleUserSubmit(promptText, options = {}) {
   } : null;
   const selectedTabId = !options.mcp && !options.isScheduled && !options.resumeFrom && !draft?.retry
     ? selectedTargetTabId : null;
-  const targetTabId = options.resumeFrom?.targetTabId ?? selectedTabId ?? (boundTabId || null);
+  const targetTabId = options.mcpTargetTabId ?? options.resumeFrom?.targetTabId ?? selectedTabId ?? (boundTabId || null);
   const request = {
     conversationId,
     targetTabId,
@@ -5077,17 +5076,29 @@ function setupBackgroundCommunication() {
   }, 30000);
 }
 
-function announcePanel() {
-  bridgeClient.announcePanel({
-    tabId: boundTabId || currentTab?.id || null,
-    active: typeof document === 'undefined' || document.visibilityState !== 'hidden',
-  });
+async function getFocusedTabId() {
+  if (document.visibilityState !== 'visible') return null;
+  const tabId = await getFocusedMcpTabId(chrome.windows, boundTabId);
+  return document.visibilityState === 'visible' ? tabId : null;
+}
+
+let panelAnnouncement = 0;
+
+async function announcePanel() {
+  const announcement = ++panelAnnouncement;
+  bridgeClient.announcePanel({ focused: false });
+  const tabId = await getFocusedTabId();
+  if (tabId && announcement === panelAnnouncement) {
+    bridgeClient.announcePanel({ tabId, focused: true });
+  }
 }
 
 function setupTabListeners() {
+  chrome.windows.onFocusChanged.addListener(announcePanel);
   chrome.tabs.onActivated.addListener((activeInfo) => {
+    announcePanel();
     if (!boundTabId || activeInfo.tabId === boundTabId) {
-      refreshActiveTab().finally(announcePanel);
+      refreshActiveTab();
     }
   });
   chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
