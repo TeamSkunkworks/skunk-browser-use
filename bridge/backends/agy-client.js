@@ -1032,6 +1032,7 @@ const ACTION_PROPERTIES = {
   direction: { type: 'string', enum: ['down', 'up', 'left', 'right'] },
   amount: { type: 'integer' },
   message: { type: 'string', description: 'User-facing answer, summary, or completion message when action is done' },
+  goalAchieved: { type: 'boolean', description: 'Required for done: true only if the entire user goal was achieved; false if blocked, unable to verify completion, or only partially completed' },
   followups: { type: 'array', maxItems: 3, items: { type: 'string' }, description: 'Optional next requests the user may want to ask, only when action is done. Write each one in the voice of the user as a direct first-person request the user would send to you, e.g. Korean "다른 실행의 아티팩트도 이어서 지워줘" or "계정 Actions storage 사용량을 다시 확인해줘", English "Delete the artifacts from the other runs too". Never write one as the assistant asking the user, such as "~할까요?" or "Would you like me to ...?", because clicking it puts it verbatim into the prompt input' },
   question: { type: 'string' },
   x: { type: 'integer' },
@@ -2568,13 +2569,14 @@ ${fenceUntrusted(pageParts.join('\n'))}
     prompt += `\nPLAN ONLY MODE (DO NOT EXECUTE ANY BROWSER ACTION): Do not return a browser action yet. Reply with a JSON object containing only your execution plan: ${PLAN_RESPONSE_SHAPE}.\n`;
   } else {
     if (reuseResultSchema) {
-      prompt += '\nWhen you finish with done, use the same JSON result schema already given for this goal.\n';
+      prompt += '\nWhen you finish with done and goalAchieved is true, use the same JSON result schema already given for this goal.\n';
     } else if (resultSchema) {
       const schemaInstruction = formatResultSchemaInstruction(resultSchema, resultSchemaError, { fence: fenceUntrusted });
       if (schemaInstruction) prompt += `\nThis result schema replaces any earlier result schema.\n${schemaInstruction}\n`;
     } else if (dropResultSchema) {
       prompt += '\nNo result schema applies now. Ignore any earlier result schema when answering with done.\n';
     }
+    prompt += '\nWith done, set goalAchieved to true only if you fully achieved the user goal, including read-only answers. If you could not access the necessary page, could not verify completion, or only achieved part of the goal, set goalAchieved to false and explain what remains and why in message, in the user’s language. Do not use the result schema for that explanation.\n';
     prompt += `\nReply with the next action.\n`;
   }
   return prompt;

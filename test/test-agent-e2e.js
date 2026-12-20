@@ -871,6 +871,31 @@ test('history sent after model new_tab redacts result URL and preserves surround
   assert.strictEqual(entry.reason, 'Continue (https://oauth.example/callback)에서 확인, see oauth.example/cb, /verify and https://ko.wikipedia.org/wiki/한국 및 https://a.example/c에서.');
 });
 
+for (const retry of [false, true]) {
+  test(`a structured run preserves partial completion ${retry ? 'after a retry' : 'without requesting a retry'}`, async () => {
+    setupMockChrome([{ id: 7902, url: 'https://example.com/', title: 'Example', active: false }]);
+    const reason = '이름은 읽었지만 가격은 찾지 못했습니다.';
+    const actions = [{ action: 'done', goalAchieved: false, message: reason }];
+    if (retry) actions.unshift({ action: 'done', goalAchieved: true, message: 'not JSON' });
+    const bridge = new MockBridgeClient(actions);
+    const loop = new AgentLoop({ cdpController: new MockCdpController() });
+    const result = await loop.start({
+      goal: '이름과 가격을 읽어 줘',
+      targetTabId: 7902,
+      bridgeClient: bridge,
+      isScheduled: true,
+      closeTabsOnSuccess: true,
+      resultSchema: { fields: { price: { type: 'number', required: true } } },
+    });
+    assert.strictEqual(bridge.queries.length, retry ? 2 : 1);
+    assert.strictEqual(result.success, false);
+    assert.strictEqual(result.outcome, 'incomplete');
+    assert.strictEqual(result.reason, reason);
+    assert.strictEqual(result.structured, undefined);
+    assert.strictEqual((await chrome.tabs.get(7902)).id, 7902);
+  });
+}
+
 // Mock Chrome API
 function setupMockChrome(tabs, windows = [{ id: 1, type: 'normal', focused: true }]) {
   const tabsMap = new Map(tabs.map((t) => [t.id, { windowId: 1, ...t }]));
@@ -2585,7 +2610,9 @@ test('History & Scenarios 31-35: navigation history, restricted pages, snapshot 
     targetTabId: 259,
     bridgeClient: unlimitedBridge,
   });
-  assert.strictEqual(unlimitedResult.success, true);
+  assert.strictEqual(unlimitedResult.success, false);
+  assert.strictEqual(unlimitedResult.outcome, 'incomplete');
+  assert.strictEqual(unlimitedResult.reason, '상한을 끄면 계속한다');
   assert.strictEqual(unlimitedBridge.queries.length, 2);
 
   setupMockChrome([

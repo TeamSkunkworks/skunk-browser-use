@@ -230,7 +230,7 @@ function answerWith(message, usage = { totalTokens: 42 }) {
       type: 'action_result',
       id: msg.id,
       success: true,
-      action: { action: 'done', message },
+      action: { action: 'done', goalAchieved: true, message },
       usage,
     }));
   });
@@ -2561,6 +2561,87 @@ run('예약 실행이 상한에 도달하면 오류로 기록하고 오류 알�
     assert.strictEqual(await page.locator('.btn-continue-turn').count(), 0);
   }),
 );
+
+run('페이지를 관찰하지 못한 예약 실행은 패널과 기록에 미완료 사유를 남기고 탭을 유지한다', () => {
+  const reason = '페이지를 읽지 못해 가격을 확인하지 못했습니다.';
+  const queries = [];
+  return openSidepanel({
+    storage: { confirmRiskyActions: false },
+    bridge: bridgeHandler((ws, msg) => {
+      queries.push(msg);
+      ws.send(JSON.stringify({
+        type: 'action_result', id: msg.id, success: true,
+        action: { action: 'done', goalAchieved: true, message: reason },
+      }));
+    }),
+  }, async (page) => {
+    await waitForReady(page);
+    await page.evaluate(() => {
+      chrome.debugger.attach = async () => { throw new Error('Cannot attach to this target.'); };
+      chrome.runtime.sendMessage = async (message) => {
+        if (message.type === 'SCHEDULED_RUN_FINISHED') window.__scheduledFinish = message;
+      };
+    });
+    await triggerScheduledRun(page, { id: 'unreadable', prompt: '가격을 읽어 줘', closeTabsOnSuccess: true });
+    await waitForText(page, '.turn-error-title', '미완료');
+    await waitForText(page, '.turn-error-text', reason);
+    await page.waitForFunction(() => window.__scheduledFinish, null, { timeout: WAIT_MS });
+    const result = await page.evaluate(async () => {
+      const { RunHistoryStore } = await import('./history/run-history.js');
+      const finish = window.__scheduledFinish;
+      const thread = await new RunHistoryStore().get(finish.threadId);
+      const [turn] = thread.turns;
+      return { outcome: finish.outcome, recorded: turn.outcome, result: turn.result, removed: window.__agyRemovedTabs };
+    });
+    assert.strictEqual(queries.length, 1);
+    assert.match(queries[0].controlNote, /goalAchieved: false/);
+    assert.deepStrictEqual(result, { outcome: 'incomplete', recorded: 'incomplete', result: reason, removed: [] });
+    assert.strictEqual(await page.locator('.turn-answer').count(), 0);
+  });
+});
+
+run('관찰 실패와 부분 완료를 보고한 MCP 목표는 미완료 사유를 반환한다', () => {
+  const reason = '일부만 확인했습니다. 나머지 페이지는 읽을 수 없습니다.';
+  let socket;
+  let resolveReply;
+  const reply = new Promise((resolve) => { resolveReply = resolve; });
+  return openSidepanel({
+    bridge: (ws) => {
+      socket = ws;
+      bridgeHandler((client, msg) => {
+        assert.match(msg.controlNote, /goalAchieved: false/);
+        client.send(JSON.stringify({
+          type: 'action_result', id: msg.id, success: true,
+          action: { action: 'done', goalAchieved: false, message: reason },
+        }));
+      }, (_client, msg) => {
+        if (msg.type === 'mcp_result' && msg.id === 'unreadable-goal') resolveReply(msg);
+      })(ws);
+    },
+  }, async (page) => {
+    await waitForReady(page);
+    await page.evaluate(() => {
+      const sendCommand = chrome.debugger.sendCommand;
+      chrome.debugger.sendCommand = (target, method, params, callback) => {
+        if (method !== 'Runtime.evaluate') return sendCommand(target, method, params, callback);
+        chrome.runtime.lastError = { message: 'Snapshot evaluation failed' };
+        try {
+          callback();
+        } finally {
+          delete chrome.runtime.lastError;
+        }
+      };
+    });
+    socket.send(JSON.stringify({
+      type: 'mcp_request', id: 'unreadable-goal', tool: 'run_goal', args: { goal: '페이지를 읽어 줘' },
+    }));
+    const { result } = await reply;
+    assert.strictEqual(result.ok, false);
+    assert.strictEqual(result.outcome, 'incomplete', result.text);
+    assert.strictEqual(result.text, reason);
+    await waitForText(page, '.turn-error-text', reason);
+  });
+});
 
 run('예약 실행은 옵션이 켜져 있고 성공하면 전용 탭만 닫는다', () =>
   openSidepanel({ bridge: answerWith('예약 완료'), storage: { confirmRiskyActions: false } }, async (page) => {

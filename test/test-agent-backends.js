@@ -192,7 +192,7 @@ test('result schema is sent in full only when the model needs it', async () => {
     await session.ask({ ...query, step: 2, history: [{ step: 1, action: 'click', ok: true }], resultSchema: structuredClone(schema) });
     await session.ask({ ...query, step: 3, history: [{ step: 2, action: 'scroll', ok: true }] });
     const observationPrompts = prompts.slice();
-    const reminder = 'When you finish with done, use the same JSON result schema already given for this goal.';
+    const reminder = 'When you finish with done and goalAchieved is true, use the same JSON result schema already given for this goal.';
     const fullInstruction = prompts[0].split('\n').find((line) => line.includes(shape));
     assert.ok(fullInstruction);
     assert.equal(observationPrompts.join('\n').split(shape).length - 1, 1);

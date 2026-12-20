@@ -537,7 +537,7 @@ function supportAction(value, depth = 0) {
   return out;
 }
 
-const RUN_END_OUTCOMES = new Set(['done', 'stopped', 'needs_confirm', 'error', 'paused_steps', 'paused_time', 'paused_budget', 'paused_read_chunks', 'paused_stall']);
+const RUN_END_OUTCOMES = new Set(['done', 'incomplete', 'stopped', 'needs_confirm', 'error', 'paused_steps', 'paused_time', 'paused_budget', 'paused_read_chunks', 'paused_stall']);
 
 function supportRunEndData(data) {
   if (!data || typeof data !== 'object' || Array.isArray(data)) return undefined;
