@@ -233,7 +233,7 @@ test('default dev log keeps latency, tokens, error type, and version, and drops 
 
     const rejected = events.find((event) => event.kind === 'rejected');
     assert.equal(rejected.errorType, 'invalid_json');
-    assert.equal(rejected.data, undefined);
+    assert.deepEqual(rejected.data, { responseChars: SECRET.length, hasCodeFence: false });
 
     const error = events.find((event) => event.kind === 'error');
     assert.equal(error.errorType, 'unclassified');
@@ -280,9 +280,10 @@ test('support query attempts keep only the query id, phase and an allowlisted fa
     assert.deepEqual(attempts[1].data, { revives: 1, success: false });
     assert.deepEqual(attempts[2].data, { phase: 'action', revives: 2, success: true });
     const rejected = events.filter((event) => event.kind === 'rejected');
+    const data = { responseChars: SECRET.length, hasCodeFence: false };
     assert.deepEqual(rejected.map(({ requestId, errorType, data }) => ({ requestId, errorType, data })), [
-      { requestId: 'query-1', errorType: 'invalid_json', data: undefined },
-      { requestId: 'query-1', errorType: 'invalid_json', data: undefined },
+      { requestId: 'query-1', errorType: 'invalid_json', data },
+      { requestId: 'query-1', errorType: 'invalid_json', data },
     ]);
   } finally {
     for (const [key, value] of Object.entries(previous)) {
@@ -1563,6 +1564,7 @@ test('support log keeps appending to a clean file with query and run-end records
     { ts: '2026-01-01T00:00:03.000Z', runId: 'run', step: 1, attempt: 1, kind: 'run.end', data: { steps: 2, outcome: 'done' } },
     { ts: '2026-01-01T00:00:04.000Z', runId: 'run', step: 1, attempt: 1, kind: 'action', data: { action: 'scroll', direction: 'down', modifiers: ['shift'] } },
     { ts: '2026-01-01T00:00:05.000Z', runId: 'run', step: 1, attempt: 1, kind: 'action', data: { action: 'batch', actions: [{ action: 'type', ref: 4 }] } },
+    { ts: '2026-01-01T00:00:06.000Z', runId: 'run', step: 2, attempt: 1, kind: 'rejected', errorType: 'missing_action', data: { responseChars: 28, hasCodeFence: true, jsonKeys: ['note'] } },
   ];
   fs.writeFileSync(logPath, `${seeded.map((entry) => JSON.stringify(entry)).join('\n')}\n`);
   const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_LOG: logPath };
@@ -1709,7 +1711,7 @@ test('support log is separated when existing file has malformed, BOM-prefixed, o
   }
 });
 
-test('rejected, query.attempt, and exhausted error events keep backend, model, and effort', async (t) => {
+test('rejected and query.attempt events keep model metadata without logging a query-level error from the session', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-metadata-'));
   const logPath = path.join(dir, 'dev.jsonl');
   const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_LOG: logPath, AGY_BRIDGE_DEV_RAW: '' };
@@ -1772,12 +1774,7 @@ test('rejected, query.attempt, and exhausted error events keep backend, model, a
       assert.equal(event.effort, 'high');
     }
 
-    const errorEvent = events.find((event) => event.kind === 'error' && event.requestId === 'req-ask');
-    assert.equal(errorEvent.backend, 'codex');
-    assert.equal(errorEvent.model, 'gpt-5.4');
-    assert.equal(errorEvent.effort, 'high');
-    assert.equal(errorEvent.usage.totalTokens, 6);
-    assert.equal(errorEvent.usageUnit, 'per-turn');
+    assert.equal(events.some((event) => event.kind === 'error' && event.requestId === 'req-ask'), false);
   } finally {
     await session.close();
     for (const [key, value] of Object.entries(previous)) {
@@ -1891,11 +1888,12 @@ test('server correlates model logs and action execution to issued queries', asyn
   }
 });
 
-test('failed model turns expose diagnostics only in explicit raw logs', async (t) => {
+test('failed model turns log safe response metadata and exactly one final error per query', async (t) => {
+  const missing = `\`\`\`json\n{"note":"${SECRET}_missing","private_key_9917":true,"args":{"action":"${SECRET}"}}\n\`\`\``;
   const cases = [
     ['syntax', { response: `{"note":"${SECRET}_syntax",}` }, 'invalid_json'],
     ['prose', { response: `Page text: ${SECRET}_prose` }, 'invalid_json'],
-    ['missing', { response: `{"note":"${SECRET}_missing"}` }, 'missing_action'],
+    ['missing', { response: missing }, 'missing_action'],
     ['cli', { status: 'ERROR', error: `CLI diagnostic: ${SECRET}_cli` }, 'model_error'],
     ['login', { status: 'ERROR', error: `Please sign in: ${SECRET}_login` }, 'agent_not_logged_in'],
     ['revive', { status: 'ERROR', error: `failed to start conversation: ${SECRET}_revive` }, 'agy_session_ended'],
@@ -1944,6 +1942,7 @@ test('failed model turns expose diagnostics only in explicit raw logs', async (t
           onWritten?.();
           return { event: 'result', result };
         };
+        session.readTurnUsage = () => ({ inputTokens: 2, totalTokens: 2 });
         return session;
       });
       const bridge = await startBridge(0, '127.0.0.1');
@@ -1979,11 +1978,31 @@ test('failed model turns expose diagnostics only in explicit raw logs', async (t
         }
         if (mode !== 'normal') {
           const events = lines(logPath);
-          for (const [id, , code] of cases) {
-            const attempt = events.find((event) => event.runId === id && event.kind === 'query.attempt');
-            assert.equal(attempt.data.errorType, code);
-            const failure = events.find((event) => event.requestId === attempt.requestId && event.kind === 'error');
+          assert.ok(!fileText(logPath).includes('private_key_9917'));
+          for (const [id, modelResult, code] of cases) {
+            const attempts = events.filter((event) => event.runId === id && event.kind === 'query.attempt');
+            assert.equal(attempts[0].data.errorType, code);
+            const requestId = attempts[0].requestId;
+            const failures = events.filter((event) => event.requestId === requestId && event.kind === 'error');
+            assert.equal(failures.length, 1);
+            const [failure] = failures;
+            assert.equal(failure.attempt, null);
             assert.equal(failure.errorType, code);
+            assert.equal(failure.usage.totalTokens, attempts.length * 2);
+            assert.ok(Number.isFinite(failure.timings.queueMs));
+            assert.ok(Number.isFinite(failure.timings.sessionMs));
+            assert.ok(Number.isFinite(failure.timings.modelMs));
+            if (modelResult.response) {
+              const rejections = events.filter((event) => event.requestId === requestId && event.kind === 'rejected');
+              assert.equal(rejections.length, 3);
+              for (const event of rejections) {
+                assert.deepEqual(event.data, {
+                  responseChars: modelResult.response.length,
+                  hasCodeFence: id === 'missing',
+                  ...(id === 'missing' ? { jsonKeys: ['args', 'note'] } : {}),
+                });
+              }
+            }
           }
         }
       } finally {

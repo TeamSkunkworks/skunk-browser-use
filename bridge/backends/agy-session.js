@@ -780,21 +780,6 @@ export class AgentSession {
     }
     const errorType = supportErrorType(lastError);
     const finalError = `Failed to get valid action from ${this.backend} after 3 attempts. Last error: ${errorType}`;
-    devLog(`step failed (step ${params?.step ?? '?'})`, finalError, {
-      kind: 'error',
-      step: params?.step,
-      attempt: 3,
-      requestId: params?.requestId,
-      runId: this.runId,
-      backend: this.backend,
-      model: this.modelSettings.model || null,
-      effort: this.modelSettings.effort,
-      usage,
-      usageUnit: 'per-turn',
-      timings: { sessionMs: sessionMs() + startupMs, modelMs },
-      toConsole: false,
-      errorType,
-    });
     const error = Object.assign(new Error(finalError), { errorType });
     if (lastError?.upstreamError) {
       if (lastError.code) error.code = lastError.code;
@@ -977,10 +962,7 @@ export class AgySession extends AgentSession {
         this.lineReader.end();
         this.#exitedProc = proc;
         this.proc = null;
-        while (this.waiters[0]?.drainedResult) {
-          const waiter = this.waiters[0];
-          waiter.resolve(waiter.drainedResult);
-        }
+        while (this.waiters[0]?.result) this.waiters[0].finish();
         this.rejectWaiters(new AgySessionError(this.endedMessage()));
       });
       this.spawnedAt = Date.now();
@@ -1095,13 +1077,10 @@ export class AgySession extends AgentSession {
           this.onDiscardedUsage?.(usage, entry?.runId ?? this.runId, entry?.step ?? null, entry?.queryId ?? null, entry);
         }
       } else {
-        const waiter = this.dead
-          ? this.waiters.find((pending) => !pending.drainedResult)
-          : this.waiters[0];
+        const waiter = this.waiters.find((pending) => !pending.result);
         if (!waiter) return;
-        const result = reasoning ? { ...event, reasoning } : event;
-        if (this.dead) waiter.drainedResult = result;
-        else waiter.resolve(result);
+        waiter.result = reasoning ? { ...event, reasoning } : event;
+        waiter.finishIfReady();
       }
     } else {
       const reasoning = reasoningFromStreamEvent(event);
@@ -1123,40 +1102,47 @@ export class AgySession extends AgentSession {
     this.discardedUsageQueue = [];
   }
 
-  waitForResult(signal, meta = null) {
+  waitForResult(signal, meta = null, write) {
     return new Promise((resolve, reject) => {
       if (signal?.aborted) {
         reject(new AgySessionError('Operation aborted by user', 'AGY_SESSION_ABORTED'));
         return;
       }
       let settled = false;
+      let written = !write;
       let timer = null;
       let onAbort = null;
+      const proc = this.proc;
       const startTimer = () => {
         clearTimeout(timer);
         timer = setTimeout(() => waiter.reject(new AgySessionError('agy session timed out', 'AGY_SESSION_TIMEOUT')), this.silenceLimitMs);
       };
+      const cleanup = () => {
+        settled = true;
+        clearTimeout(timer);
+        if (signal && onAbort) signal.removeEventListener('abort', onAbort);
+        const idx = this.waiters.indexOf(waiter);
+        if (idx !== -1) this.waiters.splice(idx, 1);
+      };
       const waiter = {
+        result: null,
         restartTimer: () => {
-          if (!settled) startTimer();
+          if (!waiter.result) startTimer();
         },
-        resolve: (value) => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timer);
-          if (signal && onAbort) signal.removeEventListener('abort', onAbort);
-          const idx = this.waiters.indexOf(waiter);
-          if (idx !== -1) this.waiters.splice(idx, 1);
-          resolve(value);
+        finishIfReady: () => {
+          if (!settled && written && waiter.result && !this.dead) waiter.finish();
+        },
+        finish: () => {
+          cleanup();
+          resolve(waiter.result);
         },
         reject: (err, discard = true) => {
           if (settled) return;
-          settled = true;
-          clearTimeout(timer);
-          if (signal && onAbort) signal.removeEventListener('abort', onAbort);
-          const idx = this.waiters.indexOf(waiter);
-          if (idx !== -1) this.waiters.splice(idx, 1);
-          if (discard) {
+          cleanup();
+          if (discard && waiter.result) {
+            err.usage = this.readTurnUsage(waiter.result);
+            this.reasoningBuffer.clear();
+          } else if (discard) {
             this.discardedResults += 1;
             this.discardedUsageQueue.push({
               runId: meta?.runId ?? this.runId,
@@ -1176,25 +1162,20 @@ export class AgySession extends AgentSession {
         onAbort = () => waiter.reject(new AgySessionError('Operation aborted by user', 'AGY_SESSION_ABORTED'));
         signal.addEventListener('abort', onAbort, { once: true });
       }
+      write?.().then(() => {
+        written = true;
+        waiter.finishIfReady();
+      }).catch((err) => {
+        if (!settled && this.proc === proc && !this.dead) this.rejectWaiters(err);
+      });
     });
   }
 
   async sendTurn(parts, signal, onWritten, meta) {
     if (this.dead) throw new AgySessionError(this.endedMessage());
-    const proc = this.proc;
-    const pending = this.waitForResult(signal, meta);
-    let abandoned = false;
-    pending.catch(() => {
-      abandoned = true;
-    });
-    const sent = this.writeMessage(parts.map((part) => part.text).join('\n'), parts, meta)
-      .then(() => onWritten?.())
-      .catch((err) => {
-        if (!abandoned && this.proc === proc && !this.dead) this.rejectWaiters(err);
-      });
-    await Promise.race([sent, pending]);
-    if (this.proc === proc) await sent;
-    return pending;
+    return this.waitForResult(signal, meta, () =>
+      this.writeMessage(parts.map((part) => part.text).join('\n'), parts, meta)
+        .then(() => onWritten?.()));
   }
 
   readTurnUsage(event) {

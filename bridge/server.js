@@ -137,6 +137,8 @@ function bridgeIdentityFields() {
 }
 
 const clientRuns = new WeakMap();
+const MAX_ENDED_RUNS = 2000;
+const endedRuns = new Set();
 const mcpGoalRuns = new WeakMap();
 
 function goalRestriction(ws, msg) {
@@ -578,11 +580,14 @@ wss.on('connection', (ws) => {
       unmarkRunPaused(ws);
       abortQueries(ws);
     }
-    if (msg.type === 'end_run' && msg.runId) {
-      abortQueries(ws, {
-        runId: msg.runId,
-        reason: msg.outcome === LIMIT_OUTCOME.TIME ? LIMIT_OUTCOME.TIME : undefined,
-      });
+    if (msg.type === 'end_run') {
+      if (typeof msg.runId !== 'string' || !msg.runId.trim()) return;
+      if (!endedRuns.has(msg.runId)) {
+        abortQueries(ws, {
+          runId: msg.runId,
+          reason: msg.outcome === LIMIT_OUTCOME.TIME ? LIMIT_OUTCOME.TIME : undefined,
+        });
+      }
     }
 
     const restriction = goalRestriction(ws, msg);
@@ -722,28 +727,29 @@ wss.on('connection', (ws) => {
       }
 
       if (msg.type === 'end_run') {
-        const runMeta = runLogMeta(ws, msg.runId, null, msg);
-        const preQueryFailure = msg.outcome === 'error' ? supportPreQueryFailure(msg.preQueryFailure) : undefined;
-        devLog('run ended', '', {
-          kind: 'run.end',
-          runId: msg.runId,
-          ...runMeta,
-          ...(Number.isInteger(msg.step) && msg.step >= 0 ? { step: msg.step } : {}),
-          data: {
-            ...(typeof msg.outcome === 'string' ? { outcome: msg.outcome } : {}),
-            ...(Number.isInteger(msg.steps) && msg.steps >= 0 ? { steps: msg.steps } : {}),
-            ...(preQueryFailure ? { preQueryFailure } : {}),
-          },
-          toConsole: false,
-        });
-        if (msg.outcome === LIMIT_OUTCOME.TIME) {
-          await closeTimedOutRun(ws, msg.runId);
-        } else {
-          await closeRunSession(ws, msg.runId);
-          forgetRunImages(ws, msg.runId);
+        const { runId } = msg;
+        if (!endedRuns.has(runId)) {
+          if (endedRuns.size === MAX_ENDED_RUNS) endedRuns.delete(endedRuns.values().next().value);
+          endedRuns.add(runId);
+          const preQueryFailure = msg.outcome === 'error' ? supportPreQueryFailure(msg.preQueryFailure) : undefined;
+          devLog('run ended', '', {
+            kind: 'run.end',
+            runId,
+            ...runLogMeta(ws, runId, null, msg),
+            ...(Number.isInteger(msg.step) && msg.step >= 0 ? { step: msg.step } : {}),
+            data: { outcome: msg.outcome, steps: msg.steps, endedAt: msg.endedAt, preQueryFailure },
+            toConsole: false,
+          });
+          if (msg.outcome === LIMIT_OUTCOME.TIME) {
+            await closeTimedOutRun(ws, runId);
+          } else {
+            await closeRunSession(ws, runId);
+            forgetRunImages(ws, runId);
+          }
+          forgetClientRun(ws, runId);
+          mcpGoalRuns.get(ws)?.delete(runId);
         }
-        forgetClientRun(ws, msg.runId);
-        mcpGoalRuns.get(ws)?.delete(msg.runId || '');
+        if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'end_run_ack', runId }));
         return;
       }
 
@@ -999,6 +1005,16 @@ wss.on('connection', (ws) => {
 
   ws.on('close', () => {
     abortQueries(ws);
+    for (const [runId] of clientRuns.get(ws) ?? []) {
+      if (endedRuns.has(runId)) continue;
+      devLog('run connection lost', '', {
+        kind: 'run.end',
+        runId,
+        ...runLogMeta(ws, runId),
+        data: { connectionLost: true },
+        toConsole: false,
+      });
+    }
     enqueueMessage(ws, async () => {
       await closeSession(ws);
       await closeSession(ws, isolatedSessions);
