@@ -2182,11 +2182,10 @@ async function prepareAgentSubmit(rawGoal, draft, selectedTabId, options, reques
   }
   const valid = await validateSubmitPrerequisites(goal, options, request);
   if (refuseIfStopped() || !valid) return false;
-  if (options.beforeBatchRowStart && !await options.beforeBatchRowStart()) {
-    options.onRefused?.('stopped');
-    return false;
+  if (options.beforeBatchRowStart) {
+    const ready = await options.beforeBatchRowStart();
+    if (refuseIfStopped() || !ready) return false;
   }
-  if (refuseIfStopped()) return false;
   if (images.length > 0 && secretVault.entries.length > 0) {
     setAttachmentHint(t('attach.secretBlocked'));
     return false;
@@ -3782,6 +3781,7 @@ async function runBatchShortcut(item, rows, options = {}) {
           inProgress,
           createdAt,
         });
+        if (saved === false) return true;
         if (!saved && batchThread) return false;
         batchThread = saved;
         return true;
