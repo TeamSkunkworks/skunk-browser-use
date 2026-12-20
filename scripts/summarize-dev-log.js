@@ -517,7 +517,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       : await resolveDefaultLogFiles({ env: process.env, skipRotated });
     const { files } = selection;
     if (selection.switched) {
-      console.log(`안내: 설정 경로(${selection.configured})에 원문 형식 기록이 있어 새 지원 로그(${selection.resolved})를 선택했습니다.`);
+      console.error(`안내: 설정 경로(${selection.configured})에 원문 형식 기록이 있어 새 지원 로그(${selection.resolved})를 선택했습니다.`);
     }
     const lines = logLines(files);
     const output = runUsage

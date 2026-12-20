@@ -1016,22 +1016,77 @@ test('selects the bridge-separated support log and its rotation when AGY_BRIDGE_
   const cliEnv = { ...process.env, AGY_BRIDGE_DEV_LOG: rawPath };
   const auto = spawnSync(process.execPath, [script, '--run-usage'], { env: cliEnv, encoding: 'utf8' });
   assert.equal(auto.status, 0, auto.stderr);
-  const [notice, readFiles] = auto.stdout.split(/\r?\n/);
-  assert.ok(notice.startsWith('안내:'));
-  assert.equal(readFiles, `읽은 파일: ${supportPath}.1, ${supportPath}`);
+  assert.match(auto.stderr, /^안내:/m);
+  assert.equal(auto.stdout.split(/\r?\n/)[0], `읽은 파일: ${supportPath}.1, ${supportPath}`);
+  assert.doesNotMatch(auto.stdout, /^안내:/m);
   assert.match(auto.stdout, /"new-support-run"/);
   assert.doesNotMatch(auto.stdout, /"legacy-raw-run"/);
   assert.doesNotMatch(auto.stdout, new RegExp(secret));
 
   const skipped = spawnSync(process.execPath, [script, '--run-usage', '--skip-rotated'], { env: cliEnv, encoding: 'utf8' });
   assert.equal(skipped.status, 0, skipped.stderr);
-  assert.equal(skipped.stdout.split(/\r?\n/)[1], `읽은 파일: ${supportPath}`);
+  assert.match(skipped.stderr, /^안내:/m);
+  assert.equal(skipped.stdout.split(/\r?\n/)[0], `읽은 파일: ${supportPath}`);
 
   const explicit = spawnSync(process.execPath, [script, rawPath, '--run-usage'], { env: cliEnv, encoding: 'utf8' });
   assert.equal(explicit.status, 0, explicit.stderr);
+  assert.doesNotMatch(explicit.stderr, /^안내:/m);
   assert.equal(explicit.stdout.split(/\r?\n/)[0], `읽은 파일: ${rawPath}`);
   assert.match(explicit.stdout, /"legacy-raw-run"/);
   assert.doesNotMatch(explicit.stdout, /"new-support-run"/);
+});
+
+test('skips a support log whose rotated .1 file contains raw entries', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-separated-rotated-raw-'));
+  resetDevLog();
+  t.after(() => {
+    resetDevLog();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const basePath = path.join(dir, 'dev.support.jsonl');
+  const nextPath = path.join(dir, 'dev.support.support.jsonl');
+  const secret = 'ROTATED_RAW_SECRET_1751';
+  fs.writeFileSync(`${basePath}.1`, `${JSON.stringify({
+    ts: '2026-01-01T00:00:00.000Z',
+    runId: 'rotated-raw-run',
+    requestId: 'raw-q',
+    step: 1,
+    attempt: 1,
+    kind: 'query.start',
+    data: { phase: 'action' },
+    text: secret,
+  })}\n`);
+  fs.writeFileSync(basePath, `${JSON.stringify({
+    ts: '2026-01-01T00:00:01.000Z',
+    runId: 'clean-base-run',
+    requestId: 'clean-q',
+    step: 1,
+    kind: 'query.start',
+    data: { phase: 'action' },
+  })}\n`);
+  const env = {
+    AGY_BRIDGE_DEV: '1',
+    AGY_BRIDGE_DEV_LOG: basePath,
+  };
+  devLog('fixture', secret, {
+    kind: 'query.start', runId: 'next-clean-run', requestId: 'next-q', step: 1, data: { phase: 'action' }, toConsole: false,
+  }, env);
+  devLog('fixture', secret, {
+    kind: 'query.result', runId: 'next-clean-run', requestId: 'next-q', step: 1, data: { success: true, done: true }, toConsole: false,
+  }, env);
+  await flushDevLog();
+
+  assert.equal(fs.existsSync(nextPath), true);
+  const res = spawnSync(process.execPath, [script, '--run-usage'], {
+    env: { ...process.env, AGY_BRIDGE_DEV_LOG: basePath },
+    encoding: 'utf8',
+  });
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(res.stderr, /^안내:/m);
+  assert.equal(res.stdout.split(/\r?\n/)[0], `읽은 파일: ${nextPath}`);
+  assert.match(res.stdout, /"next-clean-run"/);
+  assert.doesNotMatch(res.stdout, /"rotated-raw-run"/);
+  assert.doesNotMatch(res.stdout, new RegExp(secret));
 });
 
 test('does not fall back to a raw log when the separated support log is missing or exhausted', (t) => {
