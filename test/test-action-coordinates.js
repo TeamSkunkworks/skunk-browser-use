@@ -151,6 +151,7 @@ test('a denied post-press MCP click cancels activation in the main tab, child se
   ];
   const events = [];
   const armed = new Set();
+  const stopTargets = new Map();
   controller.session = { tabId: main.tabId, target: main };
   controller._boundEvent = () => {};
   controller.childSessions.set(child.sessionId, { type: 'iframe', sessionId: child.sessionId });
@@ -174,6 +175,7 @@ test('a denied post-press MCP click cancels activation in the main tab, child se
           events.push(['cancel', owner, params.contextId]);
           armed.add(params.contextId);
         }
+        if (params.expression === STOP_MCP_ACTIVATION_GUARD) stopTargets.set(params.contextId, owner);
         return { result: { value: params.expression !== STOP_MCP_ACTIVATION_GUARD } };
       }
       case 'Input.dispatchMouseEvent':
@@ -205,4 +207,7 @@ test('a denied post-press MCP click cancels activation in the main tab, child se
     ...frames.map(({ owner, contextId }) => ['cancel', owner, contextId]),
     ['mouseReleased', main, 0],
   ]);
+  for (const [event, target, contextId] of events) {
+    if (event === 'cancel') assert.strictEqual(stopTargets.get(contextId), target);
+  }
 });

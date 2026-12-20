@@ -7,12 +7,24 @@ import { imageAttachmentsAllowed, normalizeExecScope } from '../../extension/sha
 import { normalizeUserInstructions } from '../../extension/settings/user-instructions.js';
 
 const messageQueues = new WeakMap();
+const queuedWork = new Set();
+const closingSessions = new Set();
+let shutdownCloses;
+
+function closeTrackedSession(session) {
+  const closing = (async () => session.close())();
+  closingSessions.add(closing);
+  shutdownCloses?.add(closing);
+  return closing.finally(() => closingSessions.delete(closing));
+}
 
 export function enqueueMessage(ws, handler) {
   const prevPromise = messageQueues.get(ws) || Promise.resolve();
   const nextPromise = prevPromise
     .then(() => handler())
-    .catch((err) => console.error('[Bridge] message queue error:', err));
+    .catch((err) => console.error('[Bridge] message queue error:', err))
+    .finally(() => queuedWork.delete(nextPromise));
+  queuedWork.add(nextPromise);
   messageQueues.set(ws, nextPromise);
   return nextPromise;
 }
@@ -141,7 +153,7 @@ export async function closeStandbySession(ws, { rethrow = false } = {}) {
   standbySessions.delete(ws);
   recordStandbyOutcome('unused');
   try {
-    await standby.close();
+    await closeTrackedSession(standby);
   } catch (err) {
     console.warn('[Bridge] Failed to close standby session:', err.message);
     if (rethrow) throw err;
@@ -256,7 +268,7 @@ export function claimStandbySession(ws, msg, opts) {
 
   if (!matchesScope || !matchesModel || !matchesEffort || !matchesRun || !isAlive || !matchesViewer || !matchesScreen) {
     recordStandbyOutcome('unused');
-    standby.close().catch(() => {});
+    closeTrackedSession(standby).catch(() => {});
     return null;
   }
 
@@ -338,7 +350,7 @@ export async function closeSession(ws, slot = sessions, closeStandby = slot === 
   if (session) {
     slot.delete(ws);
     try {
-      await session.close();
+      await closeTrackedSession(session);
     } catch (err) {
       console.warn('[Bridge] Failed to close session:', err.message);
       if (rethrow && !firstError) firstError = err;
@@ -368,6 +380,19 @@ export async function closeAllSessions({ rethrow = false } = {}) {
   if (rethrow) {
     const failed = results.find((result) => result.status === 'rejected');
     if (failed) throw failed.reason;
+  }
+}
+
+export async function drainSessionWork() {
+  shutdownCloses = new Set(closingSessions);
+  for (const ws of [...activeQueries.keys()]) abortQueries(ws);
+  while (queuedWork.size) await Promise.all(queuedWork);
+  await closeAllSessions();
+  const results = await Promise.allSettled(shutdownCloses);
+  shutdownCloses = undefined;
+  const failures = results.filter((result) => result.status === 'rejected');
+  if (failures.length) {
+    throw new AggregateError(failures.map((result) => result.reason), 'Session cleanup failed');
   }
 }
 
@@ -493,6 +518,7 @@ async function askSessionAttempts(ws, msg, signal, totals) {
   const slot = sessionSlot(ws, msg);
   let revives = 0;
   while (true) {
+    signal?.throwIfAborted();
     let session = slot.get(ws);
     const sessionStartedAt = Date.now();
     let started = null;
@@ -501,11 +527,9 @@ async function askSessionAttempts(ws, msg, signal, totals) {
       && session.mcpAllowedHosts === msg.mcpAllowedHosts
       && (session.runId === msg.runId || (!msg.mcpAllowedHosts && canReuseSession(ws, session, msg)));
     if (!continues) {
+      if (session) await closeSession(ws, slot, false);
+      signal?.throwIfAborted();
       const standby = revives === 0 && !msg.mcpAllowedHosts ? claimStandbySession(ws, msg) : null;
-      if (session) {
-        await session.close().catch((err) => console.warn('[Bridge] Failed to close session:', err.message));
-        slot.delete(ws);
-      }
       if (standby) {
         session = standby;
         rememberSession(ws, session, slot);
@@ -527,11 +551,9 @@ async function askSessionAttempts(ws, msg, signal, totals) {
       const reason = modelTurnCount(session) >= REANCHOR_TURN_LIMIT ? 'turns' : 'url';
       console.log(`[Bridge] Re-anchoring ${backend} session (${reason})`);
       const reanchored = session.runId === msg.runId;
+      if (session) await closeSession(ws, slot, false);
+      signal?.throwIfAborted();
       const standby = msg.mcpAllowedHosts ? null : claimStandbySession(ws, msg, { reanchored });
-      if (session) {
-        await session.close().catch((err) => console.warn('[Bridge] Failed to close session:', err.message));
-        slot.delete(ws);
-      }
       if (standby) {
         session = standby;
         rememberSession(ws, session, slot);
@@ -556,6 +578,7 @@ async function askSessionAttempts(ws, msg, signal, totals) {
       ? (started?.initAt ? Math.max(0, started.initAt - sessionStartedAt) : 0)
       : (started?.initWaitMs || 0);
     try {
+      signal?.throwIfAborted();
       attachDiscardedUsageHandler(ws, session);
       const carried = { usage: totals.usage, modelMs: totals.modelMs, reportedTokens: totals.reportedTokens };
       const result = await session.ask(msg, signal, { sessionMs: () => totals.sessionMs + startupWaitMs(), carried, revives });
