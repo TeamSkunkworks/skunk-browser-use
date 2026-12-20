@@ -40,8 +40,17 @@ export function hasLayoutBox(el, rect) {
   const formControl = /^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName);
   if (typeof el.checkVisibility === 'function') {
     if (!el.checkVisibility({ checkOpacity: !formControl, checkVisibilityCSS: true })) return false;
-    const parent = parentNodeOf(el);
-    return !formControl || !parent?.checkVisibility || parent.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+    if (!formControl) return true;
+    for (let parent = parentNodeOf(el); parent; parent = parentNodeOf(parent)) {
+      const style = computedStyleOf(parent);
+      if (style?.display === 'contents' || (!style?.display && parent.tagName === 'SLOT')) continue;
+      if (style && hiddenStyle(style)) return false;
+      if (typeof parent.checkVisibility === 'function') {
+        return parent.checkVisibility({ checkOpacity: true, checkVisibilityCSS: false });
+      }
+      if (style?.opacity === '0') return false;
+    }
+    return true;
   }
   const style = computedStyleOf(el);
   return !style || (!hiddenStyle(style) && !['hidden', 'collapse'].includes(style.visibility) && (formControl || style.opacity !== '0'));
