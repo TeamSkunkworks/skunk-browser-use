@@ -2,6 +2,7 @@ export const MCP_RUN_TIMEOUT_MS = 16 * 60 * 1000;
 export const MCP_READ_TIMEOUT_MS = 30 * 1000;
 export const MCP_RUN_STOP_TIMEOUT_MS = 30 * 1000;
 export const MCP_NO_PANEL_ERROR = '사이드 패널이 열려 있지 않습니다. 확장 프로그램 사이드 패널을 연 뒤 다시 요청하세요.';
+const MCP_NO_FOCUSED_PANEL_ERROR = '현재 포커스된 Chrome 창의 사이드 패널을 확인할 수 없습니다. 해당 창에서 패널을 열고 다시 요청하세요.';
 export const MCP_PANEL_CLOSED_ERROR = '사이드 패널 연결이 끊어졌습니다.';
 export const MCP_TIMEOUT_ERROR = '패널이 제한 시간 안에 응답하지 않았습니다.';
 export const MCP_RUN_IN_PROGRESS_ERROR = '이미 MCP 실행이 진행 중입니다.';
@@ -24,11 +25,24 @@ let timeouts = {
 let nextId = 0;
 
 export function selectMcpPanel(entries) {
-  const list = (Array.isArray(entries) ? entries : []).filter((entry) => entry?.ws);
-  if (!list.length) return null;
-  const active = list.filter((entry) => entry.active);
-  const pool = active.length ? active : list;
-  return pool.reduce((best, entry) => (entry.seenAt >= best.seenAt ? entry : best));
+  if (typeof entries?.[Symbol.iterator] !== 'function') return null;
+  let focused = null;
+  for (const entry of entries) {
+    if (!entry?.ws || entry.focused !== true || !entry.tabId) continue;
+    if (focused) return null;
+    focused = entry;
+  }
+  return focused;
+}
+
+function selectMcpReadSocket() {
+  let fallback = null;
+  for (const { ws, focused } of panels.values()) {
+    if (ws.readyState !== 1) continue;
+    if (focused) return ws;
+    fallback ??= ws;
+  }
+  return fallback;
 }
 
 export function setMcpTimeouts(next) {
@@ -57,13 +71,10 @@ export function resetMcpHub() {
 
 export function noteMcpPanel(ws, state = {}) {
   if (!ws || isolatedPanels.has(ws)) return null;
-  const prev = panels.get(ws);
-  const tabId = Number.isInteger(state.tabId) && state.tabId > 0 ? state.tabId : (prev?.tabId ?? null);
   const entry = {
     ws,
-    tabId,
-    active: state.active === true,
-    seenAt: Date.now(),
+    tabId: Number.isInteger(state.tabId) && state.tabId > 0 ? state.tabId : null,
+    focused: state.focused === true,
   };
   panels.set(ws, entry);
   return entry;
@@ -117,11 +128,16 @@ export function dispatchMcpTool(name, args, { onProgress } = {}) {
     });
   }
   const owner = control ? activeRun : null;
-  const ws = owner ? owner.panel : selectMcpPanel([...panels.values()])?.ws;
-  if (!ws) return Promise.resolve({ ok: false, error: MCP_NO_PANEL_ERROR });
   if (name === 'cancel_run' && args?.runId !== undefined
     && (!owner || (owner.runId && owner.runId !== args.runId))) {
     return Promise.resolve({ ok: true, result: { status: 'not_running' } });
+  }
+  const tabIndependentRead = name === 'list_shortcuts' || name === 'get_run_history'
+    || (name === 'get_run_status' && !owner);
+  const ws = owner?.panel ?? (tabIndependentRead ? selectMcpReadSocket() : selectMcpPanel(panels.values())?.ws);
+  if (!ws) {
+    const error = !tabIndependentRead && panels.size ? MCP_NO_FOCUSED_PANEL_ERROR : MCP_NO_PANEL_ERROR;
+    return Promise.resolve({ ok: false, error });
   }
   nextId += 1;
   const id = `mcp_${Date.now().toString(36)}_${nextId}`;

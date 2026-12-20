@@ -47,6 +47,15 @@ function redactMcpOutcome(tool, outcome, vault) {
   return vault.redact(outcome);
 }
 
+export async function getFocusedMcpTabId(windows, boundTabId) {
+  const current = await windows.getCurrent({ populate: true }).catch(() => null);
+  if (!current?.focused) return null;
+  const activeTabs = current.tabs?.filter((tab) => tab.active);
+  if (activeTabs?.length !== 1) return null;
+  const tabId = activeTabs[0].id;
+  return Number.isInteger(tabId) && tabId > 0 && (!boundTabId || boundTabId === tabId) ? tabId : null;
+}
+
 export function createSidepanelMcp({
   elements,
   bridgeClient,
@@ -59,8 +68,7 @@ export function createSidepanelMcp({
   refreshSecretVault,
   isExecutionBusy,
   getCurrentAgentLoop,
-  getCurrentTab,
-  refreshActiveTab,
+  getFocusedTabId,
   effectiveAgentBackend,
   handleUserSubmit,
   scrollChatToBottom,
@@ -83,10 +91,13 @@ export function createSidepanelMcp({
   }
 
   async function submitMcpExecution(goal, options, run) {
+    const mcpTargetTabId = await getFocusedTabId();
+    if (!mcpTargetTabId) return { ok: false, error: mcpRefusalText('no_tab') };
     let outcome = null;
     const started = await handleUserSubmit(goal, {
       ...options,
       mcp: true,
+      mcpTargetTabId,
       mcpRun: run,
       onRefused: (reason) => {
         outcome = { ok: false, error: mcpRefusalText(reason, agentCliName(effectiveAgentBackend())) };
@@ -139,6 +150,12 @@ export function createSidepanelMcp({
         await refreshSecretVault();
         cdpController.secretVault = getSecretVault();
       }
+      const observation = msg.tool === 'observe_current_tab';
+      const tabId = observation ? await getFocusedTabId() : null;
+      if (observation && !tabId) {
+        bridgeClient.replyMcp({ id: msg.id, ok: false, error: mcpRefusalText('no_tab') }, socket);
+        return;
+      }
       const outcome = await handleMcpPanelRequest(msg, {
         notify: appendMcpNotice,
         getShortcuts: () => scheduler.getShortcuts(),
@@ -152,12 +169,7 @@ export function createSidepanelMcp({
         },
         getThread: async (id) => redactHistoryRecord(await runHistoryStore.get(id), getSecretVault()),
         tryLock: tryMcpLock,
-        observeTab: async () => {
-          await refreshActiveTab();
-          const tab = getCurrentTab();
-          if (!tab?.id) return null;
-          return getSecretVault().redact(await cdpController.takeSnapshot(tab.id));
-        },
+        observeTab: async () => getSecretVault().redact(await cdpController.takeSnapshot(tabId)),
         submit: (shortcut) => submitMcpShortcut(shortcut, run),
         submitGoal: ({ goal, maxSteps, maxTokens, allowedHosts, resultSchema }) => submitMcpExecution(goal, {
           mcpGoal: true,

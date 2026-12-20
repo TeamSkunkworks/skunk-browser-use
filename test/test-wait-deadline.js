@@ -3,6 +3,7 @@ import test from 'node:test';
 import { getEventListeners } from 'node:events';
 import { runInNewContext } from 'node:vm';
 import { CdpController } from '../extension/agent/cdp/cdp-controller.js';
+import { MAX_FRAME_PROBES } from '../extension/agent/snapshot/snapshot-frames.js';
 
 const tree = { frameTree: { frame: { id: 'main', url: 'https://example.com' }, childFrames: [{ frame: { id: 'child', url: 'https://example.com/child' } }] } };
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -35,6 +36,48 @@ function reply(call) {
   else if (call.method === 'Runtime.releaseObject') call.callback({});
   else call.callback({ result: { value: { matched: false, present: false } } });
 }
+
+test('blank frame probes admit shadow-only text and controls without exceeding the probe cap', async (t) => {
+  function root({ hosts = [], control = null, textNodes = [] } = {}) {
+    return {
+      innerText: '',
+      querySelector: (selector) => selector.split(', ').includes(control) ? {} : null,
+      querySelectorAll: () => hosts,
+      textNodes,
+    };
+  }
+  const host = (options) => ({ shadowRoot: root(options) });
+  const empty = root({ hosts: [host({ textNodes: [
+    { nodeValue: '  ' },
+    { nodeValue: ':host { display: block }', parentElement: { matches: (selector) => selector.includes('style') } },
+  ] })] });
+  const text = root({ hosts: [host({ hosts: [host({ textNodes: [{ nodeValue: 'Shadow text' }] })] })] });
+  const button = root({ hosts: [host({ control: 'button' })] });
+  const bodies = [empty, text, button, ...Array(MAX_FRAME_PROBES - 3).fill(empty), text];
+  const childFrames = bodies.map((_, i) => ({ frame: { id: String(i), url: 'about:blank' } }));
+  const { ctl, calls } = harness(t, (call) => {
+    if (call.method === 'Page.getFrameTree') {
+      call.callback({ frameTree: { ...tree.frameTree, childFrames } });
+    } else if (call.method === 'Page.createIsolatedWorld') {
+      call.callback({ executionContextId: Number(call.params.frameId) + 1 });
+    } else if (call.method === 'Runtime.evaluate') {
+      const document = {
+        body: bodies[call.params.contextId - 1],
+        createTreeWalker(shadowRoot) {
+          const nodes = shadowRoot.textNodes.values();
+          return { nextNode: () => nodes.next().value };
+        },
+      };
+      call.callback({ result: { value: runInNewContext(call.params.expression, { document }) } });
+    }
+  });
+
+  const result = await ctl.eachChildFrame({ tabId: 1 }, { concurrency: 1 }, async (_scope, meta) => meta.frameId);
+
+  assert.deepEqual(result.results.map(({ value }) => value), ['1', '2']);
+  assert.equal(result.uncertainBlankCount, 1);
+  assert.equal(calls.filter(({ method }) => method === 'Runtime.evaluate').length, MAX_FRAME_PROBES);
+});
 
 for (const phase of ['frame tree', 'isolated world', 'probe', 'child tree', 'child world', 'child probe', 'context refresh', 'retry probe', 'child session tree']) {
   test(`wait deadline bounds ${phase} and ignores late callbacks`, { timeout: 3000 }, async (t) => {
