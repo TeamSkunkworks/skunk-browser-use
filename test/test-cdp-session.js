@@ -309,6 +309,39 @@ test('focused document and Enter destination resolve through the focused cross-o
   assert.equal(await controller.focusedKeyDestination(1, { key: 'Enter' }), 'https://pay.example/submit');
   assert.ok(calls.some(({ scopedTarget }) => scopedTarget.sessionId === 'oopif-session'));
 });
+
+test('verifyScopedInputFocus resolves cross-origin focus through a temporary OOPIF session', async () => {
+  const controller = new CdpController();
+  const rootTarget = { tabId: 1 };
+  const frame = { id: 'payment-frame', parentId: 'main-frame' };
+  const session = { sessionId: 'payment-session', frameId: frame.id, type: 'iframe' };
+  const target = { tabId: rootTarget.tabId, sessionId: session.sessionId };
+  controller.temporaryFrameSessions.set(rootTarget, { children: new Map([[session.sessionId, session]]) });
+  controller.scopeFor = async (scopedTarget) => ({ target: scopedTarget, contextId: scopedTarget.sessionId ? 2 : 1 });
+  controller.evaluate = async (_target, _expression, { contextId }) => contextId === 3
+    ? { checkFrameFocus: true }
+    : { url: 'https://pay.example/checkout', origin: 'https://pay.example' };
+  controller.sendCommand = async (scopedTarget, method, params) => {
+    const inChild = scopedTarget.sessionId === session.sessionId;
+    if (method === 'Page.getFrameTree') {
+      return { frameTree: inChild ? { frame } : { frame: { id: 'main-frame' }, childFrames: [{ frame }] } };
+    }
+    if (method === 'DOM.getFrameOwner') return { backendNodeId: 11 };
+    if (method === 'Runtime.evaluate') {
+      if (inChild && params.returnByValue === false && params.contextId === 3) {
+        return { result: { subtype: 'node', objectId: 'requested-input' } };
+      }
+      return { result: { objectId: inChild ? 'focused-input' : 'focused-iframe' } };
+    }
+    if (method === 'DOM.describeNode') {
+      return { node: inChild ? { nodeName: 'INPUT', backendNodeId: 22 } : { nodeName: 'IFRAME', backendNodeId: 11 } };
+    }
+    if (method !== 'Runtime.releaseObjectGroup') assert.fail(`Unexpected CDP command: ${method}`);
+  };
+
+  assert.deepEqual(await controller.verifyScopedInputFocus(rootTarget, { target, contextId: 3 }, {}, 1), { ok: true });
+});
+
 test('focusedKeyTarget reads source and activation destination in one focus lookup', async () => {
   const controller = new CdpController();
   let focusReads = 0;

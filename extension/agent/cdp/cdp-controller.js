@@ -3069,14 +3069,14 @@ export class CdpController extends CdpSessionManager {
       : { ok: false, reason: 'mcp_host_not_allowed' })()`;
   }
 
-  async verifyScopedInputFocus(scoped, verified, ref) {
+  async verifyScopedInputFocus(rootTarget, scoped, verified, ref) {
     try {
       const { target, contextId } = scoped;
       const result = await this.evaluate(target, this.guardDocumentExpression(buildInputFocusCheckScript(ref), verified), { contextId });
       const changed = { ok: false, reason: 'input_focus_changed' };
       if (!result?.checkFrameFocus) return result ?? changed;
 
-      const focused = await this.focusedElementScope({ tabId: target.tabId });
+      const focused = await this.focusedElementScope(rootTarget);
       if (!focused) return changed;
       const objectGroup = focused.objectGroup;
       try {
@@ -3137,7 +3137,7 @@ export class CdpController extends CdpSessionManager {
       }
       if (result?.editable) {
         if (typeof text !== 'string') return { ok: false, reason: 'needs_text' };
-        return this.typeInScope(scoped, { ref, text, sourceAllowed, expectedOrigin, verifiedSource: verified });
+        return this.typeInScope(target, scoped, { ref, text, sourceAllowed, expectedOrigin, verifiedSource: verified });
       }
       if (result?.ok) return { ok: true, detail: result.detail ?? (result.value != null ? `value=${result.value}` : `checked=${result.checked}`) };
       return { ok: false, reason: result?.reason || 'not_editable', ...(result?.detail ? { detail: result.detail } : {}) };
@@ -3788,7 +3788,7 @@ export class CdpController extends CdpSessionManager {
       const verified = await this.verifyScopedSource(scoped, { sourceAllowed, expectedOrigin });
       if (!verified.ok) return { ok: false, reason: verified.reason };
       ({ text } = await this.resolveSecretInput(scoped, { text }));
-      return this.typeInScope(scoped, {
+      return this.typeInScope(target, scoped, {
         ref, text, append, pressEnter: press_enter, enterDestination, beforeEnter, sourceAllowed, expectedOrigin, verifiedSource: verified,
       });
     });
@@ -3899,7 +3899,7 @@ export class CdpController extends CdpSessionManager {
     }
   }
 
-  async typeInScope(scoped, { ref, text, append = false, pressEnter = false, enterDestination, beforeEnter, sourceAllowed, expectedOrigin, verifiedSource }) {
+  async typeInScope(rootTarget, scoped, { ref, text, append = false, pressEnter = false, enterDestination, beforeEnter, sourceAllowed, expectedOrigin, verifiedSource }) {
     const verified = verifiedSource || await this.verifyScopedSource(scoped, { sourceAllowed, expectedOrigin });
     if (!verified.ok) return { ok: false, reason: verified.reason };
     const preTypeToken = text ? crypto.randomUUID() : '';
@@ -3929,7 +3929,7 @@ export class CdpController extends CdpSessionManager {
     if (text === '' && append !== true) {
       let deleted = false;
       if (focused?.previousValue && !focused.directValue) {
-        const ready = await this.verifyScopedInputFocus(scoped, verified, ref);
+        const ready = await this.verifyScopedInputFocus(rootTarget, scoped, verified, ref);
         if (!ready?.ok) return ready;
         await dispatchKeyPress((params) => this.sendCommand(scoped.target, 'Input.dispatchKeyEvent', params), 'Backspace');
         const settled = await ignoreErrorAsync(() => this.evaluate(scoped.target, buildSettledReadValueScript(ref), { contextId: scoped.contextId }), null);
@@ -3955,11 +3955,11 @@ export class CdpController extends CdpSessionManager {
         if (!committed?.ok) return valueFailure(committed, 'not_applied');
       } else {
         if (append === true && !focused?.richText) {
-          const ready = await this.verifyScopedInputFocus(scoped, verified, ref);
+          const ready = await this.verifyScopedInputFocus(rootTarget, scoped, verified, ref);
           if (!ready?.ok) return ready;
           await dispatchKeyPress((params) => this.sendCommand(scoped.target, 'Input.dispatchKeyEvent', params), 'End');
         }
-        const ready = await this.verifyScopedInputFocus(scoped, verified, ref);
+        const ready = await this.verifyScopedInputFocus(rootTarget, scoped, verified, ref);
         if (!ready?.ok) return ready;
         await this.sendCommand(scoped.target, 'Input.insertText', { text });
         if (secretMarker) {
