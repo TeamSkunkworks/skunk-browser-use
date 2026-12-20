@@ -477,9 +477,9 @@ export class AgentSession {
     const planOnly = params?.planOnly === true;
     const resultSchemaKey = !planOnly && params?.resultSchema ? JSON.stringify(params.resultSchema) : '';
     const reuseResultSchema = Boolean(resultSchemaKey && resultSchemaKey === this.resultSchemaKey
-      && !this.newRunPending && !previousTurnDiscarded && !params.resultSchemaError);
+      && !this.newRunPending && !previousTurnDiscarded && !forceFullObservation && !params.resultSchemaError);
     const dropResultSchema = !planOnly && !resultSchemaKey && Boolean(this.resultSchemaKey || previousTurnDiscarded);
-    const compactText = Boolean(this.introduced && sameUrl && isInteraction && !previousTurnDiscarded);
+    const compactText = Boolean(this.introduced && sameUrl && isInteraction && !previousTurnDiscarded && !forceFullObservation);
     const seenStep = this.introduced ? this.seenStep : null;
     const entries = observationEntries(params?.interactiveElements);
     const elementText = observationElementsBlock(entries);
@@ -789,7 +789,12 @@ export class AgentSession {
       toConsole: false,
       errorType: supportErrorType(lastError),
     });
-    throw spent(new Error(finalError));
+    const error = new Error(finalError);
+    if (lastError?.upstreamError) {
+      if (lastError.code) error.code = lastError.code;
+      error.upstreamError = true;
+    }
+    throw spent(error);
   }
 
   async close() {
