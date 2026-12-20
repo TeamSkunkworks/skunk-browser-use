@@ -41,7 +41,25 @@ export function isNonEmptyFrameDoc(doc) {
   const root = doc?.body || doc?.documentElement;
   if (!root) return false;
   if (String(root.innerText ?? root.textContent ?? '').trim()) return true;
-  return Boolean(root.querySelector('input, textarea, select, button, a, img, svg, canvas, video, audio, iframe, frame, object, embed, [role], [tabindex], [contenteditable]'));
+  const contentQuery = 'input, textarea, select, button, a, img, svg, canvas, video, audio, iframe, frame, object, embed, [role], [tabindex], [contenteditable]';
+  if (root.querySelector(contentQuery)) return true;
+
+  const roots = [root];
+  if (root.shadowRoot) roots.push(root.shadowRoot);
+  while (roots.length) {
+    const current = roots.pop();
+    if (current !== root) {
+      if (current.querySelector(contentQuery)) return true;
+      const text = doc.createTreeWalker(current, 4);
+      for (let node = text.nextNode(); node; node = text.nextNode()) {
+        if (node.nodeValue.trim() && !node.parentElement?.matches('script, style')) return true;
+      }
+    }
+    for (const node of current.querySelectorAll('*')) {
+      if (node.shadowRoot) roots.push(node.shadowRoot);
+    }
+  }
+  return false;
 }
 
 export function composeFrameTexts(doc, { limit = Infinity, liveLimit = Infinity, max = Infinity, maxProbes = Infinity } = {}) {
