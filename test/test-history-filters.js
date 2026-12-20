@@ -75,6 +75,19 @@ test('summarizeThread keeps the last turn tokens next to the thread total', () =
   assert.equal(batch.lastTurnTokens, 300);
 });
 
+test('summarizeThread keeps the last executed batch row tokens when later rows never start', () => {
+  const summary = summarizeThread({
+    batch: {
+      rows: [
+        { index: 1, input: 'a', status: 'done', totalTokens: 300, hasTokens: true },
+        { index: 2, input: 'b', status: 'not_started', hasTokens: false },
+        { index: 3, input: 'c', status: 'cancelled', hasTokens: false },
+      ],
+    },
+  });
+  assert.equal(summary.lastTurnTokens, 300);
+});
+
 test('summarizeThread stores 80-char result head and up to 8 navigation hosts', () => {
   const longResult = `${'r'.repeat(79)}😀tail_hidden`;
   const navSteps = Array.from({ length: 10 }, (_, i) => ({
