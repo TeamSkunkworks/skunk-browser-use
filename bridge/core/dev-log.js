@@ -4,6 +4,7 @@ import crypto from 'crypto';
 import { spawn } from 'child_process';
 import { bridgeRevision, extensionSourceRevision, MESSAGE_CONTRACT_ID } from '../build-identity.js';
 import { supportActionExecution } from '../../extension/shared/action-execution.js';
+import { supportPreQueryFailure } from '../../extension/shared/pre-query-failure.js';
 
 const UNSAFE_CONTROL_CHARS = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g;
 const DEV_LOG_MAX_BYTES_DEFAULT = 20 * 1024 * 1024;
@@ -547,6 +548,10 @@ function supportRunEndData(data) {
   const out = {};
   if (typeof data.outcome === 'string' && RUN_END_OUTCOMES.has(data.outcome)) out.outcome = data.outcome;
   if (Number.isInteger(data.steps) && data.steps >= 0 && data.steps <= 100000) out.steps = data.steps;
+  if (out.outcome === 'error') {
+    const preQueryFailure = supportPreQueryFailure(data.preQueryFailure);
+    if (preQueryFailure) out.preQueryFailure = preQueryFailure;
+  }
   return Object.keys(out).length ? out : undefined;
 }
 

@@ -4813,6 +4813,7 @@ run('언어: 영어 패널은 스텝 초과 태그를 Step limit으로 그리고
         { step: 2, action: 'timeout', reason: '한도', badge: 'blocked', status: '스텝 초과' },
         { step: 3, action: 'click [Ref b2]', reason: '알 수 없는 상태', badge: 'blocked', status: 'custom-status' },
         { step: 4, action: 'click [Ref b3]', reason: '상태 없음', badge: 'blocked' },
+        { step: 5, action: 'save_download', badge: 'auto', status: '다운로드 요청 · 완료 미확인' },
       ];
       await chrome.storage.local.set({ [key]: thread });
     });
@@ -4822,10 +4823,11 @@ run('언어: 영어 패널은 스텝 초과 태그를 Step limit으로 그리고
     await page.click('#historyList .history-open');
     await page.locator('#historyDetailView .history-fold summary').first().click();
     assert.deepStrictEqual(await page.locator('#historyDetailView .step-tag').allTextContents(), [
-      'Retrying', 'Step limit', 'custom-status', 'Retrying',
+      'Retrying', 'Step limit', 'custom-status', 'Retrying', 'Download requested · completion unconfirmed',
     ]);
     const fatal = await page.locator('#historyDetailView .step-list > li').evaluateAll((items) => items.map((item) => item.classList.contains('is-fatal')));
-    assert.deepStrictEqual(fatal, [false, true, true, false]);
+    assert.deepStrictEqual(fatal, [false, true, true, false, false]);
+    assert.strictEqual(await page.locator('#historyDetailView .step-list > li').last().locator('.step-state').count(), 0);
 
     await page.click('#btnCloseHistory');
     await page.click('#btnCloseHistory');
@@ -4838,7 +4840,7 @@ run('언어: 영어 패널은 스텝 초과 태그를 Step limit으로 그리고
     await page.locator('#historyList .history-open').first().click();
     await page.locator('#historyDetailView .history-fold summary').first().click();
     assert.deepStrictEqual(await page.locator('#historyDetailView .step-tag').allTextContents(), [
-      '재시도', '스텝 초과', 'custom-status', '재시도',
+      '재시도', '스텝 초과', 'custom-status', '재시도', '다운로드 요청 · 완료 미확인',
     ]);
   }),
 );

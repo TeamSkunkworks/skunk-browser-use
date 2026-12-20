@@ -87,6 +87,7 @@ export const EXTENSION_SOURCES = Object.freeze([
   'shared/ignore-error.js',
   'shared/limit-outcomes.js',
   'shared/model-options.js',
+  'shared/pre-query-failure.js',
   'shared/read-result-limits.js',
   'shared/result-schema.js',
   'sidepanel.css',
@@ -132,6 +133,7 @@ export const BRIDGE_SHARED_SOURCES = Object.freeze([
   'shared/ignore-error.js',
   'shared/limit-outcomes.js',
   'shared/model-options.js',
+  'shared/pre-query-failure.js',
   'shared/read-result-limits.js',
   'shared/result-schema.js',
 ]);

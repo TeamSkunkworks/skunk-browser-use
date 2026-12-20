@@ -2,6 +2,7 @@ import { normalizeUserInstructions, normalizeUserNote } from '../settings/user-i
 import { normalizeSiteNotePayload } from '../settings/site-notes.js';
 import { agentCliName } from '../shared/agent-backend.js';
 import { t } from '../shared/i18n.js';
+import { supportPreQueryFailure } from '../shared/pre-query-failure.js';
 
 const QUERY_ACTION_FIELDS = [
   'goal',
@@ -472,15 +473,17 @@ export class BridgeClient {
     }
   }
 
-  endRun(runId, { outcome, step, steps } = {}) {
+  endRun(runId, { outcome, step, steps, preQueryFailure } = {}) {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       try {
+        const failure = outcome === 'error' ? supportPreQueryFailure(preQueryFailure) : undefined;
         this.ws.send(JSON.stringify({
           type: 'end_run',
           runId,
           ...(typeof outcome === 'string' && /^[a-z_]{1,40}$/.test(outcome) ? { outcome } : {}),
           ...(Number.isInteger(step) && step >= 0 ? { step } : {}),
           ...(Number.isInteger(steps) && steps >= 0 ? { steps } : {}),
+          ...(failure ? { preQueryFailure: failure } : {}),
         }));
       } catch {}
     }
