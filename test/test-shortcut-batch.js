@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { afterEach, test } from 'node:test';
+import vm from 'node:vm';
+import { interactiveNotificationDecision, INTERACTIVE_NOTIFY_MIN_DURATION_MS } from '../extension/schedule/scheduled-notifications.js';
+import { notifyInteractiveRunFinished } from '../extension/schedule/scheduled-runner.js';
 import { setLocale, t } from '../extension/shared/i18n.js';
 import {
   MAX_BATCH_ROWS,
@@ -391,6 +394,88 @@ test('sidepanel tracks the resolved tab of the current batch row instead of the 
   assert.match(batchSource, /batchTabTracker\.clearCurrentTabId\(\)/);
   assert.equal(batchSource.includes('selectedTargetTabId'), false);
   assert.equal(batchSource.includes('boundTabId || currentTab'), false);
+});
+
+test('batch completion notifications use visibility and duration from before the final history save', async (testContext) => {
+  const source = readFileSync(new URL('../extension/sidepanel.js', import.meta.url), 'utf8');
+  const batchStart = source.indexOf('async function runBatchShortcut(');
+  const batchEnd = source.indexOf('function openSlashFill(', batchStart);
+  const notifyStart = source.indexOf('function notifyInteractiveRun(');
+  const notifyEnd = source.indexOf('\n}', notifyStart) + 2;
+  const minimum = INTERACTIVE_NOTIFY_MIN_DURATION_MS;
+
+  for (const { name, atCompletion, duringSave, durationMs, expected } of [
+    { name: 'hidden batch notifies even if the panel opens during save', atCompletion: 'hidden', duringSave: 'visible', durationMs: minimum, expected: true },
+    { name: 'visible batch stays quiet even if the panel hides during save', atCompletion: 'visible', duringSave: 'hidden', durationMs: minimum, expected: false },
+    { name: 'short hidden batch stays quiet even if save crosses the threshold', atCompletion: 'hidden', duringSave: 'hidden', durationMs: minimum - 1, expected: false },
+  ]) {
+    await testContext.test(name, async ({ mock }) => {
+      let now = 1_000;
+      const document = { visibilityState: atCompletion };
+      const notifications = [];
+      const noop = () => {};
+      const chrome = {
+        tabs: { onRemoved: { addListener: noop, removeListener: noop } },
+        runtime: {
+          sendMessage(message) {
+            if (interactiveNotificationDecision({ enabled: true, ...message })) notifications.push(message);
+          },
+        },
+      };
+      mock.method(Date, 'now', () => now);
+      const previousChrome = globalThis.chrome;
+      globalThis.chrome = chrome;
+      try {
+        const panel = vm.createContext({
+          activeBatch: null,
+          runActive: false,
+          currentAgentLoop: null,
+          historyThreadId: null,
+          pendingBatchViewReset: false,
+          Date,
+          document,
+          chrome,
+          boundTabId: 42,
+          interactiveNotificationsEnabled: true,
+          notifyInteractiveRunFinished,
+          createBatchTabTracker,
+          setRunningUI: noop,
+          refreshSecretVault: async () => {},
+          secretVault: { redact: (value) => value },
+          t,
+          runHistoryStore: {
+            withActiveBatch: (_id, execute) => execute(),
+            async recordBatch({ inProgress }) {
+              if (!inProgress) {
+                await Promise.resolve();
+                now += 10_000;
+                document.visibilityState = duringSave;
+              }
+              return { id: 'batch-thread' };
+            },
+          },
+          runBatchSequentially,
+          summarizeBatchOutcome,
+          resolveRowOutcome,
+          async handleUserSubmit(_prompt, options) {
+            if (!await options.beforeBatchRowStart()) return false;
+            options.onStarted();
+            now += durationMs;
+            options.onComplete({ ok: true, text: 'done' });
+            return true;
+          },
+        });
+        vm.runInContext(source.slice(batchStart, batchEnd) + source.slice(notifyStart, notifyEnd), panel);
+
+        await panel.runBatchShortcut({ command: '/sum' }, [{ index: 1, input: 'alpha', prompt: 'Summarize alpha' }], { allowedHosts: [] });
+
+        assert.deepEqual(notifications.map(({ outcome, threadId, durationMs: elapsed }) => [outcome, threadId, elapsed]),
+          expected ? [['done', 'batch-thread', durationMs]] : []);
+      } finally {
+        globalThis.chrome = previousChrome;
+      }
+    });
+  }
 });
 
 test('RunHistoryStore.recordBatch stores parent summary and stays compatible with search and export', async () => {

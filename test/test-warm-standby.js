@@ -196,6 +196,7 @@ test('scheduled and MCP runs keep manual conversation and history separate', asy
     },
     notifyScheduledRunFinished: noop,
     notifyInteractiveRun: noop,
+    document: { visibilityState: 'visible' },
     containsSecretReference: () => false,
     boundTabId: 1,
     finishRunGif: noop,

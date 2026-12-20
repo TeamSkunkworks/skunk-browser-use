@@ -314,6 +314,7 @@ function submitFixture() {
     refreshSecretVault: async () => {},
     saveTurnToHistory: async () => ({}),
     notifyInteractiveRun() {},
+    document: { visibilityState: 'visible' },
     finishRunGif: async () => {},
     refreshActiveTab: async () => {},
   };
