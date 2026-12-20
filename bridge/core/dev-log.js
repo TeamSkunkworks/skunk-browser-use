@@ -3,6 +3,7 @@ import path from 'path';
 import crypto from 'crypto';
 import { spawn } from 'child_process';
 import { bridgeRevision, extensionSourceRevision, MESSAGE_CONTRACT_ID } from '../build-identity.js';
+import { supportActionExecution } from '../../extension/shared/action-execution.js';
 
 const UNSAFE_CONTROL_CHARS = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g;
 const DEV_LOG_MAX_BYTES_DEFAULT = 20 * 1024 * 1024;
@@ -200,6 +201,7 @@ function entryContainsRawBody(entry) {
   if (entry.kind === 'action') sanitized = supportAction(entry.data);
   else if (entry.kind === 'query.start' || entry.kind === 'query.attempt' || entry.kind === 'query.result' || entry.kind === 'usage.late') sanitized = supportQueryData(entry.kind, entry.data);
   else if (entry.kind === 'run.end') sanitized = supportRunEndData(entry.data);
+  else if (entry.kind === 'action.execution') sanitized = supportActionExecution(entry.data);
   else return true;
   return !sanitized || !sameSupportData(entry.data, sanitized);
 }
@@ -605,6 +607,9 @@ function supportEntry(base, context, body) {
     if (data) entry.data = data;
   } else if (entry.kind === 'run.end') {
     const data = supportRunEndData(context.data);
+    if (data) entry.data = data;
+  } else if (entry.kind === 'action.execution') {
+    const data = supportActionExecution(context.data);
     if (data) entry.data = data;
   } else if (entry.kind === 'error' || entry.kind === 'rejected') {
     entry.errorType = resolveErrorType(context, body);

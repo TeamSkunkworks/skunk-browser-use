@@ -464,6 +464,14 @@ export class BridgeClient {
     this.failQueries(Object.assign(new Error('작업이 중지되었습니다.'), { outcome: 'stopped' }));
   }
 
+  reportActionExecution(runId, requestId, data) {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      try {
+        this.ws.send(JSON.stringify({ type: 'action_execution', runId, requestId, data }));
+      } catch {}
+    }
+  }
+
   endRun(runId, { outcome, step, steps } = {}) {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       try {

@@ -375,10 +375,17 @@ test('run usage sums reported attempts by backend and model without filling miss
   attempt('done', 1, 0, 50, true, 'codex', 'gpt-5.4', 25);
   write('done', 'query.result', { success: true, done: true });
   write('pending', 'query.start', { phase: 'action' }, { runId: 'other' });
+  write('action', 'action.execution', { status: 'executed', code: 'covered' });
+  write('action', 'action.execution', { status: 'reobserve', code: 'action_failed' });
+  write('correction', 'action.execution', { status: 'executed', code: 'recovered' });
+  write('done', 'action.execution', { status: 'executed', code: 'success', batchIndex: 0 });
+  write('done', 'action.execution', { status: 'skipped', code: 'stale_document', batchIndex: 1 });
+  write('pending', 'action.execution', { status: 'skipped', code: 'needs_confirm' }, { runId: 'other' });
 
   await flushDevLog();
   const output = execFileSync(process.execPath, [script, file, '--run-usage'], { encoding: 'utf8' });
   assert.match(output, /브리지 done 수락률: 50\.0% \(1\/2\)/);
+  assert.match(output, /브라우저 액션: executed\/covered 1건, executed\/recovered 1건, executed\/success 1건, reobserve\/action_failed 1건, skipped\/needs_confirm 1건, skipped\/stale_document 1건/);
   assert.match(output, /패널 최종 상태: 완료 0건, 중지 0건, 상한 0건, 확인 필요 0건, 실패 0건, 미확인 2건/);
   assert.match(output, /^"run" \| 예 \| 미확인 \| N\/A \| N\/A \| 75\.0% \(3\/4\) \| 6 \| 1 \| 1$/m);
   assert.match(output, /^"run" \| codex \| gpt-5\.4 \| 5 \| 110 \(4\/5\) \| 45 \(3\/5\)/m);
@@ -387,6 +394,33 @@ test('run usage sums reported attempts by backend and model without filling miss
   assert.match(output, /^"run" \| claude \| sonnet \| 1 \| 40 \(1\/1\) \| 40 \(1\/1\)/m);
   assert.match(output, /^"other" \| 아니요 \| 미확인 \| N\/A \| N\/A \| 0\.0% \(0\/1\) \| 0 \| 0 \| 1$/m);
   assert.doesNotMatch(output, /PRIVATE_CONTENT/);
+});
+
+test('run usage counts only executions tied to queries included by --since', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-execution-since-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'dev.jsonl');
+  const execution = (seconds, extra) => event(1, 'action.execution', seconds, {
+    requestId: 'current', data: { status: 'executed', code: 'success' }, ...extra,
+  });
+  fs.writeFileSync(file, [
+    event(1, 'query.start', 1, { requestId: 'earlier' }),
+    execution(1),
+    execution(2),
+    event(1, 'query.start', 2, { requestId: 'current' }),
+    event(1, 'query.result', 3, { requestId: 'earlier', data: { success: true } }),
+    execution(3, { requestId: 'earlier' }),
+    execution(3, { runId: undefined }),
+    execution(3, { requestId: undefined }),
+    execution(3, { runId: 'other' }),
+    event(1, 'query.result', 3, { requestId: 'current', data: { success: true } }),
+  ].join('\n'));
+
+  const output = execFileSync(process.execPath, [
+    script, file, '--run-usage', '--since', '2026-10-18T00:00:02.000Z',
+  ], { encoding: 'utf8' });
+  assert.match(output, /^브라우저 액션: executed\/success 1건$/m);
+  assert.match(output, /^"run" \| 아니요 \| 미확인 \| N\/A \| N\/A \| 100\.0% \(1\/1\) \|/m);
 });
 
 for (const [name, middle, tail, expectedMalformed] of [
