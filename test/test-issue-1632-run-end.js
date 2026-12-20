@@ -437,4 +437,35 @@ test('bridge records late run ends once and preserves private-safe pre-query fai
     assert.deepEqual(runRow?.split(' | ').slice(-4), ['N/A', '0', '0', '0']);
   }
   assert.doesNotMatch(output, /브라우저 액션:|SECRET_VALUE_1632/);
+
+  await t.test('bridge retains the 2000 most recently inserted run ends in FIFO order', async () => {
+    const capacity = 2000;
+    async function endRun(index, outcome) {
+      const runId = `fifo-${index}`;
+      assert.deepEqual(await exchange({ type: 'end_run', runId, outcome }), { type: 'end_run_ack', runId });
+    }
+
+    await endRun(0, 'stopped');
+    await endRun(1, 'stopped');
+    for (let index = 2; index < capacity; index++) await endRun(index);
+    await disconnect();
+    await open();
+
+    for (const runId of [undefined, '', ' \t ', 123]) {
+      ws.send(JSON.stringify({ type: 'end_run', runId }));
+    }
+    assert.equal((await exchange({ type: 'ping' })).type, 'pong');
+    await endRun(0, 'done');
+    await endRun(capacity);
+    await endRun(1, 'done');
+    await endRun(0, 'error');
+
+    await flushDevLog();
+    const fifoEnds = readEvents().filter(({ kind, runId }) => kind === 'run.end' && (runId === 'fifo-0' || runId === 'fifo-1'));
+    assert.deepEqual(fifoEnds.map(({ runId, data }) => [runId, data.outcome]), [
+      ['fifo-0', 'stopped'],
+      ['fifo-1', 'stopped'],
+      ['fifo-0', 'error'],
+    ]);
+  });
 });

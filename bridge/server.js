@@ -136,6 +136,7 @@ function bridgeIdentityFields() {
 }
 
 const clientRuns = new WeakMap();
+const MAX_ENDED_RUNS = 2000;
 const endedRuns = new Set();
 const mcpGoalRuns = new WeakMap();
 
@@ -567,7 +568,7 @@ wss.on('connection', (ws) => {
       abortQueries(ws);
     }
     if (msg.type === 'end_run') {
-      if (typeof msg.runId !== 'string' || !msg.runId) return;
+      if (typeof msg.runId !== 'string' || !msg.runId.trim()) return;
       if (!endedRuns.has(msg.runId)) abortQueries(ws, { runId: msg.runId });
     }
 
@@ -710,6 +711,7 @@ wss.on('connection', (ws) => {
       if (msg.type === 'end_run') {
         const { runId } = msg;
         if (!endedRuns.has(runId)) {
+          if (endedRuns.size === MAX_ENDED_RUNS) endedRuns.delete(endedRuns.values().next().value);
           endedRuns.add(runId);
           const preQueryFailure = msg.outcome === 'error' ? supportPreQueryFailure(msg.preQueryFailure) : undefined;
           devLog('run ended', '', {
