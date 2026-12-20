@@ -769,7 +769,7 @@ export class CdpController extends CdpSessionManager {
           if (skipBlankVisit) return { skipped: true };
           if (probeOnly) return { ok: false, unread: labelOf(cand), transient: false, capSkipped: true };
         }
-        const value = await visit(scope, meta, commandOptions);
+        const value = await visit(scope, meta, commandOptions, frameParents);
         return { ok: true, value, scope, meta, isBlank };
       };
       try {
@@ -3177,15 +3177,7 @@ export class CdpController extends CdpSessionManager {
 
   async isFrameInActiveModal(target, frameId, frameParents, commandOptions = {}) {
     if (!frameId) return false;
-    const chain = [];
-    const seen = new Set();
-    let current = frameId;
-    while (current && !seen.has(current) && frameParents?.get(current)) {
-      seen.add(current);
-      chain.push(current);
-      current = frameParents.get(current);
-    }
-    if (!chain.length) chain.push(frameId);
+    const chain = this.frameHostChain(frameId, frameParents);
     const topFrameId = chain[chain.length - 1];
     for (const id of chain) {
       let owner;
@@ -3207,10 +3199,9 @@ export class CdpController extends CdpSessionManager {
             const doc = this.ownerDocument;
             if (!doc?.defaultView) return false;
             const styleOf = styleFor(doc);
-            if (!reachableNode(doc, this, styleOf)) return false;
-            if (!requireModal) return true;
+            if (!reachableNode(doc, this, styleOf) || styleOf(this).visibility === 'hidden') return false;
             const activeModals = activeModalsIn(doc, styleOf);
-            return activeModals.some((modal) => insideNode(this, modal));
+            return (!requireModal && activeModals.length === 0) || activeModals.some((modal) => insideNode(this, modal));
           }`,
           arguments: [{ value: id === topFrameId }],
           returnByValue: true,
@@ -3375,6 +3366,45 @@ export class CdpController extends CdpSessionManager {
     return unknown ? null : true;
   }
 
+  async #refFrameShown(target, scopedTarget, frameId, commandOptions) {
+    const ownerTargets = this.frameOwnerTargets(target, { target: scopedTarget });
+    const parents = new Map();
+    const remember = (node, parentId) => {
+      if (!node?.frame?.id) return;
+      const { id } = node.frame;
+      const parent = node.frame.parentId || parentId;
+      if (parent) parents.set(id, parent);
+      for (const child of node.childFrames || []) remember(child, id);
+    };
+    const root = await this.childFrameTree(target, commandOptions);
+    const rootId = root?.frame?.id;
+    if (!rootId) return null;
+    remember(root);
+    const remaining = ownerTargets.filter((owner) => owner.sessionId).values();
+    if (!frameId) {
+      const { value: owner, done } = remaining.next();
+      if (done) return null;
+      const local = await this.childFrameTree(owner, commandOptions);
+      frameId = local?.frame?.id;
+      remember(local);
+    }
+    const seen = new Set();
+    let unknown = false;
+    while (frameId && frameId !== rootId && !seen.has(frameId)) {
+      seen.add(frameId);
+      const shown = await this.frameHostShown(ownerTargets, frameId, commandOptions);
+      if (shown === false) return false;
+      if (shown === null) unknown = true;
+      while (!parents.has(frameId)) {
+        const { value: owner, done } = remaining.next();
+        if (done) return null;
+        remember(await this.childFrameTree(owner, commandOptions));
+      }
+      frameId = parents.get(frameId);
+    }
+    return frameId === rootId && !unknown ? true : null;
+  }
+
   async textInChildFrames(target, text, commandOptions = {}, sourceAllowed) {
     const expression = buildWaitProbeScript({ text, state: 'visible' });
     const frameDeadline = Math.min(commandOptions.deadline ?? Infinity, Date.now() + FRAME_READ_TIMEOUT_MS);
@@ -3426,7 +3456,8 @@ export class CdpController extends CdpSessionManager {
       const pending = new AbortController();
       const commandOptions = { deadline, signal: pending.signal };
       const checkChildText = !ref && Boolean(waitText);
-      const urlExpression = waitUrl && ref && (frameId || sessionId) ? buildWaitProbeScript({ url }) : null;
+      const checkRefFrame = ref && (frameId || sessionId);
+      const urlExpression = waitUrl && checkRefFrame ? buildWaitProbeScript({ url }) : null;
       let expression;
       try {
         expression = buildWaitProbeScript({ ref, text, url: urlExpression ? undefined : url, state });
@@ -3485,8 +3516,17 @@ export class CdpController extends CdpSessionManager {
               }
               return { ok: true, detail: state === 'hidden' ? 'hidden' : 'visible' };
             }
-          } else if (probe?.matched) {
-            return { ok: true, detail: probe.detail || 'matched' };
+          } else if (probe) {
+            let matched = probe.matched;
+            let detail = probe.detail;
+            if (checkRefFrame && (state === 'hidden' ? !matched : matched)) {
+              const shown = await this.#refFrameShown(target, scoped.target, frameId, commandOptions);
+              if (signal?.aborted) return { ok: false, reason: 'aborted' };
+              if (Date.now() >= deadline) return { ok: false, reason: 'timeout' };
+              matched = state === 'hidden' ? shown === false : shown === true;
+              if (matched && state === 'hidden') detail = 'hidden';
+            }
+            if (matched) return { ok: true, detail: detail || 'matched' };
           }
           const left = deadline - Date.now();
           if (left <= 0) return { ok: false, reason: 'timeout' };
@@ -3499,7 +3539,7 @@ export class CdpController extends CdpSessionManager {
         }
       } catch (err) {
         if (err?.isAborted) return { ok: false, reason: 'aborted' };
-        if (err?.isDeadlineExceeded) return { ok: false, reason: 'timeout' };
+        if (err?.isDeadlineExceeded || err?.isCommandTimeout) return { ok: false, reason: 'timeout' };
         throw err;
       } finally {
         signal?.removeEventListener('abort', onAbort);
@@ -3588,8 +3628,8 @@ export class CdpController extends CdpSessionManager {
     let found = null;
     let fallback = null;
     let fallbackRank = fallbackChecks.length;
-    const { unread = [], uncertainBlankCount = 0, frameTreeUnavailable } = await this.eachChildFrame(target, { filter: readableFrameUrl, concurrency: 1, timeoutMs: FRAME_READ_TIMEOUT_MS }, async (scope, meta) => {
-      const result = await this.evaluateFrameSource(scope, meta, build, sourceAllowed);
+    const { unread = [], uncertainBlankCount = 0, frameTreeUnavailable } = await this.eachChildFrame(target, { filter: readableFrameUrl, concurrency: 1, timeoutMs: FRAME_READ_TIMEOUT_MS }, async (scope, meta, _commandOptions, frameParents) => {
+      const result = await this.evaluateFrameSource(scope, { ...meta, frameParents }, build, sourceAllowed);
       const accepted = accept(result);
       const rank = accepted ? -1 : fallbackChecks.findIndex((check, index) => index < fallbackRank && check(result));
       if (!accepted && rank === -1) return false;
@@ -3990,17 +4030,24 @@ export class CdpController extends CdpSessionManager {
       ]);
       clearTimeout(probeTimer);
       this.assertTargetActive(target);
-      const outcome = hidden
-        ? await this.settleHiddenPage(target, { since, quietMs, started, limit })
+      const outcome = hidden || this.hasSettleChild(target)
+        ? await this.settlePolledPage(target, { since, quietMs, started, limit })
         : await this.settleVisiblePage(target, { since, quietMs, started, limit });
       if (outcome !== 'dialog') this.slowSettleTabId = outcome === 'timeout' ? tabId : null;
       return outcome;
     });
   }
 
+  hasSettleChild(target) {
+    for (const child of this.frameSessionsFor(target)?.values() || []) {
+      if (child.type === 'iframe') return true;
+    }
+    return false;
+  }
+
   async settleVisiblePage(target, { since, quietMs, started, limit }) {
     let dom = 'pending';
-    const domDone = this.evaluate(target, buildSettleScript(quietMs, limit)).then(
+    const domDone = this.evaluate(target, buildSettleScript(quietMs, Math.max(0, started + limit - Date.now())), { deadline: started + limit }).then(
       (value) => { dom = value; },
       () => { dom = 'skipped'; },
     );
@@ -4008,6 +4055,7 @@ export class CdpController extends CdpSessionManager {
     while (Date.now() - started < limit) {
       this.assertTargetActive(target);
       if (this.hasBlockingDialog()) return 'dialog';
+      if (this.hasSettleChild(target)) return this.settlePolledPage(target, { since, quietMs, started, limit });
       const now = Date.now();
       const inflight = this.blockingRequestCount({ since, now });
       if (dom !== 'pending' && networkIsQuiet({ inflight, lastEventAt: this.lastNetAt, now, quietMs })) {
@@ -4018,51 +4066,89 @@ export class CdpController extends CdpSessionManager {
     return 'timeout';
   }
 
-  async settleHiddenPage(target, { since, quietMs, started, limit }) {
+  async settlePolledPage(target, { since, quietMs, started, limit }) {
     const deadline = started + limit;
     const token = crypto.randomUUID();
     const watchOptions = { deadline };
-    let armed = false;
-    let cleanup = false;
+    const install = buildSettleWatchScript(token, deadline);
+    const reads = [buildSettleReadScript(undefined, token), buildSettleReadScript(quietMs, token)];
+    const watches = new Map();
+    const arm = async (watch) => {
+      try {
+        watch.armed = await this.evaluate(watch.target, install, watchOptions) === true;
+        watch.cleanup = watch.armed;
+      } catch (err) {
+        watch.armed = isContextLostError(err);
+        watch.cleanup ||= Boolean(err?.isCommandTimeout);
+      }
+    };
     let outcome = 'timeout';
     try {
-      try {
-        armed = await this.evaluate(target, buildSettleWatchScript(token, deadline), watchOptions) === true;
-        cleanup = armed;
-      } catch (err) {
-        cleanup = Boolean(err?.isCommandTimeout);
-      }
       while (Date.now() < deadline) {
         this.assertTargetActive(target);
         if (this.hasBlockingDialog()) {
           outcome = 'dialog';
           break;
         }
+        const children = this.frameSessionsFor(target);
+        const installing = [];
+        const add = (scope) => {
+          if (watches.has(scope.sessionId)) return;
+          const watch = { target: scope };
+          watches.set(scope.sessionId, watch);
+          installing.push(arm(watch));
+        };
+        add(target);
+        for (const child of children?.values() || []) {
+          if (child.type === 'iframe' && !watches.has(child.sessionId)) add(childTarget(target, child.sessionId));
+        }
+        if (installing.length) await Promise.all(installing);
         const now = Date.now();
         const inflight = this.blockingRequestCount({ since, now });
         const networkQuiet = networkIsQuiet({ inflight, lastEventAt: this.lastNetAt, now, quietMs });
-        const idle = armed
-          ? await this.evaluate(target, buildSettleReadScript(networkQuiet ? quietMs : undefined, token), watchOptions).catch(() => -1)
-          : -1;
+        let idle = Infinity;
+        await Promise.all(Array.from(watches.values(), async (watch) => {
+          const sessionId = watch.target.sessionId;
+          if (sessionId !== target.sessionId && !children?.has(sessionId)) {
+            watches.delete(sessionId);
+            return;
+          }
+          if (!watch.armed) return;
+          const age = await this.evaluate(watch.target, reads[Number(networkQuiet)], watchOptions)
+            .catch((err) => isContextLostError(err) ? 0 : undefined);
+          if (age >= 0) idle = Math.min(idle, age);
+          else if (age === -1) {
+            await arm(watch);
+            if (watch.armed) idle = 0;
+          }
+        }));
         const remaining = deadline - Date.now();
         if (remaining <= 0) break;
         if (this.hasBlockingDialog()) {
           outcome = 'dialog';
           break;
         }
-        const domQuiet = !(idle >= 0) || idle >= quietMs;
-        if (domQuiet && networkQuiet && networkIsQuiet({ inflight, lastEventAt: this.lastNetAt, now, quietMs })) {
+        const checkedAt = Date.now();
+        const currentInflight = this.blockingRequestCount({ since, now: checkedAt });
+        const newChild = Array.from(this.frameSessionsFor(target)?.values() || [])
+          .some((child) => child.type === 'iframe' && !watches.has(child.sessionId));
+        if (idle >= quietMs && !newChild && networkQuiet &&
+            networkIsQuiet({ inflight: currentInflight, lastEventAt: this.lastNetAt, now: checkedAt, quietMs })) {
           outcome = 'quiet';
           break;
         }
         await new Promise((resolve) => setTimeout(resolve, Math.min(remaining, hiddenSettleDelayMs(idle, quietMs))));
       }
     } finally {
-      if (cleanup) {
-        const remaining = deadline - Date.now();
-        const stopped = this.evaluate(target, buildSettleStopScript(token), { timeoutMs: Math.max(1, remaining) }).catch(logIgnored);
-        if (remaining > 0) await stopped;
+      const remaining = deadline - Date.now();
+      const stop = buildSettleStopScript(token);
+      const stopping = [];
+      for (const watch of watches.values()) {
+        if (watch.cleanup) {
+          stopping.push(this.evaluate(watch.target, stop, { timeoutMs: Math.max(1, remaining) }).catch(logIgnored));
+        }
       }
+      if (remaining > 0 && stopping.length) await Promise.all(stopping);
     }
     return outcome === 'quiet' && Date.now() >= deadline ? 'timeout' : outcome;
   }

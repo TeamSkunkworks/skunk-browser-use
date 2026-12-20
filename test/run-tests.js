@@ -3105,20 +3105,6 @@ gpt-oss-120b-medium\tGPT-OSS 120B (Medium)`;
   assert.strictEqual(parseStreamLine(undefined), null);
   assert.strictEqual(parseStreamLine(123), null);
 
-  const deniedToken = await fetch(`http://127.0.0.1:${port}/token`, {
-    headers: { origin: 'https://evil.test' },
-  });
-  assert.strictEqual(deniedToken.status, 403, 'Web pages must not be able to read the bridge token');
-  const extensionToken = await fetch(`http://127.0.0.1:${port}/token`, {
-    headers: { origin: `chrome-extension://${DEFAULT_EXTENSION_ID}` },
-  });
-  assert.strictEqual(extensionToken.status, 200, 'The extension origin can read the token');
-  const noOriginToken = await fetch(`http://127.0.0.1:${port}/token`);
-  assert.strictEqual(noOriginToken.status, 403, 'Requests without Origin must not read the bridge token');
-  const foreignExtensionToken = await fetch(`http://127.0.0.1:${port}/token`, {
-    headers: { origin: 'chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' },
-  });
-  assert.strictEqual(foreignExtensionToken.status, 403, 'Other extensions must not read the bridge token');
   assert.ok(tokensMatch(token) && !tokensMatch('wrong-token') && !tokensMatch(''));
   assert.ok(!maskToken(token).includes(token));
   await new Promise((resolve) => {
@@ -8456,9 +8442,18 @@ async function testObservationGaps() {
         cb({ nodeId: 42 });
         return;
       }
+      if (method === 'DOM.getFrameOwner' && params.frameId === 'sand') {
+        cb({ backendNodeId: 43 });
+        return;
+      }
+      if (method === 'DOM.resolveNode' && params.backendNodeId === 43) {
+        cb({ object: { objectId: 'sand-owner' } });
+        return;
+      }
       if (method === 'Runtime.callFunctionOn') {
         const declaration = String(params?.functionDeclaration || '');
-        if (declaration.includes('addEventListener')) cb({ result: { objectId: 'upload-tracker' } });
+        if (params.objectId === 'sand-owner') cb({ result: { value: true } });
+        else if (declaration.includes('addEventListener')) cb({ result: { objectId: 'upload-tracker' } });
         else if (declaration.includes('input.files')) cb({ result: { value: { count: lastSetFileCount, allReadable: params?.awaitPromise === true, changed: true, target: { id: '', name: '', ref: '4' } } } });
         else cb({ result: { value: { multiple: true, accept: '' } } });
         return;
@@ -8842,9 +8837,9 @@ async function testObservationGaps() {
   assert.deepStrictEqual(quotedFiles.params.files, ['/tmp/b.txt', 'C:\\Users\\me\\a.txt']);
 
   const beforeWait = calls.length;
-  const waited = await cdp.waitFor(12, { ref: 4, frameId: 'frame-2', timeoutMs: 300 });
+  const waited = await cdp.waitFor(12, { ref: 4, frameId: 'sand', timeoutMs: 300 });
   assert.strictEqual(waited.ok, true);
-  assert.ok(calls.slice(beforeWait).some((call) => call.method === 'Page.createIsolatedWorld' && call.params.frameId === 'frame-2'));
+  assert.ok(calls.slice(beforeWait).some((call) => call.method === 'Page.createIsolatedWorld' && call.params.frameId === 'sand'));
 
   const beforeMainScope = calls.length;
   const mainScope = await cdp.scopeFor({ tabId: 12 });
@@ -17840,6 +17835,21 @@ async function testInvalidatedStatusIgnoresStaleInflightProbe() {
   });
 }
 
+async function testBridgeDoesNotIssueTokenOverHttp() {
+  const { server, port, token } = await startBridge(0);
+  try {
+    for (const origin of [undefined, 'https://example.test', `chrome-extension://${DEFAULT_EXTENSION_ID}`]) {
+      const response = await fetch(`http://127.0.0.1:${port}/token`, {
+        headers: origin ? { Origin: origin } : {},
+      });
+      assert.strictEqual(response.status, 404);
+      assert.ok(!(await response.text()).includes(token));
+    }
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+}
+
 async function testBridgeTokenSyncAndMismatch() {
   console.log('\n[TEST] Bridge token sync on mismatch and recovery...');
   const bridge = await startBridge(0);
@@ -17855,14 +17865,7 @@ async function testBridgeTokenSyncAndMismatch() {
   }
   assert.strictEqual(failed, true, 'Connecting with an outdated token fails');
 
-  const tokenRes = await fetch(`http://127.0.0.1:${port}/token`, {
-    headers: { origin: `chrome-extension://${DEFAULT_EXTENSION_ID}` },
-  });
-  assert.strictEqual(tokenRes.status, 200);
-  const data = await tokenRes.json();
-  assert.strictEqual(data.token, correctToken);
-
-  client.setToken(data.token);
+  client.setToken(correctToken);
   const ok = await client.connect();
   assert.strictEqual(ok, true, 'Connecting with refreshed token succeeds');
 
@@ -27146,6 +27149,7 @@ const TEST_SUITES = [
     testForcedStatusSharesFailureAndRecovers,
     testForcedStatusResetKeepsNewQueueAndCache,
     testInvalidatedStatusIgnoresStaleInflightProbe,
+    testBridgeDoesNotIssueTokenOverHttp,
     testBridgeTokenSyncAndMismatch,
     testGetOrCreateSharedToken,
     testConfigurableBridgePort,

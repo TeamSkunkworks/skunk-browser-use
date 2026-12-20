@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { runConnectionDiagnostics } from '../extension/connection/connection-diagnostics.js';
 import { BridgeClient } from '../extension/connection/bridge-client.js';
+import { chooseBridgeTokenFile } from '../extension/connection/bridge-token-file.js';
 import { createStatusVerifier } from '../extension/connection/status-verifier.js';
 import { setLocale, t } from '../extension/shared/i18n.js';
 import { formatTokenCount } from '../extension/agent/run-metrics.js';
@@ -347,10 +348,10 @@ test('marks the token as a mismatch when the served token differs from the clien
   assert.ok(rows.token.guidance);
 });
 
-for (const [name, fetchBridgeToken, state] of [
-  ['unreadable response', async () => { throw new TypeError('Failed to fetch'); }, 'skip'],
-  ['missing response', async () => null, 'skip'],
-  ['denied request', async () => ({ denied: true }), 'fail'],
+for (const [name, fetchBridgeToken, state, value, guidance] of [
+  ['unreadable response', async () => { throw new TypeError('Failed to fetch'); }, 'skip', 'diag.token.unknown'],
+  ['missing response', async () => null, 'skip', 'diag.token.unknown'],
+  ['denied request', async () => ({ denied: true }), 'fail', 'diag.token.denied', 'diag.token.guidance'],
 ]) {
   test(`shows both connection checks for a ${name} without claiming a token mismatch`, async () => {
     const rows = byKey(await run({
@@ -363,7 +364,47 @@ for (const [name, fetchBridgeToken, state] of [
     assert.ok(rows.bridge.guidance.includes(EXTENSION_ID));
     assert.match(rows.bridge.guidance, /AGY_EXTENSION_ID/);
     assert.equal(rows.token.state, state);
-    assert.notEqual(rows.token.value, t('diag.token.mismatch'));
+    assert.equal(rows.token.value, t(value));
+    assert.equal(rows.token.guidance, guidance ? t(guidance) : '');
+  });
+}
+
+for (const event of ['onerror', 'onabort']) {
+  test(`saving a bridge token file rejects and closes the database on ${event}`, async (context) => {
+    const error = new DOMException('Could not save the token file handle', 'QuotaExceededError');
+    const close = context.mock.fn();
+    const transaction = {
+      error: event === 'onabort' ? error : null,
+      objectStore: () => ({
+        put: () => {
+          queueMicrotask(() => transaction[event]?.());
+          return { error };
+        },
+      }),
+    };
+    const globals = {
+      showOpenFilePicker: async () => [{
+        getFile: async () => ({ size: 52, text: async () => `agy-${'a'.repeat(48)}` }),
+      }],
+      indexedDB: {
+        open() {
+          const request = { result: { transaction: () => transaction, close } };
+          queueMicrotask(() => request.onsuccess());
+          return request;
+        },
+      },
+    };
+    for (const [key, value] of Object.entries(globals)) {
+      const descriptor = Object.getOwnPropertyDescriptor(globalThis, key);
+      context.after(() => {
+        if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+        else delete globalThis[key];
+      });
+      Object.defineProperty(globalThis, key, { configurable: true, value });
+    }
+
+    await assert.rejects(chooseBridgeTokenFile(), (reason) => reason === error);
+    assert.equal(close.mock.callCount(), 1);
   });
 }
 
