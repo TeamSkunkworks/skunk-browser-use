@@ -4490,6 +4490,70 @@ test('Scenarios 45-48: confirmRiskyActions confirmations, scheduled needs_confir
 
 });
 
+for (const stage of ['first document check', 'typing settle']) {
+  test(`batch pause during ${stage} keeps only dispatched actions (#1738)`, { timeout: 3000 }, async () => {
+    const url = 'https://store.example.com/items';
+    setupMockChrome([{ id: 1738, url, title: 'Example Store' }]);
+    const cdp = new MockCdpController();
+    const pending = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const paused = Promise.withResolvers();
+    const loop = new AgentLoop({
+      cdpController: cdp,
+      onPauseStateChange: (state) => {
+        if (state === 'paused') paused.resolve();
+      },
+    });
+    const bridge = new MockBridgeClient([
+      { action: 'batch', actions: [{ action: 'type', ref: 3, text: '상품' }, { action: 'click', ref: 2 }] },
+      { action: 'click', ref: 7 },
+      { action: 'done', message: '완료' },
+    ]);
+    const partial = stage === 'typing settle';
+    if (partial) {
+      cdp.waitForSettle = async () => {
+        if (cdp.executedActions.at(-1)?.type !== 'type') return;
+        pending.resolve();
+        await release.promise;
+      };
+    } else {
+      const readDocument = cdp.readMainDocument.bind(cdp);
+      let readsAfterQuery = 0;
+      cdp.readMainDocument = async (tabId) => {
+        if (bridge.queries.length === 1 && ++readsAfterQuery === 2) {
+          pending.resolve();
+          await release.promise;
+        }
+        return readDocument(tabId);
+      };
+    }
+
+    const run = loop.start({ goal: '상품 검색', targetTabId: 1738, bridgeClient: bridge });
+    await pending.promise;
+    assert.equal(loop.pause(), true);
+    release.resolve();
+    await paused.promise;
+    assert.deepEqual(cdp.executedActions.map(({ type }) => type), partial ? ['type'] : []);
+    assert.equal(bridge.queries.length, 1);
+    assert.deepEqual(loop.history.filter(({ action }) => action === 'batch').map(({ status, reason }) => [status, reason]),
+      partial ? [['interrupted', 'Paused after 1/2 actions. Remaining actions were not run.']] : []);
+    assert.equal(loop.history.filter(({ action, status }) => action === 'type' && status === 'success').length, partial ? 1 : 0);
+    assert.equal(loop.currentStep, partial ? 1 : 0);
+
+    cdp.mockSnapshot = {
+      url,
+      title: 'Example Store',
+      visibleText: '재개 시점의 상품 목록',
+      interactiveElements: [{ ref: 7, tag: 'button', text: '검색' }],
+    };
+    assert.equal(loop.resume(), true);
+    assert.equal((await run).success, true);
+    assert.equal(bridge.queries[1].snapshotText, '재개 시점의 상품 목록');
+    assert.deepEqual(cdp.executedActions.map(({ type, ref }) => [type, ref]),
+      partial ? [['type', 3], ['click', 7]] : [['click', 7]]);
+  });
+}
+
 for (const [name, firstAction, priorRefs, allowBeforePause] of [
   ['single action', { action: 'click', ref: 5 }, [], false],
   ['partially completed batch', {
