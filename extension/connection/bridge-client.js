@@ -2,6 +2,9 @@ import { normalizeUserInstructions, normalizeUserNote } from '../settings/user-i
 import { normalizeSiteNotePayload } from '../settings/site-notes.js';
 import { agentCliName } from '../shared/agent-backend.js';
 import { t } from '../shared/i18n.js';
+import { isLimitOutcome } from '../shared/limit-outcomes.js';
+
+const RUN_END_OUTCOMES = new Set(['done', 'incomplete', 'stopped', 'needs_confirm', 'error']);
 
 const QUERY_ACTION_FIELDS = [
   'goal',
@@ -83,6 +86,7 @@ export class BridgeClient {
     this.finishConnect = null;
     this.pendingRequests = new Map();
     this.abortedQueries = new Map();
+    this.pendingRunEnds = new Map();
     this.onStatusChange = null;
     this.onMcpRequest = null;
     this.onMcpDisconnect = null;
@@ -111,7 +115,10 @@ export class BridgeClient {
   }
 
   resetSocket(endpointChanged = false) {
-    if (endpointChanged) this.endpointRevision += 1;
+    if (endpointChanged) {
+      this.endpointRevision += 1;
+      this.pendingRunEnds.clear();
+    }
     this.isConnected = false;
     this.finishConnect?.(false, new Error('브리지 연결이 재설정되었습니다.'));
     this.finishConnect = null;
@@ -194,6 +201,7 @@ export class BridgeClient {
       this.isConnected = true;
       this.connectionGeneration += 1;
       this.sendPanelState();
+      for (const message of this.pendingRunEnds.values()) this.send(message, socket);
       if (this.onStatusChange) this.onStatusChange(true);
       finish(true, true);
     };
@@ -258,6 +266,8 @@ export class BridgeClient {
         if (handler?.kind === 'status') handler.resolve(msg);
       } else if ((msg.type === 'mcp_request' || msg.type === 'mcp_timeout') && msg.id) {
         this.onMcpRequest?.(msg, socket);
+      } else if (msg.type === 'end_run_ack') {
+        this.pendingRunEnds.delete(msg.runId);
       } else if (msg.type === 'late_usage' && msg.usage) {
         this.onLateUsage?.(msg);
       }
@@ -473,17 +483,17 @@ export class BridgeClient {
   }
 
   endRun(runId, { outcome, step, steps } = {}) {
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      try {
-        this.ws.send(JSON.stringify({
-          type: 'end_run',
-          runId,
-          ...(typeof outcome === 'string' && /^[a-z_]{1,40}$/.test(outcome) ? { outcome } : {}),
-          ...(Number.isInteger(step) && step >= 0 ? { step } : {}),
-          ...(Number.isInteger(steps) && steps >= 0 ? { steps } : {}),
-        }));
-      } catch {}
-    }
+    if (typeof runId !== 'string' || !runId || this.pendingRunEnds.has(runId)) return;
+    const message = {
+      type: 'end_run',
+      runId,
+      endedAt: Date.now(),
+      ...(RUN_END_OUTCOMES.has(outcome) || isLimitOutcome(outcome) ? { outcome } : {}),
+      ...(Number.isInteger(step) && step >= 0 ? { step } : {}),
+      ...(Number.isInteger(steps) && steps >= 0 ? { steps } : {}),
+    };
+    this.pendingRunEnds.set(runId, message);
+    this.send(message);
   }
   pauseRun(runId) {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {

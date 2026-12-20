@@ -410,7 +410,7 @@ test('run usage sums reported attempts by backend and model without filling miss
   const output = execFileSync(process.execPath, [script, file, '--run-usage'], { encoding: 'utf8' });
   assert.match(output, /브리지 done 수락률: 50\.0% \(1\/2\)/);
   assert.match(output, /브라우저 액션: executed\/covered 1건, executed\/recovered 1건, executed\/success 1건, reobserve\/action_failed 1건, skipped\/needs_confirm 1건, skipped\/stale_document 1건/);
-  assert.match(output, /패널 최종 상태: 완료 0건, 중지 0건, 상한 0건, 확인 필요 0건, 실패 0건, 미확인 2건/);
+  assert.match(output, /패널 최종 상태: 완료 0건, 중지 0건, 상한 0건, 확인 필요 0건, 실패 0건, 미확인 2건, 연결 상실 0건/);
   assert.match(output, /^"run" \| 예 \| 미확인 \| N\/A \| N\/A \| 75\.0% \(3\/4\) \| 6 \| 1 \| 1$/m);
   assert.match(output, /^"run" \| codex \| gpt-5\.4 \| 5 \| 110 \(4\/5\) \| 45 \(3\/5\)/m);
   assert.match(output, /^"run" \| codex \| gpt-5\.4 \| action \| unclassified \| 3 \| 0 \| 1 \| 50 \(2\/3\) \| 15 \(1\/3\) \| N\/A \| 0 \(2\/3\) \| 0 \(2\/3\) \| 0 \(2\/3\) \| 50 \(2\/3\)$/m);

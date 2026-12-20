@@ -10,6 +10,7 @@ import { WebSocket } from 'ws';
 import { devLog, flushDevLog, resetDevLog } from '../bridge/core/dev-log.js';
 import { formatSummary, summarize } from '../scripts/summarize-dev-log.js';
 import { AgentLoop } from '../extension/agent/loop/agent-loop.js';
+import { BridgeClient } from '../extension/connection/bridge-client.js';
 import { wsAuth } from './test-helpers.js';
 
 process.env.AGY_BRIDGE_TOKEN ||= `agy-test-token-${process.pid}`;
@@ -40,7 +41,9 @@ test('run usage separates bridge done acceptance from the panel final outcome', 
     query('normal', 'normal-q', 'query.start', 0, { phase: 'action' }, 2),
     attempt('normal', 'normal-q', 1, 2),
     query('normal', 'normal-q', 'query.result', 2, { success: true, done: true }, 2),
-    runEnd('normal', 10, { outcome: 'done', steps: 2, step: 2 }),
+    line({ ts: ts(30), runId: 'normal', kind: 'run.end', data: { connectionLost: true } }),
+    line({ ts: ts(40), runId: 'normal', kind: 'run.end', data: { outcome: 'done', steps: 2, endedAt: Date.parse(ts(10)) } }),
+    line({ ts: ts(50), runId: 'normal', kind: 'run.end', data: { connectionLost: true } }),
     query('correction-stopped', 'first-done', 'query.start', 0, { phase: 'action' }, 3),
     attempt('correction-stopped', 'first-done', 1, 3),
     query('correction-stopped', 'first-done', 'query.result', 2, { success: true, done: true }, 3),
@@ -59,18 +62,19 @@ test('run usage separates bridge done acceptance from the panel final outcome', 
     query('disconnected', 'disconnected-q', 'query.start', 0, { phase: 'action' }, 1),
     attempt('disconnected', 'disconnected-q', 1, 1),
     query('disconnected', 'disconnected-q', 'query.result', 2, { success: true, done: true }, 1),
+    line({ ts: ts(5), runId: 'disconnected', kind: 'run.end', data: { connectionLost: true } }),
   ];
   fs.writeFileSync(file, lines.join('\n') + '\n');
   const output = execFileSync(process.execPath, [script, file, '--run-usage'], { encoding: 'utf8' });
   assert.match(output, /브리지 done 수락률: 50\.0% \(3\/6\)/);
-  assert.match(output, /패널 최종 상태: 완료 1건, 중지 1건, 상한 1건, 확인 필요 1건, 실패 1건, 미확인 1건/);
+  assert.match(output, /패널 최종 상태: 완료 1건, 중지 1건, 상한 1건, 확인 필요 1건, 실패 1건, 미확인 0건, 연결 상실 1건/);
   assert.match(output, /브라우저 실제 결과를 검증한 성공도 아닙니다/);
   assert.match(output, /^"normal" \| 예 \| 완료\(done\) \| 2 \| 2026-10-18T00:00:10\.000Z \| 100\.0% \(1\/1\)/m);
   assert.match(output, /^"correction-stopped" \| 예 \| 중지\(stopped\) \| 3 \| 2026-10-18T00:00:08\.000Z \| 50\.0% \(1\/2\)/m);
   assert.match(output, /^"limit" \| 아니요 \| 상한\(paused_steps\) \| 1 \|/m);
   assert.match(output, /^"no-query" \| 아니요 \| 확인 필요\(needs_confirm\) \| 0 \| 2026-10-18T00:00:03\.000Z \| N\/A \| 0 \| 0 \| 0$/m);
   assert.match(output, /^"failure" \| 아니요 \| 실패\(error\) \| 1 \|/m);
-  assert.match(output, /^"disconnected" \| 예 \| 미확인 \| N\/A \| N\/A \| 100\.0% \(1\/1\)/m);
+  assert.match(output, /^"disconnected" \| 예 \| 연결 상실 \| N\/A \| N\/A \| 100\.0% \(1\/1\)/m);
   assert.doesNotMatch(output, new RegExp(SECRET));
 });
 
@@ -239,7 +243,64 @@ test('agent loop reports the panel outcome to the bridge on done, correction sto
   });
 });
 
-test('bridge records run.end from end_run and drops raw fields', { timeout: 10000 }, async (t) => {
+test('client resends only unacknowledged run metadata to the same endpoint', async (t) => {
+  const sockets = [];
+  const originalWebSocket = globalThis.WebSocket;
+  t.after(() => { globalThis.WebSocket = originalWebSocket; });
+  globalThis.WebSocket = class {
+    static OPEN = 1;
+    readyState = 0;
+    sent = [];
+    failSend = false;
+    constructor() { sockets.push(this); }
+    send(raw) {
+      if (this.failSend) throw new Error('send failed');
+      this.sent.push(JSON.parse(raw));
+    }
+    open() { this.readyState = 1; this.onopen(); }
+    close() { this.readyState = 3; this.onclose?.(); }
+    receive(data) { this.onmessage({ data: JSON.stringify(data) }); }
+  };
+  const client = new BridgeClient();
+  async function connect() {
+    const connected = client.connect();
+    const socket = sockets.at(-1);
+    socket.open();
+    await connected;
+    return socket;
+  }
+
+  const first = await connect();
+  first.failSend = true;
+  client.endRun('failed-send', { outcome: 'stopped' });
+  first.close();
+  const earliest = Date.now();
+  client.endRun('offline', { outcome: 'error', step: 3, steps: 2, goal: SECRET, command: SECRET });
+  client.endRun('offline', { outcome: 'done' });
+
+  const second = await connect();
+  const [failedSend, offline] = second.sent;
+  assert.equal(second.sent.length, 2);
+  assert.equal(failedSend.runId, 'failed-send');
+  assert.equal(failedSend.outcome, 'stopped');
+  assert.ok(offline.endedAt >= earliest && offline.endedAt <= Date.now());
+  assert.deepEqual(offline, { type: 'end_run', runId: 'offline', endedAt: offline.endedAt, outcome: 'error', step: 3, steps: 2 });
+  second.receive({ type: 'end_run_ack', runId: 'failed-send' });
+  second.close();
+
+  const third = await connect();
+  assert.deepEqual(third.sent, [offline]);
+  third.receive({ type: 'end_run_ack', runId: 'offline' });
+  third.close();
+  const fourth = await connect();
+  assert.deepEqual(fourth.sent, []);
+  fourth.close();
+  client.endRun('old-endpoint', { outcome: 'done' });
+  client.setPort(8766);
+  assert.deepEqual((await connect()).sent, []);
+});
+
+test('bridge records connection loss and applies a late run end once across sockets', { timeout: 10000 }, async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-run-end-bridge-'));
   const file = path.join(dir, 'dev.jsonl');
   const previous = {
@@ -270,19 +331,48 @@ test('bridge records run.end from end_run and drops raw fields', { timeout: 1000
     fs.rmSync(dir, { recursive: true, force: true });
   });
   bridge = await startBridge(0);
-  ws = new WebSocket(`ws://127.0.0.1:${bridge.port}/`, wsAuth(bridge.token));
-  await once(ws, 'open');
-  ws.send(JSON.stringify({ type: 'end_run', runId: 'bridge-run', outcome: 'stopped', step: 3, steps: 3, reason: SECRET, text: SECRET }));
-  ws.send(JSON.stringify({ type: 'end_run', runId: 'legacy-run' }));
-  let ends = [];
-  for (let attempt = 0; attempt < 200 && ends.length < 2; attempt++) {
-    ends = readRunEnds();
-    if (ends.length < 2) await new Promise((resolve) => setTimeout(resolve, 25));
+  async function open() {
+    ws = new WebSocket(`ws://127.0.0.1:${bridge.port}/`, wsAuth(bridge.token));
+    await once(ws, 'open');
   }
-  assert.equal(ends.length, 2);
-  const stopped = ends.find((entry) => entry.runId === 'bridge-run');
+  async function exchange(message) {
+    const response = once(ws, 'message');
+    ws.send(JSON.stringify(message));
+    const [raw] = await response;
+    return JSON.parse(raw.toString());
+  }
+  async function disconnect() {
+    const closed = once(ws, 'close');
+    ws.close();
+    await closed;
+  }
+  await open();
+  for (const runId of ['bridge-run', 'panel-closed']) {
+    const result = await exchange({ type: 'query_action', id: `q-${runId}`, backend: 'agy', runId, attachments: [{}] });
+    assert.equal(result.type, 'action_result');
+    assert.equal(result.success, false);
+  }
+  await disconnect();
+
+  const end = { type: 'end_run', runId: 'bridge-run', outcome: 'stopped', endedAt: Date.now(), step: 3, steps: 3, reason: SECRET, text: SECRET };
+  const ack = { type: 'end_run_ack', runId: 'bridge-run' };
+  await open();
+  assert.deepEqual(await exchange(end), ack);
+  await disconnect();
+  await open();
+  assert.deepEqual(await exchange({ ...end, outcome: 'done' }), ack);
+  assert.deepEqual(await exchange({ type: 'end_run', runId: 'legacy-run' }), { type: 'end_run_ack', runId: 'legacy-run' });
+
+  await flushDevLog();
+  const ends = readRunEnds();
+  assert.equal(ends.length, 4);
+  assert.deepEqual(ends.filter(({ data }) => data?.connectionLost).map(({ runId, data }) => ({ runId, data })), [
+    { runId: 'bridge-run', data: { connectionLost: true } },
+    { runId: 'panel-closed', data: { connectionLost: true } },
+  ]);
+  const stopped = ends.find((entry) => entry.runId === 'bridge-run' && !entry.data?.connectionLost);
   assert.equal(stopped.step, 3);
-  assert.deepEqual(stopped.data, { outcome: 'stopped', steps: 3 });
+  assert.deepEqual(stopped.data, { endedAt: end.endedAt, outcome: 'stopped', steps: 3 });
   assert.ok(Number.isFinite(Date.parse(stopped.ts)));
   const legacy = ends.find((entry) => entry.runId === 'legacy-run');
   assert.equal(legacy.data, undefined);
