@@ -274,9 +274,11 @@ const attemptErrorType = (event) => knownErrorType(event.data?.errorType) || kno
 async function summarizeRunUsage(lines, { since = -Infinity } = {}) {
   const queries = new Map();
   const runEnds = new Map();
+  let malformed = 0;
   for await (const line of lines) {
+    if (!line.trim()) continue;
     let event;
-    try { event = JSON.parse(line); } catch { continue; }
+    try { event = JSON.parse(line); } catch { malformed++; continue; }
     if (event?.kind === 'run.end') {
       if (typeof event.runId !== 'string' || !event.runId) continue;
       const endedAtMs = Date.parse(event.ts);
@@ -407,7 +409,7 @@ async function summarizeRunUsage(lines, { since = -Infinity } = {}) {
     }
     runs.get(runId).panel = panel;
   }
-  return runs;
+  return { runs, malformed };
 }
 
 function panelOutcomeCategory(run) {
@@ -420,11 +422,12 @@ function panelOutcomeCategory(run) {
   return '미확인';
 }
 
-function formatRunUsage(runs) {
+function formatRunUsage({ runs, malformed }) {
   const rate = (n, total) => total ? `${(100 * n / total).toFixed(1)}% (${n}/${total})` : 'N/A';
   const panelCounts = { '완료': 0, '중지': 0, '상한': 0, '확인 필요': 0, '실패': 0, '미확인': 0 };
   for (const run of runs.values()) panelCounts[panelOutcomeCategory(run)]++;
   const rows = [
+    ...(malformed ? [`경고: 잘못된 JSON 줄 ${malformed}개를 건너뛰었습니다. 완수율과 토큰 합계는 읽을 수 있는 기록만 집계한 불완전한 결과입니다.`] : []),
     `브리지 done 수락률: ${rate([...runs.values()].filter((run) => run.done).length, runs.size)}`,
     '모델이 done을 반환해 브리지가 수락한 실행의 비율입니다. 패널이 실행을 끝냈다는 뜻도 아니고 브라우저 실제 결과를 검증한 성공도 아닙니다.',
     `패널 최종 상태: 완료 ${panelCounts['완료']}건, 중지 ${panelCounts['중지']}건, 상한 ${panelCounts['상한']}건, 확인 필요 ${panelCounts['확인 필요']}건, 실패 ${panelCounts['실패']}건, 미확인 ${panelCounts['미확인']}건`,

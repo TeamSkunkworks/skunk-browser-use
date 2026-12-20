@@ -389,6 +389,36 @@ test('run usage sums reported attempts by backend and model without filling miss
   assert.doesNotMatch(output, /PRIVATE_CONTENT/);
 });
 
+for (const [name, middle, tail] of [
+  ['clean log', '', ''],
+  ['malformed middle line', '{"text": "MALFORMED_PRIVATE_CONTENT",}', ''],
+  ['truncated final line', '', '{"kind":"run.end","text":"TRUNCATED_PRIVATE_CONTENT'],
+]) {
+  test(`run usage reports readable totals for a ${name}`, (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-malformed-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const file = path.join(dir, 'dev.jsonl');
+    const requestId = 'request';
+    fs.writeFileSync(file, [
+      event(1, 'query.start', 1, { requestId }),
+      middle,
+      '   ',
+      event(1, 'query.attempt', 2, { requestId, usageUnit: 'per-turn', usage: { totalTokens: 17 } }),
+      event(1, 'query.result', 3, { requestId, data: { success: true, done: true } }),
+      tail,
+    ].join('\n'));
+    const output = execFileSync(process.execPath, [script, file, '--run-usage'], { encoding: 'utf8' });
+    assert.match(output, /브리지 done 수락률: 100\.0% \(1\/1\)/);
+    assert.match(output, /^"run" \| N\/A \| N\/A \| 1 \| (?:N\/A \| ){6}17 \(1\/1\)$/m);
+    assert.doesNotMatch(output, /PRIVATE_CONTENT/);
+    if (middle || tail) {
+      assert.match(output, /경고: 잘못된 JSON 줄 1개를 건너뛰었습니다\..*불완전한 결과입니다/);
+    } else {
+      assert.doesNotMatch(output, /잘못된 JSON 줄/);
+    }
+  });
+}
+
 test('run usage separates failed tokens by backend, model, phase and failure code', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-failed-usage-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
