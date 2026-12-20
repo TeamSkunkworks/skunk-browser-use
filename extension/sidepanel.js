@@ -521,12 +521,27 @@ function newConversationId() {
 }
 let conversationId = newConversationId();
 let userInstructions = '';
+let editingUserInstructions = false;
 let applyUserInstructionsToScheduled = false;
 
 function renderUserInstructionsCount() {
   if (!drawerUserInstructionsCount) return;
   const length = drawerUserInstructions ? drawerUserInstructions.value.length : 0;
   drawerUserInstructionsCount.textContent = `${length}/${USER_INSTRUCTIONS_LIMIT}`;
+}
+
+function syncUserInstructionsEditor() {
+  if (drawerUserInstructions && drawerUserInstructions.value !== userInstructions) {
+    drawerUserInstructions.value = userInstructions;
+  }
+  renderUserInstructionsCount();
+}
+
+function applySavedUserInstructions(value) {
+  const saved = typeof value === 'string' ? value : '';
+  if (userInstructions !== saved) preparedStandby = false;
+  userInstructions = saved;
+  if (!editingUserInstructions) syncUserInstructionsEditor();
 }
 
 
@@ -1011,15 +1026,13 @@ async function init() {
   if (drawerMaxTokensInput && stored.interactiveMaxTokens) {
     drawerMaxTokensInput.value = stored.interactiveMaxTokens;
   }
-  userInstructions = typeof stored.userInstructions === 'string' ? stored.userInstructions : '';
+  applySavedUserInstructions(stored.userInstructions);
   applyUserInstructionsToScheduled = stored.applyUserInstructionsToScheduled === true;
-  if (drawerUserInstructions) drawerUserInstructions.value = userInstructions;
   if (drawerUserInstructionsScheduled) drawerUserInstructionsScheduled.checked = applyUserInstructionsToScheduled;
   if (drawerScheduledNotificationsToggle) drawerScheduledNotificationsToggle.checked = stored.scheduledNotificationsEnabled !== false;
   interactiveNotificationsEnabled = stored.interactiveNotificationsEnabled === true;
   if (drawerInteractiveNotificationsToggle) drawerInteractiveNotificationsToggle.checked = interactiveNotificationsEnabled;
   scheduledSaveFileNoticeShown = stored.scheduledSaveFileNoticeShown === true;
-  renderUserInstructionsCount();
   chrome.storage?.onChanged?.addListener((changes, area) => {
     if (area !== 'local') return;
     if (changes.bridgePort || changes.bridgeToken) {
@@ -1046,12 +1059,7 @@ async function init() {
     for (const key of modelChanges) agentModelSettings[key] = changes[key].newValue;
     if (changes.agentBackend) applyAgentBackendPreference(changes.agentBackend.newValue);
     if (modelChanges.length) renderAgentModels();
-    if (changes.userInstructions && document.activeElement !== drawerUserInstructions) {
-      userInstructions = String(changes.userInstructions.newValue || '');
-      if (drawerUserInstructions) drawerUserInstructions.value = userInstructions;
-      renderUserInstructionsCount();
-      preparedStandby = false;
-    }
+    if (changes.userInstructions) applySavedUserInstructions(changes.userInstructions.newValue);
     if (changes.applyUserInstructionsToScheduled) {
       applyUserInstructionsToScheduled = changes.applyUserInstructionsToScheduled.newValue === true;
       if (drawerUserInstructionsScheduled) drawerUserInstructionsScheduled.checked = applyUserInstructionsToScheduled;
@@ -4936,11 +4944,16 @@ function setupSettingsDrawerListeners() {
   }
   if (drawerUserInstructions) {
     drawerUserInstructions.addEventListener('input', async () => {
+      editingUserInstructions = true;
       userInstructions = drawerUserInstructions.value;
       renderUserInstructionsCount();
       preparedStandby = false;
       await chrome.storage.local.set({ userInstructions });
       if (promptInput.value.trim().length > 0) maybePrepareSession();
+    });
+    drawerUserInstructions.addEventListener('blur', () => {
+      editingUserInstructions = false;
+      syncUserInstructionsEditor();
     });
   }
   if (drawerUserInstructionsScheduled) {
