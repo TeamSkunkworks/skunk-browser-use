@@ -2134,11 +2134,11 @@ export class AgentLoop {
     this.observeFailures = this.observeFailures.key === key
       ? { key, count: this.observeFailures.count + 1 }
       : { key, count: 1 };
-    const failResult = this.reportFailure(snapshot, { action: 'snapshot' }, reason, this.observeFailures.count);
+    const failResult = this.reportFailure(snapshot, { action: 'snapshot' }, reason, this.observeFailures.count, { observationOnly: true });
     return failResult.aborted ? { success: false, reason: failResult.reason } : null;
   }
 
-  reportFailure(snapshot, action, reason, count) {
+  reportFailure(snapshot, action, reason, count, { observationOnly = false } = {}) {
     const actionType = action?.action?.toLowerCase() || '';
     const aborted = Boolean(this.maxConsecutiveFailures && count >= this.maxConsecutiveFailures);
     const abortReason = !aborted
@@ -2162,6 +2162,7 @@ export class AgentLoop {
       url: snapshot?.url || '',
       action: actionType,
       reason: shownStep,
+      ...(observationOnly ? { observationOnly } : {}),
       badge: 'blocked',
       status: aborted ? '실패로 종료' : '재시도',
     });

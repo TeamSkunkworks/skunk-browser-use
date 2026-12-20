@@ -2591,11 +2591,25 @@ run('페이지를 관찰하지 못한 예약 실행은 패널과 기록에 미�
       const finish = window.__scheduledFinish;
       const thread = await new RunHistoryStore().get(finish.threadId);
       const [turn] = thread.turns;
-      return { outcome: finish.outcome, recorded: turn.outcome, result: turn.result, removed: window.__agyRemovedTabs };
+      return {
+        outcome: finish.outcome,
+        recorded: turn.outcome,
+        result: turn.result,
+        stepCount: turn.stepCount,
+        steps: turn.steps,
+        removed: window.__agyRemovedTabs,
+      };
     });
     assert.strictEqual(queries.length, 1);
     assert.match(queries[0].controlNote, /goalAchieved: false/);
-    assert.deepStrictEqual(result, { outcome: 'incomplete', recorded: 'incomplete', result: reason, removed: [] });
+    assert.deepStrictEqual(result, {
+      outcome: 'incomplete',
+      recorded: 'incomplete',
+      result: reason,
+      stepCount: 0,
+      steps: [],
+      removed: [],
+    });
     assert.strictEqual(await page.locator('.turn-answer').count(), 0);
   });
 });
