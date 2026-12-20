@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import { createSecretVault } from '../extension/settings/secret-values.js';
+import { USER_INSTRUCTIONS_LIMIT, instructionsForRun } from '../extension/settings/user-instructions.js';
 import { resolveConfirmRiskyActions } from '../extension/agent/risky-actions.js';
 
 process.env.AGY_BRIDGE_TOKEN ||= `agy-test-token-${process.pid}`;
@@ -131,8 +132,73 @@ test('panel throttles preparation while typing and retries after idle expiry', (
   assert.equal(calls.length, 5);
 });
 
-test('scheduled and MCP runs keep manual conversation and history separate', async () => {
+test('saved instructions refresh standby despite editor focus and preserve local edits until blur', async () => {
   const source = fs.readFileSync(new URL('../extension/sidepanel.js', import.meta.url), 'utf8');
+  const section = (start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
+  const listeners = new Map();
+  const editor = { value: '', addEventListener: (event, handler) => listeners.set(event, handler) };
+  const count = {};
+  const prepared = [];
+  const saved = [];
+  const { context, queries, run } = createPanelRunHarness(source, {
+    drawerUserInstructions: editor,
+    drawerUserInstructionsCount: count,
+    USER_INSTRUCTIONS_LIMIT,
+    document: { activeElement: editor },
+    promptInput: { value: 'goal' },
+    chrome: { storage: { local: {
+      get: async () => ({}),
+      set: async (settings) => saved.push(settings.userInstructions),
+    } } },
+    runActive: false,
+    secretVaultLoaded: true,
+    secretVault: createSecretVault(),
+    currentTab: { url: 'https://example.com' },
+    performance: { now: () => 0 },
+    bridgeClient: { isConnected: true, prepareSession: ({ userInstructions }) => prepared.push(userInstructions) },
+    agentState: { loggedIn: true },
+    selectedAgent: () => ({ supportsImages: false }),
+    execScope: 'browser',
+  });
+  vm.runInContext(section('let preparedStandby =', 'let agentState ='), context);
+  vm.runInContext(section('  if (drawerUserInstructions) {', '  if (drawerUserInstructionsScheduled) {'), context);
+  const onStorageChange = vm.runInContext(`(changes) => {
+${section('    if (changes.userInstructions', '    if (changes.applyUserInstructionsToScheduled)')}
+  }`, context);
+  const receive = (newValue) => onStorageChange({ userInstructions: { newValue } });
+
+  receive('old');
+  context.maybePrepareSession();
+  receive('latest');
+  assert.equal(editor.value, 'latest');
+  assert.equal(count.textContent, `6/${USER_INSTRUCTIONS_LIMIT}`);
+  context.maybePrepareSession();
+  assert.deepEqual(prepared, ['old', 'latest']);
+  await run('clean editor');
+  assert.equal(queries.at(-1).userInstructions, 'latest');
+
+  editor.value = 'local draft';
+  await listeners.get('input')();
+  assert.deepEqual(saved, ['local draft']);
+  receive('remote');
+  assert.equal(editor.value, 'local draft');
+  assert.equal(count.textContent, `11/${USER_INSTRUCTIONS_LIMIT}`);
+  context.maybePrepareSession();
+  assert.deepEqual(prepared, ['old', 'latest', 'local draft', 'remote']);
+  await run('edited editor');
+  assert.equal(queries.at(-1).userInstructions, 'remote');
+
+  context.document.activeElement = null;
+  listeners.get('blur')();
+  assert.equal(editor.value, 'remote');
+  assert.equal(count.textContent, `6/${USER_INSTRUCTIONS_LIMIT}`);
+  receive(undefined);
+  context.maybePrepareSession();
+  assert.equal(editor.value, '');
+  assert.equal(prepared.at(-1), '');
+});
+
+function createPanelRunHarness(source, overrides = {}) {
   const start = source.indexOf('async function executeAgentTurn(');
   const end = source.indexOf('\n}', source.indexOf('async function saveTurnToHistory(', start)) + 2;
   const submitHelpersStart = source.indexOf('function releaseSubmit(', end);
@@ -162,7 +228,7 @@ test('scheduled and MCP runs keep manual conversation and history separate', asy
     drawerHistoryMaskToggle: null,
     userInstructions: '',
     applyUserInstructionsToScheduled: false,
-    instructionsForRun: noop,
+    instructionsForRun,
     secretVault: createSecretVault(),
     AgentLoop: class {
       observedHosts = new Set();
@@ -201,6 +267,7 @@ test('scheduled and MCP runs keep manual conversation and history separate', asy
     boundTabId: 1,
     finishRunGif: noop,
     refreshActiveTab: noop,
+    ...overrides,
   });
   vm.runInContext(source.slice(start, end) + source.slice(submitHelpersStart, submitHelpersEnd), context);
   const run = (goal, options) => context.executeAgentTurn(
@@ -209,6 +276,12 @@ test('scheduled and MCP runs keep manual conversation and history separate', asy
     { agent: {}, ...options },
     { conversationId: 'manual-session' },
   );
+  return { context, run, queries, history, closedConversations };
+}
+
+test('scheduled and MCP runs keep manual conversation and history separate', async () => {
+  const source = fs.readFileSync(new URL('../extension/sidepanel.js', import.meta.url), 'utf8');
+  const { run, queries, history, closedConversations } = createPanelRunHarness(source);
   await run('수동 첫 질문');
   await run('예약 목표', { isScheduled: true });
   await run('MCP 목표', { mcp: true, mcpGoal: true });

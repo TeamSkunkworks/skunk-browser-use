@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { runInNewContext } from 'node:vm';
 import { CdpController, MAX_FRAME_CONCURRENCY } from '../extension/agent/cdp/cdp-controller.js';
 import { DIALOG_MESSAGE_CAP } from '../extension/agent/page-tools.js';
 import { buildObservation } from '../bridge/backends/agy-client.js';
@@ -310,7 +311,7 @@ test('focused document and Enter destination resolve through the focused cross-o
   assert.ok(calls.some(({ scopedTarget }) => scopedTarget.sessionId === 'oopif-session'));
 });
 
-test('verifyScopedInputFocus resolves cross-origin focus through a temporary OOPIF session', async () => {
+test('verifyScopedInputFocus checks cross-origin focus through a temporary OOPIF session', async (t) => {
   const controller = new CdpController();
   const rootTarget = { tabId: 1 };
   const frame = { id: 'payment-frame', parentId: 'main-frame' };
@@ -318,8 +319,21 @@ test('verifyScopedInputFocus resolves cross-origin focus through a temporary OOP
   const target = { tabId: rootTarget.tabId, sessionId: session.sessionId };
   controller.temporaryFrameSessions.set(rootTarget, { children: new Map([[session.sessionId, session]]) });
   controller.scopeFor = async (scopedTarget) => ({ target: scopedTarget, contextId: scopedTarget.sessionId ? 2 : 1 });
-  controller.evaluate = async (_target, _expression, { contextId }) => contextId === 3
-    ? { checkFrameFocus: true }
+  const document = { defaultView: { parent: {}, frameElement: null }, querySelector: () => input };
+  const host = { ownerDocument: document, getRootNode: () => document, shadowRoot: null };
+  const closedRoot = { mode: 'closed', host };
+  let inputRoot = document;
+  const input = { ownerDocument: document, getRootNode: () => inputRoot };
+  const nodes = new Map([[input, 'input'], [host, 'host']]);
+  const innerFrame = { getRootNode: () => closedRoot };
+  const innerDocument = { defaultView: { parent: document.defaultView, frameElement: innerFrame } };
+  const innerInput = { ownerDocument: innerDocument, getRootNode: () => innerDocument };
+  innerDocument.querySelector = () => innerInput;
+  nodes.set(innerInput, 'innerInput');
+  const runFocusScript = (expression, contextId) =>
+    runInNewContext(expression, { document: contextId === 4 ? innerDocument : document });
+  controller.evaluate = async (_target, expression, { contextId }) => contextId === 3 || contextId === 4
+    ? runFocusScript(expression, contextId)
     : { url: 'https://pay.example/checkout', origin: 'https://pay.example' };
   controller.sendCommand = async (scopedTarget, method, params) => {
     const inChild = scopedTarget.sessionId === session.sessionId;
@@ -328,18 +342,48 @@ test('verifyScopedInputFocus resolves cross-origin focus through a temporary OOP
     }
     if (method === 'DOM.getFrameOwner') return { backendNodeId: 11 };
     if (method === 'Runtime.evaluate') {
-      if (inChild && params.returnByValue === false && params.contextId === 3) {
-        return { result: { subtype: 'node', objectId: 'requested-input' } };
+      if (inChild) {
+        const value = runFocusScript(params.expression, params.contextId);
+        const objectId = nodes.get(value);
+        return { result: objectId ? { subtype: 'node', objectId } : { type: 'object', objectId: 'result' } };
       }
-      return { result: { objectId: inChild ? 'focused-input' : 'focused-iframe' } };
+      return { result: { objectId: 'iframe' } };
     }
     if (method === 'DOM.describeNode') {
-      return { node: inChild ? { nodeName: 'INPUT', backendNodeId: 22 } : { nodeName: 'IFRAME', backendNodeId: 11 } };
+      const nodesById = {
+        iframe: { nodeName: 'IFRAME', backendNodeId: 11 },
+        input: { nodeName: 'INPUT', backendNodeId: 22 },
+        host: { nodeName: 'DIV', backendNodeId: 33 },
+        innerInput: { nodeName: 'INPUT', backendNodeId: 44 },
+      };
+      return { node: nodesById[params.objectId] };
     }
     if (method !== 'Runtime.releaseObjectGroup') assert.fail(`Unexpected CDP command: ${method}`);
   };
 
-  assert.deepEqual(await controller.verifyScopedInputFocus(rootTarget, { target, contextId: 3 }, {}, 1), { ok: true });
+  const verify = (contextId = 3) => controller.verifyScopedInputFocus(rootTarget, { target, contextId }, {}, 1);
+  await t.test('accepts an input focused directly in the document', async () => {
+    document.activeElement = input;
+    assert.deepEqual(await verify(), { ok: true });
+  });
+  await t.test('accepts an input focused inside a closed root', async () => {
+    inputRoot = closedRoot;
+    document.activeElement = host;
+    closedRoot.activeElement = input;
+    assert.deepEqual(await verify(), { ok: true });
+  });
+  await t.test('rejects focus on another input in the same closed root', async () => {
+    inputRoot = closedRoot;
+    document.activeElement = host;
+    closedRoot.activeElement = {};
+    assert.equal((await verify()).reason, 'input_focus_changed');
+  });
+  await t.test('accepts focus in a same-origin iframe inside a closed root', async () => {
+    document.activeElement = host;
+    closedRoot.activeElement = innerFrame;
+    innerDocument.activeElement = innerInput;
+    assert.deepEqual(await verify(4), { ok: true });
+  });
 });
 
 test('focusedKeyTarget reads source and activation destination in one focus lookup', async () => {
