@@ -182,6 +182,30 @@ test('converts cumulative process usage to per-turn values only when requested',
   assert.ok(formatSummary(cumulative).includes('누적 usage를 턴 증가분으로 환산'));
 });
 
+test('preserves explicit cumulative usage in support logs and only differences it in cumulative mode', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-cumulative-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'dev.support.jsonl');
+  const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_LOG: file, AGY_BRIDGE_DEV_RAW: '' };
+  const write = (step, kind, extra) => devLog({ kind, runId: 'grok-run', step, attempt: 1, backend: 'grok', toConsole: false, ...extra }, '', undefined, env);
+  write(1, 'stdin.preamble');
+  for (const [step, totalTokens] of [[1, 120], [2, 175]]) {
+    write(step, 'stdin.observation');
+    write(step, 'action', { data: { action: 'click' }, usageUnit: 'cumulative', usage: { totalTokens } });
+  }
+
+  const lines = fs.readFileSync(file, 'utf8').trim().split('\n');
+  const entries = lines.map((line) => JSON.parse(line));
+  assert.deepEqual(entries.map((entry) => entry.usageUnit), [undefined, undefined, 'cumulative', undefined, 'cumulative']);
+
+  const perTurn = await summarize(lines);
+  assert.equal(perTurn.unverifiedUsage, true);
+  assert.ok(perTurn.backendGroups.every((group) => group.totalTokens.n === 0));
+  const cumulative = await summarize(lines, { cumulativeUsage: true });
+  assert.equal(cumulative.unverifiedUsage, false);
+  assert.deepEqual(cumulative.backendGroups.map((group) => group.totalTokens.median), [120, 55]);
+});
+
 test('does not difference usage across a retried step or a missing usage record', async () => {
   const lines = [
     event(1, 'stdin.preamble', 0), event(1, 'stdin.observation', 1), action(1, 2, 'click', { usageUnit: 'cumulative', usage: { thinkingTokens: 100, inputTokens: 1000, cacheReadTokens: 0 } }),
@@ -348,7 +372,7 @@ test('run usage sums reported attempts by backend and model without filling miss
   const attempt = (requestId, number, revives, tokens, success = true, backend = 'codex', model = 'gpt-5.4', uncachedInputTokens) => write(
     requestId, 'query.attempt', { revives, success },
     {
-      attempt: number, backend, model,
+      attempt: number, backend, model, usageUnit: 'per-turn',
       usage: tokens === null ? null : {
         totalTokens: tokens, totalInputTokens: tokens, inputTokens: tokens,
         cacheWriteTokens: 0, outputTokens: 0, thinkingTokens: 0,
@@ -365,8 +389,8 @@ test('run usage sums reported attempts by backend and model without filling miss
   fs.renameSync(file, `${file}.1`);
   attempt('action', 2, 0, null, false);
   attempt('action', 1, 1, 30, false, 'codex', 'gpt-5.4', 15);
-  write('action', 'error', undefined, { usage: { totalTokens: 50 } });
-  write('action', 'error', undefined, { usage: { totalTokens: 50 } });
+  write('action', 'error', undefined, { usage: { totalTokens: 50 }, usageUnit: 'per-turn' });
+  write('action', 'error', undefined, { usage: { totalTokens: 50 }, usageUnit: 'per-turn' });
   write('action', 'query.result', { success: false });
   write('correction', 'query.start', { phase: 'correction' });
   attempt('correction', 1, 0, 40, true, 'claude', 'sonnet', 40);
@@ -492,7 +516,7 @@ test('run usage separates failed tokens by backend, model, phase and failure cod
     requestId, 'query.attempt', {
       revives: 0, success, phase, ...(errorType ? { errorType } : {}),
     },
-    { attempt: number, backend: 'codex', model: 'gpt-5.4', usage },
+    { attempt: number, backend: 'codex', model: 'gpt-5.4', usage, usageUnit: 'per-turn' },
   );
 
   write('recovered', 'query.start', { phase: 'action' });
@@ -805,6 +829,7 @@ test('records agy backend in new support logs and keeps legacy lines without bac
     requestId: 'agy-q', kind: 'query.attempt', data: { revives: 0, success: true },
     step: 1, attempt: 1, runId: 'run', backend: 'agy', model: 'gemini-3-flash',
     usage: { totalTokens: 15, totalInputTokens: 15, inputTokens: 15, cacheWriteTokens: 0, outputTokens: 0, thinkingTokens: 0 },
+    usageUnit: 'per-turn',
     toConsole: false,
   }, env);
   devLog('fixture', 'PRIVATE_CONTENT', {
@@ -961,6 +986,7 @@ test('records usageUnit in raw dev logs so measure:log summarizes them as per-tu
     data: { action: 'click' },
     timings: { sessionMs: 10, modelMs: 20 },
     usage: { inputTokens: 250, thinkingTokens: 40, totalTokens: 290 },
+    usageUnit: 'per-turn',
     toConsole: false,
   }, env);
   await flushDevLog();
@@ -1087,7 +1113,7 @@ test('selects the bridge-separated support log and its rotation when AGY_BRIDGE_
   devLog('fixture', secret, {
     kind: 'query.attempt', runId: 'new-support-run', requestId: 'support-q', step: 1, attempt: 1,
     backend: 'codex', model: 'gpt-5.4', data: { revives: 0, success: true },
-    usage: { totalInputTokens: 42, totalTokens: 50 }, toConsole: false,
+    usage: { totalInputTokens: 42, totalTokens: 50 }, usageUnit: 'per-turn', toConsole: false,
   }, env);
   devLog('fixture', secret, {
     kind: 'query.result', runId: 'new-support-run', requestId: 'support-q', step: 1, data: { success: true, done: true }, toConsole: false,

@@ -598,6 +598,7 @@ function attachDiscardedUsageHandler(ws, session) {
       attempt: origin?.attempt,
       data: { revives: origin?.revives },
       usage: lateUsage,
+      usageUnit: 'per-turn',
       toConsole: false,
     });
     if (ws && ws.readyState === WebSocket.OPEN && typeof ws.send === 'function') {

@@ -591,7 +591,7 @@ export class AgentSession {
           this.pageReuses = 0;
         }
         this.shownLogFailures = logFailureLines(params);
-      }, meta || { step: params?.step, attempt: 1 }, {
+      }, meta ?? { step: params?.step, attempt: 1, requestId: params?.requestId }, {
         planOnly,
         imageInput: this.inlineImages
           ? { images: [...(this.introduced ? [] : this.attachments), ...(screenFile ? [params.screenshot] : [])] }
@@ -623,14 +623,15 @@ export class AgentSession {
     return isShorterElementDelta(fullText, delta) ? delta : null;
   }
 
-  async retry(previousError, signal, meta, { planOnly = false } = {}) {
+  async retry(params, signal, meta) {
+    const { previousError, planOnly = false } = params;
     if (signal?.aborted) throw new AgySessionError('Operation aborted by user', 'AGY_SESSION_ABORTED');
     if (!this.transportIdentity || this.dead) throw new AgySessionError(`${this.backend} session ended`);
     return this.exchange(
       [{ kind: 'retry', text: buildRetryPrompt(previousError, { planOnly }) }],
       signal,
       null,
-      meta || { attempt: 1 },
+      meta ?? { step: params.step, attempt: 1, requestId: params.requestId },
       { planOnly },
     );
   }
@@ -706,47 +707,46 @@ export class AgentSession {
     let lastError = null;
     const phase = params?.planOnly === true ? 'plan' : params?.resultSchemaError ? 'correction' : 'action';
     this.observedProc = null;
-    for (let attempt = 0; attempt < 3; attempt++) {
+    for (let attempt = 1; attempt <= 3; attempt++) {
       if (signal?.aborted) throw spent(new AgySessionError('Operation aborted by user', 'AGY_SESSION_ABORTED'));
+      const meta = { step: params?.step, attempt, requestId: params?.requestId };
       const logAttempt = (usage, success, err) => {
-        if (!params?.requestId) return;
+        if (!meta.requestId) return;
         devLog('query attempt', '', {
+          ...meta,
           kind: 'query.attempt',
-          requestId: params.requestId,
           runId: this.runId,
-          step: params.step,
-          attempt: attempt + 1,
           backend: this.backend,
           model: this.modelSettings.model || null,
           effort: this.modelSettings.effort,
           data: { revives, success, phase, ...(success ? {} : { errorType: supportErrorType(err) }) },
           usage: usage ?? null,
+          usageUnit: 'per-turn',
           toConsole: false,
         });
       };
       try {
         let turn;
-        const meta = {
-          step: params?.step,
-          attempt: attempt + 1,
-          requestId: params?.requestId,
-          queryId: params?.queryId || params?.id,
-          revives,
-        };
-        const planOnly = params?.planOnly === true;
-        if (!lastError) turn = await this.turn(params, signal, meta);
-        else if (lastError.upstreamError) turn = await this.turn(params, signal, meta, { bypassReuse: true });
-        else if (this.observedProc && this.observedProc === this.transportIdentity) turn = await this.retry(lastError.message, signal, meta, { planOnly });
-        else turn = await this.turn({ ...params, previousError: lastError.message }, signal, meta);
+        const turnMeta = { ...meta, queryId: params?.queryId || params?.id, revives };
+        if (!lastError) turn = await this.turn(params, signal, turnMeta);
+        else if (lastError.upstreamError) turn = await this.turn(params, signal, turnMeta, { bypassReuse: true });
+        else if (this.observedProc && this.observedProc === this.transportIdentity) {
+          turn = await this.retry({
+            previousError: lastError.message,
+            step: meta.step,
+            requestId: meta.requestId,
+            planOnly: params?.planOnly === true,
+          }, signal, turnMeta);
+        } else {
+          turn = await this.turn({ ...params, previousError: lastError.message }, signal, turnMeta);
+        }
         logAttempt(turn.usage, true);
         const totalUsage = addUsage(usage, turn.usage ?? (usage ? { incomplete: true } : null));
         const timings = { sessionMs: sessionMs() + startupMs + turn.startupMs, modelMs: modelMs + turn.modelMs };
         const settings = this.modelSettings;
-        devLog(`${this.backend} action (step ${params?.step ?? '?'}, attempt ${attempt + 1})`, JSON.stringify(turn.action), {
+        devLog(`${this.backend} action (step ${meta.step ?? '?'}, attempt ${attempt})`, JSON.stringify(turn.action), {
+          ...meta,
           kind: 'action',
-          step: params?.step,
-          attempt: attempt + 1,
-          requestId: params?.requestId,
           runId: this.runId,
           conversationId: this.conversationId,
           data: turn.action,
@@ -755,11 +755,12 @@ export class AgentSession {
           effort: settings.effort,
           scope: this.scope,
           usage: totalUsage,
+          usageUnit: 'per-turn',
           timings,
         });
         return {
           action: turn.action,
-          attempt: attempt + 1,
+          attempt,
           reasoning: turn.reasoning,
           usage: totalUsage,
           timings,
@@ -789,6 +790,7 @@ export class AgentSession {
       model: this.modelSettings.model || null,
       effort: this.modelSettings.effort,
       usage,
+      usageUnit: 'per-turn',
       timings: { sessionMs: sessionMs() + startupMs, modelMs },
       toConsole: false,
       errorType,

@@ -19,6 +19,7 @@ const MODIFIER_NAMES = new Set(['alt', 'option', 'ctrl', 'control', 'meta', 'cmd
 const ACTION_INT_FIELDS = ['ref', 'toRef', 'tabId', 'x', 'y', 'toX', 'toY', 'amount', 'timeoutMs', 'maxLength', 'maxRows', 'maxBytes'];
 const ACTION_BOOL_FIELDS = ['press_enter', 'append', 'accept', 'checked'];
 const USAGE_FIELDS = ['inputTokens', 'uncachedInputTokens', 'outputTokens', 'thinkingTokens', 'cacheReadTokens', 'cacheWriteTokens', 'totalInputTokens', 'totalTokens'];
+const USAGE_UNITS = new Set(['per-turn', 'cumulative']);
 const TIMING_FIELDS = ['queueMs', 'sessionMs', 'modelMs', 'startupMs'];
 const EXACT_ERROR_TYPES = new Map([
   ['operation aborted by user', 'aborted'],
@@ -191,7 +192,7 @@ function entryContainsRawBody(entry) {
     if (entry.usage?.incomplete === true) usage.incomplete = true;
     if (!Object.keys(usage).length || !sameSupportData(entry.usage, usage)) return true;
   }
-  if (entry.usageUnit !== undefined && entry.usageUnit !== 'per-turn' && entry.usageUnit !== 'cumulative') return true;
+  if (entry.usageUnit !== undefined && !USAGE_UNITS.has(entry.usageUnit)) return true;
   if (entry.timings !== undefined) {
     const timings = supportNumbers(entry.timings, TIMING_FIELDS);
     if (!timings || !sameSupportData(entry.timings, timings)) return true;
@@ -582,7 +583,7 @@ function copyLabel(entry, key, value) {
   if (label !== undefined) entry[key] = label;
 }
 
-function supportEntry(base, context, body) {
+function supportEntry(base, context, body, usageUnit) {
   const entry = {
     ...base,
     versions: logVersions(),
@@ -590,14 +591,12 @@ function supportEntry(base, context, body) {
   copyLabel(entry, 'model', context.model);
   copyLabel(entry, 'effort', context.effort);
   copyLabel(entry, 'scope', context.scope);
-  const usage = supportNumbers(context.usage, USAGE_FIELDS);
+  const incomplete = context.usage?.incomplete === true;
+  const usage = supportNumbers(context.usage, USAGE_FIELDS) || (incomplete ? {} : undefined);
   if (usage) {
-    if (context.usage?.incomplete === true) usage.incomplete = true;
+    if (incomplete) usage.incomplete = true;
     entry.usage = usage;
-    entry.usageUnit = 'per-turn';
-  } else if (context.usage?.incomplete === true) {
-    entry.usage = { incomplete: true };
-    entry.usageUnit = 'per-turn';
+    if (usageUnit !== undefined) entry.usageUnit = usageUnit;
   }
   const timings = supportNumbers(context.timings, TIMING_FIELDS);
   if (timings) entry.timings = timings;
@@ -1226,6 +1225,7 @@ export function devLog(titleOrContext, body = '', extraContext, env = process.en
   const preambleHash = kind === 'stdin.preamble'
     ? crypto.createHash('sha256').update(rawText, 'utf8').digest('hex').slice(0, 16)
     : '';
+  const usageUnit = USAGE_UNITS.has(context.usageUnit) ? context.usageUnit : undefined;
   const buildRawSerialized = (omitted) => {
     const rawEntry = { ...base };
     if (kind === 'stdin.preamble') {
@@ -1241,8 +1241,8 @@ export function devLog(titleOrContext, body = '', extraContext, env = process.en
       for (const key of ['model', 'effort', 'scope', 'usage', 'timings']) {
         if (context[key] !== undefined) rawEntry[key] = context[key];
       }
-      if (rawEntry.usage && typeof rawEntry.usage === 'object') {
-        rawEntry.usageUnit = 'per-turn';
+      if (usageUnit !== undefined && rawEntry.usage && typeof rawEntry.usage === 'object') {
+        rawEntry.usageUnit = usageUnit;
       }
     }
     if (context.tokens !== undefined) rawEntry.tokens = context.tokens;
@@ -1254,7 +1254,7 @@ export function devLog(titleOrContext, body = '', extraContext, env = process.en
   const maxBytes = devLogMaxBytes(env);
   if (supportPath) {
     try {
-      writeEntry(supportPath, `${JSON.stringify(supportEntry(base, context, rawText))}\n`, false, maxBytes);
+      writeEntry(supportPath, `${JSON.stringify(supportEntry(base, context, rawText, usageUnit))}\n`, false, maxBytes);
     } catch (err) {
       syncWarningFlags();
       warnOnce(writeWarning, `[Bridge][dev] Failed to write dev log to ${supportPath}: ${err?.message || err}`);
