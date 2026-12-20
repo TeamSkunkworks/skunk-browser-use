@@ -229,6 +229,7 @@ test('agy accepts a final result without a trailing newline', { timeout: 5000 },
 for (const { label, exitCode, diagnostic, code } of [
   { label: 'non-auth failure', exitCode: 1, diagnostic: '연결 실패: network error', code: 'AGY_SESSION_ENDED' },
   { label: 'CLI login failure', exitCode: 1, diagnostic: '로그인 필요: Please sign in', code: 'AGENT_NOT_LOGGED_IN' },
+  { label: 'CLI login failure with a negative exit code', exitCode: -1073741510, diagnostic: '로그인 필요: Please sign in', code: 'AGENT_NOT_LOGGED_IN' },
   { label: 'login hint on clean exit', exitCode: 0, diagnostic: '로그인 안내: Please sign in', code: 'AGY_SESSION_ENDED' },
 ]) {
   test(`agy classifies stderr delivered between exit and close: ${label}`, { timeout: 5000 }, async (t) => {
@@ -237,7 +238,8 @@ for (const { label, exitCode, diagnostic, code } of [
     await session.start();
     t.after(() => session.close());
     const exchange = session.exchange(LARGE_PARTS, undefined, undefined, META);
-    const failure = assert.rejects(exchange, { code, message: `agy session ended: ${diagnostic}` });
+    const expected = { code, message: `agy session ended: ${diagnostic}` };
+    const failure = assert.rejects(exchange, expected);
     (await child.written)();
     const stderr = Buffer.from(diagnostic);
     child.proc.stderr.write(stderr.subarray(0, 1));
@@ -245,6 +247,7 @@ for (const { label, exitCode, diagnostic, code } of [
     child.proc.stderr.write(stderr.subarray(1));
     child.close();
     await failure;
+    await assert.rejects(session.sendTurn(LARGE_PARTS, undefined, undefined, META), expected);
   });
 }
 

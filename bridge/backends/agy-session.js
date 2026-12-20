@@ -47,6 +47,10 @@ const STDERR_LIMIT = 4096;
 const STDERR_MESSAGE_LIMIT = 500;
 export const RESULT_SILENCE_LIMIT_MS = 240000;
 
+function isNonZeroExitCode(code) {
+  return Number.isInteger(code) && code !== 0;
+}
+
 function isSessionInitError(message) {
   return /\bfailed to start conversation\b/i.test(String(message ?? ''));
 }
@@ -983,7 +987,7 @@ export class AgySession extends AgentSession {
           const waiter = this.waiters[0];
           waiter.resolve(waiter.drainedResult);
         }
-        this.rejectWaiters(this.processFailure('agy session ended', code > 0));
+        this.rejectWaiters(this.processFailure('agy session ended', isNonZeroExitCode(code)));
       });
       this.spawnedAt = Date.now();
     } catch (err) {
@@ -1184,7 +1188,7 @@ export class AgySession extends AgentSession {
   async sendTurn(parts, signal, onWritten, meta) {
     if (this.dead) {
       const proc = this.proc ?? this.#exitedProc;
-      throw this.processFailure('agy session ended', proc?.exitCode > 0);
+      throw this.processFailure('agy session ended', isNonZeroExitCode(proc?.exitCode));
     }
     const proc = this.proc;
     const pending = this.waitForResult(signal, meta);
