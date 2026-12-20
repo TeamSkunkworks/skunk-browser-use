@@ -1624,6 +1624,11 @@ export class AgentLoop {
             if (this.isStopped) break;
             return this.failStepQuery(snapshot, unavailable);
           }
+          if (this.pendingUserNote) {
+            skip('paused');
+            this.restoreStepState(stepBackup, { lastResults: currentLastResults });
+            continue;
+          }
         }
 
         if (document && !await this.observationDocumentMatches(document)) {
@@ -1634,7 +1639,7 @@ export class AgentLoop {
             return this.failStepQuery(snapshot, unavailable);
           }
           this.cdpController.clearModelShot?.(this.targetTabId);
-          this.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
+          this.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: this.pendingUserNote ? undefined : currentUserNote });
           continue;
         }
         if (this.isStopped) break;
@@ -1672,9 +1677,16 @@ export class AgentLoop {
               answer = checked.answer;
               this.onStatusChange({ status: 'thinking', text: '응답 형식 재요청 중...' });
               let retried;
-              if (unavailable && !this.tokenBudgetReason() && !await this.confirmUnmeteredContinuation(unavailable)) {
-                if (this.isStopped) break;
-                return this.failStepQuery(snapshot, unavailable);
+              if (unavailable && !this.tokenBudgetReason()) {
+                if (!await this.confirmUnmeteredContinuation(unavailable)) {
+                  if (this.isStopped) break;
+                  return this.failStepQuery(snapshot, unavailable);
+                }
+                if (this.pendingUserNote) {
+                  skip('paused');
+                  this.restoreStepState(stepBackup, { lastResults: currentLastResults });
+                  continue;
+                }
               }
               try {
                 retried = await this.retryStructuredDone(snapshot, logs, repeat.repeatNote, answer, checked.validation, stepQueryOptions);

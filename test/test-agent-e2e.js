@@ -2431,6 +2431,64 @@ test('Scenarios 29-30 & Budget: token budget enforces limits while preserving do
   console.log('OK Scenario 29-30 passed: done survives the token budget and other actions stop');
 });
 
+for (const [mode, options, note] of [
+  ['new guidance', {}, '더 클릭하지 말고 지금까지 확인한 내용만 답해 줘'],
+  ['no guidance', {}, '   '],
+  ['scheduled run', { isScheduled: true }, null],
+  ['MCP goal', { mcpGoal: true, allowedHosts: ['store.example.com'] }, null],
+]) {
+  test(`AgentLoop handles unavailable token usage before dispatch: ${mode}`, { timeout: 3000 }, async () => {
+    const url = 'https://store.example.com/items';
+    setupMockChrome([{ id: 128, url, title: 'Store' }]);
+    const cdp = new MockCdpController();
+    const queries = [];
+    const reports = [];
+    let pauses = 0;
+    const loop = new AgentLoop({
+      cdpController: cdp,
+      maxTokens: 100,
+      ...options,
+      onPauseStateChange(state) {
+        if (state !== 'paused') return;
+        pauses++;
+        queueMicrotask(() => {
+          cdp.mockSnapshot = { url, title: 'Store', visibleText: '재개 시점의 상품 목록', interactiveElements: [] };
+          loop.resume(note);
+        });
+      },
+    });
+    const bridgeClient = {
+      async queryAction(query) {
+        queries.push({ step: query.step, snapshotText: query.snapshotText, userNote: query.userNote, budget: query.remainingTokenBudget });
+        if (queries.length === 1) return {
+          success: true, requestId: 'pending-click', action: { action: 'click', ref: 2 },
+          usage: { incomplete: true, minimumTotalTokens: 30 },
+        };
+        return { success: true, action: { action: 'done', message: '확인한 상품 목록입니다.' }, usage: { totalTokens: 10 } };
+      },
+      reportActionExecution(_runId, requestId, { status, code }) {
+        reports.push([requestId, status, code]);
+      },
+    };
+    const result = await loop.start({ goal: '상품 목록 확인', targetTabId: 128, bridgeClient, ...options });
+
+    assert.equal(result.success, note !== null);
+    assert.equal(pauses, note === null ? 0 : 1);
+    assert.equal(queries.length, note === null ? 1 : 2);
+    assert.equal(loop.totalTokens, note === null ? 30 : 40);
+    assert.deepEqual(cdp.executedActions.map(({ type, ref }) => [type, ref]), note?.trim() === '' ? [['click', 2]] : []);
+    if (note?.trim()) {
+      assert.deepEqual(queries[1], { step: queries[0].step, snapshotText: '재개 시점의 상품 목록', userNote: note, budget: 70 });
+      assert.deepEqual(reports, [['pending-click', 'skipped', 'paused'], ['pending-click', 'reobserve', 'skipped']]);
+    } else if (note === null) {
+      assert.match(result.reason, /토큰 예산 적용 불가/);
+      assert.deepEqual(reports, [['pending-click', 'skipped', 'needs_confirm']]);
+    } else {
+      assert.deepEqual(reports, [['pending-click', 'executed', 'success']]);
+    }
+  });
+}
+
 describe('Codex CLI token budget', () => {
   let releaseWindowsPsLock = () => {};
 
