@@ -1,7 +1,6 @@
 import http from 'http';
 import crypto from 'crypto';
 import { WebSocketServer, WebSocket } from 'ws';
-import { isAgyLoginFailure } from './backends/agy-client.js';
 import { AgySessionError, cleanupStaleDirs, modelTurnCount, shouldReanchor, REANCHOR_TURN_LIMIT } from './backends/agy-session.js';
 import { agentSupportsImages, closeAgentStatusChecks, getAgentStatus, invalidateAgentStatus, resolveAgentBackend } from './backends/agent-backends.js';
 import { PAUSE_ABORT_REASON } from './backends/agent-process.js';
@@ -895,8 +894,7 @@ wss.on('connection', (ws) => {
           if (!paused) {
             forgetRunImages(ws, msg.runId);
           }
-          const authFailed = !aborted && !waitingForExit && (err?.code === 'AGENT_NOT_LOGGED_IN'
-            || (msg.backend === 'agy' && isAgyLoginFailure(err?.message)));
+          const authFailed = !aborted && err?.code === 'AGENT_NOT_LOGGED_IN';
           let error;
           if (waitingForExit) {
             error = '이전 CLI 프로세스가 아직 종료되지 않아 현재 단계를 보류했습니다. 해당 프로세스가 종료된 뒤 \'계속\'을 누르면 같은 단계부터 다시 시도합니다.';

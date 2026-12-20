@@ -176,14 +176,14 @@ function drainingProcess(t) {
     proc,
     writes,
     written,
-    exit() {
-      proc.exitCode = 1;
-      proc.emit('exit', 1, null);
+    exit(code = 1) {
+      proc.exitCode = code;
+      proc.emit('exit', code, null);
     },
     close() {
       proc.stdout.end();
       proc.stderr.end();
-      proc.emit('close', 1, null);
+      proc.emit('close', proc.exitCode, null);
     },
   };
 }
@@ -226,24 +226,27 @@ test('agy accepts a final result without a trailing newline', { timeout: 5000 },
   assert.equal((await exchange).action.message, '마지막 줄');
 });
 
-test('agy includes stderr delivered between exit and close in the failure', { timeout: 5000 }, async (t) => {
-  const child = drainingProcess(t);
-  const session = new AgySession({ agyPath: 'agy' });
-  await session.start();
-  t.after(() => session.close());
-  const exchange = session.exchange(LARGE_PARTS, undefined, undefined, META);
-  const failure = assert.rejects(exchange, {
-    code: 'AGY_SESSION_ENDED',
-    message: 'agy session ended: 인증 실패: token expired',
+for (const { label, exitCode, diagnostic, code } of [
+  { label: 'non-auth failure', exitCode: 1, diagnostic: '연결 실패: network error', code: 'AGY_SESSION_ENDED' },
+  { label: 'CLI login failure', exitCode: 1, diagnostic: '로그인 필요: Please sign in', code: 'AGENT_NOT_LOGGED_IN' },
+  { label: 'login hint on clean exit', exitCode: 0, diagnostic: '로그인 안내: Please sign in', code: 'AGY_SESSION_ENDED' },
+]) {
+  test(`agy classifies stderr delivered between exit and close: ${label}`, { timeout: 5000 }, async (t) => {
+    const child = drainingProcess(t);
+    const session = new AgySession({ agyPath: 'agy' });
+    await session.start();
+    t.after(() => session.close());
+    const exchange = session.exchange(LARGE_PARTS, undefined, undefined, META);
+    const failure = assert.rejects(exchange, { code, message: `agy session ended: ${diagnostic}` });
+    (await child.written)();
+    const stderr = Buffer.from(diagnostic);
+    child.proc.stderr.write(stderr.subarray(0, 1));
+    child.exit(exitCode);
+    child.proc.stderr.write(stderr.subarray(1));
+    child.close();
+    await failure;
   });
-  (await child.written)();
-  const stderr = Buffer.from('인증 실패: token expired');
-  child.proc.stderr.write(stderr.subarray(0, 1));
-  child.exit();
-  child.proc.stderr.write(stderr.subarray(1));
-  child.close();
-  await failure;
-});
+}
 
 for (const abort of [true, false]) {
   test(`${abort ? 'abort' : 'timeout'} stops waiting for agy output after exit`, { timeout: 5000 }, async (t) => {

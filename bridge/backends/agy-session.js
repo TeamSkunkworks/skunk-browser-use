@@ -661,9 +661,11 @@ export class AgentSession {
       if (result.status && result.status !== 'SUCCESS' && !result.structured_output && !result.response) {
         const message = result.error || result.status;
         logRejected(meta, result.status, result.error, this.runId, rejectedContext);
+        if (this.backend === 'agy' && isAgyLoginFailure(message)) {
+          throw new AgySessionError(message, 'AGENT_NOT_LOGGED_IN');
+        }
         if (isSessionInitError(message)) throw new AgySessionError(message);
-        const code = this.backend === 'agy' && isAgyLoginFailure(message) ? 'AGENT_NOT_LOGGED_IN'
-          : classifySupportError(result.status) === 'timeout' ? 'TIMEOUT' : 'MODEL_ERROR';
+        const code = classifySupportError(result.status) === 'timeout' ? 'TIMEOUT' : 'MODEL_ERROR';
         throw Object.assign(new Error(message), { code, upstreamError: true });
       }
       let action;
@@ -954,7 +956,7 @@ export class AgySession extends AgentSession {
       proc.stdin.on('error', (err) => {
         if (this.proc !== proc || this.dead) return;
         this.dead = true;
-        this.rejectWaiters(this.withStderr(new AgySessionError(err.message)));
+        this.rejectWaiters(this.processFailure(err.message, true));
       });
       proc.stdout.on('data', (data) => {
         if (this.proc === proc) this.onData(data);
@@ -965,12 +967,12 @@ export class AgySession extends AgentSession {
       proc.on('error', (err) => {
         if (this.proc !== proc) return;
         this.dead = true;
-        this.rejectWaiters(this.withStderr(new AgySessionError(err.message)));
+        this.rejectWaiters(this.processFailure(err.message, true));
       });
       proc.once('exit', () => {
         if (this.proc === proc) this.dead = true;
       });
-      proc.once('close', () => {
+      proc.once('close', (code) => {
         if (this.proc !== proc) return;
         this.dead = true;
         this.onStderr(this.stderrDecoder.end());
@@ -981,7 +983,7 @@ export class AgySession extends AgentSession {
           const waiter = this.waiters[0];
           waiter.resolve(waiter.drainedResult);
         }
-        this.rejectWaiters(new AgySessionError(this.endedMessage()));
+        this.rejectWaiters(this.processFailure('agy session ended', code > 0));
       });
       this.spawnedAt = Date.now();
     } catch (err) {
@@ -1017,9 +1019,9 @@ export class AgySession extends AgentSession {
     return text.length > STDERR_MESSAGE_LIMIT ? text.slice(-STDERR_MESSAGE_LIMIT) : text;
   }
 
-  endedMessage() {
-    const summary = this.stderrSummary();
-    return summary ? `agy session ended: ${summary}` : 'agy session ended';
+  processFailure(message, failed) {
+    const code = failed && isAgyLoginFailure(this.stderrTail) ? 'AGENT_NOT_LOGGED_IN' : undefined;
+    return this.withStderr(new AgySessionError(message, code));
   }
 
   withStderr(err) {
@@ -1180,7 +1182,10 @@ export class AgySession extends AgentSession {
   }
 
   async sendTurn(parts, signal, onWritten, meta) {
-    if (this.dead) throw new AgySessionError(this.endedMessage());
+    if (this.dead) {
+      const proc = this.proc ?? this.#exitedProc;
+      throw this.processFailure('agy session ended', proc?.exitCode > 0);
+    }
     const proc = this.proc;
     const pending = this.waitForResult(signal, meta);
     let abandoned = false;

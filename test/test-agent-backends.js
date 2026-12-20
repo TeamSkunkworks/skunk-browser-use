@@ -498,7 +498,9 @@ test('the bridge pins the active CLI and keeps a paused session only if it can r
           if (prompt.includes('Expired credential')) {
             throw Object.assign(new Error('CLI credentials expired'), { code: 'notLoggedIn' });
           }
-          if (prompt.includes('Expired Agy login')) throw new Error('Please sign in first');
+          if (prompt.includes('Expired Agy login')) {
+            throw Object.assign(new Error('Please sign in first'), { code: 'notLoggedIn' });
+          }
           if (prompt.includes('Model unavailable')) throw new Error('Model unavailable');
           if (prompt.includes('Pause this observation')) {
             await new Promise((resolve, reject) => {
