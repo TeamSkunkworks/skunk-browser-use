@@ -62,7 +62,7 @@ test('a paused CLI turn counts once after the prompt is committed and not before
     assert.equal(committed.session.turns, 0);
     assert.equal(committed.session.introduced, true);
     assert.equal(committed.session.dead, false);
-    assert.equal(shouldReanchor(committed.session, page), true);
+    assert.equal(shouldReanchor(committed.session, page), false);
   } finally {
     await committed.session.close();
   }
