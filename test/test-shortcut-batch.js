@@ -478,6 +478,93 @@ test('batch completion notifications use visibility and duration from before the
   }
 });
 
+test('batch rows continue without saving when history is turned off, but stop on a write failure or cancellation', async (ctx) => {
+  const source = readFileSync(new URL('../extension/sidepanel.js', import.meta.url), 'utf8');
+  const start = source.indexOf('async function runBatchShortcut(');
+  const end = source.indexOf('function openSlashFill(', start);
+  const rows = [
+    { index: 1, input: 'alpha', prompt: 'Summarize alpha' },
+    { index: 2, input: 'beta', prompt: 'Summarize beta' },
+  ];
+
+  for (const { scenario, expectedRows, outcome, hint } of [
+    { scenario: 'history disabled', expectedRows: [1, 2], outcome: 'done' },
+    { scenario: 'storage failure', expectedRows: [1], outcome: 'error', hint: 'history storage unavailable' },
+    { scenario: 'user cancellation', expectedRows: [1], outcome: 'stopped' },
+  ]) {
+    await ctx.test(scenario, async ({ mock }) => {
+      const chrome = createMockChromeStorage();
+      const noop = () => {};
+      chrome.tabs = { onRemoved: { addListener: noop, removeListener: noop } };
+      const previousChrome = globalThis.chrome;
+      globalThis.chrome = chrome;
+      try {
+        const store = new RunHistoryStore();
+        const startedRows = [];
+        const hints = [];
+        const notifications = [];
+        let historyBeforeDisable;
+        const panel = vm.createContext({
+          activeBatch: null,
+          runActive: false,
+          currentAgentLoop: null,
+          historyThreadId: null,
+          pendingBatchViewReset: false,
+          document: { visibilityState: 'visible' },
+          chrome,
+          createBatchTabTracker,
+          setRunningUI: noop,
+          setAttachmentHint: (message) => hints.push(message),
+          refreshSecretVault: async () => {},
+          secretVault: { redact: (value) => value },
+          t,
+          runHistoryStore: store,
+          runBatchSequentially,
+          summarizeBatchOutcome,
+          resolveRowOutcome,
+          formatBatchRefusalReason,
+          agentCliName: () => 'agy',
+          effectiveAgentBackend: () => 'agy',
+          notifyInteractiveRun: (info) => notifications.push(info),
+          async handleUserSubmit(prompt, options) {
+            if (!await options.beforeBatchRowStart()) return false;
+            const { rowIndex } = options.batchMeta;
+            startedRows.push(rowIndex);
+            options.onStarted();
+            if (rowIndex === 1 && scenario === 'history disabled') {
+              historyBeforeDisable = await chrome.storage.local.get(null);
+              await chrome.storage.local.set({ historyEnabled: false });
+            }
+            const saved = await store.recordTurn({
+              batchMeta: options.batchMeta,
+              turn: { goal: prompt, outcome: 'done', result: 'done' },
+            });
+            options.onSaved(saved);
+            options.onComplete({ ok: true, text: 'done' });
+            if (rowIndex === 1 && scenario === 'storage failure') {
+              mock.method(chrome.storage.local, 'set', () => { throw new Error(hint); }, { times: 1 });
+            }
+            if (rowIndex === 1 && scenario === 'user cancellation') panel.activeBatch.cancelled = true;
+            return true;
+          },
+        });
+        vm.runInContext(source.slice(start, end), panel);
+
+        await panel.runBatchShortcut({ command: '/sum' }, rows, { allowedHosts: [] });
+
+        assert.deepEqual(startedRows, expectedRows);
+        assert.deepEqual(notifications.map((info) => info.outcome), [outcome]);
+        assert.deepEqual(hints, hint ? [hint] : []);
+        if (scenario === 'history disabled') {
+          assert.deepEqual(await chrome.storage.local.get(null), { ...historyBeforeDisable, historyEnabled: false });
+        }
+      } finally {
+        globalThis.chrome = previousChrome;
+      }
+    });
+  }
+});
+
 test('RunHistoryStore.recordBatch stores parent summary and stays compatible with search and export', async () => {
   const prevChrome = globalThis.chrome;
   globalThis.chrome = createMockChromeStorage();

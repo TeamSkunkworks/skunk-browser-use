@@ -913,7 +913,7 @@ export class RunHistoryStore {
     await this.ensureMigrated();
     return this.withLock(async () => {
       const settings = await this.getSettings();
-      if (!settings.enabled) return null;
+      if (!settings.enabled) return false;
       const index = await this.readIndex();
       const indexById = new Map(index.map((entry) => [entry.id, entry]));
       const resolvedRows = clippedRows.map((row) => {
