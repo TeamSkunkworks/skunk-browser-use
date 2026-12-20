@@ -122,7 +122,7 @@ function batchMarkdown(batch) {
   if (!rows.length) return [];
   const lines = [`### ${label('batchRows', { count: batch.totalRows || rows.length })}`];
   for (const row of rows) {
-    const statusLabel = ['cancelled', 'running', 'interrupted'].includes(row.status)
+    const statusLabel = ['cancelled', 'running', 'interrupted', 'not_started'].includes(row.status)
       ? t(`history.batchRow.${row.status}`)
       : exportOutcome(row.outcome || row.status, row.status);
     lines.push(`#### ${label('batchRow', { count: row.index })}`, block(row.input), `- ${label('result')}: ${statusLabel}`);

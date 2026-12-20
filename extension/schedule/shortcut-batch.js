@@ -58,7 +58,7 @@ export function resolveRowOutcome(reply, savedTurn) {
 export function summarizeBatchOutcome(rows, stopReason = null) {
   const list = Array.isArray(rows) ? rows : [];
   if (stopReason === 'user') return 'stopped';
-  if (stopReason === 'refused') return 'error';
+  if (stopReason === 'refused' || list.some((row) => row.status === 'not_started')) return 'error';
   if (list.some((row) => row.status === 'stopped' || row.status === 'cancelled')) return 'stopped';
   if (list.some((row) => row.status === 'error')) return 'error';
   if (list.length > 0 && list.every((row) => row.status === 'done')) return 'done';
@@ -132,7 +132,7 @@ export async function runBatchSequentially({
     const record = {
       index: row.index,
       input: row.input,
-      status: rowStopped ? 'stopped' : outcomeInfo?.ok ? 'done' : 'error',
+      status: rowStopped ? 'stopped' : outcomeInfo?.abortBatch ? 'not_started' : outcomeInfo?.ok ? 'done' : 'error',
       outcome: rowStopped ? 'stopped' : outcomeInfo?.outcome || (outcomeInfo?.ok ? 'done' : 'error'),
       result: String(outcomeInfo?.text ?? ''),
       stepCount: Number(outcomeInfo?.stepCount) || 0,

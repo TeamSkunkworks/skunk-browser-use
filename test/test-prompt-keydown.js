@@ -5,6 +5,7 @@ import { runInNewContext } from 'node:vm';
 import { slashQuery } from '../extension/ui/slash-query.js';
 import { createSubmitGate, evaluateSubmitPrerequisites } from '../extension/ui/submit-gate.js';
 import { resolveConfirmRiskyActions } from '../extension/agent/risky-actions.js';
+import { createBatchTabTracker, formatBatchRefusalReason, resolveRowOutcome, runBatchSequentially, summarizeBatchOutcome } from '../extension/schedule/shortcut-batch.js';
 
 const source = readFileSync(new URL('../extension/sidepanel.js', import.meta.url), 'utf8');
 function makeElement(id) {
@@ -321,7 +322,7 @@ function submitFixture() {
   const names = [
     'handleUserSubmit', 'prepareAgentSubmit', 'validateSubmitPrerequisites', 'prepareSubmitUI',
     'executeAgentTurn', 'redactReply', 'submitStopped', 'ensureSubmitNotStopped', 'releaseSubmit',
-    'stopCurrentExecution', 'startNewChat',
+    'stopCurrentExecution', 'startNewChat', 'runBatchShortcut',
     'isCurrentBridgeSettings',
   ];
   const functions = names.map((name) => source.match(new RegExp(`^(?:async )?function ${name}\\([\\s\\S]*?^\\}`, 'm'))[0]);
@@ -368,6 +369,33 @@ test('new chat cancels a submit waiting for onStarted before executing it', asyn
   assert.deepEqual(queries, []);
 });
 
+for (const [name, cancel, expectedRefusals] of [
+  ['batch row storage failure returns false without reporting a stop', false, []],
+  ['stopping during batch row preparation returns false and reports a stop', true, ['stopped']],
+]) {
+  test(name, async (t) => {
+    const { fixture, queries, messages } = submitFixture();
+    fixture.activeBatch = { cancelled: false };
+    const refusals = [];
+    const beforeBatchRowStart = t.mock.fn(async () => {
+      if (cancel) fixture.stopCurrentExecution();
+      return false;
+    });
+
+    const started = await fixture.handleUserSubmit('batch row goal', {
+      batchMeta: { rowIndex: 1, totalRows: 1 },
+      beforeBatchRowStart,
+      onRefused: (reason) => refusals.push(reason),
+    });
+
+    assert.equal(beforeBatchRowStart.mock.callCount(), 1);
+    assert.equal(started, false);
+    assert.deepEqual(refusals, expectedRefusals);
+    assert.deepEqual(messages, []);
+    assert.deepEqual(queries, []);
+  });
+}
+
 test('delayed submit keeps the original goal, attachment, tab and conversation without consuming the next draft', async () => {
   const { fixture, queries } = submitFixture();
   const tab = Promise.withResolvers();
@@ -406,6 +434,98 @@ test('normal side panel submits to the active tab at send time even when the hea
 
   assert.equal(await pending, true);
   assert.equal(queries[0].targetTabId, 2);
+});
+
+function batchFixture() {
+  const { fixture, queries } = submitFixture();
+  let batch;
+  Object.assign(fixture, {
+    boundTabId: 1,
+    applyBridgeSettings() {},
+    createBatchTabTracker,
+    formatBatchRefusalReason,
+    resolveRowOutcome,
+    runBatchSequentially,
+    summarizeBatchOutcome,
+    runHistoryStore: {
+      withActiveBatch: async (_id, execute) => execute(),
+      recordBatch: async (record) => {
+        batch = structuredClone(record);
+        return { id: 'batch-thread' };
+      },
+    },
+  });
+  fixture.chrome.tabs.onRemoved = { addListener() {}, removeListener() {} };
+  const rows = ['a', 'b'].map((input, i) => ({ index: i + 1, input, prompt: input }));
+  return { fixture, queries, run: async () => {
+    await fixture.runBatchShortcut({ command: '/batch' }, rows);
+    return batch;
+  } };
+}
+
+test('batch records a bridge settings change after preflight as not started and skips later rows', async () => {
+  const { fixture, queries, run } = batchFixture();
+  fixture.chrome.storage.local.get = async (keys) => ({
+    bridgePort: keys.includes('execScope') ? 8766 : 8765,
+  });
+  fixture.saveTurnToHistory = async () => assert.fail('an unstarted row must not save a run');
+
+  const batch = await run();
+
+  assert.equal(batch.outcome, 'error');
+  assert.deepEqual(batch.rows.map((row) => row.status), ['not_started', 'cancelled']);
+  assert.equal(batch.rows[0].result, 'refuse.bridgeOffline');
+  assert.equal(batch.rows[0].threadId, null);
+  assert.deepEqual(queries, []);
+});
+
+test('batch continues when a row throws after execution starts', async () => {
+  const { fixture, queries, run } = batchFixture();
+  fixture.AgentLoop = class extends fixture.AgentLoop {
+    async start(options) {
+      await options.onExecutionStarted();
+      queries.push(options.goal);
+      if (options.goal === 'a') throw new Error('run failed');
+      return { ok: true, text: 'done', executionStarted: true };
+    }
+  };
+
+  const batch = await run();
+
+  assert.deepEqual(queries, ['a', 'b']);
+  assert.equal(batch.outcome, 'error');
+  assert.deepEqual(batch.rows.map((row) => row.status), ['error', 'done']);
+  assert.equal(batch.rows[0].result, 'run failed');
+});
+
+test('batch saves a started row when the result omits the execution flag', async () => {
+  const { fixture } = submitFixture();
+  const events = [];
+  let savedThread;
+  fixture.AgentLoop = class extends fixture.AgentLoop {
+    async start(options) {
+      await options.onExecutionStarted();
+      events.push('result');
+      return { ok: true, text: 'done' };
+    }
+  };
+  fixture.saveTurnToHistory = async (_turn, { prepareTurn }) => ({
+    thread: { id: 'saved-row' },
+    turnData: await prepareTurn(),
+  });
+
+  assert.equal(await fixture.handleUserSubmit('batch row', {
+    batchMeta: { index: 1 },
+    onExecutionStarted: async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      events.push('started');
+    },
+    onSaved: (thread) => { savedThread = thread; },
+  }), true);
+
+  assert.deepEqual(events, ['started', 'result']);
+  assert.equal(savedThread?.id, 'saved-row');
 });
 
 test('stop after the run card appears prevents the first model query while settings are loading', async () => {
