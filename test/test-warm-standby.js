@@ -132,19 +132,24 @@ test('panel throttles preparation while typing and retries after idle expiry', (
   assert.equal(calls.length, 5);
 });
 
-test('saved instructions refresh standby despite editor focus and preserve local edits until blur', async () => {
+test('panel warns when saved instructions differ from the focused draft and uses the latest save for runs', async () => {
   const source = fs.readFileSync(new URL('../extension/sidepanel.js', import.meta.url), 'utf8');
   const section = (start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
   const listeners = new Map();
   const editor = { value: '', addEventListener: (event, handler) => listeners.set(event, handler) };
   const count = {};
+  const noticeClasses = new Set(['hidden']);
   const prepared = [];
   const saved = [];
   const { context, queries, run } = createPanelRunHarness(source, {
     drawerUserInstructions: editor,
     drawerUserInstructionsCount: count,
+    drawerUserInstructionsNotice: { classList: {
+      add: (name) => noticeClasses.add(name),
+      toggle: (name, force) => force ? noticeClasses.add(name) : noticeClasses.delete(name),
+    } },
     USER_INSTRUCTIONS_LIMIT,
-    document: { activeElement: editor },
+    document: { activeElement: null },
     promptInput: { value: 'goal' },
     chrome: { storage: { local: {
       get: async () => ({}),
@@ -176,11 +181,17 @@ ${section('    if (changes.userInstructions', '    if (changes.applyUserInstruct
   assert.deepEqual(prepared, ['old', 'latest']);
   await run('clean editor');
   assert.equal(queries.at(-1).userInstructions, 'latest');
+  assert.ok(noticeClasses.has('hidden'));
 
+  context.document.activeElement = editor;
   editor.value = 'local draft';
   await listeners.get('input')();
   assert.deepEqual(saved, ['local draft']);
+  receive('local draft');
+  assert.ok(noticeClasses.has('hidden'));
   receive('remote');
+  assert.ok(!noticeClasses.has('hidden'));
+  assert.deepEqual(saved, ['local draft']);
   assert.equal(editor.value, 'local draft');
   assert.equal(count.textContent, `11/${USER_INSTRUCTIONS_LIMIT}`);
   context.maybePrepareSession();
@@ -192,10 +203,19 @@ ${section('    if (changes.userInstructions', '    if (changes.applyUserInstruct
   listeners.get('blur')();
   assert.equal(editor.value, 'remote');
   assert.equal(count.textContent, `6/${USER_INSTRUCTIONS_LIMIT}`);
+  assert.ok(noticeClasses.has('hidden'));
+
+  context.document.activeElement = editor;
   receive(undefined);
   context.maybePrepareSession();
-  assert.equal(editor.value, '');
+  assert.equal(editor.value, 'remote');
   assert.equal(prepared.at(-1), '');
+  assert.ok(!noticeClasses.has('hidden'));
+
+  editor.value = 'remote edited';
+  await listeners.get('input')();
+  assert.deepEqual(saved, ['local draft', 'remote edited']);
+  assert.ok(noticeClasses.has('hidden'));
 });
 
 function createPanelRunHarness(source, overrides = {}) {
