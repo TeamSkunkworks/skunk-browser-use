@@ -14415,7 +14415,7 @@ async function testSilentAgySessionIsNotRestarted() {
         if (count === 1) {
           entry.session.dead = true;
           entry.session.proc = null;
-          entry.session.rejectWaiters(new AgySessionError(entry.session.endedMessage()));
+          entry.session.rejectWaiters(entry.session.processFailure('agy session ended', false));
         } else {
           entry.session.onData(resultLine({ action: 'done', message: 'ok' }));
         }
@@ -15146,7 +15146,7 @@ async function testFailedTurnKeepsSpentUsageAcrossRevives() {
   const endSession = (session) => {
     session.dead = true;
     session.proc = null;
-    session.rejectWaiters(new AgySessionError(session.endedMessage()));
+    session.rejectWaiters(session.processFailure('agy session ended', false));
   };
   let created = [];
   const useSessions = (plan) => {

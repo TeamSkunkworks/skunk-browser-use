@@ -158,24 +158,25 @@ test('only an authentication failure for the selected CLI clears readiness and s
   socket.onopen();
   await connected;
   const receive = (msg) => socket.onmessage({ data: JSON.stringify(msg) });
-  const ready = () => receive({ type: 'status_result', id: socket.request.id, ...readyStatus({ backend: 'claude' }) });
-  const initial = verifier.verify({ backend: 'claude' });
+  const ready = () => receive({ type: 'status_result', id: socket.request.id, ...readyStatus({ backend: 'agy' }) });
+  const initial = verifier.verify({ backend: 'agy' });
   ready();
   await initial;
   const failure = { type: 'action_result', id: 'query', success: false };
-  receive(failure);
+  receive({ ...failure, error: 'No JSON object found in response: Please sign in to the website' });
   receive({ ...failure, authFailedBackend: 'codex' });
+  assert.equal(status.loggedIn, true);
   assert.deepEqual(states, ['ready']);
 
-  const pending = verifier.verify({ backend: 'claude' });
-  receive({ ...failure, authFailedBackend: 'claude' });
+  const pending = verifier.verify({ backend: 'agy' });
+  receive({ ...failure, authFailedBackend: 'agy' });
   ready();
   await pending;
   assert.equal(client.isConnected, true);
   assert.equal(status.loggedIn, false);
   assert.deepEqual(states, ['ready', 'notLoggedIn']);
 
-  const retry = verifier.verify({ backend: 'claude', force: true });
+  const retry = verifier.verify({ backend: 'agy', force: true });
   ready();
   await retry;
   assert.equal(status.loggedIn, true);

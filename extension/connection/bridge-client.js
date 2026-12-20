@@ -369,9 +369,10 @@ export class BridgeClient {
         signal.addEventListener('abort', onAbort, { once: true });
       }
 
+      const connectionGeneration = this.connectionGeneration;
       this.pendingRequests.set(id, {
         kind: 'query',
-        resolve: (data) => finish(resolve, data),
+        resolve: (data) => finish(resolve, { ...data, connectionGeneration }),
         reject: (err) => finish(reject, err),
       });
 
@@ -388,7 +389,7 @@ export class BridgeClient {
     });
   }
 
-  async runLocalAction(action, scope, runId, { signal, runDeadlineAt } = {}) {
+  async runLocalAction(action, scope, runId, { signal, runDeadlineAt, connectionGeneration } = {}) {
     const abortedError = () => Object.assign(new Error('로컬 실행이 취소되었습니다.'), {
       name: 'AbortError',
       aborted: true,
@@ -397,7 +398,12 @@ export class BridgeClient {
     if (signal?.aborted) {
       throw abortedError();
     }
-    if (!this.isConnected) {
+    if (connectionGeneration !== undefined) {
+      if (connectionGeneration !== this.connectionGeneration || !this.isConnected
+        || this.ws?.readyState !== WebSocket.OPEN || this.wsEndpoint !== this.endpointKey()) {
+        throw new Error('브리지 연결이 바뀌어 이전 응답의 로컬 작업은 실행하지 않았습니다. 현재 연결에서 다시 확인해 주세요.');
+      }
+    } else if (!this.isConnected) {
       await this.connect();
     }
     if (signal?.aborted) {

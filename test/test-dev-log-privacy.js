@@ -1894,6 +1894,9 @@ test('failed model turns log safe response metadata and exactly one final error 
     ['syntax', { response: `{"note":"${SECRET}_syntax",}` }, 'invalid_json'],
     ['prose', { response: `Page text: ${SECRET}_prose` }, 'invalid_json'],
     ['missing', { response: missing }, 'missing_action'],
+    ['signin-syntax', { response: `{"note":"Please sign in: ${SECRET}_signin-syntax",}` }, 'invalid_json'],
+    ['signin-prose', { status: 'ERROR', response: `Please sign in to the website: ${SECRET}_signin-prose` }, 'invalid_json'],
+    ['signin-missing', { structured_output: { note: `로그인: ${SECRET}_signin-missing` } }, 'missing_action'],
     ['cli', { status: 'ERROR', error: `CLI diagnostic: ${SECRET}_cli` }, 'model_error'],
     ['login', { status: 'ERROR', error: `Please sign in: ${SECRET}_login` }, 'agent_not_logged_in'],
     ['revive', { status: 'ERROR', error: `failed to start conversation: ${SECRET}_revive` }, 'agy_session_ended'],
@@ -1964,6 +1967,9 @@ test('failed model turns log safe response metadata and exactly one final error 
           if (id === 'login') {
             assert.equal(result.error, 'CLI에 다시 로그인해 주세요.');
             assert.equal(result.authFailedBackend, 'agy');
+          } else {
+            assert.equal(result.authFailedBackend, undefined);
+            assert.notEqual(result.error, 'CLI에 다시 로그인해 주세요.');
           }
           assert.ok(stdout.slice(start).some((line) => line.startsWith(`[Bridge] Step 1 failed: ${code} (request `)));
         }
