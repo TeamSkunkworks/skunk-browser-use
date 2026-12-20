@@ -6,6 +6,7 @@ import { PAUSE_ABORT_REASON } from '../bridge/backends/agent-process.js';
 import { codexBackend } from '../bridge/backends/codex-backend.js';
 import { AgySession, shouldReanchor } from '../bridge/backends/agy-session.js';
 import { buildObservation } from '../bridge/backends/agy-client.js';
+import { saveDownload } from '../extension/agent/cdp/cdp-download.js';
 import { AgentLoop, describeRunResult, isScheduledRiskAllowed, PAGE_UNCONTROLLABLE, PAGE_UNREADABLE } from '../extension/agent/loop/agent-loop.js';
 import { formatRunResult } from '../extension/mcp/mcp-panel.js';
 import { createSecretVault } from '../extension/settings/secret-values.js';
@@ -319,6 +320,37 @@ class ReanchoringMockBridgeClient extends MockBridgeClient {
   }
 }
 
+for (const clickFailed of [false, true]) {
+  test(clickFailed ? 'a throwing download click fails the request' : 'a download click without a browser event is unconfirmed', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const link = {
+      click: t.mock.fn(() => {
+        if (clickFailed) throw new Error('click failed');
+      }),
+      remove() {},
+    };
+    const previousDocument = globalThis.document;
+    globalThis.document = { createElement: () => link, body: { appendChild() {} } };
+    t.after(() => {
+      t.mock.timers.tick(10000);
+      if (previousDocument === undefined) delete globalThis.document;
+      else globalThis.document = previousDocument;
+    });
+
+    const controller = { downloads: [] };
+    const result = await saveDownload(controller, null, { content: 'report', format: 'md', filename: 'report.md' });
+
+    assert.equal(link.click.mock.callCount(), 1);
+    if (clickFailed) {
+      assert.deepEqual(result, { ok: false, reason: 'download_failed' });
+      assert.deepEqual(controller.downloads, []);
+    } else {
+      assert.deepEqual(result, { ok: true, downloadState: 'unconfirmed', detail: 'unconfirmed report.md' });
+      assert.equal(controller.downloads[0].state, 'unconfirmed');
+    }
+  });
+}
+
 test('file-only table downloads page internally and reduce model calls and prompt bytes', async () => {
   const rows = Array.from({ length: 60 }, (_, index) => [
     `row-${String(index + 1).padStart(3, '0')}`,
@@ -353,7 +385,7 @@ test('file-only table downloads page internally and reduce model calls and promp
     };
     cdp.saveDownload = async (sourceTabId, params) => {
       cdp.savedDownloads.push({ tabId: sourceTabId, ...params });
-      return { ok: true, detail: `completed ${params.filename}` };
+      return { ok: true, downloadState: 'unconfirmed', detail: `unconfirmed ${params.filename}` };
     };
     return cdp;
   };
@@ -419,11 +451,11 @@ test('file-only table downloads page internally and reduce model calls and promp
   assert.equal(directBridge.queries.length, 2);
   assert.equal(baselineBridge.queries.length, rows.length / pageSize + 2);
   assert.ok(promptBytes(directBridge) < promptBytes(baselineBridge));
-  assert.match(directBridge.queries[1].lastResults[0].detail, /rows=60 pages=30 complete=true partial=false saved=true/);
+  assert.equal(directBridge.queries[1].lastResults[0].detail, 'rows=60 pages=30 complete=true partial=false download=unconfirmed');
   assert.doesNotMatch(JSON.stringify(directBridge.queries), /row-001|record-001/);
 });
 
-test('file-only body downloads follow read cursors without sending body text to the model', async () => {
+async function checkFileOnlyBodyDownload(downloadState) {
   const tabId = 1482;
   const body = 'first line\nsecond line\nthird line';
   const pageSize = 7;
@@ -444,7 +476,9 @@ test('file-only body downloads follow read cursors without sending body text to 
   };
   cdp.saveDownload = async (sourceTabId, params) => {
     cdp.savedDownloads.push({ tabId: sourceTabId, ...params });
-    return { ok: true, detail: `completed ${params.filename}` };
+    return downloadState === 'failed'
+      ? { ok: false, reason: 'download_failed' }
+      : { ok: true, downloadState, detail: `${downloadState} ${params.filename}` };
   };
   const bridge = new MockBridgeClient([
     {
@@ -458,19 +492,30 @@ test('file-only body downloads follow read cursors without sending body text to 
     },
     { action: 'done', message: 'Saved the page text' },
   ]);
-  const result = await new AgentLoop({ cdpController: cdp, maxReadChunks: 1 }).start({
+  const steps = [];
+  await new AgentLoop({ cdpController: cdp, maxReadChunks: 1, onStepLog: (step) => steps.push(step) }).start({
     goal: 'Save the page text as Markdown without analyzing it',
     targetTabId: tabId,
     bridgeClient: bridge,
   });
 
-  assert.equal(result.success, true);
   assert.equal(cdp.savedDownloads.length, 1, JSON.stringify(bridge.queries[1]?.lastResults?.[0]));
   assert.equal(cdp.savedDownloads[0].content, body);
   assert.equal(cdp.executedActions.filter(({ type }) => type === 'read').length, Math.ceil(body.length / pageSize));
-  assert.match(bridge.queries[1].lastResults[0].detail, /characters=33 pages=5 complete=true partial=false saved=true/);
+  const error = downloadState === 'failed' ? ' error=download_failed' : '';
+  assert.equal(bridge.queries[1].lastResults[0].detail, `characters=33 pages=5 complete=true partial=false download=${downloadState}${error}`);
+  const step = steps.find(({ action }) => action === 'save_download');
+  if (downloadState === 'unconfirmed') {
+    assert.equal(step.status, '다운로드 요청 · 완료 미확인');
+  } else {
+    assert.equal(step.badge, downloadState === 'failed' ? 'blocked' : 'auto');
+  }
   assert.doesNotMatch(JSON.stringify(bridge.queries), /first line|second line|third line/);
-});
+}
+
+for (const state of ['completed', 'unconfirmed', 'failed']) {
+  test(`file-only body downloads keep extraction separate from ${state} download status`, () => checkFileOnlyBodyDownload(state));
+}
 
 test('file-only exports reject clipped tables and document changes without exposing partial rows', async () => {
   const clippedTabId = 1483;

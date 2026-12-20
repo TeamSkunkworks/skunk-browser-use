@@ -321,16 +321,19 @@ export class AgentDownload {
           pageCount,
           complete: true,
           partial: false,
-          detail: `${metadata} saved=false error=${code}`,
+          downloadState: 'failed',
+          detail: `${metadata} download=failed error=${code}`,
         };
       }
+      const downloadState = saved.downloadState === 'completed' ? 'completed' : 'unconfirmed';
       return {
         ...saved,
         ...countFields(),
         pageCount,
         complete: true,
         partial: false,
-        detail: `${metadata} saved=true`,
+        downloadState,
+        detail: `${metadata} download=${downloadState}`,
       };
     } finally {
       if (!extractionComplete) clearSource();
