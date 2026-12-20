@@ -375,7 +375,8 @@ export class AgentActionGuard {
     if (!this.isStopped() && (decision === 'paused' || this.pauseRequested())) return { status: 'paused' };
     if (this.isStopped() || decision === 'stop') {
       const stopReason = '사용자가 실행을 중지했습니다.';
-      if (!this.isStopped()) {
+      const confirmationStopped = !this.isStopped();
+      if (confirmationStopped) {
         this.onStepLog({
           step: this.getStep(),
           url: snapshot?.url || '',
@@ -387,7 +388,7 @@ export class AgentActionGuard {
         this.onStatusChange({ status: 'stopped', text: stopReason });
         this.stop(stopReason);
       }
-      return { status: 'stop', reason: this.getStopReason() || stopReason };
+      return { status: 'stop', reason: this.getStopReason() || stopReason, confirmationStopped };
     }
     if (decision === 'skip') {
       return this.skipRiskyAction(snapshot, action, USER_SKIP);
