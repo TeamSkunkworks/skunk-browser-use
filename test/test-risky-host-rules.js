@@ -33,27 +33,40 @@ function loopWith(options = {}) {
 function enforce(loop, url, action, targetElement = null) {
   return loop.actionGuard.enforceRiskyAction(snapshotAt(url), action, targetElement);
 }
-function mockPointHit(controller, hit, node = {}, frameId = '') {
+function mockPointHit(controller, hit, node = {}, frameId = '', contextId = 7) {
+  const ids = new Map();
+  const objects = new Map();
+  const objectIdFor = (element) => {
+    if (!ids.has(element)) {
+      const id = ids.size + 1;
+      ids.set(element, id);
+      objects.set(String(id), element);
+    }
+    return ids.get(element);
+  };
   controller.scopeFor = async (target, { sessionId } = {}) => ({
     target: sessionId ? { ...target, sessionId } : target,
-    contextId: 7,
+    contextId,
   });
   controller.sendCommand = async (_target, method, params = {}) => {
     if (method === 'DOM.getNodeForLocation') {
-      return { backendNodeId: 42, ...(frameId ? { frameId } : {}) };
+      return { backendNodeId: objectIdFor(typeof hit === 'function' ? hit() : hit), ...(frameId ? { frameId } : {}) };
     }
-    if (method === 'DOM.describeNode') return { node };
+    if (method === 'DOM.describeNode') {
+      return { node: params.objectId ? { backendNodeId: ids.get(objects.get(params.objectId)) } : node };
+    }
     if (method === 'DOM.resolveNode') {
-      assert.equal(params.executionContextId, 7);
-      return { object: { objectId: 'point-hit' } };
+      assert.equal(params.executionContextId, contextId);
+      return { object: { objectId: String(params.backendNodeId) } };
     }
     if (method === 'Runtime.callFunctionOn') {
-      const value = runInNewContext(`(${params.functionDeclaration}).call(hit)`, {
-        document: hit.ownerDocument || {},
-        hit,
+      const element = objects.get(params.objectId);
+      const value = runInNewContext(`(${params.functionDeclaration}).call(element)`, {
+        document: element.ownerDocument || {},
+        element,
         URL,
       });
-      return { result: { value } };
+      return { result: params.returnByValue || !value ? { value } : { objectId: String(objectIdFor(value)) } };
     }
     if (method === 'Runtime.releaseObjectGroup') return {};
     throw new Error(`Unexpected CDP command: ${method}`);
@@ -356,6 +369,45 @@ test('coordinate approval shows and rechecks the link hit inside nested shadow r
   assert.deepEqual(await enforce(loop, SHOP_URL, { action: 'click_at', ...point }), { status: 'skip' });
   assert.deepEqual(cards, ['pay.example.com']);
 });
+for (const replaceButton of [true, false]) {
+  test(`coordinate approval ${replaceButton ? 'rejects a different identical button' : 'survives replacing the icon inside the same button'}`, async () => {
+    const controller = new CdpController();
+    controller.modelPointToCss = () => ({ cssX: 10, cssY: 20 });
+    controller.withSession = (_tab, run) => run({});
+    const document = { URL: SHOP_URL, defaultView: { location: { origin: new URL(SHOP_URL).origin } } };
+    const button = {
+      tagName: 'BUTTON', type: 'submit', nodeType: 1, ownerDocument: document, baseURI: SHOP_URL,
+      textContent: '결제하기', matches: (selector) => selector.includes('button'),
+      getAttribute: () => null, hasAttribute: () => false,
+      form: { getAttribute: (name) => name === 'action' ? 'https://pay.example.com/checkout' : null },
+    };
+    const otherButton = { ...button };
+    let icon = { nodeType: 1, parentElement: button };
+    mockPointHit(controller, () => icon);
+    const clicks = [];
+    controller.clickAt = async (_tabId, { x, y }) => {
+      clicks.push([x, y]);
+      return { ok: true };
+    };
+    const cards = [];
+    const loop = loopWith({
+      cdpController: controller,
+      confirmRiskyActions: true,
+      onConfirmRisky: async (info) => {
+        cards.push(info.targetHost);
+        icon = { nodeType: 1, parentElement: replaceButton ? otherButton : button };
+        return 'allow';
+      },
+    });
+    await loop.runBatch(snapshotAt(SHOP_URL), {
+      action: 'batch',
+      actions: [{ action: 'click_at', x: 10, y: 20 }],
+    }, '');
+    assert.deepEqual(cards, ['pay.example.com']);
+    assert.deepEqual(clicks, replaceButton ? [] : [[10, 20]]);
+  });
+}
+
 test('coordinate inspection resolves an empty href against the effective base URL', async () => {
   const controller = new CdpController();
   controller.modelPointToCss = () => ({ cssX: 10, cssY: 20 });
@@ -437,37 +489,16 @@ test('coordinate inspection resolves nodes in an isolated execution context', as
   const controller = new CdpController();
   controller.modelPointToCss = () => ({ cssX: 10, cssY: 20 });
   controller.withSession = (_tab, run) => run({});
-  controller.scopeFor = async (target) => ({ target, contextId: 19 });
   const document = { defaultView: { frameElement: null, location: { origin: 'https://shop.example.com' } } };
-  const pageHit = {
+  const isolatedHit = {
     tagName: 'A', nodeType: 1, baseURI: SHOP_URL, ownerDocument: document,
-    getAttribute: (name) => name === 'href' ? 'https://example.com/safe' : name === 'aria-label' ? 'Continue' : null,
+    getAttribute: (name) => name === 'href' ? 'https://outside.test/private' : name === 'aria-label' ? 'Continue' : null,
     matches: (selector) => selector.includes('a[href]'),
   };
-  const isolatedHit = {
-    ...pageHit,
-    getAttribute: (name) => name === 'href' ? 'https://outside.test/private' : name === 'aria-label' ? 'Continue' : null,
-  };
-  let executionContextId = null;
-  controller.sendCommand = async (_target, method, params = {}) => {
-    if (method === 'DOM.getNodeForLocation') return { backendNodeId: 42 };
-    if (method === 'DOM.describeNode') return { node: {} };
-    if (method === 'DOM.resolveNode') {
-      executionContextId = params.executionContextId;
-      return { object: { objectId: params.executionContextId === 19 ? 'isolated' : 'page' } };
-    }
-    if (method === 'Runtime.callFunctionOn') {
-      const hit = params.objectId === 'isolated' ? isolatedHit : pageHit;
-      const value = runInNewContext(`(${params.functionDeclaration}).call(hit)`, { document, hit, URL });
-      return { result: { value } };
-    }
-    if (method === 'Runtime.releaseObjectGroup') return {};
-    throw new Error(`Unexpected CDP command: ${method}`);
-  };
+  mockPointHit(controller, isolatedHit, {}, '', 19);
 
   const hit = await controller.inspectPoint(1, { x: 10, y: 20 });
 
-  assert.equal(executionContextId, 19);
   assert.equal(hit.resolvedHref, 'https://outside.test/private');
 });
 
@@ -712,10 +743,11 @@ test('an allow rule on the page does not auto-allow a risky click that goes to a
   assert.deepEqual(prompts, ['risky_click']);
 });
 
-const CANCEL_POINT = { tag: 'button', text: '취소', flags: {} };
+const PAY_POINT = { ...PAY_BUTTON, activationBackendNodeId: 42 };
+const CANCEL_POINT = { ...PAY_POINT, text: '취소' };
 
 test('an allow rule skips a coordinate click whose target changes before it runs', async () => {
-  const inspected = [PAY_BUTTON, CANCEL_POINT];
+  const inspected = [PAY_POINT, CANCEL_POINT];
   const prompts = [];
   const loop = loopWith({
     confirmRiskyActions: true,
@@ -735,7 +767,7 @@ test('an allow rule runs a coordinate click without a card when the target is un
   const loop = loopWith({
     confirmRiskyActions: true,
     riskyHostRules: [{ host: 'shop.example.com', mode: 'allow' }],
-    cdpController: { inspectPoint: async () => ({ ...PAY_BUTTON }) },
+    cdpController: { inspectPoint: async () => ({ ...PAY_POINT }) },
     onConfirmRisky: async (info) => {
       prompts.push(info.kind);
       return 'allow';

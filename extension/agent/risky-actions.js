@@ -138,7 +138,8 @@ export function isRiskyClickName(name) {
 }
 
 export function isSamePointTarget(before, after) {
-  if (!before || !after) return false;
+  if (!before?.activationBackendNodeId || before.activationBackendNodeId !== after?.activationBackendNodeId
+    || before.frameId !== after.frameId || before.sessionId !== after.sessionId) return false;
   return POINT_TARGET_FIELDS.every((field) => String(before[field] ?? '') === String(after[field] ?? ''));
 }
 

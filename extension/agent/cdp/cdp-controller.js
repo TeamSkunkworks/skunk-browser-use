@@ -2786,10 +2786,12 @@ export class CdpController extends CdpSessionManager {
           });
           const objectId = resolved?.object?.objectId;
           if (!objectId) return null;
-          const inspected = await this.sendCommand(scoped.target, 'Runtime.callFunctionOn', {
+          const labelHelpers = labelHelpersSource();
+          const activationTarget = await this.sendCommand(scoped.target, 'Runtime.callFunctionOn', {
             objectId,
+            objectGroup,
             functionDeclaration: `function() {
-              ${labelHelpersSource()}
+              ${labelHelpers}
               let hit = this;
               while (hit && hit.nodeType !== 1) hit = hit.parentNode || hit.host;
               if (!hit) return null;
@@ -2810,7 +2812,19 @@ export class CdpController extends CdpSessionManager {
                 }
                 if (!interactive && node.matches?.(${JSON.stringify(INTERACTIVE_QUERY)})) interactive = node;
               }
-              const el = activation || interactive || hit;
+              return activation || interactive || hit;
+            }`,
+          });
+          const activationObjectId = activationTarget?.result?.objectId;
+          if (activationTarget?.exceptionDetails || !activationObjectId) return null;
+          const activationNode = await this.sendCommand(scoped.target, 'DOM.describeNode', { objectId: activationObjectId });
+          const activationBackendNodeId = activationNode?.node?.backendNodeId;
+          if (!activationBackendNodeId) return null;
+          const inspected = await this.sendCommand(scoped.target, 'Runtime.callFunctionOn', {
+            objectId: activationObjectId,
+            functionDeclaration: `function() {
+              ${labelHelpers}
+              const el = this;
               const tag = String(el.tagName || '').toLowerCase();
               if (tag === 'iframe' || tag === 'frame') return null;
               const ariaLabel = asText(el.getAttribute?.('aria-label') || '');
@@ -2843,7 +2857,7 @@ export class CdpController extends CdpSessionManager {
           });
           const value = inspected?.result?.value;
           return !inspected?.exceptionDetails && value && typeof value === 'object'
-            ? { ...value, ...(frameId ? { frameId } : {}), ...(sessionId ? { sessionId } : {}) }
+            ? { ...value, activationBackendNodeId, ...(frameId ? { frameId } : {}), ...(sessionId ? { sessionId } : {}) }
             : null;
         } finally {
           await ignoreErrorAsync(() => this.sendCommand(objectGroupTarget, 'Runtime.releaseObjectGroup', { objectGroup }));
