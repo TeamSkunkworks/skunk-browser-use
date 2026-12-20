@@ -4039,17 +4039,24 @@ export class CdpController extends CdpSessionManager {
       ]);
       clearTimeout(probeTimer);
       this.assertTargetActive(target);
-      const outcome = hidden
-        ? await this.settleHiddenPage(target, { since, quietMs, started, limit })
+      const outcome = hidden || this.hasSettleChild(target)
+        ? await this.settlePolledPage(target, { since, quietMs, started, limit })
         : await this.settleVisiblePage(target, { since, quietMs, started, limit });
       if (outcome !== 'dialog') this.slowSettleTabId = outcome === 'timeout' ? tabId : null;
       return outcome;
     });
   }
 
+  hasSettleChild(target) {
+    for (const child of this.frameSessionsFor(target)?.values() || []) {
+      if (child.type === 'iframe') return true;
+    }
+    return false;
+  }
+
   async settleVisiblePage(target, { since, quietMs, started, limit }) {
     let dom = 'pending';
-    const domDone = this.evaluate(target, buildSettleScript(quietMs, limit)).then(
+    const domDone = this.evaluate(target, buildSettleScript(quietMs, Math.max(0, started + limit - Date.now())), { deadline: started + limit }).then(
       (value) => { dom = value; },
       () => { dom = 'skipped'; },
     );
@@ -4057,6 +4064,7 @@ export class CdpController extends CdpSessionManager {
     while (Date.now() - started < limit) {
       this.assertTargetActive(target);
       if (this.hasBlockingDialog()) return 'dialog';
+      if (this.hasSettleChild(target)) return this.settlePolledPage(target, { since, quietMs, started, limit });
       const now = Date.now();
       const inflight = this.blockingRequestCount({ since, now });
       if (dom !== 'pending' && networkIsQuiet({ inflight, lastEventAt: this.lastNetAt, now, quietMs })) {
@@ -4067,51 +4075,89 @@ export class CdpController extends CdpSessionManager {
     return 'timeout';
   }
 
-  async settleHiddenPage(target, { since, quietMs, started, limit }) {
+  async settlePolledPage(target, { since, quietMs, started, limit }) {
     const deadline = started + limit;
     const token = crypto.randomUUID();
     const watchOptions = { deadline };
-    let armed = false;
-    let cleanup = false;
+    const install = buildSettleWatchScript(token, deadline);
+    const reads = [buildSettleReadScript(undefined, token), buildSettleReadScript(quietMs, token)];
+    const watches = new Map();
+    const arm = async (watch) => {
+      try {
+        watch.armed = await this.evaluate(watch.target, install, watchOptions) === true;
+        watch.cleanup = watch.armed;
+      } catch (err) {
+        watch.armed = isContextLostError(err);
+        watch.cleanup ||= Boolean(err?.isCommandTimeout);
+      }
+    };
     let outcome = 'timeout';
     try {
-      try {
-        armed = await this.evaluate(target, buildSettleWatchScript(token, deadline), watchOptions) === true;
-        cleanup = armed;
-      } catch (err) {
-        cleanup = Boolean(err?.isCommandTimeout);
-      }
       while (Date.now() < deadline) {
         this.assertTargetActive(target);
         if (this.hasBlockingDialog()) {
           outcome = 'dialog';
           break;
         }
+        const children = this.frameSessionsFor(target);
+        const installing = [];
+        const add = (scope) => {
+          if (watches.has(scope.sessionId)) return;
+          const watch = { target: scope };
+          watches.set(scope.sessionId, watch);
+          installing.push(arm(watch));
+        };
+        add(target);
+        for (const child of children?.values() || []) {
+          if (child.type === 'iframe' && !watches.has(child.sessionId)) add(childTarget(target, child.sessionId));
+        }
+        if (installing.length) await Promise.all(installing);
         const now = Date.now();
         const inflight = this.blockingRequestCount({ since, now });
         const networkQuiet = networkIsQuiet({ inflight, lastEventAt: this.lastNetAt, now, quietMs });
-        const idle = armed
-          ? await this.evaluate(target, buildSettleReadScript(networkQuiet ? quietMs : undefined, token), watchOptions).catch(() => -1)
-          : -1;
+        let idle = Infinity;
+        await Promise.all(Array.from(watches.values(), async (watch) => {
+          const sessionId = watch.target.sessionId;
+          if (sessionId !== target.sessionId && !children?.has(sessionId)) {
+            watches.delete(sessionId);
+            return;
+          }
+          if (!watch.armed) return;
+          const age = await this.evaluate(watch.target, reads[Number(networkQuiet)], watchOptions)
+            .catch((err) => isContextLostError(err) ? 0 : undefined);
+          if (age >= 0) idle = Math.min(idle, age);
+          else if (age === -1) {
+            await arm(watch);
+            if (watch.armed) idle = 0;
+          }
+        }));
         const remaining = deadline - Date.now();
         if (remaining <= 0) break;
         if (this.hasBlockingDialog()) {
           outcome = 'dialog';
           break;
         }
-        const domQuiet = !(idle >= 0) || idle >= quietMs;
-        if (domQuiet && networkQuiet && networkIsQuiet({ inflight, lastEventAt: this.lastNetAt, now, quietMs })) {
+        const checkedAt = Date.now();
+        const currentInflight = this.blockingRequestCount({ since, now: checkedAt });
+        const newChild = Array.from(this.frameSessionsFor(target)?.values() || [])
+          .some((child) => child.type === 'iframe' && !watches.has(child.sessionId));
+        if (idle >= quietMs && !newChild && networkQuiet &&
+            networkIsQuiet({ inflight: currentInflight, lastEventAt: this.lastNetAt, now: checkedAt, quietMs })) {
           outcome = 'quiet';
           break;
         }
         await new Promise((resolve) => setTimeout(resolve, Math.min(remaining, hiddenSettleDelayMs(idle, quietMs))));
       }
     } finally {
-      if (cleanup) {
-        const remaining = deadline - Date.now();
-        const stopped = this.evaluate(target, buildSettleStopScript(token), { timeoutMs: Math.max(1, remaining) }).catch(logIgnored);
-        if (remaining > 0) await stopped;
+      const remaining = deadline - Date.now();
+      const stop = buildSettleStopScript(token);
+      const stopping = [];
+      for (const watch of watches.values()) {
+        if (watch.cleanup) {
+          stopping.push(this.evaluate(watch.target, stop, { timeoutMs: Math.max(1, remaining) }).catch(logIgnored));
+        }
       }
+      if (remaining > 0 && stopping.length) await Promise.all(stopping);
     }
     return outcome === 'quiet' && Date.now() >= deadline ? 'timeout' : outcome;
   }
