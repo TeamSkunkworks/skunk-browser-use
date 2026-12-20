@@ -15,6 +15,7 @@ import { modelScreenFrameFits } from '../extension/agent/media/screen-capture.js
 import { pickDefaultModel } from '../extension/shared/model-options.js';
 import { supportActionExecution } from '../extension/shared/action-execution.js';
 import { supportPreQueryFailure } from '../extension/shared/pre-query-failure.js';
+import { LIMIT_OUTCOME } from '../extension/shared/limit-outcomes.js';
 import { handleMcpRpc, incomingQueryScope, MCP_PROTOCOL_VERSIONS } from './mcp/mcp-protocol.js';
 import { MCP_GOAL_ERRORS, mcpGoalActionError, normalizeMcpAllowedHosts } from '../extension/mcp/mcp-policy.js';
 import { completeMcpResult, dispatchMcpTool, forgetMcpPanel, forwardMcpProgress, noteMcpPanel } from './mcp/mcp-hub.js';
@@ -213,6 +214,16 @@ function assertScopeNotWider(ws, runId, scope, { requireRun = false } = {}) {
     throw new Error(`Scope "${normalized}" is wider than the "${runScope}" scope of the run`);
   }
   return normalized;
+}
+
+async function closeTimedOutRun(ws, runId) {
+  if (!runId) return;
+  unmarkRunPaused(ws, runId);
+  forgetRunImages(ws, runId);
+  if (standbySessions.get(ws)?.runId === runId) await closeStandbySession(ws);
+  for (const slot of [sessions, isolatedSessions]) {
+    if (slot.get(ws)?.runId === runId) await closeSession(ws, slot, false);
+  }
 }
 
 function forgetClientRun(ws, runId) {
@@ -541,12 +552,14 @@ wss.on('connection', (ws) => {
     let queryAbortCtrl = null;
     const receivedAt = Date.now();
     if (msg.type === 'abort_query') {
-      markRunPaused(ws, msg.runId || '');
+      const timedOut = msg.reason === LIMIT_OUTCOME.TIME;
+      if (!timedOut) markRunPaused(ws, msg.runId || '');
       abortQueries(ws, {
         queryId: msg.queryId || '',
         runId: msg.runId || '',
-        reason: PAUSE_ABORT_REASON,
+        reason: timedOut ? LIMIT_OUTCOME.TIME : PAUSE_ABORT_REASON,
       });
+      if (timedOut) enqueueMessage(ws, () => closeTimedOutRun(ws, msg.runId));
       return;
     }
     if (msg.type === 'abort_local') {
@@ -566,7 +579,10 @@ wss.on('connection', (ws) => {
       abortQueries(ws);
     }
     if (msg.type === 'end_run' && msg.runId) {
-      abortQueries(ws, { runId: msg.runId });
+      abortQueries(ws, {
+        runId: msg.runId,
+        reason: msg.outcome === LIMIT_OUTCOME.TIME ? LIMIT_OUTCOME.TIME : undefined,
+      });
     }
 
     const restriction = goalRestriction(ws, msg);
@@ -720,8 +736,12 @@ wss.on('connection', (ws) => {
           },
           toConsole: false,
         });
-        await closeRunSession(ws, msg.runId);
-        forgetRunImages(ws, msg.runId);
+        if (msg.outcome === LIMIT_OUTCOME.TIME) {
+          await closeTimedOutRun(ws, msg.runId);
+        } else {
+          await closeRunSession(ws, msg.runId);
+          forgetRunImages(ws, msg.runId);
+        }
         forgetClientRun(ws, msg.runId);
         mcpGoalRuns.get(ws)?.delete(msg.runId || '');
         return;
@@ -903,7 +923,7 @@ wss.on('connection', (ws) => {
           } else if (paused) {
             error = '질의가 일시정지되었습니다.';
           } else if (aborted) {
-            error = '작업이 중지되었습니다.';
+            error = abortCtrl.signal.reason === LIMIT_OUTCOME.TIME ? '최대 실행 시간을 초과했습니다.' : '작업이 중지되었습니다.';
           } else if (authFailed) {
             error = 'CLI에 다시 로그인해 주세요.';
           } else if (err instanceof AgySessionError) {

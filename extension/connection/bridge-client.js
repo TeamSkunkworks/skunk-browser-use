@@ -351,7 +351,7 @@ export class BridgeClient {
           }
           if (signal.reason !== 'stopped' && this.ws && this.ws.readyState === WebSocket.OPEN) {
             try {
-              this.ws.send(JSON.stringify({ type: 'abort_query', queryId: id, runId: params?.runId }));
+              this.ws.send(JSON.stringify({ type: 'abort_query', queryId: id, runId: params?.runId, reason: signal.reason }));
             } catch {}
           }
           finish(reject, abortedError());
