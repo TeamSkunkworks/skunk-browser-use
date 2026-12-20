@@ -1724,6 +1724,7 @@ async function executeAgentTurn(goal, turn, options, request) {
   let maxTokens = options?.maxTokens;
 
   let loop = null;
+  let executionStarted = false;
   const notifyOnCompletion = !separateRun && !options.mcpRun && !options.batchMeta;
   let endedAt;
   let panelVisible;
@@ -1838,7 +1839,9 @@ async function executeAgentTurn(goal, turn, options, request) {
       allowedHosts: options?.allowedHosts || [],
       confirmedOrigins: options?.confirmedOrigins || resumed?.confirmedOrigins || [],
       resultSchema,
-      onExecutionStarted: options?.onExecutionStarted,
+      onExecutionStarted: options.batchMeta ? () => {
+        executionStarted = true;
+      } : options.onExecutionStarted,
     });
     if (loop.runId) {
       runsById.set(loop.runId, loop);
@@ -1848,6 +1851,7 @@ async function executeAgentTurn(goal, turn, options, request) {
       }
     }
     const result = await runPromise;
+    executionStarted = result.executionStarted;
     captureCompletion();
     const reply = redactReply(describeRunResult(result));
     turn.replayPath = reply.ok && !resumed ? result.replayPath || null : null;
@@ -1883,6 +1887,7 @@ async function executeAgentTurn(goal, turn, options, request) {
     const outcome = loop?.isStopped ? (loop.stopOutcome || 'stopped') : (err.outcome || 'error');
     renderInThreadError(err.message, turn, { outcome });
     options?.onComplete?.({ ok: false, outcome, text: secretVault.redact(err.message), metrics: null });
+    return options.batchMeta ? executionStarted : undefined;
   } finally {
     if (currentAgentLoop === loop) currentAgentLoop = null;
     if (!separateRun && options?.isolateConversation) {
@@ -1918,15 +1923,17 @@ async function executeAgentTurn(goal, turn, options, request) {
       ...(resultSchema ? { resultSchema } : {}),
       ...(turn.structured ? { structured: turn.structured } : {}),
     });
-    const { thread: savedThread, historySaveFailed } = await saveTurnToHistory(turn, {
-      goal,
-      isScheduled,
-      shortcutId: options.shortcutId,
-      turnData,
-      forceNewThread: mcp || options.forceNewThread === true,
-      batchMeta: options.batchMeta || null,
-      historyContext,
-    });
+    const { thread: savedThread, historySaveFailed } = options.batchMeta && !executionStarted
+      ? { thread: null }
+      : await saveTurnToHistory(turn, {
+        goal,
+        isScheduled,
+        shortcutId: options.shortcutId,
+        turnData,
+        forceNewThread: mcp || options.forceNewThread === true,
+        batchMeta: options.batchMeta || null,
+        historyContext,
+      });
     if (savedThread) {
       turn.historyRecord = { threadId: savedThread.id, startedAt: turnData.startedAt };
       if (turn.runMetrics && turn.runMetrics !== turnData.metrics) {
@@ -3792,7 +3799,7 @@ async function runBatchShortcut(item, rows, options = {}) {
 
     let results;
     let stopReason = null;
-    let rowStarted = false;
+    let batchViewStarted = false;
     try {
       ({ results, stopReason } = await runBatchSequentially({
         rows,
@@ -3811,7 +3818,7 @@ async function runBatchShortcut(item, rows, options = {}) {
               ...(item.resultSchema ? { resultSchema: item.resultSchema } : {}),
               forceNewThread: true,
               isolateConversation: true,
-              clearViewOnStart: !rowStarted,
+              clearViewOnStart: !batchViewStarted,
               beforeBatchRowStart: async () => {
                 if (batchState.cancelled) return false;
                 if (batchThread) {
@@ -3830,14 +3837,14 @@ async function runBatchShortcut(item, rows, options = {}) {
               onComplete: (info) => { reply = info; },
               onRefused: (reason) => { refusedReason = reason; },
               onSaved: (thread) => { savedThread = thread; },
-              onStarted: () => { rowStarted = true; },
+              onAccepted: () => { batchViewStarted = true; },
               onTargetTabResolved: (tabId) => batchTabTracker.setCurrentTabId(tabId),
             });
             if (!started) {
               return {
                 ok: false,
-                outcome: refusedReason === 'stopped' ? 'stopped' : 'error',
-                text: formatBatchRefusalReason(refusedReason, agentCliName(effectiveAgentBackend())),
+                outcome: refusedReason === 'stopped' || reply?.outcome === 'stopped' ? 'stopped' : 'error',
+                text: reply?.text || formatBatchRefusalReason(refusedReason, agentCliName(effectiveAgentBackend())),
                 threadId: null,
                 abortBatch: true,
               };
@@ -3860,7 +3867,7 @@ async function runBatchShortcut(item, rows, options = {}) {
         },
       }));
     } finally {
-      if (rowStarted) {
+      if (batchViewStarted) {
         historyThreadId = null;
         pendingBatchViewReset = true;
       }

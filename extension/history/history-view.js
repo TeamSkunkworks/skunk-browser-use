@@ -404,7 +404,7 @@ export function createHistoryView({
       const header = element(doc, 'div', 'history-batch-row-head');
       header.appendChild(element(doc, 'span', 'history-batch-index', `#${row.index}`));
       header.appendChild(element(doc, 'span', 'history-batch-input', row.input));
-      const label = ['cancelled', 'running', 'interrupted'].includes(row.status)
+      const label = ['cancelled', 'running', 'interrupted', 'not_started'].includes(row.status)
         ? t(`history.batchRow.${row.status}`) : '';
       const tone = row.outcome || (row.status === 'cancelled' ? 'stopped' : row.status);
       header.appendChild(outcomePill(doc, tone, label));
