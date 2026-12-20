@@ -8,6 +8,7 @@ import { AgentLoop } from '../extension/agent/loop/agent-loop.js';
 import { CdpController, scrubSecretText, scrubSnapshotOutput } from '../extension/agent/cdp/cdp-controller.js';
 import { buildFindScript } from '../extension/agent/page-scripts/read.js';
 import { createSecretVault, normalizeSecretValues } from '../extension/settings/secret-values.js';
+import { formatHistoryExport } from '../extension/history/history-export.js';
 import { buildTurnRecord } from '../extension/history/run-history.js';
 import { createSecretSettings, parseSecretDomains } from '../extension/settings/secret-settings.js';
 
@@ -518,6 +519,54 @@ test('Korean secret names resolve like any other name', () => {
   const vault = createSecretVault([{ name: '비밀번호', value: SECRET, domains: [] }]);
   assert.equal(vault.resolve('{{secret:비밀번호}}', 'https://anything.example.org/'), SECRET);
   assert.equal(vault.redact(SECRET), '{{secret:비밀번호}}');
+});
+
+test('history and exports mask original and displayed input values without changing unmasked history', () => {
+  const pairs = [
+    ['type', 'type [Ref 2]', 'sample  street'],
+    ['form_input', 'form_input [Ref 2]', 'sample\npostal'],
+    ['dialog', 'dialog', 'sample  answer\nline'],
+  ];
+  const steps = [];
+  const loop = new AgentLoop({ onStepLog: (entry) => steps.push(entry) });
+  for (const [action, prefix, text] of pairs) {
+    const ref = action === 'dialog' ? undefined : 2;
+    const display = text.replace(/\s+/g, ' ');
+    loop.recordSuccess({ url: LOGIN }, { action, ref, text }, `Used ${text}; displayed ${display}`);
+    assert.equal(steps.at(-1).action, `${prefix} "${display}"`);
+  }
+
+  const raw = buildTurnRecord({ steps, maskInputs: false });
+  const masked = buildTurnRecord({ steps, maskInputs: true });
+  const markdown = formatHistoryExport([{ turns: [masked] }], 'markdown');
+  const json = formatHistoryExport([{ turns: [masked] }], 'json');
+  for (const [index, [, prefix, text]] of pairs.entries()) {
+    assert.equal(raw.steps[index].action, steps[index].action);
+    assert.equal(raw.steps[index].reason, steps[index].reason);
+    assert.equal(masked.steps[index].action, `${prefix} "•••"`);
+    assert.equal(masked.steps[index].reason, 'Used •••; displayed •••');
+    assert.ok(!Object.hasOwn(raw.steps[index], 'inputValue'));
+    for (const output of [JSON.stringify(masked), json, markdown]) {
+      const display = text.replace(/\s+/g, ' ');
+      assert.ok(!output.includes(display));
+      assert.ok(!output.includes(text));
+      assert.ok(!output.includes(JSON.stringify(text).slice(1, -1)));
+    }
+  }
+});
+
+test('registered whitespace-rich inputs stay redacted with either history masking setting', () => {
+  const text = 'registered  secret\nvalue';
+  const steps = [];
+  const loop = new AgentLoop({ onStepLog: (entry) => steps.push(entry) });
+  loop.secretVault = createSecretVault([{ name: 'pw', value: text }]);
+  loop.recordSuccess({ url: LOGIN }, { action: 'type', ref: 2, text }, `Used ${text}`);
+
+  for (const maskInputs of [true, false]) {
+    const record = buildTurnRecord({ steps, maskInputs });
+    assert.equal(record.steps[0].action, 'type [Ref 2] "{{secret:pw}}"');
+    assert.equal(record.steps[0].reason, 'Used {{secret:pw}}');
+  }
 });
 
 test('persisted history retains opaque references with input masking enabled', () => {

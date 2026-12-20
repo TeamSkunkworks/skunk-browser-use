@@ -2202,10 +2202,15 @@ export class AgentLoop {
       this.retainReadResult(snapshot, action, outcome.detail);
     }
     this.recordHistory(snapshot, action, 'success', action?.reason || '', outcome?.detail, { yielded });
+    const inputValue = typeof action.text === 'string' && ['type', 'form_input', 'dialog'].includes(actionType)
+      ? this.secretVault.redact(action.text)
+      : undefined;
+    const displayText = inputValue ?? action.text;
     this.onStepLog({
       step: this.currentStep,
       url: snapshot.url,
-      action: `${actionType} ${action.ref ? `[Ref ${action.ref}]` : ''} ${action.text ? `"${action.text}"` : ''} ${action.go || ''} ${action.tool || ''} ${action.url ? action.url : ''}`.replace(/\s+/g, ' ').trim(),
+      action: `${actionType} ${action.ref ? `[Ref ${action.ref}]` : ''} ${displayText ? `"${displayText}"` : ''} ${action.go || ''} ${action.tool || ''} ${action.url ? action.url : ''}`.replace(/\s+/g, ' ').trim(),
+      ...(inputValue ? { inputValue } : {}),
       reason: modelReason || action.reason,
       badge: 'auto',
       status: (actionType === 'save_pdf' || actionType === 'save_download') && outcome?.downloadState !== 'completed'
