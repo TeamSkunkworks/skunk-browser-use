@@ -1458,6 +1458,7 @@ test('MCP observes and starts on the focused window tab without a tab switch', a
   const snapshots = [];
   const executions = [];
   const vault = createSecretVault([]);
+  const idleStatus = { running: false, runId: null, step: 0, statusText: 'idle', startedAt: null };
   const makePanel = (windowId, tabId) => {
     const windows = { getCurrent: async () => ({
       focused: focusedWindow === windowId,
@@ -1481,10 +1482,12 @@ test('MCP observes and starts on the focused window tab without a tab switch', a
         reserve: () => ({}),
         complete() {},
         release() {},
+        getStatus: () => idleStatus,
       },
       getSecretVault: () => vault,
       refreshSecretVault: async () => {},
       isExecutionBusy: () => false,
+      getCurrentAgentLoop: () => null,
       getFocusedTabId,
       handleUserSubmit: async (_goal, options) => {
         executions.push(options.mcpTargetTabId);
@@ -1529,7 +1532,24 @@ test('MCP observes and starts on the focused window tab without a tab switch', a
     focusedWindow = null;
     await first.announce();
     await second.announce();
-    assert.equal((await dispatchMcpTool('run_goal', { goal: 'read' })).ok, false);
+
+    const unfocusedShortcuts = await dispatchMcpTool('list_shortcuts', {});
+    assert.equal(unfocusedShortcuts.ok, true);
+    assert.deepEqual(unfocusedShortcuts.result.shortcuts.map(({ command }) => command), ['/read']);
+    const unfocusedHistory = await dispatchMcpTool('get_run_history', {});
+    assert.equal(unfocusedHistory.ok, true);
+    assert.deepEqual(unfocusedHistory.result.threads, []);
+    assert.deepEqual(await dispatchMcpTool('get_run_status', {}), { ok: true, result: idleStatus });
+
+    for (const [tool, args] of [
+      ['observe_current_tab', {}],
+      ['run_goal', { goal: 'read' }],
+      ['run_shortcut', { command: '/read' }],
+    ]) {
+      const result = await dispatchMcpTool(tool, args);
+      assert.equal(result.ok, false, tool);
+      assert.match(result.error, /^현재 포커스된 Chrome 창/, tool);
+    }
     assert.deepEqual(snapshots, [11, 22]);
     assert.deepEqual(executions, [22, 22]);
   } finally {
@@ -1561,6 +1581,8 @@ test('the bridge routes MCP calls to the active panel and keeps browser scope', 
   assert.equal(selectMcpPanel([hidden, { ...focusedPanel, tabId: null }]), null);
   assert.equal(selectMcpPanel([focusedPanel, { ...hidden, focused: true }]), null);
   assert.equal(selectMcpPanel([]), null);
+  assert.equal(selectMcpPanel(null), null);
+  assert.equal(selectMcpPanel({}), null);
 
   const bridge = await startBridge(0);
   const sockets = [];

@@ -25,6 +25,7 @@ let timeouts = {
 let nextId = 0;
 
 export function selectMcpPanel(entries) {
+  if (typeof entries?.[Symbol.iterator] !== 'function') return null;
   let focused = null;
   for (const entry of entries) {
     if (!entry?.ws || entry.focused !== true || !entry.tabId) continue;
@@ -32,6 +33,16 @@ export function selectMcpPanel(entries) {
     focused = entry;
   }
   return focused;
+}
+
+function selectMcpReadSocket() {
+  let fallback = null;
+  for (const { ws, focused } of panels.values()) {
+    if (ws.readyState !== 1) continue;
+    if (focused) return ws;
+    fallback ??= ws;
+  }
+  return fallback;
 }
 
 export function setMcpTimeouts(next) {
@@ -121,8 +132,13 @@ export function dispatchMcpTool(name, args, { onProgress } = {}) {
     && (!owner || (owner.runId && owner.runId !== args.runId))) {
     return Promise.resolve({ ok: true, result: { status: 'not_running' } });
   }
-  const ws = owner ? owner.panel : selectMcpPanel(panels.values())?.ws;
-  if (!ws) return Promise.resolve({ ok: false, error: panels.size ? MCP_NO_FOCUSED_PANEL_ERROR : MCP_NO_PANEL_ERROR });
+  const tabIndependentRead = name === 'list_shortcuts' || name === 'get_run_history'
+    || (name === 'get_run_status' && !owner);
+  const ws = owner?.panel ?? (tabIndependentRead ? selectMcpReadSocket() : selectMcpPanel(panels.values())?.ws);
+  if (!ws) {
+    const error = !tabIndependentRead && panels.size ? MCP_NO_FOCUSED_PANEL_ERROR : MCP_NO_PANEL_ERROR;
+    return Promise.resolve({ ok: false, error });
+  }
   nextId += 1;
   const id = `mcp_${Date.now().toString(36)}_${nextId}`;
   const timeoutMs = timeouts[name] || MCP_READ_TIMEOUT_MS;
