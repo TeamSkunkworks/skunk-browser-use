@@ -51,6 +51,7 @@ import {
   MCP_RUN_SCOPE,
   MCP_TOOL_NAMES as PANEL_TOOL_NAMES,
   missingShortcutMessage,
+  mcpRefusalText,
   resolveShortcut,
 } from '../extension/mcp/mcp-panel.js';
 import { describeRunResult } from '../extension/agent/loop/agent-loop.js';
@@ -1474,6 +1475,7 @@ test('MCP observes and starts on the focused window tab without a tab switch', a
         },
       },
       scheduler: { getShortcuts: () => [{ command: '/read', prompt: 'read' }] },
+      runHistoryStore: { list: async () => [] },
       submitGate: { tryEnter: () => true, leave() {} },
       mcpRuns: {
         reserve: () => ({}),
@@ -1506,7 +1508,15 @@ test('MCP observes and starts on the focused window tab without a tab switch', a
     assert.equal((await dispatchMcpTool('observe_current_tab', {})).result.title, 'Tab 11');
 
     focusedWindow = 2;
-    assert.equal((await dispatchMcpTool('observe_current_tab', {})).ok, false);
+    const shortcuts = await dispatchMcpTool('list_shortcuts', {});
+    assert.equal(shortcuts.ok, true);
+    assert.deepEqual(shortcuts.result.shortcuts.map(({ command }) => command), ['/read']);
+    const history = await dispatchMcpTool('get_run_history', {});
+    assert.equal(history.ok, true);
+    assert.deepEqual(history.result.threads, []);
+    const observation = await dispatchMcpTool('observe_current_tab', {});
+    assert.equal(observation.ok, false);
+    assert.equal(observation.error, mcpRefusalText('no_tab'));
     assert.equal((await dispatchMcpTool('run_goal', { goal: 'read' })).ok, false);
 
     await second.announce();

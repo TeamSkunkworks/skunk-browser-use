@@ -150,8 +150,9 @@ export function createSidepanelMcp({
         await refreshSecretVault();
         cdpController.secretVault = getSecretVault();
       }
-      const tabId = !control && !execution ? await getFocusedTabId() : null;
-      if (!control && !execution && !tabId) {
+      const observation = msg.tool === 'observe_current_tab';
+      const tabId = observation ? await getFocusedTabId() : null;
+      if (observation && !tabId) {
         bridgeClient.replyMcp({ id: msg.id, ok: false, error: mcpRefusalText('no_tab') }, socket);
         return;
       }
