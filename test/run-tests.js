@@ -9543,6 +9543,105 @@ function testFindTagsMatchForNextObservation() {
   console.log('OK find tags a control for the next observation and assigns no ref.');
 }
 
+function testVisibleInputInsideBoxlessWrappers() {
+  const styles = new WeakMap();
+  const makeStyle = (overrides = {}) => ({
+    display: 'block',
+    visibility: 'visible',
+    opacity: '1',
+    contentVisibility: 'visible',
+    ...overrides,
+  });
+  const getComputedStyle = (el) => styles.get(el) || makeStyle();
+  const makeEl = (tag, attrs = {}, extra = {}) => {
+    const el = findElement(tag, attrs, extra);
+    if (extra.style) styles.set(el, makeStyle(extra.style));
+    return el;
+  };
+  const runFind = (query, children) => {
+    const document = {
+      children,
+      querySelectorAll: (selector) => queryFindAll({ children }, selector),
+      getElementById: (id) => queryFindAll({ children }, '*').find((node) => (node.id || node.getAttribute('id')) === id) || null,
+      createTreeWalker: (root) => {
+        const nodes = collectFindTextNodes(root, []);
+        let index = 0;
+        return { nextNode: () => nodes[index++] || null };
+      },
+    };
+    return new Function('document', 'getComputedStyle', `return ${buildFindScript(query)}`)(document, getComputedStyle);
+  };
+  const runSnapshot = (items) => {
+    const doc = {
+      title: 'Form',
+      body: { textContent: '' },
+      querySelector: () => null,
+      querySelectorAll: (sel) => {
+        const query = String(sel);
+        if (query.includes('data-agy-ref') || query.includes('iframe') || query.includes('th[aria-sort]')) return [];
+        return items;
+      },
+    };
+    const win = {
+      location: { href: 'https://example.com/form', pathname: '/form', search: '' },
+      innerHeight: 800,
+      innerWidth: 1280,
+      getComputedStyle,
+    };
+    return new Function('window', 'document', `return ${getSnapshotScript()}`)(win, doc);
+  };
+
+  const contentsInput = makeEl('input', { 'aria-label': '이메일' });
+  const contentsWrapper = makeEl('div', {}, { visible: false, style: { display: 'contents' }, children: [contentsInput] });
+  const contentsContainer = makeEl('div', {}, { children: [contentsWrapper] });
+  assert.strictEqual(runSnapshot([contentsInput]).interactiveElements.length, 1);
+  assert.strictEqual(runFind('이메일', [contentsContainer]).listed, true);
+
+  const slotInput = makeEl('input', { 'aria-label': '전화번호' });
+  const slotEl = makeEl('slot', {}, { visible: false, style: { display: 'contents' } });
+  const slotHost = makeEl('div', {}, { children: [slotEl] });
+  slotInput.assignedSlot = slotEl;
+  const lightHost = makeEl('div', {}, { children: [slotInput] });
+  assert.strictEqual(runSnapshot([slotInput]).interactiveElements.length, 1);
+  assert.strictEqual(runFind('전화번호', [lightHost, slotHost]).listed, true);
+
+  const bareSlotInput = makeEl('input', { 'aria-label': '우편번호' });
+  const bareSlot = makeEl('slot', {}, { visible: false });
+  styles.set(bareSlot, { visibility: 'visible', opacity: '1' });
+  const bareSlotParent = makeEl('div', {}, { children: [bareSlot] });
+  bareSlotInput.assignedSlot = bareSlot;
+  const bareLightHost = makeEl('div', {}, { children: [bareSlotInput] });
+  assert.strictEqual(runSnapshot([bareSlotInput]).interactiveElements.length, 1);
+  assert.strictEqual(runFind('우편번호', [bareLightHost, bareSlotParent]).listed, true);
+
+  const hiddenParentInput = makeEl('input', { 'aria-label': '숨긴입력' });
+  const nestedContents = makeEl('div', {}, { visible: false, style: { display: 'contents' }, children: [hiddenParentInput] });
+  const hiddenParent = makeEl('div', {}, { visible: false, style: { opacity: '0' }, children: [nestedContents] });
+  hiddenParentInput.checkVisibility = ({ checkOpacity } = {}) => !checkOpacity;
+  assert.strictEqual(runSnapshot([hiddenParentInput]).interactiveElements.length, 0);
+  assert.strictEqual(runFind('숨긴입력', [hiddenParent]).ok, false);
+
+  const hiddenDisplayInput = makeEl('input', { 'aria-label': '미표시입력' });
+  const hiddenDisplayParent = makeEl('div', {}, { visible: false, style: { display: 'none' }, children: [hiddenDisplayInput] });
+  assert.strictEqual(runSnapshot([hiddenDisplayInput]).interactiveElements.length, 0);
+  assert.strictEqual(runFind('미표시입력', [hiddenDisplayParent]).listed, false);
+
+  const boxSlotInput = makeEl('input', { 'aria-label': '박스슬롯' });
+  const boxSlot = makeEl('slot', {}, { visible: false, style: { display: 'block', opacity: '0' } });
+  const boxSlotParent = makeEl('div', {}, { children: [boxSlot] });
+  boxSlotInput.assignedSlot = boxSlot;
+  const boxLightHost = makeEl('div', {}, { children: [boxSlotInput] });
+  boxSlotInput.checkVisibility = ({ checkOpacity } = {}) => !checkOpacity;
+  assert.strictEqual(runSnapshot([boxSlotInput]).interactiveElements.length, 0);
+  assert.strictEqual(runFind('박스슬롯', [boxLightHost, boxSlotParent]).ok, false);
+
+  const hiddenLabel = makeEl('label', { for: 'agree' }, { visible: false, style: { opacity: '0' }, innerText: '약관 동의', ownText: '약관 동의' });
+  const agreeCheckbox = makeEl('input', { type: 'checkbox', id: 'agree' }, { visible: false });
+  agreeCheckbox.labels = [hiddenLabel];
+  assert.strictEqual(runSnapshot([agreeCheckbox]).interactiveElements.length, 0);
+  assert.strictEqual(runFind('약관 동의', [hiddenLabel, agreeCheckbox]).ok, false);
+}
+
 function testFindTagsHiddenFileInput() {
   console.log('\n[TEST] find tags a hidden file input by name or associated label for the next observation...');
   const byName = findElement('input', { type: 'file', name: 'resume-file', id: 'resume-input' }, { visible: false });
@@ -26896,6 +26995,7 @@ const TEST_SUITES = [
     testFindPrefersInnerRef,
     testFindMatchesTextNodesInAnyElement,
     testFindTagsMatchForNextObservation,
+    testVisibleInputInsideBoxlessWrappers,
     testFindTagsHiddenFileInput,
     testFindPrefersExactMatch,
     testHiddenToggleWithVisibleLabel,
