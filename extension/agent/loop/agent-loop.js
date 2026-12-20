@@ -1856,6 +1856,11 @@ export class AgentLoop {
 
         try {
           const outcome = await this.executeStepAction(action, targetElement, riskyDecision, document, reportResult);
+          if (outcome?.paused) {
+            skip('paused');
+            this.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
+            continue;
+          }
           if (outcome?.approvalStale) {
             this.actionGuard.skipRiskyAction(snapshot, action, CHANGED_REVIEW_SKIP);
             continue;
@@ -1947,6 +1952,7 @@ export class AgentLoop {
       reportResult?.(error instanceof RunTimeLimitError ? 'time_limit' : this.isStopped ? 'aborted' : 'action_failed', batchIndex);
       throw error;
     }
+    if (outcome?.paused) return outcome;
     const code = outcome?.approvalStale ? 'approval_changed'
       : this.isStopped ? 'aborted'
         : outcome?.ok === false ? actionFailureCode(outcome.reason) : 'success';
@@ -1965,9 +1971,16 @@ export class AgentLoop {
     const total = subActions.length;
     const initialTabId = this.targetTabId;
     let batchCurrentUrl = snapshot?.url || '';
+    const pauseBatch = (completed) => {
+      skip?.('paused', completed);
+      if (completed === 0) return { paused: true };
+      this.recordBatchInterruption(snapshot, `Paused after ${completed}/${total} actions. Remaining actions were not run.`);
+      return { ok: false };
+    };
 
     for (let i = 0; i < total; i++) {
       if (this.isStopped) break;
+      if (this.pauseRequested) return pauseBatch(i);
       this.assertRunTimeRemaining();
 
       const sub = subActions[i];
@@ -1977,12 +1990,7 @@ export class AgentLoop {
       }
       const subSnapshot = batchCurrentUrl === (snapshot?.url || '') ? snapshot : { ...snapshot, url: batchCurrentUrl };
       const riskyDecision = await this.actionGuard.enforceRiskyAction(subSnapshot, sub, targetElement);
-      if (riskyDecision.status === 'paused') {
-        skip?.('paused', i);
-        if (i === 0) return { paused: true };
-        this.recordBatchInterruption(snapshot, `Paused after ${i}/${total} actions. Remaining actions were not run.`);
-        return { ok: false };
-      }
+      if (riskyDecision.status === 'paused' || this.pauseRequested) return pauseBatch(i);
       if (riskyDecision.status === 'needs_confirm') {
         skip?.('needs_confirm', i);
         return { aborted: true, outcome: 'needs_confirm', reason: riskyDecision.reason };
@@ -1999,14 +2007,16 @@ export class AgentLoop {
         }
         return { ok: false };
       }
-      if (document && !await this.observationDocumentMatches(document)) {
+      const documentMatches = !document || await this.observationDocumentMatches(document);
+      if (this.isStopped) return { ok: false };
+      if (this.pauseRequested) return pauseBatch(i);
+      if (!documentMatches) {
         skip?.('stale_document', i);
         this.cdpController.clearModelShot?.(initialTabId);
         if (i === 0) return { stale: true };
         this.recordBatchInterruption(snapshot, `Stopped after ${i}/${total} actions: document changed. Remaining actions were not run.`);
         return { ok: false, interrupted: true };
       }
-      if (this.isStopped) return { ok: false };
       this.assertRunTimeRemaining();
 
       let outcome;
@@ -2014,6 +2024,7 @@ export class AgentLoop {
       let failReason = '';
       try {
         outcome = await this.executeStepAction(sub, targetElement, riskyDecision, document, reportResult, i);
+        if (outcome?.paused) return pauseBatch(i);
         if (outcome?.approvalStale) {
           this.actionGuard.skipRiskyAction(snapshot, sub, CHANGED_REVIEW_SKIP);
           if (i < total - 1) this.recordBatchInterruption(snapshot, `Stopped after ${i + 1}/${total} actions: approved action changed. Remaining actions were not run.`);
@@ -2045,13 +2056,14 @@ export class AgentLoop {
       }
 
       this.recordSuccess(snapshot, sub, modelReason, outcome);
-      this.onStatusChange({ status: 'running', text: `Step ${this.currentStep} 완료` });
+      if (!this.pauseRequested) this.onStatusChange({ status: 'running', text: `Step ${this.currentStep} 완료` });
       const quietMs = i < total - 1 && isTypingAction(sub) ? BATCH_TYPING_QUIET_MS : undefined;
       await this.afterAction(snapshot, sub, { quietMs });
 
       if (this.isStopped) return { ok: false };
 
       if (i < total - 1) {
+        if (this.pauseRequested) return pauseBatch(i + 1);
         let interruption = null;
         if (this.targetTabId !== initialTabId) {
           interruption = 'new tab opened';
@@ -2061,6 +2073,7 @@ export class AgentLoop {
           let currentUrl = null;
           if (typeof chrome !== 'undefined' && chrome.tabs?.get && this.targetTabId) {
             currentUrl = await this.tabs.currentTabUrl(this.targetTabId);
+            if (this.pauseRequested) return pauseBatch(i + 1);
           }
           if (currentUrl) batchCurrentUrl = currentUrl;
           if (currentUrl && !urlsEqualIgnoreHash(snapshot?.url, currentUrl)) {
@@ -2070,6 +2083,7 @@ export class AgentLoop {
           }
         }
 
+        if (this.pauseRequested) return pauseBatch(i + 1);
         if (interruption) {
           skip?.(interruption === 'new tab opened' ? 'tab_changed' : interruption === 'dialog opened' ? 'dialog_open' : 'stale_document', i + 1);
           this.cdpController.clearModelShot?.(initialTabId);
@@ -2647,14 +2661,17 @@ export class AgentLoop {
       return { ok: false, approvalStale: true };
     }
 
+    let result;
     try {
-      const dispatch = () => this.dispatchActionSwitch(action, targetElement, actionType, tabId, frame, execution, riskyApproval, document);
-      if (this.actionGuard.usesMcpActivationPolicy(actionType)) {
-        return await this.cdpController.withMcpActivationPolicy(tabId, this.mcpAllowedHosts, dispatch);
-      }
-      return await dispatch();
+      const dispatch = () => this.pauseRequested
+        ? { paused: true }
+        : this.dispatchActionSwitch(action, targetElement, actionType, tabId, frame, execution, riskyApproval, document);
+      result = this.actionGuard.usesMcpActivationPolicy(actionType)
+        ? await this.cdpController.withMcpActivationPolicy(tabId, this.mcpAllowedHosts, dispatch)
+        : await dispatch();
+      return result;
     } finally {
-      this.downloads.invalidateAfterAction(actionType);
+      if (!result?.paused) this.downloads.invalidateAfterAction(actionType);
     }
   }
 
