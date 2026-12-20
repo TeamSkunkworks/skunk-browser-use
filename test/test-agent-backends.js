@@ -10,7 +10,8 @@ import { AgySession } from '../bridge/backends/agy-session.js';
 import { flushDevLog, resetDevLog } from '../bridge/core/dev-log.js';
 import { findAgentCli, PAUSE_ABORT_REASON, runAgentProcess } from '../bridge/backends/agent-process.js';
 import { validateStructuredAnswer } from '../extension/shared/result-schema.js';
-import { buildQueryActionPayload } from '../extension/connection/bridge-client.js';
+import { BridgeClient, buildQueryActionPayload } from '../extension/connection/bridge-client.js';
+import { LIMIT_OUTCOME } from '../extension/shared/limit-outcomes.js';
 import { acquireWindowsPsLock, isolateTempDir, wsAuth } from './test-helpers.js';
 
 let releaseWindowsPsLock = () => {};
@@ -536,7 +537,7 @@ test('the bridge pins the active CLI and keeps a paused session only if it can r
     assert.match((await reply(ws, { ...query, id: 'q2', backend: 'codex' })).error, /active run/);
     const paused = reply(ws, { ...query, id: 'pause', step: 2, snapshotText: 'Pause this observation' });
     await pauseStarted.claude.promise;
-    ws.send(JSON.stringify({ type: 'abort_query', queryId: 'pause', runId: query.runId }));
+    ws.send(JSON.stringify({ type: 'abort_query', queryId: 'pause', runId: query.runId, reason: 'paused' }));
     assert.equal((await paused).paused, true);
     const delayed = await reply(ws, { ...query, id: 'resume-too-soon', step: 2, snapshotText: 'Wait for the previous process' });
     assert.equal(delayed.success, false);
@@ -583,6 +584,57 @@ test('the bridge pins the active CLI and keeps a paused session only if it can r
       if (env[key] === undefined) delete process.env[key];
       else process.env[key] = env[key];
     }
+  }
+});
+
+test('execution timeout aborts the active query and closes conversation sessions', { timeout: 5000 }, async () => {
+  isolateTempDir();
+  const bridge = await startBridge(0);
+  const client = new BridgeClient({ port: bridge.port, token: bridge.token });
+  const started = Promise.withResolvers();
+  const abortedResult = Promise.withResolvers();
+  const closed = [];
+  setSessionFactory((msg) => new CliSession(msg, {
+    createTransport: () => ({
+      async request(prompt, { signal }) {
+        if (prompt.includes('Wait until the run times out')) {
+          await new Promise((_, reject) => {
+            signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+            started.resolve();
+          });
+        }
+        return { text: '{"action":"snapshot"}' };
+      },
+      async close() { closed.push(msg.runId); },
+    }),
+  }, {}));
+  try {
+    await client.connect();
+    const query = { ...page, runId: 'active-timeout', conversationId: 'timeout-thread', backend: 'claude', goal: 'Open page' };
+    assert.equal((await client.queryAction(query)).success, true);
+    const controller = new AbortController();
+    const pending = client.queryAction({ ...query, step: 2, snapshotText: 'Wait until the run times out' }, {
+      signal: controller.signal,
+      onAbortedResult: abortedResult.resolve,
+    });
+    await started.promise;
+    controller.abort(LIMIT_OUTCOME.TIME);
+    await assert.rejects(pending, { name: 'AbortError', reason: LIMIT_OUTCOME.TIME });
+    const result = await abortedResult.promise;
+    assert.equal(result.aborted, true);
+    assert.equal(result.paused, false);
+    assert.equal(result.error, '최대 실행 시간을 초과했습니다.');
+    assert.deepEqual(closed, ['active-timeout']);
+
+    assert.equal((await client.queryAction({ ...query, runId: 'idle-timeout' })).success, true);
+    client.endRun('idle-timeout', { outcome: LIMIT_OUTCOME.TIME });
+    assert.equal((await client.queryAction({ ...query, runId: 'next-run' })).success, true);
+    assert.deepEqual(closed, ['active-timeout', 'idle-timeout']);
+  } finally {
+    client.ws?.close();
+    await closeAllSessions();
+    await new Promise((resolve) => bridge.server.close(resolve));
+    resetSessionFactory();
   }
 });
 
