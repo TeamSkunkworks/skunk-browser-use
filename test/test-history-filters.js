@@ -1221,3 +1221,79 @@ test('JSON export normalizes a nested batch beneath an unchanged parent row', ()
   });
   assert.equal(nestedBatch.rows[0].thread.turns[0].outcome, 'paused_stall');
 });
+
+test('history view renders already-paused outcomes and falls back to error tone for unknown outcomes', async () => {
+  const now = Date.now();
+  const batchThread = {
+    id: 'batch_outcome_fallback',
+    goal: '/check 일괄 실행 (2건)',
+    scheduled: false,
+    createdAt: now - 1000,
+    updatedAt: now,
+    turns: [],
+    batch: {
+      command: '/check',
+      totalRows: 2,
+      outcome: 'paused',
+      rows: [
+        {
+          index: 1,
+          input: 'already-paused',
+          status: 'error',
+          outcome: 'paused',
+          result: 'limit reached',
+          stepCount: 1,
+          threadId: null,
+        },
+        {
+          index: 2,
+          input: 'unknown-outcome',
+          status: 'error',
+          outcome: 'unexpected_status',
+          result: 'unknown',
+          stepCount: 1,
+          threadId: null,
+        },
+      ],
+    },
+  };
+  const seed = {
+    [HISTORY_INDEX_VERSION_KEY]: HISTORY_INDEX_VERSION,
+    [HISTORY_INDEX_KEY]: [summarizeThread(batchThread)],
+    [threadStorageKey(batchThread.id)]: batchThread,
+  };
+
+  setLocale('ko');
+  await withStorage(async (store) => {
+    const harness = createHistoryViewHarness(store);
+    try {
+      await harness.view.open();
+      const openBatch = harness.list.querySelectorAll('.history-open')
+        .find((btn) => btn.dataset.threadId === batchThread.id);
+      assert.ok(openBatch);
+      await openBatch.onclick();
+      const batchRows = harness.detailView.querySelectorAll('.history-batch-row');
+      assert.equal(batchRows.length, 2);
+
+      const pausedPill = batchRows[0].querySelector('.history-outcome');
+      assert.ok(pausedPill);
+      assert.equal(pausedPill.textContent, t('outcome.paused'));
+      assert.equal(pausedPill.dataset.tone, 'paused');
+
+      const unknownPill = batchRows[1].querySelector('.history-outcome');
+      assert.ok(unknownPill);
+      assert.equal(unknownPill.textContent, t('outcome.error'));
+      assert.equal(unknownPill.dataset.tone, 'error');
+    } finally {
+      harness.view.close();
+    }
+  }, seed);
+});
+
+test('formatHistoryExport treats non-array threads input as an empty export', () => {
+  setLocale('ko');
+  for (const input of [null, undefined]) {
+    assert.deepEqual(JSON.parse(formatHistoryExport(input, 'json')), { version: 1, threads: [] });
+    assert.equal(formatHistoryExport(input, 'markdown'), `# ${t('history.markdown.title')}\n`);
+  }
+});
