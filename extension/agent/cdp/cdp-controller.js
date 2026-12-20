@@ -3073,9 +3073,9 @@ export class CdpController extends CdpSessionManager {
     try {
       const { target, contextId } = scoped;
       const result = await this.evaluate(target, this.guardDocumentExpression(buildInputFocusCheckScript(ref), verified), { contextId });
-      if (!result.checkFrameFocus) return result;
-
       const changed = { ok: false, reason: 'input_focus_changed' };
+      if (!result?.checkFrameFocus) return result ?? changed;
+
       const focused = await this.focusedElementScope({ tabId: target.tabId });
       if (!focused) return changed;
       const objectGroup = focused.objectGroup;
@@ -3087,8 +3087,21 @@ export class CdpController extends CdpSessionManager {
           objectGroup,
           returnByValue: false,
         });
-        if (requested?.exceptionDetails || requested?.result?.subtype !== 'node' || !requested.result.objectId) return changed;
-        const { node } = await this.sendCommand(target, 'DOM.describeNode', { objectId: requested.result.objectId });
+        const remote = requested?.result;
+        if (requested?.exceptionDetails || !remote?.objectId) return changed;
+        if (remote.subtype !== 'node') {
+          if (verified?.url && remote.type === 'object' && !remote.subtype) {
+            const properties = await this.sendCommand(target, 'Runtime.getProperties', {
+              objectId: remote.objectId,
+              ownProperties: true,
+            });
+            const ok = properties?.result?.find(({ name }) => name === 'ok')?.value?.value;
+            const reason = properties?.result?.find(({ name }) => name === 'reason')?.value?.value;
+            if (ok === false && typeof reason === 'string') return { ok, reason };
+          }
+          return changed;
+        }
+        const { node } = await this.sendCommand(target, 'DOM.describeNode', { objectId: remote.objectId });
         return node?.backendNodeId === focused.node.backendNodeId ? { ok: true } : changed;
       } finally {
         await ignoreErrorAsync(() => this.sendCommand(focused.target, 'Runtime.releaseObjectGroup', { objectGroup }));
@@ -3917,7 +3930,7 @@ export class CdpController extends CdpSessionManager {
       let deleted = false;
       if (focused?.previousValue && !focused.directValue) {
         const ready = await this.verifyScopedInputFocus(scoped, verified, ref);
-        if (!ready.ok) return ready;
+        if (!ready?.ok) return ready;
         await dispatchKeyPress((params) => this.sendCommand(scoped.target, 'Input.dispatchKeyEvent', params), 'Backspace');
         const settled = await ignoreErrorAsync(() => this.evaluate(scoped.target, buildSettledReadValueScript(ref), { contextId: scoped.contextId }), null);
         deleted = settled === '';
@@ -3943,11 +3956,11 @@ export class CdpController extends CdpSessionManager {
       } else {
         if (append === true && !focused?.richText) {
           const ready = await this.verifyScopedInputFocus(scoped, verified, ref);
-          if (!ready.ok) return ready;
+          if (!ready?.ok) return ready;
           await dispatchKeyPress((params) => this.sendCommand(scoped.target, 'Input.dispatchKeyEvent', params), 'End');
         }
         const ready = await this.verifyScopedInputFocus(scoped, verified, ref);
-        if (!ready.ok) return ready;
+        if (!ready?.ok) return ready;
         await this.sendCommand(scoped.target, 'Input.insertText', { text });
         if (secretMarker) {
           const normalizedExpectedText = normalizeInputTextForTag(focused?.tagName, expectedText);
