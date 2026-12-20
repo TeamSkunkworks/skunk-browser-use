@@ -536,18 +536,41 @@ async function recoverScheduledWatchState() {
   for (const tab of markerTabs) {
     if (Number.isInteger(tab.id) && tab.url?.startsWith(`${markerUrl}?token=`)) tabIds.add(tab.id);
   }
-  await Promise.all([...tabIds].map((tabId) => chrome.tabs.remove(tabId).catch(() => {})));
-  if (session?.remove) await session.remove([WATCH_TAB_IDS_KEY, WATCH_CHECK_STATE_KEY]);
-  else if (session?.set) {
-    await session.set({ [WATCH_TAB_IDS_KEY]: [], [WATCH_CHECK_STATE_KEY]: {} });
-  }
+  const results = await Promise.all([...tabIds].map(async (tabId) => {
+    try {
+      if (!(await chrome.tabs.get(tabId))) return null;
+    } catch {
+      return null;
+    }
+    try {
+      await chrome.tabs.remove(tabId);
+      return null;
+    } catch {
+      return chrome.tabs.get(tabId).then((tab) => (tab ? tabId : null), () => null);
+    }
+  }));
+  const remainingTabIds = results.filter((tabId) => tabId !== null);
+  await queueScheduledWatchStorageWork(async () => {
+    if (remainingTabIds.length) {
+      if (session?.set) await session.set({ [WATCH_TAB_IDS_KEY]: remainingTabIds });
+      if (session?.remove) await session.remove(WATCH_CHECK_STATE_KEY);
+      else if (session?.set) await session.set({ [WATCH_CHECK_STATE_KEY]: {} });
+    } else if (session?.remove) {
+      await session.remove([WATCH_TAB_IDS_KEY, WATCH_CHECK_STATE_KEY]);
+    } else if (session?.set) {
+      await session.set({ [WATCH_TAB_IDS_KEY]: [], [WATCH_CHECK_STATE_KEY]: {} });
+    }
+  });
+  return remainingTabIds;
 }
 
 let scheduledWatchRecovery;
 
 function ensureScheduledWatchRecovery() {
   if (!scheduledWatchRecovery) {
-    scheduledWatchRecovery = recoverScheduledWatchState().catch((error) => {
+    scheduledWatchRecovery = recoverScheduledWatchState().then((remainingTabIds) => {
+      if (remainingTabIds.length) scheduledWatchRecovery = undefined;
+    }).catch((error) => {
       scheduledWatchRecovery = undefined;
       throw error;
     });
