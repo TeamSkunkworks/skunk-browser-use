@@ -3862,7 +3862,7 @@ async function runBatchShortcut(item, rows, options = {}) {
             const hasTokens = Boolean(tokenTotals?.tokenReports) && Number.isFinite(tokenTotals.totalTokens);
             return {
               ok: Boolean(reply?.ok),
-              outcome: reply?.ok ? 'done' : (reply?.outcome || 'error'),
+              outcome: reply?.ok ? 'done' : (savedTurn?.outcome || (LIMIT_OUTCOMES.has(reply?.outcome) ? 'paused' : (reply?.outcome || 'error'))),
               text: reply?.text || '',
               stepCount: savedTurn?.stepCount || 0,
               totalTokens: hasTokens ? tokenTotals.totalTokens : 0,

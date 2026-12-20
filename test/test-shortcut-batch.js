@@ -1148,3 +1148,35 @@ for (const outcome of ['done', 'error', 'stopped']) {
     }
   });
 }
+
+test('runBatchSequentially continues after a limit-reached paused row and preserves paused outcome', async () => {
+  const ran = [];
+  const { results, cancelled } = await runBatchSequentially({
+    rows: [
+      { index: 1, input: 'a', prompt: 'run a' },
+      { index: 2, input: 'b', prompt: 'run b' },
+      { index: 3, input: 'c', prompt: 'run c' },
+    ],
+    runRow: async (row) => {
+      ran.push(row.input);
+      if (row.input === 'b') {
+        return { ok: false, outcome: 'paused', text: 'token limit reached', threadId: 't2' };
+      }
+      return { ok: true, outcome: 'done', text: `ok ${row.input}`, threadId: `t${row.index}` };
+    },
+  });
+
+  assert.equal(cancelled, false);
+  assert.deepEqual(ran, ['a', 'b', 'c']);
+  assert.deepEqual(results.map((r) => r.status), ['done', 'error', 'done']);
+  assert.deepEqual(results.map((r) => r.outcome), ['done', 'paused', 'done']);
+  assert.equal(summarizeBatchOutcome(results), 'error');
+});
+
+test('sidepanel batch row result prefers savedTurn outcome and normalizes LIMIT_OUTCOMES to paused', () => {
+  const source = readFileSync(new URL('../extension/sidepanel.js', import.meta.url), 'utf8');
+  assert.match(
+    source,
+    /outcome:\s*reply\?\.ok\s*\?\s*'done'\s*:\s*\(savedTurn\?\.outcome\s*\|\|\s*\(LIMIT_OUTCOMES\.has\(reply\?\.outcome\)\s*\?\s*'paused'\s*:\s*\(reply\?\.outcome\s*\|\|\s*'error'\)\)\)/,
+  );
+});

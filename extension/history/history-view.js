@@ -8,6 +8,9 @@ import { HISTORY_INDEX_KEY, OUTCOME_LABELS, formatDateTime, outcomeLabel, search
 import { focusFirstAvailable, syncBackgroundInert, trapTabFocus } from '../ui/drawer-focus.js';
 import { formatHistoryExport } from './history-export.js';
 import { buildReplayScript, normalizeReplayPath, replayScriptStoppedStep } from '../agent/replay.js';
+import { LIMIT_OUTCOME } from '../shared/limit-outcomes.js';
+
+const LIMIT_OUTCOMES = new Set(Object.values(LIMIT_OUTCOME));
 
 const SEARCH_DEBOUNCE_MS = 150;
 const DAY_MS = 86_400_000;
@@ -30,10 +33,15 @@ function iconButton(doc, name, label, onClick) {
   return button;
 }
 
+function normalizeOutcome(outcome) {
+  return LIMIT_OUTCOMES.has(outcome) ? 'paused' : outcome;
+}
+
 function outcomePill(doc, outcome, label) {
   if (outcome === 'running') return element(doc, 'span', 'history-outcome', t('history.batchRow.running'));
-  const pill = element(doc, 'span', 'history-outcome', label || outcomeLabel(outcome));
-  pill.dataset.tone = outcome in OUTCOME_LABELS ? outcome : 'error';
+  const normalized = normalizeOutcome(outcome);
+  const pill = element(doc, 'span', 'history-outcome', label || outcomeLabel(normalized));
+  pill.dataset.tone = normalized in OUTCOME_LABELS ? normalized : 'error';
   return pill;
 }
 
@@ -404,7 +412,7 @@ export function createHistoryView({
       header.appendChild(element(doc, 'span', 'history-batch-input', row.input));
       const label = ['cancelled', 'running', 'interrupted'].includes(row.status)
         ? t(`history.batchRow.${row.status}`) : '';
-      const tone = row.outcome || (row.status === 'cancelled' ? 'stopped' : row.status);
+      const tone = normalizeOutcome(row.outcome) || (row.status === 'cancelled' ? 'stopped' : row.status);
       header.appendChild(outcomePill(doc, tone, label));
       item.appendChild(header);
       if (row.result) {
