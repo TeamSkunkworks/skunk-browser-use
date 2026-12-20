@@ -563,10 +563,11 @@ test('the bridge pins the active CLI and keeps a paused session only if it can r
 
     const expired = await reply(ws, { ...query, id: 'expired', runId: 'r5', snapshotText: 'Expired credential' });
     assert.equal(expired.success, false);
+    assert.equal(expired.error, 'CLI에 다시 로그인해 주세요.');
     assert.equal(expired.authFailedBackend, 'claude');
     const modelFailure = await reply(ws, { ...query, id: 'model-failed', runId: 'r6', backend: 'codex', snapshotText: 'Model unavailable' });
     assert.equal(modelFailure.success, false);
-    assert.match(modelFailure.error, /Model unavailable/);
+    assert.equal(modelFailure.error, 'CLI 요청에 실패했습니다.');
     assert.equal(modelFailure.authFailedBackend, undefined);
     const agyExpired = await reply(ws, { ...query, id: 'agy-expired', runId: 'r7', backend: 'agy', snapshotText: 'Expired Agy login' });
     assert.equal(agyExpired.success, false);
