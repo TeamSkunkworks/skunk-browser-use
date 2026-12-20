@@ -267,6 +267,7 @@ export class CdpSessionManager {
     this._manualPendingDialog = null;
     this.pendingDialogTarget = null;
     this.popupTabs = new Set();
+    this.attachedPopupTabs = new Set();
     this.popupTabUrls = new Map();
     this.consoleLogs = [];
     this.frameExecutionContexts = new Set();
@@ -556,6 +557,12 @@ export class CdpSessionManager {
     const isMainTab = source.tabId === tabId;
     const isPopupTab = !isMainTab && Boolean(this.popupTabs?.has(source.tabId));
     if (!isMainTab && !isPopupTab) return;
+    if (method === 'Page.downloadWillBegin' || method === 'Page.downloadProgress') {
+      if (isMainTab || this.attachedPopupTabs.has(source.tabId)) {
+        recordDownloadEvent(this.downloads, method, params);
+      }
+      return;
+    }
     if ((isMainTab || isPopupTab) && method === 'Fetch.requestPaused' && session.mcpNavigation) {
       const policy = session.mcpNavigation;
       const allowed = params.resourceType === 'Document' && mcpGoalHostAllowed(params.request?.url, policy.hosts);
@@ -797,10 +804,6 @@ export class CdpSessionManager {
       this.noteRequestDone(requestKey);
       return;
     }
-    if (method === 'Page.downloadWillBegin' || method === 'Page.downloadProgress') {
-      recordDownloadEvent(this.downloads, method, params);
-      return;
-    }
     if (method === 'Target.attachedToTarget') {
       const info = params?.targetInfo || {};
       const sessionId = params?.sessionId;
@@ -922,6 +925,7 @@ export class CdpSessionManager {
       }
     }
     if (!this.popupTabs?.delete(popupTabId)) return;
+    this.attachedPopupTabs.delete(popupTabId);
     this.popupTabUrls?.delete(popupTabId);
     this.clearPendingDialog({ tabId: popupTabId });
   }
@@ -967,6 +971,7 @@ export class CdpSessionManager {
       if (attachedByUs) await ignoreErrorAsync(() => chrome.debugger.detach(target));
       return;
     }
+    this.attachedPopupTabs.add(popupTabId);
     if (session.mcpNavigation) {
       const initialUrl = this.popupTabUrls?.get(popupTabId) || '';
       if (initialUrl && initialUrl !== 'about:blank' && !mcpGoalHostAllowed(initialUrl, session.mcpNavigation.hosts)) {
