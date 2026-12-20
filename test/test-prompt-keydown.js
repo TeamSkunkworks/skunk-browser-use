@@ -368,6 +368,33 @@ test('new chat cancels a submit waiting for onStarted before executing it', asyn
   assert.deepEqual(queries, []);
 });
 
+for (const [name, cancel, expectedRefusals] of [
+  ['batch row storage failure returns false without reporting a stop', false, []],
+  ['stopping during batch row preparation returns false and reports a stop', true, ['stopped']],
+]) {
+  test(name, async (t) => {
+    const { fixture, queries, messages } = submitFixture();
+    fixture.activeBatch = { cancelled: false };
+    const refusals = [];
+    const beforeBatchRowStart = t.mock.fn(async () => {
+      if (cancel) fixture.stopCurrentExecution();
+      return false;
+    });
+
+    const started = await fixture.handleUserSubmit('batch row goal', {
+      batchMeta: { rowIndex: 1, totalRows: 1 },
+      beforeBatchRowStart,
+      onRefused: (reason) => refusals.push(reason),
+    });
+
+    assert.equal(beforeBatchRowStart.mock.callCount(), 1);
+    assert.equal(started, false);
+    assert.deepEqual(refusals, expectedRefusals);
+    assert.deepEqual(messages, []);
+    assert.deepEqual(queries, []);
+  });
+}
+
 test('delayed submit keeps the original goal, attachment, tab and conversation without consuming the next draft', async () => {
   const { fixture, queries } = submitFixture();
   const tab = Promise.withResolvers();
