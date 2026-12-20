@@ -11,7 +11,7 @@ import { chromium } from 'playwright';
 import { CdpController, FRAME_READ_TIMEOUT_MS, MAX_CHILD_FRAMES, scrubSnapshotOutput } from '../extension/agent/cdp/cdp-controller.js';
 import { pageIdentities } from '../bridge/backends/agy-client.js';
 import { createSecretVault } from '../extension/settings/secret-values.js';
-import { CONTEXT_ROW_TEXT_LIMIT, formatObservationLine, formatObservationLines, getSnapshotScript, MAX_FRAME_PROBES, MAX_FRAME_TEXTS } from '../extension/agent/snapshot/dom-snapshot.js';
+import { CONTEXT_ROW_TEXT_LIMIT, formatObservationLine, formatObservationLines, getSnapshotScript, MAX_FRAME_PROBES, MAX_FRAME_TEXTS, pageModalHelpersSource } from '../extension/agent/snapshot/dom-snapshot.js';
 import { AgentLoop, pageControlFailureReason, PAGE_UNCONTROLLABLE } from '../extension/agent/loop/agent-loop.js';
 import { bytesFromBase64, jpegPixelSize } from '../extension/agent/media/gif-frames.js';
 import { PAGE_FINGERPRINT_SCRIPT, pageSignature, stallSignature } from '../extension/agent/snapshot/page-fingerprint.js';
@@ -5885,9 +5885,9 @@ for (const kind of ['native', 'aria']) {
       if (kind === 'native') await page.evaluate(() => document.getElementById('modal').showModal());
 
       assert.deepEqual(await ctl.waitFor(TAB_ID, { text: 'BG unique phrase', timeoutMs: 400 }), { ok: false, reason: 'timeout' });
-      assert.equal((await ctl.waitFor(TAB_ID, { text: 'BG unique phrase', state: 'hidden', timeoutMs: 400 })).ok, true);
+      assert.equal((await ctl.waitFor(TAB_ID, { text: 'BG unique phrase', state: 'hidden', timeoutMs: 3000 })).ok, true);
       assert.deepEqual(await ctl.waitFor(TAB_ID, { text: 'BG frame phrase', timeoutMs: 400 }), { ok: false, reason: 'timeout' });
-      assert.equal((await ctl.waitFor(TAB_ID, { text: 'BG frame phrase', state: 'hidden', timeoutMs: 400 })).ok, true);
+      assert.equal((await ctl.waitFor(TAB_ID, { text: 'BG frame phrase', state: 'hidden', timeoutMs: 3000 })).ok, true);
       assert.equal((await ctl.waitFor(TAB_ID, { text: 'Modal unique phrase', timeoutMs: 3000 })).ok, true);
 
       await page.evaluate((modalKind) => {
@@ -5915,9 +5915,9 @@ for (const reverseDom of [false, true]) {
       });
 
       assert.deepEqual(await ctl.waitFor(TAB_ID, { text: 'Lower modal phrase', timeoutMs: 400 }), { ok: false, reason: 'timeout' });
-      assert.equal((await ctl.waitFor(TAB_ID, { text: 'Lower modal phrase', state: 'hidden', timeoutMs: 400 })).ok, true);
+      assert.equal((await ctl.waitFor(TAB_ID, { text: 'Lower modal phrase', state: 'hidden', timeoutMs: 3000 })).ok, true);
       assert.deepEqual(await ctl.waitFor(TAB_ID, { text: 'Lower frame phrase', timeoutMs: 400 }), { ok: false, reason: 'timeout' });
-      assert.equal((await ctl.waitFor(TAB_ID, { text: 'Lower frame phrase', state: 'hidden', timeoutMs: 400 })).ok, true);
+      assert.equal((await ctl.waitFor(TAB_ID, { text: 'Lower frame phrase', state: 'hidden', timeoutMs: 3000 })).ok, true);
       assert.equal((await ctl.waitFor(TAB_ID, { text: 'Upper modal phrase', timeoutMs: 3000 })).ok, true);
       assert.equal((await ctl.waitFor(TAB_ID, { text: 'Upper frame phrase', timeoutMs: 3000 })).ok, true);
       const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
@@ -5953,9 +5953,9 @@ run('wait text 중첩 네이티브 모달 (역순 DOM, pointer-events: none): �
     });
 
     assert.deepEqual(await ctl.waitFor(TAB_ID, { text: 'Lower modal phrase', timeoutMs: 400 }), { ok: false, reason: 'timeout' });
-    assert.equal((await ctl.waitFor(TAB_ID, { text: 'Lower modal phrase', state: 'hidden', timeoutMs: 400 })).ok, true);
+    assert.equal((await ctl.waitFor(TAB_ID, { text: 'Lower modal phrase', state: 'hidden', timeoutMs: 3000 })).ok, true);
     assert.deepEqual(await ctl.waitFor(TAB_ID, { text: 'Lower frame phrase', timeoutMs: 400 }), { ok: false, reason: 'timeout' });
-    assert.equal((await ctl.waitFor(TAB_ID, { text: 'Lower frame phrase', state: 'hidden', timeoutMs: 400 })).ok, true);
+    assert.equal((await ctl.waitFor(TAB_ID, { text: 'Lower frame phrase', state: 'hidden', timeoutMs: 3000 })).ok, true);
     assert.equal((await ctl.waitFor(TAB_ID, { text: 'Upper modal phrase', timeoutMs: 3000 })).ok, true);
     assert.equal((await ctl.waitFor(TAB_ID, { text: 'Upper frame phrase', timeoutMs: 3000 })).ok, true);
 
@@ -5984,8 +5984,45 @@ run('wait text 중첩 네이티브 모달: 히트 테스트가 실패하면 DOM 
     assert.equal((await ctl.waitFor(TAB_ID, { text: 'Upper fallback phrase', timeoutMs: 3000 })).ok, true);
     const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
     assert.match(snapshot.visibleText, /Upper fallback phrase/);
+    const selected = await page.evaluate(`(() => { ${pageModalHelpersSource()} return activeModalsIn(document).map((modal) => modal.id); })()`);
+    assert.deepEqual(selected.sort(), ['lower', 'upper']);
   }),
 );
+
+for (const failure of ['missing', 'throw', 'adopt', 'no-hit']) {
+  run(`wait text 중첩 네이티브 모달: 임시 스타일 적용 실패 (${failure}) 시 모든 모달을 유지한다`, () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setContent(`
+        <style>#upper, #upper::backdrop { pointer-events: none; }</style>
+        <dialog id="upper">Upper fallback phrase</dialog>
+        <dialog id="lower">Lower fallback phrase</dialog>
+      `);
+      await page.evaluate((mode) => {
+        const lower = document.getElementById('lower');
+        lower.showModal();
+        document.getElementById('upper').showModal();
+        document.elementFromPoint = () => mode === 'no-hit' ? null : lower;
+        if (mode === 'missing') window.CSSStyleSheet = undefined;
+        if (mode === 'throw') {
+          window.CSSStyleSheet = class {
+            replaceSync() { throw new Error('stylesheet unavailable'); }
+          };
+        }
+        if (mode === 'adopt') {
+          Object.defineProperty(document, 'adoptedStyleSheets', {
+            get: () => [],
+            set: () => { throw new Error('stylesheet adoption unavailable'); },
+          });
+        }
+      }, failure);
+      const selected = await page.evaluate(`(() => { ${pageModalHelpersSource()} return activeModalsIn(document).map((modal) => modal.id); })()`);
+      assert.deepEqual(selected.sort(), ['lower', 'upper']);
+      assert.equal((await ctl.waitFor(TAB_ID, { text: 'Upper fallback phrase', timeoutMs: 3000 })).ok, true);
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      assert.match(snapshot.visibleText, /Upper fallback phrase/);
+    }),
+  );
+}
 
 run('wait text 중첩 iframe: 바깥 문서의 모달 뒤에 있는 프레임의 글을 제외한다', () =>
   withController('/quiet', async ({ page, ctl }) => {

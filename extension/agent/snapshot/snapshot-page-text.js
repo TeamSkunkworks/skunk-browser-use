@@ -169,7 +169,7 @@ function selectActiveModalNodes(doc, modals, styleOf = styleFor(doc)) {
             if (root) roots.add(root);
           }
           for (const root of roots) {
-            if (!root.adoptedStyleSheets || typeof root.adoptedStyleSheets.length !== 'number') continue;
+            if (!root.adoptedStyleSheets || typeof root.adoptedStyleSheets.length !== 'number') return nativeModals;
             const prev = Array.from(root.adoptedStyleSheets);
             saved.push([root, prev]);
             root.adoptedStyleSheets = [...prev, sheet];
@@ -182,6 +182,7 @@ function selectActiveModalNodes(doc, modals, styleOf = styleFor(doc)) {
           }
         }
       }
+      return nativeModals;
     }
     const hitModal = probeTopModal();
     if (hitModal) return [hitModal];
