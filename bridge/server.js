@@ -2,7 +2,7 @@ import http from 'http';
 import crypto from 'crypto';
 import { WebSocketServer, WebSocket } from 'ws';
 import { isAgyLoginFailure } from './backends/agy-client.js';
-import { cleanupStaleDirs, modelTurnCount, shouldReanchor, REANCHOR_TURN_LIMIT } from './backends/agy-session.js';
+import { AgySessionError, cleanupStaleDirs, modelTurnCount, shouldReanchor, REANCHOR_TURN_LIMIT } from './backends/agy-session.js';
 import { agentSupportsImages, closeAgentStatusChecks, getAgentStatus, invalidateAgentStatus, resolveAgentBackend } from './backends/agent-backends.js';
 import { PAUSE_ABORT_REASON } from './backends/agent-process.js';
 import { isDevMode, isDevRawMode, devLog, flushDevLog, supportErrorType } from './core/dev-log.js';
@@ -72,6 +72,17 @@ import {
   unmarkRunPaused,
   untrackQuery,
 } from './core/session-registry.js';
+
+const SESSION_ERROR_MESSAGES = new Map([
+  ['AGY_SESSION_ENDED', 'CLI 세션이 종료되었습니다.'],
+  ['AGY_SESSION_TIMEOUT', 'CLI 응답 대기 시간이 초과되었습니다.'],
+  ['AGY_SESSION_ABORTED', '작업이 중지되었습니다.'],
+  ['ABORTED', '작업이 중지되었습니다.'],
+  ['PAUSED', '질의가 일시정지되었습니다.'],
+  ['AGY_SCREEN_UNSUPPORTED', '이 세션은 화면 캡처를 받을 수 없습니다.'],
+  ['AGY_SCREEN_LIMIT', '이번 실행에서 보낼 수 있는 화면 캡처 수를 초과했습니다.'],
+  ['AGY_SCREEN_TOO_LARGE', '화면 캡처가 모델 전송 크기 제한을 넘습니다.'],
+]);
 
 export {
   AUTH_SUBPROTOCOL,
@@ -881,12 +892,22 @@ wss.on('connection', (ws) => {
           if (!paused) {
             forgetRunImages(ws, msg.runId);
           }
-          const error = waitingForExit
-            ? '이전 CLI 프로세스가 아직 종료되지 않아 현재 단계를 보류했습니다. 해당 프로세스가 종료된 뒤 \'계속\'을 누르면 같은 단계부터 다시 시도합니다.'
-            : (paused ? '질의가 일시정지되었습니다.'
-              : (aborted ? '작업이 중지되었습니다.' : (err?.message || '행동 결정 실패')));
-          const authFailed = !aborted && (err?.code === 'AGENT_NOT_LOGGED_IN'
-            || (msg.backend === 'agy' && isAgyLoginFailure(error)));
+          const authFailed = !aborted && !waitingForExit && (err?.code === 'AGENT_NOT_LOGGED_IN'
+            || (msg.backend === 'agy' && isAgyLoginFailure(err?.message)));
+          let error;
+          if (waitingForExit) {
+            error = '이전 CLI 프로세스가 아직 종료되지 않아 현재 단계를 보류했습니다. 해당 프로세스가 종료된 뒤 \'계속\'을 누르면 같은 단계부터 다시 시도합니다.';
+          } else if (paused) {
+            error = '질의가 일시정지되었습니다.';
+          } else if (aborted) {
+            error = '작업이 중지되었습니다.';
+          } else if (authFailed) {
+            error = 'CLI에 다시 로그인해 주세요.';
+          } else if (err instanceof AgySessionError) {
+            error = SESSION_ERROR_MESSAGES.get(err.code) ?? 'CLI 요청에 실패했습니다.';
+          } else {
+            error = err?.message || '행동 결정 실패';
+          }
           const usage = err?.usage || null;
           const errorMeta = runLogMeta(ws, msg.runId, slot, msg, err?.runLogMeta);
           rememberClientRunModel(ws, msg.runId, errorMeta);
@@ -902,6 +923,7 @@ wss.on('connection', (ws) => {
               ...errorMeta,
               aborted: true,
               usage,
+              usageUnit: 'per-turn',
               timings,
               toConsole: false,
               errorType: paused ? 'paused' : 'aborted',
@@ -920,6 +942,7 @@ wss.on('connection', (ws) => {
               requestId,
               ...errorMeta,
               usage,
+              usageUnit: 'per-turn',
               timings,
               toConsole: false,
               errorType,
