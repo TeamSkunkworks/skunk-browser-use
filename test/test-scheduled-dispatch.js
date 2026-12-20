@@ -2019,3 +2019,179 @@ test('recordScheduledOccurrenceError saves cursorRestore for dispatching once sc
   assert.equal((await scheduler.checkDueSchedules(now)).length, 1);
   assert.equal(await scheduler.beginScheduledOccurrence(due), true);
 });
+
+test('worker recovery keeps watch tabs whose close failed and retries only those on next recovery', async (t) => {
+  const previous = globalThis.chrome;
+  t.after(() => { globalThis.chrome = previous; });
+  const localData = new Map();
+  const sessionData = new Map([
+    ['scheduledWatchTemporaryTabIds', [101, 102, 103, 104]],
+    ['scheduledWatchCheckState', { 'watch-1': { occurrenceTimestamp: 1 } }],
+  ]);
+  const openTabs = new Map([
+    [101, { id: 101, url: 'https://example.com/watch' }],
+    [102, { id: 102, url: 'https://example.com/watch-2' }],
+    [104, { id: 104, url: 'https://example.com/watch-4' }],
+  ]);
+  const removeAttempts = [];
+  let failTab101Once = true;
+  let onMessage = null;
+  const makeStorage = (map) => ({
+    get: async (keys) => {
+      const out = {};
+      for (const key of Array.isArray(keys) ? keys : [keys]) {
+        if (map.has(key)) out[key] = structuredClone(map.get(key));
+      }
+      return out;
+    },
+    set: async (items) => {
+      for (const [key, value] of Object.entries(items)) map.set(key, structuredClone(value));
+    },
+    remove: async (keys) => {
+      for (const key of Array.isArray(keys) ? keys : [keys]) map.delete(key);
+    },
+  });
+  globalThis.chrome = {
+    storage: {
+      local: makeStorage(localData),
+      session: makeStorage(sessionData),
+    },
+    runtime: {
+      getContexts: async () => [],
+      getURL: (path) => `chrome-extension://test/${path}`,
+      onMessage: { addListener: (listener) => { onMessage = listener; } },
+    },
+    tabs: {
+      query: async () => [],
+      get: async (tabId) => {
+        if (!openTabs.has(tabId)) throw new Error(`No tab with id: ${tabId}`);
+        return openTabs.get(tabId);
+      },
+      remove: async (tabId) => {
+        removeAttempts.push(tabId);
+        if (tabId === 101 && failTab101Once) {
+          failTab101Once = false;
+          throw new Error('Tabs cannot be edited right now');
+        }
+        if (tabId === 104) {
+          openTabs.delete(104);
+          throw new Error('No tab with id: 104');
+        }
+        openTabs.delete(tabId);
+      },
+    },
+  };
+
+  await import('../extension/background.js?test=watch-tab-cleanup-retry');
+  await flush();
+  await flush();
+
+  assert.deepEqual([...removeAttempts].sort((a, b) => a - b), [101, 102, 104]);
+  assert.deepEqual(sessionData.get('scheduledWatchTemporaryTabIds'), [101]);
+  assert.equal(sessionData.has('scheduledWatchCheckState'), false);
+  assert.equal(openTabs.has(101), true);
+  assert.equal(openTabs.has(102), false);
+
+  await new Promise((resolve) => {
+    onMessage({ type: 'CHECK_SCHEDULES_NOW' }, {}, resolve);
+  });
+  await flush();
+
+  assert.deepEqual(removeAttempts, [101, 102, 104, 101]);
+  assert.equal(sessionData.has('scheduledWatchTemporaryTabIds'), false);
+  assert.equal(sessionData.has('scheduledWatchCheckState'), false);
+  assert.equal(openTabs.has(101), false);
+});
+
+test('recovery retry keeps active watch tab and check state, and preserves tabs added mid-recovery or hit by transient get error', async (t) => {
+  const previous = globalThis.chrome;
+  t.after(() => { globalThis.chrome = previous; });
+  const localData = new Map();
+  const sessionData = new Map([
+    ['scheduledWatchTemporaryTabIds', [201, 202]],
+    ['scheduledWatchCheckState', { 'stale-watch': { occurrenceTimestamp: 1 } }],
+  ]);
+  const openTabs = new Map([
+    [201, { id: 201, url: 'https://example.com/stale-1' }],
+    [202, { id: 202, url: 'https://example.com/stale-2' }],
+  ]);
+  const removeAttempts = [];
+  let fail201RemoveOnce = true;
+  let fail202GetOnce = true;
+  let addedDuringRecovery = false;
+  let onMessage = null;
+  const makeStorage = (map) => ({
+    get: async (keys) => {
+      const out = {};
+      for (const key of Array.isArray(keys) ? keys : [keys]) {
+        if (map.has(key)) out[key] = structuredClone(map.get(key));
+      }
+      return out;
+    },
+    set: async (items) => {
+      for (const [key, value] of Object.entries(items)) map.set(key, structuredClone(value));
+    },
+    remove: async (keys) => {
+      for (const key of Array.isArray(keys) ? keys : [keys]) map.delete(key);
+    },
+  });
+  globalThis.chrome = {
+    storage: {
+      local: makeStorage(localData),
+      session: makeStorage(sessionData),
+    },
+    runtime: {
+      getContexts: async () => [],
+      getURL: (path) => `chrome-extension://test/${path}`,
+      onMessage: { addListener: (listener) => { onMessage = listener; } },
+    },
+    tabs: {
+      query: async () => [],
+      get: async (tabId) => {
+        if (tabId === 202 && fail202GetOnce) {
+          fail202GetOnce = false;
+          throw new Error('Tabs cannot be edited right now');
+        }
+        if (!openTabs.has(tabId)) throw new Error(`No tab with id: ${tabId}`);
+        return openTabs.get(tabId);
+      },
+      remove: async (tabId) => {
+        removeAttempts.push(tabId);
+        if (tabId === 201 && fail201RemoveOnce) {
+          fail201RemoveOnce = false;
+          if (!addedDuringRecovery) {
+            addedDuringRecovery = true;
+            openTabs.set(301, { id: 301, url: 'https://example.com/mid-recovery' });
+            const ids = sessionData.get('scheduledWatchTemporaryTabIds') || [];
+            sessionData.set('scheduledWatchTemporaryTabIds', [...ids, 301]);
+          }
+          throw new Error('Tabs cannot be edited right now');
+        }
+        openTabs.delete(tabId);
+      },
+    },
+  };
+
+  await import('../extension/background.js?test=watch-tab-cleanup-concurrency');
+  await flush();
+  await flush();
+
+  assert.deepEqual(removeAttempts, [201]);
+  assert.deepEqual([...sessionData.get('scheduledWatchTemporaryTabIds')].sort((a, b) => a - b), [201, 202, 301]);
+  assert.equal(sessionData.has('scheduledWatchCheckState'), false);
+  assert.equal(openTabs.has(301), true);
+
+  sessionData.set('scheduledWatchCheckState', { 'active-watch': { occurrenceTimestamp: 99 } });
+
+  await new Promise((resolve) => {
+    onMessage({ type: 'CHECK_SCHEDULES_NOW' }, {}, resolve);
+  });
+  await flush();
+
+  assert.deepEqual([...removeAttempts].sort((a, b) => a - b), [201, 201, 202]);
+  assert.deepEqual(sessionData.get('scheduledWatchTemporaryTabIds'), [301]);
+  assert.deepEqual(sessionData.get('scheduledWatchCheckState'), { 'active-watch': { occurrenceTimestamp: 99 } });
+  assert.equal(openTabs.has(201), false);
+  assert.equal(openTabs.has(202), false);
+  assert.equal(openTabs.has(301), true);
+});

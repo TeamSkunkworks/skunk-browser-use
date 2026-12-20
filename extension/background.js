@@ -522,6 +522,62 @@ async function readScheduledWatchText(tabId, selector, { signal } = {}) {
   }
 }
 
+function isMissingTabError(error) {
+  return /\bNo tab with id\b/i.test(String(error?.message || error));
+}
+
+async function closeScheduledWatchTabForRecovery(tabId) {
+  try {
+    if (!(await chrome.tabs.get(tabId))) return null;
+  } catch (error) {
+    return isMissingTabError(error) ? null : tabId;
+  }
+  try {
+    await chrome.tabs.remove(tabId);
+    return null;
+  } catch (error) {
+    if (isMissingTabError(error)) return null;
+    try {
+      return (await chrome.tabs.get(tabId)) ? tabId : null;
+    } catch (getError) {
+      return isMissingTabError(getError) ? null : tabId;
+    }
+  }
+}
+
+async function cleanupScheduledWatchTabIds(attemptedIds, { clearCheckState = false } = {}) {
+  const session = chrome.storage.session;
+  const tabIds = [...new Set(attemptedIds.filter((tabId) => Number.isInteger(tabId)))];
+  const results = await Promise.all(tabIds.map(closeScheduledWatchTabForRecovery));
+  const remainingTabIds = results.filter((tabId) => tabId !== null);
+  const remainingSet = new Set(remainingTabIds);
+  const closedSet = new Set(tabIds.filter((tabId) => !remainingSet.has(tabId)));
+  await queueScheduledWatchStorageWork(async () => {
+    const latestStored = session?.get ? await session.get(WATCH_TAB_IDS_KEY) : {};
+    const latestIds = (Array.isArray(latestStored[WATCH_TAB_IDS_KEY]) ? latestStored[WATCH_TAB_IDS_KEY] : [])
+      .filter((tabId) => Number.isInteger(tabId));
+    const nextIds = [...new Set([
+      ...latestIds.filter((tabId) => !closedSet.has(tabId)),
+      ...remainingTabIds,
+    ])];
+    if (nextIds.length) {
+      if (session?.set) await session.set({ [WATCH_TAB_IDS_KEY]: nextIds });
+      if (clearCheckState) {
+        if (session?.remove) await session.remove(WATCH_CHECK_STATE_KEY);
+        else if (session?.set) await session.set({ [WATCH_CHECK_STATE_KEY]: {} });
+      }
+    } else if (clearCheckState) {
+      if (session?.remove) await session.remove([WATCH_TAB_IDS_KEY, WATCH_CHECK_STATE_KEY]);
+      else if (session?.set) await session.set({ [WATCH_TAB_IDS_KEY]: [], [WATCH_CHECK_STATE_KEY]: {} });
+    } else if (session?.remove) {
+      await session.remove(WATCH_TAB_IDS_KEY);
+    } else if (session?.set) {
+      await session.set({ [WATCH_TAB_IDS_KEY]: [] });
+    }
+  });
+  return remainingTabIds;
+}
+
 async function recoverScheduledWatchState() {
   const session = chrome.storage.session;
   const stored = session?.get
@@ -536,23 +592,36 @@ async function recoverScheduledWatchState() {
   for (const tab of markerTabs) {
     if (Number.isInteger(tab.id) && tab.url?.startsWith(`${markerUrl}?token=`)) tabIds.add(tab.id);
   }
-  await Promise.all([...tabIds].map((tabId) => chrome.tabs.remove(tabId).catch(() => {})));
-  if (session?.remove) await session.remove([WATCH_TAB_IDS_KEY, WATCH_CHECK_STATE_KEY]);
-  else if (session?.set) {
-    await session.set({ [WATCH_TAB_IDS_KEY]: [], [WATCH_CHECK_STATE_KEY]: {} });
-  }
+  return cleanupScheduledWatchTabIds([...tabIds], { clearCheckState: true });
 }
 
 let scheduledWatchRecovery;
+let scheduledWatchRecoveryDone = false;
+let scheduledWatchRetry;
+let pendingWatchTabCleanupIds = [];
 
 function ensureScheduledWatchRecovery() {
   if (!scheduledWatchRecovery) {
-    scheduledWatchRecovery = recoverScheduledWatchState().catch((error) => {
+    scheduledWatchRecovery = recoverScheduledWatchState().then((remainingTabIds) => {
+      scheduledWatchRecoveryDone = true;
+      pendingWatchTabCleanupIds = remainingTabIds;
+    }).catch((error) => {
       scheduledWatchRecovery = undefined;
       throw error;
     });
+    return scheduledWatchRecovery;
   }
-  return scheduledWatchRecovery;
+  if (!scheduledWatchRecoveryDone || !pendingWatchTabCleanupIds.length) {
+    return scheduledWatchRecovery;
+  }
+  if (!scheduledWatchRetry) {
+    scheduledWatchRetry = cleanupScheduledWatchTabIds(pendingWatchTabCleanupIds).then((remainingTabIds) => {
+      pendingWatchTabCleanupIds = remainingTabIds;
+    }).finally(() => {
+      scheduledWatchRetry = undefined;
+    });
+  }
+  return scheduledWatchRetry;
 }
 
 async function setScheduledWatchCheckState(shortcutId, occurrenceTimestamp, active) {
