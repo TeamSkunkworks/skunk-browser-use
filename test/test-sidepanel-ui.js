@@ -1038,6 +1038,49 @@ run('실행 계획: 승인 대기 중 일시정지하면 카드를 닫고 재개
   });
 });
 
+run('#1767: 좁은 패널에서 거절 메시지 위에 있는 확인 카드로 돌아간다', () => {
+  const bridge = bridgeHandler((ws, msg) => {
+    ws.send(JSON.stringify({
+      type: 'action_result',
+      id: msg.id,
+      success: true,
+      action: { action: 'plan', goalSummary: '현재 페이지 확인', estimatedSteps: 1 },
+    }));
+  });
+  return openSidepanel({ storage: { previewPlanBeforeRun: true }, bridge }, async (page) => {
+    await page.setViewportSize({ width: 320, height: 400 });
+    await waitForReady(page);
+    await submitGoal(page, '현재 페이지 확인');
+    const card = page.locator('.confirm-card');
+    await card.waitFor();
+    await page.click('#btnOpenSettings');
+    await page.evaluate((tabId) => {
+      for (let i = 0; i < 5; i++) {
+        window.__agyPortObjects[0].onMessage.emit({
+          type: 'FILL_CONTEXT_GOAL',
+          tabId,
+          goal: `새 요청 ${i}: ${'실행 중에 다른 작업을 요청합니다. '.repeat(30)}`,
+        });
+      }
+    }, TAB_ID);
+    await page.waitForFunction(() => {
+      const viewport = document.querySelector('#chatViewport').getBoundingClientRect();
+      return document.querySelector('.confirm-card').getBoundingClientRect().bottom <= viewport.top;
+    }, null, { timeout: WAIT_MS });
+    await page.locator('[data-confirmation-pending-jump]:visible').click();
+    await page.waitForFunction(() => {
+      const viewport = document.querySelector('#chatViewport').getBoundingClientRect();
+      const card = document.querySelector('.confirm-card');
+      const button = card.querySelector('[data-decision="stop"]');
+      const cardRect = card.getBoundingClientRect();
+      const buttonRect = button.getBoundingClientRect();
+      return document.activeElement === button
+        && cardRect.top < viewport.bottom && cardRect.bottom > viewport.top
+        && buttonRect.top >= viewport.top && buttonRect.bottom <= viewport.bottom;
+    }, null, { timeout: WAIT_MS });
+  });
+});
+
 run('첫 실행: 사용자가 토큰 파일을 선택하면 브리지에 연결한다', () => {
   const statusRequested = Promise.withResolvers();
   const token = `agy-${'a'.repeat(48)}`;

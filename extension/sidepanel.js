@@ -3087,7 +3087,8 @@ function jumpToPendingConfirmation() {
   if (!pending) return;
   if (!settingsDrawer.classList.contains('hidden')) closeSettingsDrawer();
   if (historyView.isOpen()) historyView.close();
-  scrollChatToBottom(true);
+  pending.card.scrollIntoView({ block: 'nearest' });
+  pending.safeButton.scrollIntoView({ block: 'nearest' });
   focusFirstAvailable(pending.safeButton);
 }
 
@@ -3129,7 +3130,7 @@ function promptUserPlanConfirmation(turn, plan) {
   turn.cardsContainer.appendChild(card);
   scrollChatToBottom(true);
   const safeButton = card.querySelector('[data-decision="stop"]');
-  const pending = { textKey: 'plan.waiting', safeButton };
+  const pending = { textKey: 'plan.waiting', card, safeButton };
   pendingConfirmation = pending;
   renderConfirmationPendingBanner();
   if (!findOpenDrawer(settingsDrawer.parentElement)) safeButton?.focus();
@@ -3252,7 +3253,7 @@ function promptUserRiskyConfirmation(turn, info) {
   turn.cardsContainer.appendChild(card);
   scrollChatToBottom(true);
   const safeButton = card.querySelector('[data-decision="skip"]') || card.querySelector('[data-decision="stop"]');
-  const pending = { textKey: 'risk.waiting', safeButton };
+  const pending = { textKey: 'risk.waiting', card, safeButton };
   pendingConfirmation = pending;
   renderConfirmationPendingBanner();
   if (!findOpenDrawer(settingsDrawer.parentElement)) safeButton?.focus();
