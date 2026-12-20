@@ -1724,6 +1724,14 @@ async function executeAgentTurn(goal, turn, options, request) {
   let maxTokens = options?.maxTokens;
 
   let loop = null;
+  const notifyOnCompletion = !separateRun && !options.mcpRun && !options.batchMeta;
+  let endedAt;
+  let panelVisible;
+  const captureCompletion = () => {
+    if (endedAt !== undefined) return;
+    endedAt = Date.now();
+    if (notifyOnCompletion) panelVisible = document.visibilityState === 'visible';
+  };
 
   try {
     if (!isScheduled) {
@@ -1840,6 +1848,7 @@ async function executeAgentTurn(goal, turn, options, request) {
       }
     }
     const result = await runPromise;
+    captureCompletion();
     const reply = redactReply(describeRunResult(result));
     turn.replayPath = reply.ok && !resumed ? result.replayPath || null : null;
     turn.structured = reply.structured ?? null;
@@ -1870,6 +1879,7 @@ async function executeAgentTurn(goal, turn, options, request) {
     options?.onComplete?.(reply);
     return result.executionStarted;
   } catch (err) {
+    captureCompletion();
     const outcome = loop?.isStopped ? (loop.stopOutcome || 'stopped') : (err.outcome || 'error');
     renderInThreadError(err.message, turn, { outcome });
     options?.onComplete?.({ ok: false, outcome, text: secretVault.redact(err.message), metrics: null });
@@ -1890,7 +1900,6 @@ async function executeAgentTurn(goal, turn, options, request) {
     showExtractSaveTool(turn, loop);
     finishTurn(turn);
     await refreshSecretVault().catch(() => {});
-    const endedAt = Date.now();
     const outcome = turn.outcome || 'error';
     const turnData = secretVault.redact({
       goal,
@@ -1956,11 +1965,12 @@ async function executeAgentTurn(goal, turn, options, request) {
         || containsSecretReference(secretVault.redact(turn.consolePre?.textContent))
         || containsSecretReference(secretVault.redact(turn.networkPre?.textContent));
       options?.onFinished?.({ outcome, thread: exportThread, hasSecret });
-    } else if (!mcp && !options.mcpRun && !options.batchMeta) {
+    } else if (notifyOnCompletion) {
       notifyInteractiveRun({
         outcome,
         threadId: savedThread?.id ?? null,
         durationMs: Math.max(0, endedAt - (Number(turn.startedAt) || endedAt)),
+        panelVisible,
       });
     }
     await finishRunGif(turn);
@@ -3014,7 +3024,6 @@ function notifyInteractiveRun(details) {
   notifyInteractiveRunFinished({
     ...details,
     tabId: boundTabId,
-    panelVisible: document.visibilityState === 'visible',
   });
 }
 
@@ -3024,7 +3033,7 @@ function armInteractiveConfirmNotice(signal) {
   const send = () => {
     if (sent || document.visibilityState === 'visible') return;
     sent = true;
-    notifyInteractiveRun({ outcome: 'needs_confirm', durationMs: 0, waiting: true });
+    notifyInteractiveRun({ outcome: 'needs_confirm', durationMs: 0, waiting: true, panelVisible: false });
   };
   const onHide = () => send();
   const stop = () => {
