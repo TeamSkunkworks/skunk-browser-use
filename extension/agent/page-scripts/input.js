@@ -276,12 +276,17 @@ export function buildFormInputScript(ref, text, option, checked) {
     if (type === 'checkbox' || type === 'radio') {
       if (controlDisabled(el)) return { ok: false, reason: 'not_editable' };
       if (typeof checked !== 'boolean') return { ok: false, reason: 'needs_checked' };
-      if (el.checked === checked) return { ok: true, checked: !!el.checked };
+      const checkToggle = () => {
+        const current = findRef();
+        if (!current || current.tagName !== el.tagName || (current.getAttribute('type') || '').toLowerCase() !== type || current.checked !== checked) {
+          return { ok: false, reason: 'not_applied' };
+        }
+        return { ok: true, checked };
+      };
+      if (el.checked === checked) return checkToggle();
       if (!formToggleOperable()) return { ok: false, reason: 'covered' };
       el.click();
-      return nextFrame().then(nextFrame).then(() => (
-        el.checked === checked ? { ok: true, checked: !!el.checked } : { ok: false, reason: 'not_applied' }
-      ));
+      return nextFrame().then(nextFrame).then(checkToggle);
     }
     if (el.tagName === 'SELECT') {
       if (controlDisabled(el)) return { ok: false, reason: 'not_editable' };
@@ -387,11 +392,12 @@ export function buildReadValueScript(ref, clearSecretOnEmpty = false) {
   return `(() => {
     ${findRefSource(cleanRef)}
     const el = findRef();
-    const value = !el ? '' : el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' ? el.value || '' : el.textContent || '';
+    if (!el) return null;
+    const value = el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' ? el.value || '' : el.textContent || '';
     ${clearSecretOnEmpty ? `
     const SECRET_INPUT_ATTRIBUTE = ${JSON.stringify(SECRET_INPUT_ATTRIBUTE)};
     ${clearSecretMarker.toString()}
-    return { value, clearedMarker: el && value === '' ? clearSecretMarker(el) : null };
+    return { value, clearedMarker: value === '' ? clearSecretMarker(el) : null };
     ` : 'return value;'}
   })()`;
 }
@@ -405,7 +411,7 @@ export function buildSettledReadValueScript(ref) {
       requestAnimationFrame(() => requestAnimationFrame(() => { clearTimeout(timer); resolve(); }));
     });
     const el = findRef();
-    if (!el) return '';
+    if (!el) return null;
     if ('value' in el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA')) return el.value || '';
     return el.textContent || '';
   })()`;

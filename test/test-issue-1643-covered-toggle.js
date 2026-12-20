@@ -114,6 +114,24 @@ async function runToggle(harness, checked) {
   return runScript(harness.doc, buildFormInputScript(1, '', null, checked));
 }
 
+test('클릭 뒤 토글이 교체되면 새 토글의 체크 상태를 확인한다', async () => {
+  for (const checked of [false, true]) {
+    const harness = makeHarness();
+    const replacement = { ...harness.el, checked };
+    const click = harness.el.click;
+    harness.el.click = () => {
+      click();
+      harness.el.isConnected = false;
+      harness.doc.querySelector = () => replacement;
+    };
+
+    assert.deepEqual(await runToggle(harness, true), checked
+      ? { ok: true, checked: true }
+      : { ok: false, reason: 'not_applied' });
+    assert.equal(harness.clicks, 1);
+  }
+});
+
 test('일반 오버레이가 체크박스와 연결된 라벨을 모두 가리면 covered로 실패하고 상태를 바꾸지 않는다', async () => {
   const harness = makeHarness({ overlayRect: [0, 0, 400, 200] });
   assert.deepEqual(await runToggle(harness, true), { ok: false, reason: 'covered' });
