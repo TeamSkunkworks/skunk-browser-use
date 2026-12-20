@@ -385,7 +385,7 @@ function leafDocumentReads(calls) {
   ));
 }
 
-function frameWaitHarness(t, { sameOrigin = false, crossOrigin = false, host = {}, childReadable = true, childPresent = false, ownerUnknown = false, nestedSame = false, nestedCross = false, midHost = {}, leafHost = {}, xoHost = null, leafPresent = true } = {}) {
+function frameWaitHarness(t, { sameOrigin = false, crossOrigin = false, host = {}, childReadable = true, childPresent = false, ownerUnknown = false, nestedSame = false, nestedCross = false, midHost = {}, leafHost = {}, xoHost = null, leafPresent = true, refElement } = {}) {
   const hosts = {};
   if (!ownerUnknown) {
     if (sameOrigin) hosts.child = hostElement(host);
@@ -466,6 +466,16 @@ function frameWaitHarness(t, { sameOrigin = false, crossOrigin = false, host = {
             delete chrome.runtime.lastError;
             return;
           }
+          if (refElement) {
+            const location = { href: child ? 'https://other.example/embed' : 'https://example.com' };
+            const value = runInNewContext(params.expression, {
+              document: { querySelector: (selector) => child && selector === '[data-agy-ref="1"]' ? refElement : null },
+              window: { getComputedStyle: (el) => el.style },
+              location,
+            });
+            callback({ result: { value } });
+            return;
+          }
           const present = params.contextId === 3
             ? leafPresent
             : nestedSame && params.contextId === 2
@@ -484,7 +494,7 @@ function frameWaitHarness(t, { sameOrigin = false, crossOrigin = false, host = {
   const ctl = new CdpController();
   ctl.session = { tabId: 1, target: { tabId: 1 } };
   if (crossOrigin) ctl.childSessions.set('xo', { type: 'iframe', sessionId: 'xo', url: 'https://other.example/embed' });
-  return { ctl, calls };
+  return { ctl, calls, hosts };
 }
 
 for (const origin of ['same-origin', 'cross-origin']) {
@@ -556,6 +566,30 @@ test('shown leaf inside cross-origin frame still counts as visible', { timeout: 
   const { ctl } = frameWaitHarness(t, { crossOrigin: true, nestedCross: true, leafPresent: true });
   assert.deepEqual(await ctl.waitFor(1, { text: 'Ready', timeoutMs: 1000 }), { ok: true, detail: 'visible' });
 });
+
+for (const [label, frames, scope, hiddenHost] of [
+  ['same-origin', { sameOrigin: true }, { frameId: 'child' }, 'child'],
+  ['cross-origin', { crossOrigin: true }, { sessionId: 'xo' }, 'xo-frame'],
+  ['nested same-origin', { nestedSame: true }, { frameId: 'leaf' }, 'mid'],
+  ['nested cross-origin', { crossOrigin: true, nestedCross: true }, { sessionId: 'xo', frameId: 'leaf' }, 'xo-frame'],
+]) {
+  test(`ref wait follows the ${label} iframe owner visibility`, { timeout: 3000 }, async (t) => {
+    const refElement = { ...hostElement(), tagName: 'BUTTON' };
+    const { ctl, hosts } = frameWaitHarness(t, { ...frames, refElement });
+    const args = { ref: 1, ...scope, url: 'https://example.com', timeoutMs: 200 };
+    assert.deepEqual(await ctl.waitFor(1, args), { ok: true, detail: 'visible' });
+
+    hosts[hiddenHost].style.visibility = 'hidden';
+    assert.deepEqual(await ctl.waitFor(1, args), { ok: false, reason: 'timeout' });
+    assert.deepEqual(await ctl.waitFor(1, { ...args, state: 'hidden' }), { ok: true, detail: 'hidden' });
+    assert.deepEqual(await ctl.waitFor(1, { ...args, url: '/not-here', state: 'hidden' }), { ok: false, reason: 'timeout' });
+
+    const visibleWait = ctl.waitFor(1, { ...args, timeoutMs: 1000 });
+    await sleep(50);
+    hosts[hiddenHost].style.visibility = 'visible';
+    assert.deepEqual(await visibleWait, { ok: true, detail: 'visible' });
+  });
+}
 
 test('concurrent host lookups for one frame share a single owner query', { timeout: 2000 }, async (t) => {
   const { ctl, calls } = frameWaitHarness(t, { sameOrigin: true });
