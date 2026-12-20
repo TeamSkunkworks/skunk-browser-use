@@ -8,7 +8,7 @@ import { WebSocket } from 'ws';
 import { CliSession, createAgentSession, resolveAgentBackend } from '../bridge/backends/agent-backends.js';
 import { AgySession } from '../bridge/backends/agy-session.js';
 import { flushDevLog, resetDevLog } from '../bridge/core/dev-log.js';
-import { findAgentCli, runAgentProcess } from '../bridge/backends/agent-process.js';
+import { findAgentCli, PAUSE_ABORT_REASON, runAgentProcess } from '../bridge/backends/agent-process.js';
 import { validateStructuredAnswer } from '../extension/shared/result-schema.js';
 import { buildQueryActionPayload } from '../extension/connection/bridge-client.js';
 import { acquireWindowsPsLock, isolateTempDir, wsAuth } from './test-helpers.js';
@@ -265,7 +265,7 @@ for (const [backend, failure, expected] of [
 }
 
 for (const [failure, expected] of [
-  ['abort', { code: 'AGY_SESSION_ABORTED', startupMs: 40, modelMs: 0 }],
+  ['abort', { code: 'ABORTED', startupMs: 40, modelMs: 0 }],
   ['exited', { code: 'AGENT_REQUEST_FAILED', startupMs: 40, modelMs: 0 }],
   ['timeout', { code: 'AGY_SESSION_TIMEOUT', startupMs: 40, modelMs: 0 }],
   ['afterStart', { code: 'AGENT_REQUEST_FAILED', startupMs: 0, modelMs: 25 }],
@@ -378,7 +378,7 @@ test('stopping an alternative CLI cancels its request and cleans the session wor
   await session.start();
   const dir = session.dir;
   const result = session.ask(page, caller.signal);
-  const rejected = assert.rejects(result, { code: 'AGY_SESSION_ABORTED' });
+  const rejected = assert.rejects(result, { code: 'ABORTED' });
   try {
     await requested;
     caller.abort();
@@ -388,6 +388,87 @@ test('stopping an alternative CLI cancels its request and cleans the session wor
     await session.close();
   }
   assert.equal(fs.existsSync(dir), false);
+});
+
+test('CliSession logs paused and aborted query.attempt errorType without agy_session_aborted', { timeout: 5000 }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-cli-abort-'));
+  const logPath = path.join(dir, 'dev.jsonl');
+  const previous = Object.fromEntries(['AGY_BRIDGE_DEV', 'AGY_BRIDGE_DEV_LOG', 'AGY_BRIDGE_DEV_RAW'].map((key) => [key, process.env[key]]));
+  process.env.AGY_BRIDGE_DEV = '1';
+  process.env.AGY_BRIDGE_DEV_LOG = logPath;
+  delete process.env.AGY_BRIDGE_DEV_RAW;
+  resetDevLog();
+  t.mock.method(console, 'log', () => {});
+  const cases = [
+    {
+      name: 'grok-pause-discard',
+      backend: 'grok',
+      requestId: 'req-grok-pause',
+      abortReason: PAUSE_ABORT_REASON,
+      transportError: Object.assign(new Error('Grok ACP session discarded after a pause'), { code: 'sessionEnded' }),
+      expectedCode: 'PAUSED',
+      expectedErrorType: 'paused',
+      expectedLive: false,
+    },
+    {
+      name: 'claude-pause-keep',
+      backend: 'claude',
+      requestId: 'req-claude-pause',
+      abortReason: PAUSE_ABORT_REASON,
+      transportError: PAUSE_ABORT_REASON,
+      expectedCode: 'PAUSED',
+      expectedErrorType: 'paused',
+      expectedLive: true,
+    },
+    {
+      name: 'grok-abort',
+      backend: 'grok',
+      requestId: 'req-grok-abort',
+      abortReason: new Error('cancelled by user'),
+      transportError: new Error('cancelled by user'),
+      expectedCode: 'ABORTED',
+      expectedErrorType: 'aborted',
+      expectedLive: false,
+    },
+  ];
+  try {
+    for (const item of cases) {
+      const caller = new AbortController();
+      const session = new CliSession({ backend: item.backend, runId: item.name }, {
+        createTransport: () => ({
+          request(_prompt, { signal }) {
+            return new Promise((_, reject) => {
+              signal.addEventListener('abort', () => reject(item.transportError), { once: true });
+              caller.abort(item.abortReason);
+            });
+          },
+          async close() {},
+        }),
+      }, {});
+      try {
+        await session.start();
+        await assert.rejects(session.ask({ ...page, requestId: item.requestId }, caller.signal), { code: item.expectedCode });
+        assert.equal(session.abortedTurnWritten, true);
+        assert.equal(session.isLive(), item.expectedLive);
+      } finally {
+        await session.close();
+      }
+    }
+    await flushDevLog();
+    const events = fs.readFileSync(logPath, 'utf8').trim().split(/\n/).filter(Boolean).map((line) => JSON.parse(line));
+    const attempts = events.filter((event) => event.kind === 'query.attempt');
+    assert.deepEqual(
+      attempts.map((event) => [event.requestId, event.backend, event.data.errorType]),
+      cases.map((item) => [item.requestId, item.backend, item.expectedErrorType]),
+    );
+  } finally {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    resetDevLog();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('the bridge pins the active CLI and keeps a paused session only if it can resume safely', { timeout: 15000 }, async (t) => {

@@ -220,7 +220,7 @@ function createTransport({ cli, cwd: sessionRoot, model, effort, closeTimeoutMs 
           send({ method: 'session/cancel', params: { sessionId } });
         }
         end(signal.reason === PAUSE_ABORT_REASON
-          ? grokError('Grok ACP session discarded after a pause', 'sessionEnded')
+          ? grokError('Grok ACP session discarded after a pause because cancelled turns can emit late updates', 'sessionEnded')
           : signal.reason);
       };
       const abort = () => discard();

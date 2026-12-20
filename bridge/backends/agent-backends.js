@@ -198,7 +198,12 @@ export class CliSession extends AgentSession {
       }
       this.dead = (!paused && !waitingForExit) || startupFailed;
       let error;
-      if (signal?.aborted) error = new AgySessionError('Operation aborted by user', 'AGY_SESSION_ABORTED');
+      if (signal?.aborted) {
+        this.abortedTurnWritten = true;
+        error = signal.reason === PAUSE_ABORT_REASON
+          ? new AgySessionError('Operation paused by user', 'PAUSED')
+          : new AgySessionError('Operation aborted by user', 'ABORTED');
+      }
       else if (controller.signal.aborted) error = controller.signal.reason;
       else if (err.code === 'sessionEnded') error = new AgySessionError(err.message);
       else if (err.code === 'notLoggedIn') error = new AgySessionError(err.message, 'AGENT_NOT_LOGGED_IN');
