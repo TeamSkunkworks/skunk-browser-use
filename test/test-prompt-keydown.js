@@ -471,6 +471,33 @@ test('batch continues when a row throws after execution starts', async () => {
   assert.equal(batch.rows[0].result, 'run failed');
 });
 
+test('batch saves a started row when the result omits the execution flag', async () => {
+  const { fixture } = submitFixture();
+  const events = [];
+  let savedThread;
+  fixture.AgentLoop = class extends fixture.AgentLoop {
+    async start(options) {
+      await options.onExecutionStarted();
+      events.push('result');
+      return { ok: true, text: 'done' };
+    }
+  };
+  fixture.saveTurnToHistory = async () => ({ thread: { id: 'saved-row' } });
+
+  assert.equal(await fixture.handleUserSubmit('batch row', {
+    batchMeta: { index: 1 },
+    onExecutionStarted: async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      events.push('started');
+    },
+    onSaved: (thread) => { savedThread = thread; },
+  }), true);
+
+  assert.deepEqual(events, ['started', 'result']);
+  assert.equal(savedThread?.id, 'saved-row');
+});
+
 test('stop after the run card appears prevents the first model query while settings are loading', async () => {
   const { fixture, queries, messages, errors } = submitFixture();
   const settings = Promise.withResolvers();

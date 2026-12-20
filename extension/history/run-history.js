@@ -295,7 +295,7 @@ export function summarizeThread(thread) {
     const startedAt = Number(thread.createdAt) || 0;
     const updatedAt = Number(thread.updatedAt) || startedAt;
     const tokenRows = rows.filter((row) => row?.hasTokens);
-    const lastRow = rows.findLast((row) => !['cancelled', 'running', 'interrupted'].includes(row.status));
+    const lastRow = rows.findLast((row) => !['cancelled', 'running', 'interrupted', 'not_started'].includes(row.status));
     return {
       id: thread.id || '',
       goal,

@@ -1841,6 +1841,7 @@ async function executeAgentTurn(goal, turn, options, request) {
       resultSchema,
       onExecutionStarted: options.batchMeta ? () => {
         executionStarted = true;
+        return options.onExecutionStarted?.();
       } : options.onExecutionStarted,
     });
     if (loop.runId) {
@@ -1851,7 +1852,7 @@ async function executeAgentTurn(goal, turn, options, request) {
       }
     }
     const result = await runPromise;
-    executionStarted = result.executionStarted;
+    executionStarted = Boolean(executionStarted || result.executionStarted);
     captureCompletion();
     const reply = redactReply(describeRunResult(result));
     turn.replayPath = reply.ok && !resumed ? result.replayPath || null : null;
