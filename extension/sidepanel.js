@@ -7,7 +7,7 @@ import { CdpController } from './agent/cdp/cdp-controller.js';
 import { DuplicateShortcutError, SchedulerManager, isSupportedScheduleType, positiveTokenBudget } from './schedule/scheduler.js';
 import { AgentLoop, describeRunResult } from './agent/loop/agent-loop.js';
 import { parseResultSchemaInput } from './shared/result-schema.js';
-import { LIMIT_OUTCOME } from './shared/limit-outcomes.js';
+import { isLimitOutcome } from './shared/limit-outcomes.js';
 import { MASKED_REPLAY_VALUE, buildReplayScript, replayInputSlots, replayScriptStoppedStep } from './agent/replay.js';
 import { describeTokenSuffix, formatDuration } from './agent/run-metrics.js';
 import { buildMetricsHeader, fillMetricsRows } from './history/metrics-table.js';
@@ -23,7 +23,7 @@ import { assignGifObjectUrl, revokeGifObjectUrl, revokeGifUrlsUnder } from './ui
 import { createSubmitGate, evaluateSubmitPrerequisites } from './ui/submit-gate.js';
 import { slashQuery } from './ui/slash-query.js';
 import { parseShortcutTemplate, resolveShortcutPrompt, resolveShortcutReplayPath, shortcutReplayInputs } from './schedule/shortcut-template.js';
-import { createBatchTabTracker, formatBatchRefusalReason, prepareBatchRuns, runBatchSequentially, summarizeBatchOutcome } from './schedule/shortcut-batch.js';
+import { createBatchTabTracker, formatBatchRefusalReason, prepareBatchRuns, resolveRowOutcome, runBatchSequentially, summarizeBatchOutcome } from './schedule/shortcut-batch.js';
 import { headerTabId } from './ui/header-tab.js';
 import { containsSecretReference, createScheduledRunner, createScheduledRunPortTracker, notifyInteractiveRunFinished, notifyScheduledRunFinished } from './schedule/scheduled-runner.js';
 import { watchTextExpression } from './schedule/scheduled-watch.js';
@@ -1888,7 +1888,7 @@ async function executeAgentTurn(goal, turn, options, request) {
     if (reply.ok) {
       renderInThreadDone(reply.text, turn, undefined, reply.structured, reply.notice);
     } else {
-      const canContinue = !isScheduled && LIMIT_OUTCOMES.has(reply.outcome);
+      const canContinue = !isScheduled && isLimitOutcome(reply.outcome);
       const resumeTab = canContinue ? await chrome.tabs.get(loop.targetTabId).catch(() => null) : null;
       renderInThreadError(reply.text, turn, { outcome: reply.outcome, canContinue, resumeTab, mcp, mcpGoal: options.mcpGoal });
     }
@@ -3333,15 +3333,13 @@ function promptUserRiskyConfirmation(turn, info) {
   });
 }
 
-const LIMIT_OUTCOMES = new Set(Object.values(LIMIT_OUTCOME));
-
 function renderInThreadError(errorMessage, turn, options = {}) {
   errorMessage = secretVault.redact(errorMessage);
   if (!turn || turn.isComplete) return;
   turn.isComplete = true;
   turn.errorText = String(errorMessage || '');
   const outcome = options.outcome || 'error';
-  const limitReached = LIMIT_OUTCOMES.has(outcome);
+  const limitReached = isLimitOutcome(outcome);
   const promptContinue = limitReached && options.canContinue;
   turn.outcome = limitReached ? (promptContinue ? 'paused' : 'error') : outcome;
   const title = options.title || t(`outcome.${limitReached && !promptContinue ? 'error' : outcome}`);
@@ -3862,7 +3860,7 @@ async function runBatchShortcut(item, rows, options = {}) {
             const hasTokens = Boolean(tokenTotals?.tokenReports) && Number.isFinite(tokenTotals.totalTokens);
             return {
               ok: Boolean(reply?.ok),
-              outcome: reply?.ok ? 'done' : (reply?.outcome || 'error'),
+              outcome: resolveRowOutcome(reply, savedTurn),
               text: reply?.text || '',
               stepCount: savedTurn?.stepCount || 0,
               totalTokens: hasTokens ? tokenTotals.totalTokens : 0,

@@ -8,6 +8,7 @@ import {
   formatBatchRefusalReason,
   parseBatchRows,
   prepareBatchRuns,
+  resolveRowOutcome,
   runBatchSequentially,
   summarizeBatchOutcome,
 } from '../extension/schedule/shortcut-batch.js';
@@ -1148,3 +1149,41 @@ for (const outcome of ['done', 'error', 'stopped']) {
     }
   });
 }
+
+test('runBatchSequentially continues after a limit-reached paused row and preserves paused outcome', async () => {
+  const ran = [];
+  const { results, cancelled } = await runBatchSequentially({
+    rows: [
+      { index: 1, input: 'a', prompt: 'run a' },
+      { index: 2, input: 'b', prompt: 'run b' },
+      { index: 3, input: 'c', prompt: 'run c' },
+    ],
+    runRow: async (row) => {
+      ran.push(row.input);
+      if (row.input === 'b') {
+        const reply = { ok: false, outcome: 'paused_budget', text: 'token limit reached', threadId: 't2' };
+        return { ...reply, outcome: resolveRowOutcome(reply) };
+      }
+      return { ok: true, outcome: 'done', text: `ok ${row.input}`, threadId: `t${row.index}` };
+    },
+  });
+
+  assert.equal(cancelled, false);
+  assert.deepEqual(ran, ['a', 'b', 'c']);
+  assert.deepEqual(results.map((r) => r.status), ['done', 'error', 'done']);
+  assert.deepEqual(results.map((r) => r.outcome), ['done', 'paused', 'done']);
+  assert.equal(summarizeBatchOutcome(results), 'error');
+});
+
+test('resolveRowOutcome keeps success and saved outcomes ahead of reply fallbacks', () => {
+  assert.equal(resolveRowOutcome({ ok: true }, { outcome: 'paused' }), 'done');
+  assert.equal(resolveRowOutcome({ outcome: 'error' }, { outcome: 'paused' }), 'paused');
+  assert.equal(resolveRowOutcome({ outcome: 'paused_budget' }, { outcome: 'stopped' }), 'stopped');
+  assert.equal(resolveRowOutcome({ outcome: 'stopped' }), 'stopped');
+  assert.equal(resolveRowOutcome(), 'error');
+
+  for (const outcome of ['paused_budget', 'paused_steps', 'paused_time', 'paused_read_chunks', 'paused_stall']) {
+    assert.equal(resolveRowOutcome({ outcome }), 'paused');
+    assert.equal(resolveRowOutcome({ outcome: 'error' }, { outcome }), 'paused');
+  }
+});

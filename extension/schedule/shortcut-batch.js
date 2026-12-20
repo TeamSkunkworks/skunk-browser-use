@@ -1,4 +1,5 @@
 import { t } from '../shared/i18n.js';
+import { normalizeLimitOutcome } from '../shared/limit-outcomes.js';
 import { resolveShortcutPrompt } from './shortcut-template.js';
 
 export const MAX_BATCH_ROWS = 50;
@@ -47,6 +48,11 @@ export function prepareBatchRuns({
     prepared.push({ index: i + 1, input, prompt: resolved.text });
   }
   return { ok: true, rows: prepared };
+}
+
+export function resolveRowOutcome(reply, savedTurn) {
+  if (reply?.ok) return 'done';
+  return normalizeLimitOutcome(savedTurn?.outcome || reply?.outcome || 'error');
 }
 
 export function summarizeBatchOutcome(rows, stopReason = null) {

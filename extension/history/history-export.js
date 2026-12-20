@@ -1,9 +1,13 @@
 import { t } from '../shared/i18n.js';
 import { OUTCOME_LABELS, outcomeLabel } from './run-history.js';
+import { normalizeLimitOutcome } from '../shared/limit-outcomes.js';
 
 const label = (key, params) => t(`history.markdown.${key}`, params);
 const yesNo = (value) => label(value ? 'yes' : 'no');
-const exportOutcome = (outcome, fallback = outcome) => Object.hasOwn(OUTCOME_LABELS, outcome) ? outcomeLabel(outcome) : fallback;
+const exportOutcome = (outcome, fallback = outcome) => {
+  const normalized = normalizeLimitOutcome(outcome);
+  return Object.hasOwn(OUTCOME_LABELS, normalized) ? outcomeLabel(normalized) : fallback;
+};
 
 const STEP_BADGE_KEYS = {
   ok: 'diag.state.ok',
@@ -128,9 +132,35 @@ function batchMarkdown(batch) {
   return lines;
 }
 
+function normalizeRecordOutcome(record) {
+  const outcome = normalizeLimitOutcome(record?.outcome);
+  return outcome === record?.outcome ? record : { ...record, outcome };
+}
+
+function normalizeBatchRowForExport(row) {
+  const normalized = normalizeRecordOutcome(row);
+  return row?.thread ? { ...normalized, thread: normalizeThreadForExport(row.thread) } : normalized;
+}
+
+function normalizeThreadForExport(thread) {
+  if (!thread) return thread;
+  const { batch, turns } = thread;
+  const normalized = { ...thread };
+  if (Array.isArray(turns)) normalized.turns = turns.map(normalizeRecordOutcome);
+  if (Array.isArray(batch?.rows)) {
+    normalized.batch = { ...normalizeRecordOutcome(batch), rows: batch.rows.map(normalizeBatchRowForExport) };
+  } else if (batch) {
+    normalized.batch = normalizeRecordOutcome(batch);
+  }
+  return normalized;
+}
+
 export function formatHistoryExport(threads, format) {
-  if (format === 'json') return JSON.stringify({ version: 1, threads }, null, 2) + '\n';
-  return [`# ${label('title')}`, ...threads.map((thread, index) => [
+  const entries = Array.isArray(threads) ? threads : [];
+  if (format === 'json') {
+    return JSON.stringify({ version: 1, threads: entries.map(normalizeThreadForExport) }, null, 2) + '\n';
+  }
+  return [`# ${label('title')}`, ...entries.map((thread, index) => [
     `## ${label('thread', { count: index + 1 })}`,
     `### ${label('goal')}`, block(thread.goal),
     `- ${label('created')}: ${timestamp(thread.createdAt)}`,

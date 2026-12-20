@@ -8,6 +8,7 @@ import { HISTORY_INDEX_KEY, OUTCOME_LABELS, formatDateTime, outcomeLabel, search
 import { focusFirstAvailable, syncBackgroundInert, trapTabFocus } from '../ui/drawer-focus.js';
 import { formatHistoryExport } from './history-export.js';
 import { buildReplayScript, normalizeReplayPath, replayScriptStoppedStep } from '../agent/replay.js';
+import { normalizeLimitOutcome } from '../shared/limit-outcomes.js';
 
 const SEARCH_DEBOUNCE_MS = 150;
 const DAY_MS = 86_400_000;
@@ -32,8 +33,9 @@ function iconButton(doc, name, label, onClick) {
 
 function outcomePill(doc, outcome, label) {
   if (outcome === 'running') return element(doc, 'span', 'history-outcome', t('history.batchRow.running'));
-  const pill = element(doc, 'span', 'history-outcome', label || outcomeLabel(outcome));
-  pill.dataset.tone = outcome in OUTCOME_LABELS ? outcome : 'error';
+  const normalized = normalizeLimitOutcome(outcome);
+  const pill = element(doc, 'span', 'history-outcome', label || outcomeLabel(normalized));
+  pill.dataset.tone = normalized in OUTCOME_LABELS ? normalized : 'error';
   return pill;
 }
 

@@ -525,6 +525,13 @@ function createHistoryViewHarness(store, { confirmExport = () => true, confirmSa
       this.append(node);
       return node;
     }
+    prepend(...nodes) {
+      for (const node of [...nodes].reverse()) {
+        node.parentElement?.removeChild?.(node);
+        node.parentElement = this;
+        this.children.unshift(node);
+      }
+    }
     removeChild(node) {
       const index = this.children.indexOf(node);
       if (index >= 0) {
@@ -1100,4 +1107,193 @@ test('createHistoryView keeps focus on the same delete button across storage ref
     [HISTORY_INDEX_KEY]: [first, second, third].map(summarizeThread),
     ...Object.fromEntries([first, second, third].map((entry) => [threadStorageKey(entry.id), entry])),
   });
+});
+
+test('history view and exports normalize paused_* limit outcomes to paused identically across batch and detail', async () => {
+  const limitOutcomes = ['paused_budget', 'paused_steps', 'paused_time', 'paused_read_chunks', 'paused_stall'];
+  const now = Date.now();
+  const batchThread = {
+    id: 'batch_limit_1',
+    goal: '/check 일괄 실행 (5건)',
+    scheduled: false,
+    createdAt: now - 1000,
+    updatedAt: now,
+    turns: [],
+    batch: {
+      command: '/check',
+      totalRows: limitOutcomes.length,
+      outcome: 'paused_budget',
+      rows: limitOutcomes.map((outcome, index) => ({
+        index: index + 1,
+        input: `item-${index + 1}`,
+        status: 'error',
+        outcome,
+        result: `${outcome} reached`,
+        stepCount: 2,
+        threadId: `child_${index + 1}`,
+        thread: {
+          id: `child_${index + 1}`,
+          goal: `item-${index + 1}`,
+          turns: [
+            {
+              goal: `item-${index + 1}`,
+              startedAt: now - 500,
+              endedAt: now - 100,
+              durationMs: 400,
+              outcome,
+              label: '',
+              result: `${outcome} reached`,
+              stepCount: 2,
+              steps: [],
+              masked: true,
+            },
+          ],
+        },
+      })),
+    },
+  };
+  const childThreads = batchThread.batch.rows.map((row) => row.thread);
+  const seed = {
+    [HISTORY_INDEX_VERSION_KEY]: HISTORY_INDEX_VERSION,
+    [HISTORY_INDEX_KEY]: [batchThread, ...childThreads].map(summarizeThread),
+    [threadStorageKey(batchThread.id)]: batchThread,
+    ...Object.fromEntries(childThreads.map((entry) => [threadStorageKey(entry.id), entry])),
+  };
+
+  setLocale('ko');
+  await withStorage(async (store) => {
+    const harness = createHistoryViewHarness(store);
+    try {
+      await harness.view.open();
+      const openBatch = harness.list.querySelectorAll('.history-open')
+        .find((btn) => btn.dataset.threadId === batchThread.id);
+      assert.ok(openBatch);
+      await openBatch.onclick();
+      const batchRows = harness.detailView.querySelectorAll('.history-batch-row');
+      assert.equal(batchRows.length, limitOutcomes.length);
+      for (const row of batchRows) {
+        const pill = row.querySelector('.history-outcome');
+        assert.ok(pill);
+        assert.equal(pill.textContent, t('outcome.paused'));
+        assert.equal(pill.dataset.tone, 'paused');
+      }
+
+      const openFirstChild = batchRows[0].querySelector('.history-batch-open');
+      assert.ok(openFirstChild);
+      await openFirstChild.onclick();
+      const detailPill = harness.detailView.querySelector('.history-turn-meta')?.querySelector('.history-outcome');
+      assert.ok(detailPill);
+      assert.equal(detailPill.textContent, t('outcome.paused'));
+      assert.equal(detailPill.dataset.tone, 'paused');
+    } finally {
+      harness.view.close();
+    }
+  }, seed);
+
+  const markdown = formatHistoryExport([batchThread], 'markdown');
+  for (const outcome of limitOutcomes) {
+    assert.equal(markdown.includes(`결과: ${outcome}`), false);
+  }
+  const resultMatches = markdown.match(new RegExp(`- 결과: ${t('outcome.paused')}`, 'g')) || [];
+  assert.equal(resultMatches.length, limitOutcomes.length * 2);
+
+  const exported = JSON.parse(formatHistoryExport([batchThread], 'json'));
+  assert.equal(exported.threads[0].batch.outcome, 'paused');
+  for (const row of exported.threads[0].batch.rows) {
+    assert.equal(row.outcome, 'paused');
+    assert.equal(row.thread.turns[0].outcome, 'paused');
+  }
+});
+
+test('JSON export normalizes a nested batch beneath an unchanged parent row', () => {
+  const nestedBatch = {
+    outcome: 'paused_time',
+    rows: [{ outcome: 'paused_steps', thread: { turns: [{ outcome: 'paused_stall' }] } }],
+  };
+  const threads = [{ batch: { rows: [{ outcome: 'done', thread: { batch: nestedBatch } }] } }];
+  const exported = JSON.parse(formatHistoryExport(threads, 'json'));
+  const row = exported.threads[0].batch.rows[0];
+
+  assert.equal(row.outcome, 'done');
+  assert.deepEqual(row.thread.batch, {
+    outcome: 'paused',
+    rows: [{ outcome: 'paused', thread: { turns: [{ outcome: 'paused' }] } }],
+  });
+  assert.equal(nestedBatch.rows[0].thread.turns[0].outcome, 'paused_stall');
+});
+
+test('history view renders already-paused outcomes and falls back to error tone for unknown outcomes', async () => {
+  const now = Date.now();
+  const batchThread = {
+    id: 'batch_outcome_fallback',
+    goal: '/check 일괄 실행 (2건)',
+    scheduled: false,
+    createdAt: now - 1000,
+    updatedAt: now,
+    turns: [],
+    batch: {
+      command: '/check',
+      totalRows: 2,
+      outcome: 'paused',
+      rows: [
+        {
+          index: 1,
+          input: 'already-paused',
+          status: 'error',
+          outcome: 'paused',
+          result: 'limit reached',
+          stepCount: 1,
+          threadId: null,
+        },
+        {
+          index: 2,
+          input: 'unknown-outcome',
+          status: 'error',
+          outcome: 'unexpected_status',
+          result: 'unknown',
+          stepCount: 1,
+          threadId: null,
+        },
+      ],
+    },
+  };
+  const seed = {
+    [HISTORY_INDEX_VERSION_KEY]: HISTORY_INDEX_VERSION,
+    [HISTORY_INDEX_KEY]: [summarizeThread(batchThread)],
+    [threadStorageKey(batchThread.id)]: batchThread,
+  };
+
+  setLocale('ko');
+  await withStorage(async (store) => {
+    const harness = createHistoryViewHarness(store);
+    try {
+      await harness.view.open();
+      const openBatch = harness.list.querySelectorAll('.history-open')
+        .find((btn) => btn.dataset.threadId === batchThread.id);
+      assert.ok(openBatch);
+      await openBatch.onclick();
+      const batchRows = harness.detailView.querySelectorAll('.history-batch-row');
+      assert.equal(batchRows.length, 2);
+
+      const pausedPill = batchRows[0].querySelector('.history-outcome');
+      assert.ok(pausedPill);
+      assert.equal(pausedPill.textContent, t('outcome.paused'));
+      assert.equal(pausedPill.dataset.tone, 'paused');
+
+      const unknownPill = batchRows[1].querySelector('.history-outcome');
+      assert.ok(unknownPill);
+      assert.equal(unknownPill.textContent, t('outcome.error'));
+      assert.equal(unknownPill.dataset.tone, 'error');
+    } finally {
+      harness.view.close();
+    }
+  }, seed);
+});
+
+test('formatHistoryExport treats non-array threads input as an empty export', () => {
+  setLocale('ko');
+  for (const input of [null, undefined]) {
+    assert.deepEqual(JSON.parse(formatHistoryExport(input, 'json')), { version: 1, threads: [] });
+    assert.equal(formatHistoryExport(input, 'markdown'), `# ${t('history.markdown.title')}\n`);
+  }
 });
