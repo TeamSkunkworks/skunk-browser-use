@@ -325,8 +325,15 @@ test('verifyScopedInputFocus checks cross-origin focus through a temporary OOPIF
   let inputRoot = document;
   const input = { ownerDocument: document, getRootNode: () => inputRoot };
   const nodes = new Map([[input, 'input'], [host, 'host']]);
-  controller.evaluate = async (_target, expression, { contextId }) => contextId === 3
-    ? runInNewContext(expression, { document })
+  const innerFrame = { getRootNode: () => closedRoot };
+  const innerDocument = { defaultView: { parent: document.defaultView, frameElement: innerFrame } };
+  const innerInput = { ownerDocument: innerDocument, getRootNode: () => innerDocument };
+  innerDocument.querySelector = () => innerInput;
+  nodes.set(innerInput, 'innerInput');
+  const runFocusScript = (expression, contextId) =>
+    runInNewContext(expression, { document: contextId === 4 ? innerDocument : document });
+  controller.evaluate = async (_target, expression, { contextId }) => contextId === 3 || contextId === 4
+    ? runFocusScript(expression, contextId)
     : { url: 'https://pay.example/checkout', origin: 'https://pay.example' };
   controller.sendCommand = async (scopedTarget, method, params) => {
     const inChild = scopedTarget.sessionId === session.sessionId;
@@ -336,7 +343,7 @@ test('verifyScopedInputFocus checks cross-origin focus through a temporary OOPIF
     if (method === 'DOM.getFrameOwner') return { backendNodeId: 11 };
     if (method === 'Runtime.evaluate') {
       if (inChild) {
-        const value = runInNewContext(params.expression, { document });
+        const value = runFocusScript(params.expression, params.contextId);
         const objectId = nodes.get(value);
         return { result: objectId ? { subtype: 'node', objectId } : { type: 'object', objectId: 'result' } };
       }
@@ -347,13 +354,14 @@ test('verifyScopedInputFocus checks cross-origin focus through a temporary OOPIF
         iframe: { nodeName: 'IFRAME', backendNodeId: 11 },
         input: { nodeName: 'INPUT', backendNodeId: 22 },
         host: { nodeName: 'DIV', backendNodeId: 33 },
+        innerInput: { nodeName: 'INPUT', backendNodeId: 44 },
       };
       return { node: nodesById[params.objectId] };
     }
     if (method !== 'Runtime.releaseObjectGroup') assert.fail(`Unexpected CDP command: ${method}`);
   };
 
-  const verify = () => controller.verifyScopedInputFocus(rootTarget, { target, contextId: 3 }, {}, 1);
+  const verify = (contextId = 3) => controller.verifyScopedInputFocus(rootTarget, { target, contextId }, {}, 1);
   await t.test('accepts an input focused directly in the document', async () => {
     document.activeElement = input;
     assert.deepEqual(await verify(), { ok: true });
@@ -369,6 +377,12 @@ test('verifyScopedInputFocus checks cross-origin focus through a temporary OOPIF
     document.activeElement = host;
     closedRoot.activeElement = {};
     assert.equal((await verify()).reason, 'input_focus_changed');
+  });
+  await t.test('accepts focus in a same-origin iframe inside a closed root', async () => {
+    document.activeElement = host;
+    closedRoot.activeElement = innerFrame;
+    innerDocument.activeElement = innerInput;
+    assert.deepEqual(await verify(4), { ok: true });
   });
 });
 

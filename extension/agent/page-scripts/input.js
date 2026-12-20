@@ -77,7 +77,7 @@ export function buildInputFocusCheckScript(ref, returnElement = false) {
         if (!node) return ${returnElement ? 'visibleFocus' : '{ ok: false, checkFrameFocus: true }'};
       } else {
         node = root.host;
-        ${returnElement ? "if (root.mode === 'closed' && node?.ownerDocument === el.ownerDocument) visibleFocus = node;" : ''}
+        ${returnElement ? "if (root.mode === 'closed' && node) visibleFocus = node;" : ''}
       }
     }
     return { ok: true };
