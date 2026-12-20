@@ -3034,23 +3034,25 @@ function notifyInteractiveRun(details) {
   });
 }
 
-function armInteractiveConfirmNotice(signal) {
+function armInteractiveConfirmNotice(pending, signal) {
   if (!interactiveNotificationsEnabled || signal?.aborted) return () => {};
-  let sent = false;
   const send = () => {
-    if (sent || document.visibilityState === 'visible') return;
-    sent = true;
-    notifyInteractiveRun({ outcome: 'needs_confirm', durationMs: 0, waiting: true, panelVisible: false });
+    if (pending.confirmationId || !interactiveNotificationsEnabled || document.visibilityState === 'visible') return;
+    pending.confirmationId = crypto.randomUUID();
+    notifyInteractiveRun({
+      outcome: 'needs_confirm', waiting: true, panelVisible: false, confirmationId: pending.confirmationId,
+    });
   };
-  const onHide = () => send();
-  const stop = () => {
-    document.removeEventListener('visibilitychange', onHide);
-    signal?.removeEventListener('abort', stop);
-  };
-  document.addEventListener('visibilitychange', onHide);
-  signal?.addEventListener('abort', stop);
+  document.addEventListener('visibilitychange', send);
   send();
-  return stop;
+  return () => {
+    document.removeEventListener('visibilitychange', send);
+    if (pending.confirmationId) {
+      chrome.runtime.sendMessage({
+        type: 'CLEAR_INTERACTIVE_CONFIRMATION', confirmationId: pending.confirmationId,
+      }).catch(() => {});
+    }
+  };
 }
 
 let confirmationCardSequence = 0;
@@ -3093,7 +3095,8 @@ function jumpToPendingConfirmation() {
   if (!pending) return;
   if (!settingsDrawer.classList.contains('hidden')) closeSettingsDrawer();
   if (historyView.isOpen()) historyView.close();
-  scrollChatToBottom(true);
+  pending.card.scrollIntoView({ block: 'nearest' });
+  pending.safeButton.scrollIntoView({ block: 'nearest' });
   focusFirstAvailable(pending.safeButton);
 }
 
@@ -3135,7 +3138,7 @@ function promptUserPlanConfirmation(turn, plan) {
   turn.cardsContainer.appendChild(card);
   scrollChatToBottom(true);
   const safeButton = card.querySelector('[data-decision="stop"]');
-  const pending = { textKey: 'plan.waiting', safeButton };
+  const pending = { textKey: 'plan.waiting', card, safeButton };
   pendingConfirmation = pending;
   renderConfirmationPendingBanner();
   if (!findOpenDrawer(settingsDrawer.parentElement)) safeButton?.focus();
@@ -3148,7 +3151,7 @@ function promptUserPlanConfirmation(turn, plan) {
   };
 
   return new Promise((resolve) => {
-    const stopNotice = armInteractiveConfirmNotice(plan?.signal);
+    const stopNotice = armInteractiveConfirmNotice(pending, plan?.signal);
     let settled = false;
     const settle = (decision) => {
       if (settled) return;
@@ -3258,7 +3261,7 @@ function promptUserRiskyConfirmation(turn, info) {
   turn.cardsContainer.appendChild(card);
   scrollChatToBottom(true);
   const safeButton = card.querySelector('[data-decision="skip"]') || card.querySelector('[data-decision="stop"]');
-  const pending = { textKey: 'risk.waiting', safeButton };
+  const pending = { textKey: 'risk.waiting', card, safeButton };
   pendingConfirmation = pending;
   renderConfirmationPendingBanner();
   if (!findOpenDrawer(settingsDrawer.parentElement)) safeButton?.focus();
@@ -3286,7 +3289,7 @@ function promptUserRiskyConfirmation(turn, info) {
   };
 
   return new Promise((resolve) => {
-    const stopNotice = armInteractiveConfirmNotice(info?.signal);
+    const stopNotice = armInteractiveConfirmNotice(pending, info?.signal);
     let settled = false;
     const settle = (decision) => {
       if (settled) return;
@@ -4153,7 +4156,11 @@ function closeSettingsDrawer() {
   settingsOpener = null;
 }
 
-function openScheduledHistory({ threadId = null, view, historyNotice } = {}) {
+function openScheduledHistory({ threadId = null, view, historyNotice, confirmationId } = {}) {
+  if (confirmationId) {
+    if (pendingConfirmation?.confirmationId === confirmationId) jumpToPendingConfirmation();
+    return;
+  }
   if (historyView.isOpen()) historyView.close();
   if (!threadId && view === 'shortcuts') {
     openSettingsDrawer();
