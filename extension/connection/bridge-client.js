@@ -3,6 +3,7 @@ import { normalizeSiteNotePayload } from '../settings/site-notes.js';
 import { agentCliName } from '../shared/agent-backend.js';
 import { t } from '../shared/i18n.js';
 import { isLimitOutcome } from '../shared/limit-outcomes.js';
+import { supportPreQueryFailure } from '../shared/pre-query-failure.js';
 
 const RUN_END_OUTCOMES = new Set(['done', 'incomplete', 'stopped', 'needs_confirm', 'error']);
 
@@ -482,8 +483,9 @@ export class BridgeClient {
     }
   }
 
-  endRun(runId, { outcome, step, steps } = {}) {
+  endRun(runId, { outcome, step, steps, preQueryFailure } = {}) {
     if (typeof runId !== 'string' || !runId || this.pendingRunEnds.has(runId)) return;
+    const failure = outcome === 'error' ? supportPreQueryFailure(preQueryFailure) : undefined;
     const message = {
       type: 'end_run',
       runId,
@@ -491,6 +493,7 @@ export class BridgeClient {
       ...(RUN_END_OUTCOMES.has(outcome) || isLimitOutcome(outcome) ? { outcome } : {}),
       ...(Number.isInteger(step) && step >= 0 ? { step } : {}),
       ...(Number.isInteger(steps) && steps >= 0 ? { steps } : {}),
+      ...(failure ? { preQueryFailure: failure } : {}),
     };
     this.pendingRunEnds.set(runId, message);
     this.send(message);

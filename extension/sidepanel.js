@@ -2352,6 +2352,7 @@ const ACTION_ICONS = {
 };
 
 const STEP_STATUS_KEYS = Object.freeze({
+  '다운로드 요청 · 완료 미확인': 'step.status.downloadUnconfirmed',
   '재시도': 'step.retry',
   '토큰 초과': 'step.status.tokens',
   '스텝 초과': 'step.status.steps',
@@ -2859,7 +2860,7 @@ function buildStepItem(entry) {
       </div>
       ${entry.reason ? `<div class="step-reason">${escapeHtml(entry.reason)}</div>` : ''}
     </div>
-    ${failed
+    ${failed || stepStatusKey(entry.status) === 'step.status.downloadUnconfirmed'
       ? `<span class="step-tag">${escapeHtml(stepStatusLabel(entry.status))}</span>`
       : `<span class="step-state" title="${t('step.done')}">${icon('check', 14)}</span>`}
   `;

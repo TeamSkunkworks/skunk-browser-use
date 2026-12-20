@@ -14,6 +14,7 @@ import { normalizeUserImages } from '../extension/settings/user-images.js';
 import { modelScreenFrameFits } from '../extension/agent/media/screen-capture.js';
 import { pickDefaultModel } from '../extension/shared/model-options.js';
 import { supportActionExecution } from '../extension/shared/action-execution.js';
+import { supportPreQueryFailure } from '../extension/shared/pre-query-failure.js';
 import { handleMcpRpc, incomingQueryScope, MCP_PROTOCOL_VERSIONS } from './mcp/mcp-protocol.js';
 import { MCP_GOAL_ERRORS, mcpGoalActionError, normalizeMcpAllowedHosts } from '../extension/mcp/mcp-policy.js';
 import { completeMcpResult, dispatchMcpTool, forgetMcpPanel, forwardMcpProgress, noteMcpPanel } from './mcp/mcp-hub.js';
@@ -710,12 +711,13 @@ wss.on('connection', (ws) => {
         const { runId } = msg;
         if (!endedRuns.has(runId)) {
           endedRuns.add(runId);
+          const preQueryFailure = msg.outcome === 'error' ? supportPreQueryFailure(msg.preQueryFailure) : undefined;
           devLog('run ended', '', {
             kind: 'run.end',
             runId,
             ...runLogMeta(ws, runId, null, msg),
             ...(Number.isInteger(msg.step) && msg.step >= 0 ? { step: msg.step } : {}),
-            data: { outcome: msg.outcome, steps: msg.steps, endedAt: msg.endedAt },
+            data: { outcome: msg.outcome, steps: msg.steps, endedAt: msg.endedAt, preQueryFailure },
             toConsole: false,
           });
           await closeRunSession(ws, runId);

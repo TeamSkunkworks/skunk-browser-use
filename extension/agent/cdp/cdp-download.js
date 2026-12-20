@@ -169,6 +169,5 @@ export async function saveDownload(controller, tabId, { content, format, filenam
     total: byteLength,
   };
   addDownload(controller.downloads, downloadEntry);
-  const detail = formatDownloadRow(downloadEntry);
-  return { ok: true, detail };
+  return { ok: true, downloadState: downloadEntry.state, detail: formatDownloadRow(downloadEntry) };
 }

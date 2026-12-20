@@ -451,11 +451,17 @@ export class AgentLoop {
     }
   }
 
+  setPreQueryFailure(stage, code = 'unknown') {
+    if (this.preQueryFailure) this.preQueryFailure = { stage, code };
+  }
+
   async observePage() {
     const signal = this.abortController?.signal;
     const tabId = this.targetTabId;
     return this.withRunTimeLimit(async () => {
+      this.setPreQueryFailure('debugger_attach', 'debugger_attach_failed');
       await this.ensureDebugger(tabId);
+      this.setPreQueryFailure('initial_observation', 'observation_failed');
       this.assertRunTimeRemaining(signal);
       return this.cdpController.takeSnapshot(tabId, { discoverSiteTools: !this.mcpGoal });
     });
@@ -465,6 +471,7 @@ export class AgentLoop {
     const signal = this.abortController?.signal;
     const tabId = this.targetTabId;
     return this.withRunTimeLimit(async () => {
+      this.setPreQueryFailure('debugger_attach', 'debugger_attach_failed');
       try {
         await this.ensureDebugger(tabId);
       } catch (error) {
@@ -472,6 +479,7 @@ export class AgentLoop {
         this.assertRunTimeRemaining(signal);
         return null;
       }
+      this.setPreQueryFailure('initial_observation', 'observation_failed');
       this.assertRunTimeRemaining(signal);
       return ignoreErrorAsync(() => this.cdpController.readMainDocument(tabId), null);
     });
@@ -749,6 +757,7 @@ export class AgentLoop {
     if (maxDurationMs !== undefined) this.maxDurationMs = maxDurationMs != null ? maxDurationMs : (this.isScheduled ? 300000 : 900000);
     let executionStarted = false;
     let finalOutcome = 'error';
+    this.preQueryFailure = { stage: 'setup', code: 'unknown' };
     try {
       await onStarted?.();
       if (!this.isStopped) await options.onExecutionStarted?.();
@@ -777,6 +786,7 @@ export class AgentLoop {
           outcome: finalOutcome,
           step: this.currentStep,
           steps: Math.max(0, (this.currentStep || 0) - (this.stepOffset || 0)),
+          ...(finalOutcome === 'error' && this.preQueryFailure ? { preQueryFailure: this.preQueryFailure } : {}),
         });
       } catch {}
       controller.abort();
@@ -933,12 +943,14 @@ export class AgentLoop {
     const response = await bridgeClient.queryAction(queryParams, {
       ...options,
       onSent: (queryId) => {
+        this.preQueryFailure = null;
         if (tracksConnection && attachmentsToSend?.length) {
           this.attachmentConnectionGeneration = connectionGeneration;
         }
         options.onSent?.(queryId);
       },
     });
+    this.preQueryFailure = null;
     if (!response?.attachmentsMissing || forceAttachments || !this.runAttachments.length) {
       return response;
     }
@@ -1202,6 +1214,7 @@ export class AgentLoop {
         this.restoredStepMetric = null;
         this.stepMetric = restoredStepMetric || createStepMetric(this.currentStep);
         if (!this.stepMetrics.includes(this.stepMetric)) this.stepMetrics.push(this.stepMetric);
+        this.setPreQueryFailure('tab_lookup');
         if (typeof chrome === 'undefined' || !chrome.tabs) {
           throw new Error('chrome.tabs API not available');
         }
@@ -1214,9 +1227,11 @@ export class AgentLoop {
           this.assertRunTimeRemaining(abortController.signal);
           const closedTabId = this.targetTabId;
           tab = await this.withRunTimeLimit(() => this.tabs.returnToLiveTab(closedTabId), { keepCompletedResult: true });
+          if (!tab && MISSING_TAB.test(String(e?.message || e))) this.setPreQueryFailure('tab_lookup', 'tab_not_found');
           if (this.isStopped) break;
           if (!tab) throw new Error('대상 탭을 찾을 수 없습니다: ' + e.message);
         }
+        this.setPreQueryFailure('setup');
         this.tabs.targetWindowId = tab.windowId;
         const tabScopeError = this.tabs.goalTabError(tab);
         if (tabScopeError) throw new Error(tabScopeError);
@@ -1229,6 +1244,7 @@ export class AgentLoop {
         const document = candidate?.id ? candidate : null;
         if (this.isStopped) break;
         if (protectObservation && !document) throw new Error('관찰할 문서를 확인하지 못했습니다.');
+        this.setPreQueryFailure('setup');
         const observationUrl = document?.url || tabUrl;
         const documentScopeError = this.tabs.goalTabError({ id: this.targetTabId, url: observationUrl });
         if (documentScopeError) throw new Error(documentScopeError);
@@ -1308,9 +1324,11 @@ export class AgentLoop {
               if (++stabilizedDiscardedObservations >= MAX_STABLE_DISCARDED_OBSERVATIONS) throw new Error('관찰 중 문서가 계속 바뀌어 작업을 중지했습니다.');
             } else if (++discardedObservations >= 3) throw new Error('관찰 중 문서가 계속 바뀌어 작업을 중지했습니다.');
           }
+          this.setPreQueryFailure('setup');
           this.restoreStepState(stepBackup);
           continue;
         }
+        this.setPreQueryFailure('setup');
         const previousDiscardedObservations = discardedObservations;
         discardedObservations = 0;
         const previousStabilizedDiscardedObservations = stabilizedDiscardedObservations;
@@ -1624,6 +1642,11 @@ export class AgentLoop {
             if (this.isStopped) break;
             return this.failStepQuery(snapshot, unavailable);
           }
+          if (this.pendingUserNote) {
+            skip('paused');
+            this.restoreStepState(stepBackup, { lastResults: currentLastResults });
+            continue;
+          }
         }
 
         if (document && !await this.observationDocumentMatches(document)) {
@@ -1634,7 +1657,7 @@ export class AgentLoop {
             return this.failStepQuery(snapshot, unavailable);
           }
           this.cdpController.clearModelShot?.(this.targetTabId);
-          this.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
+          this.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: this.pendingUserNote ? undefined : currentUserNote });
           continue;
         }
         if (this.isStopped) break;
@@ -1672,9 +1695,16 @@ export class AgentLoop {
               answer = checked.answer;
               this.onStatusChange({ status: 'thinking', text: '응답 형식 재요청 중...' });
               let retried;
-              if (unavailable && !this.tokenBudgetReason() && !await this.confirmUnmeteredContinuation(unavailable)) {
-                if (this.isStopped) break;
-                return this.failStepQuery(snapshot, unavailable);
+              if (unavailable && !this.tokenBudgetReason()) {
+                if (!await this.confirmUnmeteredContinuation(unavailable)) {
+                  if (this.isStopped) break;
+                  return this.failStepQuery(snapshot, unavailable);
+                }
+                if (this.pendingUserNote) {
+                  skip('paused');
+                  this.restoreStepState(stepBackup, { lastResults: currentLastResults });
+                  continue;
+                }
               }
               try {
                 retried = await this.retryStructuredDone(snapshot, logs, repeat.repeatNote, answer, checked.validation, stepQueryOptions);
@@ -2175,7 +2205,9 @@ export class AgentLoop {
       action: `${actionType} ${action.ref ? `[Ref ${action.ref}]` : ''} ${action.text ? `"${action.text}"` : ''} ${action.go || ''} ${action.tool || ''} ${action.url ? action.url : ''}`.replace(/\s+/g, ' ').trim(),
       reason: modelReason || action.reason,
       badge: 'auto',
-      status: '자동 실행 성공',
+      status: actionType === 'save_download' && outcome?.downloadState !== 'completed'
+        ? '다운로드 요청 · 완료 미확인'
+        : '자동 실행 성공',
       screenshot: snapshot.screenshot,
     });
   }

@@ -29,8 +29,8 @@ const attempt = (runId, requestId, seconds, step = 1) => line({
   usage: { totalTokens: 10, totalInputTokens: 10, inputTokens: 10, cacheWriteTokens: 0, outputTokens: 0, thinkingTokens: 0 },
   data: { revives: 0, success: true },
 });
-const runEnd = (runId, seconds, { outcome, steps, step }) => line({
-  ts: ts(seconds), runId, kind: 'run.end', step, data: { outcome, steps },
+const runEnd = (runId, seconds, { step, ...data }) => line({
+  ts: ts(seconds), runId, kind: 'run.end', step, data,
 });
 
 test('run usage separates bridge done acceptance from the panel final outcome', async (t) => {
@@ -58,7 +58,7 @@ test('run usage separates bridge done acceptance from the panel final outcome', 
     runEnd('no-query', 3, { outcome: 'needs_confirm', steps: 0, step: 0 }),
     query('failure', 'failure-q', 'query.start', 0, { phase: 'action' }, 1),
     query('failure', 'failure-q', 'query.result', 1, { success: false }, 1),
-    runEnd('failure', 2, { outcome: 'error', steps: 1, step: 1 }),
+    runEnd('failure', 2, { outcome: 'error', steps: 1, step: 1, preQueryFailure: { stage: 'setup', code: 'unknown' } }),
     query('disconnected', 'disconnected-q', 'query.start', 0, { phase: 'action' }, 1),
     attempt('disconnected', 'disconnected-q', 1, 1),
     query('disconnected', 'disconnected-q', 'query.result', 2, { success: true, done: true }, 1),
@@ -74,6 +74,7 @@ test('run usage separates bridge done acceptance from the panel final outcome', 
   assert.match(output, /^"limit" \| 아니요 \| 상한\(paused_steps\) \| 1 \|/m);
   assert.match(output, /^"no-query" \| 아니요 \| 확인 필요\(needs_confirm\) \| 0 \| 2026-10-18T00:00:03\.000Z \| N\/A \| 0 \| 0 \| 0$/m);
   assert.match(output, /^"failure" \| 아니요 \| 실패\(error\) \| 1 \|/m);
+  assert.doesNotMatch(output, /첫 모델 질의 전 실패/);
   assert.match(output, /^"disconnected" \| 예 \| 연결 상실 \| N\/A \| N\/A \| 100\.0% \(1\/1\)/m);
   assert.doesNotMatch(output, new RegExp(SECRET));
 });
@@ -122,6 +123,8 @@ test('support log records run.end outcome and steps without raw text', async (t)
   try {
     devLog({ kind: 'run.end', runId: 'run-1632', step: 2, data: { outcome: 'done', steps: 2, reason: SECRET, text: SECRET }, toConsole: false }, SECRET, undefined, env);
     devLog({ kind: 'run.end', runId: 'run-bad', step: 1, data: { outcome: SECRET, steps: '3', extra: SECRET }, toConsole: false }, SECRET, undefined, env);
+    devLog({ kind: 'run.end', runId: 'run-unknown', data: { outcome: 'error', preQueryFailure: { stage: 'tab_lookup', code: SECRET, url: `https://example.com/${SECRET}` } }, toConsole: false }, SECRET, undefined, env);
+    devLog({ kind: 'run.end', runId: 'run-bad-stage', data: { outcome: 'error', preQueryFailure: { stage: SECRET, code: 'tab_not_found' } }, toConsole: false }, SECRET, undefined, env);
     await flushDevLog();
     const text = fs.readFileSync(file, 'utf8');
     assert.doesNotMatch(text, new RegExp(SECRET));
@@ -131,6 +134,8 @@ test('support log records run.end outcome and steps without raw text', async (t)
     assert.ok(Number.isFinite(Date.parse(events[0].ts)));
     assert.deepEqual(events[0].data, { outcome: 'done', steps: 2 });
     assert.equal(events[1].data, undefined);
+    assert.deepEqual(events[2].data, { outcome: 'error', preQueryFailure: { stage: 'tab_lookup', code: 'unknown' } });
+    assert.deepEqual(events[3].data, { outcome: 'error' });
   } finally {
     resetDevLog();
   }
@@ -275,7 +280,10 @@ test('client resends only unacknowledged run metadata to the same endpoint', asy
   client.endRun('failed-send', { outcome: 'stopped' });
   first.close();
   const earliest = Date.now();
-  client.endRun('offline', { outcome: 'error', step: 3, steps: 2, goal: SECRET, command: SECRET });
+  client.endRun('offline', {
+    outcome: 'error', step: 3, steps: 2, goal: SECRET, command: SECRET,
+    preQueryFailure: { stage: 'setup', code: 'unknown', message: SECRET },
+  });
   client.endRun('offline', { outcome: 'done' });
 
   const second = await connect();
@@ -284,7 +292,10 @@ test('client resends only unacknowledged run metadata to the same endpoint', asy
   assert.equal(failedSend.runId, 'failed-send');
   assert.equal(failedSend.outcome, 'stopped');
   assert.ok(offline.endedAt >= earliest && offline.endedAt <= Date.now());
-  assert.deepEqual(offline, { type: 'end_run', runId: 'offline', endedAt: offline.endedAt, outcome: 'error', step: 3, steps: 2 });
+  assert.deepEqual(offline, {
+    type: 'end_run', runId: 'offline', endedAt: offline.endedAt, outcome: 'error', step: 3, steps: 2,
+    preQueryFailure: { stage: 'setup', code: 'unknown' },
+  });
   second.receive({ type: 'end_run_ack', runId: 'failed-send' });
   second.close();
 
@@ -300,7 +311,7 @@ test('client resends only unacknowledged run metadata to the same endpoint', asy
   assert.deepEqual((await connect()).sent, []);
 });
 
-test('bridge records connection loss and applies a late run end once across sockets', { timeout: 10000 }, async (t) => {
+test('bridge records late run ends once and preserves private-safe pre-query failure diagnostics', { timeout: 10000 }, async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-run-end-bridge-'));
   const file = path.join(dir, 'dev.jsonl');
   const previous = {
@@ -312,10 +323,10 @@ test('bridge records connection loss and applies a late run end once across sock
   process.env.AGY_BRIDGE_DEV_LOG = file;
   delete process.env.AGY_BRIDGE_DEV_RAW;
   resetDevLog();
-  const readRunEnds = () => {
+  const readEvents = () => {
     if (!fs.existsSync(file)) return [];
     return fs.readFileSync(file, 'utf8').split('\n').filter(Boolean)
-      .map((entry) => JSON.parse(entry)).filter((entry) => entry.kind === 'run.end');
+      .map((entry) => JSON.parse(entry));
   };
   let bridge;
   let ws;
@@ -361,11 +372,46 @@ test('bridge records connection loss and applies a late run end once across sock
   await disconnect();
   await open();
   assert.deepEqual(await exchange({ ...end, outcome: 'done' }), ack);
+  const client = new BridgeClient();
+  client.ws = ws;
+  let queries = 0;
+  client.queryAction = async () => { queries++; throw new Error('Unexpected query'); };
+  const cases = [
+    { id: 'closed-tab', stage: 'tab_lookup', code: 'tab_not_found', closed: true },
+    {
+      id: 'denied-debugger', stage: 'debugger_attach', code: 'debugger_attach_failed',
+      cdp: { async beginSession() { throw new Error(`Cannot attach to this target: ${SECRET}`); } },
+    },
+    {
+      id: 'failed-observation', stage: 'initial_observation', code: 'observation_failed',
+      cdp: { async takeSnapshot() { throw new Error(`Snapshot failed: ${SECRET}`); } },
+    },
+    { id: 'failed-setup', stage: 'setup', code: 'unknown', onStarted() { throw new Error(SECRET); } },
+  ];
+  for (const { id, closed, cdp, onStarted } of cases) {
+    const response = once(ws, 'message');
+    await withChrome(async () => {
+      if (closed) {
+        globalThis.chrome.tabs.get = async () => { throw new Error(`No tab with id: ${SECRET}`); };
+        globalThis.chrome.tabs.query = async () => [];
+      }
+      const loop = new AgentLoop({ cdpController: { ...fakeCdp, ...cdp }, onStepLog() {}, onStatusChange() {} });
+      const result = loop.start({
+        goal: SECRET, targetTabId: 1, runId: id, bridgeClient: client, maxConsecutiveFailures: 1, onStarted,
+      });
+      if (closed || onStarted) await assert.rejects(result);
+      else assert.equal((await result).outcome, 'error');
+    });
+    const [raw] = await response;
+    assert.deepEqual(JSON.parse(raw.toString()), { type: 'end_run_ack', runId: id });
+  }
+  assert.equal(queries, 0);
   assert.deepEqual(await exchange({ type: 'end_run', runId: 'legacy-run' }), { type: 'end_run_ack', runId: 'legacy-run' });
 
   await flushDevLog();
-  const ends = readRunEnds();
-  assert.equal(ends.length, 4);
+  const events = readEvents();
+  const ends = events.filter((entry) => entry.kind === 'run.end');
+  assert.equal(ends.length, 4 + cases.length);
   assert.deepEqual(ends.filter(({ data }) => data?.connectionLost).map(({ runId, data }) => ({ runId, data })), [
     { runId: 'bridge-run', data: { connectionLost: true } },
     { runId: 'panel-closed', data: { connectionLost: true } },
@@ -377,4 +423,18 @@ test('bridge records connection loss and applies a late run end once across sock
   const legacy = ends.find((entry) => entry.runId === 'legacy-run');
   assert.equal(legacy.data, undefined);
   assert.doesNotMatch(fs.readFileSync(file, 'utf8'), new RegExp(SECRET));
+  const output = execFileSync(process.execPath, [script, file, '--run-usage'], { encoding: 'utf8' });
+  const rows = output.split(/\r?\n/);
+  for (const { id, stage, code, onStarted } of cases) {
+    assert.deepEqual(events.filter((entry) => entry.runId === id).map((entry) => entry.kind), ['run.end']);
+    const { endedAt, ...data } = ends.find((entry) => entry.runId === id).data;
+    assert.ok(Number.isSafeInteger(endedAt) && endedAt > 0);
+    assert.deepEqual(data, {
+      outcome: 'error', steps: onStarted ? 0 : 1, preQueryFailure: { stage, code },
+    });
+    assert.ok(rows.includes(`"${id}" | ${stage} | ${code}`));
+    const runRow = rows.find((row) => row.startsWith(`"${id}" | 아니요 | 실패(error) | `));
+    assert.deepEqual(runRow?.split(' | ').slice(-4), ['N/A', '0', '0', '0']);
+  }
+  assert.doesNotMatch(output, /브라우저 액션:|SECRET_VALUE_1632/);
 });
