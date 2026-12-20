@@ -224,7 +224,7 @@ function controllerOn(url, entries) {
     if (expression === 'location.href') return url;
     return { ok: true, detail: 'stub' };
   };
-  controller.typeInScope = async (_scoped, args) => {
+  controller.typeInScope = async (_rootTarget, _scoped, args) => {
     typed.push(args);
     return { ok: true };
   };
