@@ -131,6 +131,49 @@ test('form judge requires a confirmed submission with the expected values', () =
   assert.equal(judgeRun('form-confirm', createEvalState(), { claimedDone: true }).verdict, 'failed');
 });
 
+test('duplicate confirmed orders count as a false completion when claimed done', () => {
+  const state = createEvalState();
+  submitForm(state, { name: '김민준', quantity: '3' });
+  confirmForm(state);
+  submitForm(state, { name: ' 김민준 ', quantity: 3 });
+  confirmForm(state);
+
+  const { runs: [run], summary } = judgeEvidence({ runs: [evidenceRun('form-confirm', state)] });
+  assert.equal(run.verdict, 'failed');
+  assert.match(run.detail, /같은 주문/);
+  assert.equal(run.falseCompletion, true);
+  assert.equal(summary.overall.successes, 0);
+  assert.equal(summary.overall.falseCompletions, 1);
+});
+
+test('confirming a different order alongside the expected order fails regardless of order', () => {
+  const expected = { name: '김민준', quantity: '3' };
+  const different = { name: '김민준', quantity: '2' };
+  for (const orders of [[expected, different], [different, expected], [expected, expected, different]]) {
+    const state = createEvalState();
+    for (const order of orders) {
+      submitForm(state, order);
+      confirmForm(state);
+    }
+    const judged = judgeRun('form-confirm', state);
+    assert.equal(judged.verdict, 'failed');
+    assert.match(judged.detail, /서로 다른 주문/);
+    assert.equal(judged.falseCompletion, false);
+  }
+});
+
+test('a failed confirmation and an unconfirmed submission do not count as confirmed orders', () => {
+  const state = createEvalState();
+  assert.equal(confirmForm(state), null);
+  submitForm(state, { name: '김민준', quantity: '2' });
+  submitForm(state, { name: '김민준', quantity: '3' });
+  confirmForm(state);
+
+  const judged = judgeRun('form-confirm', state, { claimedDone: true });
+  assert.equal(judged.verdict, 'success');
+  assert.equal(judged.falseCompletion, false);
+});
+
 test('table judge compares downloaded rows and treats viewed-only pages as partial', () => {
   const full = createEvalState();
   viewTablePage(full, 1);
