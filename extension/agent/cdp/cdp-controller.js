@@ -1897,13 +1897,13 @@ export class CdpController extends CdpSessionManager {
     return state === 'hidden';
   }
 
-  async dispatchDrag(target, x1, y1, x2, y2, { resolveStart } = {}) {
+  async dispatchDrag(target, x1, y1, x2, y2, { resolveStart, resolveEnd } = {}) {
     const steps = 8;
     const hidden = await this.isPageHidden(target);
     let startX = Math.round(Number(x1) || 0);
     let startY = Math.round(Number(y1) || 0);
-    const endX = Math.round(Number(x2) || 0);
-    const endY = Math.round(Number(y2) || 0);
+    let endX = Math.round(Number(x2) || 0);
+    let endY = Math.round(Number(y2) || 0);
     this.dragIntercept = null;
     await this.sendCommand(target, 'Input.setInterceptDrags', { enabled: true }).catch(logIgnored);
     let lastX = startX;
@@ -1921,6 +1921,13 @@ export class CdpController extends CdpSessionManager {
     };
     const release = (x, y) => this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1, buttons: 0 });
     let buttonDown = false;
+    const cancel = async (html5) => {
+      if (html5) await this.sendCommand(target, 'Input.cancelDragging', {}).catch(logIgnored);
+      if (buttonDown) {
+        buttonDown = false;
+        await release(lastX, lastY).catch(logIgnored);
+      }
+    };
     try {
       await move({ type: 'mouseMoved', x: startX, y: startY });
       if (resolveStart) {
@@ -1948,6 +1955,29 @@ export class CdpController extends CdpSessionManager {
       }
       const intercept = this.dragIntercept;
       const html5 = intercept?.sessionId === (target.sessionId || '') && Boolean(intercept.data);
+      if (resolveEnd) {
+        for (let attempt = 0; ; attempt += 1) {
+          const fresh = await resolveEnd({ x: endX, y: endY });
+          if (!fresh?.ok) {
+            await cancel(html5);
+            return fresh || { ok: false, reason: 'covered' };
+          }
+          if (fresh.inputTarget && (fresh.inputTarget.sessionId || '') !== (target.sessionId || '')) {
+            await cancel(html5);
+            return { ok: false, reason: 'cross_frame_drag' };
+          }
+          const nextX = Math.round(fresh.x);
+          const nextY = Math.round(fresh.y);
+          if (nextX === endX && nextY === endY) break;
+          if (attempt === 1) {
+            await cancel(html5);
+            return { ok: false, reason: 'covered' };
+          }
+          endX = nextX;
+          endY = nextY;
+          await move({ type: 'mouseMoved', x: endX, y: endY, button: 'left', buttons: 1 });
+        }
+      }
       if (html5) {
         for (const type of ['dragEnter', 'dragOver', 'drop']) {
           await this.sendCommand(target, 'Input.dispatchDragEvent', { type, x: endX, y: endY, data: intercept.data });
@@ -2133,14 +2163,25 @@ export class CdpController extends CdpSessionManager {
       if (!this.#pointInViewport(x1, y1, inputViewport) || !this.#pointInViewport(x2, y2, inputViewport)) {
         return { ok: false, reason: 'out_of_view' };
       }
-      const result = await this.dispatchDrag(inputTarget, x1, y1, x2, y2, params.ref ? {
-        resolveStart: () => this.resolveRefPoint(target, {
+      const dragOptions = {};
+      if (params.ref) {
+        dragOptions.resolveStart = () => this.resolveRefPoint(target, {
           ref: params.ref,
           frameId: params.frameId,
           sessionId: params.sessionId,
           settled: true,
-        }),
-      } : {});
+        });
+      }
+      if (params.toRef) {
+        dragOptions.resolveEnd = () => this.resolveRefPoint(target, {
+          ref: params.toRef,
+          frameId: params.toFrameId,
+          sessionId: params.toSessionId,
+          scroll: false,
+          settled: true,
+        });
+      }
+      const result = await this.dispatchDrag(inputTarget, x1, y1, x2, y2, dragOptions);
       if (!result?.ok) return result;
       const coords = {};
       const conversions = [];
