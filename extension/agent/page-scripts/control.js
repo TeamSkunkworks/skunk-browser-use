@@ -96,7 +96,7 @@ export function buildFrameHostShownScript() {
 
 export function buildSiteToolScript(mode, name, args) {
   const payload = JSON.stringify({
-    mode: mode === 'call' ? 'call' : 'list',
+    mode: mode === 'call' || mode === 'names' ? mode : 'list',
     name: String(name || ''),
     args: args && typeof args === 'object' ? args : {},
   });
@@ -129,24 +129,33 @@ export function buildSiteToolScript(mode, name, args) {
     }
     const entries = contexts();
     if (!entries.length) return { ok: false, reason: 'no_site_tools' };
-    if (request.mode === 'list') {
+    if (request.mode !== 'call') {
+      const namesOnly = request.mode === 'names';
       const results = await Promise.all(
         entries.map(async (entry) => {
           const got = await toolsOf(entry);
           const tools = [];
           for (const tool of got.list || []) {
             if (!tool || !tool.name) continue;
-            tools.push({
-              name: String(tool.name),
-              description: clipText(String(tool.description || ''), 240),
-              inputSchema: tool.inputSchema || tool.parameters || null,
-            });
+            const name = String(tool.name);
+            if (namesOnly) {
+              tools.push(name);
+              if (tools.length === 12) break;
+            } else {
+              tools.push({
+                name,
+                description: clipText(String(tool.description || ''), 240),
+                inputSchema: tool.inputSchema || tool.parameters || null,
+              });
+            }
           }
           return { entry, tools, error: got.error };
         })
       );
       for (const res of results) {
-        if (res.tools.length) return { ok: true, api: res.entry.api, tools: res.tools };
+        if (!res.tools.length) continue;
+        if (namesOnly) return { ok: true, names: res.tools };
+        return { ok: true, api: res.entry.api, tools: res.tools };
       }
       return { ok: false, reason: results.find((res) => res.error)?.error || 'no_site_tools' };
     }

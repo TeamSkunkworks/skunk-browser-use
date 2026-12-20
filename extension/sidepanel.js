@@ -4359,7 +4359,6 @@ function startEditShortcut(item) {
   editingScheduleState = item.schedule
     ? {
         schedule: { ...item.schedule },
-        maxTokens: item.maxTokens ?? null,
         closeTabsOnSuccess: item.closeTabsOnSuccess === true,
         notifyOnChangeOnly: item.notifyOnChangeOnly === true,
         saveOnComplete: item.saveOnComplete === true,
@@ -4400,9 +4399,17 @@ function startEditShortcut(item) {
   schedPrompt.focus();
 }
 
-function showFormError(message) {
+function showFormError(message, invalidBudget = false) {
   schedFormError.textContent = message;
   schedFormError.classList.toggle('hidden', !message);
+  schedMaxTokens.setAttribute('aria-invalid', String(invalidBudget));
+}
+
+function readBudgetInput(input) {
+  if (input.validity.badInput) return NaN;
+  if (input.value === '') return null;
+  const value = input.valueAsNumber;
+  return Number.isInteger(value) && value > 0 ? value : NaN;
 }
 
 function buildScheduleFromForm(sType) {
@@ -4495,7 +4502,12 @@ async function handleCreateShortcut() {
   const scheduled = sType !== 'none';
   const runsGoal = schedRunsGoal(sType, sType === 'watch' ? radioValue('schedWatchMode') : '');
   const preserveSchedule = sType === 'none' && Boolean(targetShortcutId && targetScheduleState);
-  const formMaxTokens = schedMaxTokens?.value;
+  const maxTokens = runsGoal ? readBudgetInput(schedMaxTokens) : null;
+  if (Number.isNaN(maxTokens)) {
+    showFormError(t('settings.budgetError'), true);
+    schedMaxTokens.focus();
+    return;
+  }
   const formCloseTabs = schedCloseTabs?.checked === true;
   const formNotifyChanges = schedNotifyChanges?.checked === true;
   const formSaveFile = schedSaveFile?.checked === true;
@@ -4519,8 +4531,6 @@ async function handleCreateShortcut() {
     }
     const resultSchema = parsedSchema.schema;
     const replayPath = !resultSchema && targetReplay && targetReplay.prompt === prompt ? targetReplay.replayPath : null;
-    const maxTokens = preserveSchedule ? targetScheduleState.maxTokens
-      : runsGoal ? positiveTokenBudget(formMaxTokens) : null;
     const closeTabsOnSuccess = preserveSchedule ? targetScheduleState.closeTabsOnSuccess
       : runsGoal && formCloseTabs;
     const notifyOnChangeOnly = preserveSchedule ? targetScheduleState.notifyOnChangeOnly
@@ -4562,7 +4572,7 @@ async function handleCreateShortcut() {
           prompt,
           resultSchema,
           replayPath,
-          maxTokens,
+          ...(!preserveSchedule ? { maxTokens } : {}),
           closeTabsOnSuccess,
           notifyOnChangeOnly,
           saveOnComplete,
@@ -4894,15 +4904,20 @@ function setupSettingsDrawerListeners() {
     });
   }
   if (drawerMaxTokensInput) {
+    const error = document.getElementById('drawerMaxTokensInputError');
+    function updateTokenBudgetInput() {
+      const value = readBudgetInput(drawerMaxTokensInput);
+      const invalid = Number.isNaN(value);
+      drawerMaxTokensInput.setAttribute('aria-invalid', String(invalid));
+      error.classList.toggle('hidden', !invalid);
+      return value;
+    }
+    drawerMaxTokensInput.addEventListener('input', updateTokenBudgetInput);
     drawerMaxTokensInput.addEventListener('change', async () => {
-      const val = positiveTokenBudget(drawerMaxTokensInput.value);
-      if (val) {
-        await chrome.storage.local.set({ interactiveMaxTokens: val });
-        drawerMaxTokensInput.value = String(val);
-      } else {
-        await chrome.storage.local.remove('interactiveMaxTokens');
-        drawerMaxTokensInput.value = '';
-      }
+      const value = updateTokenBudgetInput();
+      if (Number.isNaN(value)) return;
+      if (value === null) await chrome.storage.local.remove('interactiveMaxTokens');
+      else await chrome.storage.local.set({ interactiveMaxTokens: value });
     });
   }
   if (drawerUserInstructions) {
