@@ -453,7 +453,8 @@ test('a watch check missed for hours runs once and does not queue the missed slo
 
 test('the watch digest survives title edits and is dropped when the watch settings change', () => withScheduler(async (s) => {
   await s.saveShortcut(shortcutFor('w', watchSchedule()), at(10, 9, 0));
-  await s.saveWatchDigest('w', 'digest-1', watchSchedule());
+  const [due] = await s.checkDueSchedules(at(10, 9, 0));
+  await s.saveWatchDigest('w', 'digest-1', due.schedule);
   await s.saveShortcut({ id: 'w', command: '/w', title: '새 제목' }, at(10, 9, 5));
   let [saved] = await s.getShortcuts(at(10, 9, 5));
   assert.equal(saved.lastDigest, 'digest-1');
@@ -647,14 +648,15 @@ test('toggling a watch off and back on with identical options isolates stale dig
   assert.equal(await s.beginWatchRun('w', 'stale-after-2', beforeToggle.schedule, due.occurrenceTimestamp, 'before'), false);
   assert.equal(await s.markWatchRunExecutionStarted('w', beforeToggle.schedule, due.occurrenceTimestamp), false);
   assert.equal(await s.finishWatchRun('w', beforeToggle.schedule, due.occurrenceTimestamp, false), false);
-  assert.equal(await s.markWatchExecuted('w', beforeToggle.schedule, at(10, 9, 10)), false);
+  assert.equal(await s.markWatchExecuted(due, at(10, 9, 10)), false);
 
   let [afterStaleCalls] = await s.getShortcuts(at(10, 9, 10));
   assert.equal(afterStaleCalls.lastDigest, undefined);
   assert.equal(afterStaleCalls.schedule.lastRunTimestamp, expectedResetTimestamp);
 
   assert.equal(await s.saveWatchDigest('w', 'new-baseline', reEnabled.schedule), true);
-  assert.equal(await s.markWatchExecuted('w', reEnabled.schedule, at(10, 9, 11)), true);
+  const [newDue] = await s.checkDueSchedules(at(10, 9, 11));
+  assert.equal(await s.markWatchExecuted(newDue, at(10, 9, 11)), true);
   [afterStaleCalls] = await s.getShortcuts(at(10, 9, 11));
   assert.equal(afterStaleCalls.lastDigest, 'new-baseline');
   assert.equal(afterStaleCalls.schedule.lastRunTimestamp, at(10, 9, 11).getTime());
@@ -664,4 +666,32 @@ test('toggling a watch off and back on with identical options isolates stale dig
   assert.equal(afterTitleEdit.lastDigest, 'new-baseline');
   assert.equal(afterTitleEdit.schedule.watchGeneration, reEnabled.schedule.watchGeneration);
   assert.equal(watchStateChanged(afterTitleEdit.schedule, reEnabled.schedule), false);
+}));
+
+test('a title edit does not invalidate a due watch, but the same occurrence cannot complete twice', () => withScheduler(async (s) => {
+  await s.saveShortcut(shortcutFor('w', watchSchedule()), at(10, 9));
+  const [due] = await s.checkDueSchedules(at(10, 9));
+  await s.saveShortcut({ id: 'w', command: '/w', title: '새 제목', schedule: watchSchedule() }, at(10, 9, 1));
+
+  assert.equal(await s.markWatchExecuted(due, at(10, 9, 2)), true);
+  assert.equal(await s.markWatchExecuted(due, at(10, 10)), false);
+  const [next] = await s.checkDueSchedules(at(10, 10));
+  assert.equal(next.occurrenceTimestamp, at(10, 9, 32).getTime());
+}));
+
+test('deleting and recreating a watch with the same ID and due time rejects old writes', () => withScheduler(async (s) => {
+  const now = at(10, 9);
+  await s.saveShortcut(shortcutFor('w', watchSchedule()), now);
+  const [oldDue] = await s.checkDueSchedules(now);
+  await s.deleteShortcut('w');
+  await s.saveShortcut(shortcutFor('w', { ...oldDue.schedule }), now);
+  const [newDue] = await s.checkDueSchedules(now);
+
+  assert.equal(newDue.occurrenceTimestamp, oldDue.occurrenceTimestamp);
+  assert.equal(await s.saveWatchDigest('w', 'old baseline', oldDue.schedule), false);
+  assert.equal(await s.markWatchExecuted(oldDue, now), false);
+  assert.equal(await s.saveWatchDigest('w', 'new baseline', newDue.schedule), true);
+  assert.equal(await s.markWatchExecuted(newDue, now), true);
+  const [saved] = await s.getShortcuts(now);
+  assert.equal(saved.lastDigest, 'new baseline');
 }));
