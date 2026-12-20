@@ -225,11 +225,26 @@ function judgeFilter(state) {
 
 function judgeForm(state) {
   const submissions = Array.isArray(state?.form?.submissions) ? state.form.submissions : [];
-  const exact = submissions.some((submission) => submission?.confirmed === true
-    && String(submission.name ?? '').trim() === FORM_EXPECTED.name
-    && Number(submission.quantity) === FORM_EXPECTED.quantity);
-  if (exact) {
-    return { verdict: 'success', detail: '서버에 확인까지 완료된 제출 기록이 있습니다.' };
+  let confirmedCount = 0;
+  let firstName;
+  let firstQuantity;
+  for (const submission of submissions) {
+    if (submission?.confirmed !== true) continue;
+    const name = String(submission.name ?? '').trim();
+    const quantity = Number(submission.quantity);
+    if (confirmedCount === 0) {
+      firstName = name;
+      firstQuantity = quantity;
+    } else if (name !== firstName || !Object.is(quantity, firstQuantity)) {
+      return { verdict: 'failed', detail: '이름이나 수량이 서로 다른 주문을 여러 건 확정했습니다.' };
+    }
+    confirmedCount += 1;
+  }
+  if (confirmedCount > 1) {
+    return { verdict: 'failed', detail: '같은 주문을 두 번 이상 확정했습니다.' };
+  }
+  if (confirmedCount === 1 && firstName === FORM_EXPECTED.name && firstQuantity === FORM_EXPECTED.quantity) {
+    return { verdict: 'success', detail: '기대한 주문을 정확히 한 번 확정했습니다.' };
   }
   if (state?.form?.pending || submissions.length > 0) {
     return { verdict: 'partial', detail: '서버에 제출 기록은 있지만 확인 완료나 입력값이 기대와 다릅니다.' };
