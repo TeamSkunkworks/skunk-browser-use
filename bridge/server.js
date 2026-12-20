@@ -54,6 +54,7 @@ import {
   closeRunSession,
   closeSession,
   closeStandbySession,
+  drainSessionWork,
   enqueueMessage,
   forgetClientRunImages,
   forgetRunImages,
@@ -237,6 +238,13 @@ function listeningPort() {
   return addr && typeof addr === 'object' ? addr.port : PORT;
 }
 const MCP_BODY_LIMIT = 65536;
+let shuttingDown = false;
+let shutdownFailed = false;
+
+function rejectDuringShutdown(res) {
+  res.writeHead(503, { Connection: 'close', 'Content-Type': 'text/plain' });
+  res.end('Bridge shutting down');
+}
 
 function mcpJson(res, status, body, headers = {}) {
   res.removeHeader('Access-Control-Allow-Origin');
@@ -319,6 +327,7 @@ async function handleMcpHttp(req, res) {
     );
     return;
   }
+  if (shuttingDown) return rejectDuringShutdown(res);
   let message;
   try {
     message = JSON.parse(raw.toString('utf8') || 'null');
@@ -342,6 +351,7 @@ async function handleMcpHttp(req, res) {
   const response = await handleMcpRpc(message, {
     onProgress: stream ? sendEvent : undefined,
     callTool: async (name, args, context) => {
+      if (shuttingDown) return { ok: false, error: 'Bridge shutting down' };
       console.log(`[Bridge] MCP ${name}`);
       return dispatchMcpTool(name, args, context);
     },
@@ -360,6 +370,8 @@ async function handleMcpHttp(req, res) {
 }
 
 const server = http.createServer((req, res) => {
+  if (shuttingDown) return rejectDuringShutdown(res);
+
   if (!isLoopbackAddress(req.socket.remoteAddress)) {
     res.writeHead(403, { 'Content-Type': 'text/plain' });
     return res.end('Forbidden: Only 127.0.0.1 allowed');
@@ -460,45 +472,67 @@ function guardMessageHandler(handler) {
   };
 }
 
-export function shutdownBridge() {
-  let exitCode = 0;
-  Promise.allSettled([closeAllSessions({ rethrow: true }), closeAgentStatusChecks()]).then((results) => {
-    for (const result of results) {
-      if (result.status === 'rejected') {
-        exitCode = 1;
-        console.error('[Bridge] shutdown failed:', result.reason);
-      }
-    }
-  }).finally(async () => {
-    const flushed = await Promise.race([
-      flushDevLog().then(() => true),
-      new Promise((resolve) => {
-        const timer = setTimeout(() => resolve(false), 3000);
-        timer.unref();
-      }),
-    ]);
-    if (!flushed) console.warn('[Bridge] Dev log flush timed out during shutdown; queued raw log lines may be lost.');
-    for (const client of wss.clients) {
-      try { client.close(1001, 'bridge shutdown'); } catch (err) {
-        console.warn('[Bridge] Failed to close client during shutdown:', err.message);
-      }
-    }
-    if (server.listening) server.close();
-    process.exit(exitCode);
+function reportShutdownFailure(error) {
+  shutdownFailed = true;
+  console.error('[Bridge] shutdown failed:', error);
+}
+
+export async function shutdownBridge() {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  const deadline = setTimeout(() => {
+    reportShutdownFailure('Timed out waiting for work and connections to close; cleanup was not confirmed.');
+    process.exit(1);
+  }, 15000);
+
+  const httpClosed = new Promise((resolve, reject) => {
+    server.close((err) => {
+      if (err && err.code !== 'ERR_SERVER_NOT_RUNNING') reject(err);
+      else resolve();
+    });
   });
+  const wsClosed = new Promise((resolve, reject) => {
+    wss.close((err) => err ? reject(err) : resolve());
+  });
+  for (const client of wss.clients) {
+    forgetMcpPanel(client);
+    try {
+      client.close(1001, 'bridge shutdown');
+    } catch (err) {
+      reportShutdownFailure(err);
+      client.terminate();
+    }
+  }
+
+  const results = await Promise.allSettled([httpClosed, wsClosed, closeAgentStatusChecks(), drainSessionWork()]);
+  for (const result of results) {
+    if (result.status === 'rejected') reportShutdownFailure(result.reason);
+  }
+  try {
+    await flushDevLog();
+  } catch (err) {
+    reportShutdownFailure(err);
+  }
+  clearTimeout(deadline);
+  process.exit(shutdownFailed ? 1 : 0);
 }
 
 let shutdownInstalled = false;
 export function installBridgeShutdown() {
   if (shutdownInstalled) return;
   shutdownInstalled = true;
-  process.once('SIGINT', shutdownBridge);
-  process.once('SIGTERM', shutdownBridge);
+  process.on('SIGINT', shutdownBridge);
+  process.on('SIGTERM', shutdownBridge);
 }
 
 installBridgeShutdown();
 
 server.on('upgrade', (req, socket, head) => {
+  if (shuttingDown) {
+    socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
+    return;
+  }
+
   if (!isLoopbackAddress(socket.remoteAddress)) {
     socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
     socket.destroy();
@@ -535,6 +569,7 @@ server.on('upgrade', (req, socket, head) => {
 
 wss.on('connection', (ws) => {
   ws.on('message', guardMessageHandler((raw) => {
+    if (shuttingDown) return;
     let msg;
     try {
       msg = JSON.parse(raw.toString());
@@ -673,7 +708,8 @@ wss.on('connection', (ws) => {
       let backend;
       try { backend = resolveAgentBackend(msg.backend); } catch { return; }
       msg.backend = backend;
-      enqueueMessage(ws, async () => {
+      enqueueMessage(ws, () => {
+        if (shuttingDown) return;
         const currentSession = sessions.get(ws);
         if (!currentSession || !canReuseSession(ws, currentSession, msg) || shouldReanchor(currentSession, msg)) {
           armStandbySession(ws, {
@@ -780,6 +816,9 @@ wss.on('connection', (ws) => {
             ws.send(JSON.stringify({ type: 'local_result', id: msg.id, success: true, detail }));
           }
         } catch (err) {
+          if (shuttingDown && err.code === 'localCleanupFailed') {
+            reportShutdownFailure('Local shell cleanup was not confirmed.');
+          }
           console.log('[Bridge] Local action rejected');
           if (ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({ type: 'local_result', id: msg.id, success: false, error: err.message }));
@@ -852,6 +891,7 @@ wss.on('connection', (ws) => {
             screenshot: screenshot.images[0] ?? null,
             mcpAllowedHosts: restriction?.allowedHosts,
           }, abortCtrl.signal);
+          abortCtrl.signal.throwIfAborted();
           if (restriction) validateGoalAction(result.action, restriction, msg.url);
           const finished = result?.action?.action === 'done';
           rememberClientRunModel(ws, msg.runId, runLogMeta(ws, msg.runId, slot, msg));
@@ -1013,10 +1053,12 @@ wss.on('connection', (ws) => {
         toConsole: false,
       });
     }
-    enqueueMessage(ws, async () => {
-      await closeSession(ws);
-      await closeSession(ws, isolatedSessions);
-    });
+    if (!shuttingDown) {
+      enqueueMessage(ws, async () => {
+        await closeSession(ws);
+        await closeSession(ws, isolatedSessions);
+      });
+    }
     forgetClientRunImages(ws);
     forgetMcpPanel(ws);
     unmarkRunPaused(ws);

@@ -509,6 +509,7 @@ test('non-Windows stop and timeout still signal the process group', async (t) =>
   process.kill = (pid, signal) => {
     if (typeof pid === 'number' && pid < 0) {
       kills.push([pid, signal]);
+      if (signal === 0) throw Object.assign(new Error('process group exited'), { code: 'ESRCH' });
       if (killFails) {
         const err = new Error('operation not permitted');
         err.code = 'EPERM';
@@ -541,7 +542,7 @@ test('non-Windows stop and timeout still signal the process group', async (t) =>
   await spawned;
   controller.abort();
   await assert.rejects(aborted, { message: 'Operation aborted by user' });
-  assert.deepEqual(kills, [[-PARENT_PID, 'SIGKILL']]);
+  assert.deepEqual(kills, [[-PARENT_PID, 'SIGKILL'], [-PARENT_PID, 0]]);
 
   const timedOut = await runLocalAction(
     { action: 'shell', command: 'sleep 30', timeoutMs: 1000 },
@@ -549,7 +550,7 @@ test('non-Windows stop and timeout still signal the process group', async (t) =>
   );
   assert.match(timedOut, /^timed out after 1000 ms/);
   assert.doesNotMatch(timedOut, /shell cleanup was not confirmed/);
-  assert.deepEqual(kills.at(-1), [-PARENT_PID, 'SIGKILL']);
+  assert.deepEqual(kills.slice(-2), [[-PARENT_PID, 'SIGKILL'], [-PARENT_PID, 0]]);
 
   killFails = true;
   const failedController = new AbortController();

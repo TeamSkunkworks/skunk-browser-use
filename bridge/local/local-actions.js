@@ -597,9 +597,18 @@ async function killShell(child, spawnedAt) {
   if (process.platform !== 'win32') {
     try {
       process.kill(-child.pid, 'SIGKILL');
-      return true;
     } catch (err) {
       return err?.code === 'ESRCH';
+    }
+    const deadline = performance.now() + 1500;
+    while (true) {
+      try {
+        process.kill(-child.pid, 0);
+      } catch (err) {
+        return err?.code === 'ESRCH';
+      }
+      if (performance.now() >= deadline) return false;
+      await new Promise((resolve) => setTimeout(resolve, 25));
     }
   }
   const rootPid = child.pid;
@@ -817,10 +826,10 @@ async function runShell(action, signal) {
         stdoutCp949 = out.cp949;
         stderrCp949 = err.cp949;
       };
-      const cleanupFailureMessage = () => [
+      const cleanupFailure = (cause) => Object.assign(new Error([
         'shell cleanup was not confirmed',
         ...shellOutputLines({ stdout, stderr, stdoutLength, stderrLength, stdoutCp949, stderrCp949 }),
-      ].join('\n');
+      ].join('\n'), { cause }), { code: 'localCleanupFailed' });
       let timer;
       const abort = () => {
         if (settled || stopping) return;
@@ -829,8 +838,8 @@ async function runShell(action, signal) {
         void kill().then((confirmed) => {
           closePipes();
           takeCaptures(true);
-          finish(reject, new Error(confirmed ? 'Operation aborted by user' : cleanupFailureMessage()));
-        }).catch((err) => finish(reject, err));
+          finish(reject, confirmed ? new Error('Operation aborted by user') : cleanupFailure());
+        }).catch((err) => finish(reject, cleanupFailure(err)));
       };
       timer = setTimeout(() => {
         if (signal?.aborted) {
@@ -844,11 +853,11 @@ async function runShell(action, signal) {
           closePipes();
           takeCaptures(true);
           if (!confirmed) {
-            finish(reject, new Error(cleanupFailureMessage()));
+            finish(reject, cleanupFailure());
             return;
           }
           finish(resolve, formatShellResult({ code: null, stdout, stderr, stdoutLength, stderrLength, stdoutCp949, stderrCp949, timedOut, timeoutMs }));
-        }).catch((err) => finish(reject, err));
+        }).catch((err) => finish(reject, cleanupFailure(err)));
       }, timeoutMs);
       signal?.addEventListener('abort', abort, { once: true });
       if (signal?.aborted) abort();
