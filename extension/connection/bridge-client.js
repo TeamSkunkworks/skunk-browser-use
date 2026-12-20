@@ -394,6 +394,13 @@ export class BridgeClient {
     }
 
     const id = 'local_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
+    const socket = this.ws;
+    const abortLocal = () => {
+      if (this.ws !== socket || socket?.readyState !== WebSocket.OPEN) return;
+      try {
+        socket.send(JSON.stringify({ type: 'abort_local', queryId: id, runId }));
+      } catch {}
+    };
 
     return new Promise((resolve, reject) => {
       let settled = false;
@@ -408,17 +415,14 @@ export class BridgeClient {
       };
       const timeout = setTimeout(() => {
         finish(reject, new Error('로컬 실행 응답이 제한 시간 안에 오지 않았습니다.'));
+        abortLocal();
       }, this.queryTimeoutMs);
 
       if (signal) {
         onAbort = () => {
           if (settled) return;
-          if (signal.reason !== 'stopped' && this.ws && this.ws.readyState === WebSocket.OPEN) {
-            try {
-              this.ws.send(JSON.stringify({ type: 'abort_local', queryId: id, runId }));
-            } catch {}
-          }
           finish(reject, abortedError());
+          if (signal.reason !== 'stopped') abortLocal();
         };
         signal.addEventListener('abort', onAbort, { once: true });
       }
@@ -430,7 +434,7 @@ export class BridgeClient {
       });
 
       try {
-        this.ws.send(JSON.stringify({
+        socket.send(JSON.stringify({
           type: 'local_action',
           id,
           scope,
