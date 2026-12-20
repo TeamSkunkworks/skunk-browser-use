@@ -17,7 +17,7 @@ test('period boundaries, outcome counts and scheduled split use retained index r
   ];
   const [week, interactive, scheduled] = summarizeHistoryPeriod(entries, 7, now);
   assert.deepEqual(week, {
-    label: '전체', count: 2, outcomes: { done: 1, error: 1, stopped: 0, paused: 0, needs_confirm: 0 },
+    label: '전체', count: 2, outcomes: { done: 1, incomplete: 0, error: 1, stopped: 0, paused: 0, needs_confirm: 0 },
     totalTokens: 400, tokenCount: 2, medianTokens: 200,
   });
   assert.equal(interactive.count, 1);
@@ -26,7 +26,7 @@ test('period boundaries, outcome counts and scheduled split use retained index r
   assert.equal(scheduled.outcomes.error, 1);
   const [month] = summarizeHistoryPeriod(entries, 30, now);
   assert.equal(month.count, 4);
-  assert.deepEqual(month.outcomes, { done: 1, error: 1, stopped: 1, paused: 1, needs_confirm: 0 });
+  assert.deepEqual(month.outcomes, { done: 1, incomplete: 0, error: 1, stopped: 1, paused: 1, needs_confirm: 0 });
   assert.equal(month.totalTokens, 1600);
   assert.equal(month.medianTokens, 400);
 });
@@ -52,6 +52,6 @@ test('needs_confirm turns are counted under needs_confirm rather than paused or 
     scheduled: false,
   }];
   const [all, interactive] = summarizeHistoryPeriod(entries, 1, now);
-  assert.deepEqual(all.outcomes, { done: 0, error: 0, stopped: 0, paused: 0, needs_confirm: 1 });
-  assert.deepEqual(interactive.outcomes, { done: 0, error: 0, stopped: 0, paused: 0, needs_confirm: 1 });
+  assert.deepEqual(all.outcomes, { done: 0, incomplete: 0, error: 0, stopped: 0, paused: 0, needs_confirm: 1 });
+  assert.deepEqual(interactive.outcomes, { done: 0, incomplete: 0, error: 0, stopped: 0, paused: 0, needs_confirm: 1 });
 });
