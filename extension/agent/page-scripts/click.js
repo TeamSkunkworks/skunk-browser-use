@@ -1,6 +1,6 @@
 import { areaLayoutHelpersSource, controlDisabled } from '../snapshot/dom-snapshot.js';
 import { findRefSource, findUncoveredPointSource, frameOffsetSource, highlightSource, hitTestSource, sanitizeRef } from './shared.js';
-export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled = false, settled = false } = {}) {
+export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled = false, settled = false, sessionFrameDepth } = {}) {
   const cleanRef = sanitizeRef(ref);
   const disabledGuard = rejectDisabled
     ? `${controlDisabled.toString()}
@@ -28,6 +28,7 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
     }
     const targetVisible = boxVisible(target, rect);
     const frame = frameOffsetOf(el.ownerDocument);
+    ${sessionFrameDepth === undefined ? '' : `if (frame.depth !== ${sessionFrameDepth}) return { ok: false, reason: 'frame_coordinates_unavailable' };`}
     let aim = { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
     function pointOutOfView(px, py, docView) {
       if (px < 0 || py < 0) return true;
