@@ -7,8 +7,10 @@ function settleObserverSource() {
       const el = node.nodeType === 1 ? node : node.parentElement || node.parentNode?.host;
       if (!el || typeof el.getBoundingClientRect !== 'function') return false;
       const rect = el.getBoundingClientRect();
-      const height = window.innerHeight || document.documentElement.clientHeight;
-      const width = window.innerWidth || document.documentElement.clientWidth;
+      const doc = el.ownerDocument || document;
+      const view = doc.defaultView || window;
+      const height = view.innerHeight || doc.documentElement?.clientHeight;
+      const width = view.innerWidth || doc.documentElement?.clientWidth;
       return rect.bottom > 0 && rect.right > 0 && rect.top < height && rect.left < width;
     };
     const isActive = (records) => {
@@ -30,12 +32,15 @@ function settleObserverSource() {
       const scan = (node, revisit = false) => {
         let discovered = false;
         const visitHost = (host) => {
-          const shadow = host.shadowRoot;
-          if (!shadow) return;
-          if (!observedRoots.has(shadow)) {
-            observeRoot(shadow);
+          visitRoot(host.shadowRoot);
+          if (host.localName === 'iframe') visitRoot(host.contentDocument);
+        };
+        const visitRoot = (nestedRoot) => {
+          if (!nestedRoot) return;
+          if (!observedRoots.has(nestedRoot)) {
+            observeRoot(nestedRoot);
             discovered = true;
-          } else if (revisit && scan(shadow, true)) {
+          } else if (revisit && scan(nestedRoot, true)) {
             discovered = true;
           }
         };
