@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { slashQuery } from '../extension/ui/slash-query.js';
+import { headerTabId } from '../extension/ui/header-tab.js';
 import { createSubmitGate, evaluateSubmitPrerequisites } from '../extension/ui/submit-gate.js';
 import { resolveConfirmRiskyActions } from '../extension/agent/risky-actions.js';
 import { containsSecretReference } from '../extension/schedule/scheduled-runner.js';
@@ -16,6 +17,7 @@ function makeElement(id) {
   return {
     id,
     attributes,
+    dataset: {},
     setAttribute: (name, value) => attributes.set(name, value),
     getAttribute: (name) => attributes.get(name) ?? null,
     removeAttribute: (name) => attributes.delete(name),
@@ -26,6 +28,10 @@ function makeElement(id) {
       toggle: (name, on) => on ? classes.add(name) : classes.delete(name),
     },
     appendChild: (child) => children.push(child),
+    append: (...nodes) => children.push(...nodes),
+    replaceChildren: (...nodes) => children.splice(0, children.length, ...nodes),
+    addEventListener(type, listener) { this[`on${type}`] = listener; },
+    focus() {},
     get firstElementChild() { return children[0]; },
     set innerHTML(value) { if (!value) children.length = 0; },
     querySelectorAll: () => children,
@@ -337,9 +343,101 @@ function submitFixture() {
     'stopCurrentExecution', 'startNewChat', 'runBatchShortcut',
     'isCurrentBridgeSettings',
   ];
+  loadPanelFunctions(fixture, names);
+  return { fixture, queries, messages, errors, removed };
+}
+
+function loadPanelFunctions(fixture, names) {
   const functions = names.map((name) => source.match(new RegExp(`^(?:async )?function ${name}\\([\\s\\S]*?^\\}`, 'm'))[0]);
   runInNewContext(functions.join('\n'), fixture);
-  return { fixture, queries, messages, errors, removed };
+}
+
+function tabPickerFixture() {
+  const { fixture, queries } = submitFixture();
+  Object.assign(fixture, {
+    selectedTargetTabId: null,
+    tabRefreshGeneration: 0,
+    tabPickerGeneration: 0,
+    tabPicker: makeElement(),
+    tabPickerList: makeElement(),
+    tabPickerStatus: makeElement(),
+    btnResetTargetTab: makeElement(),
+    tabContextPill: makeElement(),
+    contextHost: makeElement(),
+    contextIcon: makeElement(),
+    headerTabId,
+    URL,
+    icon: () => '',
+    maybePrepareSession() {},
+  });
+  fixture.document.createElement = () => makeElement();
+  loadPanelFunctions(fixture, ['showTabIcon', 'tabDomain', 'closeTabPicker', 'openTabPicker', 'refreshActiveTab']);
+  const refresh = fixture.refreshActiveTab;
+  const refreshes = [];
+  fixture.refreshActiveTab = () => {
+    const pending = refresh();
+    refreshes.push(pending);
+    return pending;
+  };
+  return { fixture, queries, refreshes };
+}
+
+for (const staleFails of [false, true]) {
+  test(`latest tab choice stays on the chip and in the submission when the earlier lookup ${staleFails ? 'fails' : 'finishes'} late`, async () => {
+    const { fixture, queries, refreshes } = tabPickerFixture();
+    const active = { id: 1, url: 'https://active.example' };
+    const a = { id: 2, title: 'A', url: 'https://a.example' };
+    const b = { id: 3, title: 'B', url: 'https://b.example' };
+    const aStarted = Promise.withResolvers();
+    const aLookup = Promise.withResolvers();
+    fixture.chrome.tabs.query = async ({ active: activeOnly }) => activeOnly ? [active] : [a, b];
+    fixture.chrome.tabs.get = async (id) => {
+      if (id === b.id) return b;
+      assert.equal(id, a.id);
+      aStarted.resolve();
+      return aLookup.promise;
+    };
+
+    await fixture.openTabPicker();
+    fixture.tabPickerList.querySelectorAll()[0].onclick();
+    await aStarted.promise;
+    await fixture.openTabPicker();
+    fixture.tabPickerList.querySelectorAll()[1].onclick();
+    await refreshes[1];
+    if (staleFails) aLookup.reject(new Error('Tab closed'));
+    else aLookup.resolve(a);
+    await refreshes[0];
+
+    assert.match(fixture.contextHost.textContent, /b\.example$/);
+    assert.match(fixture.tabContextPill.title, / · B$/);
+    assert.equal(await fixture.handleUserSubmit(), true);
+    assert.equal(queries[0].targetTabId, b.id);
+  });
+
+  test(`a closed continue picker cannot overwrite the normal picker when its query ${staleFails ? 'fails' : 'finishes'} late`, async () => {
+    const { fixture, refreshes } = tabPickerFixture();
+    const continueQuery = Promise.withResolvers();
+    const continueSelect = test.mock.fn();
+    const normalTab = { id: 3, url: 'https://b.example' };
+    fixture.chrome.tabs.query = () => continueQuery.promise;
+    fixture.chrome.tabs.get = async () => normalTab;
+
+    const pending = fixture.openTabPicker({ onSelect: continueSelect, targetTabId: 2 });
+    fixture.closeTabPicker();
+    fixture.chrome.tabs.query = async () => [normalTab];
+    await fixture.openTabPicker();
+    if (staleFails) continueQuery.reject(new Error('Query failed'));
+    else continueQuery.resolve([{ id: 2, url: 'https://a.example' }]);
+    await pending;
+
+    const buttons = fixture.tabPickerList.querySelectorAll();
+    assert.deepEqual(buttons.map((button) => button.dataset.tabId), [normalTab.id]);
+    assert.equal(fixture.tabPickerStatus.textContent, 'tabPicker.hint');
+    buttons[0].onclick();
+    await refreshes[0];
+    assert.equal(continueSelect.mock.callCount(), 0);
+    assert.match(fixture.contextHost.textContent, /b\.example$/);
+  });
 }
 
 test('new chat cancels a submit waiting for CLI readiness without clearing the new draft', async () => {
