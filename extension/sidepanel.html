@@ -265,8 +265,10 @@
               <div class="row row-stack">
                 <div class="row-text">
                   <label class="row-label" for="drawerTokenInput" data-i18n="settings.sharedToken">공유 토큰</label>
-                  <span class="row-hint" data-i18n-html="settings.tokenHint">토큰은 브리지에서 자동으로 가져옵니다. 자동 연결이 안 될 때만 <code>bridge/secret.token</code> 값을 직접 붙여 넣으세요.</span>
+                  <span class="row-hint" data-i18n-html="settings.tokenHint">브리지를 시작한 뒤 <code>bridge/secret.token</code> 파일을 선택하세요. 브라우저가 읽기 권한을 유지하는 동안 연결에 실패하면 파일을 다시 읽습니다. 파일을 선택할 수 없으면 값을 직접 붙여 넣으세요.</span>
                 </div>
+                <button type="button" id="btnChooseBridgeTokenFile" class="btn btn-secondary btn-block" data-i18n="settings.chooseTokenFile">토큰 파일 선택</button>
+                <p class="form-error row-error hidden" id="bridgeTokenFileError" role="alert" data-i18n="settings.tokenFileError">토큰 파일을 읽을 수 없어요. 브리지를 시작한 뒤 다시 선택하거나 값을 직접 붙여 넣으세요.</p>
                 <input type="password" id="drawerTokenInput" class="field field-mono" placeholder="bridge/secret.token 값" data-i18n-placeholder="settings.tokenPlaceholder" autocomplete="off" spellcheck="false">
                 <button type="button" id="btnSaveDrawerToken" class="btn btn-primary btn-block" data-i18n="settings.saveReconnect">저장 후 재연결</button>
               </div>

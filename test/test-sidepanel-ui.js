@@ -295,7 +295,7 @@ let browser;
 
 const UI_TEST_CONCURRENCY = os.availableParallelism() >= 4 ? 2 : 1;
 
-async function openSidepanel({ storage = {}, bridge = null, bridgePort = null, contextGoal = null, stallToken = false, controlClock = false }, scenario) {
+async function openSidepanel({ storage = {}, bridge = null, bridgePort = null, contextGoal = null, controlClock = false }, scenario) {
   const [port, context] = await Promise.all([
     bridgePort ?? getFreePort(),
     browser.newContext(),
@@ -324,18 +324,7 @@ async function openSidepanel({ storage = {}, bridge = null, bridgePort = null, c
         },
       });
       if (bridge) {
-        await Promise.all([
-          sidepanel.routeWebSocket(`ws://127.0.0.1:${port}/`, bridge),
-          sidepanel.route(`http://127.0.0.1:${port}/token`, (route) => {
-            if (stallToken) return;
-            return route.fulfill({
-              status: 200,
-              contentType: 'application/json',
-              headers: { 'access-control-allow-origin': '*' },
-              body: JSON.stringify({ token: BRIDGE_TOKEN }),
-            });
-          }),
-        ]);
+        await sidepanel.routeWebSocket(`ws://127.0.0.1:${port}/`, bridge);
       }
       return sidepanel;
     };
@@ -980,8 +969,31 @@ run('실행 계획: 승인 대기 중 일시정지하면 카드를 닫고 재개
   });
 });
 
+run('첫 실행: 사용자가 토큰 파일을 선택하면 브리지에 연결한다', () => {
+  const statusRequested = Promise.withResolvers();
+  const token = `agy-${'a'.repeat(48)}`;
+  const bridge = (ws) => ws.onMessage((raw) => {
+    if (JSON.parse(String(raw)).type === 'check_status') statusRequested.resolve();
+  });
+  return openSidepanel({ bridge, storage: { bridgeToken: '' } }, async (page) => {
+    await page.evaluate(async (value) => {
+      const root = await navigator.storage.getDirectory();
+      const handle = await root.getFileHandle('secret.token', { create: true });
+      const writer = await handle.createWritable();
+      await writer.write(value);
+      await writer.close();
+      window.showOpenFilePicker = async () => [handle];
+    }, token);
+    await page.click('#btnOpenSettings');
+    await page.click('#advancedConnection summary');
+    await page.click('#btnChooseBridgeTokenFile');
+    await statusRequested.promise;
+    assert.equal(await page.inputValue('#drawerTokenInput'), token);
+  });
+});
+
 for (const pending of ['token', 'check_status']) {
-  run(`첫 실행: ${pending} 응답을 기다리는 동안 설정과 초안을 쓰고 시간 초과 뒤에도 초안을 유지한다`, () => {
+  run(`첫 실행: ${pending === 'token' ? '토큰 파일을 선택하기 전에도' : '상태 확인이 시간 초과된 뒤에도'} 설정과 초안을 유지한다`, () => {
     const messages = [];
     const statusRequested = Promise.withResolvers();
     const bridge = (ws) => ws.onMessage((raw) => {
@@ -992,7 +1004,6 @@ for (const pending of ['token', 'check_status']) {
     const stallToken = pending === 'token';
     return openSidepanel({
       bridge,
-      stallToken,
       controlClock: !stallToken,
       storage: { uiLocale: 'ko', ...(stallToken ? { bridgeToken: '' } : {}) },
       contextGoal: GOAL,
