@@ -763,14 +763,20 @@ export class SchedulerManager {
       }));
       const changes = {};
       if (status === 'refused' && current.status === 'interrupted' && current.cursorRestore) {
-        const shortcuts = cloneShortcuts();
-        const shortcut = shortcuts.find((entry) => entry.id === current.id);
-        if (shortcut?.schedule) {
-          const { lastRunTimestamp, enabled } = current.cursorRestore;
-          if (lastRunTimestamp == null) delete shortcut.schedule.lastRunTimestamp;
-          else shortcut.schedule.lastRunTimestamp = lastRunTimestamp;
-          shortcut.schedule.enabled = enabled;
-          changes.savedShortcuts = shortcuts;
+        const shortcuts = data.savedShortcuts || [];
+        const shortcutIndex = shortcuts.findIndex((entry) => entry.id === current.id);
+        const shortcut = shortcuts[shortcutIndex];
+        const { lastRunTimestamp, enabled } = current.cursorRestore;
+        if (shortcut?.schedule
+          && (shortcut.createdAt ?? null) === (current.shortcutCreatedAt ?? null)
+          && (shortcut.updatedAt ?? null) === (current.shortcutUpdatedAt ?? null)
+          && shortcut.schedule.lastRunTimestamp === current.occurrenceTimestamp
+          && shortcut.schedule.enabled === (shortcut.schedule.type === 'once' ? false : enabled)) {
+          const schedule = { ...shortcut.schedule, enabled };
+          if (lastRunTimestamp == null) delete schedule.lastRunTimestamp;
+          else schedule.lastRunTimestamp = lastRunTimestamp;
+          changes.savedShortcuts = shortcuts.slice();
+          changes.savedShortcuts[shortcutIndex] = { ...shortcut, schedule };
         }
         delete record.cursorRestore;
       }
