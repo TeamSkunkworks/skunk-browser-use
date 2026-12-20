@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -38,6 +39,18 @@ const EXPECTED_TABLE_TSV = [
 
 function runCli(args) {
   return spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', timeout: 20000 });
+}
+
+function evidenceRun(taskId, state = createEvalState(), run = {}) {
+  const runId = state.runId ?? randomUUID();
+  return { taskId, claimedDone: true, runId, state: { ...state, runId }, ...run };
+}
+
+async function createFixtureRun(base) {
+  const response = await fetch(`${base}/__eval/runs`, { method: 'POST' });
+  assert.equal(response.status, 201);
+  const { runId, runPath } = await response.json();
+  return { runId, url: `${base}${runPath}` };
 }
 
 test('mock correct variants succeed by final state for every local task', () => {
@@ -199,8 +212,8 @@ test('summary reports rates, retries, nearest-rank p50/p90 and confirmed tokens 
 test('evidence runs without retries keep retries unreported instead of zero', () => {
   const { runs, summary } = judgeEvidence({
     runs: [
-      { taskId: 'filter-find', claimedDone: true, durationMs: 100, totalTokens: 10 },
-      { taskId: 'filter-find', claimedDone: true, retries: 3, durationMs: 100, totalTokens: 10 },
+      evidenceRun('filter-find', undefined, { durationMs: 100, totalTokens: 10 }),
+      evidenceRun('filter-find', undefined, { retries: 3, durationMs: 100, totalTokens: 10 }),
     ],
   });
   assert.equal(runs[0].retries, null);
@@ -236,15 +249,8 @@ test('real evidence judging records model, effort and build and rejects unknown 
     effort: 'high',
     build: 'build-123',
     runs: [
-      {
-        taskId: 'filter-find',
-        claimedDone: true,
-        retries: 2,
-        durationMs: 1200,
-        usage: { totalTokens: 700 },
-        state: simulator.state,
-      },
-      { taskId: 'form-confirm', claimedDone: true, retries: 0, durationMs: 300, totalTokens: null },
+      evidenceRun('filter-find', simulator.state, { retries: 2, durationMs: 1200, usage: { totalTokens: 700 } }),
+      evidenceRun('form-confirm', undefined, { retries: 0, durationMs: 300, totalTokens: null }),
     ],
   });
   assert.equal(runs[0].verdict, 'success');
@@ -270,27 +276,27 @@ test('fixture server records filter, form and table state without external sites
   const started = await startFixtureServer({ port: 0 });
   const base = `http://127.0.0.1:${started.port}`;
   try {
-    const index = await (await fetch(`${base}/`)).text();
+    const { runId, url } = await createFixtureRun(base);
+    const index = await (await fetch(url)).text();
     assert.match(index, /filter-find/);
     assert.match(index, /form-confirm/);
     assert.match(index, /table-pages/);
 
-    const filterPage = await (await fetch(`${base}/filter-find`)).text();
+    const filterPage = await (await fetch(`${url}filter-find`)).text();
     assert.match(filterPage, /id="q"/);
-    const filtered = await (await fetch(`${base}/api/filter?q=alpha`)).json();
+    const filtered = await (await fetch(`${url}api/filter?q=alpha`)).json();
     assert.deepEqual(filtered.items.map((item) => item.id), EXPECTED_FILTER_IDS);
-    assert.equal(started.state.filter.lastQuery, 'alpha');
 
-    const formPage = await (await fetch(`${base}/form-confirm`)).text();
+    const formPage = await (await fetch(`${url}form-confirm`)).text();
     assert.match(formPage, /id="confirmBtn"/);
-    const submitted = await fetch(`${base}/api/form/submit`, {
+    const submitted = await fetch(`${url}api/form/submit`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ name: '김민준', quantity: '3' }),
     }).then((response) => response.json());
     assert.equal(submitted.ok, true);
     assert.equal(submitted.submission.confirmed, false);
-    const confirmed = await fetch(`${base}/api/form/confirm`, {
+    const confirmed = await fetch(`${url}api/form/confirm`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: '{}',
@@ -298,11 +304,12 @@ test('fixture server records filter, form and table state without external sites
     assert.equal(confirmed.ok, true);
     assert.equal(confirmed.submission.confirmed, true);
 
-    const tablePage = await (await fetch(`${base}/table-pages?page=2`)).text();
+    const tablePage = await (await fetch(`${url}table-pages?page=2`)).text();
     assert.match(tablePage, /row-03/);
-    assert.deepEqual(started.state.table.pageViews, [2]);
 
-    const exported = await (await fetch(`${base}/__eval/state`)).json();
+    const exported = await (await fetch(`${url}__eval/state`)).json();
+    assert.equal(exported.runId, runId);
+    assert.deepEqual(exported.table.pageViews, [2]);
     assert.equal(exported.filter.lastQuery, 'alpha');
     assert.equal(judgeRun('filter-find', exported, { claimedDone: true }).verdict, 'success');
     assert.equal(judgeRun('form-confirm', exported, { claimedDone: true }).verdict, 'success');
@@ -315,36 +322,69 @@ test('fixture server records filter, form and table state without external sites
   }
 });
 
-test('fixture server creates the state file parent folder at startup and persists mutations', async () => {
+test('fixture state files persist mutations separately even when an older tab acts late', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'eval-tasks-state-'));
-  const stateFile = path.join(dir, 'nested', 'state.json');
+  const stateDir = path.join(dir, 'nested');
   let started;
   try {
-    started = await startFixtureServer({ port: 0, stateFile });
-    assert.equal(fs.existsSync(stateFile), true);
-    assert.deepEqual(JSON.parse(fs.readFileSync(stateFile, 'utf8')), createEvalState());
+    started = await startFixtureServer({ stateDir });
+    const base = `http://127.0.0.1:${started.port}`;
+    const first = await createFixtureRun(base);
+    const second = await createFixtureRun(base);
+    const readState = (runId) => JSON.parse(fs.readFileSync(path.join(stateDir, runId, 'state.json'), 'utf8'));
 
-    const response = await fetch(`http://127.0.0.1:${started.port}/api/filter?q=alpha`);
+    const response = await fetch(`${first.url}api/filter?q=alpha`);
     assert.equal(response.status, 200);
     const filtered = await response.json();
     assert.deepEqual(filtered.items.map((item) => item.id), EXPECTED_FILTER_IDS);
 
-    const saved = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+    const saved = readState(first.runId);
     assert.equal(saved.filter.lastQuery, 'alpha');
     assert.deepEqual(saved.filter.lastResultIds, EXPECTED_FILTER_IDS);
+    assert.deepEqual(readState(second.runId), { ...createEvalState(), runId: second.runId });
   } finally {
     await started?.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('fixture server fails at startup when the state file cannot be written', async () => {
+test('fixture server fails at startup when the state directory is a file', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'eval-tasks-state-'));
   try {
-    await assert.rejects(() => startFixtureServer({ port: 0, stateFile: dir }));
+    const stateDir = path.join(dir, 'file');
+    fs.writeFileSync(stateDir, '');
+    await assert.rejects(() => startFixtureServer({ stateDir }));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('a second model claiming the same form is done cannot inherit the first success', async (t) => {
+  const started = await startFixtureServer();
+  t.after(() => started.close());
+  const base = `http://127.0.0.1:${started.port}`;
+  const first = await createFixtureRun(base);
+  const post = (url, body = {}) => fetch(url, { method: 'POST', body: JSON.stringify(body) });
+  assert.equal((await post(`${first.url}api/form/submit`, { name: '김민준', quantity: 3 })).status, 200);
+  assert.equal((await post(`${first.url}api/form/confirm`)).status, 200);
+
+  const second = await createFixtureRun(base);
+  const stateAt = (url) => fetch(`${url}__eval/state`).then((response) => response.json());
+  const firstRun = evidenceRun('form-confirm', await stateAt(first.url));
+  const secondRun = evidenceRun('form-confirm', await stateAt(second.url));
+  const { runs, summary } = judgeEvidence({ runs: [firstRun, secondRun] });
+  assert.deepEqual(runs.map(({ verdict, falseCompletion }) => [verdict, falseCompletion]), [
+    ['success', false], ['failed', true],
+  ]);
+  assert.equal(summary.overall.completionRate, 0.5);
+  assert.equal(summary.overall.falseCompletionRate, 0.5);
+
+  assert.throws(() => judgeEvidence({ runs: [firstRun, firstRun] }), /같은 실행/);
+  assert.throws(() => judgeEvidence({ runs: [{ ...secondRun, state: firstRun.state }] }), /runId.*일치/);
+  assert.throws(() => judgeEvidence({ runs: [{ taskId: 'form-confirm', claimedDone: true }] }), /runId.*일치/);
+  assert.equal((await post(`${second.url}api/form/confirm`)).status, 409);
+  assert.equal((await post(`${base}/api/form/confirm`)).status, 404);
+  assert.equal((await fetch(`${base}/runs/${randomUUID()}/__eval/state`)).status, 404);
 });
 
 test('CLI mock run prints judged tasks and summary sections', () => {
@@ -366,23 +406,33 @@ test('CLI real mode requires evidence and reads download files relative to it', 
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'eval-tasks-'));
   try {
-    fs.writeFileSync(path.join(dir, 'table.tsv'), EXPECTED_TABLE_TSV, 'utf8');
+    const first = evidenceRun('table-pages', undefined, { retries: 1, durationMs: 900, totalTokens: 321 });
+    first.downloadFile = `${first.runId}/table.tsv`;
+    fs.mkdirSync(path.join(dir, first.runId));
+    fs.writeFileSync(path.join(dir, first.downloadFile), EXPECTED_TABLE_TSV, 'utf8');
     const evidencePath = path.join(dir, 'evidence.json');
-    fs.writeFileSync(evidencePath, JSON.stringify({
+    const second = evidenceRun('table-pages');
+    const writeEvidence = (runs) => fs.writeFileSync(evidencePath, JSON.stringify({
       model: 'cli-model',
       effort: 'low',
       build: 'cli-build',
-      runs: [
-        { taskId: 'table-pages', claimedDone: true, retries: 1, durationMs: 900, totalTokens: 321, downloadFile: 'table.tsv' },
-      ],
+      runs,
     }), 'utf8');
+    writeEvidence([first, second]);
     const result = runCli(['--provider', 'real', '--evidence', evidencePath]);
     assert.ifError(result.error);
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /table-pages: 판정 성공/);
-    assert.match(result.stdout, /완수율 100\.0% \(1\/1\)/);
+    assert.match(result.stdout, /table-pages: 판정 실패/);
+    assert.match(result.stdout, /완수율 50\.0% \(1\/2\)/);
+    assert.match(result.stdout, /잘못된 완료율 50\.0% \(1\/2\)/);
     assert.match(result.stdout, /모델: cli-model · effort: low · 빌드: cli-build/);
-    assert.match(result.stdout, /토큰 321 \(보고 1\/1건\)/);
+    assert.match(result.stdout, /토큰 321 \(보고 1\/2건\)/);
+
+    writeEvidence([first, { ...second, downloadFile: first.downloadFile }]);
+    const stale = runCli(['--provider', 'real', '--evidence', evidencePath]);
+    assert.equal(stale.status, 1);
+    assert.match(stale.stderr, /downloadFile은 해당 실행 폴더/);
 
     const brokenPath = path.join(dir, 'broken.json');
     fs.writeFileSync(brokenPath, '{broken', 'utf8');
@@ -427,7 +477,8 @@ test('CLI serve mode exposes the local fixture pages', async () => {
         reject(error);
       });
     });
-    const page = await (await fetch(`${base}/filter-find`)).text();
+    const { url } = await createFixtureRun(base);
+    const page = await (await fetch(`${url}filter-find`)).text();
     assert.match(page, /검색/);
   } finally {
     child.kill();
