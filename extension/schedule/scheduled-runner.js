@@ -707,6 +707,7 @@ export function notifyInteractiveRunFinished({
   durationMs = 0,
   panelVisible = true,
   waiting = false,
+  confirmationId,
 } = {}) {
   const runtime = globalThis.chrome?.runtime;
   if (!runtime?.sendMessage) return;
@@ -719,6 +720,7 @@ export function notifyInteractiveRunFinished({
       durationMs,
       panelVisible,
       waiting,
+      ...(confirmationId ? { confirmationId } : {}),
     })?.catch?.(() => {});
   } catch {}
 }

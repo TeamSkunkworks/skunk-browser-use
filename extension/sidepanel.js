@@ -3027,23 +3027,25 @@ function notifyInteractiveRun(details) {
   });
 }
 
-function armInteractiveConfirmNotice(signal) {
+function armInteractiveConfirmNotice(pending, signal) {
   if (!interactiveNotificationsEnabled || signal?.aborted) return () => {};
-  let sent = false;
   const send = () => {
-    if (sent || document.visibilityState === 'visible') return;
-    sent = true;
-    notifyInteractiveRun({ outcome: 'needs_confirm', durationMs: 0, waiting: true, panelVisible: false });
+    if (pending.confirmationId || !interactiveNotificationsEnabled || document.visibilityState === 'visible') return;
+    pending.confirmationId = crypto.randomUUID();
+    notifyInteractiveRun({
+      outcome: 'needs_confirm', waiting: true, panelVisible: false, confirmationId: pending.confirmationId,
+    });
   };
-  const onHide = () => send();
-  const stop = () => {
-    document.removeEventListener('visibilitychange', onHide);
-    signal?.removeEventListener('abort', stop);
-  };
-  document.addEventListener('visibilitychange', onHide);
-  signal?.addEventListener('abort', stop);
+  document.addEventListener('visibilitychange', send);
   send();
-  return stop;
+  return () => {
+    document.removeEventListener('visibilitychange', send);
+    if (pending.confirmationId) {
+      chrome.runtime.sendMessage({
+        type: 'CLEAR_INTERACTIVE_CONFIRMATION', confirmationId: pending.confirmationId,
+      }).catch(() => {});
+    }
+  };
 }
 
 let confirmationCardSequence = 0;
@@ -3141,7 +3143,7 @@ function promptUserPlanConfirmation(turn, plan) {
   };
 
   return new Promise((resolve) => {
-    const stopNotice = armInteractiveConfirmNotice(plan?.signal);
+    const stopNotice = armInteractiveConfirmNotice(pending, plan?.signal);
     let settled = false;
     const settle = (decision) => {
       if (settled) return;
@@ -3279,7 +3281,7 @@ function promptUserRiskyConfirmation(turn, info) {
   };
 
   return new Promise((resolve) => {
-    const stopNotice = armInteractiveConfirmNotice(info?.signal);
+    const stopNotice = armInteractiveConfirmNotice(pending, info?.signal);
     let settled = false;
     const settle = (decision) => {
       if (settled) return;
@@ -4146,7 +4148,11 @@ function closeSettingsDrawer() {
   settingsOpener = null;
 }
 
-function openScheduledHistory({ threadId = null, view, historyNotice } = {}) {
+function openScheduledHistory({ threadId = null, view, historyNotice, confirmationId } = {}) {
+  if (confirmationId) {
+    if (pendingConfirmation?.confirmationId === confirmationId) jumpToPendingConfirmation();
+    return;
+  }
   if (historyView.isOpen()) historyView.close();
   if (!threadId && view === 'shortcuts') {
     openSettingsDrawer();

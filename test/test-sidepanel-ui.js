@@ -370,6 +370,37 @@ async function assertAccessibleConfirmationCard(page, safeDecision) {
   assert.strictEqual(await page.evaluate(() => document.activeElement.dataset.decision), safeDecision);
 }
 
+async function captureConfirmationNotices(page) {
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { value: 'hidden' });
+    window.__confirmationNotices = [];
+    const send = chrome.runtime.sendMessage.bind(chrome.runtime);
+    chrome.runtime.sendMessage = (message) => {
+      if ((message.type === 'INTERACTIVE_RUN_FINISHED' && message.waiting)
+        || message.type === 'CLEAR_INTERACTIVE_CONFIRMATION') {
+        window.__confirmationNotices.push(message);
+      }
+      return send(message);
+    };
+  });
+}
+
+async function assertConfirmationNoticesCleared(page, count) {
+  const messages = await page.evaluate(() => window.__confirmationNotices);
+  assert.equal(messages.length, count * 2);
+  const ids = new Set();
+  for (let i = 0; i < messages.length; i += 2) {
+    const [notice, clear] = messages.slice(i, i + 2);
+    assert.equal(notice.type, 'INTERACTIVE_RUN_FINISHED');
+    assert.ok(notice.confirmationId);
+    assert.deepEqual(clear, {
+      type: 'CLEAR_INTERACTIVE_CONFIRMATION', confirmationId: notice.confirmationId,
+    });
+    ids.add(notice.confirmationId);
+  }
+  assert.equal(ids.size, count);
+}
+
 async function assertConfirmationFocusReturn(page, action) {
   await page.evaluate(() => {
     window.__confirmationFocusReturned = false;
@@ -982,8 +1013,9 @@ run('실행 계획: 승인 대기 중 일시정지하면 카드를 닫고 재개
       : { action: 'done', message: '실행 완료' };
     ws.send(JSON.stringify({ type: 'action_result', id: msg.id, success: true, action }));
   });
-  return openSidepanel({ storage: { previewPlanBeforeRun: true }, bridge }, async (page) => {
+  return openSidepanel({ storage: { previewPlanBeforeRun: true, interactiveNotificationsEnabled: true }, bridge }, async (page) => {
     await waitForReady(page);
+    await captureConfirmationNotices(page);
     await submitGoal(page, '현재 페이지를 알려줘');
     await waitForText(page, '.confirm-card-meta', '현재 페이지 확인');
     await assertAccessibleConfirmationCard(page, 'stop');
@@ -1002,6 +1034,7 @@ run('실행 계획: 승인 대기 중 일시정지하면 카드를 닫고 재개
     await page.waitForSelector('#btnSend', { timeout: WAIT_MS });
     assert.strictEqual(await page.evaluate(() => document.activeElement.id), 'promptInput');
     assert.deepStrictEqual(queries.map((query) => query.planOnly), [true, true, undefined]);
+    await assertConfirmationNoticesCleared(page, 2);
   });
 });
 
@@ -4419,7 +4452,7 @@ for (const uiTheme of ['dark', 'light']) run(`접근성: ${uiTheme} 테마에서
 
 run('위험 동작 전 확인: 설정을 켜면 허용 호스트 입력창이 열리고, 확인 카드의 허용·건너뛰기·중지가 동작한다', () =>
   openSidepanel({
-    storage: { confirmRiskyActions: false },
+    storage: { confirmRiskyActions: false, interactiveNotificationsEnabled: true },
     bridge: bridgeHandler((ws, msg) => {
       const step = msg.step || 1;
       if (step === 1) {
@@ -4479,6 +4512,7 @@ run('위험 동작 전 확인: 설정을 켜면 허용 호스트 입력창이 �
 
     assert.strictEqual(await isHidden(page, 'allowedHostsRow'), false);
     await page.fill('#allowedHostsInput', 'allowed.example.com');
+    await captureConfirmationNotices(page);
     await submitGoal(page, '테스트 업로드 /tmp/report.pdf');
 
     await page.waitForSelector('.confirm-card', { timeout: WAIT_MS });
@@ -4504,6 +4538,7 @@ run('위험 동작 전 확인: 설정을 켜면 허용 호스트 입력창이 �
     await assertConfirmationFocusReturn(page, () => thirdCard.locator('[data-decision="stop"]').click());
     await waitForText(page, '.turn-error-title', '중지');
     assert.deepStrictEqual(await page.evaluate(() => window.__agyRemovedTabs), []);
+    await assertConfirmationNoticesCleared(page, 3);
   }),
 );
 
