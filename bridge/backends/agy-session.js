@@ -623,14 +623,15 @@ export class AgentSession {
     return isShorterElementDelta(fullText, delta) ? delta : null;
   }
 
-  async retry(previousError, signal, meta, { planOnly = false } = {}) {
+  async retry(params, signal, meta) {
+    const { previousError, planOnly = false } = params;
     if (signal?.aborted) throw new AgySessionError('Operation aborted by user', 'AGY_SESSION_ABORTED');
     if (!this.transportIdentity || this.dead) throw new AgySessionError(`${this.backend} session ended`);
     return this.exchange(
       [{ kind: 'retry', text: buildRetryPrompt(previousError, { planOnly }) }],
       signal,
       null,
-      meta || { attempt: 1 },
+      meta ?? { step: params.step, attempt: 1, requestId: params.requestId },
       { planOnly },
     );
   }
@@ -727,11 +728,18 @@ export class AgentSession {
       try {
         let turn;
         const turnMeta = { ...meta, queryId: params?.queryId || params?.id, revives };
-        const planOnly = params?.planOnly === true;
         if (!lastError) turn = await this.turn(params, signal, turnMeta);
         else if (lastError.upstreamError) turn = await this.turn(params, signal, turnMeta, { bypassReuse: true });
-        else if (this.observedProc && this.observedProc === this.transportIdentity) turn = await this.retry(lastError.message, signal, turnMeta, { planOnly });
-        else turn = await this.turn({ ...params, previousError: lastError.message }, signal, turnMeta);
+        else if (this.observedProc && this.observedProc === this.transportIdentity) {
+          turn = await this.retry({
+            previousError: lastError.message,
+            step: meta.step,
+            requestId: meta.requestId,
+            planOnly: params?.planOnly === true,
+          }, signal, turnMeta);
+        } else {
+          turn = await this.turn({ ...params, previousError: lastError.message }, signal, turnMeta);
+        }
         logAttempt(turn.usage, true);
         const totalUsage = addUsage(usage, turn.usage ?? (usage ? { incomplete: true } : null));
         const timings = { sessionMs: sessionMs() + startupMs + turn.startupMs, modelMs: modelMs + turn.modelMs };

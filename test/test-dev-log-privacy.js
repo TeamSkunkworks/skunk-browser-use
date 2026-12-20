@@ -381,6 +381,20 @@ test('CLI prompt and reasoning logs preserve request IDs and token presence with
         ['reasoning', 'direct-turn', 1],
       ]);
     });
+
+    await t.test('a direct retry preserves its own request ID without separate attempt metadata', async () => {
+      replies.push({ reasoning: SECRET });
+      await session.retry({ previousError: 'Invalid action', step: 7, requestId: 'direct-retry' });
+      await flushDevLog();
+
+      for (const file of [logPath, env.AGY_BRIDGE_DEV_RAW_LOG]) {
+        const events = lines(file).filter(({ step }) => step === 7);
+        assert.deepEqual(events.map(({ kind, requestId, attempt }) => [kind, requestId, attempt]), [
+          ['stdin.retry', 'direct-retry', 1],
+          ['reasoning', 'direct-retry', 1],
+        ]);
+      }
+    });
   } finally {
     await session.close();
     for (const [key, value] of Object.entries(previous)) {
