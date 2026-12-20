@@ -1791,6 +1791,106 @@ async function testClientSignalAbortCancelsRunningLocalAction() {
   console.log('OK aborting the client signal rejects locally and kills the running shell at the bridge.');
 }
 
+for (const queued of [true, false]) {
+  test(`a local response timeout cancels ${queued ? 'a queued action' : 'an active directory listing'} only`, { timeout: 10000 }, async (t) => {
+    const dir = tempDir();
+    const completedFile = path.join(dir, 'completed.txt');
+    const queuedFile = path.join(dir, 'queued.txt');
+    const survivorFile = path.join(dir, 'survivor.txt');
+    const readStarted = Promise.withResolvers();
+    const releaseRead = Promise.withResolvers();
+    const originalOpenDir = fs.promises.opendir;
+    let reads = 0;
+    let closed = false;
+    t.mock.method(fs.promises, 'opendir', async (target, ...args) => {
+      if (target !== dir) return originalOpenDir(target, ...args);
+      return {
+        async read() {
+          reads += 1;
+          readStarted.resolve();
+          await releaseRead.promise;
+          return reads === 1 ? { name: 'entry', isDirectory: () => false, isSymbolicLink: () => false } : null;
+        },
+        async close() { closed = true; },
+      };
+    });
+    setSessionFactory(() => ({
+      turns: 0,
+      async start() {},
+      async ask() {
+        return { action: { action: 'click', ref: 1 }, attempt: 1, usage: null, timings: { modelMs: 1 } };
+      },
+      async close() {},
+    }));
+    const bridge = await startBridge(0);
+    const client = new BridgeClient({ port: bridge.port, token: bridge.token });
+    const runId = 'local-timeout-run';
+    const write = (file) => ({ action: 'write_file', path: file, content: 'done' });
+    const run = (action) => client.runLocalAction(action, 'full', runId);
+    const list = { action: 'list_dir', path: dir };
+    try {
+      await client.connect();
+      const socket = client.ws;
+      const nextMessage = (matches) => new Promise((resolve) => {
+        const listener = ({ data }) => {
+          const msg = JSON.parse(data);
+          if (!matches(msg)) return;
+          socket.removeEventListener('message', listener);
+          resolve(msg);
+        };
+        socket.addEventListener('message', listener);
+      });
+      socket.send(JSON.stringify({
+        type: 'query_action', id: 'q-local-timeout', runId, scope: 'full', step: 1,
+        url: 'https://example.com', goal: 'g', interactiveElements: [],
+      }));
+      assert.equal((await run(write(completedFile))).success, true);
+
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+      const blocker = queued ? run(list) : null;
+      if (queued) await readStarted.promise;
+      client.queryTimeoutMs = 100;
+      const timedOut = run(queued ? write(queuedFile) : list);
+      const timeoutId = [...client.pendingRequests.keys()].at(-1);
+      const rejected = assert.rejects(timedOut, /로컬 실행 응답이 제한 시간 안에 오지 않았습니다/);
+      if (!queued) await readStarted.promise;
+      client.queryTimeoutMs = 5000;
+      const survivor = run(write(survivorFile));
+      const lateResult = nextMessage((msg) => msg.type === 'local_result' && msg.id === timeoutId);
+      t.mock.timers.tick(100);
+      await rejected;
+      assert.equal(client.pendingRequests.has(timeoutId), false);
+
+      const pong = nextMessage((msg) => msg.type === 'pong');
+      socket.send(JSON.stringify({ type: 'ping' }));
+      await pong;
+      releaseRead.resolve();
+
+      assert.equal((await lateResult).error, 'Operation aborted by user');
+      assert.equal((await survivor).success, true);
+      assert.equal(closed, true);
+      if (queued) {
+        assert.equal((await blocker).success, true);
+        assert.equal(fs.existsSync(queuedFile), false);
+        assert.equal(reads, 2);
+      } else {
+        assert.equal(reads, 1);
+      }
+      assert.equal(fs.readFileSync(completedFile, 'utf8'), 'done');
+      assert.equal(fs.readFileSync(survivorFile, 'utf8'), 'done');
+    } finally {
+      releaseRead.resolve();
+      t.mock.timers.reset();
+      client.resetSocket();
+      bridge.server.close();
+      for (const connected of wss.clients) connected.terminate();
+      await closeAllSessions();
+      resetSessionFactory();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
+
 async function testLocalActionKeepsSessionPastIdleTimer() {
   console.log('\n[TEST] an idle timer that expires during a local action does not close the session after it...');
   let closed = 0;

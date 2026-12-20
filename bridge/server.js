@@ -538,8 +538,9 @@ wss.on('connection', (ws) => {
       return;
     }
     if (msg.type === 'abort_local') {
+      if (typeof msg.queryId !== 'string' || !msg.queryId) return;
       abortQueries(ws, {
-        queryId: msg.queryId || '',
+        queryId: msg.queryId,
         runId: msg.runId || '',
       });
       return;
