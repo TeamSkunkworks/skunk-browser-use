@@ -176,7 +176,8 @@ export function watchStateChanged(sched, previous) {
     (sched.selector ?? '') !== (previous.selector ?? '') ||
     JSON.stringify(sched.condition ?? null) !== JSON.stringify(previous.condition ?? null) ||
     sched.intervalMinutes !== previous.intervalMinutes ||
-    sched.mode !== previous.mode;
+    sched.mode !== previous.mode ||
+    (sched.watchGeneration ?? null) !== (previous.watchGeneration ?? null);
 }
 
 function validateSchedule(sched, previous, now) {
@@ -344,8 +345,16 @@ function upsertShortcut(list, shortcut, now) {
       );
     }
   }
+  if (sched) {
+    if (sched.type === 'watch' && previousSchedule?.type === 'watch' && previousSchedule.watchGeneration != null) {
+      sched.watchGeneration = previousSchedule.watchGeneration;
+    } else {
+      delete sched.watchGeneration;
+    }
+  }
   const watchReset = sched != null && watchStateChanged(sched, previousSchedule);
   if (watchReset && sched.type === 'watch' && sched.enabled === true) {
+    sched.watchGeneration = crypto.randomUUID();
     sched.lastRunTimestamp = toMillis(now) - sched.intervalMinutes * MINUTE_MS;
   }
   if (sched?.enabled && sched.type !== 'once' && sched.lastRunTimestamp == null) {
@@ -413,6 +422,7 @@ function importedSchedule(schedule, now) {
   const imported = { ...schedule };
   delete imported.lastRunKey;
   delete imported.lastRunTimestamp;
+  delete imported.watchGeneration;
   if (!isSupportedScheduleType(imported.type)) imported.enabled = false;
   if (imported.type === 'once' && imported.enabled && isExpiredOnceSchedule(imported, now)) {
     imported.enabled = false;
@@ -663,6 +673,19 @@ export class SchedulerManager {
     if (typeof chrome !== 'undefined' && chrome.storage?.local) {
       await chrome.storage.local.set({ savedShortcuts: list });
     }
+  }
+
+  async markWatchExecuted({ id, schedule: watch, occurrenceTimestamp }, now = new Date()) {
+    return this.withShortcutLock(async () => {
+      const list = await this.readShortcutsBody(now);
+      const schedule = list.find((item) => item.id === id)?.schedule;
+      if (!schedule || watchStateChanged(schedule, watch)) return false;
+      if (dueOccurrence(schedule, now) !== occurrenceTimestamp) return false;
+
+      schedule.lastRunTimestamp = toMillis(now);
+      await persistShortcuts(list);
+      return true;
+    });
   }
 
   async getScheduledRunRecords() {

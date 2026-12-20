@@ -460,27 +460,34 @@ export function createScheduledRunner({
       }
       if (!snapshot) throw readError;
       const { digest, kept } = snapshot;
+      const persistWatchDigest = async () => {
+        if ((await saveWatchDigest(shortcutId, digest, watch)) === false) {
+          outcome = 'stopped';
+          return false;
+        }
+        return true;
+      };
       if (shortcut.lastDigest == null) {
-        await saveWatchDigest(shortcutId, digest, watch);
+        if (!(await persistWatchDigest())) return 'stopped';
         return;
       }
       if (digest === shortcut.lastDigest) return;
       const conditionStatus = evaluateWatchCondition(watch.condition, kept);
       if (conditionStatus === 'unmet') {
-        await saveWatchDigest(shortcutId, digest, watch);
+        if (!(await persistWatchDigest())) return 'stopped';
         return;
       }
       if (conditionStatus === 'undetermined') {
         const watchReason = watch.condition.kind === 'lte' ? 'number_lte' : 'number_gte';
         outcome = 'error';
         if ((await notifyWatch('error', watchReason)) !== false) {
-          await saveWatchDigest(shortcutId, digest, watch);
+          if (!(await persistWatchDigest())) return 'stopped';
         }
         return;
       }
       if (shortcut.schedule.mode !== 'run') {
         if ((await notifyWatch('changed')) !== false) {
-          await saveWatchDigest(shortcutId, digest, watch);
+          if (!(await persistWatchDigest())) return 'stopped';
         }
         return;
       }

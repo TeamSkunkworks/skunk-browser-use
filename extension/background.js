@@ -645,14 +645,12 @@ async function setScheduledWatchCheckState(shortcutId, occurrenceTimestamp, acti
 }
 
 async function checkNotificationWatch(item) {
-  const shortcut = await scheduler.validateScheduledOccurrence(item);
-  if (!shortcut) return;
+  if (!await scheduler.validateScheduledOccurrence(item)) return;
   if (!await setScheduledWatchCheckState(item.id, item.occurrenceTimestamp, true)) return;
   try {
-    if (!await scheduledWatchRunner.checkNotifyWatch(item)) return;
-    if (await scheduler.validateScheduledOccurrence(item)) {
-      await scheduler.markExecuted(item.id, new Date());
-    }
+    const shortcut = await scheduler.validateScheduledOccurrence(item);
+    if (!shortcut || !await scheduledWatchRunner.checkNotifyWatch(shortcut)) return;
+    await scheduler.markWatchExecuted(shortcut);
   } finally {
     await setScheduledWatchCheckState(item.id, item.occurrenceTimestamp, false);
   }
