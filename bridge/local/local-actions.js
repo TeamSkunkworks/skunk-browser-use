@@ -538,14 +538,17 @@ async function readFile(action, lookup) {
     : body + suffix;
 }
 
-async function writeFile(action) {
+async function writeFile(action, signal) {
+  throwIfAborted(signal);
   const file = requireAbsolute(action.path);
   if (await isSecretFile(file)) throw new Error(SECRET_FILE_ERROR);
+  throwIfAborted(signal);
   const content = String(action.content ?? '');
   const size = Buffer.byteLength(content, 'utf8');
   if (size > WRITE_BYTES_LIMIT) throw new Error(`content is ${size} bytes, the limit is ${WRITE_BYTES_LIMIT}`);
   const dir = path.dirname(file);
   if (dir !== path.parse(file).root) await fs.promises.mkdir(dir, { recursive: true });
+  throwIfAborted(signal);
   await fs.promises.writeFile(file, content, 'utf8');
   return `wrote ${size} bytes to ${file}`;
 }
@@ -874,7 +877,7 @@ const HANDLERS = {
   system_info: (_action, _signal, lookup) => systemInfo(lookup),
   list_dir: (action, signal, lookup) => listDir(action, signal, lookup),
   read_file: (action, _signal, lookup) => readFile(action, lookup),
-  write_file: (action) => writeFile(action),
+  write_file: (action, signal) => writeFile(action, signal),
   shell: (action, signal) => runShell(action, signal),
 };
 

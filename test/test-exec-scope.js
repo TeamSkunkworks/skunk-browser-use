@@ -9,6 +9,7 @@ import WebSocket from 'ws';
 import { checkAgyStatus, resetAgyStatusCache, ACTION_SCHEMA, BRIDGE_AGENT_NAME, actionSchemaFor, batchActionsFor, buildObservation, buildSessionPreamble, bridgeAgentDefinition, extractAndValidateAction, formatLastActionResult } from '../bridge/backends/agy-client.js';
 import { AgySession } from '../bridge/backends/agy-session.js';
 import { runLocalAction } from '../bridge/local/local-actions.js';
+import { armQueryDeadline } from '../bridge/core/session-registry.js';
 import { DRIVE_TYPE_UNCONFIRMED_ERROR, POSIX_FS_UNCONFIRMED_ERROR, REMOTE_SHARE_ERROR, createDriveTypeLookup, isDirectRemoteShare, linkPointsToRemoteShare, parsePosixMountOutput, parseProcMounts, posixPathError, readDriveType, remoteDriveLetterSet, remoteShareError } from '../bridge/local/remote-share.js';
 import { AgentLoop } from '../extension/agent/loop/agent-loop.js';
 import { BridgeClient } from '../extension/connection/bridge-client.js';
@@ -960,6 +961,118 @@ async function testListDirKeepsLocaleOrderWithFoldersFirst() {
     fs.rmSync(dir, { recursive: true, force: true });
   }
   console.log('OK list_dir keeps folders first and the locale order of names.');
+}
+
+async function testWriteFileStopsOnAbort() {
+  console.log('\n[TEST] write_file stops unstarted directory creation and file writes after abort or deadline...');
+  const dir = tempDir();
+  const originalStat = fs.promises.stat;
+  const originalMkdir = fs.promises.mkdir;
+  const originalWriteFile = fs.promises.writeFile;
+
+  const restoreFs = () => {
+    fs.promises.stat = originalStat;
+    fs.promises.mkdir = originalMkdir;
+    fs.promises.writeFile = originalWriteFile;
+  };
+
+  try {
+    const preAborted = new AbortController();
+    preAborted.abort();
+    const preAbortedTarget = path.join(dir, 'pre', 'a.txt');
+    let statCalls = 0;
+    let mkdirCalls = 0;
+    let writeCalls = 0;
+    fs.promises.stat = async (target, options) => {
+      statCalls += 1;
+      return originalStat(target, options);
+    };
+    fs.promises.mkdir = async (target, options) => {
+      mkdirCalls += 1;
+      return originalMkdir(target, options);
+    };
+    fs.promises.writeFile = async (target, data, options) => {
+      writeCalls += 1;
+      return originalWriteFile(target, data, options);
+    };
+    await assert.rejects(
+      runLocalAction({ action: 'write_file', path: preAbortedTarget, content: 'x' }, { scope: 'full', signal: preAborted.signal }),
+      { message: 'Operation aborted by user' },
+    );
+    assert.strictEqual(statCalls, 0);
+    assert.strictEqual(mkdirCalls, 0);
+    assert.strictEqual(writeCalls, 0);
+    assert.strictEqual(fs.existsSync(path.dirname(preAbortedTarget)), false);
+    restoreFs();
+
+    for (const mode of ['user', 'deadline']) {
+      const precheckTarget = path.join(dir, `precheck-${mode}`, 'a.txt');
+      const ctrl = new AbortController();
+      let precheckMkdirCalls = 0;
+      let precheckWriteCalls = 0;
+      let triggered = false;
+      fs.promises.stat = async (target, options) => {
+        if (!triggered && path.resolve(target) === path.resolve(precheckTarget)) {
+          triggered = true;
+          if (mode === 'user') {
+            ctrl.abort();
+          } else {
+            armQueryDeadline(ctrl, Date.now() + 20);
+            await new Promise((resolve) => setTimeout(resolve, 60));
+          }
+        }
+        return originalStat(target, options);
+      };
+      fs.promises.mkdir = async (target, options) => {
+        precheckMkdirCalls += 1;
+        return originalMkdir(target, options);
+      };
+      fs.promises.writeFile = async (target, data, options) => {
+        precheckWriteCalls += 1;
+        return originalWriteFile(target, data, options);
+      };
+      await assert.rejects(
+        runLocalAction({ action: 'write_file', path: precheckTarget, content: 'x' }, { scope: 'full', signal: ctrl.signal }),
+        { message: 'Operation aborted by user' },
+      );
+      assert.strictEqual(triggered, true);
+      assert.strictEqual(precheckMkdirCalls, 0);
+      assert.strictEqual(precheckWriteCalls, 0);
+      assert.strictEqual(fs.existsSync(path.dirname(precheckTarget)), false);
+      assert.strictEqual(fs.existsSync(precheckTarget), false);
+      restoreFs();
+
+      const mkdirTarget = path.join(dir, `after-mkdir-${mode}`, 'a.txt');
+      const mkdirCtrl = new AbortController();
+      let afterMkdirWriteCalls = 0;
+      fs.promises.mkdir = async (target, options) => {
+        const result = await originalMkdir(target, options);
+        if (mode === 'user') {
+          mkdirCtrl.abort();
+        } else {
+          armQueryDeadline(mkdirCtrl, Date.now() + 20);
+          await new Promise((resolve) => setTimeout(resolve, 60));
+        }
+        return result;
+      };
+      fs.promises.writeFile = async (target, data, options) => {
+        afterMkdirWriteCalls += 1;
+        return originalWriteFile(target, data, options);
+      };
+      await assert.rejects(
+        runLocalAction({ action: 'write_file', path: mkdirTarget, content: 'x' }, { scope: 'full', signal: mkdirCtrl.signal }),
+        { message: 'Operation aborted by user' },
+      );
+      assert.strictEqual(afterMkdirWriteCalls, 0);
+      assert.strictEqual(fs.existsSync(path.dirname(mkdirTarget)), true);
+      assert.strictEqual(fs.existsSync(mkdirTarget), false);
+      restoreFs();
+    }
+  } finally {
+    restoreFs();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  console.log('OK write_file skips unstarted mkdir and file writes on user abort and deadline.');
 }
 
 async function testWriteFileSkipsDriveRootParent() {
@@ -2955,6 +3068,7 @@ for (const fn of [
   testListDirPosixDirectorySymlinks,
   testListDirPosixUnconfirmedSymlinksNotFollowed,
   testListDirKeepsLocaleOrderWithFoldersFirst,
+  testWriteFileStopsOnAbort,
   testWriteFileSkipsDriveRootParent,
   testAgentLoopRoutesLocalActions,
   testBatchOfLocalReads,
