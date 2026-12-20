@@ -16,6 +16,7 @@ import {
   elementDeltaBlock,
   findAgyPath,
   formatReadResultArchive,
+  isAgyLoginFailure,
   isShorterElementDelta,
   killProcessTree,
   logFailureLines,
@@ -660,7 +661,8 @@ export class AgentSession {
         const message = result.error || result.status;
         logRejected(meta, result.status, result.error, this.runId, rejectedContext);
         if (isSessionInitError(message)) throw new AgySessionError(message);
-        const code = classifySupportError(result.status) === 'timeout' ? 'TIMEOUT' : 'MODEL_ERROR';
+        const code = this.backend === 'agy' && isAgyLoginFailure(message) ? 'AGENT_NOT_LOGGED_IN'
+          : classifySupportError(result.status) === 'timeout' ? 'TIMEOUT' : 'MODEL_ERROR';
         throw Object.assign(new Error(message), { code, upstreamError: true });
       }
       let action;
@@ -775,7 +777,8 @@ export class AgentSession {
         lastError = err;
       }
     }
-    const finalError = `Failed to get valid action from ${this.backend} after 3 attempts. Last error: ${lastError?.message}`;
+    const errorType = supportErrorType(lastError);
+    const finalError = `Failed to get valid action from ${this.backend} after 3 attempts. Last error: ${errorType}`;
     devLog(`step failed (step ${params?.step ?? '?'})`, finalError, {
       kind: 'error',
       step: params?.step,
@@ -788,9 +791,9 @@ export class AgentSession {
       usage,
       timings: { sessionMs: sessionMs() + startupMs, modelMs },
       toConsole: false,
-      errorType: supportErrorType(lastError),
+      errorType,
     });
-    const error = new Error(finalError);
+    const error = Object.assign(new Error(finalError), { errorType });
     if (lastError?.upstreamError) {
       if (lastError.code) error.code = lastError.code;
       error.upstreamError = true;
