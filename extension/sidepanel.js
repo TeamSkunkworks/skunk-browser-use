@@ -3751,6 +3751,8 @@ async function runBatchShortcut(item, rows, options = {}) {
     batchTabTracker.handleTabRemoved(tabId);
   };
   let batchStartedAt = 0;
+  let batchEndedAt = 0;
+  let batchPanelVisible = true;
   let batchOutcome = null;
   let batchThread = null;
   activeBatch = batchState;
@@ -3864,6 +3866,8 @@ async function runBatchShortcut(item, rows, options = {}) {
       }
     }
     batchOutcome = summarizeBatchOutcome(results, stopReason);
+    batchEndedAt = Date.now();
+    batchPanelVisible = document.visibilityState === 'visible';
     if (batchThread) await saveBatch(false, batchOutcome);
   };
   chrome.tabs.onRemoved.addListener(onBatchTabRemoved);
@@ -3879,7 +3883,8 @@ async function runBatchShortcut(item, rows, options = {}) {
       notifyInteractiveRun({
         outcome: batchOutcome,
         threadId: batchThread?.id ?? null,
-        durationMs: Math.max(0, Date.now() - batchStartedAt),
+        durationMs: Math.max(0, batchEndedAt - batchStartedAt),
+        panelVisible: batchPanelVisible,
       });
     }
   }
