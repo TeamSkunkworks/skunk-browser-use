@@ -422,12 +422,15 @@ function panelOutcomeCategory(run) {
   return '미확인';
 }
 
-function formatRunUsage({ runs, malformed }) {
+function formatRunUsage({ runs, malformed }, { since = -Infinity } = {}) {
   const rate = (n, total) => total ? `${(100 * n / total).toFixed(1)}% (${n}/${total})` : 'N/A';
   const panelCounts = { '완료': 0, '중지': 0, '상한': 0, '확인 필요': 0, '실패': 0, '미확인': 0 };
   for (const run of runs.values()) panelCounts[panelOutcomeCategory(run)]++;
+  const malformedWarning = Number.isFinite(since)
+    ? `경고: 잘못된 JSON 줄 ${malformed}개를 건너뛰었습니다. 손상된 줄은 시각을 알 수 없어 --since 이전 기록도 건수에 포함될 수 있으며, 완수율과 토큰 합계는 읽을 수 있는 기록만 집계한 불완전한 결과입니다.`
+    : `경고: 잘못된 JSON 줄 ${malformed}개를 건너뛰었습니다. 완수율과 토큰 합계는 읽을 수 있는 기록만 집계한 불완전한 결과입니다.`;
   const rows = [
-    ...(malformed ? [`경고: 잘못된 JSON 줄 ${malformed}개를 건너뛰었습니다. 완수율과 토큰 합계는 읽을 수 있는 기록만 집계한 불완전한 결과입니다.`] : []),
+    ...(malformed ? [malformedWarning] : []),
     `브리지 done 수락률: ${rate([...runs.values()].filter((run) => run.done).length, runs.size)}`,
     '모델이 done을 반환해 브리지가 수락한 실행의 비율입니다. 패널이 실행을 끝냈다는 뜻도 아니고 브라우저 실제 결과를 검증한 성공도 아닙니다.',
     `패널 최종 상태: 완료 ${panelCounts['완료']}건, 중지 ${panelCounts['중지']}건, 상한 ${panelCounts['상한']}건, 확인 필요 ${panelCounts['확인 필요']}건, 실패 ${panelCounts['실패']}건, 미확인 ${panelCounts['미확인']}건`,
@@ -499,7 +502,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const files = await logFiles(args[0] || process.env.AGY_BRIDGE_DEV_LOG || 'bridge/dev.support.jsonl', { skipRotated });
     const lines = logLines(files);
     const output = runUsage
-      ? formatRunUsage(await summarizeRunUsage(lines, { since }))
+      ? formatRunUsage(await summarizeRunUsage(lines, { since }), { since })
       : formatSummary(await summarize(lines, { since, cumulativeUsage }));
     console.log(`읽은 파일: ${files.join(', ')}`);
     console.log(output);
