@@ -66,6 +66,7 @@ export function buildInputFocusCheckScript(ref, returnElement = false) {
     const el = findRef();
     const changed = { ok: false, reason: 'input_focus_changed' };
     if (!el) return changed;
+    ${returnElement ? 'let visibleFocus = el;' : ''}
     let node = el;
     while (node) {
       const root = node.getRootNode();
@@ -73,9 +74,10 @@ export function buildInputFocusCheckScript(ref, returnElement = false) {
       const view = root.defaultView;
       if (view && view.parent !== view) {
         node = view.frameElement;
-        if (!node) return ${returnElement ? 'el' : '{ ok: false, checkFrameFocus: true }'};
+        if (!node) return ${returnElement ? 'visibleFocus' : '{ ok: false, checkFrameFocus: true }'};
       } else {
         node = root.host;
+        ${returnElement ? "if (root.mode === 'closed' && node?.ownerDocument === el.ownerDocument) visibleFocus = node;" : ''}
       }
     }
     return { ok: true };
