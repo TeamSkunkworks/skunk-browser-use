@@ -13,6 +13,7 @@ const DEFAULT_TITLE = '예약 작업';
 const PENDING_TITLE = '패널을 열면 실행됩니다';
 const RESULT_TITLES = new Map([
   ['done', '예약 작업이 완료되었습니다'],
+  ['incomplete', '예약 작업이 목표를 달성하지 못했습니다'],
   ['error', '예약 작업에 오류가 발생했습니다'],
   ['stopped', '예약 작업이 중지되었습니다'],
   ['paused', '예약 작업이 일시 정지되었습니다'],
@@ -23,6 +24,7 @@ const INTERACTIVE_BODY = '알림을 누르면 기록을 열어요';
 const INTERACTIVE_WAITING_BODY = '패널에서 확인을 기다리고 있어요';
 const INTERACTIVE_RESULT_TITLES = new Map([
   ['done', '대화형 실행이 완료되었습니다'],
+  ['incomplete', '대화형 실행이 목표를 달성하지 못했습니다'],
   ['error', '대화형 실행에 오류가 발생했습니다'],
   ['stopped', '대화형 실행이 중지되었습니다'],
   ['paused', '대화형 실행이 일시 정지되었습니다'],

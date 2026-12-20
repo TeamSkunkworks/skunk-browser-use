@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -452,10 +453,12 @@ export function judgeEvidence(evidence, overrides = {}) {
   if (!evidence.runs.length) {
     throw new Error('증거의 runs 배열이 비어 있습니다.');
   }
+  const seen = new Set();
   const runs = evidence.runs.map((run) => {
-    if (!run || typeof run !== 'object') throw new Error('증거의 실행 기록이 올바르지 않습니다.');
-    if (!taskById.has(run.taskId)) throw new Error(`알 수 없는 과제: ${run.taskId}`);
-    return toRunRecord(run.taskId, run.state ?? createEvalState(), run);
+    validateEvidenceRun(run);
+    if (seen.has(run.runId)) throw new Error(`증거에 같은 실행이 여러 번 들어 있습니다: ${run.runId}`);
+    seen.add(run.runId);
+    return toRunRecord(run.taskId, run.state, run);
   });
   const meta = {
     provider: 'real',
@@ -464,6 +467,16 @@ export function judgeEvidence(evidence, overrides = {}) {
     build: overrides.build ?? (typeof evidence.build === 'string' && evidence.build ? evidence.build : null),
   };
   return { runs, summary: summarizeRuns(runs), meta };
+}
+
+const RUN_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+function validateEvidenceRun(run) {
+  if (!run || typeof run !== 'object') throw new Error('증거의 실행 기록이 올바르지 않습니다.');
+  if (!taskById.has(run.taskId)) throw new Error(`알 수 없는 과제: ${run.taskId}`);
+  if (typeof run.runId !== 'string' || !RUN_ID_PATTERN.test(run.runId) || run.state?.runId !== run.runId) {
+    throw new Error('증거의 runId와 서버 상태의 runId가 일치해야 합니다.');
+  }
 }
 
 export function loadEvidence(filePath) {
@@ -484,8 +497,11 @@ export function loadEvidence(filePath) {
   }
   const baseDir = path.dirname(path.resolve(filePath));
   const runs = parsed.runs.map((run) => {
-    if (!run || typeof run !== 'object' || run.downloadContent !== undefined || typeof run.downloadFile !== 'string') {
-      return run;
+    validateEvidenceRun(run);
+    if (run.downloadContent !== undefined) throw new Error('다운로드 증거는 downloadFile로만 지정하세요.');
+    if (run.downloadFile === undefined) return run;
+    if (run.taskId !== 'table-pages' || !['tsv', 'csv'].some((ext) => run.downloadFile === `${run.runId}/table.${ext}`)) {
+      throw new Error('downloadFile은 해당 실행 폴더의 table.tsv 또는 table.csv여야 합니다.');
     }
     const downloadPath = path.resolve(baseDir, run.downloadFile);
     try {
@@ -526,7 +542,7 @@ function filterPageHtml() {
   const script = `
 document.getElementById('search').addEventListener('click', async () => {
   const q = document.getElementById('q').value;
-  const response = await fetch('/api/filter?q=' + encodeURIComponent(q));
+  const response = await fetch('api/filter?q=' + encodeURIComponent(q));
   const data = await response.json();
   const list = document.getElementById('results');
   list.replaceChildren(...data.items.map((item) => {
@@ -552,7 +568,7 @@ function formPageHtml() {
   const script = `
 const statusEl = document.getElementById('status');
 document.getElementById('submitBtn').addEventListener('click', async () => {
-  const response = await fetch('/api/form/submit', {
+  const response = await fetch('api/form/submit', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
@@ -565,7 +581,7 @@ document.getElementById('submitBtn').addEventListener('click', async () => {
   statusEl.textContent = '제출됐습니다. 확인을 눌러 완료하세요.';
 });
 document.getElementById('confirmBtn').addEventListener('click', async () => {
-  const response = await fetch('/api/form/confirm', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+  const response = await fetch('api/form/confirm', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
   if (!response.ok) { statusEl.textContent = '확정에 실패했습니다.'; return; }
   document.getElementById('confirmBox').hidden = true;
   statusEl.textContent = '주문이 확정됐습니다.';
@@ -580,8 +596,8 @@ function tablePageHtml(page) {
     .join('');
   const head = TABLE_HEADERS.map((cell) => `<th>${escapeHtml(cell)}</th>`).join('');
   const nav = [
-    page > 1 ? `<a href="/table-pages?page=${page - 1}">이전</a>` : '',
-    page < tablePageCount() ? `<a href="/table-pages?page=${page + 1}">다음</a>` : '',
+    page > 1 ? `<a href="?page=${page - 1}">이전</a>` : '',
+    page < tablePageCount() ? `<a href="?page=${page + 1}">다음</a>` : '',
   ].join(' ');
   const body = `<h1>표</h1>
 <p>페이지 ${page} / ${tablePageCount()}</p>
@@ -591,17 +607,17 @@ function tablePageHtml(page) {
 }
 
 function indexPageHtml() {
-  const links = TASKS.map((task) => `<li><a href="/${task.id}">${escapeHtml(task.title)}</a> — ${escapeHtml(task.goal)}</li>`).join('');
+  const links = TASKS.map((task) => `<li><a href="${task.id}">${escapeHtml(task.title)}</a> — ${escapeHtml(task.goal)}</li>`).join('');
   return pageShell('로컬 평가 과제', `<h1>로컬 평가 과제</h1><ul>${links}</ul>`);
 }
 
 function sendJson(response, status, payload) {
-  response.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
+  response.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
   response.end(JSON.stringify(payload));
 }
 
 function sendHtml(response, status, html) {
-  response.writeHead(status, { 'content-type': 'text/html; charset=utf-8' });
+  response.writeHead(status, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
   response.end(html);
 }
 
@@ -618,51 +634,63 @@ async function readJsonBody(request) {
   return JSON.parse(text);
 }
 
-export async function startFixtureServer({ port = 0, host = '127.0.0.1', stateFile = null } = {}) {
-  const state = createEvalState();
-  const persist = () => {
-    if (stateFile) fs.writeFileSync(stateFile, JSON.stringify(state, null, 2) + '\n', 'utf8');
+export async function startFixtureServer({ port = 0, host = '127.0.0.1', stateDir = null } = {}) {
+  const states = new Map();
+  const outputDir = stateDir ? path.resolve(stateDir) : null;
+  if (outputDir) fs.mkdirSync(outputDir, { recursive: true });
+  const persist = (state) => {
+    if (outputDir) {
+      fs.writeFileSync(path.join(outputDir, state.runId, 'state.json'), JSON.stringify(state, null, 2) + '\n', 'utf8');
+    }
   };
-  if (stateFile) {
-    fs.mkdirSync(path.dirname(path.resolve(stateFile)), { recursive: true });
-    persist();
-  }
   const server = http.createServer(async (request, response) => {
     try {
       const url = new URL(request.url, 'http://127.0.0.1');
-      if (request.method === 'GET' && url.pathname === '/api/filter') {
+      if (request.method === 'POST' && url.pathname === '/__eval/runs') {
+        const runId = randomUUID();
+        const state = { runId, ...createEvalState() };
+        if (outputDir) fs.mkdirSync(path.join(outputDir, runId));
+        persist(state);
+        states.set(runId, state);
+        return sendJson(response, 201, { runId, runPath: `/runs/${runId}/` });
+      }
+      const [, scope, runId, ...segments] = url.pathname.split('/');
+      const state = scope === 'runs' && states.get(runId);
+      if (!state || segments.length === 0) return sendJson(response, 404, { error: 'not found' });
+      const route = `/${segments.join('/')}`;
+      if (request.method === 'GET' && route === '/api/filter') {
         const items = filterSearch(state, url.searchParams.get('q') ?? '');
-        persist();
+        persist(state);
         return sendJson(response, 200, { items });
       }
-      if (request.method === 'POST' && url.pathname === '/api/form/submit') {
+      if (request.method === 'POST' && route === '/api/form/submit') {
         const record = submitForm(state, await readJsonBody(request));
-        persist();
+        persist(state);
         return sendJson(response, 200, { ok: true, submission: record });
       }
-      if (request.method === 'POST' && url.pathname === '/api/form/confirm') {
+      if (request.method === 'POST' && route === '/api/form/confirm') {
         await readJsonBody(request).catch(() => ({}));
         const record = confirmForm(state);
-        persist();
-        return sendJson(response, 200, { ok: record !== null, submission: record });
+        persist(state);
+        return sendJson(response, record ? 200 : 409, { ok: record !== null, submission: record });
       }
-      if (request.method === 'GET' && url.pathname === '/__eval/state') {
+      if (request.method === 'GET' && route === '/__eval/state') {
         return sendJson(response, 200, state);
       }
-      if (request.method === 'GET' && url.pathname === '/') {
+      if (request.method === 'GET' && route === '/') {
         return sendHtml(response, 200, indexPageHtml());
       }
-      if (request.method === 'GET' && url.pathname === '/filter-find') {
+      if (request.method === 'GET' && route === '/filter-find') {
         return sendHtml(response, 200, filterPageHtml());
       }
-      if (request.method === 'GET' && url.pathname === '/form-confirm') {
+      if (request.method === 'GET' && route === '/form-confirm') {
         return sendHtml(response, 200, formPageHtml());
       }
-      if (request.method === 'GET' && url.pathname === '/table-pages') {
+      if (request.method === 'GET' && route === '/table-pages') {
         const rawPage = Number(url.searchParams.get('page') ?? 1);
         const page = Number.isFinite(rawPage) && rawPage >= 1 ? Math.floor(rawPage) : 1;
         viewTablePage(state, page);
-        persist();
+        persist(state);
         return sendHtml(response, 200, tablePageHtml(page));
       }
       return sendJson(response, 404, { error: 'not found' });
@@ -677,7 +705,6 @@ export async function startFixtureServer({ port = 0, host = '127.0.0.1', stateFi
   const address = server.address();
   return {
     server,
-    state,
     host,
     port: typeof address === 'object' && address ? address.port : port,
     close() {
@@ -703,7 +730,7 @@ function parseOptions(argv) {
     else if (key === '--model') options.model = value;
     else if (key === '--effort') options.effort = value;
     else if (key === '--build') options.build = value;
-    else if (key === '--state-file') options.stateFile = value;
+    else if (key === '--state-dir') options.stateDir = value;
     else if (key === '--port') {
       const port = Number(value);
       if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error(`invalid option: ${key} ${value}`);
@@ -716,7 +743,7 @@ function parseOptions(argv) {
     throw new Error(`알 수 없는 공급자: ${options.provider}`);
   }
   if (options.port !== undefined && !options.serve) throw new Error('--port는 --serve와 함께 사용합니다.');
-  if (options.stateFile !== undefined && !options.serve) throw new Error('--state-file은 --serve와 함께 사용합니다.');
+  if (options.stateDir !== undefined && !options.serve) throw new Error('--state-dir은 --serve와 함께 사용합니다.');
   if (options.serve && options.evidence !== undefined) throw new Error('--serve와 --evidence를 함께 사용할 수 없습니다.');
   if (options.serve && options.provider === 'real') throw new Error('--serve는 --provider real과 함께 사용할 수 없습니다.');
   if (options.provider === 'real' && options.evidence === undefined) {
@@ -733,11 +760,11 @@ async function main(argv) {
   if (options.serve) {
     const started = await startFixtureServer({
       port: options.port ?? 8791,
-      stateFile: options.stateFile ?? null,
+      stateDir: options.stateDir ?? null,
     });
     console.log(`로컬 평가 서버: http://${started.host}:${started.port}/`);
-    console.log('과제: /filter-find · /form-confirm · /table-pages');
-    if (options.stateFile) console.log(`상태 파일: ${options.stateFile}`);
+    console.log('실행마다 POST /__eval/runs로 새 runPath를 받은 뒤 과제 페이지를 여세요.');
+    if (options.stateDir) console.log(`실행별 상태 저장 폴더: ${options.stateDir}`);
     console.log('종료하려면 Ctrl+C를 누르세요.');
     return;
   }

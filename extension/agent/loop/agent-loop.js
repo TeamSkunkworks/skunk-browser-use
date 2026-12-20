@@ -66,7 +66,7 @@ const DEFAULT_MAX_READ_CHUNKS = 24;
 const BATCH_TYPING_QUIET_MS = 50;
 export const FAILURE_REASON_CAP = 300;
 
-const SAFE_RUN_STATUS = Object.freeze({ running: 'running', thinking: 'running', pausing: 'running', paused: 'paused', done: 'completed', error: 'error' });
+const SAFE_RUN_STATUS = Object.freeze({ running: 'running', thinking: 'running', pausing: 'running', paused: 'paused', done: 'completed', incomplete: 'error', error: 'error' });
 
 function capFailureText(text) {
   const value = text == null ? '' : String(text);
@@ -162,12 +162,11 @@ function failureDetail(outcome) {
 function observeControlNote(reason, mcpAllowedHosts) {
   if (mcpAllowedHosts && (reason === PAGE_UNCONTROLLABLE || reason === PAGE_UNREADABLE)) {
     return mcpAllowedHosts.length
-      ? 'The page could not be observed. Use list_tabs to find another tab owned by this run, navigate or open a tab on an allowed host, or finish with done.'
-      : 'The page could not be observed. Report the problem with done.';
+      ? 'The page could not be observed. Use list_tabs to find another tab owned by this run, navigate or open a tab on an allowed host, or report the problem with done and goalAchieved: false.'
+      : 'The page could not be observed. Report the problem with done and goalAchieved: false.';
   }
-  if (reason === PAGE_UNCONTROLLABLE) return UNCONTROLLABLE_NOTE;
-  if (reason === PAGE_UNREADABLE) return UNREADABLE_NOTE;
-  return '';
+  const note = reason === PAGE_UNCONTROLLABLE ? UNCONTROLLABLE_NOTE : reason === PAGE_UNREADABLE ? UNREADABLE_NOTE : '';
+  return note ? `${note} If reporting this problem with done, set goalAchieved: false.` : '';
 }
 
 function resultCallKey(action) {
@@ -1451,7 +1450,7 @@ export class AgentLoop {
           const matchesStart = !next || sameReplayGuard(next.before, guard)
             || (this.replayIndex === 0 && next.action.action === 'navigate' && Boolean(guard));
           if (matchesResult && matchesStart) {
-            replayAction = next ? resolveReplayAction(next, snapshot, replayInputs) : { action: 'done', message: '저장된 재생 경로를 현재 페이지에서 확인하고 완료했습니다.' };
+            replayAction = next ? resolveReplayAction(next, snapshot, replayInputs) : { action: 'done', goalAchieved: true, message: '저장된 재생 경로를 현재 페이지에서 확인하고 완료했습니다.' };
           }
           if (!replayAction) {
             this.activeReplay = null;
@@ -1656,13 +1655,15 @@ export class AgentLoop {
         }
 
         if (actionType === 'done') {
+          let goalAchieved = !this.observeFailureReason && action.goalAchieved !== false;
           let answer = extractDoneAnswer(bridgeResponse.action, this.resultSchema)
-            || (typeof bridgeResponse.action.reason === 'string' ? bridgeResponse.action.reason : '')
-            || '목표를 성공적으로 완수했습니다.';
+            || (goalAchieved
+              ? (typeof bridgeResponse.action.reason === 'string' && bridgeResponse.action.reason) || '목표를 성공적으로 완수했습니다.'
+              : this.observeFailureReason || '목표를 달성하지 못했습니다.');
           let followups = bridgeResponse.action.followups;
           let thought = modelReason;
           let structured;
-          if (this.resultSchema) {
+          if (goalAchieved && this.resultSchema) {
             const checked = this.validateDoneAnswer(rawBridgeResponse.action, answer);
             if (checked.validation.ok) {
               structured = checked.validation;
@@ -1706,6 +1707,7 @@ export class AgentLoop {
                 this.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
                 continue;
               }
+              goalAchieved = retried.goalAchieved !== false;
               answer = this.secretVault.redact(retried.answer);
               structured = this.secretVault.redact(retried.structured);
               if (retried.followups !== undefined) followups = retried.followups;
@@ -1717,8 +1719,8 @@ export class AgentLoop {
             continue;
           }
           await this.withRunTimeLimit(() => (debuggerRelease = this.releaseDebugger()));
-          await this.withRunTimeLimit(() => this.tabs.closeUnactivatedOwnedTabs());
-          const leftNotice = await this.withRunTimeLimit(() => this.tabs.openedTabsLeftNotice());
+          if (goalAchieved) await this.withRunTimeLimit(() => this.tabs.closeUnactivatedOwnedTabs());
+          const leftNotice = goalAchieved ? await this.withRunTimeLimit(() => this.tabs.openedTabsLeftNotice()) : '';
           if (this.pauseRequested) {
             this.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
             continue;
@@ -1735,12 +1737,15 @@ export class AgentLoop {
             ...(structured !== undefined ? { structured } : {}),
             reason: finalAnswer,
             thought,
-            badge: 'done',
-            status: '완료',
+            badge: goalAchieved ? 'done' : 'blocked',
+            status: goalAchieved ? '완료' : '미완료',
             screenshot: snapshot.screenshot,
           });
-          this.onStatusChange({ status: 'done', text: '목표 달성 완료' });
+          this.onStatusChange(goalAchieved
+            ? { status: 'done', text: '목표 달성 완료' }
+            : { status: 'incomplete', text: '목표 미완료' });
           this.stop();
+          if (!goalAchieved) return { success: false, outcome: 'incomplete', reason: finalAnswer };
           let savedPath = !this.replayRecordingInvalid && !this.resultSchema ? normalizeReplayPath({ version: REPLAY_PATH_VERSION, steps: this.replaySteps }) : null;
           if (savedPath && (replayPathContainsInput(savedPath, this.replayInputValues)
             || (this.secretVault.entries.length && JSON.stringify(savedPath) !== JSON.stringify(this.secretVault.redact(savedPath))))) savedPath = null;
@@ -2205,11 +2210,11 @@ export class AgentLoop {
     this.observeFailures = this.observeFailures.key === key
       ? { key, count: this.observeFailures.count + 1 }
       : { key, count: 1 };
-    const failResult = this.reportFailure(snapshot, { action: 'snapshot' }, reason, this.observeFailures.count);
+    const failResult = this.reportFailure(snapshot, { action: 'snapshot' }, reason, this.observeFailures.count, { observationOnly: true });
     return failResult.aborted ? { success: false, reason: failResult.reason } : null;
   }
 
-  reportFailure(snapshot, action, reason, count) {
+  reportFailure(snapshot, action, reason, count, { observationOnly = false } = {}) {
     const actionType = action?.action?.toLowerCase() || '';
     const aborted = Boolean(this.maxConsecutiveFailures && count >= this.maxConsecutiveFailures);
     const abortReason = !aborted
@@ -2233,6 +2238,7 @@ export class AgentLoop {
       url: snapshot?.url || '',
       action: actionType,
       reason: shownStep,
+      ...(observationOnly ? { observationOnly } : {}),
       badge: 'blocked',
       status: aborted ? '실패로 종료' : '재시도',
     });
@@ -2394,6 +2400,13 @@ export class AgentLoop {
     }
     const retryAction = retryResponse.action;
     if (rawRetryResponse.action?.action?.toLowerCase() !== 'done') return fallback;
+    if (rawRetryResponse.action.goalAchieved === false) {
+      return {
+        goalAchieved: false,
+        answer: extractDoneAnswer(retryAction, this.resultSchema) || '목표를 달성하지 못했습니다.',
+        thought: [retryAction.reason, retryResponse.reasoning].filter(Boolean).join('\n'),
+      };
+    }
     const retryChecked = this.validateDoneAnswer(rawRetryResponse.action, initialAnswer);
     return {
       answer: retryChecked.validation.ok ? JSON.stringify(retryChecked.validation.value, null, 2) : retryChecked.answer,

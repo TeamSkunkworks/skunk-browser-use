@@ -2363,7 +2363,7 @@ const STEP_STATUS_KEYS = Object.freeze({
   '중지됨': 'step.status.stopped',
 });
 const DONE_FALLBACK_MESSAGE = '작업 완료';
-const TERMINAL_STEP_ACTIONS = new Set(['error', 'timeout', 'stall', 'read_limit', 'budget']);
+const TERMINAL_STEP_ACTIONS = new Set(['done', 'error', 'timeout', 'stall', 'read_limit', 'budget']);
 
 function describeAction(actionText) {
   const raw = String(actionText || '').trim();
@@ -2891,7 +2891,7 @@ function handleStepLog(rawEntry, turn) {
     return;
   }
 
-  if (!TERMINAL_STEP_ACTIONS.has(entry.action) && entry.action !== 'user_note') {
+  if (!entry.observationOnly && !TERMINAL_STEP_ACTIONS.has(entry.action) && entry.action !== 'user_note') {
     turn.historySteps.push({
       step: entry.step,
       action: entry.action,

@@ -338,6 +338,18 @@ npm run eval:tasks        # 로컬 평가 과제 실행
 `eval:tasks`는 브라우저 최종 상태로 작업 완수율을
 비교하며, 실제 CLI로 평가할 때만 모델 호출이 필요합니다.
 
+실제 CLI를 평가하려면 먼저 `npm run eval:tasks -- --serve --state-dir eval-evidence`로 로컬 서버를 띄웁니다.
+모델을 **실행할 때마다** 아래 요청으로 새 `runId`와 `runPath`를 받으세요. 같은 과제를 비교할 때도 이전 URL을 다시 열지 않습니다.
+
+```bash
+curl -X POST http://127.0.0.1:8791/__eval/runs
+```
+
+1. `http://127.0.0.1:8791` 뒤에 응답의 `runPath`를 붙여 열고, 과제 링크를 선택한 다음 모델을 실행합니다.
+2. 실행이 끝나면 `eval-evidence/<runId>/state.json`의 JSON 객체를 증거의 `state`에 넣습니다. 상태는 같은 `runPath` 아래의 `__eval/state`에서도 읽을 수 있습니다.
+3. 표 과제는 해당 실행이 새로 저장한 파일만 `eval-evidence/<runId>/table.tsv` (또는 `table.csv`)에 두고, 증거에 `"downloadFile": "<runId>/table.tsv"`를 추가합니다. 파일을 저장하지 않았다면 `downloadFile`을 생략합니다.
+4. `eval-evidence/evidence.json`을 만들고 `runs` 배열에 실행마다 `taskId`, 응답에서 받은 `runId`, `state`, `claimedDone`을 기록합니다. 모델이 완료를 주장했으면 `claimedDone`에 `true`를 넣습니다. `npm run eval:tasks -- --provider real --evidence eval-evidence/evidence.json`으로 집계합니다.
+
 ### 테스트
 
 ```bash
