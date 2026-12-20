@@ -1431,8 +1431,8 @@ function extractValidated(rawOutput, normalize) {
     let parsed;
     try {
       parsed = JSON.parse(candidate.text);
-    } catch (error) {
-      firstFailure ??= new Error('JSON parsing failed: ' + error.message + ' -> ' + candidate.text.slice(0, 200));
+    } catch {
+      firstFailure ??= new Error('JSON parsing failed');
       return null;
     }
     try {
@@ -1453,7 +1453,7 @@ function extractValidated(rawOutput, normalize) {
     const action = consider(legacy);
     if (action) return action;
   }
-  if (!firstFailure) throw new Error('No JSON object found in response: ' + responseText.slice(0, 200));
+  if (!firstFailure) throw new Error('No JSON object found in response');
   throw firstFailure;
 }
 

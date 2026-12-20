@@ -7,7 +7,7 @@ import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { WebSocket } from 'ws';
 import { CliSession } from '../bridge/backends/agent-backends.js';
-import { logRejected } from '../bridge/backends/agy-session.js';
+import { AgySession, logRejected } from '../bridge/backends/agy-session.js';
 import { MESSAGE_CONTRACT_ID } from '../bridge/build-identity.js';
 import {
   classifySupportError,
@@ -1831,6 +1831,108 @@ test('server correlates action execution to an issued query and logs only allowe
     await closeAllSessions();
     resetSessionFactory();
     bridge.server.close();
+  }
+});
+
+test('failed model turns expose diagnostics only in explicit raw logs', async (t) => {
+  const cases = [
+    ['syntax', { response: `{"note":"${SECRET}_syntax",}` }, 'invalid_json'],
+    ['prose', { response: `Page text: ${SECRET}_prose` }, 'invalid_json'],
+    ['missing', { response: `{"note":"${SECRET}_missing"}` }, 'missing_action'],
+    ['cli', { status: 'ERROR', error: `CLI diagnostic: ${SECRET}_cli` }, 'model_error'],
+    ['login', { status: 'ERROR', error: `Please sign in: ${SECRET}_login` }, 'agent_not_logged_in'],
+    ['revive', { status: 'ERROR', error: `failed to start conversation: ${SECRET}_revive` }, 'agy_session_ended'],
+  ];
+  for (const mode of ['normal', 'support', 'raw']) {
+    await t.test(mode, async (t) => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-failed-turn-'));
+      const logPath = path.join(dir, 'support.jsonl');
+      const rawPath = path.join(dir, 'raw.jsonl');
+      const env = {
+        AGY_BRIDGE_DEV: mode === 'normal' ? '' : '1',
+        AGY_BRIDGE_DEV_LOG: logPath,
+        AGY_BRIDGE_DEV_RAW: mode === 'raw' ? '1' : '',
+        AGY_BRIDGE_DEV_RAW_LOG: rawPath,
+        AGY_BRIDGE_TOKEN: `agy-privacy-token-${process.pid}`,
+      };
+      const previous = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
+      Object.assign(process.env, env);
+      t.after(() => {
+        for (const [key, value] of Object.entries(previous)) {
+          if (value === undefined) delete process.env[key];
+          else process.env[key] = value;
+        }
+        resetDevLog();
+        fs.rmSync(dir, { recursive: true, force: true });
+      });
+      resetDevLog();
+      if (process.platform === 'win32' && mode === 'raw') {
+        setDevLogWindowsRawWriterForTests(async (file, serialized) => {
+          if (serialized) fs.appendFileSync(file, serialized);
+        });
+      }
+
+      const stdout = [];
+      const stderr = [];
+      t.mock.method(console, 'log', (...args) => stdout.push(args.join(' ')));
+      t.mock.method(console, 'warn', (...args) => stderr.push(args.join(' ')));
+      t.mock.method(console, 'error', (...args) => stderr.push(args.join(' ')));
+      const { closeAllSessions, resetSessionFactory, setSessionFactory, startBridge } = await import('../bridge/server.js');
+      setSessionFactory((options) => {
+        const session = new AgySession({ ...options, agyPath: 'agy' });
+        const result = cases.find(([id]) => id === options.runId)[1];
+        session.start = async () => { session.proc = { exitCode: null, killed: false }; };
+        session.close = async () => { session.proc = null; session.dead = true; };
+        session.sendTurn = async (_parts, _signal, onWritten) => {
+          onWritten?.();
+          return { event: 'result', result };
+        };
+        return session;
+      });
+      const bridge = await startBridge(0, '127.0.0.1');
+      const ws = new WebSocket(`ws://127.0.0.1:${bridge.port}`, wsAuth(bridge.token));
+      try {
+        await once(ws, 'open');
+        for (const [id, , code] of cases) {
+          const start = stdout.length;
+          const reply = once(ws, 'message');
+          ws.send(JSON.stringify({
+            type: 'query_action', id, runId: id, step: 1, backend: 'agy', url: 'https://example.test/',
+          }));
+          const [message] = await reply;
+          const result = JSON.parse(message);
+          assert.equal(result.type, 'action_result');
+          assert.equal(result.success, false);
+          if (id !== 'revive') assert.ok(!result.error.includes(SECRET));
+          if (id === 'login') assert.equal(result.authFailedBackend, 'agy');
+          assert.ok(stdout.slice(start).some((line) => line.startsWith(`[Bridge] Step 1 failed: ${code} (request `)));
+        }
+        await flushDevLog();
+        assert.ok(!stderr.join('\n').includes(SECRET));
+        assert.ok(!fileText(logPath).includes(SECRET));
+        if (mode !== 'raw') {
+          assert.ok(!stdout.join('\n').includes(SECRET));
+          assert.equal(fs.existsSync(rawPath), false);
+        } else {
+          for (const [id] of cases) assert.ok(fileText(rawPath).includes(`${SECRET}_${id}`));
+        }
+        if (mode !== 'normal') {
+          const events = lines(logPath);
+          for (const [id, , code] of cases) {
+            const attempt = events.find((event) => event.runId === id && event.kind === 'query.attempt');
+            assert.equal(attempt.data.errorType, code);
+            const failure = events.find((event) => event.requestId === attempt.requestId && event.kind === 'error');
+            assert.equal(failure.errorType, code);
+          }
+        }
+      } finally {
+        ws.close();
+        await once(ws, 'close');
+        await closeAllSessions();
+        resetSessionFactory();
+        bridge.server.close();
+      }
+    });
   }
 });
 
