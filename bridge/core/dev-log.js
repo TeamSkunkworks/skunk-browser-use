@@ -437,6 +437,8 @@ export function classifySupportError(text) {
   if (/^action must be a single json object\b/i.test(line)) return 'invalid_action';
   if (/^batch needs\b/i.test(line) || /^batch allows at most\b/i.test(line) || /^batch action \d+\b/i.test(line)) return 'batch_invalid';
   if (/^plan must be\b/i.test(line) || /^plan needs\b/i.test(line)) return 'plan_invalid';
+  if (/^failed to start conversation\b/i.test(line)) return 'model_error';
+  if (/\b(?:unavailable\s*\(code\s*503\)|no capacity available|our servers are experiencing high traffic)\b/i.test(line)) return 'model_error';
   return '';
 }
 
