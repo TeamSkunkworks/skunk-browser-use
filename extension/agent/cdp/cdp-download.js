@@ -46,6 +46,10 @@ export function closeLatePdfStream(controller, target, method, params, result) {
   }
 }
 
+function failedPdf(reason) {
+  return { ok: false, reason, downloadState: 'failed' };
+}
+
 export async function savePdf(controller, tabId, { landscape, printBackground, filename, maxBytes, signal } = {}) {
   return controller.withSession(tabId, async (target) => {
     try {
@@ -55,7 +59,7 @@ export async function savePdf(controller, tabId, { landscape, printBackground, f
       if (printBackground !== undefined) printParams.printBackground = Boolean(printBackground);
 
       const { stream } = await controller.sendCommand(target, 'Page.printToPDF', printParams, undefined, { signal }) ?? {};
-      if (typeof stream !== 'string' || !stream) return { ok: false, reason: 'pdf_failed' };
+      if (typeof stream !== 'string' || !stream) return failedPdf('pdf_failed');
 
       const byteLimit = clampInt(maxBytes, 1, MAX_PDF_BYTES, MAX_PDF_BYTES);
       const chunks = [];
@@ -66,10 +70,10 @@ export async function savePdf(controller, tabId, { landscape, printBackground, f
           const { data, base64Encoded, eof } = await controller.sendCommand(
             target, 'IO.read', { handle: stream, size }, undefined, { signal },
           );
-          if (typeof data !== 'string' || (!data && !eof)) return { ok: false, reason: 'pdf_failed' };
+          if (typeof data !== 'string' || (!data && !eof)) return failedPdf('pdf_failed');
           const padding = base64Encoded ? (data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0) : 0;
           const sizeInBytes = base64Encoded ? Math.floor(data.length * 3 / 4) - padding : data.length;
-          if (sizeInBytes > byteLimit - byteLength) return { ok: false, reason: 'size_limit_exceeded' };
+          if (sizeInBytes > byteLimit - byteLength) return failedPdf('size_limit_exceeded');
           if (data) {
             const chunk = base64Encoded ? atob(data) : data;
             chunks.push(chunk);
@@ -82,7 +86,7 @@ export async function savePdf(controller, tabId, { landscape, printBackground, f
       }
       signal?.throwIfAborted();
       controller.assertTargetActive?.(target);
-      if (!byteLength) return { ok: false, reason: 'pdf_failed' };
+      if (!byteLength) return failedPdf('pdf_failed');
 
       let targetUrl = '';
       let targetTitle = '';
@@ -109,7 +113,7 @@ export async function savePdf(controller, tabId, { landscape, printBackground, f
       }
       const safeName = sanitizePdfFilename(filename, targetTitle);
       const blob = new Blob([bytes], { type: 'application/pdf' });
-      if (!saveBlobToFile(blob, safeName)) return { ok: false, reason: 'download_failed' };
+      if (!saveBlobToFile(blob, safeName)) return failedPdf('download_failed');
 
       const redactedUrl = redactNetUrl(targetUrl);
       const pageText = pages === 1 ? '1 page' : `${pages} pages`;
@@ -123,11 +127,10 @@ export async function savePdf(controller, tabId, { landscape, printBackground, f
       };
       addDownload(controller.downloads, downloadEntry);
 
-      const detail = formatDownloadRow(downloadEntry);
-      return { ok: true, detail };
+      return { ok: true, downloadState: downloadEntry.state, detail: formatDownloadRow(downloadEntry) };
     } catch (err) {
       if (err?.isDialogOpened) throw err;
-      return { ok: false, reason: err?.message || 'pdf_failed' };
+      return failedPdf(err?.message || 'pdf_failed');
     }
   });
 }
