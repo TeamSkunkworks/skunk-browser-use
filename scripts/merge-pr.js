@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
 const CI_WORKFLOW = '.github/workflows/ci.yml';
+const SECURITY_CHECK = 'security';
 const REPO_NAME = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const SHA = /^[0-9a-f]{40}$/;
 const BILLING_NOTE = '결제 실패 또는 지출 한도로 작업이 시작되지 않았습니다.';
@@ -398,6 +399,8 @@ export function jobCheckNames(yaml) {
 }
 
 export function workflowContract(ciYaml) {
+  const createMissingSecurityError = () => new Error(`base 커밋의 ci.yml에 항상 실행되는 security 검사가 없습니다. ${MANUAL_INSTALL}`);
+  if (!ciYaml) throw createMissingSecurityError();
   const ciName = workflowName(ciYaml);
   const ciPaths = codePathPatterns(ciYaml);
   const alwaysChecks = [];
@@ -422,6 +425,7 @@ export function workflowContract(ciYaml) {
       throw new Error(`${job.id} 작업의 조건식을 읽지 못했습니다: ${condition}`);
     }
   }
+  if (!alwaysChecks.some((check) => check.name === SECURITY_CHECK)) throw createMissingSecurityError();
   if (ciChecks.length === 0 || docsChecks.length === 0) {
     throw new Error('CI와 docs 필수 검사를 모두 읽지 못했습니다.');
   }
@@ -986,7 +990,7 @@ function gateIntegrityDiff(gate, inputs, ciScripts, number, baseSha, headSha) {
 function loadGateFiles(client, baseSha, headSha, baseScript) {
   return {
     base: {
-      ci: client.file(CI_WORKFLOW, baseSha),
+      ci: readOptionalFile(client, CI_WORKFLOW, baseSha),
       script: baseScript,
       scripts: packageScripts(client.file(PACKAGE_JSON, baseSha)),
     },
@@ -1020,6 +1024,7 @@ function loadGateDecision(client, options, headSha, baseSha) {
     };
   }
   const gate = loadGateFiles(client, baseSha, headSha, baseScript);
+  const contract = workflowContract(gate.base.ci);
   const ciScripts = changedCiScripts(gate);
   const inputs = gateInputChanges(client, baseSha, headSha);
   const diffs = gateIntegrityDiff(gate, inputs, ciScripts, options.number, baseSha, headSha);
@@ -1034,7 +1039,6 @@ function loadGateDecision(client, options, headSha, baseSha) {
     };
   }
   if (!tokenMatches && diffs.length > 0) return { blockers: diffs, checks: [], waived: [] };
-  const contract = workflowContract(gate.base.ci);
   const required = requiredChecks(client.files(options.number), contract);
   if (!required.ok) return { blockers: [{ code: required.code, message: required.message }], checks: [], waived: [] };
   const waive = tokenMatches && diffs.length > 0;
@@ -1047,6 +1051,16 @@ function loadGateDecision(client, options, headSha, baseSha) {
       blockers: [{
         code: 'no-unchanged-checks',
         message: '신뢰할 수 있는 필수 검사가 남지 않았습니다. 저장소 관리자가 변경 사항과 검사 결과를 직접 확인하세요.',
+      }],
+      checks: [],
+      waived,
+    };
+  }
+  if (waived.some((check) => check.name === SECURITY_CHECK)) {
+    return {
+      blockers: [{
+        code: 'security-check-changed',
+        message: `security 검사의 신뢰 입력이 바뀌었습니다. ${MANUAL_INSTALL}`,
       }],
       checks: [],
       waived,
