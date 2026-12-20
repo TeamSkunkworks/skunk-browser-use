@@ -8,6 +8,7 @@ import WebSocket from 'ws';
 import { CdpController } from '../extension/agent/cdp/cdp-controller.js';
 import { customRolePagePrelude, formatObservationLine, formatObservationLines, frameTextBlock, getFrameContextScript, getSnapshotScript, redactSensitiveBodyText, sensitiveFieldFlags } from '../extension/agent/snapshot/dom-snapshot.js';
 import { textHelpersSource } from '../extension/agent/page-tools.js';
+import { buildFindScript } from '../extension/agent/page-scripts/read.js';
 import { buildObservation, pageIdentities } from '../bridge/backends/agy-client.js';
 
 const FORM = `<label for="user">Email</label><input id="user" type="email">
@@ -418,6 +419,37 @@ async function testSignupFormListsLabeledControlsOnceOnRealChrome(client) {
     assert.ok(!rows.some((row) => row.includes(` "${value}"`)), `A field is named by its current value "${value}":\n${elements}`);
   }
   console.log(`OK Signup form elements: ${rows.length} rows, each labeled control listed once.`);
+}
+
+async function testVisibleInputInsideBoxlessWrappersOnRealChrome(client) {
+  const { evaluate, controller } = await openPage(client, `
+    <div style="display: contents"><input aria-label="Wrapped email"></div>
+    <div id="host"><input aria-label="Slotted phone"></div>
+    <div style="opacity: 0">
+      <div style="display: contents"><input aria-label="Hidden nickname"></div>
+    </div>
+    <div style="display: contents; visibility: hidden"><input aria-label="Hidden visibility"></div>
+    <div style="display: contents; content-visibility: hidden"><input aria-label="Shown contents cv"></div>
+    <div style="content-visibility: hidden"><div style="display: contents"><input aria-label="Hidden boxed cv"></div></div>
+    <div style="visibility: hidden"><input style="visibility: visible" aria-label="Shown visibility override"></div>
+    <div style="visibility: hidden"><input aria-label="Hidden boxed visibility"></div>
+    <div style="opacity: 0"><div id="hidden-shadow-host"></div></div>
+    <script>
+      document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<slot></slot>';
+      document.getElementById('hidden-shadow-host').attachShadow({ mode: 'open' }).innerHTML = '<div style="display: contents"><input aria-label="Hidden shadow input"></div>';
+    </script>
+  `, "Boolean(document.getElementById('host')?.shadowRoot && document.getElementById('hidden-shadow-host')?.shadowRoot)");
+  const snapshot = await controller.takeSnapshot(1, { vision: false });
+  const elements = observedElements(snapshot);
+
+  for (const name of ['Wrapped email', 'Slotted phone', 'Shown contents cv', 'Shown visibility override']) {
+    assert.ok(elements.includes(`textbox "${name}"`), elements);
+    assert.equal((await evaluate(buildFindScript(name))).listed, true, name);
+  }
+  for (const name of ['Hidden nickname', 'Hidden visibility', 'Hidden shadow input', 'Hidden boxed cv', 'Hidden boxed visibility']) {
+    assert.ok(!elements.includes(name), elements);
+    assert.equal((await evaluate(buildFindScript(name))).ok, false, name);
+  }
 }
 
 async function testNonControlsKeepTheirTextOnRealChrome(client) {
@@ -1046,6 +1078,7 @@ describe('observation masking on real Chrome', () => {
     testSplitOtpOnRealChrome,
     testPortalObservationGroupsRegionsOnRealChrome,
     testSignupFormListsLabeledControlsOnceOnRealChrome,
+    testVisibleInputInsideBoxlessWrappersOnRealChrome,
     testNonControlsKeepTheirTextOnRealChrome,
     testReadRefReadsShadowTextOnRealChrome,
     testStaticTextWithTabindexIsNotListed,

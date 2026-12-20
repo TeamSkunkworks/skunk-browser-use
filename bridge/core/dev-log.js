@@ -198,7 +198,7 @@ function entryContainsRawBody(entry) {
   if (!entry.data || typeof entry.data !== 'object' || Array.isArray(entry.data)) return true;
   let sanitized;
   if (entry.kind === 'action') sanitized = supportAction(entry.data);
-  else if (entry.kind === 'query.start' || entry.kind === 'query.attempt' || entry.kind === 'query.result') sanitized = supportQueryData(entry.kind, entry.data);
+  else if (entry.kind === 'query.start' || entry.kind === 'query.attempt' || entry.kind === 'query.result' || entry.kind === 'usage.late') sanitized = supportQueryData(entry.kind, entry.data);
   else if (entry.kind === 'run.end') sanitized = supportRunEndData(entry.data);
   else return true;
   return !sanitized || !sameSupportData(entry.data, sanitized);
@@ -551,9 +551,11 @@ function supportQueryData(kind, data) {
   if (!data || typeof data !== 'object' || Array.isArray(data)) return undefined;
   const out = {};
   if (kind === 'query.start' && ['plan', 'action', 'correction'].includes(data.phase)) out.phase = data.phase;
+  if (kind === 'query.attempt' || kind === 'usage.late') {
+    if (Number.isInteger(data.revives) && data.revives >= 0 && data.revives < 1000) out.revives = data.revives;
+  }
   if (kind === 'query.attempt') {
     if (['plan', 'action', 'correction'].includes(data.phase)) out.phase = data.phase;
-    if (Number.isInteger(data.revives) && data.revives >= 0 && data.revives < 1000) out.revives = data.revives;
     if (typeof data.success === 'boolean') out.success = data.success;
     if (data.success === false) {
       const errorType = knownErrorType(data.errorType) || (data.errorType === 'unclassified' ? 'unclassified' : '');
@@ -598,7 +600,7 @@ function supportEntry(base, context, body) {
   if (entry.kind === 'action') {
     const data = supportAction(context.data);
     if (data) entry.data = data;
-  } else if (entry.kind === 'query.start' || entry.kind === 'query.attempt' || entry.kind === 'query.result') {
+  } else if (entry.kind === 'query.start' || entry.kind === 'query.attempt' || entry.kind === 'query.result' || entry.kind === 'usage.late') {
     const data = supportQueryData(entry.kind, context.data);
     if (data) entry.data = data;
   } else if (entry.kind === 'run.end') {

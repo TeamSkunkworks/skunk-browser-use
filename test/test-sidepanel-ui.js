@@ -3454,6 +3454,95 @@ run('단축키: 이미 있는 단축어로 저장하면 기존 단축키는 그�
   }),
 );
 
+async function fillBudgetInput(input, value) {
+  if (value !== 'e') {
+    await input.fill(value);
+    return;
+  }
+  await input.fill('');
+  await input.press('e');
+  assert.deepStrictEqual(await input.evaluate((el) => [el.value, el.validity.badInput]), ['', true]);
+}
+
+run('token budget: 잘못된 수동 예산은 기존 설정과 실행 상한을 유지하고 양의 정수와 빈 값만 저장한다', () =>
+  openSidepanel({
+    bridge: snapshotForever(),
+    storage: { interactiveMaxTokens: 1 },
+  }, async (page) => {
+    await waitForReady(page);
+    await page.click('#btnOpenSettings');
+    const tokens = page.locator('#drawerMaxTokensInput');
+    const error = page.locator('#drawerMaxTokensInputError');
+    for (const value of ['0', '-2', '1.5', 'e']) {
+      await fillBudgetInput(tokens, value);
+      await tokens.press('Tab');
+      await error.waitFor({ state: 'visible' });
+      assert.strictEqual(await error.textContent(), '1 이상의 정수를 입력하거나 비워 두세요.');
+      assert.strictEqual(await tokens.getAttribute('aria-invalid'), 'true');
+      assert.strictEqual(await page.evaluate(async () => (await chrome.storage.local.get('interactiveMaxTokens')).interactiveMaxTokens), 1);
+    }
+
+    await tokens.fill('7');
+    await tokens.press('Tab');
+    await error.waitFor({ state: 'hidden' });
+    await page.waitForFunction(async () => (await chrome.storage.local.get('interactiveMaxTokens')).interactiveMaxTokens === 7, null, { timeout: WAIT_MS });
+    await tokens.fill('');
+    await tokens.press('Tab');
+    await page.waitForFunction(async () => !Object.hasOwn(await chrome.storage.local.get('interactiveMaxTokens'), 'interactiveMaxTokens'), null, { timeout: WAIT_MS });
+
+    await tokens.fill('1');
+    await tokens.press('Tab');
+    await page.waitForFunction(async () => (await chrome.storage.local.get('interactiveMaxTokens')).interactiveMaxTokens === 1, null, { timeout: WAIT_MS });
+    await fillBudgetInput(tokens, 'e');
+    await page.click('#btnCloseSettings');
+    await submitGoal(page, GOAL);
+    await waitForText(page, '.turn-error-text', '토큰');
+  }),
+);
+
+run('token budget: 예약을 추가하거나 수정할 때 잘못된 예산은 폼과 저장 내용을 보존한다', () =>
+  openSidepanel({}, async (page) => {
+    await page.click('#btnOpenSettings');
+    await page.fill('#schedCmd', 'budget');
+    await page.fill('#schedPrompt', '토큰 예산 확인');
+    await page.locator('#schedType input[value="daily"]').check({ force: true });
+    const input = page.locator('#schedMaxTokens');
+    const getShortcuts = () => page.evaluate(async () => (await chrome.storage.local.get('savedShortcuts')).savedShortcuts ?? []);
+
+    async function assertRejectedBudgets(prompt, before) {
+      for (const value of ['0', '-2', '1.5', 'e']) {
+        await fillBudgetInput(input, value);
+        await page.click('#btnCreateShortcut');
+        await waitForText(page, '#schedFormError:not(.hidden)', '1 이상의 정수를 입력하거나 비워 두세요.');
+        assert.strictEqual(await input.getAttribute('aria-invalid'), 'true');
+        assert.strictEqual(await page.inputValue('#schedPrompt'), prompt);
+        assert.deepStrictEqual(await getShortcuts(), before);
+      }
+    }
+
+    await assertRejectedBudgets('토큰 예산 확인', []);
+    await input.fill('7');
+    await page.click('#btnCreateShortcut');
+    await waitForText(page, '.shortcut-cmd', '/budget');
+    const before = await getShortcuts();
+    assert.strictEqual(before[0].maxTokens, 7);
+
+    await page.click('.shortcut .btn-edit');
+    await page.fill('#schedPrompt', '수정한 예약 목표');
+    await assertRejectedBudgets('수정한 예약 목표', before);
+    await input.fill('13');
+    await page.click('#btnCreateShortcut');
+    await page.waitForFunction(async () => (await chrome.storage.local.get('savedShortcuts')).savedShortcuts[0].maxTokens === 13, null, { timeout: WAIT_MS });
+    await page.click('.shortcut .btn-edit');
+    await input.fill('');
+    await page.click('#btnCreateShortcut');
+    await page.waitForFunction(async () => {
+      const { savedShortcuts: [shortcut] } = await chrome.storage.local.get('savedShortcuts');
+      return shortcut.prompt === '수정한 예약 목표' && !Object.hasOwn(shortcut, 'maxTokens');
+    }, null, { timeout: WAIT_MS });
+  }),
+);
+
 run('단축키: 매월 일자가 비었거나 범위를 벗어나면 저장하지 않는다', () =>
   openSidepanel({}, async (page) => {
     await page.click('#btnOpenSettings');

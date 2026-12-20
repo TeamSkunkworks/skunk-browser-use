@@ -359,8 +359,9 @@
                 <label class="row-label" for="drawerMaxTokensInput" data-i18n="settings.maxTokens">토큰 예산</label>
                 <span class="row-hint" data-i18n="settings.maxTokensHint">대화형 실행 1회의 토큰 상한. 비우면 제한 없음</span>
               </div>
-              <input type="number" id="drawerMaxTokensInput" class="field field-mono field-port" placeholder="없음" data-i18n-placeholder="settings.maxTokensPlaceholder" min="1" step="1000">
+              <input type="number" id="drawerMaxTokensInput" class="field field-mono field-port" placeholder="없음" data-i18n-placeholder="settings.maxTokensPlaceholder" min="1" step="1" aria-describedby="drawerMaxTokensInputError">
             </div>
+            <p class="form-error row-error hidden" id="drawerMaxTokensInputError" role="alert" data-i18n="settings.budgetError">1 이상의 정수를 입력하거나 비워 두세요.</p>
             <div class="row row-stack">
               <div class="row-text">
                 <label class="row-label" for="drawerUserInstructions" data-i18n="settings.instructions">항상 적용할 지침</label>
@@ -664,7 +665,7 @@
             </div>
             <div class="form-field hidden" id="schedMaxTokensField">
               <label for="schedMaxTokens" data-i18n="settings.maxTokens">토큰 예산</label>
-              <input type="number" id="schedMaxTokens" class="field field-mono field-short" min="1" step="1000" placeholder="제한 없음" data-i18n-placeholder="sched.tokenPlaceholder">
+              <input type="number" id="schedMaxTokens" class="field field-mono field-short" min="1" step="1" placeholder="제한 없음" data-i18n-placeholder="sched.tokenPlaceholder" aria-describedby="schedFormError">
               <span class="row-hint hidden" id="schedTokenHint" data-i18n="sched.tokenHint">간격 예약은 실행 횟수만큼 토큰 사용량이 늘어납니다. 이 단축키의 실행당 토큰 예산을 정해 두세요.</span>
             </div>
             <div class="form-field hidden" id="schedCloseTabsField">

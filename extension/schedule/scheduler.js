@@ -32,9 +32,16 @@ export function positiveTokenBudget(value) {
 
 function assignTokenBudget(record, shortcut) {
   if (!Object.prototype.hasOwnProperty.call(shortcut, 'maxTokens')) return;
-  const budget = positiveTokenBudget(shortcut.maxTokens);
-  if (budget) record.maxTokens = budget;
-  else delete record.maxTokens;
+  const value = shortcut.maxTokens;
+  if (value == null || value === '') {
+    delete record.maxTokens;
+    return;
+  }
+  const budget = typeof value === 'number' || typeof value === 'string' ? Number(value) : NaN;
+  if (!Number.isInteger(budget) || budget <= 0) {
+    throw new RangeError('Token budget must be a positive integer or blank.');
+  }
+  record.maxTokens = budget;
 }
 
 function assignCloseTabsOnSuccess(record, shortcut) {

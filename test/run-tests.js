@@ -9543,6 +9543,140 @@ function testFindTagsMatchForNextObservation() {
   console.log('OK find tags a control for the next observation and assigns no ref.');
 }
 
+function testVisibleInputInsideBoxlessWrappers() {
+  console.log('\n[TEST] visible inputs inside boxless wrappers are observed and found...');
+  const styles = new WeakMap();
+  const makeStyle = (overrides = {}) => ({
+    display: 'block',
+    visibility: 'visible',
+    opacity: '1',
+    contentVisibility: 'visible',
+    ...overrides,
+  });
+  const getComputedStyle = (el) => styles.get(el) || makeStyle();
+  const makeEl = (tag, attrs = {}, extra = {}) => {
+    const el = findElement(tag, attrs, extra);
+    if (extra.style) styles.set(el, makeStyle(extra.style));
+    return el;
+  };
+  const runFind = (query, children) => {
+    const document = {
+      children,
+      querySelectorAll: (selector) => queryFindAll({ children }, selector),
+      getElementById: (id) => queryFindAll({ children }, '*').find((node) => (node.id || node.getAttribute('id')) === id) || null,
+      createTreeWalker: (root) => {
+        const nodes = collectFindTextNodes(root, []);
+        let index = 0;
+        return { nextNode: () => nodes[index++] || null };
+      },
+    };
+    return new Function('document', 'getComputedStyle', `return ${buildFindScript(query)}`)(document, getComputedStyle);
+  };
+  const runSnapshot = (items) => {
+    const doc = {
+      title: 'Form',
+      body: { textContent: '' },
+      querySelector: () => null,
+      querySelectorAll: (sel) => {
+        const query = String(sel);
+        if (query.includes('data-agy-ref') || query.includes('iframe') || query.includes('th[aria-sort]')) return [];
+        return items;
+      },
+    };
+    const win = {
+      location: { href: 'https://example.com/form', pathname: '/form', search: '' },
+      innerHeight: 800,
+      innerWidth: 1280,
+      getComputedStyle,
+    };
+    return new Function('window', 'document', `return ${getSnapshotScript()}`)(win, doc);
+  };
+
+  const contentsInput = makeEl('input', { 'aria-label': '이메일' });
+  const contentsWrapper = makeEl('div', {}, { visible: false, style: { display: 'contents' }, children: [contentsInput] });
+  const contentsContainer = makeEl('div', {}, { children: [contentsWrapper] });
+  assert.strictEqual(runSnapshot([contentsInput]).interactiveElements.length, 1);
+  assert.strictEqual(runFind('이메일', [contentsContainer]).listed, true);
+
+  const slotInput = makeEl('input', { 'aria-label': '전화번호' });
+  const slotEl = makeEl('slot', {}, { visible: false, style: { display: 'contents' } });
+  const slotHost = makeEl('div', {}, { children: [slotEl] });
+  slotInput.assignedSlot = slotEl;
+  const lightHost = makeEl('div', {}, { children: [slotInput] });
+  assert.strictEqual(runSnapshot([slotInput]).interactiveElements.length, 1);
+  assert.strictEqual(runFind('전화번호', [lightHost, slotHost]).listed, true);
+
+  const bareSlotInput = makeEl('input', { 'aria-label': '우편번호' });
+  const bareSlot = makeEl('slot', {}, { visible: false });
+  styles.set(bareSlot, { visibility: 'visible', opacity: '1' });
+  const bareSlotParent = makeEl('div', {}, { children: [bareSlot] });
+  bareSlotInput.assignedSlot = bareSlot;
+  const bareLightHost = makeEl('div', {}, { children: [bareSlotInput] });
+  assert.strictEqual(runSnapshot([bareSlotInput]).interactiveElements.length, 1);
+  assert.strictEqual(runFind('우편번호', [bareLightHost, bareSlotParent]).listed, true);
+
+  const hiddenParentInput = makeEl('input', { 'aria-label': '숨긴입력' });
+  const nestedContents = makeEl('div', {}, { visible: false, style: { display: 'contents' }, children: [hiddenParentInput] });
+  const hiddenParent = makeEl('div', {}, { visible: false, style: { opacity: '0' }, children: [nestedContents] });
+  hiddenParentInput.checkVisibility = ({ checkOpacity } = {}) => !checkOpacity;
+  assert.strictEqual(runSnapshot([hiddenParentInput]).interactiveElements.length, 0);
+  assert.strictEqual(runFind('숨긴입력', [hiddenParent]).ok, false);
+
+  const uncheckedParentInput = makeEl('input', { 'aria-label': '별칭' });
+  uncheckedParentInput.checkVisibility = ({ checkOpacity } = {}) => !checkOpacity;
+  const uncheckedParent = makeEl('div', {}, { children: [uncheckedParentInput] });
+  uncheckedParent.checkVisibility = undefined;
+  const transparentAncestor = makeEl('div', {}, { visible: false, style: { opacity: '0' }, children: [uncheckedParent] });
+  assert.strictEqual(runSnapshot([uncheckedParentInput]).interactiveElements.length, 0);
+  assert.strictEqual(runFind('별칭', [transparentAncestor]).ok, false);
+
+  const hiddenDisplayInput = makeEl('input', { 'aria-label': '미표시입력' });
+  const hiddenDisplayParent = makeEl('div', {}, { visible: false, style: { display: 'none' }, children: [hiddenDisplayInput] });
+  assert.strictEqual(runSnapshot([hiddenDisplayInput]).interactiveElements.length, 0);
+  assert.strictEqual(runFind('미표시입력', [hiddenDisplayParent]).listed, false);
+
+  const boxSlotInput = makeEl('input', { 'aria-label': '박스슬롯' });
+  const boxSlot = makeEl('slot', {}, { visible: false, style: { display: 'block', opacity: '0' } });
+  const boxSlotParent = makeEl('div', {}, { children: [boxSlot] });
+  boxSlotInput.assignedSlot = boxSlot;
+  const boxLightHost = makeEl('div', {}, { children: [boxSlotInput] });
+  boxSlotInput.checkVisibility = ({ checkOpacity } = {}) => !checkOpacity;
+  assert.strictEqual(runSnapshot([boxSlotInput]).interactiveElements.length, 0);
+  assert.strictEqual(runFind('박스슬롯', [boxLightHost, boxSlotParent]).ok, false);
+
+  const hiddenLabel = makeEl('label', { for: 'agree' }, { visible: false, style: { opacity: '0' }, innerText: '약관 동의', ownText: '약관 동의' });
+  const agreeCheckbox = makeEl('input', { type: 'checkbox', id: 'agree' }, { visible: false });
+  agreeCheckbox.labels = [hiddenLabel];
+  assert.strictEqual(runSnapshot([agreeCheckbox]).interactiveElements.length, 0);
+  assert.strictEqual(runFind('약관 동의', [hiddenLabel, agreeCheckbox]).ok, false);
+
+  const contentsCvInput = makeEl('input', { 'aria-label': '보이는컨텐츠입력' });
+  const contentsCvWrapper = makeEl('div', {}, { visible: false, style: { display: 'contents', contentVisibility: 'hidden' }, children: [contentsCvInput] });
+  const contentsCvContainer = makeEl('div', {}, { children: [contentsCvWrapper] });
+  assert.strictEqual(runSnapshot([contentsCvInput]).interactiveElements.length, 1);
+  assert.strictEqual(runFind('보이는컨텐츠입력', [contentsCvContainer]).listed, true);
+
+  const boxedCvInput = makeEl('input', { 'aria-label': '숨긴박스입력' });
+  const boxedCvContents = makeEl('div', {}, { visible: false, style: { display: 'contents' }, children: [boxedCvInput] });
+  const boxedCvParent = makeEl('div', {}, { style: { contentVisibility: 'hidden' }, children: [boxedCvContents] });
+  assert.strictEqual(runSnapshot([boxedCvInput]).interactiveElements.length, 0);
+  assert.strictEqual(runFind('숨긴박스입력', [boxedCvParent]).listed, false);
+
+  const overrideInput = makeEl('input', { 'aria-label': '되돌린입력' });
+  const overrideParent = makeEl('div', {}, { visible: false, style: { visibility: 'hidden' }, children: [overrideInput] });
+  overrideParent.checkVisibility = ({ checkVisibilityCSS } = {}) => !checkVisibilityCSS;
+  assert.strictEqual(runSnapshot([overrideInput]).interactiveElements.length, 1);
+  assert.strictEqual(runFind('되돌린입력', [overrideParent]).listed, true);
+
+  const inheritedInput = makeEl('input', { 'aria-label': '숨긴가시성입력' });
+  inheritedInput.checkVisibility = ({ checkVisibilityCSS } = {}) => !checkVisibilityCSS;
+  const inheritedParent = makeEl('div', {}, { visible: false, style: { visibility: 'hidden' }, children: [inheritedInput] });
+  inheritedParent.checkVisibility = ({ checkVisibilityCSS } = {}) => !checkVisibilityCSS;
+  assert.strictEqual(runSnapshot([inheritedInput]).interactiveElements.length, 0);
+  assert.strictEqual(runFind('숨긴가시성입력', [inheritedParent]).ok, false);
+  console.log('OK visible inputs inside boxless wrappers are observed and found.');
+}
+
 function testFindTagsHiddenFileInput() {
   console.log('\n[TEST] find tags a hidden file input by name or associated label for the next observation...');
   const byName = findElement('input', { type: 'file', name: 'resume-file', id: 'resume-input' }, { visible: false });
@@ -16194,7 +16328,7 @@ async function testTokenBudgetStoredAndPassedToScheduledRun() {
       command: '/budget',
       title: 'Budget',
       prompt: 'Check the total',
-      maxTokens: 12000.9,
+      maxTokens: 12000,
       schedule: { enabled: true, type: 'daily', time: '09:00' },
     }, savedAt);
 
@@ -16211,6 +16345,16 @@ async function testTokenBudgetStoredAndPassedToScheduledRun() {
     assert.strictEqual(kept[0].prompt, 'Check the total again');
     assert.strictEqual(kept[0].maxTokens, 12000);
 
+    for (const maxTokens of [0, -2, 1.5, 'not a number']) {
+      await assert.rejects(scheduler.saveShortcut({
+        id: 'sc_budget',
+        command: '/budget',
+        prompt: 'Invalid update',
+        maxTokens,
+      }, savedAt), RangeError);
+      assert.deepStrictEqual(await scheduler.getShortcuts(), kept);
+    }
+
     await scheduler.saveShortcut({
       id: 'sc_budget',
       command: '/budget',
@@ -16221,15 +16365,14 @@ async function testTokenBudgetStoredAndPassedToScheduledRun() {
     const cleared = await scheduler.getShortcuts();
     assert.strictEqual(Object.hasOwn(cleared[0], 'maxTokens'), false);
 
-    await scheduler.saveShortcut({
+    await assert.rejects(scheduler.saveShortcut({
       id: 'sc_zero',
       command: '/zero',
-      prompt: 'No cap',
+      prompt: 'Invalid cap',
       maxTokens: 0,
       schedule: { enabled: false },
-    }, savedAt);
-    const zero = (await scheduler.getShortcuts()).find((item) => item.id === 'sc_zero');
-    assert.strictEqual(Object.hasOwn(zero, 'maxTokens'), false);
+    }, savedAt), RangeError);
+    assert.strictEqual((await scheduler.getShortcuts()).some((item) => item.id === 'sc_zero'), false);
 
     const calls = [];
     const runner = createScheduledRunner({
@@ -21403,11 +21546,35 @@ async function testExternalFrameFingerprintCoverage() {
   let snapshots = 0;
   let mode = 'complete';
   let value = 'initial';
+  const description = 'Available tool';
+  const schema = { type: 'object', properties: { n: { const: 'x'.repeat(256 * 1024) } } };
+  let definitionReads = 0;
+  const available = {
+    name: 'available',
+    get description() { definitionReads += 1; return description; },
+    get inputSchema() { definitionReads += 1; return schema; },
+  };
+  const numbered = Array.from({ length: 12 }, (_, i) => ({ name: `tool-${i}` }));
+  const tools = [null, available, { name: '' }, available, ...numbered];
+  const names = ['available', 'available', ...numbered.slice(0, 10).map(({ name }) => name)];
+  const document = {
+    modelContext: {
+      getTools: async () => tools,
+      executeTool: async (tool, args) => {
+        assert.strictEqual(tool, numbered[11]);
+        return { added: args.n };
+      },
+    },
+  };
+  const navigator = { modelContext: { tools: [{ name: 'fallback' }] } };
+  const evaluateTools = (expression) => new Function('document', 'navigator', `return ${expression}`)(document, navigator);
   ctl.evaluate = async (target, expression, options) => {
     if (expression.includes('const request =')) {
       assert.strictEqual(options.timeoutMs, 2000);
       if (mode === 'tool-timeout') throw new Error('site tools timed out');
-      return { ok: true, tools: [{ name: 'available' }] };
+      const response = JSON.parse(JSON.stringify(await evaluateTools(expression)));
+      assert.deepStrictEqual(response, { ok: true, names });
+      return response;
     }
     if (expression.includes('inPageSnapshot')) {
       snapshots += 1;
@@ -21434,9 +21601,10 @@ async function testExternalFrameFingerprintCoverage() {
     };
   };
   const target = { tabId: 1 };
-  await ctl.captureSnapshot(1, target);
-  await ctl.captureSnapshot(1, target);
+  assert.deepStrictEqual((await ctl.captureSnapshot(1, target)).siteTools, names);
+  assert.deepStrictEqual((await ctl.captureSnapshot(1, target)).siteTools, names);
   assert.equal(snapshots, 1, 'fully fingerprinted child frames permit cache hits');
+  assert.strictEqual(definitionReads, 0);
   mode = 'tool-timeout';
   const withoutTools = await ctl.captureSnapshot(1, target);
   assert.deepStrictEqual(withoutTools.siteTools, []);
@@ -21465,6 +21633,13 @@ async function testExternalFrameFingerprintCoverage() {
   ctl.resetSessionState();
   assert.equal(ctl.frameRefSlots.size, 0);
   assert.equal(ctl.frameRefBase(7, { frameId: 'new-frame' }), firstFrameBase);
+  assert.strictEqual(definitionReads, 0);
+  const listed = JSON.parse(JSON.stringify(await evaluateTools(buildSiteToolScript('list'))));
+  assert.strictEqual(listed.api, 'document.modelContext');
+  assert.deepStrictEqual(listed.tools.map(({ name }) => name), ['available', 'available', ...numbered.map(({ name }) => name)]);
+  assert.deepStrictEqual(listed.tools[0], { name: 'available', description, inputSchema: schema });
+  const called = await evaluateTools(buildSiteToolScript('call', 'tool-11', { n: 3 }));
+  assert.deepStrictEqual(called, { ok: true, detail: '{"added":3}' });
   console.log('OK External frame fingerprints cache complete reads and reject incomplete coverage.');
 }
 
@@ -21472,7 +21647,7 @@ async function testCustomRoleDiscoveryFailureStillSnapshots() {
   const ctl = new CdpController();
   let snapshots = 0;
   ctl.evaluate = async (target, expression) => {
-    if (expression.includes('const request =')) return { ok: true, tools: [] };
+    if (expression.includes('const request =')) return { ok: false, reason: 'no_site_tools' };
     if (expression.includes('inPageSnapshot')) {
       snapshots += 1;
       return { url: 'https://main.example/', interactiveElements: [], visibleText: 'page' };
@@ -21523,7 +21698,7 @@ async function testUnreadChildFrameDoesNotCacheSnapshot() {
   };
   ctl.frameContext = async () => (clippingUnknown ? { x: 0, y: 0, clippingUnknown: true } : { x: 0, y: 0 });
   ctl.evaluate = async (target, expression, options = {}) => {
-    if (expression.includes('const request =')) return { ok: true, tools: [] };
+    if (expression.includes('const request =')) return { ok: false, reason: 'no_site_tools' };
     if (expression.includes('inPageSnapshot')) {
       if (options.contextId) {
         frameReads += 1;
@@ -21658,7 +21833,7 @@ async function testExternalFramePreReadCapStillCachesSnapshot() {
   ctl.frameContext = async () => ({ x: 0, y: 0 });
   ctl.childFrameHostVisible = async () => true;
   ctl.evaluate = async (target, expression, options = {}) => {
-    if (expression.includes('const request =')) return { ok: true, tools: [] };
+    if (expression.includes('const request =')) return { ok: false, reason: 'no_site_tools' };
     if (options.contextId) {
       const index = options.contextId - 10;
       if (index === failingFrameIndex) throw new Error('frame read error');
@@ -21725,7 +21900,7 @@ async function testExternalFramePreReadPartialUnreadableDoesNotCacheSnapshot() {
   ctl.frameContext = async () => ({ x: 0, y: 0 });
   ctl.childFrameHostVisible = async () => true;
   ctl.evaluate = async (target, expression, options = {}) => {
-    if (expression.includes('const request =')) return { ok: true, tools: [] };
+    if (expression.includes('const request =')) return { ok: false, reason: 'no_site_tools' };
     if (options.contextId) {
       const index = options.contextId - 10;
       if (expression.includes('inPageSnapshot')) {
@@ -21797,7 +21972,7 @@ async function testUnreadFrameUrlQueryFragmentRedaction() {
   };
   ctl.frameContext = async () => (mode === 'clipping-unknown' ? { x: 0, y: 0, clippingUnknown: true } : { x: 0, y: 0 });
   ctl.evaluate = async (target, expression, options = {}) => {
-    if (expression.includes('const request =')) return { ok: true, tools: [] };
+    if (expression.includes('const request =')) return { ok: false, reason: 'no_site_tools' };
     if (expression.includes('inPageSnapshot')) {
       if (options.contextId === 10) {
         if (mode === 'job-failed') throw new Error('frame read error');
@@ -26896,6 +27071,7 @@ const TEST_SUITES = [
     testFindPrefersInnerRef,
     testFindMatchesTextNodesInAnyElement,
     testFindTagsMatchForNextObservation,
+    testVisibleInputInsideBoxlessWrappers,
     testFindTagsHiddenFileInput,
     testFindPrefersExactMatch,
     testHiddenToggleWithVisibleLabel,
