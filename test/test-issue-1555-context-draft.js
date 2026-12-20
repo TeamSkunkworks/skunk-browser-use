@@ -39,7 +39,7 @@ function loadDraft() {
     composerShortcut: { name: 'old' },
     conversationId: 'chat-1',
     threadTurns: [{ goal: '이전' }],
-    historyThreadId: 'thread-1',
+    chatHistory: { threadId: 'thread-1' },
     pendingBatchViewReset: true,
     preparedStandby: true,
     welcomeHero: { classList: { remove() {} } },

@@ -561,7 +561,7 @@ let preparingImageCount = 0;
 let chatGeneration = 0;
 let composerDraftGeneration = 0;
 let threadTurns = [];
-let historyThreadId = null;
+let chatHistory = {};
 let pendingBatchViewReset = false;
 const runHistoryStore = new RunHistoryStore();
 let secretVault = createSecretVault([]);
@@ -1701,7 +1701,7 @@ function prepareSubmitUI(goal, options) {
 }
 
 async function executeAgentTurn(goal, turn, options, request) {
-  const historyContext = { threadId: historyThreadId, generation: chatGeneration };
+  const historyContext = chatHistory;
   const resumed = options?.resumeFrom || null;
   const runGoal = resumed && !resumed.historyRetry ? resumed.goal : goal;
   const isScheduled = Boolean(options?.isScheduled);
@@ -1899,33 +1899,32 @@ async function executeAgentTurn(goal, turn, options, request) {
     turn.card.classList.remove('is-paused');
     showExtractSaveTool(turn, loop);
     finishTurn(turn);
-    await refreshSecretVault().catch(() => {});
     const outcome = turn.outcome || 'error';
-    const turnData = secretVault.redact({
-      goal,
-      startedAt: turn.startedAt,
-      endedAt,
-      outcome,
-      label: turn.failureLabel,
-      result: outcome === 'done' ? turn.answerText : turn.errorText,
-      stepCount: turn.stepCount,
-      steps: turn.historySteps,
-      observedHosts: loop ? [...loop.observedHosts] : [],
-      metrics: turn.runMetrics,
-      model: options.agent.model || 'default',
-      replayPath: turn.replayPath,
-      effort: options.agent.effort,
-      ...(resultSchema ? { resultSchema } : {}),
-      ...(turn.structured ? { structured: turn.structured } : {}),
-    });
-    const { thread: savedThread, historySaveFailed } = await saveTurnToHistory(turn, {
-      goal,
+    const { thread: savedThread, historySaveFailed, turnData } = await saveTurnToHistory(turn, {
       isScheduled,
       shortcutId: options.shortcutId,
-      turnData,
-      forceNewThread: mcp || options.forceNewThread === true,
       batchMeta: options.batchMeta || null,
-      historyContext,
+      historyContext: isScheduled || mcp || options.forceNewThread === true ? null : historyContext,
+      async prepareTurn() {
+        await refreshSecretVault().catch(() => {});
+        return secretVault.redact({
+          goal,
+          startedAt: turn.startedAt,
+          endedAt,
+          outcome,
+          label: turn.failureLabel,
+          result: outcome === 'done' ? turn.answerText : turn.errorText,
+          stepCount: turn.stepCount,
+          steps: turn.historySteps,
+          observedHosts: loop ? [...loop.observedHosts] : [],
+          metrics: turn.runMetrics,
+          model: options.agent.model || 'default',
+          replayPath: turn.replayPath,
+          effort: options.agent.effort,
+          ...(resultSchema ? { resultSchema } : {}),
+          ...(turn.structured ? { structured: turn.structured } : {}),
+        });
+      },
     });
     if (savedThread) {
       turn.historyRecord = { threadId: savedThread.id, startedAt: turnData.startedAt };
@@ -1987,71 +1986,35 @@ function redactReply(reply) {
   };
 }
 
-const pendingHistoryThreads = new Map();
+async function saveTurnToHistory(turn, { isScheduled, shortcutId, batchMeta, historyContext, prepareTurn }) {
+  const previous = historyContext?.pending;
+  const queued = historyContext ? Promise.withResolvers() : null;
+  if (queued) historyContext.pending = queued.promise;
 
-function settleHistoryThreadClaim(claim, threadId) {
-  if (!claim) return;
-  if (pendingHistoryThreads.get(claim.generation) === claim.promise) pendingHistoryThreads.delete(claim.generation);
-  claim.resolve(threadId ?? null);
-}
-
-async function historyThreadIdForSave(historyContext, separateThread) {
-  if (separateThread) return { threadId: null, claim: null };
-  if (historyContext.threadId) return { threadId: historyContext.threadId, claim: null };
-  let pending = pendingHistoryThreads.get(historyContext.generation);
-  while (pending) {
-    const createdId = await pending;
-    if (createdId) return { threadId: createdId, claim: null };
-    if (pendingHistoryThreads.get(historyContext.generation) === pending) {
-      pendingHistoryThreads.delete(historyContext.generation);
-    }
-    pending = pendingHistoryThreads.get(historyContext.generation);
-  }
-  if (historyContext.generation !== chatGeneration) return { threadId: null, claim: null };
-  if (historyThreadId) return { threadId: historyThreadId, claim: null };
-  let resolveClaim;
-  const promise = new Promise((resolve) => { resolveClaim = resolve; });
-  const claim = { generation: historyContext.generation, promise, resolve: resolveClaim };
-  pendingHistoryThreads.set(claim.generation, promise);
-  return { threadId: null, claim };
-}
-
-async function saveTurnToHistory(turn, { goal, isScheduled, shortcutId, turnData, forceNewThread = false, batchMeta = null, historyContext }) {
-  const separateThread = isScheduled || forceNewThread;
-  let claim = null;
   try {
-    const resolved = await historyThreadIdForSave(historyContext, separateThread);
-    claim = resolved.claim;
-    const thread = await runHistoryStore.recordTurn({
-      threadId: resolved.threadId,
-      scheduled: isScheduled,
-      shortcutId: isScheduled ? shortcutId : null,
-      batchMeta: !isScheduled && batchMeta ? batchMeta : null,
-      turn: turnData || secretVault.redact({
-        goal,
-        startedAt: turn.startedAt,
-        endedAt: Date.now(),
-        outcome: turn.outcome || 'error',
-        label: turn.failureLabel,
-        result: turn.outcome === 'done' ? turn.answerText : turn.errorText,
-        stepCount: turn.stepCount,
-        steps: turn.historySteps,
-        metrics: turn.runMetrics,
-        model: selectedModel(),
-        effort: selectedEffort(),
-        ...(turn.structured ? { structured: turn.structured } : {}),
-        ...(turn.resumeFrom?.resultSchema ? { resultSchema: turn.resumeFrom.resultSchema } : {}),
-      }),
-    });
-    if (thread && !separateThread && historyContext.generation === chatGeneration) historyThreadId = thread.id;
-    settleHistoryThreadClaim(claim, thread?.id ?? null);
-    return { thread, historySaveFailed: false };
-  } catch (err) {
-    settleHistoryThreadClaim(claim, null);
-    console.warn('[RunHistory] Turn save failed:', err?.message);
-    turn.saveNotice.textContent = t('turn.historySaveFailed');
-    turn.saveNotice.classList.remove('hidden');
-    return { thread: null, historySaveFailed: true };
+    if (previous) await previous;
+    const turnData = await prepareTurn();
+    try {
+      const thread = await runHistoryStore.recordTurn({
+        threadId: historyContext?.threadId ?? null,
+        scheduled: isScheduled,
+        shortcutId: isScheduled ? shortcutId : null,
+        batchMeta: isScheduled ? null : batchMeta,
+        turn: turnData,
+      });
+      if (thread && historyContext) historyContext.threadId = thread.id;
+      return { thread, historySaveFailed: false, turnData };
+    } catch (err) {
+      console.warn('[RunHistory] Turn save failed:', err?.message);
+      turn.saveNotice.textContent = t('turn.historySaveFailed');
+      turn.saveNotice.classList.remove('hidden');
+      return { thread: null, historySaveFailed: true, turnData };
+    }
+  } finally {
+    if (queued) {
+      if (historyContext.pending === queued.promise) delete historyContext.pending;
+      queued.resolve();
+    }
   }
 }
 
@@ -2285,7 +2248,7 @@ function startNewChat() {
   threadTurns = [];
   composerShortcut = null;
   clearComposerRetry();
-  historyThreadId = null;
+  chatHistory = {};
   pendingBatchViewReset = false;
   conversationId = newConversationId();
   clearPendingImages();
@@ -3864,7 +3827,7 @@ async function runBatchShortcut(item, rows, options = {}) {
       }));
     } finally {
       if (rowStarted) {
-        historyThreadId = null;
+        chatHistory = {};
         pendingBatchViewReset = true;
       }
     }

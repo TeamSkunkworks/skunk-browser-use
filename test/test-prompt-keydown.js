@@ -269,7 +269,7 @@ function submitFixture() {
     applyUserInstructionsToScheduled: false,
     threadTurns: [],
     preparedStandby: false,
-    historyThreadId: null,
+    chatHistory: {},
     mcpRuns: { cancel: () => ({ status: 'not_running' }) },
     chrome: { tabs: { get: async (id) => ({ id }), create: async () => ({ id: 3 }) }, storage: { local: { get: async () => ({}) } } },
     submitGate: createSubmitGate(),

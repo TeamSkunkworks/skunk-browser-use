@@ -430,7 +430,7 @@ test('batch completion notifications use visibility and duration from before the
           activeBatch: null,
           runActive: false,
           currentAgentLoop: null,
-          historyThreadId: null,
+          chatHistory: {},
           pendingBatchViewReset: false,
           Date,
           document,

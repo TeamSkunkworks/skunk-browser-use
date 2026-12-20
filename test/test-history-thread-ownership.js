@@ -72,7 +72,7 @@ async function withPanel(hooks, callback) {
   const context = vm.createContext({
     conversationId: 'chat-1',
     threadTurns: [],
-    historyThreadId: null,
+    chatHistory: {},
     chatGeneration: 0,
     activeSubmit: null,
     activeBatch: null,
@@ -227,29 +227,29 @@ test('delayed save keeps the previous chat separate from a new chat and its next
   }, async ({ context, store, run, errors }) => {
     const now = Date.now();
     const existing = await store.recordTurn({ now, turn: turnRecord('기존 질문', now) });
-    context.historyThreadId = existing.id;
+    context.chatHistory.threadId = existing.id;
     context.chatGeneration = 3;
 
     const first = run('이전 질문');
     await untilEntered(first, vaultEntered);
     context.startNewChat();
     assert.equal(context.chatGeneration, 4);
-    assert.equal(context.historyThreadId, null);
+    assert.equal(context.chatHistory.threadId, undefined);
 
     await run('새 질문');
-    const newId = context.historyThreadId;
+    const newId = context.chatHistory.threadId;
     assert.ok(newId);
     assert.notEqual(newId, existing.id);
 
     releaseVault.resolve();
     await first;
-    assert.equal(context.historyThreadId, newId);
+    assert.equal(context.chatHistory.threadId, newId);
     await run('새 대화 후속');
     assert.deepEqual(errors, []);
 
     assert.deepEqual(goals(await store.get(existing.id)), ['기존 질문', '이전 질문']);
     assert.deepEqual(goals(await store.get(newId)), ['새 질문', '새 대화 후속']);
-    assert.equal(context.historyThreadId, newId);
+    assert.equal(context.chatHistory.threadId, newId);
     assert.equal((await store.list()).length, 2);
   });
 });
@@ -266,20 +266,63 @@ test('a run saves to the history thread it owned at start even if that id change
   }, async ({ context, store, run, errors }) => {
     const now = Date.now();
     const existing = await store.recordTurn({ now, turn: turnRecord('기존 질문', now) });
-    context.historyThreadId = existing.id;
+    context.chatHistory.threadId = existing.id;
     context.chatGeneration = 2;
 
     const pending = run('실행 중 질문');
     await untilEntered(pending, loopEntered);
     assert.deepEqual(errors, []);
-    context.historyThreadId = 'thread-foreign';
+    context.chatHistory = { threadId: 'thread-foreign' };
     context.chatGeneration = 8;
     releaseLoop.resolve();
     await pending;
 
-    assert.equal(context.historyThreadId, 'thread-foreign');
+    assert.equal(context.chatHistory.threadId, 'thread-foreign');
     assert.deepEqual(goals(await store.get(existing.id)), ['기존 질문', '실행 중 질문']);
     assert.equal((await store.list()).length, 1);
+  });
+});
+
+test('a follow-up can finish before the first vault refresh without taking its place in history', async () => {
+  const vaultEntered = deferred();
+  const releaseVault = deferred();
+  const secondSaveStarted = deferred();
+  let vaults = 0;
+  await withPanel({
+    onVault: async () => {
+      if (++vaults !== 1) return;
+      vaultEntered.resolve();
+      await releaseVault.promise;
+    },
+  }, async ({ context, store, run }) => {
+    const originalSave = context.saveTurnToHistory;
+    let saves = 0;
+    context.saveTurnToHistory = function (...args) {
+      const pending = originalSave.apply(this, args);
+      if (++saves === 2) secondSaveStarted.resolve();
+      return pending;
+    };
+
+    const first = run('첫 질문');
+    let second;
+    try {
+      await untilEntered(first, vaultEntered);
+      assert.equal(context.runActive, false);
+      let reply;
+      second = run('후속 질문', { onComplete: (value) => { reply = value; } });
+      await untilEntered(second, secondSaveStarted);
+      assert.equal(reply?.text, '후속 질문 답변');
+    } finally {
+      releaseVault.resolve();
+      await Promise.all([first, second]);
+    }
+
+    const summaries = await store.list();
+    assert.equal(summaries.length, 1);
+    const [summary] = summaries;
+    assert.equal(summary.goal, '첫 질문');
+    assert.equal(summary.result, '후속 질문 답변');
+    assert.deepEqual(goals(await store.get(summary.id)), ['첫 질문', '후속 질문']);
   });
 });
 
@@ -306,12 +349,12 @@ test('a follow-up in the same chat joins the thread a delayed save creates', asy
     await untilEntered(second, loopEntered);
     releaseRecord.resolve();
     await first;
-    const threadId = context.historyThreadId;
+    const threadId = context.chatHistory.threadId;
     assert.ok(threadId);
     releaseLoop.resolve();
     await second;
 
-    assert.equal(context.historyThreadId, threadId);
+    assert.equal(context.chatHistory.threadId, threadId);
     assert.deepEqual(goals(await store.get(threadId)), ['첫 질문', '후속 질문']);
     assert.equal((await store.list()).length, 1);
   });
@@ -347,17 +390,17 @@ test('a follow-up save started while the first save is in flight joins that hist
     await untilEntered(second, secondSaveStarted);
     assert.equal(saves, 2);
     assert.equal(recordCalls, 1);
-    assert.equal(context.historyThreadId, null);
+    assert.equal(context.chatHistory.threadId, undefined);
     assert.equal(recordedThreadIds[0], null);
 
     releaseFirstRecord.resolve();
     await first;
-    const threadId = context.historyThreadId;
+    const threadId = context.chatHistory.threadId;
     assert.ok(threadId);
     await second;
 
     assert.equal(recordedThreadIds[1], threadId);
-    assert.equal(context.historyThreadId, threadId);
+    assert.equal(context.chatHistory.threadId, threadId);
     assert.deepEqual(goals(await store.get(threadId)), ['첫 질문', '후속 질문']);
     assert.equal((await store.list()).length, 1);
   });
@@ -393,8 +436,8 @@ test('a follow-up save still finishes when the in-flight save fails', async () =
     await first;
     await second;
 
-    assert.equal(context.historyThreadId, (await store.list())[0].id);
-    assert.deepEqual(goals(await store.get(context.historyThreadId)), ['후속 질문']);
+    assert.equal(context.chatHistory.threadId, (await store.list())[0].id);
+    assert.deepEqual(goals(await store.get(context.chatHistory.threadId)), ['후속 질문']);
     assert.equal((await store.list()).length, 1);
   });
 });
@@ -436,14 +479,14 @@ test('a new chat save does not join an in-flight save from the previous chat', a
     releaseFirstRecord.resolve();
     await first;
     await second;
-    const newId = context.historyThreadId;
+    const newId = context.chatHistory.threadId;
     assert.ok(newId);
     const threads = await store.list();
     assert.equal(threads.length, 2);
     const oldId = threads.find((entry) => entry.id !== newId).id;
     assert.deepEqual(goals(await store.get(newId)), ['새 질문']);
     assert.deepEqual(goals(await store.get(oldId)), ['이전 질문']);
-    assert.equal(context.historyThreadId, newId);
+    assert.equal(context.chatHistory.threadId, newId);
   });
 });
 
@@ -471,10 +514,10 @@ test('scheduled save does not append to or replace the manual history thread', a
   await withPanel({}, async ({ context, store, run }) => {
     const now = Date.now();
     const existing = await store.recordTurn({ now, turn: turnRecord('수동 질문', now) });
-    context.historyThreadId = existing.id;
+    context.chatHistory.threadId = existing.id;
     await run('예약 점검', { isScheduled: true, shortcutId: 'daily' });
 
-    assert.equal(context.historyThreadId, existing.id);
+    assert.equal(context.chatHistory.threadId, existing.id);
     assert.deepEqual(goals(await store.get(existing.id)), ['수동 질문']);
     const threads = await store.list();
     assert.equal(threads.length, 2);
