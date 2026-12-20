@@ -19,6 +19,7 @@ import {
   isAgyLoginFailure,
   isShorterElementDelta,
   killProcessTree,
+  killWindowsProcessDescendants,
   logFailureLines,
   observationElementsBlock,
   pageIdentities,
@@ -27,7 +28,7 @@ import {
   resolveModelAndEffort,
   spawnAgy,
 } from './agy-client.js';
-import { stopCliGroup } from './cli-process-group.js';
+import { cleanupError, stopCliGroup } from './cli-process-group.js';
 import { createBoundedLineReader, createReasoningBuffer, REASONING_TURN_LIMIT, STREAM_LINE_LIMIT } from './cli-output-limits.js';
 import { classifySupportError, devLog, supportErrorType } from '../core/dev-log.js';
 import {
@@ -863,6 +864,10 @@ export class AgySession extends AgentSession {
         try { proc.stdin?.end(); } catch (err) { console.error('Failed to end proc stdin:', err); }
       }
       const targetProc = proc ?? this.#exitedProc;
+      if (process.platform === 'win32' && targetProc?.pid) {
+        await (this.#lineLimitStop ?? this.#stopWindowsTree(targetProc));
+        return;
+      }
       const groupExit = this.#lineLimitStop ?? stopCliGroup(targetProc);
       if (groupExit) {
         const stopped = await groupExit;
@@ -904,6 +909,13 @@ export class AgySession extends AgentSession {
       this.#exitedProc = null;
       this.#lineLimitStop = null;
       await super.close();
+    }
+  }
+
+  async #stopWindowsTree(proc) {
+    const stopped = await killProcessTree(proc);
+    if (stopped === false || !await killWindowsProcessDescendants(proc.pid, this.spawnedAt)) {
+      throw cleanupError();
     }
   }
 
@@ -1054,7 +1066,9 @@ export class AgySession extends AgentSession {
       try { proc.stdin?.destroy(); } catch {}
       try { proc.stdout?.destroy(); } catch {}
       try { proc.stderr?.destroy(); } catch {}
-      const stop = stopCliGroup(proc) ?? killProcessTree(proc);
+      const stop = process.platform === 'win32' && proc.pid
+        ? this.#stopWindowsTree(proc)
+        : stopCliGroup(proc) ?? killProcessTree(proc);
       if (stop) {
         const stopPromise = Promise.resolve(stop);
         stopPromise.catch(() => {});

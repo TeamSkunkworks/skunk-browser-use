@@ -7,6 +7,7 @@ import { codexBackend } from '../bridge/backends/codex-backend.js';
 import { AgySession, shouldReanchor } from '../bridge/backends/agy-session.js';
 import { buildObservation, buildSessionPreamble } from '../bridge/backends/agy-client.js';
 import { saveDownload } from '../extension/agent/cdp/cdp-download.js';
+import { BridgeClient } from '../extension/connection/bridge-client.js';
 import { AgentLoop, describeRunResult, isScheduledRiskAllowed, PAGE_UNCONTROLLABLE, PAGE_UNREADABLE } from '../extension/agent/loop/agent-loop.js';
 import { formatHistoryExport } from '../extension/history/history-export.js';
 import { formatRunResult } from '../extension/mcp/mcp-panel.js';
@@ -958,6 +959,72 @@ test('secret permission changes clear retained read results before the next quer
   assert.match(buildObservation(bridge.queries[1]), /cleared after a secret-value or permission change/);
   assert.equal(loop.retainedReadResults.length, 0);
 });
+
+for (const alreadyReconnected of [false, true]) {
+  test(`local actions require a fresh model response after reconnect (socket already open: ${alreadyReconnected})`, async (t) => {
+    setupMockChrome([{ id: 7903, url: 'https://example.com/', title: 'Example' }]);
+    const requests = [];
+    let sockets = 0;
+    let queries = 0;
+    const bridge = new BridgeClient({ token: 'test', queryTimeoutMs: 500 });
+    const actions = [
+      { action: 'read_file', path: 'old.txt' },
+      { action: 'read_file', path: 'fresh.txt' },
+      { action: 'done', message: '완료' },
+    ];
+    class FakeWebSocket {
+      static OPEN = 1;
+
+      constructor() {
+        this.number = ++sockets;
+        queueMicrotask(() => {
+          this.readyState = FakeWebSocket.OPEN;
+          this.onopen?.();
+        });
+      }
+
+      send(data) {
+        const { type, id, action } = JSON.parse(data);
+        if (type === 'query_action') {
+          const index = queries++;
+          requests.push([this.number, type]);
+          this.onmessage({ data: JSON.stringify({ type: 'action_result', id, success: true, action: actions[index] }) });
+          if (index === 0) {
+            this.close();
+            if (alreadyReconnected) void bridge.connect();
+          }
+        } else if (type === 'local_action') {
+          requests.push([this.number, type, action.path]);
+          this.onmessage({ data: JSON.stringify({ type: 'local_result', id, success: true, detail: 'file contents' }) });
+        }
+      }
+
+      close() {
+        this.readyState = 3;
+        this.onclose?.();
+      }
+    }
+    const originalWebSocket = globalThis.WebSocket;
+    globalThis.WebSocket = FakeWebSocket;
+    t.after(() => { globalThis.WebSocket = originalWebSocket; });
+
+    const loop = new AgentLoop({ cdpController: new MockCdpController() });
+    const result = await loop.start({
+      goal: '파일 확인',
+      targetTabId: 7903,
+      bridgeClient: bridge,
+      scope: 'local-read',
+    });
+
+    assert.strictEqual(result.success, true);
+    assert.deepStrictEqual(requests, [
+      [1, 'query_action'],
+      [2, 'query_action'],
+      [2, 'local_action', 'fresh.txt'],
+      [2, 'query_action'],
+    ]);
+  });
+}
 
 test('run images are restored after each missing-cache response', async () => {
   setupMockChrome([{ id: 7901, url: 'https://example.com/', title: 'Example' }]);

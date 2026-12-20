@@ -178,6 +178,91 @@ for (const abort of [true, false]) {
   });
 }
 
+for (const confirmed of [true, false]) {
+  test(`Windows session shutdown ${confirmed ? 'waits past 3s for child confirmation' : 'rejects when a child is still running'}`, async (t) => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    t.after(() => Object.defineProperty(process, 'platform', platform));
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+
+    const rootPid = 4242;
+    const childPid = 5252;
+    const root = Object.assign(new EventEmitter(), {
+      pid: rootPid,
+      exitCode: null,
+      signalCode: null,
+      stdin: new PassThrough(),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      kill() {},
+    });
+    const worker = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      kill() {},
+    });
+    t.after(() => worker.emit('close', 0, null));
+    worker.stdin.once('data', () => {
+      worker.stdout.write(`${childPid}\t${rootPid}\tagy-child.exe\t${new Date().toISOString()}\n__AGY_WIN32_PROCESS_END__\n`);
+    });
+
+    let childAlive = true;
+    t.mock.method(process, 'kill', (pid, signal) => {
+      assert.equal(signal, 0);
+      if (pid === childPid && childAlive) return true;
+      throw Object.assign(new Error('process not found'), { code: 'ESRCH' });
+    });
+    const childStopStarted = Promise.withResolvers();
+    const spawn = t.mock.method(childProcess, 'spawn', (file, args) => {
+      if (String(file).endsWith('taskkill.exe')) {
+        const taskkill = new EventEmitter();
+        if (Number(args[1]) === childPid) {
+          setTimeout(() => {
+            childAlive = !confirmed;
+            taskkill.emit('exit', 0);
+          }, 3100);
+          childStopStarted.resolve();
+        } else {
+          assert.equal(Number(args[1]), rootPid);
+          queueMicrotask(() => {
+            root.exitCode = 0;
+            root.emit('exit', 0, null);
+            taskkill.emit('exit', 0);
+          });
+        }
+        return taskkill;
+      }
+      return args.includes('-NonInteractive') ? worker : root;
+    });
+    syncBuiltinESMExports();
+    t.after(() => {
+      spawn.mock.restore();
+      syncBuiltinESMExports();
+    });
+
+    const session = new AgySession({ agyPath: 'agy' });
+    await session.start();
+    const closing = session.close();
+    const outcome = closing.then(() => 'closed', (err) => err.code);
+    const started = await Promise.race([childStopStarted.promise.then(() => true), outcome]);
+    assert.equal(started, true, 'shutdown must verify the child after the root exits');
+    assert.equal(root.exitCode, 0);
+
+    t.mock.timers.tick(3001);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(root.stdout.destroyed, false, 'session cleanup must still be waiting for the child');
+
+    t.mock.timers.tick(99);
+    if (!confirmed) {
+      await new Promise((resolve) => setImmediate(resolve));
+      t.mock.timers.tick(1000);
+    }
+    assert.equal(await outcome, confirmed ? 'closed' : 'cliCleanupFailed');
+    assert.equal(root.stdout.destroyed, true);
+  });
+}
+
 function drainingProcess(t) {
   const proc = Object.assign(new EventEmitter(), {
     stdout: new PassThrough(),
