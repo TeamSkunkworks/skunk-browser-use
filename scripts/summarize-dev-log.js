@@ -292,7 +292,7 @@ async function summarizeRunUsage(lines, { since = -Infinity } = {}) {
   const queries = new Map();
   const runEnds = new Map();
   const lateReports = [];
-  const executionCounts = new Map();
+  const executions = [];
   let malformed = 0;
   for await (const line of lines) {
     if (!line.trim()) continue;
@@ -314,11 +314,11 @@ async function summarizeRunUsage(lines, { since = -Infinity } = {}) {
       continue;
     }
     if (event?.kind === 'action.execution') {
+      if (!event.runId || !event.requestId) continue;
       const ts = Date.parse(event.ts);
       const data = supportActionExecution(event.data);
       if (data && Number.isFinite(ts) && ts >= since) {
-        const key = `${data.status}/${data.code}`;
-        executionCounts.set(key, (executionCounts.get(key) ?? 0) + 1);
+        executions.push([queryKey(event), `${data.status}/${data.code}`]);
       }
       continue;
     }
@@ -461,6 +461,12 @@ async function summarizeRunUsage(lines, { since = -Infinity } = {}) {
       runs.set(runId, newRun());
     }
     runs.get(runId).panel = panel;
+  }
+  const executionCounts = new Map();
+  for (const [id, key] of executions) {
+    const query = queries.get(id);
+    if (!query || query.ts < since) continue;
+    executionCounts.set(key, (executionCounts.get(key) ?? 0) + 1);
   }
   return { runs, malformed, unmatchedLateReports, executionCounts };
 }

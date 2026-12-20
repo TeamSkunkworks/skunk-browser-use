@@ -396,6 +396,33 @@ test('run usage sums reported attempts by backend and model without filling miss
   assert.doesNotMatch(output, /PRIVATE_CONTENT/);
 });
 
+test('run usage counts only executions tied to queries included by --since', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-execution-since-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'dev.jsonl');
+  const execution = (seconds, extra) => event(1, 'action.execution', seconds, {
+    requestId: 'current', data: { status: 'executed', code: 'success' }, ...extra,
+  });
+  fs.writeFileSync(file, [
+    event(1, 'query.start', 1, { requestId: 'earlier' }),
+    execution(1),
+    execution(2),
+    event(1, 'query.start', 2, { requestId: 'current' }),
+    event(1, 'query.result', 3, { requestId: 'earlier', data: { success: true } }),
+    execution(3, { requestId: 'earlier' }),
+    execution(3, { runId: undefined }),
+    execution(3, { requestId: undefined }),
+    execution(3, { runId: 'other' }),
+    event(1, 'query.result', 3, { requestId: 'current', data: { success: true } }),
+  ].join('\n'));
+
+  const output = execFileSync(process.execPath, [
+    script, file, '--run-usage', '--since', '2026-10-18T00:00:02.000Z',
+  ], { encoding: 'utf8' });
+  assert.match(output, /^브라우저 액션: executed\/success 1건$/m);
+  assert.match(output, /^"run" \| 아니요 \| 미확인 \| N\/A \| N\/A \| 100\.0% \(1\/1\) \|/m);
+});
+
 for (const [name, middle, tail, expectedMalformed] of [
   ['clean log', '', '', 0],
   ['malformed middle line', '{"text": "MALFORMED_PRIVATE_CONTENT",}', '', 1],
