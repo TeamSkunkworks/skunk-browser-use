@@ -1204,3 +1204,20 @@ test('history view and exports normalize paused_* limit outcomes to paused ident
     assert.equal(row.thread.turns[0].outcome, 'paused');
   }
 });
+
+test('JSON export normalizes a nested batch beneath an unchanged parent row', () => {
+  const nestedBatch = {
+    outcome: 'paused_time',
+    rows: [{ outcome: 'paused_steps', thread: { turns: [{ outcome: 'paused_stall' }] } }],
+  };
+  const threads = [{ batch: { rows: [{ outcome: 'done', thread: { batch: nestedBatch } }] } }];
+  const exported = JSON.parse(formatHistoryExport(threads, 'json'));
+  const row = exported.threads[0].batch.rows[0];
+
+  assert.equal(row.outcome, 'done');
+  assert.deepEqual(row.thread.batch, {
+    outcome: 'paused',
+    rows: [{ outcome: 'paused', thread: { turns: [{ outcome: 'paused' }] } }],
+  });
+  assert.equal(nestedBatch.rows[0].thread.turns[0].outcome, 'paused_stall');
+});

@@ -1,13 +1,11 @@
 import { t } from '../shared/i18n.js';
 import { OUTCOME_LABELS, outcomeLabel } from './run-history.js';
-import { LIMIT_OUTCOME } from '../shared/limit-outcomes.js';
+import { normalizeLimitOutcome } from '../shared/limit-outcomes.js';
 
-const LIMIT_OUTCOMES = new Set(Object.values(LIMIT_OUTCOME));
-const normalizeOutcome = (outcome) => LIMIT_OUTCOMES.has(outcome) ? 'paused' : outcome;
 const label = (key, params) => t(`history.markdown.${key}`, params);
 const yesNo = (value) => label(value ? 'yes' : 'no');
 const exportOutcome = (outcome, fallback = outcome) => {
-  const normalized = normalizeOutcome(outcome);
+  const normalized = normalizeLimitOutcome(outcome);
   return Object.hasOwn(OUTCOME_LABELS, normalized) ? outcomeLabel(normalized) : fallback;
 };
 
@@ -134,51 +132,35 @@ function batchMarkdown(batch) {
   return lines;
 }
 
-function normalizeTurnForExport(turn) {
-  if (!turn || !LIMIT_OUTCOMES.has(turn.outcome)) return turn;
-  return { ...turn, outcome: 'paused' };
+function normalizeRecordOutcome(record) {
+  const outcome = normalizeLimitOutcome(record?.outcome);
+  return outcome === record?.outcome ? record : { ...record, outcome };
+}
+
+function normalizeBatchRowForExport(row) {
+  const normalized = normalizeRecordOutcome(row);
+  return row?.thread ? { ...normalized, thread: normalizeThreadForExport(row.thread) } : normalized;
 }
 
 function normalizeThreadForExport(thread) {
   if (!thread) return thread;
-  let next = thread;
-  if (Array.isArray(thread.turns) && thread.turns.some((turn) => LIMIT_OUTCOMES.has(turn?.outcome))) {
-    next = { ...next, turns: thread.turns.map(normalizeTurnForExport) };
+  const { batch, turns } = thread;
+  const normalized = { ...thread };
+  if (Array.isArray(turns)) normalized.turns = turns.map(normalizeRecordOutcome);
+  if (Array.isArray(batch?.rows)) {
+    normalized.batch = { ...normalizeRecordOutcome(batch), rows: batch.rows.map(normalizeBatchRowForExport) };
+  } else if (batch) {
+    normalized.batch = normalizeRecordOutcome(batch);
   }
-  if (thread.batch) {
-    const batchOutcomeChanged = LIMIT_OUTCOMES.has(thread.batch.outcome);
-    const rows = Array.isArray(thread.batch.rows) ? thread.batch.rows : null;
-    const rowsChanged = Boolean(rows?.some((row) => LIMIT_OUTCOMES.has(row?.outcome)
-      || row?.thread?.turns?.some((turn) => LIMIT_OUTCOMES.has(turn?.outcome))));
-    if (batchOutcomeChanged || rowsChanged) {
-      next = {
-        ...next,
-        batch: {
-          ...thread.batch,
-          ...(batchOutcomeChanged ? { outcome: 'paused' } : {}),
-          ...(rowsChanged ? {
-            rows: rows.map((row) => {
-              const rowOutcomeChanged = LIMIT_OUTCOMES.has(row?.outcome);
-              const nestedThread = row?.thread ? normalizeThreadForExport(row.thread) : row?.thread;
-              if (!rowOutcomeChanged && nestedThread === row?.thread) return row;
-              return {
-                ...row,
-                ...(rowOutcomeChanged ? { outcome: 'paused' } : {}),
-                ...(nestedThread !== row?.thread ? { thread: nestedThread } : {}),
-              };
-            }),
-          } : {}),
-        },
-      };
-    }
-  }
-  return next;
+  return normalized;
 }
 
 export function formatHistoryExport(threads, format) {
-  const normalizedThreads = (Array.isArray(threads) ? threads : []).map(normalizeThreadForExport);
-  if (format === 'json') return JSON.stringify({ version: 1, threads: normalizedThreads }, null, 2) + '\n';
-  return [`# ${label('title')}`, ...normalizedThreads.map((thread, index) => [
+  const entries = Array.isArray(threads) ? threads : [];
+  if (format === 'json') {
+    return JSON.stringify({ version: 1, threads: entries.map(normalizeThreadForExport) }, null, 2) + '\n';
+  }
+  return [`# ${label('title')}`, ...entries.map((thread, index) => [
     `## ${label('thread', { count: index + 1 })}`,
     `### ${label('goal')}`, block(thread.goal),
     `- ${label('created')}: ${timestamp(thread.createdAt)}`,

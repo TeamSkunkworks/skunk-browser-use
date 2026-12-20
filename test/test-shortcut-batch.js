@@ -8,6 +8,7 @@ import {
   formatBatchRefusalReason,
   parseBatchRows,
   prepareBatchRuns,
+  resolveRowOutcome,
   runBatchSequentially,
   summarizeBatchOutcome,
 } from '../extension/schedule/shortcut-batch.js';
@@ -1160,7 +1161,8 @@ test('runBatchSequentially continues after a limit-reached paused row and preser
     runRow: async (row) => {
       ran.push(row.input);
       if (row.input === 'b') {
-        return { ok: false, outcome: 'paused', text: 'token limit reached', threadId: 't2' };
+        const reply = { ok: false, outcome: 'paused_budget', text: 'token limit reached', threadId: 't2' };
+        return { ...reply, outcome: resolveRowOutcome(reply) };
       }
       return { ok: true, outcome: 'done', text: `ok ${row.input}`, threadId: `t${row.index}` };
     },
@@ -1173,10 +1175,15 @@ test('runBatchSequentially continues after a limit-reached paused row and preser
   assert.equal(summarizeBatchOutcome(results), 'error');
 });
 
-test('sidepanel batch row result prefers savedTurn outcome and normalizes LIMIT_OUTCOMES to paused', () => {
-  const source = readFileSync(new URL('../extension/sidepanel.js', import.meta.url), 'utf8');
-  assert.match(
-    source,
-    /outcome:\s*reply\?\.ok\s*\?\s*'done'\s*:\s*\(savedTurn\?\.outcome\s*\|\|\s*\(LIMIT_OUTCOMES\.has\(reply\?\.outcome\)\s*\?\s*'paused'\s*:\s*\(reply\?\.outcome\s*\|\|\s*'error'\)\)\)/,
-  );
+test('resolveRowOutcome keeps success and saved outcomes ahead of reply fallbacks', () => {
+  assert.equal(resolveRowOutcome({ ok: true }, { outcome: 'paused' }), 'done');
+  assert.equal(resolveRowOutcome({ outcome: 'error' }, { outcome: 'paused' }), 'paused');
+  assert.equal(resolveRowOutcome({ outcome: 'paused_budget' }, { outcome: 'stopped' }), 'stopped');
+  assert.equal(resolveRowOutcome({ outcome: 'stopped' }), 'stopped');
+  assert.equal(resolveRowOutcome(), 'error');
+
+  for (const outcome of ['paused_budget', 'paused_steps', 'paused_time', 'paused_read_chunks', 'paused_stall']) {
+    assert.equal(resolveRowOutcome({ outcome }), 'paused');
+    assert.equal(resolveRowOutcome({ outcome: 'error' }, { outcome }), 'paused');
+  }
 });
