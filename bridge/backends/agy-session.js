@@ -28,7 +28,7 @@ import {
 } from './agy-client.js';
 import { stopCliGroup } from './cli-process-group.js';
 import { createBoundedLineReader, createReasoningBuffer, REASONING_TURN_LIMIT, STREAM_LINE_LIMIT } from './cli-output-limits.js';
-import { devLog, supportErrorType } from '../core/dev-log.js';
+import { classifySupportError, devLog, supportErrorType } from '../core/dev-log.js';
 import {
   diffElementLines,
   ELEMENT_DELTA_CHAIN_LIMIT,
@@ -45,6 +45,10 @@ import { normalizeSiteNotePayload } from '../../extension/settings/site-notes.js
 const STDERR_LIMIT = 4096;
 const STDERR_MESSAGE_LIMIT = 500;
 export const RESULT_SILENCE_LIMIT_MS = 240000;
+
+function isSessionInitError(message) {
+  return /\bfailed to start conversation\b/i.test(String(message ?? ''));
+}
 
 export class AgySessionError extends Error {
   constructor(message, code = 'AGY_SESSION_ENDED') {
@@ -445,7 +449,7 @@ export class AgentSession {
     }
   }
 
-  async turn(params, signal, meta) {
+  async turn(params, signal, meta, { bypassReuse: forceFullObservation = false } = {}) {
     if (signal?.aborted) throw new AgySessionError('Operation aborted by user', 'AGY_SESSION_ABORTED');
     if (!this.transportIdentity || this.dead) throw new AgySessionError(`${this.backend} session ended`);
     let screenFile = '';
@@ -469,7 +473,7 @@ export class AgentSession {
     const isInteraction = Boolean(lastHistoryAction && INTERACTION_ACTIONS.has(lastHistoryAction));
     const sameUrl = Boolean(this.lastUrl && stripHash(params?.url) === stripHash(this.lastUrl));
     const previousTurnDiscarded = Boolean(this.abortedTurnWritten);
-    const bypassReuse = Boolean(params?.previousError || previousTurnDiscarded);
+    const bypassReuse = Boolean(params?.previousError || previousTurnDiscarded || forceFullObservation);
     const planOnly = params?.planOnly === true;
     const resultSchemaKey = !planOnly && params?.resultSchema ? JSON.stringify(params.resultSchema) : '';
     const reuseResultSchema = Boolean(resultSchemaKey && resultSchemaKey === this.resultSchemaKey
@@ -489,7 +493,7 @@ export class AgentSession {
       && this.pageReuses < PAGE_REUSE_LIMIT
       && !bypassReuse;
     const elementLines = pageUnchanged ? null : elementLineMap(entries);
-    const elementDelta = pageUnchanged || previousTurnDiscarded ? null : this.elementDeltaFor(params, elementLines, elementText);
+    const elementDelta = pageUnchanged || bypassReuse ? null : this.elementDeltaFor(params, elementLines, elementText);
     const shownLogFailures = bypassReuse ? null : this.shownLogFailures;
     const currentSiteNote = normalizeSiteNotePayload(params?.siteNote);
     let observationSiteNote = null;
@@ -599,6 +603,9 @@ export class AgentSession {
       if (err?.code === 'AGY_SESSION_ABORTED') {
         this.abortedTurnWritten = true;
       }
+      if (err?.upstreamError) {
+        this.observedProc = null;
+      }
       throw err;
     }
   }
@@ -650,8 +657,11 @@ export class AgentSession {
         effort: this.modelSettings.effort,
       };
       if (result.status && result.status !== 'SUCCESS' && !result.structured_output && !result.response) {
+        const message = result.error || result.status;
         logRejected(meta, result.status, result.error, this.runId, rejectedContext);
-        throw new Error(result.error || result.status);
+        if (isSessionInitError(message)) throw new AgySessionError(message);
+        const code = classifySupportError(result.status) === 'timeout' ? 'TIMEOUT' : 'MODEL_ERROR';
+        throw Object.assign(new Error(message), { code, upstreamError: true });
       }
       let action;
       try {
@@ -722,6 +732,7 @@ export class AgentSession {
         };
         const planOnly = params?.planOnly === true;
         if (!lastError) turn = await this.turn(params, signal, meta);
+        else if (lastError.upstreamError) turn = await this.turn(params, signal, meta, { bypassReuse: true });
         else if (this.observedProc && this.observedProc === this.transportIdentity) turn = await this.retry(lastError.message, signal, meta, { planOnly });
         else turn = await this.turn({ ...params, previousError: lastError.message }, signal, meta);
         logAttempt(turn.usage, true);
