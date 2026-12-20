@@ -887,8 +887,9 @@ test('modal table frame lookup shares its deadline with every CDP command', asyn
   controller.eachChildFrame = async (_target, _options, visit) => {
     await visit(
       { target, contextId: 1, commandOptions },
-      { frameId: 'child', sessionId: '', frameParents: new Map() },
+      { frameId: 'child', sessionId: '' },
       commandOptions,
+      new Map(),
     );
     return { unread: [], uncertainBlankCount: 0 };
   };

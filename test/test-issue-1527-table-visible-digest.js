@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { formatExtractedTable } from '../extension/agent/cdp/cdp-controller.js';
+import { CdpController, formatExtractedTable } from '../extension/agent/cdp/cdp-controller.js';
 import { buildExtractTableScript } from '../extension/agent/page-scripts/read.js';
 
 function makeCell(tag, { textContent, innerText, colSpan = 1, rowSpan = 1 }) {
@@ -63,8 +63,105 @@ function makeTableContext(rows) {
   )(document, cacheWindow, () => ({ display: 'block', visibility: 'visible' }), Observer, (callback, delay) => ({
     callback, delay, cleared: false, unref: () => {},
   }), (timer) => { if (timer) timer.cleared = true; });
-  return { table, observers, run, cacheWindow };
+  table.ownerDocument = document;
+  return { table, document, observers, run, cacheWindow };
 }
+
+function makeModalDocument() {
+  const body = { tagName: 'BODY' };
+  const modal = { tagName: 'DIALOG', nodeType: 1, parentElement: body, matches: (selector) => selector === 'dialog:modal' };
+  const document = {
+    body,
+    defaultView: { getComputedStyle: () => ({ display: 'block', visibility: 'visible' }) },
+    querySelectorAll: (selector) => (selector.includes('dialog') ? [modal] : []),
+  };
+  return { document, modal };
+}
+
+function evaluateTable(document, expression) {
+  return new Function('document', `return ${expression}`)(document);
+}
+
+test('extracts a top-level observation ref from its srcdoc table without crossing a modal boundary', () => {
+  const child = makeTableContext([makeRow([makeCell('TD', { textContent: 'srcdoc row' })])]);
+  const { document, modal } = makeModalDocument();
+  const host = { tagName: 'IFRAME', ownerDocument: document, parentElement: modal, contentDocument: child.document };
+  child.document.defaultView.frameElement = host;
+  const ref = '[data-agy-ref="7"]';
+  document.querySelector = () => null;
+  document.querySelectorAll = (selector) => selector === 'iframe, frame' ? [host] : [modal];
+  child.document.querySelector = (selector) => selector === ref ? { closest: () => child.table } : null;
+
+  const expression = buildExtractTableScript(7);
+  assert.deepEqual(evaluateTable(document, expression).table.rows, [['srcdoc row']]);
+
+  host.parentElement = document.body;
+  assert.deepEqual(evaluateTable(document, expression), { ok: false, reason: 'no_table' });
+
+  host.parentElement = modal;
+  const childModal = makeModalDocument();
+  childModal.modal.parentElement = child.document.body;
+  child.document.querySelectorAll = (selector) => selector.includes('dialog') ? [childModal.modal] : [child.table];
+  assert.deepEqual(evaluateTable(document, expression), { ok: false, reason: 'no_table' });
+});
+
+test('automatically extracts a table two srcdoc frames deep inside the active modal, not behind it', async () => {
+  const top = makeTableContext([makeRow([makeCell('TD', { textContent: 'background page row' })])]);
+  const { modal } = makeModalDocument();
+  modal.parentElement = top.document.body;
+  top.document.querySelectorAll = (selector) => selector.includes('dialog') ? [modal] : [top.table, modal];
+  const outer = makeModalDocument().document;
+  outer.querySelectorAll = () => [];
+  const background = makeTableContext([makeRow([makeCell('TD', { textContent: 'background frame row' })])]);
+  const nested = makeTableContext([makeRow([makeCell('TD', { textContent: 'nested modal row' })])]);
+  const documents = [top.document, background.document, outer, nested.document];
+  const hosts = [
+    { ownerDocument: top.document, parentElement: top.document.body },
+    { ownerDocument: top.document, parentElement: modal },
+    { ownerDocument: outer, parentElement: outer.body },
+  ];
+  const frame = (id, childFrames) => ({ frame: { id, url: 'about:srcdoc' }, childFrames });
+  const frameIds = ['top', 'background', 'outer', 'nested'];
+  const evaluated = [];
+  const controller = new CdpController();
+  controller.withSession = (tabId, run) => run({ tabId });
+  controller.scopeFor = async (target) => ({ target, contextId: 0 });
+  controller.evaluate = async (_target, expression) => evaluateTable(top.document, expression);
+  controller.frameEvaluate = async (scope, expression) => {
+    evaluated.push(frameIds[scope.contextId]);
+    return evaluateTable(documents[scope.contextId], expression);
+  };
+  controller.sendCommand = async (_target, method, params) => {
+    switch (method) {
+      case 'Page.getFrameTree':
+        return { frameTree: frame('top', [frame('background'), frame('outer', [frame('nested')])]) };
+      case 'Page.createIsolatedWorld':
+        return { executionContextId: frameIds.indexOf(params.frameId) };
+      case 'DOM.getFrameOwner':
+        return { backendNodeId: frameIds.indexOf(params.frameId) };
+      case 'DOM.resolveNode':
+        return { object: { objectId: String(params.backendNodeId) } };
+      case 'Runtime.callFunctionOn': {
+        const check = new Function(`return (${params.functionDeclaration})`)();
+        return { result: { value: check.call(hosts[Number(params.objectId) - 1], params.arguments[0].value) } };
+      }
+      case 'Runtime.releaseObject':
+        return {};
+      default:
+        assert.fail(`Unexpected CDP command: ${method}`);
+    }
+  };
+
+  const result = await controller.extractTable(1, { format: 'json' });
+  assert.equal(result.ok, true);
+  assert.deepEqual(JSON.parse(result.download.body).rows, [['nested modal row']]);
+  assert.deepEqual(evaluated, ['outer', 'nested']);
+
+  hosts[1].parentElement = top.document.body;
+  evaluated.length = 0;
+  assert.deepEqual(await controller.extractTable(1), { ok: false, reason: 'no_table' });
+  assert.deepEqual(evaluated, []);
+});
 
 function cursorFrom(detail) {
   const match = /cursor=(\d+\.[0-9a-f]{8})/.exec(detail);
