@@ -48,7 +48,7 @@ export function hasLayoutBox(el, rect) {
       if (typeof parent.checkVisibility === 'function') {
         return parent.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
       }
-      return true;
+      if (style?.opacity === '0') return false;
     }
     return true;
   }

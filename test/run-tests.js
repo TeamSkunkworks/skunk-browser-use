@@ -9621,6 +9621,14 @@ function testVisibleInputInsideBoxlessWrappers() {
   assert.strictEqual(runSnapshot([hiddenParentInput]).interactiveElements.length, 0);
   assert.strictEqual(runFind('숨긴입력', [hiddenParent]).ok, false);
 
+  const uncheckedParentInput = makeEl('input', { 'aria-label': '별칭' });
+  uncheckedParentInput.checkVisibility = ({ checkOpacity } = {}) => !checkOpacity;
+  const uncheckedParent = makeEl('div', {}, { children: [uncheckedParentInput] });
+  uncheckedParent.checkVisibility = undefined;
+  const transparentAncestor = makeEl('div', {}, { visible: false, style: { opacity: '0' }, children: [uncheckedParent] });
+  assert.strictEqual(runSnapshot([uncheckedParentInput]).interactiveElements.length, 0);
+  assert.strictEqual(runFind('별칭', [transparentAncestor]).ok, false);
+
   const hiddenDisplayInput = makeEl('input', { 'aria-label': '미표시입력' });
   const hiddenDisplayParent = makeEl('div', {}, { visible: false, style: { display: 'none' }, children: [hiddenDisplayInput] });
   assert.strictEqual(runSnapshot([hiddenDisplayInput]).interactiveElements.length, 0);
