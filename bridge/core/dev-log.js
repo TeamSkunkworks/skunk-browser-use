@@ -116,8 +116,8 @@ function sameSupportData(value, sanitized) {
     && keys.every((key) => Object.hasOwn(sanitized, key) && sameSupportData(value[key], sanitized[key]));
 }
 
-export function effectiveDevLogFilePath(env = process.env) {
-  return resolveSupportLogPath(devLogFilePath(env));
+export function effectiveDevLogFilePath(env = process.env, { warn = true } = {}) {
+  return resolveSupportLogPath(devLogFilePath(env), { warn });
 }
 
 function defaultSupportSibling(supportPath) {
@@ -242,23 +242,25 @@ function warnSupportSeparation(supportPath, effective) {
     : `[Bridge][dev] Support log path ${supportPath} already contains raw-format entries. Skipping support log writes and leaving the existing file unchanged.`);
 }
 
-function resolveSupportLogPath(supportPath) {
+function findCleanSupportLogPath(supportPath) {
+  let candidate = supportPath;
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    if (!supportFileContainsRawBody(candidate)) return candidate;
+    if (attempt < 3) candidate = defaultSupportSibling(candidate);
+  }
+  return '';
+}
+
+function resolveSupportLogPath(supportPath, { warn = true } = {}) {
   if (!supportPath) return '';
+  if (!warn) return findCleanSupportLogPath(supportPath);
   const key = foldPath(supportPath);
   const fingerprint = supportPathFingerprint(supportPath);
   const cached = supportPathDecisions.get(key);
   if (cached && cached.fingerprint === fingerprint) return cached.effective;
-  let effective = supportPath;
-  let clean = false;
-  for (let attempt = 0; attempt < 4 && !clean; attempt += 1) {
-    if (supportFileContainsRawBody(effective)) {
-      effective = attempt < 3 ? defaultSupportSibling(effective) : '';
-    } else {
-      clean = true;
-    }
-  }
+  const effective = findCleanSupportLogPath(supportPath);
   supportPathDecisions.set(key, { effective, fingerprint });
-  if (!clean || effective !== supportPath) warnSupportSeparation(supportPath, effective);
+  if (effective !== supportPath) warnSupportSeparation(supportPath, effective);
   return effective;
 }
 

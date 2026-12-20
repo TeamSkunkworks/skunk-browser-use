@@ -3,7 +3,7 @@ import { stat } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 import { REANCHOR_TURN_LIMIT } from '../bridge/backends/agy-session.js';
-import { knownErrorType } from '../bridge/core/dev-log.js';
+import { devLogFilePath, effectiveDevLogFilePath, knownErrorType } from '../bridge/core/dev-log.js';
 
 const navigation = new Set(['switch_tab', 'new_tab', 'close_tab', 'history', 'navigate']);
 const numeric = (value) => typeof value === 'number' && Number.isFinite(value) && value >= 0;
@@ -72,6 +72,19 @@ export async function logFiles(logPath, { skipRotated = false } = {}) {
   const rotated = `${logPath}.1`;
   if (skipRotated || !(await isFile(rotated))) return [logPath];
   return [rotated, logPath];
+}
+
+export async function resolveDefaultLogFiles({ env = process.env, skipRotated = false } = {}) {
+  const configured = devLogFilePath(env) || 'bridge/dev.support.jsonl';
+  const resolved = effectiveDevLogFilePath({ ...env, AGY_BRIDGE_DEV_LOG: configured }, { warn: false });
+  if (!resolved) {
+    throw new Error(`설정한 지원 로그 경로(${configured})와 대체 후보 파일에 원문 형식 기록이 있어 집계할 지원 로그 파일을 찾지 못했습니다. 특정 파일을 읽으려면 경로를 직접 지정하세요.`);
+  }
+  if (resolved !== configured && !(await isFile(resolved))) {
+    throw new Error(`설정한 경로(${configured})에 원문 형식 기록이 있어 새 지원 로그 경로(${resolved})를 확인했지만 파일을 찾지 못했습니다. 이전 원문 파일로 대신 집계하지 않습니다. 특정 파일을 읽으려면 경로를 직접 지정하세요.`);
+  }
+  const files = await logFiles(resolved, { skipRotated });
+  return { configured, resolved, switched: resolved !== configured, files };
 }
 
 export async function* logLines(files) {
@@ -499,7 +512,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     }
     if (args.length > 1 || args.some((arg) => arg.startsWith('--'))) throw new Error('Usage: npm run measure:log -- [path] [--since ISO-date] [--cumulative-usage | --run-usage] [--skip-rotated]');
     if (runUsage && cumulativeUsage) throw new Error('--run-usage cannot be combined with --cumulative-usage');
-    const files = await logFiles(args[0] || process.env.AGY_BRIDGE_DEV_LOG || 'bridge/dev.support.jsonl', { skipRotated });
+    const selection = args[0]
+      ? { configured: args[0], resolved: args[0], switched: false, files: await logFiles(args[0], { skipRotated }) }
+      : await resolveDefaultLogFiles({ env: process.env, skipRotated });
+    const { files } = selection;
+    if (selection.switched) {
+      console.error(`안내: 설정 경로(${selection.configured})에 원문 형식 기록이 있어 새 지원 로그(${selection.resolved})를 선택했습니다.`);
+    }
     const lines = logLines(files);
     const output = runUsage
       ? formatRunUsage(await summarizeRunUsage(lines, { since }), { since })

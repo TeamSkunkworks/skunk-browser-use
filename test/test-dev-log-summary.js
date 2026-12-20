@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -962,4 +962,167 @@ test('run usage excludes cumulative and unknown-unit attempts and warns about th
   assert.match(output, /^"mix-run" \| codex \| gpt-5\.4 \| 3 \| 40 \(1\/3\) \| .* \| 45 \(1\/3\)$/m);
   assert.match(output, /^"mix-run" \| codex \| gpt-5\.4 \| action \| invalid_json \| 1 \| 0 \| 1 \| N\/A \| N\/A \| N\/A \| N\/A \| N\/A \| N\/A \| N\/A$/m);
   assert.match(output, /경고: per-turn 단위가 아닌 시도\(누적 또는 단위 미확인\)가 포함된 실행이 있어 해당 시도의 토큰은 합계에서 제외했습니다\./);
+});
+
+test('selects the bridge-separated support log and its rotation when AGY_BRIDGE_DEV_LOG contains raw entries', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-separated-summary-'));
+  resetDevLog();
+  t.after(() => {
+    resetDevLog();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const rawPath = path.join(dir, 'dev.log.jsonl');
+  const supportPath = path.join(dir, 'dev.log.support.jsonl');
+  const secret = 'RAW_LEGACY_SECRET_1751';
+  fs.writeFileSync(rawPath, `${JSON.stringify({
+    ts: '2026-01-01T00:00:00.000Z',
+    runId: 'legacy-raw-run',
+    requestId: 'raw-q',
+    step: 1,
+    attempt: 1,
+    kind: 'query.start',
+    data: { phase: 'action' },
+    text: secret,
+  })}\n${JSON.stringify({
+    ts: '2026-01-01T00:00:01.000Z',
+    runId: 'legacy-raw-run',
+    requestId: 'raw-q',
+    step: 1,
+    attempt: 1,
+    kind: 'query.result',
+    data: { success: true, done: true },
+  })}\n`);
+  const env = {
+    AGY_BRIDGE_DEV: '1',
+    AGY_BRIDGE_DEV_LOG: rawPath,
+    AGY_BRIDGE_DEV_LOG_MAX_BYTES: '400',
+  };
+  devLog('fixture', secret, {
+    kind: 'query.start', runId: 'new-support-run', requestId: 'support-q', step: 1, data: { phase: 'action' }, toConsole: false,
+  }, env);
+  devLog('fixture', secret, {
+    kind: 'query.attempt', runId: 'new-support-run', requestId: 'support-q', step: 1, attempt: 1,
+    backend: 'codex', model: 'gpt-5.4', data: { revives: 0, success: true },
+    usage: { totalInputTokens: 42, totalTokens: 50 }, toConsole: false,
+  }, env);
+  devLog('fixture', secret, {
+    kind: 'query.result', runId: 'new-support-run', requestId: 'support-q', step: 1, data: { success: true, done: true }, toConsole: false,
+  }, env);
+  await flushDevLog();
+
+  assert.equal(fs.existsSync(supportPath), true);
+  assert.equal(fs.existsSync(`${supportPath}.1`), true);
+
+  const cliEnv = { ...process.env, AGY_BRIDGE_DEV_LOG: rawPath };
+  const auto = spawnSync(process.execPath, [script, '--run-usage'], { env: cliEnv, encoding: 'utf8' });
+  assert.equal(auto.status, 0, auto.stderr);
+  assert.match(auto.stderr, /^안내:/m);
+  assert.equal(auto.stdout.split(/\r?\n/)[0], `읽은 파일: ${supportPath}.1, ${supportPath}`);
+  assert.doesNotMatch(auto.stdout, /^안내:/m);
+  assert.match(auto.stdout, /"new-support-run"/);
+  assert.doesNotMatch(auto.stdout, /"legacy-raw-run"/);
+  assert.doesNotMatch(auto.stdout, new RegExp(secret));
+
+  const skipped = spawnSync(process.execPath, [script, '--run-usage', '--skip-rotated'], { env: cliEnv, encoding: 'utf8' });
+  assert.equal(skipped.status, 0, skipped.stderr);
+  assert.match(skipped.stderr, /^안내:/m);
+  assert.equal(skipped.stdout.split(/\r?\n/)[0], `읽은 파일: ${supportPath}`);
+
+  const explicit = spawnSync(process.execPath, [script, rawPath, '--run-usage'], { env: cliEnv, encoding: 'utf8' });
+  assert.equal(explicit.status, 0, explicit.stderr);
+  assert.doesNotMatch(explicit.stderr, /^안내:/m);
+  assert.equal(explicit.stdout.split(/\r?\n/)[0], `읽은 파일: ${rawPath}`);
+  assert.match(explicit.stdout, /"legacy-raw-run"/);
+  assert.doesNotMatch(explicit.stdout, /"new-support-run"/);
+});
+
+test('skips a support log whose rotated .1 file contains raw entries', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-separated-rotated-raw-'));
+  resetDevLog();
+  t.after(() => {
+    resetDevLog();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const basePath = path.join(dir, 'dev.support.jsonl');
+  const nextPath = path.join(dir, 'dev.support.support.jsonl');
+  const secret = 'ROTATED_RAW_SECRET_1751';
+  fs.writeFileSync(`${basePath}.1`, `${JSON.stringify({
+    ts: '2026-01-01T00:00:00.000Z',
+    runId: 'rotated-raw-run',
+    requestId: 'raw-q',
+    step: 1,
+    attempt: 1,
+    kind: 'query.start',
+    data: { phase: 'action' },
+    text: secret,
+  })}\n`);
+  fs.writeFileSync(basePath, `${JSON.stringify({
+    ts: '2026-01-01T00:00:01.000Z',
+    runId: 'clean-base-run',
+    requestId: 'clean-q',
+    step: 1,
+    kind: 'query.start',
+    data: { phase: 'action' },
+  })}\n`);
+  const env = {
+    AGY_BRIDGE_DEV: '1',
+    AGY_BRIDGE_DEV_LOG: basePath,
+  };
+  devLog('fixture', secret, {
+    kind: 'query.start', runId: 'next-clean-run', requestId: 'next-q', step: 1, data: { phase: 'action' }, toConsole: false,
+  }, env);
+  devLog('fixture', secret, {
+    kind: 'query.result', runId: 'next-clean-run', requestId: 'next-q', step: 1, data: { success: true, done: true }, toConsole: false,
+  }, env);
+  await flushDevLog();
+
+  assert.equal(fs.existsSync(nextPath), true);
+  const res = spawnSync(process.execPath, [script, '--run-usage'], {
+    env: { ...process.env, AGY_BRIDGE_DEV_LOG: basePath },
+    encoding: 'utf8',
+  });
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(res.stderr, /^안내:/m);
+  assert.equal(res.stdout.split(/\r?\n/)[0], `읽은 파일: ${nextPath}`);
+  assert.match(res.stdout, /"next-clean-run"/);
+  assert.doesNotMatch(res.stdout, /"rotated-raw-run"/);
+  assert.doesNotMatch(res.stdout, new RegExp(secret));
+});
+
+test('does not fall back to a raw log when the separated support log is missing or exhausted', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-separated-missing-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const rawPath = path.join(dir, 'dev.log.jsonl');
+  const rawLine = `${JSON.stringify({
+    ts: '2026-01-01T00:00:00.000Z',
+    runId: 'legacy-raw-run',
+    requestId: 'raw-q',
+    step: 1,
+    attempt: 1,
+    kind: 'query.start',
+    data: { phase: 'action' },
+    text: 'RAW_ONLY_SECRET_1751',
+  })}\n`;
+  fs.writeFileSync(rawPath, rawLine);
+
+  const missing = spawnSync(process.execPath, [script, '--run-usage'], {
+    env: { ...process.env, AGY_BRIDGE_DEV_LOG: rawPath },
+    encoding: 'utf8',
+  });
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /이전 원문 파일로 대신 집계하지 않습니다/);
+  assert.match(missing.stderr, /경로를 직접 지정하세요/);
+  assert.doesNotMatch(missing.stdout, /legacy-raw-run/);
+
+  for (const suffix of ['.support.jsonl', '.support.support.jsonl', '.support.support.support.jsonl']) {
+    fs.writeFileSync(path.join(dir, `dev.log${suffix}`), rawLine);
+  }
+  const exhausted = spawnSync(process.execPath, [script, '--run-usage'], {
+    env: { ...process.env, AGY_BRIDGE_DEV_LOG: rawPath },
+    encoding: 'utf8',
+  });
+  assert.equal(exhausted.status, 1);
+  assert.match(exhausted.stderr, /집계할 지원 로그 파일을 찾지 못했습니다/);
+  assert.match(exhausted.stderr, /경로를 직접 지정하세요/);
+  assert.doesNotMatch(exhausted.stdout, /legacy-raw-run/);
 });
