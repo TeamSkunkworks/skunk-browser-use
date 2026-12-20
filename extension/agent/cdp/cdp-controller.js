@@ -3375,6 +3375,45 @@ export class CdpController extends CdpSessionManager {
     return unknown ? null : true;
   }
 
+  async #refFrameShown(target, scopedTarget, frameId, commandOptions) {
+    const ownerTargets = this.frameOwnerTargets(target, { target: scopedTarget });
+    const parents = new Map();
+    const remember = (node, parentId) => {
+      if (!node?.frame?.id) return;
+      const { id } = node.frame;
+      const parent = node.frame.parentId || parentId;
+      if (parent) parents.set(id, parent);
+      for (const child of node.childFrames || []) remember(child, id);
+    };
+    const root = await this.childFrameTree(target, commandOptions);
+    const rootId = root?.frame?.id;
+    if (!rootId) return null;
+    remember(root);
+    const remaining = ownerTargets.filter((owner) => owner.sessionId).values();
+    if (!frameId) {
+      const { value: owner, done } = remaining.next();
+      if (done) return null;
+      const local = await this.childFrameTree(owner, commandOptions);
+      frameId = local?.frame?.id;
+      remember(local);
+    }
+    const seen = new Set();
+    let unknown = false;
+    while (frameId && frameId !== rootId && !seen.has(frameId)) {
+      seen.add(frameId);
+      const shown = await this.frameHostShown(ownerTargets, frameId, commandOptions);
+      if (shown === false) return false;
+      if (shown === null) unknown = true;
+      while (!parents.has(frameId)) {
+        const { value: owner, done } = remaining.next();
+        if (done) return null;
+        remember(await this.childFrameTree(owner, commandOptions));
+      }
+      frameId = parents.get(frameId);
+    }
+    return frameId === rootId && !unknown ? true : null;
+  }
+
   async textInChildFrames(target, text, commandOptions = {}, sourceAllowed) {
     const expression = buildWaitProbeScript({ text, state: 'visible' });
     const frameDeadline = Math.min(commandOptions.deadline ?? Infinity, Date.now() + FRAME_READ_TIMEOUT_MS);
@@ -3426,7 +3465,8 @@ export class CdpController extends CdpSessionManager {
       const pending = new AbortController();
       const commandOptions = { deadline, signal: pending.signal };
       const checkChildText = !ref && Boolean(waitText);
-      const urlExpression = waitUrl && ref && (frameId || sessionId) ? buildWaitProbeScript({ url }) : null;
+      const checkRefFrame = ref && (frameId || sessionId);
+      const urlExpression = waitUrl && checkRefFrame ? buildWaitProbeScript({ url }) : null;
       let expression;
       try {
         expression = buildWaitProbeScript({ ref, text, url: urlExpression ? undefined : url, state });
@@ -3485,8 +3525,17 @@ export class CdpController extends CdpSessionManager {
               }
               return { ok: true, detail: state === 'hidden' ? 'hidden' : 'visible' };
             }
-          } else if (probe?.matched) {
-            return { ok: true, detail: probe.detail || 'matched' };
+          } else if (probe) {
+            let matched = probe.matched;
+            let detail = probe.detail;
+            if (checkRefFrame && (state === 'hidden' ? !matched : matched)) {
+              const shown = await this.#refFrameShown(target, scoped.target, frameId, commandOptions);
+              if (signal?.aborted) return { ok: false, reason: 'aborted' };
+              if (Date.now() >= deadline) return { ok: false, reason: 'timeout' };
+              matched = state === 'hidden' ? shown === false : shown === true;
+              if (matched && state === 'hidden') detail = 'hidden';
+            }
+            if (matched) return { ok: true, detail: detail || 'matched' };
           }
           const left = deadline - Date.now();
           if (left <= 0) return { ok: false, reason: 'timeout' };
@@ -3499,7 +3548,7 @@ export class CdpController extends CdpSessionManager {
         }
       } catch (err) {
         if (err?.isAborted) return { ok: false, reason: 'aborted' };
-        if (err?.isDeadlineExceeded) return { ok: false, reason: 'timeout' };
+        if (err?.isDeadlineExceeded || err?.isCommandTimeout) return { ok: false, reason: 'timeout' };
         throw err;
       } finally {
         signal?.removeEventListener('abort', onAbort);

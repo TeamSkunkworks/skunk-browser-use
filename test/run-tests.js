@@ -8442,9 +8442,18 @@ async function testObservationGaps() {
         cb({ nodeId: 42 });
         return;
       }
+      if (method === 'DOM.getFrameOwner' && params.frameId === 'sand') {
+        cb({ backendNodeId: 43 });
+        return;
+      }
+      if (method === 'DOM.resolveNode' && params.backendNodeId === 43) {
+        cb({ object: { objectId: 'sand-owner' } });
+        return;
+      }
       if (method === 'Runtime.callFunctionOn') {
         const declaration = String(params?.functionDeclaration || '');
-        if (declaration.includes('addEventListener')) cb({ result: { objectId: 'upload-tracker' } });
+        if (params.objectId === 'sand-owner') cb({ result: { value: true } });
+        else if (declaration.includes('addEventListener')) cb({ result: { objectId: 'upload-tracker' } });
         else if (declaration.includes('input.files')) cb({ result: { value: { count: lastSetFileCount, allReadable: params?.awaitPromise === true, changed: true, target: { id: '', name: '', ref: '4' } } } });
         else cb({ result: { value: { multiple: true, accept: '' } } });
         return;
@@ -8828,9 +8837,9 @@ async function testObservationGaps() {
   assert.deepStrictEqual(quotedFiles.params.files, ['/tmp/b.txt', 'C:\\Users\\me\\a.txt']);
 
   const beforeWait = calls.length;
-  const waited = await cdp.waitFor(12, { ref: 4, frameId: 'frame-2', timeoutMs: 300 });
+  const waited = await cdp.waitFor(12, { ref: 4, frameId: 'sand', timeoutMs: 300 });
   assert.strictEqual(waited.ok, true);
-  assert.ok(calls.slice(beforeWait).some((call) => call.method === 'Page.createIsolatedWorld' && call.params.frameId === 'frame-2'));
+  assert.ok(calls.slice(beforeWait).some((call) => call.method === 'Page.createIsolatedWorld' && call.params.frameId === 'sand'));
 
   const beforeMainScope = calls.length;
   const mainScope = await cdp.scopeFor({ tabId: 12 });
