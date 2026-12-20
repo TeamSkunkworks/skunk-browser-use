@@ -4,6 +4,7 @@ import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 import { REANCHOR_TURN_LIMIT } from '../bridge/backends/agy-session.js';
 import { devLogFilePath, effectiveDevLogFilePath, knownErrorType } from '../bridge/core/dev-log.js';
+import { supportActionExecution } from '../extension/shared/action-execution.js';
 
 const navigation = new Set(['switch_tab', 'new_tab', 'close_tab', 'history', 'navigate']);
 const numeric = (value) => typeof value === 'number' && Number.isFinite(value) && value >= 0;
@@ -291,6 +292,7 @@ async function summarizeRunUsage(lines, { since = -Infinity } = {}) {
   const queries = new Map();
   const runEnds = new Map();
   const lateReports = [];
+  const executionCounts = new Map();
   let malformed = 0;
   for await (const line of lines) {
     if (!line.trim()) continue;
@@ -308,6 +310,15 @@ async function summarizeRunUsage(lines, { since = -Infinity } = {}) {
           steps: Number.isInteger(event.data?.steps) && event.data.steps >= 0 ? event.data.steps : null,
           step: Number.isInteger(event.step) && event.step >= 0 ? event.step : null,
         });
+      }
+      continue;
+    }
+    if (event?.kind === 'action.execution') {
+      const ts = Date.parse(event.ts);
+      const data = supportActionExecution(event.data);
+      if (data && Number.isFinite(ts) && ts >= since) {
+        const key = `${data.status}/${data.code}`;
+        executionCounts.set(key, (executionCounts.get(key) ?? 0) + 1);
       }
       continue;
     }
@@ -451,7 +462,7 @@ async function summarizeRunUsage(lines, { since = -Infinity } = {}) {
     }
     runs.get(runId).panel = panel;
   }
-  return { runs, malformed, unmatchedLateReports };
+  return { runs, malformed, unmatchedLateReports, executionCounts };
 }
 
 function panelOutcomeCategory(run) {
@@ -464,7 +475,7 @@ function panelOutcomeCategory(run) {
   return '미확인';
 }
 
-function formatRunUsage({ runs, malformed, unmatchedLateReports }, { since = -Infinity } = {}) {
+function formatRunUsage({ runs, malformed, unmatchedLateReports, executionCounts }, { since = -Infinity } = {}) {
   const rate = (n, total) => total ? `${(100 * n / total).toFixed(1)}% (${n}/${total})` : 'N/A';
   const panelCounts = { '완료': 0, '중지': 0, '상한': 0, '확인 필요': 0, '실패': 0, '미확인': 0 };
   for (const run of runs.values()) panelCounts[panelOutcomeCategory(run)]++;
@@ -478,6 +489,10 @@ function formatRunUsage({ runs, malformed, unmatchedLateReports }, { since = -In
     '모델이 done을 반환해 브리지가 수락한 실행의 비율입니다. 패널이 실행을 끝냈다는 뜻도 아니고 브라우저 실제 결과를 검증한 성공도 아닙니다.',
     `패널 최종 상태: 완료 ${panelCounts['완료']}건, 중지 ${panelCounts['중지']}건, 상한 ${panelCounts['상한']}건, 확인 필요 ${panelCounts['확인 필요']}건, 실패 ${panelCounts['실패']}건, 미확인 ${panelCounts['미확인']}건`,
     '패널 완료도 브라우저 실제 결과를 검증한 성공으로 표시하지 않습니다. 종료 신호(run.end)를 받지 못한 실행은 미확인으로 둡니다. 단계 수는 패널이 종료 신호와 함께 보낸 값만 표시하고, 그 값이 없는 실행은 N/A로 둡니다.',
+    ...(executionCounts.size ? [
+      `브라우저 액션: ${[...executionCounts].sort().map(([key, count]) => `${key} ${count}건`).join(', ')}`,
+      'recovered는 액션 실패로 페이지를 다시 관찰한 뒤 처음 성공한 액션입니다. 전체 목표의 성공을 뜻하지 않습니다.',
+    ] : []),
     'runId | 브리지 done 수락 | 패널 최종 상태 | 단계 수 | 종료 시각 | 질의 성공률 | 시도 | 사용량 미보고 시도 | 집계 불완전 질의',
   ];
   for (const [runId, run] of runs) {

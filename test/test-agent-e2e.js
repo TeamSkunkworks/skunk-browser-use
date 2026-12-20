@@ -209,6 +209,95 @@ class MockBridgeClient {
   stop() {}
 }
 
+for (const { name, actions, covered, stale, throws, scheduled, confirm, outcome, expected, clicks } of [
+  {
+    name: 'success and recovery from a covered element',
+    covered: true,
+    actions: [{ action: 'batch', actions: [{ action: 'click', ref: 2 }, { action: 'click', ref: 1 }] },
+      { action: 'click', ref: 2 }, { action: 'click', ref: 1 }],
+    expected: [
+      ['q1', 'executed', 'covered', 0],
+      ['q1', 'reobserve', 'action_failed', 0],
+      ['q2', 'executed', 'recovered', undefined],
+      ['q3', 'executed', 'success', undefined],
+    ],
+    clicks: [2, 2, 1],
+  },
+  {
+    name: 'exception without logging private error text',
+    actions: [{ action: 'click', ref: 2 }],
+    throws: true,
+    expected: [['q1', 'executed', 'action_failed', undefined], ['q1', 'reobserve', 'action_failed', undefined]],
+    clicks: [2],
+  },
+  {
+    name: 'same-step stale document discard',
+    actions: [{ action: 'click', ref: 1 }, { action: 'click', ref: 2 }],
+    stale: true,
+    expected: [
+      ['q1', 'skipped', 'stale_document', undefined],
+      ['q1', 'reobserve', 'stale_document', undefined],
+      ['q2', 'executed', 'success', undefined],
+    ],
+    clicks: [2],
+  },
+  {
+    name: 'scheduled action waits for confirmation without dispatching',
+    actions: [{ action: 'click', ref: 5 }],
+    scheduled: true,
+    outcome: 'needs_confirm',
+    expected: [['q1', 'skipped', 'needs_confirm', undefined]],
+    clicks: [],
+  },
+  {
+    name: 'user stops a batch at the confirmation prompt',
+    actions: [{ action: 'batch', actions: [{ action: 'click', ref: 2 }, { action: 'navigate', url: 'https://pay.example.com/bill' }] }],
+    confirm: true,
+    outcome: 'stopped',
+    expected: [['q1', 'executed', 'success', 0], ['q1', 'skipped', 'confirmation_stopped', 1]],
+    clicks: [2],
+  },
+]) {
+  test(`action execution telemetry: ${name}`, async () => {
+    const url = 'https://store.example.com/items';
+    setupMockChrome([{ id: 1, url, title: 'Store' }]);
+    const cdp = new MockCdpController();
+    let documentId = 'first';
+    cdp.readMainDocument = async () => {
+      cdp.useLiveSnapshotUrl = true;
+      return { id: documentId, url };
+    };
+    const attempted = [];
+    cdp.click = async (_tab, { ref }) => {
+      attempted.push(Number(ref));
+      if (throws) throw new Error('PRIVATE ERROR');
+      if (covered && attempted.length === 1) {
+        return { ok: false, reason: 'covered', detail: 'PRIVATE DOM' };
+      }
+      return { ok: true };
+    };
+    const bridge = new MockBridgeClient([...actions, { action: 'done', message: 'PRIVATE ANSWER' }]);
+    const records = [];
+    const queryAction = bridge.queryAction.bind(bridge);
+    bridge.queryAction = async (params) => {
+      const response = await queryAction(params);
+      if (stale && bridge.queries.length === 1) documentId = 'second';
+      return { ...response, requestId: `q${bridge.queries.length}` };
+    };
+    bridge.reportActionExecution = (runId, requestId, data) => records.push([runId, requestId, data]);
+    const result = await new AgentLoop({
+      cdpController: cdp, isScheduled: scheduled, confirmRiskyActions: scheduled || confirm, maxSteps: 5,
+      onConfirmRisky: confirm ? async () => 'stop' : undefined,
+    }).start({ goal: 'PRIVATE GOAL', targetTabId: 1, bridgeClient: bridge });
+    assert.strictEqual(outcome ? describeRunResult(result).outcome : result.success, outcome ?? true);
+    if (stale) assert.deepStrictEqual(bridge.queries.slice(0, 2).map(({ step }) => step), [1, 1]);
+    assert.deepStrictEqual(attempted, clicks);
+    assert.deepStrictEqual(records, expected.map(([requestId, status, code, batchIndex]) => [
+      bridge.queries[0].runId, requestId, { status, code, batchIndex },
+    ]));
+  });
+}
+
 class ReanchoringMockBridgeClient extends MockBridgeClient {
   constructor(actionQueue) {
     super(actionQueue);

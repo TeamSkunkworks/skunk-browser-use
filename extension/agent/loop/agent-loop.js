@@ -3,6 +3,7 @@ import { AgentDownload } from './agent-download.js';
 import { AgentTabManager } from './agent-tab-manager.js';
 import { formatConsoleRow, formatNetworkRow, isUploadPathAllowed } from '../cdp/cdp-controller.js';
 import { ignoreErrorAsync } from '../../shared/ignore-error.js';
+import { actionFailureCode } from '../../shared/action-execution.js';
 import { hashText, pageSignature, stallSignature } from '../snapshot/page-fingerprint.js';
 import { clipSnippet, clipText, publicPageUrl } from '../page-tools.js';
 import { accumulateBridgeMetrics, createStepMetric, summarizeRunMetrics } from '../run-metrics.js';
@@ -1155,6 +1156,8 @@ export class AgentLoop {
         this.history.push({ step: this.currentStep, action: 'replay', status: 'interrupted', reason });
         this.onStatusChange({ status: 'running', text: reason });
       }
+      let pendingReobservation;
+      let recoveringActionFailure = false;
       while (this.isRunning && !this.isStopped) {
         if (this.pauseRequested) {
           await this.enterPause();
@@ -1250,6 +1253,12 @@ export class AgentLoop {
         this.observeFailureReason = '';
         const snapshotStartedAt = Date.now();
         let snapshot;
+        if (pendingReobservation) {
+          const { report, code, batchIndex } = pendingReobservation;
+          report('reobserve', code, batchIndex);
+          recoveringActionFailure ||= code === 'action_failed';
+          pendingReobservation = undefined;
+        }
         try {
           try {
             snapshot = await this.observePage();
@@ -1562,8 +1571,15 @@ export class AgentLoop {
         await this.waitPanelShot(shotPromise);
 
         const unavailable = replayAction ? '' : this.recordQueryTokens(bridgeResponse, snapshot);
+        const requestId = replayAction ? undefined : rawBridgeResponse.requestId;
+        const report = requestId
+          ? (status, code, batchIndex) => this.bridgeClient.reportActionExecution?.(this.runId, requestId, { status, code, batchIndex })
+          : () => {};
 
-        if (this.isStopped) break;
+        if (this.isStopped) {
+          if (bridgeResponse.success) report('skipped', 'stopped');
+          break;
+        }
         if (!bridgeResponse.success) {
           if (bridgeResponse.paused) {
             this.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
@@ -1573,7 +1589,26 @@ export class AgentLoop {
           return this.failStepQuery(snapshot, bridgeResponse.error || '행동 결정 실패', bridgeResponse.budgetExhausted);
         }
 
+        const skip = (code, batchIndex) => {
+          report('skipped', code, batchIndex);
+          if (requestId) pendingReobservation = { report, code: code === 'stale_document' ? code : 'skipped', batchIndex };
+        };
+        const reportResult = (code, batchIndex) => {
+          if (code === 'approval_changed') {
+            skip(code, batchIndex);
+          } else if (code === 'success') {
+            report('executed', recoveringActionFailure ? 'recovered' : code, batchIndex);
+            if (requestId) recoveringActionFailure = false;
+          } else {
+            report('executed', code, batchIndex);
+            if (requestId && code !== 'aborted' && code !== 'time_limit') {
+              pendingReobservation = { report, code: 'action_failed', batchIndex };
+            }
+          }
+        };
+
         if (this.pauseRequested) {
+          skip('paused');
           this.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
           await this.enterPause();
           if (this.isStopped) break;
@@ -1586,12 +1621,14 @@ export class AgentLoop {
 
         if (unavailable && rawBridgeResponse.action?.action?.toLowerCase() !== 'done') {
           if (!await this.confirmUnmeteredContinuation(unavailable)) {
+            skip('needs_confirm');
             if (this.isStopped) break;
             return this.failStepQuery(snapshot, unavailable);
           }
         }
 
         if (document && !await this.observationDocumentMatches(document)) {
+          skip('stale_document');
           if (unavailable && rawBridgeResponse.action?.action?.toLowerCase() === 'done' &&
               !await this.confirmUnmeteredContinuation(unavailable)) {
             if (this.isStopped) break;
@@ -1609,6 +1646,7 @@ export class AgentLoop {
 
         const scopeError = this.actionScopeError(action);
         if (scopeError) {
+          skip('scope_blocked');
           const failure = this.recordFailure(snapshot, action, scopeError);
           if (failure?.aborted) {
             this.stop();
@@ -1663,6 +1701,7 @@ export class AgentLoop {
               }
               if (retried.budgetExhausted) return this.failStepQuery(snapshot, retried.error, true);
               if (document && !await this.observationDocumentMatches(document)) {
+                skip('stale_document');
                 this.cdpController.clearModelShot?.(this.targetTabId);
                 this.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
                 continue;
@@ -1715,9 +1754,13 @@ export class AgentLoop {
         }
 
         const budgetReason = this.tokenBudgetReason();
-        if (budgetReason) return this.stopForTokenBudget(snapshot, budgetReason);
+        if (budgetReason) {
+          skip('budget_limit');
+          return this.stopForTokenBudget(snapshot, budgetReason);
+        }
 
         if (this.observeFailureReason && !OBSERVE_RECOVERY_ACTIONS.has(actionType)) {
+          skip('observation_failed');
           const failResult = this.recordFailure(snapshot, action, this.observeFailureReason);
           if (failResult?.aborted) {
             this.stop();
@@ -1733,6 +1776,7 @@ export class AgentLoop {
         }
 
         if (snapshot.blockingDialog && actionType !== 'dialog') {
+          skip('dialog_open');
           const failResult = this.recordFailure(
             snapshot,
             action,
@@ -1749,13 +1793,14 @@ export class AgentLoop {
         }
 
         if (this.pauseRequested) {
+          skip('paused');
           this.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
           continue;
         }
 
         if (actionType === 'batch') {
           this.replayRecordingInvalid = true;
-          const batchResult = await this.runBatch(snapshot, action, modelReason, document);
+          const batchResult = await this.runBatch(snapshot, action, modelReason, document, { skip, reportResult });
           if (batchResult?.aborted) {
             this.stop();
             return batchResult.outcome
@@ -1771,32 +1816,41 @@ export class AgentLoop {
 
         const riskyDecision = await this.actionGuard.enforceRiskyAction(snapshot, action, targetElement);
         if (riskyDecision.status === 'paused') {
+          skip('paused');
           this.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
           continue;
         }
         if (riskyDecision.status === 'needs_confirm') {
+          skip('needs_confirm');
           return { success: false, outcome: 'needs_confirm', reason: riskyDecision.reason };
         }
         if (riskyDecision.status === 'stop') {
+          skip(riskyDecision.confirmationStopped ? 'confirmation_stopped' : 'stopped');
           return { success: false, outcome: this.stopOutcome, reason: riskyDecision.reason };
         }
         if (riskyDecision.status === 'skip' || riskyDecision.status === 'blocked') {
+          skip(riskyDecision.status === 'skip' ? 'user_skipped' : 'blocked');
           continue;
         }
         if (document && !await this.observationDocumentMatches(document)) {
+          skip('stale_document');
           this.cdpController.clearModelShot?.(this.targetTabId);
           this.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
           continue;
         }
         if (this.pauseRequested) {
+          skip('paused');
           this.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
           continue;
         }
-        if (this.isStopped) break;
+        if (this.isStopped) {
+          skip('stopped');
+          break;
+        }
         this.assertRunTimeRemaining();
 
         try {
-          const outcome = await this.timeAction('actionMs', () => this.executeAction(action, targetElement, riskyDecision.enterDestination, riskyDecision.riskyApproval, document));
+          const outcome = await this.executeStepAction(action, targetElement, riskyDecision, document, reportResult);
           if (outcome?.approvalStale) {
             this.actionGuard.skipRiskyAction(snapshot, action, CHANGED_REVIEW_SKIP);
             continue;
@@ -1880,10 +1934,26 @@ export class AgentLoop {
     return { success: false, outcome: LIMIT_OUTCOME.TIME, reason };
   }
 
-  async runBatch(snapshot, action, modelReason, document) {
+  async executeStepAction(action, target, decision, document, reportResult, batchIndex) {
+    let outcome;
+    try {
+      outcome = await this.timeAction('actionMs', () => this.executeAction(action, target, decision.enterDestination, decision.riskyApproval, document));
+    } catch (error) {
+      reportResult?.(error instanceof RunTimeLimitError ? 'time_limit' : this.isStopped ? 'aborted' : 'action_failed', batchIndex);
+      throw error;
+    }
+    const code = outcome?.approvalStale ? 'approval_changed'
+      : this.isStopped ? 'aborted'
+        : outcome?.ok === false ? actionFailureCode(outcome.reason) : 'success';
+    reportResult?.(code, batchIndex);
+    return outcome;
+  }
+
+  async runBatch(snapshot, action, modelReason, document, { skip, reportResult } = {}) {
     const subActions = Array.isArray(action?.actions) ? action.actions : [];
     const scopeError = this.actionScopeError(action) || this.actionGuard.goalActionError(action);
     if (scopeError) {
+      skip?.('scope_blocked');
       const failure = this.recordFailure(snapshot, action, scopeError);
       return failure?.aborted ? failure : { ok: false };
     }
@@ -1903,17 +1973,21 @@ export class AgentLoop {
       const subSnapshot = batchCurrentUrl === (snapshot?.url || '') ? snapshot : { ...snapshot, url: batchCurrentUrl };
       const riskyDecision = await this.actionGuard.enforceRiskyAction(subSnapshot, sub, targetElement);
       if (riskyDecision.status === 'paused') {
+        skip?.('paused', i);
         if (i === 0) return { paused: true };
         this.recordBatchInterruption(snapshot, `Paused after ${i}/${total} actions. Remaining actions were not run.`);
         return { ok: false };
       }
       if (riskyDecision.status === 'needs_confirm') {
+        skip?.('needs_confirm', i);
         return { aborted: true, outcome: 'needs_confirm', reason: riskyDecision.reason };
       }
       if (riskyDecision.status === 'stop') {
+        skip?.(riskyDecision.confirmationStopped ? 'confirmation_stopped' : 'stopped', i);
         return { aborted: true, outcome: this.stopOutcome, reason: riskyDecision.reason };
       }
       if (riskyDecision.status === 'skip' || riskyDecision.status === 'blocked') {
+        skip?.(riskyDecision.status === 'skip' ? 'user_skipped' : 'blocked', i);
         if (i < total - 1) {
           const cause = riskyDecision.status === 'blocked' ? 'host rule blocked risky action' : 'user skipped risky action';
           this.recordBatchInterruption(snapshot, `Stopped after ${i + 1}/${total} actions: ${cause}. Remaining actions were not run.`);
@@ -1921,6 +1995,7 @@ export class AgentLoop {
         return { ok: false };
       }
       if (document && !await this.observationDocumentMatches(document)) {
+        skip?.('stale_document', i);
         this.cdpController.clearModelShot?.(initialTabId);
         if (i === 0) return { stale: true };
         this.recordBatchInterruption(snapshot, `Stopped after ${i}/${total} actions: document changed. Remaining actions were not run.`);
@@ -1933,7 +2008,7 @@ export class AgentLoop {
       let failed = false;
       let failReason = '';
       try {
-        outcome = await this.timeAction('actionMs', () => this.executeAction(sub, targetElement, riskyDecision.enterDestination, riskyDecision.riskyApproval, document));
+        outcome = await this.executeStepAction(sub, targetElement, riskyDecision, document, reportResult, i);
         if (outcome?.approvalStale) {
           this.actionGuard.skipRiskyAction(snapshot, sub, CHANGED_REVIEW_SKIP);
           if (i < total - 1) this.recordBatchInterruption(snapshot, `Stopped after ${i + 1}/${total} actions: approved action changed. Remaining actions were not run.`);
@@ -1991,6 +2066,7 @@ export class AgentLoop {
         }
 
         if (interruption) {
+          skip?.(interruption === 'new tab opened' ? 'tab_changed' : interruption === 'dialog opened' ? 'dialog_open' : 'stale_document', i + 1);
           this.cdpController.clearModelShot?.(initialTabId);
           this.recordBatchInterruption(snapshot, `Stopped after ${i + 1}/${total} actions: ${interruption}. Remaining actions were not run.`);
           return { ok: false, interrupted: true };

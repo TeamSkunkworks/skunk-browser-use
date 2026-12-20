@@ -1753,6 +1753,87 @@ test('rejected, query.attempt, and exhausted error events keep backend, model, a
   }
 });
 
+test('server correlates action execution to an issued query and logs only allowed codes', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-action-execution-'));
+  const logPath = path.join(dir, 'dev.jsonl');
+  t.mock.method(console, 'log', () => {});
+  const env = {
+    AGY_BRIDGE_DEV: '1',
+    AGY_BRIDGE_DEV_LOG: logPath,
+    AGY_BRIDGE_DEV_RAW: '',
+    AGY_BRIDGE_TOKEN: `agy-execution-token-${process.pid}`,
+  };
+  const previous = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
+  Object.assign(process.env, env);
+  resetDevLog();
+  t.after(() => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+    resetDevLog();
+  });
+  const { closeAllSessions, resetSessionFactory, setSessionFactory, startBridge } = await import('../bridge/server.js');
+  setSessionFactory(({ backend, runId }) => ({
+    backend, runId, dead: false,
+    async start() {},
+    async close() { this.dead = true; },
+    async ask() { return { action: { action: 'click', ref: 1 } }; },
+  }));
+  const bridge = await startBridge(0, '127.0.0.1');
+  const ws = new WebSocket(`ws://127.0.0.1:${bridge.port}`, wsAuth(bridge.token));
+  const send = (msg) => ws.send(JSON.stringify(msg));
+  const ask = (id, step) => {
+    const response = new Promise((resolve) => {
+      const onMessage = (raw) => {
+        const msg = JSON.parse(raw.toString());
+        if (msg.type === 'action_result' && msg.id === id) {
+          ws.off('message', onMessage);
+          resolve(msg);
+        }
+      };
+      ws.on('message', onMessage);
+    });
+    send({ type: 'query_action', id, step, runId: 'execution-run', backend: 'claude', goal: SECRET });
+    return response;
+  };
+  try {
+    await once(ws, 'open');
+    const first = await ask('first', 1);
+    assert.equal(first.success, true);
+    const record = { type: 'action_execution', runId: 'execution-run', requestId: first.requestId };
+    send({ ...record, step: 999, data: { status: 'executed', code: 'covered', batchIndex: 0, detail: SECRET, url: SECRET } });
+    send({ ...record, data: { status: 'skipped', code: SECRET } });
+    send({ ...record, runId: 'other-run', data: { status: 'skipped', code: 'blocked' } });
+    send({ ...record, data: { status: 'reobserve', code: 'action_failed', batchIndex: 0 } });
+    const second = await ask('second', 1);
+    send({ ...record, data: { status: 'skipped', code: 'paused' } });
+    send({ ...record, requestId: second.requestId, data: { status: 'executed', code: 'recovered' } });
+    await ask('barrier', 2);
+    await flushDevLog();
+
+    const rows = lines(logPath);
+    const execution = rows.filter(({ kind }) => kind === 'action.execution');
+    assert.deepEqual(execution.map(({ runId, requestId, step, data }) => [runId, requestId, step, data]), [
+      ['execution-run', first.requestId, 1, { status: 'executed', code: 'covered', batchIndex: 0 }],
+      ['execution-run', first.requestId, 1, { status: 'reobserve', code: 'action_failed', batchIndex: 0 }],
+      ['execution-run', second.requestId, 1, { status: 'executed', code: 'recovered' }],
+    ]);
+    for (const event of execution) {
+      assert.ok(rows.some((row) => row.kind === 'query.start' && row.runId === event.runId &&
+        row.requestId === event.requestId && row.step === event.step));
+    }
+    assert.equal(fileText(logPath).includes(SECRET), false);
+  } finally {
+    ws.close();
+    await once(ws, 'close').catch(() => {});
+    await closeAllSessions();
+    resetSessionFactory();
+    bridge.server.close();
+  }
+});
+
 test('server error and run.end events keep backend, model, and effort after failure', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-server-meta-'));
   const logPath = path.join(dir, 'dev.jsonl');
