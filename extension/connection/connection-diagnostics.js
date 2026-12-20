@@ -44,7 +44,7 @@ async function tokenStatus(bridgeClient, fetchBridgeToken, connected) {
     served = null;
   }
   if (served === null) return ['skip', 'diag.token.unknown'];
-  if (served?.denied) return ['fail', 'diag.token.denied'];
+  if (served?.denied) return ['fail', 'diag.token.denied', 'diag.token.guidance'];
   if (typeof served === 'string' && served === bridgeClient.token) return ['ok', 'diag.token.match'];
   return ['fail', 'diag.token.mismatch', 'diag.token.guidance'];
 }

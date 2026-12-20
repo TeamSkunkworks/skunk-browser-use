@@ -11,6 +11,7 @@ async function tokenFileHandle(mode, action) {
       const request = action(transaction.objectStore('connection'));
       transaction.oncomplete = () => resolve(request.result);
       transaction.onabort = () => reject(transaction.error);
+      transaction.onerror = () => reject(transaction.error ?? request.error);
     });
   } finally {
     db.close();
