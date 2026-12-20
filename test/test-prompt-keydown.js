@@ -5,6 +5,7 @@ import { runInNewContext } from 'node:vm';
 import { slashQuery } from '../extension/ui/slash-query.js';
 import { createSubmitGate, evaluateSubmitPrerequisites } from '../extension/ui/submit-gate.js';
 import { resolveConfirmRiskyActions } from '../extension/agent/risky-actions.js';
+import { containsSecretReference } from '../extension/schedule/scheduled-runner.js';
 
 const source = readFileSync(new URL('../extension/sidepanel.js', import.meta.url), 'utf8');
 function makeElement(id) {
@@ -232,6 +233,7 @@ function submitFixture() {
   const queries = [];
   const messages = [];
   const errors = [];
+  const removed = [];
   const fixture = {
     activeSubmit: null,
     activeBatch: null,
@@ -271,7 +273,15 @@ function submitFixture() {
     preparedStandby: false,
     historyThreadId: null,
     mcpRuns: { cancel: () => ({ status: 'not_running' }) },
-    chrome: { tabs: { get: async (id) => ({ id }), create: async () => ({ id: 3 }) }, storage: { local: { get: async () => ({}) } } },
+    chrome: {
+      tabs: {
+        get: async (id) => ({ id }),
+        create: async () => ({ id: 3 }),
+        remove: async (id) => { removed.push(id); },
+      },
+      storage: { local: { get: async () => ({}) } },
+    },
+    containsSecretReference,
     submitGate: createSubmitGate(),
     evaluateSubmitPrerequisites,
     selectedAgent: () => ({ backend: 'agy', supportsImages: true }),
@@ -314,6 +324,8 @@ function submitFixture() {
     refreshSecretVault: async () => {},
     saveTurnToHistory: async () => ({}),
     notifyInteractiveRun() {},
+    notifyScheduledRunFinished() {},
+    DEFAULT_EXEC_SCOPE: 'default',
     document: { visibilityState: 'visible' },
     finishRunGif: async () => {},
     refreshActiveTab: async () => {},
@@ -326,7 +338,7 @@ function submitFixture() {
   ];
   const functions = names.map((name) => source.match(new RegExp(`^(?:async )?function ${name}\\([\\s\\S]*?^\\}`, 'm'))[0]);
   runInNewContext(functions.join('\n'), fixture);
-  return { fixture, queries, messages, errors };
+  return { fixture, queries, messages, errors, removed };
 }
 
 test('new chat cancels a submit waiting for CLI readiness without clearing the new draft', async () => {
@@ -346,7 +358,7 @@ test('new chat cancels a submit waiting for CLI readiness without clearing the n
 });
 
 test('new chat cancels a submit waiting for onStarted before executing it', async () => {
-  const { fixture, queries, messages } = submitFixture();
+  const { fixture, queries, messages, removed } = submitFixture();
   const entered = Promise.withResolvers();
   const release = Promise.withResolvers();
   const pending = fixture.handleUserSubmit('scheduled goal', {
@@ -363,6 +375,7 @@ test('new chat cancels a submit waiting for onStarted before executing it', asyn
 
   assert.equal(await pending, false);
   assert.equal(fixture.runActive, false);
+  assert.deepEqual(removed, [3]);
   assert.equal(fixture.promptInput.value, 'next draft');
   assert.deepEqual(messages, []);
   assert.deepEqual(queries, []);
@@ -427,3 +440,60 @@ test('stop after the run card appears prevents the first model query while setti
   assert.deepEqual(queries, []);
   assert.deepEqual(errors, ['stopped']);
 });
+
+test('stopping while the scheduled tab is being created closes only that tab without querying the model', async () => {
+  const { fixture, queries, removed } = submitFixture();
+  const creating = Promise.withResolvers();
+  const created = Promise.withResolvers();
+  fixture.chrome.tabs.create = () => {
+    creating.resolve();
+    return created.promise;
+  };
+
+  const pending = fixture.handleUserSubmit('scheduled goal', { isScheduled: true });
+  await creating.promise;
+  fixture.stopCurrentExecution();
+  created.resolve({ id: 3 });
+
+  assert.equal(await pending, false);
+  assert.deepEqual(removed, [3]);
+  assert.deepEqual(queries, []);
+});
+
+test('stopping during scheduled run settings lookup closes only the prepared tab without querying the model', async () => {
+  const { fixture, queries, errors, removed } = submitFixture();
+  const reading = Promise.withResolvers();
+  const settings = Promise.withResolvers();
+  fixture.chrome.storage.local.get = async (keys) => {
+    if (!keys.includes('confirmRiskyActions')) return {};
+    reading.resolve();
+    return settings.promise;
+  };
+
+  const pending = fixture.handleUserSubmit('scheduled goal', { isScheduled: true });
+  await reading.promise;
+  fixture.stopCurrentExecution();
+  settings.resolve({});
+
+  await pending;
+  assert.deepEqual(removed, [3]);
+  assert.deepEqual(queries, []);
+  assert.deepEqual(errors, ['stopped']);
+});
+
+for (const outcome of ['error', 'stopped']) {
+  test(`a scheduled run that already started keeps its tab on ${outcome}`, async () => {
+    const { fixture, queries, errors, removed } = submitFixture();
+    fixture.AgentLoop = class extends fixture.AgentLoop {
+      async start(options) {
+        super.start(options);
+        return { ok: false, outcome, text: outcome, executionStarted: true };
+      }
+    };
+
+    assert.equal(await fixture.handleUserSubmit('scheduled goal', { isScheduled: true }), true);
+    assert.equal(queries[0].targetTabId, 3);
+    assert.deepEqual(errors, [outcome]);
+    assert.deepEqual(removed, []);
+  });
+}

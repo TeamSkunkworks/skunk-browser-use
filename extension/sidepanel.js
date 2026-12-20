@@ -1551,6 +1551,7 @@ async function validateSubmitPrerequisites(goal, options, request) {
     try {
       const tab = await chrome.tabs.create({ url: 'about:blank', active: false });
       if (!tab?.id) throw new Error('no_tab');
+      request.preparedScheduledTabId = tab.id;
       options.targetTabId = tab.id;
     } catch {
       if (request.cancelled) return false;
@@ -1840,6 +1841,7 @@ async function executeAgentTurn(goal, turn, options, request) {
       resultSchema,
       onExecutionStarted: options?.onExecutionStarted,
     });
+    request.preparedScheduledTabId = null;
     if (loop.runId) {
       runsById.set(loop.runId, loop);
       if (runsById.size > 32) {
@@ -2128,12 +2130,16 @@ async function handleUserSubmit(promptText, options = {}) {
       : null,
     cancelled: false,
     ownsGate: false,
+    preparedScheduledTabId: null,
   };
   activeSubmit = request;
   try {
     return await prepareAgentSubmit(rawGoal, draft, selectedTabId, { ...options }, request);
   } finally {
     releaseSubmit(request);
+    if (request.preparedScheduledTabId !== null) {
+      await chrome.tabs.remove(request.preparedScheduledTabId).catch(() => {});
+    }
   }
 }
 
