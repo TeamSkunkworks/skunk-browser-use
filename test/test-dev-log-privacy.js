@@ -23,6 +23,7 @@ import {
   setDevLogOwnerUidForTests,
   supportErrorType,
 } from '../bridge/core/dev-log.js';
+import { summarize } from '../scripts/summarize-dev-log.js';
 import { acquireWindowsPsLock, wsAuth } from './test-helpers.js';
 
 let releaseWindowsPsLock = () => {};
@@ -363,6 +364,19 @@ test('CLI prompt and reasoning logs preserve request IDs and token presence with
     assert.equal(raw[1].tokens, 0);
     assert.equal(raw[2].tokens, 9);
     assert.equal(raw[2].streamed, false);
+
+    await t.test('a direct turn preserves its request ID without separate attempt metadata', async () => {
+      replies.push({ reasoning: SECRET });
+      await session.turn({ step: 6, requestId: 'direct-turn', url: 'https://example.com/' });
+      await flushDevLog();
+
+      const events = lines(logPath).filter(({ step }) => step === 6);
+      assert.deepEqual(events.map(({ kind, requestId, attempt }) => [kind, requestId, attempt]), [
+        ['stdin.preamble', 'direct-turn', 1],
+        ['stdin.observation', 'direct-turn', 1],
+        ['reasoning', 'direct-turn', 1],
+      ]);
+    });
   } finally {
     await session.close();
     for (const [key, value] of Object.entries(previous)) {
@@ -1753,7 +1767,7 @@ test('rejected, query.attempt, and exhausted error events keep backend, model, a
   }
 });
 
-test('server correlates action execution to an issued query and logs only allowed codes', async (t) => {
+test('server correlates model logs and action execution to issued queries', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-action-execution-'));
   const logPath = path.join(dir, 'dev.jsonl');
   t.mock.method(console, 'log', () => {});
@@ -1775,12 +1789,16 @@ test('server correlates action execution to an issued query and logs only allowe
     resetDevLog();
   });
   const { closeAllSessions, resetSessionFactory, setSessionFactory, startBridge } = await import('../bridge/server.js');
-  setSessionFactory(({ backend, runId }) => ({
-    backend, runId, dead: false,
-    async start() {},
-    async close() { this.dead = true; },
-    async ask() { return { action: { action: 'click', ref: 1 } }; },
-  }));
+  let requests = 0;
+  setSessionFactory((options) => new CliSession(options, {
+    createTransport: () => ({
+      async request() {
+        if (++requests === 3) return { text: 'not json', reasoning: SECRET };
+        return { structuredOutput: { action: 'click', ref: 1 }, reasoning: SECRET };
+      },
+      async close() {},
+    }),
+  }, {}));
   const bridge = await startBridge(0, '127.0.0.1');
   const ws = new WebSocket(`ws://127.0.0.1:${bridge.port}`, wsAuth(bridge.token));
   const send = (msg) => ws.send(JSON.stringify(msg));
@@ -1810,10 +1828,27 @@ test('server correlates action execution to an issued query and logs only allowe
     const second = await ask('second', 1);
     send({ ...record, data: { status: 'skipped', code: 'paused' } });
     send({ ...record, requestId: second.requestId, data: { status: 'executed', code: 'recovered' } });
-    await ask('barrier', 2);
+    const retried = await ask('barrier', 2);
+    assert.equal(retried.attempt, 2);
     await flushDevLog();
 
     const rows = lines(logPath);
+    const modelEvents = rows.filter(({ kind }) => kind.startsWith('stdin.') || kind === 'reasoning');
+    assert.deepEqual(modelEvents.map(({ kind, requestId, attempt }) => [kind, requestId, attempt]), [
+      ['stdin.preamble', first.requestId, 1],
+      ['stdin.observation', first.requestId, 1],
+      ['reasoning', first.requestId, 1],
+      ['stdin.observation', second.requestId, 1],
+      ['reasoning', second.requestId, 1],
+      ['stdin.observation', retried.requestId, 1],
+      ['reasoning', retried.requestId, 1],
+      ['stdin.retry', retried.requestId, 2],
+      ['reasoning', retried.requestId, 2],
+    ]);
+    const { measurementGroups } = await summarize(rows.map((row) => JSON.stringify(row)));
+    assert.equal(measurementGroups.request.first.steps, 1);
+    assert.equal(measurementGroups.request.reuse.steps, 1);
+    assert.ok(Object.values(measurementGroups.estimated).every(({ steps }) => steps === 0));
     const execution = rows.filter(({ kind }) => kind === 'action.execution');
     assert.deepEqual(execution.map(({ runId, requestId, step, data }) => [runId, requestId, step, data]), [
       ['execution-run', first.requestId, 1, { status: 'executed', code: 'covered', batchIndex: 0 }],
