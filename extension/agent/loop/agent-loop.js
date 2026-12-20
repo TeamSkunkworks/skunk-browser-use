@@ -2175,7 +2175,9 @@ export class AgentLoop {
       action: `${actionType} ${action.ref ? `[Ref ${action.ref}]` : ''} ${action.text ? `"${action.text}"` : ''} ${action.go || ''} ${action.tool || ''} ${action.url ? action.url : ''}`.replace(/\s+/g, ' ').trim(),
       reason: modelReason || action.reason,
       badge: 'auto',
-      status: '자동 실행 성공',
+      status: actionType === 'save_download' && outcome?.downloadState !== 'completed'
+        ? '다운로드 요청 · 완료 미확인'
+        : '자동 실행 성공',
       screenshot: snapshot.screenshot,
     });
   }

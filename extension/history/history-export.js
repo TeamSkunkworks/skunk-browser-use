@@ -37,6 +37,7 @@ const STEP_STATUS_KEYS = {
   '차단됨': 'history.markdown.stepBlocked',
   '배치 조기 중단': 'history.markdown.stepBatchStopped',
   '자동 실행 성공': 'history.markdown.stepAutoSucceeded',
+  '다운로드 요청 · 완료 미확인': 'step.status.downloadUnconfirmed',
   '목적지 미확인': 'history.markdown.stepDestinationUnverified',
 };
 
