@@ -55,7 +55,10 @@ function settlePage({ visibilityState = 'visible', elements = [], now }) {
   const context = createContext({
     window: {},
     document,
+    Date,
     performance: { now },
+    setTimeout,
+    clearTimeout,
     MutationObserver: class {
       constructor(callback) { notify = callback; }
       observe(node) { observed.add(node); }
@@ -69,6 +72,40 @@ function settlePage({ visibilityState = 'visible', elements = [], now }) {
       if (observed.has(container)) notify([{ type: 'childList', target, addedNodes: [] }]);
     },
   };
+}
+
+for (const [timeoutMs, expected, end] of [[200, 'quiet', 159], [140, 'timeout', 140]]) {
+  test(`late DOM redraw on a visible page ends in ${expected}`, async (t) => {
+    const started = 1000;
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: started });
+    const page = settlePage({ now: () => Date.now() - started });
+    const cdp = new CdpController();
+    cdp.withSession = (tabId, fn) => fn({ tabId });
+    cdp.evaluate = async (_target, source) => page.evaluate(source);
+    cdp.noteRequestStart('slow', 'XHR');
+
+    let outcome;
+    const pending = cdp.waitForSettle(1, { quietMs: 40, timeoutMs }).then((result) => { outcome = result; });
+    const advance = async (elapsed) => {
+      t.mock.timers.tick(started + elapsed - Date.now());
+      await new Promise((resolve) => setImmediate(resolve));
+    };
+
+    await advance(0);
+    await advance(40);
+    await advance(80);
+    cdp.noteRequestDone('slow');
+    page.mutate(page.root);
+    await advance(119);
+    page.mutate(page.root);
+    await advance(120);
+    assert.equal(outcome, undefined, 'network quiet does not end settle immediately after the last redraw');
+
+    await advance(end);
+    assert.equal(outcome, expected);
+    await pending;
+    assert.equal(page.evaluate('window.__agySettleWatch'), undefined);
+  });
 }
 
 test('same-origin iframe redraws and document replacement reset the DOM quiet window', async () => {

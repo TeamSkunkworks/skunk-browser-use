@@ -23,7 +23,6 @@ import { buildExtractTableScript, buildFindScript, buildFindSearchScript, buildR
 import { buildPageScript, buildSiteToolScript, buildWaitProbeScript } from '../extension/agent/page-scripts/control.js';
 import { buildDropTargetScript, buildFileInputScript } from '../extension/agent/page-scripts/upload.js';
 import { buildScrollRefScript, buildSmartScrollScript } from '../extension/agent/page-scripts/scroll.js';
-import { buildSettleScript } from '../extension/agent/page-scripts/settle.js';
 import { encodeGif } from '../extension/agent/media/gif-encoder.js';
 import { encodeGifInWorker } from '../extension/agent/media/gif-worker-client.js';
 import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, GIF_MAX_WIDTH, gifBitmapOptions, gifFrameSize, jpegFrameSize, jpegPixelSize, rasterizeGifFrames } from '../extension/agent/media/gif-frames.js';
@@ -21116,8 +21115,11 @@ async function testSettleSkipsLongLivedRequestsAndAdaptsTimeout() {
   console.log('\n[TEST] waitForSettle ignores long-lived requests and shortens the cap after a timeout...');
   const cdp = new CdpController();
   cdp.withSession = (tabId, fn) => fn({ tabId });
-  let domResult = Promise.resolve('quiet');
-  cdp.evaluate = () => domResult;
+  let idle = Infinity;
+  cdp.evaluate = async (_target, expression) => {
+    if (expression.includes('const idle = performance.now() - watch.at')) return idle;
+    return true;
+  };
 
   cdp.noteRequestStart('sse', 'EventSource');
   cdp.noteRequestStart('beacon', 'Ping');
@@ -21134,7 +21136,7 @@ async function testSettleSkipsLongLivedRequestsAndAdaptsTimeout() {
   assert.strictEqual(await cdp.waitForSettle(1, { quietMs: 20, since: started }), 'quiet');
   assert.ok(Date.now() - started >= 150, 'request started by the action is awaited');
 
-  domResult = new Promise(() => {});
+  idle = 0;
   assert.strictEqual(await cdp.waitForSettle(1, { timeoutMs: 100 }), 'timeout');
   assert.strictEqual(cdp.slowSettleTabId, 1);
   started = Date.now();
@@ -21147,7 +21149,7 @@ async function testSettleSkipsLongLivedRequestsAndAdaptsTimeout() {
   cdp.noteRequestDone('nav');
 
   cdp.slowSettleTabId = 1;
-  domResult = Promise.resolve('quiet');
+  idle = Infinity;
   assert.strictEqual(await cdp.waitForSettle(1, { quietMs: 20 }), 'quiet');
   assert.strictEqual(cdp.slowSettleTabId, null, 'a quiet settle clears the shortened cap');
 
@@ -21199,7 +21201,6 @@ async function testHiddenSettlePollsPageActivity() {
   const elapsed = Date.now() - started;
   assert.ok(elapsed >= 60 && elapsed < 400, `hidden settle follows page idle time without a page timer (got ${elapsed}ms)`);
   assert.match(calls.at(-1), /watch\.obs\.disconnect\(\)/, 'the page watcher is removed after settle');
-  assert.ok(!calls.includes(buildSettleScript(60, 3000)), 'hidden settle does not wait on the in-page timer script');
 
   mutating = true;
   started = Date.now();
@@ -21325,36 +21326,12 @@ async function testIgnoreErrorHelpersAndInjectedScriptScope() {
     page: buildPageScript('return document.title'),
     readValue: buildReadValueScript(1),
     scrollRef: buildScrollRefScript(3, 0, 240),
-    settle: buildSettleScript(40, 400),
   };
   for (const [name, script] of Object.entries(scripts)) {
     if (!script.includes('ignoreError(')) continue;
     assert.ok(script.includes('function ignoreError('), `${name} script calls ignoreError without defining it`);
   }
 
-  let disconnected = 0;
-  class FakeObserver {
-    observe() {}
-    disconnect() { disconnected += 1; }
-  }
-  let scrollListenersAdded = 0;
-  let scrollListenersRemoved = 0;
-  const fakeDocument = {
-    documentElement: { querySelectorAll: () => [] },
-    body: {},
-    addEventListener(type, listener, capture) {
-      if (type === 'scroll' && capture === true) scrollListenersAdded += 1;
-    },
-    removeEventListener(type, listener, capture) {
-      if (type === 'scroll' && capture === true) scrollListenersRemoved += 1;
-    },
-  };
-  const settled = new Function('document', 'window', 'MutationObserver', `return ${buildSettleScript(10, 200)}`)(
-    fakeDocument,
-    { innerHeight: 800, innerWidth: 1200 },
-    FakeObserver,
-  );
-  const outcome = await Promise.race([settled, new Promise((resolve) => setTimeout(() => resolve('hung'), 1000))]);
   {
     const runFormScript = async ({ revertOnChange = false, checkbox = false, scope = '' } = {}) => {
       let selectedIndex = 0;
@@ -21537,10 +21514,6 @@ async function testIgnoreErrorHelpersAndInjectedScriptScope() {
       if (!expected) assert.strictEqual(result.reason, 'value_rejected');
     }
   }
-  assert.strictEqual(outcome, 'quiet');
-  assert.strictEqual(disconnected, 1);
-  assert.strictEqual(scrollListenersAdded, 1);
-  assert.strictEqual(scrollListenersRemoved, 1);
   console.log('OK ignoreError helpers behave and injected scripts define ignoreError.');
 }
 

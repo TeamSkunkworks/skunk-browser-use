@@ -1,5 +1,3 @@
-import { ignoreErrorSource } from '../../shared/ignore-error.js';
-
 const SETTLE_REPEAT_LIMIT = 3;
 function settleObserverSource() {
   return `const changes = new WeakMap();
@@ -69,37 +67,6 @@ function settleObserverSource() {
         refresh: () => Boolean(root && scan(root, true)),
       };
     };`;
-}
-
-export function buildSettleScript(quietMs, timeoutMs) {
-  const quiet = Number.isFinite(Number(quietMs)) ? Math.trunc(Number(quietMs)) : 350;
-  const timeout = Number.isFinite(Number(timeoutMs)) ? Math.trunc(Number(timeoutMs)) : 2500;
-  return `new Promise((resolve) => {
-    ${ignoreErrorSource()}
-    let timer;
-    let deadline;
-    const root = document.documentElement || document.body;
-    ${settleObserverSource()}
-    const armQuiet = () => {
-      clearTimeout(timer);
-      timer = setTimeout(() => {
-        if (obs.refresh()) armQuiet();
-        else finish('quiet');
-      }, ${quiet});
-    };
-    const obs = observe(root, armQuiet);
-    const onScroll = () => armQuiet();
-    function finish(state) {
-      clearTimeout(timer);
-      clearTimeout(deadline);
-      ignoreError(() => obs.disconnect());
-      ignoreError(() => document.removeEventListener('scroll', onScroll, true));
-      resolve(state);
-    }
-    document.addEventListener('scroll', onScroll, true);
-    armQuiet();
-    deadline = setTimeout(() => finish('timeout'), ${timeout});
-  })`;
 }
 
 function settleWatchStopSource(token) {

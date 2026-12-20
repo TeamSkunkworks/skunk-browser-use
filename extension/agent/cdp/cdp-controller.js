@@ -17,7 +17,7 @@ import { buildFindScript, buildReadTextScript, buildExtractTableScript, buildFin
 import { buildWaitProbeScript, buildFrameHostShownScript, buildSiteToolScript, buildPageScript, buildClearRefsScript } from '../page-scripts/control.js';
 import { buildFileInputScript, buildDropTargetScript } from '../page-scripts/upload.js';
 import { buildSmartScrollScript, buildScrollRefScript } from '../page-scripts/scroll.js';
-import { buildSettleScript, buildSettleWatchScript, buildSettleReadScript, buildSettleStopScript } from '../page-scripts/settle.js';
+import { buildSettleWatchScript, buildSettleReadScript, buildSettleStopScript } from '../page-scripts/settle.js';
 import { dropAimSource, findRefSource, frameOffsetSource, hitTestSource, sanitizeRef } from '../page-scripts/shared.js';
 
 export { PAGE_FINGERPRINT_SCRIPT, redactFrameLabel, redactNetUrl };
@@ -48,7 +48,6 @@ export {
   buildHoverScript,
   buildSmartScrollScript,
   buildScrollRefScript,
-  buildSettleScript,
   buildSettleWatchScript,
   buildSettleReadScript,
   buildSettleStopScript,
@@ -4037,47 +4036,10 @@ export class CdpController extends CdpSessionManager {
       const started = Date.now();
       if (!this.blockingRequestCount({ since, now: started })) this.lastNetAt = started;
       const limit = this.settleLimit(tabId, timeoutMs);
-      let probeTimer;
-      const hidden = await Promise.race([
-        this.isPageHidden(target),
-        new Promise((resolve) => { probeTimer = setTimeout(resolve, limit - (Date.now() - started), false); }),
-      ]);
-      clearTimeout(probeTimer);
-      this.assertTargetActive(target);
-      const outcome = hidden || this.hasSettleChild(target)
-        ? await this.settlePolledPage(target, { since, quietMs, started, limit })
-        : await this.settleVisiblePage(target, { since, quietMs, started, limit });
+      const outcome = await this.settlePolledPage(target, { since, quietMs, started, limit });
       if (outcome !== 'dialog') this.slowSettleTabId = outcome === 'timeout' ? tabId : null;
       return outcome;
     });
-  }
-
-  hasSettleChild(target) {
-    for (const child of this.frameSessionsFor(target)?.values() || []) {
-      if (child.type === 'iframe') return true;
-    }
-    return false;
-  }
-
-  async settleVisiblePage(target, { since, quietMs, started, limit }) {
-    let dom = 'pending';
-    const domDone = this.evaluate(target, buildSettleScript(quietMs, Math.max(0, started + limit - Date.now())), { deadline: started + limit }).then(
-      (value) => { dom = value; },
-      () => { dom = 'skipped'; },
-    );
-    const pause = () => new Promise((resolve) => setTimeout(resolve, SETTLE_POLL_MS));
-    while (Date.now() - started < limit) {
-      this.assertTargetActive(target);
-      if (this.hasBlockingDialog()) return 'dialog';
-      if (this.hasSettleChild(target)) return this.settlePolledPage(target, { since, quietMs, started, limit });
-      const now = Date.now();
-      const inflight = this.blockingRequestCount({ since, now });
-      if (dom !== 'pending' && networkIsQuiet({ inflight, lastEventAt: this.lastNetAt, now, quietMs })) {
-        return dom === 'timeout' ? 'timeout' : 'quiet';
-      }
-      await (dom === 'pending' ? Promise.race([domDone, pause()]) : pause());
-    }
-    return 'timeout';
   }
 
   async settlePolledPage(target, { since, quietMs, started, limit }) {
