@@ -3391,7 +3391,9 @@ export class CdpController extends CdpSessionManager {
     remember(root);
     const remaining = ownerTargets.filter((owner) => owner.sessionId).values();
     if (!frameId) {
-      const local = await this.childFrameTree(remaining.next().value, commandOptions);
+      const { value: owner, done } = remaining.next();
+      if (done) return null;
+      const local = await this.childFrameTree(owner, commandOptions);
       frameId = local?.frame?.id;
       remember(local);
     }
@@ -3546,7 +3548,7 @@ export class CdpController extends CdpSessionManager {
         }
       } catch (err) {
         if (err?.isAborted) return { ok: false, reason: 'aborted' };
-        if (err?.isDeadlineExceeded) return { ok: false, reason: 'timeout' };
+        if (err?.isDeadlineExceeded || err?.isCommandTimeout) return { ok: false, reason: 'timeout' };
         throw err;
       } finally {
         signal?.removeEventListener('abort', onAbort);

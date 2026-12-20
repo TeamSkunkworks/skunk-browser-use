@@ -634,6 +634,21 @@ for (const [label, frames, scope, hiddenHost] of [
   });
 }
 
+for (const stalledMethod of ['Page.getFrameTree', 'DOM.getFrameOwner']) {
+  test(`ref wait returns timeout when ${stalledMethod} stalls during frame visibility check`, { timeout: 2000 }, async (t) => {
+    const refElement = { ...hostElement(), tagName: 'BUTTON' };
+    const { ctl, calls } = frameWaitHarness(t, { sameOrigin: true, refElement });
+    const sendCommand = chrome.debugger.sendCommand;
+    chrome.debugger.sendCommand = (target, method, params, callback) => {
+      if (method === stalledMethod && calls.some((call) => call.method === 'Runtime.evaluate')) return;
+      sendCommand(target, method, params, callback);
+    };
+    ctl.commandTimeoutMs = 25;
+
+    assert.deepEqual(await ctl.waitFor(1, { ref: 1, frameId: 'child', timeoutMs: 1000 }), { ok: false, reason: 'timeout' });
+  });
+}
+
 test('concurrent host lookups for one frame share a single owner query', { timeout: 2000 }, async (t) => {
   const { ctl, calls } = frameWaitHarness(t, { sameOrigin: true });
   const cache = new Map();
