@@ -150,6 +150,7 @@ const drawerMaxMinutesInput = document.getElementById('drawerMaxMinutesInput');
 const drawerMaxTokensInput = document.getElementById('drawerMaxTokensInput');
 const drawerUserInstructions = document.getElementById('drawerUserInstructions');
 const drawerUserInstructionsCount = document.getElementById('drawerUserInstructionsCount');
+const drawerUserInstructionsNotice = document.getElementById('drawerUserInstructionsNotice');
 const drawerUserInstructionsScheduled = document.getElementById('drawerUserInstructionsScheduled');
 const drawerScheduledNotificationsToggle = document.getElementById('drawerScheduledNotificationsToggle');
 const drawerInteractiveNotificationsToggle = document.getElementById('drawerInteractiveNotificationsToggle');
@@ -521,7 +522,6 @@ function newConversationId() {
 }
 let conversationId = newConversationId();
 let userInstructions = '';
-let editingUserInstructions = false;
 let applyUserInstructionsToScheduled = false;
 
 function renderUserInstructionsCount() {
@@ -534,6 +534,7 @@ function syncUserInstructionsEditor() {
   if (drawerUserInstructions && drawerUserInstructions.value !== userInstructions) {
     drawerUserInstructions.value = userInstructions;
   }
+  drawerUserInstructionsNotice?.classList.add('hidden');
   renderUserInstructionsCount();
 }
 
@@ -541,7 +542,11 @@ function applySavedUserInstructions(value) {
   const saved = typeof value === 'string' ? value : '';
   if (userInstructions !== saved) preparedStandby = false;
   userInstructions = saved;
-  if (!editingUserInstructions) syncUserInstructionsEditor();
+  if (drawerUserInstructions && document.activeElement === drawerUserInstructions) {
+    drawerUserInstructionsNotice?.classList.toggle('hidden', drawerUserInstructions.value === saved);
+  } else {
+    syncUserInstructionsEditor();
+  }
 }
 
 
@@ -4915,17 +4920,14 @@ function setupSettingsDrawerListeners() {
   }
   if (drawerUserInstructions) {
     drawerUserInstructions.addEventListener('input', async () => {
-      editingUserInstructions = true;
       userInstructions = drawerUserInstructions.value;
+      drawerUserInstructionsNotice?.classList.add('hidden');
       renderUserInstructionsCount();
       preparedStandby = false;
       await chrome.storage.local.set({ userInstructions });
       if (promptInput.value.trim().length > 0) maybePrepareSession();
     });
-    drawerUserInstructions.addEventListener('blur', () => {
-      editingUserInstructions = false;
-      syncUserInstructionsEditor();
-    });
+    drawerUserInstructions.addEventListener('blur', syncUserInstructionsEditor);
   }
   if (drawerUserInstructionsScheduled) {
     drawerUserInstructionsScheduled.onchange = async () => {
