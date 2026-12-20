@@ -545,7 +545,9 @@ const RUN_END_OUTCOMES = new Set(['done', 'incomplete', 'stopped', 'needs_confir
 
 function supportRunEndData(data) {
   if (!data || typeof data !== 'object' || Array.isArray(data)) return undefined;
+  if (data.connectionLost === true) return { connectionLost: true };
   const out = {};
+  if (Number.isSafeInteger(data.endedAt) && data.endedAt > 0 && data.endedAt <= 8.64e15) out.endedAt = data.endedAt;
   if (typeof data.outcome === 'string' && RUN_END_OUTCOMES.has(data.outcome)) out.outcome = data.outcome;
   if (Number.isInteger(data.steps) && data.steps >= 0 && data.steps <= 100000) out.steps = data.steps;
   if (out.outcome === 'error') {
@@ -1233,10 +1235,11 @@ export function devLog(titleOrContext, body = '', extraContext, env = process.en
       rawEntry.length = rawText.length;
       if (omitted) rawEntry.omitted = true;
       else rawEntry.text = text;
-    } else if (context.data == null) {
+    } else if (kind !== 'run.end' && context.data == null) {
       rawEntry.text = text;
     }
-    if (context.data !== undefined) rawEntry.data = context.data;
+    const rawData = kind === 'run.end' ? supportRunEndData(context.data) : context.data;
+    if (rawData !== undefined) rawEntry.data = rawData;
     if (kind === 'action' || kind === 'error' || kind === 'query.attempt' || kind === 'usage.late') {
       for (const key of ['model', 'effort', 'scope', 'usage', 'timings']) {
         if (context[key] !== undefined) rawEntry[key] = context[key];

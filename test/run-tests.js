@@ -23795,6 +23795,7 @@ async function testSavePdfAction() {
     await cdp.beginSession(42);
     const saved = await cdp.savePdf(42, { landscape: true, printBackground: true, filename: 'my-receipt.pdf', maxBytes: samplePdf.length });
     assert.strictEqual(saved.ok, true);
+    assert.strictEqual(saved.downloadState, 'unconfirmed');
     assert.strictEqual(saved.detail, 'unconfirmed my-receipt.pdf (2 pages) https://example.com/receipt');
     assert.deepStrictEqual(downloadClicks, ['my-receipt.pdf']);
     assert.ok(cdpCalls.some((c) => c.method === 'Page.printToPDF' && c.params.transferMode === 'ReturnAsStream'
@@ -23808,7 +23809,7 @@ async function testSavePdfAction() {
     printData = Buffer.alloc(maxBytes * 2);
     cdpCalls.length = 0;
     const oversized = await cdp.savePdf(42, { maxBytes });
-    assert.deepStrictEqual(oversized, { ok: false, reason: 'size_limit_exceeded' });
+    assert.deepStrictEqual(oversized, { ok: false, reason: 'size_limit_exceeded', downloadState: 'failed' });
     assert.deepStrictEqual(cdpCalls.map((c) => c.method), ['Page.printToPDF', 'IO.read', 'IO.read', 'IO.close']);
     assert.deepStrictEqual(cdpCalls.filter((c) => c.method === 'IO.read').map((c) => c.params), [
       { handle: 'pdf-stream', size: 64 * 1024 },
@@ -23820,12 +23821,12 @@ async function testSavePdfAction() {
       cb(undefined);
       delete globalThis.chrome.runtime.lastError;
     };
-    assert.deepStrictEqual(await cdp.savePdf(42), { ok: false, reason: 'Reading failed' });
+    assert.deepStrictEqual(await cdp.savePdf(42), { ok: false, reason: 'Reading failed', downloadState: 'failed' });
     assert.strictEqual(cdpCalls.at(-1).method, 'IO.close');
 
     const abort = new AbortController();
     onRead = () => abort.abort();
-    assert.deepStrictEqual(await cdp.savePdf(42, { signal: abort.signal }), { ok: false, reason: 'CDP command aborted' });
+    assert.deepStrictEqual(await cdp.savePdf(42, { signal: abort.signal }), { ok: false, reason: 'CDP command aborted', downloadState: 'failed' });
     assert.strictEqual(cdpCalls.at(-1).method, 'IO.close');
     assert.deepStrictEqual(downloadClicks, ['my-receipt.pdf']);
     assert.strictEqual(blobs.length, 1);
@@ -23840,8 +23841,7 @@ async function testSavePdfAction() {
     } finally {
       URL.createObjectURL = createObjectURL;
     }
-    assert.strictEqual(unsaved.ok, false);
-    assert.strictEqual(unsaved.reason, 'download_failed');
+    assert.deepStrictEqual(unsaved, { ok: false, reason: 'download_failed', downloadState: 'failed' });
     assert.strictEqual(cdp.downloads.length, downloadCount);
 
     globalThis.document.createElement = () => ({
@@ -23849,7 +23849,7 @@ async function testSavePdfAction() {
       remove() {},
     });
     const blocked = await cdp.savePdf(42, { filename: 'blocked.pdf' });
-    assert.deepStrictEqual(blocked, { ok: false, reason: 'download_failed' });
+    assert.deepStrictEqual(blocked, { ok: false, reason: 'download_failed', downloadState: 'failed' });
     assert.strictEqual(cdp.downloads.length, downloadCount);
 
     globalThis.chrome.debugger.sendCommand = (target, method, params, cb) => {
@@ -23863,6 +23863,7 @@ async function testSavePdfAction() {
     };
     const failed = await cdp.savePdf(42);
     assert.strictEqual(failed.ok, false);
+    assert.strictEqual(failed.downloadState, 'failed');
     assert.match(failed.reason, /Printing failed/);
   } finally {
     URL.createObjectURL = createObjectURL;
@@ -23875,7 +23876,7 @@ async function testSavePdfAction() {
   const mockLoopCdp = {
     async savePdf(tabId, params) {
       loopCalls.push({ tabId, params });
-      return { ok: true, detail: 'unconfirmed auto.pdf (1 page) https://example.com/' };
+      return { ok: true, downloadState: 'unconfirmed', detail: 'unconfirmed auto.pdf (1 page) https://example.com/' };
     },
   };
   const loop = new AgentLoop({ cdpController: mockLoopCdp });

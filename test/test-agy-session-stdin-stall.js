@@ -50,9 +50,13 @@ async function collectUnhandled(run) {
   return reasons;
 }
 
-const resultLine = (message) => JSON.stringify({
+const resultLine = (message, totalTokens) => JSON.stringify({
   event: 'result',
-  result: { status: 'SUCCESS', structured_output: { action: 'done', message } },
+  result: {
+    status: 'SUCCESS',
+    structured_output: { action: 'done', message },
+    usage: totalTokens === undefined ? undefined : { total_tokens: totalTokens },
+  },
 }) + '\n';
 
 test('abort while stdin is stalled rejects exchange without an unhandled rejection', { timeout: 5000 }, async () => {
@@ -148,6 +152,31 @@ test('exchange settles only after its write callback runs, even when the result 
   await exchange;
   assert.deepEqual(events, ['written', 'settled']);
 });
+
+for (const abort of [true, false]) {
+  test(`${abort ? 'abort' : 'timeout'} settles a stalled write after the result arrives`, { timeout: 5000 }, async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { session, flushes } = stalledSession({ silenceLimitMs: 100 });
+    const controller = new AbortController();
+    const exchange = session.exchange(LARGE_PARTS, controller.signal, undefined, META);
+    const failure = assert.rejects(exchange, {
+      code: abort ? 'AGY_SESSION_ABORTED' : 'AGY_SESSION_TIMEOUT',
+      usage: { totalTokens: 40 },
+    });
+    session.onData(resultLine('abandoned', 40));
+    await new Promise((resolve) => setImmediate(resolve));
+    if (abort) controller.abort();
+    else t.mock.timers.tick(100);
+    await failure;
+
+    const next = session.exchange([{ kind: 'message', text: 'next' }], undefined, undefined, META);
+    flushes[1]();
+    session.onData(resultLine('fresh', 70));
+    const { action, usage } = await next;
+    assert.equal(action.message, 'fresh');
+    assert.deepEqual(usage, { totalTokens: 30 });
+  });
+}
 
 function drainingProcess(t) {
   const proc = Object.assign(new EventEmitter(), {

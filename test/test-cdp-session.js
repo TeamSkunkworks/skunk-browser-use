@@ -528,6 +528,7 @@ test('savePdf closes a stream returned after the print command times out', async
   assert.deepEqual(await controller.savePdf(target.tabId), {
     ok: false,
     reason: 'CDP 응답 시간 초과: Page.printToPDF',
+    downloadState: 'failed',
   });
   replyToPrint({ stream: 'late-pdf-stream' });
   assert.deepEqual(calls, [
@@ -563,7 +564,7 @@ test('savePdf returns before the print response on abort and closes the late str
     assert.deepEqual(await Promise.race([
       result,
       new Promise((resolve) => setImmediate(resolve, 'still waiting for PDF')),
-    ]), { ok: false, reason: 'CDP command aborted' });
+    ]), { ok: false, reason: 'CDP command aborted', downloadState: 'failed' });
   } finally {
     replyToPrint({ stream: 'late-pdf-stream' });
     await result;
@@ -597,7 +598,7 @@ test('savePdf returns on read abort without waiting for the stream close respons
   assert.deepEqual(await Promise.race([
     controller.savePdf(target.tabId, { signal: abort.signal }),
     new Promise((resolve) => setImmediate(resolve, 'still waiting for stream close')),
-  ]), { ok: false, reason: 'CDP command aborted' });
+  ]), { ok: false, reason: 'CDP command aborted', downloadState: 'failed' });
   assert.deepEqual(closeRequests, [{ target, params: { handle: 'pdf-stream' } }]);
 });
 test('child-frame timeouts stop scheduling at the shared deadline and concurrency cap', async (t) => {
