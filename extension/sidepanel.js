@@ -453,6 +453,8 @@ const queryTabId = typeof location !== 'undefined' && location.search ? Number(n
 const boundTabId = Number.isInteger(queryTabId) && queryTabId > 0 ? queryTabId : null;
 let currentTab = null;
 let selectedTargetTabId = null;
+let tabRefreshGeneration = 0;
+let tabPickerGeneration = 0;
 let currentAgentLoop = null;
 let composerShortcut = null;
 let composerRetry = null;
@@ -1393,6 +1395,7 @@ function tabDomain(tab) {
 }
 
 function closeTabPicker() {
+  tabPickerGeneration += 1;
   tabPicker.classList.add('hidden');
   tabContextPill.setAttribute('aria-expanded', 'false');
 }
@@ -1403,6 +1406,7 @@ async function openTabPicker({ onSelect, targetTabId, returnFocus = tabContextPi
     closeTabPicker();
     return;
   }
+  const generation = ++tabPickerGeneration;
   tabPicker.classList.remove('hidden');
   tabContextPill.setAttribute('aria-expanded', 'true');
   tabPickerList.replaceChildren();
@@ -1410,7 +1414,7 @@ async function openTabPicker({ onSelect, targetTabId, returnFocus = tabContextPi
   tabPickerStatus.textContent = t('tabPicker.loading');
   try {
     const tabs = await chrome.tabs.query({ currentWindow: true });
-    if (tabPicker.classList.contains('hidden')) return;
+    if (generation !== tabPickerGeneration) return;
     for (const tab of tabs) {
       const button = document.createElement('button');
       button.type = 'button';
@@ -1431,6 +1435,7 @@ async function openTabPicker({ onSelect, targetTabId, returnFocus = tabContextPi
       copy.append(title, domain);
       button.append(favicon, copy);
       button.addEventListener('click', () => {
+        if (generation !== tabPickerGeneration) return;
         closeTabPicker();
         if (onSelect) {
           onSelect(tab);
@@ -1446,11 +1451,12 @@ async function openTabPicker({ onSelect, targetTabId, returnFocus = tabContextPi
     if (onSelect) tabPickerList.firstElementChild?.focus();
     else btnResetTargetTab.focus();
   } catch {
-    tabPickerStatus.textContent = t('tabPicker.failed');
+    if (generation === tabPickerGeneration) tabPickerStatus.textContent = t('tabPicker.failed');
   }
 }
 
 async function refreshActiveTab() {
+  const generation = ++tabRefreshGeneration;
   try {
     const running = Boolean(currentAgentLoop?.isRunning && currentAgentLoop.targetTabId);
     let active = null;
@@ -1466,6 +1472,7 @@ async function refreshActiveTab() {
         active = queried || null;
       }
     }
+    if (generation !== tabRefreshGeneration) return;
     const tabId = headerTabId({
       running,
       targetTabId: currentAgentLoop?.targetTabId,
@@ -1486,6 +1493,7 @@ async function refreshActiveTab() {
       } catch {
         tab = currentTab?.id === tabId ? currentTab : null;
       }
+      if (generation !== tabRefreshGeneration) return;
     }
     if (!tab) {
       if (!running) contextHost.textContent = t('tab.none');
@@ -1495,10 +1503,15 @@ async function refreshActiveTab() {
       currentTab = tab;
       if (promptInput.value.trim()) maybePrepareSession();
     }
-    if (!running && selectedTargetTabId) {
+    const oneShot = !running && selectedTargetTabId;
+    if (oneShot) {
       try {
-        tab = await chrome.tabs.get(selectedTargetTabId);
+        tab = await chrome.tabs.get(oneShot);
       } catch {
+        tab = null;
+      }
+      if (generation !== tabRefreshGeneration || oneShot !== selectedTargetTabId) return;
+      if (!tab) {
         contextHost.textContent = t('tab.oneShotClosed');
         tabContextPill.title = t('tab.closedTitle');
         showTabIcon(null);
@@ -1506,13 +1519,12 @@ async function refreshActiveTab() {
       }
     }
 
-    const oneShot = !running && selectedTargetTabId;
     contextHost.textContent = `${oneShot ? t('tab.oneShotPrefix') : ''}${tabDomain(tab)}`;
     const label = t(oneShot ? 'tab.oneShotLabel' : 'composer.targetTab');
     tabContextPill.title = tab.title ? `${label} · ${tab.title}` : label;
     showTabIcon(tab);
   } catch {
-    contextHost.textContent = t('tab.error');
+    if (generation === tabRefreshGeneration) contextHost.textContent = t('tab.error');
   }
 }
 
