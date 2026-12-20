@@ -1826,10 +1826,8 @@ export class CdpController extends CdpSessionManager {
   async releaseBlockedMcpClick(target, params) {
     const scopes = this.session?.mcpActivationScopes;
     if (!scopes?.length) return;
-    const armed = await Promise.all(scopes.map(({ target: { sessionId }, contextId }) => {
-      const owner = sessionId ? { tabId: target.tabId, sessionId } : { tabId: target.tabId };
-      return this.evaluate(owner, CANCEL_MCP_MOUSE_ACTIVATION, { contextId });
-    }));
+    const armed = await Promise.all(scopes.map(({ target: owner, contextId }) =>
+      this.evaluate(owner, CANCEL_MCP_MOUSE_ACTIVATION, { contextId })));
     if (!armed.every((value) => value === true)) return;
     await this.sendCommand(target, 'Input.dispatchMouseEvent', {
       ...params, type: 'mouseReleased', buttons: 0,
