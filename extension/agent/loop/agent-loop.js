@@ -108,6 +108,7 @@ const RETRY_REASON_MESSAGES = Object.freeze({
   needs_multiple: '단일 선택 상자에는 하나의 옵션만 지정할 수 있습니다 (needs_multiple). option 값을 하나로 줄여 다시 선택하세요.',
   not_editable: '대상이 편집 가능한 입력 요소가 아닙니다 (not_editable). 활성화된 입력칸이나 적절한 ref를 선택하세요.',
   not_applied: '입력이나 선택이 요소에 반영되지 않았습니다 (not_applied). 요소 상태와 값을 다시 확인해 시도하세요.',
+  input_focus_changed: '입력 직전에 포커스가 요청한 입력칸을 벗어나 입력하지 않았습니다. 화면을 다시 관찰한 뒤 입력칸을 선택하세요.',
   interaction_blocked: '모달이나 inert 영역 때문에 입력할 수 없습니다. 현재 화면을 다시 관찰하고 조작할 수 있는 대상을 선택하세요.',
   not_cleared: '입력칸의 기존 값이 비워지지 않았습니다 (not_cleared). 입력 방식이나 다른 ref를 확인하세요.',
   secret_values_registered: '등록된 비밀 값이 있어 JavaScript·콘솔·네트워크 읽기를 실행하지 않았습니다 (secret_values_registered). 브라우저 조작 액션이나 일반 읽기를 사용하세요.',

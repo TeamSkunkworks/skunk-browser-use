@@ -29,6 +29,7 @@ function makeHarness({ tagName = 'DIV', ariaReadonly = 'true', text = '요약 �
   const events = [];
   const doc = {
     activeElement: null,
+    hasFocus: () => true,
     defaultView: { getSelection: () => null, getComputedStyle: () => ({}) },
     querySelector: () => el,
     querySelectorAll: () => [],
@@ -189,3 +190,32 @@ test('type은 aria-readonly=true인 편집기에 입력 명령을 보내지 않�
   assert.deepEqual(commands, [['Input.insertText', { text: '새 내용' }]]);
   assert.equal(harness.el.textContent, '새 내용');
 });
+
+for (const focusChange of ['End', 'select', null]) {
+  test(`입력 직전 포커스 확인: ${focusChange ?? '포커스 유지'}`, async () => {
+    const { doc, el } = makeHarness({ tagName: 'INPUT', ariaReadonly: null, text: 'original' });
+    const neighbor = { value: 'untouched' };
+    el.select = () => { doc.activeElement = neighbor; };
+    const controller = new CdpController();
+    const target = { tabId: 1 };
+    controller.withSession = async (_tabId, run) => run(target);
+    controller.scopeStrict = async () => ({ ok: true, scoped: { target } });
+    controller.evaluate = async (_target, script) => runScript(doc, script);
+    controller.sendCommand = async (_target, method, params) => {
+      if (method === 'Input.dispatchKeyEvent' && params.key === 'End' && params.type === 'rawKeyDown' && focusChange === 'End') {
+        doc.activeElement = neighbor;
+      }
+      if (method === 'Input.insertText') doc.activeElement.value += params.text;
+    };
+
+    const result = await controller.type(1, { ref: 1, text: ' appended', append: focusChange !== 'select' });
+    assert.equal(neighbor.value, 'untouched');
+    if (focusChange) {
+      assert.deepEqual(result, { ok: false, reason: 'input_focus_changed' });
+      assert.equal(el.value, 'original');
+    } else {
+      assert.equal(result.ok, true, JSON.stringify(result));
+      assert.equal(el.value, 'original appended');
+    }
+  });
+}

@@ -12,7 +12,7 @@ import { MODEL_SCREEN_JPEG_QUALITY, MODEL_SCREEN_MAX_SIDE, modelScreenFrameFits 
 import { isSecretAllowedForUrl } from '../../settings/secret-values.js';
 import { buildMcpActivationGuard, CANCEL_MCP_MOUSE_ACTIVATION, STOP_MCP_ACTIVATION_GUARD } from '../page-scripts/mcp-activation.js';
 import { buildResolveAndClickScript, buildHoverScript } from '../page-scripts/click.js';
-import { buildFocusAndSelectScript, buildCommitValueScript, buildFormInputScript, buildReadValueScript, buildSettledReadValueScript, buildTypedTextCheckScript, normalizeInputTextForTag } from '../page-scripts/input.js';
+import { buildFocusAndSelectScript, buildInputFocusCheckScript, buildCommitValueScript, buildFormInputScript, buildReadValueScript, buildSettledReadValueScript, buildTypedTextCheckScript, normalizeInputTextForTag } from '../page-scripts/input.js';
 import { buildFindScript, buildReadTextScript, buildExtractTableScript, buildFindSearchScript } from '../page-scripts/read.js';
 import { buildWaitProbeScript, buildFrameHostShownScript, buildSiteToolScript, buildPageScript, buildClearRefsScript } from '../page-scripts/control.js';
 import { buildFileInputScript, buildDropTargetScript } from '../page-scripts/upload.js';
@@ -3035,14 +3035,13 @@ export class CdpController extends CdpSessionManager {
       : { ok: false, reason: 'mcp_host_not_allowed' })()`;
   }
 
-  async verifyScopedInputActive(scoped, verified) {
-    if (!verified?.url) return true;
-    const ok = await ignoreErrorAsync(() => this.evaluate(
-      scoped.target,
-      `location.href === ${JSON.stringify(verified.url)} && self.origin === location.origin && document.activeElement?.tagName !== 'IFRAME' && document.activeElement?.tagName !== 'FRAME'`,
-      { contextId: scoped.contextId },
-    ), false);
-    return ok === true;
+  async verifyScopedInputFocus(scoped, verified, ref) {
+    try {
+      return await this.evaluate(scoped.target, this.guardDocumentExpression(buildInputFocusCheckScript(ref), verified), { contextId: scoped.contextId });
+    } catch (err) {
+      if (isContextLostError(err)) return { ok: false, reason: 'context_destroyed' };
+      throw err;
+    }
   }
 
   async formInput(tabId, { ref, text, option, checked, frameId, sessionId, sourceAllowed, expectedOrigin }) {
@@ -3860,7 +3859,8 @@ export class CdpController extends CdpSessionManager {
     if (text === '' && append !== true) {
       let deleted = false;
       if (focused?.previousValue && !focused.directValue) {
-        if (!await this.verifyScopedInputActive(scoped, verified)) return { ok: false, reason: 'mcp_host_not_allowed' };
+        const ready = await this.verifyScopedInputFocus(scoped, verified, ref);
+        if (!ready.ok) return ready;
         await dispatchKeyPress((params) => this.sendCommand(scoped.target, 'Input.dispatchKeyEvent', params), 'Backspace');
         const settled = await ignoreErrorAsync(() => this.evaluate(scoped.target, buildSettledReadValueScript(ref), { contextId: scoped.contextId }), null);
         deleted = settled === '';
@@ -3884,10 +3884,13 @@ export class CdpController extends CdpSessionManager {
         if (secretMarker) this.rememberStoredSecrets(storedSecrets, secretMarker, committed?.storedSecretValues, committed?.secretIdentity || focused?.secretIdentity, scoped.secretDomains, scoped.secretEntryHost, scoped.secretEntryOrigin);
         if (!committed?.ok) return valueFailure(committed, 'not_applied');
       } else {
-        if (!await this.verifyScopedInputActive(scoped, verified)) return { ok: false, reason: 'mcp_host_not_allowed' };
         if (append === true && !focused?.richText) {
+          const ready = await this.verifyScopedInputFocus(scoped, verified, ref);
+          if (!ready.ok) return ready;
           await dispatchKeyPress((params) => this.sendCommand(scoped.target, 'Input.dispatchKeyEvent', params), 'End');
         }
+        const ready = await this.verifyScopedInputFocus(scoped, verified, ref);
+        if (!ready.ok) return ready;
         await this.sendCommand(scoped.target, 'Input.insertText', { text });
         if (secretMarker) {
           const normalizedExpectedText = normalizeInputTextForTag(focused?.tagName, expectedText);

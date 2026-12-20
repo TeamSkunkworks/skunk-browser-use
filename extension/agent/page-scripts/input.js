@@ -60,6 +60,22 @@ export function buildFocusAndSelectScript(ref, append = false, preTypeToken = ''
   })()`;
 }
 
+export function buildInputFocusCheckScript(ref) {
+  return `(() => {
+    ${findRefSource(sanitizeRef(ref))}
+    const el = findRef();
+    const changed = { ok: false, reason: 'input_focus_changed' };
+    if (!el || !el.ownerDocument.hasFocus()) return changed;
+    let node = el;
+    while (node) {
+      const root = node.getRootNode();
+      if (root.activeElement !== node) return changed;
+      node = root.host;
+    }
+    return { ok: true };
+  })()`;
+}
+
 export function normalizeInputTextForTag(tagName, text) {
   if (tagName === 'INPUT') return text.replace(/(?:\r\n|\r|\n)+$/, '').replace(/\r\n|\r|\n/g, ' ');
   if (tagName === 'TEXTAREA') return text.replace(/\r\n|\r/g, '\n');
