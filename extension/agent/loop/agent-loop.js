@@ -19,7 +19,7 @@ import { riskyHostnameOf } from '../../settings/risky-host-rules.js';
 import { normalizeUserNote } from '../../settings/user-instructions.js';
 import { SITE_NOTES_KEY, normalizeSiteNotes, siteNoteForUrl } from '../../settings/site-notes.js';
 import { mcpGoalSourceAllowed, normalizeMcpAllowedHosts } from '../../mcp/mcp-policy.js';
-import { LIMIT_OUTCOME } from '../../shared/limit-outcomes.js';
+import { isLimitOutcome, LIMIT_OUTCOME } from '../../shared/limit-outcomes.js';
 import { normalizeResultSchema, parseResultJson, validateResultAgainstSchema, validateStructuredAnswer } from '../../shared/result-schema.js';
 import { applyUnchangedStallStep, extractDoneAnswer, invalidUrlReason, MISSING_TAB, nextRepeatState, normalizeUrl, pageControlFailureReason, PAGE_UNCONTROLLABLE, PAGE_UNREADABLE, redactUrlsInText, RunStoppedError, RunTimeLimitError, urlsEqualIgnoreHash } from './agent-loop-utils.js';
 export { pageSignature, stallSignature };
@@ -42,9 +42,15 @@ function sameObservationDocument(current, previous) {
   return Boolean(current?.id && current.id === previous?.id && samePageRoute(current.url, previous.url));
 }
 
+function sameContinuationDocument(current, previous) {
+  const id = current?.loaderId || current?.id;
+  return Boolean(id && id === (previous.loaderId || previous.id) && samePageRoute(current.url, previous.url));
+}
+
 const READ_ONLY_SCOPE_ERROR = '읽기 전용 범위에서는 이 동작을 실행할 수 없습니다.';
 const READ_CHUNK_ACTIONS = new Set(['read', 'extract_table']);
 const READ_RESULT_ACTIONS = new Set([...READ_CHUNK_ACTIONS, 'get_read_result']);
+const readContinuations = new WeakMap();
 const PARTIAL_READ_NOTICE = '읽기 한도에 도달해 본문이나 표를 끝까지 읽지 못했습니다.';
 
 function requestsMoreReadChunks(action) {
@@ -210,7 +216,7 @@ function pageLogs(snapshot) {
 }
 
 function continuationGoal(goal) {
-  return `${goal}\n\n직전 실행이 한도에 도달해 중단됐습니다. 진행 내역이 있으면 Recent step results를 참고해 이어서 목표를 끝까지 완료하세요. 이전 실행에서 본 ref는 무효이니 현재 관찰의 ref만 사용하세요.`;
+  return `${goal}\n\n직전 실행이 한도에 도달해 중단됐습니다. Recent step results에서 진행 내역을 확인하세요. Retained read results에 필요한 근거가 있으면 페이지를 다시 읽기 전에 get_read_result로 가져오세요. 이전 실행에서 본 ref는 무효이니 현재 관찰의 ref만 사용하세요.`;
 }
 
 function historyRetryGoal(goal, step) {
@@ -224,6 +230,12 @@ function isTypingAction(action) {
 }
 
 export class AgentLoop {
+  #readContinuation;
+  #readContinuationIdentity;
+  #readContinuationDocument;
+  #pendingReadContinuation;
+  #hasReadEvidence = false;
+
   constructor({
     cdpController,
     onStepLog,
@@ -433,7 +445,7 @@ export class AgentLoop {
     }
     this.isStopped = true;
     this.isRunning = false;
-    this.clearRetainedReadResults();
+    if (!isLimitOutcome(outcome) || !isLimitOutcome(this.stopOutcome)) this.invalidateReadContinuation();
     this.pauseRequested = false;
     this.isPaused = false;
     if (this.safeStatus !== 'completed' && this.safeStatus !== 'error') this.safeStatus = 'stopped';
@@ -675,7 +687,7 @@ export class AgentLoop {
       status: '토큰 초과',
     });
     this.onStatusChange({ status: 'error', text: reason });
-    this.stop();
+    this.stop(reason, LIMIT_OUTCOME.BUDGET);
     return { success: false, outcome: LIMIT_OUTCOME.BUDGET, reason };
   }
 
@@ -721,6 +733,7 @@ export class AgentLoop {
     const storedSecrets = await this.withRunTimeLimit(() => globalThis.chrome?.storage?.local?.get('secretValues'));
     const nextSecretVault = createSecretVault(storedSecrets?.secretValues);
     if (JSON.stringify(this.secretVault.entries) !== JSON.stringify(nextSecretVault.entries)) {
+      this.#pendingReadContinuation = undefined;
       this.clearRetainedReadResults(true);
     }
     this.secretVault = nextSecretVault;
@@ -762,6 +775,10 @@ export class AgentLoop {
     this.abortController = new AbortController();
     this.safeStatus = 'starting';
     this.finalMetricsRef = null;
+    this.invalidateReadContinuation();
+    this.#readContinuationIdentity = undefined;
+    this.#readContinuationDocument = undefined;
+    this.#hasReadEvidence = false;
     const { isScheduled, maxSteps, maxDurationMs, onStarted } = options;
     const controller = this.abortController;
     const assertActive = () => this.assertRunTimeRemaining(controller.signal);
@@ -797,6 +814,23 @@ export class AgentLoop {
       this.finalMetricsRef = reply.metrics;
       if (!result.success) reply.outcome = result.outcome || 'error';
       finalOutcome = result.success ? 'done' : reply.outcome;
+      const location = this.#readContinuationDocument;
+      if (!this.isScheduled && !this.mcp && isLimitOutcome(finalOutcome) && this.stopOutcome === finalOutcome
+        && location?.tabId === this.targetTabId && location.document?.id && this.retainedReadResults.length) {
+        this.#readContinuation = {};
+        readContinuations.set(this.#readContinuation, {
+          identity: this.#readContinuationIdentity,
+          secrets: this.secretVault.entries,
+          location,
+          history: this.history.slice(-20).map(({ step, action, status, reason, url }) => ({
+            step, action, status, reason: clipSnippet(reason || '', 200), url,
+          })),
+          results: this.retainedReadResults,
+          chars: this.retainedReadResultChars,
+          omittedCount: this.unretainedReadResultCount,
+          nextId: this.nextReadResultId,
+        });
+      }
       if (!executionStarted) await this.tabs.discardUnstartedScheduledTab(options.targetTabId);
       return reply;
     } catch (error) {
@@ -813,11 +847,17 @@ export class AgentLoop {
           ...(finalOutcome === 'error' && this.preQueryFailure ? { preQueryFailure: this.preQueryFailure } : {}),
         });
       } catch {}
+      if (this.#hasReadEvidence && options.conversationId) {
+        options.bridgeClient?.endConversation?.(options.conversationId);
+      }
       controller.abort();
       if (this.cdpController.runAssertActive === assertActive) this.cdpController.runAssertActive = undefined;
       this.isRunning = false;
       this.runAttachments = [];
       this.clearRetainedReadResults();
+      this.#pendingReadContinuation = undefined;
+      this.#readContinuationIdentity = undefined;
+      this.#readContinuationDocument = undefined;
       this.pendingAttachments = [];
       this.attachmentConnectionGeneration = null;
     }
@@ -863,6 +903,19 @@ export class AgentLoop {
     if (userNote) this.pendingUserNote = userNote;
     this.emitMetrics();
     this.syncFinalMetrics();
+  }
+
+  takeReadContinuation() {
+    const continuation = this.#readContinuation;
+    this.#readContinuation = undefined;
+    return continuation;
+  }
+
+  invalidateReadContinuation() {
+    readContinuations.delete(this.#readContinuation);
+    this.#readContinuation = undefined;
+    this.#pendingReadContinuation = undefined;
+    this.clearRetainedReadResults();
   }
 
   clearRetainedReadResults(notice = false) {
@@ -1070,6 +1123,7 @@ export class AgentLoop {
     threadContext,
     conversationId,
     resume,
+    readContinuation,
     vision,
     screenToModel,
     scope,
@@ -1143,7 +1197,9 @@ export class AgentLoop {
     const abortController = this.abortController;
     this.stepOffset = Number.isInteger(resume?.step) ? resume.step : 0;
     this.currentStep = this.stepOffset;
-    this.history = Array.isArray(resume?.history) ? [...resume.history] : [];
+    this.history = Array.isArray(resume?.history) ? resume.history.map(({ step, action, status, reason, url, result }) => ({
+      step, action, status, reason, url, result,
+    })) : [];
     this.panelShotTimeouts = 0;
     this.panelShotPending = false;
     this.modelFrames = 0;
@@ -1164,6 +1220,17 @@ export class AgentLoop {
     this.lastResultByAction = {};
     this.clearRetainedReadResults();
     this.nextReadResultId = 1;
+    this.#readContinuationIdentity = JSON.stringify([
+      goal, this.conversationId, backend, this.scope, Boolean(allowRisky),
+      this.actionGuard.confirmRiskyActions, this.actionGuard.allowedHosts, this.actionGuard.riskyHostRules,
+    ]);
+    const continuation = readContinuations.get(readContinuation);
+    readContinuations.delete(readContinuation);
+    if (resume && !resume.historyRetry && !this.isScheduled && !this.mcp
+      && continuation?.identity === this.#readContinuationIdentity
+      && JSON.stringify(continuation.secrets) === JSON.stringify(this.secretVault.entries)) {
+      this.#pendingReadContinuation = continuation;
+    }
     this.downloads.clearDownloadSources();
     this.totalTokens = 0;
     this.lastElements = [];
@@ -1231,7 +1298,7 @@ export class AgentLoop {
             status: '스텝 초과',
           });
           this.onStatusChange({ status: 'error', text: reason });
-          this.stop();
+          this.stop(reason, LIMIT_OUTCOME.STEPS);
           return { success: false, outcome: LIMIT_OUTCOME.STEPS, reason };
         }
 
@@ -1288,6 +1355,12 @@ export class AgentLoop {
         if (protectObservation && !document) throw new Error('관찰할 문서를 확인하지 못했습니다.');
         this.setPreQueryFailure('setup');
         const observationUrl = document?.url || tabUrl;
+        const pendingContinuation = this.#pendingReadContinuation;
+        if (pendingContinuation && (pendingContinuation.location.tabId !== this.targetTabId
+          || !sameContinuationDocument(document, pendingContinuation.location.document))) {
+          this.#pendingReadContinuation = undefined;
+          this.actionGuard.riskyState.confirmedOrigins.clear();
+        }
         const documentScopeError = this.tabs.goalTabError({ id: this.targetTabId, url: observationUrl });
         if (documentScopeError) throw new Error(documentScopeError);
         this.lastObservedOrigin ??= originKeyOf(tabUrl);
@@ -1366,6 +1439,18 @@ export class AgentLoop {
         }
         this.setPreQueryFailure('setup');
 
+        this.#readContinuationDocument = { tabId: this.targetTabId, document };
+        const continuation = this.#pendingReadContinuation;
+        this.#pendingReadContinuation = undefined;
+        if (continuation && document && !this.observeFailureReason && !snapshot.observationIncomplete) {
+          this.#hasReadEvidence = true;
+          this.history = continuation.history;
+          this.retainedReadResults = continuation.results;
+          this.retainedReadResultChars = continuation.chars;
+          this.unretainedReadResultCount = continuation.omittedCount;
+          this.nextReadResultId = continuation.nextId;
+        }
+
         const rawElements = Array.isArray(snapshot?.interactiveElements) ? snapshot.interactiveElements : null;
         snapshot = this.secretVault.redact(snapshot);
         if (rawElements && Array.isArray(snapshot?.interactiveElements)) {
@@ -1434,7 +1519,7 @@ export class AgentLoop {
             status: '진전 없음',
           });
           this.onStatusChange({ status: 'error', text: reason });
-          this.stop();
+          this.stop(reason, LIMIT_OUTCOME.STALL);
           return { success: false, outcome: LIMIT_OUTCOME.STALL, reason };
         }
 
@@ -1850,7 +1935,7 @@ export class AgentLoop {
           this.replayRecordingInvalid = true;
           const batchResult = await this.runBatch(snapshot, action, modelReason, document, { skip, reportResult, connectionGeneration });
           if (batchResult?.aborted) {
-            this.stop();
+            if (!this.isStopped) this.stop();
             return batchResult.outcome
               ? { success: false, outcome: batchResult.outcome, reason: batchResult.reason }
               : { success: false, reason: batchResult.reason };
@@ -1993,7 +2078,7 @@ export class AgentLoop {
       status: '읽기 한도',
     });
     this.onStatusChange({ status: 'error', text: reason });
-    this.stop();
+    this.stop(reason, LIMIT_OUTCOME.READ_CHUNKS);
     return { aborted: true, outcome: LIMIT_OUTCOME.READ_CHUNKS, reason };
   }
 
@@ -2010,7 +2095,7 @@ export class AgentLoop {
       status: '시간 초과',
     });
     this.onStatusChange({ status: 'error', text: reason });
-    this.stop();
+    this.stop(reason, LIMIT_OUTCOME.TIME);
     return { success: false, outcome: LIMIT_OUTCOME.TIME, reason };
   }
 
@@ -2269,7 +2354,8 @@ export class AgentLoop {
   retainReadResult(snapshot, action, detail) {
     const actionType = action?.action?.toLowerCase() || '';
     if (this.isStopped || !['read', 'extract_table'].includes(actionType) || typeof detail !== 'string' || !detail) return;
-    const safeDetail = this.secretVault.redact(detail);
+    this.#hasReadEvidence = true;
+    const safeDetail = redactUrlsInText(this.secretVault.redact(detail));
     const length = safeDetail.length;
     if (this.retainedReadResults.length >= READ_RESULT_ARCHIVE_LIMITS.maxResults
       || length > READ_RESULT_ARCHIVE_LIMITS.maxResultChars

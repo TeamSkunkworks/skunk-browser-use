@@ -3041,6 +3041,61 @@ run('이어서 하기: 원문 전체와 직전 진행 내역을 새 실행에 �
   });
 });
 
+for (const change of ['없음', '권한 변경', '기록 삭제', '새 대화']) {
+  run(`이어서 하기: 읽기 근거 전달 (${change})`, () => {
+    const queries = [];
+    return openSidepanel({
+      storage: { interactiveMaxSteps: 1, confirmRiskyActions: false },
+      bridge: bridgeHandler((ws, msg) => {
+        queries.push(msg);
+        ws.send(JSON.stringify({
+          type: 'action_result',
+          id: msg.id,
+          success: true,
+          action: queries.length === 1 ? { action: 'read', reason: '본문 읽기' } : { action: 'done', message: '완료' },
+        }));
+      }),
+    }, async (page) => {
+      await waitForReady(page);
+      await submitGoal(page, GOAL);
+      await page.waitForSelector('.btn-continue-turn', { timeout: WAIT_MS });
+      await waitForThreadId(page);
+      if (change === '권한 변경') {
+        await page.evaluate(async () => {
+          for (const [oldValue, newValue] of [['browser', 'read-only'], ['read-only', 'browser']]) {
+            await chrome.storage.local.set({ execScope: newValue });
+            chrome.storage.onChanged.emit({ execScope: { oldValue, newValue } }, 'local');
+          }
+        });
+      } else if (change === '기록 삭제') {
+        await page.click('#btnOpenHistory');
+        const remove = page.locator('#historyList .history-delete');
+        await remove.waitFor();
+        page.once('dialog', (dialog) => dialog.accept());
+        await remove.click();
+        await remove.waitFor({ state: 'detached' });
+        await page.click('#btnCloseHistory');
+      }
+      if (change === '새 대화') {
+        await page.click('#btnNewChat');
+        await submitGoal(page, GOAL);
+      } else {
+        await page.click('.btn-continue-turn');
+      }
+      await waitForText(page, '.turn-answer', '완료');
+      assert.equal(queries.length, 2);
+      if (change === '없음') {
+        assert.deepStrictEqual(queries[1].readResultArchive.results.map(({ id, action }) => [id, action]), [['r1', 'read']]);
+        assert.equal(queries[1].history[0].action, 'read');
+        assert.equal(queries[1].history[0].step, 1);
+      } else {
+        assert.equal(queries[1].readResultArchive, undefined);
+        assert.deepStrictEqual(queries[1].history, []);
+      }
+    });
+  });
+}
+
 run('이어서 하기: 허용 호스트와 승인한 출처를 넘겨 재개 실행에서 다시 확인하지 않는다', () => {
   const steps = [];
   const urls = {
