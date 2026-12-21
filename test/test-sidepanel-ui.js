@@ -2148,8 +2148,44 @@ run('기록에서 대화를 지운 뒤 다음 턴을 저장하면 새 스레드�
 
     await page.click('#btnOpenHistory');
     await waitForText(page, '#historyList', '첫 번째 질문');
-    await page.click('#historyList .icon-btn');
+    const remove = page.locator('#historyList .history-delete');
+    page.once('dialog', (dialog) => dialog.dismiss());
+    const [confirmation] = await Promise.all([page.waitForEvent('dialog'), remove.press('Enter')]);
+    assert.strictEqual(confirmation.message(), '이 실행 기록과 답변을 삭제할까요? 되돌릴 수 없습니다.');
+    await remove.and(page.locator(':focus')).waitFor();
+
+    await page.locator('#historyList .history-open').press('Enter');
+    await waitForText(page, '#historyDetailView', '답변');
+    const detailRemove = page.getByRole('button', { name: '삭제', exact: true });
+    page.once('dialog', (dialog) => dialog.dismiss());
+    await detailRemove.press('Enter');
+    await detailRemove.and(page.locator(':focus')).waitFor();
+    await waitForText(page, '#historyDetailView', '답변');
+    await page.click('#btnCloseHistory');
+
+    await page.evaluate(() => {
+      const storage = chrome.storage.local;
+      const remove = storage.remove;
+      storage.remove = async () => {
+        storage.remove = remove;
+        throw new Error('storage unavailable');
+      };
+    });
+    page.once('dialog', (confirmation) => {
+      page.once('dialog', (alert) => alert.dismiss());
+      return confirmation.accept();
+    });
+    const [failure] = await Promise.all([
+      page.waitForEvent('dialog', { predicate: (dialog) => dialog.type() === 'alert' }),
+      remove.press('Enter'),
+    ]);
+    await remove.and(page.locator(':focus')).waitFor();
+    assert.strictEqual(failure.message(), '기록을 삭제하지 못했습니다. 다시 시도해 주세요.');
+
+    page.once('dialog', (dialog) => dialog.accept());
+    await remove.press('Enter');
     await waitForText(page, '#historyList', '저장된 기록이 없습니다.');
+    await page.locator('#historySearch:focus').waitFor();
     await page.click('#btnCloseHistory');
 
     await submitGoal(page, '두 번째 질문');
@@ -2231,7 +2267,8 @@ run('실행 중인 대화를 기록에서 지워도 끝난 턴은 새 스레드�
 
     await page.click('#btnOpenHistory');
     await waitForText(page, '#historyList', '첫 번째 질문');
-    await page.click('#historyList .icon-btn');
+    page.once('dialog', (dialog) => dialog.accept());
+    await page.click('#historyList .history-delete');
     await waitForText(page, '#historyList', '저장된 기록이 없습니다.');
     await page.click('#btnCloseHistory');
 
