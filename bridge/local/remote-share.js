@@ -163,8 +163,14 @@ function parseDriveTypes(text) {
   return types;
 }
 
+export function windowsPowerShellPath() {
+  const systemRoot = process.env.SystemRoot || process.env.windir || 'C:\\Windows';
+  const root = /^[a-z]:[\\/]/i.test(systemRoot) ? systemRoot : 'C:\\Windows';
+  return path.win32.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+}
+
 async function queryDriveTypes() {
-  const { stdout } = await execFileAsync('powershell.exe', [
+  const { stdout } = await execFileAsync(windowsPowerShellPath(), [
     '-NoProfile',
     '-NonInteractive',
     '-ExecutionPolicy',

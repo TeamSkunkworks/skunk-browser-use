@@ -1170,7 +1170,7 @@ function mcpUrlPattern(allowedHosts, includeHosts) {
 
 function restrictMcpProperties(properties, allowedHosts) {
   const allowed = { ...properties };
-  for (const name of ['code', 'path', 'files', 'source', 'all', 'tool', 'args', 'landscape', 'printBackground', 'filename', 'maxBytes', 'go']) {
+  for (const name of ['code', 'path', 'files', 'source', 'all', 'tool', 'args', 'landscape', 'printBackground', 'filename', 'maxBytes', 'go', ...Object.keys(LOCAL_PROPERTIES)]) {
     delete allowed[name];
   }
   allowed.action = { ...allowed.action, enum: allowed.action.enum.filter((type) => !mcpGoalActionTypeError(type, allowedHosts)) };
@@ -1525,7 +1525,8 @@ function requireLocalFields(action, actionName) {
 }
 
 const isPresent = (value) => !actionFieldIsEmpty(value);
-const hasAny = (action, fields) => fields.some((field) => isPresent(action[field]));
+const isNonEmptyString = (value) => typeof value === 'string' && value.trim() !== '';
+const isStringArray = (value) => Array.isArray(value) && value.every((item) => typeof item === 'string');
 const hasTarget = (action) => isPresent(action.ref) || (isPresent(action.x) && isPresent(action.y));
 const hasDestination = (action) => isPresent(action.toRef) || (isPresent(action.toX) && isPresent(action.toY));
 
@@ -1538,15 +1539,15 @@ const REQUIRED_ARG_RULES = {
   drag: { ok: (a) => hasTarget(a) && hasDestination(a), need: 'a source ("ref" or "x" and "y") and a destination ("toRef" or "toX" and "toY")' },
   type: { ok: (a) => isPresent(a.ref) && typeof a.text === 'string', need: 'a "ref" and a "text" string (use "" to clear)' },
   form_input: { ok: (a) => isPresent(a.ref) && (a.option == null || typeof a.option === 'string' || (Array.isArray(a.option) && a.option.every((item) => typeof item === 'string'))) && (typeof a.text === 'string' || typeof a.option === 'string' || Array.isArray(a.option) || typeof a.checked === 'boolean'), need: 'a "ref" and one of "text", "option" (string or string array) or "checked"' },
-  upload: { ok: (a) => isPresent(a.ref) && (hasAny(a, ['path', 'text']) || (Array.isArray(a.files) && a.files.length > 0)), need: 'a "ref" and a "path" or "files"' },
-  navigate: { ok: (a) => isPresent(a.url), need: 'a "url"' },
-  new_tab: { ok: (a) => isPresent(a.url), need: 'a "url"' },
+  upload: { ok: (a) => isPresent(a.ref) && (isNonEmptyString(a.path || a.text) || (Array.isArray(a.files) && a.files.length > 0)), need: 'a "ref" and a "path" string or "files" string array' },
+  navigate: { ok: (a) => isNonEmptyString(a.url), need: 'a "url" string' },
+  new_tab: { ok: (a) => isNonEmptyString(a.url), need: 'a "url" string' },
   switch_tab: { ok: (a) => isPresent(a.tabId), need: 'a "tabId"' },
-  find: { ok: (a) => hasAny(a, ['query', 'text']), need: 'a "query"' },
-  javascript: { ok: (a) => hasAny(a, ['code', 'script', 'text']), need: 'a "code"' },
-  wait: { ok: (a) => hasAny(a, ['ref', 'text', 'url', 'timeoutMs']), need: 'a "ref", "text", "url" or "timeoutMs"' },
-  call_tool: { ok: (a) => hasAny(a, ['tool', 'text']), need: 'a "tool"' },
-  press_key: { ok: (a) => hasKeyArg(a.key), need: 'a "key"' },
+  find: { ok: (a) => isNonEmptyString(a.query || a.text), need: 'a "query" string' },
+  javascript: { ok: (a) => isNonEmptyString(a.code || a.script || a.text), need: 'a "code" string' },
+  wait: { ok: (a) => isPresent(a.ref) || isPresent(a.text) || isNonEmptyString(a.url) || isPresent(a.timeoutMs), need: 'a "ref", "text", "url" or "timeoutMs"' },
+  call_tool: { ok: (a) => isNonEmptyString(a.tool || a.text), need: 'a "tool" string' },
+  press_key: { ok: (a) => typeof a.key === 'string' && hasKeyArg(a.key), need: 'a "key" string' },
   history: { ok: (a) => isPresent(a.go), need: 'a "go" of "back", "forward" or "reload"' },
   dialog: { ok: (a) => typeof a.accept === 'boolean', need: 'a boolean "accept"' },
   get_read_result: { ok: (a) => typeof a.id === 'string' && a.id.trim() !== '', need: 'an "id" string' },
@@ -1565,13 +1566,19 @@ const oneOfArg = (values) => ({
   need: `one of ${values.map((item) => `"${item}"`).join(', ')}`,
 });
 
+const stringArg = { ok: (value) => typeof value === 'string', need: 'a string' };
+
 const TYPED_ARG_RULES = {
   type: { press_enter: { ok: (value) => typeof value === 'boolean', need: 'a boolean' } },
+  upload: { path: stringArg, text: stringArg, files: { ok: isStringArray, need: 'a string array' } },
+  find: { query: stringArg },
+  javascript: { code: stringArg },
+  call_tool: { tool: stringArg },
   scroll: {
     amount: { ok: isNonNegativeIntegerArg, integer: true, need: 'a non-negative integer' },
     direction: oneOfArg(['down', 'up', 'left', 'right']),
   },
-  wait: { state: oneOfArg(['visible', 'hidden']) },
+  wait: { state: oneOfArg(['visible', 'hidden']), url: stringArg },
   history: { go: oneOfArg(['back', 'forward', 'reload']) },
   extract_table: {
     format: {

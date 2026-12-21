@@ -1,5 +1,5 @@
 import os from 'node:os';
-import { closeAgyStatusChecks, getAgyStatus, invalidateAgyStatusCache, STATUS_CACHE_TTL_MS } from './agy-client.js';
+import { closeAgyStatusChecks, getAgyStatus, invalidateAgyStatusCache, STATUS_CACHE_TTL_MS, STATUS_STALE_MAX_MS } from './agy-client.js';
 import { AgentSession, AgySession, AgySessionError } from './agy-session.js';
 import { createAgentProcessScope, findAgentCli, PAUSE_ABORT_REASON } from './agent-process.js';
 import { cleanupError } from './cli-process-group.js';
@@ -33,40 +33,58 @@ export async function getAgentStatus(backend, { force = false } = {}) {
     throw Object.assign(new Error('Bridge is shutting down.'), { code: 'bridgeShuttingDown' });
   }
   if (backend === 'agy') return { ...(await getAgyStatus({ force })), backend, supportsImages: true };
-  const cached = statusCache.get(backend);
-  if (cached?.refresh) return cached.refresh;
-  if (cached?.pending) {
-    if (!force) return cached.promise;
+  let cached = statusCache.get(backend);
+  if (!cached) statusCache.set(backend, cached = {});
+  if (!force && cached.value) {
+    const age = Date.now() - cached.at;
+    if (age < STATUS_CACHE_TTL_MS) return cached.value;
+    if (cached.value.loggedIn && age < STATUS_STALE_MAX_MS) {
+      refreshExternalStatus(backend, cached, false).catch(() => {});
+      return cached.value;
+    }
+  }
+  return refreshExternalStatus(backend, cached, force);
+}
+
+async function refreshExternalStatus(backend, cached, force) {
+  if (cached.refresh) return cached.refresh;
+  const previous = cached.pending;
+  if (previous) {
+    if (!force) return previous;
     const refresh = () => {
-      if (statusCache.get(backend) !== cached) return cached.promise;
+      if (statusCache.get(backend) !== cached) return previous;
       cached.refresh = undefined;
       return getAgentStatus(backend, { force: true });
     };
-    cached.refresh = cached.promise.then(refresh, refresh);
+    cached.refresh = previous.then(refresh, refresh);
     return cached.refresh;
   }
-  if (!force && cached && Date.now() < cached.expiresAt) return cached.promise;
   const adapter = externalBackends[backend];
   const cli = findAgentCli(backend);
   const scope = createAgentProcessScope(cli, os.tmpdir(), backend);
-  const entry = { pending: true };
-  let cleanupError = null;
-  entry.promise = (async () => {
+  let statusCleanupError = null;
+  const pending = (async () => {
     const base = { backend, supportsImages: adapter.supportsImages, availableModels: [], cliPath: cli?.path };
     try {
       return { ...base, ...(await adapter.checkStatus({ cli, signal: scope.signal, run: scope.run, force })) };
     } catch (err) {
-      if (err?.code === 'cliCleanupFailed' || statusShuttingDown) cleanupError = err;
+      if (err?.code === 'cliCleanupFailed' || statusShuttingDown) statusCleanupError = err;
       return { ...base, installed: true, loggedIn: false, reason: err.code === 'timeout' ? 'timeout' : 'exited', error: err.message };
     }
-  })().finally(() => {
-    entry.pending = false;
-    entry.expiresAt = Date.now() + STATUS_CACHE_TTL_MS;
+  })().then((value) => {
+    if (!statusShuttingDown && !cached.refresh) {
+      cached.value = value;
+      cached.at = Date.now();
+    }
+    return value;
+  }).finally(() => {
+    cached.pending = undefined;
   });
+  cached.pending = pending;
   const check = {
     scope,
-    done: entry.promise.then(() => {
-      if (cleanupError) throw cleanupError;
+    done: pending.then(() => {
+      if (statusCleanupError) throw statusCleanupError;
     }),
   };
   activeStatusChecks.add(check);
@@ -78,8 +96,7 @@ export async function getAgentStatus(backend, { force = false } = {}) {
       },
       () => {},
     );
-  statusCache.set(backend, entry);
-  return entry.promise;
+  return pending;
 }
 
 export function isAgentStatusShuttingDown() {
@@ -218,12 +235,7 @@ export class CliSession extends AgentSession {
       }
       this.dead = (!paused && !waitingForExit) || startupFailed;
       let error;
-      if (signal?.aborted) {
-        this.abortedTurnWritten = true;
-        error = signal.reason === PAUSE_ABORT_REASON
-          ? new AgySessionError('Operation paused by user', 'PAUSED')
-          : new AgySessionError('Operation aborted by user', 'ABORTED');
-      }
+      if (signal?.aborted) error = this.userAbortError(signal);
       else if (controller.signal.aborted) error = controller.signal.reason;
       else if (err.code === 'sessionEnded') error = new AgySessionError(err.message);
       else if (err.code === 'notLoggedIn') error = new AgySessionError(err.message, 'AGENT_NOT_LOGGED_IN');

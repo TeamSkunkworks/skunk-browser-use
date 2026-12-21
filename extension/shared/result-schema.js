@@ -6,7 +6,7 @@ const ERROR_KEY_MAX = 64;
 const ERROR_TEXT_MAX = 240;
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
-const FENCED_JSON_RE = /^```json[ \t]*\r?\n([\s\S]*?)\r?\n```$/;
+const FENCED_JSON_RE = /^```json[ \t]*\r?\n([\s\S]*?)\r?\n```$/i;
 
 function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -122,9 +122,6 @@ export function parseResultJson(text) {
     const fenced = FENCED_JSON_RE.exec(trimmed);
     if (!fenced) {
       return { ok: false, error: '응답은 순수 JSON 객체이거나 단일 ```json 코드 블록이어야 합니다.' };
-    }
-    if (/(?:^|\r?\n)```/m.test(fenced[1])) {
-      return { ok: false, error: '응답에는 단일 ```json 코드 블록만 포함되어야 합니다.' };
     }
     jsonText = fenced[1].trim();
   }

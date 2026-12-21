@@ -5,6 +5,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 import { AgySession } from '../bridge/backends/agy-session.js';
+import { PAUSE_ABORT_REASON } from '../bridge/backends/agent-process.js';
 
 process.env.AGY_BRIDGE_TOKEN ||= `agy-test-token-${process.pid}`;
 const { askSession, closeSession, resetSessionFactory, setSessionFactory } = await import('../bridge/server.js');
@@ -66,7 +67,7 @@ test('abort while stdin is stalled rejects exchange without an unhandled rejecti
   const unhandled = await collectUnhandled(async () => {
     const exchange = session.exchange(LARGE_PARTS, controller.signal, () => { written = true; }, META);
     controller.abort();
-    await assert.rejects(exchange, { code: 'AGY_SESSION_ABORTED' });
+    await assert.rejects(exchange, { code: 'ABORTED' });
   });
   assert.deepEqual(unhandled, []);
   assert.equal(writes.length, 1);
@@ -88,7 +89,7 @@ test('stale result from an aborted stalled turn is discarded and the next turn g
   const controller = new AbortController();
   const aborted = session.exchange(LARGE_PARTS, controller.signal, undefined, META);
   controller.abort();
-  await assert.rejects(aborted, { code: 'AGY_SESSION_ABORTED' });
+  await assert.rejects(aborted, { code: 'ABORTED' });
   await releaseStdin(flushes);
 
   const next = session.exchange([{ kind: 'message', text: 'next' }], undefined, undefined, META);
@@ -99,13 +100,13 @@ test('stale result from an aborted stalled turn is discarded and the next turn g
   assert.equal(action.message, 'fresh');
 });
 
-test('a turn aborted during a stalled write makes the next turn resend the full observation', { timeout: 5000 }, async () => {
+test('a pause during a stalled write makes the next turn resend the full observation', { timeout: 5000 }, async () => {
   const { session, writes, flushes } = stalledSession();
   const controller = new AbortController();
   const page = { url: 'https://example.com', title: 'Ex', snapshotText: 'body text', interactiveElements: [{ ref: 1, role: 'button', name: '필터' }], step: 1 };
-  const aborted = session.turn(page, controller.signal, META);
-  controller.abort();
-  await assert.rejects(aborted, { code: 'AGY_SESSION_ABORTED' });
+  const paused = session.turn(page, controller.signal, META);
+  controller.abort(PAUSE_ABORT_REASON);
+  await assert.rejects(paused, { code: 'PAUSED' });
   await releaseStdin(flushes);
 
   const next = session.turn(page, undefined, META);
@@ -125,7 +126,7 @@ test('a stalled write from an aborted turn does not clear the goal of a run star
   const page = { url: 'https://example.com', title: 'Ex', snapshotText: 'body text', interactiveElements: [], step: 1 };
   const aborted = session.turn(page, controller.signal, META);
   controller.abort();
-  await assert.rejects(aborted, { code: 'AGY_SESSION_ABORTED' });
+  await assert.rejects(aborted, { code: 'ABORTED' });
   session.beginRun({ runId: 'run-2', goal: 'second goal' });
   await releaseStdin(flushes);
 
@@ -160,7 +161,7 @@ for (const abort of [true, false]) {
     const controller = new AbortController();
     const exchange = session.exchange(LARGE_PARTS, controller.signal, undefined, META);
     const failure = assert.rejects(exchange, {
-      code: abort ? 'AGY_SESSION_ABORTED' : 'AGY_SESSION_TIMEOUT',
+      code: abort ? 'ABORTED' : 'AGY_SESSION_TIMEOUT',
       usage: { totalTokens: 40 },
     });
     session.onData(resultLine('abandoned', 40));
@@ -178,8 +179,12 @@ for (const abort of [true, false]) {
   });
 }
 
-for (const confirmed of [true, false]) {
-  test(`Windows session shutdown ${confirmed ? 'waits past 3s for child confirmation' : 'rejects when a child is still running'}`, async (t) => {
+for (const { confirmed, naturalExit, label } of [
+  { confirmed: true, label: 'waits past 3s for child confirmation' },
+  { confirmed: false, label: 'rejects when a child is still running' },
+  { confirmed: true, naturalExit: true, label: 'reaps children as soon as the CLI closes' },
+]) {
+  test(`Windows session ${label}`, { timeout: 5000 }, async (t) => {
     const platform = Object.getOwnPropertyDescriptor(process, 'platform');
     Object.defineProperty(process, 'platform', { value: 'win32' });
     t.after(() => Object.defineProperty(process, 'platform', platform));
@@ -203,8 +208,9 @@ for (const confirmed of [true, false]) {
       kill() {},
     });
     t.after(() => worker.emit('close', 0, null));
+    let childCreatedAt;
     worker.stdin.once('data', () => {
-      worker.stdout.write(`${childPid}\t${rootPid}\tagy-child.exe\t${new Date().toISOString()}\n__AGY_WIN32_PROCESS_END__\n`);
+      worker.stdout.write(`${childPid}\t${rootPid}\tagy-child.exe\t${childCreatedAt}\n__AGY_WIN32_PROCESS_END__\n`);
     });
 
     let childAlive = true;
@@ -233,7 +239,10 @@ for (const confirmed of [true, false]) {
         }
         return taskkill;
       }
-      return args.includes('-NonInteractive') ? worker : root;
+      if (args.includes('-NonInteractive')) return worker;
+      childCreatedAt = new Date().toISOString();
+      t.mock.timers.tick(1500);
+      return root;
     });
     syncBuiltinESMExports();
     t.after(() => {
@@ -243,6 +252,12 @@ for (const confirmed of [true, false]) {
 
     const session = new AgySession({ agyPath: 'agy' });
     await session.start();
+    if (naturalExit) {
+      root.exitCode = 0;
+      root.emit('exit', 0, null);
+      root.emit('close', 0, null);
+      await childStopStarted.promise;
+    }
     const closing = session.close();
     const outcome = closing.then(() => 'closed', (err) => err.code);
     const started = await Promise.race([childStopStarted.promise.then(() => true), outcome]);
@@ -259,12 +274,14 @@ for (const confirmed of [true, false]) {
       t.mock.timers.tick(1000);
     }
     assert.equal(await outcome, confirmed ? 'closed' : 'cliCleanupFailed');
-    assert.equal(root.stdout.destroyed, true);
+    if (!naturalExit) assert.equal(root.stdout.destroyed, true);
+    assert.equal(spawn.mock.calls.filter(({ arguments: [, args] }) => Number(args[1]) === childPid).length, 1);
   });
 }
 
-function drainingProcess(t) {
+function drainingProcess(t, pid) {
   const proc = Object.assign(new EventEmitter(), {
+    pid,
     stdout: new PassThrough(),
     stderr: new PassThrough(),
     stdin: new EventEmitter(),
@@ -301,6 +318,33 @@ function drainingProcess(t) {
     },
   };
 }
+
+test('Agy signals its surviving process group immediately when the CLI closes', { skip: process.platform === 'win32' }, async (t) => {
+  const pid = 4242;
+  const child = drainingProcess(t, pid);
+  const signals = [];
+  let groupAlive = true;
+  t.mock.method(process, 'kill', (target, signal) => {
+    assert.equal(target, -pid);
+    if (!groupAlive) throw Object.assign(new Error('process not found'), { code: 'ESRCH' });
+    if (signal !== 0) {
+      signals.push(signal);
+      groupAlive = false;
+    }
+    return true;
+  });
+
+  const session = new AgySession({ agyPath: 'agy' });
+  await session.start();
+  try {
+    child.exit(0);
+    child.close();
+    assert.deepEqual(signals, ['SIGTERM']);
+  } finally {
+    await session.close();
+  }
+  assert.deepEqual(signals, ['SIGTERM']);
+});
 
 test('bridge uses the result after agy exits without resending the prompt', { timeout: 5000 }, async (t) => {
   const child = drainingProcess(t);
@@ -396,7 +440,7 @@ for (const abort of [true, false]) {
     t.after(() => session.close());
     const controller = new AbortController();
     const exchange = session.exchange(LARGE_PARTS, controller.signal, undefined, META);
-    const failure = assert.rejects(exchange, { code: abort ? 'AGY_SESSION_ABORTED' : 'AGY_SESSION_TIMEOUT' });
+    const failure = assert.rejects(exchange, { code: abort ? 'ABORTED' : 'AGY_SESSION_TIMEOUT' });
     (await child.written)();
     child.exit();
     t.mock.timers.tick(50);

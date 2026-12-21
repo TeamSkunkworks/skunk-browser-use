@@ -76,12 +76,13 @@ test('failed to start conversation throws AgySessionError immediately without st
   assert.equal(sent[0].some((part) => part.kind === 'retry'), false);
 });
 
-test('upstream 503 error resends full observation instead of stdin.retry and logs model_error', async () => {
+test('upstream 503 with a whitespace-only response resends full observation and logs model_error', async () => {
   await withDevLog(async (readEntries) => {
     const { session, sent } = createFakeSession([
       {
         result: {
           status: 'ERROR',
+          response: ' \t\r\n ',
           error: 'Our servers are experiencing high traffic right now. (UNAVAILABLE (code 503): No capacity available)',
         },
       },
@@ -110,6 +111,23 @@ test('upstream 503 error resends full observation instead of stdin.retry and log
     assert.equal(failedAttempt.data.success, false);
     assert.equal(failedAttempt.data.errorType, 'model_error');
   });
+});
+
+test('Agy model timing stays nonnegative for successful and failed turns if the clock moves back', async (t) => {
+  let now = 100;
+  t.mock.method(Date, 'now', () => now);
+  const { session } = createFakeSession([
+    { event: 'result', result: { status: 'SUCCESS', response: '{"action":"done","message":"OK"}' } },
+    { event: 'result', result: { status: 'ERROR', error: 'failed to start conversation' } },
+  ]);
+  const sendTurn = session.sendTurn;
+  session.sendTurn = (...args) => {
+    now -= 10;
+    return sendTurn(...args);
+  };
+
+  assert.equal((await session.ask(BASE_PARAMS)).timings.modelMs, 0);
+  await assert.rejects(session.ask(BASE_PARAMS), { code: 'AGY_SESSION_ENDED', modelMs: 0 });
 });
 
 test('upstream 503 retry disables resultSchema reuse and compactText on resent observation', async () => {

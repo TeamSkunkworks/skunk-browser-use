@@ -84,10 +84,21 @@ function advanceTomlState(line, state) {
 }
 
 
+function envValue(env, name) {
+  if (process.platform !== 'win32' || Object.hasOwn(env, name)) return env[name];
+  for (const key in env) {
+    if (key.toUpperCase() === name) return env[key];
+  }
+}
+
 function resolveAuthStore(cli) {
   const env = cli.env ?? {};
-  const configuredHome = typeof env.CODEX_HOME === 'string' ? env.CODEX_HOME.trim() : '';
-  const userHome = env.HOME || env.USERPROFILE || (env === process.env ? os.homedir() : '');
+  const codexHomeOverride = envValue(env, 'CODEX_HOME');
+  const configuredHome = typeof codexHomeOverride === 'string' ? codexHomeOverride.trim() : '';
+  const home = envValue(env, 'HOME');
+  const profile = envValue(env, 'USERPROFILE');
+  const userHome = (process.platform === 'win32' ? profile || home : home || profile)
+    || (env === process.env ? os.homedir() : '');
   const codexHome = configuredHome || (userHome && path.join(userHome, '.codex'));
   if (!codexHome) return 'file';
   let config;
@@ -270,7 +281,7 @@ async function checkStatus({ cli, signal, run, force = false, timeoutMs = STATUS
     return { installed: false, loggedIn: false, reason: 'notInstalled', error: 'Install Codex CLI or set CODEX_PATH.' };
   }
   if (force) rejectedApiKeys.delete(cli.path);
-  const apiKey = cli.env?.CODEX_API_KEY?.trim();
+  const apiKey = envValue(cli.env ?? {}, 'CODEX_API_KEY')?.trim();
   const rejectedKeyHash = rejectedApiKeys.get(cli.path);
   if (apiKey && rejectedKeyHash && hashApiKey(apiKey) === rejectedKeyHash) {
     return { installed: true, loggedIn: false, reason: 'notLoggedIn', error: 'Codex rejected CODEX_API_KEY. Replace or unset it.' };
@@ -357,7 +368,7 @@ function turnUsage(snapshot, previous) {
 function createTransport({ cli, cwd, model, effort, scope, mcpAllowedHosts }) {
   const authStore = resolveAuthStore(cli);
   const processScope = createAgentProcessScope(cli, cwd, 'codex');
-  const apiKey = cli.env?.CODEX_API_KEY?.trim();
+  const apiKey = envValue(cli.env ?? {}, 'CODEX_API_KEY')?.trim();
   const apiKeyHash = apiKey && hashApiKey(apiKey);
   const baseArgs = [
     'exec', '--json', '--skip-git-repo-check', '--ignore-user-config', '--ignore-rules', '--sandbox', 'read-only', ...isolationArgs(authStore),

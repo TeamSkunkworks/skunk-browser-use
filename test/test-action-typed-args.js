@@ -22,6 +22,36 @@ test('press_key preserves literal and modified space through action parsing', ()
   }
 });
 
+test('browser actions reject non-string arguments before dispatch', () => {
+  for (const [base, field, invalid] of [
+    [{ action: 'navigate' }, 'url', ['https://example.com']],
+    [{ action: 'new_tab' }, 'url', 1],
+    [{ action: 'wait', timeoutMs: 500 }, 'url', { hostname: 'example.com' }],
+    [{ action: 'press_key' }, 'key', 42],
+    [{ action: 'find' }, 'query', ['search']],
+    [{ action: 'javascript' }, 'code', { text: 'document.title' }],
+    [{ action: 'call_tool' }, 'tool', true],
+    [{ action: 'upload', ref: 3 }, 'files', ['valid.txt', 2]],
+    [{ action: 'upload', ref: 3, path: 'valid.txt' }, 'files', 'invalid.txt'],
+  ]) {
+    const action = { ...base, [field]: invalid };
+    assert.throws(() => extractAndValidateAction(action), new RegExp(`"${field}"`));
+    if (base.action !== 'call_tool') {
+      const { action: name, ...args } = action;
+      assert.throws(() => extractAndValidateAction({ action: name, args }), new RegExp(`"${field}"`));
+    }
+  }
+  assert.throws(() => extractAndValidateAction({ action: 'batch', actions: [
+    { action: 'click', ref: 1 },
+    { action: 'upload', ref: 2, files: [{}] },
+  ] }), /"files"/);
+
+  assert.equal(extractAndValidateAction({ action: 'find', text: 'search' }).text, 'search');
+  assert.equal(extractAndValidateAction({ action: 'javascript', script: 'document.title' }).script, 'document.title');
+  assert.equal(extractAndValidateAction({ action: 'call_tool', text: 'lookup' }).text, 'lookup');
+  assert.deepEqual(extractAndValidateAction({ action: 'upload', ref: 3, files: ['one.txt', 'two.txt'] }).files, ['one.txt', 'two.txt']);
+});
+
 test('press_enter accepts only boolean values in every action input format', () => {
   for (const pressEnter of ['false', 'true', 0, 1, [], {}, '   ', '\t', '']) {
     const type = { action: 'type', ref: 1, text: 'hi', press_enter: pressEnter, reason: 'type' };

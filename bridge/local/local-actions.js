@@ -9,7 +9,7 @@ import { getSharedTokenFile } from '../core/auth.js';
 import { killProcessTree, killWindowsProcessDescendants, waitForProcessGone } from '../backends/agy-client.js';
 import { clampInt, clipText } from '../../extension/agent/page-tools.js';
 import { localActionsFor, normalizeExecScope } from '../../extension/shared/exec-scope.js';
-import { assertLocalLookupPath, createDriveTypeLookup, createPosixMountLookup, driveLetterAccess, linkPointsToRemoteShare, posixPathAccess } from './remote-share.js';
+import { assertLocalLookupPath, createDriveTypeLookup, createPosixMountLookup, driveLetterAccess, linkPointsToRemoteShare, posixPathAccess, windowsPowerShellPath } from './remote-share.js';
 
 const SECRET_TOKEN_FILE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'secret.token');
 const SECRET_FILE_ERROR = 'path is a protected bridge file';
@@ -679,9 +679,20 @@ function windowsShellScript(command) {
 async function shellInvocation(command) {
   if (process.platform === 'win32') {
     const scriptPath = path.join(os.tmpdir(), `local-shell-${crypto.randomUUID()}.ps1`);
-    await fs.promises.writeFile(scriptPath, `\ufeff${windowsShellScript(command)}`, 'utf8');
+    const cleanup = () => fs.promises.unlink(scriptPath).catch(() => {});
+    const script = await fs.promises.open(scriptPath, 'wx', 0o600);
+    try {
+      try {
+        await script.writeFile(`\ufeff${windowsShellScript(command)}`, 'utf8');
+      } finally {
+        await script.close();
+      }
+    } catch (err) {
+      await cleanup();
+      throw err;
+    }
     return {
-      file: 'powershell.exe',
+      file: windowsPowerShellPath(),
       args: [
         '-NoProfile',
         '-NonInteractive',
@@ -697,7 +708,7 @@ async function shellInvocation(command) {
           'exit 0',
         ].join('\n'),
       ],
-      cleanup: () => fs.promises.unlink(scriptPath).catch(() => {}),
+      cleanup,
     };
   }
   return { file: '/bin/sh', args: ['-c', command], cleanup: () => Promise.resolve() };

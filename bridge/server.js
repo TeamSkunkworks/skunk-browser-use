@@ -238,6 +238,8 @@ function listeningPort() {
   return addr && typeof addr === 'object' ? addr.port : PORT;
 }
 const MCP_BODY_LIMIT = 65536;
+const MCP_BODY_TIMEOUT_MS = 10_000;
+const HTTP_SHUTDOWN_GRACE_MS = 1_000;
 let shuttingDown = false;
 let shutdownFailed = false;
 
@@ -261,32 +263,32 @@ function readHttpBody(req, limit) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
-    let settled = false;
+    const finish = (error) => {
+      clearTimeout(timer);
+      req.off('data', onData);
+      req.off('end', onEnd);
+      req.off('error', finish);
+      req.off('close', onClose);
+      if (error) reject(error);
+      else resolve(Buffer.concat(chunks, size));
+    };
     const onData = (chunk) => {
-      if (settled) return;
       size += chunk.length;
       if (size > limit) {
-        settled = true;
-        req.off('data', onData);
-        req.resume();
-        reject(Object.assign(new Error('body too large'), { status: 413 }));
+        finish(Object.assign(new Error('body too large'), { status: 413 }));
         return;
       }
       chunks.push(chunk);
     };
+    const onEnd = () => finish();
+    const onClose = () => finish(new Error('request closed before the body was received'));
+    const timer = setTimeout(() => {
+      finish(Object.assign(new Error('request body timeout'), { status: 408 }));
+    }, MCP_BODY_TIMEOUT_MS).unref();
     req.on('data', onData);
-    req.on('end', () => {
-      if (!settled) {
-        settled = true;
-        resolve(Buffer.concat(chunks));
-      }
-    });
-    req.on('error', (err) => {
-      if (!settled) {
-        settled = true;
-        reject(err);
-      }
-    });
+    req.once('end', onEnd);
+    req.once('error', finish);
+    req.once('close', onClose);
   });
 }
 
@@ -335,15 +337,16 @@ async function handleMcpHttp(req, res) {
   try {
     raw = await readHttpBody(req, MCP_BODY_LIMIT);
   } catch (err) {
+    if (res.destroyed || req.socket.destroyed) return;
     const status = err.status || 400;
     const message = status === 413
       ? `요청 본문이 ${MCP_BODY_LIMIT}바이트 상한을 초과했습니다.`
-      : 'Parse error';
+      : status === 408 ? '요청 본문 수신 시간이 초과되었습니다.' : 'Parse error';
     mcpJson(
       res,
       status,
       { jsonrpc: '2.0', id: null, error: { code: -32700, message } },
-      status === 413 ? { Connection: 'close' } : {},
+      { Connection: 'close' },
     );
     return;
   }
@@ -548,11 +551,13 @@ export async function shutdownBridge() {
   }, 15000);
 
   const httpClosed = new Promise((resolve, reject) => {
+    const forceClose = setTimeout(() => server.closeAllConnections(), HTTP_SHUTDOWN_GRACE_MS).unref();
     server.close((err) => {
+      clearTimeout(forceClose);
       if (err && err.code !== 'ERR_SERVER_NOT_RUNNING') reject(err);
       else resolve();
     });
-    server.closeIdleConnections?.();
+    server.closeIdleConnections();
   });
   const wsClosed = new Promise((resolve, reject) => {
     wss.close((err) => err ? reject(err) : resolve());

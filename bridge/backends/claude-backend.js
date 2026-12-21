@@ -1,9 +1,11 @@
 import { createAgentProcessScope, runAgentProcess } from './agent-process.js';
+import { actionSchemaFor, strictPlanSchema } from './agy-client.js';
 import { createReasoningBuffer } from './cli-output-limits.js';
 
 const AUTH_FAILURE = /\b(?:not logged in|please (?:run )?\/?login|authentication (?:failed|required)|invalid api key|failed to authenticate|unauthorized|oauth token (?:has )?expired)\b/i;
 const MISSING_SESSION = /no (?:saved )?(?:conversation|session) found|(?:conversation|session) not found/i;
 const SESSION_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const STRUCTURED_OUTPUT_TOOL = 'StructuredOutput';
 
 async function checkStatus({ cli, signal, run }) {
   if (!cli) {
@@ -86,7 +88,7 @@ function makeInput(prompt, images, sessionId) {
   }) + '\n';
 }
 
-function createTransport({ cli, cwd, model, effort }) {
+function createTransport({ cli, cwd, model, effort, scope, mcpAllowedHosts }) {
   const processScope = createAgentProcessScope(cli, cwd, 'claude');
   const baseArgs = [
     '--print', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
@@ -97,6 +99,8 @@ function createTransport({ cli, cwd, model, effort }) {
   if (model) baseArgs.push(`--model=${model}`);
   if (effort) baseArgs.push(`--effort=${effort}`);
   let sessionId;
+  let actionSchema;
+  let planSchema;
 
   function rejectIsolation(message) {
     sessionId = undefined;
@@ -104,12 +108,25 @@ function createTransport({ cli, cwd, model, effort }) {
   }
 
   return {
-    async request(prompt, { signal, onActivity, onReady, onPromptAccepted, images = [] } = {}) {
+    async request(prompt, { signal, onActivity, onReady, onPromptAccepted, images = [], planOnly = false } = {}) {
       const requestSignal = signal ? AbortSignal.any([processScope.signal, signal]) : processScope.signal;
       requestSignal.throwIfAborted();
-      const args = sessionId ? [...baseArgs, '--resume', sessionId] : baseArgs;
+      const schema = planOnly
+        ? planSchema ??= JSON.stringify(strictPlanSchema())
+        : actionSchema ??= JSON.stringify(actionSchemaFor(scope, mcpAllowedHosts, { includeHosts: false }));
+      const args = [...baseArgs, '--json-schema', schema];
+      if (sessionId) args.push('--resume', sessionId);
       const input = makeInput(prompt, images, sessionId);
       let isolated = false;
+      let structuredOutputCalls;
+      function checkToolBlock(block) {
+        if (!isToolBlock(block?.type)) return;
+        if (isolated && block.type === 'tool_use' && block.name === STRUCTURED_OUTPUT_TOOL && typeof block.id === 'string' && block.id) {
+          (structuredOutputCalls ??= new Set()).add(block.id);
+        } else if (block.type !== 'tool_result' || !structuredOutputCalls?.has(block.tool_use_id)) {
+          rejectIsolation('emitted a tool event in the isolated session.');
+        }
+      }
       let result;
       let assistantError;
       let promptAccepted = false;
@@ -131,7 +148,7 @@ function createTransport({ cli, cwd, model, effort }) {
             if (!Array.isArray(tools) || !Array.isArray(mcpServers)) {
               rejectIsolation('did not report its tool and MCP server lists in the isolated session.');
             }
-            if (tools.length || mcpServers.length || (plugins != null &&
+            if (tools.some((tool) => tool !== STRUCTURED_OUTPUT_TOOL) || mcpServers.length || (plugins != null &&
               (!Array.isArray(plugins) || plugins.some((plugin) => plugin?.path !== 'builtin' ||
                 typeof plugin.source !== 'string' || !plugin.source.endsWith('@builtin'))))) {
               rejectIsolation('loaded native tools, MCP servers, or external plugins in the isolated session.');
@@ -145,18 +162,21 @@ function createTransport({ cli, cwd, model, effort }) {
             isolated = true;
             onReady?.();
           }
-          if (event.parent_tool_use_id || event.type === 'tool_progress' || event.type === 'tool_use_summary' ||
-            (event.type === 'stream_event' && event.event?.type === 'content_block_start' &&
-              isToolBlock(event.event.content_block?.type))) {
+          if (event.parent_tool_use_id || event.type === 'tool_progress' ||
+            (event.type === 'tool_use_summary' && (!Array.isArray(event.preceding_tool_use_ids) ||
+              !event.preceding_tool_use_ids.length || !event.preceding_tool_use_ids.every((id) => structuredOutputCalls?.has(id))))) {
             rejectIsolation('emitted a tool event in the isolated session.');
           }
-          if (event.type === 'stream_event') acceptPrompt();
+          if (event.type === 'stream_event') {
+            if (event.event?.type === 'content_block_start') checkToolBlock(event.event.content_block);
+            acceptPrompt();
+          }
           if (event.type === 'assistant' || event.type === 'user') {
             if (event.type === 'assistant' && event.error) assistantError = event.error;
             const blocks = event.message?.content;
             if (Array.isArray(blocks)) {
               for (const block of blocks) {
-                if (isToolBlock(block?.type)) rejectIsolation('emitted a tool event in the isolated session.');
+                checkToolBlock(block);
                 if (event.type === 'assistant' && block?.type === 'thinking' && typeof block.thinking === 'string') {
                   reasoning.push(block.thinking);
                 }

@@ -84,7 +84,9 @@ export function pageTextCapInline(expr, cap = ACTION_RESULT_CAP) {
 }
 
 function isDomNode(value) {
-  return typeof Node === 'function' && value instanceof Node;
+  const type = value.nodeType;
+  return Number.isInteger(type) && type >= 1 && type <= 12
+    && typeof value.nodeName === 'string' && typeof value.cloneNode === 'function';
 }
 
 function summarizeDomNode(node) {
@@ -471,18 +473,17 @@ export function countPdfPages(pdf) {
 
 export function sanitizeDownloadFilename(filename, extension, targetTitle = '') {
   const ext = String(extension || '').replace(/^\./, '').toLowerCase();
-  let name = String(filename || '').trim();
-  if (name) {
-    name = name.replace(/[/\\?%*:|"<>]/g, '_').trim();
-  }
+  const invalid = /[/\\?%*:|"<>\p{Cc}]/gu;
+  const trim = (text) => text.trimStart().replace(/[\s.]+$/, '');
+  let name = trim(String(filename || '').replace(invalid, '_'));
   if (!name && targetTitle) {
-    const cleanTitle = clipText(String(targetTitle).replace(/[/\\?%*:|"<>]/g, '').trim(), 60);
-    if (cleanTitle) {
-      name = cleanTitle;
-    }
+    name = trim(clipText(String(targetTitle).replace(invalid, '').trim(), 60));
   }
   if (!name) {
     name = `page-${Date.now()}`;
+  }
+  if (/^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]|conin\$|conout\$) *(?:\.|$)/i.test(name)) {
+    name = `_${name}`;
   }
   if (ext && !name.toLowerCase().endsWith(`.${ext}`)) {
     name += `.${ext}`;

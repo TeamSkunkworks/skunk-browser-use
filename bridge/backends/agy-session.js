@@ -29,6 +29,7 @@ import {
   resolveModelAndEffort,
   spawnAgy,
 } from './agy-client.js';
+import { PAUSE_ABORT_REASON } from './agent-process.js';
 import { cleanupError, stopCliGroup } from './cli-process-group.js';
 import { createBoundedLineReader, createReasoningBuffer, REASONING_TURN_LIMIT, STREAM_LINE_LIMIT } from './cli-output-limits.js';
 import { classifySupportError, devLog, supportErrorType } from '../core/dev-log.js';
@@ -458,21 +459,22 @@ export class AgentSession {
     }
   }
 
+  userAbortError(signal) {
+    return signal.reason === PAUSE_ABORT_REASON
+      ? new AgySessionError('Operation paused by user', 'PAUSED')
+      : new AgySessionError('Operation aborted by user', 'ABORTED');
+  }
+
   async turn(params, signal, meta, { bypassReuse: forceFullObservation = false } = {}) {
-    if (signal?.aborted) throw new AgySessionError('Operation aborted by user', 'AGY_SESSION_ABORTED');
+    if (signal?.aborted) throw this.userAbortError(signal);
     if (!this.transportIdentity || this.dead) throw new AgySessionError(`${this.backend} session ended`);
     if (typeof params?.resultSchemaPreviousAnswer === 'string') {
-      try {
-        return await this.exchange(
-          [{ kind: 'observation', text: buildObservation({ ...params, compactOutput: this.backend === 'grok' }) }],
-          signal,
-          () => { this.observedProc = this.transportIdentity; },
-          meta ?? { step: params.step, attempt: 1, requestId: params.requestId },
-        );
-      } catch (err) {
-        if (err?.code === 'AGY_SESSION_ABORTED') this.abortedTurnWritten = true;
-        throw err;
-      }
+      return this.exchange(
+        [{ kind: 'observation', text: buildObservation({ ...params, compactOutput: this.backend === 'grok' }) }],
+        signal,
+        () => { this.observedProc = this.transportIdentity; },
+        meta ?? { step: params.step, attempt: 1, requestId: params.requestId },
+      );
     }
     let screenFile = '';
     const newFrame = params?.screenshot && params.screenshot !== this.lastScreenshot;
@@ -628,9 +630,6 @@ export class AgentSession {
       });
     } catch (err) {
       abandoned = true;
-      if (err?.code === 'AGY_SESSION_ABORTED') {
-        this.abortedTurnWritten = true;
-      }
       if (err?.upstreamError) {
         this.observedProc = null;
       }
@@ -652,7 +651,7 @@ export class AgentSession {
 
   async retry(params, signal, meta) {
     const { previousError, planOnly = false, correctionOnly = false } = params;
-    if (signal?.aborted) throw new AgySessionError('Operation aborted by user', 'AGY_SESSION_ABORTED');
+    if (signal?.aborted) throw this.userAbortError(signal);
     if (!this.transportIdentity || this.dead) throw new AgySessionError(`${this.backend} session ended`);
     return this.exchange(
       [{ kind: 'retry', text: buildRetryPrompt(previousError, { planOnly, correctionOnly, compactOutput: this.backend === 'grok' }) }],
@@ -685,7 +684,8 @@ export class AgentSession {
         model: this.modelSettings.model || null,
         effort: this.modelSettings.effort,
       };
-      if (result.status && result.status !== 'SUCCESS' && !result.structured_output && !result.response) {
+      if (result.status && result.status !== 'SUCCESS' && !result.structured_output
+        && !(typeof result.response === 'string' && result.response.trim())) {
         const message = result.error || result.status;
         logRejected(meta, result.status, result.error, this.runId, rejectedContext);
         if (this.backend === 'agy' && isAgyLoginFailure(message)) {
@@ -710,15 +710,16 @@ export class AgentSession {
         throw new Error(error);
       }
       this.turns += 1;
-      return { action, usage, reasoning, startupMs: timing.startupMs, modelMs: Date.now() - Math.max(sentAt, this.initAt, timing.readyAt) };
+      return { action, usage, reasoning, startupMs: timing.startupMs, modelMs: Math.max(0, Date.now() - Math.max(sentAt, this.initAt, timing.readyAt)) };
     } catch (err) {
+      if (err.code === 'PAUSED' || err.code === 'ABORTED') this.abortedTurnWritten = true;
       err.usage = usage || err.usage || (written || completed ? { incomplete: true } : null);
       const endedAt = Date.now();
       const failedStartupAt = timing.failedStartupAt;
       err.startupMs = failedStartupAt === undefined ? timing.startupMs : Math.max(0, endedAt - failedStartupAt);
       err.modelMs = failedStartupAt !== undefined
         ? 0
-        : endedAt - Math.max(sentAt, this.initAt, timing.readyAt);
+        : Math.max(0, endedAt - Math.max(sentAt, this.initAt, timing.readyAt));
       throw err;
     }
   }
@@ -733,14 +734,14 @@ export class AgentSession {
     const spent = (err) => Object.assign(err, { usage, modelMs, startupMs, reportedTokens, attempts });
     const budget = params?.remainingTokenBudget;
     const budgetExhausted = () => Number.isSafeInteger(budget) && budget >= 0 && reportedTokens >= budget;
-    if (signal?.aborted) throw spent(new AgySessionError('Operation aborted by user', 'AGY_SESSION_ABORTED'));
+    if (signal?.aborted) throw spent(this.userAbortError(signal));
     if (budgetExhausted()) throw spent(Object.assign(new Error('토큰 예산에 도달했습니다.'), { budgetExhausted: true }));
     let lastError = null;
     const correction = typeof params?.resultSchemaPreviousAnswer === 'string' || params?.resultSchemaError;
     const phase = params?.planOnly === true ? 'plan' : correction ? 'correction' : 'action';
     this.observedProc = null;
     for (let attempt = 1; attempt <= 3; attempt++) {
-      if (signal?.aborted) throw spent(new AgySessionError('Operation aborted by user', 'AGY_SESSION_ABORTED'));
+      if (signal?.aborted) throw spent(this.userAbortError(signal));
       attempts += 1;
       const meta = { step: params?.step, attempt, requestId: params?.requestId };
       const modelTurnsBefore = modelTurnCount(this);
@@ -841,7 +842,7 @@ export class AgySession extends AgentSession {
   #pathError;
   #spawnError;
   #closing;
-  #lineLimitStop;
+  #treeStop;
 
   constructor(options = {}) {
     super({ ...options, backend: 'agy' });
@@ -900,57 +901,48 @@ export class AgySession extends AgentSession {
         try { proc.stdin?.end(); } catch (err) { console.error('Failed to end proc stdin:', err); }
       }
       const targetProc = proc ?? this.#exitedProc;
-      if (process.platform === 'win32' && targetProc?.pid) {
-        await (this.#lineLimitStop ?? this.#stopWindowsTree(targetProc));
-        return;
-      }
-      const groupExit = this.#lineLimitStop ?? stopCliGroup(targetProc);
-      if (groupExit) {
-        const stopped = await groupExit;
-        if (stopped === false) {
-          throw new Error('Failed to stop agy CLI process tree.');
-        }
-        if (this.#lineLimitStop && targetProc && typeof targetProc.once === 'function' && targetProc.exitCode === null && targetProc.signalCode == null) {
-          await new Promise((resolve) => {
-            const timer = setTimeout(() => onDone(), 3000);
-            const onDone = () => {
-              clearTimeout(timer);
-              targetProc.off('exit', onDone);
-              targetProc.off('close', onDone);
-              resolve();
-            };
-            targetProc.once('exit', onDone);
-            targetProc.once('close', onDone);
-          });
-        }
-      } else if (proc) {
-        killProcessTree(proc);
-        if (typeof proc.once === 'function' && proc.exitCode === null && proc.signalCode == null) {
-          await new Promise((resolve) => {
-            const timer = setTimeout(() => onDone(), 3000);
-            const onDone = () => {
-              clearTimeout(timer);
-              proc.off('exit', onDone);
-              proc.off('close', onDone);
-              resolve();
-            };
-            proc.once('exit', onDone);
-            proc.once('close', onDone);
-          });
-        }
+      const stopping = this.#treeStop;
+      const groupExit = targetProc && this.#stopProcessTree(targetProc);
+      if (groupExit) await groupExit;
+      else if (proc) killProcessTree(proc);
+      const pendingExit = groupExit ? stopping && targetProc : proc;
+      if (typeof pendingExit?.once === 'function' && pendingExit.exitCode === null && pendingExit.signalCode == null) {
+        await new Promise((resolve) => {
+          const timer = setTimeout(() => onDone(), 3000);
+          const onDone = () => {
+            clearTimeout(timer);
+            pendingExit.off('exit', onDone);
+            pendingExit.off('close', onDone);
+            resolve();
+          };
+          pendingExit.once('exit', onDone);
+          pendingExit.once('close', onDone);
+        });
       }
     } finally {
       proc?.stdout?.destroy();
       proc?.stderr?.destroy();
       this.#exitedProc = null;
-      this.#lineLimitStop = null;
+      this.#treeStop = null;
       await super.close();
     }
   }
 
-  async #stopWindowsTree(proc) {
-    const stopped = await killProcessTree(proc);
-    if (stopped === false || !await killWindowsProcessDescendants(proc.pid, this.spawnedAt)) {
+  #stopProcessTree(proc) {
+    if (this.#treeStop) return this.#treeStop;
+    const stop = process.platform === 'win32' && proc.pid
+      ? this.#stopWindowsTree(proc, this.spawnedAt)
+      : stopCliGroup(proc);
+    if (stop) {
+      stop.catch(() => {});
+      this.#treeStop = stop;
+    }
+    return stop;
+  }
+
+  async #stopWindowsTree(proc, spawnedAt) {
+    const stopped = proc.exitCode == null && proc.signalCode == null ? await killProcessTree(proc) : undefined;
+    if (stopped === false || !await killWindowsProcessDescendants(proc.pid, spawnedAt)) {
       throw cleanupError();
     }
   }
@@ -990,10 +982,13 @@ export class AgySession extends AgentSession {
       this.initAt = 0;
       this.cumulativeUsage = null;
       this.usageFieldGaps = null;
-      this.proc = spawnAgy(this.agyPath, this.args(), {
+      const args = this.args();
+      const env = this.spawnEnv();
+      this.spawnedAt = Date.now();
+      this.proc = spawnAgy(this.agyPath, args, {
         cwd: this.dir,
         stdio: ['pipe', 'pipe', 'pipe'],
-        env: this.spawnEnv(),
+        env,
         windowsHide: true,
       });
       const proc = this.proc;
@@ -1026,10 +1021,10 @@ export class AgySession extends AgentSession {
         this.lineReader.end();
         this.#exitedProc = proc;
         this.proc = null;
+        this.#stopProcessTree(proc);
         while (this.waiters[0]?.result) this.waiters[0].finish();
         this.rejectWaiters(this.processFailure(stdinError?.message ?? 'agy session ended', Boolean(stdinError) || isNonZeroExitCode(code)));
       });
-      this.spawnedAt = Date.now();
     } catch (err) {
       await this.close();
       throw err;
@@ -1122,14 +1117,7 @@ export class AgySession extends AgentSession {
       try { proc.stdin?.destroy(); } catch {}
       try { proc.stdout?.destroy(); } catch {}
       try { proc.stderr?.destroy(); } catch {}
-      const stop = process.platform === 'win32' && proc.pid
-        ? this.#stopWindowsTree(proc)
-        : stopCliGroup(proc) ?? killProcessTree(proc);
-      if (stop) {
-        const stopPromise = Promise.resolve(stop);
-        stopPromise.catch(() => {});
-        this.#lineLimitStop = stopPromise;
-      }
+      if (!this.#stopProcessTree(proc)) killProcessTree(proc);
     }
     this.rejectWaiters(this.withStderr(new AgySessionError('agy stream record exceeded the line limit', 'AGY_STREAM_LINE_LIMIT')));
   }
@@ -1181,7 +1169,7 @@ export class AgySession extends AgentSession {
   waitForResult(signal, meta = null, write) {
     return new Promise((resolve, reject) => {
       if (signal?.aborted) {
-        reject(new AgySessionError('Operation aborted by user', 'AGY_SESSION_ABORTED'));
+        reject(this.userAbortError(signal));
         return;
       }
       let settled = false;
@@ -1235,7 +1223,7 @@ export class AgySession extends AgentSession {
       startTimer();
       this.waiters.push(waiter);
       if (signal) {
-        onAbort = () => waiter.reject(new AgySessionError('Operation aborted by user', 'AGY_SESSION_ABORTED'));
+        onAbort = () => waiter.reject(this.userAbortError(signal));
         signal.addEventListener('abort', onAbort, { once: true });
       }
       write?.().then(() => {

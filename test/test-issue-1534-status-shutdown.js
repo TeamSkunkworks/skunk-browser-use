@@ -341,6 +341,29 @@ test('shutdownBridge closes idle HTTP keep-alive connections before the deadline
   assert.equal(child.status, 0, child.stderr);
 });
 
+test('shutdownBridge exits cleanly with an incomplete HTTP request body', async () => {
+  const child = await runNodeScript(`
+    import { once } from 'node:events';
+    import { request } from 'node:http';
+    import { shutdownBridge, startBridge } from './bridge/server.js';
+
+    const { server, port, token } = await startBridge(0);
+    const parsed = once(server, 'request');
+    const pending = request({
+      hostname: '127.0.0.1', port, path: '/mcp', method: 'POST',
+      headers: { Authorization: 'Bearer ' + token, 'Content-Length': 40 },
+    });
+    pending.on('error', (error) => {
+      if (error.code !== 'ECONNRESET') throw error;
+    });
+    pending.write('{');
+    await parsed;
+    void shutdownBridge();
+  `, { timeout: 5000 });
+  assert.ifError(child.error);
+  assert.equal(child.status, 0, child.stderr);
+});
+
 const connectShutdownClient = `
   import assert from 'node:assert/strict';
   import { once } from 'node:events';

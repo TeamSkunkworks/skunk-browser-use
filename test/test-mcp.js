@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
@@ -241,6 +242,44 @@ test('postRpc answers a request with an error when the HTTP response body is emp
     bridge.closeAllConnections();
     bridge.close();
   }
+});
+
+test('postRpc rejects oversized JSON bodies and SSE events before they finish', { timeout: 5000 }, async (t) => {
+  const pad = Buffer.from('가'.repeat(1_400_000));
+  const closed = new Map();
+  const bridge = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const { id } = JSON.parse(Buffer.concat(chunks));
+    closed.set(id, once(res, 'close'));
+    if (id === 1) {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.write('{"jsonrpc":"2.0","id":1,"result":"');
+    } else {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.write(`data: {"jsonrpc":"2.0","id":${id},"result":"`);
+    }
+    res.write(pad);
+    if (id === 3) res.end('"}\n\n');
+  });
+  await new Promise((resolve) => bridge.listen(0, '127.0.0.1', resolve));
+  const previousPort = process.env.AGY_BRIDGE_PORT;
+  process.env.AGY_BRIDGE_PORT = String(bridge.address().port);
+  t.after(async () => {
+    if (previousPort === undefined) delete process.env.AGY_BRIDGE_PORT;
+    else process.env.AGY_BRIDGE_PORT = previousPort;
+    bridge.closeAllConnections();
+    await new Promise((resolve) => bridge.close(resolve));
+  });
+  const responses = await Promise.all([1, 2, 3].map((id) => postRpc(
+    'token', { jsonrpc: '2.0', id, method: 'ping' }, undefined, { timeoutMs: 1500 },
+  )));
+  assert.deepEqual(responses, [1, 2, 3].map((id) => ({
+    jsonrpc: '2.0',
+    id,
+    error: { code: -32000, message: '브리지 응답이 크기 상한을 초과했습니다.' },
+  })));
+  await Promise.all(closed.values());
 });
 
 test('postRpc answers a request with an error when the HTTP request cannot be created', async () => {
@@ -2270,9 +2309,10 @@ test('a direct hub result is ignored when the id is unknown', () => {
   });
 });
 
-test('only expired execution requests send a timeout to their owning panel', async () => {
+test('only expired execution requests send a timeout to their owning panel', async (t) => {
   resetMcpHub();
   setMcpTimeouts({ run_goal: 20, run_shortcut: 20, get_run_history: 20 });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const ws = { readyState: 1, sent: [], send(text) { this.sent.push(JSON.parse(text)); } };
   const other = { readyState: 1, sent: [], send(text) { this.sent.push(JSON.parse(text)); } };
   noteMcpPanel(other, { tabId: 2, focused: false });
@@ -2281,18 +2321,78 @@ test('only expired execution requests send a timeout to their owning panel', asy
     for (const name of ['run_goal', 'run_shortcut']) {
       const outcome = dispatchMcpTool(name, {});
       const request = ws.sent.at(-1);
+      t.mock.timers.tick(20);
       assert.equal((await outcome).error, MCP_TIMEOUT_ERROR);
       assert.deepEqual(ws.sent.at(-1), { type: 'mcp_timeout', id: request.id });
       completeMcpResult({ id: request.id, ok: false, error: 'stopped' }, ws);
     }
     const read = dispatchMcpTool('get_run_history', {});
     const request = ws.sent.at(-1);
+    t.mock.timers.tick(20);
     assert.equal((await read).error, MCP_TIMEOUT_ERROR);
     assert.equal(ws.sent.at(-1), request);
     assert.deepEqual(other.sent, []);
   } finally {
     resetMcpHub();
+    t.mock.timers.reset();
   }
+});
+
+test('MCP request and stop deadlines do not keep a process alive', () => {
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import { dispatchMcpTool, noteMcpPanel } from ${JSON.stringify(new URL('../bridge/mcp/mcp-hub.js', import.meta.url).href)};
+
+    noteMcpPanel({
+      readyState: 1,
+      send(raw) {
+        const request = JSON.parse(raw);
+        console.log(request.tool ?? request.type);
+      },
+    }, { tabId: 1, focused: true });
+    const controller = new AbortController();
+    void dispatchMcpTool('run_goal', {}, { signal: controller.signal });
+    controller.abort();
+    void dispatchMcpTool('get_run_history', {});
+  `], { encoding: 'utf8', timeout: 4000 });
+  assert.ifError(child.error);
+  assert.equal(child.status, 0, child.stderr);
+  assert.deepEqual(child.stdout.trim().split(/\r?\n/), ['run_goal', 'mcp_timeout', 'get_run_history']);
+});
+
+test('HTTP /mcp closes a connection when the request body stalls', { timeout: 3000 }, async (t) => {
+  const { server, port, token } = await startBridge(0, '127.0.0.1');
+  t.after(() => {
+    server.closeAllConnections();
+    return new Promise((resolve) => server.close(resolve));
+  });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const parsed = once(server, 'request');
+  const disconnected = Promise.withResolvers();
+  const response = new Promise((resolve, reject) => {
+    const req = http.request({
+      hostname: '127.0.0.1',
+      port,
+      path: '/mcp',
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-length': 40 },
+    }, (res) => {
+      let text = '';
+      res.setEncoding('utf8');
+      res.on('data', (part) => { text += part; });
+      res.on('end', () => resolve({ status: res.statusCode, connection: res.headers.connection, text }));
+      res.on('error', reject);
+    });
+    req.on('error', reject);
+    req.once('socket', (socket) => socket.once('close', disconnected.resolve));
+    req.write('{');
+  });
+  await parsed;
+  t.mock.timers.tick(60_000);
+  const { status, connection, text } = await response;
+  assert.equal(status, 408);
+  assert.equal(connection, 'close');
+  assert.equal(JSON.parse(text).error.code, -32700);
+  await disconnected.promise;
 });
 
 test('HTTP /mcp returns 413 JSON-RPC error when body exceeds 64KiB limit', async () => {

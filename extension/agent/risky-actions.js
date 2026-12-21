@@ -23,16 +23,17 @@ export function isActivationKeyPress(action) {
 }
 
 function normalizeHostToken(raw) {
-  const token = String(raw ?? '').trim().toLowerCase();
-  if (!token) return '';
-  let host = token;
-  if (/[^\x00-\x7f]/.test(host) && !/[\s/:?#@*]/.test(host)) {
+  let host = String(raw ?? '').trim().toLowerCase();
+  if (!host || /[\s/\\:?#@*%]/.test(host)) return '';
+  if (/[^\x00-\x7f]/.test(host)) {
     try {
       host = new URL(`https://${host}`).hostname;
-    } catch {}
+    } catch {
+      return '';
+    }
   }
-  if (/[\s/:?#@*]/.test(host) || !HOST_PATTERN.test(host)) return '';
-  return host;
+  host = host.replace(/\.$/, '');
+  return HOST_PATTERN.test(host) ? host : '';
 }
 
 export function parseAllowedHosts(text) {
@@ -178,7 +179,7 @@ function checkOriginChange(destUrl, currentUrl, state) {
   let isWebScheme = false;
   try {
     const parsed = new URL(destUrl);
-    destHostname = parsed.hostname.toLowerCase();
+    destHostname = normalizeHostname(parsed.hostname);
     isWebScheme = parsed.protocol === 'http:' || parsed.protocol === 'https:';
   } catch {}
   if (state?.allowedHosts?.size > 0 && isWebScheme && destHostname && state.allowedHosts.has(destHostname)) {
@@ -187,7 +188,7 @@ function checkOriginChange(destUrl, currentUrl, state) {
   return {
     destOrigin,
     targetHost: hostDisplayOf(destUrl),
-    hostname: isWebScheme ? normalizeHostname(destHostname) : '',
+    hostname: isWebScheme ? destHostname : '',
     detail: publicPageUrl(destUrl),
   };
 }
