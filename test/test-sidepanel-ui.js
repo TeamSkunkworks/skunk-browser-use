@@ -1637,6 +1637,69 @@ for (const trigger of ['enter', 'send']) {
   });
 }
 
+for (const [name, source, extension, blockedNotice] of [
+  ['본문 Markdown', 'read', 'md'],
+  ['표 CSV', 'extract_table', 'csv'],
+  ['비밀 값 추가', 'read', 'md', '비밀 값이 등록되어 있어 저장할 수 없습니다.'],
+  ['탭 닫기', 'read', 'md', '탭이 닫혀 저장할 수 없습니다.'],
+  ['같은 주소에서 문서 교체', 'read', 'md', '페이지가 바뀌어 저장할 수 없습니다.'],
+]) {
+  run(`완료 후 추출 저장: ${name}`, () => {
+    let queries = 0;
+    return openSidepanel({
+      bridge: bridgeHandler((ws, msg) => {
+        const action = ++queries === 1 ? { action: source } : { action: 'done', message: '추출 완료' };
+        ws.send(JSON.stringify({ type: 'action_result', id: msg.id, success: true, action, usage: { totalTokens: 1 } }));
+      }),
+    }, async (page) => {
+      const target = page.context().pages().find((candidate) => candidate.url() === `${base}/target`);
+      if (source === 'extract_table') {
+        await target.locator('main').evaluate((main) => {
+          main.insertAdjacentHTML('beforeend', '<table><thead><tr><th>상품</th></tr></thead><tbody><tr><td>사과</td></tr></tbody></table>');
+        });
+      }
+      await waitForReady(page);
+      await submitGoal(page, GOAL);
+      await waitForText(page, '.turn-answer', '추출 완료');
+      const save = page.locator('.tool-save-extract');
+      await save.waitFor({ state: 'visible', timeout: WAIT_MS });
+      if (name === '비밀 값 추가') {
+        await page.evaluate(() => chrome.storage.local.set({
+          secretValues: [{ name: 'pw', value: 'SecretPass123!', domains: ['127.0.0.1'] }],
+        }));
+      } else if (name === '탭 닫기') {
+        await target.close();
+        await page.evaluate(() => {
+          chrome.tabs.get = async () => { throw new Error('No tab'); };
+          chrome.tabs.onRemoved.emit(window.__agyTab.id);
+        });
+      } else if (name === '같은 주소에서 문서 교체') {
+        await target.reload();
+      }
+      if (blockedNotice) {
+        await page.evaluate(() => {
+          document.addEventListener('click', (event) => {
+            if (event.target.matches('a[download]')) window.__agyUnexpectedDownload = true;
+          });
+        });
+        await save.click();
+        await waitForText(page, '.turn-save-notice', blockedNotice);
+        assert.equal(await page.evaluate(() => window.__agyUnexpectedDownload), undefined);
+      } else {
+        const downloaded = page.waitForEvent('download', { timeout: WAIT_MS });
+        await save.click();
+        const download = await downloaded;
+        assert.equal(path.extname(download.suggestedFilename()), `.${extension}`);
+        const content = fs.readFileSync(await download.path(), 'utf8');
+        if (extension === 'csv') assert.equal(content, '\uFEFF상품\r\n사과');
+        else assert.match(content, /안녕하세요/);
+        await waitForText(page, '.turn-save-notice', '추출한 결과를 파일로 저장했습니다.');
+      }
+      assert.equal(queries, 2);
+    });
+  });
+}
+
 run('답변 표 내보내기: 모든 표를 TSV 클립보드와 CSV 파일로 보존하고 좁은 패널에 맞춘다', () => {
   const message = [
     '| 상품 | 가격 | 메모 | 빈칸 |',
