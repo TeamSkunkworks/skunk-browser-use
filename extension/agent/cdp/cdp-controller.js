@@ -7,7 +7,8 @@ import { CLIPPED_ELEMENTS_NOTE, COLLAPSED_ELEMENTS_NOTE, collectCustomElements, 
 import { bytesFromBase64, jpegPixelSize } from '../media/gif-frames.js';
 import { ignoreError, ignoreErrorAsync } from '../../shared/ignore-error.js';
 import { getPageFingerprintScript, PAGE_FINGERPRINT_SCRIPT } from '../snapshot/page-fingerprint.js';
-import { ACTION_RESULT_CAP, capTextOnce, clampInt, clipText, DIALOG_MESSAGE_CAP, formatSearchDetail, formatToolsDetail, javascriptResultCap, redactNetUrl, sliceRead } from '../page-tools.js';
+import { maskSensitivePlainText } from '../snapshot/snapshot-masking.js';
+import { ACTION_RESULT_CAP, capTextOnce, clampInt, clipText, formatSearchDetail, formatToolsDetail, javascriptResultCap, redactNetUrl, sliceRead } from '../page-tools.js';
 import { MODEL_SCREEN_JPEG_QUALITY, MODEL_SCREEN_MAX_SIDE, modelScreenFrameFits } from '../media/screen-capture.js';
 import { isSecretAllowedForUrl } from '../../settings/secret-values.js';
 import { buildMcpActivationGuard, CANCEL_MCP_MOUSE_ACTIVATION, STOP_MCP_ACTIVATION_GUARD } from '../page-scripts/mcp-activation.js';
@@ -1426,10 +1427,12 @@ export class CdpController extends CdpSessionManager {
     const reason = this.pendingDialogScopeError(this.currentPendingDialogEntry());
     if (reason) return { blockingDialog: { reason }, dialogMessage: '', dialogType: '' };
     const dialogType = this.pendingDialog.type || 'alert';
-    const dialogMessage = capTextOnce(this.pendingDialog.message || '', DIALOG_MESSAGE_CAP);
+    const dialogMessage = this.formatDialogMessage(this.pendingDialog.message);
     const originTabId = this.pendingDialog.tabId;
     const isPopup = originTabId != null && originTabId !== this.session?.tabId;
-    const originUrl = isPopup && this.pendingDialog.url ? redactNetUrl(this.pendingDialog.url) : '';
+    const originUrl = isPopup && this.pendingDialog.url
+      ? redactNetUrl(this.pendingDialog.url, (text) => this.secretVault.redact(text))
+      : '';
     const blockingDialog = isPopup
       ? { type: dialogType, message: dialogMessage, tabId: originTabId, ...(originUrl ? { url: originUrl } : {}) }
       : { type: dialogType, message: dialogMessage };
@@ -3325,13 +3328,11 @@ export class CdpController extends CdpSessionManager {
           if (childRaw?.ok) raw = childRaw;
         }
       }
-      if (hasSecrets && raw?.ok) {
-        const storedSecretValues = this.storedSecretValuesForTab(tabId, raw.frame ? raw.frame.url : tableUrl);
-        if (storedSecretValues.length) {
-          const scrub = storedSecretScrubber(storedSecretValues);
-          const { headers, rows } = raw.table;
-          raw = { ...raw, table: { ...raw.table, headers: headers?.map((cell) => scrub(cell)) ?? null, rows: rows.map((row) => row.map((cell) => scrub(cell))) } };
-        }
+      if (raw?.ok) {
+        const scrub = storedSecretScrubber(hasSecrets ? this.storedSecretValuesForTab(tabId, raw.frame ? raw.frame.url : tableUrl) : []);
+        const maskCell = (cell) => maskSensitivePlainText(redactSensitiveBodyText(scrub(cell)));
+        const { headers, rows } = raw.table;
+        raw = { ...raw, table: { ...raw.table, headers: headers?.map(maskCell) ?? null, rows: rows.map((row) => row.map(maskCell)) } };
       }
       return formatExtractedTable(raw, { format: kind, maxRows: pageRows, maxLength: pageLength, cursor });
     });

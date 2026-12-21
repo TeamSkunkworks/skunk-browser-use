@@ -1,5 +1,5 @@
 import { capTextWithin, snapCut } from '../page-tools.js';
-import { childNodesOf, closedDetailsSummary, hasInheritedSensitiveAncestor, hiddenStyle, insideClosedDetails, isActionControl, isEditableElement, isSensitiveValueControl, maskSensitivePlainText, parentNodeOf, skippedTag, visibleChildNodesOf } from './snapshot-masking.js';
+import { childNodesOf, closedDetailsSummary, hasInheritedSensitiveAncestor, hiddenStyle, insideClosedDetails, isActionControl, isEditableElement, isSensitiveValueControl, maskSensitivePlainText, parentNodeOf, redactSensitiveBodyText, skippedTag, visibleChildNodesOf } from './snapshot-masking.js';
 
 function inertNode(node) {
   return Boolean(node?.inert) || Boolean(node?.hasAttribute?.('inert'));
@@ -208,8 +208,8 @@ function activeModalsIn(doc, styleOf = styleFor(doc)) {
 const modalOnlyHelpers = [inertNode, nativeModalNode, styleFor, insideNode, renderedNode, reachableNode, modalDialogNode, backdropModalNode, selectActiveModalNodes, activeModalsIn];
 const pageModalHelpers = [hiddenStyle, parentNodeOf, childNodesOf, closedDetailsSummary, insideClosedDetails, ...modalOnlyHelpers];
 
-export function pageModalHelpersSource() {
-  return pageModalHelpers.map((fn) => fn.toString()).join('\n');
+export function pageModalHelpersSource({ includeTraversalHelpers = true } = {}) {
+  return (includeTraversalHelpers ? pageModalHelpers : modalOnlyHelpers).map((fn) => fn.toString()).join('\n');
 }
 
 export function composePageText(doc, { limit = Infinity, liveLimit = Infinity, modals: providedModals = null } = {}) {
@@ -305,7 +305,7 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity, m
     let stopped = false;
     function flush() {
       const text = keepSpace ? buffer.replace(/\s+$/, '') : buffer.replace(/\s+/g, ' ').trim();
-      const line = maskSensitivePlainText(text);
+      const line = maskSensitivePlainText(redactSensitiveBodyText(text));
       buffer = '';
       keepSpace = false;
       if (!line) return;
@@ -326,7 +326,11 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity, m
     function visit(node, inertAncestor = false) {
       if (stopped || node === skip) return;
       if (node.nodeType === 3) {
-        if (!inertAncestor) push(stripPrivateUse(node.textContent), preformattedText(node));
+        if (!inertAncestor) {
+          const preformatted = preformattedText(node);
+          const text = stripPrivateUse(node.textContent);
+          push(preformatted ? text : text.replace(/\r?\n/g, ' '), preformatted);
+        }
         return;
       }
       if (node.nodeType !== 1 || (skippedTag(node) && node.tagName !== 'TEXTAREA')) return;

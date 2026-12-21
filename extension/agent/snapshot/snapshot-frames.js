@@ -132,7 +132,7 @@ export function composeFrameTexts(doc, { limit = Infinity, liveLimit = Infinity,
 export function frameTextHelpersSource() {
   return [
     frameLabelHelpersSource(),
-    [redactSensitiveBodyText, frameTextBlock, formatUnreadFrameLabels, unreadFramesNote, isNonEmptyFrameDoc, composeFrameTexts].map((fn) => fn.toString()).join('\n'),
+    [frameTextBlock, formatUnreadFrameLabels, unreadFramesNote, isNonEmptyFrameDoc, composeFrameTexts].map((fn) => fn.toString()).join('\n'),
     `const FRAME_TEXT_LIMIT = ${FRAME_TEXT_LIMIT};`,
     `const MAX_FRAME_TEXTS = ${MAX_FRAME_TEXTS};`,
     `const MAX_FRAME_VISITS = ${MAX_FRAME_VISITS};`,
