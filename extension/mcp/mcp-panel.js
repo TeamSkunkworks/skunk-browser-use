@@ -498,6 +498,13 @@ export function formatRunResult(reply) {
     tokenReports: Number(metrics.tokenReports) || 0,
     tokenTotalReports: Number.isFinite(metrics.tokenTotalReports) ? metrics.tokenTotalReports : 0,
   };
+  if (reply?.agent) {
+    result.backend = reply.agent.backend;
+    result.model = reply.agent.model ?? 'default';
+    result.effort = reply.agent.effort ?? 'default';
+  }
+  if (Number.isSafeInteger(metrics.retries)) result.retries = metrics.retries;
+  if (Number.isFinite(metrics.queryMs)) result.queryMs = metrics.queryMs;
   if (reply?.structured !== undefined) {
     result.structured = reply.structured;
   }

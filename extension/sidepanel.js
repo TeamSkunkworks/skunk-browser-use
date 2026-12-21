@@ -1945,13 +1945,13 @@ async function executeAgentTurn(goal, turn, options, request) {
       const resumeTab = canContinue ? await chrome.tabs.get(loop.targetTabId).catch(() => null) : null;
       renderInThreadError(reply.text, turn, { outcome: reply.outcome, canContinue, resumeTab, mcp, mcpGoal: options.mcpGoal });
     }
-    options?.onComplete?.(reply);
+    options?.onComplete?.(mcp ? { ...reply, agent: options.agent } : reply);
     return result.executionStarted;
   } catch (err) {
     captureCompletion();
     const outcome = loop?.isStopped ? (loop.stopOutcome || 'stopped') : (err.outcome || 'error');
     renderInThreadError(err.message, turn, { outcome });
-    options?.onComplete?.({ ok: false, outcome, text: secretVault.redact(err.message), metrics: null });
+    options?.onComplete?.({ ok: false, outcome, text: secretVault.redact(err.message), metrics: null, ...(mcp ? { agent: options.agent } : {}) });
     return options.batchMeta ? executionStarted : undefined;
   } finally {
     if (currentAgentLoop === loop) currentAgentLoop = null;

@@ -580,13 +580,14 @@ async function askSessionAttempts(ws, msg, signal, totals) {
     try {
       signal?.throwIfAborted();
       attachDiscardedUsageHandler(ws, session);
-      const carried = { usage: totals.usage, modelMs: totals.modelMs, reportedTokens: totals.reportedTokens };
+      const carried = { usage: totals.usage, modelMs: totals.modelMs, reportedTokens: totals.reportedTokens, attempts: totals.attempts };
       const result = await session.ask(msg, signal, { sessionMs: () => totals.sessionMs + startupWaitMs(), carried, revives });
       return { ...result, timings: { sessionMs: totals.sessionMs + startupWaitMs(), ...result.timings } };
     } catch (err) {
       totals.sessionMs += startupWaitMs() + (err.startupMs || 0);
       totals.usage = err.usage || null;
       totals.reportedTokens = err.reportedTokens || 0;
+      totals.attempts = err.attempts ?? totals.attempts;
       totals.modelMs = err.modelMs || 0;
       recordSessionMeta(totals, session);
       const recoverable = !err.budgetExhausted && err instanceof AgySessionError && err.code === 'AGY_SESSION_ENDED';
@@ -637,11 +638,12 @@ function attachDiscardedUsageHandler(ws, session) {
 }
 
 export async function askSession(ws, msg, signal) {
-  const totals = { usage: null, modelMs: 0, sessionMs: 0, reportedTokens: 0, meta: null };
+  const totals = { usage: null, modelMs: 0, sessionMs: 0, reportedTokens: 0, attempts: 0, meta: null };
   try {
     return await askSessionAttempts(ws, msg, signal, totals);
   } catch (err) {
     err.usage = totals.usage;
+    err.retries = Math.max(0, totals.attempts - 1);
     err.timings = { sessionMs: totals.sessionMs, modelMs: totals.modelMs };
     if (totals.meta) err.runLogMeta = totals.meta;
     throw err;

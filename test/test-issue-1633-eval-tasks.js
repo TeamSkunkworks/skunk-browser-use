@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { collectComparison } from '../scripts/compare-evaluation.js';
 import {
   TASKS,
   confirmForm,
@@ -37,8 +38,8 @@ const EXPECTED_TABLE_TSV = [
   'row-05\tomega\t4',
 ].join('\n') + '\n';
 
-function runCli(args) {
-  return spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', timeout: 20000 });
+function runCli(args, env = process.env) {
+  return spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', timeout: 20000, env });
 }
 
 function evidenceRun(taskId, state = createEvalState(), run = {}) {
@@ -499,6 +500,157 @@ test('CLI rejects serve-only options without serve and unknown providers', () =>
   const unknownOption = runCli(['--nothing', 'x']);
   assert.equal(unknownOption.status, 1);
   assert.match(unknownOption.stderr, /unknown option: --nothing/);
+});
+
+test('real comparison requires explicit opt-in and refuses CI before reading config', () => {
+  const denied = runCli(['compare', 'missing-settings.json', 'never-written.json']);
+  assert.equal(denied.status, 1);
+  assert.match(denied.stderr, /--allow-real/);
+  const ci = runCli(['compare', '--allow-real', 'missing-settings.json', 'never-written.json'], { ...process.env, CI: 'true' });
+  assert.equal(ci.status, 1);
+  assert.match(ci.stderr, /로컬에서만/);
+});
+
+async function comparisonOutput(t) {
+  const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'agy-compare-'));
+  t.after(() => fs.promises.rm(dir, { recursive: true, force: true }));
+  return path.join(dir, 'report.json');
+}
+
+const comparisonSettings = { backend: 'agy', model: 'example', effort: 'low', maxSteps: 12, maxTokens: 2000 };
+
+function panelResult(overrides = {}) {
+  const { backend, model, effort } = comparisonSettings;
+  return {
+    backend, model, effort, runId: 'panel-run', outcome: 'done',
+    totalTokens: 0, tokenUsageStatus: 'unreported', durationMs: 60, retries: 2, queryMs: 45,
+    ...overrides,
+  };
+}
+
+test('paired comparison collects fixture state and verifies browser download content per run', async (t) => {
+  const output = await comparisonOutput(t);
+  const invocations = [];
+  const driver = (cohort) => ({
+    build: `${cohort}-build`,
+    async run({ url, goal, settings }) {
+      const task = TASKS.find(({ id }) => url.endsWith(`/${id}`));
+      invocations.push({ taskId: task.id, cohort, goal, settings });
+      const fixture = new URL('.', url);
+      const post = async (route, data) => {
+        const response = await fetch(new URL(route, fixture), { method: 'POST', body: JSON.stringify(data) });
+        assert.equal(response.ok, true);
+      };
+      const downloads = [];
+      let result;
+      switch (task.id) {
+        case 'filter-find':
+          assert.equal((await fetch(new URL(`api/filter?q=${cohort === 'control' ? 'beta' : 'alpha'}`, fixture))).ok, true);
+          result = panelResult({ tokenUsageStatus: 'zero', retries: 0 });
+          break;
+        case 'form-confirm':
+          await post('api/form/submit', { name: '김민준', quantity: 3 });
+          if (cohort === 'experiment') await post('api/form/confirm', {});
+          result = panelResult({ outcome: cohort === 'control' ? 'stopped' : 'done' });
+          break;
+        case 'table-pages': {
+          for (const page of [1, 3, 2, 2]) assert.match(await (await fetch(`${url}?page=${page}`)).text(), /TSV로 다운로드/);
+          const response = await fetch(new URL('api/table/export', fixture));
+          const filename = response.headers.get('content-disposition').split('\"')[1];
+          const content = await response.text();
+          assert.equal(content, EXPECTED_TABLE_TSV);
+          downloads.push({ filename: cohort === 'control' ? 'wrong-run.tsv' : filename, content });
+          result = panelResult({ tokenUsageStatus: 'partial', totalTokens: 18 });
+          break;
+        }
+        default:
+          assert.fail('unexpected task');
+      }
+      return { result, downloads };
+    },
+  });
+  const report = await collectComparison({
+    settings: comparisonSettings, output, repetitions: 2, signal: new AbortController().signal,
+    drivers: { control: driver('control'), experiment: driver('experiment') },
+  });
+  assert.deepEqual(JSON.parse(await fs.promises.readFile(output, 'utf8')), report);
+  assert.equal(report.plannedRuns, 12);
+  assert.equal(new Set(report.runs.map((run) => run.runId)).size, 12);
+  assert.ok(report.runs.every((run) => run.state.runId === run.runId && run.url.includes(run.runId)));
+  for (let i = 0; i < invocations.length; i += 2) {
+    const [first, second] = invocations.slice(i, i + 2);
+    assert.equal(first.cohort, i < 6 ? 'control' : 'experiment');
+    assert.notEqual(first.cohort, second.cohort);
+    assert.equal(first.taskId, second.taskId);
+    assert.equal(first.goal, second.goal);
+    assert.deepEqual(first.settings, second.settings);
+  }
+  const [controlTable, experimentTable] = report.runs.filter((run) => run.taskId === 'table-pages');
+  assert.equal(controlTable.verdict, 'partial');
+  assert.equal(controlTable.state.table.downloads[0].content, EXPECTED_TABLE_TSV);
+  assert.deepEqual(controlTable.downloads, []);
+  assert.equal(experimentTable.verdict, 'success');
+  assert.deepEqual(experimentTable.downloads, [{ filename: `table-${experimentTable.runId}.tsv`, content: EXPECTED_TABLE_TSV }]);
+  assert.equal(experimentTable.build, 'experiment-build');
+  assert.equal(experimentTable.model, comparisonSettings.model);
+  assert.equal(experimentTable.effort, comparisonSettings.effort);
+  assert.equal(experimentTable.panelRunId, 'panel-run');
+  assert.equal(experimentTable.durationMs, 60);
+  assert.equal(experimentTable.queryMs, 45);
+  assert.equal(experimentTable.retries, 2);
+  assert.ok(experimentTable.wallDurationMs >= 0);
+  assert.equal(report.runs[0].totalTokens, 0);
+  assert.equal(report.runs[2].totalTokens, null);
+  assert.equal(report.runs[2].cancelled, true);
+  assert.equal(report.runs[2].claimedDone, false);
+  const control = report.comparisons.control.overall;
+  assert.equal(control.completionRate, 0);
+  assert.equal(control.falseCompletionRate, 4 / 6);
+  assert.equal(control.cancellations, 2);
+  assert.equal(report.comparisons.experiment.overall.completionRate, 1);
+  assert.equal(report.comparisons.experiment.overall.falseCompletionRate, 0);
+  assert.deepEqual(control.tokens, { confirmedTotal: 36, reportedRuns: 4, totalRuns: 6, unreportedRuns: 2, partialRuns: 2 });
+  assert.deepEqual(control.queryMs, { n: 6, p50: 45, p90: 45 });
+  assert.equal(control.retries, 8);
+});
+
+test('interrupt checkpoints the stopped run without comparing it to a nonexistent partner', async (t) => {
+  const output = await comparisonOutput(t);
+  const controller = new AbortController();
+  const report = await collectComparison({
+    settings: comparisonSettings, output, repetitions: 1, signal: controller.signal,
+    drivers: {
+      control: { build: 'baseline', run: ({ signal }) => {
+        controller.abort();
+        assert.equal(signal.aborted, true);
+        return { result: panelResult({ outcome: 'stopped' }), downloads: [] };
+      } },
+      experiment: { build: 'next', run: () => assert.fail('must not start after interruption') },
+    },
+  });
+  assert.equal(report.interrupted, true);
+  assert.equal(report.runs.length, 1);
+  assert.equal(report.runs[0].outcome, 'stopped');
+  assert.equal(report.cohorts.control.attempted.overall.cancellations, 1);
+  assert.equal(report.cohorts.control.attempted.overall.tokens.confirmedTotal, null);
+  assert.equal(report.comparisons.control.overall.completionRate, null);
+  assert.deepEqual(JSON.parse(await fs.promises.readFile(output, 'utf8')), report);
+});
+
+test('comparison preserves evidence but excludes pairs with a mismatched model', async (t) => {
+  const output = await comparisonOutput(t);
+  await assert.rejects(collectComparison({
+    settings: comparisonSettings, output, repetitions: 1, signal: new AbortController().signal,
+    drivers: {
+      control: { build: 'baseline', run: () => ({ result: panelResult(), downloads: [] }) },
+      experiment: { build: 'next', run: () => ({ result: panelResult({ model: 'unexpected' }), downloads: [] }) },
+    },
+  }), /비교 설정과 일치하지 않습니다/);
+  const report = JSON.parse(await fs.promises.readFile(output, 'utf8'));
+  assert.equal(report.runs[1].model, 'unexpected');
+  assert.equal(report.cohorts.experiment.attempted.overall.errors, 1);
+  assert.equal(report.comparisons.control.overall.runs, 0);
+  assert.equal(report.comparisons.experiment.overall.runs, 0);
 });
 
 test('CLI serve mode exposes the local fixture pages', async () => {

@@ -974,6 +974,7 @@ wss.on('connection', (ws) => {
               success: true,
               action: result.action,
               attempt: result.attempt,
+              retries: result.retries,
               reasoning: result.reasoning || '',
               usage,
               timings,
@@ -1077,6 +1078,7 @@ wss.on('connection', (ws) => {
               paused,
               usage,
               timings,
+              retries: err.retries,
             }));
           }
           if (paused && slot.get(ws) && !slot.get(ws).dead) {
