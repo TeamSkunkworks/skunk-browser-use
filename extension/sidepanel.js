@@ -261,6 +261,7 @@ const importSiteNotesTargets = document.getElementById('importSiteNotesTargets')
 const importEnableSchedules = document.getElementById('importEnableSchedules');
 
 let confirmRiskyActions = true;
+let riskyApprovalEpoch;
 let scheduledSaveFileNoticeShown = false;
 
 function renderConfirmRiskyActionsUI() {
@@ -991,6 +992,7 @@ async function init() {
     'interactiveNotificationsEnabled',
     'scheduledSaveFileNoticeShown',
     'confirmRiskyActions',
+    'riskyApprovalEpoch',
     'previewPlanBeforeRun',
     'uiLocale',
     'sendKey',
@@ -1023,6 +1025,7 @@ async function init() {
     drawerModelScreenToggle.checked = stored.modelScreenEnabled === true;
   }
   confirmRiskyActions = resolveConfirmRiskyActions(stored.confirmRiskyActions);
+  riskyApprovalEpoch = stored.riskyApprovalEpoch;
   previewPlanBeforeRun = stored.previewPlanBeforeRun === true;
   renderConfirmRiskyActionsUI();
   if (drawerMaxStepsInput && stored.interactiveMaxSteps) {
@@ -1088,6 +1091,10 @@ async function init() {
     }
     if (changes.confirmRiskyActions) {
       confirmRiskyActions = resolveConfirmRiskyActions(changes.confirmRiskyActions.newValue);
+    }
+    if (changes.riskyApprovalEpoch) {
+      riskyApprovalEpoch = changes.riskyApprovalEpoch.newValue;
+      if (schedAllowRisky) schedAllowRisky.checked = false;
     }
     if (changes.previewPlanBeforeRun) {
       previewPlanBeforeRun = changes.previewPlanBeforeRun.newValue === true;
@@ -4178,6 +4185,7 @@ function openScheduledHistory({ threadId = null, view, historyNotice, confirmati
 }
 
 async function renderShortcutsList(focusScheduleId, watchResult) {
+  const approvalEpoch = riskyApprovalEpoch;
   const list = await scheduler.getShortcuts();
   const runRecords = await scheduler.getScheduledRunRecords();
   const latestRuns = new Map();
@@ -4227,7 +4235,7 @@ async function renderShortcutsList(focusScheduleId, watchResult) {
 
     row.querySelector('.btn-edit').onclick = () => {
       if (savingShortcut) return;
-      startEditShortcut(item);
+      startEditShortcut(item, approvalEpoch);
     };
 
     row.querySelector('.btn-del').onclick = async () => {
@@ -4357,7 +4365,7 @@ function resetShortcutForm() {
   syncShortcutFormMode();
 }
 
-function startEditShortcut(item) {
+function startEditShortcut(item, approvalEpoch) {
   if (savingShortcut) return;
   editingShortcutId = item.id;
   editingScheduleState = item.schedule
@@ -4366,7 +4374,6 @@ function startEditShortcut(item) {
         closeTabsOnSuccess: item.closeTabsOnSuccess === true,
         notifyOnChangeOnly: item.notifyOnChangeOnly === true,
         saveOnComplete: item.saveOnComplete === true,
-        allowRisky: item.allowRisky === true,
       }
     : null;
   formReplay = item.replayPath ? { prompt: String(item.prompt || '').trim(), replayPath: item.replayPath } : null;
@@ -4395,7 +4402,9 @@ function startEditShortcut(item) {
   if (schedCloseTabs) schedCloseTabs.checked = item.closeTabsOnSuccess === true;
   if (schedNotifyChanges) schedNotifyChanges.checked = item.notifyOnChangeOnly === true;
   if (schedSaveFile) schedSaveFile.checked = item.saveOnComplete === true;
-  if (schedAllowRisky) schedAllowRisky.checked = item.allowRisky === true;
+  if (schedAllowRisky) {
+    schedAllowRisky.checked = confirmRiskyActions && approvalEpoch === riskyApprovalEpoch && item.allowRisky === true;
+  }
   showFormError('');
   toggleSchedFields();
   syncShortcutFormMode();
@@ -4515,7 +4524,8 @@ async function handleCreateShortcut() {
   const formCloseTabs = schedCloseTabs?.checked === true;
   const formNotifyChanges = schedNotifyChanges?.checked === true;
   const formSaveFile = schedSaveFile?.checked === true;
-  const formAllowRisky = schedAllowRisky?.checked === true;
+  const formAllowRisky = confirmRiskyActions && schedAllowRisky?.checked === true;
+  const approvalEpoch = riskyApprovalEpoch;
   const dayOfMonth = sType === 'monthly' ? Number(schedDayOfMonth.value) : 1;
   const built = preserveSchedule
     ? { schedule: { ...targetScheduleState.schedule, enabled: false } }
@@ -4557,33 +4567,19 @@ async function handleCreateShortcut() {
     showFormError('');
 
     try {
-      await scheduler.withShortcutLock(async () => {
-        const storedRisky = await chrome.storage.local.get('confirmRiskyActions');
-        const latestConfirmRisky = resolveConfirmRiskyActions(
-          storedRisky.confirmRiskyActions ?? confirmRiskyActions,
-        );
-        const latestEditingShortcut = preserveSchedule
-          ? (await scheduler.readShortcutsBody()).find((item) => item.id === targetShortcutId) || null
-          : null;
-        const allowRisky = preserveSchedule
-          ? latestConfirmRisky && latestEditingShortcut?.allowRisky === true
-          : runsGoal && latestConfirmRisky && formAllowRisky;
-
-        await scheduler.saveShortcutBody({
-          ...(targetShortcutId ? { id: targetShortcutId } : {}),
-          command: cmd.startsWith('/') ? cmd : '/' + cmd,
-          title: title || cmd,
-          prompt,
-          resultSchema,
-          replayPath,
-          ...(!preserveSchedule ? { maxTokens } : {}),
-          closeTabsOnSuccess,
-          notifyOnChangeOnly,
-          saveOnComplete,
-          allowRisky,
-          schedule: built.schedule,
-        });
-      });
+      await scheduler.saveShortcut({
+        ...(targetShortcutId ? { id: targetShortcutId } : {}),
+        command: cmd.startsWith('/') ? cmd : '/' + cmd,
+        title: title || cmd,
+        prompt,
+        resultSchema,
+        replayPath,
+        ...(!preserveSchedule ? { maxTokens, allowRisky: runsGoal && formAllowRisky } : {}),
+        closeTabsOnSuccess,
+        notifyOnChangeOnly,
+        saveOnComplete,
+        schedule: built.schedule,
+      }, new Date(), approvalEpoch);
     } catch (error) {
       if (error instanceof DuplicateShortcutError) {
         showFormError(t('sched.err.duplicate'));
