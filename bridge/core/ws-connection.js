@@ -1,0 +1,679 @@
+import crypto from 'crypto';
+import { WebSocket } from 'ws';
+import { shouldReanchor, REANCHOR_TURN_LIMIT } from '../backends/session-reanchor.js';
+import { AgentSessionError } from '../backends/agent-session-error.js';
+import { agentSupportsImages, getAgentStatus, invalidateAgentStatus, resolveAgentBackend } from '../backends/agent-backends.js';
+import { PAUSE_ABORT_REASON } from '../backends/agent-process.js';
+import { devLog, supportErrorType } from './dev-log.js';
+import { runLocalAction } from '../local/local-actions.js';
+import { IMAGE_ATTACHMENT_SCOPE_MESSAGE, imageAttachmentsAllowed, isWiderScope, normalizeExecScope } from '../../extension/shared/exec-scope.js';
+import { publicPageUrl } from '../../extension/agent/page-tools.js';
+import { normalizeUserImages } from '../../extension/settings/user-images.js';
+import { modelScreenFrameFits } from '../../extension/agent/media/screen-capture.js';
+import { pickDefaultModel } from '../../extension/shared/model-options.js';
+import { supportActionExecution } from '../../extension/shared/action-execution.js';
+import { supportPreQueryFailure } from '../../extension/shared/pre-query-failure.js';
+import { LIMIT_OUTCOME } from '../../extension/shared/limit-outcomes.js';
+import { incomingQueryScope } from '../mcp/mcp-protocol.js';
+import { MCP_GOAL_ERRORS, mcpGoalActionError, normalizeMcpAllowedHosts } from '../../extension/mcp/mcp-policy.js';
+import { completeMcpResult, forgetMcpPanel, forwardMcpProgress, noteMcpPanel } from '../mcp/mcp-hub.js';
+import {
+  SESSION_IDLE_LIMIT_MS,
+  abortQueries,
+  armIdleClose,
+  armQueryDeadline,
+  armRunImagesIdle,
+  armStandbySession,
+  askSession,
+  canReuseSession,
+  clearIdleClose,
+  closeRunSession,
+  closeSession,
+  closeStandbySession,
+  enqueueMessage,
+  forgetClientRunImages,
+  forgetRunImages,
+  isolatedSessions,
+  markRunPaused,
+  rememberRunImages,
+  runImagesExpired,
+  runImagesFor,
+  sessionSlot,
+  sessions,
+  standbySessions,
+  summarizeTurnMetrics,
+  trackQuery,
+  unmarkRunPaused,
+  untrackQuery,
+} from './session-registry.js';
+
+const SESSION_ERROR_MESSAGES = new Map([
+  ['AGENT_SESSION_ENDED', 'CLI 세션이 종료되었습니다.'],
+  ['AGENT_SESSION_TIMEOUT', 'CLI 응답 대기 시간이 초과되었습니다.'],
+  ['ABORTED', '작업이 중지되었습니다.'],
+  ['PAUSED', '질의가 일시정지되었습니다.'],
+  ['AGENT_SCREEN_UNSUPPORTED', '이 세션은 화면 캡처를 받을 수 없습니다.'],
+  ['AGENT_SCREEN_LIMIT', '이번 실행에서 보낼 수 있는 화면 캡처 수를 초과했습니다.'],
+  ['AGENT_SCREEN_TOO_LARGE', '화면 캡처가 모델 전송 크기 제한을 넘습니다.'],
+]);
+const MAX_ENDED_RUNS = 2000;
+
+function guardMessageHandler(handler) {
+  return (raw) => {
+    try {
+      handler(raw);
+    } catch (err) {
+      console.error('[Bridge] Unexpected error while handling a message:', err);
+    }
+  };
+}
+
+export function createWsConnectionHandler({ isShuttingDown, reportShutdownFailure, bridgeIdentityFields }) {
+  const clientRuns = new WeakMap();
+  const endedRuns = new Set();
+  const mcpGoalRuns = new WeakMap();
+
+  function goalRestriction(ws, msg) {
+    let runs = mcpGoalRuns.get(ws);
+    const runId = typeof msg.runId === 'string' ? msg.runId : '';
+    if (!runId.trim() && (msg.type === 'query_action' || msg.type === 'local_action')
+      && (msg.mcpGoal === true || runs?.size)) {
+      return { allowedHosts: [], error: 'MCP goal runId is required' };
+    }
+    let restriction = runs?.get(runId);
+    if (msg.type === 'query_action' && msg.mcpGoal === true && !restriction) {
+      let error = '';
+      let allowedHosts = [];
+      try { allowedHosts = normalizeMcpAllowedHosts(msg.allowedHosts); } catch (err) { error = err.message; }
+      restriction = { allowedHosts, error };
+      if (!runs) { runs = new Map(); mcpGoalRuns.set(ws, runs); }
+      runs.set(runId, restriction);
+    }
+    return restriction || null;
+  }
+
+  function validateGoalAction(action, restriction, currentUrl) {
+    const reason = mcpGoalActionError(action, { allowedHosts: restriction.allowedHosts, currentUrl });
+    if (reason) throw new Error(MCP_GOAL_ERRORS[reason]);
+  }
+
+  function registerClientRun(ws, runId, scope, backend, model, effort) {
+    if (typeof runId !== 'string' || !runId) return backend;
+    let runs = clientRuns.get(ws);
+    if (!runs) {
+      runs = new Map();
+      clientRuns.set(ws, runs);
+    }
+    if (!runs.has(runId)) runs.set(runId, { scope: normalizeExecScope(scope), backend, model: model || '', effort });
+    return runs.get(runId).backend;
+  }
+
+  function rememberClientRunModel(ws, runId, meta) {
+    const runInfo = clientRuns.get(ws)?.get(runId);
+    if (!runInfo || !meta) return;
+    if (meta.backend) runInfo.backend = meta.backend;
+    if (meta.model) runInfo.model = meta.model;
+    if (meta.effort !== undefined) runInfo.effort = meta.effort;
+  }
+
+  function runLogMeta(ws, runId, slot, msg, meta = null) {
+    const activeSession = slot?.get?.(ws);
+    const matchedSession = activeSession && (!runId || activeSession.runId === runId)
+      ? activeSession
+      : [sessions.get(ws), isolatedSessions.get(ws)].find((s) => s && (!runId || s.runId === runId));
+    const runInfo = clientRuns.get(ws)?.get(runId);
+    const backend = matchedSession?.backend ?? meta?.backend ?? msg?.backend ?? runInfo?.backend;
+    const settings = matchedSession?.modelSettings;
+    const model = settings?.model || meta?.model || runInfo?.model || msg?.model || (backend ? null : undefined);
+    const effort = settings?.effort ?? meta?.effort ?? runInfo?.effort ?? msg?.effort;
+    return {
+      ...(backend ? { backend } : {}),
+      ...(model !== undefined ? { model } : {}),
+      ...(effort !== undefined ? { effort } : {}),
+    };
+  }
+
+  function clientRunScope(ws, runId) {
+    return clientRuns.get(ws)?.get(runId)?.scope ?? null;
+  }
+
+  function assertScopeNotWider(ws, runId, scope, { requireRun = false } = {}) {
+    const normalized = normalizeExecScope(scope);
+    const runScope = clientRunScope(ws, runId);
+    if (!runScope) {
+      if (requireRun) throw new Error('No run in progress for this local action');
+      return normalized;
+    }
+    if (isWiderScope(normalized, runScope)) {
+      throw new Error(`Scope "${normalized}" is wider than the "${runScope}" scope of the run`);
+    }
+    return normalized;
+  }
+
+  async function closeTimedOutRun(ws, runId) {
+    if (!runId) return;
+    unmarkRunPaused(ws, runId);
+    forgetRunImages(ws, runId);
+    if (standbySessions.get(ws)?.runId === runId) await closeStandbySession(ws);
+    for (const slot of [sessions, isolatedSessions]) {
+      if (slot.get(ws)?.runId === runId) await closeSession(ws, slot, false);
+    }
+  }
+
+  function forgetClientRun(ws, runId) {
+    clientRuns.get(ws)?.delete(runId);
+    unmarkRunPaused(ws, runId);
+  }
+
+  return function handleConnection(ws) {
+    ws.on('message', guardMessageHandler((raw) => {
+      if (isShuttingDown()) return;
+      let msg;
+      try {
+        msg = JSON.parse(raw.toString());
+      } catch {
+        return ws.send(JSON.stringify({ type: 'error', error: 'Invalid JSON message' }));
+      }
+
+      if (typeof msg !== 'object' || msg === null || Array.isArray(msg)) {
+        return ws.send(JSON.stringify({ type: 'error', error: 'Invalid message' }));
+      }
+
+      if (msg.type === 'ping') {
+        return ws.send(JSON.stringify({ type: 'pong', timestamp: Date.now() }));
+      }
+
+      let queryAbortCtrl = null;
+      const receivedAt = Date.now();
+      if (msg.type === 'abort_query') {
+        const timedOut = msg.reason === LIMIT_OUTCOME.TIME;
+        if (!timedOut) markRunPaused(ws, msg.runId || '');
+        abortQueries(ws, {
+          queryId: msg.queryId || '',
+          runId: msg.runId || '',
+          reason: timedOut ? LIMIT_OUTCOME.TIME : PAUSE_ABORT_REASON,
+        });
+        if (timedOut) enqueueMessage(ws, () => closeTimedOutRun(ws, msg.runId));
+        return;
+      }
+      if (msg.type === 'abort_local') {
+        if (typeof msg.queryId !== 'string' || !msg.queryId) return;
+        abortQueries(ws, {
+          queryId: msg.queryId,
+          runId: msg.runId || '',
+        });
+        return;
+      }
+      if (msg.type === 'pause_run') {
+        markRunPaused(ws, msg.runId || '');
+        return;
+      }
+      if (msg.type === 'stop') {
+        unmarkRunPaused(ws);
+        abortQueries(ws);
+      }
+      if (msg.type === 'end_run') {
+        if (typeof msg.runId !== 'string' || !msg.runId.trim()) return;
+        if (!endedRuns.has(msg.runId)) {
+          abortQueries(ws, {
+            runId: msg.runId,
+            reason: msg.outcome === LIMIT_OUTCOME.TIME ? LIMIT_OUTCOME.TIME : undefined,
+          });
+        }
+      }
+
+      const restriction = goalRestriction(ws, msg);
+      if (msg.type === 'query_action' && (msg.mcp === true || restriction)) {
+        msg.scope = incomingQueryScope(msg.scope, true);
+        msg.screenToModel = false;
+      }
+
+      if (msg.type === 'query_action') {
+        try {
+          assertScopeNotWider(ws, msg.runId, msg.scope);
+          const pinned = clientRuns.get(ws)?.get(msg.runId)?.backend;
+          const backend = msg.backend == null || msg.backend === '' ? (pinned || resolveAgentBackend()) : resolveAgentBackend(msg.backend);
+          if (pinned && pinned !== backend) throw new Error('Cannot change the agent backend of an active run.');
+          msg.backend = registerClientRun(ws, msg.runId, msg.scope, backend, msg.model, msg.effort);
+        } catch (err) {
+          console.log(`[Bridge] Step ${Number.isSafeInteger(msg.step) ? msg.step : '?'} rejected: ${supportErrorType(err)}`);
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({
+              type: 'action_result',
+              id: msg.id,
+              success: false,
+              error: err.message,
+            }));
+          }
+          return;
+        }
+        unmarkRunPaused(ws, msg.runId || '');
+      }
+      if (msg.type === 'query_action' || msg.type === 'local_action') {
+        queryAbortCtrl = new AbortController();
+        queryAbortCtrl.queryId = msg.id || '';
+        queryAbortCtrl.runId = msg.runId || '';
+        trackQuery(ws, queryAbortCtrl);
+        if (msg.type === 'local_action') armQueryDeadline(queryAbortCtrl, msg.runDeadlineAt);
+      }
+      if (msg.type === 'check_status') {
+        (async () => {
+          let backend;
+          try {
+            backend = resolveAgentBackend(msg.backend);
+            const status = await getAgentStatus(backend, { force: msg.force === true });
+            if (ws.readyState === WebSocket.OPEN) {
+              ws.send(JSON.stringify({
+                type: 'status_result',
+                id: msg.id,
+                ...bridgeIdentityFields(),
+                backend: status.backend,
+                supportsImages: status.supportsImages,
+                installed: status.installed,
+                loggedIn: status.loggedIn,
+                reason: status.reason,
+                error: status.error,
+                details: status.details,
+                availableModels: status.availableModels || [],
+                defaultModel: status.backend === 'agy' ? pickDefaultModel(status.availableModels) : status.defaultModel,
+                modelEfforts: status.modelEfforts,
+                modelCatalogReason: status.modelCatalogReason,
+                cliPath: status.cliPath,
+              }));
+            }
+          } catch (err) {
+            if (ws.readyState === WebSocket.OPEN) {
+              ws.send(JSON.stringify({
+                type: 'status_result',
+                id: msg.id,
+                ...bridgeIdentityFields(),
+                backend,
+                supportsImages: backend ? agentSupportsImages(backend) : undefined,
+                installed: true,
+                reason: 'exited',
+                loggedIn: false,
+                error: err.message,
+                details: err.message,
+                availableModels: [],
+              }));
+            }
+          }
+        })();
+        return;
+      }
+      if (msg.type === 'prepare_session') {
+        let backend;
+        try { backend = resolveAgentBackend(msg.backend); } catch { return; }
+        msg.backend = backend;
+        enqueueMessage(ws, () => {
+          if (isShuttingDown()) return;
+          const currentSession = sessions.get(ws);
+          if (!currentSession || !canReuseSession(ws, currentSession, msg) || shouldReanchor(currentSession, msg)) {
+            armStandbySession(ws, {
+              backend,
+              model: msg.model,
+              effort: msg.effort,
+              scope: msg.scope,
+              conversationId: msg.conversationId,
+              screenToModel: msg.screenToModel,
+              userInstructions: msg.userInstructions,
+            });
+          }
+        });
+        return;
+      }
+
+      if (msg.type === 'panel_state') {
+        if (noteMcpPanel(ws, msg)) {
+          ws.send(JSON.stringify({ type: 'panel_state_ok' }));
+        }
+        return;
+      }
+
+      if (msg.type === 'mcp_result') {
+        completeMcpResult(msg, ws);
+        return;
+      }
+      if (msg.type === 'mcp_progress') {
+        forwardMcpProgress(msg, ws);
+        return;
+      }
+
+      enqueueMessage(ws, async () => {
+
+        if (msg.type === 'stop') {
+          console.log('[Bridge] Received stop signal');
+          await closeSession(ws);
+          await closeSession(ws, isolatedSessions);
+          mcpGoalRuns.delete(ws);
+          if (ws.readyState === WebSocket.OPEN) {
+            try {
+              ws.send(JSON.stringify({ type: 'stopped', id: msg.id }));
+            } catch {}
+          }
+          return;
+        }
+
+        if (msg.type === 'action_execution') {
+          const query = clientRuns.get(ws)?.get(msg.runId)?.executionQuery;
+          if (query && query.requestId === msg.requestId) {
+            const data = supportActionExecution(msg.data);
+            if (data) devLog('action execution', '', { ...query, kind: 'action.execution', data });
+          }
+          return;
+        }
+
+        if (msg.type === 'end_run') {
+          const { runId } = msg;
+          if (!endedRuns.has(runId)) {
+            if (endedRuns.size === MAX_ENDED_RUNS) endedRuns.delete(endedRuns.values().next().value);
+            endedRuns.add(runId);
+            const preQueryFailure = msg.outcome === 'error' ? supportPreQueryFailure(msg.preQueryFailure) : undefined;
+            devLog('run ended', '', {
+              kind: 'run.end',
+              runId,
+              ...runLogMeta(ws, runId, null, msg),
+              ...(Number.isInteger(msg.step) && msg.step >= 0 ? { step: msg.step } : {}),
+              data: { outcome: msg.outcome, steps: msg.steps, endedAt: msg.endedAt, preQueryFailure },
+              toConsole: false,
+            });
+            if (msg.outcome === LIMIT_OUTCOME.TIME) {
+              await closeTimedOutRun(ws, runId);
+            } else {
+              await closeRunSession(ws, runId);
+              forgetRunImages(ws, runId);
+            }
+            forgetClientRun(ws, runId);
+            mcpGoalRuns.get(ws)?.delete(runId);
+          }
+          if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'end_run_ack', runId }));
+          return;
+        }
+
+        if (msg.type === 'end_conversation') {
+          if (!msg.conversationId) return;
+          if (standbySessions.get(ws)?.conversationId === msg.conversationId) {
+            await closeStandbySession(ws);
+          }
+          if (sessions.get(ws)?.conversationId === msg.conversationId) {
+            await closeSession(ws);
+          }
+          return;
+        }
+
+        if (msg.type === 'local_action') {
+          const abortCtrl = queryAbortCtrl;
+          const active = sessions.get(ws);
+          const hasRunId = Boolean(msg.runId);
+          const ownsActive = active && ((hasRunId && active.runId === msg.runId)
+            || (msg.conversationId && active.conversationId === msg.conversationId));
+          const ownsIsolated = hasRunId && isolatedSessions.get(ws)?.runId === msg.runId;
+          const slot = ownsActive ? sessions : ownsIsolated ? isolatedSessions : null;
+          const scope = normalizeExecScope(msg.scope);
+          if (slot) clearIdleClose(ws, slot);
+          try {
+            if (abortCtrl?.signal?.aborted || (abortCtrl?.runDeadlineAt && Date.now() >= abortCtrl.runDeadlineAt)) {
+              throw new Error('Operation aborted by user');
+            }
+            if (restriction) throw new Error('Local actions are forbidden for MCP goals');
+            assertScopeNotWider(ws, msg.runId, scope, { requireRun: true });
+            const detail = await runLocalAction(msg.action, { scope, signal: abortCtrl.signal });
+            console.log(`[Bridge] Local action completed (scope ${scope})`);
+            if (ws.readyState === WebSocket.OPEN) {
+              ws.send(JSON.stringify({ type: 'local_result', id: msg.id, success: true, detail }));
+            }
+          } catch (err) {
+            if (isShuttingDown() && err.code === 'localCleanupFailed') {
+              reportShutdownFailure('Local shell cleanup was not confirmed.');
+            }
+            console.log('[Bridge] Local action rejected');
+            if (ws.readyState === WebSocket.OPEN) {
+              ws.send(JSON.stringify({ type: 'local_result', id: msg.id, success: false, error: err.message }));
+            }
+          } finally {
+            untrackQuery(ws, abortCtrl);
+            if (slot?.has(ws)) armIdleClose(ws, SESSION_IDLE_LIMIT_MS, slot);
+          }
+          return;
+        }
+
+        if (msg.type === 'query_action') {
+          const { id, step, model } = msg;
+          const abortCtrl = queryAbortCtrl;
+          const slot = sessionSlot(ws, msg);
+          clearIdleClose(ws, slot);
+          const requestId = crypto.randomUUID();
+          const queryLog = { requestId, step, runId: msg.runId, toConsole: false };
+          const hasPreviousAnswer = typeof msg.resultSchemaPreviousAnswer === 'string';
+          const phase = msg.planOnly === true ? 'plan' : (msg.resultSchemaError || hasPreviousAnswer ? 'correction' : 'action');
+          devLog('query started', '', { ...queryLog, kind: 'query.start', data: { phase } });
+
+          let queueMs = 0;
+          try {
+            if (abortCtrl?.signal?.aborted) {
+              throw new Error('Operation aborted by user');
+            }
+            if (restriction?.error) throw new Error(restriction.error);
+            if (restriction && (msg.screenshot || (Array.isArray(msg.attachments) && msg.attachments.length))) {
+              throw new Error('Files and screenshots are forbidden for MCP goals');
+            }
+            const attachments = normalizeUserImages(msg.attachments);
+            if (!attachments.ok) {
+              throw new Error(attachments.error);
+            }
+            if (attachments.images.length > 0
+              && (typeof msg.runId !== 'string' || !msg.runId.trim() || !clientRuns.get(ws)?.has(msg.runId))) {
+              throw new Error('이미지 첨부를 현재 실행에 연결할 수 없습니다.');
+            }
+            rememberRunImages(ws, msg.runId, attachments.images);
+            const images = runImagesFor(ws, msg.runId);
+            if (!hasPreviousAnswer
+              && (msg.attachmentsExpected === true || runImagesExpired(ws, msg.runId)) && images.length === 0) {
+              throw Object.assign(new Error('이미지 첨부를 복구하지 못해 현재 실행을 중단했습니다. 이미지를 다시 첨부해 새 실행을 시작해 주세요.'), {
+                attachmentsMissing: true,
+              });
+            }
+            queueMs = Date.now() - receivedAt;
+            const scope = normalizeExecScope(msg.scope);
+            if (!imageAttachmentsAllowed(scope) && images.length > 0) {
+              throw new Error(IMAGE_ATTACHMENT_SCOPE_MESSAGE);
+            }
+            const screenshot = normalizeUserImages(msg.screenshot ? [msg.screenshot] : []);
+            if (!screenshot.ok) {
+              throw new Error(screenshot.error);
+            }
+            if (!agentSupportsImages(msg.backend) && (attachments.images.length > 0 || msg.screenToModel || screenshot.images.length > 0)) {
+              throw new Error(`${msg.backend} does not support images in the browser bridge.`);
+            }
+            if (screenshot.images.length > 0) {
+              if (msg.screenToModel !== true) throw new Error('화면을 모델에 보내기가 켜진 질의에서만 화면을 보낼 수 있습니다.');
+              if (!imageAttachmentsAllowed(scope)) throw new Error(IMAGE_ATTACHMENT_SCOPE_MESSAGE);
+              if (!modelScreenFrameFits(screenshot.images[0].data)) throw new Error('화면 캡처가 모델 전송 크기 제한을 넘습니다.');
+            }
+            const scopeNote = scope === 'browser' ? '' : ` · scope ${scope}`;
+            console.log(`[Bridge] Querying ${msg.backend} session (${model || 'auto'}${scopeNote}) for step ${step} on ${publicPageUrl(msg.url)}`);
+            const result = await askSession(ws, {
+              ...msg,
+              requestId,
+              queryId: id,
+              siteTools: restriction ? undefined : msg.siteTools,
+              screenshot: screenshot.images[0] ?? null,
+              mcpAllowedHosts: restriction?.allowedHosts,
+            }, abortCtrl.signal);
+            abortCtrl.signal.throwIfAborted();
+            if (restriction) validateGoalAction(result.action, restriction, msg.url);
+            const finished = result?.action?.action === 'done';
+            rememberClientRunModel(ws, msg.runId, runLogMeta(ws, msg.runId, slot, msg));
+
+            untrackQuery(ws, abortCtrl);
+
+            const timings = {
+              queueMs,
+              sessionMs: result.timings?.sessionMs || 0,
+              modelMs: result.timings?.modelMs || 0,
+            };
+            const usage = result.usage || null;
+            console.log(summarizeTurnMetrics(step, usage, timings));
+
+            if (ws.readyState === WebSocket.OPEN) {
+              const runInfo = clientRuns.get(ws)?.get(msg.runId);
+              if (runInfo && phase === 'action' && Number.isSafeInteger(step) && step >= 1) {
+                runInfo.executionQuery = queryLog;
+              }
+              ws.send(JSON.stringify({
+                type: 'action_result',
+                id,
+                requestId,
+                success: true,
+                action: result.action,
+                attempt: result.attempt,
+                retries: result.retries,
+                reasoning: result.reasoning || '',
+                usage,
+                timings,
+              }));
+            }
+            devLog('query succeeded', '', { ...queryLog, kind: 'query.result', data: { success: true, done: finished } });
+            armIdleClose(ws, SESSION_IDLE_LIMIT_MS, slot);
+            armRunImagesIdle(ws, msg.runId);
+            const activeSession = slot.get(ws);
+            if (!finished
+              && phase !== 'correction'
+              && !restriction
+              && (!standbySessions.get(ws)?.conversationId || msg.conversationId === standbySessions.get(ws)?.conversationId)
+              && activeSession?.turns >= REANCHOR_TURN_LIMIT - 1) {
+              armStandbySession(ws, {
+                backend: msg.backend,
+                model: msg.model,
+                effort: msg.effort,
+                scope: msg.scope,
+                conversationId: msg.conversationId,
+                screenToModel: msg.screenToModel,
+                runId: msg.runId,
+                goal: msg.goal,
+                threadContext: msg.threadContext,
+                reanchored: true,
+              });
+            }
+          } catch (err) {
+            untrackQuery(ws, abortCtrl);
+            const aborted = abortCtrl.signal.aborted;
+            const abortReason = abortCtrl.signal.reason;
+            const waitingForExit = !aborted && err?.code === 'AGENT_PREVIOUS_PROCESS_PENDING';
+            const paused = waitingForExit || abortReason === PAUSE_ABORT_REASON;
+            if (!paused) {
+              forgetRunImages(ws, msg.runId);
+            }
+            const authFailed = !aborted && err?.code === 'AGENT_NOT_LOGGED_IN';
+            let error;
+            if (waitingForExit) {
+              error = '이전 CLI 프로세스가 아직 종료되지 않아 현재 단계를 보류했습니다. 해당 프로세스가 종료된 뒤 \'계속\'을 누르면 같은 단계부터 다시 시도합니다.';
+            } else if (paused) {
+              error = '질의가 일시정지되었습니다.';
+            } else if (aborted) {
+              error = abortReason === LIMIT_OUTCOME.TIME ? '최대 실행 시간을 초과했습니다.' : '작업이 중지되었습니다.';
+            } else if (authFailed) {
+              error = 'CLI에 다시 로그인해 주세요.';
+            } else if (err instanceof AgentSessionError) {
+              error = SESSION_ERROR_MESSAGES.get(err.code) ?? 'CLI 요청에 실패했습니다.';
+            } else {
+              error = err?.message || '행동 결정 실패';
+            }
+            const usage = err?.usage || null;
+            const errorMeta = runLogMeta(ws, msg.runId, slot, msg, err?.runLogMeta);
+            rememberClientRunModel(ws, msg.runId, errorMeta);
+            devLog('query failed', '', { ...queryLog, kind: 'query.result', data: { success: false } });
+            const timings = { queueMs, sessionMs: err?.timings?.sessionMs || 0, modelMs: err?.timings?.modelMs || 0 };
+            if (aborted) {
+              console.log(`[Bridge] Step ${step ?? '?'} ${paused ? 'paused' : 'aborted'}`);
+              devLog(`step aborted (step ${step ?? '?'})`, error, {
+                kind: 'error',
+                step,
+                runId: msg?.runId,
+                requestId,
+                ...errorMeta,
+                aborted: true,
+                usage,
+                usageUnit: 'per-turn',
+                timings,
+                toConsole: false,
+                errorType: paused ? 'paused' : 'aborted',
+              });
+            } else {
+              const errorType = supportErrorType(err);
+              console.log(`[Bridge] Step ${Number.isSafeInteger(step) ? step : '?'} failed: ${errorType} (request ${requestId})`);
+              console.log(summarizeTurnMetrics(step, usage, timings));
+              if (authFailed) {
+                invalidateAgentStatus(msg.backend);
+              }
+              devLog(`step failed (step ${step ?? '?'})`, error, {
+                kind: 'error',
+                step,
+                runId: msg?.runId,
+                requestId,
+                ...errorMeta,
+                usage,
+                usageUnit: 'per-turn',
+                timings,
+                toConsole: false,
+                errorType,
+              });
+            }
+            if (ws.readyState === WebSocket.OPEN) {
+              ws.send(JSON.stringify({
+                type: 'action_result',
+                id,
+                success: false,
+                attachmentsMissing: err?.attachmentsMissing === true ? true : undefined,
+                error,
+                budgetExhausted: !aborted && err?.budgetExhausted ? true : undefined,
+                authFailedBackend: authFailed ? msg.backend : undefined,
+                aborted,
+                paused,
+                usage,
+                timings,
+                retries: err.retries,
+              }));
+            }
+            if (paused && slot.get(ws) && !slot.get(ws).dead) {
+              markRunPaused(ws, msg.runId || '');
+            } else {
+              unmarkRunPaused(ws, msg.runId || '');
+              await closeSession(ws, slot, Boolean(msg.conversationId));
+            }
+          }
+        }
+      });
+    }));
+
+    ws.on('close', () => {
+      abortQueries(ws);
+      for (const [runId] of clientRuns.get(ws) ?? []) {
+        if (endedRuns.has(runId)) continue;
+        devLog('run connection lost', '', {
+          kind: 'run.end',
+          runId,
+          ...runLogMeta(ws, runId),
+          data: { connectionLost: true },
+          toConsole: false,
+        });
+      }
+      if (!isShuttingDown()) {
+        enqueueMessage(ws, async () => {
+          await closeSession(ws);
+          await closeSession(ws, isolatedSessions);
+        });
+      }
+      forgetClientRunImages(ws);
+      forgetMcpPanel(ws);
+      unmarkRunPaused(ws);
+      clientRuns.delete(ws);
+      mcpGoalRuns.delete(ws);
+      console.log('[Bridge] Client disconnected');
+    });
+
+    ws.on('error', (err) => {
+      console.warn('[Bridge] WebSocket client error:', err.message);
+    });
+  };
+}

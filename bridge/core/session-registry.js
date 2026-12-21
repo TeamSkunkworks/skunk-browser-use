@@ -1,5 +1,5 @@
 import { WebSocket } from 'ws';
-import { shouldReanchor, REANCHOR_TURN_LIMIT } from '../backends/agy-session.js';
+import { shouldReanchor, REANCHOR_TURN_LIMIT } from '../backends/session-reanchor.js';
 import { AgentSessionError } from '../backends/agent-session-error.js';
 import { createAgentSession, resolveAgentBackend } from '../backends/agent-backends.js';
 import { PAUSE_ABORT_REASON } from '../backends/agent-process.js';

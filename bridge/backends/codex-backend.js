@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { strictActionSchemaFor, strictPlanSchema } from './agy-client.js';
+import { strictActionSchemaFor, strictPlanSchema } from './action-schema.js';
 import { createAgentProcessScope, PAUSE_ABORT_REASON, runAgentProcess } from './agent-process.js';
 import { CLI_GROUP_STOP_TIMEOUT_MS } from './cli-process-group.js';
 import { createReasoningBuffer } from './cli-output-limits.js';
