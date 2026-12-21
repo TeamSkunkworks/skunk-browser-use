@@ -104,6 +104,7 @@ export const messages = {
     'secret.deleteLabel': '{name} 삭제',
 
     'history.clearConfirm': '저장된 기록을 모두 삭제할까요? 되돌릴 수 없습니다.',
+    'history.deleteConfirm': '이 실행 기록과 답변을 삭제할까요? 되돌릴 수 없습니다.',
     'history.deleteFailed': '기록을 삭제하지 못했습니다. 다시 시도해 주세요.',
     'history.exportConfirm': '목표와 답변에는 페이지에서 읽은 개인정보가 포함될 수 있습니다. 저장된 입력값·URL 가림은 유지되지만 파일 공유와 보관에 주의해 주세요. 기록을 내보낼까요?',
     'history.dateRangeInvalid': '시작일은 종료일보다 늦을 수 없습니다.',
@@ -320,6 +321,7 @@ export const messages = {
     'secret.deleteLabel': 'Delete {name}',
 
     'history.clearConfirm': 'Delete all saved history? This can\u2019t be undone.',
+    'history.deleteConfirm': 'Delete this run and its answers? This can\u2019t be undone.',
     'history.deleteFailed': 'Could not delete history. Try again.',
     'history.exportConfirm': 'Goals and answers may contain personal information read from pages. Masking of saved inputs and URLs is kept, but be careful when sharing or storing the file. Export history?',
     'history.dateRangeInvalid': 'Start date can\u2019t be later than end date.',

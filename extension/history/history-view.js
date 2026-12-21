@@ -181,6 +181,11 @@ export function createHistoryView({
     }
   }
 
+  async function removeEntry(id) {
+    if (!globalThis.confirm(t('history.deleteConfirm'))) return false;
+    return deleteHistory(() => store.remove(id));
+  }
+
   function buildListItem(summary) {
     const item = element(doc, 'li', 'history-item');
 
@@ -206,7 +211,7 @@ export function createHistoryView({
 
     open.append(head, metaLine);
     const remove = iconButton(doc, 'trash', t('history.deleteEntry', { goal: summary.goal }), async () => {
-      if (!(await deleteHistory(() => store.remove(summary.id)))) return;
+      if (!(await removeEntry(summary.id))) return;
       await renderList();
     });
     remove.classList.add('history-delete');
@@ -455,7 +460,7 @@ export function createHistoryView({
       remove.type = 'button';
       remove.dataset.focusKey = 'delete';
       remove.onclick = async () => {
-        if (!(await deleteHistory(() => store.remove(summary.id)))) return;
+        if (!(await removeEntry(summary.id))) return;
         if (isOpen() && openThreadId === summary.id) await showList();
       };
       actions.append(remove);
