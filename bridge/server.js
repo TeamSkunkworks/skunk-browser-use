@@ -829,7 +829,8 @@ wss.on('connection', (ws) => {
         clearIdleClose(ws, slot);
         const requestId = crypto.randomUUID();
         const queryLog = { requestId, step, runId: msg.runId, toConsole: false };
-        const phase = msg.planOnly === true ? 'plan' : (msg.resultSchemaError ? 'correction' : 'action');
+        const hasPreviousAnswer = typeof msg.resultSchemaPreviousAnswer === 'string';
+        const phase = msg.planOnly === true ? 'plan' : (msg.resultSchemaError || hasPreviousAnswer ? 'correction' : 'action');
         devLog('query started', '', { ...queryLog, kind: 'query.start', data: { phase } });
 
         let queueMs = 0;
@@ -851,7 +852,7 @@ wss.on('connection', (ws) => {
           }
           rememberRunImages(ws, msg.runId, attachments.images);
           const images = runImagesFor(ws, msg.runId);
-          if (typeof msg.resultSchemaPreviousAnswer !== 'string'
+          if (!hasPreviousAnswer
             && (msg.attachmentsExpected === true || runImagesExpired(ws, msg.runId)) && images.length === 0) {
             throw Object.assign(new Error('이미지 첨부를 복구하지 못해 현재 실행을 중단했습니다. 이미지를 다시 첨부해 새 실행을 시작해 주세요.'), {
               attachmentsMissing: true,

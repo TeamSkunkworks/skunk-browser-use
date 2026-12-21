@@ -638,8 +638,20 @@ test('execution timeout aborts the active query and closes conversation sessions
   }
 });
 
-test('isolated done candidates keep run resources until completion or cancellation', { timeout: 5000 }, async () => {
-  isolateTempDir();
+test('isolated done candidates keep run resources until completion or cancellation', { timeout: 5000 }, async (t) => {
+  const logPath = path.join(isolateTempDir(), 'dev.jsonl');
+  const previous = Object.fromEntries(['AGY_BRIDGE_DEV', 'AGY_BRIDGE_DEV_LOG', 'AGY_BRIDGE_DEV_RAW'].map((key) => [key, process.env[key]]));
+  process.env.AGY_BRIDGE_DEV = '1';
+  process.env.AGY_BRIDGE_DEV_LOG = logPath;
+  delete process.env.AGY_BRIDGE_DEV_RAW;
+  resetDevLog();
+  t.after(() => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    resetDevLog();
+  });
   const bridge = await startBridge(0);
   const ws = new WebSocket(`ws://127.0.0.1:${bridge.port}/`, wsAuth(bridge.token));
   const image = { mimeType: 'image/png', data: 'AAAA' };
@@ -704,7 +716,8 @@ test('isolated done candidates keep run resources until completion or cancellati
 
       const correction = query('correction', {
         ...page, lastResults: [{ detail: 'Large previous page result' }],
-        resultSchemaError, resultSchemaPreviousAnswer: previousAnswer,
+        resultSchemaError: runId === 'reuse' ? undefined : resultSchemaError,
+        resultSchemaPreviousAnswer: previousAnswer,
       });
       if (runId === 'cancel') {
         await correctionStarted.promise;
@@ -719,7 +732,7 @@ test('isolated done candidates keep run resources until completion or cancellati
       const corrected = requests.at(-1);
       assert.equal(corrected.session !== original.session, runId === 'reanchor');
       assert.ok(corrected.prompt.includes(previousAnswer));
-      assert.ok(corrected.prompt.includes(resultSchemaError));
+      if (runId !== 'reuse') assert.ok(corrected.prompt.includes(resultSchemaError));
       assert.ok(corrected.prompt.includes(JSON.stringify(resultSchema)));
       assert.doesNotMatch(corrected.prompt, /A product page|Large previous page result/);
       assert.equal(corrected.images, undefined);
@@ -727,6 +740,12 @@ test('isolated done candidates keep run resources until completion or cancellati
       assert.ok(closes.includes(corrected.session));
     }
     assert.equal(sessions.length, 4);
+    await flushDevLog();
+    const events = fs.readFileSync(logPath, 'utf8').trim().split(/\n/).map((line) => JSON.parse(line));
+    assert.deepEqual(
+      events.filter((event) => event.kind === 'query.start' && event.runId === 'reuse').map((event) => event.data.phase),
+      ['action', 'correction'],
+    );
   } finally {
     ws.terminate();
     await closeAllSessions();

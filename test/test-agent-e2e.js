@@ -1060,7 +1060,7 @@ test('run images are restored after each missing-cache response', async () => {
   assert.ok(bridge.queries.every(({ attachmentsExpected }) => attachmentsExpected === true));
 });
 
-test('structured done retries resend explicit run attachments on the same connection', async () => {
+test('structured done retries omit explicit run attachments on the same connection', async () => {
   setupMockChrome([{ id: 7902, url: 'https://example.com/', title: 'Example' }]);
   const attachments = [{ mimeType: 'image/png', data: 'AAAA' }];
   const bridge = {
@@ -1086,8 +1086,12 @@ test('structured done retries resend explicit run attachments on the same connec
 
   assert.strictEqual(result.success, true);
   assert.strictEqual(bridge.queries.length, 2);
-  assert.deepStrictEqual(bridge.queries.map(({ attachments: sent }) => sent), [attachments, attachments]);
-  assert.ok(bridge.queries.every(({ attachmentsExpected }) => attachmentsExpected === true));
+  const [initial, correction] = bridge.queries;
+  assert.deepStrictEqual(initial.attachments, attachments);
+  assert.strictEqual(initial.attachmentsExpected, true);
+  assert.strictEqual(correction.resultSchemaPreviousAnswer, '{"unexpected":true}');
+  assert.ok(!Object.hasOwn(correction, 'attachments'));
+  assert.ok(!Object.hasOwn(correction, 'attachmentsExpected'));
 });
 
 test('history sent after navigation redacts page and opened-tab URLs', async () => {
