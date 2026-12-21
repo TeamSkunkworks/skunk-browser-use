@@ -18,7 +18,7 @@ test('period boundaries, outcome counts and scheduled split use retained index r
   const [week, interactive, scheduled] = summarizeHistoryPeriod(entries, 7, now);
   assert.deepEqual(week, {
     label: '전체', count: 2, outcomes: { done: 1, incomplete: 0, error: 1, stopped: 0, paused: 0, needs_confirm: 0 },
-    totalTokens: 400, tokenCount: 2, medianTokens: 200,
+    totalTokens: 400, totalTokensPartial: false, tokenCount: 2, medianTokens: 200,
   });
   assert.equal(interactive.count, 1);
   assert.equal(interactive.totalTokens, 100);
@@ -41,6 +41,24 @@ test('missing token reports are excluded while reported zero remains in the medi
   assert.equal(scheduled.count, 0);
   assert.equal(scheduled.medianTokens, null);
   assert.equal(summarizeHistoryPeriod([entry(1, 'done', null)], 7, now)[0].medianTokens, null);
+});
+
+test('partial token samples mark the total and median as minimums only in their periods and groups', () => {
+  const entries = [
+    entry(0, 'done', 101),
+    { ...entry(0, 'done', 0, true), totalTokensPartial: true },
+    { ...entry(8, 'done', 150), totalTokensPartial: true },
+    { ...entry(0, 'running', 999), totalTokensPartial: true },
+    entry(0, 'error', null),
+  ];
+  const [all, interactive, scheduled] = summarizeHistoryPeriod(entries, 7, now);
+  assert.equal(all.totalTokens, 101);
+  assert.equal(all.medianTokens, 50.5);
+  assert.equal(all.tokenCount, 2);
+  assert.equal(all.totalTokensPartial, true);
+  assert.equal(interactive.totalTokensPartial, false);
+  assert.equal(scheduled.totalTokensPartial, true);
+  assert.equal(summarizeHistoryPeriod(entries, 30, now)[1].totalTokensPartial, true);
 });
 
 test('needs_confirm turns are counted under needs_confirm rather than paused or error', () => {

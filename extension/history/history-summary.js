@@ -6,7 +6,7 @@ const DAY_MS = 86400000;
 export function summarizeHistoryPeriod(entries, days, now = Date.now()) {
   const groups = ['all', 'interactive', 'scheduled'].map((key) => ({
     label: t(`history.group.${key}`), count: 0, outcomes: Object.fromEntries(Object.keys(OUTCOME_LABELS).map((outcome) => [outcome, 0])),
-    totalTokens: 0, tokenSamples: [],
+    totalTokens: 0, totalTokensPartial: false, tokenSamples: [],
   }));
   for (const entry of entries) {
     if (entry.outcome === 'running') continue;
@@ -17,6 +17,7 @@ export function summarizeHistoryPeriod(entries, days, now = Date.now()) {
       group.outcomes[outcomeKey]++;
       if (entry.hasTokens) {
         group.totalTokens += entry.totalTokens;
+        if (entry.totalTokensPartial) group.totalTokensPartial = true;
         group.tokenSamples.push(entry.totalTokens);
       }
     }
@@ -63,8 +64,10 @@ export function renderHistorySummary(container, entries, settings, now = Date.no
       title.scope = 'row';
       const outcomes = Object.keys(OUTCOME_LABELS).map((key) =>
         `${outcomeLabel(key)} ${group.count ? number(group.outcomes[key] / group.count * 100) + '%' : '—'}`);
+      const formatTokens = (value) => group.totalTokensPartial
+        ? t('history.summary.minimumTokens', { tokens: number(value) }) : number(value);
       const tokens = group.tokenCount
-        ? `${number(group.totalTokens)} / ${number(group.medianTokens)}` : '— / —';
+        ? `${formatTokens(group.totalTokens)} / ${formatTokens(group.medianTokens)}` : '— / —';
       row.append(title, node('td', outcomes.join(' · ')), node('td', t('history.summary.tokensReported', { tokens, reported: group.tokenCount, count: group.count })));
       body.append(row);
     }

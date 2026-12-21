@@ -137,6 +137,7 @@ export async function runBatchSequentially({
       result: String(outcomeInfo?.text ?? ''),
       stepCount: Number(outcomeInfo?.stepCount) || 0,
       totalTokens: Number(outcomeInfo?.totalTokens) || 0,
+      totalTokensPartial: Boolean(outcomeInfo?.hasTokens && outcomeInfo.totalTokensPartial),
       hasTokens: Boolean(outcomeInfo?.hasTokens),
       threadId: outcomeInfo?.threadId ?? null,
     };

@@ -1,4 +1,4 @@
-import { t } from '../shared/i18n.js';
+import { numberLocale, t } from '../shared/i18n.js';
 import { extensionRevision, MESSAGE_CONTRACT_ID } from '../build-identity.js';
 import { formatTokenCount } from '../agent/run-metrics.js';
 import { outcomeLabel } from '../history/run-history.js';
@@ -113,8 +113,9 @@ function usageRow({ status, latest }) {
   if (status === 'error') return row('usage', 'fail', t('diag.usage.readFailed'), t('diag.usage.readFailedGuidance'));
   if (!latest) return row('usage', 'skip', t('diag.usage.noRun'));
   if (!latest.hasTokens) return row('usage', 'skip', t('diag.usage.noTokens'));
-  return row('usage', 'ok', t('diag.usage.value', {
-    tokens: formatTokenCount(latest.totalTokens),
+  const partial = latest.totalTokensPartial;
+  return row('usage', 'ok', t(partial ? 'diag.usage.minimum' : 'diag.usage.value', {
+    tokens: partial ? latest.totalTokens.toLocaleString(numberLocale()) : formatTokenCount(latest.totalTokens),
     outcome: outcomeLabel(latest.outcome),
   }));
 }
@@ -127,10 +128,14 @@ function budgetRow({ status, manual }, tokenBudget) {
   if (!Number.isFinite(used)) {
     return row('budget', 'skip', t('diag.budget.noUsage', { budget: formatTokenCount(tokenBudget) }));
   }
-  const value = t('diag.budget.used', { used: formatTokenCount(used), budget: formatTokenCount(tokenBudget) });
+  const partial = manual.lastTurnTokensPartial;
+  const value = t(partial ? 'diag.budget.minimum' : 'diag.budget.used', {
+    used: partial ? used.toLocaleString(numberLocale()) : formatTokenCount(used),
+    budget: formatTokenCount(tokenBudget),
+  });
   if (used >= tokenBudget) return row('budget', 'warn', value, t('diag.budget.atLimitGuidance'));
   if (used >= tokenBudget * BUDGET_WARN_RATIO) return row('budget', 'warn', value, t('diag.budget.nearGuidance'));
-  return row('budget', 'ok', value);
+  return partial ? row('budget', 'skip', value, t('diag.budget.partialGuidance')) : row('budget', 'ok', value);
 }
 const SAFE_REVISION = /^[a-f0-9]{12}$/;
 
