@@ -218,7 +218,7 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
   })()`;
 }
 
-export function buildHoverScript(ref) {
+export function buildHoverScript(ref, { sessionFrameDepth } = {}) {
   const cleanRef = sanitizeRef(ref);
   return `(() => {
     ${areaLayoutHelpersSource()}
@@ -235,31 +235,51 @@ export function buildHoverScript(ref) {
     ignoreError(() => { target.scrollIntoView({ block: "center", inline: "center", behavior: "instant" }); });
     const rect = (host && areaRectOf(el, host)) || el.getBoundingClientRect();
     const frame = frameOffsetOf(el.ownerDocument);
-    const x = Math.round((rect.x + rect.width / 2) * frame.scaleX + frame.x);
-    const y = Math.round((rect.y + rect.height / 2) * frame.scaleY + frame.y);
-    const localX = (x - frame.x) / frame.scaleX;
-    const localY = (y - frame.y) / frame.scaleY;
+    ${sessionFrameDepth === undefined ? '' : `if (frame.depth !== ${sessionFrameDepth}) return { ok: false, reason: 'frame_coordinates_unavailable' };`}
+    const center = { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+    function hoverPointOf(point) {
+      return {
+        x: Math.round(point.x * frame.scaleX + frame.x),
+        y: Math.round(point.y * frame.scaleY + frame.y),
+        frameOffsetApplied: frame.depth > 0,
+      };
+    }
+    function localHitPoint(point, outer) {
+      return {
+        x: frame.scaleX ? (outer.x - frame.x) / frame.scaleX : point.x,
+        y: frame.scaleY ? (outer.y - frame.y) / frame.scaleY : point.y,
+      };
+    }
+    let outer = hoverPointOf(center);
     if (document.visibilityState === 'hidden') {
-      el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, clientX: localX, clientY: localY }));
-      el.dispatchEvent(new MouseEvent('mouseenter', { clientX: localX, clientY: localY }));
-      return { ok: true, x, y, frameOffsetApplied: frame.depth > 0, synthetic: true };
+      const { x: clientX, y: clientY } = localHitPoint(center, outer);
+      el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, clientX, clientY }));
+      el.dispatchEvent(new MouseEvent('mouseenter', { clientX, clientY }));
+      return { ok: true, ...outer, synthetic: true };
     }
     if (rect.width <= 0 || rect.height <= 0) return { ok: false, reason: 'not_visible' };
-    const outerDoc = frame.frames.at(-1)?.doc || el.ownerDocument;
-    const outerView = outerDoc.defaultView;
-    if (!outerView || outerView !== outerView.top) return { ok: false, reason: 'covered' };
-    if (!hitOwns(deepFromPoint(el.ownerDocument, localX, localY), target)) {
-      return { ok: false, reason: 'covered' };
-    }
-    let px = localX;
-    let py = localY;
-    for (const step of frame.frames) {
-      px = step.x + px * step.scaleX;
-      py = step.y + py * step.scaleY;
-      if (!hitOwns(deepFromPoint(step.doc, px, py), step.frame)) {
-        return { ok: false, reason: 'covered' };
+    if (!frame.scaleX || !frame.scaleY) return { ok: false, reason: 'covered' };
+    function hitsTargetAt(point, projected = hoverPointOf(point)) {
+      let { x, y } = localHitPoint(point, projected);
+      const hit = deepFromPoint(el.ownerDocument, x, y);
+      if (!(host ? hit === el : hitOwns(hit, el))) return { ok: false };
+      for (const step of frame.frames) {
+        x = step.x + x * step.scaleX;
+        y = step.y + y * step.scaleY;
+        if (!hitOwns(deepFromPoint(step.doc, x, y), step.frame)) return { ok: false };
       }
+      return { ok: true };
     }
-    return { ok: true, x, y, frameOffsetApplied: frame.depth > 0 };
+    if (!hitsTargetAt(center, outer).ok) {
+      const point = host && findUncoveredPoint(rect, center, false, hitsTargetAt, el.ownerDocument.defaultView).point;
+      if (!point) return { ok: false, reason: 'covered' };
+      outer = hoverPointOf(point);
+    }
+    const outerView = (frame.frames.at(-1)?.doc || el.ownerDocument).defaultView;
+    const result = { ok: true, ...outer };
+    if (outerView && outerView !== outerView.top) {
+      result.outerFrameDepth = document === el.ownerDocument ? frame.depth : frameOffsetOf(document).depth;
+    }
+    return result;
   })()`;
 }

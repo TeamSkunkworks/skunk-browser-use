@@ -19,9 +19,14 @@ const FUNCTION_KEYS = Object.fromEntries(Array.from({ length: 12 }, (_, index) =
   return [name.toLowerCase(), { key: name, code: name, vk: 112 + index }];
 }));
 
+const ENTER_KEY = { key: 'Enter', code: 'Enter', vk: 13, text: '\r' };
+const SPACE_KEY = { key: ' ', code: 'Space', vk: 32, text: ' ' };
+
 const NAMED_KEYS = {
   ...FUNCTION_KEYS,
-  enter: { key: 'Enter', code: 'Enter', vk: 13, text: '\r' },
+  enter: ENTER_KEY,
+  return: ENTER_KEY,
+  numpadenter: { ...ENTER_KEY, code: 'NumpadEnter', isKeypad: true },
   tab: { key: 'Tab', code: 'Tab', vk: 9 },
   escape: { key: 'Escape', code: 'Escape', vk: 27 },
   esc: { key: 'Escape', code: 'Escape', vk: 27 },
@@ -38,7 +43,8 @@ const NAMED_KEYS = {
   del: { key: 'Delete', code: 'Delete', vk: 46 },
   insert: { key: 'Insert', code: 'Insert', vk: 45 },
   contextmenu: { key: 'ContextMenu', code: 'ContextMenu', vk: 93 },
-  space: { key: ' ', code: 'Space', vk: 32, text: ' ' },
+  space: SPACE_KEY,
+  spacebar: SPACE_KEY,
 };
 
 const US_SYMBOL_KEYS = Object.fromEntries([
@@ -69,6 +75,7 @@ const US_SYMBOL_KEYS = Object.fromEntries([
 ]));
 
 function namedKey(name) {
+  if (name === ' ') return SPACE_KEY;
   const lower = String(name ?? '').toLowerCase().trim();
   return Object.hasOwn(NAMED_KEYS, lower) ? NAMED_KEYS[lower] : null;
 }
@@ -81,16 +88,26 @@ export function splitKeyCombo(name) {
   const raw = String(name ?? '');
   if (raw.length <= 1 || !raw.includes('+')) return { key: raw, modifiers: [] };
   const plusKey = raw.endsWith('++');
-  const parts = (plusKey ? raw.slice(0, -2) : raw).split('+').map((part) => part.trim());
-  return { key: plusKey ? '+' : parts.pop(), modifiers: parts };
+  const parts = (plusKey ? raw.slice(0, -2) : raw).split('+');
+  const key = plusKey ? '+' : parts.pop();
+  return { key: key === ' ' ? key : key.trim(), modifiers: parts.map((part) => part.trim()) };
+}
+
+export function activationKeyName(name) {
+  const key = namedKey(splitKeyCombo(name).key)?.key;
+  return key === 'Enter' || key === ' ' ? key : '';
 }
 
 export function keyDescriptor(name, modifiers = 0) {
   const raw = String(name ?? '');
-  const named = namedKey(raw) || (raw === ' ' ? NAMED_KEYS.space : null);
+  const named = namedKey(raw);
   const shortcut = (modifiers & (1 | 2 | 4)) !== 0;
   if (named) {
-    return { key: named.key, code: named.code, windowsVirtualKeyCode: named.vk, text: shortcut ? undefined : named.text };
+    return {
+      key: named.key, code: named.code, windowsVirtualKeyCode: named.vk,
+      ...(named.isKeypad ? { isKeypad: true } : {}),
+      text: shortcut ? undefined : named.text,
+    };
   }
   if (raw.length === 1) {
     const upper = raw.toUpperCase();
@@ -114,8 +131,8 @@ export function keyDescriptor(name, modifiers = 0) {
 }
 
 export async function dispatchKeyPress(send, name, modifiers = 0) {
-  const { key, code, windowsVirtualKeyCode, text } = keyDescriptor(name, modifiers);
-  const base = { key, code, windowsVirtualKeyCode, modifiers };
+  const { key, code, windowsVirtualKeyCode, isKeypad, text } = keyDescriptor(name, modifiers);
+  const base = { key, code, windowsVirtualKeyCode, modifiers, ...(isKeypad ? { isKeypad } : {}) };
   await send({ ...base, type: text ? 'keyDown' : 'rawKeyDown', ...(text ? { text } : {}) });
   await send({ ...base, type: 'keyUp' });
 }

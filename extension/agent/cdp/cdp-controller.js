@@ -1806,7 +1806,9 @@ export class CdpController extends CdpSessionManager {
       ) {
         throw err;
       }
-      const fresh = await this.scopeFor(target, { ...scopeOptions, ...evaluateOptions, allowMainWorld: !sourceAllowed });
+      const fresh = await this.scopeFor(target, {
+        ...scopeOptions, ...evaluateOptions, allowMainWorld: !sourceAllowed && scopeOptions.allowMainWorld !== false,
+      });
       Object.assign(scoped, fresh);
       return evaluateIn(fresh);
     }
@@ -3478,10 +3480,21 @@ export class CdpController extends CdpSessionManager {
     return frameId === rootId && !unknown ? true : null;
   }
 
+  #waitProbeBuilder(tabId, conditions, commandOptions) {
+    const expression = buildWaitProbeScript(conditions);
+    if (!conditions.text || !this.storedSecretsByTab.get(tabId)?.size) return () => expression;
+    return async (scope, url) => {
+      if (!scope.contextId) return expression;
+      const frameUrl = url || await this.frameUrlForScope(scope, commandOptions);
+      const storedSecretValues = this.storedSecretValuesForTab(tabId, frameUrl);
+      return storedSecretValues.length ? buildWaitProbeScript({ ...conditions, storedSecretValues }) : expression;
+    };
+  }
+
   async textInChildFrames(target, text, commandOptions = {}, sourceAllowed) {
-    const expression = buildWaitProbeScript({ text, state: 'visible' });
     const frameDeadline = Math.min(commandOptions.deadline ?? Infinity, Date.now() + FRAME_READ_TIMEOUT_MS);
     const hostCommandOptions = { ...commandOptions, deadline: frameDeadline };
+    const build = this.#waitProbeBuilder(target.tabId, { text, state: 'visible' }, hostCommandOptions);
     const hostShown = new Map();
     const { unread = [], uncertainBlankCount = 0, results = [], frameTreeUnavailable } = await this.eachChildFrame(target, {
       filter: (frameUrl) => readableFrameUrl(frameUrl) && (!sourceAllowed || sourceAllowed(frameUrl)),
@@ -3489,7 +3502,13 @@ export class CdpController extends CdpSessionManager {
       commandOptions: hostCommandOptions,
       admit: (cand, frameParents) => this.childFrameHostVisible(target, cand, frameParents, hostCommandOptions, hostShown),
     }, async (scope, meta) => {
-      const probe = await this.evaluateFrameSource(scope, meta, () => expression, sourceAllowed, commandOptions);
+      if (!scope.contextId && !sourceAllowed && this.storedSecretsByTab.get(target.tabId)?.size) {
+        const isolated = await this.scopeFor(scope.target, {
+          ...hostCommandOptions, frameId: meta.ownerFrameId || meta.frameId, allowMainWorld: false,
+        });
+        scope = { ...isolated, commandOptions: scope.commandOptions };
+      }
+      const probe = await this.evaluateFrameSource(scope, meta, (current, _meta, url) => build(current, url), sourceAllowed, hostCommandOptions);
       return Boolean(probe?.present);
     });
     return {
@@ -3531,13 +3550,16 @@ export class CdpController extends CdpSessionManager {
       const checkChildText = !ref && Boolean(waitText);
       const checkRefFrame = ref && (frameId || sessionId);
       const urlExpression = waitUrl && checkRefFrame ? buildWaitProbeScript({ url }) : null;
-      let expression;
+      let build;
       try {
-        expression = buildWaitProbeScript({ ref, text, url: urlExpression ? undefined : url, state });
+        build = this.#waitProbeBuilder(tabId, { ref, text: waitText, url: urlExpression ? undefined : url, state }, commandOptions);
       } catch {
         return { ok: false, reason: 'bad_ref' };
       }
-      const scopeOptions = { ...(ref ? { sessionId, frameId } : {}), ...commandOptions, allowMainWorld: !sourceAllowed };
+      const protectStoredSecrets = Boolean(waitText && this.storedSecretsByTab.get(tabId)?.size);
+      const scopeOptions = {
+        ...(ref ? { sessionId, frameId } : {}), ...commandOptions, allowMainWorld: !sourceAllowed && !protectStoredSecrets,
+      };
       let onAbort;
       const aborted = new Promise((resolve) => {
         onAbort = () => {
@@ -3566,14 +3588,14 @@ export class CdpController extends CdpSessionManager {
           if (urlProbe?.reason === 'mcp_host_not_allowed') return urlProbe;
           const urlMatched = !urlScope || urlProbe?.matched;
           const probe = urlMatched ? await Promise.race([
-            this.evaluateScoped(target, scopeOptions, expression, scoped, { ...commandOptions, sourceAllowed }),
+            this.evaluateScoped(target, scopeOptions, build, scoped, { ...commandOptions, sourceAllowed }),
             aborted,
           ]) : null;
           if (signal?.aborted) return { ok: false, reason: 'aborted' };
           if (Date.now() >= deadline) return { ok: false, reason: 'timeout' };
           if (probe?.reason === 'mcp_host_not_allowed') return probe;
           if (checkChildText && (!waitUrl || probe?.urlMatched)) {
-            const childResult = probe?.present ? { present: false, unread: [] } : await this.textInChildFrames(target, text, commandOptions, sourceAllowed);
+            const childResult = probe?.present ? { present: false, unread: [] } : await this.textInChildFrames(target, waitText, commandOptions, sourceAllowed);
             if (signal?.aborted) return { ok: false, reason: 'aborted' };
             if (Date.now() >= deadline) return { ok: false, reason: 'timeout' };
             const present = Boolean(probe?.present || childResult.present);
@@ -4065,9 +4087,78 @@ export class CdpController extends CdpSessionManager {
       const scopedResult = await this.scopeStrict(target, { sessionId, frameId });
       if (!scopedResult.ok) return scopedResult;
       const scoped = scopedResult.scoped;
-      let hit;
       try {
-        hit = await this.evaluate(scoped.target, buildHoverScript(ref), { userGesture: true, contextId: scoped.contextId });
+        let frameTree;
+        let sessionFrameDepth;
+        if (sessionId && frameId) {
+          ({ frameTree } = await this.sendCommand(scoped.target, 'Page.getFrameTree') || {});
+          sessionFrameDepth = frameDepth(frameTree, frameId);
+          if (sessionFrameDepth === undefined) return { ok: false, reason: 'frame_coordinates_unavailable' };
+        }
+        const hit = await this.evaluate(scoped.target, buildHoverScript(ref, { sessionFrameDepth }), {
+          userGesture: true, contextId: scoped.contextId,
+        });
+        if (!hit?.ok || !Number.isFinite(hit.x) || !Number.isFinite(hit.y)) {
+          return { ok: false, reason: hit?.reason || 'not_found' };
+        }
+        const { synthetic, outerFrameDepth, ...result } = hit;
+        if (synthetic) return result;
+
+        const inputTarget = scoped.local || sessionFrameDepth !== undefined ? scoped.target : target;
+        let { x, y } = hit;
+        if (outerFrameDepth !== undefined) {
+          let ownerTarget = scoped.target;
+          let id = frameId;
+          let depth = outerFrameDepth;
+          const functionDeclaration = `function (x, y) {
+            ${frameOffsetSource()}
+            ${hitTestSource()}
+            const { frames } = frameOffsetOf({ defaultView: { frameElement: this } });
+            for (const step of frames) {
+              x = step.x + x * step.scaleX;
+              y = step.y + y * step.scaleY;
+              if (!step.scaleX || !step.scaleY || !hitOwns(deepFromPoint(step.doc, x, y), step.frame)) return null;
+            }
+            const view = frames.at(-1).doc.defaultView;
+            return { x, y, depth: frames.length - 1, atTop: view === view.top };
+          }`;
+          for (;;) {
+            frameTree ??= (await this.sendCommand(ownerTarget, 'Page.getFrameTree'))?.frameTree;
+            id ||= frameTree?.frame?.id;
+            const frames = flattenFrameTree(frameTree);
+            for (let i = 0; i < depth; i++) id = frames.find((frame) => frame.id === id)?.parentId;
+            const parentId = frames.find((frame) => frame.id === id)?.parentId;
+            if (!parentId) return { ok: false, reason: 'frame_coordinates_unavailable' };
+            if (ownerTarget.sessionId && id === frameTree.frame.id) {
+              const parentSessionId = this.frameSessionsFor(target).get(ownerTarget.sessionId)?.parentSessionId;
+              ownerTarget = parentSessionId ? childTarget(target, parentSessionId) : target;
+              frameTree = undefined;
+            }
+            const owner = await this.sendCommand(ownerTarget, 'DOM.getFrameOwner', { frameId: id });
+            if (!owner?.backendNodeId) return { ok: false, reason: 'frame_coordinates_unavailable' };
+            const scope = await this.scopeFor(ownerTarget, { frameId: parentId, allowMainWorld: false });
+            const { object } = await this.sendCommand(ownerTarget, 'DOM.resolveNode', {
+              backendNodeId: owner.backendNodeId, executionContextId: scope.contextId,
+            });
+            if (!object?.objectId) return { ok: false, reason: 'frame_coordinates_unavailable' };
+            let projection;
+            try {
+              const response = await this.sendCommand(ownerTarget, 'Runtime.callFunctionOn', {
+                objectId: object.objectId, functionDeclaration, arguments: [{ value: x }, { value: y }], returnByValue: true,
+              });
+              projection = response?.result?.value;
+            } finally {
+              await ignoreErrorAsync(() => this.sendCommand(ownerTarget, 'Runtime.releaseObject', { objectId: object.objectId }));
+            }
+            if (!projection) return { ok: false, reason: 'covered' };
+            ({ x, y, depth } = projection);
+            if (projection.atTop) break;
+            id = parentId;
+          }
+          if (inputTarget !== target) ({ x, y } = hit);
+        }
+        await this.sendCommand(inputTarget, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+        return result;
       } catch (err) {
         if (err?.isDialogOpened) throw err;
         if (isContextLostError(err)) {
@@ -4075,17 +4166,6 @@ export class CdpController extends CdpSessionManager {
         }
         throw err;
       }
-      if (!hit?.ok) return { ok: false, reason: hit?.reason || 'not_found' };
-      const { synthetic, ...result } = hit;
-      if (!synthetic && typeof hit.x === 'number') {
-        const offset = !scoped.local && frameId && !hit.frameOffsetApplied ? await this.frameOffset(target, frameId) : { x: 0, y: 0 };
-        await this.sendCommand(scoped.local ? scoped.target : target, 'Input.dispatchMouseEvent', {
-          type: 'mouseMoved',
-          x: hit.x + offset.x,
-          y: hit.y + offset.y,
-        });
-      }
-      return result;
     });
   }
 

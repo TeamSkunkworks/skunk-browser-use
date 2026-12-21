@@ -5,6 +5,23 @@ import { actionSchemaFor, buildRetryPrompt, buildSessionPreamble, extractAndVali
 import { CdpController } from '../extension/agent/cdp/cdp-controller.js';
 import { AgentLoop } from '../extension/agent/loop/agent-loop.js';
 
+test('press_key preserves literal and modified space through action parsing', () => {
+  for (const key of [' ', 'Ctrl+ ']) {
+    const action = { action: 'press_key', key };
+    for (const input of [
+      action,
+      { action: 'press_key', args: { key } },
+      { ...action, args: { key: 'Enter' } },
+      JSON.stringify(action),
+    ]) {
+      assert.equal(extractAndValidateAction(input).key, key);
+    }
+  }
+  for (const key of ['', '  ', '\t']) {
+    assert.throws(() => extractAndValidateAction({ action: 'press_key', key }), /"key"/);
+  }
+});
+
 test('press_enter accepts only boolean values in every action input format', () => {
   for (const pressEnter of ['false', 'true', 0, 1, [], {}, '   ', '\t', '']) {
     const type = { action: 'type', ref: 1, text: 'hi', press_enter: pressEnter, reason: 'type' };

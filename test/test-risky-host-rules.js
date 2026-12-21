@@ -313,7 +313,7 @@ test('implicit submission uses the first submit control owned by the form in tre
   assert.equal(readDestination(), '');
 });
 
-test('type with Enter compares the live destination against the destination shown on the card', async () => {
+test('type with truthy press_enter compares the live destination against the destination shown on the card', async () => {
   const controller = new CdpController();
   controller.withSession = (_tab, run) => run({ tabId: 1 });
   controller.scopeStrict = async (target) => ({ ok: true, scoped: { target } });
@@ -326,11 +326,11 @@ test('type with Enter compares the live destination against the destination show
   const loop = loopWith({
     cdpController: controller,
     confirmRiskyActions: true,
-    onConfirmRisky: async (info) => { cards.push(info.targetHost); return 'allow'; },
+    onConfirmRisky: async (info) => { cards.push([info.kind, info.targetHost]); return 'allow'; },
   });
-  const action = { ...ENTER_SUBMIT, text: '', append: true };
+  const action = { ...ENTER_SUBMIT, text: '', append: true, press_enter: 1 };
   const decision = await enforce(loop, SHOP_URL, action, ENTER_FIELD);
-  assert.deepEqual(cards, ['pay.example.com']);
+  assert.deepEqual(cards, [['press_enter', 'pay.example.com']]);
   assert.equal(decision.status, 'allow');
   const execute = () => loop.executeAction(action, ENTER_FIELD, decision.enterDestination);
   assert.deepEqual(await execute(), { ok: false, reason: 'submit_destination_changed' });
@@ -1160,6 +1160,52 @@ test('a confirmed Enter key press runs when the focused destination is unchanged
     onConfirmRisky: async () => 'allow',
   });
   assert.deepEqual(await enforce(loop, SHOP_URL, ENTER_KEY), { status: 'allow' });
+});
+
+test('approved literal spaces and activation aliases dispatch the expected keyboard events', async () => {
+  const controller = new CdpController();
+  const destination = 'https://pay.example.com/checkout';
+  controller.withSession = (tabId, run) => run({ tabId });
+  const checkedKeys = [];
+  controller.focusedKeyDestination = async (_tabId, { key }) => {
+    checkedKeys.push(key);
+    return destination;
+  };
+  const events = [];
+  controller.sendCommand = async (_target, method, params) => {
+    if (method === 'Input.dispatchKeyEvent') events.push(params);
+  };
+  const cards = [];
+  const loop = loopWith({
+    cdpController: controller,
+    confirmRiskyActions: true,
+    onConfirmRisky: async ({ kind, targetHost }) => {
+      cards.push([kind, targetHost]);
+      return 'allow';
+    },
+  });
+  loop.targetTabId = 1;
+  for (const [input, key, code, windowsVirtualKeyCode, text, modifiers, isKeypad] of [
+    [' ', ' ', 'Space', 32, ' ', 0],
+    ['Ctrl+ ', ' ', 'Space', 32, undefined, 2],
+    ['Spacebar', ' ', 'Space', 32, ' ', 0],
+    ['Return', 'Enter', 'Enter', 13, '\r', 0],
+    ['NumpadEnter', 'Enter', 'NumpadEnter', 13, '\r', 0, true],
+  ]) {
+    const action = { action: 'press_key', key: input };
+    const decision = await enforce(loop, SHOP_URL, action);
+    assert.deepEqual(decision, { status: 'allow' }, input);
+    assert.deepEqual(cards.splice(0), [['press_key', 'pay.example.com']], input);
+    const destinationKey = key === ' ' ? 'Space' : 'Enter';
+    assert.deepEqual(checkedKeys.splice(0), [destinationKey, destinationKey], input);
+    assert.deepEqual(events, [], input);
+    assert.deepEqual(await loop.executeAction(action), { ok: true }, input);
+    const event = { key, code, windowsVirtualKeyCode, modifiers, ...(isKeypad ? { isKeypad } : {}) };
+    assert.deepEqual(events.splice(0), [
+      text ? { ...event, type: 'keyDown', text } : { ...event, type: 'rawKeyDown' },
+      { ...event, type: 'keyUp' },
+    ], input);
+  }
 });
 
 test('an allow rule that skips the Enter key card still skips the press when the focused destination changes', async () => {

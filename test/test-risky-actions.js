@@ -530,18 +530,21 @@ test('javascript and site-tool confirmation details include the full input and s
 
 test('press_key confirms when the activation key is the last token of a modifier combo', () => {
   const currentUrl = 'https://app.example.com/';
-  for (const key of ['Control+Enter', 'Shift+Enter', 'Meta+Return', 'Ctrl+NumpadEnter', 'Shift+Space']) {
+  for (const key of ['Control+Enter', 'Shift+Enter', 'Meta+Return', 'Ctrl+NumpadEnter', 'Shift+Space', 'Ctrl+ ']) {
     assert.equal(classifyRiskyAction({ action: { action: 'press_key', key }, currentUrl })?.kind, 'press_key');
   }
-  for (const key of ['Control+a', 'Shift+Tab', 'Escape']) {
+  for (const key of ['Control+a', 'Shift+Tab', 'Escape', '+', 'Ctrl++']) {
     assert.equal(classifyRiskyAction({ action: { action: 'press_key', key }, currentUrl }), null);
   }
 });
 
-test('press_key confirms when the activation key has surrounding whitespace or a line break', () => {
+test('surrounding whitespace is ignored for named keys, but only a single space is an activation key', () => {
   const currentUrl = 'https://app.example.com/';
-  for (const key of [' Enter', 'Enter ', 'Enter\n', 'Control+ Enter', '\r', '\n', ' ', undefined, null, '']) {
+  for (const key of [' Enter', 'Enter ', 'Enter\n', 'Control+ Enter', ' ']) {
     assert.equal(classifyRiskyAction({ action: { action: 'press_key', key }, currentUrl })?.kind, 'press_key');
+  }
+  for (const key of ['\r', '\n', '  ', 'Ctrl+  ', 'Ctrl+', undefined, null, '']) {
+    assert.equal(classifyRiskyAction({ action: { action: 'press_key', key }, currentUrl }), null);
   }
 });
 

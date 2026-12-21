@@ -3160,7 +3160,7 @@ export class AgentLoop {
         });
 
       case 'press_key':
-        if (!String(action.key || '').trim()) return { ok: false, reason: 'bad_args' };
+        if (action.key !== ' ' && !String(action.key || '').trim()) return { ok: false, reason: 'bad_args' };
         return this.cdpController.pressKey(tabId, { key: action.key, modifiers: action.modifiers, beforeInput: goalGuards?.validateGoalKey });
 
       case 'list_tabs':

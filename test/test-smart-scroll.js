@@ -78,6 +78,31 @@ test('smart scroll follows shadow roots, slots, and edge containers', async () =
   });
 });
 
+test('smart scroll only scans inside the modal, even when the page can scroll', async () => {
+  await withPage({ viewport: { width: 800, height: 600 } }, async (page) => {
+    await page.setContent(`
+      <div id="background" style="width: 750px; height: 500px; overflow: auto">
+        <div style="height: 1500px"></div>
+      </div>
+      <dialog id="modal" style="position: fixed; inset: 0 auto auto 0; margin: 0">
+        <div id="foreground" style="width: 150px; height: 100px; overflow: auto">
+          <div style="height: 500px"></div>
+        </div>
+      </dialog>
+    `);
+    await page.locator('#modal').evaluate((modal) => modal.showModal());
+    const run = () => page.evaluate(buildSmartScrollScript(0, 100));
+    assert.equal((await run()).moved, true);
+    assert.equal(await page.locator('#foreground').evaluate((el) => el.scrollTop), 100);
+    await page.locator('#foreground').evaluate((el) => { el.scrollTop = el.scrollHeight; });
+    assert.equal((await run()).moved, false);
+    await page.locator('#background').evaluate((el) => { el.style.marginBottom = '1000px'; });
+    assert.deepEqual(await run(), { ok: true, target: 'container', moved: false });
+    assert.equal(await page.locator('#background').evaluate((el) => el.scrollTop), 0);
+    assert.equal(await page.evaluate(() => window.scrollY), 0);
+  });
+});
+
 test('ref scroll preserves requested distances and reports movement at boundaries', async () => {
   await withPage({ viewport: { width: 800, height: 600 } }, async (page) => {
     const run = (dx, dy, ref = 1) => page.evaluate((script) => eval(script), buildScrollRefScript(ref, dx, dy));

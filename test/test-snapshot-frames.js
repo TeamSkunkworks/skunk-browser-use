@@ -26,33 +26,51 @@ function frame(inner, onRead = () => {}) {
   };
 }
 
-test('empty frames consume the visit budget without turning a truncated snapshot into a blank one', () => {
+function shadowHost(nodes = []) {
+  return { tagName: 'DIV', shadowRoot: { querySelectorAll: () => nodes } };
+}
+
+test('more than forty shadow roots neither warn about skipped frames nor hide a trailing frame', () => {
+  const hosts = Array.from({ length: 41 }, () => shadowHost());
+  assert.deepEqual(composeFrameTexts(doc(hosts)), []);
+
+  const trailing = frame(doc([], 'trailing iframe'));
+  assert.deepEqual(composeFrameTexts(doc([...hosts, trailing])), ['[frame about:blank]\ntrailing iframe']);
+  assert.deepEqual(composeFrameTexts(doc([...hosts, shadowHost([trailing])])), ['[frame about:blank]\ntrailing iframe']);
+});
+
+test('the shadow search cap warns separately and does not prevent reading a trailing frame', () => {
+  const hosts = Array.from({ length: 1024 }, () => shadowHost());
+  const trailing = frame(doc([], 'trailing iframe'));
+  assert.deepEqual(composeFrameTexts(doc([...hosts, trailing])), [
+    '[frame about:blank]\ntrailing iframe',
+    '[탐색 상한으로 일부 Shadow DOM 내부를 확인하지 못했습니다]',
+  ]);
+});
+
+test('empty frames consume the visit budget, but only an additional frame triggers the warning', () => {
   const reads = [];
   const empty = doc();
   const frames = Array.from({ length: visitLimit }, (_, i) => frame(empty, () => reads.push(i)));
-  assert.deepEqual(composeFrameTexts(doc(frames)), []);
   const firstPass = Array.from({ length: visitLimit }, (_, i) => i);
+  assert.deepEqual(composeFrameTexts(doc([...frames, shadowHost()])), []);
   assert.deepEqual(reads, firstPass);
 
   reads.length = 0;
-  frames.push(frame(doc([], 'outside the budget'), () => reads.push('outside')));
-  assert.deepEqual(composeFrameTexts(doc(frames)), [incomplete]);
+  const outside = frame(doc([], 'outside the budget'), () => reads.push('outside'));
+  assert.deepEqual(composeFrameTexts(doc([...frames, shadowHost([outside])])), [incomplete]);
   assert.deepEqual(reads, firstPass);
 });
 
-test('nested documents and shadow roots share the visit budget with sibling frames', () => {
+test('frames in nested documents and shadow roots share the frame visit budget with sibling frames', () => {
   let frameReads = 0;
-  let shadowReads = 0;
   const readFrame = () => { frameReads += 1; };
-  const frames = Array.from({ length: visitLimit - 3 }, () => frame(doc(), readFrame));
+  const frames = Array.from({ length: visitLimit - 2 }, () => frame(doc(), readFrame));
   frames.push(frame(doc([], 'last readable frame'), readFrame));
-  frames.push(frame(doc([], 'outside the budget'), readFrame));
-  const shadow = { querySelectorAll: () => { shadowReads += 1; return frames; } };
-  const parent = frame(doc([{ tagName: 'DIV', shadowRoot: shadow }]), readFrame);
+  const parent = frame(doc([shadowHost(frames)]), readFrame);
   const sibling = frame(doc([], 'outside sibling'), readFrame);
   assert.deepEqual(composeFrameTexts(doc([parent, sibling])), ['[frame about:blank]\nlast readable frame', incomplete]);
-  assert.equal(frameReads, visitLimit - 1);
-  assert.equal(shadowReads, 1);
+  assert.equal(frameReads, visitLimit);
 });
 
 test('after filling the output, keep unread labels without descending into omitted frames or shadow roots', () => {

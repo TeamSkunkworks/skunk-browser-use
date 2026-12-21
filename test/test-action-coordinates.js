@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { extractAndValidateAction } from '../bridge/backends/agy-client.js';
 import { CdpController } from '../extension/agent/cdp/cdp-controller.js';
+import { buildHoverScript } from '../extension/agent/page-scripts/click.js';
 import { CANCEL_MCP_MOUSE_ACTIVATION, STOP_MCP_ACTIVATION_GUARD } from '../extension/agent/page-scripts/mcp-activation.js';
 
 test('coordinate validation rejects malformed structured, text and batch actions', () => {
@@ -137,6 +138,42 @@ test('dispatchClick revalidates after hover and skips mouse press when the targe
     ['Input.dispatchMouseEvent', { type: 'mouseMoved', x: 40, y: 50, modifiers: 0 }],
     ['validate', { x: 40, y: 50 }],
   ]);
+});
+
+test('hover in a hidden iframe with a collapsed axis dispatches finite client coordinates', () => {
+  const events = [];
+  const runHover = new Function('document', 'MouseEvent', 'setTimeout', `return ${buildHoverScript(1)}`);
+  function MouseEvent(type, { clientX, clientY }) {
+    Object.assign(this, { type, clientX, clientY });
+  }
+
+  for (const rect of [
+    { x: 50, y: 60, width: 0, height: 100 },
+    { x: 50, y: 60, width: 100, height: 0 },
+  ]) {
+    const parentView = { getComputedStyle: () => ({}) };
+    parentView.top = parentView;
+    const frame = {
+      ownerDocument: { defaultView: parentView },
+      offsetWidth: 100,
+      offsetHeight: 100,
+      getBoundingClientRect: () => rect,
+    };
+    const doc = {
+      defaultView: { frameElement: frame, top: parentView },
+      visibilityState: 'hidden',
+      querySelector: () => el,
+    };
+    const el = {
+      ownerDocument: doc,
+      style: {},
+      getBoundingClientRect: () => ({ x: 10, y: 20, width: 20, height: 30 }),
+      dispatchEvent: ({ type, clientX, clientY }) => events.push([type, clientX, clientY]),
+    };
+    events.length = 0;
+    assert.equal(runHover(doc, MouseEvent, () => {}).ok, true);
+    assert.deepEqual(events, [['mouseover', 20, 35], ['mouseenter', 20, 35]]);
+  }
 });
 
 test('nested OOPIF ref clicks use the child session and never fall back to the main tab', async () => {
