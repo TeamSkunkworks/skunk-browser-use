@@ -2519,7 +2519,7 @@ test('HTTP standard cancellation matches the session and typed request ID, then 
   assert.equal((await stop).id, id);
   reportCancellationProgress(panel, id, 1);
   assert.equal((await send(cancellationNotice(7), { sessionId })).status, 202);
-  assert.match((await send(cancellationRun(9), { sessionId })).json.result.content[0].text, /진행 중/);
+  assert.equal((await send(cancellationRun(9), { sessionId })).json.result.content[0].text, MCP_RUN_STOP_PENDING_ERROR);
   assert.equal((await run).status, 200);
   assert.deepEqual(events.map((event) => event.method), ['notifications/progress']);
   confirmCancellation(panel, id);
@@ -3009,7 +3009,7 @@ test('stdio framing discards body when the Content-Length line itself exceeds th
   }
 });
 
-test('unresponsive timed-out panel is isolated after stop grace period before allowing another panel to run', async (t) => {
+test('late cancellation preserves the timed-out panel’s original stop grace period', async (t) => {
   resetMcpHub();
   setMcpTimeouts({ run_goal: 20, run_stop: 50 });
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -3030,15 +3030,18 @@ test('unresponsive timed-out panel is isolated after stop grace period before al
   noteMcpPanel(ws1, { tabId: 1, focused: true });
   noteMcpPanel(ws2, { tabId: 2, focused: false });
   try {
-    const first = dispatchMcpTool('run_goal', { goal: 'hang' });
+    const controller = new AbortController();
+    const first = dispatchMcpTool('run_goal', { goal: 'hang' }, { signal: controller.signal });
     const firstId = ws1.sent[0].id;
     t.mock.timers.tick(20);
     assert.deepEqual(await first, { ok: false, error: MCP_TIMEOUT_ERROR });
-    assert.deepEqual(ws1.sent[1], { type: 'mcp_timeout', id: firstId });
+    t.mock.timers.tick(10);
+    controller.abort();
+    assert.deepEqual(ws1.sent.slice(1), [{ type: 'mcp_timeout', id: firstId }]);
 
     noteMcpPanel(ws1, { tabId: 1, focused: false });
     noteMcpPanel(ws2, { tabId: 2, focused: true });
-    t.mock.timers.tick(49);
+    t.mock.timers.tick(39);
     const stillBlocked = await dispatchMcpTool('run_goal', { goal: 'next' });
     assert.deepEqual(stillBlocked, { ok: false, error: MCP_RUN_STOP_PENDING_ERROR });
     assert.equal(ws1.terminated, false);
@@ -3058,6 +3061,44 @@ test('unresponsive timed-out panel is isolated after stop grace period before al
     t.mock.timers.reset();
     resetMcpHub();
   }
+});
+
+test('cancelled execution reports stop pending and isolates an unresponsive panel at the stop deadline', async (t) => {
+  resetMcpHub();
+  t.after(resetMcpHub);
+  setMcpTimeouts({ run_goal: 20, run_stop: 50 });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const sent = [];
+  const ws = {
+    readyState: 1,
+    send(raw) { sent.push(JSON.parse(raw)); },
+    terminate() { this.readyState = 3; },
+  };
+  noteMcpPanel(ws, { tabId: 1, focused: true });
+
+  const controller = new AbortController();
+  const run = dispatchMcpTool('run_goal', { goal: 'hang' }, { signal: controller.signal });
+  const { id } = sent[0];
+  controller.abort();
+  assert.deepEqual(await run, { ok: false, error: 'MCP 요청이 취소되었습니다.' });
+
+  const status = dispatchMcpTool('get_run_status', {});
+  const running = { running: true, runId: 'cancelled-run', step: 1, statusText: 'running', startedAt: 10 };
+  completeMcpResult({ id: sent.at(-1).id, ok: true, result: running }, ws);
+  assert.deepEqual(await status, { ok: true, result: { ...running, stopPending: true } });
+
+  t.mock.timers.tick(49);
+  assert.deepEqual(sent.filter((msg) => msg.type === 'mcp_timeout'), [{ type: 'mcp_timeout', id }]);
+  assert.equal(ws.readyState, 1);
+  assert.deepEqual(await dispatchMcpTool('run_shortcut', { command: '/next' }), {
+    ok: false, error: MCP_RUN_STOP_PENDING_ERROR,
+  });
+  t.mock.timers.tick(1);
+  assert.equal(ws.readyState, 3);
+  assert.equal(noteMcpPanel(ws, { tabId: 1, focused: true }), null);
+  assert.deepEqual(await dispatchMcpTool('run_shortcut', { command: '/next' }), {
+    ok: false, error: MCP_NO_PANEL_ERROR,
+  });
 });
 
 test('timed-out execution isolates panel immediately when stop signal cannot be sent', async (t) => {
@@ -3111,6 +3152,7 @@ test('cancel_run handles stop failure, non-response, stopped, and not_running du
     sent: [],
     terminated: false,
     send(raw) {
+      if (this.failSend) throw new Error('broken socket');
       this.sent.push(JSON.parse(raw));
     },
     terminate() {
@@ -3121,7 +3163,10 @@ test('cancel_run handles stop failure, non-response, stopped, and not_running du
 
   t.mock.timers.enable({ apis: ['setTimeout'] });
   try {
-    for (const mode of ['error', 'timeout']) {
+    for (const [explicit, mode] of [
+      [false, 'error'], [false, 'timeout'],
+      [true, 'error'], [true, 'timeout'], [true, 'send-failure'],
+    ]) {
       resetMcpHub();
       setMcpTimeouts({ run_goal: 20, run_stop: 500, cancel_run: 30 });
       const ws1 = makePanel();
@@ -3129,17 +3174,23 @@ test('cancel_run handles stop failure, non-response, stopped, and not_running du
       noteMcpPanel(ws1, { tabId: 1, focused: true });
       noteMcpPanel(ws2, { tabId: 2, focused: false });
 
-      const first = dispatchMcpTool('run_goal', { goal: 'hang' });
-      t.mock.timers.tick(20);
-      assert.deepEqual(await first, { ok: false, error: MCP_TIMEOUT_ERROR });
+      const controller = new AbortController();
+      const first = dispatchMcpTool('run_goal', { goal: 'hang' }, { signal: controller.signal });
+      if (explicit) controller.abort();
+      else t.mock.timers.tick(20);
+      assert.deepEqual(await first, {
+        ok: false, error: explicit ? 'MCP 요청이 취소되었습니다.' : MCP_TIMEOUT_ERROR,
+      });
 
+      ws1.failSend = mode === 'send-failure';
       const cancel = dispatchMcpTool('cancel_run', {});
-      const cancelReq = ws1.sent.at(-1);
-      assert.equal(cancelReq.tool, 'cancel_run');
-      if (mode === 'error') {
-        completeMcpResult({ id: cancelReq.id, ok: false, error: '중지 실패' }, ws1);
+      if (mode === 'send-failure') {
+        assert.deepEqual(await cancel, { ok: false, error: MCP_PANEL_CLOSED_ERROR });
+      } else if (mode === 'error') {
+        completeMcpResult({ id: ws1.sent.at(-1).id, ok: false, error: '중지 실패' }, ws1);
         assert.deepEqual(await cancel, { ok: false, error: '중지 실패' });
       } else {
+        assert.equal(ws1.sent.at(-1).tool, 'cancel_run');
         t.mock.timers.tick(30);
         assert.deepEqual(await cancel, { ok: false, error: MCP_TIMEOUT_ERROR });
       }
