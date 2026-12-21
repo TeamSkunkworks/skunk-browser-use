@@ -494,14 +494,7 @@ export function formatDownloadContent(source, data, format) {
 }
 
 export function utf8ByteLength(text) {
-  const value = String(text ?? '');
-  if (typeof TextEncoder !== 'undefined') {
-    return new TextEncoder().encode(value).byteLength;
-  }
-  if (typeof Buffer !== 'undefined') {
-    return Buffer.byteLength(value, 'utf8');
-  }
-  return value.length;
+  return new TextEncoder().encode(String(text ?? '')).byteLength;
 }
 
 export function saveBlobToFile(blob, filename) {

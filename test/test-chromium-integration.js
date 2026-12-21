@@ -7707,7 +7707,7 @@ run('실행이 끝나면 교차 출처 iframe에 남은 data-agy-ref도 지운�
 runSerial('실행이 끝날 때 멈춘 페이지가 있어도 디버거 분리가 명령 시간 초과까지 기다리지 않는다', () =>
   withController('/agent-refs', async ({ page, ctl }) => {
     await ctl.takeSnapshot(TAB_ID, { vision: false });
-    await page.evaluate(() => setTimeout(() => { while (true) {} }, 0));
+    await page.evaluate(() => setTimeout(() => { for (;;) { continue; } }, 0));
     const started = Date.now();
     await ctl.endSession();
     assert.ok(Date.now() - started < COMMAND_TIMEOUT_MS, 'endSession이 멈춘 페이지의 명령을 기다렸다');

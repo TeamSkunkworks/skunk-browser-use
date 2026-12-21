@@ -444,16 +444,15 @@ export function createGrokBackend(protocol) {
         const availableModels = await transport.start({ signal: startSignal });
         return { installed: true, loggedIn: true, availableModels };
       } catch (error) {
-        const reason = (error.name === 'TimeoutError' || error.code === 'timeout') ? 'timeout'
-          : ['notLoggedIn', 'unsupported'].includes(error.code) ? error.code
-            : ['notInstalled', 'ENOENT', 'EACCES'].includes(error.code) ? 'notInstalled' : 'exited';
-        return { installed: reason !== 'notInstalled', loggedIn: false, reason, error: error.message };
+        const code = error?.code;
+        const reason = (error?.name === 'TimeoutError' || code === 'timeout') ? 'timeout'
+          : ['notLoggedIn', 'unsupported'].includes(code) ? code
+            : ['notInstalled', 'ENOENT', 'EACCES'].includes(code) ? 'notInstalled' : 'exited';
+        return { installed: reason !== 'notInstalled', loggedIn: false, reason, error: error?.message };
       } finally {
-        try {
-          await transport.close();
-        } catch (err) {
+        await transport.close().catch((err) => {
           throw err?.code === 'cliCleanupFailed' ? err : cleanupError(err);
-        }
+        });
       }
     },
   };

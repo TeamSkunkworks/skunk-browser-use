@@ -157,9 +157,7 @@ export async function saveDownload(controller, tabId, { content, format, filenam
   signal?.throwIfAborted();
   assertActive?.();
   const safeName = sanitizeDownloadFilename(filename, fmt, tab?.title);
-  const blob = typeof Blob !== 'undefined'
-    ? new Blob([payload], { type: mimeType })
-    : (typeof Buffer !== 'undefined' ? Buffer.from(payload, 'utf8') : payload);
+  const blob = new Blob([payload], { type: mimeType });
   if (!saveBlobToFile(blob, safeName)) return { ok: false, reason: 'download_failed' };
   const downloadEntry = {
     guid: `download-${Date.now()}`,

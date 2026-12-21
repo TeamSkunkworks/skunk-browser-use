@@ -761,7 +761,7 @@ test('a session-only OOPIF rechecks its live origin in the isolated body evaluat
     const value = params.expression === 'location.href' ? originalUrl : runInNewContext(params.expression, {
       location: new URL(newUrl),
       self: { origin: new URL(newUrl).origin },
-      get document() { assert.fail('Disallowed body was accessed'); },
+      get document() { return assert.fail('Disallowed body was accessed'); },
     });
     return { result: { value } };
   };
