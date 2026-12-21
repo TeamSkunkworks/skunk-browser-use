@@ -12,7 +12,7 @@ import {
   STREAM_LINE_LIMIT,
 } from '../bridge/backends/cli-output-limits.js';
 import { runAgentProcess } from '../bridge/backends/agent-process.js';
-import { agyLaunch, checkAgyStatus } from '../bridge/backends/agy-client.js';
+import { actionSchemaFor, agyLaunch, checkAgyStatus } from '../bridge/backends/agy-client.js';
 import { AgySession } from '../bridge/backends/agy-session.js';
 import { codexBackend } from '../bridge/backends/codex-backend.js';
 import { claudeBackend } from '../bridge/backends/claude-backend.js';
@@ -155,6 +155,63 @@ test('runAgentProcess fails on oversized stream line and preserves split UTF-8 r
   assert.ok(noisyResult.stderr.length <= 4096);
 });
 
+test('agy status and sessions allow runtime environment variables without exposing host secrets', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-env-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const secretKeys = ['AGY_BRIDGE_TOKEN', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'XAI_API_KEY', 'UNRELATED_SECRET'];
+  const homeKeys = ['HOME', 'USERPROFILE', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'APPDATA', 'LOCALAPPDATA'];
+  const hostHome = path.join(dir, 'host-home');
+  const agyPath = writeFakeAgyScript(dir, `
+    import { createInterface } from 'node:readline';
+    import path from 'node:path';
+    const secretKeys = ${JSON.stringify(secretKeys)};
+    const homeKeys = ${JSON.stringify(homeKeys)};
+    const hostHome = ${JSON.stringify(hostHome)};
+    const filtered = secretKeys.every((key) => !(key in process.env)) &&
+      process.env.HTTPS_PROXY === 'http://proxy.example.test:8080' && Boolean(process.env.PATH || process.env.Path);
+    const originalHome = homeKeys.every((key) => process.env[key] === hostHome);
+    if (process.argv.includes('models')) {
+      if (!filtered || !originalHome) process.exitCode = 1;
+      else console.log('gemini-3.1-pro');
+    } else {
+      createInterface({ input: process.stdin }).once('line', () => {
+        const home = path.join(process.cwd(), 'home');
+        const isolatedHome = process.env.HOME === home && process.env.USERPROFILE === home &&
+          homeKeys.slice(2).every((key) => process.env[key]?.startsWith(home + path.sep));
+        const message = !filtered ? 'leaked' : originalHome ? 'original' : isolatedHome ? 'isolated' : 'invalid home';
+        console.log(JSON.stringify({ event: 'result', result: { structured_output: {
+          action: 'done', reason: 'test', message,
+        } } }));
+      });
+    }
+  `);
+  const variables = {
+    ...Object.fromEntries(secretKeys.map((key) => [key, 'test-secret'])),
+    ...Object.fromEntries(homeKeys.map((key) => [key, hostHome])),
+    HTTPS_PROXY: 'http://proxy.example.test:8080',
+    AGY_PATH: agyPath,
+  };
+  const previous = Object.fromEntries(Object.keys(variables).map((key) => [key, process.env[key]]));
+  t.after(() => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  Object.assign(process.env, variables);
+  assert.equal((await checkAgyStatus()).loggedIn, true);
+  for (const isolateHome of [false, true]) {
+    const session = new AgySession({ agyPath, isolateHome });
+    try {
+      await session.start();
+      const result = await session.turn({ step: 1, url: 'https://example.com/' }, AbortSignal.timeout(5000));
+      assert.equal(result.action.message, isolateHome ? 'isolated' : 'original');
+    } finally {
+      await session.close();
+    }
+  }
+});
+
 test('checkAgyStatus bounds large diagnostic output to a concise summary', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-status-limit-'));
   const previousAgyPath = process.env.AGY_PATH;
@@ -255,7 +312,7 @@ test('Windows agy wrapper rejects an oversized escaped command before spawning',
   assert.deepEqual(agyLaunch('agy.exe', args, 'win32').args, args);
 });
 
-test('Windows agy wrapper receives a usable MCP schema with a large host list', { skip: process.platform !== 'win32' }, async () => {
+test('agy receives a usable MCP schema with a large host list', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-mcp-hosts-'));
   const hosts = normalizeMcpAllowedHosts(Array.from({ length: 250 }, (_, i) =>
     `${String(i).padStart(3, '0')}${'a'.repeat(60)}.${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(61)}`));
@@ -276,6 +333,21 @@ test('Windows agy wrapper receives a usable MCP schema with a large host list', 
   `);
   const session = new AgySession({ agyPath, mcpAllowedHosts: hosts });
   try {
+    assert.equal(hosts.length, 250);
+    assert.ok(Buffer.byteLength(JSON.stringify(actionSchemaFor('browser', hosts))) >= 128 * 1024);
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+    Object.defineProperty(process, 'platform', { value: 'linux' });
+    try {
+      const args = session.args();
+      assert.ok(Buffer.byteLength(args[args.indexOf('--json-schema') + 1]) <= 32 * 1024);
+      const smallSession = new AgySession({ agyPath, mcpAllowedHosts: ['example.com'] });
+      const smallArgs = smallSession.args();
+      const { pattern } = JSON.parse(smallArgs[smallArgs.indexOf('--json-schema') + 1]).properties.url;
+      assert.match('https://EXAMPLE.com/', new RegExp(pattern));
+      assert.doesNotMatch('https://other.example/', new RegExp(pattern));
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+    }
     await session.start();
     const result = await session.turn({ step: 1, url: `https://${hosts[0]}/` }, AbortSignal.timeout(5000));
     assert.equal(result.action.message, 'ready');

@@ -25,7 +25,7 @@ async function checkStatus({ cli, signal, run }) {
       }
       return { installed: true, loggedIn: false, reason: 'incompatible', error: 'Update Claude Code to 2.1.169 or later for --safe-mode.' };
     }
-    if (status?.loggedIn === false || AUTH_FAILURE.test(stderr)) {
+    if (status?.loggedIn === false || AUTH_FAILURE.test(`${stdout}\n${stderr}`)) {
       return { installed: true, loggedIn: false, reason: 'notLoggedIn', error: 'Run claude auth login or configure credentials for Claude Code.' };
     }
     return { installed: true, loggedIn: false, reason: 'exited', error: 'Claude Code authentication status could not be determined.' };

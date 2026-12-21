@@ -88,12 +88,12 @@ test('processTree keeps a parsed tree, including a single PowerShell group objec
   });
 });
 
-function writeMockAgy(dir) {
+function writeMockAgy(dir, exitMs) {
   const scriptPath = path.join(dir, 'mock-agy.cjs');
   fs.writeFileSync(scriptPath, `const line = JSON.stringify({ event: 'init', init: { tools: [{ name: 'finish' }, { name: 'list_resources' }] } }) + '\\n';
 process.stdout.write(line, () => {
-  const exitMs = Number(process.env.MOCK_AGY_EXIT_MS);
-  if (Number.isFinite(exitMs) && exitMs >= 0) setTimeout(() => process.exit(0), exitMs);
+  const exitMs = ${JSON.stringify(exitMs ?? null)};
+  if (exitMs !== null) setTimeout(() => process.exit(0), exitMs);
   else setInterval(() => {}, 1000);
 });
 `);
@@ -107,10 +107,8 @@ process.stdout.write(line, () => {
   return agyPath;
 }
 
-function runMeasure(agyPath, { settleMs, exitMs, timeoutMs = 5000 }) {
+function runMeasure(agyPath, { settleMs, timeoutMs = 5000 }) {
   const env = { ...process.env, AGY_PATH: agyPath };
-  if (exitMs == null) delete env.MOCK_AGY_EXIT_MS;
-  else env.MOCK_AGY_EXIT_MS = String(exitMs);
   return runNode([script, '--settle-ms', String(settleMs), '--timeout-ms', String(timeoutMs)], {
     timeout: 20000,
     env,
@@ -128,7 +126,7 @@ describe('measure-agy-session mock agy runs', { concurrency: 2 }, () => {
   test('prints measured values when agy exits during settle', { timeout: 20000 }, async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'measure-agy-'));
     try {
-      const report = reportOf(await runMeasure(writeMockAgy(dir), { settleMs: 1000, exitMs: 200 }));
+      const report = reportOf(await runMeasure(writeMockAgy(dir, 200), { settleMs: 1000 }));
       assert.equal(report.label, 'run');
       assert.equal(report.agyVersion, 'mock-agy 0.0.0');
       assert.equal(typeof report.initMs, 'number');
