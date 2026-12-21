@@ -1265,7 +1265,11 @@ test('AgentLoop skips automatic observePage retry after a CDP command timeout wh
       },
     },
   });
-  assert.equal(timeoutResult.success, true);
+  assert.partialDeepStrictEqual(timeoutResult, {
+    success: false,
+    outcome: 'incomplete',
+    reason: 'stopped after unreadable page',
+  });
   assert.equal(timeoutObservations, 1);
 
   let transientObservations = 0;

@@ -50,7 +50,6 @@ test('sidepanel exposes shortcut edit and cancel controls wired to existing shor
   assert.match(js, /editingScheduleState = item\.schedule/);
   assert.match(js, /const targetShortcutId = editingShortcutId;/);
   assert.match(js, /const preserveSchedule = sType === 'none' && Boolean\(targetShortcutId && targetScheduleState\)/);
-  assert.match(js, /preserveSchedule \? targetScheduleState\.maxTokens/);
   assert.match(js, /preserveSchedule \? targetScheduleState\.closeTabsOnSuccess/);
   assert.match(js, /preserveSchedule \? targetScheduleState\.notifyOnChangeOnly/);
   assert.match(js, /preserveSchedule \? targetScheduleState\.saveOnComplete/);
@@ -72,6 +71,7 @@ test('editing an existing shortcut preserves id, createdAt, and scheduled run re
       command: '/daily-check',
       title: '일일 점검',
       prompt: '{{site|example.com}} 상태 확인',
+      maxTokens: 5000,
       schedule: { enabled: true, type: 'daily', time: '09:00' },
     }, t0);
 
@@ -108,6 +108,7 @@ test('editing an existing shortcut preserves id, createdAt, and scheduled run re
     assert.equal(list[0].title, '일일 점검 수정');
     assert.equal(list[0].prompt, '{{site|shop.example.com}} 재고와 상태 확인');
     assert.equal(list[0].schedule.time, '10:00');
+    assert.equal(list[0].maxTokens, 5000);
 
     const records = await scheduler.getScheduledRunRecords();
     assert.equal(records.length, 1);

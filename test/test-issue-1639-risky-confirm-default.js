@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { runInNewContext } from 'node:vm';
 import { AgentLoop } from '../extension/agent/loop/agent-loop.js';
 import { resolveConfirmRiskyActions } from '../extension/agent/risky-actions.js';
 
@@ -48,15 +49,47 @@ test('AgentLoop stores allowed hosts and confirmed origins on actionGuard', () =
   assert.equal(loop.riskyState, undefined);
 });
 
-test('continue run copies allowed hosts and confirmed origins from actionGuard into resumeFrom', () => {
+test('continue run keeps allowed hosts but drops confirmed origins after permissions change', () => {
   const source = readFileSync(new URL('../extension/sidepanel.js', import.meta.url), 'utf8');
   const resumeFrom = source.match(/turn\.resumeFrom = \{[\s\S]*?\};/);
   assert.ok(resumeFrom, 'turn.resumeFrom block missing');
   assert.match(resumeFrom[0], /allowedHosts: \[\.\.\.\(loop\.actionGuard\?\.allowedHosts \|\| \[\]\)\]/);
   assert.match(resumeFrom[0], /confirmedOrigins: \[\.\.\.\(loop\.actionGuard\?\.riskyState\?\.confirmedOrigins \|\| \[\]\)\]/);
   assert.doesNotMatch(resumeFrom[0], /loop\.(allowedHosts|riskyState)\b/);
-  assert.match(source, /allowedHosts: turn\.resumeFrom\.allowedHosts/);
-  assert.match(source, /confirmedOrigins: turn\.resumeFrom\.confirmedOrigins/);
+  const renderError = source.slice(source.indexOf('function renderInThreadError('), source.indexOf('function syncChatJumpButton('));
+  const button = { classList: { toggle() {} } };
+  const row = {
+    setAttribute() {},
+    querySelector: (selector) => selector === '.btn-continue-turn' ? button : { classList: { toggle() {} } },
+  };
+  const submissions = [];
+  const context = {
+    secretVault: { redact: (value) => value },
+    isLimitOutcome: () => true,
+    t: (key) => key,
+    icon: () => '',
+    escapeHtml: (value) => value,
+    document: { createElement: () => row },
+    scrollChatToBottom() {},
+    tabDomain: () => 'shop.example.com',
+    handleUserSubmit: (_goal, options) => submissions.push(options),
+    readContinuationGeneration: 1,
+  };
+  runInNewContext(renderError, context);
+  const checkpoint = {
+    allowedHosts: ['shop.example.com'],
+    confirmedOrigins: ['https://pay.example.com'],
+    permissionGeneration: 1,
+  };
+  context.renderInThreadError('limit', {
+    resumeFrom: checkpoint,
+    cardsContainer: { appendChild() {} },
+  }, { canContinue: true, resumeTab: { id: 1 } });
+  button.onclick();
+  context.readContinuationGeneration += 1;
+  button.onclick();
+  assert.deepEqual(submissions.map(({ allowedHosts }) => [...allowedHosts]), [checkpoint.allowedHosts, checkpoint.allowedHosts]);
+  assert.deepEqual(submissions.map(({ confirmedOrigins }) => [...confirmedOrigins]), [checkpoint.confirmedOrigins, []]);
 });
 
 test('a profile with no stored setting asks before a risky click on the panel confirmation path', async () => {
