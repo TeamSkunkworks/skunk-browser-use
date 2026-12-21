@@ -404,6 +404,7 @@ function createTransport({ cli, cwd, model, effort, scope, mcpAllowedHosts }) {
   let previousUsage;
   let usageGap = false;
   let pausedThread = false;
+  let pausedUsageUnknown = false;
 
   return {
     async request(prompt, { signal, onActivity, onReady, onPromptAccepted, imagePaths = [], planOnly = false } = {}) {
@@ -424,6 +425,7 @@ function createTransport({ cli, cwd, model, effort, scope, mcpAllowedHosts }) {
       const reasoning = createReasoningBuffer();
       let text = '';
       let startedId;
+      let turnStarted = false;
       let completed;
       let failure;
       let streamError;
@@ -458,7 +460,10 @@ function createTransport({ cli, cwd, model, effort, scope, mcpAllowedHosts }) {
                 }
                 break;
               }
-              case 'turn.started': onPromptAccepted?.(); break;
+              case 'turn.started':
+                turnStarted = true;
+                onPromptAccepted?.();
+                break;
               case 'turn.completed': completed = event; break;
               case 'turn.failed': failure = event.error?.message ?? 'Codex turn failed.'; break;
               case 'error': streamError = event.message; break;
@@ -480,10 +485,7 @@ function createTransport({ cli, cwd, model, effort, scope, mcpAllowedHosts }) {
           throw error;
         }
         if (apiKey && rejectedApiKeys.get(cli.path) === apiKey) rejectedApiKeys.delete(cli.path);
-        const usage = turnUsage(completed.usage, previousUsage);
-        if (pausedThread && usage?.totalTokens === undefined) {
-          throw new Error('Codex did not report usable token usage after resuming a paused turn.');
-        }
+        const usage = pausedUsageUnknown ? undefined : turnUsage(completed.usage, previousUsage);
         pausedThread = false;
         if (completed.usage) {
           if (usageGap && usage) {
@@ -491,6 +493,7 @@ function createTransport({ cli, cwd, model, effort, scope, mcpAllowedHosts }) {
             if (usage.totalTokens !== undefined) usage.minimumTotalTokens = usage.totalTokens;
           }
           usageGap = false;
+          pausedUsageUnknown = false;
           previousUsage = completed.usage;
         } else if (previousUsage) {
           usageGap = true;
@@ -501,7 +504,16 @@ function createTransport({ cli, cwd, model, effort, scope, mcpAllowedHosts }) {
         if (err === PAUSE_ABORT_REASON) {
           if (!threadId && typeof startedId === 'string' && THREAD_ID.test(startedId)) threadId = startedId;
           pausedThread = Boolean(threadId);
-        } else if (err.code !== 'previousProcessPending') {
+          if (pausedThread && startedId === threadId) {
+            if (completed?.usage && !failure) {
+              previousUsage = completed.usage;
+              usageGap = false;
+              pausedUsageUnknown = false;
+            } else if (turnStarted) {
+              pausedUsageUnknown = true;
+            }
+          }
+        } else if (!pausedThread && err.code !== 'previousProcessPending') {
           previousUsage = undefined;
           usageGap = false;
         }
