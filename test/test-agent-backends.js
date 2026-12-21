@@ -146,8 +146,9 @@ test('a retried attempt logs the query id, phase and allowlisted failure code', 
     const attempts = events.filter((event) => event.kind === 'query.attempt');
     assert.equal(attempts.length, 2);
     assert.deepEqual(attempts.map((event) => event.requestId), ['req-attempt-1', 'req-attempt-1']);
-    assert.deepEqual(attempts[0].data, { phase: 'correction', revives: 0, success: false, errorType: 'invalid_json' });
-    assert.deepEqual(attempts[1].data, { phase: 'correction', revives: 0, success: true });
+    assert.deepEqual(attempts[0].data, { phase: 'correction', revives: 0, success: false, submitted: true, errorType: 'invalid_json' });
+    assert.deepEqual(attempts[1].data, { phase: 'correction', revives: 0, success: true, submitted: true });
+    assert.ok(attempts.every((event) => Number.isFinite(event.timings.modelMs)));
     const rejected = events.find((event) => event.kind === 'rejected');
     assert.equal(rejected.requestId, 'req-attempt-1');
     assert.equal(rejected.errorType, 'invalid_json');

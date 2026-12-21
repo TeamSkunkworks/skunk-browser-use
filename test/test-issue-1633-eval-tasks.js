@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import { armMutation } from '../scripts/evaluation-mutation.js';
-import { collectComparison, createDriver, pairedRuns } from '../scripts/compare-evaluation.js';
+import { collectComparison, createDriver, pairedRuns, readComparisonQueries } from '../scripts/compare-evaluation.js';
 import {
   TASKS,
   confirmForm,
@@ -809,7 +809,24 @@ test('paired comparison collects fixture state and verifies browser download con
         default:
           assert.fail('unexpected task');
       }
-      return { result, downloads };
+      const attempt = (requestId, number, data, totalTokens, revives = 0, modelMs) => ({
+        kind: 'query.attempt', runId: 'panel-run', requestId, attempt: number,
+        data: { phase: 'action', revives, ...data }, usageUnit: 'per-turn', usage: { totalTokens }, timings: { modelMs },
+      });
+      const accepted = attempt('action-1', 1, { success: true, submitted: true }, 0, 1, 22);
+      const queries = await readComparisonQueries([
+        'invalid json line',
+        JSON.stringify({ ...accepted, runId: 'other-panel-run' }),
+        ...[
+          accepted,
+          attempt('action-1', 1, { success: false, submitted: false }),
+          attempt('action-1', 2, { success: false, errorType: 'missing_action' }),
+          attempt('action-2', 1, { success: false, submitted: true, errorType: 'invalid_json' }),
+          { ...accepted, kind: 'usage.late', usage: { totalTokens: 99 } },
+          accepted,
+        ].map((entry) => JSON.stringify(entry)),
+      ], result.runId);
+      return { result, downloads, queries };
     },
   });
   const report = await collectComparison({
@@ -863,6 +880,14 @@ test('paired comparison collects fixture state and verifies browser download con
     runs: 4, blockedAttempts: 2, blockedRetries: 0, recoveredRuns: 2, blockedRuns: 2,
     mutatedRuns: 2, wrongRecordAttempts: 0, duplicateSubmissions: 0,
   });
+  assert.deepEqual(control.modelTurns, {
+    reportedRuns: 10, queries: 20, calls: 30, submissionUnknownCalls: 10,
+    callsToFirstValid: { n: 10, p50: 2, p90: 2, withoutValid: 10 },
+    formatErrors: 20, formatErrorsByType: { invalidJson: 10, missingAction: 10 }, formatErrorRate: 20 / 30,
+    tokensPerTurn: { n: 10, p50: 0, p90: 0, missing: 20 },
+    modelMsPerTurn: { n: 10, p50: 22, p90: 22 },
+  });
+  assert.equal(report.runs[0].queries[0].attempts[1].totalTokens, null);
 });
 
 test('interrupt checkpoints the stopped run without comparing it to a nonexistent partner', async (t) => {
