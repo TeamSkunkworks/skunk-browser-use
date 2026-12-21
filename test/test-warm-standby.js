@@ -5,14 +5,148 @@ import vm from 'node:vm';
 import { createSecretVault } from '../extension/settings/secret-values.js';
 import { USER_INSTRUCTIONS_LIMIT, instructionsForRun } from '../extension/settings/user-instructions.js';
 import { resolveConfirmRiskyActions } from '../extension/agent/risky-actions.js';
+import { AgySession, AgySessionError } from '../bridge/backends/agy-session.js';
+import { PAUSE_ABORT_REASON } from '../bridge/backends/agent-process.js';
+import { LIMIT_OUTCOME } from '../extension/shared/limit-outcomes.js';
 
 process.env.AGY_BRIDGE_TOKEN ||= `agy-test-token-${process.pid}`;
 const { armIdleClose, closeSession, armStandbySession, claimStandbySession, closeAllStandbySessions, standbySessions, setSessionFactory, resetSessionFactory } = await import('../bridge/server.js');
+const { askSession, rememberRunImages } = await import('../bridge/core/session-registry.js');
+
+test('standby matches model, effort and effective image capabilities before startup finishes', async () => {
+  const { promise: startup, resolve: finishStartup } = Promise.withResolvers();
+  class PendingAgySession extends AgySession {
+    start() { return startup; }
+    isLive() { return !this.dead; }
+    async close() { this.dead = true; }
+  }
+  setSessionFactory((options) => new PendingAgySession({ ...options, agyPath: 'agy' }));
+  const ws = {};
+  const options = { backend: 'agy', scope: 'local-read', model: '', runId: 'run', conversationId: 'thread' };
+  try {
+    const auto = armStandbySession(ws, options);
+    const explicit = { ...options, model: 'selected-model' };
+    assert.equal(claimStandbySession(ws, explicit), null);
+    assert.equal(auto.dead, true);
+    const nextAuto = armStandbySession(ws, options);
+    const selected = armStandbySession(ws, explicit);
+    assert.notEqual(selected, nextAuto);
+    assert.equal(nextAuto.dead, true);
+    assert.equal(claimStandbySession(ws, { ...explicit, effort: 'high' }), null);
+    const low = armStandbySession(ws, explicit);
+    const highOptions = { ...explicit, effort: 'high' };
+    const high = armStandbySession(ws, highOptions);
+    assert.equal(low.dead, true);
+
+    rememberRunImages(ws, options.runId, [{ mimeType: 'image/png', data: 'AAAA' }]);
+    const viewer = armStandbySession(ws, highOptions);
+    assert.equal(high.dead, true);
+    assert.equal(armStandbySession(ws, highOptions), viewer);
+    const screenOptions = { ...highOptions, runId: 'screen-run', screenToModel: true };
+    const screen = armStandbySession(ws, screenOptions);
+    assert.equal(viewer.dead, true);
+    assert.equal(armStandbySession(ws, screenOptions), screen);
+    assert.equal(claimStandbySession(ws, screenOptions), screen);
+    assert.equal(screen.dead, false);
+    await screen.close();
+
+    const browserOptions = { ...screenOptions, scope: 'browser' };
+    const browser = armStandbySession(ws, browserOptions);
+    assert.equal(browser.viewsImages, false);
+    assert.equal(browser.screenToModel, false);
+    assert.equal(armStandbySession(ws, browserOptions), browser);
+    assert.equal(claimStandbySession(ws, browserOptions), browser);
+    await browser.close();
+  } finally {
+    finishStartup();
+    await closeAllStandbySessions();
+    resetSessionFactory();
+  }
+});
+
+test('primitive time abort retains metrics from an earlier attempt', async () => {
+  const controller = new AbortController();
+  const ws = {};
+  const usage = { totalTokens: 41 };
+  setSessionFactory((options, { revived }) => ({
+    ...options,
+    async start() {},
+    async ask() {
+      if (revived) {
+        controller.abort(LIMIT_OUTCOME.TIME);
+        throw controller.signal.reason;
+      }
+      throw Object.assign(new AgySessionError('Session ended', 'AGY_SESSION_ENDED'), {
+        usage, modelMs: 43, startupMs: 17, attempts: 2,
+      });
+    },
+    async close() {},
+  }));
+  try {
+    await assert.rejects(askSession(ws, { backend: 'agy', runId: 'timeout' }, controller.signal), (error) => {
+      assert.ok(error instanceof Error);
+      assert.equal(error.cause, LIMIT_OUTCOME.TIME);
+      assert.deepEqual(error.usage, usage);
+      assert.equal(error.timings.modelMs, 43);
+      assert.ok(error.timings.sessionMs >= 17);
+      assert.equal(error.retries, 1);
+      return true;
+    });
+  } finally {
+    await closeSession(ws);
+    resetSessionFactory();
+  }
+});
+
+test('consecutive pauses keep their metrics off the shared abort reason', async () => {
+  const ws = {};
+  const msg = { backend: 'agy', runId: 'pause', conversationId: 'thread' };
+  const usage = { totalTokens: 29 };
+  const firstController = new AbortController();
+  const secondController = new AbortController();
+  setSessionFactory((options) => ({
+    ...options,
+    async start() {},
+    async ask() {
+      throw Object.assign(new AgySessionError('Session ended', 'AGY_SESSION_ENDED'), {
+        usage, modelMs: 31, attempts: 3,
+      });
+    },
+    async close() {
+      firstController.abort(PAUSE_ABORT_REASON);
+    },
+  }));
+  secondController.abort(PAUSE_ABORT_REASON);
+  try {
+    const failures = [];
+    for (const controller of [firstController, secondController]) {
+      await assert.rejects(askSession(ws, msg, controller.signal), (error) => {
+        assert.ok(error instanceof Error);
+        assert.equal(error.cause, PAUSE_ABORT_REASON);
+        failures.push(error);
+        return true;
+      });
+    }
+    const [first, second] = failures;
+    assert.notEqual(first, second);
+    assert.deepEqual(first.usage, usage);
+    assert.equal(first.timings.modelMs, 31);
+    assert.equal(first.retries, 2);
+    assert.equal(second.usage, null);
+    assert.deepEqual(second.timings, { sessionMs: 0, modelMs: 0 });
+    assert.equal(second.retries, 0);
+    for (const field of ['usage', 'timings', 'retries']) {
+      assert.equal(Object.hasOwn(PAUSE_ABORT_REASON, field), false);
+    }
+  } finally {
+    await closeSession(ws);
+    resetSessionFactory();
+  }
+});
 
 test('standby renews its idle deadline and isolates connections', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  const logs = [];
-  t.mock.method(console, 'log', (line) => logs.push(line));
+  const log = t.mock.method(console, 'log', () => {});
   setSessionFactory((options) => ({
     ...options, proc: { exitCode: null }, dead: false,
     async start() {},
@@ -40,7 +174,20 @@ test('standby renews its idle deadline and isolates connections', async (t) => {
     assert.notEqual(renewed, first);
     assert.equal(claimStandbySession(a, { scope: 'local-read' }), null);
     assert.equal(renewed.dead, true);
-    assert.ok(logs.some((line) => /claimed=1 .*unused=1 /.test(line)));
+
+    const metrics = log.mock.calls
+      .map(({ arguments: [line] }) => line)
+      .filter((line) => line.startsWith('[Bridge] Standby:'))
+      .map((line) => {
+        const match = /^\[Bridge\] Standby: claimed=(\d+) \(\d+\.\d%\), unused=(\d+) \(\d+\.\d%\), pending=(\d+)$/.exec(line);
+        assert.ok(match, `Unexpected standby metrics format: ${line}`);
+        return match.slice(1).map(Number);
+      });
+    assert.equal(metrics.length, 4);
+    const [[claimed, unused], afterClaim, afterExpiry, afterMismatch] = metrics;
+    assert.deepEqual(afterClaim, [claimed + 1, unused, 1]);
+    assert.deepEqual(afterExpiry, [claimed + 1, unused + 1, 0]);
+    assert.deepEqual(afterMismatch, [claimed + 1, unused + 2, 0]);
   } finally {
     await closeAllStandbySessions();
     resetSessionFactory();

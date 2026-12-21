@@ -1894,7 +1894,8 @@ for (const queued of [true, false]) {
 async function testLocalActionKeepsSessionPastIdleTimer() {
   console.log('\n[TEST] an idle timer that expires during a local action does not close the session after it...');
   let closed = 0;
-  setSessionFactory(() => ({
+  setSessionFactory(({ runId }) => ({
+    runId,
     turns: 0,
     async start() {},
     async ask() {

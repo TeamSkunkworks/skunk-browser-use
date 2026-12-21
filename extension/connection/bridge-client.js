@@ -390,7 +390,7 @@ export class BridgeClient {
     });
   }
 
-  async runLocalAction(action, scope, runId, { signal, runDeadlineAt, connectionGeneration } = {}) {
+  async runLocalAction(action, scope, runId, { signal, runDeadlineAt, connectionGeneration, conversationId } = {}) {
     const abortedError = () => Object.assign(new Error('로컬 실행이 취소되었습니다.'), {
       name: 'AbortError',
       aborted: true,
@@ -458,6 +458,7 @@ export class BridgeClient {
           scope,
           runId,
           action,
+          ...(conversationId ? { conversationId } : {}),
           ...(Number.isFinite(runDeadlineAt) ? { runDeadlineAt } : {}),
         }));
       } catch (err) {

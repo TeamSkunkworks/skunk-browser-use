@@ -1238,7 +1238,7 @@ for (const alreadyReconnected of [false, true]) {
       }
 
       send(data) {
-        const { type, id, action } = JSON.parse(data);
+        const { type, id, action, conversationId } = JSON.parse(data);
         if (type === 'query_action') {
           const index = queries++;
           requests.push([this.number, type]);
@@ -1248,7 +1248,7 @@ for (const alreadyReconnected of [false, true]) {
             if (alreadyReconnected) void bridge.connect();
           }
         } else if (type === 'local_action') {
-          requests.push([this.number, type, action.path]);
+          requests.push([this.number, type, action.path, conversationId]);
           this.onmessage({ data: JSON.stringify({ type: 'local_result', id, success: true, detail: 'file contents' }) });
         }
       }
@@ -1268,13 +1268,14 @@ for (const alreadyReconnected of [false, true]) {
       targetTabId: 7903,
       bridgeClient: bridge,
       scope: 'local-read',
+      conversationId: 'local-thread',
     });
 
     assert.strictEqual(result.success, true);
     assert.deepStrictEqual(requests, [
       [1, 'query_action'],
       [2, 'query_action'],
-      [2, 'local_action', 'fresh.txt'],
+      [2, 'local_action', 'fresh.txt', 'local-thread'],
       [2, 'query_action'],
     ]);
   });

@@ -188,31 +188,39 @@ export function canReuseSession(ws, session, msg) {
     && !msg.screenToModel;
 }
 
+function standbyProfile(ws, msg) {
+  const scope = normalizeExecScope(msg?.scope);
+  const imageAllowed = imageAttachmentsAllowed(scope);
+  const attachments = runImagesFor(ws, msg?.runId);
+  const screenToModel = imageAllowed && Boolean(msg?.screenToModel);
+  return { scope, attachments, screenToModel, viewsImages: imageAllowed && (attachments.length > 0 || screenToModel) };
+}
+
+function matchesStandby(session, msg, profile) {
+  return isLiveSession(session)
+    && session.scope === profile.scope
+    && (session.model || '') === (msg?.model || '')
+    && (session.effort || 'low') === (msg?.effort || 'low')
+    && (!session.runId || !msg?.runId || session.runId === msg.runId)
+    && Boolean(session.screenToModel) === profile.screenToModel
+    && Boolean(session.viewsImages) === profile.viewsImages;
+}
+
 export function armStandbySession(ws, options) {
   if (resolveAgentBackend(options?.backend) !== 'agy') {
     closeStandbySession(ws).catch(() => {});
     return null;
   }
+  const profile = standbyProfile(ws, options);
   const existing = standbySessions.get(ws);
-  if (existing && isLiveSession(existing)) {
-    const scope = normalizeExecScope(options?.scope);
-    const model = options?.model || '';
-    const effort = options?.effort || 'low';
-    const matches = existing.scope === scope
-      && existing.conversationId === (options?.conversationId || '')
-      && (!existing.model || existing.model === model)
-      && (!existing.effort || existing.effort === effort)
-      && (!existing.runId || !options?.runId || existing.runId === options.runId)
-      && Boolean(existing.screenToModel) === Boolean(options?.screenToModel);
-    if (matches) {
-      existing.userInstructions = normalizeUserInstructions(options?.userInstructions);
-      if (options?.runId) existing.runId = options.runId;
-      if (options?.goal) existing.goal = options.goal;
-      if (options?.threadContext) existing.threadContext = options.threadContext;
-      if (options?.reanchored) existing.reanchored = true;
-      refreshStandbyTimer(ws);
-      return existing;
-    }
+  if (existing && (existing.conversationId || '') === (options?.conversationId || '') && matchesStandby(existing, options, profile)) {
+    existing.userInstructions = normalizeUserInstructions(options?.userInstructions);
+    if (options?.runId) existing.runId = options.runId;
+    if (options?.goal) existing.goal = options.goal;
+    if (options?.threadContext) existing.threadContext = options.threadContext;
+    if (options?.reanchored) existing.reanchored = true;
+    refreshStandbyTimer(ws);
+    return existing;
   }
 
   closeStandbySession(ws).catch(() => {});
@@ -221,13 +229,13 @@ export function armStandbySession(ws, options) {
     backend: 'agy',
     model: options?.model,
     effort: options?.effort,
-    scope: options?.scope,
+    scope: profile.scope,
     goal: options?.goal || '',
     threadContext: options?.threadContext || [],
     runId: options?.runId || '',
     conversationId: options?.conversationId || '',
-    attachments: options?.runId ? runImagesFor(ws, options.runId) : [],
-    screenToModel: Boolean(options?.screenToModel),
+    attachments: profile.attachments,
+    screenToModel: profile.screenToModel,
     userInstructions: options?.userInstructions,
   }, {
     reanchored: Boolean(options?.reanchored),
@@ -252,21 +260,8 @@ export function claimStandbySession(ws, msg, opts) {
   clearStandbyTimer(ws);
   standbySessions.delete(ws);
 
-  const scope = normalizeExecScope(msg?.scope);
-  const model = msg?.model || '';
-  const effort = msg?.effort || 'low';
-
-  const matchesScope = standby.scope === scope;
-  const matchesModel = !standby.model || standby.model === model;
-  const matchesEffort = !standby.effort || standby.effort === effort;
-  const matchesRun = !standby.runId || !msg?.runId || standby.runId === msg.runId;
-  const isAlive = isLiveSession(standby);
-  const wantsScreen = imageAttachmentsAllowed(scope) && Boolean(msg?.screenToModel);
-  const wantsViewer = imageAttachmentsAllowed(scope) && (runImagesFor(ws, msg?.runId).length > 0 || wantsScreen);
-  const matchesViewer = Boolean(standby.viewsImages) === wantsViewer;
-  const matchesScreen = Boolean(standby.screenToModel) === wantsScreen;
-
-  if (!matchesScope || !matchesModel || !matchesEffort || !matchesRun || !isAlive || !matchesViewer || !matchesScreen) {
+  const profile = standbyProfile(ws, msg);
+  if (!matchesStandby(standby, msg, profile)) {
     recordStandbyOutcome('unused');
     closeTrackedSession(standby).catch(() => {});
     return null;
@@ -274,7 +269,7 @@ export function claimStandbySession(ws, msg, opts) {
 
   if (msg?.runId) {
     standby.runId = msg.runId;
-    standby.attachments = runImagesFor(ws, msg.runId);
+    standby.attachments = profile.attachments;
     if (standby.attachments.length > 0 && typeof standby.writeAttachments === 'function') {
       standby.writeAttachments();
     }
@@ -324,8 +319,10 @@ export function armIdleClose(ws, limitMs = SESSION_IDLE_LIMIT_MS, slot = session
   if (isClientPaused(ws)) return;
   const timers = timerStore(slot);
   const timer = setTimeout(() => {
-    timers.delete(ws);
-    enqueueMessage(ws, () => closeSession(ws, slot, Boolean(slot.get(ws)?.conversationId)));
+    enqueueMessage(ws, () => {
+      if (timers.get(ws) !== timer) return;
+      return closeSession(ws, slot, Boolean(slot.get(ws)?.conversationId));
+    });
   }, limitMs);
   timer.unref();
   timers.set(ws, timer);
@@ -584,13 +581,13 @@ async function askSessionAttempts(ws, msg, signal, totals) {
       const result = await session.ask(msg, signal, { sessionMs: () => totals.sessionMs + startupWaitMs(), carried, revives });
       return { ...result, timings: { sessionMs: totals.sessionMs + startupWaitMs(), ...result.timings } };
     } catch (err) {
-      totals.sessionMs += startupWaitMs() + (err.startupMs || 0);
-      totals.usage = err.usage || null;
-      totals.reportedTokens = err.reportedTokens || 0;
-      totals.attempts = err.attempts ?? totals.attempts;
-      totals.modelMs = err.modelMs || 0;
+      totals.sessionMs += startupWaitMs() + (err?.startupMs || 0);
+      totals.usage = err?.usage ?? totals.usage;
+      totals.reportedTokens = err?.reportedTokens ?? totals.reportedTokens;
+      totals.attempts = err?.attempts ?? totals.attempts;
+      totals.modelMs = err?.modelMs ?? totals.modelMs;
       recordSessionMeta(totals, session);
-      const recoverable = !err.budgetExhausted && err instanceof AgySessionError && err.code === 'AGY_SESSION_ENDED';
+      const recoverable = err instanceof AgySessionError && err.code === 'AGY_SESSION_ENDED' && !err.budgetExhausted;
       const paused = Boolean(signal?.aborted && signal.reason === PAUSE_ABORT_REASON);
       if ((paused || err?.code === 'AGENT_PREVIOUS_PROCESS_PENDING') && session && !session.dead) {
         throw err;
@@ -642,11 +639,14 @@ export async function askSession(ws, msg, signal) {
   try {
     return await askSessionAttempts(ws, msg, signal, totals);
   } catch (err) {
-    err.usage = totals.usage;
-    err.retries = Math.max(0, totals.attempts - 1);
-    err.timings = { sessionMs: totals.sessionMs, modelMs: totals.modelMs };
-    if (totals.meta) err.runLogMeta = totals.meta;
-    throw err;
+    const error = err instanceof Error && err !== PAUSE_ABORT_REASON
+      ? err
+      : new Error(err === PAUSE_ABORT_REASON ? err.message : String(err), { cause: err });
+    error.usage = totals.usage;
+    error.retries = Math.max(0, totals.attempts - 1);
+    error.timings = { sessionMs: totals.sessionMs, modelMs: totals.modelMs };
+    if (totals.meta) error.runLogMeta = totals.meta;
+    throw error;
   }
 }
 
