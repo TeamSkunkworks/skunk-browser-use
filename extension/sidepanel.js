@@ -2258,13 +2258,21 @@ async function runQueuedSubmit(manual = false) {
     return;
   }
   queueHeld = false;
+  setAttachmentHint('');
+  const initialHint = attachmentHint.textContent;
   entry.starting = true;
   entry.cancelled = false;
+  let started;
   try {
-    const started = await handleUserSubmit(entry.draft.prompt, { queueEntry: entry, silentRefusal: true });
-    if (!started && submitQueue.includes(entry) && !entry.cancelled) setAttachmentHint(t('queue.startFailed'));
+    started = await handleUserSubmit(entry.draft.prompt, { queueEntry: entry, silentRefusal: true });
   } catch {
-    if (submitQueue.includes(entry)) setAttachmentHint(t('queue.startFailed'));
+    started = false;
+  } finally {
+    entry.starting = false;
+    renderSubmitQueue();
+    if (!started && submitQueue.includes(entry) && !entry.cancelled && attachmentHint.textContent === initialHint) {
+      setAttachmentHint(t('queue.startFailed'));
+    }
   }
 }
 
@@ -2367,20 +2375,17 @@ async function handleUserSubmit(promptText, options = {}) {
     preparedScheduledTabId: null,
   };
   activeSubmit = request;
-  renderSubmitControls();
   try {
+    renderSubmitControls();
     return await prepareAgentSubmit(rawGoal, draft, selectedTabId, { ...options }, request);
   } finally {
     if (request.preparedScheduledTabId !== null) {
       await chrome.tabs.remove(request.preparedScheduledTabId).catch(() => {});
     }
-    if (entry) entry.starting = false;
     if (activeSubmit === request) {
       if (submitQueue.length && !options.batchMeta && !request.completedNormally) queueHeld = true;
       releaseSubmit(request);
       if (request.completedNormally && !request.cancelled && !options.batchMeta) void runQueuedSubmit();
-    } else if (entry && submitQueue.includes(entry)) {
-      renderSubmitQueue();
     }
   }
 }

@@ -332,6 +332,7 @@ function submitFixture() {
     renderSubmitControls: () => fixture.renderSubmitQueue(),
     clearComposerRetry() {},
     clearMessageArea() {},
+    attachmentHint: { textContent: '' },
     setAttachmentHint() {},
     setTurnStatus() {},
     setRunningUI() {},

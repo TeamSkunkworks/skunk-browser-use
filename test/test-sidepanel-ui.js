@@ -1621,6 +1621,46 @@ run('대기열: 실행 중 추천 칩과 입력을 모아 수정·삭제한 뒤 
   });
 });
 
+for (const renderError of [false, true]) run(`대기열 시작 실패: ${renderError ? '예외가 나도 수정·삭제할 수 있다' : '잘못된 허용 호스트를 안내한다'}`, () => {
+  const first = Promise.withResolvers();
+  return openSidepanel({ storage: { confirmRiskyActions: true }, bridge: bridgeHandler((ws, msg) => {
+    first.resolve(() => ws.send(JSON.stringify({
+      type: 'action_result', id: msg.id, success: true,
+      action: { action: 'done', message: '실행 완료' },
+    })));
+  }) }, async (page) => {
+    await waitForReady(page);
+    await submitGoal(page, '첫 요청');
+    const finish = await first.promise;
+    if (!renderError) {
+      await page.locator('#allowedHostsInput').evaluate((input) => { input.value = 'bad/host'; });
+    }
+    await submitGoal(page, '대기 요청');
+    const row = page.locator('#submitQueueList li');
+    await row.getByText('대기 요청', { exact: true }).waitFor();
+    if (renderError) {
+      await page.evaluate(() => {
+        const list = document.getElementById('submitQueueList');
+        const replaceChildren = list.replaceChildren;
+        list.replaceChildren = (...rows) => {
+          replaceChildren.apply(list, rows);
+          if (rows.length !== 1 || rows[0].querySelector('button')) return;
+          delete list.replaceChildren;
+          throw new Error('Queue render failed');
+        };
+      });
+    }
+    finish();
+    const expected = renderError
+      ? await page.evaluate(async () => (await import('/shared/i18n.js')).t('queue.startFailed'))
+      : '호스트 "bad/host" 형식이 올바르지 않습니다';
+    await waitForText(page, '#attachmentHint', expected);
+    await row.getByRole('button', { name: '1번 요청: 수정' }).waitFor();
+    await row.getByRole('button', { name: '1번 요청: 삭제' }).click();
+    await row.waitFor({ state: 'detached' });
+  });
+});
+
 run('대기열: 바로 안내를 보내면 현재 턴에만 표시한다', () => {
   const received = [];
   const first = Promise.withResolvers();
