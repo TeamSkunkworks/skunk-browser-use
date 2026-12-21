@@ -1250,7 +1250,6 @@ test('merge docs bypass the worktree package lifecycle scripts', () => {
   const readme = readRepo('README.md');
   const contributing = readRepo('CONTRIBUTING.md');
   const changelog = readRepo('CHANGELOG.md');
-  const ci = readRepo('.github/workflows/ci.yml');
   const pkg = JSON.parse(readRepo('package.json'));
   for (const text of [readme, contributing]) {
     assert.match(text, /main.*검사기/);
@@ -1278,8 +1277,6 @@ test('merge docs bypass the worktree package lifecycle scripts', () => {
   assert.match(contributing, /표시 이름이 같은 다른 워크플로 파일/);
   assert.match(changelog, /표시 이름만 같은/);
   assert.equal(pkg.scripts.merge, undefined);
-  assert.match(pkg.scripts.test, /test\/test-merge-pr\.js/);
-  assert.match(ci, /test\/test-merge-pr\.js/);
   assert.match(readme, /--bootstrap "\$BASE_SHA:\$HEAD_SHA"/);
   assert.doesNotMatch(readme, /scripts\/bootstrap-merge-pr\.js/);
   assert.match(readme, /#### 최초 설치/);
@@ -1302,7 +1299,7 @@ function packageWithMerge() {
 
 function ciWithoutMergeTest() {
   const current = readRepo('.github/workflows/ci.yml');
-  const base = current.replace(' test/test-merge-pr.js', '');
+  const base = current.replace('node scripts/run-tests.js docs', 'node --test test/test-check-docs.js test/test-workflow-pinning.js');
   assert.notEqual(base, current);
   return base;
 }

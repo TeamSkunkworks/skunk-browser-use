@@ -33,12 +33,18 @@ import dependency from '../bridge/node_modules/dependency.js';
 import { choose } from '../bridge/sample.js';
 test('choose', () => assert.equal(choose(true), dependency + ${passes ? 0 : 1}));
 `);
+    writeFileSync(join(cwd, 'test', 'manifest.json'), JSON.stringify({
+      unit: ['test/fixture.mjs'],
+      chromium: ['test/browser-only.mjs'],
+    }));
+    writeFileSync(join(cwd, 'test', 'browser-only.mjs'), "throw new Error('coverage must not run Chromium tests');");
     const summary = join(cwd, 'summary.md');
     const output = join(cwd, 'outputs');
     writeFileSync(output, '');
     const env = { ...process.env, GITHUB_STEP_SUMMARY: summary, GITHUB_OUTPUT: output };
     delete env.NODE_TEST_CONTEXT;
-    const result = spawnSync(process.execPath, [script, 'test/fixture.mjs'], { cwd, encoding: 'utf8', env });
+    const result = spawnSync(process.execPath, [script], { cwd, encoding: 'utf8', env });
+    assert.doesNotMatch(result.stdout + result.stderr, /coverage must not run Chromium tests/);
     assert.equal(result.status, passes ? 0 : 1, result.stdout + result.stderr);
     const totals = result.stdout.match(/all files\s*\|\s*(\d+\.\d{2})\s*\|\s*(\d+\.\d{2})\s*\|\s*(\d+\.\d{2})/);
     assert.ok(totals, result.stdout);

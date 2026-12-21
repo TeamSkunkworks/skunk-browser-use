@@ -8,8 +8,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { withSecretTokenLock } from './test-helpers.js';
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const TEST_DIR = path.join(ROOT, 'test');
+const RUNNER = fileURLToPath(new URL('../scripts/run-tests.js', import.meta.url));
 
 test('token lock bounds waits on a live owner and recovers a dead owner without overlap', { timeout: 10000 }, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-lock-'));
@@ -44,26 +43,7 @@ test('token lock bounds waits on a live owner and recovers a dead owner without 
   }
 });
 
-test('every test file in test/ is registered in package.json test scripts', () => {
-  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
-  const extractTestFiles = (script) => script.match(/\btest\/[^\s&|;]+\.js\b/g) || [];
-  const registered = [
-    ...extractTestFiles(pkg.scripts.test),
-    ...extractTestFiles(pkg.scripts['test:chromium']),
-  ];
-  assert.equal(new Set(registered).size, registered.length, 'test files must not be duplicated');
-
-  const actualFiles = fs.readdirSync(TEST_DIR)
-    .filter((name) => name.endsWith('.js') && name !== 'test-helpers.js')
-    .map((name) => `test/${name}`)
-    .sort();
-  assert.deepStrictEqual([...registered].sort(), actualFiles);
-});
-
-test('test runner runs subsequent files when an earlier file fails and exits non-zero', () => {
-  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
-  const flags = pkg.scripts.test.match(/--test-concurrency=\d+/g);
-  assert.ok(flags && flags.length > 0, 'package.json test script must specify --test-concurrency');
+test('unit runner runs subsequent files when an earlier file fails and never runs Chromium files', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-isolation-'));
   try {
     const firstFail = path.join(dir, '01-fail.test.mjs');
@@ -89,13 +69,20 @@ test('test runner runs subsequent files when an earlier file fails and exits non
       "});",
     ].join('\n'));
 
+    fs.mkdirSync(path.join(dir, 'test'));
+    fs.writeFileSync(path.join(dir, 'test', 'manifest.json'), JSON.stringify({
+      unit: [firstFail, secondPass, thirdFail],
+      chromium: [path.join(dir, 'browser-only.test.mjs')],
+    }));
+    fs.writeFileSync(path.join(dir, 'browser-only.test.mjs'), "throw new Error('browser-only case');");
+
     const env = { ...process.env };
     delete env.NODE_TEST_CONTEXT;
     delete env.NODE_TEST_WORKER_ID;
     const result = spawnSync(
       process.execPath,
-      ['--test', ...flags, '--test-reporter=spec', firstFail, secondPass, thirdFail],
-      { encoding: 'utf8', env, timeout: 15000 },
+      [RUNNER, 'unit', '--test-concurrency=1', '--test-reporter=spec'],
+      { cwd: dir, encoding: 'utf8', env, timeout: 15000 },
     );
     assert.ifError(result.error);
     assert.notEqual(result.status, 0);
@@ -104,6 +91,7 @@ test('test runner runs subsequent files when an earlier file fails and exits non
     assert.match(output, /subsequent passing case/);
     assert.match(output, /subsequent failing case/);
     assert.match(output, /case after intra-suite failure/);
+    assert.doesNotMatch(output, /browser-only case/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

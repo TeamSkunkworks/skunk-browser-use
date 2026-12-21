@@ -59,10 +59,12 @@
 - [dom-snapshot.js](extension/agent/snapshot/dom-snapshot.js)의 `getSnapshotScript`, `getFrameContextScript`, `customRolePagePrelude`와 [page-tools.js](extension/agent/page-tools.js)의 `textHelpersSource`가 만든 문자열은 페이지에서 실행합니다. `.toString()`으로 옮긴 함수가 모듈의 import나 클로저에 기대지 않도록, 필요한 함수와 값도 주입 코드에 넣습니다.
 - 브리지와 확장 프로그램 사이의 메시지 계약에 호환되지 않는 변경을 하면 [extension/build-constants.js](extension/build-constants.js)의 `MESSAGE_CONTRACT_ID`(`bridge-messages-N`)를 올립니다. 예를 들어 메시지 `type`을 바꾸거나 필수 필드를 추가하는 변경이 해당합니다. 기존 메시지와 호환되는 내부 수정과 파일 이동에서는 바꾸지 않습니다. 브리지는 상태 응답의 `messageContract`로 버전을 알리고 확장 프로그램은 연결 진단에서 비교합니다.
 
-### 이번 마일스톤에서 나누지 않는 파일
+### 테스트 그룹과 파일 분리 기준
 
-- [test/run-tests.js](test/run-tests.js): 기준선 26,739줄의 통합 테스트 파일입니다.
-- [extension/ui/markdown-entities.js](extension/ui/markdown-entities.js): 기준선 2,127줄의 정적 HTML 엔티티 매핑 테이블입니다.
+- 테스트 파일을 추가하거나 옮기면 [test/manifest.json](test/manifest.json)만 수정합니다. 브라우저를 띄우지 않는 테스트는 `unit`, 실제 브라우저가 필요한 테스트는 `chromium`에 넣습니다. `separate`는 CI에서 이름을 지정해 따로 실행하는 검사이고, `aliases`는 이미 등록한 테스트를 로컬에서 골라 실행하는 그룹입니다. 직접 실행하지 않는 공용 코드는 `helpers`에 넣습니다.
+- [test/run-tests.js](test/run-tests.js)에서 다루는 기능을 수정할 때는 관련 회귀 테스트를 브리지 연결, 에이전트 실행, MCP 도구 등 기능별 파일로 옮깁니다. 입출력과 자원을 독립적으로 준비하고 정리할 수 있는 묶음부터 옮기고, 여러 구성 요소를 함께 검증해야 하는 시나리오는 통합 테스트로 남깁니다.
+- 새 회귀 테스트는 이슈 번호로 파일을 만들기보다 해당 기능의 기존 파일에 추가합니다. 같은 기능의 `test-issue-*` 파일을 수정할 때는 기능별 파일로 합치고, 이슈 번호는 테스트 이름에 남깁니다. 같은 동작을 검증하는 케이스만 합치고, 다른 입력이나 실패 경로를 검증하는 케이스는 유지합니다.
+- [Chromium 통합 테스트](test/test-chromium-integration.js)와 [사이드패널 UI 테스트](test/test-sidepanel-ui.js)도 탐색, 스냅샷, 입력, 대화 기록, 설정처럼 기능 단위로 옮깁니다. 새 파일은 브라우저와 임시 자원을 자체적으로 정리해야 합니다. 공유 자원을 바꾸거나 짧은 시간 제한을 검증하는 Chromium 시나리오는 `{ serial: true }`로 표시합니다.
 
 ## 라이선스
 
