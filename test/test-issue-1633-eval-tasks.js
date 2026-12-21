@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { collectComparison, createDriver, pairedRuns } from '../scripts/compare-evaluation.js';
+import { collectComparison, createDriver, pairedRuns, readComparisonQueries } from '../scripts/compare-evaluation.js';
 import {
   TASKS,
   confirmForm,
@@ -629,7 +629,24 @@ test('paired comparison collects fixture state and verifies browser download con
         default:
           assert.fail('unexpected task');
       }
-      return { result, downloads };
+      const attempt = (requestId, number, data, totalTokens, revives = 0, modelMs) => ({
+        kind: 'query.attempt', runId: 'panel-run', requestId, attempt: number,
+        data: { phase: 'action', revives, ...data }, usageUnit: 'per-turn', usage: { totalTokens }, timings: { modelMs },
+      });
+      const accepted = attempt('action-1', 1, { success: true, submitted: true }, 0, 1, 22);
+      const queries = await readComparisonQueries([
+        'invalid json line',
+        JSON.stringify({ ...accepted, runId: 'other-panel-run' }),
+        ...[
+          accepted,
+          attempt('action-1', 1, { success: false, submitted: false }),
+          attempt('action-1', 2, { success: false, errorType: 'missing_action' }),
+          attempt('action-2', 1, { success: false, submitted: true, errorType: 'invalid_json' }),
+          { ...accepted, kind: 'usage.late', usage: { totalTokens: 99 } },
+          accepted,
+        ].map((entry) => JSON.stringify(entry)),
+      ], result.runId);
+      return { result, downloads, queries };
     },
   });
   const report = await collectComparison({
@@ -674,6 +691,14 @@ test('paired comparison collects fixture state and verifies browser download con
   assert.equal(report.comparisons.experiment.overall.falseCompletionRate, 0);
   assert.deepEqual(control.tokens, { confirmedTotal: 36, reportedRuns: 4, totalRuns: 6, unreportedRuns: 2, partialRuns: 2 });
   assert.deepEqual(control.queryMs, { n: 6, p50: 45, p90: 45 });
+  assert.deepEqual(control.modelTurns, {
+    reportedRuns: 6, queries: 12, calls: 18, submissionUnknownCalls: 6,
+    callsToFirstValid: { n: 6, p50: 2, p90: 2, withoutValid: 6 },
+    formatErrors: 12, formatErrorsByType: { invalidJson: 6, missingAction: 6 }, formatErrorRate: 12 / 18,
+    tokensPerTurn: { n: 6, p50: 0, p90: 0, missing: 12 },
+    modelMsPerTurn: { n: 6, p50: 22, p90: 22 },
+  });
+  assert.equal(report.runs[0].queries[0].attempts[1].totalTokens, null);
   assert.equal(control.retries, 8);
 });
 

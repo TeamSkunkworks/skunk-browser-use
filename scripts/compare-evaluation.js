@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { getSharedTokenFile, readSharedToken } from '../bridge/core/auth.js';
 import { MCP_RUN_TIMEOUT_MS } from '../bridge/mcp/mcp-hub.js';
 import { TASKS, judgeRun, percentile, startFixtureServer, summarizeRuns } from './evaluate-tasks.js';
+import { logFiles, logLines } from './summarize-dev-log.js';
 
 const COHORTS = ['control', 'experiment'];
 const AGENT_KEYS = ['backend', 'model', 'effort'];
@@ -30,6 +31,76 @@ async function fixtureJson(url, options) {
   return response.json();
 }
 
+export async function readComparisonQueries(lines, runId) {
+  if (!runId) return null;
+  const queries = new Map();
+  const lateReports = [];
+  for await (const line of lines) {
+    let event;
+    try {
+      event = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (event?.runId !== runId || typeof event.requestId !== 'string') continue;
+    const { revives, success, errorType, phase, submitted } = event.data ?? {};
+    if (!Number.isInteger(event.attempt) || !Number.isInteger(revives)) continue;
+    const key = `${revives}:${event.attempt}`;
+    const totalTokens = event.usageUnit === 'per-turn' ? reported(event.usage?.totalTokens) : null;
+    if (event.kind === 'usage.late' && totalTokens !== null) {
+      lateReports.push({ requestId: event.requestId, key, totalTokens });
+    }
+    if (event.kind !== 'query.attempt' || typeof success !== 'boolean') continue;
+    if (!queries.has(event.requestId)) queries.set(event.requestId, new Map());
+    const turns = queries.get(event.requestId);
+    if (!turns.has(key)) turns.set(key, {
+      revives, attempt: event.attempt, success, errorType: errorType ?? null, phase: phase ?? null,
+      submitted: submitted ?? null, totalTokens, modelMs: reported(event.timings?.modelMs),
+    });
+  }
+  for (const { requestId, key, totalTokens } of lateReports) {
+    const attempt = queries.get(requestId)?.get(key);
+    if (attempt) attempt.totalTokens ??= totalTokens;
+  }
+  return queries.size ? [...queries.values()].map((turns) => {
+    const attempts = [...turns.values()].sort((a, b) => a.revives - b.revives || a.attempt - b.attempt);
+    const calls = attempts.filter((attempt) => attempt.submitted !== false);
+    const firstValid = calls.findIndex((attempt) => attempt.success);
+    return { phase: attempts[0].phase, callsToFirstValid: firstValid < 0 ? null : firstValid + 1, attempts };
+  }) : null;
+}
+
+function distribution(values) {
+  return { n: values.length, p50: percentile(values, 50), p90: percentile(values, 90) };
+}
+
+function modelSummary(runs) {
+  const reportedRuns = runs.filter((run) => run.queries != null);
+  const queries = reportedRuns.flatMap((run) => run.queries);
+  const turns = queries.flatMap((query) => query.attempts.filter((attempt) => attempt.submitted !== false));
+  let invalidJson = 0;
+  let missingAction = 0;
+  for (const { errorType } of turns) {
+    if (errorType === 'invalid_json') invalidJson++;
+    if (errorType === 'missing_action') missingAction++;
+  }
+  const formatErrors = invalidJson + missingAction;
+  const totals = turns.map((turn) => turn.totalTokens).filter((value) => value !== null);
+  const counts = queries.map((query) => query.callsToFirstValid).filter((value) => value !== null);
+  return {
+    reportedRuns: reportedRuns.length,
+    queries: queries.length,
+    calls: turns.length,
+    submissionUnknownCalls: turns.filter((turn) => turn.submitted === null).length,
+    callsToFirstValid: { ...distribution(counts), withoutValid: queries.length - counts.length },
+    formatErrors,
+    formatErrorsByType: { invalidJson, missingAction },
+    formatErrorRate: turns.length ? formatErrors / turns.length : null,
+    tokensPerTurn: { ...distribution(totals), missing: turns.length - totals.length },
+    modelMsPerTurn: distribution(turns.map((turn) => turn.modelMs).filter((value) => value !== null)),
+  };
+}
+
 function cohortSummary(runs) {
   const summary = summarizeRuns(runs);
   for (const group of [...summary.groups, summary.overall]) {
@@ -39,7 +110,8 @@ function cohortSummary(runs) {
     group.tokens.unreportedRuns = group.runs - group.tokens.reportedRuns;
     group.tokens.partialRuns = members.filter((run) => run.tokenUsageStatus === 'partial').length;
     const times = members.map((run) => run.queryMs).filter((ms) => ms !== null);
-    group.queryMs = { n: times.length, p50: percentile(times, 50), p90: percentile(times, 90) };
+    group.queryMs = distribution(times);
+    group.modelTurns = modelSummary(members);
   }
   return summary;
 }
@@ -97,9 +169,10 @@ export async function collectComparison({ settings, repetitions, drivers, output
           const start = performance.now();
           let result;
           let downloads = [];
+          let queries = null;
           let error = null;
           try {
-            ({ result, downloads } = await driver.run({ url, goal: task.goal, settings, signal }));
+            ({ result, downloads, queries = null } = await driver.run({ url, goal: task.goal, settings, signal }));
           } catch (err) {
             error = err.message;
           }
@@ -119,7 +192,7 @@ export async function collectComparison({ settings, repetitions, drivers, output
             backend: result?.backend ?? null, model: result?.model ?? null, effort: result?.effort ?? null, build: driver.build,
             panelRunId: result?.runId ?? null, outcome: result?.outcome ?? null, cancelled, error, wallDurationMs,
             durationMs: result?.queryMs === undefined ? null : reported(result.durationMs),
-            queryMs: reported(result?.queryMs), retries: reported(result?.retries),
+            queryMs: reported(result?.queryMs), retries: reported(result?.retries), queries,
             totalTokens, tokenUsageStatus: totalTokens === null ? 'unreported' : result.tokenUsageStatus,
           });
           if (error) {
@@ -215,7 +288,11 @@ export async function createDriver(chromium, config, backend, token) {
               if (error.name !== 'TimeoutError') throw error;
             });
           }
-          return { result, downloads: (await Promise.all(downloads)).filter(Boolean) };
+          const evidence = { result, downloads: (await Promise.all(downloads)).filter(Boolean) };
+          if (config.supportLog && result?.runId) {
+            evidence.queries = await readComparisonQueries(logLines(await logFiles(config.supportLog)), result.runId);
+          }
+          return evidence;
         } finally {
           signal.removeEventListener('abort', onAbort);
           page.off('download', onDownload);
@@ -243,6 +320,13 @@ export async function compareLocally(configPath, output) {
   for (const key of ['bridgePort', 'chromePort']) {
     for (const name of COHORTS) endpoint(config[name]?.[key]);
     if (config.control[key] === config.experiment[key]) throw new Error(`두 그룹에 서로 다른 ${key}를 지정하세요.`);
+  }
+  for (const name of COHORTS) {
+    const file = config[name].supportLog;
+    if (settings.backend === 'grok' && (typeof file !== 'string' || !file.trim())) {
+      throw new Error(`${name}.supportLog에 브리지의 지원 로그 경로를 지정하세요.`);
+    }
+    if (file) config[name].supportLog = path.resolve(path.dirname(configPath), file);
   }
   const token = process.env.AGY_BRIDGE_TOKEN?.trim() || readSharedToken(getSharedTokenFile()).token;
   if (!token) throw new Error('두 브리지의 공유 토큰을 설정하세요.');

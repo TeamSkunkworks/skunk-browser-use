@@ -459,7 +459,7 @@ export class AgentSession {
     if (!this.transportIdentity || this.dead) throw new AgySessionError(`${this.backend} session ended`);
     if (typeof params?.resultSchemaPreviousAnswer === 'string') {
       try {
-        return await this.exchange([{ kind: 'observation', text: buildObservation(params) }], signal, null, meta);
+        return await this.exchange([{ kind: 'observation', text: buildObservation({ ...params, compactOutput: this.backend === 'grok' }) }], signal, null, meta);
       } catch (err) {
         if (err?.code === 'AGY_SESSION_ABORTED') this.abortedTurnWritten = true;
         throw err;
@@ -534,10 +534,11 @@ export class AgentSession {
       if (readResultArchiveLines.length) readResultArchiveUnchangedSince = this.sentReadResultArchiveStep;
     }
     const nativeImages = this.backend !== 'agy';
+    const compactOutput = this.backend === 'grok';
     const attachmentFiles = this.introduced ? [] : userImageFileNames(this.attachments);
     const parts = [{
       kind: 'observation',
-      text: buildObservation({ ...params, mcpAllowedHosts: this.mcpAllowedHosts, compactText, seenStep, pageUnchanged, unchangedSinceStep: this.pageStep, textUnchanged, textSinceStep: this.textStep, elementDelta, screenFile, nativeImages, shownLogFailures, previousTurnDiscarded, siteNote: observationSiteNote, droppedSiteNoteHost, reuseResultSchema, dropResultSchema, readResultArchive: observationReadResultArchive, readResultArchiveUnchangedSince, readResultArchiveDropped }, elementDelta?.text ?? elementText),
+      text: buildObservation({ ...params, mcpAllowedHosts: this.mcpAllowedHosts, compactText, compactOutput, seenStep, pageUnchanged, unchangedSinceStep: this.pageStep, textUnchanged, textSinceStep: this.textStep, elementDelta, screenFile, nativeImages, shownLogFailures, previousTurnDiscarded, siteNote: observationSiteNote, droppedSiteNoteHost, reuseResultSchema, dropResultSchema, readResultArchive: observationReadResultArchive, readResultArchiveUnchangedSince, readResultArchiveDropped }, elementDelta?.text ?? elementText),
     }];
     if (!this.introduced) {
       let sessionNote;
@@ -556,6 +557,7 @@ export class AgentSession {
           mcpAllowedHosts: this.mcpAllowedHosts,
           attachmentFiles,
           nativeImages,
+          compactOutput,
           userInstructions: this.userInstructions,
           siteNote: currentSiteNote,
         }),
@@ -636,11 +638,11 @@ export class AgentSession {
   }
 
   async retry(params, signal, meta) {
-    const { previousError, planOnly = false } = params;
+    const { previousError, planOnly = false, correctionOnly = false } = params;
     if (signal?.aborted) throw new AgySessionError('Operation aborted by user', 'AGY_SESSION_ABORTED');
     if (!this.transportIdentity || this.dead) throw new AgySessionError(`${this.backend} session ended`);
     return this.exchange(
-      [{ kind: 'retry', text: buildRetryPrompt(previousError, { planOnly }) }],
+      [{ kind: 'retry', text: buildRetryPrompt(previousError, { planOnly, correctionOnly, compactOutput: this.backend === 'grok' }) }],
       signal,
       null,
       meta ?? { step: params.step, attempt: 1, requestId: params.requestId },
@@ -727,7 +729,8 @@ export class AgentSession {
       if (signal?.aborted) throw spent(new AgySessionError('Operation aborted by user', 'AGY_SESSION_ABORTED'));
       attempts += 1;
       const meta = { step: params?.step, attempt, requestId: params?.requestId };
-      const logAttempt = ({ model, effort }, usage, success, err) => {
+      const modelTurnsBefore = modelTurnCount(this);
+      const logAttempt = ({ model, effort }, usage, modelMs, success, err) => {
         if (!meta.requestId) return;
         devLog('query attempt', '', {
           ...meta,
@@ -736,7 +739,8 @@ export class AgentSession {
           backend: this.backend,
           model: model || null,
           effort,
-          data: { revives, success, phase, ...(success ? {} : { errorType: supportErrorType(err) }) },
+          data: { revives, success, phase, submitted: success || modelTurnCount(this) > modelTurnsBefore, ...(success ? {} : { errorType: supportErrorType(err) }) },
+          timings: { modelMs },
           usage: usage ?? null,
           usageUnit: 'per-turn',
           toConsole: false,
@@ -753,12 +757,13 @@ export class AgentSession {
             step: meta.step,
             requestId: meta.requestId,
             planOnly: params?.planOnly === true,
+            correctionOnly: phase === 'correction',
           }, signal, turnMeta);
         } else {
           turn = await this.turn({ ...params, previousError: lastError.message }, signal, turnMeta);
         }
         const settings = this.modelSettings;
-        logAttempt(settings, turn.usage, true);
+        logAttempt(settings, turn.usage, turn.modelMs, true);
         const totalUsage = addUsage(usage, turn.usage ?? (usage ? { incomplete: true } : null));
         const timings = { sessionMs: sessionMs() + startupMs + turn.startupMs, modelMs: modelMs + turn.modelMs };
         devLog(`${this.backend} action (step ${meta.step ?? '?'}, attempt ${attempt})`, JSON.stringify(turn.action), {
@@ -784,7 +789,7 @@ export class AgentSession {
           timings,
         };
       } catch (err) {
-        logAttempt(this.modelSettings, err.usage, false, err);
+        logAttempt(this.modelSettings, err.usage, err.modelMs, false, err);
         usage = addUsage(usage, err.usage);
         const tokens = err.usage?.totalTokens;
         if (Number.isSafeInteger(tokens) && tokens >= 0) reportedTokens += tokens;

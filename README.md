@@ -44,6 +44,28 @@ Codex는 `--ignore-user-config`와 `--output-schema`를 새 실행과
 요청의 완료 알림과 `end_turn` 응답을 모두 받은 뒤에만 액션을 넘깁니다.
 그 전에 CLI 도구 이벤트가 들어오면 턴을 폐기합니다.
 
+CLI의 `--json-schema`는 단발 실행 옵션입니다. 브리지가 쓰는 ACP에서는
+턴마다 스키마를 지정할 수 있다고 확인되지 않아 이 옵션을 쓰지 않습니다.
+대신 계획과 액션의 JSON 형식을 짧게 안내하고, JSON을 파싱할 수 없는지
+최상위 `action`이 빠졌는지에 따라 다르게 교정을 요청합니다. 응답은 기존과
+같이 브리지에서 검증한 뒤에만 사용합니다.
+
+변경 전후를 비교하려면 각각의 브리지와 평가 전용 Chrome을 띄우고
+패널의 백엔드·모델·effort를 동일하게 맞추세요. 두 브리지 모두
+`AGY_BRIDGE_DEV=1`로 실행하고, 각 `AGY_BRIDGE_DEV_LOG` 경로를 비교 설정의
+`control.supportLog`, `experiment.supportLog`에 지정하세요. 두 그룹의
+`bridgePort`와 `chromePort`는 서로 달라야 합니다.
+
+```bash
+npm run eval:tasks -- --compare comparison.json report.json
+```
+
+리포트에서 실제 완수율, 쿼리 지연, 첫 유효 응답까지의 호출 수와 형식
+오류율을 비교할 수 있습니다. `modelTurns`는 턴별 토큰과 모델 지연이
+보고된 건만 집계합니다. 토큰 미보고 건은 `missing`에 따로 표시하고,
+전송 여부를 기록하지 않은 이전 빌드의 시도는 호출 수에 포함하되
+`submissionUnknownCalls`로 구분합니다.
+
 ### 브리지 실행
 
 ```bash
