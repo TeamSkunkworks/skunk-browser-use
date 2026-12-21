@@ -59,9 +59,13 @@ test('summarizeThread keeps the last turn tokens next to the thread total', () =
   });
   assert.equal(multiTurn.totalTokens, 10000);
   assert.equal(multiTurn.lastTurnTokens, 4000);
+  assert.equal(multiTurn.totalTokensPartial, true);
+  assert.equal(multiTurn.lastTurnTokensPartial, true);
 
   const unreported = summarizeThread({ id: 't4', goal: '토큰 없음', turns: [{ goal: '토큰 없음', outcome: 'done', steps: [] }] });
   assert.equal(unreported.lastTurnTokens, null);
+  assert.equal(unreported.totalTokensPartial, false);
+  assert.equal(unreported.lastTurnTokensPartial, false);
 
   const batch = summarizeThread({
     id: 'b1',
@@ -277,6 +281,38 @@ test('version 3 indexes are rebuilt once to populate result and domains, and sea
     [HISTORY_INDEX_VERSION_KEY]: 3,
     [HISTORY_INDEX_KEY]: [legacySummary],
     [threadStorageKey(thread.id)]: thread,
+  });
+});
+
+test('version 8 indexes recover partial token totals from saved batch children', async () => {
+  const child = {
+    id: 'partial-child',
+    batchMeta: { batchId: 'parent' },
+    turns: [{ metrics: { totals: { totalTokens: 0, tokenReports: 1, tokenTotalReports: 1, steps: 2 } } }],
+  };
+  const parent = {
+    id: 'parent',
+    batch: {
+      rows: [
+        { index: 1, status: 'done', threadId: child.id, totalTokens: 0, hasTokens: true },
+        { index: 2, status: 'done', totalTokens: 20, hasTokens: true },
+      ],
+    },
+  };
+  await withStorage(async (store, data) => {
+    const [summary] = await store.list();
+    assert.equal(data[HISTORY_INDEX_VERSION_KEY], HISTORY_INDEX_VERSION);
+    assert.equal(summary.totalTokens, 20);
+    assert.equal(summary.totalTokensPartial, true);
+    assert.equal(summary.lastTurnTokens, 20);
+    assert.equal(summary.lastTurnTokensPartial, false);
+    const saved = await store.get(parent.id);
+    assert.equal(summarizeThread(saved).totalTokensPartial, true);
+  }, {
+    [HISTORY_INDEX_VERSION_KEY]: 8,
+    [HISTORY_INDEX_KEY]: [{ id: parent.id }, { id: child.id }],
+    [threadStorageKey(parent.id)]: parent,
+    [threadStorageKey(child.id)]: child,
   });
 });
 

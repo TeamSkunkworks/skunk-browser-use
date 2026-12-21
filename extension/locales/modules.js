@@ -216,6 +216,7 @@ export const messages = {
     'history.summary.colTokens': '토큰 합계 / 중앙값',
     'history.summary.groupRuns': '{label} {count}건',
     'history.summary.tokensReported': '{tokens} (보고 {reported}/{count}건)',
+    'history.summary.minimumTokens': '최소 {tokens}',
     'history.summary.hint': '현재 보관 한도 {maxEntries}개·{maxDays}일 안에 남아 있는 기록만 집계합니다(기본 100개·30일). 시작 시각 기준 최근 7×24시간·30×24시간이며, 대화 1개 또는 예약 기록 1개를 실행 1건으로 셉니다. 후속 턴의 토큰은 같은 대화에 합산하고 결과는 마지막 턴 기준입니다. 토큰 합계·실행당 중앙값은 토큰이 보고된 기록만 사용합니다. 삭제되거나 저장하지 않은 기록은 포함되지 않습니다.',
   },
   en: {
@@ -433,6 +434,7 @@ export const messages = {
     'history.summary.colTokens': 'Tokens total / median',
     'history.summary.groupRuns': '{label}: {count} runs',
     'history.summary.tokensReported': '{tokens} ({reported}/{count} reported)',
+    'history.summary.minimumTokens': 'At least {tokens}',
     'history.summary.hint': 'Only history kept within the current limits ({maxEntries} entries \u00b7 {maxDays} days) is counted (defaults: 100 entries \u00b7 30 days). Periods are the last 7\u00d724 and 30\u00d724 hours by start time, and each conversation or scheduled record counts as one run. Tokens from follow-up turns are added to the same conversation, and the outcome is from the last turn. Token totals and per-run medians use only records that reported tokens. Deleted or unsaved history is not included.',
   },
 };

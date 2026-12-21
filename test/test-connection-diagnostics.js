@@ -569,6 +569,33 @@ test('compares the budget against the last turn of the latest manual run, not th
   assert.ok(rows.usage.value.includes(formatTokenCount(25000)));
 });
 
+test('distinguishes a minimum thread sum from the last turn budget and retains confirmed warnings', async () => {
+  const turn = (totalTokens, partial) => ({
+    outcome: 'done',
+    metrics: { totals: { totalTokens, tokenReports: 1, tokenTotalReports: 1, steps: partial ? 2 : 1 } },
+  });
+  const diagnose = async (...turns) => byKey(await run({
+    tokenBudget: 10000,
+    historyStore: historyStore({ entries: [summarizeThread({ turns })] }),
+  }));
+  const exactLast = await diagnose(turn(1051, true), turn(4000, false));
+  assert.equal(exactLast.usage.value, '전체 최소 5,051 토큰 · 성공');
+  assert.equal(exactLast.budget.state, 'ok');
+  assert.equal(exactLast.budget.value, t('diag.budget.used', { used: '4.0k', budget: '10k' }));
+
+  for (const [used, label, state, guidance] of [
+    [0, '0', 'skip', 'diag.budget.partialGuidance'],
+    [7999, '7,999', 'skip', 'diag.budget.partialGuidance'],
+    [8000, '8,000', 'warn', 'diag.budget.nearGuidance'],
+    [10000, '10,000', 'warn', 'diag.budget.atLimitGuidance'],
+  ]) {
+    const { budget } = await diagnose(turn(200, false), turn(used, true));
+    assert.equal(budget.state, state);
+    assert.equal(budget.value, `최근 수동 실행 마지막 턴 최소 ${label} / 현재 예산 10k 토큰`);
+    assert.equal(budget.guidance, t(guidance));
+  }
+});
+
 test('skips the budget when the latest manual run has no last-turn tokens', async () => {
   const rows = byKey(await run({
     tokenBudget: 10000,

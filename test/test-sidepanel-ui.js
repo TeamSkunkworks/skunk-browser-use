@@ -3486,6 +3486,31 @@ run('연결 진단: 잘못된 입력 대신 저장된 토큰 예산을 표시한
   }),
 );
 
+run('부분 보고 토큰은 기록 요약과 연결 진단에서 최소 사용량으로 표시한다', () =>
+  openSidepanel({ bridge: snapshotForever(), storage: { uiLocale: 'ko', interactiveMaxTokens: 2000 } }, async (page) => {
+    await waitForReady(page);
+    await page.evaluate(async () => {
+      const { RunHistoryStore } = await import('./history/run-history.js');
+      const store = new RunHistoryStore();
+      const now = Date.now();
+      await store.recordTurn({ now, turn: {
+        goal: '토큰 부분 보고',
+        startedAt: now - 100,
+        endedAt: now,
+        outcome: 'done',
+        steps: [],
+        metrics: { totals: { totalTokens: 1051, tokenReports: 1, tokenTotalReports: 1, steps: 2 } },
+      } });
+    });
+
+    await page.click('#btnOpenSettings');
+    await waitForText(page, '#historySummary', '최소 1,051 / 최소 1,051 (보고 1/1건)');
+    await page.click('#btnRunDiagnostics');
+    await waitForText(page, '#diagTableBody', '전체 최소 1,051 토큰 · 성공');
+    await waitForText(page, '#diagTableBody', '최근 수동 실행 마지막 턴 최소 1,051 / 현재 예산 2.0k 토큰');
+  }),
+);
+
 run('일반 연결: 연결하면 agy 상태 확인을 강제 없이 보낸다', async () => {
   const checks = [];
   await openSidepanel({ bridge: recordStatusChecks(checks) }, async (page) => {

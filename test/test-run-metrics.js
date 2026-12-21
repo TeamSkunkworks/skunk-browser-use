@@ -1121,9 +1121,9 @@ test('late batch row usage updates row detail, batch total, and connection diagn
   assert.equal(listAfterLate[0].totalTokens, 370);
   assert.equal(listAfterLate[0].lastTurnTokens, 250);
   assert.equal(listAfterLate[0].durationMs, 2500);
-  assert.equal(diagAfterLate.budget.state, 'ok');
-  assert.equal(diagAfterLate.budget.value, t('diag.budget.used', { used: '250', budget: budgetLabel }));
-  assert.ok(diagAfterLate.usage.value.includes('370'));
+  assert.equal(diagAfterLate.budget.state, 'skip');
+  assert.equal(diagAfterLate.budget.value, '최근 수동 실행 마지막 턴 최소 250 / 현재 예산 500 토큰');
+  assert.equal(diagAfterLate.usage.value, '전체 최소 370 토큰 · 중지');
 
   const extraStep = createStepMetric(2);
   applyBridgeMetrics(extraStep, { usage: { inputTokens: 150, outputTokens: 50, totalTokens: 200 } });
@@ -1136,7 +1136,7 @@ test('late batch row usage updates row detail, batch total, and connection diagn
   assert.equal(listAfterAdd[0].lastTurnTokens, 450);
   assert.equal(diagAfterAdd.budget.state, 'warn');
   assert.equal(diagAfterAdd.budget.value, t('diag.budget.used', { used: '450', budget: budgetLabel }));
-  assert.ok(diagAfterAdd.usage.value.includes('570'));
+  assert.equal(diagAfterAdd.usage.value, '전체 570 토큰 · 중지');
 });
 
 test('recordBatch preserves child metrics updated after row completion', async (ctx) => {
@@ -1164,7 +1164,7 @@ test('recordBatch preserves child metrics updated after row completion', async (
 
   await store.updateTurnMetrics(child.id, baseNow, {
     steps: [],
-    totals: { totalTokens: 160, tokenReports: 1, tokenTotalReports: 1, steps: 1 },
+    totals: { totalTokens: 160, tokenReports: 1, tokenTotalReports: 1, steps: 2 },
   }, baseNow + 700);
 
   const parent = await store.recordBatch({
@@ -1185,6 +1185,8 @@ test('recordBatch preserves child metrics updated after row completion', async (
   assert.equal(savedParent.batch.rows[0].totalTokens, 160);
   assert.equal(list[0].totalTokens, 160);
   assert.equal(list[0].lastTurnTokens, 160);
+  assert.equal(list[0].totalTokensPartial, true);
+  assert.equal(list[0].lastTurnTokensPartial, true);
 });
 
 test('late token usage updates totals without changing recency order or retention baseline', async (ctx) => {

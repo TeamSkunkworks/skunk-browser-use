@@ -10,7 +10,7 @@ import { AgentLoop, describeRunResult } from './agent/loop/agent-loop.js';
 import { parseResultSchemaInput } from './shared/result-schema.js';
 import { isLimitOutcome } from './shared/limit-outcomes.js';
 import { MASKED_REPLAY_VALUE, buildReplayScript, replayInputSlots, replayScriptStoppedStep } from './agent/replay.js';
-import { describeTokenSuffix, formatDuration } from './agent/run-metrics.js';
+import { describeTokenSuffix, formatDuration, tokenUsageStatus } from './agent/run-metrics.js';
 import { buildMetricsHeader, fillMetricsRows } from './history/metrics-table.js';
 import { GOAL_CHAR_LIMIT, HISTORY_INDEX_KEY, HISTORY_SETTING_KEYS, MASKED_INPUT, RunHistoryStore, buildTurnRecord, createHistoryEnabledTracker, normalizeHistorySettings } from './history/run-history.js';
 import { bindHistoryLimitInput } from './history/history-limit-settings.js';
@@ -3861,6 +3861,7 @@ async function runBatchShortcut(item, rows, options = {}) {
               text: reply?.text || '',
               stepCount: savedTurn?.stepCount || 0,
               totalTokens: hasTokens ? tokenTotals.totalTokens : 0,
+              totalTokensPartial: hasTokens && tokenUsageStatus(tokenTotals) === 'partial',
               hasTokens,
               threadId: savedThread?.id ?? null,
             };

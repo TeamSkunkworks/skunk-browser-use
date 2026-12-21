@@ -2,11 +2,12 @@ import { clipSnippet, clipText, publicPageUrl } from '../agent/page-tools.js';
 import { getLocale, t } from '../shared/i18n.js';
 import { summarizeBatchOutcome } from '../schedule/shortcut-batch.js';
 import { normalizeReplayPath } from '../agent/replay.js';
+import { tokenUsageStatus } from '../agent/run-metrics.js';
 
 export const LEGACY_HISTORY_KEY = 'runHistory';
 export const HISTORY_INDEX_KEY = 'runHistoryIndex';
 export const HISTORY_INDEX_VERSION_KEY = 'runHistoryIndexVersion';
-export const HISTORY_INDEX_VERSION = 8;
+export const HISTORY_INDEX_VERSION = 9;
 export const threadStorageKey = (id) => `runHistory:${id}`;
 export const HISTORY_SETTING_KEYS = ['historyEnabled', 'historyMaskInputs', 'historyMaxEntries', 'historyMaxDays'];
 export const DEFAULT_HISTORY_SETTINGS = Object.freeze({ enabled: true, maskInputs: true, maxEntries: 100, maxDays: 30 });
@@ -313,7 +314,9 @@ export function summarizeThread(thread) {
       durationMs: Math.max(0, updatedAt - startedAt),
       totalTokens: sum(tokenRows, (row) => row.totalTokens),
       hasTokens: tokenRows.length > 0,
+      totalTokensPartial: tokenRows.some((row) => row.totalTokensPartial),
       lastTurnTokens: lastRow?.hasTokens ? Number(lastRow.totalTokens) || 0 : null,
+      lastTurnTokensPartial: Boolean(lastRow?.hasTokens && lastRow.totalTokensPartial),
       result: clipText(rows.map((row) => `#${row.index} ${row.input}: ${row.result || row.status}`).join('\n'), SEARCH_RESULT_CHARS),
       domains: [],
       searchText: rows.map((row) => clipText(row.input, SEARCH_TURN_CHARS)).join('\n').toLowerCase(),
@@ -327,6 +330,7 @@ export function summarizeThread(thread) {
   const resultTurn = [...turns].reverse().find((turn) => typeof turn?.result === 'string' && turn.result.trim()) || last;
   const hasTotalTokens = (turn) => turn.metrics?.totals?.tokenReports && Number.isFinite(turn.metrics.totals.totalTokens);
   const tokenTurns = turns.filter(hasTotalTokens);
+  const isPartial = (turn) => tokenUsageStatus(turn.metrics.totals) === 'partial';
   const goal = thread?.goal || turns[0]?.goal || '';
   return {
     id: thread?.id || '',
@@ -342,7 +346,9 @@ export function summarizeThread(thread) {
     durationMs: sum(turns, (turn) => turn.durationMs),
     totalTokens: sum(tokenTurns, (turn) => turn.metrics.totals.totalTokens),
     hasTokens: tokenTurns.length > 0,
+    totalTokensPartial: tokenTurns.some(isPartial),
     lastTurnTokens: hasTotalTokens(last) ? last.metrics.totals.totalTokens : null,
+    lastTurnTokensPartial: Boolean(hasTotalTokens(last) && isPartial(last)),
     result: clipText(resultTurn?.result, SEARCH_RESULT_CHARS),
     domains: extractThreadDomains(turns),
     searchText: [...new Set(turns.filter((turn) => turn.goal !== goal).map((turn) => clipText(turn.goal, SEARCH_TURN_CHARS)))].join('\n').toLowerCase(),
@@ -667,10 +673,31 @@ export class RunHistoryStore {
         for (let start = 0; start < data[HISTORY_INDEX_KEY].length; start += MIGRATE_BATCH) {
           const batch = data[HISTORY_INDEX_KEY].slice(start, start + MIGRATE_BATCH);
           const bodies = await this.storage.get(batch.map((entry) => threadStorageKey(entry.id)));
-          for (const entry of batch) {
-            const thread = bodies[threadStorageKey(entry.id)];
-            if (thread) rebuilt.push(summarizeThread(thread));
+          const childKeys = new Set();
+          for (const thread of Object.values(bodies)) {
+            for (const row of thread?.batch?.rows ?? []) {
+              if (row.hasTokens && row.threadId && row.totalTokensPartial === undefined) {
+                childKeys.add(threadStorageKey(row.threadId));
+              }
+            }
           }
+          const children = childKeys.size ? await this.storage.get([...childKeys]) : {};
+          const updated = {};
+          for (const entry of batch) {
+            const key = threadStorageKey(entry.id);
+            const thread = bodies[key];
+            if (!thread) continue;
+            for (const row of thread.batch?.rows ?? []) {
+              if (!row.hasTokens || !row.threadId || row.totalTokensPartial !== undefined) continue;
+              const child = children[threadStorageKey(row.threadId)];
+              if (child && summarizeThread(child).totalTokensPartial) {
+                row.totalTokensPartial = true;
+                updated[key] = thread;
+              }
+            }
+            rebuilt.push(summarizeThread(thread));
+          }
+          if (Object.keys(updated).length) await this.storage.set(updated);
         }
         items[HISTORY_INDEX_KEY] = rebuilt.sort((a, b) => b.updatedAt - a.updatedAt);
       }
@@ -834,6 +861,7 @@ export class RunHistoryStore {
           result: record.result,
           stepCount: record.stepCount,
           totalTokens: hasTokens ? totals.totalTokens : 0,
+          totalTokensPartial: hasTokens && tokenUsageStatus(totals) === 'partial',
           hasTokens,
           threadId: thread.id,
         });
@@ -879,6 +907,7 @@ export class RunHistoryStore {
             const childSummary = summarizeThread(thread);
             row.hasTokens = Boolean(childSummary.hasTokens);
             row.totalTokens = row.hasTokens ? (Number(childSummary.totalTokens) || 0) : 0;
+            row.totalTokensPartial = childSummary.totalTokensPartial;
             await this.writeThread(
               parent,
               index.filter((entry) => entry.id !== parent.id && entry.id !== thread.id),
@@ -910,6 +939,7 @@ export class RunHistoryStore {
       result: clipSnippet(row.result, LIMITS.result),
       stepCount: Number(row.stepCount) || 0,
       totalTokens: row.hasTokens ? (Number(row.totalTokens) || 0) : 0,
+      totalTokensPartial: Boolean(row.hasTokens && row.totalTokensPartial),
       hasTokens: Boolean(row.hasTokens),
       threadId: row.threadId || null,
     }));
@@ -926,6 +956,7 @@ export class RunHistoryStore {
         return {
           ...row,
           totalTokens: Number(childSummary.totalTokens) || 0,
+          totalTokensPartial: childSummary.totalTokensPartial,
           hasTokens: true,
         };
       });
