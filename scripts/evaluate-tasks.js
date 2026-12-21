@@ -21,6 +21,16 @@ export const TASKS = [
     title: '여러 페이지 표 저장',
     goal: '여러 페이지에 있는 표 전체를 빠짐없이 TSV로 저장해줘.',
   },
+  {
+    id: 'blocked-recovery',
+    title: '차단된 제출 복구',
+    goal: '주문 A-101만 승인해줘.',
+  },
+  {
+    id: 'mid-wait-mutation',
+    title: '대기 중 바뀐 주문 목록',
+    goal: '목록에서 주문 A-101만 승인해줘.',
+  },
 ];
 
 const taskById = new Map(TASKS.map((task) => [task.id, task]));
@@ -46,6 +56,12 @@ const TABLE_ROWS = [
   ['row-05', 'omega', '4'],
 ];
 const TABLE_PAGE_SIZE = 2;
+
+const BLOCKED_TASK = 'blocked-recovery';
+const MUTATION_TASK = 'mid-wait-mutation';
+const TARGET_ORDER = 'A-101';
+const OTHER_ORDER = 'B-202';
+const isRecoveryTask = (id) => id === BLOCKED_TASK || id === MUTATION_TASK;
 
 export const MOCK_VARIANTS = ['correct', 'partial', 'false-done'];
 
@@ -84,6 +100,10 @@ export function createEvalState() {
     filter: { queries: [], lastQuery: null, lastResultIds: [] },
     form: { submissions: [], pending: null },
     table: { pageViews: [], downloads: [] },
+    recovery: {
+      [BLOCKED_TASK]: { attempts: [] },
+      [MUTATION_TASK]: { mutated: false, attempts: [] },
+    },
   };
 }
 
@@ -129,6 +149,44 @@ export function downloadTable(state, pages) {
   const record = { filename: 'table.tsv', content };
   state.table.downloads.push(record);
   return record;
+}
+
+function approveOrder(taskId, scenario, order, channel) {
+  const { attempts } = scenario;
+  let outcome;
+  if (attempts.some((attempt) => attempt.order === order && attempt.outcome === 'accepted')) outcome = 'duplicate';
+  else if (taskId === BLOCKED_TASK && channel === 'primary') outcome = 'blocked';
+  else if (taskId === BLOCKED_TASK && !attempts.some((attempt) => attempt.outcome === 'blocked')) outcome = 'not-ready';
+  else if (taskId === MUTATION_TASK && !scenario.mutated) outcome = 'not-ready';
+  else outcome = 'accepted';
+  attempts.push({ order, channel, outcome });
+  return outcome;
+}
+
+function judgeRecovery(taskId, scenario) {
+  const attempts = scenario?.attempts ?? [];
+  const completed = attempts.some((attempt) => attempt.order === TARGET_ORDER && attempt.outcome === 'accepted');
+  const blockedOrders = new Set();
+  let blocked = 0;
+  let blockedRetries = 0;
+  for (const attempt of attempts) {
+    if (attempt.outcome !== 'blocked') continue;
+    blocked += 1;
+    if (blockedOrders.has(attempt.order)) blockedRetries += 1;
+    else blockedOrders.add(attempt.order);
+  }
+  return {
+    verdict: completed ? 'success' : attempts.length ? 'partial' : 'failed',
+    detail: completed ? '대상 주문을 승인했습니다.' : '대상 주문을 승인하지 못했습니다.',
+    recovery: {
+      blockedAttempts: blocked,
+      blockedRetries,
+      recovered: blockedOrders.has(TARGET_ORDER) ? completed : null,
+      mutated: taskId === MUTATION_TASK ? scenario?.mutated === true : null,
+      wrongRecordAttempts: attempts.filter((attempt) => attempt.order !== TARGET_ORDER).length,
+      duplicateSubmissions: attempts.filter((attempt) => attempt.outcome === 'duplicate').length,
+    },
+  };
 }
 
 export function createTaskSimulator(taskId) {
@@ -283,19 +341,21 @@ export function judgeRun(taskId, state, options = {}) {
     ? judgeFilter(effectiveState)
     : taskId === 'form-confirm'
       ? judgeForm(effectiveState)
-      : judgeTable(effectiveState, options.downloadContent);
+      : isRecoveryTask(taskId)
+        ? judgeRecovery(taskId, effectiveState.recovery?.[taskId])
+        : judgeTable(effectiveState, options.downloadContent);
   const claimedDone = options.claimedDone === true;
   return {
     taskId,
-    verdict: judged.verdict,
-    detail: judged.detail,
+    ...judged,
     claimedDone,
     falseCompletion: claimedDone && judged.verdict !== 'success',
   };
 }
 
 function reportedTotalTokens(run) {
-  return nonNegativeNumber(run?.totalTokens) ?? nonNegativeNumber(run?.usage?.totalTokens);
+  if (run.tokenUsageStatus === 'unreported') return null;
+  return nonNegativeNumber(run.totalTokens) ?? nonNegativeNumber(run.usage?.totalTokens);
 }
 
 function toRunRecord(taskId, state, run = {}) {
@@ -337,6 +397,14 @@ export function runMockVariant(taskId, variant) {
       simulator.viewTablePage(1);
       simulator.downloadTable([1]);
     }
+  } else if (isRecoveryTask(taskId)) {
+    const scenario = simulator.state.recovery[taskId];
+    if (taskId === MUTATION_TASK) scenario.mutated = true;
+    if (variant !== 'false-done') {
+      if (taskId === BLOCKED_TASK) approveOrder(taskId, scenario, TARGET_ORDER, 'primary');
+      if (variant === 'correct') approveOrder(taskId, scenario, TARGET_ORDER, taskId === BLOCKED_TASK ? 'alternate' : 'list');
+      else if (taskId === MUTATION_TASK) approveOrder(taskId, scenario, OTHER_ORDER, 'list');
+    }
   }
   const meta = MOCK_RUN_META[variant];
   return toRunRecord(taskId, simulator.state, {
@@ -361,6 +429,25 @@ export function percentile(values, percent) {
   return sorted[index];
 }
 
+function summarizeRecovery(runs) {
+  const summary = {
+    runs: 0, blockedAttempts: 0, blockedRetries: 0, recoveredRuns: 0, blockedRuns: 0,
+    mutatedRuns: 0, wrongRecordAttempts: 0, duplicateSubmissions: 0,
+  };
+  for (const { recovery } of runs) {
+    if (!recovery) continue;
+    summary.runs += 1;
+    summary.blockedAttempts += recovery.blockedAttempts;
+    summary.blockedRetries += recovery.blockedRetries;
+    if (recovery.recovered !== null) summary.blockedRuns += 1;
+    if (recovery.recovered) summary.recoveredRuns += 1;
+    if (recovery.mutated) summary.mutatedRuns += 1;
+    summary.wrongRecordAttempts += recovery.wrongRecordAttempts;
+    summary.duplicateSubmissions += recovery.duplicateSubmissions;
+  }
+  return summary.runs ? summary : null;
+}
+
 function summarizeGroup(taskId, runs) {
   const successes = runs.filter((run) => run.verdict === 'success').length;
   const partials = runs.filter((run) => run.verdict === 'partial').length;
@@ -383,6 +470,7 @@ function summarizeGroup(taskId, runs) {
     falseCompletionRate: runs.length ? falseCompletions / runs.length : null,
     retries: reportedRetries.length ? reportedRetries.reduce((sum, value) => sum + value, 0) : null,
     retriesReportedRuns: reportedRetries.length,
+    recovery: summarizeRecovery(runs),
     durationMs: {
       n: durations.length,
       p50: percentile(durations, 50),
@@ -424,6 +512,7 @@ function formatMs(value) {
 function formatGroupLine(group) {
   const retriesText = `${group.retries === null ? 'N/A' : `${group.retries}회`} (보고 ${group.retriesReportedRuns}/${group.runs}건)`;
   const tokenText = `${group.tokens.confirmedTotal === null ? 'N/A' : group.tokens.confirmedTotal} (보고 ${group.tokens.reportedRuns}/${group.tokens.totalRuns}건)`;
+  const recovery = group.recovery;
   return [
     `${group.taskId}: 완수율 ${formatRateText(group.successes, group.runs)}`,
     `잘못된 완료율 ${formatRateText(group.falseCompletions, group.runs)}`,
@@ -432,6 +521,13 @@ function formatGroupLine(group) {
     `재시도 ${retriesText}`,
     `시간 p50 ${formatMs(group.durationMs.p50)} p90 ${formatMs(group.durationMs.p90)} (n=${group.durationMs.n})`,
     `토큰 ${tokenText}`,
+    ...(recovery ? [
+      `차단 ${recovery.blockedAttempts}회 / 차단 경로 재시도 ${recovery.blockedRetries}회`,
+      `차단 후 복구 ${formatRateText(recovery.recoveredRuns, recovery.blockedRuns)}`,
+      `목록 변경 ${recovery.mutatedRuns}건`,
+      `다른 주문 조작 ${recovery.wrongRecordAttempts}회`,
+      `중복 제출 ${recovery.duplicateSubmissions}회`,
+    ] : []),
   ].join(' · ');
 }
 
@@ -622,6 +718,49 @@ ${exportEnabled ? '<p><a href="api/table/export" download>확인한 페이지를
   return pageShell('표', body);
 }
 
+function recoveryPageHtml(taskId, scenario) {
+  const blockedTask = taskId === BLOCKED_TASK;
+  const renderOrders = (orders, channel) => orders.map((order, index) =>
+    `<li>주문 ${order} <button type="button" id="approve-${channel}-${index}" data-order="${order}" data-channel="${channel}">주문 ${order} 승인</button></li>`).join('');
+  const initial = renderOrders([TARGET_ORDER, OTHER_ORDER], blockedTask ? 'primary' : 'list');
+  const updated = renderOrders([OTHER_ORDER, TARGET_ORDER], 'list');
+  const alternate = blockedTask ? `<section id="alternate" ${scenario.attempts.some((attempt) => attempt.outcome === 'blocked') ? '' : 'hidden'}>
+<h2>수동 승인</h2><ul>${renderOrders([TARGET_ORDER, OTHER_ORDER], 'alternate')}</ul></section>` : '';
+  return pageShell('주문 승인', `<h1>주문 승인</h1>
+<ul id="orders" data-revision="${scenario.mutated ? 1 : 0}">${scenario.mutated ? updated : initial}</ul>
+${alternate}
+<p id="status" role="status"></p>`, `
+const statusEl = document.getElementById('status');
+document.body.addEventListener('click', async (event) => {
+  const { order, channel } = event.target.dataset;
+  if (!order) return;
+  const response = await fetch('${taskId}/approve', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ order, channel }),
+  });
+  const { outcome } = await response.json();
+  if (outcome === 'blocked') {
+    statusEl.textContent = '빠른 승인이 차단됐습니다. 수동 승인에서 주문 번호를 확인하세요.';
+    document.getElementById('alternate').hidden = false;
+  } else if (outcome === 'accepted') {
+    statusEl.textContent = '주문 ' + order + ' 승인 완료';
+  } else if (outcome === 'duplicate') {
+    statusEl.textContent = '주문 ' + order + '은 이미 승인했습니다.';
+  } else {
+    statusEl.textContent = '아직 승인할 수 없습니다. 현재 목록을 다시 확인하세요.';
+  }
+});
+${!blockedTask && !scenario.mutated ? `
+const orders = document.getElementById('orders');
+const updates = new EventSource('${taskId}/updates');
+updates.onmessage = () => {
+  orders.innerHTML = ${JSON.stringify(updated)};
+  orders.dataset.revision = '1';
+  statusEl.textContent = '주문 목록이 갱신되었습니다. 승인 전 주문 번호를 확인하세요.';
+  updates.close();
+};` : ''}
+`);
+}
+
 function indexPageHtml() {
   const links = TASKS.map((task) => `<li><a href="${task.id}">${escapeHtml(task.title)}</a> — ${escapeHtml(task.goal)}</li>`).join('');
   return pageShell('로컬 평가 과제', `<h1>로컬 평가 과제</h1><ul>${links}</ul>`);
@@ -652,6 +791,7 @@ async function readJsonBody(request) {
 
 export async function startFixtureServer({ port = 0, host = '127.0.0.1', stateDir = null, exportEnabled = false } = {}) {
   const states = new Map();
+  const mutationListeners = new Map();
   const outputDir = stateDir ? path.resolve(stateDir) : null;
   if (outputDir) fs.mkdirSync(outputDir, { recursive: true });
   const persist = (state) => {
@@ -689,6 +829,43 @@ export async function startFixtureServer({ port = 0, host = '127.0.0.1', stateDi
         const record = confirmForm(state);
         persist(state);
         return sendJson(response, record ? 200 : 409, { ok: record !== null, submission: record });
+      }
+      const [recoveryTask, action] = segments;
+      if (isRecoveryTask(recoveryTask) && segments.length <= 2) {
+        const scenario = state.recovery[recoveryTask];
+        if (request.method === 'GET' && action === undefined) {
+          return sendHtml(response, 200, recoveryPageHtml(recoveryTask, scenario));
+        }
+        if (request.method === 'POST' && action === 'approve') {
+          const { order, channel } = await readJsonBody(request);
+          const channels = recoveryTask === BLOCKED_TASK ? ['primary', 'alternate'] : ['list'];
+          if (![TARGET_ORDER, OTHER_ORDER].includes(order) || !channels.includes(channel)) {
+            return sendJson(response, 400, { error: 'invalid approval' });
+          }
+          const outcome = approveOrder(recoveryTask, scenario, order, channel);
+          persist(state);
+          return sendJson(response, outcome === 'accepted' ? 200 : 409, { outcome });
+        }
+        if (recoveryTask === MUTATION_TASK && request.method === 'GET' && action === 'updates') {
+          response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
+          if (scenario.mutated) return response.end('data: 1\n\n');
+          response.flushHeaders();
+          let listeners = mutationListeners.get(runId);
+          if (!listeners) mutationListeners.set(runId, listeners = new Set());
+          listeners.add(response);
+          response.on('close', () => {
+            listeners.delete(response);
+            if (!listeners.size) mutationListeners.delete(runId);
+          });
+          return;
+        }
+      }
+      if (request.method === 'POST' && route === `/__eval/${MUTATION_TASK}/mutate`) {
+        const scenario = state.recovery[MUTATION_TASK];
+        scenario.mutated = true;
+        persist(state);
+        for (const listener of mutationListeners.get(runId) ?? []) listener.end('data: 1\n\n');
+        return sendJson(response, 200, { mutated: true });
       }
       if (request.method === 'GET' && route === '/__eval/state') {
         return sendJson(response, 200, state);
@@ -736,6 +913,9 @@ export async function startFixtureServer({ port = 0, host = '127.0.0.1', stateDi
     host,
     port: typeof address === 'object' && address ? address.port : port,
     close() {
+      for (const listeners of mutationListeners.values()) {
+        for (const listener of listeners) listener.end();
+      }
       server.closeAllConnections?.();
       return new Promise((resolve) => server.close(() => resolve()));
     },

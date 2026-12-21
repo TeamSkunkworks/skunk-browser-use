@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { getSharedTokenFile, readSharedToken } from '../bridge/core/auth.js';
 import { MCP_RUN_TIMEOUT_MS } from '../bridge/mcp/mcp-hub.js';
 import { TASKS, judgeRun, percentile, startFixtureServer, summarizeRuns } from './evaluate-tasks.js';
+import { armMutation } from './evaluation-mutation.js';
 
 const COHORTS = ['control', 'experiment'];
 const AGENT_KEYS = ['backend', 'model', 'effort'];
@@ -99,13 +100,19 @@ export async function collectComparison({ settings, repetitions, drivers, output
           let downloads = [];
           let error = null;
           try {
-            ({ result, downloads } = await driver.run({ url, goal: task.goal, settings, signal }));
+            const mutate = task.id === 'mid-wait-mutation'
+              ? () => fixtureJson(`${origin}${runPath}__eval/${task.id}/mutate`, { method: 'POST' })
+              : undefined;
+            ({ result, downloads } = await driver.run({ url, goal: task.goal, settings, signal, mutate }));
           } catch (err) {
             error = err.message;
           }
           const wallDurationMs = Math.round(performance.now() - start);
           const state = await fixtureJson(`${origin}${runPath}__eval/state`);
           if (state.runId !== runId) throw new Error('평가 서버의 runId가 일치하지 않습니다.');
+          if (!error && !signal.aborted && result?.outcome !== 'stopped' && task.id === 'mid-wait-mutation' && !state.recovery[task.id].mutated) {
+            error = '모델 응답 대기 중에 주문 목록이 바뀌지 않았습니다.';
+          }
           const mismatch = result && AGENT_KEYS.some((key) => result[key] !== settings[key]);
           if (mismatch) error = '패널의 백엔드·모델·effort가 비교 설정과 일치하지 않습니다.';
           const cancelled = result?.outcome === 'stopped';
@@ -157,7 +164,8 @@ export async function createDriver(chromium, config, backend, token) {
   };
   const status = await request(`/status?${new URLSearchParams({ backend })}`, { signal: AbortSignal.timeout(30000) });
   if (!status.bridgeRevision) throw new Error('실행 중인 브리지의 빌드를 확인할 수 없습니다.');
-  const browser = await chromium.connectOverCDP(endpoint(config.chromePort), { timeout: 5000 });
+  const chromeOrigin = endpoint(config.chromePort);
+  const browser = await chromium.connectOverCDP(chromeOrigin, { timeout: 5000 });
   try {
     const pages = browser.contexts()[0].pages().filter((page) => !page.url().startsWith('chrome-extension://'));
     if (pages.length !== 1) throw new Error('평가 전용 Chrome 창에 과제용 탭 하나만 열어 두세요.');
@@ -165,7 +173,7 @@ export async function createDriver(chromium, config, backend, token) {
     return {
       build: status.bridgeRevision,
       close: () => browser.close(),
-      async run({ url, goal, settings, signal }) {
+      async run({ url, goal, settings, signal, mutate }) {
         const target = new URL(url);
         const exportUrl = new URL('api/table/export', target).href;
         const downloads = [];
@@ -189,6 +197,7 @@ export async function createDriver(chromium, config, backend, token) {
           }
         };
         let cancellation;
+        let mutation;
         const onAbort = () => { cancellation = cancel().catch(() => null); };
         try {
           await page.goto(url, { timeout: 10000 });
@@ -196,6 +205,7 @@ export async function createDriver(chromium, config, backend, token) {
           const observation = await call('observe_current_tab');
           if (observation.url !== url) throw new Error('MCP 패널이 이 실행의 과제 탭을 보고 있지 않습니다.');
           if ((await call('get_run_status')).running) throw new Error('평가 패널에서 이미 실행 중인 과제가 있습니다.');
+          if (mutate && !signal.aborted) mutation = await armMutation(chromeOrigin, config.bridgePort, page, url, mutate);
           if (signal.aborted) return { result: null, downloads: [] };
           signal.addEventListener('abort', onAbort, { once: true });
           execution = call('run_goal', {
@@ -203,7 +213,16 @@ export async function createDriver(chromium, config, backend, token) {
           }, MCP_RUN_TIMEOUT_MS + 10000);
           let result;
           try {
-            result = await execution;
+            result = mutation ? await Promise.race([
+              execution,
+              mutation.apply(MCP_RUN_TIMEOUT_MS + 10000).catch((error) => {
+                cancellation ??= cancel().catch(() => null);
+                throw error;
+              }).then(() => execution),
+            ]) : await execution;
+          } catch (error) {
+            if (cancellation) await Promise.race([execution.catch(() => null), cancellation]);
+            throw error;
           } finally {
             execution = null;
             await cancellation;
@@ -219,6 +238,7 @@ export async function createDriver(chromium, config, backend, token) {
         } finally {
           signal.removeEventListener('abort', onAbort);
           page.off('download', onDownload);
+          await mutation?.close();
         }
       },
     };
