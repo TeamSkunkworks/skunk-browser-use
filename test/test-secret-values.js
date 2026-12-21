@@ -365,6 +365,31 @@ test('redact preserves existing references and leaves unknown ones alone', () =>
   assert.equal(vault.redact('{{secret:missing}}'), '{{secret:missing}}');
 });
 
+test('redact and redactChunk mask secrets inside unregistered references', () => {
+  const vault = createSecretVault(PW_ON_LOGIN);
+  const registered = '{{secret:pw}}';
+  for (const [reference, masked] of [
+    [`{{secret:${SECRET}}}`, `{{secret:${registered}}}`],
+    [`{{secret:prefix_${SECRET}_suffix}}`, `{{secret:prefix_${registered}_suffix}}`],
+  ]) {
+    const text = `${reference} ${registered}`;
+    const expected = `${masked} ${registered}`;
+    assert.equal(vault.redact(text), expected);
+    assert.equal(vault.redactChunk(text, false, false), expected);
+    assert.equal(vault.redactChunk(text, true, true), expected);
+    assert.equal(vault.redactChunk(`${SECRET.slice(-4)} ${text}`, true, false), `… ${expected}`);
+    assert.equal(vault.redactChunk(`${text} ${SECRET.slice(0, 4)}`, false, true), `${expected} …`);
+  }
+});
+
+test('registered references are preserved even when their names contain a secret value', () => {
+  const vault = createSecretVault([{ name: 'prefix_abc_suffix', value: 'abc' }]);
+  const reference = '{{secret:prefix_abc_suffix}}';
+  assert.equal(vault.redact(reference), reference);
+  assert.equal(vault.redactChunk(reference, false, false), reference);
+  assert.equal(vault.redactChunk(`bc ${reference} ab`, true, true), `… ${reference} …`);
+});
+
 test('legacy values containing references are masked without changing non-colliding references', () => {
   const vault = createSecretVault([
     { name: 'regular', value: SECRET },
@@ -1430,6 +1455,26 @@ test('read(ref) field-scrubs contenteditable values, including inherited editabi
     assert.equal(read.ok, true);
     assert.equal(read.download.text, 'PIN(filled, 3 chars)');
     assert.equal(read.detail.includes('PIN123'), false);
+  }
+});
+
+test('extractTable masks plaintext credentials in returned headers and cells', async () => {
+  const secrets = [
+    'abcdefghijklmnopqrstuvwx',
+    'sk-example0123456789abcd',
+    'eyJheader0123456.eyJpayload012345.signature1234567',
+    '4111 1111 1111 1111',
+  ];
+  const echoedText = `Keep Bearer ${secrets[0]} | ${secrets.slice(1).join(' | ')}`;
+  const { controller } = createObservationHarness({ failIsolatedWorld: true, echoedText });
+  controller.storedSecretsByTab.clear();
+
+  const table = await controller.extractTable(1, { format: 'json' });
+  assert.equal(table.ok, true);
+  const { headers, rows } = JSON.parse(table.download.body);
+  for (const text of [headers[0], rows[0][0], table.detail]) {
+    assert.match(text, /Keep Bearer \(filled, 24 chars\)/);
+    for (const secret of secrets) assert.equal(text.includes(secret), false);
   }
 });
 

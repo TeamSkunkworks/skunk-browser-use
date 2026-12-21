@@ -968,12 +968,12 @@ async function testWriteFileStopsOnAbort() {
   const dir = tempDir();
   const originalStat = fs.promises.stat;
   const originalMkdir = fs.promises.mkdir;
-  const originalWriteFile = fs.promises.writeFile;
+  const originalOpen = fs.promises.open;
 
   const restoreFs = () => {
     fs.promises.stat = originalStat;
     fs.promises.mkdir = originalMkdir;
-    fs.promises.writeFile = originalWriteFile;
+    fs.promises.open = originalOpen;
   };
 
   try {
@@ -982,7 +982,7 @@ async function testWriteFileStopsOnAbort() {
     const preAbortedTarget = path.join(dir, 'pre', 'a.txt');
     let statCalls = 0;
     let mkdirCalls = 0;
-    let writeCalls = 0;
+    let openCalls = 0;
     fs.promises.stat = async (target, options) => {
       statCalls += 1;
       return originalStat(target, options);
@@ -991,9 +991,9 @@ async function testWriteFileStopsOnAbort() {
       mkdirCalls += 1;
       return originalMkdir(target, options);
     };
-    fs.promises.writeFile = async (target, data, options) => {
-      writeCalls += 1;
-      return originalWriteFile(target, data, options);
+    fs.promises.open = async (...args) => {
+      openCalls += 1;
+      return originalOpen(...args);
     };
     await assert.rejects(
       runLocalAction({ action: 'write_file', path: preAbortedTarget, content: 'x' }, { scope: 'full', signal: preAborted.signal }),
@@ -1001,7 +1001,7 @@ async function testWriteFileStopsOnAbort() {
     );
     assert.strictEqual(statCalls, 0);
     assert.strictEqual(mkdirCalls, 0);
-    assert.strictEqual(writeCalls, 0);
+    assert.strictEqual(openCalls, 0);
     assert.strictEqual(fs.existsSync(path.dirname(preAbortedTarget)), false);
     restoreFs();
 
@@ -1009,7 +1009,7 @@ async function testWriteFileStopsOnAbort() {
       const precheckTarget = path.join(dir, `precheck-${mode}`, 'a.txt');
       const ctrl = new AbortController();
       let precheckMkdirCalls = 0;
-      let precheckWriteCalls = 0;
+      let precheckOpenCalls = 0;
       let triggered = false;
       fs.promises.stat = async (target, options) => {
         if (!triggered && path.resolve(target) === path.resolve(precheckTarget)) {
@@ -1027,9 +1027,9 @@ async function testWriteFileStopsOnAbort() {
         precheckMkdirCalls += 1;
         return originalMkdir(target, options);
       };
-      fs.promises.writeFile = async (target, data, options) => {
-        precheckWriteCalls += 1;
-        return originalWriteFile(target, data, options);
+      fs.promises.open = async (...args) => {
+        precheckOpenCalls += 1;
+        return originalOpen(...args);
       };
       await assert.rejects(
         runLocalAction({ action: 'write_file', path: precheckTarget, content: 'x' }, { scope: 'full', signal: ctrl.signal }),
@@ -1037,14 +1037,14 @@ async function testWriteFileStopsOnAbort() {
       );
       assert.strictEqual(triggered, true);
       assert.strictEqual(precheckMkdirCalls, 0);
-      assert.strictEqual(precheckWriteCalls, 0);
+      assert.strictEqual(precheckOpenCalls, 0);
       assert.strictEqual(fs.existsSync(path.dirname(precheckTarget)), false);
       assert.strictEqual(fs.existsSync(precheckTarget), false);
       restoreFs();
 
       const mkdirTarget = path.join(dir, `after-mkdir-${mode}`, 'a.txt');
       const mkdirCtrl = new AbortController();
-      let afterMkdirWriteCalls = 0;
+      let afterMkdirOpenCalls = 0;
       fs.promises.mkdir = async (target, options) => {
         const result = await originalMkdir(target, options);
         if (mode === 'user') {
@@ -1055,15 +1055,15 @@ async function testWriteFileStopsOnAbort() {
         }
         return result;
       };
-      fs.promises.writeFile = async (target, data, options) => {
-        afterMkdirWriteCalls += 1;
-        return originalWriteFile(target, data, options);
+      fs.promises.open = async (...args) => {
+        afterMkdirOpenCalls += 1;
+        return originalOpen(...args);
       };
       await assert.rejects(
         runLocalAction({ action: 'write_file', path: mkdirTarget, content: 'x' }, { scope: 'full', signal: mkdirCtrl.signal }),
         { message: 'Operation aborted by user' },
       );
-      assert.strictEqual(afterMkdirWriteCalls, 0);
+      assert.strictEqual(afterMkdirOpenCalls, 0);
       assert.strictEqual(fs.existsSync(path.dirname(mkdirTarget)), true);
       assert.strictEqual(fs.existsSync(mkdirTarget), false);
       restoreFs();
@@ -1075,28 +1075,28 @@ async function testWriteFileStopsOnAbort() {
   console.log('OK write_file skips unstarted mkdir and file writes on user abort and deadline.');
 }
 
-async function testWriteFileSkipsDriveRootParent() {
+async function testWriteFileSkipsDriveRootParent(t) {
   console.log('\n[TEST] write_file creates parent folders except when the file sits in a drive root...');
-  const { mkdir, writeFile } = fs.promises;
+  const dir = tempDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const root = path.parse(process.cwd()).root;
+  const rootFile = path.join(root, 'issue-535.txt');
+  const nested = path.join(root, 'issue-535', 'a.txt');
+  const { mkdir, open } = fs.promises;
   const mkdirCalls = [];
-  const writeCalls = [];
-  fs.promises.mkdir = async (dir) => { mkdirCalls.push(dir); };
-  fs.promises.writeFile = async (file) => { writeCalls.push(file); };
-  try {
-    const root = path.parse(process.cwd()).root;
-    const rootFile = path.join(root, 'issue-535.txt');
-    assert.strictEqual(await runLocalAction({ action: 'write_file', path: rootFile, content: 'hello' }, { scope: 'full' }), `wrote 5 bytes to ${rootFile}`);
-    assert.deepStrictEqual(mkdirCalls, []);
-    assert.deepStrictEqual(writeCalls, [rootFile]);
+  t.mock.method(fs.promises, 'mkdir', async (parent, options) => {
+    mkdirCalls.push(parent);
+    return mkdir(path.join(dir, path.relative(root, parent)), options);
+  });
+  t.mock.method(fs.promises, 'open', (file, flags) => open(path.join(dir, path.relative(root, file)), flags));
 
-    const nested = path.join(root, 'issue-535', 'a.txt');
-    assert.strictEqual(await runLocalAction({ action: 'write_file', path: nested, content: 'hi' }, { scope: 'full' }), `wrote 2 bytes to ${nested}`);
-    assert.deepStrictEqual(mkdirCalls, [path.dirname(nested)]);
-    assert.deepStrictEqual(writeCalls, [rootFile, nested]);
-  } finally {
-    fs.promises.mkdir = mkdir;
-    fs.promises.writeFile = writeFile;
-  }
+  assert.strictEqual(await runLocalAction({ action: 'write_file', path: rootFile, content: 'hello' }, { scope: 'full' }), `wrote 5 bytes to ${rootFile}`);
+  assert.deepStrictEqual(mkdirCalls, []);
+  assert.strictEqual(fs.readFileSync(path.join(dir, 'issue-535.txt'), 'utf8'), 'hello');
+
+  assert.strictEqual(await runLocalAction({ action: 'write_file', path: nested, content: 'hi' }, { scope: 'full' }), `wrote 2 bytes to ${nested}`);
+  assert.deepStrictEqual(mkdirCalls, [path.dirname(nested)]);
+  assert.strictEqual(fs.readFileSync(path.join(dir, 'issue-535', 'a.txt'), 'utf8'), 'hi');
   console.log('OK write_file skips mkdir for a drive-root file and still creates nested parent folders.');
 }
 

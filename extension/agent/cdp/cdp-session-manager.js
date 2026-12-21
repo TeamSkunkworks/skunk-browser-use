@@ -3,6 +3,7 @@ import { formatConsoleRow, formatNetworkRow } from './cdp-formatters.js';
 import { ignoreError, ignoreErrorAsync } from '../../shared/ignore-error.js';
 import { capTextOnce, clipText, DIALOG_MESSAGE_CAP, redactNetUrl } from '../page-tools.js';
 import { EARLY_MCP_ACTIVATION_GUARD } from '../page-scripts/mcp-activation.js';
+import { maskSensitivePlainText, redactSensitiveBodyText } from '../snapshot/snapshot-masking.js';
 import { mcpGoalHostAllowed } from '../../mcp/mcp-policy.js';
 import { createSecretVault } from '../../settings/secret-values.js';
 
@@ -246,6 +247,8 @@ export function childTarget(target, sessionId) {
 }
 
 export class CdpSessionManager {
+  #redactVaultText = (text) => this.secretVault.redact(text);
+
   constructor() {
     this.secretVault = createSecretVault([]);
     this.session = null;
@@ -318,7 +321,7 @@ export class CdpSessionManager {
   }
 
   pushConsole(level, text, sourceOrigin = '') {
-    const redact = this.secretVault.redact;
+    const redact = this.#redactVaultText;
     const line = clipText(formatConsoleText(String(text || ''), redact), CONSOLE_LINE_LIMIT);
     this.consoleLogs.push({
       level: formatConsoleText(String(level || 'log'), redact),
@@ -344,7 +347,7 @@ export class CdpSessionManager {
     const key = networkRequestKey(source.sessionId, params?.requestId);
     if (!key) return;
     if (method === 'Network.webSocketCreated') {
-      const row = this.pushNetwork({ method: 'WS', url: redactNetUrl(params.url || '') });
+      const row = this.pushNetwork({ method: 'WS', url: redactNetUrl(params.url || '', this.#redactVaultText) });
       this.webSocketRequests.set(row, key);
       this.networkRowLoaders.set(row, this.mainDocumentLoaderId);
       return;
@@ -567,7 +570,7 @@ export class CdpSessionManager {
     if (!isMainTab && !isPopupTab) return;
     if (method === 'Page.downloadWillBegin' || method === 'Page.downloadProgress') {
       if (isMainTab || this.attachedPopupTabs.has(source.tabId)) {
-        recordDownloadEvent(this.downloads, method, params);
+        recordDownloadEvent(this.downloads, method, params, this.#redactVaultText);
       }
       return;
     }
@@ -607,14 +610,11 @@ export class CdpSessionManager {
       return;
     }
     if (method === 'Page.javascriptDialogOpening') {
-      const rawUrl = params?.url || (isPopupTab ? this.popupTabUrls?.get(source.tabId) : '') || '';
-      const redactedUrl = rawUrl ? redactNetUrl(rawUrl) : '';
       const dialog = params ? { ...params } : { type: 'alert', message: '' };
       if (source.sessionId) dialog.sessionId = source.sessionId;
       if (isPopupTab) {
         dialog.tabId = source.tabId;
-        if (redactedUrl) dialog.url = redactedUrl;
-        else delete dialog.url;
+        dialog.url = params?.url || this.popupTabUrls?.get(source.tabId) || '';
       }
       const dialogTarget = source.sessionId
         ? { tabId: source.tabId, sessionId: source.sessionId }
@@ -703,9 +703,9 @@ export class CdpSessionManager {
         const includeStack = type === 'trace' || type === 'assert';
         if (includeStack && params?.stackTrace?.callFrames?.length) {
           const maxTextLen = CONSOLE_LINE_LIMIT - CONSOLE_MIN_STACK_BUDGET - 1;
-          const text = clipText(formatConsoleText(rawText, this.secretVault.redact), maxTextLen);
+          const text = clipText(formatConsoleText(rawText, this.#redactVaultText), maxTextLen);
           const stackBudget = text ? CONSOLE_LINE_LIMIT - text.length - 1 : CONSOLE_LINE_LIMIT;
-          const stack = formatConsoleStack(params.stackTrace, stackBudget, this.secretVault.redact);
+          const stack = formatConsoleStack(params.stackTrace, stackBudget, this.#redactVaultText);
           this.pushConsole(type, [text, stack].filter(Boolean).join(' '), sourceOrigin);
         } else {
           this.pushConsole(type, rawText, sourceOrigin);
@@ -738,7 +738,7 @@ export class CdpSessionManager {
         return;
       }
       const isWorker = isWorkerTargetType(childSession?.type);
-      const url = redactNetUrl(params?.request?.url || '');
+      const url = redactNetUrl(params?.request?.url || '', this.#redactVaultText);
       const sourceOrigin = webOriginOf(params?.documentURL) || webOriginOf(childSession?.url);
       if (params?.type === 'Document') {
         if (this.isDuplicateChildDocumentRequest(source.sessionId, isWorker, params)) {
@@ -781,7 +781,7 @@ export class CdpSessionManager {
         return;
       }
       const isWorker = isWorkerTargetType(childSession?.type);
-      const url = redactNetUrl(params?.response?.url || '');
+      const url = redactNetUrl(params?.response?.url || '', this.#redactVaultText);
       const sourceOrigin = webOriginOf(params?.documentURL) || webOriginOf(childSession?.url);
       const status = params?.response?.status || '';
       const row = this.pendingRequests?.get(requestKey)?.row;
@@ -1195,10 +1195,15 @@ export class CdpSessionManager {
     return Boolean(this.pendingDialog) && target?.tabId === this.session?.tabId;
   }
 
+  formatDialogMessage(message) {
+    const text = redactSensitiveBodyText(this.#redactVaultText(message || ''));
+    return capTextOnce(maskSensitivePlainText(text), DIALOG_MESSAGE_CAP);
+  }
+
   dialogOriginLabel(dialog) {
     const originTabId = dialog?.tabId;
     if (originTabId == null || originTabId === this.session?.tabId) return '';
-    const originUrl = dialog?.url ? redactNetUrl(dialog.url) : '';
+    const originUrl = dialog?.url ? redactNetUrl(dialog.url, this.#redactVaultText) : '';
     return ` [tab ${originTabId}${originUrl ? `: ${originUrl}` : ''}]`;
   }
 
@@ -1210,7 +1215,7 @@ export class CdpSessionManager {
     const scopeError = this.pendingDialogScopeError(entry);
     const dialog = scopeError ? null : entry?.dialog || this.pendingDialog;
     const origin = this.dialogOriginLabel(dialog);
-    const dialogMessage = capTextOnce(dialog?.message || '', DIALOG_MESSAGE_CAP);
+    const dialogMessage = this.formatDialogMessage(dialog?.message);
     const err = new Error(scopeError || `dialog opened${origin}: ${dialog?.type || 'alert'} "${dialogMessage}"`);
     err.dialogScopeError = scopeError;
     err.isDialogOpened = true;
@@ -1305,10 +1310,10 @@ export class CdpSessionManager {
     if (!err?.isDialogOpened) return null;
     if (err.dialogScopeError) return { ok: false, reason: err.dialogScopeError };
     const origin = this.dialogOriginLabel(err.dialog);
-    const dialogMessage = capTextOnce(err.dialog?.message || '', DIALOG_MESSAGE_CAP);
+    const dialogMessage = this.formatDialogMessage(err.dialog?.message);
     const detail = `dialog opened${origin}: ${err.dialog?.type || 'alert'} "${dialogMessage}"`;
     const extra = origin
-      ? { tabId: err.dialog.tabId, ...(err.dialog.url ? { url: redactNetUrl(err.dialog.url) } : {}) }
+      ? { tabId: err.dialog.tabId, ...(err.dialog.url ? { url: redactNetUrl(err.dialog.url, this.#redactVaultText) } : {}) }
       : {};
     if (err.alreadyOpen) {
       return { ok: false, reason: 'dialog_open', detail: `${detail} (action not performed; answer it with a dialog action)`, ...extra };

@@ -8,7 +8,7 @@ import WebSocket from 'ws';
 import { CdpController } from '../extension/agent/cdp/cdp-controller.js';
 import { customRolePagePrelude, formatObservationLine, formatObservationLines, frameTextBlock, getFrameContextScript, getSnapshotScript, redactSensitiveBodyText, sensitiveFieldFlags } from '../extension/agent/snapshot/dom-snapshot.js';
 import { textHelpersSource } from '../extension/agent/page-tools.js';
-import { buildFindScript } from '../extension/agent/page-scripts/read.js';
+import { buildExtractTableScript, buildFindScript } from '../extension/agent/page-scripts/read.js';
 import { buildObservation, pageIdentities } from '../bridge/backends/agy-client.js';
 
 const FORM = `<label for="user">Email</label><input id="user" type="email">
@@ -795,8 +795,8 @@ async function testBodyTextExcludesSensitiveEditorsOnRealChrome(client) {
     modal.innerHTML = '<h2>Modal Title</h2>';
     document.body.appendChild(modal);
   `);
-  const waitBgTextBehindModal = await controller.waitFor(1, { text: 'Order 123 saved', timeoutMs: 1000 });
-  assert.strictEqual(waitBgTextBehindModal.ok, true);
+  const waitBgTextBehindModal = await controller.waitFor(1, { text: 'Order 123 saved', state: 'hidden', timeoutMs: 1000 });
+  assert.deepStrictEqual(waitBgTextBehindModal, { ok: true, detail: 'hidden' });
   const waitModalSecret = await controller.waitFor(1, { text: 'Hunter2-Secret!', timeoutMs: 100 });
   assert.deepStrictEqual(waitModalSecret, { ok: false, reason: 'timeout' });
   console.log('OK Sensitive textarea and contenteditable values stay out of visibleText and read.');
@@ -921,6 +921,15 @@ test('sensitiveFieldFlags masks Korean/Japanese password labels and skips encryp
   }
 });
 
+test('sensitiveFieldFlags recognizes credential fields without masking unrelated inputs', () => {
+  for (const field of [{ name: 'api_key' }, { id: 'clientSecret' }, { placeholder: 'Access Token' }, { label: 'Passphrase' }]) {
+    assert.strictEqual(sensitiveFieldFlags(field).isPassword, true);
+  }
+  for (const name of ['monkey', 'accessibility', 'tokenizer']) {
+    assert.strictEqual(sensitiveFieldFlags({ name }).isPassword, false);
+  }
+});
+
 test('redactSensitiveBodyText masks labeled and standalone secrets while preserving ordinary prose', () => {
   assert.strictEqual(redactSensitiveBodyText('Password FRAME-SECRET'), 'Password (filled, 12 chars)');
   assert.strictEqual(redactSensitiveBodyText('Password: Hunter2-Secret!'), 'Password: (filled, 15 chars)');
@@ -990,6 +999,99 @@ async function testIframePlainBodySecretRedactionOnRealChrome(client) {
     assert.ok(pageRead.detail.includes(visible), `Ordinary text "${visible}" missing from page read:\n${pageRead.detail}`);
   }
   console.log('OK Plain-text secrets in srcdoc iframe are masked while ordinary prose stays intact.');
+}
+
+async function testMainDocumentSecretsOnRealChrome(client) {
+  const secrets = [
+    ['Bearer ', 'abcdefghijklmnopqrstuvwxyz123456'],
+    ['Credential ', 'sk-exampleCredential01234567890'],
+    ['Session ', 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0ZXN0In0.signatureXYZ'],
+    ['Payment ', '4111 1111 1111 1111'],
+    ['api_key: ', 'exampleApiCredential'],
+    ['client_secret: ', 'plainword'],
+  ];
+  const fields = [
+    ['name="api_key"', 'peach orchard'],
+    ['name="client_secret"', 'violet garden'],
+    ['placeholder="Access Token"', 'summer breeze'],
+    ['aria-label="Passphrase"', 'quiet harbour'],
+  ];
+  const { evaluate, controller } = await openPage(client, `
+    <main>
+      <section id="report"><p>Public report</p>${secrets.map(([label, value]) => `<p>${label}\n${value}</p>`).join('')}</section>
+      ${fields.map(([attrs, value], index) => `<input id="field${index}" ${attrs} value="${value}">`).join('')}
+      <input id="notes" aria-label="Notes">
+      <article>Report Bearer ${secrets[0][1]} <select><option value="Bearer">Profile</option></select> <button id="row-secret">Inspect</button></article>
+      <article>Public row <button id="row-public">Inspect</button></article>
+      <fieldset>
+        <legend>Access report: ${secrets[2][1]}</legend>
+        <button id="group-secret">Open</button>
+      </fieldset>
+      <fieldset>
+        <legend>Selected profile autumn morning</legend>
+        <select name="access_token">
+          <option value="opaque-option" label="autumn morning">Not the displayed label</option>
+        </select>
+        <button id="group-select">Open</button>
+      </fieldset>
+    </main>
+  `, 'Boolean(document.getElementById("group-select"))');
+
+  const snapshot = await controller.takeSnapshot(1, { vision: false });
+  await evaluate('document.getElementById("report").setAttribute("data-agy-ref", "999")');
+  const page = await controller.readText(1, {});
+  const section = await controller.readText(1, { ref: 999 });
+  assert.strictEqual(page.ok, true);
+  assert.strictEqual(section.ok, true);
+  for (const text of [snapshot.visibleText, page.download.text, section.download.text]) {
+    assert.ok(text.includes('Public report'), text);
+    for (const [label, value] of secrets) {
+      assert.ok(!text.includes(value), text);
+      assert.ok(text.includes(`${label}(filled, ${value.length} chars)`), text);
+    }
+  }
+
+  const items = new Map(snapshot.interactiveElements.map((item) => [item.id, item]));
+  fields.forEach(([, value], index) => {
+    assert.strictEqual(items.get(`field${index}`)?.value, `(filled, ${value.length} chars)`);
+  });
+  const [bearerLabel, bearerToken] = secrets[0];
+  await evaluate(`document.getElementById("notes").value = ${JSON.stringify(bearerLabel + bearerToken)}`);
+  const notes = await controller.readText(1, { ref: items.get('notes').ref });
+  assert.strictEqual(notes.ok, true);
+  assert.strictEqual(notes.download.text, `${bearerLabel}(filled, ${bearerToken.length} chars)`);
+  const row = items.get('row-secret')?.context;
+  assert.strictEqual(row?.text, 'Report (filled, 32 chars)');
+  assert.ok(!JSON.stringify(row).includes(bearerToken.slice(0, 8)));
+  assert.strictEqual(row.head, undefined);
+  assert.strictEqual(row.tail, undefined);
+  assert.strictEqual(items.get('row-public')?.context?.text, 'Public row');
+  assert.strictEqual(items.get('group-secret')?.context?.text, `Access report: (filled, ${secrets[2][1].length} chars)`);
+  assert.strictEqual(items.get('group-select')?.context?.text, 'Selected profile');
+}
+
+async function testExtractTableMasksSecretsOnRealChrome(client) {
+  const credential = 'sk-exampleCredential01234567890';
+  const { evaluate, controller } = await openPage(client, `
+    <table id="report">
+      <tr><th>Report ${credential}</th><th>Value</th></tr>
+      <tr><td>Expiry: 12/30</td><td>Payment 4111 1111 1111 1111</td></tr>
+      <tr>
+        <td><span>Before</span><div contenteditable aria-label="Passphrase">quiet harbour</div><span hidden>hidden text</span><span>After</span></td>
+        <td><select name="client_secret"><option value="opaque">summer breeze</option></select>Public text</td>
+      </tr>
+    </table>
+  `, 'Boolean(document.getElementById("report"))');
+  const result = await controller.extractTable(1, { format: 'json' });
+  assert.strictEqual(result.ok, true);
+  const table = JSON.parse(result.download.body);
+  assert.deepStrictEqual(table.headers, [`Report (filled, ${credential.length} chars)`, 'Value']);
+  assert.deepStrictEqual(table.rows, [
+    ['Expiry: (filled, 5 chars)', 'Payment (filled, 19 chars)'],
+    ['Before After', 'Public text'],
+  ]);
+  const bounded = await evaluate(buildExtractTableScript(undefined, { maxCellChars: 26 }));
+  assert.strictEqual(bounded.table.headers[0], table.headers[0]);
 }
 
 describe('observation masking on real Chrome', () => {
@@ -1087,6 +1189,8 @@ describe('observation masking on real Chrome', () => {
     testFigureAltTextBeatsCaptionOnRealChrome,
     testAccessibleNameHiddenDescendantsOnRealChrome,
     testIframePlainBodySecretRedactionOnRealChrome,
+    testMainDocumentSecretsOnRealChrome,
+    testExtractTableMasksSecretsOnRealChrome,
   ]) {
     test(fn.name, () => fn(client));
   }

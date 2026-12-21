@@ -3,8 +3,8 @@ import { clipText, textHelpersSource } from '../page-tools.js';
 import { composeFrameTexts, FRAME_TEXT_LIMIT, frameTextHelpersSource, SRCDOC_FRAME_LABEL } from './snapshot-frames.js';
 import {
   accessibleName, asText, computedStyleOf, flatTextOf, hasLayoutBox, hiddenElement, insideClosedDetails, isDesignModeEditor,
-  isSensitiveValue, isValueControl, labelScope, maskingHelpersSource, maskSelectOptionLabel, maskSelectValue, maskSensitiveText,
-  parentNodeOf, sensitiveTextAncestorFlags, sensitiveValueFlags, stripPrivateUse,
+  isSensitiveValue, isValueControl, labelScope, maskingHelpersSource, maskSelectOptionLabel, maskSelectValue, maskSensitivePlainText,
+  maskSensitiveText, parentNodeOf, redactSensitiveBodyText, sensitiveTextAncestorFlags, sensitiveValueFlags, stripPrivateUse,
 } from './snapshot-masking.js';
 import { composePageText, pageTextHelpersSource, zeroAreaClip } from './snapshot-page-text.js';
 
@@ -1025,40 +1025,48 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       if (!contextValues.has(container)) {
         contextValues.set(container, Array.from(typeof container.querySelectorAll === 'function' ? container.querySelectorAll('input, textarea, select, [contenteditable], [role="textbox"], [role="searchbox"]') : [])
           .filter((control) => isValueControl(control) && !['checkbox', 'radio', 'hidden'].includes(control.type))
-          .map((control) => {
-            const value = stripPrivateUse(control.value || control.textContent || '').replace(/\s+/g, ' ').trim();
+          .flatMap((control) => {
             const flags = sensitiveValueFlags(control, accessibleName(control, control.getAttribute('aria-label')));
-            const regularSensitive = Boolean(flags?.isPassword || flags?.isPayment || flags?.isIdentity);
-            return { value, regularSensitive };
+            const regularSensitive = Boolean(flags.isPassword || flags.isPayment || flags.isIdentity);
+            const values = control.tagName === 'SELECT'
+              ? Array.from(control.selectedOptions, (option) => [option.value, option.label]).flat()
+              : [control.value || control.textContent || ''];
+            return values.map((value) => ({ value: stripPrivateUse(value).replace(/\s+/g, ' ').trim(), regularSensitive }));
           })
           .filter(({ value, regularSensitive }) => value && (regularSensitive || value.length >= 2))
           .sort((a, b) => b.value.length - a.value.length));
       }
+      const masked = maskSensitivePlainText(redactSensitiveBodyText(text));
+      const sourceRedacted = masked !== text;
+      text = masked;
       for (const { value, regularSensitive } of contextValues.get(container)) {
         text = regularSensitive ? text.split(value).join('') : removeContextText(text, value);
       }
-      const flat = text.replace(/\s+/g, ' ').trim();
+      const normalized = text.replace(/\s+/g, ' ').trim();
+      const flat = maskSensitivePlainText(redactSensitiveBodyText(normalized));
+      const redacted = sourceRedacted || flat !== normalized;
       if (groupName) {
         const groupText = clipText(flat, 850);
         if (!groupText) return undefined;
         const context = { kind: 'group', text: groupText, depth: contextDepth(group, GROUP_CONTEXT_SELECTOR) };
-        if (groupText.length < flat.length) context.clipped = true;
+        if (redacted || groupText.length < flat.length) context.clipped = true;
         return context;
       }
       if (!flat) return undefined;
       const identityText = clipText(flat, 30);
       text = clipRowContextText(flat, 30);
       if (!text) return { kind: 'in', text: '', clipped: true, depth: contextDepth(row, ROW_CONTEXT_SELECTOR), idText: identityText };
-      const rawNodes = row ? rowTextNodes(row) : null;
-      const raw = rawNodes ? stripPrivateUse(rawNodes.map((node) => node.textContent || '').join('')).replace(/[\u200b\u00ad]/g, '') : '';
-      const secrets = (contextValues.get(container) || []).map((entry) => entry.value);
-      const placed = placeContext(raw, text);
+      const raw = !redacted && rowNodes ? stripPrivateUse(rowNodes.map((node) => node.textContent || '').join('')).replace(/[\u200b\u00ad]/g, '') : '';
+      const placed = raw && maskSensitivePlainText(redactSensitiveBodyText(raw)) === raw ? placeContext(raw, text) : null;
       const context = { kind: 'in', text, depth: contextDepth(row, ROW_CONTEXT_SELECTOR) };
-      const head = placed ? cleanContextToken(contextToken(raw, placed.index - 1, -1), secrets) : '';
-      const tail = placed ? cleanContextToken(contextToken(raw, placed.end, 1), secrets) : '';
-      if (head) context.head = head;
-      if (tail) context.tail = tail;
-      if (!tail && text.length < flat.length) context.clipped = true;
+      if (placed) {
+        const secrets = contextValues.get(container).map((entry) => entry.value);
+        const head = cleanContextToken(contextToken(raw, placed.index - 1, -1), secrets);
+        const tail = cleanContextToken(contextToken(raw, placed.end, 1), secrets);
+        if (head) context.head = head;
+        if (tail) context.tail = tail;
+      }
+      if (redacted || (!context.tail && text.length < flat.length)) context.clipped = true;
       if (identityText !== text) context.idText = identityText;
       return context;
     }

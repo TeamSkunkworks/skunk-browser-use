@@ -12,14 +12,14 @@ export function appendBoundedText(current, chunk, limit) {
   return chunk.length <= remaining ? current + chunk : current + chunk.slice(0, remaining);
 }
 
-export function createReasoningBuffer(limit = REASONING_TURN_LIMIT) {
+export function createReasoningBuffer(limit = REASONING_TURN_LIMIT, separator = '\n') {
   let chunks = [];
   let length = 0;
 
   return {
     push(text) {
       if (typeof text !== 'string' || !text || limit <= 0 || length >= limit) return;
-      const separatorLength = chunks.length > 0 ? 1 : 0;
+      const separatorLength = chunks.length > 0 ? separator.length : 0;
       const remaining = limit - length - separatorLength;
       if (remaining <= 0) {
         length = limit;
@@ -30,7 +30,7 @@ export function createReasoningBuffer(limit = REASONING_TURN_LIMIT) {
       length += separatorLength + next.length;
     },
     flush() {
-      const value = chunks.join('\n').trim();
+      const value = chunks.join(separator).trim();
       chunks = [];
       length = 0;
       return value;

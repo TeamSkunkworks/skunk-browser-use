@@ -1,13 +1,14 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { createInterface } from 'node:readline';
+import { createBoundedLineReader, createReasoningBuffer, STREAM_LINE_LIMIT } from './cli-output-limits.js';
 import { killProcessTree, killWindowsProcessDescendants } from './agy-client.js';
 import { PAUSE_ABORT_REASON, runAgentProcess } from './agent-process.js';
 import { cleanupError, cliGroupCleanup } from './cli-process-group.js';
 
 const STATUS_TIMEOUT_MS = 15_000;
 const CLOSE_TIMEOUT_MS = 1_500;
+const STDERR_LIMIT = 4096;
 const LOGIN_HINT = 'Sign in with `grok login` or set `XAI_API_KEY` for the bridge.';
 const SUPPORTED_VERSION = 'grok 1.0.45 (c33bff361a6f)';
 const SUPPORT_HINT = 'See “Grok 지원 조건” in README.md.';
@@ -106,22 +107,24 @@ async function prepareGrok(root, sourceEnv) {
     if (name === (process.platform === 'win32' ? 'USERPROFILE' : 'HOME')) userHome = value;
     if (FORWARDED_ENV.has(name)) env[name] = value;
   }
-  const hasApiKey = Boolean(env.XAI_API_KEY?.trim());
-  if (!hasApiKey) {
+  const apiKeyDisabled = /^(1|true)$/i.test(env.GROK_DISABLE_API_KEY_AUTH?.trim() ?? '');
+  const hasApiKey = !apiKeyDisabled && Boolean(env.XAI_API_KEY?.trim());
+  if (authPath || !hasApiKey) {
     const sourceHome = authHome || path.join(userHome || os.homedir(), '.grok');
     env.GROK_AUTH_PATH = path.resolve(authPath || path.join(sourceHome, 'auth.json'));
   }
   await writeFile(path.join(home, 'config.toml'), DENY_ALL_CONFIG);
   await writeFile(profile, TEXT_ONLY_PROFILE);
   Object.assign(env, ISOLATION_ENV, { HOME: root, USERPROFILE: root, GROK_HOME: home, GROK_AGENT: profile });
-  return { cwd, env, profile, hasApiKey };
+  return { cwd, env, profile, hasApiKey, apiKeyDisabled };
 }
 
 function createTransport({ cli, cwd: sessionRoot, model, effort, closeTimeoutMs, run }, protocol) {
   const closeWaitMs = closeTimeoutMs ?? protocol?.closeTimeoutMs ?? CLOSE_TIMEOUT_MS;
   let child;
   let spawnedAt = 0;
-  let lines;
+  let stderrTail = '';
+  let exitTimer;
   let root;
   let exited;
   let startPromise;
@@ -194,7 +197,13 @@ function createTransport({ cli, cwd: sessionRoot, model, effort, closeTimeoutMs,
       if (!turn) return;
       const content = update?.content;
       if (content?.type === 'text' && typeof content.text === 'string') {
-        if (update.sessionUpdate === 'agent_message_chunk') turn.text.push(content.text);
+        if (update.sessionUpdate === 'agent_message_chunk') {
+          if (turn.text.length + content.text.length > STREAM_LINE_LIMIT) {
+            failOutputLimit('Grok ACP turn text exceeded the output limit', 'outputLimitExceeded');
+            return;
+          }
+          turn.text += content.text;
+        }
         if (update.sessionUpdate === 'agent_thought_chunk') turn.reasoning.push(content.text);
       }
       turn.onActivity?.();
@@ -243,6 +252,16 @@ function createTransport({ cli, cwd: sessionRoot, model, effort, closeTimeoutMs,
     });
   }
 
+  function failOutputLimit(message, code) {
+    end(grokError(message, code));
+    void close().catch(() => {});
+  }
+
+  function processExitError(code, signal) {
+    const detail = stderrTail.trim();
+    return grokError(`Grok ACP process exited (${code ?? signal ?? 'signal'})${detail ? `: ${detail}` : ''}`, 'sessionEnded');
+  }
+
   async function launch(signal) {
     signal?.throwIfAborted();
     if (!cli) throw grokError(`Install the Grok Build CLI or set GROK_PATH. ${SUPPORT_HINT}`, 'notInstalled');
@@ -250,7 +269,7 @@ function createTransport({ cli, cwd: sessionRoot, model, effort, closeTimeoutMs,
       throw grokError(UNSUPPORTED, 'unsupported');
     }
     root = await mkdtemp(path.join(sessionRoot || os.tmpdir(), 'browser-bridge-grok-'));
-    const { cwd, env, profile, hasApiKey } = await prepareGrok(root, cli.env);
+    const { cwd, env, profile, hasApiKey, apiKeyDisabled } = await prepareGrok(root, cli.env);
     signal?.throwIfAborted();
     if (failure) throw failure;
     const args = ['--no-auto-update', '--disable-web-search', 'agent', '--no-leader', '--agent-profile', profile];
@@ -259,9 +278,19 @@ function createTransport({ cli, cwd: sessionRoot, model, effort, closeTimeoutMs,
     args.push('stdio');
     spawnedAt = Date.now();
     child = cli.spawn(args, { cwd, env });
-    lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
-    lines.on('line', onLine);
-    child.stderr.resume();
+    const lines = createBoundedLineReader({
+      onLine,
+      onLimitExceeded: () => failOutputLimit('Grok ACP stream record exceeded the line limit', 'lineLimitExceeded'),
+    });
+    child.stdout.on('data', (chunk) => {
+      if (!failure) lines.push(chunk);
+    });
+    child.stdout.on('end', () => {
+      if (!failure) lines.end();
+    });
+    child.stderr.setEncoding('utf8').on('data', (text) => {
+      stderrTail = (stderrTail + text).slice(-STDERR_LIMIT);
+    });
     let resolveExited;
     exited = new Promise((resolve) => {
       resolveExited = resolve;
@@ -272,17 +301,18 @@ function createTransport({ cli, cwd: sessionRoot, model, effort, closeTimeoutMs,
     });
     child.stdin.on('error', (error) => end(grokError(`Grok stdin closed: ${error.message}`, 'sessionEnded')));
     child.once('exit', (code, signal) => {
-      end(grokError(`Grok ACP process exited (${code ?? signal ?? 'signal'})`, 'sessionEnded'));
+      if (!failure) exitTimer = setTimeout(() => end(processExitError(code, signal)), closeWaitMs);
     });
     child.once('close', (code, signal) => {
-      end(grokError(`Grok ACP process exited (${code ?? signal ?? 'signal'})`, 'sessionEnded'));
+      clearTimeout(exitTimer);
+      end(processExitError(code, signal));
       resolveExited();
     });
 
     const init = await requestRpc('initialize', { protocolVersion: 1, clientCapabilities: {} }, signal);
     if (init?.protocolVersion !== 1) throw new Error('Grok does not support ACP protocol version 1');
     const methods = new Set((init.authMethods ?? []).map(({ id }) => id));
-    const methodId = methods.has('xai.api_key') && (hasApiKey || !methods.has('cached_token')) ? 'xai.api_key'
+    const methodId = !apiKeyDisabled && methods.has('xai.api_key') && (hasApiKey || !methods.has('cached_token')) ? 'xai.api_key'
       : methods.has('cached_token') ? 'cached_token' : null;
     if (!methodId) throw grokError(LOGIN_HINT, 'notLoggedIn');
     await requestRpc('authenticate', { methodId, _meta: { headless: true } }, signal);
@@ -299,7 +329,7 @@ function createTransport({ cli, cwd: sessionRoot, model, effort, closeTimeoutMs,
   }
 
   async function release() {
-    lines?.close();
+    clearTimeout(exitTimer);
     let processError = null;
     try {
       if (child) {
@@ -370,7 +400,7 @@ function createTransport({ cli, cwd: sessionRoot, model, effort, closeTimeoutMs,
       await start({ signal });
       signal?.throwIfAborted();
       if (turn) throw new Error('A Grok prompt is already running');
-      turn = { text: [], reasoning: [], onActivity };
+      turn = { text: '', reasoning: createReasoningBuffer(undefined, ''), onActivity };
       try {
         const result = await requestRpc('session/prompt', {
           sessionId,
@@ -386,8 +416,9 @@ function createTransport({ cli, cwd: sessionRoot, model, effort, closeTimeoutMs,
           if (usage) error.usage = usage;
           throw error;
         }
-        const response = { text: turn.text.join('') };
-        if (turn.reasoning.length) response.reasoning = turn.reasoning.join('');
+        const response = { text: turn.text };
+        const reasoning = turn.reasoning.flush();
+        if (reasoning) response.reasoning = reasoning;
         if (usage) response.usage = usage;
         if (meta?.structuredOutput && typeof meta.structuredOutput === 'object') response.structuredOutput = meta.structuredOutput;
         return response;

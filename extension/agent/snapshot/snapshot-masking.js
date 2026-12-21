@@ -56,6 +56,23 @@ export function hasLayoutBox(el, rect) {
   return !style || (!hiddenStyle(style) && !['hidden', 'collapse'].includes(style.visibility) && (formControl || style.opacity !== '0'));
 }
 
+const SENSITIVE_BODY_LABELS = [
+  'password', 'passwd', 'pwd', 'passcode', 'passphrase', 'passwort', 'kennwort',
+  'mot\\s+de\\s+passe', 'contraseña',
+  'api[\\s_-]*key', 'access[\\s_-]*key', 'secret[\\s_-]*key', 'private[\\s_-]*key', 'client[\\s_-]*secret',
+  'access[\\s_-]*token', 'auth[\\s_-]*token', 'refresh[\\s_-]*token', 'api[\\s_-]*token',
+  'secret', 'one[\\s_-]*time[\\s_-]*code', 'otp', 'pin', 'cvc', 'cvv', 'security[\\s_-]*code',
+  'card[\\s_-]*(?:number|no|num)', 'credit[\\s_-]*card', 'debit[\\s_-]*card',
+  'account[\\s_-]*(?:number|no|num)', 'ssn', 'social[\\s_-]*security[\\s_-]*number',
+  'passport[\\s_-]*(?:number|no|num)',
+  '비밀번호', '패스워드', '비번', '암호(?!화|문|\\s*(?:방식|알고리즘))',
+  '인증\\s*(?:번호|코드)', '보안\\s*(?:코드|문자)', '카드\\s*번호', '계좌\\s*번호',
+  '주민등록번호', '여권\\s*번호', 'パスワード', '密码', '密碼',
+].join('|');
+const SENSITIVE_BODY_VALUE = '\\(filled, \\d+ chars\\)|\\d[\\d -]{6,}\\d|[^\\s,;|)\\]}"\'\\r\\n]+';
+const SENSITIVE_BODY_SEPARATED_RE = new RegExp(`(^|[\\s,;|(\\[{"'])(${SENSITIVE_BODY_LABELS})(\\s*[:=：]\\s*)(${SENSITIVE_BODY_VALUE})`, 'gim');
+const SENSITIVE_BODY_SPACED_RE = new RegExp(`(^|[\\s,;|(\\[{"'])(${SENSITIVE_BODY_LABELS})(\\s+)(${SENSITIVE_BODY_VALUE})`, 'gim');
+
 export function redactSensitiveBodyText(text) {
   if (typeof text !== 'string' || !text) return '';
 
@@ -106,28 +123,7 @@ export function redactSensitiveBodyText(text) {
     (match) => (luhnValid(match.replace(/[ -]/g, '')) ? maskSensitiveText(match) : match),
   );
 
-  const labelPattern = [
-    'password', 'passwd', 'pwd', 'passcode', 'passphrase', 'passwort', 'kennwort',
-    'mot\\s+de\\s+passe', 'contraseña',
-    'api[\\s_-]*key', 'access[\\s_-]*key', 'secret[\\s_-]*key', 'private[\\s_-]*key', 'client[\\s_-]*secret',
-    'access[\\s_-]*token', 'auth[\\s_-]*token', 'refresh[\\s_-]*token', 'api[\\s_-]*token',
-    'secret', 'one[\\s_-]*time[\\s_-]*code', 'otp', 'pin', 'cvc', 'cvv', 'security[\\s_-]*code',
-    'card[\\s_-]*(?:number|no|num)', 'credit[\\s_-]*card', 'debit[\\s_-]*card',
-    'account[\\s_-]*(?:number|no|num)', 'ssn', 'social[\\s_-]*security[\\s_-]*number',
-    'passport[\\s_-]*(?:number|no|num)',
-    '비밀번호', '패스워드', '비번', '암호(?!화|문|\\s*(?:방식|알고리즘))',
-    '인증\\s*(?:번호|코드)', '보안\\s*(?:코드|문자)', '카드\\s*번호', '계좌\\s*번호',
-    '주민등록번호', '여권\\s*번호', 'パスワード', '密码', '密碼',
-  ].join('|');
-
-  const valuePattern = '\\(filled, \\d+ chars\\)|\\d[\\d -]{6,}\\d|[^\\s,;|)\\]}"\'\\r\\n]+';
-
-  const separatedRe = new RegExp(
-    `(^|[\\s,;|(\\[{"'])(${labelPattern})(\\s*[:=：]\\s*)(${valuePattern})`,
-    'gim',
-  );
-
-  out = out.replace(separatedRe, (full, prefix, label, sep, value, offset, whole) => {
+  out = out.replace(SENSITIVE_BODY_SEPARATED_RE, (full, prefix, label, sep, value, offset, whole) => {
     if (isAlreadyMasked(value)) return full;
     if (isCardOrFormattedId(value)) return `${prefix}${label}${sep}${maskSensitiveText(value)}`;
     if (value.length < 3 || nonSecretWords.test(value)) return full;
@@ -137,12 +133,7 @@ export function redactSensitiveBodyText(text) {
     return `${prefix}${label}${sep}${maskSensitiveText(value)}`;
   });
 
-  const spacedRe = new RegExp(
-    `(^|[\\s,;|(\\[{"'])(${labelPattern})(\\s+)(${valuePattern})`,
-    'gim',
-  );
-
-  out = out.replace(spacedRe, (full, prefix, label, space, value) => {
+  out = out.replace(SENSITIVE_BODY_SPACED_RE, (full, prefix, label, space, value) => {
     if (isAlreadyMasked(value)) return full;
     if (isCardOrFormattedId(value) || isSecretLikeToken(value)) {
       return `${prefix}${label}${space}${maskSensitiveText(value)}`;
@@ -500,6 +491,7 @@ export function sensitiveFieldFlags({ type = '', autocomplete = '', name = '', i
   const isPassword = kind === 'password'
     || ac.includes('password')
     || ac.includes('one-time-code')
+    || /(?<![a-z])(?:(?:api|access|secret|private)[\s_-]*key|client[\s_-]*secret|(?:access|auth|refresh|api)[\s_-]*token|pass[\s_-]*phrase)(?![a-z])/.test(hints)
     || /passwort|kennwort|密码|密碼|mot[\s_-]+de[\s_-]+passe|contraseña|암호(?!화|문|\s*(?:방식|알고리즘))|패스워드|비번|パスワード/.test(hints)
     || /password|passwd|passcode|비밀번호|one[\s_-]*time[\s_-]*code|인증\s*(?:번호|코드|문자)|보안\s*문자|(?<![a-z])(?:pwd|otp)(?![a-z])|(?<![a-z])(?:auth|verify|verification)[\s_-]*code(?![a-z])|(?<![a-z])pin(?![a-z])(?![\s_-]*code)/.test(hints)
     || (isNumeric && /(?<![a-z])code(?![a-z])/.test(hints) && !/pin|postal|zip|area/.test(hints));
@@ -702,7 +694,8 @@ export function maskingHelpersSource(secretValues) {
     sensitiveFieldFlags, isDesignModeEditor, isEditableElement, isValueControl, isActionControl, ownSensitiveValueFlags,
     isSingleCharacterInput, isSensitiveInputGroup, secretFieldIdentity, matchesSecretFieldIdentity, matchesStoredSecret,
     sensitiveValueFlags, isSensitiveValue, sensitiveControlFlags, isSensitiveValueControl, sensitiveTextAncestorFlags,
-    hasInheritedSensitiveAncestor, hasSensitivePlainTextKeyword, maskSensitiveText, maskSensitivePlainText, consumeDateTimeWithTz,
+    hasInheritedSensitiveAncestor, hasSensitivePlainTextKeyword, maskSensitiveText, maskSensitivePlainText,
+    redactSensitiveBodyText, consumeDateTimeWithTz,
     isExemptDateTimeValue, hasLongDigitRun, maskSelectValue, maskSelectOptionLabel,
   ];
   return [
@@ -711,6 +704,8 @@ export function maskingHelpersSource(secretValues) {
     `const SENSITIVE_KOREAN_VALUE_KEYWORDS = ${JSON.stringify(SENSITIVE_KOREAN_VALUE_KEYWORDS)};`,
     `const SENSITIVE_CJK_KEYWORDS = ${JSON.stringify(SENSITIVE_CJK_KEYWORDS)};`,
     `const SENSITIVE_PLAIN_TEXT_KEYWORDS = ${JSON.stringify(SENSITIVE_PLAIN_TEXT_KEYWORDS)};`,
+    `const SENSITIVE_BODY_SEPARATED_RE = ${SENSITIVE_BODY_SEPARATED_RE};`,
+    `const SENSITIVE_BODY_SPACED_RE = ${SENSITIVE_BODY_SPACED_RE};`,
     `const SECRET_VALUE_MIN_LENGTH = ${JSON.stringify(SECRET_VALUE_MIN_LENGTH)};`,
     `const DATE_PART_RE = ${DATE_PART_RE};`,
     `const TIME_PART_RE = ${TIME_PART_RE};`,

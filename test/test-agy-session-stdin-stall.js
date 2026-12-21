@@ -316,15 +316,36 @@ test('bridge uses the result after agy exits without resending the prompt', { ti
   const markSettled = () => { settled = true; };
   result.then(markSettled, markSettled);
   const completeWrite = await child.written;
-  child.exit();
-  completeWrite(new Error('write EOF'));
-  child.proc.stdin.emit('error', new Error('write EOF'));
+  const epipe = Object.assign(new Error('broken pipe'), { code: 'EPIPE' });
+  completeWrite(epipe);
+  await new Promise((resolve) => setImmediate(resolve));
+  child.proc.stdin.emit('error', epipe);
   child.proc.stdout.write(resultLine('마지막 응답'));
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(settled, false, 'the turn waits for stdio to close');
+  child.exit();
   child.close();
   assert.equal((await result).action.message, '마지막 응답');
   assert.equal(child.writes.length, 1);
+});
+
+test('agy classifies login diagnostics drained after EPIPE', { timeout: 5000 }, async (t) => {
+  const child = drainingProcess(t);
+  const session = new AgySession({ agyPath: 'agy' });
+  await session.start();
+  t.after(() => session.close());
+  const exchange = session.exchange(LARGE_PARTS, undefined, undefined, META);
+  const failure = assert.rejects(exchange, {
+    code: 'AGENT_NOT_LOGGED_IN',
+    message: 'broken pipe: Please sign in',
+  });
+  const epipe = Object.assign(new Error('broken pipe'), { code: 'EPIPE' });
+  (await child.written)(epipe);
+  child.proc.stdin.emit('error', epipe);
+  child.exit();
+  child.proc.stderr.write('Please sign in');
+  child.close();
+  await failure;
 });
 
 test('agy accepts a final result without a trailing newline', { timeout: 5000 }, async (t) => {
