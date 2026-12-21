@@ -1,6 +1,10 @@
+import { frameDocument, isFrameElement } from '../snapshot/dom-traversal.js';
+
 const SETTLE_REPEAT_LIMIT = 3;
 function settleObserverSource() {
-  return `const changes = new WeakMap();
+  return `${frameDocument}
+    ${isFrameElement}
+    const changes = new WeakMap();
     const inViewport = (node) => {
       const el = node.nodeType === 1 ? node : node.parentElement || node.parentNode?.host;
       if (!el || typeof el.getBoundingClientRect !== 'function') return false;
@@ -31,7 +35,7 @@ function settleObserverSource() {
         let discovered = false;
         const visitHost = (host) => {
           visitRoot(host.shadowRoot);
-          if (host.localName === 'iframe') visitRoot(host.contentDocument);
+          if (isFrameElement(host)) visitRoot(frameDocument(host));
         };
         const visitRoot = (nestedRoot) => {
           if (!nestedRoot) return;

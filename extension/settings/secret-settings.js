@@ -1,7 +1,8 @@
 import { t } from '../shared/i18n.js';
 import { SECRET_VALUE_MIN_LENGTH, containsSecretValueReference, isUsableSecretValue, isValidSecretDomain, normalizeSecretValues } from './secret-values.js';
+import { appendSettingsListRow, createSettingsListStorage, settingsListButton, settingsListError } from './settings-list.js';
 
-export const SECRET_VALUES_KEY = 'secretValues';
+const SECRET_VALUES_KEY = 'secretValues';
 
 const NAME_PATTERN = /^[^{}\r\n]{1,64}$/;
 const HOST_PATTERN = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;
@@ -33,6 +34,14 @@ function sameDomains(a, b) {
   return a.length === b.length && a.every((domain) => b.includes(domain));
 }
 
+function rawSecretEntries(raw) {
+  return Array.isArray(raw) ? raw : [];
+}
+
+function unreadableSecretEntries(raw) {
+  return raw.filter((entry) => normalizeSecretValues([entry]).length === 0);
+}
+
 export function createSecretSettings({ elements, onChange }) {
   const { list, nameInput, valueInput, domainsInput, error, saveButton, cancelButton } = elements;
   let entries = [];
@@ -40,11 +49,13 @@ export function createSecretSettings({ elements, onChange }) {
   let editingName = null;
   let editingDomains = null;
   let allSitesAcknowledged = false;
-
-  function setError(message) {
-    error.textContent = message;
-    error.classList.toggle('hidden', !message);
-  }
+  const setError = settingsListError(error);
+  const storage = createSettingsListStorage({
+    key: SECRET_VALUES_KEY,
+    withLock: (task) => navigator.locks.request('agy-secret-values', task),
+    normalize: rawSecretEntries,
+    apply: applyStored,
+  });
 
   function syncEditingDomains(entry) {
     if (!entry || sameDomains(editingDomains, entry.domains)) return;
@@ -58,6 +69,13 @@ export function createSecretSettings({ elements, onChange }) {
     entries = next;
     onChange(entries);
     renderList();
+  }
+
+  function applyStored(raw, syncDomains = true) {
+    unreadableEntries = unreadableSecretEntries(raw);
+    const next = normalizeSecretValues(raw);
+    if (syncDomains) syncEditingDomains(next.find((entry) => entry.name === editingName));
+    applyEntries(next);
   }
 
   function resetForm() {
@@ -88,20 +106,19 @@ export function createSecretSettings({ elements, onChange }) {
   }
 
   function commit(update) {
-    const task = async () => {
-      const stored = await chrome.storage.local.get(SECRET_VALUES_KEY);
-      const raw = Array.isArray(stored[SECRET_VALUES_KEY]) ? stored[SECRET_VALUES_KEY] : [];
+    let normalized;
+    let unreadable;
+    return storage.commit((raw) => {
       const next = update(normalizeSecretValues(raw));
-      if (!next) return false;
-      const normalized = normalizeSecretValues(next);
+      if (!next) return null;
+      normalized = normalizeSecretValues(next);
       if (normalized.length !== next.length) throw new Error('secret_entry_rejected');
-      const unreadable = raw.filter((entry) => normalizeSecretValues([entry]).length === 0);
-      await chrome.storage.local.set({ [SECRET_VALUES_KEY]: [...normalized, ...unreadable] });
+      unreadable = unreadableSecretEntries(raw);
+      return [...normalized, ...unreadable];
+    }, () => {
       unreadableEntries = unreadable;
       applyEntries(normalized);
-      return true;
-    };
-    return navigator.locks.request('agy-secret-values', task);
+    });
   }
 
   async function handleSave() {
@@ -187,73 +204,31 @@ export function createSecretSettings({ elements, onChange }) {
       row.className = 'shortcut';
       const label = document.createElement('span');
       label.textContent = `${t('secret.invalidStored')} ${typeof entry?.name === 'string' ? entry.name : ''}`;
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.className = 'btn btn-secondary btn-sm';
-      button.textContent = t('secret.delete');
-      button.onclick = async () => {
+      const button = settingsListButton(t('secret.delete'), async () => {
         try {
-          await navigator.locks.request('agy-secret-values', async () => {
-            const stored = await chrome.storage.local.get(SECRET_VALUES_KEY);
-            const raw = Array.isArray(stored[SECRET_VALUES_KEY]) ? stored[SECRET_VALUES_KEY] : [];
-            const invalid = raw.filter((item) => normalizeSecretValues([item]).length === 0);
+          await storage.commit((raw) => {
+            const invalid = unreadableSecretEntries(raw);
             if (JSON.stringify(invalid[index]) !== JSON.stringify(entry)) throw new Error('secret_entry_changed');
-            const target = raw.indexOf(invalid[index]);
-            raw.splice(target, 1);
-            await chrome.storage.local.set({ [SECRET_VALUES_KEY]: raw });
-            unreadableEntries = raw.filter((item) => normalizeSecretValues([item]).length === 0);
-            applyEntries(normalizeSecretValues(raw));
-          });
+            raw.splice(raw.indexOf(invalid[index]), 1);
+            return raw;
+          }, (raw) => applyStored(raw, false));
         } catch {
           setError(t('secret.deleteFailed'));
         }
-      };
+      });
       row.append(label, button);
       list.appendChild(row);
     }
     for (const entry of entries) {
-      const domains = Array.isArray(entry.domains) ? entry.domains : [];
-      const row = document.createElement('li');
-      row.className = 'shortcut';
-
-      const main = document.createElement('div');
-      main.className = 'shortcut-main';
-      const head = document.createElement('div');
-      head.className = 'shortcut-head';
-      const placeholder = document.createElement('span');
-      placeholder.className = 'shortcut-cmd';
-      placeholder.textContent = `{{secret:${entry.name}}}`;
-      const scope = document.createElement('span');
-      scope.className = 'shortcut-title';
-      scope.textContent = domains.length > 0 ? domains.join(', ') : t('secret.allSites');
-      head.append(placeholder, scope);
-      main.appendChild(head);
-
-      const editButton = document.createElement('button');
-      editButton.type = 'button';
-      editButton.className = 'btn btn-secondary btn-sm';
-      editButton.textContent = t('secret.edit');
-      editButton.setAttribute('aria-label', t('secret.editLabel', { name: entry.name }));
-      editButton.onclick = () => startEdit({ ...entry, domains });
-
-      const deleteButton = document.createElement('button');
-      deleteButton.type = 'button';
-      deleteButton.className = 'btn btn-secondary btn-sm';
-      deleteButton.textContent = t('secret.delete');
-      deleteButton.setAttribute('aria-label', t('secret.deleteLabel', { name: entry.name }));
-      deleteButton.onclick = () => handleDelete(entry.name);
-
-      row.append(main, editButton, deleteButton);
-      list.appendChild(row);
+      appendSettingsListRow(list, {
+        title: `{{secret:${entry.name}}}`,
+        detail: entry.domains.length ? entry.domains.join(', ') : t('secret.allSites'),
+        labelPrefix: 'secret',
+        labels: { name: entry.name },
+        onEdit: () => startEdit(entry),
+        onDelete: () => handleDelete(entry.name),
+      });
     }
-  }
-
-  async function load() {
-    const stored = await chrome.storage.local.get(SECRET_VALUES_KEY);
-    unreadableEntries = (Array.isArray(stored[SECRET_VALUES_KEY]) ? stored[SECRET_VALUES_KEY] : []).filter((entry) => normalizeSecretValues([entry]).length === 0);
-    const next = normalizeSecretValues(stored[SECRET_VALUES_KEY] ?? []);
-    syncEditingDomains(next.find((entry) => entry.name === editingName));
-    applyEntries(next);
   }
 
   domainsInput.addEventListener('input', () => {
@@ -261,14 +236,6 @@ export function createSecretSettings({ elements, onChange }) {
   });
   saveButton.onclick = handleSave;
   cancelButton.onclick = resetForm;
-  chrome.storage?.onChanged?.addListener((changes, area) => {
-    if (area !== 'local' || !(SECRET_VALUES_KEY in changes)) return;
-    const raw = changes[SECRET_VALUES_KEY].newValue;
-    unreadableEntries = (Array.isArray(raw) ? raw : []).filter((entry) => normalizeSecretValues([entry]).length === 0);
-    const next = normalizeSecretValues(raw ?? []);
-    syncEditingDomains(next.find((entry) => entry.name === editingName));
-    applyEntries(next);
-  });
   resetForm();
 
   function refresh() {
@@ -277,5 +244,5 @@ export function createSecretSettings({ elements, onChange }) {
     renderList();
   }
 
-  return { load, refresh };
+  return { load: storage.load, refresh };
 }

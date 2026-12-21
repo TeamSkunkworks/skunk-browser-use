@@ -1,4 +1,5 @@
 import { clearAgyRefs, composePageTextSource, pageModalHelpersSource } from '../snapshot/dom-snapshot.js';
+import { domRoots, frameDocument } from '../snapshot/dom-traversal.js';
 import { hiddenStyle, insideClosedDetails } from '../snapshot/snapshot-masking.js';
 import { ignoreErrorSource } from '../../shared/ignore-error.js';
 import { ACTION_RESULT_CAP, clipText, pageTextCapInline, textHelpersSource } from '../page-tools.js';
@@ -21,7 +22,7 @@ export function buildWaitProbeScript({ ref, text, url, state, storedSecretValues
     url: clipText(String(url || ''), 300),
     state: state === 'hidden' ? 'hidden' : 'visible',
   });
-  const finder = cleanRef ? findRefSource(cleanRef) : 'function findRef() { return null; }';
+  const finder = cleanRef ? findRefSource(cleanRef, { includeDomRoots: false }) : 'function findRef() { return null; }';
   return `(() => {
     const want = ${payload};
     ${finder}
@@ -220,7 +221,9 @@ export function buildPageScript(code, cap = ACTION_RESULT_CAP) {
 
 export function buildClearRefsScript() {
   return `(() => {
-    const clearAgyRefs = ${clearAgyRefs.toString()};
-    clearAgyRefs(document, new Set());
+    ${domRoots}
+    ${frameDocument}
+    ${clearAgyRefs}
+    clearAgyRefs(document);
   })()`;
 }

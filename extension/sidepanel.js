@@ -1,4 +1,6 @@
 import { decideResumeDraft } from './ui/resume-draft.js';
+import { STEP_STATUS_KEYS } from './history/step-presentation.js';
+import { replayDownloadAction } from './history/replay-download.js';
 import { effectiveTheme, normalizeThemePreference } from './ui/ui-theme.js';
 import { bindCodeCopyButtons, copyWithFeedback } from './ui/copy-feedback.js';
 import { serializeAnswerTables } from './shared/answer-tables.js';
@@ -9,7 +11,7 @@ import { DuplicateShortcutError, SchedulerManager, isSupportedScheduleType, posi
 import { AgentLoop, describeRunResult } from './agent/loop/agent-loop.js';
 import { parseResultSchemaInput } from './shared/result-schema.js';
 import { isLimitOutcome } from './shared/limit-outcomes.js';
-import { MASKED_REPLAY_VALUE, buildReplayScript, replayInputSlots, replayScriptStoppedStep } from './agent/replay.js';
+import { MASKED_REPLAY_VALUE, replayInputSlots } from './agent/replay.js';
 import { describeTokenSuffix, formatDuration, tokenUsageStatus } from './agent/run-metrics.js';
 import { buildMetricsHeader, fillMetricsRows } from './history/metrics-table.js';
 import { GOAL_CHAR_LIMIT, HISTORY_INDEX_KEY, HISTORY_SETTING_KEYS, MASKED_INPUT, RunHistoryStore, buildTurnRecord, createHistoryEnabledTracker, normalizeHistorySettings } from './history/run-history.js';
@@ -2674,19 +2676,6 @@ const ACTION_ICONS = {
   timeout: 'clock',
 };
 
-const STEP_STATUS_KEYS = Object.freeze({
-  '다운로드 요청 · 완료 미확인': 'step.status.downloadUnconfirmed',
-  '재시도': 'step.retry',
-  '토큰 초과': 'step.status.tokens',
-  '스텝 초과': 'step.status.steps',
-  '시간 초과': 'step.status.time',
-  '읽기 한도': 'step.status.read',
-  '진전 없음': 'step.status.stall',
-  '실패': 'step.status.failed',
-  '실패로 종료': 'step.status.aborted',
-  '확인 필요': 'step.status.confirm',
-  '중지됨': 'step.status.stopped',
-});
 const DONE_FALLBACK_MESSAGE = '작업 완료';
 const TERMINAL_STEP_ACTIONS = new Set(['done', 'error', 'timeout', 'stall', 'read_limit', 'budget']);
 
@@ -3068,19 +3057,16 @@ function finishTurn(turn) {
   const done = outcome === 'done';
   turn.tools.querySelector('.tool-copy').classList.toggle('hidden', !done);
   turn.tools.querySelector('.tool-save').classList.toggle('hidden', !done);
-  if (done && buildReplayScript(turn.replayPath) && !turn.tools.querySelector('.tool-save-script')) {
+  const downloadScript = done && turn.replayPath && !turn.tools.querySelector('.tool-save-script')
+    ? replayDownloadAction(turn.replayPath, { downloadBlob, stoppedMessageKey: 'turn.saveScriptStopped' })
+    : null;
+  if (downloadScript) {
     const scriptBtn = document.createElement('button');
     scriptBtn.type = 'button';
     scriptBtn.className = 'tool-btn tool-save-script';
     scriptBtn.innerHTML = `${icon('code', 16)}<span data-i18n="turn.saveScript"></span>`;
     applyTranslations(scriptBtn);
-    scriptBtn.onclick = () => {
-      const script = buildReplayScript(turn.replayPath);
-      if (!script) return;
-      const stoppedStep = replayScriptStoppedStep(turn.replayPath);
-      if (stoppedStep && !globalThis.confirm(t('turn.saveScriptStopped', stoppedStep))) return;
-      downloadBlob(new Blob([script], { type: 'text/javascript;charset=utf-8' }), `agy-replay-scaffold-${Date.now()}.js`);
-    };
+    scriptBtn.onclick = downloadScript;
     turn.tools.querySelector('.tool-save').after(scriptBtn);
   }
   if (done || steps > 0) turn.tools.classList.remove('hidden');
@@ -3161,20 +3147,12 @@ function appendThought(turn, line) {
   turn.thoughtDetails.classList.remove('hidden');
 }
 
-function stepStatusKey(status) {
-  if (!status) return 'step.retry';
-  return STEP_STATUS_KEYS[status] || '';
-}
-
-function stepStatusLabel(status) {
-  const key = stepStatusKey(status);
-  return key ? t(key) : status;
-}
-
 function buildStepItem(entry) {
   const { verb, iconName, detail } = describeAction(entry.action);
   const failed = entry.badge === 'blocked';
-  const retrying = failed && stepStatusKey(entry.status) === 'step.retry';
+  const status = entry.status;
+  const statusKey = !status ? 'step.retry' : Object.hasOwn(STEP_STATUS_KEYS, status) ? STEP_STATUS_KEYS[status] : '';
+  const retrying = failed && statusKey === 'step.retry';
   const item = document.createElement('li');
   item.className = failed ? `step is-failed${retrying ? '' : ' is-fatal'}` : 'step';
   item.innerHTML = `
@@ -3186,8 +3164,8 @@ function buildStepItem(entry) {
       </div>
       ${entry.reason ? `<div class="step-reason">${escapeHtml(entry.reason)}</div>` : ''}
     </div>
-    ${failed || stepStatusKey(entry.status) === 'step.status.downloadUnconfirmed'
-      ? `<span class="step-tag">${escapeHtml(stepStatusLabel(entry.status))}</span>`
+    ${failed || statusKey === 'step.status.downloadUnconfirmed'
+      ? `<span class="step-tag">${escapeHtml(statusKey ? t(statusKey) : status)}</span>`
       : `<span class="step-state" title="${t('step.done')}">${icon('check', 14)}</span>`}
   `;
   return item;
@@ -3438,58 +3416,21 @@ function jumpToPendingConfirmation() {
   focusFirstAvailable(pending.safeButton);
 }
 
-function promptUserPlanConfirmation(turn, plan) {
-  setTurnStatus(turn, t('plan.waiting'));
-  const goalText = secretVault.redact(plan.goalSummary || t('plan.unknown'));
-  const hostsText = secretVault.redact(
-    Array.isArray(plan.expectedHosts) && plan.expectedHosts.length
-      ? plan.expectedHosts.join(', ')
-      : t('plan.unknown'),
-  );
-  const stepsText = plan.estimatedSteps != null ? String(plan.estimatedSteps) : t('plan.unknown');
-
+function requestConfirmationDecision(turn, card, { textKey, safeDecision, signal, decisionLabels, onDecision }) {
   const returnFocus = document.activeElement;
-  const card = document.createElement('div');
-  card.className = 'confirm-card';
-  card.setAttribute('role', 'alertdialog');
-  card.innerHTML = `
-    <div class="confirm-card-head">
-      <span class="confirm-card-icon">${icon('alert', 14)}</span>
-      <div class="confirm-card-body">
-        <div class="confirm-card-title">${escapeHtml(t('plan.title'))}</div>
-        <div class="confirm-card-meta">
-          <span>${escapeHtml(t('plan.goal'))} ${escapeHtml(goalText)}</span>
-          <span>${escapeHtml(t('plan.hosts'))} <span class="confirm-card-host">${escapeHtml(hostsText)}</span></span>
-          <span>${escapeHtml(t('plan.steps'))} ${escapeHtml(stepsText)}</span>
-          <span class="row-hint">${escapeHtml(t('plan.disclaimer'))}</span>
-        </div>
-      </div>
-    </div>
-    <div class="confirm-card-actions">
-      <button type="button" class="btn btn-primary btn-sm" data-decision="approve">${escapeHtml(t('plan.approve'))}</button>
-      <button type="button" class="btn btn-secondary btn-sm" data-decision="stop">${escapeHtml(t('plan.stop'))}</button>
-    </div>
-    <div class="confirm-card-status hidden" role="status" aria-live="polite" aria-atomic="true"></div>
-  `;
-
+  setTurnStatus(turn, t(textKey));
   linkConfirmationCardDescription(card);
   turn.cardsContainer.appendChild(card);
   scrollChatToBottom(true);
-  const safeButton = card.querySelector('[data-decision="stop"]');
-  const pending = { textKey: 'plan.waiting', card, safeButton };
+  const safeButton = card.querySelector(`[data-decision="${safeDecision}"]`);
+  const pending = { textKey, card, safeButton };
   pendingConfirmation = pending;
   renderConfirmationPendingBanner();
-  if (!findOpenDrawer(settingsDrawer.parentElement)) safeButton?.focus();
-
-  const buttons = Array.from(card.querySelectorAll('button[data-decision]'));
+  if (!findOpenDrawer(settingsDrawer.parentElement)) safeButton.focus();
+  const buttons = card.querySelectorAll('button[data-decision]');
   const statusEl = card.querySelector('.confirm-card-status');
-  const decisionLabels = {
-    approve: t('plan.approved'),
-    stop: t('plan.stopped'),
-  };
-
   return new Promise((resolve) => {
-    const stopNotice = armInteractiveConfirmNotice(pending, plan?.signal);
+    const stopNotice = armInteractiveConfirmNotice(pending, signal);
     let settled = false;
     const settle = (decision) => {
       if (settled) return;
@@ -3497,7 +3438,7 @@ function promptUserPlanConfirmation(turn, plan) {
       stopNotice();
       if (pendingConfirmation === pending) pendingConfirmation = null;
       renderConfirmationPendingBanner();
-      plan?.signal?.removeEventListener('abort', onAbort);
+      signal?.removeEventListener('abort', onAbort);
       if (decision === 'paused') {
         card.remove();
         promptInput.focus();
@@ -3506,26 +3447,73 @@ function promptUserPlanConfirmation(turn, plan) {
       }
       card.classList.add('is-resolved');
       for (const button of buttons) button.disabled = true;
-      if (statusEl) {
-        statusEl.textContent = decisionLabels[decision] || t('plan.stopped');
-        statusEl.classList.remove('hidden');
-      }
-      if (decision === 'approve') setTurnStatus(turn, t('plan.running'));
+      statusEl.textContent = decisionLabels[decision];
+      statusEl.classList.remove('hidden');
+      onDecision?.(decision);
       card.removeAttribute('role');
       card.removeAttribute('aria-labelledby');
       card.removeAttribute('aria-describedby');
       restoreConfirmationFocus(returnFocus);
       resolve(decision);
     };
-    const onAbort = () => settle(plan.signal.reason === 'paused' ? 'paused' : 'stop');
-    if (plan?.signal?.aborted) {
+    const onAbort = () => settle(signal.reason === 'paused' ? 'paused' : 'stop');
+    if (signal?.aborted) {
       onAbort();
       return;
     }
-    plan?.signal?.addEventListener('abort', onAbort, { once: true });
+    signal?.addEventListener('abort', onAbort, { once: true });
     for (const button of buttons) {
-      button.addEventListener('click', () => settle(button.dataset.decision || 'stop'));
+      button.addEventListener('click', () => settle(button.dataset.decision));
     }
+  });
+}
+
+function confirmationButton(decision, label, variant = 'secondary') {
+  return `<button type="button" class="btn btn-${variant} btn-sm" data-decision="${decision}">${escapeHtml(label)}</button>`;
+}
+
+function createConfirmationCard({ title, meta, actions, review = '' }) {
+  const card = document.createElement('div');
+  card.className = 'confirm-card';
+  card.setAttribute('role', 'alertdialog');
+  card.innerHTML = `
+    <div class="confirm-card-head">
+      <span class="confirm-card-icon">${icon('alert', 14)}</span>
+      <div class="confirm-card-body">
+        <div class="confirm-card-title">${escapeHtml(title)}</div>
+        <div class="confirm-card-meta">${meta}</div>
+      </div>
+    </div>
+    ${review}
+    <div class="confirm-card-actions">${actions}</div>
+    <div class="confirm-card-status hidden" role="status" aria-live="polite" aria-atomic="true"></div>
+  `;
+  return card;
+}
+
+function promptUserPlanConfirmation(turn, plan) {
+  const goalText = secretVault.redact(plan.goalSummary || t('plan.unknown'));
+  const hostsText = secretVault.redact(
+    Array.isArray(plan.expectedHosts) && plan.expectedHosts.length
+      ? plan.expectedHosts.join(', ')
+      : t('plan.unknown'),
+  );
+  const stepsText = plan.estimatedSteps != null ? String(plan.estimatedSteps) : t('plan.unknown');
+  const card = createConfirmationCard({
+    title: t('plan.title'),
+    meta: `
+      <span>${escapeHtml(t('plan.goal'))} ${escapeHtml(goalText)}</span>
+      <span>${escapeHtml(t('plan.hosts'))} <span class="confirm-card-host">${escapeHtml(hostsText)}</span></span>
+      <span>${escapeHtml(t('plan.steps'))} ${escapeHtml(stepsText)}</span>
+      <span class="row-hint">${escapeHtml(t('plan.disclaimer'))}</span>
+    `,
+    actions: `${confirmationButton('approve', t('plan.approve'), 'primary')}${confirmationButton('stop', t('plan.stop'))}`,
+  });
+
+  return requestConfirmationDecision(turn, card, {
+    textKey: 'plan.waiting', safeDecision: 'stop', signal: plan.signal,
+    decisionLabels: { approve: t('plan.approved'), stop: t('plan.stopped') },
+    onDecision: (decision) => { if (decision === 'approve') setTurnStatus(turn, t('plan.running')); },
   });
 }
 
@@ -3550,28 +3538,17 @@ function riskyActionReview(info) {
 }
 
 function promptUserRiskyConfirmation(turn, info) {
-  const returnFocus = document.activeElement;
-  setTurnStatus(turn, t('risk.waiting'));
   const actionText = secretVault.redact(info.detail ? `${info.actionLabel} — ${info.detail}` : info.actionLabel);
   const hostText = secretVault.redact(info.targetHost || t('risk.unknown'));
   const review = riskyActionReview(info);
-
-  const skipButton = info.action === 'observe_origin' ? '' : `<button type="button" class="btn btn-secondary btn-sm" data-decision="skip">${escapeHtml(t('risk.skip'))}</button>`;
-  const card = document.createElement('div');
-  card.className = 'confirm-card';
-  card.setAttribute('role', 'alertdialog');
-  card.innerHTML = `
-    <div class="confirm-card-head">
-      <span class="confirm-card-icon">${icon('alert', 14)}</span>
-      <div class="confirm-card-body">
-        <div class="confirm-card-title">${escapeHtml(t('risk.title'))}</div>
-        <div class="confirm-card-meta">
-          <span class="confirm-card-action">${escapeHtml(t('risk.action'))} ${escapeHtml(actionText)}</span>
-          <span>${escapeHtml(t('risk.host'))} <span class="confirm-card-host">${escapeHtml(hostText)}</span></span>
-        </div>
-      </div>
-    </div>
-    ${review ? `<details class="confirm-card-review">
+  const canSkip = info.action !== 'observe_origin';
+  const card = createConfirmationCard({
+    title: t('risk.title'),
+    meta: `
+      <span class="confirm-card-action">${escapeHtml(t('risk.action'))} ${escapeHtml(actionText)}</span>
+      <span>${escapeHtml(t('risk.host'))} <span class="confirm-card-host">${escapeHtml(hostText)}</span></span>
+    `,
+    review: review ? `<details class="confirm-card-review">
       <summary>${escapeHtml(t('risk.details'))}</summary>
       <div class="confirm-card-review-body">
         <div class="confirm-card-review-source">
@@ -3581,30 +3558,15 @@ function promptUserRiskyConfirmation(turn, info) {
         <pre class="confirm-card-review-data"></pre>
         <button type="button" class="btn btn-secondary btn-sm confirm-card-review-copy" data-copy-risk-review>${escapeHtml(t('risk.copyDetails'))}</button>
       </div>
-    </details>` : ''}
-    <div class="confirm-card-actions">
-      <button type="button" class="btn btn-primary btn-sm" data-decision="allow">${escapeHtml(t('risk.allow'))}</button>
-      ${skipButton}
-      <button type="button" class="btn btn-secondary btn-sm" data-decision="stop">${escapeHtml(t('risk.stop'))}</button>
-    </div>
-    <div class="confirm-card-status hidden" role="status" aria-live="polite" aria-atomic="true"></div>
-  `;
+    </details>` : '',
+    actions: `${confirmationButton('allow', t('risk.allow'), 'primary')}${canSkip ? confirmationButton('skip', t('risk.skip')) : ''}${confirmationButton('stop', t('risk.stop'))}`,
+  });
 
   if (review) {
     card.querySelector('.confirm-card-review-target').textContent = review.targetSource;
     card.querySelector('.confirm-card-review-data').textContent = review.payload;
   }
 
-  linkConfirmationCardDescription(card);
-  turn.cardsContainer.appendChild(card);
-  scrollChatToBottom(true);
-  const safeButton = card.querySelector('[data-decision="skip"]') || card.querySelector('[data-decision="stop"]');
-  const pending = { textKey: 'risk.waiting', card, safeButton };
-  pendingConfirmation = pending;
-  renderConfirmationPendingBanner();
-  if (!findOpenDrawer(settingsDrawer.parentElement)) safeButton?.focus();
-
-  const buttons = Array.from(card.querySelectorAll('button[data-decision]'));
   const statusEl = card.querySelector('.confirm-card-status');
   const copyButton = card.querySelector('[data-copy-risk-review]');
   if (copyButton) {
@@ -3625,44 +3587,8 @@ function promptUserRiskyConfirmation(turn, info) {
     skip: t('risk.skipped'),
     stop: t('risk.stopped'),
   };
-
-  return new Promise((resolve) => {
-    const stopNotice = armInteractiveConfirmNotice(pending, info?.signal);
-    let settled = false;
-    const settle = (decision) => {
-      if (settled) return;
-      settled = true;
-      stopNotice();
-      if (pendingConfirmation === pending) pendingConfirmation = null;
-      renderConfirmationPendingBanner();
-      info?.signal?.removeEventListener('abort', onAbort);
-      if (decision === 'paused') {
-        card.remove();
-        promptInput.focus();
-        resolve(decision);
-        return;
-      }
-      card.classList.add('is-resolved');
-      for (const button of buttons) button.disabled = true;
-      if (statusEl) {
-        statusEl.textContent = decisionLabels[decision] || t('risk.resolved');
-        statusEl.classList.remove('hidden');
-      }
-      card.removeAttribute('role');
-      card.removeAttribute('aria-labelledby');
-      card.removeAttribute('aria-describedby');
-      restoreConfirmationFocus(returnFocus);
-      resolve(decision);
-    };
-    const onAbort = () => settle(info.signal.reason === 'paused' ? 'paused' : 'stop');
-    if (info?.signal?.aborted) {
-      onAbort();
-      return;
-    }
-    info?.signal?.addEventListener('abort', onAbort, { once: true });
-    for (const button of buttons) {
-      button.onclick = () => settle(button.dataset.decision);
-    }
+  return requestConfirmationDecision(turn, card, {
+    textKey: 'risk.waiting', safeDecision: canSkip ? 'skip' : 'stop', signal: info.signal, decisionLabels,
   });
 }
 
@@ -4167,6 +4093,7 @@ async function runBatchShortcut(item, rows, options = {}) {
           let reply = null;
           let savedThread = null;
           let refusedReason = null;
+          let checkpointFailed = false;
           try {
             const started = await handleUserSubmit(row.prompt, {
               note: t('slash.batchRowNote', { command: item.command, row: row.index, total: rows.length }),
@@ -4179,9 +4106,9 @@ async function runBatchShortcut(item, rows, options = {}) {
                 if (batchState.cancelled) return false;
                 if (batchThread) {
                   batchRows[i].status = 'running';
-                  if (!await saveBatch(true, 'stopped')) return false;
+                  checkpointFailed = !await saveBatch(true, 'stopped');
                 }
-                return !batchState.cancelled;
+                return !checkpointFailed && !batchState.cancelled;
               },
               batchMeta: {
                 batchId,
@@ -4202,7 +4129,7 @@ async function runBatchShortcut(item, rows, options = {}) {
             if (!started) {
               return {
                 ok: false,
-                outcome: batchState.cancelled || refusedReason === 'stopped' || reply?.outcome === 'stopped' ? 'stopped' : 'error',
+                outcome: checkpointFailed || batchState.cancelled || refusedReason === 'stopped' || reply?.outcome === 'stopped' ? 'stopped' : 'error',
                 status: refusedReason && refusedReason !== 'stopped' ? 'error' : 'not_started',
                 text: reply?.text || formatBatchRefusalReason(refusedReason, agentCliName(effectiveAgentBackend())),
                 threadId: null,

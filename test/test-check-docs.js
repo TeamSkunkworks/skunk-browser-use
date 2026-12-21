@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -15,6 +17,17 @@ test('closed fences and external links are ignored', () => {
   const text = ['```bash', 'npm test', '```', '', '[spec](https://example.com/a)', '[mail](mailto:a@b.c)'].join('\n');
   assert.deepStrictEqual(fenceProblems(text, 'README.md'), []);
   assert.deepStrictEqual(links(text, () => false), []);
+});
+
+test('the docs CLI reports invalid Markdown when launched through a linked directory', (t) => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'check-docs-main-'));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const linked = path.join(cwd, 'linked-scripts');
+  fs.symlinkSync(path.join(ROOT, 'scripts'), linked, process.platform === 'win32' ? 'junction' : 'dir');
+  fs.writeFileSync(path.join(cwd, 'README.md'), '```js\n');
+  const result = spawnSync(process.execPath, [path.join(linked, 'check-docs.js')], { cwd, encoding: 'utf8' });
+  assert.equal(result.status, 1, result.error?.message || result.stderr);
+  assert.match(result.stderr, /README\.md:1: unclosed code fence/);
 });
 
 test('unclosed fence is reported at the opening line', () => {

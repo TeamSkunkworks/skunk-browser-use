@@ -1,14 +1,12 @@
 import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { createBoundedLineReader, createReasoningBuffer, STREAM_LINE_LIMIT } from './cli-output-limits.js';
-import { killProcessTree, killWindowsProcessDescendants } from './agy-client.js';
+import { createBoundedLineReader, createReasoningBuffer, STDERR_LIMIT, STREAM_LINE_LIMIT } from './cli-output-limits.js';
 import { PAUSE_ABORT_REASON, runAgentProcess } from './agent-process.js';
-import { cleanupError, cliGroupCleanup } from './cli-process-group.js';
+import { cleanupError, cliGroupCleanup, stopUnmanagedCliProcessTree, waitForCliClose } from './cli-process-group.js';
 
 const STATUS_TIMEOUT_MS = 15_000;
 const CLOSE_TIMEOUT_MS = 1_500;
-const STDERR_LIMIT = 4096;
 const LOGIN_HINT = 'Sign in with `grok login` or set `XAI_API_KEY` for the bridge.';
 const SUPPORTED_VERSION = 'grok 1.0.45 (c33bff361a6f)';
 const VERSION_CACHE_LIMIT = 8;
@@ -337,19 +335,8 @@ function createTransport({ cli, cwd: sessionRoot, model, effort, closeTimeoutMs,
     try {
       if (child) {
         child.stdin?.destroy();
-        const stopped = await (cliGroupCleanup.stop(child) ?? killProcessTree(child, 'SIGKILL'));
-        if (stopped === false) throw cleanupError();
-        if (process.platform === 'win32' && child.pid && !await killWindowsProcessDescendants(child.pid, spawnedAt)) {
-          throw cleanupError();
-        }
-        let timer;
-        const closed = await Promise.race([
-          exited.then(() => true),
-          new Promise((resolve) => {
-            timer = setTimeout(() => resolve(false), closeWaitMs);
-          }),
-        ]).finally(() => clearTimeout(timer));
-        if (!closed) throw cleanupError();
+        await (cliGroupCleanup.stop(child) ?? stopUnmanagedCliProcessTree(child, spawnedAt, { signal: 'SIGKILL' }));
+        await waitForCliClose(exited, closeWaitMs);
       }
     } catch (error) {
       processError = error;

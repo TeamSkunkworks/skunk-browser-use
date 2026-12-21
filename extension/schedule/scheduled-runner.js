@@ -61,11 +61,11 @@ export function saveScheduledRunResult({
   }
 }
 
-export function isNotificationWatch(item) {
+function isNotificationWatch(item) {
   return item?.schedule?.type === 'watch' && item?.schedule?.mode === 'notify';
 }
 
-export function notificationWatchKey(item) {
+function notificationWatchKey(item) {
   return `${item.id}\u0000${item.occurrenceTimestamp}`;
 }
 

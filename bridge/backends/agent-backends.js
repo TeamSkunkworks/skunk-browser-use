@@ -1,6 +1,7 @@
 import os from 'node:os';
 import { closeAgyStatusChecks, getAgyStatus, invalidateAgyStatusCache, STATUS_CACHE_TTL_MS, STATUS_STALE_MAX_MS } from './agy-client.js';
-import { AgentSession, AgySession, AgySessionError } from './agy-session.js';
+import { AgentSession, AgySession } from './agy-session.js';
+import { AgentSessionError } from './agent-session-error.js';
 import { createAgentProcessScope, findAgentCli, PAUSE_ABORT_REASON } from './agent-process.js';
 import { cleanupError } from './cli-process-group.js';
 import { claudeBackend } from './claude-backend.js';
@@ -187,7 +188,7 @@ export class CliSession extends AgentSession {
     let requestedAt;
     const onActivity = () => {
       clearTimeout(timer);
-      timer = setTimeout(() => controller.abort(new AgySessionError(`${this.backend} session timed out`, 'AGY_SESSION_TIMEOUT')), this.silenceLimitMs);
+      timer = setTimeout(() => controller.abort(new AgentSessionError(`${this.backend} session timed out`, 'AGENT_SESSION_TIMEOUT')), this.silenceLimitMs);
     };
     onActivity();
     try {
@@ -237,11 +238,11 @@ export class CliSession extends AgentSession {
       let error;
       if (signal?.aborted) error = this.userAbortError(signal);
       else if (controller.signal.aborted) error = controller.signal.reason;
-      else if (err.code === 'sessionEnded') error = new AgySessionError(err.message);
-      else if (err.code === 'notLoggedIn') error = new AgySessionError(err.message, 'AGENT_NOT_LOGGED_IN');
-      else if (err.code === 'timeout') error = new AgySessionError(err.message, 'AGY_SESSION_TIMEOUT');
-      else if (waitingForExit) error = new AgySessionError(err.message, 'AGENT_PREVIOUS_PROCESS_PENDING');
-      else error = new AgySessionError(err.message, 'AGENT_REQUEST_FAILED');
+      else if (err.code === 'sessionEnded') error = new AgentSessionError(err.message);
+      else if (err.code === 'notLoggedIn') error = new AgentSessionError(err.message, 'AGENT_NOT_LOGGED_IN');
+      else if (err.code === 'timeout') error = new AgentSessionError(err.message, 'AGENT_SESSION_TIMEOUT');
+      else if (waitingForExit) error = new AgentSessionError(err.message, 'AGENT_PREVIOUS_PROCESS_PENDING');
+      else error = new AgentSessionError(err.message, 'AGENT_REQUEST_FAILED');
       error.usage = err.usage;
       throw error;
     } finally {
@@ -256,7 +257,7 @@ export class CliSession extends AgentSession {
   }
 
   async close() {
-    const reason = new AgySessionError(`${this.backend} session ended`);
+    const reason = new AgentSessionError(`${this.backend} session ended`);
     this.turnController?.abort(reason);
     const transport = this.transport;
     this.dead = true;

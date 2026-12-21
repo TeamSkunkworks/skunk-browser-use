@@ -183,17 +183,34 @@ function finishHeaderLine(scan) {
   return { blank: !text, text, truncated };
 }
 
+function* headerLines(buffer, limit = buffer.length) {
+  let start = 0;
+  while (start < limit) {
+    const nl = buffer.indexOf(0x0a, start);
+    const end = nl === -1 || nl >= limit ? limit : nl;
+    yield { start, end, complete: end !== limit, bytes: buffer.subarray(start, end) };
+    start = end + 1;
+  }
+}
+
+function scanHeaderFields(buffer, limit, includeLastLine) {
+  let declared = null;
+  for (const { start, complete, bytes } of headerLines(buffer, limit)) {
+    if (!complete && !includeLastLine) break;
+    const line = bytes.toString('utf8').trim();
+    if (!line) continue;
+    if (!isHeaderLine(line)) return { declared, badStart: start };
+    if (!declared) declared = parseDeclaredLength(line);
+  }
+  return { declared, badStart: -1 };
+}
+
 function headerScanFromBuffer(buffer) {
   const scan = createHeaderScan();
-  let start = 0;
-  while (start < buffer.length) {
-    const nl = buffer.indexOf(0x0a, start);
-    if (nl === -1) break;
-    addHeaderLineFragment(scan, buffer.subarray(start, nl));
-    finishHeaderLine(scan);
-    start = nl + 1;
+  for (const { complete, bytes } of headerLines(buffer)) {
+    addHeaderLineFragment(scan, bytes);
+    if (complete) finishHeaderLine(scan);
   }
-  if (start < buffer.length) addHeaderLineFragment(scan, buffer.subarray(start));
   return scan;
 }
 
@@ -240,19 +257,8 @@ export function takeStdioMessages(buffer, {
     const framed = rest.subarray(start);
     const sep = headerEnd(framed);
     if (sep) {
-      const headerLines = framed.subarray(0, sep.end).toString('utf8').split('\n')
-        .map((line) => line.replace(/\r$/, '').trim());
-      let declared = null;
-      let stray = false;
-      for (const line of headerLines) {
-        if (!line) continue;
-        if (!isHeaderLine(line)) {
-          stray = !declared;
-          break;
-        }
-        if (!declared) declared = parseDeclaredLength(line);
-      }
-      if (!stray) {
+      const { declared, badStart } = scanHeaderFields(framed, sep.end, true);
+      if (badStart === -1 || declared) {
         const bodyStart = start + sep.end + sep.sep;
         if (sep.end > headerLimit) {
           errors.push('Header too large');
@@ -314,22 +320,8 @@ export function takeStdioMessages(buffer, {
         continue;
       }
     }
-    let incompleteDeclared = null;
-    let badStart = -1;
-    let declaredAtBad = null;
-    for (let pos = 0; pos < framed.length;) {
-      const nl = framed.indexOf(0x0a, pos);
-      if (nl === -1) break;
-      const line = framed.subarray(pos, nl).toString('utf8').replace(/\r$/, '').trim();
-      if (line && !isHeaderLine(line)) {
-        badStart = pos;
-        declaredAtBad = incompleteDeclared;
-        break;
-      }
-      if (line && !incompleteDeclared) incompleteDeclared = parseDeclaredLength(line);
-      pos = nl + 1;
-    }
-    if (badStart !== -1 && !declaredAtBad) {
+    const { declared, badStart } = scanHeaderFields(framed, framed.length, false);
+    if (badStart !== -1 && !declared) {
       if (badStart > 0) {
         if (badStart > headerLimit) errors.push('Header too large');
         rest = rest.subarray(start + badStart);
@@ -422,7 +414,7 @@ export function postRpc(token, message, onNotification = () => {}, {
           let bufferedBytes = 0;
           let response = null;
           let malformed = false;
-          const token = message.params?._meta?.progressToken;
+          const progressToken = message.params?._meta?.progressToken;
           const consume = (event) => {
             const data = event.split(/\r?\n/).filter((line) => line.startsWith('data:'))
               .map((line) => line.slice(5).replace(/^ /, '')).join('\n');
@@ -432,8 +424,8 @@ export function postRpc(token, message, onNotification = () => {}, {
               if (!isRpcMessageObject(value) || value.jsonrpc !== '2.0') { malformed = true; return; }
               if (Object.hasOwn(value, 'id')) {
                 if (respond && value.id === message.id) response = value;
-              } else if (respond && token !== undefined && value.method === 'notifications/progress'
-                && value.params?.progressToken === token) onNotification(value);
+              } else if (respond && progressToken !== undefined && value.method === 'notifications/progress'
+                && value.params?.progressToken === progressToken) onNotification(value);
             } catch { malformed = true; }
           };
           res.on('data', (chunk) => {
@@ -566,10 +558,10 @@ export async function runMcpStdio({
     const task = Promise.resolve().then(async () => {
       if (active?.signal.aborted) return;
       const response = await post(message, (notification) => {
-        const token = message.params?._meta?.progressToken;
-        if (active && token !== undefined && !active.signal.aborted
+        const progressToken = message.params?._meta?.progressToken;
+        if (active && progressToken !== undefined && !active.signal.aborted
           && notification?.jsonrpc === '2.0' && notification.method === 'notifications/progress'
-          && notification.params?.progressToken === token) emit(notification);
+          && notification.params?.progressToken === progressToken) emit(notification);
       }, {
         protocolVersion: message.method === 'initialize' ? undefined : protocolVersion,
         signal: active?.signal,
@@ -601,18 +593,12 @@ export async function runMcpStdio({
     while (slice.length > 0) {
       if (skipHeader) {
         if (!headerScan) headerScan = createHeaderScan();
-        let pos = 0;
         let ended = false;
-        while (pos < slice.length) {
-          const nl = slice.indexOf(0x0a, pos);
-          if (nl === -1) {
-            addHeaderLineFragment(headerScan, slice.subarray(pos));
-            slice = Buffer.alloc(0);
-            break;
-          }
-          addHeaderLineFragment(headerScan, slice.subarray(pos, nl));
+        for (const { end, complete, bytes } of headerLines(slice)) {
+          addHeaderLineFragment(headerScan, bytes);
+          if (!complete) break;
           const finished = finishHeaderLine(headerScan);
-          pos = nl + 1;
+          const pos = end + 1;
           if (finished.blank) {
             slice = slice.subarray(pos);
             if (headerScan.declaredSeen && headerScan.declaredTrusted) skipBytes = headerScan.declaredLength;

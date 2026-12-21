@@ -22,7 +22,7 @@ import {
   normalizeSiteNotes,
 } from './site-notes.js';
 
-export function renderImportedSettings(container, settings) {
+function renderImportedSettings(container, settings) {
   const rows = document.createDocumentFragment();
   const entries = Object.entries(settings).filter(([key]) => key !== 'siteNotes');
   if (!entries.length) {
@@ -45,7 +45,7 @@ export function renderImportedSettings(container, settings) {
   container.replaceChildren(rows);
 }
 
-export function appendReviewText(parent, text) {
+function appendReviewText(parent, text) {
   const value = String(text ?? '');
   if (value.length > 200) {
     const disclosure = document.createElement('details');
@@ -62,7 +62,7 @@ export function appendReviewText(parent, text) {
   parent.append(line);
 }
 
-export function appendReviewDisclosure(parent, label, value) {
+function appendReviewDisclosure(parent, label, value) {
   if (!value) return;
   const disclosure = document.createElement('details');
   const summary = document.createElement('summary');
@@ -73,7 +73,7 @@ export function appendReviewDisclosure(parent, label, value) {
   parent.append(disclosure);
 }
 
-export function renderShortcutReviewDetails(parent, item, index, scheduleStates, describeSchedule) {
+function renderShortcutReviewDetails(parent, item, index, scheduleStates, describeSchedule) {
   appendReviewText(parent, item.prompt);
   const scheduleDescription = document.createElement('bdi');
   scheduleDescription.textContent = describeSchedule(item.schedule);
@@ -109,7 +109,7 @@ export function renderShortcutReviewDetails(parent, item, index, scheduleStates,
   }
 }
 
-export function renderImportChoices(group, items, idPrefix, labelForItem, renderDetails, selectedIndexes) {
+function renderImportChoices(group, items, idPrefix, labelForItem, renderDetails, selectedIndexes) {
   const rows = document.createDocumentFragment();
   const choices = items.map((item, index) => {
     const row = document.createElement('div');
@@ -395,8 +395,5 @@ export function createSettingsTransferUi({
     }
   }
 
-  return {
-    reviewSettingsImport,
-    handleImportSettingsFile,
-  };
+  return { handleImportSettingsFile };
 }

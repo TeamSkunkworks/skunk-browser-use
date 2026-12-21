@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMainModule } from '../bridge/core/main-module.js';
 
 const FENCE = /^( {0,3})(`{3,}|~{3,})(.*)$/;
 const LINK = /!?\[[^\]]*\]\(([^)]+)\)/g;
@@ -184,12 +184,7 @@ export function checkRepo(root) {
   return problems;
 }
 
-function isMain() {
-  const entry = process.argv[1];
-  return Boolean(entry) && path.resolve(entry) === path.resolve(fileURLToPath(import.meta.url));
-}
-
-if (isMain()) {
+if (isMainModule(import.meta.url)) {
   const problems = checkRepo(process.cwd());
   for (const problem of problems) console.error(problem);
   if (problems.length > 0) process.exitCode = 1;

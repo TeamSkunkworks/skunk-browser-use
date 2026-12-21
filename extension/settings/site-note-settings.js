@@ -8,17 +8,19 @@ import {
   normalizeSiteNotes,
   withSiteNotesLock,
 } from './site-notes.js';
+import { appendSettingsListRow, createSettingsListStorage, settingsListError } from './settings-list.js';
 
-export function createSiteNoteSettings({ elements, onChange = () => {} }) {
+export function createSiteNoteSettings({ elements, onChange }) {
   const { list, hostInput, noteInput, count, error, saveButton, cancelButton } = elements;
   let entries = [];
   let editingHost = null;
-
-  function setError(message) {
-    if (!error) return;
-    error.textContent = message;
-    error.classList.toggle('hidden', !message);
-  }
+  const setError = settingsListError(error);
+  const storage = createSettingsListStorage({
+    key: SITE_NOTES_KEY,
+    withLock: withSiteNotesLock,
+    normalize: normalizeSiteNotes,
+    apply: applyEntries,
+  });
 
   function renderCount() {
     if (!count) return;
@@ -28,7 +30,7 @@ export function createSiteNoteSettings({ elements, onChange = () => {} }) {
 
   function applyEntries(next) {
     entries = next;
-    onChange(entries);
+    onChange?.(entries);
     renderList();
   }
 
@@ -53,20 +55,6 @@ export function createSiteNoteSettings({ elements, onChange = () => {} }) {
     hostInput?.focus();
   }
 
-  async function commit(update) {
-    const task = async () => {
-      const stored = await chrome.storage.local.get(SITE_NOTES_KEY);
-      const current = normalizeSiteNotes(stored[SITE_NOTES_KEY] ?? []);
-      const next = update(current);
-      if (!next) return false;
-      const normalized = normalizeSiteNotes(next);
-      await chrome.storage.local.set({ [SITE_NOTES_KEY]: normalized });
-      applyEntries(normalized);
-      return true;
-    };
-    return withSiteNotesLock(task);
-  }
-
   async function handleSave() {
     setError('');
     const host = normalizeSiteHost(hostInput?.value);
@@ -81,7 +69,7 @@ export function createSiteNoteSettings({ elements, onChange = () => {} }) {
     }
     const savedEditingHost = editingHost;
     try {
-      const saved = await commit((latest) => {
+      const saved = await storage.commit((latest) => {
         if (latest.some((entry) => entry.host === host && entry.host !== savedEditingHost)) {
           setError(t('siteNote.duplicateHost'));
           return null;
@@ -103,7 +91,7 @@ export function createSiteNoteSettings({ elements, onChange = () => {} }) {
   async function handleDelete(host) {
     setError('');
     try {
-      await commit((latest) => latest.filter((entry) => entry.host !== host));
+      await storage.commit((latest) => latest.filter((entry) => entry.host !== host));
       if (editingHost === host) resetForm();
     } catch {
       setError(t('siteNote.deleteFailed'));
@@ -114,57 +102,20 @@ export function createSiteNoteSettings({ elements, onChange = () => {} }) {
     if (!list) return;
     list.textContent = '';
     for (const entry of entries) {
-      const row = document.createElement('li');
-      row.className = 'shortcut';
-
-      const main = document.createElement('div');
-      main.className = 'shortcut-main';
-      const head = document.createElement('div');
-      head.className = 'shortcut-head';
-      const hostEl = document.createElement('span');
-      hostEl.className = 'shortcut-cmd';
-      hostEl.textContent = entry.host;
-      const previewEl = document.createElement('span');
-      previewEl.className = 'shortcut-title';
-      previewEl.textContent = entry.note;
-      head.append(hostEl, previewEl);
-      main.appendChild(head);
-
-      const editButton = document.createElement('button');
-      editButton.type = 'button';
-      editButton.className = 'btn btn-secondary btn-sm';
-      editButton.textContent = t('siteNote.edit');
-      editButton.setAttribute('aria-label', t('siteNote.editLabel', { host: entry.host }));
-      editButton.onclick = () => startEdit(entry);
-
-      const deleteButton = document.createElement('button');
-      deleteButton.type = 'button';
-      deleteButton.className = 'btn btn-secondary btn-sm';
-      deleteButton.textContent = t('siteNote.delete');
-      deleteButton.setAttribute('aria-label', t('siteNote.deleteLabel', { host: entry.host }));
-      deleteButton.onclick = () => handleDelete(entry.host);
-
-      row.append(main, editButton, deleteButton);
-      list.appendChild(row);
+      appendSettingsListRow(list, {
+        title: entry.host,
+        detail: entry.note,
+        labelPrefix: 'siteNote',
+        labels: { host: entry.host },
+        onEdit: () => startEdit(entry),
+        onDelete: () => handleDelete(entry.host),
+      });
     }
-  }
-
-  async function load() {
-    const stored = await chrome.storage.local.get(SITE_NOTES_KEY);
-    entries = normalizeSiteNotes(stored[SITE_NOTES_KEY] ?? []);
-    onChange(entries);
-    renderList();
   }
 
   noteInput?.addEventListener('input', renderCount);
   if (saveButton) saveButton.onclick = handleSave;
   if (cancelButton) cancelButton.onclick = resetForm;
-  chrome.storage?.onChanged?.addListener((changes, area) => {
-    if (area !== 'local' || !(SITE_NOTES_KEY in changes)) return;
-    entries = normalizeSiteNotes(changes[SITE_NOTES_KEY].newValue ?? []);
-    onChange(entries);
-    renderList();
-  });
   resetForm();
 
   function refresh() {
@@ -173,5 +124,5 @@ export function createSiteNoteSettings({ elements, onChange = () => {} }) {
     renderList();
   }
 
-  return { load, refresh };
+  return { load: storage.load, refresh };
 }

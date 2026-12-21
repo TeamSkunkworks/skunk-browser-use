@@ -1,17 +1,6 @@
 import { capTextWithin, snapCut } from '../page-tools.js';
+import { ariaModalNode, deepElementFromPoint, domRoots, hasAriaModal, inertNode, nativeModalNode } from './dom-traversal.js';
 import { childNodesOf, closedDetailsSummary, hasInheritedSensitiveAncestor, hiddenStyle, insideClosedDetails, isActionControl, isEditableElement, isSensitiveValueControl, maskSensitivePlainText, parentNodeOf, redactSensitiveBodyText, skippedTag, visibleChildNodesOf } from './snapshot-masking.js';
-
-function inertNode(node) {
-  return Boolean(node?.inert) || Boolean(node?.hasAttribute?.('inert'));
-}
-
-function nativeModalNode(node) {
-  try {
-    return Boolean(node?.matches?.('dialog:modal'));
-  } catch {
-    return false;
-  }
-}
 
 export function zeroAreaClip(style) {
   const path = /^inset\(([^)]*)\)$/.exec(String(style?.clipPath || '').trim().replace(/\s*round\b.*$/, ''));
@@ -74,11 +63,7 @@ function reachableNode(doc, node, styleOf = styleFor(doc)) {
 }
 
 function modalDialogNode(node) {
-  if (!node || node.nodeType !== 1 || inertNode(node)) return false;
-  if (nativeModalNode(node)) return renderedNode(node);
-  if (!node.matches?.('[aria-modal="true"]')) return false;
-  if (node.tagName !== 'DIALOG' && !['dialog', 'alertdialog'].includes(node.getAttribute?.('role'))) return false;
-  return renderedNode(node);
+  return !inertNode(node) && (nativeModalNode(node) || ariaModalNode(node)) && renderedNode(node);
 }
 
 function backdropModalNode(doc, node, styleOf = styleFor(doc)) {
@@ -119,12 +104,7 @@ function selectActiveModalNodes(doc, modals, styleOf = styleFor(doc)) {
     }
     const nativeSet = new Set(nativeModals);
     const modalAt = (x, y) => {
-      let hit = doc.elementFromPoint(x, y);
-      let inner = hit?.shadowRoot?.elementFromPoint?.(x, y);
-      while (inner && inner !== hit) {
-        hit = inner;
-        inner = hit.shadowRoot?.elementFromPoint?.(x, y);
-      }
+      const hit = deepElementFromPoint(doc, x, y);
       for (let cur = hit; cur; cur = parentNodeOf(cur)) {
         if (nativeSet.has(cur)) return cur;
       }
@@ -197,19 +177,17 @@ function selectActiveModalNodes(doc, modals, styleOf = styleFor(doc)) {
 
 function activeModalsIn(doc, styleOf = styleFor(doc)) {
   const modals = [];
-  function collect(root) {
-    for (const node of root.querySelectorAll('dialog, [aria-modal="true"]')) {
-      if (modalDialogNode(node) && reachableNode(doc, node, styleOf)) modals.push(node);
+  try {
+    for (const root of domRoots(doc)) {
+      for (const node of root.querySelectorAll('dialog, [aria-modal="true"]')) {
+        if (modalDialogNode(node) && reachableNode(doc, node, styleOf)) modals.push(node);
+      }
     }
-    for (const node of root.querySelectorAll('*')) {
-      if (node.shadowRoot) collect(node.shadowRoot);
-    }
-  }
-  try { collect(doc); } catch {}
+  } catch {}
   return selectActiveModalNodes(doc, modals, styleOf);
 }
 
-const modalOnlyHelpers = [inertNode, nativeModalNode, styleFor, insideNode, renderedNode, hiddenTextStyle, reachableNode, modalDialogNode, backdropModalNode, selectActiveModalNodes, activeModalsIn];
+const modalOnlyHelpers = [ariaModalNode, deepElementFromPoint, domRoots, hasAriaModal, inertNode, nativeModalNode, styleFor, insideNode, renderedNode, hiddenTextStyle, reachableNode, modalDialogNode, backdropModalNode, selectActiveModalNodes, activeModalsIn];
 const pageModalHelpers = [hiddenStyle, parentNodeOf, childNodesOf, closedDetailsSummary, insideClosedDetails, ...modalOnlyHelpers];
 
 export function pageModalHelpersSource({ includeTraversalHelpers = true } = {}) {

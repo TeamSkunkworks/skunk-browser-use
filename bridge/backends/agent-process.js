@@ -1,13 +1,11 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { killProcessTree, killWindowsProcessDescendants } from './agy-client.js';
-import { cleanupError, cliGroupCleanup, spawnCliProcess } from './cli-process-group.js';
-import { createBoundedLineReader, STREAM_LINE_LIMIT } from './cli-output-limits.js';
+import { cleanupError, cliGroupCleanup, reapCliProcessTree, spawnCliProcess, stopUnmanagedCliProcessTree } from './cli-process-group.js';
+import { createBoundedLineReader, STDERR_LIMIT, STREAM_LINE_LIMIT } from './cli-output-limits.js';
 
 const WINDOWS = process.platform === 'win32';
 const OUTPUT_LIMIT = 1024 * 1024;
-const STDERR_LIMIT = 4096;
 
 export const PAUSE_ABORT_REASON = new Error('Browser query paused');
 const EXIT_TIMEOUT_MS = 5_000;
@@ -160,11 +158,7 @@ export function runAgentProcess(cli, args, { cwd, backend, signal, input, onLine
     }
     function reapGroup() {
       if (terminating) return;
-      const cleanup = cliGroupCleanup.stop(proc) ?? (WINDOWS && proc.pid
-        ? killWindowsProcessDescendants(proc.pid, spawnedAt).then((stopped) => {
-          if (!stopped) throw cleanupError();
-        })
-        : undefined);
+      const cleanup = reapCliProcessTree(proc, spawnedAt);
       if (!cleanup) return;
       terminating = true;
       termination = cleanup;
@@ -174,14 +168,7 @@ export function runAgentProcess(cli, args, { cwd, backend, signal, input, onLine
       if (terminating) return;
       terminating = true;
       groupExit = cliGroupCleanup.stop(proc);
-      const fallback = async () => {
-        const stopped = await killProcessTree(proc);
-        if (stopped === false) throw cleanupError();
-        if (WINDOWS && proc.pid && !await killWindowsProcessDescendants(proc.pid, spawnedAt)) {
-          throw cleanupError();
-        }
-      };
-      termination = (groupExit ?? fallback()).finally(closePipes);
+      termination = (groupExit ?? stopUnmanagedCliProcessTree(proc, spawnedAt)).finally(closePipes);
       termination.catch((error) => {
         rejectExit?.(error);
         if (pausing) finish(error);

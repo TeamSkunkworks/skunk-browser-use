@@ -1,4 +1,5 @@
 import { t } from '../shared/i18n.js';
+import { STEP_STATUS_KEYS } from './step-presentation.js';
 import { OUTCOME_LABELS, outcomeLabel } from './run-history.js';
 import { normalizeLimitOutcome } from '../shared/limit-outcomes.js';
 
@@ -14,31 +15,6 @@ const STEP_BADGE_KEYS = {
   done: 'step.done',
   blocked: 'history.markdown.stepBlocked',
   auto: 'history.markdown.stepAutomatic',
-};
-
-const STEP_STATUS_KEYS = {
-  success: 'step.done',
-  failed: 'step.status.failed',
-  interrupted: 'step.status.stopped',
-  skipped: 'diag.state.skip',
-  '완료': 'step.done',
-  '안내 추가': 'action.user_note',
-  '토큰 초과': 'step.status.tokens',
-  '스텝 초과': 'step.status.steps',
-  '시간 초과': 'step.status.time',
-  '읽기 한도': 'step.status.read',
-  '진전 없음': 'step.status.stall',
-  '실패': 'step.status.failed',
-  '실패로 종료': 'step.status.aborted',
-  '재시도': 'step.retry',
-  '확인 필요': 'step.status.confirm',
-  '중지됨': 'step.status.stopped',
-  '건너뜀': 'diag.state.skip',
-  '차단됨': 'history.markdown.stepBlocked',
-  '배치 조기 중단': 'history.markdown.stepBatchStopped',
-  '자동 실행 성공': 'history.markdown.stepAutoSucceeded',
-  '다운로드 요청 · 완료 미확인': 'step.status.downloadUnconfirmed',
-  '목적지 미확인': 'history.markdown.stepDestinationUnverified',
 };
 
 const translateStepValue = (keys, value) => Object.hasOwn(keys, value) ? t(keys[value]) : value;

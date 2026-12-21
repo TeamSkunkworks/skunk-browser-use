@@ -59,7 +59,7 @@ import {
 } from '../extension/mcp/mcp-panel.js';
 import { describeRunResult } from '../extension/agent/loop/agent-loop.js';
 import { RunHistoryStore } from '../extension/history/run-history.js';
-import { applyBridgeMetrics, createStepMetric, summarizeRunMetrics } from '../extension/agent/run-metrics.js';
+import { accumulateBridgeMetrics, createStepMetric, summarizeRunMetrics } from '../extension/agent/run-metrics.js';
 import { USER_IMAGE_MAX_BYTES, USER_IMAGE_MAX_COUNT } from '../extension/settings/user-images.js';
 import { createSecretVault } from '../extension/settings/secret-values.js';
 import { createSidepanelMcp, getFocusedMcpTabId } from '../extension/mcp/sidepanel-mcp.js';
@@ -1463,7 +1463,7 @@ test('panel run results carry a machine-readable outcome through the actual conv
 test('panel run results distinguish unreported, partial, explicit zero and complete token usage', () => {
   const stepWith = (stepNumber, usage) => {
     const step = createStepMetric(stepNumber);
-    if (usage) applyBridgeMetrics(step, { usage });
+    if (usage) accumulateBridgeMetrics(step, { usage });
     return step;
   };
   const formatWithSteps = (steps) => formatRunResult(describeRunResult({

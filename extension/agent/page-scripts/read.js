@@ -1,6 +1,7 @@
 import { composePageTextSource, controlDisabled, INTERACTIVE_QUERY, labelHelpersSource, pageModalHelpersSource } from '../snapshot/dom-snapshot.js';
+import { domRoots } from '../snapshot/dom-traversal.js';
 import { maskingHelpersSource } from '../snapshot/snapshot-masking.js';
-import { createInteractionScope } from '../snapshot/interaction-scope.js';
+import { interactionScopeSource } from '../snapshot/interaction-scope.js';
 import { ignoreErrorSource } from '../../shared/ignore-error.js';
 import { clampInt, clipText, textHelpersSource } from '../page-tools.js';
 import { elementShownSource, findRefSource, refOfSource, sanitizeRef } from './shared.js';
@@ -65,15 +66,13 @@ export function buildFindScript(query, storedSecretValues = []) {
         if (at >= 0) { const from = Math.max(0, at - 20); const low = text.charCodeAt(from); const start = from > 0 && low >= 0xDC00 && low <= 0xDFFF ? from - 1 : from; texts.push({ holder, slot: node.assignedSlot || null, text: text.slice(start) }); }
       }
     }
+    ${domRoots}
     function walk(root, acc, texts) {
-      if (!root || typeof root.querySelectorAll !== 'function') return;
-      let nodes = [];
-      nodes = ignoreError(() => Array.from(root.querySelectorAll('a,area,button,input,textarea,select,summary,h1,h2,h3,h4,p,li,label,[role],[data-agy-ref]')), []);
-      for (const el of nodes) acc.push(el);
-      collectTextHolders(root, texts);
-      let hosts = [];
-      hosts = ignoreError(() => Array.from(root.querySelectorAll('*')), []);
-      for (const host of hosts) if (host.shadowRoot) walk(host.shadowRoot, acc, texts);
+      for (const scope of domRoots(root)) {
+        const nodes = ignoreError(() => scope.querySelectorAll('a,area,button,input,textarea,select,summary,h1,h2,h3,h4,p,li,label,[role],[data-agy-ref]'), []);
+        for (const el of nodes) acc.push(el);
+        collectTextHolders(scope, texts);
+      }
     }
     function clean(value) {
       return String(value || '').replace(/\\s+/g, ' ').trim();
@@ -140,7 +139,7 @@ export function buildFindScript(query, storedSecretValues = []) {
     function blobOf(el) {
       return fieldsOf(el, { includeValue: false }).join(' ').replace(/\\s+/g, ' ').toLowerCase();
     }
-    const blockedBy = (${createInteractionScope.toString()})();
+    const blockedBy = (${interactionScopeSource()})();
     function unblockedVisibleLabelOf(el) {
       const labels = visibleLabelsOf(el);
       return labels.find((label) => blockedBy(label) === '') || labels[0] || null;
@@ -444,7 +443,7 @@ export function buildExtractTableScript(ref, options = {}) {
   const rowCap = clampInt(options.maxRows, 1, 1000, 1000);
   const pageBudget = clampInt(options.maxLength, 200, 20000, 8000);
   const locateRef = ref
-    ? `${findRefSource(cleanRef)}
+    ? `${findRefSource(cleanRef, { includeDomRoots: false })}
       const hit = findRef();
       if (!hit) return { ok: false, reason: 'not_found' };
       const el = hit.closest ? hit.closest(TABLE_SELECTOR) : null;
@@ -723,17 +722,6 @@ export function buildExtractTableScript(ref, options = {}) {
     const readRenderedStyleKey = () => {
       try { return renderedStyleKeyOf(); } catch (e) { return null; }
     };
-    const shadowRootsInside = (node, out = [], seen = new Set()) => {
-      if (!node || seen.has(node) || typeof node.querySelectorAll !== 'function') return out;
-      seen.add(node);
-      for (const host of node.querySelectorAll('*')) {
-        if (host.shadowRoot) {
-          out.push(host.shadowRoot);
-          shadowRootsInside(host.shadowRoot, out, seen);
-        }
-      }
-      return out;
-    };
     const rememberTableCache = (data) => {
       if (!cacheStore || !cacheHeaderSnaps || !cacheBodySnaps) return;
       if (data.renderedStyleKey == null || cachePlacements > TABLE_CACHE_MAX_PLACEMENTS) {
@@ -752,7 +740,9 @@ export function buildExtractTableScript(ref, options = {}) {
         observer.observe(tableDoc.documentElement, observeOptions);
         const rootNode = typeof el.getRootNode === 'function' ? el.getRootNode() : null;
         if (rootNode && rootNode !== tableDoc) observer.observe(rootNode, observeOptions);
-        for (const shadowRoot of shadowRootsInside(el)) observer.observe(shadowRoot, observeOptions);
+        for (const root of domRoots(el)) {
+          if (root !== el) observer.observe(root, observeOptions);
+        }
         cacheStore.byTable.set(el, entry);
         armCacheExpiry(entry);
       } catch (e) {
@@ -1005,6 +995,7 @@ export function buildFindSearchScript() {
     ${ignoreErrorSource()}
     ${labelHelpersSource()}
     ${controlDisabled.toString()}
+    ${domRoots}
     function clean(value) {
       return String(value || '').replace(/\\s+/g, ' ').trim();
     }
@@ -1012,7 +1003,7 @@ export function buildFindSearchScript() {
     ${refOfSource()}
     function searchCandidateShown(el) {
       if (!shown(el)) return false;
-      for (let node = el; node; node = node.assignedSlot || node.parentElement || node.getRootNode?.()?.host) {
+      for (let node = el; node; node = parentNodeOf(node)) {
         if (computedStyleOf(node)?.opacity === '0') return false;
       }
       return true;
@@ -1129,20 +1120,10 @@ export function buildFindSearchScript() {
     let template = '';
     let templateFrom = '';
     const SEARCH_SELECTOR = 'input, textarea, button, a[href], [role="searchbox"], [role="button"]';
-    function collectNodes(root, out) {
-      try {
-        out.push(...Array.from(root.querySelectorAll(SEARCH_SELECTOR)));
-      } catch (e) {}
-      let hosts = [];
-      try {
-        hosts = Array.from(root.querySelectorAll('*'));
-      } catch (e) {}
-      for (const host of hosts) {
-        if (host.shadowRoot) collectNodes(host.shadowRoot, out);
-      }
-      return out;
+    const nodes = [];
+    for (const root of domRoots(document)) {
+      for (const node of ignoreError(() => root.querySelectorAll(SEARCH_SELECTOR), [])) nodes.push(node);
     }
-    const nodes = collectNodes(document, []);
     for (const el of nodes) {
       const tag = String(el.tagName || '').toUpperCase();
       if (fields.length < 5 && searchCandidateShown(el) && isField(el)) {

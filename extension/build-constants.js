@@ -1,4 +1,4 @@
-export const MESSAGE_CONTRACT_ID = 'bridge-messages-1';
+export const MESSAGE_CONTRACT_ID = 'bridge-messages-2';
 
 export const EXTENSION_SOURCES = Object.freeze([
   '_locales/en/messages.json',
@@ -33,6 +33,7 @@ export const EXTENSION_SOURCES = Object.freeze([
   'agent/risky-actions.js',
   'agent/run-metrics.js',
   'agent/snapshot/dom-snapshot.js',
+  'agent/snapshot/dom-traversal.js',
   'agent/snapshot/interaction-scope.js',
   'agent/snapshot/page-fingerprint.js',
   'agent/snapshot/snapshot-frames.js',
@@ -50,7 +51,9 @@ export const EXTENSION_SOURCES = Object.freeze([
   'history/history-summary.js',
   'history/history-view.js',
   'history/metrics-table.js',
+  'history/replay-download.js',
   'history/run-history.js',
+  'history/step-presentation.js',
   'locales/modules.js',
   'locales/panel.js',
   'manifest.json',
@@ -71,6 +74,7 @@ export const EXTENSION_SOURCES = Object.freeze([
   'settings/risky-host-settings.js',
   'settings/secret-settings.js',
   'settings/secret-values.js',
+  'settings/settings-list.js',
   'settings/settings-transfer-format.js',
   'settings/settings-transfer-ui.js',
   'settings/settings-transfer.js',
@@ -114,6 +118,7 @@ export const BRIDGE_SHARED_SOURCES = Object.freeze([
   'agent/media/screen-capture.js',
   'agent/page-tools.js',
   'agent/snapshot/dom-snapshot.js',
+  'agent/snapshot/dom-traversal.js',
   'agent/snapshot/interaction-scope.js',
   'agent/snapshot/snapshot-frames.js',
   'agent/snapshot/snapshot-masking.js',

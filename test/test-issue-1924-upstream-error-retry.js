@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { AgySession, AgySessionError } from '../bridge/backends/agy-session.js';
+import { AgentSessionError } from '../bridge/backends/agent-session-error.js';
+import { AgySession } from '../bridge/backends/agy-session.js';
 import { classifySupportError, flushDevLog, resetDevLog, supportErrorType } from '../bridge/core/dev-log.js';
 
 const BASE_PARAMS = {
@@ -59,7 +60,7 @@ async function withDevLog(fn) {
   }
 }
 
-test('failed to start conversation throws AgySessionError immediately without stdin.retry', async () => {
+test('failed to start conversation ends the session immediately without stdin.retry', async () => {
   const { session, sent } = createFakeSession([
     {
       result: {
@@ -70,7 +71,7 @@ test('failed to start conversation throws AgySessionError immediately without st
   ]);
   await assert.rejects(
     session.ask(BASE_PARAMS),
-    (err) => err instanceof AgySessionError && err.code === 'AGY_SESSION_ENDED' && /failed to start conversation/i.test(err.message),
+    (err) => err instanceof AgentSessionError && err.code === 'AGENT_SESSION_ENDED' && /failed to start conversation/i.test(err.message),
   );
   assert.equal(sent.length, 1);
   assert.equal(sent[0].some((part) => part.kind === 'retry'), false);
@@ -127,7 +128,7 @@ test('Agy model timing stays nonnegative for successful and failed turns if the 
   };
 
   assert.equal((await session.ask(BASE_PARAMS)).timings.modelMs, 0);
-  await assert.rejects(session.ask(BASE_PARAMS), { code: 'AGY_SESSION_ENDED', modelMs: 0 });
+  await assert.rejects(session.ask(BASE_PARAMS), { code: 'AGENT_SESSION_ENDED', modelMs: 0 });
 });
 
 test('upstream 503 retry disables resultSchema reuse and compactText on resent observation', async () => {

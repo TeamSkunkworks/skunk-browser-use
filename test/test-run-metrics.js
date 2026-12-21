@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { accumulateBridgeMetrics, applyBridgeMetrics, createStepMetric, describeTokenSuffix, formatTokenCount, metricsTableRows, summarizeRunMetrics, tokenUsageStatus } from '../extension/agent/run-metrics.js';
+import { accumulateBridgeMetrics, createStepMetric, describeTokenSuffix, formatTokenCount, metricsTableRows, summarizeRunMetrics, tokenUsageStatus } from '../extension/agent/run-metrics.js';
 import { buildTurnRecord, RunHistoryStore, summarizeThread } from '../extension/history/run-history.js';
 import { setLocale, t } from '../extension/shared/i18n.js';
 import { BridgeClient } from '../extension/connection/bridge-client.js';
@@ -11,9 +11,9 @@ import { formatRunResult } from '../extension/mcp/mcp-panel.js';
 test('partial usage survives retries, totals and history without manufacturing token counts', () => {
   const first = createStepMetric(1);
   const second = createStepMetric(2);
-  applyBridgeMetrics(first, { usage: { inputTokens: 32, uncachedInputTokens: 25, cacheReadTokens: 5, cacheWriteTokens: 2, totalInputTokens: 32, outputTokens: 0, totalTokens: 32 } });
+  accumulateBridgeMetrics(first, { usage: { inputTokens: 32, uncachedInputTokens: 25, cacheReadTokens: 5, cacheWriteTokens: 2, totalInputTokens: 32, outputTokens: 0, totalTokens: 32 } });
   accumulateBridgeMetrics(first, { usage: { inputTokens: 12, uncachedInputTokens: 7, cacheReadTokens: 2, cacheWriteTokens: 3, totalInputTokens: 12, totalTokens: 7 } });
-  applyBridgeMetrics(second, { usage: { thinkingTokens: null } });
+  accumulateBridgeMetrics(second, { usage: { thinkingTokens: null } });
 
   assert.deepEqual(first.usage, { inputTokens: 44, uncachedInputTokens: 32, cacheReadTokens: 7, cacheWriteTokens: 5, totalInputTokens: 44, outputTokens: 0, totalTokens: 39 });
   assert.equal(second.usage, null);
@@ -39,7 +39,7 @@ test('partial usage survives retries, totals and history without manufacturing t
 test('MCP run results expose retries and query latency even when CLI usage is unreported', () => {
   const first = createStepMetric(1);
   const second = createStepMetric(2);
-  applyBridgeMetrics(first, { retries: 2 });
+  accumulateBridgeMetrics(first, { retries: 2 });
   accumulateBridgeMetrics(first, { retries: 1 });
   accumulateBridgeMetrics(second, { retries: 2 });
   first.queryMs = 45;
@@ -59,7 +59,7 @@ test('MCP run results expose retries and query latency even when CLI usage is un
 
 test('a real zero is shown and counted, but a missing total remains unavailable', () => {
   const step = createStepMetric(1);
-  applyBridgeMetrics(step, { usage: { outputTokens: 0 } });
+  accumulateBridgeMetrics(step, { usage: { outputTokens: 0 } });
   const metrics = { steps: [step], totals: summarizeRunMetrics([step]) };
   const table = metricsTableRows(metrics);
   assert.equal(table.totalTokenBreakdown, '출력: 0');
@@ -75,7 +75,7 @@ test('a real zero is shown and counted, but a missing total remains unavailable'
 test('token usage status distinguishes unreported, partial, explicit zero and complete runs', () => {
   const stepWith = (stepNumber, usage) => {
     const step = createStepMetric(stepNumber);
-    if (usage) applyBridgeMetrics(step, { usage });
+    if (usage) accumulateBridgeMetrics(step, { usage });
     return step;
   };
   const unreportedSteps = [stepWith(1), stepWith(2)];
@@ -315,7 +315,7 @@ test('restoreStepState preserves reported usage and recordAbortedQueryMetrics av
   };
 
   const reportedStep = createStepMetric(1);
-  applyBridgeMetrics(reportedStep, { usage: { inputTokens: 100, outputTokens: 20, totalTokens: 120 } });
+  accumulateBridgeMetrics(reportedStep, { usage: { inputTokens: 100, outputTokens: 20, totalTokens: 120 } });
   loop.currentStep = 1;
   loop.stepMetrics = [reportedStep];
   loop.stepMetric = reportedStep;
@@ -349,7 +349,7 @@ test('restoreStepState preserves reported usage and recordAbortedQueryMetrics av
 test('aborted structured retry usage accumulates onto the prior response once', () => {
   const loop = new AgentLoop({ onMetrics() {} });
   const step = createStepMetric(1);
-  applyBridgeMetrics(step, {
+  accumulateBridgeMetrics(step, {
     timings: { queueMs: 4, sessionMs: 5, modelMs: 6 },
     usage: { inputTokens: 100, outputTokens: 20, totalTokens: 120 },
   });
@@ -387,7 +387,7 @@ test('aborted structured retry usage accumulates onto the prior response once', 
 test('late retry preserves timings from a response without usage', () => {
   const loop = new AgentLoop();
   const step = createStepMetric(1);
-  applyBridgeMetrics(step, { timings: { queueMs: 4, sessionMs: 5, modelMs: 6 } });
+  accumulateBridgeMetrics(step, { timings: { queueMs: 4, sessionMs: 5, modelMs: 6 } });
   loop.stepMetrics = [step];
   const retry = {
     id: 'req_retry',
@@ -746,9 +746,9 @@ test('incomplete usage without cache totals pauses as budget_unavailable while p
   assert.equal(table.foot.at(-1), '–');
 });
 
-test('applyBridgeMetrics and accumulateBridgeMetrics normalize tokens, total_tokens, and incomplete usage', () => {
+test('accumulateBridgeMetrics normalizes tokens, total_tokens, and incomplete usage', () => {
   const bareStep = createStepMetric(1);
-  applyBridgeMetrics(bareStep, { tokens: 5 });
+  accumulateBridgeMetrics(bareStep, { tokens: 5 });
   assert.equal(bareStep.usage?.totalTokens, 5);
   assert.equal(bareStep.tokenTotalMissing, false);
 
@@ -831,7 +831,7 @@ test('AgentLoop normalizes bare tokens and total_tokens across standard runs and
 test('recordAbortedQueryMetrics marks missing usage from an aborted retry as partial without duplicating timings', () => {
   const loop = new AgentLoop({ onMetrics() {} });
   const step = createStepMetric(1);
-  applyBridgeMetrics(step, {
+  accumulateBridgeMetrics(step, {
     timings: { queueMs: 2, sessionMs: 3, modelMs: 4 },
     usage: { totalTokens: 10 },
   });
@@ -983,14 +983,14 @@ test('late aborted structured retry with usage updates partial MCP result to com
 
 test('metricsTableRows marks incomplete step token cells with floored + suffix', () => {
   const missingStep = createStepMetric(1);
-  applyBridgeMetrics(missingStep, { usage: { totalTokens: 10 } });
+  accumulateBridgeMetrics(missingStep, { usage: { totalTokens: 10 } });
   accumulateBridgeMetrics(missingStep, { success: false });
   const missingTable = metricsTableRows({ steps: [missingStep], totals: summarizeRunMetrics([missingStep]) });
   assert.equal(missingTable.body[0][8], '10+');
   assert.equal(missingTable.foot[8], '10+');
 
   const flooredMissingStep = createStepMetric(1);
-  applyBridgeMetrics(flooredMissingStep, { usage: { totalTokens: 1550 } });
+  accumulateBridgeMetrics(flooredMissingStep, { usage: { totalTokens: 1550 } });
   accumulateBridgeMetrics(flooredMissingStep, { success: false });
   const flooredMissingTable = metricsTableRows({
     steps: [flooredMissingStep],
@@ -1000,7 +1000,7 @@ test('metricsTableRows marks incomplete step token cells with floored + suffix',
   assert.equal(flooredMissingTable.foot[8], '1.5k+');
 
   const pendingStep = createStepMetric(1);
-  applyBridgeMetrics(pendingStep, { usage: { totalTokens: 1550 } });
+  accumulateBridgeMetrics(pendingStep, { usage: { totalTokens: 1550 } });
   pendingStep.pendingTokenQueries = 1;
   const pendingTable = metricsTableRows({ steps: [pendingStep], totals: summarizeRunMetrics([pendingStep]) });
   assert.equal(pendingTable.body[0][8], '1.5k+');
@@ -1104,7 +1104,7 @@ test('late batch row usage updates row detail, batch total, and connection diagn
   assert.ok(beforeDiag.usage.value.includes('120'));
 
   const partialNoTotalStep = createStepMetric(1);
-  applyBridgeMetrics(partialNoTotalStep, { usage: { inputTokens: 80, outputTokens: 20 } });
+  accumulateBridgeMetrics(partialNoTotalStep, { usage: { inputTokens: 80, outputTokens: 20 } });
   const partialNoTotalMetrics = { steps: [partialNoTotalStep], totals: summarizeRunMetrics([partialNoTotalStep]) };
   await store.updateTurnMetrics(child2.id, child2StartedAt, partialNoTotalMetrics, baseNow + 3000);
 
@@ -1119,9 +1119,9 @@ test('late batch row usage updates row detail, batch total, and connection diagn
   assert.equal(partialNoTotalDiag.budget.state, 'skip');
 
   const step1 = createStepMetric(1);
-  applyBridgeMetrics(step1, { usage: { inputTokens: 180, outputTokens: 70, totalTokens: 250 } });
+  accumulateBridgeMetrics(step1, { usage: { inputTokens: 180, outputTokens: 70, totalTokens: 250 } });
   const step2 = createStepMetric(2);
-  applyBridgeMetrics(step2, { usage: { inputTokens: 40 } });
+  accumulateBridgeMetrics(step2, { usage: { inputTokens: 40 } });
   const latePartialMetrics = { steps: [step1, step2], totals: summarizeRunMetrics([step1, step2]) };
 
   await store.updateTurnMetrics(child2.id, child2StartedAt, latePartialMetrics, baseNow + 4000);
@@ -1147,7 +1147,7 @@ test('late batch row usage updates row detail, batch total, and connection diagn
   assert.equal(diagAfterLate.usage.value, '전체 최소 370 토큰 · 중지');
 
   const extraStep = createStepMetric(2);
-  applyBridgeMetrics(extraStep, { usage: { inputTokens: 150, outputTokens: 50, totalTokens: 200 } });
+  accumulateBridgeMetrics(extraStep, { usage: { inputTokens: 150, outputTokens: 50, totalTokens: 200 } });
   const updatedMetrics = { steps: [step1, extraStep], totals: summarizeRunMetrics([step1, extraStep]) };
   await store.updateTurnMetrics(child2.id, child2StartedAt, updatedMetrics, baseNow + 7000);
 

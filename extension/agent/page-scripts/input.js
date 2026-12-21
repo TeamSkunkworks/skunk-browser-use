@@ -1,5 +1,6 @@
 import { controlDisabled, labelHelpersSource, SECRET_INPUT_ATTRIBUTE, secretFieldIdentity } from '../snapshot/dom-snapshot.js';
-import { createInteractionScope } from '../snapshot/interaction-scope.js';
+import { deepActiveElement, isFrameElement } from '../snapshot/dom-traversal.js';
+import { interactionScopeSource } from '../snapshot/interaction-scope.js';
 import { findRefSource, findUncoveredPointSource, frameOffsetSource, highlightSource, hitTestSource, sanitizeRef } from './shared.js';
 export function buildFocusAndSelectScript(ref, append = false, preTypeToken = '') {
   const cleanRef = sanitizeRef(ref);
@@ -12,7 +13,7 @@ export function buildFocusAndSelectScript(ref, append = false, preTypeToken = ''
     const el = findRef();
     if (!el) return { ok: false, reason: 'not_found' };
     if (el.readOnly || el.getAttribute?.('aria-readonly') === 'true' || controlDisabled(el)) return { ok: false, reason: 'not_editable' };
-    const createInteractionScope = ${createInteractionScope.toString()};
+    const createInteractionScope = ${interactionScopeSource()};
     let blocked = createInteractionScope()(el);
     if (blocked) return { ok: false, reason: 'interaction_blocked', detail: blocked };
     highlight(el);
@@ -43,17 +44,9 @@ export function buildFocusAndSelectScript(ref, append = false, preTypeToken = ''
       const store = globalThis[storeKey] || (globalThis[storeKey] = new Map());
       if (store.size > 16) store.clear();
       const existing = new WeakSet();
-      const recordExisting = (root) => {
-        if (!root || typeof root.querySelectorAll !== 'function') return;
+      for (const root of domRoots(document, frameDocument)) {
         for (const node of root.querySelectorAll(el.tagName)) existing.add(node);
-        for (const node of root.querySelectorAll('*')) {
-          if (node.shadowRoot) recordExisting(node.shadowRoot);
-        }
-        for (const frame of root.querySelectorAll('iframe, frame')) {
-          ignoreError(() => frame.contentDocument && recordExisting(frame.contentDocument), null);
-        }
-      };
-      recordExisting(document);
+      }
       store.set(preTypeToken, existing);
     }
     return { ok: true, previousValue, previousEditorText, tagName: el.tagName, inputType: el.tagName === 'INPUT' ? String(el.type || '').toLowerCase() : '', secretMarker: el.getAttribute(${JSON.stringify(SECRET_INPUT_ATTRIBUTE)}), secretIdentity: secretFieldIdentity(el), directValue: el.tagName === 'INPUT' && ['date', 'datetime-local', 'month', 'week', 'time', 'color', 'range'].includes(el.type), richText: el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA' && !!el.isContentEditable };
@@ -213,14 +206,14 @@ export function buildFormInputScript(ref, text, option, checked) {
         py = step.y + py * step.scaleY;
         const stepView = step.doc && step.doc.defaultView;
         if (stepView && typeof stepView.innerWidth === 'number' && typeof stepView.innerHeight === 'number' && (px < 0 || py < 0 || px >= stepView.innerWidth || py >= stepView.innerHeight)) return false;
-        if (step.doc && typeof step.doc.elementFromPoint === 'function' && !hitOwns(deepFromPoint(step.doc, px, py), step.frame)) return false;
+        if (step.doc && typeof step.doc.elementFromPoint === 'function' && !hitOwns(deepElementFromPoint(step.doc, px, py), step.frame)) return false;
       }
       return true;
     }
     function formToggleLabelHit(x, y, label) {
-      const hit = deepFromPoint(formToggleDoc, x, y);
+      const hit = deepElementFromPoint(formToggleDoc, x, y);
       if (!hitOwns(hit, label)) return false;
-      for (let node = hit; node && node !== label; node = node.assignedSlot || node.parentElement || node.getRootNode?.()?.host) {
+      for (let node = hit; node && node !== label; node = parentNodeOf(node)) {
         if (node === el) break;
         let interactive = false;
         try { interactive = Boolean(node.matches?.('a[href], area[href], audio[controls], button, details, embed, iframe, img[usemap], input, label, object[usemap], select, summary, textarea, video[controls]')); } catch { interactive = false; }
@@ -263,7 +256,7 @@ export function buildFormInputScript(ref, text, option, checked) {
       if (typeof formToggleDoc.elementFromPoint !== 'function' || typeof el.getBoundingClientRect !== 'function') return true;
       const rect = formToggleRectOf(el);
       if (!rect) return true;
-      if (formToggleBoxOperable(rect, (x, y) => hitOwns(deepFromPoint(formToggleDoc, x, y), el))) return true;
+      if (formToggleBoxOperable(rect, (x, y) => hitOwns(deepElementFromPoint(formToggleDoc, x, y), el))) return true;
       const labels = [];
       try { for (const label of Array.from(el.labels || [])) { if (label && !labels.includes(label)) labels.push(label); } } catch { labels.length = 0; }
       try {
@@ -278,7 +271,7 @@ export function buildFormInputScript(ref, text, option, checked) {
       }
       return false;
     }
-    const createInteractionScope = ${createInteractionScope.toString()};
+    const createInteractionScope = ${interactionScopeSource()};
     let blocked = createInteractionScope()(el);
     if (blocked) return { ok: false, reason: 'interaction_blocked', detail: blocked };
     const text = ${textJson};
@@ -454,21 +447,8 @@ export function buildTypedTextCheckScript(ref, text, previousValue, typed = true
     ${shownValueSource(secretInput)}
     ${expectedStoredValueSource()}
     ${clearSecretMarker.toString()}
-    function deepActiveElement(doc) {
-      let active = doc?.activeElement || null;
-      while (active) {
-        if (active.shadowRoot?.activeElement) {
-          active = active.shadowRoot.activeElement;
-          continue;
-        }
-        if ((active.tagName === 'IFRAME' || active.tagName === 'FRAME') && active.contentDocument) {
-          const inner = ignoreError(() => deepActiveElement(active.contentDocument), null);
-          if (inner) return inner;
-        }
-        break;
-      }
-      return active;
-    }
+    ${deepActiveElement}
+    ${isFrameElement}
     const text = ${textJson};
     const typed = ${typedJson};
     const expectedIdentity = ${expectedIdentityJson};
@@ -496,23 +476,12 @@ export function buildTypedTextCheckScript(ref, text, previousValue, typed = true
       const applied = matchesStoredValue(el, text, value, typed) && (!truncated || (value !== '' && value !== ${previousJson}));
       return { applied, editable: false, value, shown: shownValue(el, value), truncated };
     }
-    function findReplacementByIdentity(root) {
-      if (!root || !expectedIdentity || typeof root.querySelectorAll !== 'function') return null;
-      const nodes = root.querySelectorAll(expectedIdentity.tag || '*');
-      for (const node of nodes) {
-        if (!node.hasAttribute('data-agy-ref') && matchesSecretFieldIdentity(node, expectedIdentity) && evaluateTarget(node).applied) return node;
-      }
-      const hosts = root.querySelectorAll('*');
-      for (const node of hosts) {
-        if (node.shadowRoot) {
-          const inner = findReplacementByIdentity(node.shadowRoot);
-          if (inner) return inner;
+    function findReplacementByIdentity() {
+      if (!expectedIdentity) return null;
+      for (const root of domRoots(document, frameDocument)) {
+        for (const node of root.querySelectorAll(expectedIdentity.tag || '*')) {
+          if (!node.hasAttribute('data-agy-ref') && matchesSecretFieldIdentity(node, expectedIdentity) && evaluateTarget(node).applied) return node;
         }
-      }
-      const frames = root.querySelectorAll('iframe, frame');
-      for (const frame of frames) {
-        const inner = ignoreError(() => frame.contentDocument && findReplacementByIdentity(frame.contentDocument), null);
-        if (inner) return inner;
       }
       return null;
     }
@@ -523,47 +492,27 @@ export function buildTypedTextCheckScript(ref, text, previousValue, typed = true
       if (expectedIdentity.type && (node.tagName === 'INPUT' ? String(node.type || '').toLowerCase() : '') !== expectedIdentity.type) return false;
       return true;
     }
-    function collectNewEditables(root, newEditables) {
-      if (!root || typeof root.querySelectorAll !== 'function' || newEditables.length > 1) return;
-      const nodes = root.querySelectorAll(expectedTag);
-      for (const node of nodes) {
-        if (node.hasAttribute('data-agy-ref')) continue;
-        if (preTypeNodes?.has(node)) continue;
-        if (!(node.tagName === 'INPUT' || node.tagName === 'TEXTAREA' || node.isContentEditable)) continue;
-        newEditables.push(node);
-        if (newEditables.length > 1) return;
-      }
-      const hosts = root.querySelectorAll('*');
-      for (const node of hosts) {
-        if (node.shadowRoot) {
-          collectNewEditables(node.shadowRoot, newEditables);
-          if (newEditables.length > 1) return;
+    function findUniqueReplacementByValue() {
+      if (!expectedTag || (preTypeToken && !preTypeNodes)) return null;
+      let candidate = null;
+      for (const root of domRoots(document, frameDocument)) {
+        for (const node of root.querySelectorAll(expectedTag)) {
+          if (node.hasAttribute('data-agy-ref') || preTypeNodes?.has(node)) continue;
+          if (!(node.tagName === 'INPUT' || node.tagName === 'TEXTAREA' || node.isContentEditable)) continue;
+          if (candidate) return null;
+          candidate = node;
         }
       }
-      const frames = root.querySelectorAll('iframe, frame');
-      for (const frame of frames) {
-        ignoreError(() => frame.contentDocument && collectNewEditables(frame.contentDocument, newEditables), null);
-        if (newEditables.length > 1) return;
-      }
-    }
-    function findUniqueReplacementByValue(root) {
-      if (!expectedTag) return null;
-      if (preTypeToken && !preTypeNodes) return null;
-      const newEditables = [];
-      collectNewEditables(root, newEditables);
-      if (newEditables.length !== 1) return null;
-      const candidate = newEditables[0];
-      if (!matchesReplacementHints(candidate)) return null;
-      return evaluateTarget(candidate).applied ? candidate : null;
+      return candidate && matchesReplacementHints(candidate) && evaluateTarget(candidate).applied ? candidate : null;
     }
     const refEl = findRef();
     let el = refEl;
     if (!el) {
-      const active = deepActiveElement(document);
+      const active = deepActiveElement(document, (node) => isFrameElement(node) ? frameDocument(node) : null);
       if (active && !active.hasAttribute('data-agy-ref') && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable) && evaluateTarget(active).applied) {
         el = active;
       } else {
-        el = findReplacementByIdentity(document) ?? findUniqueReplacementByValue(document);
+        el = findReplacementByIdentity() ?? findUniqueReplacementByValue();
       }
     }
     if (!el) return { ok: false, applied: false, editable: false };

@@ -1,5 +1,6 @@
-import { createInteractionScope } from './interaction-scope.js';
+import { interactionScopeSource } from './interaction-scope.js';
 import { clipText, textHelpersSource } from '../page-tools.js';
+import { deepActiveElement, domRoots, frameDocument, isFrameElement } from './dom-traversal.js';
 import { composeFrameTexts, FRAME_TEXT_LIMIT, frameTextHelpersSource, SRCDOC_FRAME_LABEL } from './snapshot-frames.js';
 import {
   accessibleName, asText, computedStyleOf, flatTextOf, hasLayoutBox, hiddenElement, insideClosedDetails, isDesignModeEditor,
@@ -20,10 +21,10 @@ export {
 export { composePageText, pageModalHelpersSource } from './snapshot-page-text.js';
 
 export const PAGE_TEXT_LIMIT = 4000;
-export const LIVE_TEXT_LIMIT = 1000;
+const LIVE_TEXT_LIMIT = 1000;
 export const CONTEXT_ROW_TEXT_LIMIT = 300;
 export const PDF_VIEWER_NOTE = "This tab shows a PDF in Chrome's viewer, and its text cannot be read from the page. Do not click viewer controls (print, download, save to Drive) unless the goal asks for them.";
-export const BACKGROUND_TAB_NOTE = 'This tab is in the background, so Chrome has paused its rendering. Lazy-loaded content (infinite lists, lazy images and sections) does not load while it stays hidden, so scrolling will not add new items here.';
+const BACKGROUND_TAB_NOTE = 'This tab is in the background, so Chrome has paused its rendering. Lazy-loaded content (infinite lists, lazy images and sections) does not load while it stays hidden, so scrolling will not add new items here.';
 export const CLIPPED_ELEMENTS_NOTE = 'Some interactive elements are clipped by an ancestor. Scroll the containing area, or click a listed ref to scroll a scrollable area into view. Otherwise reveal the clipping ancestor; page scrolling alone may not reveal it.';
 export const COLLAPSED_ELEMENTS_NOTE = 'Some interactive elements are inside collapsed panels. Expand the panel before using their refs.';
 
@@ -65,14 +66,14 @@ export const INTERACTIVE_QUERY = [
   '[contenteditable="plaintext-only"]',
 ].join(',');
 
-export const HTML_NAMESPACE = 'http://www.w3.org/1999/xhtml';
+const HTML_NAMESPACE = 'http://www.w3.org/1999/xhtml';
 export const CUSTOM_INTERACTIVE_ROLES = [
   'button', 'link', 'menuitem', 'treeitem', 'menuitemcheckbox', 'menuitemradio',
   'tab', 'checkbox', 'radio', 'switch', 'searchbox', 'textbox', 'combobox', 'slider',
   'spinbutton', 'progressbar', 'meter', 'option',
 ];
 export const CUSTOM_GRID_ROLES = ['gridcell', 'row', 'columnheader'];
-export const CUSTOM_GRID_ATTRIBUTES = ['aria-selected', 'aria-expanded', 'aria-sort'];
+const CUSTOM_GRID_ATTRIBUTES = ['aria-selected', 'aria-expanded', 'aria-sort'];
 
 export function customElementState(el) {
   if (!el || el.namespaceURI !== HTML_NAMESPACE) return '';
@@ -86,7 +87,7 @@ export function customElementState(el) {
   return 'undefined';
 }
 
-export function isCustomRoleCandidate(el) {
+function isCustomRoleCandidate(el) {
   return customElementState(el) === 'defined';
 }
 
@@ -116,10 +117,9 @@ export function collectCustomElements(root = document) {
     for (const el of roots[index].querySelectorAll('*')) {
       if (isCustomRoleCandidate(el)) elements.push(el);
       if (el.shadowRoot) roots.push(el.shadowRoot);
-      if (el.localName === 'iframe' || el.localName === 'frame') {
-        try {
-          if (el.contentDocument) roots.push(el.contentDocument);
-        } catch {}
+      if (isFrameElement(el)) {
+        const frame = frameDocument(el);
+        if (frame) roots.push(frame);
       }
     }
   }
@@ -132,7 +132,9 @@ function interactiveCustomRole(el, roles) {
 }
 
 export function customRolePagePrelude() {
-  return `const HTML_NAMESPACE = ${JSON.stringify(HTML_NAMESPACE)};
+  return `${frameDocument}
+${isFrameElement}
+const HTML_NAMESPACE = ${JSON.stringify(HTML_NAMESPACE)};
 const CUSTOM_INTERACTIVE_ROLES = ${JSON.stringify(CUSTOM_INTERACTIVE_ROLES)};
 const CUSTOM_GRID_ROLES = ${JSON.stringify(CUSTOM_GRID_ROLES)};
 const CUSTOM_GRID_ATTRIBUTES = ${JSON.stringify(CUSTOM_GRID_ATTRIBUTES)};
@@ -431,28 +433,16 @@ export function viewportGapOf(rect, view) {
   return { direction: '', distance: 0 };
 }
 
-export function clearAgyRefs(root, seen, keep) {
-  if (!root || seen.has(root) || typeof root.querySelectorAll !== 'function') return;
-  seen.add(root);
-  if (!keep && root.defaultView) {
-    try { delete root.defaultView[Symbol.for('agy.refCounter')]; } catch {}
-  }
-  try {
-    root.querySelectorAll('[data-agy-ref],[data-agy-found]').forEach((el) => {
-      if (!keep || !keep.has(el)) el.removeAttribute('data-agy-ref');
-      el.removeAttribute('data-agy-found');
-    });
-  } catch {}
-  let hosts = [];
-  try { hosts = Array.from(root.querySelectorAll('*')); } catch {}
-  for (const host of hosts) {
-    if (host && host.shadowRoot) clearAgyRefs(host.shadowRoot, seen, keep);
-  }
-  let frames = [];
-  try { frames = Array.from(root.querySelectorAll('iframe, frame')); } catch {}
-  for (const frame of frames) {
+export function clearAgyRefs(root, keep) {
+  for (const scope of domRoots(root, frameDocument)) {
+    if (!keep && scope.defaultView) {
+      try { delete scope.defaultView[Symbol.for('agy.refCounter')]; } catch {}
+    }
     try {
-      if (frame && frame.contentDocument) clearAgyRefs(frame.contentDocument, seen, keep);
+      for (const el of scope.querySelectorAll('[data-agy-ref],[data-agy-found]')) {
+        if (!keep || !keep.has(el)) el.removeAttribute('data-agy-ref');
+        el.removeAttribute('data-agy-found');
+      }
     } catch {}
   }
 }
@@ -680,12 +670,13 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
   return `(function () {
   const createAncestorClipping = ${createAncestorClipping.toString()};
   ${labelHelpersSource(storedSecretValues)}
-  const createInteractionScope = ${createInteractionScope.toString()};
+  const createInteractionScope = ${interactionScopeSource()};
   ${composePageTextSource({ includeLabelHelpers: false })}
   ${frameTextHelpersSource()}
   const controlDisabled = ${controlDisabled.toString()};
   const controlCheckedState = ${controlCheckedState.toString()};
   const iconAltTextOf = ${iconAltTextOf.toString()};
+  ${deepActiveElement}
   const clearAgyRefs = ${clearAgyRefs.toString()};
   const viewportGapOf = ${viewportGapOf.toString()};
   const observationKeyOf = ${observationKeyOf.toString()};
@@ -696,7 +687,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
   const BACKGROUND_TAB_NOTE = ${JSON.stringify(BACKGROUND_TAB_NOTE)};
   const CLIPPED_ELEMENTS_NOTE = ${JSON.stringify(CLIPPED_ELEMENTS_NOTE)};
   const COLLAPSED_ELEMENTS_NOTE = ${JSON.stringify(COLLAPSED_ELEMENTS_NOTE)};
-  return (${function inPageSnapshot({ STABLE_REFS, REF_BASE, REF_BASES, FRAME_CONTEXT, interactiveQuery, customElementRoles }) {
+  return (${function inPageSnapshot({ STABLE_REFS, REF_BASE, REF_BASES, FRAME_CONTEXT, interactiveQuery, customElementRoles, createInteractionScope }) {
     function viewportSize() {
       return FRAME_CONTEXT?.viewport || { width: window.innerWidth || 1280, height: window.innerHeight || 800 };
     }
@@ -775,9 +766,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         bits.push(el.parentElement.open ? 'expanded' : 'collapsed');
       }
       try {
-        let active = (el.ownerDocument || document).activeElement;
-        while (active && active.shadowRoot && active.shadowRoot.activeElement) active = active.shadowRoot.activeElement;
-        if (active === el) bits.push('focused');
+        if (deepActiveElement(el.ownerDocument || document) === el) bits.push('focused');
       } catch {}
       const pressed = el.getAttribute('aria-pressed');
       if (pressed === 'true') bits.push('pressed');
@@ -1251,15 +1240,15 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
           frames = [];
         }
         for (const frame of frames) {
-          const tag = String(frame?.tagName || '').toUpperCase();
-          if ((tag !== 'IFRAME' && tag !== 'FRAME') || insideClosedDetails(frame)) continue;
+          if (!isFrameElement(frame) || insideClosedDetails(frame)) continue;
           try {
-            if (frame.contentDocument) {
+            const inner = frameDocument(frame);
+            if (inner) {
               const box = clipBoxOf(frame, true, true, true);
               const inherited = intersectClips(outerClip, ancestorClipOf(frame), offsetX || 0, offsetY || 0, scaleX, scaleY);
               const frameClip = intersectClips(inherited, box, offsetX || 0, offsetY || 0, scaleX, scaleY);
               walkRoot(
-                frame.contentDocument,
+                inner,
                 (offsetX || 0) + box.left * scaleX,
                 (offsetY || 0) + box.top * scaleY,
                 frameClip,
@@ -1315,7 +1304,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
 
     function assignRefs(list) {
       if (!STABLE_REFS) {
-        clearAgyRefs(document, new Set());
+        clearAgyRefs(document);
         return list.map((candidate, index) => {
           try { candidate.el.setAttribute('data-agy-ref', String(index + 1)); } catch {}
           return index + 1;
@@ -1352,7 +1341,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         }
         assigned.push(next);
       }
-      clearAgyRefs(document, new Set(), new Set(list.map((candidate) => candidate.el)));
+      clearAgyRefs(document, new Set(list.map((candidate) => candidate.el)));
       assigned.forEach((ref, index) => {
         try { list[index].el.setAttribute('data-agy-ref', String(ref)); } catch {}
       });
@@ -1463,6 +1452,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
     FRAME_CONTEXT: ${JSON.stringify(frameContext)},
     interactiveQuery: ${JSON.stringify(INTERACTIVE_QUERY)},
     customElementRoles: (${customRoleSource}),
+    createInteractionScope,
   });
 })()`;
 }

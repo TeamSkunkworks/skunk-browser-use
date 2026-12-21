@@ -78,7 +78,7 @@ test('abort while stdin is stalled rejects exchange without an unhandled rejecti
 test('silence timeout while stdin is stalled rejects exchange without an unhandled rejection', { timeout: 5000 }, async () => {
   const { session, flushes } = stalledSession({ silenceLimitMs: 20 });
   const unhandled = await collectUnhandled(async () => {
-    await assert.rejects(session.exchange(LARGE_PARTS, undefined, undefined, META), { code: 'AGY_SESSION_TIMEOUT' });
+    await assert.rejects(session.exchange(LARGE_PARTS, undefined, undefined, META), { code: 'AGENT_SESSION_TIMEOUT' });
   });
   assert.deepEqual(unhandled, []);
   await releaseStdin(flushes);
@@ -161,7 +161,7 @@ for (const abort of [true, false]) {
     const controller = new AbortController();
     const exchange = session.exchange(LARGE_PARTS, controller.signal, undefined, META);
     const failure = assert.rejects(exchange, {
-      code: abort ? 'ABORTED' : 'AGY_SESSION_TIMEOUT',
+      code: abort ? 'ABORTED' : 'AGENT_SESSION_TIMEOUT',
       usage: { totalTokens: 40 },
     });
     session.onData(resultLine('abandoned', 40));
@@ -210,7 +210,7 @@ for (const { confirmed, naturalExit, label } of [
     t.after(() => worker.emit('close', 0, null));
     let childCreatedAt;
     worker.stdin.once('data', () => {
-      worker.stdout.write(`${childPid}\t${rootPid}\tagy-child.exe\t${childCreatedAt}\n__AGY_WIN32_PROCESS_END__\n`);
+      worker.stdout.write(`${childPid}\t${rootPid}\tagy-child.exe\t${childCreatedAt}\n__BRIDGE_WIN32_PROCESS_END__\n`);
     });
 
     let childAlive = true;
@@ -406,10 +406,10 @@ test('agy accepts a final result without a trailing newline', { timeout: 5000 },
 });
 
 for (const { label, exitCode, diagnostic, code } of [
-  { label: 'non-auth failure', exitCode: 1, diagnostic: '연결 실패: network error', code: 'AGY_SESSION_ENDED' },
+  { label: 'non-auth failure', exitCode: 1, diagnostic: '연결 실패: network error', code: 'AGENT_SESSION_ENDED' },
   { label: 'CLI login failure', exitCode: 1, diagnostic: '로그인 필요: Please sign in', code: 'AGENT_NOT_LOGGED_IN' },
   { label: 'CLI login failure with a negative exit code', exitCode: -1073741510, diagnostic: '로그인 필요: Please sign in', code: 'AGENT_NOT_LOGGED_IN' },
-  { label: 'login hint on clean exit', exitCode: 0, diagnostic: '로그인 안내: Please sign in', code: 'AGY_SESSION_ENDED' },
+  { label: 'login hint on clean exit', exitCode: 0, diagnostic: '로그인 안내: Please sign in', code: 'AGENT_SESSION_ENDED' },
 ]) {
   test(`agy classifies stderr delivered between exit and close: ${label}`, { timeout: 5000 }, async (t) => {
     const child = drainingProcess(t);
@@ -440,7 +440,7 @@ for (const abort of [true, false]) {
     t.after(() => session.close());
     const controller = new AbortController();
     const exchange = session.exchange(LARGE_PARTS, controller.signal, undefined, META);
-    const failure = assert.rejects(exchange, { code: abort ? 'ABORTED' : 'AGY_SESSION_TIMEOUT' });
+    const failure = assert.rejects(exchange, { code: abort ? 'ABORTED' : 'AGENT_SESSION_TIMEOUT' });
     (await child.written)();
     child.exit();
     t.mock.timers.tick(50);

@@ -1041,7 +1041,9 @@ run('실행 계획: 승인 대기 중 일시정지하면 카드를 닫고 재개
 });
 
 run('#1767: 좁은 패널에서 거절 메시지 위에 있는 확인 카드로 돌아간다', () => {
-  const bridge = bridgeHandler((ws, msg) => {
+  const planReady = Promise.withResolvers();
+  const bridge = bridgeHandler(async (ws, msg) => {
+    await planReady.promise;
     ws.send(JSON.stringify({
       type: 'action_result',
       id: msg.id,
@@ -1053,9 +1055,11 @@ run('#1767: 좁은 패널에서 거절 메시지 위에 있는 확인 카드로 
     await page.setViewportSize({ width: 320, height: 400 });
     await waitForReady(page);
     await submitGoal(page, '현재 페이지 확인');
-    const card = page.locator('.confirm-card');
-    await card.waitFor();
     await page.click('#btnOpenSettings');
+    await page.focus('#drawerLocaleSelect');
+    planReady.resolve();
+    await page.locator('[data-confirmation-pending-jump]:visible').waitFor();
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'drawerLocaleSelect');
     await page.evaluate((tabId) => {
       for (let i = 0; i < 5; i++) {
         window.__agyPortObjects[0].onMessage.emit({

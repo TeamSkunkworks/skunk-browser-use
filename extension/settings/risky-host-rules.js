@@ -3,7 +3,7 @@ import { hostDisplayOf, normalizeHostname } from '../agent/risky-actions.js';
 
 export const RISKY_HOST_RULES_KEY = 'riskyHostRules';
 export const RISKY_HOST_RULES_MAX = 100;
-export const RISKY_HOST_RULE_MODES = Object.freeze(['allow', 'block', 'confirm']);
+const RISKY_HOST_RULE_MODES = Object.freeze(['allow', 'block', 'confirm']);
 
 const MODE_RANK = Object.freeze({ allow: 1, confirm: 2, block: 3 });
 const ALLOW_COVERED_KINDS = new Set(['risky_click', 'payment_input', 'identity_input', 'press_enter', 'press_key', 'upload', 'dialog', 'drag']);

@@ -63,7 +63,8 @@ test('AGY discovery validates explicit paths without falling back to an installe
   });
   process.env.AGY_PATH = missing;
   const status = await checkAgyStatus();
-  assert.equal(status.agyPath, missing);
+  assert.equal(status.cliPath, missing);
+  assert.equal(Object.hasOwn(status, 'agyPath'), false);
   assert.equal(status.reason, 'notInstalled');
   assert.equal(status.installed, false);
 });
@@ -81,7 +82,7 @@ test('AGY status preserves discovery errors without an AGY_PATH override', async
     if (override === undefined) delete process.env.AGY_PATH;
     else process.env.AGY_PATH = override;
     const status = await checkAgyStatus();
-    assert.equal(status.agyPath, 'agy');
+    assert.equal(status.cliPath, 'agy');
     assert.equal(status.reason, 'notInstalled');
     assert.equal(status.installed, false);
     assert.equal(status.error, discoveryError.message);
@@ -366,7 +367,7 @@ test('a retried attempt logs the query id, phase and allowlisted failure code', 
   process.env.AGY_BRIDGE_DEV_LOG = logPath;
   delete process.env.AGY_BRIDGE_DEV_RAW;
   resetDevLog();
-  t.mock.method(console, 'log', () => {});
+  const consoleLog = t.mock.method(console, 'log', () => {});
   const responses = [
     { text: 'not json SECRET_VALUE_9917', usage: { inputTokens: 11, totalTokens: 11 } },
     { text: '{"action":"click","ref":1}', usage: { inputTokens: 22, totalTokens: 22 } },
@@ -398,6 +399,8 @@ test('a retried attempt logs the query id, phase and allowlisted failure code', 
     const rejected = events.find((event) => event.kind === 'rejected');
     assert.equal(rejected.requestId, 'req-attempt-1');
     assert.equal(rejected.errorType, 'invalid_json');
+    assert.equal(rejected.backend, 'codex');
+    assert.ok(consoleLog.mock.calls.some(({ arguments: [line] }) => line === '[Bridge][dev] codex rejected (step 1, attempt 1)'));
   } finally {
     await session.close().catch(() => {});
     for (const [key, value] of Object.entries(previous)) {
@@ -485,7 +488,7 @@ test('result schema is sent in full only when the model needs it', async () => {
 
 for (const [backend, failure, expected] of [
   ['codex', 'exited', { code: 'AGENT_REQUEST_FAILED', startupMs: 40, modelMs: 0 }],
-  ['claude', 'timeout', { code: 'AGY_SESSION_TIMEOUT', startupMs: 40, modelMs: 0 }],
+  ['claude', 'timeout', { code: 'AGENT_SESSION_TIMEOUT', startupMs: 40, modelMs: 0 }],
   ['codex', 'afterReady', { code: 'AGENT_REQUEST_FAILED', startupMs: 15, modelMs: 25 }],
 ]) {
   test(`${backend} separates startup from model time on ${failure}`, async (t) => {
@@ -515,7 +518,7 @@ for (const [backend, failure, expected] of [
 for (const [failure, expected] of [
   ['abort', { code: 'ABORTED', startupMs: 40, modelMs: 0 }],
   ['exited', { code: 'AGENT_REQUEST_FAILED', startupMs: 40, modelMs: 0 }],
-  ['timeout', { code: 'AGY_SESSION_TIMEOUT', startupMs: 40, modelMs: 0 }],
+  ['timeout', { code: 'AGENT_SESSION_TIMEOUT', startupMs: 40, modelMs: 0 }],
   ['afterStart', { code: 'AGENT_REQUEST_FAILED', startupMs: 0, modelMs: 25 }],
 ]) {
   test(`grok separates transport.start startup time from model time on ${failure}`, async (t) => {

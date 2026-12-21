@@ -1,10 +1,10 @@
 import { createAgentProcessScope, runAgentProcess } from './agent-process.js';
 import { actionSchemaFor, strictPlanSchema } from './agy-client.js';
 import { createReasoningBuffer } from './cli-output-limits.js';
+import { isCliAuthFailure, isCliSessionId } from './cli-session-validation.js';
 
-const AUTH_FAILURE = /\b(?:not logged in|please (?:run )?\/?login|authentication (?:failed|required)|invalid api key|failed to authenticate|unauthorized|oauth token (?:has )?expired)\b/i;
+const CLAUDE_AUTH_FAILURE = /\b(?:please (?:run )?\/?login|failed to authenticate|oauth token (?:has )?expired)\b/i;
 const MISSING_SESSION = /no (?:saved )?(?:conversation|session) found|(?:conversation|session) not found/i;
-const SESSION_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const STRUCTURED_OUTPUT_TOOL = 'StructuredOutput';
 
 async function checkStatus({ cli, signal, run }) {
@@ -27,7 +27,7 @@ async function checkStatus({ cli, signal, run }) {
       }
       return { installed: true, loggedIn: false, reason: 'incompatible', error: 'Update Claude Code to 2.1.169 or later for --safe-mode.' };
     }
-    if (status?.loggedIn === false || AUTH_FAILURE.test(`${stdout}\n${stderr}`)) {
+    if (status?.loggedIn === false || isCliAuthFailure(`${stdout}\n${stderr}`, CLAUDE_AUTH_FAILURE)) {
       return { installed: true, loggedIn: false, reason: 'notLoggedIn', error: 'Run claude auth login or configure credentials for Claude Code.' };
     }
     return { installed: true, loggedIn: false, reason: 'exited', error: 'Claude Code authentication status could not be determined.' };
@@ -153,7 +153,7 @@ function createTransport({ cli, cwd, model, effort, scope, mcpAllowedHosts }) {
                 typeof plugin.source !== 'string' || !plugin.source.endsWith('@builtin'))))) {
               rejectIsolation('loaded native tools, MCP servers, or external plugins in the isolated session.');
             }
-            if (typeof event.session_id === 'string' && SESSION_ID.test(event.session_id)) {
+            if (isCliSessionId(event.session_id)) {
               if (sessionId && sessionId !== event.session_id) {
                 rejectIsolation('reported a different session ID after resume.');
               }
@@ -199,12 +199,12 @@ function createTransport({ cli, cwd, model, effort, scope, mcpAllowedHosts }) {
         const message = result?.errors?.join('\n') || result?.result || stderr.trim() || 'Claude Code exited before completing the turn.';
         const error = new Error(message);
         if (usage) error.usage = usage;
-        if (assistantError === 'authentication_failed' || assistantError === 'cloud_credential_error' || AUTH_FAILURE.test(message)) {
+        if (assistantError === 'authentication_failed' || assistantError === 'cloud_credential_error' || isCliAuthFailure(message, CLAUDE_AUTH_FAILURE)) {
           error.code = 'notLoggedIn';
         } else if (MISSING_SESSION.test(message)) error.code = 'sessionEnded';
         throw error;
       }
-      if (typeof result.session_id !== 'string' || !SESSION_ID.test(result.session_id) || (sessionId && result.session_id !== sessionId)) {
+      if (!isCliSessionId(result.session_id) || (sessionId && result.session_id !== sessionId)) {
         throw Object.assign(new Error('Claude Code did not return the expected session ID.'), { code: 'sessionEnded', usage });
       }
       sessionId = result.session_id;

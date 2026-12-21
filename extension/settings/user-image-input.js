@@ -33,18 +33,16 @@ function outputTypes(inputType) {
 }
 
 async function shrink(bitmap, file) {
-  const originalFits = Math.max(bitmap.width, bitmap.height) <= USER_IMAGE_MAX_SIDE && file.size <= USER_IMAGE_MAX_BYTES;
   let side = Math.min(USER_IMAGE_MAX_SIDE, Math.max(bitmap.width, bitmap.height));
   for (let step = 0; step <= MAX_SHRINK_STEPS; step += 1) {
     for (const type of outputTypes(file.type)) {
       const blob = await render(bitmap, side, type);
       if (!blob || !isUserImageType(blob.type) || blob.size > USER_IMAGE_MAX_BYTES) continue;
-      if (originalFits && blob.size >= file.size) continue;
       return blob;
     }
     side = Math.round(side * SHRINK_FACTOR);
   }
-  return originalFits ? file : null;
+  return null;
 }
 
 export async function prepareUserImage(file) {

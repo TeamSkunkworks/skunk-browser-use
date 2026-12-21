@@ -6,7 +6,7 @@ export function hiddenStyle(style) {
 }
 
 export function parentNodeOf(node) {
-  return node.assignedSlot || node.parentElement || node.getRootNode?.().host || null;
+  return node.assignedSlot || node.parentElement || node.getRootNode?.()?.host || null;
 }
 
 export function childNodesOf(node) {

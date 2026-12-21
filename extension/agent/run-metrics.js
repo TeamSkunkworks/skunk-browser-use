@@ -56,18 +56,6 @@ function normalizeBridgeUsage(response) {
   };
 }
 
-export function applyBridgeMetrics(metric, response) {
-  const timings = response?.timings || {};
-  metric.queueMs = finiteOr(timings.queueMs);
-  metric.sessionMs = finiteOr(timings.sessionMs);
-  metric.modelMs = finiteOr(timings.modelMs);
-  metric.retries = finiteOr(response?.retries);
-  const normalized = normalizeBridgeUsage(response);
-  metric.tokenTotalMissing = normalized.tokenTotalMissing;
-  if (normalized.usage) metric.usage = normalized.usage;
-  else if (response?.usage && typeof response.usage === 'object') metric.usage = null;
-}
-
 export function accumulateBridgeMetrics(metric, response) {
   if (!metric) return;
   const timings = response?.timings;

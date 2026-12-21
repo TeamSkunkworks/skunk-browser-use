@@ -167,6 +167,7 @@ test('hover in a hidden iframe with a collapsed axis dispatches finite client co
     const el = {
       ownerDocument: doc,
       style: {},
+      animate: () => ({}),
       getBoundingClientRect: () => ({ x: 10, y: 20, width: 20, height: 30 }),
       dispatchEvent: ({ type, clientX, clientY }) => events.push([type, clientX, clientY]),
     };
@@ -174,6 +175,35 @@ test('hover in a hidden iframe with a collapsed axis dispatches finite client co
     assert.equal(runHover(doc, MouseEvent, () => {}).ok, true);
     assert.deepEqual(events, [['mouseover', 20, 35], ['mouseenter', 20, 35]]);
   }
+});
+
+test('hover hits a target through deeply nested open shadow roots', () => {
+  const view = {};
+  view.top = view;
+  const doc = { visibilityState: 'visible', defaultView: view };
+  const button = {
+    tagName: 'BUTTON',
+    ownerDocument: doc,
+    animate: () => ({}),
+    getBoundingClientRect: () => ({ x: 20, y: 30, width: 40, height: 20 }),
+  };
+  let root = {
+    elementFromPoint: () => button,
+    querySelector: (selector) => selector === '[data-agy-ref="1"]' ? button : null,
+    querySelectorAll: () => [],
+  };
+  for (let depth = 0; depth < 18; depth++) {
+    const host = { shadowRoot: root };
+    root = {
+      elementFromPoint: () => host,
+      querySelector: () => null,
+      querySelectorAll: (selector) => selector === '*' ? [host] : [],
+    };
+  }
+  Object.assign(doc, root);
+
+  const runHover = new Function('document', `return ${buildHoverScript(1)}`);
+  assert.deepEqual(runHover(doc), { ok: true, x: 40, y: 40, frameOffsetApplied: false });
 });
 
 test('nested OOPIF ref clicks use the child session and never fall back to the main tab', async () => {

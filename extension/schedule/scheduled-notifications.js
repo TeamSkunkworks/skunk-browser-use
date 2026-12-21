@@ -1,5 +1,5 @@
-export const SCHEDULED_NOTIFICATIONS_SETTING = 'scheduledNotificationsEnabled';
-export const INTERACTIVE_NOTIFICATIONS_SETTING = 'interactiveNotificationsEnabled';
+const SCHEDULED_NOTIFICATIONS_SETTING = 'scheduledNotificationsEnabled';
+const INTERACTIVE_NOTIFICATIONS_SETTING = 'interactiveNotificationsEnabled';
 export const INTERACTIVE_NOTIFY_MIN_DURATION_MS = 30_000;
 
 const STATE_KEY = 'scheduledNotificationState';

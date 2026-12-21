@@ -146,7 +146,7 @@ test('createAgentProcessScope.waitForExits rejects without looping when cleanup 
 });
 
 test('Windows pause reports cleanup failure and closes stdio even without a child close event', async () => {
-  const agyClientUrl = new URL('../bridge/backends/agy-client.js', import.meta.url).href;
+  const processTreeUrl = new URL('../bridge/backends/process-tree.js', import.meta.url).href;
   const agentProcessUrl = new URL('../bridge/backends/agent-process.js', import.meta.url).href;
   const result = await runNodeScript(`
     import assert from 'node:assert/strict';
@@ -163,7 +163,7 @@ test('Windows pause reports cleanup failure and closes stdio even without a chil
     globalThis.stopDescendants = async () => { scans += 1; return true; };
     registerHooks({
       load(url, context, nextLoad) {
-        if (url === ${JSON.stringify(agyClientUrl)}) {
+        if (url === ${JSON.stringify(processTreeUrl)}) {
           return {
             format: 'module',
             shortCircuit: true,
@@ -897,7 +897,7 @@ test('createAgentProcessScope propagates Windows tree kill failure and cleans up
     'setInterval(() => {}, 1000);',
   ].join('\n'));
 
-  const agyClientUrl = new URL('../bridge/backends/agy-client.js', import.meta.url).href;
+  const processTreeUrl = new URL('../bridge/backends/process-tree.js', import.meta.url).href;
   const agentProcessUrl = new URL('../bridge/backends/agent-process.js', import.meta.url).href;
 
   try {
@@ -910,7 +910,7 @@ test('createAgentProcessScope propagates Windows tree kill failure and cleans up
 
       registerHooks({
         load(url, context, nextLoad) {
-          if (url === ${JSON.stringify(agyClientUrl)}) {
+          if (url === ${JSON.stringify(processTreeUrl)}) {
             return {
               format: 'module',
               shortCircuit: true,
@@ -956,12 +956,12 @@ test('createAgentProcessScope propagates Windows tree kill failure and cleans up
 
       registerHooks({
         load(url, context, nextLoad) {
-          if (url === ${JSON.stringify(agyClientUrl)}) {
+          if (url === ${JSON.stringify(processTreeUrl)}) {
             return {
               format: 'module',
               shortCircuit: true,
               source: \`
-                import { killWindowsProcessDescendants, waitForProcessGone } from \${JSON.stringify(${JSON.stringify(agyClientUrl)} + '?real=1')};
+                import { killWindowsProcessDescendants, waitForProcessGone } from \${JSON.stringify(${JSON.stringify(processTreeUrl)} + '?real=1')};
                 export { killWindowsProcessDescendants };
                 export function killProcessTree(proc) {
                   try { proc.kill(); } catch {}

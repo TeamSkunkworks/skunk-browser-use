@@ -6,7 +6,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { StringDecoder } from 'string_decoder';
 import { getSharedTokenFile } from '../core/auth.js';
-import { killProcessTree, killWindowsProcessDescendants, waitForProcessGone } from '../backends/agy-client.js';
+import { killProcessTree, killWindowsProcessDescendants, waitForProcessGone } from '../backends/process-tree.js';
 import { clampInt, clipText } from '../../extension/agent/page-tools.js';
 import { localActionsFor, normalizeExecScope } from '../../extension/shared/exec-scope.js';
 import { assertLocalLookupPath, createDriveTypeLookup, createPosixMountLookup, driveLetterAccess, linkPointsToRemoteShare, posixPathAccess, windowsPowerShellPath } from './remote-share.js';

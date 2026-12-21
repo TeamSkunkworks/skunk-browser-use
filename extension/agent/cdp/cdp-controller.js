@@ -154,7 +154,7 @@ export function networkIsQuiet({ inflight, lastEventAt, now, quietMs }) {
   return now - lastEventAt >= quietMs;
 }
 
-export function frameListed(frameUrl, pageUrl, hints) {
+function frameListed(frameUrl, pageUrl, hints) {
   if (!frameUrl || !hints?.length) return false;
   const want = frameUrlKey(frameUrl);
   for (const hint of hints) {
@@ -4095,9 +4095,11 @@ export class CdpController extends CdpSessionManager {
           sessionFrameDepth = frameDepth(frameTree, frameId);
           if (sessionFrameDepth === undefined) return { ok: false, reason: 'frame_coordinates_unavailable' };
         }
-        const hit = await this.evaluate(scoped.target, buildHoverScript(ref, { sessionFrameDepth }), {
+        const evaluateHover = (searchImageMap) => this.evaluate(scoped.target, buildHoverScript(ref, { sessionFrameDepth, searchImageMap }), {
           userGesture: true, contextId: scoped.contextId,
         });
+        let hit = await evaluateHover(false);
+        if (hit?.searchImageMap) hit = await evaluateHover(true);
         if (!hit?.ok || !Number.isFinite(hit.x) || !Number.isFinite(hit.y)) {
           return { ok: false, reason: hit?.reason || 'not_found' };
         }
@@ -4117,7 +4119,7 @@ export class CdpController extends CdpSessionManager {
             for (const step of frames) {
               x = step.x + x * step.scaleX;
               y = step.y + y * step.scaleY;
-              if (!step.scaleX || !step.scaleY || !hitOwns(deepFromPoint(step.doc, x, y), step.frame)) return null;
+              if (!step.scaleX || !step.scaleY || !hitOwns(deepElementFromPoint(step.doc, x, y), step.frame)) return null;
             }
             const view = frames.at(-1).doc.defaultView;
             return { x, y, depth: frames.length - 1, atTop: view === view.top };

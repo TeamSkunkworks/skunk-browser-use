@@ -1,4 +1,5 @@
 import { bindCodeCopyButtons } from '../ui/copy-feedback.js';
+import { replayDownloadAction } from './replay-download.js';
 import { t } from '../shared/i18n.js';
 import { icon } from '../ui/ui-icons.js';
 import { renderMarkdown } from '../ui/markdown.js';
@@ -7,7 +8,7 @@ import { describeTokenSuffix, formatDuration } from '../agent/run-metrics.js';
 import { HISTORY_INDEX_KEY, OUTCOME_LABELS, formatDateTime, outcomeLabel, searchThreads, summarizeThread } from './run-history.js';
 import { focusFirstAvailable, syncBackgroundInert, trapTabFocus } from '../ui/drawer-focus.js';
 import { formatHistoryExport } from './history-export.js';
-import { buildReplayScript, normalizeReplayPath, replayScriptStoppedStep } from '../agent/replay.js';
+import { normalizeReplayPath } from '../agent/replay.js';
 import { normalizeLimitOutcome } from '../shared/limit-outcomes.js';
 
 const SEARCH_DEBOUNCE_MS = 150;
@@ -53,7 +54,7 @@ export function createHistoryView({
   prepareExport = (threads) => threads,
   confirmExport = (message) => globalThis.confirm(message),
   confirmClear = (message) => globalThis.confirm(message),
-  confirmSaveScript = (message) => globalThis.confirm(message),
+  confirmSaveScript,
   onDrawerToggle = () => {},
   doc = document,
 }) {
@@ -355,9 +356,12 @@ export function createHistoryView({
     meta.appendChild(element(doc, 'span', 'history-meta', parts.join(' · ')));
     section.appendChild(meta);
     const replayPath = turn.outcome === 'done' ? normalizeReplayPath(turn.replayPath) : null;
-    const replayScript = replayPath ? buildReplayScript(replayPath) : null;
-    const stoppedStep = replayPath ? replayScriptStoppedStep(replayPath) : null;
-    if (replayPath && replayScript) {
+    const downloadScript = replayPath && replayDownloadAction(replayPath, {
+      downloadBlob,
+      stoppedMessageKey: 'history.saveScriptStopped',
+      confirm: confirmSaveScript,
+    });
+    if (downloadScript) {
       const actions = element(doc, 'div', 'history-detail-actions');
       if (onSaveShortcut) {
         const shortcut = element(doc, 'button', 'btn btn-secondary btn-sm history-save-shortcut', t('history.saveShortcut'));
@@ -372,13 +376,7 @@ export function createHistoryView({
       const script = element(doc, 'button', 'btn btn-secondary btn-sm history-save-script', t('history.saveScript'));
       script.type = 'button';
       script.dataset.focusKey = `${key}:save-script`;
-      script.onclick = () => {
-        if (stoppedStep && !confirmSaveScript(t('history.saveScriptStopped', stoppedStep))) return;
-        downloadBlob(
-          new Blob([replayScript], { type: 'text/javascript;charset=utf-8' }),
-          `agy-replay-scaffold-${Date.now()}.js`,
-        );
-      };
+      script.onclick = downloadScript;
       actions.appendChild(script);
       section.appendChild(actions);
     }

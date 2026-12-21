@@ -1,4 +1,4 @@
-export function createGifWorker() {
+function createGifWorker() {
   return new Worker(new URL('./gif-worker.js', import.meta.url), { type: 'module' });
 }
 

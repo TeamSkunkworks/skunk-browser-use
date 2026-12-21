@@ -437,7 +437,7 @@ function matchEmphasis(src, i, ctx, scan) {
   return { node: { type, children: parseInline(src.slice(start, end), ctx) }, end: end + delim.length };
 }
 
-export function parseInline(src, ctx = { depth: 0, inLink: false }) {
+function parseInline(src, ctx = { depth: 0, inLink: false }) {
   const out = [];
   let text = '';
   const flush = () => {

@@ -241,33 +241,6 @@ export async function remoteShareError(target, driveTypeOf = readDriveType) {
   return null;
 }
 
-export async function remoteDriveLetterSet(driveTypeOf, loadTypes = loadDriveTypes) {
-  if (process.platform !== 'win32') return new Set();
-  try {
-    if (driveTypeOf) {
-      const letters = new Set();
-      for (let code = 65; code <= 90; code += 1) {
-        const letter = String.fromCharCode(code);
-        const access = await driveLetterAccess(letter, driveTypeOf);
-        if (access === 'unknown') return null;
-        if (access === 'remote') letters.add(letter);
-      }
-      return letters;
-    }
-    const types = await loadTypes();
-    if (types == null) return null;
-    const letters = new Set();
-    for (const [letter, type] of types) {
-      const access = driveTypeAccess(type);
-      if (access === 'unknown') return null;
-      if (access === 'remote') letters.add(letter);
-    }
-    return letters;
-  } catch {
-    return null;
-  }
-}
-
 function splitRoot(value) {
   const extendedDrive = value.match(/^(\\\\[?.]\\[A-Za-z]:\\)/i);
   if (extendedDrive) {

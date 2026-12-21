@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { isMainModule } from '../bridge/core/main-module.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -83,12 +84,7 @@ export async function verifyChromium125Executable(env = process.env) {
   return { executable, version };
 }
 
-function isMain() {
-  const entry = process.argv[1];
-  return Boolean(entry) && path.resolve(entry) === path.resolve(fileURLToPath(import.meta.url));
-}
-
-if (isMain()) {
+if (isMainModule(import.meta.url)) {
   try {
     const result = await verifyChromium125Executable(process.env);
     if (!result) {
