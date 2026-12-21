@@ -353,6 +353,104 @@ for (const clickFailed of [false, true]) {
   });
 }
 
+for (const source of ['read', 'extract_table']) {
+  for (const limit of [1, 2]) {
+    for (const save of [false, true]) {
+      test(`${source} can ${save ? 'save' : 'answer'} after exactly ${limit} read chunks`, async () => {
+        const tabId = 1483;
+        setupMockChrome([{ id: tabId, url: 'https://store.example.com/items', title: 'Store' }]);
+        const cdp = new MockCdpController();
+        const table = source === 'extract_table';
+        const chunks = Array.from({ length: limit }, (_, index) => `item-${index + 1}`);
+        const cursorAt = (index) => index ? `${index}.abcdef12` : '';
+        const reads = [];
+        cdp[table ? 'extractTable' : 'readText'] = async (_tabId, { cursor }) => {
+          const index = reads.length;
+          reads.push(cursor);
+          const text = chunks[index];
+          const nextCursor = index + 1 < limit ? cursorAt(index + 1) : '';
+          const body = JSON.stringify({ headers: ['name'], rows: [[text]] });
+          return {
+            ok: true,
+            detail: `${nextCursor ? `cursor=${nextCursor}` : 'end'}\n${table ? body : text}`,
+            download: table
+              ? { exact: true, nextCursor, body, hasHeaders: true, rowCount: 1, format: 'json' }
+              : { exact: true, nextCursor, text },
+          };
+        };
+        const saved = [];
+        cdp.saveDownload = async (_tabId, { content }) => {
+          saved.push(content);
+          return { ok: true, downloadState: 'completed', detail: 'Saved' };
+        };
+        const message = chunks.join(', ');
+        const bridge = new MockBridgeClient([
+          ...chunks.map((_, index) => ({ action: source, cursor: cursorAt(index), format: 'json' })),
+          ...(save ? [{ action: 'save_download', source, format: table ? 'csv' : 'md', filename: table ? 'items.csv' : 'items.md' }] : []),
+          { action: 'done', message },
+        ]);
+        const result = await new AgentLoop({ cdpController: cdp, maxReadChunks: limit }).start({
+          goal: save ? 'Save all items' : 'List all items', targetTabId: tabId, bridgeClient: bridge,
+        });
+
+        assert.deepEqual(reads, chunks.map((_, index) => cursorAt(index)));
+        const last = chunks.at(-1);
+        assert.equal(bridge.queries[limit].lastResults[0].detail,
+          `end\n${table ? JSON.stringify({ headers: ['name'], rows: [[last]] }) : last}`);
+        assert.equal(result.success, true);
+        assert.equal(result.message, message);
+        assert.deepEqual(saved, save ? [table ? ['name', ...chunks].join('\r\n') : chunks.join('')] : []);
+      });
+    }
+  }
+}
+
+for (const [source, nextAction] of [
+  ['read', 'done'], ['extract_table', 'done'], ['read', 'read'], ['read', 'save_download'], ['read', 'batch'],
+]) {
+  test(`partial ${source} at the cap can be recalled before ${nextAction}`, async () => {
+    const tabId = 1484;
+    setupMockChrome([{ id: tabId, url: 'https://store.example.com/items', title: 'Store' }]);
+    const cdp = new MockCdpController();
+    const table = source === 'extract_table';
+    const nextCursor = table ? '' : '5.abcdef12';
+    const detail = table
+      ? 'source=page format=tsv coverage=partial end\nname\nfirst'
+      : `source=page offset=0 length=10 cursor=${nextCursor}\nfirst`;
+    let readCount = 0;
+    cdp[table ? 'extractTable' : 'readText'] = async () => {
+      readCount += 1;
+      const download = table
+        ? { body: 'name\nfirst', exact: false, nextCursor, format: 'tsv', hasHeaders: true, rowCount: 1 }
+        : { text: 'first', exact: true, nextCursor };
+      return { ok: true, detail, download };
+    };
+    const moreRead = { action: 'read', cursor: nextCursor };
+    const bridge = new MockBridgeClient([
+      { action: source },
+      { action: 'get_read_result', id: 'r1' },
+      nextAction === 'done' ? { action: 'done', message: 'first' }
+        : nextAction === 'save_download' ? { action: 'save_download', source: 'read', all: true, format: 'md' }
+          : nextAction === 'batch' ? { action: 'batch', actions: [moreRead] } : moreRead,
+    ]);
+    const result = await new AgentLoop({ cdpController: cdp, maxReadChunks: 1 }).start({
+      goal: 'Read the body', targetTabId: tabId, bridgeClient: bridge,
+    });
+
+    assert.equal(readCount, 1);
+    assert.equal(bridge.queries[1].lastResults[0].detail, detail);
+    assert.match(buildObservation(bridge.queries[1]), /read result is partial/);
+    assert.equal(bridge.queries[2].lastResults[0].detail, detail);
+    if (nextAction === 'done') {
+      assert.equal(result.success, true);
+      assert.match(result.message, /^first\n\n.*끝까지 읽지 못했습니다/);
+    } else {
+      assert.equal(result.outcome, 'paused_read_chunks');
+      assert.match(result.reason, /끝까지 읽지 못했습니다/);
+    }
+  });
+}
+
 test('file-only table downloads page internally and reduce model calls and prompt bytes', async () => {
   const rows = Array.from({ length: 60 }, (_, index) => [
     `row-${String(index + 1).padStart(3, '0')}`,
@@ -2157,7 +2255,8 @@ test('Scenarios 25-28: unchanging repetition, cursor reads and read chunk limits
   assert.strictEqual(res28.outcome, 'paused_read_chunks');
   assert.ok(!String(res28.reason).includes('페이지 변화 없는 상태'));
   assert.strictEqual(cdp28.executedActions.filter((entry) => entry.type === 'read').length, 4);
-  assert.strictEqual(mockBridge28.queries.length, 4);
+  assert.strictEqual(mockBridge28.queries.length, 5);
+  assert.match(mockBridge28.queries[4].lastResults[0].detail, /hello/);
   assert.strictEqual(loop28.isRunning, false);
   console.log('OK Scenario 28 passed: Read chunk limit uses its own stop reason');
 
