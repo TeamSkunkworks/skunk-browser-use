@@ -836,6 +836,79 @@ test('saved PDFs and files redact the tab URL before truncation', async (t) => {
   assert.equal(controller.downloadDetail(), `${pdf.detail}\n${md.detail}`);
 });
 
+test('savePdf writes mixed binary chunks at the byte limit and closes an oversized stream', async (t) => {
+  const parts = ['%PDF-1.7\n<< /Length 3 >>\nstream\n', '\x00\x80\xff', '\nendst', 'ream\n<< /Type /Pa', 'ges /Count 3 >>'];
+  const expected = Buffer.from(parts.join(''), 'latin1');
+  const controller = new CdpController();
+  const target = { tabId: 42 };
+  controller.withSession = (_tabId, work) => work(target);
+  const closed = [];
+  const blobs = [];
+  const blobPartSizes = [];
+  let reads = 0;
+  controller.sendCommand = async (_target, method, params) => {
+    switch (method) {
+      case 'Page.printToPDF':
+        reads = 0;
+        return { stream: 'report' };
+      case 'IO.read': {
+        const index = reads++;
+        const binary = index % 2 === 1;
+        return {
+          data: binary ? Buffer.from(parts[index], 'latin1').toString('base64') : parts[index],
+          base64Encoded: binary,
+          eof: reads === parts.length,
+        };
+      }
+      case 'IO.close':
+        closed.push(params.handle);
+        return {};
+      case 'Target.getTargetInfo':
+        return { targetInfo: { url: 'https://example.test/' } };
+      default:
+        assert.fail(`Unexpected command: ${method}`);
+    }
+  };
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.method(URL, 'createObjectURL', (blob) => {
+    blobs.push(blob);
+    return 'blob:report';
+  });
+  t.mock.method(URL, 'revokeObjectURL', () => {});
+  const previousDocument = globalThis.document;
+  const NativeBlob = globalThis.Blob;
+  globalThis.Blob = class extends NativeBlob {
+    constructor(blobParts, options) {
+      super(blobParts, options);
+      assert.ok(blobParts.every((part) => part instanceof Uint8Array));
+      blobPartSizes.push(blobParts.map((part) => part.byteLength));
+    }
+  };
+  globalThis.document = {
+    createElement: () => ({ click() {}, remove() {} }),
+    body: { appendChild() {} },
+  };
+  t.after(() => {
+    t.mock.timers.tick(10000);
+    globalThis.Blob = NativeBlob;
+    if (previousDocument === undefined) delete globalThis.document;
+    else globalThis.document = previousDocument;
+  });
+
+  const saved = await controller.savePdf(target.tabId, { filename: 'report.pdf', maxBytes: expected.length });
+  assert.equal(saved.detail, 'unconfirmed report.pdf (3 pages) https://example.test/');
+  assert.equal(blobs[0].type, 'application/pdf');
+  assert.deepEqual(Buffer.from(await blobs[0].arrayBuffer()), expected);
+  assert.deepEqual(blobPartSizes, [parts.map((part) => part.length)]);
+  assert.deepEqual(closed, ['report']);
+
+  assert.deepEqual(await controller.savePdf(target.tabId, { maxBytes: expected.length - 1 }), {
+    ok: false, reason: 'size_limit_exceeded', downloadState: 'failed',
+  });
+  assert.deepEqual(closed, ['report', 'report']);
+  assert.equal(blobs.length, 1);
+});
+
 test('savePdf closes a stream returned after the print command times out', async (t) => {
   const previousChrome = globalThis.chrome;
   t.after(() => { globalThis.chrome = previousChrome; });

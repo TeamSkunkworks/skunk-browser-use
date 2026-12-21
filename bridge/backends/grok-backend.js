@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createBoundedLineReader, createReasoningBuffer, STREAM_LINE_LIMIT } from './cli-output-limits.js';
@@ -11,6 +11,8 @@ const CLOSE_TIMEOUT_MS = 1_500;
 const STDERR_LIMIT = 4096;
 const LOGIN_HINT = 'Sign in with `grok login` or set `XAI_API_KEY` for the bridge.';
 const SUPPORTED_VERSION = 'grok 1.0.45 (c33bff361a6f)';
+const VERSION_CACHE_LIMIT = 8;
+const versionCache = new Map();
 const SUPPORT_HINT = 'See “Grok 지원 조건” in README.md.';
 const UNSUPPORTED = `The bridge requires ${SUPPORTED_VERSION}, an empty model tool registry before the first prompt, and a turn-completion notification guaranteed to follow all tool events. ${SUPPORT_HINT} Select another provider if these conditions cannot be met.`;
 const DENIED_TOOL_CLASSES = ['bash', 'read', 'edit', 'grep', 'mcp', 'webfetch', 'websearch'];
@@ -464,8 +466,24 @@ function promptId(requestId) {
 
 const DEFAULT_PROTOCOL = {
   async supportsCli(cli, signal, run = (args, options) => runAgentProcess(cli, args, options)) {
+    const cliPath = cli.path;
+    const stats = cliPath ? await stat(cliPath).catch(() => null) : null;
+    signal?.throwIfAborted();
+    const cached = versionCache.get(cliPath);
+    if (stats && cached?.mtimeMs === stats.mtimeMs && cached.size === stats.size) return cached.supported;
+    versionCache.delete(cliPath);
+
     const { code, stdout } = await run(['--version'], { signal, cwd: os.tmpdir(), timeoutMs: 5_000 });
-    return code === 0 && stdout.trim().replace(/ \[stable\]$/, '') === SUPPORTED_VERSION;
+    signal?.throwIfAborted();
+    if (code !== 0) return false;
+    const supported = stdout.trim().replace(/ \[stable\]$/, '') === SUPPORTED_VERSION;
+    if (stats) {
+      if (!versionCache.has(cliPath) && versionCache.size >= VERSION_CACHE_LIMIT) {
+        versionCache.delete(versionCache.keys().next().value);
+      }
+      versionCache.set(cliPath, { mtimeMs: stats.mtimeMs, size: stats.size, supported });
+    }
+    return supported;
   },
   effectiveTools: (_session, observedTools) => observedTools,
   isTurnComplete: (frame, sessionId, requestId) => frame.id == null &&

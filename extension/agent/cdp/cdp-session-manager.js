@@ -51,6 +51,7 @@ function executionContextKey(sessionId, contextId) {
 }
 
 const SETTLE_STALE_REQUEST_MS = 1000;
+const DISCARDED_REQUEST_LIMIT = 1024;
 export const FRAME_READ_TIMEOUT_MS = 1500;
 
 export function requestBlocksSettle(request, { since = 0, now = Date.now(), staleMs = SETTLE_STALE_REQUEST_MS } = {}) {
@@ -392,6 +393,15 @@ export class CdpSessionManager {
     if (!request?.worker && !LONG_LIVED_REQUEST_TYPES.has(request?.type)) this.lastNetAt = Date.now();
   }
 
+  #discardRequest(requestKey) {
+    if (!requestKey) return;
+    const discarded = this.discardedRequestIds;
+    discarded.add(requestKey);
+    if (discarded.size > DISCARDED_REQUEST_LIMIT) {
+      discarded.delete(discarded.values().next().value);
+    }
+  }
+
   clearSessionRequests(sessionId) {
     if (!sessionId) return;
     const prefix = `${sessionId}:`;
@@ -602,6 +612,7 @@ export class CdpSessionManager {
       }
       if (!source.sessionId) {
         this.sessionCrashed = true;
+        this.discardedRequestIds.clear();
         this.clearPendingDialog();
         for (const waiter of this._crashWaiters) {
           ignoreError(() => { waiter.reject(); });
@@ -667,7 +678,7 @@ export class CdpSessionManager {
       for (const [requestId, { row }] of this.pendingRequests) {
         if (!loaderId || this.networkRowLoaders.get(row) !== loaderId) {
           this.pendingRequests.delete(requestId);
-          this.discardedRequestIds.add(requestId);
+          this.#discardRequest(requestId);
         }
       }
       this.inflight = this.pendingRequests.size;
@@ -740,7 +751,7 @@ export class CdpSessionManager {
       const childSession = source.sessionId ? this.childSessions.get(source.sessionId) : null;
       if (source.sessionId && childSession?.type !== 'service_worker' && childSession?.documentLoaderId !== this.mainDocumentLoaderId) return;
       if (!shouldTrackChildNetworkType(source, childSession, params?.type)) {
-        if (requestKey) this.discardedRequestIds.add(requestKey);
+        this.#discardRequest(requestKey);
         return;
       }
       const isWorker = isWorkerTargetType(childSession?.type);
@@ -748,7 +759,7 @@ export class CdpSessionManager {
       const sourceOrigin = webOriginOf(params?.documentURL) || webOriginOf(childSession?.url);
       if (params?.type === 'Document') {
         if (this.isDuplicateChildDocumentRequest(source.sessionId, isWorker, params)) {
-          if (requestKey) this.discardedRequestIds.add(requestKey);
+          this.#discardRequest(requestKey);
           return;
         }
         if (!isWorker && params?.requestId) {
@@ -783,7 +794,7 @@ export class CdpSessionManager {
       const childSession = source.sessionId ? this.childSessions.get(source.sessionId) : null;
       if (source.sessionId && childSession?.type !== 'service_worker' && childSession?.documentLoaderId !== this.mainDocumentLoaderId) return;
       if (!this.pendingRequests?.has(requestKey) && !shouldTrackChildNetworkType(source, childSession, params?.type)) {
-        if (requestKey) this.discardedRequestIds.add(requestKey);
+        this.#discardRequest(requestKey);
         return;
       }
       const isWorker = isWorkerTargetType(childSession?.type);

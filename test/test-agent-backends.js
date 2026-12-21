@@ -879,15 +879,15 @@ test('isolated done candidates keep run resources until completion or cancellati
   process.env.AGY_BRIDGE_DEV_LOG = logPath;
   delete process.env.AGY_BRIDGE_DEV_RAW;
   resetDevLog();
-  const append = fs.promises.appendFile;
+  const open = fs.promises.open;
   const writeStarted = Promise.withResolvers();
   const releaseWrite = Promise.withResolvers();
-  t.mock.method(fs.promises, 'appendFile', async (file, ...args) => {
-    if (file === logPath) {
+  t.mock.method(fs.promises, 'open', async (file, flags, ...args) => {
+    if (file === logPath && flags === 'a') {
       writeStarted.resolve();
       await releaseWrite.promise;
     }
-    return append(file, ...args);
+    return open(file, flags, ...args);
   });
   t.after(() => {
     for (const [key, value] of Object.entries(previous)) {

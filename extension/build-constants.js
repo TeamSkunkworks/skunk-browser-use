@@ -100,6 +100,7 @@ export const EXTENSION_SOURCES = Object.freeze([
   'ui/drawer-focus.js',
   'ui/gif-object-url.js',
   'ui/header-tab.js',
+  'ui/late-run-usage.js',
   'ui/markdown-entities.js',
   'ui/markdown.js',
   'ui/resume-draft.js',

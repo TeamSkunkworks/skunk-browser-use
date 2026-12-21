@@ -15,6 +15,7 @@ import { CONTEXT_ROW_TEXT_LIMIT, formatObservationLine, formatObservationLines, 
 import { AgentLoop, pageControlFailureReason, PAGE_UNCONTROLLABLE } from '../extension/agent/loop/agent-loop.js';
 import { bytesFromBase64, jpegPixelSize } from '../extension/agent/media/gif-frames.js';
 import { PAGE_FINGERPRINT_SCRIPT, pageSignature, stallSignature } from '../extension/agent/snapshot/page-fingerprint.js';
+import { buildExtractTableScript } from '../extension/agent/page-scripts/read.js';
 import { classifyRiskyAction, createRiskyState, isSamePointTarget } from '../extension/agent/risky-actions.js';
 import { MODEL_SCREEN_MAX_SIDE } from '../extension/agent/media/screen-capture.js';
 import { assertChromiumVersion, isChromium125Required, minimumChromiumMajor, resolveChromium125Executable } from '../scripts/check-chromium-125.js';
@@ -8262,6 +8263,46 @@ run('표 추출: 출력 셀 상한 뒤의 행도 커서로 이어 읽고 rendere
     assert.ok(later.detail.includes('\n200\t'), later.detail.split('\n')[1]);
     assert.ok(endsTable(later.detail), later.detail);
     assert.match((await ctl.extractTable(TAB_ID, { cursor: `999.${cursor[2]}` })).detail, /^stale:/);
+  }));
+
+run('table paging skips innerText reads but invalidates after a CSSOM-only change outside the page', () =>
+  withController('/quiet', async ({ page }) => {
+    await page.setContent(`<style>.updated { display: none }</style>
+<table><tr><th>Order</th></tr>
+<tr><td><span class="original">First</span><span class="updated">Changed</span></td></tr>
+<tr><td>Second</td></tr><tr><td>Third</td></tr></table>`);
+    await page.evaluate(() => {
+      window.cellTextReads = 0;
+      const getter = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'innerText').get;
+      for (const cell of document.querySelectorAll('td, th')) {
+        Object.defineProperty(cell, 'innerText', {
+          get() {
+            window.cellTextReads++;
+            return getter.call(this);
+          },
+        });
+      }
+    });
+    const read = (start) => page.evaluate(buildExtractTableScript(null, { start, maxRows: 1 }));
+    const initial = await read(0);
+    assert.deepEqual(initial.table.rows, [['First']]);
+    assert.ok(await page.evaluate(() => window.cellTextReads > 0));
+    await page.evaluate(() => { window.cellTextReads = 0; });
+
+    const next = await read(1);
+    assert.deepEqual(next.table.rows, [['Second']]);
+    assert.equal(next.paging.digest, initial.paging.digest);
+    assert.equal(await page.evaluate(() => window.cellTextReads), 0);
+
+    await page.evaluate(() => {
+      const sheet = document.styleSheets[0];
+      sheet.deleteRule(0);
+      sheet.insertRule('.original { display: none }', 0);
+    });
+    const changed = await read(1);
+    assert.notEqual(changed.paging.digest, initial.paging.digest);
+    assert.deepEqual(changed.table.rows, [['Second']]);
+    assert.deepEqual((await read(0)).table.rows, [['Changed']]);
   }));
 
 run('표 추출: 머리글이 없는 바깥 표는 건너뛰고 안쪽 표를 고른다', () =>

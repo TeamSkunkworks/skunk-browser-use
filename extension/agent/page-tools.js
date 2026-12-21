@@ -349,39 +349,97 @@ export const DOWNLOAD_MIME_TYPES = Object.freeze({
   md: 'text/markdown;charset=utf-8',
 });
 
-export function countPdfPages(pdfString) {
-  if (typeof pdfString !== 'string') return 1;
-  const tokens = /%[^\r\n]*|<<|>>|<[\da-f\s]*>|[()[\]]|\/[^\s()[\]<>/%]+|[^\s()[\]<>/%]+/gi;
-  const stringDelimiters = /\\[\s\S]|[()]/g;
+export function countPdfPages(pdf) {
+  const binary = Array.isArray(pdf);
+  if (!binary && typeof pdf !== 'string') return 1;
+  const chunks = binary ? pdf : [pdf];
+  let chunkIndex = 0;
+  let chunk = chunks[0];
+  let offset = 0;
+  const read = () => {
+    while (chunk && offset >= chunk.length) {
+      chunk = chunks[++chunkIndex];
+      offset = 0;
+    }
+    if (!chunk) return '';
+    return binary ? String.fromCharCode(chunk[offset++]) : chunk.charAt(offset++);
+  };
+  const skipStream = () => {
+    const marker = 'endstream';
+    while (chunk) {
+      const at = chunk.indexOf(binary ? 101 : 'e', offset);
+      if (at < 0) {
+        chunk = chunks[++chunkIndex];
+        offset = 0;
+        continue;
+      }
+      const startChunk = chunkIndex;
+      offset = at + 1;
+      let i = 1;
+      while (i < marker.length && read() === marker[i]) i++;
+      if (i === marker.length) return;
+      chunkIndex = startChunk;
+      chunk = chunks[startChunk];
+      offset = at + 1;
+    }
+  };
+  const whitespace = /[\s\0]/;
+  const delimiter = /[\s\0()[\]<>/%]/;
   const dictionaries = [];
   let arrayDepth = 0;
   let previous = '';
   let total = 0;
   let leafCount = 0;
   let fallbackCount = 0;
-  let match;
-  while ((match = tokens.exec(pdfString)) !== null) {
-    const [token] = match;
-    if (token.startsWith('%')) continue;
+  let char = read();
+  while (char) {
+    if (whitespace.test(char)) {
+      char = read();
+      continue;
+    }
+    if (char === '%') {
+      do { char = read(); } while (char && char !== '\r' && char !== '\n');
+      continue;
+    }
+    let token = char;
+    let count = 0;
+    char = read();
+    if (token === '(') {
+      let depth = 1;
+      while (char && depth) {
+        if (char === '\\') read();
+        else if (char === '(') depth++;
+        else if (char === ')') depth--;
+        char = read();
+      }
+    } else if (token === '<' || token === '>') {
+      if (char === token) {
+        token += char;
+        char = read();
+      } else if (token === '<') {
+        while (char && char !== '>') char = read();
+        char = read();
+      }
+    } else if (token === '/' || !delimiter.test(token)) {
+      let decimal = previous === '/Count' && token >= '0' && token <= '9';
+      if (decimal) count = Number(token);
+      while (char && !delimiter.test(char)) {
+        if (token.length <= 7) token += char;
+        if (decimal) {
+          decimal = char >= '0' && char <= '9';
+          if (decimal) count = count * 10 + Number(char);
+        }
+        char = read();
+      }
+      if (!decimal || !Number.isSafeInteger(count)) count = 0;
+    }
     switch (token) {
-      case '(': {
-        stringDelimiters.lastIndex = tokens.lastIndex;
-        let depth = 1;
-        let delimiter;
-        while (depth && (delimiter = stringDelimiters.exec(pdfString)) !== null) {
-          if (delimiter[0] === '(') depth++;
-          if (delimiter[0] === ')') depth--;
-        }
-        tokens.lastIndex = depth ? pdfString.length : stringDelimiters.lastIndex;
-        break;
-      }
-      case 'stream': {
+      case 'stream':
         if (previous === '>>') {
-          const end = pdfString.indexOf('endstream', tokens.lastIndex);
-          tokens.lastIndex = end === -1 ? pdfString.length : end + 'endstream'.length;
+          skipStream();
+          char = read();
         }
         break;
-      }
       case '<<':
         dictionaries.push({ type: '', count: 0, arrayDepth });
         break;
@@ -400,12 +458,9 @@ export function countPdfPages(pdfString) {
       default: {
         const dict = dictionaries.at(-1);
         if (dict && dict.arrayDepth === arrayDepth && previous === '/Type') dict.type = token;
-        if (previous === '/Count' && /^\d+$/.test(token)) {
-          const count = Number(token);
-          if (Number.isSafeInteger(count) && count > 0) {
-            fallbackCount ||= count;
-            if (dict && dict.arrayDepth === arrayDepth) dict.count = count;
-          }
+        if (count > 0) {
+          fallbackCount ||= count;
+          if (dict && dict.arrayDepth === arrayDepth) dict.count = count;
         }
       }
     }

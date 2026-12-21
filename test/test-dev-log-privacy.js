@@ -1,5 +1,6 @@
-import { spawnSync } from 'node:child_process';
-import { once } from 'node:events';
+import childProcess, { spawnSync } from 'node:child_process';
+import { EventEmitter, once } from 'node:events';
+import { PassThrough, Writable } from 'node:stream';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -1251,10 +1252,14 @@ test('a stalled raw writer drops queued lines past 32 and warns', async () => {
   const warnings = [];
   const original = console.warn;
   console.warn = (...args) => warnings.push(args.join(' '));
+  const batches = [];
   resetDevLog();
   setDevLogWindowsRawWriterForTests(async (file, serialized) => {
     await gate;
-    if (serialized) fs.appendFileSync(file, serialized);
+    if (serialized) {
+      fs.appendFileSync(file, serialized);
+      batches.push(serialized.trim().split('\n').map((line) => JSON.parse(line).step));
+    }
   });
   try {
     for (let step = 1; step <= 40; step += 1) {
@@ -1264,6 +1269,7 @@ test('a stalled raw writer drops queued lines past 32 and warns', async () => {
     release();
     await flushDevLog();
     assert.match(warnings.join('\n'), /Dropped 8 dev log lines while the write queue was full/);
+    assert.deepEqual(batches, [[1], Array.from({ length: 31 }, (_, index) => index + 2)]);
     const text = fs.readFileSync(rawPath, 'utf8');
     assert.match(text, /cap-line-1\b/);
     assert.match(text, /cap-line-32\b/);
@@ -1277,6 +1283,146 @@ test('a stalled raw writer drops queued lines past 32 and warns', async () => {
     resetDevLog();
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('raw mode checks a legacy rotation asynchronously before choosing isolated destinations', { timeout: 5000 }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-async-separation-'));
+  const support = path.join(dir, 'dev.jsonl');
+  const rotated = `${support}.1`;
+  const separated = supportSibling(support);
+  const cleanLine = '{"kind":"action"}\r\n';
+  const legacy = cleanLine.repeat(4000) + `{"kind":"action","text":"${SECRET}"}`;
+  fs.writeFileSync(rotated, legacy);
+  const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_RAW: '1', AGY_BRIDGE_DEV_LOG: support, AGY_BRIDGE_DEV_RAW_LOG: separated };
+  const scanStarted = Promise.withResolvers();
+  const allowScan = Promise.withResolvers();
+  const open = fs.promises.open;
+  const readFileSync = fs.readFileSync;
+  const wholeFileReads = [];
+  t.mock.method(fs.promises, 'open', async (name, flags, ...args) => {
+    if (name === rotated && typeof flags === 'number') {
+      scanStarted.resolve();
+      await allowScan.promise;
+    }
+    return open(name, flags, ...args);
+  });
+  t.mock.method(fs, 'readFileSync', (name, ...args) => {
+    if (name === rotated) wholeFileReads.push(name);
+    return readFileSync(name, ...args);
+  });
+  resetDevLog();
+  setDevLogWindowsRawWriterForTests(async (file, serialized) => {
+    if (serialized) fs.appendFileSync(file, serialized);
+  });
+  try {
+    devLog({ kind: 'stdin.goal', step: 1, toConsole: false }, 'do not put this in support logs', undefined, env);
+    await scanStarted.promise;
+    assert.deepEqual(wholeFileReads, []);
+    assert.equal(fs.existsSync(separated), false);
+    allowScan.resolve();
+    await flushDevLog();
+
+    assert.equal(readFileSync(rotated, 'utf8'), legacy);
+    assert.equal(fs.existsSync(support), false);
+    assert.deepEqual(lines(separated).map(({ step, text }) => [step, text]), [[1, undefined]]);
+    assert.deepEqual(wholeFileReads, []);
+  } finally {
+    allowScan.resolve();
+    await flushDevLog();
+    resetDevLog();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Windows raw batches stop at rotation and destination boundaries', { skip: process.platform !== 'win32' }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-queue-rotation-'));
+  const first = path.join(dir, 'a.jsonl');
+  const second = path.join(dir, 'b.jsonl');
+  const gate = Promise.withResolvers();
+  const batches = [];
+  resetDevLog();
+  setDevLogWindowsRawWriterForTests(async (file, serialized) => {
+    await gate.promise;
+    if (!serialized) return;
+    batches.push(serialized.trim().split('\n').map((line) => JSON.parse(line).step));
+    fs.appendFileSync(file, serialized);
+  });
+  try {
+    for (const [index, file] of [first, first, first, first, second, second, first].entries()) {
+      devLog({ kind: 'stdin.goal', step: index + 1, toConsole: false }, 'x'.repeat(220), undefined, {
+        AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_RAW: '1', AGY_BRIDGE_DEV_RAW_LOG: file, AGY_BRIDGE_DEV_LOG_MAX_BYTES: '750',
+      });
+    }
+    gate.resolve();
+    await flushDevLog();
+    assert.deepEqual(batches, [[1], [2], [3, 4], [5, 6], [7]]);
+    assert.deepEqual(lines(`${first}.1`).map(({ step }) => step), [3, 4]);
+    assert.deepEqual(lines(first).map(({ step }) => step), [7]);
+    assert.deepEqual(lines(second).map(({ step }) => step), [5, 6]);
+    assert.equal(fs.existsSync(`${second}.1`), false);
+  } finally {
+    gate.resolve();
+    await flushDevLog();
+    resetDevLog();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Windows raw writer uses a system PowerShell fallback and drains after a timeout', { skip: process.platform !== 'win32' }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-writer-timeout-'));
+  const rawPath = path.join(dir, 'raw.jsonl');
+  const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_RAW: '1', AGY_BRIDGE_DEV_RAW_LOG: rawPath };
+  const originalSystemRoot = process.env.SystemRoot;
+  const originalWindir = process.env.windir;
+  delete process.env.SystemRoot;
+  process.env.windir = 'D:\\Windows';
+  t.after(() => {
+    if (originalSystemRoot === undefined) delete process.env.SystemRoot;
+    else process.env.SystemRoot = originalSystemRoot;
+    if (originalWindir === undefined) delete process.env.windir;
+    else process.env.windir = originalWindir;
+    resetDevLog();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  resetDevLog();
+  const warnings = t.mock.method(console, 'warn', () => {});
+  const invocations = [];
+  let kills = 0;
+  t.mock.method(childProcess, 'spawn', (command, _args, options) => {
+    const stalls = invocations.length === 0;
+    invocations.push([command, options.env.SystemRoot]);
+    const child = new EventEmitter();
+    child.stderr = new PassThrough();
+    child.stdin = new Writable({
+      write(chunk, _encoding, done) {
+        if (!stalls) fs.appendFileSync(options.env.AGY_RAW_FILE, chunk);
+        done();
+      },
+    });
+    child.stdin.once('finish', () => {
+      if (!stalls) child.emit('close', 0);
+    });
+    child.kill = () => {
+      kills += 1;
+      child.emit('close', null);
+      return true;
+    };
+    return child;
+  });
+
+  devLog({ kind: 'stdin.goal', step: 1, toConsole: false }, 'timed-out-entry', undefined, env);
+  delete process.env.windir;
+  devLog({ kind: 'stdin.goal', step: 2, toConsole: false }, 'entry-after-timeout', undefined, env);
+  devLog({ kind: 'stdin.goal', step: 3, toConsole: false }, 'last-in-batch', undefined, env);
+  t.mock.timers.tick(60_000);
+  await flushDevLog();
+
+  const executable = 'System32\\WindowsPowerShell\\v1.0\\powershell.exe';
+  assert.deepEqual(invocations, ['D:\\Windows', 'C:\\Windows'].map((root) => [`${root}\\${executable}`, root]));
+  assert.equal(kills, 1);
+  assert.match(warnings.mock.calls[0]?.arguments[0] ?? '', /Windows raw log writer timed out/);
+  assert.deepEqual(lines(rawPath).map(({ step }) => step), [2, 3]);
 });
 
 test('preamble body is written again after the raw log rotates and stays out of the support log', async () => {
@@ -2034,7 +2180,8 @@ test('failed model turns log safe response metadata and exactly one final error 
           assert.ok(!stdout.join('\n').includes(SECRET));
           assert.equal(fs.existsSync(rawPath), false);
         } else {
-          for (const [id] of cases) assert.ok(fileText(rawPath).includes(`${SECRET}_${id}`));
+          const raw = fileText(rawPath);
+          for (const [id] of cases) assert.ok(raw.includes(`${SECRET}_${id}`), `Missing raw result for ${id}: ${stderr.join('\n')}`);
         }
         if (mode !== 'normal') {
           const events = lines(logPath);

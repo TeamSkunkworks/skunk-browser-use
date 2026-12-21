@@ -69,6 +69,10 @@ function makeContext(rowcount, colcount) {
     disconnect() {
       this.targets = [];
     }
+
+    takeRecords() {
+      return [];
+    }
   }
   const cacheWindow = {};
   const run = () => new Function(

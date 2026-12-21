@@ -39,6 +39,9 @@ function withStorage(fn, seed = {}) {
         async remove(keys) {
           for (const key of [keys].flat()) delete data[key];
         },
+        async getKeys() {
+          return Object.keys(data);
+        },
       },
     },
   };
@@ -563,12 +566,16 @@ function createHistoryViewHarness(store, { confirmExport = () => true, confirmSa
       return this.attributes.get(name) ?? null;
     }
     append(...nodes) {
-      for (const node of nodes) {
-        if (!node) continue;
+      const appended = nodes.flatMap((node) => {
+        if (!node) return [];
+        return node.tagName === '#DOCUMENT-FRAGMENT' ? [...node.children] : node;
+      });
+      for (const node of appended) {
         node.parentElement?.removeChild?.(node);
         node.parentElement = this;
         this.children.push(node);
       }
+      if (appended.length) this.onChildrenAdded?.(appended);
     }
     appendChild(node) {
       this.append(node);
@@ -668,9 +675,21 @@ function createHistoryViewHarness(store, { confirmExport = () => true, confirmSa
     }
   }
 
+  const frames = new Map();
+  let nextFrame = 0;
   const doc = {
     activeElement: null,
     root: null,
+    defaultView: {
+      requestAnimationFrame(callback) {
+        const id = nextFrame++;
+        frames.set(id, callback);
+        return id;
+      },
+      cancelAnimationFrame(id) {
+        frames.delete(id);
+      },
+    },
     createElement(tagName) {
       return new FakeElement(tagName, doc);
     },
@@ -758,6 +777,15 @@ function createHistoryViewHarness(store, { confirmExport = () => true, confirmSa
     list,
     detailView,
     downloads,
+    advanceFrame() {
+      const callbacks = [...frames.values()];
+      frames.clear();
+      for (const callback of callbacks) callback();
+      return callbacks.length > 0;
+    },
+    rowIds() {
+      return list.querySelectorAll('.history-open').map((button) => button.dataset.threadId);
+    },
     async flushDownloads() {
       await Promise.all(pendingDownloads.splice(0));
     },
@@ -773,6 +801,281 @@ function createHistoryViewHarness(store, { confirmExport = () => true, confirmSa
     },
   };
 }
+
+function historyViewThread(id, { goal = id, outcome = 'done', updatedAt = Date.now() } = {}) {
+  return {
+    id,
+    goal,
+    createdAt: updatedAt,
+    updatedAt,
+    turns: [{ goal, startedAt: updatedAt, endedAt: updatedAt, outcome, steps: [] }],
+  };
+}
+
+function historyViewSeed(threads, settings = {}) {
+  return {
+    ...settings,
+    [HISTORY_INDEX_VERSION_KEY]: HISTORY_INDEX_VERSION,
+    [HISTORY_INDEX_KEY]: threads.map(summarizeThread),
+    ...Object.fromEntries(threads.map((thread) => [threadStorageKey(thread.id), thread])),
+  };
+}
+
+function watchHistoryChanges() {
+  const listeners = [];
+  globalThis.chrome.storage.onChanged = {
+    addListener(listener) {
+      listeners.push(listener);
+    },
+  };
+  return (changes, area = 'local') => {
+    for (const listener of listeners) listener(changes, area);
+  };
+}
+
+const flushHistoryView = () => new Promise(setImmediate);
+const HISTORY_DAY_MS = 86_400_000;
+
+test('history view shares the opening index load and searches and filters without storage reads or history locks', async (context) => {
+  const now = new Date(2026, 6, 15, 12).getTime();
+  context.mock.timers.enable({ apis: ['Date', 'setTimeout'], now });
+  const recent = historyViewThread('recent', { goal: 'alpha recent' });
+  const failed = historyViewThread('failed', { goal: 'alpha failed', outcome: 'error', updatedAt: now - 1 });
+  const old = historyViewThread('old', { goal: 'alpha old', updatedAt: now - 10 * HISTORY_DAY_MS });
+
+  await withStorage(async (store, data, _reads, requests) => {
+    const lock = context.mock.method(store, 'withLock');
+    const harness = createHistoryViewHarness(store);
+    try {
+      const opening = harness.view.open();
+      harness.clickChip(harness.outcomeFilter, 'outcome', 'error');
+      await opening;
+      await flushHistoryView();
+      assert.deepEqual(harness.rowIds(), [failed.id]);
+      assert.equal(lock.mock.calls.length, 1);
+      const openingReads = requests.length;
+
+      harness.clickChip(harness.outcomeFilter, 'outcome', 'all');
+      harness.search.value = 'alpha recent';
+      harness.search.dispatchEvent({ type: 'input' });
+      context.mock.timers.tick(200);
+      await flushHistoryView();
+      assert.deepEqual(harness.rowIds(), [recent.id]);
+
+      harness.search.value = 'alpha';
+      harness.clickChip(harness.periodFilter, 'period', '7d');
+      await flushHistoryView();
+      assert.deepEqual(harness.rowIds(), [recent.id, failed.id]);
+
+      harness.clickChip(harness.periodFilter, 'period', 'custom');
+      harness.dateFrom.value = '2026-07-05';
+      harness.dateTo.value = '2026-07-05';
+      harness.dateFrom.dispatchEvent({ type: 'change' });
+      await flushHistoryView();
+      assert.deepEqual(harness.rowIds(), [old.id]);
+      assert.equal(lock.mock.calls.length, 1);
+      assert.equal(requests.length, openingReads);
+
+      harness.view.close();
+      data[HISTORY_INDEX_KEY] = [summarizeThread(recent)];
+      harness.clickChip(harness.periodFilter, 'period', 'all');
+      await harness.view.open();
+      assert.deepEqual(harness.rowIds(), [recent.id]);
+      assert.equal(lock.mock.calls.length, 2);
+    } finally {
+      harness.view.close();
+    }
+  }, historyViewSeed([recent, failed, old]));
+});
+
+test('open history invalidates its index on local storage changes, retention settings, and its own deletions', async () => {
+  const now = Date.now();
+  const recent = historyViewThread('recent', { updatedAt: now - 2_000 });
+  const pending = historyViewThread('pending', { updatedAt: now - 1_000 });
+  const older = historyViewThread('older', { updatedAt: now - 10 * HISTORY_DAY_MS });
+  const added = historyViewThread('added', { updatedAt: now });
+
+  await withStorage(async (store, data) => {
+    const notify = watchHistoryChanges();
+    const harness = createHistoryViewHarness(store);
+    const previousConfirm = globalThis.confirm;
+    globalThis.confirm = () => true;
+    try {
+      await harness.view.open();
+      assert.deepEqual(harness.rowIds(), [pending.id, recent.id, older.id]);
+
+      data[threadStorageKey(added.id)] = added;
+      data[HISTORY_INDEX_KEY].unshift(summarizeThread(added));
+      const indexChange = { [HISTORY_INDEX_KEY]: { newValue: data[HISTORY_INDEX_KEY] } };
+      notify(indexChange, 'sync');
+      await flushHistoryView();
+      assert.deepEqual(harness.rowIds(), [pending.id, recent.id, older.id]);
+      notify(indexChange);
+      await flushHistoryView();
+      assert.deepEqual(harness.rowIds(), [added.id, pending.id, recent.id, older.id]);
+
+      data.historyMaxDays = 2;
+      notify({ historyMaxDays: { newValue: 2 } });
+      await flushHistoryView();
+      assert.deepEqual(harness.rowIds(), [added.id, pending.id, recent.id]);
+      assert.equal(Object.hasOwn(data, threadStorageKey(older.id)), false);
+
+      data.historyMaxEntries = 2;
+      notify({ historyMaxEntries: { newValue: 2 } });
+      await flushHistoryView();
+      assert.deepEqual(harness.rowIds(), [added.id, pending.id]);
+      assert.equal(Object.hasOwn(data, threadStorageKey(recent.id)), false);
+
+      await harness.list.querySelector('.history-delete').onclick();
+      assert.deepEqual(harness.rowIds(), [pending.id]);
+      assert.equal(Object.hasOwn(data, threadStorageKey(added.id)), false);
+
+      assert.equal(await harness.view.clearAll(), true);
+      assert.deepEqual(harness.rowIds(), []);
+      assert.equal(Object.hasOwn(data, threadStorageKey(pending.id)), false);
+    } finally {
+      harness.view.close();
+      if (previousConfirm === undefined) delete globalThis.confirm;
+      else globalThis.confirm = previousConfirm;
+    }
+  }, historyViewSeed([pending, recent, older]));
+});
+
+test('history retention expiry invalidates the open index and removes expired detail without a search', async (context) => {
+  const now = Date.now();
+  context.mock.timers.enable({ apis: ['Date', 'setTimeout'], now });
+  const fresh = historyViewThread('fresh');
+  const expiring = historyViewThread('expiring', { updatedAt: now - HISTORY_DAY_MS + 100 });
+
+  await withStorage(async (store, data) => {
+    const harness = createHistoryViewHarness(store);
+    try {
+      await harness.view.open({ threadId: expiring.id });
+      assert.equal(harness.detailView.querySelector('.history-detail-goal').textContent, expiring.goal);
+      context.mock.timers.tick(101);
+      await flushHistoryView();
+      assert.equal(harness.detailView.querySelector('.history-detail-goal'), null);
+      assert.deepEqual(harness.rowIds(), [fresh.id]);
+      assert.equal(Object.hasOwn(data, threadStorageKey(expiring.id)), false);
+    } finally {
+      harness.view.close();
+    }
+  }, historyViewSeed([fresh, expiring], { historyMaxDays: 1 }));
+});
+
+test('history view ignores a stale index load after another panel updates storage', async (context) => {
+  const old = historyViewThread('old');
+  const fresh = historyViewThread('fresh');
+
+  await withStorage(async (store, data) => {
+    const notify = watchHistoryChanges();
+    const prune = store.prune.bind(store);
+    let releaseOldIndex;
+    context.mock.method(store, 'prune', async (...args) => {
+      const index = await prune(...args);
+      if (index[0]?.id === old.id) {
+        await new Promise((resolve) => { releaseOldIndex = resolve; });
+      }
+      return index;
+    });
+    const harness = createHistoryViewHarness(store);
+    try {
+      const opening = harness.view.open();
+      await flushHistoryView();
+
+      data[threadStorageKey(fresh.id)] = fresh;
+      data[HISTORY_INDEX_KEY] = [summarizeThread(fresh)];
+      notify({ [HISTORY_INDEX_KEY]: { newValue: data[HISTORY_INDEX_KEY] } });
+      await flushHistoryView();
+      assert.deepEqual(harness.rowIds(), [fresh.id]);
+
+      releaseOldIndex();
+      await opening;
+      harness.clickChip(harness.outcomeFilter, 'outcome', 'done');
+      await flushHistoryView();
+      assert.deepEqual(harness.rowIds(), [fresh.id]);
+    } finally {
+      releaseOldIndex?.();
+      harness.view.close();
+    }
+  }, historyViewSeed([old]));
+});
+
+test('history rows are added in ordered batches and stop on new input, detail navigation, and close', async (context) => {
+  const now = Date.now();
+  context.mock.timers.enable({ apis: ['Date', 'setTimeout'], now });
+  const threads = Array.from({ length: 160 }, (_, index) =>
+    historyViewThread(`row-${index}`, { updatedAt: now - index }));
+  const ids = threads.map(({ id }) => id);
+  const last = ids.at(-1);
+
+  await withStorage(async (store, data) => {
+    const notify = watchHistoryChanges();
+    const harness = createHistoryViewHarness(store);
+    const additions = [];
+    harness.list.onChildrenAdded = (nodes) => additions.push(nodes.length);
+    try {
+      await harness.view.open();
+      const first = harness.rowIds();
+      assert.ok(first.length > 1 && first.length < ids.length);
+      assert.deepEqual(first, ids.slice(0, first.length));
+      assert.deepEqual(additions, [first.length]);
+
+      harness.advanceFrame();
+      const partial = harness.rowIds();
+      assert.ok(partial.length > first.length);
+      assert.deepEqual(partial, ids.slice(0, partial.length));
+      assert.deepEqual(additions, [first.length, partial.length - first.length]);
+
+      harness.clickChip(harness.outcomeFilter, 'outcome', 'error');
+      await flushHistoryView();
+      harness.advanceFrame();
+      assert.deepEqual(harness.rowIds(), []);
+      harness.clickChip(harness.outcomeFilter, 'outcome', 'all');
+      await flushHistoryView();
+
+      harness.search.value = last;
+      harness.search.dispatchEvent({ type: 'input' });
+      harness.advanceFrame();
+      assert.deepEqual(harness.rowIds(), first);
+      context.mock.timers.tick(200);
+      await flushHistoryView();
+      assert.deepEqual(harness.rowIds(), [last]);
+
+      harness.search.value = '';
+      harness.clickChip(harness.outcomeFilter, 'outcome', 'all');
+      await flushHistoryView();
+      await harness.list.querySelector('.history-open').onclick();
+      assert.equal(harness.detailView.querySelector('.history-detail-goal').textContent, ids[0]);
+      harness.advanceFrame();
+      assert.deepEqual(harness.rowIds(), first);
+
+      await harness.view.back();
+      for (let frame = 0; frame < ids.length; frame += 1) {
+        if (!harness.advanceFrame()) break;
+      }
+      assert.deepEqual(harness.rowIds(), ids);
+
+      await harness.list.querySelectorAll('.history-open').at(-1).onclick();
+      await harness.view.back();
+      assert.equal(harness.doc.activeElement, harness.search);
+      notify({ [HISTORY_INDEX_KEY]: { newValue: data[HISTORY_INDEX_KEY] } });
+      await flushHistoryView();
+      for (let frame = 0; frame < ids.length; frame += 1) {
+        if (!harness.advanceFrame()) break;
+      }
+      assert.equal(harness.doc.activeElement.dataset.threadId, last);
+
+      harness.clickChip(harness.outcomeFilter, 'outcome', 'all');
+      await flushHistoryView();
+      harness.view.close();
+      harness.advanceFrame();
+      assert.deepEqual(harness.rowIds(), []);
+    } finally {
+      harness.view.close();
+    }
+  }, historyViewSeed(threads, { historyMaxEntries: threads.length }));
+});
 
 test('createHistoryView export keeps approved search query, outcome, and period filters during delayed storage lookup', async (context) => {
   setLocale('ko');
@@ -1090,17 +1393,10 @@ test('createHistoryView keeps focus on the same delete button across storage ref
   const added = makeThread('added', '다른 패널 추가 기록', now);
 
   await withStorage(async (store, data) => {
-    const storageListeners = [];
-    globalThis.chrome.storage.onChanged = {
-      addListener(listener) {
-        storageListeners.push(listener);
-      },
-    };
+    const notify = watchHistoryChanges();
     const triggerHistoryChange = async () => {
-      for (const listener of storageListeners) {
-        listener({ [HISTORY_INDEX_KEY]: { newValue: data[HISTORY_INDEX_KEY] } }, 'local');
-      }
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      notify({ [HISTORY_INDEX_KEY]: { newValue: data[HISTORY_INDEX_KEY] } });
+      await flushHistoryView();
     };
 
     const harness = createHistoryViewHarness(store);

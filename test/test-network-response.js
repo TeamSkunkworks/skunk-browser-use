@@ -204,6 +204,61 @@ test('network responses stay with their request IDs', async (t) => {
       emit('loadingFinished', { requestId: 'old-redir' });
       assert.equal(controller.discardedRequestIds.has('old-redir'), false);
     });
+    await t.test('navigations bound stale requests while still suppressing recent late failures', () => {
+      const navigate = (loaderId) => listener({ tabId: 4 }, 'Page.frameNavigated', {
+        frame: { id: 'main', loaderId },
+      });
+      for (let batch = 0; batch < 6; batch++) {
+        navigate(`batch-${batch}`);
+        for (let item = 0; item < 256; item++) start(`stale-${batch}-${item}`, 'pending');
+      }
+      navigate('bounded');
+      assert.ok(controller.discardedRequestIds.size <= 1024);
+      assert.equal(controller.inflight, 0);
+      assert.equal(controller.discardedRequestIds.has('stale-0-0'), false);
+      assert.equal(controller.discardedRequestIds.has('stale-5-255'), true);
+
+      emit('loadingFailed', { requestId: 'stale-5-255', errorText: 'net::ERR_ABORTED' });
+      assert.equal(controller.networkDetail(), '(empty)');
+      assert.equal(controller.discardedRequestIds.has('stale-5-255'), false);
+      start('stale-5-255', 'new');
+      assert.equal(controller.inflight, 1);
+      emit('loadingFinished', { requestId: 'stale-5-255' });
+    });
+    await t.test('discarded child request IDs are cleaned on detach without removing other sessions', () => {
+      const root = { tabId: 4 };
+      const attach = (sessionId) => listener(root, 'Target.attachedToTarget', {
+        sessionId, targetInfo: { type: 'iframe', targetId: `frame-${sessionId}` },
+      });
+      const startChild = (sessionId, requestId, type) => listener(
+        { ...root, sessionId }, 'Network.requestWillBeSent', {
+          requestId, type, request: { url: 'https://example.com/frame/image' },
+        },
+      );
+      attach('first-child');
+      attach('second-child');
+      startChild('first-child', 'ignored', 'Image');
+      startChild('second-child', 'ignored', 'Image');
+      assert.equal(controller.discardedRequestIds.has('first-child:ignored'), true);
+
+      listener(root, 'Target.detachedFromTarget', { sessionId: 'first-child' });
+      assert.equal(controller.discardedRequestIds.has('first-child:ignored'), false);
+      assert.equal(controller.discardedRequestIds.has('second-child:ignored'), true);
+      attach('first-child');
+      startChild('first-child', 'ignored', 'Fetch');
+      assert.equal(controller.inflight, 1);
+      listener(root, 'Target.detachedFromTarget', { sessionId: 'first-child' });
+      listener(root, 'Target.detachedFromTarget', { sessionId: 'second-child' });
+    });
+    await t.test('renderer crash releases discarded request IDs', () => {
+      const source = { tabId: 4 };
+      start('before-crash', 'pending');
+      listener(source, 'Page.frameNavigated', { frame: { id: 'main', loaderId: 'before-crash' } });
+      assert.equal(controller.discardedRequestIds.has('before-crash'), true);
+      listener(source, 'Inspector.targetCrashed', {});
+      assert.equal(controller.discardedRequestIds.size, 0);
+      listener(source, 'Inspector.targetReloadedAfterCrash', {});
+    });
     await t.test('untracked response after navigation is recorded only for the current loaderId', () => {
       listener({ tabId: 4 }, 'Page.frameNavigated', { frame: { id: 'main', loaderId: 'doc-d' } });
       emit('responseReceived', {

@@ -7,6 +7,7 @@ import { BRIDGE_SHARED_SOURCES, EXTENSION_SOURCES, MESSAGE_CONTRACT_ID } from '.
 const BRIDGE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const EXTENSION_DIR = path.resolve(BRIDGE_DIR, '../extension');
 const MISSING = Buffer.from('missing');
+const SOURCE_REVISION_TTL_MS = 1_000;
 
 function hashEntries(entries) {
   const hash = crypto.createHash('sha256');
@@ -80,30 +81,36 @@ export function bridgeRevision() {
   return runningRevision;
 }
 
-let bridgeSourceCache;
-export function bridgeSourceRevision() {
-  try {
-    const signature = bridgeSourceSignature();
-    if (bridgeSourceCache?.signature === signature) return bridgeSourceCache.value;
-    const value = hashEntries(runningEntries());
-    bridgeSourceCache = { signature, value };
-    return value;
-  } catch {
-    return null;
-  }
+function cacheSourceRevision(getSignature, getEntries) {
+  let cache;
+  return () => {
+    const now = Date.now();
+    if (cache && now >= cache.checkedAt && now - cache.checkedAt < SOURCE_REVISION_TTL_MS) {
+      return cache.value;
+    }
+    try {
+      const signature = getSignature();
+      const value = cache?.signature === signature ? cache.value : hashEntries(getEntries());
+      cache = { checkedAt: now, signature, value };
+    } catch {
+      cache = { checkedAt: now, value: null };
+    }
+    return cache.value;
+  };
 }
 
-let extensionSourceCache;
+const getBridgeSourceRevision = cacheSourceRevision(bridgeSourceSignature, runningEntries);
+const getExtensionSourceRevision = cacheSourceRevision(
+  () => statSignature(EXTENSION_DIR, EXTENSION_SOURCES).join('\n'),
+  () => readNamed(EXTENSION_DIR, EXTENSION_SOURCES),
+);
+
+export function bridgeSourceRevision() {
+  return getBridgeSourceRevision();
+}
+
 export function extensionSourceRevision() {
-  try {
-    const signature = statSignature(EXTENSION_DIR, EXTENSION_SOURCES).join('\n');
-    if (extensionSourceCache?.signature === signature) return extensionSourceCache.value;
-    const value = hashEntries(readNamed(EXTENSION_DIR, EXTENSION_SOURCES));
-    extensionSourceCache = { signature, value };
-    return value;
-  } catch {
-    return null;
-  }
+  return getExtensionSourceRevision();
 }
 
 export { MESSAGE_CONTRACT_ID };

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { syncBuiltinESMExports } from 'node:module';
+import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 import { listWindowsProcesses } from '../bridge/backends/agy-client.js';
 import { runLocalAction } from '../bridge/local/local-actions.js';
@@ -475,6 +476,70 @@ test('Windows process listing bounds queued requests by total deadline without d
   const firstResult = await first;
   assert.ok(Array.isArray(firstResult) && firstResult.length === 1);
   assert.equal(spawnCount, 1);
+});
+
+test('Windows listing counts decoded UTF-8 bytes across chunks and resets the budget per request', async (t) => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+  Object.defineProperty(process, 'platform', { value: 'win32' });
+  t.after(() => Object.defineProperty(process, 'platform', platform));
+
+  const limit = 1024 * 1024;
+  const creationDate = '2026-01-01T00:00:00.000Z';
+  const row = `4242\t1\t한.exe\t${creationDate}\n`;
+  const sentinel = '__AGY_WIN32_PROCESS_END__\n';
+  const used = Buffer.byteLength(row) + Buffer.byteLength(sentinel) + 1;
+  const filler = `${'😀'.repeat(Math.floor((limit - used) / 4))}${' '.repeat((limit - used) % 4)}\n`;
+  const chunkSize = 16_381;
+  const workers = [];
+  const warnings = [];
+  let responseIndex = 0;
+  t.mock.method(console, 'warn', (message) => warnings.push(message));
+  const spawn = t.mock.method(childProcess, 'spawn', (_file, args) => {
+    assert.ok(args.some((arg) => arg.includes('Win32_Process')));
+    const proc = fakeProc(7778);
+    proc.stdin = new PassThrough();
+    proc.stdout = new PassThrough();
+    proc.kill = () => proc.emit('close', null, 'SIGTERM');
+    workers.push(proc);
+    proc.stdin.on('data', () => {
+      const index = responseIndex++;
+      const body = Buffer.from(`${index === 2 ? ' ' : ''}${index < 3 ? filler : ''}${row}`);
+      for (let i = 0; i < body.length; i += chunkSize) {
+        proc.stdout.write(body.subarray(i, i + chunkSize));
+      }
+      proc.stdout.write(sentinel.slice(0, 1));
+      proc.stdout.write(sentinel.slice(1, 8));
+      proc.stdout.write(sentinel.slice(8));
+    });
+    return proc;
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    for (const worker of workers) worker.emit('close', 0, null);
+    spawn.mock.restore();
+    syncBuiltinESMExports();
+  });
+
+  const byteLength = Buffer.byteLength;
+  let measuredBytes = 0;
+  const lengths = t.mock.method(Buffer, 'byteLength', (value, encoding) => {
+    const bytes = byteLength(value, encoding);
+    measuredBytes += bytes;
+    return bytes;
+  });
+  const expected = [{ pid: 4242, parentPid: 1, name: '한.exe', creationDate }];
+  try {
+    assert.deepEqual(await listWindowsProcesses(), expected);
+    assert.deepEqual(await listWindowsProcesses(), expected);
+    assert.equal(workers.length, 1);
+    assert.equal(await listWindowsProcesses(), null);
+    assert.match(warnings[0], /output exceeded 1048576/);
+    assert.deepEqual(await listWindowsProcesses(), expected);
+    assert.equal(workers.length, 2);
+  } finally {
+    lengths.mock.restore();
+  }
+  assert.ok(measuredBytes < 4 * limit, `measured ${measuredBytes} UTF-8 bytes for three 1 MiB replies`);
 });
 
 test('Windows cleanup refuses to kill children when the root pid has been reused', async (t) => {

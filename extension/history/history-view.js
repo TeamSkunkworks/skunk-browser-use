@@ -11,6 +11,7 @@ import { buildReplayScript, normalizeReplayPath, replayScriptStoppedStep } from 
 import { normalizeLimitOutcome } from '../shared/limit-outcomes.js';
 
 const SEARCH_DEBOUNCE_MS = 150;
+const LIST_BATCH_SIZE = 50;
 const DAY_MS = 86_400_000;
 const MAX_TIMEOUT_MS = 2_147_483_647;
 
@@ -67,10 +68,12 @@ export function createHistoryView({
   let listThreadId = null;
   let batchReturn = null;
   let renderSeq = 0;
+  let listFrame = null;
+  let pendingListFocus = null;
   let detailSeq = 0;
   let searchTimer = null;
   let expiryTimer = null;
-  let expirySeq = 0;
+  let indexPromise = null;
   let pendingDetailSeq = null;
   let selectedOutcome = 'all';
   let selectedPeriod = 'all';
@@ -133,31 +136,52 @@ export function createHistoryView({
     return actions;
   }
 
-  async function retainedIndex() {
-    const seq = ++expirySeq;
-    const { maxDays } = await store.getSettings();
-    const index = await store.prune();
-    if (seq === expirySeq && isOpen()) {
-      clearTimeout(expiryTimer);
-      let nextExpiry = Infinity;
-      for (const { updatedAt } of index) {
-        nextExpiry = Math.min(nextExpiry, Number(updatedAt) + maxDays * DAY_MS + 1);
-      }
-      if (Number.isFinite(nextExpiry)) {
-        expiryTimer = setTimeout(refreshRetainedHistory,
-          Math.min(MAX_TIMEOUT_MS, Math.max(1, nextExpiry - Date.now())));
-      }
-    }
-    return index;
+  function invalidateRetainedIndex() {
+    indexPromise = null;
+    clearTimeout(expiryTimer);
+    expiryTimer = null;
   }
 
-  async function retainedThread(id) {
-    const index = await retainedIndex();
-    return index.some((entry) => entry.id === id) ? store.get(id) : null;
+  function retainedIndex() {
+    if (indexPromise) return indexPromise;
+    const pending = store.getSettings().then(async ({ maxDays }) => {
+      if (indexPromise !== pending) return;
+      const now = Date.now();
+      const index = await store.prune(now);
+      if (indexPromise === pending) {
+        let nextExpiry = Infinity;
+        for (const { updatedAt } of index) {
+          const expiresAt = Number(updatedAt) + maxDays * DAY_MS + 1;
+          if (expiresAt > now) nextExpiry = Math.min(nextExpiry, expiresAt);
+        }
+        if (Number.isFinite(nextExpiry)) {
+          expiryTimer = setTimeout(refreshRetainedHistory,
+            Math.min(MAX_TIMEOUT_MS, Math.max(1, nextExpiry - Date.now())));
+        }
+      }
+      return index;
+    }).catch((error) => {
+      if (indexPromise === pending) invalidateRetainedIndex();
+      throw error;
+    });
+    indexPromise = pending;
+    return pending;
+  }
+
+  async function retainedThread(id, seq) {
+    while (seq === detailSeq && isOpen()) {
+      const pending = retainedIndex();
+      const index = await pending;
+      if (pending !== indexPromise) continue;
+      if (seq !== detailSeq) break;
+      const thread = index.some((entry) => entry.id === id) ? await store.get(id) : null;
+      if (pending === indexPromise) return thread;
+    }
+    return null;
   }
 
   async function listExportThreads(query, filters) {
-    const index = await retainedIndex();
+    const index = await store.prune();
     return store.readExportThreads(index, searchThreads(index, query, filters));
   }
 
@@ -175,6 +199,7 @@ export function createHistoryView({
   async function deleteHistory(operation) {
     try {
       await operation();
+      invalidateRetainedIndex();
       onHistoryDeleted?.();
       return true;
     } catch {
@@ -229,7 +254,7 @@ export function createHistoryView({
     const button = active.closest?.('button') || active;
     const threadId = button?.dataset?.threadId ?? null;
     const row = button?.closest?.('.history-item') ?? null;
-    const index = row ? [...list.querySelectorAll('.history-item')].indexOf(row) : -1;
+    const index = row ? Array.prototype.indexOf.call(list.children, row) : -1;
     return {
       threadId,
       action: button?.dataset?.rowAction || 'open',
@@ -237,35 +262,71 @@ export function createHistoryView({
     };
   }
 
+  function cancelListRender() {
+    renderSeq += 1;
+    clearTimeout(searchTimer);
+    searchTimer = null;
+    if (listFrame !== null) {
+      doc.defaultView.cancelAnimationFrame(listFrame);
+      listFrame = null;
+    }
+  }
+
   async function renderList() {
-    const seq = ++renderSeq;
+    cancelListRender();
+    if (!isOpen() || listView.classList.contains('hidden')) return;
+    const seq = renderSeq;
     const invalidDates = syncDateRangeError();
-    const all = searchThreads(await retainedIndex(), '');
-    if (seq !== renderSeq) return;
-    const threads = searchThreads(all, search.value, currentFilters());
-    const focused = captureFocusedListControl();
-    list.replaceChildren();
+    const pending = retainedIndex();
+    const index = await pending;
+    if (seq !== renderSeq || pending !== indexPromise) return;
+    const threads = searchThreads(index, search.value, currentFilters());
+    const focused = captureFocusedListControl() ?? (doc.activeElement === search ? pendingListFocus : null);
+    pendingListFocus = null;
     listExports.querySelectorAll('button').forEach((button) => { button.disabled = !threads.length; });
     if (!threads.length) {
       const emptyText = invalidDates
         ? t('history.emptyDateInvalid')
-        : all.length ? t('history.emptySearch') : t('history.emptyAll');
-      list.appendChild(element(doc, 'li', 'shortcut-empty', emptyText));
-      if (focused !== null) search.focus();
+        : searchThreads(index, '').length ? t('history.emptySearch') : t('history.emptyAll');
+      list.replaceChildren(element(doc, 'li', 'shortcut-empty', emptyText));
+      if (focused) search.focus();
       return;
     }
-    for (const thread of threads) list.appendChild(buildListItem(thread));
-    if (focused !== null) focusListEntry(focused.threadId, { action: focused.action, fallbackIndex: focused.index });
-  }
 
-  function focusListEntry(id, { action = 'open', fallbackIndex = -1 } = {}) {
-    const selector = action === 'delete' ? '.history-delete' : '.history-open';
-    const entry = id
-      ? [...list.querySelectorAll(selector)].find((button) => button.dataset.threadId === id)
-      : null;
-    const fallbackItem = fallbackIndex >= 0 ? list.querySelectorAll('.history-item')[fallbackIndex] : null;
-    const fallback = fallbackItem?.querySelector('.history-open') ?? null;
-    focusFirstAvailable(entry, fallback, search);
+    const match = focused?.threadId ? threads.findIndex(({ id }) => id === focused.threadId) : -1;
+    const focusIndex = match >= 0 ? match : focused?.index;
+    const focusSelector = match >= 0 && focused.action === 'delete' ? '.history-delete' : '.history-open';
+    if (focusIndex >= LIST_BATCH_SIZE && focusIndex < threads.length) pendingListFocus = focused;
+    let offset = 0;
+    function appendBatch() {
+      if (seq !== renderSeq) return;
+      const first = offset === 0;
+      const end = Math.min(offset + LIST_BATCH_SIZE, threads.length);
+      const fragment = doc.createDocumentFragment();
+      let focusTarget;
+      for (; offset < end; offset += 1) {
+        const item = buildListItem(threads[offset]);
+        fragment.appendChild(item);
+        if (offset === focusIndex) focusTarget = item.querySelector(focusSelector);
+      }
+      if (first) {
+        list.replaceChildren(fragment);
+        if (focused) focusFirstAvailable(focusTarget, search);
+      } else {
+        list.appendChild(fragment);
+        if (focusTarget) {
+          pendingListFocus = null;
+          if (doc.activeElement === search) focusFirstAvailable(focusTarget);
+        }
+      }
+      if (seq === renderSeq && offset < threads.length) {
+        listFrame = doc.defaultView.requestAnimationFrame(() => {
+          listFrame = null;
+          appendBatch();
+        });
+      }
+    }
+    appendBatch();
   }
 
   function buildFold(label, content, key) {
@@ -469,7 +530,7 @@ export function createHistoryView({
     }
     head.appendChild(actions);
     const exports = exportActions(async () => {
-      const index = await retainedIndex();
+      const index = await store.prune();
       return store.readExportThreads(index, index.filter(({ id }) => id === thread.id));
     });
     exports.querySelectorAll('button').forEach((button, index) => {
@@ -514,9 +575,9 @@ export function createHistoryView({
   }
 
   async function showList(notice = '') {
-    const seq = ++detailSeq;
+    detailSeq += 1;
     openThreadId = null;
-    const entry = listThreadId;
+    pendingListFocus = listThreadId ? { threadId: listThreadId, action: 'open', index: -1 } : null;
     listThreadId = null;
     batchReturn = null;
     title.textContent = t('history.title');
@@ -528,13 +589,12 @@ export function createHistoryView({
     btnClear.classList.remove('hidden');
     search.focus();
     await renderList();
-    if (seq === detailSeq && isOpen() && doc.activeElement === search && entry) focusListEntry(entry);
   }
 
   async function showDetail(id, { listEntry = false, batchTrigger, missingNotice = '', focusKey } = {}) {
     const seq = ++detailSeq;
     pendingDetailSeq = seq;
-    const thread = await retainedThread(id).finally(() => {
+    const thread = await retainedThread(id, seq).finally(() => {
       if (pendingDetailSeq === seq) pendingDetailSeq = null;
     });
     if (seq !== detailSeq || !isOpen()) return;
@@ -554,6 +614,8 @@ export function createHistoryView({
     if (batchTrigger) batchReturn = { id: openThreadId, focusKey: batchTrigger.dataset.focusKey };
     openThreadId = id;
     title.textContent = t('history.detailTitle');
+    pendingListFocus = null;
+    cancelListRender();
     listView.classList.add('hidden');
     btnClear.classList.add('hidden');
     renderDetail(thread, { focusKey });
@@ -576,6 +638,7 @@ export function createHistoryView({
     syncBackgroundInert(drawer);
     onDrawerToggle();
     if (threadId) {
+      cancelListRender();
       listThreadId = null;
       batchReturn = null;
       openThreadId = null;
@@ -591,14 +654,15 @@ export function createHistoryView({
 
   function close() {
     drawer.classList.add('hidden');
-    expirySeq += 1;
-    clearTimeout(expiryTimer);
+    invalidateRetainedIndex();
+    pendingListFocus = null;
+    cancelListRender();
+    list.replaceChildren();
     if (copyStatus) {
       copyStatus.textContent = '';
       copyStatusHome.append(copyStatus);
     }
     openThreadId = null;
-    renderSeq += 1;
     detailSeq += 1;
     syncBackgroundInert(drawer);
     onDrawerToggle();
@@ -626,7 +690,8 @@ export function createHistoryView({
   }
 
   search.addEventListener('input', () => {
-    clearTimeout(searchTimer);
+    pendingListFocus = null;
+    cancelListRender();
     searchTimer = setTimeout(renderList, SEARCH_DEBOUNCE_MS);
   });
   outcomeFilter.addEventListener('click', (event) => {
@@ -636,7 +701,6 @@ export function createHistoryView({
     for (const chip of outcomeFilter.querySelectorAll('button[data-outcome]')) {
       chip.setAttribute('aria-pressed', String(chip.dataset.outcome === selectedOutcome));
     }
-    clearTimeout(searchTimer);
     renderList();
   });
   periodFilter.addEventListener('click', (event) => {
@@ -647,12 +711,10 @@ export function createHistoryView({
       chip.setAttribute('aria-pressed', String(chip.dataset.period === selectedPeriod));
     }
     dateRange.classList.toggle('hidden', selectedPeriod !== 'custom');
-    clearTimeout(searchTimer);
     renderList();
   });
   const onDateChange = () => {
     if (selectedPeriod !== 'custom') return;
-    clearTimeout(searchTimer);
     renderList();
   };
   dateFrom.addEventListener('change', onDateChange);
@@ -668,15 +730,20 @@ export function createHistoryView({
   });
 
   function refreshRetainedHistory() {
+    invalidateRetainedIndex();
+    refreshVisibleHistory();
+  }
+
+  function refreshVisibleHistory() {
     if (!isOpen()) return;
-    if (pendingDetailSeq === detailSeq) return;
     if (!openThreadId) {
       renderList();
       return;
     }
+    if (pendingDetailSeq === detailSeq) return;
     const id = openThreadId;
     const seq = ++detailSeq;
-    retainedThread(id).then((thread) => {
+    retainedThread(id, seq).then((thread) => {
       if (seq !== detailSeq || !isOpen() || openThreadId !== id) return;
       if (!thread) {
         showList();
@@ -687,7 +754,9 @@ export function createHistoryView({
   }
 
   globalThis.chrome?.storage?.onChanged?.addListener((changes, area) => {
-    if (area === 'local' && (changes[HISTORY_INDEX_KEY] || changes.historyMaxDays)) refreshRetainedHistory();
+    if (area === 'local' && (changes[HISTORY_INDEX_KEY] || changes.historyMaxDays || changes.historyMaxEntries)) {
+      refreshRetainedHistory();
+    }
   });
 
   function syncRetryState() {
@@ -702,7 +771,7 @@ export function createHistoryView({
     if (!isOpen()) return;
     syncDateRangeError();
     if (openThreadId) {
-      refreshRetainedHistory();
+      refreshVisibleHistory();
     } else {
       title.textContent = t('history.title');
       renderList();

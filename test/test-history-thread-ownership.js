@@ -119,6 +119,7 @@ async function withPanel(hooks, callback) {
       }
     },
     describeRunResult: (result) => result,
+    createTurnMetricsRenderer: () => noop,
     submitGate: { leave: noop },
     renderInThreadDone: (text, turn) => Object.assign(turn, { outcome: 'done', answerText: text }),
     renderInThreadError: (message, turn, info) => {

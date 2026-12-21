@@ -512,6 +512,9 @@ export function buildExtractTableScript(ref, options = {}) {
     let cacheHeaderSnaps = null;
     let cacheBodySnaps = null;
     let cachePlacements = 0;
+    const hasTableMutation = (records) => records.some((record) => (
+      record.type !== 'attributes' || record.attributeName !== 'data-agy-ref'
+    ));
     try {
       if (typeof window !== 'undefined' && typeof MutationObserver === 'function' && window && tableDoc.documentElement) {
         const cacheStoreKey = Symbol.for('agy.extractTableCache');
@@ -519,14 +522,17 @@ export function buildExtractTableScript(ref, options = {}) {
         cacheHeaderSnaps = [];
         cacheBodySnaps = [];
         const existingCache = cacheStore.byTable.get(el);
-        if (existingCache && !existingCache.dirty && existingCache.doc === tableDoc && existingCache.cellCap === MAX_CELL_CHARS) cacheHit = existingCache;
+        if (existingCache && !existingCache.dirty && existingCache.doc === tableDoc
+            && existingCache.cellCap === MAX_CELL_CHARS && !hasTableMutation(existingCache.observer.takeRecords())) cacheHit = existingCache;
       }
     } catch (e) { cacheStore = null; cacheHit = null; cacheHeaderSnaps = null; cacheBodySnaps = null; }
     const tableSensitive = isSensitiveValueControl(el) || hasInheritedSensitiveAncestor(el);
+    let sensitiveControls;
     let filteredNodes;
     if (!tableSensitive) {
       for (const control of el.querySelectorAll?.('input, textarea, select, [contenteditable], [role], meter, progress') || []) {
         if (!isSensitiveValueControl(control)) continue;
+        (sensitiveControls ??= []).push(control);
         filteredNodes ??= new WeakMap();
         filteredNodes.set(control, true);
         for (let node = control.parentElement; node && node !== el && !filteredNodes.has(node); node = node.parentElement) {
@@ -557,14 +563,17 @@ export function buildExtractTableScript(ref, options = {}) {
       }
       return text;
     }
-    let columnsBounded = false;
-    const cellText = (node) => {
-      if (tableSensitive) return { text: '', clipped: false };
+    const insideFilteredControl = (node) => {
       if (filteredNodes) {
         for (let parent = node.parentElement; parent && parent !== el; parent = parent.parentElement) {
-          if (filteredNodes.get(parent)) return { text: '', clipped: false };
+          if (filteredNodes.get(parent)) return true;
         }
       }
+      return false;
+    };
+    let columnsBounded = false;
+    const cellText = (node) => {
+      if (tableSensitive || insideFilteredControl(node)) return { text: '', clipped: false };
       const source = cellSource(node);
       const normalized = stripPrivateUse(source).replace(/\\s+/g, ' ').trim();
       const text = maskSensitivePlainText(redactSensitiveBodyText(normalized));
@@ -647,15 +656,72 @@ export function buildExtractTableScript(ref, options = {}) {
       entry.timer = setTimeout(() => dropCacheEntry(entry), TABLE_CACHE_TTL_MS);
       if (entry.timer && typeof entry.timer.unref === 'function') entry.timer.unref();
     };
-    const visibilityKeyOf = () => {
-      const visibleSet = new Set(visible);
-      const parts = [rowNodes.map((row) => (visibleSet.has(row) ? '1' : '0')).join('')];
-      for (const row of visible) {
-        let rowCells = [];
-        try { rowCells = cellsOf(row); } catch (e) { rowCells = []; }
-        parts.push(rowCells.map((cell) => (hiddenStyle(styleOf(cell)) ? '0' : '1')).join(''));
+    const renderedStyleKeyOf = () => {
+      let key = 2166136261;
+      const add = (value = '') => {
+        key = Math.imul(key ^ 31, 16777619);
+        for (let i = 0; i < value.length; i += 1) key = Math.imul(key ^ value.charCodeAt(i), 16777619);
+      };
+      const addStyle = (node, style) => {
+        add(style.display);
+        add(style.visibility);
+        add(style.contentVisibility);
+        add(style.textTransform);
+        add(style.whiteSpaceCollapse);
+        add(style.textWrapMode);
+        add(style.webkitTextSecurity);
+        add(style.content);
+        if (style.contentVisibility === 'auto') add(node.checkVisibility?.({ contentVisibilityAuto: true }) ? 'shown' : 'skipped');
+      };
+      const addShadowStyles = (node) => {
+        if (!node.shadowRoot) return;
+        add('shadow');
+        for (const child of node.shadowRoot.querySelectorAll('*')) {
+          addStyle(child, styleOf(child));
+          addShadowStyles(child);
+        }
+      };
+      const ancestors = new Set();
+      const addAncestors = (node) => {
+        for (; node && !ancestors.has(node); node = parentNodeOf(node)) {
+          ancestors.add(node);
+          addStyle(node, styleOf(node));
+        }
+      };
+      add(String(tableDoc.defaultView.innerWidth ?? ''));
+      add(String(tableDoc.defaultView.innerHeight ?? ''));
+      addAncestors(el);
+      let nextVisible = 0;
+      for (const row of rowNodes) {
+        if (row !== visible[nextVisible]) {
+          add('hidden-row');
+          continue;
+        }
+        nextVisible += 1;
+        add('row');
+        addStyle(row, styleOf(row));
+        addAncestors(parentNodeOf(row));
+        const nativeRow = row.tagName === 'TR';
+        for (const cell of nativeRow ? row.cells : row.children) {
+          if (!nativeRow && !isCell(cell)) continue;
+          const style = styleOf(cell);
+          if (hiddenStyle(style)) {
+            add('hidden-cell');
+            continue;
+          }
+          addStyle(cell, style);
+          addShadowStyles(cell);
+          if (!cell.firstElementChild) continue;
+          for (const child of cell.querySelectorAll('*')) {
+            addStyle(child, styleOf(child));
+            addShadowStyles(child);
+          }
+        }
       }
-      return parts.join('|');
+      return key;
+    };
+    const readRenderedStyleKey = () => {
+      try { return renderedStyleKeyOf(); } catch (e) { return null; }
     };
     const shadowRootsInside = (node, out = [], seen = new Set()) => {
       if (!node || seen.has(node) || typeof node.querySelectorAll !== 'function') return out;
@@ -670,7 +736,7 @@ export function buildExtractTableScript(ref, options = {}) {
     };
     const rememberTableCache = (data) => {
       if (!cacheStore || !cacheHeaderSnaps || !cacheBodySnaps) return;
-      if (cachePlacements > TABLE_CACHE_MAX_PLACEMENTS) {
+      if (data.renderedStyleKey == null || cachePlacements > TABLE_CACHE_MAX_PLACEMENTS) {
         dropCacheEntry(cacheStore.byTable.get(el));
         return;
       }
@@ -679,11 +745,7 @@ export function buildExtractTableScript(ref, options = {}) {
         const previous = cacheStore.byTable.get(el);
         if (previous && previous !== entry) dropCacheEntry(previous);
         const observer = new MutationObserver((records) => {
-          for (const record of records) {
-            if (record.type === 'attributes' && record.attributeName === 'data-agy-ref') continue;
-            dropCacheEntry(entry);
-            break;
-          }
+          if (hasTableMutation(records)) dropCacheEntry(entry);
         });
         entry.observer = observer;
         const observeOptions = { subtree: true, childList: true, attributes: true, characterData: true };
@@ -708,22 +770,7 @@ export function buildExtractTableScript(ref, options = {}) {
       const declaredColumns = meta.declaredColumns;
       const digest = meta.digest;
       let bounded = false;
-      const shownTexts = new Map();
-      const shownOf = (entry) => {
-        if (!entry) return null;
-        if (!entry.node || entry.rendered) return entry;
-        let shown = shownTexts.get(entry);
-        if (!shown) {
-          const rendered = cellText(entry.node);
-          shown = { text: rendered.text, clipped: rendered.clipped };
-          shownTexts.set(entry, shown);
-        }
-        return shown;
-      };
-      const entryText = (entry) => {
-        const shown = shownOf(entry);
-        return shown && shown.text ? shown.text : '';
-      };
+      const entryText = (entry) => entry?.text || '';
       const rowLimit = Math.max(1, Math.floor(MAX_OUTPUT_CELLS / Math.max(width, 1)));
       let headerShown = Math.min(headerSnaps.length, rowLimit);
       let bodyBudget = rowLimit - headerShown;
@@ -754,13 +801,7 @@ export function buildExtractTableScript(ref, options = {}) {
         }
         bodySnaps.length = keepBody;
       }
-      const snapClipped = (snap) => {
-        for (let c = 0; c < snap.length; c += 1) {
-          const shown = snap[c] ? shownOf(snap[c]) : null;
-          if (shown && shown.clipped) return true;
-        }
-        return false;
-      };
+      const snapClipped = (snap) => snap.some((entry) => entry?.clipped);
       if (headerSnaps.some(snapClipped) || bodySnaps.some((snap) => snapClipped(snap.cells))) bounded = true;
       const textAt = (snap, c) => (snap[c] ? entryText(snap[c]) : '');
       const headers = headerShown > 0
@@ -790,30 +831,10 @@ export function buildExtractTableScript(ref, options = {}) {
       }
       return { ok: true, source, table, paging: { offset: START, total: bodyCount, digest } };
     };
-    const renderedMatchesCache = (entryCache) => {
-      const seen = new Set();
-      const checkSnap = (snap) => {
-        for (let c = 0; c < snap.length; c += 1) {
-          const entry = snap[c];
-          if (!entry || !entry.node || seen.has(entry)) continue;
-          seen.add(entry);
-          const rendered = cellText(entry.node);
-          if (rendered.text !== entry.text || rendered.clipped !== entry.clipped) return false;
-        }
-        return true;
-      };
-      if (!entryCache.headerSnaps.every(checkSnap)) return false;
-      return entryCache.bodySnaps.every((snap) => checkSnap(snap.cells));
-    };
-    if (cacheHit) {
-      let visibilityMatches = false;
-      try {
-        visibilityMatches = cacheHit.visibilityKey != null
-          && cacheHit.visibilityKey === visibilityKeyOf()
-          && renderedMatchesCache(cacheHit);
-      } catch (e) { visibilityMatches = false; }
-      if (!visibilityMatches) cacheHit = null;
-    }
+    let renderedStyleKey = cacheHit ? readRenderedStyleKey() : undefined;
+    if (cacheHit && (renderedStyleKey == null || cacheHit.renderedStyleKey !== renderedStyleKey
+        || cacheHit.tableSensitive !== tableSensitive || cacheHit.sensitiveControls?.length !== sensitiveControls?.length
+        || sensitiveControls?.some((node, i) => cacheHit.sensitiveControls[i] !== node))) cacheHit = null;
     if (cacheHit) {
       armCacheExpiry(cacheHit);
       const headersAll = cacheHit.headerSnaps;
@@ -878,13 +899,13 @@ export function buildExtractTableScript(ref, options = {}) {
         const rowSpan = rawRowSpan === 0 ? groupRemaining : Math.min(rawRowSpan, groupRemaining);
         if (colSpan < rawColSpan) columnsBounded = true;
         if (colSpan < 1 || rowSpan < 1) continue;
-        const keyed = cellText(cell);
-        const entry = { id: r + ':' + col, text: keyed.text, clipped: keyed.clipped, node: cell, rendered: true };
+        const entry = cellText(cell);
+        entry.id = r + ':' + col;
         cachePlacements += 1;
         mix(entry.id);
         mix(rowSpan);
         mix(colSpan);
-        mix(keyed.text);
+        mix(entry.text);
         for (let dc = 0; dc < colSpan; dc += 1) cover[col + dc] = { remaining: rowSpan, entry };
         if (col + colSpan > width) width = col + colSpan;
         col += colSpan;
@@ -919,8 +940,6 @@ export function buildExtractTableScript(ref, options = {}) {
     });
     const bodyCountBeforeDemotion = bodyCount;
     const headerAriaBeforeDemotion = headerAria.slice();
-    let visibilityKey = null;
-    try { visibilityKey = visibilityKeyOf(); } catch (e) { visibilityKey = null; }
     if (bodyCount === 0 && headerSnaps.length > 1) {
       const demoted = headerSnaps.splice(1);
       const demotedAria = headerAria.splice(1);
@@ -940,6 +959,9 @@ export function buildExtractTableScript(ref, options = {}) {
     mix(width);
     const digest = (hash >>> 0).toString(16).padStart(8, '0');
     const hasRowIndices = indices.some((index) => index != null);
+    if (cacheStore && renderedStyleKey === undefined && cachePlacements <= TABLE_CACHE_MAX_PLACEMENTS) {
+      renderedStyleKey = readRenderedStyleKey();
+    }
     rememberTableCache({
       doc: tableDoc,
       cellCap: MAX_CELL_CHARS,
@@ -948,7 +970,9 @@ export function buildExtractTableScript(ref, options = {}) {
       timer: null,
       headerSnaps: cacheHeaderSnaps,
       headerAria: headerAriaBeforeDemotion,
-      visibilityKey,
+      renderedStyleKey,
+      tableSensitive,
+      sensitiveControls,
       bodySnaps: cacheBodySnaps,
       bodyCount: bodyCountBeforeDemotion,
       width,
