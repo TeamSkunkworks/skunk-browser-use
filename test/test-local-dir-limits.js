@@ -92,11 +92,92 @@ test('write_file rejects chained dangling links to the configured token and lock
     }
     const write = runLocalAction({ action: 'write_file', path: second, content: 'fixture' }, { scope: 'full' });
     if (target === ordinary) {
-      await write;
-      assert.equal(fs.readFileSync(target, 'utf8'), 'fixture');
+      if (fs.constants.O_NOFOLLOW) {
+        await assert.rejects(write, { code: 'ELOOP' });
+        assert.equal(fs.existsSync(target), false);
+      } else {
+        await write;
+        assert.equal(fs.readFileSync(target, 'utf8'), 'fixture');
+      }
     } else {
       await assert.rejects(write, /protected bridge file/);
       if (target === token || target === `${token}.lock`) assert.equal(fs.existsSync(target), false);
+    }
+  }
+});
+
+test('write_file creates nested files, overwrites shorter UTF-8 content and clears files', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'local-write-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'nested', 'file.txt');
+
+  for (const content of ['long original content', '한', '']) {
+    assert.equal(
+      await runLocalAction({ action: 'write_file', path: file, content }, { scope: 'full' }),
+      `wrote ${Buffer.byteLength(content)} bytes to ${file}`,
+    );
+    assert.equal(fs.readFileSync(file, 'utf8'), content);
+  }
+});
+
+test('write_file rejects a symlink swapped in at open on POSIX', {
+  skip: !fs.constants.O_NOFOLLOW,
+}, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'local-write-symlink-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'file.txt');
+  const destination = path.join(dir, 'destination.txt');
+  fs.writeFileSync(file, 'original');
+  fs.writeFileSync(destination, 'unchanged');
+
+  const open = fs.promises.open;
+  t.mock.method(fs.promises, 'open', async (name, flags) => {
+    assert.equal(name, file);
+    fs.unlinkSync(file);
+    fs.symlinkSync(destination, file);
+    return open(name, flags);
+  });
+
+  await assert.rejects(runLocalAction({ action: 'write_file', path: file, content: 'changed' }, { scope: 'full' }), { code: 'ELOOP' });
+  assert.equal(fs.readFileSync(destination, 'utf8'), 'unchanged');
+});
+
+test('write_file checks the opened file identity before truncating a protected hardlink', async (t) => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'local-write-hardlink-')));
+  const file = path.join(dir, 'file.txt');
+  const token = path.join(dir, 'custom.token');
+  const lock = `${token}.lock`;
+  const original = path.join(dir, 'original.txt');
+  const previous = process.env.AGY_BRIDGE_TOKEN_FILE;
+  t.after(() => {
+    if (previous === undefined) delete process.env.AGY_BRIDGE_TOKEN_FILE;
+    else process.env.AGY_BRIDGE_TOKEN_FILE = previous;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  process.env.AGY_BRIDGE_TOKEN_FILE = token;
+  fs.writeFileSync(file, 'original');
+  fs.writeFileSync(token, 'token fixture');
+  fs.writeFileSync(lock, 'lock fixture');
+
+  const open = fs.promises.open;
+  for (const protectedFile of [token, lock]) {
+    const mock = t.mock.method(fs.promises, 'open', async (name, flags) => {
+      assert.equal(name, file);
+      fs.renameSync(file, original);
+      fs.linkSync(protectedFile, file);
+      const handle = await open(name, flags);
+      fs.unlinkSync(file);
+      fs.renameSync(original, file);
+      return handle;
+    });
+
+    try {
+      await assert.rejects(runLocalAction({ action: 'write_file', path: file, content: 'changed' }, { scope: 'full' }), /protected bridge file/);
+      assert.equal(fs.readFileSync(file, 'utf8'), 'original');
+      assert.equal(fs.readFileSync(token, 'utf8'), 'token fixture');
+      assert.equal(fs.readFileSync(lock, 'utf8'), 'lock fixture');
+    } finally {
+      mock.mock.restore();
     }
   }
 });
