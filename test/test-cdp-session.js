@@ -7,6 +7,65 @@ import { buildObservation } from '../bridge/backends/agy-client.js';
 import { AgentLoop } from '../extension/agent/loop/agent-loop.js';
 import { createSecretVault } from '../extension/settings/secret-values.js';
 
+test('a failed tab switch releases the new debugger and all four Chrome listeners', async (t) => {
+  const previousChrome = globalThis.chrome;
+  t.after(() => { globalThis.chrome = previousChrome; });
+  for (const method of ['Page.enable', 'Runtime.enable', 'Target.setAutoAttach', 'initialization exception']) {
+    await t.test(method, async () => {
+      const attachments = new Set();
+      const createEvent = () => {
+        const listeners = new Set();
+        return {
+          listeners,
+          addListener: (listener) => listeners.add(listener),
+          removeListener: (listener) => listeners.delete(listener),
+        };
+      };
+      const events = Array.from({ length: 4 }, createEvent);
+      const failure = new Error(method);
+      let interrupted = false;
+      globalThis.chrome = {
+        runtime: {},
+        debugger: {
+          attach: async ({ tabId }) => { attachments.add(tabId); },
+          detach: async ({ tabId }) => { attachments.delete(tabId); },
+          onEvent: events[0],
+          onDetach: events[1],
+          sendCommand: ({ tabId }, command, _params, callback) => {
+            if (tabId === 2 && command === method) {
+              assert.deepEqual(events.map(({ listeners }) => listeners.size), [1, 1, 1, 1]);
+              interrupted = true;
+            }
+            callback({});
+          },
+        },
+        tabs: { onCreated: events[2], onRemoved: events[3] },
+      };
+      const controller = new CdpController();
+      const previousToken = await controller.beginSession(1);
+      if (method === 'initialization exception') {
+        const sendCommand = controller.sendCommand.bind(controller);
+        controller.sendCommand = (target, command, ...args) => {
+          if (target.tabId === 2 && command === 'Page.enable') throw failure;
+          return sendCommand(target, command, ...args);
+        };
+      }
+
+      await assert.rejects(controller.beginSession(2, {
+        assertActive() { if (interrupted) throw failure; },
+      }), (error) => error === failure);
+      assert.equal(controller.session, null);
+      assert.deepEqual([...attachments], []);
+      assert.deepEqual(events.map(({ listeners }) => listeners.size), [0, 0, 0, 0]);
+
+      const token = await controller.beginSession(3);
+      await controller.endSession(previousToken);
+      assert.deepEqual([...attachments], [3]);
+      await controller.endSession(token);
+    });
+  }
+});
+
 test('main document reports same-document fragment changes without changing its ID', async () => {
   const controller = new CdpController();
   controller.withSession = (tabId, work) => work({ tabId });

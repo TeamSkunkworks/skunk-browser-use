@@ -1873,11 +1873,13 @@ export class AgentLoop {
           if (goalAchieved) await this.withRunTimeLimit(() => this.tabs.closeUnactivatedOwnedTabs());
           const leftNotice = goalAchieved ? await this.withRunTimeLimit(() => this.tabs.openedTabsLeftNotice()) : '';
           if (this.pauseRequested) {
+            debuggerRelease = undefined;
             this.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
             continue;
           }
           if (this.isStopped) break;
           if (this.pendingUserNote) {
+            debuggerRelease = undefined;
             skip('user_note');
             this.restoreStepState(stepBackup, { lastResults: currentLastResults });
             continue;
@@ -2092,7 +2094,7 @@ export class AgentLoop {
         resolve('');
       }
       abortController.abort();
-      void (debuggerRelease ?? this.releaseDebugger());
+      await (debuggerRelease ?? this.releaseDebugger());
       this.isRunning = false;
     }
   }

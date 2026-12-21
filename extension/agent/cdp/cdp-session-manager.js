@@ -542,24 +542,30 @@ export class CdpSessionManager {
       chrome.tabs.onRemoved.addListener(this._boundTabRemoved);
     }
 
-    await this.sendCommand(target, 'Page.enable').catch(logIgnored);
-    assertActive?.();
-    await this.sendCommand(target, 'Page.addScriptToEvaluateOnNewDocument', {
-      source: EARLY_MCP_ACTIVATION_GUARD,
-      worldName: 'agy-browser-use',
-    }).catch(logIgnored);
-    assertActive?.();
-    await this.sendCommand(target, 'Runtime.enable').catch(logIgnored);
-    assertActive?.();
-    await this.sendCommand(target, 'Network.enable').catch(logIgnored);
-    assertActive?.();
-    await this.sendCommand(target, 'Target.setAutoAttach', {
-      autoAttach: true,
-      waitForDebuggerOnStart: false,
-      flatten: true,
-      filter: AUTO_ATTACH_TARGET_FILTER,
-    }).catch(logIgnored);
-    return token;
+    try {
+      await this.sendCommand(target, 'Page.enable').catch(logIgnored);
+      assertActive?.();
+      await this.sendCommand(target, 'Page.addScriptToEvaluateOnNewDocument', {
+        source: EARLY_MCP_ACTIVATION_GUARD,
+        worldName: 'agy-browser-use',
+      }).catch(logIgnored);
+      assertActive?.();
+      await this.sendCommand(target, 'Runtime.enable').catch(logIgnored);
+      assertActive?.();
+      await this.sendCommand(target, 'Network.enable').catch(logIgnored);
+      assertActive?.();
+      await this.sendCommand(target, 'Target.setAutoAttach', {
+        autoAttach: true,
+        waitForDebuggerOnStart: false,
+        flatten: true,
+        filter: AUTO_ATTACH_TARGET_FILTER,
+      }).catch(logIgnored);
+      assertActive?.();
+      return token;
+    } catch (error) {
+      await ignoreErrorAsync(() => this.endSession(token));
+      throw error;
+    }
   }
 
   #onDebuggerEvent(session, source, method, params) {

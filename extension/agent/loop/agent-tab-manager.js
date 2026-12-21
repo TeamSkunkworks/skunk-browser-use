@@ -400,7 +400,10 @@ export class AgentTabManager {
     const created = await this.createTabNearTab(tabId, dest);
     this.assertRunTimeRemaining(signal);
     const createdScopeError = this.goalTabError(created, true);
-    if (createdScopeError) return { ok: false, reason: createdScopeError };
+    if (createdScopeError) {
+      await ignoreErrorAsync(() => chrome.tabs.remove(created.id));
+      return { ok: false, reason: createdScopeError };
+    }
     this.moveTargetTab(created);
     this.openedTabIds.add(created.id);
     await this.deferDebugger(created.id);

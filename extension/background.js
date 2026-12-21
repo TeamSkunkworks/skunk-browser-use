@@ -16,7 +16,8 @@ const dispatcher = createScheduledDispatcher({
     await scheduler.markScheduledOccurrenceAccepted(item, new Date());
   },
   onRefused: (item) => scheduler.markScheduledOccurrenceRefused(item),
-  onUncertain: async (item) => {
+  onUncertain: async (item, port) => {
+    if (port && !panelPorts.has(port) && await panelPortDocumentAlive(port)) return;
     const record = await scheduler.interruptScheduledOccurrence(item);
     if (record) await notifier.notifyInterrupted(record);
   },
@@ -45,6 +46,35 @@ const scheduledWatchRunner = createScheduledRunner({
   },
   notifyWatchResult: (message) => notifier.notifyResult(message),
 });
+
+function sidePanelContextTabId(context) {
+  const url = context.documentUrl || context.url || '';
+  const match = /[?&]tabId=(\d+)(?:&|$)/.exec(url);
+  return match ? Number(match[1]) : context.tabId > 0 ? context.tabId : null;
+}
+
+async function getSidePanelContexts() {
+  try {
+    return await chrome.runtime.getContexts({ contextTypes: ['SIDE_PANEL'] });
+  } catch {
+    return null;
+  }
+}
+
+function matchesPanelContext(context, port, tabId) {
+  const documentId = port.sender?.documentId;
+  return documentId ? context.documentId === documentId : sidePanelContextTabId(context) === tabId;
+}
+
+async function panelPortDocumentAlive(port, tabId = panelPortTabId(port)) {
+  const contexts = await getSidePanelContexts();
+  return !contexts || contexts.some((context) => matchesPanelContext(context, port, tabId));
+}
+
+function panelPortTabId(port) {
+  const match = port.name.match(/^agy-sidepanel-(\d+)$/);
+  return match ? Number(match[1]) : null;
+}
 
 function scheduledOccurrenceKey(item) {
   return `${item.id}\u0000${item.occurrenceTimestamp}`;
@@ -95,17 +125,8 @@ const scheduledWatchTabs = chrome.storage?.session
     tabs: chrome.tabs,
     isOwnerActive: async (ownerTabId) => {
       if (activePanelTabs.has(ownerTabId) || [...panelPorts.values()].some((panel) => panel.tabId === ownerTabId)) return true;
-      try {
-        const contexts = await chrome.runtime.getContexts({ contextTypes: ['SIDE_PANEL'] });
-        return contexts.some((context) => {
-          if (context.tabId === ownerTabId) return true;
-          const url = context.documentUrl || context.url || '';
-          const match = /[?&]tabId=(\d+)(?:&|$)/.exec(url);
-          return match !== null && Number(match[1]) === ownerTabId;
-        });
-      } catch {
-        return true;
-      }
+      const contexts = await getSidePanelContexts();
+      return !contexts || contexts.some((context) => sidePanelContextTabId(context) === ownerTabId);
     },
   })
   : null;
@@ -125,6 +146,12 @@ async function updateDebuggerTabs(tabId, attached) {
 
 async function cleanupDebuggerTabs() {
   const stored = await chrome.storage.session.get(debuggerTabsKey);
+  if (!stored[debuggerTabsKey]?.length) return;
+  const contexts = await getSidePanelContexts();
+  const panels = [...panelPorts];
+  if (!contexts || contexts.some((context) => !panels.some(([port, panel]) =>
+    panel.ready && matchesPanelContext(context, port, panel.tabId)
+  ))) return;
   for (const tabId of stored[debuggerTabsKey] || []) {
     if (activePanelTabs.has(tabId)
       || [...panelPorts.values()].some((panel) => panel.ownedTabs.has(tabId))) continue;
@@ -145,8 +172,7 @@ if (chrome.runtime?.onConnect) {
   chrome.runtime.onConnect.addListener((port) => {
     if (port?.name?.startsWith('agy-sidepanel')) {
       dispatcher.addPanel(port);
-      const match = port.name.match(/^agy-sidepanel-(\d+)$/);
-      const tabId = match ? Number(match[1]) : null;
+      const tabId = panelPortTabId(port);
       const ownedTabs = new Set();
       const scheduledRuns = new Map();
       const refusedScheduledRuns = new Map();
@@ -257,12 +283,13 @@ if (chrome.runtime?.onConnect) {
           return queueDebuggerWork(() => updateDebuggerTabs(message.tabId, false));
         }
       });
-      port.onDisconnect.addListener(() => {
+      port.onDisconnect.addListener(async () => {
         const panel = panelPorts.get(port);
         panelPorts.delete(port);
         if (![...panelPorts.values()].some((panel) => panel.tabId === tabId)) {
           activePanelTabs.delete(tabId);
         }
+        if (await panelPortDocumentAlive(port, tabId)) return;
         const interruptScheduledRuns = async () => {
           for (const [key, item] of panel?.scheduledRuns.entries() || []) {
             if (panel.refusedScheduledRuns?.has(key)) {
@@ -284,12 +311,6 @@ if (chrome.runtime?.onConnect) {
         return Promise.all([
           interruptScheduledRuns(),
           queueDebuggerWork(async () => {
-            for (const ownedTab of ownedTabs) {
-              if (activePanelTabs.has(ownedTab)
-                || [...panelPorts.values()].some((panel) => panel.ownedTabs.has(ownedTab))) continue;
-              await chrome.debugger.detach({ tabId: ownedTab }).catch(() => {});
-              await updateDebuggerTabs(ownedTab, false);
-            }
             if (chrome.storage?.session) await cleanupDebuggerTabs();
             await scheduledWatchTabs?.cleanup(tabId).catch(() => {});
           }),
@@ -302,8 +323,11 @@ if (chrome.runtime?.onConnect) {
   });
 }
 
-function toggleSidePanel(tabId, { focusPrompt = false } = {}) {
-  return activePanelTabs.has(tabId) ? closeSidePanel(tabId) : openSidePanel(tabId, { focusPrompt });
+async function toggleSidePanel(tabId, { focusPrompt = false } = {}) {
+  if (activePanelTabs.has(tabId)) return closeSidePanel(tabId);
+  const contexts = await getSidePanelContexts();
+  if (contexts?.some((context) => sidePanelContextTabId(context) === tabId)) return closeSidePanel(tabId);
+  return openSidePanel(tabId, { focusPrompt });
 }
 
 async function closeSidePanel(tabId) {
@@ -696,6 +720,7 @@ if (chrome.runtime?.onStartup) {
 if (chrome.alarms?.onAlarm) {
   chrome.alarms.onAlarm.addListener((alarm) => {
     if (alarm.name === ALARM_NAME) {
+      if (chrome.storage?.session) void queueDebuggerWork(cleanupDebuggerTabs);
       checkSchedules().catch((err) => {
         console.warn('[Background] Schedule check error:', err.message);
       });
