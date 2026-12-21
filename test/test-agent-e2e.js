@@ -4238,6 +4238,61 @@ for (const replacement of ['form submission', 'reload during model query', 'relo
   });
 }
 
+for (const { correction, replacements, expectedQueries, success } of [
+  { correction: false, replacements: 2, expectedQueries: 3, success: true },
+  { correction: false, replacements: 10, expectedQueries: 10, success: false },
+  { correction: true, replacements: 10, expectedQueries: 20, success: false },
+]) {
+  test(`document changes after ${correction ? 'JSON correction' : 'single action response'}: ${success ? 'recovers after two discards' : 'stops at the discard limit'}`, async () => {
+    const tabId = 499;
+    const url = 'https://example.com/form';
+    setupMockChrome([{ id: tabId, url, title: 'Form' }]);
+    const cdp = new MockCdpController();
+    let revision = 0;
+    cdp.readMainDocument = async () => ({ id: `document-${revision}`, url });
+    cdp.takeSnapshot = async () => ({ url, visibleText: `revision ${revision}`, interactiveElements: [] });
+    const actions = Array.from({ length: replacements }, () => correction
+      ? [{ action: 'done', message: 'Needs correction' }, { action: 'done', message: '{"answer":"Stale"}' }]
+      : [{ action: 'click_at', x: 20, y: 20 }]).flat();
+    const bridge = new MockBridgeClient([...actions, { action: 'done', message: '{"answer":"Current"}' }]);
+    const queryAction = bridge.queryAction.bind(bridge);
+    bridge.queryAction = async (query) => {
+      const response = await queryAction(query);
+      response.usage = { totalTokens: 10 };
+      if (bridge.queries.length <= actions.length && (!correction || query.resultSchemaError)) revision++;
+      return response;
+    };
+
+    const logs = [];
+    const loop = new AgentLoop({ cdpController: cdp, onStepLog: (entry) => logs.push(entry) });
+    loop.stableDocumentPollMs = 1;
+    const result = await loop.start({
+      goal: '폼 확인',
+      targetTabId: tabId,
+      bridgeClient: bridge,
+      maxSteps: 1,
+      resultSchema: correction ? { fields: { answer: { type: 'string', required: true } } } : undefined,
+    });
+
+    assert.equal(result.success, success);
+    assert.equal(bridge.queries.length, expectedQueries);
+    assert.ok(bridge.queries.every(({ step }) => step === 1));
+    assert.deepEqual(
+      bridge.queries.filter((query) => !query.resultSchemaError).map(({ snapshotText }) => snapshotText),
+      Array.from({ length: success ? replacements + 1 : replacements }, (_, index) => `revision ${index}`),
+    );
+    assert.equal(result.metrics.totalTokens, expectedQueries * 10);
+    assert.deepEqual(cdp.executedActions, []);
+    if (success) {
+      assert.equal(result.message, '{"answer":"Current"}');
+    } else {
+      assert.match(result.reason, /문서가 계속 바뀌어 작업을 중지했습니다/);
+      assert.ok(logs.some(({ action, reason }) => action === 'error' && reason === result.reason));
+      assert.ok(!logs.some(({ action }) => action === 'done'));
+    }
+  });
+}
+
 async function runStructuredCorrection(replaceDuringRetry) {
   const tabId = 499;
   const url = 'https://example.com/form';
