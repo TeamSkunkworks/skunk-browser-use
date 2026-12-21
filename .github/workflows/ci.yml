@@ -73,7 +73,7 @@ jobs:
         run: node scripts/check-docs.js
 
       - name: Check docs workflow contracts
-        run: node --test test/test-check-docs.js test/test-workflow-pinning.js test/test-merge-pr.js
+        run: node scripts/run-tests.js docs
 
   security:
     if: github.event_name == 'pull_request'
@@ -147,7 +147,7 @@ jobs:
           npm run lint -- --cache --cache-location "$HOME/.cache/eslint-${REPO_ID}" --cache-strategy content
 
       - name: Verify lint and coverage reporting
-        run: node --test test/test-lint.js test/test-coverage-report.js
+        run: node scripts/run-tests.js tooling
 
       - name: Verify test files are registered in CI
         run: node scripts/check-test-registry.js
@@ -179,6 +179,14 @@ jobs:
 
       - name: Install dependencies
         run: npm ci --prefer-offline --no-audit --no-fund
+
+      - name: Run tests with coverage
+        id: unit-tests
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          mkdir -p "${{ runner.temp }}/test-logs"
+          npm run test:coverage 2>&1 | tee "${{ runner.temp }}/test-logs/unit-tests.log"
 
       - name: Prepare Playwright Chromium
         id: playwright
@@ -216,19 +224,11 @@ jobs:
         if: steps.playwright.outputs.ready != 'true'
         run: node ./node_modules/playwright/cli.js install chromium
 
-      - name: Run tests with coverage
-        id: unit-tests
-        continue-on-error: true
-        env:
-          CHROME_PATH: ${{ steps.playwright.outputs.chrome-path }}
-        run: |
-          set -o pipefail
-          mkdir -p "${{ runner.temp }}/test-logs"
-          npm run test:coverage 2>&1 | tee "${{ runner.temp }}/test-logs/unit-tests.log"
-
       - name: Run Chromium integration tests
         id: chromium-tests
         if: ${{ !cancelled() }}
+        env:
+          CHROME_PATH: ${{ steps.playwright.outputs.chrome-path }}
         run: |
           set -o pipefail
           mkdir -p "${{ runner.temp }}/test-logs"
@@ -331,6 +331,15 @@ jobs:
       - name: Install dependencies
         run: npm ci --prefer-offline --no-audit --no-fund
 
+      - name: Run tests
+        id: unit-tests
+        continue-on-error: true
+        run: |
+          $logDir = Join-Path $env:RUNNER_TEMP 'test-logs'
+          New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+          npm test -- --test-concurrency=1 2>&1 | Tee-Object -FilePath (Join-Path $logDir 'unit-tests.log')
+          exit $LASTEXITCODE
+
       - name: Prepare Playwright Chromium
         id: playwright
         run: |
@@ -360,26 +369,15 @@ jobs:
         if: steps.playwright.outputs.ready != 'true'
         run: node ./node_modules/playwright/cli.js install chromium
 
-      - name: Run tests
-        id: unit-tests
-        continue-on-error: true
+      - name: Run Chromium integration tests
+        id: chromium-tests
+        if: ${{ !cancelled() }}
         env:
           CHROME_PATH: ${{ steps.playwright.outputs.chrome-path }}
         run: |
           $logDir = Join-Path $env:RUNNER_TEMP 'test-logs'
           New-Item -ItemType Directory -Force -Path $logDir | Out-Null
-          $testArgs = (Get-Content package.json -Raw | ConvertFrom-Json).scripts.test -split ' ' | Where-Object { $_ -ne 'node' -and $_ -notlike '--test-concurrency=*' }
-          node --test-concurrency=1 @testArgs 2>&1 | Tee-Object -FilePath (Join-Path $logDir 'unit-tests.log')
-          exit $LASTEXITCODE
-
-      - name: Run Chromium integration tests
-        id: chromium-tests
-        if: ${{ !cancelled() }}
-        run: |
-          $logDir = Join-Path $env:RUNNER_TEMP 'test-logs'
-          New-Item -ItemType Directory -Force -Path $logDir | Out-Null
-          $testArgs = (Get-Content package.json -Raw | ConvertFrom-Json).scripts.'test:chromium' -split ' ' | Where-Object { $_ -ne 'node' -and $_ -notlike '--test-concurrency=*' }
-          node --test-concurrency=1 @testArgs 2>&1 | Tee-Object -FilePath (Join-Path $logDir 'chromium-tests.log')
+          npm run test:chromium -- --test-concurrency=1 2>&1 | Tee-Object -FilePath (Join-Path $logDir 'chromium-tests.log')
           exit $LASTEXITCODE
 
       - name: Verify test suites
@@ -452,7 +450,7 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p "${{ runner.temp }}/test-logs"
-          node --test --test-concurrency=1 test/test-chromium-integration.js 2>&1 | tee "${{ runner.temp }}/test-logs/chromium-125-tests.log"
+          node scripts/run-tests.js chromium-125 --test-concurrency=1 2>&1 | tee "${{ runner.temp }}/test-logs/chromium-125-tests.log"
 
       - name: Report Chromium 125 result
         if: ${{ !cancelled() }}
