@@ -1,4 +1,5 @@
 import { ignoreErrorSource } from '../../shared/ignore-error.js';
+import { deepElementFromPoint, domRoots, frameDocument } from '../snapshot/dom-traversal.js';
 export function sanitizeRef(ref) {
   if (ref === null || ref === undefined) {
     throw new Error('Element ref cannot be null or undefined');
@@ -14,30 +15,18 @@ export function sanitizeRef(ref) {
   return n;
 }
 
-export function findRefSource(refLiteral) {
+export function findRefSource(refLiteral, { includeDomRoots = true } = {}) {
   return `
     ${ignoreErrorSource()}
-    const sel = '[data-agy-ref="${refLiteral}"]';
-    function scanRoot(root) {
-      if (!root || typeof root.querySelector !== 'function') return null;
-      const direct = root.querySelector(sel);
-      if (direct) return direct;
-      const hosts = root.querySelectorAll('*');
-      for (const node of hosts) {
-        if (node.shadowRoot) {
-          const inner = scanRoot(node.shadowRoot);
-          if (inner) return inner;
-        }
-      }
-      const frames = root.querySelectorAll('iframe, frame');
-      for (const frame of frames) {
-        const inner = ignoreError(() => frame.contentDocument && scanRoot(frame.contentDocument), null);
-        if (inner) return inner;
+    ${includeDomRoots ? domRoots : ''}
+    ${frameDocument}
+    function findRef() {
+      const sel = '[data-agy-ref="${refLiteral}"]';
+      for (const root of domRoots(document, frameDocument)) {
+        const el = root.querySelector?.(sel);
+        if (el) return el;
       }
       return null;
-    }
-    function findRef() {
-      return scanRoot(document);
     }
   `;
 }
@@ -78,17 +67,6 @@ export function frameOffsetSource() {
   `;
 }
 
-function deepFromPoint(doc, px, py) {
-  if (!doc || typeof doc.elementFromPoint !== 'function') return null;
-  let node = doc.elementFromPoint(px, py);
-  for (let i = 0; node && node.shadowRoot && typeof node.shadowRoot.elementFromPoint === 'function' && i < 8; i++) {
-    const inner = node.shadowRoot.elementFromPoint(px, py);
-    if (!inner || inner === node) break;
-    node = inner;
-  }
-  return node;
-}
-
 function hitOwns(top, el) {
   if (!top || !el) return false;
   if (top === el) return true;
@@ -111,7 +89,7 @@ function hitOwns(top, el) {
 }
 
 export function hitTestSource() {
-  return [deepFromPoint, hitOwns].map((fn) => fn.toString()).join('\n');
+  return `${deepElementFromPoint}\n${hitOwns}`;
 }
 
 function findUncoveredPoint(rect, center, centerOutOfView, testPoint, view, pointOutsideViews) {
@@ -217,14 +195,14 @@ function outsideViewport(view, point) {
 
 function dropPointState(doc, target, chain, point) {
   if (outsideViewport(doc.defaultView, point)) return 'out_of_view';
-  if (!hitOwns(deepFromPoint(doc, point.x, point.y), target)) return 'covered';
+  if (!hitOwns(deepElementFromPoint(doc, point.x, point.y), target)) return 'covered';
   let x = point.x;
   let y = point.y;
   for (const step of chain) {
     x = step.x + x * step.scaleX;
     y = step.y + y * step.scaleY;
     if (outsideViewport(step.doc.defaultView, { x, y })) return 'out_of_view';
-    if (!hitOwns(deepFromPoint(step.doc, x, y), step.frame)) return 'covered';
+    if (!hitOwns(deepElementFromPoint(step.doc, x, y), step.frame)) return 'covered';
   }
   return 'ok';
 }

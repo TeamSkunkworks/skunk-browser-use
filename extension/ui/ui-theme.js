@@ -1,4 +1,4 @@
-export const UI_THEME_PREFERENCES = Object.freeze(['system', 'dark', 'light']);
+const UI_THEME_PREFERENCES = Object.freeze(['system', 'dark', 'light']);
 
 export function normalizeThemePreference(value) {
   return UI_THEME_PREFERENCES.includes(value) ? value : 'dark';

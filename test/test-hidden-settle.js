@@ -108,27 +108,33 @@ for (const [timeoutMs, expected, end] of [[200, 'quiet', 159], [140, 'timeout', 
   });
 }
 
-test('same-origin iframe redraws and document replacement reset the DOM quiet window', async () => {
-  let now = 0;
-  const childDocument = () => ({ nodeType: 9, querySelectorAll: () => [] });
-  const iframe = { localName: 'iframe', contentDocument: childDocument() };
-  const page = settlePage({ visibilityState: 'hidden', elements: [iframe], now: () => now });
-  const cdp = new CdpController();
-  cdp.withSession = (tabId, fn) => fn({ tabId });
-  const ages = [];
-  cdp.evaluate = async (_target, source) => {
-    if (!source.includes('const idle = performance.now() - watch.at')) return page.evaluate(source);
-    now = [0, 25, 50, 75, 100][ages.length];
-    if (now === 25 || now === 75) page.mutate(iframe.contentDocument);
-    if (now === 50) iframe.contentDocument = childDocument();
-    const age = page.evaluate(source);
-    ages.push(age);
-    return age;
-  };
+for (const localName of ['iframe', 'frame']) {
+  test(`same-origin ${localName} redraws and document replacement reset the DOM quiet window`, async () => {
+    let now = 0;
+    const childDocument = () => ({ nodeType: 9, querySelectorAll: () => [] });
+    const frame = { localName, contentDocument: childDocument() };
+    const unreadable = {
+      localName: 'iframe',
+      get contentDocument() { throw new Error('Frame unavailable'); },
+    };
+    const page = settlePage({ visibilityState: 'hidden', elements: [unreadable, frame], now: () => now });
+    const cdp = new CdpController();
+    cdp.withSession = (tabId, fn) => fn({ tabId });
+    const ages = [];
+    cdp.evaluate = async (_target, source) => {
+      if (!source.includes('const idle = performance.now() - watch.at')) return page.evaluate(source);
+      now = [0, 25, 50, 75, 100][ages.length];
+      if (now === 25 || now === 75) page.mutate(frame.contentDocument);
+      if (now === 50) frame.contentDocument = childDocument();
+      const age = page.evaluate(source);
+      ages.push(age);
+      return age;
+    };
 
-  assert.equal(await cdp.waitForSettle(1, { quietMs: 20 }), 'quiet');
-  assert.deepEqual(ages, [0, 0, 0, 0, 25]);
-});
+    assert.equal(await cdp.waitForSettle(1, { quietMs: 20 }), 'quiet');
+    assert.deepEqual(ages, [0, 0, 0, 0, 25]);
+  });
+}
 
 for (const keepRedrawing of [false, true]) {
   test(`visible OOPIF redraws ${keepRedrawing ? 'respect the settle cap' : 'delay settle until quiet'}`, async () => {

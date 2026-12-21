@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
+import { killProcessTree, killWindowsProcessDescendants } from './process-tree.js';
 
 const groups = new WeakMap();
 const GRACE_MS = 500;
@@ -62,3 +63,33 @@ export function stopCliGroup(proc) {
 }
 
 export const cliGroupCleanup = { stop: stopCliGroup };
+
+function reapWindowsCliDescendants(proc, spawnedAt) {
+  return killWindowsProcessDescendants(proc.pid, spawnedAt).then((stopped) => {
+    if (!stopped) throw cleanupError();
+  });
+}
+
+export function reapCliProcessTree(proc, spawnedAt) {
+  return cliGroupCleanup.stop(proc) ??
+    (process.platform === 'win32' && proc.pid ? reapWindowsCliDescendants(proc, spawnedAt) : undefined);
+}
+
+export async function stopUnmanagedCliProcessTree(proc, spawnedAt, { signal, waitForClose } = {}) {
+  if (proc.exitCode == null && proc.signalCode == null && await killProcessTree(proc, signal) === false) {
+    throw cleanupError();
+  }
+  if (waitForClose) await waitForClose();
+  if (process.platform === 'win32' && proc.pid) await reapWindowsCliDescendants(proc, spawnedAt);
+}
+
+export async function waitForCliClose(exited, timeoutMs) {
+  let timer;
+  const closed = await Promise.race([
+    exited.then(() => true),
+    new Promise((resolve) => {
+      timer = setTimeout(() => resolve(false), timeoutMs);
+    }),
+  ]).finally(() => clearTimeout(timer));
+  if (!closed) throw cleanupError();
+}

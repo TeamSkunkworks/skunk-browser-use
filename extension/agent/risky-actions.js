@@ -106,7 +106,7 @@ export function normalizeHostname(hostname) {
   return String(hostname ?? '').toLowerCase().replace(/\.+$/, '');
 }
 
-export function elementTargetName(targetElement) {
+function elementTargetName(targetElement) {
   if (!targetElement || typeof targetElement !== 'object') return '';
   return String(
     targetElement.ariaLabel
@@ -117,11 +117,11 @@ export function elementTargetName(targetElement) {
   ).replace(/\s+/g, ' ').trim();
 }
 
-export function normalizeRiskyName(name) {
+function normalizeRiskyName(name) {
   return String(name ?? '').normalize('NFKC').replace(INVISIBLE_NAME_CHARS, '');
 }
 
-export function isRiskyClickName(name) {
+function isRiskyClickName(name) {
   if (BIDI_CONTROLS.test(String(name ?? ''))) return true;
   const normalized = normalizeRiskyName(name);
   if (mixesLatinWithCyrillicOrGreek(normalized)) return true;

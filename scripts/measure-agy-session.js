@@ -1,4 +1,4 @@
-import { pathToFileURL } from 'url';
+import { isMainModule } from '../bridge/core/main-module.js';
 import { spawnSync } from 'child_process';
 import { StringDecoder } from 'string_decoder';
 import { AgySession, retryPendingCleanup } from '../bridge/backends/agy-session.js';
@@ -117,7 +117,7 @@ async function measure(options) {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isMainModule(import.meta.url)) {
   Promise.resolve().then(() => measure(parseOptions(process.argv.slice(2)))).catch((err) => {
     console.error(err.message);
     process.exitCode = 1;

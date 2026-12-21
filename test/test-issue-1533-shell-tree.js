@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
-import { listWindowsProcesses } from '../bridge/backends/agy-client.js';
+import { listWindowsProcesses } from '../bridge/backends/process-tree.js';
 import { runLocalAction } from '../bridge/local/local-actions.js';
 
 const PARENT_PID = 4242;
@@ -127,7 +127,7 @@ function installWindowsSpawn(t) {
         const body = rows.filter((row) => alive.has(row.pid))
           .map((row) => `${row.pid}\t${row.parentPid}\t${row.name}\t${new Date(now + row.offsetMs).toISOString()}`)
           .join('\n') + '\n';
-        const text = listingTruncated ? body : `${body}__AGY_WIN32_PROCESS_END__\n`;
+        const text = listingTruncated ? body : `${body}__BRIDGE_WIN32_PROCESS_END__\n`;
         proc.stdout.emit('data', Buffer.from(text, 'utf8'));
         proc.emit('close', 0, null);
       });
@@ -503,7 +503,7 @@ test('Windows process listing bounds queued requests by total deadline without d
     spawnCount += 1;
     const proc = fakeProc(7778);
     const timer = setTimeout(() => {
-      const text = `${PARENT_PID}\t${UNRELATED_PID}\tpowershell.exe\t${new Date().toISOString()}\n__AGY_WIN32_PROCESS_END__\n`;
+      const text = `${PARENT_PID}\t${UNRELATED_PID}\tpowershell.exe\t${new Date().toISOString()}\n__BRIDGE_WIN32_PROCESS_END__\n`;
       proc.stdout.emit('data', Buffer.from(text, 'utf8'));
       proc.emit('close', 0, null);
     }, 150);
@@ -534,7 +534,7 @@ test('Windows listing counts decoded UTF-8 bytes across chunks and resets the bu
   const limit = 1024 * 1024;
   const creationDate = '2026-01-01T00:00:00.000Z';
   const row = `4242\t1\t한.exe\t${creationDate}\n`;
-  const sentinel = '__AGY_WIN32_PROCESS_END__\n';
+  const sentinel = '__BRIDGE_WIN32_PROCESS_END__\n';
   const used = Buffer.byteLength(row) + Buffer.byteLength(sentinel) + 1;
   const filler = `${'😀'.repeat(Math.floor((limit - used) / 4))}${' '.repeat((limit - used) % 4)}\n`;
   const chunkSize = 16_381;

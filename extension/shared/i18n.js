@@ -1,7 +1,7 @@
 import { messages as panelMessages } from '../locales/panel.js';
 import { messages as moduleMessages } from '../locales/modules.js';
 
-export const DEFAULT_LOCALE = 'ko';
+const DEFAULT_LOCALE = 'ko';
 export const LOCALE_PREFERENCES = Object.freeze(['system', 'ko', 'en']);
 const SUPPORTED_LOCALES = Object.freeze(['ko', 'en']);
 

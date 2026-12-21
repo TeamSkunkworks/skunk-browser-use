@@ -6,10 +6,10 @@ import { strictActionSchemaFor, strictPlanSchema } from './agy-client.js';
 import { createAgentProcessScope, PAUSE_ABORT_REASON, runAgentProcess } from './agent-process.js';
 import { CLI_GROUP_STOP_TIMEOUT_MS } from './cli-process-group.js';
 import { createReasoningBuffer } from './cli-output-limits.js';
+import { isCliAuthFailure, isCliSessionId } from './cli-session-validation.js';
 
-const AUTH_FAILURE = /\b(?:not logged in|authentication (?:failed|required)|unauthorized|invalid api key|incorrect api key|missing api key|401\s+unauthorized)\b/i;
+const CODEX_AUTH_FAILURE = /\b(?:incorrect|missing) api key\b/i;
 const MISSING_THREAD = /no (?:saved )?(?:session|thread) found|(?:session|thread|rollout path) not found/i;
-const THREAD_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const STATUS_TIMEOUT_MS = 15_000;
 const STATUS_LOGIN_TIMEOUT_MS = 10_000;
 const STATUS_HELP_TIMEOUT_MS = 5_000;
@@ -314,7 +314,7 @@ async function checkStatus({ cli, signal, run, force = false, timeoutMs = STATUS
       }
       return { installed: true, loggedIn: true, ...(await readModelCatalog(cli, apiKey, authStore, { signal, run, deadlineAt })) };
     }
-    if (AUTH_FAILURE.test(status)) {
+    if (isCliAuthFailure(status, CODEX_AUTH_FAILURE)) {
       return { installed: true, loggedIn: false, reason: 'notLoggedIn', error: 'Run codex login or set CODEX_API_KEY.' };
     }
     return { installed: true, loggedIn: false, reason: 'exited', error: 'Codex login status could not be determined.' };
@@ -434,7 +434,7 @@ function createTransport({ cli, cwd, model, effort, scope, mcpAllowedHosts }) {
             switch (event.type) {
               case 'thread.started':
                 startedId = event.thread_id;
-                if (typeof startedId === 'string' && THREAD_ID.test(startedId) && (!threadId || threadId === startedId)) onReady?.();
+                if (isCliSessionId(startedId) && (!threadId || threadId === startedId)) onReady?.();
                 break;
               case 'item.started':
               case 'item.updated':
@@ -467,13 +467,13 @@ function createTransport({ cli, cwd, model, effort, scope, mcpAllowedHosts }) {
         if (code !== 0 || failure || !completed) {
           const message = failure || streamError || stderr.trim() || 'Codex exited before completing the turn.';
           const error = new Error(message);
-          if (AUTH_FAILURE.test(message)) {
+          if (isCliAuthFailure(message, CODEX_AUTH_FAILURE)) {
             if (apiKeyHash) rejectedApiKeys.set(cli.path, apiKeyHash);
             error.code = 'notLoggedIn';
           } else if (MISSING_THREAD.test(message) && !pausedThread) error.code = 'sessionEnded';
           throw error;
         }
-        if (typeof startedId !== 'string' || !THREAD_ID.test(startedId) || (threadId && startedId !== threadId)) {
+        if (!isCliSessionId(startedId) || (threadId && startedId !== threadId)) {
           const error = new Error('Codex did not return the expected thread ID.');
           if (!pausedThread) error.code = 'sessionEnded';
           throw error;
@@ -496,7 +496,7 @@ function createTransport({ cli, cwd, model, effort, scope, mcpAllowedHosts }) {
         return { text: planOnly ? text : decodeCodexActionText(text), usage, reasoning: reasoning.flush() || undefined };
       } catch (err) {
         if (err === PAUSE_ABORT_REASON) {
-          if (!threadId && typeof startedId === 'string' && THREAD_ID.test(startedId)) threadId = startedId;
+          if (!threadId && isCliSessionId(startedId)) threadId = startedId;
           pausedThread = Boolean(threadId);
           if (pausedThread && startedId === threadId) {
             if (completed?.usage && !failure) {

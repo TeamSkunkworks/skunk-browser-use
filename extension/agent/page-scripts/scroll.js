@@ -1,4 +1,6 @@
 import { pageModalHelpersSource } from '../snapshot/dom-snapshot.js';
+import { hasAriaModal, nativeModalNode, openDialogNode } from '../snapshot/dom-traversal.js';
+import { parentNodeOf } from '../snapshot/snapshot-masking.js';
 import { findRefSource, sanitizeRef } from './shared.js';
 
 const horizontalScrollSource = `
@@ -19,12 +21,7 @@ export function buildSmartScrollScript(deltaX, deltaY) {
     const modalOpen = modals.length > 0;
     const px = window.innerWidth / 2;
     const py = window.innerHeight / 2;
-    let start = document.elementFromPoint(px, py);
-    for (let i = 0; start && start.shadowRoot && typeof start.shadowRoot.elementFromPoint === 'function' && i < 16; i++) {
-      const inner = start.shadowRoot.elementFromPoint(px, py);
-      if (!inner) break;
-      start = inner;
-    }
+    const start = deepElementFromPoint(document, px, py);
     const movable = (el) => {
       const style = window.getComputedStyle(el);
       const canY = (style.overflowY === 'auto' || style.overflowY === 'scroll' || style.overflowY === 'overlay') &&
@@ -46,7 +43,7 @@ export function buildSmartScrollScript(deltaX, deltaY) {
     while (node && node !== document.body && node !== document.documentElement
       && (!modalOpen || modals.some((modal) => insideNode(node, modal)))) {
       if (movable(node)) return scroll(node, 'container');
-      node = node.assignedSlot || node.parentElement || node.getRootNode()?.host;
+      node = parentNodeOf(node);
     }
     const page = document.scrollingElement || document.documentElement;
     const pageCanScroll = !modalOpen && (
@@ -65,9 +62,9 @@ export function buildSmartScrollScript(deltaX, deltaY) {
             Math.max(0, Math.min(rect.bottom, window.innerHeight) - Math.max(rect.top, 0));
           if (area > bestArea) { best = el; bestArea = area; }
         }
-        const assigned = el.localName === 'slot' ? el.assignedElements({ flatten: true }) : [];
-        const children = assigned.length ? assigned : el.shadowRoot ? el.shadowRoot.children : el.children;
-        for (const child of children) stack.push(child);
+        for (const child of childNodesOf(el)) {
+          if (child.nodeType === 1) stack.push(child);
+        }
       }
       if (best) return scroll(best, 'container');
     }
@@ -111,16 +108,11 @@ export function buildScrollRefScript(ref, deltaX, deltaY) {
       }
       return canMoveHorizontally(node.scrollLeft, node.scrollWidth - node.clientWidth, style.direction);
     };
-    const isModalBoundary = (node) => {
-      if (!node) return false;
-      if (node.tagName === 'DIALOG' && node.hasAttribute?.('open')) return true;
-      if (node.getAttribute?.('aria-modal') === 'true') return true;
-      try {
-        return Boolean(node.matches?.('dialog:modal'));
-      } catch {
-        return false;
-      }
-    };
+    ${hasAriaModal}
+    ${nativeModalNode}
+    ${openDialogNode}
+    ${parentNodeOf}
+    const isModalBoundary = (node) => openDialogNode(node) || hasAriaModal(node) || nativeModalNode(node);
     let blockedScroller = null;
     let node = el;
     while (node && node !== doc.documentElement && node !== page) {
@@ -133,7 +125,7 @@ export function buildScrollRefScript(ref, deltaX, deltaY) {
       if (isModalBoundary(node) || (style.position === 'fixed' && Boolean(blockedScroller))) {
         return scroll(blockedScroller || node, 'ref');
       }
-      node = node.assignedSlot || node.parentElement || node.getRootNode()?.host;
+      node = parentNodeOf(node);
     }
     return scroll(view, 'window');
   })()`;

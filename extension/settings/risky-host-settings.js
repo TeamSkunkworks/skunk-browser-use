@@ -6,6 +6,7 @@ import {
   normalizeRiskyHostRules,
   riskyHostRuleKey,
 } from './risky-host-rules.js';
+import { appendSettingsListRow, createSettingsListStorage, settingsListError } from './settings-list.js';
 
 const MODE_LABEL_KEYS = Object.freeze({
   allow: 'riskyHost.mode.allow',
@@ -16,12 +17,13 @@ const MODE_LABEL_KEYS = Object.freeze({
 export function createRiskyHostSettings({ elements }) {
   const { list, hostInput, modeInput, subdomainsInput, error, saveButton, cancelButton } = elements;
   let rules = [];
-
-  function setError(message) {
-    if (!error) return;
-    error.textContent = message;
-    error.classList.toggle('hidden', !message);
-  }
+  const setError = settingsListError(error);
+  const storage = createSettingsListStorage({
+    key: RISKY_HOST_RULES_KEY,
+    withLock: (task) => navigator.locks?.request ? navigator.locks.request('agy-risky-host-rules', task) : task(),
+    normalize: normalizeRiskyHostRules,
+    apply: applyRules,
+  });
 
   function applyRules(next) {
     rules = next;
@@ -35,22 +37,6 @@ export function createRiskyHostSettings({ elements }) {
     setError('');
   }
 
-  async function commit(update) {
-    const task = async () => {
-      const stored = await chrome.storage.local.get(RISKY_HOST_RULES_KEY);
-      const next = update(normalizeRiskyHostRules(stored[RISKY_HOST_RULES_KEY]));
-      if (!next) return false;
-      const normalized = normalizeRiskyHostRules(next);
-      await chrome.storage.local.set({ [RISKY_HOST_RULES_KEY]: normalized });
-      applyRules(normalized);
-      return true;
-    };
-    if (navigator.locks?.request) {
-      return navigator.locks.request('agy-risky-host-rules', task);
-    }
-    return task();
-  }
-
   async function handleSave() {
     setError('');
     const host = normalizeRiskyHost(hostInput?.value);
@@ -61,7 +47,7 @@ export function createRiskyHostSettings({ elements }) {
     const rule = { host, mode: modeInput?.value, includeSubdomains: subdomainsInput?.checked === true };
     const key = riskyHostRuleKey(rule);
     try {
-      const saved = await commit((latest) => {
+      const saved = await storage.commit((latest) => {
         const replacing = latest.some((entry) => riskyHostRuleKey(entry) === key);
         if (!replacing && latest.length >= RISKY_HOST_RULES_MAX) {
           setError(t('riskyHost.limitReached', { max: RISKY_HOST_RULES_MAX }));
@@ -78,7 +64,7 @@ export function createRiskyHostSettings({ elements }) {
   async function handleDelete(key) {
     setError('');
     try {
-      await commit((latest) => latest.filter((entry) => riskyHostRuleKey(entry) !== key));
+      await storage.commit((latest) => latest.filter((entry) => riskyHostRuleKey(entry) !== key));
     } catch {
       setError(t('riskyHost.deleteFailed'));
     }
@@ -88,47 +74,20 @@ export function createRiskyHostSettings({ elements }) {
     if (!list) return;
     list.textContent = '';
     for (const entry of rules) {
-      const row = document.createElement('li');
-      row.className = 'shortcut';
-
-      const main = document.createElement('div');
-      main.className = 'shortcut-main';
-      const head = document.createElement('div');
-      head.className = 'shortcut-head';
-      const hostEl = document.createElement('span');
-      hostEl.className = 'shortcut-cmd';
-      hostEl.textContent = entry.host;
-      const modeEl = document.createElement('span');
-      modeEl.className = 'shortcut-title';
       const scope = entry.includeSubdomains ? t('riskyHost.scopeSubdomains') : t('riskyHost.scopeExact');
-      modeEl.textContent = `${t(MODE_LABEL_KEYS[entry.mode])} · ${scope}`;
-      head.append(hostEl, modeEl);
-      main.appendChild(head);
-
-      const deleteButton = document.createElement('button');
-      deleteButton.type = 'button';
-      deleteButton.className = 'btn btn-secondary btn-sm';
-      deleteButton.textContent = t('riskyHost.delete');
-      deleteButton.setAttribute('aria-label', t('riskyHost.deleteLabel', { host: entry.host }));
-      deleteButton.onclick = () => handleDelete(riskyHostRuleKey(entry));
-
-      row.append(main, deleteButton);
-      list.appendChild(row);
+      appendSettingsListRow(list, {
+        title: entry.host,
+        detail: `${t(MODE_LABEL_KEYS[entry.mode])} · ${scope}`,
+        labelPrefix: 'riskyHost',
+        labels: { host: entry.host },
+        onDelete: () => handleDelete(riskyHostRuleKey(entry)),
+      });
     }
-  }
-
-  async function load() {
-    const stored = await chrome.storage.local.get(RISKY_HOST_RULES_KEY);
-    applyRules(normalizeRiskyHostRules(stored[RISKY_HOST_RULES_KEY]));
   }
 
   if (saveButton) saveButton.onclick = handleSave;
   if (cancelButton) cancelButton.onclick = resetForm;
-  chrome.storage?.onChanged?.addListener((changes, area) => {
-    if (area !== 'local' || !(RISKY_HOST_RULES_KEY in changes)) return;
-    applyRules(normalizeRiskyHostRules(changes[RISKY_HOST_RULES_KEY].newValue));
-  });
   resetForm();
 
-  return { load, refresh: renderList };
+  return { load: storage.load, refresh: renderList };
 }

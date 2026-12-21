@@ -1224,7 +1224,6 @@ function runMergeInner(argv, deps, io) {
   if (blockers.length > 0) return fail(io, options.number, headSha, blockers);
   if (waived.length > 0) {
     io.log(`워크플로 또는 신뢰 입력이 바뀐 검사는 결과로 보지 않습니다: ${waived.map((check) => check.name).join(', ')}.`);
-    if (checks.length === 0) io.log('바뀐 워크플로 밖에는 확인할 GitHub 검사가 없습니다.');
   }
   if (options.dryRun) return pass(io, options.number, headSha, checks, true);
   return mergeAfterRecheck(client, options, io, headSha, baseSha);
@@ -1242,12 +1241,18 @@ export function runMerge(argv, deps = {}) {
   }
 }
 
-function isMain() {
-  const entry = process.argv[1];
-  return Boolean(entry) && path.resolve(entry) === path.resolve(fileURLToPath(import.meta.url));
+// Keep this check local so the downloaded checker can run as a single file.
+function isMainModule(metaUrl) {
+  if (!process.argv[1]) return false;
+  const normalize = (filePath) => {
+    let resolved;
+    try { resolved = fs.realpathSync(filePath); } catch { resolved = path.resolve(filePath); }
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  };
+  return normalize(process.argv[1]) === normalize(fileURLToPath(metaUrl));
 }
 
-if (isMain()) {
+if (isMainModule(import.meta.url)) {
   const result = runMerge(process.argv.slice(2));
   if (!result.ok) process.exitCode = result.exitCode || 1;
 }

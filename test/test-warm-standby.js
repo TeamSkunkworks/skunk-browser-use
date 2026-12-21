@@ -5,7 +5,8 @@ import vm from 'node:vm';
 import { createSecretVault } from '../extension/settings/secret-values.js';
 import { USER_INSTRUCTIONS_LIMIT, instructionsForRun } from '../extension/settings/user-instructions.js';
 import { resolveConfirmRiskyActions } from '../extension/agent/risky-actions.js';
-import { AgySession, AgySessionError } from '../bridge/backends/agy-session.js';
+import { AgentSessionError } from '../bridge/backends/agent-session-error.js';
+import { AgySession } from '../bridge/backends/agy-session.js';
 import { PAUSE_ABORT_REASON } from '../bridge/backends/agent-process.js';
 import { LIMIT_OUTCOME } from '../extension/shared/limit-outcomes.js';
 
@@ -76,7 +77,7 @@ test('primitive time abort retains metrics from an earlier attempt', async () =>
         controller.abort(LIMIT_OUTCOME.TIME);
         throw controller.signal.reason;
       }
-      throw Object.assign(new AgySessionError('Session ended', 'AGY_SESSION_ENDED'), {
+      throw Object.assign(new AgentSessionError('Session ended'), {
         usage, modelMs: 43, startupMs: 17, attempts: 2,
       });
     },
@@ -108,7 +109,7 @@ test('consecutive pauses keep their metrics off the shared abort reason', async 
     ...options,
     async start() {},
     async ask() {
-      throw Object.assign(new AgySessionError('Session ended', 'AGY_SESSION_ENDED'), {
+      throw Object.assign(new AgentSessionError('Session ended'), {
         usage, modelMs: 31, attempts: 3,
       });
     },

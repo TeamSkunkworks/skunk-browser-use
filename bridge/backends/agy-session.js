@@ -19,8 +19,6 @@ import {
   formatReadResultArchive,
   isAgyLoginFailure,
   isShorterElementDelta,
-  killProcessTree,
-  killWindowsProcessDescendants,
   logFailureLines,
   observationElementsBlock,
   pageIdentities,
@@ -30,8 +28,10 @@ import {
   spawnAgy,
 } from './agy-client.js';
 import { PAUSE_ABORT_REASON } from './agent-process.js';
-import { cleanupError, stopCliGroup } from './cli-process-group.js';
-import { createBoundedLineReader, createReasoningBuffer, REASONING_TURN_LIMIT, STREAM_LINE_LIMIT } from './cli-output-limits.js';
+import { AgentSessionError } from './agent-session-error.js';
+import { isProcessAlive, killProcessTree } from './process-tree.js';
+import { stopCliGroup, stopUnmanagedCliProcessTree } from './cli-process-group.js';
+import { createBoundedLineReader, createReasoningBuffer, REASONING_TURN_LIMIT, STDERR_LIMIT, STREAM_LINE_LIMIT } from './cli-output-limits.js';
 import { classifySupportError, devLog, supportErrorType } from '../core/dev-log.js';
 import {
   diffElementLines,
@@ -47,7 +47,6 @@ import { normalizeUserInstructions } from '../../extension/settings/user-instruc
 import { normalizeSiteNotePayload } from '../../extension/settings/site-notes.js';
 
 const SCHEMA_ARG_LIMIT = 32 * 1024;
-const STDERR_LIMIT = 4096;
 const STDERR_MESSAGE_LIMIT = 500;
 export const RESULT_SILENCE_LIMIT_MS = 240000;
 
@@ -57,14 +56,6 @@ function isNonZeroExitCode(code) {
 
 function isSessionInitError(message) {
   return /\bfailed to start conversation\b/i.test(String(message ?? ''));
-}
-
-export class AgySessionError extends Error {
-  constructor(message, code = 'AGY_SESSION_ENDED') {
-    super(message);
-    this.name = 'AgySessionError';
-    this.code = code;
-  }
 }
 
 export function isolateHomeEnabled(env = process.env) {
@@ -207,7 +198,7 @@ export function logRejected(meta, reason, raw, runId, context) {
   const backend = context?.backend ?? meta?.backend;
   const model = context?.model !== undefined ? context.model : meta?.model;
   const effort = context?.effort !== undefined ? context.effort : meta?.effort;
-  devLog(`agy rejected (step ${step}, attempt ${attempt})`, parts.join('\n'), {
+  devLog(`${backend || 'agent'} rejected (step ${step}, attempt ${attempt})`, parts.join('\n'), {
     kind: 'rejected',
     step: meta?.step,
     attempt: meta?.attempt,
@@ -269,16 +260,6 @@ export function shouldReanchor(session, msg) {
   }
   const action = lastHistoryAction(msg?.history);
   return TAB_CHANGE_ACTIONS.has(action);
-}
-
-export function isProcessAlive(pid) {
-  if (!pid || typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return err.code === 'EPERM';
-  }
 }
 
 export function cleanupDir(dirPath) {
@@ -461,13 +442,13 @@ export class AgentSession {
 
   userAbortError(signal) {
     return signal.reason === PAUSE_ABORT_REASON
-      ? new AgySessionError('Operation paused by user', 'PAUSED')
-      : new AgySessionError('Operation aborted by user', 'ABORTED');
+      ? new AgentSessionError('Operation paused by user', 'PAUSED')
+      : new AgentSessionError('Operation aborted by user', 'ABORTED');
   }
 
   async turn(params, signal, meta, { bypassReuse: forceFullObservation = false } = {}) {
     if (signal?.aborted) throw this.userAbortError(signal);
-    if (!this.transportIdentity || this.dead) throw new AgySessionError(`${this.backend} session ended`);
+    if (!this.transportIdentity || this.dead) throw new AgentSessionError(`${this.backend} session ended`);
     if (typeof params?.resultSchemaPreviousAnswer === 'string') {
       return this.exchange(
         [{ kind: 'observation', text: buildObservation({ ...params, compactOutput: this.backend === 'grok' }) }],
@@ -479,10 +460,10 @@ export class AgentSession {
     let screenFile = '';
     const newFrame = params?.screenshot && params.screenshot !== this.lastScreenshot;
     if (params?.screenshot) {
-      if (!this.screenToModel || !this.viewsImages) throw new AgySessionError('Screen capture requires a session that can view images', 'AGY_SCREEN_UNSUPPORTED');
+      if (!this.screenToModel || !this.viewsImages) throw new AgentSessionError('Screen capture requires a session that can view images', 'AGENT_SCREEN_UNSUPPORTED');
       if (newFrame) {
-        if (this.screenFrames >= MODEL_SCREEN_MAX_FRAMES_PER_RUN) throw new AgySessionError('Screen capture limit reached for this run', 'AGY_SCREEN_LIMIT');
-        if (!modelScreenFrameFits(params.screenshot.data)) throw new AgySessionError('Screen capture exceeds the model frame size limit', 'AGY_SCREEN_TOO_LARGE');
+        if (this.screenFrames >= MODEL_SCREEN_MAX_FRAMES_PER_RUN) throw new AgentSessionError('Screen capture limit reached for this run', 'AGENT_SCREEN_LIMIT');
+        if (!modelScreenFrameFits(params.screenshot.data)) throw new AgentSessionError('Screen capture exceeds the model frame size limit', 'AGENT_SCREEN_TOO_LARGE');
       }
       const { mimeType } = params.screenshot;
       const extension = mimeType === 'image/png' ? 'png' : mimeType === 'image/webp' ? 'webp' : 'jpg';
@@ -491,10 +472,10 @@ export class AgentSession {
         fs.writeFileSync(path.join(this.dir, screenFile), Buffer.from(params.screenshot.data, 'base64'));
       }
     }
-    const lastHistoryAction = Array.isArray(params?.history) && params.history.length > 0
+    const historyAction = Array.isArray(params?.history) && params.history.length > 0
       ? params.history[params.history.length - 1]?.action
       : null;
-    const isInteraction = Boolean(lastHistoryAction && INTERACTION_ACTIONS.has(lastHistoryAction));
+    const isInteraction = Boolean(historyAction && INTERACTION_ACTIONS.has(historyAction));
     const sameUrl = Boolean(this.lastUrl && stripHash(params?.url) === stripHash(this.lastUrl));
     const previousTurnDiscarded = Boolean(this.abortedTurnWritten);
     const bypassReuse = Boolean(params?.previousError || previousTurnDiscarded || forceFullObservation);
@@ -652,7 +633,7 @@ export class AgentSession {
   async retry(params, signal, meta) {
     const { previousError, planOnly = false, correctionOnly = false } = params;
     if (signal?.aborted) throw this.userAbortError(signal);
-    if (!this.transportIdentity || this.dead) throw new AgySessionError(`${this.backend} session ended`);
+    if (!this.transportIdentity || this.dead) throw new AgentSessionError(`${this.backend} session ended`);
     return this.exchange(
       [{ kind: 'retry', text: buildRetryPrompt(previousError, { planOnly, correctionOnly, compactOutput: this.backend === 'grok' }) }],
       signal,
@@ -689,9 +670,9 @@ export class AgentSession {
         const message = result.error || result.status;
         logRejected(meta, result.status, result.error, this.runId, rejectedContext);
         if (this.backend === 'agy' && isAgyLoginFailure(message)) {
-          throw new AgySessionError(message, 'AGENT_NOT_LOGGED_IN');
+          throw new AgentSessionError(message, 'AGENT_NOT_LOGGED_IN');
         }
-        if (isSessionInitError(message)) throw new AgySessionError(message);
+        if (isSessionInitError(message)) throw new AgentSessionError(message);
         const code = classifySupportError(result.status) === 'timeout' ? 'TIMEOUT' : 'MODEL_ERROR';
         throw Object.assign(new Error(message), { code, upstreamError: true });
       }
@@ -812,7 +793,7 @@ export class AgentSession {
         startupMs += err.startupMs || 0;
         if (signal?.aborted) throw spent(err);
         if (budgetExhausted()) throw spent(Object.assign(err, { budgetExhausted: true }));
-        if (err instanceof AgySessionError) throw spent(err);
+        if (err instanceof AgentSessionError) throw spent(err);
         lastError = err;
       }
     }
@@ -895,7 +876,7 @@ export class AgySession extends AgentSession {
     this.proc = null;
     this.dead = true;
     this.discardedResults = 0;
-    this.rejectWaiters(new AgySessionError('agy session ended'));
+    this.rejectWaiters(new AgentSessionError('agy session ended'));
     try {
       if (proc) {
         try { proc.stdin?.end(); } catch (err) { console.error('Failed to end proc stdin:', err); }
@@ -931,20 +912,13 @@ export class AgySession extends AgentSession {
   #stopProcessTree(proc) {
     if (this.#treeStop) return this.#treeStop;
     const stop = process.platform === 'win32' && proc.pid
-      ? this.#stopWindowsTree(proc, this.spawnedAt)
+      ? stopUnmanagedCliProcessTree(proc, this.spawnedAt)
       : stopCliGroup(proc);
     if (stop) {
       stop.catch(() => {});
       this.#treeStop = stop;
     }
     return stop;
-  }
-
-  async #stopWindowsTree(proc, spawnedAt) {
-    const stopped = proc.exitCode == null && proc.signalCode == null ? await killProcessTree(proc) : undefined;
-    if (stopped === false || !await killWindowsProcessDescendants(proc.pid, spawnedAt)) {
-      throw cleanupError();
-    }
   }
 
   args() {
@@ -1007,7 +981,7 @@ export class AgySession extends AgentSession {
         if (this.proc !== proc) return;
         this.dead = true;
         this.#spawnError = err.code === 'ENOENT'
-          ? new AgySessionError(err.message, 'ENOENT')
+          ? new AgentSessionError(err.message, 'ENOENT')
           : this.processFailure(err.message, true);
         this.rejectWaiters(this.#spawnError);
       });
@@ -1070,7 +1044,7 @@ export class AgySession extends AgentSession {
 
   processFailure(message, failed) {
     const code = failed && isAgyLoginFailure(this.stderrTail) ? 'AGENT_NOT_LOGGED_IN' : undefined;
-    return this.withStderr(new AgySessionError(message, code));
+    return this.withStderr(new AgentSessionError(message, code));
   }
 
   withStderr(err) {
@@ -1085,7 +1059,7 @@ export class AgySession extends AgentSession {
     return new Promise((resolve, reject) => {
       const stdin = this.proc?.stdin;
       if (!stdin || this.dead || stdin.destroyed) {
-        reject(new AgySessionError('agy session ended'));
+        reject(new AgentSessionError('agy session ended'));
         return;
       }
       const line = JSON.stringify({ event: 'user', message: { content: prompt } }) + '\n';
@@ -1119,7 +1093,7 @@ export class AgySession extends AgentSession {
       try { proc.stderr?.destroy(); } catch {}
       if (!this.#stopProcessTree(proc)) killProcessTree(proc);
     }
-    this.rejectWaiters(this.withStderr(new AgySessionError('agy stream record exceeded the line limit', 'AGY_STREAM_LINE_LIMIT')));
+    this.rejectWaiters(this.withStderr(new AgentSessionError('agy stream record exceeded the line limit', 'AGY_STREAM_LINE_LIMIT')));
   }
 
   onData(data) {
@@ -1179,7 +1153,7 @@ export class AgySession extends AgentSession {
       const proc = this.proc;
       const startTimer = () => {
         clearTimeout(timer);
-        timer = setTimeout(() => waiter.reject(new AgySessionError('agy session timed out', 'AGY_SESSION_TIMEOUT')), this.silenceLimitMs);
+        timer = setTimeout(() => waiter.reject(new AgentSessionError('agy session timed out', 'AGENT_SESSION_TIMEOUT')), this.silenceLimitMs);
       };
       const cleanup = () => {
         settled = true;

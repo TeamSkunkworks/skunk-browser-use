@@ -1,5 +1,6 @@
 import { WebSocket } from 'ws';
-import { AgySessionError, shouldReanchor, REANCHOR_TURN_LIMIT } from '../backends/agy-session.js';
+import { shouldReanchor, REANCHOR_TURN_LIMIT } from '../backends/agy-session.js';
+import { AgentSessionError } from '../backends/agent-session-error.js';
 import { createAgentSession, resolveAgentBackend } from '../backends/agent-backends.js';
 import { PAUSE_ABORT_REASON } from '../backends/agent-process.js';
 import { devLog, supportErrorType } from './dev-log.js';
@@ -523,51 +524,33 @@ async function askSessionAttempts(ws, msg, signal, totals) {
     const continues = Boolean(session) && (session.backend || 'agy') === backend
       && session.mcpAllowedHosts === msg.mcpAllowedHosts
       && (session.runId === msg.runId || (!msg.mcpAllowedHosts && canReuseSession(ws, session, msg)));
-    if (!continues) {
+    const reanchor = continues && shouldReanchor(session, msg);
+    if (!continues || reanchor) {
+      if (reanchor) {
+        const reason = session.turns >= REANCHOR_TURN_LIMIT ? 'turns' : 'url';
+        console.log(`[Bridge] Re-anchoring ${backend} session (${reason})`);
+      }
+      const reanchored = reanchor && session.runId === msg.runId;
+      const options = reanchor ? { reanchored } : { revived: revives > 0 };
       if (session) await closeSession(ws, slot, false);
       signal?.throwIfAborted();
-      const standby = revives === 0 && !msg.mcpAllowedHosts ? claimStandbySession(ws, msg) : null;
+      const standby = !msg.mcpAllowedHosts && (reanchor || revives === 0)
+        ? claimStandbySession(ws, msg, reanchor ? options : undefined) : null;
       if (standby) {
         session = standby;
-        rememberSession(ws, session, slot);
-        started = session;
         fromStandby = true;
       } else {
-        session = createSession({ ...msg, attachments: runImagesFor(ws, msg.runId) }, { revived: revives > 0 });
+        session = createSession({ ...msg, attachments: runImagesFor(ws, msg.runId) }, options);
         try {
           await session.start();
         } catch (err) {
           recordSessionMeta(totals, session);
           throw err;
         }
-        rememberSession(ws, session, slot);
-        started = session;
-        totals.sessionMs += Date.now() - sessionStartedAt;
       }
-    } else if (shouldReanchor(session, msg)) {
-      const reason = session.turns >= REANCHOR_TURN_LIMIT ? 'turns' : 'url';
-      console.log(`[Bridge] Re-anchoring ${backend} session (${reason})`);
-      const reanchored = session.runId === msg.runId;
-      if (session) await closeSession(ws, slot, false);
-      signal?.throwIfAborted();
-      const standby = msg.mcpAllowedHosts ? null : claimStandbySession(ws, msg, { reanchored });
-      if (standby) {
-        session = standby;
-        rememberSession(ws, session, slot);
-        started = session;
-        fromStandby = true;
-      } else {
-        session = createSession({ ...msg, attachments: runImagesFor(ws, msg.runId) }, { reanchored });
-        try {
-          await session.start();
-        } catch (err) {
-          recordSessionMeta(totals, session);
-          throw err;
-        }
-        rememberSession(ws, session, slot);
-        started = session;
-        totals.sessionMs += Date.now() - sessionStartedAt;
-      }
+      rememberSession(ws, session, slot);
+      started = session;
+      if (!fromStandby) totals.sessionMs += Date.now() - sessionStartedAt;
     } else if (session.runId !== msg.runId) {
       session.beginRun(msg);
     }
@@ -587,7 +570,7 @@ async function askSessionAttempts(ws, msg, signal, totals) {
       totals.attempts = err?.attempts ?? totals.attempts;
       totals.modelMs = err?.modelMs ?? totals.modelMs;
       recordSessionMeta(totals, session);
-      const recoverable = err instanceof AgySessionError && err.code === 'AGY_SESSION_ENDED' && !err.budgetExhausted;
+      const recoverable = err instanceof AgentSessionError && err.code === 'AGENT_SESSION_ENDED' && !err.budgetExhausted;
       const paused = Boolean(signal?.aborted && signal.reason === PAUSE_ABORT_REASON);
       if ((paused || err?.code === 'AGENT_PREVIOUS_PROCESS_PENDING') && session && !session.dead) {
         throw err;

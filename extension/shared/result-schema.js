@@ -1,5 +1,5 @@
-export const RESULT_SCHEMA_TYPES = Object.freeze(['string', 'number', 'boolean', 'array', 'object']);
-export const RESULT_SCHEMA_MAX_FIELDS = 50;
+const RESULT_SCHEMA_TYPES = Object.freeze(['string', 'number', 'boolean', 'array', 'object']);
+const RESULT_SCHEMA_MAX_FIELDS = 50;
 
 const FIELD_NAME_MAX = 100;
 const ERROR_KEY_MAX = 64;
@@ -18,7 +18,7 @@ function formatFieldLabel(key) {
   return JSON.stringify(capped);
 }
 
-export function capResultSchemaError(text, max = ERROR_TEXT_MAX) {
+function capResultSchemaError(text, max = ERROR_TEXT_MAX) {
   const str = String(text ?? '');
   return str.length > max ? `${str.slice(0, max)}...` : str;
 }

@@ -1,5 +1,6 @@
 import { StringDecoder } from 'node:string_decoder';
 
+export const STDERR_LIMIT = 4096;
 export const STREAM_LINE_LIMIT = 1024 * 1024;
 export const REASONING_TURN_LIMIT = 64 * 1024;
 export const STATUS_DIAGNOSTIC_LIMIT = 64 * 1024;
@@ -138,12 +139,6 @@ export function createBoundedLineReader({ onLine, onLimitExceeded, maxLineLength
       if (parts.length > 0) {
         emitLine('');
       }
-    },
-    reset() {
-      parts = [];
-      lineLength = 0;
-      pendingCr = false;
-      exceeded = false;
     },
     get exceeded() {
       return exceeded;

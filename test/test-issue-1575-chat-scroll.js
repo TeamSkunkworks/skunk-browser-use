@@ -61,15 +61,13 @@ test('맨 아래로 버튼으로 포커스가 옮겨가면 보류를 풀지 않�
   assert.equal(shouldReleaseChatFocusHold({}), false);
 });
 
-test('스텝과 완료 결과는 조건부로 이동하고 직접 보낸 새 턴과 확인 카드는 맨 아래로 이동한다', () => {
+test('스텝과 완료 결과는 조건부로 이동하고 직접 보낸 새 턴은 맨 아래로 이동한다', () => {
   assert.match(functionBody('handleStepLog'), /scrollChatToBottom\(\);/);
   assert.match(functionBody('renderInThreadDone'), /scrollChatToBottom\(\);/);
   assert.match(functionBody('renderInThreadError'), /scrollChatToBottom\(\);/);
   assert.match(functionBody('appendMcpNotice', mcpSource, '  '), /scrollChatToBottom\(\);/);
   assert.match(functionBody('appendUserMessage'), /scrollChatToBottom\(forceScroll\);/);
   assert.match(functionBody('createAssistantTurn'), /scrollChatToBottom\(forceScroll\);/);
-  assert.match(functionBody('promptUserPlanConfirmation'), /scrollChatToBottom\(true\);/);
-  assert.match(functionBody('promptUserRiskyConfirmation'), /scrollChatToBottom\(true\);/);
   assert.match(source, /function appendUserMessage\(text, imageCount = 0, note = '', forceScroll = true\)/);
   assert.match(source, /function createAssistantTurn\(forceScroll = true\)/);
   const prepareBody = functionBody('prepareSubmitUI');

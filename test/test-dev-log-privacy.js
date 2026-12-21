@@ -180,7 +180,7 @@ test('support error types do not echo the message', () => {
   assert.equal(classifySupportError('Action "fly" is not allowed. Allowed actions are: click'), 'action_not_allowed');
   assert.equal(classifySupportError('Failed to get valid action from agy after 3 attempts. Last error: password'), 'invalid_action');
   assert.equal(classifySupportError(SECRET), '');
-  assert.equal(supportErrorType(Object.assign(new Error(SECRET), { code: 'AGY_SESSION_TIMEOUT' })), 'agy_session_timeout');
+  assert.equal(supportErrorType(Object.assign(new Error(SECRET), { code: 'AGENT_SESSION_TIMEOUT' })), 'agent_session_timeout');
   assert.equal(supportErrorType(Object.assign(new Error(SECRET), { budgetExhausted: true })), 'budget');
   assert.equal(supportErrorType(Object.assign(new Error(SECRET), { code: SECRET })), 'unclassified');
   assert.equal(supportErrorType(Object.assign(new Error(SECRET), { code: 'ENOENT' })), 'unclassified');
@@ -302,6 +302,18 @@ test('default dev log keeps latency, tokens, error type, and version, and drops 
     fs.rmSync(dir, { recursive: true, force: true });
     resetDevLog();
   }
+});
+
+test('non-AGY log entries use their backend name without changing the caller context', (t) => {
+  const log = t.mock.method(console, 'log', () => {});
+  const env = { AGY_BRIDGE_DEV: '1' };
+  const context = Object.freeze({ backend: 'codex' });
+  devLog('codex action (step 3, attempt 2)', '', context, env);
+  devLog({ ...context, kind: 'rejected', step: 3, attempt: 2 }, '', undefined, env);
+  assert.deepEqual(log.mock.calls.map(({ arguments: args }) => args[0]), [
+    '[Bridge][dev] codex action (step 3, attempt 2)',
+    '[Bridge][dev] codex rejected (step 3, attempt 2)',
+  ]);
 });
 
 test('support query attempts keep submission status and allowlisted diagnostics without raw values', async () => {
@@ -2161,7 +2173,7 @@ test('failed model turns log safe response metadata and exactly one final error 
     ['signin-missing', { structured_output: { note: `로그인: ${SECRET}_signin-missing` } }, 'missing_action'],
     ['cli', { status: 'ERROR', error: `CLI diagnostic: ${SECRET}_cli` }, 'model_error'],
     ['login', { status: 'ERROR', error: `Please sign in: ${SECRET}_login` }, 'agent_not_logged_in'],
-    ['revive', { status: 'ERROR', error: `failed to start conversation: ${SECRET}_revive` }, 'agy_session_ended'],
+    ['revive', { status: 'ERROR', error: `failed to start conversation: ${SECRET}_revive` }, 'agent_session_ended'],
   ];
   for (const mode of ['normal', 'support', 'raw']) {
     await t.test(mode, async (t) => {

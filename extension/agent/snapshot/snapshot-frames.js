@@ -1,4 +1,5 @@
 import { clipText, redactNetUrl } from '../page-tools.js';
+import { frameDocument, isFrameElement } from './dom-traversal.js';
 import { redactSensitiveBodyText } from './snapshot-masking.js';
 import { composePageText } from './snapshot-page-text.js';
 
@@ -98,15 +99,13 @@ export function composeFrameTexts(doc, { limit = Infinity, liveLimit = Infinity,
           if (skippedFrame) return;
         }
       }
-      const tag = String(node.tagName || '').toUpperCase();
-      if (tag !== 'IFRAME' && tag !== 'FRAME') continue;
+      if (!isFrameElement(node)) continue;
       if (remainingFrames === 0) {
         skippedFrame = true;
         return;
       }
       remainingFrames -= 1;
-      let inner;
-      try { inner = node.contentDocument; } catch { continue; }
+      const inner = frameDocument(node);
       if (!inner) continue;
       const blank = inner.URL === 'about:blank';
       if (blank) blankOrder += 1;

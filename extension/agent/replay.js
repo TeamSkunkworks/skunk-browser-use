@@ -226,7 +226,7 @@ export function replayInputSlots(path) {
   return [...new Set(normalizeReplayPath(path)?.steps.map((step) => step.action.inputSlot).filter(Boolean) || [])];
 }
 
-export function isUsableReplayInput(value) {
+function isUsableReplayInput(value) {
   return typeof value === 'string' && value.trim() !== '' && !MASKED_REPLAY_VALUE.test(value);
 }
 

@@ -1,7 +1,8 @@
 import http from 'http';
 import crypto from 'crypto';
 import { WebSocketServer, WebSocket } from 'ws';
-import { AgySessionError, cleanupStaleDirs, shouldReanchor, REANCHOR_TURN_LIMIT } from './backends/agy-session.js';
+import { cleanupStaleDirs, shouldReanchor, REANCHOR_TURN_LIMIT } from './backends/agy-session.js';
+import { AgentSessionError } from './backends/agent-session-error.js';
 import { agentSupportsImages, closeAgentStatusChecks, getAgentStatus, invalidateAgentStatus, resolveAgentBackend } from './backends/agent-backends.js';
 import { PAUSE_ABORT_REASON } from './backends/agent-process.js';
 import { isDevMode, isDevRawMode, devLog, flushDevLog, supportErrorType } from './core/dev-log.js';
@@ -76,14 +77,13 @@ import {
 } from './core/session-registry.js';
 
 const SESSION_ERROR_MESSAGES = new Map([
-  ['AGY_SESSION_ENDED', 'CLI 세션이 종료되었습니다.'],
-  ['AGY_SESSION_TIMEOUT', 'CLI 응답 대기 시간이 초과되었습니다.'],
-  ['AGY_SESSION_ABORTED', '작업이 중지되었습니다.'],
+  ['AGENT_SESSION_ENDED', 'CLI 세션이 종료되었습니다.'],
+  ['AGENT_SESSION_TIMEOUT', 'CLI 응답 대기 시간이 초과되었습니다.'],
   ['ABORTED', '작업이 중지되었습니다.'],
   ['PAUSED', '질의가 일시정지되었습니다.'],
-  ['AGY_SCREEN_UNSUPPORTED', '이 세션은 화면 캡처를 받을 수 없습니다.'],
-  ['AGY_SCREEN_LIMIT', '이번 실행에서 보낼 수 있는 화면 캡처 수를 초과했습니다.'],
-  ['AGY_SCREEN_TOO_LARGE', '화면 캡처가 모델 전송 크기 제한을 넘습니다.'],
+  ['AGENT_SCREEN_UNSUPPORTED', '이 세션은 화면 캡처를 받을 수 없습니다.'],
+  ['AGENT_SCREEN_LIMIT', '이번 실행에서 보낼 수 있는 화면 캡처 수를 초과했습니다.'],
+  ['AGENT_SCREEN_TOO_LARGE', '화면 캡처가 모델 전송 크기 제한을 넘습니다.'],
 ]);
 
 export {
@@ -482,7 +482,6 @@ const server = http.createServer((req, res) => {
     Promise.resolve().then(() => getAgentStatus(resolveAgentBackend(url.searchParams.get('backend')))).then((status) => {
       const publicStatus = status && typeof status === 'object' ? { ...status } : status;
       if (publicStatus && typeof publicStatus === 'object') {
-        delete publicStatus.agyPath;
         delete publicStatus.cliPath;
       }
       res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -748,7 +747,6 @@ wss.on('connection', (ws) => {
               defaultModel: status.backend === 'agy' ? pickDefaultModel(status.availableModels) : status.defaultModel,
               modelEfforts: status.modelEfforts,
               modelCatalogReason: status.modelCatalogReason,
-              agyPath: status.agyPath,
               cliPath: status.cliPath,
             }));
           }
@@ -1045,7 +1043,7 @@ wss.on('connection', (ws) => {
             error = abortReason === LIMIT_OUTCOME.TIME ? '최대 실행 시간을 초과했습니다.' : '작업이 중지되었습니다.';
           } else if (authFailed) {
             error = 'CLI에 다시 로그인해 주세요.';
-          } else if (err instanceof AgySessionError) {
+          } else if (err instanceof AgentSessionError) {
             error = SESSION_ERROR_MESSAGES.get(err.code) ?? 'CLI 요청에 실패했습니다.';
           } else {
             error = err?.message || '행동 결정 실패';

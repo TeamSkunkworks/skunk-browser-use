@@ -2148,7 +2148,7 @@ export class AgentLoop {
       this.tabs.stopWatchingActivation();
       this.pauseRequested = false;
       this.isPaused = false;
-      this.queryAbortController = null;
+      this.turnAbortController = null;
       if (this.pauseWaiter) {
         const resolve = this.pauseWaiter;
         this.pauseWaiter = null;

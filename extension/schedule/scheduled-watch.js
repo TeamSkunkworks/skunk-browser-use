@@ -10,7 +10,7 @@ export function watchTextExpression(selector) {
   return `({ url: location.href, text: ${text} })`;
 }
 
-export function keptWatchText(text, phrase) {
+function keptWatchText(text, phrase) {
   const body = String(text ?? '');
   return phrase ? body.split('\n').filter((line) => line.includes(phrase)).join('\n') : body;
 }

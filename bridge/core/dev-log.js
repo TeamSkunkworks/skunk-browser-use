@@ -53,6 +53,11 @@ const KNOWN_ERROR_TYPES = new Set([
   'missing_action',
   'batch_invalid',
   'plan_invalid',
+  'agent_session_ended',
+  'agent_session_timeout',
+  'agent_screen_unsupported',
+  'agent_screen_limit',
+  'agent_screen_too_large',
   'agy_session_ended',
   'agy_session_aborted',
   'agy_session_timeout',
@@ -85,8 +90,6 @@ let rawWriteGeneration = 0;
 const rawWriteFlushWaiters = [];
 let rawWriteDroppedLines = 0;
 let rawQueueFullWarningLogged = false;
-let writeWarningLogged = false;
-let permissionWarningLogged = false;
 let rawPathWarned = false;
 let versions;
 
@@ -517,8 +520,8 @@ export function resetDevLog() {
   supportWriteQueue.length = 0;
   supportWriteDroppedLines = 0;
   supportWriteByteLimitDrops = 0;
-  writeWarningLogged = false;
-  permissionWarningLogged = false;
+  writeWarning.logged = false;
+  permissionWarning.logged = false;
   rawPathWarned = false;
   rawWriteDroppedLines = 0;
   rawQueueFullWarningLogged = false;
@@ -809,16 +812,6 @@ function warnOnce(flag, message) {
 const writeWarning = { logged: false };
 const permissionWarning = { logged: false };
 
-function syncWarningFlags() {
-  writeWarning.logged = writeWarningLogged;
-  permissionWarning.logged = permissionWarningLogged;
-}
-
-function rememberWarningFlags() {
-  writeWarningLogged = writeWarning.logged;
-  permissionWarningLogged = permissionWarning.logged;
-}
-
 function foldPath(file) {
   const resolved = path.resolve(file);
   if (process.platform !== 'win32') return resolved;
@@ -1005,9 +998,7 @@ async function drainRawWrites() {
 }
 
 function warnRawWrite(filePath, err) {
-  syncWarningFlags();
   warnOnce(writeWarning, `[Bridge][dev] Failed to write dev log to ${filePath}: ${err?.message || err}`);
-  rememberWarningFlags();
 }
 
 function warnRawQueueFull(filePath) {
@@ -1092,9 +1083,7 @@ async function writeWindowsRawLog(file, lines, supportPaths, create) {
 }
 
 function warnRestrictionFailure(file, err) {
-  syncWarningFlags();
   warnOnce(permissionWarning, `[Bridge][dev] Failed to restrict dev log permissions at ${file}: ${err?.message || err}`);
-  rememberWarningFlags();
 }
 
 async function ensureQueuedRawOwner(resolvedPath, supportPaths, generation) {
@@ -1201,9 +1190,7 @@ async function writeQueuedRawEntries(job) {
     if (rotated === false || generation !== rawWriteGeneration) return;
   } catch (err) {
     if (generation !== rawWriteGeneration) return;
-    syncWarningFlags();
     warnOnce(writeWarning, `[Bridge][dev] Failed to rotate dev log at ${filePath}: ${err?.message || err}`);
-    rememberWarningFlags();
   }
 
   plan = replanRawSerialized(resolvedPath, buildSerialized, preambleHash, plan);
@@ -1375,17 +1362,13 @@ async function drainSupportWrites() {
           await rotateSupportLog(destination, stats);
           stats = null;
         } catch (err) {
-          syncWarningFlags();
           warnOnce(writeWarning, `[Bridge][dev] Failed to rotate support log at ${destination}: ${err?.message || err}`);
-          rememberWarningFlags();
         }
       }
       await appendSupportLine(destination, stats, serialized, bytes, containsRaw);
     } catch (err) {
       supportWriteDroppedLines += 1;
-      syncWarningFlags();
       warnOnce(writeWarning, `[Bridge][dev] Failed to write support log to ${filePath}: ${err?.message || err}`);
-      rememberWarningFlags();
     } finally {
       supportWriteBytes -= bytes;
       finish?.(destination);
@@ -1433,9 +1416,7 @@ function writeRawEntry(filePath, buildSerialized, preambleHash, maxBytes, suppor
   try {
     if (rotateRawLogIfNeeded(resolvedPath, Buffer.byteLength(plan.serialized), maxBytes, supportPaths) === false) return false;
   } catch (err) {
-    syncWarningFlags();
     warnOnce(writeWarning, `[Bridge][dev] Failed to rotate dev log at ${filePath}: ${err?.message || err}`);
-    rememberWarningFlags();
   }
   plan = replanRawSerialized(resolvedPath, buildSerialized, preambleHash, plan);
   if (!appendRawLine(resolvedPath, plan.serialized, supportPaths)) return false;
@@ -1443,15 +1424,14 @@ function writeRawEntry(filePath, buildSerialized, preambleHash, maxBytes, suppor
   return true;
 }
 
-function inferKind(title) {
+function inferKind(title, backend = 'agy') {
   if (typeof title !== 'string') return 'log';
-  if (title.startsWith('agy stdin (preamble)')) return 'stdin.preamble';
-  if (title.startsWith('agy stdin (observation)')) return 'stdin.observation';
-  if (title.startsWith('agy stdin (retry)')) return 'stdin.retry';
-  if (title.startsWith('agy stdin (goal)')) return 'stdin.goal';
-  if (title.startsWith('agy reasoning')) return 'reasoning';
-  if (title.startsWith('agy action')) return 'action';
-  if (title.startsWith('agy rejected')) return 'rejected';
+  for (const phase of ['preamble', 'observation', 'retry', 'goal']) {
+    if (title.startsWith(`${backend} stdin (${phase})`)) return `stdin.${phase}`;
+  }
+  for (const kind of ['reasoning', 'action', 'rejected']) {
+    if (title.startsWith(`${backend} ${kind}`)) return kind;
+  }
   if (title.includes('failed') || title.includes('aborted') || title.includes('error')) return 'error';
   return 'log';
 }
@@ -1459,26 +1439,27 @@ function inferKind(title) {
 function formatTitleFromContext(context) {
   const step = context.step ?? '?';
   const attempt = context.attempt ?? 1;
+  const backend = supportLabel(context.backend) ?? 'agy';
   switch (context.kind) {
     case 'stdin.preamble':
-      return 'agy stdin (preamble)';
+      return `${backend} stdin (preamble)`;
     case 'stdin.observation':
-      return 'agy stdin (observation)';
+      return `${backend} stdin (observation)`;
     case 'stdin.goal':
-      return 'agy stdin (goal)';
+      return `${backend} stdin (goal)`;
     case 'stdin.retry':
-      return 'agy stdin (retry)';
+      return `${backend} stdin (retry)`;
     case 'reasoning': {
       const tokens = Number(context.tokens) || 0;
       const suffix = tokens > 0 ? ` (thinking ${tokens} tokens)` : '';
       return context.streamed === false
-        ? `agy reasoning not streamed${suffix}`
-        : `agy reasoning${suffix}`;
+        ? `${backend} reasoning not streamed${suffix}`
+        : `${backend} reasoning${suffix}`;
     }
     case 'action':
-      return `agy action (step ${step}, attempt ${attempt})`;
+      return `${backend} action (step ${step}, attempt ${attempt})`;
     case 'rejected':
-      return `agy rejected (step ${step}, attempt ${attempt})`;
+      return `${backend} rejected (step ${step}, attempt ${attempt})`;
     case 'error':
       return `step ${context.aborted ? 'aborted' : 'failed'} (step ${step})`;
     default:
@@ -1501,7 +1482,7 @@ export function devLog(titleOrContext, body = '', extraContext, env = process.en
     title = formatTitleFromContext(context);
   } else {
     title = String(titleOrContext);
-    context = extraContext && typeof extraContext === 'object' ? extraContext : {};
+    context = extraContext && typeof extraContext === 'object' ? { ...extraContext } : {};
   }
 
   if (context.step === undefined) {
@@ -1526,7 +1507,7 @@ export function devLog(titleOrContext, body = '', extraContext, env = process.en
 
   if (!configuredSupportPath && !rawPath) return;
 
-  const kind = supportLabel(context.kind || inferKind(title)) ?? 'log';
+  const kind = supportLabel(context.kind || inferKind(title, supportLabel(context.backend) ?? undefined)) ?? 'log';
   const base = {
     ts: new Date().toISOString(),
     runId: supportId(context.runId),
@@ -1549,9 +1530,7 @@ export function devLog(titleOrContext, body = '', extraContext, env = process.en
       const entry = supportEntry(base, context, body, usageUnit);
       supportWrite = enqueueSupportWrite(supportPath, entry, maxBytes, Boolean(rawPath));
     } catch (err) {
-      syncWarningFlags();
       warnOnce(writeWarning, `[Bridge][dev] Failed to prepare support log for ${configuredSupportPath}: ${err?.message || err}`);
-      rememberWarningFlags();
     }
   }
   noteRawSeparation(env, configuredSupportPath, rawPath);
@@ -1594,8 +1573,6 @@ export function devLog(titleOrContext, body = '', extraContext, env = process.en
   try {
     writeRawEntry(rawPath, buildRawSerialized, preambleHash, maxBytes, []);
   } catch (err) {
-    syncWarningFlags();
     warnOnce(writeWarning, `[Bridge][dev] Failed to write dev log to ${rawPath}: ${err?.message || err}`);
-    rememberWarningFlags();
   }
 }

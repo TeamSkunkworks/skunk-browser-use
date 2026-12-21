@@ -1,7 +1,7 @@
 import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
-import { pathToFileURL } from 'node:url';
+import { isMainModule } from '../bridge/core/main-module.js';
 import { REANCHOR_TURN_LIMIT } from '../bridge/backends/agy-session.js';
 import { devLogFilePath, effectiveDevLogFilePath, knownErrorType } from '../bridge/core/dev-log.js';
 import { supportActionExecution } from '../extension/shared/action-execution.js';
@@ -59,7 +59,7 @@ function addTurnUsage(ordered, cumulativeUsage) {
     if (!cumulativeUsage) {
       step.turn = Object.fromEntries(tokenKeys.map((key) => [
         key,
-        key === 'tokens' ? step.tokens : step.usage?.[key === 'tokens' ? 'thinkingTokens' : key],
+        key === 'tokens' ? step.tokens : step.usage?.[key],
       ]));
       continue;
     }
@@ -602,7 +602,7 @@ export function formatRunUsage({ runs, malformed, unmatchedLateReports, executio
   if (!runs.size) rows.push('집계할 실행 기록이 없습니다. 이 모드는 query.* 또는 run.end 이벤트가 있는 로그를 사용합니다.');
   return rows.join('\n');
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isMainModule(import.meta.url)) {
   try {
     const argv = process.argv.slice(2);
     let cumulativeUsage = false;

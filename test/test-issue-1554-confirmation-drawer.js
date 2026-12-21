@@ -108,26 +108,6 @@ test('설정·기록 서랍 본문 앞 배너는 화면과 스크린 리더에 �
   assert.equal(messages.en['confirm.jumpToCard'], 'Go to confirmation card');
 });
 
-test('계획 카드는 서랍이 열려 있으면 포커스를 빼앗지 않고 안전한 중지 버튼을 배너에 연결한다', () => {
-  const body = functionBody('promptUserPlanConfirmation');
-  assert.match(body, /const safeButton = card\.querySelector\('\[data-decision="stop"\]'\);/);
-  assert.match(body, /const pending = \{ textKey: 'plan\.waiting', card, safeButton \};/);
-  assert.match(body, /pendingConfirmation = pending;/);
-  assert.match(body, /renderConfirmationPendingBanner\(\);/);
-  assert.match(body, /if \(!findOpenDrawer\(settingsDrawer\.parentElement\)\) safeButton\?\.focus\(\);/);
-  assert.match(body, /if \(pendingConfirmation === pending\) pendingConfirmation = null;/);
-});
-
-test('위험 카드는 서랍이 열려 있으면 포커스를 빼앗지 않고 건너뛰기 또는 중지 버튼을 배너에 연결한다', () => {
-  const body = functionBody('promptUserRiskyConfirmation');
-  assert.match(body, /const safeButton = card\.querySelector\('\[data-decision="skip"\]'\) \|\| card\.querySelector\('\[data-decision="stop"\]'\);/);
-  assert.match(body, /const pending = \{ textKey: 'risk\.waiting', card, safeButton \};/);
-  assert.match(body, /pendingConfirmation = pending;/);
-  assert.match(body, /renderConfirmationPendingBanner\(\);/);
-  assert.match(body, /if \(!findOpenDrawer\(settingsDrawer\.parentElement\)\) safeButton\?\.focus\(\);/);
-  assert.match(body, /if \(pendingConfirmation === pending\) pendingConfirmation = null;/);
-});
-
 test('배너 버튼은 열린 서랍을 닫은 뒤 대기 카드와 안전한 버튼을 보여 준다', () => {
   const settingsDrawer = { classList: fakeClassList() };
   let historyOpen = true;

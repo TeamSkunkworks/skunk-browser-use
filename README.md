@@ -465,15 +465,13 @@ PR_NUMBER=1501
 REPO=TeamSkunkworks/skunk-browser-use
 tmpdir=$(mktemp -d)
 trap 'rm -rf "$tmpdir"' EXIT
-if ! gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/scripts/merge-pr.js?ref=main" > "$tmpdir/merge-pr.mjs"; then
-  echo "main 검사기를 내려받지 못했습니다. 파일이 없다면 README의 최초 설치 절차를 따르세요." >&2
+main_sha=$(gh api "repos/$REPO/commits/main" --jq .sha) || exit 1
+checker="$tmpdir/merge-pr.mjs"
+if ! gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/scripts/merge-pr.js?ref=$main_sha" > "$checker" || [ ! -s "$checker" ]; then
+  echo "main에서 scripts/merge-pr.js 파일을 받지 못했습니다. 파일이 없다면 README의 최초 설치 절차를 따르세요." >&2
   exit 1
 fi
-if [ ! -s "$tmpdir/merge-pr.mjs" ]; then
-  echo "main 검사기가 비어 있습니다." >&2
-  exit 1
-fi
-node "$tmpdir/merge-pr.mjs" "$PR_NUMBER" --repo "$REPO"
+node "$checker" "$PR_NUMBER" --repo "$REPO"
 ```
 
 확인만 하려면 마지막 `node` 명령에 `--dry-run`을 붙입니다. 머지하지 않습니다. Windows PowerShell에서는 아래처럼 `%TEMP%`에 저장하고 직접 실행합니다. main 검사기는 임시 파일로 실행하므로 작업 트리의 `package.json`이나 검사기 복사본에 의존하지 않습니다.
@@ -481,17 +479,22 @@ node "$tmpdir/merge-pr.mjs" "$PR_NUMBER" --repo "$REPO"
 ```powershell
 $PR_NUMBER = 1501
 $REPO = 'TeamSkunkworks/skunk-browser-use'
-$script = Join-Path $env:TEMP ("merge-pr-" + [guid]::NewGuid().ToString() + ".mjs")
+$tmpdir = Join-Path $env:TEMP ("merge-pr-" + [guid]::NewGuid().ToString())
 try {
-  $source = gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/scripts/merge-pr.js?ref=main"
-  if ($LASTEXITCODE -ne 0) { throw "main 검사기를 내려받지 못했습니다. 파일이 없다면 README의 최초 설치 절차를 따르세요." }
+  $mainSha = gh api "repos/$REPO/commits/main" --jq .sha
+  if ($LASTEXITCODE -ne 0) { throw "main 커밋을 확인하지 못했습니다." }
+  $source = gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/scripts/merge-pr.js?ref=$mainSha"
   $text = ($source -join "`n") + "`n"
-  if ([string]::IsNullOrWhiteSpace($text)) { throw "main 검사기가 비어 있습니다." }
-  [IO.File]::WriteAllText($script, $text, [Text.UTF8Encoding]::new($false))
-  node $script $PR_NUMBER --repo $REPO
+  if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($text)) {
+    throw "main에서 scripts/merge-pr.js 파일을 받지 못했습니다. 파일이 없다면 README의 최초 설치 절차를 따르세요."
+  }
+  [IO.Directory]::CreateDirectory($tmpdir) | Out-Null
+  $checker = Join-Path $tmpdir 'merge-pr.mjs'
+  [IO.File]::WriteAllText($checker, $text, [Text.UTF8Encoding]::new($false))
+  node $checker $PR_NUMBER --repo $REPO
   if ($LASTEXITCODE -ne 0) { throw "머지 확인에 실패했습니다." }
 } finally {
-  Remove-Item $script -Force -ErrorAction SilentlyContinue
+  Remove-Item $tmpdir -Recurse -Force -ErrorAction SilentlyContinue
 }
 ```
 

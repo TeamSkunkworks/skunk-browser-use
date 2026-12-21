@@ -96,7 +96,7 @@ export function createMcpRunController({ onProgress = () => {}, onStop = (loop) 
   };
 }
 
-export function normalizeShortcutCommand(value) {
+function normalizeShortcutCommand(value) {
   const text = String(value ?? '').trim();
   if (!text) return '';
   return text.startsWith('/') ? text : `/${text}`;
@@ -125,7 +125,7 @@ function applyRedact(value, redact) {
   return typeof redacted === 'string' ? redacted : text;
 }
 
-export function formatShortcutSummary(shortcut, redact) {
+function formatShortcutSummary(shortcut, redact) {
   if (!shortcut || typeof shortcut !== 'object' || Array.isArray(shortcut)) return null;
   const command = normalizeShortcutCommand(applyRedact(shortcut.command, redact));
   if (!command || command === '/' || command.length > SHORTCUT_COMMAND_MAX) return null;
@@ -174,7 +174,7 @@ export function mcpRefusalText(reason, cli = 'agy') {
   return t('mcp.refusal.default');
 }
 
-export function formatHistorySummary(entry) {
+function formatHistorySummary(entry) {
   return {
     id: entry?.id || '',
     goal: entry?.goal || '',

@@ -13,7 +13,7 @@ import { format as formatLog, parseEnv } from 'util';
 import WebSocket from 'ws';
 
 import http from 'http';
-import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, invalidateAgyStatusCache, isAgyLoginFailure, STATUS_CACHE_TTL_MS, STATUS_STALE_MAX_MS, cachedAvailableModels, extractAndValidateAction, actionSchemaFor, buildObservation, buildSessionPreamble, logFailureLines, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy, killProcessTree, stripAnsi, pageIdentities, isShorterElementDelta, hasUntrustedFenceMarker, untrustedFenceMarkerCount } from '../bridge/backends/agy-client.js';
+import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, invalidateAgyStatusCache, isAgyLoginFailure, STATUS_CACHE_TTL_MS, STATUS_STALE_MAX_MS, cachedAvailableModels, extractAndValidateAction, actionSchemaFor, buildObservation, buildSessionPreamble, logFailureLines, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy, stripAnsi, pageIdentities, isShorterElementDelta, hasUntrustedFenceMarker } from '../bridge/backends/agy-client.js';
 import { latinSkeletonStrings, latinSkeletons } from '../extension/shared/confusables.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from '../extension/shared/ignore-error.js';
 import { flattenFrameTree, formatConsoleRow, networkIsQuiet, hiddenSettleDelayMs, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, findUploadAcceptMismatch, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, scrubSnapshotOutput, keyDescriptor, modifierBits, splitKeyCombo, MAX_CHILD_FRAMES, MAX_FRAME_CONCURRENCY, FRAME_READ_TIMEOUT_MS } from '../extension/agent/cdp/cdp-controller.js';
@@ -36,7 +36,7 @@ import { AgentLoop, nextRepeatState, describeRunResult, normalizeUrl, pageSignat
 import { formatResultSchemaInstruction, parseResultJson, parseResultSchemaInput, validateResultSchema, validateStructuredAnswer } from '../extension/shared/result-schema.js';
 import { MODEL_SCREEN_MAX_BYTES, MODEL_SCREEN_MAX_FRAMES_PER_RUN } from '../extension/agent/media/screen-capture.js';
 import { getPageFingerprintScript, pageChangeKey, controlKey, hashText } from '../extension/agent/snapshot/page-fingerprint.js';
-import { createStepMetric, applyBridgeMetrics, summarizeRunMetrics, formatTokenCount, formatSeconds, describeTokenSuffix, formatDuration, metricsTableRows } from '../extension/agent/run-metrics.js';
+import { createStepMetric, accumulateBridgeMetrics, summarizeRunMetrics, formatTokenCount, formatSeconds, describeTokenSuffix, formatDuration, metricsTableRows } from '../extension/agent/run-metrics.js';
 import { buildMetricsTable } from '../extension/history/metrics-table.js';
 import { HISTORY_INDEX_KEY, HISTORY_INDEX_VERSION, HISTORY_INDEX_VERSION_KEY, LEGACY_HISTORY_KEY, RunHistoryStore, buildTurnRecord, formatDateTime, maskInputAction, normalizeHistorySettings, pruneThreads, scrubValues, searchThreads, summarizeThread } from '../extension/history/run-history.js';
 import { BridgeClient, buildQueryActionPayload } from '../extension/connection/bridge-client.js';
@@ -46,7 +46,9 @@ import { createSubmitGate, evaluateSubmitPrerequisites } from '../extension/ui/s
 import { slashQuery } from '../extension/ui/slash-query.js';
 import { parseShortcutTemplate, resolveShortcutPrompt, shortcutPromptError } from '../extension/schedule/shortcut-template.js';
 import { headerTabId } from '../extension/ui/header-tab.js';
-import { AgySession, AgySessionError, addUsage, shouldReanchor, REANCHOR_TURN_LIMIT, RESULT_SILENCE_LIMIT_MS, formatRawResponse, isProcessAlive, isolateHomeEnabled } from '../bridge/backends/agy-session.js';
+import { AgentSessionError } from '../bridge/backends/agent-session-error.js';
+import { AgySession, addUsage, shouldReanchor, REANCHOR_TURN_LIMIT, RESULT_SILENCE_LIMIT_MS, formatRawResponse, isolateHomeEnabled } from '../bridge/backends/agy-session.js';
+import { isProcessAlive, killProcessTree } from '../bridge/backends/process-tree.js';
 import { isDevMode, isDevRawMode, printableText, devLogFilePath, devLogRawFilePath, flushDevLog, resetDevLog, setDevLogWindowsRawWriterForTests } from '../bridge/core/dev-log.js';
 import { createScheduledDispatcher, createScheduledRunner } from '../extension/schedule/scheduled-runner.js';
 import { createStatusVerifier } from '../extension/connection/status-verifier.js';
@@ -13180,7 +13182,7 @@ rl.on('close', () => process.exit(0));
       const status = await checkAgyStatus({ timeoutMs: 10000 });
       assert.strictEqual(status.installed, true, `${scenario.name} status check must detect installation`);
       assert.strictEqual(status.loggedIn, true, `${scenario.name} status check must succeed`);
-      assert.strictEqual(status.agyPath, fixturePath, `${scenario.name} status check must report the absolute fixture path`);
+      assert.strictEqual(status.cliPath, fixturePath, `${scenario.name} status check must report the absolute fixture path`);
       const session = new AgySession({ goal: 'Verify relative CLI path', scope: 'browser' });
       assert.strictEqual(session.agyPath, fixturePath, `${scenario.name} session must use the same absolute fixture path`);
       process.chdir(otherDir);
@@ -13763,7 +13765,7 @@ async function testPauseAbortKeepsRunSessionAlive() {
           return new Promise((resolve, reject) => {
             rejectFirstAsk = reject;
             signal.addEventListener('abort', () => {
-              reject(new AgySessionError('Operation paused by user', 'PAUSED'));
+              reject(new AgentSessionError('Operation paused by user', 'PAUSED'));
             }, { once: true });
           });
         }
@@ -13774,7 +13776,7 @@ async function testPauseAbortKeepsRunSessionAlive() {
       async close() {
         this.closed = true;
         this.dead = true;
-        rejectFirstAsk?.(new AgySessionError('agy session ended'));
+        rejectFirstAsk?.(new AgentSessionError('agy session ended'));
       },
     };
     created.push(session);
@@ -14263,8 +14265,8 @@ async function testAgySessionSilenceLimitRestartsOnStreamEvents() {
     await flush();
     assert.strictEqual(silentWaiting.status, 'rejected', 'A silent agy times out once the limit passes');
     assert.strictEqual(silentWaiting.error.message, 'agy session timed out');
-    assert.ok(silentWaiting.error instanceof AgySessionError);
-    assert.strictEqual(silentWaiting.error.code, 'AGY_SESSION_TIMEOUT');
+    assert.ok(silentWaiting.error instanceof AgentSessionError);
+    assert.strictEqual(silentWaiting.error.code, 'AGENT_SESSION_TIMEOUT');
     assert.ok(!/session ended/i.test(silentWaiting.error.message), 'A silence timeout is not reported as an exited session');
     assert.strictEqual(silent.waiters.length, 0);
     assert.strictEqual(silent.discardedResults, 1, 'A late result for the abandoned wait is discarded');
@@ -14310,7 +14312,7 @@ async function testSessionErrorClassification() {
       await assert.rejects(askSession(ws, msg), (err) => {
         assert.ok(err.message.includes('after 3 attempts'));
         assert.ok(err.message.includes(response));
-        assert.ok(!(err instanceof AgySessionError));
+        assert.ok(!(err instanceof AgentSessionError));
         return true;
       });
       assert.strictEqual(writes, 3, response);
@@ -14319,12 +14321,12 @@ async function testSessionErrorClassification() {
       assert.strictEqual(sessions.has(ws), false);
     }
     for (const [message, code] of [
-      ['agy session ended', 'AGY_SESSION_ENDED'],
-      ['agy session timed out', 'AGY_SESSION_TIMEOUT'],
+      ['agy session ended', 'AGENT_SESSION_ENDED'],
+      ['agy session timed out', 'AGENT_SESSION_TIMEOUT'],
       ['Operation aborted by user', 'ABORTED'],
       ['Operation paused by user', 'PAUSED'],
     ]) {
-      const error = new AgySessionError(message, code);
+      const error = new AgentSessionError(message, code);
       const session = new AgySession();
       let attempts = 0;
       session.turn = async () => { attempts += 1; throw error; };
@@ -14332,13 +14334,13 @@ async function testSessionErrorClassification() {
       assert.strictEqual(attempts, 1);
     }
     const session = new AgySession();
-    await assert.rejects(session.turn(msg), (err) => err instanceof AgySessionError && err.code === 'AGY_SESSION_ENDED');
+    await assert.rejects(session.turn(msg), (err) => err instanceof AgentSessionError && err.code === 'AGENT_SESSION_ENDED');
     const controller = new AbortController();
     controller.abort();
-    await assert.rejects(session.waitForResult(controller.signal), (err) => err instanceof AgySessionError && err.code === 'ABORTED');
+    await assert.rejects(session.waitForResult(controller.signal), (err) => err instanceof AgentSessionError && err.code === 'ABORTED');
     const waiting = session.waitForResult();
     await session.close();
-    await assert.rejects(waiting, (err) => err instanceof AgySessionError && err.code === 'AGY_SESSION_ENDED');
+    await assert.rejects(waiting, (err) => err instanceof AgentSessionError && err.code === 'AGENT_SESSION_ENDED');
   } finally {
     await closeAllSessions();
     resetSessionFactory();
@@ -14422,7 +14424,7 @@ async function testSilentAgySessionIsNotRestarted() {
     assert.strictEqual(exited.value.action.action, 'done');
     assert.strictEqual(created.length, 2, 'An exited agy gets a fresh session');
     assert.ok(created[1].written[0].includes('The previous session ended. Continue the same goal.'));
-    assert.ok(exited.lines.some((line) => line === '[Bridge] Reviving agy session (1/2): agy_session_ended'));
+    assert.ok(exited.lines.some((line) => line === '[Bridge] Reviving agy session (1/2): agent_session_ended'));
     await closeSession(exitedWs);
   } finally {
     mock.timers.reset();
@@ -14931,7 +14933,6 @@ async function testElementDeltaLengthSkipsMarkerNormalization() {
     samples.push(sample);
   }
   for (const sample of samples) {
-    assert.strictEqual(hasUntrustedFenceMarker(sample), untrustedFenceMarkerCount(sample) > 0, JSON.stringify(sample));
     const slow = latinSkeletons(sample).map(({ skeleton }) => skeleton);
     const fast = latinSkeletonStrings(sample);
     assert.strictEqual(fast[0], slow[0], JSON.stringify(sample));
@@ -16116,8 +16117,8 @@ async function testBridgeQueryFailureAndReviveLogging() {
       proc: { stdin: { end() {} }, kill() {} },
       async start() {},
       async ask() {
-        if (attempt === 1) throw new AgySessionError('agy session ended');
-        if (attempt === 2) throw new AgySessionError('agy session ended: socket hung up');
+        if (attempt === 1) throw new AgentSessionError('agy session ended');
+        if (attempt === 2) throw new AgentSessionError('agy session ended: socket hung up');
         return { action: { action: 'done' }, attempt: 1, timings: { modelMs: 10 } };
       },
       async close() { this.proc = null; },
@@ -16127,8 +16128,8 @@ async function testBridgeQueryFailureAndReviveLogging() {
   const reviveCaptured = await captureConsoleLog(() => query('q-revive-1', 3));
   assert.strictEqual(reviveCaptured.value.success, true);
   assert.strictEqual(reviveCaptured.value.action?.action, 'done');
-  assert.ok(reviveCaptured.lines.some((l) => l === '[Bridge] Reviving agy session (1/2): agy_session_ended'));
-  assert.ok(reviveCaptured.lines.some((l) => l === '[Bridge] Reviving agy session (2/2): agy_session_ended'));
+  assert.ok(reviveCaptured.lines.some((l) => l === '[Bridge] Reviving agy session (1/2): agent_session_ended'));
+  assert.ok(reviveCaptured.lines.some((l) => l === '[Bridge] Reviving agy session (2/2): agent_session_ended'));
   assert.ok(reviveCaptured.lines.some((l) => l.startsWith('[Bridge] Step 3:')), 'Succeeded step summary logged after revive');
 
   let endedSessions = 0;
@@ -16139,7 +16140,7 @@ async function testBridgeQueryFailureAndReviveLogging() {
       proc: { stdin: { end() {} }, kill() {} },
       async start() {},
       async ask() {
-        throw new AgySessionError('agy session ended');
+        throw new AgentSessionError('agy session ended');
       },
       async close() { this.proc = null; },
     };
@@ -16149,12 +16150,12 @@ async function testBridgeQueryFailureAndReviveLogging() {
   assert.strictEqual(maxReviveCaptured.value.success, false);
   assert.strictEqual(maxReviveCaptured.value.error, 'agy session ended');
   assert.strictEqual(endedSessions, 3, 'An exited agy is retried in two fresh sessions');
-  assert.ok(maxReviveCaptured.lines.some((l) => l === '[Bridge] Reviving agy session (1/2): agy_session_ended'));
-  assert.ok(maxReviveCaptured.lines.some((l) => l === '[Bridge] Reviving agy session (2/2): agy_session_ended'));
+  assert.ok(maxReviveCaptured.lines.some((l) => l === '[Bridge] Reviving agy session (1/2): agent_session_ended'));
+  assert.ok(maxReviveCaptured.lines.some((l) => l === '[Bridge] Reviving agy session (2/2): agent_session_ended'));
   assert.ok(!maxReviveCaptured.lines.some((l) => l.includes('(3/2)')), 'Does not exceed 2 revive attempts');
   const maxFailLine = maxReviveCaptured.lines.find((l) => l.includes('Step 4 failed'));
   assert.ok(maxFailLine);
-  assert.match(maxFailLine, /^\[Bridge\] Step 4 failed: agy_session_ended \(request [a-f\d-]+\)$/);
+  assert.match(maxFailLine, /^\[Bridge\] Step 4 failed: agent_session_ended \(request [a-f\d-]+\)$/);
 
   let silentSessions = 0;
   setSessionFactory((msg) => {
@@ -17932,7 +17933,7 @@ async function testBridgeDisconnectStatusAndScheduledRunGuard() {
 
 async function testActiveSessionDirsAreNotCleanedUp() {
   console.log('\n[TEST] Active session directories are preserved across new sessions and cleanup...');
-  const { activeSessionDirs, cleanupStaleDirs, isProcessAlive } = await import('../bridge/backends/agy-session.js');
+  const { activeSessionDirs, cleanupStaleDirs } = await import('../bridge/backends/agy-session.js');
 
   const s1 = new AgySession({ goal: 's1' });
   await s1.start();
@@ -19073,12 +19074,12 @@ async function testAgentLoopBatchExecution() {
 function testRunMetricsFormatting() {
   console.log('\n[TEST] Run metrics sum steps and format token counts and durations...');
   const a = createStepMetric(1);
-  applyBridgeMetrics(a, { usage: { inputTokens: 40000, outputTokens: 100, thinkingTokens: 0, cacheReadTokens: 0, totalTokens: 40100 }, timings: { queueMs: 3, sessionMs: 900, modelMs: 5000 } });
+  accumulateBridgeMetrics(a, { usage: { inputTokens: 40000, outputTokens: 100, thinkingTokens: 0, cacheReadTokens: 0, totalTokens: 40100 }, timings: { queueMs: 3, sessionMs: 900, modelMs: 5000 } });
   a.snapshotMs = 300;
   a.captureWaitMs = 1500;
   a.queryMs = 6000;
   const b = createStepMetric(2);
-  applyBridgeMetrics(b, { timings: { modelMs: 2000 } });
+  accumulateBridgeMetrics(b, { timings: { modelMs: 2000 } });
   b.actionMs = 150;
   b.settleMs = 500;
 
@@ -22534,13 +22535,6 @@ async function testQueryDistinctCrossOriginFrames() {
     sessionId: `s${index}`,
     url: urlOf(index),
   }));
-
-  const finder = new CdpController();
-  finder.childSessions = new Map(sessions(5).map((child) => [child.sessionId, child]));
-  assert.equal(finder.findChildSession(frameUrl(4)).sessionId, 's4');
-  assert.equal(finder.findChildSession('http://127.0.0.2/xframe'), null);
-  finder.childSessions.set('only', { type: 'iframe', sessionId: 'only', url: 'http://127.0.0.2/only?q=1' });
-  assert.equal(finder.findChildSession('http://127.0.0.2/only').sessionId, 'only');
 
   const frameController = ({ children, treeFrames = [], frameIds = {}, frameUrls = {} }) => {
     const ctl = new CdpController();

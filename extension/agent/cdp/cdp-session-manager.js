@@ -438,32 +438,6 @@ export class CdpSessionManager {
     return formatDownloadDetail(this.downloads);
   }
 
-  frameUrlKey(url) {
-    return frameUrlKey(url);
-  }
-
-  findChildSession(url, options = {}) {
-    if (!this.childSessions) return null;
-    const except = options.except;
-    const available = [];
-    for (const child of this.childSessions.values()) {
-      if (!isFrameTargetType(child.type)) continue;
-      if (except?.has(child.sessionId)) continue;
-      available.push(child);
-    }
-    if (!url) return null;
-    const exact = available.find((child) => child.url === url);
-    if (exact) return exact;
-    const want = this.frameUrlKey(url);
-    const keyed = [];
-    for (const child of available) {
-      if (child.url && this.frameUrlKey(child.url) === want) keyed.push(child);
-    }
-    if (keyed.length !== 1) return null;
-    if (except?.has(keyed[0].sessionId)) return null;
-    return keyed[0];
-  }
-
   async beginSession(tabId, { dialogScopeError, assertActive } = {}) {
     if (typeof chrome === 'undefined' || !chrome.debugger) {
       throw new Error('chrome.debugger API not available');

@@ -215,6 +215,7 @@ test('strict Codex schemas require every property for all scopes and MCP allowli
     const schema = strictActionSchemaFor(scope);
     assertStrictObject(schema);
     assert.ok(!schema.properties.action.enum.includes('plan'));
+    assert.equal(Object.hasOwn(schema.properties, 'question'), false);
     for (const [name, property] of Object.entries(schema.properties)) {
       if (name === 'action') assert.equal(property.type, 'string');
       else if (property.anyOf) assert.ok(property.anyOf.some((item) => item.type === 'null'), `${scope}.${name}`);
@@ -1150,13 +1151,13 @@ test('Claude sessions attach images and model frames without writing image files
   await assert.rejects(session.ask({ ...page, screenshot }, canceled), { code: 'ABORTED' });
   await assert.rejects(session.ask({
     ...page, screenshot: { ...screenshot, data: 'AAAA'.repeat(Math.floor(MODEL_SCREEN_MAX_BYTES / 3) + 1) },
-  }), { code: 'AGY_SCREEN_TOO_LARGE' });
+  }), { code: 'AGENT_SCREEN_TOO_LARGE' });
   await session.ask({ ...page, screenshot });
   await session.ask({ ...page, screenshot });
   for (let frame = 1; frame < MODEL_SCREEN_MAX_FRAMES_PER_RUN; frame += 1) {
     await session.ask({ ...page, screenshot: { ...screenshot } });
   }
-  await assert.rejects(session.ask({ ...page, screenshot }), { code: 'AGY_SCREEN_LIMIT' });
+  await assert.rejects(session.ask({ ...page, screenshot }), { code: 'AGENT_SCREEN_LIMIT' });
   const [first, second] = cli.calls.slice(0, 2).map(({ input }) => JSON.parse(input).message.content);
   const imageBlock = ({ mimeType, data }) => ({ type: 'image', source: { type: 'base64', media_type: mimeType, data } });
   assert.match(first[0].text, /The user attached images to this message/);

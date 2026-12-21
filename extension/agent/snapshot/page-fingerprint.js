@@ -1,10 +1,11 @@
 import { ancestorClippingHelpersSource, controlCheckedState, controlDisabled, customRolePagePrelude, iconAltTextOf, labelHelpersSource } from './dom-snapshot.js';
-import { createInteractionScope } from './interaction-scope.js';
+import { deepActiveElement } from './dom-traversal.js';
+import { interactionScopeSource } from './interaction-scope.js';
 
-export const PAGE_CHANGE_CONTROL_LIMIT = 3000;
-export const PAGE_CHANGE_TEXT_SAMPLE = 180;
-export const PAGE_CHANGE_LABEL_LIMIT = 40;
-export const PAGE_CHANGE_TEXT_LIMIT = 80;
+const PAGE_CHANGE_CONTROL_LIMIT = 3000;
+const PAGE_CHANGE_TEXT_SAMPLE = 180;
+const PAGE_CHANGE_LABEL_LIMIT = 40;
+const PAGE_CHANGE_TEXT_LIMIT = 80;
 
 export function hashText(value, hash = 5381) {
   const text = String(value ?? '');
@@ -168,8 +169,8 @@ export function stallSignature(snapshot) {
   return pageSignature(snapshot, { normalizeVolatile: true });
 }
 
-export const PAGE_FRAME_DEPTH_LIMIT = 4;
-export const PAGE_FRAME_LIMIT = 16;
+const PAGE_FRAME_DEPTH_LIMIT = 4;
+const PAGE_FRAME_LIMIT = 16;
 
 export function getPageFingerprintScript({ externalFrames = false } = {}) {
   return `(() => {
@@ -199,7 +200,7 @@ export function getPageFingerprintScript({ externalFrames = false } = {}) {
     const clip = frame ? intersectClips(ancestor, clipBoxOf(el, true, true)) : ancestor;
     return JSON.stringify([clip.left, clip.right, clip.top, clip.bottom, clip.collapsed]);
   }
-  const blockedBy = (${createInteractionScope.toString()})();
+  const blockedBy = (${interactionScopeSource()})();
   const CONTROL_SELECTOR = 'button,a,input,textarea,select,summary,th[aria-sort],[role],[tabindex],[onclick],[contenteditable],[data-agy-ref]'
     + (externalFrames ? ',meter,progress' : '');
   function fingerprintControlValue(el) {
@@ -209,6 +210,7 @@ export function getPageFingerprintScript({ externalFrames = false } = {}) {
     return el.value == null ? '' : String(el.value);
   }
   ${customRolePagePrelude()}
+  ${deepActiveElement}
   let framesLeft = PAGE_FRAME_LIMIT;
   let unreadableFrame = false;
   let controlsTruncated = false;
@@ -245,9 +247,7 @@ export function getPageFingerprintScript({ externalFrames = false } = {}) {
     let clipHash = 5381;
     let cacheKey = '';
     if (identities) {
-      let active = doc.activeElement;
-      while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
-      cacheKey = JSON.stringify([identity(doc), doc.defaultView?.performance?.timeOrigin, identity(active)]);
+      cacheKey = JSON.stringify([identity(doc), doc.defaultView?.performance?.timeOrigin, identity(deepActiveElement(doc))]);
     }
     const roots = [doc];
     const shadowTexts = [];
@@ -327,19 +327,11 @@ export function getPageFingerprintScript({ externalFrames = false } = {}) {
     const frameKeys = [];
     for (const root of roots) {
       for (const frame of root.querySelectorAll('iframe, frame')) {
-        const tag = String(frame.tagName || '').toUpperCase();
-        if (tag !== 'IFRAME' && tag !== 'FRAME') continue;
+        if (!isFrameElement(frame)) continue;
         const r = frame.getBoundingClientRect();
         const shown = r.width >= 1 && r.height >= 1;
         const frameClip = clippingKey(frame, true);
-        let inner = null;
-        if (framesLeft > 0 && depth < PAGE_FRAME_DEPTH_LIMIT) {
-          try {
-            inner = frame.contentDocument;
-          } catch (e) {
-            inner = null;
-          }
-        }
+        const inner = framesLeft > 0 && depth < PAGE_FRAME_DEPTH_LIMIT ? frameDocument(frame) : null;
         if (!inner) {
           if (externalFrames && framesLeft > 0 && depth < PAGE_FRAME_DEPTH_LIMIT) {
             framesLeft -= 1;

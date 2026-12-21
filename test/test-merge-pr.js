@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -1256,8 +1257,6 @@ test('merge docs bypass the worktree package lifecycle scripts', () => {
     assert.doesNotMatch(text, /npm run merge\s+--/);
     assert.match(text, /건너뛸 수 있습니다/);
   }
-  assert.match(readme, /gh api .*ref=main/);
-  assert.match(readme, /node "\$tmpdir\/merge-pr\.mjs"/);
   assert.match(readme, /premerge/);
   assert.doesNotMatch(changelog, /npm run merge/);
   assert.match(readme, /0단계/);
@@ -1281,7 +1280,6 @@ test('merge docs bypass the worktree package lifecycle scripts', () => {
   assert.doesNotMatch(readme, /scripts\/bootstrap-merge-pr\.js/);
   assert.match(readme, /#### 최초 설치/);
   assert.match(readme, /merge 진입점/);
-  assert.match(readme, /ref=main/);
   assert.match(readme, /작업 트리의 `package\.json`이나 검사기 복사본에 의존하지 않습니다/);
   assert.match(readme, /마지막 base 조회와 GitHub의 `gh pr merge` 요청은 원자적이지 않습니다/);
   assert.match(readme, /\(\$source -join "`n"\) \+ "`n"/);
@@ -1571,6 +1569,9 @@ test('detached main checker runs bootstrap without loading the worktree or PR HE
   const prSource = `import fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(marker)}, 'ran');`;
   try {
     fs.writeFileSync(checker, readRepo('scripts/merge-pr.js'));
+    const cli = spawnSync(process.execPath, [checker], { cwd: dir, encoding: 'utf8', timeout: 5000 });
+    assert.equal(cli.status, 1, cli.stderr);
+    assert.match(cli.stderr, /사용법: node merge-pr\.mjs/);
     fs.mkdirSync(path.join(dir, 'scripts'));
     fs.writeFileSync(path.join(dir, 'scripts', 'merge-pr.js'), prSource);
     const { runMerge: detachedMerge } = await import(pathToFileURL(checker).href);

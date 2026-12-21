@@ -96,7 +96,7 @@ test('compatible drift names the stale side, and a contract mismatch is not the 
     bridgeRevision: loaded,
     bridgeSourceRevision: loaded,
     extensionSourceRevision: loaded,
-    messageContract: 'bridge-messages-2',
+    messageContract: 'bridge-messages-1',
   });
   assert.equal(mismatch.state, 'fail');
   assert.doesNotMatch(`${mismatch.value} ${mismatch.guidance}`, /같은 버전|same version|1\.0\.0/);

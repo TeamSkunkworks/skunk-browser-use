@@ -45,7 +45,7 @@ function historyStore({ enabled = true, entries = [], error = null } = {}) {
 }
 
 function readyStatus(extra = {}) {
-  return { installed: true, loggedIn: true, agyPath: '/opt/agy', availableModels: ['m1', 'm2'], ...extra };
+  return { installed: true, loggedIn: true, cliPath: '/opt/agy', availableModels: ['m1', 'm2'], ...extra };
 }
 
 function runEntry(extra = {}) {
@@ -517,7 +517,7 @@ test('fails the login row with a distinct value for each login failure reason', 
 
 test('reports a missing agy install as a failed path row and a skipped login row', async () => {
   const rows = byKey(await run({
-    checkStatus: async () => ({ installed: false, loggedIn: false, reason: 'notInstalled', agyPath: '/missing/agy' }),
+    checkStatus: async () => ({ installed: false, loggedIn: false, reason: 'notInstalled', cliPath: '/missing/agy' }),
   }));
   assert.equal(rows.agyPath.state, 'fail');
   assert.equal(rows.agyPath.value, '/missing/agy');

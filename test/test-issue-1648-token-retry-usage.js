@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { CliSession } from '../bridge/backends/agent-backends.js';
 import { addUsage } from '../bridge/backends/agy-session.js';
-import { applyBridgeMetrics, createStepMetric, metricsTableRows, summarizeRunMetrics } from '../extension/agent/run-metrics.js';
+import { accumulateBridgeMetrics, createStepMetric, metricsTableRows, summarizeRunMetrics } from '../extension/agent/run-metrics.js';
 import { formatRunResult } from '../extension/mcp/mcp-panel.js';
 import { isolateTempDir } from './test-helpers.js';
 
@@ -130,7 +130,7 @@ test('a retried CLI turn preserves extended usage in the final result and step m
     assert.deepEqual(result.usage, summedAttempts);
 
     const metric = createStepMetric(1);
-    applyBridgeMetrics(metric, { usage: result.usage });
+    accumulateBridgeMetrics(metric, { usage: result.usage });
     assert.deepEqual(metric.usage, summedAttempts);
     const rows = metricsTableRows({ steps: [metric], totals: { tokenReports: 1, ...summedAttempts } });
     assert.match(rows.tokenBreakdowns[0], /미캐시 입력: 115/);
@@ -172,7 +172,7 @@ test('retry usage retains observed totals through the bridge and MCP without tru
       assert.equal(Object.hasOwn(result.usage, 'totalTokens'), false);
       assert.equal(result.usage.minimumTotalTokens, reported.length ? minimum : undefined);
       const metric = createStepMetric(1);
-      applyBridgeMetrics(metric, result);
+      accumulateBridgeMetrics(metric, result);
       const totals = summarizeRunMetrics([metric]);
       const mcp = formatRunResult({ ok: true, metrics: totals });
       assert.equal(mcp.totalTokens, minimum);

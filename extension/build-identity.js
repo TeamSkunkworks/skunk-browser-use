@@ -29,7 +29,7 @@ async function readSource(rel) {
   }
 }
 
-export async function revisionFromEntries(entries) {
+async function revisionFromEntries(entries) {
   if (isNode()) {
     const { createHash } = await import('node:crypto');
     const hash = createHash('sha256');

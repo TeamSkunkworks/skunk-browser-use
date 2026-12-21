@@ -1,4 +1,5 @@
 import { areaLayoutHelpersSource, controlDisabled } from '../snapshot/dom-snapshot.js';
+import { parentNodeOf } from '../snapshot/snapshot-masking.js';
 import { findRefSource, findUncoveredPointSource, frameOffsetSource, highlightSource, hitTestSource, sanitizeRef } from './shared.js';
 export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled = false, settled = false, sessionFrameDepth } = {}) {
   const cleanRef = sanitizeRef(ref);
@@ -12,6 +13,7 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
     ${highlightSource('#8b5cf6', '0 0 12px rgba(139, 92, 246, 0.7)', 700)}
     ${frameOffsetSource()}
     ${findUncoveredPointSource()}
+    ${parentNodeOf}
     let el = findRef();
     if (!el) return { ok: false, reason: 'not_found' };
     ${disabledGuard}
@@ -90,7 +92,7 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
         py = step.y + py * step.scaleY;
         if (!step.doc || typeof step.doc.elementFromPoint !== 'function') continue;
         if (pointOutOfView(px, py, step.doc.defaultView)) return { ok: false, outOfView: true };
-        const ancestorHit = deepFromPoint(step.doc, px, py);
+        const ancestorHit = deepElementFromPoint(step.doc, px, py);
         if (!ancestorHit) return { ok: false, outOfView: true };
         if (!hitOwns(ancestorHit, step.frame)) return { ok: false, outOfView: false };
       }
@@ -115,7 +117,7 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
       for (let i = 0; node && node !== root && i < 64; i++) {
         if (node === ignore) break;
         if (isInteractiveNode(node)) return true;
-        const next = node.assignedSlot || node.parentElement || node.getRootNode?.()?.host;
+        const next = parentNodeOf(node);
         if (!next || next === node) break;
         node = next;
       }
@@ -123,7 +125,7 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
     }
     function hitsTargetAt(point) {
       const p = localHitPoint(point);
-      const hit = deepFromPoint(el.ownerDocument, p.x, p.y);
+      const hit = deepElementFromPoint(el.ownerDocument, p.x, p.y);
       const localOk = host ? hit === el : hitOwns(hit, el) || slottedHitOwns(hit, el, p);
       if (!localOk) return { localHit: hit, localOk: false, ok: false, outOfView: false, interactive: false };
       if (!host && hasNestedInteractive(hit, el, (el.tagName || '').toUpperCase() === 'LABEL' ? el.control : null)) {
@@ -135,7 +137,7 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
     }
     function labelHitAt(point, label) {
       const p = localHitPoint(point);
-      const hit = deepFromPoint(el.ownerDocument, p.x, p.y);
+      const hit = deepElementFromPoint(el.ownerDocument, p.x, p.y);
       if (!hitOwns(hit, label)) return { ok: false, outOfView: false };
       if (hasNestedInteractive(hit, label, el)) {
         return { ok: false, outOfView: false, interactive: true };
@@ -218,21 +220,20 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
   })()`;
 }
 
-export function buildHoverScript(ref, { sessionFrameDepth } = {}) {
+export function buildHoverScript(ref, { sessionFrameDepth, searchImageMap = false } = {}) {
   const cleanRef = sanitizeRef(ref);
   return `(() => {
     ${areaLayoutHelpersSource()}
     ${findRefSource(cleanRef)}
-    ${highlightSource('#8b5cf6', '', 600)}
+    ${searchImageMap ? findUncoveredPointSource() : highlightSource('#8b5cf6', '', 600)}
     ${frameOffsetSource()}
-    ${findUncoveredPointSource()}
     ${hitTestSource()}
     const el = findRef();
     if (!el) return { ok: false, reason: 'not_found' };
     const host = imageMapHostOf(el);
-    const target = host || el;
+    ${searchImageMap ? '' : `const target = host || el;
     highlight(target);
-    ignoreError(() => { target.scrollIntoView({ block: "center", inline: "center", behavior: "instant" }); });
+    ignoreError(() => { target.scrollIntoView({ block: "center", inline: "center", behavior: "instant" }); });`}
     const rect = (host && areaRectOf(el, host)) || el.getBoundingClientRect();
     const frame = frameOffsetOf(el.ownerDocument);
     ${sessionFrameDepth === undefined ? '' : `if (frame.depth !== ${sessionFrameDepth}) return { ok: false, reason: 'frame_coordinates_unavailable' };`}
@@ -261,19 +262,19 @@ export function buildHoverScript(ref, { sessionFrameDepth } = {}) {
     if (!frame.scaleX || !frame.scaleY) return { ok: false, reason: 'covered' };
     function hitsTargetAt(point, projected = hoverPointOf(point)) {
       let { x, y } = localHitPoint(point, projected);
-      const hit = deepFromPoint(el.ownerDocument, x, y);
+      const hit = deepElementFromPoint(el.ownerDocument, x, y);
       if (!(host ? hit === el : hitOwns(hit, el))) return { ok: false };
       for (const step of frame.frames) {
         x = step.x + x * step.scaleX;
         y = step.y + y * step.scaleY;
-        if (!hitOwns(deepFromPoint(step.doc, x, y), step.frame)) return { ok: false };
+        if (!hitOwns(deepElementFromPoint(step.doc, x, y), step.frame)) return { ok: false };
       }
       return { ok: true };
     }
     if (!hitsTargetAt(center, outer).ok) {
-      const point = host && findUncoveredPoint(rect, center, false, hitsTargetAt, el.ownerDocument.defaultView).point;
+      ${searchImageMap ? `const point = host && findUncoveredPoint(rect, center, false, hitsTargetAt, el.ownerDocument.defaultView).point;
       if (!point) return { ok: false, reason: 'covered' };
-      outer = hoverPointOf(point);
+      outer = hoverPointOf(point);` : `return host ? { ok: false, reason: 'covered', searchImageMap: true } : { ok: false, reason: 'covered' };`}
     }
     const outerView = (frame.frames.at(-1)?.doc || el.ownerDocument).defaultView;
     const result = { ok: true, ...outer };

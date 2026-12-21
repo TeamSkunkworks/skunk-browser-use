@@ -63,7 +63,7 @@ export function codexModelGuidance(status) {
 function cliPathRow(status, params) {
   if (!status) return statusFailedRow('agyPath', params);
   if (status.reason === 'status_timeout') return statusFailedRow('agyPath', params, 'conn.statusResponseTimeout');
-  const path = (status.backend && status.backend !== 'agy' ? status.cliPath : status.agyPath || status.cliPath) || t('diag.agyPath.unknown');
+  const path = status.cliPath || t('diag.agyPath.unknown');
   if (!status.installed && status.reason === 'unsupported') return row('agyPath', 'skip', path, '', params);
   if (!status.installed) {
     const guidance = t(status.reason === 'backendMismatch' ? 'conn.backendMismatch' : 'diag.agyPath.guidance', params);
@@ -147,7 +147,7 @@ function hasRevision(value) {
   return typeof value === 'string' && SAFE_REVISION.test(value);
 }
 
-export function formatIdentityRow(status, { loadedRevision, connected = true } = {}) {
+function formatIdentityRow(status, { loadedRevision, connected = true } = {}) {
   const unknown = t('diag.build.unknown');
   const extensionShown = shownRevision(loadedRevision, unknown);
   const extensionValid = hasRevision(loadedRevision);

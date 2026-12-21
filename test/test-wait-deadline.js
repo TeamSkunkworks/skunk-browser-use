@@ -3,10 +3,81 @@ import test from 'node:test';
 import { getEventListeners } from 'node:events';
 import { runInNewContext } from 'node:vm';
 import { CdpController } from '../extension/agent/cdp/cdp-controller.js';
+import { buildClearRefsScript, buildWaitProbeScript } from '../extension/agent/page-scripts/control.js';
+import { buildFileInputScript } from '../extension/agent/page-scripts/upload.js';
 import { MAX_FRAME_PROBES } from '../extension/agent/snapshot/snapshot-frames.js';
 
 const tree = { frameTree: { frame: { id: 'main', url: 'https://example.com' }, childFrames: [{ frame: { id: 'child', url: 'https://example.com/child' } }] } };
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+test('wait probe finds a visible ref in a frame shadow root and detects its absence', () => {
+  const button = {
+    tagName: 'BUTTON',
+    getBoundingClientRect: () => ({ width: 10, height: 10 }),
+    checkVisibility: () => true,
+  };
+  const shadowRoot = {
+    querySelector: (selector) => selector === '[data-agy-ref="7"]' ? button : null,
+    querySelectorAll: () => [],
+  };
+  const child = { querySelectorAll: (selector) => selector === '*' ? [{ shadowRoot }] : [] };
+  const document = { querySelectorAll: (selector) => selector === 'iframe, frame' ? [{ contentDocument: child }] : [] };
+  assert.equal(runInNewContext(buildWaitProbeScript({ ref: 7 }), { document }).matched, true);
+  assert.equal(runInNewContext(buildWaitProbeScript({ ref: 8, state: 'hidden' }), { document }).matched, true);
+  assert.equal(runInNewContext(buildWaitProbeScript({ url: '/done' }), { location: { href: 'https://example.com/done' } }).detail, 'url contains /done');
+});
+
+test('clear refs visits each reachable root once despite cycles and inaccessible DOM queries', () => {
+  const removed = [];
+  const ref = { removeAttribute: (name) => removed.push(name) };
+  const shadow = {
+    querySelectorAll(selector) {
+      if (selector === '[data-agy-ref],[data-agy-found]') return [ref];
+      if (selector === 'iframe, frame') throw new Error('inaccessible frames');
+      return [];
+    },
+  };
+  const child = {
+    shadowRoot: shadow,
+    querySelectorAll(selector) {
+      if (selector === 'iframe, frame') return [{ contentDocument: document }];
+      return [];
+    },
+  };
+  const document = {
+    querySelectorAll(selector) {
+      if (selector === '*') throw new Error('inaccessible descendants');
+      if (selector === 'iframe, frame') {
+        return [
+          { get contentDocument() { throw new Error('inaccessible document'); } },
+          { contentDocument: child },
+          { contentDocument: child },
+        ];
+      }
+      return [];
+    },
+  };
+  shadow.shadowRoot = child;
+  runInNewContext(buildClearRefsScript(), { document }, { timeout: 1000 });
+  assert.deepEqual(removed, ['data-agy-ref', 'data-agy-found']);
+});
+
+test('upload resolves a file input despite a cyclic shadow root and a failing descendant query', () => {
+  const input = { tagName: 'INPUT', type: 'file' };
+  const control = { querySelectorAll: () => [] };
+  control.shadowRoot = {
+    shadowRoot: control,
+    querySelectorAll(selector) {
+      if (selector === '*') throw new Error('inaccessible descendants');
+      return selector === 'input' ? [input] : [];
+    },
+  };
+  const document = {
+    querySelector: (selector) => selector === '[data-agy-ref="7"]' ? control : null,
+    querySelectorAll: () => [],
+  };
+  assert.equal(runInNewContext(buildFileInputScript(7), { document }, { timeout: 1000 }), input);
+});
 
 function harness(t, respond) {
   const original = globalThis.chrome;
