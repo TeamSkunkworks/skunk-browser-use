@@ -4,6 +4,7 @@ import { composeFrameTexts, MAX_FRAME_PROBES, MAX_FRAME_TEXTS } from '../extensi
 
 const visitLimit = MAX_FRAME_PROBES + MAX_FRAME_TEXTS;
 const incomplete = '[탐색 상한으로 일부 프레임을 확인하지 못했습니다]';
+const skippedShadow = '[프레임 텍스트 표시 한도에 도달해 일부 Shadow DOM 내부를 확인하지 않았습니다]';
 
 function doc(nodes = [], text = '', URL = 'about:blank') {
   return {
@@ -67,8 +68,24 @@ test('after filling the output, keep unread labels without descending into omitt
   assert.deepEqual(composeFrameTexts(doc(frames)), [
     ...visible.map((text) => `[frame about:blank]\n${text}`),
     `[읽지 못한 프레임: about:blank #${MAX_FRAME_TEXTS + 1}, about:srcdoc]`,
-    incomplete,
+    skippedShadow,
   ]);
   assert.equal(nestedReads, 0);
+  assert.equal(shadowReads, 0);
+});
+
+test('an empty shadow root in an omitted blank frame reports only the text limit unless a visit is denied', () => {
+  const blank = doc();
+  let shadowReads = 0;
+  blank.body.shadowRoot = { querySelectorAll: () => { shadowReads += 1; return []; } };
+  const frames = [frame(doc([], 'visible')), frame(blank)];
+  const expected = ['[frame about:blank]\nvisible', skippedShadow];
+  assert.deepEqual(composeFrameTexts(doc(frames), { max: 1 }), expected);
+
+  for (let i = frames.length; i < visitLimit; i += 1) frames.push(frame(doc()));
+  assert.deepEqual(composeFrameTexts(doc(frames), { max: 1 }), expected);
+
+  frames.push(frame(doc()));
+  assert.deepEqual(composeFrameTexts(doc(frames), { max: 1 }), [...expected, incomplete]);
   assert.equal(shadowReads, 0);
 });

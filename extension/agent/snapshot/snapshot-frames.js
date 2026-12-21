@@ -75,10 +75,10 @@ export function composeFrameTexts(doc, { limit = Infinity, liveLimit = Infinity,
   let blankOrder = 0;
   let remaining = MAX_FRAME_VISITS;
   let exhausted = false;
-  let incomplete = false;
+  let skippedShadow = false;
 
-  function markIncomplete() {
-    incomplete = true;
+  function markSkippedShadow() {
+    skippedShadow = true;
   }
 
   function takeVisit() {
@@ -87,7 +87,6 @@ export function composeFrameTexts(doc, { limit = Infinity, liveLimit = Infinity,
       return true;
     }
     exhausted = true;
-    markIncomplete();
     return false;
   }
 
@@ -97,7 +96,7 @@ export function composeFrameTexts(doc, { limit = Infinity, liveLimit = Infinity,
     for (const node of nodes) {
       const shadow = node.shadowRoot;
       if (shadow) {
-        if (blocks.length >= max) markIncomplete();
+        if (blocks.length >= max) markSkippedShadow();
         else if (takeVisit()) visit(shadow);
         if (exhausted) return;
       }
@@ -118,14 +117,15 @@ export function composeFrameTexts(doc, { limit = Infinity, liveLimit = Infinity,
         if (exhausted) return;
       } else if (!blank) {
         skipped.push(redactFrameLabel(inner.URL));
-      } else if (isNonEmptyFrameDoc(inner, markIncomplete)) {
+      } else if (isNonEmptyFrameDoc(inner, markSkippedShadow)) {
         skipped.push(`about:blank #${blankOrder}`);
       }
     }
   }
   visit(doc);
   if (skipped.length) blocks.push(unreadFramesNote(skipped));
-  if (incomplete) blocks.push('[탐색 상한으로 일부 프레임을 확인하지 못했습니다]');
+  if (skippedShadow) blocks.push('[프레임 텍스트 표시 한도에 도달해 일부 Shadow DOM 내부를 확인하지 않았습니다]');
+  if (exhausted) blocks.push('[탐색 상한으로 일부 프레임을 확인하지 못했습니다]');
   return blocks;
 }
 
