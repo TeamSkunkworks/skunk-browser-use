@@ -7,6 +7,7 @@ import { buildReplayScript, captureReplayStep, normalizeReplayPath, replayGuard,
 import { MODEL_SCREEN_MAX_FRAMES_PER_RUN } from '../extension/agent/media/screen-capture.js';
 import { SchedulerManager } from '../extension/schedule/scheduler.js';
 import { createScheduledRunner } from '../extension/schedule/scheduled-runner.js';
+import { supportActionExecution } from '../extension/shared/action-execution.js';
 
 function harness({ ref = 1, duplicate = false, changed = false, fail = false, input = false, echoLabel = false, blank = false, finalObservation } = {}) {
   let completed = false;
@@ -74,6 +75,74 @@ test('a document change during failed model capture discards the old snapshot', 
 
   assert.equal(result.success, true);
   assert.deepEqual(h.queries.map((query) => query.snapshotText), ['replacement']);
+});
+
+for (const interruption of ['document change', 'pause']) {
+  test(`${interruption} during capture does not commit a transient replay fingerprint`, async () => {
+    const expected = await record();
+    const h = harness();
+    const takeSnapshot = h.cdp.takeSnapshot;
+    let transient = true;
+    let documentId = 'original';
+    let interrupted = false;
+    h.cdp.readMainDocument = async () => ({ id: documentId, url: 'https://example.com/task' });
+    h.cdp.takeSnapshot = async () => {
+      const snapshot = await takeSnapshot();
+      if (h.actions.length && transient) snapshot.visibleText = 'Transient page';
+      return snapshot;
+    };
+    const loop = new AgentLoop({
+      cdpController: h.cdp,
+      confirmRiskyActions: true,
+      onPauseStateChange(state) {
+        if (state === 'paused') queueMicrotask(() => loop.resume());
+      },
+    });
+    loop.captureModelFrame = async () => {
+      if (!h.actions.length || !transient) return undefined;
+      transient = false;
+      interrupted = true;
+      if (interruption === 'pause') loop.pause();
+      else documentId = 'replacement';
+      return undefined;
+    };
+    const result = await loop.start({
+      goal: 'Complete task',
+      targetTabId: 1,
+      bridgeClient: h.bridge,
+      replayPath: expected,
+      vision: false,
+    });
+    assert.equal(interrupted, true);
+    assert.equal(result.success, true);
+    assert.deepEqual(h.queries, []);
+    assert.equal(h.actions.length, 1);
+    assert.deepEqual(result.replayPath.steps, expected.steps);
+    assert.equal(loop.history.some(({ action }) => action === 'replay'), false);
+  });
+}
+
+test('a new user note skips the superseded done response in bridge support logs', async () => {
+  const h = harness();
+  const loop = new AgentLoop({ cdpController: h.cdp });
+  const reports = [];
+  h.bridge.reportActionExecution = (_runId, requestId, data) => {
+    const supported = supportActionExecution(data);
+    if (supported) reports.push({ requestId, ...supported });
+  };
+  h.bridge.queryAction = async (query) => {
+    h.queries.push(query);
+    if (h.queries.length === 1) {
+      assert.equal(await loop.steer('Use the revised answer'), 'accepted');
+      return { success: true, requestId: 'old', action: { action: 'done', message: 'Old answer' } };
+    }
+    return { success: true, requestId: 'new', action: { action: 'done', message: 'Revised answer' } };
+  };
+
+  const result = await loop.start({ goal: 'Complete task', targetTabId: 1, bridgeClient: h.bridge });
+  assert.equal(result.success, true);
+  assert.equal(h.queries.length, 2);
+  assert.ok(reports.some(({ requestId, status, code }) => requestId === 'old' && status === 'skipped' && code === 'user_note'));
 });
 
 test('replay remaps refs and completes with no model request or stale answer', async () => {

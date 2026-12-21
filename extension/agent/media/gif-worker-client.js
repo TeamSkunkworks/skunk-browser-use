@@ -14,6 +14,11 @@ export function encodeGifInWorker(frames, options, createWorker = createGifWorke
       else settle(resolve, data.bytes);
     };
     worker.onerror = (event) => settle(reject, new Error(event.message || 'gif worker failed'));
-    worker.postMessage({ frames, options }, frames.map((frame) => frame.rgba.buffer));
+    worker.onmessageerror = () => settle(reject, new Error('gif worker response could not be decoded'));
+    try {
+      worker.postMessage({ frames, options }, frames.map((frame) => frame.rgba.buffer));
+    } catch (error) {
+      settle(reject, error);
+    }
   });
 }

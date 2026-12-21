@@ -3047,8 +3047,8 @@ async function finishRunGif(turn) {
   }
   turn.gifFrames = [];
   try {
-    const firstFrame = frames[0];
-    const encoded = await rasterizeGifFrames(frames);
+    let firstFrame;
+    const encoded = await rasterizeGifFrames(frames, { onFrame: (frame) => { firstFrame ??= frame; } });
     if (!encoded.length) return;
     const bytes = await encodeGifInWorker(encoded, { delayCs: GIF_FRAME_DELAY_CS });
     const blob = new Blob([bytes], { type: 'image/gif' });

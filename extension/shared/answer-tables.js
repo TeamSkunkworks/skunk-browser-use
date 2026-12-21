@@ -17,7 +17,7 @@ export function serializeTableRows(rows, delimiter, { quoteEmptyRows = false } =
 export function serializeAnswerTables(root, delimiter) {
   if (!root) return '';
   return [...root.querySelectorAll('table')]
-    .filter((table) => !table.parentElement.closest('table'))
+    .filter((table) => !table.parentElement?.closest('table'))
     .map((table) => serializeTableRows(
       [...table.rows].map((row) => [...row.cells].map((cell) => cell.innerText)),
       delimiter,

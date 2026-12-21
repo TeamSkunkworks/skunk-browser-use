@@ -351,26 +351,67 @@ export const DOWNLOAD_MIME_TYPES = Object.freeze({
 
 export function countPdfPages(pdfString) {
   if (typeof pdfString !== 'string') return 1;
-  const pagesDictRegex = /<<[^>]*\/Type\s*\/Pages[^>]*>>/gs;
+  const tokens = /%[^\r\n]*|<<|>>|<[\da-f\s]*>|[()[\]]|\/[^\s()[\]<>/%]+|[^\s()[\]<>/%]+/gi;
+  const stringDelimiters = /\\[\s\S]|[()]/g;
+  const dictionaries = [];
+  let arrayDepth = 0;
+  let previous = '';
+  let total = 0;
+  let leafCount = 0;
+  let fallbackCount = 0;
   let match;
-  while ((match = pagesDictRegex.exec(pdfString)) !== null) {
-    const dict = match[0];
-    const countMatch = dict.match(/\/Count\s+(\d+)/);
-    if (countMatch) {
-      const parsed = parseInt(countMatch[1], 10);
-      if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  while ((match = tokens.exec(pdfString)) !== null) {
+    const [token] = match;
+    if (token.startsWith('%')) continue;
+    switch (token) {
+      case '(': {
+        stringDelimiters.lastIndex = tokens.lastIndex;
+        let depth = 1;
+        let delimiter;
+        while (depth && (delimiter = stringDelimiters.exec(pdfString)) !== null) {
+          if (delimiter[0] === '(') depth++;
+          if (delimiter[0] === ')') depth--;
+        }
+        tokens.lastIndex = depth ? pdfString.length : stringDelimiters.lastIndex;
+        break;
+      }
+      case 'stream': {
+        if (previous === '>>') {
+          const end = pdfString.indexOf('endstream', tokens.lastIndex);
+          tokens.lastIndex = end === -1 ? pdfString.length : end + 'endstream'.length;
+        }
+        break;
+      }
+      case '<<':
+        dictionaries.push({ type: '', count: 0, arrayDepth });
+        break;
+      case '>>': {
+        const dict = dictionaries.pop();
+        if (dict?.type === '/Pages') total = Math.max(total, dict.count);
+        if (dict?.type === '/Page') leafCount++;
+        break;
+      }
+      case '[':
+        arrayDepth++;
+        break;
+      case ']':
+        arrayDepth--;
+        break;
+      default: {
+        const dict = dictionaries.at(-1);
+        if (dict && dict.arrayDepth === arrayDepth && previous === '/Type') dict.type = token;
+        if (previous === '/Count' && /^\d+$/.test(token)) {
+          const count = Number(token);
+          if (Number.isSafeInteger(count) && count > 0) {
+            fallbackCount ||= count;
+            if (dict && dict.arrayDepth === arrayDepth) dict.count = count;
+          }
+        }
+      }
     }
+    previous = token;
   }
-  const pageMatches = pdfString.match(/\/Type\s*\/Page\b/g);
-  if (pageMatches && pageMatches.length > 0) {
-    return pageMatches.length;
-  }
-  const anyCount = pdfString.match(/\/Count\s+(\d+)/);
-  if (anyCount) {
-    const parsed = parseInt(anyCount[1], 10);
-    if (Number.isFinite(parsed) && parsed > 0) return parsed;
-  }
-  return 1;
+  return total || leafCount || fallbackCount || 1;
 }
 
 export function sanitizeDownloadFilename(filename, extension, targetTitle = '') {
