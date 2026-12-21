@@ -165,6 +165,42 @@ test('Grok rejects unverified CLI versions before starting the process', async (
   await transport.close();
 });
 
+test('Grok rejects a custom protocol without a turn completion function before probing the CLI', async () => {
+  const backend = createGrokBackend({
+    supportsCli() { assert.fail('Incomplete protocol probed the CLI'); },
+  });
+  const cli = { spawn() { assert.fail('Incomplete protocol started the CLI'); } };
+  const status = await backend.checkStatus({ cli });
+  assert.equal(status.installed, true);
+  assert.equal(status.loggedIn, false);
+  assert.equal(status.reason, 'unsupported');
+
+  const transport = backend.createTransport({ cli });
+  try {
+    await assert.rejects(transport.request('page text'), { code: 'unsupported', message: status.error });
+  } finally {
+    await transport.close();
+  }
+});
+
+test('Default Grok classifies version probe timeouts as timeout without opening ACP', async () => {
+  const cli = { spawn() { assert.fail('ACP started after a version timeout'); } };
+  for (const error of [
+    Object.assign(new Error('Version probe timed out'), { code: 'timeout' }),
+    new DOMException('Status check timed out', 'TimeoutError'),
+  ]) {
+    const status = await grokBackend.checkStatus({
+      cli,
+      async run(args, { timeoutMs }) {
+        assert.deepEqual(args, ['--version']);
+        assert.equal(timeoutMs, 5_000);
+        throw error;
+      },
+    });
+    assert.deepEqual(status, { installed: true, loggedIn: false, reason: 'timeout', error: error.message });
+  }
+});
+
 test('Default Grok waits for the matching completion and end_turn in either order', { timeout: 5000 }, async (t) => {
   let turns = 0;
   const earlyFrames = Promise.withResolvers();
@@ -589,6 +625,7 @@ test('Grok checkStatus bounds cleanup and releases owned resources when pipes st
   const fastCloseBackend = createGrokBackend({
     supportsCli: () => true,
     effectiveTools: (session) => session.testEffectiveTools,
+    isTurnComplete: () => false,
     closeTimeoutMs: 80,
   });
 

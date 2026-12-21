@@ -177,7 +177,7 @@ function createTransport({ cli, cwd: sessionRoot, model, effort, closeTimeoutMs,
         update?.sessionUpdate === 'available_commands_update' && typeof frame.params.sessionId === 'string') {
       observedTools.set(frame.params.sessionId, update._meta?.tools);
     }
-    if (pending?.method === 'session/prompt' && protocol.isTurnComplete?.(frame, sessionId, pending.id) === true) {
+    if (pending?.method === 'session/prompt' && protocol.isTurnComplete(frame, sessionId, pending.id) === true) {
       pending.completed = true;
       if (pending.result) pending.finish(null, pending.result);
       return;
@@ -246,7 +246,9 @@ function createTransport({ cli, cwd: sessionRoot, model, effort, closeTimeoutMs,
   async function launch(signal) {
     signal?.throwIfAborted();
     if (!cli) throw grokError(`Install the Grok Build CLI or set GROK_PATH. ${SUPPORT_HINT}`, 'notInstalled');
-    if (await protocol?.supportsCli(cli, signal, run) !== true) throw grokError(UNSUPPORTED, 'unsupported');
+    if (typeof protocol?.isTurnComplete !== 'function' || await protocol.supportsCli(cli, signal, run) !== true) {
+      throw grokError(UNSUPPORTED, 'unsupported');
+    }
     root = await mkdtemp(path.join(sessionRoot || os.tmpdir(), 'browser-bridge-grok-'));
     const { cwd, env, profile, hasApiKey } = await prepareGrok(root, cli.env);
     signal?.throwIfAborted();
@@ -413,7 +415,7 @@ export function createGrokBackend(protocol) {
         const availableModels = await transport.start({ signal: startSignal });
         return { installed: true, loggedIn: true, availableModels };
       } catch (error) {
-        const reason = error.name === 'TimeoutError' ? 'timeout'
+        const reason = (error.name === 'TimeoutError' || error.code === 'timeout') ? 'timeout'
           : ['notLoggedIn', 'unsupported'].includes(error.code) ? error.code
             : ['notInstalled', 'ENOENT', 'EACCES'].includes(error.code) ? 'notInstalled' : 'exited';
         return { installed: reason !== 'notInstalled', loggedIn: false, reason, error: error.message };
