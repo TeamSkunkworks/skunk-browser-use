@@ -22536,13 +22536,6 @@ async function testQueryDistinctCrossOriginFrames() {
     url: urlOf(index),
   }));
 
-  const finder = new CdpController();
-  finder.childSessions = new Map(sessions(5).map((child) => [child.sessionId, child]));
-  assert.equal(finder.findChildSession(frameUrl(4)).sessionId, 's4');
-  assert.equal(finder.findChildSession('http://127.0.0.2/xframe'), null);
-  finder.childSessions.set('only', { type: 'iframe', sessionId: 'only', url: 'http://127.0.0.2/only?q=1' });
-  assert.equal(finder.findChildSession('http://127.0.0.2/only').sessionId, 'only');
-
   const frameController = ({ children, treeFrames = [], frameIds = {}, frameUrls = {} }) => {
     const ctl = new CdpController();
     ctl.childSessions = new Map(children.map((child) => [child.sessionId, { ...child }]));

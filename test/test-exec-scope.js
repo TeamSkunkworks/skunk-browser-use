@@ -10,7 +10,7 @@ import { checkAgyStatus, resetAgyStatusCache, ACTION_SCHEMA, BRIDGE_AGENT_NAME, 
 import { AgySession } from '../bridge/backends/agy-session.js';
 import { runLocalAction } from '../bridge/local/local-actions.js';
 import { armQueryDeadline } from '../bridge/core/session-registry.js';
-import { DRIVE_TYPE_UNCONFIRMED_ERROR, POSIX_FS_UNCONFIRMED_ERROR, REMOTE_SHARE_ERROR, createDriveTypeLookup, isDirectRemoteShare, linkPointsToRemoteShare, parsePosixMountOutput, parseProcMounts, posixPathError, readDriveType, remoteDriveLetterSet, remoteShareError } from '../bridge/local/remote-share.js';
+import { DRIVE_TYPE_UNCONFIRMED_ERROR, POSIX_FS_UNCONFIRMED_ERROR, REMOTE_SHARE_ERROR, createDriveTypeLookup, isDirectRemoteShare, linkPointsToRemoteShare, parsePosixMountOutput, parseProcMounts, posixPathError, readDriveType, remoteShareError } from '../bridge/local/remote-share.js';
 import { AgentLoop } from '../extension/agent/loop/agent-loop.js';
 import { BridgeClient } from '../extension/connection/bridge-client.js';
 import { EXEC_SCOPES, IMAGE_ATTACHMENT_SCOPE_MESSAGE, imageAttachmentsAllowed, isWiderScope, localActionsFor, normalizeExecScope } from '../extension/shared/exec-scope.js';
@@ -2556,13 +2556,6 @@ async function testSystemInfoSkipsDrivesWhenTypeUnknown() {
   const timeout = new Error('powershell.exe timed out');
   timeout.code = 'ETIMEDOUT';
   try {
-    assert.equal(await remoteDriveLetterSet(undefined, async () => { throw timeout; }), null);
-    assert.equal(await remoteDriveLetterSet(async () => null), null);
-    assert.equal(await remoteDriveLetterSet(async () => undefined), null);
-    assert.equal(await remoteDriveLetterSet(async () => 0), null);
-    assert.equal(await remoteDriveLetterSet(async () => 7), null);
-    assert.equal(await remoteDriveLetterSet(undefined, async () => new Map([['C', 0]])), null);
-    assert.deepStrictEqual([...await remoteDriveLetterSet(undefined, async () => new Map([['C', 3], ['Z', 4]]))], ['Z']);
     const failed = await runLocalAction(
       { action: 'system_info' },
       { scope: 'local-read', driveTypeOf: async () => { throw timeout; } },

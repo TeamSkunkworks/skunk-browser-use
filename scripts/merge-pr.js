@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { isMainModule } from '../bridge/core/main-module.js';
 
 const CI_WORKFLOW = '.github/workflows/ci.yml';
 const SECURITY_CHECK = 'security';
@@ -1241,7 +1242,7 @@ export function runMerge(argv, deps = {}) {
   }
 }
 
-if (import.meta.main) {
+if (isMainModule(import.meta.url)) {
   const result = runMerge(process.argv.slice(2));
   if (!result.ok) process.exitCode = result.exitCode || 1;
 }
