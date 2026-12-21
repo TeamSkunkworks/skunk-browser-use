@@ -228,7 +228,7 @@ export async function driveLetterAccess(letter, driveTypeOf) {
 export async function remoteShareError(target, driveTypeOf = readDriveType) {
   if (isDirectRemoteShare(target)) return REMOTE_SHARE_ERROR;
   const letter = driveLetter(target);
-  if (!letter) return null;
+  if (!letter) return uncServer(target) ? null : DRIVE_TYPE_UNCONFIRMED_ERROR;
   const access = await driveLetterAccess(letter, driveTypeOf);
   if (access === 'remote') return REMOTE_SHARE_ERROR;
   if (access !== 'local') return DRIVE_TYPE_UNCONFIRMED_ERROR;
@@ -333,13 +333,15 @@ async function targetIsRemote(link, parent, driveTypeOf, depth, seen) {
   if (depth > LINK_DEPTH_LIMIT) return true;
   if (isDirectRemoteShare(link)) return true;
   const resolved = resolveLinkTarget(link, parent);
-  if (resolved == null || isDirectRemoteShare(resolved) || isRootedWithoutDrive(resolved)) return true;
+  if (resolved == null || await remoteShareError(resolved, driveTypeOf)) return true;
   const key = resolved.toLowerCase();
   if (seen.has(key)) return true;
   seen.add(key);
-  const letter = driveLetter(resolved);
-  if (letter && await driveLetterAccess(letter, driveTypeOf) !== 'local') return true;
-  return pathHasRemoteLink(resolved, driveTypeOf, depth, seen);
+  try {
+    return await pathHasRemoteLink(resolved, driveTypeOf, depth, seen);
+  } finally {
+    seen.delete(key);
+  }
 }
 
 async function pathHasRemoteLink(target, driveTypeOf, depth = 0, seen = new Set()) {
@@ -348,9 +350,8 @@ async function pathHasRemoteLink(target, driveTypeOf, depth = 0, seen = new Set(
   if (isDirectRemoteShare(original) || isDirectRemoteShare(value)) return true;
   if (isRootedWithoutDrive(original) || isRootedWithoutDrive(value)) return true;
   if (original === value) return pathComponentsHaveRemoteLink(value, driveTypeOf, depth, seen);
-  const normalizedSeen = new Set(seen);
   if (await pathComponentsHaveRemoteLink(original, driveTypeOf, depth, seen)) return true;
-  return pathComponentsHaveRemoteLink(value, driveTypeOf, depth, normalizedSeen);
+  return pathComponentsHaveRemoteLink(value, driveTypeOf, depth, seen);
 }
 
 async function pathComponentsHaveRemoteLink(value, driveTypeOf, depth, seen) {
@@ -565,6 +566,16 @@ async function posixComponentsError(value, mounts, depth, seen) {
   return null;
 }
 
+async function posixTargetComponentsError(target, mounts, depth, seen) {
+  if (seen.has(target)) return POSIX_FS_UNCONFIRMED_ERROR;
+  seen.add(target);
+  try {
+    return await posixComponentsError(target, mounts, depth, seen);
+  } finally {
+    seen.delete(target);
+  }
+}
+
 async function posixTargetError(link, parent, mounts, depth, seen) {
   if (depth > LINK_DEPTH_LIMIT) return REMOTE_SHARE_ERROR;
   if (typeof link !== 'string' || link.length === 0) return POSIX_FS_UNCONFIRMED_ERROR;
@@ -578,14 +589,11 @@ async function posixTargetError(link, parent, mounts, depth, seen) {
   if (targetAccess === 'remote') return REMOTE_SHARE_ERROR;
   if (targetAccess !== 'local') return POSIX_FS_UNCONFIRMED_ERROR;
   const rawTarget = link.startsWith('/') ? link : (parent === '/' ? `/${link}` : `${parent}/${link}`);
-  if (rawTarget !== resolved && !seen.has(rawTarget)) {
-    seen.add(rawTarget);
-    const rawErr = await posixComponentsError(rawTarget, mounts, depth, seen);
+  if (rawTarget !== resolved) {
+    const rawErr = await posixTargetComponentsError(rawTarget, mounts, depth, seen);
     if (rawErr) return rawErr;
   }
-  if (seen.has(resolved)) return POSIX_FS_UNCONFIRMED_ERROR;
-  seen.add(resolved);
-  return posixComponentsError(resolved, mounts, depth, seen);
+  return posixTargetComponentsError(resolved, mounts, depth, seen);
 }
 
 export async function posixPathError(target, posixMountsOf = readPosixMounts) {
@@ -609,7 +617,7 @@ export async function posixPathError(target, posixMountsOf = readPosixMounts) {
   const rawErr = await posixComponentsError(raw, mounts, 0, seen);
   if (rawErr) return rawErr;
   if (raw === normalized) return null;
-  return posixComponentsError(normalized, mounts, 0, new Set());
+  return posixComponentsError(normalized, mounts, 0, seen);
 }
 
 export async function linkPointsToRemoteShare(fullPath, driveTypeOf = readDriveType, posixMountsOf = readPosixMounts) {

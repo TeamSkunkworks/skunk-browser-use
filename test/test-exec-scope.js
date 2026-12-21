@@ -2682,7 +2682,7 @@ async function testRootedLinkUsesParentDrive() {
       for (const action of ['read_file', 'list_dir']) {
         await assert.rejects(
           runLocalAction({ action, path: rooted }, { scope: 'local-read', driveTypeOf }),
-          /remote share/,
+          { message: DRIVE_TYPE_UNCONFIRMED_ERROR },
           `${action} ${rooted}`,
         );
       }
