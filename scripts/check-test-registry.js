@@ -97,7 +97,7 @@ export function parseTestGroups(packageJson, ciText = '') {
   const ciSeparate = extractCiSeparateTests(ciRunLines);
   const separate = [...new Set([...separateScriptFiles, ...ciSeparate])];
 
-  const ciRunsUnit = /\bnpm\s+test\b/.test(ciRunText);
+  const ciRunsUnit = /\bnpm\s+(?:test\b|run\s+test:coverage(?=[ \t]*(?:[|&;<>]|\d>|$)))/m.test(ciRunText);
   const ciRunsChromium = /\bnpm\s+run\s+test:chromium\b/.test(ciRunText);
   const ciExecuted = new Set(ciSeparate);
   if (ciRunsUnit) {
@@ -147,7 +147,7 @@ export function checkTestRegistry(root, options = {}) {
   const problems = [];
 
   if (groups.unit.length > 0 && !groups.ciRunsUnit) {
-    problems.push('CI workflow does not run `npm test` for unit tests');
+    problems.push('CI workflow does not run `npm test` or `npm run test:coverage` for unit tests');
   }
   if (groups.chromium.length > 0 && !groups.ciRunsChromium) {
     problems.push('CI workflow does not run `npm run test:chromium` for Chromium tests');
