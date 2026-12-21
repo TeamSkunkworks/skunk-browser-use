@@ -623,13 +623,15 @@ function attachDiscardedUsageHandler(ws, session) {
       toConsole: false,
     });
     if (ws && ws.readyState === WebSocket.OPEN && typeof ws.send === 'function') {
-      ws.send(JSON.stringify({
-        type: 'late_usage',
-        runId: targetRunId,
-        step: targetStep,
-        queryId: targetQueryId,
-        usage: lateUsage,
-      }));
+      try {
+        ws.send(JSON.stringify({
+          type: 'late_usage',
+          runId: targetRunId,
+          step: targetStep,
+          queryId: targetQueryId,
+          usage: lateUsage,
+        }));
+      } catch {}
     }
   };
 }

@@ -376,8 +376,8 @@ async function handleMcpHttp(req, res) {
     mcpJson(res, 400, { jsonrpc: '2.0', id: message.id, error: { code: -32600, message: 'Request ID already in use' } });
     return;
   }
-  const controller = key ? new AbortController() : null;
-  if (controller) mcpRequests.set(key, controller);
+  const controller = hasId && !initializing ? new AbortController() : null;
+  if (key) mcpRequests.set(key, controller);
   const stream = hasId && message.method === 'tools/call'
     && String(req.headers.accept || '').split(',').some((item) => {
       const [type, ...parameters] = item.trim().toLowerCase().split(';');
@@ -393,6 +393,7 @@ async function handleMcpHttp(req, res) {
     startStream();
     res.write(`event: message\ndata: ${JSON.stringify(value)}\n\n`);
   };
+  const abortOnClose = () => controller?.abort();
   let response;
   try {
     response = await handleMcpRpc(message, {
@@ -400,13 +401,19 @@ async function handleMcpHttp(req, res) {
       callTool: (name, args, context) => {
         if (shuttingDown) return { ok: false, error: 'Bridge shutting down' };
         console.log(`[Bridge] MCP ${name}`);
+        const execution = name === 'run_goal' || name === 'run_shortcut';
+        if (!execution && controller) {
+          if (res.destroyed) abortOnClose();
+          else res.once('close', abortOnClose);
+        }
         const result = dispatchMcpTool(name, args, { ...context, signal: controller?.signal });
-        if (controller && stream && (name === 'run_goal' || name === 'run_shortcut')) startStream();
+        if (key && stream && execution) startStream();
         return result;
       },
     });
   } finally {
-    if (controller) mcpRequests.delete(key);
+    res.off('close', abortOnClose);
+    if (key) mcpRequests.delete(key);
   }
   if (res.destroyed) return;
   if (controller?.signal.aborted) {
@@ -498,7 +505,9 @@ const server = http.createServer((req, res) => {
 
   if (url.pathname === '/mcp') {
     handleMcpHttp(req, res).catch(() => {
-      if (!res.headersSent) mcpJson(res, 500, { jsonrpc: '2.0', id: null, error: { code: -32603, message: 'Internal error' } });
+      if (res.destroyed || res.writableEnded) return;
+      if (res.headersSent) res.end();
+      else mcpJson(res, 500, { jsonrpc: '2.0', id: null, error: { code: -32603, message: 'Internal error' } });
     });
     return;
   }
@@ -803,7 +812,12 @@ wss.on('connection', (ws) => {
         await closeSession(ws);
         await closeSession(ws, isolatedSessions);
         mcpGoalRuns.delete(ws);
-        return ws.send(JSON.stringify({ type: 'stopped', id: msg.id }));
+        if (ws.readyState === WebSocket.OPEN) {
+          try {
+            ws.send(JSON.stringify({ type: 'stopped', id: msg.id }));
+          } catch {}
+        }
+        return;
       }
 
       if (msg.type === 'action_execution') {

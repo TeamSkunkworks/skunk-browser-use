@@ -12,6 +12,7 @@ import test from 'node:test';
 import WebSocket from 'ws';
 import { wsAuth } from './test-helpers.js';
 import { getSharedTokenFile, readSharedToken, TOKEN_LOCK_WAIT_MS, TOKEN_READY_WAIT_MS } from '../bridge/core/auth.js';
+import { enqueueMessage } from '../bridge/core/session-registry.js';
 import {
   completeMcpResult,
   dispatchMcpTool,
@@ -395,6 +396,180 @@ test('stdio MCP answers a request once when the post step returns no response', 
     id: 51,
     error: { code: -32000, message: '브리지 응답이 비어 있습니다.' },
   }]);
+});
+
+test('stdio writes large UTF-8 frames in order despite EAGAIN and short writes', async (t) => {
+  const chunks = [];
+  let attempts = 0;
+  t.mock.method(fs, 'write', (fd, buffer, offset, length, position, callback) => {
+    assert.equal(fd, 1);
+    assert.equal(position, null);
+    setImmediate(() => {
+      if (++attempts % 3 === 1) {
+        callback(Object.assign(new Error('busy pipe'), { code: 'EAGAIN' }));
+        return;
+      }
+      const size = Math.min(4093, length);
+      chunks.push(buffer.subarray(offset, offset + size));
+      callback(null, size);
+    });
+  });
+  const results = ['한'.repeat(20000), 'x'.repeat(16000)];
+  await runMcpStdio({
+    input: (async function* () {
+      yield results.map((_, id) => JSON.stringify({ jsonrpc: '2.0', id, method: 'ping' })).join('\n') + '\n';
+    })(),
+    token: 't',
+    post: async ({ id }) => ({ jsonrpc: '2.0', id, result: results[id] }),
+  });
+  assert.equal(Buffer.concat(chunks).toString(), results.map((result, id) => (
+    `${JSON.stringify({ jsonrpc: '2.0', id, result })}\n`
+  )).join(''));
+});
+
+for (const code of ['EAGAIN', null]) {
+  test(`stdio stops writing after persistent ${code ?? 'zero-byte writes'}`, async (t) => {
+    const errors = [];
+    const offsets = [];
+    t.mock.method(process.stderr, 'write', (text) => { errors.push(text); return true; });
+    t.mock.method(fs, 'write', (_fd, _buffer, offset, _length, _position, callback) => {
+      offsets.push(offset);
+      if (offsets.length === 1) callback(null, 5);
+      else if (offsets.length > 200) callback(new Error('Exceeded test write limit'));
+      else if (code) callback(Object.assign(new Error('busy pipe'), { code }));
+      else callback(null, 0);
+    });
+    await runMcpStdio({
+      token: 't',
+      input: (async function* () {
+        yield '{"jsonrpc":"2.0","id":1,"method":"ping"}\n{"jsonrpc":"2.0","id":2,"method":"ping"}\n';
+      })(),
+      post: async ({ id }) => ({ jsonrpc: '2.0', id, result: {} }),
+    });
+    assert.deepEqual(errors, ['MCP stdout write failed: no progress after repeated attempts\n']);
+    assert.ok(offsets.length > 2);
+    assert.ok(offsets.slice(1).every((offset) => offset === 5));
+  });
+}
+
+test('stdio drains when writing a diagnostic to closed stderr throws', async (t) => {
+  const stderr = t.mock.method(process.stderr, 'write', () => {
+    throw new Error('EPIPE broken pipe');
+  });
+  await runMcpStdio({
+    token: 't',
+    input: (async function* () {
+      yield '{"jsonrpc":"2.0","id":1,"method":"ping"}\n';
+    })(),
+    post: async () => { throw new Error('bridge unavailable'); },
+    write: () => {},
+  });
+  assert.match(stderr.mock.calls[0].arguments[0], /bridge unavailable/);
+});
+
+test('stdio writes later responses after a response fails to serialize', async (t) => {
+  const chunks = [];
+  const errors = [];
+  t.mock.method(process.stderr, 'write', (text) => { errors.push(text); return true; });
+  t.mock.method(fs, 'write', (_fd, buffer, offset, length, _position, callback) => {
+    chunks.push(buffer.subarray(offset, offset + length));
+    callback(null, length);
+  });
+  await runMcpStdio({
+    token: 't',
+    input: (async function* () {
+      yield [1, 2, 3].map((id) => `${JSON.stringify({ jsonrpc: '2.0', id, method: 'ping' })}\n`).join('');
+    })(),
+    post: async ({ id }) => ({ jsonrpc: '2.0', id, result: id === 2 ? 1n : {} }),
+  });
+  assert.deepEqual(Buffer.concat(chunks).toString().trim().split('\n').map((line) => JSON.parse(line)), [
+    { jsonrpc: '2.0', id: 1, result: {} },
+    { jsonrpc: '2.0', id: 3, result: {} },
+  ]);
+  assert.equal(errors.length, 1);
+  assert.match(errors[0], /BigInt/);
+});
+
+test('stdio does not append another frame after a permanent partial-write failure', async (t) => {
+  let writes = 0;
+  const errors = [];
+  t.mock.method(process.stderr, 'write', (text) => { errors.push(text); return true; });
+  t.mock.method(fs, 'write', (_fd, _buffer, offset, _length, _position, callback) => {
+    writes += 1;
+    if (offset === 0) callback(null, 5);
+    else callback(Object.assign(new Error('broken pipe'), { code: 'EPIPE' }));
+  });
+  await runMcpStdio({
+    token: 't',
+    input: (async function* () {
+      yield '{"jsonrpc":"2.0","id":1,"method":"ping"}\n{"jsonrpc":"2.0","id":2,"method":"ping"}\n';
+    })(),
+    post: async ({ id }) => ({ jsonrpc: '2.0', id, result: {} }),
+  });
+  assert.equal(writes, 2);
+  assert.deepEqual(errors, ['broken pipe\n']);
+});
+
+test('stdio neither replays a consumed message nor loses a partial frame when an error reply fails', async (t) => {
+  const posted = [];
+  const errors = [];
+  t.mock.method(process.stderr, 'write', (text) => { errors.push(text); return true; });
+  const ping = (id) => JSON.stringify({ jsonrpc: '2.0', id, method: 'ping' });
+  const last = ping(3);
+  await runMcpStdio({
+    token: 't',
+    input: (async function* () {
+      yield `${ping(1)}\n{bad}\n${ping(2)}\n${last.slice(0, 10)}`;
+      yield `${last.slice(10)}\n`;
+    })(),
+    post: async ({ id }) => {
+      posted.push(id);
+      return { jsonrpc: '2.0', id, result: {} };
+    },
+    write: (message) => {
+      if (message.error) throw new Error('failed error reply');
+    },
+  });
+  assert.deepEqual(posted, [1, 2, 3]);
+  assert.deepEqual(errors, ['failed error reply\n']);
+});
+
+test('stdio rejects malformed Content-Length and recovers at the next frame', async () => {
+  const ping = (id) => JSON.stringify({ jsonrpc: '2.0', id, method: 'ping' });
+  const rejected = ping(1);
+  const valid = ping(2);
+  for (const pad of ['', `X-Pad: ${'x'.repeat(STDIO_HEADER_LIMIT)}\r\n`]) {
+    const writes = [];
+    await runMcpStdio({
+      token: 't',
+      input: (async function* () {
+        yield `${pad}Content-Length: ${rejected.length}`;
+        yield `abc\r\n\r\n${rejected}\nContent-Length: ${valid.length}\r\n\r\n${valid}`;
+      })(),
+      post: async ({ id }) => ({ jsonrpc: '2.0', id, result: {} }),
+      write: (message) => writes.push(message),
+    });
+    assert.deepEqual(writes.map(({ id, error }) => [id, error?.code]), [[null, -32600], [2, undefined]]);
+  }
+});
+
+test('MCP rejects invalid IDs and non-object params before dispatch, and checks raw shortcut length', async () => {
+  const request = { jsonrpc: '2.0', id: 1, method: 'ping' };
+  for (const id of [null, {}, [], true, Infinity, NaN, undefined]) {
+    assert.equal((await handleMcpRpc({ ...request, id })).error.code, -32600);
+  }
+  for (const params of [null, [], true, 1, 'params', new Date(0), undefined]) {
+    assert.equal((await handleMcpRpc({ ...request, params })).error.code, -32600);
+  }
+  for (const id of ['', '1', 0, 1.5]) {
+    assert.equal((await handleMcpRpc({ ...request, id, params: {} })).id, id);
+  }
+  assert.equal(await handleMcpRpc({ jsonrpc: '2.0', method: 'notifications/initialized' }), null);
+  assert.equal(validateToolArguments('run_shortcut', { command: ' /read '.padEnd(201) }).ok, false);
+  assert.equal(validateToolArguments('run_shortcut', { command: ' '.repeat(200) }).ok, false);
+  assert.deepEqual(validateToolArguments('run_shortcut', { command: ' /read '.padEnd(200) }), {
+    ok: true, args: { command: '/read' },
+  });
 });
 
 test('stdio MCP sends no response or progress for a request the client cancelled', async () => {
@@ -1604,6 +1779,18 @@ test('MCP observes and starts on the focused window tab without a tab switch', a
   }
 });
 
+test('MCP distinguishes disconnected panels from open panels without a focused tab', async (t) => {
+  t.after(resetMcpHub);
+  const panel = { readyState: WebSocket.OPEN, send() { assert.fail('should not send to this panel'); } };
+  noteMcpPanel(panel, { tabId: 1, focused: false });
+  assert.match((await dispatchMcpTool('observe_current_tab', {})).error, /^현재 포커스된 Chrome 창/);
+
+  for (const readyState of [WebSocket.CLOSING, WebSocket.CLOSED]) {
+    panel.readyState = readyState;
+    assert.deepEqual(await dispatchMcpTool('observe_current_tab', {}), { ok: false, error: MCP_NO_PANEL_ERROR });
+  }
+});
+
 test('MCP does not target an inactive bound tab or guess when Chrome cannot identify the active tab', async () => {
   const getTabId = (tabs, boundTabId) => getFocusedMcpTabId({
     getCurrent: async () => ({ focused: true, tabs }),
@@ -1621,8 +1808,11 @@ test('MCP does not target an inactive bound tab or guess when Chrome cannot iden
 
 test('the bridge routes MCP calls to the active panel and keeps browser scope', async () => {
   resetMcpHub();
-  const hidden = { ws: { id: 'hidden' }, tabId: 2, focused: false };
-  const focusedPanel = { ws: { id: 'focused' }, tabId: 1, focused: true };
+  const hidden = { ws: { readyState: WebSocket.OPEN }, tabId: 2, focused: false };
+  const focusedPanel = { ws: { readyState: WebSocket.OPEN }, tabId: 1, focused: true };
+  const closing = { ws: { readyState: WebSocket.CLOSING }, tabId: 3, focused: true };
+  assert.equal(selectMcpPanel([closing, focusedPanel]), focusedPanel);
+  assert.equal(selectMcpPanel([closing]), null);
   assert.equal(selectMcpPanel([focusedPanel, hidden]), focusedPanel);
   assert.equal(selectMcpPanel([hidden]), null);
   assert.equal(selectMcpPanel([hidden, { ...focusedPanel, tabId: null }]), null);
@@ -2526,6 +2716,152 @@ function reportCancellationProgress(panel, id, step) {
 function confirmCancellation(panel, id) {
   panel.send(JSON.stringify({ type: 'mcp_result', id, ok: true, result: { outcome: 'stopped' } }));
 }
+
+test('stdio cancellation closes stalled read HTTP requests and allows immediate ID reuse', { timeout: 5000 }, async (t) => {
+  const reads = new Map(['observe_current_tab', 'get_run_history'].map((name) => [
+    name, { started: Promise.withResolvers(), closed: Promise.withResolvers() },
+  ]));
+  const proxy = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const message = JSON.parse(Buffer.concat(chunks));
+    const read = reads.get(message.params?.name);
+    if (read) {
+      res.once('close', read.closed.resolve);
+      read.started.resolve();
+    } else {
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: {} }));
+    }
+  });
+  await new Promise((resolve) => proxy.listen(0, '127.0.0.1', resolve));
+  const oldPort = process.env.AGY_BRIDGE_PORT;
+  const oldHost = process.env.AGY_BRIDGE_HOST;
+  process.env.AGY_BRIDGE_PORT = String(proxy.address().port);
+  process.env.AGY_BRIDGE_HOST = '127.0.0.1';
+  t.after(async () => {
+    if (oldPort === undefined) delete process.env.AGY_BRIDGE_PORT; else process.env.AGY_BRIDGE_PORT = oldPort;
+    if (oldHost === undefined) delete process.env.AGY_BRIDGE_HOST; else process.env.AGY_BRIDGE_HOST = oldHost;
+    proxy.closeAllConnections();
+    await new Promise((resolve) => proxy.close(resolve));
+  });
+  const writes = [];
+  await runMcpStdio({
+    token: 't',
+    input: (async function* () {
+      let id = 0;
+      for (const [name, read] of reads) {
+        id += 1;
+        yield `${JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name } })}\n`;
+        await read.started.promise;
+        yield `${JSON.stringify(cancellationNotice(id))}\n${JSON.stringify({ jsonrpc: '2.0', id, method: 'ping' })}\n`;
+        await read.closed.promise;
+      }
+    })(),
+    write: (message) => writes.push(message),
+  });
+  assert.deepEqual(writes.sort((a, b) => a.id - b.id), [1, 2].map((id) => ({ jsonrpc: '2.0', id, result: {} })));
+});
+
+test('cancel_run without an owner reports not_running and a failed send evicts the panel', async (t) => {
+  resetMcpHub();
+  t.after(resetMcpHub);
+  const notRunning = { ok: true, result: { status: 'not_running' } };
+  assert.deepEqual(await dispatchMcpTool('cancel_run', {}), notRunning);
+  for (const asynchronous of [false, true]) {
+    let terminated = false;
+    const broken = {
+      readyState: WebSocket.OPEN,
+      send(_text, callback) {
+        const error = new Error('socket send failed');
+        if (asynchronous) queueMicrotask(() => callback(error));
+        else throw error;
+      },
+      terminate() { terminated = true; },
+    };
+    noteMcpPanel(broken, { tabId: 1, focused: true });
+    assert.deepEqual(await dispatchMcpTool('run_goal', { goal: 'read' }), { ok: false, error: MCP_PANEL_CLOSED_ERROR });
+    assert.equal(terminated, true);
+    assert.deepEqual(await dispatchMcpTool('cancel_run', {}), notRunning);
+    assert.deepEqual(await dispatchMcpTool('run_goal', { goal: 'read again' }), { ok: false, error: MCP_NO_PANEL_ERROR });
+  }
+});
+
+test('MCP ends an SSE response if writing the result throws after headers are sent', { timeout: 5000 }, async (t) => {
+  const { bridge } = await openCancellationBridge(t);
+  let headersSentAtFailure = false;
+  bridge.server.prependOnceListener('request', (_req, res) => {
+    res.write = () => {
+      headersSentAtFailure = res.headersSent;
+      throw new Error('SSE write failed');
+    };
+  });
+  const response = await postMcp(bridge.port, {
+    jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'cancel_run' },
+  }, { token: bridge.token, accept: 'text/event-stream' });
+  assert.equal(headersSentAtFailure, true);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers['content-type'], 'text/event-stream');
+  assert.equal(response.text, '');
+});
+
+test('stop skips its acknowledgement if the socket closes while the session is closing', { timeout: 5000 }, async (t) => {
+  const { panel } = await openCancellationBridge(t);
+  const serverSocket = [...wss.clients][0];
+  const closing = Promise.withResolvers();
+  const finishClose = Promise.withResolvers();
+  let session;
+  setSessionFactory((msg) => {
+    session = {
+      runId: msg.runId,
+      async start() {},
+      async ask() { return { action: { action: 'done' }, attempt: 1 }; },
+      async close() { closing.resolve(); await finishClose.promise; },
+    };
+    return session;
+  });
+  t.after(() => {
+    finishClose.resolve();
+    resetSessionFactory();
+  });
+  const result = onceMessage(panel, 'action_result');
+  panel.send(JSON.stringify({
+    type: 'query_action', id: 'query', runId: 'closing', step: 1,
+    goal: 'read', url: 'https://example.com/', interactiveElements: [],
+  }));
+  assert.equal((await result).success, true);
+  const send = t.mock.method(serverSocket, 'send', () => { throw new Error('socket write failed'); });
+  session.onDiscardedUsage({ totalTokens: 1 }, 'closing', 1, 'query');
+  assert.equal(send.mock.callCount(), 1);
+
+  panel.send(JSON.stringify({ type: 'stop', id: 'stop' }));
+  await closing.promise;
+  const closed = new Promise((resolve) => serverSocket.once('close', resolve));
+  panel.terminate();
+  await closed;
+  finishClose.resolve();
+  await enqueueMessage(serverSocket, () => {});
+  session.onDiscardedUsage({ totalTokens: 1 }, 'closing', 1, 'query');
+  assert.equal(send.mock.callCount(), 1);
+});
+
+test('HTTP standard cancellation releases a pending read without waiting for its panel result', { timeout: 5000 }, async (t) => {
+  const { bridge, panel, stops } = await openCancellationBridge(t);
+  const init = await postMcp(bridge.port, { jsonrpc: '2.0', id: 0, method: 'initialize' }, { token: bridge.token });
+  const send = (message) => postMcp(bridge.port, message, { token: bridge.token, sessionId: init.headers['mcp-session-id'] });
+  const read = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'get_run_history' } };
+  const requested = onceMessage(panel, 'mcp_request');
+  const pending = send(read);
+  await requested;
+  assert.equal((await send(read)).json.error.code, -32600);
+  assert.equal((await send(cancellationNotice(1))).status, 202);
+  const cancelled = await pending;
+  assert.equal(cancelled.status, 202);
+  assert.equal(cancelled.text, '');
+  assert.deepEqual((await send({ jsonrpc: '2.0', id: 1, method: 'ping' })).json, {
+    jsonrpc: '2.0', id: 1, result: {},
+  });
+  assert.deepEqual(stops, []);
+});
 
 test('HTTP standard cancellation matches the session and typed request ID, then waits for panel confirmation', { timeout: 5000 }, async (t) => {
   const { bridge, panel, stops } = await openCancellationBridge(t);

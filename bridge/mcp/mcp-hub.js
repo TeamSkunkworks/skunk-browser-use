@@ -28,7 +28,7 @@ export function selectMcpPanel(entries) {
   if (typeof entries?.[Symbol.iterator] !== 'function') return null;
   let focused = null;
   for (const entry of entries) {
-    if (!entry?.ws || entry.focused !== true || !entry.tabId) continue;
+    if (entry?.ws?.readyState !== 1 || entry.focused !== true || !entry.tabId) continue;
     if (focused) return null;
     focused = entry;
   }
@@ -114,7 +114,9 @@ function removePending(id, req) {
 function send(ws, message) {
   if (!ws || ws.readyState !== 1) return false;
   try {
-    ws.send(JSON.stringify(message));
+    ws.send(JSON.stringify(message), (err) => {
+      if (err) isolateMcpPanel(ws);
+    });
     return true;
   } catch {
     return false;
@@ -142,30 +144,33 @@ export function dispatchMcpTool(name, args, { onProgress, signal } = {}) {
     });
   }
   const owner = control ? activeRun : null;
-  if (name === 'cancel_run' && args?.runId !== undefined
-    && (!owner || (owner.runId && owner.runId !== args.runId))) {
+  if (name === 'cancel_run' && (!owner || (args?.runId !== undefined && owner.runId && owner.runId !== args.runId))) {
     return Promise.resolve({ ok: true, result: { status: 'not_running' } });
   }
   const tabIndependentRead = name === 'list_shortcuts' || name === 'get_run_history'
     || (name === 'get_run_status' && !owner);
   const ws = owner?.panel ?? (tabIndependentRead ? selectMcpReadSocket() : selectMcpPanel(panels.values())?.ws);
   if (!ws) {
-    const error = !tabIndependentRead && panels.size ? MCP_NO_FOCUSED_PANEL_ERROR : MCP_NO_PANEL_ERROR;
+    const error = !tabIndependentRead && selectMcpReadSocket() ? MCP_NO_FOCUSED_PANEL_ERROR : MCP_NO_PANEL_ERROR;
     return Promise.resolve({ ok: false, error });
   }
   nextId += 1;
   const id = `mcp_${Date.now().toString(36)}_${nextId}`;
   const timeoutMs = timeouts[name] || MCP_READ_TIMEOUT_MS;
-  if (execution && signal?.aborted) return Promise.resolve({ ok: false, error: 'MCP 요청이 취소되었습니다.' });
+  if (signal?.aborted) return Promise.resolve({ ok: false, error: 'MCP 요청이 취소되었습니다.' });
   return new Promise((resolve) => {
     const req = { id, resolve, panel: ws, name, args, onProgress, runId: null, timedOut: false };
-    if (execution && signal) {
+    if (signal) {
       const cancel = () => {
         if (isStopPending(req)) return;
-        clearTimeout(req.timer);
-        req.cancelled = true;
-        req.onProgress = undefined;
-        requestRunStop(req);
+        if (execution) {
+          clearTimeout(req.timer);
+          req.cancelled = true;
+          req.onProgress = undefined;
+          requestRunStop(req);
+        } else {
+          removePending(id, req);
+        }
         resolve({ ok: false, error: 'MCP 요청이 취소되었습니다.' });
       };
       signal.addEventListener('abort', cancel, { once: true });
@@ -185,11 +190,7 @@ export function dispatchMcpTool(name, args, { onProgress, signal } = {}) {
     pending.set(id, req);
     if (execution) activeRun = req;
     if (!send(ws, { type: 'mcp_request', id, tool: name, args })) {
-      if (isStopPending(activeRun) && activeRun.panel === ws) {
-        isolateMcpPanel(ws);
-      } else {
-        forgetMcpPanel(ws);
-      }
+      isolateMcpPanel(ws);
     }
   });
 }
