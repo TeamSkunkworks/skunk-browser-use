@@ -8,6 +8,7 @@ import { WebSocket } from 'ws';
 import { CliSession, createAgentSession, getAgentStatus, invalidateAgentStatus, resolveAgentBackend } from '../bridge/backends/agent-backends.js';
 import { codexBackend } from '../bridge/backends/codex-backend.js';
 import { AgySession, REANCHOR_TURN_LIMIT } from '../bridge/backends/agy-session.js';
+import { extractAndValidateAction, parseAvailableModels, parseStreamLine } from '../bridge/backends/agy-client.js';
 import { flushDevLog, resetDevLog } from '../bridge/core/dev-log.js';
 import { findAgentCli, PAUSE_ABORT_REASON, runAgentProcess } from '../bridge/backends/agent-process.js';
 import { validateStructuredAnswer } from '../extension/shared/result-schema.js';
@@ -42,6 +43,41 @@ function reply(ws, message) {
     ws.send(JSON.stringify(message));
   });
 }
+
+test('action extraction only unwraps payloads without an action', () => {
+  const done = { action: 'done', message: 'ok', response: 'ok' };
+  const wrapped = { ...done, structured_output: { action: 'snapshot' } };
+  for (const input of [done, JSON.stringify(done), wrapped, JSON.stringify(wrapped), { structured_output: done }, JSON.stringify({ response: JSON.stringify(done) })]) {
+    const action = extractAndValidateAction(input);
+    assert.equal(action.action, 'done');
+    assert.equal(action.message, 'ok');
+    assert.equal(action.response, 'ok');
+  }
+});
+
+test('nullable form options and normalized history moves work without accepting invalid arguments', () => {
+  for (const input of [{ text: '' }, { checked: false }]) {
+    const action = extractAndValidateAction({ action: 'form_input', ref: 1, option: null, ...input });
+    for (const key of Object.keys(input)) assert.equal(action[key], input[key]);
+  }
+  for (const option of [null, false, [1]]) {
+    assert.throws(() => extractAndValidateAction({ action: 'form_input', ref: 1, option }), /form_input.*needs/);
+  }
+  for (const go of ['back', 'forward', 'reload']) {
+    assert.equal(extractAndValidateAction({ action: 'history', args: { go: ` ${go.toUpperCase()} \t` } }).go, go);
+  }
+  for (const go of [' ', 'sideways', true]) {
+    assert.throws(() => extractAndValidateAction({ action: 'history', go }), /history.*needs/);
+  }
+});
+
+test('ANSI colors and private-mode controls do not corrupt model IDs or stream JSON', () => {
+  assert.deepEqual(parseAvailableModels(
+    '\x1b[33mFetching models\x1b[0m\n\x1b[?25l\x1b[32mgemini-pro\x1b[0m description\nanother-model\x1b[?25h',
+  ), ['gemini-pro', 'another-model']);
+  const event = { event: 'result', result: { response: 'ok' } };
+  assert.deepEqual(parseStreamLine(`\x1b[?25l\x1b[32m${JSON.stringify(event)}\x1b[0m\x1b[?25h`), event);
+});
 
 test('the unset default keeps agy; explicit settings override the bridge default', () => {
   assert.equal(resolveAgentBackend(undefined, {}), 'agy');

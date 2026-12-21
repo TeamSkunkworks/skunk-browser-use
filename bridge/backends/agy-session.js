@@ -96,21 +96,19 @@ const USAGE_FIELDS = [
 ];
 const USAGE_KEYS = [...USAGE_FIELDS.map(([name]) => name), 'uncachedInputTokens', 'cacheWriteTokens', 'totalInputTokens', 'totalTokens'];
 
+const isTokenCount = (value) => Number.isSafeInteger(value) && value >= 0;
+
 export function normalizeUsage(raw) {
   if (!raw || typeof raw !== 'object') return null;
-  if (!Number.isFinite(raw.total_tokens) && !USAGE_FIELDS.some(([, source]) => Number.isFinite(raw[source]))) return null;
   const usage = {};
   for (const [key, source] of USAGE_FIELDS) {
-    if (Number.isFinite(raw[source])) usage[key] = raw[source];
+    if (isTokenCount(raw[source])) usage[key] = raw[source];
   }
-  if (Number.isSafeInteger(raw.total_tokens) && raw.total_tokens >= 0) {
-    usage.totalTokens = raw.total_tokens;
-  } else if (Number.isSafeInteger(raw.input_tokens) && raw.input_tokens >= 0 &&
-    Number.isSafeInteger(raw.output_tokens) && raw.output_tokens >= 0 &&
-    Number.isSafeInteger(raw.thinking_tokens) && raw.thinking_tokens >= 0) {
-    usage.totalTokens = raw.input_tokens + raw.output_tokens + raw.thinking_tokens;
-  }
-  return usage;
+  const total = isTokenCount(raw.total_tokens)
+    ? raw.total_tokens
+    : usage.inputTokens + usage.outputTokens + usage.thinkingTokens;
+  if (isTokenCount(total)) usage.totalTokens = total;
+  return Object.keys(usage).length ? usage : null;
 }
 
 export function addUsage(a, b) {
@@ -166,7 +164,7 @@ function usageSincePrevious(session, cumulative) {
       : cumulative[key];
   }
   session.cumulativeUsage = next;
-  return delta;
+  return Object.keys(delta).length ? delta : null;
 }
 
 function logReasoning(reasoning, usage, meta, runId, backend) {
@@ -465,23 +463,28 @@ export class AgentSession {
     if (!this.transportIdentity || this.dead) throw new AgySessionError(`${this.backend} session ended`);
     if (typeof params?.resultSchemaPreviousAnswer === 'string') {
       try {
-        return await this.exchange([{ kind: 'observation', text: buildObservation({ ...params, compactOutput: this.backend === 'grok' }) }], signal, null, meta);
+        return await this.exchange(
+          [{ kind: 'observation', text: buildObservation({ ...params, compactOutput: this.backend === 'grok' }) }],
+          signal,
+          () => { this.observedProc = this.transportIdentity; },
+          meta ?? { step: params.step, attempt: 1, requestId: params.requestId },
+        );
       } catch (err) {
         if (err?.code === 'AGY_SESSION_ABORTED') this.abortedTurnWritten = true;
         throw err;
       }
     }
     let screenFile = '';
+    const newFrame = params?.screenshot && params.screenshot !== this.lastScreenshot;
     if (params?.screenshot) {
       if (!this.screenToModel || !this.viewsImages) throw new AgySessionError('Screen capture requires a session that can view images', 'AGY_SCREEN_UNSUPPORTED');
-      const newFrame = params.screenshot !== this.lastScreenshot;
       if (newFrame) {
         if (this.screenFrames >= MODEL_SCREEN_MAX_FRAMES_PER_RUN) throw new AgySessionError('Screen capture limit reached for this run', 'AGY_SCREEN_LIMIT');
         if (!modelScreenFrameFits(params.screenshot.data)) throw new AgySessionError('Screen capture exceeds the model frame size limit', 'AGY_SCREEN_TOO_LARGE');
-        this.screenFrames += 1;
-        this.lastScreenshot = params.screenshot;
       }
-      screenFile = `screen-${this.screenFrames}.jpg`;
+      const { mimeType } = params.screenshot;
+      const extension = mimeType === 'image/png' ? 'png' : mimeType === 'image/webp' ? 'webp' : 'jpg';
+      screenFile = `screen-${this.screenFrames + (newFrame ? 1 : 0)}.${extension}`;
       if (newFrame && !this.inlineImages) {
         fs.writeFileSync(path.join(this.dir, screenFile), Buffer.from(params.screenshot.data, 'base64'));
       }
@@ -575,6 +578,10 @@ export class AgentSession {
     try {
       return await this.exchange(parts, signal, () => {
         this.introduced = true;
+        if (newFrame) {
+          this.screenFrames += 1;
+          this.lastScreenshot = params.screenshot;
+        }
         if (abandoned) return;
         this.abortedTurnWritten = false;
         if (!planOnly) {
@@ -711,7 +718,7 @@ export class AgentSession {
       err.startupMs = failedStartupAt === undefined ? timing.startupMs : Math.max(0, endedAt - failedStartupAt);
       err.modelMs = failedStartupAt !== undefined
         ? 0
-        : endedAt - (this.backend === 'agy' ? sentAt : Math.max(sentAt, this.initAt, timing.readyAt));
+        : endedAt - Math.max(sentAt, this.initAt, timing.readyAt);
       throw err;
     }
   }
@@ -729,7 +736,8 @@ export class AgentSession {
     if (signal?.aborted) throw spent(new AgySessionError('Operation aborted by user', 'AGY_SESSION_ABORTED'));
     if (budgetExhausted()) throw spent(Object.assign(new Error('토큰 예산에 도달했습니다.'), { budgetExhausted: true }));
     let lastError = null;
-    const phase = params?.planOnly === true ? 'plan' : params?.resultSchemaError ? 'correction' : 'action';
+    const correction = typeof params?.resultSchemaPreviousAnswer === 'string' || params?.resultSchemaError;
+    const phase = params?.planOnly === true ? 'plan' : correction ? 'correction' : 'action';
     this.observedProc = null;
     for (let attempt = 1; attempt <= 3; attempt++) {
       if (signal?.aborted) throw spent(new AgySessionError('Operation aborted by user', 'AGY_SESSION_ABORTED'));

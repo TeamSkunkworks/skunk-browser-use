@@ -107,6 +107,7 @@ test('devLog serializes usage for usage.late in both support and raw logs', asyn
     devLog('late usage recorded', '', {
       kind: 'usage.late',
       runId: 'run-late-1',
+      step: null,
       requestId: 'server_uuid_99',
       attempt: 2,
       data: { revives: 1, private: 'not for support logs' },
@@ -118,6 +119,7 @@ test('devLog serializes usage for usage.late in both support and raw logs', asyn
 
     const supportEntries = fs.readFileSync(supportPath, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
     assert.equal(supportEntries.at(-1)?.kind, 'usage.late');
+    assert.equal(supportEntries.at(-1)?.step, null);
     assert.equal(supportEntries.at(-1)?.requestId, 'server_uuid_99');
     assert.equal(supportEntries.at(-1)?.attempt, 2);
     assert.deepEqual(supportEntries.at(-1)?.data, { revives: 1 });
@@ -135,6 +137,7 @@ test('devLog serializes usage for usage.late in both support and raw logs', asyn
     }
     const rawEntries = rawText.split('\n').map((line) => JSON.parse(line));
     assert.equal(rawEntries.at(-1)?.kind, 'usage.late');
+    assert.equal(rawEntries.at(-1)?.step, null);
     assert.equal(rawEntries.at(-1)?.requestId, 'server_uuid_99');
     assert.equal(rawEntries.at(-1)?.attempt, 2);
     assert.equal(rawEntries.at(-1)?.data.revives, 1);

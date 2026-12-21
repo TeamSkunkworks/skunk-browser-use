@@ -1313,6 +1313,11 @@ function formatTitleFromContext(context) {
   }
 }
 
+function logOrdinal(value) {
+  const number = typeof value === 'string' && value.trim() ? Number(value) : value;
+  return Number.isInteger(number) ? number : null;
+}
+
 export function devLog(titleOrContext, body = '', extraContext, env = process.env) {
   if (!isDevMode(env)) return;
 
@@ -1352,8 +1357,8 @@ export function devLog(titleOrContext, body = '', extraContext, env = process.en
   const base = {
     ts: new Date().toISOString(),
     runId: supportId(context.runId),
-    step: Number.isInteger(Number(context.step)) ? Number(context.step) : null,
-    attempt: Number.isInteger(Number(context.attempt)) ? Number(context.attempt) : null,
+    step: logOrdinal(context.step),
+    attempt: logOrdinal(context.attempt),
     kind,
   };
   const requestId = supportId(context.requestId);

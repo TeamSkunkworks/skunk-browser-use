@@ -8,6 +8,27 @@ function readTurn(session, usage) {
   return AgySession.prototype.readTurnUsage.call(session, { result: { usage } });
 }
 
+test('agy ignores invalid token counts and derives only safe totals from complete details', () => {
+  for (const value of [-5, 1.5, Number.MAX_SAFE_INTEGER + 1, '2', null, true]) {
+    const invalid = { total_tokens: value, input_tokens: value, output_tokens: value, thinking_tokens: value, cache_read_tokens: value };
+    assert.equal(normalizeUsage(invalid), null);
+    assert.deepEqual(normalizeUsage({ ...invalid, input_tokens: 0 }), { inputTokens: 0 });
+  }
+  assert.deepEqual(normalizeUsage({ total_tokens: -5, input_tokens: 2, output_tokens: 3, thinking_tokens: 1 }), {
+    inputTokens: 2, outputTokens: 3, thinkingTokens: 1, totalTokens: 6,
+  });
+  assert.deepEqual(normalizeUsage({ input_tokens: Number.MAX_SAFE_INTEGER, output_tokens: 1, thinking_tokens: 0 }), {
+    inputTokens: Number.MAX_SAFE_INTEGER, outputTokens: 1, thinkingTokens: 0,
+  });
+});
+
+test('an all-gap usage snapshot is unreported but establishes the next baseline', () => {
+  const session = { cumulativeUsage: null };
+  assert.deepEqual(readTurn(session, { input_tokens: 2 }), { inputTokens: 2 });
+  assert.equal(readTurn(session, { output_tokens: 5 }), null);
+  assert.deepEqual(readTurn(session, { output_tokens: 7 }), { outputTokens: 2 });
+});
+
 test('total_tokens only keeps the reported total and does not invent detail zeros', () => {
   const usage = normalizeUsage({ total_tokens: 40 });
   assert.equal(usage.totalTokens, 40);

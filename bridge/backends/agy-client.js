@@ -637,7 +637,7 @@ export function resolveModelAndEffort(models, requested, effort) {
 }
 
 function parseAvailableModelLine(line) {
-  const trimmed = line.trim();
+  const trimmed = stripAnsi(line).trim();
   if (!trimmed || trimmed.startsWith('Fetching')) return null;
   const [modelId] = trimmed.split(/\s+/);
   return modelId && modelId.length > 2 && modelId.includes('-') ? modelId : null;
@@ -1149,15 +1149,13 @@ function mcpUrlPattern(allowedHosts, includeHosts) {
   return `${scheme}(?:${hosts.join('|')})(?::[0-9]+)?(?:[/?#]|$)`;
 }
 
-function restrictMcpProperties(properties, allowedHosts, includeHosts) {
+function restrictMcpProperties(properties, allowedHosts) {
   const allowed = { ...properties };
   for (const name of ['code', 'path', 'files', 'source', 'all', 'tool', 'args', 'landscape', 'printBackground', 'filename', 'maxBytes', 'go']) {
     delete allowed[name];
   }
   allowed.action = { ...allowed.action, enum: allowed.action.enum.filter((type) => !mcpGoalActionTypeError(type, allowedHosts)) };
-  if (allowed.action.enum.includes('navigate') || allowed.action.enum.includes('new_tab')) {
-    allowed.url = { ...allowed.url, pattern: mcpUrlPattern(allowedHosts, includeHosts) };
-  }
+  allowed.url = { ...allowed.url, description: 'URL substring for wait; absolute HTTP(S) URL at an allowed host for navigate or new_tab' };
   allowed.format = { type: 'string', enum: ['tsv', 'json'], description: 'Output format for extract_table' };
   if (!mcpGoalActionTypeError('history', allowedHosts)) allowed.go = { type: 'string', enum: ['reload'] };
   return allowed;
@@ -1165,7 +1163,7 @@ function restrictMcpProperties(properties, allowedHosts, includeHosts) {
 
 export function actionSchemaFor(scope, mcpAllowedHosts, { includeHosts = true } = {}) {
   const properties = {
-    ...(mcpAllowedHosts ? restrictMcpProperties(actionPropertiesFor(scope), mcpAllowedHosts, includeHosts) : actionPropertiesFor(scope)),
+    ...(mcpAllowedHosts ? restrictMcpProperties(actionPropertiesFor(scope), mcpAllowedHosts) : actionPropertiesFor(scope)),
     goalSummary: { type: 'string' },
     expectedHosts: { type: 'array', items: { type: 'string' } },
     estimatedSteps: { type: 'integer' },
@@ -1176,15 +1174,20 @@ export function actionSchemaFor(scope, mcpAllowedHosts, { includeHosts = true } 
       maxItems: MAX_BATCH_ACTIONS,
       items: {
         type: 'object',
-        properties: mcpAllowedHosts ? restrictMcpProperties(batchItemPropertiesFor(scope), mcpAllowedHosts, includeHosts) : batchItemPropertiesFor(scope),
+        properties: mcpAllowedHosts ? restrictMcpProperties(batchItemPropertiesFor(scope), mcpAllowedHosts) : batchItemPropertiesFor(scope),
         required: ['action'],
       },
     };
   }
+  const destinations = mcpAllowedHosts ? properties.action.enum.filter((action) => action === 'navigate' || action === 'new_tab') : [];
   return {
     type: 'object',
     properties,
     required: ['action', 'reason'],
+    ...(destinations.length ? {
+      if: { properties: { action: { enum: destinations } } },
+      then: { properties: { url: { pattern: mcpUrlPattern(mcpAllowedHosts, includeHosts) } }, required: ['url'] },
+    } : {}),
   };
 }
 
@@ -1231,9 +1234,6 @@ function strictPropertySchema(name, schema) {
       ...(schema.items ? { items: strictValueSchema(schema.items) } : {}),
     };
   }
-  if (typeof schema.pattern === 'string') {
-    return { anyOf: [{ type: 'string', pattern: schema.pattern }, { type: 'null' }] };
-  }
   return {
     ...schema,
     type: [schema.type, 'null'],
@@ -1242,7 +1242,8 @@ function strictPropertySchema(name, schema) {
 }
 
 export function strictActionSchemaFor(scope, mcpAllowedHosts) {
-  const schema = actionSchemaFor(scope, mcpAllowedHosts);
+  const { type, properties, required } = actionSchemaFor(scope, mcpAllowedHosts);
+  const schema = { type, properties, required };
   delete schema.properties.goalSummary;
   delete schema.properties.expectedHosts;
   delete schema.properties.estimatedSteps;
@@ -1416,24 +1417,21 @@ function normalizePlan(parsed) {
 }
 
 function extractValidated(rawOutput, normalize) {
-  if (rawOutput && typeof rawOutput === 'object') {
-    if (!Array.isArray(rawOutput) && rawOutput.structured_output && typeof rawOutput.structured_output === 'object') {
-      return normalize(rawOutput.structured_output);
-    }
-    return normalize(rawOutput);
-  }
-
-  let responseText = typeof rawOutput === 'string' ? rawOutput : String(rawOutput || '');
-
+  const isObject = rawOutput && typeof rawOutput === 'object';
+  let responseText = isObject ? '' : String(rawOutput || '');
   let decoded;
-  try {
-    decoded = JSON.parse(responseText);
-  } catch {
+  if (isObject) {
+    decoded = rawOutput;
+  } else {
+    try {
+      decoded = JSON.parse(responseText);
+    } catch {
+    }
   }
-  if (decoded?.structured_output && typeof decoded.structured_output === 'object') {
+  if (!decoded?.action && decoded?.structured_output && typeof decoded.structured_output === 'object') {
     return normalize(decoded.structured_output);
   }
-  if (typeof decoded?.response === 'string') {
+  if (!decoded?.action && typeof decoded?.response === 'string') {
     responseText = decoded.response;
     try {
       decoded = JSON.parse(responseText);
@@ -1500,8 +1498,6 @@ function requireLocalFields(action, actionName) {
   }
 }
 
-const HISTORY_MOVES = new Set(['back', 'forward', 'reload']);
-
 const isPresent = (value) => !actionFieldIsEmpty(value);
 const hasAny = (action, fields) => fields.some((field) => isPresent(action[field]));
 const hasTarget = (action) => isPresent(action.ref) || (isPresent(action.x) && isPresent(action.y));
@@ -1515,7 +1511,7 @@ const REQUIRED_ARG_RULES = {
   hover: { ok: (a) => isPresent(a.ref), need: 'a "ref"' },
   drag: { ok: (a) => hasTarget(a) && hasDestination(a), need: 'a source ("ref" or "x" and "y") and a destination ("toRef" or "toX" and "toY")' },
   type: { ok: (a) => isPresent(a.ref) && typeof a.text === 'string', need: 'a "ref" and a "text" string (use "" to clear)' },
-  form_input: { ok: (a) => isPresent(a.ref) && (a.option === undefined || typeof a.option === 'string' || (Array.isArray(a.option) && a.option.every((item) => typeof item === 'string'))) && (typeof a.text === 'string' || typeof a.option === 'string' || Array.isArray(a.option) || typeof a.checked === 'boolean'), need: 'a "ref" and one of "text", "option" (string or string array) or "checked"' },
+  form_input: { ok: (a) => isPresent(a.ref) && (a.option == null || typeof a.option === 'string' || (Array.isArray(a.option) && a.option.every((item) => typeof item === 'string'))) && (typeof a.text === 'string' || typeof a.option === 'string' || Array.isArray(a.option) || typeof a.checked === 'boolean'), need: 'a "ref" and one of "text", "option" (string or string array) or "checked"' },
   upload: { ok: (a) => isPresent(a.ref) && (hasAny(a, ['path', 'text']) || (Array.isArray(a.files) && a.files.length > 0)), need: 'a "ref" and a "path" or "files"' },
   navigate: { ok: (a) => isPresent(a.url), need: 'a "url"' },
   new_tab: { ok: (a) => isPresent(a.url), need: 'a "url"' },
@@ -1525,7 +1521,7 @@ const REQUIRED_ARG_RULES = {
   wait: { ok: (a) => hasAny(a, ['ref', 'text', 'url', 'timeoutMs']), need: 'a "ref", "text", "url" or "timeoutMs"' },
   call_tool: { ok: (a) => hasAny(a, ['tool', 'text']), need: 'a "tool"' },
   press_key: { ok: (a) => isPresent(a.key), need: 'a "key"' },
-  history: { ok: (a) => HISTORY_MOVES.has(String(a.go || '').toLowerCase()), need: 'a "go" of "back", "forward" or "reload"' },
+  history: { ok: (a) => isPresent(a.go), need: 'a "go" of "back", "forward" or "reload"' },
   dialog: { ok: (a) => typeof a.accept === 'boolean', need: 'a boolean "accept"' },
   get_read_result: { ok: (a) => typeof a.id === 'string' && a.id.trim() !== '', need: 'an "id" string' },
   save_download: { ok: (a) => isPresent(a.source) && isPresent(a.format), need: 'a "source" ("extract_table" or "read") and a "format" ("csv", "tsv", "json", or "md")' },
@@ -1550,6 +1546,7 @@ const TYPED_ARG_RULES = {
     direction: oneOfArg(['down', 'up', 'left', 'right']),
   },
   wait: { state: oneOfArg(['visible', 'hidden']) },
+  history: { go: oneOfArg(['back', 'forward', 'reload']) },
   extract_table: {
     format: {
       ok: (value) => typeof value === 'string' && ['tsv', 'json', 'csv', 'md'].includes(value.trim().toLowerCase()),
@@ -1748,7 +1745,7 @@ function normalizeBatchItem(item, index, fallbackReason, scope) {
 }
 
 export function stripAnsi(text) {
-  return String(text || '').replace(/\x1b\[[0-9;]*[A-Za-z]/g, '');
+  return String(text || '').replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '');
 }
 
 export function parseStreamLine(line) {
@@ -1978,6 +1975,7 @@ export function buildSessionPreamble({ goal, threadContext, sessionNote, scope, 
 }
 
 export function buildRetryPrompt(previousError, { planOnly = false, compactOutput = false, correctionOnly = false } = {}) {
+  const correctionTarget = 'Return only the corrected "action":"done" object with "goalAchieved":true and the corrected "message".';
   if (compactOutput) {
     let fix;
     switch (classifySupportError(previousError)) {
@@ -1994,13 +1992,15 @@ export function buildRetryPrompt(previousError, { planOnly = false, compactOutpu
         fix = `Fix this validation error: ${fenceUntrusted(previousError)}`;
     }
     const target = planOnly ? 'Return the corrected plan with "action":"plan" and a non-empty "goalSummary".'
-      : correctionOnly ? 'Return only the corrected "action":"done" object with "goalAchieved":true and the corrected "message".'
+      : correctionOnly ? correctionTarget
         : 'Return the corrected action for the same observation.';
     return `${fix}\n${target}\n`;
   }
   let corrected;
   if (planOnly) {
     corrected = `Return one corrected plan: ${PLAN_RESPONSE_SHAPE}`;
+  } else if (correctionOnly) {
+    corrected = `${correctionTarget} ${ACTION_JSON_RULE}`;
   } else {
     corrected = `Reply with one corrected action for the observation above. ${ACTION_JSON_RULE}`;
     switch (classifySupportError(previousError)) {

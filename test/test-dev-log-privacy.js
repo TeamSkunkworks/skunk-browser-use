@@ -43,6 +43,59 @@ function fileText(file) {
   return fs.existsSync(file) && fs.statSync(file).isFile() ? fs.readFileSync(file, 'utf8') : '';
 }
 
+test('support logs preserve unknown ordinals and only infer omitted ones', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-ordinals-'));
+  const file = path.join(dir, 'support.jsonl');
+  t.after(() => {
+    resetDevLog();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_LOG: file };
+  const values = [null, '', ' ', false, true, [], 0, '2', undefined];
+  for (const value of values) {
+    devLog('log step 3 attempt 3', '', { step: value, attempt: value, toConsole: false }, env);
+  }
+  await flushDevLog();
+  const events = lines(file);
+  for (const key of ['step', 'attempt']) {
+    assert.deepEqual(events.map((event) => event[key]), [null, null, null, null, null, null, 0, 2, 3]);
+  }
+});
+
+test('a written format correction retries with a correction-only prompt and logs both attempts as corrections', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-correction-'));
+  const file = path.join(dir, 'support.jsonl');
+  t.mock.method(console, 'log', () => {});
+  const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_LOG: file, AGY_BRIDGE_DEV_RAW: '' };
+  const previous = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
+  Object.assign(process.env, env);
+  t.after(() => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    resetDevLog();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  const session = new AgySession({ agyPath: 'agy' });
+  session.proc = {};
+  const prompts = [];
+  session.sendTurn = async (parts, _signal, onWritten) => {
+    prompts.push(parts.map((part) => part.text).join('\n'));
+    onWritten();
+    return { event: 'result', result: { response: prompts.length === 1 ? 'not JSON' : '{"action":"done","message":"ok"}' } };
+  };
+  const result = await session.ask({ requestId: 'correction-test', resultSchemaPreviousAnswer: 'previous answer' });
+  assert.equal(result.attempt, 2);
+  assert.equal(result.action.message, 'ok');
+  assert.match(prompts[0], /previous answer/);
+  assert.match(prompts[1], /with "goalAchieved":true and the corrected "message"/);
+  assert.doesNotMatch(prompts[1], /previous answer/);
+  await flushDevLog();
+  assert.deepEqual(lines(file).filter((event) => event.kind === 'query.attempt').map((event) => event.data.phase), ['correction', 'correction']);
+});
+
 function rawSibling(support) {
   return support.toLowerCase().endsWith('.jsonl')
     ? `${support.slice(0, -'.jsonl'.length)}.raw.jsonl`

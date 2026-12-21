@@ -616,7 +616,7 @@ function attachDiscardedUsageHandler(ws, session) {
       runId: targetRunId,
       step: targetStep,
       requestId: origin?.requestId,
-      attempt: origin?.attempt,
+      attempt: origin?.attempt ?? null,
       data: { revives: origin?.revives },
       usage: lateUsage,
       usageUnit: 'per-turn',
