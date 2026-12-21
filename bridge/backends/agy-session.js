@@ -724,15 +724,15 @@ export class AgentSession {
     for (let attempt = 1; attempt <= 3; attempt++) {
       if (signal?.aborted) throw spent(new AgySessionError('Operation aborted by user', 'AGY_SESSION_ABORTED'));
       const meta = { step: params?.step, attempt, requestId: params?.requestId };
-      const logAttempt = (usage, success, err) => {
+      const logAttempt = ({ model, effort }, usage, success, err) => {
         if (!meta.requestId) return;
         devLog('query attempt', '', {
           ...meta,
           kind: 'query.attempt',
           runId: this.runId,
           backend: this.backend,
-          model: this.modelSettings.model || null,
-          effort: this.modelSettings.effort,
+          model: model || null,
+          effort,
           data: { revives, success, phase, ...(success ? {} : { errorType: supportErrorType(err) }) },
           usage: usage ?? null,
           usageUnit: 'per-turn',
@@ -754,10 +754,10 @@ export class AgentSession {
         } else {
           turn = await this.turn({ ...params, previousError: lastError.message }, signal, turnMeta);
         }
-        logAttempt(turn.usage, true);
+        const settings = this.modelSettings;
+        logAttempt(settings, turn.usage, true);
         const totalUsage = addUsage(usage, turn.usage ?? (usage ? { incomplete: true } : null));
         const timings = { sessionMs: sessionMs() + startupMs + turn.startupMs, modelMs: modelMs + turn.modelMs };
-        const settings = this.modelSettings;
         devLog(`${this.backend} action (step ${meta.step ?? '?'}, attempt ${attempt})`, JSON.stringify(turn.action), {
           ...meta,
           kind: 'action',
@@ -780,7 +780,7 @@ export class AgentSession {
           timings,
         };
       } catch (err) {
-        logAttempt(err.usage, false, err);
+        logAttempt(this.modelSettings, err.usage, false, err);
         usage = addUsage(usage, err.usage);
         const tokens = err.usage?.totalTokens;
         if (Number.isSafeInteger(tokens) && tokens >= 0) reportedTokens += tokens;

@@ -1772,6 +1772,7 @@ test('rejected and query.attempt events keep model metadata without logging a qu
       assert.equal(event.backend, 'codex');
       assert.equal(event.model, 'gpt-5.4');
       assert.equal(event.effort, 'high');
+      assert.match(event.versions.bridge, /^[0-9a-f]{12}$/);
     }
 
     assert.equal(events.some((event) => event.kind === 'error' && event.requestId === 'req-ask'), false);
