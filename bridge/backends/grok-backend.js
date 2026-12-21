@@ -29,7 +29,7 @@ toolConfig:
 tools: ['${DENIED_PROFILE_TOOL}']
 disallowedTools: ['${DENIED_PROFILE_TOOL}']
 ---
-Respond with text for the browser bridge. The bridge executes browser actions.
+Reply with exactly one JSON object with a top-level "action" string, without Markdown or surrounding text. When asked for a plan, use "action":"plan". The bridge executes browser actions.
 `;
 const ISOLATION_ENV = {
   GROK_SANDBOX: 'strict',
