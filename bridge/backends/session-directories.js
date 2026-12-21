@@ -1,0 +1,69 @@
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import { isProcessAlive } from './process-tree.js';
+
+const pendingTempDirs = new Set();
+export const activeSessionDirs = new Set();
+
+export function cleanupDir(dirPath) {
+  if (!dirPath) return false;
+  try {
+    fs.rmSync(dirPath, { recursive: true, force: true });
+    pendingTempDirs.delete(dirPath);
+    return true;
+  } catch {
+    pendingTempDirs.add(dirPath);
+    return false;
+  }
+}
+
+export function cleanupStaleDirs() {
+  for (const dirPath of Array.from(pendingTempDirs)) {
+    if (!activeSessionDirs.has(dirPath)) {
+      cleanupDir(dirPath);
+    }
+  }
+  try {
+    const tmpRoot = os.tmpdir();
+    const entries = fs.readdirSync(tmpRoot);
+    for (const entry of entries) {
+      if (entry.startsWith('agy-browser-') || entry.startsWith('browser-bridge-grok-')) {
+        const fullPath = path.join(tmpRoot, entry);
+        if (activeSessionDirs.has(fullPath)) continue;
+        const pidFile = path.join(fullPath, '.owner-pid');
+        if (fs.existsSync(pidFile)) {
+          try {
+            const pid = parseInt(fs.readFileSync(pidFile, 'utf8').trim(), 10);
+            if (isProcessAlive(pid)) {
+              continue;
+            }
+          } catch (err) {
+            console.warn(`Failed to read or parse PID from ${pidFile}:`, err);
+          }
+        }
+        cleanupDir(fullPath);
+      }
+    }
+  } catch (err) {
+    console.warn('Failed to cleanup stale dirs:', err);
+  }
+}
+
+export function retryPendingCleanup() {
+  for (const dirPath of Array.from(pendingTempDirs)) {
+    if (!activeSessionDirs.has(dirPath)) {
+      cleanupDir(dirPath);
+    }
+  }
+}
+
+process.once('exit', () => {
+  for (const dirPath of Array.from(pendingTempDirs)) {
+    try {
+      fs.rmSync(dirPath, { recursive: true, force: true });
+    } catch (err) {
+      console.warn(`Failed to cleanup temp dir on exit ${dirPath}:`, err);
+    }
+  }
+});

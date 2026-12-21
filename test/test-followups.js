@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { extractAndValidateAction } from '../bridge/backends/agy-client.js';
+import { extractAndValidateAction } from '../bridge/backends/action-parser.js';
+import { ACTION_SCHEMA } from '../bridge/backends/action-schema.js';
+import { buildSessionPreamble } from '../bridge/backends/session-prompts.js';
 import { AgentLoop } from '../extension/agent/loop/agent-loop.js';
 
 async function runDoneAndFindEntry(actionJson) {
@@ -42,24 +43,24 @@ test('done without followups emits a step log entry without chips', async () => 
 });
 
 test('followups schema description requires user-voice requests', () => {
-  const source = readFileSync(new URL('../bridge/backends/agy-client.js', import.meta.url), 'utf8');
-  const schemaLine = source.split('\n').find((line) => line.includes("followups: { type: 'array'"));
-  assert.ok(schemaLine, 'followups schema missing');
-  assert.match(schemaLine, /in the voice of the user as a direct first-person request the user would send to you/);
-  assert.match(schemaLine, /Never write one as the assistant asking the user/);
-  assert.match(schemaLine, /~할까요\?/);
-  assert.match(schemaLine, /Would you like me to \.\.\.\?/);
-  assert.match(schemaLine, /지워줘/);
-  assert.match(schemaLine, /확인해줘/);
-  assert.match(schemaLine, /Delete the artifacts from the other runs too/);
-  assert.match(schemaLine, /puts it verbatim into the prompt input/);
+  const followups = ACTION_SCHEMA.properties.followups;
+  assert.equal(followups?.type, 'array', 'followups must be an array');
+  const { description } = followups;
+  assert.match(description, /in the voice of the user as a direct first-person request the user would send to you/);
+  assert.match(description, /Never write one as the assistant asking the user/);
+  assert.match(description, /~할까요\?/);
+  assert.match(description, /Would you like me to \.\.\.\?/);
+  assert.match(description, /지워줘/);
+  assert.match(description, /확인해줘/);
+  assert.match(description, /Delete the artifacts from the other runs too/);
+  assert.match(description, /puts it verbatim into the prompt input/);
 });
 
 test('done followups rules require user-voice requests in both rule sets', () => {
-  const source = readFileSync(new URL('../bridge/backends/agy-client.js', import.meta.url), 'utf8');
-  const ruleLines = source.split('\n').filter((line) => line.includes('Write each followup in the voice of the user'));
-  assert.equal(ruleLines.length, 2);
-  for (const line of ruleLines) {
+  for (const scope of ['browser', 'read-only']) {
+    const prompt = buildSessionPreamble({ goal: '요약해줘', scope });
+    const line = prompt.split('\n').find((rule) => rule.includes('Write each followup in the voice of the user'));
+    assert.ok(line, `followups rule missing for ${scope}`);
     assert.match(line, /done\.followups in the user's language/);
     assert.match(line, /direct first-person request the user would send to you/);
     assert.match(line, /Never write them as the assistant asking the user/);

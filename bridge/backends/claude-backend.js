@@ -1,5 +1,5 @@
 import { createAgentProcessScope, runAgentProcess } from './agent-process.js';
-import { actionSchemaFor, strictPlanSchema } from './agy-client.js';
+import { actionSchemaFor, strictPlanSchema } from './action-schema.js';
 import { createReasoningBuffer } from './cli-output-limits.js';
 import { isCliAuthFailure, isCliSessionId } from './cli-session-validation.js';
 

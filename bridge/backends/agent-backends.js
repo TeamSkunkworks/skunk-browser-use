@@ -1,6 +1,7 @@
 import os from 'node:os';
 import { closeAgyStatusChecks, getAgyStatus, invalidateAgyStatusCache, STATUS_CACHE_TTL_MS, STATUS_STALE_MAX_MS } from './agy-client.js';
-import { AgentSession, AgySession } from './agy-session.js';
+import { AgentSession } from './agent-session.js';
+import { AgySession } from './agy-session.js';
 import { AgentSessionError } from './agent-session-error.js';
 import { createAgentProcessScope, findAgentCli, PAUSE_ABORT_REASON } from './agent-process.js';
 import { cleanupError } from './cli-process-group.js';
