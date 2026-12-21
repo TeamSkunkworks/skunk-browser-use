@@ -717,6 +717,7 @@ const historyView = createHistoryView({
   },
   onSaveShortcut: ({ prompt, replayPath, resultSchema }) => openShortcutForm({ prompt, replayPath, resultSchema, trigger: btnOpenHistory }),
   onReuseGoal: (goal) => {
+    composerShortcut = null;
     clearComposerRetry();
     promptInput.value = goal;
     resizePromptInput();
