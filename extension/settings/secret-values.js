@@ -61,7 +61,8 @@ export function createSecretVault(input) {
   const ordinary = forms.filter((form) => !containsSecretValueReference(form));
   const collisions = forms.filter(containsSecretValueReference);
   const values = ordinary.length ? new RegExp(ordinary.map(escape).join('|'), 'g') : null;
-  const protectedParts = new RegExp(`(${[...collisions.map(escape), '\\{\\{secret:[^{}]+\\}\\}'].join('|')})`, 'g');
+  const registeredReferences = Array.from(byName.keys(), (name) => escape(`{{secret:${name}}}`));
+  const protectedParts = new RegExp(`(${[...collisions.map(escape), ...registeredReferences].join('|')})`, 'g');
   const maskedReference = (reference) => references.has(reference) ? '…' : reference;
   function maskText(text, replacement) {
     if (!forms.length) return text;
