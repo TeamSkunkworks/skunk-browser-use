@@ -666,21 +666,70 @@ test('Claude captures the session at init, accepts at the first model output, an
   await streamSession.close();
 });
 
-test('Codex discards the resumed action if the paused thread has no usable usage snapshot', async () => {
+test('Codex validates resumed actions independently of usage after a pause', async (t) => {
+  const reported = { input_tokens: 100, output_tokens: 20 };
+  const action = '{"action":"snapshot"}';
+  const wrongThread = codexTurn(action);
+  wrongThread.events[0].thread_id = SESSION_ID;
+  const cases = [
+    ['reported', codexTurn(action, reported), 120],
+    ['partial', codexTurn(action, { input_tokens: 100 }), null],
+    ['unreported', codexTurn(action), null],
+    ['wrong thread', wrongThread, /expected thread ID/],
+    ['invalid action', codexTurn('{"action":"unknown"}'), /Failed to get valid action/],
+  ];
+  for (const [name, reply, expected] of cases) {
+    await t.test(name, { timeout: 5000 }, async (t) => {
+      const started = Promise.withResolvers();
+      const cli = fakeCli([
+        { events: [{ type: 'thread.started', thread_id: THREAD_ID }], onStarted: started.resolve },
+        reply, reply, reply,
+      ]);
+      const session = new CliSession({ backend: 'codex', scope: 'local-read', goal: 'Inspect the page' }, codexBackend, cli);
+      t.after(() => session.close());
+      await session.start();
+      const page = { url: 'https://example.test/', history: [], step: 1 };
+      const controller = new AbortController();
+      const paused = assert.rejects(session.ask(page, controller.signal), { code: 'PAUSED' });
+      await started.promise;
+      controller.abort(PAUSE_ABORT_REASON);
+      await paused;
+      const resumed = session.ask({ ...page, step: 2, remainingTokenBudget: 200 });
+      if (expected instanceof RegExp) {
+        await assert.rejects(resumed, expected);
+      } else {
+        const result = await resumed;
+        assert.equal(result.action.action, 'snapshot');
+        assert.equal(result.usage?.totalTokens ?? null, expected);
+      }
+      assert.equal(valueAfter(cli.calls[1].args, 'resume'), THREAD_ID);
+    });
+  }
+});
+
+test('Codex does not charge cumulative usage spanning a cancelled turn to a resumed action', { timeout: 5000 }, async (t) => {
   const started = Promise.withResolvers();
   const cli = fakeCli([
-    { events: [{ type: 'thread.started', thread_id: THREAD_ID }], onStarted: started.resolve },
-    codexTurn('{"action":"click","ref":2}', { input_tokens: 100 }),
+    codexTurn('First', { input_tokens: 50, output_tokens: 10 }),
+    { events: codexTurn('Cancelled').events.slice(0, 2), onStarted: started.resolve },
+    codexTurn('Resumed'),
+    codexTurn('New baseline', { input_tokens: 150, output_tokens: 30 }),
+    codexTurn('Metered again', { input_tokens: 170, output_tokens: 35 }),
   ]);
   const transport = codexBackend.createTransport({ cli, cwd });
+  t.after(() => transport.close());
+  assert.equal((await transport.request('First')).usage.totalTokens, 60);
   const controller = new AbortController();
-  const paused = assert.rejects(transport.request('First', { signal: controller.signal }), (err) => err === PAUSE_ABORT_REASON);
+  const paused = assert.rejects(transport.request('Pause', { signal: controller.signal }), PAUSE_ABORT_REASON);
   await started.promise;
   controller.abort(PAUSE_ABORT_REASON);
   await paused;
-  await assert.rejects(transport.request('Resume'), /did not report usable token usage/);
-  assert.equal(valueAfter(cli.calls[1].args, 'resume'), THREAD_ID);
-  await transport.close();
+  for (const text of ['Resumed', 'New baseline']) {
+    const result = await transport.request(text);
+    assert.equal(result.text, text);
+    assert.equal(result.usage, undefined);
+  }
+  assert.equal((await transport.request('Metered again')).usage.totalTokens, 25);
 });
 
 test('closing Codex and Claude waits for the cancelled process to close', { timeout: 5000 }, async () => {
