@@ -4083,10 +4083,7 @@ async function runBatchShortcut(item, rows, options = {}) {
                 if (batchState.cancelled) return false;
                 if (batchThread) {
                   batchRows[i].status = 'running';
-                  if (!await saveBatch(true, 'stopped')) {
-                    refusedReason = 'stopped';
-                    return false;
-                  }
+                  if (!await saveBatch(true, 'stopped')) return false;
                 }
                 return !batchState.cancelled;
               },
@@ -4109,7 +4106,7 @@ async function runBatchShortcut(item, rows, options = {}) {
             if (!started) {
               return {
                 ok: false,
-                outcome: refusedReason === 'stopped' || reply?.outcome === 'stopped' ? 'stopped' : 'error',
+                outcome: batchState.cancelled || refusedReason === 'stopped' || reply?.outcome === 'stopped' ? 'stopped' : 'error',
                 status: refusedReason && refusedReason !== 'stopped' ? 'error' : 'not_started',
                 text: reply?.text || formatBatchRefusalReason(refusedReason, agentCliName(effectiveAgentBackend())),
                 threadId: null,

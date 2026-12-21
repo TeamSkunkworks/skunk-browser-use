@@ -494,7 +494,7 @@ test('batch rows respect history failures, cancellation, and when the selected t
 
   for (const { scenario, expectedTabs, outcome, hint, closeTab } of [
     { scenario: 'history disabled', expectedTabs: [42, 7], outcome: 'done' },
-    { scenario: 'storage failure', expectedTabs: [42], outcome: 'stopped', hint: 'history storage unavailable' },
+    { scenario: 'storage failure', expectedTabs: [42], outcome: 'error', hint: 'history storage unavailable' },
     { scenario: 'user cancellation', expectedTabs: [42], outcome: 'stopped' },
     { scenario: 'selected tab closes during history save', expectedTabs: [42, 7], outcome: 'done', closeTab: 'saving' },
     { scenario: 'selected tab closes during execution', expectedTabs: [42], outcome: 'stopped', closeTab: 'running' },
@@ -526,11 +526,13 @@ test('batch rows respect history failures, cancellation, and when the selected t
         const hints = [];
         const notifications = [];
         let historyBeforeDisable;
+        const runQueuedSubmit = mock.fn();
         const panel = vm.createContext({
           activeBatch: null,
           activeSubmit: null,
           submitQueue: [],
-          runQueuedSubmit: noop,
+          queueHeld: false,
+          runQueuedSubmit,
           runActive: false,
           currentAgentLoop: null,
           chatHistory: {},
@@ -560,6 +562,7 @@ test('batch rows respect history failures, cancellation, and when the selected t
             options.onTargetTabResolved(tabId);
             startedTabs.push(tabId);
             options.onAccepted();
+            if (rowIndex === 1) panel.submitQueue.push('queued prompt');
             panel.runActive = true;
             if (rowIndex === 1 && closeTab === 'running') onTabRemoved(tabId);
             const reply = executionStopped
@@ -597,8 +600,16 @@ test('batch rows respect history failures, cancellation, and when the selected t
         assert.equal(executionStopped, closeTab === 'running');
         assert.deepEqual(notifications.map((info) => info.outcome), [outcome]);
         assert.deepEqual(hints, hint ? [hint] : []);
+        assert.equal(panel.queueHeld, outcome !== 'done');
+        assert.equal(runQueuedSubmit.mock.callCount(), outcome === 'done' ? 1 : 0);
+        if (outcome !== 'done') assert.deepEqual(panel.submitQueue, ['queued prompt']);
         if (scenario === 'history disabled') {
           assert.deepEqual(await chrome.storage.local.get(null), { ...historyBeforeDisable, historyEnabled: false });
+        } else {
+          const [notification] = notifications;
+          const parent = await store.get(notification.threadId);
+          assert.equal(parent.batch.outcome, outcome);
+          assert.equal(parent.batch.rows[1].outcome, outcome);
         }
       } finally {
         globalThis.chrome = previousChrome;
