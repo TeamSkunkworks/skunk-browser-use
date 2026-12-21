@@ -261,21 +261,23 @@ test('AgentLoop delivers live notes in order before accepting an in-flight done 
     },
   };
 
-  assert.equal(loop.steer('before start'), false);
+  assert.equal(loop.steer('before start'), 'unavailable');
   const run = loop.start({ goal: 'Test goal', targetTabId: 1, bridgeClient });
   await entered.promise;
-  assert.equal(loop.steer('  '), false);
-  assert.equal(loop.steer('x'.repeat(501)), false);
-  assert.equal(loop.steer('  first note '), true);
-  assert.equal(loop.steer('second note'), true);
+  assert.equal(loop.steer('  '), 'unavailable');
+  assert.equal(loop.steer('x'.repeat(501)), 'limitExceeded');
+  assert.equal(loop.steer('  first note '), 'accepted');
+  assert.equal(loop.steer('x'.repeat(490)), 'limitExceeded');
+  const secondNote = 'x'.repeat(489);
+  assert.equal(loop.steer(secondNote), 'accepted');
   response.resolve(done('Old answer'));
 
   const result = await run;
   assert.equal(result.message, 'Guidance applied');
-  assert.deepEqual(queries.map(({ userNote }) => userNote || ''), ['', 'first note\nsecond note']);
-  assert.deepEqual(logs.filter(({ action }) => action === 'user_note').map(({ reason }) => reason), ['first note', 'second note']);
+  assert.deepEqual(queries.map(({ userNote }) => userNote || ''), ['', `first note\n${secondNote}`]);
+  assert.deepEqual(logs.filter(({ action }) => action === 'user_note').map(({ reason }) => reason), ['first note', secondNote]);
   assert.deepEqual(pauseStates.filter((state) => state !== 'none'), []);
-  assert.equal(loop.steer('after completion'), false);
+  assert.equal(loop.steer('after completion'), 'unavailable');
 });
 
 test('AgentLoop does not consume a live note while pausing, paused, or scheduled', async (t) => {
@@ -302,9 +304,9 @@ test('AgentLoop does not consume a live note while pausing, paused, or scheduled
   });
   await entered.promise;
   assert.equal(loop.pause(), true);
-  assert.equal(loop.steer('while pausing'), false);
+  assert.equal(loop.steer('while pausing'), 'unavailable');
   await paused.promise;
-  assert.equal(loop.steer('while paused'), false);
+  assert.equal(loop.steer('while paused'), 'unavailable');
   assert.equal(loop.resume('resume note'), true);
   assert.equal((await run).success, true);
   assert.equal(queries[1].userNote, 'resume note');
@@ -314,7 +316,7 @@ test('AgentLoop does not consume a live note while pausing, paused, or scheduled
     goal: 'Scheduled goal', targetTabId: 1, isScheduled: true,
     bridgeClient: {
       async queryAction(params) {
-        assert.equal(scheduled.steer('not for a scheduled run'), false);
+        assert.equal(scheduled.steer('not for a scheduled run'), 'unavailable');
         assert.ok(!params.userNote);
         return { success: true, action: { action: 'done', message: 'Finished' }, usage: { totalTokens: 1 } };
       },

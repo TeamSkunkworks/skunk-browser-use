@@ -372,7 +372,7 @@ function controlledSubmit() {
     isPaused = false;
     steer(note) {
       notes.push(note);
-      return true;
+      return 'accepted';
     }
     async start(options) {
       queries.push(options);

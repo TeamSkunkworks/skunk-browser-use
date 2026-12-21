@@ -1534,11 +1534,11 @@ run('지표 표의 토큰 상세는 갱신되어도 펼친 상태와 최신 값�
     });
   }));
 
-run('추천 칩 연타는 중복 메시지와 거절 카드 없이 한 번만 실행한다', () => {
+run('추천 칩: 탭을 확인하는 동안 누른 요청은 대기열에 넣는다', () => {
   const received = [];
   return openSidepanel({ bridge: recordAnswer(received, '추천 요청 답변') }, async (page) => {
     await waitForReady(page);
-    const goal = await page.evaluate(async () => {
+    const { goals, queued } = await page.evaluate(async () => {
       const getTab = chrome.tabs.get;
       let releaseTab;
       let tabRequested;
@@ -1553,30 +1553,29 @@ run('추천 칩 연타는 중복 메시지와 거절 카드 없이 한 번만 �
       try {
         chips[0].click();
         await requested;
-        chips[0].click();
         chips[1].click();
+        return {
+          goals: [chips[0], chips[1]].map((chip) => chip.getAttribute('data-prompt')),
+          queued: document.querySelector('#submitQueueList li p')?.textContent,
+        };
       } finally {
         chrome.tabs.get = getTab;
         releaseTab();
       }
-      return chips[0].getAttribute('data-prompt');
     });
-    await waitForText(page, '.turn-answer', '추천 요청 답변');
-    assert.deepStrictEqual(await page.locator('.user-msg').allTextContents(), [goal]);
+    assert.equal(queued, goals[1]);
+    await page.waitForFunction(() => document.querySelectorAll('.turn-answer').length === 2);
+    assert.deepStrictEqual(received.map(({ goal }) => goal), goals);
     assert.strictEqual(await page.locator('.turn-error').count(), 0);
-    assert.strictEqual(received.length, 1);
-    await page.click('#btnNewChat');
-    await page.locator('.suggestion').first().click();
-    await waitForText(page, '.turn-answer', '추천 요청 답변');
-    assert.deepStrictEqual(await page.locator('.user-msg').allTextContents(), [goal]);
-    assert.strictEqual(received.length, 2);
   });
 });
 
 run('대기열: 실행 중 추천 칩과 입력을 모아 수정·삭제한 뒤 순서대로 실행한다', () => {
   const received = [];
   const first = Promise.withResolvers();
-  return openSidepanel({ bridge: bridgeHandler((ws, msg) => {
+  const secret = 'sk-queued-test-secret';
+  const storage = { secretValues: [{ name: 'apiKey', value: secret, domains: [] }] };
+  return openSidepanel({ storage, bridge: bridgeHandler((ws, msg) => {
     received.push(msg);
     const finish = () => ws.send(JSON.stringify({
       type: 'action_result', id: msg.id, success: true,
@@ -1595,22 +1594,29 @@ run('대기열: 실행 중 추천 칩과 입력을 모아 수정·삭제한 뒤 
       chip.click();
       return chip.getAttribute('data-prompt');
     });
-    await submitGoal(page, '수정 전 요청');
+    await submitGoal(page, `수정 전 요청 ${secret}`);
     await page.fill('#promptInput', '삭제할 요청');
     await page.click('#btnSend');
     assert.strictEqual(await rows.count(), 3);
     await rows.nth(2).getByRole('button', { name: '3번 요청: 삭제' }).click();
+    assert.equal(await rows.nth(1).locator('p').textContent(), '수정 전 요청 {{secret:apiKey}}');
     await rows.nth(1).getByRole('button', { name: '2번 요청: 수정' }).click();
     const editor = rows.nth(1).getByRole('textbox');
+    const original = await editor.inputValue();
+    assert.equal(original, `수정 전 요청 ${secret}`);
     await editor.fill('  ');
     assert.equal(await rows.nth(1).getByRole('button', { name: '2번 요청: 저장' }).isDisabled(), true);
-    await editor.fill('수정한 요청');
+    await editor.fill(original.replace('수정 전', '수정한'));
     await rows.nth(1).getByRole('button', { name: '2번 요청: 저장' }).click();
+    assert.equal(await rows.nth(1).locator('p').textContent(), '수정한 요청 {{secret:apiKey}}');
+    await rows.nth(1).getByRole('button', { name: '2번 요청: 수정' }).click();
+    assert.equal(await editor.inputValue(), `수정한 요청 ${secret}`);
+    await rows.nth(1).getByRole('button', { name: '2번 요청: 수정 취소' }).click();
     assert.strictEqual(await page.locator('.turn-error').count(), 0);
     assert.strictEqual(received.length, 1);
     finish();
     await page.waitForFunction(() => document.querySelectorAll('.turn-answer').length === 3);
-    assert.deepStrictEqual(received.slice(1).map(({ goal }) => goal), [nextGoal, '수정한 요청']);
+    assert.deepStrictEqual(received.slice(1).map(({ goal }) => goal), [nextGoal, '수정한 요청 {{secret:apiKey}}']);
     assert.equal(await rows.count(), 0);
   });
 });
@@ -1633,6 +1639,11 @@ run('대기열: 바로 안내를 보내면 현재 턴에만 표시한다', () =>
     const finish = await first.promise;
     await page.fill('#promptInput', '직접 추가');
     await page.click('#btnSteer');
+    const overLimit = 'x'.repeat(495);
+    await page.fill('#promptInput', overLimit);
+    await page.click('#btnSteer');
+    await waitForText(page, '#attachmentHint', '아직 반영하지 않은 안내와 합치면 500자를 넘어요.');
+    assert.equal(await page.inputValue('#promptInput'), overLimit);
     await submitGoal(page, '대기열에서 추가');
     await page.getByRole('button', { name: '1번 요청: 현재 작업에 안내 추가' }).click();
     finish();
@@ -1671,7 +1682,6 @@ for (const trigger of ['enter', 'send']) {
           await requested;
           submit();
           submit();
-          document.querySelectorAll('.suggestion')[1].click();
         } finally {
           chrome.tabs.get = getTab;
           releaseTab();

@@ -426,28 +426,27 @@ export class AgentLoop {
   }
 
   steer(note) {
-    if (!this.isRunning || this.isStopped || this.isScheduled || this.isPaused || this.pauseRequested) return false;
+    if (!this.isRunning || this.isStopped || this.isScheduled || this.isPaused || this.pauseRequested) return 'unavailable';
     return this.#appendUserNote(note, true);
   }
 
   #appendUserNote(note, requireWholeNote) {
     const text = this.secretVault.redact(String(note ?? '')).replace(/\r\n/g, '\n').trim();
-    if (!text) return false;
-    const nextNote = normalizeUserNote(text);
+    if (!text) return 'unavailable';
     const combined = this.pendingUserNote ? `${this.pendingUserNote}\n${text}` : text;
     const bounded = normalizeUserNote(combined);
-    if (requireWholeNote && bounded !== combined) return false;
+    if (requireWholeNote && bounded !== combined) return 'limitExceeded';
     this.pendingUserNote = bounded;
     this.replayRecordingInvalid = true;
     this.onStepLog({
       step: this.currentStep,
       url: '',
       action: 'user_note',
-      reason: nextNote,
+      reason: normalizeUserNote(text),
       badge: 'ok',
       status: '안내 추가',
     });
-    return true;
+    return 'accepted';
   }
 
   stop(reason = '', outcome = 'stopped') {

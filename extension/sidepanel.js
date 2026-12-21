@@ -39,7 +39,7 @@ import { USER_IMAGE_MAX_COUNT } from './settings/user-images.js';
 import { prepareUserImage } from './settings/user-image-input.js';
 import { modelScreenAllowed } from './agent/media/screen-capture.js';
 import { createMcpRunController } from './mcp/mcp-panel.js';
-import { USER_INSTRUCTIONS_LIMIT, instructionsForRun } from './settings/user-instructions.js';
+import { USER_INSTRUCTIONS_LIMIT, USER_NOTE_LIMIT, instructionsForRun } from './settings/user-instructions.js';
 import { EXPORTED_SETTING_KEYS, buildSettingsExport } from './settings/settings-transfer.js';
 import { createSettingsTransferUi } from './settings/settings-transfer-ui.js';
 import { createSidepanelMcp, getFocusedMcpTabId } from './mcp/sidepanel-mcp.js';
@@ -2216,7 +2216,7 @@ function renderSubmitQueue() {
     row.append(text);
     if (entry.starting) return row;
     addAction('queue.edit', () => {
-      queueEdit = { entry, text: secretVault.redact(entry.draft.prompt) };
+      queueEdit = { entry, text: entry.draft.prompt };
       renderSubmitQueue();
       submitQueueList.querySelector('textarea')?.focus();
     });
@@ -2308,8 +2308,11 @@ function steerCurrentExecution(note) {
     setAttachmentHint(t('queue.textOnly'));
     return false;
   }
-  if (!currentAgentLoop.steer(text)) {
-    setAttachmentHint(t('queue.steerUnavailable'));
+  const result = currentAgentLoop.steer(text);
+  if (result !== 'accepted') {
+    setAttachmentHint(result === 'limitExceeded'
+      ? t('queue.steerLimitExceeded', { limit: USER_NOTE_LIMIT })
+      : t('queue.steerUnavailable'));
     return false;
   }
   if (fromComposer) clearQueuedComposerDraft();
@@ -5047,7 +5050,7 @@ function setupPromptListeners() {
   document.querySelectorAll('.suggestion').forEach((chip) => {
     chip.onclick = () => {
       const prompt = chip.getAttribute('data-prompt')?.trim();
-      if (prompt && (runActive || activeBatch)) enqueueSubmit({ prompt, images: [] });
+      if (prompt && submitBusy()) enqueueSubmit({ prompt, images: [] });
       else if (prompt) handleUserSubmit(prompt);
     };
   });
