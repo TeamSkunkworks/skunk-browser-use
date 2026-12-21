@@ -204,6 +204,40 @@ test('shutdownBridge waits for all sessions and exits non-zero when session clos
   assert.match(child.stderr, /session cleanup failed/);
 });
 
+test('shutdownBridge drains delayed support log writes before exiting', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'support-log-shutdown-'));
+  const file = path.join(dir, 'dev.jsonl');
+  try {
+    const child = await runNodeScript(`
+      import fs from 'node:fs';
+      import { shutdownBridge, startBridge } from './bridge/server.js';
+      import { devLog } from './bridge/core/dev-log.js';
+
+      const file = ${JSON.stringify(file)};
+      const append = fs.promises.appendFile;
+      const started = Promise.withResolvers();
+      const release = Promise.withResolvers();
+      fs.promises.appendFile = async (...args) => {
+        started.resolve();
+        await release.promise;
+        return append(...args);
+      };
+      const { server } = await startBridge(0);
+      const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_LOG: file };
+      for (const step of [1, 2]) devLog({ kind: 'action', step, toConsole: false }, '', undefined, env);
+      await started.promise;
+      server.once('close', () => setImmediate(release.resolve));
+      void shutdownBridge();
+    `, { timeout: 5000 });
+    assert.ifError(child.error);
+    assert.equal(child.status, 0, child.stderr);
+    const steps = fs.readFileSync(file, 'utf8').trim().split('\n').map((line) => JSON.parse(line).step);
+    assert.deepEqual(steps, [1, 2]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('shutdownBridge closes idle HTTP keep-alive connections before the deadline', async () => {
   const child = await runNodeScript(`
     import { once } from 'node:events';

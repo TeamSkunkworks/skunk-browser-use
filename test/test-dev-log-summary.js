@@ -194,6 +194,7 @@ test('preserves explicit cumulative usage in support logs and only differences i
     write(step, 'action', { data: { action: 'click' }, usageUnit: 'cumulative', usage: { totalTokens } });
   }
 
+  await flushDevLog();
   const lines = fs.readFileSync(file, 'utf8').trim().split('\n');
   const entries = lines.map((line) => JSON.parse(line));
   assert.deepEqual(entries.map((entry) => entry.usageUnit), [undefined, undefined, 'cumulative', undefined, 'cumulative']);
@@ -277,6 +278,52 @@ test('dev log moves the file to one previous generation once it passes its byte 
     assert.ok(fs.statSync(`${logPath}.1`).size <= 700);
     assert.match(fs.readFileSync(logPath, 'utf8'), /"step":6/);
   } finally {
+    resetDevLog();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('support log drains in order after slow rotation and reports dropped lines', { timeout: 5000 }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'support-log-queue-'));
+  const file = path.join(dir, 'nested', 'dev.jsonl');
+  const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_LOG: file };
+  const log = (step, maxBytes, body) => devLog(
+    { kind: 'stdin.preamble', step, toConsole: false }, body, undefined,
+    { ...env, AGY_BRIDGE_DEV_LOG_MAX_BYTES: maxBytes },
+  );
+  const unreadBody = { toString() { throw new Error('support logging must not read preamble bodies'); } };
+  const rotationStarted = Promise.withResolvers();
+  const releaseRotation = Promise.withResolvers();
+  const rename = fs.promises.rename;
+  const warnings = t.mock.method(console, 'warn', () => {});
+  t.mock.method(fs.promises, 'rename', async (...args) => {
+    rotationStarted.resolve();
+    await releaseRotation.promise;
+    return rename(...args);
+  });
+  resetDevLog();
+  try {
+    log(0, '100000', unreadBody);
+    await flushDevLog();
+    log(1, '1', unreadBody);
+    await rotationStarted.promise;
+    for (let step = 2; step <= 130; step += 1) log(step, '100000', unreadBody);
+    let flushed = false;
+    const flush = flushDevLog().then(() => { flushed = true; });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(flushed, false);
+    releaseRotation.resolve();
+    await flush;
+
+    const entries = (name) => fs.readFileSync(name, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+    assert.deepEqual(entries(`${file}.1`).map(({ step }) => step), [0]);
+    const current = entries(file);
+    assert.deepEqual(current.map(({ step }) => step), Array.from({ length: 128 }, (_, index) => index + 1));
+    assert.ok(current.every((entry) => !('hash' in entry) && !('text' in entry)));
+    assert.match(warnings.mock.calls.map(({ arguments: args }) => args[0]).join('\n'), /Dropped 2 support log lines/);
+  } finally {
+    releaseRotation.resolve();
+    await flushDevLog();
     resetDevLog();
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -386,6 +433,7 @@ test('run usage sums reported attempts by backend and model without filling miss
   write('action', 'query.start', { phase: 'action' });
   attempt('action', 1, 0, 20, false);
   attempt('action', 2, 0, null, false);
+  await flushDevLog();
   fs.renameSync(file, `${file}.1`);
   attempt('action', 2, 0, null, false);
   attempt('action', 1, 1, 30, false, 'codex', 'gpt-5.4', 15);
