@@ -34,29 +34,95 @@ function createMemoryStorage(initial = {}) {
   };
 }
 
-test('sidepanel exposes shortcut edit and cancel controls wired to existing shortcut id', () => {
-  const html = fs.readFileSync(new URL('../extension/sidepanel.html', import.meta.url), 'utf8');
-  const js = fs.readFileSync(new URL('../extension/sidepanel.js', import.meta.url), 'utf8');
+import { createSettingsController } from '../extension/settings/settings-controller.js';
+import { createSidepanelState } from '../extension/ui/sidepanel-state.js';
 
+function createStubElement(extra = {}) {
+  return {
+    value: '',
+    textContent: '',
+    checked: false,
+    disabled: false,
+    className: '',
+    dataset: {},
+    classList: {
+      add() {},
+      remove() {},
+      toggle() {},
+      contains: () => true,
+    },
+    setAttribute() {},
+    focus() {},
+    scrollIntoView() {},
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    ...extra,
+  };
+}
+
+test('settings controller exposes shortcut edit and cancel controls preserving id and schedule state', (t) => {
+  const prevDocument = globalThis.document;
+  globalThis.document = { querySelectorAll: () => [], querySelector: () => null };
+  t.after(() => { globalThis.document = prevDocument; });
+
+  const html = fs.readFileSync(new URL('../extension/sidepanel.html', import.meta.url), 'utf8');
   assert.match(html, /id="schedFormTitle"/);
   assert.match(html, /id="btnCancelShortcut"/);
   assert.match(html, /id="btnCreateShortcut"/);
 
-  assert.match(js, /class="btn btn-secondary btn-sm btn-edit"/);
-  assert.match(js, /startEditShortcut\(item, approvalEpoch\)/);
-  assert.match(js, /\.\.\.\(targetShortcutId \? \{ id: targetShortcutId \} : \{\}\)/);
-  assert.match(js, /btnCancelShortcut\.onclick = resetShortcutForm/);
-  assert.match(js, /if \(editingShortcutId === item\.id\) resetShortcutForm\(\)/);
-  assert.match(js, /editingScheduleState = item\.schedule/);
-  assert.match(js, /const targetShortcutId = editingShortcutId;/);
-  assert.match(js, /const preserveSchedule = sType === 'none' && Boolean\(targetShortcutId && targetScheduleState\)/);
-  assert.match(js, /preserveSchedule \? targetScheduleState\.closeTabsOnSuccess/);
-  assert.match(js, /preserveSchedule \? targetScheduleState\.notifyOnChangeOnly/);
-  assert.match(js, /preserveSchedule \? targetScheduleState\.saveOnComplete/);
-  assert.match(js, /toggle\.disabled = savingShortcut \|\| row\.dataset\.shortcutId === editingShortcutId/);
-  assert.match(js, /if \(savingShortcut \|\| editingShortcutId === item\.id\) return;/);
-  assert.match(js, /if \(savingShortcut\) return;/);
-  assert.match(js, /async function openShortcutForm\([\s\S]*?if \(savingShortcut\) return;/);
+  const state = createSidepanelState();
+  const dom = new Proxy({}, {
+    get(target, prop) {
+      if (!(prop in target)) target[prop] = createStubElement();
+      return target[prop];
+    },
+  });
+  const settingsController = createSettingsController({
+    state,
+    dom,
+    services: {
+      scheduler: { getShortcuts: async () => [], getScheduledRunRecords: async () => [] },
+    },
+    api: {
+      describeSchedule: () => '',
+      renderGrokAvailability() {},
+      renderAgentModels() {},
+      renderAgentSettingAvailability() {},
+      renderModelScreenAvailability() {},
+      syncSaveFileFirstUseHint() {},
+    },
+  });
+
+  const item = {
+    id: 'shortcut-1',
+    command: '/daily-check',
+    title: '일일 점검',
+    prompt: '상태 확인',
+    schedule: {
+      type: 'daily',
+      time: '09:00',
+      enabled: true,
+      closeTabsOnSuccess: true,
+      notifyOnChangeOnly: true,
+      saveOnComplete: true,
+    },
+  };
+
+  settingsController.startEditShortcut(item, 7);
+  assert.equal(state.editingShortcutId, 'shortcut-1');
+  assert.deepEqual(state.editingScheduleState.schedule, item.schedule);
+  assert.equal(dom.schedCmd.value, '/daily-check');
+  assert.equal(dom.schedTitle.value, '일일 점검');
+  assert.equal(dom.schedPrompt.value, '상태 확인');
+
+  settingsController.resetShortcutForm();
+  assert.equal(state.editingShortcutId, null);
+  assert.equal(state.editingScheduleState, null);
+  assert.equal(dom.schedCmd.value, '');
+
+  state.savingShortcut = true;
+  settingsController.startEditShortcut(item, 8);
+  assert.equal(state.editingShortcutId, null);
 });
 
 test('editing an existing shortcut preserves id, createdAt, and scheduled run record links', async () => {

@@ -1,498 +1,289 @@
-import { decideResumeDraft } from './ui/resume-draft.js';
-import { STEP_STATUS_KEYS } from './history/step-presentation.js';
-import { replayDownloadAction } from './history/replay-download.js';
-import { effectiveTheme, normalizeThemePreference } from './ui/ui-theme.js';
-import { bindCodeCopyButtons, copyWithFeedback } from './ui/copy-feedback.js';
-import { serializeAnswerTables } from './shared/answer-tables.js';
 import { BridgeClient } from './connection/bridge-client.js';
-import { chooseBridgeTokenFile, readBridgeTokenFile } from './connection/bridge-token-file.js';
+import { createConnectionController } from './connection/sidepanel-connection.js';
 import { CdpController } from './agent/cdp/cdp-controller.js';
-import { DuplicateShortcutError, SchedulerManager, isSupportedScheduleType, positiveTokenBudget } from './schedule/scheduler.js';
-import { AgentLoop, describeRunResult } from './agent/loop/agent-loop.js';
-import { parseResultSchemaInput } from './shared/result-schema.js';
-import { isLimitOutcome } from './shared/limit-outcomes.js';
-import { MASKED_REPLAY_VALUE, replayInputSlots } from './agent/replay.js';
-import { describeTokenSuffix, formatDuration, tokenUsageStatus } from './agent/run-metrics.js';
-import { buildMetricsHeader, fillMetricsRows } from './history/metrics-table.js';
-import { GOAL_CHAR_LIMIT, HISTORY_INDEX_KEY, HISTORY_SETTING_KEYS, MASKED_INPUT, RunHistoryStore, buildTurnRecord, createHistoryEnabledTracker, normalizeHistorySettings } from './history/run-history.js';
-import { bindHistoryLimitInput } from './history/history-limit-settings.js';
+import { SchedulerManager } from './schedule/scheduler.js';
+import { HISTORY_INDEX_KEY, HISTORY_SETTING_KEYS, RunHistoryStore, createHistoryEnabledTracker, normalizeHistorySettings } from './history/run-history.js';
 import { createHistoryView } from './history/history-view.js';
-import { renderHistorySummary } from './history/history-summary.js';
-import { findOpenDrawer, focusFirstAvailable, syncBackgroundInert, syncConfirmationPendingBanner, trapTabFocus } from './ui/drawer-focus.js';
-import { isNearChatBottom, shouldAutoScrollChat, shouldReleaseChatFocusHold, shouldShowChatJumpButton } from './ui/chat-scroll.js';
+import { isNearChatBottom } from './ui/chat-scroll.js';
 import { createLateRunUsageRouter } from './ui/late-run-usage.js';
-import { encodeGifInWorker } from './agent/media/gif-worker-client.js';
-import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, rasterizeGifFrames } from './agent/media/gif-frames.js';
-import { assignGifObjectUrl, revokeGifObjectUrl, revokeGifUrlsUnder } from './ui/gif-object-url.js';
-import { createSubmitGate, evaluateSubmitPrerequisites } from './ui/submit-gate.js';
+import { revokeGifUrlsUnder } from './ui/gif-object-url.js';
+import { createSubmitGate } from './ui/submit-gate.js';
 import { slashQuery } from './ui/slash-query.js';
-import { parseShortcutTemplate, resolveShortcutPrompt, resolveShortcutReplayPath, shortcutReplayInputs } from './schedule/shortcut-template.js';
-import { createBatchTabTracker, formatBatchRefusalReason, prepareBatchRuns, resolveRowOutcome, runBatchSequentially, summarizeBatchOutcome } from './schedule/shortcut-batch.js';
 import { headerTabId } from './ui/header-tab.js';
-import { containsSecretReference, createScheduledRunner, createScheduledRunPortTracker, notifyInteractiveRunFinished, notifyScheduledRunFinished } from './schedule/scheduled-runner.js';
+import { createScheduledRunPortTracker, createScheduledRunner } from './schedule/scheduled-runner.js';
 import { watchTextExpression } from './schedule/scheduled-watch.js';
-import { clockToMinutes, isValidBridgePort, schedRunsGoal } from './schedule/schedule-form-utils.js';
 import { icon } from './ui/ui-icons.js';
-import { createStatusVerifier } from './connection/status-verifier.js';
-import { renderMarkdown } from './ui/markdown.js';
-import { EFFORT_LEVELS, baseModelIds, nearestEffort, resolveSelectedModel, supportedEfforts } from './shared/model-options.js';
-import { DEFAULT_EXEC_SCOPE, imageAttachmentsAllowed, isWiderScope, normalizeExecScope } from './shared/exec-scope.js';
-import { applyTranslations, normalizeLocalePreference, numberLocale, onLocaleChange, resolveLocale, setLocale, t } from './shared/i18n.js';
-import { USER_IMAGE_MAX_COUNT } from './settings/user-images.js';
-import { prepareUserImage } from './settings/user-image-input.js';
-import { modelScreenAllowed } from './agent/media/screen-capture.js';
+import { normalizeExecScope } from './shared/exec-scope.js';
+import { applyTranslations, normalizeLocalePreference, onLocaleChange, setLocale, t } from './shared/i18n.js';
 import { createMcpRunController } from './mcp/mcp-panel.js';
-import { USER_INSTRUCTIONS_LIMIT, USER_NOTE_LIMIT, instructionsForRun } from './settings/user-instructions.js';
-import { EXPORTED_SETTING_KEYS, buildSettingsExport } from './settings/settings-transfer.js';
 import { createSettingsTransferUi } from './settings/settings-transfer-ui.js';
 import { createSidepanelMcp, getFocusedMcpTabId } from './mcp/sidepanel-mcp.js';
 import { createSecretVault } from './settings/secret-values.js';
 import { createSiteNoteSettings } from './settings/site-note-settings.js';
 import { createRiskyHostSettings } from './settings/risky-host-settings.js';
 import { createSecretSettings, loadSecretEntries } from './settings/secret-settings.js';
-import { parseAllowedHosts, resolveConfirmRiskyActions } from './agent/risky-actions.js';
-import { codexModelGuidance, renderDiagnosticRows, runConnectionDiagnostics } from './connection/connection-diagnostics.js';
-import { RISKY_HOST_RULES_KEY, normalizeRiskyHostRules, riskyHostBlocksRunStart } from './settings/risky-host-rules.js';
-import { AGENT_MODEL_SETTING_KEYS, agentCliName, agentCliPathEnv, agentSettingKey, normalizeAgentBackend } from './shared/agent-backend.js';
-let previewPlanBeforeRun = false;
-let activeBatch = null;
-const historyEnabledTracker = createHistoryEnabledTracker();
+import { resolveConfirmRiskyActions } from './agent/risky-actions.js';
+import { RISKY_HOST_RULES_KEY } from './settings/risky-host-rules.js';
+import { AGENT_MODEL_SETTING_KEYS, agentCliName, normalizeAgentBackend } from './shared/agent-backend.js';
+import { subscribeStorageChanges } from './shared/storage-hub.js';
+import { createSidepanelState, newConversationId } from './ui/sidepanel-state.js';
+import { createTabPickerController } from './ui/tab-picker.js';
+import { createTurnRenderer } from './ui/turn-renderer.js';
+import { createSlashBatchController } from './ui/slash-batch-controller.js';
+import { createRunController } from './ui/run-controller.js';
+import { createSettingsController } from './settings/settings-controller.js';
 
-const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+const state = createSidepanelState();
 
-const globalStatusDot = document.getElementById('globalStatusDot');
-const btnNewChat = document.getElementById('btnNewChat');
-const btnOpenHistory = document.getElementById('btnOpenHistory');
-const btnOpenSettings = document.getElementById('btnOpenSettings');
+const dom = {
+  globalStatusDot: document.getElementById('globalStatusDot'),
+  btnNewChat: document.getElementById('btnNewChat'),
+  btnOpenHistory: document.getElementById('btnOpenHistory'),
+  btnOpenSettings: document.getElementById('btnOpenSettings'),
+  chatViewport: document.getElementById('chatViewport'),
+  btnJumpToBottom: document.getElementById('btnJumpToBottom'),
+  welcomeHero: document.getElementById('welcomeHero'),
+  messageStream: document.getElementById('messageStream'),
+  connectionBanner: document.getElementById('connectionBanner'),
+  connectionBannerIcon: document.getElementById('connectionBannerIcon'),
+  connectionBannerTitle: document.getElementById('connectionBannerTitle'),
+  connectionBannerText: document.getElementById('connectionBannerText'),
+  connectionBannerMeta: document.getElementById('connectionBannerMeta'),
+  btnBannerRetry: document.getElementById('btnBannerRetry'),
+  btnBannerSettings: document.getElementById('btnBannerSettings'),
+  slashPopup: document.getElementById('slashPopup'),
+  slashPopupList: document.getElementById('slashPopupList'),
+  slashPopupLabel: document.getElementById('slashPopupLabel'),
+  slashPopupHints: document.getElementById('slashPopupHints'),
+  slashPopupStatus: document.getElementById('slashPopupStatus'),
+  promptCombobox: document.getElementById('promptCombobox'),
+  promptInput: document.getElementById('promptInput'),
+  attachmentStrip: document.getElementById('attachmentStrip'),
+  attachmentHint: document.getElementById('attachmentHint'),
+  allowedHostsRow: document.getElementById('allowedHostsRow'),
+  allowedHostsInput: document.getElementById('allowedHostsInput'),
+  dockNoteText: document.getElementById('dockNoteText'),
+  tabContextPill: document.getElementById('tabContextPill'),
+  tabPicker: document.getElementById('tabPicker'),
+  tabPickerList: document.getElementById('tabPickerList'),
+  tabPickerStatus: document.getElementById('tabPickerStatus'),
+  btnResetTargetTab: document.getElementById('btnResetTargetTab'),
+  contextIcon: document.getElementById('contextIcon'),
+  contextHost: document.getElementById('contextHost'),
+  composerModelSelect: document.getElementById('composerModelSelect'),
+  composerEffortSelect: document.getElementById('composerEffortSelect'),
+  modelCatalogHint: document.getElementById('modelCatalogHint'),
+  composerScopeSelect: document.getElementById('composerScopeSelect'),
+  composerScopeChip: document.getElementById('composerScopeChip'),
+  btnPause: document.getElementById('btnPause'),
+  btnResume: document.getElementById('btnResume'),
+  btnSend: document.getElementById('btnSend'),
+  btnSteer: document.getElementById('btnSteer'),
+  submitQueuePanel: document.getElementById('submitQueuePanel'),
+  submitQueueStatus: document.getElementById('submitQueueStatus'),
+  submitQueueList: document.getElementById('submitQueueList'),
+  btnStop: document.getElementById('btnStop'),
+  settingsDrawer: document.getElementById('settingsDrawer'),
+  drawerLocaleSelect: document.getElementById('drawerLocaleSelect'),
+  drawerSendKey: document.getElementById('drawerSendKey'),
+  drawerThemeSelect: document.getElementById('drawerThemeSelect'),
+  btnCloseSettings: document.getElementById('btnCloseSettings'),
+  bridgeDot: document.getElementById('bridgeDot'),
+  bridgeAddrText: document.getElementById('bridgeAddrText'),
+  agyDot: document.getElementById('agyDot'),
+  agyDrawerBadge: document.getElementById('agyDrawerBadge'),
+  drawerBackendSelect: document.getElementById('drawerBackendSelect'),
+  grokBackendHint: document.getElementById('grokBackendHint'),
+  drawerCliLabel: document.getElementById('drawerCliLabel'),
+  drawerPortInput: document.getElementById('drawerPortInput'),
+  drawerPortError: document.getElementById('drawerPortError'),
+  btnSaveDrawerPort: document.getElementById('btnSaveDrawerPort'),
+  drawerTokenInput: document.getElementById('drawerTokenInput'),
+  btnSaveDrawerToken: document.getElementById('btnSaveDrawerToken'),
+  btnChooseBridgeTokenFile: document.getElementById('btnChooseBridgeTokenFile'),
+  bridgeTokenFileError: document.getElementById('bridgeTokenFileError'),
+  btnRunDiagnostics: document.getElementById('btnRunDiagnostics'),
+  btnRunDiagnosticsForce: document.getElementById('btnRunDiagnosticsForce'),
+  diagResult: document.getElementById('diagResult'),
+  diagTableBody: document.getElementById('diagTableBody'),
+  advancedConnection: document.getElementById('advancedConnection'),
+  drawerVisionToggle: document.getElementById('drawerVisionToggle'),
+  drawerModelScreenToggle: document.getElementById('drawerModelScreenToggle'),
+  drawerModelScreenHint: document.getElementById('drawerModelScreenHint'),
+  drawerConfirmRiskyActionsToggle: document.getElementById('drawerConfirmRiskyActionsToggle'),
+  drawerPreviewPlanToggle: document.getElementById('drawerPreviewPlanToggle'),
+  drawerMaxStepsInput: document.getElementById('drawerMaxStepsInput'),
+  drawerMaxMinutesInput: document.getElementById('drawerMaxMinutesInput'),
+  drawerMaxTokensInput: document.getElementById('drawerMaxTokensInput'),
+  drawerUserInstructions: document.getElementById('drawerUserInstructions'),
+  drawerUserInstructionsCount: document.getElementById('drawerUserInstructionsCount'),
+  drawerUserInstructionsNotice: document.getElementById('drawerUserInstructionsNotice'),
+  drawerUserInstructionsScheduled: document.getElementById('drawerUserInstructionsScheduled'),
+  drawerScheduledNotificationsToggle: document.getElementById('drawerScheduledNotificationsToggle'),
+  drawerInteractiveNotificationsToggle: document.getElementById('drawerInteractiveNotificationsToggle'),
+  drawerHistoryToggle: document.getElementById('drawerHistoryToggle'),
+  drawerHistoryMaskToggle: document.getElementById('drawerHistoryMaskToggle'),
+  drawerHistoryMaxEntriesInput: document.getElementById('drawerHistoryMaxEntriesInput'),
+  drawerHistoryMaxDaysInput: document.getElementById('drawerHistoryMaxDaysInput'),
+  btnClearHistorySettings: document.getElementById('btnClearHistorySettings'),
+  historySummary: document.getElementById('historySummary'),
+  historyDrawer: document.getElementById('historyDrawer'),
+  btnCloseHistory: document.getElementById('btnCloseHistory'),
+  historyTitle: document.getElementById('historyTitle'),
+  btnClearHistory: document.getElementById('btnClearHistory'),
+  historySearch: document.getElementById('historySearch'),
+  historyOpenNotice: document.getElementById('historyOpenNotice'),
+  historyListView: document.getElementById('historyListView'),
+  historyList: document.getElementById('historyList'),
+  historyDetailView: document.getElementById('historyDetailView'),
+  historyOutcomeFilter: document.getElementById('historyOutcomeFilter'),
+  historyPeriodFilter: document.getElementById('historyPeriodFilter'),
+  historyDateRange: document.getElementById('historyDateRange'),
+  historyDateFrom: document.getElementById('historyDateFrom'),
+  historyDateTo: document.getElementById('historyDateTo'),
+  historyDateError: document.getElementById('historyDateError'),
+  savedShortcutsList: document.getElementById('savedShortcutsList'),
+  secretList: document.getElementById('secretList'),
+  secretName: document.getElementById('secretName'),
+  secretValue: document.getElementById('secretValue'),
+  secretDomains: document.getElementById('secretDomains'),
+  secretFormError: document.getElementById('secretFormError'),
+  btnSaveSecret: document.getElementById('btnSaveSecret'),
+  btnCancelSecret: document.getElementById('btnCancelSecret'),
+  siteNoteList: document.getElementById('siteNoteList'),
+  siteNoteHost: document.getElementById('siteNoteHost'),
+  siteNoteText: document.getElementById('siteNoteText'),
+  siteNoteCount: document.getElementById('siteNoteCount'),
+  siteNoteFormError: document.getElementById('siteNoteFormError'),
+  btnSaveSiteNote: document.getElementById('btnSaveSiteNote'),
+  btnCancelSiteNote: document.getElementById('btnCancelSiteNote'),
+  riskyHostList: document.getElementById('riskyHostList'),
+  riskyHostInput: document.getElementById('riskyHostInput'),
+  riskyHostMode: document.getElementById('riskyHostMode'),
+  riskyHostSubdomains: document.getElementById('riskyHostSubdomains'),
+  riskyHostFormError: document.getElementById('riskyHostFormError'),
+  btnSaveRiskyHost: document.getElementById('btnSaveRiskyHost'),
+  btnClearRiskyHost: document.getElementById('btnClearRiskyHost'),
+  schedFormTitle: document.getElementById('schedFormTitle'),
+  schedCmd: document.getElementById('schedCmd'),
+  schedTitle: document.getElementById('schedTitle'),
+  schedPrompt: document.getElementById('schedPrompt'),
+  schedResultSchema: document.getElementById('schedResultSchema'),
+  schedType: document.getElementById('schedType'),
+  schedTimeField: document.getElementById('schedTimeField'),
+  schedTime: document.getElementById('schedTime'),
+  schedMaxTokensField: document.getElementById('schedMaxTokensField'),
+  schedMaxTokens: document.getElementById('schedMaxTokens'),
+  schedCloseTabsField: document.getElementById('schedCloseTabsField'),
+  schedCloseTabs: document.getElementById('schedCloseTabs'),
+  schedNotifyChangesField: document.getElementById('schedNotifyChangesField'),
+  schedNotifyChanges: document.getElementById('schedNotifyChanges'),
+  schedSaveFileField: document.getElementById('schedSaveFileField'),
+  schedSaveFile: document.getElementById('schedSaveFile'),
+  schedSaveFileFirstUseHint: document.getElementById('schedSaveFileFirstUseHint'),
+  schedAllowRiskyField: document.getElementById('schedAllowRiskyField'),
+  schedAllowRisky: document.getElementById('schedAllowRisky'),
+  schedDayOfWeekField: document.getElementById('schedDayOfWeekField'),
+  schedDayOfMonthField: document.getElementById('schedDayOfMonthField'),
+  schedDayOfMonth: document.getElementById('schedDayOfMonth'),
+  schedDateField: document.getElementById('schedDateField'),
+  schedDate: document.getElementById('schedDate'),
+  schedIntervalField: document.getElementById('schedIntervalField'),
+  schedIntervalHours: document.getElementById('schedIntervalHours'),
+  schedWindowField: document.getElementById('schedWindowField'),
+  schedWindowStart: document.getElementById('schedWindowStart'),
+  schedWindowEnd: document.getElementById('schedWindowEnd'),
+  schedWatchField: document.getElementById('schedWatchField'),
+  schedWatchUrl: document.getElementById('schedWatchUrl'),
+  schedWatchPhrase: document.getElementById('schedWatchPhrase'),
+  schedWatchSelector: document.getElementById('schedWatchSelector'),
+  schedWatchCondition: document.getElementById('schedWatchCondition'),
+  schedWatchThreshold: document.getElementById('schedWatchThreshold'),
+  schedWatchInterval: document.getElementById('schedWatchInterval'),
+  schedTokenHint: document.getElementById('schedTokenHint'),
+  schedFormError: document.getElementById('schedFormError'),
+  btnCancelShortcut: document.getElementById('btnCancelShortcut'),
+  btnCreateShortcut: document.getElementById('btnCreateShortcut'),
+  btnExportSettings: document.getElementById('btnExportSettings'),
+  btnImportSettings: document.getElementById('btnImportSettings'),
+  settingsImportInput: document.getElementById('settingsImportInput'),
+  settingsTransferError: document.getElementById('settingsTransferError'),
+  settingsTransferStatus: document.getElementById('settingsTransferStatus'),
+  settingsImportReview: document.getElementById('settingsImportReview'),
+  importShortcutChoices: document.getElementById('importShortcutChoices'),
+  importSiteNoteChoices: document.getElementById('importSiteNoteChoices'),
+  importSiteNotesSummary: document.getElementById('importSiteNotesSummary'),
+  importSettingChoices: document.getElementById('importSettingChoices'),
+  importHistoryImpact: document.getElementById('importHistoryImpact'),
+  importSettingsImpact: document.getElementById('importSettingsImpact'),
+  importScheduleImpact: document.getElementById('importScheduleImpact'),
+  importReviewStatus: document.getElementById('importReviewStatus'),
+  importSiteNotesTargets: document.getElementById('importSiteNotesTargets'),
+  importEnableSchedules: document.getElementById('importEnableSchedules'),
+};
 
-const chatViewport = document.getElementById('chatViewport');
-const btnJumpToBottom = document.getElementById('btnJumpToBottom');
-let chatFollowingBottom = true;
-let chatFocusScrollHeld = false;
-let pendingChatScrollFrame = null;
-let forceChatScroll = false;
-const STEP_SHOT_LIMIT = 8;
-const stepShots = new Map();
-const welcomeHero = document.getElementById('welcomeHero');
-const messageStream = document.getElementById('messageStream');
-const turnsByLogs = new WeakMap();
-if (messageStream && typeof MutationObserver === 'function') {
+if (dom.messageStream && typeof MutationObserver === 'function') {
   new MutationObserver((records) => {
     for (const record of records) {
       for (const node of record.removedNodes) revokeGifUrlsUnder(node);
     }
-  }).observe(messageStream, { childList: true, subtree: true });
+  }).observe(dom.messageStream, { childList: true, subtree: true });
 }
-
-const connectionBanner = document.getElementById('connectionBanner');
-const connectionBannerIcon = document.getElementById('connectionBannerIcon');
-const connectionBannerTitle = document.getElementById('connectionBannerTitle');
-const connectionBannerText = document.getElementById('connectionBannerText');
-const connectionBannerMeta = document.getElementById('connectionBannerMeta');
-const btnBannerRetry = document.getElementById('btnBannerRetry');
-const btnBannerSettings = document.getElementById('btnBannerSettings');
-const slashPopup = document.getElementById('slashPopup');
-const slashPopupList = document.getElementById('slashPopupList');
-const slashPopupLabel = document.getElementById('slashPopupLabel');
-const slashPopupHints = document.getElementById('slashPopupHints');
-const slashPopupStatus = document.getElementById('slashPopupStatus');
-let slashFillOpen = false;
-let slashFillLocaleRefresh = null;
-const promptCombobox = document.getElementById('promptCombobox');
-const promptInput = document.getElementById('promptInput');
-const attachmentStrip = document.getElementById('attachmentStrip');
-const attachmentHint = document.getElementById('attachmentHint');
-const allowedHostsRow = document.getElementById('allowedHostsRow');
-const allowedHostsInput = document.getElementById('allowedHostsInput');
-const dockNoteText = document.getElementById('dockNoteText');
-const tabContextPill = document.getElementById('tabContextPill');
-const tabPicker = document.getElementById('tabPicker');
-const tabPickerList = document.getElementById('tabPickerList');
-const tabPickerStatus = document.getElementById('tabPickerStatus');
-const btnResetTargetTab = document.getElementById('btnResetTargetTab');
-const contextIcon = document.getElementById('contextIcon');
-const contextHost = document.getElementById('contextHost');
-const composerModelSelect = document.getElementById('composerModelSelect');
-const composerEffortSelect = document.getElementById('composerEffortSelect');
-const modelCatalogHint = document.getElementById('modelCatalogHint');
-const composerScopeSelect = document.getElementById('composerScopeSelect');
-const composerScopeChip = document.getElementById('composerScopeChip');
-const btnPause = document.getElementById('btnPause');
-const btnResume = document.getElementById('btnResume');
-const btnSend = document.getElementById('btnSend');
-const btnSteer = document.getElementById('btnSteer');
-const submitQueuePanel = document.getElementById('submitQueuePanel');
-const submitQueueStatus = document.getElementById('submitQueueStatus');
-const submitQueueList = document.getElementById('submitQueueList');
-const btnStop = document.getElementById('btnStop');
-
-const settingsDrawer = document.getElementById('settingsDrawer');
-const drawerLocaleSelect = document.getElementById('drawerLocaleSelect');
-const drawerSendKey = document.getElementById('drawerSendKey');
-const drawerThemeSelect = document.getElementById('drawerThemeSelect');
-const btnCloseSettings = document.getElementById('btnCloseSettings');
-const bridgeDot = document.getElementById('bridgeDot');
-const bridgeAddrText = document.getElementById('bridgeAddrText');
-const agyDot = document.getElementById('agyDot');
-const agyDrawerBadge = document.getElementById('agyDrawerBadge');
-const drawerBackendSelect = document.getElementById('drawerBackendSelect');
-const grokBackendOption = drawerBackendSelect.querySelector('option[value="grok"]');
-const grokBackendHint = document.getElementById('grokBackendHint');
-const drawerCliLabel = document.getElementById('drawerCliLabel');
-const drawerPortInput = document.getElementById('drawerPortInput');
-const drawerPortError = document.getElementById('drawerPortError');
-const btnSaveDrawerPort = document.getElementById('btnSaveDrawerPort');
-const drawerTokenInput = document.getElementById('drawerTokenInput');
-const btnSaveDrawerToken = document.getElementById('btnSaveDrawerToken');
-const btnChooseBridgeTokenFile = document.getElementById('btnChooseBridgeTokenFile');
-const bridgeTokenFileError = document.getElementById('bridgeTokenFileError');
-const btnRunDiagnostics = document.getElementById('btnRunDiagnostics');
-const btnRunDiagnosticsForce = document.getElementById('btnRunDiagnosticsForce');
-const diagResult = document.getElementById('diagResult');
-const diagTableBody = document.getElementById('diagTableBody');
-const advancedConnection = document.getElementById('advancedConnection');
-const drawerVisionToggle = document.getElementById('drawerVisionToggle');
-const drawerModelScreenToggle = document.getElementById('drawerModelScreenToggle');
-const drawerModelScreenHint = document.getElementById('drawerModelScreenHint');
-const drawerConfirmRiskyActionsToggle = document.getElementById('drawerConfirmRiskyActionsToggle');
-const drawerPreviewPlanToggle = document.getElementById('drawerPreviewPlanToggle');
-const drawerMaxStepsInput = document.getElementById('drawerMaxStepsInput');
-const drawerMaxMinutesInput = document.getElementById('drawerMaxMinutesInput');
-const drawerMaxTokensInput = document.getElementById('drawerMaxTokensInput');
-const drawerUserInstructions = document.getElementById('drawerUserInstructions');
-const drawerUserInstructionsCount = document.getElementById('drawerUserInstructionsCount');
-const drawerUserInstructionsNotice = document.getElementById('drawerUserInstructionsNotice');
-const drawerUserInstructionsScheduled = document.getElementById('drawerUserInstructionsScheduled');
-const drawerScheduledNotificationsToggle = document.getElementById('drawerScheduledNotificationsToggle');
-const drawerInteractiveNotificationsToggle = document.getElementById('drawerInteractiveNotificationsToggle');
-let interactiveNotificationsEnabled = false;
-const drawerHistoryToggle = document.getElementById('drawerHistoryToggle');
-const drawerHistoryMaskToggle = document.getElementById('drawerHistoryMaskToggle');
-const drawerHistoryMaxEntriesInput = document.getElementById('drawerHistoryMaxEntriesInput');
-const drawerHistoryMaxDaysInput = document.getElementById('drawerHistoryMaxDaysInput');
-const btnClearHistorySettings = document.getElementById('btnClearHistorySettings');
-const historySummary = document.getElementById('historySummary');
-
-const historyDrawer = document.getElementById('historyDrawer');
-const btnCloseHistory = document.getElementById('btnCloseHistory');
-const historyTitle = document.getElementById('historyTitle');
-const btnClearHistory = document.getElementById('btnClearHistory');
-const historySearch = document.getElementById('historySearch');
-const historyOpenNotice = document.getElementById('historyOpenNotice');
-const historyListView = document.getElementById('historyListView');
-const historyList = document.getElementById('historyList');
-const historyDetailView = document.getElementById('historyDetailView');
-const historyOutcomeFilter = document.getElementById('historyOutcomeFilter');
-const historyPeriodFilter = document.getElementById('historyPeriodFilter');
-const historyDateRange = document.getElementById('historyDateRange');
-const historyDateFrom = document.getElementById('historyDateFrom');
-const historyDateTo = document.getElementById('historyDateTo');
-const historyDateError = document.getElementById('historyDateError');
-
-const savedShortcutsList = document.getElementById('savedShortcutsList');
-const secretList = document.getElementById('secretList');
-const secretName = document.getElementById('secretName');
-const secretValue = document.getElementById('secretValue');
-const secretDomains = document.getElementById('secretDomains');
-const secretFormError = document.getElementById('secretFormError');
-const btnSaveSecret = document.getElementById('btnSaveSecret');
-const btnCancelSecret = document.getElementById('btnCancelSecret');
-const siteNoteList = document.getElementById('siteNoteList');
-const siteNoteHost = document.getElementById('siteNoteHost');
-const siteNoteText = document.getElementById('siteNoteText');
-const siteNoteCount = document.getElementById('siteNoteCount');
-const siteNoteFormError = document.getElementById('siteNoteFormError');
-const btnSaveSiteNote = document.getElementById('btnSaveSiteNote');
-const btnCancelSiteNote = document.getElementById('btnCancelSiteNote');
-const riskyHostList = document.getElementById('riskyHostList');
-const riskyHostInput = document.getElementById('riskyHostInput');
-const riskyHostMode = document.getElementById('riskyHostMode');
-const riskyHostSubdomains = document.getElementById('riskyHostSubdomains');
-const riskyHostFormError = document.getElementById('riskyHostFormError');
-const btnSaveRiskyHost = document.getElementById('btnSaveRiskyHost');
-const btnClearRiskyHost = document.getElementById('btnClearRiskyHost');
-const schedFormTitle = document.getElementById('schedFormTitle');
-const schedCmd = document.getElementById('schedCmd');
-const schedTitle = document.getElementById('schedTitle');
-const schedPrompt = document.getElementById('schedPrompt');
-const schedResultSchema = document.getElementById('schedResultSchema');
-const schedType = document.getElementById('schedType');
-const schedTimeField = document.getElementById('schedTimeField');
-const schedTime = document.getElementById('schedTime');
-const schedMaxTokensField = document.getElementById('schedMaxTokensField');
-const schedMaxTokens = document.getElementById('schedMaxTokens');
-const schedCloseTabsField = document.getElementById('schedCloseTabsField');
-const schedCloseTabs = document.getElementById('schedCloseTabs');
-const schedNotifyChangesField = document.getElementById('schedNotifyChangesField');
-const schedNotifyChanges = document.getElementById('schedNotifyChanges');
-const schedSaveFileField = document.getElementById('schedSaveFileField');
-const schedSaveFile = document.getElementById('schedSaveFile');
-const schedSaveFileFirstUseHint = document.getElementById('schedSaveFileFirstUseHint');
-const schedAllowRiskyField = document.getElementById('schedAllowRiskyField');
-const schedAllowRisky = document.getElementById('schedAllowRisky');
-const schedDayOfWeekField = document.getElementById('schedDayOfWeekField');
-const schedDayOfMonthField = document.getElementById('schedDayOfMonthField');
-const schedDayOfMonth = document.getElementById('schedDayOfMonth');
-const schedDateField = document.getElementById('schedDateField');
-const schedDate = document.getElementById('schedDate');
-const schedIntervalField = document.getElementById('schedIntervalField');
-const schedIntervalHours = document.getElementById('schedIntervalHours');
-const schedWindowField = document.getElementById('schedWindowField');
-const schedWindowStart = document.getElementById('schedWindowStart');
-const schedWindowEnd = document.getElementById('schedWindowEnd');
-const schedWatchField = document.getElementById('schedWatchField');
-const schedWatchUrl = document.getElementById('schedWatchUrl');
-const schedWatchPhrase = document.getElementById('schedWatchPhrase');
-const schedWatchSelector = document.getElementById('schedWatchSelector');
-const schedWatchCondition = document.getElementById('schedWatchCondition');
-const schedWatchThreshold = document.getElementById('schedWatchThreshold');
-const schedWatchInterval = document.getElementById('schedWatchInterval');
-const schedTokenHint = document.getElementById('schedTokenHint');
-const schedFormError = document.getElementById('schedFormError');
-const btnCancelShortcut = document.getElementById('btnCancelShortcut');
-const btnCreateShortcut = document.getElementById('btnCreateShortcut');
-let editingShortcutId = null;
-let editingScheduleState = null;
-let savingShortcut = false;
-const btnExportSettings = document.getElementById('btnExportSettings');
-const btnImportSettings = document.getElementById('btnImportSettings');
-const settingsImportInput = document.getElementById('settingsImportInput');
-const settingsTransferError = document.getElementById('settingsTransferError');
-const settingsTransferStatus = document.getElementById('settingsTransferStatus');
-const settingsImportReview = document.getElementById('settingsImportReview');
-const importShortcutChoices = document.getElementById('importShortcutChoices');
-const importSiteNoteChoices = document.getElementById('importSiteNoteChoices');
-const importSiteNotesSummary = document.getElementById('importSiteNotesSummary');
-const importSettingChoices = document.getElementById('importSettingChoices');
-const importHistoryImpact = document.getElementById('importHistoryImpact');
-const importSettingsImpact = document.getElementById('importSettingsImpact');
-const importScheduleImpact = document.getElementById('importScheduleImpact');
-const importReviewStatus = document.getElementById('importReviewStatus');
-const importSiteNotesTargets = document.getElementById('importSiteNotesTargets');
-const importEnableSchedules = document.getElementById('importEnableSchedules');
-
-let confirmRiskyActions = true;
-let riskyApprovalEpoch;
-let scheduledSaveFileNoticeShown = false;
-
-function renderConfirmRiskyActionsUI() {
-  if (!confirmRiskyActions && schedAllowRisky) schedAllowRisky.checked = false;
-  if (drawerConfirmRiskyActionsToggle) {
-    drawerConfirmRiskyActionsToggle.checked = confirmRiskyActions;
-  }
-  if (drawerPreviewPlanToggle) {
-    drawerPreviewPlanToggle.checked = previewPlanBeforeRun;
-  }
-  if (allowedHostsRow) {
-    allowedHostsRow.classList.toggle('hidden', !confirmRiskyActions);
-  }
-  toggleSchedFields();
-  if (dockNoteText) {
-    dockNoteText.textContent = t(confirmRiskyActions ? 'dock.confirm' : 'dock.note');
-  }
-}
-function modelChipLabel(id) {
-  if (!id || id === 'default') {
-    const backend = effectiveAgentBackend();
-    if (backend === 'agy') return t('model.default');
-    if (backend === 'codex' && agentState.loggedIn) {
-      return agentState.defaultModel
-        ? t('model.cliDefaultNamed', { model: agentState.defaultModel })
-        : t('model.cliDefaultUnnamed');
-    }
-    return t('model.cliDefault');
-  }
-  if (effectiveAgentBackend() !== 'agy') return id;
-  const words = [];
-  for (const part of String(id).split('-')) {
-    const prev = words[words.length - 1];
-    if (/^\d+$/.test(part) && prev && /^\d+(\.\d+)*$/.test(prev)) {
-      words[words.length - 1] = `${prev}.${part}`;
-    } else {
-      words.push(/^[a-z]/.test(part) ? part[0].toUpperCase() + part.slice(1) : part);
-    }
-  }
-  return words.join(' ');
-}
-
-function renderModelOptions(baseModels) {
-  const ids = [...baseModels, 'default'];
-  if (!composerModelSelect) return;
-  composerModelSelect.innerHTML = '';
-  for (const id of ids) {
-    const opt = document.createElement('option');
-    opt.value = id;
-    if (id !== 'default') opt.textContent = modelChipLabel(id);
-    composerModelSelect.appendChild(opt);
-  }
-  renderDefaultModelOption();
-}
-
-function renderDefaultModelOption() {
-  const option = composerModelSelect?.querySelector('option[value="default"]');
-  if (!option) return;
-  option.textContent = modelChipLabel('default');
-  const guidance = codexModelGuidance(agentState);
-  composerModelSelect.title = guidance;
-  modelCatalogHint.textContent = guidance;
-  modelCatalogHint.classList.toggle('hidden', !guidance);
-}
-
-function setModelValue(value) {
-  if (composerModelSelect) composerModelSelect.value = value;
-}
-
-function selectedModel() {
-  return composerModelSelect?.value || 'default';
-}
-
-let agentBackendPreference = '';
-const agentModelSettings = {};
-
-function effectiveAgentBackend() {
-  return agentState.backend || agentBackendPreference || 'agy';
-}
-
-function renderGrokAvailability() {
-  const isGrok = effectiveAgentBackend() === 'grok';
-  const ready = isGrok && agentState.loggedIn;
-  grokBackendOption.textContent = ready ? 'Grok' : t('settings.backendGrokCheck');
-  grokBackendHint.classList.toggle('hidden', !isGrok || agentState.reason !== 'unsupported');
-}
-
-function renderAgentSettingAvailability(running = runningUiState.running) {
-  const disabled = running || !(agentState.backend || agentBackendPreference) || agentState.reason === 'unsupported';
-  if (composerModelSelect) composerModelSelect.disabled = disabled;
-  if (composerEffortSelect) composerEffortSelect.disabled = disabled;
-}
-
-function renderAgentModels() {
-  const backend = effectiveAgentBackend();
-  const models = agentState.loggedIn && Array.isArray(agentState.availableModels) ? agentState.availableModels : [];
-  const saved = agentModelSettings[agentSettingKey(backend, 'preferredModel')];
-  const ids = backend === 'agy'
-    ? baseModelIds(models)
-    : [...new Set(models.filter((id) => typeof id === 'string' && id && id !== 'default'))];
-  renderModelOptions(ids);
-  const model = backend === 'agy' ? resolveSelectedModel(ids, saved, agentState.defaultModel)
-    : ids.includes(saved) ? saved : 'default';
-  setModelValue(model);
-  renderEffortOptions();
-}
-
-function agentEffortOptions(backend) {
-  if (backend === 'agy') return supportedEfforts(agentState.availableModels, selectedModel());
-  if (backend === 'codex') {
-    const selected = selectedModel();
-    const model = selected === 'default' ? agentState.defaultModel : selected;
-    const catalog = agentState.modelEfforts;
-    const reported = model && catalog && Object.hasOwn(catalog, model) ? catalog[model] : undefined;
-    return Array.isArray(reported) ? ['default', ...reported] : ['default'];
-  }
-  return backend === 'grok' && !agentState.loggedIn ? ['default'] : ['default', ...EFFORT_LEVELS];
-}
-
-function renderEffortOptions() {
-  if (!composerEffortSelect) return;
-  const backend = effectiveAgentBackend();
-  const efforts = agentEffortOptions(backend);
-  const saved = agentModelSettings[agentSettingKey(backend, 'preferredEffort')];
-  composerEffortSelect.innerHTML = '';
-  for (const effort of efforts) {
-    const opt = document.createElement('option');
-    opt.value = effort;
-    const key = `effort.${effort}`;
-    const label = t(key);
-    opt.textContent = label === key ? effort : label;
-    composerEffortSelect.appendChild(opt);
-  }
-  composerEffortSelect.value = backend === 'agy' ? nearestEffort(efforts, saved) : efforts.includes(saved) ? saved : 'default';
-}
-
-function selectedEffort() {
-  const effort = composerEffortSelect?.value;
-  return effectiveAgentBackend() === 'agy' ? effort || 'low' : effort === 'default' ? undefined : effort;
-}
-
-function selectedAgent() {
-  const backend = effectiveAgentBackend();
-  const model = selectedModel();
-  return {
-    backend,
-    model: backend === 'agy' || model !== 'default' ? model : undefined,
-    effort: selectedEffort(),
-    supportsImages: agentState.supportsImages === true,
-  };
-}
-
-let execScope = DEFAULT_EXEC_SCOPE;
-
-function renderModelScreenAvailability() {
-  if (!drawerModelScreenToggle) return;
-  const scopeAllows = imageAttachmentsAllowed(execScope);
-  const backendAllows = agentState.supportsImages === true;
-  drawerModelScreenToggle.disabled = !scopeAllows || !backendAllows;
-  if (drawerModelScreenHint) {
-    const key = !scopeAllows ? 'settings.modelScreenHintDisabled'
-      : !agentState.backend ? 'settings.checking'
-      : !backendAllows ? 'settings.modelScreenHintBackend'
-      : 'settings.modelScreenHint';
-    drawerModelScreenHint.textContent = t(key, { cli: agentCliName(effectiveAgentBackend()) });
-  }
-}
-
-function renderExecScope() {
-  renderModelScreenAvailability();
-  if (!composerScopeSelect) return;
-  composerScopeSelect.value = execScope;
-  composerScopeChip?.classList.toggle('is-elevated', isWiderScope(execScope, DEFAULT_EXEC_SCOPE));
-}
-
-function radioValue(name) {
-  return document.querySelector(`input[name="${name}"]:checked`)?.value ?? '';
-}
-
-function setRadioValue(name, value) {
-  const input = document.querySelector(`input[name="${name}"][value="${value}"]`);
-  if (input) input.checked = true;
-}
-
-const cdpController = new CdpController();
-const scheduler = new SchedulerManager();
-const bridgeClient = new BridgeClient({ statusTimeoutMs: 22000 });
-const lateRunUsage = createLateRunUsageRouter({ activeRun: () => currentAgentLoop });
 
 const queryTabId = typeof location !== 'undefined' && location.search ? Number(new URLSearchParams(location.search).get('tabId')) : null;
 const boundTabId = Number.isInteger(queryTabId) && queryTabId > 0 ? queryTabId : null;
-let currentTab = null;
-let selectedTargetTabId = null;
-let tabRefreshGeneration = 0;
-let tabPickerGeneration = 0;
-let currentAgentLoop = null;
-let composerShortcut = null;
-let composerRetry = null;
-let formReplay = null;
+const isMac = /^Mac/i.test(navigator.userAgentData?.platform || navigator.platform);
+const cdpController = new CdpController();
+const scheduler = new SchedulerManager();
+const bridgeClient = new BridgeClient({ statusTimeoutMs: 22000 });
+const runHistoryStore = new RunHistoryStore();
 const submitGate = createSubmitGate();
-const mcpRuns = createMcpRunController({
+const lateRunUsage = createLateRunUsageRouter({ activeRun: () => state.currentAgentLoop });
+
+const api = {};
+
+const services = {
+  historyEnabledTracker: createHistoryEnabledTracker(),
+  reducedMotion: window.matchMedia('(prefers-reduced-motion: reduce)'),
+  STEP_SHOT_LIMIT: 8,
+  stepShots: new Map(),
+  turnsByLogs: new WeakMap(),
+  grokBackendOption: dom.drawerBackendSelect.querySelector('option[value="grok"]'),
+  agentModelSettings: {},
+  cdpController,
+  scheduler,
+  bridgeClient,
+  lateRunUsage,
+  boundTabId,
+  submitGate,
+  readContinuations: new Map(),
+  submitQueue: [],
+  runHistoryStore,
+  isMac,
+  modifiedEnterLabel: isMac ? 'Cmd+Enter' : 'Ctrl+Enter',
+  themeQuery: globalThis.matchMedia?.('(prefers-color-scheme: light)') ?? null,
+};
+
+services.mcpRuns = createMcpRunController({
   onProgress: (id, status, socket) => bridgeClient.send({ type: 'mcp_progress', id, status }, socket),
-  onStop: (loop) => stopAgentExecution(loop),
+  onStop: (loop) => api.stopAgentExecution(loop),
 });
-bridgeClient.onMcpDisconnect = () => mcpRuns.cancel();
-let bgPort = null;
-const scheduledRunTracker = createScheduledRunPortTracker({
-  postMessage: (message) => bgPort?.postMessage(message),
+bridgeClient.onMcpDisconnect = () => services.mcpRuns.cancel();
+
+services.scheduledRunTracker = createScheduledRunPortTracker({
+  postMessage: (message) => state.bgPort?.postMessage(message),
 });
 
 function settleScheduledRun(item) {
-  scheduledRunTracker.settle(item);
+  services.scheduledRunTracker.settle(item);
 }
 
 function announceScheduledRun(item) {
-  return scheduledRunTracker.announce(item);
+  return services.scheduledRunTracker.announce(item);
 }
 
-const scheduledRunner = createScheduledRunner({
-  submit: (prompt, { onStarted, ...opts }) => handleUserSubmit(prompt, {
+services.scheduledRunner = createScheduledRunner({
+  submit: (prompt, { onStarted, ...opts }) => api.handleUserSubmit(prompt, {
     ...opts, onRunStarted: onStarted, silentRefusal: true,
   }),
   validateOccurrence: (shortcut) => scheduler.validateScheduledOccurrence(shortcut),
@@ -503,539 +294,314 @@ const scheduledRunner = createScheduledRunner({
     scheduler.markWatchRunExecutionStarted(shortcutId, watch, occurrenceTimestamp),
   finishWatchRun: (shortcutId, watch, occurrenceTimestamp, didStart) =>
     scheduler.finishWatchRun(shortcutId, watch, occurrenceTimestamp, didStart),
-  createWatchTab: async (url, ownerTabId) => {
-    const response = await chrome.runtime.sendMessage({
-      type: 'CREATE_SCHEDULED_WATCH_TAB', url, ownerTabId,
-    });
-    if (!response?.ok || !Number.isInteger(response.tabId)) throw new Error('감시 임시 탭을 등록하지 못했습니다.');
-    return { id: response.tabId };
+  readWatchText: async ({ url, selector, signal }) => {
+    const tab = await chrome.tabs.create({ url, active: false });
+    const target = { tabId: tab.id };
+    try {
+      await cdpController.attach(target);
+      if (signal?.aborted) return '';
+      const result = await cdpController.evaluate(target, watchTextExpression(selector), { signal });
+      return typeof result === 'string' ? result : String(result ?? '');
+    } finally {
+      await cdpController.detach(target).catch(() => {});
+      await chrome.tabs.remove(tab.id).catch(() => {});
+    }
   },
-  unregisterWatchTab: (watchTabId) => chrome.runtime.sendMessage({
-    type: 'UNREGISTER_SCHEDULED_WATCH_TAB', watchTabId,
-  }).catch(() => {}),
-  readWatchedText: (tabId, selector, { signal } = {}) => cdpController.withSession(tabId, (target) => cdpController.evaluate(target, watchTextExpression(selector), { signal })),
-  reloadStoredShortcut: async (shortcutId) => {
-    const shortcuts = await scheduler.getShortcuts();
-    return shortcuts.find((item) => (item.id || item.command || item.prompt) === shortcutId) ?? null;
-  },
-  downloadBlob,
-  prepareExport: (value) => secretVault.redact(value),
-  onStarted: (item) => scheduler.markScheduledOccurrenceStarted(item),
-  onFinished: async (item, outcome) => {
-    await scheduler.finishScheduledOccurrence(item, outcome);
-    settleScheduledRun(item);
-  },
+  isActive: () => Boolean(state.currentAgentLoop?.isRunning || state.runActive),
+  onSettle: (item) => settleScheduledRun(item),
 });
-let runActive = false;
-let preparedStandby = false;
-let lastStandbyPrepareAt = 0;
-let lastPreparedUrl = '';
 
-function newConversationId() {
-  return `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-}
-let conversationId = newConversationId();
-const readContinuations = new Map();
-let readContinuationGeneration = 0;
-
-function clearReadContinuation() {
-  readContinuations.clear();
-  readContinuationGeneration++;
-  currentAgentLoop?.invalidateReadContinuation();
-}
-let userInstructions = '';
-let savedUserInstructions = '';
-let applyUserInstructionsToScheduled = false;
-const USER_INSTRUCTIONS_SAVE_DELAY_MS = 400;
-let userInstructionsSaveTimer = null;
-
-function renderUserInstructionsCount() {
-  if (!drawerUserInstructionsCount) return;
-  const length = drawerUserInstructions ? drawerUserInstructions.value.length : 0;
-  drawerUserInstructionsCount.textContent = `${length}/${USER_INSTRUCTIONS_LIMIT}`;
-}
-
-function syncUserInstructionsEditor() {
-  if (drawerUserInstructions && drawerUserInstructions.value !== userInstructions) {
-    drawerUserInstructions.value = userInstructions;
-  }
-  drawerUserInstructionsNotice?.classList.add('hidden');
-  renderUserInstructionsCount();
-}
-
-function applySavedUserInstructions(value) {
-  const saved = typeof value === 'string' ? value : '';
-  if (savedUserInstructions !== saved) preparedStandby = false;
-  savedUserInstructions = saved;
-  userInstructions = saved;
-  if (drawerUserInstructions && document.activeElement === drawerUserInstructions) {
-    drawerUserInstructionsNotice?.classList.toggle('hidden', drawerUserInstructions.value === saved);
-  } else {
-    syncUserInstructionsEditor();
-  }
-}
-
-
-function flushUserInstructions() {
-  if (userInstructionsSaveTimer === null) return;
-  clearTimeout(userInstructionsSaveTimer);
-  userInstructionsSaveTimer = null;
-  userInstructions = drawerUserInstructions.value;
-  if (userInstructions === savedUserInstructions) return;
-  savedUserInstructions = userInstructions;
-  preparedStandby = false;
-  void chrome.storage.local.set({ userInstructions }).catch((error) => console.error('Could not save user instructions', error));
-  if (promptInput.value.trim()) maybePrepareSession();
-}
-
-function maybePrepareSession() {
-  if (runActive || !bridgeClient.isConnected || !secretVaultLoaded || !agentState.loggedIn) return;
-  const now = performance.now();
-  const rawUrl = currentTab?.url || '';
-  if (preparedStandby && rawUrl === lastPreparedUrl && now - lastStandbyPrepareAt < 20000) return;
-  preparedStandby = true;
-  lastStandbyPrepareAt = now;
-  lastPreparedUrl = rawUrl;
-  const hasSecrets = secretVault.entries.length > 0;
-  const { backend, model, effort, supportsImages } = selectedAgent();
-  bridgeClient.prepareSession({
-    backend,
-    model,
-    effort,
-    scope: execScope,
-    conversationId,
-    url: secretVault.redact(rawUrl),
-    screenToModel: supportsImages && !hasSecrets && modelScreenAllowed({ enabled: drawerModelScreenToggle?.checked === true, scope: execScope, isScheduled: false }),
-    userInstructions: secretVault.redact(savedUserInstructions),
-  });
-}
-let agentState = { installed: false, loggedIn: false };
-let agentCheckPending = null;
-let activeSubmit = null;
-const submitQueue = [];
-let queueHeld = false;
-let queueEdit = null;
-let steering = false;
-let promptRevision = 0;
-let currentTurnElements = null;
-let pendingImages = [];
-let preparingImageCount = 0;
-let chatGeneration = 0;
-let composerDraftGeneration = 0;
-let threadTurns = [];
-let chatHistory = {};
-let pendingBatchViewReset = false;
-const runHistoryStore = new RunHistoryStore();
-let secretVault = createSecretVault([]);
-let secretVaultLoaded = false;
-const secretSettings = createSecretSettings({
+services.secretSettings = createSecretSettings({
   elements: {
-    list: secretList,
-    nameInput: secretName,
-    valueInput: secretValue,
-    domainsInput: secretDomains,
-    error: secretFormError,
-    saveButton: btnSaveSecret,
-    cancelButton: btnCancelSecret,
+    list: dom.secretList,
+    nameInput: dom.secretName,
+    valueInput: dom.secretValue,
+    domainsInput: dom.secretDomains,
+    error: dom.secretFormError,
+    saveButton: dom.btnSaveSecret,
+    cancelButton: dom.btnCancelSecret,
   },
   onChange: (entries) => {
-    secretVault = createSecretVault(entries);
-    secretVaultLoaded = true;
+    state.secretVault = createSecretVault(entries);
+    state.secretVaultLoaded = true;
   },
 });
-const siteNoteSettings = createSiteNoteSettings({
+
+services.siteNoteSettings = createSiteNoteSettings({
   elements: {
-    list: siteNoteList,
-    hostInput: siteNoteHost,
-    noteInput: siteNoteText,
-    count: siteNoteCount,
-    error: siteNoteFormError,
-    saveButton: btnSaveSiteNote,
-    cancelButton: btnCancelSiteNote,
+    list: dom.siteNoteList,
+    hostInput: dom.siteNoteHost,
+    noteInput: dom.siteNoteText,
+    count: dom.siteNoteCount,
+    error: dom.siteNoteFormError,
+    saveButton: dom.btnSaveSiteNote,
+    cancelButton: dom.btnCancelSiteNote,
   },
 });
-const riskyHostSettings = createRiskyHostSettings({
+
+services.riskyHostSettings = createRiskyHostSettings({
   elements: {
-    list: riskyHostList,
-    hostInput: riskyHostInput,
-    modeInput: riskyHostMode,
-    subdomainsInput: riskyHostSubdomains,
-    error: riskyHostFormError,
-    saveButton: btnSaveRiskyHost,
-    cancelButton: btnClearRiskyHost,
+    list: dom.riskyHostList,
+    hostInput: dom.riskyHostInput,
+    modeInput: dom.riskyHostMode,
+    subdomainsInput: dom.riskyHostSubdomains,
+    error: dom.riskyHostFormError,
+    saveButton: dom.btnSaveRiskyHost,
+    cancelButton: dom.btnClearRiskyHost,
   },
 });
+
 async function refreshSecretVault() {
-  secretVault = createSecretVault(await loadSecretEntries());
-  secretVaultLoaded = true;
-  return secretVault;
+  state.secretVault = createSecretVault(await loadSecretEntries());
+  state.secretVaultLoaded = true;
+  return state.secretVault;
 }
-const settingsTransferUi = createSettingsTransferUi({
+
+services.settingsTransferUi = createSettingsTransferUi({
   elements: {
-    settingsDrawer,
-    btnImportSettings,
-    settingsImportInput,
-    settingsImportReview,
-    importShortcutChoices,
-    importSiteNoteChoices,
-    importSiteNotesSummary,
-    importSettingChoices,
-    importHistoryImpact,
-    importSettingsImpact,
-    importScheduleImpact,
-    importReviewStatus,
-    importSiteNotesTargets,
-    importEnableSchedules,
+    settingsDrawer: dom.settingsDrawer,
+    btnImportSettings: dom.btnImportSettings,
+    settingsImportInput: dom.settingsImportInput,
+    settingsImportReview: dom.settingsImportReview,
+    importShortcutChoices: dom.importShortcutChoices,
+    importSiteNoteChoices: dom.importSiteNoteChoices,
+    importSiteNotesSummary: dom.importSiteNotesSummary,
+    importSettingChoices: dom.importSettingChoices,
+    importHistoryImpact: dom.importHistoryImpact,
+    importSettingsImpact: dom.importSettingsImpact,
+    importScheduleImpact: dom.importScheduleImpact,
+    importReviewStatus: dom.importReviewStatus,
+    importSiteNotesTargets: dom.importSiteNotesTargets,
+    importEnableSchedules: dom.importEnableSchedules,
   },
   scheduler,
   runHistoryStore,
-  getExecScope: () => execScope,
-  describeSchedule,
-  applyImportedSettings,
-  renderShortcutsList,
-  showSettingsTransferMessage,
+  getExecScope: () => state.execScope,
+  describeSchedule: (schedule) => api.describeSchedule(schedule),
+  applyImportedSettings: (settings) => api.applyImportedSettings(settings),
+  renderShortcutsList: (focusId) => api.renderShortcutsList(focusId),
+  showSettingsTransferMessage: (message, isError) => api.showSettingsTransferMessage(message, isError),
 });
-const sidepanelMcp = createSidepanelMcp({
+
+async function getFocusedTabId() {
+  if (document.visibilityState !== 'visible') return null;
+  const tabId = await getFocusedMcpTabId(chrome.windows, boundTabId);
+  return document.visibilityState === 'visible' ? tabId : null;
+}
+
+async function announcePanel() {
+  const announcement = ++state.panelAnnouncement;
+  bridgeClient.announcePanel({ focused: false });
+  const tabId = await getFocusedTabId();
+  if (tabId && announcement === state.panelAnnouncement) {
+    bridgeClient.announcePanel({ tabId, focused: true });
+  }
+}
+
+services.sidepanelMcp = createSidepanelMcp({
   elements: {
-    welcomeHero,
-    messageStream,
+    welcomeHero: dom.welcomeHero,
+    messageStream: dom.messageStream,
   },
   bridgeClient,
   cdpController,
   scheduler,
   runHistoryStore,
   submitGate,
-  mcpRuns,
-  getSecretVault: () => secretVault,
+  mcpRuns: services.mcpRuns,
+  getSecretVault: () => state.secretVault,
   refreshSecretVault,
-  isExecutionBusy: () => Boolean(activeSubmit || runActive || currentAgentLoop?.isRunning),
-  getCurrentAgentLoop: () => currentAgentLoop,
+  isExecutionBusy: () => Boolean(state.activeSubmit || state.runActive || state.currentAgentLoop?.isRunning),
+  getCurrentAgentLoop: () => state.currentAgentLoop,
   getFocusedTabId,
-  effectiveAgentBackend,
-  handleUserSubmit,
-  scrollChatToBottom,
+  effectiveAgentBackend: () => api.effectiveAgentBackend(),
+  handleUserSubmit: (promptText, options) => api.handleUserSubmit(promptText, options),
+  scrollChatToBottom: (force) => api.scrollChatToBottom(force),
 });
 bridgeClient.onMcpRequest = (msg, socket) => {
-  sidepanelMcp.handleIncomingMcp(msg, socket).catch((err) => {
-    bridgeClient.replyMcp({ id: msg?.id, ok: false, error: secretVault.redact(err?.message || t('panel.requestFailed')) }, socket);
+  services.sidepanelMcp.handleIncomingMcp(msg, socket).catch((err) => {
+    bridgeClient.replyMcp({ id: msg?.id, ok: false, error: state.secretVault.redact(err?.message || t('panel.requestFailed')) }, socket);
   });
 };
-const historyView = createHistoryView({
+
+services.historyView = createHistoryView({
   store: runHistoryStore,
   elements: {
-    drawer: historyDrawer,
-    title: historyTitle,
-    btnBack: btnCloseHistory,
-    btnClear: btnClearHistory,
-    search: historySearch,
-    outcomeFilter: historyOutcomeFilter,
-    periodFilter: historyPeriodFilter,
-    dateRange: historyDateRange,
-    dateFrom: historyDateFrom,
-    dateTo: historyDateTo,
-    dateError: historyDateError,
-    listView: historyListView,
-    openNotice: historyOpenNotice,
-    list: historyList,
-    detailView: historyDetailView,
-    detailScroll: historyDetailView.parentElement,
-    opener: btnOpenHistory,
+    drawer: dom.historyDrawer,
+    title: dom.historyTitle,
+    btnBack: dom.btnCloseHistory,
+    btnClear: dom.btnClearHistory,
+    search: dom.historySearch,
+    outcomeFilter: dom.historyOutcomeFilter,
+    periodFilter: dom.historyPeriodFilter,
+    dateRange: dom.historyDateRange,
+    dateFrom: dom.historyDateFrom,
+    dateTo: dom.historyDateTo,
+    dateError: dom.historyDateError,
+    listView: dom.historyListView,
+    openNotice: dom.historyOpenNotice,
+    list: dom.historyList,
+    detailView: dom.historyDetailView,
+    detailScroll: dom.historyDetailView.parentElement,
+    opener: dom.btnOpenHistory,
   },
-  renderStep: (entry) => buildStepItem(entry),
-  downloadBlob,
-  prepareExport: (threads) => secretVault.redact(threads),
-  onHistoryDeleted: clearReadContinuation,
-  canRetryStep: () => !runActive && !currentAgentLoop?.isRunning,
+  renderStep: (entry) => api.buildStepItem(entry),
+  downloadBlob: (blob, filename) => api.downloadBlob(blob, filename),
+  prepareExport: (threads) => state.secretVault.redact(threads),
+  onHistoryDeleted: () => api.clearReadContinuation(),
+  canRetryStep: () => !state.runActive && !state.currentAgentLoop?.isRunning,
   onRetryStep: (turn, entry) => {
-    composerRetry = { step: entry.step - 1, retryStep: entry.step, resultSchema: turn.resultSchema || null };
-    composerShortcut = null;
-    selectedTargetTabId = null;
-    refreshActiveTab();
-    promptInput.value = turn.goal;
-    resizePromptInput();
-    setAttachmentHint('');
-    promptInput.focus();
+    state.composerRetry = { step: entry.step - 1, retryStep: entry.step, resultSchema: turn.resultSchema || null };
+    state.composerShortcut = null;
+    state.selectedTargetTabId = null;
+    api.refreshActiveTab();
+    dom.promptInput.value = turn.goal;
+    api.resizePromptInput();
+    api.setAttachmentHint('');
+    dom.promptInput.focus();
   },
-  onSaveShortcut: ({ prompt, replayPath, resultSchema }) => openShortcutForm({ prompt, replayPath, resultSchema, trigger: btnOpenHistory }),
+  onSaveShortcut: ({ prompt, replayPath, resultSchema }) => api.openShortcutForm({ prompt, replayPath, resultSchema, trigger: dom.btnOpenHistory }),
   onReuseGoal: (goal) => {
-    composerShortcut = null;
-    clearComposerRetry();
-    promptInput.value = goal;
-    resizePromptInput();
-    promptInput.focus();
+    state.composerShortcut = null;
+    api.clearComposerRetry();
+    dom.promptInput.value = goal;
+    api.resizePromptInput();
+    dom.promptInput.focus();
   },
-  onDrawerToggle: () => renderConfirmationPendingBanner(),
+  onDrawerToggle: () => api.renderConfirmationPendingBanner(),
 });
 
-function connectionStates() {
-  const retryReconnect = t('conn.retryReconnect');
-  const retryCheck = t('conn.retryCheck');
-  const backend = effectiveAgentBackend();
-  const params = { cli: agentCliName(backend) };
-  return {
-    ready: { dot: 'online', title: t('conn.ready.title', params) },
-    connecting: { dot: 'connecting', title: t('topbar.connecting') },
-    offline: {
-      dot: 'offline',
-      title: t('conn.offline.title'),
-      banner: {
-        icon: 'plug',
-        title: t('conn.offline.bannerTitle'),
-        text: [
-          t('conn.offline.textBefore'), { code: 'npm start' }, t('conn.offline.textAfter'),
-          ' ', t('diag.bridge.extensionId', { extensionId: chrome.runtime.id }),
-        ],
-        retry: retryReconnect,
-      },
-    },
-    token: {
-      dot: 'offline',
-      title: t('conn.token.title'),
-      banner: {
-        icon: 'key',
-        title: t('conn.token.bannerTitle'),
-        text: [t('conn.token.textBefore'), { code: 'bridge/secret.token' }, t('conn.token.textAfter')],
-        retry: retryReconnect,
-      },
-    },
-    notInstalled: {
-      dot: 'offline',
-      title: t('conn.missing.title', params),
-      banner: {
-        icon: 'terminal',
-        title: t('conn.missing.bannerTitle', params),
-        text: [t('conn.missing.textBefore', params), { code: agentCliPathEnv(backend) }, t('conn.missing.textAfter')],
-        retry: retryCheck,
-      },
-    },
-    notLoggedIn: {
-      dot: 'warning',
-      title: t('conn.login.title', params),
-      banner: { icon: 'key', title: t('conn.login.bannerTitle', params), text: [t('conn.login.text', params)], retry: retryCheck },
-    },
-    checkTimeout: {
-      dot: 'warning',
-      title: t('conn.timeout.title', params),
-      banner: { icon: 'alert', title: t('conn.timeout.bannerTitle', params), text: [t('conn.timeout.text')], retry: retryCheck },
-    },
-    unsupported: {
-      dot: 'warning',
-      title: t('diag.login.unsupported'),
-      banner: { icon: 'alert', title: t('conn.unsupported.title', params), text: [t('conn.unsupported.text', params)], retry: retryCheck },
-    },
-    incompatible: {
-      dot: 'warning',
-      title: t('diag.login.unsupported'),
-      banner: { icon: 'alert', title: t('diag.login.unsupported'), text: [t('conn.incompatible.text', params)], retry: retryCheck },
-    },
-    checkFailed: {
-      dot: 'warning',
-      title: t('conn.failed.title', params),
-      banner: {
-        icon: 'alert',
-        title: t('conn.failed.bannerTitle', params),
-        text: [t(agentState.reason === 'backendMismatch' ? 'conn.backendMismatch' : 'conn.failed.text', params)],
-        retry: retryCheck,
-      },
-    },
-    error: {
-      dot: 'offline',
-      title: t('conn.error.title', params),
-      banner: { icon: 'alert', title: t('conn.error.bannerTitle', params), text: [t('conn.error.text')], retry: retryCheck },
-    },
-  };
-}
+const connection = createConnectionController({
+  state,
+  dom,
+  bridgeClient,
+  runHistoryStore,
+  callbacks: {
+    selectedAgent: () => api.selectedAgent(),
+    effectiveAgentBackend: () => api.effectiveAgentBackend(),
+    renderSubmitControls: () => api.renderSubmitControls(),
+    setDrawerPortError: (invalid) => api.setDrawerPortError(invalid),
+    announcePanel,
+    renderGrokAvailability: () => api.renderGrokAvailability(),
+    renderAgentModels: () => api.renderAgentModels(),
+    renderAgentSettingAvailability: (running) => api.renderAgentSettingAvailability(running),
+    renderModelScreenAvailability: () => api.renderModelScreenAvailability(),
+  },
+});
 
-function renderBannerText(target, parts) {
-  const nodes = parts.map((part) => {
-    if (typeof part === 'string') return document.createTextNode(part);
-    const code = document.createElement('code');
-    code.textContent = part.code;
-    return code;
-  });
-  target.replaceChildren(...nodes);
-}
+const tabPickerController = createTabPickerController({
+  state,
+  dom,
+  boundTabId,
+  maybePrepareSession: () => connection.maybePrepareSession(),
+});
 
-let currentConnectionState = 'connecting';
+const turnRenderer = createTurnRenderer({ state, dom, services, api });
+const slashBatchController = createSlashBatchController({ state, dom, services, api });
+const runController = createRunController({ state, dom, services, api });
+const settingsController = createSettingsController({ state, dom, services, api });
 
-function setConnectionState(state) {
-  currentConnectionState = state;
-  const states = connectionStates();
-  const config = states[state] || states.error;
-  globalStatusDot.className = `status-dot ${config.dot}`;
-  globalStatusDot.title = config.title;
-  renderSubmitControls();
-  if (state === 'token' && advancedConnection) advancedConnection.open = true;
+Object.assign(
+  api,
+  connection,
+  tabPickerController,
+  turnRenderer,
+  slashBatchController,
+  runController,
+  settingsController,
+  {
+    refreshSecretVault,
+    getFocusedTabId,
+    announcePanel,
+    settleScheduledRun,
+    announceScheduledRun,
+    newConversationId,
+  },
+);
 
-  const banner = config.banner;
-  if (!banner) {
-    connectionBanner.classList.add('hidden');
-    return;
+function handleStorageChanges(changes, area) {
+  if (area !== 'local') return;
+  const indexChange = changes[HISTORY_INDEX_KEY];
+  const oldIndex = Array.isArray(indexChange?.oldValue) ? indexChange.oldValue : [];
+  const newIndex = Array.isArray(indexChange?.newValue) ? indexChange.newValue : [];
+  if (changes.execScope || changes.confirmRiskyActions || changes[RISKY_HOST_RULES_KEY]
+    || changes.secretValues || changes.bridgePort || changes.bridgeToken
+    || oldIndex.some(({ id }) => !newIndex.some((entry) => entry.id === id))) {
+    api.clearReadContinuation();
   }
-  connectionBannerIcon.innerHTML = icon(banner.icon, 16);
-  connectionBannerTitle.textContent = banner.title;
-  renderBannerText(connectionBannerText, banner.text);
-  connectionBannerMeta.textContent = `${bridgeClient.host}:${bridgeClient.port}`;
-  const retryLabel = document.createElement('span');
-  retryLabel.textContent = banner.retry;
-  btnBannerRetry.innerHTML = icon('refresh', 14);
-  btnBannerRetry.append(retryLabel);
-  connectionBanner.classList.remove('hidden');
-}
-
-function setBridgeIndicator(connected) {
-  bridgeDot.className = `status-dot ${connected ? 'online' : 'offline'}`;
-  bridgeAddrText.textContent = `ws://${bridgeClient.host}:${bridgeClient.port}`;
-}
-
-const AGY_BADGE_KEYS = [
-  'settings.checking',
-  'agy.badge.offline',
-  'conn.token.title',
-  'agy.badge.notInstalled',
-  'agy.badge.checkFailed',
-  'diag.login.unsupported',
-  'agy.badge.notLoggedIn',
-  'agy.badge.loggedIn',
-];
-let agyBadgeKey = 'settings.checking';
-let agyBadgeTone = '';
-
-function setAgyBadge(text, tone) {
-  agyBadgeKey = AGY_BADGE_KEYS.find((key) => t(key) === text) || null;
-  agyBadgeTone = tone || '';
-  agyDot.className = tone ? `status-dot ${tone}` : 'status-dot';
-  agyDrawerBadge.textContent = text;
-}
-
-function localeFor(preference) {
-  return resolveLocale(preference, globalThis.chrome?.i18n?.getUILanguage?.());
-}
-
-function setUiLocalePreference(value) {
-  const preference = normalizeLocalePreference(value);
-  if (drawerLocaleSelect) drawerLocaleSelect.value = preference;
-  setLocale(localeFor(preference));
-}
-
-const isMac = /^Mac/i.test(navigator.userAgentData?.platform || navigator.platform);
-const modifiedEnterLabel = isMac ? 'Cmd+Enter' : 'Ctrl+Enter';
-let sendKey = 'enter';
-
-function renderSendKeyHints() {
-  const shortcut = sendKey === 'mod-enter' ? modifiedEnterLabel : 'Enter';
-  const busy = submitBusy();
-  btnSend.title = t(busy ? (currentAgentLoop?.isPaused ? 'queue.send' : 'queue.sendTitle') : 'composer.sendTitle', { shortcut });
-  btnSend.setAttribute('aria-label', t(busy ? 'queue.send' : 'composer.send'));
-  btnResume.title = t('composer.resumeTitle', { shortcut });
-}
-
-function applySendKey(value) {
-  sendKey = value === 'mod-enter' ? value : 'enter';
-  setRadioValue('sendKey', sendKey);
-  renderSendKeyHints();
-}
-
-const themeQuery = globalThis.matchMedia?.('(prefers-color-scheme: light)') ?? null;
-let uiThemePreference = 'dark';
-
-function applyUiTheme(value) {
-  uiThemePreference = normalizeThemePreference(value);
-  document.documentElement.dataset.theme = effectiveTheme(uiThemePreference, themeQuery?.matches === true);
-  if (drawerThemeSelect) drawerThemeSelect.value = uiThemePreference;
-}
-
-themeQuery?.addEventListener?.('change', () => applyUiTheme(uiThemePreference));
-
-function renderLocale() {
-  applyTranslations();
-  if (diagnostics && !diagResult.classList.contains('hidden')) {
-    renderDiagnosticRows(diagTableBody, diagnostics.rows());
+  if (changes.bridgePort || changes.bridgeToken) {
+    const settings = {};
+    if (changes.bridgePort) settings.bridgePort = changes.bridgePort.newValue;
+    if (changes.bridgeToken) settings.bridgeToken = changes.bridgeToken.newValue;
+    api.applyBridgeSettings(settings);
   }
-  for (const logs of messageStream.querySelectorAll('.turn-logs')) {
-    const turn = turnsByLogs.get(logs);
-    if (turn?.runMetrics && turn.metricsFoot.children.length) {
-      fillMetricsRows(turn.metricsBody, turn.metricsFoot, turn.runMetrics);
-    }
+  if (changes.execScope) {
+    state.execScope = normalizeExecScope(changes.execScope.newValue);
+    api.renderExecScope();
+    state.preparedStandby = false;
   }
-  renderConfirmRiskyActionsUI();
-  renderPromptPlaceholder();
-  renderSendKeyHints();
-  renderDefaultModelOption();
-  renderEffortOptions();
-  renderGrokAvailability();
-  renderModelScreenAvailability();
-  setConnectionState(currentConnectionState);
-  if (agyBadgeKey) setAgyBadge(t(agyBadgeKey), agyBadgeTone);
-  secretSettings.refresh();
-  siteNoteSettings.refresh();
-  riskyHostSettings.refresh();
-  syncShortcutFormMode();
-  historyView.refresh();
-  renderConfirmationPendingBanner();
-  if (composerRetry) setAttachmentHint('');
-  renderAttachmentStrip();
-  closeTabPicker();
-  if (slashFillOpen && slashFillLocaleRefresh) slashFillLocaleRefresh();
-  else if (!slashPopup.classList.contains('hidden')) hideSlashPopup();
-  renderShortcutsList();
-  if (!settingsDrawer.classList.contains('hidden')) refreshHistorySummary();
-  refreshActiveTab();
-}
-
-const bridgeSettings = { bridgePort: 8765, bridgeToken: '' };
-let bridgeSettingsDeferred = false;
-let bridgeReconnectDeferred = false;
-
-function isCurrentBridgeSettings(stored) {
-  return (Number(stored.bridgePort) || 8765) === bridgeClient.port
-    && (stored.bridgeToken || '') === bridgeClient.token;
-}
-
-function applyBridgeSettings(settings, reconnect = false) {
-  if (Object.hasOwn(settings, 'bridgePort')) {
-    bridgeSettings.bridgePort = Number(settings.bridgePort) || 8765;
-    if (drawerPortInput) drawerPortInput.value = bridgeSettings.bridgePort;
-    setDrawerPortError(false);
+  if (changes.visionEnabled && dom.drawerVisionToggle) dom.drawerVisionToggle.checked = changes.visionEnabled.newValue !== false;
+  if (changes.modelScreenEnabled) {
+    if (dom.drawerModelScreenToggle) dom.drawerModelScreenToggle.checked = changes.modelScreenEnabled.newValue === true;
+    state.preparedStandby = false;
   }
-  if (Object.hasOwn(settings, 'bridgeToken')) {
-    bridgeSettings.bridgeToken = settings.bridgeToken || '';
-    drawerTokenInput.value = bridgeSettings.bridgeToken;
+  if (changes.historyEnabled && dom.drawerHistoryToggle) {
+    dom.drawerHistoryToggle.checked = services.historyEnabledTracker.observe(normalizeHistorySettings({ historyEnabled: changes.historyEnabled.newValue }).enabled);
   }
-  bridgeReconnectDeferred ||= reconnect;
-  if (currentAgentLoop) {
-    bridgeSettingsDeferred = true;
-    return;
+  if (changes.historyMaskInputs) dom.drawerHistoryMaskToggle.checked = changes.historyMaskInputs.newValue !== false;
+  for (const [key, input] of Object.entries({
+    interactiveMaxSteps: dom.drawerMaxStepsInput,
+    interactiveMaxMinutes: dom.drawerMaxMinutesInput,
+    interactiveMaxTokens: dom.drawerMaxTokensInput,
+  })) {
+    if (input && changes[key]) api.setInteractiveLimitInput(input, changes[key].newValue);
   }
-  bridgeSettingsDeferred = false;
-  const revision = bridgeClient.endpointRevision;
-  bridgeClient.setPort(bridgeSettings.bridgePort);
-  bridgeClient.setToken(bridgeSettings.bridgeToken);
-  bridgeAddrText.textContent = `ws://${bridgeClient.host}:${bridgeClient.port}`;
-  const reconnectNow = bridgeReconnectDeferred || revision !== bridgeClient.endpointRevision;
-  if (bridgeReconnectDeferred && revision === bridgeClient.endpointRevision) bridgeClient.resetSocket();
-  bridgeReconnectDeferred = false;
-  if (reconnectNow) {
-    preparedStandby = false;
-    if (bridgeClient.onStatusChange) void connectBridge();
+  if (changes.historyMaxEntries) api.setHistoryLimitInput(dom.drawerHistoryMaxEntriesInput, 'historyMaxEntries', changes.historyMaxEntries.newValue);
+  if (changes.historyMaxDays) api.setHistoryLimitInput(dom.drawerHistoryMaxDaysInput, 'historyMaxDays', changes.historyMaxDays.newValue);
+  if ((changes.savedShortcuts || changes.scheduledRunRecords) && !dom.settingsDrawer.classList.contains('hidden')) {
+    void api.renderShortcutsList();
   }
-}
-
-async function saveBridgeSetting(key, value) {
-  const revision = bridgeClient.endpointRevision;
-  await chrome.storage.local.set({ [key]: value });
-  applyBridgeSettings({ [key]: value }, revision === bridgeClient.endpointRevision);
-}
-
-const interactiveLimitInputs = {
-  interactiveMaxSteps: drawerMaxStepsInput,
-  interactiveMaxMinutes: drawerMaxMinutesInput,
-  interactiveMaxTokens: drawerMaxTokensInput,
-};
-
-function setInteractiveLimitInput(input, value) {
-  input.value = value ?? '';
-  validateInteractiveLimit(input);
+  if (changes.savedShortcuts && !state.slashFillOpen && state.slashCurrentQuery !== null) void api.refreshSlashSearch();
+  const modelChanges = AGENT_MODEL_SETTING_KEYS.filter((key) => changes[key] && services.agentModelSettings[key] !== changes[key].newValue);
+  for (const key of modelChanges) services.agentModelSettings[key] = changes[key].newValue;
+  if (changes.agentBackend) api.applyAgentBackendPreference(changes.agentBackend.newValue);
+  if (modelChanges.length) api.renderAgentModels();
+  if (changes.userInstructions) api.applySavedUserInstructions(changes.userInstructions.newValue);
+  if (changes.applyUserInstructionsToScheduled) {
+    state.applyUserInstructionsToScheduled = changes.applyUserInstructionsToScheduled.newValue === true;
+    if (dom.drawerUserInstructionsScheduled) dom.drawerUserInstructionsScheduled.checked = state.applyUserInstructionsToScheduled;
+  }
+  if (changes.uiLocale) api.setUiLocalePreference(changes.uiLocale.newValue);
+  if (changes.sendKey) api.applySendKey(changes.sendKey.newValue);
+  if (changes.uiTheme) api.applyUiTheme(changes.uiTheme.newValue);
+  if (changes.scheduledNotificationsEnabled && dom.drawerScheduledNotificationsToggle) {
+    dom.drawerScheduledNotificationsToggle.checked = changes.scheduledNotificationsEnabled.newValue !== false;
+  }
+  if (changes.interactiveNotificationsEnabled) {
+    state.interactiveNotificationsEnabled = changes.interactiveNotificationsEnabled.newValue === true;
+    if (dom.drawerInteractiveNotificationsToggle) dom.drawerInteractiveNotificationsToggle.checked = state.interactiveNotificationsEnabled;
+  }
+  if (changes.scheduledSaveFileNoticeShown) {
+    state.scheduledSaveFileNoticeShown = changes.scheduledSaveFileNoticeShown.newValue === true;
+    api.syncSaveFileFirstUseHint();
+  }
+  if (changes.confirmRiskyActions) {
+    state.confirmRiskyActions = resolveConfirmRiskyActions(changes.confirmRiskyActions.newValue);
+  }
+  if (changes.riskyApprovalEpoch) {
+    state.riskyApprovalEpoch = changes.riskyApprovalEpoch.newValue;
+    if (dom.schedAllowRisky) dom.schedAllowRisky.checked = false;
+  }
+  if (changes.previewPlanBeforeRun) {
+    state.previewPlanBeforeRun = changes.previewPlanBeforeRun.newValue === true;
+  }
+  if (changes.confirmRiskyActions || changes.previewPlanBeforeRun) {
+    api.renderConfirmRiskyActionsUI();
+  }
+  if (!dom.settingsDrawer.classList.contains('hidden')
+    && (HISTORY_INDEX_KEY in changes || HISTORY_SETTING_KEYS.some((key) => key in changes))) {
+    api.refreshHistorySummary();
+  }
 }
 
 async function init() {
@@ -1062,4263 +628,128 @@ async function init() {
     'sendKey',
     'uiTheme',
   ]);
-  applyUiTheme(stored.uiTheme);
+  api.applyUiTheme(stored.uiTheme);
   const initialLocalePreference = normalizeLocalePreference(stored.uiLocale);
-  if (drawerLocaleSelect) drawerLocaleSelect.value = initialLocalePreference;
-  setLocale(localeFor(initialLocalePreference));
+  if (dom.drawerLocaleSelect) dom.drawerLocaleSelect.value = initialLocalePreference;
+  setLocale(api.localeFor(initialLocalePreference));
   applyTranslations();
-  drawerSendKey.querySelector('input[value="mod-enter"] + span').textContent = modifiedEnterLabel;
-  applySendKey(stored.sendKey);
-  onLocaleChange(renderLocale);
-  applyBridgeSettings({ bridgePort: stored.bridgePort, bridgeToken: stored.bridgeToken });
-  contextIcon.innerHTML = icon('globe', 14);
+  dom.drawerSendKey.querySelector('input[value="mod-enter"] + span').textContent = services.modifiedEnterLabel;
+  api.applySendKey(stored.sendKey);
+  onLocaleChange(api.renderLocale);
+  api.applyBridgeSettings({ bridgePort: stored.bridgePort, bridgeToken: stored.bridgeToken });
+  dom.contextIcon.innerHTML = icon('globe', 14);
 
-  agentBackendPreference = normalizeAgentBackend(stored.agentBackend);
-  drawerBackendSelect.value = agentBackendPreference;
-  renderGrokAvailability();
-  drawerCliLabel.textContent = `${agentCliName(effectiveAgentBackend())} CLI`;
-  for (const key of AGENT_MODEL_SETTING_KEYS) agentModelSettings[key] = stored[key];
-  renderEffortOptions();
-  renderAgentSettingAvailability();
-  execScope = normalizeExecScope(stored.execScope);
-  renderExecScope();
-  if (drawerVisionToggle) {
-    drawerVisionToggle.checked = stored.visionEnabled !== false;
+  state.agentBackendPreference = normalizeAgentBackend(stored.agentBackend);
+  dom.drawerBackendSelect.value = state.agentBackendPreference;
+  api.renderGrokAvailability();
+  dom.drawerCliLabel.textContent = `${agentCliName(api.effectiveAgentBackend())} CLI`;
+  for (const key of AGENT_MODEL_SETTING_KEYS) services.agentModelSettings[key] = stored[key];
+  api.renderEffortOptions();
+  api.renderAgentSettingAvailability();
+  state.execScope = normalizeExecScope(stored.execScope);
+  api.renderExecScope();
+  if (dom.drawerVisionToggle) {
+    dom.drawerVisionToggle.checked = stored.visionEnabled !== false;
   }
-  if (drawerModelScreenToggle) {
-    drawerModelScreenToggle.checked = stored.modelScreenEnabled === true;
+  if (dom.drawerModelScreenToggle) {
+    dom.drawerModelScreenToggle.checked = stored.modelScreenEnabled === true;
   }
-  confirmRiskyActions = resolveConfirmRiskyActions(stored.confirmRiskyActions);
-  riskyApprovalEpoch = stored.riskyApprovalEpoch;
-  previewPlanBeforeRun = stored.previewPlanBeforeRun === true;
-  renderConfirmRiskyActionsUI();
-  for (const [key, input] of Object.entries(interactiveLimitInputs)) {
-    if (input) setInteractiveLimitInput(input, stored[key]);
+  state.confirmRiskyActions = resolveConfirmRiskyActions(stored.confirmRiskyActions);
+  state.riskyApprovalEpoch = stored.riskyApprovalEpoch;
+  state.previewPlanBeforeRun = stored.previewPlanBeforeRun === true;
+  api.renderConfirmRiskyActionsUI();
+  for (const [key, input] of Object.entries({
+    interactiveMaxSteps: dom.drawerMaxStepsInput,
+    interactiveMaxMinutes: dom.drawerMaxMinutesInput,
+    interactiveMaxTokens: dom.drawerMaxTokensInput,
+  })) {
+    if (input) api.setInteractiveLimitInput(input, stored[key]);
   }
-  applySavedUserInstructions(stored.userInstructions);
-  applyUserInstructionsToScheduled = stored.applyUserInstructionsToScheduled === true;
-  if (drawerUserInstructionsScheduled) drawerUserInstructionsScheduled.checked = applyUserInstructionsToScheduled;
-  if (drawerScheduledNotificationsToggle) drawerScheduledNotificationsToggle.checked = stored.scheduledNotificationsEnabled !== false;
-  interactiveNotificationsEnabled = stored.interactiveNotificationsEnabled === true;
-  if (drawerInteractiveNotificationsToggle) drawerInteractiveNotificationsToggle.checked = interactiveNotificationsEnabled;
-  scheduledSaveFileNoticeShown = stored.scheduledSaveFileNoticeShown === true;
-  chrome.storage?.onChanged?.addListener((changes, area) => {
-    if (area !== 'local') return;
-    const indexChange = changes[HISTORY_INDEX_KEY];
-    const oldIndex = Array.isArray(indexChange?.oldValue) ? indexChange.oldValue : [];
-    const newIndex = Array.isArray(indexChange?.newValue) ? indexChange.newValue : [];
-    if (changes.execScope || changes.confirmRiskyActions || changes[RISKY_HOST_RULES_KEY]
-      || changes.secretValues || changes.bridgePort || changes.bridgeToken
-      || oldIndex.some(({ id }) => !newIndex.some((entry) => entry.id === id))) {
-      clearReadContinuation();
-    }
-    if (changes.bridgePort || changes.bridgeToken) {
-      const settings = {};
-      if (changes.bridgePort) settings.bridgePort = changes.bridgePort.newValue;
-      if (changes.bridgeToken) settings.bridgeToken = changes.bridgeToken.newValue;
-      applyBridgeSettings(settings);
-    }
-    if (changes.execScope) {
-      execScope = normalizeExecScope(changes.execScope.newValue);
-      renderExecScope();
-      preparedStandby = false;
-    }
-    if (changes.visionEnabled && drawerVisionToggle) drawerVisionToggle.checked = changes.visionEnabled.newValue !== false;
-    if (changes.modelScreenEnabled) {
-      if (drawerModelScreenToggle) drawerModelScreenToggle.checked = changes.modelScreenEnabled.newValue === true;
-      preparedStandby = false;
-    }
-    if (changes.historyEnabled && drawerHistoryToggle) {
-      drawerHistoryToggle.checked = historyEnabledTracker.observe(normalizeHistorySettings({ historyEnabled: changes.historyEnabled.newValue }).enabled);
-    }
-    if (changes.historyMaskInputs) drawerHistoryMaskToggle.checked = changes.historyMaskInputs.newValue !== false;
-    for (const [key, input] of Object.entries(interactiveLimitInputs)) {
-      if (input && changes[key]) setInteractiveLimitInput(input, changes[key].newValue);
-    }
-    if (changes.historyMaxEntries) setHistoryLimitInput(drawerHistoryMaxEntriesInput, 'historyMaxEntries', changes.historyMaxEntries.newValue);
-    if (changes.historyMaxDays) setHistoryLimitInput(drawerHistoryMaxDaysInput, 'historyMaxDays', changes.historyMaxDays.newValue);
-    if ((changes.savedShortcuts || changes.scheduledRunRecords) && !settingsDrawer.classList.contains('hidden')) {
-      void renderShortcutsList();
-    }
-    if (changes.savedShortcuts && !slashFillOpen && slashCurrentQuery !== null) void refreshSlashSearch();
-    const modelChanges = AGENT_MODEL_SETTING_KEYS.filter((key) => changes[key] && agentModelSettings[key] !== changes[key].newValue);
-    for (const key of modelChanges) agentModelSettings[key] = changes[key].newValue;
-    if (changes.agentBackend) applyAgentBackendPreference(changes.agentBackend.newValue);
-    if (modelChanges.length) renderAgentModels();
-    if (changes.userInstructions) applySavedUserInstructions(changes.userInstructions.newValue);
-    if (changes.applyUserInstructionsToScheduled) {
-      applyUserInstructionsToScheduled = changes.applyUserInstructionsToScheduled.newValue === true;
-      if (drawerUserInstructionsScheduled) drawerUserInstructionsScheduled.checked = applyUserInstructionsToScheduled;
-    }
-    if (changes.uiLocale) setUiLocalePreference(changes.uiLocale.newValue);
-    if (changes.sendKey) applySendKey(changes.sendKey.newValue);
-    if (changes.uiTheme) applyUiTheme(changes.uiTheme.newValue);
-    if (changes.scheduledNotificationsEnabled && drawerScheduledNotificationsToggle) {
-      drawerScheduledNotificationsToggle.checked = changes.scheduledNotificationsEnabled.newValue !== false;
-    }
-    if (changes.interactiveNotificationsEnabled) {
-      interactiveNotificationsEnabled = changes.interactiveNotificationsEnabled.newValue === true;
-      if (drawerInteractiveNotificationsToggle) drawerInteractiveNotificationsToggle.checked = interactiveNotificationsEnabled;
-    }
-    if (changes.scheduledSaveFileNoticeShown) {
-      scheduledSaveFileNoticeShown = changes.scheduledSaveFileNoticeShown.newValue === true;
-      syncSaveFileFirstUseHint();
-    }
-    if (changes.confirmRiskyActions) {
-      confirmRiskyActions = resolveConfirmRiskyActions(changes.confirmRiskyActions.newValue);
-    }
-    if (changes.riskyApprovalEpoch) {
-      riskyApprovalEpoch = changes.riskyApprovalEpoch.newValue;
-      if (schedAllowRisky) schedAllowRisky.checked = false;
-    }
-    if (changes.previewPlanBeforeRun) {
-      previewPlanBeforeRun = changes.previewPlanBeforeRun.newValue === true;
-    }
-    if (changes.confirmRiskyActions || changes.previewPlanBeforeRun) {
-      renderConfirmRiskyActionsUI();
-    }
-  });
-  await secretSettings.load();
-  await siteNoteSettings.load();
-  await riskyHostSettings.load();
-  await loadHistorySettings();
-  toggleSchedFields();
+  api.applySavedUserInstructions(stored.userInstructions);
+  state.applyUserInstructionsToScheduled = stored.applyUserInstructionsToScheduled === true;
+  if (dom.drawerUserInstructionsScheduled) dom.drawerUserInstructionsScheduled.checked = state.applyUserInstructionsToScheduled;
+  if (dom.drawerScheduledNotificationsToggle) dom.drawerScheduledNotificationsToggle.checked = stored.scheduledNotificationsEnabled !== false;
+  state.interactiveNotificationsEnabled = stored.interactiveNotificationsEnabled === true;
+  if (dom.drawerInteractiveNotificationsToggle) dom.drawerInteractiveNotificationsToggle.checked = state.interactiveNotificationsEnabled;
+  state.scheduledSaveFileNoticeShown = stored.scheduledSaveFileNoticeShown === true;
+  subscribeStorageChanges(handleStorageChanges);
+  await services.secretSettings.load();
+  await services.siteNoteSettings.load();
+  await services.riskyHostSettings.load();
+  await api.loadHistorySettings();
+  api.toggleSchedFields();
 
-  bridgeClient.onStatusChange = handleBridgeStatus;
-  bridgeClient.onAgentAuthFailure = (backend) => statusVerifier.markLoginRequired(backend, agentState);
+  bridgeClient.onStatusChange = api.handleBridgeStatus;
+  bridgeClient.onAgentAuthFailure = (backend) => connection.statusVerifier.markLoginRequired(backend, state.agentState);
   bridgeClient.onLateUsage = lateRunUsage.record;
 
   setupEventListeners();
   setupBackgroundCommunication();
-  refreshActiveTab();
-  await connectBridge();
-}
-
-async function loadHistorySettings({ prune = true } = {}) {
-  const observedSeqBeforeLoad = historyEnabledTracker.observedSeq;
-  const stored = await chrome.storage.local.get(HISTORY_SETTING_KEYS);
-  const settings = normalizeHistorySettings(stored);
-  if (historyEnabledTracker.observedSeq === observedSeqBeforeLoad) {
-    drawerHistoryToggle.checked = historyEnabledTracker.observe(settings.enabled);
-  }
-  drawerHistoryMaskToggle.checked = settings.maskInputs;
-  setHistoryLimitInput(drawerHistoryMaxEntriesInput, 'historyMaxEntries', stored.historyMaxEntries);
-  setHistoryLimitInput(drawerHistoryMaxDaysInput, 'historyMaxDays', stored.historyMaxDays);
-  if (prune) runHistoryStore.prune().catch(() => {});
-}
-
-function setHistoryLimitInput(input, key, value) {
-  const settings = normalizeHistorySettings({ [key]: value });
-  input.value = value ? (key === 'historyMaxEntries' ? settings.maxEntries : settings.maxDays) : '';
-  input.setCustomValidity('');
-}
-
-let historySummarySeq = 0;
-
-async function refreshHistorySummary() {
-  const seq = ++historySummarySeq;
-  try {
-    await runHistoryStore.prune();
-    const [entries, settings] = await Promise.all([runHistoryStore.list(), runHistoryStore.getSettings()]);
-    if (seq !== historySummarySeq) return;
-    renderHistorySummary(historySummary, entries, settings);
-  } catch {
-    if (seq === historySummarySeq) historySummary.textContent = t('settings.historySummaryFailed');
-  }
-}
-
-let reconnectTimer = null;
-let reconnectDelayMs = 5000;
-
-function resetAutoReconnect() {
-  reconnectDelayMs = 5000;
-  if (reconnectTimer) {
-    clearTimeout(reconnectTimer);
-    reconnectTimer = null;
-  }
-}
-
-function scheduleAutoReconnect() {
-  if (reconnectTimer) return;
-  reconnectTimer = setTimeout(async () => {
-    reconnectTimer = null;
-    if (bridgeClient.isConnected) {
-      resetAutoReconnect();
-      return;
-    }
-    try {
-      await connectBridge(true);
-    } catch {}
-
-    if (!bridgeClient.isConnected) {
-      reconnectDelayMs = Math.min(reconnectDelayMs * 2, 30000);
-      scheduleAutoReconnect();
-    } else {
-      resetAutoReconnect();
-    }
-  }, reconnectDelayMs);
-}
-
-function connectBridge(silent = false) {
-  const attempt = connectBridgeOnce(silent);
-  return silent ? attempt : trackAgentCheck(attempt);
-}
-
-const bridgeOpenChecks = new WeakMap();
-
-async function connectBridgeOnce(silent, { forceStatus = false } = {}) {
-  let revision = bridgeClient.endpointRevision;
-  if (!silent && !bridgeClient.isConnected) {
-    setConnectionState('connecting');
-  }
-
-  const openSocket = async () => {
-    const connection = bridgeClient.connect();
-    const socket = bridgeClient.ws;
-    if (forceStatus && socket && !bridgeClient.isConnected) {
-      bridgeOpenChecks.set(socket, { force: true });
-    }
-    const isCurrent = () => revision === bridgeClient.endpointRevision
-      && socket === bridgeClient.ws && bridgeClient.isConnected;
-    await connection;
-    if (!isCurrent()) return false;
-    resetAutoReconnect();
-    await bridgeOpenChecks.get(socket)?.result;
-    return isCurrent();
-  };
-
-  if (bridgeClient.token) {
-    try {
-      return await openSocket();
-    } catch {
-      if (revision !== bridgeClient.endpointRevision) return false;
-    }
-  }
-
-  let tokenMismatch = false;
-  const previousInput = drawerTokenInput.value;
-  const fetched = await readBridgeTokenFile();
-  if (revision !== bridgeClient.endpointRevision) return false;
-  if (typeof fetched === 'string' && fetched !== bridgeClient.token) {
-    bridgeClient.setToken(fetched);
-    bridgeSettings.bridgeToken = fetched;
-    revision = bridgeClient.endpointRevision;
-    if (drawerTokenInput.value === previousInput) drawerTokenInput.value = fetched;
-    await chrome.storage.local.set({ bridgeToken: fetched });
-    if (revision !== bridgeClient.endpointRevision) return false;
-    try {
-      return await openSocket();
-    } catch {
-      if (revision !== bridgeClient.endpointRevision) return false;
-      tokenMismatch = true;
-    }
-  } else if (fetched?.denied || (typeof fetched === 'string' && fetched === bridgeClient.token)) {
-    tokenMismatch = true;
-  }
-
-  if (!silent) {
-    setBridgeIndicator(false);
-    if (tokenMismatch) {
-      setAgyBadge(t('conn.token.title'), 'offline');
-      setConnectionState('token');
-    } else {
-      setAgyBadge(t('agy.badge.offline'));
-      setConnectionState('offline');
-    }
-    scheduleAutoReconnect();
-  }
-  return false;
-}
-
-function handleBridgeStatus(connected, endpointChanged = false) {
-  if (!connected) {
-    statusVerifier.reset();
-    setAgentStatus();
-    setBridgeIndicator(false);
-    diagResult.classList.add('hidden');
-    if (endpointChanged) {
-      resetAutoReconnect();
-      setAgyBadge(t('settings.checking'));
-      setConnectionState('connecting');
-      return;
-    }
-    setAgyBadge(t('agy.badge.offline'));
-    setConnectionState('offline');
-    scheduleAutoReconnect();
-  } else {
-    resetAutoReconnect();
-    setBridgeIndicator(true);
-    announcePanel();
-    const socket = bridgeClient.ws;
-    const force = bridgeOpenChecks.get(socket)?.force ?? false;
-    bridgeOpenChecks.set(socket, { force, result: verifyAgentStatus({ force }) });
-  }
-}
-
-const statusVerifier = createStatusVerifier({
-  bridgeClient,
-  onStateChange: (state) => {
-    setConnectionState(state);
-    if (state === 'ready' && promptInput.value.trim()) maybePrepareSession();
-  },
-  onBadgeChange: (text, tone) => setAgyBadge(text, tone),
-  onStatus: setAgentStatus,
-});
-
-function setAgentStatus(status = { installed: false, loggedIn: false }) {
-  if (agentState.backend !== status.backend || !status.loggedIn) preparedStandby = false;
-  agentState = status;
-  drawerCliLabel.textContent = `${agentCliName(effectiveAgentBackend())} CLI`;
-  renderGrokAvailability();
-  renderAgentModels();
-  renderAgentSettingAvailability();
-  renderModelScreenAvailability();
-}
-
-function applyAgentBackendPreference(value) {
-  const next = normalizeAgentBackend(value);
-  drawerBackendSelect.value = next;
-  if (next === agentBackendPreference) return;
-  agentBackendPreference = next;
-  statusVerifier.reset();
-  preparedStandby = false;
-  setAgentStatus();
-  diagResult.classList.add('hidden');
-  if (bridgeClient.isConnected) {
-    setAgyBadge(t('settings.checking'));
-    setConnectionState('connecting');
-    verifyAgentStatus();
-  }
-}
-
-function trackAgentCheck(promise) {
-  const tracked = promise.finally(() => {
-    if (agentCheckPending === tracked) agentCheckPending = null;
-  });
-  agentCheckPending = tracked;
-  return tracked;
-}
-
-function verifyAgentStatus(options) {
-  return trackAgentCheck(statusVerifier.verify({ ...options, backend: agentBackendPreference || undefined }));
-}
-
-async function retryConnection() {
-  if (bridgeClient.isConnected) {
-    await verifyAgentStatus({ force: true });
-  } else {
-    await connectBridge();
-  }
-}
-
-let diagnosticsRunning = false;
-let diagnostics = null;
-
-async function runDiagnostics(force) {
-  if (diagnosticsRunning) return;
-  diagnosticsRunning = true;
-  btnRunDiagnostics.disabled = true;
-  btnRunDiagnosticsForce.disabled = true;
-  try {
-    const { interactiveMaxTokens } = await chrome.storage.local.get('interactiveMaxTokens');
-    const preference = agentBackendPreference;
-    let revision = bridgeClient.endpointRevision;
-    let socket = bridgeClient.ws;
-    let openingCheck;
-    const result = await runConnectionDiagnostics({
-      bridgeClient,
-      connect: async () => {
-        const connected = await connectBridgeOnce(true, { forceStatus: force });
-        if (connected && bridgeClient.isConnected) {
-          revision = bridgeClient.endpointRevision;
-          socket = bridgeClient.ws;
-          openingCheck = bridgeOpenChecks.get(socket);
-          return true;
-        }
-        return false;
-      },
-      fetchBridgeToken: readBridgeTokenFile,
-      extensionId: chrome.runtime.id,
-      checkStatus: (options) => {
-        if (socket !== bridgeClient.ws || !bridgeClient.isConnected) return;
-        const check = openingCheck;
-        openingCheck = null;
-        return check && (!options.force || check.force) ? check.result : verifyAgentStatus(options);
-      },
-      backend: effectiveAgentBackend(),
-      historyStore: runHistoryStore,
-      tokenBudget: positiveTokenBudget(interactiveMaxTokens),
-      force,
-    });
-    if (preference !== agentBackendPreference || revision !== bridgeClient.endpointRevision) return;
-    if (result.connected && (socket !== bridgeClient.ws || !bridgeClient.isConnected)) return;
-    diagnostics = result;
-    renderDiagnosticRows(diagTableBody, diagnostics.rows());
-    diagResult.classList.remove('hidden');
-  } finally {
-    diagnosticsRunning = false;
-    btnRunDiagnostics.disabled = false;
-    btnRunDiagnosticsForce.disabled = false;
-  }
-}
-
-function showTabIcon(tab, container = contextIcon) {
-  container.innerHTML = '';
-  if (tab?.favIconUrl && tab.favIconUrl.startsWith('http')) {
-    const img = document.createElement('img');
-    img.src = tab.favIconUrl;
-    img.alt = '';
-    img.width = 14;
-    img.height = 14;
-    img.onerror = () => {
-      container.innerHTML = icon('globe', 14);
-    };
-    container.appendChild(img);
-  } else {
-    container.innerHTML = icon('globe', 14);
-  }
-}
-
-function tabDomain(tab) {
-  try {
-    return new URL(tab.url).hostname || tab.url;
-  } catch {
-    return tab.url || 'browser';
-  }
-}
-
-function closeTabPicker() {
-  tabPickerGeneration += 1;
-  tabPicker.classList.add('hidden');
-  tabContextPill.setAttribute('aria-expanded', 'false');
-}
-
-async function openTabPicker({ onSelect, targetTabId, returnFocus = tabContextPill } = {}) {
-  if (runActive || currentAgentLoop?.isRunning) return;
-  if (!tabPicker.classList.contains('hidden')) {
-    closeTabPicker();
-    return;
-  }
-  const generation = ++tabPickerGeneration;
-  tabPicker.classList.remove('hidden');
-  tabContextPill.setAttribute('aria-expanded', 'true');
-  tabPickerList.replaceChildren();
-  btnResetTargetTab.classList.toggle('hidden', Boolean(onSelect));
-  tabPickerStatus.textContent = t('tabPicker.loading');
-  try {
-    const tabs = await chrome.tabs.query({ currentWindow: true });
-    if (generation !== tabPickerGeneration) return;
-    for (const tab of tabs) {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.className = 'tab-picker-option';
-      button.dataset.tabId = tab.id;
-      button.setAttribute('aria-pressed', String(tab.id === (onSelect ? targetTabId : selectedTargetTabId || currentTab?.id)));
-      const favicon = document.createElement('span');
-      favicon.className = 'tab-chip-icon';
-      showTabIcon(tab, favicon);
-      const copy = document.createElement('span');
-      copy.className = 'tab-picker-copy';
-      const title = document.createElement('span');
-      title.className = 'tab-chip-host';
-      title.textContent = tab.title || tabDomain(tab);
-      const domain = document.createElement('span');
-      domain.className = 'tab-picker-domain tab-chip-host';
-      domain.textContent = tabDomain(tab);
-      copy.append(title, domain);
-      button.append(favicon, copy);
-      button.addEventListener('click', () => {
-        if (generation !== tabPickerGeneration) return;
-        closeTabPicker();
-        if (onSelect) {
-          onSelect(tab);
-        } else {
-          selectedTargetTabId = tab.id;
-          refreshActiveTab();
-        }
-        returnFocus.focus();
-      });
-      tabPickerList.appendChild(button);
-    }
-    tabPickerStatus.textContent = t(tabs.length ? 'tabPicker.hint' : 'tabPicker.empty');
-    if (onSelect) tabPickerList.firstElementChild?.focus();
-    else btnResetTargetTab.focus();
-  } catch {
-    if (generation === tabPickerGeneration) tabPickerStatus.textContent = t('tabPicker.failed');
-  }
-}
-
-async function refreshActiveTab() {
-  const generation = ++tabRefreshGeneration;
-  try {
-    const running = Boolean(currentAgentLoop?.isRunning && currentAgentLoop.targetTabId);
-    let active = null;
-    if (!running) {
-      if (boundTabId) {
-        try {
-          active = await chrome.tabs.get(boundTabId);
-        } catch {
-          active = null;
-        }
-      } else {
-        const [queried] = await chrome.tabs.query({ active: true, currentWindow: true });
-        active = queried || null;
-      }
-    }
-    if (generation !== tabRefreshGeneration) return;
-    const tabId = headerTabId({
-      running,
-      targetTabId: currentAgentLoop?.targetTabId,
-      activeTabId: active?.id,
-    });
-    if (!tabId) {
-      if (!running) {
-        currentTab = null;
-        contextHost.textContent = t('tab.none');
-        showTabIcon(null);
-      }
-      return;
-    }
-    let tab = active;
-    if (running) {
-      try {
-        tab = await chrome.tabs.get(tabId);
-      } catch {
-        tab = currentTab?.id === tabId ? currentTab : null;
-      }
-      if (generation !== tabRefreshGeneration) return;
-    }
-    if (!tab) {
-      if (!running) contextHost.textContent = t('tab.none');
-      return;
-    }
-    if (!running) {
-      currentTab = tab;
-      if (promptInput.value.trim()) maybePrepareSession();
-    }
-    const oneShot = !running && selectedTargetTabId;
-    if (oneShot) {
-      try {
-        tab = await chrome.tabs.get(oneShot);
-      } catch {
-        tab = null;
-      }
-      if (generation !== tabRefreshGeneration || oneShot !== selectedTargetTabId) return;
-      if (!tab) {
-        contextHost.textContent = t('tab.oneShotClosed');
-        tabContextPill.title = t('tab.closedTitle');
-        showTabIcon(null);
-        return;
-      }
-    }
-
-    contextHost.textContent = `${oneShot ? t('tab.oneShotPrefix') : ''}${tabDomain(tab)}`;
-    const label = t(oneShot ? 'tab.oneShotLabel' : 'composer.targetTab');
-    tabContextPill.title = tab.title ? `${label} · ${tab.title}` : label;
-    showTabIcon(tab);
-  } catch {
-    if (generation === tabRefreshGeneration) contextHost.textContent = t('tab.error');
-  }
-}
-
-async function validateSubmitPrerequisites(goal, options, request) {
-  const batchBusy = Boolean(activeBatch && !options?.batchMeta);
-  const evaluation = evaluateSubmitPrerequisites({
-    runActive: runActive || batchBusy,
-    isLoopRunning: Boolean(currentAgentLoop?.isRunning),
-    submitGate: options.mcpRun ? null : submitGate,
-    goal,
-    isConnected: Boolean(bridgeClient?.isConnected),
-    agyState: { installed: agentState.installed, loggedIn: currentConnectionState === 'ready' && agentState.loggedIn },
-  });
-
-  if (!evaluation.ok) {
-    if (evaluation.reason === 'busy') {
-      if (goal && (runActive || currentAgentLoop?.isRunning || batchBusy) && !options?.silentRefusal) {
-        showBusySubmitRefusal(goal, options?.note, !options?.isScheduled && !options?.mcp);
-      }
-    } else if (evaluation.reason === 'bridge_offline') {
-      if (!options?.silentRefusal) {
-        showSubmitRefusal(goal, t('refuse.bridgeOffline'), {
-          badge: t('refuse.badge'),
-          title: t('refuse.title'),
-          note: options?.note || '',
-          forceScroll: !options?.isScheduled && !options?.mcp,
-        });
-      }
-    } else if (evaluation.reason === 'agy_not_ready') {
-      if (!options?.silentRefusal) {
-        showSubmitRefusal(goal, t('refuse.agyNotReady', { cli: agentCliName(options.agent.backend) }), {
-          badge: t('refuse.badge'),
-          title: t('refuse.title'),
-          note: options?.note || '',
-          forceScroll: !options?.isScheduled && !options?.mcp,
-        });
-      }
-    }
-    options?.onRefused?.(evaluation.reason);
-    return false;
-  }
-  request.ownsGate = !options.mcpRun;
-  if (options.isScheduled) {
-    try {
-      const tab = await chrome.tabs.create({ url: 'about:blank', active: false });
-      if (!tab?.id) throw new Error('no_tab');
-      request.preparedScheduledTabId = tab.id;
-      options.targetTabId = tab.id;
-    } catch {
-      if (request.cancelled) return false;
-      options.onRefused?.('scheduled_tab_failed');
-      return false;
-    }
-  } else if (options.resumeFrom) {
-    const tab = await chrome.tabs.get(request.targetTabId).catch(() => null);
-    if (request.cancelled) return false;
-    const available = tab && await cdpController.withDebugger(tab.id, () => chrome.tabs.get(tab.id)).catch(() => null);
-    if (request.cancelled) return false;
-    if (!available) {
-      options.onResumeTabUnavailable();
-      return false;
-    }
-    options.targetTabId = tab.id;
-  } else {
-    const targetTabId = request.targetTabId ?? (await request.activeTab)?.id;
-    if (request.cancelled) return false;
-    const tab = targetTabId ? await chrome.tabs.get(targetTabId).catch(() => null) : null;
-    options.targetTabId = tab?.id;
-  }
-  if (request.cancelled || options.mcpRun?.cancelled) return false;
-  if (!options.targetTabId) {
-    if (!options?.silentRefusal) {
-      showSubmitRefusal(goal, t('refuse.noTab'), {
-        badge: t('refuse.badge'),
-        title: t('refuse.title'),
-        note: options?.note || '',
-        forceScroll: !options?.isScheduled && !options?.mcp,
-      });
-    }
-    options?.onRefused?.('no_tab');
-    return false;
-  }
-  options.onTargetTabResolved?.(options.targetTabId);
-
-  if (options.mcpGoal) {
-    const tab = await chrome.tabs.get(options.targetTabId).catch(() => null);
-    const stored = await chrome.storage.local.get(RISKY_HOST_RULES_KEY);
-    if (request.cancelled || options.mcpRun?.cancelled) return false;
-    const rules = normalizeRiskyHostRules(stored[RISKY_HOST_RULES_KEY]);
-    const blocked = riskyHostBlocksRunStart(rules, tab?.url);
-    if (blocked) {
-      options.onRefused?.('risky_host_blocked');
-      return false;
-    }
-  }
-
-  return true;
-}
-
-function setRunningUI(running, { isScheduled = false, pauseState = 'none' } = {}) {
-  const showPause = running && !isScheduled && pauseState !== 'paused';
-  const showResume = running && !isScheduled && pauseState === 'paused';
-  if (btnPause) {
-    btnPause.classList.toggle('hidden', !showPause);
-    btnPause.disabled = pauseState === 'pausing';
-  }
-  if (btnResume) {
-    btnResume.classList.toggle('hidden', !showResume);
-  }
-  btnNewChat.disabled = running;
-  drawerBackendSelect.disabled = running;
-  renderAgentSettingAvailability(running);
-  if (composerScopeSelect) composerScopeSelect.disabled = running;
-  tabContextPill.classList.toggle('is-live', running);
-  tabContextPill.disabled = running;
-  if (running) closeTabPicker();
-  if (allowedHostsInput) allowedHostsInput.disabled = running;
-  if (pauseState === 'paused' && runningUiState.pauseState !== 'paused') pausedDraftSnapshot = promptInput.value;
-  else if (pauseState !== 'paused') pausedDraftSnapshot = null;
-  runningUiState = { running, isScheduled, pauseState };
-  renderSubmitControls();
-  renderPromptPlaceholder();
-  historyView.syncRetryState();
-}
-
-let pausedDraftSnapshot = null;
-let runningUiState = { running: false, isScheduled: false, pauseState: 'none' };
-
-function renderPromptPlaceholder() {
-  const { running, isScheduled, pauseState } = runningUiState;
-  let key = 'composer.promptPlaceholder';
-  if (running) {
-    if (isScheduled) key = 'composer.placeholderScheduled';
-    else if (pauseState === 'paused') key = 'composer.placeholderPaused';
-    else if (pauseState === 'pausing') key = 'composer.placeholderPausing';
-    else key = 'composer.placeholderRunning';
-  }
-  promptInput.placeholder = t(key);
-}
-
-function updateTurnPauseUI(turn, isScheduled, pauseState) {
-  setRunningUI(true, { isScheduled, pauseState });
-  if (!turn?.card || turn.finished) return;
-  const paused = pauseState === 'paused';
-  turn.card.classList.toggle('is-paused', paused);
-  if (turn.summaryIcon) {
-    turn.summaryIcon.innerHTML = paused ? icon('pause', 14) : '<span class="spinner"></span>';
-  }
-  if (paused) {
-    if (pendingImages.length > 0) {
-      setAttachmentHint(t('attach.pausedKeep'));
-    }
-    promptInput.focus();
-  } else if (pauseState === 'none') {
-    setAttachmentHint('');
-  }
-}
-
-function clearMessageArea() {
-  clearReadContinuation();
-  lateRunUsage.clear();
-  for (const image of stepShots.values()) image.removeAttribute('src');
-  stepShots.clear();
-  hideExtractSaveTools();
-  messageStream.innerHTML = '';
-  currentTurnElements = null;
-  if (pendingChatScrollFrame !== null) {
-    cancelAnimationFrame(pendingChatScrollFrame);
-    pendingChatScrollFrame = null;
-    forceChatScroll = false;
-  }
-  chatFollowingBottom = true;
-  chatFocusScrollHeld = false;
-  syncChatJumpButton();
-  chatViewport.scrollTop = 0;
-}
-
-function prepareSubmitUI(goal, options) {
-  if (options?.clearViewOnStart || (pendingBatchViewReset && !options?.batchMeta && !options?.isScheduled && !options?.mcp)) {
-    pendingBatchViewReset = false;
-    clearMessageArea();
-  }
-  if (options.consumeDraft) {
-    promptInput.value = '';
-    resizePromptInput();
-    hideSlashPopup();
-  }
-
-  if (welcomeHero) {
-    welcomeHero.classList.add('hidden');
-  }
-
-  const forceScroll = !options?.isScheduled && !options?.mcp;
-  appendUserMessage(goal, options?.attachments?.length || 0, options?.note || '', forceScroll);
-
-  const turn = createAssistantTurn(forceScroll);
-  turn.goal = goal;
-  currentTurnElements = turn;
-
-  setRunningUI(true, { isScheduled: Boolean(options?.isScheduled) });
-  options?.onAccepted?.();
-
-  return turn;
-}
-
-async function executeAgentTurn(goal, turn, options, request) {
-  const historyContext = chatHistory;
-  const resumed = options?.resumeFrom || null;
-  const checkpoint = readContinuations.get(resumed);
-  const continuation = checkpoint && checkpoint.conversationId === request.conversationId ? checkpoint.value : undefined;
-  const continuationGeneration = readContinuationGeneration;
-  readContinuations.delete(resumed);
-  const runGoal = resumed && !resumed.historyRetry ? resumed.goal : goal;
-  const isScheduled = Boolean(options?.isScheduled);
-  const mcp = options?.mcp === true;
-  const separateRun = mcp || isScheduled;
-  if (!separateRun && (resumed?.historyRetry || options?.isolateConversation)) {
-    bridgeClient.endConversation(conversationId);
-    preparedStandby = false;
-    request.conversationId = conversationId = newConversationId();
-    threadTurns = [];
-  }
-  const priorTurns = separateRun || resumed?.historyRetry || options?.isolateConversation
-    ? []
-    : threadTurns.filter((entry) => entry !== resumed?.entry).slice(-4);
-  const replayPath = resumed ? null : options?.replayPath || null;
-  const resultSchema = options?.resultSchema ?? resumed?.resultSchema ?? null;
-
-  let maxSteps = options?.maxSteps;
-  let maxDurationMs = options?.maxDurationMs;
-  let maxTokens = options?.maxTokens;
-
-  let loop = null;
-  let executionStarted = false;
-  const notifyOnCompletion = !separateRun && !options.mcpRun && !options.batchMeta;
-  let endedAt;
-  let panelVisible;
-  const captureCompletion = () => {
-    if (endedAt !== undefined) return;
-    endedAt = Date.now();
-    if (notifyOnCompletion) panelVisible = document.visibilityState === 'visible';
-  };
-
-  try {
-    if (!isScheduled) {
-      const storedKeys = [];
-      if (maxSteps === undefined) storedKeys.push('interactiveMaxSteps');
-      if (maxDurationMs === undefined) storedKeys.push('interactiveMaxMinutes');
-      if (maxTokens === undefined) storedKeys.push('interactiveMaxTokens');
-      if (storedKeys.length > 0) {
-        const storedLimit = await chrome.storage.local.get(storedKeys);
-        ensureSubmitNotStopped(request, options);
-        if (maxSteps === undefined && storedLimit.interactiveMaxSteps) {
-          maxSteps = Number(storedLimit.interactiveMaxSteps);
-        }
-        if (maxDurationMs === undefined && storedLimit.interactiveMaxMinutes) {
-          maxDurationMs = Number(storedLimit.interactiveMaxMinutes) * 60000;
-        }
-        if (maxTokens === undefined) {
-          maxTokens = positiveTokenBudget(storedLimit.interactiveMaxTokens);
-        }
-      }
-    } else {
-      maxTokens = positiveTokenBudget(maxTokens);
-    }
-    const storedRun = await chrome.storage.local.get([
-      'confirmRiskyActions', 'previewPlanBeforeRun', RISKY_HOST_RULES_KEY,
-      'execScope', 'visionEnabled', 'modelScreenEnabled',
-      'bridgePort', 'bridgeToken',
-    ]);
-    ensureSubmitNotStopped(request, options);
-    if (!isCurrentBridgeSettings(storedRun)) {
-      applyBridgeSettings({ bridgePort: storedRun.bridgePort, bridgeToken: storedRun.bridgeToken });
-      throw new Error(t('refuse.bridgeOffline'));
-    }
-    const runScope = mcp || isScheduled ? DEFAULT_EXEC_SCOPE : normalizeExecScope(storedRun.execScope);
-    if (options.attachments?.length && !imageAttachmentsAllowed(runScope)) {
-      throw new Error(t('attach.scopeDenied'));
-    }
-    const runConfirmRisky = resolveConfirmRiskyActions(storedRun.confirmRiskyActions);
-    const runRiskyHostRules = normalizeRiskyHostRules(storedRun[RISKY_HOST_RULES_KEY]);
-    const runPreviewPlan = !isScheduled && storedRun.previewPlanBeforeRun === true;
-    loop = new AgentLoop({
-      cdpController,
-      isScheduled,
-      maxSteps,
-      maxDurationMs,
-      maxTokens,
-      confirmRiskyActions: runConfirmRisky,
-      riskyHostRules: runRiskyHostRules,
-      allowRisky: options?.allowRisky === true,
-      allowedHosts: options.mcpGoal ? [] : (options?.allowedHosts || []),
-      onConfirmRisky: isScheduled ? null : (info) => promptUserRiskyConfirmation(turn, info),
-      previewPlanBeforeRun: runPreviewPlan,
-      onConfirmPlan: isScheduled ? null : (plan) => promptUserPlanConfirmation(turn, plan),
-      onStepLog: (entry) => {
-        handleStepLog(entry, turn);
-        mcpRuns.progress(options.mcpRun, loop.safeStatus, loop.currentStep);
-      },
-      onObservation: (view) => updateRunView(view, turn),
-      onMetrics: createTurnMetricsRenderer(turn),
-      onStatusChange: (statusInfo) => {
-        setTurnStatus(turn, statusInfo.text);
-        mcpRuns.progress(options.mcpRun, loop.safeStatus, loop.currentStep);
-      },
-      onPauseStateChange: (pauseState) => updateTurnPauseUI(turn, isScheduled, pauseState),
-    });
-
-    if (options.mcpRun && !mcpRuns.bind(options.mcpRun, loop)) {
-      throw Object.assign(new Error(t('mcp.refusal.stopped')), { outcome: 'stopped' });
-    }
-    hideExtractSaveTools();
-    currentAgentLoop = loop;
-    const runPromise = loop.start({
-      goal: runGoal,
-      targetTabId: options.targetTabId,
-      bridgeClient,
-      backend: options.agent.backend,
-      model: options.agent.model,
-      effort: options.agent.effort,
-      scope: runScope,
-      mcp,
-      mcpGoal: options.mcpGoal === true,
-      runId: options.mcpRun?.runId,
-      vision: !options.mcpGoal && storedRun.visionEnabled !== false,
-      screenToModel: !mcp && options.agent.supportsImages && storedRun.modelScreenEnabled === true,
-      threadContext: priorTurns.map((entry) => secretVault.redact(entry)),
-      conversationId: separateRun ? '' : request.conversationId,
-      resume: resumed ? { history: resumed.history, step: resumed.step, historyRetry: resumed.historyRetry } : undefined,
-      readContinuation: continuationGeneration === readContinuationGeneration ? continuation : undefined,
-      isScheduled,
-      onStarted: options?.onRunStarted,
-      maxSteps,
-      maxDurationMs,
-      maxTokens,
-      closeTabsOnSuccess: options?.closeTabsOnSuccess === true,
-      ...(replayPath ? { replayPath, replayInputs: options?.replayInputs || {} } : {}),
-      attachments: options?.attachments,
-      userInstructions: instructionsForRun({
-        userInstructions,
-        isScheduled,
-        applyToScheduled: applyUserInstructionsToScheduled,
-      }),
-      confirmRiskyActions: runConfirmRisky,
-      riskyHostRules: runRiskyHostRules,
-      allowRisky: options?.allowRisky === true,
-      allowedHosts: options?.allowedHosts || [],
-      confirmedOrigins: options?.confirmedOrigins || resumed?.confirmedOrigins || [],
-      resultSchema,
-      onExecutionStarted: options.batchMeta ? () => {
-        executionStarted = true;
-        return options.onExecutionStarted?.();
-      } : options.onExecutionStarted,
-    });
-    request.preparedScheduledTabId = null;
-    renderSubmitControls();
-    const result = await runPromise;
-    executionStarted = Boolean(executionStarted || result.executionStarted);
-    captureCompletion();
-    const reply = redactReply(describeRunResult(result));
-    turn.replayPath = reply.ok && !resumed ? result.replayPath || null : null;
-    turn.structured = reply.structured ?? null;
-    if (reply.metrics) turn.metrics = reply.metrics;
-    const entry = separateRun || options?.isolateConversation ? null : { goal: runGoal, result: reply.text };
-    if (entry) {
-      threadTurns = threadTurns.filter((item) => item !== resumed?.entry);
-      threadTurns.push(entry);
-      if (threadTurns.length > 8) threadTurns.shift();
-    }
-    turn.resumeFrom = {
-      goal: runGoal,
-      history: loop.history,
-      step: loop.currentStep,
-      entry,
-      targetTabId: loop.targetTabId,
-      allowedHosts: [...(loop.actionGuard?.allowedHosts || [])],
-      confirmedOrigins: [...(loop.actionGuard?.riskyState?.confirmedOrigins || [])],
-      permissionGeneration: continuationGeneration,
-      resultSchema,
-    };
-    if (reply.ok) {
-      renderInThreadDone(reply.text, turn, undefined, reply.structured, reply.notice);
-    } else {
-      const canContinue = !isScheduled && isLimitOutcome(reply.outcome);
-      const value = loop.takeReadContinuation();
-      if (canContinue && value && continuationGeneration === readContinuationGeneration) {
-        readContinuations.set(turn.resumeFrom, { conversationId: request.conversationId, value });
-        if (readContinuations.size > 8) readContinuations.delete(readContinuations.keys().next().value);
-      }
-      const resumeTab = canContinue ? await chrome.tabs.get(loop.targetTabId).catch(() => null) : null;
-      renderInThreadError(reply.text, turn, { outcome: reply.outcome, canContinue, resumeTab, mcp, mcpGoal: options.mcpGoal });
-    }
-    options?.onComplete?.(mcp ? { ...reply, agent: options.agent } : reply);
-    request.completedNormally = reply.ok === true && !submitStopped(request, options);
-    return result.executionStarted;
-  } catch (err) {
-    captureCompletion();
-    const outcome = loop?.isStopped ? (loop.stopOutcome || 'stopped') : (err.outcome || 'error');
-    renderInThreadError(err.message, turn, { outcome });
-    options?.onComplete?.({ ok: false, outcome, text: secretVault.redact(err.message), metrics: null, ...(mcp ? { agent: options.agent } : {}) });
-    return options.batchMeta ? executionStarted : undefined;
-  } finally {
-    if (currentAgentLoop === loop) {
-      if (loop?.runId) lateRunUsage.remember(loop.runId, loop.createLateUsageHandler());
-      currentAgentLoop = null;
-    }
-    if (!separateRun && options?.isolateConversation) {
-      bridgeClient.endConversation(conversationId);
-      conversationId = newConversationId();
-      threadTurns = [];
-    }
-    runActive = false;
-    if (!separateRun) preparedStandby = false;
-    if (bridgeSettingsDeferred) applyBridgeSettings({});
-    if (!submitQueue.length) releaseSubmit(request);
-    if (activeBatch) setRunningUI(true);
-    else setRunningUI(false);
-    turn.card.classList.remove('is-paused');
-    showExtractSaveTool(turn, loop);
-    finishTurn(turn);
-    const outcome = turn.outcome || 'error';
-    const { thread: savedThread, historySaveFailed, turnData } = options.batchMeta && !executionStarted
-      ? { thread: null }
-      : await saveTurnToHistory(turn, {
-        isScheduled,
-        shortcutId: options.shortcutId,
-        batchMeta: options.batchMeta || null,
-        historyContext: isScheduled || mcp || options.forceNewThread === true ? null : historyContext,
-        async prepareTurn() {
-          await refreshSecretVault().catch(() => {});
-          return secretVault.redact({
-            goal,
-            startedAt: turn.startedAt,
-            endedAt,
-            outcome,
-            label: turn.failureLabel,
-            result: outcome === 'done' ? turn.answerText : turn.errorText,
-            stepCount: turn.stepCount,
-            steps: turn.historySteps,
-            observedHosts: loop ? [...loop.observedHosts] : [],
-            metrics: turn.runMetrics,
-            model: options.agent.model || 'default',
-            replayPath: turn.replayPath,
-            effort: options.agent.effort,
-            ...(resultSchema ? { resultSchema } : {}),
-            ...(turn.structured ? { structured: turn.structured } : {}),
-          });
-        },
-      });
-    if (savedThread) {
-      turn.historyRecord = { threadId: savedThread.id, startedAt: turnData.startedAt };
-      if (turn.runMetrics && turn.runMetrics !== turnData.metrics) {
-        runHistoryStore.updateTurnMetrics(savedThread.id, turnData.startedAt, turn.runMetrics).catch(() => {});
-      }
-    }
-    options?.onSaved?.(savedThread);
-    if (isScheduled) {
-      notifyScheduledRunFinished({
-        shortcutId: options.shortcutId,
-        title: options.shortcutTitle,
-        outcome,
-        threadId: savedThread?.id ?? null,
-        historyNotice: historySaveFailed ? 'save_failed' : savedThread ? undefined : 'not_saved',
-        comparisonStatus: savedThread?.comparison?.status ?? 'unavailable',
-        notifyOnChangeOnly: options.notifyOnChangeOnly === true,
-        tabId: boundTabId,
-      });
-      const fallbackRecord = savedThread || options.saveOnComplete !== true
-        ? null
-        : buildTurnRecord({
-          ...turnData,
-          maskInputs: (await chrome.storage.local.get('historyMaskInputs').catch(() => ({}))).historyMaskInputs !== false,
-        });
-      const exportThread = savedThread || (fallbackRecord ? {
-        id: null,
-        goal: fallbackRecord.goal,
-        scheduled: true,
-        shortcutId: options.shortcutId ?? null,
-        createdAt: turn.startedAt || endedAt,
-        updatedAt: endedAt,
-        turns: [fallbackRecord],
-      } : null);
-      const hasSecret = containsSecretReference(turnData)
-        || containsSecretReference(secretVault.redact(turn.thoughtBody?.textContent))
-        || containsSecretReference(secretVault.redact(turn.consolePre?.textContent))
-        || containsSecretReference(secretVault.redact(turn.networkPre?.textContent));
-      options?.onFinished?.({ outcome, thread: exportThread, hasSecret });
-    } else if (notifyOnCompletion) {
-      notifyInteractiveRun({
-        outcome,
-        threadId: savedThread?.id ?? null,
-        durationMs: Math.max(0, endedAt - (Number(turn.startedAt) || endedAt)),
-        panelVisible,
-      });
-    }
-    await finishRunGif(turn);
-    await refreshActiveTab();
-  }
-}
-
-function redactReply(reply) {
-  return {
-    ...reply,
-    text: secretVault.redact(reply.text),
-    ...(reply.notice ? { notice: secretVault.redact(reply.notice) } : {}),
-    ...(reply.structured !== undefined ? { structured: secretVault.redact(reply.structured) } : {}),
-  };
-}
-
-async function saveTurnToHistory(turn, { isScheduled, shortcutId, batchMeta, historyContext, prepareTurn }) {
-  const previous = historyContext?.pending;
-  const queued = historyContext ? Promise.withResolvers() : null;
-  if (queued) historyContext.pending = queued.promise;
-
-  try {
-    if (previous) await previous;
-    const turnData = await prepareTurn();
-    try {
-      const thread = await runHistoryStore.recordTurn({
-        threadId: historyContext?.threadId ?? null,
-        scheduled: isScheduled,
-        shortcutId: isScheduled ? shortcutId : null,
-        batchMeta: isScheduled ? null : batchMeta,
-        turn: turnData,
-      });
-      if (thread && historyContext) historyContext.threadId = thread.id;
-      return { thread, historySaveFailed: false, turnData };
-    } catch (err) {
-      console.warn('[RunHistory] Turn save failed:', err?.message);
-      turn.saveNotice.textContent = t('turn.historySaveFailed');
-      turn.saveNotice.classList.remove('hidden');
-      return { thread: null, historySaveFailed: true, turnData };
-    }
-  } finally {
-    if (queued) {
-      if (historyContext.pending === queued.promise) delete historyContext.pending;
-      queued.resolve();
-    }
-  }
-}
-
-function isUsableReplayValue(value) {
-  const text = value.trim();
-  return text !== '' && !text.includes(MASKED_INPUT) && !MASKED_REPLAY_VALUE.test(text);
-}
-
-function collectReplayInputs(replayPath, linkedInputs = {}) {
-  const inputs = {};
-  for (const slot of replayInputSlots(replayPath)) {
-    const linkedValue = linkedInputs[slot];
-    if (typeof linkedValue === 'string' && isUsableReplayValue(linkedValue)) {
-      inputs[slot] = linkedValue;
-      continue;
-    }
-    const value = window.prompt(t('replay.prompt', { slot }), '');
-    if (value === null) return null;
-    if (isUsableReplayValue(value)) inputs[slot] = value;
-  }
-  return inputs;
-}
-
-function releaseSubmit(request) {
-  if (activeSubmit !== request) return;
-  if (request.ownsGate) submitGate.leave();
-  activeSubmit = null;
-  renderSubmitControls();
-}
-
-function submitStopped(request, options) {
-  return request.cancelled || options.mcpRun?.cancelled || (options.batchMeta && activeBatch?.cancelled);
-}
-
-function ensureSubmitNotStopped(request, options) {
-  if (submitStopped(request, options)) {
-    throw Object.assign(new Error(t('mcp.refusal.stopped')), { outcome: 'stopped' });
-  }
-}
-
-function submitBusy() {
-  return Boolean(activeSubmit || runActive || activeBatch || currentAgentLoop?.isRunning);
-}
-
-function canSteer() {
-  const loop = currentAgentLoop;
-  return Boolean(loop?.isRunning && !loop.isStopped && !loop.isPaused && !loop.pauseRequested
-    && !loop.isScheduled && !activeBatch && !activeSubmit?.mcp && !activeSubmit?.cancelled);
-}
-
-function renderSubmitControls() {
-  const busy = submitBusy();
-  renderSendKeyHints();
-  btnSend.disabled = !busy && currentConnectionState !== 'ready';
-  btnStop.classList.toggle('hidden', !busy);
-  btnSteer.classList.toggle('hidden', !canSteer());
-  renderSubmitQueue();
-}
-
-function removeQueuedSubmit(entry) {
-  const index = submitQueue.indexOf(entry);
-  if (index < 0) return;
-  submitQueue.splice(index, 1);
-  if (queueEdit?.entry === entry) queueEdit = null;
-  if (!submitQueue.length) queueHeld = false;
-}
-
-function renderSubmitQueue() {
-  const focused = document.activeElement;
-  const restoreEditor = focused?.tagName === 'TEXTAREA' && submitQueuePanel.contains(focused);
-  let queuedEditor;
-  submitQueuePanel.classList.toggle('hidden', !submitQueue.length);
-  submitQueueStatus.textContent = submitQueue.length
-    ? t(queueHeld ? 'queue.held' : 'queue.count', { count: submitQueue.length }) : '';
-  const rows = submitQueue.map((entry, index) => {
-    const row = document.createElement('li');
-    const addAction = (key, action) => {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.className = 'btn btn-secondary btn-sm';
-      button.textContent = t(key);
-      button.setAttribute('aria-label', t('queue.itemAction', { action: t(key), index: index + 1 }));
-      button.onclick = action;
-      row.append(button);
-      return button;
-    };
-    if (queueEdit?.entry === entry) {
-      const editor = document.createElement('textarea');
-      editor.className = 'field';
-      editor.rows = 2;
-      editor.value = queueEdit.text;
-      queuedEditor = editor;
-      editor.setAttribute('aria-label', t('queue.itemAction', { action: t('queue.edit'), index: index + 1 }));
-      editor.oninput = () => {
-        queueEdit.text = editor.value;
-        save.disabled = !editor.value.trim();
-      };
-      row.append(editor);
-      const save = addAction('queue.save', () => {
-        if (!editor.value.trim()) return;
-        entry.draft = { ...entry.draft, prompt: editor.value.trim(), retry: null, shortcut: null };
-        queueEdit = null;
-        renderSubmitQueue();
-        promptInput.focus();
-      });
-      save.disabled = !editor.value.trim();
-      addAction('queue.cancelEdit', () => {
-        queueEdit = null;
-        renderSubmitQueue();
-        promptInput.focus();
-      });
-      return row;
-    }
-    const text = document.createElement('p');
-    text.textContent = secretVault.redact(entry.draft.prompt);
-    if (entry.draft.images.length) text.textContent += ` · ${t('queue.images', { count: entry.draft.images.length })}`;
-    row.append(text);
-    if (entry.starting) return row;
-    addAction('queue.edit', () => {
-      queueEdit = { entry, text: entry.draft.prompt };
-      renderSubmitQueue();
-      submitQueueList.querySelector('textarea')?.focus();
-    });
-    addAction('queue.delete', () => {
-      removeQueuedSubmit(entry);
-      renderSubmitQueue();
-      promptInput.focus();
-    });
-    if (canSteer() && !entry.draft.images.length) {
-      addAction('queue.steer', async () => {
-        const draft = entry.draft;
-        if (await steerCurrentExecution(draft.prompt) && entry.draft === draft) {
-          removeQueuedSubmit(entry);
-          renderSubmitQueue();
-          promptInput.focus();
-        }
-      });
-    }
-    if (!submitBusy() && index === 0) {
-      addAction('queue.run', () => {
-        promptInput.focus();
-        void runQueuedSubmit(true);
-      }).disabled = currentConnectionState !== 'ready';
-    }
-    return row;
-  });
-  submitQueueList.replaceChildren(...rows);
-  if (restoreEditor && queuedEditor) {
-    queuedEditor.focus({ preventScroll: true });
-    queuedEditor.setSelectionRange(focused.selectionStart, focused.selectionEnd);
-  }
-}
-
-async function runQueuedSubmit(manual = false) {
-  const entry = submitQueue[0];
-  if (!entry || submitBusy() || (!manual && queueHeld)) return;
-  if (queueEdit?.entry === entry || currentConnectionState !== 'ready') {
-    queueHeld = true;
-    renderSubmitQueue();
-    return;
-  }
-  queueHeld = false;
-  setAttachmentHint('');
-  const initialHint = attachmentHint.textContent;
-  entry.starting = true;
-  entry.cancelled = false;
-  let started;
-  try {
-    started = await handleUserSubmit(entry.draft.prompt, { queueEntry: entry, silentRefusal: true });
-  } catch {
-    started = false;
-  } finally {
-    entry.starting = false;
-    renderSubmitQueue();
-    if (!started && submitQueue.includes(entry) && !entry.cancelled && attachmentHint.textContent === initialHint) {
-      setAttachmentHint(t('queue.startFailed'));
-    }
-  }
-}
-
-function composerDraft() {
-  return {
-    prompt: promptInput.value,
-    revision: promptRevision,
-    images: pendingImages,
-    retry: composerRetry,
-    shortcut: composerShortcut,
-    hosts: allowedHostsInput?.value ?? '',
-  };
-}
-
-function enqueueSubmit({ prompt, revision = 0, images = [], retry = null, shortcut = null, hosts = '' }) {
-  const targetTabId = selectedTargetTabId ?? boundTabId;
-  submitQueue.push({
-    draft: { prompt, revision, images, retry, shortcut, hosts },
-    targetTabId,
-    activeTab: targetTabId ? null : chrome.tabs.query({ active: true, currentWindow: true }).then(([tab]) => tab, () => null),
-  });
-  renderSubmitQueue();
-}
-
-function clearQueuedComposerDraft() {
-  promptInput.value = '';
-  promptRevision += 1;
-  composerShortcut = null;
-  clearComposerRetry();
-  clearPendingImages();
-  if (allowedHostsInput && !allowedHostsInput.disabled) allowedHostsInput.value = '';
-  resizePromptInput();
-  hideSlashPopup();
-}
-
-async function steerCurrentExecution(note) {
-  const fromComposer = note === undefined;
-  const prompt = note ?? promptInput.value;
-  const revision = promptRevision;
-  const text = prompt.trim();
-  if (!text || steering || !canSteer()) return false;
-  if (fromComposer && (pendingImages.length || preparingImageCount)) {
-    setAttachmentHint(t('queue.textOnly'));
-    return false;
-  }
-  const loop = currentAgentLoop;
-  steering = true;
-  let result;
-  try {
-    result = await loop.steer(text);
-  } finally {
-    steering = false;
-  }
-  if (currentAgentLoop !== loop) return false;
-  if (result !== 'accepted') {
-    setAttachmentHint(result === 'limitExceeded'
-      ? t('queue.steerLimitExceeded', { limit: USER_NOTE_LIMIT })
-      : t('queue.steerUnavailable'));
-    return false;
-  }
-  if (fromComposer && revision === promptRevision && prompt === promptInput.value
-    && !pendingImages.length && !preparingImageCount) clearQueuedComposerDraft();
-  else setAttachmentHint('');
-  return true;
-}
-
-async function handleUserSubmit(promptText, options = {}) {
-  const fromComposer = promptText === undefined;
-  const rawGoal = (promptText ?? promptInput.value).trim();
-  if (options.mcpRun?.cancelled) {
-    options.onRefused?.('stopped');
-    return false;
-  }
-  if (fromComposer && preparingImageCount > 0) {
-    setAttachmentHint(t('attach.preparing'));
-    return false;
-  }
-  const entry = options.queueEntry;
-  const draft = fromComposer ? composerDraft() : entry?.draft ?? null;
-  if (fromComposer && !rawGoal) {
-    if (draft.images.length) setAttachmentHint(t('attach.needGoal'));
-    return false;
-  }
-  if (activeSubmit || runActive || currentAgentLoop?.isRunning || (activeBatch && !options.batchMeta)) {
-    if (fromComposer) {
-      if (activeSubmit?.draft?.revision === draft.revision && activeSubmit.draft.prompt === draft.prompt
-        && activeSubmit.draft.images === draft.images) return false;
-      enqueueSubmit(draft);
-      clearQueuedComposerDraft();
-      return true;
-    }
-    if (rawGoal && (activeBatch || runActive) && !options.silentRefusal) showBusySubmitRefusal(secretVault.redact(rawGoal), options.note, !options?.isScheduled && !options?.mcp);
-    options.onRefused?.('busy');
-    return false;
-  }
-
-  const selectedTabId = !entry && !options.mcp && !options.isScheduled && !options.resumeFrom && !draft?.retry
-    ? selectedTargetTabId : null;
-  const targetTabId = entry ? entry.targetTabId
-    : options.mcpTargetTabId ?? options.resumeFrom?.targetTabId ?? selectedTabId ?? (boundTabId || null);
-  const request = {
-    conversationId,
-    draft: fromComposer ? draft : null,
-    queueEntry: entry,
-    mcp: Boolean(options.mcp),
-    targetTabId,
-    activeTab: entry ? entry.activeTab : !targetTabId && !options.isScheduled && !options.resumeFrom
-      ? chrome.tabs.query({ active: true, currentWindow: true }).then(([tab]) => tab, () => null)
-      : null,
-    cancelled: false,
-    ownsGate: false,
-    preparedScheduledTabId: null,
-  };
-  activeSubmit = request;
-  try {
-    renderSubmitControls();
-    return await prepareAgentSubmit(rawGoal, draft, selectedTabId, { ...options }, request);
-  } finally {
-    if (request.preparedScheduledTabId !== null) {
-      await chrome.tabs.remove(request.preparedScheduledTabId).catch(() => {});
-    }
-    if (activeSubmit === request) {
-      if (submitQueue.length && !options.batchMeta && !request.completedNormally) queueHeld = true;
-      releaseSubmit(request);
-      if (request.completedNormally && !request.cancelled && !options.batchMeta) void runQueuedSubmit();
-    }
-  }
-}
-
-async function prepareAgentSubmit(rawGoal, draft, selectedTabId, options, request) {
-  const refuseIfStopped = () => {
-    if (!submitStopped(request, options)) return false;
-    options.onRefused?.('stopped');
-    return true;
-  };
-  if (!secretVaultLoaded || options.mcp) await refreshSecretVault();
-  if (refuseIfStopped()) return false;
-  const goal = secretVault.redact(rawGoal);
-  const images = draft?.images || [];
-  if (images.length > 0 && !goal) {
-    setAttachmentHint(t('attach.needGoal'));
-    return false;
-  }
-  const storedBridge = await chrome.storage.local.get(['bridgePort', 'bridgeToken']);
-  if (refuseIfStopped()) return false;
-  if (!isCurrentBridgeSettings(storedBridge)) {
-    applyBridgeSettings({ bridgePort: storedBridge.bridgePort, bridgeToken: storedBridge.bridgeToken });
-  }
-  if (agentCheckPending) {
-    setAttachmentHint(t('attach.checkingAgy', { cli: agentCliName(effectiveAgentBackend()) }));
-    try {
-      while (agentCheckPending && !submitStopped(request, options)) await agentCheckPending;
-    } finally {
-      if (activeSubmit === request) setAttachmentHint('');
-    }
-  }
-  if (refuseIfStopped()) return false;
-
-  let allowedHosts = options.allowedHosts;
-  if (draft && confirmRiskyActions && allowedHostsInput) {
-    try {
-      allowedHosts = parseAllowedHosts(draft.hosts);
-    } catch (err) {
-      setAttachmentHint(err.message);
-      return false;
-    }
-  }
-  options.agent = selectedAgent();
-  if (images.length > 0 && !options.agent.supportsImages) {
-    setAttachmentHint(t('attach.backendDenied', { cli: agentCliName(options.agent.backend) }));
-    return false;
-  }
-  const valid = await validateSubmitPrerequisites(goal, options, request);
-  if (refuseIfStopped() || !valid) return false;
-  if (options.beforeBatchRowStart) {
-    const ready = await options.beforeBatchRowStart();
-    if (refuseIfStopped() || !ready) return false;
-  }
-  if (images.length > 0 && secretVault.entries.length > 0) {
-    setAttachmentHint(t('attach.secretBlocked'));
-    return false;
-  }
-  if (images.length > 0 && !imageAttachmentsAllowed(normalizeExecScope((await chrome.storage.local.get('execScope')).execScope))) {
-    setAttachmentHint(t('attach.scopeDenied'));
-    return false;
-  }
-  if (refuseIfStopped()) return false;
-
-  const retry = draft?.retry;
-  if (retry) {
-    options.resumeFrom = {
-      step: retry.step,
-      history: [],
-      historyRetry: true,
-      ...(retry.resultSchema ? { resultSchema: retry.resultSchema } : {}),
-    };
-  }
-  const shortcut = draft?.shortcut?.prompt === goal ? draft.shortcut : null;
-  const replayPath = draft ? (retry || shortcut?.resultSchema ? null : shortcut?.replayPath) : options.replayPath || null;
-  const resultSchema = draft ? (retry || shortcut)?.resultSchema || null : options.resultSchema || null;
-  const replayInputs = replayPath && draft ? collectReplayInputs(replayPath, shortcut?.replayInputs) : options.replayInputs || {};
-  if (replayInputs === null) return false;
-
-  const consumeDraft = request.draft && draft.prompt === promptInput.value && draft.revision === promptRevision
-    && draft.images === pendingImages && draft.retry === composerRetry && draft.shortcut === composerShortcut
-    && draft.hosts === (allowedHostsInput?.value ?? '') && preparingImageCount === 0;
-  if (consumeDraft) {
-    composerShortcut = null;
-    clearComposerRetry();
-    clearPendingImages();
-    if (allowedHostsInput) allowedHostsInput.value = '';
-  } else if (!draft && !options.isScheduled && !options.mcp) {
-    clearComposerRetry();
-  }
-  if ((selectedTabId && selectedTargetTabId === selectedTabId) || (retry && consumeDraft)) selectedTargetTabId = null;
-  const attachments = images.map(({ mimeType, data }) => ({ mimeType, data }));
-  await options?.onStarted?.();
-  if (submitStopped(request, options)) return false;
-  if (options.queueEntry) removeQueuedSubmit(options.queueEntry);
-  request.draft = null;
-  request.queueEntry = null;
-  runActive = true;
-  const turn = prepareSubmitUI(goal, { ...options, attachments, consumeDraft });
-  const executionStarted = await executeAgentTurn(goal, turn, { ...options, allowedHosts, attachments, replayPath, replayInputs, resultSchema }, request);
-  return executionStarted !== false;
-}
-
-function pauseCurrentExecution() {
-  if (!currentAgentLoop?.isRunning || currentAgentLoop.isScheduled) return;
-  currentAgentLoop.pause();
-}
-
-function resumeCurrentExecution() {
-  if (!currentAgentLoop?.isRunning || !currentAgentLoop.isPaused) return;
-  const decision = decideResumeDraft(pausedDraftSnapshot ?? '', promptInput.value);
-  promptInput.value = decision.composer;
-  resizePromptInput();
-  setAttachmentHint('');
-  hideSlashPopup();
-  if (decision.note) composerShortcut = null;
-  currentAgentLoop.resume(decision.note);
-}
-
-function stopAgentExecution(loop) {
-  preparedStandby = false;
-  loop?.stop();
-  bridgeClient.stop();
-  setTurnStatus(currentTurnElements, t('turn.stopping'));
-}
-
-function stopCurrentExecution() {
-  if (submitQueue.length) queueHeld = true;
-  if (activeSubmit) {
-    activeSubmit.cancelled = true;
-    if (activeSubmit.queueEntry) activeSubmit.queueEntry.cancelled = true;
-  }
-  clearReadContinuation();
-  if (activeBatch) activeBatch.cancelled = true;
-  if (mcpRuns.cancel().status !== 'not_running') {
-    renderSubmitControls();
-    return;
-  }
-  if (activeSubmit && !currentAgentLoop) {
-    if (runActive) setTurnStatus(currentTurnElements, t('turn.stopping'));
-    else {
-      releaseSubmit(activeSubmit);
-      setAttachmentHint('');
-    }
-    renderSubmitControls();
-    return;
-  }
-  stopAgentExecution(currentAgentLoop);
-  renderSubmitControls();
-}
-
-function startNewChat() {
-  if (runActive || currentAgentLoop?.isRunning || activeBatch) return;
-  if (activeSubmit) {
-    activeSubmit.cancelled = true;
-    releaseSubmit(activeSubmit);
-  }
-  submitQueue.length = 0;
-  queueHeld = false;
-  queueEdit = null;
-  renderSubmitControls();
-  chatGeneration += 1;
-  preparingImageCount = 0;
-  bridgeClient.endConversation(conversationId);
-  preparedStandby = false;
-  clearMessageArea();
-  threadTurns = [];
-  composerShortcut = null;
-  clearComposerRetry();
-  chatHistory = {};
-  pendingBatchViewReset = false;
-  conversationId = newConversationId();
-  clearPendingImages();
-  selectedTargetTabId = null;
-  if (allowedHostsInput) allowedHostsInput.value = '';
-  promptInput.value = '';
-  resizePromptInput();
-  refreshActiveTab();
-  if (welcomeHero) welcomeHero.classList.remove('hidden');
-  hideSlashPopup();
-  promptInput.focus();
-}
-
-const ACTION_ICONS = {
-  click: 'pointer',
-  double_click: 'pointer',
-  right_click: 'pointer',
-  click_at: 'pointer',
-  drag: 'move',
-  hover: 'target',
-  type: 'type',
-  form_input: 'type',
-  press_key: 'keyboard',
-  scroll: 'scroll',
-  navigate: 'navigate',
-  history: 'undo',
-  snapshot: 'eye',
-  read: 'file',
-  extract_table: 'file',
-  find: 'search',
-  find_search: 'search',
-  wait: 'clock',
-  javascript: 'code',
-  read_console: 'terminal',
-  read_network: 'activity',
-  list_tools: 'wrench',
-  call_tool: 'wrench',
-  upload: 'upload',
-  dialog: 'message',
-  list_tabs: 'list',
-  switch_tab: 'swap',
-  new_tab: 'tabPlus',
-  close_tab: 'x',
-  save_pdf: 'download',
-  save_download: 'download',
-  user_note: 'message',
-  timeout: 'clock',
-};
-
-const DONE_FALLBACK_MESSAGE = '작업 완료';
-const TERMINAL_STEP_ACTIONS = new Set(['done', 'error', 'timeout', 'stall', 'read_limit', 'budget']);
-
-function describeAction(actionText) {
-  const raw = String(actionText || '').trim();
-  const [type = '', ...rest] = raw.split(/\s+/);
-  const ref = raw.match(/\[Ref ([^\]]+)\]/);
-  let detail = rest.join(' ').replace(/\[Ref [^\]]+\]/g, '').replace(/https?:\/\//g, '').trim();
-  if (!detail && ref) detail = `ref ${ref[1]}`;
-  const actionKey = type.toLowerCase();
-  const iconName = ACTION_ICONS[actionKey] || 'zap';
-  const verb = ACTION_ICONS[actionKey] ? t(`action.${actionKey}`) : (type || t('action.fallback'));
-  return { verb, iconName, detail };
-}
-
-function formatClock(ms) {
-  const total = Math.max(0, Math.floor(ms / 1000));
-  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
-}
-
-function appendUserMessage(text, imageCount = 0, note = '', forceScroll = true) {
-  const div = document.createElement('div');
-  div.className = 'user-msg';
-  div.textContent = text;
-  if (note) {
-    const label = document.createElement('div');
-    label.className = 'user-msg-note';
-    label.textContent = note;
-    div.appendChild(label);
-  }
-  if (imageCount > 0) {
-    const imageNote = document.createElement('div');
-    imageNote.className = 'user-msg-note';
-    imageNote.textContent = t('turn.imageCount', { count: imageCount });
-    div.appendChild(imageNote);
-  }
-  messageStream.appendChild(div);
-  scrollChatToBottom(forceScroll);
-}
-
-function createAssistantTurn(forceScroll = true) {
-  const turnCard = document.createElement('section');
-  turnCard.className = 'agent-turn is-running';
-  turnCard.setAttribute('aria-label', t('turn.aria'));
-
-  turnCard.innerHTML = `
-    <div class="sr-only turn-live-status" role="status" aria-live="polite"></div>
-    <div class="sr-only turn-live-result" role="status" aria-live="polite"></div>
-    <div class="sr-only turn-live-recording" role="status" aria-live="polite"></div>
-    <button type="button" class="turn-summary" aria-expanded="true" disabled>
-      <span class="turn-summary-icon"><span class="spinner"></span></span>
-      <span class="turn-status-text">${t('turn.thinking')}</span>
-      <span class="turn-meta">STEP 00 · 0:00</span>
-      ${icon('chevronDown', 14, 'turn-chevron')}
-    </button>
-    <div class="turn-trace">
-      <details class="turn-thought hidden">
-        <summary><span data-i18n="turn.thoughtSummary"></span> ${icon('chevronRight', 14)}</summary>
-        <div class="thought-body"></div>
-      </details>
-      <ol class="step-list"></ol>
-    </div>
-    <div class="turn-result"></div>
-    <div class="turn-tools hidden">
-      <button type="button" class="tool-btn tool-copy" data-i18n-aria-label="turn.copyAnswer" data-i18n-title="turn.copyAnswer">${icon('copy', 16)}</button>
-      <button type="button" class="tool-btn tool-copy-table hidden" data-i18n-aria-label="turn.copyTableAria" data-i18n-title="turn.copyTableTitle">${icon('copy', 16)}<span data-i18n="turn.copyTableAria"></span></button>
-      <button type="button" class="tool-btn tool-save-csv hidden" data-i18n-aria-label="turn.saveCsvAria" data-i18n-title="turn.saveCsvTitle">${icon('download', 16)}<span data-i18n="turn.saveCsvAria"></span></button>
-      <button type="button" class="tool-btn tool-save-extract hidden" data-i18n-aria-label="turn.saveExtractAria" data-i18n-title="turn.saveExtractTitle">${icon('download', 16)}<span data-i18n="turn.saveExtractAria"></span></button>
-      <button type="button" class="tool-btn tool-save">${icon('bookmark', 16)}<span data-i18n="turn.saveShortcut"></span></button>
-      <button type="button" class="tool-btn tool-recording hidden" data-i18n-aria-label="turn.recording" data-i18n-title="turn.recording" aria-pressed="true">${icon('film', 16)}</button>
-      <button type="button" class="tool-btn tool-logs" data-i18n-aria-label="turn.logsAria" data-i18n-title="turn.logsTitle" aria-pressed="false">${icon('terminal', 16)}</button>
-    </div>
-    <div class="turn-save-notice hidden" role="status"></div>
-    <div class="turn-recording hidden">
-      <button type="button" class="recording-thumb" data-i18n-aria-label="turn.recordingEnlarge" data-i18n-title="turn.enlarge"><img class="run-gif" data-i18n-alt="turn.recording" hidden /></button>
-      <div class="recording-info">
-        <span class="recording-title" data-i18n="turn.recording"></span>
-        <span class="recording-meta"></span>
-        <span class="recording-omission hidden" data-i18n="turn.recordingFramesOmitted"></span>
-      </div>
-      <button type="button" class="tool-btn recording-play hidden"><span data-i18n="turn.recordingPlay"></span></button>
-      <button type="button" class="icon-btn recording-download" data-i18n-aria-label="turn.recordingSave" data-i18n-title="turn.recordingSave">${icon('download', 16)}</button>
-    </div>
-    <div class="turn-logs hidden">
-      <div class="log-label">Steps</div>
-      <div class="metrics-scroll">
-        <table class="step-metrics">
-          <tbody></tbody>
-          <tfoot></tfoot>
-        </table>
-      </div>
-      <div class="log-label">Console</div>
-      <pre class="console-log">${t('turn.noLog')}</pre>
-      <div class="log-label">Network</div>
-      <pre class="network-log">${t('turn.noLog')}</pre>
-    </div>
-  `;
-
-  applyTranslations(turnCard);
-  turnCard.querySelector('.step-metrics').prepend(buildMetricsHeader());
-  messageStream.appendChild(turnCard);
-  scrollChatToBottom(forceScroll);
-
-  const turn = {
-    card: turnCard,
-    summary: turnCard.querySelector('.turn-summary'),
-    summaryIcon: turnCard.querySelector('.turn-summary-icon'),
-    statusBadge: turnCard.querySelector('.turn-status-text'),
-    statusLive: turnCard.querySelector('.turn-live-status'),
-    resultLive: turnCard.querySelector('.turn-live-result'),
-    metaText: turnCard.querySelector('.turn-meta'),
-    trace: turnCard.querySelector('.turn-trace'),
-    thoughtDetails: turnCard.querySelector('.turn-thought'),
-    thoughtBody: turnCard.querySelector('.thought-body'),
-    actionTimeline: turnCard.querySelector('.step-list'),
-    cardsContainer: turnCard.querySelector('.turn-result'),
-    tools: turnCard.querySelector('.turn-tools'),
-    saveNotice: turnCard.querySelector('.turn-save-notice'),
-    recording: turnCard.querySelector('.turn-recording'),
-    recordingMeta: turnCard.querySelector('.recording-meta'),
-    logs: turnCard.querySelector('.turn-logs'),
-    consolePre: turnCard.querySelector('.console-log'),
-    metricsBody: turnCard.querySelector('.step-metrics tbody'),
-    metricsFoot: turnCard.querySelector('.step-metrics tfoot'),
-    metrics: null,
-    runMetrics: null,
-    historySteps: [],
-    errorText: '',
-    networkPre: turnCard.querySelector('.network-log'),
-    gifImg: turnCard.querySelector('.run-gif'),
-    gifFrames: [],
-    gifFramesOmitted: false,
-    gifBlob: null,
-    gifPreview: '',
-    answerText: '',
-    structured: null,
-    extractDownload: null,
-    replayPath: null,
-    startedAt: Date.now(),
-    step: 0,
-    stepCount: 0,
-    outcome: null,
-    isComplete: false,
-    finished: false,
-    timer: null,
-  };
-  turnsByLogs.set(turn.logs, turn);
-  turn.timer = setInterval(() => updateTurnMeta(turn), 1000);
-  wireTurnControls(turn);
-  return turn;
-}
-
-function wireTurnControls(turn) {
-  const copyBtn = turn.tools.querySelector('.tool-copy');
-  copyBtn.onclick = () => copyWithFeedback(copyBtn, turn.answerText || '', 16);
-  const copyTableBtn = turn.tools.querySelector('.tool-copy-table');
-  copyTableBtn.onclick = () => {
-    if (turn.doneCard?.querySelector('table')) {
-      return copyWithFeedback(copyTableBtn, serializeAnswerTables(turn.doneCard, '\t'), 16);
-    }
-  };
-  turn.tools.querySelector('.tool-save-csv').onclick = () => {
-    if (!turn.doneCard?.querySelector('table')) return;
-    const csv = serializeAnswerTables(turn.doneCard, ',');
-    downloadBlob(new Blob(['\uFEFF', csv], { type: 'text/csv;charset=utf-8' }), `agy-tables-${Date.now()}.csv`);
-  };
-  const saveExtractBtn = turn.tools.querySelector('.tool-save-extract');
-  saveExtractBtn.onclick = () => saveExtractedResult(turn, saveExtractBtn);
-
-  turn.tools.querySelector('.tool-save').onclick = (event) => openShortcutForm({
-    prompt: turn.goal || currentAgentLoop?.goal || '',
-    replayPath: turn.replayPath,
-    resultSchema: turn.resumeFrom?.resultSchema || null,
-    trigger: event.currentTarget,
-  });
-
-  const recordingBtn = turn.tools.querySelector('.tool-recording');
-  recordingBtn.onclick = () => togglePanel(recordingBtn, turn.recording);
-  const logsBtn = turn.tools.querySelector('.tool-logs');
-  logsBtn.onclick = () => {
-    if (turn.logs.classList.contains('hidden') && turn.runMetrics) {
-      fillMetricsRows(turn.metricsBody, turn.metricsFoot, turn.runMetrics);
-    }
-    togglePanel(logsBtn, turn.logs);
-  };
-
-  turn.card.querySelector('.recording-thumb').onclick = () => {
-    turn.recording.classList.toggle('is-expanded');
-  };
-  const playBtn = turn.recording.querySelector('.recording-play');
-  const playLabel = playBtn.firstElementChild;
-  playBtn.onclick = () => {
-    if (!turn.gifBlob || !turn.gifPreview) return;
-    const playing = turn.gifImg.src !== turn.gifPreview;
-    if (playing) {
-      revokeGifObjectUrl(turn.gifImg);
-      turn.gifImg.src = turn.gifPreview;
-    } else {
-      assignGifObjectUrl(turn.gifImg, turn.gifBlob);
-    }
-    playLabel.dataset.i18n = playing ? 'turn.recordingPlay' : 'turn.recordingStop';
-    applyTranslations(playBtn);
-  };
-  turn.card.querySelector('.recording-download').onclick = () => {
-    if (turn.gifBlob) downloadBlob(turn.gifBlob, `agy-run-${Date.now()}.gif`);
-  };
-
-  turn.summary.onclick = () => {
-    if (turn.summary.disabled) return;
-    setTraceOpen(turn, turn.summary.getAttribute('aria-expanded') !== 'true');
-  };
-}
-
-function syncTableTools(turn) {
-  const hasTable = Boolean(turn.doneCard?.querySelector('table'));
-  for (const button of turn.tools.querySelectorAll('.tool-copy-table, .tool-save-csv')) {
-    button.classList.toggle('hidden', !hasTable);
-  }
-}
-
-let visibleExtractSaveTurn = null;
-
-function showExtractSaveTool(turn, loop) {
-  turn.extractDownload = turn.outcome === 'done' ? loop?.downloads?.completedDownload(refreshSecretVault) : null;
-  if (!turn.extractDownload) return;
-  turn.tools.querySelector('.tool-save-extract').classList.remove('hidden');
-  visibleExtractSaveTurn = turn;
-}
-
-function hideExtractSaveTools() {
-  const turn = visibleExtractSaveTurn;
-  if (!turn) return;
-  turn.extractDownload = null;
-  turn.tools.querySelector('.tool-save-extract').classList.add('hidden');
-  visibleExtractSaveTurn = null;
-}
-
-function formatExtractTime(ms) {
-  return new Date(ms).toLocaleTimeString(numberLocale(), { hour: '2-digit', minute: '2-digit' });
-}
-
-function saveExtractMessage(result, storedAt) {
-  if (result?.ok) return t('turn.saveExtractDone', { time: formatExtractTime(storedAt) });
-  if (result?.reason === 'no_source_result') return t(result.detail ? 'turn.saveExtractPageChanged' : 'turn.saveExtractNoSource');
-  if (result?.reason === 'tab_closed') return t('turn.saveExtractTabClosed');
-  if (result?.reason === 'incomplete_source') return t('turn.saveExtractIncomplete');
-  if (result?.reason === 'secret_values_registered') return t('turn.saveExtractSecret');
-  if (result?.reason === 'size_limit_exceeded') return t('turn.saveExtractTooLarge');
-  return t('turn.saveExtractFailed');
-}
-
-async function saveExtractedResult(turn, button) {
-  const download = turn.extractDownload;
-  if (!download || runActive || currentAgentLoop?.isRunning) return;
-  button.disabled = true;
-  try {
-    const result = await download.save();
-    if (visibleExtractSaveTurn === turn && ['no_source_result', 'tab_closed', 'secret_values_registered'].includes(result.reason)) {
-      hideExtractSaveTools();
-    }
-    turn.saveNotice.textContent = saveExtractMessage(result, download.storedAt);
-  } catch {
-    turn.saveNotice.textContent = saveExtractMessage();
-  } finally {
-    turn.saveNotice.classList.remove('hidden');
-    button.disabled = false;
-  }
-}
-
-function renderAnswer(container, message) {
-  container.replaceChildren(renderMarkdown(message, document));
-  bindCodeCopyButtons(container);
-}
-
-function togglePanel(button, panel) {
-  const open = panel.classList.toggle('hidden') === false;
-  button.setAttribute('aria-pressed', String(open));
-  if (open) panel.scrollIntoView({ block: 'nearest', behavior: reducedMotion.matches ? 'instant' : 'smooth' });
-}
-
-function setTraceOpen(turn, open) {
-  turn.summary.setAttribute('aria-expanded', String(open));
-  turn.trace.classList.toggle('hidden', !open);
-}
-
-function downloadBlob(blob, filename) {
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = filename;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
-function writeTurnStatus(turn, text) {
-  turn.statusBadge.textContent = text;
-  turn.statusLive.textContent = text;
-}
-
-function setTurnStatus(turn, text) {
-  if (!turn?.statusBadge || turn.finished || !text) return;
-  writeTurnStatus(turn, text);
-}
-
-function updateTurnMeta(turn) {
-  if (!turn?.metaText || turn.finished) return;
-  const tokens = describeTokenSuffix(turn.metrics);
-  turn.metaText.textContent = `STEP ${String(turn.step).padStart(2, '0')} · ${formatClock(Date.now() - turn.startedAt)}${tokens ? ` · ${tokens}` : ''}`;
-}
-
-function createTurnMetricsRenderer(turn) {
-  return (metrics) => renderRunMetrics(turn, metrics);
-}
-
-function renderRunMetrics(turn, metrics) {
-  if (!turn?.metricsBody || !metrics) return;
-  turn.metrics = metrics.totals;
-  turn.runMetrics = {
-    ...metrics,
-    steps: metrics.steps.map((step) => ({ ...step, usage: step.usage ? { ...step.usage } : null })),
-  };
-  if (!turn.logs.classList.contains('hidden')) fillMetricsRows(turn.metricsBody, turn.metricsFoot, metrics);
-  if (turn.finished) renderFinishedTurnStatus(turn);
-  else updateTurnMeta(turn);
-  if (turn.historyRecord) {
-    runHistoryStore.updateTurnMetrics(turn.historyRecord.threadId, turn.historyRecord.startedAt, turn.runMetrics).catch(() => {});
-  }
-}
-
-function renderFinishedTurnStatus(turn) {
-  const steps = turn.stepCount;
-  const outcome = turn.outcome || 'error';
-  const elapsed = turn.finishedElapsed;
-  const tokenNote = describeTokenSuffix(turn.metrics);
-  const suffix = tokenNote ? ` · ${tokenNote}` : '';
-  const stepsLabel = t(steps === 1 ? 'turn.steps.one' : 'turn.steps.other', { steps });
-  let summaryText;
-  if (outcome === 'done') {
-    summaryText = steps ? t('turn.summaryDone', { steps: stepsLabel, elapsed, suffix }) : t('turn.summaryDoneNoSteps', { elapsed });
-  } else {
-    let label;
-    if (outcome === 'stopped') label = t('turn.stoppedLabel');
-    else if (outcome === 'paused' || outcome === 'needs_confirm') label = turn.failureLabel || t(`outcome.${outcome}`);
-    else label = turn.failureLabel || t('turn.abortedLabel');
-    summaryText = steps ? t('turn.summaryLabeled', { steps: stepsLabel, label, suffix }) : label;
-  }
-  if (turn.statusBadge.textContent !== summaryText) writeTurnStatus(turn, summaryText);
-}
-
-function finishTurn(turn) {
-  if (!turn || turn.finished) return;
-  turn.finished = true;
-  turn.finishedElapsed = formatDuration(Date.now() - turn.startedAt);
-  clearInterval(turn.timer);
-  turn.card.classList.remove('is-running');
-
-  const steps = turn.stepCount;
-  const outcome = turn.outcome || 'error';
-  let summaryIcon = 'alert';
-  if (outcome === 'done') summaryIcon = 'check';
-  else if (outcome === 'stopped') summaryIcon = 'stop';
-  else if (outcome === 'paused' || outcome === 'needs_confirm') summaryIcon = 'info';
-  turn.summaryIcon.innerHTML = icon(summaryIcon, 14);
-  turn.summaryIcon.dataset.tone = outcome;
-  renderFinishedTurnStatus(turn);
-
-  const hasTrace = steps > 0 || !turn.thoughtDetails.classList.contains('hidden');
-  if (hasTrace) {
-    turn.card.classList.add('is-collapsible');
-    turn.summary.disabled = false;
-    setTraceOpen(turn, outcome !== 'done');
-  } else {
-    turn.summary.classList.add('hidden');
-    turn.trace.classList.add('hidden');
-  }
-
-  const done = outcome === 'done';
-  turn.tools.querySelector('.tool-copy').classList.toggle('hidden', !done);
-  turn.tools.querySelector('.tool-save').classList.toggle('hidden', !done);
-  const downloadScript = done && turn.replayPath && !turn.tools.querySelector('.tool-save-script')
-    ? replayDownloadAction(turn.replayPath, { downloadBlob, stoppedMessageKey: 'turn.saveScriptStopped' })
-    : null;
-  if (downloadScript) {
-    const scriptBtn = document.createElement('button');
-    scriptBtn.type = 'button';
-    scriptBtn.className = 'tool-btn tool-save-script';
-    scriptBtn.innerHTML = `${icon('code', 16)}<span data-i18n="turn.saveScript"></span>`;
-    applyTranslations(scriptBtn);
-    scriptBtn.onclick = downloadScript;
-    turn.tools.querySelector('.tool-save').after(scriptBtn);
-  }
-  if (done || steps > 0) turn.tools.classList.remove('hidden');
-}
-
-function updateRunView(view, turn) {
-  if (!turn || !view) return;
-  if (view.consoleText && turn.consolePre) turn.consolePre.textContent = secretVault.redact(view.consoleText);
-  if (view.networkText && turn.networkPre) turn.networkPre.textContent = secretVault.redact(view.networkText);
-  if (!view.screenshot || turn.gifFrames.at(-1) === view.screenshot) return;
-  if (turn.gifFrames.length < GIF_MAX_FRAMES) {
-    turn.gifFrames.push(view.screenshot);
-  } else {
-    turn.gifFrames[GIF_MAX_FRAMES - 1] = view.screenshot;
-    turn.gifFramesOmitted = true;
-  }
-}
-
-async function finishRunGif(turn) {
-  const frames = turn?.gifFrames || [];
-  if (!frames.length || !turn.gifImg || !turn.card.isConnected) {
-    if (turn?.gifFrames) turn.gifFrames = [];
-    return;
-  }
-  turn.gifFrames = [];
-  try {
-    let firstFrame;
-    const encoded = await rasterizeGifFrames(frames, { onFrame: (frame) => { firstFrame ??= frame; } });
-    if (!encoded.length) return;
-    const bytes = await encodeGifInWorker(encoded, { delayCs: GIF_FRAME_DELAY_CS });
-    if (!turn.card.isConnected) return;
-    const blob = new Blob([bytes], { type: 'image/gif' });
-    if (reducedMotion.matches) {
-      turn.gifPreview = `data:image/jpeg;base64,${firstFrame}`;
-      turn.gifImg.src = turn.gifPreview;
-      turn.gifImg.hidden = false;
-      turn.recording.querySelector('.recording-play').classList.remove('hidden');
-    } else {
-      assignGifObjectUrl(turn.gifImg, blob);
-    }
-    turn.gifBlob = blob;
-    turn.recordingMeta.textContent = `GIF · ${encoded.length} FRAMES`;
-    if (turn.gifFramesOmitted) {
-      turn.recording.querySelector('.recording-omission').classList.remove('hidden');
-      turn.card.querySelector('.turn-live-recording').textContent = t('turn.recordingFramesOmitted');
-    }
-    turn.recording.classList.remove('hidden');
-    turn.tools.classList.remove('hidden');
-    turn.tools.querySelector('.tool-recording').classList.remove('hidden');
-  } catch {}
-}
-
-function attachStepShot(turn, entry) {
-  if (!entry?.screenshot) return;
-  const details = turn.thoughtDetails;
-  let img = stepShots.get(details);
-  if (!img) {
-    if (stepShots.size === STEP_SHOT_LIMIT) {
-      const [oldDetails, oldImage] = stepShots.entries().next().value;
-      stepShots.delete(oldDetails);
-      oldImage.removeAttribute('src');
-      oldImage.remove();
-      if (!oldDetails.querySelector('.thought-body').firstChild) oldDetails.classList.add('hidden');
-    }
-    img = document.createElement('img');
-    img.className = 'step-shot';
-    img.alt = t('step.alt');
-    details.appendChild(img);
-    stepShots.set(details, img);
-  }
-  details.classList.remove('hidden');
-  img.src = `data:image/jpeg;base64,${entry.screenshot}`;
-}
-
-function appendThought(turn, line) {
-  const body = turn.thoughtBody;
-  body.append(body.firstChild ? `\n${line}` : line);
-  turn.thoughtDetails.classList.remove('hidden');
-}
-
-function buildStepItem(entry) {
-  const { verb, iconName, detail } = describeAction(entry.action);
-  const failed = entry.badge === 'blocked';
-  const status = entry.status;
-  const statusKey = !status ? 'step.retry' : Object.hasOwn(STEP_STATUS_KEYS, status) ? STEP_STATUS_KEYS[status] : '';
-  const retrying = failed && statusKey === 'step.retry';
-  const item = document.createElement('li');
-  item.className = failed ? `step is-failed${retrying ? '' : ' is-fatal'}` : 'step';
-  item.innerHTML = `
-    <span class="step-icon">${icon(failed ? 'alert' : iconName, 15)}</span>
-    <div class="step-body">
-      <div class="step-head">
-        <span class="step-verb">${escapeHtml(verb)}</span>
-        ${detail ? `<span class="step-target" title="${escapeHtml(detail)}">${escapeHtml(detail)}</span>` : ''}
-      </div>
-      ${entry.reason ? `<div class="step-reason">${escapeHtml(entry.reason)}</div>` : ''}
-    </div>
-    ${failed || statusKey === 'step.status.downloadUnconfirmed'
-      ? `<span class="step-tag">${escapeHtml(statusKey ? t(statusKey) : status)}</span>`
-      : `<span class="step-state" title="${t('step.done')}">${icon('check', 14)}</span>`}
-  `;
-  return item;
-}
-
-function redactStepEntry(entry) {
-  return {
-    ...entry,
-    action: secretVault.redact(entry.action),
-    reason: secretVault.redact(entry.reason),
-    thought: secretVault.redact(entry.thought),
-    message: secretVault.redact(entry.message),
-    ...(entry.notice ? { notice: secretVault.redact(entry.notice) } : {}),
-  };
-}
-
-function handleStepLog(rawEntry, turn) {
-  if (!turn) return;
-  const entry = redactStepEntry(rawEntry);
-  attachStepShot(turn, entry);
-
-  const thoughtText = entry.thought || (entry.badge !== 'done' ? entry.reason : '');
-  if (thoughtText && entry.action !== 'user_note') {
-    appendThought(turn, `Step ${entry.step} · ${thoughtText}`);
-  }
-
-  if (entry.badge === 'done') {
-    renderInThreadDone(entry.message || entry.reason || t('turn.doneFallback'), turn, entry.followups, entry.structured, entry.notice);
-    return;
-  }
-
-  if (!entry.observationOnly && !TERMINAL_STEP_ACTIONS.has(entry.action) && entry.action !== 'user_note') {
-    turn.historySteps.push({
-      step: entry.step,
-      action: entry.action,
-      reason: entry.reason,
-      ...(entry.inputValue ? { inputValue: secretVault.redact(entry.inputValue) } : {}),
-      badge: entry.badge,
-      status: entry.status,
-    });
-    turn.step = entry.step || turn.step;
-    turn.stepCount += 1;
-    updateTurnMeta(turn);
-  }
-  turn.actionTimeline.appendChild(buildStepItem(entry));
-  scrollChatToBottom();
-}
-
-function showBusySubmitRefusal(goal, note = '', forceScroll = true) {
-  showSubmitRefusal(goal, t('refuse.busy'), {
-    badge: t('refuse.busyBadge'),
-    title: t('refuse.busyTitle'),
-    tone: 'neutral',
-    note,
-    forceScroll,
-  });
-}
-
-function fillContextGoal(message) {
-  if (message.tabId !== boundTabId || typeof message.goal !== 'string') return;
-  const goal = message.goal.slice(0, GOAL_CHAR_LIMIT).trim();
-  if (!goal) return;
-  if (activeBatch || runActive || currentAgentLoop?.isRunning || activeSubmit || !submitGate.tryEnter()) {
-    showBusySubmitRefusal(secretVault.redact(goal));
-    return;
-  }
-  submitGate.leave();
-  if (!settingsDrawer.classList.contains('hidden')) closeSettingsDrawer();
-  if (historyView.isOpen()) historyView.close();
-  composerDraftGeneration += 1;
-  preparingImageCount = 0;
-  selectedTargetTabId = null;
-  composerShortcut = null;
-  clearComposerRetry();
-  closeTabPicker();
-  clearPendingImages();
-  if (allowedHostsInput) allowedHostsInput.value = '';
-  promptInput.value = goal;
-  resizePromptInput();
-  hideSlashPopup();
-  refreshActiveTab();
-  promptInput.focus();
-}
-
-function showSubmitRefusal(goal, message, options) {
-  if (welcomeHero) welcomeHero.classList.add('hidden');
-  hideSlashPopup();
-  const forceScroll = options?.forceScroll !== false;
-  if (goal) appendUserMessage(goal, 0, options?.note || '', forceScroll);
-  const turn = createAssistantTurn(forceScroll);
-  renderInThreadError(message, turn, options);
-  finishTurn(turn);
-}
-
-function renderFollowups(turn, followups) {
-  if (turn.followupsEl || !Array.isArray(followups)) return;
-  const items = followups
-    .filter((item) => typeof item === 'string' && item.trim())
-    .slice(0, 3)
-    .map((item) => secretVault.redact(item.trim()));
-  if (!items.length) return;
-  const list = document.createElement('div');
-  list.className = 'suggestions followups';
-  for (const text of items) {
-    const chip = document.createElement('button');
-    chip.type = 'button';
-    chip.className = 'suggestion';
-    chip.textContent = text;
-    chip.onclick = () => {
-      clearComposerRetry();
-      promptInput.value = text;
-      promptInput.dispatchEvent(new Event('input', { bubbles: true }));
-      promptInput.focus();
-    };
-    list.appendChild(chip);
-  }
-  turn.followupsEl = list;
-  turn.cardsContainer.appendChild(list);
-}
-
-function renderSchemaFailureBadge(turn, structured) {
-  if (!structured || structured.ok !== false) return;
-  if (turn.cardsContainer.querySelector('.turn-schema-error')) return;
-  const badge = document.createElement('div');
-  badge.className = 'turn-schema-error';
-  badge.setAttribute('role', 'status');
-  badge.textContent = structured.reason
-    ? `${t('turn.schemaValidationFailed')}: ${secretVault.redact(structured.reason)}`
-    : t('turn.schemaValidationFailed');
-  turn.cardsContainer.insertBefore(badge, turn.doneCard || null);
-}
-
-function renderDoneNotice(turn, notice, message) {
-  const text = typeof notice === 'string' ? secretVault.redact(notice.trim()) : '';
-  if (!text || (typeof message === 'string' && message.includes(text))) return;
-  if (turn.cardsContainer.querySelector('.turn-done-notice')) return;
-  const el = document.createElement('div');
-  el.className = 'turn-done-notice';
-  el.setAttribute('role', 'status');
-  el.textContent = text;
-  turn.cardsContainer.insertBefore(el, turn.doneCard?.nextSibling || null);
-}
-
-function renderInThreadDone(message, turn, followups, structured, notice) {
-  message = secretVault.redact(message);
-  if (structured !== undefined) turn.structured = structured;
-  if (turn.doneCard) {
-    if (message && message !== DONE_FALLBACK_MESSAGE && message !== t('turn.doneFallback')) {
-      renderAnswer(turn.doneCard, message);
-      syncTableTools(turn);
-      turn.answerText = message;
-      turn.resultLive.textContent = turn.doneCard.textContent;
-    }
-    renderSchemaFailureBadge(turn, structured);
-    renderDoneNotice(turn, notice, message);
-    renderFollowups(turn, followups);
-    return;
-  }
-  if (turn.isComplete) return;
-  turn.isComplete = true;
-  turn.outcome = 'done';
-
-  const answer = document.createElement('div');
-  answer.className = 'turn-answer';
-  renderAnswer(answer, message);
-  turn.answerText = message;
-  turn.doneCard = answer;
-  turn.cardsContainer.appendChild(answer);
-  renderSchemaFailureBadge(turn, structured);
-  renderDoneNotice(turn, notice, message);
-  syncTableTools(turn);
-  renderFollowups(turn, followups);
-  turn.resultLive.textContent = answer.textContent;
-  scrollChatToBottom();
-}
-
-function notifyInteractiveRun(details) {
-  if (!interactiveNotificationsEnabled) return;
-  notifyInteractiveRunFinished({
-    ...details,
-    tabId: boundTabId,
-  });
-}
-
-function armInteractiveConfirmNotice(pending, signal) {
-  if (!interactiveNotificationsEnabled || signal?.aborted) return () => {};
-  const send = () => {
-    if (pending.confirmationId || !interactiveNotificationsEnabled || document.visibilityState === 'visible') return;
-    pending.confirmationId = crypto.randomUUID();
-    notifyInteractiveRun({
-      outcome: 'needs_confirm', waiting: true, panelVisible: false, confirmationId: pending.confirmationId,
-    });
-  };
-  document.addEventListener('visibilitychange', send);
-  send();
-  return () => {
-    document.removeEventListener('visibilitychange', send);
-    if (pending.confirmationId) {
-      chrome.runtime.sendMessage({
-        type: 'CLEAR_INTERACTIVE_CONFIRMATION', confirmationId: pending.confirmationId,
-      }).catch(() => {});
-    }
-  };
-}
-
-let confirmationCardSequence = 0;
-
-function linkConfirmationCardDescription(card) {
-  const id = `confirm-card-${++confirmationCardSequence}`;
-  const title = card.querySelector('.confirm-card-title');
-  const description = card.querySelector('.confirm-card-meta');
-  title.id = `${id}-title`;
-  description.id = `${id}-description`;
-  card.setAttribute('aria-labelledby', title.id);
-  card.setAttribute('aria-describedby', description.id);
-}
-
-function restoreConfirmationFocus(target) {
-  if (target && target !== document.body && target.isConnected && !target.matches(':disabled') && !target.closest('.hidden,[hidden]')) {
-    target.focus();
-    if (document.activeElement === target) return;
-  }
-  promptInput.focus();
-}
-
-let pendingConfirmation = null;
-
-function renderConfirmationPendingBanner() {
-  syncConfirmationPendingBanner(
-    [...document.querySelectorAll('[data-confirmation-pending-banner]')].map((root) => ({
-      root,
-      text: root.querySelector('[data-confirmation-pending-text]'),
-      button: root.querySelector('[data-confirmation-pending-jump]'),
-    })),
-    pendingConfirmation
-      ? { text: t(pendingConfirmation.textKey), onJump: jumpToPendingConfirmation }
-      : null,
-  );
-}
-
-function jumpToPendingConfirmation() {
-  const pending = pendingConfirmation;
-  if (!pending) return;
-  if (!settingsDrawer.classList.contains('hidden')) closeSettingsDrawer();
-  if (historyView.isOpen()) historyView.close();
-  pending.card.scrollIntoView({ block: 'nearest' });
-  pending.safeButton.scrollIntoView({ block: 'nearest' });
-  focusFirstAvailable(pending.safeButton);
-}
-
-function requestConfirmationDecision(turn, card, { textKey, safeDecision, signal, decisionLabels, onDecision }) {
-  const returnFocus = document.activeElement;
-  setTurnStatus(turn, t(textKey));
-  linkConfirmationCardDescription(card);
-  turn.cardsContainer.appendChild(card);
-  scrollChatToBottom(true);
-  const safeButton = card.querySelector(`[data-decision="${safeDecision}"]`);
-  const pending = { textKey, card, safeButton };
-  pendingConfirmation = pending;
-  renderConfirmationPendingBanner();
-  if (!findOpenDrawer(settingsDrawer.parentElement)) safeButton.focus();
-  const buttons = card.querySelectorAll('button[data-decision]');
-  const statusEl = card.querySelector('.confirm-card-status');
-  return new Promise((resolve) => {
-    const stopNotice = armInteractiveConfirmNotice(pending, signal);
-    let settled = false;
-    const settle = (decision) => {
-      if (settled) return;
-      settled = true;
-      stopNotice();
-      if (pendingConfirmation === pending) pendingConfirmation = null;
-      renderConfirmationPendingBanner();
-      signal?.removeEventListener('abort', onAbort);
-      if (decision === 'paused') {
-        card.remove();
-        promptInput.focus();
-        resolve(decision);
-        return;
-      }
-      card.classList.add('is-resolved');
-      for (const button of buttons) button.disabled = true;
-      statusEl.textContent = decisionLabels[decision];
-      statusEl.classList.remove('hidden');
-      onDecision?.(decision);
-      card.removeAttribute('role');
-      card.removeAttribute('aria-labelledby');
-      card.removeAttribute('aria-describedby');
-      restoreConfirmationFocus(returnFocus);
-      resolve(decision);
-    };
-    const onAbort = () => settle(signal.reason === 'paused' ? 'paused' : 'stop');
-    if (signal?.aborted) {
-      onAbort();
-      return;
-    }
-    signal?.addEventListener('abort', onAbort, { once: true });
-    for (const button of buttons) {
-      button.addEventListener('click', () => settle(button.dataset.decision));
-    }
-  });
-}
-
-function confirmationButton(decision, label, variant = 'secondary') {
-  return `<button type="button" class="btn btn-${variant} btn-sm" data-decision="${decision}">${escapeHtml(label)}</button>`;
-}
-
-function createConfirmationCard({ title, meta, actions, review = '' }) {
-  const card = document.createElement('div');
-  card.className = 'confirm-card';
-  card.setAttribute('role', 'alertdialog');
-  card.innerHTML = `
-    <div class="confirm-card-head">
-      <span class="confirm-card-icon">${icon('alert', 14)}</span>
-      <div class="confirm-card-body">
-        <div class="confirm-card-title">${escapeHtml(title)}</div>
-        <div class="confirm-card-meta">${meta}</div>
-      </div>
-    </div>
-    ${review}
-    <div class="confirm-card-actions">${actions}</div>
-    <div class="confirm-card-status hidden" role="status" aria-live="polite" aria-atomic="true"></div>
-  `;
-  return card;
-}
-
-function promptUserPlanConfirmation(turn, plan) {
-  const goalText = secretVault.redact(plan.goalSummary || t('plan.unknown'));
-  const hostsText = secretVault.redact(
-    Array.isArray(plan.expectedHosts) && plan.expectedHosts.length
-      ? plan.expectedHosts.join(', ')
-      : t('plan.unknown'),
-  );
-  const stepsText = plan.estimatedSteps != null ? String(plan.estimatedSteps) : t('plan.unknown');
-  const card = createConfirmationCard({
-    title: t('plan.title'),
-    meta: `
-      <span>${escapeHtml(t('plan.goal'))} ${escapeHtml(goalText)}</span>
-      <span>${escapeHtml(t('plan.hosts'))} <span class="confirm-card-host">${escapeHtml(hostsText)}</span></span>
-      <span>${escapeHtml(t('plan.steps'))} ${escapeHtml(stepsText)}</span>
-      <span class="row-hint">${escapeHtml(t('plan.disclaimer'))}</span>
-    `,
-    actions: `${confirmationButton('approve', t('plan.approve'), 'primary')}${confirmationButton('stop', t('plan.stop'))}`,
-  });
-
-  return requestConfirmationDecision(turn, card, {
-    textKey: 'plan.waiting', safeDecision: 'stop', signal: plan.signal,
-    decisionLabels: { approve: t('plan.approved'), stop: t('plan.stopped') },
-    onDecision: (decision) => { if (decision === 'approve') setTurnStatus(turn, t('plan.running')); },
-  });
-}
-
-function riskyActionReview(info) {
-  const review = info?.reviewDetails;
-  if (!review) return null;
-  const targetSource = String(review.targetSource || t('risk.unknown'));
-  let payload;
-  if (info.action === 'javascript') {
-    payload = `${t('risk.script')}\n${String(review.script ?? '')}`;
-  } else if (info.action === 'call_tool') {
-    const args = review.hasArgs ? JSON.stringify(review.args, null, 2) : t('risk.noArguments');
-    payload = `${t('risk.tool')}: ${String(review.tool || '')}\n\n${t('risk.arguments')}\n${args}`;
-  } else {
-    return null;
-  }
-  return {
-    targetSource,
-    payload,
-    copyText: `${t('risk.targetSource')}: ${targetSource}\n\n${payload}`,
-  };
-}
-
-function promptUserRiskyConfirmation(turn, info) {
-  const actionText = secretVault.redact(info.detail ? `${info.actionLabel} — ${info.detail}` : info.actionLabel);
-  const hostText = secretVault.redact(info.targetHost || t('risk.unknown'));
-  const review = riskyActionReview(info);
-  const canSkip = info.action !== 'observe_origin';
-  const card = createConfirmationCard({
-    title: t('risk.title'),
-    meta: `
-      <span class="confirm-card-action">${escapeHtml(t('risk.action'))} ${escapeHtml(actionText)}</span>
-      <span>${escapeHtml(t('risk.host'))} <span class="confirm-card-host">${escapeHtml(hostText)}</span></span>
-    `,
-    review: review ? `<details class="confirm-card-review">
-      <summary>${escapeHtml(t('risk.details'))}</summary>
-      <div class="confirm-card-review-body">
-        <div class="confirm-card-review-source">
-          <span>${escapeHtml(t('risk.targetSource'))}</span>
-          <code class="confirm-card-review-target"></code>
-        </div>
-        <pre class="confirm-card-review-data"></pre>
-        <button type="button" class="btn btn-secondary btn-sm confirm-card-review-copy" data-copy-risk-review>${escapeHtml(t('risk.copyDetails'))}</button>
-      </div>
-    </details>` : '',
-    actions: `${confirmationButton('allow', t('risk.allow'), 'primary')}${canSkip ? confirmationButton('skip', t('risk.skip')) : ''}${confirmationButton('stop', t('risk.stop'))}`,
-  });
-
-  if (review) {
-    card.querySelector('.confirm-card-review-target').textContent = review.targetSource;
-    card.querySelector('.confirm-card-review-data').textContent = review.payload;
-  }
-
-  const statusEl = card.querySelector('.confirm-card-status');
-  const copyButton = card.querySelector('[data-copy-risk-review]');
-  if (copyButton) {
-    copyButton.onclick = async () => {
-      try {
-        if (!navigator.clipboard?.writeText) throw new Error('clipboard_unavailable');
-        await navigator.clipboard.writeText(review.copyText);
-        statusEl.textContent = t('risk.copied');
-      } catch {
-        statusEl.textContent = t('risk.copyFailed');
-      }
-      statusEl.classList.remove('hidden');
-    };
-  }
-
-  const decisionLabels = {
-    allow: t('risk.allowed'),
-    skip: t('risk.skipped'),
-    stop: t('risk.stopped'),
-  };
-  return requestConfirmationDecision(turn, card, {
-    textKey: 'risk.waiting', safeDecision: canSkip ? 'skip' : 'stop', signal: info.signal, decisionLabels,
-  });
-}
-
-function renderInThreadError(errorMessage, turn, options = {}) {
-  errorMessage = secretVault.redact(errorMessage);
-  if (!turn || turn.isComplete) return;
-  turn.isComplete = true;
-  turn.errorText = String(errorMessage || '');
-  const outcome = options.outcome || 'error';
-  const limitReached = isLimitOutcome(outcome);
-  const promptContinue = limitReached && options.canContinue;
-  turn.outcome = limitReached ? (promptContinue ? 'paused' : 'error') : outcome;
-  const title = options.title || t(`outcome.${limitReached && !promptContinue ? 'error' : outcome}`);
-  turn.failureLabel = options.badge || t(`outcome.${turn.outcome}`);
-  const neutral = turn.outcome === 'stopped' || turn.outcome === 'paused' || turn.outcome === 'needs_confirm' || options.tone === 'neutral';
-
-  const row = document.createElement('div');
-  row.className = neutral ? 'turn-error is-neutral' : 'turn-error';
-  row.setAttribute('role', neutral ? 'status' : 'alert');
-  row.innerHTML = `
-    <span class="turn-error-icon">${icon(turn.outcome === 'stopped' ? 'stop' : neutral ? 'info' : 'alert', 15)}</span>
-    <div class="turn-error-body">
-      <span class="turn-error-title">${escapeHtml(title)}</span>
-      <span class="turn-error-text">${escapeHtml(errorMessage)}</span>
-      ${promptContinue ? `<span class="continue-target" aria-live="polite"></span>
-        <div class="turn-error-actions" style="margin-top: 8px;">
-          <button type="button" class="btn btn-secondary btn-continue-turn" style="padding: 4px 10px; font-size: 12px;">${t('turn.continue')}</button>
-          <button type="button" class="btn btn-secondary btn-reselect-continue-tab hidden" style="padding: 4px 10px; font-size: 12px;">${t('turn.reselectTab')}</button>
-        </div>` : ''}
-    </div>
-  `;
-
-  turn.cardsContainer.appendChild(row);
-  scrollChatToBottom();
-
-  if (promptContinue) {
-    const continueBtn = row.querySelector('.btn-continue-turn');
-    const reselectBtn = row.querySelector('.btn-reselect-continue-tab');
-    const targetLabel = row.querySelector('.continue-target');
-    const showTarget = (tab) => {
-      const domain = tab ? tabDomain(tab) : '';
-      const label = tab?.title ? `${tab.title} · ${domain}` : domain;
-      targetLabel.textContent = tab
-        ? t('turn.continueTarget', { tab: secretVault.redact(label) })
-        : t('turn.continueTabUnavailable');
-      continueBtn.classList.toggle('hidden', !tab);
-      reselectBtn.classList.toggle('hidden', Boolean(tab));
-    };
-    showTarget(options.resumeTab);
-    reselectBtn.onclick = (event) => {
-      event.stopPropagation();
-      closeTabPicker();
-      openTabPicker({
-        targetTabId: turn.resumeFrom.targetTabId,
-        returnFocus: continueBtn,
-        onSelect: (tab) => {
-          if (tab.id !== turn.resumeFrom.targetTabId) {
-            turn.resumeFrom.confirmedOrigins = [];
-            readContinuations.delete(turn.resumeFrom);
-          }
-          turn.resumeFrom.targetTabId = tab.id;
-          showTarget(tab);
-        },
-      });
-    };
-    continueBtn.onclick = () => {
-      handleUserSubmit(t('turn.continuePrompt'), {
-        resumeFrom: turn.resumeFrom,
-        mcp: options.mcp,
-        mcpGoal: options.mcpGoal,
-        allowedHosts: turn.resumeFrom.allowedHosts,
-        confirmedOrigins: turn.resumeFrom.permissionGeneration === readContinuationGeneration
-          ? turn.resumeFrom.confirmedOrigins : [],
-        resultSchema: turn.resumeFrom.resultSchema,
-        onResumeTabUnavailable: () => {
-          showTarget(null);
-          reselectBtn.focus();
-        },
-      });
-    };
-  }
-}
-
-function syncChatJumpButton() {
-  if (!btnJumpToBottom) return;
-  btnJumpToBottom.classList.toggle('hidden', !shouldShowChatJumpButton({
-    following: chatFollowingBottom,
-    focusHeld: chatFocusScrollHeld,
-  }));
-}
-
-function focusInMessageStream() {
-  const active = document.activeElement;
-  return Boolean(messageStream && active && messageStream.contains(active));
-}
-
-function releaseChatFocusHold(event) {
-  if (!shouldReleaseChatFocusHold({
-    focusHeld: chatFocusScrollHeld,
-    focusTargetInMessages: messageStream.contains(event.relatedTarget),
-    focusTargetIsJumpButton: event.relatedTarget === btnJumpToBottom,
-  })) return;
-  chatFocusScrollHeld = false;
-  syncChatJumpButton();
-}
-
-function scrollChatToBottom(force = false) {
-  const focusInMessages = focusInMessageStream();
-  const follow = shouldAutoScrollChat({
-    following: chatFollowingBottom,
-    focusInMessages,
-    force,
-  });
-  if (!follow) {
-    if (focusInMessages) chatFocusScrollHeld = true;
-    syncChatJumpButton();
-    return;
-  }
-  chatFollowingBottom = true;
-  chatFocusScrollHeld = false;
-  syncChatJumpButton();
-  forceChatScroll ||= force;
-  if (pendingChatScrollFrame !== null) return;
-  pendingChatScrollFrame = requestAnimationFrame(() => {
-    const force = forceChatScroll;
-    pendingChatScrollFrame = null;
-    forceChatScroll = false;
-    if (!force && !chatFollowingBottom) return;
-    if (!force && focusInMessageStream()) {
-      chatFocusScrollHeld = true;
-      syncChatJumpButton();
-      return;
-    }
-    chatViewport.scrollTop = chatViewport.scrollHeight;
-    chatFollowingBottom = true;
-    chatFocusScrollHeld = false;
-    syncChatJumpButton();
-  });
-}
-
-function jumpChatToLatest() {
-  const hadFocus = document.activeElement === btnJumpToBottom;
-  scrollChatToBottom(true);
-  if (hadFocus) promptInput.focus();
-}
-
-function escapeHtml(str) {
-  if (!str) return '';
-  return String(str)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
-
-let slashSelectedIndex = -1;
-let slashCurrentItems = [];
-let slashSearchSeq = 0;
-let slashCurrentQuery = null;
-
-const WEEKDAY_KEYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
-
-function describeSchedule(schedule) {
-  if (schedule?.type === 'once') {
-    const state = schedule.enabled ? '' : t(schedule.lastRunTimestamp != null ? 'sched.desc.onceAccepted' : 'sched.desc.onceOff');
-    return t('sched.desc.once', { date: schedule.date, time: schedule.time, state });
-  }
-  if (!schedule) return t('sched.desc.none');
-  if (!isSupportedScheduleType(schedule.type)) return t('sched.desc.unsupported');
-  if (schedule.type === 'daily') return t('sched.desc.daily', { time: schedule.time });
-  if (schedule.type === 'weekly') return t('sched.desc.weekly', { day: t(`day.${WEEKDAY_KEYS[schedule.dayOfWeek ?? 1]}`), time: schedule.time });
-  if (schedule.type === 'monthly') return t('sched.desc.monthly', { day: schedule.dayOfMonth || 1, time: schedule.time });
-  if (schedule.type === 'interval') return t('sched.desc.interval', { hours: schedule.intervalHours, start: schedule.startTime, end: schedule.endTime });
-  if (schedule.type === 'watch') return t('sched.desc.watch', { minutes: schedule.intervalMinutes, action: t(schedule.mode === 'run' ? 'sched.desc.watchRun' : 'sched.desc.watchNotify') });
-  return t('sched.desc.none');
-}
-
-function describeShortcutMeta(item) {
-  const parts = [describeSchedule(item.schedule)];
-  const budget = positiveTokenBudget(item.maxTokens);
-  if (budget) parts.push(t('sched.meta.tokens', { count: budget.toLocaleString(numberLocale()) }));
-  if (item.schedule?.enabled && item.closeTabsOnSuccess === true) parts.push(t('sched.meta.closeTabs'));
-  if (item.notifyOnChangeOnly === true) parts.push(t('sched.notifyChanges'));
-  if (item.saveOnComplete === true) parts.push(t('sched.saveFile'));
-  if (item.schedule?.enabled && item.allowRisky === true) parts.push(t('risk.scheduleAllowed'));
-  if (item.replayPath && !item.resultSchema) parts.push(t('sched.meta.replay'));
-  return parts.join(' · ');
-}
-
-function resizePromptInput() {
-  promptInput.style.height = 'auto';
-  promptInput.style.height = Math.min(promptInput.scrollHeight, 160) + 'px';
-}
-
-function clearComposerRetry() {
-  if (!composerRetry) return;
-  composerRetry = null;
-  setAttachmentHint('');
-}
-
-function setAttachmentHint(message) {
-  const text = message || (composerRetry ? t('history.retryNotice', { step: composerRetry.retryStep }) : '');
-  attachmentHint.textContent = text;
-  attachmentHint.classList.toggle('hidden', !text);
-}
-
-function renderAttachmentStrip() {
-  attachmentStrip.innerHTML = '';
-  pendingImages.forEach((image, index) => {
-    const item = document.createElement('div');
-    item.className = 'attachment-item';
-    const preview = document.createElement('img');
-    preview.src = image.previewUrl;
-    preview.alt = t('attach.alt', { n: index + 1 });
-    const remove = document.createElement('button');
-    remove.type = 'button';
-    remove.className = 'attachment-remove';
-    remove.title = t('attach.remove');
-    remove.setAttribute('aria-label', t('attach.removeAria', { n: index + 1 }));
-    remove.innerHTML = icon('x', 12);
-    remove.onclick = () => removePendingImage(image.id);
-    item.append(preview, remove);
-    attachmentStrip.appendChild(item);
-  });
-  attachmentStrip.classList.toggle('hidden', pendingImages.length === 0);
-}
-
-function removePendingImage(id) {
-  const image = pendingImages.find((item) => item.id === id);
-  if (!image) return;
-  URL.revokeObjectURL(image.previewUrl);
-  pendingImages = pendingImages.filter((item) => item.id !== id);
-  setAttachmentHint('');
-  renderAttachmentStrip();
-  promptInput.focus();
-}
-
-function clearPendingImages() {
-  for (const image of pendingImages) URL.revokeObjectURL(image.previewUrl);
-  pendingImages = [];
-  setAttachmentHint('');
-  renderAttachmentStrip();
-}
-
-async function addPendingImages(files) {
-  const generation = chatGeneration;
-  const draftGeneration = composerDraftGeneration;
-  for (const file of files) {
-    if (chatGeneration !== generation || composerDraftGeneration !== draftGeneration) return;
-    if (pendingImages.length + preparingImageCount >= USER_IMAGE_MAX_COUNT) {
-      setAttachmentHint(t('attach.max', { max: USER_IMAGE_MAX_COUNT }));
-      return;
-    }
-    preparingImageCount += 1;
-    try {
-      const prepared = await prepareUserImage(file);
-      if (chatGeneration !== generation || composerDraftGeneration !== draftGeneration) {
-        URL.revokeObjectURL(prepared.previewUrl);
-        return;
-      }
-      pendingImages = [...pendingImages, { ...prepared, id: crypto.randomUUID() }];
-      setAttachmentHint('');
-      renderAttachmentStrip();
-    } catch (err) {
-      if (chatGeneration === generation && composerDraftGeneration === draftGeneration) {
-        setAttachmentHint(err.message);
-      }
-    } finally {
-      if (chatGeneration === generation && composerDraftGeneration === draftGeneration) {
-        preparingImageCount = Math.max(0, preparingImageCount - 1);
-      }
-    }
-  }
-}
-
-function handlePromptPaste(e) {
-  const files = [...(e.clipboardData?.items || [])]
-    .filter((item) => item.kind === 'file' && item.type.startsWith('image/'))
-    .map((item) => item.getAsFile())
-    .filter(Boolean);
-  if (files.length === 0) return;
-  if (currentAgentLoop?.isPaused) {
-    setAttachmentHint(t('attach.pausedTextOnly'));
-    return;
-  }
-  if (agentState.supportsImages === false) {
-    setAttachmentHint(t('attach.backendDenied', { cli: agentCliName(effectiveAgentBackend()) }));
-    return;
-  }
-  addPendingImages(files);
-}
-
-async function handlePromptInput() {
-  promptRevision += 1;
-  if (runningUiState.pauseState !== 'paused') composerShortcut = null;
-  resizePromptInput();
-  if (runActive || currentAgentLoop?.isRunning) {
-    hideSlashPopup();
-    return;
-  }
-  const text = promptInput.value;
-  if (text.trim().length > 0) maybePrepareSession();
-  await refreshSlashSearch();
-}
-
-async function refreshSlashSearch() {
-  const query = slashQuery(promptInput.value, promptInput.selectionStart);
-  if (!query) {
-    hideSlashPopup();
-    return;
-  }
-
-  resetSlashPopup();
-
-  slashCurrentQuery = query;
-  const requestSeq = slashSearchSeq;
-  const matches = await scheduler.searchShortcuts(query);
-  if (requestSeq !== slashSearchSeq) return;
-  if (query !== slashQuery(promptInput.value, promptInput.selectionStart)) {
-    hideSlashPopup();
-    return;
-  }
-  renderSlashPopup(matches);
-}
-
-function renderSlashPopup(items) {
-  if (!items || items.length === 0) {
-    hideSlashPopup();
-    return;
-  }
-
-  slashCurrentItems = items;
-  slashSelectedIndex = 0;
-  restoreSlashPopupChrome();
-  slashPopupList.innerHTML = '';
-
-  items.forEach((item, idx) => {
-    const option = document.createElement('button');
-    option.type = 'button';
-    option.id = `slash-option-${idx}`;
-    option.tabIndex = -1;
-    option.className = idx === 0 ? 'slash-item selected' : 'slash-item';
-    option.setAttribute('role', 'option');
-    option.setAttribute('aria-selected', String(idx === 0));
-    option.innerHTML = `
-      <span class="slash-cmd">${escapeHtml(item.command)}</span>
-      <span class="slash-title">${escapeHtml(item.title)}</span>
-      ${item.schedule?.enabled ? `<span class="slash-sched">${icon('clock', 12)}${escapeHtml(describeSchedule(item.schedule))}</span>` : ''}
-    `;
-    option.onmousedown = (e) => e.preventDefault();
-    option.onclick = () => selectSlashItem(item);
-    slashPopupList.appendChild(option);
-  });
-
-  slashPopup.classList.remove('hidden');
-  promptCombobox.setAttribute('aria-controls', slashPopupList.id);
-  promptCombobox.setAttribute('aria-expanded', 'true');
-  promptInput.setAttribute('aria-controls', slashPopupList.id);
-  promptInput.setAttribute('aria-activedescendant', slashPopupList.firstElementChild.id);
-  setSlashListStatus('slash.listOpened');
-}
-
-function setSlashListStatus(key) {
-  if (slashPopupStatus.getAttribute('data-i18n') === key) return;
-  slashPopupStatus.setAttribute('data-i18n', key);
-  slashPopupStatus.textContent = t(key);
-}
-
-function selectSlashItem(item) {
-  const cursorPos = promptInput.selectionStart;
-  const query = slashQuery(promptInput.value, cursorPos);
-  if (!query || query !== slashCurrentQuery || !slashCurrentItems.includes(item)) return;
-  const range = { start: cursorPos - query.length, end: cursorPos };
-  if (parseShortcutTemplate(item.prompt).slots.length > 0) {
-    openSlashFill(item, range);
-    return;
-  }
-  insertSlashPrompt(item.prompt, range, { replayPath: item.replayPath, resultSchema: item.resultSchema });
-}
-
-function insertSlashPrompt(text, range, meta) {
-  const replayPath = typeof meta === 'string' ? meta : (meta?.replayPath || null);
-  const resultSchema = typeof meta === 'object' ? (meta?.resultSchema || null) : null;
-  const replayInputs = typeof meta === 'object' ? (meta?.replayInputs || {}) : {};
-  promptInput.setRangeText(text, range.start, range.end, 'end');
-  composerShortcut = (replayPath || resultSchema)
-    ? { prompt: String(text || '').trim(), replayPath, replayInputs, resultSchema }
-    : null;
-  clearComposerRetry();
-  if (!composerShortcut && promptInput.value.trim().length > 0) maybePrepareSession();
-  resizePromptInput();
-  hideSlashPopup();
-  promptInput.focus();
-}
-
-function updateSlashSelection() {
-  const children = slashPopupList.querySelectorAll('.slash-item');
-  children.forEach((child, idx) => {
-    const selected = idx === slashSelectedIndex;
-    child.classList.toggle('selected', selected);
-    child.setAttribute('aria-selected', String(selected));
-    if (selected) {
-      promptInput.setAttribute('aria-activedescendant', child.id);
-      child.scrollIntoView({ block: 'nearest' });
-    }
-  });
-}
-
-function hideSlashPopup() {
-  resetSlashPopup();
-  setSlashListStatus('slash.listClosed');
-}
-
-function resetSlashPopup() {
-  slashSearchSeq += 1;
-  slashCurrentQuery = null;
-  promptInput.removeAttribute('aria-activedescendant');
-  promptInput.removeAttribute('aria-controls');
-  promptCombobox.setAttribute('aria-expanded', 'false');
-  promptCombobox.removeAttribute('aria-controls');
-  slashSelectedIndex = -1;
-  slashCurrentItems = [];
-  restoreSlashPopupChrome();
-  slashPopup.classList.add('hidden');
-}
-
-async function runBatchShortcut(item, rows, options = {}) {
-  if (submitBusy()) return;
-  let allowedHosts = options.allowedHosts;
-  if (allowedHosts === undefined && confirmRiskyActions && allowedHostsInput) {
-    try {
-      allowedHosts = parseAllowedHosts(allowedHostsInput.value);
-      allowedHostsInput.value = '';
-    } catch (err) {
-      setAttachmentHint(err.message);
-      return;
-    }
-  }
-  const batchId = `b_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-  const batchState = { cancelled: false };
-  const batchTabTracker = createBatchTabTracker({
-    onCurrentTabRemoved: () => {
-      batchState.cancelled = true;
-      if (runActive) stopAgentExecution(currentAgentLoop);
-    },
-  });
-  const onBatchTabRemoved = (tabId) => {
-    batchTabTracker.handleTabRemoved(tabId);
-  };
-  let batchStartedAt = 0;
-  let batchEndedAt = 0;
-  let batchPanelVisible = true;
-  let batchOutcome = null;
-  let batchThread = null;
-  activeBatch = batchState;
-  const executeBatch = async () => {
-    setRunningUI(true);
-    const createdAt = Date.now();
-    batchStartedAt = createdAt;
-    await refreshSecretVault().catch(() => {});
-    const batchRows = rows.map((row) => ({
-      index: row.index,
-      input: secretVault.redact(row.input),
-      status: 'cancelled',
-      outcome: 'stopped',
-    }));
-    const saveBatch = async (inProgress, outcome) => {
-      try {
-        const saved = await runHistoryStore.recordBatch({
-          batchId,
-          threadId: batchThread?.id ?? null,
-          goal: t('slash.batchSummaryGoal', { command: item.command, count: rows.length }),
-          command: item.command,
-          totalRows: rows.length,
-          rows: batchRows,
-          outcome,
-          inProgress,
-          createdAt,
-        });
-        if (saved === false) return true;
-        if (!saved && batchThread) return false;
-        batchThread = saved;
-        return true;
-      } catch (err) {
-        if (err?.message) setAttachmentHint(err.message);
-        return false;
-      }
-    };
-    if (!await saveBatch(true, 'stopped')) return;
-
-    let results;
-    let stopReason = null;
-    let batchViewStarted = false;
-    try {
-      ({ results, stopReason } = await runBatchSequentially({
-        rows,
-        isCancelled: () => batchState.cancelled,
-        onRowFinish: (row, i) => {
-          batchRows[i] = { ...row, input: secretVault.redact(row.input), result: secretVault.redact(row.result) };
-        },
-        runRow: async (row, i) => {
-          let reply = null;
-          let savedThread = null;
-          let refusedReason = null;
-          let checkpointFailed = false;
-          try {
-            const started = await handleUserSubmit(row.prompt, {
-              note: t('slash.batchRowNote', { command: item.command, row: row.index, total: rows.length }),
-              allowedHosts,
-              ...(item.resultSchema ? { resultSchema: item.resultSchema } : {}),
-              forceNewThread: true,
-              isolateConversation: true,
-              clearViewOnStart: !batchViewStarted,
-              beforeBatchRowStart: async () => {
-                if (batchState.cancelled) return false;
-                if (batchThread) {
-                  batchRows[i].status = 'running';
-                  checkpointFailed = !await saveBatch(true, 'stopped');
-                }
-                return !checkpointFailed && !batchState.cancelled;
-              },
-              batchMeta: {
-                batchId,
-                parentThreadId: batchThread?.id ?? null,
-                rowIndex: row.index,
-                totalRows: rows.length,
-                input: secretVault.redact(row.input),
-              },
-              onComplete: (info) => {
-                reply = info;
-                batchTabTracker.clearCurrentTabId();
-              },
-              onRefused: (reason) => { refusedReason = reason; },
-              onSaved: (thread) => { savedThread = thread; },
-              onAccepted: () => { batchViewStarted = true; },
-              onTargetTabResolved: (tabId) => batchTabTracker.setCurrentTabId(tabId),
-            });
-            if (!started) {
-              return {
-                ok: false,
-                outcome: checkpointFailed || batchState.cancelled || refusedReason === 'stopped' || reply?.outcome === 'stopped' ? 'stopped' : 'error',
-                status: refusedReason && refusedReason !== 'stopped' ? 'error' : 'not_started',
-                text: reply?.text || formatBatchRefusalReason(refusedReason, agentCliName(effectiveAgentBackend())),
-                threadId: null,
-                abortBatch: true,
-              };
-            }
-            const savedTurn = savedThread?.turns?.at(-1);
-            const tokenTotals = savedTurn?.metrics?.totals;
-            const hasTokens = Boolean(tokenTotals?.tokenReports) && Number.isFinite(tokenTotals.totalTokens);
-            return {
-              ok: Boolean(reply?.ok),
-              outcome: resolveRowOutcome(reply, savedTurn),
-              text: reply?.text || '',
-              stepCount: savedTurn?.stepCount || 0,
-              totalTokens: hasTokens ? tokenTotals.totalTokens : 0,
-              totalTokensPartial: hasTokens && tokenUsageStatus(tokenTotals) === 'partial',
-              hasTokens,
-              threadId: savedThread?.id ?? null,
-            };
-          } finally {
-            batchTabTracker.clearCurrentTabId();
-          }
-        },
-      }));
-    } finally {
-      if (batchViewStarted) {
-        chatHistory = {};
-        pendingBatchViewReset = true;
-      }
-    }
-    batchOutcome = summarizeBatchOutcome(results, stopReason);
-    batchEndedAt = Date.now();
-    batchPanelVisible = document.visibilityState === 'visible';
-    if (batchThread) await saveBatch(false, batchOutcome);
-  };
-  chrome.tabs.onRemoved.addListener(onBatchTabRemoved);
-  try {
-    await runHistoryStore.withActiveBatch(batchId, executeBatch);
-  } finally {
-    chrome.tabs.onRemoved.removeListener(onBatchTabRemoved);
-    if (activeBatch === batchState) {
-      activeBatch = null;
-      if (submitQueue.length && (batchOutcome !== 'done' || batchState.cancelled)) queueHeld = true;
-      setRunningUI(false);
-      if (batchOutcome === 'done' && !batchState.cancelled) void runQueuedSubmit();
-    }
-    if (batchOutcome && batchStartedAt) {
-      notifyInteractiveRun({
-        outcome: batchOutcome,
-        threadId: batchThread?.id ?? null,
-        durationMs: Math.max(0, batchEndedAt - batchStartedAt),
-        panelVisible: batchPanelVisible,
-      });
-    }
-  }
-}
-
-function openSlashFill(item, range) {
-  const { slots } = parseShortcutTemplate(item.prompt);
-  hideSlashPopup();
-  slashFillOpen = true;
-  slashPopupLabel.textContent = t('slash.fillLabel', { command: item.command });
-  slashPopupList.setAttribute('role', 'group');
-  slashPopupList.setAttribute('aria-label', slashPopupLabel.textContent);
-  slashPopupHints.classList.add('hidden');
-  slashPopupList.innerHTML = '';
-  slashPopup.classList.remove('hidden');
-
-  const form = document.createElement('form');
-  form.className = 'slash-fill';
-
-  const modeRow = document.createElement('div');
-  modeRow.className = 'slash-fill-mode';
-  const batchLabel = document.createElement('label');
-  batchLabel.className = 'slash-fill-toggle';
-  const batchCheck = document.createElement('input');
-  batchCheck.type = 'checkbox';
-  batchCheck.className = 'slash-fill-batch-check';
-  const batchText = document.createElement('span');
-  batchText.textContent = t('slash.batchToggle');
-  batchLabel.append(batchCheck, batchText);
-  modeRow.appendChild(batchLabel);
-
-  let batchSlotName = slots[0].name;
-  let slotSelect = null;
-  if (slots.length > 1) {
-    slotSelect = document.createElement('select');
-    slotSelect.className = 'field slash-fill-slot-select hidden';
-    slotSelect.setAttribute('aria-label', t('slash.batchSlotLabel'));
-    for (const slot of slots) {
-      const opt = document.createElement('option');
-      opt.value = slot.name;
-      opt.textContent = `{{${slot.name}}}`;
-      slotSelect.appendChild(opt);
-    }
-    modeRow.appendChild(slotSelect);
-  }
-  form.appendChild(modeRow);
-
-  const controls = new Map();
-  for (const slot of slots) {
-    const field = document.createElement('label');
-    field.className = 'slash-fill-field';
-    const name = document.createElement('span');
-    name.className = 'slash-fill-name';
-    name.textContent = `{{${slot.name}}}`;
-    const input = document.createElement('input');
-    input.type = 'text';
-    input.className = 'field';
-    input.dataset.slot = slot.name;
-    input.value = slot.defaultValue ?? '';
-    if (slot.defaultValue === null) input.placeholder = t('slash.valuePlaceholder');
-    field.append(name, input);
-    form.appendChild(field);
-    controls.set(slot.name, { field, slot, el: input });
-  }
-
-  const warning = document.createElement('p');
-  warning.className = 'slash-fill-warning hidden';
-  warning.setAttribute('role', 'status');
-  warning.textContent = t('slash.batchRiskyWarning');
-
-  const error = document.createElement('p');
-  error.className = 'slash-fill-error';
-  error.setAttribute('role', 'alert');
-  const actions = document.createElement('div');
-  actions.className = 'slash-fill-actions';
-  const cancel = document.createElement('button');
-  cancel.type = 'button';
-  cancel.className = 'btn btn-secondary btn-sm';
-  cancel.textContent = t('slash.cancel');
-  cancel.onclick = closeSlashFill;
-  const apply = document.createElement('button');
-  apply.type = 'submit';
-  apply.className = 'btn btn-primary btn-sm';
-  apply.textContent = t('slash.insert');
-  actions.append(cancel, apply);
-  form.append(warning, error, actions);
-
-  const setControlMode = (slotName, multiLine) => {
-    const entry = controls.get(slotName);
-    if (!entry) return;
-    const isTextarea = entry.el.tagName === 'TEXTAREA';
-    if (isTextarea === multiLine) return;
-    const next = document.createElement(multiLine ? 'textarea' : 'input');
-    if (multiLine) {
-      entry.singleValue = entry.el.value;
-      next.rows = 4;
-      next.className = 'field slash-fill-textarea';
-      next.placeholder = t('slash.batchPlaceholder');
-      next.value = entry.batchValue ?? entry.singleValue;
-    } else {
-      entry.batchValue = entry.el.value;
-      next.type = 'text';
-      next.className = 'field';
-      next.value = entry.singleValue;
-      if (entry.slot.defaultValue === null) next.placeholder = t('slash.valuePlaceholder');
-    }
-    next.dataset.slot = slotName;
-    entry.el.replaceWith(next);
-    entry.el = next;
-  };
-
-  const syncBatchMode = () => {
-    const batchMode = batchCheck.checked;
-    if (slotSelect) slotSelect.classList.toggle('hidden', !batchMode);
-    for (const [slotName] of controls) {
-      setControlMode(slotName, batchMode && slotName === batchSlotName);
-    }
-    warning.classList.toggle('hidden', !(batchMode && confirmRiskyActions));
-    apply.textContent = t(batchMode ? 'slash.runBatch' : 'slash.insert');
-    error.textContent = '';
-    controls.get(batchSlotName)?.el.focus();
-  };
-
-  batchCheck.onchange = syncBatchMode;
-  if (slotSelect) {
-    slotSelect.onchange = () => {
-      batchSlotName = slotSelect.value;
-      syncBatchMode();
-    };
-  }
-
-  slashFillLocaleRefresh = () => {
-    slashPopupLabel.textContent = t('slash.fillLabel', { command: item.command });
-    slashPopupList.setAttribute('aria-label', slashPopupLabel.textContent);
-    batchText.textContent = t('slash.batchToggle');
-    if (slotSelect) slotSelect.setAttribute('aria-label', t('slash.batchSlotLabel'));
-    for (const entry of controls.values()) {
-      if (entry.el.tagName === 'TEXTAREA') entry.el.placeholder = t('slash.batchPlaceholder');
-      else if (entry.slot.defaultValue === null) entry.el.placeholder = t('slash.valuePlaceholder');
-    }
-    warning.textContent = t('slash.batchRiskyWarning');
-    cancel.textContent = t('slash.cancel');
-    apply.textContent = t(batchCheck.checked ? 'slash.runBatch' : 'slash.insert');
-  };
-
-  form.onkeydown = (e) => {
-    if (e.key !== 'Escape') return;
-    e.preventDefault();
-    closeSlashFill();
-  };
-  form.oninput = () => {
-    error.textContent = '';
-  };
-  form.onsubmit = (e) => {
-    e.preventDefault();
-    if (!batchCheck.checked) {
-      const values = Object.fromEntries([...controls.entries()].map(([name, entry]) => [name, entry.el.value]));
-      const resolved = resolveShortcutPrompt(item.prompt, values);
-      if (!resolved.ok) {
-        error.textContent = resolved.error;
-        return;
-      }
-      const replayInputs = shortcutReplayInputs(item.prompt, values, replayInputSlots(item.replayPath));
-      insertSlashPrompt(resolved.text, range, {
-        replayPath: resolveShortcutReplayPath(item.prompt, resolved.text, item.replayPath, replayInputs),
-        replayInputs,
-        resultSchema: item.resultSchema,
-      });
-      return;
-    }
-
-    if (activeBatch || runActive || currentAgentLoop?.isRunning || activeSubmit) {
-      error.textContent = t('refuse.busy');
-      return;
-    }
-
-    const sharedValues = {};
-    for (const [name, entry] of controls) {
-      if (name !== batchSlotName) sharedValues[name] = entry.el.value;
-    }
-    const rawRowsText = controls.get(batchSlotName)?.el.value || '';
-    const prepared = prepareBatchRuns({
-      template: item.prompt,
-      batchSlotName,
-      rawRowsText,
-      sharedValues,
-    });
-    if (!prepared.ok) {
-      error.textContent = prepared.error;
-      return;
-    }
-    let allowedHosts;
-    if (confirmRiskyActions && allowedHostsInput) {
-      try {
-        allowedHosts = parseAllowedHosts(allowedHostsInput.value);
-      } catch (err) {
-        error.textContent = err.message;
-        setAttachmentHint(err.message);
-        return;
-      }
-      allowedHostsInput.value = '';
-    }
-    promptInput.setRangeText('', range.start, range.end, 'end');
-    resizePromptInput();
-    hideSlashPopup();
-    void runBatchShortcut(item, prepared.rows, { allowedHosts }).catch(() => {});
-  };
-  slashPopupList.appendChild(form);
-  controls.get(slots[0].name)?.el.focus();
-}
-
-function closeSlashFill() {
-  hideSlashPopup();
-  promptInput.focus();
-}
-
-function restoreSlashPopupChrome() {
-  slashFillOpen = false;
-  slashFillLocaleRefresh = null;
-  slashPopupLabel.textContent = t('slash.savedShortcuts');
-  slashPopupList.setAttribute('role', 'listbox');
-  slashPopupList.setAttribute('aria-label', t('slash.savedShortcuts'));
-  slashPopupHints.classList.remove('hidden');
-}
-
-let settingsOpener = null;
-let settingsWatchResult;
-let shortcutsRenderSeq = 0;
-
-function openSettingsDrawer({ trigger = btnOpenSettings, watchResult } = {}) {
-  if (settingsDrawer.classList.contains('hidden')) settingsOpener = trigger;
-  settingsDrawer.classList.remove('hidden');
-  syncBackgroundInert(settingsDrawer);
-  renderConfirmationPendingBanner();
-  settingsWatchResult = watchResult;
-  renderShortcutsList();
-  refreshHistorySummary();
-  btnCloseSettings.focus();
-}
-
-async function openShortcutForm({ prompt, replayPath = null, resultSchema = null, trigger = btnOpenSettings } = {}) {
-  if (savingShortcut) return;
-  if (historyView.isOpen()) historyView.close();
-  openSettingsDrawer({ trigger });
-  resetShortcutForm();
-  const goal = String(prompt || '');
-  formReplay = replayPath ? { prompt: goal.trim(), replayPath } : null;
-  if (schedPrompt) schedPrompt.value = goal;
-  if (schedTitle) schedTitle.value = t('turn.savedTitlePrefix') + goal.slice(0, 20);
-  if (schedResultSchema) schedResultSchema.value = resultSchema ? JSON.stringify(resultSchema, null, 2) : '';
-  if (schedCmd) {
-    schedCmd.value = await scheduler.suggestTaskCommand();
-    schedCmd.focus();
-  }
-}
-
-function closeSettingsDrawer() {
-  settingsDrawer.classList.add('hidden');
-  settingsWatchResult = undefined;
-  shortcutsRenderSeq += 1;
-  syncBackgroundInert(settingsDrawer);
-  renderConfirmationPendingBanner();
-  focusFirstAvailable(settingsOpener, btnOpenSettings);
-  settingsOpener = null;
-}
-
-function openScheduledHistory({ threadId = null, view, historyNotice, confirmationId } = {}) {
-  if (confirmationId) {
-    if (pendingConfirmation?.confirmationId === confirmationId) jumpToPendingConfirmation();
-    return;
-  }
-  if (historyView.isOpen()) historyView.close();
-  if (!threadId && view === 'shortcuts') {
-    openSettingsDrawer();
-    return;
-  }
-  if (view === 'chat') {
-    if (!settingsDrawer.classList.contains('hidden')) closeSettingsDrawer();
-    return;
-  }
-  if (!settingsDrawer.classList.contains('hidden')) closeSettingsDrawer();
-  const notice = historyNotice === 'save_failed' ? t('turn.historySaveFailed')
-    : historyNotice === 'not_saved' ? t('history.runNotSaved')
-      : historyNotice === 'missing' ? t('history.runMissing') : '';
-  historyView.open({ threadId, notice });
-}
-
-async function renderShortcutsList(focusScheduleId) {
-  const seq = ++shortcutsRenderSeq;
-  const approvalEpoch = riskyApprovalEpoch;
-  const [list, runRecords] = await Promise.all([scheduler.getShortcuts(), scheduler.getScheduledRunRecords()]);
-  if (seq !== shortcutsRenderSeq) return;
-  const watchResult = settingsWatchResult;
-  const focused = document.activeElement;
-  if (!focusScheduleId && savedShortcutsList.contains(focused) && focused.matches('input.switch')) {
-    focusScheduleId = focused.closest('li').dataset.shortcutId;
-  }
-  const latestRuns = new Map();
-  for (const record of runRecords) {
-    const previous = latestRuns.get(record.id);
-    if (!previous || record.occurrenceTimestamp > previous.occurrenceTimestamp) {
-      latestRuns.set(record.id, record);
-    }
-  }
-  savedShortcutsList.innerHTML = '';
-  const watchItem = watchResult && list.find((item) => item.id === watchResult.shortcutId && item.schedule?.type === 'watch');
-  if (watchResult && !watchItem) {
-    const notice = document.createElement('li');
-    notice.setAttribute('role', 'status');
-    notice.textContent = `${watchResult.shortcutTitle} · ${watchResult.text}`;
-    savedShortcutsList.append(notice);
-    notice.scrollIntoView({ block: 'nearest' });
-  }
-
-  if (list.length === 0) {
-    if (!watchResult) savedShortcutsList.innerHTML = `<li class="shortcut-empty">${t('slash.empty')}</li>`;
-    return;
-  }
-
-  for (const item of list) {
-    const row = document.createElement('li');
-    row.className = 'shortcut';
-    row.dataset.shortcutId = item.id;
-    row.title = item.prompt || '';
-    const scheduled = Boolean(item.schedule?.enabled);
-    const isEditing = editingShortcutId === item.id;
-    const toggleLabel = t('slash.scheduleAria', { command: item.command });
-
-    row.innerHTML = `
-      <div class="shortcut-main">
-        <div class="shortcut-head">
-          <span class="shortcut-cmd">${escapeHtml(item.command)}</span>
-          <span class="shortcut-title">${escapeHtml(item.title)}</span>
-        </div>
-        <span class="shortcut-sched">${scheduled ? icon('clock', 12) : ''}${escapeHtml(describeShortcutMeta(item))}</span>
-        ${item.schedule ? '<p class="form-error hidden" role="alert"></p>' : ''}
-      </div>
-      ${item.schedule ? `<input type="checkbox" class="switch" role="switch" aria-label="${escapeHtml(toggleLabel)}" title="${escapeHtml(toggleLabel)}"${scheduled ? ' checked' : ''}${isEditing ? ' disabled' : ''}>` : ''}
-      <button type="button" class="btn btn-secondary btn-sm btn-edit" aria-label="${escapeHtml(t('slash.editAria', { command: item.command }))}"${savingShortcut ? ' disabled' : ''}>${escapeHtml(t('slash.edit'))}</button>
-      <button type="button" class="icon-btn btn-del" aria-label="${escapeHtml(t('slash.deleteAria', { command: item.command }))}" title="${t('common.delete')}"${savingShortcut ? ' disabled' : ''}>${icon('trash', 16)}</button>
-    `;
-
-    row.querySelector('.btn-edit').onclick = () => {
-      if (savingShortcut) return;
-      startEditShortcut(item, approvalEpoch);
-    };
-
-    row.querySelector('.btn-del').onclick = async () => {
-      if (savingShortcut) return;
-      await scheduler.deleteShortcut(item.id);
-      if (editingShortcutId === item.id) resetShortcutForm();
-      renderShortcutsList();
-    };
-
-    savedShortcutsList.appendChild(row);
-    const latestRun = latestRuns.get(item.id);
-    if (latestRun?.status === 'interrupted') {
-      const notice = document.createElement('div');
-      notice.className = 'shortcut-watch-detail';
-      notice.setAttribute('role', 'status');
-      notice.textContent = latestRun.error
-        ? `${t('sched.runInterrupted')} (${latestRun.error})`
-        : t('sched.runInterrupted');
-      row.querySelector('.shortcut-main').append(notice);
-    } else if (latestRun?.status === 'failed' && latestRun.error) {
-      const notice = document.createElement('div');
-      notice.className = 'shortcut-watch-detail';
-      notice.setAttribute('role', 'status');
-      notice.textContent = `${t('sched.runFailed')} (${latestRun.error})`;
-      row.querySelector('.shortcut-main').append(notice);
-    }
-    const toggle = row.querySelector('input');
-    if (item === watchItem) {
-      const { url, phrase, selector, condition } = item.schedule;
-      const main = row.querySelector('.shortcut-main');
-      const details = [
-        ['sched.watchUrl', url],
-        ['sched.watchPhrase', phrase],
-        ['sched.watchSelector', selector],
-        ['sched.watchCondition', condition?.kind === 'absent' ? t('sched.watchConditionAbsent')
-          : condition ? `${t(condition.kind === 'lte' ? 'sched.watchConditionLte' : 'sched.watchConditionGte')} (${condition.value})` : null],
-      ];
-      for (const [label, value] of details) {
-        if (!value) continue;
-        const detail = document.createElement('div');
-        detail.className = 'shortcut-watch-detail';
-        detail.textContent = `${t(label)}: ${value}`;
-        main.append(detail);
-      }
-      const notice = document.createElement('div');
-      notice.setAttribute('role', 'status');
-      notice.textContent = watchResult.text;
-      main.append(notice);
-      row.scrollIntoView({ block: 'nearest' });
-    }
-    if (toggle) {
-      if (item.id === focusScheduleId) toggle.focus();
-      toggle.onchange = async () => {
-        if (savingShortcut || editingShortcutId === item.id) return;
-        const enabled = toggle.checked;
-        toggle.disabled = true;
-        try {
-          await scheduler.setScheduleEnabled(item.id, enabled);
-          await renderShortcutsList(item.id);
-        } catch (error) {
-          toggle.checked = scheduled;
-          toggle.disabled = false;
-          toggle.focus();
-          const message = row.querySelector('.form-error');
-          message.textContent = error instanceof RangeError ? error.message : t('slash.scheduleFailed');
-          message.classList.remove('hidden');
-        }
-      };
-    }
-  }
-}
-
-function syncShortcutFormMode() {
-  const editing = Boolean(editingShortcutId);
-  if (schedFormTitle) schedFormTitle.textContent = t(editing ? 'settings.editShortcut' : 'settings.newShortcut');
-  if (btnCreateShortcut) {
-    btnCreateShortcut.textContent = t(editing ? 'sched.saveEdit' : 'sched.create');
-    btnCreateShortcut.disabled = savingShortcut;
-  }
-  if (btnCancelShortcut) {
-    btnCancelShortcut.classList.toggle('hidden', !editing);
-    btnCancelShortcut.disabled = savingShortcut;
-  }
-  if (savedShortcutsList) {
-    for (const row of savedShortcutsList.querySelectorAll('.shortcut[data-shortcut-id]')) {
-      const toggle = row.querySelector('input.switch');
-      if (toggle) toggle.disabled = savingShortcut || row.dataset.shortcutId === editingShortcutId;
-      const editBtn = row.querySelector('.btn-edit');
-      if (editBtn) editBtn.disabled = savingShortcut;
-      const delBtn = row.querySelector('.btn-del');
-      if (delBtn) delBtn.disabled = savingShortcut;
-    }
-  }
-}
-
-function resetShortcutForm() {
-  if (savingShortcut) return;
-  editingShortcutId = null;
-  editingScheduleState = null;
-  formReplay = null;
-  schedCmd.value = '';
-  schedTitle.value = '';
-  schedPrompt.value = '';
-  if (schedResultSchema) schedResultSchema.value = '';
-  if (schedMaxTokens) schedMaxTokens.value = '';
-  if (schedCloseTabs) schedCloseTabs.checked = false;
-  if (schedNotifyChanges) schedNotifyChanges.checked = false;
-  if (schedSaveFile) schedSaveFile.checked = false;
-  schedWatchUrl.value = '';
-  schedWatchPhrase.value = '';
-  schedWatchSelector.value = '';
-  schedWatchCondition.value = '';
-  schedWatchThreshold.value = '';
-  schedWatchInterval.value = '';
-  setRadioValue('schedWatchMode', 'notify');
-  if (schedAllowRisky) schedAllowRisky.checked = false;
-  schedDate.value = '';
-  schedTime.value = '09:00';
-  setRadioValue('schedDayOfWeek', '1');
-  schedDayOfMonth.value = '1';
-  schedIntervalHours.value = '';
-  schedWindowStart.value = '09:00';
-  schedWindowEnd.value = '18:00';
-  setRadioValue('schedType', 'none');
-  showFormError('');
-  toggleSchedFields();
-  syncShortcutFormMode();
-}
-
-function startEditShortcut(item, approvalEpoch) {
-  if (savingShortcut) return;
-  editingShortcutId = item.id;
-  editingScheduleState = item.schedule
-    ? {
-        schedule: { ...item.schedule },
-        closeTabsOnSuccess: item.closeTabsOnSuccess === true,
-        notifyOnChangeOnly: item.notifyOnChangeOnly === true,
-        saveOnComplete: item.saveOnComplete === true,
-      }
-    : null;
-  formReplay = item.replayPath ? { prompt: String(item.prompt || '').trim(), replayPath: item.replayPath } : null;
-  schedCmd.value = item.command || '';
-  schedTitle.value = item.title || '';
-  schedPrompt.value = item.prompt || '';
-  if (schedResultSchema) schedResultSchema.value = item.resultSchema ? JSON.stringify(item.resultSchema, null, 2) : '';
-  const schedule = item.schedule;
-  const sType = schedule?.enabled ? (schedule.type || 'daily') : 'none';
-  setRadioValue('schedType', sType);
-  schedDate.value = schedule?.date || '';
-  schedTime.value = schedule?.time || '09:00';
-  setRadioValue('schedDayOfWeek', String(schedule?.dayOfWeek ?? 1));
-  schedDayOfMonth.value = String(schedule?.dayOfMonth ?? 1);
-  schedIntervalHours.value = schedule?.intervalHours != null ? String(schedule.intervalHours) : '';
-  schedWindowStart.value = schedule?.startTime || '09:00';
-  schedWindowEnd.value = schedule?.endTime || '18:00';
-  schedWatchUrl.value = schedule?.url || '';
-  schedWatchPhrase.value = schedule?.phrase || '';
-  schedWatchSelector.value = schedule?.selector || '';
-  schedWatchCondition.value = schedule?.condition?.kind || '';
-  schedWatchThreshold.value = schedule?.condition?.value != null ? String(schedule.condition.value) : '';
-  schedWatchInterval.value = schedule?.intervalMinutes != null ? String(schedule.intervalMinutes) : '';
-  setRadioValue('schedWatchMode', schedule?.mode || 'notify');
-  if (schedMaxTokens) schedMaxTokens.value = item.maxTokens != null ? String(item.maxTokens) : '';
-  if (schedCloseTabs) schedCloseTabs.checked = item.closeTabsOnSuccess === true;
-  if (schedNotifyChanges) schedNotifyChanges.checked = item.notifyOnChangeOnly === true;
-  if (schedSaveFile) schedSaveFile.checked = item.saveOnComplete === true;
-  if (schedAllowRisky) {
-    schedAllowRisky.checked = confirmRiskyActions && approvalEpoch === riskyApprovalEpoch && item.allowRisky === true;
-  }
-  showFormError('');
-  toggleSchedFields();
-  syncShortcutFormMode();
-  schedFormTitle?.scrollIntoView?.({ block: 'nearest' });
-  schedPrompt.focus();
-}
-
-function showFormError(message, invalidBudget = false) {
-  schedFormError.textContent = message;
-  schedFormError.classList.toggle('hidden', !message);
-  schedMaxTokens.setAttribute('aria-invalid', String(invalidBudget));
-}
-
-function readBudgetInput(input) {
-  if (input.validity.badInput || input.validity.rangeOverflow) return NaN;
-  if (input.value === '') return null;
-  const value = input.valueAsNumber;
-  return Number.isInteger(value) && value > 0 ? value : NaN;
-}
-
-function validateInteractiveLimit(input) {
-  const value = readBudgetInput(input);
-  const invalid = Number.isNaN(value);
-  input.setAttribute('aria-invalid', String(invalid));
-  document.getElementById(input.getAttribute('aria-describedby')).classList.toggle('hidden', !invalid);
-  return value;
-}
-
-function buildScheduleFromForm(sType) {
-  if (sType === 'once') {
-    const date = schedDate.value;
-    const time = schedTime.value;
-    if (!date) return { error: t('sched.err.date') };
-    if (!time) return { error: t('sched.err.time') };
-    const [year, month, day] = date.split('-').map(Number);
-    const [hours, minutes] = time.split(':').map(Number);
-    if (new Date(year, month - 1, day, hours, minutes, 0, 0).getTime() <= Date.now()) {
-      return { error: t('sched.err.past') };
-    }
-    return { schedule: { enabled: true, type: 'once', date, time } };
-  }
-  if (sType === 'watch') {
-    const url = schedWatchUrl.value.trim();
-    const phrase = schedWatchPhrase.value.trim();
-    const selector = schedWatchSelector.value.trim();
-    const conditionKind = schedWatchCondition.value;
-    const thresholdRaw = schedWatchThreshold.value.trim();
-    const raw = schedWatchInterval.value.trim();
-    const intervalMinutes = Number(raw);
-    if (!url) return { error: t('sched.err.watchUrl') };
-    if (!/^\d+$/.test(raw) || !Number.isSafeInteger(intervalMinutes) || intervalMinutes < 15) {
-      return { error: t('sched.err.watchInterval') };
-    }
-    if (selector) {
-      try {
-        document.createDocumentFragment().querySelector(selector);
-      } catch {
-        return { error: t('sched.err.watchSelector') };
-      }
-    }
-    if (conditionKind && !phrase) return { error: t('sched.err.watchCondition') };
-    if (conditionKind && conditionKind !== 'absent' && (thresholdRaw === '' || !Number.isFinite(Number(thresholdRaw)))) {
-      return { error: t('sched.err.watchThreshold') };
-    }
-    const condition = conditionKind === 'absent'
-      ? { kind: 'absent' }
-      : conditionKind ? { kind: conditionKind, value: Number(thresholdRaw) } : null;
-    return {
-      schedule: {
-        enabled: true,
-        type: 'watch',
-        url,
-        ...(phrase ? { phrase } : {}),
-        ...(selector ? { selector } : {}),
-        ...(condition ? { condition } : {}),
-        intervalMinutes,
-        mode: radioValue('schedWatchMode') || 'notify',
-      },
-    };
-  }
-  if (sType === 'interval') {
-    const raw = schedIntervalHours.value.trim();
-    const intervalHours = Number(raw);
-    const startTime = schedWindowStart.value;
-    const endTime = schedWindowEnd.value;
-    if (!/^\d+$/.test(raw) || !Number.isSafeInteger(intervalHours) || intervalHours < 1) {
-      return { error: t('sched.err.interval') };
-    }
-    if (!startTime || !endTime) return { error: t('sched.err.window') };
-    if (clockToMinutes(startTime) >= clockToMinutes(endTime)) {
-      return { error: t('sched.err.windowOrder') };
-    }
-    return { schedule: { enabled: true, type: 'interval', intervalHours, startTime, endTime } };
-  }
-  return {
-    schedule: {
-      enabled: sType !== 'none',
-      type: sType !== 'none' ? sType : 'daily',
-      time: schedTime.value || '09:00',
-      dayOfWeek: parseInt(radioValue('schedDayOfWeek') || '1', 10),
-      dayOfMonth: sType === 'monthly' ? Number(schedDayOfMonth.value) : 1,
-    },
-  };
-}
-
-async function handleCreateShortcut() {
-  if (savingShortcut) return;
-  const targetShortcutId = editingShortcutId;
-  const targetScheduleState = editingScheduleState;
-  const targetReplay = formReplay;
-  const cmd = schedCmd.value.trim();
-  const rawTitle = schedTitle.value.trim();
-  const rawPrompt = schedPrompt.value.trim();
-  const rawResultSchema = schedResultSchema?.value || '';
-  const sType = radioValue('schedType') || 'none';
-  const scheduled = sType !== 'none';
-  const runsGoal = schedRunsGoal(sType, sType === 'watch' ? radioValue('schedWatchMode') : '');
-  const preserveSchedule = sType === 'none' && Boolean(targetShortcutId && targetScheduleState);
-  const maxTokens = runsGoal ? readBudgetInput(schedMaxTokens) : null;
-  if (Number.isNaN(maxTokens)) {
-    showFormError(t('settings.budgetError'), true);
-    schedMaxTokens.focus();
-    return;
-  }
-  const formCloseTabs = schedCloseTabs?.checked === true;
-  const formNotifyChanges = schedNotifyChanges?.checked === true;
-  const formSaveFile = schedSaveFile?.checked === true;
-  const formAllowRisky = confirmRiskyActions && schedAllowRisky?.checked === true;
-  const approvalEpoch = riskyApprovalEpoch;
-  const dayOfMonth = sType === 'monthly' ? Number(schedDayOfMonth.value) : 1;
-  const built = preserveSchedule
-    ? { schedule: { ...targetScheduleState.schedule, enabled: false } }
-    : buildScheduleFromForm(sType);
-
-  savingShortcut = true;
-  syncShortcutFormMode();
-  let saved = false;
-  try {
-    await refreshSecretVault();
-    const title = secretVault.redact(rawTitle);
-    const prompt = secretVault.redact(rawPrompt);
-    const parsedSchema = parseResultSchemaInput(rawResultSchema);
-    if (!parsedSchema.ok) {
-      showFormError(parsedSchema.error);
-      return;
-    }
-    const resultSchema = parsedSchema.schema;
-    const replayPath = !resultSchema && targetReplay && targetReplay.prompt === prompt ? targetReplay.replayPath : null;
-    const closeTabsOnSuccess = preserveSchedule ? targetScheduleState.closeTabsOnSuccess
-      : runsGoal && formCloseTabs;
-    const notifyOnChangeOnly = preserveSchedule ? targetScheduleState.notifyOnChangeOnly
-      : scheduled && sType !== 'watch' && formNotifyChanges;
-    const saveOnComplete = preserveSchedule ? targetScheduleState.saveOnComplete
-      : runsGoal && formSaveFile;
-
-    if (!cmd || !prompt) {
-      showFormError(t('sched.err.required'));
-      return;
-    }
-    if (sType === 'monthly' && (!Number.isInteger(dayOfMonth) || dayOfMonth < 1 || dayOfMonth > 31)) {
-      showFormError(t('sched.err.dayOfMonth'));
-      return;
-    }
-    if (built.error) {
-      showFormError(built.error);
-      return;
-    }
-    showFormError('');
-
-    try {
-      await scheduler.saveShortcut({
-        ...(targetShortcutId ? { id: targetShortcutId } : {}),
-        command: cmd.startsWith('/') ? cmd : '/' + cmd,
-        title: title || cmd,
-        prompt,
-        resultSchema,
-        replayPath,
-        ...(!preserveSchedule ? { maxTokens, allowRisky: runsGoal && formAllowRisky } : {}),
-        closeTabsOnSuccess,
-        notifyOnChangeOnly,
-        saveOnComplete,
-        schedule: built.schedule,
-      }, new Date(), approvalEpoch);
-    } catch (error) {
-      if (error instanceof DuplicateShortcutError) {
-        showFormError(t('sched.err.duplicate'));
-        return;
-      }
-      if (error instanceof RangeError) {
-        showFormError(error.message);
-        return;
-      }
-      throw error;
-    }
-    if (!preserveSchedule && saveOnComplete && !scheduledSaveFileNoticeShown) {
-      scheduledSaveFileNoticeShown = true;
-      await chrome.storage.local.set({ scheduledSaveFileNoticeShown: true });
-    }
-    saved = true;
-  } finally {
-    savingShortcut = false;
-    syncShortcutFormMode();
-    if (!settingsDrawer.classList.contains('hidden') && !settingsDrawer.contains(document.activeElement)) {
-      btnCreateShortcut?.focus();
-    }
-  }
-  if (saved) {
-    resetShortcutForm();
-    renderShortcutsList();
-  }
-}
-
-function syncSaveFileFirstUseHint() {
-  if (!schedSaveFileFirstUseHint) return;
-  const type = radioValue('schedType') || 'none';
-  const runsGoal = schedRunsGoal(type, type === 'watch' ? radioValue('schedWatchMode') : '');
-  schedSaveFileFirstUseHint.classList.toggle('hidden', !runsGoal || !schedSaveFile?.checked || scheduledSaveFileNoticeShown);
-}
-
-function toggleSchedFields() {
-  const type = radioValue('schedType') || 'none';
-  schedDateField.classList.toggle('hidden', type !== 'once');
-  schedTimeField.classList.toggle('hidden', type === 'none' || type === 'interval' || type === 'watch');
-  schedDayOfWeekField.classList.toggle('hidden', type !== 'weekly');
-  schedDayOfMonthField.classList.toggle('hidden', type !== 'monthly');
-  schedIntervalField.classList.toggle('hidden', type !== 'interval');
-  schedWindowField.classList.toggle('hidden', type !== 'interval');
-  schedTokenHint.classList.toggle('hidden', type !== 'interval');
-  const runsGoal = schedRunsGoal(type, type === 'watch' ? radioValue('schedWatchMode') : '');
-  if (schedMaxTokensField) schedMaxTokensField.classList.toggle('hidden', !runsGoal);
-  if (schedCloseTabsField) schedCloseTabsField.classList.toggle('hidden', !runsGoal);
-  if (schedNotifyChangesField) schedNotifyChangesField.classList.toggle('hidden', type === 'none' || type === 'watch');
-  if (schedSaveFileField) schedSaveFileField.classList.toggle('hidden', !runsGoal);
-  syncSaveFileFirstUseHint();
-  schedWatchField.classList.toggle('hidden', type !== 'watch');
-  if (schedAllowRiskyField) schedAllowRiskyField.classList.toggle('hidden', !runsGoal || !confirmRiskyActions);
-}
-
-function handlePromptKeydown(e) {
-  if (e.isComposing || e.keyCode === 229) return;
-  const plainKey = !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey;
-  const isSubmitEnter = e.key === 'Enter' && !e.shiftKey;
-  const usesModEnter = sendKey === 'mod-enter';
-  const isModEnter = usesModEnter && isSubmitEnter && !e.altKey
-    && (isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey);
-
-  if (slashCurrentQuery && e.key === 'Escape' && plainKey) {
-    e.preventDefault();
-    hideSlashPopup();
-    return;
-  }
-  if (slashCurrentQuery && slashCurrentQuery !== slashQuery(promptInput.value, promptInput.selectionStart)) {
-    hideSlashPopup();
-  }
-  if (plainKey && slashCurrentItems.length > 0) {
-    if (e.key === 'ArrowDown') {
-      e.preventDefault();
-      slashSelectedIndex = (slashSelectedIndex + 1) % slashCurrentItems.length;
-      updateSlashSelection();
-      return;
-    }
-    if (e.key === 'ArrowUp') {
-      e.preventDefault();
-      slashSelectedIndex = (slashSelectedIndex - 1 + slashCurrentItems.length) % slashCurrentItems.length;
-      updateSlashSelection();
-      return;
-    }
-    if (e.key === 'Enter' || e.key === 'Tab') {
-      e.preventDefault();
-      selectSlashItem(slashCurrentItems[slashSelectedIndex]);
-      return;
-    }
-  }
-
-  if (isSubmitEnter && (usesModEnter ? isModEnter : plainKey)) {
-    e.preventDefault();
-    if (currentAgentLoop?.isPaused) {
-      resumeCurrentExecution();
-      return;
-    }
-    handleUserSubmit();
-  }
-}
-
-async function handleModelChange(e) {
-  setModelValue(e.target.value);
-  renderEffortOptions();
-  await saveAgentModelSetting('preferredModel', e.target.value);
-  preparedStandby = false;
-  if (promptInput.value.trim().length > 0) maybePrepareSession();
-}
-
-async function handleEffortChange(e) {
-  await saveAgentModelSetting('preferredEffort', e.target.value);
-  preparedStandby = false;
-  if (promptInput.value.trim().length > 0) maybePrepareSession();
-}
-
-async function saveAgentModelSetting(name, value) {
-  const key = agentSettingKey(effectiveAgentBackend(), name);
-  agentModelSettings[key] = value;
-  await chrome.storage.local.set({ [key]: value });
-}
-
-async function handleScopeChange(e) {
-  const next = normalizeExecScope(e.target.value);
-  if (isWiderScope(next, execScope) && !globalThis.confirm(t(`scope.confirm.${next}`))) {
-    renderExecScope();
-    return;
-  }
-  execScope = next;
-  renderExecScope();
-  await chrome.storage.local.set({ execScope });
-  preparedStandby = false;
-  if (promptInput.value.trim().length > 0) maybePrepareSession();
-}
-
-function showSettingsTransferMessage(message, isError = false) {
-  settingsTransferError.textContent = isError ? message : '';
-  settingsTransferError.classList.toggle('hidden', !isError);
-  settingsTransferStatus.textContent = isError ? '' : message;
-  settingsTransferStatus.classList.toggle('hidden', isError);
-}
-
-async function handleExportSettings() {
-  try {
-    const stored = await chrome.storage.local.get(EXPORTED_SETTING_KEYS);
-    const shortcuts = await scheduler.getShortcuts();
-    const data = buildSettingsExport(stored, shortcuts);
-    downloadBlob(
-      new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }),
-      `agy-settings-${data.exportedAt.slice(0, 10)}.json`,
-    );
-    showSettingsTransferMessage(t('backup.exported', { settings: Object.keys(data.settings).length, shortcuts: data.shortcuts.length }));
-  } catch (err) {
-    showSettingsTransferMessage(t('backup.exportFailed', { message: err.message }), true);
-  }
-}
-
-async function applyImportedSettings(settings) {
-  const modelChanges = AGENT_MODEL_SETTING_KEYS.filter((key) => settings[key] !== undefined);
-  for (const key of modelChanges) agentModelSettings[key] = settings[key];
-  if (settings.agentBackend !== undefined) applyAgentBackendPreference(settings.agentBackend);
-  if (modelChanges.length) renderAgentModels();
-  if (settings.execScope !== undefined) execScope = settings.execScope;
-  if (settings.sendKey !== undefined) applySendKey(settings.sendKey);
-  renderExecScope();
-  await loadHistorySettings({ prune: false });
-  if (settings.siteNotes !== undefined) await siteNoteSettings.load();
-  const sessionChanged = modelChanges.length > 0 || settings.execScope !== undefined;
-  if (sessionChanged) {
-    preparedStandby = false;
-    if (promptInput.value.trim().length > 0) maybePrepareSession();
-  }
+  api.refreshActiveTab();
+  await api.connectBridge();
 }
 
 function setupPromptListeners() {
-  promptInput.addEventListener('input', handlePromptInput);
-  promptInput.addEventListener('keydown', handlePromptKeydown);
-  promptInput.addEventListener('blur', () => {
-    if (slashCurrentQuery) hideSlashPopup();
+  dom.promptInput.addEventListener('input', api.handlePromptInput);
+  dom.promptInput.addEventListener('keydown', api.handlePromptKeydown);
+  dom.promptInput.addEventListener('blur', () => {
+    if (state.slashCurrentQuery) api.hideSlashPopup();
   });
   const handleSelectionChange = () => {
-    if (slashCurrentQuery && document.activeElement === promptInput
-      && slashCurrentQuery !== slashQuery(promptInput.value, promptInput.selectionStart)) {
-      hideSlashPopup();
+    if (state.slashCurrentQuery && document.activeElement === dom.promptInput
+      && state.slashCurrentQuery !== slashQuery(dom.promptInput.value, dom.promptInput.selectionStart)) {
+      api.hideSlashPopup();
     }
   };
-  promptInput.addEventListener('selectionchange', handleSelectionChange);
+  dom.promptInput.addEventListener('selectionchange', handleSelectionChange);
   document.addEventListener('selectionchange', handleSelectionChange);
-  promptInput.addEventListener('paste', handlePromptPaste);
-  promptInput.addEventListener('focus', () => {
-    if (slashFillOpen) hideSlashPopup();
-    if (promptInput.value.trim().length > 0) maybePrepareSession();
+  dom.promptInput.addEventListener('paste', api.handlePromptPaste);
+  dom.promptInput.addEventListener('focus', () => {
+    if (state.slashFillOpen) api.hideSlashPopup();
+    if (dom.promptInput.value.trim().length > 0) api.maybePrepareSession();
   });
 
-  if (btnPause) btnPause.onclick = pauseCurrentExecution;
-  if (btnResume) btnResume.onclick = resumeCurrentExecution;
-  btnSend.onclick = () => handleUserSubmit();
-  btnSteer.onclick = () => steerCurrentExecution();
-  btnStop.onclick = stopCurrentExecution;
-  btnNewChat.onclick = startNewChat;
-  btnOpenHistory.onclick = (event) => historyView.open({ trigger: event.currentTarget });
-  btnBannerRetry.onclick = retryConnection;
-  btnBannerSettings.onclick = (event) => openSettingsDrawer({ trigger: event.currentTarget });
+  if (dom.btnPause) dom.btnPause.onclick = api.pauseCurrentExecution;
+  if (dom.btnResume) dom.btnResume.onclick = api.resumeCurrentExecution;
+  dom.btnSend.onclick = () => api.handleUserSubmit();
+  dom.btnSteer.onclick = () => api.steerCurrentExecution();
+  dom.btnStop.onclick = api.stopCurrentExecution;
+  dom.btnNewChat.onclick = api.startNewChat;
+  dom.btnOpenHistory.onclick = (event) => services.historyView.open({ trigger: event.currentTarget });
+  dom.btnBannerRetry.onclick = api.retryConnection;
+  dom.btnBannerSettings.onclick = (event) => api.openSettingsDrawer({ trigger: event.currentTarget });
 
-  if (composerModelSelect) composerModelSelect.onchange = handleModelChange;
-  if (composerEffortSelect) composerEffortSelect.onchange = handleEffortChange;
-  if (composerScopeSelect) composerScopeSelect.onchange = handleScopeChange;
+  if (dom.composerModelSelect) dom.composerModelSelect.onchange = api.handleModelChange;
+  if (dom.composerEffortSelect) dom.composerEffortSelect.onchange = api.handleEffortChange;
+  if (dom.composerScopeSelect) dom.composerScopeSelect.onchange = api.handleScopeChange;
 
   document.querySelectorAll('.suggestion').forEach((chip) => {
     chip.onclick = () => {
       const prompt = chip.getAttribute('data-prompt')?.trim();
-      if (prompt && submitBusy()) enqueueSubmit({ prompt, images: [] });
-      else if (prompt) handleUserSubmit(prompt);
+      if (prompt && api.submitBusy()) api.enqueueSubmit({ prompt, images: [] });
+      else if (prompt) api.handleUserSubmit(prompt);
     };
   });
 
   document.addEventListener('click', (e) => {
-    if (!slashPopup.contains(e.target) && e.target !== promptInput) {
-      hideSlashPopup();
+    if (!dom.slashPopup.contains(e.target) && e.target !== dom.promptInput) {
+      api.hideSlashPopup();
     }
   });
-}
-
-function setDrawerPortError(invalid) {
-  drawerPortInput.setAttribute('aria-invalid', String(invalid));
-  drawerPortError.classList.toggle('hidden', !invalid);
-}
-
-function setupSettingsDrawerListeners() {
-  btnOpenSettings.onclick = (event) => openSettingsDrawer({ trigger: event.currentTarget });
-  btnCloseSettings.onclick = closeSettingsDrawer;
-  drawerBackendSelect.onchange = async () => {
-    applyAgentBackendPreference(drawerBackendSelect.value);
-    await chrome.storage.local.set({ agentBackend: agentBackendPreference });
-  };
-  settingsDrawer.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') closeSettingsDrawer();
-    trapTabFocus(settingsDrawer, e);
-  });
-
-  if (btnSaveDrawerPort) {
-    drawerPortInput.addEventListener('input', () => setDrawerPortError(false));
-    btnSaveDrawerPort.onclick = async () => {
-      const p = Number(drawerPortInput.value);
-      if (!isValidBridgePort(p)) {
-        setDrawerPortError(true);
-        drawerPortInput.focus();
-        return;
-      }
-      setDrawerPortError(false);
-      await saveBridgeSetting('bridgePort', p);
-    };
-  }
-
-  btnChooseBridgeTokenFile.onclick = async () => {
-    bridgeTokenFileError.classList.add('hidden');
-    try {
-      await chooseBridgeTokenFile();
-    } catch (err) {
-      if (err?.name !== 'AbortError') bridgeTokenFileError.classList.remove('hidden');
-      return;
-    }
-    await connectBridge();
-  };
-
-  btnSaveDrawerToken.onclick = async () => {
-    const token = drawerTokenInput.value.trim();
-    if (token) await saveBridgeSetting('bridgeToken', token);
-  };
-  btnRunDiagnostics.onclick = () => runDiagnostics(false);
-  btnRunDiagnosticsForce.onclick = () => runDiagnostics(true);
-
-  if (drawerVisionToggle) {
-    drawerVisionToggle.onchange = async () => {
-      await chrome.storage.local.set({ visionEnabled: drawerVisionToggle.checked });
-    };
-  }
-  if (drawerModelScreenToggle) {
-    drawerModelScreenToggle.onchange = async () => {
-      preparedStandby = false;
-      await chrome.storage.local.set({ modelScreenEnabled: drawerModelScreenToggle.checked });
-    };
-  }
-  if (drawerPreviewPlanToggle) {
-    drawerPreviewPlanToggle.onchange = async () => {
-      const enabled = drawerPreviewPlanToggle.checked;
-      drawerPreviewPlanToggle.disabled = true;
-      const previous = previewPlanBeforeRun;
-      previewPlanBeforeRun = enabled;
-      try {
-        await chrome.storage.local.set({ previewPlanBeforeRun: enabled });
-      } catch {
-        previewPlanBeforeRun = previous;
-        drawerPreviewPlanToggle.checked = previous;
-      } finally {
-        drawerPreviewPlanToggle.disabled = false;
-      }
-    };
-  }
-  if (drawerConfirmRiskyActionsToggle) {
-    drawerConfirmRiskyActionsToggle.onchange = async () => {
-      const enabled = drawerConfirmRiskyActionsToggle.checked;
-      drawerConfirmRiskyActionsToggle.disabled = true;
-      const previous = confirmRiskyActions;
-      confirmRiskyActions = enabled;
-      renderConfirmRiskyActionsUI();
-      try {
-        await scheduler.setConfirmRiskyActions(enabled);
-      } catch (error) {
-        confirmRiskyActions = previous;
-        renderConfirmRiskyActionsUI();
-        throw error;
-      } finally {
-        drawerConfirmRiskyActionsToggle.disabled = false;
-      }
-      if (!enabled) await renderShortcutsList();
-    };
-  }
-  for (const [key, input] of Object.entries(interactiveLimitInputs)) {
-    if (!input) continue;
-    input.addEventListener('input', () => validateInteractiveLimit(input));
-    input.addEventListener('change', async () => {
-      const value = validateInteractiveLimit(input);
-      if (Number.isNaN(value)) return;
-      if (value === null) await chrome.storage.local.remove(key);
-      else await chrome.storage.local.set({ [key]: value });
-    });
-  }
-  if (drawerUserInstructions) {
-    drawerUserInstructions.addEventListener('input', () => {
-      userInstructions = drawerUserInstructions.value;
-      drawerUserInstructionsNotice?.classList.add('hidden');
-      renderUserInstructionsCount();
-      clearTimeout(userInstructionsSaveTimer);
-      userInstructionsSaveTimer = setTimeout(flushUserInstructions, USER_INSTRUCTIONS_SAVE_DELAY_MS);
-    });
-    drawerUserInstructions.addEventListener('blur', () => {
-      flushUserInstructions();
-      syncUserInstructionsEditor();
-    });
-    window.addEventListener('pagehide', flushUserInstructions);
-  }
-  if (drawerUserInstructionsScheduled) {
-    drawerUserInstructionsScheduled.onchange = async () => {
-      applyUserInstructionsToScheduled = drawerUserInstructionsScheduled.checked;
-      await chrome.storage.local.set({ applyUserInstructionsToScheduled });
-    };
-  }
-
-
-  drawerHistoryToggle.onchange = async () => {
-    const nextEnabled = drawerHistoryToggle.checked;
-    const observedSeqBeforeSave = historyEnabledTracker.observedSeq;
-    try {
-      await chrome.storage.local.set({ historyEnabled: nextEnabled });
-    } catch {
-      try {
-        const observedSeqBeforeGet = historyEnabledTracker.observedSeq;
-        const stored = await chrome.storage.local.get(['historyEnabled']);
-        drawerHistoryToggle.checked = historyEnabledTracker.resolveAfterFailedSave({
-          sinceSeq: observedSeqBeforeGet,
-          fetchedEnabled: normalizeHistorySettings(stored).enabled,
-          fallbackEnabled: !nextEnabled,
-        });
-        if (historyEnabledTracker.observedSeq === observedSeqBeforeGet) {
-          historyEnabledTracker.observe(drawerHistoryToggle.checked);
-        }
-      } catch {
-        drawerHistoryToggle.checked = historyEnabledTracker.resolveAfterFailedSave({
-          sinceSeq: observedSeqBeforeSave,
-          fallbackEnabled: !nextEnabled,
-        });
-      }
-    }
-  };
-  drawerHistoryMaskToggle.onchange = async () => {
-    await chrome.storage.local.set({ historyMaskInputs: drawerHistoryMaskToggle.checked });
-  };
-  drawerLocaleSelect.onchange = async () => {
-    const uiLocale = normalizeLocalePreference(drawerLocaleSelect.value);
-    setUiLocalePreference(uiLocale);
-    await chrome.storage.local.set({ uiLocale });
-  };
-  drawerSendKey.onchange = async () => {
-    applySendKey(radioValue('sendKey'));
-    await chrome.storage.local.set({ sendKey });
-  };
-  drawerThemeSelect.onchange = async () => {
-    applyUiTheme(drawerThemeSelect.value);
-    await chrome.storage.local.set({ uiTheme: uiThemePreference });
-  };
-  drawerScheduledNotificationsToggle.onchange = async () => {
-    await chrome.storage.local.set({ scheduledNotificationsEnabled: drawerScheduledNotificationsToggle.checked });
-  };
-  drawerInteractiveNotificationsToggle.onchange = async () => {
-    interactiveNotificationsEnabled = drawerInteractiveNotificationsToggle.checked;
-    await chrome.storage.local.set({ interactiveNotificationsEnabled });
-  };
-  const applyHistoryLimit = async () => {
-    await runHistoryStore.prune().catch(() => {});
-    await refreshHistorySummary();
-  };
-  bindHistoryLimitInput(drawerHistoryMaxEntriesInput, 'historyMaxEntries', applyHistoryLimit);
-  bindHistoryLimitInput(drawerHistoryMaxDaysInput, 'historyMaxDays', applyHistoryLimit);
-  btnClearHistorySettings.onclick = async () => {
-    if (!(await historyView.clearAll())) return;
-    await refreshHistorySummary();
-    btnClearHistorySettings.textContent = t('settings.historyCleared');
-    setTimeout(() => {
-      btnClearHistorySettings.textContent = t('common.clearAll');
-    }, 1500);
-  };
-
-  schedType.addEventListener('change', toggleSchedFields);
-  schedWatchField.addEventListener('change', toggleSchedFields);
-  schedSaveFile?.addEventListener('change', syncSaveFileFirstUseHint);
-  btnCreateShortcut.onclick = handleCreateShortcut;
-  if (btnCancelShortcut) btnCancelShortcut.onclick = resetShortcutForm;
-  btnExportSettings.onclick = handleExportSettings;
-  btnImportSettings.onclick = () => settingsImportInput.click();
-  settingsImportInput.onchange = settingsTransferUi.handleImportSettingsFile;
 }
 
 function setupBackgroundCommunication() {
-  chrome.permissions?.onAdded?.addListener(clearReadContinuation);
-  chrome.permissions?.onRemoved?.addListener(clearReadContinuation);
-  chrome.storage.onChanged.addListener((changes, area) => {
-    if (area !== 'local' || settingsDrawer.classList.contains('hidden')) return;
-    if (HISTORY_INDEX_KEY in changes || HISTORY_SETTING_KEYS.some((key) => key in changes)) {
-      refreshHistorySummary();
-    }
-  });
+  chrome.permissions?.onAdded?.addListener(api.clearReadContinuation);
+  chrome.permissions?.onRemoved?.addListener(api.clearReadContinuation);
   function connectBackgroundPort() {
-    if (bgPort || !chrome.runtime?.connect) return;
+    if (state.bgPort || !chrome.runtime?.connect) return;
     try {
       const portName = boundTabId ? `agy-sidepanel-${boundTabId}` : 'agy-sidepanel';
       const port = chrome.runtime.connect({ name: portName });
-      bgPort = port;
+      state.bgPort = port;
       cdpController.onSessionChange = (tabId, attached) => {
         try {
-          bgPort?.postMessage({
+          state.bgPort?.postMessage({
             type: attached ? 'PANEL_DEBUGGER_ATTACHED' : 'PANEL_DEBUGGER_DETACHED',
             tabId,
           });
@@ -5326,37 +757,37 @@ function setupBackgroundCommunication() {
       };
       if (cdpController.session) cdpController.onSessionChange(cdpController.session.tabId, true);
       port.onMessage.addListener((message) => {
-        if (message?.type === 'FOCUS_PROMPT') promptInput.focus();
-        if (message?.type === 'FILL_CONTEXT_GOAL') fillContextGoal(message);
+        if (message?.type === 'FOCUS_PROMPT') dom.promptInput.focus();
+        if (message?.type === 'FILL_CONTEXT_GOAL') api.fillContextGoal(message);
         if (message?.type === 'TRIGGER_SCHEDULED_RUN' && message.shortcut) {
           const tracked = announceScheduledRun(message.shortcut);
-          scheduledRunner.run(message.shortcut, (resp) => {
-            scheduledRunTracker.respond(message.shortcut, resp, tracked);
-          }, boundTabId || currentTab?.id);
+          services.scheduledRunner.run(message.shortcut, (resp) => {
+            services.scheduledRunTracker.respond(message.shortcut, resp, tracked);
+          }, boundTabId || state.currentTab?.id);
         }
         if (message?.type === 'SCHEDULED_RUN_REFUSAL_ACK') {
-          scheduledRunTracker.acknowledgeRefusal(message);
+          services.scheduledRunTracker.acknowledgeRefusal(message);
         }
         if (message?.type === 'SCHEDULED_RUN_REFUSAL_FAILED') {
-          scheduledRunTracker.retryRefusal(message);
+          services.scheduledRunTracker.retryRefusal(message);
         }
-        if (message?.type === 'OPEN_SCHEDULED_HISTORY') openScheduledHistory(message);
+        if (message?.type === 'OPEN_SCHEDULED_HISTORY') api.openScheduledHistory(message);
         if (message?.type === 'OPEN_SCHEDULED_WATCH') {
-          if (historyView.isOpen()) historyView.close();
-          openSettingsDrawer({ watchResult: message.watchResult });
+          if (services.historyView.isOpen()) services.historyView.close();
+          api.openSettingsDrawer({ watchResult: message.watchResult });
         }
       });
       port.onDisconnect.addListener(() => {
-        if (bgPort !== port) return;
-        bgPort = null;
+        if (state.bgPort !== port) return;
+        state.bgPort = null;
         setTimeout(connectBackgroundPort, 1000);
       });
-      scheduledRunTracker.syncOnConnect(port);
+      services.scheduledRunTracker.syncOnConnect(port);
       try {
         port.postMessage({ type: 'SCHEDULED_HISTORY_READY' });
       } catch {}
     } catch {
-      bgPort = null;
+      state.bgPort = null;
       setTimeout(connectBackgroundPort, 1000);
     }
   }
@@ -5367,78 +798,61 @@ function setupBackgroundCommunication() {
   });
 }
 
-async function getFocusedTabId() {
-  if (document.visibilityState !== 'visible') return null;
-  const tabId = await getFocusedMcpTabId(chrome.windows, boundTabId);
-  return document.visibilityState === 'visible' ? tabId : null;
-}
-
-let panelAnnouncement = 0;
-
-async function announcePanel() {
-  const announcement = ++panelAnnouncement;
-  bridgeClient.announcePanel({ focused: false });
-  const tabId = await getFocusedTabId();
-  if (tabId && announcement === panelAnnouncement) {
-    bridgeClient.announcePanel({ tabId, focused: true });
-  }
-}
-
 function setupTabListeners() {
   chrome.windows.onFocusChanged.addListener(announcePanel);
   chrome.tabs.onRemoved.addListener((tabId) => {
-    if (tabId === selectedTargetTabId) void refreshActiveTab();
+    if (tabId === state.selectedTargetTabId) void api.refreshActiveTab();
   });
   chrome.tabs.onActivated.addListener((activeInfo) => {
     announcePanel();
     if (!boundTabId || activeInfo.tabId === boundTabId) {
-      refreshActiveTab();
+      api.refreshActiveTab();
     }
   });
   chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
     const watched = headerTabId({
-      running: Boolean(currentAgentLoop?.isRunning && currentAgentLoop.targetTabId),
-      targetTabId: currentAgentLoop?.targetTabId,
-      activeTabId: selectedTargetTabId || boundTabId || currentTab?.id,
+      running: Boolean(state.currentAgentLoop?.isRunning && state.currentAgentLoop.targetTabId),
+      targetTabId: state.currentAgentLoop?.targetTabId,
+      activeTabId: state.selectedTargetTabId || boundTabId || state.currentTab?.id,
     });
     if ((changeInfo.status === 'complete' || changeInfo.url || changeInfo.title || changeInfo.favIconUrl) && watched && tabId === watched) {
-      refreshActiveTab();
+      api.refreshActiveTab();
     }
   });
 }
 
 function setupEventListeners() {
   setupPromptListeners();
-  setupSettingsDrawerListeners();
+  api.setupSettingsDrawerListeners();
   setupTabListeners();
-  chatViewport.addEventListener('scroll', () => {
-    chatFollowingBottom = isNearChatBottom(chatViewport);
-    syncChatJumpButton();
+  dom.chatViewport.addEventListener('scroll', () => {
+    state.chatFollowingBottom = isNearChatBottom(dom.chatViewport);
+    api.syncChatJumpButton();
   }, { passive: true });
-  messageStream.addEventListener('focusout', releaseChatFocusHold);
-  btnJumpToBottom?.addEventListener('focusout', releaseChatFocusHold);
-  chatViewport.addEventListener('keydown', (event) => {
-    if (event.key !== 'End' || !focusInMessageStream()) return;
+  dom.messageStream.addEventListener('focusout', api.releaseChatFocusHold);
+  dom.btnJumpToBottom?.addEventListener('focusout', api.releaseChatFocusHold);
+  dom.chatViewport.addEventListener('keydown', (event) => {
+    if (event.key !== 'End' || !api.focusInMessageStream()) return;
     event.preventDefault();
-    scrollChatToBottom(true);
-    promptInput.focus();
+    api.scrollChatToBottom(true);
+    dom.promptInput.focus();
   });
-  btnJumpToBottom?.addEventListener('click', jumpChatToLatest);
-  tabContextPill.addEventListener('click', () => openTabPicker());
-  btnResetTargetTab.addEventListener('click', () => {
-    selectedTargetTabId = null;
-    closeTabPicker();
-    refreshActiveTab();
-    tabContextPill.focus();
+  dom.btnJumpToBottom?.addEventListener('click', api.jumpChatToLatest);
+  dom.tabContextPill.addEventListener('click', () => api.openTabPicker());
+  dom.btnResetTargetTab.addEventListener('click', () => {
+    state.selectedTargetTabId = null;
+    api.closeTabPicker();
+    api.refreshActiveTab();
+    dom.tabContextPill.focus();
   });
   document.addEventListener('click', (event) => {
-    if (!tabPicker.contains(event.target) && !tabContextPill.contains(event.target)) closeTabPicker();
+    if (!dom.tabPicker.contains(event.target) && !dom.tabContextPill.contains(event.target)) api.closeTabPicker();
   });
   document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape' && !tabPicker.classList.contains('hidden')) {
+    if (event.key === 'Escape' && !dom.tabPicker.classList.contains('hidden')) {
       event.preventDefault();
-      closeTabPicker();
-      tabContextPill.focus();
+      api.closeTabPicker();
+      dom.tabContextPill.focus();
     }
   });
   document.addEventListener('visibilitychange', announcePanel);

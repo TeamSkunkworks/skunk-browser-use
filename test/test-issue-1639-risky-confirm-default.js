@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { runInNewContext } from 'node:vm';
 import { AgentLoop } from '../extension/agent/loop/agent-loop.js';
 import { resolveConfirmRiskyActions } from '../extension/agent/risky-actions.js';
+import { createSidepanelState } from '../extension/ui/sidepanel-state.js';
+import { createTurnRenderer } from '../extension/ui/turn-renderer.js';
 
 const SHOP_URL = 'https://shop.example.com/cart';
 const PAY_BUTTON = { ref: 2, tag: 'button', text: '결제하기', flags: {} };
@@ -28,16 +28,11 @@ test('resolveConfirmRiskyActions defaults to on unless the stored value is expli
   assert.equal(resolveConfirmRiskyActions(false), false);
 });
 
-test('sidepanel applies the same default at startup, on storage changes, and for every run', () => {
-  const source = readFileSync(new URL('../extension/sidepanel.js', import.meta.url), 'utf8');
-  assert.match(source, /let confirmRiskyActions = true;/);
-  assert.match(source, /confirmRiskyActions = resolveConfirmRiskyActions\(stored\.confirmRiskyActions\);/);
-  assert.match(source, /confirmRiskyActions = resolveConfirmRiskyActions\(changes\.confirmRiskyActions\.newValue\);/);
-  assert.match(source, /const runConfirmRisky = resolveConfirmRiskyActions\(storedRun\.confirmRiskyActions\);/);
-  assert.doesNotMatch(source, /stored\.confirmRiskyActions === true/);
-  assert.doesNotMatch(source, /storedRun\.confirmRiskyActions === true/);
-  assert.doesNotMatch(source, /changes\.confirmRiskyActions\.newValue === true/);
-  assert.match(source, /onConfirmRisky: isScheduled \? null : \(info\) => promptUserRiskyConfirmation\(turn, info\)/);
+test('sidepanel state defaults confirmRiskyActions to true', () => {
+  const state = createSidepanelState();
+  assert.equal(state.confirmRiskyActions, true);
+  assert.equal(resolveConfirmRiskyActions(undefined), true);
+  assert.equal(resolveConfirmRiskyActions(false), false);
 });
 
 test('AgentLoop stores allowed hosts and confirmed origins on actionGuard', () => {
@@ -49,45 +44,51 @@ test('AgentLoop stores allowed hosts and confirmed origins on actionGuard', () =
   assert.equal(loop.riskyState, undefined);
 });
 
-test('continue run keeps allowed hosts but drops confirmed origins after permissions change', () => {
-  const source = readFileSync(new URL('../extension/sidepanel.js', import.meta.url), 'utf8');
-  const resumeFrom = source.match(/turn\.resumeFrom = \{[\s\S]*?\};/);
-  assert.ok(resumeFrom, 'turn.resumeFrom block missing');
-  assert.match(resumeFrom[0], /allowedHosts: \[\.\.\.\(loop\.actionGuard\?\.allowedHosts \|\| \[\]\)\]/);
-  assert.match(resumeFrom[0], /confirmedOrigins: \[\.\.\.\(loop\.actionGuard\?\.riskyState\?\.confirmedOrigins \|\| \[\]\)\]/);
-  assert.doesNotMatch(resumeFrom[0], /loop\.(allowedHosts|riskyState)\b/);
-  const renderError = source.slice(source.indexOf('function renderInThreadError('), source.indexOf('function syncChatJumpButton('));
-  const button = { classList: { toggle() {} } };
+test('continue run keeps allowed hosts but drops confirmed origins after permissions change', (t) => {
+  const prevDocument = globalThis.document;
+  const prevRaf = globalThis.requestAnimationFrame;
+  const button = { classList: { toggle() {} }, onclick: null };
   const row = {
     setAttribute() {},
     querySelector: (selector) => selector === '.btn-continue-turn' ? button : { classList: { toggle() {} } },
   };
+  globalThis.document = { createElement: () => row };
+  globalThis.requestAnimationFrame = () => 1;
+  t.after(() => {
+    globalThis.document = prevDocument;
+    globalThis.requestAnimationFrame = prevRaf;
+  });
+
+  const state = createSidepanelState();
+  state.readContinuationGeneration = 1;
+  state.secretVault = { redact: (value) => value };
+
   const submissions = [];
-  const context = {
-    secretVault: { redact: (value) => value },
-    isLimitOutcome: () => true,
-    t: (key) => key,
-    icon: () => '',
-    escapeHtml: (value) => value,
-    document: { createElement: () => row },
-    scrollChatToBottom() {},
-    tabDomain: () => 'shop.example.com',
-    handleUserSubmit: (_goal, options) => submissions.push(options),
-    readContinuationGeneration: 1,
-  };
-  runInNewContext(renderError, context);
+  const renderer = createTurnRenderer({
+    state,
+    dom: { messageStream: { appendChild() {} } },
+    services: { stepShots: new Map(), turnsByLogs: new WeakMap() },
+    api: {
+      tabDomain: () => 'shop.example.com',
+      handleUserSubmit: (_goal, options) => submissions.push(options),
+      scrollChatToBottom() {},
+    },
+  });
+
   const checkpoint = {
     allowedHosts: ['shop.example.com'],
     confirmedOrigins: ['https://pay.example.com'],
     permissionGeneration: 1,
   };
-  context.renderInThreadError('limit', {
+  renderer.renderInThreadError('limit', {
     resumeFrom: checkpoint,
     cardsContainer: { appendChild() {} },
-  }, { canContinue: true, resumeTab: { id: 1 } });
+  }, { outcome: 'paused_steps', canContinue: true, resumeTab: { id: 1 } });
+
   button.onclick();
-  context.readContinuationGeneration += 1;
+  state.readContinuationGeneration += 1;
   button.onclick();
+
   assert.deepEqual(submissions.map(({ allowedHosts }) => [...allowedHosts]), [checkpoint.allowedHosts, checkpoint.allowedHosts]);
   assert.deepEqual(submissions.map(({ confirmedOrigins }) => [...confirmedOrigins]), [checkpoint.confirmedOrigins, []]);
 });

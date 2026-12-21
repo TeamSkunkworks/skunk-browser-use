@@ -226,17 +226,25 @@ test('late startup failure does not close a replacement or claimed session', asy
 });
 
 test('panel throttles preparation while typing and retries after idle expiry', () => {
-  const source = fs.readFileSync(new URL('../extension/sidepanel.js', import.meta.url), 'utf8');
-  const startMarker = 'let preparedStandby =';
-  const endMarker = 'let agentState =';
-  const startIdx = source.indexOf(startMarker);
-  const endIdx = source.indexOf(endMarker, startIdx === -1 ? 0 : startIdx);
-  assert.notEqual(startIdx, -1, `Expected "${startMarker}" in extension/sidepanel.js`);
-  assert.notEqual(endIdx, -1, `Expected "${endMarker}" after "${startMarker}" in extension/sidepanel.js`);
-  const prepare = source.slice(startIdx, endIdx);
+  const connSource = fs.readFileSync(new URL('../extension/connection/sidepanel-connection.js', import.meta.url), 'utf8');
+  const startMarker = '  function maybePrepareSession() {';
+  const endMarker = '  function connectionStates() {';
+  const startIdx = connSource.indexOf(startMarker);
+  const endIdx = connSource.indexOf(endMarker, startIdx === -1 ? 0 : startIdx);
+  assert.notEqual(startIdx, -1, `Expected "${startMarker}" in sidepanel-connection.js`);
+  assert.notEqual(endIdx, -1, `Expected "${endMarker}" after "${startMarker}" in sidepanel-connection.js`);
+  const prepare = connSource.slice(startIdx, endIdx)
+    .replaceAll('state.', '')
+    .replaceAll('dom.', '')
+    .replaceAll('callbacks.', '');
   let now = 0;
   const calls = [];
   const context = vm.createContext({
+    preparedStandby: false,
+    lastStandbyPrepareAt: 0,
+    lastPreparedUrl: '',
+    conversationId: 'chat-1',
+    savedUserInstructions: '',
     runActive: false,
     secretVaultLoaded: true,
     secretVault: createSecretVault([]),
