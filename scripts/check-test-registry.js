@@ -2,6 +2,36 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { loadTestManifest } from './test-manifest.js';
 
+function ciTestGroups(root) {
+  const workflow = fs.readFileSync(path.join(root, '.github', 'workflows', 'ci.yml'), 'utf8');
+  const groups = new Set();
+  let blockIndent = null;
+
+  for (const line of workflow.split(/\r?\n/u)) {
+    if (/^\s*(?:#|$)/u.test(line)) continue;
+    const indent = line.search(/\S/u);
+    if (blockIndent !== null && indent <= blockIndent) blockIndent = null;
+
+    let command;
+    if (blockIndent !== null) {
+      command = line.trimStart();
+    } else {
+      const field = line.startsWith('- ', indent) ? line.slice(indent + 2).trimStart() : line.slice(indent);
+      if (!field.startsWith('run: ')) continue;
+      command = field.slice(5).trimStart();
+      if (/^[|>][-+]?(?:\s*#.*|\s*)$/u.test(command)) {
+        blockIndent = line.length - field.length;
+        continue;
+      }
+    }
+
+    const invocation = /^(?:npm\s+run\s+test:|node\s+(?:\.\/)?scripts\/run-tests\.js\s+)([^\s;&|<>]+)/u.exec(command);
+    if (invocation) groups.add(invocation[1]);
+  }
+
+  return groups;
+}
+
 export function checkTestRegistry(root) {
   const { unit, chromium, separate, aliases, helpers } = loadTestManifest(root);
   const actual = new Set(fs.readdirSync(path.join(root, 'test'), { withFileTypes: true })
@@ -28,6 +58,13 @@ export function checkTestRegistry(root) {
 
   for (const file of actual) {
     if (!executable.has(file) && !helpers.includes(file)) problems.push(`unregistered test file: ${file}`);
+  }
+  const separateGroups = Object.keys(separate);
+  if (separateGroups.length > 0) {
+    const invokedGroups = ciTestGroups(root);
+    for (const group of separateGroups) {
+      if (!invokedGroups.has(group)) problems.push(`separate test group not invoked in CI: ${group}`);
+    }
   }
   return problems;
 }
